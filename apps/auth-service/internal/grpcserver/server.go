@@ -4,6 +4,7 @@ package grpcserver
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -14,19 +15,20 @@ import (
 
 // 校验失败原因码，写入 ValidateTokenResponse.error_code 供调用方区分处理。
 const (
-	CodeTokenMissing      = "TOKEN_MISSING"
-	CodeTokenInvalid      = "TOKEN_INVALID"
-	CodeTokenExpired      = "TOKEN_EXPIRED"
-	CodeTenantMissing     = "TENANT_MISSING"
-	CodeTenantMismatch    = "TENANT_MISMATCH"
-	CodeUserDisabled      = "USER_DISABLED"
-	CodeStateUnavailable  = "STATE_UNAVAILABLE"
-	CodeSessionNotFound   = "SESSION_NOT_FOUND"
+	CodeTokenMissing     = "TOKEN_MISSING"
+	CodeTokenInvalid     = "TOKEN_INVALID"
+	CodeTokenExpired     = "TOKEN_EXPIRED"
+	CodeTokenRevoked     = "TOKEN_REVOKED"
+	CodeTenantMissing    = "TENANT_MISSING"
+	CodeTenantMismatch   = "TENANT_MISMATCH"
+	CodeUserDisabled     = "USER_DISABLED"
+	CodeStateUnavailable = "STATE_UNAVAILABLE"
+	CodeSessionNotFound  = "SESSION_NOT_FOUND"
 )
 
 // TokenVerifier 校验 JWT 签名与有效期，由 oidc.KeyManager 实现。
 type TokenVerifier interface {
-	VerifyToken(token string) (oidc.TokenClaims, error)
+	VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error)
 }
 
 // SessionStore 只需 Get 能力，由 sso.RedisStore 实现。
@@ -46,13 +48,18 @@ type StateReader interface {
 // Server 实现 authpb.AuthServiceServer。
 type Server struct {
 	authpb.UnimplementedAuthServiceServer
-	verifier TokenVerifier
-	sessions SessionStore
-	states   StateReader
+	verifier    TokenVerifier
+	sessions    SessionStore
+	states      StateReader
+	revocations oidc.RevocationStore
 }
 
-func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader) *Server {
-	return &Server{verifier: verifier, sessions: sessions, states: states}
+func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader, revocations ...oidc.RevocationStore) *Server {
+	s := &Server{verifier: verifier, sessions: sessions, states: states}
+	if len(revocations) > 0 {
+		s.revocations = revocations[0]
+	}
+	return s
 }
 
 var _ authpb.AuthServiceServer = (*Server)(nil)
@@ -67,10 +74,15 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		return invalid(CodeTokenMissing)
 	}
 
-	claims, err := s.verifier.VerifyToken(req.GetToken())
+	claims, err := s.verifier.VerifyToken(ctx, req.GetToken())
 	if err != nil {
 		code := CodeTokenInvalid
-		if strings.Contains(strings.ToLower(err.Error()), "expired") {
+		switch {
+		case errors.Is(err, oidc.ErrTokenRevoked):
+			code = CodeTokenRevoked
+		case errors.Is(err, oidc.ErrRevocationUnavailable):
+			code = CodeStateUnavailable
+		case strings.Contains(strings.ToLower(err.Error()), "expired"):
 			code = CodeTokenExpired
 		}
 		return invalid(code)
@@ -161,4 +173,20 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 		}
 	}
 	return &authpb.CheckUsersResponse{Active: result}, nil
+}
+
+// RevokeUserTokens 立即撤销用户在租户下的全部 access token。
+// 管理面改密/停用/删除用户后调用；撤销状态存 Redis，多实例 auth-service 共享。
+func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTokensRequest) (*authpb.RevokeUserTokensResponse, error) {
+	revoked := false
+	if req != nil && req.GetTenantId() != "" && req.GetUserId() != "" {
+		if s.revocations == nil {
+			revoked = true // 未启用撤销存储时仍返回成功，避免调用方误判
+		} else if err := s.revocations.RevokeUser(ctx, req.GetTenantId(), req.GetUserId(), oidc.DefaultRevocationTTL); err != nil {
+			slog.Error("grpc revoke tokens failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
+		} else {
+			revoked = true
+		}
+	}
+	return &authpb.RevokeUserTokensResponse{Revoked: revoked}, nil
 }

@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import type { PageProps } from "../types";
+import { useI18n } from "../i18n";
 
 export function MfaPage({ client, navigate }: PageProps) {
+  const { t } = useI18n();
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -15,17 +17,17 @@ export function MfaPage({ client, navigate }: PageProps) {
       await client.verifyMfa(code, recovery);
       window.location.assign(await client.authorizeURL());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "验证失败");
+      setError(err instanceof Error ? err.message : t("mfa.failed"));
       setBusy(false);
     }
   }
 
   return (
     <form className="iam-card" onSubmit={submit}>
-      <div className="iam-title">两步验证</div>
-      <p className="iam-subtitle">{recovery ? "输入一个恢复码。" : "输入验证器 App 中的 6 位动态码。"}</p>
+      <div className="iam-title">{t("mfa.title")}</div>
+      <p className="iam-subtitle">{recovery ? t("mfa.subtitleRecovery") : t("mfa.subtitleCode")}</p>
       <div className="iam-stack">
-        <label className="iam-label">{recovery ? "恢复码" : "动态码"}
+        <label className="iam-label">{recovery ? t("mfa.recovery") : t("mfa.code")}
           <input
             className="iam-input iam-code"
             inputMode={recovery ? "text" : "numeric"}
@@ -37,13 +39,13 @@ export function MfaPage({ client, navigate }: PageProps) {
           />
         </label>
         {error && <div className="iam-error">{error}</div>}
-        <button className="iam-button" type="submit" disabled={busy || !code}>{busy ? "正在验证…" : "验证并继续"}</button>
+        <button className="iam-button" type="submit" disabled={busy || !code}>{busy ? t("mfa.submitting") : t("mfa.submit")}</button>
       </div>
       <div className="iam-links">
         <button className="iam-link" type="button" onClick={() => setRecovery(!recovery)}>
-          {recovery ? "使用动态码" : "使用恢复码"}
+          {recovery ? t("mfa.useCode") : t("mfa.useRecovery")}
         </button>
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>返回登录</button>
+        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
       </div>
     </form>
   );

@@ -106,14 +106,16 @@ body {
 .iam-error { font-size: 12px; color: #b8411f; line-height: 1.5; }
 .iam-success { font-size: 12px; color: var(--iam-link); line-height: 1.5; }
 .iam-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.iam-theme { position: absolute; top: 16px; right: 16px; border: 1px solid var(--iam-hairline); background: var(--iam-card); color: var(--iam-muted); border-radius: 999px; padding: 5px 10px; font: inherit; font-size: 11px; cursor: pointer; }
+.iam-tools { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; gap: 8px; }
+.iam-tool { border: 1px solid var(--iam-hairline); background: var(--iam-card); color: var(--iam-muted); border-radius: 999px; padding: 5px 10px; font: inherit; font-size: 11px; cursor: pointer; }
+.iam-locale { min-width: 42px; font-weight: 500; }
 
 @media (max-width: 860px) {
   .iam-shell { grid-template-columns: 1fr; }
   .iam-brand { min-height: 220px; padding: 24px; }
   .iam-brand-title { font-size: 24px; }
-  .iam-stage { padding: 24px 16px 40px; align-items: flex-start; }
-  .iam-theme { top: 12px; right: 12px; }
+  .iam-stage { padding: 52px 16px 40px; align-items: flex-start; }
+  .iam-tools { top: 12px; right: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .iam-card { animation: none; }

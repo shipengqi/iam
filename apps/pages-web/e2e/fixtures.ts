@@ -1,0 +1,116 @@
+// E2E 公共 mock：拦截所有后端 API，让页面在纯前端环境下完整渲染。
+// 关键点：品牌 logo / copyright / 主色 / 注册与忘记密码开关都来自 branding 端点，
+// 因此 e2e 必须 mock 这些字段并断言它们真的落到 DOM / CSS 上。
+import type { Page } from "@playwright/test";
+
+export interface BrandingOverride {
+  productName?: string;
+  organizationName?: string;
+  logoUrl?: string;
+  faviconUrl?: string;
+  copyright?: string;
+  primaryColor?: string;
+  locale?: string[];
+  login?: { showRegister?: boolean; showForgotPassword?: boolean };
+}
+
+const DEFAULT_BRANDING = {
+  tenantId: "t_test",
+  productName: "Acme ID",
+  organizationName: "Acme Inc",
+  logoUrl: "",
+  faviconUrl: "",
+  copyright: "© 2026 Acme Inc",
+  primaryColor: "#FFE3D6",
+  locale: ["zh-CN", "en-US"],
+  login: { showRegister: true, showForgotPassword: true },
+};
+
+const DEFAULT_CONFIG = {
+  auth: { sso_enabled: false, allow_register: true, captcha_mode: "image", require_mfa: false },
+  password: {
+    min_length: 8,
+    max_length: 128,
+    require_upper: false,
+    require_lower: false,
+    require_digit: false,
+    require_symbol: false,
+  },
+  login: { captcha_after: 3, max_failures: 5 },
+};
+
+// 1x1 透明 PNG，作为验证码图片的 data。
+const PIXEL_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+gAAAAABJRU5ErkJggg==";
+
+function envelope<T>(data: T) {
+  return { success: true, data };
+}
+
+export interface MockOptions {
+  branding?: BrandingOverride;
+  config?: typeof DEFAULT_CONFIG;
+  captchaMode?: "image" | "behavior";
+  /** 让指定端点返回失败，用于测错误态。 */
+  fail?: string[];
+}
+
+export async function mockBackend(page: Page, options: MockOptions = {}) {
+  const branding = { ...DEFAULT_BRANDING, ...options.branding, login: { ...DEFAULT_BRANDING.login, ...options.branding?.login } };
+  // 页面根据 config.auth.captcha_mode 决定渲染哪种验证码，mock 必须同步该字段。
+  const config = options.config ?? {
+    ...DEFAULT_CONFIG,
+    auth: { ...DEFAULT_CONFIG.auth, captcha_mode: options.captchaMode ?? "image" },
+  };
+  const mode = options.captchaMode ?? "image";
+  const fail = options.fail ?? [];
+
+  await page.route("**/api/v1/public/tenants/**/branding", async (route) => {
+    if (fail.includes("branding")) return route.fulfill({ status: 500, json: { success: false, error: { code: "E", message: "boom" } } });
+    await route.fulfill({ json: envelope(branding) });
+  });
+
+  await page.route("**/api/v1/public/tenants/**/config", async (route) => {
+    if (fail.includes("config")) return route.fulfill({ status: 500, json: { success: false, error: { code: "E", message: "boom" } } });
+    await route.fulfill({ json: envelope(config) });
+  });
+
+  await page.route("**/api/v1/captcha**", async (route) => {
+    const challenge =
+      mode === "image"
+        ? { id: "cap-1", mode: "image", data: PIXEL_PNG, expires_in: 120 }
+        : { id: "cap-2", mode: "behavior", image: PIXEL_PNG, prompt: "点击圆形", expires_in: 120 };
+    await route.fulfill({ json: envelope(challenge) });
+  });
+
+  await page.route("**/api/v1/captcha/verify", async (route) => {
+    await route.fulfill({ json: envelope(true) });
+  });
+
+  await page.route("**/api/v1/auth/**", async (route) => {
+    const url = route.request().url();
+    if (fail.some((f) => url.includes(f))) {
+      return route.fulfill({ status: 400, json: { success: false, error: { code: "INVALID", message: "服务端错误提示" } } });
+    }
+    if (url.includes("register")) return route.fulfill({ json: envelope({ user_id: "u-1" }) });
+    if (url.includes("forgot-password")) return route.fulfill({ json: envelope(true) });
+    await route.fulfill({ json: envelope({ user_id: "u-1" }) });
+  });
+
+  await page.route("**/api/v1/webauthn/credentials", async (route) => {
+    await route.fulfill({ json: envelope({ credentials: [] }) });
+  });
+
+  await page.route("**/oauth2/authorize**", async (route) => {
+    await route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>authorized</body></html>" });
+  });
+}
+
+/** 打开某页面并等待品牌接口返回完成（DOM 出现品牌名）。 */
+export async function gotoPage(page: Page, path: string, branding?: BrandingOverride) {
+  await mockBackend(page, { branding });
+  await page.goto(path);
+  await page.locator(".iam-brand-top span").waitFor();
+}
+
+export const PAGES = ["/", "/register", "/forgot-password", "/mfa", "/passkey"] as const;

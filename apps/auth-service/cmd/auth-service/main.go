@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,16 +16,20 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 var version = "dev"
@@ -72,9 +78,13 @@ func main() {
 		os.Exit(1)
 	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys)
+	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
+	revocations := oidc.NewRedisRevocationStore(rdb)
+	keys.SetRevocationStore(revocations)
 
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer)
+	oidcRouter.SetRevocations(revocations)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
 	sessionStore := sso.NewRedisStore(rdb)
 	oidcRouter.SetSSO(sessionStore, configReader)
@@ -82,6 +92,37 @@ func main() {
 	captchaRouter := handler.NewCaptchaRouter(captchas, configReader)
 	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
 	router.SetPublic(handler.NewPublicRouter(configReader, store))
+	// WebAuthn：RP 默认取 AUTH_ISSUER 的 host/origin，可由 WEBAUTHN_* 覆盖。
+	if waCfg, err := webauthn.ConfigFromIssuer(issuer); err == nil {
+		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
+			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
+		if err != nil {
+			logger.Error("init webauthn failed", "error", err)
+		} else {
+			router.SetWebAuthn(handler.NewWebAuthnRouter(manager, sessionStore, configReader))
+		}
+	} else {
+		logger.Warn("webauthn disabled", "error", err)
+	}
+	// 外部 IdP 联邦：OIDC 社交登录 / SAML SP / CAS / LDAP，配置存于 identity_providers 表。
+	var samlKey *rsa.PrivateKey
+	var samlCert *x509.Certificate
+	certFile, keyFile := os.Getenv("SAML_SP_CERT_FILE"), os.Getenv("SAML_SP_KEY_FILE")
+	if certFile != "" && keyFile != "" {
+		samlKey, samlCert, err = federation.LoadSAMLKeyPair(certFile, keyFile)
+		if err != nil {
+			logger.Error("load SAML SP key failed", "error", err)
+			os.Exit(1)
+		}
+	}
+	if samlProvider, err := federation.NewSAMLProvider(samlKey, samlCert); err != nil {
+		logger.Error("init saml provider failed", "error", err)
+	} else {
+		fedService := federation.NewService(
+			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
+			federation.NewGormUserResolver(store), sessionStore, configReader, issuer, samlProvider)
+		router.SetFederation(handler.NewFederationRouter(fedService))
+	}
 	srv := &http.Server{
 		Addr: addr, Handler: router,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
@@ -95,9 +136,20 @@ func main() {
 		logger.Error("listen grpc failed", "error", err, "addr", grpcAddr)
 		os.Exit(1)
 	}
-	grpcSrv := grpc.NewServer()
+	creds, err := grpcserver.ServerCredentials(
+		os.Getenv("AUTH_GRPC_TLS_CERT_FILE"),
+		os.Getenv("AUTH_GRPC_TLS_KEY_FILE"),
+		os.Getenv("AUTH_GRPC_TLS_CLIENT_CA_FILE"))
+	if err != nil {
+		logger.Error("configure grpc credentials failed", "error", err)
+		os.Exit(1)
+	}
+	grpcSrv := grpc.NewServer(grpc.Creds(creds))
 	authpb.RegisterAuthServiceServer(grpcSrv,
-		grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store)))
+		grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), revocations))
+	healthSrv := health.NewServer()
+	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
+	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 
 	go func() {
 		logger.Info("auth-service started", "version", version, "addr", addr, "grpc_addr", grpcAddr, "db_driver", dbDriver)
@@ -121,11 +173,14 @@ func main() {
 		logger.Error("graceful shutdown failed", "error", err)
 		os.Exit(1)
 	}
+	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 	grpcSrv.GracefulStop()
 	logger.Info("auth-service stopped")
 }
 
 func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" { return v }
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
 	return fallback
 }

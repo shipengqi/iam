@@ -1,18 +1,23 @@
 package oidc
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jwt"
 )
 
-// VerifyToken 用 JWKS 公钥验证 JWT 签名与 exp claims。
-// 业务系统 SDK 使用相同逻辑本地验签，不每次回调 auth-service。
-func (m *KeyManager) VerifyToken(token string) (TokenClaims, error) {
+// VerifyToken 用 JWKS 公钥验证 JWT 签名与 exp claims，并检查即时撤销状态。
+// 业务系统 SDK 使用相同逻辑本地验签；需要即时撤销时必须回调 auth-service。
+func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// 1. 解析 header 拿 kid（jwx 的 WithKeySet 需要知道用哪个 key，这里显式提取）
 	parts := splitToken(token)
 	if len(parts) != 3 {
@@ -56,17 +61,36 @@ func (m *KeyManager) VerifyToken(token string) (TokenClaims, error) {
 	if aud, _ := tok.Audience(); len(aud) > 0 {
 		claims.Audience = aud[0]
 	}
-	if exp, ok := tok.Expiration(); ok { claims.Expires = exp.Unix() }
-	if iat, ok := tok.IssuedAt(); ok { claims.IssuedAt = iat.Unix() }
+	if exp, ok := tok.Expiration(); ok {
+		claims.Expires = exp.Unix()
+	}
+	if iat, ok := tok.IssuedAt(); ok {
+		claims.IssuedAt = iat.Unix()
+	}
 	_ = tok.Get("tid", &claims.TenantID)
 	_ = tok.Get("org_id", &claims.OrgID)
+	_ = tok.Get("jti", &claims.JTI)
+	_ = tok.Get("sid", &claims.SessionID)
 	var pv float64
-	if err := tok.Get("pv", &pv); err == nil { claims.PolicyVersion = int64(pv) }
+	if err := tok.Get("pv", &pv); err == nil {
+		claims.PolicyVersion = int64(pv)
+	}
 	var roles []string
-	if err := tok.Get("roles", &roles); err == nil { claims.Roles = roles }
+	if err := tok.Get("roles", &roles); err == nil {
+		claims.Roles = roles
+	}
 
 	if claims.Expires < time.Now().Unix() {
 		return TokenClaims{}, errors.New("oidc: token expired")
+	}
+	if m.revocations != nil {
+		revoked, err := m.revocations.IsRevoked(ctx, claims)
+		if err != nil {
+			return TokenClaims{}, fmt.Errorf("%w: %v", ErrRevocationUnavailable, err)
+		}
+		if revoked {
+			return TokenClaims{}, ErrTokenRevoked
+		}
 	}
 	return claims, nil
 }

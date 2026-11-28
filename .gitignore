@@ -32,6 +32,12 @@ dist/
 *.tsbuildinfo
 pnpm-lock.yaml.bak
 
+# Playwright E2E artifacts
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
 # env file
 .env
 

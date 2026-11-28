@@ -1,5 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { IAMClient, type CaptchaChallenge, type CaptchaMode } from "@iam/sdk-js";
+import { useI18n } from "../i18n";
 
 export interface CaptchaAnswer {
   id: string;
@@ -24,6 +25,7 @@ function imageSrc(value?: string): string | undefined {
 }
 
 export function Captcha({ client, mode, onChange }: CaptchaProps) {
+  const { locale, t } = useI18n();
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
   const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,7 +51,7 @@ export function Captcha({ client, mode, onChange }: CaptchaProps) {
       setChallenge(next);
     } catch (err) {
       setChallenge(null);
-      setError(err instanceof Error ? err.message : "验证码加载失败");
+      setError(err instanceof Error ? err.message : t("captcha.loadFailed"));
     } finally {
       setLoading(false);
     }
@@ -70,29 +72,32 @@ export function Captcha({ client, mode, onChange }: CaptchaProps) {
     emit(next);
   }
 
-  if (loading) return <div className="iam-meta">正在准备验证码…</div>;
+  if (loading) return <div className="iam-meta">{t("captcha.loading")}</div>;
   if (error) {
     return (
       <div className="iam-error">
-        {error} <button type="button" className="iam-link" onClick={() => void load()}>重试</button>
+        {error} <button type="button" className="iam-link" onClick={() => void load()}>{t("common.retry")}</button>
       </div>
     );
   }
-  if (!challenge) return <div className="iam-meta">验证码不可用</div>;
+  if (!challenge) return <div className="iam-meta">{t("captcha.unavailable")}</div>;
+
+  // 服务端 prompt 可能是租户配置的中文文案；英文界面统一用本地提示，避免中英混杂。
+  const behaviorPrompt = locale === "zh-CN" ? (challenge.prompt || t("captcha.behaviorPrompt")) : t("captcha.behaviorPrompt");
 
   if (mode === "image") {
     return (
       <div className="iam-stack">
-        <img className="iam-captcha-image" src={imageSrc(challenge.data)} alt="字符验证码" />
+        <img className="iam-captcha-image" src={imageSrc(challenge.data)} alt={t("captcha.imageAlt")} />
         <input
           className="iam-input"
-          placeholder="输入图中字符"
+          placeholder={t("captcha.imagePlaceholder")}
           value={answer?.text ?? ""}
           onChange={(event) => emit({ id: challenge.id, mode, text: event.target.value })}
         />
         <div className="iam-meta">
-          <span>字符验证码</span>
-          <button type="button" className="iam-link" onClick={() => void load()}>换一张</button>
+          <span>{t("captcha.imageAlt")}</span>
+          <button type="button" className="iam-link" onClick={() => void load()}>{t("captcha.refresh")}</button>
         </div>
       </div>
     );
@@ -100,24 +105,24 @@ export function Captcha({ client, mode, onChange }: CaptchaProps) {
 
   return (
     <div className="iam-stack">
-      <p className="iam-subtitle" style={{ marginBottom: 0 }}>{challenge.prompt || "请点击图片中的目标"}</p>
+      <p className="iam-subtitle" style={{ marginBottom: 0 }}>{behaviorPrompt}</p>
       <div className="iam-captcha-figure" style={{ height: "auto", minHeight: 120 }}>
         {keyboard ? (
           <div className="iam-row" style={{ width: "100%", padding: 8 }}>
-            <input className="iam-input" type="number" placeholder="x" aria-label="目标 x 坐标" onChange={(e) => setCoordinate("x", e.target.value)} />
-            <input className="iam-input" type="number" placeholder="y" aria-label="目标 y 坐标" onChange={(e) => setCoordinate("y", e.target.value)} />
+            <input className="iam-input" type="number" placeholder="x" aria-label={t("captcha.xLabel")} onChange={(e) => setCoordinate("x", e.target.value)} />
+            <input className="iam-input" type="number" placeholder="y" aria-label={t("captcha.yLabel")} onChange={(e) => setCoordinate("y", e.target.value)} />
           </div>
         ) : (
-          <img src={imageSrc(challenge.image)} alt={challenge.prompt || "点选验证码"} onClick={clickTarget} />
+          <img src={imageSrc(challenge.image)} alt={behaviorPrompt || t("captcha.behaviorAlt")} onClick={clickTarget} />
         )}
       </div>
       <div className="iam-meta">
-        <span>点选目标 · x:{answer?.x ?? "--"} y:{answer?.y ?? "--"}</span>
+        <span>{t("captcha.coordinate", { x: answer?.x ?? "--", y: answer?.y ?? "--" })}</span>
         <span style={{ display: "flex", gap: 8 }}>
           <button type="button" className="iam-link" onClick={() => setKeyboard(!keyboard)}>
-            {keyboard ? "点击模式" : "键盘输入"}
+            {keyboard ? t("captcha.clickMode") : t("captcha.keyboardMode")}
           </button>
-          <button type="button" className="iam-link" onClick={() => void load()}>换一张</button>
+          <button type="button" className="iam-link" onClick={() => void load()}>{t("captcha.refresh")}</button>
         </span>
       </div>
     </div>

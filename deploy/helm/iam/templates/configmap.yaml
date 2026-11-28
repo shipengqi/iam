@@ -15,6 +15,19 @@ data:
   KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
   AUTH_ADDR: {{ .Values.config.authAddr | quote }}
   AUTH_GRPC_ADDR: {{ .Values.config.authGRPCAddr | quote }}
+  AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.authGRPSTLSCertFile | quote }}
+  AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.authGRPSTLSKeyFile | quote }}
+  AUTH_GRPC_TLS_CLIENT_CA_FILE: {{ .Values.config.authGRPSTLSClientCAFile | quote }}
+  ADMIN_AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.adminAuthGRPSTLSCertFile | quote }}
+  ADMIN_AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.adminAuthGRPSTLSKeyFile | quote }}
+  ADMIN_AUTH_GRPC_TLS_CA_FILE: {{ .Values.config.adminAuthGRPSTLSCAFile | quote }}
+  ADMIN_AUTH_GRPC_TLS_SERVER_NAME: {{ .Values.config.adminAuthGRPCTLServerName | quote }}
+  AUTH_GRPC_HEALTH_CHECK: {{ .Values.config.authGRPCHealthCheck | quote }}
+  AUTH_GRPC_HEALTH_TIMEOUT_MS: {{ .Values.config.authGRPCHealthTimeoutMS | quote }}
+  AUTH_GRPC_RETRY_MAX: {{ .Values.config.authGRPCRetryMax | quote }}
+  AUTH_GRPC_RETRY_BACKOFF_MS: {{ .Values.config.authGRPCRetryBackoffMS | quote }}
+  AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD: {{ .Values.config.authGRPCCircuitFailureThreshold | quote }}
+  AUTH_GRPC_CIRCUIT_COOLDOWN_MS: {{ .Values.config.authGRPCCircuitCooldownMS | quote }}
   ADMIN_ADDR: {{ .Values.config.adminAddr | quote }}
   AUTH_ISSUER: {{ .Values.config.authIssuer | quote }}
   CONSOLE_ORIGIN: {{ .Values.config.consoleOrigin | quote }}

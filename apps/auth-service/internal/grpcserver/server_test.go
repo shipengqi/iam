@@ -21,7 +21,9 @@ type fakeVerifier struct {
 	err    error
 }
 
-func (f fakeVerifier) VerifyToken(string) (oidc.TokenClaims, error) { return f.claims, f.err }
+func (f fakeVerifier) VerifyToken(context.Context, string) (oidc.TokenClaims, error) {
+	return f.claims, f.err
+}
 
 type fakeStates struct {
 	active  map[string]bool
@@ -65,11 +67,11 @@ func (f *fakeSessions) Get(_ context.Context, tenantID, sessionID string) (*sso.
 	return f.sessions[tenantID+":"+sessionID], nil
 }
 
-func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore, states grpcserver.StateReader) authpb.AuthServiceClient {
+func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore, states grpcserver.StateReader, revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, sessions, states))
+	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, sessions, states, revocations...))
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
 
@@ -89,8 +91,8 @@ func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
 		Subject: "u1", TenantID: "t1", Roles: []string{"stale_admin"}, PolicyVersion: 1,
 	}}
 	states := &fakeStates{
-		active: map[string]bool{"u1": true},
-		roles:  []string{"tenant_admin"},
+		active:  map[string]bool{"u1": true},
+		roles:   []string{"tenant_admin"},
 		version: 7,
 	}
 	client := newClient(t, verifier, nil, states)
@@ -140,6 +142,42 @@ func TestValidateTokenMapsExpiredError(t *testing.T) {
 	}
 	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeTokenExpired {
 		t.Fatalf("expired response = %+v", resp)
+	}
+}
+
+func TestValidateTokenMapsRevokedError(t *testing.T) {
+	client := newClient(t, fakeVerifier{err: oidc.ErrTokenRevoked}, nil, nil)
+	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeTokenRevoked {
+		t.Fatalf("revoked response = %+v", resp)
+	}
+}
+
+func TestRevokeUserTokens(t *testing.T) {
+	store := oidc.NewMemoryRevocationStore()
+	client := newClient(t, fakeVerifier{}, nil, nil, store)
+	ctx := context.Background()
+
+	resp, err := client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
+	if err != nil || !resp.GetRevoked() {
+		t.Fatalf("revoke response = %+v, err = %v", resp, err)
+	}
+	// 撤销时间点之前的 token 被拒绝，之后的 token 仍可用。
+	revoked, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1", IssuedAt: time.Now().Add(-time.Minute).Unix()})
+	if err != nil || !revoked {
+		t.Fatalf("old token revoked = %v, err = %v", revoked, err)
+	}
+	revoked, err = store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1", IssuedAt: time.Now().Add(time.Minute).Unix()})
+	if err != nil || revoked {
+		t.Fatalf("future token revoked = %v, err = %v", revoked, err)
+	}
+
+	resp, err = client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1"})
+	if err != nil || resp.GetRevoked() {
+		t.Fatalf("missing user id should not revoke: %+v, err = %v", resp, err)
 	}
 }
 

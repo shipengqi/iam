@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 type capturingPublisher struct {
@@ -213,6 +213,41 @@ func TestUserDelete(t *testing.T) {
 	}
 	if len(pub.actions) != 1 || pub.actions[0] != "deleted" {
 		t.Fatalf("event = %+v", pub)
+	}
+}
+
+type capturingRevoker struct {
+	calls []string
+}
+
+func (r *capturingRevoker) RevokeUserTokens(ctx context.Context, tenantID, userID string) error {
+	r.calls = append(r.calls, tenantID+":"+userID)
+	return nil
+}
+
+func TestUserChangesRevokeTokens(t *testing.T) {
+	svc, _, _ := newUserService()
+	u, err := svc.Create(userCtx(), service.UserCreateInput{
+		Phone: "13800000009", Password: "Str0ng!Pass",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoker := &capturingRevoker{}
+	svc.SetTokenRevoker(revoker)
+
+	if _, err := svc.SetStatus(userCtx(), u.ID, "suspended"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ResetPassword(userCtx(), u.ID, "N3w!Str0ngPass"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Unlock(userCtx(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := "t_1:" + u.ID
+	if len(revoker.calls) != 2 || revoker.calls[0] != want || revoker.calls[1] != want {
+		t.Fatalf("revoke calls = %v", revoker.calls)
 	}
 }
 

@@ -11,18 +11,18 @@ import (
 
 // MemoryUserRepository 是 UserRepository 的进程内实现，仅供单元测试。
 type MemoryUserRepository struct {
-	mu       sync.RWMutex
-	users    map[string]*domain.User
-	byPhone  map[string]string
-	byEmail  map[string]string
-	byName   map[string]string
-	orgs     map[string][]domain.UserOrg
-	order    []string
+	mu      sync.RWMutex
+	users   map[string]*domain.User
+	byPhone map[string]string
+	byEmail map[string]string
+	byName  map[string]string
+	orgs    map[string][]domain.UserOrg
+	order   []string
 }
 
 func NewMemoryUserRepository() *MemoryUserRepository {
 	return &MemoryUserRepository{
-		users: map[string]*domain.User{},
+		users:   map[string]*domain.User{},
 		byPhone: map[string]string{}, byEmail: map[string]string{}, byName: map[string]string{},
 		orgs: map[string][]domain.UserOrg{},
 	}
@@ -47,9 +47,15 @@ func (r *MemoryUserRepository) Create(ctx context.Context, u *domain.User) error
 	}
 	clone := *u
 	r.users[u.ID] = &clone
-	if u.Phone != "" { r.byPhone[u.Phone] = u.ID }
-	if u.Email != "" { r.byEmail[u.Email] = u.ID }
-	if u.Username != "" { r.byName[u.Username] = u.ID }
+	if u.Phone != "" {
+		r.byPhone[u.Phone] = u.ID
+	}
+	if u.Email != "" {
+		r.byEmail[u.Email] = u.ID
+	}
+	if u.Username != "" {
+		r.byName[u.Username] = u.ID
+	}
 	r.order = append(r.order, u.ID)
 	return nil
 }
@@ -143,16 +149,28 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 	}
 	// 更新索引
 	if old.Phone != u.Phone {
-		if old.Phone != "" { delete(r.byPhone, old.Phone) }
-		if u.Phone != "" { r.byPhone[u.Phone] = u.ID }
+		if old.Phone != "" {
+			delete(r.byPhone, old.Phone)
+		}
+		if u.Phone != "" {
+			r.byPhone[u.Phone] = u.ID
+		}
 	}
 	if old.Email != u.Email {
-		if old.Email != "" { delete(r.byEmail, old.Email) }
-		if u.Email != "" { r.byEmail[u.Email] = u.ID }
+		if old.Email != "" {
+			delete(r.byEmail, old.Email)
+		}
+		if u.Email != "" {
+			r.byEmail[u.Email] = u.ID
+		}
 	}
 	if old.Username != u.Username {
-		if old.Username != "" { delete(r.byName, old.Username) }
-		if u.Username != "" { r.byName[u.Username] = u.ID }
+		if old.Username != "" {
+			delete(r.byName, old.Username)
+		}
+		if u.Username != "" {
+			r.byName[u.Username] = u.ID
+		}
 	}
 	clone := *u
 	r.users[u.ID] = &clone
@@ -170,9 +188,15 @@ func (r *MemoryUserRepository) Delete(ctx context.Context, id string) error {
 	clone := *u
 	clone.DeletedAt = &now
 	r.users[id] = &clone
-	if u.Phone != "" { delete(r.byPhone, u.Phone) }
-	if u.Email != "" { delete(r.byEmail, u.Email) }
-	if u.Username != "" { delete(r.byName, u.Username) }
+	if u.Phone != "" {
+		delete(r.byPhone, u.Phone)
+	}
+	if u.Email != "" {
+		delete(r.byEmail, u.Email)
+	}
+	if u.Username != "" {
+		delete(r.byName, u.Username)
+	}
 	return nil
 }
 

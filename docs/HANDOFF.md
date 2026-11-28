@@ -33,7 +33,7 @@
 - **模块 0~6**：租户/组织/用户/应用/品牌管理、OIDC 核心、账密认证、SSO（静默认证 + 单点登出）、双模式验证码。
 - **租户可配置策略**（用户明确诉求）：`AuthPolicy`（`sso_enabled`、`captcha_mode`、`sso_session_ttl`…）、`PasswordPolicy`、`LoginPolicy`，通过 `GET/PUT /api/v1/tenants/{id}/config` 配置，`policy_version` 对账实现即时生效。
 - **模块 7~10 基础能力**：MFA（TOTP + 恢复码）、邮件发送、Casbin RBAC、SDK（OIDC 客户端）、iamctl CLI、审计日志（MQ 异步）+ 通知发送。
-- **193 个测试函数**（gRPC 新增 9 个），全量 `go build` / `go vet` / `go test` 通过。
+- **199 个测试函数**（gRPC 新增 9 个，标准 SCIM 新增 6 个），全量 `go build` / `go vet` / `go test` 通过。
 - **端到端已验证**：PG+Redis 下实测 SSO 开关即时生效、密码策略即时生效、双模式验证码、OIDC discovery、Gin 路径参数解析。
 
 ### 1.3 服务间通信现状（2026-11-28 更新）
@@ -51,7 +51,7 @@ auth-service 与 admin-apiserver 现在通过 **gRPC 同步调用**协作：admi
   - `ValidateToken`：先用 `oidc.KeyManager.VerifyToken` 本地验签（快速路径），再用 `GormStateReader` 查**权威状态**——用户是否 active、实时角色（`role_bindings` + `roles`）、租户 `policy_version`。角色以 DB 为准，**不合并 token 中的旧角色**，避免撤销角色后仍越权。
   - `GetSession`：复用 `sso.RedisStore.Get`，并校验用户仍 active。
   - `CheckUsers`：批量返回 `active` map，查不到的用户一律 false（fail closed）。
-  - 错误码：`TOKEN_MISSING` / `TOKEN_INVALID` / `TOKEN_EXPIRED` / `TENANT_MISSING` / `TENANT_MISMATCH` / `USER_DISABLED` / `STATE_UNAVAILABLE`。
+  - 错误码：`TOKEN_MISSING` / `TOKEN_INVALID` / `TOKEN_EXPIRED` / `TOKEN_REVOKED` / `TENANT_MISSING` / `TENANT_MISMATCH` / `USER_DISABLED` / `STATE_UNAVAILABLE`。
   - 与 HTTP server 并存，共享同一 `db.Store` / Redis / 密钥环；启动时监听，退出时 `GracefulStop()`。
 - **admin-apiserver gRPC Client + Gin 中间件**（`internal/auth/middleware.go`）：
   - 启动 `grpc.NewClient(AUTH_GRPC_ADDR)`（默认 `localhost:18090`，内网 `insecure`，后续可换 TLS），注入 `handler.WithAuth(client)`。
@@ -70,9 +70,29 @@ auth-service 与 admin-apiserver 现在通过 **gRPC 同步调用**协作：admi
 
 ### 2.2 后续增强（非阻塞）
 
-- 当前 access token 未携带 `sid`/`jti`，`ValidateToken` 的用户停用与角色撤销是实时的；**access token 级别的即时撤销**（登出后旧 token 立刻失效）需要给 token 加 `sid`/`jti` 并接 Redis 撤销集合，后续再做。
-- 生产跨机房部署时把 `insecure` 换成 mTLS；当前默认内网明文。
-- gRPC 客户端为懒连接（服务不可用时请求返回 401 `AUTH_UNAVAILABLE`），后续可加健康检查与重试/熔断。
+- **RBAC 策略内存化（后续实现；用户停用即时性退化已确认可接受）**：`packages/go/rbac` 的 Enforcer 已实现并有单测，但生产链路尚未接入；待补 `PolicyStore` GORM 实现、启动预热、MQ `policy.changed` 消费者调用 `Invalidate`、定时版本对账。切换后用户停用 / 角色变更由实时生效退化为秒级最终一致，此退化已获确认（见 `ARCHITECTURE.md` §6.3）。
+- ~~当前 access token 未携带 `sid`/`jti`，access token 级别的即时撤销需要后续再做。~~ **已完成，见 §2.3**（2026-11-28）。
+- ~~生产跨机房部署时把 `insecure` 换成 mTLS；当前默认内网明文。~~ **已完成，见 §2.4**（2026-11-28）。
+- ~~gRPC 客户端为懒连接，后续可加健康检查与重试/熔断。~~ **已完成，见 §2.4**（2026-11-28）。
+
+### 2.3 已完成：access token 即时撤销（2026-11-28）
+
+- **Token claims**：`jti`（每枚 token 唯一，签发时由 `KeyManager.Sign` 自动生成）与 `sid`（关联 SSO Session，`/authorize` 从会话 Cookie 透传到授权码，再注入 access/ID token；Refresh 链路同样保留 sid）。`VerifyToken(ctx, token)` 在验签与 exp 检查后查询撤销状态，新增 `ErrTokenRevoked` / `ErrRevocationUnavailable`。
+- **撤销状态**：`apps/auth-service/internal/oidc/revocation.go` 定义 `RevocationStore`（Redis + Memory 实现），键为 `iam:token-revoked:jti:{jti}`（单点撤销，TTL 覆盖 exp）、`iam:token-revoked:sid:{tenant}:{sid}` 与 `iam:token-revoked:user:{tenant}:{user}`（保存撤销时间点，TTL 1 小时）。验证时按 `iat <= 撤销时间点` 判定，因此撤销前签发的 token 立即失效，撤销后重新登录的 token 不受影响。Redis 故障时 fail closed（`STATE_UNAVAILABLE`）。
+- **触发点**：
+  - `POST /api/v1/sso/logout`：按 Cookie 解析会话用户，撤销 sid + user；同时新增身份校验——只认有效 SSO Cookie 或有效 Bearer Token，`X-User-ID` 必须与之一致，避免伪造头把他人下线。
+  - `POST /oauth2/revoke`（discovery 新增 `revocation_endpoint`）：RFC 7009 风格，按 token claims 撤销 jti/sid/user，失效或无效 token 幂等返回成功。
+  - 管理面停用 / 删除 / 改密（含 SCIM ResetPassword）：`UserService.publish` 经新增 gRPC `RevokeUserTokens` 调 auth-service 写 user 撤销标记；管理 REST 与 SCIM 共用同一 `UserService` 实例。
+- **gRPC**：`AuthService` 新增 `RevokeUserTokens(tenant_id, user_id)`；`ValidateToken` 对撤销 token 返回 `TOKEN_REVOKED`，撤销存储不可用返回 `STATE_UNAVAILABLE`。
+- **测试**：jti 唯一性、jti 单点撤销、sid/user 时间点语义（撤销后新 token 仍可用）、Redis 集成（env `TEST_REDIS_ADDR`）、`/oauth2/revoke` 端点、登出撤销（无 X-User-ID）、伪造 X-User-ID 拒绝、gRPC 错误码映射与 RevokeUserTokens、admin UserService 撤销调用。全 10 个 Go 模块 build/vet/test 与 `pnpm typecheck/build` 通过。
+
+### 2.4 已完成：gRPC mTLS、健康检查与容错（2026-11-28）
+
+- **传输安全**：`grpcserver.ServerCredentials` / `auth.ClientCredentials` 按 env 构造凭据；未配置时退回内网明文（完全向后兼容）。服务端 `AUTH_GRPC_TLS_CERT_FILE` / `AUTH_GRPC_TLS_KEY_FILE` / `AUTH_GRPC_TLS_CLIENT_CA_FILE`（CA 非空即 mTLS），客户端 `ADMIN_AUTH_GRPC_TLS_{CERT,KEY,CA}_FILE` / `ADMIN_AUTH_GRPC_TLS_SERVER_NAME`。TLS 最小版本 1.2。
+- **健康检查**：auth-service 注册标准 `grpc.health.v1.Health`，优雅退出前切 `NOT_SERVING`；admin 侧 `AUTH_GRPC_HEALTH_CHECK=true` 时启动期一次性检查（失败只 warn，不阻塞启动），超时 `AUTH_GRPC_HEALTH_TIMEOUT_MS`。
+- **容错**：`internal/auth.ResilientClient` 包装 AuthServiceClient，仅对 `Unavailable` / `ResourceExhausted` 重试（默认 `AUTH_GRPC_RETRY_MAX=2`，退避 `AUTH_GRPC_RETRY_BACKOFF_MS`），业务拒绝（`valid=false`）绝不重试；三态熔断连续失败达 `AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD` 后快速失败，冷却 `AUTH_GRPC_CIRCUIT_COOLDOWN_MS` 后放行一次探测。HTTP 仍按既有约定返回 401 `AUTH_UNAVAILABLE`。
+- **Helm**：`values.yaml` 与 ConfigMap 增加对应配置键；证书文件需由外部挂载提供。
+- **测试**：凭据半配置/CA 校验、重试耗尽与非瞬时错误不重试、熔断三态与探测、ctx 取消；全量回归通过。
 
 ---
 
@@ -104,7 +124,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 | 项 | 说明 |
 |---|---|
-| SAML/CAS/LDAP/WebAuthn/SCIM | M3 范围 |
+| — | M3 已全部完成：WebAuthn（§4.7）、SAML/CAS/LDAP/社交 IdP + SCIM（§4.8） |
 
 ### 4.1 已完成：组织树权限继承（2026-11-28）
 
@@ -113,7 +133,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - 角色继承：可选 `RoleHierarchyStore`（子角色→父角色）经 Casbin `g` 关系生效，带 visited 集合防环。
 - 可选接口 `OrgTreeStore` / `RoleHierarchyStore` 由 `PolicyStore` 按需实现，未实现时退化为仅精确组织绑定；策略快照按「租户 + 组织作用域」缓存，`Invalidate(tenant)` 清除全部作用域。
 - `org_inheritance_test.go` 新增 11 个测试：精确绑定、向下继承、不继承不外泄、跨分支拒绝、租户级全组织、角色层级、租户/组织作用域隔离、无路径 fail closed、失效重载、继承环终止。10 个 Go 模块 build/vet/test 全量通过。
-- **未覆盖**：尚无生产用 GORM `PolicyStore` 适配器（`permissions` 与 `roles` 之间缺 `role_permissions` 关联表），也未接入 HTTP 中间件；本项只完善引擎语义与测试。
+- ~~**未覆盖**：尚无生产用 GORM `PolicyStore` 适配器，也未接入 HTTP 中间件。~~ **已完成，见 §4.12**（2026-11-28）。
 
 ### 4.2 已完成：审计中心 / Webhook 消费端 worker（2026-11-28）
 
@@ -156,7 +176,133 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - 验证中发现并修复两个真实适配问题：
   1. `GormOrgRepository.ListDescendants` 原先不含自身，与内存仓储/GORM 其他路径语义不一致，已统一为含自身；
   2. `GormUserRepository.ListByOrg` 在 JOIN `user_orgs` 后 `tenant_id` 未限定产生 `Error 1052`，改为显式 `ResolveTenant` + `users.tenant_id` 限定。
-- 至此 HANDOFF §4 待办清单全部完成；后续范围见 ARCHITECTURE §14 的 M3（SAML/CAS/LDAP/社交 IdP、WebAuthn、SCIM 等）。
+- 至此 HANDOFF §4 待办清单全部完成；后续范围见 ARCHITECTURE §14 的 M3（SAML/CAS/LDAP/社交 IdP、SCIM 等）。
+
+### 4.7 已完成：WebAuthn / Passkey（2026-11-28）
+
+- **依赖**：`github.com/go-webauthn/webauthn v0.18.2`（注册/断言协议校验，attestation 默认 `none`），仅新增到 `apps/auth-service` 模块。
+- **数据模型**：`domain.WebAuthnCredential`（固定表名 `webauthn_credentials`，避免 GORM 拆成 `web_authn_credentials`），新增双方言迁移 `000003_webauthn_credentials.{up,down}.sql`：`credential_id` 唯一索引 `(tenant_id, credential_id)` + 用户索引，公钥/attestation 以 JSON 存 `data`，`sign_count`/`last_used_at` 单列。PG18 与 MySQL 26.10 临时库实测升级 + 回滚通过。
+- **服务端**：`apps/auth-service/internal/webauthn`：
+  - `Manager` 编排注册/登录仪式；`SessionStore` 用 Redis `GETDEL` 一次性消费仪式数据（TTL 5 分钟），按 `tenant + ceremony + id` 隔离，禁止跨租户/跨仪式复用；`CredentialStore` 经 `db.Store.Scoped` 强制租户隔离。
+  - 注册：`POST /api/v1/webauthn/register/begin|finish`，**要求有效 SSO Session**，Finish 校验 session.UserID 与当前用户一致、attestation 与 challenge，成功后写凭据并置 `users.mfa_enabled=true`。
+  - 登录：`POST /api/v1/webauthn/login/begin|finish`，按标识查用户，校验断言签名并更新 `sign_count`，成功后创建 SSO Session 并下发 `iam_sso` Cookie（与账密 SSO 登录一致，租户 `SSOEnabled` 关闭时 403）。
+  - 管理：`GET /api/v1/webauthn/credentials`、`DELETE /api/v1/webauthn/credentials/:id`（路径 ID 为 base64url 凭据 ID）。端点经 `CombinedRouter.SetWebAuthn` 挂载。
+  - RP 配置：`WEBAUTHN_RP_ID` / `WEBAUTHN_RP_DISPLAY_NAME` / `WEBAUTHN_RP_ORIGINS`（逗号分隔），默认从 `AUTH_ISSUER` 推导；生产跨域部署必须显式配置 origins。
+- **前端**：`packages/sdk-js` 新增 `webAuthnRegisterBegin/Finish`、`webAuthnLoginBegin/Finish`、凭据列表/删除，以及 `createPasskey()` / `getPasskey()`（base64url ↔ ArrayBuffer 转换）；`apps/pages-web` 新增 `/passkey` 页面（Passkey 登录、绑定、移除），登录页提供入口。所有请求带 `credentials: include` 以携带 SSO Cookie。
+- **测试**：新增 8 个函数——虚拟 ES256 认证器完成真实注册 + 断言 roundtrip、错误 challenge 拒绝、仪式 session 一次性/跨租户与跨仪式隔离、停用用户拒绝、HTTP 端点鉴权与校验、CombinedRouter 分发、PG/MySQL 真实 GORM 仓储（env `TEST_PG_DSN` + `TEST_DB_DRIVER`，默认跳过）。真实仓储测试发现并修复了 GORM 表名复数化问题。全 10 个 Go 模块 build/vet/test 通过，`pnpm typecheck` / `pnpm build` 通过。
+- **限制**：凭据注册依赖已登录 SSO Session（不提供 Shamir 式首次免密注册）；`clone_warning` 未持久化。
+
+### 4.8 已完成：外部 IdP 联邦 + SCIM 2.0（2026-11-28，M3 收尾）
+
+> 概念区分：**CAS / SAML / 社交 IdP（OIDC、GitHub OAuth）** 是登录认证联邦；**LDAP** 是目录查询 + Bind 认证；**SCIM 2.0** 不是认证协议，而是用户/组的身份供应（provisioning）协议，用 Bearer Token 调 REST 做创建、停用、删除。
+
+- **依赖选型**：`github.com/crewjam/saml v0.6.3`（SAML 2.0 SP）、`github.com/go-ldap/ldap/v3 v3.4.15`、`github.com/go-cas/cas`（CAS 2.0 票据响应解析）、`golang.org/x/oauth2`（GitHub OAuth2）。OIDC 社交登录复用 `packages/go/sdk`（zitadel discovery + PKCE + 新增 `Userinfo`）。
+- **数据模型**：新增 `identity_providers` / `scim_tokens` 表与双方言 `000004_federation_scim.{up,down}.sql`；PG18 与 MySQL 26.10 临时库实测升级 + 回滚通过。注意 MySQL 中 `key` 是保留字，迁移已用反引号。
+- **联邦认证（auth-service）**：`internal/federation` 提供统一 `Provider` 适配器与 `Service`：
+  - `oidc`：标准 OIDC 社交登录（Google/Keycloak/企业微信等），PKCE + nonce，userinfo → Claim 映射。
+  - `github`：OAuth2 授权码流程，`/user` + `/user/emails` 读取身份（可用 `api_url/auth_url/token_url` 覆盖便于测试）。
+  - `saml`：SP 自动发起 Redirect 绑定认证，POST ACS 解析签名断言并提取 NameID/属性；`/saml/{key}/metadata` 输出 SP 元数据。SP 密钥支持 `SAML_SP_CERT_FILE` / `SAML_SP_KEY_FILE`，未配置时启动时生成临时密钥（重启后元数据变化）。
+  - `cas`：CAS 2.0 `/login` 跳转 + `/serviceValidate` 验票，state 附在 service URL 上防 CSRF。
+  - `ldap`：POST 用户名/密码，service bind + 过滤搜索 + 用户 DN Bind，过滤器用 `ldap.EscapeFilter` 防注入。
+  - 统一 `FederatedIdentity` → `UserResolver`：`identities(tenant_id, provider, external_id)` 命中即登录；可按邮箱关联已有账号；`jit_provisioning` 开启时自动建号（随机强密码、bcrypt cost 12）。回调成功后创建 SSO Session + `iam_sso` Cookie；`return_to` 仅允许站内相对路径或同源 URL。
+- **端点**：`GET /api/v1/federation/providers`、`GET /api/v1/federation/:key/login`、`POST /api/v1/federation/:key/login`（LDAP）、`GET /api/v1/federation/:key/callback`、`GET /saml/:key/metadata`、`POST /saml/:key/acs`。
+- **管理配置（admin-apiserver）**：`POST/GET/PUT/DELETE /api/v1/identity-providers[/{key}]`（按类型校验配置），`POST/GET/DELETE /api/v1/scim-tokens[/{id}]`（明文 Token 仅创建时返回一次，库里只存 SHA-256 与前缀）。
+- **SCIM 2.0（admin-apiserver）**：`internal/scim` 独立路由 `/scim/v2/*`，Bearer Token 鉴权并从 Token 解析租户（不经 gRPC 管理鉴权）；实现 `ServiceProviderConfig` / `ResourceTypes` / `Schemas`、`Users` 的创建/查询(filter `userName eq` / `emails.value eq`)/PATCH(active、password、displayName、email、phone)/删除、`Groups`（映射组织）的创建/查询/成员增删/删除。用户停用映射为 `suspended`。
+- **配置加密**：`packages/go/platform/secret` 用 AES-256-GCM 加密 `identity_providers.config`，密钥来自 `IDP_ENCRYPTION_KEY`（32 字节 base64 或任意口令经 SHA-256 派生）；管理面写入/读取时透明加解密，认证面读取时解密，旧明文配置兼容。未设置密钥时保持明文（本地开发）。
+- **验证**：OIDC/CAS httptest 全链路、SAML 元数据与重定向、state 一次性、开放重定向防护、SCIM 用户/组生命周期与鉴权均通过；PG 实测 JIT 建号/绑定与 SCIM Token 仓储；真实 admin-apiserver + PG 端到端实测 SCIM 创建(201)→过滤→停用(200)→删除(204)。
+  - **新增测试层**：HTTP 路由单测（联邦 handler / CombinedRouter / IdP 管理端点 / SCIM 独立路由）、AES-GCM 加解密单测、Redis 一次性 state/session 集成测试、MySQL 联邦 JIT 与 SCIM Token 仓储集成测试。
+  - **E2E（env 控制）**：`test-e2e` / `bash scripts/e2e-m3.sh` 运行三项 E2E——真实 PG+Redis 下 WebAuthn 注册/断言/签名计数器、OIDC 联邦登录+JIT 建号+SSO Session、SCIM 用户密码重置/停用/组生命周期。脚本已实测三项通过。
+  - 全 10 个 Go 模块 build/vet/test 与 `pnpm typecheck/build` 通过。
+- **限制**：SAML 未实机对接外部 IdP（用库内元数据解析与签名校验）；LDAP/CAS 未连真实服务器；`IDP_ENCRYPTION_KEY` 轮换后需重新写入已有 Provider 配置。SCIM 的 Group→组织映射与 `bulk/sort/etag` 限制已在 §4.10 标准化改造中解决（`sort`/`bulk` 仍明确不支持）。
+
+### 4.9 下一轮待办状态（2026-11-28 更新）
+
+#### A. 微信 / 支付宝社交登录 Provider（✅ 已完成 2026-11-28，落地见 §4.11）
+
+- **依赖选型**：`github.com/silenceper/wechat/v2`（5.3k stars，Apache-2.0，持续维护）用于微信；`github.com/smartwalle/alipay/v3`（2.1k stars，MIT，持续维护）用于支付宝。支付宝 RSA2 签名/验签不要手写。备选 `github.com/simp-lee/authhub` 覆盖全但 0 stars，仅作接口参考；`markbates/goth` 有 wechat provider 但仓库标注缺维护者且无支付宝。
+- **新增 Provider type**：`wechat_mp`（公众号网页授权 `snsapi_userinfo`）、`wechat_web`（开放平台网站扫码登录）、`alipay`（网站支付宝登录）。接入 `apps/auth-service/internal/federation/providers.go` 的 `Provider` 接口，复用现有 `Service` 的 state/PKCE 式绑定、JIT 建号、`identities` 绑定与 SSO Session 创建链路。
+- **配置**：在 `packages/go/domain/federation.go` 增加 `WeChatMPIdPConfig` / `WeChatWebIdPConfig` / `AlipayIdPConfig`（app_id、secret、scope、sandbox、支付宝公钥/应用公钥证书/根证书路径等）；`admin-apiserver/internal/handler/federation_config.go` 的 `validateProvider` 增加三类校验；配置继续走 `IDP_ENCRYPTION_KEY` 加密。
+- **身份映射**：微信优先 `unionid`（跨应用唯一），无则 `openid` 且 provider key 需带应用维度；支付宝用 `user_id`。统一输出 `FederatedIdentity`，subject/email/phone/displayName/groups 走现有 Claim 映射。
+- **测试**：httptest 模拟微信/支付宝授权与 userinfo 端点，覆盖 Begin→Callback→JIT→SSO 闭环、错误 state、签名失败；新增配置校验单测与 PG/E2E 用例。验收标准：三类 Provider 均可通过 `/api/v1/federation/{key}/login` 完成登录，且无需修改核心 `Service`。
+
+#### B. 标准 SCIM 2.0 实现（Users + Groups，✅ 已完成 2026-11-28，落地见 §4.10）
+
+**现状判定**：当前 `/scim/v2` 是「基本可用子集」，不是 RFC 7643/7644 完整实现。
+- Users：有 CRUD/PATCH/简单 filter，但缺 `externalId`、`meta.created/lastModified/version`、`name` 子字段、`emails/phonenumbers` 完整 `type/display/primary` 语义、`attributes/excludedAttributes`、`PUT` 整体替换、准确分页与错误 `scimType`。
+- Groups：映射到 `orgs`，缺 `externalId`、`members[$ref,type,display]`、嵌套组、完整 `meta`、filter、准确 `totalResults`。
+- `ServiceProviderConfig` 声明的能力与实际行为需重新对齐（未实现的 `bulk/sort/etag` 明确为 false，不返回假 `meta.version`）。
+- 结论：当前可满足简单 HR 同步，但不满足 Okta/Azure AD 等严格 SCIM 客户端的合规校验；应做标准化改造。
+
+**标准范围**（目标：SCIM 2.0 Core，RFC 7642/7643/7644）：
+- 端点：`/ServiceProviderConfig`、`/ResourceTypes`、`/Schemas`、`/Users`、`/Groups`、`/Me`、`/Bulk`（可声明不支持）。
+- 资源：`User`、`Group` 完整核心属性；`schemas` 数组、`id`、`externalId`、`meta{resourceType,location,created,lastModified,version}`。
+- 协议：CRUD、`PUT` 替换、RFC 6902 `PATCH`、`filter`（至少 `eq/co/sw/pr` 与 `and`）、`startIndex/count`、`totalResults`、`attributes/excludedAttributes`、标准错误响应（schema + `scimType` + `status` + `detail`）、`Content-Type: application/scim+json`。
+- 鉴权：保持现有 Bearer Token（OAuth Bearer Token scheme），租户从 Token 解析。
+
+**数据模型与迁移**（双方言 `000005_scim_standard`）：
+- 新增 `scim_groups`（id、tenant_id、external_id、display_name、created_at、updated_at、version）与 `scim_group_members`（tenant_id、group_id、member_id、member_type=user|group），支持嵌套组。
+- 新增 `scim_user_ext`（tenant_id、user_id、external_id、created_at、updated_at、version）保存 SCIM 专属元数据，不改动核心 `users` 登录表；用户身份属性仍以 `users` 为真相源。
+- 旧的「Group→组织」映射保留为兼容开关/迁移脚本，不再作为 SCIM Group 的真相源。
+
+**实现要点**：
+- `apps/admin-apiserver/internal/scim/router.go` 按资源拆分 handler：`users.go` / `groups.go` / `schema.go` / `filter.go` / `errors.go`，避免单文件膨胀。
+- Group 成员返回 `members[{value,$ref,type,display}]`，`type` 为 `User`/`Group`；PATCH `add/remove/replace` 支持嵌套组；删除组时清理成员关系并阻止悬空引用。
+- Users 返回完整 `name`/`emails`/`phoneNumbers` 结构与 `meta`；`active=false` 仍映射 `suspended`；密码改密走管理通道 `ResetPassword`。
+- `ServiceProviderConfig` 如实声明：`patch=true`、`filter=true`、`changePassword=true`、`bulk=false`、`sort=false`、`etag=false`（若后续实现 `meta.version` 再打开 etag）。
+- 标准错误响应统一为 `{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"scimType":...,"status":...,"detail":...}`，错误码映射遵循 RFC 7644 §3.12。
+
+**测试与验收**：
+- 单测：schema/字段完整性、filter 解析、`attributes/excludedAttributes`、PATCH 各操作、分页与 `totalResults`、错误响应 `scimType`。
+- 集成测试：PG/MySQL 下 `scim_groups` / `scim_group_members` / `scim_user_ext` 仓储；嵌套组与用户成员的一致性。
+- E2E：`scripts/e2e-m3.sh` 增加标准 SCIM 流程（创建用户+外部 ID→创建组→加用户/子组→过滤/分页→PUT→DELETE）；正好用 RFC 7644 示例请求做断言。
+- 验收：按 RFC 7644 断言的测试全部通过，标准 SCIM 客户端可发现完整 schema 与正确 `$ref/type`，且现有登录与 SSO 链路不受影响。
+
+### 4.10 已完成：标准 SCIM 2.0（RFC 7643/7644，2026-11-28）
+
+- **数据模型**：`packages/go/domain/scim.go` 新增 `SCIMUserExt`（用户 externalId + version）、`SCIMGroup`、`SCIMGroupMember`（`member_type=User|Group` 支持嵌套组）。用户的身份字段仍以 `users` 为真相源，SCIM 专属元数据独立存储。
+- **迁移**：双方言 `000005_scim_standard.{up,down}.sql` 建 `scim_groups` / `scim_group_members` / `scim_user_ext`；`scim_user_ext.user_id` 带 `ON DELETE CASCADE`（用户被硬删时自动清理扩展行）；externalId 租户内唯一。PG18 与 MySQL 26.10 临时库实测 000001~000005 全量 up → 000005 down → 再 up 均通过。
+- **路由拆分**：原单文件 `internal/scim/router.go`（585 行）拆为 `router.go`（Router/鉴权/路由/资源类型）、`errors.go`（RFC 7644 §3.12 标准错误 + ETag/If-Match）、`filter.go`（filter 解析 + 投影 + 分页）、`schema.go`（发现端点）、`users.go`、`groups.go`。新增 `PUT /Users/:id`、`PUT /Groups/:id`、`/Me`（Token 无用户主体 → 404 `noTarget`）、`/Bulk`（501，SPC 声明不支持）。
+- **协议对齐**：`meta{created,lastModified,version}` + `ETag` 响应头；If-Match 不匹配返回 412 `invalidVers`；filter 支持 `eq/ne/co/sw/ew/pr` 与 `and/or`、括号、URN 前缀属性、点路径；`attributes/excludedAttributes` 投影（schemas/id/externalId/meta 始终返回）；标准错误带 `scimType`；`SPC` 如实声明 `patch/filter/changePassword/etag=true`、`bulk/sort=false`；`Schemas` 列出 User/Group 完整核心属性与子属性。
+- **Groups 存储**：不再映射到 `orgs`，改为独立 `scim_groups` 表；members 输出 `value/$ref/type/display`，`type` 为 `User`/`Group`；PATCH 支持 `displayName`、`externalId`、`members`、`members[value eq "..."]` 的 add/remove/replace；禁止自引用，删除组时清理其持有与被引用的成员关系。
+- **仓储**：`internal/repository/scim_repository.go` 提供 `SCIMGroupRepository` / `SCIMUserExtRepository` 的 GORM 实现（全部经 `Store.Scoped` 租户隔离，externalId 唯一冲突返回 `ErrDuplicateCode`），`memory_scim_repository.go` 提供单测实现。
+- **实机验证发现的缺陷并修复**：
+  1. GORM 链式句柄污染：`Model(&SCIMGroup{})` 后复用同一 `scoped` 删除成员，生成了 `DELETE FROM scim_groups ... group_id = ?`；改为重新获取 scoped 句柄（与 §2 的 `RolesForUser` 同类问题）。
+  2. 用户硬删被 `scim_user_ext` 外键阻止：迁移改为 `ON DELETE CASCADE`。
+- **测试**：新增 5 个标准 HTTP 测试（资源完整 meta、filter/投影、PUT+If-Match、嵌套组与成员 PATCH、错误与发现端点）、PG/MySQL 双方言仓储集成测试（env `TEST_PG_DSN` / `TEST_DB_DRIVER`）、E2E 增加 RFC 7644 断言（externalId、`$ref/type`、PUT 版本递增、externalId filter）。全 10 个 Go 模块 build/vet/test 通过；`scripts/e2e-m3.sh` 的 SCIM 用例在真实 PG 上通过。
+- ~~**限制**：`sort`/`bulk` 未实现；`User.groups` 未填充；核心属性未落表；未实现 `If-None-Match` 与 `not`；Token 不绑定主体。~~ **除 bulk 按 RFC 7644 §3.7 明确声明不支持外，其余均已完成，见 §4.13**（2026-11-28）。
+
+### 4.11 已完成：微信 / 支付宝社交登录 Provider（2026-11-28）
+
+- **Provider**：`apps/auth-service/internal/federation/social_cn.go` 实现 `wechat_mp`（公众号 `snsapi_userinfo`）、`wechat_web`（开放平台扫码 `snsapi_login`）、`alipay`（网站登录）三种适配器；仅在 `service.go` 注册适配器，state 一次性、JIT 建号、`identities` 绑定与 SSO Session 全部复用现有 Service，无需新迁移。
+- **依赖取舍**：支付宝用 `github.com/smartwalle/alipay/v3 v3.2.31`，RSA2 请求签名与响应验签均由 SDK 完成（必须配置支付宝公钥或公钥证书）；微信未引入 `silenceper/wechat/v2`——其授权/API 端点硬编码、`SetHTTPClient` 与 logrus 初始化均为全局状态，无法做多租户 httptest，而该流程本身是简单 REST，改由标准库 `net/http` 实现，支持 `auth_url` / `api_base_url` 覆盖以便测试与私有化部署。
+- **配置**：`packages/go/domain/federation.go` 新增 `WeChatMPIdPConfig` / `WeChatWebIdPConfig` / `AlipayIdPConfig`（app_id、secret、scope、sandbox、支付宝私钥/公钥/证书路径等）；`admin-apiserver/internal/handler/federation_config.go` 的 `validateProvider` 增加三类必填校验；配置仍经 `IDP_ENCRYPTION_KEY` 加密。
+- **身份映射**：微信优先 `unionid`，无则 `openid`（应用维度由 provider key 提供），userinfo 全字段写入 claims 便于 `ClaimMapping` 映射；`snsapi_base` 跳过 userinfo。支付宝以 `user_id` 为 subject，均可通过 `ClaimMapping.Subject` 覆盖。
+- **验证**：5 个 httptest 单测（三类 Begin→Callback→JIT→SSO 闭环、错误 state、微信 API 错误、支付宝签名失败拒绝）与配置校验 5 子用例通过；真实 PG+Redis E2E `TestE2ESocialCNProvidersWithRealInfrastructure`（本地模拟授权端点 + 真实配置读取/JIT/绑定/Session）已通过；auth-service 全模块、domain 模块、admin handler 包 build/vet/test 通过。
+- **限制**：未做真实微信/支付宝账号联调（无凭据）；`wechat_mp` 的 `snsapi_base` 只能拿到 openid；支付宝未配置验签公钥/证书时 SDK 会拒绝响应，属预期安全行为。
+
+### 4.12 已完成：RBAC 生产 PolicyStore 与 HTTP 集成（2026-11-28）
+
+- **迁移**：双方言 `000006_role_permissions.{up,down}.sql` 建 `role_permissions(tenant_id, role_id, permission_id)` 复合主键 + permission 索引；PG18 / MySQL 26.10 临时库实测 up → down → up 通过。
+- **模型与仓储**：`domain.RolePermission` + `apps/admin-apiserver/internal/repository/gorm_policy_store.go` 实现 `rbac.PolicyStore` / `OrgTreeStore` / `RoleHierarchyStore`。分表查询 + 内存组装（避免 JOIN 后 `tenant_id` 歧义），角色/权限统一映射为 code；按组织物化路径继承、`Role.ParentID` 角色层级均生效。
+- **HTTP 接入**：`auth.RequireOrgPermission` + `handler.WithRBAC(...)`（可选，默认不启用，不破坏既有测试）。资源取 `c.FullPath()` 路由模板，组织取 `X-Org-ID` 或路径 `:id`/`:org_id`，action 为小写 method；`superadmin` 放行，checker 报错或返回 false 都 403 fail closed。生产装配已注入 `rbac.New(GormPolicyStore)`。
+- **注意**：策略快照目前无 TTL，`Invalidate(tenant)` 尚无生产调用点；角色/权限/组织变更后需后续补 MQ 失效消费者或定时对账。无种子数据时不授权任何租户级资源（`superadmin` 仍可操作）。
+- **测试**：中间件（头优先/路径回退/拒绝/错误/superadmin）、双方言仓储集成 + `CheckInOrg` 继承与角色层级断言；全量回归通过。
+
+### 4.13 已完成：SCIM 剩余协议缺口（2026-11-28）
+
+- **迁移**：双方言 `000007_scim_gaps.{up,down}.sql`。`users` 新增 `title/user_type/preferred_language/locale/timezone`（`profileUrl` 复用 `avatar_url`）；`scim_tokens.user_id` 可空外键 `ON DELETE SET NULL` + 索引。PG18 / MySQL 26.10 实测升级与回滚通过。
+- **协议**：`sort`（`sortBy/sortOrder`，白名单 + id tie-break，SPC 改为 `supported=true`）、`not` 一元过滤（`not > and > or` 优先级）、`If-None-Match` 条件 GET（304 + ETag）。PATCH 统一递增用户/组版本，组 PATCH 只递增一次（成员变更也会反映到 ETag）。`bulk` 按 RFC 7644 §3.7 如实声明不支持，保持 501。
+- **资源**：`User.groups` 由 `scim_group_members` 反查填充（只读，直接成员，不传递、不映射 orgs）；6 个 Core 属性进入 User 资源、filter、sort、PUT 整体替换与 PATCH。
+- **/Me**：Token 绑定 `user_id` 后返回该用户（含 ETag 与 If-None-Match），未绑定仍 404 `noTarget`。`POST /api/v1/scim-tokens` 必须提供 `user_id` 或由已认证上下文填写，并用 `UserService.Get` 校验主体属于当前租户。
+- **测试**：sort/not、If-None-Match 与 PATCH 版本变化、Core 属性回读、User.groups 只读、/Me 主体、双方言仓储与 E2E（E2E 改为自建用户/租户，迁移要求更新到 000007）。全量回归与 `bash scripts/e2e-m3.sh` 四项通过。
+
+### 4.14 已完成：M4 细粒度 ABAC（2026-11-28）
+
+- **条件引擎**：`packages/go/rbac/abac.go` 定义 `ABACPolicy` / `ABACPolicyStore` 与 JSON 条件树（`all/any/not` + `eq/ne/gt/gte/lt/lte/in/not_in/contains/starts_with/pr`），支持 `${path}` 运行时属性替换（如比较 `resource.owner_id` 与 `user.id`）。`CheckWithAttributes` 先做组织维度 RBAC，再叠加 ABAC：**显式 deny 优先**（高于 RBAC allow 与 ABAC allow），RBAC 已放行则直接通过，否则任一 ABAC allow 命中即放行，默认拒绝。`user.id/tenant.id/org.id/request.*` 由鉴权入参注入，调用方无法伪造。
+- **存储**：双方言 `000008_abac_policies.{up,down}.sql`（PG18 / MySQL 26.10 实测 up → down → up）；`domain.ABACPolicy`；`GormABACPolicyStore` 同时实现管理面 CRUD 与 `rbac.ABACPolicyStore`，`GormPolicyStore` 也透传 ABAC 加载，使同一 Enforcer 同时看到 RBAC + ABAC 策略。策略变更时 `Invalidate(tenantID)` 清快照。
+- **HTTP**：`adminauth.RequireABACPermission` + `handler.WithABAC(repo, engine)`（生产替代 `WithRBAC`，保留后者供兼容）。请求属性含 `request.path/method`、`env.remote_ip`、`resource.owner_id`（来自 `X-Resource-Owner`）与规范化请求头 `headers.*`；superadmin 放行，checker 错误/拒绝均 403 fail closed。
+- **管理端点**：`POST/GET /api/v1/abac-policies`、`GET/PUT/DELETE /api/v1/abac-policies/:id`，租户级；effect 限 allow/deny，conditions 为 JSON 对象，priority 高者优先。
+- **测试**：条件运算符与嵌套、deny 优先、keyMatch2 资源/动作/租户隔离、中间件属性透传与 fail-closed、管理端点 CRUD 与 Invalidate 生效、双方言仓储集成与条件 JSON 往返。全 10 个 Go 模块 build/vet/test、`pnpm typecheck/build`、`bash scripts/e2e-m3.sh` 均通过。
 
 ---
 
@@ -203,6 +349,33 @@ docker build -f deploy/docker/Dockerfile.migrate -t iam/migrate:dev .
 helm lint deploy/helm/iam
 helm install iam deploy/helm/iam -n iam --create-namespace -f deploy/helm/iam/values-private.yaml
 
+# WebAuthn 真实仓储验证（需先执行 000003 迁移）
+cd apps/auth-service
+TEST_PG_DSN='postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable' \
+  go test ./internal/webauthn -run TestGormCredentialStoreIntegration
+# MySQL：TEST_DB_DRIVER=mysql TEST_PG_DSN='root:iam_dev@tcp(127.0.0.1:3306)/iam?parseTime=true'
+
+# 外部 IdP / SCIM 集成测试（需先执行 000004 迁移）
+TEST_PG_DSN='postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable' \
+  go test ./apps/auth-service/internal/federation -run TestGormFederationIntegration
+TEST_PG_DSN='postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable' \
+  go test ./apps/admin-apiserver/internal/repository -run TestSCIMTokenRepositoryIntegration
+
+# 标准 SCIM 仓储集成测试（需先执行 000001~000005；PG / MySQL 双方言）
+TEST_PG_DSN='postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable' \
+  go test ./apps/admin-apiserver/internal/repository -run TestSCIMStandardRepositoryIntegration
+TEST_DB_DRIVER=mysql TEST_PG_DSN='root:iam_dev@tcp(127.0.0.1:3306)/iam?parseTime=true' \
+  go test ./apps/admin-apiserver/internal/repository -run TestSCIMStandardRepositoryIntegration
+
+# M3 端到端测试（PG + Redis 已启动且 000001~000008 已执行）
+bash scripts/e2e-m3.sh
+# 或：make test-e2e（需系统安装 make）
+
+# Redis / MySQL 集成测试
+TEST_REDIS_ADDR=localhost:6379 go test ./apps/auth-service/internal/webauthn ./apps/auth-service/internal/federation -run Integration
+TEST_DB_DRIVER=mysql TEST_PG_DSN='root:iam_dev@tcp(127.0.0.1:3306)/iam_int_test?parseTime=true' \
+  go test ./apps/auth-service/internal/federation -run TestGormFederationIntegration
+
 # 前端本地开发（需先 corepack enable）
 cd D:/Code/projects/iam
 pnpm install
@@ -226,6 +399,8 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | SSO Session | `apps/auth-service/internal/sso/session.go` |
 | 双模式验证码 | `apps/auth-service/internal/captcha/{challenge,image_generator,behavior_generator}.go` |
 | OIDC（jwx) | `apps/auth-service/internal/oidc/{keys,verify,flow}.go` |
+| Token 即时撤销 | `apps/auth-service/internal/oidc/revocation.go`、`apps/auth-service/internal/handler/revocation_handler_test.go` |
+| 管理面撤销适配 | `apps/admin-apiserver/internal/auth/revoker.go` |
 | Gin Router（auth） | `apps/auth-service/internal/handler/{router,oidc_handler,captcha_router}.go` |
 | Gin Router（admin） | `apps/admin-apiserver/internal/handler/router.go` |
 | gRPC 协议与生成代码 | `packages/go/proto/{auth.proto,auth.pb.go,auth_grpc.pb.go}` |
@@ -242,3 +417,21 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | MQ 队列实现 | `packages/go/platform/mq/{memory,rabbitmq,kafka}.go` |
 | Dockerfile / Helm | `deploy/docker/`、`deploy/helm/iam/` |
 | 短信 Provider | `packages/go/platform/sms/{sms,aliyun,noop}.go` |
+| WebAuthn 服务与存储 | `apps/auth-service/internal/webauthn/{service,store,redis_session,gorm_store,config}.go` |
+| WebAuthn HTTP 端点 | `apps/auth-service/internal/handler/webauthn_router.go` |
+| WebAuthn 前端 SDK / 页面 | `packages/sdk-js/src/index.ts`、`apps/pages-web/src/pages/Passkey.tsx` |
+| WebAuthn 迁移 | `migrations/{postgres,mysql}/000003_webauthn_credentials.*` |
+| 联邦认证服务 | `apps/auth-service/internal/federation/{service,providers,store}.go` |
+| 微信/支付宝 Provider | `apps/auth-service/internal/federation/social_cn.go`、`packages/go/domain/federation.go` |
+| 联邦 HTTP 端点 | `apps/auth-service/internal/handler/federation_router.go` |
+| 标准 SCIM 服务端 | `apps/admin-apiserver/internal/scim/{router,errors,filter,schema,users,groups}.go` |
+| 标准 SCIM 数据模型 / 迁移 | `packages/go/domain/scim.go`、`migrations/{postgres,mysql}/000005_scim_standard.*` |
+| 标准 SCIM 仓储 | `apps/admin-apiserver/internal/repository/{scim_repository,memory_scim_repository}.go` |
+| IdP/SCIM 管理端点 | `apps/admin-apiserver/internal/handler/federation_config.go` |
+| IdP/SCIM 迁移 | `migrations/{postgres,mysql}/000004_federation_scim.*` |
+| 配置加密 | `packages/go/platform/secret/secret.go` |
+| RBAC 生产存储 / 授权中间件 | `apps/admin-apiserver/internal/repository/gorm_policy_store.go`、`internal/auth/rbac_middleware.go` |
+| gRPC TLS / 健康检查 / 容错 | `apps/auth-service/internal/grpcserver/credentials.go`、`apps/admin-apiserver/internal/auth/{credentials,health,resilient}.go` |
+| ABAC 条件引擎与决策 | `packages/go/rbac/abac.go` |
+| ABAC 存储 / 中间件 / 端点 | `apps/admin-apiserver/internal/repository/{abac_repository,memory_abac_repository}.go`、`internal/auth/rbac_middleware.go`、`internal/handler/abac_handler.go` |
+| M3 E2E 测试 | `scripts/e2e-m3.sh`、`apps/auth-service/internal/{webauthn,federation}/e2e_test.go`、`apps/auth-service/internal/federation/social_cn_e2e_test.go`、`apps/admin-apiserver/internal/scim/e2e_test.go` |

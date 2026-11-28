@@ -5,6 +5,7 @@ package oidc
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -17,12 +18,13 @@ import (
 
 // KeyManager 管理签名密钥环，支持轮换（多 key 并存，按 kid 区分）。
 type KeyManager struct {
-	mu      sync.RWMutex
-	private map[string]jwk.Key          // kid → 私钥 JWK（签名用）
-	rawPub  map[string]*rsa.PublicKey   // kid → 公钥（验签用，避免 Export 类型问题）
-	public  jwk.Set                     // 公钥集合（JWKS 输出）
-	current string
-	issuer  string
+	mu          sync.RWMutex
+	private     map[string]jwk.Key        // kid → 私钥 JWK（签名用）
+	rawPub      map[string]*rsa.PublicKey // kid → 公钥（验签用，避免 Export 类型问题）
+	public      jwk.Set                   // 公钥集合（JWKS 输出）
+	current     string
+	issuer      string
+	revocations RevocationStore // 可选：设置后 VerifyToken 会检查即时撤销状态
 }
 
 func NewKeyManager(issuer string) *KeyManager {
@@ -107,7 +109,17 @@ type TokenClaims struct {
 	Roles         []string `json:"roles,omitempty"`
 	OrgID         string   `json:"org_id,omitempty"`
 	PolicyVersion int64    `json:"pv,omitempty"`
+	JTI           string   `json:"jti,omitempty"` // token 唯一 ID，用于单点撤销
+	SessionID     string   `json:"sid,omitempty"` // 关联的 SSO Session，用于会话级撤销
 }
+
+// SetRevocationStore 注入撤销状态存储；未注入时只做本地验签（向后兼容）。
+func (m *KeyManager) SetRevocationStore(store RevocationStore) {
+	m.revocations = store
+}
+
+// RevocationStore 返回当前注入的撤销存储（便于 HTTP 层撤销 token）。
+func (m *KeyManager) RevocationStore() RevocationStore { return m.revocations }
 
 // Sign 签发 RS256 JWT，jwx 自动处理签名与 kid header。
 func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error) {
@@ -125,6 +137,13 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	if claims.Expires == 0 {
 		claims.Expires = now.Add(ttl).Unix()
 	}
+	if claims.JTI == "" {
+		buf := make([]byte, 24)
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		claims.JTI = base64.RawURLEncoding.EncodeToString(buf)
+	}
 
 	tok := jwt.New()
 	// aud 必须是 []string，jwx 的 Audience() 读取的是列表类型
@@ -133,10 +152,22 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 		"aud": []string{claims.Audience},
 		"exp": claims.Expires, "iat": claims.IssuedAt,
 	}
-	if claims.TenantID != "" { values["tid"] = claims.TenantID }
-	if claims.OrgID != "" { values["org_id"] = claims.OrgID }
-	if claims.PolicyVersion > 0 { values["pv"] = claims.PolicyVersion }
-	if len(claims.Roles) > 0 { values["roles"] = claims.Roles }
+	if claims.TenantID != "" {
+		values["tid"] = claims.TenantID
+	}
+	if claims.OrgID != "" {
+		values["org_id"] = claims.OrgID
+	}
+	if claims.PolicyVersion > 0 {
+		values["pv"] = claims.PolicyVersion
+	}
+	if len(claims.Roles) > 0 {
+		values["roles"] = claims.Roles
+	}
+	values["jti"] = claims.JTI
+	if claims.SessionID != "" {
+		values["sid"] = claims.SessionID
+	}
 	for k, v := range values {
 		if err := tok.Set(k, v); err != nil {
 			return "", err

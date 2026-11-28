@@ -14,9 +14,11 @@ import { LoginPage } from "./pages/Login";
 import { RegisterPage } from "./pages/Register";
 import { ForgotPasswordPage } from "./pages/ForgotPassword";
 import { MfaPage } from "./pages/Mfa";
+import { PasskeyPage } from "./pages/Passkey";
+import { I18nProvider } from "./i18n";
 import type { PageKey } from "./types";
 
-const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "mfa"];
+const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "mfa", "passkey"];
 
 function currentPage(): PageKey {
   const params = new URLSearchParams(window.location.search);
@@ -102,15 +104,18 @@ export function App() {
   const pageProps = { client, brand, config, navigate };
 
   return (
-    <BrandShell
-      brand={brand}
-      resolved={resolved}
-      onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
-    >
-      {page === "register" ? <RegisterPage {...pageProps} /> : null}
-      {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
-      {page === "mfa" ? <MfaPage {...pageProps} /> : null}
-      {page === "login" ? <LoginPage {...pageProps} /> : null}
-    </BrandShell>
+    <I18nProvider brandLocales={brand.locale}>
+      <BrandShell
+        brand={brand}
+        resolved={resolved}
+        onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
+      >
+        {page === "register" ? <RegisterPage {...pageProps} /> : null}
+        {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
+        {page === "mfa" ? <MfaPage {...pageProps} /> : null}
+        {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
+        {page === "login" ? <LoginPage {...pageProps} /> : null}
+      </BrandShell>
+    </I18nProvider>
   );
 }

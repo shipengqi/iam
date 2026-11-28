@@ -19,9 +19,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AuthService_ValidateToken_FullMethodName = "/iam.auth.v1.AuthService/ValidateToken"
-	AuthService_GetSession_FullMethodName    = "/iam.auth.v1.AuthService/GetSession"
-	AuthService_CheckUsers_FullMethodName    = "/iam.auth.v1.AuthService/CheckUsers"
+	AuthService_ValidateToken_FullMethodName    = "/iam.auth.v1.AuthService/ValidateToken"
+	AuthService_GetSession_FullMethodName       = "/iam.auth.v1.AuthService/GetSession"
+	AuthService_CheckUsers_FullMethodName       = "/iam.auth.v1.AuthService/CheckUsers"
+	AuthService_RevokeUserTokens_FullMethodName = "/iam.auth.v1.AuthService/RevokeUserTokens"
 )
 
 // AuthServiceClient is the client API for AuthService service.
@@ -36,6 +37,8 @@ type AuthServiceClient interface {
 	GetSession(ctx context.Context, in *GetSessionRequest, opts ...grpc.CallOption) (*GetSessionResponse, error)
 	// CheckUsers 批量查询用户在指定租户下是否处于可用状态。
 	CheckUsers(ctx context.Context, in *CheckUsersRequest, opts ...grpc.CallOption) (*CheckUsersResponse, error)
+	// RevokeUserTokens 立即撤销指定用户在租户下的所有 access token（登出/改密/停用）。
+	RevokeUserTokens(ctx context.Context, in *RevokeUserTokensRequest, opts ...grpc.CallOption) (*RevokeUserTokensResponse, error)
 }
 
 type authServiceClient struct {
@@ -76,6 +79,16 @@ func (c *authServiceClient) CheckUsers(ctx context.Context, in *CheckUsersReques
 	return out, nil
 }
 
+func (c *authServiceClient) RevokeUserTokens(ctx context.Context, in *RevokeUserTokensRequest, opts ...grpc.CallOption) (*RevokeUserTokensResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeUserTokensResponse)
+	err := c.cc.Invoke(ctx, AuthService_RevokeUserTokens_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuthServiceServer is the server API for AuthService service.
 // All implementations must embed UnimplementedAuthServiceServer
 // for forward compatibility.
@@ -88,6 +101,8 @@ type AuthServiceServer interface {
 	GetSession(context.Context, *GetSessionRequest) (*GetSessionResponse, error)
 	// CheckUsers 批量查询用户在指定租户下是否处于可用状态。
 	CheckUsers(context.Context, *CheckUsersRequest) (*CheckUsersResponse, error)
+	// RevokeUserTokens 立即撤销指定用户在租户下的所有 access token（登出/改密/停用）。
+	RevokeUserTokens(context.Context, *RevokeUserTokensRequest) (*RevokeUserTokensResponse, error)
 	mustEmbedUnimplementedAuthServiceServer()
 }
 
@@ -106,6 +121,9 @@ func (UnimplementedAuthServiceServer) GetSession(context.Context, *GetSessionReq
 }
 func (UnimplementedAuthServiceServer) CheckUsers(context.Context, *CheckUsersRequest) (*CheckUsersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CheckUsers not implemented")
+}
+func (UnimplementedAuthServiceServer) RevokeUserTokens(context.Context, *RevokeUserTokensRequest) (*RevokeUserTokensResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeUserTokens not implemented")
 }
 func (UnimplementedAuthServiceServer) mustEmbedUnimplementedAuthServiceServer() {}
 func (UnimplementedAuthServiceServer) testEmbeddedByValue()                     {}
@@ -182,6 +200,24 @@ func _AuthService_CheckUsers_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuthService_RevokeUserTokens_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeUserTokensRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).RevokeUserTokens(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AuthService_RevokeUserTokens_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).RevokeUserTokens(ctx, req.(*RevokeUserTokensRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuthService_ServiceDesc is the grpc.ServiceDesc for AuthService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -200,6 +236,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CheckUsers",
 			Handler:    _AuthService_CheckUsers_Handler,
+		},
+		{
+			MethodName: "RevokeUserTokens",
+			Handler:    _AuthService_RevokeUserTokens_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

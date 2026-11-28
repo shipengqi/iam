@@ -12,6 +12,8 @@ service AuthService {
   rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
   // CheckUsers 批量查询用户在指定租户下是否处于可用状态。
   rpc CheckUsers(CheckUsersRequest) returns (CheckUsersResponse);
+  // RevokeUserTokens 立即撤销指定用户在租户下的所有 access token（登出/改密/停用）。
+  rpc RevokeUserTokens(RevokeUserTokensRequest) returns (RevokeUserTokensResponse);
 }
 
 message ValidateTokenRequest {
@@ -46,4 +48,13 @@ message CheckUsersRequest {
 
 message CheckUsersResponse {
   map<string, bool> active = 1;
+}
+
+message RevokeUserTokensRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+message RevokeUserTokensResponse {
+  bool revoked = 1;
 }

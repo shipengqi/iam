@@ -1,0 +1,105 @@
+package handler_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/rbac"
+)
+
+type abacTestStore struct {
+	*repository.MemoryABACPolicyStore
+}
+
+func (s *abacTestStore) LoadPolicies(context.Context, string) ([]rbac.Policy, error) {
+	return nil, nil
+}
+func (s *abacTestStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
+	return nil, nil
+}
+
+func abacRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-ID", "t_abac")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func TestABACPolicyEndpointsAndEnforcerInvalidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := repository.NewMemoryABACPolicyStore()
+	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
+	// 管理端点由 superadmin 操作；策略判定直接调用 Enforcer 验证。
+	authContext := func(r *handler.Router) {
+		r.Engine().Use(func(c *gin.Context) {
+			ctx := domain.WithTenant(domain.WithUser(context.Background(), "u1"), "t_abac")
+			c.Request = c.Request.WithContext(ctx)
+			c.Set(adminauth.CtxUserID, "u1")
+			c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
+			c.Next()
+		})
+	}
+	router := handler.NewRouter(nil, nil, nil, authContext, handler.WithABAC(repo, engine))
+
+	body := `{"name":"owner-get","effect":"allow","resource":"/api/v1/orders/*","action":"get","conditions":{"attr":"resource.owner_id","op":"eq","value":"${user.id}"},"priority":10,"enabled":true}`
+	w := abacRequest(router, http.MethodPost, "/api/v1/abac-policies", body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: status=%d body=%s", w.Code, w.Body.String())
+	}
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Data.ID == "" {
+		t.Fatalf("decode create: %v %s", err, w.Body.String())
+	}
+
+	allowed, err := engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get",
+		map[string]any{"resource": map[string]any{"owner_id": "u1"}})
+	if err != nil || !allowed {
+		t.Fatalf("owner should be allowed: %v %v", allowed, err)
+	}
+	allowed, err = engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get",
+		map[string]any{"resource": map[string]any{"owner_id": "other"}})
+	if err != nil || allowed {
+		t.Fatalf("non-owner should be denied: %v %v", allowed, err)
+	}
+
+	w = abacRequest(router, http.MethodGet, "/api/v1/abac-policies", "")
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(created.Data.ID)) {
+		t.Fatalf("list: status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// 改为 deny 后，原先放行的用户应立即被拒绝（验证 Invalidate）。
+	denyBody := `{"name":"owner-get","effect":"deny","resource":"/api/v1/orders/*","action":"get","conditions":{"attr":"resource.owner_id","op":"eq","value":"${user.id}"},"priority":10,"enabled":true}`
+	w = abacRequest(router, http.MethodPut, "/api/v1/abac-policies/"+created.Data.ID, denyBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update: status=%d body=%s", w.Code, w.Body.String())
+	}
+	allowed, err = engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get",
+		map[string]any{"resource": map[string]any{"owner_id": "u1"}})
+	if err != nil || allowed {
+		t.Fatalf("deny policy should apply after invalidation: %v %v", allowed, err)
+	}
+
+	w = abacRequest(router, http.MethodDelete, "/api/v1/abac-policies/"+created.Data.ID, "")
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("delete: status=%d body=%s", w.Code, w.Body.String())
+	}
+	allowed, err = engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get", nil)
+	if err != nil || allowed {
+		t.Fatalf("policy removed should deny: %v %v", allowed, err)
+	}
+}

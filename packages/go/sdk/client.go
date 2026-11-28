@@ -108,6 +108,31 @@ func (c *Client) Exchange(ctx context.Context, code, codeVerifier string) (*Toke
 	return c.requestToken(ctx, form)
 }
 
+// Userinfo 用 Access Token 读取标准 userinfo 端点。
+func (c *Client) Userinfo(ctx context.Context, accessToken string) (map[string]any, error) {
+	if c.discovery.UserinfoEndpoint == "" {
+		return nil, errors.New("sdk: userinfo endpoint not advertised")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.discovery.UserinfoEndpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("sdk: userinfo failed (%d)", resp.StatusCode)
+	}
+	var claims map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
 // Refresh 用 Refresh Token 轮换获取新 Token。
 func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenResponse, error) {
 	form := url.Values{}

@@ -2,22 +2,29 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // UserService 处理用户生命周期业务逻辑。
 type UserService struct {
-	repo         repository.UserRepository
-	orgRepo      repository.OrgRepository
+	repo           repository.UserRepository
+	orgRepo        repository.OrgRepository
 	passwordPolicy PasswordPolicy
 	eventPublisher EventPublisher // 可为 nil
+	tokenRevoker   TokenRevoker   // 可为 nil：改密/停用/删除后调用 auth-service 撤销 token
+}
+
+// TokenRevoker 由 auth-service gRPC 客户端实现：用户变更时撤销其全部 access token。
+type TokenRevoker interface {
+	RevokeUserTokens(ctx context.Context, tenantID, userID string) error
 }
 
 // EventPublisher 用于发布用户变更事件（停用/删除/改绑时通知各实例清会话）。
@@ -34,6 +41,7 @@ func NewUserService(repo repository.UserRepository, orgRepo repository.OrgReposi
 
 func (s *UserService) SetEventPublisher(p EventPublisher) { s.eventPublisher = p }
 func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p }
+func (s *UserService) SetTokenRevoker(r TokenRevoker)     { s.tokenRevoker = r }
 
 var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
 
@@ -88,16 +96,22 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 
 	now := time.Now().UTC()
 	u := &domain.User{
-		ID:           newID("u"),
-		TenantID:     tenantFromContext(ctx),
-		Username:     username,
-		Phone:        phone,
-		Email:        email,
-		PasswordHash: hash,
-		DisplayName:  strings.TrimSpace(in.DisplayName),
-		Status:       "active",
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:                newID("u"),
+		TenantID:          tenantFromContext(ctx),
+		Username:          username,
+		Phone:             phone,
+		Email:             email,
+		PasswordHash:      hash,
+		DisplayName:       strings.TrimSpace(in.DisplayName),
+		AvatarURL:         strings.TrimSpace(in.AvatarURL),
+		Title:             strings.TrimSpace(in.Title),
+		UserType:          strings.TrimSpace(in.UserType),
+		PreferredLanguage: strings.TrimSpace(in.PreferredLanguage),
+		Locale:            strings.TrimSpace(in.Locale),
+		Timezone:          strings.TrimSpace(in.Timezone),
+		Status:            "active",
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	if u.DisplayName == "" {
 		u.DisplayName = username
@@ -163,6 +177,21 @@ func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput)
 	}
 	if in.AvatarURL != nil {
 		u.AvatarURL = strings.TrimSpace(*in.AvatarURL)
+	}
+	if in.Title != nil {
+		u.Title = strings.TrimSpace(*in.Title)
+	}
+	if in.UserType != nil {
+		u.UserType = strings.TrimSpace(*in.UserType)
+	}
+	if in.PreferredLanguage != nil {
+		u.PreferredLanguage = strings.TrimSpace(*in.PreferredLanguage)
+	}
+	if in.Locale != nil {
+		u.Locale = strings.TrimSpace(*in.Locale)
+	}
+	if in.Timezone != nil {
+		u.Timezone = strings.TrimSpace(*in.Timezone)
 	}
 	u.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, u); err != nil {
@@ -256,6 +285,31 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 	return nil
 }
 
+// ResetPassword 是管理通道（SCIM/管理员）改密，不校验旧密码。
+func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string) error {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return err
+	}
+	if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
+		return err
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	u.PasswordHash = hash
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return err
+	}
+	s.publish(ctx, u, "password_reset")
+	return nil
+}
+
 // BindPhone / BindEmail 改绑标识。调用方（Handler）应先完成验证码校验。
 func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.User, error) {
 	phone = strings.TrimSpace(phone)
@@ -342,7 +396,9 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 		bindings = append(bindings, domain.UserOrg{
 			TenantID: tenantFromContext(ctx), UserID: userID, OrgID: orgID, IsPrimary: i == 0,
 		})
-		if i == 0 { primarySet = true }
+		if i == 0 {
+			primarySet = true
+		}
 	}
 	if len(bindings) > 0 && !primarySet {
 		return nil, response.NewAPIError(response.CodeValidation, "primary org required", nil)
@@ -357,19 +413,38 @@ func (s *UserService) publish(ctx context.Context, u *domain.User, action string
 	if s.eventPublisher != nil {
 		_ = s.eventPublisher.PublishUserChanged(ctx, u.TenantID, u.ID, action)
 	}
+	// 这些动作都会让已签发的 token 失去继续使用的合理性，立即撤销（gRPC 调用）。
+	switch action {
+	case "suspended", "deleted", "password_changed", "password_reset":
+		if s.tokenRevoker != nil {
+			if err := s.tokenRevoker.RevokeUserTokens(ctx, u.TenantID, u.ID); err != nil {
+				slog.Warn("revoke user tokens failed", "error", err, "tenant", u.TenantID, "user", u.ID, "action", action)
+			}
+		}
+	}
 }
 
 type UserCreateInput struct {
-	Username    string   `json:"username,omitempty"`
-	Phone       string   `json:"phone,omitempty"`
-	Email       string   `json:"email,omitempty"`
-	Password    string   `json:"password"`
-	DisplayName string   `json:"display_name,omitempty"`
-	AvatarURL   string   `json:"avatar_url,omitempty"`
-	OrgIDs      []string `json:"org_ids,omitempty"`
+	Username          string   `json:"username,omitempty"`
+	Phone             string   `json:"phone,omitempty"`
+	Email             string   `json:"email,omitempty"`
+	Password          string   `json:"password"`
+	DisplayName       string   `json:"display_name,omitempty"`
+	AvatarURL         string   `json:"avatar_url,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	UserType          string   `json:"user_type,omitempty"`
+	PreferredLanguage string   `json:"preferred_language,omitempty"`
+	Locale            string   `json:"locale,omitempty"`
+	Timezone          string   `json:"timezone,omitempty"`
+	OrgIDs            []string `json:"org_ids,omitempty"`
 }
 
 type UserUpdateInput struct {
-	DisplayName *string `json:"display_name,omitempty"`
-	AvatarURL   *string `json:"avatar_url,omitempty"`
+	DisplayName       *string `json:"display_name,omitempty"`
+	AvatarURL         *string `json:"avatar_url,omitempty"`
+	Title             *string `json:"title,omitempty"`
+	UserType          *string `json:"user_type,omitempty"`
+	PreferredLanguage *string `json:"preferred_language,omitempty"`
+	Locale            *string `json:"locale,omitempty"`
+	Timezone          *string `json:"timezone,omitempty"`
 }

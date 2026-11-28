@@ -1,6 +1,7 @@
 package oidc_test
 
 import (
+	"context"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -71,7 +72,9 @@ func TestSignAndVerify(t *testing.T) {
 	}
 
 	// 用 JWKS 公钥验签
-	var header struct{ Kid string `json:"kid"` }
+	var header struct {
+		Kid string `json:"kid"`
+	}
 	hb, _ := base64.RawURLEncoding.DecodeString(parts[0])
 	json.Unmarshal(hb, &header)
 	pub, ok := km.GetKey(header.Kid)
@@ -85,7 +88,7 @@ func TestSignAndVerify(t *testing.T) {
 	}
 
 	// 验证 claims：用 VerifyToken（正确解析 aud 数组等标准格式）
-	claims, err := km.VerifyToken(token)
+	claims, err := km.VerifyToken(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +108,9 @@ func TestKeyRotationKeepsOldKeys(t *testing.T) {
 		t.Fatal("rotation should produce new kid")
 	}
 	data, _ := km.JWKS()
-	var jwks struct{ Keys []struct{ Kid string } `json:"keys"` }
+	var jwks struct {
+		Keys []struct{ Kid string } `json:"keys"`
+	}
 	json.Unmarshal(data, &jwks)
 	if len(jwks.Keys) != 2 {
 		t.Fatalf("old key should be retained, keys = %d", len(jwks.Keys))

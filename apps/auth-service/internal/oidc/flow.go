@@ -21,23 +21,24 @@ type CodeStore interface {
 
 // RefreshStore 存储 refresh token（轮换 + 重放检测），生产可用 Redis。
 type RefreshStore interface {
-	Save(ctx context.Context, token, userID, tenantID, clientID string, policyVersion int64, ttl time.Duration) error
-	// Rotate 校验旧 token 并轮换；返回新 token 与用户信息。
-	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID string, policyVersion int64, err error)
+	Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string, policyVersion int64, ttl time.Duration) error
+	// Rotate 校验旧 token 并轮换；返回新 token 与用户信息（含关联 SSO Session）。
+	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion int64, err error)
 	// Revoke 撤销 token（重放检测触发时撤销整个家族）。
 	Revoke(ctx context.Context, token string) error
 }
 
 // AuthRequest 是 /authorize 的参数集合。
 type AuthRequest struct {
-	ClientID     string
-	RedirectURI  string
-	Scope        string
-	State        string
-	Nonce        string
+	ClientID      string
+	RedirectURI   string
+	Scope         string
+	State         string
+	Nonce         string
 	CodeChallenge string
-	ResponseType string
-	TenantID     string
+	ResponseType  string
+	TenantID      string
+	SessionID     string // 签发授权码时关联的 SSO Session（用于 token 撤销）
 }
 
 // Validate 校验授权请求参数。
@@ -84,11 +85,11 @@ func VerifyPKCE(verifier, challenge string) bool {
 
 // Flow 编排授权码流程。
 type Flow struct {
-	codes    CodeStore
-	refresh  RefreshStore
-	keys     *KeyManager
-	codeTTL  time.Duration
-	accessTTL time.Duration
+	codes      CodeStore
+	refresh    RefreshStore
+	keys       *KeyManager
+	codeTTL    time.Duration
+	accessTTL  time.Duration
 	refreshTTL time.Duration
 }
 
@@ -140,16 +141,16 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if !VerifyPKCE(verifier, req.CodeChallenge) {
 		return nil, errors.New("oidc: PKCE verification failed")
 	}
-	return f.issueTokens(ctx, userID, req.TenantID, clientID, req.Scope, req.Nonce)
+	return f.issueTokens(ctx, userID, req.TenantID, clientID, req.SessionID)
 }
 
 // Refresh 用 refresh token 轮换获取新 token。
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
-	newToken, userID, tenantID, clientID, pv, err := f.refresh.Rotate(ctx, token)
+	newToken, userID, tenantID, clientID, sid, pv, err := f.refresh.Rotate(ctx, token)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: refresh failed: %w", err)
 	}
-	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, newToken, pv)
+	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, sid, newToken, pv)
 }
 
 // TokenResponse 是 /token 端点响应。
@@ -162,26 +163,28 @@ type TokenResponse struct {
 	Scope        string `json:"scope,omitempty"`
 }
 
-func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, scope, nonce string) (*TokenResponse, error) {
+func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sessionID string) (*TokenResponse, error) {
 	refreshToken, err := randomToken()
 	if err != nil {
 		return nil, err
 	}
-	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, 0, f.refreshTTL); err != nil {
+	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, sessionID, 0, f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, refreshToken, 0)
+	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, sessionID, refreshToken, 0)
 }
 
-func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, refreshToken string, pv int64) (*TokenResponse, error) {
+func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
+		SessionID: sessionID,
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
 	}
 	idToken, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
+		SessionID: sessionID,
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
@@ -241,23 +244,23 @@ type MemoryRefreshStore struct {
 	used   map[string]bool // 重放检测
 }
 type refreshEntry struct {
-	userID, tenantID, clientID string
-	policyVersion              int64
-	exp                        time.Time
+	userID, tenantID, clientID, sessionID string
+	policyVersion                         int64
+	exp                                   time.Time
 }
 
 func NewMemoryRefreshStore() *MemoryRefreshStore {
 	return &MemoryRefreshStore{tokens: map[string]refreshEntry{}, used: map[string]bool{}}
 }
 
-func (s *MemoryRefreshStore) Save(ctx context.Context, token, userID, tenantID, clientID string, pv int64, ttl time.Duration) error {
+func (s *MemoryRefreshStore) Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string, pv int64, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tokens[token] = refreshEntry{userID, tenantID, clientID, pv, time.Now().Add(ttl)}
+	s.tokens[token] = refreshEntry{userID, tenantID, clientID, sessionID, pv, time.Now().Add(ttl)}
 	return nil
 }
 
-func (s *MemoryRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID string, pv int64, err error) {
+func (s *MemoryRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, pv int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.tokens[token]
@@ -270,18 +273,18 @@ func (s *MemoryRefreshStore) Rotate(ctx context.Context, token string) (newToken
 				}
 			}
 		}
-		return "", "", "", "", 0, errors.New("refresh token replay detected")
+		return "", "", "", "", "", 0, errors.New("refresh token replay detected")
 	}
 	if !ok || time.Now().After(entry.exp) {
-		return "", "", "", "", 0, errors.New("refresh token not found or expired")
+		return "", "", "", "", "", 0, errors.New("refresh token not found or expired")
 	}
 	s.used[token] = true
 	newToken, err = randomToken()
 	if err != nil {
-		return "", "", "", "", 0, err
+		return "", "", "", "", "", 0, err
 	}
 	s.tokens[newToken] = entry
-	return newToken, entry.userID, entry.tenantID, entry.clientID, entry.policyVersion, nil
+	return newToken, entry.userID, entry.tenantID, entry.clientID, entry.sessionID, entry.policyVersion, nil
 }
 
 func (s *MemoryRefreshStore) Revoke(ctx context.Context, token string) error {

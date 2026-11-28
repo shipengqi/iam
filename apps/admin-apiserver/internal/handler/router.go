@@ -9,17 +9,23 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
-	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 // Router 注册所有管理端点。
 type Router struct {
-	engine    *gin.Engine
-	tenantSvc *service.TenantService
-	orgSvc    *service.OrgService
-	userSvc   *service.UserService
+	engine     *gin.Engine
+	tenantSvc  *service.TenantService
+	orgSvc     *service.OrgService
+	userSvc    *service.UserService
+	idpRepo    repository.IdentityProviderRepository
+	tokenRepo  repository.SCIMTokenRepository
+	abacRepo   repository.ABACPolicyRepository
+	abacEngine *rbac.Enforcer
 }
 
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
@@ -30,6 +36,27 @@ func WithAuth(validator adminauth.TokenValidator) RouterOption {
 	return func(r *Router) {
 		if validator != nil {
 			r.engine.Use(adminauth.New(validator).Handler())
+		}
+	}
+}
+
+// WithRBAC 启用组织维度授权；需在 WithAuth 之后注入，依赖其写入的用户/角色上下文。
+func WithRBAC(checker adminauth.PermissionChecker) RouterOption {
+	return func(r *Router) {
+		if checker != nil {
+			r.engine.Use(adminauth.RequireOrgPermission(checker))
+		}
+	}
+}
+
+// WithABAC 启用属性策略授权并提供 /api/v1/abac-policies 管理端点。
+// 传入的 Enforcer 同时用于所有租户级请求的 CheckWithAttributes 判定。
+func WithABAC(repo repository.ABACPolicyRepository, engine *rbac.Enforcer) RouterOption {
+	return func(r *Router) {
+		r.abacRepo = repo
+		r.abacEngine = engine
+		if engine != nil {
+			r.engine.Use(adminauth.RequireABACPermission(engine))
 		}
 	}
 }
@@ -48,6 +75,9 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	r.register()
 	return r
 }
+
+// Engine 暴露底层 gin.Engine，便于测试注入前置上下文中间件。
+func (r *Router) Engine() *gin.Engine { return r.engine }
 
 // ServeHTTP 委托给 gin.Engine，保持 http.Handler 契约（测试可直接用 httptest）。
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -86,6 +116,22 @@ func (r *Router) register() {
 	r.engine.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
 	r.engine.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
 	r.engine.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
+
+	// 外部 IdP 配置与 SCIM Token（租户级）
+	r.engine.POST("/api/v1/identity-providers", r.createIdP)
+	r.engine.GET("/api/v1/identity-providers", r.listIdPs)
+	r.engine.PUT("/api/v1/identity-providers/:key", r.updateIdP)
+	r.engine.DELETE("/api/v1/identity-providers/:key", r.deleteIdP)
+	r.engine.POST("/api/v1/scim-tokens", r.createSCIMToken)
+	r.engine.GET("/api/v1/scim-tokens", r.listSCIMTokens)
+	r.engine.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)
+
+	// ABAC 策略管理（租户级）
+	r.engine.POST("/api/v1/abac-policies", r.createABACPolicy)
+	r.engine.GET("/api/v1/abac-policies", r.listABACPolicies)
+	r.engine.GET("/api/v1/abac-policies/:id", r.getABACPolicy)
+	r.engine.PUT("/api/v1/abac-policies/:id", r.updateABACPolicy)
+	r.engine.DELETE("/api/v1/abac-policies/:id", r.deleteABACPolicy)
 }
 
 // tenantContext 解析租户上下文：鉴权中间件注入的 tid 优先，
@@ -304,85 +350,143 @@ func (r *Router) deleteOrg(c *gin.Context) {
 func (r *Router) createUser(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in service.UserCreateInput
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.Create(ctx, in)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.Created(w, u)
 }
 
 func (r *Router) getUser(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.Get(ctx, c.Param("id"))
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, u)
 }
 
 func (r *Router) listUsers(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	offset, limit := parsePage(req)
 	list, err := r.userSvc.List(ctx, offset, limit)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, list)
 }
 
 func (r *Router) updateUser(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in service.UserUpdateInput
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.Update(ctx, c.Param("id"), in)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, u)
 }
 
 func (r *Router) setUserStatus(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in struct {
 		Status string `json:"status"`
 	}
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.SetStatus(ctx, c.Param("id"), in.Status)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, u)
 }
 
 func (r *Router) unlockUser(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.Unlock(ctx, c.Param("id"))
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, u)
 }
 
 func (r *Router) deleteUser(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
-	if err := r.userSvc.Delete(ctx, c.Param("id")); err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if err := r.userSvc.Delete(ctx, c.Param("id")); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.NoContent(w)
 }
 
 func (r *Router) changeUserPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
 	}
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	if err := r.userSvc.ChangePassword(ctx, c.Param("id"), in.OldPassword, in.NewPassword); err != nil {
-		response.Fail(w, err); return
+		response.Fail(w, err)
+		return
 	}
 	response.OK(w, map[string]string{"message": "password changed"})
 }
@@ -390,53 +494,98 @@ func (r *Router) changeUserPassword(c *gin.Context) {
 func (r *Router) bindUserPhone(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
-	var in struct { Phone string `json:"phone"` }
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		Phone string `json:"phone"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.BindPhone(ctx, c.Param("id"), in.Phone)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, u)
 }
 
 func (r *Router) bindUserEmail(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
-	var in struct { Email string `json:"email"` }
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.userSvc.BindEmail(ctx, c.Param("id"), in.Email)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, u)
 }
 
 func (r *Router) setUserOrgs(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
-	var in struct { OrgIDs []string `json:"org_ids"` }
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		OrgIDs []string `json:"org_ids"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	bindings, err := r.userSvc.SetOrgs(ctx, c.Param("id"), in.OrgIDs)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, bindings)
 }
 
 func (r *Router) getUserOrgs(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	// 直接通过仓储查询，service 层无对应只读方法
 	// 注：此处用 List 的副作用不适用，故在 service 增加 GetUserOrgs
 	bindings, err := r.userSvc.GetUserOrgs(ctx, c.Param("id"))
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, bindings)
 }
 
 func (r *Router) listOrgUsers(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	offset, limit := parsePage(req)
 	list, err := r.userSvc.ListByOrg(ctx, c.Param("id"), offset, limit)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.OK(w, list)
 }

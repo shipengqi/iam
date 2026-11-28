@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import type { PageProps } from "../types";
 import type { PublicTenantConfig } from "@iam/sdk-js";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
+import { useI18n } from "../i18n";
 
 function passwordStrength(password: string, policy: PublicTenantConfig["password"] | undefined): number {
   if (!policy || !password) return 0;
@@ -18,6 +19,7 @@ function passwordStrength(password: string, policy: PublicTenantConfig["password
 
 export function RegisterPage({ client, config, navigate }: PageProps) {
   const mode = config?.auth.captcha_mode ?? "image";
+  const { t } = useI18n();
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -40,7 +42,7 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
       });
       setDone(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "注册失败");
+      setError(err instanceof Error ? err.message : t("register.failed"));
     } finally {
       setBusy(false);
     }
@@ -49,10 +51,10 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
   if (done) {
     return (
       <section className="iam-card">
-        <div className="iam-title">账号已创建</div>
-        <p className="iam-success">现在可以登录你的工作空间。</p>
+        <div className="iam-title">{t("register.doneTitle")}</div>
+        <p className="iam-success">{t("register.doneDesc")}</p>
         <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("login")}>返回登录</button>
+          <button className="iam-button" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
         </div>
       </section>
     );
@@ -62,30 +64,30 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
 
   return (
     <form className="iam-card" onSubmit={submit}>
-      <div className="iam-title">创建账号</div>
-      <p className="iam-subtitle">填写以下信息，加入你的工作空间。</p>
+      <div className="iam-title">{t("register.title")}</div>
+      <p className="iam-subtitle">{t("register.subtitle")}</p>
       <div className="iam-stack">
-        <label className="iam-label">手机号
-          <input className="iam-input" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="选填，手机号或邮箱至少填一项" />
+        <label className="iam-label">{t("common.phone")}
+          <input className="iam-input" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder={t("register.phonePlaceholder")} />
         </label>
-        <label className="iam-label">邮箱
-          <input className="iam-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="选填" />
+        <label className="iam-label">{t("common.email")}
+          <input className="iam-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("common.optional")} />
         </label>
-        <label className="iam-label">姓名
-          <input className="iam-input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="选填" />
+        <label className="iam-label">{t("common.name")}
+          <input className="iam-input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={t("common.optional")} />
         </label>
-        <label className="iam-label">密码
-          <input className="iam-input" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="设置登录密码" />
+        <label className="iam-label">{t("common.password")}
+          <input className="iam-input" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("register.passwordPlaceholder")} />
         </label>
-        <div className="iam-meter" aria-label={`密码强度 ${Math.round(strength * 100)}%`}>
+        <div className="iam-meter" aria-label={t("register.strength", { pct: Math.round(strength * 100) })}>
           <div style={{ width: `${Math.round(strength * 100)}%` }} />
         </div>
         <Captcha client={client} mode={mode} onChange={setCaptcha} />
         {error && <div className="iam-error">{error}</div>}
-        <button className="iam-button" type="submit" disabled={busy || !captcha}>{busy ? "正在创建…" : "创建账号"}</button>
+        <button className="iam-button" type="submit" disabled={busy || !captcha}>{busy ? t("register.submitting") : t("register.submit")}</button>
       </div>
       <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>已有账号，登录</button>
+        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("register.hasAccount")}</button>
       </div>
     </form>
   );

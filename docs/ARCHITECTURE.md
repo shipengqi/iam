@@ -202,6 +202,10 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 5. **定时对账**（默认 5 分钟）：比对 DB version 与本地 version，不一致则重载——防止 MQ 丢消息导致永久不一致。
 6. 用户变更（停用、删除、改角色）同样发事件，使各实例清理相关会话与策略缓存。
 
+**落地状态（2026-11-28）**：设计已确认，`packages/go/rbac` 的内存 Enforcer 已有实现与单测，但生产链路尚未接入——当前鉴权仍走 gRPC `ValidateToken` → DB 直读（用户状态 / 实时角色 / 策略版本），**"用户停用立即生效"目前靠 DB 直读保证且已端到端验证**。后续实现需补：`PolicyStore` 的 GORM 生产实现、启动时按租户全量预热、MQ `policy.changed` 消费者调用 `Invalidate`、定时版本对账。
+
+**已确认的权衡（2026-11-28）**：RBAC 策略内存化切换后，用户停用 / 角色变更将从当前的实时生效退化为 **MQ 秒级最终一致**，此退化**可接受**。实现时可选保留 `UserActive` 走 DB / Redis 短路以缩小不一致窗口（非阻塞）；角色与权限判定改由进程内 Enforcer 承担，不合并 token 中的旧角色。
+
 ### 6.4 Session 存储决策（已确认：Redis）
 
 Session / SSO Session / Refresh Token / auth code、验证码、限流计数器、密码错误锁定全部存 **Redis**，不放进程内存：
@@ -355,8 +359,8 @@ iam/
 |---|---|
 | M1 | 租户+组织模型、OIDC/账密、托管通用页面（品牌白标）、SSO 静默认证与单点登出、用户/角色/应用/品牌管理、Postgres+Redis、阿里云通知、Go/JS SDK、iamctl |
 | M2 | MFA、审计中心、Webhook、RabbitMQ 抽象、组织树权限继承完善、私有化 Helm 包 |
-| M3 | SAML/CAS/LDAP/社交 IdP、WebAuthn、Kafka/Redis 队列适配、MySQL 适配、SCIM |
-| M4 | 多区域、细粒度 ABAC、运营分析、企业定制 |
+| M3 | 全部完成：SAML/CAS/LDAP/社交 IdP + 标准 SCIM 2.0、WebAuthn、Kafka/Redis 队列适配、MySQL 适配 |
+| M4 | 细粒度 ABAC **已完成**（2026-11-28）；多区域、运营分析、企业定制待定 |
 
 ---
 
@@ -561,6 +565,7 @@ iam/
   - **测试**：累计 145 个测试函数，全量 build/vet/test 通过。
   - **真实端到端验证**：PG+Redis 下实测——SSO 登录写 Cookie + Redis Session；`prompt=none` 无 Cookie 返回 login_required、带 Cookie 直接签发 code；租户关闭 SSO 后 login 返回 403；密码策略改为 12 位后 11 位被拒、16 位成功。开关与策略均**即时生效无需重启**。
   - **MySQL 迁移实测通过**：MySQL 26.10.0 容器执行 `migrations/mysql/000001_init.up.sql` 成功，12 张表全部创建。至此 PG18 与 MySQL 8+ 双方言迁移均已实机验证。
+  - **access token 即时撤销（2026-11-28）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。详见 HANDOFF §2.3。
 
 - **依赖选型（GitHub 实测调研，2026-11-28）**：
   | 功能 | 选定依赖 | Stars | License | 理由 |
@@ -607,6 +612,37 @@ iam/
 - **MySQL 业务 CRUD 实机验证已完成（2026-11-28）**：
   - `mysql_integration_test.go`（env `TEST_MYSQL_DSN` 控制）在临时 MySQL 库上覆盖 Tenant/Org/User 仓储 CRUD、组织树、用户组织关联与租户隔离；实测通过。
   - 修复两个适配问题：`ListDescendants` 与内存仓储语义不一致（现含自身）；`ListByOrg` JOIN 后 `tenant_id` 歧义（现显式限定 `users.tenant_id`）。详见 `docs/HANDOFF.md` §4.6。
+
+- **WebAuthn / Passkey 已完成（2026-11-28，M3）**：
+  - `apps/auth-service/internal/webauthn` 基于 go-webauthn v0.18.2 实现注册/断言仪式：Redis `GETDEL` 一次性 session（5 分钟，按租户+仪式隔离）、GORM 凭据仓储（`Store.Scoped` 强制租户隔离）、真实签名计数器更新；注册须有效 SSO Session，登录成功后创建 SSO Session + HttpOnly Cookie。
+  - 端点：`/api/v1/webauthn/register/begin|finish`、`/login/begin|finish`、`GET/DELETE /credentials`；RP 由 `AUTH_ISSUER` 推导，`WEBAUTHN_RP_ID/RP_DISPLAY_NAME/RP_ORIGINS` 可覆盖。
+  - 新增 `webauthn_credentials` 表与双方言 `000003` 迁移（PG/MySQL 实测升级+回滚）；`domain.WebAuthnCredential.TableName()` 固定表名避免 GORM 复数化。
+  - 前端 `sdk-js` 增加 ceremony/凭据 API 与 `createPasskey/getPasskey` base64url 转换；`pages-web` 增加 `/passkey` 页面。虚拟 ES256 认证器真实 roundtrip 与 PG/MySQL 仓储集成测试通过，全 workspace 回归通过。详见 `docs/HANDOFF.md` §4.7。
+
+- **外部 IdP 联邦 + SCIM 2.0 已完成（2026-11-28，M3 收尾）**：
+  - 依赖：crewjam/saml（SAML SP）、go-ldap/ldap/v3、go-cas/cas、x/oauth2（GitHub）；OIDC 复用 `packages/go/sdk` 并新增 `Userinfo`。
+  - `apps/auth-service/internal/federation` 统一 `Provider` 适配 OIDC/GitHub/SAML/CAS/LDAP；state 一次性（Redis GETDEL），OIDC PKCE、SAML RelayState 与 CAS service URL 均绑定 state；`UserResolver` 用 `identities` 表做绑定/邮箱关联/JIT 建号（bcrypt cost 12），成功后创建 SSO Session。
+  - 管理：`/api/v1/identity-providers`、`/api/v1/scim-tokens`；联邦端点 `/api/v1/federation/*`、`/saml/{key}/metadata`、`/saml/{key}/acs`。
+  - `apps/admin-apiserver/internal/scim` 独立 Bearer Token 路由 `/scim/v2/*`；SCIM 是身份供应协议，不参与登录。初版 Users/Groups 映射到现有用户/组织仓储，后已于 2026-11-28 完成 RFC 7643/7644 标准化改造（独立 Group 表、externalId/meta/ETag、filter/投影/PUT/嵌套组），详见 `docs/HANDOFF.md` §4.10。
+  - 新增 `identity_providers` / `scim_tokens` 表与双方言 `000004` 迁移（PG/MySQL 实测 up/down）；`packages/go/platform/secret` 用 AES-256-GCM + `IDP_ENCRYPTION_KEY` 加密 Provider 配置（兼容旧明文）。
+  - 测试：HTTP 路由单测、Redis 一次性 state/session 集成、MySQL 仓储集成、三项 env 控制 E2E（`scripts/e2e-m3.sh`）：WebAuthn 注册/断言、OIDC 联邦登录+JIT+SSO、SCIM 用户/组生命周期。限制：SAML/LDAP/CAS 未实机对接外部服务器。详见 `docs/HANDOFF.md` §4.8 与 §4.10。
+
+- **标准 SCIM 2.0 已完成（2026-11-28）**：
+  - `000005_scim_standard` 双方言迁移新增 `scim_groups` / `scim_group_members` / `scim_user_ext`；Group 独立于组织树，`member_type=User|Group` 支持嵌套组，用户扩展表 `user_id` 外键 `ON DELETE CASCADE`。
+  - `internal/scim` 拆分为 router/errors/filter/schema/users/groups 六个文件；补齐 `externalId`、完整 `meta` + `ETag`、If-Match（412 `invalidVers`）、filter 操作符与属性投影、`PUT` 整体替换、标准 `scimType` 错误；`/Me` 返回 `noTarget`，`/Bulk` 声明不支持。
+  - 新增 PG/MySQL 双仓储集成测试与 RFC 7644 断言 E2E，全部通过；详见 `docs/HANDOFF.md` §4.10。
+
+- **微信 / 支付宝社交登录 Provider 已完成（2026-11-28）**：
+  - `apps/auth-service/internal/federation/social_cn.go` 新增 `wechat_mp`（公众号 `snsapi_userinfo`）、`wechat_web`（开放平台扫码 `snsapi_login`）、`alipay`（网站登录）三类 `Provider` 适配器；仅在 `service.go` 注册，state 一次性、JIT 建号、`identities` 绑定与 SSO Session 全部复用既有联邦链路，无需新迁移。
+  - 支付宝用 `smartwalle/alipay/v3 v3.2.31` 做 RSA2 签名/验签；微信用标准库 `net/http` 实现（该 SDK 端点硬编码且全局状态不便多租户测试），支持 `auth_url` / `api_base_url` 覆盖。微信 unionid 优先、无则 openid（应用维度由 provider key 提供）；支付宝以 `user_id` 为 subject。
+  - `domain.IdPConfig` 增加三类配置，`admin-apiserver` 的 `validateProvider` 增加必填与验签材料校验，配置继续走 `IDP_ENCRYPTION_KEY` 加密。
+  - 测试：5 个 httptest 闭环/错误路径单测、配置校验单测，以及真实 PG+Redis 下 `TestE2ESocialCNProvidersWithRealInfrastructure`（本地模拟授权端点）；详见 `docs/HANDOFF.md` §4.11。未做真实微信/支付宝账号联调。
+
+- **低优先级技术债清理完成（2026-11-28）**：
+  - gRPC 传输安全：env 驱动 TLS/mTLS（未配置仍内网明文），标准 health 服务，客户端重试（仅传输类错误）与三态熔断；详见 `docs/HANDOFF.md` §2.4。
+  - RBAC 生产适配：`000006_role_permissions` 双方言迁移、`GormPolicyStore` 实现全部三个存储接口、`WithRBAC` 组织维度授权中间件（可选注入，superadmin 放行，fail closed）；详见 §4.12。策略快照尚无 TTL / MQ 失效消费者，属 M4 待办。
+  - SCIM 剩余缺口：`000007_scim_gaps` 双方言迁移（Core 属性落 users、Token 绑定 user_id）、sort/not/If-None-Match、User.groups 反查、Token 绑定的 `/Me`；`bulk` 按 RFC 7644 明确声明不支持；详见 §4.13。
+  - **M4 细粒度 ABAC 已完成**：`000008_abac_policies` 双方言迁移 + `domain.ABACPolicy`；`rbac.Condition` JSON DSL（all/any/not、eq/in/gt/contains/pr 等、${path} 替换）与 `CheckWithAttributes`（deny 优先于 RBAC allow）；`WithABAC` 中间件注入 request/user/org 属性；`/api/v1/abac-policies` CRUD 与策略快照失效。详见 `docs/HANDOFF.md` §4.14。
 
 - **模块 7-10 已完成（基础能力）**：
   - `internal/mfa`：TOTP（pquerna/otp）+ 一次性恢复码 + 租户隔离，SecretStore 接口。

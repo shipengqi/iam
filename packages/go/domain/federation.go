@@ -1,0 +1,120 @@
+package domain
+
+import "encoding/json"
+
+// FederatedIdentity 是外部 IdP 归一化后的身份断言，由各协议适配器输出。
+type FederatedIdentity struct {
+	Subject     string            `json:"subject"`
+	Email       string            `json:"email,omitempty"`
+	Phone       string            `json:"phone,omitempty"`
+	DisplayName string            `json:"display_name,omitempty"`
+	Groups      []string          `json:"groups,omitempty"`
+	Claims      map[string]string `json:"claims,omitempty"`
+}
+
+// ClaimMapping 把外部 claim 名映射到本地字段；为空时按协议默认值读取。
+type ClaimMapping struct {
+	Subject     string `json:"subject,omitempty"`
+	Email       string `json:"email,omitempty"`
+	Phone       string `json:"phone,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Groups      string `json:"groups,omitempty"`
+}
+
+type OIDCIdPConfig struct {
+	Issuer       string   `json:"issuer"`
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret"`
+	Scopes       []string `json:"scopes,omitempty"`
+}
+
+type SAMLIdPConfig struct {
+	MetadataXML                string `json:"metadata_xml"`
+	BaseURL                    string `json:"base_url,omitempty"`
+	EntityID                   string `json:"entity_id,omitempty"`
+	NameIDFormat               string `json:"name_id_format,omitempty"`
+	WantAssertionsSigned       bool   `json:"want_assertions_signed,omitempty"`
+	SignatureVerification      bool   `json:"signature_verification,omitempty"`
+	AllowInsecureSOAPEndpoints bool   `json:"allow_insecure_soap_endpoints,omitempty"`
+}
+
+type GitHubIdPConfig struct {
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret"`
+	Scopes       []string `json:"scopes,omitempty"`
+	APIURL       string   `json:"api_url,omitempty"`
+	AuthURL      string   `json:"auth_url,omitempty"`
+	TokenURL     string   `json:"token_url,omitempty"`
+}
+
+type CASIdPConfig struct {
+	BaseURL    string `json:"base_url"`
+	ServiceURL string `json:"service_url,omitempty"`
+}
+
+type LDAPIdPConfig struct {
+	URL          string `json:"url"`
+	BindDN       string `json:"bind_dn,omitempty"`
+	BindPassword string `json:"bind_password,omitempty"`
+	BaseDN       string `json:"base_dn"`
+	UserFilter   string `json:"user_filter,omitempty"`
+	EmailAttr    string `json:"email_attr,omitempty"`
+	PhoneAttr    string `json:"phone_attr,omitempty"`
+	NameAttr     string `json:"name_attr,omitempty"`
+}
+
+// WeChatMPIdPConfig 是微信公众号网页授权（snsapi_userinfo）登录配置。
+type WeChatMPIdPConfig struct {
+	AppID      string `json:"app_id"`
+	AppSecret  string `json:"app_secret"`
+	Scope      string `json:"scope,omitempty"`
+	AuthURL    string `json:"auth_url,omitempty"`
+	APIBaseURL string `json:"api_base_url,omitempty"`
+}
+
+// WeChatWebIdPConfig 是微信开放平台网站扫码登录（snsapi_login）配置。
+type WeChatWebIdPConfig struct {
+	AppID      string `json:"app_id"`
+	AppSecret  string `json:"app_secret"`
+	Scope      string `json:"scope,omitempty"`
+	AuthURL    string `json:"auth_url,omitempty"`
+	APIBaseURL string `json:"api_base_url,omitempty"`
+}
+
+// AlipayIdPConfig 是支付宝网站登录配置。私钥/支付宝公钥均为 PEM 文本，
+// 证书路径可选，配置整体仍由 IDP_ENCRYPTION_KEY 加密存储。
+type AlipayIdPConfig struct {
+	AppID                string `json:"app_id"`
+	PrivateKey           string `json:"private_key"`
+	AlipayPublicKey      string `json:"alipay_public_key,omitempty"`
+	Scope                string `json:"scope,omitempty"`
+	Sandbox              bool   `json:"sandbox,omitempty"`
+	AuthURL              string `json:"auth_url,omitempty"`
+	Gateway              string `json:"gateway,omitempty"`
+	AppCertPath          string `json:"app_cert_path,omitempty"`
+	AlipayPublicCertPath string `json:"alipay_public_cert_path,omitempty"`
+	AlipayRootCertPath   string `json:"alipay_root_cert_path,omitempty"`
+}
+
+// IdPConfig 是 IdentityProvider.Config 的 JSON 结构。
+type IdPConfig struct {
+	JITProvisioning bool                `json:"jit_provisioning"`
+	LinkByEmail     bool                `json:"link_by_email"`
+	Mapping         ClaimMapping        `json:"mapping,omitempty"`
+	OIDC            *OIDCIdPConfig      `json:"oidc,omitempty"`
+	GitHub          *GitHubIdPConfig    `json:"github,omitempty"`
+	SAML            *SAMLIdPConfig      `json:"saml,omitempty"`
+	CAS             *CASIdPConfig       `json:"cas,omitempty"`
+	LDAP            *LDAPIdPConfig      `json:"ldap,omitempty"`
+	WeChatMP        *WeChatMPIdPConfig  `json:"wechat_mp,omitempty"`
+	WeChatWeb       *WeChatWebIdPConfig `json:"wechat_web,omitempty"`
+	Alipay          *AlipayIdPConfig    `json:"alipay,omitempty"`
+}
+
+func ParseIdPConfig(raw string) (IdPConfig, error) {
+	var cfg IdPConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return IdPConfig{}, err
+	}
+	return cfg, nil
+}

@@ -1,0 +1,317 @@
+package repository
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+// MemorySCIMGroupRepository 是 SCIMGroupRepository 的进程内实现，仅供单元测试。
+type MemorySCIMGroupRepository struct {
+	mu      sync.RWMutex
+	groups  map[string]*domain.SCIMGroup
+	members map[string][]domain.SCIMGroupMember
+	order   []string
+}
+
+func NewMemorySCIMGroupRepository() *MemorySCIMGroupRepository {
+	return &MemorySCIMGroupRepository{
+		groups: map[string]*domain.SCIMGroup{}, members: map[string][]domain.SCIMGroupMember{},
+	}
+}
+
+func (r *MemorySCIMGroupRepository) Create(ctx context.Context, group *domain.SCIMGroup) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.groups[group.ID]; ok {
+		return ErrDuplicateCode
+	}
+	if group.ExternalID != nil && *group.ExternalID != "" {
+		for _, existing := range r.groups {
+			if existing.ExternalID != nil && *existing.ExternalID == *group.ExternalID {
+				return ErrDuplicateCode
+			}
+		}
+	}
+	clone := *group
+	if clone.Version == 0 {
+		clone.Version = 1
+	}
+	if clone.CreatedAt.IsZero() {
+		clone.CreatedAt = time.Now().UTC()
+	}
+	clone.UpdatedAt = clone.CreatedAt
+	*group = clone
+	r.groups[group.ID] = &clone
+	r.order = append(r.order, group.ID)
+	return nil
+}
+
+func (r *MemorySCIMGroupRepository) GetByID(ctx context.Context, id string) (*domain.SCIMGroup, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	group, ok := r.groups[id]
+	if !ok || group.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	clone := *group
+	return &clone, nil
+}
+
+func (r *MemorySCIMGroupRepository) GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMGroup, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, group := range r.groups {
+		if group.DeletedAt == nil && group.ExternalID != nil && *group.ExternalID == externalID {
+			clone := *group
+			return &clone, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemorySCIMGroupRepository) List(ctx context.Context, offset, limit int) ([]domain.SCIMGroup, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.order))
+	for i := len(r.order) - 1; i >= 0; i-- {
+		if g := r.groups[r.order[i]]; g != nil && g.DeletedAt == nil {
+			ids = append(ids, r.order[i])
+		}
+	}
+	end := offset + limit
+	if offset > len(ids) {
+		offset = len(ids)
+	}
+	if end > len(ids) || limit <= 0 {
+		end = len(ids)
+	}
+	out := make([]domain.SCIMGroup, 0, end-offset)
+	for _, id := range ids[offset:end] {
+		out = append(out, *r.groups[id])
+	}
+	return out, nil
+}
+
+func (r *MemorySCIMGroupRepository) Count(ctx context.Context) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	total := 0
+	for _, group := range r.groups {
+		if group.DeletedAt == nil {
+			total++
+		}
+	}
+	return total, nil
+}
+
+func (r *MemorySCIMGroupRepository) Update(ctx context.Context, group *domain.SCIMGroup) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.groups[group.ID]
+	if !ok || existing.DeletedAt != nil {
+		return ErrNotFound
+	}
+	clone := *group
+	clone.Version = existing.Version + 1
+	clone.CreatedAt = existing.CreatedAt
+	clone.UpdatedAt = time.Now().UTC()
+	*group = clone
+	r.groups[group.ID] = &clone
+	return nil
+}
+
+func (r *MemorySCIMGroupRepository) Delete(ctx context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	group, ok := r.groups[id]
+	if !ok || group.DeletedAt != nil {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	clone := *group
+	clone.DeletedAt = &now
+	clone.UpdatedAt = now
+	clone.Version++
+	r.groups[id] = &clone
+	delete(r.members, id)
+	for groupID, members := range r.members {
+		kept := members[:0]
+		for _, m := range members {
+			if m.MemberID != id {
+				kept = append(kept, m)
+			}
+		}
+		r.members[groupID] = kept
+	}
+	return nil
+}
+
+func (r *MemorySCIMGroupRepository) ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.SCIMGroupMember, len(r.members[groupID]))
+	copy(out, r.members[groupID])
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MemberType != out[j].MemberType {
+			return out[i].MemberType < out[j].MemberType
+		}
+		return out[i].MemberID < out[j].MemberID
+	})
+	return out, nil
+}
+
+func (r *MemorySCIMGroupRepository) ListGroupsForMember(_ context.Context, memberID string) ([]domain.SCIMGroup, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.SCIMGroup, 0)
+	for groupID, members := range r.members {
+		for _, m := range members {
+			if m.MemberID != memberID || m.MemberType != "User" {
+				continue
+			}
+			if group, ok := r.groups[groupID]; ok && group.DeletedAt == nil {
+				out = append(out, *group)
+			}
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (r *MemorySCIMGroupRepository) ReplaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.groups[groupID]; !ok {
+		return ErrNotFound
+	}
+	rows := make([]domain.SCIMGroupMember, 0, len(members))
+	seen := map[string]bool{}
+	for _, m := range members {
+		key := m.MemberType + ":" + m.MemberID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		m.GroupID = groupID
+		rows = append(rows, m)
+	}
+	r.members[groupID] = rows
+	return nil
+}
+
+func (r *MemorySCIMGroupRepository) AddMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.groups[groupID]; !ok {
+		return ErrNotFound
+	}
+	seen := map[string]bool{}
+	for _, m := range r.members[groupID] {
+		seen[m.MemberType+":"+m.MemberID] = true
+	}
+	for _, m := range members {
+		key := m.MemberType + ":" + m.MemberID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		m.GroupID = groupID
+		r.members[groupID] = append(r.members[groupID], m)
+	}
+	return nil
+}
+
+func (r *MemorySCIMGroupRepository) RemoveMembers(ctx context.Context, memberID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for groupID, members := range r.members {
+		kept := members[:0]
+		for _, m := range members {
+			if m.MemberID != memberID {
+				kept = append(kept, m)
+			}
+		}
+		r.members[groupID] = kept
+	}
+	return nil
+}
+
+// MemorySCIMUserExtRepository 是 SCIMUserExtRepository 的进程内实现，仅供单元测试。
+type MemorySCIMUserExtRepository struct {
+	mu   sync.RWMutex
+	exts map[string]*domain.SCIMUserExt
+}
+
+func NewMemorySCIMUserExtRepository() *MemorySCIMUserExtRepository {
+	return &MemorySCIMUserExtRepository{exts: map[string]*domain.SCIMUserExt{}}
+}
+
+func (r *MemorySCIMUserExtRepository) GetByUserID(ctx context.Context, userID string) (*domain.SCIMUserExt, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if ext, ok := r.exts[userID]; ok && ext.DeletedAt == nil {
+		clone := *ext
+		return &clone, nil
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemorySCIMUserExtRepository) GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMUserExt, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, ext := range r.exts {
+		if ext.DeletedAt == nil && ext.ExternalID != nil && *ext.ExternalID == externalID {
+			clone := *ext
+			return &clone, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemorySCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUserExt) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ext.ExternalID != nil && *ext.ExternalID != "" {
+		for userID, existing := range r.exts {
+			if userID != ext.UserID && existing.DeletedAt == nil && existing.ExternalID != nil && *existing.ExternalID == *ext.ExternalID {
+				return ErrDuplicateCode
+			}
+		}
+	}
+	clone := *ext
+	if existing, ok := r.exts[ext.UserID]; ok {
+		clone.Version = existing.Version + 1
+		clone.CreatedAt = existing.CreatedAt
+	} else {
+		clone.Version = 1
+		clone.CreatedAt = time.Now().UTC()
+	}
+	clone.UpdatedAt = time.Now().UTC()
+	*ext = clone
+	r.exts[ext.UserID] = &clone
+	return nil
+}
+
+func (r *MemorySCIMUserExtRepository) Delete(ctx context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ext, ok := r.exts[userID]
+	if !ok || ext.DeletedAt != nil {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	clone := *ext
+	clone.DeletedAt = &now
+	clone.UpdatedAt = now
+	clone.Version++
+	r.exts[userID] = &clone
+	return nil
+}
+
+var _ SCIMGroupRepository = (*MemorySCIMGroupRepository)(nil)
+var _ SCIMUserExtRepository = (*MemorySCIMUserExtRepository)(nil)

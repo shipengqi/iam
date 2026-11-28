@@ -11,13 +11,15 @@ import (
 	"syscall"
 	"time"
 
+	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
+	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 var version = "dev"
@@ -45,20 +47,56 @@ func main() {
 	store := db.New(gdb)
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
+	// TLS 未配置时保持内网明文；配置了 CA/证书后自动启用 TLS/mTLS。
 	authAddr := env("AUTH_GRPC_ADDR", "localhost:18090")
-	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	creds, err := internalauth.ClientCredentials(
+		os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_KEY_FILE"),
+		os.Getenv("ADMIN_AUTH_GRPC_TLS_CA_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_SERVER_NAME"))
+	if err != nil {
+		logger.Error("configure grpc credentials failed", "error", err)
+		os.Exit(1)
+	}
+	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(creds))
 	if err != nil {
 		logger.Error("connect auth-service failed", "error", err, "addr", authAddr)
 		os.Exit(1)
 	}
 	defer authConn.Close()
+	if os.Getenv("AUTH_GRPC_HEALTH_CHECK") == "true" {
+		timeout := time.Duration(internalauth.EnvInt("AUTH_GRPC_HEALTH_TIMEOUT_MS", 1000)) * time.Millisecond
+		healthCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		if err := internalauth.CheckHealth(healthCtx, authConn, "iam.auth.v1.AuthService"); err != nil {
+			logger.Warn("auth-service health check failed", "error", err)
+		}
+		cancel()
+	}
+	// 重试只针对传输类瞬时错误；熔断打开后快速失败，由 middleware 映射为 AUTH_UNAVAILABLE。
+	authClient := internalauth.NewResilientClient(
+		authpb.NewAuthServiceClient(authConn), internalauth.ResilienceConfigFromEnv())
 
-	router := handler.NewRouter(
+	userRepo := repository.NewGormUserRepository(store)
+	orgRepo := repository.NewGormOrgRepository(store, nil)
+	tokenRepo := repository.NewGormSCIMTokenRepository(store)
+	// 管理 REST 与 SCIM 共用同一 UserService，改密/停用/删除均经 gRPC 撤销 token。
+	userSvc := service.NewUserService(userRepo, orgRepo)
+	userSvc.SetTokenRevoker(internalauth.NewTokenRevoker(authClient))
+	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
+	policyStore := repository.NewGormPolicyStore(store)
+	abacRepo := repository.NewGormABACPolicyStore(store)
+	authEngine := iamrbac.New(policyStore)
+	adminRouter := handler.NewRouter(
 		service.NewTenantService(repository.NewGormTenantRepository(store)),
-		service.NewOrgService(repository.NewGormOrgRepository(store, nil)),
-		service.NewUserService(repository.NewGormUserRepository(store), repository.NewGormOrgRepository(store, nil)),
-		handler.WithAuth(authpb.NewAuthServiceClient(authConn)),
+		service.NewOrgService(orgRepo),
+		userSvc,
+		handler.WithAuth(authClient),
+		handler.WithABAC(abacRepo, authEngine),
+		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)
+	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
+		userSvc, userRepo, tokenRepo,
+		repository.NewGormSCIMGroupRepository(store),
+		repository.NewGormSCIMUserExtRepository(store),
+	))
 
 	srv := &http.Server{
 		Addr:              addr,

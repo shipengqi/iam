@@ -11,9 +11,9 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // --- 测试用内存租户仓储 ---
@@ -30,7 +30,8 @@ func newMemTenantRepo() *memTenantRepo {
 }
 
 func (r *memTenantRepo) Create(ctx context.Context, t *domain.Tenant) error {
-	r.mu.Lock(); defer r.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	c := *t
 	r.byID[t.ID] = &c
 	r.byCode[t.Code] = &c
@@ -38,43 +39,61 @@ func (r *memTenantRepo) Create(ctx context.Context, t *domain.Tenant) error {
 	return nil
 }
 func (r *memTenantRepo) GetByID(ctx context.Context, id string) (*domain.Tenant, error) {
-	r.mu.RLock(); defer r.mu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	t, ok := r.byID[id]
-	if !ok { return nil, repository.ErrNotFound }
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
 	c := *t
 	return &c, nil
 }
 func (r *memTenantRepo) GetByCode(ctx context.Context, code string) (*domain.Tenant, error) {
-	r.mu.RLock(); defer r.mu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	t, ok := r.byCode[code]
-	if !ok { return nil, repository.ErrNotFound }
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
 	c := *t
 	return &c, nil
 }
 func (r *memTenantRepo) List(ctx context.Context, offset, limit int) ([]domain.Tenant, error) {
-	r.mu.RLock(); defer r.mu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make([]domain.Tenant, 0, len(r.order))
-	for i := len(r.order) - 1; i >= 0; i-- { out = append(out, *r.byID[r.order[i]]) }
-	if offset >= len(out) { return []domain.Tenant{}, nil }
+	for i := len(r.order) - 1; i >= 0; i-- {
+		out = append(out, *r.byID[r.order[i]])
+	}
+	if offset >= len(out) {
+		return []domain.Tenant{}, nil
+	}
 	end := offset + limit
-	if end > len(out) { end = len(out) }
+	if end > len(out) {
+		end = len(out)
+	}
 	return out[offset:end], nil
 }
 func (r *memTenantRepo) Update(ctx context.Context, t *domain.Tenant) error {
-	r.mu.Lock(); defer r.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	c := *t
 	r.byID[t.ID] = &c
 	r.byCode[t.Code] = &c
 	return nil
 }
 func (r *memTenantRepo) Delete(ctx context.Context, id string) error {
-	r.mu.Lock(); defer r.mu.Unlock()
-	if t, ok := r.byID[id]; ok { delete(r.byCode, t.Code) }
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t, ok := r.byID[id]; ok {
+		delete(r.byCode, t.Code)
+	}
 	delete(r.byID, id)
 	return nil
 }
 func (r *memTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, error) {
-	r.mu.RLock(); defer r.mu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	_, ok := r.byCode[code]
 	return ok, nil
 }

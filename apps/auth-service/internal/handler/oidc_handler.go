@@ -29,14 +29,15 @@ type ClientReader interface {
 
 // OIDCRouter 注册 OIDC Provider 端点。
 type OIDCRouter struct {
-	engine    *gin.Engine
-	flow      *oidc.Flow
-	keys      *oidc.KeyManager
-	clients   ClientReader
-	auth      *usecase.AuthUsecase
-	issuer    string
-	sessions  sso.Store // 可选：未注入时 authorize 退化为账密直接认证
-	configs   usecase.ConfigReader // 可选：用于检查 SSOEnabled 开关与 TTL
+	engine      *gin.Engine
+	flow        *oidc.Flow
+	keys        *oidc.KeyManager
+	clients     ClientReader
+	auth        *usecase.AuthUsecase
+	issuer      string
+	sessions    sso.Store            // 可选：未注入时 authorize 退化为账密直接认证
+	configs     usecase.ConfigReader // 可选：用于检查 SSOEnabled 开关与 TTL
+	revocations oidc.RevocationStore // 可选：注入后支持 token 即时撤销
 }
 
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader, auth *usecase.AuthUsecase, issuer string) *OIDCRouter {
@@ -52,6 +53,9 @@ func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader) {
 	r.configs = configs
 }
 
+// SetRevocations 启用 access token 即时撤销（登出 / OAuth2 revoke 端点）。
+func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations = store }
+
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
 func (r *OIDCRouter) routes() {
@@ -59,6 +63,7 @@ func (r *OIDCRouter) routes() {
 	r.engine.GET("/oauth2/jwks", r.jwks)
 	r.engine.GET("/oauth2/authorize", r.authorize)
 	r.engine.POST("/oauth2/token", r.token)
+	r.engine.POST("/oauth2/revoke", r.revokeToken)
 	r.engine.GET("/oauth2/userinfo", r.userinfo)
 	// SSO 端点
 	r.engine.POST("/api/v1/sso/login", r.ssoLogin)
@@ -137,13 +142,62 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil))
 		return
 	}
-	if r.sessions != nil {
-		if cookie, err := req.Cookie(ssoCookieName); err == nil {
-			_ = r.sessions.Delete(req.Context(), tenantID, cookie.Value)
+	ctx := req.Context()
+	headerUser := strings.TrimSpace(req.Header.Get("X-User-ID"))
+	cookieID := ""
+	if cookie, err := req.Cookie(ssoCookieName); err == nil {
+		cookieID = cookie.Value
+	}
+
+	// 只能由会话 Cookie 或有效 Bearer Token 证明身份，避免伪造 X-User-ID 把他人下线。
+	var sessionUser string
+	if cookieID != "" && r.sessions != nil {
+		if sess, err := r.sessions.Get(ctx, tenantID, cookieID); err == nil && sess != nil {
+			sessionUser = sess.UserID
 		}
-		// 如果该用户已识别，撤销其全部会话（单点登出跨应用）。
-		if userID := strings.TrimSpace(req.Header.Get("X-User-ID")); userID != "" {
-			_ = r.sessions.DeleteUserSessions(req.Context(), tenantID, userID)
+	}
+	var bearerClaims oidc.TokenClaims
+	hasBearer := false
+	if h := req.Header.Get("Authorization"); r.keys != nil && strings.HasPrefix(h, "Bearer ") {
+		if claims, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer ")); err == nil {
+			bearerClaims, hasBearer = claims, true
+		}
+	}
+	userID := sessionUser
+	if userID == "" && headerUser != "" {
+		if !hasBearer || bearerClaims.Subject != headerUser || (bearerClaims.TenantID != "" && bearerClaims.TenantID != tenantID) {
+			response.Fail(w, response.NewAPIError(response.CodeForbidden, "logout identity is not verified", nil))
+			return
+		}
+		userID = headerUser
+	}
+	if sessionUser != "" && headerUser != "" && headerUser != sessionUser {
+		response.Fail(w, response.NewAPIError(response.CodeForbidden, "logout identity mismatch", nil))
+		return
+	}
+	if userID == "" && hasBearer && bearerClaims.TenantID == tenantID {
+		userID = bearerClaims.Subject
+	}
+	if userID == "" {
+		response.Fail(w, response.NewAPIError(response.CodeForbidden, "logout identity is required", nil))
+		return
+	}
+
+	if cookieID != "" {
+		if r.revocations != nil {
+			_ = r.revocations.RevokeSession(ctx, tenantID, cookieID, oidc.DefaultRevocationTTL)
+		}
+		if r.sessions != nil {
+			_ = r.sessions.Delete(ctx, tenantID, cookieID)
+		}
+	}
+	// 单点登出：撤销该用户全部会话与 token，旧 access token 立即失效。
+	if userID != "" {
+		if r.sessions != nil {
+			_ = r.sessions.DeleteUserSessions(ctx, tenantID, userID)
+		}
+		if r.revocations != nil {
+			_ = r.revocations.RevokeUser(ctx, tenantID, userID, oidc.DefaultRevocationTTL)
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -158,6 +212,7 @@ func (r *OIDCRouter) discovery(c *gin.Context) {
 		"issuer":                                r.issuer,
 		"authorization_endpoint":                r.issuer + "/oauth2/authorize",
 		"token_endpoint":                        r.issuer + "/oauth2/token",
+		"revocation_endpoint":                   r.issuer + "/oauth2/revoke",
 		"userinfo_endpoint":                     r.issuer + "/oauth2/userinfo",
 		"jwks_uri":                              r.issuer + "/oauth2/jwks",
 		"response_types_supported":              []string{"code"},
@@ -224,7 +279,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	}
 
 	ctx := domain.WithTenant(req.Context(), tenantID)
-	var userID string
+	var userID, sessionID string
 
 	// 优先尝试 SSO Session（由租户开关控制）。
 	policy, err := r.ssoConfig(ctx, tenantID)
@@ -236,6 +291,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		if cookie, err := req.Cookie(ssoCookieName); err == nil && cookie.Value != "" {
 			if sess, err := r.sessions.Get(ctx, tenantID, cookie.Value); err == nil {
 				userID = sess.UserID
+				sessionID = cookie.Value
 				// 滑动续期
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
 			}
@@ -247,7 +303,9 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		if q.Get("prompt") == "none" {
 			// OIDC 规范：静默认证失败时重定向回 client 并带 error 参数。
 			sep := "?"
-			if strings.Contains(redirectURI, "?") { sep = "&" }
+			if strings.Contains(redirectURI, "?") {
+				sep = "&"
+			}
 			u := redirectURI + sep + "error=login_required&state=" + q.Get("state")
 			http.Redirect(w, req, u, http.StatusFound)
 			return
@@ -264,6 +322,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		userID = result.User.ID
 	}
 
+	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销
 	url, err := r.flow.Authorize(ctx, authReq, userID)
 	if err != nil {
 		response.Fail(w, err)
@@ -300,6 +359,33 @@ func (r *OIDCRouter) token(c *gin.Context) {
 	response.OK(w, tokens)
 }
 
+// revokeToken 实现 RFC 7009 风格的即时撤销：撤销 jti 本体及该会话/用户此前签发的 token。
+// 已失效的 token 同样返回成功（幂等），避免泄露 token 状态。
+func (r *OIDCRouter) revokeToken(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	if err := req.ParseForm(); err != nil {
+		response.OK(w, map[string]any{"revoked": false})
+		return
+	}
+	claims, err := r.keys.VerifyToken(req.Context(), req.Form.Get("token"))
+	if err != nil {
+		response.OK(w, map[string]any{"revoked": false})
+		return
+	}
+	if r.revocations == nil {
+		response.Fail(w, response.NewAPIError(response.CodeInternal, "token revocation not configured", nil))
+		return
+	}
+	ttl := time.Until(time.Unix(claims.Expires, 0))
+	if ttl <= 0 || ttl > oidc.DefaultRevocationTTL {
+		ttl = oidc.DefaultRevocationTTL
+	}
+	_ = r.revocations.RevokeJTI(req.Context(), claims.JTI, ttl)
+	_ = r.revocations.RevokeSession(req.Context(), claims.TenantID, claims.SessionID, ttl)
+	_ = r.revocations.RevokeUser(req.Context(), claims.TenantID, claims.Subject, ttl)
+	response.OK(w, map[string]any{"revoked": true})
+}
+
 func (r *OIDCRouter) userinfo(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	authHeader := req.Header.Get("Authorization")
@@ -308,7 +394,7 @@ func (r *OIDCRouter) userinfo(c *gin.Context) {
 		return
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
-	claims, err := r.keys.VerifyToken(token)
+	claims, err := r.keys.VerifyToken(req.Context(), token)
 	if err != nil {
 		response.Fail(w, response.NewAPIError(response.CodeForbidden, "invalid token", nil))
 		return
@@ -321,10 +407,12 @@ func (r *OIDCRouter) userinfo(c *gin.Context) {
 
 // CombinedRouter 把认证端点与 OIDC 端点挂载到同一个 ServeMux，便于单进程测试。
 type CombinedRouter struct {
-	auth    *Router
-	oidc    *OIDCRouter
-	captcha *CaptchaRouter
-	public  *PublicRouter
+	auth       *Router
+	oidc       *OIDCRouter
+	captcha    *CaptchaRouter
+	public     *PublicRouter
+	webauthn   *WebAuthnRouter
+	federation *FederationRouter
 }
 
 func NewCombinedRouter(auth *Router, oidcRouter *OIDCRouter, captchaRouter ...*CaptchaRouter) *CombinedRouter {
@@ -337,6 +425,12 @@ func NewCombinedRouter(auth *Router, oidcRouter *OIDCRouter, captchaRouter ...*C
 
 // SetPublic 挂载托管页面所需的公开只读端点。
 func (c *CombinedRouter) SetPublic(public *PublicRouter) { c.public = public }
+
+// SetWebAuthn 挂载 Passkey 注册/认证端点（未配置时这些路径返回 404）。
+func (c *CombinedRouter) SetWebAuthn(router *WebAuthnRouter) { c.webauthn = router }
+
+// SetFederation 挂载外部 IdP 联邦端点。
+func (c *CombinedRouter) SetFederation(router *FederationRouter) { c.federation = router }
 
 func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// 公开品牌/配置端点优先（托管页面启动时需要）
@@ -353,6 +447,14 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if c.captcha != nil && strings.HasPrefix(req.URL.Path, "/api/v1/captcha") {
 		c.captcha.ServeHTTP(w, req)
+		return
+	}
+	if c.webauthn != nil && strings.HasPrefix(req.URL.Path, "/api/v1/webauthn") {
+		c.webauthn.ServeHTTP(w, req)
+		return
+	}
+	if c.federation != nil && (strings.HasPrefix(req.URL.Path, "/api/v1/federation") || strings.HasPrefix(req.URL.Path, "/saml/")) {
+		c.federation.ServeHTTP(w, req)
 		return
 	}
 	c.auth.ServeHTTP(w, req)

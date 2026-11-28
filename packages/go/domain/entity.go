@@ -38,22 +38,27 @@ type Org struct {
 
 // User 用户。手机号与邮箱为双主标识，租户内各自唯一。
 type User struct {
-	ID           string     `json:"id" gorm:"primaryKey;size:36"`
-	TenantID     string     `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
-	Username     string     `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
-	Phone        string     `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
-	Email        string     `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
-	PasswordHash string     `json:"-" gorm:"size:255"`
-	DisplayName  string     `json:"display_name" gorm:"size:255"`
-	AvatarURL    string     `json:"avatar_url" gorm:"size:512"`
-	Status       string     `json:"status" gorm:"size:20;default:active"`
-	MFAEnabled   bool       `json:"mfa_enabled"`
-	FailedCount  int        `json:"-" gorm:"default:0"`
-	LockedUntil  *time.Time `json:"-"`
-	LastLoginAt  *time.Time `json:"last_login_at"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	DeletedAt    *time.Time `json:"deleted_at" gorm:"index"`
+	ID                string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantID          string     `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
+	Username          string     `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
+	Phone             string     `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
+	Email             string     `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
+	PasswordHash      string     `json:"-" gorm:"size:255"`
+	DisplayName       string     `json:"display_name" gorm:"size:255"`
+	AvatarURL         string     `json:"avatar_url" gorm:"size:512"`
+	Title             string     `json:"title" gorm:"size:255"`
+	UserType          string     `json:"user_type" gorm:"size:64"`
+	PreferredLanguage string     `json:"preferred_language" gorm:"size:35"`
+	Locale            string     `json:"locale" gorm:"size:35"`
+	Timezone          string     `json:"timezone" gorm:"size:64"`
+	Status            string     `json:"status" gorm:"size:20;default:active"`
+	MFAEnabled        bool       `json:"mfa_enabled"`
+	FailedCount       int        `json:"-" gorm:"default:0"`
+	LockedUntil       *time.Time `json:"-"`
+	LastLoginAt       *time.Time `json:"last_login_at"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	DeletedAt         *time.Time `json:"deleted_at" gorm:"index"`
 }
 
 // UserOrg 用户与组织的多对多关系，IsPrimary 标记主部门。
@@ -88,6 +93,14 @@ type Permission struct {
 	Action      string    `json:"action" gorm:"size:64"`
 	Description string    `json:"description" gorm:"size:512"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// RolePermission 角色-权限关联，供 rbac.PolicyStore 加载策略。
+type RolePermission struct {
+	TenantID     string    `json:"tenant_id" gorm:"primaryKey;size:36"`
+	RoleID       string    `json:"role_id" gorm:"primaryKey;size:36"`
+	PermissionID string    `json:"permission_id" gorm:"primaryKey;size:36"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // RoleBinding 用户-角色绑定，OrgID + Inherit 决定组织范围与是否向子组织继承。
@@ -126,7 +139,55 @@ type TenantBranding struct {
 	CreatedAt   time.Time  `json:"created_at"`
 }
 
-// Identity 联邦身份绑定（预留 SAML/CAS/LDAP/社交登录）。
+// WebAuthnCredential 是已注册的 Passkey/安全密钥。
+// Data 保存 go-webauthn Credential 的 JSON（含公钥、attestation 与认证器标志），
+// CredentialID 单独列便于断言时按凭据 ID 检索与租户内唯一约束。
+type WebAuthnCredential struct {
+	ID           string     `json:"id" gorm:"primaryKey;size:64"`
+	TenantID     string     `json:"tenant_id" gorm:"size:36;uniqueIndex:idx_webauthn_cred_tenant_cred,priority:1;index:idx_webauthn_cred_tenant_user,priority:1"`
+	UserID       string     `json:"user_id" gorm:"size:36;index:idx_webauthn_cred_tenant_user,priority:2"`
+	CredentialID []byte     `json:"credential_id" gorm:"uniqueIndex:idx_webauthn_cred_tenant_cred,priority:2"`
+	Data         string     `json:"data" gorm:"type:jsonb"`
+	SignCount    uint32     `json:"sign_count"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastUsedAt   *time.Time `json:"last_used_at"`
+}
+
+// TableName 固定表名，避免 GORM 把 WebAuthn 拆成 web_authn。
+func (WebAuthnCredential) TableName() string { return "webauthn_credentials" }
+
+// IdentityProvider 是租户级的外部身份源（OIDC/SAML/CAS/LDAP）。
+// Config 保存该类型的连接参数与 Claim 映射，密钥类字段落库前由管理面加密或脱敏。
+type IdentityProvider struct {
+	ID        string    `json:"id" gorm:"primaryKey;size:64"`
+	TenantID  string    `json:"tenant_id" gorm:"size:36;uniqueIndex:idx_idp_tenant_key,priority:1;index:idx_idp_tenant"`
+	Key       string    `json:"key" gorm:"size:64;uniqueIndex:idx_idp_tenant_key,priority:2"`
+	Type      string    `json:"type" gorm:"size:20"`
+	Name      string    `json:"name" gorm:"size:255"`
+	Config    string    `json:"config" gorm:"type:jsonb"`
+	Status    string    `json:"status" gorm:"size:20;default:active"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (IdentityProvider) TableName() string { return "identity_providers" }
+
+// SCIMToken 是 SCIM 2.0 供应接口的租户级 Bearer Token；仅保存哈希与前缀。
+type SCIMToken struct {
+	ID         string     `json:"id" gorm:"primaryKey;size:64"`
+	TenantID   string     `json:"tenant_id" gorm:"size:36;index:idx_scim_token_tenant"`
+	Name       string     `json:"name" gorm:"size:255"`
+	UserID     *string    `json:"user_id,omitempty" gorm:"size:36;index:idx_scim_token_user"`
+	Prefix     string     `json:"prefix" gorm:"size:32"`
+	TokenHash  string     `json:"token_hash" gorm:"size:64;uniqueIndex"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+}
+
+func (SCIMToken) TableName() string { return "scim_tokens" }
+
+// Identity 联邦身份绑定（SAML/CAS/LDAP/社交登录）。
 type Identity struct {
 	ID         string    `json:"id" gorm:"primaryKey;size:36"`
 	TenantID   string    `json:"tenant_id" gorm:"size:36;index:idx_identities_tenant"`
@@ -170,6 +231,7 @@ func (User) TableName() string           { return "users" }
 func (UserOrg) TableName() string        { return "user_orgs" }
 func (Role) TableName() string           { return "roles" }
 func (Permission) TableName() string     { return "permissions" }
+func (RolePermission) TableName() string { return "role_permissions" }
 func (RoleBinding) TableName() string    { return "role_bindings" }
 func (App) TableName() string            { return "apps" }
 func (TenantBranding) TableName() string { return "tenant_brandings" }

@@ -1,0 +1,170 @@
+package scim_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+type fakeTokenRepo struct{ token domain.SCIMToken }
+
+func (f *fakeTokenRepo) Create(ctx context.Context, token *domain.SCIMToken) error {
+	f.token = *token
+	return nil
+}
+
+func (f *fakeTokenRepo) GetByHash(ctx context.Context, hash string) (*domain.SCIMToken, error) {
+	if hash == f.token.TokenHash {
+		token := f.token
+		return &token, nil
+	}
+	return nil, repository.ErrNotFound
+}
+
+func (f *fakeTokenRepo) List(ctx context.Context, tenantID string) ([]domain.SCIMToken, error) {
+	return []domain.SCIMToken{f.token}, nil
+}
+
+func (f *fakeTokenRepo) Revoke(ctx context.Context, tenantID, id string) error { return nil }
+func (f *fakeTokenRepo) Touch(ctx context.Context, tenantID, id string) error  { return nil }
+
+func newSCIMRouter(t *testing.T) (*scim.Router, string) {
+	t.Helper()
+	userRepo := repository.NewMemoryUserRepository()
+	orgRepo := repository.NewMemoryOrgRepository()
+	plain := "scim-test-token"
+	sum := sha256.Sum256([]byte(plain))
+	tokens := &fakeTokenRepo{token: domain.SCIMToken{
+		ID: "t1", TenantID: "t_test", Name: "test",
+		TokenHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now().UTC(),
+	}}
+	router := scim.NewRouter(
+		service.NewUserService(userRepo, orgRepo), userRepo, tokens,
+		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository(),
+	)
+	return router, plain
+}
+
+func request(router http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Content-Type", "application/scim+json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func TestSCIMRequiresBearerToken(t *testing.T) {
+	router, _ := newSCIMRouter(t)
+	w := request(router, http.MethodGet, "/scim/v2/ServiceProviderConfig", "", "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "urn:ietf:params:scim:api:messages:2.0:Error") {
+		t.Fatalf("missing SCIM error schema: %s", w.Body.String())
+	}
+}
+
+func TestSCIMServiceProviderConfigAndResourceTypes(t *testing.T) {
+	router, token := newSCIMRouter(t)
+	for _, path := range []string{"/scim/v2/ServiceProviderConfig", "/scim/v2/ResourceTypes", "/scim/v2/Schemas"} {
+		w := request(router, http.MethodGet, path, token, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", path, w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "schemas") {
+			t.Fatalf("%s: missing schemas", path)
+		}
+	}
+}
+
+func TestSCIMUserLifecycle(t *testing.T) {
+	router, token := newSCIMRouter(t)
+	body := `{
+		"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],
+		"userName":"alice@example.com",
+		"password":"Passw0rd!2026",
+		"displayName":"Alice",
+		"emails":[{"value":"alice@example.com","primary":true}]
+	}`
+	w := request(router, http.MethodPost, "/scim/v2/Users", token, body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: status=%d body=%s", w.Code, w.Body.String())
+	}
+	var created struct {
+		ID       string `json:"id"`
+		UserName string `json:"userName"`
+		Active   bool   `json:"active"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.UserName != "alice@example.com" || !created.Active {
+		t.Fatalf("unexpected user %+v", created)
+	}
+
+	w = request(router, http.MethodGet, `/scim/v2/Users?filter=userName%20eq%20%22alice@example.com%22`, token, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), created.ID) {
+		t.Fatalf("filter: status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	patch := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":false}]}`
+	w = request(router, http.MethodPatch, "/scim/v2/Users/"+created.ID, token, patch)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("patch: status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = request(router, http.MethodDelete, "/scim/v2/Users/"+created.ID, token, "")
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("delete: status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestSCIMCombinedRouterDispatch(t *testing.T) {
+	scimRouter, token := newSCIMRouter(t)
+	admin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	combined := handler.NewCombinedRouter(admin, scimRouter)
+	w := request(combined, http.MethodGet, "/scim/v2/ServiceProviderConfig", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("scim dispatch: status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = request(combined, http.MethodGet, "/api/v1/users", "", "")
+	if w.Code != http.StatusTeapot {
+		t.Fatalf("admin dispatch: status=%d", w.Code)
+	}
+}
+
+func TestSCIMGroupLifecycle(t *testing.T) {
+	router, token := newSCIMRouter(t)
+	w := request(router, http.MethodPost, "/scim/v2/Groups", token,
+		`{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"研发部"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create group: status=%d body=%s", w.Code, w.Body.String())
+	}
+	var group struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &group); err != nil || group.ID == "" {
+		t.Fatalf("decode group: %v %s", err, w.Body.String())
+	}
+	w = request(router, http.MethodGet, "/scim/v2/Groups/"+group.ID, token, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "研发部") {
+		t.Fatalf("get group: status=%d body=%s", w.Code, w.Body.String())
+	}
+}

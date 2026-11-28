@@ -76,6 +76,7 @@ type tenantSnapshot struct {
 	bindings      []RoleBinding
 	orgPaths      map[string]string
 	roleHierarchy map[string]string
+	abacPolicies  []ABACPolicy
 	mu            sync.RWMutex
 	enforcers     map[string]*casbin.Enforcer // key: 组织 ID，空串表示租户级作用域
 }
@@ -147,12 +148,20 @@ func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSna
 			return nil, err
 		}
 	}
+	var abacPolicies []ABACPolicy
+	if as, ok := e.store.(ABACPolicyStore); ok {
+		abacPolicies, err = as.LoadABACPolicies(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	snap = &tenantSnapshot{
 		policies:      policies,
 		bindings:      bindings,
 		orgPaths:      orgPaths,
 		roleHierarchy: hierarchy,
+		abacPolicies:  abacPolicies,
 		enforcers:     map[string]*casbin.Enforcer{},
 	}
 	e.mu.Lock()

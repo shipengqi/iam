@@ -50,6 +50,17 @@ export class IAMError extends Error {
   }
 }
 
+export interface WebAuthnCeremony {
+  session_id: string;
+  options: Record<string, any>;
+}
+
+export interface WebAuthnCredentialInfo {
+  credential_id: string;
+  transports?: string[];
+  sign_count: number;
+}
+
 interface Envelope<T> {
   success: boolean;
   data?: T;
@@ -83,7 +94,7 @@ export class IAMClient {
     const headers = new Headers(init?.headers);
     headers.set("X-Tenant-ID", this.tenantID);
     if (init?.body) headers.set("Content-Type", "application/json");
-    const response = await fetch(this.baseURL + path, { ...init, headers });
+    const response = await fetch(this.baseURL + path, { ...init, headers, credentials: "include" });
     const body = (await response.json()) as Envelope<T>;
     if (!response.ok || !body.success || body.data === undefined) {
       throw new IAMError(body.error?.message || `请求失败 (${response.status})`, body.error?.code || "REQUEST_FAILED");
@@ -152,6 +163,36 @@ export class IAMClient {
     });
   }
 
+  webAuthnRegisterBegin(): Promise<WebAuthnCeremony> {
+    return this.request("/api/v1/webauthn/register/begin", { method: "POST" });
+  }
+
+  webAuthnRegisterFinish(sessionID: string, credential: unknown): Promise<{ message: string }> {
+    return this.request("/api/v1/webauthn/register/finish", {
+      method: "POST", body: JSON.stringify({ session_id: sessionID, credential }),
+    });
+  }
+
+  webAuthnLoginBegin(identifier: string): Promise<WebAuthnCeremony> {
+    return this.request("/api/v1/webauthn/login/begin", {
+      method: "POST", body: JSON.stringify({ identifier }),
+    });
+  }
+
+  webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<{ user_id: string }> {
+    return this.request("/api/v1/webauthn/login/finish", {
+      method: "POST", body: JSON.stringify({ session_id: sessionID, credential }),
+    });
+  }
+
+  webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialInfo[] }> {
+    return this.request("/api/v1/webauthn/credentials");
+  }
+
+  webAuthnDeleteCredential(credentialID: string): Promise<{ message: string }> {
+    return this.request(`/api/v1/webauthn/credentials/${encodeURIComponent(credentialID)}`, { method: "DELETE" });
+  }
+
   /** 生成 OIDC 授权 URL，并把 PKCE verifier 存入 sessionStorage。 */
   async authorizeURL(): Promise<string> {
     const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -178,6 +219,68 @@ function base64url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+}
+
+function fromBase64URL(value: string): Uint8Array {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(normalized + "=".repeat((4 - (normalized.length % 4)) % 4));
+  return Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+}
+
+function toBase64URL(buffer: ArrayBuffer): string {
+  return base64url(new Uint8Array(buffer));
+}
+
+/** 把服务端返回的 JSON 选项交给浏览器认证器，并把结果序列化回服务端期望的 JSON。 */
+export async function createPasskey(options: Record<string, any>): Promise<Record<string, unknown>> {
+  const publicKey = {
+    ...options,
+    challenge: fromBase64URL(options.challenge),
+    user: { ...options.user, id: fromBase64URL(options.user.id) },
+    excludeCredentials: (options.excludeCredentials || []).map((item: any) => ({
+      ...item, id: fromBase64URL(item.id),
+    })),
+  };
+  const credential = await navigator.credentials.create({ publicKey } as unknown as CredentialCreationOptions);
+  if (!credential) throw new IAMError("认证器未返回凭据", "WEBAUTHN_CANCELLED");
+  const pk = credential as PublicKeyCredential;
+  const response = pk.response as AuthenticatorAttestationResponse;
+  return {
+    id: pk.id,
+    rawId: toBase64URL(pk.rawId),
+    type: pk.type,
+    response: {
+      clientDataJSON: toBase64URL(response.clientDataJSON),
+      attestationObject: toBase64URL(response.attestationObject),
+    },
+    clientExtensionResults: pk.getClientExtensionResults(),
+  };
+}
+
+export async function getPasskey(options: Record<string, any>): Promise<Record<string, unknown>> {
+  const publicKey = {
+    ...options,
+    challenge: fromBase64URL(options.challenge),
+    allowCredentials: (options.allowCredentials || []).map((item: any) => ({
+      ...item, id: fromBase64URL(item.id),
+    })),
+  };
+  const credential = await navigator.credentials.get({ publicKey } as unknown as CredentialRequestOptions);
+  if (!credential) throw new IAMError("认证器未返回凭据", "WEBAUTHN_CANCELLED");
+  const pk = credential as PublicKeyCredential;
+  const response = pk.response as AuthenticatorAssertionResponse;
+  return {
+    id: pk.id,
+    rawId: toBase64URL(pk.rawId),
+    type: pk.type,
+    response: {
+      clientDataJSON: toBase64URL(response.clientDataJSON),
+      authenticatorData: toBase64URL(response.authenticatorData),
+      signature: toBase64URL(response.signature),
+      userHandle: response.userHandle ? toBase64URL(response.userHandle) : null,
+    },
+    clientExtensionResults: pk.getClientExtensionResults(),
+  };
 }
 
 export const SDK_JS_PACKAGE = "@iam/sdk-js" as const;

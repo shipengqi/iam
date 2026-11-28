@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
 import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
+import { useI18n } from "../i18n";
 
 export function LoginPage({ client, brand, config, navigate }: PageProps) {
   const mode = config?.auth.captcha_mode ?? "image";
+  const { t } = useI18n();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [captcha, setCaptcha] = useState<CaptchaAnswer | null>(null);
@@ -22,32 +24,33 @@ export function LoginPage({ client, brand, config, navigate }: PageProps) {
       }
       window.location.assign(await client.authorizeURL());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "登录失败");
+      setError(err instanceof Error ? err.message : t("login.failed"));
       setBusy(false);
     }
   }
 
   return (
     <form className="iam-card" onSubmit={submit}>
-      <div className="iam-title">登录</div>
-      <p className="iam-subtitle">使用手机号、邮箱或用户名继续。</p>
+      <div className="iam-title">{t("login.title")}</div>
+      <p className="iam-subtitle">{t("login.subtitle")}</p>
       <div className="iam-stack">
-        <label className="iam-label">账号
-          <input className="iam-input" autoComplete="username" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="手机号 / 邮箱 / 用户名" />
+        <label className="iam-label">{t("common.identifier")}
+          <input className="iam-input" autoComplete="username" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("common.identifierPlaceholder")} />
         </label>
-        <label className="iam-label">密码
-          <input className="iam-input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="输入密码" />
+        <label className="iam-label">{t("common.password")}
+          <input className="iam-input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("common.passwordPlaceholder")} />
         </label>
         <Captcha client={client} mode={mode} onChange={setCaptcha} />
         {error && <div className="iam-error">{error}</div>}
-        <button className="iam-button" type="submit" disabled={busy}>{busy ? "正在登录…" : "登录"}</button>
+        <button className="iam-button" type="submit" disabled={busy}>{busy ? t("login.submitting") : t("login.submit")}</button>
       </div>
       <div className="iam-links">
+        <button className="iam-link" type="button" onClick={() => navigate("passkey")}>{t("login.passkey")}</button>
         {brand.login?.showRegister !== false && config?.auth.allow_register !== false && (
-          <button className="iam-link" type="button" onClick={() => navigate("register")}>注册账号</button>
+          <button className="iam-link" type="button" onClick={() => navigate("register")}>{t("login.register")}</button>
         )}
         {brand.login?.showForgotPassword !== false && (
-          <button className="iam-link" type="button" onClick={() => navigate("forgot-password")}>忘记密码</button>
+          <button className="iam-link" type="button" onClick={() => navigate("forgot-password")}>{t("login.forgot")}</button>
         )}
       </div>
     </form>
