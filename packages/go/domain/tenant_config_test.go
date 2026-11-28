@@ -104,11 +104,41 @@ func TestTenantConfigValidation(t *testing.T) {
 	}
 }
 
+func TestTenantConfigEnterpriseCustomization(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.Features = map[string]bool{"passkey": true, "beta_ui": false}
+	cfg.Auth.CustomClaims = map[string]string{"department": "sales", "tier": "gold"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	authJSON, _, _, err := cfg.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := domain.ParseTenantConfig(authJSON, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Auth.Features["passkey"] != true || parsed.Auth.CustomClaims["tier"] != "gold" {
+		t.Fatalf("roundtrip = %+v", parsed.Auth)
+	}
+
+	cfg.Auth.CustomClaims = map[string]string{"sub": "forged"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("reserved claim should fail")
+	}
+	delete(cfg.Auth.CustomClaims, "sub")
+	cfg.Auth.Features = map[string]bool{"": true}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("empty feature key should fail")
+	}
+}
+
 func TestTenantConfigMethod(t *testing.T) {
 	tenant := &domain.Tenant{
-		AuthPolicy: `{"sso_enabled":false}`,
+		AuthPolicy:     `{"sso_enabled":false}`,
 		PasswordPolicy: `{"min_length":10}`,
-		LoginPolicy: `{"max_failures":7}`,
+		LoginPolicy:    `{"max_failures":7}`,
 	}
 	c, err := tenant.Config()
 	if err != nil {

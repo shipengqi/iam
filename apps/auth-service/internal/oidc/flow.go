@@ -83,14 +83,20 @@ func VerifyPKCE(verifier, challenge string) bool {
 	return CodeChallenge(verifier) == challenge
 }
 
+// ClaimsProvider 提供租户自定义声明（企业定制）；由租户配置读取器实现。
+type ClaimsProvider interface {
+	CustomClaims(ctx context.Context, tenantID string) (map[string]string, error)
+}
+
 // Flow 编排授权码流程。
 type Flow struct {
-	codes      CodeStore
-	refresh    RefreshStore
-	keys       *KeyManager
-	codeTTL    time.Duration
-	accessTTL  time.Duration
-	refreshTTL time.Duration
+	codes          CodeStore
+	refresh        RefreshStore
+	keys           *KeyManager
+	claimsProvider ClaimsProvider
+	codeTTL        time.Duration
+	accessTTL      time.Duration
+	refreshTTL     time.Duration
 }
 
 func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager) *Flow {
@@ -99,6 +105,9 @@ func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager) *Flow {
 		codeTTL: 5 * time.Minute, accessTTL: 15 * time.Minute, refreshTTL: 7 * 24 * time.Hour,
 	}
 }
+
+// SetClaimsProvider 注入租户自定义声明提供者；未注入时签发标准 claims。
+func (f *Flow) SetClaimsProvider(provider ClaimsProvider) { f.claimsProvider = provider }
 
 // Authorize 生成授权码并返回带 state 的回调 URL。
 func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (string, error) {
@@ -175,16 +184,21 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
+	var custom map[string]string
+	if f.claimsProvider != nil {
+		// 自定义声明属于增强信息；读取失败时降级为标准 token，不阻断登录。
+		custom, _ = f.claimsProvider.CustomClaims(ctx, tenantID)
+	}
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID,
+		SessionID: sessionID, Custom: custom,
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
 	}
 	idToken, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID,
+		SessionID: sessionID, Custom: custom,
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err

@@ -71,6 +71,16 @@ func (r *GormConfigReader) GetConfig(ctx context.Context, tenantID string) (doma
 	return cfg, nil
 }
 
+// CustomClaims 返回租户自定义声明，供 OIDC Flow 注入 token。
+// 读取失败时由调用方降级，不阻断登录。
+func (r *GormConfigReader) CustomClaims(ctx context.Context, tenantID string) (map[string]string, error) {
+	cfg, err := r.GetConfig(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Auth.CustomClaims, nil
+}
+
 // Invalidate 在收到 PolicyChanged MQ 事件时清除指定租户的 L1 缓存。
 func (r *GormConfigReader) Invalidate(tenantID string) {
 	r.mu.Lock()

@@ -8,12 +8,17 @@ import (
 
 // AuthPolicy 控制认证相关功能开关，由租户自助配置。
 type AuthPolicy struct {
-	SSOEnabled     bool   `json:"sso_enabled"`      // 是否启用 SSO 静默认证（prompt=none）
-	SSOSessionTTL  int    `json:"sso_session_ttl"`  // SSO Session 时长（秒），默认 43200（12h）
-	AllowRegister  bool   `json:"allow_register"`   // 是否允许自助注册
-	RequireMFA     bool   `json:"require_mfa"`      // 是否强制 MFA
-	PasswordGrant  bool   `json:"password_grant"`   // 是否允许 Resource Owner Password Credentials
-	CaptchaMode    string `json:"captcha_mode"`     // 验证码类型：image（字符图片）或 behavior（点选行为）
+	SSOEnabled    bool   `json:"sso_enabled"`     // 是否启用 SSO 静默认证（prompt=none）
+	SSOSessionTTL int    `json:"sso_session_ttl"` // SSO Session 时长（秒），默认 43200（12h）
+	AllowRegister bool   `json:"allow_register"`  // 是否允许自助注册
+	RequireMFA    bool   `json:"require_mfa"`     // 是否强制 MFA
+	PasswordGrant bool   `json:"password_grant"`  // 是否允许 Resource Owner Password Credentials
+	CaptchaMode   string `json:"captcha_mode"`    // 验证码类型：image（字符图片）或 behavior（点选行为）
+
+	// Features 租户级功能开关（企业定制），供登录页与前端按租户渐进开放。
+	Features map[string]bool `json:"features,omitempty"`
+	// CustomClaims 注入到 access/ID token 的自定义标量声明（值限字符串）。
+	CustomClaims map[string]string `json:"custom_claims,omitempty"`
 }
 
 // PasswordPolicy 租户可配置的密码强度策略。
@@ -49,6 +54,7 @@ func DefaultTenantConfig() TenantConfig {
 			SSOEnabled: true, SSOSessionTTL: 43200,
 			AllowRegister: true, RequireMFA: false, PasswordGrant: false,
 			CaptchaMode: "image",
+			Features:    map[string]bool{}, CustomClaims: map[string]string{},
 		},
 		Password: PasswordPolicy{
 			MinLength: 8, MaxLength: 128,
@@ -111,11 +117,17 @@ func ParseTenantConfig(authJSON, passwordJSON, loginJSON string) (TenantConfig, 
 // ToJSON 序列化为三个 JSON 列，供管理台更新配置。
 func (c TenantConfig) ToJSON() (auth, password, login string, err error) {
 	a, err := json.Marshal(c.Auth)
-	if err != nil { return "", "", "", err }
+	if err != nil {
+		return "", "", "", err
+	}
 	p, err := json.Marshal(c.Password)
-	if err != nil { return "", "", "", err }
+	if err != nil {
+		return "", "", "", err
+	}
 	l, err := json.Marshal(c.Login)
-	if err != nil { return "", "", "", err }
+	if err != nil {
+		return "", "", "", err
+	}
 	return string(a), string(p), string(l), nil
 }
 
@@ -141,6 +153,22 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Auth.CaptchaMode != "image" && c.Auth.CaptchaMode != "behavior" {
 		return fmt.Errorf("captcha_mode must be image or behavior")
+	}
+	reserved := map[string]bool{
+		"iss": true, "sub": true, "aud": true, "exp": true, "iat": true,
+		"jti": true, "sid": true, "tid": true, "org_id": true, "pv": true,
+		"roles": true, "tenant_id": true, "custom": true,
+	}
+	for key := range c.Auth.CustomClaims {
+		name := strings.ToLower(strings.TrimSpace(key))
+		if name == "" || len(name) > 64 || reserved[name] {
+			return fmt.Errorf("custom claim %q is invalid or reserved", key)
+		}
+	}
+	for key := range c.Auth.Features {
+		if strings.TrimSpace(key) == "" || len(key) > 64 {
+			return fmt.Errorf("feature flag %q is invalid", key)
+		}
 	}
 	return nil
 }

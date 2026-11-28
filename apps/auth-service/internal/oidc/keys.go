@@ -100,17 +100,18 @@ func (m *KeyManager) JWKS() ([]byte, error) {
 
 // TokenClaims 是签发的 ID/Access Token 中的标准 claims。
 type TokenClaims struct {
-	Issuer        string   `json:"iss"`
-	Subject       string   `json:"sub"`
-	Audience      string   `json:"aud"`
-	Expires       int64    `json:"exp"`
-	IssuedAt      int64    `json:"iat"`
-	TenantID      string   `json:"tid,omitempty"`
-	Roles         []string `json:"roles,omitempty"`
-	OrgID         string   `json:"org_id,omitempty"`
-	PolicyVersion int64    `json:"pv,omitempty"`
-	JTI           string   `json:"jti,omitempty"` // token 唯一 ID，用于单点撤销
-	SessionID     string   `json:"sid,omitempty"` // 关联的 SSO Session，用于会话级撤销
+	Issuer        string            `json:"iss"`
+	Subject       string            `json:"sub"`
+	Audience      string            `json:"aud"`
+	Expires       int64             `json:"exp"`
+	IssuedAt      int64             `json:"iat"`
+	TenantID      string            `json:"tid,omitempty"`
+	Roles         []string          `json:"roles,omitempty"`
+	OrgID         string            `json:"org_id,omitempty"`
+	PolicyVersion int64             `json:"pv,omitempty"`
+	JTI           string            `json:"jti,omitempty"`    // token 唯一 ID，用于单点撤销
+	SessionID     string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
+	Custom        map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
 }
 
 // SetRevocationStore 注入撤销状态存储；未注入时只做本地验签（向后兼容）。
@@ -167,6 +168,9 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	values["jti"] = claims.JTI
 	if claims.SessionID != "" {
 		values["sid"] = claims.SessionID
+	}
+	if len(claims.Custom) > 0 {
+		values["custom"] = claims.Custom
 	}
 	for k, v := range values {
 		if err := tok.Set(k, v); err != nil {

@@ -21,6 +21,7 @@ func (s stubConfigReader) GetConfig(context.Context, string) (domain.TenantConfi
 func TestPublicConfigEndpoint(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.CaptchaMode = "behavior"
+	cfg.Auth.Features = map[string]bool{"passkey": true}
 	cfg.Login.CaptchaAfter = 5
 	router := handler.NewPublicRouter(stubConfigReader{cfg: cfg}, nil)
 
@@ -37,7 +38,8 @@ func TestPublicConfigEndpoint(t *testing.T) {
 	data, _ := env.Data.(map[string]any)
 	auth, _ := data["auth"].(map[string]any)
 	login, _ := data["login"].(map[string]any)
-	if auth["captcha_mode"] != "behavior" || login["captcha_after"] != float64(5) {
+	features, _ := auth["features"].(map[string]any)
+	if auth["captcha_mode"] != "behavior" || login["captcha_after"] != float64(5) || features["passkey"] != true {
 		t.Fatalf("unexpected config: %v", data)
 	}
 }

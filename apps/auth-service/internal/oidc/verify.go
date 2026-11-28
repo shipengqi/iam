@@ -71,6 +71,15 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 	_ = tok.Get("org_id", &claims.OrgID)
 	_ = tok.Get("jti", &claims.JTI)
 	_ = tok.Get("sid", &claims.SessionID)
+	var custom map[string]any
+	if err := tok.Get("custom", &custom); err == nil {
+		claims.Custom = map[string]string{}
+		for key, value := range custom {
+			if text, ok := value.(string); ok {
+				claims.Custom[key] = text
+			}
+		}
+	}
 	var pv float64
 	if err := tok.Get("pv", &pv); err == nil {
 		claims.PolicyVersion = int64(pv)

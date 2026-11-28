@@ -319,6 +319,13 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - 每次聚合单独获取带租户条件的 GORM 句柄，避免复用同一 `*gorm.DB` 导致 WHERE 条件串联（已踩坑并修复）。
 - 测试：服务参数校验、HTTP 端点、PG/MySQL 双方言仓储集成（用户/身份/凭据/Token/审计混合数据与跨租户隔离）。
 
+### 4.17 已完成：M4 企业定制基础（2026-11-28）
+
+- `domain.AuthPolicy` 新增 `features`（租户功能开关）与 `custom_claims`（自定义 token 声明），复用 `auth_policy` JSON 列，无需新迁移；管理端 `/api/v1/tenants/:id/config` 即可配置，`Validate()` 拒绝保留声明名（iss/sub/aud/exp/iat/jti/sid/tid/roles 等）与非法 key。
+- OIDC `TokenClaims.Custom` 在签发时写入 `custom` claim，access token 与 ID token 均包含；`Flow.SetClaimsProvider` 由 `usecase.GormConfigReader.CustomClaims` 实现，读取失败时降级为标准 token，不阻断登录。
+- 公开配置端点 `/api/v1/public/tenants/:tenant/config` 返回 `auth.features`，供前端按租户渐进开放功能。
+- 测试：配置往返与保留字段校验、JWT 自定义声明签发/验签、Flow 注入、公开配置开关；全量回归通过。
+
 ---
 
 ## 五、环境与常用命令

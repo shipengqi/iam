@@ -360,7 +360,7 @@ iam/
 | M1 | 租户+组织模型、OIDC/账密、托管通用页面（品牌白标）、SSO 静默认证与单点登出、用户/角色/应用/品牌管理、Postgres+Redis、阿里云通知、Go/JS SDK、iamctl |
 | M2 | MFA、审计中心、Webhook、RabbitMQ 抽象、组织树权限继承完善、私有化 Helm 包 |
 | M3 | 全部完成：SAML/CAS/LDAP/社交 IdP + 标准 SCIM 2.0、WebAuthn、Kafka/Redis 队列适配、MySQL 适配 |
-| M4 | 细粒度 ABAC、运营分析基础 **已完成**（2026-11-28）；多区域、企业定制待定 |
+| M4 | 细粒度 ABAC、运营分析基础、企业定制基础 **已完成**（2026-11-28）；多区域待定 |
 
 ---
 
@@ -645,6 +645,7 @@ iam/
   - **M4 细粒度 ABAC 已完成**：`000008_abac_policies` 双方言迁移 + `domain.ABACPolicy`；`rbac.Condition` JSON DSL（all/any/not、eq/in/gt/contains/pr 等、${path} 替换）与 `CheckWithAttributes`（deny 优先于 RBAC allow）；`WithABAC` 中间件注入 request/user/org 属性；`/api/v1/abac-policies` CRUD 与策略快照失效。详见 `docs/HANDOFF.md` §4.14。
   - **策略快照 TTL + MQ 失效完成**：`NewWithTTL` 提供 30s 兜底过期；`mq.Open` 统一驱动；`policy` topic 广播 `policy.changed`，admin 各实例订阅后 `Invalidate`，ABAC CRUD 与组织树变更均发布。详见 §4.15。
   - **运营分析基础完成**：`/api/v1/analytics/overview` 聚合用户/身份/Passkey/SCIM Token/审计数据，返回总量、按日趋势与 Top 操作；只读租户持久化数据，无新迁移。详见 `docs/HANDOFF.md` §4.16。
+  - **企业定制基础完成**：租户 `auth_policy` 新增功能开关与自定义 Claim（保留字段校验），OIDC token 注入 `custom` claim，公开配置暴露 `auth.features`；无新迁移。详见 §4.17。
 
 - **模块 7-10 已完成（基础能力）**：
   - `internal/mfa`：TOTP（pquerna/otp）+ 一次性恢复码 + 租户隔离，SecretStore 接口。

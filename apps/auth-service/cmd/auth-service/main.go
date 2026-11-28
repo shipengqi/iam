@@ -78,6 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys)
+	flow.SetClaimsProvider(configReader) // 企业定制：注入租户自定义 Claim
 	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	keys.SetRevocationStore(revocations)

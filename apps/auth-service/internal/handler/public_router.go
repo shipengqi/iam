@@ -41,7 +41,9 @@ func NewPublicRouter(configs usecase.ConfigReader, store *db.Store) *PublicRoute
 	return r
 }
 
-func (r *PublicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
+func (r *PublicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.engine.ServeHTTP(w, req)
+}
 
 func (r *PublicRouter) routes() {
 	r.engine.GET("/api/v1/public/tenants/:tenant/branding", r.branding)
@@ -98,17 +100,18 @@ func (r *PublicRouter) config(c *gin.Context) {
 	}
 	response.OK(c.Writer, map[string]any{
 		"auth": map[string]any{
-			"sso_enabled":   cfg.Auth.SSOEnabled,
+			"sso_enabled":    cfg.Auth.SSOEnabled,
 			"allow_register": cfg.Auth.AllowRegister,
-			"captcha_mode":  cfg.Auth.CaptchaMode,
-			"require_mfa":   cfg.Auth.RequireMFA,
+			"captcha_mode":   cfg.Auth.CaptchaMode,
+			"require_mfa":    cfg.Auth.RequireMFA,
+			"features":       cfg.Auth.Features,
 		},
 		"password": map[string]any{
-			"min_length": cfg.Password.MinLength,
-			"max_length": cfg.Password.MaxLength,
-			"require_upper": cfg.Password.RequireUpper,
-			"require_lower": cfg.Password.RequireLower,
-			"require_digit": cfg.Password.RequireDigit,
+			"min_length":     cfg.Password.MinLength,
+			"max_length":     cfg.Password.MaxLength,
+			"require_upper":  cfg.Password.RequireUpper,
+			"require_lower":  cfg.Password.RequireLower,
+			"require_digit":  cfg.Password.RequireDigit,
 			"require_symbol": cfg.Password.RequireSymbol,
 		},
 		"login": map[string]any{
