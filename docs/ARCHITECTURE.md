@@ -509,8 +509,8 @@ iam/
   - `packages/go/domain`：租户/组织/用户/角色/权限/应用/品牌/身份/审计实体 + 上下文工具（租户/用户/组织注入、系统调用标记）。
   - `packages/go/platform/db`：`Store.Scoped` 强制 `tenant_id` 过滤，`ResolveTenant` 守卫可独立测试；单元测试已通过。
   - `packages/go/platform/cache`：L1 内存 + L2 Redis 双层缓存（`Layered`）、RedisOnly（Session/验证码）、MQ 失效接口。
-  - `packages/go/platform/mq`：`Event` 信封与事件类型常量、`Queue` 接口（具体适配器后续模块实现）。
-  - 验证：`go build` / `go vet` / `go test` 全模块通过。迁移脚本因本机 Docker 守护进程未运行、无 psql，尚未实机执行验证。
+  - `packages/go/platform/mq`：`Event` 信封与事件类型常量、`Queue` 接口；适配器见本文件后续小节（`memory` / `rabbitmq` / `kafka`）。
+  - 验证：`go build` / `go vet` / `go test` 全模块通过。双方言迁移脚本已在 PG18 与 MySQL 26.10 上实机验证升级 + 回滚。
 
 - **模块 2（租户与组织管理）已完成**：
   - `admin-apiserver` 分层：`internal/response`（统一响应 + 错误码）、`internal/repository`（接口 + GORM 实现 + 内存桩）、`internal/service`（TenantService/OrgService）、`internal/handler`（ServeMux 路由 + httptest 集成测试）、`cmd`（真实 HTTP 服务启动 + 优雅关闭）。
@@ -585,7 +585,7 @@ iam/
 
 - **审计中心 / Webhook 消费端 worker 已完成（2026-11-28）**：
   - `apps/worker/internal/consumer`：`Dispatcher` 分发 `audit.logged`、`notification.send`、`webhook.deliver`；审计落 `audit_logs`（SHA-256 哈希链 + `event_id` 幂等键 + 租户上下文隔离），通知走 Mailer，Webhook 走 HMAC-SHA256 签名 POST + 指数退避重试；审计落库后自动按租户订阅扇出 Webhook。
-  - `packages/go/platform/mq/memory.go`：进程内 `MemoryQueue`（本地/测试用）；跨进程 MQ 适配器仍未实现。
+  - `packages/go/platform/mq/memory.go`：进程内 `MemoryQueue`（本地/测试用）；跨进程适配器见 §17 后续小节（RabbitMQ/Kafka）。
   - `apps/worker/cmd/worker/main.go`：真实 worker 启动、订阅三主题、优雅关闭；`migrations/{postgres,mysql}/000002_audit_event_id.{up,down}.sql` 增审计幂等键。
   - 限制：默认内存队列不跨进程；可用 `MQ_DRIVER=rabbitmq|kafka` 切换真实适配器（见下文）。详见 `docs/HANDOFF.md` §4.2。
 
