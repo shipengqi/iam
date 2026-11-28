@@ -27,6 +27,7 @@ type Router struct {
 	abacRepo     repository.ABACPolicyRepository
 	abacEngine   *rbac.Enforcer
 	policyEvents *adminauth.PolicyEventPublisher
+	analyticsSvc *service.AnalyticsService
 }
 
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
@@ -65,6 +66,11 @@ func WithABAC(repo repository.ABACPolicyRepository, engine *rbac.Enforcer) Route
 // WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
 func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
 	return func(r *Router) { r.policyEvents = publisher }
+}
+
+// WithAnalytics 启用租户运营概览端点。
+func WithAnalytics(svc *service.AnalyticsService) RouterOption {
+	return func(r *Router) { r.analyticsSvc = svc }
 }
 
 func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, userSvc *service.UserService, opts ...RouterOption) *Router {
@@ -138,6 +144,9 @@ func (r *Router) register() {
 	r.engine.GET("/api/v1/abac-policies/:id", r.getABACPolicy)
 	r.engine.PUT("/api/v1/abac-policies/:id", r.updateABACPolicy)
 	r.engine.DELETE("/api/v1/abac-policies/:id", r.deleteABACPolicy)
+
+	// 运营分析（租户级）
+	r.engine.GET("/api/v1/analytics/overview", r.analyticsOverview)
 }
 
 // tenantContext 解析租户上下文：鉴权中间件注入的 tid 优先，

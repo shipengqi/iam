@@ -312,6 +312,13 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - Helm 配置新增 `policyCacheTTLSeconds` / `adminInstanceID`。
 - 测试：TTL 过期自动重载、MQ 事件触发快照失效；全量回归通过。
 
+### 4.16 已完成：M4 运营分析基础（2026-11-28）
+
+- `GET /api/v1/analytics/overview?days=7`（租户级，范围 1~90，默认 7）：返回用户统计（总数/活跃/MFA/Passkey 用户）、身份统计（按 Provider 绑定数/活跃 SCIM Token）、审计统计（总量/成功/失败/登录成功/登录失败）、按日趋势与 Top10 操作。
+- 数据全部来自本租户持久化数据：`users` / `identities` / `webauthn_credentials` / `scim_tokens` / `audit_logs`；`audit_logs.metadata.outcome` 用于区分成功/失败。无新迁移，租户由上下文注入，不信任客户端参数。
+- 每次聚合单独获取带租户条件的 GORM 句柄，避免复用同一 `*gorm.DB` 导致 WHERE 条件串联（已踩坑并修复）。
+- 测试：服务参数校验、HTTP 端点、PG/MySQL 双方言仓储集成（用户/身份/凭据/Token/审计混合数据与跨租户隔离）。
+
 ---
 
 ## 五、环境与常用命令

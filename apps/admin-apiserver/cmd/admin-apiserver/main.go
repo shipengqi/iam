@@ -108,6 +108,7 @@ func main() {
 		handler.WithAuth(authClient),
 		handler.WithABAC(abacRepo, authEngine),
 		handler.WithPolicyEvents(policyEvents),
+		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
