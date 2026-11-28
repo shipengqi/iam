@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -49,9 +51,17 @@ func abacPolicyJSON(policy *domain.ABACPolicy) gin.H {
 	}
 }
 
-func (r *Router) invalidateABAC(tenantID string) {
-	if r.abacEngine != nil && tenantID != "" {
+func (r *Router) invalidateABAC(tenantID string, affected ...string) {
+	if tenantID == "" {
+		return
+	}
+	if r.abacEngine != nil {
 		r.abacEngine.Invalidate(tenantID)
+	}
+	if r.policyEvents != nil {
+		if err := r.policyEvents.Publish(context.Background(), tenantID, affected...); err != nil {
+			slog.Warn("publish policy changed event failed", "error", err, "tenant", tenantID)
+		}
 	}
 }
 
@@ -101,7 +111,7 @@ func (r *Router) createABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	r.invalidateABAC(policy.TenantID)
+	r.invalidateABAC(policy.TenantID, policy.ID)
 	response.Created(c.Writer, abacPolicyJSON(policy))
 }
 
@@ -193,7 +203,7 @@ func (r *Router) updateABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	r.invalidateABAC(policy.TenantID)
+	r.invalidateABAC(policy.TenantID, policy.ID)
 	response.OK(c.Writer, abacPolicyJSON(policy))
 }
 
@@ -215,6 +225,6 @@ func (r *Router) deleteABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	r.invalidateABAC(policy.TenantID)
+	r.invalidateABAC(policy.TenantID, policy.ID)
 	c.Status(http.StatusNoContent)
 }

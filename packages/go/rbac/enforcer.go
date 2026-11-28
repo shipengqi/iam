@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/casbin/casbin/v2"
 	"github.com/casbin/casbin/v2/model"
@@ -77,6 +78,7 @@ type tenantSnapshot struct {
 	orgPaths      map[string]string
 	roleHierarchy map[string]string
 	abacPolicies  []ABACPolicy
+	loadedAt      time.Time
 	mu            sync.RWMutex
 	enforcers     map[string]*casbin.Enforcer // key: 组织 ID，空串表示租户级作用域
 }
@@ -84,12 +86,18 @@ type tenantSnapshot struct {
 // Enforcer 封装 Casbin，每个租户一个快照，每个租户+组织作用域一个实例。
 type Enforcer struct {
 	store     PolicyStore
+	ttl       time.Duration // 0 表示不做定时过期；生产建议 30s，作为 MQ 失效丢失时的兜底
 	mu        sync.RWMutex
 	snapshots map[string]*tenantSnapshot
 }
 
 func New(store PolicyStore) *Enforcer {
-	return &Enforcer{store: store, snapshots: map[string]*tenantSnapshot{}}
+	return NewWithTTL(store, 0)
+}
+
+// NewWithTTL 创建带快照过期时间的 Enforcer；ttl <= 0 时不过期。
+func NewWithTTL(store PolicyStore, ttl time.Duration) *Enforcer {
+	return &Enforcer{store: store, ttl: ttl, snapshots: map[string]*tenantSnapshot{}}
 }
 
 // Check 检查 subject 在租户内是否有权对 resource 执行 action。
@@ -122,8 +130,12 @@ func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSna
 	e.mu.RLock()
 	snap, ok := e.snapshots[tenantID]
 	e.mu.RUnlock()
-	if ok {
+	if ok && (e.ttl <= 0 || time.Since(snap.loadedAt) < e.ttl) {
 		return snap, nil
+	}
+	if ok {
+		// 快照过期：删除后重新加载，作为 MQ 失效消息丢失时的兜底。
+		e.Invalidate(tenantID)
 	}
 
 	policies, err := e.store.LoadPolicies(ctx, tenantID)
@@ -162,6 +174,7 @@ func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSna
 		orgPaths:      orgPaths,
 		roleHierarchy: hierarchy,
 		abacPolicies:  abacPolicies,
+		loadedAt:      time.Now(),
 		enforcers:     map[string]*casbin.Enforcer{},
 	}
 	e.mu.Lock()

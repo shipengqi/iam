@@ -4,12 +4,10 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -85,7 +83,7 @@ func main() {
 	}
 
 	driver := env("MQ_DRIVER", "memory")
-	queue, err := openQueue(driver)
+	queue, err := mq.Open(driver)
 	if err != nil {
 		logger.Error("open queue failed", "driver", driver, "error", err)
 		os.Exit(1)
@@ -108,23 +106,6 @@ func main() {
 	logger.Info("iam worker started", "version", version, "db_driver", dbDriver, "mq_driver", driver, "topics", consumer.Topics)
 	<-ctx.Done()
 	logger.Info("iam worker stopped")
-}
-
-func openQueue(driver string) (mq.Queue, error) {
-	switch driver {
-	case "memory":
-		return mq.NewMemoryQueue(256), nil
-	case "rabbitmq":
-		return mq.NewRabbitMQQueue(env("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/"))
-	case "kafka":
-		brokers := strings.Split(env("KAFKA_BROKERS", "localhost:9092"), ",")
-		for i := range brokers {
-			brokers[i] = strings.TrimSpace(brokers[i])
-		}
-		return mq.NewKafkaQueue(brokers)
-	default:
-		return nil, fmt.Errorf("unsupported MQ_DRIVER %q", driver)
-	}
 }
 
 func env(key, fallback string) string {

@@ -36,6 +36,8 @@ config:
   authGRPCRetryBackoffMS: "50"
   authGRPCCircuitFailureThreshold: "5"
   authGRPCCircuitCooldownMS: "5000"
+  policyCacheTTLSeconds: "30"
+  adminInstanceID: "iam-admin"
   adminAddr: ":18081"
   authIssuer: "https://auth.example.com"
   consoleOrigin: "https://console.example.com"

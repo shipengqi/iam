@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -32,7 +34,29 @@ func (r *GormOrgRepository) Create(ctx context.Context, org *domain.Org) error {
 	if err != nil {
 		return err
 	}
-	return s.Create(org).Error
+	if err := s.Create(org).Error; err != nil {
+		return err
+	}
+	r.publishPolicyChanged(ctx, org.TenantID, org.ID)
+	return nil
+}
+
+// publishPolicyChanged 组织树变化会影响 RBAC 作用域继承；广播使所有 admin 实例失效快照。
+func (r *GormOrgRepository) publishPolicyChanged(ctx context.Context, tenantID string, affected ...string) {
+	if r == nil || r.mq == nil || tenantID == "" {
+		return
+	}
+	payload, err := json.Marshal(mq.PolicyChangedPayload{
+		TenantID: tenantID, Version: 1, Affected: affected, Reload: true,
+	})
+	if err != nil {
+		return
+	}
+	if err := r.mq.Publish(ctx, "policy", mq.Event{
+		Type: mq.EventPolicyChanged, TenantID: tenantID, Payload: payload,
+	}); err != nil {
+		slog.Warn("publish org policy changed failed", "error", err, "tenant", tenantID)
+	}
 }
 
 func (r *GormOrgRepository) GetByID(ctx context.Context, id string) (*domain.Org, error) {
@@ -110,7 +134,11 @@ func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
 	if err != nil {
 		return err
 	}
-	return s.Save(org).Error
+	if err := s.Save(org).Error; err != nil {
+		return err
+	}
+	r.publishPolicyChanged(ctx, org.TenantID, org.ID)
+	return nil
 }
 
 func (r *GormOrgRepository) RewritePaths(ctx context.Context, oldPrefix, newPrefix string) error {
@@ -121,9 +149,15 @@ func (r *GormOrgRepository) RewritePaths(ctx context.Context, oldPrefix, newPref
 	// 用 SQL 表达式批量替换前缀：newPrefix + substring(path, len(oldPrefix)+1)
 	// oldPrefix/newPrefix 由服务端从可信的 org.path 计算，且作为参数传入。
 	expr := fmt.Sprintf("CONCAT(?, SUBSTRING(path FROM %d))", len(oldPrefix)+1)
-	return s.Model(&domain.Org{}).
+	if err := s.Model(&domain.Org{}).
 		Where("path = ? OR path LIKE ?", oldPrefix, strings.TrimSuffix(oldPrefix, "/")+"/%").
-		Update("path", gorm.Expr(expr, newPrefix)).Error
+		Update("path", gorm.Expr(expr, newPrefix)).Error; err != nil {
+		return err
+	}
+	if tenantID, err := db.ResolveTenant(ctx); err == nil {
+		r.publishPolicyChanged(ctx, tenantID)
+	}
+	return nil
 }
 
 func (r *GormOrgRepository) Delete(ctx context.Context, id string) error {
@@ -131,7 +165,13 @@ func (r *GormOrgRepository) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.Delete(&domain.Org{}, "id = ?", id).Error
+	if err := s.Delete(&domain.Org{}, "id = ?", id).Error; err != nil {
+		return err
+	}
+	if tenantID, err := db.ResolveTenant(ctx); err == nil {
+		r.publishPolicyChanged(ctx, tenantID, id)
+	}
+	return nil
 }
 
 func (r *GormOrgRepository) ExistsByCode(ctx context.Context, code string) (bool, error) {

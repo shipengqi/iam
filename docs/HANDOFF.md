@@ -285,7 +285,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - **迁移**：双方言 `000006_role_permissions.{up,down}.sql` 建 `role_permissions(tenant_id, role_id, permission_id)` 复合主键 + permission 索引；PG18 / MySQL 26.10 临时库实测 up → down → up 通过。
 - **模型与仓储**：`domain.RolePermission` + `apps/admin-apiserver/internal/repository/gorm_policy_store.go` 实现 `rbac.PolicyStore` / `OrgTreeStore` / `RoleHierarchyStore`。分表查询 + 内存组装（避免 JOIN 后 `tenant_id` 歧义），角色/权限统一映射为 code；按组织物化路径继承、`Role.ParentID` 角色层级均生效。
 - **HTTP 接入**：`auth.RequireOrgPermission` + `handler.WithRBAC(...)`（可选，默认不启用，不破坏既有测试）。资源取 `c.FullPath()` 路由模板，组织取 `X-Org-ID` 或路径 `:id`/`:org_id`，action 为小写 method；`superadmin` 放行，checker 报错或返回 false 都 403 fail closed。生产装配已注入 `rbac.New(GormPolicyStore)`。
-- **注意**：策略快照目前无 TTL，`Invalidate(tenant)` 尚无生产调用点；角色/权限/组织变更后需后续补 MQ 失效消费者或定时对账。无种子数据时不授权任何租户级资源（`superadmin` 仍可操作）。
+- **注意**：策略快照的 TTL 与 MQ 失效已补齐，见 §4.15。无种子数据时不授权任何租户级资源（`superadmin` 仍可操作）。
 - **测试**：中间件（头优先/路径回退/拒绝/错误/superadmin）、双方言仓储集成 + `CheckInOrg` 继承与角色层级断言；全量回归通过。
 
 ### 4.13 已完成：SCIM 剩余协议缺口（2026-11-28）
@@ -303,6 +303,14 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - **HTTP**：`adminauth.RequireABACPermission` + `handler.WithABAC(repo, engine)`（生产替代 `WithRBAC`，保留后者供兼容）。请求属性含 `request.path/method`、`env.remote_ip`、`resource.owner_id`（来自 `X-Resource-Owner`）与规范化请求头 `headers.*`；superadmin 放行，checker 错误/拒绝均 403 fail closed。
 - **管理端点**：`POST/GET /api/v1/abac-policies`、`GET/PUT/DELETE /api/v1/abac-policies/:id`，租户级；effect 限 allow/deny，conditions 为 JSON 对象，priority 高者优先。
 - **测试**：条件运算符与嵌套、deny 优先、keyMatch2 资源/动作/租户隔离、中间件属性透传与 fail-closed、管理端点 CRUD 与 Invalidate 生效、双方言仓储集成与条件 JSON 往返。全 10 个 Go 模块 build/vet/test、`pnpm typecheck/build`、`bash scripts/e2e-m3.sh` 均通过。
+
+### 4.15 已完成：策略缓存 TTL 与 MQ 失效（2026-11-28）
+
+- `rbac.NewWithTTL(store, ttl)` 给租户快照加过期时间（生产默认 `POLICY_CACHE_TTL_SECONDS=30`），作为 MQ 消息丢失时的兜底；`New(store)` 仍为不过期，兼容既有测试。
+- `packages/go/platform/mq.Open(driver)` 统一驱动构造（memory/rabbitmq/kafka），worker 与 admin 共用；新增 topic `policy`，消费组 `ADMIN_INSTANCE_ID`（默认 `iam-admin`），与 worker 的 audit/notification/webhook 消费者隔离。
+- ABAC 策略 CRUD 与组织树 Create/Update/RewritePaths/Delete 成功后发布 `mq.EventPolicyChanged`；admin 实例订阅后调用 `Enforcer.Invalidate(tenantID)`，实现多实例缓存同步。发布失败只告警，不阻断主流程。
+- Helm 配置新增 `policyCacheTTLSeconds` / `adminInstanceID`。
+- 测试：TTL 过期自动重载、MQ 事件触发快照失效；全量回归通过。
 
 ---
 

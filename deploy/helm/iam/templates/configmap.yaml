@@ -28,6 +28,8 @@ data:
   AUTH_GRPC_RETRY_BACKOFF_MS: {{ .Values.config.authGRPCRetryBackoffMS | quote }}
   AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD: {{ .Values.config.authGRPCCircuitFailureThreshold | quote }}
   AUTH_GRPC_CIRCUIT_COOLDOWN_MS: {{ .Values.config.authGRPCCircuitCooldownMS | quote }}
+  POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}
+  ADMIN_INSTANCE_ID: {{ .Values.config.adminInstanceID | quote }}
   ADMIN_ADDR: {{ .Values.config.adminAddr | quote }}
   AUTH_ISSUER: {{ .Values.config.authIssuer | quote }}
   CONSOLE_ORIGIN: {{ .Values.config.consoleOrigin | quote }}

@@ -640,9 +640,10 @@ iam/
 
 - **低优先级技术债清理完成（2026-11-28）**：
   - gRPC 传输安全：env 驱动 TLS/mTLS（未配置仍内网明文），标准 health 服务，客户端重试（仅传输类错误）与三态熔断；详见 `docs/HANDOFF.md` §2.4。
-  - RBAC 生产适配：`000006_role_permissions` 双方言迁移、`GormPolicyStore` 实现全部三个存储接口、`WithRBAC` 组织维度授权中间件（可选注入，superadmin 放行，fail closed）；详见 §4.12。策略快照尚无 TTL / MQ 失效消费者，属 M4 待办。
+  - RBAC 生产适配：`000006_role_permissions` 双方言迁移、`GormPolicyStore` 实现全部三个存储接口、`WithRBAC` 组织维度授权中间件（可选注入，superadmin 放行，fail closed）；详见 §4.12。策略快照 TTL 与 MQ 失效已补齐，详见 §4.15。
   - SCIM 剩余缺口：`000007_scim_gaps` 双方言迁移（Core 属性落 users、Token 绑定 user_id）、sort/not/If-None-Match、User.groups 反查、Token 绑定的 `/Me`；`bulk` 按 RFC 7644 明确声明不支持；详见 §4.13。
   - **M4 细粒度 ABAC 已完成**：`000008_abac_policies` 双方言迁移 + `domain.ABACPolicy`；`rbac.Condition` JSON DSL（all/any/not、eq/in/gt/contains/pr 等、${path} 替换）与 `CheckWithAttributes`（deny 优先于 RBAC allow）；`WithABAC` 中间件注入 request/user/org 属性；`/api/v1/abac-policies` CRUD 与策略快照失效。详见 `docs/HANDOFF.md` §4.14。
+  - **策略快照 TTL + MQ 失效完成**：`NewWithTTL` 提供 30s 兜底过期；`mq.Open` 统一驱动；`policy` topic 广播 `policy.changed`，admin 各实例订阅后 `Invalidate`，ABAC CRUD 与组织树变更均发布。详见 §4.15。
 
 - **模块 7-10 已完成（基础能力）**：
   - `internal/mfa`：TOTP（pquerna/otp）+ 一次性恢复码 + 租户隔离，SecretStore 接口。

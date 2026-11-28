@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc"
@@ -45,6 +46,17 @@ func main() {
 	defer sqlDB.Close()
 
 	store := db.New(gdb)
+
+	// MQ 用于策略变更广播；驱动与 worker 共用，默认 memory 便于本地运行。
+	mqDriver := env("MQ_DRIVER", "memory")
+	queue, err := mq.Open(mqDriver)
+	if err != nil {
+		logger.Error("open queue failed", "driver", mqDriver, "error", err)
+		os.Exit(1)
+	}
+	defer queue.Close()
+	subCtx, subCancel := context.WithCancel(context.Background())
+	defer subCancel()
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
 	// TLS 未配置时保持内网明文；配置了 CA/证书后自动启用 TLS/mTLS。
@@ -75,7 +87,7 @@ func main() {
 		authpb.NewAuthServiceClient(authConn), internalauth.ResilienceConfigFromEnv())
 
 	userRepo := repository.NewGormUserRepository(store)
-	orgRepo := repository.NewGormOrgRepository(store, nil)
+	orgRepo := repository.NewGormOrgRepository(store, queue)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
 	// 管理 REST 与 SCIM 共用同一 UserService，改密/停用/删除均经 gRPC 撤销 token。
 	userSvc := service.NewUserService(userRepo, orgRepo)
@@ -83,13 +95,19 @@ func main() {
 	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
 	policyStore := repository.NewGormPolicyStore(store)
 	abacRepo := repository.NewGormABACPolicyStore(store)
-	authEngine := iamrbac.New(policyStore)
+	cacheTTL := time.Duration(internalauth.EnvInt("POLICY_CACHE_TTL_SECONDS", 30)) * time.Second
+	authEngine := iamrbac.NewWithTTL(policyStore, cacheTTL)
+	if err := internalauth.StartPolicyInvalidator(subCtx, queue, authEngine, env("ADMIN_INSTANCE_ID", "iam-admin")); err != nil {
+		logger.Warn("subscribe policy events failed", "error", err)
+	}
+	policyEvents := internalauth.NewPolicyEventPublisher(queue)
 	adminRouter := handler.NewRouter(
 		service.NewTenantService(repository.NewGormTenantRepository(store)),
 		service.NewOrgService(orgRepo),
 		userSvc,
 		handler.WithAuth(authClient),
 		handler.WithABAC(abacRepo, authEngine),
+		handler.WithPolicyEvents(policyEvents),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(

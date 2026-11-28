@@ -18,14 +18,15 @@ import (
 
 // Router 注册所有管理端点。
 type Router struct {
-	engine     *gin.Engine
-	tenantSvc  *service.TenantService
-	orgSvc     *service.OrgService
-	userSvc    *service.UserService
-	idpRepo    repository.IdentityProviderRepository
-	tokenRepo  repository.SCIMTokenRepository
-	abacRepo   repository.ABACPolicyRepository
-	abacEngine *rbac.Enforcer
+	engine       *gin.Engine
+	tenantSvc    *service.TenantService
+	orgSvc       *service.OrgService
+	userSvc      *service.UserService
+	idpRepo      repository.IdentityProviderRepository
+	tokenRepo    repository.SCIMTokenRepository
+	abacRepo     repository.ABACPolicyRepository
+	abacEngine   *rbac.Enforcer
+	policyEvents *adminauth.PolicyEventPublisher
 }
 
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
@@ -59,6 +60,11 @@ func WithABAC(repo repository.ABACPolicyRepository, engine *rbac.Enforcer) Route
 			r.engine.Use(adminauth.RequireABACPermission(engine))
 		}
 	}
+}
+
+// WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
+func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
+	return func(r *Router) { r.policyEvents = publisher }
 }
 
 func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, userSvc *service.UserService, opts ...RouterOption) *Router {
