@@ -1,0 +1,147 @@
+// Package handler 提供认证面 HTTP 端点。
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// Router 注册认证端点（基于 Gin）。
+type Router struct {
+	engine    *gin.Engine
+	auth      *usecase.AuthUsecase
+	generator *captcha.Generator
+	captchas  captcha.Store
+}
+
+func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store) *Router {
+	gin.SetMode(gin.ReleaseMode)
+	r := &Router{
+		engine: gin.New(), auth: auth,
+		generator: generator, captchas: captchas,
+	}
+	r.engine.Use(gin.Recovery())
+	r.routes()
+	return r
+}
+
+// ServeHTTP 委托给 gin.Engine（gin.Engine 实现 http.Handler，测试可直接用 httptest）。
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
+
+func (r *Router) routes() {
+	r.engine.POST("/api/v1/auth/login", r.login)
+	r.engine.POST("/api/v1/auth/register", r.register)
+	r.engine.POST("/api/v1/auth/forgot-password", r.forgotPassword)
+	r.engine.POST("/api/v1/auth/mfa/verify", r.verifyMfa)
+	r.engine.GET("/api/v1/auth/captcha", r.getCaptcha)
+}
+
+func (r *Router) tenantContext(req *http.Request) (context.Context, error) {
+	tid := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
+	if tid == "" {
+		return nil, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
+	}
+	return domain.WithTenant(req.Context(), tid), nil
+}
+
+func decodeJSON(req *http.Request, dst any) error {
+	dec := json.NewDecoder(req.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return response.NewAPIError(response.CodeValidation, "invalid JSON body", nil)
+	}
+	return nil
+}
+
+func (r *Router) login(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil { response.Fail(w, err); return }
+	var in struct {
+		Identifier  string `json:"identifier"`
+		Password    string `json:"password"`
+		CaptchaID   string `json:"captcha_id,omitempty"`
+		CaptchaMode string `json:"captcha_mode,omitempty"`
+		CaptchaAns  string `json:"captcha_answer,omitempty"`
+		CaptchaX    int    `json:"captcha_x,omitempty"`
+		CaptchaY    int    `json:"captcha_y,omitempty"`
+	}
+	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	result, err := r.auth.Login(ctx, usecase.LoginInput{
+		Identifier: in.Identifier, Password: in.Password,
+		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
+		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+	})
+	if err != nil { response.Fail(w, err); return }
+	// 不返回密码哈希；生产此处应签发 Token，模块 5 实现。
+	response.OK(w, map[string]any{
+		"user_id": result.User.ID,
+		"needs_rehash": result.NeedsRehash,
+	})
+}
+
+func (r *Router) register(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil { response.Fail(w, err); return }
+	var in struct {
+		Phone       string `json:"phone,omitempty"`
+		Email       string `json:"email,omitempty"`
+		Password    string `json:"password"`
+		DisplayName string `json:"display_name,omitempty"`
+	}
+	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	u, err := r.auth.Register(ctx, usecase.RegisterInput{
+		Phone: in.Phone, Email: in.Email, Password: in.Password, DisplayName: in.DisplayName,
+	})
+	if err != nil { response.Fail(w, err); return }
+	response.Created(w, map[string]any{"user_id": u.ID})
+}
+
+// forgotPassword 是托管页面找回密码流程的占位端点。
+// 真正发信需接通知 Provider；当前统一返回成功，避免账号枚举。
+func (r *Router) forgotPassword(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	var in struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if strings.TrimSpace(in.Identifier) == "" {
+		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
+		return
+	}
+	response.OK(w, map[string]string{"message": "如果账号存在，重置链接已发送"})
+}
+
+// verifyMfa 明确标记后端校验尚未接入，托管页面可据此展示错误而不是 404。
+func (r *Router) verifyMfa(c *gin.Context) {
+	response.Fail(c.Writer, response.NewAPIError(response.CodeInternal,
+		"MFA verification is not connected yet", map[string]string{"next": "wire mfa.Manager.SecretStore"}))
+}
+
+func (r *Router) getCaptcha(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	// 验证码不依赖租户数据，但为统一审计仍要求租户头。
+	if _, err := r.tenantContext(req); err != nil { response.Fail(w, err); return }
+	id, answer, pngBytes, err := r.generator.Generate()
+	if err != nil { response.Fail(w, err); return }
+	if err := r.captchas.Save(req.Context(), id, answer, captcha.DefaultTTL); err != nil {
+		response.Fail(w, err); return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Captcha-ID", id)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pngBytes)
+}

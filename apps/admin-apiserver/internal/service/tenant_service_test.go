@@ -1,0 +1,186 @@
+package service_test
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+type memoryTenantRepo struct {
+	mu      sync.RWMutex
+	byID    map[string]*domain.Tenant
+	byCode  map[string]*domain.Tenant
+	order   []string
+}
+
+func newMemoryTenantRepo() *memoryTenantRepo {
+	return &memoryTenantRepo{byID: map[string]*domain.Tenant{}, byCode: map[string]*domain.Tenant{}}
+}
+
+func (r *memoryTenantRepo) Create(ctx context.Context, t *domain.Tenant) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clone := *t
+	r.byID[t.ID] = &clone
+	r.byCode[t.Code] = &clone
+	r.order = append(r.order, t.ID)
+	return nil
+}
+
+func (r *memoryTenantRepo) GetByID(ctx context.Context, id string) (*domain.Tenant, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	t, ok := r.byID[id]
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
+	clone := *t
+	return &clone, nil
+}
+
+func (r *memoryTenantRepo) GetByCode(ctx context.Context, code string) (*domain.Tenant, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	t, ok := r.byCode[code]
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
+	clone := *t
+	return &clone, nil
+}
+
+func (r *memoryTenantRepo) List(ctx context.Context, offset, limit int) ([]domain.Tenant, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.Tenant, 0, len(r.order))
+	for i := len(r.order) - 1; i >= 0; i-- {
+		out = append(out, *r.byID[r.order[i]])
+	}
+	if offset >= len(out) {
+		return []domain.Tenant{}, nil
+	}
+	end := offset + limit
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[offset:end], nil
+}
+
+func (r *memoryTenantRepo) Update(ctx context.Context, t *domain.Tenant) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clone := *t
+	r.byID[t.ID] = &clone
+	r.byCode[t.Code] = &clone
+	return nil
+}
+
+func (r *memoryTenantRepo) Delete(ctx context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t, ok := r.byID[id]; ok {
+		delete(r.byCode, t.Code)
+	}
+	delete(r.byID, id)
+	return nil
+}
+
+func (r *memoryTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.byCode[code]
+	return ok, nil
+}
+
+func TestTenantCreateSuccess(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	got, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "  ACME-Corp  ", Name: "  Acme  ", Domain: "acme.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Code != "acme-corp" || got.Name != "Acme" {
+		t.Fatalf("normalized fields wrong: %+v", got)
+	}
+	if got.Status != "active" || got.StorageMode != "shared" || got.PolicyVersion != 1 {
+		t.Fatalf("defaults wrong: %+v", got)
+	}
+	if !strings.HasPrefix(got.ID, "t_") {
+		t.Fatalf("id = %q", got.ID)
+	}
+}
+
+func TestTenantCreateRejectsBadCode(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	for _, code := range []string{"a", "bad code", "x!", ""} {
+		_, err := svc.Create(context.Background(), service.TenantCreateInput{Code: code, Name: "X"})
+		if err == nil {
+			t.Errorf("code %q should be rejected", code)
+			continue
+		}
+		apiErr, ok := err.(*response.APIError)
+		if !ok || apiErr.Code != response.CodeValidation {
+			t.Errorf("code %q: expected VALIDATION_ERROR, got %v", code, err)
+		}
+	}
+}
+
+func TestTenantCreateNormalizesUppercase(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	got, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "UPPER", Name: "X"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Code != "upper" {
+		t.Fatalf("code = %q, want lowercased upper", got.Code)
+	}
+}
+
+func TestTenantCreateDuplicateCode(t *testing.T) {
+	repo := newMemoryTenantRepo()
+	svc := service.NewTenantService(repo)
+	if _, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "acme", Name: "Acme"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "acme", Name: "Other"})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeConflict {
+		t.Fatalf("expected CONFLICT, got %v", err)
+	}
+}
+
+func TestTenantUpdateAndPagination(t *testing.T) {
+	repo := newMemoryTenantRepo()
+	svc := service.NewTenantService(repo)
+	created, _ := svc.Create(context.Background(), service.TenantCreateInput{Code: "acme", Name: "Acme"})
+
+	name := "Acme Renamed"
+	status := "suspended"
+	got, err := svc.Update(context.Background(), created.ID, service.TenantUpdateInput{Name: &name, Status: &status})
+	if err != nil || got.Name != name || got.Status != status {
+		t.Fatalf("update failed: %+v %v", got, err)
+	}
+	if got.PolicyVersion != 1 {
+		t.Fatal("policy_version must not change via basic update")
+	}
+
+	list, err := svc.List(context.Background(), 0, 10)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %d, err = %v", len(list), err)
+	}
+	if _, err := svc.List(context.Background(), 0, 101); err == nil {
+		t.Fatal("limit > 100 should be rejected")
+	}
+}
+
+func TestTenantNotFound(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	_, err := svc.Get(context.Background(), "missing")
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeNotFound {
+		t.Fatalf("expected NOT_FOUND, got %v", err)
+	}
+}

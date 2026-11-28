@@ -1,0 +1,58 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "iam.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- if and .Values.auth.enabled .Values.ingress.hosts.auth }}
+    - host: {{ .Values.ingress.hosts.auth | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "iam.fullname" . }}-auth
+                port:
+                  number: {{ .Values.auth.service.port }}
+    {{- end }}
+    {{- if and .Values.admin.enabled .Values.ingress.hosts.admin }}
+    - host: {{ .Values.ingress.hosts.admin | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "iam.fullname" . }}-admin
+                port:
+                  number: {{ .Values.admin.service.port }}
+    {{- end }}
+    {{- if and .Values.pages.enabled .Values.ingress.hosts.pages }}
+    - host: {{ .Values.ingress.hosts.pages | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "iam.fullname" . }}-pages
+                port:
+                  number: {{ .Values.pages.service.port }}
+    {{- end }}
+{{- end }}

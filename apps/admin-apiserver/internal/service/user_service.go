@@ -1,0 +1,375 @@
+package service
+
+import (
+	"context"
+	"net/mail"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+// UserService 处理用户生命周期业务逻辑。
+type UserService struct {
+	repo         repository.UserRepository
+	orgRepo      repository.OrgRepository
+	passwordPolicy PasswordPolicy
+	eventPublisher EventPublisher // 可为 nil
+}
+
+// EventPublisher 用于发布用户变更事件（停用/删除/改绑时通知各实例清会话）。
+type EventPublisher interface {
+	PublishUserChanged(ctx context.Context, tenantID, userID string, action string) error
+}
+
+func NewUserService(repo repository.UserRepository, orgRepo repository.OrgRepository) *UserService {
+	return &UserService{
+		repo: repo, orgRepo: orgRepo,
+		passwordPolicy: DefaultPasswordPolicy(),
+	}
+}
+
+func (s *UserService) SetEventPublisher(p EventPublisher) { s.eventPublisher = p }
+func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p }
+
+var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
+
+// Create 管理员创建用户。手机号与邮箱至少提供一个，均做格式与唯一性校验。
+func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.User, error) {
+	phone := strings.TrimSpace(in.Phone)
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	username := strings.TrimSpace(in.Username)
+
+	if phone == "" && email == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "phone or email is required", nil)
+	}
+	if phone != "" && !phoneRe.MatchString(phone) {
+		return nil, response.NewAPIError(response.CodeValidation, "invalid phone format", nil)
+	}
+	if email != "" {
+		if _, err := mail.ParseAddress(email); err != nil {
+			return nil, response.NewAPIError(response.CodeValidation, "invalid email format", nil)
+		}
+	}
+	if username == "" {
+		username = phone
+		if username == "" {
+			username = strings.Split(email, "@")[0]
+		}
+	}
+
+	// 唯一性预检查（数据库唯一索引为最终防线）
+	if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
+		return nil, err
+	} else if exists {
+		return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+	}
+	if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
+		return nil, err
+	} else if exists {
+		return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+	}
+	if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
+		return nil, err
+	} else if exists {
+		return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
+	}
+
+	if err := ValidatePassword(in.Password, s.passwordPolicy); err != nil {
+		return nil, err
+	}
+	hash, err := HashPassword(in.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	u := &domain.User{
+		ID:           newID("u"),
+		TenantID:     tenantFromContext(ctx),
+		Username:     username,
+		Phone:        phone,
+		Email:        email,
+		PasswordHash: hash,
+		DisplayName:  strings.TrimSpace(in.DisplayName),
+		Status:       "active",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if u.DisplayName == "" {
+		u.DisplayName = username
+	}
+	if err := s.repo.Create(ctx, u); err != nil {
+		if err == repository.ErrDuplicateCode {
+			return nil, response.NewAPIError(response.CodeConflict, "user identifier already exists", nil)
+		}
+		return nil, err
+	}
+	if len(in.OrgIDs) > 0 {
+		if _, err := s.assignOrgs(ctx, u.ID, in.OrgIDs); err != nil {
+			return nil, err
+		}
+	}
+	return u, nil
+}
+
+// Get / List 用户查询。
+func (s *UserService) Get(ctx context.Context, id string) (*domain.User, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "id is required", nil)
+	}
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	return u, err
+}
+
+func (s *UserService) List(ctx context.Context, offset, limit int) ([]domain.User, error) {
+	if offset < 0 || limit <= 0 || limit > 200 {
+		return nil, response.NewAPIError(response.CodeValidation, "invalid pagination", nil)
+	}
+	return s.repo.List(ctx, offset, limit)
+}
+
+func (s *UserService) ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
+	}
+	if _, err := s.orgRepo.GetByID(ctx, orgID); err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
+	}
+	return s.repo.ListByOrg(ctx, orgID, offset, limit)
+}
+
+// Update 更新用户基础字段（不含凭据与状态）。
+func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput) (*domain.User, error) {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if in.DisplayName != nil {
+		name := strings.TrimSpace(*in.DisplayName)
+		if name == "" {
+			return nil, response.NewAPIError(response.CodeValidation, "display_name cannot be empty", nil)
+		}
+		u.DisplayName = name
+	}
+	if in.AvatarURL != nil {
+		u.AvatarURL = strings.TrimSpace(*in.AvatarURL)
+	}
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// SetStatus 启用/停用用户；停用时发布事件使各实例撤销其会话。
+func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain.User, error) {
+	if status != "active" && status != "suspended" {
+		return nil, response.NewAPIError(response.CodeValidation, "invalid status", nil)
+	}
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.Status = status
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	if status == "suspended" {
+		s.publish(ctx, u, "suspended")
+	}
+	return u, nil
+}
+
+// Unlock 清除失败计数与锁定时间（管理员解锁）。
+func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, error) {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.FailedCount = 0
+	u.LockedUntil = nil
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// Delete 软删除用户并发布事件。
+func (s *UserService) Delete(ctx context.Context, id string) error {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.repo.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.publish(ctx, u, "deleted")
+	return nil
+}
+
+// ChangePassword 修改密码：校验旧密码、强度策略，成功后发布事件（强制下线）。
+func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPassword string) error {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return err
+	}
+	if !VerifyPassword(oldPassword, u.PasswordHash) {
+		return response.NewAPIError(response.CodeValidation, "old password is incorrect", nil)
+	}
+	if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
+		return err
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	u.PasswordHash = hash
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return err
+	}
+	s.publish(ctx, u, "password_changed")
+	return nil
+}
+
+// BindPhone / BindEmail 改绑标识。调用方（Handler）应先完成验证码校验。
+func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.User, error) {
+	phone = strings.TrimSpace(phone)
+	if !phoneRe.MatchString(phone) {
+		return nil, response.NewAPIError(response.CodeValidation, "invalid phone format", nil)
+	}
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Phone == phone {
+		return u, nil
+	}
+	if exists, _ := s.repo.ExistsByPhone(ctx, phone); exists {
+		return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+	}
+	u.Phone = phone
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	s.publish(ctx, u, "phone_changed")
+	return u, nil
+}
+
+func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if _, err := mail.ParseAddress(email); err != nil {
+		return nil, response.NewAPIError(response.CodeValidation, "invalid email format", nil)
+	}
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Email == email {
+		return u, nil
+	}
+	if exists, _ := s.repo.ExistsByEmail(ctx, email); exists {
+		return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+	}
+	u.Email = email
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	s.publish(ctx, u, "email_changed")
+	return u, nil
+}
+
+// SetOrgs 替换用户组织关联，校验组织存在且必须有一个主部门（若非空）。
+func (s *UserService) SetOrgs(ctx context.Context, id string, orgIDs []string) ([]domain.UserOrg, error) {
+	return s.assignOrgs(ctx, id, orgIDs)
+}
+
+// GetUserOrgs 返回用户的组织关联。
+func (s *UserService) GetUserOrgs(ctx context.Context, id string) ([]domain.UserOrg, error) {
+	if _, err := s.repo.GetByID(ctx, id); err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	return s.repo.GetOrgs(ctx, id)
+}
+
+func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []string) ([]domain.UserOrg, error) {
+	if _, err := s.repo.GetByID(ctx, userID); err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	seen := map[string]bool{}
+	bindings := make([]domain.UserOrg, 0, len(orgIDs))
+	primarySet := false
+	for i, orgID := range orgIDs {
+		if seen[orgID] {
+			return nil, response.NewAPIError(response.CodeValidation, "duplicate org_id", nil)
+		}
+		seen[orgID] = true
+		if _, err := s.orgRepo.GetByID(ctx, orgID); err == repository.ErrNotFound {
+			return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
+		}
+		bindings = append(bindings, domain.UserOrg{
+			TenantID: tenantFromContext(ctx), UserID: userID, OrgID: orgID, IsPrimary: i == 0,
+		})
+		if i == 0 { primarySet = true }
+	}
+	if len(bindings) > 0 && !primarySet {
+		return nil, response.NewAPIError(response.CodeValidation, "primary org required", nil)
+	}
+	if err := s.repo.SetOrgs(ctx, userID, bindings); err != nil {
+		return nil, err
+	}
+	return bindings, nil
+}
+
+func (s *UserService) publish(ctx context.Context, u *domain.User, action string) {
+	if s.eventPublisher != nil {
+		_ = s.eventPublisher.PublishUserChanged(ctx, u.TenantID, u.ID, action)
+	}
+}
+
+type UserCreateInput struct {
+	Username    string   `json:"username,omitempty"`
+	Phone       string   `json:"phone,omitempty"`
+	Email       string   `json:"email,omitempty"`
+	Password    string   `json:"password"`
+	DisplayName string   `json:"display_name,omitempty"`
+	AvatarURL   string   `json:"avatar_url,omitempty"`
+	OrgIDs      []string `json:"org_ids,omitempty"`
+}
+
+type UserUpdateInput struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	AvatarURL   *string `json:"avatar_url,omitempty"`
+}

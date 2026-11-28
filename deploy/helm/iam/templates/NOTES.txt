@@ -1,0 +1,22 @@
+IAM {{ .Chart.AppVersion }} 已安装到命名空间 {{ .Release.Namespace }}。
+
+组件：
+{{- if .Values.auth.enabled }}
+  - auth-service: {{ include "iam.fullname" . }}-auth (HTTP {{ .Values.auth.service.port }} / gRPC {{ .Values.auth.service.grpcPort }})
+{{- end }}
+{{- if .Values.admin.enabled }}
+  - admin-apiserver: {{ include "iam.fullname" . }}-admin (HTTP {{ .Values.admin.service.port }})
+{{- end }}
+{{- if .Values.worker.enabled }}
+  - worker: {{ include "iam.fullname" . }}-worker
+{{- end }}
+{{- if .Values.pages.enabled }}
+  - pages-web: {{ include "iam.fullname" . }}-pages (HTTP {{ .Values.pages.service.port }})
+{{- end }}
+
+查看入口：
+  kubectl -n {{ .Release.Namespace }} get ingress {{ include "iam.fullname" . }}
+
+注意：
+  - 默认 MQ_DRIVER={{ .Values.config.mqDriver }}，跨进程部署请确认 broker 地址。
+  - 迁移任务默认关闭；首次部署请先设置 migration.enabled=true 并确认 DB_DSN。

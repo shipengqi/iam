@@ -22,12 +22,21 @@ profile.cov
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
-# Go workspace file
-go.work
+# Go workspace file（go.work 需提交以支持 monorepo）
+# go.work
 go.work.sum
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+pnpm-lock.yaml.bak
 
 # env file
 .env
+
+# 本地 WorkBuddy 工作记录（不入库）
+.workbuddy/
 
 # Editor/IDE
 # .idea/

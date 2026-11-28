@@ -1,0 +1,10 @@
+.git
+.workbuddy
+node_modules
+**/node_modules
+**/dist
+**/.next
+**/*.exe
+**/*.test
+docs
+*.md

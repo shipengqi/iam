@@ -1,0 +1,129 @@
+global:
+  imageRegistry: ""
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+# 非敏感配置，注入 ConfigMap。
+config:
+  deployMode: private
+  appEnv: prod
+  dbDriver: postgres
+  redisAddr: "redis:6379"
+  mqDriver: rabbitmq
+  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
+  kafkaBrokers: ""
+  authAddr: ":18080"
+  authGRPCAddr: ":18090"
+  adminAddr: ":18081"
+  authIssuer: "https://auth.example.com"
+  consoleOrigin: "https://console.example.com"
+  cookieDomain: ""
+  smtpHost: ""
+  smtpPort: "587"
+  smtpFrom: "no-reply@iam.local"
+  smtpTLS: "false"
+  webhookAttempts: "3"
+  webhookBackoffMS: "200"
+
+# 敏感配置：create=true 时由 Chart 创建 Secret；也可设 create=false + existingSecret。
+secrets:
+  create: true
+  existingSecret: ""
+  dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"
+  smtpUser: ""
+  smtpPassword: ""
+  mysqlPassword: ""
+  aliyunAccessKeyID: ""
+  aliyunAccessKeySecret: ""
+  aliyunSMSRegionID: "cn-hangzhou"
+  aliyunSMSEndpoint: ""
+  aliyunSMSSignName: ""
+  aliyunSMSTemplateCode: ""
+
+auth:
+  enabled: true
+  replicas: 1
+  image:
+    repository: iam/auth-service
+    tag: dev
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  service:
+    type: ClusterIP
+    port: 18080
+    grpcPort: 18090
+
+admin:
+  enabled: true
+  replicas: 1
+  image:
+    repository: iam/admin-apiserver
+    tag: dev
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  service:
+    type: ClusterIP
+    port: 18081
+
+worker:
+  enabled: true
+  replicas: 1
+  image:
+    repository: iam/worker
+    tag: dev
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+pages:
+  enabled: true
+  replicas: 1
+  image:
+    repository: iam/pages-web
+    tag: dev
+  resources: {}
+  service:
+    type: ClusterIP
+    port: 80
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    auth: auth.example.com
+    admin: admin.example.com
+    pages: console.example.com
+  tls: []
+
+hpa:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  cpuAverageUtilization: 70
+
+# 默认关闭：迁移会修改数据库结构，请确认后再开启。
+migration:
+  enabled: false
+  image:
+    repository: iam/migrate
+    tag: dev
+  backoffLimit: 3
+  mysql:
+    host: mysql
+    port: "3306"
+    user: root
+    database: iam

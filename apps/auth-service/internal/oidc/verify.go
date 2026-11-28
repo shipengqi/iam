@@ -1,0 +1,96 @@
+package oidc
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jwt"
+)
+
+// VerifyToken 用 JWKS 公钥验证 JWT 签名与 exp claims。
+// 业务系统 SDK 使用相同逻辑本地验签，不每次回调 auth-service。
+func (m *KeyManager) VerifyToken(token string) (TokenClaims, error) {
+	// 1. 解析 header 拿 kid（jwx 的 WithKeySet 需要知道用哪个 key，这里显式提取）
+	parts := splitToken(token)
+	if len(parts) != 3 {
+		return TokenClaims{}, errors.New("oidc: invalid token format")
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	hb, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return TokenClaims{}, err
+	}
+	if err := json.Unmarshal(hb, &header); err != nil {
+		return TokenClaims{}, err
+	}
+	if header.Alg != "RS256" {
+		return TokenClaims{}, errors.New("oidc: unsupported alg")
+	}
+
+	m.mu.RLock()
+	key, ok := m.public.LookupKeyID(header.Kid)
+	m.mu.RUnlock()
+	if !ok {
+		return TokenClaims{}, errors.New("oidc: unknown kid")
+	}
+
+	// 2. 用 jwx 验签并解析 claims（密码学细节交给成熟库）
+	tok, err := jwt.Parse([]byte(token),
+		jwt.WithKeySet(m.publicSetForKey(header.Kid)),
+		jwt.WithValidate(false),
+	)
+	if err != nil {
+		return TokenClaims{}, err
+	}
+	_ = key
+
+	var claims TokenClaims
+	_ = tok.Get("iss", &claims.Issuer)
+	claims.Subject, _ = tok.Subject()
+	if aud, _ := tok.Audience(); len(aud) > 0 {
+		claims.Audience = aud[0]
+	}
+	if exp, ok := tok.Expiration(); ok { claims.Expires = exp.Unix() }
+	if iat, ok := tok.IssuedAt(); ok { claims.IssuedAt = iat.Unix() }
+	_ = tok.Get("tid", &claims.TenantID)
+	_ = tok.Get("org_id", &claims.OrgID)
+	var pv float64
+	if err := tok.Get("pv", &pv); err == nil { claims.PolicyVersion = int64(pv) }
+	var roles []string
+	if err := tok.Get("roles", &roles); err == nil { claims.Roles = roles }
+
+	if claims.Expires < time.Now().Unix() {
+		return TokenClaims{}, errors.New("oidc: token expired")
+	}
+	return claims, nil
+}
+
+// publicSetForKey 构造只含指定 kid 的公钥集合，供 jwt.Parse 按 kid 验签。
+func (m *KeyManager) publicSetForKey(kid string) jwk.Set {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	set := jwk.NewSet()
+	if k, ok := m.public.LookupKeyID(kid); ok {
+		_ = set.AddKey(k)
+	}
+	return set
+}
+
+func splitToken(token string) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(token); i++ {
+		if token[i] == '.' {
+			parts = append(parts, token[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, token[start:])
+	return parts
+}

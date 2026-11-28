@@ -1,0 +1,26 @@
+package repository
+
+import (
+	"context"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+// UserRepository 管理用户，所有操作在租户上下文内。
+type UserRepository interface {
+	Create(ctx context.Context, u *domain.User) error
+	GetByID(ctx context.Context, id string) (*domain.User, error)
+	GetByPhone(ctx context.Context, phone string) (*domain.User, error)
+	GetByEmail(ctx context.Context, email string) (*domain.User, error)
+	GetByUsername(ctx context.Context, username string) (*domain.User, error)
+	List(ctx context.Context, offset, limit int) ([]domain.User, error)
+	ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error)
+	Update(ctx context.Context, u *domain.User) error
+	Delete(ctx context.Context, id string) error // 软删除
+	ExistsByPhone(ctx context.Context, phone string) (bool, error)
+	ExistsByEmail(ctx context.Context, email string) (bool, error)
+	ExistsByUsername(ctx context.Context, username string) (bool, error)
+	// SetOrgs 替换用户的组织关联。
+	SetOrgs(ctx context.Context, userID string, bindings []domain.UserOrg) error
+	GetOrgs(ctx context.Context, userID string) ([]domain.UserOrg, error)
+}

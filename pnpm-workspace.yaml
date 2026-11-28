@@ -1,0 +1,8 @@
+packages:
+  - "apps/console-web"
+  - "apps/pages-web"
+  - "packages/sdk-js"
+  - "packages/sdk-react"
+  - "packages/ui"
+allowBuilds:
+  esbuild: true

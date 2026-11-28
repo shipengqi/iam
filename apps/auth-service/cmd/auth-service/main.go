@@ -1,0 +1,131 @@
+// Command auth-service 是认证授权热路径服务。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc"
+)
+
+var version = "dev"
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	addr := env("AUTH_ADDR", ":8080")
+	dbDriver := env("DB_DRIVER", "postgres")
+	dbDSN := env("DB_DSN", "postgres://iam:iam_dev@localhost:5432/iam?sslmode=disable")
+
+	gdb, err := db.Open(dbDriver, dbDSN)
+	if err != nil {
+		logger.Error("open database failed", "error", err)
+		os.Exit(1)
+	}
+	sqlDB, _ := gdb.DB()
+	defer sqlDB.Close()
+
+	store := db.New(gdb)
+	userStore := usecase.NewGormUserStore(store)
+
+	rdb := redis.NewClient(&redis.Options{Addr: env("REDIS_ADDR", "localhost:6379")})
+	defer rdb.Close()
+	captchas := captcha.NewRedisStore(rdb)
+	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
+	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockout.NewService(lockStore, lockout.DefaultPolicy()))
+	// 点选验证码：登录请求携带坐标时由服务端口径统一校验。
+	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
+	// 租户级可配置策略：SSO 开关 / 密码强度 / 登录保护从 tenants 表读取（L1 缓存）。
+	configReader := usecase.NewGormConfigReader(store)
+	authUC.SetConfigReader(configReader)
+	if v := os.Getenv("CAPTCHA_AFTER"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+			authUC.SetCaptchaAfter(n)
+		}
+	}
+
+	// OIDC Provider：JWT 密钥环 + 授权码流程（内存实现，后续模块换 Redis）。
+	issuer := env("AUTH_ISSUER", "http://localhost"+addr)
+	keys := oidc.NewKeyManager(issuer)
+	if _, err := keys.GenerateKey(); err != nil {
+		logger.Error("generate signing key failed", "error", err)
+		os.Exit(1)
+	}
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys)
+
+	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
+	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer)
+	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
+	sessionStore := sso.NewRedisStore(rdb)
+	oidcRouter.SetSSO(sessionStore, configReader)
+	// 双模式验证码：租户 AuthPolicy.CaptchaMode 决定默认模式（image/behavior）。
+	captchaRouter := handler.NewCaptchaRouter(captchas, configReader)
+	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
+	router.SetPublic(handler.NewPublicRouter(configReader, store))
+	srv := &http.Server{
+		Addr: addr, Handler: router,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+
+	// gRPC 与 HTTP 并存，共享同一 DB / Redis / 密钥环。供 admin-apiserver 做权威校验。
+	grpcAddr := env("AUTH_GRPC_ADDR", ":18090")
+	grpcListener, err := net.Listen("tcp", grpcAddr)
+	if err != nil {
+		logger.Error("listen grpc failed", "error", err, "addr", grpcAddr)
+		os.Exit(1)
+	}
+	grpcSrv := grpc.NewServer()
+	authpb.RegisterAuthServiceServer(grpcSrv,
+		grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store)))
+
+	go func() {
+		logger.Info("auth-service started", "version", version, "addr", addr, "grpc_addr", grpcAddr, "db_driver", dbDriver)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server failed", "error", err)
+			os.Exit(1)
+		}
+	}()
+	go func() {
+		if err := grpcSrv.Serve(grpcListener); err != nil {
+			logger.Error("grpc server failed", "error", err)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Error("graceful shutdown failed", "error", err)
+		os.Exit(1)
+	}
+	grpcSrv.GracefulStop()
+	logger.Info("auth-service stopped")
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" { return v }
+	return fallback
+}

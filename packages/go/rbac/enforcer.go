@@ -1,0 +1,290 @@
+// Package rbac 提供基于 Casbin 的权限引擎，支持租户隔离与组织维度角色绑定。
+package rbac
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/casbin/casbin/v2"
+	"github.com/casbin/casbin/v2/model"
+)
+
+// 默认 Casbin 模型：
+//   - g, _ = _, _  支持角色继承（用户可拥有角色，角色可继承角色）
+//   - 租户隔离通过 subject/object 前缀实现（如 t_1:u_123）
+const defaultModel = `
+[request_definition]
+r = sub, obj, act
+
+[policy_definition]
+p = sub, obj, act
+
+[role_definition]
+g = _, _
+
+[policy_effect]
+e = some(where (p_eft == allow))
+
+[matchers]
+m = g(r.sub, p.sub) && keyMatch2(r.obj, p.obj) && (r.act == p.act || p.act == "*")
+`
+
+// RoleBinding 角色绑定（来自数据库）。
+type RoleBinding struct {
+	TenantID string
+	Subject  string // 用户 ID 或 "role:xxx"
+	Role     string // 角色名（与 Policy.Role 对应，通常为角色 code）
+	OrgID    string // 可选：组织维度绑定
+	// Inherit 表示组织绑定是否向下继承：为 true 时，绑定组织的所有后代组织均生效。
+	// 为 false（零值）时仅在该组织本身生效。租户级绑定（OrgID 为空）不受此字段影响。
+	Inherit bool
+}
+
+// Policy 权限策略。
+type Policy struct {
+	TenantID string
+	Role     string
+	Resource string // 支持 Casbin keyMatch2 通配符，如 /api/v1/users/*
+	Action   string // get/post/put/delete 或 *
+}
+
+// PolicyStore 策略加载接口（生产从 DB 加载，测试用内存）。
+// OrgTreeStore / RoleHierarchyStore 是可选扩展：PolicyStore 同时实现它们时，
+// 组织树继承与角色继承才会生效；未实现时退化为仅精确组织绑定。
+type PolicyStore interface {
+	LoadPolicies(ctx context.Context, tenantID string) ([]Policy, error)
+	LoadRoleBindings(ctx context.Context, tenantID string) ([]RoleBinding, error)
+}
+
+// OrgTreeStore 提供组织物化路径（形如 /rootID/childID/leafID）。
+// rbac 只用路径判断祖先关系，不修改组织树；实现方可复用 admin-apiserver 的 orgpath 规则。
+type OrgTreeStore interface {
+	LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error)
+}
+
+// RoleHierarchyStore 提供角色继承关系：map[子角色]父角色。
+// key/value 均为角色名（与 Policy.Role / RoleBinding.Role 一致）。
+type RoleHierarchyStore interface {
+	LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error)
+}
+
+// tenantSnapshot 一个租户的策略快照；按组织作用域分别构建 Casbin 实例。
+type tenantSnapshot struct {
+	policies      []Policy
+	bindings      []RoleBinding
+	orgPaths      map[string]string
+	roleHierarchy map[string]string
+	mu            sync.RWMutex
+	enforcers     map[string]*casbin.Enforcer // key: 组织 ID，空串表示租户级作用域
+}
+
+// Enforcer 封装 Casbin，每个租户一个快照，每个租户+组织作用域一个实例。
+type Enforcer struct {
+	store     PolicyStore
+	mu        sync.RWMutex
+	snapshots map[string]*tenantSnapshot
+}
+
+func New(store PolicyStore) *Enforcer {
+	return &Enforcer{store: store, snapshots: map[string]*tenantSnapshot{}}
+}
+
+// Check 检查 subject 在租户内是否有权对 resource 执行 action。
+// 不传组织作用域时只应用租户级绑定，与历史行为保持一致。
+// 需要组织维度判定时使用 CheckInOrg。
+func (e *Enforcer) Check(ctx context.Context, tenantID, subject, resource, action string) (bool, error) {
+	return e.CheckInOrg(ctx, tenantID, subject, "", resource, action)
+}
+
+// CheckInOrg 在指定组织作用域内鉴权。orgID 可以是用户所在组织，也可以是资源归属组织。
+// 生效的绑定包括：
+//  1. 租户级绑定（OrgID 为空）——所有组织均生效；
+//  2. 绑定在 orgID 本身的组织级绑定；
+//  3. 绑定在 orgID 的祖先组织且 Inherit=true 的组织级绑定。
+//
+// 兄弟组织、后代组织上的绑定不会向上生效。
+func (e *Enforcer) CheckInOrg(ctx context.Context, tenantID, subject, orgID, resource, action string) (bool, error) {
+	if tenantID == "" || subject == "" || resource == "" || action == "" {
+		return false, fmt.Errorf("rbac: tenant/subject/resource/action required")
+	}
+	enforcer, err := e.getEnforcer(ctx, tenantID, orgID)
+	if err != nil {
+		return false, err
+	}
+	// 租户内 subject 加前缀，防止跨租户混淆
+	return enforcer.Enforce(tenantID+":"+subject, resource, action)
+}
+
+func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSnapshot, error) {
+	e.mu.RLock()
+	snap, ok := e.snapshots[tenantID]
+	e.mu.RUnlock()
+	if ok {
+		return snap, nil
+	}
+
+	policies, err := e.store.LoadPolicies(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := e.store.LoadRoleBindings(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	orgPaths := map[string]string{}
+	if ts, ok := e.store.(OrgTreeStore); ok {
+		orgPaths, err = ts.LoadOrgPaths(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	hierarchy := map[string]string{}
+	if rs, ok := e.store.(RoleHierarchyStore); ok {
+		hierarchy, err = rs.LoadRoleHierarchy(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	snap = &tenantSnapshot{
+		policies:      policies,
+		bindings:      bindings,
+		orgPaths:      orgPaths,
+		roleHierarchy: hierarchy,
+		enforcers:     map[string]*casbin.Enforcer{},
+	}
+	e.mu.Lock()
+	if existing, found := e.snapshots[tenantID]; found {
+		snap = existing
+	} else {
+		e.snapshots[tenantID] = snap
+	}
+	e.mu.Unlock()
+	return snap, nil
+}
+
+func (e *Enforcer) getEnforcer(ctx context.Context, tenantID, orgID string) (*casbin.Enforcer, error) {
+	snap, err := e.getSnapshot(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	snap.mu.RLock()
+	en, ok := snap.enforcers[orgID]
+	snap.mu.RUnlock()
+	if ok {
+		return en, nil
+	}
+
+	m, err := model.NewModelFromString(defaultModel)
+	if err != nil {
+		return nil, err
+	}
+	en, err = casbin.NewEnforcer(m)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range snap.policies {
+		if p.TenantID != tenantID && p.TenantID != "" {
+			continue
+		}
+		_, _ = en.AddPolicy(tenantID+":"+p.Role, p.Resource, p.Action)
+	}
+
+	// 角色继承：子角色 -> 父角色，Casbin 的 g(r.sub, p.sub) 会让用户经子角色获得父角色权限。
+	// 带 visited 集合防止脏数据成环导致死循环。
+	for child, parent := range snap.roleHierarchy {
+		addRoleInheritance(en, tenantID, child, parent, snap.roleHierarchy)
+	}
+
+	for _, b := range snap.bindings {
+		if b.TenantID != tenantID && b.TenantID != "" {
+			continue
+		}
+		if !bindingApplies(b, orgID, snap.orgPaths) {
+			continue
+		}
+		_, _ = en.AddGroupingPolicy(tenantID+":"+b.Subject, tenantID+":"+b.Role)
+	}
+
+	snap.mu.Lock()
+	if existing, found := snap.enforcers[orgID]; found {
+		en = existing
+	} else {
+		snap.enforcers[orgID] = en
+	}
+	snap.mu.Unlock()
+	return en, nil
+}
+
+// bindingApplies 判断角色绑定在给定组织作用域内是否生效。
+func bindingApplies(b RoleBinding, scopeOrgID string, orgPaths map[string]string) bool {
+	if b.OrgID == "" {
+		return true // 租户级绑定
+	}
+	if b.OrgID == scopeOrgID {
+		return true
+	}
+	if scopeOrgID == "" || !b.Inherit {
+		return false
+	}
+	// 只有目标组织是绑定组织的自身或后代时，才向下继承。
+	bindingPath, boundOK := orgPaths[b.OrgID]
+	scopePath, scopeOK := orgPaths[scopeOrgID]
+	if !boundOK || !scopeOK {
+		return false // 无物化路径时无法证明祖先关系，fail closed
+	}
+	return isSelfOrDescendant(scopePath, bindingPath)
+}
+
+// isSelfOrDescendant 判断 path 是否为 ancestorPath 自身或其后代。
+func isSelfOrDescendant(path, ancestorPath string) bool {
+	if path == ancestorPath || ancestorPath == "" {
+		return path == ancestorPath
+	}
+	prefix := strings.TrimSuffix(ancestorPath, "/") + "/"
+	return strings.HasPrefix(path, prefix)
+}
+
+func addRoleInheritance(en *casbin.Enforcer, tenantID, child, parent string, hierarchy map[string]string) {
+	visited := map[string]bool{child: true}
+	from, current := child, parent
+	for current != "" && !visited[current] {
+		visited[current] = true
+		// from 继承 current 的权限（Casbin g(from, current)）。
+		_, _ = en.AddGroupingPolicy(tenantID+":"+from, tenantID+":"+current)
+		from = current
+		current = hierarchy[from]
+	}
+}
+
+// Invalidate 策略变更时清除租户的所有组织作用域缓存。
+func (e *Enforcer) Invalidate(tenantID string) {
+	e.mu.Lock()
+	delete(e.snapshots, tenantID)
+	e.mu.Unlock()
+}
+
+// RolesForSubject 返回 subject 在租户级作用域的直接角色（供 SDK/前端使用）。
+func (e *Enforcer) RolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
+	return e.RolesForSubjectInOrg(ctx, tenantID, subject, "")
+}
+
+// RolesForSubjectInOrg 返回 subject 在指定组织作用域内的直接角色。
+func (e *Enforcer) RolesForSubjectInOrg(ctx context.Context, tenantID, subject, orgID string) ([]string, error) {
+	en, err := e.getEnforcer(ctx, tenantID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := en.GetRolesForUser(tenantID + ":" + subject)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(roles))
+	for _, r := range roles {
+		out = append(out, strings.TrimPrefix(r, tenantID+":"))
+	}
+	return out, nil
+}

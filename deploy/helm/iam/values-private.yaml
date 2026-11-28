@@ -1,0 +1,19 @@
+# 私有化 profile：内网域名、RabbitMQ、SMTP；短信默认关闭。
+config:
+  deployMode: private
+  appEnv: prod
+  authIssuer: "https://auth.corp.com"
+  consoleOrigin: "https://console.corp.com"
+  cookieDomain: ".corp.com"
+  mqDriver: rabbitmq
+  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
+
+ingress:
+  enabled: true
+  hosts:
+    auth: auth.corp.com
+    admin: admin.corp.com
+    pages: console.corp.com
+
+secrets:
+  dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"

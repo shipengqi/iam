@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["global", "config", "secrets", "auth", "admin", "worker", "pages"],
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "imageRegistry": { "type": "string" },
+        "imagePullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
+        "imagePullSecrets": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["dbDriver", "mqDriver", "authIssuer"],
+      "properties": {
+        "dbDriver": { "type": "string", "enum": ["postgres", "postgresql", "mysql"] },
+        "mqDriver": { "type": "string", "enum": ["memory", "rabbitmq", "kafka"] },
+        "authIssuer": { "type": "string", "minLength": 1 }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" },
+        "existingSecret": { "type": "string" }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "required": ["image"],
+      "properties": { "image": { "$ref": "#/definitions/image" } }
+    },
+    "admin": {
+      "type": "object",
+      "required": ["image"],
+      "properties": { "image": { "$ref": "#/definitions/image" } }
+    },
+    "worker": {
+      "type": "object",
+      "required": ["image"],
+      "properties": { "image": { "$ref": "#/definitions/image" } }
+    },
+    "pages": {
+      "type": "object",
+      "required": ["image"],
+      "properties": { "image": { "$ref": "#/definitions/image" } }
+    }
+  },
+  "definitions": {
+    "image": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

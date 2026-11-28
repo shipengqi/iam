@@ -1,0 +1,124 @@
+// Package response 定义全系统统一的 API 响应结构与错误码。
+package response
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+// Envelope 是成功响应统一格式：{ success, data, message, timestamp }。
+type Envelope struct {
+	Success   bool   `json:"success"`
+	Data      any    `json:"data,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Timestamp string `json:"timestamp"`
+}
+
+// ErrorEnvelope 是错误响应统一格式：{ success, error: { code, message, details } }。
+type ErrorEnvelope struct {
+	Success bool        `json:"success"`
+	Error   ErrorDetail `json:"error"`
+	// 规范中的 timestamp 字段在错误响应中也保留，便于排查。
+	Timestamp string `json:"timestamp"`
+}
+
+type ErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
+
+// APIError 是服务层返回的结构化错误，Handler 负责映射为 HTTP 响应。
+type APIError struct {
+	HTTPStatus int
+	Code       string
+	Message    string
+	Details    any
+}
+
+func (e *APIError) Error() string { return e.Message }
+
+// 预定义错误码。命名遵循 {域}_{原因}，便于前端按 code 分支处理。
+const (
+	CodeValidation      = "VALIDATION_ERROR"
+	CodeUnauthorized    = "UNAUTHORIZED"
+	CodeNotFound        = "NOT_FOUND"
+	CodeConflict        = "CONFLICT"
+	CodeTenantMissing   = "TENANT_CONTEXT_MISSING"
+	CodeForbidden       = "FORBIDDEN"
+	CodeInternal        = "INTERNAL_ERROR"
+	CodeOrgHasChildren  = "ORG_HAS_CHILDREN"
+	CodeOrgHasUsers     = "ORG_HAS_USERS"
+	CodeOrgCycle        = "ORG_CYCLE"
+	CodeOrgDepthLimit   = "ORG_DEPTH_LIMIT"
+)
+
+var errorStatus = map[string]int{
+	CodeValidation:     http.StatusBadRequest,
+	CodeUnauthorized:   http.StatusUnauthorized,
+	CodeNotFound:       http.StatusNotFound,
+	CodeConflict:       http.StatusConflict,
+	CodeTenantMissing:  http.StatusBadRequest,
+	CodeForbidden:      http.StatusForbidden,
+	CodeOrgHasChildren: http.StatusConflict,
+	CodeOrgHasUsers:    http.StatusConflict,
+	CodeOrgCycle:       http.StatusBadRequest,
+	CodeOrgDepthLimit:  http.StatusBadRequest,
+}
+
+func NewAPIError(code, message string, details any) *APIError {
+	status, ok := errorStatus[code]
+	if !ok {
+		status = http.StatusInternalServerError
+	}
+	return &APIError{HTTPStatus: status, Code: code, Message: message, Details: details}
+}
+
+func Internal(err error) *APIError {
+	return &APIError{
+		HTTPStatus: http.StatusInternalServerError,
+		Code:       CodeInternal,
+		Message:    "internal server error", // 生产环境不暴露内部错误详情
+		Details:    nil,
+	}
+}
+
+func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+func WriteJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func OK(w http.ResponseWriter, data any) {
+	WriteJSON(w, http.StatusOK, Envelope{
+		Success: true, Data: data, Message: "ok", Timestamp: now(),
+	})
+}
+
+func Created(w http.ResponseWriter, data any) {
+	WriteJSON(w, http.StatusCreated, Envelope{
+		Success: true, Data: data, Message: "created", Timestamp: now(),
+	})
+}
+
+func NoContent(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
+
+// Fail 将错误映射为统一错误响应。
+func Fail(w http.ResponseWriter, err error) {
+	apiErr, ok := err.(*APIError)
+	if !ok {
+		apiErr = Internal(err)
+	}
+	WriteJSON(w, apiErr.HTTPStatus, ErrorEnvelope{
+		Success: false,
+		Error: ErrorDetail{
+			Code:    apiErr.Code,
+			Message: apiErr.Message,
+			Details: apiErr.Details,
+		},
+		Timestamp: now(),
+	})
+}

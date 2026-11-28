@@ -1,0 +1,10 @@
+apiVersion: v2
+name: iam
+description: IAM 身份管理平台（auth-service / admin-apiserver / worker / pages-web）
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - iam
+  - oidc
+  - sso

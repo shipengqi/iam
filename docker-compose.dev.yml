@@ -1,0 +1,32 @@
+# 本地开发覆盖层：使用已预下载的镜像，避免拉取外网。
+# 用法：docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: Aa123456
+      POSTGRES_DB: iam
+
+  mysql:
+    image: mysql:latest
+
+  redis:
+    image: redis:latest
+
+  rabbitmq:
+    image: rabbitmq:latest
+
+  kafka:
+    image: apache/kafka:latest
+    container_name: iam-kafka
+    profiles: ["kafka"]
+    ports:
+      - "9092:9092"
+
+  mongodb:
+    image: mongodb/mongodb-community-server:9.0-ubi9-slim
+    container_name: iam-mongodb
+    profiles: ["mongodb"]
+    ports:
+      - "27017:27017"

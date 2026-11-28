@@ -1,0 +1,233 @@
+package service_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+type capturingPublisher struct {
+	actions []string
+	users   []string
+}
+
+func (p *capturingPublisher) PublishUserChanged(ctx context.Context, tenantID, userID, action string) error {
+	p.actions = append(p.actions, action)
+	p.users = append(p.users, userID)
+	return nil
+}
+
+func newUserService() (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
+	ur := repository.NewMemoryUserRepository()
+	or := repository.NewMemoryOrgRepository()
+	return service.NewUserService(ur, or), ur, or
+}
+
+func userCtx() context.Context { return domain.WithTenant(context.Background(), "t_1") }
+
+func TestUserCreateSuccess(t *testing.T) {
+	svc, _, _ := newUserService()
+	u, err := svc.Create(userCtx(), service.UserCreateInput{
+		Phone: "13800000001", Email: "A@Example.com", Password: "Str0ng!Pass", DisplayName: " 张三 ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Email != "a@example.com" || u.DisplayName != "张三" || u.Username != "13800000001" {
+		t.Fatalf("normalized fields wrong: %+v", u)
+	}
+	if service.VerifyPassword("Str0ng!Pass", u.PasswordHash) == false {
+		t.Fatal("password not hashed correctly")
+	}
+	if u.Status != "active" {
+		t.Fatalf("status = %q", u.Status)
+	}
+}
+
+func TestUserCreateRequiresIdentifier(t *testing.T) {
+	svc, _, _ := newUserService()
+	_, err := svc.Create(userCtx(), service.UserCreateInput{Password: "Str0ng!Pass"})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeValidation {
+		t.Fatalf("expected VALIDATION_ERROR, got %v", err)
+	}
+}
+
+func TestUserCreateRejectsBadFormats(t *testing.T) {
+	svc, _, _ := newUserService()
+	cases := []service.UserCreateInput{
+		{Phone: "abc", Password: "Str0ng!Pass"},
+		{Email: "not-an-email", Password: "Str0ng!Pass"},
+	}
+	for _, in := range cases {
+		_, err := svc.Create(userCtx(), in)
+		if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeValidation {
+			t.Errorf("expected validation error for %+v, got %v", in, err)
+		}
+	}
+}
+
+func TestUserCreateRejectsWeakPassword(t *testing.T) {
+	svc, _, _ := newUserService()
+	_, err := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "123456"})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeValidation {
+		t.Fatalf("expected validation error, got %v", err)
+	}
+}
+
+func TestUserCreateDuplicateIdentifiers(t *testing.T) {
+	svc, _, _ := newUserService()
+	svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass"})
+	_, err := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeConflict {
+		t.Fatalf("expected CONFLICT, got %v", err)
+	}
+}
+
+func TestUserCreateWithOrgAssignment(t *testing.T) {
+	svc, _, or := newUserService()
+	// 先建组织
+	orgSvc := service.NewOrgService(or)
+	org, _ := orgSvc.Create(userCtx(), service.OrgCreateInput{Name: "研发", Code: "rd"})
+
+	u, err := svc.Create(userCtx(), service.UserCreateInput{
+		Phone: "13800000001", Password: "Str0ng!Pass", OrgIDs: []string{org.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings, _ := svc.SetOrgs(userCtx(), u.ID, []string{org.ID})
+	if len(bindings) != 1 || !bindings[0].IsPrimary {
+		t.Fatalf("bindings = %+v", bindings)
+	}
+}
+
+func TestUserCreateRejectsMissingOrg(t *testing.T) {
+	svc, _, _ := newUserService()
+	_, err := svc.Create(userCtx(), service.UserCreateInput{
+		Phone: "13800000001", Password: "Str0ng!Pass", OrgIDs: []string{"missing"},
+	})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeNotFound {
+		t.Fatalf("expected NOT_FOUND, got %v", err)
+	}
+}
+
+func TestUserSetStatusAndUnlock(t *testing.T) {
+	svc, _, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	pub := &capturingPublisher{}
+	svc.SetEventPublisher(pub)
+
+	got, err := svc.SetStatus(userCtx(), u.ID, "suspended")
+	if err != nil || got.Status != "suspended" {
+		t.Fatalf("suspend failed: %+v %v", got, err)
+	}
+	if len(pub.actions) != 1 || pub.actions[0] != "suspended" {
+		t.Fatalf("event not published: %+v", pub)
+	}
+
+	got, err = svc.SetStatus(userCtx(), u.ID, "active")
+	if err != nil || got.Status != "active" {
+		t.Fatalf("activate failed: %+v %v", got, err)
+	}
+	if len(pub.actions) != 1 {
+		t.Fatal("activate should not publish event")
+	}
+
+	if _, err := svc.SetStatus(userCtx(), u.ID, "bogus"); err == nil {
+		t.Fatal("invalid status should fail")
+	}
+}
+
+func TestUserUnlock(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	stored, _ := ur.GetByID(userCtx(), u.ID)
+	stored.FailedCount = 5
+	locked := time.Now().Add(15 * time.Minute)
+	stored.LockedUntil = &locked
+	ur.Update(userCtx(), stored)
+
+	got, err := svc.Unlock(userCtx(), u.ID)
+	if err != nil || got.FailedCount != 0 || got.LockedUntil != nil {
+		t.Fatalf("unlock failed: %+v %v", got, err)
+	}
+}
+
+func TestUserChangePassword(t *testing.T) {
+	svc, _, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	pub := &capturingPublisher{}
+	svc.SetEventPublisher(pub)
+
+	if err := svc.ChangePassword(userCtx(), u.ID, "wrong", "NewStr0ng!Pass"); err == nil {
+		t.Fatal("wrong old password should fail")
+	}
+	if err := svc.ChangePassword(userCtx(), u.ID, "Str0ng!Pass", "123456"); err == nil {
+		t.Fatal("weak new password should fail")
+	}
+	if err := svc.ChangePassword(userCtx(), u.ID, "Str0ng!Pass", "NewStr0ng!Pass"); err != nil {
+		t.Fatal(err)
+	}
+	if len(pub.actions) != 1 || pub.actions[0] != "password_changed" {
+		t.Fatalf("event = %+v", pub)
+	}
+}
+
+func TestUserBindPhoneAndEmail(t *testing.T) {
+	svc, _, _ := newUserService()
+	u1, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass"})
+	svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000002", Email: "b@x.com", Password: "Str0ng!Pass"})
+
+	if _, err := svc.BindPhone(userCtx(), u1.ID, "13800000002"); err == nil {
+		t.Fatal("duplicate phone should fail")
+	}
+	if _, err := svc.BindEmail(userCtx(), u1.ID, "b@x.com"); err == nil {
+		t.Fatal("duplicate email should fail")
+	}
+	got, err := svc.BindPhone(userCtx(), u1.ID, "13900000009")
+	if err != nil || got.Phone != "13900000009" {
+		t.Fatalf("bind phone failed: %+v %v", got, err)
+	}
+	got, err = svc.BindEmail(userCtx(), u1.ID, "new@x.com")
+	if err != nil || got.Email != "new@x.com" {
+		t.Fatalf("bind email failed: %+v %v", got, err)
+	}
+}
+
+func TestUserDelete(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	pub := &capturingPublisher{}
+	svc.SetEventPublisher(pub)
+
+	if err := svc.Delete(userCtx(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ur.GetByID(userCtx(), u.ID); err != repository.ErrNotFound {
+		t.Fatal("deleted user should not be found")
+	}
+	if len(pub.actions) != 1 || pub.actions[0] != "deleted" {
+		t.Fatalf("event = %+v", pub)
+	}
+}
+
+func TestUserListPagination(t *testing.T) {
+	svc, _, _ := newUserService()
+	for i := 0; i < 3; i++ {
+		svc.Create(userCtx(), service.UserCreateInput{
+			Phone: "1380000000" + string(rune('1'+i)), Password: "Str0ng!Pass",
+		})
+	}
+	list, err := svc.List(userCtx(), 0, 2)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %d, err = %v", len(list), err)
+	}
+	if _, err := svc.List(userCtx(), 0, 201); err == nil {
+		t.Fatal("limit > 200 should fail")
+	}
+}

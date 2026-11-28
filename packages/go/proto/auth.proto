@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package iam.auth.v1;
+
+option go_package = "github.com/iam-platform/iam/packages/go/proto;authpb";
+
+// AuthService 暴露 auth-service 的权威校验能力，供管理面等内部服务同步调用。
+service AuthService {
+  // ValidateToken 校验 access token 的签名、有效期、用户状态与策略版本。
+  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
+  // GetSession 查询 SSO Session 是否仍然有效（单点登出后使用）。
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  // CheckUsers 批量查询用户在指定租户下是否处于可用状态。
+  rpc CheckUsers(CheckUsersRequest) returns (CheckUsersResponse);
+}
+
+message ValidateTokenRequest {
+  string tenant_id = 1;
+  string token = 2;
+}
+
+message ValidateTokenResponse {
+  bool valid = 1;
+  string user_id = 2;
+  string tenant_id = 3;
+  repeated string roles = 4;
+  int64 policy_version = 5;
+  // TOKEN_EXPIRED / TOKEN_REVOKED / USER_DISABLED / TENANT_MISMATCH ...
+  string error_code = 6;
+}
+
+message GetSessionRequest {
+  string tenant_id = 1;
+  string session_id = 2;
+}
+
+message GetSessionResponse {
+  bool active = 1;
+  string user_id = 2;
+}
+
+message CheckUsersRequest {
+  string tenant_id = 1;
+  repeated string user_ids = 2;
+}
+
+message CheckUsersResponse {
+  map<string, bool> active = 1;
+}

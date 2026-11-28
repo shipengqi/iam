@@ -1,0 +1,191 @@
+// Package sso 实现中央 SSO Session：Redis 存储、静默认证（prompt=none）、单点登出。
+package sso
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+var (
+	ErrNoSession = errors.New("sso: no session")
+	ErrDisabled  = errors.New("sso: disabled for this tenant")
+)
+
+// Session 是 SSO 会话内容。
+type Session struct {
+	ID        string
+	TenantID  string
+	UserID    string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// Store 抽象 SSO Session 存储。
+type Store interface {
+	Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error)
+	Get(ctx context.Context, tenantID, sessionID string) (*Session, error)
+	// Touch 滑动续期。
+	Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error
+	Delete(ctx context.Context, tenantID, sessionID string) error
+	// DeleteUserSessions 删除用户在租户下的所有会话（单点登出/改密/停用）。
+	DeleteUserSessions(ctx context.Context, tenantID, userID string) error
+}
+
+// RedisStore 用 Redis 存储 SSO Session。
+type RedisStore struct {
+	rdb *redis.Client
+}
+
+func NewRedisStore(rdb *redis.Client) *RedisStore {
+	return &RedisStore{rdb: rdb}
+}
+
+func ssoKey(tenantID, sessionID string) string {
+	return fmt.Sprintf("iam:sso:%s:%s", tenantID, sessionID)
+}
+
+// userIndexKey 记录用户的所有 session ID，便于批量撤销（Set 结构）。
+func userIndexKey(tenantID, userID string) string {
+	return fmt.Sprintf("iam:sso-user:%s:%s", tenantID, userID)
+}
+
+func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	id := base64.RawURLEncoding.EncodeToString(buf)
+	now := time.Now().UTC()
+	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	pipe := s.rdb.TxPipeline()
+	pipe.Set(ctx, ssoKey(tenantID, id), userID, ttl)
+	pipe.SAdd(ctx, userIndexKey(tenantID, userID), id)
+	pipe.Expire(ctx, userIndexKey(tenantID, userID), ttl+time.Hour)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Session, error) {
+	userID, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+	if err == redis.Nil {
+		return nil, ErrNoSession
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Session{ID: sessionID, TenantID: tenantID, UserID: userID}, nil
+}
+
+func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
+	return s.rdb.Expire(ctx, ssoKey(tenantID, sessionID), ttl).Err()
+}
+
+func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionID string) error {
+	userID, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+	if err != nil && err != redis.Nil {
+		return err
+	}
+	pipe := s.rdb.TxPipeline()
+	pipe.Del(ctx, ssoKey(tenantID, sessionID))
+	if userID != "" {
+		pipe.SRem(ctx, userIndexKey(tenantID, userID), sessionID)
+	}
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (s *RedisStore) DeleteUserSessions(ctx context.Context, tenantID, userID string) error {
+	key := userIndexKey(tenantID, userID)
+	ids, err := s.rdb.SMembers(ctx, key).Result()
+	if err != nil {
+		return err
+	}
+	pipe := s.rdb.TxPipeline()
+	for _, id := range ids {
+		pipe.Del(ctx, ssoKey(tenantID, id))
+	}
+	pipe.Del(ctx, key)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+// MemoryStore 进程内实现，仅供测试。
+type MemoryStore struct {
+	mu       sync.Mutex
+	sessions map[string]*Session
+	byUser   map[string]map[string]bool
+}
+
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{sessions: map[string]*Session{}, byUser: map[string]map[string]bool{}}
+}
+
+func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := fmt.Sprintf("sess_%d", len(s.sessions)+1)
+	now := time.Now().UTC()
+	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	s.sessions[ssoKey(tenantID, id)] = sess
+	key := tenantID + ":" + userID
+	if s.byUser[key] == nil {
+		s.byUser[key] = map[string]bool{}
+	}
+	s.byUser[key][id] = true
+	return sess, nil
+}
+
+func (s *MemoryStore) Get(ctx context.Context, tenantID, sessionID string) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[ssoKey(tenantID, sessionID)]
+	if !ok || time.Now().After(sess.ExpiresAt) {
+		return nil, ErrNoSession
+	}
+	clone := *sess
+	return &clone, nil
+}
+
+func (s *MemoryStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.sessions[ssoKey(tenantID, sessionID)]; ok {
+		sess.ExpiresAt = time.Now().Add(ttl)
+	}
+	return nil
+}
+
+func (s *MemoryStore) Delete(ctx context.Context, tenantID, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.sessions[ssoKey(tenantID, sessionID)]; ok {
+		delete(s.byUser[tenantID+":"+sess.UserID], sessionID)
+	}
+	delete(s.sessions, ssoKey(tenantID, sessionID))
+	return nil
+}
+
+func (s *MemoryStore) DeleteUserSessions(ctx context.Context, tenantID, userID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := tenantID + ":" + userID
+	for id := range s.byUser[key] {
+		delete(s.sessions, ssoKey(tenantID, id))
+	}
+	delete(s.byUser, key)
+	return nil
+}
+
+var (
+	_ Store = (*RedisStore)(nil)
+	_ Store = (*MemoryStore)(nil)
+)

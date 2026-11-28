@@ -1,0 +1,174 @@
+package handler_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"golang.org/x/crypto/bcrypt"
+)
+
+type memStore struct {
+	byPhone map[string]*domain.User
+	byEmail map[string]*domain.User
+	byName  map[string]*domain.User
+	byID    map[string]*domain.User
+}
+
+func newMemStore() *memStore {
+	return &memStore{map[string]*domain.User{}, map[string]*domain.User{}, map[string]*domain.User{}, map[string]*domain.User{}}
+}
+
+func (s *memStore) add(u *domain.User) {
+	s.byID[u.ID] = u
+	if u.Phone != "" { s.byPhone[u.Phone] = u }
+	if u.Email != "" { s.byEmail[u.Email] = u }
+	if u.Username != "" { s.byName[u.Username] = u }
+}
+func (s *memStore) GetByPhone(ctx context.Context, v string) (*domain.User, error) {
+	if u, ok := s.byPhone[v]; ok { return u, nil }
+	return nil, errNotFound
+}
+func (s *memStore) GetByEmail(ctx context.Context, v string) (*domain.User, error) {
+	if u, ok := s.byEmail[v]; ok { return u, nil }
+	return nil, errNotFound
+}
+func (s *memStore) GetByUsername(ctx context.Context, v string) (*domain.User, error) {
+	if u, ok := s.byName[v]; ok { return u, nil }
+	return nil, errNotFound
+}
+func (s *memStore) GetByID(ctx context.Context, v string) (*domain.User, error) {
+	if u, ok := s.byID[v]; ok { return u, nil }
+	return nil, errNotFound
+}
+func (s *memStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
+	_, ok := s.byPhone[v]; return ok, nil
+}
+func (s *memStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
+	_, ok := s.byEmail[v]; return ok, nil
+}
+func (s *memStore) Create(ctx context.Context, u *domain.User) error { s.add(u); return nil }
+
+var errNotFound = &nf{}
+type nf struct{}
+func (*nf) Error() string { return "not found" }
+
+func newTestRouter(store *memStore) *handler.Router {
+	caps := captcha.NewMemoryStore()
+	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	uc := usecase.NewAuthUsecase(store, store, caps, lock)
+	return handler.NewRouter(uc, captcha.NewGenerator(), caps)
+}
+
+func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body == "" { reader = bytes.NewReader(nil) } else { reader = bytes.NewReader([]byte(body)) }
+	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("Content-Type", "application/json")
+	if tenant != "" { req.Header.Set("X-Tenant-ID", tenant) }
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func addUser(store *memStore, phone, password string) *domain.User {
+	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 12)
+	u := &domain.User{ID: "u1", TenantID: "t_1", Phone: phone, Username: phone, PasswordHash: string(hash), Status: "active"}
+	store.add(u)
+	return u
+}
+
+func TestLoginEndpointSuccess(t *testing.T) {
+	store := newMemStore()
+	addUser(store, "13800000001", "Str0ng!Pass")
+	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/login",
+		`{"identifier":"13800000001","password":"Str0ng!Pass"}`, "t_1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var env response.Envelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if !env.Success { t.Fatalf("success false: %s", w.Body.String()) }
+	data := env.Data.(map[string]any)
+	if data["user_id"] != "u1" { t.Fatalf("data = %v", data) }
+}
+
+func TestLoginEndpointWrongPassword(t *testing.T) {
+	store := newMemStore()
+	addUser(store, "13800000001", "Str0ng!Pass")
+	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/login",
+		`{"identifier":"13800000001","password":"wrong"}`, "t_1")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+func TestLoginEndpointRequiresTenant(t *testing.T) {
+	store := newMemStore()
+	addUser(store, "13800000001", "Str0ng!Pass")
+	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/login",
+		`{"identifier":"13800000001","password":"Str0ng!Pass"}`, "")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeTenantMissing {
+		t.Fatalf("code = %q", env.Error.Code)
+	}
+}
+
+func TestRegisterEndpoint(t *testing.T) {
+	store := newMemStore()
+	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/register",
+		`{"phone":"13800000001","email":"a@x.com","password":"Str0ng!Pass","display_name":"张三"}`, "t_1")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if store.byPhone["13800000001"] == nil {
+		t.Fatal("user not created in store")
+	}
+}
+
+func TestRegisterEndpointWeakPassword(t *testing.T) {
+	store := newMemStore()
+	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/register",
+		`{"phone":"13800000001","password":"123456"}`, "t_1")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+func TestCaptchaEndpoint(t *testing.T) {
+	store := newMemStore()
+	w := doJSON(t, newTestRouter(store), "GET", "/api/v1/auth/captcha", "", "t_1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("content-type = %q", w.Header().Get("Content-Type"))
+	}
+	if w.Header().Get("X-Captcha-ID") == "" {
+		t.Fatal("missing captcha id")
+	}
+	if !bytes.HasPrefix(w.Body.Bytes(), []byte("\x89PNG")) {
+		t.Fatal("response is not PNG")
+	}
+}
+
+func TestInvalidJSON(t *testing.T) {
+	w := doJSON(t, newTestRouter(newMemStore()), "POST", "/api/v1/auth/login", `{bad json`, "t_1")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+}

@@ -1,0 +1,8 @@
+ARG RUNTIME_IMAGE=alpine:3.20
+FROM ${RUNTIME_IMAGE}
+
+RUN apk add --no-cache bash ca-certificates postgresql-client mariadb-client
+COPY migrations /migrations
+COPY deploy/docker/migrate.sh /usr/local/bin/migrate.sh
+RUN chmod +x /usr/local/bin/migrate.sh
+ENTRYPOINT ["/usr/local/bin/migrate.sh"]

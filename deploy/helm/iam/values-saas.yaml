@@ -1,0 +1,22 @@
+# SaaS profile：公网域名、阿里云短信、外部 MQ（按需覆盖）。
+config:
+  deployMode: saas
+  appEnv: prod
+  authIssuer: "https://auth.example.com"
+  consoleOrigin: "https://console.example.com"
+  authAddr: ":18080"
+  adminAddr: ":18081"
+  mqDriver: rabbitmq
+  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
+
+secrets:
+  aliyunSMSRegionID: "cn-hangzhou"
+  aliyunSMSSignName: "CHANGE_ME"
+  aliyunSMSTemplateCode: "SMS_CHANGE_ME"
+
+ingress:
+  enabled: true
+  hosts:
+    auth: auth.example.com
+    admin: admin.example.com
+    pages: console.example.com

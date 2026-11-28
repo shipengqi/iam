@@ -1,0 +1,14 @@
+go 1.27
+
+use (
+	./apps/admin-apiserver
+	./apps/auth-service
+	./apps/worker
+	./packages/cli
+	./packages/go/domain
+	./packages/go/notify
+	./packages/go/platform
+	./packages/go/proto
+	./packages/go/rbac
+	./packages/go/sdk
+)

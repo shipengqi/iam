@@ -1,0 +1,116 @@
+import { useEffect, useMemo, useState } from "react";
+import { IAMClient, type PublicTenantConfig } from "@iam/sdk-js";
+import {
+  applyTheme,
+  DEFAULT_BRAND,
+  resolveTheme,
+  watchSystemTheme,
+  type BrandTheme,
+  type ResolvedTheme,
+  type ThemeMode,
+} from "@iam/ui";
+import { BrandShell } from "./components/BrandShell";
+import { LoginPage } from "./pages/Login";
+import { RegisterPage } from "./pages/Register";
+import { ForgotPasswordPage } from "./pages/ForgotPassword";
+import { MfaPage } from "./pages/Mfa";
+import type { PageKey } from "./types";
+
+const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "mfa"];
+
+function currentPage(): PageKey {
+  const params = new URLSearchParams(window.location.search);
+  const path = window.location.pathname.replace(/^\/+/, "").split("/")[0];
+  const fromPath = PAGE_KEYS.find((key) => key === path);
+  if (fromPath) return fromPath;
+  const fromQuery = params.get("page");
+  return PAGE_KEYS.find((key) => key === fromQuery) || "login";
+}
+
+function storedTheme(): ThemeMode {
+  const value = localStorage.getItem("iam-theme");
+  return value === "light" || value === "dark" || value === "system" ? value : "system";
+}
+
+export function App() {
+  const options = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      tenantID: params.get("tenant_id") || "t_test",
+      baseURL: params.get("api_base") || "",
+      issuer: params.get("issuer") || params.get("api_base") || window.location.origin,
+      clientID: params.get("client_id") || "console",
+      redirectURI: params.get("redirect_uri") || window.location.origin + "/",
+    };
+  }, []);
+  const client = useMemo(() => new IAMClient(options), [options]);
+
+  const [page, setPage] = useState<PageKey>(currentPage);
+  const [brand, setBrand] = useState<BrandTheme>({ ...DEFAULT_BRAND, tenantId: options.tenantID });
+  const [config, setConfig] = useState<PublicTenantConfig | null>(null);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(storedTheme);
+  const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(storedTheme()));
+
+  useEffect(() => {
+    const onPopState = () => setPage(currentPage());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.allSettled([client.getBranding(), client.getTenantConfig()]).then(([branding, tenantConfig]) => {
+      if (!active) return;
+      if (branding.status === "fulfilled") {
+        const value = branding.value;
+        setBrand({
+          tenantId: options.tenantID,
+          productName: value.productName,
+          organizationName: value.organizationName,
+          logoUrl: value.logoUrl,
+          faviconUrl: value.faviconUrl,
+          copyright: value.copyright,
+          primaryColor: value.primaryColor,
+          locale: value.locale,
+          login: value.login,
+        });
+      }
+      if (tenantConfig.status === "fulfilled") setConfig(tenantConfig.value);
+    });
+    return () => { active = false; };
+  }, [client, options.tenantID]);
+
+  useEffect(() => {
+    const next = applyTheme(themeMode, brand);
+    setResolved(next);
+    localStorage.setItem("iam-theme", themeMode);
+    return watchSystemTheme((theme) => {
+      if (themeMode === "system") {
+        setResolved(theme);
+        applyTheme("system", brand);
+      }
+    });
+  }, [themeMode, brand]);
+
+  function navigate(next: PageKey) {
+    const url = new URL(window.location.href);
+    url.pathname = "/" + next;
+    window.history.pushState({}, "", url);
+    setPage(next);
+  }
+
+  const pageProps = { client, brand, config, navigate };
+
+  return (
+    <BrandShell
+      brand={brand}
+      resolved={resolved}
+      onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
+    >
+      {page === "register" ? <RegisterPage {...pageProps} /> : null}
+      {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
+      {page === "mfa" ? <MfaPage {...pageProps} /> : null}
+      {page === "login" ? <LoginPage {...pageProps} /> : null}
+    </BrandShell>
+  );
+}

@@ -1,0 +1,70 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm"
+)
+
+// GormUserStore 是 UserReader + UserWriter 的 GORM 实现。
+// 所有查询经 Store.Scoped 注入 tenant_id，防止跨租户读取。
+type GormUserStore struct{ store *db.Store }
+
+func NewGormUserStore(store *db.Store) *GormUserStore {
+	return &GormUserStore{store: store}
+}
+
+func (s *GormUserStore) GetByID(ctx context.Context, id string) (*domain.User, error) {
+	scoped, err := s.store.Scoped(ctx)
+	if err != nil { return nil, err }
+	var u domain.User
+	err = scoped.First(&u, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) { return nil, errNotFound }
+	return &u, err
+}
+
+func (s *GormUserStore) getBy(ctx context.Context, field, value string) (*domain.User, error) {
+	scoped, err := s.store.Scoped(ctx)
+	if err != nil { return nil, err }
+	var u domain.User
+	// field 由内部固定传入，不接受用户输入。
+	err = scoped.Where(field+" = ? AND deleted_at IS NULL", value).First(&u).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) { return nil, errNotFound }
+	return &u, err
+}
+
+func (s *GormUserStore) GetByPhone(ctx context.Context, v string) (*domain.User, error) {
+	return s.getBy(ctx, "phone", v)
+}
+func (s *GormUserStore) GetByEmail(ctx context.Context, v string) (*domain.User, error) {
+	return s.getBy(ctx, "email", v)
+}
+func (s *GormUserStore) GetByUsername(ctx context.Context, v string) (*domain.User, error) {
+	return s.getBy(ctx, "username", v)
+}
+func (s *GormUserStore) existsBy(ctx context.Context, field, value string) (bool, error) {
+	scoped, err := s.store.Scoped(ctx)
+	if err != nil { return false, err }
+	var count int64
+	err = scoped.Model(&domain.User{}).Where(field+" = ? AND deleted_at IS NULL", value).Count(&count).Error
+	return count > 0, err
+}
+func (s *GormUserStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
+	return s.existsBy(ctx, "phone", v)
+}
+func (s *GormUserStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
+	return s.existsBy(ctx, "email", v)
+}
+func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
+	scoped, err := s.store.Scoped(ctx)
+	if err != nil { return err }
+	return scoped.Create(u).Error
+}
+
+var (
+	_ UserReader = (*GormUserStore)(nil)
+	_ UserWriter = (*GormUserStore)(nil)
+)

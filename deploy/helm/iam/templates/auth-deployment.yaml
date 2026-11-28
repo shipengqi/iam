@@ -1,0 +1,61 @@
+{{- if .Values.auth.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "iam.fullname" . }}-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: auth
+spec:
+  replicas: {{ .Values.auth.replicas }}
+  selector:
+    matchLabels:
+      {{- include "iam.componentSelectorLabels" (dict "root" . "component" "auth") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "iam.componentSelectorLabels" (dict "root" . "component" "auth") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "iam.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "iam.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: auth-service
+          image: {{ include "iam.image" (dict "image" .Values.auth.image "global" .Values.global "Chart" .Chart) }}
+          imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.auth.image.pullPolicy }}
+          {{- include "iam.envFrom" . | nindent 10 }}
+          {{- include "iam.containerSecurityContext" . | nindent 10 }}
+          ports:
+            - name: http
+              containerPort: 18080
+            - name: grpc
+              containerPort: 18090
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.auth.resources | nindent 12 }}
+      {{- with .Values.auth.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.auth.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.auth.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

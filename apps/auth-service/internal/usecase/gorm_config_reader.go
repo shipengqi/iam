@@ -1,0 +1,81 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm"
+)
+
+// GormConfigReader 从 tenants 表加载租户配置。
+// 内置 L1 缓存（按 policy_version 失效），避免每次登录都查库。
+type GormConfigReader struct {
+	store *db.Store
+	mu    sync.RWMutex
+	cache map[string]cachedConfig
+}
+
+type cachedConfig struct {
+	cfg     domain.TenantConfig
+	version int64
+}
+
+func NewGormConfigReader(store *db.Store) *GormConfigReader {
+	return &GormConfigReader{store: store, cache: map[string]cachedConfig{}}
+}
+
+func (r *GormConfigReader) GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error) {
+	if tenantID == "" {
+		return domain.DefaultTenantConfig(), nil
+	}
+	// 版本对账：每次轻量查询 policy_version，与 L1 缓存比对，不一致则重载。
+	// 这样即使 MQ 失效消息丢失，策略变更也能在下次请求生效（见架构 §6.3）。
+	sysCtx := domain.WithSystemCall(ctx)
+	raw := r.store.Raw(sysCtx)
+
+	r.mu.RLock()
+	cached, ok := r.cache[tenantID]
+	r.mu.RUnlock()
+	if ok {
+		var version int64
+		err := raw.Model(&domain.Tenant{}).Where("id = ?", tenantID).
+			Pluck("policy_version", &version).Error
+		if err == nil && version == cached.version {
+			return cached.cfg, nil
+		}
+		// 版本变化或查询失败 → 走完整重载
+	}
+
+	var tenant domain.Tenant
+	err := raw.Where("id = ? AND deleted_at IS NULL", tenantID).First(&tenant).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.DefaultTenantConfig(), nil
+	}
+	if err != nil {
+		// DB 故障时降级：有缓存用缓存，否则用默认配置（认证核心可降级）
+		if ok {
+			return cached.cfg, nil
+		}
+		return domain.DefaultTenantConfig(), nil
+	}
+	cfg, err := tenant.Config()
+	if err != nil {
+		return domain.DefaultTenantConfig(), err
+	}
+	r.mu.Lock()
+	r.cache[tenantID] = cachedConfig{cfg: cfg, version: tenant.PolicyVersion}
+	r.mu.Unlock()
+	return cfg, nil
+}
+
+// Invalidate 在收到 PolicyChanged MQ 事件时清除指定租户的 L1 缓存。
+func (r *GormConfigReader) Invalidate(tenantID string) {
+	r.mu.Lock()
+	delete(r.cache, tenantID)
+	r.mu.Unlock()
+}
+
+var _ ConfigReader = (*GormConfigReader)(nil)

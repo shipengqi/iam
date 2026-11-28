@@ -1,0 +1,52 @@
+{{- if .Values.migration.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "iam.fullname" . }}-migration
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "iam.componentSelectorLabels" (dict "root" . "component" "migration") | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "iam.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "iam.image" (dict "image" .Values.migration.image "global" .Values.global "Chart" .Chart) }}
+          imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.migration.image.pullPolicy }}
+          env:
+            - name: DB_DRIVER
+              value: {{ .Values.config.dbDriver | quote }}
+            - name: DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "iam.secretName" . }}
+                  key: DB_DSN
+            - name: MYSQL_HOST
+              value: {{ .Values.migration.mysql.host | quote }}
+            - name: MYSQL_PORT
+              value: {{ .Values.migration.mysql.port | quote }}
+            - name: MYSQL_USER
+              value: {{ .Values.migration.mysql.user | quote }}
+            - name: MYSQL_DATABASE
+              value: {{ .Values.migration.mysql.database | quote }}
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "iam.secretName" . }}
+                  key: MYSQL_PASSWORD
+{{- end }}

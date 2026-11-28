@@ -1,0 +1,140 @@
+package consumer_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/iam-platform/iam/apps/worker/internal/consumer"
+	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/sms"
+)
+
+type fakeAuditSink struct {
+	mu     sync.Mutex
+	events []notify.AuditEvent
+	err    error
+}
+
+func (s *fakeAuditSink) SaveAudit(_ context.Context, e notify.AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	s.events = append(s.events, e)
+	return nil
+}
+func (s *fakeAuditSink) Count() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.events) }
+
+type fakeWebhookStore struct {
+	subs []consumer.WebhookSubscription
+	err  error
+}
+
+func (s *fakeWebhookStore) ActiveSubscriptions(context.Context, string) ([]consumer.WebhookSubscription, error) {
+	return s.subs, s.err
+}
+
+func payload(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestDispatchAuditAndFanoutWebhook(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer srv.Close()
+
+	audit := &fakeAuditSink{}
+	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
+		ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"audit.*"},
+	}}}
+	d := &consumer.Dispatcher{
+		Audit: audit, Webhooks: store,
+		Deliverer: consumer.NewDeliverer(nil, 1, 0),
+	}
+	event := mq.Event{
+		Type: mq.EventAuditLogged, TenantID: "t_1", Payload: payload(t, notify.AuditEvent{
+			ID: "a_1", Action: "login", Outcome: "success",
+		}),
+	}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if audit.Count() != 1 || audit.events[0].TenantID != "t_1" || audit.events[0].ID != "a_1" {
+		t.Fatalf("audit events = %+v", audit.events)
+	}
+	if hits != 1 {
+		t.Fatalf("webhook hits = %d", hits)
+	}
+}
+
+func TestDispatchNotification(t *testing.T) {
+	mailer := &mail.NoopMailer{}
+	d := &consumer.Dispatcher{Mailer: mailer}
+	note := notify.Notification{
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+		Data: map[string]string{"body": "hello"},
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventNotification, Payload: payload(t, note)}); err != nil {
+		t.Fatal(err)
+	}
+	if mailer.Count() != 1 || mailer.Messages[0].Body != "hello" {
+		t.Fatalf("mails = %+v", mailer.Messages)
+	}
+}
+
+func TestDispatchSMSNotification(t *testing.T) {
+	sender := &sms.NoopSender{}
+	d := &consumer.Dispatcher{SMS: sender}
+	note := notify.Notification{
+		TenantID: "t_1", Channel: "sms", To: "13800138000", Template: "SMS_001",
+		Data: map[string]string{"sign_name": "IAM", "params": `{"code":"654321"}`},
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventNotification, Payload: payload(t, note)}); err != nil {
+		t.Fatal(err)
+	}
+	if sender.Count() != 1 || sender.Messages[0].Params["code"] != "654321" {
+		t.Fatalf("sms = %+v", sender.Messages)
+	}
+}
+
+func TestDispatchWebhookDelivery(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer srv.Close()
+	d := &consumer.Dispatcher{Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	delivery := consumer.WebhookDelivery{
+		Webhook: consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"*"}},
+		Event:   mq.Event{Type: "user.changed", TenantID: "t_1"},
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, Payload: payload(t, delivery)}); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("hits = %d", hits)
+	}
+}
+
+func TestDispatchRejectsBadPayloadAndUnknownType(t *testing.T) {
+	d := &consumer.Dispatcher{}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventAuditLogged, Payload: json.RawMessage(`{`)}); err == nil {
+		t.Fatal("bad audit payload should fail")
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: "unknown"}); err == nil {
+		t.Fatal("unknown event type should fail")
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventNotification, Payload: payload(t, notify.Notification{Channel: "sms", TenantID: "t_1", To: "x"})}); err == nil {
+		t.Fatal("sms provider missing should fail")
+	}
+}

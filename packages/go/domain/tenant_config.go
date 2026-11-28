@@ -1,0 +1,151 @@
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// AuthPolicy 控制认证相关功能开关，由租户自助配置。
+type AuthPolicy struct {
+	SSOEnabled     bool   `json:"sso_enabled"`      // 是否启用 SSO 静默认证（prompt=none）
+	SSOSessionTTL  int    `json:"sso_session_ttl"`  // SSO Session 时长（秒），默认 43200（12h）
+	AllowRegister  bool   `json:"allow_register"`   // 是否允许自助注册
+	RequireMFA     bool   `json:"require_mfa"`      // 是否强制 MFA
+	PasswordGrant  bool   `json:"password_grant"`   // 是否允许 Resource Owner Password Credentials
+	CaptchaMode    string `json:"captcha_mode"`     // 验证码类型：image（字符图片）或 behavior（点选行为）
+}
+
+// PasswordPolicy 租户可配置的密码强度策略。
+type PasswordPolicy struct {
+	MinLength     int  `json:"min_length"`
+	MaxLength     int  `json:"max_length"`
+	RequireUpper  bool `json:"require_upper"`
+	RequireLower  bool `json:"require_lower"`
+	RequireDigit  bool `json:"require_digit"`
+	RequireSymbol bool `json:"require_symbol"`
+	CheckLeaked   bool `json:"check_leaked"`
+}
+
+// LoginPolicy 租户可配置的登录保护策略。
+type LoginPolicy struct {
+	CaptchaAfter  int `json:"captcha_after"`  // 失败几次后要求验证码；0 表示禁用
+	MaxFailures   int `json:"max_failures"`   // 失败几次后锁定
+	LockMinutes   int `json:"lock_minutes"`   // 锁定基准时长（分钟）
+	BackoffFactor int `json:"backoff_factor"` // 递增倍数
+}
+
+// TenantConfig 汇总租户的全部可配置策略。
+type TenantConfig struct {
+	Auth     AuthPolicy     `json:"auth"`
+	Password PasswordPolicy `json:"password"`
+	Login    LoginPolicy    `json:"login"`
+}
+
+// DefaultTenantConfig 返回安全基线默认值。
+func DefaultTenantConfig() TenantConfig {
+	return TenantConfig{
+		Auth: AuthPolicy{
+			SSOEnabled: true, SSOSessionTTL: 43200,
+			AllowRegister: true, RequireMFA: false, PasswordGrant: false,
+			CaptchaMode: "image",
+		},
+		Password: PasswordPolicy{
+			MinLength: 8, MaxLength: 128,
+			RequireUpper: true, RequireLower: true, RequireDigit: true,
+			RequireSymbol: true, CheckLeaked: true,
+		},
+		Login: LoginPolicy{
+			CaptchaAfter: 3, MaxFailures: 5, LockMinutes: 15, BackoffFactor: 2,
+		},
+	}
+}
+
+// ParseTenantConfig 从 tenants 表的三个 JSON 列解析配置。
+// 空字符串或 {} 表示使用默认值；部分字段缺失时用默认值补齐。
+func ParseTenantConfig(authJSON, passwordJSON, loginJSON string) (TenantConfig, error) {
+	cfg := DefaultTenantConfig()
+	if strings.TrimSpace(authJSON) != "" && authJSON != "{}" {
+		if err := json.Unmarshal([]byte(authJSON), &cfg.Auth); err != nil {
+			return cfg, fmt.Errorf("parse auth_policy: %w", err)
+		}
+	}
+	if strings.TrimSpace(passwordJSON) != "" && passwordJSON != "{}" {
+		if err := json.Unmarshal([]byte(passwordJSON), &cfg.Password); err != nil {
+			return cfg, fmt.Errorf("parse password_policy: %w", err)
+		}
+	}
+	if strings.TrimSpace(loginJSON) != "" && loginJSON != "{}" {
+		if err := json.Unmarshal([]byte(loginJSON), &cfg.Login); err != nil {
+			return cfg, fmt.Errorf("parse login_policy: %w", err)
+		}
+	}
+	// 关键数值字段为 0 时用默认值补齐（JSON 未指定或显式 0）。
+	if cfg.Auth.SSOSessionTTL <= 0 {
+		cfg.Auth.SSOSessionTTL = DefaultTenantConfig().Auth.SSOSessionTTL
+	}
+	if cfg.Auth.CaptchaMode == "" {
+		cfg.Auth.CaptchaMode = DefaultTenantConfig().Auth.CaptchaMode
+	}
+	if cfg.Password.MinLength <= 0 {
+		cfg.Password.MinLength = DefaultTenantConfig().Password.MinLength
+	}
+	if cfg.Password.MaxLength <= 0 {
+		cfg.Password.MaxLength = DefaultTenantConfig().Password.MaxLength
+	}
+	if cfg.Login.CaptchaAfter < 0 {
+		cfg.Login.CaptchaAfter = 0
+	}
+	if cfg.Login.MaxFailures <= 0 {
+		cfg.Login.MaxFailures = DefaultTenantConfig().Login.MaxFailures
+	}
+	if cfg.Login.LockMinutes <= 0 {
+		cfg.Login.LockMinutes = DefaultTenantConfig().Login.LockMinutes
+	}
+	if cfg.Login.BackoffFactor <= 0 {
+		cfg.Login.BackoffFactor = DefaultTenantConfig().Login.BackoffFactor
+	}
+	return cfg, nil
+}
+
+// ToJSON 序列化为三个 JSON 列，供管理台更新配置。
+func (c TenantConfig) ToJSON() (auth, password, login string, err error) {
+	a, err := json.Marshal(c.Auth)
+	if err != nil { return "", "", "", err }
+	p, err := json.Marshal(c.Password)
+	if err != nil { return "", "", "", err }
+	l, err := json.Marshal(c.Login)
+	if err != nil { return "", "", "", err }
+	return string(a), string(p), string(l), nil
+}
+
+// Validate 校验配置合法性，防止管理员配出自相矛盾的策略。
+func (c TenantConfig) Validate() error {
+	if c.Password.MinLength < 4 || c.Password.MinLength > 64 {
+		return fmt.Errorf("password min_length must be 4-64")
+	}
+	if c.Password.MaxLength < c.Password.MinLength || c.Password.MaxLength > 256 {
+		return fmt.Errorf("password max_length invalid")
+	}
+	if c.Login.CaptchaAfter < 0 || c.Login.CaptchaAfter > 20 {
+		return fmt.Errorf("captcha_after must be 0-20")
+	}
+	if c.Login.MaxFailures < 1 || c.Login.MaxFailures > 50 {
+		return fmt.Errorf("max_failures must be 1-50")
+	}
+	if c.Login.LockMinutes < 1 || c.Login.LockMinutes > 1440 {
+		return fmt.Errorf("lock_minutes must be 1-1440")
+	}
+	if c.Auth.SSOSessionTTL < 300 || c.Auth.SSOSessionTTL > 604800 {
+		return fmt.Errorf("sso_session_ttl must be 300-604800")
+	}
+	if c.Auth.CaptchaMode != "image" && c.Auth.CaptchaMode != "behavior" {
+		return fmt.Errorf("captcha_mode must be image or behavior")
+	}
+	return nil
+}
+
+// TenantFrom tenant struct 解析配置。
+func (t *Tenant) Config() (TenantConfig, error) {
+	return ParseTenantConfig(t.AuthPolicy, t.PasswordPolicy, t.LoginPolicy)
+}

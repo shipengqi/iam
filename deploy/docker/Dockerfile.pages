@@ -1,0 +1,17 @@
+ARG NODE_IMAGE=node:22-alpine
+ARG NGINX_IMAGE=nginx:alpine
+FROM ${NODE_IMAGE} AS builder
+
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps ./apps
+COPY packages ./packages
+RUN corepack enable \
+    && pnpm install --frozen-lockfile \
+    && pnpm --filter @iam/pages-web build
+
+FROM ${NGINX_IMAGE}
+ARG NGINX_IMAGE
+COPY deploy/docker/nginx-pages.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /src/apps/pages-web/dist /usr/share/nginx/html
+EXPOSE 80

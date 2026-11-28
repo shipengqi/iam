@@ -1,0 +1,19 @@
+{{- if .Values.pages.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "iam.fullname" . }}-pages
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pages
+spec:
+  type: {{ .Values.pages.service.type }}
+  selector:
+    {{- include "iam.componentSelectorLabels" (dict "root" . "component" "pages") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.pages.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

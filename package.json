@@ -1,0 +1,15 @@
+{
+  "name": "iam-workspace",
+  "private": true,
+  "scripts": {
+    "dev:pages": "pnpm --filter @iam/pages-web dev",
+    "dev:console": "pnpm --filter @iam/console-web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.0",
+    "vite": "^7.0.0"
+  },
+  "packageManager": "pnpm@11.22.0"
+}
