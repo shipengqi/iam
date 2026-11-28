@@ -326,6 +326,14 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - 公开配置端点 `/api/v1/public/tenants/:tenant/config` 返回 `auth.features`，供前端按租户渐进开放功能。
 - 测试：配置往返与保留字段校验、JWT 自定义声明签发/验签、Flow 注入、公开配置开关；全量回归通过。
 
+### 4.18 已完成：M4 多区域基础（租户地域亲和，2026-11-28）
+
+- 双方言 `000009_tenant_region.{up,down}.sql`：`tenants.region VARCHAR(32) NOT NULL DEFAULT ''` + 索引；PG18 / MySQL 26.10 实测 up → down → up。
+- 管理端租户创建/更新支持 `region`（`^[a-z0-9][a-z0-9-]{0,31}$`，空表示全局可用），随租户详情返回。
+- `usecase.GormConfigReader` 读取当前集群地域 `AUTH_REGION`（Helm 值 `authRegion`）；租户绑定了不同地域时，`GetConfig` 返回 403 `FORBIDDEN: tenant region mismatch`，从配置读取入口阻断登录/SSO/联邦/Passkey 等依赖配置的链路。未绑定地域的租户在任意集群可用。
+- 定位：这是**地域亲和与数据驻留的代码基础**；跨区数据复制、全局流量调度与故障切换属于部署拓扑，需结合具体云厂商与合规要求另行设计。
+- 测试：租户地域格式校验、PG/MySQL 双方言配置读取器跨地域拒绝与未绑定租户放行。
+
 ---
 
 ## 五、环境与常用命令
@@ -389,7 +397,7 @@ TEST_PG_DSN='postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable' \
 TEST_DB_DRIVER=mysql TEST_PG_DSN='root:iam_dev@tcp(127.0.0.1:3306)/iam?parseTime=true' \
   go test ./apps/admin-apiserver/internal/repository -run TestSCIMStandardRepositoryIntegration
 
-# M3 端到端测试（PG + Redis 已启动且 000001~000008 已执行）
+# M3 端到端测试（PG + Redis 已启动且 000001~000009 已执行）
 bash scripts/e2e-m3.sh
 # 或：make test-e2e（需系统安装 make）
 

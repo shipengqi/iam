@@ -2,21 +2,22 @@ package service_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 type memoryTenantRepo struct {
-	mu      sync.RWMutex
-	byID    map[string]*domain.Tenant
-	byCode  map[string]*domain.Tenant
-	order   []string
+	mu     sync.RWMutex
+	byID   map[string]*domain.Tenant
+	byCode map[string]*domain.Tenant
+	order  []string
 }
 
 func newMemoryTenantRepo() *memoryTenantRepo {
@@ -112,6 +113,23 @@ func TestTenantCreateSuccess(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.ID, "t_") {
 		t.Fatalf("id = %q", got.ID)
+	}
+}
+
+func TestTenantRegionValidation(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	got, err := svc.Create(context.Background(), service.TenantCreateInput{
+		Code: "region-tenant", Name: "Region", Region: " CN-North-1 ",
+	})
+	if err != nil || got.Region != "cn-north-1" {
+		t.Fatalf("region create = %+v, err = %v", got, err)
+	}
+	for _, region := range []string{"CN North", "x!", strings.Repeat("a", 33)} {
+		if _, err := svc.Create(context.Background(), service.TenantCreateInput{
+			Code: "bad-region-" + strconv.Itoa(len(region)), Name: "Bad", Region: region,
+		}); err == nil {
+			t.Fatalf("region %q should fail", region)
+		}
 	}
 }
 

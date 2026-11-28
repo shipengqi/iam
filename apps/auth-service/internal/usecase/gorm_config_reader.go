@@ -3,28 +3,48 @@ package usecase
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"gorm.io/gorm"
 )
 
 // GormConfigReader 从 tenants 表加载租户配置。
 // 内置 L1 缓存（按 policy_version 失效），避免每次登录都查库。
 type GormConfigReader struct {
-	store *db.Store
-	mu    sync.RWMutex
-	cache map[string]cachedConfig
+	store  *db.Store
+	region string // 当前部署集群所属地域（AUTH_REGION）
+	mu     sync.RWMutex
+	cache  map[string]cachedConfig
 }
 
 type cachedConfig struct {
 	cfg     domain.TenantConfig
 	version int64
+	region  string
 }
 
-func NewGormConfigReader(store *db.Store) *GormConfigReader {
-	return &GormConfigReader{store: store, cache: map[string]cachedConfig{}}
+func NewGormConfigReader(store *db.Store, region ...string) *GormConfigReader {
+	own := ""
+	if len(region) > 0 {
+		own = strings.ToLower(strings.TrimSpace(region[0]))
+	}
+	if own == "" {
+		own = strings.ToLower(strings.TrimSpace(os.Getenv("AUTH_REGION")))
+	}
+	return &GormConfigReader{store: store, region: own, cache: map[string]cachedConfig{}}
+}
+
+// checkRegion 拒绝在其他地域的集群中读取该租户配置（数据驻留约束）。
+func (r *GormConfigReader) checkRegion(tenantRegion string) error {
+	if r.region == "" || tenantRegion == "" || strings.EqualFold(r.region, tenantRegion) {
+		return nil
+	}
+	return response.NewAPIError(response.CodeForbidden, "tenant region mismatch", nil)
 }
 
 func (r *GormConfigReader) GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error) {
@@ -44,6 +64,9 @@ func (r *GormConfigReader) GetConfig(ctx context.Context, tenantID string) (doma
 		err := raw.Model(&domain.Tenant{}).Where("id = ?", tenantID).
 			Pluck("policy_version", &version).Error
 		if err == nil && version == cached.version {
+			if err := r.checkRegion(cached.region); err != nil {
+				return domain.TenantConfig{}, err
+			}
 			return cached.cfg, nil
 		}
 		// 版本变化或查询失败 → 走完整重载
@@ -61,12 +84,15 @@ func (r *GormConfigReader) GetConfig(ctx context.Context, tenantID string) (doma
 		}
 		return domain.DefaultTenantConfig(), nil
 	}
+	if err := r.checkRegion(tenant.Region); err != nil {
+		return domain.TenantConfig{}, err
+	}
 	cfg, err := tenant.Config()
 	if err != nil {
 		return domain.DefaultTenantConfig(), err
 	}
 	r.mu.Lock()
-	r.cache[tenantID] = cachedConfig{cfg: cfg, version: tenant.PolicyVersion}
+	r.cache[tenantID] = cachedConfig{cfg: cfg, version: tenant.PolicyVersion, region: tenant.Region}
 	r.mu.Unlock()
 	return cfg, nil
 }

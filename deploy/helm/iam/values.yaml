@@ -37,6 +37,7 @@ config:
   authGRPCCircuitFailureThreshold: "5"
   authGRPCCircuitCooldownMS: "5000"
   policyCacheTTLSeconds: "30"
+  authRegion: ""
   adminInstanceID: "iam-admin"
   adminAddr: ":18081"
   authIssuer: "https://auth.example.com"

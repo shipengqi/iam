@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // TenantService 处理租户业务逻辑。
@@ -20,7 +20,22 @@ func NewTenantService(repo repository.TenantRepository) *TenantService {
 	return &TenantService{repo: repo}
 }
 
-var tenantCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
+var (
+	tenantCodeRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
+	tenantRegionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+)
+
+func validateRegion(region string) error {
+	if region == "" {
+		return nil
+	}
+	if !tenantRegionRe.MatchString(region) {
+		return response.NewAPIError(response.CodeValidation, "invalid region", map[string]string{
+			"region": "must be 1-32 lowercase letters, digits or hyphens",
+		})
+	}
+	return nil
+}
 
 // Create 创建租户。生成 ID、规范化字段、校验 code 唯一性。
 func (s *TenantService) Create(ctx context.Context, input TenantCreateInput) (*domain.Tenant, error) {
@@ -32,6 +47,10 @@ func (s *TenantService) Create(ctx context.Context, input TenantCreateInput) (*d
 	}
 	if strings.TrimSpace(input.Name) == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "name is required", nil)
+	}
+	region := strings.ToLower(strings.TrimSpace(input.Region))
+	if err := validateRegion(region); err != nil {
+		return nil, err
 	}
 	exists, err := s.repo.ExistsByCode(ctx, code)
 	if err != nil {
@@ -63,6 +82,7 @@ func (s *TenantService) Create(ctx context.Context, input TenantCreateInput) (*d
 	if input.Domain != "" {
 		t.Domain = strings.TrimSpace(input.Domain)
 	}
+	t.Region = region
 	if input.StorageMode == "dedicated" {
 		t.StorageMode = "dedicated"
 	}
@@ -110,6 +130,13 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 	}
 	if input.Domain != nil {
 		t.Domain = strings.TrimSpace(*input.Domain)
+	}
+	if input.Region != nil {
+		region := strings.ToLower(strings.TrimSpace(*input.Region))
+		if err := validateRegion(region); err != nil {
+			return nil, err
+		}
+		t.Region = region
 	}
 	if input.Status != nil {
 		if *input.Status != "active" && *input.Status != "suspended" {
@@ -180,6 +207,7 @@ type TenantCreateInput struct {
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	Domain      string `json:"domain,omitempty"`
+	Region      string `json:"region,omitempty"`
 	StorageMode string `json:"storage_mode,omitempty"`
 }
 
@@ -187,4 +215,5 @@ type TenantUpdateInput struct {
 	Name   *string `json:"name,omitempty"`
 	Domain *string `json:"domain,omitempty"`
 	Status *string `json:"status,omitempty"`
+	Region *string `json:"region,omitempty"`
 }

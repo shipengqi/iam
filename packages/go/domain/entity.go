@@ -9,6 +9,7 @@ type Tenant struct {
 	Name           string     `json:"name" gorm:"size:255"`
 	Status         string     `json:"status" gorm:"size:20;default:active"`
 	Domain         string     `json:"domain" gorm:"size:255"`
+	Region         string     `json:"region,omitempty" gorm:"size:32;index:idx_tenants_region"`
 	StorageMode    string     `json:"storage_mode" gorm:"size:20;default:shared"`
 	AuthPolicy     string     `json:"auth_policy" gorm:"type:jsonb"`
 	PasswordPolicy string     `json:"password_policy" gorm:"type:jsonb"`
