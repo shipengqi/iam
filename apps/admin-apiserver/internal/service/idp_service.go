@@ -62,7 +62,10 @@ func maskConfigSecrets(cfg map[string]any) {
 	}
 }
 
-// mergeIdPConfig 把客户端回传的配置覆盖到库中明文配置上，掩码值保持原值不变。
+// mergeIdPConfig 以库中明文配置（仓储已解密，这里不再解密）为底，对客户端回传的
+// 配置做递归深合并。敏感键的语义：掩码或空串视为「未修改」，非空新值才覆盖；
+// 非敏感键按 incoming 更新，空串表示显式清空。这样只回传 issuer 等精简配置时
+// 不会静默丢失联邦登录凭据。
 func mergeIdPConfig(incoming, existing string) (string, error) {
 	var in map[string]any
 	if err := json.Unmarshal([]byte(incoming), &in); err != nil {
@@ -70,30 +73,42 @@ func mergeIdPConfig(incoming, existing string) (string, error) {
 	}
 	var base map[string]any
 	if strings.TrimSpace(existing) != "" {
-		_ = json.Unmarshal([]byte(existing), &base)
+		if err := json.Unmarshal([]byte(existing), &base); err != nil {
+			return "", err
+		}
 	}
-	restoreMaskedSecrets(in, base)
-	out, err := json.Marshal(in)
+	merged, err := json.Marshal(mergeIdPConfigMaps(base, in))
 	if err != nil {
 		return "", err
 	}
-	return string(out), nil
+	return string(merged), nil
 }
 
-func restoreMaskedSecrets(in, base map[string]any) {
-	for key, value := range in {
-		switch v := value.(type) {
-		case map[string]any:
-			sub, _ := base[key].(map[string]any)
-			restoreMaskedSecrets(v, sub)
-		case string:
-			if !isSensitiveIdPConfigKey(key) || v != idpConfigMask {
+// mergeIdPConfigMaps 通用递归合并：任意层级的对象都逐键合并，数组与标量整体替换。
+func mergeIdPConfigMaps(base, incoming map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+len(incoming))
+	for key, value := range base {
+		out[key] = value
+	}
+	for key, value := range incoming {
+		if sub, ok := value.(map[string]any); ok {
+			baseSub, _ := base[key].(map[string]any)
+			out[key] = mergeIdPConfigMaps(baseSub, sub)
+			continue
+		}
+		if isSensitiveIdPConfigKey(key) {
+			if str, ok := value.(string); ok && (str == idpConfigMask || str == "") {
+				if previous, ok := base[key].(string); ok {
+					out[key] = previous
+				} else {
+					delete(out, key) // 不要落库掩码占位符
+				}
 				continue
 			}
-			previous, _ := base[key].(string)
-			in[key] = previous
 		}
+		out[key] = value
 	}
+	return out
 }
 
 // sameIdPConfig 比较两份明文配置语义是否相同（忽略空白与键顺序，jsonb 列会归一化）。

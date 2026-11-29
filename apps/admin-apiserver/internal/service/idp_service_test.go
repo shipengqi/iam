@@ -175,6 +175,109 @@ func TestIdPUpdateKeepsMaskedSecretAndSkipsNoopRewrite(t *testing.T) {
 	}
 }
 
+func configValue(t *testing.T, raw, section, key string) string {
+	t.Helper()
+	var cfg map[string]map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	value, ok := cfg[section][key].(string)
+	if !ok {
+		t.Fatalf("config %s.%s missing or not a string: %s", section, key, raw)
+	}
+	return value
+}
+
+func TestIdPUpdateDeepMergesSensitiveKeys(t *testing.T) {
+	cases := []struct {
+		name     string
+		incoming string
+		want     string
+	}{
+		{"issuer-only keeps secret", `{"oidc":{"issuer":"https://new","client_id":"cid"}}`, "topsecret"},
+		{"mask keeps secret", `{"oidc":{"issuer":"https://new","client_id":"cid","client_secret":"••••"}}`, "topsecret"},
+		{"empty secret means unchanged", `{"oidc":{"issuer":"https://new","client_id":"cid","client_secret":""}}`, "topsecret"},
+		{"fresh secret overwrites", `{"oidc":{"issuer":"https://new","client_id":"cid","client_secret":"rotated"}}`, "rotated"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newMemIDPRepo()
+			svc := service.NewIdPService(repo)
+			if _, err := svc.Create(idpCtx(), service.IdPCreateInput{Key: "corp", Type: "oidc", Config: json.RawMessage(oidcConfig)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Update(idpCtx(), "corp", service.IdPUpdateInput{Config: json.RawMessage(tc.incoming)}); err != nil {
+				t.Fatal(err)
+			}
+			stored, _ := repo.Get(idpCtx(), "corp")
+			if got := configValue(t, stored.Config, "oidc", "client_secret"); got != tc.want {
+				t.Fatalf("client_secret = %q, want %q; config: %s", got, tc.want, stored.Config)
+			}
+			if got := configValue(t, stored.Config, "oidc", "issuer"); got != "https://new" {
+				t.Fatalf("non-sensitive field not updated: %s", stored.Config)
+			}
+		})
+	}
+}
+
+func TestIdPUpdateDeepMergesNonSensitiveAndNestedProviders(t *testing.T) {
+	// 非敏感键的空串是显式清空；敏感键的空串由上面的用例覆盖为「未修改」。
+	repo := newMemIDPRepo()
+	svc := service.NewIdPService(repo)
+	seed := `{"oidc":{"issuer":"https://old","client_id":"cid","client_secret":"topsecret","scopes":["openid"]}}`
+	if _, err := svc.Create(idpCtx(), service.IdPCreateInput{Key: "corp", Type: "oidc", Config: json.RawMessage(seed)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Update(idpCtx(), "corp", service.IdPUpdateInput{Config: json.RawMessage(`{"oidc":{"issuer":"https://new","scopes":[]}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := repo.Get(idpCtx(), "corp")
+	var cfg struct {
+		OIDC struct {
+			Issuer       string   `json:"issuer"`
+			ClientID     string   `json:"client_id"`
+			ClientSecret string   `json:"client_secret"`
+			Scopes       []string `json:"scopes"`
+		} `json:"oidc"`
+	}
+	if err := json.Unmarshal([]byte(stored.Config), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OIDC.ClientID != "cid" || cfg.OIDC.ClientSecret != "topsecret" {
+		t.Fatalf("missing keys must survive merge: %s", stored.Config)
+	}
+	if cfg.OIDC.Issuer != "https://new" || cfg.OIDC.Scopes == nil || len(cfg.OIDC.Scopes) != 0 {
+		t.Fatalf("non-sensitive fields must follow incoming, including explicit clear: %s", stored.Config)
+	}
+
+	// 各 provider 的嵌套结构走同一套递归合并，而不是按类型逐一分支。
+	providers := []struct {
+		key, providerType, seed, incoming, section, secretKey, want string
+	}{
+		{"gh", "github", `{"github":{"client_id":"cid","client_secret":"ghsecret"}}`, `{"github":{"client_id":"cid2"}}`, "github", "client_secret", "ghsecret"},
+		{"wx", "wechat_mp", `{"wechat_mp":{"app_id":"wx","app_secret":"wxsecret"}}`, `{"wechat_mp":{"app_id":"wx2"}}`, "wechat_mp", "app_secret", "wxsecret"},
+		{"ali", "alipay", `{"alipay":{"app_id":"ali","private_key":"pk","alipay_public_key":"pub"}}`, `{"alipay":{"app_id":"ali2"}}`, "alipay", "private_key", "pk"},
+		{"dir", "ldap", `{"ldap":{"url":"ldap://old","base_dn":"dc=x","bind_password":"bp"}}`, `{"ldap":{"url":"ldap://new"}}`, "ldap", "bind_password", "bp"},
+		{"saml", "saml", `{"saml":{"metadata_xml":"<xml/>","private_key":"sk"}}`, `{"saml":{"metadata_xml":"<xml2/>"}}`, "saml", "private_key", "sk"},
+	}
+	for _, p := range providers {
+		t.Run(p.key, func(t *testing.T) {
+			repo := newMemIDPRepo()
+			svc := service.NewIdPService(repo)
+			if _, err := svc.Create(idpCtx(), service.IdPCreateInput{Key: p.key, Type: p.providerType, Config: json.RawMessage(p.seed)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Update(idpCtx(), p.key, service.IdPUpdateInput{Config: json.RawMessage(p.incoming)}); err != nil {
+				t.Fatal(err)
+			}
+			stored, _ := repo.Get(idpCtx(), p.key)
+			if got := configValue(t, stored.Config, p.section, p.secretKey); got != p.want {
+				t.Fatalf("%s.%s = %q, want %q; config: %s", p.section, p.secretKey, got, p.want, stored.Config)
+			}
+		})
+	}
+}
+
 func TestIdPUpdateRejectsInvalidStatus(t *testing.T) {
 	svc := service.NewIdPService(newMemIDPRepo())
 	err := svc.Update(idpCtx(), "missing", service.IdPUpdateInput{Status: "paused"})
