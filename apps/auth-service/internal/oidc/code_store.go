@@ -3,7 +3,6 @@ package oidc
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
@@ -13,6 +12,14 @@ import (
 
 // ErrCodeNotFound 是「授权码不存在/已过期/已被消费」的领域错误。
 var ErrCodeNotFound = errors.New("oidc: code not found or expired")
+
+// codePolicy 声明本 adapter 的领域策略：码缺失是 ErrCodeNotFound，存储故障只能是 503。
+// 四态到语义的对应由 onetime 唯一决定。
+var codePolicy = onetime.Policy{
+	NotFound: ErrCodeNotFound,
+	Message:  "credential store temporarily unavailable",
+	Details:  map[string]any{"kind": "auth_code"},
+}
 
 // RedisCodeStore 是持有 onetime.Credential 的薄壳：授权码一次性消费的原子性、
 // TTL 与冲突语义全部由 onetime 负责，生产与测试共用同一套实现。
@@ -63,23 +70,10 @@ func (s *RedisCodeStore) Consume(ctx context.Context, code string) (AuthRequest,
 		return AuthRequest{}, "", response.NewAPIError(response.CodeStateUnavailable, "code store not configured", nil)
 	}
 	var stored storedCode
-	switch r := s.cred.Take(ctx, codeKey(code), &stored); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return stored.Req, stored.UserID, nil
-	case onetime.OutcomeNotFound:
-		return AuthRequest{}, "", ErrCodeNotFound
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return AuthRequest{}, "", response.NewAPIError(response.CodeStateUnavailable,
-			"credential store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason, "kind": "auth_code"})
-	default:
-		return AuthRequest{}, "", response.NewAPIError(response.CodeStateUnavailable,
-			fmt.Sprintf("unknown credential outcome: %s", r.Outcome.String()), nil)
+	if err := s.cred.Take(ctx, codeKey(code), &stored).Resolve(codePolicy); err != nil {
+		return AuthRequest{}, "", err
 	}
+	return stored.Req, stored.UserID, nil
 }
 
 var _ CodeStore = (*RedisCodeStore)(nil)

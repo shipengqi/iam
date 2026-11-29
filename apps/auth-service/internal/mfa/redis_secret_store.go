@@ -25,6 +25,13 @@ func recoveryKey(tenantID, userID, gen, codeDigest string) string {
 	return fmt.Sprintf("iam:mfa:%s:%s:rc:%s:%s", tenantID, userID, gen, codeDigest)
 }
 
+// recoveryPolicy 声明本 adapter 的领域策略：恢复码不存在是良性结果（false,nil，
+// 由 Manager 统一折叠为 ErrInvalidCode），存储故障只能是 503。
+// 四态到语义的对应由 onetime 唯一决定——本文件不再有第二个 switch。
+var recoveryPolicy = onetime.Policy{
+	Message: "recovery code store temporarily unavailable",
+}
+
 // RedisSecretStore 保存 TOTP 密钥（普通 KV）与恢复码（每码一个 onetime.Credential）。
 // WATCH 乐观锁 ×3 的重试循环已整段删除：冲突耗尽由 onetime 四态显式表达，
 // 不再有 `false, nil` 伪装成「码不存在」的 bug。
@@ -127,22 +134,11 @@ func (s *RedisSecretStore) ConsumeRecoveryCode(ctx context.Context, tenantID, us
 	}
 	gen := onetime.Digest(secret)
 	var marker struct{}
-	switch r := s.cred.Take(ctx, recoveryKey(tenantID, userID, gen, onetime.Digest(code)), &marker); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return true, nil
-	case onetime.OutcomeNotFound:
-		return false, nil
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return false, response.NewAPIError(response.CodeStateUnavailable,
-			"recovery code store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
-	default:
-		return false, response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
+	r := s.cred.Take(ctx, recoveryKey(tenantID, userID, gen, onetime.Digest(code)), &marker)
+	if err := r.Resolve(recoveryPolicy); err != nil {
+		return false, err
 	}
+	return r.OK(), nil
 }
 
 // Delete 解绑时清除密钥；旧恢复码 key 因 gen 失配不可达，由 TTL 清理。

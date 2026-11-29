@@ -93,6 +93,13 @@ type StateStore interface {
 	Take(ctx context.Context, tenantID, state string) (StateData, error)
 }
 
+// statePolicy 声明本 adapter 的领域策略：state 缺失是 ErrStateInvalid，
+// 存储故障只能是 503。四态到语义的对应由 onetime 唯一决定。
+var statePolicy = onetime.Policy{
+	NotFound: ErrStateInvalid,
+	Message:  "credential store temporarily unavailable",
+}
+
 // RedisStateStore 是持有 onetime.Credential 的薄壳：两个实现（内存/Redis）共用
 // 同一套原子性、过期与冲突语义，不再各自判 Expires。
 type RedisStateStore struct{ cred onetime.Credential }
@@ -127,22 +134,10 @@ func (s *RedisStateStore) Take(ctx context.Context, tenantID, state string) (Sta
 		return StateData{}, response.NewAPIError(response.CodeStateUnavailable, "state store not configured", nil)
 	}
 	var data StateData
-	switch r := s.cred.Take(ctx, redisStateKey(tenantID, state), &data); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return data, nil
-	case onetime.OutcomeNotFound:
-		return StateData{}, ErrStateInvalid
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return StateData{}, response.NewAPIError(response.CodeStateUnavailable,
-			"credential store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
-	default:
-		return StateData{}, response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
+	if err := s.cred.Take(ctx, redisStateKey(tenantID, state), &data).Resolve(statePolicy); err != nil {
+		return StateData{}, err
 	}
+	return data, nil
 }
 
 // MemoryStateStore 是测试用进程内实现，与 Redis 实现共用同一 onetime 语义。

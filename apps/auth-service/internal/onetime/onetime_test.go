@@ -12,17 +12,16 @@ func TestResultAccessors(t *testing.T) {
 	cases := []struct {
 		r           Result
 		ok          bool
-		mustRetry   bool
 		wantOutcome Outcome
 	}{
-		{Result{Outcome: OutcomeConsumed}, true, false, OutcomeConsumed},
-		{Result{Outcome: OutcomeNotFound}, false, false, OutcomeNotFound},
-		{Result{Outcome: OutcomeConflict, Err: errors.New("x")}, false, true, OutcomeConflict},
-		{Result{Outcome: OutcomeUnavailable, Err: errors.New("x")}, false, false, OutcomeUnavailable},
+		{Result{Outcome: OutcomeConsumed}, true, OutcomeConsumed},
+		{Result{Outcome: OutcomeNotFound}, false, OutcomeNotFound},
+		{Result{Outcome: OutcomeConflict, Err: errors.New("x")}, false, OutcomeConflict},
+		{Result{Outcome: OutcomeUnavailable, Err: errors.New("x")}, false, OutcomeUnavailable},
 	}
 	for _, c := range cases {
-		if c.r.OK() != c.ok || c.r.MustRetry() != c.mustRetry || c.r.Outcome != c.wantOutcome {
-			t.Fatalf("Result %v: OK=%v MustRetry=%v", c.r, c.r.OK(), c.r.MustRetry())
+		if c.r.OK() != c.ok || c.r.Outcome != c.wantOutcome {
+			t.Fatalf("Result %v: OK=%v", c.r, c.r.OK())
 		}
 	}
 	if OutcomeConsumed.String() != "Consumed" || OutcomeNotFound.String() != "NotFound" ||
@@ -105,30 +104,8 @@ func TestRedisBackendNilClientFailsClosed(t *testing.T) {
 	}
 }
 
-// TestRunCredentialContractOnMemory 验证三个 backend factory 都能跑同一组契约。
-func TestRunCredentialContractOnMemory(t *testing.T) {
-	RunCredentialContract(t, func(t *testing.T) Credential {
-		return New(NewMemoryBackend(), DefaultMaxAttempts)
-	})
-}
-
-// TestRunCredentialContractOnConflict 证明 ConflictBackend 也是真实 seam：
-// 冲突/错误都不需要改领域 adapter 代码即可注入。
-func TestRunCredentialContractOnConflict(t *testing.T) {
-	RunCredentialContract(t, func(t *testing.T) Credential {
-		return New(NewConflictBackend(0, nil), DefaultMaxAttempts)
-	})
-}
-
-// TestCrossInstanceMemoryContract 用共享 MemoryBackend 跑 C-04。
-func TestCrossInstanceMemoryContract(t *testing.T) {
-	shared := NewMemoryBackend()
-	RunCredentialContract(t, func(t *testing.T) Credential {
-		return New(shared, DefaultMaxAttempts)
-	}, WithCrossInstanceFactory(func(t *testing.T) (Credential, Credential) {
-		return New(shared, DefaultMaxAttempts), New(shared, DefaultMaxAttempts)
-	}))
-}
+// TestRunCredentialContract* 在 contracttest_test.go（外部测试包）中：
+// 契约入口必须 import testing，故拆到子包，本包测试不能 import 它（会成环）。
 
 // 以下测试是 §6.1「删除测试」的可执行对应物：若把四态塌缩、删掉重试循环、
 // 或删掉 Memory/Conflict adapter，这些断言会失败或无法编译。

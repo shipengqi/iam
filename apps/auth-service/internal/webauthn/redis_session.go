@@ -12,6 +12,13 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// sessionPolicy 声明本 adapter 的领域策略：会话缺失是 ErrSessionInvalid，
+// 存储故障只能是 503。四态到语义的对应由 onetime 唯一决定。
+var sessionPolicy = onetime.Policy{
+	NotFound: ErrSessionInvalid,
+	Message:  "credential store temporarily unavailable",
+}
+
 // RedisSessionStore 是持有 onetime.Credential 的薄壳：跨实例仪式数据一次性消费，
 // 原子性/过期/重试都在 onetime 内，这里只做四态到领域错误的映射。
 type RedisSessionStore struct{ cred onetime.Credential }
@@ -48,22 +55,10 @@ func (s *RedisSessionStore) Take(ctx context.Context, tenantID, ceremony, id str
 		return webauthn.SessionData{}, response.NewAPIError(response.CodeStateUnavailable, "session store not configured", nil)
 	}
 	var data webauthn.SessionData
-	switch r := s.cred.Take(ctx, redisSessionKey(tenantID, ceremony, id), &data); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return data, nil
-	case onetime.OutcomeNotFound:
-		return webauthn.SessionData{}, ErrSessionInvalid
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return webauthn.SessionData{}, response.NewAPIError(response.CodeStateUnavailable,
-			"credential store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
-	default:
-		return webauthn.SessionData{}, response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
+	if err := s.cred.Take(ctx, redisSessionKey(tenantID, ceremony, id), &data).Resolve(sessionPolicy); err != nil {
+		return webauthn.SessionData{}, err
 	}
+	return data, nil
 }
 
 var _ SessionStore = (*RedisSessionStore)(nil)

@@ -38,6 +38,13 @@ type Challenge struct {
 	UserID   string `json:"user_id"`
 }
 
+// challengePolicy 声明本 adapter 的领域策略：挑战缺失/已消费是 ErrInvalidChallenge，
+// 存储故障只能是 503。四态到语义的对应由 onetime 唯一决定。
+var challengePolicy = onetime.Policy{
+	NotFound: ErrInvalidChallenge,
+	Message:  "MFA challenge store temporarily unavailable",
+}
+
 // Store 是本模块的唯一外部 seam。
 //
 // 契约（由 RunChallengeContract 守护）：
@@ -111,7 +118,7 @@ func (s *service) Issue(ctx context.Context, tenantID, userID string) (string, e
 	return token, nil
 }
 
-// Consume 原子消费挑战。四态映射与 oidc/code_store.go 逐字对齐：
+// Consume 原子消费挑战。四态映射由 onetime 唯一实现：
 // Conflict / Unavailable 一律 503，绝不伪装成「挑战不存在」。
 func (s *service) Consume(ctx context.Context, token string) (Challenge, error) {
 	if s == nil || s.cred == nil {
@@ -121,23 +128,10 @@ func (s *service) Consume(ctx context.Context, token string) (Challenge, error) 
 		return Challenge{}, ErrInvalidChallenge
 	}
 	var out Challenge
-	switch r := s.cred.Take(ctx, challengeKey(token), &out); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return out, nil
-	case onetime.OutcomeNotFound:
-		return Challenge{}, ErrInvalidChallenge
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return Challenge{}, response.NewAPIError(response.CodeStateUnavailable,
-			"MFA challenge store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
-	default:
-		return Challenge{}, response.NewAPIError(response.CodeStateUnavailable,
-			fmt.Sprintf("unknown credential outcome: %s", r.Outcome.String()), nil)
+	if err := s.cred.Take(ctx, challengeKey(token), &out).Resolve(challengePolicy); err != nil {
+		return Challenge{}, err
 	}
+	return out, nil
 }
 
 var _ Store = (*service)(nil)

@@ -164,7 +164,13 @@ func drawGlyph(img *image.RGBA, ch byte, x0, y0 int, c color.RGBA) {
 // captchaKey 是所有后端统一的验证码 key（不含租户，id 本身已全局唯一）。
 func captchaKey(id string) string { return "iam:captcha:" + id }
 
-// sharedStore 承载两个消费点的公共 onetime 映射逻辑：
+// captchaPolicy 声明本 adapter 的领域策略：验证码缺失是良性结果（false,nil），
+// 存储故障只能是 503。四态到语义的对应由 onetime 唯一决定。
+var captchaPolicy = onetime.Policy{
+	Message: "captcha store temporarily unavailable",
+}
+
+// sharedStore 承载两个消费点的公共 onetime 消费逻辑：
 // NotFound 是「没有验证码」的领域结果（false,nil / "",nil），
 // Conflict/Unavailable 是必须上抛的 503，绝不再与「不存在」同码。
 type sharedStore struct{ cred onetime.Credential }
@@ -197,45 +203,38 @@ func (s *sharedStore) Save(ctx context.Context, id, answer string, ttl time.Dura
 
 func (s *sharedStore) Verify(ctx context.Context, id, answer string) (bool, error) {
 	if s == nil || s.cred == nil {
-		return false, unavailableError("store not configured", nil)
+		return false, captchaUnavailable("store not configured")
 	}
 	var stored string
-	switch r := s.cred.Take(ctx, captchaKey(id), &stored); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return strings.EqualFold(stored, answer), nil
-	case onetime.OutcomeNotFound:
-		return false, nil // 无验证码：由 handler 映射为 ErrRequired/ErrInvalid
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		return false, unavailableError(r.Outcome.String(), r.Err)
-	default:
-		return false, unavailableError("unknown outcome", nil)
+	r := s.cred.Take(ctx, captchaKey(id), &stored)
+	if err := r.Resolve(captchaPolicy); err != nil {
+		return false, err
 	}
+	if !r.OK() {
+		return false, nil // 无验证码：由 handler 映射为 ErrRequired/ErrInvalid
+	}
+	return strings.EqualFold(stored, answer), nil
 }
 
 func (s *sharedStore) VerifyWithValue(ctx context.Context, id string) (string, error) {
 	if s == nil || s.cred == nil {
-		return "", unavailableError("store not configured", nil)
+		return "", captchaUnavailable("store not configured")
 	}
 	var stored string
-	switch r := s.cred.Take(ctx, captchaKey(id), &stored); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return stored, nil
-	case onetime.OutcomeNotFound:
-		return "", nil // 无验证码
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		return "", unavailableError(r.Outcome.String(), r.Err)
-	default:
-		return "", unavailableError("unknown outcome", nil)
+	r := s.cred.Take(ctx, captchaKey(id), &stored)
+	if err := r.Resolve(captchaPolicy); err != nil {
+		return "", err
 	}
+	if !r.OK() {
+		return "", nil // 无验证码
+	}
+	return stored, nil
 }
 
-func unavailableError(reason string, err error) error {
-	detail := reason
-	if err != nil {
-		detail = err.Error()
-	}
+// captchaUnavailable 只用于「adapter 自身未配置」这类入口守卫，不参与四态判定。
+func captchaUnavailable(reason string) error {
 	return response.NewAPIError(response.CodeStateUnavailable,
-		"captcha store temporarily unavailable", map[string]any{"reason": detail})
+		"captcha store temporarily unavailable", map[string]any{"reason": reason})
 }
 
 // RedisStore / MemoryStore 是共享实现的具名视图，保持既有调用方类型名不变。

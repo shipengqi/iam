@@ -20,6 +20,13 @@ const DefaultTTL = 15 * time.Minute
 
 var ErrInvalidToken = errors.New("passwordreset: invalid or expired token")
 
+// takePolicy 声明本 adapter 的领域策略：令牌缺失是 ErrInvalidToken，存储故障只能是 503。
+// 四态到语义的对应由 onetime 唯一决定。
+var takePolicy = onetime.Policy{
+	NotFound: ErrInvalidToken,
+	Message:  "credential store temporarily unavailable",
+}
+
 // Store 保存一次性重置令牌。Take 必须原子地取出并删除，防止重放。
 type Store interface {
 	Save(ctx context.Context, tenantID, tokenHash, userID string, ttl time.Duration) error
@@ -68,22 +75,10 @@ func (s *RedisStore) Take(ctx context.Context, tenantID, tokenHash string) (stri
 		return "", response.NewAPIError(response.CodeStateUnavailable, "credential store not configured", nil)
 	}
 	var userID string
-	switch r := s.cred.Take(ctx, redisKey(tenantID, tokenHash), &userID); r.Outcome {
-	case onetime.OutcomeConsumed:
-		return userID, nil
-	case onetime.OutcomeNotFound:
-		return "", ErrInvalidToken
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return "", response.NewAPIError(response.CodeStateUnavailable,
-			"credential store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
-	default:
-		return "", response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
+	if err := s.cred.Take(ctx, redisKey(tenantID, tokenHash), &userID).Resolve(takePolicy); err != nil {
+		return "", err
 	}
+	return userID, nil
 }
 
 // MemoryStore 是测试用进程内实现，与 RedisStore 共用同一套 onetime 语义。

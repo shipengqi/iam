@@ -86,6 +86,17 @@ var _ platformcred.Sink = memoryRevocationSink{}
 
 func refreshTokenKey(token string) string { return "iam:oidc:refresh:" + token }
 
+// errRefreshTokenNotFound 是「refresh token 不存在/已过期」的领域错误，文案沿用历史值。
+var errRefreshTokenNotFound = errors.New("refresh token not found or expired")
+
+// refreshPolicy 声明本 adapter 的领域策略：token 缺失是领域错误，存储故障只能是 503。
+// 四态到语义的对应由 onetime 唯一决定。
+var refreshPolicy = onetime.Policy{
+	NotFound: errRefreshTokenNotFound,
+	Message:  "credential store temporarily unavailable",
+	Details:  map[string]any{"kind": "refresh_token"},
+}
+
 // Save 写入 active 条目；issuedAt 由调用方显式给出（生产为 time.Now().Unix()），
 // 使 C3 marker 可以按 iat 比较区分「撤销前签发」与「撤销后重新签发」。
 func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string,
@@ -121,24 +132,11 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	}
 	key := refreshTokenKey(token)
 	var rec refreshRecord
-	switch r := s.cred.Take(ctx, key, &rec); r.Outcome {
-	case onetime.OutcomeConsumed:
-		// 继续判定
-	case onetime.OutcomeNotFound:
-		return zero(errors.New("refresh token not found or expired"))
-	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
-		reason := ""
-		if r.Err != nil {
-			reason = r.Err.Error()
-		}
-		return zero(response.NewAPIError(response.CodeStateUnavailable,
-			"credential store temporarily unavailable",
-			map[string]any{"outcome": r.Outcome.String(), "reason": reason, "kind": "refresh_token"}))
-	default:
-		return zero(response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil))
+	if err := s.cred.Take(ctx, key, &rec).Resolve(refreshPolicy); err != nil {
+		return zero(err)
 	}
 	if rec.ExpiresAt.IsZero() || time.Now().After(rec.ExpiresAt) {
-		return zero(errors.New("refresh token not found or expired"))
+		return zero(errRefreshTokenNotFound)
 	}
 
 	// 撤销唯一真相源：C3 user marker。查询失败一律 503，绝不静默放行。
@@ -177,7 +175,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	used.Used = true
 	remaining := time.Until(rec.ExpiresAt)
 	if remaining <= 0 {
-		return zero(errors.New("refresh token not found or expired"))
+		return zero(errRefreshTokenNotFound)
 	}
 	if err := s.cred.Issue(ctx, key, used, remaining); err != nil {
 		return zero(err)

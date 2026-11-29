@@ -1,7 +1,7 @@
 // Package onetime 把一次性凭据的原子消费、过期、冲突重试与失败分类收进一个深模块。
 //
-// 调用方只看见 Issue / Take 两个方法与四态 Result；后端原子性、TTL、JSON 编解码、
-// 重试上限与「冲突耗尽绝不可伪装成不存在」的结构性保证全部在模块内部。
+// 调用方只看见 Issue / Take 两个方法与 Result.Resolve 这一个消费入口；后端原子性、
+// TTL、JSON 编解码、重试上限、「四态→领域语义」的唯一实现全部在模块内部。
 package onetime
 
 import (
@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // DefaultMaxAttempts 是冲突重试的默认最大次数（含首次尝试）。
@@ -57,11 +59,8 @@ type Result struct {
 	Err     error
 }
 
-// OK 报告是否成功消费。
+// OK 报告是否成功消费（out 已被填充）。
 func (r Result) OK() bool { return r.Outcome == OutcomeConsumed }
-
-// MustRetry 报告是否是可重试的系统错误（当前仅 Conflict）。
-func (r Result) MustRetry() bool { return r.Outcome == OutcomeConflict }
 
 // String 返回结果的可读描述。
 func (r Result) String() string {
@@ -71,12 +70,58 @@ func (r Result) String() string {
 	return fmt.Sprintf("%s(%v)", r.Outcome.String(), r.Err)
 }
 
+// Policy 是 adapter 唯一需要声明的「领域策略」：不存在对应哪个哨兵错误、
+// 系统不可用用什么文案与静态诊断字段。
+//
+// 它刻意不包含「哪个 Outcome 对应哪种语义」——那个判断只有一份，在 Resolve 里。
+type Policy struct {
+	// NotFound 是 OutcomeNotFound 要映射到的领域哨兵（如 ErrCodeNotFound）。
+	// 为 nil 表示「不存在」是良性结果（如验证码校验失败 → false,nil），
+	// 调用方随后用 Result.OK() 区分是否真的消费到了值。
+	NotFound error
+	// Message 是 Conflict/Unavailable 的 503 文案，各 adapter 保持既有措辞。
+	Message string
+	// Details 是附加的静态诊断字段（如 {"kind": "auth_code"}），可为 nil。
+	Details map[string]any
+}
+
+// Resolve 是 Result 唯一被允许的消费入口，把四态翻译成调用方语义：
+//
+//	OutcomeConsumed                 -> nil（out 已填充）
+//	OutcomeNotFound                 -> p.NotFound（可为 nil，表示良性）
+//	OutcomeConflict/Unavailable     -> 精确 *response.APIError(503, STATE_UNAVAILABLE)
+//	其它（结构上不可达）            -> 同上一行（fail-closed）
+//
+// 结构性保证：系统错误分支从不读取 p.NotFound，因此无论 adapter 如何声明
+// Policy，都无法把「冲突重试耗尽」或「存储故障」降级成「码不存在」——
+// MFA 恢复码历史上正是这样把 503 伪装成 false,nil 的。
+func (r Result) Resolve(p Policy) error {
+	if r.OK() {
+		return nil
+	}
+	if r.Outcome == OutcomeNotFound {
+		return p.NotFound
+	}
+	details := map[string]any{"outcome": r.Outcome.String()}
+	if r.Err != nil {
+		details["reason"] = r.Err.Error()
+	}
+	for k, v := range p.Details {
+		if _, exists := details[k]; !exists {
+			details[k] = v
+		}
+	}
+	return response.NewAPIError(response.CodeStateUnavailable, p.Message, details)
+}
+
 // Credential 是一次性凭据模块的唯一外部 seam。
 //
-// 契约（由 RunCredentialContract 守护）：
+// 契约（由 contracttest.RunCredentialContract 守护）：
 //  1. Issue 写入 value（JSON 编码）、由后端负责 TTL 过期；key 不得为空，ttl<=0 视为配置错误。
 //  2. Take 原子地「取回并删除」，无论成功失败都不留可重放副本；out 为任意可 JSON 反序列化的指针。
-//  3. 调用方只 switch r.Outcome：NotFound 是业务错误；Conflict/Unavailable 是可重试 503，绝不可降级。
+//  3. 调用方唯一允许的消费入口是 Result.Resolve(policy)：NotFound 变成
+//     policy 声明的领域哨兵（或良性 nil），Conflict/Unavailable 恒为 503。
+//     调用方不得自行 switch Outcome，更不得把系统错误降级为「不存在」。
 //  4. 调用方不得自行拼 Redis key、不得自行解锁/重试/判过期——那些全在 module/backend 内。
 type Credential interface {
 	Issue(ctx context.Context, key string, value any, ttl time.Duration) error
