@@ -272,7 +272,10 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 
-	ctx := domain.WithTenant(req.Context(), tenantID)
+	// 请求级准入 memo：本请求内 ssoConfig / Login / Flow.Authorize 三处 Admit
+	// 复用首次结果，避免缓存命中时重复 LoadVersion；纵深防御的三次调用都保留，
+	// 且 memo 不跨请求、失败不写，绕过 handler 的调用方仍走完整准入。
+	ctx := tenantadmission.WithRequestMemo(domain.WithTenant(req.Context(), tenantID))
 	var userID, sessionID string
 
 	// 优先尝试 SSO Session（由租户开关控制）。

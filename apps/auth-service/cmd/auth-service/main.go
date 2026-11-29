@@ -69,7 +69,10 @@ func main() {
 	// 租户准入深模块：地域判定 + version 对账 + 30s TTL + fail-closed 全部收在一处。
 	// 它是全进程唯一的准入实例：四条认证链路、captcha/public 只读路由与 gRPC 共用。
 	// 必须先于任何消费者构造——消费者不接受 nil 准入（装配错误启动期 panic）。
-	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0)
+	// 请求级 memo 包装：同一请求内多次 Admit（authorize 账密分支三处）复用
+	// 首次结果，避免重复 LoadVersion；不改变 fail-closed 语义或地域判定。
+	admission := tenantadmission.NewRequestMemoized(
+		tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0))
 	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
 	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockouts, admission)
 	// 点选验证码：登录请求携带坐标时由服务端口径统一校验。

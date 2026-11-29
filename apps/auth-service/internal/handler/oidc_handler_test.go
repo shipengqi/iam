@@ -47,17 +47,19 @@ func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.O
 	addUser(store, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(store, store, caps, lock, adm)
+	// 生产链路用请求级 memo 包装准入；测试基建对齐这一层，才能断言重复 Admit 被合并。
+	memoized := tenantadmission.NewRequestMemoized(adm)
+	uc := usecase.NewAuthUsecase(store, store, caps, lock, memoized)
 
 	km := oidc.NewKeyManager("https://auth.example.com")
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 
 	cl := &handler.Client{
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "测试应用",
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm), cl, km
+	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized), cl, km
 }
 
 func TestDiscovery(t *testing.T) {
@@ -334,6 +336,34 @@ func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
 //
 // 与 TestAuthorizeFailsClosedOnAdmissionUnavailable 的分工：那条守「准入失败」，
 // 本条守「准入成功后 SSO 开关仍生效」，两者是不同维度，不可互相替代。
+// TestAuthorizePasswordBranchDeduplicatesAdmission 证明账密分支三处 Admit
+// （ssoConfig / Login.configFor / Flow.Authorize）经请求级 memo 合并后，底层
+// 准入只被调用 1 次；纵深防御的调用点仍在，只是不再各查一次 LoadVersion。
+func TestAuthorizePasswordBranchDeduplicatesAdmission(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.SSOEnabled = false
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	r, _, _ := newOIDCRouterWithAdmission(adm)
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+
+	if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "code=") {
+		t.Fatalf("authorize failed: status=%d location=%q", w.Code, w.Header().Get("Location"))
+	}
+	if got := adm.CallCount(); got != 1 {
+		t.Fatalf("bottom admission calls = %d, want 1 (3 Admit sites must dedupe via request memo)", got)
+	}
+}
+
 func TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
