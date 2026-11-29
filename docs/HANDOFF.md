@@ -444,7 +444,20 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 **测试**：三包 core 单测（sdk-react 12、console-web 11、db 全绿）+ pages-web AST 守卫（页面不得自持提交状态机）+ 19 项删除测试逐条变异验证（删 needs_mfa/authorize/validate/finally/错误码/live 返回值/机器码/凭据提取/缺口文案/失效声明/Raw 重导出/表限定/正则/reason/隔离/C1 回退痕迹等，全部按预期失败并逐字节恢复）。10 个 Go 模块 + 三个前端包 test/typecheck/build 全绿。前端单测用 Node 内置 runner（`node --test` + Node ≥22 原生 TS 类型剥离），零新测试依赖。
 
-**已知限制**：needs_mfa 端到端待后端协议定稿（见上）；前端 CI 需 Node ≥22.6（更低需 `--experimental-strip-types`）；C1 `tenantadmission` 核心零差异。
+**已知限制**：needs_mfa 端到端待后端协议定稿（见下「needs_mfa 待确认清单」）；前端 CI 需 Node ≥22.6（更低需 `--experimental-strip-types`）；C1 `tenantadmission` 核心零差异。
+
+**跨租户真库验证（2026-11-29 补充）**：`packages/go/platform/db/query_integration_test.go` 用 `TEST_PG_DSN` 在真实 Postgres 上验证三项——跨租户查询隔离（两租户各只见自己 1 个用户）、JOIN 表限定消除歧义（复现并治住 §292 故障场景）、无上下文 fail-closed；测试自播种/自清理独立租户 `t_query_it_a`/`t_query_it_b`。带 DSN 的 10 个 Go 模块全量测试通过（另需 `t_test` 租户下一个种子用户供 webauthn 集成测试使用）。QA 此前"跨租户未真库实跑"的遗留项已消除。
+
+#### needs_mfa 后端协议待确认清单（给后端设计者）
+
+前端状态机（`AuthTransaction`）与 adapter（`SdkAuthOperations`）已就绪，但后端 `needs_mfa` 目前零实现（全仓 grep 无 `needs_mfa`/`challenge_token`）。现有 `POST /api/v1/auth/mfa/verify` 只接受 `{code}`，**身份来自 SSO Session**（`handler/mfa.go:45-46`），因此登录阶段强制 MFA 无法走通。需确认以下 4 项：
+
+1. **挑战签发位置与响应形态**：`AuthUsecase.Login` / `ssoLogin` 在密码正确但用户强制 MFA 时，返回 HTTP 200 + `{needs_mfa:{challenge_token, expires_at?}}`，还是返回错误 `IAMError{code:"NEEDS_MFA", details:{challenge_token,...}}`？前端 adapter 已同时归一化这两种形态（`readChallenge` 支持 `needs_mfa`/`needsMfa` × `challenge_token`/`token`/`challengeToken`），**只需后端选定其一**，无需前端改动。
+2. **challenge_token 字段命名与有效期**：确认字段名（`challenge_token` 为准）与 `expires_at` 语义（Unix 秒还是毫秒；前端 MfaChallenge.expiresAt 按 number 透传，不做换算）。
+3. **verify 入参**：`POST /api/v1/auth/mfa/verify` 是否接受可选 `challenge_token`（与 `code` 并列）？登录阶段无 SSO Session，必须用 challenge_token 而非 Cookie 定位待验证用户。当前 `sdk-operations.ts:93-101` 只传 `code`（不臆造字段），协议定稿后在此处增加一次带 challenge_token 的调用即可，状态机不动。
+4. **成功后的授权跳转**：MFA 校验成功后，挑战 token 是否一次性消费（防重放）？成功后前端调 `authorizeURL()` 走正常授权码流程（状态机已实现），需确认此时 SSO Session 已由后端建立。
+
+以上任一项定稿后，改动范围仅限 `packages/sdk-react/src/sdk-operations.ts` adapter + 后端 Login/VerifyMfa；前端状态机、六页、React 绑定均不需改。
 
 ---
 
