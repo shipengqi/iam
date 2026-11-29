@@ -25,17 +25,27 @@ func New(db *gorm.DB) *Store {
 	return &Store{db: db}
 }
 
-// Scoped 返回自动附加 tenant_id 条件的句柄。
-// 仅 WithSystemCall 的受信任内部调用可绕过（例如创建租户本身）。
+// Scoped 返回一个「可安全复用」的租户句柄：自动附加 tenant_id 条件，
+// 且调用方在其上任意次链式调用（Model / Where / Select …）都不会相互污染。
+//
+// 这是本 module 对外的一条保证，而非调用方的知识：
+//   - ResolveTenant 在内部完成；
+//   - tenant_id 条件在内部注入；
+//   - Statement 隔离由末尾的 Session 建立——它把句柄恢复成 clone=2 的模板，
+//     此后每次 getInstance() 都会复制 Statement，租户条件不会被调用方追加的
+//     WHERE 累积污染，也无需「用完即弃、每次重新 Scoped」。
+//
+// 仅 WithSystemCall 的受信任内部调用不带租户条件（例如创建租户本身）。
 func (s *Store) Scoped(ctx context.Context) (*gorm.DB, error) {
 	tenantID, err := ResolveTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if tenantID == "" {
-		return s.db.WithContext(ctx), nil // system call
+	tx := s.db.WithContext(ctx)
+	if tenantID != "" {
+		tx = tx.Where("tenant_id = ?", tenantID)
 	}
-	return s.db.WithContext(ctx).Where("tenant_id = ?", tenantID), nil
+	return tx.Session(&gorm.Session{}), nil
 }
 
 // ResolveTenant 从上下文解析租户 ID，供守卫与测试独立验证。

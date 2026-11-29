@@ -178,20 +178,16 @@ func (r *GormUserResolver) Resolve(ctx context.Context, tenantID, providerKey st
 	if ident.Subject == "" {
 		return nil, errors.New("federation: empty subject")
 	}
-	// 每次查询重新获取 scoped 句柄，避免复用已带 WHERE 条件的 GORM 句柄。
-	links, err := r.scoped(ctx, tenantID)
+	// Store 保证 scoped 句柄的每次链式调用各自隔离，同一句柄可安全复用于多次查询。
+	scoped, err := r.scoped(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	var link domain.Identity
-	err = links.Where("provider = ? AND external_id = ?", providerKey, ident.Subject).First(&link).Error
+	err = scoped.Where("provider = ? AND external_id = ?", providerKey, ident.Subject).First(&link).Error
 	if err == nil {
-		users, err := r.scoped(ctx, tenantID)
-		if err != nil {
-			return nil, err
-		}
 		var user domain.User
-		if err := users.Where("id = ? AND deleted_at IS NULL", link.UserID).First(&user).Error; err != nil {
+		if err := scoped.Where("id = ? AND deleted_at IS NULL", link.UserID).First(&user).Error; err != nil {
 			return nil, err
 		}
 		if user.Status != "active" {
@@ -205,12 +201,8 @@ func (r *GormUserResolver) Resolve(ctx context.Context, tenantID, providerKey st
 
 	// 按邮箱关联已有账号，避免重复建号。
 	if cfg.LinkByEmail && ident.Email != "" {
-		users, err := r.scoped(ctx, tenantID)
-		if err != nil {
-			return nil, err
-		}
 		var user domain.User
-		if err := users.Where("email = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&user).Error; err == nil {
+		if err := scoped.Where("email = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&user).Error; err == nil {
 			if err := r.bindIdentity(ctx, tenantID, user.ID, providerKey, ident); err != nil {
 				return nil, err
 			}

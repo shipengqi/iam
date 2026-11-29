@@ -31,7 +31,7 @@ func NewGormAnalyticsRepository(store *db.Store) *GormAnalyticsRepository {
 
 var _ AnalyticsRepository = (*GormAnalyticsRepository)(nil)
 
-// scoped 每次返回全新的带租户条件句柄，避免复用同一 *gorm.DB 导致 WHERE 条件串联。
+// scoped 返回带租户条件的句柄；Store 保证其链式调用各自隔离，可安全复用。
 func (r *GormAnalyticsRepository) scoped(ctx context.Context, tenantID string) (*gorm.DB, error) {
 	return r.store.Scoped(domain.WithTenant(ctx, tenantID))
 }

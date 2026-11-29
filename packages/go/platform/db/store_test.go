@@ -7,6 +7,9 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 )
 
 func TestResolveTenantRequiresContext(t *testing.T) {
@@ -34,5 +37,98 @@ func TestResolveTenantSystemCallBypasses(t *testing.T) {
 	}
 	if got != "" {
 		t.Fatalf("system call should return empty tenant, got %q", got)
+	}
+}
+
+// --- Store.Scoped 的 interface 测试 ---
+// 契约：Scoped 返回的句柄可安全复用；任意次链式调用都各自 clone Statement，
+// 租户条件不会被调用方追加的 WHERE 累积污染。
+
+type fakeDialector struct{ gorm.Dialector }
+
+func (fakeDialector) Name() string                    { return "fake" }
+func (fakeDialector) Initialize(*gorm.DB) error       { return nil }
+func (fakeDialector) Migrator(*gorm.DB) gorm.Migrator { return nil }
+func (fakeDialector) DataTypeOf(*schema.Field) string { return "text" }
+func (fakeDialector) DefaultValueOf(*schema.Field) clause.Expression {
+	return clause.Expr{SQL: "NULL"}
+}
+func (fakeDialector) BindVarTo(w clause.Writer, _ *gorm.Statement, _ interface{}) { w.WriteByte('?') }
+func (fakeDialector) QuoteTo(w clause.Writer, str string) {
+	w.WriteByte('"')
+	w.WriteString(str)
+	w.WriteByte('"')
+}
+func (fakeDialector) Explain(sql string, _ ...interface{}) string { return sql }
+
+func newDryStore(t *testing.T) *db.Store {
+	t.Helper()
+	gormDB, err := gorm.Open(fakeDialector{}, &gorm.Config{DryRun: true})
+	if err != nil {
+		t.Fatalf("open dry-run db: %v", err)
+	}
+	return db.New(gormDB)
+}
+
+// whereExprCount 返回句柄 Statement 上 WHERE 子句的表达式数量。
+func whereExprCount(tx *gorm.DB) int {
+	c, ok := tx.Statement.Clauses[clause.Where{}.Name()]
+	if !ok {
+		return 0
+	}
+	wc, ok := c.Expression.(clause.Where)
+	if !ok {
+		return 0
+	}
+	return len(wc.Exprs)
+}
+
+func TestScopedReusesHandleWithoutConditionBleed(t *testing.T) {
+	store := newDryStore(t)
+	ctx := domain.WithTenant(context.Background(), "t_001")
+	scoped, err := store.Scoped(ctx)
+	if err != nil {
+		t.Fatalf("scoped: %v", err)
+	}
+
+	base := whereExprCount(scoped) // 应只有 tenant_id 一条
+	q1 := scoped.Where("a = ?", 1)
+	q2 := scoped.Where("b = ?", 2)
+
+	if got := whereExprCount(q1); got != base+1 {
+		t.Fatalf("q1 WHERE 表达式数 = %d, want %d（ tenant_id + a ）", got, base+1)
+	}
+	if got := whereExprCount(q2); got != base+1 {
+		t.Fatalf("q2 WHERE 表达式数 = %d, want %d（ tenant_id + b，未累积 a ）", got, base+1)
+	}
+	if got := whereExprCount(scoped); got != base {
+		t.Fatalf("scoped 句柄被派生查询污染：WHERE 表达式数 = %d, want %d", got, base)
+	}
+	if q1.Statement == q2.Statement || q1.Statement == scoped.Statement {
+		t.Fatal("派生查询未 clone Statement，句柄不可安全复用")
+	}
+
+	// 再派生一次，确认句柄仍干净。
+	q3 := scoped.Where("c = ?", 3)
+	if got := whereExprCount(q3); got != base+1 {
+		t.Fatalf("q3 WHERE 表达式数 = %d, want %d", got, base+1)
+	}
+}
+
+func TestScopedSystemCallHasNoTenantCondition(t *testing.T) {
+	store := newDryStore(t)
+	scoped, err := store.Scoped(domain.WithSystemCall(context.Background()))
+	if err != nil {
+		t.Fatalf("scoped: %v", err)
+	}
+	if got := whereExprCount(scoped); got != 0 {
+		t.Fatalf("system call 不应带 WHERE 条件, got %d", got)
+	}
+}
+
+func TestScopedRequiresTenantContext(t *testing.T) {
+	store := newDryStore(t)
+	if _, err := store.Scoped(context.Background()); !errors.Is(err, db.ErrTenantContextMissing) {
+		t.Fatalf("expected ErrTenantContextMissing, got %v", err)
 	}
 }

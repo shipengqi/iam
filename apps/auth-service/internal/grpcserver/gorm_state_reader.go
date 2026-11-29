@@ -82,6 +82,8 @@ func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID str
 	if r.store == nil || tenantID == "" || userID == "" {
 		return nil, nil
 	}
+	// Store 保证句柄可安全复用：每次链式调用各自 clone Statement，
+	// 下面的 user_id 条件不会带进 roles 查询，无需重新获取句柄。
 	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
 	if err != nil {
 		return nil, err
@@ -101,13 +103,8 @@ func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID str
 			roleIDs = append(roleIDs, b.RoleID)
 		}
 	}
-	// 重新获取句柄：上面的 user_id 条件只对 role_bindings 有效，不能带到 roles 查询。
-	rolesScoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
-	if err != nil {
-		return nil, err
-	}
 	var roles []domain.Role
-	if err := rolesScoped.Select("code").Where("id IN ? AND deleted_at IS NULL", roleIDs).Find(&roles).Error; err != nil {
+	if err := scoped.Select("code").Where("id IN ? AND deleted_at IS NULL", roleIDs).Find(&roles).Error; err != nil {
 		return nil, err
 	}
 	codes := make([]string, 0, len(roles))

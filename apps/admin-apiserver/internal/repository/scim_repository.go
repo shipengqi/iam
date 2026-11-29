@@ -138,13 +138,9 @@ func (r *GormSCIMGroupRepository) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	// 删除组时清理成员关系，避免悬空引用（嵌套组子成员仍保留其自身关系）。
-	// 必须重新获取 scoped 句柄：上面的 Model(&SCIMGroup{}) 会污染链式 Statement。
+	// scoped 句柄由 Store 保证可安全复用，上面的 Model 不会污染此处的条件。
 	// 同时清理该组自身持有的成员与在其他组中的成员引用，避免悬空引用。
-	cleanup, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	return cleanup.Where("group_id = ? OR member_id = ?", id, id).Delete(&domain.SCIMGroupMember{}).Error
+	return scoped.Where("group_id = ? OR member_id = ?", id, id).Delete(&domain.SCIMGroupMember{}).Error
 }
 
 func (r *GormSCIMGroupRepository) ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error) {

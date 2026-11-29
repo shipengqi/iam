@@ -65,7 +65,7 @@ func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 }
 
 // UpdatePasswordHash 更新登录口令哈希（找回密码流程使用）。
-// 每次重新获取 scoped 句柄，避免复用带条件的 GORM 句柄污染 WHERE。
+// 经 Store.Scoped 注入租户条件，句柄的 Statement 隔离由 Store 保证。
 func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
 	scoped, err := s.store.Scoped(ctx)
 	if err != nil { return err }
