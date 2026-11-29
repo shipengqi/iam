@@ -571,7 +571,7 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 **已知限制 / backlog**：
 
 - ~~`users` 表没有 `version` 列，同列并发后写覆盖仍存在。~~ **已解决**：`000010_user_version`（PG/MySQL）加 `users.version BIGINT NOT NULL DEFAULT 1`；`GormUserRepository.Update` 与内存版统一 `WHERE version = ?` CAS + `version + 1`，陈旧版本返回 409 `ErrVersionConflict`（行不存在仍 404），成功后实体版本递增；auth-service 的 `UpdatePasswordHash` 同步递增，避免找回密码这条跨服务写入绕过版本检测。真库 PG/MySQL 与内存版并发用例（8 写仅 1 成功）均实跑通过。
-- **SCIM 双版本未合并**：`scim_user_ext.version` 仍是 SCIM ETag 的真相源，与 `users.version` 各自递增；经 admin UI 改用户不会推进 SCIM ETag，SCIM 客户端的 `If-Match` 可能基于陈旧视图。合并需改 ETag 语义与兼容策略，单列候选。
+- ~~SCIM 双版本未合并。~~ **已解决**：`000011_drop_scim_user_ext_version`（PG/MySQL）删除 `scim_user_ext.version`；SCIM Users 的 ETag / `If-Match` / `If-None-Match` / `meta.version` 全部改读 `users.version`，管理端改用户现在会推进 SCIM 版本。`scim_user_ext` 退化为纯属性存储（external_id 等），`Save` 改为 upsert 并支持软删恢复；PATCH 尾部用 `UserService.Touch` 统一 bump，覆盖只改扩展属性的场景。真库 e2e 的硬编码 ETag 改为读实际值（一次 PATCH 内多个写操作会多次推进版本）。SCIM **Group** 的 `scim_groups.version` 保持独立（无合并目标）。
 - MFA / passkey / federation / LDAP 登录**仍无失败计数**（只有账密 `Login` 调 `lockout.RecordFailure`）。另外 `users.failed_count` / `locked_until` 是**死列**：auth-service 从不写入，只有 admin 解锁时清零；真实计数在 Redis `iam:lockout:*`。需要先定 lockout key 语义（identifier vs tenant+userID）与 DB 列是删除还是回填，再动手。
 - `/oauth2/authorize` 账密分支全链路会 `Admit` 3 次（handler `ssoConfig` + `Login.configFor` + `Flow.Authorize`），缓存命中仍每次查 `LoadVersion`。fail-closed 不受影响，但属性能放大，待评估是否在保留纵深防御的前提下合并。
 - gRPC `GetSessionResponse` / `CheckUsersResponse` 的 proto 没有 `error_code` 字段，准入原因只写服务端日志，调用方无法区分「被拒绝」与「无此用户」；改 proto 需兼容性评审。
