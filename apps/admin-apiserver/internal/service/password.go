@@ -1,12 +1,9 @@
 package service
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"strings"
-	"unicode"
+	"errors"
 
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -14,78 +11,31 @@ import (
 // BcryptCost 密码哈希强度，规范要求 ≥ 12。
 const BcryptCost = 12
 
-// PasswordPolicy 租户密码策略（可从 tenants.password_policy JSON 解析）。
-type PasswordPolicy struct {
-	MinLength     int  `json:"min_length"`
-	MaxLength     int  `json:"max_length"`
-	RequireUpper  bool `json:"require_upper"`
-	RequireLower  bool `json:"require_lower"`
-	RequireDigit  bool `json:"require_digit"`
-	RequireSymbol bool `json:"require_symbol"`
-	CheckLeaked   bool `json:"check_leaked"`
-}
+// PasswordPolicy 是 domain.PasswordPolicy 的别名：策略定义只有 domain 一份，
+// 管理侧不再维护平行类型。保留别名以便现有装配与测试无需批量改名。
+type PasswordPolicy = domain.PasswordPolicy
 
+// DefaultPasswordPolicy 返回与租户默认配置一致的密码策略。
 func DefaultPasswordPolicy() PasswordPolicy {
-	return PasswordPolicy{
-		MinLength: 8, MaxLength: 128,
-		RequireUpper: true, RequireLower: true, RequireDigit: true, RequireSymbol: true,
-		CheckLeaked: true,
-	}
+	return domain.DefaultTenantConfig().Password
 }
 
-// 常见弱密码哈希集合（SHA-256），离线可用，私有化部署不依赖外网。
-// 生产应从数据文件加载更完整的泄露库；此处内置高频样本演示机制。
-var weakPasswordHashes = map[string]struct{}{
-	sha256Hex("123456"): {},
-	sha256Hex("12345678"): {},
-	sha256Hex("password"): {},
-	sha256Hex("qwerty"): {},
-	sha256Hex("111111"): {},
-	sha256Hex("abc123"): {},
-	sha256Hex("admin"): {},
-	sha256Hex("123456789"): {},
-}
-
-func sha256Hex(s string) string {
-	h := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(h[:])
-}
-
-// ValidatePassword 按策略校验密码强度，返回 APIError 便于 Handler 统一响应。
+// ValidatePassword 把 domain 的结构化校验错误映射为管理面 APIError。
+// 策略规则与弱口令字典都在 domain，本函数只是错误语义 adapter。
 func ValidatePassword(password string, p PasswordPolicy) *response.APIError {
-	if p.MinLength == 0 {
-		p = DefaultPasswordPolicy()
+	err := domain.ValidatePassword(password, p)
+	if err == nil {
+		return nil
 	}
-	runes := []rune(password)
-	if len(runes) < p.MinLength || len(runes) > p.MaxLength {
-		return response.NewAPIError(response.CodeValidation,
-			fmt.Sprintf("password length must be %d-%d", p.MinLength, p.MaxLength), nil)
-	}
-	var hasUpper, hasLower, hasDigit, hasSymbol bool
-	for _, r := range runes {
-		switch {
-		case unicode.IsUpper(r): hasUpper = true
-		case unicode.IsLower(r): hasLower = true
-		case unicode.IsDigit(r): hasDigit = true
-		case unicode.IsSymbol(r) || unicode.IsPunct(r): hasSymbol = true
+	var ve *domain.PasswordValidationError
+	if errors.As(err, &ve) {
+		var details any
+		if ve.Reason == domain.PasswordMissingComplexity {
+			details = map[string]any{"missing": ve.Missing}
 		}
+		return response.NewAPIError(response.CodeValidation, ve.Message, details)
 	}
-	missing := []string{}
-	if p.RequireUpper && !hasUpper { missing = append(missing, "uppercase") }
-	if p.RequireLower && !hasLower { missing = append(missing, "lowercase") }
-	if p.RequireDigit && !hasDigit { missing = append(missing, "digit") }
-	if p.RequireSymbol && !hasSymbol { missing = append(missing, "symbol") }
-	if len(missing) > 0 {
-		return response.NewAPIError(response.CodeValidation, "password too weak", map[string]any{
-			"missing": missing,
-		})
-	}
-	if p.CheckLeaked {
-		if _, leaked := weakPasswordHashes[strings.ToLower(sha256Hex(password))]; leaked {
-			return response.NewAPIError(response.CodeValidation, "password is in leaked dictionary", nil)
-		}
-	}
-	return nil
+	return response.Internal(err)
 }
 
 // HashPassword 生成 bcrypt 哈希。
