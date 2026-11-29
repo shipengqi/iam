@@ -272,7 +272,8 @@ func TestLoginValidation(t *testing.T) {
 // countingUserStore 记录 UserReader 调用次数，用于证明跨区拒绝不产生任何用户查询副作用。
 type countingUserStore struct {
 	*memUserStore
-	reads int
+	reads       int
+	existsCalls int
 }
 
 func (s *countingUserStore) GetByPhone(ctx context.Context, v string) (*domain.User, error) {
@@ -292,10 +293,12 @@ func (s *countingUserStore) GetByID(ctx context.Context, v string) (*domain.User
 	return s.memUserStore.GetByID(ctx, v)
 }
 func (s *countingUserStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
+	s.existsCalls++
 	s.reads++
 	return s.memUserStore.ExistsByPhone(ctx, v)
 }
 func (s *countingUserStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
+	s.existsCalls++
 	s.reads++
 	return s.memUserStore.ExistsByEmail(ctx, v)
 }
@@ -407,6 +410,37 @@ func TestLoginUsesAdmittedConfig(t *testing.T) {
 	api, ok := err.(*response.APIError)
 	if !ok || api.Message != "captcha required" {
 		t.Fatalf("admitted captcha policy not applied: %v", err)
+	}
+	if stub.CallCount() != 2 {
+		t.Fatalf("admission calls = %d, want 2", stub.CallCount())
+	}
+}
+
+// TestRegisterDisabledSkipsExistenceProbe 守护 C11：AllowRegister 必须先于任何
+// ExistsBy* 探测；否则关闭注册时「已存在」返回 VALIDATION、「不存在」返回 FORBIDDEN，
+// 形成账号枚举 oracle。修复后两次响应必须完全一致，且存在性探测次数为 0。
+func TestRegisterDisabledSkipsExistenceProbe(t *testing.T) {
+	store := &countingUserStore{memUserStore: newMemUserStore()}
+	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.AllowRegister = false
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
+
+	_, errExisting := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	_, errNew := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13900000002", Password: "Str0ng!Pass"})
+
+	api1, ok1 := errExisting.(*response.APIError)
+	api2, ok2 := errNew.(*response.APIError)
+	if !ok1 || !ok2 || api1.Code != response.CodeForbidden || api1.Code != api2.Code || api1.Message != api2.Message {
+		t.Fatalf("disabled registration leaked existence: %+v vs %+v", errExisting, errNew)
+	}
+	if store.existsCalls != 0 {
+		t.Fatalf("disabled registration probed existence %d times, want 0", store.existsCalls)
+	}
+	if store.reads != 0 {
+		t.Fatalf("disabled registration read user store %d times, want 0", store.reads)
 	}
 	if stub.CallCount() != 2 {
 		t.Fatalf("admission calls = %d, want 2", stub.CallCount())

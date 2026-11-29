@@ -248,6 +248,11 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 	if err != nil {
 		return nil, err
 	}
+	// 注册开关必须先于任何存在性探测：否则关闭注册时仍可通过响应码
+	// 区分「账号已存在」与「注册被禁用」，形成枚举 oracle。
+	if !cfg.Auth.AllowRegister {
+		return nil, response.NewAPIError(response.CodeForbidden, "registration is disabled for this tenant", nil)
+	}
 	if phone != "" {
 		exists, err := u.reader.ExistsByPhone(ctx, phone)
 		if err != nil {
@@ -266,9 +271,6 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 		if exists {
 			return nil, response.NewAPIError(response.CodeValidation, "unable to register with this identifier", nil)
 		}
-	}
-	if !cfg.Auth.AllowRegister {
-		return nil, response.NewAPIError(response.CodeForbidden, "registration is disabled for this tenant", nil)
 	}
 	if err := validatePassword(in.Password, cfg.Password); err != nil {
 		return nil, err

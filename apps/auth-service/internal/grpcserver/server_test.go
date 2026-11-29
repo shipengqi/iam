@@ -69,9 +69,12 @@ func (f *fakeStates) RolesForUser(context.Context, string, string) ([]string, er
 type fakeSessions struct {
 	sessions map[string]*sso.Session
 	err      error
+	// getCalls 记录 session 查询次数：准入拒绝时必须为 0。
+	getCalls int
 }
 
 func (f *fakeSessions) Get(_ context.Context, tenantID, sessionID string) (*sso.Session, error) {
+	f.getCalls++
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -324,5 +327,87 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 	active := checked.GetActive()
 	if !active["u1"] || active["u2"] || active["u3"] {
 		t.Fatalf("check users response = %v", active)
+	}
+}
+
+// TestGetSessionRejectsDeniedTenants 守护 C9：跨区/停用租户不得读到 Active=true。
+// 错误码语义与 ValidateToken 一致（地域不符 -> PermissionDenied +
+// TENANT_REGION_MISMATCH；状态不可用 -> Unavailable + STATE_UNAVAILABLE），
+// 且准入拒绝时不触碰 session 与权威状态查询。
+func TestGetSessionRejectsDeniedTenants(t *testing.T) {
+	cases := []struct {
+		name     string
+		denial   error
+		wantCode codes.Code
+		wantMsg  string
+	}{
+		{"region", tenantadmission.RegionDenial(), codes.PermissionDenied, grpcserver.CodeTenantRegionMismatch},
+		{"unavailable", tenantadmission.UnavailableDenial(), codes.Unavailable, grpcserver.CodeStateUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions := &fakeSessions{sessions: map[string]*sso.Session{
+				"t1:s1": {ID: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
+			}}
+			states := &fakeStates{active: map[string]bool{"u1": true}}
+			stub := tenantadmission.NewStubAdmission()
+			stub.SetErr(tc.denial)
+			client := newClient(t, fakeVerifier{}, sessions, states, stub)
+
+			resp, err := client.GetSession(context.Background(),
+				&authpb.GetSessionRequest{TenantId: "t1", SessionId: "s1"})
+			if resp != nil {
+				t.Fatalf("denied session must not be returned, got %+v", resp)
+			}
+			if status.Code(err) != tc.wantCode || status.Convert(err).Message() != tc.wantMsg {
+				t.Fatalf("error = %v, want %v %q", err, tc.wantCode, tc.wantMsg)
+			}
+			if sessions.getCalls != 0 {
+				t.Fatalf("denied GetSession queried sessions %d times", sessions.getCalls)
+			}
+			if states.calls() != 0 {
+				t.Fatalf("denied GetSession touched authoritative state %d times", states.calls())
+			}
+			if stub.CallCount() != 1 {
+				t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+			}
+		})
+	}
+}
+
+// TestCheckUsersRejectsDeniedTenants 守护 C9：跨区/停用租户拿不到任何 Active=true，
+// 且准入拒绝时权威状态查询次数为 0。
+func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
+	cases := []struct {
+		name     string
+		denial   error
+		wantCode codes.Code
+		wantMsg  string
+	}{
+		{"region", tenantadmission.RegionDenial(), codes.PermissionDenied, grpcserver.CodeTenantRegionMismatch},
+		{"unavailable", tenantadmission.UnavailableDenial(), codes.Unavailable, grpcserver.CodeStateUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			states := &fakeStates{active: map[string]bool{"u1": true}}
+			stub := tenantadmission.NewStubAdmission()
+			stub.SetErr(tc.denial)
+			client := newClient(t, fakeVerifier{}, nil, states, stub)
+
+			resp, err := client.CheckUsers(context.Background(),
+				&authpb.CheckUsersRequest{TenantId: "t1", UserIds: []string{"u1"}})
+			if resp != nil {
+				t.Fatalf("denied check users must not return results, got %+v", resp)
+			}
+			if status.Code(err) != tc.wantCode || status.Convert(err).Message() != tc.wantMsg {
+				t.Fatalf("error = %v, want %v %q", err, tc.wantCode, tc.wantMsg)
+			}
+			if states.calls() != 0 {
+				t.Fatalf("denied CheckUsers touched authoritative state %d times", states.calls())
+			}
+			if stub.CallCount() != 1 {
+				t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+			}
+		})
 	}
 }

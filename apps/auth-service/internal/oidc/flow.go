@@ -99,6 +99,7 @@ type Flow struct {
 	admission  tenantadmission.TenantAdmission
 	codeTTL    time.Duration
 	accessTTL  time.Duration
+	idTTL      time.Duration
 	refreshTTL time.Duration
 }
 
@@ -107,8 +108,11 @@ func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager,
 	admission tenantadmission.TenantAdmission) *Flow {
 	return &Flow{
 		codes: codes, refresh: refresh, keys: keys,
-		admission: tenantadmission.MustAdmission(admission),
-		codeTTL:   5 * time.Minute, accessTTL: 15 * time.Minute, refreshTTL: 7 * 24 * time.Hour,
+		admission:  tenantadmission.MustAdmission(admission),
+		codeTTL:    5 * time.Minute,
+		accessTTL:  15 * time.Minute,
+		idTTL:      15 * time.Minute,
+		refreshTTL: 7 * 24 * time.Hour,
 	}
 }
 
@@ -122,6 +126,12 @@ func (f *Flow) admitForClaims(ctx context.Context, tenantID string) (*tenantadmi
 func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (string, error) {
 	if err := req.Validate(); err != nil {
 		return "", fmt.Errorf("oidc: invalid authorize request: %w", err)
+	}
+	// 纵深防御：即便 HTTP 层已准入，Flow 自身也必须再准入一次，
+	// 否则任何绕过 handler 的调用方都能直接签发授权码。
+	// 拒绝错误原样上抛（精确 *APIError，不包 %w）。
+	if _, err := f.admitForClaims(ctx, req.TenantID); err != nil {
+		return "", err
 	}
 	code, err := randomToken()
 	if err != nil {
@@ -148,6 +158,12 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	}
 	req, userID, err := f.codes.Consume(ctx, code)
 	if err != nil {
+		// 存储不可用等结构化错误必须保持精确 *APIError：
+		// response.Fail 只做类型断言，%w 包装会把 fail-closed 503 降级成 500。
+		var apiErr *response.APIError
+		if errors.As(err, &apiErr) {
+			return nil, apiErr
+		}
 		return nil, fmt.Errorf("oidc: invalid or expired code: %w", err)
 	}
 	if req.ClientID != clientID {
@@ -193,15 +209,18 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 	if err != nil {
 		return nil, err
 	}
+	// policy_version 的唯一来源是已准入上下文：签发与 refresh 记录使用同一个值，
+	// 不得退化为 0（否则刷新路径会永久丢失 pv）。
+	pv := adm.PolicyVersion()
 	refreshToken, err := randomToken()
 	if err != nil {
 		return nil, err
 	}
 	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, sessionID,
-		0, time.Now().Unix(), f.refreshTTL); err != nil {
+		pv, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, 0)
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv)
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -225,7 +244,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	idToken, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, Custom: custom,
-	}, f.accessTTL)
+	}, f.idTTL)
 	if err != nil {
 		return nil, err
 	}

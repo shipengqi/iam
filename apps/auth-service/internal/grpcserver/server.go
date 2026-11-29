@@ -146,10 +146,27 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	}, nil
 }
 
+// admissionStatus 把准入拒绝映射为 gRPC 状态：地域不符 -> PermissionDenied，
+// 其余（含状态不可用、未知错误）-> Unavailable。
+// 原因码复用 ValidateToken 的 TENANT_REGION_MISMATCH / STATE_UNAVAILABLE，
+// 避免同一语义出现第二套字符串；未知错误同样拒绝（fail-closed）。
+func admissionStatus(err error) error {
+	reason := tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable)
+	if reason == CodeTenantRegionMismatch {
+		return status.Error(codes.PermissionDenied, reason)
+	}
+	return status.Error(codes.Unavailable, reason)
+}
+
 // GetSession 查询 SSO Session 是否仍然有效。
 func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) (*authpb.GetSessionResponse, error) {
 	if s.sessions == nil || req == nil || req.GetSessionId() == "" {
 		return &authpb.GetSessionResponse{Active: false}, nil
+	}
+	// 租户准入前置：跨区/停用租户不得读到 Active=true；
+	// 拒绝时不触碰 session 与权威状态查询。
+	if _, err := s.admission.Admit(ctx, req.GetTenantId()); err != nil {
+		return nil, admissionStatus(err)
 	}
 	sess, err := s.sessions.Get(ctx, req.GetTenantId(), req.GetSessionId())
 	if err != nil || sess == nil {
@@ -173,7 +190,15 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 	for _, id := range req.GetUserIds() {
 		result[id] = false
 	}
-	if s.states == nil || req.GetTenantId() == "" || len(result) == 0 {
+	if req.GetTenantId() == "" || len(result) == 0 {
+		return &authpb.CheckUsersResponse{Active: result}, nil
+	}
+	// 租户准入前置：跨区/停用租户拿不到任何 Active=true，
+	// 拒绝时不触碰权威状态查询。
+	if _, err := s.admission.Admit(ctx, req.GetTenantId()); err != nil {
+		return nil, admissionStatus(err)
+	}
+	if s.states == nil {
 		return &authpb.CheckUsersResponse{Active: result}, nil
 	}
 	ids := make([]string, 0, len(result))

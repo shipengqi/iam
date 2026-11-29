@@ -64,17 +64,17 @@ func TestFlowInjectsTenantCustomClaims(t *testing.T) {
 	if err != nil || claims.Custom["department"] != "sales" {
 		t.Fatalf("id claims = %+v, err = %v", claims, err)
 	}
-	if stub.CallCount() != 1 {
-		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	// Authorize 与 Exchange 各自准入一次（Flow 自身也做纵深防御）。
+	if stub.CallCount() != 2 {
+		t.Fatalf("admission calls = %d, want 2", stub.CallCount())
 	}
 }
 
-// TestFlowDeniesCrossRegionBeforeSigning 证明跨区租户不会得到任何 token。
+// TestFlowDeniesCrossRegionBeforeSigning 证明跨区租户既拿不到授权码，也拿不到任何 token。
 func TestFlowDeniesCrossRegionBeforeSigning(t *testing.T) {
 	ctx := context.Background()
 	km := newSigningKeys(t, nil)
 	stub := tenantadmission.NewStubAdmission()
-	stub.SetErr(tenantadmission.RegionDenial())
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
@@ -82,18 +82,32 @@ func TestFlowDeniesCrossRegionBeforeSigning(t *testing.T) {
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
 		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
+	// 第一步：Authorize 自身准入失败（纵深防御），不写授权码。
+	stub.SetErr(tenantadmission.RegionDenial())
 	url, err := flow.Authorize(ctx, req, "u1")
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != response.CodeForbidden || url != "" {
+		t.Fatalf("expected forbidden without code, got %q %v", url, err)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+
+	// 第二步：先放行拿到授权码，再在 Exchange 前拒绝，仍不得签发 token。
+	stub.SetErr(nil)
+	url, err = flow.Authorize(ctx, req, "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	code := strings.Split(strings.Split(url, "code=")[1], "&")[0]
+	stub.SetErr(tenantadmission.RegionDenial())
 	tokens, err := flow.Exchange(ctx, code, verifier, "app1", "https://app.com/cb")
-	api, ok := err.(*response.APIError)
+	api, ok = err.(*response.APIError)
 	if !ok || api.Code != response.CodeForbidden || tokens != nil {
 		t.Fatalf("expected forbidden without tokens, got %+v %v", tokens, err)
 	}
-	if stub.CallCount() != 1 {
-		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	if stub.CallCount() != 3 {
+		t.Fatalf("admission calls = %d, want 3", stub.CallCount())
 	}
 }
 
