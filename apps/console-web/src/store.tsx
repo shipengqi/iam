@@ -4,8 +4,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { api, clearConnection, isConnected, readConnection, saveConnection } from "./api";
+import { api, isConnected, readConnection, saveConnection } from "./api";
 import type { Connection } from "./api";
+import { completeLogin, isCallback, login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import { demoData, demoOrigins } from "./data";
 import type { ConsoleData, DataOrigins, PageKey } from "./data";
 import { consoleMode, createConsoleEffects } from "./console-effects.ts";
@@ -32,8 +33,12 @@ export interface ConsoleContextValue extends AdminWriteActions {
   toggleTheme: () => void;
   connected: boolean;
   connection: Connection;
-  connect: (next: Connection) => Promise<void>;
+  /** 触发 OIDC 登录（跳托管登录页）；成功后回调换 token 并刷新状态。 */
+  connect: (next?: Connection) => Promise<void>;
+  /** OIDC 登出：清本地 token + 跳 end_session 撤销服务端凭据。 */
   disconnect: () => void;
+  /** 由回调页面调用：完成 code→token 换发并刷新状态。 */
+  finishLogin: () => Promise<void>;
   loading: boolean;
   error: string | null;
   notice: Notice | null;
@@ -148,36 +153,46 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const connect = useCallback(async (next: Connection) => {
-    if (!next.token.trim()) {
-      clearConnection();
-      setConnection(readConnection());
-      setConnected(false);
-      notify("未填写 Token，继续使用演示数据", "info");
-      return;
+  const connect = useCallback(async (next?: Connection) => {
+    // 登录完全委托 pages-web：保存非凭据配置后跳授权页；token 由回调换发。
+    if (next) saveConnection(next);
+    try {
+      await oidcLogin();
+    } catch (err) {
+      notify(`登录跳转失败：${errorMessage(err)}`, "error");
     }
-    saveConnection(next);
-    setConnection(readConnection());
-    setConnected(true);
-    setAttempt((value) => value + 1);
-    notify("已连接 admin API，正在加载真实数据", "success");
   }, [notify]);
 
   const disconnect = useCallback(() => {
-    clearConnection();
-    setConnection(readConnection());
-    setConnected(false);
-    notify("已切换回演示数据", "info");
+    // OIDC 登出：清本地会话 + 跳 end_session 撤销服务端凭据与 SSO Cookie。
+    oidcLogout();
+  }, []);
+
+  const finishLogin = useCallback(async () => {
+    try {
+      await completeLogin();
+      setConnection(readConnection());
+      setConnected(true);
+      setAttempt((value) => value + 1);
+      notify("登录成功，正在加载真实数据", "success");
+    } catch (err) {
+      notify(`登录失败：${errorMessage(err)}`, "error");
+    }
   }, [notify]);
+
+  // 授权回调：URL 带 code/state 时自动完成换发（回调页会跳回 console 根路径）。
+  useEffect(() => {
+    if (isCallback()) void finishLogin();
+  }, [finishLogin]);
 
   const value = useMemo<ConsoleContextValue>(() => ({
     data, origins, page, setPage, scope, setScope,
     theme, toggleTheme: () => setTheme((current) => (current === "dark" ? "light" : "dark")),
-    connected, connection, connect, disconnect,
+    connected, connection, connect, disconnect, finishLogin,
     loading, error, notice, notify, dismissNotice: () => setNotice(null), retry: () => setAttempt((value) => value + 1),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, loading, error, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, finishLogin, loading, error, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }

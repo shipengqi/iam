@@ -63,8 +63,8 @@ function ConsoleShell() {
     <div className="console-shell">
       <header className="console-header">
         <span className="console-brand">IAM Console</span>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="配置 admin API 连接">{data.tenant.key} ▾</button>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="配置 admin API 连接">{connected ? "已连接 API" : "演示数据"}</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{data.tenant.key} ▾</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{connected ? "已登录" : "未登录 · 演示数据"}</button>
         <span className="console-spacer" />
         <span className="console-user">管理员</span>
         <span className="console-avatar" aria-hidden="true">管</span>

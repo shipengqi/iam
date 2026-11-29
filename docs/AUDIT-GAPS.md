@@ -134,9 +134,11 @@
 - **落地情况**：`packages/go/platform/httpmiddleware/cors.go` 共享中间件，白名单从 `CORS_ALLOWED_ORIGINS` 读取（逗号分隔），auth/admin 两个 http.Server.Handler 统一包一层；OPTIONS 预检 204，回显具体 Origin + Vary: Origin + credentials。
 - **验收结果**：3 条单测（白名单放行/未知来源无头/预检 204）；反向验证去掉白名单校验后变红并撤销。
 
-### P2-7 console-web 不是 OIDC 客户端 【待实现】
+### P2-7 console-web 不是 OIDC 客户端 【✅ 已完成 2026-11-29】
 - 依据 §0/§4.2「管理台作为 OIDC 客户端复用托管登录页」。现状 `console-web/src/api.ts:1-2` 手工填 Bearer Token（`components.tsx:190-200`），无授权码流程、无 refresh、无 401 重登。
-- 验收：console-web 跳 pages-web 登录，code 换 token；token 过期自动 refresh 或重登。
+- **落地情况**：console-web 改为标准 OIDC RP。`oidc.ts` 生成本域 PKCE verifier/state/nonce 存 sessionStorage，跳 pages-web `/login?{client_id=console,redirect_uri,api_base,state,nonce,code_challenge}`；SDK `authorizeURL()` 新增代理模式——URL 带外部 PKCE 参数时复用之且**不存 verifier**（verifier 始终只在 console 域）；pages-web 登录建 SSO Session 后 authorization 签 code 回 console；`completeLogin()` 校验 state 防 CSRF、用本域 verifier 经 SDK `exchangeCode()` 换 token 存 localStorage；退出走 `end_session` 带 `id_token_hint`。seed 新增 `apps` 幂等注册 console OIDC client。
+- **验收结果**：SDK 5 条（代理模式复用参数/直接模式/半截参数忽略/exchangeCode envelope/错误语义）+ console 5 条（login 带 PKCE 跳 pages-web/state 不匹配拒绝/code 换 token 存会话/logout 跳 end_session/isCallback）；两次反向验证（去掉 state 校验、代理模式泄露 verifier）均变红并撤销。
+- **边界**：access token 过期后的自动 refresh / 401 重登未在本次实现（当前登录后若 token 过期需重新登录）；token 仍经 SDK introspect 走 auth-service 鉴权，身份不来自前端入参。
 
 ### P2-8 Casbin dom 编码与权限缓存键偏离 【✅ 已完成 2026-11-29：设计文档对齐】
 - 依据 §6.2 `enforce(sub,dom,obj,act)`、dom=`t:{tenant}`/`t:{tenant}/o:{org}`、缓存键 `iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`。现状 rbac model 为 3 参数 + 每 org 一个 enforcer 实例（`enforcer.go:18-33,83,190-242`），语义等价但契约不同；无逐元组结果缓存。
@@ -161,7 +163,7 @@
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
 5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
 6. ~~**P1-6** HTTP introspect + JS SDK~~ ✅（依赖的 P2-3/P2-6 已完成）
-7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅ / ~~**P2-2** nonce~~ ✅ / ~~**P2-9** seed cost~~ ✅ / ~~**P2-4** 锁定可配~~ ✅；**P2-1 剩余 Back-Channel / P2-7**
+7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅ / ~~**P2-2** nonce~~ ✅ / ~~**P2-9** seed cost~~ ✅ / ~~**P2-4** 锁定可配~~ ✅；**P2-1 剩余 Back-Channel / P2-7 剩余 token 自动刷新**
 8. ~~**P2-8/P2-10** 文档对齐~~ ✅（保留设计原文 + 明确实现偏离）
 
 ## 已验证符合设计、无需改动

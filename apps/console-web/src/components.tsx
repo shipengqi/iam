@@ -185,20 +185,25 @@ export function OneTimeCredentialModal() {
 export function ConnectionDialog({ onClose }: { onClose: () => void }) {
   const { connection, connect, disconnect, connected } = useConsole();
   const [draft, setDraft] = useState(connection);
+  const [busy, setBusy] = useState(false);
   const set = (key: keyof typeof draft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
   return (
     <Modal
-      title="连接 admin API"
+      title={connected ? "已登录 IAM" : "登录 IAM 管理台"}
       onClose={onClose}
-      footer={<button className="btn primary" onClick={() => { void connect(draft).then(onClose); }}>保存并连接</button>}
+      footer={connected
+        ? <button className="btn" onClick={() => { disconnect(); }}>退出登录</button>
+        : <button className="btn primary" disabled={busy} onClick={() => {
+            setBusy(true);
+            void connect(draft);
+          }}>{busy ? "正在跳转登录…" : "跳转到登录页"}</button>}
     >
       <div className="form-grid">
         <label className="full"><span>租户 ID</span><input value={draft.tenant} onChange={(event) => set("tenant", event.target.value)} /></label>
-        <label className="full"><span>Access Token（Bearer）</span><input value={draft.token} placeholder="留空即使用演示数据" onChange={(event) => set("token", event.target.value)} /></label>
         <label className="full"><span>API 地址（留空走同源 /api 代理）</span><input value={draft.base} placeholder="http://localhost:8081" onChange={(event) => set("base", event.target.value)} /></label>
       </div>
-      <p className="hint">管理端只接受 Bearer Token，不使用托管登录页的 SSO Cookie。留空 Token 时所有页面使用演示数据。</p>
-      {connected ? <p className="hint"><button className="btn small" onClick={() => { disconnect(); onClose(); }}>断开并恢复演示数据</button></p> : null}
+      <p className="hint">登录由统一登录页（pages-web）托管：跳转后输入账号密码，授权回调会自动带回身份，控制台不再手工填写 Token。未登录时所有页面使用演示数据。</p>
+      {connected ? <p className="hint">当前通过 OIDC 授权码登录，身份由 auth-service 签发。</p> : null}
     </Modal>
   );
 }

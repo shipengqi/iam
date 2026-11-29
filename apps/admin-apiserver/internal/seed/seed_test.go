@@ -62,6 +62,7 @@ func cleanupSeed(t *testing.T, gdb *gorm.DB, f *seed.File) {
 	_ = gdb.WithContext(ctx).Exec(`DELETE FROM permissions WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
 	_ = gdb.WithContext(ctx).Exec(`DELETE FROM roles WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
 	_ = gdb.WithContext(ctx).Exec(`DELETE FROM users WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM apps WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
 	_ = gdb.WithContext(ctx).Exec(`DELETE FROM orgs WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
 	_ = gdb.WithContext(ctx).Exec(`DELETE FROM tenants WHERE code = ?`, code).Error
 }
@@ -148,5 +149,47 @@ func TestSeedPlaintextPasswordUsesCost12(t *testing.T) {
 	}
 	if cost != 12 {
 		t.Fatalf("bcrypt cost = %d, want 12 (SECURITY baseline)", cost)
+	}
+}
+
+// TestSeedRegistersOIDCClient console-web 作为 RP 需要注册 client + redirect_uri
+// 才能走授权码流程；重复 apply 幂等不覆盖。
+func TestSeedRegistersOIDCClient(t *testing.T) {
+	store, gdb, done := testStore(t)
+	defer done()
+	f := uniqueSeed("app_")
+	code := f.Tenants[0].Code
+	f.Apps = []seed.App{{
+		Tenant: code, ID: "seed_app_console", ClientID: "console", Name: "Console",
+		RedirectURIs: []string{"http://localhost:5174/"},
+		GrantTypes:   []string{"authorization_code", "refresh_token"},
+	}}
+	defer cleanupSeed(t, gdb, f)
+
+	first, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if first.Apps != 1 {
+		t.Fatalf("created apps = %d, want 1", first.Apps)
+	}
+	var redirects string
+	ctx := domain.WithSystemCall(context.Background())
+	if err := gdb.WithContext(ctx).Model(&domain.App{}).
+		Where("client_id = ? AND tenant_id IN (SELECT id FROM tenants WHERE code = ?)", "console", code).
+		Select("redirect_uris").Scan(&redirects).Error; err != nil {
+		t.Fatalf("read app: %v", err)
+	}
+	if !strings.Contains(redirects, "http://localhost:5174/") {
+		t.Fatalf("redirect_uris = %s", redirects)
+	}
+
+	// 幂等：第二次 apply 不重复建 client。
+	second, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	if second.Apps != 0 {
+		t.Fatalf("second apply created %d apps, want 0 (idempotent)", second.Apps)
 	}
 }

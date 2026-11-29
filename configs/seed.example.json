@@ -75,5 +75,15 @@
       "role": "viewer",
       "permission": "users:get"
     }
+  ],
+  "apps": [
+    {
+      "tenant": "bootstrap",
+      "id": "app-console",
+      "client_id": "console",
+      "name": "IAM 管理控制台",
+      "redirect_uris": ["http://localhost:5174/"],
+      "grant_types": ["authorization_code", "refresh_token"]
+    }
   ]
 }

@@ -339,7 +339,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 ### 4.19 console-web 前端实现与后端缺口（2026-11-29）
 
-**前端已完成**：`apps/console-web` 按 `docs/console-web-design.html` 落 React 实现（11 个管理页 + 加载/空/失败/无权限状态），共用 56px 顶栏 + 200px 左导航 + 作用域栏外壳，Apple token、light/dark 主题与移动端横向导航。默认使用演示数据；顶栏「演示数据」chip 可填入 Bearer Token / 租户 / API 地址切换真实 admin API。真实模式下列表与已实现端点走后端，其余操作明确保留本地状态并提示后端缺口，不伪装成已持久化。
+**前端已完成**：`apps/console-web` 按 `docs/console-web-design.html` 落 React 实现（11 个管理页 + 加载/空/失败/无权限状态），共用 56px 顶栏 + 200px 左导航 + 作用域栏外壳，Apple token、light/dark 主题与移动端横向导航。默认使用演示数据。**2026-11-29 更新（P2-7）**：顶栏 chip 不再手工填 Bearer Token，改为 OIDC 登录入口——跳 pages-web 托管登录页，授权回调换 token（详见 `AUDIT-GAPS.md` P2-7）。真实模式下列表与已实现端点走后端，其余操作明确保留本地状态并提示后端缺口，不伪装成已持久化。
 
 **已接线的真实端点**（Envelope `{success,data,error}` 解包，Bearer 鉴权）：`GET /api/v1/orgs`、`GET /api/v1/users`、`GET /api/v1/identity-providers`、`GET /api/v1/scim-tokens`、`GET /api/v1/analytics/overview`；写操作已接 `POST /api/v1/orgs`、`DELETE /api/v1/orgs/:id`、`POST /api/v1/users`、`PATCH /api/v1/users/:id/status`、`PUT /api/v1/users/:id/orgs`、`DELETE /api/v1/users/:id`、`PUT/DELETE /api/v1/identity-providers/:key`、`POST/DELETE /api/v1/scim-tokens`。本地开发 vite 已把 `/api` 代理到 `127.0.0.1:8081`，生产需网关同域转发 `/api/v1`。
 
@@ -745,6 +745,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 - 本地凭据：PG 用户 `admin` 密码 `Aa123456`，库 `iam`；MySQL 容器为 root 密码 `iam_dev`（`docker-compose.yml` 的 `MYSQL_ROOT_PASSWORD`），库 `iam`；Redis 无密码。
 - MySQL 镜像 `mysql:latest` 已在 `docker-compose.dev.yml` 覆盖。
 - 找回密码 / MFA 相关 env：`SMTP_HOST`（空则用 `NoopMailer`，不发信）、`SMTP_PORT`（默认 587）、`SMTP_USER` / `SMTP_PASSWORD`、`SMTP_FROM`（默认 `noreply@localhost`）、`SMTP_TLS`（`true` 启用）、`PAGES_BASE_URL`（重置链接根地址，默认 `http://localhost:5173`）。MFA 密钥存 Redis，无新增 env。
+- **console-web OIDC 联调（P2-7）**：三个进程——auth-service `:8080`、pages-web `:5173`、console-web `:5174`。console 的 env（`.env.local`）：`VITE_IAM_LOGIN_BASE=http://127.0.0.1:5173`、`VITE_IAM_AUTH_BASE=http://127.0.0.1:8080`、`VITE_IAM_TENANT=t_test`、`VITE_IAM_CLIENT_ID=console`、`VITE_IAM_REDIRECT_URI=http://localhost:5174/`。需在 t_test 注册 client `console`（seed `apps` 段或 SQL），其 `redirect_uris` 必须精确包含 `VITE_IAM_REDIRECT_URI`。流程：console 顶栏点「未登录」→ 跳 pages-web 登录 → 授权回调回 console 根路径 → `completeLogin()` 校验 state + 换 token → 顶栏变「已登录」；退出走 `end_session`。浏览器链路涉及跨域，需配 auth-service 的 `CORS_ALLOWED_ORIGINS`（含 5173/5174）。
 
 ---
 

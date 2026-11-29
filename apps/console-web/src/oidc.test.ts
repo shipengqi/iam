@@ -1,0 +1,183 @@
+// node --test：验证 console 的 OIDC 会话层（P2-7）。
+// @ts-ignore
+import assert from "node:assert/strict";
+// @ts-ignore
+import { test } from "node:test";
+// @ts-ignore
+import { webcrypto } from "node:crypto";
+import {
+  login, completeLogin, accessToken, isAuthenticated, logout,
+  isCallback, oidcConfig, storageKeys,
+} from "./oidc.ts";
+
+interface BrowserMock {
+  assignCalls: string[];
+  replaceCalls: string[];
+  ls: Map<string, string>;
+  ss: Map<string, string>;
+  restore: () => void;
+}
+
+/** 模拟浏览器window/localStorage/sessionStorage/crypto；search 控制回调 URL。 */
+function withBrowser(search: string, fn: (m: BrowserMock) => Promise<void>): Promise<void> {
+  const g = globalThis as any;
+  const prev = {
+    window: g.window, localStorage: g.localStorage, sessionStorage: g.sessionStorage,
+    cryptoDesc: Object.getOwnPropertyDescriptor(g, "crypto"), fetch: g.fetch,
+  };
+  const ls = new Map<string, string>();
+  const ss = new Map<string, string>();
+  const assignCalls: string[] = [];
+  const replaceCalls: string[] = [];
+  const storage = (map: Map<string, string>) => ({
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => { map.set(k, v); },
+    removeItem: (k: string) => { map.delete(k); },
+  });
+  g.window = {
+    location: {
+      search,
+      origin: "https://console.example.com",
+      href: "https://console.example.com/" + search,
+      assign: (url: string) => assignCalls.push(url),
+    },
+    history: { replaceState: (_s: unknown, _t: string, url: string) => replaceCalls.push(url) },
+  };
+  g.localStorage = storage(ls);
+  g.sessionStorage = storage(ss);
+  Object.defineProperty(g, "crypto", { value: webcrypto, configurable: true, writable: true });
+  const mock: BrowserMock = { assignCalls, replaceCalls, ls, ss, restore: () => {
+    g.window = prev.window; g.localStorage = prev.localStorage;
+    g.sessionStorage = prev.sessionStorage; g.fetch = prev.fetch;
+    if (prev.cryptoDesc) Object.defineProperty(g, "crypto", prev.cryptoDesc);
+    else delete g.crypto;
+  } };
+  return fn(mock).finally(mock.restore);
+}
+
+const testConfig = {
+  loginBase: "https://pages.example.com",
+  authBase: "https://auth.example.com",
+  tenant: "t1",
+  clientID: "console",
+  redirectURI: "https://console.example.com/",
+};
+
+test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 console）", async () => {
+  await withBrowser("", async (m) => {
+    await login(testConfig);
+    assert.equal(m.assignCalls.length, 1);
+    const url = new URL(m.assignCalls[0]);
+    assert.equal(url.origin + url.pathname, "https://pages.example.com/login");
+    const q = url.searchParams;
+    assert.equal(q.get("tenant_id"), "t1");
+    assert.equal(q.get("client_id"), "console");
+    assert.equal(q.get("redirect_uri"), "https://console.example.com/");
+    assert.equal(q.get("code_challenge_method"), "S256");
+    assert.ok(q.get("state"));
+    assert.ok(q.get("nonce"));
+    assert.ok(q.get("code_challenge"));
+    // verifier 存本域 sessionStorage——pages-web 只拿到 challenge，拿不到 verifier。
+    assert.ok(m.ss.get(storageKeys.verifier));
+    assert.equal(m.ss.get(storageKeys.state), q.get("state"));
+    assert.equal(q.get("code_verifier"), null, "URL must never carry verifier");
+  });
+});
+
+test("completeLogin 校验 state：不匹配则拒绝且不换 token", async () => {
+  await withBrowser("?code=abc&state=attacker", async (m) => {
+    m.ss.set(storageKeys.state, "real_state");
+    m.ss.set(storageKeys.verifier, "verifier");
+    const prevFetch = globalThis.fetch;
+    let fetched = false;
+    (globalThis as any).fetch = async () => { fetched = true; throw new Error("should not fetch"); };
+    try {
+      await (assert as any).rejects(() => completeLogin(testConfig), /state 不匹配/);
+      assert.equal(fetched, false, "must not exchange code when state mismatches");
+      assert.equal(m.ls.get(storageKeys.access), undefined);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
+test("completeLogin 用本域 verifier 换 token，存会话并清理一次性参数", async () => {
+  await withBrowser("?code=abc&state=real_state", async (m) => {
+    m.ss.set(storageKeys.state, "real_state");
+    m.ss.set(storageKeys.verifier, "my_verifier");
+    const prevFetch = globalThis.fetch;
+    let sentBody = "";
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      sentBody = String(init.body);
+      return { ok: true, status: 200, json: async () => ({
+        success: true,
+        data: { access_token: "at123", token_type: "Bearer", expires_in: 900,
+          refresh_token: "rt", id_token: "idt" },
+      }) };
+    };
+    try {
+      const tokens = await completeLogin(testConfig);
+      assert.equal(tokens.access_token, "at123");
+      assert.equal(accessToken(), "at123");
+      assert.equal(isAuthenticated(), true);
+      assert.equal(m.ls.get(storageKeys.idToken), "idt");
+      assert.ok(new URLSearchParams(sentBody).get("code_verifier") === "my_verifier");
+      assert.equal(m.ss.get(storageKeys.verifier), undefined, "verifier single-use");
+      assert.equal(m.ss.get(storageKeys.state), undefined, "state single-use");
+      assert.ok(m.replaceCalls.length >= 1, "callback params must be cleared from URL");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
+test("logout 清本地 token 并跳 end_session（带 id_token_hint）", async () => {
+  await withBrowser("", async (m) => {
+    m.ls.set(storageKeys.access, "at");
+    m.ls.set(storageKeys.idToken, "idt");
+    logout(testConfig);
+    assert.equal(isAuthenticated(), false);
+    assert.equal(m.assignCalls.length, 1);
+    const url = new URL(m.assignCalls[0]);
+    assert.equal(url.origin + url.pathname, "https://auth.example.com/oauth2/end_session");
+    assert.equal(url.searchParams.get("id_token_hint"), "idt");
+    assert.equal(url.searchParams.get("client_id"), "console");
+    assert.equal(url.searchParams.get("post_logout_redirect_uri"), "https://console.example.com/");
+  });
+});
+
+test("isCallback 仅在 code+state 齐备时为真；oidcConfig 有合理默认", async () => {
+  await withBrowser("?code=abc", async () => {
+    assert.equal(isCallback(), false, "state missing");
+  });
+  await withBrowser("?code=abc&state=s", async () => {
+    assert.equal(isCallback(), true);
+    assert.equal(oidcConfig().loginBase, "http://localhost:5173");
+    assert.equal(oidcConfig().clientID, "console");
+  });
+});
+
+test("跨模块契约：console login 的 PKCE 参数被 SDK 代理模式原样复用", async () => {
+  // @ts-ignore -- workspace 依赖，node ESM 可解析
+  const { IAMClient } = await import("@iam/sdk-js");
+  let jumpSearch = "";
+  await withBrowser("", async (m) => {
+    await login(testConfig);
+    jumpSearch = new URL(m.assignCalls[0]).search;
+  });
+  // pages-web 收到 console 的跳转 URL：SDK 从其 location.search 读 PKCE 参数。
+  await withBrowser(jumpSearch, async () => {
+    const client = new IAMClient({
+      baseURL: "https://auth.example.com", issuer: "https://auth.example.com",
+      tenantID: "t1", clientID: "console", redirectURI: "https://console.example.com/",
+    });
+    const authorizeURL = await client.authorizeURL();
+    const q = new URL(authorizeURL).searchParams;
+    const original = new URLSearchParams(jumpSearch);
+    assert.equal(q.get("state"), original.get("state"), "state must survive console→pages→authorize");
+    assert.equal(q.get("nonce"), original.get("nonce"), "nonce must survive");
+    assert.equal(q.get("code_challenge"), original.get("code_challenge"), "challenge must survive");
+    assert.equal(q.get("redirect_uri"), "https://console.example.com/", "code must return to console");
+    assert.equal(q.get("code_challenge_method"), "S256");
+  });
+});

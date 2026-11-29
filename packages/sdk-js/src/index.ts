@@ -236,26 +236,93 @@ export class IAMClient {
     return this.request(`/api/v1/webauthn/credentials/${encodeURIComponent(credentialID)}`, { method: "DELETE" });
   }
 
-  /** 生成 OIDC 授权 URL，并把 PKCE verifier 存入 sessionStorage。 */
+  /**
+   * 生成 OIDC 授权 URL。
+   *
+   * 两种模式：
+   * - 直接模式（默认）：自己生成 PKCE verifier/state/nonce，verifier 存 sessionStorage，
+   *   适合 pages-web 这类自身持有回调的登录页。
+   * - 代理模式：当前页 URL 带 state/nonce/code_challenge（由上游 app 生成），则复用之，
+   *   **不生成也不存 verifier**——verifier 留在上游 app，code 回到上游后由它换 token。
+   *   这支撑「console 跳托管登录页 → 登录后授权回调回 console」的集中鉴权链路。
+   */
   async authorizeURL(): Promise<string> {
-    const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-    const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-    const state = base64url(crypto.getRandomValues(new Uint8Array(16)));
-    sessionStorage.setItem("iam_pkce_verifier", verifier);
-    sessionStorage.setItem("iam_pkce_state", state);
+    const external = externalPKCEParams();
+    let state: string;
+    let nonce: string;
+    let challenge: string;
+    if (external) {
+      ({ state, nonce, challenge } = external);
+    } else {
+      const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+      challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+      state = base64url(crypto.getRandomValues(new Uint8Array(16)));
+      nonce = base64url(crypto.getRandomValues(new Uint8Array(16)));
+      sessionStorage.setItem("iam_pkce_verifier", verifier);
+      sessionStorage.setItem("iam_pkce_state", state);
+    }
     const query = new URLSearchParams({
       client_id: this.clientID,
       redirect_uri: this.redirectURI,
       response_type: "code",
       scope: "openid profile",
       state,
-      nonce: base64url(crypto.getRandomValues(new Uint8Array(16))),
+      nonce,
       code_challenge: challenge,
       code_challenge_method: "S256",
       tenant_id: this.tenantID,
     });
     return `${this.issuer}/oauth2/authorize?${query.toString()}`;
   }
+
+  /**
+   * 用授权码换取 token（form 编码，走 OIDC 标准端点而非 Envelope）。
+   * 用于「上游 app 持有 verifier」的代理授权模式：code 回到上游后，
+   * 上游用自己 sessionStorage 里的 verifier 调本方法完成换发。
+   */
+  exchangeCode(input: {
+    code: string;
+    codeVerifier: string;
+    redirectURI?: string;
+    clientID?: string;
+  }): Promise<TokenSet> {
+    if (!input.code || !input.codeVerifier) {
+      return Promise.reject(new IAMError("code 与 codeVerifier 必填", "VALIDATION_ERROR"));
+    }
+    const body = new URLSearchParams({
+      grant_type: "authorization_code",
+      code: input.code,
+      code_verifier: input.codeVerifier,
+      client_id: input.clientID || this.clientID,
+      redirect_uri: input.redirectURI || this.redirectURI,
+    });
+    // token 端点同样返回统一 Envelope，复用唯一解析 seam（错误语义不漂移）。
+    return requestEnvelope<TokenSet>({
+      url: `${this.issuer}/oauth2/token`,
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
+      init: { method: "POST", body: body.toString() },
+    });
+  }
+}
+
+/** OIDC token 响应（标准 OAuth2 字段）。 */
+export interface TokenSet {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  refresh_token?: string;
+  id_token?: string;
+  scope?: string;
+}
+
+/** 若当前 URL 带外部 PKCE 参数（托管登录页代理授权），返回之；否则 null。 */
+function externalPKCEParams(): { state: string; nonce: string; challenge: string } | null {
+  const q = new URLSearchParams(window.location.search);
+  const state = q.get("state") || "";
+  const nonce = q.get("nonce") || "";
+  const challenge = q.get("code_challenge") || "";
+  // 三个参数必须齐全才进入代理模式，避免半截参数破坏授权流程。
+  return state && nonce && challenge ? { state, nonce, challenge } : null;
 }
 
 function base64url(bytes: Uint8Array): string {

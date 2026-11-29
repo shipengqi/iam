@@ -35,6 +35,19 @@ type File struct {
 	RoleBindings []RoleBinding `json:"role_bindings"`
 	// RolePermissions 引用 role code + permission code。
 	RolePermissions []RolePermission `json:"role_permissions"`
+	// Apps 注册的 OIDC 客户端（如 console-web），启动后可用授权码流程登录。
+	Apps []App `json:"apps"`
+}
+
+// App 是 OIDC 客户端种子：redirect_uris 必须与客户端实际回调地址一致，
+// 否则 authorize 端点会拒绝（防授权码劫持）。
+type App struct {
+	Tenant       string   `json:"tenant"`
+	ID           string   `json:"id"`
+	ClientID     string   `json:"client_id"`
+	Name         string   `json:"name"`
+	RedirectURIs []string `json:"redirect_uris"`
+	GrantTypes   []string `json:"grant_types"`
 }
 
 type Tenant struct {
@@ -159,7 +172,7 @@ func (f *File) validate() error {
 
 // Apply 在单事务内幂等应用 seed。返回实际新建的各实体数量。
 type Result struct {
-	Tenants, Orgs, Roles, Users, Permissions, RoleBindings, RolePermissions int
+	Tenants, Orgs, Roles, Users, Permissions, RoleBindings, RolePermissions, Apps int
 }
 
 func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
@@ -445,6 +458,62 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create role permission: %w", err)
 			}
 			out.RolePermissions++
+		}
+
+		// OIDC 客户端：按 (tenant_id, client_id) 幂等注册。console-web 作为 RP
+		// 需要一个已注册的 client + redirect_uri 才能走授权码流程（P2-7）。
+		for _, app := range f.Apps {
+			tid, err := resolveTenant(app.Tenant)
+			if err != nil {
+				return err
+			}
+			if app.ClientID == "" {
+				return fmt.Errorf("app client_id is required")
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.App{}).
+				Where("tenant_id = ? AND client_id = ?", tid, app.ClientID).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe app %s: %w", app.ClientID, err)
+			}
+			if count > 0 {
+				continue // 业务键存在即跳过，不覆盖已配置 client
+			}
+			if len(app.RedirectURIs) == 0 {
+				return fmt.Errorf("app %q redirect_uris is required", app.ClientID)
+			}
+			redirects, err := json.Marshal(app.RedirectURIs)
+			if err != nil {
+				return err
+			}
+			grants := app.GrantTypes
+			if len(grants) == 0 {
+				grants = []string{"authorization_code", "refresh_token"}
+			}
+			grantJSON, err := json.Marshal(grants)
+			if err != nil {
+				return err
+			}
+			originJSON, err := json.Marshal([]string{})
+			if err != nil {
+				return err
+			}
+			id := app.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			name := app.Name
+			if name == "" {
+				name = app.ClientID
+			}
+			row := domain.App{
+				ID: id, TenantID: tid, ClientID: app.ClientID, Name: name,
+				RedirectURIs: string(redirects), GrantTypes: string(grantJSON),
+				AllowedOrigins: string(originJSON), Status: "active", CreatedAt: now, UpdatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create app %s: %w", app.ClientID, err)
+			}
+			out.Apps++
 		}
 		return nil
 	})

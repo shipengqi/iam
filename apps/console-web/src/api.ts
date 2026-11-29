@@ -1,8 +1,10 @@
-// console-web 的 admin API 客户端。管理端只认 Bearer Token（不走 pages-web 的 SSO Cookie），
-// 且响应统一为 {success,data,error} Envelope。未配置 Token 时页面自动使用演示数据。
+// console-web 的 admin API 客户端（P2-7）：Bearer Token 来自 OIDC 会话
+// （由 oidc.ts 经托管登录页换发），不再手工填写；响应统一为 {success,data,error}。
+// 未登录时页面使用演示数据。
 
 import { requestEnvelope } from "@iam/sdk-js";
 import type { Org, User, Provider, ScimToken } from "./data";
+import { accessToken, isAuthenticated, oidcConfig } from "./oidc";
 
 type Json = Record<string, unknown>;
 
@@ -12,7 +14,6 @@ export interface Connection {
   base: string;
 }
 
-const TOKEN_KEY = "iam_console_token";
 const TENANT_KEY = "iam_console_tenant";
 const BASE_KEY = "iam_console_base";
 
@@ -26,26 +27,26 @@ function stored(key: string): string {
 
 export function readConnection(): Connection {
   return {
-    token: stored(TOKEN_KEY) || import.meta.env.VITE_IAM_CONSOLE_TOKEN || "",
-    tenant: stored(TENANT_KEY) || import.meta.env.VITE_IAM_TENANT || "acme-corp",
+    // token 唯一来源是 OIDC 会话（auth-service 签发），不再支持手工 Token。
+    token: accessToken(),
+    tenant: stored(TENANT_KEY) || oidcConfig().tenant,
     base: stored(BASE_KEY) || import.meta.env.VITE_IAM_ADMIN_BASE || "",
   };
 }
 
 export function saveConnection(next: Connection): void {
-  localStorage.setItem(TOKEN_KEY, next.token.trim());
-  localStorage.setItem(TENANT_KEY, next.tenant.trim() || "acme-corp");
+  // 仅保存非凭据的连接配置（租户 / API 地址）；token 由 oidc.ts 会话管理。
+  localStorage.setItem(TENANT_KEY, next.tenant.trim() || oidcConfig().tenant);
   localStorage.setItem(BASE_KEY, next.base.trim());
 }
 
 export function clearConnection(): void {
-  localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(TENANT_KEY);
   localStorage.removeItem(BASE_KEY);
 }
 
 export function isConnected(): boolean {
-  return readConnection().token.length > 0;
+  return isAuthenticated();
 }
 
 // 管理面 adapter：Bearer Token + X-Tenant-ID；Envelope 解析与错误语义由
