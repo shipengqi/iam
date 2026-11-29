@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -17,9 +18,14 @@ import (
 // GormOrgRepository 实现 OrgRepository。
 // 所有查询通过 Store.Scoped 注入 tenant_id；path 前缀用参数化 LIKE，禁止字符串拼接注入。
 type GormOrgRepository struct {
-	store *db.Store
-	mq    mq.Queue // 可为 nil；租户变更时广播 policy_version 递增
+	store        *db.Store
+	mq           mq.Queue // 可为 nil；策略变更广播（未注入 policyChange 时的兜底）
+	policyChange *policychange.Service
 }
+
+// SetPolicyChange 注入策略变更编排（递增 version + 发带真实 version 的 MQ）。
+// 生产装配必注入；测试可不注入以保持原替身行为。
+func (r *GormOrgRepository) SetPolicyChange(svc *policychange.Service) { r.policyChange = svc }
 
 func NewGormOrgRepository(store *db.Store, q mq.Queue) *GormOrgRepository {
 	return &GormOrgRepository{store: store, mq: q}
@@ -44,9 +50,20 @@ func (r *GormOrgRepository) Create(ctx context.Context, org *domain.Org) error {
 	return nil
 }
 
-// publishPolicyChanged 组织树变化会影响 RBAC 作用域继承；广播使所有 admin 实例失效快照。
+// publishPolicyChanged 组织树变化会影响 RBAC 作用域继承：递增 policy_version
+// 并广播带真实 version 的失效事件。未注入编排时退回旧 MQ 广播（version=1），
+// 仅用于未装配的生产之外的场景。
 func (r *GormOrgRepository) publishPolicyChanged(ctx context.Context, tenantID string, affected ...string) {
-	if r == nil || r.mq == nil || tenantID == "" {
+	if r == nil || tenantID == "" {
+		return
+	}
+	if r.policyChange != nil {
+		if _, err := r.policyChange.Bump(ctx, tenantID, affected...); err != nil {
+			slog.Warn("bump org policy version failed", "error", err, "tenant", tenantID)
+		}
+		return
+	}
+	if r.mq == nil {
 		return
 	}
 	payload, err := json.Marshal(mq.PolicyChangedPayload{

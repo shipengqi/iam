@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -29,6 +30,7 @@ type Router struct {
 	tokenRepo    repository.SCIMTokenRepository
 	abacRepo     repository.ABACPolicyRepository
 	policyEvents *adminauth.PolicyEventPublisher
+	policyChange *policychange.Service
 	analyticsSvc *service.AnalyticsService
 }
 
@@ -69,6 +71,11 @@ func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeC
 // WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
 func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
 	return func(r *Router) { r.policyEvents = publisher }
+}
+
+// WithPolicyChange 注入策略变更编排（递增 version + 广播真实 version）。
+func WithPolicyChange(svc *policychange.Service) RouterOption {
+	return func(r *Router) { r.policyChange = svc }
 }
 
 // WithAnalytics 启用租户运营概览端点。

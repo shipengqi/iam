@@ -15,4 +15,7 @@ type TenantRepository interface {
 	Update(ctx context.Context, t *domain.Tenant) error
 	Delete(ctx context.Context, id string) error
 	ExistsByCode(ctx context.Context, code string) (bool, error)
+	// BumpPolicyVersion 原子递增租户策略版本，返回递增后的值。
+	// 组织/角色/权限/ABAC 策略变更时调用，供各 auth 实例做版本对账。
+	BumpPolicyVersion(ctx context.Context, tenantID string) (int64, error)
 }

@@ -29,9 +29,14 @@ func (r *Router) invalidateABAC(tenantID string, affected ...string) {
 	if tenantID == "" {
 		return
 	}
-	// 策略判定已集中在 auth-service：本地不再持有 Enforcer 快照，
-	// 只需广播 policy.changed 让所有 auth-service 实例重载该租户策略。
-	if r.policyEvents != nil {
+	// 策略判定已集中在 auth-service：递增版本 + 广播带真实版本的 policy.changed，
+	// 让所有 auth-service 实例重载该租户策略（版本对账可用）。
+	if r.policyChange != nil {
+		if _, err := r.policyChange.Bump(context.Background(), tenantID, affected...); err != nil {
+			slog.Warn("bump ABAC policy version failed", "error", err, "tenant", tenantID)
+		}
+	} else if r.policyEvents != nil {
+		// 未注入编排的测试/本地装配：保留只广播的旧行为。
 		if err := r.policyEvents.Publish(context.Background(), tenantID, affected...); err != nil {
 			slog.Warn("publish policy changed event failed", "error", err, "tenant", tenantID)
 		}

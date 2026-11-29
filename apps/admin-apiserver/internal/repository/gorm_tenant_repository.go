@@ -127,3 +127,27 @@ func (r *GormTenantRepository) ExistsByCode(ctx context.Context, code string) (b
 	err = handle.Model(&domain.Tenant{}).Where("code = ?", code).Count(&count).Error
 	return count > 0, err
 }
+
+// BumpPolicyVersion 原子递增 policy_version 并返回新值。
+// 用 SQL 表达式而非读-改-写，避免并发策略变更时版本丢失。
+func (r *GormTenantRepository) BumpPolicyVersion(ctx context.Context, tenantID string) (int64, error) {
+	handle, err := r.handle(ctx)
+	if err != nil {
+		return 0, err
+	}
+	res := handle.Model(&domain.Tenant{}).
+		Where("id = ? AND deleted_at IS NULL", tenantID).
+		UpdateColumn("policy_version", gorm.Expr("policy_version + 1"))
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return 0, ErrNotFound
+	}
+	var version int64
+	if err := handle.Model(&domain.Tenant{}).Where("id = ?", tenantID).
+		Select("policy_version").Scan(&version).Error; err != nil {
+		return 0, err
+	}
+	return version, nil
+}

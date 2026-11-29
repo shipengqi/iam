@@ -13,8 +13,8 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -101,6 +101,17 @@ func (r *memTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, er
 }
 
 type fakeLockoutClearer struct{}
+
+func (r *memTenantRepo) BumpPolicyVersion(_ context.Context, tenantID string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.byID[tenantID]
+	if !ok {
+		return 0, repository.ErrNotFound
+	}
+	t.PolicyVersion++
+	return t.PolicyVersion, nil
+}
 
 func (fakeLockoutClearer) Clear(context.Context, string, string) error { return nil }
 

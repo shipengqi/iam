@@ -15,10 +15,11 @@ import (
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -109,6 +110,11 @@ func main() {
 	userRepo := repository.NewGormUserRepository(store)
 	orgRepo := repository.NewGormOrgRepository(store, queue)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
+	// 策略变更统一编排：递增 tenant.policy_version + 广播带真实版本的 policy.changed。
+	// 组织树 / ABAC / 将来的角色绑定写端点都经此，保证版本对账对 RBAC 变更有效。
+	tenantRepo := repository.NewGormTenantRepository(store)
+	policyChange := policychange.New(tenantRepo, queue)
+	orgRepo.SetPolicyChange(policyChange)
 	// 管理 REST 与 SCIM 共用同一 UserService：作废顺序/失败策略由 platform 深模块持有，
 	// 跨服务投递经 GRPCSink；gRPC 失败或 Revoked:false 伪成功均映射为 503。
 	userSvc := service.NewUserService(userRepo, orgRepo)
@@ -129,12 +135,13 @@ func main() {
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	policyEvents := internalauth.NewPolicyEventPublisher(queue)
 	adminRouter := handler.NewRouter(
-		service.NewTenantService(repository.NewGormTenantRepository(store)),
+		service.NewTenantService(tenantRepo),
 		service.NewOrgService(orgRepo),
 		userSvc,
 		handler.WithAuth(authClient),
 		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
 		handler.WithPolicyEvents(policyEvents),
+		handler.WithPolicyChange(policyChange),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)

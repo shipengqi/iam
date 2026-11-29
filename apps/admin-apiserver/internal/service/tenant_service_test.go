@@ -99,6 +99,17 @@ func (r *memoryTenantRepo) ExistsByCode(ctx context.Context, code string) (bool,
 	return ok, nil
 }
 
+func (r *memoryTenantRepo) BumpPolicyVersion(_ context.Context, tenantID string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.byID[tenantID]
+	if !ok {
+		return 0, repository.ErrNotFound
+	}
+	t.PolicyVersion++
+	return t.PolicyVersion, nil
+}
+
 func TestTenantCreateSuccess(t *testing.T) {
 	svc := service.NewTenantService(newMemoryTenantRepo())
 	got, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "  ACME-Corp  ", Name: "  Acme  ", Domain: "acme.example.com"})
