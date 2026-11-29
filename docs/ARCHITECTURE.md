@@ -202,7 +202,15 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 5. **定时对账**（默认 5 分钟）：比对 DB version 与本地 version，不一致则重载——防止 MQ 丢消息导致永久不一致。
 6. 用户变更（停用、删除、改角色）同样发事件，使各实例清理相关会话与策略缓存。
 
-**落地状态（2026-11-28）**：设计已确认，`packages/go/rbac` 的内存 Enforcer 已有实现与单测，但生产链路尚未接入——当前鉴权仍走 gRPC `ValidateToken` → DB 直读（用户状态 / 实时角色 / 策略版本），**"用户停用立即生效"目前靠 DB 直读保证且已端到端验证**。后续实现需补：`PolicyStore` 的 GORM 生产实现、启动时按租户全量预热、MQ `policy.changed` 消费者调用 `Invalidate`、定时版本对账。
+**落地状态（2026-11-29 更新）**：已全量接入生产，分两条链路——
+
+- **admin-apiserver 管理面鉴权**：`GormPolicyStore`（实现 `PolicyStore`/`OrgTreeStore`/`RoleHierarchyStore`/`ABACPolicyStore`）→ `rbac.NewWithTTL` 内存 Enforcer → `WithABAC` 全局中间件；MQ `policy.changed` 经 `SnapshotFreshness` 调用 `Invalidate`，TTL 兜底。见 HANDOFF §4.12/§4.15。
+- **auth-service gRPC `ValidateToken`**：新增 `rolesnapshot.Service` 进程内角色快照，角色判定从 DB 直读切到快照（按租户缓存 + 30s TTL + MQ `policy.changed` 主动失效 + 加载失败 503 fail-closed）。**用户启用状态仍走 `StateReader` 的 DB 直读**，保留"停用立即生效"这一已验证保证。见 HANDOFF §4.29。
+
+**已知偏差（实现与设计文档的差异，明确记录）**：
+
+- `policy_version` 实际只在租户地域变更与 `TenantConfig` 更新时递增；角色绑定 / 权限 / 组织树变更**不递增**（也无角色写端点）。因此第 2/5 条的"版本对账"对 RBAC 策略变更**不生效**，角色快照的兜底是自身 TTL（30s）+ MQ 失效，而非 version 对账。租户配置的版本对账仍有效（`tenantadmission`）。
+- MQ `policy.changed` payload 的 `Version` 目前硬编码 1，消费者只读 `Type`/`TenantID`，未做增量 `addPolicy/removePolicy`——失效走全量重载该租户快照。
 
 **已确认的权衡（2026-11-28）**：RBAC 策略内存化切换后，用户停用 / 角色变更将从当前的实时生效退化为 **MQ 秒级最终一致**，此退化**可接受**。实现时可选保留 `UserActive` 走 DB / Redis 短路以缩小不一致窗口（非阻塞）；角色与权限判定改由进程内 Enforcer 承担，不合并 token 中的旧角色。
 

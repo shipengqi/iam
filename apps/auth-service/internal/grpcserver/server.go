@@ -54,6 +54,13 @@ type StateReader interface {
 	RolesForUser(ctx context.Context, tenantID, userID string) ([]string, error)
 }
 
+// RoleSnapshot 是进程内角色快照的 seam（由 rolesnapshot.Service 实现）。
+// 只有 RolesFor 一个方法：ValidateToken 的角色判定从 DB 直读切到它，
+// 用户状态（UserActive）仍走 StateReader 的 DB 直读，保留停用即时生效。
+type RoleSnapshot interface {
+	RolesFor(ctx context.Context, tenantID, userID string) ([]string, error)
+}
+
 // LockoutClearer 清除单个失败计数 key（由 lockout.Service 实现）。
 type LockoutClearer interface {
 	Clear(ctx context.Context, key string) error
@@ -74,7 +81,12 @@ type Server struct {
 	admission    tenantadmission.TenantAdmission
 	lockouts     LockoutClearer
 	lockoutUsers LockoutUserReader
+	roles        RoleSnapshot
 }
+
+// SetRoleSnapshot 注入进程内角色快照；nil 时 ValidateToken 退回 StateReader DB 直读。
+// 生产 main 必须显式注入以启用策略内存化；测试可不注入以保持既有替身行为。
+func (s *Server) SetRoleSnapshot(r RoleSnapshot) { s.roles = r }
 
 // SetLockout 注入解锁依赖；nil 属装配遗漏，ClearLockout 会返回 Unavailable，
 // 不会静默返回成功（admin 解锁不能假成功）。
@@ -185,6 +197,7 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 
 	roles := claims.Roles
 	if s.states != nil {
+		// 用户状态仍走权威 DB 直读：停用立即生效是已验证的安全保证，不随内存化退化。
 		active, err := s.states.UserActive(ctx, tenantID, claims.Subject)
 		if err != nil {
 			slog.Error("grpc validate: user status lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
@@ -193,12 +206,19 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		if !active {
 			return invalid(CodeUserDisabled)
 		}
-		// 角色以数据库为准，不合并 token 中的旧角色，避免撤销角色后仍可越权。
+	}
+
+	// 角色以权威读模型为准，不合并 token 中的旧角色，避免撤销角色后仍可越权。
+	// 注入快照时走进程内策略快照（ARCHITECTURE §6.3 内存化）；否则退回 DB 直读。
+	// 两条路径的任何错误都 fail-closed，绝不降级用 token 里的旧角色放行。
+	if s.roles != nil {
+		roles, err = s.roles.RolesFor(ctx, tenantID, claims.Subject)
+	} else if s.states != nil {
 		roles, err = s.states.RolesForUser(ctx, tenantID, claims.Subject)
-		if err != nil {
-			slog.Error("grpc validate: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
-			return invalid(CodeStateUnavailable)
-		}
+	}
+	if err != nil {
+		slog.Error("grpc validate: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
+		return invalid(CodeStateUnavailable)
 	}
 
 	return &authpb.ValidateTokenResponse{

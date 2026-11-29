@@ -26,6 +26,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/rolesnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -34,6 +35,7 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
@@ -198,9 +200,38 @@ func main() {
 		logger.Error("configure grpc credentials failed", "error", err)
 		os.Exit(1)
 	}
+	// 角色快照：ValidateToken 的角色判定从 DB 直读切到进程内快照（ARCHITECTURE §6.3）。
+	// 用户启用状态仍走 GormStateReader 的 DB 直读，保留「停用立即生效」。
+	ttlSeconds := 30
+	if parsed, perr := strconv.Atoi(env("POLICY_CACHE_TTL_SECONDS", "30")); perr == nil && parsed > 0 {
+		ttlSeconds = parsed
+	}
+	policyTTL := time.Duration(ttlSeconds) * time.Second
+	roleSnapshots := rolesnapshot.New(rolesnapshot.NewGormSource(store), policyTTL)
+	// MQ policy.changed 主动失效：role_bindings / 权限 / 组织变更经 admin 广播，
+	// auth 各实例订阅后清对应租户快照。TTL 是失效消息丢失时的兜底。
+	mqDriver := env("MQ_DRIVER", "memory")
+	queue, err := mq.Open(mqDriver)
+	if err != nil {
+		logger.Error("open queue failed", "driver", mqDriver, "error", err)
+		os.Exit(1)
+	}
+	defer queue.Close()
+	subCtx, subCancel := context.WithCancel(context.Background())
+	defer subCancel()
+	if err := queue.Subscribe(subCtx, "policy", env("AUTH_INSTANCE_ID", "iam-auth"), func(_ context.Context, ev mq.Event) error {
+		if ev.Type == mq.EventPolicyChanged && ev.TenantID != "" {
+			roleSnapshots.Invalidate(ev.TenantID)
+		}
+		return nil
+	}); err != nil {
+		logger.Warn("subscribe policy events failed", "error", err)
+	}
+
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
 	// 与 HTTP 链路共享同一个 Service 实例：准入不再可选，pv 也只有一个来源。
 	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
+	authImpl.SetRoleSnapshot(roleSnapshots)
 	// 管理员解锁走同一把锁：清 userID key + 全部 identifier key，与登录侧共用 Service。
 	authImpl.SetLockout(lockouts, userStore)
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)

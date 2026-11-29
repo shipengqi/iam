@@ -624,10 +624,24 @@ round2/round3 的 1–20 号候选落地后，HANDOFF 里仍散落着若干「�
 
 **验证**：每项的反向验证均按预期变红后逐字节撤销（空租户放行 / 不建 memo / 抹掉 error_code / 吞掉守卫 / intent 拼错 / 删 503 态 / 删 Cookie 写入）。auth 17 包、admin 7 包 build/vet/test（含 PG 真库）全绿；pages-web 6、console-web 17 用例与 typecheck 全绿。
 
-**仍未完成（需外部输入，不属于纯工程增量）**：
+**真实凭据联调（环境依赖，非代码缺口）**：阿里云短信/邮件、微信/支付宝、SMTP 只做了协议层 httptest，真实账号密钥未提供。用户已确认接受协议层测试，此项结案。
 
-- **RBAC 策略内存化接入生产链路**：用户已确认「进程内 Casbin + MQ 失效 + 版本对账」的一致性退化可接受，但生产 `ValidateToken` 仍是 gRPC → DB 直读（用户停用即时生效靠它保证）。接入会改变鉴权链路，需明确确认后单独做。
-- **真实凭据联调**：阿里云短信/邮件、微信/支付宝、SMTP 只做了协议层 httptest，真实账号密钥未提供。
+---
+
+### 4.29 已完成：RBAC 策略内存化接入 gRPC ValidateToken（2026-11-29）
+
+经核实，admin 侧内存化早已落地（`main.go:114` 构造 `rbac.NewWithTTL`，`router.go:66` 全局挂 `RequireABACPermission`，MQ 经 `SnapshotFreshness` 调 `Invalidate`）。真正缺的是 auth-service 的 gRPC `ValidateToken` 仍走 DB 直读——本轮补齐。
+
+**实现**：
+
+- 新增 `internal/rolesnapshot` deep module：按租户缓存「用户→角色 code」快照，`RolesFor` 单 seam。TTL 兜底（默认 30s，env `POLICY_CACHE_TTL_SECONDS`）+ `Invalidate(tenantID)` 供 MQ 主动失效；同租户并发加载合并为一次（singleflight）；加载失败返回精确 503 `*APIError`，**不降级用 token 里的旧角色**；用户无角色是合法空结果，与加载失败严格区分。
+- `GormSource` 一次查全租户 `role_bindings` + `roles`（code 而非 ID、软删角色跳过、租户隔离），替代逐用户 N 次查询。
+- `grpcserver.Server` 新增 `SetRoleSnapshot`（setter 模式，`NewServer` 签名不变、测试基建零改动）。ValidateToken 的角色判定优先走快照，未注入时退回 `StateReader` DB 直读。**用户启用状态（UserActive）始终走 DB 直读**——"停用立即生效"是已验证保证，不随内存化退化（ARCHITECTURE §6.3 允许此短路）。
+- main.go 装配：`mq.Open(env("MQ_DRIVER","memory"))` → 订阅 `policy` topic（`AUTH_INSTANCE_ID` 消费组）→ `EventPolicyChanged` 时 `Invalidate(ev.TenantID)`。TTL 是失效消息丢失时的兜底。
+
+**设计偏差（已写入 ARCHITECTURE §6.3）**：`policy_version` 实际只在地域/租户配置变更时递增，角色绑定/权限/组织树变更不递增（且无角色写端点），因此设计的「版本对账」对 RBAC 策略变更无效——角色快照的兜底是自身 TTL + MQ 失效，而非 version 对账；租户配置的 version 对账仍由 `tenantadmission` 负责。MQ payload 的 `Version` 目前硬编码 1、消费者只读 Type/TenantID，失效走全量重载而非增量 addPolicy。
+
+**验证**：module 7 条（复用/失效重载/租户隔离/失败 503 不泄漏底层/空角色合法/8 路并发仅 1 次加载/TTL 过期）；ValidateToken 集成 3 条（角色来自快照且 DB RolesForUser 零调用、快照失败 fail-closed 不用 token 旧角色、停用用户仍走 DB 直读）；`GormSource` PG + MySQL 双库真库（自建夹具含软删角色跳过）；main_wiring 装配断言。三次反向验证（不注入快照 / 失败降级空角色 / Invalidate 不删）全部变红并撤销。auth 18 包 + admin 7 包 build/vet/test + 跨模块编译全绿。
 
 ---
 
@@ -768,6 +782,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | IdP/SCIM 迁移 | `migrations/{postgres,mysql}/000004_federation_scim.*` |
 | 配置加密 | `packages/go/platform/secret/secret.go` |
 | RBAC 生产存储 / 授权中间件 | `apps/admin-apiserver/internal/repository/gorm_policy_store.go`、`internal/auth/rbac_middleware.go` |
+| gRPC 角色快照 / 内存化 | `apps/auth-service/internal/rolesnapshot/{snapshot,gorm_source}.go`、`internal/grpcserver/server.go`（`SetRoleSnapshot`） |
 | gRPC TLS / 健康检查 / 容错 | `apps/auth-service/internal/grpcserver/credentials.go`、`apps/admin-apiserver/internal/auth/{credentials,health,resilient}.go` |
 | ABAC 条件引擎与决策 | `packages/go/rbac/abac.go` |
 | ABAC 存储 / 中间件 / 端点 | `apps/admin-apiserver/internal/repository/{abac_repository,memory_abac_repository}.go`、`internal/auth/rbac_middleware.go`、`internal/handler/abac_handler.go` |

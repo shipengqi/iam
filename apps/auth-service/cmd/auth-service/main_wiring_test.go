@@ -112,3 +112,25 @@ func TestMainWiresSingleAdmissionInstance(t *testing.T) {
 		}
 	}
 }
+
+// TestMainWiresRoleSnapshot 防止生产 main.go 漏注入角色快照或漏订阅失效消息。
+// 两者缺一都会让 §6.3 的内存化退化为「永不失效的陈旧快照」，比 DB 直读更危险。
+func TestMainWiresRoleSnapshot(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+	for _, pattern := range []string{
+		`rolesnapshot\.New\(`,
+		`rolesnapshot\.NewGormSource\(`,
+		`SetRoleSnapshot\(roleSnapshots\)`,
+		`queue\.Subscribe\([^\n]*"policy"`,
+		`roleSnapshots\.Invalidate\(`,
+		`mq\.EventPolicyChanged`,
+	} {
+		if !regexp.MustCompile(pattern).MatchString(text) {
+			t.Fatalf("main.go missing role snapshot wiring: %s", pattern)
+		}
+	}
+}
