@@ -111,12 +111,35 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - `packages/ui`：`ThemeMode / BrandTheme` 类型、`applyTheme()` CSS 变量注入、`watchSystemTheme()`。`packages/sdk-js`：品牌/配置读取、登录/注册/SSO/验证码 API、OIDC PKCE 授权 URL。
 - `apps/pages-web`：登录、注册、忘记密码、MFA 四个页面；`BrandShell` 品牌壳；`Captcha` 组件同时支持字符图与点选行为图（含坐标读数、键盘输入无障碍模式、换一张），移动端品牌区折叠为顶部块。
 - 后端配套：`GET /api/v1/public/tenants/{tenant}/branding`、`GET /api/v1/public/tenants/{tenant}/config`；登录端点支持 `captcha_mode / captcha_x / captcha_y`，接入 `BehaviorGenerator.Verify`。
-- 占位端点：`POST /api/v1/auth/forgot-password` 当前只返回统一成功文案（未接邮件 Provider）；`POST /api/v1/auth/mfa/verify` 明确返回“尚未接入”，避免前端 404。
+- ~~占位端点：`POST /api/v1/auth/forgot-password` 当前只返回统一成功文案（未接邮件 Provider）；`POST /api/v1/auth/mfa/verify` 明确返回“尚未接入”，避免前端 404。~~ **已完成，见 §3.4 / §3.5**（2026-11-29）。
 - `pnpm-workspace.yaml` 允许 esbuild 构建脚本；`vite.config.ts` 把 `/api`、`/oauth2`、`/.well-known` 代理到 auth-service `:18080`。
 
 ### 3.3 验证
 
 `pnpm typecheck` / `pnpm build` 全通过；真实浏览器截图验证 light/dark、桌面/移动、字符/点选验证码均正常。行为验证码的 base64 图片已做 `data:` 前缀归一化（go-captcha 返回的是裸 base64）。
+
+### 3.4 已完成：找回密码全链路（2026-11-29）
+
+补齐原占位端点 `POST /api/v1/auth/forgot-password`，并新增 `POST /api/v1/auth/reset-password`：
+
+- **一次性令牌**：`apps/auth-service/internal/passwordreset/{store,service}.go`。32 字节随机令牌仅以 SHA-256 摘要入 Redis（key `iam:password-reset:{tenant}:{hash}`），`GetDel` 原子消费杜绝重放，TTL 15 分钟（符合 §16.3）；另有 `MemoryStore` 供测试。
+- **防账号枚举**：`RequestReset` 对不存在 / 停用 / 无邮箱账号一律静默返回成功；发信失败也不向客户端暴露账号存在性。
+- **发信**：auth-service 装配 `mail.Mailer`——env `SMTP_HOST` 非空时用 `SMTPMailer`（`SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_TLS`），否则 `NoopMailer`。重置链接指向 `{PAGES_BASE_URL}/reset-password?tenant_id=…&token=…`（默认 `http://localhost:5173`）。
+- **改密与即时失效**：`Reset` 按租户 `PasswordPolicy` 校验强度（复用 `usecase.ValidatePassword`），bcrypt cost 12 写回 `users.password_hash`（新增 `GormUserStore.UpdatePasswordHash`，每次重建 scoped 句柄避免 WHERE 污染）；成功后调 `RevocationStore.RevokeUser` + `sso.Store.DeleteUserSessions`，此前签发的所有 token / 会话立即失效。
+- **前端**：`packages/sdk-js` 新增 `resetPassword(token, password)`；`pages-web` 新增 `/reset-password` 页（token 缺失提示、两次密码一致性校验、成功后回登录），补齐 zh-CN / en-US 文案。
+- **测试**：Service 层（发信 / 防枚举 / 令牌一次性 / 弱密码拒绝 / 改密撤销）、handler 层（端点 200 / 租户头校验 / 全链路改密），全 10 个 Go 模块 build/vet/test 与 `pnpm typecheck/build` 通过。
+- **限制**：未做真实 SMTP 账号发信验证（无凭据）；令牌存 Redis，Redis 故障时请求返回错误（fail closed）。
+
+### 3.5 已完成：MFA 全链路校验（2026-11-29）
+
+补齐原占位端点 `POST /api/v1/auth/mfa/verify`，并新增 `POST /api/v1/auth/mfa/enroll`：
+
+- **生产密钥存储**：`apps/auth-service/internal/mfa/redis_secret_store.go` 实现 `SecretStore`（key `iam:mfa:{tenant}:{user}`，长期有效），恢复码消费用 `WATCH` 乐观锁防并发重用；`Delete` 供解绑。
+- **主体解析**：`handler.NewMFASubject(sso.Store)` 要求有效 SSO Cookie（`iam_sso`）+ `X-Tenant-ID`，信任级别与 WebAuthn `currentUser` 一致；伪造/缺失会话返回 401。
+- **端点**：`verify` 校验 TOTP（pquerna/otp，±30s）或一次性恢复码，错误码映射 `ErrNotEnrolled`→404、`ErrInvalidCode`→400；`enroll` 为已登录用户生成密钥 + `otpauth://` provisioning URI + 8 个恢复码。`Router.SetMFA(manager, subject)` 注入，未注入时仍明确提示未接入（向后兼容旧测试）。
+- **前端**：`sdk-js` 的 `verifyMfa(code)` 改为只传 code（恢复码走同一 `code` 字段由后端识别），新增 `enrollMfa()` 与 `MfaEnrollment` 类型；MFA 页无需改动即可用。
+- **装配与测试**：`main.go` 创建 `mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))` 并注入；handler 接线测试覆盖 SSO 会话 → 绑定 → 生成真实 TOTP → 校验通过 → 错误码拒绝 → 无会话 401。全量回归通过。
+- **范围说明**：本次接入的是「已登录态二次校验 / 绑定」（step-up 语义），不改变登录主链路；登录时强制 MFA 的挑战态（`needs_mfa` + pending challenge）仍需后续接入 `AuthUsecase.Login`、`ssoLogin` 与前端跳转。
 
 ---
 
@@ -334,6 +357,26 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - 定位：这是**地域亲和与数据驻留的代码基础**；跨区数据复制、全局流量调度与故障切换属于部署拓扑，需结合具体云厂商与合规要求另行设计。
 - 测试：租户地域格式校验、PG/MySQL 双方言配置读取器跨地域拒绝与未绑定租户放行。
 
+### 4.19 console-web 前端实现与后端缺口（2026-11-29）
+
+**前端已完成**：`apps/console-web` 按 `docs/console-web-design.html` 落 React 实现（11 个管理页 + 加载/空/失败/无权限状态），共用 56px 顶栏 + 200px 左导航 + 作用域栏外壳，Apple token、light/dark 主题与移动端横向导航。默认使用演示数据；顶栏「演示数据」chip 可填入 Bearer Token / 租户 / API 地址切换真实 admin API。真实模式下列表与已实现端点走后端，其余操作明确保留本地状态并提示后端缺口，不伪装成已持久化。
+
+**已接线的真实端点**（Envelope `{success,data,error}` 解包，Bearer 鉴权）：`GET /api/v1/orgs`、`GET /api/v1/users`、`GET /api/v1/identity-providers`、`GET /api/v1/scim-tokens`、`GET /api/v1/analytics/overview`；写操作已接 `POST /api/v1/orgs`、`DELETE /api/v1/orgs/:id`、`POST /api/v1/users`、`PATCH /api/v1/users/:id/status`、`PUT /api/v1/users/:id/orgs`、`DELETE /api/v1/users/:id`、`PUT/DELETE /api/v1/identity-providers/:key`、`POST/DELETE /api/v1/scim-tokens`。本地开发 vite 已把 `/api` 代理到 `127.0.0.1:8081`，生产需网关同域转发 `/api/v1`。
+
+**后端缺口（前端已用本地状态占位，按优先级）**：
+
+1. **P0 角色与权限**：零端点。缺角色 CRUD/列表、权限点 CRUD/列表、`role_permissions` 绑定/解绑、用户-角色绑定与继承、数据范围（如 `DEPT_AND_CHILD`）。`domain.Role`/`Permission`/`RoleBinding` 已有结构体，`000001` 未建 `role_permissions` 表，`gorm_policy_store.go` 只有只读策略组装。设计稿角色详情的权限勾选与成员绑定因此只能本地演示。
+2. **P0 鉴权与跨域**：admin 中间件只认 `Authorization: Bearer`，不读 SSO Cookie；CORS 中间件全仓缺失。console-web 作为独立域名会跨域被拦，当前依赖同域网关/本地代理；若要直连需后端补 CORS。租户配置类端点还需 superadmin，普通租户管理员访问 `/api/v1/tenants/:id/config` 会 403。
+3. **P1 应用与品牌**：应用 CRUD/回调管理零端点（`domain.App` 仅被 auth-service 内部读取）；品牌只有公开只读 `/api/v1/public/tenants/:tenant/branding`，缺草稿保存与发布写入端点。
+4. **P1 审计查询**：缺审计日志列表/筛选/导出端点，现仅 `analytics/overview` 聚合计数；设计稿的审计表与 CSV 导出为本地实现。
+5. **P1 用户增强**：`GET /api/v1/users` 无搜索/状态过滤参数；`POST /api/v1/users/:id/password` 需要旧密码，管理员无法重置；缺强制下线/活动会话查询。用户详情的角色、组织名称需前端另行拼接或后端补齐。
+6. **P2 组织计数**：`GET /api/v1/orgs` 返回裸数组且无 total/成员数/子组织数/角色绑定数，设计稿作用域栏计数在真实模式下为 0。建议列表端点返回 `{items,total}` 并带聚合计数。
+7. **P2 身份来源与 Webhook**：IdP 缺单条 GET、测试连接与最近使用字段；config 返回明文（ AES-256-GCM 加解密已做，但响应面需评估）；Webhook 数据模型存在但 CRUD/测试端点全缺。
+8. **P2 策略字段**：`TenantConfig` 无会话策略（single/multi）、最大在线数、空闲超时、验证码模式、密码重用次数/黑名单、策略版本号；设计稿策略页表单当前为本地状态，保存未调用 `PUT /api/v1/tenants/:id/config`。
+9. **P3 概览字段**：`analytics/overview` 无组织数/应用数/待处理/最近活动，前端用已有本地数据占位。
+
+**请求体注意**：admin handler 使用 `DisallowUnknownFields()`，前端多传字段会 400；新增端点需与前端视图模型字段对齐（或在客户端做字段裁剪）。
+
 ---
 
 ## 五、环境与常用命令
@@ -416,6 +459,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 
 - 本地凭据：PG 用户 `admin` 密码 `Aa123456`，库 `iam`；MySQL 容器为 root 密码 `iam_dev`（`docker-compose.yml` 的 `MYSQL_ROOT_PASSWORD`），库 `iam`；Redis 无密码。
 - MySQL 镜像 `mysql:latest` 已在 `docker-compose.dev.yml` 覆盖。
+- 找回密码 / MFA 相关 env：`SMTP_HOST`（空则用 `NoopMailer`，不发信）、`SMTP_PORT`（默认 587）、`SMTP_USER` / `SMTP_PASSWORD`、`SMTP_FROM`（默认 `noreply@localhost`）、`SMTP_TLS`（`true` 启用）、`PAGES_BASE_URL`（重置链接根地址，默认 `http://localhost:5173`）。MFA 密钥存 Redis，无新增 env。
 
 ---
 
@@ -430,6 +474,8 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | 双模式验证码 | `apps/auth-service/internal/captcha/{challenge,image_generator,behavior_generator}.go` |
 | OIDC（jwx) | `apps/auth-service/internal/oidc/{keys,verify,flow}.go` |
 | Token 即时撤销 | `apps/auth-service/internal/oidc/revocation.go`、`apps/auth-service/internal/handler/revocation_handler_test.go` |
+| 找回密码 | `apps/auth-service/internal/passwordreset/{store,service}.go`、`internal/handler/router.go`、`apps/pages-web/src/pages/ResetPassword.tsx` |
+| MFA 绑定与校验 | `apps/auth-service/internal/mfa/{totp,redis_secret_store}.go`、`internal/handler/mfa.go`、`packages/sdk-js/src/index.ts` |
 | 管理面撤销适配 | `apps/admin-apiserver/internal/auth/revoker.go` |
 | Gin Router（auth） | `apps/auth-service/internal/handler/{router,oidc_handler,captcha_router}.go` |
 | Gin Router（admin） | `apps/admin-apiserver/internal/handler/router.go` |

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -16,10 +17,22 @@ import (
 
 // Router 注册认证端点（基于 Gin）。
 type Router struct {
-	engine    *gin.Engine
-	auth      *usecase.AuthUsecase
-	generator *captcha.Generator
-	captchas  captcha.Store
+	engine        *gin.Engine
+	auth          *usecase.AuthUsecase
+	generator     *captcha.Generator
+	captchas      captcha.Store
+	passwordReset *passwordreset.Service
+	mfa           mfaVerifier
+	mfaSubject    mfaSubjectResolver
+}
+
+// SetPasswordReset 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
+func (r *Router) SetPasswordReset(svc *passwordreset.Service) { r.passwordReset = svc }
+
+// SetMFA 注入真实 MFA 校验器与主体解析；未注入时 verify 端点明确提示未接入。
+func (r *Router) SetMFA(v mfaVerifier, subject mfaSubjectResolver) {
+	r.mfa = v
+	r.mfaSubject = subject
 }
 
 func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store) *Router {
@@ -40,7 +53,9 @@ func (r *Router) routes() {
 	r.engine.POST("/api/v1/auth/login", r.login)
 	r.engine.POST("/api/v1/auth/register", r.register)
 	r.engine.POST("/api/v1/auth/forgot-password", r.forgotPassword)
+	r.engine.POST("/api/v1/auth/reset-password", r.resetPassword)
 	r.engine.POST("/api/v1/auth/mfa/verify", r.verifyMfa)
+	r.engine.POST("/api/v1/auth/mfa/enroll", r.enrollMfa)
 	r.engine.GET("/api/v1/auth/captcha", r.getCaptcha)
 }
 
@@ -106,10 +121,14 @@ func (r *Router) register(c *gin.Context) {
 	response.Created(w, map[string]any{"user_id": u.ID})
 }
 
-// forgotPassword 是托管页面找回密码流程的占位端点。
-// 真正发信需接通知 Provider；当前统一返回成功，避免账号枚举。
+// forgotPassword 触发重置邮件。无论账号是否存在都返回统一成功文案，防账号枚举。
 func (r *Router) forgotPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in struct {
 		Identifier string `json:"identifier"`
 	}
@@ -121,13 +140,40 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
 		return
 	}
+	if r.passwordReset != nil {
+		if err := r.passwordReset.RequestReset(ctx, in.Identifier); err != nil {
+			response.Fail(w, err)
+			return
+		}
+	}
 	response.OK(w, map[string]string{"message": "如果账号存在，重置链接已发送"})
 }
 
-// verifyMfa 明确标记后端校验尚未接入，托管页面可据此展示错误而不是 404。
-func (r *Router) verifyMfa(c *gin.Context) {
-	response.Fail(c.Writer, response.NewAPIError(response.CodeInternal,
-		"MFA verification is not connected yet", map[string]string{"next": "wire mfa.Manager.SecretStore"}))
+// resetPassword 消费一次性令牌并按租户密码策略改密，成功后撤销该用户全部 token 与会话。
+func (r *Router) resetPassword(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.passwordReset == nil {
+		response.Fail(w, response.NewAPIError(response.CodeInternal, "password reset is not configured", nil))
+		return
+	}
+	if err := r.passwordReset.Reset(ctx, in.Token, in.Password); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]string{"message": "密码已重置，请重新登录"})
 }
 
 func (r *Router) getCaptcha(c *gin.Context) {

@@ -13,12 +13,13 @@ import { BrandShell } from "./components/BrandShell";
 import { LoginPage } from "./pages/Login";
 import { RegisterPage } from "./pages/Register";
 import { ForgotPasswordPage } from "./pages/ForgotPassword";
+import { ResetPasswordPage } from "./pages/ResetPassword";
 import { MfaPage } from "./pages/Mfa";
 import { PasskeyPage } from "./pages/Passkey";
 import { I18nProvider } from "./i18n";
 import type { PageKey } from "./types";
 
-const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "mfa", "passkey"];
+const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "reset-password", "mfa", "passkey"];
 
 function currentPage(): PageKey {
   const params = new URLSearchParams(window.location.search);
@@ -112,6 +113,7 @@ export function App() {
       >
         {page === "register" ? <RegisterPage {...pageProps} /> : null}
         {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
+        {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
         {page === "mfa" ? <MfaPage {...pageProps} /> : null}
         {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
         {page === "login" ? <LoginPage {...pageProps} /> : null}

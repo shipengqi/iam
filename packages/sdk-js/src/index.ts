@@ -61,6 +61,12 @@ export interface WebAuthnCredentialInfo {
   sign_count: number;
 }
 
+export interface MfaEnrollment {
+  secret: string;
+  provision_uri: string;
+  recovery_codes: string[];
+}
+
 interface Envelope<T> {
   success: boolean;
   data?: T;
@@ -156,11 +162,22 @@ export class IAMClient {
     });
   }
 
-  verifyMfa(code: string, recovery = false): Promise<{ verified: boolean }> {
+  resetPassword(token: string, password: string): Promise<{ message: string }> {
+    return this.request("/api/v1/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    });
+  }
+
+  verifyMfa(code: string, _recovery = false): Promise<{ verified: boolean }> {
     return this.request("/api/v1/auth/mfa/verify", {
       method: "POST",
-      body: JSON.stringify({ code, recovery }),
+      body: JSON.stringify({ code }),
     });
+  }
+
+  enrollMfa(): Promise<MfaEnrollment> {
+    return this.request("/api/v1/auth/mfa/enroll", { method: "POST", body: JSON.stringify({}) });
   }
 
   webAuthnRegisterBegin(): Promise<WebAuthnCeremony> {

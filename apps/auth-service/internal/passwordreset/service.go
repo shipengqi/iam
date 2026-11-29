@@ -1,0 +1,190 @@
+package passwordreset
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// UserReader / UserWriter 只取重置流程需要的能力，便于测试桩实现。
+type UserReader interface {
+	GetByID(ctx context.Context, id string) (*domain.User, error)
+	GetByEmail(ctx context.Context, email string) (*domain.User, error)
+	GetByPhone(ctx context.Context, phone string) (*domain.User, error)
+	GetByUsername(ctx context.Context, username string) (*domain.User, error)
+}
+
+type UserWriter interface {
+	UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error
+}
+
+// Revoker 撤销该用户此前签发的所有 token（oidc.RevocationStore 的子集）。
+type Revoker interface {
+	RevokeUser(ctx context.Context, tenantID, userID string, ttl time.Duration) error
+}
+
+// SessionDeleter 删除该用户的所有 SSO Session（sso.Store 的子集）。
+type SessionDeleter interface {
+	DeleteUserSessions(ctx context.Context, tenantID, userID string) error
+}
+
+// Service 编排找回密码：发信、重置、撤销。
+type Service struct {
+	users      UserReader
+	writer     UserWriter
+	store      Store
+	mailer     mail.Mailer
+	configs    usecase.ConfigReader
+	revoker    Revoker
+	sessions   SessionDeleter
+	pagesURL   string // 托管页面根地址，用于拼重置链接
+	resetPath  string // 页面内重置路由
+	ttl        time.Duration
+}
+
+func NewService(
+	users UserReader, writer UserWriter, store Store, mailer mail.Mailer,
+	configs usecase.ConfigReader, revoker Revoker, sessions SessionDeleter, pagesURL string,
+) *Service {
+	if mailer == nil {
+		mailer = &mail.NoopMailer{}
+	}
+	if strings.TrimSpace(pagesURL) == "" {
+		pagesURL = "http://localhost:5173"
+	}
+	return &Service{
+		users: users, writer: writer, store: store, mailer: mailer,
+		configs: configs, revoker: revoker, sessions: sessions,
+		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password",
+		ttl: DefaultTTL,
+	}
+}
+
+// SetTTL 调整令牌有效期（测试用）。
+func (s *Service) SetTTL(ttl time.Duration) { if ttl > 0 { s.ttl = ttl } }
+
+// RequestReset 请求重置。无论账号是否存在、是否有邮箱，都返回 nil —— 防账号枚举。
+// 发信失败只记录并返回 nil；只有 store 故障等系统错误才向上暴露。
+func (s *Service) RequestReset(ctx context.Context, identifier string) error {
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
+		return response.NewAPIError(response.CodeValidation, "identifier is required", nil)
+	}
+	tenantID, _ := domain.TenantIDFromContext(ctx)
+
+	user, err := s.resolveUser(ctx, identifier)
+	if err != nil || user == nil || user.Status != "active" || user.Email == "" {
+		return nil // 防枚举：不存在/停用/无邮箱一律静默
+	}
+
+	token, err := newToken()
+	if err != nil {
+		return err
+	}
+	if err := s.store.Save(ctx, tenantID, HashToken(token), user.ID, s.ttl); err != nil {
+		return err
+	}
+
+	link := s.pagesURL + s.resetPath + "?tenant_id=" + url.QueryEscape(tenantID) + "&token=" + url.QueryEscape(token)
+	body := fmt.Sprintf(
+		`<div style="font-family:-apple-system,Segoe UI,sans-serif;max-width:520px;margin:auto;padding:24px;color:#1d1d1f">`+
+			`<h2>重置你的密码</h2><p>我们收到了针对该账号的密码重置请求。请在 %d 分钟内点击下面的链接完成重置：</p>`+
+			`<p><a href="%s" style="color:#0071e3">重置密码</a></p>`+
+			`<p style="color:#86868b;font-size:13px">如果你没有发起此请求，请忽略这封邮件，你的密码不会被修改。</p></div>`,
+		int(s.ttl.Minutes()), link,
+	)
+	// 发信失败不向客户端暴露账号存在性；令牌仍有效，可在页面重试。
+	_ = s.mailer.Send(ctx, mail.Message{
+		To: []string{user.Email}, Subject: "重置你的 IAM 密码", Body: body,
+	})
+	return nil
+}
+
+// Reset 消费一次性令牌并按租户密码策略改密，成功后撤销该用户全部 token 与会话。
+func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
+	token = strings.TrimSpace(token)
+	if token == "" || newPassword == "" {
+		return response.NewAPIError(response.CodeValidation, "token and password are required", nil)
+	}
+	tenantID, _ := domain.TenantIDFromContext(ctx)
+
+	userID, err := s.store.Take(ctx, tenantID, HashToken(token))
+	if err != nil {
+		if errors.Is(err, ErrInvalidToken) {
+			return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
+		}
+		return err
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil || user == nil || user.Status != "active" {
+		return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
+	}
+
+	cfg := domain.DefaultTenantConfig()
+	if s.configs != nil {
+		if loaded, e := s.configs.GetConfig(ctx, tenantID); e == nil {
+			cfg = loaded
+		}
+	}
+	if err := usecase.ValidatePassword(newPassword, cfg.Password); err != nil {
+		return err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
+	if err != nil {
+		return err
+	}
+	if err := s.writer.UpdatePasswordHash(ctx, tenantID, user.ID, string(hash)); err != nil {
+		return err
+	}
+	// 重置成功：此前签发的所有 token 与会话立即失效，避免被盗账号继续在线。
+	_ = s.revoker.RevokeUser(ctx, tenantID, user.ID, 0)
+	_ = s.sessions.DeleteUserSessions(ctx, tenantID, user.ID)
+	return nil
+}
+
+func (s *Service) resolveUser(ctx context.Context, identifier string) (*domain.User, error) {
+	var (
+		user *domain.User
+		err  error
+	)
+	switch {
+	case strings.Contains(identifier, "@"):
+		user, err = s.users.GetByEmail(ctx, strings.ToLower(identifier))
+	case isPhone(identifier):
+		user, err = s.users.GetByPhone(ctx, identifier)
+	default:
+		user, err = s.users.GetByUsername(ctx, identifier)
+	}
+	return user, err
+}
+
+func isPhone(s string) bool {
+	if len(s) < 7 || len(s) > 20 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func newToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}

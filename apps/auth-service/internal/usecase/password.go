@@ -24,6 +24,11 @@ func sha(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// ValidatePassword 按租户密码策略校验口令，供注册与找回密码流程共用。
+func ValidatePassword(password string, policy domain.PasswordPolicy) error {
+	return validatePassword(password, policy)
+}
+
 func validatePassword(password string, policy domain.PasswordPolicy) error {
 	runes := []rune(password)
 	if len(runes) < policy.MinLength || len(runes) > policy.MaxLength {

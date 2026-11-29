@@ -64,6 +64,22 @@ func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 	return scoped.Create(u).Error
 }
 
+// UpdatePasswordHash 更新登录口令哈希（找回密码流程使用）。
+// 每次重新获取 scoped 句柄，避免复用带条件的 GORM 句柄污染 WHERE。
+func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
+	scoped, err := s.store.Scoped(ctx)
+	if err != nil { return err }
+	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
+		Updates(map[string]any{"password_hash": passwordHash})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errNotFound
+	}
+	return nil
+}
+
 var (
 	_ UserReader = (*GormUserStore)(nil)
 	_ UserWriter = (*GormUserStore)(nil)

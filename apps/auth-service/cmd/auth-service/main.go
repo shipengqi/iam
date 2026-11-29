@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -20,11 +21,14 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/mail"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
@@ -89,6 +93,30 @@ func main() {
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
 	sessionStore := sso.NewRedisStore(rdb)
 	oidcRouter.SetSSO(sessionStore, configReader)
+
+	// 邮件发送器：未配置 SMTP 时退化为 NoopMailer，本地开发与测试无需外部依赖。
+	var mailer mail.Mailer = &mail.NoopMailer{}
+	if smtpHost := os.Getenv("SMTP_HOST"); smtpHost != "" {
+		smtpPort, _ := strconv.Atoi(env("SMTP_PORT", "587"))
+		if sm, err := mail.NewSMTPMailer(mail.Config{
+			Host: smtpHost, Port: smtpPort,
+			Username: os.Getenv("SMTP_USER"), Password: os.Getenv("SMTP_PASSWORD"),
+			From: env("SMTP_FROM", "noreply@localhost"), FromName: "IAM",
+			UseTLS: os.Getenv("SMTP_TLS") == "true",
+		}); err != nil {
+			logger.Warn("configure mailer failed", "error", err)
+		} else {
+			mailer = sm
+		}
+	}
+	// 找回密码：一次性令牌（Redis）+ 邮件 + 改密后撤销 token/session。
+	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
+		mailer, configReader, revocations, sessionStore, os.Getenv("PAGES_BASE_URL"))
+	authRouter.SetPasswordReset(resetSvc)
+	// MFA：TOTP/恢复码绑定与校验，密钥存 Redis 跨实例共享。
+	mfaManager := mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))
+	authRouter.SetMFA(mfaManager, handler.NewMFASubject(sessionStore))
+
 	// 双模式验证码：租户 AuthPolicy.CaptchaMode 决定默认模式（image/behavior）。
 	captchaRouter := handler.NewCaptchaRouter(captchas, configReader)
 	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)

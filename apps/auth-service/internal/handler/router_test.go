@@ -57,6 +57,12 @@ func (s *memStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
 	_, ok := s.byEmail[v]; return ok, nil
 }
 func (s *memStore) Create(ctx context.Context, u *domain.User) error { s.add(u); return nil }
+func (s *memStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
+	u, ok := s.byID[userID]
+	if !ok { return errNotFound }
+	u.PasswordHash = passwordHash
+	return nil
+}
 
 var errNotFound = &nf{}
 type nf struct{}
