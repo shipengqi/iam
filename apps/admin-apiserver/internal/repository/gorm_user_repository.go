@@ -91,12 +91,57 @@ func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset
 	return list, err
 }
 
+// Update 只写本仓储拥有的可变列，并对 id/tenant_id/软删做显式限定。
+//
+// users 表没有 version 列（版本只存在于 scim_user_ext），因此这里无法做 CAS；
+// 取舍是：用字段级 Updates(map) 取代整体 Save，消除两类丢更新——
+//  1. Save 会按主键 upsert：主键不存在时凭空 INSERT 一条记录；
+//  2. Save 会把结构体里的 id / tenant_id / created_at 一并写回，stale 实体可改租户、
+//     重置创建时间，零值还覆盖真实数据。
+//
+// 同一行不同列的并发「后写覆盖先写」仍需版本列才能根除，属于已知折中。
+// 显式 map 保留零值写入（如清空 avatar_url、locked_until=nil），不受 GORM
+// Updates(struct) 跳过零值的影响。
 func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err
 	}
-	return s.Save(u).Error
+	res := s.Model(&domain.User{}).
+		Where("id = ? AND deleted_at IS NULL", u.ID).
+		Updates(map[string]any{
+			"username":           u.Username,
+			"phone":              u.Phone,
+			"email":              u.Email,
+			"password_hash":      u.PasswordHash,
+			"display_name":       u.DisplayName,
+			"avatar_url":         u.AvatarURL,
+			"title":              u.Title,
+			"user_type":          u.UserType,
+			"preferred_language": u.PreferredLanguage,
+			"locale":             u.Locale,
+			"timezone":           u.Timezone,
+			"status":             u.Status,
+			"mfa_enabled":        u.MFAEnabled,
+			"failed_count":       u.FailedCount,
+			"locked_until":       u.LockedUntil,
+			"last_login_at":      u.LastLoginAt,
+			"updated_at":         u.UpdatedAt,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		// MySQL 对「值未变化」也返回 0，需再确认行是否存在，避免把幂等更新误判为 not found。
+		var count int64
+		if err := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", u.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+	}
+	return nil
 }
 
 func (r *GormUserRepository) Delete(ctx context.Context, id string) error {

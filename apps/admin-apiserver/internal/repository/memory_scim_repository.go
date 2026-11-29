@@ -108,12 +108,17 @@ func (r *MemorySCIMGroupRepository) Count(ctx context.Context) (int, error) {
 	return total, nil
 }
 
+// Update 与 GORM 实现保持同一 CAS 语义：调用方带 version 时必须与存储值一致，
+// 否则返回版本冲突，避免两个按旧版本读出的写入互相覆盖。
 func (r *MemorySCIMGroupRepository) Update(ctx context.Context, group *domain.SCIMGroup) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.groups[group.ID]
 	if !ok || existing.DeletedAt != nil {
 		return ErrNotFound
+	}
+	if group.Version != existing.Version {
+		return versionConflictError()
 	}
 	clone := *group
 	clone.Version = existing.Version + 1
@@ -285,6 +290,10 @@ func (r *MemorySCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIM
 	}
 	clone := *ext
 	if existing, ok := r.exts[ext.UserID]; ok {
+		// 与 GORM 实现一致：已存在的资源必须携带读到的 version，否则拒绝盲写。
+		if ext.Version != existing.Version {
+			return versionConflictError()
+		}
 		clone.Version = existing.Version + 1
 		clone.CreatedAt = existing.CreatedAt
 	} else {

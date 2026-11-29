@@ -71,12 +71,41 @@ func (r *GormTenantRepository) List(ctx context.Context, offset, limit int) ([]d
 	return list, err
 }
 
+// Update 只写租户可变列（不含 id / code / created_at）。
+// 用字段级 Updates(map) 而非整体 Save：stale 实体不会改写身份列，零值（如清空 domain）
+// 仍按调用方意图写入；不存在的主键不再被 Save upsert 成新租户。
 func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) error {
 	handle, err := r.handle(ctx)
 	if err != nil {
 		return err
 	}
-	return handle.Save(t).Error
+	res := handle.Model(&domain.Tenant{}).
+		Where("id = ? AND deleted_at IS NULL", t.ID).
+		Updates(map[string]any{
+			"name":            t.Name,
+			"status":          t.Status,
+			"domain":          t.Domain,
+			"region":          t.Region,
+			"storage_mode":    t.StorageMode,
+			"auth_policy":     t.AuthPolicy,
+			"password_policy": t.PasswordPolicy,
+			"login_policy":    t.LoginPolicy,
+			"policy_version":  t.PolicyVersion,
+			"updated_at":      t.UpdatedAt,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		var count int64
+		if err := handle.Model(&domain.Tenant{}).Where("id = ? AND deleted_at IS NULL", t.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+	}
+	return nil
 }
 
 func (r *GormTenantRepository) Delete(ctx context.Context, id string) error {

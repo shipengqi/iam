@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -18,7 +19,8 @@ type UserService struct {
 	repo           repository.UserRepository
 	orgRepo        repository.OrgRepository
 	passwordPolicy PasswordPolicy
-	eventPublisher EventPublisher // 可为 nil
+	eventPublisher EventPublisher // nil 表示无发布意图（单测/本地直连）
+	eventReporter  EventReporter
 	revocation     platformcred.SubjectRevocation
 }
 
@@ -27,14 +29,31 @@ type EventPublisher interface {
 	PublishUserChanged(ctx context.Context, tenantID, userID string, action string) error
 }
 
+// EventReporter 记录「非关键步骤」——事件投递——的失败。
+// 与 credentialrevocation.Reporter 同形：写库已提交，投递失败不能回滚，
+// 因此不向上抛错，但必须留痕，禁止 `_ =` 静默吞掉。
+type EventReporter interface {
+	Degraded(ctx context.Context, tenantID, userID, action string, err error)
+}
+
+// SlogEventReporter 是默认 Reporter：结构化日志告警，供运维按 user/action 定位。
+type SlogEventReporter struct{}
+
+func (SlogEventReporter) Degraded(_ context.Context, tenantID, userID, action string, err error) {
+	slog.Warn("publish user changed event failed",
+		"error", err, "tenant", tenantID, "user", userID, "action", action)
+}
+
 func NewUserService(repo repository.UserRepository, orgRepo repository.OrgRepository) *UserService {
 	return &UserService{
 		repo: repo, orgRepo: orgRepo,
 		passwordPolicy: DefaultPasswordPolicy(),
+		eventReporter:  SlogEventReporter{},
 	}
 }
 
 func (s *UserService) SetEventPublisher(p EventPublisher) { s.eventPublisher = p }
+func (s *UserService) SetEventReporter(r EventReporter)   { s.eventReporter = r }
 func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p }
 
 // SetRevocation 注入 C3 作废深模块：四个凭据变更动作在写库前调用，失败即 503。
@@ -430,9 +449,19 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 	return bindings, nil
 }
 
+// publish 发布用户变更事件（非关键步骤：写库已提交，事件只影响其他实例的缓存清理）。
+// 失败不回滚、不上抛——回滚会向调用方谎报「未生效」，重试也无法撤销已提交的写入；
+// 但必须经 Reporter 留痕，禁止 `_ =` 静默吞掉。
 func (s *UserService) publish(ctx context.Context, u *domain.User, action string) {
-	if s.eventPublisher != nil {
-		_ = s.eventPublisher.PublishUserChanged(ctx, u.TenantID, u.ID, action)
+	if s.eventPublisher == nil {
+		return
+	}
+	if err := s.eventPublisher.PublishUserChanged(ctx, u.TenantID, u.ID, action); err != nil {
+		reporter := s.eventReporter
+		if reporter == nil {
+			reporter = SlogEventReporter{}
+		}
+		reporter.Degraded(ctx, u.TenantID, u.ID, action, err)
 	}
 	// 撤销不在这里做：四个凭据变更动作已在写库前调用 revokeBeforeWrite。
 }

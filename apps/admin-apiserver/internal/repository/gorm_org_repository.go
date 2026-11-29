@@ -129,14 +129,38 @@ func (r *GormOrgRepository) CountChildren(ctx context.Context, path string) (int
 	return count, err
 }
 
+// Update 只写组织可变列（parent_id / path 由 Move 修改），并限定 id 与软删状态。
+// orgs 表无 version 列，用字段级 Updates(map) 取代整体 Save：
+// stale 实体不会改写 id / tenant_id / created_at，也不会因主键缺失被 upsert 出新节点。
 func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.Save(org).Error; err != nil {
-		return err
+	res := s.Model(&domain.Org{}).
+		Where("id = ? AND deleted_at IS NULL", org.ID).
+		Updates(map[string]any{
+			"parent_id":  org.ParentID,
+			"path":       org.Path,
+			"name":       org.Name,
+			"code":       org.Code,
+			"sort_order": org.SortOrder,
+			"status":     org.Status,
+			"updated_at": org.UpdatedAt,
+		})
+	if res.Error != nil {
+		return res.Error
 	}
+	if res.RowsAffected == 0 {
+		var count int64
+		if err := s.Model(&domain.Org{}).Where("id = ? AND deleted_at IS NULL", org.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+	}
+	// 组织树变化影响 RBAC 作用域继承。
 	r.publishPolicyChanged(ctx, org.TenantID, org.ID)
 	return nil
 }

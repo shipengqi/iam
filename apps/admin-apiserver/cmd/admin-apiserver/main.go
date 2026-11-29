@@ -96,7 +96,15 @@ func main() {
 	userSvc := service.NewUserService(userRepo, orgRepo)
 	userSvc.SetRevocation(credentialrevocation.New(
 		admincred.NewGRPCSink(authClient), nil, credentialrevocation.DefaultRevocationTTL))
+	// 用户变更事件必须真实投递：停用/删除/改绑后其他实例据此清会话。
+	// 投递发生在写库之后，属非关键步骤——失败由 UserService 的 Reporter 记日志，
+	// 不回滚、不上抛（详见 service.UserService.publish 的语义说明）。
+	userSvc.SetEventPublisher(service.NewUserEventPublisher(queue))
 	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
+	// 授权编排只有一份（internalauth.RequireAuthorization → authorize）；生产只注册 ABAC 这一个，
+	// 不要再叠加 handler.WithRBAC：否则同一请求会两次调用 checker、两次注入 WithOrg。
+	// 仅需组织维度的场景用 internalauth.RequireAuthorization(engine, internalauth.IntentOrgOnly)
+	// 作单一入口；该入口无法经 handler.RouterOption 注入（router.go 不在本轮改动范围），故此处保持单挂。
 	policyStore := repository.NewGormPolicyStore(store)
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	cacheTTL := time.Duration(internalauth.EnvInt("POLICY_CACHE_TTL_SECONDS", 30)) * time.Second

@@ -7,9 +7,22 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// ErrVersionConflict 表示 version CAS 未命中：调用方按读到的版本写入前，
+// 另一写入者已提交。ETag/If-Match 依赖该语义，不能静默成功。
+var ErrVersionConflict = errors.New("repository: version conflict")
+
+// versionConflictError 返回 409；handler 的通用 apiError 按 errors.As(*response.APIError)
+// 映射为 SCIM 冲突，无需改动 scim 错误映射（本轮不在改动范围）。
+func versionConflictError() error {
+	err := response.NewAPIError(response.CodeConflict, "resource version conflict", nil)
+	err.Cause = ErrVersionConflict
+	return err
+}
 
 // SCIMGroupRepository 保存标准 SCIM Group 资源与成员关系，全部操作在租户上下文内。
 type SCIMGroupRepository interface {
@@ -106,23 +119,36 @@ func (r *GormSCIMGroupRepository) Count(ctx context.Context) (int, error) {
 	return int(total), err
 }
 
+// Update 以调用方读到的 version 做 CAS，并用 gorm.Expr 原子递增，
+// 两步都在同一条 UPDATE 内完成——不再「读出来 +1 再绝对写」，并发写不会互相覆盖版本。
+// 版本不匹配返回 409（ErrVersionConflict），与 If-Match 语义一致。
 func (r *GormSCIMGroupRepository) Update(ctx context.Context, group *domain.SCIMGroup) error {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
 	}
-	group.Version++
-	group.UpdatedAt = time.Now().UTC()
-	err = scoped.Model(&domain.SCIMGroup{}).Where("id = ?", group.ID).Updates(map[string]any{
-		"display_name": group.DisplayName,
-		"external_id":  group.ExternalID,
-		"version":      group.Version,
-		"updated_at":   group.UpdatedAt,
-	}).Error
-	if err == nil {
-		err = scoped.Where("id = ?", group.ID).First(group).Error
+	now := time.Now().UTC()
+	res := scoped.Model(&domain.SCIMGroup{}).
+		Where("id = ? AND version = ? AND deleted_at IS NULL", group.ID, group.Version).
+		Updates(map[string]any{
+			"display_name": group.DisplayName,
+			"external_id":  group.ExternalID,
+			"version":      gorm.Expr("version + 1"),
+			"updated_at":   now,
+		})
+	if res.Error != nil {
+		return res.Error
 	}
-	return err
+	if res.RowsAffected == 0 {
+		// 区分「资源已不存在」与「版本冲突」，两者都不能静默成功。
+		if _, err := r.GetByID(ctx, group.ID); errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		return versionConflictError()
+	}
+	group.UpdatedAt = now
+	// 回读拿到原子递增后的版本，ETag 必须反映真实存储值。
+	return scoped.Where("id = ? AND deleted_at IS NULL", group.ID).First(group).Error
 }
 
 func (r *GormSCIMGroupRepository) Delete(ctx context.Context, id string) error {
@@ -257,23 +283,41 @@ func (r *GormSCIMUserExtRepository) GetByExternalID(ctx context.Context, externa
 	return &ext, err
 }
 
+// Save 以调用方读到的 version 做 CAS，版本用 gorm.Expr 原子递增：
+// PATCH/PUT 的 If-Match 之后若有人抢先写入，本次返回 409 而不是覆盖对方。
+//
+// 两类「CAS 未命中」必须区分：
+//   - 行不存在：SCIM 对历史用户的 ext 行是懒建的（loadUserExt 返回 Version=1 的占位），
+//     这里补建，保持原先 PUT 自动建 ext 的行为；
+//   - 行存在：说明版本已过期（并发写），返回 409。
 func (r *GormSCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUserExt) error {
 	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	existing, err := r.GetByUserID(ctx, ext.UserID)
-	if err == nil {
-		ext.Version = existing.Version + 1
-		ext.CreatedAt = existing.CreatedAt
-		ext.UpdatedAt = now
-		return scoped.Model(&domain.SCIMUserExt{}).Where("user_id = ?", ext.UserID).Updates(map[string]any{
-			"external_id": ext.ExternalID, "version": ext.Version, "updated_at": now,
-		}).Error
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return err
+	if ext.Version > 0 {
+		res := scoped.Model(&domain.SCIMUserExt{}).
+			Where("user_id = ? AND version = ? AND deleted_at IS NULL", ext.UserID, ext.Version).
+			Updates(map[string]any{
+				"external_id": ext.ExternalID,
+				"version":     gorm.Expr("version + 1"),
+				"updated_at":  now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			ext.Version++
+			ext.UpdatedAt = now
+			return nil
+		}
+		if _, err := r.GetByUserID(ctx, ext.UserID); !errors.Is(err, ErrNotFound) {
+			if err != nil {
+				return err
+			}
+			return versionConflictError()
+		}
 	}
 	ext.Version = 1
 	ext.CreatedAt, ext.UpdatedAt = now, now
