@@ -47,7 +47,7 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent) 
 		return fmt.Errorf("consumer: audit tenant/action required")
 	}
 	ctx = domain.WithTenant(ctx, event.TenantID)
-	scoped, err := s.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil {
 		return err
 	}

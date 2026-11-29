@@ -33,7 +33,7 @@ func (s *GormPolicyStore) LoadABACPolicies(ctx context.Context, tenantID string)
 
 // LoadPolicies 把 role_permissions 关联的权限组装为 rbac.Policy（角色用 code 而非 ID）。
 func (s *GormPolicyStore) LoadPolicies(ctx context.Context, tenantID string) ([]rbac.Policy, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func (s *GormPolicyStore) LoadPolicies(ctx context.Context, tenantID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	permScoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	permScoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (s *GormPolicyStore) LoadPolicies(ctx context.Context, tenantID string) ([]
 
 // LoadRoleBindings 加载用户-角色绑定，Role 使用角色 code。
 func (s *GormPolicyStore) LoadRoleBindings(ctx context.Context, tenantID string) ([]rbac.RoleBinding, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func (s *GormPolicyStore) LoadRoleBindings(ctx context.Context, tenantID string)
 
 // LoadOrgPaths 加载组织物化路径，供组织树继承判定。
 func (s *GormPolicyStore) LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (s *GormPolicyStore) LoadOrgPaths(ctx context.Context, tenantID string) (ma
 
 // LoadRoleHierarchy 加载角色继承（子角色 code → 父角色 code）。
 func (s *GormPolicyStore) LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func (s *GormPolicyStore) LoadRoleHierarchy(ctx context.Context, tenantID string
 }
 
 func (s *GormPolicyStore) loadRoleCodes(ctx context.Context, tenantID string, roleIDs []string) (map[string]string, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}

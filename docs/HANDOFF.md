@@ -59,7 +59,7 @@ auth-service 与 admin-apiserver 现在通过 **gRPC 同步调用**协作：admi
   - 校验失败返回 401（统一错误码 `UNAUTHORIZED`，details 带 auth-service 的 error_code）；gRPC 不可用返回 `AUTH_UNAVAILABLE`。
   - 平台级端点 `/api/v1/tenants*` 额外要求 `superadmin` 角色，否则 403。
   - 成功时把 `userID / roles / policyVersion` 注入 `gin.Context`，并把 tenant/user 注入 `request.Context()`（供 `domain.WithTenant` 与审计使用）。
-- **边界约束**：admin-apiserver 不再直接读 auth-service 的 token/session/user 表；租户级查询全部经 `db.Store.Scoped` 注入 `tenant_id`，租户版本查询走 `WithSystemCall`。
+- **边界约束**：admin-apiserver 不再直接读 auth-service 的 token/session/user 表；租户级查询全部经 `db.Store.Query(ctx, spec)` 注入 `tenant_id`（构造子 `Tenant()` / `TenantOf(ctx, table)`），系统级查询经 `System(reason)` 豁免（2026-11-29 深化，见 §4.22；旧的 `Store.Scoped`/`Store.Raw` 导出已删除）。
 - **测试**：gRPC Server 用 bufconn 内存连接做单测（4 个测试函数）；中间件做 5 个单测（缺 token / 上下文注入 / 错误码透传 / superadmin 守卫 / gRPC 故障）。原有测试未改一行。
 - **真实端到端已通过**（PG + Redis + 两个服务 + gRPC 同时运行，OIDC PKCE 取 token）：
   - 不带 token 请求 `GET /api/v1/tenants` → **401** `UNAUTHORIZED / TOKEN_MISSING`。
@@ -139,7 +139,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - **端点**：`verify` 校验 TOTP（pquerna/otp，±30s）或一次性恢复码，错误码映射 `ErrNotEnrolled`→404、`ErrInvalidCode`→400；`enroll` 为已登录用户生成密钥 + `otpauth://` provisioning URI + 8 个恢复码。`Router.SetMFA(manager, subject)` 注入，未注入时仍明确提示未接入（向后兼容旧测试）。
 - **前端**：`sdk-js` 的 `verifyMfa(code)` 改为只传 code（恢复码走同一 `code` 字段由后端识别），新增 `enrollMfa()` 与 `MfaEnrollment` 类型；MFA 页无需改动即可用。
 - **装配与测试**：`main.go` 创建 `mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))` 并注入；handler 接线测试覆盖 SSO 会话 → 绑定 → 生成真实 TOTP → 校验通过 → 错误码拒绝 → 无会话 401。全量回归通过。
-- **范围说明**：本次接入的是「已登录态二次校验 / 绑定」（step-up 语义），不改变登录主链路；登录时强制 MFA 的挑战态（`needs_mfa` + pending challenge）仍需后续接入 `AuthUsecase.Login`、`ssoLogin` 与前端跳转。
+- **范围说明**：本次接入的是「已登录态二次校验 / 绑定」（step-up 语义），不改变登录主链路；登录时强制 MFA 的挑战态（`needs_mfa` + pending challenge）**前端状态机已就绪**（2026-11-29，见 §4.22 的 `AuthTransaction` mfa-required 分支与 `IamProvider/useAuth`），但**后端协议仍未定稿**——`AuthUsecase.Login`/`ssoLogin` 的挑战 token 签发格式与 `VerifyMfa` 的 challenge_token 入参待确认；`sdk-react` 的 `SdkAuthOperations` 已做归一化适配 + TODO，协议落地后只改该 adapter，状态机不动。端到端尚未打通。
 
 ---
 
@@ -424,6 +424,28 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 **已知限制（非阻断）**：撤销时间点为 Unix 毫秒、token `IssuedAt` 为 Unix 秒，`revokedAfter` 用 `iat*1000 <= marker`。**撤销后同一秒内重新签发的 token 会被判为"撤销前签发"而误拒**（窗口 1 秒，方向 fail-closed，不产生安全绕过）；`revokedAfter` 自 C1 起未改动，属既有语义。若需支持"撤销后同秒重登立即可用"，需把 iat 提升到毫秒精度。另：`-race` 因本机无 C 编译器未实测（以并发压测 + mutex 审查替代）；真实 Redis GETDEL 集成未实测（无 redis-server，生产读写共用同一实例的结论来自装配与 key 名实证）。
 
+### 4.22 已完成：前端提交事务与租户查询 seam（架构评审 round2 候选4+5+6，2026-11-29）
+
+设计全文见 `docs/frontend-data-modules-design.md`。按「开发阶段不做旧代码兼容」原则直接替换旧实现，不留兼容壳。
+
+**C4 · React auth transaction（`packages/sdk-react`）**：
+- 问题：六个页面各自复制 busy/error/跳转状态机，`sdk-react` 承诺承载它的绑定只有一个常量；needs_mfa 挑战态接入会复制第七份。
+- 实现：`auth-transaction.ts` 深模块，唯一 seam `AuthTransaction.submit(intent)`，返回三态 `success`/`mfa-required`/`failed`（`AuthResult` 带 `Destination` 与 `MfaChallenge`）；`AuthState{busy,error,challenge,credentials,screen}` 由 module 持有。不变量：validate 在 module 内且失败零 IO；login/sso 遇 needsMfa → 存 challenge + 跳转 mfa 屏、**绝不 assign 授权地址**；mfa 提交从 challenge 取 token 成功后才 authorize；busy 在 finally 清；`IAMError.code` 保留。React 绑定 `IamProvider{client,navigate,t,children}` + `useAuth():AuthTransaction`（兑现 ARCHITECTURE §305 定稿 API）。两个 adapter：`SdkAuthOperations`（唯一 import @iam/sdk-js）/ `MemoryAuthOperations`；`BrowserAuthEffects`/`MemoryAuthEffects`。六页退成薄 adapter（只 `submit({kind,...})` + 读 state）。
+- **needs_mfa 端到端待后端**：前端状态机与归一化适配已就绪，但后端 `challenge_token` 签发与 `VerifyMfa` 入参未定稿（见 §2.x 范围说明）。`sdk-operations.ts` 有显式 TODO；协议落地后只改该 adapter，状态机不动。
+
+**C5 · Admin write transaction（`apps/console-web`）**：
+- 问题：`mutate` 擦除返回值与错误码——live 分支丢弃服务端返回值、local 分支不计 attempt、`IAMError.code` 降为字符串，`createScimToken` 一次性明文被吞而 UI 正提示「请立即保存」；失效只在 live 分支发生，演示模式绕过。
+- 实现：`write-transaction.ts` 深模块，唯一 seam `execute<T>(spec:WriteSpec<T>):Promise<WriteResult<T>>`；module 独占模式仲裁（live/local-gap/demo）、失效、通知、返回值与机器码、单次凭据。`WriteSpec` 声明式 `live:null` 表示后端缺口、`refresh:"server"|"none"` 声明失效、`onCredential` 提取一次性明文；`WriteResult` 同时带 `value`/`code`/`credential`。31 个写 action 经 `write-actions.ts` spec 工厂全部改走 execute（逐行核对：10 个有 live、21 个缺口）；`store.tsx` 从约 390 行降到约 150 行装配。SCIM Token 明文用 `OneTimeCredentialModal`（复制 + 关闭即清），api.ts 返回类型收紧 `{token:string}`。缺口文案逐字沿用「后端尚未提供该接口，已更新本地视图」+ `*.LOCAL_GAP`，demo `*.DEMO_OK`，不伪造明文。
+- 与 c6 后的 Envelope 语义对齐：机器码 `code` 贯通到 `Notice.code` 与 `WriteResult.code`，不再降为字符串。
+
+**C6 · Tenant-scoped query（`packages/go/platform/db`）**：
+- 问题：c1 之后 `Store.Scoped` 句柄隔离已成立，但 `Raw` 是无契约逃生口，业务仓储重新手写 `tenant_id` 过滤，在文档记录的 JOIN 歧义场景（HANDOFF §292 真实故障）复发。
+- 实现：`query.go` 深模块，唯一 seam `Store.Query(ctx, spec)`；`QuerySpec` 字段私有、构造子唯一入口：`Tenant(ctx)`（单表、`ResolveTenant` fail-closed）/ `TenantOf(ctx, table)`（生成 `"<table>.tenant_id = ?"`，表名经正则校验防注入）/ `System(reason)`（系统级豁免，reason 必填且内部 `WithSystemCall`）。`Query` 注入 WHERE 后返回 `Session(&gorm.Session{})` 保持 clone=2 隔离。**删除 `Store.Raw`/`Store.Scoped` 导出**；8 处生产 Raw + 约 30 处 Scoped 调用点全部迁移（含 `tenantadmission/gorm_source.go:33,56`，仅换句柄方式，`Admit` 地域/TTL/503 逻辑一行未动，靠原有 fail-closed 用例证明等价）。新增组合器 `QueryTenant(ctx, port)` 绕开 Go 两值返回限制，只委托 Query、不成为第二句柄来源。测试播种用 `System("test-seed")`；GORM 自身 `gdb.Raw("SELECT…")` 不动。
+
+**测试**：三包 core 单测（sdk-react 12、console-web 11、db 全绿）+ pages-web AST 守卫（页面不得自持提交状态机）+ 19 项删除测试逐条变异验证（删 needs_mfa/authorize/validate/finally/错误码/live 返回值/机器码/凭据提取/缺口文案/失效声明/Raw 重导出/表限定/正则/reason/隔离/C1 回退痕迹等，全部按预期失败并逐字节恢复）。10 个 Go 模块 + 三个前端包 test/typecheck/build 全绿。前端单测用 Node 内置 runner（`node --test` + Node ≥22 原生 TS 类型剥离），零新测试依赖。
+
+**已知限制**：needs_mfa 端到端待后端协议定稿（见上）；前端 CI 需 Node ≥22.6（更低需 `--experimental-strip-types`）；C1 `tenantadmission` 核心零差异。
+
 ---
 
 ## 五、环境与常用命令
@@ -517,6 +539,9 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | 架构文档 | `docs/ARCHITECTURE.md`（§17 记录了各模块实施状态） |
 | 租户配置模型 | `packages/go/domain/tenant_config.go` |
 | 租户准入（地域/fail-closed/新鲜度/失效） | `apps/auth-service/internal/tenantadmission/{admission,errors,source,gorm_source,memory_source,service,stub}.go` |
+| React 提交事务（含 needs_mfa） | `packages/sdk-react/src/auth-transaction.ts`、`react.tsx`（设计见 `docs/frontend-data-modules-design.md`） |
+| console-web 写入事务（返回值/机器码/明文） | `apps/console-web/src/write-transaction.ts`、`write-actions.ts` |
+| 租户查询 seam（替代 Raw/Scoped） | `packages/go/platform/db/query.go` |
 | 配置即时生效（版本对账，兼容/只读路径） | `apps/auth-service/internal/usecase/gorm_config_reader.go`（deprecated，见 §4.20） |
 | 租户准入设计文档 | `docs/tenant-admission-design.md` |
 | SSO Session | `apps/auth-service/internal/sso/session.go` |

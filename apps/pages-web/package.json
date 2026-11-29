@@ -7,10 +7,12 @@
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "node --test src/pages/__tests__/*.test.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {
     "@iam/sdk-js": "workspace:*",
+    "@iam/sdk-react": "workspace:*",
     "@iam/ui": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

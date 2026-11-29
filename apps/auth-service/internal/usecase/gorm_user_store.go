@@ -18,7 +18,7 @@ func NewGormUserStore(store *db.Store) *GormUserStore {
 }
 
 func (s *GormUserStore) GetByID(ctx context.Context, id string) (*domain.User, error) {
-	scoped, err := s.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil { return nil, err }
 	var u domain.User
 	err = scoped.First(&u, "id = ?", id).Error
@@ -27,7 +27,7 @@ func (s *GormUserStore) GetByID(ctx context.Context, id string) (*domain.User, e
 }
 
 func (s *GormUserStore) getBy(ctx context.Context, field, value string) (*domain.User, error) {
-	scoped, err := s.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil { return nil, err }
 	var u domain.User
 	// field 由内部固定传入，不接受用户输入。
@@ -46,7 +46,7 @@ func (s *GormUserStore) GetByUsername(ctx context.Context, v string) (*domain.Us
 	return s.getBy(ctx, "username", v)
 }
 func (s *GormUserStore) existsBy(ctx context.Context, field, value string) (bool, error) {
-	scoped, err := s.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil { return false, err }
 	var count int64
 	err = scoped.Model(&domain.User{}).Where(field+" = ? AND deleted_at IS NULL", value).Count(&count).Error
@@ -59,7 +59,7 @@ func (s *GormUserStore) ExistsByEmail(ctx context.Context, v string) (bool, erro
 	return s.existsBy(ctx, "email", v)
 }
 func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
-	scoped, err := s.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil { return err }
 	return scoped.Create(u).Error
 }
@@ -67,7 +67,7 @@ func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 // UpdatePasswordHash 更新登录口令哈希（找回密码流程使用）。
 // 经 Store.Scoped 注入租户条件，句柄的 Statement 隔离由 Store 保证。
 func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
-	scoped, err := s.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil { return err }
 	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
 		Updates(map[string]any{"password_hash": passwordHash})

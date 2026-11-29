@@ -1,0 +1,108 @@
+// C4 内部 port 与共享类型。
+// 约束：本文件只有类型，不含任何运行时 import（Node 22 类型剥离后为空模块）。
+
+/** 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。 */
+export type AuthIntent =
+  | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean }
+  | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
+  | { kind: "resetPassword"; token: string; password: string; confirm: string }
+  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string; captcha?: CaptchaRef }
+  | { kind: "mfa"; code: string; recovery: boolean }
+  | { kind: "passkeyLogin"; identifier: string }
+  | { kind: "passkeyRegister" }
+  | { kind: "passkeyRemove"; credentialID: string };
+
+export interface CaptchaRef {
+  id: string;
+  mode: "image" | "behavior";
+  text?: string;
+  x?: number;
+  y?: number;
+}
+
+/** 结果去向：module 在成功后执行，页面不再自己跳转或刷新。 */
+export type Destination =
+  | { type: "authorize" }
+  | { type: "screen"; screen: "sent" | "done" }
+  | { type: "refresh-credentials" };
+
+/** needs_mfa 挑战态：pending challenge 由 module 持有，页面不接触。 */
+export interface MfaChallenge {
+  token: string;
+  expiresAt?: number;
+  origin: "login" | "ssoLogin";
+}
+
+export interface AuthFailure {
+  code: string;
+  message: string;
+}
+
+export type AuthResult =
+  | { status: "success"; destination: Destination }
+  | { status: "mfa-required"; challenge: MfaChallenge }
+  | { status: "failed"; error: AuthFailure };
+
+export interface WebAuthnCredentialView {
+  credential_id: string;
+  sign_count: number;
+  transports?: string[];
+}
+
+/** 成功态屏由 module 持有，页面只读；reset() 清屏。 */
+export type SuccessScreen = "sent" | "done" | null;
+
+export interface AuthState {
+  busy: boolean;
+  error: AuthFailure | null;
+  challenge: MfaChallenge | null;
+  credentials: WebAuthnCredentialView[];
+  screen: SuccessScreen;
+}
+
+/**
+ * ChallengeOrVoid 把「尚未定稿的 needs_mfa 线协议」归一化，状态机不依赖它。
+ * TODO(后端协议待确认)：token issuance 字段与 verifyMfa 入参尚未确认，
+ * 归一化只在 SdkAuthOperations 处理，状态机只认此类型。
+ */
+export type ChallengeOrVoid = void | { needsMfa: { token: string; expiresAt?: number } };
+
+/** passkey  ceremony 种类；adapter 据此择一调用 createPasskey / getPasskey。 */
+export type PasskeyCeremony = "create" | "get";
+
+/** 内部 port：领域操作。生产 adapter = SdkAuthOperations；测试 adapter = MemoryAuthOperations。 */
+export interface AuthOperations {
+  login(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
+  ssoLogin(i: { identifier: string; password: string }): Promise<ChallengeOrVoid>;
+  forgotPassword(identifier: string): Promise<void>;
+  resetPassword(token: string, password: string): Promise<void>;
+  register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;
+  verifyMfa(code: string, challengeToken?: string): Promise<void>;
+  authorizeURL(): Promise<string>;
+  webAuthnLoginBegin(identifier: string): Promise<{ session_id: string; options: Record<string, unknown> }>;
+  webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<void>;
+  webAuthnRegisterBegin(): Promise<{ session_id: string; options: Record<string, unknown> }>;
+  webAuthnRegisterFinish(sessionID: string, credential: unknown): Promise<void>;
+  webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialView[] }>;
+  webAuthnDeleteCredential(id: string): Promise<void>;
+  /**
+   * createPasskey / getPasskey 由 adapter 依 kind 择一。
+   * kind 是可选参数以兼容「只传 options」的调用形态；状态机显式传入。
+   */
+  passkey(options: Record<string, unknown>, kind?: PasskeyCeremony): Promise<Record<string, unknown>>;
+}
+
+/** 内部 port：副作用。生产 adapter = BrowserAuthEffects；测试 adapter = MemoryAuthEffects。 */
+export interface AuthEffects {
+  assign(url: string): void;
+  navigate(screen: "mfa" | "login"): void;
+  t(key: string, fallback?: string): string;
+}
+
+/** 唯一外部 seam。 */
+export interface AuthTransaction {
+  submit(intent: AuthIntent): Promise<AuthResult>;
+  readonly state: AuthState;
+  refreshCredentials(): Promise<void>;
+  reset(): void;
+}

@@ -26,17 +26,25 @@ func NewGormSCIMTokenRepository(store *db.Store) *GormSCIMTokenRepository {
 }
 
 func (r *GormSCIMTokenRepository) Create(ctx context.Context, token *domain.SCIMToken) error {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, token.TenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, token.TenantID), r.store)
 	if err != nil {
 		return err
 	}
 	return scoped.Create(token).Error
 }
 
-// GetByHash 用原始句柄查询：此时租户尚未从 Token 解析出来，是唯一允许绕过 Scoped 的入口。
+// GetByHash：此时租户尚未从 Token 解析出来，走带原因的系统豁免 seam。
 func (r *GormSCIMTokenRepository) GetByHash(ctx context.Context, hash string) (*domain.SCIMToken, error) {
+	spec, err := db.System("scim-token-auth")
+	if err != nil {
+		return nil, err
+	}
+	handle, err := r.store.Query(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
 	var token domain.SCIMToken
-	err := r.store.Raw(ctx).Where("token_hash = ? AND revoked_at IS NULL", hash).First(&token).Error
+	err = handle.Where("token_hash = ? AND revoked_at IS NULL", hash).First(&token).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound
 	}
@@ -44,7 +52,7 @@ func (r *GormSCIMTokenRepository) GetByHash(ctx context.Context, hash string) (*
 }
 
 func (r *GormSCIMTokenRepository) List(ctx context.Context, tenantID string) ([]domain.SCIMToken, error) {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +62,7 @@ func (r *GormSCIMTokenRepository) List(ctx context.Context, tenantID string) ([]
 }
 
 func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, tenantID, id string) error {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return err
 	}
@@ -63,7 +71,7 @@ func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, tenantID, id strin
 }
 
 func (r *GormSCIMTokenRepository) Touch(ctx context.Context, tenantID, id string) error {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return err
 	}

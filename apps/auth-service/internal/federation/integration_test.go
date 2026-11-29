@@ -37,7 +37,15 @@ func TestGormFederationIntegration(t *testing.T) {
 		Config: `{"jit_provisioning":true,"link_by_email":true,"oidc":{"issuer":"https://example.com","client_id":"x"}}`,
 		Status: "active",
 	}
-	if err := store.Raw(context.Background()).Create(provider).Error; err != nil {
+	seedSpec, err := db.System("test-seed")
+	if err != nil {
+		t.Fatalf("seed spec: %v", err)
+	}
+	seed, err := store.Query(context.Background(), seedSpec)
+	if err != nil {
+		t.Fatalf("seed handle: %v", err)
+	}
+	if err := seed.Create(provider).Error; err != nil {
 		t.Fatalf("create provider: %v", err)
 	}
 	got, err := NewGormProviderStore(store).Get(context.Background(), "t_test", "int-test")

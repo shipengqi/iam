@@ -44,7 +44,7 @@ func (s *GormWebhookStore) ActiveSubscriptions(ctx context.Context, tenantID str
 	if tenantID == "" {
 		return nil, fmt.Errorf("consumer: webhook tenant required")
 	}
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}

@@ -143,6 +143,34 @@ export function Notice() {
   );
 }
 
+/** 一次性明文凭据：复制后关闭即清空内存，绝不在本地视图里伪造明文。 */
+export function OneTimeCredentialModal() {
+  const { credential, closeCredential } = useConsole();
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => { setCopied(false); }, [credential]);
+  if (!credential) return null;
+
+  const copy = () => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(credential.value);
+    }
+    setCopied(true);
+  };
+
+  return (
+    <Modal
+      title={credential.label}
+      onClose={closeCredential}
+      footer={<button className="btn primary" onClick={copy}>{copied ? "已复制" : "复制"}</button>}
+    >
+      <p className="hint">{credential.hint}</p>
+      <code className="mono credential-plain">{credential.value}</code>
+      <p className="hint">关闭此窗口后明文不再保留，请立即保存到同步系统。</p>
+    </Modal>
+  );
+}
+
 export function ConnectionDialog({ onClose }: { onClose: () => void }) {
   const { connection, connect, disconnect, connected } = useConsole();
   const [draft, setDraft] = useState(connection);

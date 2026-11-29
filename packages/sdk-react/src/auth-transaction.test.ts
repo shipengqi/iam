@@ -1,0 +1,182 @@
+// C4 删除测试：node --test（Node 22 原生 TS 类型剥离，零新依赖）。
+// 运行：pnpm --filter @iam/sdk-react test
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createAuthTransaction } from "./auth-transaction.ts";
+import { createMemoryEffects } from "./memory-effects.ts";
+import { createMemoryOperations } from "./memory-operations.ts";
+import type { AuthIntent, AuthResult, ChallengeOrVoid } from "./ports.ts";
+
+const loginIntent = (overrides: Partial<Extract<AuthIntent, { kind: "login" }>> = {}): AuthIntent => ({
+  kind: "login",
+  identifier: "alice",
+  password: "pw-123",
+  sso: false,
+  ...overrides,
+});
+
+const needsMfa: ChallengeOrVoid = { needsMfa: { token: "challenge_1", expiresAt: 1_800_000_000 } };
+
+function codeError(code: string, message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
+function successful(result: AuthResult): void {
+  assert.equal(result.status, "success", `期望 success，实际 ${JSON.stringify(result)}`);
+}
+
+test("TestLoginRedirectsOnce: 普通登录只 assign 一次且携带 authorizeURL", async () => {
+  const ops = createMemoryOperations();
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit(loginIntent());
+  successful(result);
+  assert.equal(effects.assigns.length, 1);
+  assert.equal(effects.assigns[0], "https://id.test/oauth2/authorize?pkce=1");
+  assert.equal(tx.state.busy, false);
+  assert.equal(tx.state.error, null);
+});
+
+test("TestLoginNeedsMfaDoesNotRedirect: needs_mfa 存挑战 + navigate(mfa) + 绝不 assign", async () => {
+  const ops = createMemoryOperations({ login: needsMfa });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit(loginIntent());
+  assert.equal(result.status, "mfa-required");
+  if (result.status !== "mfa-required") return;
+  assert.equal(result.challenge.token, "challenge_1");
+  assert.equal(result.challenge.origin, "login");
+  assert.deepEqual(effects.navigations, ["mfa"]);
+  assert.deepEqual(effects.assigns, []);
+  assert.equal(tx.state.challenge?.token, "challenge_1");
+  assert.equal(tx.state.busy, false);
+});
+
+test("TestSsoNeedsMfaKeepsOrigin: sso 挑战 origin 为 ssoLogin", async () => {
+  const ops = createMemoryOperations({ ssoLogin: needsMfa });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit(loginIntent({ sso: true }));
+  assert.equal(result.status, "mfa-required");
+  if (result.status === "mfa-required") assert.equal(result.challenge.origin, "ssoLogin");
+  assert.ok(ops.calls.some((call) => call.startsWith("ssoLogin|")));
+  assert.ok(!ops.calls.some((call) => call.startsWith("login|")));
+});
+
+test("TestMfaResumesWithChallengeToken: 页面不读 challenge，module 用持有 token 调 verifyMfa", async () => {
+  const ops = createMemoryOperations({ login: needsMfa });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  await tx.submit(loginIntent());
+  const result = await tx.submit({ kind: "mfa", code: "123456", recovery: false });
+  successful(result);
+  assert.ok(ops.calls.includes("verifyMfa|123456|challenge_1"), ops.calls.join("\n"));
+  assert.equal(tx.state.challenge, null);
+  assert.deepEqual(effects.assigns, ["https://id.test/oauth2/authorize?pkce=1"]);
+});
+
+test("TestResetMismatchBlockedBeforeIO: 校验失败零 IO", async () => {
+  const ops = createMemoryOperations();
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit({ kind: "resetPassword", token: "tk", password: "a", confirm: "b" });
+  assert.equal(result.status, "failed");
+  if (result.status === "failed") assert.equal(result.error.code, "VALIDATION_MISMATCH");
+  assert.equal(ops.calls.length, 0);
+  assert.deepEqual(effects.assigns, []);
+  assert.equal(tx.state.busy, false);
+});
+
+test("TestValidationCoversAllRequiredKinds: 各意图校验失败均不触碰 IO", async () => {
+  const cases: AuthIntent[] = [
+    { kind: "login", identifier: "", password: "pw", sso: false },
+    { kind: "resetPassword", token: "", password: "pw", confirm: "pw" },
+    { kind: "mfa", code: "", recovery: false },
+    { kind: "passkeyLogin", identifier: "  " },
+  ];
+  for (const intent of cases) {
+    const ops = createMemoryOperations();
+    const tx = createAuthTransaction(ops, createMemoryEffects());
+    const result = await tx.submit(intent);
+    assert.equal(result.status, "failed", intent.kind);
+    assert.equal(ops.calls.length, 0, `${intent.kind} 不应产生 IO`);
+  }
+});
+
+test("TestBusyClearedOnError: 异常路径 finally 清 busy 并保留机器码", async () => {
+  const ops = createMemoryOperations({ login: codeError("LOGIN_LOCKED", "账号已锁定") });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit(loginIntent());
+  assert.equal(result.status, "failed");
+  if (result.status === "failed") {
+    assert.equal(result.error.code, "LOGIN_LOCKED");
+    assert.equal(result.error.message, "账号已锁定");
+  }
+  assert.equal(tx.state.busy, false);
+  assert.equal(tx.state.error?.code, "LOGIN_LOCKED");
+  assert.deepEqual(effects.assigns, []);
+});
+
+test("TestErrorCodePreserved: 无 code 的错误落 AUTH_FAILED", async () => {
+  const ops = createMemoryOperations({ forgotPassword: new Error("网络异常") });
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  const result = await tx.submit({ kind: "forgotPassword", identifier: "alice" });
+  assert.equal(result.status, "failed");
+  if (result.status === "failed") assert.equal(result.error.code, "AUTH_FAILED");
+  assert.equal(tx.state.busy, false);
+});
+
+test("TestScreenDestination:  forgot/reset/register 由 module 写成功屏", async () => {
+  const tx = createAuthTransaction(createMemoryOperations(), createMemoryEffects());
+  await tx.submit({ kind: "forgotPassword", identifier: "alice" });
+  assert.equal(tx.state.screen, "sent");
+  tx.reset();
+  assert.equal(tx.state.screen, null);
+  await tx.submit({ kind: "resetPassword", token: "tk", password: "pw", confirm: "pw" });
+  assert.equal(tx.state.screen, "done");
+  tx.reset();
+  await tx.submit({ kind: "register", password: "pw" });
+  assert.equal(tx.state.screen, "done");
+});
+
+test("TestPasskeyLoginRedirectsOnce: 登录 ceremony 走 getPasskey 且只 assign 一次", async () => {
+  const ops = createMemoryOperations();
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit({ kind: "passkeyLogin", identifier: " alice " });
+  successful(result);
+  assert.ok(ops.calls.includes("passkey|get|[object Object]"), ops.calls.join("\n"));
+  assert.deepEqual(effects.assigns, ["https://id.test/oauth2/authorize?pkce=1"]);
+});
+
+test("TestPasskeyRegisterAndRemoveRefreshCredentials: 注册/删除后凭据列表刷新", async () => {
+  const fresh = { credentials: [{ credential_id: "c1", sign_count: 0 }] };
+  const ops = createMemoryOperations({
+    webAuthnCredentials: fresh,
+    passkey: { id: "credential-1" },
+  });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const registered = await tx.submit({ kind: "passkeyRegister" });
+  successful(registered);
+  assert.ok(ops.calls.includes("passkey|create|[object Object]"), ops.calls.join("\n"));
+  assert.equal(tx.state.credentials.length, 1);
+  assert.deepEqual(effects.assigns, []);
+  const removed = await tx.submit({ kind: "passkeyRemove", credentialID: "c1" });
+  successful(removed);
+  assert.ok(ops.calls.some((call) => call.startsWith("webAuthnDeleteCredential|c1")));
+});
+
+test("TestResetClearsChallenge: reset 同时清挑战，不影响凭据", async () => {
+  const ops = createMemoryOperations({ login: needsMfa, webAuthnCredentials: { credentials: [{ credential_id: "c1", sign_count: 1 }] } });
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  await tx.submit(loginIntent());
+  await tx.refreshCredentials();
+  tx.reset();
+  assert.equal(tx.state.challenge, null);
+  assert.equal(tx.state.credentials.length, 1);
+});

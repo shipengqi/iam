@@ -237,8 +237,8 @@ export const api = {
     return request<Json>(`/api/v1/identity-providers/${encodeURIComponent(key)}`, { method: "DELETE" });
   },
 
-  createScimToken(name: string) {
-    return request<{ token?: string }>("/api/v1/scim-tokens", {
+  createScimToken(name: string): Promise<{ token: string }> {
+    return request<{ token: string }>("/api/v1/scim-tokens", {
       method: "POST",
       body: JSON.stringify({ name }),
     });

@@ -75,7 +75,15 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 		ID: "idp_e2e", TenantID: "t_test", Key: "e2e-oidc", Type: "oidc",
 		Name: "E2E IdP", Config: string(cfgJSON), Status: "active",
 	}
-	if err := store.Raw(context.Background()).Create(provider).Error; err != nil {
+	seedSpec, err := db.System("test-seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := store.Query(context.Background(), seedSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Create(provider).Error; err != nil {
 		t.Fatal(err)
 	}
 	samlProvider, err := NewSAMLProvider(nil, nil)
@@ -108,7 +116,7 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 		t.Fatalf("SSO session not persisted: %v", err)
 	}
 	var identity domain.Identity
-	if err := store.Raw(context.Background()).Where("provider = ? AND external_id = ?", "e2e-oidc", "e2e-federation-subject").First(&identity).Error; err != nil {
+	if err := seed.Where("provider = ? AND external_id = ?", "e2e-oidc", "e2e-federation-subject").First(&identity).Error; err != nil {
 		t.Fatalf("identity binding not persisted: %v", err)
 	}
 }

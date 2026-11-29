@@ -26,9 +26,16 @@ func (r *GormStateReader) PolicyVersion(ctx context.Context, tenantID string) (i
 	if r.store == nil || tenantID == "" {
 		return 0, errors.New("grpcserver: tenant id is required")
 	}
-	raw := r.store.Raw(domain.WithSystemCall(ctx))
+	spec, err := db.System("policy-version")
+	if err != nil {
+		return 0, err
+	}
+	handle, err := r.store.Query(ctx, spec)
+	if err != nil {
+		return 0, err
+	}
 	var version int64
-	if err := raw.Model(&domain.Tenant{}).
+	if err := handle.Model(&domain.Tenant{}).
 		Where("id = ? AND deleted_at IS NULL", tenantID).
 		Pluck("policy_version", &version).Error; err != nil {
 		return 0, err
@@ -43,7 +50,7 @@ func (r *GormStateReader) UserActive(ctx context.Context, tenantID, userID strin
 	if r.store == nil || tenantID == "" || userID == "" {
 		return false, nil
 	}
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return false, err
 	}
@@ -62,7 +69,7 @@ func (r *GormStateReader) UsersActive(ctx context.Context, tenantID string, user
 	if r.store == nil || tenantID == "" || len(userIDs) == 0 {
 		return result, nil
 	}
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return result, err
 	}
@@ -84,7 +91,7 @@ func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID str
 	}
 	// Store 保证句柄可安全复用：每次链式调用各自 clone Statement，
 	// 下面的 user_id 条件不会带进 roles 查询，无需重新获取句柄。
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return nil, err
 	}

@@ -40,7 +40,7 @@ func (r *GormABACPolicyStore) scoped(ctx context.Context) (*gorm.DB, error) {
 	if r == nil || r.store == nil {
 		return nil, errors.New("abac: store not configured")
 	}
-	return r.store.Scoped(ctx)
+	return db.QueryTenant(ctx, r.store)
 }
 
 func (r *GormABACPolicyStore) Create(ctx context.Context, policy *domain.ABACPolicy) error {
@@ -109,7 +109,7 @@ func (r *GormABACPolicyStore) Delete(ctx context.Context, id string) error {
 
 // LoadABACPolicies 把 JSON 条件树解析为 rbac.ABACPolicy，供 Enforcer 快照加载。
 func (r *GormABACPolicyStore) LoadABACPolicies(ctx context.Context, tenantID string) ([]rbac.ABACPolicy, error) {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return nil, err
 	}

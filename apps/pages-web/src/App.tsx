@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { IAMClient, type PublicTenantConfig } from "@iam/sdk-js";
+import { IamProvider } from "@iam/sdk-react";
 import {
   applyTheme,
   DEFAULT_BRAND,
@@ -16,8 +17,23 @@ import { ForgotPasswordPage } from "./pages/ForgotPassword";
 import { ResetPasswordPage } from "./pages/ResetPassword";
 import { MfaPage } from "./pages/Mfa";
 import { PasskeyPage } from "./pages/Passkey";
-import { I18nProvider } from "./i18n";
+import { I18nProvider, useI18n } from "./i18n";
+import { zhCN, type MessageKey } from "./i18n/messages";
 import type { PageKey } from "./types";
+
+/** 把 i18n 的 MessageKey 字典适配成 AuthEffects.t 的 (key, fallback) 签名。 */
+function BoundAuth({ client, navigate, children }: {
+  client: IAMClient;
+  navigate: (screen: "mfa" | "login") => void;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const translate = useCallback((key: string, fallback?: string): string => {
+    if (!(key in zhCN)) return fallback ?? key;
+    return t(key as MessageKey);
+  }, [t]);
+  return <IamProvider client={client} navigate={navigate} t={translate}>{children}</IamProvider>;
+}
 
 const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "reset-password", "mfa", "passkey"];
 
@@ -106,18 +122,20 @@ export function App() {
 
   return (
     <I18nProvider brandLocales={brand.locale}>
-      <BrandShell
-        brand={brand}
-        resolved={resolved}
-        onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
-      >
-        {page === "register" ? <RegisterPage {...pageProps} /> : null}
-        {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
-        {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
-        {page === "mfa" ? <MfaPage {...pageProps} /> : null}
-        {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
-        {page === "login" ? <LoginPage {...pageProps} /> : null}
-      </BrandShell>
+      <BoundAuth client={client} navigate={navigate}>
+        <BrandShell
+          brand={brand}
+          resolved={resolved}
+          onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
+        >
+          {page === "register" ? <RegisterPage {...pageProps} /> : null}
+          {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
+          {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
+          {page === "mfa" ? <MfaPage {...pageProps} /> : null}
+          {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
+          {page === "login" ? <LoginPage {...pageProps} /> : null}
+        </BrandShell>
+      </BoundAuth>
     </I18nProvider>
   );
 }

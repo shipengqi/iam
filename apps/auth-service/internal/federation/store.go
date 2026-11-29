@@ -40,7 +40,7 @@ func NewGormProviderStore(store *db.Store) *GormProviderStore {
 }
 
 func (s *GormProviderStore) Get(ctx context.Context, tenantID, key string) (*domain.IdentityProvider, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func (s *GormProviderStore) Get(ctx context.Context, tenantID, key string) (*dom
 }
 
 func (s *GormProviderStore) List(ctx context.Context, tenantID string) ([]domain.IdentityProvider, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func NewGormUserResolver(store *db.Store) *GormUserResolver {
 }
 
 func (r *GormUserResolver) scoped(ctx context.Context, tenantID string) (*gorm.DB, error) {
-	return r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	return db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 }
 
 func (r *GormUserResolver) Resolve(ctx context.Context, tenantID, providerKey string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) (*domain.User, error) {

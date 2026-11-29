@@ -302,7 +302,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 包 | 能力 |
 |---|---|
 | `@iam/sdk-js` | OIDC PKCE、Token 存储/刷新、`prompt=none` 静默登录、租户发现 |
-| `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫 |
+| `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫；`AuthTransaction` 提交事务深模块（`submit(intent)` 三态，含 needs_mfa 分支，2026-11-29 落地，见 HANDOFF §4.22；needs_mfa 后端协议待定稿） |
 | `@iam/ui` | shadcn 品牌组件（租户自托管页面可选复用） |
 | `iam-sdk-go` | 本地 JWKS JWT 校验中间件、introspection、tenant/org context |
 | `iamctl` | 租户初始化、client 注册、品牌配置 pull/push、migrate、secret rotate |
@@ -511,7 +511,7 @@ iam/
 - **模块 1（数据模型与迁移）已完成**：
   - `migrations/postgres/000001_init.{up,down}.sql` 与 `migrations/mysql/000001_init.{up,down}.sql`（12 张表，含 `tenants.policy_version`；Session 类数据不建表，存 Redis）。
   - `packages/go/domain`：租户/组织/用户/角色/权限/应用/品牌/身份/审计实体 + 上下文工具（租户/用户/组织注入、系统调用标记）。
-  - `packages/go/platform/db`：`Store.Scoped` 强制 `tenant_id` 过滤，`ResolveTenant` 守卫可独立测试；单元测试已通过。
+  - `packages/go/platform/db`：`Store.Query(ctx, spec)` 强制 `tenant_id` 过滤（构造子 `Tenant()`/`TenantOf(ctx,table)`/`System(reason)`，字段私有、表限定正则校验、System reason 必填），`ResolveTenant` 守卫可独立测试；**旧的 `Store.Scoped`/`Store.Raw` 导出已删除**（2026-11-29 深化，见 HANDOFF §4.22），全仓生产 `.Raw(`/`.Scoped(` 为 0；单元测试已通过。
   - `packages/go/platform/cache`：L1 内存 + L2 Redis 双层缓存（`Layered`）、RedisOnly（Session/验证码）、MQ 失效接口。
   - `packages/go/platform/mq`：`Event` 信封与事件类型常量、`Queue` 接口；适配器见本文件后续小节（`memory` / `rabbitmq` / `kafka`）。
   - 验证：`go build` / `go vet` / `go test` 全模块通过。双方言迁移脚本已在 PG18 与 MySQL 26.10 上实机验证升级 + 回滚。
@@ -521,7 +521,7 @@ iam/
   - 组织树物化路径（`internal/repository/orgpath`）：RootPath/ChildPath/Depth/IsDescendantOf/Reparent/RewriteDescendantPath 纯函数。
   - 组织约束：创建校验父节点与深度上限（8）、移动防环（不能移到自己或后代下）并批量重写后代 path、删除检查子组织与用户占用。
   - 端点：`POST/GET /api/v1/tenants`、`GET/PATCH/DELETE /api/v1/tenants/{id}`；`POST/GET /api/v1/orgs`、`GET /api/v1/orgs/{id}`、`PATCH /api/v1/orgs/{id}/move`、`GET /api/v1/orgs/{id}/descendants`、`DELETE /api/v1/orgs/{id}`（组织端点要求 `X-Tenant-ID` 头）。
-  - 租户隔离：`GormOrgRepository` 全部经 `Store.Scoped` 注入 `tenant_id`；租户仓储用 `WithSystemCall` 绕过；LIKE 前缀全部参数绑定。
+  - 租户隔离：`GormOrgRepository` 等仓储全部经 `Store.Query(ctx, spec)` 注入 `tenant_id`（`TenantOf` 对 JOIN 显式表限定，消除 HANDOFF §292 歧义故障）；系统级查询经 `System(reason)` 豁免（内部 `WithSystemCall`）；LIKE 前缀全部参数绑定。`Store.Raw`/`Store.Scoped` 已不再是公开接口（2026-11-29，HANDOFF §4.22）。
   - **测试**：41 个测试函数覆盖响应格式、错误处理、物化路径、仓储约束、Service 业务规则、Handler 全链路 CRUD。全量 `go test` 通过。
   - 注意：admin-apiserver 的 go.mod 用 `replace` 指向本地 workspace 模块路径，避免 `go get @latest` 解析私有 GitHub 路径失败。
 

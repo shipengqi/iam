@@ -293,7 +293,7 @@ export function IntegrationsPage() {
           }}>
             <label className="full"><span>名称</span><input value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder="hr-sync" autoFocus /></label>
           </form>
-          <p className="hint">明文 Token 只在创建时返回一次，请立即保存到同步系统。</p>
+          <p className="hint">明文 Token 只在创建时返回一次；创建成功后会弹出一次性凭据窗口，请立即复制并保存到同步系统。</p>
         </Modal>
       ) : null}
 

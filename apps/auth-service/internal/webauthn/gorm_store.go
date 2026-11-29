@@ -24,7 +24,7 @@ func NewGormCredentialStore(store *db.Store) *GormCredentialStore {
 }
 
 func (s *GormCredentialStore) List(ctx context.Context, tenantID, userID string) ([]webauthn.Credential, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (s *GormCredentialStore) Save(ctx context.Context, tenantID, userID string,
 	if _, err := rand.Read(buf); err != nil {
 		return err
 	}
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func (s *GormCredentialStore) Save(ctx context.Context, tenantID, userID string,
 }
 
 func (s *GormCredentialStore) Update(ctx context.Context, tenantID, userID string, cred *webauthn.Credential) error {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (s *GormCredentialStore) Update(ctx context.Context, tenantID, userID strin
 }
 
 func (s *GormCredentialStore) Delete(ctx context.Context, tenantID, userID string, credentialID []byte) error {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func (s *GormCredentialStore) Delete(ctx context.Context, tenantID, userID strin
 }
 
 func (s *GormCredentialStore) Exists(ctx context.Context, tenantID string, credentialID []byte) (bool, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return false, err
 	}
@@ -115,7 +115,7 @@ func NewGormUserStore(store *db.Store) *GormUserStore {
 }
 
 func (s *GormUserStore) getBy(ctx context.Context, tenantID, field, value string) (*domain.User, error) {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (s *GormUserStore) FindByIdentifier(ctx context.Context, tenantID, identifi
 }
 
 func (s *GormUserStore) SetMFAEnabled(ctx context.Context, tenantID, userID string, enabled bool) error {
-	scoped, err := s.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
 	if err != nil {
 		return err
 	}

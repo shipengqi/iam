@@ -63,30 +63,38 @@ func (r *PublicRouter) branding(c *gin.Context) {
 	}
 	view := defaultBranding(tenantID)
 	if r.store != nil {
-		var row domain.TenantBranding
-		err := r.store.Raw(domain.WithSystemCall(c.Request.Context())).
-			Where("tenant_id = ? AND published_at IS NOT NULL", tenantID).
-			Order("version DESC").First(&row).Error
-		if err == nil && strings.TrimSpace(row.ConfigJSON) != "" {
-			var parsed BrandingView
-			if jsonErr := json.Unmarshal([]byte(row.ConfigJSON), &parsed); jsonErr == nil {
-				parsed.TenantID = tenantID
-				if parsed.ProductName == "" {
-					parsed.ProductName = view.ProductName
+		// 租户来自 URL 路径：显式注入上下文后走 TenantOf，表限定由 module 生成，
+		// 公共只读端点不再手写 tenant_id 条件。
+		tenantCtx := domain.WithTenant(c.Request.Context(), tenantID)
+		spec, specErr := db.TenantOf(tenantCtx, "tenant_brandings")
+		if specErr == nil {
+			handle, queryErr := r.store.Query(tenantCtx, spec)
+			if queryErr == nil {
+				var row domain.TenantBranding
+				err := handle.Where("published_at IS NOT NULL").
+					Order("version DESC").First(&row).Error
+				if err == nil && strings.TrimSpace(row.ConfigJSON) != "" {
+					var parsed BrandingView
+					if jsonErr := json.Unmarshal([]byte(row.ConfigJSON), &parsed); jsonErr == nil {
+						parsed.TenantID = tenantID
+						if parsed.ProductName == "" {
+							parsed.ProductName = view.ProductName
+						}
+						if parsed.OrganizationName == "" {
+							parsed.OrganizationName = view.OrganizationName
+						}
+						if parsed.Copyright == "" {
+							parsed.Copyright = view.Copyright
+						}
+						if parsed.PrimaryColor == "" {
+							parsed.PrimaryColor = view.PrimaryColor
+						}
+						view = parsed
+					}
 				}
-				if parsed.OrganizationName == "" {
-					parsed.OrganizationName = view.OrganizationName
-				}
-				if parsed.Copyright == "" {
-					parsed.Copyright = view.Copyright
-				}
-				if parsed.PrimaryColor == "" {
-					parsed.PrimaryColor = view.PrimaryColor
-				}
-				view = parsed
 			}
 		}
-		// 未发布或 DB 故障时均用默认品牌，不阻断登录页。
+		// 未发布、spec 失败或 DB 故障时均用默认品牌，不阻断登录页。
 	}
 	response.OK(c.Writer, view)
 }

@@ -26,7 +26,7 @@ func NewGormOrgRepository(store *db.Store, q mq.Queue) *GormOrgRepository {
 }
 
 func (r *GormOrgRepository) scoped(ctx context.Context) (*gorm.DB, error) {
-	return r.store.Scoped(ctx)
+	return db.QueryTenant(ctx, r.store)
 }
 
 func (r *GormOrgRepository) Create(ctx context.Context, org *domain.Org) error {

@@ -26,7 +26,7 @@ func NewGormIdentityProviderRepository(store *db.Store) *GormIdentityProviderRep
 }
 
 func (r *GormIdentityProviderRepository) Create(ctx context.Context, provider *domain.IdentityProvider) error {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, provider.TenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, provider.TenantID), r.store)
 	if err != nil {
 		return err
 	}
@@ -34,7 +34,7 @@ func (r *GormIdentityProviderRepository) Create(ctx context.Context, provider *d
 }
 
 func (r *GormIdentityProviderRepository) Get(ctx context.Context, tenantID, key string) (*domain.IdentityProvider, error) {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (r *GormIdentityProviderRepository) Get(ctx context.Context, tenantID, key 
 }
 
 func (r *GormIdentityProviderRepository) List(ctx context.Context, tenantID string) ([]domain.IdentityProvider, error) {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func (r *GormIdentityProviderRepository) List(ctx context.Context, tenantID stri
 }
 
 func (r *GormIdentityProviderRepository) Update(ctx context.Context, tenantID, key, name, config, status string) error {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func (r *GormIdentityProviderRepository) Update(ctx context.Context, tenantID, k
 }
 
 func (r *GormIdentityProviderRepository) Delete(ctx context.Context, tenantID, key string) error {
-	scoped, err := r.store.Scoped(domain.WithTenant(ctx, tenantID))
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
 	if err != nil {
 		return err
 	}

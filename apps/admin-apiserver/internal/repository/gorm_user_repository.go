@@ -15,7 +15,7 @@ func NewGormUserRepository(store *db.Store) *GormUserRepository {
 }
 
 func (r *GormUserRepository) scoped(ctx context.Context) (*gorm.DB, error) {
-	return r.store.Scoped(ctx)
+	return db.QueryTenant(ctx, r.store)
 }
 
 func (r *GormUserRepository) Create(ctx context.Context, u *domain.User) error {
@@ -74,15 +74,15 @@ func (r *GormUserRepository) List(ctx context.Context, offset, limit int) ([]dom
 }
 
 func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error) {
-	// JOIN user_orgs 后两表都有 tenant_id，Scoped 的未限定条件会产生歧义，
-	// 因此这里显式走 ResolveTenant 守卫，再用 users.tenant_id 限定。
-	tenantID, err := db.ResolveTenant(ctx)
+	// JOIN user_orgs 后两表都有 tenant_id：表限定由 TenantOf 从结构上生成，
+	// 不再由调用方手写，从根本上消除 HANDOFF §292 的歧义复发点。
+	spec, err := db.TenantOf(ctx, "users")
 	if err != nil {
 		return nil, err
 	}
-	s := r.store.Raw(ctx)
-	if tenantID != "" {
-		s = s.Where("users.tenant_id = ?", tenantID)
+	s, err := r.store.Query(ctx, spec)
+	if err != nil {
+		return nil, err
 	}
 	var list []domain.User
 	err = s.Joins("JOIN user_orgs ON user_orgs.user_id = users.id AND user_orgs.tenant_id = users.tenant_id").

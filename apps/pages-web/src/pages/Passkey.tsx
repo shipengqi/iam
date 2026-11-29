@@ -1,69 +1,33 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { createPasskey, getPasskey, type WebAuthnCredentialInfo } from "@iam/sdk-js";
+import { useAuth } from "@iam/sdk-react";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
 
-export function PasskeyPage({ client, navigate }: PageProps) {
+export function PasskeyPage({ navigate }: PageProps) {
   const { t } = useI18n();
+  const { submit, state, refreshCredentials, reset } = useAuth();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [identifier, setIdentifier] = useState("");
-  const [credentials, setCredentials] = useState<WebAuthnCredentialInfo[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
 
   useEffect(() => {
-    if (mode !== "register") return;
-    client.webAuthnCredentials()
-      .then((result) => setCredentials(result.credentials))
-      .catch(() => setCredentials([]));
-  }, [client, mode]);
+    if (mode === "register") void refreshCredentials();
+  }, [mode, refreshCredentials]);
 
-  async function login(event: FormEvent) {
+  function handleLogin(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      const ceremony = await client.webAuthnLoginBegin(identifier.trim());
-      const credential = await getPasskey(ceremony.options);
-      await client.webAuthnLoginFinish(ceremony.session_id, credential);
-      window.location.assign(await client.authorizeURL());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("passkey.loginFailed"));
-      setBusy(false);
-    }
+    void submit({ kind: "passkeyLogin", identifier: identifier.trim() });
   }
 
-  async function register() {
-    setBusy(true);
-    setError("");
-    try {
-      const ceremony = await client.webAuthnRegisterBegin();
-      const credential = await createPasskey(ceremony.options);
-      await client.webAuthnRegisterFinish(ceremony.session_id, credential);
-      const result = await client.webAuthnCredentials();
-      setCredentials(result.credentials);
-      setBusy(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("passkey.registerFailed"));
-      setBusy(false);
-    }
+  function handleRegister() {
+    void submit({ kind: "passkeyRegister" });
   }
 
-  async function remove(id: string) {
-    setBusy(true);
-    setError("");
-    try {
-      await client.webAuthnDeleteCredential(id);
-      setCredentials(credentials.filter((item) => item.credential_id !== id));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("passkey.deleteFailed"));
-    } finally {
-      setBusy(false);
-    }
+  function handleRemove(id: string) {
+    void submit({ kind: "passkeyRemove", credentialID: id });
   }
 
   return (
-    <form className="iam-card" onSubmit={mode === "login" ? login : undefined}>
+    <form className="iam-card" onSubmit={mode === "login" ? handleLogin : undefined}>
       <div className="iam-title">{t("passkey.title")}</div>
       <p className="iam-subtitle">
         {mode === "login" ? t("passkey.subtitleLogin") : t("passkey.subtitleRegister")}
@@ -81,24 +45,24 @@ export function PasskeyPage({ client, navigate }: PageProps) {
           </label>
         ) : (
           <div className="iam-stack">
-            <button className="iam-button" type="button" disabled={busy} onClick={register}>
-              {busy ? t("passkey.waiting") : t("passkey.add")}
+            <button className="iam-button" type="button" disabled={state.busy} onClick={handleRegister}>
+              {state.busy ? t("passkey.waiting") : t("passkey.add")}
             </button>
-            {credentials.map((credential) => (
+            {state.credentials.map((credential) => (
               <div key={credential.credential_id} className="iam-row">
                 <span className="iam-subtitle">{credential.credential_id.slice(0, 16)}…</span>
-                <button className="iam-link" type="button" disabled={busy} onClick={() => remove(credential.credential_id)}>
+                <button className="iam-link" type="button" disabled={state.busy} onClick={() => handleRemove(credential.credential_id)}>
                   {t("passkey.remove")}
                 </button>
               </div>
             ))}
-            {credentials.length === 0 && <div className="iam-subtitle">{t("passkey.empty")}</div>}
+            {state.credentials.length === 0 ? <div className="iam-subtitle">{t("passkey.empty")}</div> : null}
           </div>
         )}
-        {error && <div className="iam-error">{error}</div>}
+        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
         {mode === "login" && (
-          <button className="iam-button" type="submit" disabled={busy || !identifier.trim()}>
-            {busy ? t("passkey.waiting") : t("passkey.submit")}
+          <button className="iam-button" type="submit" disabled={state.busy || !identifier.trim()}>
+            {state.busy ? t("passkey.waiting") : t("passkey.submit")}
           </button>
         )}
       </div>
@@ -106,7 +70,7 @@ export function PasskeyPage({ client, navigate }: PageProps) {
         <button
           className="iam-link"
           type="button"
-          onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}
+          onClick={() => { reset(); setMode(mode === "login" ? "register" : "login"); }}
         >
           {mode === "login" ? t("passkey.manage") : t("passkey.backToLogin")}
         </button>

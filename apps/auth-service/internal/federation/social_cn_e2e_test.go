@@ -128,7 +128,15 @@ func TestE2ESocialCNProvidersWithRealInfrastructure(t *testing.T) {
 				ID: tc.id, TenantID: "t_test", Key: tc.key, Type: tc.providerType,
 				Name: tc.key, Config: string(cfgJSON), Status: "active",
 			}
-			if err := store.Raw(ctx).Create(provider).Error; err != nil {
+			seedSpec, err := db.System("test-seed")
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed, err := store.Query(ctx, seedSpec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := seed.Create(provider).Error; err != nil {
 				t.Fatal(err)
 			}
 			svc := NewService(NewGormProviderStore(store), NewRedisStateStore(rdb),
@@ -159,7 +167,7 @@ func TestE2ESocialCNProvidersWithRealInfrastructure(t *testing.T) {
 				t.Fatalf("SSO session not persisted: %v", err)
 			}
 			var identity domain.Identity
-			if err := store.Raw(ctx).Where("provider = ? AND external_id = ?", tc.key, tc.subject).First(&identity).Error; err != nil {
+			if err := seed.Where("provider = ? AND external_id = ?", tc.key, tc.subject).First(&identity).Error; err != nil {
 				t.Fatalf("identity binding not persisted: %v", err)
 			}
 			if identity.UserID != user.ID {

@@ -1,7 +1,7 @@
 // IAM 管理台外壳：顶栏 + 导航 + 页面容器。
 
 import { useEffect, useState } from "react";
-import { ConnectionDialog, Notice } from "./components";
+import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole } from "./store";
 import type { PageKey } from "./data";
 import { AppsPage, AuditPage, BrandingPage, PoliciesPage } from "./pages-config";
@@ -83,6 +83,7 @@ function ConsoleShell() {
         <main className="console-main" aria-live="polite"><Page /></main>
       </div>
       <Notice />
+      <OneTimeCredentialModal />
       {connecting ? <ConnectionDialog onClose={() => setConnecting(false)} /> : null}
     </div>
   );

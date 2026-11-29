@@ -54,6 +54,9 @@ importers:
       '@iam/sdk-js':
         specifier: workspace:*
         version: link:../../packages/sdk-js
+      '@iam/sdk-react':
+        specifier: workspace:*
+        version: link:../../packages/sdk-react
       '@iam/ui':
         specifier: workspace:*
         version: link:../../packages/ui

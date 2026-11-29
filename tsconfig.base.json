@@ -13,6 +13,7 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "paths": {
       "@iam/ui": ["./packages/ui/src/index.ts"],
       "@iam/sdk-js": ["./packages/sdk-js/src/index.ts"],

@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
-import type { PageProps } from "../types";
+import { useEffect, useState, type FormEvent } from "react";
+import { useAuth } from "@iam/sdk-react";
 import type { PublicTenantConfig } from "@iam/sdk-js";
+import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { useI18n } from "../i18n";
 
@@ -20,35 +21,28 @@ function passwordStrength(password: string, policy: PublicTenantConfig["password
 export function RegisterPage({ client, config, navigate }: PageProps) {
   const mode = config?.auth.captcha_mode ?? "image";
   const { t } = useI18n();
+  const { submit, state, reset } = useAuth();
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [captcha, setCaptcha] = useState<CaptchaAnswer | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [done, setDone] = useState(false);
 
-  async function submit(event: FormEvent) {
+  useEffect(() => { reset(); }, [reset]);
+
+  function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      await client.register({
-        phone: phone || undefined,
-        email: email || undefined,
-        display_name: displayName || undefined,
-        password,
-      });
-      setDone(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("register.failed"));
-    } finally {
-      setBusy(false);
-    }
+    void submit({
+      kind: "register",
+      phone: phone || undefined,
+      email: email || undefined,
+      displayName: displayName || undefined,
+      password,
+      captcha: captcha ?? undefined,
+    });
   }
 
-  if (done) {
+  if (state.screen === "done") {
     return (
       <section className="iam-card">
         <div className="iam-title">{t("register.doneTitle")}</div>
@@ -63,7 +57,7 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
   const strength = passwordStrength(password, config?.password);
 
   return (
-    <form className="iam-card" onSubmit={submit}>
+    <form className="iam-card" onSubmit={handleSubmit}>
       <div className="iam-title">{t("register.title")}</div>
       <p className="iam-subtitle">{t("register.subtitle")}</p>
       <div className="iam-stack">
@@ -83,8 +77,8 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
           <div style={{ width: `${Math.round(strength * 100)}%` }} />
         </div>
         <Captcha client={client} mode={mode} onChange={setCaptcha} />
-        {error && <div className="iam-error">{error}</div>}
-        <button className="iam-button" type="submit" disabled={busy || !captcha}>{busy ? t("register.submitting") : t("register.submit")}</button>
+        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+        <button className="iam-button" type="submit" disabled={state.busy || !captcha}>{state.busy ? t("register.submitting") : t("register.submit")}</button>
       </div>
       <div className="iam-links">
         <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("register.hasAccount")}</button>

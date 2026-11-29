@@ -44,7 +44,7 @@ func NewGormSCIMGroupRepository(store *db.Store) *GormSCIMGroupRepository {
 }
 
 func (r *GormSCIMGroupRepository) scoped(ctx context.Context) (*gorm.DB, error) {
-	return r.store.Scoped(ctx)
+	return db.QueryTenant(ctx, r.store)
 }
 
 func (r *GormSCIMGroupRepository) Create(ctx context.Context, group *domain.SCIMGroup) error {
@@ -153,16 +153,20 @@ func (r *GormSCIMGroupRepository) ListMembers(ctx context.Context, groupID strin
 	return members, err
 }
 
-// ListGroupsForMember 使用显式表名与 tenant_id 条件，避免 Scoped 的未限定条件在 JOIN 中产生歧义。
+// ListGroupsForMember 的 JOIN 租户限定由 TenantOf 生成，调用方不再手写表名条件。
 func (r *GormSCIMGroupRepository) ListGroupsForMember(ctx context.Context, memberID string) ([]domain.SCIMGroup, error) {
-	tenantID, err := db.ResolveTenant(ctx)
-	if err != nil || tenantID == "" || memberID == "" {
+	spec, err := db.TenantOf(ctx, "scim_groups")
+	if err != nil || spec.TenantID() == "" || memberID == "" {
 		return []domain.SCIMGroup{}, err
 	}
+	scoped, err := r.store.Query(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
 	var groups []domain.SCIMGroup
-	err = r.store.Raw(ctx).Model(&domain.SCIMGroup{}).
+	err = scoped.Model(&domain.SCIMGroup{}).
 		Joins("JOIN scim_group_members m ON m.group_id = scim_groups.id AND m.tenant_id = scim_groups.tenant_id").
-		Where("scim_groups.tenant_id = ? AND m.member_id = ? AND m.member_type = ?", tenantID, memberID, "User").
+		Where("m.member_id = ? AND m.member_type = ?", memberID, "User").
 		Order("scim_groups.id").Find(&groups).Error
 	return groups, err
 }
@@ -228,7 +232,7 @@ func NewGormSCIMUserExtRepository(store *db.Store) *GormSCIMUserExtRepository {
 }
 
 func (r *GormSCIMUserExtRepository) GetByUserID(ctx context.Context, userID string) (*domain.SCIMUserExt, error) {
-	scoped, err := r.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +245,7 @@ func (r *GormSCIMUserExtRepository) GetByUserID(ctx context.Context, userID stri
 }
 
 func (r *GormSCIMUserExtRepository) GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMUserExt, error) {
-	scoped, err := r.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +258,7 @@ func (r *GormSCIMUserExtRepository) GetByExternalID(ctx context.Context, externa
 }
 
 func (r *GormSCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUserExt) error {
-	scoped, err := r.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
@@ -277,7 +281,7 @@ func (r *GormSCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUs
 }
 
 func (r *GormSCIMUserExtRepository) Delete(ctx context.Context, userID string) error {
-	scoped, err := r.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}

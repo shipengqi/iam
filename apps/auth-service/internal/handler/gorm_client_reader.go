@@ -20,7 +20,7 @@ func NewGormClientReader(store *db.Store) *GormClientReader {
 func (r *GormClientReader) GetByClientID(ctx context.Context, tenantID, clientID string) (*Client, error) {
 	// 用 WithTenant 确保 Scoped 注入正确租户，防止跨租户读取 client。
 	ctx = domain.WithTenant(ctx, tenantID)
-	scoped, err := r.store.Scoped(ctx)
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}
