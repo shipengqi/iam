@@ -612,6 +612,25 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 
 ---
 
+### 4.28 已完成：架构评审遗留候选全量清口（2026-11-29）
+
+round2/round3 的 1–20 号候选落地后，HANDOFF 里仍散落着若干「单列候选 / backlog」。本轮把其中**不依赖外部资源与产品拍板的 5 项**全部做完，每项均带反向验证：
+
+1. **`Admit(ctx, "")` fail-open 收紧**（`278e1f9`）：原 `loadFresh` 对空租户返回默认配置且不设地域限制。现在 `Admit` 入口与 `loadFresh` 双重守卫，空/纯空白租户返回 400 `VALIDATION_ERROR`（`TenantRequiredDenial`），不查库。**行为变更**：此前依赖空租户放行的调用方（如 `passwordreset.Reset` 在 ctx 无租户时）现在得到 400，而非静默使用默认配置。
+2. **authorize 三次准入合并**（`d4d4a50`）：账密分支的 `ssoConfig` / `Login.configFor` / `Flow.Authorize` 三处 `Admit` 是纵深防御（防绕过 handler 直接签发），不能删调用，但缓存命中时各查一次 `LoadVersion`。新增请求级 memo 装饰器（`tenantadmission.WithRequestMemo` + `NewRequestMemoized`）：同请求同租户的后续 `Admit` 复用首次结果，底层只查一次。**三条不变量**：memo 生命周期=单请求（不跨请求、不陈旧）；失败结果绝不写入；不同租户隔离。绕过 handler 的调用方因 ctx 无 memo 仍走完整判定。端到端断言底层调用从 3 降到 1。
+3. **gRPC `GetSession`/`CheckUsers` 补 `error_code`**（`f8874d0`）：proto 两个 Response 各加 `string error_code`（新字段、向后兼容）。准入拒绝=`TENANT_REGION_MISMATCH`/`STATE_UNAVAILABLE`，缺租户/会话=`TENANT_MISSING`/`SESSION_NOT_FOUND`，存储故障=`STATE_UNAVAILABLE`，**空串=查询正常完成**（含无此会话/用户停用）。此前两者都返回 `Active=false`，调用方无法区分重试与正常结果。
+4. **测试盲区补齐**（`6be7209`）：仓储层全部 14 处 `tenantForDeclared` 写守卫纳入反向验证（此前仅 3 处）；SCIM 1 基 `startIndex` 换算与非法值 400；console 全部 31 个写 action 的 intent 与 localOnly 路由表驱动覆盖（此前仅 3 个）。
+5. **pages-web 503 显式态 + Passkey Cookie 守卫**（`69f8010`）：`App.tsx` 不再用 `allSettled` 静默吞掉 `public/config` 失败，改为渲染 `ServiceUnavailable`（zh-CN/en-US 文案 + 重试），失败态替代而非叠加登录页；源码级守卫确保五条登录入口的 `sessionIss.Issue` 后必下发 Cookie（此前删掉 Passkey 的 `issued.Write` 无测试会红）。
+
+**验证**：每项的反向验证均按预期变红后逐字节撤销（空租户放行 / 不建 memo / 抹掉 error_code / 吞掉守卫 / intent 拼错 / 删 503 态 / 删 Cookie 写入）。auth 17 包、admin 7 包 build/vet/test（含 PG 真库）全绿；pages-web 6、console-web 17 用例与 typecheck 全绿。
+
+**仍未完成（需外部输入，不属于纯工程增量）**：
+
+- **RBAC 策略内存化接入生产链路**：用户已确认「进程内 Casbin + MQ 失效 + 版本对账」的一致性退化可接受，但生产 `ValidateToken` 仍是 gRPC → DB 直读（用户停用即时生效靠它保证）。接入会改变鉴权链路，需明确确认后单独做。
+- **真实凭据联调**：阿里云短信/邮件、微信/支付宝、SMTP 只做了协议层 httptest，真实账号密钥未提供。
+
+---
+
 ## 五、环境与常用命令
 
 ```bash
