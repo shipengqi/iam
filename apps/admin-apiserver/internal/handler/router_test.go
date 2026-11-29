@@ -100,9 +100,14 @@ func (r *memTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, er
 	return ok, nil
 }
 
+type fakeLockoutClearer struct{}
+
+func (fakeLockoutClearer) Clear(context.Context, string, string) error { return nil }
+
 func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
 	svc := service.NewUserService(repo, orgRepo)
 	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
+	svc.SetLockoutClearer(fakeLockoutClearer{})
 	return svc
 }
 

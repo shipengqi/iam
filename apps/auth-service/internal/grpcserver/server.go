@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -52,14 +54,32 @@ type StateReader interface {
 	RolesForUser(ctx context.Context, tenantID, userID string) ([]string, error)
 }
 
+// LockoutClearer 清除单个失败计数 key（由 lockout.Service 实现）。
+type LockoutClearer interface {
+	Clear(ctx context.Context, key string) error
+}
+
+// LockoutUserReader 提供用户的全部标识，用于解锁时清掉 identifier key。
+type LockoutUserReader interface {
+	GetByID(ctx context.Context, id string) (*domain.User, error)
+}
+
 // Server 实现 authpb.AuthServiceServer。
 type Server struct {
 	authpb.UnimplementedAuthServiceServer
-	verifier    TokenVerifier
-	sessions    SessionStore
-	states      StateReader
-	revocations oidc.RevocationStore
-	admission   tenantadmission.TenantAdmission
+	verifier     TokenVerifier
+	sessions     SessionStore
+	states       StateReader
+	revocations  oidc.RevocationStore
+	admission    tenantadmission.TenantAdmission
+	lockouts     LockoutClearer
+	lockoutUsers LockoutUserReader
+}
+
+// SetLockout 注入解锁依赖；nil 属装配遗漏，ClearLockout 会返回 Unavailable，
+// 不会静默返回成功（admin 解锁不能假成功）。
+func (s *Server) SetLockout(clearer LockoutClearer, users LockoutUserReader) {
+	s.lockouts, s.lockoutUsers = clearer, users
 }
 
 // NewServer 构造权威校验服务。admission 是必需依赖：nil 属装配错误，启动期 panic。
@@ -77,6 +97,47 @@ func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader
 }
 
 var _ authpb.AuthServiceServer = (*Server)(nil)
+
+// ClearLockout 清除管理员解锁对应的全部失败计数 key：userID key（归并锁） +
+// 该用户手机号/邮箱/用户名三个 identifier key。只清 userID key 会让尚未归到
+// userID 的历史失败计数继续把用户锁住。
+func (s *Server) ClearLockout(ctx context.Context, req *authpb.ClearLockoutRequest) (*authpb.ClearLockoutResponse, error) {
+	tenantID := strings.TrimSpace(req.GetTenantId())
+	userID := strings.TrimSpace(req.GetUserId())
+	if tenantID == "" || userID == "" {
+		return nil, status.Error(codes.InvalidArgument, "tenant_id and user_id are required")
+	}
+	if s.lockouts == nil || s.lockoutUsers == nil {
+		return nil, status.Error(codes.Unavailable, "lockout dependencies not configured")
+	}
+	if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+		reason := admissionCode(err)
+		slog.Warn("grpc clear lockout: admission denied", "reason", reason, "tenant", tenantID)
+		if reason == CodeTenantRegionMismatch {
+			return nil, status.Error(codes.PermissionDenied, reason)
+		}
+		return nil, status.Error(codes.Unavailable, reason)
+	}
+
+	keys := []string{lockout.UserKey(tenantID, userID)}
+	if user, err := s.lockoutUsers.GetByID(ctx, userID); err == nil && user != nil {
+		for _, identifier := range []string{user.Phone, user.Email, user.Username} {
+			if identifier != "" {
+				keys = append(keys, lockout.IdentifierKey(tenantID, identifier))
+			}
+		}
+	} else if err != nil {
+		slog.Warn("grpc clear lockout: user lookup failed, clearing user key only",
+			"error", err, "tenant", tenantID, "user", userID)
+	}
+	for _, key := range keys {
+		if err := s.lockouts.Clear(ctx, key); err != nil {
+			slog.Error("grpc clear lockout: failed", "error", err, "tenant", tenantID, "user", userID)
+			return nil, status.Error(codes.Unavailable, "lockout clear failed")
+		}
+	}
+	return &authpb.ClearLockoutResponse{Cleared: true}, nil
+}
 
 // ValidateToken 先本地验签（快速路径），再查询权威状态：
 // 用户停用、角色变更、策略版本均以 auth-service 的读模型为准。

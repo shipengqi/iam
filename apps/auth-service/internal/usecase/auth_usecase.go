@@ -109,8 +109,14 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, err
 	}
 
-	// 锁定检查：用 identifier 作为 key（生产应结合 tenant + 规范化标识）。
-	lockKey := lockKey(ctx, identifier)
+	// 失败计数的 key 在准入后确定：能解析到用户就按 userID，让手机号/邮箱/
+	// 用户名三种标识归到同一把锁（换标识无法绕过）；解析不到才按 identifier
+	// 计，防止对不存在标识的洪水尝试。用户解析结果在下面复用，不重复查库。
+	user, resolveErr := u.resolveUser(ctx, identifier)
+	lockKey := lockout.IdentifierKey(tenantID(ctx), identifier)
+	if resolveErr == nil && user != nil {
+		lockKey = lockout.UserKey(tenantID(ctx), user.ID)
+	}
 	status, err := u.lockout.Check(ctx, lockKey)
 	if err != nil {
 		return nil, err
@@ -149,8 +155,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		}
 	}
 
-	user, err := u.resolveUser(ctx, identifier)
-	if err != nil {
+	if resolveErr != nil {
 		u.recordFailure(ctx, lockKey)
 		return nil, invalidCredentials()
 	}
@@ -297,11 +302,6 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 		return nil, err
 	}
 	return user, nil
-}
-
-func lockKey(ctx context.Context, identifier string) string {
-	tid, _ := domain.TenantIDFromContext(ctx)
-	return tid + ":" + strings.ToLower(identifier)
 }
 
 func tenantID(ctx context.Context) string {

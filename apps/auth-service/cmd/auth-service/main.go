@@ -70,8 +70,8 @@ func main() {
 	// 它是全进程唯一的准入实例：四条认证链路、captcha/public 只读路由与 gRPC 共用。
 	// 必须先于任何消费者构造——消费者不接受 nil 准入（装配错误启动期 panic）。
 	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0)
-	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas,
-		lockout.NewService(lockStore, lockout.DefaultPolicy()), admission)
+	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
+	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockouts, admission)
 	// 点选验证码：登录请求携带坐标时由服务端口径统一校验。
 	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
 
@@ -198,6 +198,8 @@ func main() {
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
 	// 与 HTTP 链路共享同一个 Service 实例：准入不再可选，pv 也只有一个来源。
 	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
+	// 管理员解锁走同一把锁：清 userID key + 全部 identifier key，与登录侧共用 Service。
+	authImpl.SetLockout(lockouts, userStore)
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)

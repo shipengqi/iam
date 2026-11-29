@@ -23,6 +23,13 @@ type UserService struct {
 	eventPublisher EventPublisher // nil 表示无发布意图（单测/本地直连）
 	eventReporter  EventReporter
 	revocation     platformcred.SubjectRevocation
+	lockoutClearer LockoutClearer
+}
+
+// LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
+// admin 侧 users.failed_count / locked_until 只是展示字段，不清这里就不算解锁。
+type LockoutClearer interface {
+	Clear(ctx context.Context, tenantID, userID string) error
 }
 
 // EventPublisher 用于发布用户变更事件（停用/删除/改绑时通知各实例清会话）。
@@ -59,6 +66,9 @@ func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p
 
 // SetRevocation 注入 C3 作废深模块：四个凭据变更动作在写库前调用，失败即 503。
 func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.revocation = r }
+
+// SetLockoutClearer 注入跨服务解锁；nil 会让 Unlock 返回 503，绝不假成功。
+func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.lockoutClearer = c }
 
 // revokeBeforeWrite 是四个动作共用的唯一声明入口；调用方零分支、零编排。
 func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
@@ -292,6 +302,15 @@ func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, erro
 	u.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, u); err != nil {
 		return nil, err
+	}
+	// 真实计数在 auth-service 的 Redis 里；只清上面的 DB 列是假解锁。
+	// 清失败返回 503 让管理员重试，绝不报告成功（幂等，重试安全）。
+	if s.lockoutClearer == nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "unlock unavailable: lockout clearer not configured", nil)
+	}
+	if err := s.lockoutClearer.Clear(ctx, u.TenantID, u.ID); err != nil {
+		slog.Warn("unlock: lockout clear failed", "error", err, "tenant", u.TenantID, "user", u.ID)
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "unlock failed: lockout not cleared", nil)
 	}
 	return u, nil
 }

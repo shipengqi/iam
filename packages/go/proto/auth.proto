@@ -14,6 +14,9 @@ service AuthService {
   rpc CheckUsers(CheckUsersRequest) returns (CheckUsersResponse);
   // RevokeUserTokens 立即撤销指定用户在租户下的所有 access token（登出/改密/停用）。
   rpc RevokeUserTokens(RevokeUserTokensRequest) returns (RevokeUserTokensResponse);
+  // ClearLockout 清除指定用户的登录失败计数与锁定（管理员解锁）。
+  // 同时清理 userID key 与该用户全部 identifier key，避免换标识仍被锁。
+  rpc ClearLockout(ClearLockoutRequest) returns (ClearLockoutResponse);
 }
 
 message ValidateTokenRequest {
@@ -57,4 +60,13 @@ message RevokeUserTokensRequest {
 
 message RevokeUserTokensResponse {
   bool revoked = 1;
+}
+
+message ClearLockoutRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+message ClearLockoutResponse {
+  bool cleared = 1;
 }

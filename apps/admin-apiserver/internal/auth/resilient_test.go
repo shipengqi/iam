@@ -37,6 +37,9 @@ func (f *fakeAuthClient) CheckUsers(context.Context, *authpb.CheckUsersRequest, 
 func (f *fakeAuthClient) RevokeUserTokens(context.Context, *authpb.RevokeUserTokensRequest, ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error) {
 	return &authpb.RevokeUserTokensResponse{Revoked: true}, nil
 }
+func (f *fakeAuthClient) ClearLockout(context.Context, *authpb.ClearLockoutRequest, ...grpc.CallOption) (*authpb.ClearLockoutResponse, error) {
+	return &authpb.ClearLockoutResponse{Cleared: true}, nil
+}
 
 func newTestResilient(inner *fakeAuthClient, cfg ResilienceConfig) *ResilientClient {
 	c := NewResilientClient(inner, cfg)

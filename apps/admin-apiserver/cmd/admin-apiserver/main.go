@@ -14,6 +14,7 @@ import (
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
@@ -96,6 +97,8 @@ func main() {
 	userSvc := service.NewUserService(userRepo, orgRepo)
 	userSvc.SetRevocation(credentialrevocation.New(
 		admincred.NewGRPCSink(authClient), nil, credentialrevocation.DefaultRevocationTTL))
+	// 管理员解锁必须清 auth-service 的 Redis 计数，不能只改 users 上的展示列。
+	userSvc.SetLockoutClearer(adminlockout.NewGRPCClearer(authClient))
 	// 用户变更事件必须真实投递：停用/删除/改绑后其他实例据此清会话。
 	// 投递发生在写库之后，属非关键步骤——失败由 UserService 的 Reporter 记日志，
 	// 不回滚、不上抛（详见 service.UserService.publish 的语义说明）。

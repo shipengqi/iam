@@ -454,6 +454,102 @@ func (x *RevokeUserTokensResponse) GetRevoked() bool {
 	return false
 }
 
+type ClearLockoutRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClearLockoutRequest) Reset() {
+	*x = ClearLockoutRequest{}
+	mi := &file_auth_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClearLockoutRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClearLockoutRequest) ProtoMessage() {}
+
+func (x *ClearLockoutRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClearLockoutRequest.ProtoReflect.Descriptor instead.
+func (*ClearLockoutRequest) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ClearLockoutRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ClearLockoutRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+type ClearLockoutResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cleared       bool                   `protobuf:"varint,1,opt,name=cleared,proto3" json:"cleared,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClearLockoutResponse) Reset() {
+	*x = ClearLockoutResponse{}
+	mi := &file_auth_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClearLockoutResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClearLockoutResponse) ProtoMessage() {}
+
+func (x *ClearLockoutResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClearLockoutResponse.ProtoReflect.Descriptor instead.
+func (*ClearLockoutResponse) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ClearLockoutResponse) GetCleared() bool {
+	if x != nil {
+		return x.Cleared
+	}
+	return false
+}
+
 var File_auth_proto protoreflect.FileDescriptor
 
 const file_auth_proto_rawDesc = "" +
@@ -490,14 +586,20 @@ const file_auth_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\"4\n" +
 	"\x18RevokeUserTokensResponse\x12\x18\n" +
-	"\arevoked\x18\x01 \x01(\bR\arevoked2\xe4\x02\n" +
+	"\arevoked\x18\x01 \x01(\bR\arevoked\"K\n" +
+	"\x13ClearLockoutRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"0\n" +
+	"\x14ClearLockoutResponse\x12\x18\n" +
+	"\acleared\x18\x01 \x01(\bR\acleared2\xb9\x03\n" +
 	"\vAuthService\x12V\n" +
 	"\rValidateToken\x12!.iam.auth.v1.ValidateTokenRequest\x1a\".iam.auth.v1.ValidateTokenResponse\x12M\n" +
 	"\n" +
 	"GetSession\x12\x1e.iam.auth.v1.GetSessionRequest\x1a\x1f.iam.auth.v1.GetSessionResponse\x12M\n" +
 	"\n" +
 	"CheckUsers\x12\x1e.iam.auth.v1.CheckUsersRequest\x1a\x1f.iam.auth.v1.CheckUsersResponse\x12_\n" +
-	"\x10RevokeUserTokens\x12$.iam.auth.v1.RevokeUserTokensRequest\x1a%.iam.auth.v1.RevokeUserTokensResponseB6Z4github.com/iam-platform/iam/packages/go/proto;authpbb\x06proto3"
+	"\x10RevokeUserTokens\x12$.iam.auth.v1.RevokeUserTokensRequest\x1a%.iam.auth.v1.RevokeUserTokensResponse\x12S\n" +
+	"\fClearLockout\x12 .iam.auth.v1.ClearLockoutRequest\x1a!.iam.auth.v1.ClearLockoutResponseB6Z4github.com/iam-platform/iam/packages/go/proto;authpbb\x06proto3"
 
 var (
 	file_auth_proto_rawDescOnce sync.Once
@@ -511,7 +613,7 @@ func file_auth_proto_rawDescGZIP() []byte {
 	return file_auth_proto_rawDescData
 }
 
-var file_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_auth_proto_goTypes = []any{
 	(*ValidateTokenRequest)(nil),     // 0: iam.auth.v1.ValidateTokenRequest
 	(*ValidateTokenResponse)(nil),    // 1: iam.auth.v1.ValidateTokenResponse
@@ -521,23 +623,27 @@ var file_auth_proto_goTypes = []any{
 	(*CheckUsersResponse)(nil),       // 5: iam.auth.v1.CheckUsersResponse
 	(*RevokeUserTokensRequest)(nil),  // 6: iam.auth.v1.RevokeUserTokensRequest
 	(*RevokeUserTokensResponse)(nil), // 7: iam.auth.v1.RevokeUserTokensResponse
-	nil,                              // 8: iam.auth.v1.CheckUsersResponse.ActiveEntry
+	(*ClearLockoutRequest)(nil),      // 8: iam.auth.v1.ClearLockoutRequest
+	(*ClearLockoutResponse)(nil),     // 9: iam.auth.v1.ClearLockoutResponse
+	nil,                              // 10: iam.auth.v1.CheckUsersResponse.ActiveEntry
 }
 var file_auth_proto_depIdxs = []int32{
-	8, // 0: iam.auth.v1.CheckUsersResponse.active:type_name -> iam.auth.v1.CheckUsersResponse.ActiveEntry
-	0, // 1: iam.auth.v1.AuthService.ValidateToken:input_type -> iam.auth.v1.ValidateTokenRequest
-	2, // 2: iam.auth.v1.AuthService.GetSession:input_type -> iam.auth.v1.GetSessionRequest
-	4, // 3: iam.auth.v1.AuthService.CheckUsers:input_type -> iam.auth.v1.CheckUsersRequest
-	6, // 4: iam.auth.v1.AuthService.RevokeUserTokens:input_type -> iam.auth.v1.RevokeUserTokensRequest
-	1, // 5: iam.auth.v1.AuthService.ValidateToken:output_type -> iam.auth.v1.ValidateTokenResponse
-	3, // 6: iam.auth.v1.AuthService.GetSession:output_type -> iam.auth.v1.GetSessionResponse
-	5, // 7: iam.auth.v1.AuthService.CheckUsers:output_type -> iam.auth.v1.CheckUsersResponse
-	7, // 8: iam.auth.v1.AuthService.RevokeUserTokens:output_type -> iam.auth.v1.RevokeUserTokensResponse
-	5, // [5:9] is the sub-list for method output_type
-	1, // [1:5] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	10, // 0: iam.auth.v1.CheckUsersResponse.active:type_name -> iam.auth.v1.CheckUsersResponse.ActiveEntry
+	0,  // 1: iam.auth.v1.AuthService.ValidateToken:input_type -> iam.auth.v1.ValidateTokenRequest
+	2,  // 2: iam.auth.v1.AuthService.GetSession:input_type -> iam.auth.v1.GetSessionRequest
+	4,  // 3: iam.auth.v1.AuthService.CheckUsers:input_type -> iam.auth.v1.CheckUsersRequest
+	6,  // 4: iam.auth.v1.AuthService.RevokeUserTokens:input_type -> iam.auth.v1.RevokeUserTokensRequest
+	8,  // 5: iam.auth.v1.AuthService.ClearLockout:input_type -> iam.auth.v1.ClearLockoutRequest
+	1,  // 6: iam.auth.v1.AuthService.ValidateToken:output_type -> iam.auth.v1.ValidateTokenResponse
+	3,  // 7: iam.auth.v1.AuthService.GetSession:output_type -> iam.auth.v1.GetSessionResponse
+	5,  // 8: iam.auth.v1.AuthService.CheckUsers:output_type -> iam.auth.v1.CheckUsersResponse
+	7,  // 9: iam.auth.v1.AuthService.RevokeUserTokens:output_type -> iam.auth.v1.RevokeUserTokensResponse
+	9,  // 10: iam.auth.v1.AuthService.ClearLockout:output_type -> iam.auth.v1.ClearLockoutResponse
+	6,  // [6:11] is the sub-list for method output_type
+	1,  // [1:6] is the sub-list for method input_type
+	1,  // [1:1] is the sub-list for extension type_name
+	1,  // [1:1] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_auth_proto_init() }
@@ -551,7 +657,7 @@ func file_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_auth_proto_rawDesc), len(file_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

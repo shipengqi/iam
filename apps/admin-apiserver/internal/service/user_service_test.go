@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,11 +25,22 @@ func (p *capturingPublisher) PublishUserChanged(ctx context.Context, tenantID, u
 	return nil
 }
 
+type capturingLockoutClearer struct {
+	calls []string
+	err   error
+}
+
+func (c *capturingLockoutClearer) Clear(_ context.Context, tenantID, userID string) error {
+	c.calls = append(c.calls, tenantID+":"+userID)
+	return c.err
+}
+
 func newUserService() (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	ur := repository.NewMemoryUserRepository()
 	or := repository.NewMemoryOrgRepository()
 	svc := service.NewUserService(ur, or)
 	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
+	svc.SetLockoutClearer(&capturingLockoutClearer{})
 	return svc, ur, or
 }
 
@@ -149,6 +161,8 @@ func TestUserSetStatusAndUnlock(t *testing.T) {
 
 func TestUserUnlock(t *testing.T) {
 	svc, ur, _ := newUserService()
+	clearer := &capturingLockoutClearer{}
+	svc.SetLockoutClearer(clearer)
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	stored, _ := ur.GetByID(userCtx(), u.ID)
 	stored.FailedCount = 5
@@ -159,6 +173,29 @@ func TestUserUnlock(t *testing.T) {
 	got, err := svc.Unlock(userCtx(), u.ID)
 	if err != nil || got.FailedCount != 0 || got.LockedUntil != nil {
 		t.Fatalf("unlock failed: %+v %v", got, err)
+	}
+	// 真实计数在 auth-service Redis，不清这里就是假解锁。
+	if len(clearer.calls) != 1 || clearer.calls[0] != "t_1:"+u.ID {
+		t.Fatalf("lockout clear calls = %v, want [t_1:%s]", clearer.calls, u.ID)
+	}
+}
+
+func TestUserUnlockFailsClosedWhenLockoutClearFails(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	clearer := &capturingLockoutClearer{err: errors.New("redis down")}
+	svc.SetLockoutClearer(clearer)
+	stored, _ := ur.GetByID(userCtx(), u.ID)
+	stored.FailedCount = 5
+	_ = ur.Update(userCtx(), stored)
+
+	_, err := svc.Unlock(userCtx(), u.ID)
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatus != 503 {
+		t.Fatalf("unlock must fail closed with 503 when Redis clear fails: %v", err)
+	}
+	if strings.Contains(err.Error(), "redis down") {
+		t.Fatalf("503 details must not leak backend error: %v", err)
 	}
 }
 

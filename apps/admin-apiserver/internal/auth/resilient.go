@@ -219,6 +219,18 @@ func (c *ResilientClient) RevokeUserTokens(ctx context.Context, in *authpb.Revok
 	return resp, err
 }
 
+// ClearLockout 是幂等的，沿用统一的重试/熔断口径：传输类错误可重试，
+// 准入类 PermissionDenied 不重试。
+func (c *ResilientClient) ClearLockout(ctx context.Context, in *authpb.ClearLockoutRequest, opts ...grpc.CallOption) (*authpb.ClearLockoutResponse, error) {
+	var resp *authpb.ClearLockoutResponse
+	err := c.invoke(ctx, func() error {
+		var err error
+		resp, err = c.inner.ClearLockout(ctx, in, opts...)
+		return err
+	})
+	return resp, err
+}
+
 var (
 	_ authpb.AuthServiceClient = (*ResilientClient)(nil)
 	_ TokenRevokerClient       = (*ResilientClient)(nil)
