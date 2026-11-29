@@ -138,18 +138,18 @@
 - 依据 §0/§4.2「管理台作为 OIDC 客户端复用托管登录页」。现状 `console-web/src/api.ts:1-2` 手工填 Bearer Token（`components.tsx:190-200`），无授权码流程、无 refresh、无 401 重登。
 - 验收：console-web 跳 pages-web 登录，code 换 token；token 过期自动 refresh 或重登。
 
-### P2-8 Casbin dom 编码与权限缓存键偏离 【暂缓/需决策】
+### P2-8 Casbin dom 编码与权限缓存键偏离 【✅ 已完成 2026-11-29：设计文档对齐】
 - 依据 §6.2 `enforce(sub,dom,obj,act)`、dom=`t:{tenant}`/`t:{tenant}/o:{org}`、缓存键 `iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`。现状 rbac model 为 3 参数 + 每 org 一个 enforcer 实例（`enforcer.go:18-33,83,190-242`），语义等价但契约不同；无逐元组结果缓存。
 - 影响：功能到位，接口契约与设计不同；内存判定本身够快，性能影响有限。
-- 建议：与设计文档对齐表述（把 dom 编码改为"作用域实例"），不强行重构——**需用户确认**。
+- **落地情况**：ARCHITECTURE §6.2 顶部保留最初设计原文（4 参数 dom 编码），下方"实现偏离"标注明确现状为 3 参数 model + 每 org 一个 enforcer 实例、组织继承 check-time 过滤（语义等价）、superadmin 方案 A 全局语义、逐元组缓存键未实现。设计初衷与当前实现同时可读，不再误导。不强行重构 rbac model。
 
 ### P2-9 seed 密码 cost 低于基线 【✅ 已完成 2026-11-29】
 - 依据 §12 bcrypt cost 12。现状 `admin/internal/seed/seed.go:322` 用 `bcrypt.DefaultCost`（10）。
 - **落地情况**：seed 明文密码分支改用 cost 12（示例 seed 的 bcrypt hash 本就是 cost 12）。
 - **验收结果**：真库 `TestSeedPlaintextPasswordUsesCost12` 断言落库 hash 的 cost=12。
 
-### P2-10 `internal/protocol/` 目录结构偏离 【暂缓】
-- 依据 §3 auth-service 目录含 `protocol/oidc` + saml/cas/ldap 预留。现状是 `internal/oidc/` 与 `internal/federation/`。功能到位，仅目录命名不同。建议改文档而非改代码。
+### P2-10 `internal/protocol/` 目录结构偏离 【✅ 已完成 2026-11-29：设计文档对齐】
+- **落地情况**：ARCHITECTURE §3 目录树改为实际结构（`handler/ oidc/ federation/ policysnapshot/ grpcserver/ tenantadmission/ ...`），加注说明最初设计的 `protocol/` 已拆为 `oidc/` + `federation/`，功能覆盖且更清晰，不重命名代码。
 
 ---
 
@@ -162,7 +162,7 @@
 5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
 6. ~~**P1-6** HTTP introspect + JS SDK~~ ✅（依赖的 P2-3/P2-6 已完成）
 7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅ / ~~**P2-2** nonce~~ ✅ / ~~**P2-9** seed cost~~ ✅ / ~~**P2-4** 锁定可配~~ ✅；**P2-1 剩余 Back-Channel / P2-7**
-8. **P2-8、P2-10** 需决策项，按结论调整
+8. ~~**P2-8/P2-10** 文档对齐~~ ✅（保留设计原文 + 明确实现偏离）
 
 ## 已验证符合设计、无需改动
 

@@ -104,12 +104,20 @@
 
 ```
 internal/
-├── handler/      # HTTP 层，参数校验 + 统一响应
-├── protocol/     # oidc/（M1）；saml/cas/ldap/（接口预留）
-├── usecase/      # login, register, sso, token, mfa, logout
-├── domain/       # 复用共享领域库
-└── infra/        # 缓存 / 指标 / Provider 客户端
+├── handler/       # HTTP 层：认证端点 + OIDC Provider + 联邦回调 + introspect
+├── oidc/          # OIDC 核心：授权码 / PKCE / Refresh / JWKS / TokenClaims
+├── federation/    # 外部 IdP 联邦（含社交登录 Provider）
+├── usecase/       # login, register, sso, token, mfa, logout
+├── policysnapshot/# 策略快照 + MQ 失效 + 版本对账（集中鉴权）
+├── grpcserver/    # 权威 gRPC：ValidateToken / Authorize / GetSession 等
+├── tenantadmission/ # 租户地域准入 + 配置缓存 + fail-closed
+├── lockout/ captcha/ mfa/ sso/ sessionissue/ ...
+└── domain/        # 复用 packages/go/domain 共享领域库
 ```
+
+> 目录现状（2026-11-29 审查对齐）：最初设计中的 `protocol/` 目录实际落地为
+> `oidc/` + `federation/`（分协议/分联邦实现），功能已覆盖且更清晰；不强行
+> 重命名代码，仅在此记录命名差异。
 
 ---
 
