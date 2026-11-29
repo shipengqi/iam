@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
-	"sync"
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
@@ -31,11 +30,12 @@ type Manager struct {
 	store  SecretStore
 }
 
-// SecretStore 抽象 MFA 密钥存储（生产用 DB，测试用内存）。
+// SecretStore 抽象 MFA 密钥存储（生产用 Redis，测试用内存）。
 type SecretStore interface {
 	Save(ctx context.Context, tenantID, userID, secret string, recoveryCodes []string) error
-	Get(ctx context.Context, tenantID, userID string) (secret string, recoveryCodes []string, err error)
+	Get(ctx context.Context, tenantID, userID string) (secret string, err error)
 	// ConsumeRecoveryCode 消费一个恢复码（一次性），返回是否成功。
+	// 冲突耗尽/存储不可用由 error 表达，绝不返回 (false, nil) 伪装成「码不存在」。
 	ConsumeRecoveryCode(ctx context.Context, tenantID, userID, code string) (bool, error)
 }
 
@@ -69,8 +69,9 @@ func (m *Manager) Enroll(ctx context.Context, tenantID, userID, accountName stri
 }
 
 // Verify 校验 TOTP 码或恢复码。
+// 恢复码直接交给 store 原子消费：不再「拉全部码再本地比对」，消除 TOCTOU。
 func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) error {
-	secret, recoveryCodes, err := m.store.Get(ctx, tenantID, userID)
+	secret, err := m.store.Get(ctx, tenantID, userID)
 	if err != nil {
 		return err
 	}
@@ -82,17 +83,13 @@ func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) err
 	if totp.Validate(code, secret) {
 		return nil
 	}
-	// 恢复码校验（一次性）
-	for _, rc := range recoveryCodes {
-		if constantTimeEqual(rc, code) {
-			ok, err := m.store.ConsumeRecoveryCode(ctx, tenantID, userID, code)
-			if err != nil {
-				return err
-			}
-			if ok {
-				return nil
-			}
-		}
+	// 恢复码校验（一次性）；ConsumeRecoveryCode 的四态已区分「码不存在」与系统错误。
+	ok, err := m.store.ConsumeRecoveryCode(ctx, tenantID, userID, code)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
 	}
 	return ErrInvalidCode
 }
@@ -122,52 +119,5 @@ func constantTimeEqual(a, b string) bool {
 	return diff == 0
 }
 
-// MemorySecretStore 进程内实现，仅供测试。
-type MemorySecretStore struct {
-	mu       sync.RWMutex
-	secrets  map[string]mfaEntry
-}
-type mfaEntry struct {
-	secret string
-	codes  []string
-}
-
-func NewMemorySecretStore() *MemorySecretStore {
-	return &MemorySecretStore{secrets: map[string]mfaEntry{}}
-}
-
-func key(tenantID, userID string) string { return tenantID + ":" + userID }
-
-func (s *MemorySecretStore) Save(ctx context.Context, tenantID, userID, secret string, codes []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.secrets[key(tenantID, userID)] = mfaEntry{secret: secret, codes: codes}
-	return nil
-}
-
-func (s *MemorySecretStore) Get(ctx context.Context, tenantID, userID string) (string, []string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	e := s.secrets[key(tenantID, userID)]
-	return e.secret, e.codes, nil
-}
-
-func (s *MemorySecretStore) ConsumeRecoveryCode(ctx context.Context, tenantID, userID, code string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := key(tenantID, userID)
-	e, ok := s.secrets[k]
-	if !ok {
-		return false, nil
-	}
-	for i, c := range e.codes {
-		if c == code {
-			e.codes = append(e.codes[:i], e.codes[i+1:]...)
-			s.secrets[k] = e
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-var _ SecretStore = (*MemorySecretStore)(nil)
+// MemorySecretStore 的构造与实现见 redis_secret_store.go：
+// 它现在是基于 onetime.MemoryBackend 的同一套每码一 key 实现。

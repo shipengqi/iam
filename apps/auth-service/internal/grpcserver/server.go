@@ -11,7 +11,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
+	authpb 	"github.com/iam-platform/iam/packages/go/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // 校验失败原因码，写入 ValidateTokenResponse.error_code 供调用方区分处理。
@@ -191,17 +193,17 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 }
 
 // RevokeUserTokens 立即撤销用户在租户下的全部 access token。
-// 管理面改密/停用/删除用户后调用；撤销状态存 Redis，多实例 auth-service 共享。
+// 撤销失败（含未配置存储）返回 codes.Unavailable，不再返回 Revoked:false,nil 伪成功。
 func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTokensRequest) (*authpb.RevokeUserTokensResponse, error) {
-	revoked := false
-	if req != nil && req.GetTenantId() != "" && req.GetUserId() != "" {
-		if s.revocations == nil {
-			revoked = true // 未启用撤销存储时仍返回成功，避免调用方误判
-		} else if err := s.revocations.RevokeUser(ctx, req.GetTenantId(), req.GetUserId(), oidc.DefaultRevocationTTL); err != nil {
-			slog.Error("grpc revoke tokens failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
-		} else {
-			revoked = true
-		}
+	if req == nil || req.GetTenantId() == "" || req.GetUserId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "tenant_id and user_id are required")
 	}
-	return &authpb.RevokeUserTokensResponse{Revoked: revoked}, nil
+	if s.revocations == nil {
+		return nil, status.Error(codes.Unavailable, "revocation store not configured")
+	}
+	if err := s.revocations.RevokeUser(ctx, req.GetTenantId(), req.GetUserId(), oidc.DefaultRevocationTTL); err != nil {
+		slog.Error("grpc revoke tokens failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
+		return nil, status.Error(codes.Unavailable, "revoke user tokens failed")
+	}
+	return &authpb.RevokeUserTokensResponse{Revoked: true}, nil
 }

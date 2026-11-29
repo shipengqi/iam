@@ -208,7 +208,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 ### 6.4 Session 存储决策（已确认：Redis）
 
-Session / SSO Session / Refresh Token / auth code、验证码、限流计数器、密码错误锁定全部存 **Redis**，不放进程内存：
+Session / SSO Session / Refresh Token / auth code、验证码、限流计数器、密码错误锁定全部存 **Redis**，不放进程内存（**2026-11-29 已兑现**：生产 OIDC 不再装配内存 code/refresh store，全切 `onetime.Credential` + `RedisBackend`，并有源码级装配断言守护；见 HANDOFF §4.21）：
 
 | 场景 | 纯内存方案 | Redis 方案 |
 |---|---|---|
@@ -546,7 +546,7 @@ iam/
 
 - **模块 5（OIDC Provider）已完成**：
   - `internal/oidc/keys.go`：RSA 2048 密钥环、多 key 并存 + `kid`（支持 90 天轮换）、RS256 JWT 签发、标准 JWKS 输出。
-  - `internal/oidc/flow.go`：Authorization Code + PKCE（S256）、授权码一次性消费、Refresh Token 轮换 + **重放检测自动撤销 token 家族**、内存 CodeStore/RefreshStore（后续换 Redis）。
+  - `internal/oidc/flow.go`：Authorization Code + PKCE（S256）、授权码一次性消费、Refresh Token 轮换 + **重放检测自动撤销该用户**（经 `credentialrevocation`，见 HANDOFF §4.21）。**CodeStore/RefreshStore 生产已改用 Redis**（`onetime.Credential` + `RedisBackend`，2026-11-29 兑现 §6.4 决策，不再有内存实现生产装配）；refresh 轮换读侧强制校验 C3 user marker（唯一真相源），查询失败 fail-closed 503。
   - `internal/oidc/verify.go`：本地 JWT 验签与 exp/iss 校验（供 SDK 与 userinfo 复用）。
   - `internal/handler/oidc_handler.go`：5 个端点——`GET /.well-known/openid-configuration`、`GET /oauth2/jwks`、`GET /oauth2/authorize`（简化版直接用账密，模块 6 改 SSO Session）、`POST /oauth2/token`（authorization_code / refresh_token）、`GET /oauth2/userinfo`（Bearer 验签）。`GormClientReader` 校验 client_id 与 redirect_uri。
   - `CombinedRouter` 把认证端点与 OIDC 端点挂到同一进程。
@@ -565,7 +565,7 @@ iam/
   - **测试**：累计 145 个测试函数，全量 build/vet/test 通过。
   - **真实端到端验证**：PG+Redis 下实测——SSO 登录写 Cookie + Redis Session；`prompt=none` 无 Cookie 返回 login_required、带 Cookie 直接签发 code；租户关闭 SSO 后 login 返回 403；密码策略改为 12 位后 11 位被拒、16 位成功。开关与策略均**即时生效无需重启**。
   - **MySQL 迁移实测通过**：MySQL 26.10.0 容器执行 `migrations/mysql/000001_init.up.sql` 成功，12 张表全部创建。至此 PG18 与 MySQL 8+ 双方言迁移均已实机验证。
-  - **access token 即时撤销（2026-11-28）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。详见 HANDOFF §2.3。
+  - **access token 即时撤销（2026-11-28；2026-11-29 深化）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。**撤销编排已收进 `credentialrevocation` 深模块（HANDOFF §4.21）**：调用方只声明「主体已作废」并原样上抛错误；关键步骤失败 fail-closed 503 且不落库，非关键失败内部聚合；改密/停用等改为 revoke-before-write，旧的 `_ =`/warn-only 吞错全删。详见 HANDOFF §2.3、§4.21。
 
 - **依赖选型（GitHub 实测调研，2026-11-28）**：
   | 功能 | 选定依赖 | Stars | License | 理由 |

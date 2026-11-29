@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -39,8 +41,9 @@ type OIDCRouter struct {
 	sessions    sso.Store            // 可选：未注入时 authorize 退化为账密直接认证
 	configs     usecase.ConfigReader // deprecated：兼容未迁移的旧测试
 	admission   tenantadmission.TenantAdmission
-	revocations oidc.RevocationStore // 可选：注入后支持 token 即时撤销
-	subject     *SubjectResolver     // 认证域统一主体解析；由 SetSSO 注入
+	revocations oidc.RevocationStore             // 可选：注入后支持 token 即时撤销
+	revocation  platformcred.SubjectRevocation    // C3 作废深模块：登出/revoke 端点唯一入口
+	subject     *SubjectResolver                  // 认证域统一主体解析；由 SetSSO 注入
 }
 
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader, auth *usecase.AuthUsecase, issuer string) *OIDCRouter {
@@ -58,9 +61,6 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader) {
 	r.sessions = sessions
 	r.configs = configs
-	if r.admission == nil {
-		r.admission = tenantadmission.AdaptLegacy(configs)
-	}
 	r.subject = NewSubjectResolver(sessions, r.keys)
 }
 
@@ -69,6 +69,21 @@ func (r *OIDCRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admissi
 
 // SetRevocations 启用 access token 即时撤销（登出 / OAuth2 revoke 端点）。
 func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations = store }
+
+// SetRevocation 注入 C3 作废深模块；生产装配必须显式调用。
+func (r *OIDCRouter) SetRevocation(svc platformcred.SubjectRevocation) { r.revocation = svc }
+
+// subjectRevocation 返回本路由使用的作废 seam。生产由 SetRevocation 注入；
+// 仅配置 RevocationStore 时用同一对 port 构造平台 module，避免调用点手写顺序。
+func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
+	if r.revocation != nil {
+		return r.revocation
+	}
+	if r.revocations != nil {
+		return platformcred.New(authcred.NewRedisSink(r.revocations, r.sessions), nil, oidc.DefaultRevocationTTL)
+	}
+	return nil
+}
 
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
@@ -172,21 +187,30 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	}
 	tenantID, userID := subject.TenantID, subject.UserID
 
-	if cookieID != "" {
-		if r.revocations != nil {
-			_ = r.revocations.RevokeSession(ctx, tenantID, cookieID, oidc.DefaultRevocationTTL)
-		}
-		if r.sessions != nil {
-			_ = r.sessions.Delete(ctx, tenantID, cookieID)
-		}
-	}
-	// 单点登出：撤销该用户全部会话与 token，旧 access token 立即失效。
+	// 单点登出：范围与顺序由 C3 持有；关键失败 503，不再吞错。
 	if userID != "" {
-		if r.sessions != nil {
-			_ = r.sessions.DeleteUserSessions(ctx, tenantID, userID)
+		rev := r.subjectRevocation()
+		if rev == nil {
+			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
+			return
 		}
-		if r.revocations != nil {
-			_ = r.revocations.RevokeUser(ctx, tenantID, userID, oidc.DefaultRevocationTTL)
+		if err := rev.Revoke(ctx, platformcred.Scope{
+			TenantID: tenantID, UserID: userID, SessionID: cookieID, Reason: platformcred.ReasonLogout,
+		}); err != nil {
+			response.Fail(w, err)
+			return
+		}
+	} else if cookieID != "" && r.revocations != nil {
+		// 只有会话标识、没有主体时只能做单 session 撤销。
+		if err := r.revocations.RevokeSession(ctx, tenantID, cookieID, oidc.DefaultRevocationTTL); err != nil {
+			response.Fail(w, err)
+			return
+		}
+		if r.sessions != nil {
+			if err := r.sessions.Delete(ctx, tenantID, cookieID); err != nil {
+				response.Fail(w, err)
+				return
+			}
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -361,17 +385,18 @@ func (r *OIDCRouter) revokeToken(c *gin.Context) {
 		response.OK(w, map[string]any{"revoked": false})
 		return
 	}
-	if r.revocations == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "token revocation not configured", nil))
+	rev := r.subjectRevocation()
+	if rev == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
 		return
 	}
-	ttl := time.Until(time.Unix(claims.Expires, 0))
-	if ttl <= 0 || ttl > oidc.DefaultRevocationTTL {
-		ttl = oidc.DefaultRevocationTTL
+	if err := rev.Revoke(req.Context(), platformcred.Scope{
+		TenantID: claims.TenantID, UserID: claims.Subject,
+		SessionID: claims.SessionID, JTI: claims.JTI, Reason: platformcred.ReasonLogout,
+	}); err != nil {
+		response.Fail(w, err)
+		return
 	}
-	_ = r.revocations.RevokeJTI(req.Context(), claims.JTI, ttl)
-	_ = r.revocations.RevokeSession(req.Context(), claims.TenantID, claims.SessionID, ttl)
-	_ = r.revocations.RevokeUser(req.Context(), claims.TenantID, claims.Subject, ttl)
 	response.OK(w, map[string]any{"revoked": true})
 }
 

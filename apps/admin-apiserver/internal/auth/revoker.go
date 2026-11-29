@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"fmt"
 
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
@@ -12,7 +14,9 @@ type TokenRevokerClient interface {
 	RevokeUserTokens(ctx context.Context, in *authpb.RevokeUserTokensRequest, opts ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error)
 }
 
-// TokenRevoker 把 gRPC 调用适配为 service.TokenRevoker。
+// TokenRevoker 是纯传输适配器：失败一律上抛，nil client 不再伪成功。
+// 新的业务装配走 internal/credentialrevocation.GRPCSink + platform 深模块；
+// 本类型保留仅为既有调用方提供 fail-closed 的 gRPC 传输语义。
 type TokenRevoker struct {
 	client TokenRevokerClient
 }
@@ -23,10 +27,16 @@ func NewTokenRevoker(client TokenRevokerClient) *TokenRevoker {
 
 func (r *TokenRevoker) RevokeUserTokens(ctx context.Context, tenantID, userID string) error {
 	if r == nil || r.client == nil || tenantID == "" || userID == "" {
-		return nil
+		return platformcred.ErrUnavailable
 	}
-	_, err := r.client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{
+	resp, err := r.client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{
 		TenantId: tenantID, UserId: userID,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if resp == nil || !resp.GetRevoked() {
+		return fmt.Errorf("grpc revoke: not confirmed: %w", platformcred.ErrUnavailable)
+	}
+	return nil
 }

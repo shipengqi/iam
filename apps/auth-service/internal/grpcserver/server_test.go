@@ -13,7 +13,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
 
@@ -235,10 +237,34 @@ func TestRevokeUserTokens(t *testing.T) {
 		t.Fatalf("future token revoked = %v, err = %v", revoked, err)
 	}
 
-	resp, err = client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1"})
-	if err != nil || resp.GetRevoked() {
-		t.Fatalf("missing user id should not revoke: %+v, err = %v", resp, err)
+	_, err = client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("missing user id should be InvalidArgument, got %v", err)
 	}
+}
+
+// TestRevokeUserTokensFailureReturnsUnavailable 证明服务端不再返回伪成功。
+func TestRevokeUserTokensFailureReturnsUnavailable(t *testing.T) {
+	client := newClient(t, fakeVerifier{}, nil, nil, failingRevocationStore{})
+	_, err := client.RevokeUserTokens(context.Background(), &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("revocation failure must be Unavailable, got %v", err)
+	}
+}
+
+type failingRevocationStore struct{}
+
+func (failingRevocationStore) IsRevoked(context.Context, oidc.TokenClaims) (bool, error) {
+	return false, nil
+}
+func (failingRevocationStore) RevokeJTI(context.Context, string, time.Duration) error {
+	return errors.New("redis down")
+}
+func (failingRevocationStore) RevokeSession(context.Context, string, string, time.Duration) error {
+	return errors.New("redis down")
+}
+func (failingRevocationStore) RevokeUser(context.Context, string, string, time.Duration) error {
+	return errors.New("redis down")
 }
 
 func TestGetSessionAndCheckUsers(t *testing.T) {

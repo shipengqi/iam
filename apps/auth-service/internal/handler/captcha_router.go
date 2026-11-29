@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -15,10 +16,11 @@ import (
 // CaptchaRouter 提供双模式验证码端点：image（字符图片）/ behavior（点选行为）。
 // 租户通过 AuthPolicy.CaptchaMode 配置默认模式；前端可用 ?mode= 覆盖。
 type CaptchaRouter struct {
-	engine   *gin.Engine
-	image    *captcha.ImageGenerator
-	behavior *captcha.BehaviorGenerator
-	configs  usecase.ConfigReader
+	engine    *gin.Engine
+	image     *captcha.ImageGenerator
+	behavior  *captcha.BehaviorGenerator
+	configs   usecase.ConfigReader
+	admission tenantadmission.TenantAdmission
 }
 
 func NewCaptchaRouter(store captcha.Store, configs usecase.ConfigReader) *CaptchaRouter {
@@ -33,6 +35,9 @@ func NewCaptchaRouter(store captcha.Store, configs usecase.ConfigReader) *Captch
 	return r
 }
 
+// SetAdmission 注入租户准入 seam：只读配置路由随底层 fail-closed。
+func (r *CaptchaRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
+
 func (r *CaptchaRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
 func (r *CaptchaRouter) routes() {
@@ -45,8 +50,16 @@ func (r *CaptchaRouter) modeFor(ctx context.Context, req *http.Request) captcha.
 	if m := strings.TrimSpace(req.URL.Query().Get("mode")); m != "" {
 		return captcha.ParseMode(m)
 	}
+	tid, _ := domain.TenantIDFromContext(ctx)
+	if r.admission != nil {
+		adm, err := r.admission.Admit(ctx, tid)
+		if err == nil {
+			return captcha.ParseMode(adm.Config().Auth.CaptchaMode)
+		}
+		// 无法确认租户状态时退到最保守的图形验证码，绝不放行行为模式。
+		return captcha.ModeImage
+	}
 	if r.configs != nil {
-		tid, _ := domain.TenantIDFromContext(ctx)
 		if cfg, err := r.configs.GetConfig(ctx, tid); err == nil {
 			return captcha.ParseMode(cfg.Auth.CaptchaMode)
 		}

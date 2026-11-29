@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -98,12 +100,18 @@ func (r *memTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, er
 	return ok, nil
 }
 
+func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
+	svc := service.NewUserService(repo, orgRepo)
+	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
+	return svc
+}
+
 func newTestRouter() *handler.Router {
 	orgRepo := repository.NewMemoryOrgRepository() // orgSvc 与 userSvc 必须共享，否则用户看不到组织
 	return handler.NewRouter(
 		service.NewTenantService(newMemTenantRepo()),
 		service.NewOrgService(orgRepo),
-		service.NewUserService(repository.NewMemoryUserRepository(), orgRepo),
+		newUserSvcForTest(repository.NewMemoryUserRepository(), orgRepo),
 	)
 }
 

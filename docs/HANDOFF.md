@@ -82,7 +82,7 @@ auth-service 与 admin-apiserver 现在通过 **gRPC 同步调用**协作：admi
 - **触发点**：
   - `POST /api/v1/sso/logout`：按 Cookie 解析会话用户，撤销 sid + user；同时新增身份校验——只认有效 SSO Cookie 或有效 Bearer Token，`X-User-ID` 必须与之一致，避免伪造头把他人下线。
   - `POST /oauth2/revoke`（discovery 新增 `revocation_endpoint`）：RFC 7009 风格，按 token claims 撤销 jti/sid/user，失效或无效 token 幂等返回成功。
-  - 管理面停用 / 删除 / 改密（含 SCIM ResetPassword）：`UserService.publish` 经新增 gRPC `RevokeUserTokens` 调 auth-service 写 user 撤销标记；管理 REST 与 SCIM 共用同一 `UserService` 实例。
+  - 管理面停用 / 删除 / 改密（含 SCIM ResetPassword）：管理 REST 与 SCIM 共用同一 `UserService` 实例。**撤销已改为 revoke-before-write 且经 `credentialrevocation.Revoke`（§4.21，2026-11-29）**：四个动作（suspended/deleted/password_changed/password_reset）在 repo 写库前先撤，失败返回 503 且状态/密码不改；旧的 `UserService.publish` 里 warn-only 的撤销分支已删除。底层仍经 gRPC `RevokeUserTokens` 调 auth-service 写 user 撤销标记。
 - **gRPC**：`AuthService` 新增 `RevokeUserTokens(tenant_id, user_id)`；`ValidateToken` 对撤销 token 返回 `TOKEN_REVOKED`，撤销存储不可用返回 `STATE_UNAVAILABLE`。
 - **测试**：jti 唯一性、jti 单点撤销、sid/user 时间点语义（撤销后新 token 仍可用）、Redis 集成（env `TEST_REDIS_ADDR`）、`/oauth2/revoke` 端点、登出撤销（无 X-User-ID）、伪造 X-User-ID 拒绝、gRPC 错误码映射与 RevokeUserTokens、admin UserService 撤销调用。全 10 个 Go 模块 build/vet/test 与 `pnpm typecheck/build` 通过。
 
@@ -122,10 +122,10 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 补齐原占位端点 `POST /api/v1/auth/forgot-password`，并新增 `POST /api/v1/auth/reset-password`：
 
-- **一次性令牌**：`apps/auth-service/internal/passwordreset/{store,service}.go`。32 字节随机令牌仅以 SHA-256 摘要入 Redis（key `iam:password-reset:{tenant}:{hash}`），`GetDel` 原子消费杜绝重放，TTL 15 分钟（符合 §16.3）；另有 `MemoryStore` 供测试。
+- **一次性令牌**：`apps/auth-service/internal/passwordreset/{store,service}.go`。32 字节随机令牌仅以 SHA-256 摘要入 Redis（key `iam:password-reset:{tenant}:{hash}`），TTL 15 分钟（符合 §16.3）。**原子消费已统一到 `onetime.Credential`（§4.21，2026-11-29）**：`Take` 返回 Consumed/NotFound/Conflict/Unavailable 四态，存储不可用返回 503 而非静默放行；旧的各领域自写 `GetDel` 与 `MemoryStore` 已移除。
 - **防账号枚举**：`RequestReset` 对不存在 / 停用 / 无邮箱账号一律静默返回成功；发信失败也不向客户端暴露账号存在性。
 - **发信**：auth-service 装配 `mail.Mailer`——env `SMTP_HOST` 非空时用 `SMTPMailer`（`SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_TLS`），否则 `NoopMailer`。重置链接指向 `{PAGES_BASE_URL}/reset-password?tenant_id=…&token=…`（默认 `http://localhost:5173`）。
-- **改密与即时失效**：`Reset` 按租户 `PasswordPolicy` 校验强度（复用 `usecase.ValidatePassword`），bcrypt cost 12 写回 `users.password_hash`（新增 `GormUserStore.UpdatePasswordHash`，每次重建 scoped 句柄避免 WHERE 污染）；成功后调 `RevocationStore.RevokeUser` + `sso.Store.DeleteUserSessions`，此前签发的所有 token / 会话立即失效。
+- **改密与即时失效**：`Reset` 按租户 `PasswordPolicy` 校验强度（复用 `usecase.ValidatePassword`），bcrypt cost 12 写回 `users.password_hash`（`GormUserStore.UpdatePasswordHash`，每次重建 scoped 句柄避免 WHERE 污染）。**顺序已改为 revoke-before-write（§4.21，2026-11-29）**：写库前先 `credentialrevocation.Revoke(Scope{ReasonPasswordReset})`，撤销失败返回 503 且密码不改；旧的「写库后 `_ = RevokeUser` + `_ = DeleteUserSessions` 吞错」已删除。此前签发的所有 token / 会话立即失效。
 - **前端**：`packages/sdk-js` 新增 `resetPassword(token, password)`；`pages-web` 新增 `/reset-password` 页（token 缺失提示、两次密码一致性校验、成功后回登录），补齐 zh-CN / en-US 文案。
 - **测试**：Service 层（发信 / 防枚举 / 令牌一次性 / 弱密码拒绝 / 改密撤销）、handler 层（端点 200 / 租户头校验 / 全链路改密），全 10 个 Go 模块 build/vet/test 与 `pnpm typecheck/build` 通过。
 - **限制**：未做真实 SMTP 账号发信验证（无凭据）；令牌存 Redis，Redis 故障时请求返回错误（fail closed）。
@@ -134,7 +134,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 补齐原占位端点 `POST /api/v1/auth/mfa/verify`，并新增 `POST /api/v1/auth/mfa/enroll`：
 
-- **生产密钥存储**：`apps/auth-service/internal/mfa/redis_secret_store.go` 实现 `SecretStore`（key `iam:mfa:{tenant}:{user}`，长期有效），恢复码消费用 `WATCH` 乐观锁防并发重用；`Delete` 供解绑。
+- **生产密钥存储**：`apps/auth-service/internal/mfa/redis_secret_store.go` 实现 `SecretStore`（key `iam:mfa:{tenant}:{user}`，长期有效），`Delete` 供解绑。**恢复码消费已改为每码一 key + `onetime.Credential`（§4.21，2026-11-29）**：key `iam:mfa:{tenant}:{user}:rc:{gen}:{Digest(code)}`，TTL 90 天；旧的 `WATCH` + 3 重试且耗尽返回 `false,nil`（把冲突伪装成"码不存在"）已删除，冲突/不可用现在返回精确 503。这是 breaking storage change（开发期可接受）。
 - **主体解析**：`handler.NewMFASubject(sso.Store)` 要求有效 SSO Cookie（`iam_sso`）+ `X-Tenant-ID`，信任级别与 WebAuthn `currentUser` 一致；伪造/缺失会话返回 401。
 - **端点**：`verify` 校验 TOTP（pquerna/otp，±30s）或一次性恢复码，错误码映射 `ErrNotEnrolled`→404、`ErrInvalidCode`→400；`enroll` 为已登录用户生成密钥 + `otpauth://` provisioning URI + 8 个恢复码。`Router.SetMFA(manager, subject)` 注入，未注入时仍明确提示未接入（向后兼容旧测试）。
 - **前端**：`sdk-js` 的 `verifyMfa(code)` 改为只传 code（恢复码走同一 `code` 字段由后端识别），新增 `enrollMfa()` 与 `MfaEnrollment` 类型；MFA 页无需改动即可用。
@@ -399,6 +399,31 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 **测试**：module 单测 13 例（地域 6 组合、TTL 过期、version 对账、`Invalidate`、503、精确 APIError、空 tenantID 兼容、Stub、兼容层）；四入口新增跨区零副作用断言；写入侧 version 递增断言。删除测试验证：删 `checkRegion`/TTL/`Invalidate` 删 key 中任一处，对应测试失败；重演 `configFor` 吞错 bug，四入口测试失败——证明 seam 真实且不可降级。10 个 Go module build/vet/test（`go test -count=1`）全绿。
 
+> **后续清理（2026-11-29，同日）**：按「开发阶段不做旧代码兼容」决策，`AdaptLegacy`/`LegacyConfigReader`/`legacyAdmission`、`SetConfigReader` deprecated 兼容层已删除，captcha/public 只读路由改走 `Admit(...).Config()`，随底层 fail-closed。`tenantadmission.Service` 核心（地域/TTL/version/503）零改动。
+
+### 4.21 已完成：一次性凭据与主体凭据作废深模块（架构评审 round2 候选2+3，2026-11-29）
+
+设计全文见 `docs/security-modules-design.md`。**两项均为安全不变量，本轮按「开发期不兼容」原则直接替换旧实现，不留兼容层。**
+
+**C2 · 一次性凭据 `apps/auth-service/internal/onetime`**：
+- 问题：一次性语义在七处各自实现且不一致——passwordreset/federation/captcha/webauthn 各自 `GETDEL`、federation Memory 版「先删后判」、MFA 恢复码 `WATCH` + 3 重试耗尽返回 `false,nil`（把并发冲突伪装成"码不存在"）；`oidc/flow.go` 注释称生产用 Redis，但 `main.go` 实际装配 MemoryCodeStore/MemoryRefreshStore，跨实例保证为零。`ARCHITECTURE.md` 承诺 Redis 存储未兑现。
+- 实现：唯一 seam `Credential.Issue/Take`，`Take` 返回**四态** `Result{Outcome, Err}`：`Consumed`（原子成功）/ `NotFound`（不存在或已过期）/ `Conflict`（并发重试耗尽，Err 非 nil，**绝不可当 NotFound**）/ `Unavailable`（存储不可用，fail-closed）。内部 seam `Backend{Set, GetDel}` 三个 adapter：Redis（生产 GETDEL）/ Memory（测试）/ Conflict（可编程冲突，仅契约测试）。`New(b, maxAttempts)` 仅对 `ErrTransientConflict` 重试。
+- 九处消费点全切：passwordreset、federation state（Memory+Redis）、captcha 两处、webauthn ceremony、MFA 恢复码、OIDC code、OIDC refresh。**共享契约测试 `RunCredentialContract` C-01~C-10**（并发 20 goroutine 恰一次成功、重复消费、过期、跨实例、冲突后成功、**冲突耗尽 ≠ NotFound**、存储错误、JSON roundtrip、key 隔离、空参数拒绝）在全部 adapter 上跑同一组。生产 `main.go` 注入 `onetime.New(RedisBackend, ...)`，删除内存 code/refresh 实现并有源码级装配断言守护。
+- MFA 恢复码改为每码一 key（`iam:mfa:{tenant}:{user}:rc:{gen}:{Digest(code)}`，TTL 90 天），breaking storage change（开发期可接受）；重新绑定换 secret 即让旧码不可达。
+
+**C3 · 主体凭据作废 `packages/go/platform/credentialrevocation`**：
+- 问题：「旧凭据立即失效」是安全不变量，但 auth 与 admin 两套流程各自编排撤销顺序，错误被 `_ =` 与 warn-only 吞掉；读端 fail-closed 被写端 fail-open 抵消。测试桩恒返回 nil 只断言 called 长度，失败路径零覆盖。
+- 实现：唯一 seam `SubjectRevocation.Revoke(ctx, Scope) error`，调用方只声明「主体已作废」并原样上抛错误。内部 `Sink` 区分**关键步骤**（`RevokeUser`，失败即 fail-fast 返回 503 `STATE_UNAVAILABLE` 且不继续）与**非关键步骤**（删会话 / session / jti，全试并内部 `Reporter` 聚合，不返回给调用方）。两个真实 Sink adapter：auth-service `RedisSink`（oidc.RevocationStore + sso.Store；nil-rdb/nil-store 由原来 `return nil` 改为 `ErrRevocationUnavailable`）、admin `GRPCSink`（`err!=nil`/`resp==nil`/`Revoked==false` 一律拒绝伪成功）。`MemorySink.SetFail(step, err)` 支持失败注入。
+- **revoke-before-write**：passwordreset.Reset 与 admin 四个动作（suspended/deleted/password_changed/password_reset，含 SCIM）在 repo 写库**前**先 Revoke，失败返回 503 且状态/密码不改；旧的写库后 `_ =` 与 warn-only 分支全删。gRPC `RevokeUserTokens` 失败改返回 `codes.Unavailable`，删除 `revocations==nil → Revoked:true` 伪成功。
+- **refresh 撤销（2026-11-29 QA 第1轮修复）**：OIDC Refresh 重放改调 C3 撤销用户，替换原家族遍历。QA 发现初版实现里 refresh store 自建了 `familyRevoked` 独立 key 作读侧守卫，与 C3 的 user marker 构成**双真相源**——C3 停用/改密只写 `userRevokedKey`，不写 family key，导致**被停用用户仍能靠未轮换的旧 refresh token 无限续期**（高危）；且 family key 的 Redis 读错误被当成"未撤销"静默放行（中危）。修复为**删除 familyRevoked 第二真相源，C3/oidc.RevocationStore 的 user marker 成为唯一真相源**：`Rotate` 强制查 `IsRevoked`（用 `refreshRecord.IssuedAt` 走 `iat <= marker` 判定，撤销后新签发的 token 仍可用），查询失败或依赖缺失一律 503 fail-closed；重放时仍调 C3 Revoke，其写下的 user marker 自然覆盖全部早于 marker 签发的 refresh token，无需第二状态。生产 `main.go` 中写侧 RedisSink 与读侧 RefreshStore 共用同一 `RedisRevocationStore` 实例。附带修复：`Flow.Refresh` 原用 `%w` 包装 `*APIError` 会被 `response.Fail` 精确断言降级成 500，现改为命中时原样返回，守护 503 语义。6 个回归用例含 QA 原始复现，删除测试验证两处守护敏感。
+- 为让 `errors.Is(err, ErrUnavailable)` 成立且 `response.Fail` 保持精确 `*APIError` 断言，`response.APIError` 增加可选 `Cause` 字段与 `Unwrap()`（纯增量）。
+
+**已确认的权衡**：revoke-before-write 的可用性代价（撤销失败 503 不落库；撤销成功但写库失败则用户被登出）已接受，不得回退 warn-only；非关键失败内部聚合而非上抛（运维经 Reporter 观察）；captcha/public 只读路由随底层 fail-closed（用户已接受）；503 与 C1 共用，需确认网关不无限重试。
+
+**测试**：契约测试 C-01~C-10 覆盖全部 onetime adapter；C3 顺序/关键失败 503/非关键聚合/幂等四组单测；端到端注入断言（改密失败密码哈希未变、admin 失败状态未变、gRPC codes.Unavailable、GRPCSink 拒绝伪成功）。删除测试：合并 Conflict/NotFound → MFA 冲突用例失败；关键失败改 warn → 端到端注入用例失败；main 改回 Memory → 装配断言失败。10 个 Go module build/vet/test（`go test -count=1`）全绿；C1 `tenantadmission` 核心零差异。QA 独立验证两轮，第 1 轮发现并修复 refresh 双真相源漏洞（见本节 refresh 撤销条目），第 2 轮判定 NoOne。
+
+**已知限制（非阻断）**：撤销时间点为 Unix 毫秒、token `IssuedAt` 为 Unix 秒，`revokedAfter` 用 `iat*1000 <= marker`。**撤销后同一秒内重新签发的 token 会被判为"撤销前签发"而误拒**（窗口 1 秒，方向 fail-closed，不产生安全绕过）；`revokedAfter` 自 C1 起未改动，属既有语义。若需支持"撤销后同秒重登立即可用"，需把 iat 提升到毫秒精度。另：`-race` 因本机无 C 编译器未实测（以并发压测 + mutex 审查替代）；真实 Redis GETDEL 集成未实测（无 redis-server，生产读写共用同一实例的结论来自装配与 key 名实证）。
+
 ---
 
 ## 五、环境与常用命令
@@ -497,10 +522,12 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | SSO Session | `apps/auth-service/internal/sso/session.go` |
 | 双模式验证码 | `apps/auth-service/internal/captcha/{challenge,image_generator,behavior_generator}.go` |
 | OIDC（jwx) | `apps/auth-service/internal/oidc/{keys,verify,flow}.go` |
-| Token 即时撤销 | `apps/auth-service/internal/oidc/revocation.go`、`apps/auth-service/internal/handler/revocation_handler_test.go` |
+| 一次性凭据（四态 + 契约测试） | `apps/auth-service/internal/onetime/`（设计见 `docs/security-modules-design.md`） |
+| 主体凭据作废（revoke-before-write） | `packages/go/platform/credentialrevocation/`、`apps/auth-service/internal/credentialrevocation/`、`apps/admin-apiserver/internal/credentialrevocation/` |
+| Token 即时撤销底层实现 | `apps/auth-service/internal/oidc/revocation.go`、`apps/auth-service/internal/handler/revocation_handler_test.go` |
 | 找回密码 | `apps/auth-service/internal/passwordreset/{store,service}.go`、`internal/handler/router.go`、`apps/pages-web/src/pages/ResetPassword.tsx` |
 | MFA 绑定与校验 | `apps/auth-service/internal/mfa/{totp,redis_secret_store}.go`、`internal/handler/mfa.go`、`packages/sdk-js/src/index.ts` |
-| 管理面撤销适配 | `apps/admin-apiserver/internal/auth/revoker.go` |
+| 管理面撤销 gRPC 客户端 | `apps/admin-apiserver/internal/auth/revoker.go`（作废编排已上移到 credentialrevocation） |
 | Gin Router（auth） | `apps/auth-service/internal/handler/{router,oidc_handler,captcha_router}.go` |
 | Gin Router（admin） | `apps/admin-apiserver/internal/handler/router.go` |
 | gRPC 协议与生成代码 | `packages/go/proto/{auth.proto,auth.pb.go,auth_grpc.pb.go}` |

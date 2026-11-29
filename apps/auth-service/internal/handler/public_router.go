@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -28,9 +29,10 @@ type BrandingView struct {
 // PublicRouter 提供托管页面启动时需要读取的公开只读端点。
 // 这些端点不返回任何用户数据，仅返回租户白标与策略。
 type PublicRouter struct {
-	engine  *gin.Engine
-	configs usecase.ConfigReader
-	store   *db.Store
+	engine    *gin.Engine
+	configs   usecase.ConfigReader
+	store     *db.Store
+	admission tenantadmission.TenantAdmission
 }
 
 func NewPublicRouter(configs usecase.ConfigReader, store *db.Store) *PublicRouter {
@@ -40,6 +42,9 @@ func NewPublicRouter(configs usecase.ConfigReader, store *db.Store) *PublicRoute
 	r.routes()
 	return r
 }
+
+// SetAdmission 注入租户准入 seam：只读配置路由随底层 fail-closed。
+func (r *PublicRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
 
 func (r *PublicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.engine.ServeHTTP(w, req)
@@ -93,7 +98,15 @@ func (r *PublicRouter) config(c *gin.Context) {
 		return
 	}
 	cfg := domain.DefaultTenantConfig()
-	if r.configs != nil {
+	if r.admission != nil {
+		adm, err := r.admission.Admit(c.Request.Context(), tenantID)
+		if err != nil {
+			// 无法确认租户状态时不返回任何策略，随底层 fail-closed。
+			response.Fail(c.Writer, err)
+			return
+		}
+		cfg = adm.Config()
+	} else if r.configs != nil {
 		if loaded, err := r.configs.GetConfig(c.Request.Context(), tenantID); err == nil {
 			cfg = loaded
 		}

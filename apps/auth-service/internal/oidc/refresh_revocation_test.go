@@ -1,0 +1,170 @@
+package oidc_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// sinkForTest 把读侧 RevocationStore 适配为 C3 Sink，保证测试里读写共享同一真相源。
+type sinkForTest struct{ store oidc.RevocationStore }
+
+func (s sinkForTest) RevokeUser(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
+	return s.store.RevokeUser(ctx, scope.TenantID, scope.UserID, ttl)
+}
+
+func (sinkForTest) DeleteUserSessions(context.Context, platformcred.Scope) error { return nil }
+
+func (s sinkForTest) RevokeSession(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
+	return s.store.RevokeSession(ctx, scope.TenantID, scope.SessionID, ttl)
+}
+
+func (s sinkForTest) RevokeJTI(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
+	return s.store.RevokeJTI(ctx, scope.JTI, ttl)
+}
+
+// revocationReaderForTest 是 C3 读侧子集的测试镜像（oidc 内部接口未导出）。
+type revocationReaderForTest interface {
+	IsRevoked(ctx context.Context, claims oidc.TokenClaims) (bool, error)
+}
+
+func newRefreshStoreForTest(readSide revocationReaderForTest, writeSide platformcred.SubjectRevocation) *oidc.RedisRefreshStore {
+	return oidc.NewRefreshStore(
+		onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts), writeSide, readSide)
+}
+
+// TestC3RevocationMustBlockUnusedRefreshToken 是 QA 复现用例：
+// 管理面停用/改密写入 C3 user marker 后，未被重放、未过期的旧 refresh token
+// 也必须无法轮换出新 token（此前本地第二状态与 C3 互不相通而放行）。
+func TestC3RevocationMustBlockUnusedRefreshToken(t *testing.T) {
+	ctx := context.Background()
+	readSide := oidc.NewMemoryRevocationStore()
+	writeSide := platformcred.New(sinkForTest{store: readSide}, nil, time.Hour)
+	refresh := newRefreshStoreForTest(readSide, writeSide)
+
+	oldIssuedAt := time.Now().Add(-time.Hour).Unix()
+	if err := refresh.Save(ctx, "old-token", "u1", "t1", "app1", "s1", 0, oldIssuedAt, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSide.Revoke(ctx, platformcred.Scope{
+		TenantID: "t1", UserID: "u1", Reason: platformcred.ReasonDisabled,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "old-token"); err == nil {
+		t.Fatal("C3 user marker must block rotation of a refresh token issued before revoke")
+	}
+}
+
+// TestRefreshTokenIssuedAfterC3RevokeIsUsable 证明用的是 iat 比较而非无条件拒绝：
+// marker 之后重新签发的 token 仍可轮换。
+func TestRefreshTokenIssuedAfterC3RevokeIsUsable(t *testing.T) {
+	ctx := context.Background()
+	readSide := oidc.NewMemoryRevocationStore()
+	writeSide := platformcred.New(sinkForTest{store: readSide}, nil, time.Hour)
+	refresh := newRefreshStoreForTest(readSide, writeSide)
+
+	if err := writeSide.Revoke(ctx, platformcred.Scope{
+		TenantID: "t1", UserID: "u1", Reason: platformcred.ReasonPasswordChanged,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 严格晚于 marker（marker 用 UnixMilli，issuedAt 用 Unix 秒）。
+	freshIssuedAt := time.Now().Add(time.Second).Unix()
+	if err := refresh.Save(ctx, "fresh-token", "u1", "t1", "app1", "s1", 0, freshIssuedAt, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	newToken, _, _, _, _, _, err := refresh.Rotate(ctx, "fresh-token")
+	if err != nil {
+		t.Fatalf("refresh token issued after revoke must be usable: %v", err)
+	}
+	if newToken == "" {
+		t.Fatal("rotation must return a new token")
+	}
+}
+
+// errRevocationReader 模拟撤销状态查询故障。
+type errRevocationReader struct{}
+
+func (errRevocationReader) IsRevoked(context.Context, oidc.TokenClaims) (bool, error) {
+	return false, errors.New("redis down")
+}
+
+func TestRefreshRevocationReaderErrorIs503(t *testing.T) {
+	ctx := context.Background()
+	refresh := newRefreshStoreForTest(errRevocationReader{}, nil)
+	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	api, ok := err.(*response.APIError)
+	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
+		t.Fatalf("revocation lookup failure must be 503, got %T: %v", err, err)
+	}
+}
+
+func TestRefreshNilRevocationReaderIs503(t *testing.T) {
+	ctx := context.Background()
+	refresh := newRefreshStoreForTest(nil, nil)
+	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err == nil {
+		t.Fatal("missing revocation reader must fail closed")
+	}
+}
+
+// errSubjectRevocation 模拟重放路径上 C3 写入失败。
+type errSubjectRevocation struct{}
+
+func (errSubjectRevocation) Revoke(_ context.Context, scope platformcred.Scope) error {
+	return platformcred.UnavailableError(scope, platformcred.StepRevokeUser, errors.New("redis down"))
+}
+
+func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
+	ctx := context.Background()
+	readSide := oidc.NewMemoryRevocationStore()
+	refresh := newRefreshStoreForTest(readSide, errSubjectRevocation{})
+	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	// 首次轮换无 marker，正常成功。
+	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err != nil {
+		t.Fatalf("first rotation should succeed: %v", err)
+	}
+	// 重放 used 标记 -> C3 写入失败 -> 503，绝不降级放行。
+	_, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	api, ok := err.(*response.APIError)
+	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
+		t.Fatalf("replay revocation failure must be 503, got %T: %v", err, err)
+	}
+}
+
+// TestFlowRefreshPreserves503 保证 503 在 Flow 层不被 %w 包装降级成 500。
+func TestFlowRefreshPreserves503(t *testing.T) {
+	ctx := context.Background()
+	km := oidc.NewKeyManager("issuer")
+	if _, err := km.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	refresh := newRefreshStoreForTest(errRevocationReader{}, nil)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km)
+	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.Refresh(ctx, "tok"); err != nil {
+		api, ok := err.(*response.APIError)
+		if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
+			t.Fatalf("Flow.Refresh must preserve exact 503 APIError, got %T: %v", err, err)
+		}
+		return
+	}
+	t.Fatal("Flow.Refresh must fail closed when revocation lookup fails")
+}

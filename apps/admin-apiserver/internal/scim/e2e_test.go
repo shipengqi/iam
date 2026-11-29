@@ -14,7 +14,6 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 )
@@ -56,7 +55,7 @@ func TestE2ESCIMWithRealDatabase(t *testing.T) {
 	orgRepo := repository.NewGormOrgRepository(store, nil)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
 	router := scim.NewRouter(
-		service.NewUserService(userRepo, orgRepo), userRepo, tokenRepo,
+		newUserSvcForTest(userRepo, orgRepo), userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store), repository.NewGormSCIMUserExtRepository(store),
 	)
 

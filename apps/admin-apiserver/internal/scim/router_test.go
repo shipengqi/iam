@@ -15,10 +15,17 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
 type fakeTokenRepo struct{ token domain.SCIMToken }
+
+func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
+	svc := service.NewUserService(repo, orgRepo)
+	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
+	return svc
+}
 
 func (f *fakeTokenRepo) Create(ctx context.Context, token *domain.SCIMToken) error {
 	f.token = *token
@@ -51,7 +58,7 @@ func newSCIMRouter(t *testing.T) (*scim.Router, string) {
 		TokenHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now().UTC(),
 	}}
 	router := scim.NewRouter(
-		service.NewUserService(userRepo, orgRepo), userRepo, tokens,
+		newUserSvcForTest(userRepo, orgRepo), userRepo, tokens,
 		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository(),
 	)
 	return router, plain

@@ -267,27 +267,4 @@ func TestCacheTTLFromEnv(t *testing.T) {
 	}
 }
 
-// TestAdaptLegacyIsFailClosed 兼容层也必须 fail-closed：reader 出错不可降级放行。
-func TestAdaptLegacyIsFailClosed(t *testing.T) {
-	admission := AdaptLegacy(failingLegacyReader{})
-	_, err := admission.Admit(context.Background(), "t_1")
-	if !IsUnavailable(err) {
-		t.Fatalf("legacy reader failure must be unavailable, got %v", err)
-	}
-	// 已经是地域拒绝的错误必须原样保留（403 不能被转成 503）。
-	if _, err := AdaptLegacy(regionLegacyReader{}).Admit(context.Background(), "t_1"); !IsRegionDenied(err) {
-		t.Fatalf("legacy region denial must stay 403, got %v", err)
-	}
-}
-
-type failingLegacyReader struct{}
-
-func (failingLegacyReader) GetConfig(context.Context, string) (domain.TenantConfig, error) {
-	return domain.TenantConfig{}, errors.New("reader failed")
-}
-
-type regionLegacyReader struct{}
-
-func (regionLegacyReader) GetConfig(context.Context, string) (domain.TenantConfig, error) {
-	return domain.TenantConfig{}, RegionDenial()
-}
+// 兼容适配层已在本轮删除；C1 核心地域判定/TTL/version/503 用例保持不变。

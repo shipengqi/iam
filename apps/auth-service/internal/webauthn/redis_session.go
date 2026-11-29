@@ -2,21 +2,28 @@ package webauthn
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
 
-// RedisSessionStore 跨实例保存仪式数据；Take 用 GETDEL 保证一次性消费。
-type RedisSessionStore struct {
-	rdb *redis.Client
+// RedisSessionStore 是持有 onetime.Credential 的薄壳：跨实例仪式数据一次性消费，
+// 原子性/过期/重试都在 onetime 内，这里只做四态到领域错误的映射。
+type RedisSessionStore struct{ cred onetime.Credential }
+
+// NewSessionStore 是规范构造函数，可注入任意 Credential。
+func NewSessionStore(cred onetime.Credential) *RedisSessionStore {
+	return &RedisSessionStore{cred: cred}
 }
 
+// NewRedisSessionStore 是生产便捷构造。
 func NewRedisSessionStore(rdb *redis.Client) *RedisSessionStore {
-	return &RedisSessionStore{rdb: rdb}
+	return NewSessionStore(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts))
 }
 
 func redisSessionKey(tenantID, ceremony, id string) string {
@@ -24,26 +31,39 @@ func redisSessionKey(tenantID, ceremony, id string) string {
 }
 
 func (s *RedisSessionStore) Save(ctx context.Context, tenantID, ceremony, id string, data webauthn.SessionData, ttl time.Duration) error {
-	buf, err := json.Marshal(data)
-	if err != nil {
-		return err
+	if s == nil || s.cred == nil {
+		return errors.New("webauthn: session store not configured")
 	}
-	return s.rdb.Set(ctx, redisSessionKey(tenantID, ceremony, id), buf, ttl).Err()
+	if tenantID == "" || ceremony == "" || id == "" {
+		return errors.New("webauthn: empty tenant/ceremony/id")
+	}
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	return s.cred.Issue(ctx, redisSessionKey(tenantID, ceremony, id), data, ttl)
 }
 
 func (s *RedisSessionStore) Take(ctx context.Context, tenantID, ceremony, id string) (webauthn.SessionData, error) {
-	buf, err := s.rdb.GetDel(ctx, redisSessionKey(tenantID, ceremony, id)).Bytes()
-	if err == redis.Nil {
-		return webauthn.SessionData{}, ErrSessionInvalid
-	}
-	if err != nil {
-		return webauthn.SessionData{}, err
+	if s == nil || s.cred == nil {
+		return webauthn.SessionData{}, response.NewAPIError(response.CodeStateUnavailable, "session store not configured", nil)
 	}
 	var data webauthn.SessionData
-	if err := json.Unmarshal(buf, &data); err != nil {
-		return webauthn.SessionData{}, err
+	switch r := s.cred.Take(ctx, redisSessionKey(tenantID, ceremony, id), &data); r.Outcome {
+	case onetime.OutcomeConsumed:
+		return data, nil
+	case onetime.OutcomeNotFound:
+		return webauthn.SessionData{}, ErrSessionInvalid
+	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
+		reason := ""
+		if r.Err != nil {
+			reason = r.Err.Error()
+		}
+		return webauthn.SessionData{}, response.NewAPIError(response.CodeStateUnavailable,
+			"credential store temporarily unavailable",
+			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
+	default:
+		return webauthn.SessionData{}, response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
 	}
-	return data, nil
 }
 
 var _ SessionStore = (*RedisSessionStore)(nil)

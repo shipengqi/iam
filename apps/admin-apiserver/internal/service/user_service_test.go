@@ -2,12 +2,14 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -25,7 +27,9 @@ func (p *capturingPublisher) PublishUserChanged(ctx context.Context, tenantID, u
 func newUserService() (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	ur := repository.NewMemoryUserRepository()
 	or := repository.NewMemoryOrgRepository()
-	return service.NewUserService(ur, or), ur, or
+	svc := service.NewUserService(ur, or)
+	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
+	return svc, ur, or
 }
 
 func userCtx() context.Context { return domain.WithTenant(context.Background(), "t_1") }
@@ -216,15 +220,6 @@ func TestUserDelete(t *testing.T) {
 	}
 }
 
-type capturingRevoker struct {
-	calls []string
-}
-
-func (r *capturingRevoker) RevokeUserTokens(ctx context.Context, tenantID, userID string) error {
-	r.calls = append(r.calls, tenantID+":"+userID)
-	return nil
-}
-
 func TestUserChangesRevokeTokens(t *testing.T) {
 	svc, _, _ := newUserService()
 	u, err := svc.Create(userCtx(), service.UserCreateInput{
@@ -233,8 +228,8 @@ func TestUserChangesRevokeTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoker := &capturingRevoker{}
-	svc.SetTokenRevoker(revoker)
+	sink := platformcred.NewMemorySink()
+	svc.SetRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour))
 
 	if _, err := svc.SetStatus(userCtx(), u.ID, "suspended"); err != nil {
 		t.Fatal(err)
@@ -245,9 +240,47 @@ func TestUserChangesRevokeTokens(t *testing.T) {
 	if _, err := svc.Unlock(userCtx(), u.ID); err != nil {
 		t.Fatal(err)
 	}
-	want := "t_1:" + u.ID
-	if len(revoker.calls) != 2 || revoker.calls[0] != want || revoker.calls[1] != want {
-		t.Fatalf("revoke calls = %v", revoker.calls)
+	steps := sink.Steps()
+	critical := 0
+	for _, step := range steps {
+		if step == platformcred.StepRevokeUser {
+			critical++
+		}
+	}
+	if critical != 2 {
+		t.Fatalf("both actions must revoke at user level via C3, steps = %v", steps)
+	}
+}
+
+func TestAdminCriticalRevokeFailureLeavesStateUntouched(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, err := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000008", Password: "Str0ng!Pass"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := platformcred.NewMemorySink()
+	sink.SetFail(platformcred.StepRevokeUser, errors.New("grpc unavailable"))
+	svc.SetRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour))
+
+	if _, err := svc.SetStatus(userCtx(), u.ID, "suspended"); err == nil {
+		t.Fatal("suspend must fail when revocation is unavailable")
+	}
+	got, err := ur.GetByID(userCtx(), u.ID)
+	if err != nil || got.Status != "active" {
+		t.Fatalf("status changed despite revocation failure: %+v %v", got, err)
+	}
+	if err := svc.ResetPassword(userCtx(), u.ID, "N3w!Str0ngPass"); err == nil {
+		t.Fatal("password reset must fail when revocation is unavailable")
+	}
+	got, err = ur.GetByID(userCtx(), u.ID)
+	if err != nil || !service.VerifyPassword("Str0ng!Pass", got.PasswordHash) {
+		t.Fatalf("password changed despite revocation failure: %+v %v", got, err)
+	}
+	if err := svc.Delete(userCtx(), u.ID); err == nil {
+		t.Fatal("delete must fail when revocation is unavailable")
+	}
+	if _, err := ur.GetByID(userCtx(), u.ID); err != nil {
+		t.Fatalf("user deleted despite revocation failure: %v", err)
 	}
 }
 

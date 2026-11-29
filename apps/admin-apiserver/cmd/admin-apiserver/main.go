@@ -12,10 +12,12 @@ import (
 	"time"
 
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
+	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
@@ -89,9 +91,11 @@ func main() {
 	userRepo := repository.NewGormUserRepository(store)
 	orgRepo := repository.NewGormOrgRepository(store, queue)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
-	// 管理 REST 与 SCIM 共用同一 UserService，改密/停用/删除均经 gRPC 撤销 token。
+	// 管理 REST 与 SCIM 共用同一 UserService：作废顺序/失败策略由 platform 深模块持有，
+	// 跨服务投递经 GRPCSink；gRPC 失败或 Revoked:false 伪成功均映射为 503。
 	userSvc := service.NewUserService(userRepo, orgRepo)
-	userSvc.SetTokenRevoker(internalauth.NewTokenRevoker(authClient))
+	userSvc.SetRevocation(credentialrevocation.New(
+		admincred.NewGRPCSink(authClient), nil, credentialrevocation.DefaultRevocationTTL))
 	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
 	policyStore := repository.NewGormPolicyStore(store)
 	abacRepo := repository.NewGormABACPolicyStore(store)

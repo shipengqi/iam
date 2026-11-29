@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -29,6 +31,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
@@ -66,8 +69,7 @@ func main() {
 	// 点选验证码：登录请求携带坐标时由服务端口径统一校验。
 	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
 	// 租户准入深模块：地域判定 + version 对账 + 30s TTL + fail-closed 全部收在一处。
-	// 四条认证链路共用同一个 Service 实例；ttl<=0 时读 TENANT_ADMISSION_CACHE_TTL_SECONDS，
-	// 未配置则用 30s。captcha/public 路由仍读旧 ConfigReader（不属于准入决策）。
+	// 四条认证链路与 captcha/public 只读路由共用同一个 Service 实例。
 	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0)
 	configReader := usecase.NewGormConfigReader(store)
 	authUC.SetAdmission(admission)
@@ -78,25 +80,31 @@ func main() {
 		}
 	}
 
-	// OIDC Provider：JWT 密钥环 + 授权码流程（内存实现，后续模块换 Redis）。
+	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
+	revocations := oidc.NewRedisRevocationStore(rdb)
+	sessionStore := sso.NewRedisStore(rdb)
+	// C3：调用方只声明 Scope，顺序/失败策略/跨服务语义由 platform 深模块持有。
+	credRevocation := platformcred.New(
+		authcred.NewRedisSink(revocations, sessionStore), nil, oidc.DefaultRevocationTTL)
+
+	// OIDC Provider：JWT 密钥环 + 授权码流程。授权码与 refresh token 生产均走 Redis backend。
 	issuer := env("AUTH_ISSUER", "http://localhost"+addr)
 	keys := oidc.NewKeyManager(issuer)
 	if _, err := keys.GenerateKey(); err != nil {
 		logger.Error("generate signing key failed", "error", err)
 		os.Exit(1)
 	}
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys)
+	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
+	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewRefreshStore(one, credRevocation, revocations), keys)
 	// 企业定制 claims 与准入判定共用同一条 seam。
 	flow.SetAdmission(admission)
-	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
-	revocations := oidc.NewRedisRevocationStore(rdb)
 	keys.SetRevocationStore(revocations)
 
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer)
 	oidcRouter.SetRevocations(revocations)
+	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
-	sessionStore := sso.NewRedisStore(rdb)
 	oidcRouter.SetSSO(sessionStore, configReader)
 	oidcRouter.SetAdmission(admission)
 
@@ -115,10 +123,9 @@ func main() {
 			mailer = sm
 		}
 	}
-	// 找回密码：一次性令牌（Redis）+ 邮件 + 改密后撤销 token/session。
+	// 找回密码：一次性令牌（Redis）+ 邮件 + 改密前撤销 token/session（revoke-before-write）。
 	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
-		mailer, configReader, revocations, sessionStore, os.Getenv("PAGES_BASE_URL"))
-	resetSvc.SetAdmission(admission)
+		mailer, admission, credRevocation, os.Getenv("PAGES_BASE_URL"))
 	authRouter.SetPasswordReset(resetSvc)
 	// MFA：TOTP/恢复码绑定与校验，密钥存 Redis 跨实例共享。
 	mfaManager := mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))
@@ -126,8 +133,11 @@ func main() {
 
 	// 双模式验证码：租户 AuthPolicy.CaptchaMode 决定默认模式（image/behavior）。
 	captchaRouter := handler.NewCaptchaRouter(captchas, configReader)
+	captchaRouter.SetAdmission(admission)
 	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
-	router.SetPublic(handler.NewPublicRouter(configReader, store))
+	publicRouter := handler.NewPublicRouter(configReader, store)
+	publicRouter.SetAdmission(admission)
+	router.SetPublic(publicRouter)
 	// WebAuthn：RP 默认取 AUTH_ISSUER 的 host/origin，可由 WEBAUTHN_* 覆盖。
 	if waCfg, err := webauthn.ConfigFromIssuer(issuer); err == nil {
 		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
@@ -158,8 +168,7 @@ func main() {
 	} else {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
-			federation.NewGormUserResolver(store), sessionStore, configReader, issuer, samlProvider)
-		fedService.SetAdmission(admission)
+			federation.NewGormUserResolver(store), sessionStore, admission, issuer, samlProvider)
 		router.SetFederation(handler.NewFederationRouter(fedService))
 	}
 	srv := &http.Server{

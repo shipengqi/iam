@@ -35,9 +35,20 @@ type APIError struct {
 	Code       string
 	Message    string
 	Details    any
+	// Cause 保存导致该错误的结构化根因（可选），仅供 errors.Is/As 使用；
+	// 不影响 Fail 对 *APIError 的精确类型断言。
+	Cause error `json:"-"`
 }
 
 func (e *APIError) Error() string { return e.Message }
+
+// Unwrap 返回结构化根因，使哨兵错误可被 errors.Is 识别，同时保持错误精确类型不变。
+func (e *APIError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
 
 // 预定义错误码。命名遵循 {域}_{原因}，便于前端按 code 分支处理。
 const (

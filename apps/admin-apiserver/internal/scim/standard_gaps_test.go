@@ -12,7 +12,6 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -33,7 +32,7 @@ func newBoundSCIMRouter(t *testing.T, userID string) (*scim.Router, string) {
 		TokenHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now().UTC(),
 	}}
 	router := scim.NewRouter(
-		service.NewUserService(userRepo, repository.NewMemoryOrgRepository()), userRepo, tokens,
+		newUserSvcForTest(userRepo, repository.NewMemoryOrgRepository()), userRepo, tokens,
 		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository(),
 	)
 	return router, plain

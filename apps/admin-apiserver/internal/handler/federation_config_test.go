@@ -14,7 +14,6 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
@@ -113,7 +112,7 @@ func newFederationConfigRouter(t *testing.T) (http.Handler, *fakeIDPRepo, *fakeS
 	userRepo := repository.NewMemoryUserRepository()
 	ctx := domain.WithTenant(context.Background(), "t_test")
 	_ = userRepo.Create(ctx, &domain.User{ID: "u_scim", TenantID: "t_test", Username: "scim-subject", Phone: "13800000002", Status: "active"})
-	userSvc := service.NewUserService(userRepo, repository.NewMemoryOrgRepository())
+	userSvc := newUserSvcForTest(userRepo, repository.NewMemoryOrgRepository())
 	router := handler.NewRouter(nil, nil, userSvc,
 		handler.WithFederationConfig(idps, tokens))
 	return router, idps, tokens

@@ -14,8 +14,10 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
@@ -52,7 +54,10 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 		users: users, cfg: &staticConfig{cfg: domain.DefaultTenantConfig()},
 		mailer: &mail.NoopMailer{}, revoker: &noopRevoker{}, sessions: sso.NewMemoryStore(),
 	}
-	svc := passwordreset.NewService(users, users, passwordreset.NewMemoryStore(), deps.mailer, deps.cfg, deps.revoker, deps.sessions, "http://localhost:5173")
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0))
+	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
+	svc := passwordreset.NewService(users, users, passwordreset.NewMemoryStore(), deps.mailer, adm, revocation, "http://localhost:5173")
 	router.SetPasswordReset(svc)
 	return router, deps
 }

@@ -226,6 +226,7 @@ func newSSOEnabledRouter() (*handler.OIDCRouter, *sso.MemoryStore) {
 	sessions := sso.NewMemoryStore()
 	cfg := domain.DefaultTenantConfig()
 	r.SetSSO(sessions, &memSSOConfig{cfg: cfg})
+	r.SetRevocations(oidc.NewMemoryRevocationStore())
 	return r, sessions
 }
 

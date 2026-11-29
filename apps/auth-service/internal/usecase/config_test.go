@@ -6,6 +6,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -14,6 +15,14 @@ import (
 func newCaptchaStore() captcha.Store { return captcha.NewMemoryStore() }
 func newLockService() *lockout.Service {
 	return lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+}
+
+// setConfig 用 StubAdmission 注入已准入配置，走唯一准入 seam。
+func setConfig(t *testing.T, uc *usecase.AuthUsecase, cfg domain.TenantConfig) {
+	t.Helper()
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 0))
+	uc.SetAdmission(adm)
 }
 
 type memConfigReader struct {
@@ -33,7 +42,7 @@ func TestRegisterUsesTenantPasswordPolicy(t *testing.T) {
 	reader.cfg.Password.RequireUpper = false
 
 	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	uc.SetConfigReader(reader)
+	setConfig(t, uc, reader.cfg)
 
 	u, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "lowercase1"})
 	if err != nil {
@@ -51,7 +60,7 @@ func TestRegisterUsesStrictTenantPasswordPolicy(t *testing.T) {
 	reader.cfg.Password.RequireSymbol = true
 
 	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	uc.SetConfigReader(reader)
+	setConfig(t, uc, reader.cfg)
 
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	if err == nil {
@@ -69,7 +78,7 @@ func TestRegisterDisabledByTenant(t *testing.T) {
 	reader.cfg.Auth.AllowRegister = false
 
 	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	uc.SetConfigReader(reader)
+	setConfig(t, uc, reader.cfg)
 
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -85,7 +94,7 @@ func TestLoginUsesTenantCaptchaPolicy(t *testing.T) {
 	reader.cfg.Login.CaptchaAfter = 1 // 租户要求 1 次失败后就要验证码
 
 	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	uc.SetConfigReader(reader)
+	setConfig(t, uc, reader.cfg)
 	ctx := authCtx()
 
 	uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})

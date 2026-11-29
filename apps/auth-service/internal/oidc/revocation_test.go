@@ -158,3 +158,24 @@ func TestRedisRevocationStoreIntegration(t *testing.T) {
 		t.Fatalf("fresh token after redis revocation: %v", err)
 	}
 }
+
+// TestRevocationStoreNilIsFailClosed 证明「未启用撤销存储仍返回成功」的伪成功分支已删除。
+func TestRevocationStoreNilIsFailClosed(t *testing.T) {
+	ctx := context.Background()
+	var redisStore *oidc.RedisRevocationStore
+	var memoryStore *oidc.MemoryRevocationStore
+	for _, store := range []oidc.RevocationStore{redisStore, memoryStore} {
+		if err := store.RevokeUser(ctx, "t1", "u1", 0); !errors.Is(err, oidc.ErrRevocationUnavailable) {
+			t.Fatalf("nil store RevokeUser = %v, want ErrRevocationUnavailable", err)
+		}
+		if err := store.RevokeSession(ctx, "t1", "s1", 0); !errors.Is(err, oidc.ErrRevocationUnavailable) {
+			t.Fatalf("nil store RevokeSession = %v", err)
+		}
+		if err := store.RevokeJTI(ctx, "j1", 0); !errors.Is(err, oidc.ErrRevocationUnavailable) {
+			t.Fatalf("nil store RevokeJTI = %v", err)
+		}
+		if revoked, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1"}); !errors.Is(err, oidc.ErrRevocationUnavailable) || revoked {
+			t.Fatalf("nil store IsRevoked = %v/%v, want unavailable", revoked, err)
+		}
+	}
+}

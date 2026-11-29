@@ -65,7 +65,7 @@ var _ RevocationStore = (*RedisRevocationStore)(nil)
 
 func (s *RedisRevocationStore) RevokeJTI(ctx context.Context, jti string, ttl time.Duration) error {
 	if s == nil || s.rdb == nil || jti == "" {
-		return nil
+		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
@@ -75,7 +75,7 @@ func (s *RedisRevocationStore) RevokeJTI(ctx context.Context, jti string, ttl ti
 
 func (s *RedisRevocationStore) RevokeSession(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
 	if s == nil || s.rdb == nil || tenantID == "" || sessionID == "" {
-		return nil
+		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
@@ -85,7 +85,7 @@ func (s *RedisRevocationStore) RevokeSession(ctx context.Context, tenantID, sess
 
 func (s *RedisRevocationStore) RevokeUser(ctx context.Context, tenantID, userID string, ttl time.Duration) error {
 	if s == nil || s.rdb == nil || tenantID == "" || userID == "" {
-		return nil
+		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
@@ -95,7 +95,7 @@ func (s *RedisRevocationStore) RevokeUser(ctx context.Context, tenantID, userID 
 
 func (s *RedisRevocationStore) IsRevoked(ctx context.Context, claims TokenClaims) (bool, error) {
 	if s == nil || s.rdb == nil {
-		return false, nil
+		return false, ErrRevocationUnavailable
 	}
 	if claims.JTI != "" {
 		n, err := s.rdb.Exists(ctx, jtiRevokedKey+claims.JTI).Result()
@@ -158,7 +158,7 @@ var _ RevocationStore = (*MemoryRevocationStore)(nil)
 
 func (s *MemoryRevocationStore) RevokeJTI(_ context.Context, jti string, ttl time.Duration) error {
 	if s == nil || jti == "" {
-		return nil
+		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
@@ -171,7 +171,7 @@ func (s *MemoryRevocationStore) RevokeJTI(_ context.Context, jti string, ttl tim
 
 func (s *MemoryRevocationStore) RevokeSession(_ context.Context, tenantID, sessionID string, ttl time.Duration) error {
 	if s == nil || tenantID == "" || sessionID == "" {
-		return nil
+		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
@@ -185,7 +185,7 @@ func (s *MemoryRevocationStore) RevokeSession(_ context.Context, tenantID, sessi
 
 func (s *MemoryRevocationStore) RevokeUser(_ context.Context, tenantID, userID string, ttl time.Duration) error {
 	if s == nil || tenantID == "" || userID == "" {
-		return nil
+		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
@@ -199,7 +199,7 @@ func (s *MemoryRevocationStore) RevokeUser(_ context.Context, tenantID, userID s
 
 func (s *MemoryRevocationStore) IsRevoked(_ context.Context, claims TokenClaims) (bool, error) {
 	if s == nil {
-		return false, nil
+		return false, ErrRevocationUnavailable
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()

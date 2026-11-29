@@ -12,8 +12,11 @@ import (
 	"image/png"
 	"math/big"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -158,49 +161,89 @@ func drawGlyph(img *image.RGBA, ch byte, x0, y0 int, c color.RGBA) {
 	}
 }
 
-// MemoryStore 是进程内验证码存储，仅供测试。
-type MemoryStore struct {
-	mu     sync.Mutex
-	values map[string]memoryEntry
-}
-type memoryEntry struct {
-	answer    string
-	expiresAt time.Time
+// captchaKey 是所有后端统一的验证码 key（不含租户，id 本身已全局唯一）。
+func captchaKey(id string) string { return "iam:captcha:" + id }
+
+// sharedStore 承载两个消费点的公共 onetime 映射逻辑：
+// NotFound 是「没有验证码」的领域结果（false,nil / "",nil），
+// Conflict/Unavailable 是必须上抛的 503，绝不再与「不存在」同码。
+type sharedStore struct{ cred onetime.Credential }
+
+// NewStore 是规范构造函数，可注入任意 Credential。
+func NewStore(cred onetime.Credential) Store { return &sharedStore{cred: cred} }
+
+// NewRedisStore 是生产便捷构造。
+func NewRedisStore(rdb *redis.Client) Store {
+	return NewStore(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts))
 }
 
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{values: map[string]memoryEntry{}}
+// NewMemoryStore 构造基于 MemoryBackend 的测试 store。
+func NewMemoryStore() Store {
+	return NewStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
-func (s *MemoryStore) Save(ctx context.Context, id, answer string, ttl time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.values[id] = memoryEntry{answer: answer, expiresAt: time.Now().Add(ttl)}
-	return nil
-}
-
-func (s *MemoryStore) Verify(ctx context.Context, id, answer string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.values[id]
-	if !ok || time.Now().After(entry.expiresAt) {
-		delete(s.values, id)
-		return false, nil
+func (s *sharedStore) Save(ctx context.Context, id, answer string, ttl time.Duration) error {
+	if s == nil || s.cred == nil {
+		return errors.New("captcha: store not configured")
 	}
-	delete(s.values, id) // 一次性消费
-	return strings.EqualFold(entry.answer, answer), nil
-}
-
-func (s *MemoryStore) VerifyWithValue(ctx context.Context, id string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.values[id]
-	if !ok || time.Now().After(entry.expiresAt) {
-		delete(s.values, id)
-		return "", nil
+	if id == "" || answer == "" {
+		return errors.New("captcha: empty id/answer")
 	}
-	delete(s.values, id)
-	return entry.answer, nil
+	if ttl <= 0 {
+		ttl = DefaultTTL
+	}
+	return s.cred.Issue(ctx, captchaKey(id), answer, ttl)
 }
 
-var _ Store = (*MemoryStore)(nil)
+func (s *sharedStore) Verify(ctx context.Context, id, answer string) (bool, error) {
+	if s == nil || s.cred == nil {
+		return false, unavailableError("store not configured", nil)
+	}
+	var stored string
+	switch r := s.cred.Take(ctx, captchaKey(id), &stored); r.Outcome {
+	case onetime.OutcomeConsumed:
+		return strings.EqualFold(stored, answer), nil
+	case onetime.OutcomeNotFound:
+		return false, nil // 无验证码：由 handler 映射为 ErrRequired/ErrInvalid
+	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
+		return false, unavailableError(r.Outcome.String(), r.Err)
+	default:
+		return false, unavailableError("unknown outcome", nil)
+	}
+}
+
+func (s *sharedStore) VerifyWithValue(ctx context.Context, id string) (string, error) {
+	if s == nil || s.cred == nil {
+		return "", unavailableError("store not configured", nil)
+	}
+	var stored string
+	switch r := s.cred.Take(ctx, captchaKey(id), &stored); r.Outcome {
+	case onetime.OutcomeConsumed:
+		return stored, nil
+	case onetime.OutcomeNotFound:
+		return "", nil // 无验证码
+	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
+		return "", unavailableError(r.Outcome.String(), r.Err)
+	default:
+		return "", unavailableError("unknown outcome", nil)
+	}
+}
+
+func unavailableError(reason string, err error) error {
+	detail := reason
+	if err != nil {
+		detail = err.Error()
+	}
+	return response.NewAPIError(response.CodeStateUnavailable,
+		"captcha store temporarily unavailable", map[string]any{"reason": detail})
+}
+
+// RedisStore / MemoryStore 是共享实现的具名视图，保持既有调用方类型名不变。
+type RedisStore = sharedStore
+type MemoryStore = sharedStore
+
+var (
+	_ Store = (*sharedStore)(nil)
+	_ Store = (*RedisStore)(nil)
+	_ Store = (*MemoryStore)(nil)
+)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -27,7 +26,7 @@ type Service struct {
 	adapters  map[string]Provider
 }
 
-func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessions sso.Store, configs usecase.ConfigReader, issuer string, samlProvider *SAMLProvider) *Service {
+func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessions sso.Store, admission tenantadmission.TenantAdmission, issuer string, samlProvider *SAMLProvider) *Service {
 	adapters := map[string]Provider{
 		"oidc":       OIDCProvider{},
 		"github":     GitHubProvider{},
@@ -42,7 +41,7 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	}
 	return &Service{
 		providers: providers, states: states, resolver: resolver,
-		sessions: sessions, admission: tenantadmission.AdaptLegacy(configs),
+		sessions: sessions, admission: admission,
 		issuer: strings.TrimSuffix(issuer, "/"), adapters: adapters,
 	}
 }

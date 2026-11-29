@@ -71,7 +71,8 @@ func TestMemoryStoreRejectsWrongAndExpired(t *testing.T) {
 		t.Fatal("captcha consumed after wrong attempt")
 	}
 
-	s.Save(ctx, "c3", "ABCD", -time.Second)
+	s.Save(ctx, "c3", "ABCD", time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
 	if ok, _ := s.Verify(ctx, "c3", "ABCD"); ok {
 		t.Fatal("expired captcha should fail")
 	}

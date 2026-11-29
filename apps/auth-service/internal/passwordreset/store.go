@@ -8,9 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -35,70 +36,62 @@ func redisKey(tenantID, tokenHash string) string {
 	return fmt.Sprintf("iam:password-reset:%s:%s", tenantID, tokenHash)
 }
 
-// RedisStore 用 Redis 跨实例共享一次性令牌，GETDEL 保证原子消费。
-type RedisStore struct{ rdb *redis.Client }
+// RedisStore 是持有 onetime.Credential 的薄壳：原子性/过期/重试全在 module 内，
+// 本包只做「四态 -> 领域错误」映射。
+type RedisStore struct{ cred onetime.Credential }
 
-func NewRedisStore(rdb *redis.Client) *RedisStore { return &RedisStore{rdb: rdb} }
+// NewStore 是规范构造函数，可注入任意 Credential（含 MemoryBackend/ConflictBackend）。
+func NewStore(cred onetime.Credential) *RedisStore { return &RedisStore{cred: cred} }
 
+// NewRedisStore 是生产便捷构造：Redis backend + onetime 默认重试策略。
+func NewRedisStore(rdb *redis.Client) *RedisStore {
+	return NewStore(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts))
+}
+
+// Save 写入用户 ID，TTL 由 onetime 后端负责。
 func (s *RedisStore) Save(ctx context.Context, tenantID, tokenHash, userID string, ttl time.Duration) error {
-	if s == nil || s.rdb == nil || tenantID == "" || tokenHash == "" || userID == "" {
-		return errors.New("passwordreset: redis store not configured")
+	if s == nil || s.cred == nil {
+		return errors.New("passwordreset: store not configured")
+	}
+	if tenantID == "" || tokenHash == "" || userID == "" {
+		return errors.New("passwordreset: empty tenant/token/user")
 	}
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	return s.rdb.Set(ctx, redisKey(tenantID, tokenHash), userID, ttl).Err()
+	return s.cred.Issue(ctx, redisKey(tenantID, tokenHash), userID, ttl)
 }
 
+// Take 原子消费；NotFound 是领域错误，Conflict/Unavailable 是可重试 503。
 func (s *RedisStore) Take(ctx context.Context, tenantID, tokenHash string) (string, error) {
-	if s == nil || s.rdb == nil {
+	if s == nil || s.cred == nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "credential store not configured", nil)
+	}
+	var userID string
+	switch r := s.cred.Take(ctx, redisKey(tenantID, tokenHash), &userID); r.Outcome {
+	case onetime.OutcomeConsumed:
+		return userID, nil
+	case onetime.OutcomeNotFound:
 		return "", ErrInvalidToken
+	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
+		reason := ""
+		if r.Err != nil {
+			reason = r.Err.Error()
+		}
+		return "", response.NewAPIError(response.CodeStateUnavailable,
+			"credential store temporarily unavailable",
+			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
+	default:
+		return "", response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
 	}
-	userID, err := s.rdb.GetDel(ctx, redisKey(tenantID, tokenHash)).Result()
-	if errors.Is(err, redis.Nil) {
-		return "", ErrInvalidToken
-	}
-	if err != nil {
-		return "", err
-	}
-	return userID, nil
+}
+
+// MemoryStore 是测试用进程内实现，与 RedisStore 共用同一套 onetime 语义。
+type MemoryStore = RedisStore
+
+// NewMemoryStore 构造基于 MemoryBackend 的测试 store。
+func NewMemoryStore() *MemoryStore {
+	return NewStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
 var _ Store = (*RedisStore)(nil)
-
-// MemoryStore 进程内实现，供单测使用。
-type MemoryStore struct {
-	mu     sync.Mutex
-	tokens map[string]entry
-}
-
-type entry struct {
-	userID  string
-	expires time.Time
-}
-
-func NewMemoryStore() *MemoryStore { return &MemoryStore{tokens: map[string]entry{}} }
-
-func (s *MemoryStore) Save(ctx context.Context, tenantID, tokenHash, userID string, ttl time.Duration) error {
-	if ttl <= 0 {
-		ttl = DefaultTTL
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tokens[redisKey(tenantID, tokenHash)] = entry{userID: userID, expires: time.Now().Add(ttl)}
-	return nil
-}
-
-func (s *MemoryStore) Take(ctx context.Context, tenantID, tokenHash string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := redisKey(tenantID, tokenHash)
-	e, ok := s.tokens[key]
-	delete(s.tokens, key) // 无论是否过期都消费，杜绝重放
-	if !ok || time.Now().After(e.expires) {
-		return "", ErrInvalidToken
-	}
-	return e.userID, nil
-}
-
-var _ Store = (*MemoryStore)(nil)

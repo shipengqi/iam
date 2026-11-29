@@ -104,7 +104,7 @@ func TestFlowRefreshDeniedByAdmission(t *testing.T) {
 	ctx := context.Background()
 	km := newSigningKeys(t, nil)
 	refresh := oidc.NewMemoryRefreshStore()
-	if err := refresh.Save(ctx, "old-token", "u1", "t_1", "app1", "", 1, time.Hour); err != nil {
+	if err := refresh.Save(ctx, "old-token", "u1", "t_1", "app1", "", 1, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	stub := tenantadmission.NewStubAdmission()

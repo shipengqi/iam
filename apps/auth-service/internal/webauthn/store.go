@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -127,42 +128,12 @@ func (s *MemoryCredentialStore) Exists(ctx context.Context, tenantID string, cre
 	return false, nil
 }
 
-// MemorySessionStore 仅供单元测试，语义与 Redis GETDEL 一致（Take 后不可复用）。
-type MemorySessionStore struct {
-	mu   sync.Mutex
-	data map[string]storedSession
-}
+// MemorySessionStore 是测试用进程内实现，与 Redis 实现共用 onetime 语义。
+type MemorySessionStore = RedisSessionStore
 
-type storedSession struct {
-	data   webauthn.SessionData
-	expiry time.Time
-}
-
+// NewMemorySessionStore 构造基于 MemoryBackend 的测试 store。
 func NewMemorySessionStore() *MemorySessionStore {
-	return &MemorySessionStore{data: map[string]storedSession{}}
-}
-
-func sessionKey(tenantID, ceremony, id string) string {
-	return tenantID + "\x00" + ceremony + "\x00" + id
-}
-
-func (s *MemorySessionStore) Save(ctx context.Context, tenantID, ceremony, id string, data webauthn.SessionData, ttl time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.data[sessionKey(tenantID, ceremony, id)] = storedSession{data: data, expiry: time.Now().Add(ttl)}
-	return nil
-}
-
-func (s *MemorySessionStore) Take(ctx context.Context, tenantID, ceremony, id string) (webauthn.SessionData, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := sessionKey(tenantID, ceremony, id)
-	stored, ok := s.data[key]
-	delete(s.data, key)
-	if !ok || time.Now().After(stored.expiry) {
-		return webauthn.SessionData{}, ErrSessionInvalid
-	}
-	return stored.data, nil
+	return NewSessionStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
 // CredentialJSON 将 webauthn.Credential 转为可持久化文本。

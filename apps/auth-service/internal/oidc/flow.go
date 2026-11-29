@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // CodeStore 存储授权码（一次性、短 TTL），生产可用 Redis。
@@ -23,11 +23,14 @@ type CodeStore interface {
 }
 
 // RefreshStore 存储 refresh token（轮换 + 重放检测），生产可用 Redis。
+// 撤销状态不在本接口内另立真相源：Rotate 读侧查询 C3 user marker 并 fail-closed。
 type RefreshStore interface {
-	Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string, policyVersion int64, ttl time.Duration) error
+	// Save 写入 token；issuedAt 必须是签发时刻（秒），供 C3 marker 做 iat 比较。
+	Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string,
+		policyVersion int64, issuedAt int64, ttl time.Duration) error
 	// Rotate 校验旧 token 并轮换；返回新 token 与用户信息（含关联 SSO Session）。
 	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion int64, err error)
-	// Revoke 撤销 token（重放检测触发时撤销整个家族）。
+	// Revoke 撤销单个 token（留下 used 标记，重放时触发 C3 用户级撤销）。
 	Revoke(ctx context.Context, token string) error
 }
 
@@ -167,6 +170,12 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
 	newToken, userID, tenantID, clientID, sid, pv, err := f.refresh.Rotate(ctx, token)
 	if err != nil {
+		// 撤销状态不可用等结构化错误必须保持精确 *APIError：
+		// response.Fail 只认精确类型，%w 包装会把 fail-closed 503 降级成 500。
+		var apiErr *response.APIError
+		if errors.As(err, &apiErr) {
+			return nil, apiErr
+		}
 		return nil, fmt.Errorf("oidc: refresh failed: %w", err)
 	}
 	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, sid, newToken, pv)
@@ -192,7 +201,8 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 	if err != nil {
 		return nil, err
 	}
-	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, sessionID, 0, f.refreshTTL); err != nil {
+	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, sessionID,
+		0, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
 	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, 0)
@@ -236,99 +246,3 @@ func randomToken() (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
-
-// --- 内存实现（测试用） ---
-
-type MemoryCodeStore struct {
-	mu    sync.Mutex
-	codes map[string]codeEntry
-}
-type codeEntry struct {
-	req    AuthRequest
-	userID string
-	exp    time.Time
-}
-
-func NewMemoryCodeStore() *MemoryCodeStore {
-	return &MemoryCodeStore{codes: map[string]codeEntry{}}
-}
-
-func (s *MemoryCodeStore) Save(ctx context.Context, code string, req AuthRequest, userID string, ttl time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.codes[code] = codeEntry{req: req, userID: userID, exp: time.Now().Add(ttl)}
-	return nil
-}
-
-func (s *MemoryCodeStore) Consume(ctx context.Context, code string) (AuthRequest, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.codes[code]
-	if !ok || time.Now().After(entry.exp) {
-		delete(s.codes, code)
-		return AuthRequest{}, "", errors.New("code not found or expired")
-	}
-	delete(s.codes, code) // 一次性
-	return entry.req, entry.userID, nil
-}
-
-type MemoryRefreshStore struct {
-	mu     sync.Mutex
-	tokens map[string]refreshEntry
-	used   map[string]bool // 重放检测
-}
-type refreshEntry struct {
-	userID, tenantID, clientID, sessionID string
-	policyVersion                         int64
-	exp                                   time.Time
-}
-
-func NewMemoryRefreshStore() *MemoryRefreshStore {
-	return &MemoryRefreshStore{tokens: map[string]refreshEntry{}, used: map[string]bool{}}
-}
-
-func (s *MemoryRefreshStore) Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string, pv int64, ttl time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tokens[token] = refreshEntry{userID, tenantID, clientID, sessionID, pv, time.Now().Add(ttl)}
-	return nil
-}
-
-func (s *MemoryRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, pv int64, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.tokens[token]
-	if s.used[token] {
-		// 重放检测：撤销该用户所有 token
-		if ok {
-			for t, e := range s.tokens {
-				if e.userID == entry.userID {
-					delete(s.tokens, t)
-				}
-			}
-		}
-		return "", "", "", "", "", 0, errors.New("refresh token replay detected")
-	}
-	if !ok || time.Now().After(entry.exp) {
-		return "", "", "", "", "", 0, errors.New("refresh token not found or expired")
-	}
-	s.used[token] = true
-	newToken, err = randomToken()
-	if err != nil {
-		return "", "", "", "", "", 0, err
-	}
-	s.tokens[newToken] = entry
-	return newToken, entry.userID, entry.tenantID, entry.clientID, entry.sessionID, entry.policyVersion, nil
-}
-
-func (s *MemoryRefreshStore) Revoke(ctx context.Context, token string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.tokens, token)
-	return nil
-}
-
-var (
-	_ CodeStore    = (*MemoryCodeStore)(nil)
-	_ RefreshStore = (*MemoryRefreshStore)(nil)
-)

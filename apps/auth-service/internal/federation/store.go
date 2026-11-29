@@ -9,11 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
@@ -92,71 +93,64 @@ type StateStore interface {
 	Take(ctx context.Context, tenantID, state string) (StateData, error)
 }
 
-type MemoryStateStore struct {
-	mu   sync.Mutex
-	data map[string]StateData
+// RedisStateStore 是持有 onetime.Credential 的薄壳：两个实现（内存/Redis）共用
+// 同一套原子性、过期与冲突语义，不再各自判 Expires。
+type RedisStateStore struct{ cred onetime.Credential }
+
+// NewStateStore 是规范构造函数，可注入任意 Credential。
+func NewStateStore(cred onetime.Credential) *RedisStateStore { return &RedisStateStore{cred: cred} }
+
+// NewRedisStateStore 是生产便捷构造。
+func NewRedisStateStore(rdb *redis.Client) *RedisStateStore {
+	return NewStateStore(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts))
 }
-
-func NewMemoryStateStore() *MemoryStateStore {
-	return &MemoryStateStore{data: map[string]StateData{}}
-}
-
-func stateKey(tenantID, state string) string { return tenantID + "\x00" + state }
-
-func (s *MemoryStateStore) Save(ctx context.Context, tenantID, state string, data StateData, ttl time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	data.Expires = time.Now().Add(ttl)
-	s.data[stateKey(tenantID, state)] = data
-	return nil
-}
-
-func (s *MemoryStateStore) Take(ctx context.Context, tenantID, state string) (StateData, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := stateKey(tenantID, state)
-	data, ok := s.data[key]
-	delete(s.data, key)
-	if !ok || time.Now().After(data.Expires) {
-		return StateData{}, ErrStateInvalid
-	}
-	return data, nil
-}
-
-// RedisStateStore 支持多实例，Take 用 GETDEL 保证 state 一次性。
-type RedisStateStore struct{ rdb *redis.Client }
-
-func NewRedisStateStore(rdb *redis.Client) *RedisStateStore { return &RedisStateStore{rdb: rdb} }
 
 func redisStateKey(tenantID, state string) string {
 	return fmt.Sprintf("iam:federation:%s:%s", tenantID, state)
 }
 
 func (s *RedisStateStore) Save(ctx context.Context, tenantID, state string, data StateData, ttl time.Duration) error {
-	data.Expires = time.Now().Add(ttl)
-	buf, err := json.Marshal(data)
-	if err != nil {
-		return err
+	if s == nil || s.cred == nil {
+		return errors.New("federation: state store not configured")
 	}
-	return s.rdb.Set(ctx, redisStateKey(tenantID, state), buf, ttl).Err()
+	if tenantID == "" || state == "" {
+		return errors.New("federation: empty tenant/state")
+	}
+	if ttl <= 0 {
+		ttl = DefaultStateTTL
+	}
+	return s.cred.Issue(ctx, redisStateKey(tenantID, state), data, ttl)
 }
 
 func (s *RedisStateStore) Take(ctx context.Context, tenantID, state string) (StateData, error) {
-	buf, err := s.rdb.GetDel(ctx, redisStateKey(tenantID, state)).Bytes()
-	if err == redis.Nil {
-		return StateData{}, ErrStateInvalid
-	}
-	if err != nil {
-		return StateData{}, err
+	if s == nil || s.cred == nil {
+		return StateData{}, response.NewAPIError(response.CodeStateUnavailable, "state store not configured", nil)
 	}
 	var data StateData
-	if err := json.Unmarshal(buf, &data); err != nil {
-		return StateData{}, err
-	}
-	if time.Now().After(data.Expires) {
+	switch r := s.cred.Take(ctx, redisStateKey(tenantID, state), &data); r.Outcome {
+	case onetime.OutcomeConsumed:
+		return data, nil
+	case onetime.OutcomeNotFound:
 		return StateData{}, ErrStateInvalid
+	case onetime.OutcomeConflict, onetime.OutcomeUnavailable:
+		reason := ""
+		if r.Err != nil {
+			reason = r.Err.Error()
+		}
+		return StateData{}, response.NewAPIError(response.CodeStateUnavailable,
+			"credential store temporarily unavailable",
+			map[string]any{"outcome": r.Outcome.String(), "reason": reason})
+	default:
+		return StateData{}, response.NewAPIError(response.CodeStateUnavailable, "unknown credential outcome", nil)
 	}
-	return data, nil
+}
+
+// MemoryStateStore 是测试用进程内实现，与 Redis 实现共用同一 onetime 语义。
+type MemoryStateStore = RedisStateStore
+
+// NewMemoryStateStore 构造基于 MemoryBackend 的测试 store。
+func NewMemoryStateStore() *MemoryStateStore {
+	return NewStateStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
 // UserResolver 负责 JIT 建号与已有账号绑定。

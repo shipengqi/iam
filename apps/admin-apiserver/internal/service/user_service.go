@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -19,12 +19,7 @@ type UserService struct {
 	orgRepo        repository.OrgRepository
 	passwordPolicy PasswordPolicy
 	eventPublisher EventPublisher // 可为 nil
-	tokenRevoker   TokenRevoker   // 可为 nil：改密/停用/删除后调用 auth-service 撤销 token
-}
-
-// TokenRevoker 由 auth-service gRPC 客户端实现：用户变更时撤销其全部 access token。
-type TokenRevoker interface {
-	RevokeUserTokens(ctx context.Context, tenantID, userID string) error
+	revocation     platformcred.SubjectRevocation
 }
 
 // EventPublisher 用于发布用户变更事件（停用/删除/改绑时通知各实例清会话）。
@@ -41,7 +36,19 @@ func NewUserService(repo repository.UserRepository, orgRepo repository.OrgReposi
 
 func (s *UserService) SetEventPublisher(p EventPublisher) { s.eventPublisher = p }
 func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p }
-func (s *UserService) SetTokenRevoker(r TokenRevoker)     { s.tokenRevoker = r }
+
+// SetRevocation 注入 C3 作废深模块：四个凭据变更动作在写库前调用，失败即 503。
+func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.revocation = r }
+
+// revokeBeforeWrite 是四个动作共用的唯一声明入口；调用方零分支、零编排。
+func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
+	if s.revocation == nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
+	}
+	return s.revocation.Revoke(ctx, platformcred.Scope{
+		TenantID: u.TenantID, UserID: u.ID, Reason: reason,
+	})
+}
 
 var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
 
@@ -212,6 +219,11 @@ func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain
 	if err != nil {
 		return nil, err
 	}
+	if status == "suspended" {
+		if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonDisabled); err != nil {
+			return nil, err
+		}
+	}
 	u.Status = status
 	u.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, u); err != nil {
@@ -250,6 +262,9 @@ func (s *UserService) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonDeleted); err != nil {
+		return err
+	}
 	if err := s.repo.Delete(ctx, id); err != nil {
 		return err
 	}
@@ -276,6 +291,9 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 	if err != nil {
 		return err
 	}
+	if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonPasswordChanged); err != nil {
+		return err
+	}
 	u.PasswordHash = hash
 	u.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, u); err != nil {
@@ -299,6 +317,9 @@ func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string)
 	}
 	hash, err := HashPassword(newPassword)
 	if err != nil {
+		return err
+	}
+	if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonPasswordReset); err != nil {
 		return err
 	}
 	u.PasswordHash = hash
@@ -413,15 +434,7 @@ func (s *UserService) publish(ctx context.Context, u *domain.User, action string
 	if s.eventPublisher != nil {
 		_ = s.eventPublisher.PublishUserChanged(ctx, u.TenantID, u.ID, action)
 	}
-	// 这些动作都会让已签发的 token 失去继续使用的合理性，立即撤销（gRPC 调用）。
-	switch action {
-	case "suspended", "deleted", "password_changed", "password_reset":
-		if s.tokenRevoker != nil {
-			if err := s.tokenRevoker.RevokeUserTokens(ctx, u.TenantID, u.ID); err != nil {
-				slog.Warn("revoke user tokens failed", "error", err, "tenant", u.TenantID, "user", u.ID, "action", action)
-			}
-		}
-	}
+	// 撤销不在这里做：四个凭据变更动作已在写库前调用 revokeBeforeWrite。
 }
 
 type UserCreateInput struct {

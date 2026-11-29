@@ -2,7 +2,6 @@ package tenantadmission
 
 import (
 	"context"
-	"net/http"
 	"sync"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -63,38 +62,3 @@ func (s *StubAdmission) Admit(_ context.Context, tenantID string) (*Admission, e
 func (s *StubAdmission) Invalidate(string) {}
 
 var _ TenantAdmission = (*StubAdmission)(nil)
-
-// LegacyConfigReader 是旧 ConfigReader 的最小形状（duck typing）。
-// tenantadmission 不 import usecase，因此不会产生循环依赖。
-type LegacyConfigReader interface {
-	GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error)
-}
-
-type legacyAdmission struct {
-	reader LegacyConfigReader
-}
-
-// AdaptLegacy 把旧 ConfigReader 包装成 TenantAdmission，仅供未迁移的旧测试使用。
-// 生产装配必须注入真实 Service；该适配层不提供地域判定，也不提供 TTL。
-// 旧 reader 的错误一律 fail-closed 转为 503；已是地域拒绝的错误原样保留。
-func AdaptLegacy(reader LegacyConfigReader) TenantAdmission {
-	if reader == nil {
-		return nil
-	}
-	return &legacyAdmission{reader: reader}
-}
-
-func (a *legacyAdmission) Admit(ctx context.Context, tenantID string) (*Admission, error) {
-	cfg, err := a.reader.GetConfig(ctx, tenantID)
-	if err != nil {
-		if IsRegionDenied(err) {
-			return nil, err
-		}
-		return nil, newDenial(ErrStateUnavailable, CodeStateUnavailable, "tenant state unavailable", http.StatusServiceUnavailable)
-	}
-	return NewAdmission(cfg, "", 0), nil
-}
-
-func (a *legacyAdmission) Invalidate(string) {}
-
-var _ TenantAdmission = (*legacyAdmission)(nil)

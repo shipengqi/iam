@@ -13,6 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
@@ -30,33 +31,24 @@ type UserWriter interface {
 	UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error
 }
 
-// Revoker 撤销该用户此前签发的所有 token（oidc.RevocationStore 的子集）。
-type Revoker interface {
-	RevokeUser(ctx context.Context, tenantID, userID string, ttl time.Duration) error
-}
-
-// SessionDeleter 删除该用户的所有 SSO Session（sso.Store 的子集）。
-type SessionDeleter interface {
-	DeleteUserSessions(ctx context.Context, tenantID, userID string) error
-}
-
 // Service 编排找回密码：发信、重置、撤销。
+// 撤销范围/顺序/失败策略由 platform/credentialrevocation 持有，本服务只声明 Scope。
 type Service struct {
-	users     UserReader
-	writer    UserWriter
-	store     Store
-	mailer    mail.Mailer
-	admission tenantadmission.TenantAdmission
-	revoker   Revoker
-	sessions  SessionDeleter
-	pagesURL  string // 托管页面根地址，用于拼重置链接
-	resetPath string // 页面内重置路由
-	ttl       time.Duration
+	users      UserReader
+	writer     UserWriter
+	store      Store
+	mailer     mail.Mailer
+	admission  tenantadmission.TenantAdmission
+	revocation platformcred.SubjectRevocation
+	pagesURL   string // 托管页面根地址，用于拼重置链接
+	resetPath  string // 页面内重置路由
+	ttl        time.Duration
 }
 
+// NewService 构造找回密码服务；admission 与 revocation 生产必须注入真实实现。
 func NewService(
 	users UserReader, writer UserWriter, store Store, mailer mail.Mailer,
-	configs usecase.ConfigReader, revoker Revoker, sessions SessionDeleter, pagesURL string,
+	admission tenantadmission.TenantAdmission, revocation platformcred.SubjectRevocation, pagesURL string,
 ) *Service {
 	if mailer == nil {
 		mailer = &mail.NoopMailer{}
@@ -66,13 +58,13 @@ func NewService(
 	}
 	return &Service{
 		users: users, writer: writer, store: store, mailer: mailer,
-		admission: tenantadmission.AdaptLegacy(configs), revoker: revoker, sessions: sessions,
+		admission: admission, revocation: revocation,
 		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password",
 		ttl: DefaultTTL,
 	}
 }
 
-// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
+// SetAdmission 注入租户准入 seam（测试覆盖用）。
 func (s *Service) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
 
 // SetTTL 调整令牌有效期（测试用）。
@@ -119,7 +111,10 @@ func (s *Service) RequestReset(ctx context.Context, identifier string) error {
 	return nil
 }
 
-// Reset 消费一次性令牌并按租户密码策略改密，成功后撤销该用户全部 token 与会话。
+// Reset 消费一次性令牌并按租户密码策略改密。
+//
+// revoke-before-write：关键撤销失败时返回 503 且不落库（密码未改）；
+// 撤销成功但写库失败时用户已被登出，属于 fail-closed 的可接受可用性代价。
 func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	token = strings.TrimSpace(token)
 	if token == "" || newPassword == "" {
@@ -142,7 +137,7 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		if errors.Is(err, ErrInvalidToken) {
 			return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
 		}
-		return err
+		return err // 四态中的 Conflict/Unavailable 已由 adapter 映射为 503
 	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil || user == nil || user.Status != "active" {
@@ -156,12 +151,19 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	if err != nil {
 		return err
 	}
+
+	// 关键失败一律上抛：调用方零分支，密码不改。
+	if s.revocation == nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
+	}
+	if err := s.revocation.Revoke(ctx, platformcred.Scope{
+		TenantID: tenantID, UserID: user.ID, Reason: platformcred.ReasonPasswordReset,
+	}); err != nil {
+		return err
+	}
 	if err := s.writer.UpdatePasswordHash(ctx, tenantID, user.ID, string(hash)); err != nil {
 		return err
 	}
-	// 重置成功：此前签发的所有 token 与会话立即失效，避免被盗账号继续在线。
-	_ = s.revoker.RevokeUser(ctx, tenantID, user.ID, 0)
-	_ = s.sessions.DeleteUserSessions(ctx, tenantID, user.ID)
 	return nil
 }
 

@@ -64,10 +64,6 @@ func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store
 // 拿到 *Admission 才继续，任何错误原样上抛，结构上无法再用默认配置降级放行。
 func (u *AuthUsecase) SetAdmission(a tenantadmission.TenantAdmission) { u.admission = a }
 
-// SetConfigReader 是 deprecated 兼容层：仅供未迁移的旧测试使用。
-// 内部包装为 fail-closed 的 TenantAdmission；生产装配必须注入真实 Service。
-func (u *AuthUsecase) SetConfigReader(r ConfigReader) { u.admission = tenantadmission.AdaptLegacy(r) }
-
 // SetBehaviorVerifier 注入点选验证码校验器，未注入时 behavior 模式不可用。
 func (u *AuthUsecase) SetBehaviorVerifier(v BehaviorVerifier) { u.behavior = v }
 

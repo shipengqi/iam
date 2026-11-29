@@ -32,8 +32,7 @@ func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, configs wa.Co
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
 		engine: gin.New(), manager: manager, sessions: sessions, configs: configs,
-		admission: tenantadmission.AdaptLegacy(configs),
-		subject:   NewSubjectResolver(sessions, nil),
+		subject: NewSubjectResolver(sessions, nil),
 	}
 	r.engine.Use(gin.Recovery())
 	r.routes()
