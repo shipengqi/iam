@@ -566,6 +566,7 @@ iam/
   - **真实端到端验证**：PG+Redis 下实测——SSO 登录写 Cookie + Redis Session；`prompt=none` 无 Cookie 返回 login_required、带 Cookie 直接签发 code；租户关闭 SSO 后 login 返回 403；密码策略改为 12 位后 11 位被拒、16 位成功。开关与策略均**即时生效无需重启**。
   - **MySQL 迁移实测通过**：MySQL 26.10.0 容器执行 `migrations/mysql/000001_init.up.sql` 成功，12 张表全部创建。至此 PG18 与 MySQL 8+ 双方言迁移均已实机验证。
   - **access token 即时撤销（2026-11-28；2026-11-29 深化）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。**撤销编排已收进 `credentialrevocation` 深模块（HANDOFF §4.21）**：调用方只声明「主体已作废」并原样上抛错误；关键步骤失败 fail-closed 503 且不落库，非关键失败内部聚合；改密/停用等改为 revoke-before-write，旧的 `_ =`/warn-only 吞错全删。详见 HANDOFF §2.3、§4.21。
+  - **登录阶段强制 MFA（needs_mfa 端到端，2026-11-29）**：密码正确但用户 `MFAEnabled || RequireMFA` 时，`Login`/`ssoLogin` 返回 401 `NEEDS_MFA` + `mfa_token`（不签 token）；`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`，有 token 时经 `mfachallenge` 深模块（复用 C2 `onetime`）原子消费挑战、跨租户校验、验证因子后建立 SSO Session + Cookie；无 token 维持既有 Session step-up。挑战 TTL 300s、重放拒绝、存储不可用 503 fail-closed。设计见 `docs/needs-mfa-design.md`，详见 HANDOFF §4.22。
 
 - **依赖选型（GitHub 实测调研，2026-11-28）**：
   | 功能 | 选定依赖 | Stars | License | 理由 |

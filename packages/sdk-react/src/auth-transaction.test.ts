@@ -78,6 +78,18 @@ test("TestMfaResumesWithChallengeToken: 页面不读 challenge，module 用持�
   assert.deepEqual(effects.assigns, ["https://id.test/oauth2/authorize?pkce=1"]);
 });
 
+test("TestMfaFailureNeverAuthorizes: verifyMfa 失败时绝不跳转（D12 顺序守护）", async () => {
+  const ops = createMemoryOperations({ login: needsMfa });
+  ops.setNext("verifyMfa", new Error("bad code"));
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  await tx.submit(loginIntent());
+  const result = await tx.submit({ kind: "mfa", code: "123456", recovery: false });
+  assert.equal(result.status, "failed");
+  assert.deepEqual(effects.assigns, []);
+  assert.equal(tx.state.challenge !== null, true, "失败时挑战态应保留以便重试");
+});
+
 test("TestResetMismatchBlockedBeforeIO: 校验失败零 IO", async () => {
   const ops = createMemoryOperations();
   const effects = createMemoryEffects();

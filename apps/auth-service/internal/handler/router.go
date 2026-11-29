@@ -9,7 +9,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -24,6 +27,10 @@ type Router struct {
 	passwordReset *passwordreset.Service
 	mfa           mfaVerifier
 	mfaSubject    mfaSubjectResolver
+	// needs_mfa 路径：挑战消费、会话创建与已准入策略；用 setter 注入，保持 NewRouter 签名不变。
+	challenges mfachallenge.Store
+	sessions   sso.Store
+	admission  tenantadmission.TenantAdmission
 }
 
 // SetPasswordReset 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
@@ -33,6 +40,14 @@ func (r *Router) SetPasswordReset(svc *passwordreset.Service) { r.passwordReset 
 func (r *Router) SetMFA(v mfaVerifier, subject mfaSubjectResolver) {
 	r.mfa = v
 	r.mfaSubject = subject
+}
+
+// SetMFAChallengeLogin 注入 needs_mfa 验证成功后的身份来源与会话依赖。
+// 生产 main.go 必须显式注入；未注入时 verifyMfa 仅支持既有 Session step-up 路径。
+func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, s sso.Store, a tenantadmission.TenantAdmission) {
+	r.challenges = c
+	r.sessions = s
+	r.admission = a
 }
 
 func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store) *Router {

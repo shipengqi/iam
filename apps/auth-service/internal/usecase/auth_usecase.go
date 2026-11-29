@@ -9,6 +9,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -52,6 +53,8 @@ type AuthUsecase struct {
 	lockout   *lockout.Service
 	admission tenantadmission.TenantAdmission
 	behavior  BehaviorVerifier
+	// challenges 可选注入；未注入时跳过 MFA 判定（兼容既有单测与旧装配）。
+	challenges mfachallenge.Store
 	// 失败几次后要求验证码（0 表示禁用），仅当未注入 Admission 时生效
 	captchaAfter int
 }
@@ -69,6 +72,10 @@ func (u *AuthUsecase) SetBehaviorVerifier(v BehaviorVerifier) { u.behavior = v }
 
 // SetCaptchaAfter 调整触发验证码的失败次数阈值（仅未注入 Admission 时生效）。
 func (u *AuthUsecase) SetCaptchaAfter(n int) { u.captchaAfter = n }
+
+// SetChallengeStore 注入登录阶段强制 MFA 挑战 store。
+// 生产 main.go 必须显式注入；未注入时保持旧行为（不签发挑战）。
+func (u *AuthUsecase) SetChallengeStore(s mfachallenge.Store) { u.challenges = s }
 
 // configFor 加载已准入的租户配置；未注入 Admission 时返回仅含 captchaAfter 的最小化配置。
 // 注意：Admit 的任何错误（403/503）都原样返回，调用方禁止降级。
@@ -168,6 +175,20 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(in.Password)); err != nil {
 		u.recordFailure(ctx, lockKey)
 		return nil, invalidCredentials()
+	}
+
+	// 密码正确但需强制 MFA：签发一次性挑战并中止登录。
+	// 绝不签发 access/refresh token、不保存 refresh token、不建会话；
+	// Issue 的任何错误（400/503）原样上抛，fail-closed。
+	if u.challenges != nil && (user.MFAEnabled || cfg.Auth.RequireMFA) {
+		token, err := u.challenges.Issue(ctx, tenantID(ctx), user.ID)
+		if err != nil {
+			return nil, err
+		}
+		return nil, response.NewAPIError(response.CodeNeedsMFA, "MFA verification required", map[string]any{
+			"mfa_token": token,
+			"expires_in": mfachallenge.ExpiresInSeconds,
+		})
 	}
 
 	// 登录成功：清除失败计数。

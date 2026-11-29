@@ -66,20 +66,31 @@ const (
 	CodeOrgHasUsers      = "ORG_HAS_USERS"
 	CodeOrgCycle         = "ORG_CYCLE"
 	CodeOrgDepthLimit    = "ORG_DEPTH_LIMIT"
+	// CodeNeedsMFA 表示密码正确但需第二因子完成认证（登录阶段挑战）。
+	// 语义属认证未完成，故映射 401 而非 403。
+	CodeNeedsMFA = "NEEDS_MFA"
+	// CodeInvalidMFAChallenge 表示挑战令牌无效、过期、跨租户或已重放。
+	// 不泄漏用户存在性；与 NEEDS_MFA 同属认证未完成。
+	CodeInvalidMFAChallenge = "INVALID_MFA_CHALLENGE"
+	// CodeMFANotEnrolled 表示账户被要求 MFA 但尚未绑定任何因子（fail-closed 的可诊断拒绝）。
+	CodeMFANotEnrolled = "MFA_NOT_ENROLLED"
 )
 
 var errorStatus = map[string]int{
-	CodeValidation:       http.StatusBadRequest,
-	CodeUnauthorized:     http.StatusUnauthorized,
-	CodeNotFound:         http.StatusNotFound,
-	CodeConflict:         http.StatusConflict,
-	CodeTenantMissing:    http.StatusBadRequest,
-	CodeForbidden:        http.StatusForbidden,
-	CodeStateUnavailable: http.StatusServiceUnavailable,
-	CodeOrgHasChildren:   http.StatusConflict,
-	CodeOrgHasUsers:      http.StatusConflict,
-	CodeOrgCycle:         http.StatusBadRequest,
-	CodeOrgDepthLimit:    http.StatusBadRequest,
+	CodeValidation:          http.StatusBadRequest,
+	CodeUnauthorized:        http.StatusUnauthorized,
+	CodeNotFound:            http.StatusNotFound,
+	CodeConflict:            http.StatusConflict,
+	CodeTenantMissing:       http.StatusBadRequest,
+	CodeForbidden:           http.StatusForbidden,
+	CodeStateUnavailable:    http.StatusServiceUnavailable,
+	CodeOrgHasChildren:      http.StatusConflict,
+	CodeOrgHasUsers:         http.StatusConflict,
+	CodeOrgCycle:            http.StatusBadRequest,
+	CodeOrgDepthLimit:       http.StatusBadRequest,
+	CodeNeedsMFA:            http.StatusUnauthorized,
+	CodeInvalidMFAChallenge: http.StatusUnauthorized,
+	CodeMFANotEnrolled:      http.StatusBadRequest,
 }
 
 func NewAPIError(code, message string, details any) *APIError {

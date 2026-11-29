@@ -161,11 +161,7 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: ssoCookieName, Value: sess.ID, Path: "/",
-		HttpOnly: true, Secure: req.TLS != nil, SameSite: http.SameSiteLaxMode,
-		MaxAge: policy.SSOSessionTTL,
-	})
+	writeSSOSession(w, req, sess.ID, policy.SSOSessionTTL)
 	response.OK(w, map[string]any{"user_id": result.User.ID, "expires_at": sess.ExpiresAt})
 }
 

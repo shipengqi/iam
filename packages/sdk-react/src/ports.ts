@@ -61,9 +61,9 @@ export interface AuthState {
 }
 
 /**
- * ChallengeOrVoid 把「尚未定稿的 needs_mfa 线协议」归一化，状态机不依赖它。
- * TODO(后端协议待确认)：token issuance 字段与 verifyMfa 入参尚未确认，
- * 归一化只在 SdkAuthOperations 处理，状态机只认此类型。
+ * ChallengeOrVoid 把 needs_mfa 协议归一化，状态机不依赖传输形态。
+ * 协议已定稿：签发细节为 IAMError.details.mfa_token（相对秒数 expires_in 由服务端权威执行），
+ * 验证入参为 verifyMfa(code, mfaToken)。归一化只在 SdkAuthOperations 完成，状态机只认此类型。
  */
 export type ChallengeOrVoid = void | { needsMfa: { token: string; expiresAt?: number } };
 

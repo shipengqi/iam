@@ -139,7 +139,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - **端点**：`verify` 校验 TOTP（pquerna/otp，±30s）或一次性恢复码，错误码映射 `ErrNotEnrolled`→404、`ErrInvalidCode`→400；`enroll` 为已登录用户生成密钥 + `otpauth://` provisioning URI + 8 个恢复码。`Router.SetMFA(manager, subject)` 注入，未注入时仍明确提示未接入（向后兼容旧测试）。
 - **前端**：`sdk-js` 的 `verifyMfa(code)` 改为只传 code（恢复码走同一 `code` 字段由后端识别），新增 `enrollMfa()` 与 `MfaEnrollment` 类型；MFA 页无需改动即可用。
 - **装配与测试**：`main.go` 创建 `mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))` 并注入；handler 接线测试覆盖 SSO 会话 → 绑定 → 生成真实 TOTP → 校验通过 → 错误码拒绝 → 无会话 401。全量回归通过。
-- **范围说明**：本次接入的是「已登录态二次校验 / 绑定」（step-up 语义），不改变登录主链路；登录时强制 MFA 的挑战态（`needs_mfa` + pending challenge）**前端状态机已就绪**（2026-11-29，见 §4.22 的 `AuthTransaction` mfa-required 分支与 `IamProvider/useAuth`），但**后端协议仍未定稿**——`AuthUsecase.Login`/`ssoLogin` 的挑战 token 签发格式与 `VerifyMfa` 的 challenge_token 入参待确认；`sdk-react` 的 `SdkAuthOperations` 已做归一化适配 + TODO，协议落地后只改该 adapter，状态机不动。端到端尚未打通。
+- **范围说明**：本次接入的是「已登录态二次校验 / 绑定」（step-up 语义），不改变登录主链路；登录时强制 MFA 的挑战态（`needs_mfa` + pending challenge）**前端状态机已就绪**，且 **2026-11-29 后端协议已定稿并端到端打通**（见 §4.22「needs_mfa 端到端已打通」）：`AuthUsecase.Login`/`ssoLogin` 返回 `NEEDS_MFA` 401 + `mfa_token`，`verify` 接受 `mfa_token` 并原子消费、建立 SSO Session，`sdk-react` adapter 已贯通。前端状态机与六页零改动。
 
 ---
 
@@ -431,7 +431,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 **C4 · React auth transaction（`packages/sdk-react`）**：
 - 问题：六个页面各自复制 busy/error/跳转状态机，`sdk-react` 承诺承载它的绑定只有一个常量；needs_mfa 挑战态接入会复制第七份。
 - 实现：`auth-transaction.ts` 深模块，唯一 seam `AuthTransaction.submit(intent)`，返回三态 `success`/`mfa-required`/`failed`（`AuthResult` 带 `Destination` 与 `MfaChallenge`）；`AuthState{busy,error,challenge,credentials,screen}` 由 module 持有。不变量：validate 在 module 内且失败零 IO；login/sso 遇 needsMfa → 存 challenge + 跳转 mfa 屏、**绝不 assign 授权地址**；mfa 提交从 challenge 取 token 成功后才 authorize；busy 在 finally 清；`IAMError.code` 保留。React 绑定 `IamProvider{client,navigate,t,children}` + `useAuth():AuthTransaction`（兑现 ARCHITECTURE §305 定稿 API）。两个 adapter：`SdkAuthOperations`（唯一 import @iam/sdk-js）/ `MemoryAuthOperations`；`BrowserAuthEffects`/`MemoryAuthEffects`。六页退成薄 adapter（只 `submit({kind,...})` + 读 state）。
-- **needs_mfa 端到端待后端**：前端状态机与归一化适配已就绪，但后端 `challenge_token` 签发与 `VerifyMfa` 入参未定稿（见 §2.x 范围说明）。`sdk-operations.ts` 有显式 TODO；协议落地后只改该 adapter，状态机不动。
+- **needs_mfa 端到端已打通（2026-11-29）**：后端 `mfachallenge` 深模块 + Login 签发 + verify 双路径 + SSO Session 建立，`sdk-ops` 用 `challenge-normalizer.ts` 读 `mfa_token`，TODO 已删；状态机六页零改动。见 §4.22。
 
 **C5 · Admin write transaction（`apps/console-web`）**：
 - 问题：`mutate` 擦除返回值与错误码——live 分支丢弃服务端返回值、local 分支不计 attempt、`IAMError.code` 降为字符串，`createScimToken` 一次性明文被吞而 UI 正提示「请立即保存」；失效只在 live 分支发生，演示模式绕过。
@@ -448,16 +448,22 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 **跨租户真库验证（2026-11-29 补充）**：`packages/go/platform/db/query_integration_test.go` 用 `TEST_PG_DSN` 在真实 Postgres 上验证三项——跨租户查询隔离（两租户各只见自己 1 个用户）、JOIN 表限定消除歧义（复现并治住 §292 故障场景）、无上下文 fail-closed；测试自播种/自清理独立租户 `t_query_it_a`/`t_query_it_b`。带 DSN 的 10 个 Go 模块全量测试通过（另需 `t_test` 租户下一个种子用户供 webauthn 集成测试使用）。QA 此前"跨租户未真库实跑"的遗留项已消除。
 
-#### needs_mfa 后端协议待确认清单（给后端设计者）
+#### needs_mfa 端到端已打通（2026-11-29，按业界通行做法实现）
 
-前端状态机（`AuthTransaction`）与 adapter（`SdkAuthOperations`）已就绪，但后端 `needs_mfa` 目前零实现（全仓 grep 无 `needs_mfa`/`challenge_token`）。现有 `POST /api/v1/auth/mfa/verify` 只接受 `{code}`，**身份来自 SSO Session**（`handler/mfa.go:45-46`），因此登录阶段强制 MFA 无法走通。需确认以下 4 项：
+原「待确认清单」已由用户拍板并落地，设计全文见 `docs/needs-mfa-design.md`。最终协议（**注意字段名从早期假设的 `challenge_token` 收敛为 `mfa_token`**）：
 
-1. **挑战签发位置与响应形态**：`AuthUsecase.Login` / `ssoLogin` 在密码正确但用户强制 MFA 时，返回 HTTP 200 + `{needs_mfa:{challenge_token, expires_at?}}`，还是返回错误 `IAMError{code:"NEEDS_MFA", details:{challenge_token,...}}`？前端 adapter 已同时归一化这两种形态（`readChallenge` 支持 `needs_mfa`/`needsMfa` × `challenge_token`/`token`/`challengeToken`），**只需后端选定其一**，无需前端改动。
-2. **challenge_token 字段命名与有效期**：确认字段名（`challenge_token` 为准）与 `expires_at` 语义（Unix 秒还是毫秒；前端 MfaChallenge.expiresAt 按 number 透传，不做换算）。
-3. **verify 入参**：`POST /api/v1/auth/mfa/verify` 是否接受可选 `challenge_token`（与 `code` 并列）？登录阶段无 SSO Session，必须用 challenge_token 而非 Cookie 定位待验证用户。当前 `sdk-operations.ts:93-101` 只传 `code`（不臆造字段），协议定稿后在此处增加一次带 challenge_token 的调用即可，状态机不动。
-4. **成功后的授权跳转**：MFA 校验成功后，挑战 token 是否一次性消费（防重放）？成功后前端调 `authorizeURL()` 走正常授权码流程（状态机已实现），需确认此时 SSO Session 已由后端建立。
+1. **挑战签发**：`AuthUsecase.Login`/`ssoLogin` 密码校验成功后命中 `user.MFAEnabled || cfg.Auth.RequireMFA` → 返回 `*APIError{Code:NEEDS_MFA, Details:{mfa_token, expires_in:300}}`（HTTP **401**，认证未完成），**不签任何 token、不建会话、不保存 refresh**。
+2. **字段与 TTL**：`mfa_token`；有效期 300s 由服务端 `mfachallenge.ExpiresInSeconds` 单一持有；`expires_in` 为相对秒数，前端 adapter 忽略（服务端权威 TTL），不做倒计时。
+3. **verify 双路径**：`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`。有 token → `mfachallenge.Consume`（原子 GETDEL 防重放）→ 校验 `Challenge.TenantID == headerTenant` → `mfa.Verify` → 建 SSO Session + 下发 `iam_sso` Cookie（属性单一来源 `handler/session_cookie.go::writeSSOSession`），返回 `{verified:true,user_id,expires_at}`；无 token → 既有 Session step-up，行为不变。存储不可用/冲突在调 `mfa.Verify` 前原样透传 503，不吞成 500。
+4. **一次性与跳转**：mfa_token 由 C2 `onetime.Credential.Take` 原子消费，重放被拒；成功后前端 `authorizeURL()` 走授权码流程，SSO Session 已由 verify 建立。
 
-以上任一项定稿后，改动范围仅限 `packages/sdk-react/src/sdk-operations.ts` adapter + 后端 Login/VerifyMfa；前端状态机、六页、React 绑定均不需改。
+**实现要点**：新增 `apps/auth-service/internal/mfachallenge` 深模块（内部复用 `onetime.Credential`，不重造 GETDEL；两个 adapter Redis/Memory + `RunChallengeContract` C-01~C-08）；`response` 新增 `CodeNeedsMFA`→401、`CodeInvalidMFAChallenge`→401、`CodeMFANotEnrolled`→400；sdk-js `IAMError.details` 泛型透传 + `verifyMfa(code, mfaToken?)`；sdk-react 新增 `challenge-normalizer.ts`（读 `details.mfa_token`，删旧别名与 TODO），**状态机 `auth-transaction.ts` 与六页零改动**。
+
+**已确认权衡/已知限制**：
+- **首登死锁**：`RequireMFA=true` 且用户未绑定因子时签发挑战，verify 返回可诊断的 `MFA_NOT_ENROLLED`（400，文案「账户需要 MFA 但未绑定因子，请联系管理员完成因子绑定」）；但 enrollment 仍需有效 SSO Session，本轮未扩 enrollment 策略——此场景用户需管理员先协助绑定因子。
+- **跨租户 token 先消费**：verify 按设计「先 Consume 再校验 tenant」，跨租户请求可消耗他人挑战（DoS 面），但不影响越权安全边界。
+- **step-up 边角**：无 Cookie + 非法 JSON 现在返回 400（decode 优先），原为 401；合法 body 的成功/失败语义不变。
+- Redis 集成未实跑（本机无 redis-server/`TEST_REDIS_ADDR`），生产 adapter 的跨实例与 TTL 契约由代码路径 + 源码装配断言守护，CI 配 DSN 后补跑。
 
 ---
 
@@ -555,6 +561,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | React 提交事务（含 needs_mfa） | `packages/sdk-react/src/auth-transaction.ts`、`react.tsx`（设计见 `docs/frontend-data-modules-design.md`） |
 | console-web 写入事务（返回值/机器码/明文） | `apps/console-web/src/write-transaction.ts`、`write-actions.ts` |
 | 租户查询 seam（替代 Raw/Scoped） | `packages/go/platform/db/query.go` |
+| needs_mfa 挑战（一次性消费） | `apps/auth-service/internal/mfachallenge/`（设计见 `docs/needs-mfa-design.md`） |
 | 配置即时生效（版本对账，兼容/只读路径） | `apps/auth-service/internal/usecase/gorm_config_reader.go`（deprecated，见 §4.20） |
 | 租户准入设计文档 | `docs/tenant-admission-design.md` |
 | SSO Session | `apps/auth-service/internal/sso/session.go` |

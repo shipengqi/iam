@@ -162,10 +162,10 @@ export class IAMClient {
     });
   }
 
-  verifyMfa(code: string, _recovery = false): Promise<{ verified: boolean }> {
+  verifyMfa(code: string, mfaToken?: string): Promise<{ verified: boolean }> {
     return this.request("/api/v1/auth/mfa/verify", {
       method: "POST",
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code, ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
     });
   }
 

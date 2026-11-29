@@ -23,6 +23,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
@@ -101,6 +102,11 @@ func main() {
 	keys.SetRevocationStore(revocations)
 
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
+	// needs_mfa：登录阶段强制 MFA 挑战存 Redis（与 SSO Session / 授权码共用同一实例）。
+	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
+	challengeStore := mfachallenge.NewRedisStore(rdb)
+	authUC.SetChallengeStore(challengeStore)
+	authRouter.SetMFAChallengeLogin(challengeStore, sessionStore, admission)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)

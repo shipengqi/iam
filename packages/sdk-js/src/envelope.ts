@@ -3,9 +3,16 @@
 // 认证方式（Bearer / SSO Cookie）作为 adapter 注入 headers，不再各自复制样板。
 
 export class IAMError extends Error {
-  constructor(message: string, readonly code: string) {
+  readonly code: string;
+  readonly details?: unknown;
+
+  // 显式字段赋值而非参数属性：Node 22 的 strip-only 类型剥离不支持 parameter properties，
+  // 测试需直接 import 本模块运行 node --test。
+  constructor(message: string, code: string, details?: unknown) {
     super(message);
     this.name = "IAMError";
+    this.code = code;
+    this.details = details;
   }
 }
 
@@ -37,6 +44,7 @@ export async function requestEnvelope<T>(input: EnvelopeRequestInput): Promise<T
     throw new IAMError(
       body.error?.message || `请求失败 (${response.status})`,
       body.error?.code || "REQUEST_FAILED",
+      body.error?.details,
     );
   }
   return body.data;

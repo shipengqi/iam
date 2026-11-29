@@ -1,0 +1,315 @@
+package handler_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/pquerna/otp/totp"
+)
+
+// failingChallengeStore 模拟挑战存储不可用；返回精确 503 APIError。
+type failingChallengeStore struct{ err error }
+
+func (s *failingChallengeStore) Issue(context.Context, string, string) (string, error) {
+	return "", s.err
+}
+
+func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
+	return mfachallenge.Challenge{}, s.err
+}
+
+type needsMFAFixture struct {
+	router     *handler.Router
+	oidc       *handler.OIDCRouter
+	sessions   *sso.MemoryStore
+	challenges mfachallenge.Store
+	adm        *tenantadmission.StubAdmission
+	manager    *mfa.Manager
+	secret     string
+}
+
+func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture {
+	t.Helper()
+	users := newMemStore()
+	u := addUser(users, "13800000001", "Str0ng!Pass")
+	u.MFAEnabled = mfaEnabled
+	caps := captcha.NewMemoryStore()
+	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	uc := usecase.NewAuthUsecase(users, users, caps, lock)
+	cfg := domain.DefaultTenantConfig()
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc.SetAdmission(adm)
+	challenges := mfachallenge.NewMemoryStore()
+	uc.SetChallengeStore(challenges)
+	sessions := sso.NewMemoryStore()
+	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	router.SetMFA(manager, handler.NewMFASubject(sessions))
+	router.SetMFAChallengeLogin(challenges, sessions, adm)
+
+	// 共用同一 sessions 实例的 OIDC Router，用于验证 MFA 成功后可静默认证。
+	km := oidc.NewKeyManager("https://auth.example.com")
+	if _, err := km.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	cl := &handler.Client{TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
+	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
+	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com")
+	oidcRouter.SetSSO(sessions, &memSSOConfig{cfg: cfg})
+	oidcRouter.SetRevocations(oidc.NewMemoryRevocationStore())
+
+	f := &needsMFAFixture{
+		router: router, oidc: oidcRouter, sessions: sessions,
+		challenges: challenges, adm: adm, manager: manager,
+	}
+	if enroll {
+		enrollment, err := manager.Enroll(context.Background(), "t_1", "u1", "u1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.secret = enrollment.Secret
+	}
+	return f
+}
+
+func (f *needsMFAFixture) login(t *testing.T, tenant string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doJSON(t, f.router, "POST", "/api/v1/auth/login",
+		`{"identifier":"13800000001","password":"Str0ng!Pass"}`, tenant)
+}
+
+// needMFAtoken 断言 401 NEEDS_MFA 信封，并返回 details.mfa_token。
+func needMFAtoken(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Code != response.CodeNeedsMFA {
+		t.Fatalf("code = %q, want NEEDS_MFA; body=%s", env.Error.Code, w.Body.String())
+	}
+	details, ok := env.Error.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("details = %T", env.Error.Details)
+	}
+	token, ok := details["mfa_token"].(string)
+	if !ok || token == "" {
+		t.Fatalf("mfa_token = %v", details["mfa_token"])
+	}
+	// JSON 反序列化后数字为 float64，与源码中的 int 常量比较需同型。
+	if details["expires_in"] != float64(mfachallenge.ExpiresInSeconds) {
+		t.Fatalf("expires_in = %v", details["expires_in"])
+	}
+	return token
+}
+
+func (f *needsMFAFixture) verify(t *testing.T, tenant, token, code string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/v1/auth/mfa/verify",
+		strings.NewReader(fmt.Sprintf(`{"code":%q,"mfa_token":%q}`, code, token)))
+	req.Header.Set("Content-Type", "application/json")
+	if tenant != "" {
+		req.Header.Set("X-Tenant-ID", tenant)
+	}
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	return w
+}
+
+func (f *needsMFAFixture) verifyStepUp(t *testing.T, cookieID, code string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/v1/auth/mfa/verify",
+		strings.NewReader(fmt.Sprintf(`{"code":%q}`, code)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-ID", "t_1")
+	if cookieID != "" {
+		req.AddCookie(&http.Cookie{Name: "iam_sso", Value: cookieID})
+	}
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	return w
+}
+
+func iamSSOCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "iam_sso" {
+			if c.Value == "" || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 43200 {
+				t.Fatalf("iam_sso attributes = %+v", c)
+			}
+			return c
+		}
+	}
+	t.Fatal("iam_sso cookie missing")
+	return nil
+}
+
+// TestNeedsMFAEndToEnd 覆盖 登录→401 NEEDS_MFA→verify→Cookie→authorize 静默认证 全链路。
+func TestNeedsMFAEndToEnd(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	code, err := totp.GenerateCode(f.secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.verify(t, "t_1", token, code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("verify status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if !env.Success || env.Data["verified"] != true || env.Data["user_id"] != "u1" || env.Data["expires_at"] == nil {
+		t.Fatalf("verify data = %v", env.Data)
+	}
+	cookie := iamSSOCookie(t, w)
+	sess, err := f.sessions.Get(context.Background(), "t_1", cookie.Value)
+	if err != nil || sess.UserID != "u1" {
+		t.Fatalf("session = %+v, err = %v", sess, err)
+	}
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"scope": {"openid profile"}, "code_challenge": {oidc.CodeChallenge(verifier)},
+		"prompt": {"none"}, "state": {"xyz"},
+	}
+	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	authReq.AddCookie(&http.Cookie{Name: "iam_sso", Value: cookie.Value})
+	authRes := httptest.NewRecorder()
+	f.oidc.ServeHTTP(authRes, authReq)
+	if authRes.Code != http.StatusFound || !strings.Contains(authRes.Header().Get("Location"), "code=") {
+		t.Fatalf("silent authorize status=%d location=%q body=%s",
+			authRes.Code, authRes.Header().Get("Location"), authRes.Body.String())
+	}
+}
+
+func TestNeedsMFAReplayRejected(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	code, err := totp.GenerateCode(f.secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := f.verify(t, "t_1", token, code); w.Code != http.StatusOK {
+		t.Fatalf("first verify status=%d", w.Code)
+	}
+	replay := f.verify(t, "t_1", token, code)
+	if replay.Code != http.StatusUnauthorized {
+		t.Fatalf("replay status=%d body=%s", replay.Code, replay.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(replay.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeInvalidMFAChallenge {
+		t.Fatalf("replay code = %q", env.Error.Code)
+	}
+}
+
+func TestNeedsMFACrossTenantRejected(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	cross := f.verify(t, "t_2", token, "123456")
+	if cross.Code != http.StatusUnauthorized {
+		t.Fatalf("cross-tenant status=%d body=%s", cross.Code, cross.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(cross.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeInvalidMFAChallenge {
+		t.Fatalf("cross-tenant code = %q", env.Error.Code)
+	}
+}
+
+func TestNeedsMFAChallengeUnavailableIs503(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	boom := response.NewAPIError(response.CodeStateUnavailable, "challenge store down", nil)
+	f.router.SetMFAChallengeLogin(&failingChallengeStore{err: boom}, f.sessions, f.adm)
+
+	// 用错误验证码：若实现先调 mfa.Verify 再消费，会得到 400；503 证明顺序正确（先 Consume）。
+	w := f.verify(t, "t_1", token, "000000")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("code = %q", env.Error.Code)
+	}
+}
+
+func TestNeedsMFANotEnrolledIsDiagnostic400(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, false) // 强制 MFA 但未绑定因子
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	w := f.verify(t, "t_1", token, "123456")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeMFANotEnrolled || !strings.Contains(env.Error.Message, "未绑定因子") {
+		t.Fatalf("diagnostic error = %+v", env.Error)
+	}
+}
+
+func TestStepUpWithoutTokenUnchanged(t *testing.T) {
+	f := newNeedsMFAFixture(t, false, true)
+	sess, err := f.sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := totp.GenerateCode(f.secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.verifyStepUp(t, sess.ID, code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("step-up status=%d body=%s", w.Code, w.Body.String())
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "iam_sso" {
+			t.Fatal("step-up must not create a new SSO session")
+		}
+	}
+	// 下一个创建的 session id 应为 sess_2，证明 step-up 未建会话。
+	next, err := f.sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	if err != nil || next.ID != "sess_2" {
+		t.Fatalf("unexpected session id %q, err=%v", next.ID, err)
+	}
+}
+
+func TestMFAWithoutTokenOrSessionStillRejected(t *testing.T) {
+	f := newNeedsMFAFixture(t, false, true)
+	w := f.verifyStepUp(t, "", "123456")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
