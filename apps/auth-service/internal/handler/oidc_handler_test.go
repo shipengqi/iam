@@ -285,10 +285,15 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 	}
 }
 
-// TestAuthorizeFallsBackToPasswordWhenSSODisabled 覆盖 /oauth2/authorize 的
-// 「SSO 关闭 → 账密兜底」语义：它与 sso/login 的「关闭 SSO → 403」是两条不同语义，
-// 不能被合并。租户关闭 SSO 时 authorize 仍须签发授权码。
-func TestAuthorizeFallsBackToPasswordWhenSSODisabled(t *testing.T) {
+// TestAuthorizeFallsBackToPasswordWithoutSessionStore 覆盖 /oauth2/authorize 的
+// 「没有 SSO 会话可用 → 账密兜底」语义：它与 sso/login 的「关闭 SSO → 403」是两条
+// 不同语义，不能被合并。此时 authorize 仍须签发授权码。
+//
+// 本用例刻意不调用 SetSSO：它证明的是「r.sessions == nil 时短路掉会话分支」。
+// 「租户明确关闭 SSO 时不得接受仍然有效的 SSO 会话」是另一个维度，由
+// TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO 覆盖——那条必须注入真实
+// session store，否则会退化成本用例已覆盖的这一半（见 6a7395a 的回归报告）。
+func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
 	adm := tenantadmission.NewStubAdmission()
@@ -310,10 +315,64 @@ func TestAuthorizeFallsBackToPasswordWhenSSODisabled(t *testing.T) {
 	}
 	loc := w.Header().Get("Location")
 	if !strings.Contains(loc, "code=") {
-		t.Fatalf("SSO-disabled authorize must still issue a code via password fallback, got %q", loc)
+		t.Fatalf("authorize without session store must still issue a code via password fallback, got %q", loc)
 	}
 	if adm.CallCount() < 1 {
 		t.Fatalf("authorize must pass admission, calls = %d", adm.CallCount())
+	}
+}
+
+// TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO 守的是 oidc_handler.go 中
+// authorize 的那句 `if r.sessions != nil && policy.SSOEnabled`：租户显式关闭 SSO 后，
+// 即使请求携带一个仍然有效的 iam_sso Cookie，也不得被静默认证、不得签发授权码。
+//
+// 为什么必须单独一条：TestAuthorizeFallsBackToPasswordWithoutSessionStore 没有注入
+// session store（sessions == nil），短路在第一个条件就成立，`policy.SSOEnabled`
+// 这一维根本没被求值。把 `&& policy.SSOEnabled` 删掉后那条用例仍然全绿——这正是
+// 上一轮回归里发现的唯一盲区（删掉策略判定无人报警）。因此这里必须 SetSSO 注入
+// 真实 store，并真的种一条会话。
+//
+// 与 TestAuthorizeFailsClosedOnAdmissionUnavailable 的分工：那条守「准入失败」，
+// 本条守「准入成功后 SSO 开关仍生效」，两者是不同维度，不可互相替代。
+func TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.SSOEnabled = false
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	r, _, _ := newOIDCRouterWithAdmission(adm)
+
+	// 关键：注入真实 session store，让会话分支活着（否则本用例测不到 SSO 开关）。
+	sessions := sso.NewMemoryStore()
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatalf("build session issuer: %v", err)
+	}
+	r.SetSSO(sessions, issuer)
+	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	if err != nil {
+		t.Fatalf("seed sso session: %v", err)
+	}
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
+	}
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302; body = %s", w.Code, w.Body.String())
+	}
+	loc := w.Header().Get("Location")
+	if strings.Contains(loc, "code=") {
+		t.Fatalf("tenant with SSO disabled must not silently authenticate an SSO session, got %q", loc)
+	}
+	if !strings.Contains(loc, "error=login_required") {
+		t.Fatalf("expected error=login_required, got %q", loc)
 	}
 }
 
@@ -348,8 +407,13 @@ func TestAuthorizeFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	if env.Success || env.Error.Code != response.CodeStateUnavailable {
 		t.Fatalf("expected %s, got %+v", response.CodeStateUnavailable, env.Error)
 	}
+	// 这条计数断言是唯一能抓住「ssoConfig 恢复 default-config 回退」的断言，不可删：
+	// 一旦 ssoConfig 在 err != nil 时返回 DefaultTenantConfig().Auth，流程会继续走到
+	// auth.Login，而 Login 内部的 configFor 会再 Admit 一次同样失败 —— 所以上面三条
+	// 状态断言（503 / 无 Location / error.code == STATE_UNAVAILABLE）全部照旧通过，
+	// 只有这里的 CallCount 从 1 变成 2。删掉它守卫就静默失效。
 	if stub.CallCount() != 1 {
-		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+		t.Fatalf("admission calls = %d, want 1（回退默认策略会让 Login 再 Admit 一次变 2）", stub.CallCount())
 	}
 }
 
