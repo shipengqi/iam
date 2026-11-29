@@ -15,21 +15,8 @@ type PermissionChecker interface {
 	CheckInOrg(ctx context.Context, tenantID, subject, orgID, resource, action string) (bool, error)
 }
 
-// ctxTokenKey 是 request context 中存放已验签 token 的私有键。
-type ctxTokenKey struct{}
-
-// WithToken 把已验签 token 注入 request context，供远程 checker 调用 Authorize。
-func WithToken(ctx context.Context, token string) context.Context {
-	return context.WithValue(ctx, ctxTokenKey{}, token)
-}
-
-// TokenFromContext 供远程 checker 取回 token；取不到时 fail-closed。
-func TokenFromContext(ctx context.Context) string {
-	token, _ := ctx.Value(ctxTokenKey{}).(string)
-	return token
-}
-
-// AttributeChecker 由 rbac.Enforcer 实现（CheckWithAttributes 内部已包含 RBAC 判定）。
+// AttributeChecker 由本地 Enforcer（测试替身）或 ContextChecker（生产，读
+// middleware 单跳注入的判定结果）实现。
 type AttributeChecker interface {
 	CheckWithAttributes(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
 }
@@ -122,11 +109,7 @@ func authorize(kind string, decide func(*gin.Context, authorizationRequest) (boo
 			resource: resource,
 			action:   strings.ToLower(c.Request.Method),
 		}
-		// 把已验签 token 注入 request context：远程 checker 用它调用 auth-service
-		// Authorize（身份由 auth-service 从 token 解析，admin 不伪造 subject）。
-		if token := c.GetString(CtxToken); token != "" {
-			c.Request = c.Request.WithContext(WithToken(c.Request.Context(), token))
-		}
+		// 一跳合并后决策已由 middleware 注入 request context，checker 只读不联网。
 		allowed, err := decide(c, req)
 		if err != nil {
 			slog.Warn(kind+" check failed", "error", err, "tenant", tenantID, "user", subject, "org", req.orgID)

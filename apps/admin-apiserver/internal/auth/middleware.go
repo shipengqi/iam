@@ -30,19 +30,21 @@ const (
 
 const defaultTimeout = 2 * time.Second
 
-// TokenValidator 与 authpb.AuthServiceClient 签名一致，便于单测注入桩。
-type TokenValidator interface {
-	ValidateToken(ctx context.Context, in *authpb.ValidateTokenRequest, opts ...grpc.CallOption) (*authpb.ValidateTokenResponse, error)
+// AuthorizeClient 与 authpb.AuthServiceClient.Authorize 签名一致，便于单测注入桩。
+// 一跳合并：认证与资源鉴权都在 Authorize 内完成，身份从 token 解析不可伪造，
+// 响应带回角色与判定结果，admin 不再逐请求调两次 auth-service。
+type AuthorizeClient interface {
+	Authorize(ctx context.Context, in *authpb.AuthorizeRequest, opts ...grpc.CallOption) (*authpb.AuthorizeResponse, error)
 }
 
-// Middleware 持有 gRPC 客户端并处理鉴权。
+// Middleware 持有 gRPC 客户端并处理认证 + 鉴权（单跳）。
 type Middleware struct {
-	validator TokenValidator
-	timeout   time.Duration
+	client  AuthorizeClient
+	timeout time.Duration
 }
 
-func New(validator TokenValidator) *Middleware {
-	return &Middleware{validator: validator, timeout: defaultTimeout}
+func New(client AuthorizeClient) *Middleware {
+	return &Middleware{client: client, timeout: defaultTimeout}
 }
 
 func (m *Middleware) Handler() gin.HandlerFunc {
@@ -52,20 +54,28 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			failUnauthorized(c, "TOKEN_MISSING", "authorization token is required")
 			return
 		}
-		if m.validator == nil {
-			failUnauthorized(c, "AUTH_UNAVAILABLE", "token validator is not configured")
+		if m.client == nil {
+			failUnauthorized(c, "AUTH_UNAVAILABLE", "authorize client is not configured")
 			return
 		}
 
 		ctx, cancel := context.WithTimeout(c.Request.Context(), m.timeout)
 		defer cancel()
-		// 不信任客户端传入的 X-Tenant-ID：token 中的 tid 才是权威租户来源。
-		resp, err := m.validator.ValidateToken(ctx, &authpb.ValidateTokenRequest{Token: token})
+		// resource 用路由模板，避免真实 ID 写进策略；身份由 auth-service 从 token 解析。
+		resp, err := m.client.Authorize(ctx, &authpb.AuthorizeRequest{
+			Token:    token,
+			Resource: c.FullPath(),
+			Action:   strings.ToLower(c.Request.Method),
+			OrgId:    requestOrgID(c),
+			Attrs:    flattenAttrs(requestAttributes(c)),
+		})
 		if err != nil {
-			failUnauthorized(c, "AUTH_UNAVAILABLE", "token validation failed")
+			failUnauthorized(c, "AUTH_UNAVAILABLE", "authorize call failed")
 			return
 		}
-		if resp == nil || !resp.GetValid() || resp.GetUserId() == "" || resp.GetTenantId() == "" {
+		// 认证/系统失败（TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE）→ 401；
+		// 策略拒绝（error_code 空 + allowed=false）→ 403。两者必须区分。
+		if resp == nil || resp.GetUserId() == "" || resp.GetTenantId() == "" {
 			code := "TOKEN_INVALID"
 			if resp != nil && resp.GetErrorCode() != "" {
 				code = resp.GetErrorCode()
@@ -73,8 +83,17 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			failUnauthorized(c, code, "token is not valid")
 			return
 		}
+		if resp.GetErrorCode() != "" {
+			failUnauthorized(c, resp.GetErrorCode(), "authorization failed")
+			return
+		}
+		if !resp.GetAllowed() {
+			forbid(c, "permission denied")
+			return
+		}
 
-		// 平台级端点（租户管理）要求 superadmin；租户级端点只需有效身份。
+		// 平台级端点（租户管理）要求 superadmin：这是"正"判定，不能靠 allowed
+		// （auth-service 的 superadmin 放行对任意 resource 都是 allowed=true）。
 		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") && !hasRole(resp.GetRoles(), RoleSuperAdmin) {
 			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
 				"superadmin role is required", map[string]any{"required_role": RoleSuperAdmin}))
@@ -82,8 +101,12 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			return
 		}
 
-		// token 中的 tid 是权威租户来源：覆盖客户端传入的 X-Tenant-ID。
-		ctxReq := domain.WithTenant(c.Request.Context(), resp.GetTenantId())
+		// 把判定结果放进 request context 供下游 checker 读取（一跳合并后不再发 RPC）。
+		ctxReq := WithDecision(c.Request.Context(), Decision{
+			Allowed: true, TenantID: resp.GetTenantId(), Subject: resp.GetUserId(),
+			OrgID: requestOrgID(c), Resource: c.FullPath(), Action: strings.ToLower(c.Request.Method),
+		})
+		ctxReq = domain.WithTenant(ctxReq, resp.GetTenantId())
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())
 		c.Request = c.Request.WithContext(ctxReq)
 		c.Set(CtxUserID, resp.GetUserId())

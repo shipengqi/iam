@@ -120,3 +120,55 @@ func TestCheckValidation(t *testing.T) {
 		t.Fatal("empty tenant should fail")
 	}
 }
+
+// TestAllRolesForSubjectIncludesOrgBindings 证明角色全集包含组织级绑定。
+// RolesForSubject 走租户级 Casbin 实例，带 OrgID 的绑定不在其中——这正是
+// 此前 superadmin 绑定在组织上时会漏的根因。ValidateToken 必须用全集接口。
+func TestAllRolesForSubjectIncludesOrgBindings(t *testing.T) {
+	store := newStore()
+	store.bindings["t_1"] = append(store.bindings["t_1"],
+		rbac.RoleBinding{TenantID: "t_1", Subject: "u3", Role: "superadmin", OrgID: "org_root", Inherit: true},
+		rbac.RoleBinding{TenantID: "t_1", Subject: "u3", Role: "viewer"}, // 重复角色应去重
+	)
+	e := rbac.New(store)
+	ctx := context.Background()
+
+	all, err := e.AllRolesForSubject(ctx, "t_1", "u3")
+	if err != nil {
+		t.Fatalf("all roles: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("all roles = %v, want [superadmin viewer]", all)
+	}
+	found := map[string]bool{}
+	for _, r := range all {
+		found[r] = true
+	}
+	if !found["superadmin"] || !found["viewer"] {
+		t.Fatalf("all roles = %v, want superadmin + viewer", all)
+	}
+
+	tenantOnly, err := e.RolesForSubject(ctx, "t_1", "u3")
+	if err != nil {
+		t.Fatalf("tenant roles: %v", err)
+	}
+	if len(tenantOnly) != 1 || tenantOnly[0] != "viewer" {
+		t.Fatalf("tenant roles = %v, want only [viewer] (org binding excluded)", tenantOnly)
+	}
+}
+
+// TestAllRolesForSubjectInvalidate 角色撤销经 Invalidate 后立即生效（从快照重载）。
+func TestAllRolesForSubjectInvalidate(t *testing.T) {
+	store := newStore()
+	e := rbac.NewWithTTL(store, 30*1000000000) // 30s，避免 TTL 掩盖失效行为
+	ctx := context.Background()
+
+	if roles, err := e.AllRolesForSubject(ctx, "t_1", "u1"); err != nil || len(roles) != 1 || roles[0] != "admin" {
+		t.Fatalf("roles before = %v / %v", roles, err)
+	}
+	store.bindings["t_1"] = nil
+	e.Invalidate("t_1")
+	if roles, err := e.AllRolesForSubject(ctx, "t_1", "u1"); err != nil || len(roles) != 0 {
+		t.Fatalf("roles after revoke = %v / %v, want empty", roles, err)
+	}
+}

@@ -35,11 +35,11 @@ type Router struct {
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
 type RouterOption func(*Router)
 
-// WithAuth 启用 gRPC 鉴权中间件。
-func WithAuth(validator adminauth.TokenValidator) RouterOption {
+// WithAuth 启用 gRPC 认证 + 鉴权中间件（单跳 Authorize）。
+func WithAuth(client adminauth.AuthorizeClient) RouterOption {
 	return func(r *Router) {
-		if validator != nil {
-			r.engine.Use(adminauth.New(validator).Handler())
+		if client != nil {
+			r.engine.Use(adminauth.New(client).Handler())
 		}
 	}
 }

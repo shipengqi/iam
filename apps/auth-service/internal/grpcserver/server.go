@@ -34,6 +34,11 @@ const (
 	CodeValidation           = "VALIDATION_ERROR"
 )
 
+// CodeSuperAdminRole 是平台级 superadmin 的角色 code。判定收口在 auth-service：
+// 角色按 userID 从 DB 直读（含组织级绑定），命中即放行所有资源，不依赖策略快照，
+// 因此即使策略表未初始化也能完成平台运营操作（首个租户/管理员的引导前提）。
+const CodeSuperAdminRole = "superadmin"
+
 // TokenVerifier 校验 JWT 签名与有效期，由 oidc.KeyManager 实现。
 type TokenVerifier interface {
 	VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error)
@@ -56,11 +61,12 @@ type StateReader interface {
 }
 
 // PolicyChecker 是 auth-service 进程内策略快照的 seam（由 policysnapshot.Snapshot 实现）。
-// Authorize 用它做 RBAC + ABAC 判定。ValidateToken 的角色列表仍走 StateReader DB 直读——
-// 原语义是按 userID 查全部绑定（含组织级），不能经过 Casbin 的组织作用域，
-// 否则 superadmin 等组织级绑定会漏掉。用户状态同理走 DB 直读。
+// Authorize 用它做 RBAC + ABAC 判定，ValidateToken / Authorize 的角色列表也从它取——
+// RolesFor 按 userID 返回全部绑定（含组织级），不经过 Casbin 组织作用域，
+// 因此 superadmin 等组织级绑定不会漏。用户启用状态仍走 StateReader DB 直读。
 type PolicyChecker interface {
 	Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
+	RolesFor(ctx context.Context, tenantID, subject string) ([]string, error)
 	Invalidate(tenantID string)
 }
 
@@ -211,10 +217,12 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		}
 	}
 
-	// 角色以权威读模型为准，不合并 token 中的旧角色，避免撤销角色后仍可越权。
-	// 按 userID 查全部绑定（含组织级），不经 Casbin 组织作用域——superadmin 等
-	// 组织级绑定必须完整返回。错误 fail-closed，绝不降级用 token 里的旧角色放行。
-	if s.states != nil {
+	// 角色以策略快照为准（内存化），不合并 token 中的旧角色，避免撤销后仍可越权。
+	// RolesFor 按 userID 取全部绑定（含组织级），不经 Casbin 组织作用域；
+	// 快照未装配时退回 StateReader DB 直读（测试/本地装配），两者都 fail-closed。
+	if s.policies != nil {
+		roles, err = s.policies.RolesFor(ctx, tenantID, claims.Subject)
+	} else if s.states != nil {
 		roles, err = s.states.RolesForUser(ctx, tenantID, claims.Subject)
 	}
 	if err != nil {
@@ -390,6 +398,30 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		}
 	}
 
+	// 角色从策略快照读（含组织级绑定，不经过 Casbin 组织作用域）。
+	// 一跳合并后响应带回 roles 供调用方做 superadmin 门禁，无需再调 ValidateToken。
+	var roles []string
+	if s.policies != nil {
+		roles, err = s.policies.RolesFor(ctx, tenantID, claims.Subject)
+	} else if s.states != nil {
+		roles, err = s.states.RolesForUser(ctx, tenantID, claims.Subject)
+	}
+	if err != nil {
+		slog.Error("grpc authorize: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
+		return deny(CodeStateUnavailable)
+	}
+
+	// superadmin 是平台级角色，放行不依赖策略快照：即使策略表未初始化
+	// （引导阶段）也能做平台运营操作。角色来源是 DB 直读，撤销后即时失效。
+	for _, role := range roles {
+		if role == CodeSuperAdminRole {
+			return &authpb.AuthorizeResponse{
+				Allowed: true, UserId: claims.Subject, TenantId: tenantID,
+				PolicyVersion: adm.PolicyVersion(), Roles: roles,
+			}, nil
+		}
+	}
+
 	// 策略快照未装配时 fail-closed：绝不降级用 token 里的旧角色放行。
 	if s.policies == nil {
 		slog.Error("grpc authorize: policy checker not configured", "tenant", tenantID)
@@ -408,6 +440,6 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 
 	return &authpb.AuthorizeResponse{
 		Allowed: allowed, UserId: claims.Subject, TenantId: tenantID,
-		PolicyVersion: adm.PolicyVersion(),
+		PolicyVersion: adm.PolicyVersion(), Roles: roles,
 	}, nil
 }

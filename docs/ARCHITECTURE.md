@@ -204,8 +204,8 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 **落地状态（2026-11-29 更新：集中鉴权）**：策略判定已全部收口到 auth-service，符合 §3「auth-service 负责策略执行」的服务边界。
 
-- **auth-service（唯一鉴权入口）**：`internal/policysnapshot` 持有 `rbac.Enforcer`（`GormSource` 实现四个只读 Store 接口，直读策略表）+ 30s TTL + MQ `policy.changed` 失效。gRPC `Authorize(token, resource, action, org_id, attrs)` 从 token 解析身份（不接受调用方传 userID），依次验签 → 租户一致性 → 准入 → `UserActive` DB 直读 → RBAC+ABAC Enforce；判定失败 503 fail-closed，策略不放行返回 `allowed=false` + 空 error_code。`ValidateToken` 保留（服务间身份校验 + superadmin 角色来源）。见 HANDOFF §4.30。
-- **admin-apiserver（只做管理 CRUD）**：`WithABAC` 的 checker 从本地 Enforcer 改为 `GRPCAuthorizer`（调 auth-service `Authorize`）；删除本地 `GormPolicyStore` / Enforcer / `SnapshotFreshness` / MQ 失效订阅。策略变更后只经 `PolicyEventPublisher` 广播 `policy.changed`，由各 auth-service 实例失效快照。ABAC 策略表 CRUD 保留在 admin。见 HANDOFF §4.30。
+- **auth-service（唯一鉴权入口）**：`internal/policysnapshot` 持有 `rbac.Enforcer`（`GormSource` 实现四个只读 Store 接口，直读策略表）+ 30s TTL + MQ `policy.changed` 失效。gRPC `Authorize(token, resource, action, org_id, attrs)` 从 token 解析身份（不接受调用方传 userID），依次验签 → 租户一致性 → 准入 → `UserActive` DB 直读 → **角色从策略快照读** → RBAC+ABAC Enforce；判定失败 503 fail-closed，策略不放行返回 `allowed=false` + 空 error_code。superadmin 在 Authorize 内直接放行（不依赖策略表就绪，供引导期使用）。响应带回 `roles`，供调用方做平台级门禁。`ValidateToken` 保留（服务间身份校验），角色同样来自策略快照的 `AllRolesForSubject`（按 userID 取全部绑定、含组织级，不经 Casbin 组织作用域），不再是 DB 直读。见 HANDOFF §4.30/§4.31。
+- **admin-apiserver（只做管理 CRUD）**：`WithAuth` 改为单跳调 `Authorize`，一次拿回身份/角色/判定；判定结果随 request context 下传，`WithABAC` 的 `ContextChecker` 只读不联网。删除本地 `GormPolicyStore` / Enforcer / `GRPCAuthorizer` / `SnapshotFreshness` / MQ 失效订阅。策略变更后只经 `PolicyEventPublisher` 广播 `policy.changed`，由各 auth-service 实例失效快照。ABAC 策略表 CRUD 保留在 admin。见 HANDOFF §4.30/§4.31。
 - **其他 apps**：同样经 gRPC `Authorize` 做资源鉴权；登录统一跳通用登录页，由 auth-service 认证并签发 token。
 
 **用户状态不进策略快照**：`UserActive` 始终走 `StateReader` 的 DB 直读（auth-service 自有 `users` 表），保留"停用立即生效"这一已端到端验证的保证——它是认证状态，不是策略，不随策略内存化退化为最终一致。

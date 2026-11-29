@@ -22,6 +22,9 @@ import (
 // Checker 是鉴权判定的最小 seam，由 rbac.Enforcer 实现。
 type Checker interface {
 	CheckWithAttributes(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
+	// AllRolesForSubject 按 userID 返回全部角色（含组织级绑定），不经过 Casbin
+	// 组织作用域——ValidateToken/Authorize 的角色来源必须是它。
+	AllRolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error)
 	Invalidate(tenantID string)
 }
 
@@ -57,6 +60,19 @@ func (s *Snapshot) Check(ctx context.Context, tenantID, subject, orgID, resource
 		return false, unavailable()
 	}
 	return allowed, nil
+}
+
+// RolesFor 返回用户的全部角色（含组织级绑定，来自同一份策略快照）。
+// 角色查询失败返回精确 503，绝不降级为空角色——空角色是合法结果，与失败严格区分。
+func (s *Snapshot) RolesFor(ctx context.Context, tenantID, subject string) ([]string, error) {
+	if s == nil || s.checker == nil || tenantID == "" || subject == "" {
+		return nil, unavailable()
+	}
+	roles, err := s.checker.AllRolesForSubject(ctx, tenantID, subject)
+	if err != nil {
+		return nil, unavailable()
+	}
+	return roles, nil
 }
 
 // Invalidate 供 MQ policy.changed 消费者调用，清指定租户的策略快照。

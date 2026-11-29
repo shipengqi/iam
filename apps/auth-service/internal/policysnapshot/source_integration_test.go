@@ -48,6 +48,16 @@ func TestGormSourceEndToEndEnforce(t *testing.T) {
 
 	snap := policysnapshot.NewWithStore(policysnapshot.NewGormSource(db.New(gdb)), 30*time.Second)
 
+	// 角色全集必须包含 org 级绑定（u_rbac 的 viewer 绑定带 org_root）。
+	// 这正是此前 RolesForSubject 走租户级 Casbin 会漏掉的场景。
+	roles, err := snap.RolesFor(ctx, "t_rbac", "u_rbac")
+	if err != nil {
+		t.Fatalf("roles from snapshot: %v", err)
+	}
+	if len(roles) != 1 || roles[0] != "viewer" {
+		t.Fatalf("roles = %v, want [viewer] (org-level binding included)", roles)
+	}
+
 	// 绑定带 org_root 作用域，需传对应 orgID（admin 侧由 requestOrgID 从请求解析）。
 	allowed, err := snap.Check(ctx, "t_rbac", "u_rbac", "org_root", "/api/v1/users/u1", "get", nil)
 	if err != nil {

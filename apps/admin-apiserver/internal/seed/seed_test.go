@@ -1,0 +1,123 @@
+package seed_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm"
+)
+
+func testStore(t *testing.T) (*db.Store, *gorm.DB, func()) {
+	t.Helper()
+	dsn := os.Getenv("TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("TEST_PG_DSN not set")
+	}
+	driver := os.Getenv("TEST_DB_DRIVER")
+	if driver == "" {
+		driver = "postgres"
+	}
+	gdb, err := db.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db.New(gdb), gdb, func() { _ = sqlDB.Close() }
+}
+
+func uniqueSeed(prefix string) *seed.File {
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	code := prefix + suffix
+	return &seed.File{
+		Tenants: []seed.Tenant{{ID: "seed_t_" + suffix, Code: code, Name: "seed tenant"}},
+		Roles: []seed.Role{
+			{Tenant: code, ID: "seed_r_admin_" + suffix, Code: "admin", Name: "Admin"},
+			{Tenant: code, ID: "seed_r_super_" + suffix, Code: "superadmin", Name: "Super"},
+		},
+		Users: []seed.User{{
+			Tenant: code, ID: "seed_u_" + suffix, Username: "seedadmin_" + suffix,
+			PasswordBcrypt: "$2a$12$DssJ/rz2sINc41T1c2P7UOfDr4UdHUYkT.V/LBJRZd1ONxXS6Njcu",
+		}},
+		RoleBindings: []seed.RoleBinding{{Tenant: code, User: "seedadmin_" + suffix, Role: "superadmin"}},
+	}
+}
+
+func cleanupSeed(t *testing.T, gdb *gorm.DB, f *seed.File) {
+	t.Helper()
+	code := f.Tenants[0].Code
+	ctx := domain.WithSystemCall(context.Background())
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM role_bindings WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM role_permissions WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM permissions WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM roles WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM users WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM orgs WHERE tenant_id IN (SELECT id FROM tenants WHERE code = ?)`, code).Error
+	_ = gdb.WithContext(ctx).Exec(`DELETE FROM tenants WHERE code = ?`, code).Error
+}
+
+func TestSeedApplyIsIdempotent(t *testing.T) {
+	store, gdb, done := testStore(t)
+	defer done()
+
+	f := uniqueSeed("idem_")
+	defer cleanupSeed(t, gdb, f)
+
+	first, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	if first.Tenants != 1 || first.Roles != 2 || first.Users != 1 || first.RoleBindings != 1 {
+		t.Fatalf("first apply result = %+v", first)
+	}
+	second, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	if second != (seed.Result{}) {
+		t.Fatalf("second apply must create nothing, got %+v", second)
+	}
+}
+
+func TestSeedRollsBackOnBadReference(t *testing.T) {
+	store, gdb, done := testStore(t)
+	defer done()
+
+	f := uniqueSeed("rb_")
+	defer cleanupSeed(t, gdb, f)
+	// 绑定引用不存在的角色：整个事务必须回滚，租户/角色/用户都不应留下。
+	f.RoleBindings[0].Role = "no_such_role"
+
+	_, err := seed.Apply(context.Background(), store, f)
+	if err == nil || !strings.Contains(err.Error(), "not seeded earlier") {
+		t.Fatalf("want bad reference error, got %v", err)
+	}
+	ctx := domain.WithSystemCall(context.Background())
+	var count int64
+	if err := gdb.WithContext(ctx).Model(&domain.Tenant{}).Where("code = ?", f.Tenants[0].Code).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("tenant leaked after rollback: %d", count)
+	}
+}
+
+func TestLoadFromFileRejectsMissingPassword(t *testing.T) {
+	path := t.TempDir() + "/seed.json"
+	body := `{"users":[{"tenant":"t","username":"u"}]}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.LoadFromFile(path); err == nil || !strings.Contains(err.Error(), "password_bcrypt") {
+		t.Fatalf("want password validation error, got %v", err)
+	}
+}

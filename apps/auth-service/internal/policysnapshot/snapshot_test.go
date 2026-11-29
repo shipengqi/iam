@@ -22,6 +22,11 @@ func (f *fakeChecker) CheckWithAttributes(_ context.Context, _, _, _, _, _ strin
 	return f.allow, f.err
 }
 
+func (f *fakeChecker) AllRolesForSubject(context.Context, string, string) ([]string, error) {
+	f.roleCall++
+	return []string{"superadmin"}, f.err
+}
+
 func (f *fakeChecker) Invalidate(tenantID string) { f.invalTID = tenantID }
 
 func isUnavailable(err error) bool {

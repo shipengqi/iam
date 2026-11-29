@@ -246,5 +246,5 @@ func (c *ResilientClient) Authorize(ctx context.Context, in *authpb.AuthorizeReq
 var (
 	_ authpb.AuthServiceClient = (*ResilientClient)(nil)
 	_ TokenRevokerClient       = (*ResilientClient)(nil)
-	_ TokenValidator           = (*ResilientClient)(nil)
+	_ AuthorizeClient          = (*ResilientClient)(nil)
 )

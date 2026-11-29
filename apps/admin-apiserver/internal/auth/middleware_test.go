@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -16,16 +17,23 @@ import (
 	"google.golang.org/grpc"
 )
 
-type fakeValidator struct {
-	resp *authpb.ValidateTokenResponse
+type fakeAuthorizer struct {
+	resp *authpb.AuthorizeResponse
 	err  error
+	// 记录调用入参：证明 resource/action/token 由 middleware 构造。
+	gotReq *authpb.AuthorizeRequest
 }
 
-func (f *fakeValidator) ValidateToken(context.Context, *authpb.ValidateTokenRequest, ...grpc.CallOption) (*authpb.ValidateTokenResponse, error) {
+func (f *fakeAuthorizer) Authorize(_ context.Context, in *authpb.AuthorizeRequest, _ ...grpc.CallOption) (*authpb.AuthorizeResponse, error) {
+	f.gotReq = in
 	return f.resp, f.err
 }
 
-func newEngine(v *fakeValidator) *gin.Engine {
+func allowedResp(roles ...string) *authpb.AuthorizeResponse {
+	return &authpb.AuthorizeResponse{Allowed: true, UserId: "u1", TenantId: "t1", Roles: roles}
+}
+
+func newEngine(v *fakeAuthorizer) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	e := gin.New()
 	e.Use(adminauth.New(v).Handler())
@@ -57,7 +65,7 @@ func decodeError(t *testing.T, w *httptest.ResponseRecorder) response.ErrorEnvel
 func TestMiddlewareRejectsMissingToken(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/orgs", nil)
-	newEngine(&fakeValidator{}).ServeHTTP(w, req)
+	newEngine(&fakeAuthorizer{}).ServeHTTP(w, req)
 
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d", w.Code)
@@ -69,8 +77,8 @@ func TestMiddlewareRejectsMissingToken(t *testing.T) {
 }
 
 func TestMiddlewareInjectsAuthoritativeContext(t *testing.T) {
-	v := &fakeValidator{resp: &authpb.ValidateTokenResponse{
-		Valid: true, UserId: "u1", TenantId: "t1", Roles: []string{"tenant_admin"}, PolicyVersion: 9,
+	v := &fakeAuthorizer{resp: &authpb.AuthorizeResponse{
+		Allowed: true, UserId: "u1", TenantId: "t1", Roles: []string{"tenant_admin"}, PolicyVersion: 9,
 	}}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/orgs", nil)
@@ -95,7 +103,7 @@ func TestMiddlewareInjectsAuthoritativeContext(t *testing.T) {
 }
 
 func TestMiddlewarePropagatesErrorCode(t *testing.T) {
-	v := &fakeValidator{resp: &authpb.ValidateTokenResponse{Valid: false, ErrorCode: "USER_DISABLED"}}
+	v := &fakeAuthorizer{resp: &authpb.AuthorizeResponse{ErrorCode: "USER_DISABLED"}}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/orgs", nil)
 	req.Header.Set("Authorization", "Bearer jwt")
@@ -112,9 +120,7 @@ func TestMiddlewarePropagatesErrorCode(t *testing.T) {
 }
 
 func TestPlatformEndpointsRequireSuperadmin(t *testing.T) {
-	v := &fakeValidator{resp: &authpb.ValidateTokenResponse{
-		Valid: true, UserId: "u1", TenantId: "t1", Roles: []string{"tenant_admin"},
-	}}
+	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	e := newEngine(v)
 
 	w := httptest.NewRecorder()
@@ -136,7 +142,7 @@ func TestPlatformEndpointsRequireSuperadmin(t *testing.T) {
 }
 
 func TestMiddlewareHandlesGRPCError(t *testing.T) {
-	v := &fakeValidator{err: errors.New("connection refused")}
+	v := &fakeAuthorizer{err: errors.New("connection refused")}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/orgs", nil)
 	req.Header.Set("Authorization", "Bearer jwt")
@@ -152,17 +158,17 @@ func TestMiddlewareHandlesGRPCError(t *testing.T) {
 	}
 }
 
-// TestMiddlewareStoresTokenForAuthorize 证明 middleware 把已验签 token 存入 ctx，
-// 供下游 GRPCAuthorizer 调用 auth-service Authorize（身份由 auth-service 从 token 解析）。
-func TestMiddlewareStoresTokenForAuthorize(t *testing.T) {
-	v := &fakeValidator{resp: &authpb.ValidateTokenResponse{
-		Valid: true, UserId: "u1", TenantId: "t1", Roles: []string{"tenant_admin"},
-	}}
+// TestMiddlewarePassesTokenAndRouteToAuthorize 证明 middleware 把 token、路由模板、
+// method 交给 auth-service Authorize（一跳合并，身份由 auth-service 从 token 解析）。
+func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
+	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	gin.SetMode(gin.TestMode)
 	e := gin.New()
 	e.Use(adminauth.New(v).Handler())
 	e.GET("/api/v1/orgs", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"token": c.GetString(adminauth.CtxToken)})
+		c.JSON(http.StatusOK, gin.H{
+			"token": c.GetString(adminauth.CtxToken), "resource": c.FullPath(), "action": strings.ToLower(c.Request.Method),
+		})
 	})
 
 	w := httptest.NewRecorder()
@@ -174,12 +180,22 @@ func TestMiddlewareStoresTokenForAuthorize(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 	var got struct {
-		Token string `json:"token"`
+		Token    string `json:"token"`
+		Resource string `json:"resource"`
+		Action   string `json:"action"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Token != "signed-jwt" {
-		t.Fatalf("CtxToken = %q, want signed-jwt (Authorize needs it)", got.Token)
+	if got.Token != "signed-jwt" || got.Resource != "/api/v1/orgs" || got.Action != "get" {
+		t.Fatalf("Authorize request = %+v", got)
+	}
+	// 必须断言真正发给 auth-service 的请求：gin ctx 里的 token 正确不代表
+	// Authorize RPC 收到了它（身份由 auth-service 从 RPC token 解析）。
+	if v.gotReq == nil || v.gotReq.GetToken() != "signed-jwt" {
+		t.Fatalf("Authorize RPC token = %v, want signed-jwt", v.gotReq)
+	}
+	if v.gotReq.GetResource() != "/api/v1/orgs" || v.gotReq.GetAction() != "get" || v.gotReq.GetOrgId() != "" {
+		t.Fatalf("Authorize RPC params = %+v", v.gotReq)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -48,6 +49,25 @@ func main() {
 	defer sqlDB.Close()
 
 	store := db.New(gdb)
+
+	// 启动期种子（可选）：设置 IAM_SEED_FILE 时幂等创建 superadmin / 租户 / 角色等。
+	// 失败即退出，绝不带着半成品种子继续服务；未设置时行为完全不变。
+	if seedPath := os.Getenv("IAM_SEED_FILE"); seedPath != "" {
+		seedFile, err := seed.LoadFromFile(seedPath)
+		if err != nil {
+			logger.Error("load seed file failed", "path", seedPath, "error", err)
+			os.Exit(1)
+		}
+		result, err := seed.Apply(context.Background(), store, seedFile)
+		if err != nil {
+			logger.Error("apply seed failed", "path", seedPath, "error", err)
+			os.Exit(1)
+		}
+		logger.Info("seed applied", "path", seedPath, "tenants", result.Tenants,
+			"orgs", result.Orgs, "roles", result.Roles, "users", result.Users,
+			"permissions", result.Permissions, "bindings", result.RoleBindings,
+			"role_permissions", result.RolePermissions)
+	}
 
 	// MQ 用于策略变更广播；驱动与 worker 共用，默认 memory 便于本地运行。
 	mqDriver := env("MQ_DRIVER", "memory")
@@ -113,7 +133,7 @@ func main() {
 		service.NewOrgService(orgRepo),
 		userSvc,
 		handler.WithAuth(authClient),
-		handler.WithABAC(abacRepo, internalauth.NewGRPCAuthorizer(authClient)),
+		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
 		handler.WithPolicyEvents(policyEvents),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),

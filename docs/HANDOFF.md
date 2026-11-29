@@ -668,6 +668,20 @@ round2/round3 的 1–20 号候选落地后，HANDOFF 里仍散落着若干「�
 
 ---
 
+### 4.31 已完成：单跳鉴权 + 角色内存化 + 启动种子（2026-11-29）
+
+**1. 认证鉴权合并为一跳。** `WithAuth` 不再调 `ValidateToken`，改为一次 `Authorize(token, resource, action, org_id, attrs)` 拿回身份、角色与判定结果；判定随 request context 下传，`WithABAC` 的 `ContextChecker` 只读不联网（校验 tenant/subject/org/resource/action 一致，缺判定或串用即 fail-closed）。`GRPCAuthorizer` 已删除。语义区分：认证/系统失败（error_code 非空）→ 401，策略拒绝（allowed=false + 空 error_code）→ 403。superadmin 平台端点门禁仍用响应带回的 roles 做"正"判定。
+
+**2. ValidateToken / Authorize 的角色来源改为策略快照。** 此前因 `RolesForSubject` 走 Casbin 组织作用域会漏组织级绑定（superadmin 绑在 org 上），临时退回 DB 直读；本轮在 `rbac.Enforcer` 新增 `AllRolesForSubject`，直接读 `tenantSnapshot.bindings` 按 userID 收集全部角色（含 OrgID≠"" 的绑定、去重），不经组织作用域。`policysnapshot.RolesFor` 透出，`grpcserver.PolicyChecker` 扩展 `RolesFor`，ValidateToken 与 Authorize 均走它（未装配时退回 StateReader DB 直读，保持测试/本地装配）。TTL + MQ 失效与 Enforce 共用同一份快照，撤销角色最终一致生效。真库验证 org 级绑定可见。
+
+**3. superadmin 下沉到 auth-service。** Authorize 在角色中命中 `superadmin` 即 `allowed=true` 短路放行，不依赖策略表就绪——这是引导期能创建首个租户/管理员的前提（此前必须人肉写 DB）。`/api/v1/tenants` 的 superadmin 门禁仍在 admin 侧用 roles 判定，两者一致。
+
+**4. 启动种子（显式开关）。** admin-apiserver 设置 `IAM_SEED_FILE=<path>` 时读取 JSON 种子（`configs/seed.example.json`），单事务幂等创建 tenants / orgs / roles / users / permissions / role_bindings / role_permissions。按业务键（code / (tenant,code)）存在即跳过，重启不覆盖已有密码与策略；失败即退出不半途启动。`password_bcrypt` 优先，明文 `password` 仅开发用且打警告；跨租户写统一走 `db.System("seed")`。未设置环境变量时启动行为完全不变。仍无"内置硬编码 superadmin"——引导由显式种子文件承担，避免默认凭据。
+
+**验证**：rbac 角色全集（含组织级绑定、去重、失效重载）、Authorize superadmin 短路与角色失败 fail-closed、policysnapshot RolesFor 真库（org 级 viewer 可见）、seed 幂等/事务回滚/密码校验真库、种子 superadmin 端到端可见；admin middleware 补 Authorize RPC 入参断言后反向验证丢 token 变红。四次反向验证（过滤 org 绑定 / 去掉 superadmin 短路 / 丢 token / 破坏幂等）全部变红并撤销。PG + MySQL 双库、auth 18 + admin 8 包 build/vet/test 全绿。
+
+---
+
 ## 五、环境与常用命令
 
 ```bash
@@ -694,7 +708,9 @@ AUTH_GRPC_ADDR=:18090 go run ./cmd/auth-service
 cd apps/admin-apiserver
 DB_DRIVER=postgres DB_DSN="postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable" \
 REDIS_ADDR=localhost:6379 ADMIN_ADDR=:18081 \
-AUTH_GRPC_ADDR=localhost:18090 go run ./cmd/admin-apiserver
+AUTH_GRPC_ADDR=localhost:18090 \
+IAM_SEED_FILE=../../configs/seed.example.json go run ./cmd/admin-apiserver
+# 种子可选：不设置 IAM_SEED_FILE 则不跑；示例密码 ChangeMe123!（bcrypt），生产务必替换
 
 # 启动 worker（默认 memory；跨进程用 rabbitmq/kafka）
 cd apps/worker
@@ -805,7 +821,8 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | IdP/SCIM 迁移 | `migrations/{postgres,mysql}/000004_federation_scim.*` |
 | 配置加密 | `packages/go/platform/secret/secret.go` |
 | RBAC 生产存储 / 授权中间件 | `apps/admin-apiserver/internal/repository/gorm_policy_store.go`、`internal/auth/rbac_middleware.go` |
-| 集中鉴权入口 / 策略快照 | `apps/auth-service/internal/policysnapshot/{snapshot,source}.go`、`internal/grpcserver/server.go`（`Authorize` / `SetPolicyChecker`）；`apps/admin-apiserver/internal/auth/{grpc_authorizer,policy_events}.go` |
+| 集中鉴权入口 / 策略快照 | `apps/auth-service/internal/policysnapshot/{snapshot,source}.go`、`internal/grpcserver/server.go`（`Authorize` / `SetPolicyChecker`）、`packages/go/rbac/enforcer.go`（`AllRolesForSubject`）；`apps/admin-apiserver/internal/auth/{middleware,decision,policy_events}.go`（单跳 Authorize + `ContextChecker`） |
+| 启动种子 | `apps/admin-apiserver/internal/seed/seed.go`（`IAM_SEED_FILE`，幂等 + 单事务）、`configs/seed.example.json` |
 | gRPC TLS / 健康检查 / 容错 | `apps/auth-service/internal/grpcserver/credentials.go`、`apps/admin-apiserver/internal/auth/{credentials,health,resilient}.go` |
 | ABAC 条件引擎与决策 | `packages/go/rbac/abac.go` |
 | ABAC 存储 / 中间件 / 端点 | `apps/admin-apiserver/internal/repository/{abac_repository,memory_abac_repository}.go`、`internal/auth/rbac_middleware.go`、`internal/handler/abac_handler.go` |

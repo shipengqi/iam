@@ -667,7 +667,10 @@ type AuthorizeResponse struct {
 	PolicyVersion int64                  `protobuf:"varint,4,opt,name=policy_version,json=policyVersion,proto3" json:"policy_version,omitempty"`
 	// TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE 等认证失败原因；
 	// 鉴权拒绝（策略不放行）时 allowed=false 且 error_code 为空。
-	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorCode string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// 用户的全部角色（含组织级绑定，按 userID 查，不经过组织作用域过滤）。
+	// 一跳合并后调用方用它做 superadmin 门禁，无需再调 ValidateToken。
+	Roles         []string `protobuf:"bytes,6,rep,name=roles,proto3" json:"roles,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -737,6 +740,13 @@ func (x *AuthorizeResponse) GetErrorCode() string {
 	return ""
 }
 
+func (x *AuthorizeResponse) GetRoles() []string {
+	if x != nil {
+		return x.Roles
+	}
+	return nil
+}
+
 var File_auth_proto protoreflect.FileDescriptor
 
 const file_auth_proto_rawDesc = "" +
@@ -793,14 +803,15 @@ const file_auth_proto_rawDesc = "" +
 	"\n" +
 	"AttrsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa9\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbf\x01\n" +
 	"\x11AuthorizeResponse\x12\x18\n" +
 	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1b\n" +
 	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12%\n" +
 	"\x0epolicy_version\x18\x04 \x01(\x03R\rpolicyVersion\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x05 \x01(\tR\terrorCode2\x85\x04\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode\x12\x14\n" +
+	"\x05roles\x18\x06 \x03(\tR\x05roles2\x85\x04\n" +
 	"\vAuthService\x12V\n" +
 	"\rValidateToken\x12!.iam.auth.v1.ValidateTokenRequest\x1a\".iam.auth.v1.ValidateTokenResponse\x12M\n" +
 	"\n" +

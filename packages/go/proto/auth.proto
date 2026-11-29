@@ -102,4 +102,7 @@ message AuthorizeResponse {
   // TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE 等认证失败原因；
   // 鉴权拒绝（策略不放行）时 allowed=false 且 error_code 为空。
   string error_code = 5;
+  // 用户的全部角色（含组织级绑定，按 userID 查，不经过组织作用域过滤）。
+  // 一跳合并后调用方用它做 superadmin 门禁，无需再调 ValidateToken。
+  repeated string roles = 6;
 }

@@ -1,0 +1,79 @@
+{
+  "_comment": "启动种子示例。设置 IAM_SEED_FILE=configs/seed.example.json 后由 admin-apiserver 启动时幂等应用。按业务键存在即跳过，重启不会覆盖已有数据。生产务必使用 password_bcrypt，不要使用明文 password 字段。",
+  "tenants": [
+    {
+      "id": "t-bootstrap",
+      "code": "bootstrap",
+      "name": "引导租户",
+      "status": "active",
+      "region": "cn-east"
+    }
+  ],
+  "orgs": [
+    {
+      "tenant": "bootstrap",
+      "id": "org-root",
+      "code": "root",
+      "name": "根组织",
+      "path": "/org-root"
+    }
+  ],
+  "roles": [
+    {
+      "tenant": "bootstrap",
+      "id": "role-superadmin",
+      "code": "superadmin",
+      "name": "平台超级管理员",
+      "description": "平台级最高角色，放行所有资源"
+    },
+    {
+      "tenant": "bootstrap",
+      "id": "role-admin",
+      "code": "admin",
+      "name": "租户管理员",
+      "description": "管理本租户资源"
+    },
+    {
+      "tenant": "bootstrap",
+      "id": "role-viewer",
+      "code": "viewer",
+      "name": "只读用户",
+      "parent": "admin"
+    }
+  ],
+  "users": [
+    {
+      "tenant": "bootstrap",
+      "id": "u-bootstrap-admin",
+      "username": "admin",
+      "email": "admin@bootstrap.local",
+      "display_name": "引导管理员",
+      "password_bcrypt": "$2a$12$DssJ/rz2sINc41T1c2P7UOfDr4UdHUYkT.V/LBJRZd1ONxXS6Njcu"
+    }
+  ],
+  "permissions": [
+    {
+      "tenant": "bootstrap",
+      "id": "perm-users-get",
+      "code": "users:get",
+      "resource": "/api/v1/users/*",
+      "action": "get"
+    }
+  ],
+  "role_bindings": [
+    {
+      "tenant": "bootstrap",
+      "org": "root",
+      "user": "admin",
+      "role": "superadmin",
+      "inherit": true
+    }
+  ],
+  "role_permissions": [
+    {
+      "tenant": "bootstrap",
+      "role": "viewer",
+      "permission": "users:get"
+    }
+  ]
+}

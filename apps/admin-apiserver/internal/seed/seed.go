@@ -1,0 +1,452 @@
+// Package seed 提供启动期的幂等数据引导（superadmin / 租户 / 组织 / 角色 / 权限）。
+//
+// 设计边界：
+//   - 显式开关：只有设置 IAM_SEED_FILE 才运行；未设置时启动行为完全不变。
+//   - 幂等：所有实体按业务键（code / (tenant_id,code)）查存在即跳过，绝不覆盖
+//     已有数据——重启不会重置管理员密码，也不会回滚用户后续的策略修改。
+//   - 系统级操作：种子可跨租户写，统一走 db.System("seed") 显式豁免并留审计原因。
+//   - 单事务：任一步失败整体回滚，避免"租户建了、角色没建"的半成品状态。
+//   - 密码：password_bcrypt 优先（生产用）；password 仅开发用，日志显式警告。
+package seed
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
+)
+
+// File 是 seed JSON 文件的根结构；所有列表均可省略。
+type File struct {
+	Tenants     []Tenant     `json:"tenants"`
+	Orgs        []Org        `json:"orgs"`
+	Roles       []Role       `json:"roles"`
+	Users       []User       `json:"users"`
+	Permissions []Permission `json:"permissions"`
+	// RoleBindings 引用 code 而非 DB ID，便于人工编写。
+	RoleBindings []RoleBinding `json:"role_bindings"`
+	// RolePermissions 引用 role code + permission code。
+	RolePermissions []RolePermission `json:"role_permissions"`
+}
+
+type Tenant struct {
+	ID       string `json:"id"`
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Region   string `json:"region"`
+	Password string `json:"password_bcrypt"`
+}
+
+type Org struct {
+	Tenant string `json:"tenant"`
+	ID     string `json:"id"`
+	Code   string `json:"code"`
+	Name   string `json:"name"`
+	Parent string `json:"parent"`
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+type Role struct {
+	Tenant      string `json:"tenant"`
+	ID          string `json:"id"`
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Parent      string `json:"parent"`
+}
+
+type User struct {
+	Tenant         string `json:"tenant"`
+	ID             string `json:"id"`
+	Username       string `json:"username"`
+	Email          string `json:"email"`
+	DisplayName    string `json:"display_name"`
+	Password       string `json:"password"`
+	PasswordBcrypt string `json:"password_bcrypt"`
+	Status         string `json:"status"`
+}
+
+type Permission struct {
+	Tenant      string `json:"tenant"`
+	ID          string `json:"id"`
+	Code        string `json:"code"`
+	Resource    string `json:"resource"`
+	Action      string `json:"action"`
+	Description string `json:"description"`
+}
+
+type RoleBinding struct {
+	Tenant  string `json:"tenant"`
+	Org     string `json:"org"`
+	User    string `json:"user"`
+	Role    string `json:"role"`
+	Inherit bool   `json:"inherit"`
+}
+
+type RolePermission struct {
+	Tenant     string `json:"tenant"`
+	Role       string `json:"role"`
+	Permission string `json:"permission"`
+}
+
+// LoadFromFile 读取并校验 seed 文件；不存在或格式错误时返回错误（启动失败，不静默跳过）。
+func LoadFromFile(path string) (*File, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read seed file: %w", err)
+	}
+	var f File
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("parse seed file: %w", err)
+	}
+	if err := f.validate(); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+func (f *File) validate() error {
+	for i, t := range f.Tenants {
+		if t.Code == "" || t.Name == "" {
+			return fmt.Errorf("tenants[%d]: code and name are required", i)
+		}
+	}
+	for i, o := range f.Orgs {
+		if o.Tenant == "" || o.Code == "" || o.Name == "" {
+			return fmt.Errorf("orgs[%d]: tenant, code and name are required", i)
+		}
+	}
+	for i, r := range f.Roles {
+		if r.Tenant == "" || r.Code == "" {
+			return fmt.Errorf("roles[%d]: tenant and code are required", i)
+		}
+	}
+	for i, u := range f.Users {
+		if u.Tenant == "" || u.Username == "" {
+			return fmt.Errorf("users[%d]: tenant and username are required", i)
+		}
+		if u.Password == "" && u.PasswordBcrypt == "" {
+			return fmt.Errorf("users[%d]: password_bcrypt (or password for dev) is required", i)
+		}
+	}
+	for i, p := range f.Permissions {
+		if p.Tenant == "" || p.Code == "" || p.Resource == "" || p.Action == "" {
+			return fmt.Errorf("permissions[%d]: tenant, code, resource and action are required", i)
+		}
+	}
+	for i, b := range f.RoleBindings {
+		if b.Tenant == "" || b.User == "" || b.Role == "" {
+			return fmt.Errorf("role_bindings[%d]: tenant, user and role are required", i)
+		}
+	}
+	for i, p := range f.RolePermissions {
+		if p.Tenant == "" || p.Role == "" || p.Permission == "" {
+			return fmt.Errorf("role_permissions[%d]: tenant, role and permission are required", i)
+		}
+	}
+	return nil
+}
+
+// Apply 在单事务内幂等应用 seed。返回实际新建的各实体数量。
+type Result struct {
+	Tenants, Orgs, Roles, Users, Permissions, RoleBindings, RolePermissions int
+}
+
+func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
+	var out Result
+	if f == nil {
+		return out, fmt.Errorf("seed file is nil")
+	}
+	sysCtx := domain.WithSystemCall(ctx)
+	err := store.Transaction(sysCtx, func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		tenantIDs := map[string]string{} // code -> id
+		for _, t := range f.Tenants {
+			id := t.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.Tenant{}).Where("code = ?", t.Code).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe tenant %s: %w", t.Code, err)
+			}
+			tenantIDs[t.Code] = id
+			if count > 0 {
+				continue
+			}
+			auth, pw, login, err := domain.DefaultTenantConfig().ToJSON()
+			if err != nil {
+				return fmt.Errorf("tenant config %s: %w", t.Code, err)
+			}
+			status := t.Status
+			if status == "" {
+				status = "active"
+			}
+			region := t.Region // 空串表示不指定，地域准入按租户配置判定
+			row := domain.Tenant{
+				ID: id, Code: t.Code, Name: t.Name, Status: status, Region: region,
+				StorageMode: "shared", AuthPolicy: auth, PasswordPolicy: pw, LoginPolicy: login,
+				PolicyVersion: 1, CreatedAt: now, UpdatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create tenant %s: %w", t.Code, err)
+			}
+			out.Tenants++
+		}
+		// 后续实体按 file 中的 code 解析 tenant ID；未在 seeds 中声明的租户按 code 查库。
+		resolveTenant := func(code string) (string, error) {
+			if id, ok := tenantIDs[code]; ok {
+				return id, nil
+			}
+			var t domain.Tenant
+			if err := tx.WithContext(sysCtx).Where("code = ?", code).First(&t).Error; err != nil {
+				return "", fmt.Errorf("tenant %q not found: %w", code, err)
+			}
+			tenantIDs[code] = t.ID
+			return t.ID, nil
+		}
+
+		orgIDs := map[string]string{} // "tenant:code" -> id
+		for _, o := range f.Orgs {
+			tid, err := resolveTenant(o.Tenant)
+			if err != nil {
+				return err
+			}
+			key := tid + ":" + o.Code
+			id := o.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.Org{}).Where("tenant_id = ? AND code = ?", tid, o.Code).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe org %s: %w", o.Code, err)
+			}
+			orgIDs[key] = id
+			if count > 0 {
+				continue
+			}
+			parentID, path := "", "/"+id
+			if o.Parent != "" {
+				pid, ok := orgIDs[tid+":"+o.Parent]
+				if !ok {
+					return fmt.Errorf("org %q parent %q not seeded earlier", o.Code, o.Parent)
+				}
+				parentID = pid
+				path = "/" + pid + "/" + id
+			}
+			if o.Path != "" {
+				path = o.Path
+			}
+			status := o.Status
+			if status == "" {
+				status = "active"
+			}
+			row := domain.Org{
+				ID: id, TenantID: tid, ParentID: parentID, Path: path,
+				Code: o.Code, Name: o.Name, Status: status,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create org %s: %w", o.Code, err)
+			}
+			out.Orgs++
+		}
+
+		roleIDs := map[string]string{} // "tenant:code" -> id
+		for _, r := range f.Roles {
+			tid, err := resolveTenant(r.Tenant)
+			if err != nil {
+				return err
+			}
+			key := tid + ":" + r.Code
+			id := r.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.Role{}).Where("tenant_id = ? AND code = ?", tid, r.Code).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe role %s: %w", r.Code, err)
+			}
+			roleIDs[key] = id
+			if count > 0 {
+				continue
+			}
+			parentID := ""
+			if r.Parent != "" {
+				pid, ok := roleIDs[tid+":"+r.Parent]
+				if !ok {
+					return fmt.Errorf("role %q parent %q not seeded earlier", r.Code, r.Parent)
+				}
+				parentID = pid
+			}
+			name := r.Name
+			if name == "" {
+				name = r.Code
+			}
+			row := domain.Role{
+				ID: id, TenantID: tid, Code: r.Code, Name: name,
+				Description: r.Description, ParentID: parentID,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create role %s: %w", r.Code, err)
+			}
+			out.Roles++
+		}
+
+		for _, u := range f.Users {
+			tid, err := resolveTenant(u.Tenant)
+			if err != nil {
+				return err
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.User{}).Where("tenant_id = ? AND username = ?", tid, u.Username).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe user %s: %w", u.Username, err)
+			}
+			if count > 0 {
+				continue
+			}
+			hash := u.PasswordBcrypt
+			if hash == "" {
+				slog.Warn("seed: plaintext password in use (dev only)", "user", u.Username)
+				raw, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcrypt.DefaultCost)
+				if err != nil {
+					return fmt.Errorf("hash password for %s: %w", u.Username, err)
+				}
+				hash = string(raw)
+			}
+			status := u.Status
+			if status == "" {
+				status = "active"
+			}
+			id := u.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			name := u.DisplayName
+			if name == "" {
+				name = u.Username
+			}
+			row := domain.User{
+				ID: id, TenantID: tid, Username: u.Username, Email: u.Email,
+				DisplayName: name, PasswordHash: hash, Status: status,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create user %s: %w", u.Username, err)
+			}
+			out.Users++
+		}
+
+		permIDs := map[string]string{} // "tenant:code" -> id
+		for _, p := range f.Permissions {
+			tid, err := resolveTenant(p.Tenant)
+			if err != nil {
+				return err
+			}
+			key := tid + ":" + p.Code
+			id := p.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.Permission{}).Where("tenant_id = ? AND code = ?", tid, p.Code).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe permission %s: %w", p.Code, err)
+			}
+			permIDs[key] = id
+			if count > 0 {
+				continue
+			}
+			row := domain.Permission{
+				ID: id, TenantID: tid, Code: p.Code, Resource: p.Resource,
+				Action: p.Action, Description: p.Description, CreatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create permission %s: %w", p.Code, err)
+			}
+			out.Permissions++
+		}
+
+		for _, b := range f.RoleBindings {
+			tid, err := resolveTenant(b.Tenant)
+			if err != nil {
+				return err
+			}
+			rid, ok := roleIDs[tid+":"+b.Role]
+			if !ok {
+				return fmt.Errorf("role binding: role %q not seeded earlier", b.Role)
+			}
+			var uid string
+			if err := tx.WithContext(sysCtx).Model(&domain.User{}).
+				Where("tenant_id = ? AND username = ?", tid, b.User).Select("id").First(&uid).Error; err != nil {
+				return fmt.Errorf("role binding: user %q not found: %w", b.User, err)
+			}
+			orgID := ""
+			if b.Org != "" {
+				orgID, ok = orgIDs[tid+":"+b.Org]
+				if !ok {
+					return fmt.Errorf("role binding: org %q not seeded earlier", b.Org)
+				}
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&domain.RoleBinding{}).
+				Where("tenant_id = ? AND user_id = ? AND role_id = ? AND org_id = ?", tid, uid, rid, orgID).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe role binding: %w", err)
+			}
+			if count > 0 {
+				continue
+			}
+			row := domain.RoleBinding{
+				ID: uuid.NewString(), TenantID: tid, OrgID: orgID,
+				UserID: uid, RoleID: rid, Inherit: b.Inherit, CreatedAt: now,
+			}
+			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+				return fmt.Errorf("create role binding: %w", err)
+			}
+			out.RoleBindings++
+		}
+
+		for _, rp := range f.RolePermissions {
+			tid, err := resolveTenant(rp.Tenant)
+			if err != nil {
+				return err
+			}
+			rid, ok := roleIDs[tid+":"+rp.Role]
+			if !ok {
+				return fmt.Errorf("role permission: role %q not seeded earlier", rp.Role)
+			}
+			pid, ok := permIDs[tid+":"+rp.Permission]
+			if !ok {
+				return fmt.Errorf("role permission: permission %q not seeded earlier", rp.Permission)
+			}
+			var count int64
+			if err := tx.WithContext(sysCtx).Model(&struct {
+				TenantID, RoleID, PermissionID string
+			}{}).Table("role_permissions").
+				Where("tenant_id = ? AND role_id = ? AND permission_id = ?", tid, rid, pid).Count(&count).Error; err != nil {
+				return fmt.Errorf("probe role permission: %w", err)
+			}
+			if count > 0 {
+				continue
+			}
+			if err := tx.WithContext(sysCtx).Exec(
+				"INSERT INTO role_permissions (tenant_id, role_id, permission_id, created_at) VALUES (?, ?, ?, ?)",
+				tid, rid, pid, now).Error; err != nil {
+				return fmt.Errorf("create role permission: %w", err)
+			}
+			out.RolePermissions++
+		}
+		return nil
+	})
+	return out, err
+}

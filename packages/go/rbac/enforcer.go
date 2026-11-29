@@ -289,6 +289,32 @@ func (e *Enforcer) Invalidate(tenantID string) {
 	e.mu.Unlock()
 }
 
+// AllRolesForSubject 返回 subject 在该租户下的全部直接角色，**不经过组织作用域过滤**。
+// 与 RolesForSubject（租户级 Casbin 实例，只含 OrgID="" 的绑定）不同，它直接读快照
+// 的 bindings，因此组织级绑定（如绑定在 org 上的 superadmin）也会返回。
+// 用于 ValidateToken 的角色来源：调用方需要知道"这个用户拥有哪些角色"，而不是
+// "这个用户在某个组织作用域下能做什么"；后者才该用 Check/CheckInOrg。
+// 快照 TTL / MQ Invalidate 与 Enforce 共用，撤销角色后同样最终一致生效。
+func (e *Enforcer) AllRolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
+	snap, err := e.getSnapshot(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, b := range snap.bindings {
+		if b.TenantID != tenantID && b.TenantID != "" {
+			continue
+		}
+		if b.Subject != subject || seen[b.Role] {
+			continue
+		}
+		seen[b.Role] = true
+		out = append(out, b.Role)
+	}
+	return out, nil
+}
+
 // RolesForSubject 返回 subject 在租户级作用域的直接角色（供 SDK/前端使用）。
 func (e *Enforcer) RolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
 	return e.RolesForSubjectInOrg(ctx, tenantID, subject, "")
