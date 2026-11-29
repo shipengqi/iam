@@ -26,7 +26,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
-	"github.com/iam-platform/iam/apps/auth-service/internal/rolesnapshot"
+	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -207,7 +207,7 @@ func main() {
 		ttlSeconds = parsed
 	}
 	policyTTL := time.Duration(ttlSeconds) * time.Second
-	roleSnapshots := rolesnapshot.New(rolesnapshot.NewGormSource(store), policyTTL)
+	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), policyTTL)
 	// MQ policy.changed 主动失效：role_bindings / 权限 / 组织变更经 admin 广播，
 	// auth 各实例订阅后清对应租户快照。TTL 是失效消息丢失时的兜底。
 	mqDriver := env("MQ_DRIVER", "memory")
@@ -221,7 +221,7 @@ func main() {
 	defer subCancel()
 	if err := queue.Subscribe(subCtx, "policy", env("AUTH_INSTANCE_ID", "iam-auth"), func(_ context.Context, ev mq.Event) error {
 		if ev.Type == mq.EventPolicyChanged && ev.TenantID != "" {
-			roleSnapshots.Invalidate(ev.TenantID)
+			policySnapshots.Invalidate(ev.TenantID)
 		}
 		return nil
 	}); err != nil {
@@ -231,7 +231,7 @@ func main() {
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
 	// 与 HTTP 链路共享同一个 Service 实例：准入不再可选，pv 也只有一个来源。
 	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
-	authImpl.SetRoleSnapshot(roleSnapshots)
+	authImpl.SetPolicyChecker(policySnapshots)
 	// 管理员解锁走同一把锁：清 userID key + 全部 identifier key，与登录侧共用 Service。
 	authImpl.SetLockout(lockouts, userStore)
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)

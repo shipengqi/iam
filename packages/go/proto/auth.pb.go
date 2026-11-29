@@ -570,6 +570,173 @@ func (x *ClearLockoutResponse) GetCleared() bool {
 	return false
 }
 
+// AuthorizeRequest 的 token 是身份的唯一来源：subject/tenant 从 token 解析，
+// 请求里的 tenant_id 仅作一致性校验，不接受任何形式的 user_id 覆盖。
+type AuthorizeRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Token    string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	TenantId string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"` // 可选，与 token 中的 tid 不一致时拒绝
+	Resource string                 `protobuf:"bytes,3,opt,name=resource,proto3" json:"resource,omitempty"`                 // 路由模板，如 /api/v1/orgs/:id
+	Action   string                 `protobuf:"bytes,4,opt,name=action,proto3" json:"action,omitempty"`                     // 小写 HTTP method
+	OrgId    string                 `protobuf:"bytes,5,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`          // 可选：组织作用域
+	// 请求上下文属性（request.path / env.remote_ip / resource.owner_id / headers.xxx）。
+	// user.id / tenant.id / org.id / request.resource / request.action 由 auth-service
+	// 强制注入，调用方同名 key 会被覆盖，无法伪造。
+	Attrs         map[string]string `protobuf:"bytes,6,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuthorizeRequest) Reset() {
+	*x = AuthorizeRequest{}
+	mi := &file_auth_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthorizeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthorizeRequest) ProtoMessage() {}
+
+func (x *AuthorizeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthorizeRequest.ProtoReflect.Descriptor instead.
+func (*AuthorizeRequest) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AuthorizeRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *AuthorizeRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *AuthorizeRequest) GetResource() string {
+	if x != nil {
+		return x.Resource
+	}
+	return ""
+}
+
+func (x *AuthorizeRequest) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *AuthorizeRequest) GetOrgId() string {
+	if x != nil {
+		return x.OrgId
+	}
+	return ""
+}
+
+func (x *AuthorizeRequest) GetAttrs() map[string]string {
+	if x != nil {
+		return x.Attrs
+	}
+	return nil
+}
+
+type AuthorizeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Allowed       bool                   `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	TenantId      string                 `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	PolicyVersion int64                  `protobuf:"varint,4,opt,name=policy_version,json=policyVersion,proto3" json:"policy_version,omitempty"`
+	// TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE 等认证失败原因；
+	// 鉴权拒绝（策略不放行）时 allowed=false 且 error_code 为空。
+	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuthorizeResponse) Reset() {
+	*x = AuthorizeResponse{}
+	mi := &file_auth_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuthorizeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuthorizeResponse) ProtoMessage() {}
+
+func (x *AuthorizeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_auth_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuthorizeResponse.ProtoReflect.Descriptor instead.
+func (*AuthorizeResponse) Descriptor() ([]byte, []int) {
+	return file_auth_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AuthorizeResponse) GetAllowed() bool {
+	if x != nil {
+		return x.Allowed
+	}
+	return false
+}
+
+func (x *AuthorizeResponse) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *AuthorizeResponse) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *AuthorizeResponse) GetPolicyVersion() int64 {
+	if x != nil {
+		return x.PolicyVersion
+	}
+	return 0
+}
+
+func (x *AuthorizeResponse) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
 var File_auth_proto protoreflect.FileDescriptor
 
 const file_auth_proto_rawDesc = "" +
@@ -615,7 +782,25 @@ const file_auth_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\"0\n" +
 	"\x14ClearLockoutResponse\x12\x18\n" +
-	"\acleared\x18\x01 \x01(\bR\acleared2\xb9\x03\n" +
+	"\acleared\x18\x01 \x01(\bR\acleared\"\x8a\x02\n" +
+	"\x10AuthorizeRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1b\n" +
+	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1a\n" +
+	"\bresource\x18\x03 \x01(\tR\bresource\x12\x16\n" +
+	"\x06action\x18\x04 \x01(\tR\x06action\x12\x15\n" +
+	"\x06org_id\x18\x05 \x01(\tR\x05orgId\x12>\n" +
+	"\x05attrs\x18\x06 \x03(\v2(.iam.auth.v1.AuthorizeRequest.AttrsEntryR\x05attrs\x1a8\n" +
+	"\n" +
+	"AttrsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa9\x01\n" +
+	"\x11AuthorizeResponse\x12\x18\n" +
+	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1b\n" +
+	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12%\n" +
+	"\x0epolicy_version\x18\x04 \x01(\x03R\rpolicyVersion\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode2\x85\x04\n" +
 	"\vAuthService\x12V\n" +
 	"\rValidateToken\x12!.iam.auth.v1.ValidateTokenRequest\x1a\".iam.auth.v1.ValidateTokenResponse\x12M\n" +
 	"\n" +
@@ -623,7 +808,8 @@ const file_auth_proto_rawDesc = "" +
 	"\n" +
 	"CheckUsers\x12\x1e.iam.auth.v1.CheckUsersRequest\x1a\x1f.iam.auth.v1.CheckUsersResponse\x12_\n" +
 	"\x10RevokeUserTokens\x12$.iam.auth.v1.RevokeUserTokensRequest\x1a%.iam.auth.v1.RevokeUserTokensResponse\x12S\n" +
-	"\fClearLockout\x12 .iam.auth.v1.ClearLockoutRequest\x1a!.iam.auth.v1.ClearLockoutResponseB6Z4github.com/iam-platform/iam/packages/go/proto;authpbb\x06proto3"
+	"\fClearLockout\x12 .iam.auth.v1.ClearLockoutRequest\x1a!.iam.auth.v1.ClearLockoutResponse\x12J\n" +
+	"\tAuthorize\x12\x1d.iam.auth.v1.AuthorizeRequest\x1a\x1e.iam.auth.v1.AuthorizeResponseB6Z4github.com/iam-platform/iam/packages/go/proto;authpbb\x06proto3"
 
 var (
 	file_auth_proto_rawDescOnce sync.Once
@@ -637,7 +823,7 @@ func file_auth_proto_rawDescGZIP() []byte {
 	return file_auth_proto_rawDescData
 }
 
-var file_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_auth_proto_goTypes = []any{
 	(*ValidateTokenRequest)(nil),     // 0: iam.auth.v1.ValidateTokenRequest
 	(*ValidateTokenResponse)(nil),    // 1: iam.auth.v1.ValidateTokenResponse
@@ -649,25 +835,31 @@ var file_auth_proto_goTypes = []any{
 	(*RevokeUserTokensResponse)(nil), // 7: iam.auth.v1.RevokeUserTokensResponse
 	(*ClearLockoutRequest)(nil),      // 8: iam.auth.v1.ClearLockoutRequest
 	(*ClearLockoutResponse)(nil),     // 9: iam.auth.v1.ClearLockoutResponse
-	nil,                              // 10: iam.auth.v1.CheckUsersResponse.ActiveEntry
+	(*AuthorizeRequest)(nil),         // 10: iam.auth.v1.AuthorizeRequest
+	(*AuthorizeResponse)(nil),        // 11: iam.auth.v1.AuthorizeResponse
+	nil,                              // 12: iam.auth.v1.CheckUsersResponse.ActiveEntry
+	nil,                              // 13: iam.auth.v1.AuthorizeRequest.AttrsEntry
 }
 var file_auth_proto_depIdxs = []int32{
-	10, // 0: iam.auth.v1.CheckUsersResponse.active:type_name -> iam.auth.v1.CheckUsersResponse.ActiveEntry
-	0,  // 1: iam.auth.v1.AuthService.ValidateToken:input_type -> iam.auth.v1.ValidateTokenRequest
-	2,  // 2: iam.auth.v1.AuthService.GetSession:input_type -> iam.auth.v1.GetSessionRequest
-	4,  // 3: iam.auth.v1.AuthService.CheckUsers:input_type -> iam.auth.v1.CheckUsersRequest
-	6,  // 4: iam.auth.v1.AuthService.RevokeUserTokens:input_type -> iam.auth.v1.RevokeUserTokensRequest
-	8,  // 5: iam.auth.v1.AuthService.ClearLockout:input_type -> iam.auth.v1.ClearLockoutRequest
-	1,  // 6: iam.auth.v1.AuthService.ValidateToken:output_type -> iam.auth.v1.ValidateTokenResponse
-	3,  // 7: iam.auth.v1.AuthService.GetSession:output_type -> iam.auth.v1.GetSessionResponse
-	5,  // 8: iam.auth.v1.AuthService.CheckUsers:output_type -> iam.auth.v1.CheckUsersResponse
-	7,  // 9: iam.auth.v1.AuthService.RevokeUserTokens:output_type -> iam.auth.v1.RevokeUserTokensResponse
-	9,  // 10: iam.auth.v1.AuthService.ClearLockout:output_type -> iam.auth.v1.ClearLockoutResponse
-	6,  // [6:11] is the sub-list for method output_type
-	1,  // [1:6] is the sub-list for method input_type
-	1,  // [1:1] is the sub-list for extension type_name
-	1,  // [1:1] is the sub-list for extension extendee
-	0,  // [0:1] is the sub-list for field type_name
+	12, // 0: iam.auth.v1.CheckUsersResponse.active:type_name -> iam.auth.v1.CheckUsersResponse.ActiveEntry
+	13, // 1: iam.auth.v1.AuthorizeRequest.attrs:type_name -> iam.auth.v1.AuthorizeRequest.AttrsEntry
+	0,  // 2: iam.auth.v1.AuthService.ValidateToken:input_type -> iam.auth.v1.ValidateTokenRequest
+	2,  // 3: iam.auth.v1.AuthService.GetSession:input_type -> iam.auth.v1.GetSessionRequest
+	4,  // 4: iam.auth.v1.AuthService.CheckUsers:input_type -> iam.auth.v1.CheckUsersRequest
+	6,  // 5: iam.auth.v1.AuthService.RevokeUserTokens:input_type -> iam.auth.v1.RevokeUserTokensRequest
+	8,  // 6: iam.auth.v1.AuthService.ClearLockout:input_type -> iam.auth.v1.ClearLockoutRequest
+	10, // 7: iam.auth.v1.AuthService.Authorize:input_type -> iam.auth.v1.AuthorizeRequest
+	1,  // 8: iam.auth.v1.AuthService.ValidateToken:output_type -> iam.auth.v1.ValidateTokenResponse
+	3,  // 9: iam.auth.v1.AuthService.GetSession:output_type -> iam.auth.v1.GetSessionResponse
+	5,  // 10: iam.auth.v1.AuthService.CheckUsers:output_type -> iam.auth.v1.CheckUsersResponse
+	7,  // 11: iam.auth.v1.AuthService.RevokeUserTokens:output_type -> iam.auth.v1.RevokeUserTokensResponse
+	9,  // 12: iam.auth.v1.AuthService.ClearLockout:output_type -> iam.auth.v1.ClearLockoutResponse
+	11, // 13: iam.auth.v1.AuthService.Authorize:output_type -> iam.auth.v1.AuthorizeResponse
+	8,  // [8:14] is the sub-list for method output_type
+	2,  // [2:8] is the sub-list for method input_type
+	2,  // [2:2] is the sub-list for extension type_name
+	2,  // [2:2] is the sub-list for extension extendee
+	0,  // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_auth_proto_init() }
@@ -681,7 +873,7 @@ func file_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_auth_proto_rawDesc), len(file_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

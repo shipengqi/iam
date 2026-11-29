@@ -31,6 +31,7 @@ const (
 	CodeUserDisabled         = "USER_DISABLED"
 	CodeStateUnavailable     = "STATE_UNAVAILABLE"
 	CodeSessionNotFound      = "SESSION_NOT_FOUND"
+	CodeValidation           = "VALIDATION_ERROR"
 )
 
 // TokenVerifier 校验 JWT 签名与有效期，由 oidc.KeyManager 实现。
@@ -54,11 +55,13 @@ type StateReader interface {
 	RolesForUser(ctx context.Context, tenantID, userID string) ([]string, error)
 }
 
-// RoleSnapshot 是进程内角色快照的 seam（由 rolesnapshot.Service 实现）。
-// 只有 RolesFor 一个方法：ValidateToken 的角色判定从 DB 直读切到它，
-// 用户状态（UserActive）仍走 StateReader 的 DB 直读，保留停用即时生效。
-type RoleSnapshot interface {
-	RolesFor(ctx context.Context, tenantID, userID string) ([]string, error)
+// PolicyChecker 是 auth-service 进程内策略快照的 seam（由 policysnapshot.Snapshot 实现）。
+// Authorize 用它做 RBAC + ABAC 判定。ValidateToken 的角色列表仍走 StateReader DB 直读——
+// 原语义是按 userID 查全部绑定（含组织级），不能经过 Casbin 的组织作用域，
+// 否则 superadmin 等组织级绑定会漏掉。用户状态同理走 DB 直读。
+type PolicyChecker interface {
+	Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
+	Invalidate(tenantID string)
 }
 
 // LockoutClearer 清除单个失败计数 key（由 lockout.Service 实现）。
@@ -81,12 +84,12 @@ type Server struct {
 	admission    tenantadmission.TenantAdmission
 	lockouts     LockoutClearer
 	lockoutUsers LockoutUserReader
-	roles        RoleSnapshot
+	policies     PolicyChecker
 }
 
-// SetRoleSnapshot 注入进程内角色快照；nil 时 ValidateToken 退回 StateReader DB 直读。
-// 生产 main 必须显式注入以启用策略内存化；测试可不注入以保持既有替身行为。
-func (s *Server) SetRoleSnapshot(r RoleSnapshot) { s.roles = r }
+// SetPolicyChecker 注入进程内策略快照；nil 时 Authorize 返回 STATE_UNAVAILABLE
+// （fail-closed）。ValidateToken 的角色/状态始终走 StateReader DB 直读。生产必须注入。
+func (s *Server) SetPolicyChecker(p PolicyChecker) { s.policies = p }
 
 // SetLockout 注入解锁依赖；nil 属装配遗漏，ClearLockout 会返回 Unavailable，
 // 不会静默返回成功（admin 解锁不能假成功）。
@@ -209,11 +212,9 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	}
 
 	// 角色以权威读模型为准，不合并 token 中的旧角色，避免撤销角色后仍可越权。
-	// 注入快照时走进程内策略快照（ARCHITECTURE §6.3 内存化）；否则退回 DB 直读。
-	// 两条路径的任何错误都 fail-closed，绝不降级用 token 里的旧角色放行。
-	if s.roles != nil {
-		roles, err = s.roles.RolesFor(ctx, tenantID, claims.Subject)
-	} else if s.states != nil {
+	// 按 userID 查全部绑定（含组织级），不经 Casbin 组织作用域——superadmin 等
+	// 组织级绑定必须完整返回。错误 fail-closed，绝不降级用 token 里的旧角色放行。
+	if s.states != nil {
 		roles, err = s.states.RolesForUser(ctx, tenantID, claims.Subject)
 	}
 	if err != nil {
@@ -330,4 +331,83 @@ func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTok
 		return nil, status.Error(codes.Unavailable, "revoke user tokens failed")
 	}
 	return &authpb.RevokeUserTokensResponse{Revoked: true}, nil
+}
+
+// Authorize 是集中式认证鉴权入口：身份只从 token 解析，调用方无法伪造 userID。
+// 顺序为 验签 → 租户一致性 → 准入 → 用户状态 → 策略判定；任一失败 fail-closed。
+// 鉴权拒绝（策略不放行）返回 allowed=false 且 error_code 为空；认证/系统失败
+// 返回 error_code 供调用方区分。
+func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
+	deny := func(code string) (*authpb.AuthorizeResponse, error) {
+		return &authpb.AuthorizeResponse{Allowed: false, ErrorCode: code}, nil
+	}
+	if s.verifier == nil || req == nil || strings.TrimSpace(req.GetToken()) == "" {
+		return deny(CodeTokenMissing)
+	}
+	if strings.TrimSpace(req.GetResource()) == "" || strings.TrimSpace(req.GetAction()) == "" {
+		return deny(CodeValidation)
+	}
+
+	claims, err := s.verifier.VerifyToken(ctx, req.GetToken())
+	if err != nil {
+		code := CodeTokenInvalid
+		switch {
+		case errors.Is(err, oidc.ErrTokenRevoked):
+			code = CodeTokenRevoked
+		case errors.Is(err, oidc.ErrRevocationUnavailable):
+			code = CodeStateUnavailable
+		case strings.Contains(strings.ToLower(err.Error()), "expired"):
+			code = CodeTokenExpired
+		}
+		return deny(code)
+	}
+
+	tenantID := claims.TenantID
+	if requested := strings.TrimSpace(req.GetTenantId()); requested != "" {
+		if tenantID != "" && tenantID != requested {
+			return deny(CodeTenantMismatch)
+		}
+		tenantID = requested
+	}
+	if tenantID == "" || claims.Subject == "" {
+		return deny(CodeTenantMissing)
+	}
+
+	// 准入前置：跨区/状态不可用直接拒绝，不查用户状态与策略。
+	adm, err := s.admission.Admit(ctx, tenantID)
+	if err != nil {
+		return deny(admissionCode(err))
+	}
+	// 用户启用状态走 DB 直读，保留停用即时生效。
+	if s.states != nil {
+		active, err := s.states.UserActive(ctx, tenantID, claims.Subject)
+		if err != nil {
+			slog.Error("grpc authorize: user status lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
+			return deny(CodeStateUnavailable)
+		}
+		if !active {
+			return deny(CodeUserDisabled)
+		}
+	}
+
+	// 策略快照未装配时 fail-closed：绝不降级用 token 里的旧角色放行。
+	if s.policies == nil {
+		slog.Error("grpc authorize: policy checker not configured", "tenant", tenantID)
+		return deny(CodeStateUnavailable)
+	}
+	attrs := make(map[string]any, len(req.GetAttrs()))
+	for key, value := range req.GetAttrs() {
+		attrs[key] = value
+	}
+	allowed, err := s.policies.Check(ctx, tenantID, claims.Subject, req.GetOrgId(),
+		req.GetResource(), strings.ToLower(req.GetAction()), attrs)
+	if err != nil {
+		slog.Error("grpc authorize: policy check failed", "error", err, "tenant", tenantID, "user", claims.Subject)
+		return deny(CodeStateUnavailable)
+	}
+
+	return &authpb.AuthorizeResponse{
+		Allowed: allowed, UserId: claims.Subject, TenantId: tenantID,
+		PolicyVersion: adm.PolicyVersion(),
+	}, nil
 }

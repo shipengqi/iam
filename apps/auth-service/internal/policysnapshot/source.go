@@ -1,0 +1,243 @@
+package policysnapshot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
+)
+
+// GormSource 是 auth-service 侧的策略只读 adapter，实现 rbac 的四个 Store 接口。
+// 策略表由 admin-apiserver 写入（CRUD），auth-service 只读——两服务共用同一 DB，
+// 变更经 MQ policy.changed 广播失效，TTL 兜底。
+//
+// 与 admin 侧 GormPolicyStore 口径一致：角色用 code、软删跳过、租户经
+// db.QueryTenant 隔离；tenantID 作为快照键只做一致性校验，不用于覆盖 ctx。
+type GormSource struct {
+	store *db.Store
+}
+
+func NewGormSource(store *db.Store) *GormSource {
+	return &GormSource{store: store}
+}
+
+var (
+	_ iamrbac.PolicyStore        = (*GormSource)(nil)
+	_ iamrbac.OrgTreeStore       = (*GormSource)(nil)
+	_ iamrbac.RoleHierarchyStore = (*GormSource)(nil)
+	_ iamrbac.ABACPolicyStore    = (*GormSource)(nil)
+)
+
+// ErrTenantMismatch 表示快照键与 ctx 租户不一致（声明值不能覆盖 ctx）。
+var ErrTenantMismatch = errors.New("policysnapshot: tenant mismatch")
+
+// checkTenant 保证快照键与 ctx 租户一致（与 admin tenantForDeclared 同语义）。
+func (s *GormSource) checkTenant(ctx context.Context, tenantID string) error {
+	if s == nil || s.store == nil || tenantID == "" {
+		return db.ErrTenantContextMissing
+	}
+	fromCtx, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return err
+	}
+	if fromCtx != tenantID {
+		return ErrTenantMismatch
+	}
+	return nil
+}
+
+func (s *GormSource) LoadPolicies(ctx context.Context, tenantID string) ([]iamrbac.Policy, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var links []domain.RolePermission
+	if err := scoped.Find(&links).Error; err != nil {
+		return nil, err
+	}
+	if len(links) == 0 {
+		return []iamrbac.Policy{}, nil
+	}
+	roleIDs, permIDs := uniqueIDs(links)
+	roleCodes, err := s.loadRoleCodes(ctx, roleIDs)
+	if err != nil {
+		return nil, err
+	}
+	permScoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var perms []domain.Permission
+	if err := permScoped.Select("id, resource, action").Where("id IN ?", permIDs).Find(&perms).Error; err != nil {
+		return nil, err
+	}
+	permMap := make(map[string]domain.Permission, len(perms))
+	for _, p := range perms {
+		permMap[p.ID] = p
+	}
+	out := make([]iamrbac.Policy, 0, len(links))
+	for _, link := range links {
+		code, ok := roleCodes[link.RoleID]
+		perm, ok2 := permMap[link.PermissionID]
+		if !ok || !ok2 {
+			continue
+		}
+		out = append(out, iamrbac.Policy{TenantID: tenantID, Role: code, Resource: perm.Resource, Action: perm.Action})
+	}
+	return out, nil
+}
+
+func (s *GormSource) LoadRoleBindings(ctx context.Context, tenantID string) ([]iamrbac.RoleBinding, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var bindings []domain.RoleBinding
+	if err := scoped.Find(&bindings).Error; err != nil {
+		return nil, err
+	}
+	if len(bindings) == 0 {
+		return []iamrbac.RoleBinding{}, nil
+	}
+	roleIDs := make([]string, 0, len(bindings))
+	seen := map[string]bool{}
+	for _, b := range bindings {
+		if !seen[b.RoleID] {
+			seen[b.RoleID] = true
+			roleIDs = append(roleIDs, b.RoleID)
+		}
+	}
+	roleCodes, err := s.loadRoleCodes(ctx, roleIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]iamrbac.RoleBinding, 0, len(bindings))
+	for _, b := range bindings {
+		code, ok := roleCodes[b.RoleID]
+		if !ok {
+			continue
+		}
+		out = append(out, iamrbac.RoleBinding{
+			TenantID: tenantID, Subject: b.UserID, Role: code,
+			OrgID: b.OrgID, Inherit: b.Inherit,
+		})
+	}
+	return out, nil
+}
+
+func (s *GormSource) LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var orgs []domain.Org
+	if err := scoped.Select("id, path").Find(&orgs).Error; err != nil {
+		return nil, err
+	}
+	paths := make(map[string]string, len(orgs))
+	for _, org := range orgs {
+		paths[org.ID] = org.Path
+	}
+	return paths, nil
+}
+
+func (s *GormSource) LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var roles []domain.Role
+	if err := scoped.Select("id, code, parent_id").Find(&roles).Error; err != nil {
+		return nil, err
+	}
+	codeByID := make(map[string]string, len(roles))
+	for _, role := range roles {
+		codeByID[role.ID] = role.Code
+	}
+	hierarchy := map[string]string{}
+	for _, role := range roles {
+		if role.ParentID == "" {
+			continue
+		}
+		if parentCode, ok := codeByID[role.ParentID]; ok {
+			hierarchy[role.Code] = parentCode
+		}
+	}
+	return hierarchy, nil
+}
+
+func (s *GormSource) LoadABACPolicies(ctx context.Context, tenantID string) ([]iamrbac.ABACPolicy, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var rows []domain.ABACPolicy
+	if err := scoped.Where("enabled = ?", true).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]iamrbac.ABACPolicy, 0, len(rows))
+	for _, row := range rows {
+		conditions := map[string]any{}
+		if row.ConditionJSON != "" {
+			if err := json.Unmarshal([]byte(row.ConditionJSON), &conditions); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, iamrbac.ABACPolicy{
+			ID: row.ID, TenantID: row.TenantID, Effect: row.Effect,
+			Resource: row.Resource, Action: row.Action, Conditions: conditions,
+			Priority: row.Priority, Enabled: row.Enabled,
+		})
+	}
+	return out, nil
+}
+
+func (s *GormSource) loadRoleCodes(ctx context.Context, roleIDs []string) (map[string]string, error) {
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var roles []domain.Role
+	if err := scoped.Select("id, code").Where("id IN ? AND deleted_at IS NULL", roleIDs).Find(&roles).Error; err != nil {
+		return nil, err
+	}
+	codes := make(map[string]string, len(roles))
+	for _, role := range roles {
+		codes[role.ID] = role.Code
+	}
+	return codes, nil
+}
+
+func uniqueIDs(links []domain.RolePermission) ([]string, []string) {
+	roleIDs, permIDs := []string{}, []string{}
+	seenRole, seenPerm := map[string]bool{}, map[string]bool{}
+	for _, link := range links {
+		if !seenRole[link.RoleID] {
+			seenRole[link.RoleID] = true
+			roleIDs = append(roleIDs, link.RoleID)
+		}
+		if !seenPerm[link.PermissionID] {
+			seenPerm[link.PermissionID] = true
+			permIDs = append(permIDs, link.PermissionID)
+		}
+	}
+	return roleIDs, permIDs
+}

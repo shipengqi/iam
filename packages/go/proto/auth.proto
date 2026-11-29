@@ -17,6 +17,9 @@ service AuthService {
   // ClearLockout 清除指定用户的登录失败计数与锁定（管理员解锁）。
   // 同时清理 userID key 与该用户全部 identifier key，避免换标识仍被锁。
   rpc ClearLockout(ClearLockoutRequest) returns (ClearLockoutResponse);
+  // Authorize 集中式认证鉴权入口：从 token 解析身份（不接受调用方传 userID，
+  // 防止伪造），校验用户状态后执行 RBAC + ABAC 判定。所有 app 的资源请求都经此。
+  rpc Authorize(AuthorizeRequest) returns (AuthorizeResponse);
 }
 
 message ValidateTokenRequest {
@@ -75,4 +78,28 @@ message ClearLockoutRequest {
 
 message ClearLockoutResponse {
   bool cleared = 1;
+}
+
+// AuthorizeRequest 的 token 是身份的唯一来源：subject/tenant 从 token 解析，
+// 请求里的 tenant_id 仅作一致性校验，不接受任何形式的 user_id 覆盖。
+message AuthorizeRequest {
+  string token = 1;
+  string tenant_id = 2;    // 可选，与 token 中的 tid 不一致时拒绝
+  string resource = 3;     // 路由模板，如 /api/v1/orgs/:id
+  string action = 4;       // 小写 HTTP method
+  string org_id = 5;       // 可选：组织作用域
+  // 请求上下文属性（request.path / env.remote_ip / resource.owner_id / headers.xxx）。
+  // user.id / tenant.id / org.id / request.resource / request.action 由 auth-service
+  // 强制注入，调用方同名 key 会被覆盖，无法伪造。
+  map<string, string> attrs = 6;
+}
+
+message AuthorizeResponse {
+  bool allowed = 1;
+  string user_id = 2;
+  string tenant_id = 3;
+  int64 policy_version = 4;
+  // TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE 等认证失败原因；
+  // 鉴权拒绝（策略不放行）时 allowed=false 且 error_code 为空。
+  string error_code = 5;
 }
