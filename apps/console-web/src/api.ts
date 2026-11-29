@@ -1,6 +1,7 @@
 // console-web 的 admin API 客户端。管理端只认 Bearer Token（不走 pages-web 的 SSO Cookie），
 // 且响应统一为 {success,data,error} Envelope。未配置 Token 时页面自动使用演示数据。
 
+import { requestEnvelope } from "@iam/sdk-js";
 import type { Org, User, Provider, ScimToken } from "./data";
 
 type Json = Record<string, unknown>;
@@ -47,23 +48,14 @@ export function isConnected(): boolean {
   return readConnection().token.length > 0;
 }
 
+// 管理面 adapter：Bearer Token + X-Tenant-ID；Envelope 解析与错误语义由
+// 共享 module 提供，与 SDK 公共 API 使用同一套规则。
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const conn = readConnection();
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${conn.token}`);
   headers.set("X-Tenant-ID", conn.tenant);
-  if (init?.body) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${conn.base}${path}`, { ...init, headers });
-  if (response.status === 204) return undefined as T;
-  const payload = (await response.json().catch(() => ({}))) as {
-    success?: boolean;
-    data?: T;
-    error?: { code?: string; message?: string };
-  };
-  if (!response.ok || !payload.success || payload.data === undefined) {
-    throw new Error(payload.error?.message || `请求失败 (${response.status})`);
-  }
-  return payload.data;
+  return requestEnvelope<T>({ url: `${conn.base}${path}`, init, headers });
 }
 
 function text(value: unknown, fallback = ""): string {

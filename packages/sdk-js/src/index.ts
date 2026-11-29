@@ -43,12 +43,10 @@ export interface CaptchaChallenge {
   expires_in: number;
 }
 
-export class IAMError extends Error {
-  constructor(message: string, readonly code: string) {
-    super(message);
-    this.name = "IAMError";
-  }
-}
+import { IAMError, requestEnvelope } from "./envelope";
+
+export { IAMError, requestEnvelope } from "./envelope";
+
 
 export interface WebAuthnCeremony {
   session_id: string;
@@ -65,12 +63,6 @@ export interface MfaEnrollment {
   secret: string;
   provision_uri: string;
   recovery_codes: string[];
-}
-
-interface Envelope<T> {
-  success: boolean;
-  data?: T;
-  error?: { code: string; message: string; details?: unknown };
 }
 
 export interface IAMClientOptions {
@@ -96,16 +88,17 @@ export class IAMClient {
     this.issuer = (options.issuer || this.baseURL).replace(/\/$/, "");
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private request<T>(path: string, init?: RequestInit): Promise<T> {
+    // SDK adapter：公共端点走 SSO Cookie（credentials: include），Envelope 解析与
+    // 错误语义交给共享 module。
     const headers = new Headers(init?.headers);
     headers.set("X-Tenant-ID", this.tenantID);
-    if (init?.body) headers.set("Content-Type", "application/json");
-    const response = await fetch(this.baseURL + path, { ...init, headers, credentials: "include" });
-    const body = (await response.json()) as Envelope<T>;
-    if (!response.ok || !body.success || body.data === undefined) {
-      throw new IAMError(body.error?.message || `请求失败 (${response.status})`, body.error?.code || "REQUEST_FAILED");
-    }
-    return body.data;
+    return requestEnvelope<T>({
+      url: this.baseURL + path,
+      init,
+      headers,
+      credentials: "include",
+    });
   }
 
   getBranding(): Promise<Branding> {
