@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -116,11 +116,6 @@ func WithFederationConfig(idps repository.IdentityProviderRepository, tokens rep
 	}
 }
 
-func tenantFromContext(ctx context.Context) string {
-	tid, _ := domain.TenantIDFromContext(ctx)
-	return tid
-}
-
 func validateProvider(provider *domain.IdentityProvider) *response.APIError {
 	key := strings.TrimSpace(provider.Key)
 	if key == "" || strings.ContainsAny(key, "/?&# ") {
@@ -185,6 +180,11 @@ func (r *Router) createIdP(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
 	var in struct {
 		Key    string          `json:"key"`
 		Type   string          `json:"type"`
@@ -196,7 +196,7 @@ func (r *Router) createIdP(c *gin.Context) {
 		return
 	}
 	provider := &domain.IdentityProvider{
-		ID: "idp_" + randomToken(12), TenantID: tenantFromContext(ctx),
+		ID: "idp_" + randomToken(12), TenantID: tenantID,
 		Key: in.Key, Type: in.Type, Name: in.Name, Config: string(in.Config),
 		Status: "active", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
@@ -241,7 +241,7 @@ func (r *Router) listIdPs(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	providers, err := r.idpRepo.List(ctx, tenantFromContext(ctx))
+	providers, err := r.idpRepo.List(ctx)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -280,7 +280,7 @@ func (r *Router) updateIdP(c *gin.Context) {
 	}
 	config := ""
 	if len(in.Config) > 0 {
-		existing, err := r.idpRepo.Get(ctx, tenantFromContext(ctx), c.Param("key"))
+		existing, err := r.idpRepo.Get(ctx, c.Param("key"))
 		if err != nil {
 			response.Fail(c.Writer, err)
 			return
@@ -305,7 +305,7 @@ func (r *Router) updateIdP(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "invalid status", nil))
 		return
 	}
-	if err := r.idpRepo.Update(ctx, tenantFromContext(ctx), c.Param("key"), in.Name, config, in.Status); err != nil {
+	if err := r.idpRepo.Update(ctx, c.Param("key"), in.Name, config, in.Status); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
@@ -322,7 +322,7 @@ func (r *Router) deleteIdP(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	if err := r.idpRepo.Delete(ctx, tenantFromContext(ctx), c.Param("key")); err != nil {
+	if err := r.idpRepo.Delete(ctx, c.Param("key")); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
@@ -341,6 +341,11 @@ func (r *Router) createSCIMToken(c *gin.Context) {
 		return
 	}
 	ctx, err := r.tenantContext(c.Request)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -372,7 +377,7 @@ func (r *Router) createSCIMToken(c *gin.Context) {
 	token := randomToken(32)
 	sum := sha256.Sum256([]byte(token))
 	record := &domain.SCIMToken{
-		ID: "scimt_" + randomToken(12), TenantID: tenantFromContext(ctx),
+		ID: "scimt_" + randomToken(12), TenantID: tenantID,
 		Name: in.Name, UserID: &subject, Prefix: token[:8], TokenHash: hex.EncodeToString(sum[:]),
 		CreatedAt: time.Now().UTC(),
 	}
@@ -394,7 +399,7 @@ func (r *Router) listSCIMTokens(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	tokens, err := r.tokenRepo.List(ctx, tenantFromContext(ctx))
+	tokens, err := r.tokenRepo.List(ctx)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -412,7 +417,7 @@ func (r *Router) revokeSCIMToken(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	if err := r.tokenRepo.Revoke(ctx, tenantFromContext(ctx), c.Param("id")); err != nil {
+	if err := r.tokenRepo.Revoke(ctx, c.Param("id")); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -121,9 +122,13 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	}
 
 	now := time.Now().UTC()
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	u := &domain.User{
 		ID:                newID("u"),
-		TenantID:          tenantFromContext(ctx),
+		TenantID:          tenantID,
 		Username:          username,
 		Phone:             phone,
 		Email:             email,
@@ -422,6 +427,10 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 	if _, err := s.repo.GetByID(ctx, userID); err == repository.ErrNotFound {
 		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
 	}
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
 	bindings := make([]domain.UserOrg, 0, len(orgIDs))
 	primarySet := false
@@ -434,7 +443,7 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 			return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
 		}
 		bindings = append(bindings, domain.UserOrg{
-			TenantID: tenantFromContext(ctx), UserID: userID, OrgID: orgID, IsPrimary: i == 0,
+			TenantID: tenantID, UserID: userID, OrgID: orgID, IsPrimary: i == 0,
 		})
 		if i == 0 {
 			primarySet = true

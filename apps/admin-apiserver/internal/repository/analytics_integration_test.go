@@ -103,7 +103,8 @@ func TestAnalyticsRepositoryIntegration(t *testing.T) {
 	}
 
 	repo := repository.NewGormAnalyticsRepository(db.New(gdb))
-	overview, err := repo.Overview(context.Background(), tenantID, 7)
+	ctx := domain.WithTenant(context.Background(), tenantID)
+	overview, err := repo.Overview(ctx, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,8 @@ func TestAnalyticsRepositoryIntegration(t *testing.T) {
 		t.Fatalf("trends = %+v, top = %+v", overview.Trends, overview.TopActions)
 	}
 
-	other, err := repo.Overview(context.Background(), "t_analytics_missing", 7)
+	otherCtx := domain.WithTenant(context.Background(), "t_analytics_missing")
+	other, err := repo.Overview(otherCtx, 7)
 	if err != nil || other.Users.Total != 0 || other.Audit.Total != 0 {
 		t.Fatalf("cross-tenant overview = %+v, err = %v", other, err)
 	}

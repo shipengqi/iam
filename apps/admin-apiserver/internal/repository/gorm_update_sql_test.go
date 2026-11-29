@@ -128,7 +128,7 @@ func TestGormUserRepositoryUpdateWritesOnlyOwnedColumns(t *testing.T) {
 	store, pool := newRecordingStore(t, 1)
 	repo := repository.NewGormUserRepository(store)
 	if err := repo.Update(tenantCtx(), &domain.User{
-		ID: "u1", TenantID: "t_other", DisplayName: "n", Status: "active",
+		ID: "u1", TenantID: "t_lock", DisplayName: "n", Status: "active",
 		CreatedAt: time.Unix(1, 0), UpdatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("update: %v", err)
@@ -175,7 +175,7 @@ func TestGormOrgRepositoryUpdateWritesOnlyOwnedColumns(t *testing.T) {
 	store, pool := newRecordingStore(t, 1)
 	repo := repository.NewGormOrgRepository(store, nil)
 	if err := repo.Update(tenantCtx(), &domain.Org{
-		ID: "o1", TenantID: "t_other", ParentID: "o0", Path: "/o0/o1", Name: "n",
+		ID: "o1", TenantID: "t_lock", ParentID: "o0", Path: "/o0/o1", Name: "n",
 		Code: "c", Status: "active", CreatedAt: time.Unix(1, 0), UpdatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("update: %v", err)
@@ -194,7 +194,7 @@ func TestGormSCIMGroupUpdateUsesAtomicVersionCAS(t *testing.T) {
 	store, pool := newRecordingStore(t, 1)
 	repo := repository.NewGormSCIMGroupRepository(store)
 	// 回读在替身池下失败是预期；此处只关心写语句的形状。
-	_ = repo.Update(tenantCtx(), &domain.SCIMGroup{ID: "g1", DisplayName: "n", Version: 3})
+	_ = repo.Update(tenantCtx(), &domain.SCIMGroup{ID: "g1", TenantID: "t_lock", DisplayName: "n", Version: 3})
 	queries := pool.updates()
 	if len(queries) != 1 {
 		t.Fatalf("expected exactly one UPDATE, got %v", queries)
@@ -210,7 +210,7 @@ func TestGormSCIMGroupUpdateUsesAtomicVersionCAS(t *testing.T) {
 func TestGormSCIMGroupUpdateReportsVersionConflict(t *testing.T) {
 	store, _ := newRecordingStore(t, 0)
 	repo := repository.NewGormSCIMGroupRepository(store)
-	err := repo.Update(tenantCtx(), &domain.SCIMGroup{ID: "g1", DisplayName: "n", Version: 3})
+	err := repo.Update(tenantCtx(), &domain.SCIMGroup{ID: "g1", TenantID: "t_lock", DisplayName: "n", Version: 3})
 	if !errorsIsVersionConflict(err) {
 		t.Fatalf("expected ErrVersionConflict, got %v", err)
 	}

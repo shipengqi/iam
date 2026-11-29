@@ -17,10 +17,10 @@ import (
 // Config 的加解密与 JSONB 序列化由实现独占：调用方传入/读出的都是明文 JSON 文本。
 type IdentityProviderRepository interface {
 	Create(ctx context.Context, provider *domain.IdentityProvider) error
-	Get(ctx context.Context, tenantID, key string) (*domain.IdentityProvider, error)
-	List(ctx context.Context, tenantID string) ([]domain.IdentityProvider, error)
-	Update(ctx context.Context, tenantID, key string, name, config, status string) error
-	Delete(ctx context.Context, tenantID, key string) error
+	Get(ctx context.Context, key string) (*domain.IdentityProvider, error)
+	List(ctx context.Context) ([]domain.IdentityProvider, error)
+	Update(ctx context.Context, key string, name, config, status string) error
+	Delete(ctx context.Context, key string) error
 }
 
 type GormIdentityProviderRepository struct{ store *db.Store }
@@ -49,7 +49,10 @@ func decodeIdPConfig(stored string) (string, error) {
 }
 
 func (r *GormIdentityProviderRepository) Create(ctx context.Context, provider *domain.IdentityProvider) error {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, provider.TenantID), r.store)
+	if _, err := tenantForDeclared(ctx, provider.TenantID); err != nil {
+		return err
+	}
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
@@ -63,8 +66,8 @@ func (r *GormIdentityProviderRepository) Create(ctx context.Context, provider *d
 	return scoped.Create(&record).Error
 }
 
-func (r *GormIdentityProviderRepository) Get(ctx context.Context, tenantID, key string) (*domain.IdentityProvider, error) {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormIdentityProviderRepository) Get(ctx context.Context, key string) (*domain.IdentityProvider, error) {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -82,8 +85,8 @@ func (r *GormIdentityProviderRepository) Get(ctx context.Context, tenantID, key 
 	return &provider, nil
 }
 
-func (r *GormIdentityProviderRepository) List(ctx context.Context, tenantID string) ([]domain.IdentityProvider, error) {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormIdentityProviderRepository) List(ctx context.Context) ([]domain.IdentityProvider, error) {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +102,8 @@ func (r *GormIdentityProviderRepository) List(ctx context.Context, tenantID stri
 	return providers, nil
 }
 
-func (r *GormIdentityProviderRepository) Update(ctx context.Context, tenantID, key, name, config, status string) error {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormIdentityProviderRepository) Update(ctx context.Context, key, name, config, status string) error {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
@@ -121,8 +124,8 @@ func (r *GormIdentityProviderRepository) Update(ctx context.Context, tenantID, k
 	return scoped.Model(&domain.IdentityProvider{}).Where(&domain.IdentityProvider{Key: key}).Updates(updates).Error
 }
 
-func (r *GormIdentityProviderRepository) Delete(ctx context.Context, tenantID, key string) error {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormIdentityProviderRepository) Delete(ctx context.Context, key string) error {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}

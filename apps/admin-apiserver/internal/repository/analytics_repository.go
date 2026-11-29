@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -13,12 +12,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// ErrTenantRequired 表示聚合查询缺少租户上下文。
-var ErrTenantRequired = errors.New("repository: tenant id is required")
-
 // AnalyticsRepository 提供租户运营数据的只读聚合。
+// 租户只来自 ctx，方法不接收 tenantID，避免调用方覆盖已认证上下文。
 type AnalyticsRepository interface {
-	Overview(ctx context.Context, tenantID string, days int) (*domain.AnalyticsOverview, error)
+	Overview(ctx context.Context, days int) (*domain.AnalyticsOverview, error)
 }
 
 type GormAnalyticsRepository struct {
@@ -32,13 +29,18 @@ func NewGormAnalyticsRepository(store *db.Store) *GormAnalyticsRepository {
 var _ AnalyticsRepository = (*GormAnalyticsRepository)(nil)
 
 // scoped 返回带租户条件的句柄；Store 保证其链式调用各自隔离，可安全复用。
-func (r *GormAnalyticsRepository) scoped(ctx context.Context, tenantID string) (*gorm.DB, error) {
-	return db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormAnalyticsRepository) scoped(ctx context.Context) (*gorm.DB, error) {
+	return db.QueryTenant(ctx, r.store)
 }
 
-func (r *GormAnalyticsRepository) Overview(ctx context.Context, tenantID string, days int) (*domain.AnalyticsOverview, error) {
+func (r *GormAnalyticsRepository) Overview(ctx context.Context, days int) (*domain.AnalyticsOverview, error) {
+	// 聚合结果需要回填租户；只从 ctx 解析，系统调用（空租户）同样 fail-closed。
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
-		return nil, ErrTenantRequired
+		return nil, db.ErrTenantContextMissing
 	}
 	if days <= 0 || days > 90 {
 		days = 7
@@ -50,7 +52,7 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, tenantID string,
 	}
 
 	count := func(model any, conds ...any) (int64, error) {
-		s, err := r.scoped(ctx, tenantID)
+		s, err := r.scoped(ctx)
 		if err != nil {
 			return 0, err
 		}
@@ -82,7 +84,7 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, tenantID string,
 	overview.Users.Total, overview.Users.Active, overview.Users.MFAEnabled = total, active, mfa
 	overview.Identity.SCIMTokensActive = tokens
 
-	s, err := r.scoped(ctx, tenantID)
+	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +94,7 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, tenantID string,
 	}
 	overview.Users.PasskeyUsers = int64(len(passkeyUsers))
 
-	s, err = r.scoped(ctx, tenantID)
+	s, err = r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +110,7 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, tenantID string,
 		overview.Identity.ByProvider[row.Provider] = row.Count
 	}
 
-	s, err = r.scoped(ctx, tenantID)
+	s, err = r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}

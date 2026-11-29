@@ -10,7 +10,8 @@ import (
 )
 
 // GormTenantRepository 实现 TenantRepository。
-// 租户管理属于平台级操作：统一经 System("tenant-management") 豁免，原因可审计。
+// 租户管理操作的对象是 tenants 表本身，表内没有可用的 tenant_id 过滤维度，
+// 因此统一经 System("tenant-management") 豁免；原因显式可审计，且仅限本平台级仓储。
 type GormTenantRepository struct {
 	store *db.Store
 }
@@ -19,6 +20,7 @@ func NewGormTenantRepository(store *db.Store) *GormTenantRepository {
 	return &GormTenantRepository{store: store}
 }
 
+// handle 返回平台级句柄：tenants 表是租户元数据本身，不能也不应带 tenant_id 条件。
 func (r *GormTenantRepository) handle(ctx context.Context) (*gorm.DB, error) {
 	spec, err := db.System("tenant-management")
 	if err != nil {

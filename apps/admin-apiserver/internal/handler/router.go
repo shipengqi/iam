@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -114,50 +115,51 @@ func (r *Router) register() {
 	r.engine.PUT("/api/v1/tenants/:id/config", r.updateTenantConfig)
 
 	// 组织管理（租户级，必须携带 X-Tenant-ID 头）
-	r.engine.POST("/api/v1/orgs", r.createOrg)
-	r.engine.GET("/api/v1/orgs", r.listOrgs)
-	r.engine.GET("/api/v1/orgs/:id", r.getOrg)
-	r.engine.PATCH("/api/v1/orgs/:id/move", r.moveOrg)
-	r.engine.GET("/api/v1/orgs/:id/descendants", r.descendantsOrg)
-	r.engine.DELETE("/api/v1/orgs/:id", r.deleteOrg)
+	scoped := r.engine.Group("", tenantMiddleware(r))
+	scoped.POST("/api/v1/orgs", r.createOrg)
+	scoped.GET("/api/v1/orgs", r.listOrgs)
+	scoped.GET("/api/v1/orgs/:id", r.getOrg)
+	scoped.PATCH("/api/v1/orgs/:id/move", r.moveOrg)
+	scoped.GET("/api/v1/orgs/:id/descendants", r.descendantsOrg)
+	scoped.DELETE("/api/v1/orgs/:id", r.deleteOrg)
 
 	// 用户管理（租户级）
-	r.engine.POST("/api/v1/users", r.createUser)
-	r.engine.GET("/api/v1/users", r.listUsers)
-	r.engine.GET("/api/v1/users/:id", r.getUser)
-	r.engine.PATCH("/api/v1/users/:id", r.updateUser)
-	r.engine.PATCH("/api/v1/users/:id/status", r.setUserStatus)
-	r.engine.POST("/api/v1/users/:id/unlock", r.unlockUser)
-	r.engine.DELETE("/api/v1/users/:id", r.deleteUser)
-	r.engine.POST("/api/v1/users/:id/password", r.changeUserPassword)
-	r.engine.PATCH("/api/v1/users/:id/phone", r.bindUserPhone)
-	r.engine.PATCH("/api/v1/users/:id/email", r.bindUserEmail)
-	r.engine.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
-	r.engine.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
-	r.engine.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
+	scoped.POST("/api/v1/users", r.createUser)
+	scoped.GET("/api/v1/users", r.listUsers)
+	scoped.GET("/api/v1/users/:id", r.getUser)
+	scoped.PATCH("/api/v1/users/:id", r.updateUser)
+	scoped.PATCH("/api/v1/users/:id/status", r.setUserStatus)
+	scoped.POST("/api/v1/users/:id/unlock", r.unlockUser)
+	scoped.DELETE("/api/v1/users/:id", r.deleteUser)
+	scoped.POST("/api/v1/users/:id/password", r.changeUserPassword)
+	scoped.PATCH("/api/v1/users/:id/phone", r.bindUserPhone)
+	scoped.PATCH("/api/v1/users/:id/email", r.bindUserEmail)
+	scoped.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
+	scoped.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
+	scoped.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
 
 	// 外部 IdP 配置与 SCIM Token（租户级）
-	r.engine.POST("/api/v1/identity-providers", r.createIdP)
-	r.engine.GET("/api/v1/identity-providers", r.listIdPs)
-	r.engine.PUT("/api/v1/identity-providers/:key", r.updateIdP)
-	r.engine.DELETE("/api/v1/identity-providers/:key", r.deleteIdP)
-	r.engine.POST("/api/v1/scim-tokens", r.createSCIMToken)
-	r.engine.GET("/api/v1/scim-tokens", r.listSCIMTokens)
-	r.engine.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)
+	scoped.POST("/api/v1/identity-providers", r.createIdP)
+	scoped.GET("/api/v1/identity-providers", r.listIdPs)
+	scoped.PUT("/api/v1/identity-providers/:key", r.updateIdP)
+	scoped.DELETE("/api/v1/identity-providers/:key", r.deleteIdP)
+	scoped.POST("/api/v1/scim-tokens", r.createSCIMToken)
+	scoped.GET("/api/v1/scim-tokens", r.listSCIMTokens)
+	scoped.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)
 
 	// ABAC 策略管理（租户级）
-	r.engine.POST("/api/v1/abac-policies", r.createABACPolicy)
-	r.engine.GET("/api/v1/abac-policies", r.listABACPolicies)
-	r.engine.GET("/api/v1/abac-policies/:id", r.getABACPolicy)
-	r.engine.PUT("/api/v1/abac-policies/:id", r.updateABACPolicy)
-	r.engine.DELETE("/api/v1/abac-policies/:id", r.deleteABACPolicy)
+	scoped.POST("/api/v1/abac-policies", r.createABACPolicy)
+	scoped.GET("/api/v1/abac-policies", r.listABACPolicies)
+	scoped.GET("/api/v1/abac-policies/:id", r.getABACPolicy)
+	scoped.PUT("/api/v1/abac-policies/:id", r.updateABACPolicy)
+	scoped.DELETE("/api/v1/abac-policies/:id", r.deleteABACPolicy)
 
 	// 运营分析（租户级）
-	r.engine.GET("/api/v1/analytics/overview", r.analyticsOverview)
+	scoped.GET("/api/v1/analytics/overview", r.analyticsOverview)
 }
 
-// tenantContext 解析租户上下文：鉴权中间件注入的 tid 优先，
-// 未启用鉴权时兼容 X-Tenant-ID 头（本地/测试直连）。
+// tenantContext 是管理面唯一的租户兜底入口：已认证上下文优先，
+// 未启用鉴权时兼容 X-Tenant-ID 头。解析失败一律 fail-closed。
 func (r *Router) tenantContext(req *http.Request) (context.Context, error) {
 	if _, ok := domain.TenantIDFromContext(req.Context()); ok {
 		return req.Context(), nil
@@ -166,7 +168,26 @@ func (r *Router) tenantContext(req *http.Request) (context.Context, error) {
 	if tid == "" {
 		return nil, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
 	}
-	return domain.WithTenant(req.Context(), tid), nil
+	ctx := domain.WithTenant(req.Context(), tid)
+	if _, err := db.ResolveTenant(ctx); err != nil {
+		// 无法确认可信租户时拒绝请求，不降级、不放行。
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "tenant context unavailable", nil)
+	}
+	return ctx, nil
+}
+
+// tenantMiddleware 把 tenantContext 的结果写回请求上下文，作为租户级路由的统一入口。
+func tenantMiddleware(r *Router) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, err := r.tenantContext(c.Request)
+		if err != nil {
+			response.Fail(c.Writer, err)
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
 }
 
 func decodeJSON(r *http.Request, dst any) error {

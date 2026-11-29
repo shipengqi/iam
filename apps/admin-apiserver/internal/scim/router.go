@@ -74,7 +74,7 @@ func (r *Router) authenticate() gin.HandlerFunc {
 			ctx = domain.WithUser(ctx, *record.UserID)
 		}
 		c.Request = c.Request.WithContext(ctx)
-		_ = r.tokens.Touch(ctx, record.TenantID, record.ID)
+		_ = r.tokens.Touch(ctx, record.ID)
 		c.Next()
 	}
 }

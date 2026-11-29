@@ -44,6 +44,9 @@ func (r *GormABACPolicyStore) scoped(ctx context.Context) (*gorm.DB, error) {
 }
 
 func (r *GormABACPolicyStore) Create(ctx context.Context, policy *domain.ABACPolicy) error {
+	if _, err := tenantForDeclared(ctx, policy.TenantID); err != nil {
+		return err
+	}
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -87,6 +90,9 @@ func (r *GormABACPolicyStore) Count(ctx context.Context) (int, error) {
 }
 
 func (r *GormABACPolicyStore) Update(ctx context.Context, policy *domain.ABACPolicy) error {
+	if _, err := tenantForDeclared(ctx, policy.TenantID); err != nil {
+		return err
+	}
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -108,8 +114,12 @@ func (r *GormABACPolicyStore) Delete(ctx context.Context, id string) error {
 }
 
 // LoadABACPolicies 把 JSON 条件树解析为 rbac.ABACPolicy，供 Enforcer 快照加载。
+// rbac 端口的 tenantID 只是快照键：必须与 ctx 租户一致，绝不用它覆盖 ctx。
 func (r *GormABACPolicyStore) LoadABACPolicies(ctx context.Context, tenantID string) ([]rbac.ABACPolicy, error) {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+	if _, err := tenantForDeclared(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}

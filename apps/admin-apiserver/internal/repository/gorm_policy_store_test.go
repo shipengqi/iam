@@ -102,7 +102,7 @@ func TestGormPolicyStoreIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx := context.Background()
+	ctx := domain.WithTenant(context.Background(), tenant.ID)
 	store := db.New(gdb)
 	ps := repository.NewGormPolicyStore(store)
 
@@ -126,7 +126,8 @@ func TestGormPolicyStoreIntegration(t *testing.T) {
 	if err != nil || hierarchy["viewer"] != "admin" {
 		t.Fatalf("hierarchy = %v, err = %v", hierarchy, err)
 	}
-	otherPolicies, err := ps.LoadPolicies(ctx, "t_other")
+	otherCtx := domain.WithTenant(context.Background(), "t_other")
+	otherPolicies, err := ps.LoadPolicies(otherCtx, "t_other")
 	if err != nil || len(otherPolicies) != 0 {
 		t.Fatalf("cross-tenant policies = %+v, err = %v", otherPolicies, err)
 	}

@@ -72,11 +72,12 @@ func TestABACPolicyRepositoryIntegration(t *testing.T) {
 	if !reflect.DeepEqual(wantCond, gotCond) {
 		t.Fatalf("condition roundtrip: want %v, got %v", wantCond, gotCond)
 	}
-	loaded, err := repo.LoadABACPolicies(context.Background(), "t_abac_int")
+	loaded, err := repo.LoadABACPolicies(ctx, "t_abac_int")
 	if err != nil || len(loaded) != 1 || loaded[0].Effect != "allow" || loaded[0].Conditions["attr"] != "resource.owner_id" {
 		t.Fatalf("load: %+v, err = %v", loaded, err)
 	}
-	other, err := repo.LoadABACPolicies(context.Background(), "t_abac_other")
+	otherCtx := domain.WithTenant(context.Background(), "t_abac_other")
+	other, err := repo.LoadABACPolicies(otherCtx, "t_abac_other")
 	if err != nil || len(other) != 0 {
 		t.Fatalf("cross-tenant load: %+v, err = %v", other, err)
 	}
@@ -87,7 +88,7 @@ func TestABACPolicyRepositoryIntegration(t *testing.T) {
 	if err := repo.Update(ctx, got); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	loaded, err = repo.LoadABACPolicies(context.Background(), "t_abac_int")
+	loaded, err = repo.LoadABACPolicies(ctx, "t_abac_int")
 	if err != nil || len(loaded) != 0 {
 		t.Fatalf("disabled policy should not load: %+v, err = %v", loaded, err)
 	}

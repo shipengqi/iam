@@ -15,8 +15,8 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 )
 
 type fakeTokenRepo struct{ token domain.SCIMToken }
@@ -40,12 +40,12 @@ func (f *fakeTokenRepo) GetByHash(ctx context.Context, hash string) (*domain.SCI
 	return nil, repository.ErrNotFound
 }
 
-func (f *fakeTokenRepo) List(ctx context.Context, tenantID string) ([]domain.SCIMToken, error) {
+func (f *fakeTokenRepo) List(ctx context.Context) ([]domain.SCIMToken, error) {
 	return []domain.SCIMToken{f.token}, nil
 }
 
-func (f *fakeTokenRepo) Revoke(ctx context.Context, tenantID, id string) error { return nil }
-func (f *fakeTokenRepo) Touch(ctx context.Context, tenantID, id string) error  { return nil }
+func (f *fakeTokenRepo) Revoke(ctx context.Context, id string) error { return nil }
+func (f *fakeTokenRepo) Touch(ctx context.Context, id string) error  { return nil }
 
 func newSCIMRouter(t *testing.T) (*scim.Router, string) {
 	t.Helper()

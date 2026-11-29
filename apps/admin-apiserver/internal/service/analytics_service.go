@@ -5,6 +5,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -18,8 +19,8 @@ func NewAnalyticsService(repo repository.AnalyticsRepository) *AnalyticsService 
 }
 
 func (s *AnalyticsService) Overview(ctx context.Context, days int) (*domain.AnalyticsOverview, error) {
-	tenantID, ok := domain.TenantIDFromContext(ctx)
-	if !ok || tenantID == "" {
+	// 入口即 fail-closed：无租户上下文时返回 400，避免仓储层错误退化为 500。
+	if _, err := db.ResolveTenant(ctx); err != nil {
 		return nil, response.NewAPIError(response.CodeTenantMissing, "tenant context is required", nil)
 	}
 	if days < 1 || days > 90 {
@@ -28,5 +29,5 @@ func (s *AnalyticsService) Overview(ctx context.Context, days int) (*domain.Anal
 	if s == nil || s.repo == nil {
 		return nil, response.NewAPIError(response.CodeInternal, "analytics repository not configured", nil)
 	}
-	return s.repo.Overview(ctx, tenantID, days)
+	return s.repo.Overview(ctx, days)
 }

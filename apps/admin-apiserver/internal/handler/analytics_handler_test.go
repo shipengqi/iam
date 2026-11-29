@@ -19,8 +19,9 @@ type analyticsRepoStub struct {
 	days int
 }
 
-func (s *analyticsRepoStub) Overview(_ context.Context, tenantID string, days int) (*domain.AnalyticsOverview, error) {
+func (s *analyticsRepoStub) Overview(ctx context.Context, days int) (*domain.AnalyticsOverview, error) {
 	s.days = days
+	tenantID, _ := domain.TenantIDFromContext(ctx)
 	return &domain.AnalyticsOverview{TenantID: tenantID, WindowDays: days, Users: domain.AnalyticsUserStats{Total: 3}}, nil
 }
 

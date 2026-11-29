@@ -49,7 +49,7 @@ func (f *fakeIDPRepo) plaintext(key string) (string, error) {
 	return secret.Decrypt(stored)
 }
 
-func (f *fakeIDPRepo) Get(ctx context.Context, tenantID, key string) (*domain.IdentityProvider, error) {
+func (f *fakeIDPRepo) Get(ctx context.Context, key string) (*domain.IdentityProvider, error) {
 	p, ok := f.providers[key]
 	if !ok {
 		return nil, repository.ErrNotFound
@@ -63,10 +63,10 @@ func (f *fakeIDPRepo) Get(ctx context.Context, tenantID, key string) (*domain.Id
 	return &copy, nil
 }
 
-func (f *fakeIDPRepo) List(ctx context.Context, tenantID string) ([]domain.IdentityProvider, error) {
+func (f *fakeIDPRepo) List(ctx context.Context) ([]domain.IdentityProvider, error) {
 	out := make([]domain.IdentityProvider, 0, len(f.providers))
 	for key := range f.providers {
-		provider, err := f.Get(ctx, tenantID, key)
+		provider, err := f.Get(ctx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -75,7 +75,7 @@ func (f *fakeIDPRepo) List(ctx context.Context, tenantID string) ([]domain.Ident
 	return out, nil
 }
 
-func (f *fakeIDPRepo) Update(ctx context.Context, tenantID, key, name, config, status string) error {
+func (f *fakeIDPRepo) Update(ctx context.Context, key, name, config, status string) error {
 	p, ok := f.providers[key]
 	if !ok {
 		return repository.ErrNotFound
@@ -97,7 +97,7 @@ func (f *fakeIDPRepo) Update(ctx context.Context, tenantID, key, name, config, s
 	return nil
 }
 
-func (f *fakeIDPRepo) Delete(ctx context.Context, tenantID, key string) error {
+func (f *fakeIDPRepo) Delete(ctx context.Context, key string) error {
 	delete(f.providers, key)
 	delete(f.stored, key)
 	return nil
@@ -122,7 +122,7 @@ func (f *fakeSCIMTokenRepo) GetByHash(ctx context.Context, hash string) (*domain
 	return nil, repository.ErrNotFound
 }
 
-func (f *fakeSCIMTokenRepo) List(ctx context.Context, tenantID string) ([]domain.SCIMToken, error) {
+func (f *fakeSCIMTokenRepo) List(ctx context.Context) ([]domain.SCIMToken, error) {
 	out := make([]domain.SCIMToken, 0, len(f.tokens))
 	for _, token := range f.tokens {
 		out = append(out, *token)
@@ -130,7 +130,7 @@ func (f *fakeSCIMTokenRepo) List(ctx context.Context, tenantID string) ([]domain
 	return out, nil
 }
 
-func (f *fakeSCIMTokenRepo) Revoke(ctx context.Context, tenantID, id string) error {
+func (f *fakeSCIMTokenRepo) Revoke(ctx context.Context, id string) error {
 	token, ok := f.tokens[id]
 	if !ok {
 		return errors.New("not found")
@@ -140,7 +140,7 @@ func (f *fakeSCIMTokenRepo) Revoke(ctx context.Context, tenantID, id string) err
 	return nil
 }
 
-func (f *fakeSCIMTokenRepo) Touch(ctx context.Context, tenantID, id string) error { return nil }
+func (f *fakeSCIMTokenRepo) Touch(ctx context.Context, id string) error { return nil }
 
 func newFederationConfigRouter(t *testing.T) (http.Handler, *fakeIDPRepo, *fakeSCIMTokenRepo) {
 	t.Helper()

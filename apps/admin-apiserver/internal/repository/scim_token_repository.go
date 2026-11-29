@@ -14,9 +14,9 @@ import (
 type SCIMTokenRepository interface {
 	Create(ctx context.Context, token *domain.SCIMToken) error
 	GetByHash(ctx context.Context, hash string) (*domain.SCIMToken, error)
-	List(ctx context.Context, tenantID string) ([]domain.SCIMToken, error)
-	Revoke(ctx context.Context, tenantID, id string) error
-	Touch(ctx context.Context, tenantID, id string) error
+	List(ctx context.Context) ([]domain.SCIMToken, error)
+	Revoke(ctx context.Context, id string) error
+	Touch(ctx context.Context, id string) error
 }
 
 type GormSCIMTokenRepository struct{ store *db.Store }
@@ -26,14 +26,18 @@ func NewGormSCIMTokenRepository(store *db.Store) *GormSCIMTokenRepository {
 }
 
 func (r *GormSCIMTokenRepository) Create(ctx context.Context, token *domain.SCIMToken) error {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, token.TenantID), r.store)
+	if _, err := tenantForDeclared(ctx, token.TenantID); err != nil {
+		return err
+	}
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
 	return scoped.Create(token).Error
 }
 
-// GetByHash：此时租户尚未从 Token 解析出来，走带原因的系统豁免 seam。
+// GetByHash：此时租户尚未从 Token 解析出来，必须跨租户按哈希查找，
+// 是 db.System 豁免的合法场景；查到记录后由调用方把 record.TenantID 写入 ctx。
 func (r *GormSCIMTokenRepository) GetByHash(ctx context.Context, hash string) (*domain.SCIMToken, error) {
 	spec, err := db.System("scim-token-auth")
 	if err != nil {
@@ -51,8 +55,8 @@ func (r *GormSCIMTokenRepository) GetByHash(ctx context.Context, hash string) (*
 	return &token, err
 }
 
-func (r *GormSCIMTokenRepository) List(ctx context.Context, tenantID string) ([]domain.SCIMToken, error) {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormSCIMTokenRepository) List(ctx context.Context) ([]domain.SCIMToken, error) {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +65,8 @@ func (r *GormSCIMTokenRepository) List(ctx context.Context, tenantID string) ([]
 	return tokens, err
 }
 
-func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, tenantID, id string) error {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, id string) error {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
@@ -70,8 +74,8 @@ func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, tenantID, id strin
 		Update("revoked_at", time.Now().UTC()).Error
 }
 
-func (r *GormSCIMTokenRepository) Touch(ctx context.Context, tenantID, id string) error {
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func (r *GormSCIMTokenRepository) Touch(ctx context.Context, id string) error {
+	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}

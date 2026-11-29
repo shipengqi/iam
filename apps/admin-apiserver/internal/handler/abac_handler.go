@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -86,6 +87,11 @@ func (r *Router) createABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
 	var in abacPolicyInput
 	if err := decodeJSON(c.Request, &in); err != nil {
 		response.Fail(c.Writer, err)
@@ -102,7 +108,7 @@ func (r *Router) createABACPolicy(c *gin.Context) {
 	}
 	now := time.Now().UTC()
 	policy := &domain.ABACPolicy{
-		ID: "abac_" + randomToken(12), TenantID: tenantFromContext(ctx),
+		ID: "abac_" + randomToken(12), TenantID: tenantID,
 		Name: strings.TrimSpace(in.Name), Effect: in.Effect,
 		Resource: strings.TrimSpace(in.Resource), Action: strings.TrimSpace(in.Action),
 		ConditionJSON: string(conditions), Priority: in.Priority, Enabled: enabled,

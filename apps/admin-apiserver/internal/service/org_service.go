@@ -7,8 +7,9 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository/orgpath"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // OrgService 处理组织树业务逻辑。
@@ -56,9 +57,13 @@ func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.
 	}
 
 	now := time.Now().UTC()
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	org := &domain.Org{
 		ID:        orgpath.LastID(path),
-		TenantID:  tenantFromContext(ctx),
+		TenantID:  tenantID,
 		ParentID:  input.ParentID,
 		Path:      path,
 		Name:      name,
@@ -190,10 +195,4 @@ type OrgCreateInput struct {
 	Name      string `json:"name"`
 	Code      string `json:"code"`
 	SortOrder int    `json:"sort_order,omitempty"`
-}
-
-func tenantFromContext(ctx context.Context) string {
-	// Service 层由 Handler 保证租户上下文存在；此处防御性读取。
-	tid, _ := domain.TenantIDFromContext(ctx)
-	return tid
 }

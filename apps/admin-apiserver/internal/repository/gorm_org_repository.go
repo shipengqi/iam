@@ -30,6 +30,9 @@ func (r *GormOrgRepository) scoped(ctx context.Context) (*gorm.DB, error) {
 }
 
 func (r *GormOrgRepository) Create(ctx context.Context, org *domain.Org) error {
+	if _, err := tenantForDeclared(ctx, org.TenantID); err != nil {
+		return err
+	}
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -133,6 +136,9 @@ func (r *GormOrgRepository) CountChildren(ctx context.Context, path string) (int
 // orgs 表无 version 列，用字段级 Updates(map) 取代整体 Save：
 // stale 实体不会改写 id / tenant_id / created_at，也不会因主键缺失被 upsert 出新节点。
 func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
+	if _, err := tenantForDeclared(ctx, org.TenantID); err != nil {
+		return err
+	}
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err

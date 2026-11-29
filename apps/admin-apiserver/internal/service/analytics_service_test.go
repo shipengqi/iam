@@ -15,7 +15,8 @@ type fakeAnalyticsRepo struct {
 	called   bool
 }
 
-func (f *fakeAnalyticsRepo) Overview(_ context.Context, tenantID string, days int) (*domain.AnalyticsOverview, error) {
+func (f *fakeAnalyticsRepo) Overview(ctx context.Context, days int) (*domain.AnalyticsOverview, error) {
+	tenantID, _ := domain.TenantIDFromContext(ctx)
 	f.tenantID, f.days, f.called = tenantID, days, true
 	return &domain.AnalyticsOverview{TenantID: tenantID, WindowDays: days}, nil
 }

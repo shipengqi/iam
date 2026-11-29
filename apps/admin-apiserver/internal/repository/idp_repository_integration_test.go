@@ -78,17 +78,17 @@ func TestIdentityProviderRepositoryIntegration(t *testing.T) {
 		t.Fatalf("stored ciphertext must decrypt to plaintext: %v", err)
 	}
 
-	got, err := repo.Get(ctx, "t_idp", "corp")
+	got, err := repo.Get(ctx, "corp")
 	if err != nil || got.Config != plain {
 		t.Fatalf("get must return plaintext config: %+v %v", got, err)
 	}
-	list, err := repo.List(ctx, "t_idp")
+	list, err := repo.List(ctx)
 	if err != nil || len(list) != 1 || list[0].Config != plain {
 		t.Fatalf("list must return plaintext config: %+v %v", list, err)
 	}
 
 	updated := `{"jit_provisioning":true,"oidc":{"issuer":"https://idp2.example.com","client_id":"cid","client_secret":"rotated"}}`
-	if err := repo.Update(ctx, "t_idp", "corp", "", updated, ""); err != nil {
+	if err := repo.Update(ctx, "corp", "", updated, ""); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	if err := gdb.Raw(`SELECT config::text FROM identity_providers WHERE id = ?`, provider.ID).Scan(&stored).Error; err != nil {

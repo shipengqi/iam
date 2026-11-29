@@ -50,17 +50,18 @@ func TestSCIMTokenRepositoryIntegration(t *testing.T) {
 	_ = gdb.Exec(`DELETE FROM scim_tokens WHERE id = 'scimt_integration'`).Error
 	defer func() { _ = gdb.Exec(`DELETE FROM scim_tokens WHERE id = 'scimt_integration'`).Error }()
 
-	if err := repo.Create(context.Background(), token); err != nil {
+	ctx := domain.WithTenant(context.Background(), "t_test")
+	if err := repo.Create(ctx, token); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	got, err := repo.GetByHash(context.Background(), hash)
 	if err != nil || got.TenantID != "t_test" {
 		t.Fatalf("get: %+v %v", got, err)
 	}
-	if err := repo.Touch(context.Background(), "t_test", token.ID); err != nil {
+	if err := repo.Touch(ctx, token.ID); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
-	if err := repo.Revoke(context.Background(), "t_test", token.ID); err != nil {
+	if err := repo.Revoke(ctx, token.ID); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	if _, err := repo.GetByHash(context.Background(), hash); err != repository.ErrNotFound {

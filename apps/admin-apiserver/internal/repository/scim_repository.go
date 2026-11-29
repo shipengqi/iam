@@ -61,6 +61,9 @@ func (r *GormSCIMGroupRepository) scoped(ctx context.Context) (*gorm.DB, error) 
 }
 
 func (r *GormSCIMGroupRepository) Create(ctx context.Context, group *domain.SCIMGroup) error {
+	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
+		return err
+	}
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -123,6 +126,9 @@ func (r *GormSCIMGroupRepository) Count(ctx context.Context) (int, error) {
 // 两步都在同一条 UPDATE 内完成——不再「读出来 +1 再绝对写」，并发写不会互相覆盖版本。
 // 版本不匹配返回 409（ErrVersionConflict），与 If-Match 语义一致。
 func (r *GormSCIMGroupRepository) Update(ctx context.Context, group *domain.SCIMGroup) error {
+	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
+		return err
+	}
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -291,6 +297,9 @@ func (r *GormSCIMUserExtRepository) GetByExternalID(ctx context.Context, externa
 //     这里补建，保持原先 PUT 自动建 ext 的行为；
 //   - 行存在：说明版本已过期（并发写），返回 409。
 func (r *GormSCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUserExt) error {
+	if _, err := tenantForDeclared(ctx, ext.TenantID); err != nil {
+		return err
+	}
 	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err

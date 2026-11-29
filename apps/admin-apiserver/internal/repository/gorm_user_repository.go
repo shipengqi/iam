@@ -19,6 +19,9 @@ func (r *GormUserRepository) scoped(ctx context.Context) (*gorm.DB, error) {
 }
 
 func (r *GormUserRepository) Create(ctx context.Context, u *domain.User) error {
+	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
+		return err
+	}
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -103,6 +106,9 @@ func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset
 // 显式 map 保留零值写入（如清空 avatar_url、locked_until=nil），不受 GORM
 // Updates(struct) 跳过零值的影响。
 func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
+	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
+		return err
+	}
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err
