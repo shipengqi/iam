@@ -17,7 +17,7 @@
 
 - **Go 1.27**，Go workspace（`go.work`）管理 9 个模块。
 - **HTTP 框架**：gin-gonic/gin v1.12.0。`gin.Engine` 实现 `http.Handler`，各 Router 的 `ServeHTTP` 委托给 engine。
-- **数据库**：Postgres 18（pgvector）+ MySQL 26.10，**双方言迁移脚本均已实机验证**（`migrations/postgres`、`migrations/mysql`，当前 21 张业务表，含 000012 jwks_keys）。
+- **数据库**：Postgres 18（pgvector）+ MySQL 26.10，**双方言迁移脚本均已实机验证**（`migrations/postgres`、`migrations/mysql`，当前 21 张业务表；迁移已到 000015，含 jwks_keys 持久化、唯一索引排除软删行与空字符串）。
 - **缓存/会话**：Redis 7（验证码、限流锁定、SSO Session、MFA）。
 - **核心依赖（均经 GitHub 调研选定）**：
 
@@ -827,3 +827,9 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | ABAC 条件引擎与决策 | `packages/go/rbac/abac.go` |
 | ABAC 存储 / 中间件 / 端点 | `apps/admin-apiserver/internal/repository/{abac_repository,memory_abac_repository}.go`、`internal/auth/rbac_middleware.go`、`internal/handler/abac_handler.go` |
 | M3 E2E 测试 | `scripts/e2e-m3.sh`、`apps/auth-service/internal/{webauthn,federation}/e2e_test.go`、`apps/auth-service/internal/federation/social_cn_e2e_test.go`、`apps/admin-apiserver/internal/scim/e2e_test.go` |
+| 代码体检与修复记录 | `docs/CODE-REVIEW-2026-11-29.md`（两轮：阻塞项 + 遗留项，含反向验证证据） |
+| 登录锁定原子化（多实例） | `apps/auth-service/internal/lockout/{lockout,redis_store}.go`（`AtomicStore` + Lua：`CheckAndReset` / `RecordAndLock`） |
+| 唯一索引排除软删行 | `migrations/{postgres,mysql}/000014_unique_exclude_soft_deleted.*`（PG 部分索引 / MySQL 生成列） |
+| 唯一键排除空字符串 | `migrations/{postgres,mysql}/000015_unique_exclude_empty_keys.*`（JIT 开户无手机号/邮箱时可共存） |
+| console RBAC live 数据 | `apps/console-web/src/api.ts`（`loadRoles/loadPermissions/loadBindings`）、`http-write-port.ts`（权限 code→id 映射） |
+| seed 幂等 / 绑定跨租户校验 | `apps/admin-apiserver/internal/seed/seed.go`（回读真实 ID）、`internal/service/rbac_admin_service.go`（`SetEntityLookup`） |

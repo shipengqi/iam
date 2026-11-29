@@ -11,13 +11,33 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
+// VersionBumper 原子递增租户策略版本并广播失效事件。
+// 由 policychange.Service 实现；单测可用计数替身。
+type VersionBumper interface {
+	Bump(ctx context.Context, tenantID string, affected ...string) (int64, error)
+}
+
 // TenantService 处理租户业务逻辑。
 type TenantService struct {
-	repo repository.TenantRepository
+	repo  repository.TenantRepository
+	bumper VersionBumper
 }
 
 func NewTenantService(repo repository.TenantRepository) *TenantService {
 	return &TenantService{repo: repo}
+}
+
+// SetVersionBumper 注入策略变更编排。未注入时 bumpVersion 回退到仓储的原子递增，
+// 但不会广播 MQ——生产必须由 main 注入 policychange.Service 以保证多实例失效。
+func (s *TenantService) SetVersionBumper(b VersionBumper) { s.bumper = b }
+
+// bumpVersion 是版本递增的唯一入口。优先走 policychange（原子递增 + MQ 广播），
+// 未注入时降级到仓储的原子递增（仍避免读-改-写竞态，只是没有跨实例广播）。
+func (s *TenantService) bumpVersion(ctx context.Context, tenantID string) (int64, error) {
+	if s.bumper != nil {
+		return s.bumper.Bump(ctx, tenantID)
+	}
+	return s.repo.BumpPolicyVersion(ctx, tenantID)
 }
 
 var (
@@ -122,6 +142,7 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 	if err != nil {
 		return nil, err
 	}
+	regionChanged := false
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
 		if name == "" {
@@ -139,9 +160,7 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 		}
 		if region != t.Region {
 			t.Region = region
-			// 地域变化必须递增版本：这是 auth 准入缓存失效的主要手段。
-			// 生效延迟 = 下一次 Admit 的 version 查询间隔；对账失败退化到 30s TTL（最终一致）。
-			t.PolicyVersion++
+			regionChanged = true
 		}
 	}
 	if input.Status != nil {
@@ -153,6 +172,16 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 	t.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, t); err != nil {
 		return nil, err
+	}
+	// 地域变化：业务字段落库后原子递增版本并广播，让 auth 侧 version 对账
+	// 与 MQ 失效都能立即发现。用 bumpVersion 而非 stale 的 t.PolicyVersion++，
+	// 避免与并发策略变更互相覆盖。回读新版本写入返回值，供调用方断言。
+	if regionChanged {
+		v, err := s.bumpVersion(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		t.PolicyVersion = v
 	}
 	return t, nil
 }
@@ -201,9 +230,14 @@ func (s *TenantService) UpdateConfig(ctx context.Context, id string, cfg domain.
 	t.AuthPolicy = authJSON
 	t.PasswordPolicy = pwJSON
 	t.LoginPolicy = loginJSON
-	t.PolicyVersion++ // 策略变更递增，触发 MQ 广播与 L1 缓存失效
 	t.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, t); err != nil {
+		return nil, err
+	}
+	// 策略变更：业务字段落库后原子递增版本 + 广播 policy.changed，触发各 auth
+	// 实例重载快照与 L1 缓存失效。此前 t.PolicyVersion++ 是读-改-写（会回退并发
+	// 递增），且注释谎称发 MQ 实际未发——现由 bumpVersion 统一收口。
+	if _, err := s.bumpVersion(ctx, id); err != nil {
 		return nil, err
 	}
 	return &cfg, nil

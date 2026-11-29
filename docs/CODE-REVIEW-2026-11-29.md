@@ -179,3 +179,33 @@
 
 ### 最终状态
 体检报告 🔴🔴 P0 + 2×🔴 + 7×🟠 中，**除明确列出的遗留项外全部修复并验证**。质量门禁从 ❌ 打回 转为 ✅ 有条件通过（条件：真库集成测试需在 CI 补跑；遗留项按优先级排期）。
+
+---
+
+## 六、遗留项修复（2026-11-29 晚第二轮，同日完成）
+
+首轮报告第 163–168 行列出的 6 项遗留，本轮逐项关闭（aud 项经评估决定维持现状，理由见下）。所有关键修复都做了反向验证（临时改回旧逻辑 → 测试变红 → 逐字节恢复）。
+
+| # | 遗留项 | 本轮处置 | 验证 |
+|---|---|---|---|
+| 1 | aud 未校验 | **维持现状**：token 的 aud=client_id（非 issuer），6 个生产调用点无「期望 RP」上下文，验签端 `KeyManager` 无 client 注册表；签名私钥不出 auth-service、iss 已严格校验、tid 与请求租户一致性已检查。强行传参会污染 6 调用点+2 port 且多为传空值，属过度设计。源码注释已留痕，重开条件见分析 | 无代码改动；决策记录在源码 `oidc/verify.go` 与本表 |
+| 2 | console roles/permissions 仍 demo，live 写带 demo ID → 404 | api.ts 新增 `loadRoles/loadPermissions/loadBindings`，登录后从后端加载真实数据替换 demo；`origins.ts` 三集合来源如实标记；`Role.permissions` 对外保持 code 语义，HTTP 写 adapter 新增 code→permission_id 映射（根除 code/id 错配） | console 单测 29/29（含新增映射用例）；反向验证去映射 → 用例变红；typecheck + build 通过 |
+| 3 | lockout Get+Clear 并发竞态 | 新增 `AtomicStore`（`CheckAndReset` / `RecordAndLock`），RedisStore 用 Lua 脚本把读状态+过期清零+递增+设锁合成单条原子操作；Service 优先走原子路径，MemoryStore/测试替身保留原路径 | 真库 3 用例（锁定/过期清零/并发交错自洽）；反向验证禁用原子路径 → 并发测试 5/5 稳定复现矛盾状态，恢复后 3/3 绿 |
+| 4 | 唯一索引含软删行，同名角色/用户重建撞键 | 新增 000014 迁移（PG 部分唯一索引 `WHERE deleted_at IS NULL`；MySQL 生成列模拟），覆盖 tenants/orgs/roles/users | PG+MySQL 真库集成测试 `TestSoftDeletedBusinessKeyCanBeReused`；反向验证恢复全量约束 → 测试变红 |
+| 4b | 空字符串被当有效唯一键，多个「无手机号/邮箱」用户无法共存（JIT 开户必现） | 新增 000015 迁移：users 三项唯一索引排除空串（`phone <> ''` / `email <> ''` / `username <> ''`），双方言一致 | 全量并行真库测试此前稳定复现 `idx_users_tenant_phone` 冲突，迁移后消失 |
+| 5 | tenant_service 版本读-改-写竞态、UpdateConfig 谎称发 MQ | `TenantService` 注入 `VersionBumper`（policychange.Service），地域/策略变更走原子 bump + 广播；`GormTenantRepository.Update` 移除 `policy_version` 写回；main 装配 bump | 单测 `TestTenantMutationsBumpViaOrchestrator` + bump 失败上抛；SQL 形状断言排除 policy_version；真库 CAS 并发测试 |
+| 6 | seed 省略 id 幂等破裂、CreateBinding 跨租户校验缺失 | seed 4 处（tenants/orgs/roles/permissions）改为「已存在则回读库里真实 ID 填映射」，不再用随机 UUID 覆盖；CreateBinding 新增 `SetEntityLookup` 校验 user/role/org 属于当前租户 | 真库 `TestSeedIdempotentWhenIDsOmitted`（反向验证破坏映射 → 多插 1 条孤儿绑定变红）；service 单测 4 例（反向验证禁用校验 → 3 例变红） |
+
+### 本轮新增/修改文件
+- 后端：`apps/admin-apiserver/internal/service/tenant_service.go`、`rbac_admin_service.go`(+test)、`repository/gorm_tenant_repository.go`、`seed/seed.go`、`cmd/admin-apiserver/main.go`；`apps/auth-service/internal/lockout/lockout.go`、`redis_store.go`(+test)；迁移 `migrations/{postgres,mysql}/000014_unique_exclude_soft_deleted.{up,down}.sql` 与 `000015_unique_exclude_empty_keys.{up,down}.sql`
+- 前端：`apps/console-web/src/{api.ts,store.tsx,origins.ts,data.ts,http-write-port.ts}` + 测试
+- 文档：本文件
+
+### 附带修复：真库集成测试可重复跑
+首轮 QA 标记「38 条真库测试因未配 DSN 被 skip」；本轮配齐 DSN 实跑后，暴露出测试隔离缺陷：
+- `webauthn/e2e_test.go`、`abac_integration_test.go` 的清理用 `Delete(&Model{})`，但实体已改为 `gorm.DeletedAt` 软删——清理只留下「幽灵行」，主键/唯一键仍被占用，第二次跑必然撞 `users_pkey` / `idx_users_tenant_phone` / `abac_policies_pkey`。
+- 已改为 `Unscoped().Delete()` 物理清理；连续两轮真库测试稳定通过。
+- 另 `mysql_integration_test.go` 的断言随本轮设计更新：`repo.Update` 不再写 `policy_version`，改由 `BumpPolicyVersion` 原子递增验证。
+
+### 门禁
+Go 11 模块 build/vet/test、前端 build（5 包）/单测（95/95）/E2E（68/68）全量重跑；真库测试（PG 5432 / MySQL 3307 / Redis 6379）已实跑，不再是盲区。CI 仍需配置同等 TEST_* 环境变量以持续守护。

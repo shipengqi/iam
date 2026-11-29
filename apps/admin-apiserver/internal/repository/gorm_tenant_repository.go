@@ -73,9 +73,12 @@ func (r *GormTenantRepository) List(ctx context.Context, offset, limit int) ([]d
 	return list, err
 }
 
-// Update 只写租户可变列（不含 id / code / created_at）。
+// Update 只写租户可变列（不含 id / code / created_at / policy_version）。
 // 用字段级 Updates(map) 而非整体 Save：stale 实体不会改写身份列，零值（如清空 domain）
 // 仍按调用方意图写入；不存在的主键不再被 Save upsert 成新租户。
+// policy_version 刻意不在此列：版本是并发敏感的单调计数器，唯一写入点是
+// BumpPolicyVersion 的 SQL 原子递增；若在此处用 stale 实体的旧值写回，会把
+// 并发策略变更已递增的版本写小，导致 auth 侧版本对账失效。
 func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) error {
 	handle, err := r.handle(ctx)
 	if err != nil {
@@ -92,7 +95,6 @@ func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) err
 			"auth_policy":     t.AuthPolicy,
 			"password_policy": t.PasswordPolicy,
 			"login_policy":    t.LoginPolicy,
-			"policy_version":  t.PolicyVersion,
 			"updated_at":      t.UpdatedAt,
 		})
 	if res.Error != nil {

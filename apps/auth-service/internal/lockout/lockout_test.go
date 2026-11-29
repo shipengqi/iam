@@ -148,3 +148,30 @@ func TestRecordFailurePolicyOverride(t *testing.T) {
 		t.Fatalf("lock duration = %v, want ~3min (tenant policy)", d)
 	}
 }
+
+// TestLockUntilMatchesPolicyRule 锁定到期计算规则：首轮 base，逐轮 *factor，封顶 maxLock。
+// 该规则在 RedisStore 的 Lua 脚本中复刻，此测试锁定 Go 侧语义，
+// 真库一致性由 TestRedisLuaMatchesGoLockRule 守护。
+func TestLockUntilMatchesPolicyRule(t *testing.T) {
+	p := lockout.Policy{MaxFailures: 2, LockDuration: 10 * time.Minute, BackoffFactor: 2, MaxLock: time.Hour}
+	svc := lockout.NewService(lockout.NewMemoryStore(), p)
+	ctx := context.Background()
+	_, first, _ := svc.RecordFailure(ctx, "rule-u1")
+	if first != nil {
+		t.Fatalf("first failure must not lock, got %v", first)
+	}
+	_, second, _ := svc.RecordFailure(ctx, "rule-u1")
+	if second == nil || time.Until(*second) < 9*time.Minute {
+		t.Fatalf("2nd failure should lock ~10m, got %v", second)
+	}
+	// failures=4 → round=2 → 20m；failures=8 → round=4 → 80m capped 1h。
+	for failures := 3; failures <= 8; failures++ {
+		_, until, _ := svc.RecordFailure(ctx, "rule-u1")
+		if until == nil {
+			t.Fatalf("failure %d should lock", failures)
+		}
+		if failures >= 8 && time.Until(*until) > time.Hour+time.Minute {
+			t.Fatalf("failure %d lock should be capped at 1h, got %v", failures, until)
+		}
+	}
+}

@@ -12,6 +12,7 @@ package seed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -185,18 +186,23 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 		now := time.Now().UTC()
 		tenantIDs := map[string]string{} // code -> id
 		for _, t := range f.Tenants {
+			// 先查业务键：已存在时用库里真实 ID 填映射（省略 id 时首次生成的是随机
+			// UUID，重启再生成一个新的会污染映射，导致下游 org/role/binding 探测
+			// 到不存在的 tenant_id 而插入孤儿行）。只有新建才用 seed 指定或新 UUID。
+			var existing domain.Tenant
+			err := tx.WithContext(sysCtx).Where("code = ?", t.Code).First(&existing).Error
+			switch {
+			case err == nil:
+				tenantIDs[t.Code] = existing.ID
+				continue
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				return fmt.Errorf("probe tenant %s: %w", t.Code, err)
+			}
 			id := t.ID
 			if id == "" {
 				id = uuid.NewString()
 			}
-			var count int64
-			if err := tx.WithContext(sysCtx).Model(&domain.Tenant{}).Where("code = ?", t.Code).Count(&count).Error; err != nil {
-				return fmt.Errorf("probe tenant %s: %w", t.Code, err)
-			}
 			tenantIDs[t.Code] = id
-			if count > 0 {
-				continue
-			}
 			auth, pw, login, err := domain.DefaultTenantConfig().ToJSON()
 			if err != nil {
 				return fmt.Errorf("tenant config %s: %w", t.Code, err)
@@ -236,18 +242,21 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return err
 			}
 			key := tid + ":" + o.Code
+			// 已存在则取库里真实 ID 填映射，不用本次随机 UUID 覆盖（幂等关键）。
+			var existing domain.Org
+			err = tx.WithContext(sysCtx).Where("tenant_id = ? AND code = ?", tid, o.Code).First(&existing).Error
+			switch {
+			case err == nil:
+				orgIDs[key] = existing.ID
+				continue
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				return fmt.Errorf("probe org %s: %w", o.Code, err)
+			}
 			id := o.ID
 			if id == "" {
 				id = uuid.NewString()
 			}
-			var count int64
-			if err := tx.WithContext(sysCtx).Model(&domain.Org{}).Where("tenant_id = ? AND code = ?", tid, o.Code).Count(&count).Error; err != nil {
-				return fmt.Errorf("probe org %s: %w", o.Code, err)
-			}
 			orgIDs[key] = id
-			if count > 0 {
-				continue
-			}
 			parentID, path := "", "/"+id
 			if o.Parent != "" {
 				pid, ok := orgIDs[tid+":"+o.Parent]
@@ -282,18 +291,21 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return err
 			}
 			key := tid + ":" + r.Code
+			// 已存在则取库里真实 ID 填映射，不用本次随机 UUID 覆盖（幂等关键）。
+			var existing domain.Role
+			err = tx.WithContext(sysCtx).Where("tenant_id = ? AND code = ?", tid, r.Code).First(&existing).Error
+			switch {
+			case err == nil:
+				roleIDs[key] = existing.ID
+				continue
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				return fmt.Errorf("probe role %s: %w", r.Code, err)
+			}
 			id := r.ID
 			if id == "" {
 				id = uuid.NewString()
 			}
-			var count int64
-			if err := tx.WithContext(sysCtx).Model(&domain.Role{}).Where("tenant_id = ? AND code = ?", tid, r.Code).Count(&count).Error; err != nil {
-				return fmt.Errorf("probe role %s: %w", r.Code, err)
-			}
 			roleIDs[key] = id
-			if count > 0 {
-				continue
-			}
 			parentID := ""
 			if r.Parent != "" {
 				pid, ok := roleIDs[tid+":"+r.Parent]
@@ -368,18 +380,21 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return err
 			}
 			key := tid + ":" + p.Code
+			// 已存在则取库里真实 ID 填映射，不用本次随机 UUID 覆盖（幂等关键）。
+			var existing domain.Permission
+			err = tx.WithContext(sysCtx).Where("tenant_id = ? AND code = ?", tid, p.Code).First(&existing).Error
+			switch {
+			case err == nil:
+				permIDs[key] = existing.ID
+				continue
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				return fmt.Errorf("probe permission %s: %w", p.Code, err)
+			}
 			id := p.ID
 			if id == "" {
 				id = uuid.NewString()
 			}
-			var count int64
-			if err := tx.WithContext(sysCtx).Model(&domain.Permission{}).Where("tenant_id = ? AND code = ?", tid, p.Code).Count(&count).Error; err != nil {
-				return fmt.Errorf("probe permission %s: %w", p.Code, err)
-			}
 			permIDs[key] = id
-			if count > 0 {
-				continue
-			}
 			row := domain.Permission{
 				ID: id, TenantID: tid, Code: p.Code, Resource: p.Resource,
 				Action: p.Action, Description: p.Description, CreatedAt: now,

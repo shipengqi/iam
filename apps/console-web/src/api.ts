@@ -3,7 +3,7 @@
 // 未登录时页面使用演示数据。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { Org, User, Provider, ScimToken } from "./data";
+import type { Org, User, Provider, ScimToken, Role, Permission, RoleBinding } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 
 type Json = Record<string, unknown>;
@@ -150,6 +150,33 @@ function tokenView(raw: Json): ScimToken {
   };
 }
 
+function permissionView(raw: Json): Permission {
+  return {
+    id: text(raw.id),
+    code: text(raw.code),
+    resource: text(raw.resource),
+    action: text(raw.action),
+    description: text(raw.description),
+    roleCount: 0, // 后端 listPermissions 不返回引用计数；展示字段，保持 0 不伪造。
+  };
+}
+
+// bindings 的 userName/orgName 后端不返回（只有 user_id/org_id），由调用方用已加载的
+// users/orgs 反查填入；反查不到时退回 ID，绝不编造姓名。
+function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: string) => string): RoleBinding {
+  const userID = text(raw.user_id);
+  const orgID = text(raw.org_id);
+  return {
+    id: text(raw.id),
+    roleId: text(raw.role_id),
+    userId: userID,
+    userName: userName(userID) || userID,
+    orgName: orgID ? (orgName(orgID) || orgID) : "租户级",
+    inherit: flag(raw.inherit),
+    createdAt: raw.created_at ? text(raw.created_at).slice(0, 16).replace("T", " ") : "—",
+  };
+}
+
 export interface OverviewMetrics {
   users: number;
   active: number;
@@ -181,6 +208,54 @@ export const api = {
   async loadScimTokens(): Promise<ScimToken[]> {
     const data = await request<{ tokens?: Json[] }>("/api/v1/scim-tokens");
     return (data.tokens || []).map(tokenView);
+  },
+
+  // RBAC 三集合：登录后从后端加载真实数据替换 demo，避免 live 写操作带 demo ID
+  // 打真库 404。Role.permissions 对外保持 code 语义（与 UI 勾选一致），
+  // 由 permission_id 列表经 permissions 映射反查得到。
+  async loadPermissions(): Promise<Permission[]> {
+    const data = await request<Json[] | { items?: Json[] }>("/api/v1/permissions?offset=0&limit=200");
+    return (Array.isArray(data) ? data : data.items || []).map(permissionView);
+  },
+
+  async loadBindings(users: User[], orgs: Org[]): Promise<RoleBinding[]> {
+    const data = await request<{ items?: Json[] }>("/api/v1/role-bindings");
+    const userName = (id: string) => users.find((u) => u.id === id)?.name || "";
+    const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || "";
+    return (data.items || []).map((raw) => bindingView(raw, userName, orgName));
+  },
+
+  async loadRoles(permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]> {
+    const data = await request<Json[] | { items?: Json[] }>("/api/v1/roles?offset=0&limit=200");
+    const roles = (Array.isArray(data) ? data : data.items || []).map((raw): Role => {
+      const roleID = text(raw.id);
+      const roleBindings = bindings.filter((b) => b.roleId === roleID);
+      return {
+        id: roleID,
+        name: text(raw.name, text(raw.code, "未命名角色")),
+        // 后端 Role 无 scope/dataScope 字段（那是 console 的展示抽象）：
+        // org_id 非空即组织级角色；否则租户级。
+        scope: text(raw.org_id) ? "组织级" : "租户级",
+        members: new Set(roleBindings.map((b) => b.userId)).size,
+        permissions: [], // 由 role-permissions 端点填充
+        dataScope: "ALL", // 后端无此字段，默认 ALL，不伪造继承语义
+        bindings: roleBindings,
+      };
+    });
+    const codeByID = new Map(permissions.map((p) => [p.id, p.code]));
+    // 每个角色的权限点来自 GET /roles/:id/permissions（返回 permission_id）。
+    await Promise.all(roles.map(async (role) => {
+      try {
+        const rp = await request<{ items?: Json[] }>(`/api/v1/roles/${encodeURIComponent(role.id)}/permissions`);
+        role.permissions = (rp.items || [])
+          .map((item) => codeByID.get(text(item.permission_id)))
+          .filter((code): code is string => !!code);
+      } catch {
+        // 单个角色的权限加载失败不阻断列表；保留空权限，由 error 状态提示。
+        role.permissions = [];
+      }
+    }));
+    return roles;
   },
 
   async loadOverview(): Promise<OverviewMetrics> {

@@ -90,6 +90,59 @@ func TestSeedApplyIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestSeedIdempotentWhenIDsOmitted 覆盖省略 id 的 seed 重启场景：首次自动生成的
+// UUID 必须在第二次 apply 时从库里回读，而不是重新生成随机 UUID 污染映射。
+// 回归点：此前先写映射再 continue，第二次 apply 会用不存在的 tenant/role/org ID
+// 探测并插入孤儿 role_binding，且各集合计数不为零。
+func TestSeedIdempotentWhenIDsOmitted(t *testing.T) {
+	store, gdb, done := testStore(t)
+	defer done()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	code := "noid_" + suffix
+	f := &seed.File{
+		Tenants:     []seed.Tenant{{Code: code, Name: "NoID tenant"}},
+		Orgs:        []seed.Org{{Tenant: code, Code: "team", Name: "Team"}},
+		Roles:       []seed.Role{{Tenant: code, Code: "viewer", Name: "Viewer"}},
+		Permissions: []seed.Permission{{Tenant: code, Code: "users:read", Resource: "users", Action: "read"}},
+		Users: []seed.User{{
+			Tenant: code, Username: "noid_" + suffix,
+			PasswordBcrypt: "$2a$12$DssJ/rz2sINc41T1c2P7UOfDr4UdHUYkT.V/LBJRZd1ONxXS6Njcu",
+		}},
+		RoleBindings:    []seed.RoleBinding{{Tenant: code, Org: "team", User: "noid_" + suffix, Role: "viewer"}},
+		RolePermissions: []seed.RolePermission{{Tenant: code, Role: "viewer", Permission: "users:read"}},
+	}
+	defer cleanupSeed(t, gdb, f)
+
+	first, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	if first.Tenants != 1 || first.Orgs != 1 || first.Roles != 1 || first.Permissions != 1 ||
+		first.Users != 1 || first.RoleBindings != 1 || first.RolePermissions != 1 {
+		t.Fatalf("first apply must create all entities, got %+v", first)
+	}
+
+	second, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	if second != (seed.Result{}) {
+		t.Fatalf("second apply (ids omitted) must create nothing, got %+v", second)
+	}
+
+	// 绑定必须只有一条，且指向真实存在的 role/org（无孤儿行）。
+	ctx := domain.WithSystemCall(context.Background())
+	var bindings int64
+	if err := gdb.WithContext(ctx).Model(&domain.RoleBinding{}).
+		Where("tenant_id IN (SELECT id FROM tenants WHERE code = ?)", code).Count(&bindings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if bindings != 1 {
+		t.Fatalf("role_bindings = %d, want 1 (no orphan insert on re-apply)", bindings)
+	}
+}
+
 func TestSeedRollsBackOnBadReference(t *testing.T) {
 	store, gdb, done := testStore(t)
 	defer done()

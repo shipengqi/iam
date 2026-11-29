@@ -14,11 +14,20 @@ import (
 // 参数规范化 → 仓储写入 → 触发 policy_version 递增 + MQ 失效。
 type RBACAdminService struct {
 	repo   repository.RBACRepository
+	users  repository.UserRepository // 用于校验绑定引用实体属于当前租户
+	orgs   repository.OrgRepository
 	notify func(ctx context.Context, affected ...string) // 由 main 注入 policychange.Service.Bump
 }
 
 func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
 	return &RBACAdminService{repo: repo}
+}
+
+// SetEntityLookup 注入用户/组织查询仓储，用于 CreateBinding 的跨租户引用校验。
+// 未注入时 CreateBinding 退化为不带引用校验（兼容仅测 RBAC 仓储的调用方），
+// 生产由 main 注入以保证绑定不会引用到其他租户的 user/role/org。
+func (s *RBACAdminService) SetEntityLookup(users repository.UserRepository, orgs repository.OrgRepository) {
+	s.users, s.orgs = users, orgs
 }
 
 // SetNotifier 注入策略变更通知（写成功后调用）。
@@ -153,6 +162,13 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if strings.TrimSpace(in.UserID) == "" || strings.TrimSpace(in.RoleID) == "" {
 		return nil, errValidation("user_id and role_id are required")
 	}
+	// 绑定引用的 user / role / org 必须属于当前租户。仓储的 CreateBinding 只校验
+	// binding 自身的 TenantID（由 ctx 填入，恒等通过），不会校验被引实体；缺少这层
+	// 校验就能把跨租户 userID/roleID/orgID 绑进本租户，形成越权或脏数据。
+	// 用带租户上下文的 scoped 查询取回实体：跨租户 ID 查不到即返回 ErrNotFound。
+	if err := s.validateBindingRefs(ctx, tenantID, in); err != nil {
+		return nil, err
+	}
 	b := &domain.RoleBinding{TenantID: tenantID, UserID: in.UserID, RoleID: in.RoleID,
 		OrgID: in.OrgID, Inherit: in.Inherit}
 	if err := s.repo.CreateBinding(ctx, b); err != nil {
@@ -160,6 +176,39 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	}
 	s.changed(ctx, in.UserID, in.RoleID)
 	return b, nil
+}
+
+// validateBindingRefs 校验绑定引用的实体存在且属于当前租户。
+// 未注入查询仓储时跳过（仅影响未装配 main 的测试）；显式比较 TenantID 是为了
+// 防御不按 ctx 过滤的内存替身，生产 GORM 仓储本身已 scoped。
+func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID string, in BindingInput) error {
+	if s.users != nil {
+		u, err := s.users.GetByID(ctx, in.UserID)
+		if err != nil {
+			return err
+		}
+		if u.TenantID != tenantID {
+			return repository.ErrTenantMismatch
+		}
+	}
+	if s.orgs != nil && strings.TrimSpace(in.OrgID) != "" {
+		o, err := s.orgs.GetByID(ctx, in.OrgID)
+		if err != nil {
+			return err
+		}
+		if o.TenantID != tenantID {
+			return repository.ErrTenantMismatch
+		}
+	}
+	// role 查询走同一 RBACRepository（scoped），跨租户 ID 返回 not found。
+	role, err := s.repo.GetRole(ctx, in.RoleID)
+	if err != nil {
+		return err
+	}
+	if role.TenantID != tenantID {
+		return repository.ErrTenantMismatch
+	}
+	return nil
 }
 
 func (s *RBACAdminService) DeleteBinding(ctx context.Context, id string) error {

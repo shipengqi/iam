@@ -87,6 +87,19 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
   assert.deepEqual(calls[8].args, [{ key: "corp", name: "企业 IdP", type: "oidc", callback: "https://app.example.com/cb" }]);
 });
 
+test("ROLE_PERMISSIONS_SAVE 把 UI 权限 code 解析成后端 permission_id", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls), (code) => ({ "users:read": "perm-uuid-1", "users:write": "perm-uuid-2" })[code]);
+  await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "role-uuid", permissions: ["users:read", "users:write"] }));
+  // 未命中映射的 code 原样透传，避免 demo 模式把值吞掉。
+  await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "role-uuid", permissions: ["unknown:code"] }));
+  assert.deepEqual(calls.map((c) => c.args), [
+    ["role-uuid", "perm-uuid-1"],
+    ["role-uuid", "perm-uuid-2"],
+    ["role-uuid", "unknown:code"],
+  ]);
+});
+
 test("HTTP 写端口对 localOnly 意图显式失败，不伪造成功", async () => {
   const port = createHttpWritePort(fakeApi([]));
   let rejected = false;

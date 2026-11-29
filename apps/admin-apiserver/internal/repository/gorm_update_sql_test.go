@@ -220,8 +220,10 @@ func TestGormTenantRepositoryUpdateWritesOnlyOwnedColumns(t *testing.T) {
 	if len(queries) != 1 {
 		t.Fatalf("expected exactly one UPDATE, got %v", queries)
 	}
-	assertSetClause(t, queries[0], []string{`"policy_version"`, `"updated_at"`},
-		[]string{`"id"`, `"code"`, `"created_at"`})
+	// policy_version 是并发敏感的单调计数器，唯一写入点是 BumpPolicyVersion 的
+	// SQL 原子递增；Update 绝不能写回 stale 值，否则会把并发递增的版本写小。
+	assertSetClause(t, queries[0], []string{`"updated_at"`},
+		[]string{`"id"`, `"code"`, `"created_at"`, `"policy_version"`})
 	if !strings.Contains(queries[0], `deleted_at IS NULL`) {
 		t.Fatalf("WHERE must guard soft delete: %q", queries[0])
 	}

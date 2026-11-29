@@ -4,12 +4,15 @@
 
 import type { ConsoleData, DataCollection, DataOrigin, DataOrigins } from "./data.ts";
 
-/** 与 store 里 Promise.allSettled 的四个可落地集合一一对应。 */
+/** 与 store 里各加载集合一一对应（RBAC roles/permissions 也已接后端）。 */
 export interface OriginLoadResults {
   orgs: PromiseSettledResult<unknown>;
   users: PromiseSettledResult<unknown>;
   providers: PromiseSettledResult<unknown>;
   scimTokens: PromiseSettledResult<unknown>;
+  /** RBAC 集合可选：未提供时保留当前来源（兼容只测部分集合的调用方）。 */
+  permissions?: PromiseSettledResult<unknown>;
+  roles?: PromiseSettledResult<unknown>;
 }
 
 /** 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 demo）。 */
@@ -20,6 +23,8 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     users: results.users.status === "fulfilled" ? "live" : current.users,
     providers: results.providers.status === "fulfilled" ? "live" : current.providers,
     scimTokens: results.scimTokens.status === "fulfilled" ? "live" : current.scimTokens,
+    permissions: results.permissions?.status === "fulfilled" ? "live" : current.permissions,
+    roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
   };
 }
 

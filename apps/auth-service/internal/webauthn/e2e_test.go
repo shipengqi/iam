@@ -47,7 +47,9 @@ func TestE2EWebAuthnWithRealInfrastructure(t *testing.T) {
 		}
 	}
 	userID := "u_webauthn_e2e"
-	_ = gdb.Where("id = ?", userID).Delete(&domain.User{}).Error
+	// 物理删：users 是 gorm.DeletedAt 软删，普通 Delete 会留下主键/phone 占用的
+	// 幽灵行，导致重复跑 E2E 时 Create 撞 users_pkey / idx_users_tenant_phone。
+	_ = gdb.Unscoped().Where("id = ?", userID).Delete(&domain.User{}).Error
 	now := time.Now().UTC()
 	if err := gdb.Create(&domain.User{
 		ID: userID, TenantID: "t_test", Username: "webauthn-e2e", Phone: "13600000001",
@@ -56,7 +58,7 @@ func TestE2EWebAuthnWithRealInfrastructure(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	defer func() { _ = gdb.Where("id = ?", userID).Delete(&domain.User{}).Error }()
+	defer func() { _ = gdb.Unscoped().Where("id = ?", userID).Delete(&domain.User{}).Error }()
 
 	manager, err := NewManager(
 		Config{RPID: "localhost", RPDisplayName: "IAM E2E", RPOrigins: []string{"http://localhost:5173"}},

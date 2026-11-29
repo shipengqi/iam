@@ -36,6 +36,8 @@ export interface User {
 
 export interface RoleBinding {
   id: string;
+  /** 绑定的角色 ID（live 数据由后端 role_id 映射；demo 数据可省略）。 */
+  roleId?: string;
   userId: string;
   userName: string;
   orgName: string;
@@ -147,11 +149,11 @@ export const DATA_COLLECTIONS = [
 export type DataCollection = (typeof DATA_COLLECTIONS)[number];
 
 /** 有 admin API 数据源的集合。 */
-export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "providers", "scimTokens"];
+export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens"];
 
-/** 真实模式下仍然没有数据源、必须如实标为 demo 的集合（用户点名的 8 个 + activities）。 */
+/** 真实模式下仍然没有数据源、必须如实标为 demo 的集合（后端无相应写端点）。 */
 export const DEMO_ONLY_COLLECTIONS: readonly DataCollection[] = [
-  "roles", "permissions", "webhooks", "apps", "branding", "policies", "audit", "activities", "pending",
+  "webhooks", "apps", "branding", "policies", "audit", "activities", "pending",
 ];
 
 /** 每个集合的数据来源。未在 admin API 落地的集合必须如实标记为 demo。 */

@@ -70,9 +70,13 @@ func TestMySQLRepositoryCRUD(t *testing.T) {
 		t.Fatalf("tenant list: %d, %v", len(list), err)
 	}
 	gotTenant.Name = "MySQL Tenant Updated"
-	gotTenant.PolicyVersion = 2
+	// policy_version 的唯一写入点是 BumpPolicyVersion 的原子递增；repo.Update
+	// 刻意不写该列，避免 stale 实体把并发递增的版本写小。
 	if err := tenantRepo.Update(ctx, gotTenant); err != nil {
 		t.Fatalf("tenant update: %v", err)
+	}
+	if v, err := tenantRepo.BumpPolicyVersion(ctx, tenant.ID); err != nil || v != 2 {
+		t.Fatalf("bump policy version: %d, %v", v, err)
 	}
 	gotTenant, _ = tenantRepo.GetByID(ctx, tenant.ID)
 	if gotTenant.Name != "MySQL Tenant Updated" || gotTenant.PolicyVersion != 2 {

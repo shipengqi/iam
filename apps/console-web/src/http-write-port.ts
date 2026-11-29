@@ -26,7 +26,15 @@ export interface AdminHttpApi {
   revokeScimToken(id: string): Promise<unknown>;
 }
 
-export function createHttpWritePort(api: AdminHttpApi): HttpWritePort {
+/**
+ * @param resolvePermissionID 将 UI 使用的权限 code 解析成后端可接受的 permission_id。
+ *   live 模式下 roles/permissions 来自后端，必须按 id 提交 grantPermission；
+ *   未注入时原样透传（兼容只测参数映射的单测与 code 本就是 id 的场景）。
+ */
+export function createHttpWritePort(
+  api: AdminHttpApi,
+  resolvePermissionID?: (code: string) => string | undefined,
+): HttpWritePort {
   return {
     transport: "http",
     async perform(spec: WriteSpec): Promise<unknown> {
@@ -54,8 +62,11 @@ export function createHttpWritePort(api: AdminHttpApi): HttpWritePort {
         case "ROLE_CREATE":
           return api.createRole(spec.params);
         case "ROLE_PERMISSIONS_SAVE": {
-          // 后端 grantPermission 每次只收一个 permission_id：逐个提交，任一失败即上抛。
-          for (const permissionID of spec.params.permissions) {
+          // 后端 grantPermission 每次只收一个 permission_id（UUID）：逐个提交，
+          // 任一失败即上抛。UI 勾选的是 permission.code，先经映射转成后端 id，
+          // 否则真库会以非法 id 报 404/校验失败。
+          for (const code of spec.params.permissions) {
+            const permissionID = resolvePermissionID?.(code) ?? code;
             await api.grantPermission(spec.params.id, permissionID);
           }
           return spec.params.permissions;

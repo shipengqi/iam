@@ -98,16 +98,35 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }
     setLoading(true);
     setError(null);
-    Promise.allSettled([api.loadOrgs(), api.loadUsers(), api.loadProviders(), api.loadScimTokens(), api.loadOverview()])
-      .then((results) => {
+    // 两阶段加载：roles 视图需要 users/orgs/permissions 做 ID→名称/code 反查，
+    // 故先并行拉基础集合，再拉 bindings → roles。每步失败都保留 demo，不冒充真实。
+    Promise.allSettled([
+      api.loadOrgs(), api.loadUsers(), api.loadPermissions(),
+      api.loadProviders(), api.loadScimTokens(), api.loadOverview(),
+    ])
+      .then(async (results) => {
         if (cancelled) return;
-        const [orgs, users, providers, tokens, overview] = results;
+        const [orgs, users, permissions, providers, tokens, overview] = results;
+        const liveOrgs = orgs.status === "fulfilled" ? orgs.value : [];
+        const liveUsers = users.status === "fulfilled" ? users.value : [];
+        const livePerms = permissions.status === "fulfilled" ? permissions.value : [];
+        // 依赖阶段：bindings 反查 users/orgs，roles 反查 permissions/bindings。
+        let roles: PromiseSettledResult<ConsoleData["roles"]>;
+        try {
+          const liveBindings = await api.loadBindings(liveUsers, liveOrgs);
+          roles = { status: "fulfilled", value: await api.loadRoles(livePerms, liveBindings) };
+        } catch (reason) {
+          roles = { status: "rejected", reason };
+        }
+        if (cancelled) return;
         setData((current) => ({
           ...current,
           orgs: orgs.status === "fulfilled" ? orgs.value : current.orgs,
           users: users.status === "fulfilled" ? users.value : current.users,
           providers: providers.status === "fulfilled" ? providers.value : current.providers,
           scimTokens: tokens.status === "fulfilled" ? tokens.value : current.scimTokens,
+          permissions: permissions.status === "fulfilled" ? permissions.value : current.permissions,
+          roles: roles.status === "fulfilled" ? roles.value : current.roles,
           tenant: { ...current.tenant, key: readConnection().tenant },
           audit: overview.status === "fulfilled"
             ? [
@@ -120,13 +139,16 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         }));
         // 判定收在 resolveOrigins：失败时保留上一次来源（首次即 demo），
         // 绝不让演示数据冒充真实，也不把上一次真实数据误标成 demo。
-        setOrigins((current) => resolveOrigins(current, { orgs, users, providers, scimTokens: tokens }));
-        const failed = results.filter((result) => result.status === "rejected");
+        setOrigins((current) => resolveOrigins(current, {
+          orgs, users, providers, scimTokens: tokens, permissions, roles,
+        }));
+        const failed = [...results, roles].filter((result) => result.status === "rejected");
         if (failed.length) {
           const first = failed[0] as PromiseRejectedResult;
           setError(errorMessage(first.reason));
         }
       })
+      .catch((reason) => { if (!cancelled) setError(errorMessage(reason)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [connected, attempt]);
@@ -147,7 +169,12 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     () => createAdminWriteModule({
       mode: consoleMode,
       effects: createConsoleEffects(setAttempt, setNotice, setCredential),
-      http: createHttpWritePort(api),
+      http: createHttpWritePort(api, (code) => {
+        // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；
+        // 把 UI 勾选的 code 解析成 id 提交。demo 模式下映射为空则原样透传。
+        const match = dataRef.current.permissions.find((p) => p.code === code || p.id === code);
+        return match?.id;
+      }),
       local: createLocalWritePort({ current: () => dataRef.current, update: setData }),
     }),
     [],

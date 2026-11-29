@@ -116,6 +116,10 @@ func main() {
 	tenantRepo := repository.NewGormTenantRepository(store)
 	policyChange := policychange.New(tenantRepo, queue)
 	orgRepo.SetPolicyChange(policyChange)
+	// 租户地域/策略变更与组织/RBAC 变更共用同一策略变更编排：保证 version
+	// 原子递增 + 广播真实版本，避免 service 层 stale 读-改-写回退版本。
+	tenantSvc := service.NewTenantService(tenantRepo)
+	tenantSvc.SetVersionBumper(policyChange)
 	// 管理 REST 与 SCIM 共用同一 UserService：作废顺序/失败策略由 platform 深模块持有，
 	// 跨服务投递经 GRPCSink；gRPC 失败或 Revoked:false 伪成功均映射为 503。
 	userSvc := service.NewUserService(userRepo, orgRepo)
@@ -138,6 +142,8 @@ func main() {
 	// 角色/权限/绑定写端点：写成功后递增 policy_version + 广播真实版本。
 	rbacRepo := repository.NewGormRBACRepository(store)
 	rbacSvc := service.NewRBACAdminService(rbacRepo)
+	// 绑定写端点校验 user/role/org 属于当前租户，防止跨租户 ID 被绑进本租户。
+	rbacSvc.SetEntityLookup(userRepo, orgRepo)
 	rbacSvc.SetNotifier(func(ctx context.Context, affected ...string) {
 		tenantID, err := db.ResolveTenant(ctx)
 		if err != nil {
@@ -149,7 +155,7 @@ func main() {
 		}
 	})
 	adminRouter := handler.NewRouter(
-		service.NewTenantService(tenantRepo),
+		tenantSvc,
 		service.NewOrgService(orgRepo),
 		userSvc,
 		handler.WithAuth(authClient),

@@ -47,8 +47,10 @@ func TestABACPolicyRepositoryIntegration(t *testing.T) {
 			t.Fatalf("create tenant: %v", err)
 		}
 	}
-	_ = gdb.Where("tenant_id = ?", "t_abac_int").Delete(&domain.ABACPolicy{}).Error
-	defer func() { _ = gdb.Where("tenant_id = ?", "t_abac_int").Delete(&domain.ABACPolicy{}).Error }()
+	// ABACPolicy 是 gorm.DeletedAt 软删；清理必须 Unscoped 物理删，否则重复跑
+	// 集成测试时固定 ID abacp_int 会被幽灵行占用而撞主键。
+	_ = gdb.Unscoped().Where("tenant_id = ?", "t_abac_int").Delete(&domain.ABACPolicy{}).Error
+	defer func() { _ = gdb.Unscoped().Where("tenant_id = ?", "t_abac_int").Delete(&domain.ABACPolicy{}).Error }()
 
 	repo := repository.NewGormABACPolicyStore(db.New(gdb))
 	now := time.Now().UTC()
