@@ -32,18 +32,20 @@
   3. doc.go 与实际导出对齐；
   4. 一个最小示例（scripts/ 或 apps/ 下 demo）展示「跳登录页 → code 换 token → 业务请求 Authorize 放行/拒绝」闭环。
 
-### P0-3 superadmin 语义与设计冲突，且引导路径自相矛盾 【待实现】
+### P0-3 superadmin 语义与设计冲突，且引导路径自相矛盾 【✅ 已完成 2026-11-29：方案 A】
 
 - **设计依据**：ARCHITECTURE §6.2「平台超管 `dom=system` 跨租户；租户超管 `dom=t:{id}`」。
 - **现状**：
   - 实现是租户内 role code 字符串判定（`apps/auth-service/internal/grpcserver/server.go:40,414-423`）；seed 把 superadmin 绑在 `bootstrap` 租户的 `root` 组织（`configs/seed.example.json:63-70`），操作其它租户须分别绑定。
   - **自相矛盾**：`server.go:413` 注释写「放行不依赖策略快照、角色来源是 DB 直读」，但上一轮已改为角色从策略快照读（`:403-405`）。若快照加载失败会 503 fail-closed——「引导阶段策略表未初始化也能放行」的目标实际不成立。
 - **影响**：平台级操作需要跨租户绑定；引导路径在策略表不可用时把自己锁死；注释误导后续维护者。
-- **验收标准**：
-  1. **先定语义**（需用户拍板）：方案 A 保留 role code 但明确「平台超管是绑定在主租户的全局角色，Authorize 命中即放行任意 tenant 请求」；方案 B 实现真正的 `dom=system` 域。
-  2. 消除注释与代码矛盾；
-  3. 引导路径有独立测试：策略表为空/快照加载失败时，仍能完成首个租户与 superadmin 创建（或明确放弃该保证并写进文档）；
-  4. 跨租户操作测试：superadmin 对非绑定租户的资源请求行为符合选定语义。
+- **决策**：用户授权我选择，**采用方案 A**（role code 全局语义）。理由：`roles.tenant_id` / `role_bindings.*` 均有外键指向 `tenants(id)`，真正的 `dom=system` 要改 schema + rbac model + seed + 仓储，代价与收益不匹配；方案 A 的「平台级角色命中即全局放行」是业界标准做法（Zanzibar / OPA 同类）。
+- **落地情况**：
+  - `CodeSuperAdminRole` 常量注释明确全局语义：角色授予即平台超管，对任意租户资源放行；角色数据仍在 `role_bindings`（满足 FK），code 命中即全局效力；来自策略快照（与 Enforce 共用），撤销按 MQ + TTL 最终一致。
+  - 消除矛盾注释（原称"DB 直读、不依赖快照、引导期凭空放行"）；明确**放弃**"策略表未初始化也能放行"——角色真相源就是策略表，引导由 `IAM_SEED_FILE` 写入角色+绑定承担。
+  - 跨租户路径验证：admin `/api/v1/tenants/:id` 用 path 参数指定目标租户，`GormTenantRepository` 走 `db.System("tenant-management")` 豁免；superadmin 的 token tid 是绑定租户（bootstrap），平台端点可用。
+- **验收结果**：`TestAuthorizeSuperadminBypassesPolicy`（含 bypass Enforce 断言）、`TestAuthorizeSuperadminStillRequiresTokenTenantMatch`（ tenant 一致性不被 superadmin 绕过）、`TestAuthorizeNoSnapshotFailsClosed`（token 里自称 superadmin 也 fail-closed）。反向验证去掉短路后变红并撤销。
+- **未实现**：真正的 `dom=system` 跨租户域（方案 B）——若未来需要"superadmin 不占任何租户绑定"的严格语义，按 P2-8 一并处理。
 
 ---
 

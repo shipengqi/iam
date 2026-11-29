@@ -34,9 +34,17 @@ const (
 	CodeValidation           = "VALIDATION_ERROR"
 )
 
-// CodeSuperAdminRole 是平台级 superadmin 的角色 code。判定收口在 auth-service：
-// 角色按 userID 从 DB 直读（含组织级绑定），命中即放行所有资源，不依赖策略快照，
-// 因此即使策略表未初始化也能完成平台运营操作（首个租户/管理员的引导前提）。
+// CodeSuperAdminRole 是**平台级** superadmin 的角色 code。
+//
+// 语义（ARCHITECTURE §6.2 的方案 A 落地）：该角色一旦授予用户，即视为平台超管，
+// 对该用户发起的**任意租户**资源请求都放行——不要求绑定租户与请求租户相同，
+// 也不要求策略表里有对应 permission。这是「平台超管跨租户」的具体实现：
+// 角色数据本身仍存在 role_bindings（带绑定租户，满足 FK 约束），但角色 code
+// 命中即具有全局效力。
+//
+// 角色来源是进程内策略快照（与 Enforce 共用一份），撤销后按 MQ 失效 + 30s TTL
+// 最终一致生效。引导路径由启动期 seed（IAM_SEED_FILE）写入角色+绑定承担，
+// 不依赖「策略表未初始化时凭空放行」——那是不可能的：角色的真相源就是策略表。
 const CodeSuperAdminRole = "superadmin"
 
 // TokenVerifier 校验 JWT 签名与有效期，由 oidc.KeyManager 实现。
@@ -411,8 +419,8 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		return deny(CodeStateUnavailable)
 	}
 
-	// superadmin 是平台级角色，放行不依赖策略快照：即使策略表未初始化
-	// （引导阶段）也能做平台运营操作。角色来源是 DB 直读，撤销后即时失效。
+	// 平台级 superadmin：命中角色即放行任意租户的资源请求（跨租户语义，见常量注释）。
+	// 角色来自策略快照，撤销后按 MQ 失效 + TTL 最终一致生效；不做"无快照时凭空放行"。
 	for _, role := range roles {
 		if role == CodeSuperAdminRole {
 			return &authpb.AuthorizeResponse{

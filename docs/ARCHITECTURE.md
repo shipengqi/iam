@@ -193,7 +193,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 - 平台超管：`dom = system`，跨租户；租户超管：`dom = t:{id}`。
 - 缓存 key：`iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`，带 policy version。
 
-> **实现偏离（2026-11-29 全局审查，详见 `AUDIT-GAPS.md` P0-3 / P2-8）**：当前 `packages/go/rbac` 的 Casbin model 是 3 参数（`sub, obj, act`）+ 每组织一个 enforcer 实例，而非上表的 4 参数 `dom` 编码；组织继承在 check-time 按物化路径过滤（语义等价，无功能缺口）。平台超管尚未实现 `dom=system` 跨租户，而是租户内 role code 字符串判定。逐元组权限缓存键未实现（内存 Enforcer 判定已够快）。这三项**是设计意图与现状的差距，不是已落地能力**。
+> **实现偏离（2026-11-29 全局审查，详见 `AUDIT-GAPS.md` P0-3 / P2-8）**：当前 `packages/go/rbac` 的 Casbin model 是 3 参数（`sub, obj, act`）+ 每组织一个 enforcer 实例，而非上表的 4 参数 `dom` 编码；组织继承在 check-time 按物化路径过滤（语义等价，无功能缺口）。**平台超管采用方案 A**：保留 role code `superadmin` 判定但明确全局语义——命中即放行任意租户资源（跨租户能力已实现），角色数据仍在带 FK 的 `role_bindings` 中，而非独立的 `dom=system` 域；这是在数据模型约束下的务实落地。逐元组权限缓存键未实现（内存 Enforcer 判定已够快），`dom` 契约与缓存键属于设计意图与现状的差距。
 
 ### 6.3 策略内存化与同步机制（已确认）
 

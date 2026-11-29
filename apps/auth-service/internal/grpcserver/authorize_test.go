@@ -100,8 +100,8 @@ func TestAuthorizeUsesTokenIdentity(t *testing.T) {
 	}
 }
 
-// TestAuthorizeSuperadminBypassesPolicy 平台级 superadmin 直接放行，
-// 不依赖策略快照（引导阶段策略表可为空），角色仍从 DB 直读。
+// TestAuthorizeSuperadminBypassesPolicy 平台级 superadmin 命中角色即放行，
+// 不查策略（Check 不调用）；角色来自策略快照。
 func TestAuthorizeSuperadminBypassesPolicy(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1"}}
 	states := &fakeStates{active: map[string]bool{"u_admin": true}}
@@ -117,6 +117,64 @@ func TestAuthorizeSuperadminBypassesPolicy(t *testing.T) {
 	}
 	if len(resp.GetRoles()) != 2 || checker.rolesCalls != 1 {
 		t.Fatalf("roles = %v (calls = %d), want roles read once from snapshot", resp.GetRoles(), checker.rolesCalls)
+	}
+	if checker.calls != 0 {
+		t.Fatalf("superadmin must bypass Enforce, checker calls = %d", checker.calls)
+	}
+}
+
+// TestAuthorizeSuperadminStillRequiresTokenTenantMatch 平台超管再强也不能
+// 伪造调用上下文：token tid 与请求 tenant 不一致时仍拒绝（防跨租户上下文伪造）。
+// 方案 A 的"跨租户"体现在：superadmin bypass 该租户的策略表（见上一条），
+// 平台端点（/api/v1/tenants）由 admin handler 按 path 参数操作目标租户，
+// 而不是让 Authorize 接受不一致的 tenant_id。
+func TestAuthorizeSuperadminStillRequiresTokenTenantMatch(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t_admin"}}
+	states := &fakeStates{active: map[string]bool{"u_admin": true}}
+	checker := &fakePolicyChecker{roles: []string{"superadmin"}}
+	client := newAuthorizeClient(t, verifier, states, checker)
+
+	req := authorizeReq()
+	req.TenantId = "t_business" // 与 token tid 不一致
+	resp, err := client.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch {
+		t.Fatalf("tenant mismatch must be rejected even for superadmin, got %+v", resp)
+	}
+	if checker.calls != 0 || checker.rolesCalls != 0 {
+		t.Fatal("tenant mismatch must be rejected before reading roles/policy")
+	}
+}
+
+// TestAuthorizeNoSnapshotFailsClosed 引导期的诚实语义：策略快照未装配时
+// 任何请求（含自称 superadmin 的 token 角色）都 fail-closed——角色的真相源
+// 是策略快照/DB，不存在"无快照凭空放行"。引导由 seed 写入角色+绑定承担。
+func TestAuthorizeNoSnapshotFailsClosed(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", Roles: []string{"superadmin"}, // token 里的旧角色不可信
+	}}
+	listener := bufconn.Listen(1024 * 1024)
+	srv := grpc.NewServer()
+	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, nil,
+		&fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7)))
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
+	conn, err := grpc.NewClient("passthrough:///bufconn",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	resp, err := authpb.NewAuthServiceClient(conn).Authorize(context.Background(), authorizeReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
+		t.Fatalf("no snapshot must fail closed, got %+v", resp)
 	}
 }
 
