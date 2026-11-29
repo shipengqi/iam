@@ -41,30 +41,34 @@ func (e *APIError) Error() string { return e.Message }
 
 // 预定义错误码。命名遵循 {域}_{原因}，便于前端按 code 分支处理。
 const (
-	CodeValidation      = "VALIDATION_ERROR"
-	CodeUnauthorized    = "UNAUTHORIZED"
-	CodeNotFound        = "NOT_FOUND"
-	CodeConflict        = "CONFLICT"
-	CodeTenantMissing   = "TENANT_CONTEXT_MISSING"
-	CodeForbidden       = "FORBIDDEN"
-	CodeInternal        = "INTERNAL_ERROR"
-	CodeOrgHasChildren  = "ORG_HAS_CHILDREN"
-	CodeOrgHasUsers     = "ORG_HAS_USERS"
-	CodeOrgCycle        = "ORG_CYCLE"
-	CodeOrgDepthLimit   = "ORG_DEPTH_LIMIT"
+	CodeValidation    = "VALIDATION_ERROR"
+	CodeUnauthorized  = "UNAUTHORIZED"
+	CodeNotFound      = "NOT_FOUND"
+	CodeConflict      = "CONFLICT"
+	CodeTenantMissing = "TENANT_CONTEXT_MISSING"
+	CodeForbidden     = "FORBIDDEN"
+	// CodeStateUnavailable 表示无法确认可信状态（如 DB 故障且缓存过期）。
+	// 用于 fail-closed 拒绝：不降级、不放行。
+	CodeStateUnavailable = "STATE_UNAVAILABLE"
+	CodeInternal         = "INTERNAL_ERROR"
+	CodeOrgHasChildren   = "ORG_HAS_CHILDREN"
+	CodeOrgHasUsers      = "ORG_HAS_USERS"
+	CodeOrgCycle         = "ORG_CYCLE"
+	CodeOrgDepthLimit    = "ORG_DEPTH_LIMIT"
 )
 
 var errorStatus = map[string]int{
-	CodeValidation:     http.StatusBadRequest,
-	CodeUnauthorized:   http.StatusUnauthorized,
-	CodeNotFound:       http.StatusNotFound,
-	CodeConflict:       http.StatusConflict,
-	CodeTenantMissing:  http.StatusBadRequest,
-	CodeForbidden:      http.StatusForbidden,
-	CodeOrgHasChildren: http.StatusConflict,
-	CodeOrgHasUsers:    http.StatusConflict,
-	CodeOrgCycle:       http.StatusBadRequest,
-	CodeOrgDepthLimit:  http.StatusBadRequest,
+	CodeValidation:       http.StatusBadRequest,
+	CodeUnauthorized:     http.StatusUnauthorized,
+	CodeNotFound:         http.StatusNotFound,
+	CodeConflict:         http.StatusConflict,
+	CodeTenantMissing:    http.StatusBadRequest,
+	CodeForbidden:        http.StatusForbidden,
+	CodeStateUnavailable: http.StatusServiceUnavailable,
+	CodeOrgHasChildren:   http.StatusConflict,
+	CodeOrgHasUsers:      http.StatusConflict,
+	CodeOrgCycle:         http.StatusBadRequest,
+	CodeOrgDepthLimit:    http.StatusBadRequest,
 }
 
 func NewAPIError(code, message string, details any) *APIError {

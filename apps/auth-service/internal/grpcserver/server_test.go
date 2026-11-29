@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -84,6 +85,65 @@ func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcser
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return authpb.NewAuthServiceClient(conn)
+}
+
+// newClientWithAdmission 与 newClient 保持相同装配，额外注入准入 seam。
+func newClientWithAdmission(t *testing.T, verifier grpcserver.TokenVerifier, states grpcserver.StateReader, admission tenantadmission.TenantAdmission) authpb.AuthServiceClient {
+	t.Helper()
+	listener := bufconn.Listen(1024 * 1024)
+	srv := grpc.NewServer()
+	impl := grpcserver.NewServer(verifier, nil, states)
+	impl.SetAdmission(admission)
+	authpb.RegisterAuthServiceServer(srv, impl)
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
+
+	conn, err := grpc.NewClient("passthrough:///bufconn",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return authpb.NewAuthServiceClient(conn)
+}
+
+// TestValidateTokenRejectsCrossRegionTenant 证明 gRPC 入口只通过 GRPCCodeFor 映射错误。
+func TestValidateTokenRejectsCrossRegionTenant(t *testing.T) {
+	states := &fakeStates{active: map[string]bool{"u1": true}, version: 1}
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.RegionDenial())
+	client := newClientWithAdmission(t,
+		fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, states, stub)
+
+	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeTenantRegionMismatch {
+		t.Fatalf("cross-region response = %+v", resp)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+}
+
+// TestValidateTokenRejectsUnavailableTenant 状态不可用时同样拒绝，不查权威状态。
+func TestValidateTokenRejectsUnavailableTenant(t *testing.T) {
+	states := &fakeStates{active: map[string]bool{"u1": true}, version: 1}
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.UnavailableDenial())
+	client := newClientWithAdmission(t,
+		fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, states, stub)
+
+	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
+		t.Fatalf("unavailable response = %+v", resp)
+	}
 }
 
 func TestValidateTokenUsesAuthoritativeState(t *testing.T) {

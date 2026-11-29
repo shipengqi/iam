@@ -1,0 +1,293 @@
+package tenantadmission
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// TestAdmitRegionMatrix 是原 region_gate_test.go 六个地域组合的迁移版：
+// 从「直接打私有 gate」改为「打 deep module 的唯一外部 seam」。
+func TestAdmitRegionMatrix(t *testing.T) {
+	cases := []struct {
+		name       string
+		own        string
+		tenant     string
+		wantForbid bool
+	}{
+		{"matching region passes", "cn-north-1", "cn-north-1", false},
+		{"case-insensitive match", "CN-NORTH-1", "cn-north-1", false},
+		{"cross region forbidden", "cn-south-1", "cn-north-1", true},
+		{"own region unset passes", "", "cn-north-1", false},
+		{"tenant region unset passes", "cn-south-1", "", false},
+		{"both unset passes", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := NewMemoryTenantSource()
+			source.Set("t_1", DefaultSnapshot(tc.tenant, 1))
+			svc := NewService(source, tc.own, time.Minute)
+			adm, err := svc.Admit(context.Background(), "t_1")
+			if tc.wantForbid {
+				if !IsRegionDenied(err) {
+					t.Fatalf("expected region denial, got %v", err)
+				}
+				if adm != nil {
+					t.Fatal("denied admission must be nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected pass, got %v", err)
+			}
+			if adm == nil || adm.Region() != tc.tenant {
+				t.Fatalf("unexpected admission: %+v", adm)
+			}
+		})
+	}
+}
+
+// TestAdmitDenialIsPreciseAPIError 守护 response.Fail 的类型断言约束：
+// 拒绝必须是精确 *response.APIError，HTTP 状态码与错误码必须正确。
+func TestAdmitDenialIsPreciseAPIError(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.Set("t_1", DefaultSnapshot("cn-north-1", 1))
+	svc := NewService(source, "cn-south-1", time.Minute)
+
+	_, err := svc.Admit(context.Background(), "t_1")
+	apiErr, ok := err.(*response.APIError)
+	if !ok {
+		t.Fatalf("expected precise *response.APIError, got %T", err)
+	}
+	if apiErr.Code != response.CodeForbidden || apiErr.HTTPStatus != http.StatusForbidden {
+		t.Fatalf("region denial = %+v", apiErr)
+	}
+	if !IsRegionDenied(err) || IsUnavailable(err) {
+		t.Fatal("region denial misclassified")
+	}
+	if got := HTTPStatusFor(err); got != http.StatusForbidden {
+		t.Fatalf("HTTPStatusFor = %d", got)
+	}
+	if got := GRPCCodeFor(err, "TENANT_REGION_MISMATCH", "STATE_UNAVAILABLE"); got != "TENANT_REGION_MISMATCH" {
+		t.Fatalf("GRPCCodeFor = %q", got)
+	}
+}
+
+// TestTTLForcesReload 证明 TTL 兜底真实存在：
+// 版本对账失败时缓存仍可用，但超过 TTL 后必须重载；重载失败即 503。
+func TestTTLForcesReload(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.Set("t_1", DefaultSnapshot("", 1))
+	svc := NewService(source, "", time.Minute)
+	fakeNow := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return fakeNow }
+
+	if _, err := svc.Admit(context.Background(), "t_1"); err != nil {
+		t.Fatalf("first admit: %v", err)
+	}
+	versionErr := errors.New("version lookup failed")
+	loadErr := errors.New("db failed")
+	source.SetVersionErr(versionErr)
+	source.SetLoadErr(loadErr)
+
+	// 缓存新鲜：版本对账失败 + 完整读取失败，仍可用缓存（带地域 gate）。
+	if _, err := svc.Admit(context.Background(), "t_1"); err != nil {
+		t.Fatalf("fresh cache should serve: %v", err)
+	}
+	loadsBefore, versionsBefore := source.CallCounts()
+	if versionsBefore == 0 || loadsBefore < 2 {
+		t.Fatalf("expected version reconciliation and full reload, got loads=%d versions=%d", loadsBefore, versionsBefore)
+	}
+
+	// 超过 TTL：缓存不再新鲜，DB 故障必须 fail-closed。
+	fakeNow = fakeNow.Add(2 * time.Minute)
+	_, err := svc.Admit(context.Background(), "t_1")
+	if !IsUnavailable(err) {
+		t.Fatalf("expired cache + db failure must be unavailable, got %v", err)
+	}
+	loadsAfter, _ := source.CallCounts()
+	if loadsAfter <= loadsBefore {
+		t.Fatalf("TTL expiry did not force reload: loads %d -> %d", loadsBefore, loadsAfter)
+	}
+	if got := HTTPStatusFor(err); got != http.StatusServiceUnavailable {
+		t.Fatalf("HTTPStatusFor = %d", got)
+	}
+}
+
+// TestVersionReconciliationForcesReload 证明 version 对账能发现策略变更。
+func TestVersionReconciliationForcesReload(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.Set("t_1", DefaultSnapshot("", 1))
+	svc := NewService(source, "", time.Hour)
+	ctx := context.Background()
+
+	adm, err := svc.Admit(ctx, "t_1")
+	if err != nil || adm.PolicyVersion() != 1 {
+		t.Fatalf("first admit: %+v %v", adm, err)
+	}
+	// 模拟 admin 改地域并递增版本。
+	snap := DefaultSnapshot("", 2)
+	snap.Config.Auth.CustomClaims = map[string]string{"tier": "gold"}
+	source.Set("t_1", snap)
+
+	adm, err = svc.Admit(ctx, "t_1")
+	if err != nil {
+		t.Fatalf("second admit: %v", err)
+	}
+	if adm.PolicyVersion() != 2 || adm.CustomClaims()["tier"] != "gold" {
+		t.Fatalf("stale cache served: %+v", adm)
+	}
+	loads, versions := source.CallCounts()
+	if loads != 2 || versions != 1 {
+		t.Fatalf("expected 2 loads and 1 version check, got %d/%d", loads, versions)
+	}
+}
+
+// TestInvalidateDropsCache 证明变更失效 seam 有效：
+// 数据源持续故障时旧缓存仍可放行；Invalidate 删除 key 后，无缓存可用必须 503。
+func TestInvalidateDropsCache(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.Set("t_1", DefaultSnapshot("cn-north-1", 1))
+	svc := NewService(source, "cn-north-1", time.Hour)
+	ctx := context.Background()
+	if _, err := svc.Admit(ctx, "t_1"); err != nil {
+		t.Fatalf("first admit: %v", err)
+	}
+
+	// 数据源持续故障：LoadVersion 与 Load 都返回错误，且此后不再恢复。
+	// 缓存仍新鲜时允许读缓存，这是 Invalidate 之前必须保持的行为。
+	source.SetVersionErr(errors.New("reconciliation unavailable"))
+	source.SetLoadErr(errors.New("db down"))
+	if _, err := svc.Admit(ctx, "t_1"); err != nil {
+		t.Fatalf("fresh cache should still serve: %v", err)
+	}
+
+	// Invalidate 删除 key 后：缓存不可用 + 数据源仍故障 -> STATE_UNAVAILABLE。
+	// 若 delete(s.cache, tenantID) 缺失，这里会读到旧缓存并返回成功，用例即失败。
+	svc.Invalidate("t_1")
+	_, err := svc.Admit(ctx, "t_1")
+	if !IsUnavailable(err) {
+		t.Fatalf("after invalidate must be STATE_UNAVAILABLE, got %v", err)
+	}
+	if got := HTTPStatusFor(err); got != http.StatusServiceUnavailable {
+		t.Fatalf("HTTPStatusFor = %d", got)
+	}
+}
+
+// TestDBFailureWithoutFreshCacheIsUnavailable 是 fail-closed 核心断言：
+// DB 故障且无新鲜缓存时返回 503，绝不回退默认配置放行。
+func TestDBFailureWithoutFreshCacheIsUnavailable(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.SetLoadErr(errors.New("db down"))
+	svc := NewService(source, "", time.Minute)
+
+	adm, err := svc.Admit(context.Background(), "t_1")
+	if adm != nil || !IsUnavailable(err) {
+		t.Fatalf("expected 503 denial, got %+v %v", adm, err)
+	}
+	apiErr := err.(*response.APIError)
+	if apiErr.Code != CodeStateUnavailable || apiErr.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("unexpected denial: %+v", apiErr)
+	}
+	if got := GRPCCodeFor(err, "TENANT_REGION_MISMATCH", "STATE_UNAVAILABLE"); got != "STATE_UNAVAILABLE" {
+		t.Fatalf("GRPCCodeFor = %q", got)
+	}
+}
+
+// TestGRPCCodeForUnknownIsUnavailable 证明未知错误也不放行。
+func TestGRPCCodeForUnknownIsUnavailable(t *testing.T) {
+	if got := GRPCCodeFor(errors.New("unknown"), "TENANT_REGION_MISMATCH", "STATE_UNAVAILABLE"); got != "STATE_UNAVAILABLE" {
+		t.Fatalf("GRPCCodeFor = %q", got)
+	}
+	if got := HTTPStatusFor(errors.New("unknown")); got != http.StatusServiceUnavailable {
+		t.Fatalf("HTTPStatusFor = %d", got)
+	}
+}
+
+// TestEmptyTenantIDUsesDefaultConfig 保持既有兼容语义：无租户上下文时不查库、地域不设限。
+func TestEmptyTenantIDUsesDefaultConfig(t *testing.T) {
+	source := NewMemoryTenantSource()
+	svc := NewService(source, "cn-south-1", time.Minute)
+	adm, err := svc.Admit(context.Background(), "")
+	if err != nil {
+		t.Fatalf("empty tenant should pass: %v", err)
+	}
+	if adm.Region() != "" || adm.Config().Login.CaptchaAfter != 3 {
+		t.Fatalf("unexpected default admission: %+v", adm)
+	}
+	loads, versions := source.CallCounts()
+	if loads != 0 || versions != 0 {
+		t.Fatalf("empty tenant should not touch source: %d/%d", loads, versions)
+	}
+}
+
+// TestNotFoundTenantUsesDefaultConfig 与旧 load 行为一致：租户不存在视为默认配置。
+func TestNotFoundTenantUsesDefaultConfig(t *testing.T) {
+	svc := NewService(NewMemoryTenantSource(), "cn-south-1", time.Minute)
+	adm, err := svc.Admit(context.Background(), "t_missing")
+	if err != nil || adm.Config().Password.MinLength != 8 {
+		t.Fatalf("not found should use defaults: %+v %v", adm, err)
+	}
+}
+
+// TestStubAdmission 证明外部 seam 有第二个 adapter，且可编程/可计数。
+func TestStubAdmission(t *testing.T) {
+	stub := NewStubAdmission()
+	want := NewAdmission(domain.DefaultTenantConfig(), "cn-north-1", 7)
+	stub.SetAdmitted(want)
+	adm, err := stub.Admit(context.Background(), "t_1")
+	if err != nil || adm != want || stub.CallCount() != 1 || stub.LastTenantID != "t_1" {
+		t.Fatalf("stub success path: %+v %v calls=%d", adm, err, stub.CallCount())
+	}
+	stub.SetErr(RegionDenial())
+	if _, err := stub.Admit(context.Background(), "t_2"); !IsRegionDenied(err) || stub.CallCount() != 2 {
+		t.Fatalf("stub denial path: %v calls=%d", err, stub.CallCount())
+	}
+	stub.Invalidate("t_1") // 无副作用，但必须满足接口
+}
+
+// TestCacheTTLFromEnv 验证 TTL 环境配置（非法值回退默认值）。
+func TestCacheTTLFromEnv(t *testing.T) {
+	t.Setenv(cacheTTLEnv, "5")
+	if got := CacheTTLFromEnv(); got != 5*time.Second {
+		t.Fatalf("CacheTTLFromEnv = %v", got)
+	}
+	t.Setenv(cacheTTLEnv, "invalid")
+	if got := CacheTTLFromEnv(); got != DefaultCacheTTL {
+		t.Fatalf("invalid env should fall back to %v, got %v", DefaultCacheTTL, got)
+	}
+	t.Setenv(cacheTTLEnv, "")
+	if got := NewService(NewMemoryTenantSource(), "", 0).ttl; got != DefaultCacheTTL {
+		t.Fatalf("NewService fallback ttl = %v", got)
+	}
+}
+
+// TestAdaptLegacyIsFailClosed 兼容层也必须 fail-closed：reader 出错不可降级放行。
+func TestAdaptLegacyIsFailClosed(t *testing.T) {
+	admission := AdaptLegacy(failingLegacyReader{})
+	_, err := admission.Admit(context.Background(), "t_1")
+	if !IsUnavailable(err) {
+		t.Fatalf("legacy reader failure must be unavailable, got %v", err)
+	}
+	// 已经是地域拒绝的错误必须原样保留（403 不能被转成 503）。
+	if _, err := AdaptLegacy(regionLegacyReader{}).Admit(context.Background(), "t_1"); !IsRegionDenied(err) {
+		t.Fatalf("legacy region denial must stay 403, got %v", err)
+	}
+}
+
+type failingLegacyReader struct{}
+
+func (failingLegacyReader) GetConfig(context.Context, string) (domain.TenantConfig, error) {
+	return domain.TenantConfig{}, errors.New("reader failed")
+}
+
+type regionLegacyReader struct{}
+
+func (regionLegacyReader) GetConfig(context.Context, string) (domain.TenantConfig, error) {
+	return domain.TenantConfig{}, RegionDenial()
+}

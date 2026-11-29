@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -41,16 +42,16 @@ type SessionDeleter interface {
 
 // Service 编排找回密码：发信、重置、撤销。
 type Service struct {
-	users      UserReader
-	writer     UserWriter
-	store      Store
-	mailer     mail.Mailer
-	configs    usecase.ConfigReader
-	revoker    Revoker
-	sessions   SessionDeleter
-	pagesURL   string // 托管页面根地址，用于拼重置链接
-	resetPath  string // 页面内重置路由
-	ttl        time.Duration
+	users     UserReader
+	writer    UserWriter
+	store     Store
+	mailer    mail.Mailer
+	admission tenantadmission.TenantAdmission
+	revoker   Revoker
+	sessions  SessionDeleter
+	pagesURL  string // 托管页面根地址，用于拼重置链接
+	resetPath string // 页面内重置路由
+	ttl       time.Duration
 }
 
 func NewService(
@@ -65,14 +66,21 @@ func NewService(
 	}
 	return &Service{
 		users: users, writer: writer, store: store, mailer: mailer,
-		configs: configs, revoker: revoker, sessions: sessions,
+		admission: tenantadmission.AdaptLegacy(configs), revoker: revoker, sessions: sessions,
 		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password",
 		ttl: DefaultTTL,
 	}
 }
 
+// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
+func (s *Service) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
+
 // SetTTL 调整令牌有效期（测试用）。
-func (s *Service) SetTTL(ttl time.Duration) { if ttl > 0 { s.ttl = ttl } }
+func (s *Service) SetTTL(ttl time.Duration) {
+	if ttl > 0 {
+		s.ttl = ttl
+	}
+}
 
 // RequestReset 请求重置。无论账号是否存在、是否有邮箱，都返回 nil —— 防账号枚举。
 // 发信失败只记录并返回 nil；只有 store 故障等系统错误才向上暴露。
@@ -119,6 +127,16 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 
+	// 租户准入前置：跨区/状态不可用直接拒绝，绝不改密或撤销会话。
+	cfg := domain.DefaultTenantConfig()
+	if s.admission != nil {
+		adm, err := s.admission.Admit(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		cfg = adm.Config()
+	}
+
 	userID, err := s.store.Take(ctx, tenantID, HashToken(token))
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
@@ -131,12 +149,6 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
 	}
 
-	cfg := domain.DefaultTenantConfig()
-	if s.configs != nil {
-		if loaded, e := s.configs.GetConfig(ctx, tenantID); e == nil {
-			cfg = loaded
-		}
-	}
 	if err := usecase.ValidatePassword(newPassword, cfg.Password); err != nil {
 		return err
 	}

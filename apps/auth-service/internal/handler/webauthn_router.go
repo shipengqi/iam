@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	wa "github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -19,23 +20,28 @@ import (
 
 // WebAuthnRouter 提供 Passkey 注册、认证与凭据管理端点。
 type WebAuthnRouter struct {
-	engine   *gin.Engine
-	manager  *waweb.Manager
-	sessions sso.Store
-	configs  wa.ConfigReader
-	subject  *SubjectResolver
+	engine    *gin.Engine
+	manager   *waweb.Manager
+	sessions  sso.Store
+	configs   wa.ConfigReader // deprecated：兼容未迁移的旧测试
+	admission tenantadmission.TenantAdmission
+	subject   *SubjectResolver
 }
 
 func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, configs wa.ConfigReader) *WebAuthnRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
 		engine: gin.New(), manager: manager, sessions: sessions, configs: configs,
-		subject: NewSubjectResolver(sessions, nil),
+		admission: tenantadmission.AdaptLegacy(configs),
+		subject:   NewSubjectResolver(sessions, nil),
 	}
 	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
+
+// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
+func (r *WebAuthnRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
 
 func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.engine.ServeHTTP(w, req)
@@ -226,6 +232,13 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 }
 
 func (r *WebAuthnRouter) ssoConfig(ctx context.Context, tenantID string) (domain.AuthPolicy, error) {
+	if r.admission != nil {
+		adm, err := r.admission.Admit(ctx, tenantID)
+		if err != nil {
+			return domain.AuthPolicy{}, err
+		}
+		return adm.Config().Auth, nil
+	}
 	if r.configs == nil {
 		return domain.DefaultTenantConfig().Auth, nil
 	}

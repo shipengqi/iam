@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -21,7 +22,7 @@ type Service struct {
 	states    StateStore
 	resolver  UserResolver
 	sessions  sso.Store
-	configs   usecase.ConfigReader
+	admission tenantadmission.TenantAdmission
 	issuer    string
 	adapters  map[string]Provider
 }
@@ -41,10 +42,13 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	}
 	return &Service{
 		providers: providers, states: states, resolver: resolver,
-		sessions: sessions, configs: configs, issuer: strings.TrimSuffix(issuer, "/"),
-		adapters: adapters,
+		sessions: sessions, admission: tenantadmission.AdaptLegacy(configs),
+		issuer: strings.TrimSuffix(issuer, "/"), adapters: adapters,
 	}
 }
+
+// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
+func (s *Service) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
 
 type ProviderInfo struct {
 	Key      string `json:"key"`
@@ -216,12 +220,12 @@ func (s *Service) createSession(ctx context.Context, tenantID, userID string) (*
 		return nil, errors.New("federation: SSO session store not configured")
 	}
 	policy := domain.DefaultTenantConfig().Auth
-	if s.configs != nil {
-		cfg, err := s.configs.GetConfig(ctx, tenantID)
+	if s.admission != nil {
+		adm, err := s.admission.Admit(ctx, tenantID)
 		if err != nil {
 			return nil, err
 		}
-		policy = cfg.Auth
+		policy = adm.Config().Auth
 	}
 	if !policy.SSOEnabled {
 		return nil, errors.New("federation: SSO is disabled for this tenant")

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -50,17 +50,17 @@ func TestConfigReaderEnforcesTenantRegion(t *testing.T) {
 		}
 	}
 
-	north := usecase.NewGormConfigReader(db.New(gdb), "cn-north-1")
-	if _, err := north.GetConfig(ctx, "t_region_north"); err != nil {
+	north := tenantadmission.NewService(tenantadmission.NewGormTenantSource(db.New(gdb)), "cn-north-1", 0)
+	if _, err := north.Admit(ctx, "t_region_north"); err != nil {
 		t.Fatalf("matching region should load: %v", err)
 	}
-	south := usecase.NewGormConfigReader(db.New(gdb), "cn-south-1")
-	_, err = south.GetConfig(ctx, "t_region_north")
+	south := tenantadmission.NewService(tenantadmission.NewGormTenantSource(db.New(gdb)), "cn-south-1", 0)
+	_, err = south.Admit(ctx, "t_region_north")
 	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
 		t.Fatalf("cross-region should be forbidden, got %v", err)
 	}
 	// 未绑定地域的租户在任意集群均可读。
-	if _, err := south.GetConfig(ctx, "t_region_any"); err != nil {
+	if _, err := south.Admit(ctx, "t_region_any"); err != nil {
 		t.Fatalf("region-less tenant should load anywhere: %v", err)
 	}
 }

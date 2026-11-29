@@ -10,20 +10,23 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
 
 // 校验失败原因码，写入 ValidateTokenResponse.error_code 供调用方区分处理。
 const (
-	CodeTokenMissing     = "TOKEN_MISSING"
-	CodeTokenInvalid     = "TOKEN_INVALID"
-	CodeTokenExpired     = "TOKEN_EXPIRED"
-	CodeTokenRevoked     = "TOKEN_REVOKED"
-	CodeTenantMissing    = "TENANT_MISSING"
-	CodeTenantMismatch   = "TENANT_MISMATCH"
-	CodeUserDisabled     = "USER_DISABLED"
-	CodeStateUnavailable = "STATE_UNAVAILABLE"
-	CodeSessionNotFound  = "SESSION_NOT_FOUND"
+	CodeTokenMissing   = "TOKEN_MISSING"
+	CodeTokenInvalid   = "TOKEN_INVALID"
+	CodeTokenExpired   = "TOKEN_EXPIRED"
+	CodeTokenRevoked   = "TOKEN_REVOKED"
+	CodeTenantMissing  = "TENANT_MISSING"
+	CodeTenantMismatch = "TENANT_MISMATCH"
+	// CodeTenantRegionMismatch 是租户地域与集群地域不符时的校验失败原因码。
+	CodeTenantRegionMismatch = "TENANT_REGION_MISMATCH"
+	CodeUserDisabled         = "USER_DISABLED"
+	CodeStateUnavailable     = "STATE_UNAVAILABLE"
+	CodeSessionNotFound      = "SESSION_NOT_FOUND"
 )
 
 // TokenVerifier 校验 JWT 签名与有效期，由 oidc.KeyManager 实现。
@@ -52,6 +55,7 @@ type Server struct {
 	sessions    SessionStore
 	states      StateReader
 	revocations oidc.RevocationStore
+	admission   tenantadmission.TenantAdmission
 }
 
 func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader, revocations ...oidc.RevocationStore) *Server {
@@ -61,6 +65,9 @@ func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader
 	}
 	return s
 }
+
+// SetAdmission 注入租户准入 seam。未注入时 ValidateToken 行为与旧版完全一致（向后兼容）。
+func (s *Server) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
 
 var _ authpb.AuthServiceServer = (*Server)(nil)
 
@@ -97,6 +104,14 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	}
 	if tenantID == "" || claims.Subject == "" {
 		return invalid(CodeTenantMissing)
+	}
+
+	// 租户准入前置检查：跨区/状态不可用立即拒绝，不查 UserActive/Roles/PolicyVersion。
+	// 入口不写任何地域/状态判断，错误到错误码的映射统一由 GRPCCodeFor 完成。
+	if s.admission != nil {
+		if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+			return invalid(tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable))
+		}
 	}
 
 	roles := claims.Roles

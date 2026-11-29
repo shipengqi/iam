@@ -1,0 +1,141 @@
+package tenantadmission
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+// DefaultCacheTTL 是租户配置缓存的新鲜度上限。
+// 它兑现了 HANDOFF.md 声称却缺失的兜底：version 对账失败时，缓存最多存活 30s。
+const DefaultCacheTTL = 30 * time.Second
+
+// cacheTTLEnv 允许部署侧调整缓存新鲜度上限（秒）。
+const cacheTTLEnv = "TENANT_ADMISSION_CACHE_TTL_SECONDS"
+
+// CacheTTLFromEnv 读取 TENANT_ADMISSION_CACHE_TTL_SECONDS。
+// 未设置、非法值或 <= 0 时回退 DefaultCacheTTL。
+func CacheTTLFromEnv() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(cacheTTLEnv))
+	if raw == "" {
+		return DefaultCacheTTL
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds <= 0 {
+		return DefaultCacheTTL
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+type cacheEntry struct {
+	snap     TenantSnapshot
+	loadedAt time.Time
+}
+
+// Service 是 TenantAdmission 的生产实现。
+// 地域判定、缓存新鲜度（version 对账 + TTL）、变更失效与 fail-closed 映射全部在此。
+type Service struct {
+	source    ConfigSource
+	ownRegion string
+	ttl       time.Duration
+	now       func() time.Time
+	mu        sync.RWMutex
+	cache     map[string]cacheEntry
+}
+
+// NewService 构造生产实现。ownRegion 来自 AUTH_REGION，空表示不设地域限制。
+// ttl <= 0 时依次使用 env TENANT_ADMISSION_CACHE_TTL_SECONDS、DefaultCacheTTL。
+func NewService(source ConfigSource, ownRegion string, ttl time.Duration) *Service {
+	if ttl <= 0 {
+		ttl = CacheTTLFromEnv()
+	}
+	if source == nil {
+		source = NewMemoryTenantSource()
+	}
+	return &Service{
+		source:    source,
+		ownRegion: strings.ToLower(strings.TrimSpace(ownRegion)),
+		ttl:       ttl,
+		now:       time.Now,
+		cache:     map[string]cacheEntry{},
+	}
+}
+
+// Admit 完成一次准入决策：先保证新鲜度，再基于同一份快照做地域判定。
+// 任何错误都不可降级，调用方必须原样上抛。
+func (s *Service) Admit(ctx context.Context, tenantID string) (*Admission, error) {
+	snap, err := s.loadFresh(ctx, tenantID)
+	if err != nil {
+		// fail-closed：DB 故障且缓存过期时返回 503，绝不回退默认配置放行。
+		return nil, UnavailableDenial()
+	}
+	if err := s.checkRegion(snap); err != nil {
+		return nil, err
+	}
+	return NewAdmission(snap.Config, snap.Region, snap.PolicyVersion), nil
+}
+
+// Invalidate 主动删除该租户缓存条目（变更失效的辅助手段）。
+func (s *Service) Invalidate(tenantID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.cache, tenantID)
+}
+
+// loadFresh 实现三级新鲜度：
+//  1. 缓存条目未过期 + LoadVersion 对账一致 -> 直接用缓存；
+//  2. 版本变化或版本查询失败 -> 完整 Load；
+//  3. 完整 Load 失败时，仅当缓存仍新鲜才读缓存；否则返回错误交给 Admit 转 503。
+func (s *Service) loadFresh(ctx context.Context, tenantID string) (TenantSnapshot, error) {
+	if tenantID == "" {
+		// 无租户上下文：兼容现状，返回默认配置且地域不设限。
+		return TenantSnapshot{Config: domain.DefaultTenantConfig()}, nil
+	}
+
+	now := s.now()
+	s.mu.RLock()
+	cached, ok := s.cache[tenantID]
+	s.mu.RUnlock()
+	fresh := ok && now.Sub(cached.loadedAt) < s.ttl
+	if fresh {
+		version, verr := s.source.LoadVersion(ctx, tenantID)
+		if verr == nil && version == cached.snap.PolicyVersion {
+			return cached.snap, nil
+		}
+		// 版本变化或对账失败 -> 走完整重载，不携带旧地域作为决策依据。
+	}
+
+	snap, err := s.source.Load(ctx, tenantID)
+	if errors.Is(err, ErrNotFound) {
+		return TenantSnapshot{Config: domain.DefaultTenantConfig()}, nil
+	}
+	if err != nil {
+		if fresh {
+			// 缓存仍新鲜时可降级读缓存；地域仍由 checkRegion 基于该快照判定。
+			return cached.snap, nil
+		}
+		return TenantSnapshot{}, err
+	}
+
+	s.mu.Lock()
+	s.cache[tenantID] = cacheEntry{snap: snap, loadedAt: s.now()}
+	s.mu.Unlock()
+	return snap, nil
+}
+
+// checkRegion 是地域决策的唯一位置。所有快照分支（缓存命中、默认配置、
+// DB 降级）都必须在 Admit 中经过这里，任何分支都逃不过 gate。
+func (s *Service) checkRegion(snap TenantSnapshot) error {
+	if s.ownRegion != "" && snap.Region != "" && !strings.EqualFold(s.ownRegion, snap.Region) {
+		return RegionDenial()
+	}
+	return nil
+}
+
+var _ TenantAdmission = (*Service)(nil)

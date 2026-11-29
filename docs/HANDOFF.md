@@ -335,7 +335,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - Helm 配置新增 `policyCacheTTLSeconds` / `adminInstanceID`。
 - 测试：TTL 过期自动重载、MQ 事件触发快照失效；全量回归通过。
 - **统一失效 seam（2026-11-29，架构评审 C5）**：`apps/admin-apiserver/internal/auth/snapshot_freshness.go` 新增 `SnapshotFreshness`——一个 `Invalidate(tenantID)` 驱动 N 个已注册快照 adapter（Enforcer / ABAC 等）。`StartPolicyInvalidator` 改为面向 `SnapshotInvalidator` 接口（单个 Enforcer 仍是一个合法 adapter，签名源码兼容），ABAC CRUD 的本地失效也经同一 seam（经 `WithSnapshotFreshness` 注入）。 locality：一个事件 → 一个 seam → 所有快照；三重保证不变（MQ 驱动 seam，各快照自身的 version 对账与 TTL 过期仍在 implementation 内兜底）。
-- **ConfigReader 失效的现状与边界**：`auth-service/internal/usecase.GormConfigReader.Invalidate` 目前无 MQ 消费者调用；因 `ARCHITECTURE.md` §6.3 要求 auth-service 保持无状态以便 HPA 水平扩展（评审明确「不重开 §6.3」），本次**未**给 auth-service 接 MQ 订阅，其 L1 配置缓存的及时性仍由每次读取的 `policy_version` 对账 + 30s TTL 兜底保证。若未来决定让 auth 实例消费 `policy.changed`，只需把 ConfigReader 注册为 `SnapshotFreshness` 的 adapter，无需改动失效逻辑。
+- **租户准入缓存失效的现状与边界**：租户配置缓存已由 `internal/tenantadmission.Service` 统一持有（见 §4.20），其及时性由每次 `Admit` 的 `policy_version` 对账 + **真实 30s TTL 兜底**（`TENANT_ADMISSION_CACHE_TTL_SECONDS` 可配）+ `Invalidate` 主动删 key 三级保证。因 `ARCHITECTURE.md` §6.3 要求 auth-service 保持无状态以便 HPA 水平扩展（评审明确「不重开 §6.3」），本次**未**给 auth-service 接 MQ 订阅；region 变更靠管理端递增 `policy_version` 后由对账/TTL 生效，属**最终一致**，非实时。若未来决定让 auth 实例消费 `policy.changed`，只需把 `Service.Invalidate` 注册为 `SnapshotFreshness` 的 adapter，无需改动准入逻辑。旧的 `GormConfigReader.Invalidate` 已退化为兼容层，captcha/public 只读路由仍可用，但底层错误语义随之 fail-closed（见 §4.20）。
 
 ### 4.16 已完成：M4 运营分析基础（2026-11-28）
 
@@ -347,7 +347,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 ### 4.17 已完成：M4 企业定制基础（2026-11-28）
 
 - `domain.AuthPolicy` 新增 `features`（租户功能开关）与 `custom_claims`（自定义 token 声明），复用 `auth_policy` JSON 列，无需新迁移；管理端 `/api/v1/tenants/:id/config` 即可配置，`Validate()` 拒绝保留声明名（iss/sub/aud/exp/iat/jti/sid/tid/roles 等）与非法 key。
-- OIDC `TokenClaims.Custom` 在签发时写入 `custom` claim，access token 与 ID token 均包含；`Flow.SetClaimsProvider` 由 `usecase.GormConfigReader.CustomClaims` 实现，读取失败时降级为标准 token，不阻断登录。
+- OIDC `TokenClaims.Custom` 在签发时写入 `custom` claim，access token 与 ID token 均包含；自定义声明由 `tenantadmission.Admission.CustomClaims()` 提供。~~`Flow.SetClaimsProvider` 读取失败时降级为标准 token，不阻断登录~~ **已废弃（2026-11-29，§4.20）**：签发前必须经统一准入 seam，租户配置读取失败/跨区一律拒绝签发，不再降级（消除「声明失败照签 token」的吞错路径）。
 - 公开配置端点 `/api/v1/public/tenants/:tenant/config` 返回 `auth.features`，供前端按租户渐进开放功能。
 - 测试：配置往返与保留字段校验、JWT 自定义声明签发/验签、Flow 注入、公开配置开关；全量回归通过。
 
@@ -355,7 +355,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 - 双方言 `000009_tenant_region.{up,down}.sql`：`tenants.region VARCHAR(32) NOT NULL DEFAULT ''` + 索引；PG18 / MySQL 26.10 实测 up → down → up。
 - 管理端租户创建/更新支持 `region`（`^[a-z0-9][a-z0-9-]{0,31}$`，空表示全局可用），随租户详情返回。
-- `usecase.GormConfigReader` 读取当前集群地域 `AUTH_REGION`（Helm 值 `authRegion`）；租户绑定了不同地域时，`GetConfig` 返回 403 `FORBIDDEN: tenant region mismatch`，从配置读取入口阻断登录/SSO/联邦/Passkey 等依赖配置的链路。未绑定地域的租户在任意集群可用。
+- 地域判定现由 `internal/tenantadmission.Service` 统一持有（§4.20），读取当前集群地域 `AUTH_REGION`（Helm 值 `authRegion`）；租户绑定了不同地域时，`Admit` 返回 403 `FORBIDDEN: tenant region mismatch`。**该拒绝在四个认证入口统一生效且不可降级**：账密 Login/Register、找回密码 Reset、OIDC/Federation/Passkey 签发、gRPC ValidateToken。未绑定地域的租户在任意集群可用。旧的「仅 GetConfig 入口 gate」描述已被 §4.20 取代——原先 403 在 `configFor`/`CustomClaims`/reset 三处被 `err == nil` 吞掉放行的问题已修复。
 - 定位：这是**地域亲和与数据驻留的代码基础**；跨区数据复制、全局流量调度与故障切换属于部署拓扑，需结合具体云厂商与合规要求另行设计。
 - 测试：租户地域格式校验、PG/MySQL 双方言配置读取器跨地域拒绝与未绑定租户放行。
 
@@ -378,6 +378,26 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 9. **P3 概览字段**：`analytics/overview` 无组织数/应用数/待处理/最近活动，前端用已有本地数据占位。
 
 **请求体注意**：admin handler 使用 `DisallowUnknownFields()`，前端多传字段会 400；新增端点需与前端视图模型字段对齐（或在客户端做字段裁剪）。
+
+### 4.20 已完成：租户准入深模块（架构评审 round2 候选1，2026-11-29）
+
+**问题**：c4 把地域判定收进 `GormConfigReader.tenantAvailability` 单一 gate，但 403 由各调用方自行决定是否遵守——`auth_usecase.configFor`（`err == nil` 回退默认配置照常登录）、`passwordreset.Reset`（`e == nil` 用默认策略改密）、`oidc.CustomClaims`（忽略 err 照签 token）三处静默降级；gRPC `ValidateToken` 完全不做地域检查；写入侧改 region 不递增 `policy_version`，缓存无 TTL 兜底。§4.15 声称的「30s TTL 兜底」此前只存在于 RBAC 快照，租户配置并无。这构成「文档承诺的安全不变量在运行时不成立」。
+
+**实现**：新增 `apps/auth-service/internal/tenantadmission` 深模块，对外唯一 seam 为 `TenantAdmission.Admit(ctx, tenantID) (*Admission, error)`，返回已备齐配置/地域/版本/claims 的 `Admission` 值对象（内部无 error 字段，调用方结构上无法读出「可降级配置」）。内部 seam `ConfigSource{Load, LoadVersion}` 有两个真实 adapter：生产 `GormTenantSource`（`db.Store.Raw` + `domain.WithSystemCall` 直读 tenants）、测试 `MemoryTenantSource`。设计全文见 `docs/tenant-admission-design.md`。
+
+- **三级新鲜度**：每次 `Admit` 做 `policy_version` 轻量对账；30s TTL 兜底（`TENANT_ADMISSION_CACHE_TTL_SECONDS` 可配，真正落在租户配置上）；`Invalidate` 主动删 key。**地域判定在所有读取分支之后统一执行**，任一路径都不可绕过。
+- **fail-closed**：租户状态不可用（DB 故障且缓存过期）返回 503 `STATE_UNAVAILABLE`，跨区返回 403 `FORBIDDEN`；两个错误都是精确 `*response.APIError`（`response.Fail` 用类型断言，不做 `errors.As`）。调用方拿到 `err != nil` 必须原样上抛，禁止降级。
+- **四入口统一**：账密 Login/Register、找回密码 Reset、OIDC/Federation/Passkey 签发、gRPC `ValidateToken` 全部注入同一个 `Service` 实例；`ValidateToken` 新增 `TENANT_REGION_MISMATCH` 错误码。跨区/不可用时 Login 不查用户、Reset 不改密不撤销、OIDC 不签 token、gRPC 返回 `Valid=false`。
+- **写入侧**：`admin-apiserver` 的 `tenant_service.Update` 在 region **真正变化**时递增 `policy_version`（改 name/status/domain 不递增），触发各 auth 实例对账重载。
+- **兼容性**：`GormConfigReader` 退化为薄封装并标记 deprecated，`ConfigReader`/`SetConfigReader` 类型保留给 captcha/public 只读路由；`SetClaimsProvider` 删除；`NewServer` 可变参数签名不变。
+
+**已确认的权衡（不可省略）**：
+1. **可用性下降**：DB 故障且缓存过期时由「降级默认配置放行」改为 503 拒绝——安全不变量优先于极端故障下的可用性。
+2. **最终一致**：region 变更靠 version 对账 + 30s TTL 生效，对账失败退化为 TTL，**非实时**。auth-service 仍未接 MQ 订阅、未做 RBAC 内存化；生产鉴权链路仍是 gRPC `ValidateToken` → DB 直读，「用户停用立即生效」仍由 DB 直读保证，不得宣称内存化已落地。
+3. captcha/public 只读路由仍读兼容层，其底层错误语义随之 fail-closed，对 public 端点的可用性影响需评审确认。
+4. OIDC Refresh 路径在 refresh token 已被 Redis 轮换之后才做准入，跨区拒绝时旧 token 有轮换副作用但不签发任何新 token；Exchange 路径在保存 refresh token 前准入，无此副作用。
+
+**测试**：module 单测 13 例（地域 6 组合、TTL 过期、version 对账、`Invalidate`、503、精确 APIError、空 tenantID 兼容、Stub、兼容层）；四入口新增跨区零副作用断言；写入侧 version 递增断言。删除测试验证：删 `checkRegion`/TTL/`Invalidate` 删 key 中任一处，对应测试失败；重演 `configFor` 吞错 bug，四入口测试失败——证明 seam 真实且不可降级。10 个 Go module build/vet/test（`go test -count=1`）全绿。
 
 ---
 
@@ -471,7 +491,9 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 |---|---|
 | 架构文档 | `docs/ARCHITECTURE.md`（§17 记录了各模块实施状态） |
 | 租户配置模型 | `packages/go/domain/tenant_config.go` |
-| 配置即时生效（版本对账） | `apps/auth-service/internal/usecase/gorm_config_reader.go` |
+| 租户准入（地域/fail-closed/新鲜度/失效） | `apps/auth-service/internal/tenantadmission/{admission,errors,source,gorm_source,memory_source,service,stub}.go` |
+| 配置即时生效（版本对账，兼容/只读路径） | `apps/auth-service/internal/usecase/gorm_config_reader.go`（deprecated，见 §4.20） |
+| 租户准入设计文档 | `docs/tenant-admission-design.md` |
 | SSO Session | `apps/auth-service/internal/sso/session.go` |
 | 双模式验证码 | `apps/auth-service/internal/captcha/{challenge,image_generator,behavior_generator}.go` |
 | OIDC（jwx) | `apps/auth-service/internal/oidc/{keys,verify,flow}.go` |

@@ -558,7 +558,7 @@ iam/
 - **模块 6（SSO + 租户可配置策略）已完成**：
   - **租户可配置策略**（用户诉求）：`packages/go/domain/tenant_config.go` 定义 `AuthPolicy`（含 `sso_enabled` 开关、`sso_session_ttl`、`allow_register`）、`PasswordPolicy`（长度/复杂度/泄露检测全部可配）、`LoginPolicy`（验证码阈值/锁定阈值/时长/递增倍数）。空配置或 `{}` 用安全基线默认值；部分字段缺失自动补齐。
   - 管理端点：`GET/PUT /api/v1/tenants/{id}/config`，更新时校验策略合法性并递增 `policy_version`。创建租户时写入默认 JSON 配置。
-  - **配置即时生效**：auth-service 的 `GormConfigReader` 每次请求轻量查询 `policy_version` 与 L1 缓存对账，不一致即重载——MQ 失效消息丢失也能在下次请求生效（落实 §6.3 的版本对账）。DB 故障时降级用缓存或默认值。
+  - **配置新鲜度与准入（2026-11-29 统一，见 HANDOFF §4.20）**：auth-service 的 `tenantadmission.Service` 在每次 `Admit` 时轻量查询 `policy_version` 与 L1 缓存对账，不一致即重载，另有 30s TTL 兜底与 `Invalidate` 主动失效——MQ 失效消息丢失也能在下次请求生效（落实 §6.3 的版本对账）。**DB 故障且缓存过期时 fail-closed 返回 503 `STATE_UNAVAILABLE`，不再降级用默认值放行**（安全不变量优先；旧的「DB 故障降级用缓存或默认值」已废弃）。跨区返回 403 且在四个认证入口统一生效、不可降级。region 变更由管理端递增 `policy_version` 触发对账，属最终一致（非实时）。
   - `AuthUsecase` 注入 `ConfigReader`：注册开关、密码强度、验证码阈值全部按租户配置执行（配置未注入时保持默认值向后兼容）。
   - **SSO 实现**（`internal/sso`）：中央 Session 存 Redis（key `iam:sso:{tenant}:{sid}`，user 索引 Set 便于批量撤销）、滑动续期、HttpOnly Cookie（`iam_sso`）、单点登出撤销全部会话。
   - SSO 端点：`POST /api/v1/sso/login`（创建 Session）、`POST /api/v1/sso/logout`（单点登出）。`authorize` 支持 `prompt=none` 静默认证：无有效 Session 返回 `error=login_required`，有 Session 直接签发 code。
@@ -646,7 +646,7 @@ iam/
   - **策略快照 TTL + MQ 失效完成**：`NewWithTTL` 提供 30s 兜底过期；`mq.Open` 统一驱动；`policy` topic 广播 `policy.changed`，admin 各实例订阅后 `Invalidate`，ABAC CRUD 与组织树变更均发布。详见 §4.15。
   - **运营分析基础完成**：`/api/v1/analytics/overview` 聚合用户/身份/Passkey/SCIM Token/审计数据，返回总量、按日趋势与 Top 操作；只读租户持久化数据，无新迁移。详见 `docs/HANDOFF.md` §4.16。
   - **企业定制基础完成**：租户 `auth_policy` 新增功能开关与自定义 Claim（保留字段校验），OIDC token 注入 `custom` claim，公开配置暴露 `auth.features`；无新迁移。详见 §4.17。
-  - **多区域地域亲和完成**：`000009_tenant_region` 双方言迁移；租户可绑定 region，`AUTH_REGION` 不匹配时配置读取入口直接 403，阻断跨区登录。跨区复制/全局流量调度属部署拓扑，不在代码层实现。详见 §4.18。
+  - **多区域地域亲和完成**：`000009_tenant_region` 双方言迁移；租户可绑定 region，`AUTH_REGION` 不匹配时由统一准入 seam 返回 403，在账密登录/找回密码/OIDC 签发/gRPC ValidateToken 四入口一致阻断且不可降级（2026-11-29 深化，旧的「仅配置读取入口 gate，403 可在调用方降级」已废弃）。跨区复制/全局流量调度属部署拓扑，不在代码层实现。详见 §4.18 与 §4.20；设计见 `docs/tenant-admission-design.md`。
 
 - **模块 7-10 已完成（基础能力）**：
   - `internal/mfa`：TOTP（pquerna/otp）+ 一次性恢复码 + 租户隔离，SecretStore 接口。

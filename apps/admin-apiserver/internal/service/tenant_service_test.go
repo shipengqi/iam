@@ -183,7 +183,7 @@ func TestTenantUpdateAndPagination(t *testing.T) {
 		t.Fatalf("update failed: %+v %v", got, err)
 	}
 	if got.PolicyVersion != 1 {
-		t.Fatal("policy_version must not change via basic update")
+		t.Fatal("policy_version must not change when name/status only")
 	}
 
 	list, err := svc.List(context.Background(), 0, 10)
@@ -192,6 +192,38 @@ func TestTenantUpdateAndPagination(t *testing.T) {
 	}
 	if _, err := svc.List(context.Background(), 0, 101); err == nil {
 		t.Fatal("limit > 100 should be rejected")
+	}
+}
+
+// TestTenantRegionChangeBumpsPolicyVersion 证明地域变化会让 auth 侧 version 对账立即发现。
+func TestTenantRegionChangeBumpsPolicyVersion(t *testing.T) {
+	repo := newMemoryTenantRepo()
+	svc := service.NewTenantService(repo)
+	created, err := svc.Create(context.Background(), service.TenantCreateInput{
+		Code: "region-tenant", Name: "Region", Region: "cn-north-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	same := "CN-NORTH-1" // 规范化后与原值相同
+	got, err := svc.Update(ctx, created.ID, service.TenantUpdateInput{Region: &same})
+	if err != nil || got.PolicyVersion != 1 {
+		t.Fatalf("same region must not bump version: %+v %v", got, err)
+	}
+	east := "cn-east-1"
+	got, err = svc.Update(ctx, created.ID, service.TenantUpdateInput{Region: &east})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Region != east || got.PolicyVersion != 2 {
+		t.Fatalf("region change must bump version: %+v", got)
+	}
+	// 名称变化不应再次递增。
+	name := "Renamed"
+	got, err = svc.Update(ctx, created.ID, service.TenantUpdateInput{Name: &name})
+	if err != nil || got.PolicyVersion != 2 {
+		t.Fatalf("name change must not bump version: %+v %v", got, err)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -64,9 +65,12 @@ func main() {
 	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockout.NewService(lockStore, lockout.DefaultPolicy()))
 	// 点选验证码：登录请求携带坐标时由服务端口径统一校验。
 	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
-	// 租户级可配置策略：SSO 开关 / 密码强度 / 登录保护从 tenants 表读取（L1 缓存）。
+	// 租户准入深模块：地域判定 + version 对账 + 30s TTL + fail-closed 全部收在一处。
+	// 四条认证链路共用同一个 Service 实例；ttl<=0 时读 TENANT_ADMISSION_CACHE_TTL_SECONDS，
+	// 未配置则用 30s。captcha/public 路由仍读旧 ConfigReader（不属于准入决策）。
+	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0)
 	configReader := usecase.NewGormConfigReader(store)
-	authUC.SetConfigReader(configReader)
+	authUC.SetAdmission(admission)
 	if v := os.Getenv("CAPTCHA_AFTER"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
@@ -82,7 +86,8 @@ func main() {
 		os.Exit(1)
 	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys)
-	flow.SetClaimsProvider(configReader) // 企业定制：注入租户自定义 Claim
+	// 企业定制 claims 与准入判定共用同一条 seam。
+	flow.SetAdmission(admission)
 	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	keys.SetRevocationStore(revocations)
@@ -93,6 +98,7 @@ func main() {
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
 	sessionStore := sso.NewRedisStore(rdb)
 	oidcRouter.SetSSO(sessionStore, configReader)
+	oidcRouter.SetAdmission(admission)
 
 	// 邮件发送器：未配置 SMTP 时退化为 NoopMailer，本地开发与测试无需外部依赖。
 	var mailer mail.Mailer = &mail.NoopMailer{}
@@ -112,6 +118,7 @@ func main() {
 	// 找回密码：一次性令牌（Redis）+ 邮件 + 改密后撤销 token/session。
 	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
 		mailer, configReader, revocations, sessionStore, os.Getenv("PAGES_BASE_URL"))
+	resetSvc.SetAdmission(admission)
 	authRouter.SetPasswordReset(resetSvc)
 	// MFA：TOTP/恢复码绑定与校验，密钥存 Redis 跨实例共享。
 	mfaManager := mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))
@@ -128,7 +135,9 @@ func main() {
 		if err != nil {
 			logger.Error("init webauthn failed", "error", err)
 		} else {
-			router.SetWebAuthn(handler.NewWebAuthnRouter(manager, sessionStore, configReader))
+			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, configReader)
+			webAuthnRouter.SetAdmission(admission)
+			router.SetWebAuthn(webAuthnRouter)
 		}
 	} else {
 		logger.Warn("webauthn disabled", "error", err)
@@ -150,6 +159,7 @@ func main() {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
 			federation.NewGormUserResolver(store), sessionStore, configReader, issuer, samlProvider)
+		fedService.SetAdmission(admission)
 		router.SetFederation(handler.NewFederationRouter(fedService))
 	}
 	srv := &http.Server{
@@ -174,8 +184,9 @@ func main() {
 		os.Exit(1)
 	}
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
-	authpb.RegisterAuthServiceServer(grpcSrv,
-		grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), revocations))
+	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), revocations)
+	authImpl.SetAdmission(admission) // 与 HTTP 链路共享同一个 Service 实例
+	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
 	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)

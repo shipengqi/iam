@@ -112,7 +112,9 @@ func (s *TenantService) List(ctx context.Context, offset, limit int) ([]domain.T
 	return s.repo.List(ctx, offset, limit)
 }
 
-// Update 更新租户基础字段，不允许通过此接口修改 policy_version（由权限变更专用路径递增）。
+// Update 更新租户基础字段。地域是准入语义：仅当地域真正变化时递增 policy_version，
+// 让 auth 侧的 version 对账立即重载并重新判定；name/status/domain 变化不递增，
+// 避免无谓的全量配置重载。
 func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdateInput) (*domain.Tenant, error) {
 	t, err := s.repo.GetByID(ctx, id)
 	if err == repository.ErrNotFound {
@@ -136,7 +138,12 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 		if err := validateRegion(region); err != nil {
 			return nil, err
 		}
-		t.Region = region
+		if region != t.Region {
+			t.Region = region
+			// 地域变化必须递增版本：这是 auth 准入缓存失效的主要手段。
+			// 生效延迟 = 下一次 Admit 的 version 查询间隔；对账失败退化到 30s TTL（最终一致）。
+			t.PolicyVersion++
+		}
 	}
 	if input.Status != nil {
 		if *input.Status != "active" && *input.Status != "suspended" {

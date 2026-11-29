@@ -7,16 +7,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type testUsers struct {
-	byID   map[string]*domain.User
-	byMail map[string]*domain.User
+	byID    map[string]*domain.User
+	byMail  map[string]*domain.User
 	byPhone map[string]*domain.User
-	byName map[string]*domain.User
+	byName  map[string]*domain.User
 }
 
 func newTestUsers() *testUsers {
@@ -25,36 +27,54 @@ func newTestUsers() *testUsers {
 
 func (s *testUsers) add(u *domain.User) {
 	s.byID[u.ID] = u
-	if u.Email != "" { s.byMail[u.Email] = u }
-	if u.Phone != "" { s.byPhone[u.Phone] = u }
-	if u.Username != "" { s.byName[u.Username] = u }
+	if u.Email != "" {
+		s.byMail[u.Email] = u
+	}
+	if u.Phone != "" {
+		s.byPhone[u.Phone] = u
+	}
+	if u.Username != "" {
+		s.byName[u.Username] = u
+	}
 }
 func (s *testUsers) GetByID(_ context.Context, id string) (*domain.User, error) {
-	if u, ok := s.byID[id]; ok { return u, nil }
+	if u, ok := s.byID[id]; ok {
+		return u, nil
+	}
 	return nil, errors.New("not found")
 }
 func (s *testUsers) GetByEmail(_ context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byMail[v]; ok { return u, nil }
+	if u, ok := s.byMail[v]; ok {
+		return u, nil
+	}
 	return nil, errors.New("not found")
 }
 func (s *testUsers) GetByPhone(_ context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byPhone[v]; ok { return u, nil }
+	if u, ok := s.byPhone[v]; ok {
+		return u, nil
+	}
 	return nil, errors.New("not found")
 }
 func (s *testUsers) GetByUsername(_ context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byName[v]; ok { return u, nil }
+	if u, ok := s.byName[v]; ok {
+		return u, nil
+	}
 	return nil, errors.New("not found")
 }
 func (s *testUsers) UpdatePasswordHash(_ context.Context, _ string, userID, hash string) error {
 	u, ok := s.byID[userID]
-	if !ok { return errors.New("not found") }
+	if !ok {
+		return errors.New("not found")
+	}
 	u.PasswordHash = hash
 	return nil
 }
 
 type testConfig struct{ cfg domain.TenantConfig }
 
-func (c *testConfig) GetConfig(context.Context, string) (domain.TenantConfig, error) { return c.cfg, nil }
+func (c *testConfig) GetConfig(context.Context, string) (domain.TenantConfig, error) {
+	return c.cfg, nil
+}
 
 type testRevoker struct{ called []string }
 
@@ -187,6 +207,60 @@ func extractToken(t *testing.T, svc *Service, ctx context.Context) string {
 		rest = rest[:end]
 	}
 	return rest
+}
+
+// TestResetDeniedByAdmissionHasNoSideEffects 证明跨区拒绝不改密、不撤销 token/session。
+func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
+	users := newTestUsers()
+	u := activeUser("u1", "alice@example.com", "Old!Pass123")
+	users.add(u)
+	svc, _, _, revoker, sessions := newTestService(users)
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.RegionDenial())
+	svc.SetAdmission(stub)
+
+	ctx := domain.WithTenant(context.Background(), "t1")
+	token := extractToken(t, svc, ctx)
+	err := svc.Reset(ctx, token, "New!Pass456")
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != response.CodeForbidden {
+		t.Fatalf("expected FORBIDDEN, got %v", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("Old!Pass123")); err != nil {
+		t.Fatal("password was changed despite region denial")
+	}
+	if len(revoker.called) != 0 || len(sessions.called) != 0 {
+		t.Fatalf("denied reset had side effects: %v %v", revoker.called, sessions.called)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+}
+
+// TestResetUsesAdmittedPasswordPolicy 成功路径必须使用已准入配置的密码策略。
+func TestResetUsesAdmittedPasswordPolicy(t *testing.T) {
+	users := newTestUsers()
+	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
+	svc, _, _, _, _ := newTestService(users)
+	cfg := domain.DefaultTenantConfig()
+	cfg.Password.MinLength = 16
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 3))
+	svc.SetAdmission(stub)
+
+	ctx := domain.WithTenant(context.Background(), "t1")
+	token := extractToken(t, svc, ctx)
+	if err := svc.Reset(ctx, token, "New!Pass456"); err == nil {
+		t.Fatal("password shorter than admitted policy must be rejected")
+	}
+	// 令牌未被消费（策略校验在写库前），可再次使用。
+	token2 := extractToken(t, svc, ctx)
+	if err := svc.Reset(ctx, token2, "VeryLongStr0ng!Pass456"); err != nil {
+		t.Fatalf("admitted policy should accept long password: %v", err)
+	}
+	if stub.CallCount() != 2 {
+		t.Fatalf("admission calls = %d, want 2", stub.CallCount())
+	}
 }
 
 var _ = time.Now

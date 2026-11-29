@@ -6,6 +6,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -30,32 +31,48 @@ func newMemUserStore() *memUserStore {
 
 func (s *memUserStore) add(u *domain.User) {
 	s.byID[u.ID] = u
-	if u.Phone != "" { s.byPhone[u.Phone] = u }
-	if u.Email != "" { s.byEmail[u.Email] = u }
-	if u.Username != "" { s.byName[u.Username] = u }
+	if u.Phone != "" {
+		s.byPhone[u.Phone] = u
+	}
+	if u.Email != "" {
+		s.byEmail[u.Email] = u
+	}
+	if u.Username != "" {
+		s.byName[u.Username] = u
+	}
 }
 
 func (s *memUserStore) GetByPhone(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byPhone[v]; ok { return u, nil }
+	if u, ok := s.byPhone[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memUserStore) GetByEmail(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byEmail[v]; ok { return u, nil }
+	if u, ok := s.byEmail[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memUserStore) GetByUsername(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byName[v]; ok { return u, nil }
+	if u, ok := s.byName[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memUserStore) GetByID(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byID[v]; ok { return u, nil }
+	if u, ok := s.byID[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memUserStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
-	_, ok := s.byPhone[v]; return ok, nil
+	_, ok := s.byPhone[v]
+	return ok, nil
 }
 func (s *memUserStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
-	_, ok := s.byEmail[v]; return ok, nil
+	_, ok := s.byEmail[v]
+	return ok, nil
 }
 func (s *memUserStore) Create(ctx context.Context, u *domain.User) error {
 	s.add(u)
@@ -63,7 +80,9 @@ func (s *memUserStore) Create(ctx context.Context, u *domain.User) error {
 }
 
 var errNotFound = &nfError{}
+
 type nfError struct{}
+
 func (*nfError) Error() string { return "not found" }
 
 func makeUser(phone, email, password, status string) *domain.User {
@@ -240,5 +259,120 @@ func TestLoginValidation(t *testing.T) {
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "", Password: "x"})
 	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeValidation {
 		t.Fatalf("expected validation error, got %v", err)
+	}
+}
+
+// countingUserStore 记录 UserReader 调用次数，用于证明跨区拒绝不产生任何用户查询副作用。
+type countingUserStore struct {
+	*memUserStore
+	reads int
+}
+
+func (s *countingUserStore) GetByPhone(ctx context.Context, v string) (*domain.User, error) {
+	s.reads++
+	return s.memUserStore.GetByPhone(ctx, v)
+}
+func (s *countingUserStore) GetByEmail(ctx context.Context, v string) (*domain.User, error) {
+	s.reads++
+	return s.memUserStore.GetByEmail(ctx, v)
+}
+func (s *countingUserStore) GetByUsername(ctx context.Context, v string) (*domain.User, error) {
+	s.reads++
+	return s.memUserStore.GetByUsername(ctx, v)
+}
+func (s *countingUserStore) GetByID(ctx context.Context, v string) (*domain.User, error) {
+	s.reads++
+	return s.memUserStore.GetByID(ctx, v)
+}
+func (s *countingUserStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
+	s.reads++
+	return s.memUserStore.ExistsByPhone(ctx, v)
+}
+func (s *countingUserStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
+	s.reads++
+	return s.memUserStore.ExistsByEmail(ctx, v)
+}
+
+// TestLoginDeniedByAdmission 证明链路 A 的 403 原样上抛，且 UserReader 未被触碰。
+func TestLoginDeniedByAdmission(t *testing.T) {
+	store := &countingUserStore{memUserStore: newMemUserStore()}
+	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.RegionDenial())
+	uc.SetAdmission(stub)
+
+	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != response.CodeForbidden {
+		t.Fatalf("expected FORBIDDEN, got %v", err)
+	}
+	if store.reads != 0 {
+		t.Fatalf("denied login queried user store %d times", store.reads)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+}
+
+// TestRegisterDeniedByAdmission 证明注册同样被准入 seam 阻断。
+func TestRegisterDeniedByAdmission(t *testing.T) {
+	store := &countingUserStore{memUserStore: newMemUserStore()}
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.RegionDenial())
+	uc.SetAdmission(stub)
+
+	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != response.CodeForbidden {
+		t.Fatalf("expected FORBIDDEN, got %v", err)
+	}
+	if store.reads != 0 {
+		t.Fatalf("denied register queried user store %d times", store.reads)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+}
+
+// TestLoginUnavailableDenied 状态不可用时同样不能降级放行。
+func TestLoginUnavailableDenied(t *testing.T) {
+	store := newMemUserStore()
+	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.UnavailableDenial())
+	uc.SetAdmission(stub)
+
+	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != tenantadmission.CodeStateUnavailable {
+		t.Fatalf("expected STATE_UNAVAILABLE, got %v", err)
+	}
+}
+
+// TestLoginUsesAdmittedConfig 成功的配置必须来自已准入上下文（而非第二个读取入口）。
+func TestLoginUsesAdmittedConfig(t *testing.T) {
+	store := newMemUserStore()
+	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	uc := newUsecase(store)
+	cfg := domain.DefaultTenantConfig()
+	cfg.Login.CaptchaAfter = 1
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc.SetAdmission(stub)
+
+	ctx := authCtx()
+	if _, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"}); err == nil {
+		t.Fatal("first wrong password should fail")
+	}
+	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+	api, ok := err.(*response.APIError)
+	if !ok || api.Message != "captcha required" {
+		t.Fatalf("admitted captcha policy not applied: %v", err)
+	}
+	if stub.CallCount() != 2 {
+		t.Fatalf("admission calls = %d, want 2", stub.CallCount())
 	}
 }

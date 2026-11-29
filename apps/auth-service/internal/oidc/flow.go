@@ -10,6 +10,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
 )
 
 // CodeStore 存储授权码（一次性、短 TTL），生产可用 Redis。
@@ -83,20 +86,18 @@ func VerifyPKCE(verifier, challenge string) bool {
 	return CodeChallenge(verifier) == challenge
 }
 
-// ClaimsProvider 提供租户自定义声明（企业定制）；由租户配置读取器实现。
-type ClaimsProvider interface {
-	CustomClaims(ctx context.Context, tenantID string) (map[string]string, error)
-}
-
 // Flow 编排授权码流程。
+//
+// 自定义声明不再有独立的 ClaimsProvider 读取入口：它与地域/新鲜度判定一起
+// 由 tenantadmission.Admit 返回，token 签发前必须经过这条唯一 seam。
 type Flow struct {
-	codes          CodeStore
-	refresh        RefreshStore
-	keys           *KeyManager
-	claimsProvider ClaimsProvider
-	codeTTL        time.Duration
-	accessTTL      time.Duration
-	refreshTTL     time.Duration
+	codes      CodeStore
+	refresh    RefreshStore
+	keys       *KeyManager
+	admission  tenantadmission.TenantAdmission
+	codeTTL    time.Duration
+	accessTTL  time.Duration
+	refreshTTL time.Duration
 }
 
 func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager) *Flow {
@@ -106,8 +107,17 @@ func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager) *Flow {
 	}
 }
 
-// SetClaimsProvider 注入租户自定义声明提供者；未注入时签发标准 claims。
-func (f *Flow) SetClaimsProvider(provider ClaimsProvider) { f.claimsProvider = provider }
+// SetAdmission 注入租户准入 seam。未注入时保持旧行为（标准 claims，无地域判定），
+// 生产装配必须注入真实 Service。
+func (f *Flow) SetAdmission(a tenantadmission.TenantAdmission) { f.admission = a }
+
+// admitForClaims 完成准入并返回已准入上下文；未注入 seam 时用安全基线默认配置。
+func (f *Flow) admitForClaims(ctx context.Context, tenantID string) (*tenantadmission.Admission, error) {
+	if f.admission == nil {
+		return tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0), nil
+	}
+	return f.admission.Admit(ctx, tenantID)
+}
 
 // Authorize 生成授权码并返回带 state 的回调 URL。
 func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (string, error) {
@@ -173,6 +183,11 @@ type TokenResponse struct {
 }
 
 func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sessionID string) (*TokenResponse, error) {
+	// 准入前置：跨区/状态不可用时不保存 refresh token，也不签任何 token。
+	adm, err := f.admitForClaims(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	refreshToken, err := randomToken()
 	if err != nil {
 		return nil, err
@@ -180,15 +195,20 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, sessionID, 0, f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, sessionID, refreshToken, 0)
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, 0)
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
-	var custom map[string]string
-	if f.claimsProvider != nil {
-		// 自定义声明属于增强信息；读取失败时降级为标准 token，不阻断登录。
-		custom, _ = f.claimsProvider.CustomClaims(ctx, tenantID)
+	// 刷新路径同样先准入再取 claims，错误原样上抛，绝不降级签标准 token。
+	adm, err := f.admitForClaims(ctx, tenantID)
+	if err != nil {
+		return nil, err
 	}
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv)
+}
+
+// signTokens 只负责签发，不再读取任何租户配置或做地域判定。
+func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, Custom: custom,

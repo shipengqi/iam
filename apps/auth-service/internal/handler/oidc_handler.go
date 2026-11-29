@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -36,7 +37,8 @@ type OIDCRouter struct {
 	auth        *usecase.AuthUsecase
 	issuer      string
 	sessions    sso.Store            // 可选：未注入时 authorize 退化为账密直接认证
-	configs     usecase.ConfigReader // 可选：用于检查 SSOEnabled 开关与 TTL
+	configs     usecase.ConfigReader // deprecated：兼容未迁移的旧测试
+	admission   tenantadmission.TenantAdmission
 	revocations oidc.RevocationStore // 可选：注入后支持 token 即时撤销
 	subject     *SubjectResolver     // 认证域统一主体解析；由 SetSSO 注入
 }
@@ -56,8 +58,14 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader) {
 	r.sessions = sessions
 	r.configs = configs
+	if r.admission == nil {
+		r.admission = tenantadmission.AdaptLegacy(configs)
+	}
 	r.subject = NewSubjectResolver(sessions, r.keys)
 }
+
+// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
+func (r *OIDCRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
 
 // SetRevocations 启用 access token 即时撤销（登出 / OAuth2 revoke 端点）。
 func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations = store }
@@ -80,9 +88,15 @@ const ssoCookieName = "iam_sso"
 
 // ssoConfig 加载租户 SSO 配置。
 func (r *OIDCRouter) ssoConfig(ctx context.Context, tenantID string) (domain.AuthPolicy, error) {
+	if r.admission != nil {
+		adm, err := r.admission.Admit(ctx, tenantID)
+		if err != nil {
+			return domain.AuthPolicy{}, err
+		}
+		return adm.Config().Auth, nil
+	}
 	if r.configs == nil {
-		cfg := domain.DefaultTenantConfig()
-		return cfg.Auth, nil
+		return domain.DefaultTenantConfig().Auth, nil
 	}
 	cfg, err := r.configs.GetConfig(ctx, tenantID)
 	if err != nil {

@@ -9,8 +9,9 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -49,9 +50,9 @@ type AuthUsecase struct {
 	writer    UserWriter
 	captchas  captcha.Store
 	lockout   *lockout.Service
-	configs   ConfigReader
+	admission tenantadmission.TenantAdmission
 	behavior  BehaviorVerifier
-	// 失败几次后要求验证码（0 表示禁用），仅当未注入 ConfigReader 时生效
+	// 失败几次后要求验证码（0 表示禁用），仅当未注入 Admission 时生效
 	captchaAfter int
 }
 
@@ -59,26 +60,34 @@ func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store
 	return &AuthUsecase{reader: reader, writer: writer, captchas: captchas, lockout: lock, captchaAfter: 3}
 }
 
-// SetConfigReader 注入租户配置读取器，启用租户级策略。
-func (u *AuthUsecase) SetConfigReader(r ConfigReader) { u.configs = r }
+// SetAdmission 注入租户准入 seam。这是生产路径唯一的租户配置入口：
+// 拿到 *Admission 才继续，任何错误原样上抛，结构上无法再用默认配置降级放行。
+func (u *AuthUsecase) SetAdmission(a tenantadmission.TenantAdmission) { u.admission = a }
+
+// SetConfigReader 是 deprecated 兼容层：仅供未迁移的旧测试使用。
+// 内部包装为 fail-closed 的 TenantAdmission；生产装配必须注入真实 Service。
+func (u *AuthUsecase) SetConfigReader(r ConfigReader) { u.admission = tenantadmission.AdaptLegacy(r) }
 
 // SetBehaviorVerifier 注入点选验证码校验器，未注入时 behavior 模式不可用。
 func (u *AuthUsecase) SetBehaviorVerifier(v BehaviorVerifier) { u.behavior = v }
 
-// SetCaptchaAfter 调整触发验证码的失败次数阈值（仅未注入 ConfigReader 时生效）。
+// SetCaptchaAfter 调整触发验证码的失败次数阈值（仅未注入 Admission 时生效）。
 func (u *AuthUsecase) SetCaptchaAfter(n int) { u.captchaAfter = n }
 
-// configFor 加载租户配置；未注入 ConfigReader 时返回仅含 captchaAfter 的最小化配置。
-func (u *AuthUsecase) configFor(ctx context.Context) domain.TenantConfig {
-	if u.configs != nil {
+// configFor 加载已准入的租户配置；未注入 Admission 时返回仅含 captchaAfter 的最小化配置。
+// 注意：Admit 的任何错误（403/503）都原样返回，调用方禁止降级。
+func (u *AuthUsecase) configFor(ctx context.Context) (domain.TenantConfig, error) {
+	if u.admission != nil {
 		tid, _ := domain.TenantIDFromContext(ctx)
-		if cfg, err := u.configs.GetConfig(ctx, tid); err == nil {
-			return cfg
+		adm, err := u.admission.Admit(ctx, tid)
+		if err != nil {
+			return domain.TenantConfig{}, err
 		}
+		return adm.Config(), nil
 	}
 	cfg := domain.DefaultTenantConfig()
 	cfg.Login.CaptchaAfter = u.captchaAfter
-	return cfg
+	return cfg, nil
 }
 
 // LoginInput 登录请求。Identifier 可为手机号、邮箱或用户名。
@@ -94,8 +103,8 @@ type LoginInput struct {
 
 // LoginResult 登录成功返回用户与是否需要强制改密等信息。
 type LoginResult struct {
-	User            *domain.User
-	NeedsRehash     bool
+	User        *domain.User
+	NeedsRehash bool
 }
 
 // Login 校验账密。账号枚举防护：无论账号是否存在、密码是否错误，统一返回同一错误。
@@ -103,6 +112,12 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	identifier := strings.TrimSpace(in.Identifier)
 	if identifier == "" || in.Password == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "identifier and password are required", nil)
+	}
+
+	// 租户准入前置：跨区/状态不可用立即拒绝，不触碰 lockout / UserReader。
+	cfg, err := u.configFor(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	// 锁定检查：用 identifier 作为 key（生产应结合 tenant + 规范化标识）。
@@ -117,8 +132,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		})
 	}
 
-	// 验证码要求：阈值由租户配置决定（默认 3，0 表示禁用）。
-	cfg := u.configFor(ctx)
+	// 验证码要求：阈值来自已准入配置（默认 3，0 表示禁用）。
 	if cfg.Login.CaptchaAfter > 0 && status.Failures >= cfg.Login.CaptchaAfter {
 		if in.CaptchaID == "" {
 			return nil, response.NewAPIError(response.CodeValidation, "captcha required", nil)
@@ -213,9 +227,9 @@ func needsRehash(hash string) bool {
 }
 
 type RegisterInput struct {
-	Phone      string
-	Email      string
-	Password   string
+	Phone       string
+	Email       string
+	Password    string
 	DisplayName string
 }
 
@@ -225,6 +239,11 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	if phone == "" && email == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "phone or email is required", nil)
+	}
+	// 租户准入前置：跨区/状态不可用立即拒绝，不做任何用户存在性探测。
+	cfg, err := u.configFor(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if phone != "" {
 		exists, err := u.reader.ExistsByPhone(ctx, phone)
@@ -245,7 +264,6 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 			return nil, response.NewAPIError(response.CodeValidation, "unable to register with this identifier", nil)
 		}
 	}
-	cfg := u.configFor(ctx)
 	if !cfg.Auth.AllowRegister {
 		return nil, response.NewAPIError(response.CodeForbidden, "registration is disabled for this tenant", nil)
 	}
