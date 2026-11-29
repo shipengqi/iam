@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
@@ -102,24 +101,29 @@ func (r *Router) verifyMfa(c *gin.Context) {
 	response.OK(w, map[string]any{"verified": true})
 }
 
-// verifyMfaWithChallenge 是登录阶段挑战路径。关键顺序：先 Consume，任何存储错误
-// 都在调用 mfa.Verify 之前原样透传，绝不被 mfaError 吞成 500。
+// verifyMfaWithChallenge 是登录阶段挑战路径。
+// 顺序由 sessionissue.Ticket 强制：先准入（跨区/停用 SSO 的租户连挑战都碰不到）
+// → 原子消费 → 租户归属比对 → 验因子 → 签发会话。
+// 注意：挑战一旦消费即销毁，所以「已准入租户 + 他人 token」仍会烧掉该 token，
+// 这是单挑战 DoS 面（HANDOFF §4.22），不是越权；要彻底消除得先校验再消费（引入 TOCTOU）。
 func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request, code, mfaToken string) {
-	if r.challenges == nil {
+	if r.challenges == nil || r.sessionIss == nil {
 		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
-			"MFA challenge store not configured", nil))
+			"MFA challenge store or session issuance not configured", nil))
 		return
 	}
-	tenantID := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tenantID == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil))
-		return
-	}
+	// 纯本地校验先做：畸形请求应以 400 拒绝，而不是先打一次租户准入。
 	if code == "" {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
 		return
 	}
+	ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+	if err != nil {
+		response.Fail(w, err) // 400/403/503 原样上抛，fail-closed。
+		return
+	}
 
+	tenantID := ticket.TenantID()
 	challenge, err := r.challenges.Consume(req.Context(), mfaToken)
 	if err != nil {
 		r.failChallengeConsume(w, err)
@@ -137,30 +141,14 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 		return
 	}
 
-	if r.sessions == nil || r.admission == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
-			"SSO session store or tenant admission not configured", nil))
-		return
-	}
-	adm, err := r.admission.Admit(ctx, tenantID)
-	if err != nil {
-		response.Fail(w, err) // 403/503 原样上抛，fail-closed。
-		return
-	}
-	policy := adm.Config().Auth
-	if !policy.SSOEnabled {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "SSO is disabled for this tenant", nil))
-		return
-	}
-	ttl := time.Duration(policy.SSOSessionTTL) * time.Second
-	sess, err := r.sessions.Create(ctx, tenantID, challenge.UserID, ttl)
+	issued, err := r.sessionIss.Issue(ctx, ticket, challenge.UserID, req.TLS != nil)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	writeSSOSession(w, req, sess.ID, policy.SSOSessionTTL)
+	issued.Write(w)
 	response.OK(w, map[string]any{
-		"verified": true, "user_id": challenge.UserID, "expires_at": sess.ExpiresAt,
+		"verified": true, "user_id": challenge.UserID, "expires_at": issued.Session.ExpiresAt,
 	})
 }
 

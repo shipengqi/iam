@@ -1,0 +1,76 @@
+package handler_test
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// 这些规则用「语法形态 + 白名单目录」而不是精确字符串，
+// 因为真正的历史漂移来自「换个写法」：
+//   - `&http.Cookie {`（gofmt 前带空格）
+//   - `var c http.Cookie; c.Name = "iam_sso"`
+//   - `sessions.Create(\n\tctx, ...)`
+//
+// 扫描范围是 internal/ 全树，而不是只看 handler 目录——旧版的 federation
+// 就是在另一个包里自拼 Cookie 而没被守卫发现。
+var (
+	reCookieLiteral = regexp.MustCompile(`http\.Cookie\s*\{`)
+	reSetCookie     = regexp.MustCompile(`http\.SetCookie\s*\(`)
+	// 会话 Create 的签名是 Create(ctx, tenantID, userID, ttl)：四参数。
+	// 只认四参形态，避免把用户/组织的 Create(ctx, x) 误报。
+	reSessionCreate = regexp.MustCompile(`\.Create\s*\(\s*[^()]*,[^()]*,[^()]*,[^()]*\)`)
+)
+
+const sessionIssueDir = "sessionissue"
+
+// TestSessionCookieOnlyBuiltInSessionIssue 是源码级不变式守卫：
+// 会话 Cookie 的构造、下发与清除只能发生在 sessionissue 包内。
+// handler / federation 等调用方只能 `issued.Write(w)` 或 `sessionissue.Clear(w, secure)`。
+// 删掉这条守卫，下沉就会在下次改动中悄悄回退（历史上前端 Cookie 字面量有 6 处）。
+func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
+	root := ".." // internal/
+	var offenders []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == sessionIssueDir || d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(src)
+		rel := filepath.ToSlash(path)
+		switch {
+		case reCookieLiteral.MatchString(text):
+			offenders = append(offenders, rel+": 直接构造 http.Cookie（属性必须来自 sessionissue）")
+		case reSetCookie.MatchString(text):
+			offenders = append(offenders, rel+": 直接调用 http.SetCookie（用 issued.Write / sessionissue.Clear）")
+		}
+		if strings.Contains(text, `"iam_sso"`) {
+			offenders = append(offenders, rel+`: 使用 "iam_sso" 字面量（用 sessionissue.CookieName）`)
+		}
+		if reSessionCreate.MatchString(text) {
+			offenders = append(offenders, rel+": 直接调用会话 Store.Create（用 Issuer.Issue）")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/: %v", err)
+	}
+	if len(offenders) > 0 {
+		t.Fatalf("会话 Cookie 只能由 sessionissue 构造:\n  %s", strings.Join(offenders, "\n  "))
+	}
+}

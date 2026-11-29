@@ -454,16 +454,49 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 1. **挑战签发**：`AuthUsecase.Login`/`ssoLogin` 密码校验成功后命中 `user.MFAEnabled || cfg.Auth.RequireMFA` → 返回 `*APIError{Code:NEEDS_MFA, Details:{mfa_token, expires_in:300}}`（HTTP **401**，认证未完成），**不签任何 token、不建会话、不保存 refresh**。
 2. **字段与 TTL**：`mfa_token`；有效期 300s 由服务端 `mfachallenge.ExpiresInSeconds` 单一持有；`expires_in` 为相对秒数，前端 adapter 忽略（服务端权威 TTL），不做倒计时。
-3. **verify 双路径**：`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`。有 token → `mfachallenge.Consume`（原子 GETDEL 防重放）→ 校验 `Challenge.TenantID == headerTenant` → `mfa.Verify` → 建 SSO Session + 下发 `iam_sso` Cookie（属性单一来源 `handler/session_cookie.go::writeSSOSession`），返回 `{verified:true,user_id,expires_at}`；无 token → 既有 Session step-up，行为不变。存储不可用/冲突在调 `mfa.Verify` 前原样透传 503，不吞成 500。
+3. **verify 双路径**：`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`。有 token → `mfachallenge.Consume`（原子 GETDEL 防重放）→ 校验 `Challenge.TenantID == headerTenant` → `mfa.Verify` → 建 SSO Session + 下发 `iam_sso` Cookie（属性单一来源现已上移到 `internal/sessionissue`，见 §4.23），返回 `{verified:true,user_id,expires_at}`；无 token → 既有 Session step-up，行为不变。存储不可用/冲突在调 `mfa.Verify` 前原样透传 503，不吞成 500。
 4. **一次性与跳转**：mfa_token 由 C2 `onetime.Credential.Take` 原子消费，重放被拒；成功后前端 `authorizeURL()` 走授权码流程，SSO Session 已由 verify 建立。
 
 **实现要点**：新增 `apps/auth-service/internal/mfachallenge` 深模块（内部复用 `onetime.Credential`，不重造 GETDEL；两个 adapter Redis/Memory + `RunChallengeContract` C-01~C-08）；`response` 新增 `CodeNeedsMFA`→401、`CodeInvalidMFAChallenge`→401、`CodeMFANotEnrolled`→400；sdk-js `IAMError.details` 泛型透传 + `verifyMfa(code, mfaToken?)`；sdk-react 新增 `challenge-normalizer.ts`（读 `details.mfa_token`，删旧别名与 TODO），**状态机 `auth-transaction.ts` 与六页零改动**。
 
 **已确认权衡/已知限制**：
 - **首登死锁**：`RequireMFA=true` 且用户未绑定因子时签发挑战，verify 返回可诊断的 `MFA_NOT_ENROLLED`（400，文案「账户需要 MFA 但未绑定因子，请联系管理员完成因子绑定」）；但 enrollment 仍需有效 SSO Session，本轮未扩 enrollment 策略——此场景用户需管理员先协助绑定因子。
-- **跨租户 token 先消费**：verify 按设计「先 Consume 再校验 tenant」，跨租户请求可消耗他人挑战（DoS 面），但不影响越权安全边界。
+- **跨租户 token 先消费**（已在 §4.23 修复）：原实现「先 Consume 再校验 tenant」，跨租户请求可消耗他人挑战（DoS 面）；会话签发深模块把准入提到 Consume 之前，跨区请求不再触达挑战。
 - **step-up 边角**：无 Cookie + 非法 JSON 现在返回 400（decode 优先），原为 401；合法 body 的成功/失败语义不变。
 - Redis 集成未实跑（本机无 redis-server/`TEST_REDIS_ADDR`），生产 adapter 的跨实例与 TTL 契约由代码路径 + 源码装配断言守护，CI 配 DSN 后补跑。
+
+---
+
+### 4.23 已完成：会话签发深模块（架构评审 round3 候选1，2026-11-29）
+
+设计全文见 `docs/session-issuance-design.md`。「开发阶段不留兼容层」，直接删除旧实现。
+
+**问题**：「密码通过 + 因子通过 = 已登录」被劈成两半——`usecase.Login` 只签挑战后中止，后半段（准入 → SSO 开关 → TTL → 建会话 → 写 Cookie）独占在 `handler/mfa.go::verifyMfaWithChallenge` 的 60 行内联序列里，另有 4 个登录入口各重写一份。后果：Cookie 字面量 6 处、`ssoConfig` 逐字复制 2 份、错误码四种形态（`Internal`/`StateUnavailable`/裸 error 折 401/403）、`writeSSOSession` 自称「唯一来源」却只被 2/5 调用点使用。
+
+**实现**：新增 `apps/auth-service/internal/sessionissue` 深模块，唯一 seam 两段式且顺序由类型强制：
+
+```go
+ticket, err := issuer.Admit(ctx, tenantID)                 // 准入 + SSO 开关 + TTL
+issued, err := issuer.Issue(ctx, ticket, userID, secure)   // 建会话 + 完整 Cookie
+issued.Write(w)                                            // 交付（属性不可被调用方改写）
+sessionissue.Clear(w, secure)                              // 登出，与签发同一属性定义
+```
+
+- `Ticket` 字段全部私有、只能由 `Admit` 产出 → 「先准入再签发」在编译期成立，空 Ticket 无法拼装。
+- 错误一律精确 `*response.APIError`：缺租户 400、跨区/关闭 SSO 403、存储不可用 503；调用方只 `response.Fail`，不得降级。
+- `New(admission, sessions)` 两依赖构造必需，缺任一即启动失败（`main.go` 直接 `os.Exit(1)`），彻底删除「未注入则用默认配置放行」。
+- **五入口统一**：`ssoLogin`、`verifyMfaWithChallenge`、`webAuthnLoginFinish`、`federation.Service.Callback`、`federation.Service.PasswordLogin` 全部改为 Admit→Issue；`federation` 的 `sessions`/`admission` 字段与 `createSession` 一并删除，返回类型改 `sessionissue.Issued`。
+- **顺序统一为「先准入」**：`verifyMfaWithChallenge` 的 Admit 提前到 `Consume` 之前、federation 的 Admit 提前到 `states.Take` 之前——跨区/停用 SSO 的租户不再消耗挑战或 state。**注意这不等于消除 §4.22 的跨租户 DoS**：只要攻击者所在租户已准入，消费仍会发生在租户比对之前；彻底消除需先校验再消费（引入 TOCTOU），仍列为已知权衡。`federationError` 增加 `errors.As` 透传，403/503 不再被折成 401（顺带把 state store 的 503 从 401 修正）。
+- **删除**：`handler/session_cookie.go`（`writeSSOSession`）、`webauthn_router.go::ssoConfig`（第二份逐字复制）、`WebAuthnRouter.SetAdmission`/`configs`、`federation.Service.SetAdmission`、`Router.SetMFAChallengeLogin` 的 `sessions`/`admission` 参数。`ssoCookieName` 常量由 `sessionissue.CookieName` 取代（读取方：主体解析、静默认证、登出）。
+- **登出补齐属性**：原清除 Cookie 缺 `Secure`/`SameSite`，现与签发共用同一构造子。
+
+**测试**：`sessionissue` 12 个用例（缺租户 400 / 准入 403 与 503 均原样透传 / 关闭 SSO 403 且零建会话 / 零 Ticket 拒签 / TTL 取已准入策略 / ttl<=0 回退默认 / 租户去空白 / 六项 Cookie 属性 / 存储故障 503 / 清除 Cookie 属性 / Cookie 副本不可被改写）；`federation/admission_gate_test.go` 3 例（准入拒绝时 **state 未被消费**、关闭 SSO 的 LDAP 登录在触达适配器前 403、Cookie TTL 取已准入策略）；`handler/session_issuance_guard_test.go` 改为扫描 **internal/ 全树**并容忍换行/空格写法（`http.Cookie{` / `http.SetCookie` / `"iam_sso"` 字面量 / 四参 `Create`），删除 `writeSSOSession` 后 federation 那半边也在覆盖内；`main_wiring_test.go` 改为断言 **实参是 `admission`**（正则容忍换行）并禁用 `NewStubAdmission`，不再是片段计数。变异验证 4 项（去掉 `ticket.admitted` 守卫 / 改 `MaxAge` 为 0 / 在 federation 里拼 Cookie / 把 `admission` 换成 `NewStubAdmission`）均按预期失败并逐字节恢复。auth-service 17 个包 `go build`/`go vet`/`go test -count=1` 全绿。
+
+**已知限制 / 权衡**：
+- 签发器的 `secure` 由调用方按 `req.TLS != nil` 传入——这是模块唯一无法自行得知的传输事实，显式参数而非让调用方拼 Cookie。`Issued.cookie` 私有，只暴露 `Write(w)` 与属性副本 `Cookie()`，调用方改不了响应里的属性。
+- **Passkey 成功路径的 Cookie 断言仍无单测**：`login/finish` 需要真实 WebAuthn 断言（虚拟认证器只在 `webauthn/e2e_test.go` 且需 PG+Redis），路由层目前只覆盖 400 分支。`issued.Write(c.Writer)` 那一行若被删，现有测试不会失败——按候选 2 之后的测试补强项处理。
+- `OIDCRouter.ssoConfig`（仅 `authorize` 的静默认证与 TTL 续期使用）与其 `configs` 兼容层仍在，留待候选 2（准入 seam 去可选化）一并删除。
+- MFA / passkey / federation / LDAP 登录**仍无失败计数**（只有账密 `Login` 调 `lockout.RecordFailure`）。本轮范围外，单列待办：lockout key 语义（identifier vs tenant+userID）与策略来源需先定。
 
 ---
 
@@ -572,6 +605,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | Token 即时撤销底层实现 | `apps/auth-service/internal/oidc/revocation.go`、`apps/auth-service/internal/handler/revocation_handler_test.go` |
 | 找回密码 | `apps/auth-service/internal/passwordreset/{store,service}.go`、`internal/handler/router.go`、`apps/pages-web/src/pages/ResetPassword.tsx` |
 | MFA 绑定与校验 | `apps/auth-service/internal/mfa/{totp,redis_secret_store}.go`、`internal/handler/mfa.go`、`packages/sdk-js/src/index.ts` |
+| 会话签发（准入 + Cookie） | `apps/auth-service/internal/sessionissue/{issue,stub}.go`（设计见 `docs/session-issuance-design.md`） |
 | 管理面撤销 gRPC 客户端 | `apps/admin-apiserver/internal/auth/revoker.go`（作废编排已上移到 credentialrevocation） |
 | Gin Router（auth） | `apps/auth-service/internal/handler/{router,oidc_handler,captcha_router}.go` |
 | Gin Router（admin） | `apps/admin-apiserver/internal/handler/router.go` |

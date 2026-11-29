@@ -24,15 +24,16 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
-	"github.com/iam-platform/iam/packages/go/platform/db"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
@@ -84,6 +85,13 @@ func main() {
 	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	sessionStore := sso.NewRedisStore(rdb)
+	// 会话签发深模块：准入 + SSO 开关 + TTL + Cookie 属性 + 失败语义的唯一实现。
+	// 五个登录入口共用同一个实例；构造失败即启动失败，不存在「未注入则放行」的降级路径。
+	sessionIss, err := sessionissue.New(admission, sessionStore)
+	if err != nil {
+		logger.Error("init session issuance failed", "error", err)
+		os.Exit(1)
+	}
 	// C3：调用方只声明 Scope，顺序/失败策略/跨服务语义由 platform 深模块持有。
 	credRevocation := platformcred.New(
 		authcred.NewRedisSink(revocations, sessionStore), nil, oidc.DefaultRevocationTTL)
@@ -106,12 +114,12 @@ func main() {
 	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
 	challengeStore := mfachallenge.NewRedisStore(rdb)
 	authUC.SetChallengeStore(challengeStore)
-	authRouter.SetMFAChallengeLogin(challengeStore, sessionStore, admission)
+	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
-	oidcRouter.SetSSO(sessionStore, configReader)
+	oidcRouter.SetSSO(sessionStore, configReader, sessionIss)
 	oidcRouter.SetAdmission(admission)
 
 	// 邮件发送器：未配置 SMTP 时退化为 NoopMailer，本地开发与测试无需外部依赖。
@@ -151,8 +159,7 @@ func main() {
 		if err != nil {
 			logger.Error("init webauthn failed", "error", err)
 		} else {
-			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, configReader)
-			webAuthnRouter.SetAdmission(admission)
+			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
 			router.SetWebAuthn(webAuthnRouter)
 		}
 	} else {
@@ -174,7 +181,7 @@ func main() {
 	} else {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
-			federation.NewGormUserResolver(store), sessionStore, admission, issuer, samlProvider)
+			federation.NewGormUserResolver(store), sessionIss, issuer, samlProvider)
 		router.SetFederation(handler.NewFederationRouter(fedService))
 	}
 	srv := &http.Server{

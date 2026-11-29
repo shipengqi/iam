@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -41,9 +42,10 @@ type OIDCRouter struct {
 	sessions    sso.Store            // 可选：未注入时 authorize 退化为账密直接认证
 	configs     usecase.ConfigReader // deprecated：兼容未迁移的旧测试
 	admission   tenantadmission.TenantAdmission
-	revocations oidc.RevocationStore             // 可选：注入后支持 token 即时撤销
-	revocation  platformcred.SubjectRevocation    // C3 作废深模块：登出/revoke 端点唯一入口
-	subject     *SubjectResolver                  // 认证域统一主体解析；由 SetSSO 注入
+	revocations oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
+	revocation  platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
+	subject     *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
+	sessionIss  *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
 }
 
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader, auth *usecase.AuthUsecase, issuer string) *OIDCRouter {
@@ -58,9 +60,11 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 }
 
 // SetSSO 启用 SSO Session 支持（会话创建、静默认证、单点登出）。
-func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader) {
+// issuer 是签发会话与 Cookie 的唯一入口；生产必须传入 sessionissue.New 的实例。
+func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader, issuer *sessionissue.Issuer) {
 	r.sessions = sessions
 	r.configs = configs
+	r.sessionIss = issuer
 	r.subject = NewSubjectResolver(sessions, r.keys)
 }
 
@@ -99,9 +103,8 @@ func (r *OIDCRouter) routes() {
 	r.engine.POST("/api/v1/sso/logout", r.ssoLogout)
 }
 
-const ssoCookieName = "iam_sso"
-
-// ssoConfig 加载租户 SSO 配置。
+// ssoConfig 加载租户 SSO 配置，仅供 authorize 的静默认证分支使用。
+// 签发路径已改为 sessionissue.Issuer，不再经过这里。
 func (r *OIDCRouter) ssoConfig(ctx context.Context, tenantID string) (domain.AuthPolicy, error) {
 	if r.admission != nil {
 		adm, err := r.admission.Admit(ctx, tenantID)
@@ -120,25 +123,19 @@ func (r *OIDCRouter) ssoConfig(ctx context.Context, tenantID string) (domain.Aut
 	return cfg.Auth, nil
 }
 
-// ssoLogin 账密登录成功后创建 SSO Session 并下发 HttpOnly Cookie。
+// ssoLogin 账密登录成功后建立 SSO 会话并下发 Cookie。
+// 准入、SSO 开关、会话时长与 Cookie 属性全部由 sessionissue.Issuer 持有；
+// 本函数只负责校验凭据与写响应，因此五条登录入口不可能在策略上分叉。
 func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	tenantID := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tenantID == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil))
+	if r.sessionIss == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
+			"SSO session issuance is not configured", nil))
 		return
 	}
-	policy, err := r.ssoConfig(req.Context(), tenantID)
+	ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
 	if err != nil {
-		response.Fail(w, err)
-		return
-	}
-	if !policy.SSOEnabled {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "SSO is disabled for this tenant", nil))
-		return
-	}
-	if r.sessions == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil))
+		response.Fail(w, err) // 400 缺租户 / 403 关闭 SSO 或跨区 / 503 无法确认，均不可降级
 		return
 	}
 	var in struct {
@@ -149,20 +146,20 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	ctx := domain.WithTenant(req.Context(), tenantID)
+	ctx := domain.WithTenant(req.Context(), ticket.TenantID())
 	result, err := r.auth.Login(ctx, usecase.LoginInput{Identifier: in.Identifier, Password: in.Password})
 	if err != nil {
+		// 含 needs_mfa：401 + mfa_token 原样上抛，登录到此中止，不建会话。
 		response.Fail(w, err)
 		return
 	}
-	ttl := time.Duration(policy.SSOSessionTTL) * time.Second
-	sess, err := r.sessions.Create(ctx, tenantID, result.User.ID, ttl)
+	issued, err := r.sessionIss.Issue(ctx, ticket, result.User.ID, req.TLS != nil)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	writeSSOSession(w, req, sess.ID, policy.SSOSessionTTL)
-	response.OK(w, map[string]any{"user_id": result.User.ID, "expires_at": sess.ExpiresAt})
+	issued.Write(w)
+	response.OK(w, map[string]any{"user_id": result.User.ID, "expires_at": issued.Session.ExpiresAt})
 }
 
 // ssoLogout 单点登出：删除当前会话与该用户的所有会话。
@@ -170,7 +167,7 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()
 	cookieID := ""
-	if cookie, err := req.Cookie(ssoCookieName); err == nil {
+	if cookie, err := req.Cookie(sessionissue.CookieName); err == nil {
 		cookieID = cookie.Value
 	}
 
@@ -209,9 +206,7 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 			}
 		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: ssoCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
-	})
+	sessionissue.Clear(w, req.TLS != nil)
 	response.OK(w, map[string]string{"message": "logged out"})
 }
 
@@ -297,7 +292,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 	if r.sessions != nil && policy.SSOEnabled {
-		if cookie, err := req.Cookie(ssoCookieName); err == nil && cookie.Value != "" {
+		if cookie, err := req.Cookie(sessionissue.CookieName); err == nil && cookie.Value != "" {
 			if sess, err := r.sessions.Get(ctx, tenantID, cookie.Value); err == nil {
 				userID = sess.UserID
 				sessionID = cookie.Value

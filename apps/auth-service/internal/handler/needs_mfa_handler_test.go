@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -41,6 +42,7 @@ type needsMFAFixture struct {
 	oidc       *handler.OIDCRouter
 	sessions   *sso.MemoryStore
 	challenges mfachallenge.Store
+	issuer     *sessionissue.Issuer
 	adm        *tenantadmission.StubAdmission
 	manager    *mfa.Manager
 	secret     string
@@ -61,11 +63,15 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	challenges := mfachallenge.NewMemoryStore()
 	uc.SetChallengeStore(challenges)
 	sessions := sso.NewMemoryStore()
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
 	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
 	router.SetMFA(manager, handler.NewMFASubject(sessions))
-	router.SetMFAChallengeLogin(challenges, sessions, adm)
+	router.SetMFAChallengeLogin(challenges, issuer)
 
 	// 共用同一 sessions 实例的 OIDC Router，用于验证 MFA 成功后可静默认证。
 	km := oidc.NewKeyManager("https://auth.example.com")
@@ -76,12 +82,12 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	cl := &handler.Client{TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
 	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com")
-	oidcRouter.SetSSO(sessions, &memSSOConfig{cfg: cfg})
+	oidcRouter.SetSSO(sessions, &memSSOConfig{cfg: cfg}, issuer)
 	oidcRouter.SetRevocations(oidc.NewMemoryRevocationStore())
 
 	f := &needsMFAFixture{
 		router: router, oidc: oidcRouter, sessions: sessions,
-		challenges: challenges, adm: adm, manager: manager,
+		challenges: challenges, issuer: issuer, adm: adm, manager: manager,
 	}
 	if enroll {
 		enrollment, err := manager.Enroll(context.Background(), "t_1", "u1", "u1")
@@ -252,7 +258,7 @@ func TestNeedsMFAChallengeUnavailableIs503(t *testing.T) {
 	f := newNeedsMFAFixture(t, true, true)
 	token := needMFAtoken(t, f.login(t, "t_1"))
 	boom := response.NewAPIError(response.CodeStateUnavailable, "challenge store down", nil)
-	f.router.SetMFAChallengeLogin(&failingChallengeStore{err: boom}, f.sessions, f.adm)
+	f.router.SetMFAChallengeLogin(&failingChallengeStore{err: boom}, f.issuer)
 
 	// 用错误验证码：若实现先调 mfa.Verify 再消费，会得到 400；503 证明顺序正确（先 Consume）。
 	w := f.verify(t, "t_1", token, "000000")

@@ -11,8 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
-	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -27,10 +26,9 @@ type Router struct {
 	passwordReset *passwordreset.Service
 	mfa           mfaVerifier
 	mfaSubject    mfaSubjectResolver
-	// needs_mfa 路径：挑战消费、会话创建与已准入策略；用 setter 注入，保持 NewRouter 签名不变。
+	// needs_mfa 路径：挑战存储 + 会话签发 seam。
 	challenges mfachallenge.Store
-	sessions   sso.Store
-	admission  tenantadmission.TenantAdmission
+	sessionIss *sessionissue.Issuer
 }
 
 // SetPasswordReset 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
@@ -42,12 +40,11 @@ func (r *Router) SetMFA(v mfaVerifier, subject mfaSubjectResolver) {
 	r.mfaSubject = subject
 }
 
-// SetMFAChallengeLogin 注入 needs_mfa 验证成功后的身份来源与会话依赖。
+// SetMFAChallengeLogin 注入 needs_mfa 验证成功后的挑战存储与会话签发 seam。
 // 生产 main.go 必须显式注入；未注入时 verifyMfa 仅支持既有 Session step-up 路径。
-func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, s sso.Store, a tenantadmission.TenantAdmission) {
+func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, issuer *sessionissue.Issuer) {
 	r.challenges = c
-	r.sessions = s
-	r.admission = a
+	r.sessionIss = issuer
 }
 
 func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store) *Router {
@@ -94,7 +91,10 @@ func decodeJSON(req *http.Request, dst any) error {
 func (r *Router) login(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in struct {
 		Identifier  string `json:"identifier"`
 		Password    string `json:"password"`
@@ -104,16 +104,22 @@ func (r *Router) login(c *gin.Context) {
 		CaptchaX    int    `json:"captcha_x,omitempty"`
 		CaptchaY    int    `json:"captcha_y,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	result, err := r.auth.Login(ctx, usecase.LoginInput{
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
 	})
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	// 不返回密码哈希；生产此处应签发 Token，模块 5 实现。
 	response.OK(w, map[string]any{
-		"user_id": result.User.ID,
+		"user_id":      result.User.ID,
 		"needs_rehash": result.NeedsRehash,
 	})
 }
@@ -121,18 +127,27 @@ func (r *Router) login(c *gin.Context) {
 func (r *Router) register(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	var in struct {
 		Phone       string `json:"phone,omitempty"`
 		Email       string `json:"email,omitempty"`
 		Password    string `json:"password"`
 		DisplayName string `json:"display_name,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil { response.Fail(w, err); return }
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	u, err := r.auth.Register(ctx, usecase.RegisterInput{
 		Phone: in.Phone, Email: in.Email, Password: in.Password, DisplayName: in.DisplayName,
 	})
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	response.Created(w, map[string]any{"user_id": u.ID})
 }
 
@@ -194,11 +209,18 @@ func (r *Router) resetPassword(c *gin.Context) {
 func (r *Router) getCaptcha(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	// 验证码不依赖租户数据，但为统一审计仍要求租户头。
-	if _, err := r.tenantContext(req); err != nil { response.Fail(w, err); return }
+	if _, err := r.tenantContext(req); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	id, answer, pngBytes, err := r.generator.Generate()
-	if err != nil { response.Fail(w, err); return }
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	if err := r.captchas.Save(req.Context(), id, answer, captcha.DefaultTTL); err != nil {
-		response.Fail(w, err); return
+		response.Fail(w, err)
+		return
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	saml "github.com/crewjam/saml"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -51,7 +52,7 @@ func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider)
 	return NewService(
 		&fakeProviderStore{providers: providers}, NewMemoryStateStore(),
 		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active"}},
-		sso.NewMemoryStore(), nil, "http://localhost:18080", samlProvider,
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
 	)
 }
 
@@ -109,7 +110,7 @@ func TestOIDCFederationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
-	if user.ID != "u_test" || sess.UserID != "u_test" || returnURL != "/dashboard" {
+	if user.ID != "u_test" || sess.Session.UserID != "u_test" || returnURL != "/dashboard" {
 		t.Fatalf("unexpected result: %+v %+v %s", user, sess, returnURL)
 	}
 	if _, err := svc.states.Take(context.Background(), "t_test", state); err != ErrStateInvalid {
@@ -158,7 +159,7 @@ func TestCASFederationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
-	if user.ID != "u_test" || sess.UserID != "u_test" {
+	if user.ID != "u_test" || sess.Session.UserID != "u_test" {
 		t.Fatalf("unexpected result: %+v", user)
 	}
 }

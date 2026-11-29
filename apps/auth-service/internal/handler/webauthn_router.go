@@ -1,46 +1,39 @@
 package handler
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	wa "github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // WebAuthnRouter 提供 Passkey 注册、认证与凭据管理端点。
 type WebAuthnRouter struct {
-	engine    *gin.Engine
-	manager   *waweb.Manager
-	sessions  sso.Store
-	configs   wa.ConfigReader // deprecated：兼容未迁移的旧测试
-	admission tenantadmission.TenantAdmission
-	subject   *SubjectResolver
+	engine     *gin.Engine
+	manager    *waweb.Manager
+	sessions   sso.Store
+	subject    *SubjectResolver
+	sessionIss *sessionissue.Issuer // 会话签发唯一入口；Passkey 登录不再自建策略
 }
 
-func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, configs wa.ConfigReader) *WebAuthnRouter {
+func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, issuer *sessionissue.Issuer) *WebAuthnRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
-		engine: gin.New(), manager: manager, sessions: sessions, configs: configs,
-		subject: NewSubjectResolver(sessions, nil),
+		engine: gin.New(), manager: manager, sessions: sessions,
+		sessionIss: issuer,
+		subject:    NewSubjectResolver(sessions, nil),
 	}
 	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
-
-// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
-func (r *WebAuthnRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
 
 func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.engine.ServeHTTP(w, req)
@@ -180,11 +173,12 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 	if !r.ready(c.Writer) {
 		return
 	}
-	tenantID, apiErr := r.tenantID(req)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
+	if r.sessionIss == nil {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+			"SSO session issuance is not configured", nil))
 		return
 	}
+	// 纯本地校验先做：畸形请求以 400 拒绝，不触发租户准入读取。
 	var in struct {
 		SessionID  string          `json:"session_id"`
 		Credential json.RawMessage `json:"credential"`
@@ -197,55 +191,25 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "session_id and credential are required", nil))
 		return
 	}
+	ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+	if err != nil {
+		response.Fail(c.Writer, err) // 400/403/503 原样上抛，与其它登录入口同一语义
+		return
+	}
+	tenantID := ticket.TenantID()
 	u, err := r.manager.FinishLogin(req.Context(), tenantID, in.SessionID, in.Credential)
 	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
 	}
-	// Passkey 认证成功后创建 SSO Session，与账密登录保持一致。
-	if r.sessions == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil))
-		return
-	}
-	policy, err := r.ssoConfig(req.Context(), tenantID)
+	// Passkey 认证成功后签发 SSO Session，与账密登录共用同一实现。
+	issued, err := r.sessionIss.Issue(req.Context(), ticket, u.ID, req.TLS != nil)
 	if err != nil {
-		response.Fail(c.Writer, response.Internal(err))
+		response.Fail(c.Writer, err)
 		return
 	}
-	if !policy.SSOEnabled {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, "SSO is disabled for this tenant", nil))
-		return
-	}
-	ttl := time.Duration(policy.SSOSessionTTL) * time.Second
-	sess, err := r.sessions.Create(req.Context(), tenantID, u.ID, ttl)
-	if err != nil {
-		response.Fail(c.Writer, response.Internal(err))
-		return
-	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name: ssoCookieName, Value: sess.ID, Path: "/",
-		HttpOnly: true, Secure: req.TLS != nil, SameSite: http.SameSiteLaxMode,
-		MaxAge: policy.SSOSessionTTL,
-	})
-	response.OK(c.Writer, map[string]any{"user_id": u.ID, "expires_at": sess.ExpiresAt})
-}
-
-func (r *WebAuthnRouter) ssoConfig(ctx context.Context, tenantID string) (domain.AuthPolicy, error) {
-	if r.admission != nil {
-		adm, err := r.admission.Admit(ctx, tenantID)
-		if err != nil {
-			return domain.AuthPolicy{}, err
-		}
-		return adm.Config().Auth, nil
-	}
-	if r.configs == nil {
-		return domain.DefaultTenantConfig().Auth, nil
-	}
-	cfg, err := r.configs.GetConfig(ctx, tenantID)
-	if err != nil {
-		return domain.AuthPolicy{}, err
-	}
-	return cfg.Auth, nil
+	issued.Write(c.Writer)
+	response.OK(c.Writer, map[string]any{"user_id": u.ID, "expires_at": issued.Session.ExpiresAt})
 }
 
 func (r *WebAuthnRouter) listCredentials(c *gin.Context) {

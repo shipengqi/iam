@@ -9,24 +9,26 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
 const DefaultStateTTL = 5 * time.Minute
 
 type Service struct {
-	providers ProviderStore
-	states    StateStore
-	resolver  UserResolver
-	sessions  sso.Store
-	admission tenantadmission.TenantAdmission
-	issuer    string
-	adapters  map[string]Provider
+	providers  ProviderStore
+	states     StateStore
+	resolver   UserResolver
+	sessionIss *sessionissue.Issuer
+	issuer     string
+	adapters   map[string]Provider
 }
 
-func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessions sso.Store, admission tenantadmission.TenantAdmission, issuer string, samlProvider *SAMLProvider) *Service {
+func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider) *Service {
+	if sessionIss == nil {
+		// 装配错误必须在启动期炸掉：旧实现只在请求期返回一条裸 error，被路由折成 500。
+		panic("federation: session issuer is required")
+	}
 	adapters := map[string]Provider{
 		"oidc":       OIDCProvider{},
 		"github":     GitHubProvider{},
@@ -41,13 +43,10 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	}
 	return &Service{
 		providers: providers, states: states, resolver: resolver,
-		sessions: sessions, admission: admission,
-		issuer: strings.TrimSuffix(issuer, "/"), adapters: adapters,
+		sessionIss: sessionIss,
+		issuer:     strings.TrimSuffix(issuer, "/"), adapters: adapters,
 	}
 }
-
-// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
-func (s *Service) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
 
 type ProviderInfo struct {
 	Key      string `json:"key"`
@@ -143,25 +142,30 @@ func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (Be
 }
 
 // Callback 完成协议回调、身份解析与 SSO Session 创建。
-func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req *http.Request) (*domain.User, *sso.Session, string, error) {
+// 准入在触碰 state 之前完成：跨区/不可用租户不会消费掉 state（与其它登录入口同一顺序）。
+func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req *http.Request) (*domain.User, sessionissue.Issued, string, error) {
+	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	if err != nil {
+		return nil, sessionissue.Issued{}, "", err
+	}
 	stateData, err := s.states.Take(ctx, tenantID, state)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, sessionissue.Issued{}, "", err
 	}
 	if stateData.ProviderKey != key {
-		return nil, nil, "", ErrStateInvalid
+		return nil, sessionissue.Issued{}, "", ErrStateInvalid
 	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, sessionissue.Issued{}, "", err
 	}
 	adapter, ok := s.adapters[provider.Type]
 	if !ok {
-		return nil, nil, "", fmt.Errorf("federation: unsupported provider type %q", provider.Type)
+		return nil, sessionissue.Issued{}, "", fmt.Errorf("federation: unsupported provider type %q", provider.Type)
 	}
 	cfg, err := domain.ParseIdPConfig(provider.Config)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, sessionissue.Issued{}, "", err
 	}
 	callbackURL := s.callbackURL(key)
 	if provider.Type == "cas" {
@@ -169,68 +173,53 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	}
 	identity, err := adapter.Authenticate(ctx, provider, cfg, callbackURL, req, stateData)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, sessionissue.Issued{}, "", err
 	}
 	user, err := s.resolver.Resolve(ctx, tenantID, key, identity, cfg)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, sessionissue.Issued{}, "", err
 	}
-	session, err := s.createSession(ctx, tenantID, user.ID)
+	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, req.TLS != nil)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, sessionissue.Issued{}, "", err
 	}
-	return user, session, stateData.ReturnURL, nil
+	return user, issued, stateData.ReturnURL, nil
 }
 
 // PasswordLogin 用于 LDAP 这类直接提交凭据的 IdP。
-func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request) (*domain.User, *sso.Session, error) {
+func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request) (*domain.User, sessionissue.Issued, error) {
+	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	if err != nil {
+		return nil, sessionissue.Issued{}, err
+	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionissue.Issued{}, err
 	}
 	if provider.Type != "ldap" {
-		return nil, nil, errors.New("federation: provider does not accept password login")
+		return nil, sessionissue.Issued{}, errors.New("federation: provider does not accept password login")
 	}
 	adapter, ok := s.adapters["ldap"]
 	if !ok {
-		return nil, nil, errors.New("federation: ldap adapter not configured")
+		return nil, sessionissue.Issued{}, errors.New("federation: ldap adapter not configured")
 	}
 	cfg, err := domain.ParseIdPConfig(provider.Config)
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionissue.Issued{}, err
 	}
 	identity, err := adapter.Authenticate(ctx, provider, cfg, "", req, StateData{})
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionissue.Issued{}, err
 	}
 	user, err := s.resolver.Resolve(ctx, tenantID, key, identity, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionissue.Issued{}, err
 	}
-	session, err := s.createSession(ctx, tenantID, user.ID)
+	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, req.TLS != nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, sessionissue.Issued{}, err
 	}
-	return user, session, nil
-}
-
-func (s *Service) createSession(ctx context.Context, tenantID, userID string) (*sso.Session, error) {
-	if s.sessions == nil {
-		return nil, errors.New("federation: SSO session store not configured")
-	}
-	policy := domain.DefaultTenantConfig().Auth
-	if s.admission != nil {
-		adm, err := s.admission.Admit(ctx, tenantID)
-		if err != nil {
-			return nil, err
-		}
-		policy = adm.Config().Auth
-	}
-	if !policy.SSOEnabled {
-		return nil, errors.New("federation: SSO is disabled for this tenant")
-	}
-	ttl := time.Duration(policy.SSOSessionTTL) * time.Second
-	return s.sessions.Create(ctx, tenantID, userID, ttl)
+	return user, issued, nil
 }
 
 // Metadata 返回指定 SAML Provider 的 SP 元数据。

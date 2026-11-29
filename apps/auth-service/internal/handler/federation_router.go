@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
@@ -46,9 +45,14 @@ func federationError(err error) *response.APIError {
 		return response.NewAPIError(response.CodeNotFound, "identity provider or identity not found", nil)
 	case errors.Is(err, federation.ErrStateInvalid):
 		return response.NewAPIError(response.CodeValidation, "invalid or expired federation state", nil)
-	default:
-		return response.NewAPIError(response.CodeUnauthorized, err.Error(), nil)
 	}
+	// 会话签发/准入返回的精确 *APIError 必须原样透传：
+	// response.Fail 只认精确类型，折叠成 401 会把 403 跨区与 503 存储故障说成「未认证」。
+	var apiErr *response.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr
+	}
+	return response.NewAPIError(response.CodeUnauthorized, err.Error(), nil)
 }
 
 func (r *FederationRouter) tenant(req *http.Request) (string, *response.APIError) {
@@ -105,16 +109,12 @@ func (r *FederationRouter) finish(c *gin.Context, key, state string) {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	user, sess, returnURL, err := r.service.Callback(c.Request.Context(), tenantID, key, state, c.Request)
+	user, issued, returnURL, err := r.service.Callback(c.Request.Context(), tenantID, key, state, c.Request)
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
 		return
 	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name: ssoCookieName, Value: sess.ID, Path: "/", HttpOnly: true,
-		Secure: c.Request.TLS != nil, SameSite: http.SameSiteLaxMode,
-		MaxAge: int(time.Until(sess.ExpiresAt).Seconds()),
-	})
+	issued.Write(c.Writer)
 	if strings.TrimSpace(c.Query("format")) == "json" {
 		response.OK(c.Writer, map[string]any{"user_id": user.ID, "return_to": returnURL})
 		return
@@ -128,17 +128,13 @@ func (r *FederationRouter) passwordLogin(c *gin.Context) {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	user, sess, err := r.service.PasswordLogin(c.Request.Context(), tenantID, c.Param("key"), c.Request)
+	user, issued, err := r.service.PasswordLogin(c.Request.Context(), tenantID, c.Param("key"), c.Request)
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
 		return
 	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name: ssoCookieName, Value: sess.ID, Path: "/", HttpOnly: true,
-		Secure: c.Request.TLS != nil, SameSite: http.SameSiteLaxMode,
-		MaxAge: int(time.Until(sess.ExpiresAt).Seconds()),
-	})
-	response.OK(c.Writer, map[string]any{"user_id": user.ID, "expires_at": sess.ExpiresAt})
+	issued.Write(c.Writer)
+	response.OK(c.Writer, map[string]any{"user_id": user.ID, "expires_at": issued.Session.ExpiresAt})
 }
 
 func (r *FederationRouter) metadata(c *gin.Context) {

@@ -1,0 +1,276 @@
+package sessionissue_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// countingStore 记录 Create 调用，并可注入失败。
+type countingStore struct {
+	*sso.MemoryStore
+	creates int
+	err     error
+}
+
+func (s *countingStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*sso.Session, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	s.creates++
+	return s.MemoryStore.Create(ctx, tenantID, userID, ttl)
+}
+
+func newIssuer(t *testing.T, cfg domain.TenantConfig) (*sessionissue.Issuer, *countingStore, *tenantadmission.StubAdmission) {
+	t.Helper()
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "cn-north-1", 1))
+	store := &countingStore{MemoryStore: sso.NewMemoryStore()}
+	issuer, err := sessionissue.New(adm, store)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return issuer, store, adm
+}
+
+func apiCode(t *testing.T, err error) string {
+	t.Helper()
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error is not *response.APIError: %v", err)
+	}
+	return apiErr.Code
+}
+
+func TestNewRequiresBothDependencies(t *testing.T) {
+	if _, err := sessionissue.New(nil, sso.NewMemoryStore()); err == nil {
+		t.Fatal("nil admission must be rejected at construction")
+	}
+	if _, err := sessionissue.New(tenantadmission.NewStubAdmission(), nil); err == nil {
+		t.Fatal("nil session store must be rejected at construction")
+	}
+}
+
+func TestAdmitRejectsMissingTenant(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	if _, err := issuer.Admit(context.Background(), "  "); apiCode(t, err) != response.CodeTenantMissing {
+		t.Fatalf("code = %v", err)
+	}
+	if store.creates != 0 {
+		t.Fatal("no session must be created for a missing tenant")
+	}
+}
+
+// TestAdmitPassesThroughAdmissionError 守护 fail-closed：准入拒绝必须原样上抛，
+// 而不是被折成 500 或被「无租户」之类的兜底码替换。
+func TestAdmitPassesThroughAdmissionError(t *testing.T) {
+	issuer, store, adm := newIssuer(t, domain.DefaultTenantConfig())
+	denial := response.NewAPIError(response.CodeForbidden, "tenant region mismatch", nil)
+	adm.SetErr(denial)
+
+	_, err := issuer.Admit(context.Background(), "t_1")
+	if err != denial {
+		t.Fatalf("error must be the exact admission error, got %v", err)
+	}
+	if store.creates != 0 {
+		t.Fatal("no session on denied admission")
+	}
+}
+
+func TestAdmitRejectsTenantWithSSODisabled(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.SSOEnabled = false
+	issuer, store, _ := newIssuer(t, cfg)
+
+	_, err := issuer.Admit(context.Background(), "t_1")
+	if apiCode(t, err) != response.CodeForbidden {
+		t.Fatalf("code = %v", err)
+	}
+	if store.creates != 0 {
+		t.Fatal("no session when SSO is disabled")
+	}
+}
+
+// TestIssueRequiresAdmittedTicket 是类型层不变式的运行时兜底：
+// 零值 Ticket 无法通过 Admit 获得，这里证明即使硬造出来也不会签发会话。
+func TestIssueRequiresAdmittedTicket(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	if _, err := issuer.Issue(context.Background(), sessionissue.Ticket{}, "u1", true); apiCode(t, err) != response.CodeInternal {
+		t.Fatalf("code = %v", err)
+	}
+	if store.creates != 0 {
+		t.Fatal("zero ticket must not create a session")
+	}
+}
+
+func TestIssueUsesAdmittedTTLAndCookieAttributes(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.SSOSessionTTL = 900
+	issuer, store, _ := newIssuer(t, cfg)
+
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	issued, err := issuer.Issue(context.Background(), ticket, "u1", true)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+
+	if store.creates != 1 {
+		t.Fatalf("creates = %d, want 1", store.creates)
+	}
+	if issued.Session.TenantID != "t_1" || issued.Session.UserID != "u1" {
+		t.Fatalf("session = %+v", issued.Session)
+	}
+	if got := issued.Session.ExpiresAt.Sub(issued.Session.CreatedAt); got != 900*time.Second {
+		t.Fatalf("ttl = %v, want 15m（必须用已准入策略，而不是默认值）", got)
+	}
+
+	c := issued.Cookie()
+	if c.Name != sessionissue.CookieName || c.Value != issued.Session.ID {
+		t.Fatalf("cookie = %+v", c)
+	}
+	if !c.HttpOnly || c.Path != "/" || c.MaxAge != 900 {
+		t.Fatalf("cookie attributes drifted: %+v", c)
+	}
+	if c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("SameSite = %v", c.SameSite)
+	}
+	if !c.Secure {
+		t.Fatal("Secure must follow the transport flag")
+	}
+
+	plain, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	insecure, err := issuer.Issue(context.Background(), plain, "u1", false)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if insecure.Cookie().Secure {
+		t.Fatal("Secure must be false on plain HTTP")
+	}
+}
+
+func TestIssueMapsStoreFailureTo503(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	store.err = errors.New("redis down")
+
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	_, err = issuer.Issue(context.Background(), ticket, "u1", true)
+	if apiCode(t, err) != response.CodeStateUnavailable {
+		t.Fatalf("storage failure must be 503, got %v", err)
+	}
+}
+
+// TestClearCookieMatchesIssueAttributes 守护登出与签发的属性一致：
+// 旧实现登出只设 Name/Value/Path/MaxAge/HttpOnly，缺 Secure 与 SameSite。
+func TestClearCookieMatchesIssueAttributes(t *testing.T) {
+	w := httptest.NewRecorder()
+	sessionissue.Clear(w, true)
+
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected exactly one Set-Cookie, got %d", len(cookies))
+	}
+	clear := cookies[0]
+	if clear.Name != sessionissue.CookieName || clear.Value != "" || clear.MaxAge != -1 {
+		t.Fatalf("clear cookie = %+v", clear)
+	}
+	if !clear.HttpOnly || !clear.Secure || clear.SameSite != http.SameSiteLaxMode || clear.Path != "/" {
+		t.Fatalf("clear cookie attributes drifted: %+v", clear)
+	}
+}
+
+// TestAdmitPassesThroughUnavailable 守护 503 也原样透传（不只是 403）：
+// 准入模块「无法确认可信状态」时返回 503，签发器不得改写成 500 或 400。
+func TestAdmitPassesThroughUnavailable(t *testing.T) {
+	issuer, store, adm := newIssuer(t, domain.DefaultTenantConfig())
+	unavailable := response.NewAPIError(response.CodeStateUnavailable, "admission store unavailable", nil)
+	adm.SetErr(unavailable)
+
+	_, err := issuer.Admit(context.Background(), "t_1")
+	if err != unavailable {
+		t.Fatalf("error must be the exact admission error, got %v", err)
+	}
+	if store.creates != 0 {
+		t.Fatal("no session when admission is unavailable")
+	}
+}
+
+// TestAdmitTrimsTenant 守护租户归一化：header 带空白时，签发到会话里的租户必须是去空白后的值，
+// 否则会话 key 与后续按租户查询会对不上。
+func TestAdmitTrimsTenant(t *testing.T) {
+	issuer, _, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ticket, err := issuer.Admit(context.Background(), "  t_1  ")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	issued, err := issuer.Issue(context.Background(), ticket, "u1", false)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if issued.Session.TenantID != "t_1" {
+		t.Fatalf("tenant = %q, want trimmed t_1", issued.Session.TenantID)
+	}
+}
+
+// TestAdmitFallsBackToDefaultTTL 守护 ttl<=0 的兜底取默认 12h，而不是签发一个立即过期的会话。
+func TestAdmitFallsBackToDefaultTTL(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.SSOSessionTTL = 0
+	issuer, _, _ := newIssuer(t, cfg)
+
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	issued, err := issuer.Issue(context.Background(), ticket, "u1", false)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	want := time.Duration(domain.DefaultTenantConfig().Auth.SSOSessionTTL) * time.Second
+	if got := issued.Session.ExpiresAt.Sub(issued.Session.CreatedAt); got != want {
+		t.Fatalf("ttl = %v, want %v", got, want)
+	}
+}
+
+// TestIssuedCookieIsCopy 证明外部拿到的是属性副本，改它不会影响已构造的响应。
+func TestIssuedCookieIsCopy(t *testing.T) {
+	issuer, _, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	issued, err := issuer.Issue(context.Background(), ticket, "u1", true)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	copied := issued.Cookie()
+	copied.Secure = false
+	copied.Name = "hijacked"
+
+	w := httptest.NewRecorder()
+	issued.Write(w)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected one cookie, got %d", len(cookies))
+	}
+	if cookies[0].Name != sessionissue.CookieName || !cookies[0].Secure {
+		t.Fatalf("mutating the copy changed the real cookie: %+v", cookies[0])
+	}
+}

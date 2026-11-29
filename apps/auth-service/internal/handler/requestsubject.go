@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -124,7 +125,7 @@ func (r *SubjectResolver) resolveSession(ctx context.Context, tenantID string, r
 	if r.sessions == nil {
 		return "", response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil)
 	}
-	cookie, err := req.Cookie(ssoCookieName)
+	cookie, err := req.Cookie(sessionissue.CookieName)
 	if err != nil || cookie.Value == "" {
 		return "", response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
 	}

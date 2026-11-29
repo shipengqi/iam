@@ -11,6 +11,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -52,7 +53,7 @@ func newFederationTestRouter(t *testing.T) http.Handler {
 			"cas": {Key: "cas", Type: "cas", Name: "Campus CAS", Status: "active",
 				Config: `{"cas":{"base_url":"https://cas.example.com"},"jit_provisioning":true}`},
 		}},
-		federation.NewMemoryStateStore(), fakeFederationResolver{}, sso.NewMemoryStore(), nil,
+		federation.NewMemoryStateStore(), fakeFederationResolver{}, sessionissue.NewStub(sso.NewMemoryStore()),
 		"http://localhost:18080", samlProvider,
 	)
 	router := handler.NewFederationRouter(service)

@@ -1,5 +1,9 @@
 # needs_mfa 登录阶段强制 MFA 端到端设计
 
+> **后续变更（2026-11-29）**：本文提到的 `handler/session_cookie.go::writeSSOSession` 已删除，Cookie 属性与
+> 会话签发上移到 `internal/sessionissue`（见 HANDOFF §4.23 / `docs/session-issuance-design.md`）。
+> 本文其余内容作为该轮设计的历史记录保留。
+
 > 架构师：高见远（Gao） · 语言：简体中文 · 状态：设计稿，待工程师实现
 > 适用仓库：`D:/Code/projects/iam`（Go 多模块 `go.work`，10 个模块 + pnpm 前端 workspace）
 >

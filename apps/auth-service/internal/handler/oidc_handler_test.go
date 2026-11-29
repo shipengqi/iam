@@ -15,7 +15,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -163,7 +165,7 @@ func TestTokenRefresh(t *testing.T) {
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"identifier": {"13800000001"}, "password": {"Str0ng!Pass"},
+		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
@@ -225,7 +227,7 @@ func newSSOEnabledRouter() (*handler.OIDCRouter, *sso.MemoryStore) {
 	r, _, _ := newOIDCRouter()
 	sessions := sso.NewMemoryStore()
 	cfg := domain.DefaultTenantConfig()
-	r.SetSSO(sessions, &memSSOConfig{cfg: cfg})
+	r.SetSSO(sessions, &memSSOConfig{cfg: cfg}, sessionissue.NewStub(sessions))
 	r.SetRevocations(oidc.NewMemoryRevocationStore())
 	return r, sessions
 }
@@ -240,18 +242,22 @@ func TestSSOLoginCreatesSession(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
-	cookie := w.Result().Cookies()
-	found := false
-	for _, c := range cookie {
+	var sessionID string
+	for _, c := range w.Result().Cookies() {
 		if c.Name == "iam_sso" && c.Value != "" && c.HttpOnly {
-			found = true
+			sessionID = c.Value
+			if c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.MaxAge != domain.DefaultTenantConfig().Auth.SSOSessionTTL {
+				t.Fatalf("cookie attributes drifted: %+v", c)
+			}
 		}
 	}
-	if !found {
+	if sessionID == "" {
 		t.Fatal("SSO cookie not set")
 	}
-	if sessions == nil {
-		t.Fatal("session store nil")
+	// Cookie 必须对应一条真实持久化的会话，否则「登录成功」只是发了个空壳。
+	sess, err := sessions.Get(context.Background(), "t_1", sessionID)
+	if err != nil || sess.UserID == "" {
+		t.Fatalf("cookie %q has no backing session: %v", sessionID, err)
 	}
 }
 
@@ -259,7 +265,17 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 	r, _, _ := newOIDCRouter()
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
-	r.SetSSO(sso.NewMemoryStore(), &memSSOConfig{cfg: cfg})
+	// 关闭 SSO 的事实现在由准入 seam 承载（sessionissue 的唯一策略来源），
+	// 兼容层 memSSOConfig 不再参与签发判定。
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	sessions := sso.NewMemoryStore()
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetAdmission(adm)
+	r.SetSSO(sessions, &memSSOConfig{cfg: cfg}, issuer)
 
 	req := httptest.NewRequest("POST", "/api/v1/sso/login", strings.NewReader(`{"identifier":"13800000001","password":"Str0ng!Pass"}`))
 	req.Header.Set("X-Tenant-ID", "t_1")

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	alipay "github.com/smartwalle/alipay/v3"
@@ -33,7 +34,7 @@ func newSocialTestService(t *testing.T, providers map[string]*domain.IdentityPro
 	t.Helper()
 	return NewService(
 		&fakeProviderStore{providers: providers}, NewMemoryStateStore(), resolver,
-		sso.NewMemoryStore(), nil, "http://localhost:18080", nil,
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", nil,
 	)
 }
 
@@ -104,7 +105,7 @@ func TestWeChatMPFederationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
-	if user.ID != "u_test" || sess.UserID != "u_test" || returnURL != "/me" {
+	if user.ID != "u_test" || sess.Session.UserID != "u_test" || returnURL != "/me" {
 		t.Fatalf("unexpected callback result: %+v %+v %s", user, sess, returnURL)
 	}
 	if resolver.ident == nil || resolver.ident.Subject != "union-1" || resolver.ident.DisplayName != "小明" {
@@ -311,7 +312,7 @@ func TestAlipayFederationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
-	if user.ID != "u_test" || sess.UserID != "u_test" || returnURL != "/home" {
+	if user.ID != "u_test" || sess.Session.UserID != "u_test" || returnURL != "/home" {
 		t.Fatalf("unexpected callback result: %+v %+v %s", user, sess, returnURL)
 	}
 	if resolver.ident == nil || resolver.ident.Subject != "2088-1" || resolver.ident.DisplayName != "支付宝用户" || resolver.ident.Phone != "13800138000" {

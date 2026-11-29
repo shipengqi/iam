@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -92,7 +93,7 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 	}
 	sessions := sso.NewRedisStore(rdb)
 	svc := NewService(NewGormProviderStore(store), NewRedisStateStore(rdb),
-		NewGormUserResolver(store), sessions, nil, "http://localhost:18080", samlProvider)
+		NewGormUserResolver(store), sessionissue.NewStub(sessions), "http://localhost:18080", samlProvider)
 
 	result, err := svc.Begin(context.Background(), "t_test", "e2e-oidc", "/dashboard")
 	if err != nil {
@@ -109,10 +110,10 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
-	if user.Email != "e2e-federation@example.com" || sess.UserID != user.ID || returnURL != "/dashboard" {
+	if user.Email != "e2e-federation@example.com" || sess.Session.UserID != user.ID || returnURL != "/dashboard" {
 		t.Fatalf("unexpected result: %+v %+v %s", user, sess, returnURL)
 	}
-	if _, err := sessions.Get(context.Background(), "t_test", sess.ID); err != nil {
+	if _, err := sessions.Get(context.Background(), "t_test", sess.Session.ID); err != nil {
 		t.Fatalf("SSO session not persisted: %v", err)
 	}
 	var identity domain.Identity

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -49,7 +50,7 @@ func newWebAuthnTestRouter(t *testing.T) (*handler.WebAuthnRouter, *sso.MemorySt
 	if err != nil {
 		t.Fatal(err)
 	}
-	return handler.NewWebAuthnRouter(manager, sessions, nil), sessions, sess
+	return handler.NewWebAuthnRouter(manager, sessions, sessionissue.NewStub(sessions)), sessions, sess
 }
 
 func decodeEnvelope(t *testing.T, body []byte) map[string]json.RawMessage {
