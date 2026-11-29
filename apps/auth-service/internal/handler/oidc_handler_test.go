@@ -285,6 +285,74 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 	}
 }
 
+// TestAuthorizeFallsBackToPasswordWhenSSODisabled 覆盖 /oauth2/authorize 的
+// 「SSO 关闭 → 账密兜底」语义：它与 sso/login 的「关闭 SSO → 403」是两条不同语义，
+// 不能被合并。租户关闭 SSO 时 authorize 仍须签发授权码。
+func TestAuthorizeFallsBackToPasswordWhenSSODisabled(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.SSOEnabled = false
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	r, _, _ := newOIDCRouterWithAdmission(adm)
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302; body = %s", w.Code, w.Body.String())
+	}
+	loc := w.Header().Get("Location")
+	if !strings.Contains(loc, "code=") {
+		t.Fatalf("SSO-disabled authorize must still issue a code via password fallback, got %q", loc)
+	}
+	if adm.CallCount() < 1 {
+		t.Fatalf("authorize must pass admission, calls = %d", adm.CallCount())
+	}
+}
+
+// TestAuthorizeFailsClosedOnAdmissionUnavailable 证明 authorize 的准入失败是
+// 503 且不签发授权码：ssoConfig 的两级回退（default config / configs）已删除，
+// 没有「拿不到策略就按默认策略继续」的路径。
+func TestAuthorizeFailsClosedOnAdmissionUnavailable(t *testing.T) {
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.UnavailableDenial())
+	r, _, _ := newOIDCRouterWithAdmission(stub)
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "" {
+		t.Fatalf("denied authorize must not redirect with a code, got %q", loc)
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode error envelope: %v (body = %s)", err, w.Body.String())
+	}
+	if env.Success || env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("expected %s, got %+v", response.CodeStateUnavailable, env.Error)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+}
+
 func TestSilentAuthWithSSOSession(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
 	// 先建 SSO session

@@ -180,12 +180,18 @@ func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
 // TestValidateTokenNormalizesZeroPolicyVersion 是「pv 回退」删除后的守护用例：
 // DB 里 policy_version=0 的租户经 Admit 归一化为 1，gRPC 必须返回 1，
 // 而不是 token 里的旧值 5；若回退重现，这里会返回 5。
+//
+// 用真实 tenantadmission.Service + 内存数据源，让「0 → 1」真的在 module 出口发生，
+// 而不是直接喂一个已经归一化好的 StubAdmission。
 func TestValidateTokenNormalizesZeroPolicyVersion(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{
 		Subject: "u1", TenantID: "t1", PolicyVersion: 5,
 	}}
 	states := &fakeStates{active: map[string]bool{"u1": true}, roles: []string{}}
-	client := newClient(t, verifier, nil, states, admittedStub(tenantadmission.DefaultPolicyVersion))
+	source := tenantadmission.NewMemoryTenantSource()
+	source.Set("t1", tenantadmission.DefaultSnapshot("", 0)) // policy_version 未初始化
+	admission := tenantadmission.NewService(source, "", time.Minute)
+	client := newClient(t, verifier, nil, states, admission)
 
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
@@ -195,7 +201,7 @@ func TestValidateTokenNormalizesZeroPolicyVersion(t *testing.T) {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
 	if resp.GetPolicyVersion() != tenantadmission.DefaultPolicyVersion {
-		t.Fatalf("policy_version = %d, want %d (token claim must not leak)",
+		t.Fatalf("policy_version = %d, want %d (DB 0 必须归一化为 1，token claim 不得泄漏)",
 			resp.GetPolicyVersion(), tenantadmission.DefaultPolicyVersion)
 	}
 }

@@ -44,19 +44,21 @@ func (r *CaptchaRouter) routes() {
 	r.engine.POST("/api/v1/captcha/verify", r.verify)
 }
 
-// modeFor 计算本次挑战的模式：前端显式指定优先，否则取已准入配置。
+// modeFor 计算本次挑战的模式：先准入，再在已准入租户内做模式覆盖。
 //
 // 准入失败原样上抛（403/503），不再退到 ModeImage：降级会渲染出一个与租户真实
 // 策略不符的表单，而同一时刻登录本身也已 503，可用性收益是假的。
+// ?mode= 只是准入之后的模式覆盖，不构成绕过通道（不能跳过准入/地域判定）。
 func (r *CaptchaRouter) modeFor(ctx context.Context, req *http.Request) (captcha.Mode, error) {
-	// 前端显式指定优先
-	if m := strings.TrimSpace(req.URL.Query().Get("mode")); m != "" {
-		return captcha.ParseMode(m), nil
-	}
+	// 准入先于一切分支。
 	tid, _ := domain.TenantIDFromContext(ctx)
 	adm, err := r.admission.Admit(ctx, tid)
 	if err != nil {
 		return "", err
+	}
+	// 准入后覆盖：前端显式指定优先。
+	if m := strings.TrimSpace(req.URL.Query().Get("mode")); m != "" {
+		return captcha.ParseMode(m), nil
 	}
 	return captcha.ParseMode(adm.Config().Auth.CaptchaMode), nil
 }
