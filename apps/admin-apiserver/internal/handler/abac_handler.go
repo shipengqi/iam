@@ -5,39 +5,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
-
-type abacPolicyInput struct {
-	Name       string         `json:"name"`
-	Effect     string         `json:"effect"`
-	Resource   string         `json:"resource"`
-	Action     string         `json:"action"`
-	Conditions map[string]any `json:"conditions"`
-	Priority   int            `json:"priority"`
-	Enabled    *bool          `json:"enabled"`
-}
-
-func validateABACInput(in *abacPolicyInput) *response.APIError {
-	in.Effect = strings.ToLower(strings.TrimSpace(in.Effect))
-	if in.Effect != "allow" && in.Effect != "deny" {
-		return response.NewAPIError(response.CodeValidation, "effect must be allow or deny", nil)
-	}
-	if strings.TrimSpace(in.Resource) == "" || strings.TrimSpace(in.Action) == "" {
-		return response.NewAPIError(response.CodeValidation, "resource and action are required", nil)
-	}
-	if _, err := json.Marshal(in.Conditions); err != nil {
-		return response.NewAPIError(response.CodeValidation, "conditions must be a JSON object", nil)
-	}
-	return nil
-}
 
 func abacPolicyJSON(policy *domain.ABACPolicy) gin.H {
 	conditions := map[string]any{}
@@ -70,8 +43,8 @@ func (r *Router) invalidateABAC(tenantID string, affected ...string) {
 	}
 }
 
-func (r *Router) requireABACRepo(c *gin.Context) bool {
-	if r.abacRepo == nil {
+func (r *Router) requireABAC(c *gin.Context) bool {
+	if r.abacSvc == nil {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeInternal, "ABAC policy repository not configured", nil))
 		return false
 	}
@@ -79,7 +52,7 @@ func (r *Router) requireABACRepo(c *gin.Context) bool {
 }
 
 func (r *Router) createABACPolicy(c *gin.Context) {
-	if !r.requireABACRepo(c) {
+	if !r.requireABAC(c) {
 		return
 	}
 	ctx, err := r.tenantContext(c.Request)
@@ -87,46 +60,21 @@ func (r *Router) createABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	tenantID, err := db.ResolveTenant(ctx)
-	if err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
-	var in abacPolicyInput
+	var in service.ABACPolicyInput
 	if err := decodeJSON(c.Request, &in); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	if apiErr := validateABACInput(&in); apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
-	conditions, _ := json.Marshal(in.Conditions)
-	enabled := true
-	if in.Enabled != nil {
-		enabled = *in.Enabled
-	}
-	now := time.Now().UTC()
-	policy := &domain.ABACPolicy{
-		ID: "abac_" + randomToken(12), TenantID: tenantID,
-		Name: strings.TrimSpace(in.Name), Effect: in.Effect,
-		Resource: strings.TrimSpace(in.Resource), Action: strings.TrimSpace(in.Action),
-		ConditionJSON: string(conditions), Priority: in.Priority, Enabled: enabled,
-		CreatedAt: now, UpdatedAt: now,
-	}
-	if policy.Name == "" {
-		policy.Name = policy.ID
-	}
-	if err := r.abacRepo.Create(ctx, policy); err != nil {
+	policy, err := r.abacSvc.Create(ctx, in)
+	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	r.invalidateABAC(policy.TenantID, policy.ID)
 	response.Created(c.Writer, abacPolicyJSON(policy))
 }
 
 func (r *Router) listABACPolicies(c *gin.Context) {
-	if !r.requireABACRepo(c) {
+	if !r.requireABAC(c) {
 		return
 	}
 	ctx, err := r.tenantContext(c.Request)
@@ -134,20 +82,12 @@ func (r *Router) listABACPolicies(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	offset, _ := strconv.Atoi(c.Query("offset"))
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	policies, err := r.abacRepo.List(ctx, offset, limit)
+	offset, limit, err := parsePage(c.Request, service.PageDefaultABAC, service.PageMax)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	total, err := r.abacRepo.Count(ctx)
+	policies, total, err := r.abacSvc.List(ctx, offset, limit)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -160,7 +100,7 @@ func (r *Router) listABACPolicies(c *gin.Context) {
 }
 
 func (r *Router) getABACPolicy(c *gin.Context) {
-	if !r.requireABACRepo(c) {
+	if !r.requireABAC(c) {
 		return
 	}
 	ctx, err := r.tenantContext(c.Request)
@@ -168,7 +108,7 @@ func (r *Router) getABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	policy, err := r.abacRepo.GetByID(ctx, c.Param("id"))
+	policy, err := r.abacSvc.Get(ctx, c.Param("id"))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -177,7 +117,7 @@ func (r *Router) getABACPolicy(c *gin.Context) {
 }
 
 func (r *Router) updateABACPolicy(c *gin.Context) {
-	if !r.requireABACRepo(c) {
+	if !r.requireABAC(c) {
 		return
 	}
 	ctx, err := r.tenantContext(c.Request)
@@ -185,40 +125,21 @@ func (r *Router) updateABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	policy, err := r.abacRepo.GetByID(ctx, c.Param("id"))
-	if err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
-	var in abacPolicyInput
+	var in service.ABACPolicyInput
 	if err := decodeJSON(c.Request, &in); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	if apiErr := validateABACInput(&in); apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
-	conditions, _ := json.Marshal(in.Conditions)
-	policy.Name = strings.TrimSpace(in.Name)
-	policy.Effect = in.Effect
-	policy.Resource = strings.TrimSpace(in.Resource)
-	policy.Action = strings.TrimSpace(in.Action)
-	policy.ConditionJSON = string(conditions)
-	policy.Priority = in.Priority
-	if in.Enabled != nil {
-		policy.Enabled = *in.Enabled
-	}
-	if err := r.abacRepo.Update(ctx, policy); err != nil {
+	policy, err := r.abacSvc.Update(ctx, c.Param("id"), in)
+	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	r.invalidateABAC(policy.TenantID, policy.ID)
 	response.OK(c.Writer, abacPolicyJSON(policy))
 }
 
 func (r *Router) deleteABACPolicy(c *gin.Context) {
-	if !r.requireABACRepo(c) {
+	if !r.requireABAC(c) {
 		return
 	}
 	ctx, err := r.tenantContext(c.Request)
@@ -226,15 +147,9 @@ func (r *Router) deleteABACPolicy(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	policy, err := r.abacRepo.GetByID(ctx, c.Param("id"))
-	if err != nil {
+	if err := r.abacSvc.Delete(ctx, c.Param("id")); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	if err := r.abacRepo.Delete(ctx, policy.ID); err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
-	r.invalidateABAC(policy.TenantID, policy.ID)
 	c.Status(http.StatusNoContent)
 }

@@ -104,12 +104,11 @@ func (s *TenantService) Get(ctx context.Context, id string) (*domain.Tenant, err
 }
 
 func (s *TenantService) List(ctx context.Context, offset, limit int) ([]domain.Tenant, error) {
-	if offset < 0 || limit <= 0 || limit > 100 {
-		return nil, response.NewAPIError(response.CodeValidation, "invalid pagination", map[string]int{
-			"offset": offset, "limit": limit,
-		})
+	page, err := NormalizePagination(offset, limit, PageMaxTenant)
+	if err != nil {
+		return nil, err
 	}
-	return s.repo.List(ctx, offset, limit)
+	return s.repo.List(ctx, page.Offset, page.Limit)
 }
 
 // Update 更新租户基础字段。地域是准入语义：仅当地域真正变化时递增 policy_version，

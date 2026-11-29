@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -127,7 +128,11 @@ func (r *Router) listGroups(c *gin.Context) {
 		scimError(c, http.StatusBadRequest, "invalidFilter", err.Error())
 		return
 	}
-	start, count := pagination(c)
+	start, count, err := pagination(c)
+	if err != nil {
+		scimError(c, http.StatusBadRequest, "invalidValue", "invalid pagination")
+		return
+	}
 	writeList(c, pageSlice(selected, start, count), len(selected), start, count)
 }
 
@@ -152,7 +157,7 @@ func (r *Router) createGroup(c *gin.Context) {
 		}
 	}
 	group := &domain.SCIMGroup{
-		ID: "g_" + randomToken(12), TenantID: r.tenantFromRequest(c),
+		ID: service.NewID("g"), TenantID: r.tenantFromRequest(c),
 		ExternalID: externalID, DisplayName: displayName, Version: 1,
 	}
 	if err := r.groups.Create(c.Request.Context(), group); err != nil {

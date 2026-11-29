@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"time"
 )
@@ -13,6 +14,17 @@ func newID(prefix string) string {
 	buf := make([]byte, 6)
 	_, _ = rand.Read(buf)
 	return prefix + "_" + strconvFormat(ts) + hex.EncodeToString(buf)
+}
+
+// NewID 是跨包（SCIM 等）生成实体 ID 的唯一入口。
+func NewID(prefix string) string { return newID(prefix) }
+
+// NewSecretToken 生成一次性明文凭据（SCIM Token、随机初始密码）。
+// 一次性凭据要求不可预测的高熵随机串，与有序实体 ID 语义不同，故独立命名。
+func NewSecretToken(size int) string {
+	buf := make([]byte, size)
+	_, _ = rand.Read(buf)
+	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
 func strconvFormat(n int64) string {

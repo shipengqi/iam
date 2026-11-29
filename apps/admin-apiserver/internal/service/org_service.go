@@ -172,10 +172,11 @@ func (s *OrgService) Get(ctx context.Context, id string) (*domain.Org, error) {
 }
 
 func (s *OrgService) List(ctx context.Context, offset, limit int) ([]domain.Org, error) {
-	if offset < 0 || limit <= 0 || limit > 200 {
-		return nil, response.NewAPIError(response.CodeValidation, "invalid pagination", nil)
+	page, err := NormalizePagination(offset, limit, PageMax)
+	if err != nil {
+		return nil, err
 	}
-	return s.repo.ListByTenant(ctx, offset, limit)
+	return s.repo.ListByTenant(ctx, page.Offset, page.Limit)
 }
 
 // Descendants 返回组织子树，用于权限继承展开。

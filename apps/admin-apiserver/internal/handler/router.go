@@ -23,6 +23,9 @@ type Router struct {
 	tenantSvc    *service.TenantService
 	orgSvc       *service.OrgService
 	userSvc      *service.UserService
+	abacSvc      *service.ABACService
+	idpSvc       *service.IdPService
+	scimTokenSvc *service.SCIMTokenService
 	idpRepo      repository.IdentityProviderRepository
 	tokenRepo    repository.SCIMTokenRepository
 	abacRepo     repository.ABACPolicyRepository
@@ -91,6 +94,17 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	r.engine.Use(gin.Recovery())
 	for _, opt := range opts {
 		opt(r)
+	}
+	// 写端点的 service 边界在仓储注入完成后统一装配，handler 只依赖 service。
+	if r.abacRepo != nil {
+		r.abacSvc = service.NewABACService(r.abacRepo)
+		r.abacSvc.SetNotifier(r.invalidateABAC)
+	}
+	if r.idpRepo != nil {
+		r.idpSvc = service.NewIdPService(r.idpRepo)
+	}
+	if r.tokenRepo != nil && r.userSvc != nil {
+		r.scimTokenSvc = service.NewSCIMTokenService(r.tokenRepo, r.userSvc)
 	}
 	r.register()
 	return r
@@ -228,7 +242,11 @@ func (r *Router) getTenant(c *gin.Context) {
 
 func (r *Router) listTenants(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	offset, limit := parsePage(req)
+	offset, limit, err := parsePage(req, service.PageDefault, service.PageMaxTenant)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	list, err := r.tenantSvc.List(req.Context(), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
@@ -328,7 +346,11 @@ func (r *Router) listOrgs(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	offset, limit := parsePage(req)
+	offset, limit, err := parsePage(req, service.PageDefault, service.PageMax)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	list, err := r.orgSvc.List(ctx, offset, limit)
 	if err != nil {
 		response.Fail(w, err)
@@ -432,7 +454,11 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	offset, limit := parsePage(req)
+	offset, limit, err := parsePage(req, service.PageDefault, service.PageMax)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	list, err := r.userSvc.List(ctx, offset, limit)
 	if err != nil {
 		response.Fail(w, err)
@@ -624,7 +650,11 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	offset, limit := parsePage(req)
+	offset, limit, err := parsePage(req, service.PageDefault, service.PageMax)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 	list, err := r.userSvc.ListByOrg(ctx, c.Param("id"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)

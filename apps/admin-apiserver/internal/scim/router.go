@@ -3,9 +3,7 @@
 package scim
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"strings"
@@ -180,12 +178,6 @@ type scimGroup struct {
 	DisplayName string       `json:"displayName"`
 	Members     []memberItem `json:"members,omitempty"`
 	Meta        meta         `json:"meta"`
-}
-
-func randomToken(bytes int) string {
-	buf := make([]byte, bytes)
-	_, _ = rand.Read(buf)
-	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
 func firstValue(items []valueItem) string {

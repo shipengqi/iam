@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 )
 
 // 标准 filter 支持的比较符；not 是一元逻辑运算符，gt/lt 等比较符未实现。
@@ -501,19 +502,22 @@ func queryList(c *gin.Context, key string) []string {
 	return out
 }
 
-func pagination(c *gin.Context) (int, int) {
-	start, _ := strconv.Atoi(c.Query("startIndex"))
-	count, _ := strconv.Atoi(c.Query("count"))
-	if start < 1 {
-		start = 1
+// pagination 把 SCIM 的 1 基 startIndex 换算成统一 offset/limit 后交给
+// service.ParsePagination；SCIM 协议要求 startIndex 从 1 开始。
+func pagination(c *gin.Context) (int, int, error) {
+	rawOffset := ""
+	if raw := strings.TrimSpace(c.Query("startIndex")); raw != "" {
+		start, err := strconv.Atoi(raw)
+		if err != nil || start < 1 {
+			return 0, 0, service.InvalidPagination("startIndex", "startIndex must be an integer >= 1")
+		}
+		rawOffset = strconv.Itoa(start - 1)
 	}
-	if count <= 0 {
-		count = 50
+	page, err := service.ParsePagination(rawOffset, c.Query("count"), service.PageDefaultSCIM, service.PageMax)
+	if err != nil {
+		return 0, 0, err
 	}
-	if count > 200 {
-		count = 200
-	}
-	return start, count
+	return page.Offset + 1, page.Limit, nil
 }
 
 func pageSlice(resources []any, start, count int) []any {

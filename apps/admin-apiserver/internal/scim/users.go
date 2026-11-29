@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
@@ -128,7 +127,11 @@ func (r *Router) listUsers(c *gin.Context) {
 		scimError(c, http.StatusBadRequest, "invalidFilter", err.Error())
 		return
 	}
-	start, count := pagination(c)
+	start, count, err := pagination(c)
+	if err != nil {
+		scimError(c, http.StatusBadRequest, "invalidValue", "invalid pagination")
+		return
+	}
 	writeList(c, pageSlice(selected, start, count), len(selected), start, count)
 }
 
@@ -151,7 +154,7 @@ func (r *Router) createUser(c *gin.Context) {
 	phone := firstValue(in.PhoneNumbers)
 	password := in.Password
 	if password == "" {
-		password = randomToken(24)
+		password = service.NewSecretToken(24)
 	}
 	username := strings.TrimSpace(in.UserName)
 	if username == "" {
@@ -293,16 +296,7 @@ func (r *Router) putUser(c *gin.Context) {
 		return
 	}
 	if username != existing.Username {
-		if exists, err := r.userRepo.ExistsByUsername(c.Request.Context(), username); err != nil {
-			apiError(c, err)
-			return
-		} else if exists {
-			scimError(c, http.StatusConflict, "uniqueness", "userName already exists")
-			return
-		}
-		mutated := *existing
-		mutated.Username = username
-		if err := r.userRepo.Update(c.Request.Context(), &mutated); err != nil {
+		if _, err := r.users.SetUsername(c.Request.Context(), id, username); err != nil {
 			apiError(c, err)
 			return
 		}
@@ -361,12 +355,8 @@ func (r *Router) putUser(c *gin.Context) {
 
 func (r *Router) setUserEmail(c *gin.Context, id, email string) error {
 	if email == "" {
-		u, err := r.userRepo.GetByID(c.Request.Context(), id)
-		if err != nil {
-			return err
-		}
-		u.Email = ""
-		return r.userRepo.Update(c.Request.Context(), u)
+		_, err := r.users.ClearEmail(c.Request.Context(), id)
+		return err
 	}
 	_, err := r.users.BindEmail(c.Request.Context(), id, email)
 	return err
@@ -374,12 +364,8 @@ func (r *Router) setUserEmail(c *gin.Context, id, email string) error {
 
 func (r *Router) setUserPhone(c *gin.Context, id, phone string) error {
 	if phone == "" {
-		u, err := r.userRepo.GetByID(c.Request.Context(), id)
-		if err != nil {
-			return err
-		}
-		u.Phone = ""
-		return r.userRepo.Update(c.Request.Context(), u)
+		_, err := r.users.ClearPhone(c.Request.Context(), id)
+		return err
 	}
 	_, err := r.users.BindPhone(c.Request.Context(), id, phone)
 	return err
@@ -521,27 +507,22 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 				}
 			}
 		}
-		user, err := r.userRepo.GetByID(c.Request.Context(), id)
-		if err != nil {
-			apiError(c, err)
-			return false
-		}
+		var update service.UserUpdateInput
 		switch path {
 		case "profileurl":
-			user.AvatarURL = value
+			update.AvatarURL = &value
 		case "title":
-			user.Title = value
+			update.Title = &value
 		case "usertype":
-			user.UserType = value
+			update.UserType = &value
 		case "preferredlanguage":
-			user.PreferredLanguage = value
+			update.PreferredLanguage = &value
 		case "locale":
-			user.Locale = value
+			update.Locale = &value
 		case "timezone":
-			user.Timezone = value
+			update.Timezone = &value
 		}
-		user.UpdatedAt = time.Now().UTC()
-		if err := r.userRepo.Update(c.Request.Context(), user); err != nil {
+		if _, err := r.users.Update(c.Request.Context(), id, update); err != nil {
 			apiError(c, err)
 			return false
 		}
@@ -583,13 +564,7 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 			scimError(c, http.StatusBadRequest, "invalidValue", "userName must be a non-empty string")
 			return false
 		}
-		user, err := r.userRepo.GetByID(c.Request.Context(), id)
-		if err != nil {
-			apiError(c, err)
-			return false
-		}
-		user.Username = strings.TrimSpace(username)
-		if err := r.userRepo.Update(c.Request.Context(), user); err != nil {
+		if _, err := r.users.SetUsername(c.Request.Context(), id, username); err != nil {
 			apiError(c, err)
 			return false
 		}

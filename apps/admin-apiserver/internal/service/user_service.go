@@ -174,10 +174,11 @@ func (s *UserService) Get(ctx context.Context, id string) (*domain.User, error) 
 }
 
 func (s *UserService) List(ctx context.Context, offset, limit int) ([]domain.User, error) {
-	if offset < 0 || limit <= 0 || limit > 200 {
-		return nil, response.NewAPIError(response.CodeValidation, "invalid pagination", nil)
+	page, err := NormalizePagination(offset, limit, PageMax)
+	if err != nil {
+		return nil, err
 	}
-	return s.repo.List(ctx, offset, limit)
+	return s.repo.List(ctx, page.Offset, page.Limit)
 }
 
 func (s *UserService) ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error) {
@@ -355,6 +356,13 @@ func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string)
 	return nil
 }
 
+// 标识（手机号/邮箱）属于登录凭据的一部分：改绑必须撤销既有会话，
+// 否则旧设备仍可用旧标识对应的令牌继续访问。
+const (
+	ReasonPhoneChanged platformcred.Reason = "phone_changed"
+	ReasonEmailChanged platformcred.Reason = "email_changed"
+)
+
 // BindPhone / BindEmail 改绑标识。调用方（Handler）应先完成验证码校验。
 func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.User, error) {
 	phone = strings.TrimSpace(phone)
@@ -373,6 +381,9 @@ func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.
 	}
 	if exists, _ := s.repo.ExistsByPhone(ctx, phone); exists {
 		return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+	}
+	if err := s.revokeBeforeWrite(ctx, u, ReasonPhoneChanged); err != nil {
+		return nil, err
 	}
 	u.Phone = phone
 	u.UpdatedAt = time.Now().UTC()
@@ -401,12 +412,93 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 	if exists, _ := s.repo.ExistsByEmail(ctx, email); exists {
 		return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
 	}
+	if err := s.revokeBeforeWrite(ctx, u, ReasonEmailChanged); err != nil {
+		return nil, err
+	}
 	u.Email = email
 	u.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, u); err != nil {
 		return nil, err
 	}
 	s.publish(ctx, u, "email_changed")
+	return u, nil
+}
+
+// ClearPhone / ClearEmail 供 SCIM PUT/PATCH 的 remove 语义使用：
+// 清空登录标识同样经过规范化、唯一性与撤销，不允许调用方直接写库。
+func (s *UserService) ClearPhone(ctx context.Context, id string) (*domain.User, error) {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Phone == "" {
+		return u, nil
+	}
+	if err := s.revokeBeforeWrite(ctx, u, ReasonPhoneChanged); err != nil {
+		return nil, err
+	}
+	u.Phone = ""
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	s.publish(ctx, u, "phone_changed")
+	return u, nil
+}
+
+func (s *UserService) ClearEmail(ctx context.Context, id string) (*domain.User, error) {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Email == "" {
+		return u, nil
+	}
+	if err := s.revokeBeforeWrite(ctx, u, ReasonEmailChanged); err != nil {
+		return nil, err
+	}
+	u.Email = ""
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	s.publish(ctx, u, "email_changed")
+	return u, nil
+}
+
+// SetUsername 供 SCIM 改 userName：补齐 trim、非空与唯一性校验。
+func (s *UserService) SetUsername(ctx context.Context, id, username string) (*domain.User, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "username cannot be empty", nil)
+	}
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Username == username {
+		return u, nil
+	}
+	if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
+		return nil, err
+	} else if exists {
+		return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
+	}
+	u.Username = username
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	s.publish(ctx, u, "username_changed")
 	return u, nil
 }
 
