@@ -1,8 +1,10 @@
 package handler_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -268,6 +270,37 @@ func TestNeedsMFAChallengeUnavailableIs503(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &env)
 	if env.Error.Code != response.CodeStateUnavailable {
 		t.Fatalf("code = %q", env.Error.Code)
+	}
+}
+
+// TestNeedsMFAChallengeUnavailableDoesNotLeakBackendError 注入 Error() 含 DSN/口令的
+// 假错误，断言 503 响应体原始字节不泄漏，且 code 仍是 STATE_UNAVAILABLE。
+func TestNeedsMFAChallengeUnavailableDoesNotLeakBackendError(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	boom := errors.New("onetime: backend getdel: pgx: host=10.99.0.7 password=hunter2")
+	f.router.SetMFAChallengeLogin(&failingChallengeStore{err: boom}, f.issuer)
+
+	w := f.verify(t, "t_1", token, "000000")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.Bytes()
+	for _, secret := range []string{"hunter2", "10.99.0.7", "pgx"} {
+		if bytes.Contains(body, []byte(secret)) {
+			t.Fatalf("response body leaked %q: %s", secret, body)
+		}
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("code = %q, want %q; body=%s", env.Error.Code, response.CodeStateUnavailable, body)
+	}
+	details, ok := env.Error.Details.(map[string]any)
+	if !ok || details["reason"] != "backend_unavailable" {
+		t.Fatalf("details = %v, want stable classification", env.Error.Details)
 	}
 }
 

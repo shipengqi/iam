@@ -114,10 +114,10 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	}
 
 	// 租户准入前置检查：跨区/状态不可用立即拒绝，不查 UserActive/Roles。
-	// 入口不写任何地域/状态判断，错误到错误码的映射统一由 GRPCCodeFor 完成。
+	// 入口不写任何地域/状态判断，错误到错误码的映射统一由 admissionCode 完成。
 	adm, err := s.admission.Admit(ctx, tenantID)
 	if err != nil {
-		return invalid(tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable))
+		return invalid(admissionCode(err))
 	}
 	// policy_version 唯一来源是已准入上下文：查不到就 503，不存在「沿用 token 旧 pv」的回退。
 	policyVersion := adm.PolicyVersion()
@@ -146,16 +146,15 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	}, nil
 }
 
-// admissionStatus 把准入拒绝映射为 gRPC 状态：地域不符 -> PermissionDenied，
-// 其余（含状态不可用、未知错误）-> Unavailable。
-// 原因码复用 ValidateToken 的 TENANT_REGION_MISMATCH / STATE_UNAVAILABLE，
-// 避免同一语义出现第二套字符串；未知错误同样拒绝（fail-closed）。
-func admissionStatus(err error) error {
-	reason := tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable)
-	if reason == CodeTenantRegionMismatch {
-		return status.Error(codes.PermissionDenied, reason)
-	}
-	return status.Error(codes.Unavailable, reason)
+// admissionCode 把准入拒绝映射为与 ValidateToken.error_code 共用的原因码：
+// 地域不符 -> TENANT_REGION_MISMATCH（原 PermissionDenied 对应的 code），
+// 其余（含状态不可用、未知错误）-> STATE_UNAVAILABLE（fail-closed）。
+//
+// 这里不再映射成 gRPC status error：admin 的 resilient client 会把 codes.Unavailable
+// 当成可重试的传输故障，业务级租户停用因此被放大成重试/熔断。准入拒绝是业务判定，
+// 应像 ValidateToken 一样以响应体表达失败。
+func admissionCode(err error) string {
+	return tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable)
 }
 
 // GetSession 查询 SSO Session 是否仍然有效。
@@ -164,9 +163,10 @@ func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) 
 		return &authpb.GetSessionResponse{Active: false}, nil
 	}
 	// 租户准入前置：跨区/停用租户不得读到 Active=true；
-	// 拒绝时不触碰 session 与权威状态查询。
+	// 拒绝时不触碰 session 与权威状态查询，返回 fail-closed 响应体而非 gRPC status error。
 	if _, err := s.admission.Admit(ctx, req.GetTenantId()); err != nil {
-		return nil, admissionStatus(err)
+		slog.Warn("grpc get session: admission denied", "reason", admissionCode(err), "tenant", req.GetTenantId())
+		return &authpb.GetSessionResponse{Active: false}, nil
 	}
 	sess, err := s.sessions.Get(ctx, req.GetTenantId(), req.GetSessionId())
 	if err != nil || sess == nil {
@@ -194,9 +194,10 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 		return &authpb.CheckUsersResponse{Active: result}, nil
 	}
 	// 租户准入前置：跨区/停用租户拿不到任何 Active=true，
-	// 拒绝时不触碰权威状态查询。
+	// 拒绝时不触碰权威状态查询，返回 fail-closed 响应体而非 gRPC status error。
 	if _, err := s.admission.Admit(ctx, req.GetTenantId()); err != nil {
-		return nil, admissionStatus(err)
+		slog.Warn("grpc check users: admission denied", "reason", admissionCode(err), "tenant", req.GetTenantId())
+		return &authpb.CheckUsersResponse{Active: result}, nil
 	}
 	if s.states == nil {
 		return &authpb.CheckUsersResponse{Active: result}, nil

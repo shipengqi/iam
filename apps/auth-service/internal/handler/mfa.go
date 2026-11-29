@@ -164,7 +164,8 @@ func (r *Router) failChallengeConsume(w http.ResponseWriter, err error) {
 		return
 	}
 	response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
-		"MFA challenge store temporarily unavailable", map[string]any{"reason": err.Error()}))
+		"MFA challenge store temporarily unavailable",
+		map[string]any{"reason": "backend_unavailable"}))
 }
 
 // enrollMfa 为当前已登录用户绑定 TOTP，返回密钥与恢复码供前端展示。

@@ -331,20 +331,18 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 }
 
 // TestGetSessionRejectsDeniedTenants 守护 C9：跨区/停用租户不得读到 Active=true。
-// 错误码语义与 ValidateToken 一致（地域不符 -> PermissionDenied +
-// TENANT_REGION_MISMATCH；状态不可用 -> Unavailable + STATE_UNAVAILABLE），
-// 且准入拒绝时不触碰 session 与权威状态查询。
+// 准入失败与 ValidateToken 一样返回 fail-closed 响应体 + nil error（不再给 admin 的
+// resilient client 一个可重试的 codes.Unavailable），且不触碰 session 与权威状态查询。
+// 原因码映射（地域 -> TENANT_REGION_MISMATCH，不可用 -> STATE_UNAVAILABLE）由
+// TestValidateTokenRejectsCrossRegionTenant / ...UnavailableTenant 守护同一 admissionCode。
 func TestGetSessionRejectsDeniedTenants(t *testing.T) {
-	cases := []struct {
-		name     string
-		denial   error
-		wantCode codes.Code
-		wantMsg  string
+	for _, tc := range []struct {
+		name   string
+		denial error
 	}{
-		{"region", tenantadmission.RegionDenial(), codes.PermissionDenied, grpcserver.CodeTenantRegionMismatch},
-		{"unavailable", tenantadmission.UnavailableDenial(), codes.Unavailable, grpcserver.CodeStateUnavailable},
-	}
-	for _, tc := range cases {
+		{"region", tenantadmission.RegionDenial()},
+		{"unavailable", tenantadmission.UnavailableDenial()},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessions := &fakeSessions{sessions: map[string]*sso.Session{
 				"t1:s1": {ID: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
@@ -356,11 +354,11 @@ func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 
 			resp, err := client.GetSession(context.Background(),
 				&authpb.GetSessionRequest{TenantId: "t1", SessionId: "s1"})
-			if resp != nil {
-				t.Fatalf("denied session must not be returned, got %+v", resp)
+			if err != nil {
+				t.Fatalf("admission denial must be a response body, got status error %v", err)
 			}
-			if status.Code(err) != tc.wantCode || status.Convert(err).Message() != tc.wantMsg {
-				t.Fatalf("error = %v, want %v %q", err, tc.wantCode, tc.wantMsg)
+			if resp == nil || resp.GetActive() || resp.GetUserId() != "" {
+				t.Fatalf("denied session response = %+v, want fail-closed body", resp)
 			}
 			if sessions.getCalls != 0 {
 				t.Fatalf("denied GetSession queried sessions %d times", sessions.getCalls)
@@ -375,19 +373,16 @@ func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 	}
 }
 
-// TestCheckUsersRejectsDeniedTenants 守护 C9：跨区/停用租户拿不到任何 Active=true，
-// 且准入拒绝时权威状态查询次数为 0。
+// TestCheckUsersRejectsDeniedTenants 守护 C9：跨区/停用租户拿不到任何 Active=true。
+// 准入失败与 ValidateToken 一样返回 fail-closed 响应体 + nil error，权威状态查询为 0。
 func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
-	cases := []struct {
-		name     string
-		denial   error
-		wantCode codes.Code
-		wantMsg  string
+	for _, tc := range []struct {
+		name   string
+		denial error
 	}{
-		{"region", tenantadmission.RegionDenial(), codes.PermissionDenied, grpcserver.CodeTenantRegionMismatch},
-		{"unavailable", tenantadmission.UnavailableDenial(), codes.Unavailable, grpcserver.CodeStateUnavailable},
-	}
-	for _, tc := range cases {
+		{"region", tenantadmission.RegionDenial()},
+		{"unavailable", tenantadmission.UnavailableDenial()},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			states := &fakeStates{active: map[string]bool{"u1": true}}
 			stub := tenantadmission.NewStubAdmission()
@@ -396,11 +391,11 @@ func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 
 			resp, err := client.CheckUsers(context.Background(),
 				&authpb.CheckUsersRequest{TenantId: "t1", UserIds: []string{"u1"}})
-			if resp != nil {
-				t.Fatalf("denied check users must not return results, got %+v", resp)
+			if err != nil {
+				t.Fatalf("admission denial must be a response body, got status error %v", err)
 			}
-			if status.Code(err) != tc.wantCode || status.Convert(err).Message() != tc.wantMsg {
-				t.Fatalf("error = %v, want %v %q", err, tc.wantCode, tc.wantMsg)
+			if resp == nil || len(resp.GetActive()) != 1 || resp.GetActive()["u1"] {
+				t.Fatalf("denied check users response = %+v, want all-false body", resp)
 			}
 			if states.calls() != 0 {
 				t.Fatalf("denied CheckUsers touched authoritative state %d times", states.calls())

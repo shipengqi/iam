@@ -32,7 +32,7 @@ func (f *recordingFlagStore) SetMFAEnabled(ctx context.Context, tenantID, userID
 	return nil
 }
 
-// stepRecorder 记录 delete / flag 的相对顺序，用于断言「不先关标志」。
+// stepRecorder 记录 delete / flag 的相对顺序，用于断言「先关标志再删 secret」。
 type stepRecorder struct {
 	steps []string
 }
@@ -62,9 +62,9 @@ func (f *orderedFlagStore) SetMFAEnabled(ctx context.Context, tenantID, userID s
 	return f.recordingFlagStore.SetMFAEnabled(ctx, tenantID, userID, enabled)
 }
 
-// TestDisableDeletesSecretThenClearsFlag 是 C8 的主路径：解绑必须真的清掉旧 secret，
-// 并把 mfa_enabled 置 false；顺序必须是先删 secret 后关标志。
-func TestDisableDeletesSecretThenClearsFlag(t *testing.T) {
+// TestDisableClearsFlagThenDeletesSecret 是 C8 的主路径：解绑必须真的清掉旧 secret，
+// 并把 mfa_enabled 置 false；顺序必须是先关标志后删 secret。
+func TestDisableClearsFlagThenDeletesSecret(t *testing.T) {
 	ctx := context.Background()
 	rec := &stepRecorder{}
 	store := &instrumentedStore{RedisSecretStore: mfa.NewMemorySecretStore(), rec: rec}
@@ -93,8 +93,8 @@ func TestDisableDeletesSecretThenClearsFlag(t *testing.T) {
 	if flags.lastTenant != "t1" || flags.lastUser != "u1" {
 		t.Fatalf("flag scope = %s/%s", flags.lastTenant, flags.lastUser)
 	}
-	if len(rec.steps) != 2 || rec.steps[0] != "delete" || rec.steps[1] != "flag" {
-		t.Fatalf("steps = %v, want [delete flag]（先关标志会留下旧密钥可用窗口）", rec.steps)
+	if len(rec.steps) != 2 || rec.steps[0] != "flag" || rec.steps[1] != "delete" {
+		t.Fatalf("steps = %v, want [flag delete]（先删 secret 会锁死用户）", rec.steps)
 	}
 	// 旧恢复码同样失效：代际随 secret 消失。
 	if err := mgr.Verify(ctx, "t1", "u1", enroll.RecoveryCodes[0]); err == nil {
@@ -102,9 +102,10 @@ func TestDisableDeletesSecretThenClearsFlag(t *testing.T) {
 	}
 }
 
-// TestDisableReturnsErrorAndKeepsFlagWhenDeleteFails 守「删除失败不得静默」：
-// 删除失败时 Disable 必须返回错误，且绝不能顺手把标志关掉（那才是半状态）。
-func TestDisableReturnsErrorAndKeepsFlagWhenDeleteFails(t *testing.T) {
+// TestDisableClearsFlagAndReturnsErrorWhenDeleteFails 守「安全退化方向」：
+// 删除失败时错误仍上抛，但 mfa_enabled 已清，用户可自助重新 enrol；
+// 残留旧 secret 会在 Enroll 时被覆盖，不会把用户锁在 MFA 外。
+func TestDisableClearsFlagAndReturnsErrorWhenDeleteFails(t *testing.T) {
 	ctx := context.Background()
 	rec := &stepRecorder{}
 	store := &instrumentedStore{
@@ -113,18 +114,33 @@ func TestDisableReturnsErrorAndKeepsFlagWhenDeleteFails(t *testing.T) {
 	flags := &orderedFlagStore{recordingFlagStore: &recordingFlagStore{}, rec: rec}
 	mgr := mfa.NewManager("IAM Test", store, mfa.WithMFAFlagStore(flags))
 
-	if _, err := mgr.Enroll(ctx, "t1", "u1", "alice"); err != nil {
+	enrolled, err := mgr.Enroll(ctx, "t1", "u1", "alice")
+	if err != nil {
 		t.Fatal(err)
 	}
-	err := mgr.Disable(ctx, "t1", "u1")
+	err = mgr.Disable(ctx, "t1", "u1")
 	if !errors.Is(err, errStoreBoom) {
 		t.Fatalf("Disable err = %v, want %v（失败必须上抛，不能静默）", err, errStoreBoom)
 	}
-	if flags.callCounter != 0 {
-		t.Fatalf("flag writes = %d, want 0（删除失败后不得改标志）", flags.callCounter)
+	if flags.callCounter != 1 || len(flags.calls) != 1 || flags.calls[0] != false {
+		t.Fatalf("flag writes = %d/%v, want one false（删除失败前标志必须已清）", flags.callCounter, flags.calls)
 	}
-	if secret, err := store.Get(ctx, "t1", "u1"); err != nil || secret == "" {
+	if len(rec.steps) != 2 || rec.steps[0] != "flag" || rec.steps[1] != "delete" {
+		t.Fatalf("steps = %v, want [flag delete]", rec.steps)
+	}
+	if secret, err := store.Get(ctx, "t1", "u1"); err != nil || secret != enrolled.Secret {
 		t.Fatalf("secret must survive failed delete, got %q err=%v", secret, err)
+	}
+	// 标志已关，用户无需管理员介入即可重新 enrol，旧 secret 被覆盖。
+	reEnrolled, err := mgr.Enroll(ctx, "t1", "u1", "alice")
+	if err != nil {
+		t.Fatalf("re-enrol after failed disable: %v", err)
+	}
+	if reEnrolled.Secret == enrolled.Secret {
+		t.Fatal("re-enrol must overwrite the stale secret")
+	}
+	if secret, err := store.Get(ctx, "t1", "u1"); err != nil || secret != reEnrolled.Secret {
+		t.Fatalf("secret after re-enrol = %q err=%v, want %q", secret, err, reEnrolled.Secret)
 	}
 }
 
@@ -150,8 +166,8 @@ func TestDisableRefusesWithoutFlagStore(t *testing.T) {
 	}
 }
 
-// TestDisableReportsFlagWriteFailure 覆盖「secret 已删、标志写失败」：错误必须上抛，
-// 调用方才能感知账户处于「要求 MFA 但未绑定」而不当成功处理。
+// TestDisableReportsFlagWriteFailure 覆盖「标志写失败」：错误必须上抛且 secret 保留，
+// 用户仍可重新 enrol；删除动作不得在标志写失败后发生。
 func TestDisableReportsFlagWriteFailure(t *testing.T) {
 	ctx := context.Background()
 	rec := &stepRecorder{}
@@ -159,10 +175,26 @@ func TestDisableReportsFlagWriteFailure(t *testing.T) {
 	flags := &orderedFlagStore{recordingFlagStore: &recordingFlagStore{err: errStoreBoom}, rec: rec}
 	mgr := mfa.NewManager("IAM Test", store, mfa.WithMFAFlagStore(flags))
 
-	if _, err := mgr.Enroll(ctx, "t1", "u1", "alice"); err != nil {
+	enrolled, err := mgr.Enroll(ctx, "t1", "u1", "alice")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := mgr.Disable(ctx, "t1", "u1"); !errors.Is(err, errStoreBoom) {
 		t.Fatalf("Disable err = %v, want %v", err, errStoreBoom)
+	}
+	if len(rec.steps) != 1 || rec.steps[0] != "flag" {
+		t.Fatalf("steps = %v, want [flag]（标志写失败后不得删除 secret）", rec.steps)
+	}
+	if secret, err := store.Get(ctx, "t1", "u1"); err != nil || secret != enrolled.Secret {
+		t.Fatalf("secret must survive failed flag write, got %q err=%v", secret, err)
+	}
+	// 标志写入端恢复后可重新 enrol，旧 secret 被覆盖。
+	flags.err = nil
+	reEnrolled, err := mgr.Enroll(ctx, "t1", "u1", "alice")
+	if err != nil {
+		t.Fatalf("re-enrol after failed disable: %v", err)
+	}
+	if secret, err := store.Get(ctx, "t1", "u1"); err != nil || secret != reEnrolled.Secret {
+		t.Fatalf("secret after re-enrol = %q err=%v, want %q", secret, err, reEnrolled.Secret)
 	}
 }

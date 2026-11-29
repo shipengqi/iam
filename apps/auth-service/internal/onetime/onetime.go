@@ -103,8 +103,12 @@ func (r Result) Resolve(p Policy) error {
 		return p.NotFound
 	}
 	details := map[string]any{"outcome": r.Outcome.String()}
-	if r.Err != nil {
-		details["reason"] = r.Err.Error()
+	// reason 只能是稳定的分类值：底层错误的 Error() 可能带 DSN/口令/内网地址，
+	// 一旦进入 details 就会随 503 响应原文外泄。Err 仍保留在 Result 中供日志诊断。
+	if r.Outcome == OutcomeConflict {
+		details["reason"] = "conflict_exhausted"
+	} else {
+		details["reason"] = "backend_unavailable"
 	}
 	for k, v := range p.Details {
 		if _, exists := details[k]; !exists {

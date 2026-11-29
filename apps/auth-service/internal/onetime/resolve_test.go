@@ -1,13 +1,18 @@
 package onetime_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime/contracttest"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // 本文件放在外部测试包：契约入口位于子包，内部测试包 import 它会成环。
@@ -64,6 +69,54 @@ func TestResolveMapsAllFourOutcomes(t *testing.T) {
 				t.Fatalf("%s must not degrade to the domain sentinel", tc.name)
 			}
 		}
+	}
+}
+
+// TestResolveResponseBodyDoesNotLeakBackendError 注入 Error() 含 DSN/口令的假错误，
+// 断言经 response.Fail 写出的原始字节不泄漏底层细节，且 503/STATE_UNAVAILABLE 不变。
+func TestResolveResponseBodyDoesNotLeakBackendError(t *testing.T) {
+	boom := errors.New("onetime: backend getdel: pgx: host=10.99.0.7 password=hunter2")
+	cred := onetime.New(onetime.NewConflictBackend(0, boom), onetime.DefaultMaxAttempts)
+	policy := onetime.Policy{NotFound: errDomainMissing, Message: "credential store temporarily unavailable"}
+
+	var out string
+	err := cred.Take(context.Background(), "k", &out).Resolve(policy)
+	contracttest.AssertStateUnavailable(t, err)
+
+	w := httptest.NewRecorder()
+	response.Fail(w, err)
+	body := w.Body.Bytes()
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", w.Code)
+	}
+	for _, secret := range []string{"hunter2", "10.99.0.7", "pgx"} {
+		if bytes.Contains(body, []byte(secret)) {
+			t.Fatalf("response body leaked %q: %s", secret, body)
+		}
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("code = %q, want %q; body=%s", env.Error.Code, response.CodeStateUnavailable, body)
+	}
+	details, ok := env.Error.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("details = %T", env.Error.Details)
+	}
+	if details["outcome"] != "Unavailable" || details["reason"] != "backend_unavailable" {
+		t.Fatalf("details = %v, want stable classification", details)
+	}
+
+	// 冲突重试耗尽同样只写固定分类，不写底层错误文本。
+	conflictCred := onetime.New(onetime.NewConflictBackend(99, nil), onetime.DefaultMaxAttempts)
+	conflictErr := conflictCred.Take(context.Background(), "k", &out).Resolve(policy)
+	contracttest.AssertStateUnavailable(t, conflictErr)
+	apiErr := conflictErr.(*response.APIError)
+	conflictDetails, ok := apiErr.Details.(map[string]any)
+	if !ok || conflictDetails["reason"] != "conflict_exhausted" {
+		t.Fatalf("conflict details = %v, want conflict_exhausted", apiErr.Details)
 	}
 }
 

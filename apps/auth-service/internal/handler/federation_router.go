@@ -46,8 +46,9 @@ func federationError(err error) *response.APIError {
 	case errors.Is(err, federation.ErrStateInvalid):
 		return response.NewAPIError(response.CodeValidation, "invalid or expired federation state", nil)
 	}
-	// 会话签发/准入返回的精确 *APIError 必须原样透传：
-	// response.Fail 只认精确类型，折叠成 401 会把 403 跨区与 503 存储故障说成「未认证」。
+	// 会话签发/准入返回的结构化 *APIError（含被 %w 包装的）必须原样透传：
+	// response.Fail 用 errors.As 解析并保留原始状态码，折叠成 401 会把 403 跨区与
+	// 503 存储故障说成「未认证」。
 	var apiErr *response.APIError
 	if errors.As(err, &apiErr) {
 		return apiErr

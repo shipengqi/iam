@@ -159,7 +159,7 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	req, userID, err := f.codes.Consume(ctx, code)
 	if err != nil {
 		// 存储不可用等结构化错误必须保持精确 *APIError：
-		// response.Fail 只做类型断言，%w 包装会把 fail-closed 503 降级成 500。
+		// response.Fail 用 errors.As 解析，%w 包装的精确错误仍保留 fail-closed 503。
 		var apiErr *response.APIError
 		if errors.As(err, &apiErr) {
 			return nil, apiErr
@@ -183,7 +183,7 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 	newToken, userID, tenantID, clientID, sid, pv, err := f.refresh.Rotate(ctx, token)
 	if err != nil {
 		// 撤销状态不可用等结构化错误必须保持精确 *APIError：
-		// response.Fail 只认精确类型，%w 包装会把 fail-closed 503 降级成 500。
+		// response.Fail 用 errors.As 解析，%w 包装的精确错误仍保留 fail-closed 503。
 		var apiErr *response.APIError
 		if errors.As(err, &apiErr) {
 			return nil, apiErr

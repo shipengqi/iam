@@ -117,27 +117,27 @@ func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) err
 	return ErrInvalidCode
 }
 
-// Disable 解绑 MFA：先删 TOTP 密钥，再关闭 mfa_enabled 标志。
+// Disable 解绑 MFA：先关闭 mfa_enabled 标志，再删 TOTP 密钥。
 //
-// 顺序不可颠倒。先删 secret 再关标志时，任何失败点都停在「仍受 MFA 保护」的一侧：
-//   - 删 secret 失败 → 直接返回错误，标志仍为 true，用户下次校验仍要求旧 secret；
-//   - 删 secret 成功、关标志失败 → 返回错误，账户处于「要求 MFA 但未绑定」，
-//     由 mfaError 映射为可诊断的 MFA_NOT_ENROLLED 400，管理员可介入重绑。
+// 顺序不可颠倒，必须选「安全退化方向」：失败时宁可留下可被重新 enrol 的旧 secret，
+// 也不能留下「标志仍为 true 却已无 secret」的死锁（用户既验证不了也无法自助重绑）。
+//   - 关标志失败 → 直接返回错误，secret 保留，用户仍可重新 enrol；
+//   - 关标志成功、删 secret 失败 → 返回错误，但用户已不在 MFA 强制侧，可自助
+//     重新 enrol；残留旧 secret 会在 Enroll 时被覆盖，不会锁死用户。
 //
-// 反过来先关标志再删 secret 会留下「标志 false 但旧 secret 仍可用」的窗口：
-// 此时用户以为已解绑，旧密钥却还能通过校验。
+// 反过来「先删 secret 再关标志」会在标志写失败时把用户锁在 MFA 外。
 func (m *Manager) Disable(ctx context.Context, tenantID, userID string) error {
 	if m.store == nil {
 		return errors.New("mfa: secret store not configured")
 	}
 	if m.flags == nil {
-		// 没有标志写入端就无从保证「解绑」完整：宁可拒绝，也不留下半状态。
+		// 没有标志写入端就无从保证「解绑」完整：宁可拒绝，也不动 secret。
 		return errors.New("mfa: mfa flag store not configured")
 	}
-	if err := m.store.Delete(ctx, tenantID, userID); err != nil {
+	if err := m.flags.SetMFAEnabled(ctx, tenantID, userID, false); err != nil {
 		return err
 	}
-	return m.flags.SetMFAEnabled(ctx, tenantID, userID, false)
+	return m.store.Delete(ctx, tenantID, userID)
 }
 
 func generateRecoveryCodes(n int) ([]string, error) {
