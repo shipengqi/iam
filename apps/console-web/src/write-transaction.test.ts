@@ -1,11 +1,13 @@
-// C5 删除测试：node --test（Node 22 原生 TS 类型剥离，零新依赖）。
-// 运行：pnpm --filter @iam/console-web test
+// C18 行为测试：module 在 demo 模式调 LocalWritePort、live 模式调 HttpWritePort，
+// 两条路径都产生 notice 与正确的机器码；不再断言源码里的字符串/出现次数。
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createAdminWriteModule } from "./write-transaction.ts";
+import { createAdminActions } from "./write-actions.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
+import { createRecordingHttpPort, createRecordingLocalPort } from "./memory-write-ports.ts";
+import { demoData } from "./data.ts";
 import type { OneTimeCredential, WriteSpec } from "./write-ports.ts";
 
 function codeError(code: string, message: string): Error & { code: string } {
@@ -14,34 +16,124 @@ function codeError(code: string, message: string): Error & { code: string } {
   return error;
 }
 
-function spec<T>(overrides: Partial<WriteSpec<T>> = {}): WriteSpec<T> {
+function harness(connected: boolean) {
+  const effects = createMemoryEffects(connected);
+  const http = createRecordingHttpPort();
+  const local = createRecordingLocalPort();
+  const write = createAdminWriteModule({ mode: effects, effects, http, local });
+  return { effects, http, local, write };
+}
+
+/** 代表 action 1：有 live 端点（ORG_CREATE）。 */
+function orgCreateSpec(refresh: "server" | "none" = "server"): WriteSpec {
+  return { intent: "ORG_CREATE", label: "创建组织", params: { name: "研发", code: "rd" }, refresh, localOnly: false };
+}
+
+/** 代表 action 2：local-only（ROLE_CREATE）。 */
+function roleCreateSpec(): WriteSpec {
+  return { intent: "ROLE_CREATE", label: "创建角色", params: { name: "审计员", scope: "租户级" }, refresh: "none", localOnly: true };
+}
+
+/** 代表 action 3：带一次性凭据（SCIM_TOKEN_CREATE）。 */
+function scimCreateSpec(credential: OneTimeCredential | null): WriteSpec {
   return {
-    intent: "ORG_CREATE",
-    label: "创建组织",
-    live: null,
-    applyLocal: (() => undefined) as () => T,
+    intent: "SCIM_TOKEN_CREATE",
+    label: "创建 Token",
+    params: { name: "hr-sync" },
     refresh: "server",
-    ...overrides,
+    localOnly: false,
+    onCredential: (value) => {
+      if (!value || typeof value !== "object" || !("token" in value)) return null;
+      return typeof (value as { token?: unknown }).token === "string" ? credential : null;
+    },
   };
 }
 
-test("TestLiveResultPreserved: live 返回值不被吞", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  const value = { id: "o1", name: "研发" };
-  const result = await write.execute(spec({ live: async () => value }));
+test("TestDemoModeUsesLocalPort: 未连接时走 local adapter 且 code=DEMO_OK", async () => {
+  const { effects, http, local, write } = harness(false);
+  const result = await write.execute(orgCreateSpec());
+
   assert.equal(result.ok, true);
-  assert.equal(result.mode, "live");
-  if (result.ok) assert.equal(result.value, value);
-  assert.equal(result.code, "ORG_CREATE.OK");
+  assert.equal(result.mode, "demo");
+  assert.equal(result.code, "ORG_CREATE.DEMO_OK");
+  assert.deepEqual(local.intents, ["ORG_CREATE"]);
+  assert.deepEqual(http.intents, []);
+  assert.equal(effects.notices.length, 1);
+  assert.equal(effects.notices[0].tone, "success");
+  assert.equal(effects.invalidations, 0);
 });
 
-test("TestIAMErrorCodePreserved: 机器码贯通 Result 与 Notice，不抛异常", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  const result = await write.execute(spec({
-    live: async () => { throw codeError("ORG_CODE_CONFLICT", "组织编码重复"); },
-  }));
+test("TestLiveModeUsesHttpPort: 已连接时走 http adapter 且保留返回值与 code=OK", async () => {
+  const { effects, http, local, write } = harness(true);
+  http.respondWith(() => ({ id: "o9" }));
+
+  const result = await write.execute(orgCreateSpec());
+
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, "live");
+  assert.equal(result.code, "ORG_CREATE.OK");
+  assert.deepEqual(http.intents, ["ORG_CREATE"]);
+  assert.deepEqual(local.intents, []);
+  assert.deepEqual(result.value, { id: "o9" });
+  assert.equal(effects.notices[0].text, "创建组织成功");
+  assert.equal(effects.invalidations, 1);
+});
+
+test("TestLocalOnlyNeverCallsHttp: local-only 在已连接时是 local-gap，未连接时是 demo", async () => {
+  const live = harness(true);
+  const liveResult = await live.write.execute(roleCreateSpec());
+
+  assert.equal(liveResult.ok, true);
+  assert.equal(liveResult.mode, "local-gap");
+  assert.equal(liveResult.code, "ROLE_CREATE.LOCAL_GAP");
+  assert.deepEqual(live.local.intents, ["ROLE_CREATE"]);
+  assert.deepEqual(live.http.intents, []);
+  assert.equal(liveResult.message, "创建角色：后端尚未提供该接口，已更新本地视图");
+  assert.equal(live.effects.notices[0].tone, "info");
+  assert.equal(live.effects.invalidations, 0);
+
+  const demo = harness(false);
+  const demoResult = await demo.write.execute(roleCreateSpec());
+
+  assert.equal(demoResult.mode, "demo");
+  assert.equal(demoResult.code, "ROLE_CREATE.DEMO_OK");
+  assert.deepEqual(demo.local.intents, ["ROLE_CREATE"]);
+  assert.deepEqual(demo.http.intents, []);
+  assert.equal(demo.effects.notices[0].tone, "success");
+  assert.equal(demo.effects.invalidations, 0);
+});
+
+test("TestCredentialOnlyFromHttp: 一次性明文只从 http 返回值提取并弹一次", async () => {
+  const credential: OneTimeCredential = {
+    label: "SCIM Token",
+    value: "scim_plain_xxx",
+    hint: "仅创建时返回一次，请立即复制",
+  };
+
+  const live = harness(true);
+  live.http.respondWith(() => ({ token: "scim_plain_xxx" }));
+  const liveResult = await live.write.execute(scimCreateSpec(credential));
+  assert.equal(liveResult.code, "SCIM_TOKEN_CREATE.OK");
+  assert.deepEqual(liveResult.credential, credential);
+  assert.equal(live.effects.revealed.length, 1);
+  assert.deepEqual(live.local.intents, []);
+
+  const demo = harness(false);
+  const demoResult = await demo.write.execute(scimCreateSpec(credential));
+  assert.equal(demoResult.mode, "demo");
+  assert.equal(demoResult.code, "SCIM_TOKEN_CREATE.DEMO_OK");
+  assert.equal(demoResult.credential, null);
+  assert.equal(demo.effects.revealed.length, 0);
+  assert.deepEqual(demo.local.intents, ["SCIM_TOKEN_CREATE"]);
+  assert.deepEqual(demo.http.intents, []);
+});
+
+test("TestIAMErrorCodePreserved: http 异常保留机器码，不抛到调用方", async () => {
+  const { effects, http, write } = harness(true);
+  http.respondWith(() => { throw codeError("ORG_CODE_CONFLICT", "组织编码重复"); });
+
+  const result = await write.execute(orgCreateSpec());
+
   assert.equal(result.ok, false);
   assert.equal(result.code, "ORG_CODE_CONFLICT");
   assert.equal(result.message, "组织编码重复");
@@ -50,115 +142,52 @@ test("TestIAMErrorCodePreserved: 机器码贯通 Result 与 Notice，不抛异�
   assert.equal(effects.notices[0].tone, "error");
 });
 
-test("TestNoticeCarriesCode: 成功通知带意图码", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  await write.execute(spec({ live: async () => "ok" }));
-  assert.equal(effects.notices[0].code, "ORG_CREATE.OK");
-  assert.equal(effects.notices[0].text, "创建组织成功");
-});
-
-test("TestScimTokenRevealedOnce: 明文只从 live 返回值提取并弹一次", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  const credential: OneTimeCredential = {
-    label: "SCIM Token",
-    value: "scim_plain_xxx",
-    hint: "仅创建时返回一次，请立即复制",
-  };
-  const result = await write.execute(spec<{ token: string }>({
-    intent: "SCIM_TOKEN_CREATE",
-    label: "创建 Token",
-    refresh: "server",
-    live: async () => ({ token: "scim_plain_xxx" }),
-    onCredential: (value) => value.token ? credential : null,
-  }));
-  assert.equal(result.ok, true);
-  if (result.ok) assert.equal(result.credential, credential);
-  assert.equal(effects.revealed.length, 1);
-  assert.equal(effects.revealed[0].value, "scim_plain_xxx");
-});
-
-test("TestNoFakeCredentialInGapAndDemo: 缺口与演示分支不伪造明文", async () => {
-  for (const connected of [true, false]) {
-    const effects = createMemoryEffects(connected);
-    const write = createAdminWriteModule(effects, effects);
-    const local = { token: "", prefix: "scim_…" };
-    const result = await write.execute(spec({
-      intent: "SCIM_TOKEN_CREATE",
-      live: connected ? null : async () => ({ token: "real" }),
-      applyLocal: () => local,
-      onCredential: () => ({ label: "SCIM Token", value: "fake", hint: "fake" }),
-    }));
-    assert.equal(result.ok, true);
-    assert.equal(result.mode, connected ? "local-gap" : "demo");
-    if (result.ok) assert.equal(result.credential, null);
-    assert.equal(effects.revealed.length, 0);
-    assert.equal(effects.invalidations, 0);
-  }
-});
-
-test("TestLocalGapDisclosed: 缺口文案逐字沿用 HANDOFF §364-366", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  const result = await write.execute(spec({ live: null, applyLocal: () => 1 }));
-  assert.equal(result.ok, true);
-  assert.equal(result.mode, "local-gap");
-  assert.equal(result.code, "ORG_CREATE.LOCAL_GAP");
-  assert.equal(result.message, "创建组织：后端尚未提供该接口，已更新本地视图");
-  assert.equal(effects.notices[0].text, result.message);
-  assert.equal(effects.notices[0].tone, "info");
-  assert.equal(effects.invalidations, 0);
-});
-
-test("TestLiveInvalidatesOnce: live + refresh=server 只失效一次", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  await write.execute(spec({ live: async () => 1, refresh: "server" }));
-  assert.equal(effects.invalidations, 1);
-});
-
-test("TestPureUIActionDoesNotInvalidate: refresh=none 不触发服务端重载", async () => {
-  const effects = createMemoryEffects(true);
-  const write = createAdminWriteModule(effects, effects);
-  const result = await write.execute(spec({
-    intent: "AUDIT_EXPORT",
-    label: "导出审计",
-    live: async () => 1,
+test("TestGapMessageOverride: local-only 可使用自定义缺口文案", async () => {
+  const { write } = harness(true);
+  const result = await write.execute({
+    intent: "IDP_TEST",
+    label: "测试连接",
+    params: { key: "corp" },
     refresh: "none",
-  }));
-  assert.equal(result.ok, true);
+    localOnly: true,
+    gapMessage: "已向「corp」发送测试请求（后端测试连接接口待补齐）",
+  });
+  assert.equal(result.mode, "local-gap");
+  assert.equal(result.code, "IDP_TEST.LOCAL_GAP");
+  assert.equal(result.message, "已向「corp」发送测试请求（后端测试连接接口待补齐）");
+});
+
+test("TestRefreshNoneSkipsInvalidation: refresh=none 不触发服务端重载", async () => {
+  const { effects, write } = harness(true);
+  await write.execute(orgCreateSpec("none"));
   assert.equal(effects.invalidations, 0);
 });
 
-test("TestDemoModeSuccess: 未连接时走 demo 且保留本地结果", async () => {
-  const effects = createMemoryEffects(false);
-  const write = createAdminWriteModule(effects, effects);
-  const result = await write.execute(spec<string>({ live: async () => "live", applyLocal: () => "local" }));
-  assert.equal(result.ok, true);
-  assert.equal(result.mode, "demo");
-  assert.equal(result.code, "ORG_CREATE.DEMO_OK");
-  if (result.ok) assert.equal(result.value, "local");
-  assert.equal(effects.notices[0].tone, "success");
-});
+test("TestModeSwitch: 同一 module 随连接状态切换 adapter", async () => {
+  const { effects, http, local, write } = harness(false);
+  const spec = orgCreateSpec();
 
-test("TestModeSourceSwitch: 同一 module 随连接状态切换模式", async () => {
-  const effects = createMemoryEffects(false);
-  const write = createAdminWriteModule(effects, effects);
-  const liveSpec = spec({ live: async () => "live" });
-  assert.equal((await write.execute(liveSpec)).mode, "demo");
+  assert.equal((await write.execute(spec)).mode, "demo");
   effects.setConnected(true);
-  assert.equal((await write.execute(liveSpec)).mode, "live");
+  assert.equal((await write.execute(spec)).mode, "live");
+
+  assert.deepEqual(local.intents, ["ORG_CREATE"]);
+  assert.deepEqual(http.intents, ["ORG_CREATE"]);
 });
 
-test("TestActionsOnlyDeclareSpecs: 31 个写 action 全部走 execute", () => {
-  const actions = readFileSync(new URL("./write-actions.ts", import.meta.url), "utf8");
-  const store = readFileSync(new URL("./store.tsx", import.meta.url), "utf8");
-  const calls = actions.match(/write\.execute/g) ?? [];
-  assert.equal(calls.length, 31, `应有 31 个 execute 调用, got ${calls.length}`);
-  for (const forbidden of ["connected ?", "mutate(", "setNotice("]) {
-    assert.ok(!actions.includes(forbidden), `action 不得内联模式/通知分支: ${forbidden}`);
-  }
-  assert.ok(!store.includes("mutate"), "store.tsx 不得残留 mutate");
-  assert.ok(actions.includes('onCredential: (value)'), "SCIM 明文提取器应留在 spec 中");
+test("TestActionsRouteToPorts: 真实 action 按 localOnly 路由到正确端口", async () => {
+  const { effects, http, local, write } = harness(true);
+  http.respondWith((spec) => (spec.intent === "SCIM_TOKEN_CREATE" ? { token: "scim_real" } : { ok: true }));
+  const actions = createAdminActions({ write, data: demoData() });
+
+  actions.addOrg({ name: "新部门", code: "new" });
+  actions.addRole("审计员", "租户级");
+  actions.addScimToken("hr-sync");
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(http.intents, ["ORG_CREATE", "SCIM_TOKEN_CREATE"]);
+  assert.deepEqual(local.intents, ["ROLE_CREATE"]);
+  assert.equal(effects.revealed.length, 1);
+  assert.equal(effects.revealed[0].value, "scim_real");
 });

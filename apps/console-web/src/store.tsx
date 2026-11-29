@@ -1,13 +1,16 @@
 // 控制台全局状态：演示数据 / 真实 admin API 双模式。
-// 写 action 已全部收进 write-actions.ts 的 WriteSpec 工厂；本文件只做装配。
+// 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort / LocalWritePort 完成。
+// 本文件只做装配，并如实记录每个集合的数据来源（live / demo）。
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api, clearConnection, isConnected, readConnection, saveConnection } from "./api";
 import type { Connection } from "./api";
-import { demoData } from "./data";
-import type { ConsoleData, PageKey } from "./data";
+import { demoData, demoOrigins } from "./data";
+import type { ConsoleData, DataOrigins, PageKey } from "./data";
 import { consoleMode, createConsoleEffects } from "./console-effects.ts";
+import { createHttpWritePort } from "./http-write-port.ts";
+import { createLocalWritePort } from "./local-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
@@ -18,6 +21,8 @@ const THEME_KEY = "iam_console_theme";
 
 export interface ConsoleContextValue extends AdminWriteActions {
   data: ConsoleData;
+  /** 每个集合的数据来源：页面按此渲染「演示数据」标识，而不是用 connected 冒充真实。 */
+  origins: DataOrigins;
   page: PageKey;
   setPage: (page: PageKey) => void;
   scope: string | null;
@@ -54,6 +59,7 @@ function errorMessage(error: unknown): string {
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<ConsoleData>(demoData);
+  const [origins, setOrigins] = useState<DataOrigins>(demoOrigins);
   const [page, setPage] = useState<PageKey>("overview");
   const [scope, setScope] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
@@ -65,6 +71,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
   const [attempt, setAttempt] = useState(0);
 
+  // local adapter 需要读取最新快照（导出 CSV 等），但 module 只装配一次。
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
   useEffect(() => {
     document.documentElement.dataset.iamTheme = theme;
     document.documentElement.dataset.theme = theme;
@@ -75,6 +85,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     if (!connected) {
       setData(demoData());
+      setOrigins(demoOrigins());
       setLoading(false);
       setError(null);
       return;
@@ -101,6 +112,15 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
               ]
             : current.audit,
         }));
+        // 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 demo），
+        // 绝不让演示数据冒充真实，也不把上一次真实数据误标成 demo。
+        setOrigins((current) => ({
+          ...current,
+          orgs: orgs.status === "fulfilled" ? "live" : current.orgs,
+          users: users.status === "fulfilled" ? "live" : current.users,
+          providers: providers.status === "fulfilled" ? "live" : current.providers,
+          scimTokens: tokens.status === "fulfilled" ? "live" : current.scimTokens,
+        }));
         const failed = results.filter((result) => result.status === "rejected");
         if (failed.length) {
           const first = failed[0] as PromiseRejectedResult;
@@ -122,9 +142,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, []);
   const closeCredential = useCallback(() => setCredential(null), []);
 
-  // 深模块装配：effects 绑定 React setter；模式来源绑定 localStorage 连接状态。
+  // 深模块装配：两个 WritePort 是唯一执行入口；模式来源绑定 localStorage 连接状态。
   const write = useMemo(
-    () => createAdminWriteModule(consoleMode, createConsoleEffects(setAttempt, setNotice, setCredential)),
+    () => createAdminWriteModule({
+      mode: consoleMode,
+      effects: createConsoleEffects(setAttempt, setNotice, setCredential),
+      http: createHttpWritePort(api),
+      local: createLocalWritePort({ current: () => dataRef.current, update: setData }),
+    }),
     [],
   );
 
@@ -151,13 +176,13 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, [notify]);
 
   const value = useMemo<ConsoleContextValue>(() => ({
-    data, page, setPage, scope, setScope,
+    data, origins, page, setPage, scope, setScope,
     theme, toggleTheme: () => setTheme((current) => (current === "dark" ? "light" : "dark")),
     connected, connection, connect, disconnect,
     loading, error, notice, notify, dismissNotice: () => setNotice(null), retry: () => setAttempt((value) => value + 1),
     credential, closeCredential,
-    ...createAdminActions({ write, data, setData, api }),
-  }), [data, page, scope, theme, connected, connection, connect, disconnect, loading, error, notice, notify, credential, closeCredential, write]);
+    ...createAdminActions({ write, data }),
+  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, loading, error, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }

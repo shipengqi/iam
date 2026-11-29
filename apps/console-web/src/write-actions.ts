@@ -1,12 +1,13 @@
-// 31 个管理端写 action 的唯一实现：每个 action 只声明领域意图（WriteSpec），
-// 不感知模式仲裁、通知、失效与机器码——那些由 AdminWriteModule 统一执行。
-// 10 个有 live 端点；21 个为后端缺口（live:null），其中 exportAudit 声明 refresh:"none"。
+// 31 个管理端写 action 的声明层：每个 action 只产出一份纯数据 spec
+// （intent / 参数 / refresh / localOnly），不内联任何 live / local 分支。
+// 执行由 AdminWriteModule 选择 HttpWritePort 或 LocalWritePort 完成。
 
-import type { Dispatch, SetStateAction } from "react";
 import type {
-  AppItem, Branding, ConsoleData, Permission, Policies, Provider, Role, RoleBinding, ScimToken, User, Webhook,
+  AppItem, Branding, ConsoleData, Permission, Policies, Provider, RoleBinding, Status, Webhook,
 } from "./data.ts";
-import type { AdminWriteModule } from "./write-ports.ts";
+import type {
+  AdminWriteModule, OneTimeCredential, WriteIntent, WriteParams, WriteSpec,
+} from "./write-ports.ts";
 
 export interface AdminWriteActions {
   addOrg: (input: { name: string; code: string; parentId?: string }) => void;
@@ -19,7 +20,7 @@ export interface AdminWriteActions {
   assignUserOrgs: (id: string, orgIds: string[]) => void;
   addRole: (name: string, scope: string) => void;
   saveRolePermissions: (id: string, permissions: string[]) => void;
-  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id">) => void;
+  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
   addPermission: (input: Omit<Permission, "id" | "roleCount">) => void;
@@ -42,348 +43,129 @@ export interface AdminWriteActions {
   exportAudit: () => void;
 }
 
-/** 只声明 action 真正用到的 live 原语，避免工厂依赖整个 api 模块。 */
-export interface AdminActionApi {
-  createOrg(input: { name: string; code: string; parentId?: string }): Promise<unknown>;
-  deleteOrg(id: string): Promise<unknown>;
-  createUser(input: { username: string; password: string; displayName: string; email?: string; orgIds?: string[] }): Promise<unknown>;
-  setUserStatus(id: string, status: string): Promise<unknown>;
-  deleteUser(id: string): Promise<unknown>;
-  setUserOrgs(id: string, orgIds: string[]): Promise<unknown>;
-  updateProvider(key: string, input: { name?: string; config?: Record<string, unknown>; status?: string }): Promise<unknown>;
-  deleteProvider(key: string): Promise<unknown>;
-  createScimToken(name: string): Promise<{ token: string }>;
-  revokeScimToken(id: string): Promise<unknown>;
+interface ActionMeta {
+  label: string;
+  /** true = 后端没有该端点；执行永远交给 LocalWritePort。 */
+  localOnly: boolean;
+  /** 仅 live 成功后的失效声明。 */
+  refresh: "server" | "none";
 }
+
+/** 每个写意图的元数据。是「是否 local-only / 成功后刷新什么」的唯一声明处。 */
+export const ACTION_META: Record<WriteIntent, ActionMeta> = {
+  ORG_CREATE: { label: "创建组织", localOnly: false, refresh: "server" },
+  ORG_DELETE: { label: "删除组织", localOnly: false, refresh: "server" },
+  USER_CREATE: { label: "创建用户", localOnly: false, refresh: "server" },
+  USER_STATUS: { label: "更新账号状态", localOnly: false, refresh: "server" },
+  USER_DELETE: { label: "删除用户", localOnly: false, refresh: "server" },
+  USER_PASSWORD_RESET: { label: "重置密码", localOnly: true, refresh: "none" },
+  USER_FORCE_LOGOUT: { label: "强制下线", localOnly: true, refresh: "none" },
+  USER_ORGS_UPDATE: { label: "更新组织归属", localOnly: false, refresh: "server" },
+  ROLE_CREATE: { label: "创建角色", localOnly: true, refresh: "none" },
+  ROLE_PERMISSIONS_SAVE: { label: "保存权限", localOnly: true, refresh: "none" },
+  ROLE_BINDING_ADD: { label: "添加成员", localOnly: true, refresh: "none" },
+  ROLE_BINDING_REMOVE: { label: "移除成员", localOnly: true, refresh: "none" },
+  ROLE_DATA_SCOPE: { label: "更新数据范围", localOnly: true, refresh: "none" },
+  PERMISSION_CREATE: { label: "创建权限", localOnly: true, refresh: "none" },
+  PERMISSION_DELETE: { label: "删除权限", localOnly: true, refresh: "none" },
+  IDP_CREATE: { label: "添加身份来源", localOnly: true, refresh: "none" },
+  IDP_SAVE: { label: "保存配置", localOnly: false, refresh: "server" },
+  IDP_DELETE: { label: "删除身份来源", localOnly: false, refresh: "server" },
+  IDP_TEST: { label: "测试连接", localOnly: true, refresh: "none" },
+  SCIM_TOKEN_CREATE: { label: "创建 Token", localOnly: false, refresh: "server" },
+  SCIM_TOKEN_REVOKE: { label: "吊销 Token", localOnly: false, refresh: "server" },
+  WEBHOOK_CREATE: { label: "添加 Webhook", localOnly: true, refresh: "none" },
+  WEBHOOK_TOGGLE: { label: "更新 Webhook", localOnly: true, refresh: "none" },
+  WEBHOOK_DELETE: { label: "删除 Webhook", localOnly: true, refresh: "none" },
+  APP_CREATE: { label: "注册应用", localOnly: true, refresh: "none" },
+  APP_TOGGLE: { label: "更新应用", localOnly: true, refresh: "none" },
+  APP_DELETE: { label: "删除应用", localOnly: true, refresh: "none" },
+  BRANDING_SAVE: { label: "保存草稿", localOnly: true, refresh: "none" },
+  BRANDING_PUBLISH: { label: "发布品牌", localOnly: true, refresh: "none" },
+  POLICY_SAVE: { label: "保存策略", localOnly: true, refresh: "none" },
+  AUDIT_EXPORT: { label: "导出审计", localOnly: true, refresh: "none" },
+};
 
 export interface AdminActionDeps {
   write: AdminWriteModule;
+  /** 只读快照：仅用于把当前状态（如账号/应用状态）折算成交付给 spec 的参数。 */
   data: ConsoleData;
-  setData: Dispatch<SetStateAction<ConsoleData>>;
-  api: AdminActionApi;
 }
 
-export function createAdminActions({ write, data, setData, api }: AdminActionDeps): AdminWriteActions {
+interface SpecOverrides {
+  label?: string;
+  gapMessage?: string;
+  onCredential?: (value: unknown) => OneTimeCredential | null;
+}
+
+export function createAdminActions({ write, data }: AdminActionDeps): AdminWriteActions {
+  function run<K extends WriteIntent>(intent: K, params: WriteParams[K], overrides: SpecOverrides = {}): void {
+    const meta = ACTION_META[intent];
+    const spec = {
+      intent,
+      label: overrides.label ?? meta.label,
+      params,
+      refresh: meta.refresh,
+      localOnly: meta.localOnly,
+      ...(overrides.gapMessage ? { gapMessage: overrides.gapMessage } : {}),
+      ...(overrides.onCredential ? { onCredential: overrides.onCredential } : {}),
+    } as WriteSpec;
+    void write.execute(spec);
+  }
+
   return {
-    addOrg: (input) => {
-      void write.execute({
-        intent: "ORG_CREATE", label: "创建组织", refresh: "server",
-        live: () => api.createOrg(input),
-        applyLocal: () => {
-          const id = `o${Date.now()}`;
-          setData((current) => ({ ...current, orgs: [...current.orgs, {
-            id, name: input.name, code: input.code, parentId: input.parentId || null,
-            path: input.parentId ? `${current.orgs.find((org) => org.id === input.parentId)?.path || "/1"}/${id}` : `/1/${id}`,
-            memberCount: 0, bindingCount: 0, status: "active" as const,
-          }] }));
-          return id;
-        },
-      });
-    },
-    removeOrg: (id) => {
-      void write.execute({
-        intent: "ORG_DELETE", label: "删除组织", refresh: "server",
-        live: () => api.deleteOrg(id),
-        applyLocal: () => {
-          setData((current) => ({ ...current, orgs: current.orgs.filter((org) => org.id !== id && org.parentId !== id) }));
-        },
-      });
-    },
-    addUser: (input) => {
-      void write.execute({
-        intent: "USER_CREATE", label: "创建用户", refresh: "server",
-        live: () => api.createUser({
-          username: input.username, password: input.password, displayName: input.name,
-          email: input.email, orgIds: input.orgIds,
-        }),
-        applyLocal: () => {
-          const user: User = {
-            id: `u_${Math.random().toString(16).slice(2, 6)}`,
-            name: input.name, username: input.username, status: "active", orgIds: input.orgIds,
-            phone: "—", email: input.email, lastLogin: "—", mfa: false, sessions: 0, roles: [],
-          };
-          setData((current) => ({ ...current, users: [user, ...current.users] }));
-          return user;
-        },
-      });
-    },
+    addOrg: (input) => run("ORG_CREATE", input),
+    removeOrg: (id) => run("ORG_DELETE", { id }),
+    addUser: (input) => run("USER_CREATE", input),
     toggleUserStatus: (id) => {
       const current = data.users.find((user) => user.id === id);
-      const status = current?.status === "active" ? "disabled" : "active";
-      void write.execute({
-        intent: "USER_STATUS", label: status === "active" ? "启用账号" : "停用账号", refresh: "server",
-        live: () => api.setUserStatus(id, status),
-        applyLocal: () => {
-          setData((state) => ({ ...state, users: state.users.map((user) => (user.id === id ? { ...user, status } : user)) }));
-          return status;
-        },
-      });
+      const status: Status = current?.status === "active" ? "disabled" : "active";
+      run("USER_STATUS", { id, status }, { label: status === "active" ? "启用账号" : "停用账号" });
     },
-    removeUser: (id) => {
-      void write.execute({
-        intent: "USER_DELETE", label: "删除用户", refresh: "server",
-        live: () => api.deleteUser(id),
-        applyLocal: () => {
-          setData((current) => ({ ...current, users: current.users.filter((user) => user.id !== id) }));
-        },
-      });
-    },
-    resetPassword: (id) => {
-      void write.execute({
-        intent: "USER_PASSWORD_RESET", label: "重置密码", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, audit: [{
-            id: `rp-${Date.now()}`, at: "刚刚", event: "管理员重置密码", actor: id, ip: "console", result: "success" as const,
-          }, ...current.audit] }));
-        },
-      });
-    },
-    forceLogout: (id) => {
-      void write.execute({
-        intent: "USER_FORCE_LOGOUT", label: "强制下线", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, users: current.users.map((user) => (user.id === id ? { ...user, sessions: 0 } : user)) }));
-        },
-      });
-    },
-    assignUserOrgs: (id, orgIds) => {
-      void write.execute({
-        intent: "USER_ORGS_UPDATE", label: "更新组织归属", refresh: "server",
-        live: () => api.setUserOrgs(id, orgIds),
-        applyLocal: () => {
-          setData((current) => ({ ...current, users: current.users.map((user) => (user.id === id ? { ...user, orgIds } : user)) }));
-          return orgIds;
-        },
-      });
-    },
-    addRole: (name, roleScope) => {
-      void write.execute({
-        intent: "ROLE_CREATE", label: "创建角色", live: null, refresh: "none",
-        applyLocal: () => {
-          const role: Role = { id: `r${Date.now()}`, name, scope: roleScope, members: 0, permissions: [], dataScope: "SELF", bindings: [] };
-          setData((current) => ({ ...current, roles: [...current.roles, role] }));
-          return role;
-        },
-      });
-    },
-    saveRolePermissions: (id, permissions) => {
-      void write.execute({
-        intent: "ROLE_PERMISSIONS_SAVE", label: "保存权限", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, roles: current.roles.map((role) => (role.id === id ? { ...role, permissions } : role)) }));
-          return permissions;
-        },
-      });
-    },
-    addRoleBinding: (roleId, binding) => {
-      void write.execute({
-        intent: "ROLE_BINDING_ADD", label: "添加成员", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, roles: current.roles.map((role) => (role.id === roleId
-            ? { ...role, members: role.members + 1, bindings: [...role.bindings, { ...binding, id: `b${Date.now()}` }] }
-            : role)) }));
-        },
-      });
-    },
-    removeRoleBinding: (roleId, bindingId) => {
-      void write.execute({
-        intent: "ROLE_BINDING_REMOVE", label: "移除成员", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, roles: current.roles.map((role) => (role.id === roleId
-            ? { ...role, members: role.members - 1, bindings: role.bindings.filter((binding) => binding.id !== bindingId) }
-            : role)) }));
-        },
-      });
-    },
-    setRoleDataScope: (roleId, roleScope) => {
-      void write.execute({
-        intent: "ROLE_DATA_SCOPE", label: "更新数据范围", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, roles: current.roles.map((role) => (role.id === roleId ? { ...role, dataScope: roleScope } : role)) }));
-          return roleScope;
-        },
-      });
-    },
-    addPermission: (input) => {
-      void write.execute({
-        intent: "PERMISSION_CREATE", label: "创建权限", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, permissions: [...current.permissions, { ...input, id: `p${Date.now()}`, roleCount: 0 }] }));
-          return input;
-        },
-      });
-    },
-    removePermission: (id) => {
-      void write.execute({
-        intent: "PERMISSION_DELETE", label: "删除权限", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, permissions: current.permissions.filter((permission) => permission.id !== id) }));
-        },
-      });
-    },
-    addProvider: (input) => {
-      void write.execute({
-        intent: "IDP_CREATE", label: "添加身份来源", live: null, refresh: "none",
-        applyLocal: () => {
-          const provider: Provider = { ...input, status: "active", lastUsed: "—", clientId: "—", issuer: "—", claims: "—" };
-          setData((current) => ({ ...current, providers: [...current.providers, provider] }));
-          return provider;
-        },
-      });
-    },
-    saveProvider: (key, patch) => {
-      void write.execute({
-        intent: "IDP_SAVE", label: "保存配置", refresh: "server",
-        live: () => api.updateProvider(key, {
-          ...(patch.name ? { name: patch.name } : {}),
-          ...(patch.status ? { status: patch.status } : {}),
-        }),
-        applyLocal: () => {
-          setData((current) => ({ ...current, providers: current.providers.map((provider) => (provider.key === key ? { ...provider, ...patch } : provider)) }));
-          return patch;
-        },
-      });
-    },
-    removeProvider: (key) => {
-      void write.execute({
-        intent: "IDP_DELETE", label: "删除身份来源", refresh: "server",
-        live: () => api.deleteProvider(key),
-        applyLocal: () => {
-          setData((current) => ({ ...current, providers: current.providers.filter((provider) => provider.key !== key) }));
-        },
-      });
-    },
-    testProvider: (key) => {
-      void write.execute({
-        intent: "IDP_TEST", label: "测试连接", live: null, refresh: "none",
-        gapMessage: `已向「${key}」发送测试请求（后端测试连接接口待补齐）`,
-        applyLocal: () => undefined,
-      });
-    },
-    addScimToken: (name) => {
-      void write.execute<unknown>({
-        intent: "SCIM_TOKEN_CREATE", label: "创建 Token", refresh: "server",
-        live: () => api.createScimToken(name),
-        applyLocal: () => {
-          const token: ScimToken = { id: `s${Date.now()}`, name, prefix: `scim_${Math.random().toString(16).slice(2, 6)}…`, lastUsed: "从未使用" };
-          setData((current) => ({ ...current, scimTokens: [token, ...current.scimTokens] }));
-          return token;
-        },
-        onCredential: (value) => {
-          // demo/gap 分支不会调用此提取器；只有 live 的服务端返回值才可能含明文。
-          if (!value || typeof value !== "object" || !("token" in value)) return null;
-          const plain = (value as { token?: unknown }).token;
-          if (typeof plain !== "string" || plain.length === 0) return null;
-          return { label: "SCIM Token", value: plain, hint: "仅创建时返回一次，请立即复制" };
-        },
-      });
-    },
-    removeScimToken: (id) => {
-      void write.execute({
-        intent: "SCIM_TOKEN_REVOKE", label: "吊销 Token", refresh: "server",
-        live: () => api.revokeScimToken(id),
-        applyLocal: () => {
-          setData((current) => ({ ...current, scimTokens: current.scimTokens.filter((token) => token.id !== id) }));
-        },
-      });
-    },
-    addWebhook: (input) => {
-      void write.execute({
-        intent: "WEBHOOK_CREATE", label: "添加 Webhook", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, webhooks: [...current.webhooks, { ...input, id: `w${Date.now()}` }] }));
-          return input;
-        },
-      });
-    },
+    removeUser: (id) => run("USER_DELETE", { id }),
+    resetPassword: (id) => run("USER_PASSWORD_RESET", { id }),
+    forceLogout: (id) => run("USER_FORCE_LOGOUT", { id }),
+    assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
+    addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),
+    saveRolePermissions: (id, permissions) => run("ROLE_PERMISSIONS_SAVE", { id, permissions }),
+    addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
+    removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),
+    setRoleDataScope: (roleId, scope) => run("ROLE_DATA_SCOPE", { roleId, scope }),
+    addPermission: (input) => run("PERMISSION_CREATE", { input }),
+    removePermission: (id) => run("PERMISSION_DELETE", { id }),
+    addProvider: (input) => run("IDP_CREATE", input),
+    saveProvider: (key, patch) => run("IDP_SAVE", { key, patch }),
+    removeProvider: (key) => run("IDP_DELETE", { key }),
+    testProvider: (key) => run("IDP_TEST", { key }, {
+      gapMessage: `已向「${key}」发送测试请求（后端测试连接接口待补齐）`,
+    }),
+    addScimToken: (name) => run("SCIM_TOKEN_CREATE", { name }, {
+      // demo/local-gap 不会调用此提取器；只有 live 返回值才可能含明文。
+      onCredential: (value) => {
+        if (!value || typeof value !== "object" || !("token" in value)) return null;
+        const plain = (value as { token?: unknown }).token;
+        if (typeof plain !== "string" || plain.length === 0) return null;
+        return { label: "SCIM Token", value: plain, hint: "仅创建时返回一次，请立即复制" };
+      },
+    }),
+    removeScimToken: (id) => run("SCIM_TOKEN_REVOKE", { id }),
+    addWebhook: (input) => run("WEBHOOK_CREATE", input),
     toggleWebhook: (id) => {
-      void write.execute({
-        intent: "WEBHOOK_TOGGLE", label: "更新 Webhook", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, webhooks: current.webhooks.map((hook) => (hook.id === id
-            ? { ...hook, status: hook.status === "active" ? "disabled" : "active" } : hook)) }));
-        },
-      });
+      const hook = data.webhooks.find((item) => item.id === id);
+      const status: Status = hook?.status === "active" ? "disabled" : "active";
+      run("WEBHOOK_TOGGLE", { id, status });
     },
-    removeWebhook: (id) => {
-      void write.execute({
-        intent: "WEBHOOK_DELETE", label: "删除 Webhook", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, webhooks: current.webhooks.filter((hook) => hook.id !== id) }));
-        },
-      });
-    },
-    addApp: (input) => {
-      void write.execute({
-        intent: "APP_CREATE", label: "注册应用", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, apps: [...current.apps, { ...input, id: `a${Date.now()}` }] }));
-          return input;
-        },
-      });
-    },
+    removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
+    addApp: (input) => run("APP_CREATE", input),
     toggleApp: (id) => {
-      void write.execute({
-        intent: "APP_TOGGLE", label: "更新应用", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, apps: current.apps.map((app) => (app.id === id
-            ? { ...app, status: app.status === "active" ? "disabled" : "active" } : app)) }));
-        },
-      });
+      const app = data.apps.find((item) => item.id === id);
+      const status: Status = app?.status === "active" ? "disabled" : "active";
+      run("APP_TOGGLE", { id, status });
     },
-    removeApp: (id) => {
-      void write.execute({
-        intent: "APP_DELETE", label: "删除应用", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, apps: current.apps.filter((app) => app.id !== id) }));
-        },
-      });
-    },
-    updateBranding: (patch) => {
-      void write.execute({
-        intent: "BRANDING_SAVE", label: "保存草稿", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, branding: { ...current.branding, ...patch, draftVersion: current.branding.draftVersion + 1 } }));
-          return patch;
-        },
-      });
-    },
-    publishBranding: () => {
-      void write.execute({
-        intent: "BRANDING_PUBLISH", label: "发布品牌", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, branding: { ...current.branding, publishedAt: "刚刚" } }));
-        },
-      });
-    },
-    savePolicies: (patch) => {
-      void write.execute({
-        intent: "POLICY_SAVE", label: "保存策略", live: null, refresh: "none",
-        applyLocal: () => {
-          setData((current) => ({ ...current, policies: {
-            ...current.policies, ...patch, version: current.policies.version + 1,
-            password: { ...current.policies.password, ...(patch.password || {}) },
-            login: { ...current.policies.login, ...(patch.login || {}) },
-            ssoMfa: { ...current.policies.ssoMfa, ...(patch.ssoMfa || {}) },
-          } }));
-          return patch;
-        },
-      });
-    },
-    exportAudit: () => {
-      void write.execute({
-        intent: "AUDIT_EXPORT", label: "导出审计", live: null, refresh: "none",
-        applyLocal: () => {
-          const csv = ["时间,事件,操作者,来源 IP,结果", ...data.audit.map((event) =>
-            [event.at, event.event, event.actor, event.ip, event.result === "success" ? "成功" : "失败"].join(","))].join("\n");
-          const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" }));
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = "audit.csv";
-          link.click();
-          URL.revokeObjectURL(url);
-        },
-      });
-    },
+    removeApp: (id) => run("APP_DELETE", { id }),
+    updateBranding: (patch) => run("BRANDING_SAVE", { patch }),
+    publishBranding: () => run("BRANDING_PUBLISH", {}),
+    savePolicies: (patch) => run("POLICY_SAVE", { patch }),
+    exportAudit: () => run("AUDIT_EXPORT", {}),
   };
 }

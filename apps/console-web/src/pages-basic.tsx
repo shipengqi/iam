@@ -1,11 +1,11 @@
 // 概览 / 组织 / 用户
 
 import { useMemo, useState } from "react";
-import { EmptyState, ErrorState, LoadingRows, Modal, PageHead, Panel, ScopeRail, Status } from "./components";
+import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useConsole } from "./store";
 
 export function OverviewPage() {
-  const { data, connected, loading, error, retry, setPage, notify } = useConsole();
+  const { data, connected, origins, loading, error, retry, setPage, notify } = useConsole();
   const now = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
   return (
@@ -13,7 +13,7 @@ export function OverviewPage() {
       <PageHead
         title="概览"
         subtitle={`${data.tenant.name} · 身份服务运行正常`}
-        meta={`截至今天 ${now}${connected ? " · 真实数据" : " · 演示数据"}`}
+        meta={`截至今天 ${now}${connected ? " · API 已连接，未落地的板块标注为演示数据" : " · 演示数据"}`}
       />
       {error ? <Panel><ErrorState description={`无法加载运营数据：${error}`} onRetry={retry} /></Panel> : null}
       <div className="metrics">
@@ -24,7 +24,7 @@ export function OverviewPage() {
       </div>
       {loading ? <div style={{ marginTop: 12 }}><Panel><LoadingRows /></Panel></div> : null}
       <div className="two-col" style={{ marginTop: 12 }}>
-        <Panel title="待处理">
+        <Panel title="待处理" actions={<OriginBadge origin={origins.pending} />}>
           {data.pending.map((item) => (
             <div className="card-line" key={item.id}>
               <div>
@@ -36,7 +36,7 @@ export function OverviewPage() {
           ))}
           {!data.pending.length ? <EmptyState title="没有待处理事项" description="审批、设备确认与到期提醒会显示在这里。" /> : null}
         </Panel>
-        <Panel title="最近活动">
+        <Panel title="最近活动" actions={<OriginBadge origin={origins.activities} />}>
           {data.activities.map((item) => (
             <div className="activity" key={item.id}>
               <i className={`status-dot ${item.tone}`} />
@@ -52,7 +52,7 @@ export function OverviewPage() {
 }
 
 export function OrgsPage() {
-  const { data, scope, setScope, addOrg, removeOrg, loading, error, retry } = useConsole();
+  const { data, origins, scope, setScope, addOrg, removeOrg, loading, error, retry } = useConsole();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -64,6 +64,7 @@ export function OrgsPage() {
       <PageHead
         title="组织"
         subtitle="维护组织树，权限沿物化路径向下继承"
+        origin={origins.orgs}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建组织</button>}
       />
       {error ? <ErrorState description={error} onRetry={retry} /> : null}
@@ -140,7 +141,7 @@ export function OrgsPage() {
 }
 
 export function UsersPage() {
-  const { data, scope, setScope, connected, loading, error, retry, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const { data, origins, scope, setScope, connected, loading, error, retry, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -161,6 +162,7 @@ export function UsersPage() {
       <PageHead
         title="用户"
         subtitle="管理组织内的身份、状态与登录方式"
+        origin={origins.users}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>创建用户</button>}
       />
       {error ? <ErrorState description={error} onRetry={retry} /> : null}
@@ -196,7 +198,7 @@ export function UsersPage() {
                   <span>{user.name} <span className="mono small">{user.id}</span></span>
                   <span><Status value={user.status} labels={{ active: "正常", disabled: "已停用" }} /></span>
                   <span className="subtle">{user.orgIds.map(orgName).join(" / ") || "—"}</span>
-                  <span className="mono small right">{user.lastLogin}</span>
+                  <span className="mono small right">{user.lastLogin ?? "—"}</span>
                 </div>
               ))}
             </>
@@ -217,8 +219,8 @@ export function UsersPage() {
             </div>
             <div className="field-stack">
               <div className="field-row"><span>角色</span><span>{selected.roles.join("、") || "未分配"}</span></div>
-              <div className="field-row"><span>活动会话</span><span className="mono">{selected.sessions}</span></div>
-              <div className="field-row"><span>MFA</span><span>{selected.mfa ? <><i className="status-dot ok" />已启用</> : "未启用"}</span></div>
+              <div className="field-row"><span>活动会话</span><span className="mono">{selected.sessions ?? "—"}</span></div>
+              <div className="field-row"><span>MFA</span><span>{selected.mfa == null ? "—" : selected.mfa ? <><i className="status-dot ok" />已启用</> : "未启用"}</span></div>
             </div>
           </div>
           <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>

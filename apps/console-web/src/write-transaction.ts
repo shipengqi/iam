@@ -1,9 +1,12 @@
-// C5 核心：管理端写事务深模块。模式仲裁、失效、通知、返回值与机器码都收在此处。
-// 纯 TS 零运行时依赖；IAMError 只做结构化读取（{code,message}）。
+// C5 核心：管理端写事务深模块。
+// module 只持有 spec（intent / 参数 / refresh / localOnly）并仲裁模式；真正的执行
+// 交给两个 WritePort adapter——live 用 HttpWritePort，demo / local-gap 用 LocalWritePort。
+// 通知、失效、返回值与机器码在此统一产出，adapter 不得各自决定。
 
 import type {
   AdminWriteModule,
-  Notice,
+  HttpWritePort,
+  LocalWritePort,
   WriteEffects,
   WriteMode,
   WriteModeSource,
@@ -42,25 +45,32 @@ function messageOf(error: unknown): string {
   return FALLBACK_MESSAGE;
 }
 
-export function createAdminWriteModule(mode: WriteModeSource, effects: WriteEffects): AdminWriteModule {
-  async function execute<T>(spec: WriteSpec<T>): Promise<WriteResult<T>> {
-    const currentMode: WriteMode = mode.connected() ? (spec.live ? "live" : "local-gap") : "demo";
-    const successCode = `${spec.intent}.${currentMode === "local-gap" ? "LOCAL_GAP" : currentMode === "demo" ? "DEMO_OK" : "OK"}`;
+export interface AdminWriteDeps {
+  mode: WriteModeSource;
+  effects: WriteEffects;
+  http: HttpWritePort;
+  local: LocalWritePort;
+}
+
+export function createAdminWriteModule({ mode, effects, http, local }: AdminWriteDeps): AdminWriteModule {
+  async function execute(spec: WriteSpec): Promise<WriteResult> {
+    // live 只属于「有后端端点」的意图；local-only 在已连接时仍是 local-gap。
+    const currentMode: WriteMode = mode.connected() ? (spec.localOnly ? "local-gap" : "live") : "demo";
+    const successCode = `${spec.intent}.${currentMode === "live" ? "OK" : currentMode === "local-gap" ? "LOCAL_GAP" : "DEMO_OK"}`;
     try {
       if (currentMode === "live") {
-        // 有 live 端点时返回值必须保留；refresh 是声明，不是调用方分支。
-        const value = await (spec.live as () => Promise<T>)();
+        // HttpWritePort 是唯一调用服务端的地方；返回值与机器码必须原样保留。
+        const value = await http.perform(spec);
         if (spec.refresh === "server") effects.invalidate();
         const credential = spec.onCredential ? spec.onCredential(value) : null;
         const message = `${spec.label}成功`;
-        const notice: Notice = { text: message, tone: "success", code: successCode };
-        effects.notify(notice);
+        effects.notify({ text: message, tone: "success", code: successCode });
         if (credential) effects.revealCredential(credential);
         return { ok: true, mode: currentMode, code: successCode, message, value, credential };
       }
 
-      // local-gap / demo 只更新本地视图，不触发服务端重载；绝不伪造明文。
-      const value = spec.applyLocal();
+      // demo / local-gap 只更新本地视图，不触发服务端重载；绝不伪造一次性明文。
+      const value = local.perform(spec);
       const message = currentMode === "local-gap"
         ? spec.gapMessage ?? `${spec.label}：后端尚未提供该接口，已更新本地视图`
         : `${spec.label}成功`;
@@ -80,6 +90,3 @@ export function createAdminWriteModule(mode: WriteModeSource, effects: WriteEffe
 
   return { execute };
 }
-
-const _contract: (mode: WriteModeSource, effects: WriteEffects) => AdminWriteModule = createAdminWriteModule;
-void _contract;

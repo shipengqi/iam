@@ -25,9 +25,12 @@ export interface User {
   orgIds: string[];
   phone: string;
   email: string;
-  lastLogin: string;
-  mfa: boolean;
-  sessions: number;
+  /** 服务端计算的最近登录时间；本地新建/未知时为 null，页面显示 —。 */
+  lastLogin: string | null;
+  /** 服务端计算的 MFA 状态；本地未知时为 null，页面显示 —。 */
+  mfa: boolean | null;
+  /** 服务端结算的活动会话数；本地未知时为 null，页面显示 —。 */
+  sessions: number | null;
   roles: string[];
 }
 
@@ -131,6 +134,33 @@ export interface PendingItem {
   text: string;
   at: string;
   action: string;
+}
+
+/** 数据来源：live = 来自 admin API；demo = 没有真实数据源，展示演示数据。 */
+export type DataOrigin = "live" | "demo";
+
+export const DATA_COLLECTIONS = [
+  "orgs", "users", "roles", "permissions", "providers", "scimTokens",
+  "webhooks", "apps", "branding", "policies", "audit", "activities", "pending",
+] as const;
+
+export type DataCollection = (typeof DATA_COLLECTIONS)[number];
+
+/** 有 admin API 数据源的集合。 */
+export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "providers", "scimTokens"];
+
+/** 真实模式下仍然没有数据源、必须如实标为 demo 的集合（用户点名的 8 个 + activities）。 */
+export const DEMO_ONLY_COLLECTIONS: readonly DataCollection[] = [
+  "roles", "permissions", "webhooks", "apps", "branding", "policies", "audit", "activities", "pending",
+];
+
+/** 每个集合的数据来源。未在 admin API 落地的集合必须如实标记为 demo。 */
+export type DataOrigins = Record<DataCollection, DataOrigin>;
+
+export function demoOrigins(): DataOrigins {
+  const origins = {} as DataOrigins;
+  for (const collection of DATA_COLLECTIONS) origins[collection] = "demo";
+  return origins;
 }
 
 export interface ConsoleData {

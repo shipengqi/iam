@@ -92,9 +92,10 @@ function userView(raw: Json): User {
     orgIds: list(raw.orgs).map((item) => text(item.id)).filter(Boolean),
     phone: text(raw.phone),
     email: text(raw.email),
-    lastLogin: raw.last_login_at ? text(raw.last_login_at).slice(0, 16).replace("T", " ") : "—",
-    mfa: flag(raw.mfa_enabled),
-    sessions: 0,
+    lastLogin: raw.last_login_at ? text(raw.last_login_at).slice(0, 16).replace("T", " ") : null,
+    // 服务端未返回时保持未知（页面显示 —），不要把缺失字段伪造成 false/0。
+    mfa: raw.mfa_enabled == null ? null : flag(raw.mfa_enabled),
+    sessions: null,
     roles: [],
   };
 }

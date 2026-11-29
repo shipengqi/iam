@@ -1,11 +1,11 @@
 // 角色 / 权限 / 身份来源 / 集成
 
 import { useMemo, useState } from "react";
-import { EmptyState, ErrorState, LoadingRows, Modal, PageHead, Panel, ScopeRail, Status } from "./components";
+import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useConsole } from "./store";
 
 export function RolesPage() {
-  const { data, scope, setScope, loading, error, retry, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const { data, origins, scope, setScope, loading, error, retry, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState({ name: "", scope: "租户级" });
@@ -26,6 +26,7 @@ export function RolesPage() {
       <PageHead
         title="角色"
         subtitle="租户级与组织级角色，绑定决定可见范围"
+        origin={origins.roles}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建角色</button>}
       />
       {error ? <ErrorState description={error} onRetry={retry} /> : null}
@@ -109,7 +110,7 @@ export function RolesPage() {
             addRoleBinding(selected.id, {
               userId: user.id, userName: user.name,
               orgName: data.orgs.find((org) => org.id === member.orgId)?.name || "租户级",
-              inherit: member.inherit, createdAt: "刚刚",
+              inherit: member.inherit,
             });
             setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(false);
           }}>
@@ -130,7 +131,7 @@ export function RolesPage() {
 }
 
 export function PermissionsPage() {
-  const { data, addPermission, removePermission, notify } = useConsole();
+  const { data, origins, addPermission, removePermission, notify } = useConsole();
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ resource: "", action: "", description: "" });
 
@@ -139,6 +140,7 @@ export function PermissionsPage() {
       <PageHead
         title="权限"
         subtitle="权限点 = 资源 + 操作，由业务系统注册后供角色绑定"
+        origin={origins.permissions}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建权限</button>}
       />
       <Panel>
@@ -177,7 +179,7 @@ export function PermissionsPage() {
 }
 
 export function IdentityPage() {
-  const { data, loading, error, retry, addProvider, saveProvider, removeProvider, testProvider, connected } = useConsole();
+  const { data, origins, loading, error, retry, addProvider, saveProvider, removeProvider, testProvider, connected } = useConsole();
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ key: "", name: "", type: "OIDC", callback: "" });
@@ -188,6 +190,7 @@ export function IdentityPage() {
       <PageHead
         title="身份来源"
         subtitle="外部 IdP 联邦登录，支持 OIDC、SAML、CAS、LDAP 与社交登录"
+        origin={origins.providers}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>添加身份来源</button>}
       />
       {error ? <ErrorState description={error} onRetry={retry} /> : null}
@@ -198,7 +201,7 @@ export function IdentityPage() {
           {data.providers.map((provider) => (
             <div key={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
               <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} labels={{ active: "启用", disabled: "停用" }} /></span>
-              <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed}</span>
+              <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed || "—"}</span>
             </div>
           ))}
           {!data.providers.length ? <EmptyState title="还没有身份来源" description="添加 OIDC / SAML / LDAP 等来源后，用户即可联邦登录。" /> : null}
@@ -212,10 +215,10 @@ export function IdentityPage() {
             <button className="btn primary" onClick={() => saveProvider(selected.key, { name: selected.name })}>保存配置</button>
           </>}>
           <div className="panel-body">
-            <div className="field-row"><span>Client ID</span><span className="mono">{selected.clientId}</span></div>
+            <div className="field-row"><span>Client ID</span><span className="mono">{selected.clientId || "—"}</span></div>
             <div className="field-row"><span>Client Secret</span><span className="mono">••••••••••••</span></div>
-            <div className="field-row"><span>Issuer</span><span className="small">{selected.issuer}</span></div>
-            <div className="field-row"><span>Claim 映射</span><span className="subtle">{selected.claims}</span></div>
+            <div className="field-row"><span>Issuer</span><span className="small">{selected.issuer || "—"}</span></div>
+            <div className="field-row"><span>Claim 映射</span><span className="subtle">{selected.claims || "—"}</span></div>
             <div className="field-row"><span>状态</span><button className="btn small" onClick={() => saveProvider(selected.key, { status: selected.status === "active" ? "disabled" : "active" })}>{selected.status === "active" ? "停用" : "启用"}</button></div>
             <div className="field-row"><span>回调地址</span><span className="small">{selected.callback || "—"}</span></div>
           </div>
@@ -249,7 +252,7 @@ export function IdentityPage() {
 }
 
 export function IntegrationsPage() {
-  const { data, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, connected } = useConsole();
+  const { data, origins, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, connected } = useConsole();
   const [addingToken, setAddingToken] = useState(false);
   const [tokenName, setTokenName] = useState("");
   const [addingHook, setAddingHook] = useState(false);
@@ -260,18 +263,18 @@ export function IntegrationsPage() {
       <PageHead title="集成" subtitle="身份供应与事件通知的外部系统对接" />
       <div className="two-col">
         <Panel title="SCIM Token" subtitle="供 HR 系统同步用户与组"
-          actions={<button className="btn primary" onClick={() => setAddingToken(true)}>创建 Token</button>}>
+          actions={<><OriginBadge origin={origins.scimTokens} /><button className="btn primary" onClick={() => setAddingToken(true)}>创建 Token</button></>}>
           <div className="row c4 head"><span>名称</span><span>前缀</span><span>最近使用</span><span>操作</span></div>
           {data.scimTokens.map((token) => (
             <div className="row c4" key={token.id}>
-              <span>{token.name}</span><span className="mono small">{token.prefix}</span><span className="mono small">{token.lastUsed}</span>
+              <span>{token.name}</span><span className="mono small">{token.prefix}</span><span className="mono small">{token.lastUsed || "—"}</span>
               <button className="btn ghost small" onClick={() => removeScimToken(token.id)}>吊销</button>
             </div>
           ))}
           {!data.scimTokens.length ? <EmptyState title="还没有 Token" description="创建 Token 后，HR 系统即可通过 SCIM 同步用户与组。" /> : null}
         </Panel>
         <Panel title="Webhook" subtitle="HMAC-SHA256 签名，失败按指数退避重试"
-          actions={<button className="btn primary" onClick={() => setAddingHook(true)}>添加 Webhook</button>}>
+          actions={<><OriginBadge origin={origins.webhooks} /><button className="btn primary" onClick={() => setAddingHook(true)}>添加 Webhook</button></>}>
           <div className="row c4 head"><span>名称</span><span>事件</span><span>状态</span><span>操作</span></div>
           {data.webhooks.map((item) => (
             <div className="row c4" key={item.id}>

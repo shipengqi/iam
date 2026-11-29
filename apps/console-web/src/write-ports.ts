@@ -1,4 +1,13 @@
-// C5 内部 port 与共享类型。纯 TS，无运行时 import。
+// C5 内部 port 与共享类型。纯 TS，无运行时 import（对 data.ts 只有 type import）。
+//
+// 一个写意图 = 一份纯数据 spec + 两个 WritePort adapter：
+//   - HttpWritePort：live 模式，调用 admin API（服务端拥有领域规则）
+//   - LocalWritePort：demo / local-gap 模式，只做诚实的本地视图变更
+// module 只持有 spec（intent、参数、refresh、localOnly），不感知任一 adapter 的实现细节。
+
+import type {
+  AppItem, Branding, Permission, Policies, Provider, RoleBinding, Status, Webhook,
+} from "./data.ts";
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -14,22 +23,64 @@ export interface OneTimeCredential {
   hint: string;
 }
 
-/** action 唯一需要构造的东西：领域意图。 */
-export interface WriteSpec<T> {
-  intent: string;
-  label: string;
-  live: (() => Promise<T>) | null;
-  applyLocal: () => T;
-  onCredential?: (value: T) => OneTimeCredential | null;
-  refresh: "server" | "none";
-  /** 设计 §2.3：testProvider 等可保留自定义缺口文案，默认用统一文案。 */
-  gapMessage?: string;
+/** 每个写意图的参数形状。是 WriteSpec 判别式窄化的依据。 */
+export interface WriteParams {
+  ORG_CREATE: { name: string; code: string; parentId?: string };
+  ORG_DELETE: { id: string };
+  USER_CREATE: { name: string; username: string; password: string; email: string; orgIds: string[] };
+  USER_STATUS: { id: string; status: Status };
+  USER_DELETE: { id: string };
+  USER_PASSWORD_RESET: { id: string };
+  USER_FORCE_LOGOUT: { id: string };
+  USER_ORGS_UPDATE: { id: string; orgIds: string[] };
+  ROLE_CREATE: { name: string; scope: string };
+  ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
+  ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> };
+  ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };
+  ROLE_DATA_SCOPE: { roleId: string; scope: string };
+  PERMISSION_CREATE: { input: Omit<Permission, "id" | "roleCount"> };
+  PERMISSION_DELETE: { id: string };
+  IDP_CREATE: Pick<Provider, "key" | "name" | "type" | "callback">;
+  IDP_SAVE: { key: string; patch: Partial<Provider> };
+  IDP_DELETE: { key: string };
+  IDP_TEST: { key: string };
+  SCIM_TOKEN_CREATE: { name: string };
+  SCIM_TOKEN_REVOKE: { id: string };
+  WEBHOOK_CREATE: Omit<Webhook, "id">;
+  WEBHOOK_TOGGLE: { id: string; status: Status };
+  WEBHOOK_DELETE: { id: string };
+  APP_CREATE: Omit<AppItem, "id">;
+  APP_TOGGLE: { id: string; status: Status };
+  APP_DELETE: { id: string };
+  BRANDING_SAVE: { patch: Partial<Branding> };
+  BRANDING_PUBLISH: Record<string, never>;
+  POLICY_SAVE: { patch: Partial<Policies> };
+  AUDIT_EXPORT: Record<string, never>;
 }
+
+export type WriteIntent = keyof WriteParams;
+
+interface WriteSpecBase<K extends WriteIntent> {
+  intent: K;
+  label: string;
+  params: WriteParams[K];
+  /** 成功后是否让服务端数据重新加载；只对 live 生效。 */
+  refresh: "server" | "none";
+  /** true 表示后端没有该端点——任何模式下都只能由 LocalWritePort 执行。 */
+  localOnly: boolean;
+  /** 覆盖 local-gap 的默认缺口文案。 */
+  gapMessage?: string;
+  /** 仅 live 返回值可能含一次性明文；demo/local-gap 绝不调用。 */
+  onCredential?: (value: unknown) => OneTimeCredential | null;
+}
+
+/** 声明式写意图：只有 intent / 参数 / refresh / localOnly，不含任何执行路径。 */
+export type WriteSpec = { [K in WriteIntent]: WriteSpecBase<K> }[WriteIntent];
 
 export type WriteMode = "live" | "local-gap" | "demo";
 
-export type WriteResult<T> =
-  | { ok: true; mode: WriteMode; code: string; message: string; value: T; credential: OneTimeCredential | null }
+export type WriteResult =
+  | { ok: true; mode: WriteMode; code: string; message: string; value: unknown; credential: OneTimeCredential | null }
   | { ok: false; mode: WriteMode; code: string; message: string; value: null; credential: null };
 
 /** 内部 port：模式来源。生产 adapter = consoleMode；测试 adapter = MemoryModeSource。 */
@@ -44,7 +95,25 @@ export interface WriteEffects {
   revealCredential(c: OneTimeCredential): void;
 }
 
-/** 唯一外部 seam。 */
+/** 写端口公共形态：module 只按 transport 选择，不关心实现。 */
+export interface WritePort {
+  readonly transport: "http" | "local";
+  perform(spec: WriteSpec): unknown | Promise<unknown>;
+}
+
+/** live adapter：调用 admin API。服务端是领域规则的唯一持有者。 */
+export interface HttpWritePort extends WritePort {
+  readonly transport: "http";
+  perform(spec: WriteSpec): Promise<unknown>;
+}
+
+/** demo / local-gap adapter：只做显式、可预测的本地视图变更。 */
+export interface LocalWritePort extends WritePort {
+  readonly transport: "local";
+  perform(spec: WriteSpec): unknown;
+}
+
+/** 唯一外部 seam。页面与 store 只依赖 execute(spec)。 */
 export interface AdminWriteModule {
-  execute<T>(spec: WriteSpec<T>): Promise<WriteResult<T>>;
+  execute(spec: WriteSpec): Promise<WriteResult>;
 }

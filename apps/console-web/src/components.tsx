@@ -2,18 +2,27 @@
 
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import type { DataOrigin } from "./data";
 import { useConsole } from "./store";
 
-export function PageHead({ title, subtitle, meta, actions }: {
+export function OriginBadge({ origin }: { origin: DataOrigin }) {
+  if (origin === "live") return null;
+  return (
+    <span className="origin-badge" title="该板块没有真实数据源，展示演示数据">演示数据</span>
+  );
+}
+
+export function PageHead({ title, subtitle, meta, actions, origin }: {
   title: string;
   subtitle: string;
   meta?: string;
   actions?: ReactNode;
+  origin?: DataOrigin;
 }) {
   return (
     <div className="page-head">
       <div>
-        <h1>{title}</h1>
+        <h1>{title}{origin ? <OriginBadge origin={origin} /> : null}</h1>
         <p className="subtle">{subtitle}</p>
         {meta ? <p className="small">{meta}</p> : null}
       </div>

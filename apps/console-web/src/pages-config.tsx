@@ -6,7 +6,7 @@ import { useConsole } from "./store";
 import type { Branding, Policies } from "./data";
 
 export function AppsPage() {
-  const { data, addApp, toggleApp, removeApp } = useConsole();
+  const { data, origins, addApp, toggleApp, removeApp } = useConsole();
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "" });
 
@@ -15,6 +15,7 @@ export function AppsPage() {
       <PageHead
         title="应用"
         subtitle="注册 OIDC / SAML 客户端与回调地址"
+        origin={origins.apps}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>注册应用</button>}
       />
       <Panel>
@@ -52,7 +53,7 @@ export function AppsPage() {
 }
 
 export function BrandingPage() {
-  const { data, updateBranding, publishBranding, notify } = useConsole();
+  const { data, origins, updateBranding, publishBranding, notify } = useConsole();
   const [draft, setDraft] = useState<Branding>(data.branding);
   useEffect(() => setDraft(data.branding), [data.branding]);
   const set = (patch: Partial<Branding>) => setDraft((current) => ({ ...current, ...patch }));
@@ -61,10 +62,11 @@ export function BrandingPage() {
     <>
       <PageHead
         title="品牌"
-        subtitle={`草稿 v${draft.draftVersion} · 上次发布 ${draft.publishedAt}`}
+        subtitle={`草稿 v${draft.draftVersion} · 上次发布 ${draft.publishedAt || "—"}`}
+        origin={origins.branding}
         actions={<>
           <button className="btn" onClick={() => updateBranding(draft)}>保存草稿</button>
-          <button className="btn primary" onClick={() => { publishBranding(); notify("品牌配置已发布", "success"); }}>发布</button>
+          <button className="btn primary" onClick={() => { publishBranding(); notify("品牌配置已发布到本地预览", "success"); }}>发布</button>
         </>}
       />
       <div className="preview-wrap">
@@ -95,7 +97,7 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  const { data, savePolicies } = useConsole();
+  const { data, origins, savePolicies } = useConsole();
   const [draft, setDraft] = useState<Policies>(data.policies);
   const [open, setOpen] = useState("login");
   useEffect(() => setDraft(data.policies), [data.policies]);
@@ -107,6 +109,7 @@ export function PoliciesPage() {
       <PageHead
         title="策略"
         subtitle="租户级配置，保存后版本递增并推送到各服务"
+        origin={origins.policies}
         actions={<button className="btn primary" onClick={() => savePolicies(draft)}>保存更改</button>}
       />
       <Panel>
@@ -148,7 +151,7 @@ export function PoliciesPage() {
 }
 
 export function AuditPage() {
-  const { data, exportAudit } = useConsole();
+  const { data, origins, exportAudit } = useConsole();
   const [actor, setActor] = useState("");
   const [eventType, setEventType] = useState("all");
   const [range, setRange] = useState("all");
@@ -162,7 +165,7 @@ export function AuditPage() {
 
   return (
     <>
-      <PageHead title="审计" subtitle="登录、权限变更与配置发布全量留痕" actions={<button className="btn" onClick={() => exportAudit()}>导出</button>} />
+      <PageHead title="审计" subtitle="登录、权限变更与配置发布全量留痕" origin={origins.audit} actions={<button className="btn" onClick={() => exportAudit()}>导出</button>} />
       <div className="toolbar" style={{ border: "1px solid var(--iam-line)", borderRadius: "var(--iam-radius)", background: "var(--iam-surface)", marginBottom: 12 }}>
         <select value={eventType} onChange={(event) => setEventType(event.target.value)} aria-label="事件类型">
           <option value="all">全部事件</option><option value="登录">登录</option><option value="角色">角色</option><option value="发布">发布</option><option value="密码">密码</option>

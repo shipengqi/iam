@@ -176,6 +176,19 @@ input::placeholder { color: var(--iam-muted); }
 .status-dot.failure, .status-dot.bad { background: var(--iam-red); }
 .status-dot.info { background: var(--iam-blue); }
 .pill { font-size: 12px; padding: 3px 10px; border-radius: 8px; background: var(--iam-selected); display: inline-block; }
+.origin-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--iam-line);
+  background: transparent;
+  color: var(--iam-muted);
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: middle;
+  letter-spacing: 0;
+}
 .tag { font-size: 11px; color: var(--iam-muted); border: 1px solid var(--iam-line); border-radius: 6px; padding: 1px 6px; margin-left: 4px; }
 
 .card { background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); padding: 16px; min-width: 0; }
