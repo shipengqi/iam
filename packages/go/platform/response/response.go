@@ -3,6 +3,7 @@ package response
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 )
@@ -36,7 +37,7 @@ type APIError struct {
 	Message    string
 	Details    any
 	// Cause 保存导致该错误的结构化根因（可选），仅供 errors.Is/As 使用；
-	// 不影响 Fail 对 *APIError 的精确类型断言。
+	// 零值安全，不影响 Fail 通过 errors.As 解析出的 *APIError。
 	Cause error `json:"-"`
 }
 
@@ -101,12 +102,15 @@ func NewAPIError(code, message string, details any) *APIError {
 	return &APIError{HTTPStatus: status, Code: code, Message: message, Details: details}
 }
 
+// Internal 把未知错误折叠为对外统一的 500，同时保留根因，
+// 使上层仍能通过 errors.Is/As 诊断（不落日志，避免 platform 层依赖日志库）。
 func Internal(err error) *APIError {
 	return &APIError{
 		HTTPStatus: http.StatusInternalServerError,
 		Code:       CodeInternal,
 		Message:    "internal server error", // 生产环境不暴露内部错误详情
 		Details:    nil,
+		Cause:      err,
 	}
 }
 
@@ -133,9 +137,11 @@ func Created(w http.ResponseWriter, data any) {
 func NoContent(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
 
 // Fail 将错误映射为统一错误响应。
+// 使用 errors.As 而非类型断言：任何被 %w 包装过的 *APIError 都保留其原始状态码，
+// 避免 fail-closed 的 503 等精确语义在传输层退化为 500。
 func Fail(w http.ResponseWriter, err error) {
-	apiErr, ok := err.(*APIError)
-	if !ok {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
 		apiErr = Internal(err)
 	}
 	WriteJSON(w, apiErr.HTTPStatus, ErrorEnvelope{
