@@ -52,7 +52,10 @@ func federationError(err error) *response.APIError {
 	if errors.As(err, &apiErr) {
 		return apiErr
 	}
-	return response.NewAPIError(response.CodeUnauthorized, err.Error(), nil)
+	// 未知错误 fail-closed 503：它更可能是存储/IdP 故障而非「未认证」，
+	// 因此既不能折成 401，也不能把 err.Error() 原文当作对外文案。
+	return response.NewAPIError(response.CodeStateUnavailable,
+		"federation service temporarily unavailable", nil)
 }
 
 func (r *FederationRouter) tenant(req *http.Request) (string, *response.APIError) {

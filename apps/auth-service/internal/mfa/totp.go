@@ -19,15 +19,16 @@ var (
 
 // Enrollment 是 TOTP 注册结果。
 type Enrollment struct {
-	Secret      string   `json:"secret"`
-	ProvisionURI string  `json:"provision_uri"` // otpauth://  URI，供验证器 App 扫码
+	Secret        string   `json:"secret"`
+	ProvisionURI  string   `json:"provision_uri"` // otpauth://  URI，供验证器 App 扫码
 	RecoveryCodes []string `json:"recovery_codes"`
 }
 
-// Manager 管理 MFA 注册与校验。
+// Manager 管理 MFA 注册、校验与解绑。
 type Manager struct {
 	issuer string
 	store  SecretStore
+	flags  MFAFlagStore
 }
 
 // SecretStore 抽象 MFA 密钥存储（生产用 Redis，测试用内存）。
@@ -37,10 +38,32 @@ type SecretStore interface {
 	// ConsumeRecoveryCode 消费一个恢复码（一次性），返回是否成功。
 	// 冲突耗尽/存储不可用由 error 表达，绝不返回 (false, nil) 伪装成「码不存在」。
 	ConsumeRecoveryCode(ctx context.Context, tenantID, userID, code string) (bool, error)
+	// Delete 清除用户的 TOTP 密钥（解绑/重置）。恢复码 key 因代际失配不可达，
+	// 由 TTL 自然清理，无需逐个删除。
+	Delete(ctx context.Context, tenantID, userID string) error
 }
 
-func NewManager(issuer string, store SecretStore) *Manager {
-	return &Manager{issuer: issuer, store: store}
+// MFAFlagStore 是用户 mfa_enabled 标志的写入 port（生产由 webauthn.GormUserStore 满足）。
+// 解绑必须同时「清 secret」与「关标志」，顺序由 Manager.Disable 统一编排。
+type MFAFlagStore interface {
+	SetMFAEnabled(ctx context.Context, tenantID, userID string, enabled bool) error
+}
+
+// Option 用于在不破坏既有两参构造的前提下注入可选依赖。
+type Option func(*Manager)
+
+// WithMFAFlagStore 注入 mfa_enabled 标志写入端；未注入时 Disable 拒绝执行，
+// 避免出现「secret 已删但标志仍为 true」的半状态。
+func WithMFAFlagStore(store MFAFlagStore) Option {
+	return func(m *Manager) { m.flags = store }
+}
+
+func NewManager(issuer string, store SecretStore, opts ...Option) *Manager {
+	m := &Manager{issuer: issuer, store: store}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 // Enroll 为用户生成 TOTP 密钥与恢复码。
@@ -92,6 +115,29 @@ func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) err
 		return nil
 	}
 	return ErrInvalidCode
+}
+
+// Disable 解绑 MFA：先删 TOTP 密钥，再关闭 mfa_enabled 标志。
+//
+// 顺序不可颠倒。先删 secret 再关标志时，任何失败点都停在「仍受 MFA 保护」的一侧：
+//   - 删 secret 失败 → 直接返回错误，标志仍为 true，用户下次校验仍要求旧 secret；
+//   - 删 secret 成功、关标志失败 → 返回错误，账户处于「要求 MFA 但未绑定」，
+//     由 mfaError 映射为可诊断的 MFA_NOT_ENROLLED 400，管理员可介入重绑。
+//
+// 反过来先关标志再删 secret 会留下「标志 false 但旧 secret 仍可用」的窗口：
+// 此时用户以为已解绑，旧密钥却还能通过校验。
+func (m *Manager) Disable(ctx context.Context, tenantID, userID string) error {
+	if m.store == nil {
+		return errors.New("mfa: secret store not configured")
+	}
+	if m.flags == nil {
+		// 没有标志写入端就无从保证「解绑」完整：宁可拒绝，也不留下半状态。
+		return errors.New("mfa: mfa flag store not configured")
+	}
+	if err := m.store.Delete(ctx, tenantID, userID); err != nil {
+		return err
+	}
+	return m.flags.SetMFAEnabled(ctx, tenantID, userID, false)
 }
 
 func generateRecoveryCodes(n int) ([]string, error) {

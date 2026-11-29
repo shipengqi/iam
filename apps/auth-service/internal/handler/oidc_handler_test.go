@@ -485,3 +485,97 @@ func TestSSOLogoutRevokesSessions(t *testing.T) {
 	}
 	t.Fatal("SSO cookie not cleared")
 }
+
+// --- authorize 会话存储故障（C5a2-2） ---
+
+// failingSessionStore 让 Get 返回注入的错误，其余方法委托给内存实现。
+// 计数既用于证明「确实读了一次」，也用于证明失败路径没有继续向下游发起账密认证。
+type failingSessionStore struct {
+	*sso.MemoryStore
+	getErr error
+	gets   int
+}
+
+func (s *failingSessionStore) Get(ctx context.Context, tenantID, sessionID string) (*sso.Session, error) {
+	s.gets++
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	return s.MemoryStore.Get(ctx, tenantID, sessionID)
+}
+
+func authorizeQuery(verifier string) url.Values {
+	return url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
+	}
+}
+
+// TestAuthorizeFailsClosedOnSessionStoreFailure 是 C5a2-2 的核心断言：
+// 会话读失败（非 ErrNoSession）必须 503，既不能签发 code，也不能退化成账密认证。
+// 「没有退化」的证据：准入只被调用 1 次（退化成账密会让 auth.Login 再 Admit 一次）。
+func TestAuthorizeFailsClosedOnSessionStoreFailure(t *testing.T) {
+	adm := tenantadmission.NewStubAdmission()
+	r, _, _ := newOIDCRouterWithAdmission(adm)
+
+	sessions := &failingSessionStore{
+		MemoryStore: sso.NewMemoryStore(),
+		getErr:      errors.New("redis: connection refused"),
+	}
+	r.SetSSO(sessions, nil)
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+authorizeQuery(verifier).Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: "sess_1"})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "" {
+		t.Fatalf("session store failure must not redirect with a code, got %q", loc)
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode error envelope: %v (body = %s)", err, w.Body.String())
+	}
+	if env.Success || env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("expected %s, got %+v", response.CodeStateUnavailable, env.Error)
+	}
+	if sessions.gets != 1 {
+		t.Fatalf("session gets = %d, want 1", sessions.gets)
+	}
+	// 退化到账密会让 Login 内部再 Admit 一次，CallCount 变 2；这里必须是 1。
+	if adm.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1（退化为账密认证会让它变成 2）", adm.CallCount())
+	}
+}
+
+// TestAuthorizeErrNoSessionStillFallsBackToPassword 守反向语义：真正的「没有会话」
+// 仍要正常走账密兜底，不能被 fail-closed 误伤。
+func TestAuthorizeErrNoSessionStillFallsBackToPassword(t *testing.T) {
+	adm := tenantadmission.NewStubAdmission()
+	r, _, _ := newOIDCRouterWithAdmission(adm)
+
+	sessions := &failingSessionStore{MemoryStore: sso.NewMemoryStore(), getErr: sso.ErrNoSession}
+	r.SetSSO(sessions, nil)
+
+	verifier, _ := oidc.GenerateCodeVerifier()
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+authorizeQuery(verifier).Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: "sess_gone"})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302; body = %s", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "code=") {
+		t.Fatalf("ErrNoSession must keep password fallback, got %q", loc)
+	}
+	if sessions.gets != 1 {
+		t.Fatalf("session gets = %d, want 1", sessions.gets)
+	}
+}

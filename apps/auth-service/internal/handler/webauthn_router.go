@@ -86,10 +86,15 @@ func waError(err error) *response.APIError {
 		return response.NewAPIError(response.CodeConflict, "credential already registered", nil)
 	case errors.Is(err, waweb.ErrCredentialUnknown), errors.Is(err, waweb.ErrNotFound):
 		return response.NewAPIError(response.CodeNotFound, "credential or user not found", nil)
-	default:
-		// 协议错误不回传底层细节，避免泄露服务端配置与 challenge。
-		return response.NewAPIError(response.CodeValidation, "WebAuthn verification failed", nil)
 	}
+	// 存储/DB 等基础设施故障已是精确 *APIError 的，原样透传（保留 503/403 语义）。
+	var apiErr *response.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr
+	}
+	// 未知错误 fail-closed 503：它不是「协议验证失败」（400），文案固定不回传底层细节。
+	return response.NewAPIError(response.CodeStateUnavailable,
+		"WebAuthn verification temporarily unavailable", nil)
 }
 
 func (r *WebAuthnRouter) registerBegin(c *gin.Context) {

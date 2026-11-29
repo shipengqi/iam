@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -282,11 +283,21 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	}
 	if r.sessions != nil && policy.SSOEnabled {
 		if cookie, err := req.Cookie(sessionissue.CookieName); err == nil && cookie.Value != "" {
-			if sess, err := r.sessions.Get(ctx, tenantID, cookie.Value); err == nil {
+			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
+			switch {
+			case err == nil && sess != nil:
 				userID = sess.UserID
 				sessionID = cookie.Value
 				// 滑动续期
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
+			case err == nil || errors.Is(err, sso.ErrNoSession):
+				// 确实没有会话：正常走「无会话」分支（prompt=none → login_required；否则账密）。
+			default:
+				// 会话存储故障不是「没有会话」：不能退化成账密认证，
+				// 否则静默认证链路会在基础设施故障时悄悄改变认证方式。
+				response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
+					"SSO session store is temporarily unavailable", nil))
+				return
 			}
 		}
 	}

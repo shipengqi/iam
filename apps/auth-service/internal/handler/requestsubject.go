@@ -89,8 +89,16 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	hasBearer := false
 	if r.keys != nil {
 		if h := req.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			if c, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer ")); err == nil {
+			c, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer "))
+			switch {
+			case err == nil:
 				claims, hasBearer = c, true
+			case errors.Is(err, oidc.ErrRevocationUnavailable):
+				// 撤销存储不可用 → 无法确认 token 是否已被撤销，必须 fail-closed。
+				// 降级成「没有 Bearer」会让请求落到 403「需要登出身份」，把基础设施
+				// 故障说成调用方未认证；这里显式 503，不进入任何降级路径。
+				return nil, response.NewAPIError(response.CodeStateUnavailable,
+					"token revocation state is temporarily unavailable", nil)
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // 三种端点共享同一个 SubjectResolver interface，信任级别由 policy 表达。
@@ -123,5 +125,72 @@ func TestSubjectSessionOrBearerRejectsSessionUserConflict(t *testing.T) {
 	// 会话用户 u1，但 X-User-ID=victim → 冲突拒绝。
 	if _, apiErr := r.Resolve(reqWith("t_1", "victim", s.ID, ""), handler.SubjectSessionOrBearer); apiErr == nil {
 		t.Fatal("session/user-header mismatch must be rejected")
+	}
+}
+
+// revocationUnavailableVerifier 模拟「撤销存储（Redis）读失败」：验签后无法确认 token
+// 是否已被撤销，*oidc.KeyManager 会以 %w 包装 oidc.ErrRevocationUnavailable 返回。
+type revocationUnavailableVerifier struct{ calls int }
+
+func (v *revocationUnavailableVerifier) VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error) {
+	v.calls++
+	return oidc.TokenClaims{}, fmt.Errorf("%w: redis read timeout", oidc.ErrRevocationUnavailable)
+}
+
+// countingSessionStore 统计会话读取次数，用于断言失败路径没有触发额外下游查询。
+type countingSessionStore struct {
+	*sso.MemoryStore
+	gets int
+}
+
+func (s *countingSessionStore) Get(ctx context.Context, tenantID, sessionID string) (*sso.Session, error) {
+	s.gets++
+	return s.MemoryStore.Get(ctx, tenantID, sessionID)
+}
+
+// TestSubjectRevocationUnavailableFailsClosed 是 C5a2-1 的核心行为断言：
+// 撤销存储不可用时必须 503 fail-closed，而不是被 `err == nil` 吞成「没有 Bearer」
+// 再落到 403「logout identity is required/not verified」。
+func TestSubjectRevocationUnavailableFailsClosed(t *testing.T) {
+	inner := sso.NewMemoryStore()
+	sessions := &countingSessionStore{MemoryStore: inner}
+	verifier := &revocationUnavailableVerifier{}
+	r := handler.NewSubjectResolver(sessions, verifier)
+
+	// 无 Cookie（会话 Get 不会被调用）+ 伪造 X-User-ID：旧实现返回 403，
+	// 新实现必须返回 503 且不产出 Subject。
+	sub, apiErr := r.Resolve(reqWith("t_1", "u1", "", "opaque-token"), handler.SubjectSessionOrBearer)
+	if apiErr == nil {
+		t.Fatalf("revocation store failure must not produce a subject, got %+v", sub)
+	}
+	if apiErr.Code != response.CodeStateUnavailable || apiErr.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("apiErr = %+v, want %s/503", apiErr, response.CodeStateUnavailable)
+	}
+	if apiErr.Code == response.CodeForbidden {
+		t.Fatal("infrastructure failure must not be folded into 403 forbidden")
+	}
+	if verifier.calls != 1 {
+		t.Fatalf("verifier calls = %d, want 1", verifier.calls)
+	}
+	if sessions.gets != 0 {
+		t.Fatalf("session store gets = %d, want 0（无 Cookie，不应有下游查询）", sessions.gets)
+	}
+}
+
+// TestSubjectInvalidBearerStillTreatedAsNoBearer 守「其余错误语义不变」：
+// 验签失败（非撤销故障）仍按「没有 Bearer」处理，不能一并升级成 503。
+func TestSubjectInvalidBearerStillTreatedAsNoBearer(t *testing.T) {
+	km := oidc.NewKeyManager("https://auth.example.com")
+	if _, err := km.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	r := handler.NewSubjectResolver(nil, km)
+
+	sub, apiErr := r.Resolve(reqWith("t_1", "u1", "", "garbage.token.here"), handler.SubjectSessionOrBearer)
+	if apiErr == nil {
+		t.Fatalf("invalid bearer must not authenticate, got %+v", sub)
+	}
+	if apiErr.Code != response.CodeForbidden {
+		t.Fatalf("apiErr = %+v, want %s（验签失败仍走无 Bearer 语义）", apiErr, response.CodeForbidden)
 	}
 }

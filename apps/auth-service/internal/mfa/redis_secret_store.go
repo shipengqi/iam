@@ -146,9 +146,10 @@ func (s *RedisSecretStore) ConsumeRecoveryCode(ctx context.Context, tenantID, us
 }
 
 // Delete 解绑时清除密钥；旧恢复码 key 因 gen 失配不可达，由 TTL 清理。
+// 未配置存储（nil）不返回 nil——静默成功会让解绑看起来生效而密钥实际留存。
 func (s *RedisSecretStore) Delete(ctx context.Context, tenantID, userID string) error {
 	if s == nil {
-		return nil
+		return errors.New("mfa: secret store not configured")
 	}
 	return s.deleteSecret(ctx, secretKey(tenantID, userID))
 }

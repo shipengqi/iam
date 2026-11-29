@@ -3,6 +3,7 @@ package handler_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 type fakeFederationProviders struct {
@@ -125,5 +127,80 @@ func TestFederationRouterListsProviderNames(t *testing.T) {
 	}
 	if len(response.Data.Providers) != 1 || response.Data.Providers[0].Key != "cas" || response.Data.Providers[0].LoginURL == "" {
 		t.Fatalf("unexpected response: %s", w.Body.String())
+	}
+}
+
+// errorFederationProviders 让 List/Get 返回注入的错误，用于验证 federationError 的分类。
+type errorFederationProviders struct{ err error }
+
+func (f errorFederationProviders) Get(ctx context.Context, tenantID, key string) (*domain.IdentityProvider, error) {
+	return nil, f.err
+}
+
+func (f errorFederationProviders) List(ctx context.Context, tenantID string) ([]domain.IdentityProvider, error) {
+	return nil, f.err
+}
+
+func newFederationRouterWithProviders(t *testing.T, providers federation.ProviderStore) http.Handler {
+	t.Helper()
+	samlProvider, err := federation.NewSAMLProvider(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := federation.NewService(
+		providers, federation.NewMemoryStateStore(), fakeFederationResolver{},
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
+	)
+	combined := handler.NewCombinedRouter(nil, nil)
+	combined.SetFederation(handler.NewFederationRouter(service))
+	return combined
+}
+
+// TestFederationRouterFailsClosedOnProviderStoreFailure 是 C5a2-3 中 federationError 的行为断言：
+// 未知错误必须是 503 STATE_UNAVAILABLE（不再是 401），且不得把 err.Error() 原文当文案外泄。
+func TestFederationRouterFailsClosedOnProviderStoreFailure(t *testing.T) {
+	const leaky = "ldap: dial tcp 10.0.0.1:389: connect: connection refused"
+	router := newFederationRouterWithProviders(t, errorFederationProviders{err: errors.New(leaky)})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/providers", nil)
+	req.Header.Set("X-Tenant-ID", "t_test")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("error.code = %q, want %q", env.Error.Code, response.CodeStateUnavailable)
+	}
+	if strings.Contains(w.Body.String(), "10.0.0.1") || strings.Contains(w.Body.String(), "connection refused") {
+		t.Fatalf("response must not leak the underlying error, got %s", w.Body.String())
+	}
+}
+
+// TestFederationRouterPreservesAPIError 守 errors.As 透传分支：精确 *APIError 不得被折叠。
+func TestFederationRouterPreservesAPIError(t *testing.T) {
+	router := newFederationRouterWithProviders(t, errorFederationProviders{
+		err: response.NewAPIError(response.CodeForbidden, "provider disabled for tenant", nil),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/providers", nil)
+	req.Header.Set("X-Tenant-ID", "t_test")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body = %s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.Error.Code != response.CodeForbidden || env.Error.Message != "provider disabled for tenant" {
+		t.Fatalf("api error not passed through: %+v", env.Error)
 	}
 }
