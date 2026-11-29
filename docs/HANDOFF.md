@@ -1,7 +1,8 @@
 # HANDOFF — IAM 项目交接文档
 
-> 生成时间：2026-11-28 14:36 GMT+8
-> 用途：新 session 接手时读取本文档即可了解现状与待办。详细架构见 `docs/ARCHITECTURE.md`。
+> 最后更新：2026-11-29（§4.x 为 11-28 ~ 11-29 的历史演进记录，当前状态以 §1 与代码为准）
+> 用途：新 session 接手时读取本文档即可了解现状与待办。
+> 真相源分工：设计看 `docs/ARCHITECTURE.md`，待办/审查缺口看 `docs/AUDIT-GAPS.md`，历史演进看本文 §4。
 
 ---
 
@@ -15,8 +16,8 @@
 ### 1.1 技术栈与框架
 
 - **Go 1.27**，Go workspace（`go.work`）管理 9 个模块。
-- **HTTP 框架**：gin-gonic/gin v1.12.0。`gin.Engine` 实现 `http.Handler`，各 Router 的 `ServeHTTP` 委托给 engine，184 个测试未改一行。
-- **数据库**：Postgres 18（pgvector）+ MySQL 26.10，**双方言迁移脚本均已实机验证**（`migrations/pg`、`migrations/mysql`，各 12 张表）。
+- **HTTP 框架**：gin-gonic/gin v1.12.0。`gin.Engine` 实现 `http.Handler`，各 Router 的 `ServeHTTP` 委托给 engine。
+- **数据库**：Postgres 18（pgvector）+ MySQL 26.10，**双方言迁移脚本均已实机验证**（`migrations/postgres`、`migrations/mysql`，当前 21 张业务表，含 000012 jwks_keys）。
 - **缓存/会话**：Redis 7（验证码、限流锁定、SSO Session、MFA）。
 - **核心依赖（均经 GitHub 调研选定）**：
 
@@ -35,15 +36,22 @@
 
 ### 1.2 已完成模块
 
-- **模块 0~6**：租户/组织/用户/应用/品牌管理、OIDC 核心、账密认证、SSO（静默认证 + 单点登出）、双模式验证码。
+- **模块 0~6**：租户/组织/用户/应用/品牌管理、OIDC 核心、账密认证、SSO（静默认证 + RP-Initiated 登出；Back-Channel 延后，见 §1.4）、双模式验证码。
 - **租户可配置策略**（用户明确诉求）：`AuthPolicy`（`sso_enabled`、`captcha_mode`、`sso_session_ttl`…）、`PasswordPolicy`、`LoginPolicy`，通过 `GET/PUT /api/v1/tenants/{id}/config` 配置，`policy_version` 对账实现即时生效。
 - **模块 7~10 基础能力**：MFA（TOTP + 恢复码）、邮件发送、Casbin RBAC、SDK（OIDC 客户端）、iamctl CLI、审计日志（MQ 异步）+ 通知发送。
-- **199 个测试函数**（gRPC 新增 9 个，标准 SCIM 新增 6 个），全量 `go build` / `go vet` / `go test` 通过。
+- 全量 `go build` / `go vet` / `go test` 通过（Go 多模块 + 前端 SDK/console/pages；PG + MySQL 双库真库用例）；测试数量随迭代增长，不在此写死。
 - **端到端已验证**：PG+Redis 下实测 SSO 开关即时生效、密码策略即时生效、双模式验证码、OIDC discovery、Gin 路径参数解析。
 
 ### 1.3 服务间通信现状（2026-11-29 更新）
 
 auth-service 是**唯一的认证鉴权入口**：admin-apiserver 的 `WithAuth` 经 gRPC 单跳调用 `Authorize(token, resource, action, org_id, attrs)`，一次拿回身份、角色与判定；`WithABAC` 只读同请求内注入的判定结果，不再发第二次 RPC。`ValidateToken` 保留供服务间身份校验。双方共享 Postgres + MQ 用于异步事件，管理面不直读 auth 的 token/session/user 表。详见 §4.30/§4.31，设计依据见 ARCHITECTURE §3。
+
+### 1.4 明确延后：Back-Channel Logout（P2-1 剩余）
+
+- **已落地**：OIDC RP-Initiated Logout —— discovery 暴露 `end_session_endpoint`，`GET/POST /oauth2/end_session` 验签 `id_token_hint` 后撤销该用户全部凭据并清 SSO Cookie，`post_logout_redirect_uri` 必须与已注册 client 的 RedirectURI 同源（防开放重定向）。实测 4 条用例（撤销回跳 / 开放重定向拒绝 / 缺 hint 拒绝 / discovery 声明）。
+- **未落地**：标准 **Back-Channel Logout**（RP 主动登出时通知所有已登录的 Client）。原因：需要客户端注册表新增 `back_channel_logout_uri` 字段 + 服务端跟踪"哪个用户在哪个 RP 建立过会话"，改动面涉及 `apps` schema、授权码签发链路与登出广播，按 M1 范围延后。
+- **当前影响**：用户从 console/pages 登出后，其它已登录 RP 的本地会话不会收到通知——它们会在下次 API 请求经 auth-service 鉴权时（token 已被撤销）被动失效，而不是即时收到 logout token。这是**已知且可接受的行为边界**，不是缺陷隐藏。
+- **恢复条件**：实现时需 ① `apps` 表加 `back_channel_logout_uri` + 迁移（双方言）；② authorize 签 code 时记录 `(user_id, client_id, sid)` 会话映射；③ `end_session` 向所有关联 RP POST 标准 `logout_token`（含 `events.back-channel-logout`）；④ 与现有 `platform/credentialrevocation` 的撤销语义对齐，避免重复撤销。详见 `AUDIT-GAPS.md` P2-1。
 
 ---
 
@@ -75,7 +83,7 @@ auth-service 是**唯一的认证鉴权入口**：admin-apiserver 的 `WithAuth`
 
 ### 2.2 后续增强（非阻塞）
 
-- **RBAC 策略内存化（后续实现；用户停用即时性退化已确认可接受）**：`packages/go/rbac` 的 Enforcer 已实现并有单测，但生产链路尚未接入；待补 `PolicyStore` GORM 实现、启动预热、MQ `policy.changed` 消费者调用 `Invalidate`、定时版本对账。切换后用户停用 / 角色变更由实时生效退化为秒级最终一致，此退化已获确认（见 `ARCHITECTURE.md` §6.3）。
+- ~~**RBAC 策略内存化（后续实现…）**~~ **已落地（见 §4.31 / `AUDIT-GAPS.md` P1-1~P1-4）**：Enforcer 已接入 gRPC `ValidateToken`；启动预热、5 分钟版本对账、MQ `policy.changed` 按 version 短路均已实现。用户状态（`UserActive`）仍走 DB 直读保持即时生效，角色/策略退化为最终一致——此退化已获确认（`ARCHITECTURE.md` §6.3）。
 - ~~当前 access token 未携带 `sid`/`jti`，access token 级别的即时撤销需要后续再做。~~ **已完成，见 §2.3**（2026-11-28）。
 - ~~生产跨机房部署时把 `insecure` 换成 mTLS；当前默认内网明文。~~ **已完成，见 §2.4**（2026-11-28）。
 - ~~gRPC 客户端为懒连接，后续可加健康检查与重试/熔断。~~ **已完成，见 §2.4**（2026-11-28）。
@@ -159,11 +167,11 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 | 认证 / SSO | OIDC 授权码 + PKCE、Refresh 轮换+重放检测、SSO 静默认证、账密/MFA/Passkey/联邦登录 | §3.x、§4.7/4.8/4.21/4.23 |
 | 鉴权入口 | auth-service 单跳 `Authorize`，admin `WithAuth` + `ContextChecker`；策略快照 + MQ 失效 + 30s TTL | §4.30/§4.31（§4.12/4.15/4.29 旧实现已被取代） |
 | 租户准入 | 地域判定 + 新鲜度 + fail-closed，空租户 400 | §4.20/§4.24/§4.28 |
-| 管理 CRUD | 租户/组织/用户/品牌/IdP/SCIM/审计读；**角色/权限写端点缺失** | §4.19、`AUDIT-GAPS.md` P2-5 |
+| 管理 CRUD | 租户/组织/用户/品牌/IdP/SCIM/审计读 + 角色/权限/绑定 13 个写端点（P2-5 已闭环） | §4.19、`AUDIT-GAPS.md` P2-5 |
 | 前端 | console-web 写事务 + 31 action；pages-web 托管页 + 503 显式态 | §3.x、§4.22/§4.28 |
 | 启动引导 | `IAM_SEED_FILE` 幂等 JSON 种子（superadmin/org/role/binding） | §4.31 |
 
-**已知缺口**：见 `AUDIT-GAPS.md`（P0 JWKS 多副本 / SDK Authorize / superadmin 语义；P1 策略同步机制；P2 规范与工程）。
+**已知缺口**：P0 三项、P1 六项、P2 大部分已于 2026-11-29 落地（详见 `AUDIT-GAPS.md` 各项状态）。**唯一明确延后项**：Back-Channel Logout（§1.4 / `AUDIT-GAPS.md` P2-1 剩余）。其余尚未实现的端点级缺口见 §4.19 缺口清单，跟踪仍以 `AUDIT-GAPS.md` 为准。
 
 ### 4.1 已完成：组织树权限继承（2026-11-28）
 
@@ -347,8 +355,8 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 > **2026-11-29 更新**：以下缺口的当前跟踪状态以 `AUDIT-GAPS.md` 为准——角色/权限端点 = P2-5（注：`role_permissions` 表已由 `000006` 建立，本条中"未建表"表述已过时）；CORS = P2-6；console-web OIDC 自举 = P2-7；审计查询仍未实现。
 
-1. **P0 角色与权限**：零端点。缺角色 CRUD/列表、权限点 CRUD/列表、`role_permissions` 绑定/解绑、用户-角色绑定与继承、数据范围（如 `DEPT_AND_CHILD`）。`domain.Role`/`Permission`/`RoleBinding` 已有结构体，`000001` 未建 `role_permissions` 表，`gorm_policy_store.go` 只有只读策略组装。设计稿角色详情的权限勾选与成员绑定因此只能本地演示。
-2. **P0 鉴权与跨域**：admin 中间件只认 `Authorization: Bearer`，不读 SSO Cookie；CORS 中间件全仓缺失。console-web 作为独立域名会跨域被拦，当前依赖同域网关/本地代理；若要直连需后端补 CORS。租户配置类端点还需 superadmin，普通租户管理员访问 `/api/v1/tenants/:id/config` 会 403。
+1. ~~**P0 角色与权限**：零端点…~~ **已闭环（2026-11-29）**：`role_permissions` 表由 `000006` 建立，角色/权限/绑定 13 个写端点落地，写后递增 `policy_version`（`AUDIT-GAPS.md` P2-5）。数据范围（如 `DEPT_AND_CHILD`）仍未实现。
+2. ~~**P0 鉴权与跨域**：CORS 全仓缺失…~~ **已闭环（2026-11-29）**：共享 CORS 中间件（白名单 `CORS_ALLOWED_ORIGINS`）+ 敏感端点 Redis 限流（`AUDIT-GAPS.md` P2-6/P2-3）。console-web 已改为 OIDC 客户端（P2-7），admin 中间件仍只认 Bearer——这是有意边界，不是缺口。
 3. **P1 应用与品牌**：应用 CRUD/回调管理零端点（`domain.App` 仅被 auth-service 内部读取）；品牌只有公开只读 `/api/v1/public/tenants/:tenant/branding`，缺草稿保存与发布写入端点。
 4. **P1 审计查询**：缺审计日志列表/筛选/导出端点，现仅 `analytics/overview` 聚合计数；设计稿的审计表与 CSV 导出为本地实现。
 5. **P1 用户增强**：`GET /api/v1/users` 无搜索/状态过滤参数；`POST /api/v1/users/:id/password` 需要旧密码，管理员无法重置；缺强制下线/活动会话查询。用户详情的角色、组织名称需前端另行拼接或后端补齐。
@@ -804,7 +812,17 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | 审查缺口清单（P0/P1/P2） | `docs/AUDIT-GAPS.md`（**待办单一真相源**，含设计依据、证据、验收标准、实现顺序） |
 | 授权中间件编排 | `apps/admin-apiserver/internal/auth/rbac_middleware.go`（`authorize` 编排 / superadmin 放行 / org 注入） |
 | 集中鉴权入口 / 策略快照 | `apps/auth-service/internal/policysnapshot/{snapshot,source}.go`、`internal/grpcserver/server.go`（`Authorize` / `SetPolicyChecker`）、`packages/go/rbac/enforcer.go`（`AllRolesForSubject`）；`apps/admin-apiserver/internal/auth/{middleware,decision,policy_events}.go`（单跳 Authorize + `ContextChecker`） |
-| 启动种子 | `apps/admin-apiserver/internal/seed/seed.go`（`IAM_SEED_FILE`，幂等 + 单事务）、`configs/seed.example.json` |
+| 启动种子 | `apps/admin-apiserver/internal/seed/seed.go`（`IAM_SEED_FILE`，幂等 + 单事务 + apps OIDC client）、`configs/seed.example.json` |
+| JWKS 持久化（多副本共享签名密钥） | `apps/auth-service/internal/oidc/{key_store,keys}.go`、`migrations/{postgres,mysql}/000012_jwks_keys.*` |
+| 策略变更编排（version 递增 + 广播） | `apps/admin-apiserver/internal/policychange/change.go`、`internal/repository/gorm_tenant_repository.go`（`BumpPolicyVersion`） |
+| RBAC 角色/权限写端点 | `apps/admin-apiserver/internal/repository/rbac_admin_repository.go`、`internal/service/rbac_admin_service.go`、`internal/handler/rbac_admin_handler.go` |
+| 策略快照预热 / 定时对账 / MQ 版本短路 | `apps/auth-service/internal/policysnapshot/{snapshot,reconciler}.go`、`packages/go/rbac/enforcer.go`（`EnsureLoaded`） |
+| 敏感端点限流 / CORS | `apps/auth-service/internal/ratelimit/limiter.go`、`packages/go/platform/httpmiddleware/cors.go`、`packages/go/platform/response/response.go` |
+| HTTP introspect（浏览器集中鉴权） | `apps/auth-service/internal/handler/introspect_handler.go`、`packages/sdk-js/src/index.ts`（`introspect`） |
+| OIDC RP-Initiated 登出 | `apps/auth-service/internal/handler/end_session_handler.go`（Back-Channel 延后，见 §1.4） |
+| Go SDK Authorizer | `packages/go/sdk/authorizer.go`、`examples/sdk-authorize/` |
+| JS SDK token 自动刷新 | `packages/sdk-js/src/session.ts`（`TokenSession`：单飞 / 轮换写回 / 401 重试） |
+| console-web OIDC 会话 | `apps/console-web/src/oidc.ts`（PKCE + 回调换 token + TokenStore 适配）、`api.ts`（经 TokenSession 请求） |
 | gRPC TLS / 健康检查 / 容错 | `apps/auth-service/internal/grpcserver/credentials.go`、`apps/admin-apiserver/internal/auth/{credentials,health,resilient}.go` |
 | ABAC 条件引擎与决策 | `packages/go/rbac/abac.go` |
 | ABAC 存储 / 中间件 / 端点 | `apps/admin-apiserver/internal/repository/{abac_repository,memory_abac_repository}.go`、`internal/auth/rbac_middleware.go`、`internal/handler/abac_handler.go` |
