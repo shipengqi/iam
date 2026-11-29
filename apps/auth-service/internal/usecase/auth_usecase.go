@@ -156,15 +156,15 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}
 
 	if resolveErr != nil {
-		u.recordFailure(ctx, lockKey)
+		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}
 	if user.Status != "active" {
-		u.recordFailure(ctx, lockKey)
+		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(in.Password)); err != nil {
-		u.recordFailure(ctx, lockKey)
+		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}
 
@@ -190,8 +190,25 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}, nil
 }
 
-func (u *AuthUsecase) recordFailure(ctx context.Context, key string) {
-	_, _, _ = u.lockout.RecordFailure(ctx, key)
+func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) {
+	// 锁定阈值/时长按租户 LoginPolicy 生效（此前进程级全局默认，配置 API
+	// 写了却运行期不读）。RecordFailure 支持可选策略覆盖。
+	_, _, _ = u.lockout.RecordFailure(ctx, key, policyFromLogin(login))
+}
+
+// policyFromLogin 把租户 LoginPolicy 转为锁定策略；未配置项回落默认基线。
+func policyFromLogin(in domain.LoginPolicy) lockout.Policy {
+	p := lockout.DefaultPolicy()
+	if in.MaxFailures > 0 {
+		p.MaxFailures = in.MaxFailures
+	}
+	if in.LockMinutes > 0 {
+		p.LockDuration = time.Duration(in.LockMinutes) * time.Minute
+	}
+	if in.BackoffFactor > 0 {
+		p.BackoffFactor = in.BackoffFactor
+	}
+	return p
 }
 
 func invalidCredentials() error {

@@ -9,10 +9,10 @@ import (
 
 // Policy 锁定策略（租户可配）。
 type Policy struct {
-	MaxFailures   int           `json:"max_failures"`    // 失败次数阈值，默认 5
-	LockDuration  time.Duration `json:"lock_duration"`   // 锁定基准时长，默认 15 分钟
-	BackoffFactor int           `json:"backoff_factor"`  // 递增倍数（第 n 次锁定 = base * factor^(n-1)）
-	MaxLock       time.Duration `json:"max_lock"`        // 锁定上限，默认 24 小时
+	MaxFailures   int           `json:"max_failures"`   // 失败次数阈值，默认 5
+	LockDuration  time.Duration `json:"lock_duration"`  // 锁定基准时长，默认 15 分钟
+	BackoffFactor int           `json:"backoff_factor"` // 递增倍数（第 n 次锁定 = base * factor^(n-1)）
+	MaxLock       time.Duration `json:"max_lock"`       // 锁定上限，默认 24 小时
 }
 
 func DefaultPolicy() Policy {
@@ -24,9 +24,9 @@ func DefaultPolicy() Policy {
 
 // Status 描述账号当前锁定状态。
 type Status struct {
-	Locked     bool
+	Locked      bool
 	LockedUntil *time.Time
-	Failures   int
+	Failures    int
 }
 
 // Store 抽象失败计数存储（生产 Redis，测试内存）。
@@ -65,7 +65,11 @@ func (s *Service) Check(ctx context.Context, key string) (Status, error) {
 
 // RecordFailure 记录一次失败，返回累计失败次数与锁定到期时间。
 // 达到阈值后按递增倍数计算锁定时长。
-func (s *Service) RecordFailure(ctx context.Context, key string) (failures int, lockedUntil *time.Time, err error) {
+func (s *Service) RecordFailure(ctx context.Context, key string, overrides ...Policy) (failures int, lockedUntil *time.Time, err error) {
+	policy := s.policy
+	if len(overrides) > 0 && overrides[0].MaxFailures > 0 {
+		policy = overrides[0]
+	}
 	st, err := s.store.Get(ctx, key)
 	if err != nil {
 		return 0, nil, err
@@ -75,18 +79,18 @@ func (s *Service) RecordFailure(ctx context.Context, key string) (failures int, 
 		st.Failures = 0
 	}
 	failures = st.Failures + 1
-	if failures >= s.policy.MaxFailures {
-		round := (failures-s.policy.MaxFailures)/s.policy.MaxFailures + 1
-		duration := s.policy.LockDuration
-		for i := 1; i < round && s.policy.BackoffFactor > 1; i++ {
-			duration *= time.Duration(s.policy.BackoffFactor)
-			if duration > s.policy.MaxLock {
-				duration = s.policy.MaxLock
+	if failures >= policy.MaxFailures {
+		round := (failures-policy.MaxFailures)/policy.MaxFailures + 1
+		duration := policy.LockDuration
+		for i := 1; i < round && policy.BackoffFactor > 1; i++ {
+			duration *= time.Duration(policy.BackoffFactor)
+			if duration > policy.MaxLock {
+				duration = policy.MaxLock
 				break
 			}
 		}
-		if duration > s.policy.MaxLock {
-			duration = s.policy.MaxLock
+		if duration > policy.MaxLock {
+			duration = policy.MaxLock
 		}
 		until := time.Now().Add(duration)
 		lockedUntil = &until

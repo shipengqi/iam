@@ -86,3 +86,24 @@ func TestDefaultPolicyAppliedWhenZero(t *testing.T) {
 		t.Fatal("default policy max_failures=5 should lock on 5th")
 	}
 }
+
+// TestRecordFailurePolicyOverride 租户策略覆盖进程默认值：阈值与锁定时长生效。
+func TestRecordFailurePolicyOverride(t *testing.T) {
+	svc := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()) // 默认 5 次 / 15min
+	ctx := context.Background()
+	key := "t1:u1"
+
+	// 租户配置：2 次锁定 / 3 分钟 / 不递增。
+	custom := lockout.Policy{MaxFailures: 2, LockDuration: 3 * time.Minute, BackoffFactor: 1, MaxLock: 24 * time.Hour}
+	_, until, err := svc.RecordFailure(ctx, key, custom)
+	if err != nil || until != nil {
+		t.Fatalf("first failure = %v / %v, want no lock", until, err)
+	}
+	failures, until, err := svc.RecordFailure(ctx, key, custom)
+	if err != nil || failures != 2 || until == nil {
+		t.Fatalf("second failure = %d / %v / %v", failures, until, err)
+	}
+	if d := time.Until(*until); d < 2*time.Minute || d > 3*time.Minute {
+		t.Fatalf("lock duration = %v, want ~3min (tenant policy)", d)
+	}
+}

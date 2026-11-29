@@ -117,9 +117,10 @@
 - **落地情况**：auth-service `internal/ratelimit` 固定窗口（Redis INCR+EXPIRE，多实例共享），login/register/captcha/reset/token 端点挂中间件；阈值 `RATE_LIMIT_LOGIN`/`RATE_LIMIT_TOKEN` 可配；Redis 故障 fail-closed。
 - **验收结果**：真 Redis 固定窗口（前 N 允许，N+1 拒绝）、未配置 scope 放行、Redis 故障拒绝；反向验证"永不拒绝"后变红并撤销。
 
-### P2-4 锁定策略「按租户可配」是假可配 【待实现】
+### P2-4 锁定策略「按租户可配」是假可配 【✅ 已完成 2026-11-29】
 - 依据 §16.11 / `LoginPolicy`。现状配置 API 可写（`tenant_config.go:36-41`），但生产固定用 `lockout.DefaultPolicy()`（`auth-service/main.go:78`），运行期只消费 `CaptchaAfter`（`auth_usecase.go:131`）。
-- 验收：锁定服务运行时按租户 `LoginPolicy` 取阈值/时长；公开配置与行为一致；真库测试。
+- **落地情况**：`lockout.Service.RecordFailure` 支持可选 Policy 覆盖；`AuthUsecase.recordFailure` 把已准入的 `cfg.Login`（max_failures / lock_minutes / backoff_factor）转为锁定策略传入；未配置字段回落默认基线。
+- **验收结果**：lockout 层 override（2 次/3min 生效）+ usecase 层端到端（租户阈值=2 时第 3 次正确密码也被 403 锁定）；反向验证忽略租户策略后变红并撤销。
 
 ### P2-5 运行时无角色/权限写端点 【✅ 已完成 2026-11-29】
 - 现状：`admin/internal/handler/router.go:113-165` 无 roles/permissions/role-bindings 写接口；`packages/cli/cmd/iamctl/main.go:34` 仅 tenant/org/user/version；只能改 seed 重启或人工写库。
@@ -160,7 +161,7 @@
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
 5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
 6. ~~**P1-6** HTTP introspect + JS SDK~~ ✅（依赖的 P2-3/P2-6 已完成）
-7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅ / ~~**P2-2** nonce~~ ✅ / ~~**P2-9** seed cost~~ ✅；**P2-1 剩余 Back-Channel / P2-4 / P2-7**
+7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅ / ~~**P2-2** nonce~~ ✅ / ~~**P2-9** seed cost~~ ✅ / ~~**P2-4** 锁定可配~~ ✅；**P2-1 剩余 Back-Channel / P2-7**
 8. **P2-8、P2-10** 需决策项，按结论调整
 
 ## 已验证符合设计、无需改动

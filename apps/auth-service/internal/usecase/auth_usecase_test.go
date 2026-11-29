@@ -2,6 +2,7 @@ package usecase_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -444,5 +445,38 @@ func TestRegisterDisabledSkipsExistenceProbe(t *testing.T) {
 	}
 	if stub.CallCount() != 2 {
 		t.Fatalf("admission calls = %d, want 2", stub.CallCount())
+	}
+}
+
+// TestLockoutUsesTenantLoginPolicy 证明登录锁定阈值来自租户 LoginPolicy，
+// 而非进程级全局默认（此前配置 API 可写但运行期不读）。
+func TestLockoutUsesTenantLoginPolicy(t *testing.T) {
+	store := newMemUserStore()
+	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+
+	cfg := domain.DefaultTenantConfig()
+	cfg.Login.MaxFailures = 2
+	cfg.Login.LockMinutes = 5
+	cfg.Login.BackoffFactor = 1
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc := usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
+
+	wrong := usecase.LoginInput{Identifier: "13800000001", Password: "WrongPass123!"}
+	for i := 1; i <= 2; i++ {
+		_, err := uc.Login(authCtx(), wrong)
+		if err == nil {
+			t.Fatalf("wrong password %d should fail", i)
+		}
+	}
+	// 第 3 次即使密码正确也被锁定（默认策略 5 次不会锁，证明租户策略生效）。
+	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+	if err == nil {
+		t.Fatal("account should be locked after tenant max_failures=2")
+	}
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
+		t.Fatalf("want 403 locked, got %v", err)
 	}
 }
