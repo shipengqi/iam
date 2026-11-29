@@ -1,10 +1,17 @@
-// adapter 层测试：验证 SDK 归一化接入与 mfa_token 透传（D7 / D9 删除测试守护）。
-// 不调用 passkey 分支，因此不会解析 @iam/sdk-js 的 workspace 别名。
+// adapter 层测试：验证 SDK 归一化接入、参数映射与 mfa_token 透传（D7 / D9 删除测试守护）。
+// passkey 分支依赖动态 import @iam/sdk-js，Node 无法解析无扩展名的内部 import，
+// 因此这里只覆盖不触发动态 import 的 adapter 方法；passkey 的 kind/options 行为在
+// auth-transaction.test.ts 通过内存 adapter 断言。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IAMClient } from "@iam/sdk-js";
 import { createSdkOperations } from "./sdk-operations.ts";
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
 
 function needsMFAError(): Error & { code: string; details: unknown } {
   const error = new Error("MFA verification required") as Error & { code: string; details: unknown };
@@ -13,34 +20,92 @@ function needsMFAError(): Error & { code: string; details: unknown } {
   return error;
 }
 
-function fakeClient(calls: string[]): IAMClient {
+/** 记录调用参数的假 client；只实现被测试的 adapter 路径。 */
+function fakeClient(calls: Call[]): IAMClient {
   const client = {
-    login: async () => {
-      calls.push("login");
+    login: async (input: unknown) => {
+      calls.push({ method: "login", args: [input] });
       throw needsMFAError();
     },
-    ssoLogin: async () => {
-      calls.push("ssoLogin");
+    ssoLogin: async (input: unknown) => {
+      calls.push({ method: "ssoLogin", args: [input] });
       return { user_id: "u1" };
     },
     verifyMfa: async (code: string, token?: string) => {
-      calls.push(`verifyMfa|${code}|${token ?? ""}`);
+      calls.push({ method: "verifyMfa", args: [code, token] });
       return { verified: true };
+    },
+    register: async (input: unknown) => {
+      calls.push({ method: "register", args: [input] });
+      return { user_id: "u2" };
+    },
+    forgotPassword: async (identifier: string) => {
+      calls.push({ method: "forgotPassword", args: [identifier] });
+      return { message: "sent" };
+    },
+    resetPassword: async (token: string, password: string) => {
+      calls.push({ method: "resetPassword", args: [token, password] });
+      return { message: "reset" };
+    },
+    webAuthnCredentials: async () => {
+      calls.push({ method: "webAuthnCredentials", args: [] });
+      return { credentials: [] };
     },
   };
   return client as unknown as IAMClient;
 }
 
 test("login 把 NEEDS_MFA 的 details.mfa_token 归一为挑战", async () => {
-  const calls: string[] = [];
+  const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
   const result = await ops.login({ identifier: "alice", password: "pw" });
   assert.deepEqual(result, { needsMfa: { token: "tk_ops" } });
 });
 
+test("login 把 captcha 映射为 sdk-js 的 snake_case 字段", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  await ops.login({
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-1", mode: "behavior", x: 12, y: 34 },
+  });
+  const login = calls.find((call) => call.method === "login");
+  assert.deepEqual(login?.args[0], {
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-1", mode: "behavior", x: 12, y: 34 },
+  });
+});
+
 test("verifyMfa 把 challengeToken 作为第二参数传给 sdk-js", async () => {
-  const calls: string[] = [];
+  const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
   await ops.verifyMfa("123456", "challenge_1");
-  assert.ok(calls.includes("verifyMfa|123456|challenge_1"), calls.join("\n"));
+  assert.deepEqual(calls.find((call) => call.method === "verifyMfa")?.args, ["123456", "challenge_1"]);
+});
+
+test("register 把 displayName 映射为 display_name 且省略空字段", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  await ops.register({ email: "alice@example.com", displayName: "Alice", password: "pw-123" });
+  assert.deepEqual(calls.find((call) => call.method === "register")?.args[0], {
+    email: "alice@example.com",
+    display_name: "Alice",
+    password: "pw-123",
+  });
+});
+
+test("forgotPassword 透传 identifier", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  await ops.forgotPassword("alice@example.com");
+  assert.deepEqual(calls.find((call) => call.method === "forgotPassword")?.args, ["alice@example.com"]);
+});
+
+test("resetPassword 透传 token 与 password", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  await ops.resetPassword("reset-token", "new-pw");
+  assert.deepEqual(calls.find((call) => call.method === "resetPassword")?.args, ["reset-token", "new-pw"]);
 });

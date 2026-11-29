@@ -67,10 +67,7 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     webAuthnDeleteCredential: async (id) => {
       await resolve<void>("webAuthnDeleteCredential", undefined, [id]);
     },
-    passkey: (options, kind?: PasskeyCeremony) => resolve("passkey", { id: "credential-1" }, [kind ?? "get", options]),
+    passkey: (options, kind: PasskeyCeremony) => resolve("passkey", { id: "credential-1" }, [kind, options]),
   };
   return operations;
 }
-
-const _memoryOperationsAdapter: (script?: Script) => AuthOperations = createMemoryOperations;
-void _memoryOperationsAdapter;

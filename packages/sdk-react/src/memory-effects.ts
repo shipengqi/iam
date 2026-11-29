@@ -28,6 +28,3 @@ export function createMemoryEffects(): MemoryAuthEffects {
     },
   };
 }
-
-const _memoryEffectsAdapter: () => AuthEffects = createMemoryEffects;
-void _memoryEffectsAdapter;

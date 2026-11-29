@@ -14,6 +14,3 @@ export function createBrowserEffects(
     t,
   };
 }
-
-const _browserAdapter: (navigate: (screen: "mfa" | "login") => void, t: (key: string, fallback?: string) => string) => AuthEffects = createBrowserEffects;
-void _browserAdapter;

@@ -156,31 +156,66 @@ test("TestScreenDestination:  forgot/reset/register 由 module 写成功屏", as
 });
 
 test("TestPasskeyLoginRedirectsOnce: 登录 ceremony 走 getPasskey 且只 assign 一次", async () => {
-  const ops = createMemoryOperations();
+  const loginOptions = { challenge: "challenge_login", allowCredentials: [{ id: "cred-1", type: "public-key" }] };
+  const ops = createMemoryOperations({ webAuthnLoginBegin: { session_id: "s_login", options: loginOptions } });
+  const seen: { options?: Record<string, unknown>; kind?: string } = {};
+  const passthrough = ops.passkey.bind(ops);
+  ops.passkey = (options, kind) => {
+    seen.options = options;
+    seen.kind = kind;
+    return passthrough(options, kind);
+  };
   const effects = createMemoryEffects();
   const tx = createAuthTransaction(ops, effects);
   const result = await tx.submit({ kind: "passkeyLogin", identifier: " alice " });
   successful(result);
-  assert.ok(ops.calls.includes("passkey|get|[object Object]"), ops.calls.join("\n"));
+  assert.equal(seen.kind, "get");
+  assert.deepEqual(seen.options, loginOptions, "passkey 应收到 webAuthnLoginBegin 的原始 options");
+  assert.ok(ops.calls.includes("webAuthnLoginBegin|alice"), ops.calls.join("\n"));
   assert.deepEqual(effects.assigns, ["https://id.test/oauth2/authorize?pkce=1"]);
 });
 
 test("TestPasskeyRegisterAndRemoveRefreshCredentials: 注册/删除后凭据列表刷新", async () => {
+  const registerOptions = { challenge: "challenge_register", user: { id: "u_1", name: "alice" }, rp: { name: "IAM" } };
   const fresh = { credentials: [{ credential_id: "c1", sign_count: 0 }] };
   const ops = createMemoryOperations({
+    webAuthnRegisterBegin: { session_id: "s_register", options: registerOptions },
     webAuthnCredentials: fresh,
     passkey: { id: "credential-1" },
   });
+  const seen: { options?: Record<string, unknown>; kind?: string } = {};
+  const passthrough = ops.passkey.bind(ops);
+  ops.passkey = (options, kind) => {
+    seen.options = options;
+    seen.kind = kind;
+    return passthrough(options, kind);
+  };
   const effects = createMemoryEffects();
   const tx = createAuthTransaction(ops, effects);
   const registered = await tx.submit({ kind: "passkeyRegister" });
   successful(registered);
-  assert.ok(ops.calls.includes("passkey|create|[object Object]"), ops.calls.join("\n"));
+  assert.equal(seen.kind, "create");
+  assert.deepEqual(seen.options, registerOptions, "passkey 应收到 webAuthnRegisterBegin 的原始 options");
   assert.equal(tx.state.credentials.length, 1);
   assert.deepEqual(effects.assigns, []);
   const removed = await tx.submit({ kind: "passkeyRemove", credentialID: "c1" });
   successful(removed);
   assert.ok(ops.calls.some((call) => call.startsWith("webAuthnDeleteCredential|c1")));
+});
+
+test("TestValidationKeyDiffersFromAuthFailureKey: 输入缺失与服务端拒绝使用不同 i18n key", async () => {
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(createMemoryOperations(), effects);
+  await tx.submit(loginIntent({ identifier: "   " }));
+  assert.deepEqual(effects.translations, ["login.credentialsRequired"]);
+
+  effects.translations.length = 0;
+  const failing = createAuthTransaction(
+    createMemoryOperations({ login: codeError("LOGIN_LOCKED", "账号已锁定") }),
+    effects,
+  );
+  await failing.submit(loginIntent());
+  assert.deepEqual(effects.translations, ["login.failed"]);
 });
 
 test("TestResetClearsChallenge: reset 同时清挑战，不影响凭据", async () => {

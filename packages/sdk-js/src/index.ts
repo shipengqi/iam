@@ -114,13 +114,6 @@ export class IAMClient {
     return this.request<CaptchaChallenge>(`/api/v1/captcha${query}`);
   }
 
-  verifyCaptcha(id: string, mode: CaptchaMode, answer: { text?: string; x?: number; y?: number }): Promise<boolean> {
-    return this.request<boolean>("/api/v1/captcha/verify", {
-      method: "POST",
-      body: JSON.stringify({ id, mode, ...answer }),
-    });
-  }
-
   login(input: {
     identifier: string;
     password: string;

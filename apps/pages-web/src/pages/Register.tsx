@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import type { PublicTenantConfig } from "@iam/sdk-js";
 import type { PageProps } from "../types";
-import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { useI18n } from "../i18n";
 
 function passwordStrength(password: string, policy: PublicTenantConfig["password"] | undefined): number {
@@ -18,15 +17,13 @@ function passwordStrength(password: string, policy: PublicTenantConfig["password
   return checks.filter(Boolean).length / checks.length;
 }
 
-export function RegisterPage({ client, config, navigate }: PageProps) {
-  const mode = config?.auth.captcha_mode ?? "image";
+export function RegisterPage({ config, navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state, reset } = useAuth();
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [captcha, setCaptcha] = useState<CaptchaAnswer | null>(null);
 
   useEffect(() => { reset(); }, [reset]);
 
@@ -38,7 +35,6 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
       email: email || undefined,
       displayName: displayName || undefined,
       password,
-      captcha: captcha ?? undefined,
     });
   }
 
@@ -76,9 +72,9 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
         <div className="iam-meter" aria-label={t("register.strength", { pct: Math.round(strength * 100) })}>
           <div style={{ width: `${Math.round(strength * 100)}%` }} />
         </div>
-        <Captcha client={client} mode={mode} onChange={setCaptcha} />
         {state.error ? <div className="iam-error">{state.error.message}</div> : null}
-        <button className="iam-button" type="submit" disabled={state.busy || !captcha}>{state.busy ? t("register.submitting") : t("register.submit")}</button>
+        {/* 验证码由登录风控触发，注册端点当前不校验；这里不用它做提交门禁。 */}
+        <button className="iam-button" type="submit" disabled={state.busy}>{state.busy ? t("register.submitting") : t("register.submit")}</button>
       </div>
       <div className="iam-links">
         <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("register.hasAccount")}</button>

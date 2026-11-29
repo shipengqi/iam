@@ -5,7 +5,7 @@
 
 import type { IAMClient } from "@iam/sdk-js";
 import { normalizeLogin } from "./challenge-normalizer.ts";
-import type { AuthOperations, CaptchaRef, PasskeyCeremony, WebAuthnCredentialView } from "./ports.ts";
+import type { AuthOperations, CaptchaRef, WebAuthnCredentialView } from "./ports.ts";
 
 function captchaOf(captcha?: CaptchaRef) {
   if (!captcha) return undefined;
@@ -66,13 +66,9 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
     webAuthnDeleteCredential: async (id) => {
       await client.webAuthnDeleteCredential(id);
     },
-    passkey: async (options, kind?: PasskeyCeremony) => {
+    passkey: async (options, kind) => {
       const { createPasskey, getPasskey } = await import("@iam/sdk-js");
-      const ceremony: PasskeyCeremony = kind ?? ("allowCredentials" in options ? "get" : "create");
-      return ceremony === "create" ? createPasskey(options) : getPasskey(options);
+      return kind === "create" ? createPasskey(options) : getPasskey(options);
     },
   };
 }
-
-const _sdkAdapter: (client: IAMClient) => AuthOperations = createSdkOperations;
-void _sdkAdapter;

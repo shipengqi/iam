@@ -1,8 +1,9 @@
 // C4 核心：框架无关的认证提交状态机。
 // 不变量：validate 在 module 内且失败零 IO；needs_mfa 挑战由 module 持有；
 // PKCE 授权跳转只在一处；busy 在 finally 清；IAMError.code 原样保留。
-// 约束：本文件零运行时 import（仅 import type），Node 22 可直接 node --test。
+// 约束：唯一运行时 import 是 error-normalize（纯函数），Node 22 可直接 node --test。
 
+import { readErrorCode, readErrorMessage } from "./error-normalize.ts";
 import type {
   AuthEffects,
   AuthFailure,
@@ -40,6 +41,42 @@ interface ValidationFailure {
 }
 
 /**
+ * module 会传给 AuthEffects.t 的全部 key。
+ * 页面测试据此断言每个 key 都存在于 zhCN 字典。
+ * 校验失败与认证失败使用不同 key：前者说明输入缺失，后者说明服务端拒绝。
+ */
+const MESSAGE_KEYS = {
+  loginFailed: "login.failed",
+  forgotFailed: "forgot.failed",
+  resetFailed: "reset.failed",
+  registerFailed: "register.failed",
+  mfaFailed: "mfa.failed",
+  passkeyLoginFailed: "passkey.loginFailed",
+  passkeyRegisterFailed: "passkey.registerFailed",
+  passkeyDeleteFailed: "passkey.deleteFailed",
+  loginRequired: "login.credentialsRequired",
+  resetTokenMissing: "reset.tokenMissing",
+  resetPasswordRequired: "reset.passwordRequired",
+  resetMismatch: "reset.mismatch",
+  mfaCodeRequired: "mfa.codeRequired",
+  identifierRequired: "common.identifierRequired",
+} as const;
+
+export const AUTH_MESSAGE_KEYS: readonly string[] = Object.freeze(Object.values(MESSAGE_KEYS));
+
+/** 每种意图在服务端失败时使用的 i18n key。 */
+const FAILURE_KEYS: Record<AuthIntent["kind"], string> = {
+  login: MESSAGE_KEYS.loginFailed,
+  forgotPassword: MESSAGE_KEYS.forgotFailed,
+  resetPassword: MESSAGE_KEYS.resetFailed,
+  register: MESSAGE_KEYS.registerFailed,
+  mfa: MESSAGE_KEYS.mfaFailed,
+  passkeyLogin: MESSAGE_KEYS.passkeyLoginFailed,
+  passkeyRegister: MESSAGE_KEYS.passkeyRegisterFailed,
+  passkeyRemove: MESSAGE_KEYS.passkeyDeleteFailed,
+};
+
+/**
  * 前置校验：校验失败时 submit 直接返回，不触碰任何 AuthOperations。
  * 覆盖原 Reset 页的 confirm 校验、MFA code、login 凭据与 Passkey 登录标识。
  */
@@ -47,28 +84,28 @@ function validate(intent: AuthIntent): ValidationFailure | null {
   switch (intent.kind) {
     case "login":
       if (!intent.identifier.trim() || !intent.password) {
-        return { code: "VALIDATION_CREDENTIALS_REQUIRED", key: "login.failed", fallback: "请输入账号与密码" };
+        return { code: "VALIDATION_CREDENTIALS_REQUIRED", key: MESSAGE_KEYS.loginRequired, fallback: "请输入账号与密码" };
       }
       return null;
     case "resetPassword":
       if (!intent.token.trim()) {
-        return { code: "VALIDATION_TOKEN_MISSING", key: "reset.invalidDesc", fallback: "重置链接无效" };
+        return { code: "VALIDATION_TOKEN_MISSING", key: MESSAGE_KEYS.resetTokenMissing, fallback: "重置链接无效" };
       }
       if (!intent.password || !intent.confirm) {
-        return { code: "VALIDATION_PASSWORD_REQUIRED", key: "reset.password", fallback: "请输入新密码" };
+        return { code: "VALIDATION_PASSWORD_REQUIRED", key: MESSAGE_KEYS.resetPasswordRequired, fallback: "请输入新密码" };
       }
       if (intent.password !== intent.confirm) {
-        return { code: "VALIDATION_MISMATCH", key: "reset.mismatch", fallback: "两次输入的密码不一致" };
+        return { code: "VALIDATION_MISMATCH", key: MESSAGE_KEYS.resetMismatch, fallback: "两次输入的密码不一致" };
       }
       return null;
     case "mfa":
       if (!intent.code.trim()) {
-        return { code: "VALIDATION_CODE_REQUIRED", key: "mfa.code", fallback: "请输入验证码" };
+        return { code: "VALIDATION_CODE_REQUIRED", key: MESSAGE_KEYS.mfaCodeRequired, fallback: "请输入验证码" };
       }
       return null;
     case "passkeyLogin":
       if (!intent.identifier.trim()) {
-        return { code: "VALIDATION_IDENTIFIER_REQUIRED", key: "common.identifier", fallback: "请输入账号" };
+        return { code: "VALIDATION_IDENTIFIER_REQUIRED", key: MESSAGE_KEYS.identifierRequired, fallback: "请输入账号" };
       }
       return null;
     default:
@@ -76,25 +113,12 @@ function validate(intent: AuthIntent): ValidationFailure | null {
   }
 }
 
-/** IAMError.code 优先；其余错误统一机器码 AUTH_FAILED。 */
-function codeOf(error: unknown): string {
-  if (error !== null && typeof error === "object" && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code.length > 0) return code;
-  }
-  return "AUTH_FAILED";
-}
-
 /** i18n 兜底键优先，其次服务端可读文案。 */
 function messageOf(error: unknown, intent: AuthIntent, effects: AuthEffects): string {
-  const localized = effects.t(`auth.${intent.kind}.failed`, "");
-  if (localized && localized !== `auth.${intent.kind}.failed`) return localized;
-  if (error instanceof Error && error.message) return error.message;
-  if (error !== null && typeof error === "object" && "message" in error) {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === "string" && message) return message;
-  }
-  return "操作失败，请重试";
+  const key = FAILURE_KEYS[intent.kind];
+  const localized = effects.t(key, "");
+  if (localized && localized !== key) return localized;
+  return readErrorMessage(error, "操作失败，请重试");
 }
 
 function failed(error: AuthFailure): AuthResult {
@@ -216,7 +240,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
       }
     } catch (error) {
       const errorResult: AuthFailure = {
-        code: codeOf(error),
+        code: readErrorCode(error, "AUTH_FAILED"),
         message: messageOf(error, intent, effects),
       };
       state.error = errorResult;
@@ -243,7 +267,3 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     reset,
   };
 }
-
-/** 编译期契约自检：工厂签名与唯一外部 seam 一致。 */
-const _contract: (ops: AuthOperations, effects: AuthEffects) => AuthTransaction = createAuthTransaction;
-void _contract;

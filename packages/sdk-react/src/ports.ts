@@ -1,12 +1,16 @@
 // C4 内部 port 与共享类型。
 // 约束：本文件只有类型，不含任何运行时 import（Node 22 类型剥离后为空模块）。
 
-/** 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。 */
+/**
+ * 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。
+ * 验证码只出现在 login：服务端仅在登录风控触发时校验验证码，
+ * 注册与找回端点当前不接收验证码，故这两个 kind 不再暴露 captcha。
+ */
 export type AuthIntent =
   | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean }
-  | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
+  | { kind: "forgotPassword"; identifier: string }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
-  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string; captcha?: CaptchaRef }
+  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string }
   | { kind: "mfa"; code: string; recovery: boolean }
   | { kind: "passkeyLogin"; identifier: string }
   | { kind: "passkeyRegister" }
@@ -86,10 +90,10 @@ export interface AuthOperations {
   webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialView[] }>;
   webAuthnDeleteCredential(id: string): Promise<void>;
   /**
-   * createPasskey / getPasskey 由 adapter 依 kind 择一。
-   * kind 是可选参数以兼容「只传 options」的调用形态；状态机显式传入。
+   * createPasskey / getPasskey 由 adapter 依 kind 择一；kind 必填，adapter 不再嗅探 options 形状，
+   * 也不提供默认值。状态机在 passkeyLogin / passkeyRegister 分支显式传入。
    */
-  passkey(options: Record<string, unknown>, kind?: PasskeyCeremony): Promise<Record<string, unknown>>;
+  passkey(options: Record<string, unknown>, kind: PasskeyCeremony): Promise<Record<string, unknown>>;
 }
 
 /** 内部 port：副作用。生产 adapter = BrowserAuthEffects；测试 adapter = MemoryAuthEffects。 */
