@@ -13,6 +13,7 @@ import (
 var (
 	ErrRegionMismatch   = errors.New("tenant region mismatch")
 	ErrStateUnavailable = errors.New("tenant state unavailable")
+	ErrTenantRequired   = errors.New("tenant is required")
 )
 
 // CodeStateUnavailable 与 response 包共享同一错误码，避免两处字符串漂移。
@@ -40,6 +41,12 @@ func UnavailableDenial() error {
 	return newDenial(ErrStateUnavailable, CodeStateUnavailable, "tenant state unavailable", http.StatusServiceUnavailable)
 }
 
+// TenantRequiredDenial 构造缺少租户上下文的拒绝错误（400 VALIDATION_ERROR）。
+// 无租户时无法做地域判定，静默放行默认配置是一条 fail-open 路径，必须拒绝。
+func TenantRequiredDenial() error {
+	return newDenial(ErrTenantRequired, response.CodeValidation, "tenant is required", http.StatusBadRequest)
+}
+
 // IsRegionDenied 判定是否为地域拒绝。
 func IsRegionDenied(err error) bool {
 	e, ok := err.(*response.APIError)
@@ -50,6 +57,12 @@ func IsRegionDenied(err error) bool {
 func IsUnavailable(err error) bool {
 	e, ok := err.(*response.APIError)
 	return ok && e.Code == CodeStateUnavailable
+}
+
+// IsTenantRequired 判定是否为缺少租户上下文的拒绝。
+func IsTenantRequired(err error) bool {
+	e, ok := err.(*response.APIError)
+	return ok && e.Code == response.CodeValidation
 }
 
 // GRPCCodeFor 把准入错误映射为 ValidateTokenResponse.error_code。

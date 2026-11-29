@@ -209,20 +209,26 @@ func TestGRPCCodeForUnknownIsUnavailable(t *testing.T) {
 	}
 }
 
-// TestEmptyTenantIDUsesDefaultConfig 保持既有兼容语义：无租户上下文时不查库、地域不设限。
-func TestEmptyTenantIDUsesDefaultConfig(t *testing.T) {
-	source := NewMemoryTenantSource()
-	svc := NewService(source, "cn-south-1", time.Minute)
-	adm, err := svc.Admit(context.Background(), "")
-	if err != nil {
-		t.Fatalf("empty tenant should pass: %v", err)
-	}
-	if adm.Region() != "" || adm.Config().Login.CaptchaAfter != 3 {
-		t.Fatalf("unexpected default admission: %+v", adm)
-	}
-	loads, versions := source.CallCounts()
-	if loads != 0 || versions != 0 {
-		t.Fatalf("empty tenant should not touch source: %d/%d", loads, versions)
+// TestEmptyTenantIDRejected 收紧 fail-open：无租户上下文返回 400，不查库、不地域放行。
+func TestEmptyTenantIDRejected(t *testing.T) {
+	for _, tid := range []string{"", "   "} {
+		source := NewMemoryTenantSource()
+		svc := NewService(source, "cn-south-1", time.Minute)
+		adm, err := svc.Admit(context.Background(), tid)
+		if !IsTenantRequired(err) {
+			t.Fatalf("tenant %q should be rejected as tenant-required, got %v", tid, err)
+		}
+		if adm != nil {
+			t.Fatalf("tenant %q must not yield admission: %+v", tid, adm)
+		}
+		apiErr, ok := err.(*response.APIError)
+		if !ok || apiErr.HTTPStatus != http.StatusBadRequest {
+			t.Fatalf("tenant %q denial must be 400, got %+v", tid, err)
+		}
+		loads, versions := source.CallCounts()
+		if loads != 0 || versions != 0 {
+			t.Fatalf("empty tenant should not touch source: %d/%d", loads, versions)
+		}
 	}
 }
 

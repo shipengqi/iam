@@ -80,6 +80,11 @@ func NewService(source ConfigSource, ownRegion string, ttl time.Duration) *Servi
 // policy_version 的 0 -> DefaultPolicyVersion 归一化只在这里发生：它是本 module
 // 对外的唯一出口，因此调用方永远不需要为「DB 里是 0」写补丁。
 func (s *Service) Admit(ctx context.Context, tenantID string) (*Admission, error) {
+	if strings.TrimSpace(tenantID) == "" {
+		// fail-closed：无租户上下文时无法做地域判定，旧实现退回默认配置放行。
+		// 收紧为 400，不查库、不触碰任何数据源。
+		return nil, TenantRequiredDenial()
+	}
 	snap, err := s.loadFresh(ctx, tenantID)
 	if err != nil {
 		// fail-closed：DB 故障且缓存过期时返回 503，绝不回退默认配置放行。
@@ -112,9 +117,9 @@ func (s *Service) Invalidate(tenantID string) {
 //  2. 版本变化或版本查询失败 -> 完整 Load；
 //  3. 完整 Load 失败时，仅当缓存仍新鲜才读缓存；否则返回错误交给 Admit 转 503。
 func (s *Service) loadFresh(ctx context.Context, tenantID string) (TenantSnapshot, error) {
-	if tenantID == "" {
-		// 无租户上下文：兼容现状，返回默认配置且地域不设限。
-		return TenantSnapshot{Config: domain.DefaultTenantConfig()}, nil
+	// 空租户由 Admit 在入口拒绝；这里再守一次，防止 module 内部新增调用点绕过。
+	if strings.TrimSpace(tenantID) == "" {
+		return TenantSnapshot{}, TenantRequiredDenial()
 	}
 
 	now := s.now()
