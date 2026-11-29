@@ -167,10 +167,11 @@ var (
 //   需在 packages/go/platform/response/response.go 增加常量与 503 映射。
 const CodeStateUnavailable = "STATE_UNAVAILABLE"
 
-// newDenial 构造精确类型 *response.APIError —— 关键约束：
-// response.Fail 用类型断言 err.(*APIError) 而非 errors.As，
-// 因此拒绝错误必须是精确的 *APIError，才能被 HTTP Handler 正确映射。
-// 原因通过 Code 编码，errors.Is 判定用 IsRegionDenied / IsUnavailable。
+// newDenial 构造精确类型 *response.APIError —— 本设计成文时的关键约束是
+// response.Fail 用类型断言 err.(*APIError) 而非 errors.As。该传输层缺陷已在
+// 8fd5bfd 修复（Fail 改 errors.As），因此包装过的精确错误也不会降级为 500；
+// 但拒绝仍应原样上抛（不得 %w 包装后吞掉），原因通过 Code 编码，
+// errors.Is 判定用 IsRegionDenied / IsUnavailable。
 func newDenial(kind error, code, message string, status int) error {
     return response.NewAPIError(code, message, map[string]any{
         "reason": kind.Error(),

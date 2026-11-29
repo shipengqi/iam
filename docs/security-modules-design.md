@@ -31,7 +31,7 @@
 | `admin user_service.go` | `TokenRevoker` 接口 L26-28；`publish()` L412-425：`_ = PublishUserChanged`，`RevokeUserTokens` 失败只 `slog.Warn`；触发点 suspended(221)/deleted(256)/password_changed(284)/password_reset(309) |
 | `admin auth/revoker.go:24-32` | gRPC 客户端适配：`client == nil` / 空 tenant/user → `return nil`（本地 fail-open）；`ResilientClient.RevokeUserTokens`（`resilient.go:212-220`）有重试但最终 err 仍被 `publish` 吞 |
 | 测试桩 | `passwordreset/service_test.go:79-91` 的 `testRevoker`/`testSessions` 恒 `return nil`，L159-160 只断言 `len(called)==1`；`admin user_service_test.go:219-226` 的 `capturingRevoker` 恒 nil，L249 只断言调用次数 —— **失败路径零覆盖** |
-| `response/response.go` | `APIError{HTTPStatus,Code,Message,Details}`；`Fail` 用 `err.(*APIError)` **精确类型断言**（非 `errors.As`）；已有 `CodeStateUnavailable=503`（C1 加入），C1 `newDenial` 直接构造精确 `*APIError` |
+| `response/response.go` | `APIError{HTTPStatus,Code,Message,Details,Cause}`；本设计写作时的状态是 `Fail` 用 `err.(*APIError)` **精确类型断言**（非 `errors.As`）；**已在 `8fd5bfd` 改为 `errors.As`**（见 HANDOFF §4.25），typed-nil 守卫 + `Cause`/`Unwrap()`，包装过的精确 503 不再折成 500；`CodeStateUnavailable=503`（C1 加入） |
 | `domain` | `domain.User{TenantID,ID,Status,...}`；`domain.WithTenant/TenantIDFromContext/WithSystemCall`；**无跨服务 Subject 公共类型**，`Scope` 需用原始字符串字段 |
 | `go.work` / `go.mod` | auth-service 已依赖 platform、proto、go-redis、grpc；platform 已依赖 domain + go-redis + gorm；**platform 不依赖 proto/grpc**，所以 gRPC adapter 必须放 admin-apiserver；无 testify，现有测试均用标准 `testing` |
 | C1 兼容层现状 | `AdaptLegacy`/`LegacyConfigReader`/`legacyAdmission` 在 `tenantadmission/stub.go:67-100`；`SetConfigReader` 在 `auth_usecase.go:69`；调用点 4 处（federation/service.go:45、oidc_handler.go:62、webauthn_router.go:35、passwordreset/service.go:69）；测试 `usecase/config_test.go` 4 处依赖它 |
@@ -1002,5 +1002,5 @@ QA 独立验证发现 refresh 撤销存在双真相源缺口，已在实施中�
 
 1. **删除 family-revoked 标记**：原设计在 `refresh_store.go` 保留"用户级 family-revoked 标记作读侧快速守卫"。QA 证明该独立 key 与 C3 的 user marker 互不相通——C3 撤销只写 `userRevokedKey`，不写 family key，导致被停用用户仍能靠未轮换的旧 refresh token 续期；且 family key 的 Redis 读错误被当成"未撤销"静默放行。**修复：删除第二真相源，C3/oidc.RevocationStore 的 user marker 成为唯一真相源**。
 2. **Rotate 强制读侧校验**：`NewRefreshStore(cred, revocation, revocations)` 增加读侧依赖；`refreshRecord` 增 `IssuedAt`；`Rotate` 按 `Take → 过期 → IsRevoked(fail-closed) → 重放 → 轮换` 执行。`IsRevoked` 报错或依赖缺失一律 503；用 `iat <= marker` 保证撤销前签发被拒、撤销后新签发可用。重放仍调 C3 Revoke，其 user marker 自然覆盖家族，无需本地标记。生产 `main.go` 中写侧 RedisSink 与读侧 RefreshStore 共用同一 `RedisRevocationStore` 实例。
-3. **APIError 包装语义**：`response.APIError` 增加 `Cause`/`Unwrap()` 让 `errors.Is` 成立；但 `Flow.Refresh` 原用 `%w` 包装会被 `response.Fail` 精确类型断言降级为 500，已改为命中 `*APIError` 时原样返回（仅影响 refresh 端点，`response.Fail` 全局语义未变）。
+3. **APIError 包装语义**：`response.APIError` 增加 `Cause`/`Unwrap()` 让 `errors.Is` 成立；`Flow.Refresh` 原用 `%w` 包装会被 `response.Fail` 的精确类型断言降级为 500，当时先改为在 refresh 端点命中 `*APIError` 时原样返回。**传输层根因已在 `8fd5bfd` 修复**：`Fail` 改用 `errors.As`，包装过的精确错误在全部调用点都不再降级（见 HANDOFF §4.25）。
 4. **回归**：新增 6 个 refresh 撤销用例（含 QA 原始复现、iat 边界、fail-closed、重放失败）；删除测试证明移除 IsRevoked 校验或还原 %w 包装都会让对应守护 FAIL。

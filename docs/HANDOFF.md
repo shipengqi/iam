@@ -386,7 +386,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 **实现**：新增 `apps/auth-service/internal/tenantadmission` 深模块，对外唯一 seam 为 `TenantAdmission.Admit(ctx, tenantID) (*Admission, error)`，返回已备齐配置/地域/版本/claims 的 `Admission` 值对象（内部无 error 字段，调用方结构上无法读出「可降级配置」）。内部 seam `ConfigSource{Load, LoadVersion}` 有两个真实 adapter：生产 `GormTenantSource`（`db.Store.Raw` + `domain.WithSystemCall` 直读 tenants）、测试 `MemoryTenantSource`。设计全文见 `docs/tenant-admission-design.md`。
 
 - **三级新鲜度**：每次 `Admit` 做 `policy_version` 轻量对账；30s TTL 兜底（`TENANT_ADMISSION_CACHE_TTL_SECONDS` 可配，真正落在租户配置上）；`Invalidate` 主动删 key。**地域判定在所有读取分支之后统一执行**，任一路径都不可绕过。
-- **fail-closed**：租户状态不可用（DB 故障且缓存过期）返回 503 `STATE_UNAVAILABLE`，跨区返回 403 `FORBIDDEN`；两个错误都是精确 `*response.APIError`（`response.Fail` 用类型断言，不做 `errors.As`）。调用方拿到 `err != nil` 必须原样上抛，禁止降级。
+- **fail-closed**：租户状态不可用（DB 故障且缓存过期）返回 503 `STATE_UNAVAILABLE`，跨区返回 403 `FORBIDDEN`；两个错误都是精确 `*response.APIError`，调用方拿到 `err != nil` 必须原样上抛，禁止降级。（记录的是 c4 当时的实现：`response.Fail` 用精确类型断言；**该传输层缺陷已于 `8fd5bfd` 修复为 `errors.As`**，见 §4.25。）
 - **四入口统一**：账密 Login/Register、找回密码 Reset、OIDC/Federation/Passkey 签发、gRPC `ValidateToken` 全部注入同一个 `Service` 实例；`ValidateToken` 新增 `TENANT_REGION_MISMATCH` 错误码。跨区/不可用时 Login 不查用户、Reset 不改密不撤销、OIDC 不签 token、gRPC 返回 `Valid=false`。
 - **写入侧**：`admin-apiserver` 的 `tenant_service.Update` 在 region **真正变化**时递增 `policy_version`（改 name/status/domain 不递增），触发各 auth 实例对账重载。
 - **兼容性（历史记录，已于 §4.24 全部删除）**：`GormConfigReader` 退化为薄封装并标记 deprecated，`ConfigReader`/`SetConfigReader` 类型保留给 captcha/public 只读路由；`SetClaimsProvider` 删除；`NewServer` 可变参数签名不变。
@@ -524,13 +524,58 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 **已知限制 / 权衡（本轮明确不做）**：
 
 - `Admit(ctx, "")`（无租户上下文）仍返回默认配置且不校验地域。这是 module 内部残留的 fail-open 形状，但语义是「无租户」而非「准入可选」；收紧会把 `passwordreset.Reset` 的错误码从 503 变 400，需产品确认，建议单列候选。
-- OIDC 签发 token 里的 `pv` 仍恒为 0（`flow.go` 的 `refresh.Save`/`signTokens` 实参），与 gRPC 返回的真实 pv 不一致；改动会变更已签发 token 的可观测字段，单列候选。
+- ~~OIDC 签发 token 里的 `pv` 仍恒为 0（`flow.go` 的 `refresh.Save`/`signTokens` 实参），与 gRPC 返回的真实 pv 不一致；改动会变更已签发 token 的可观测字段，单列候选。~~ **已于 `4b83e56` 修复**：授权码与 refresh 轮换均写入 `adm.PolicyVersion()`，id_token 也改为独立 `idTTL`。
 - `sessions`（SSO）仍是可选 setter（`SetSSO`），与准入是两条 seam，本轮不混入。
 - `pages-web` 未对 `public/config` 的 503 增加显式「服务暂不可用」态（`App.tsx` 用 `allSettled` 且 `config` 可为 null，页面仍渲染）——记 backlog。
 - `sessionissue.New` 内部仍自带 `admission == nil` 检查（该 module 上一轮已把依赖做成构造必需并 `os.Exit(1)`），语义一致，未改动。
 
 ---
-- MFA / passkey / federation / LDAP 登录**仍无失败计数**（只有账密 `Login` 调 `lockout.RecordFailure`）。本轮范围外，单列待办：lockout key 语义（identifier vs tenant+userID）与策略来源需先定。
+
+### 4.25 已完成：架构评审 round3 候选 3–20 全量并行收口 + 独立 QA 复核（2026-11-29 / 11-30）
+
+设计入口：`docs/console-web-design.html`（其余发现的原始清单）。按**文件所有权**而非候选编号切成 7 条并行轨道，3 波共 10 个 agent；随后 4 路独立 QA 复核，发现的缺陷已全部修复并单独提交。全部 15 个提交：
+
+| 提交 | 主题 |
+|---|---|
+| `4b83e56` | OIDC 签发一致性、gRPC 准入门面、注册枚举 oracle |
+| `8ac76ea` | handler 三处 fail-open、MFA secret 清理 |
+| `8fd5bfd` | `response.Fail` 改 `errors.As`（传输层根因） |
+| `77b9f75` | IdP 凭据落库即密文、读路径掩码 |
+| `62fbc11` | 授权编排合一、用户事件落地、乐观锁原子写 |
+| `7be5c48` | 前端去假门禁、错误与 i18n key 收口 |
+| `26528b3` | 控制台写意图 spec + 双 adapter、数据来源显式化 |
+| `27e635e` | 租户身份只从 ctx 解析 |
+| `9e01044` | `onetime` 四态映射收口、契约测试改测 adapter |
+| `b3c409e` | admin service 边界、分页与 ID 收敛 |
+| `d713a8c` | QA 修复：503 不泄漏底层错误、MFA 解绑顺序、gRPC 错误语义 |
+| `37f0cb8` | QA 修复：IdP 更新深合并，避免静默清空凭据 |
+| `bd00912` | QA 修复：概览来源徽标、注册/找回空表单校验 |
+| `1385bce` | MySQL 真库验证 IdP 加密配置的 JSON 列回环 |
+
+**关键设计决策（不是单纯的重构）**：
+
+- **错误语义分层**：`response.Fail` 原本用 `err.(*APIError)` 精确类型断言，任何 `%w` 包装都会把精确 503 折成 500。改为 `errors.As` + typed-nil 守卫，`APIError` 增可选 `Cause` 与 `Unwrap()`（platform 层仍零依赖）。这是一切 fail-closed 在传输层不被吞掉的根因修复。配套约定：**503 的 `details` 不得携带底层错误的 `Error()` 文本**——统一写固定分类值（`backend_unavailable` / `conflict_exhausted`），否则 DSN/口令会随错误响应外泄。
+- **IdP 凭据单一真相源在仓储**：`Config` 是 `string` 却映射 `jsonb`/`JSON` 列，GORM 不做序列化；配了 `IDP_ENCRYPTION_KEY` 后直接写 `enc:v1:...` 会被 PostgreSQL 以 22P02 拒绝。加密 + JSON 序列化收进 `GormIdentityProviderRepository`：写入为 JSON 字符串字面量（密文整体是合法 JSON），读出统一解密。handler 只返回掩码视图；更新时对库中已解密配置做**通用递归深合并**（敏感键缺失/掩码/空串均保留库值），避免精简请求静默清空凭据。MySQL 8 真库验证：`JSON_TYPE(config) = STRING`，加密回环通过（`1385bce`）。
+- **租户身份不可从参数注入**：仓储接口删掉 `tenantID` 参数，WHERE 永远来自 ctx；实体自带的 `TenantID` 只做一致性校验（`ErrTenantMismatch`），不一致即拒绝。租户解析收敛为 `db.ResolveTenant(ctx)` 一处，`X-Tenant-ID` 头兜底只作为无认证 ctx 时的入口，解析失败 fail-closed。
+- **乐观锁统一为原子写**：users/tenants/orgs 由整体 `Save`（零值覆盖 + upsert）改为字段级 `Updates(map)` + WHERE；SCIM 的 group/userExt 改为同一 UPDATE 内 `WHERE version = ?` CAS + `gorm.Expr("version + 1")`，冲突 404/409 分离。
+- **授权编排只有一份**：`authorize(kind, decide)` 合并 `RequireOrgPermission`/`RequireABACPermission` 两份 45 行拷贝；生产只挂 `WithABAC` 一个入口，`CheckWithAttributes` 内部复用 `CheckInOrg`，不存在双重 checker。用户变更事件经 `UserEventPublisher` 落地，写入后失败走 Reporter 聚合（不回滚、不上抛——写库已提交，此时报错等于谎报变更未生效）。
+- **一次性凭据四态映射只有一份**：`onetime.Result.Resolve(Policy)` 是唯一消费入口，`Conflict`/`Unavailable` 结构上无法被配置成 `NotFound`；8 个 adapter 退化为极小策略对象。`contracttest` 移出生产包（`testing` 不进二进制），契约测试改测各 adapter 的四态领域映射。
+- **前端「双真相」收敛**：console 的 31 个写 action 从「每处写 live + applyLocal 两份」改为「一份 spec + 两个 adapter」；`DataOrigin(live|demo)` 让概览每张卡按真实集合来源显示徽标，本地 adapter 不再伪造随机 ID / `lastLogin` / `mfa`。sdk-react 删除 register/forgotPassword 的假 captcha 门禁与零调用 `verifyCaptcha`，补齐这两个意图的零 IO 校验。
+
+**有意的行为变更（影响客户端）**：非法分页参数由静默默认改为 400；改绑手机号/邮箱要求撤销服务可用（否则 503，与改密/停用一致）；IdP key 重复 500→409；注册/找回页去掉验证码（后端本就不校验）；OIDC token 现在携带真实 `policy_version`；SCIM 用户名重复 detail 文案统一；gRPC `GetSession`/`CheckUsers` 准入失败改为 fail-closed 响应体（`err=nil`，全 false）而非 gRPC status error。
+
+**独立 QA 复核**：4 路并行（admin 双提交 / auth 三提交 / OIDC+IdP+乐观锁 / 前端双提交），共 20+ 次变异验证。判定分别为 `QA` / `Engineer` / `Engineer` / `QA`，发现并已修复：503 details 泄漏底层 DSN（Major）、MFA 解绑先删 secret 后写 flag 导致用户被锁在 MFA 外（Major，改为先清 flag 再删 secret）、IdP 更新静默清空凭据（Major）、概览卡片 demo 冒充真实（Major）、gRPC 错误语义不一致、注册/找回空表单可提交。
+
+**验证**：Go 3 应用 + 6 包 build/vet/test 全绿；前端 4 包 typecheck/test/build 全绿（sdk-react 30、sdk-js 4、pages-web 4、console-web 16）；`go list -deps ./cmd/auth-service | grep -c testing` = 0；PostgreSQL 与 MySQL 真库用例均实跑非 skip。
+
+**已知限制 / backlog**：
+
+- `users` 表没有 `version` 列，本次只消除了「零值覆盖 + 身份列覆盖」；**同列并发后写覆盖仍存在**。彻底解决需加列 + CAS + 冲突 409，会改迁移和 SCIM ETag 语义，单列候选。
+- MFA / passkey / federation / LDAP 登录**仍无失败计数**（只有账密 `Login` 调 `lockout.RecordFailure`）。另外 `users.failed_count` / `locked_until` 是**死列**：auth-service 从不写入，只有 admin 解锁时清零；真实计数在 Redis `iam:lockout:*`。需要先定 lockout key 语义（identifier vs tenant+userID）与 DB 列是删除还是回填，再动手。
+- `/oauth2/authorize` 账密分支全链路会 `Admit` 3 次（handler `ssoConfig` + `Login.configFor` + `Flow.Authorize`），缓存命中仍每次查 `LoadVersion`。fail-closed 不受影响，但属性能放大，待评估是否在保留纵深防御的前提下合并。
+- gRPC `GetSessionResponse` / `CheckUsersResponse` 的 proto 没有 `error_code` 字段，准入原因只写服务端日志，调用方无法区分「被拒绝」与「无此用户」；改 proto 需兼容性评审。
+- QA 指出的测试盲区：11 个租户写入守卫仅 3 个被反向验证；SCIM `startIndex` 换算无用例；console 31 个 action 仅 3 个有路由断言。均为测试面，不阻塞放行。
+- `pages-web` 未对 `public/config` 的 503 增加显式「服务暂不可用」态（沿用 §4.24 backlog）。
 
 ---
 
