@@ -231,6 +231,18 @@ func (c *ResilientClient) ClearLockout(ctx context.Context, in *authpb.ClearLock
 	return resp, err
 }
 
+// Authorize 沿用统一重试/熔断：鉴权在热路径上，熔断后直接 fail-closed，
+// 由 GRPCAuthorizer 把错误转成拒绝（不放行）。
+func (c *ResilientClient) Authorize(ctx context.Context, in *authpb.AuthorizeRequest, opts ...grpc.CallOption) (*authpb.AuthorizeResponse, error) {
+	var resp *authpb.AuthorizeResponse
+	err := c.invoke(ctx, func() error {
+		var err error
+		resp, err = c.inner.Authorize(ctx, in, opts...)
+		return err
+	})
+	return resp, err
+}
+
 var (
 	_ authpb.AuthServiceClient = (*ResilientClient)(nil)
 	_ TokenRevokerClient       = (*ResilientClient)(nil)

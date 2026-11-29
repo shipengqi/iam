@@ -630,6 +630,8 @@ round2/round3 的 1–20 号候选落地后，HANDOFF 里仍散落着若干「�
 
 ### 4.29 已完成：RBAC 策略内存化接入 gRPC ValidateToken（2026-11-29）
 
+> **注**：本节的 `rolesnapshot` 已在 §4.30 集中式鉴权改造中被 `policysnapshot` + `Authorize` 取代。保留本节作为决策演进记录。
+
 经核实，admin 侧内存化早已落地（`main.go:114` 构造 `rbac.NewWithTTL`，`router.go:66` 全局挂 `RequireABACPermission`，MQ 经 `SnapshotFreshness` 调 `Invalidate`）。真正缺的是 auth-service 的 gRPC `ValidateToken` 仍走 DB 直读——本轮补齐。
 
 **实现**：
@@ -642,6 +644,27 @@ round2/round3 的 1–20 号候选落地后，HANDOFF 里仍散落着若干「�
 **设计偏差（已写入 ARCHITECTURE §6.3）**：`policy_version` 实际只在地域/租户配置变更时递增，角色绑定/权限/组织树变更不递增（且无角色写端点），因此设计的「版本对账」对 RBAC 策略变更无效——角色快照的兜底是自身 TTL + MQ 失效，而非 version 对账；租户配置的 version 对账仍由 `tenantadmission` 负责。MQ payload 的 `Version` 目前硬编码 1、消费者只读 Type/TenantID，失效走全量重载而非增量 addPolicy。
 
 **验证**：module 7 条（复用/失效重载/租户隔离/失败 503 不泄漏底层/空角色合法/8 路并发仅 1 次加载/TTL 过期）；ValidateToken 集成 3 条（角色来自快照且 DB RolesForUser 零调用、快照失败 fail-closed 不用 token 旧角色、停用用户仍走 DB 直读）；`GormSource` PG + MySQL 双库真库（自建夹具含软删角色跳过）；main_wiring 装配断言。三次反向验证（不注入快照 / 失败降级空角色 / Invalidate 不删）全部变红并撤销。auth 18 包 + admin 7 包 build/vet/test + 跨模块编译全绿。
+
+---
+
+### 4.30 已完成：集中式鉴权落地，auth-service 成为唯一鉴权入口（2026-11-29）
+
+**背景**：§3 服务边界写明 auth-service 负责「策略执行」，但此前资源鉴权（RBAC+ABAC Enforcer）实际跑在 admin 进程，auth-service 只回答 token 有效性。用户确认最初的集中鉴权设计：登录跳通用登录页由 auth-service 认证；所有 app 的资源请求经 auth-service 鉴权；admin 只负责管理 CRUD + 策略变更广播。本轮据此纠正边界。
+
+**架构**：
+
+- **auth-service**：新增 gRPC `Authorize(token, tenant_id, resource, action, org_id, attrs)` → `(allowed, user_id, tenant_id, policy_version, error_code)`。**请求无 user_id 字段**——身份只从 token 解析，任何 app 都无法伪造。顺序为 验签 → 租户一致性 → 准入 → `UserActive` DB 直读 → RBAC+ABAC Enforce。
+- **策略快照**：新增 `internal/policysnapshot`，`GormSource` 实现 rbac 四个只读 Store 接口（策略表由 admin 写、auth 只读，两服务共用同一 DB）；`rbac.Enforcer` 加载进内存，30s TTL + MQ `policy.changed` 每实例独立消费组失效；判定失败 503 fail-closed，策略不放行是 `allowed=false` + 空 error_code（区别于系统错误）。
+- **admin**：`WithABAC` 的 checker 从本地 Enforcer 换成 `GRPCAuthorizer`（从 ctx 取已验签 token 调 Authorize）；`WithAuth` 把 token 存入 `CtxToken` 供下游复用。删除本地 `GormPolicyStore` / Enforcer / `SnapshotFreshness` / MQ 失效订阅；ABAC 策略 CRUD 与 `PolicyEventPublisher` 广播保留。
+- **§4.29 的 `rolesnapshot` 已被本轮替换**：它的 `RolesFor` 走 Casbin 组织作用域，会漏掉组织级绑定（superadmin），且只做角色映射不做 Enforce。现 `ValidateToken` 角色回到 `StateReader.RolesForUser` DB 直读（按 userID 查全部绑定），策略快照专职 `Authorize`。
+
+**关键不变量**：
+
+- 用户启用状态（`users` 表，auth 自有）不走策略快照，仍 DB 直读——"停用立即生效"是已验证保证，不随策略内存化退化为最终一致。
+- 调用方传入的 `subject` 不进入 Authorize 请求；内置 ABAC 属性（user.id / tenant.id / org.id / resource / action）由 rbac 引擎强制覆盖，客户端同名 key 无效。
+- auth-service 无持久状态、可水平扩展：新实例自行加载策略，MQ 广播保证所有副本失效；热路径多一跳 gRPC 的延迟与负载由用户确认可接受。
+
+**验证**：Authorize handler 6 条（token 身份/租户不一致/停用即时/策略失败 fail-closed/拒绝非错误/未装配 fail-closed）；GRPCAuthorizer 4 条（token 与 attrs 透传、四类 fail-closed、策略拒绝是干净 false）；middleware token 存储；策略快照真库端到端 Enforce（viewer 可 get users、不可 delete，PG+MySQL）；事件发布契约。三次反向验证（策略失败放行 / Authorizer 不取 token / middleware 不存 token）全部变红并撤销。auth 18 包 + admin 7 包 build/vet/test + 跨模块编译全绿。
 
 ---
 
@@ -782,7 +805,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | IdP/SCIM 迁移 | `migrations/{postgres,mysql}/000004_federation_scim.*` |
 | 配置加密 | `packages/go/platform/secret/secret.go` |
 | RBAC 生产存储 / 授权中间件 | `apps/admin-apiserver/internal/repository/gorm_policy_store.go`、`internal/auth/rbac_middleware.go` |
-| gRPC 角色快照 / 内存化 | `apps/auth-service/internal/rolesnapshot/{snapshot,gorm_source}.go`、`internal/grpcserver/server.go`（`SetRoleSnapshot`） |
+| 集中鉴权入口 / 策略快照 | `apps/auth-service/internal/policysnapshot/{snapshot,source}.go`、`internal/grpcserver/server.go`（`Authorize` / `SetPolicyChecker`）；`apps/admin-apiserver/internal/auth/{grpc_authorizer,policy_events}.go` |
 | gRPC TLS / 健康检查 / 容错 | `apps/auth-service/internal/grpcserver/credentials.go`、`apps/admin-apiserver/internal/auth/{credentials,health,resilient}.go` |
 | ABAC 条件引擎与决策 | `packages/go/rbac/abac.go` |
 | ABAC 存储 / 中间件 / 端点 | `apps/admin-apiserver/internal/repository/{abac_repository,memory_abac_repository}.go`、`internal/auth/rbac_middleware.go`、`internal/handler/abac_handler.go` |

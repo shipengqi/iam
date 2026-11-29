@@ -29,13 +29,8 @@ func (r *Router) invalidateABAC(tenantID string, affected ...string) {
 	if tenantID == "" {
 		return
 	}
-	// 本地快照失效经统一 seam；freshness 聚合了 Enforcer/ABAC 等所有 adapter。
-	// 未注入时回退到直接失效引擎，保持测试与旧装配行为。
-	if r.freshness != nil {
-		r.freshness.Invalidate(tenantID)
-	} else if r.abacEngine != nil {
-		r.abacEngine.Invalidate(tenantID)
-	}
+	// 策略判定已集中在 auth-service：本地不再持有 Enforcer 快照，
+	// 只需广播 policy.changed 让所有 auth-service 实例重载该租户策略。
 	if r.policyEvents != nil {
 		if err := r.policyEvents.Publish(context.Background(), tenantID, affected...); err != nil {
 			slog.Warn("publish policy changed event failed", "error", err, "tenant", tenantID)

@@ -94,8 +94,8 @@
 
 | 服务 | 职责 | 扩展 |
 |---|---|---|
-| `auth-service` | OIDC 端点、登录注册、SSO Session、Token 签发、验证码/密码校验、策略执行 | 无状态，HPA 按 QPS 扩 |
-| `admin-apiserver` | 租户/组织/用户/角色/应用/品牌/审计 CRUD | 低频，少量副本 |
+| `auth-service` | OIDC 端点、登录注册、SSO Session、Token 签发、验证码/密码校验、**认证与资源鉴权（Authorize）**、策略执行 | 无持久状态（策略快照可重建），HPA 按 QPS 扩；所有 app 的鉴权入口 |
+| `admin-apiserver` | 租户/组织/用户/角色/应用/品牌/审计 CRUD；策略变更后广播失效事件 | 低频，少量副本；**不做资源鉴权判定**，经 gRPC 委托 auth-service |
 | `worker` | 审计落库、短信邮件、Webhook、缓存失效广播 | 按队列长度扩 |
 
 不拆独立 user-service：用户域被 auth 与 admin 共用，拆开引入跨服务事务。采用 monorepo 共享 `packages/go/domain`，运行时隔离。
@@ -202,17 +202,20 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 5. **定时对账**（默认 5 分钟）：比对 DB version 与本地 version，不一致则重载——防止 MQ 丢消息导致永久不一致。
 6. 用户变更（停用、删除、改角色）同样发事件，使各实例清理相关会话与策略缓存。
 
-**落地状态（2026-11-29 更新）**：已全量接入生产，分两条链路——
+**落地状态（2026-11-29 更新：集中鉴权）**：策略判定已全部收口到 auth-service，符合 §3「auth-service 负责策略执行」的服务边界。
 
-- **admin-apiserver 管理面鉴权**：`GormPolicyStore`（实现 `PolicyStore`/`OrgTreeStore`/`RoleHierarchyStore`/`ABACPolicyStore`）→ `rbac.NewWithTTL` 内存 Enforcer → `WithABAC` 全局中间件；MQ `policy.changed` 经 `SnapshotFreshness` 调用 `Invalidate`，TTL 兜底。见 HANDOFF §4.12/§4.15。
-- **auth-service gRPC `ValidateToken`**：新增 `rolesnapshot.Service` 进程内角色快照，角色判定从 DB 直读切到快照（按租户缓存 + 30s TTL + MQ `policy.changed` 主动失效 + 加载失败 503 fail-closed）。**用户启用状态仍走 `StateReader` 的 DB 直读**，保留"停用立即生效"这一已验证保证。见 HANDOFF §4.29。
+- **auth-service（唯一鉴权入口）**：`internal/policysnapshot` 持有 `rbac.Enforcer`（`GormSource` 实现四个只读 Store 接口，直读策略表）+ 30s TTL + MQ `policy.changed` 失效。gRPC `Authorize(token, resource, action, org_id, attrs)` 从 token 解析身份（不接受调用方传 userID），依次验签 → 租户一致性 → 准入 → `UserActive` DB 直读 → RBAC+ABAC Enforce；判定失败 503 fail-closed，策略不放行返回 `allowed=false` + 空 error_code。`ValidateToken` 保留（服务间身份校验 + superadmin 角色来源）。见 HANDOFF §4.30。
+- **admin-apiserver（只做管理 CRUD）**：`WithABAC` 的 checker 从本地 Enforcer 改为 `GRPCAuthorizer`（调 auth-service `Authorize`）；删除本地 `GormPolicyStore` / Enforcer / `SnapshotFreshness` / MQ 失效订阅。策略变更后只经 `PolicyEventPublisher` 广播 `policy.changed`，由各 auth-service 实例失效快照。ABAC 策略表 CRUD 保留在 admin。见 HANDOFF §4.30。
+- **其他 apps**：同样经 gRPC `Authorize` 做资源鉴权；登录统一跳通用登录页，由 auth-service 认证并签发 token。
+
+**用户状态不进策略快照**：`UserActive` 始终走 `StateReader` 的 DB 直读（auth-service 自有 `users` 表），保留"停用立即生效"这一已端到端验证的保证——它是认证状态，不是策略，不随策略内存化退化为最终一致。
 
 **已知偏差（实现与设计文档的差异，明确记录）**：
 
-- `policy_version` 实际只在租户地域变更与 `TenantConfig` 更新时递增；角色绑定 / 权限 / 组织树变更**不递增**（也无角色写端点）。因此第 2/5 条的"版本对账"对 RBAC 策略变更**不生效**，角色快照的兜底是自身 TTL（30s）+ MQ 失效，而非 version 对账。租户配置的版本对账仍有效（`tenantadmission`）。
+- `policy_version` 实际只在租户地域变更与 `TenantConfig` 更新时递增；角色绑定 / 权限 / 组织树变更**不递增**（也无角色写端点）。因此第 2/5 条的"版本对账"对 RBAC 策略变更**不生效**，策略快照的兜底是自身 TTL（30s）+ MQ 失效，而非 version 对账。租户配置的版本对账仍有效（`tenantadmission`）。
 - MQ `policy.changed` payload 的 `Version` 目前硬编码 1，消费者只读 `Type`/`TenantID`，未做增量 `addPolicy/removePolicy`——失效走全量重载该租户快照。
 
-**已确认的权衡（2026-11-28）**：RBAC 策略内存化切换后，用户停用 / 角色变更将从当前的实时生效退化为 **MQ 秒级最终一致**，此退化**可接受**。实现时可选保留 `UserActive` 走 DB / Redis 短路以缩小不一致窗口（非阻塞）；角色与权限判定改由进程内 Enforcer 承担，不合并 token 中的旧角色。
+**已确认的权衡（2026-11-28）**：策略变更将从实时生效退化为 **MQ 秒级最终一致**，此退化**可接受**；用户停用不走这条路径，仍实时生效。auth-service 无持久状态、可水平扩展：新实例启动自行从 DB 加载策略，MQ 每实例独立消费组保证广播到所有副本。
 
 ### 6.4 Session 存储决策（已确认：Redis）
 

@@ -36,7 +36,7 @@ func abacRequest(router http.Handler, method, path, body string) *httptest.Respo
 	return w
 }
 
-func TestABACPolicyEndpointsAndEnforcerInvalidation(t *testing.T) {
+func TestABACPolicyEndpointsAndEventPublication(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := repository.NewMemoryABACPolicyStore()
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
@@ -66,11 +66,15 @@ func TestABACPolicyEndpointsAndEnforcerInvalidation(t *testing.T) {
 		t.Fatalf("decode create: %v %s", err, w.Body.String())
 	}
 
+	// admin 侧只做策略 CRUD；判定由 auth-service 承担，这里用本地 Enforcer 替身
+	// 验证策略内容已正确落库（手动 Invalidate 以读取最新策略）。
+	engine.Invalidate("t_abac")
 	allowed, err := engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get",
 		map[string]any{"resource": map[string]any{"owner_id": "u1"}})
 	if err != nil || !allowed {
 		t.Fatalf("owner should be allowed: %v %v", allowed, err)
 	}
+	engine.Invalidate("t_abac")
 	allowed, err = engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get",
 		map[string]any{"resource": map[string]any{"owner_id": "other"}})
 	if err != nil || allowed {
@@ -82,12 +86,13 @@ func TestABACPolicyEndpointsAndEnforcerInvalidation(t *testing.T) {
 		t.Fatalf("list: status=%d body=%s", w.Code, w.Body.String())
 	}
 
-	// 改为 deny 后，原先放行的用户应立即被拒绝（验证 Invalidate）。
+	// 改为 deny 后，策略内容应正确落库（重新加载后拒绝）。
 	denyBody := `{"name":"owner-get","effect":"deny","resource":"/api/v1/orders/*","action":"get","conditions":{"attr":"resource.owner_id","op":"eq","value":"${user.id}"},"priority":10,"enabled":true}`
 	w = abacRequest(router, http.MethodPut, "/api/v1/abac-policies/"+created.Data.ID, denyBody)
 	if w.Code != http.StatusOK {
 		t.Fatalf("update: status=%d body=%s", w.Code, w.Body.String())
 	}
+	engine.Invalidate("t_abac")
 	allowed, err = engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get",
 		map[string]any{"resource": map[string]any{"owner_id": "u1"}})
 	if err != nil || allowed {
@@ -98,6 +103,7 @@ func TestABACPolicyEndpointsAndEnforcerInvalidation(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete: status=%d body=%s", w.Code, w.Body.String())
 	}
+	engine.Invalidate("t_abac")
 	allowed, err = engine.CheckWithAttributes(context.Background(), "t_abac", "u1", "", "/api/v1/orders/1", "get", nil)
 	if err != nil || allowed {
 		t.Fatalf("policy removed should deny: %v %v", allowed, err)

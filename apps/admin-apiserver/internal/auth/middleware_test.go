@@ -11,8 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/packages/go/domain"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
 
@@ -149,5 +149,37 @@ func TestMiddlewareHandlesGRPCError(t *testing.T) {
 	details, _ := env.Error.Details.(map[string]any)
 	if details["error_code"] != "AUTH_UNAVAILABLE" {
 		t.Fatalf("details = %v", env.Error.Details)
+	}
+}
+
+// TestMiddlewareStoresTokenForAuthorize 证明 middleware 把已验签 token 存入 ctx，
+// 供下游 GRPCAuthorizer 调用 auth-service Authorize（身份由 auth-service 从 token 解析）。
+func TestMiddlewareStoresTokenForAuthorize(t *testing.T) {
+	v := &fakeValidator{resp: &authpb.ValidateTokenResponse{
+		Valid: true, UserId: "u1", TenantId: "t1", Roles: []string{"tenant_admin"},
+	}}
+	gin.SetMode(gin.TestMode)
+	e := gin.New()
+	e.Use(adminauth.New(v).Handler())
+	e.GET("/api/v1/orgs", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"token": c.GetString(adminauth.CtxToken)})
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/orgs", nil)
+	req.Header.Set("Authorization", "Bearer signed-jwt")
+	e.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Token != "signed-jwt" {
+		t.Fatalf("CtxToken = %q, want signed-jwt (Authorize needs it)", got.Token)
 	}
 }

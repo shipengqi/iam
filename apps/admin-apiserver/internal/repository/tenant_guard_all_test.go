@@ -54,14 +54,6 @@ func TestAllTenantGuardsRejectForeignTenant(t *testing.T) {
 	}
 	{
 		store, _ := newRecordingStore(t, 1)
-		r := repository.NewGormPolicyStore(store)
-		_, err := r.LoadOrgPaths(ctx, foreign)
-		check("policy.load_org_paths", err)
-		_, err = r.LoadRoleHierarchy(ctx, foreign)
-		check("policy.load_role_hierarchy", err)
-	}
-	{
-		store, _ := newRecordingStore(t, 1)
 		r := repository.NewGormIdentityProviderRepository(store)
 		check("idp.create", r.Create(ctx, &domain.IdentityProvider{ID: "i1", TenantID: foreign}))
 	}

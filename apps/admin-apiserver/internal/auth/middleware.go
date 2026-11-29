@@ -17,6 +17,9 @@ import (
 // 注入到 gin.Context 的键，供 handler / 审计日志使用。
 const (
 	CtxUserID        = "auth_user_id"
+	// CtxToken 保存已验签的原始 Bearer token，供下游 Authorize 调用复用——
+	// 身份仍由 auth-service 从 token 解析，admin 不从中提取身份做判定。
+	CtxToken         = "auth_token"
 	CtxRoles         = "auth_roles"
 	CtxPolicyVersion = "auth_policy_version"
 	CtxErrorCode     = "auth_error_code"
@@ -84,6 +87,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())
 		c.Request = c.Request.WithContext(ctxReq)
 		c.Set(CtxUserID, resp.GetUserId())
+		c.Set(CtxToken, token)
 		c.Set(CtxRoles, resp.GetRoles())
 		c.Set(CtxPolicyVersion, resp.GetPolicyVersion())
 		c.Next()

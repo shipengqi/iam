@@ -2,60 +2,66 @@ package auth_test
 
 import (
 	"context"
-	"sync/atomic"
+	"encoding/json"
 	"testing"
-	"time"
 
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
-	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
-type countingPolicyStore struct {
-	loads atomic.Int64
+// recordQueue 记录发布的事件，不真正投递（admin 只负责发布，失效由 auth-service 消费）。
+type recordQueue struct {
+	topic  string
+	event  mq.Event
+	called int
 }
 
-func (s *countingPolicyStore) LoadPolicies(context.Context, string) ([]rbac.Policy, error) {
-	s.loads.Add(1)
-	return nil, nil
+func (q *recordQueue) Publish(_ context.Context, topic string, event mq.Event) error {
+	q.called++
+	q.topic, q.event = topic, event
+	return nil
 }
-func (s *countingPolicyStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
-	return nil, nil
+func (q *recordQueue) Subscribe(context.Context, string, string, mq.Handler) error { return nil }
+func (q *recordQueue) Close() error                                                 { return nil }
+
+// TestPolicyEventPublishedForAuthService 验证 admin 策略变更后广播 policy.changed，
+// 事件携带租户与 affected；auth-service 各实例据此失效自己的策略快照。
+// 这是 admin 侧在集中鉴权架构下对策略变更的唯一职责。
+func TestPolicyEventPublishedForAuthService(t *testing.T) {
+	q := &recordQueue{}
+	publisher := internalauth.NewPolicyEventPublisher(q)
+	if err := publisher.Publish(context.Background(), "t_1", "role_1", "user_1"); err != nil {
+		t.Fatal(err)
+	}
+	if q.called != 1 {
+		t.Fatalf("publish calls = %d, want 1", q.called)
+	}
+	if q.topic != "policy" {
+		t.Fatalf("topic = %q, want policy", q.topic)
+	}
+	if q.event.Type != mq.EventPolicyChanged || q.event.TenantID != "t_1" {
+		t.Fatalf("event = %+v", q.event)
+	}
+	var payload mq.PolicyChangedPayload
+	if err := json.Unmarshal(q.event.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.TenantID != "t_1" || !payload.Reload || len(payload.Affected) != 2 {
+		t.Fatalf("payload = %+v", payload)
+	}
+	if payload.Affected[0] != "role_1" || payload.Affected[1] != "user_1" {
+		t.Fatalf("affected = %v", payload.Affected)
+	}
 }
 
-func TestPolicyChangedEventInvalidatesSnapshot(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	queue := mq.NewMemoryQueue(16)
-	defer queue.Close()
-
-	store := &countingPolicyStore{}
-	engine := rbac.New(store)
-	if err := internalauth.StartPolicyInvalidator(ctx, queue, engine, "test-admin"); err != nil {
+// TestPolicyEventNoTenantIsNoop 无租户时不发布（避免污染所有 auth 实例的快照）。
+func TestPolicyEventNoTenantIsNoop(t *testing.T) {
+	q := &recordQueue{}
+	publisher := internalauth.NewPolicyEventPublisher(q)
+	if err := publisher.Publish(context.Background(), "", "role_1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.Check(ctx, "t_1", "u1", "/api/v1/users", "get"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := engine.Check(ctx, "t_1", "u1", "/api/v1/users", "get"); err != nil {
-		t.Fatal(err)
-	}
-	if got := store.loads.Load(); got != 1 {
-		t.Fatalf("loads before event = %d", got)
-	}
-
-	publisher := internalauth.NewPolicyEventPublisher(queue)
-	if err := publisher.Publish(ctx, "t_1", "role_1"); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for store.loads.Load() == 1 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-		if _, err := engine.Check(ctx, "t_1", "u1", "/api/v1/users", "get"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := store.loads.Load(); got != 2 {
-		t.Fatalf("loads after event = %d, want 2", got)
+	if q.called != 0 {
+		t.Fatalf("publish calls = %d, want 0", q.called)
 	}
 }

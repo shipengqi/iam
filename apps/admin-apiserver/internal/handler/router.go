@@ -14,7 +14,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 // Router 注册所有管理端点。
@@ -29,9 +28,7 @@ type Router struct {
 	idpRepo      repository.IdentityProviderRepository
 	tokenRepo    repository.SCIMTokenRepository
 	abacRepo     repository.ABACPolicyRepository
-	abacEngine   *rbac.Enforcer
 	policyEvents *adminauth.PolicyEventPublisher
-	freshness    *adminauth.SnapshotFreshness
 	analyticsSvc *service.AnalyticsService
 }
 
@@ -57,13 +54,14 @@ func WithRBAC(checker adminauth.PermissionChecker) RouterOption {
 }
 
 // WithABAC 启用属性策略授权并提供 /api/v1/abac-policies 管理端点。
-// 传入的 Enforcer 同时用于所有租户级请求的 CheckWithAttributes 判定。
-func WithABAC(repo repository.ABACPolicyRepository, engine *rbac.Enforcer) RouterOption {
+// checker 负责所有租户级请求的 CheckWithAttributes 判定：生产传 GRPCAuthorizer
+// （委托 auth-service 集中鉴权），单测可传本地 rbac.Enforcer 作替身。
+// repo 仅供管理端点 CRUD 使用，不参与请求判定。
+func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeChecker) RouterOption {
 	return func(r *Router) {
 		r.abacRepo = repo
-		r.abacEngine = engine
-		if engine != nil {
-			r.engine.Use(adminauth.RequireABACPermission(engine))
+		if checker != nil {
+			r.engine.Use(adminauth.RequireABACPermission(checker))
 		}
 	}
 }
@@ -71,12 +69,6 @@ func WithABAC(repo repository.ABACPolicyRepository, engine *rbac.Enforcer) Route
 // WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
 func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
 	return func(r *Router) { r.policyEvents = publisher }
-}
-
-// WithSnapshotFreshness 注入统一的快照失效 seam，让本地快照失效与 MQ 广播
-// 都经过同一处；未注入时 invalidateABAC 退化为直接失效引擎（向后兼容测试）。
-func WithSnapshotFreshness(f *adminauth.SnapshotFreshness) RouterOption {
-	return func(r *Router) { r.freshness = f }
 }
 
 // WithAnalytics 启用租户运营概览端点。

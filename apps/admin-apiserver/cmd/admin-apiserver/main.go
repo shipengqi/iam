@@ -22,7 +22,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
-	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc"
 )
 
@@ -58,8 +57,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer queue.Close()
-	subCtx, subCancel := context.WithCancel(context.Background())
-	defer subCancel()
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
 	// TLS 未配置时保持内网明文；配置了 CA/证书后自动启用 TLS/mTLS。
@@ -106,27 +103,18 @@ func main() {
 	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
 	// 授权编排只有一份（internalauth.RequireAuthorization → authorize）；生产只注册 ABAC 这一个，
 	// 不要再叠加 handler.WithRBAC：否则同一请求会两次调用 checker、两次注入 WithOrg。
-	// 仅需组织维度的场景用 internalauth.RequireAuthorization(engine, internalauth.IntentOrgOnly)
-	// 作单一入口；该入口无法经 handler.RouterOption 注入（router.go 不在本轮改动范围），故此处保持单挂。
-	policyStore := repository.NewGormPolicyStore(store)
+	// 策略判定已集中在 auth-service：admin 只保留 ABAC 策略的 CRUD（abacRepo），
+	// 资源鉴权经 GRPCAuthorizer 调 auth-service 的 Authorize RPC。
+	// 策略变更由 policyEvents 广播 policy.changed，所有 auth-service 实例重载快照。
 	abacRepo := repository.NewGormABACPolicyStore(store)
-	cacheTTL := time.Duration(internalauth.EnvInt("POLICY_CACHE_TTL_SECONDS", 30)) * time.Second
-	authEngine := iamrbac.NewWithTTL(policyStore, cacheTTL)
-	// 统一快照失效 seam：MQ 事件与本地 CRUD 都经此驱动所有已注册快照 adapter。
-	// 各快照自身的 version 对账与 TTL 过期仍留在 implementation 内兜底。
-	freshness := internalauth.NewSnapshotFreshness(authEngine)
-	if err := internalauth.StartPolicyInvalidator(subCtx, queue, freshness, env("ADMIN_INSTANCE_ID", "iam-admin")); err != nil {
-		logger.Warn("subscribe policy events failed", "error", err)
-	}
 	policyEvents := internalauth.NewPolicyEventPublisher(queue)
 	adminRouter := handler.NewRouter(
 		service.NewTenantService(repository.NewGormTenantRepository(store)),
 		service.NewOrgService(orgRepo),
 		userSvc,
 		handler.WithAuth(authClient),
-		handler.WithABAC(abacRepo, authEngine),
+		handler.WithABAC(abacRepo, internalauth.NewGRPCAuthorizer(authClient)),
 		handler.WithPolicyEvents(policyEvents),
-		handler.WithSnapshotFreshness(freshness),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)
