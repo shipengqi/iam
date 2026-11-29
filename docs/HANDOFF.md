@@ -573,7 +573,7 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 - ~~`users` 表没有 `version` 列，同列并发后写覆盖仍存在。~~ **已解决**：`000010_user_version`（PG/MySQL）加 `users.version BIGINT NOT NULL DEFAULT 1`；`GormUserRepository.Update` 与内存版统一 `WHERE version = ?` CAS + `version + 1`，陈旧版本返回 409 `ErrVersionConflict`（行不存在仍 404），成功后实体版本递增；auth-service 的 `UpdatePasswordHash` 同步递增，避免找回密码这条跨服务写入绕过版本检测。真库 PG/MySQL 与内存版并发用例（8 写仅 1 成功）均实跑通过。
 - ~~SCIM 双版本未合并。~~ **已解决**：`000011_drop_scim_user_ext_version`（PG/MySQL）删除 `scim_user_ext.version`；SCIM Users 的 ETag / `If-Match` / `If-None-Match` / `meta.version` 全部改读 `users.version`，管理端改用户现在会推进 SCIM 版本。`scim_user_ext` 退化为纯属性存储（external_id 等），`Save` 改为 upsert 并支持软删恢复；PATCH 尾部用 `UserService.Touch` 统一 bump，覆盖只改扩展属性的场景。真库 e2e 的硬编码 ETag 改为读实际值（一次 PATCH 内多个写操作会多次推进版本）。SCIM **Group** 的 `scim_groups.version` 保持独立（无合并目标）。
 - ~~lockout key 语义待定、admin 解锁是假解锁。~~ **已于 §4.26 修复**：手机号/邮箱/用户名归并到 userID key；新增 gRPC `ClearLockout`，admin 解锁会真正清掉 Redis 计数。`users.failed_count` / `locked_until` 仍是死列，仅作展示字段保留。
-- MFA / passkey / federation / LDAP 登录**仍无账号级失败计数**。范围判断见 §4.26：不打算给 passkey/federation/OIDC/SAML 加账号锁定；MFA 需要的是 per-session 尝试上限（待做）。
+- MFA / passkey / federation / LDAP 登录**仍无账号级失败计数**。范围判断见 §4.26：不打算给 passkey/federation/OIDC/SAML 加账号锁定；MFA 的 per-session 上限已于 §4.27 实现。
 - `/oauth2/authorize` 账密分支全链路会 `Admit` 3 次（handler `ssoConfig` + `Login.configFor` + `Flow.Authorize`），缓存命中仍每次查 `LoadVersion`。fail-closed 不受影响，但属性能放大，待评估是否在保留纵深防御的前提下合并。
 - gRPC `GetSessionResponse` / `CheckUsersResponse` 的 proto 没有 `error_code` 字段，准入原因只写服务端日志，调用方无法区分「被拒绝」与「无此用户」；改 proto 需兼容性评审。
 - QA 指出的测试盲区：11 个租户写入守卫仅 3 个被反向验证；SCIM `startIndex` 换算无用例；console 31 个 action 仅 3 个有路由断言。均为测试面，不阻塞放行。
@@ -595,6 +595,20 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 - **LDAP**：若由本系统直接 bind 口令，则由 LDAP 侧策略负责锁定；本系统不做第二层账号锁定，避免双策略互相放大。
 
 **测试**：归并用例（手机号错到阈值后邮箱/用户名即使密码正确也被锁）、不存在标识仍计数；gRPC 解锁清 4 个 key、缺依赖/后端故障/跨区三种 fail-closed；admin 解锁调用 clearer、清失败 503 且不泄漏底层错误。三次反向验证（不归并、不清 Redis、漏清 identifier key）全部按预期变红后撤销。auth 17 包 / admin 8 包 build+vet+test 全绿，真库 PG 回归通过。
+
+---
+
+### 4.27 已完成：MFA 挑战 per-session 5 次上限（2026-11-29）
+
+**起点**：`mfachallenge.Consume` 用 GETDEL 原子消费，TOTP 输错一次挑战就没了——上限实际为 1，安全但 UX 很差（输错一位要重输密码）。
+
+**实现**：
+- `Challenge` 增加服务端签发的 `Attempts`；`MaxAttempts=5`。`Store` 新增 `Reissue(ctx, c)`，仅接受 `0 < Attempts < MaxAttempts`，达到上限返回 401 不再续期。
+- `verifyMfa` 处理流程：挑战租户校验 → `mfa.Verify`；仅 `ErrInvalidCode` 触发续试（未绑定因子/后端故障重签无意义）。前 4 次输错返回 400 + `details.{mfa_token: 新token, attempts_left}`；第 5 次返回 401 `INVALID_MFA_CHALLENGE`，必须重新输密码。旧 token 已被 GETDEL 消费，新 token 可正常完成挑战。
+- 顺带去掉 `mfachallenge.Issue` 的 503 `details.reason` 中底层错误原文（沿用 §4.25 的泄漏约定）。
+- SDK：`verifyMfa` 返回 `MfaVerifyResult`（`ok` / `retryToken`），把后端重签的 token 交还状态机；`AuthOperations` 接口与内存 adapter 同步。状态机在可续试失败时替换 `state.challenge.token`，次数用尽则清空挑战要求重新登录，任何失败都不跳授权页。
+
+**测试**：handler 层 4 次续试 token 各不相同、第 5 次 401 且无 token、旧 token 失效、新 token + 正确 TOTP 成功；SDK 层成功/续试/用尽/系统错误四种返回；状态机层换 token 不授权、用尽清空、成功授权。三次反向验证（handler 不重签、状态机不换 token、SDK 丢 token）全部按预期变红后撤销。auth 17 包、admin 8 包、前端 37/4/4/16 用例全绿。
 
 ---
 
