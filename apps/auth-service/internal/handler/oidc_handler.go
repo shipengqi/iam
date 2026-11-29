@@ -39,8 +39,7 @@ type OIDCRouter struct {
 	clients     ClientReader
 	auth        *usecase.AuthUsecase
 	issuer      string
-	sessions    sso.Store            // 可选：未注入时 authorize 退化为账密直接认证
-	configs     usecase.ConfigReader // deprecated：兼容未迁移的旧测试
+	sessions    sso.Store // 可选：未注入时 authorize 退化为账密直接认证
 	admission   tenantadmission.TenantAdmission
 	revocations oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
 	revocation  platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
@@ -48,9 +47,12 @@ type OIDCRouter struct {
 	sessionIss  *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
 }
 
-func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader, auth *usecase.AuthUsecase, issuer string) *OIDCRouter {
+// NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
+func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
+	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission) *OIDCRouter {
 	r := &OIDCRouter{
 		engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
+		admission: tenantadmission.MustAdmission(admission),
 		// 先用 Bearer 凭证初始化；SetSSO 注入会话后重建，两条装配路径都非空。
 		subject: NewSubjectResolver(nil, keys),
 	}
@@ -61,15 +63,12 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 
 // SetSSO 启用 SSO Session 支持（会话创建、静默认证、单点登出）。
 // issuer 是签发会话与 Cookie 的唯一入口；生产必须传入 sessionissue.New 的实例。
-func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader, issuer *sessionissue.Issuer) {
+// 租户策略（含 SSO 开关）由授权器内部经同一条准入 seam 读取，本路由不再持有配置源。
+func (r *OIDCRouter) SetSSO(sessions sso.Store, issuer *sessionissue.Issuer) {
 	r.sessions = sessions
-	r.configs = configs
 	r.sessionIss = issuer
 	r.subject = NewSubjectResolver(sessions, r.keys)
 }
-
-// SetAdmission 注入租户准入 seam（生产路径必须调用，覆盖 deprecated 兼容层）。
-func (r *OIDCRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
 
 // SetRevocations 启用 access token 即时撤销（登出 / OAuth2 revoke 端点）。
 func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations = store }
@@ -104,23 +103,13 @@ func (r *OIDCRouter) routes() {
 }
 
 // ssoConfig 加载租户 SSO 配置，仅供 authorize 的静默认证分支使用。
-// 签发路径已改为 sessionissue.Issuer，不再经过这里。
+// 签发路径已改为 sessionissue.Issuer，不再经过这里。准入错误原样上抛。
 func (r *OIDCRouter) ssoConfig(ctx context.Context, tenantID string) (domain.AuthPolicy, error) {
-	if r.admission != nil {
-		adm, err := r.admission.Admit(ctx, tenantID)
-		if err != nil {
-			return domain.AuthPolicy{}, err
-		}
-		return adm.Config().Auth, nil
-	}
-	if r.configs == nil {
-		return domain.DefaultTenantConfig().Auth, nil
-	}
-	cfg, err := r.configs.GetConfig(ctx, tenantID)
+	adm, err := r.admission.Admit(ctx, tenantID)
 	if err != nil {
 		return domain.AuthPolicy{}, err
 	}
-	return cfg.Auth, nil
+	return adm.Config().Auth, nil
 }
 
 // ssoLogin 账密登录成功后建立 SSO 会话并下发 Cookie。

@@ -12,7 +12,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-func TestConfigReaderEnforcesTenantRegion(t *testing.T) {
+// TestAdmissionEnforcesTenantRegion 是地域判定在真实 PG 上的端到端覆盖：
+// 构造真实 GormTenantSource + Service，断言跨区 403、同区/无地域租户放行。
+func TestAdmissionEnforcesTenantRegion(t *testing.T) {
 	dsn := os.Getenv("TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("TEST_PG_DSN not set")

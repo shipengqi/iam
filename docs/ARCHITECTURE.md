@@ -550,7 +550,7 @@ iam/
   - `internal/oidc/verify.go`：本地 JWT 验签与 exp/iss 校验（供 SDK 与 userinfo 复用）。
   - `internal/handler/oidc_handler.go`：5 个端点——`GET /.well-known/openid-configuration`、`GET /oauth2/jwks`、`GET /oauth2/authorize`（简化版直接用账密，模块 6 改 SSO Session）、`POST /oauth2/token`（authorization_code / refresh_token）、`GET /oauth2/userinfo`（Bearer 验签）。`GormClientReader` 校验 client_id 与 redirect_uri。
   - `CombinedRouter` 把认证端点与 OIDC 端点挂到同一进程。
-  - 环境变量：`AUTH_ISSUER`（默认 `http://localhost{AUTH_ADDR}`）、`CAPTCHA_AFTER`（默认 3，设 0 禁用验证码）。
+  - 环境变量：`AUTH_ISSUER`（默认 `http://localhost{AUTH_ADDR}`）。触发验证码的失败次数阈值**没有环境变量**：唯一来源是租户配置 `LoginPolicy.CaptchaAfter`（默认 3，设 0 表示禁用），由 `tenantadmission` 准入 seam 提供。
   - **测试**：累计 122 个测试函数；含 OIDC 全链路 httptest（discovery → authorize → token → userinfo → refresh）。
   - **真实端到端验证通过**：连真实 Postgres + Redis，curl 实测 discovery/JWKS → authorize（302 + code + state）→ token（RS256 JWT）→ userinfo（Bearer 验签）→ refresh 轮换，全部成功。
   - 本地开发：`docker-compose.dev.yml` 使用已预下载镜像（pgvector:pg18 / mysql:latest / redis:latest / rabbitmq:latest / apache/kafka / mongodb）。
@@ -558,8 +558,9 @@ iam/
 - **模块 6（SSO + 租户可配置策略）已完成**：
   - **租户可配置策略**（用户诉求）：`packages/go/domain/tenant_config.go` 定义 `AuthPolicy`（含 `sso_enabled` 开关、`sso_session_ttl`、`allow_register`）、`PasswordPolicy`（长度/复杂度/泄露检测全部可配）、`LoginPolicy`（验证码阈值/锁定阈值/时长/递增倍数）。空配置或 `{}` 用安全基线默认值；部分字段缺失自动补齐。
   - 管理端点：`GET/PUT /api/v1/tenants/{id}/config`，更新时校验策略合法性并递增 `policy_version`。创建租户时写入默认 JSON 配置。
-  - **配置新鲜度与准入（2026-11-29 统一，见 HANDOFF §4.20）**：auth-service 的 `tenantadmission.Service` 在每次 `Admit` 时轻量查询 `policy_version` 与 L1 缓存对账，不一致即重载，另有 30s TTL 兜底与 `Invalidate` 主动失效——MQ 失效消息丢失也能在下次请求生效（落实 §6.3 的版本对账）。**DB 故障且缓存过期时 fail-closed 返回 503 `STATE_UNAVAILABLE`，不再降级用默认值放行**（安全不变量优先；旧的「DB 故障降级用缓存或默认值」已废弃）。跨区返回 403 且在四个认证入口统一生效、不可降级。region 变更由管理端递增 `policy_version` 触发对账，属最终一致（非实时）。
-  - `AuthUsecase` 注入 `ConfigReader`：注册开关、密码强度、验证码阈值全部按租户配置执行（配置未注入时保持默认值向后兼容）。
+  - **配置新鲜度与准入（2026-11-29 统一，见 HANDOFF §4.20；2026-11-30 去可选化，见 HANDOFF §4.23）**：auth-service 的 `tenantadmission.Service` 在每次 `Admit` 时轻量查询 `policy_version` 与 L1 缓存对账，不一致即重载，另有 30s TTL 兜底与 `Invalidate` 主动失效——MQ 失效消息丢失也能在下次请求生效（落实 §6.3 的版本对账）。**DB 故障且缓存过期时 fail-closed 返回 503 `STATE_UNAVAILABLE`，不再降级用默认值放行**（安全不变量优先；旧的「DB 故障降级用缓存或默认值」已废弃）。跨区返回 403 且在四个认证入口统一生效、不可降级。region 变更由管理端递增 `policy_version` 触发对账，属最终一致（非实时）。
+  - **准入是唯一 port 且构造必需（2026-11-30）**：`TenantAdmission` 是租户配置/地域/策略版本的**唯一** seam，并行存在的第二个配置读取 port 已删除。全部消费者（`AuthUsecase`、`oidc.Flow`、`passwordreset.Service`、`grpcserver.Server`、`CaptchaRouter`、`PublicRouter`、`OIDCRouter`）在**构造函数**上要求 admission，nil 属装配错误并启动期 panic；因此代码里不存在 `admission != nil` 这类分支，`Admit` 的 403/503 只能原样上抛。`policy_version` 也只有一个来源（`Admission.PolicyVersion()`）与一处归一化（`0 → 1` 在 module `Admit` 出口），gRPC 侧不再为「查不到版本」保留沿用 token 旧值的回退。`GET /api/v1/captcha` 与 `GET /api/v1/public/tenants/:t/config` 这两个只读端点同样 fail-closed：**返回 503 而不是默认策略**（改动前它们会退到 `image` 模式 / 默认策略，渲染出与租户真实策略不符的表单，提交后仍会被拒——错误信息比 503 更差）。
+  - `AuthUsecase` 经准入 seam 取策略：注册开关、密码强度、验证码阈值全部按租户配置执行，无「配置未注入则用默认值」的降级路径。
   - **SSO 实现**（`internal/sso`）：中央 Session 存 Redis（key `iam:sso:{tenant}:{sid}`，user 索引 Set 便于批量撤销）、滑动续期、HttpOnly Cookie（`iam_sso`）、单点登出撤销全部会话。
   - SSO 端点：`POST /api/v1/sso/login`（创建 Session）、`POST /api/v1/sso/logout`（单点登出）。`authorize` 支持 `prompt=none` 静默认证：无有效 Session 返回 `error=login_required`，有 Session 直接签发 code。
   - **测试**：累计 145 个测试函数，全量 build/vet/test 通过。

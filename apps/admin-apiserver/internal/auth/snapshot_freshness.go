@@ -3,7 +3,7 @@ package auth
 import "sync"
 
 // SnapshotInvalidator 是一个可失效的快照 adapter。
-// rbac.Enforcer、ABAC 引擎、以及 auth-service 的 ConfigReader 都满足此 seam。
+// rbac.Enforcer、ABAC 引擎，以及 auth-service 的租户准入 Service 都满足此 seam。
 type SnapshotInvalidator interface {
 	Invalidate(tenantID string)
 }
@@ -11,7 +11,7 @@ type SnapshotInvalidator interface {
 // SnapshotFreshness 是本进程内所有快照新鲜度的统一 seam。
 //
 // 之前一个 policy.changed 事件只会命中 Enforcer，ABAC 由各 CRUD handler 自行
-// 失效，ConfigReader.Invalidate 更是无人调用——新鲜度没有 locality。
+// 失效，租户配置的失效入口更是无人调用——新鲜度没有 locality。
 // 现在所有本地快照都注册到这里：一个失效请求 → 一个 seam → N 个 adapter。
 //
 // 三重保证不因此削弱：MQ 广播仍然驱动本 module；各快照自身的 version 对账

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -103,22 +102,19 @@ type Flow struct {
 	refreshTTL time.Duration
 }
 
-func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager) *Flow {
+// NewFlow 构造授权码流程。admission 是必需依赖：nil 属装配错误，启动期 panic。
+func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager,
+	admission tenantadmission.TenantAdmission) *Flow {
 	return &Flow{
 		codes: codes, refresh: refresh, keys: keys,
-		codeTTL: 5 * time.Minute, accessTTL: 15 * time.Minute, refreshTTL: 7 * 24 * time.Hour,
+		admission: tenantadmission.MustAdmission(admission),
+		codeTTL:   5 * time.Minute, accessTTL: 15 * time.Minute, refreshTTL: 7 * 24 * time.Hour,
 	}
 }
 
-// SetAdmission 注入租户准入 seam。未注入时保持旧行为（标准 claims，无地域判定），
-// 生产装配必须注入真实 Service。
-func (f *Flow) SetAdmission(a tenantadmission.TenantAdmission) { f.admission = a }
-
-// admitForClaims 完成准入并返回已准入上下文；未注入 seam 时用安全基线默认配置。
+// admitForClaims 完成准入并返回已准入上下文。
+// 这是签发前的唯一配置/地域入口：没有「未注入 seam 时用默认配置」的替代路径。
 func (f *Flow) admitForClaims(ctx context.Context, tenantID string) (*tenantadmission.Admission, error) {
-	if f.admission == nil {
-		return tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0), nil
-	}
 	return f.admission.Admit(ctx, tenantID)
 }
 

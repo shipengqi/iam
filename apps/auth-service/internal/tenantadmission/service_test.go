@@ -267,4 +267,60 @@ func TestCacheTTLFromEnv(t *testing.T) {
 	}
 }
 
-// 兼容适配层已在本轮删除；C1 核心地域判定/TTL/version/503 用例保持不变。
+// TestNewServiceRejectsNilSource 是装配期守卫的守护用例：
+// 旧实现把 nil source 退到 MemoryTenantSource，进而在 ErrNotFound 后返回默认配置——静默放行。
+// 现在装配错误必须在启动期就炸掉。
+func TestNewServiceRejectsNilSource(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("nil config source must panic at wiring time")
+		}
+	}()
+	_ = NewService(nil, "", time.Minute)
+}
+
+// TestMustAdmissionRejectsNil 同上：nil 准入依赖在构造期失败，不留运行期降级空间。
+func TestMustAdmissionRejectsNil(t *testing.T) {
+	stub := NewStubAdmission()
+	if got := MustAdmission(stub); got != TenantAdmission(stub) {
+		t.Fatalf("non-nil admission must pass through, got %v", got)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("nil admission must panic at wiring time")
+		}
+	}()
+	_ = MustAdmission(nil)
+}
+
+// TestAdmitNormalizesZeroPolicyVersion 证明 0 -> 1 的归一化只发生在 module 出口：
+// 缓存内保留数据源原始值（version 对账仍同域比较），对外暴露的 pv 恒 >= 1。
+func TestAdmitNormalizesZeroPolicyVersion(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.Set("t_1", DefaultSnapshot("", 0))
+	svc := NewService(source, "", time.Minute)
+
+	adm, err := svc.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	if adm.PolicyVersion() != DefaultPolicyVersion {
+		t.Fatalf("policy version = %d, want %d", adm.PolicyVersion(), DefaultPolicyVersion)
+	}
+
+	svc.mu.RLock()
+	raw := svc.cache["t_1"].snap.PolicyVersion
+	svc.mu.RUnlock()
+	if raw != 0 {
+		t.Fatalf("cache must keep the raw version for reconciliation, got %d", raw)
+	}
+
+	// 第二次走缓存命中的对账路径，归一化结果必须一致。
+	adm, err = svc.Admit(context.Background(), "t_1")
+	if err != nil || adm.PolicyVersion() != DefaultPolicyVersion {
+		t.Fatalf("cached admit = %+v %v", adm, err)
+	}
+}
+
+// 配置读取兼容适配层（Legacy 系列符号）已在本轮全部删除；
+// C1 核心地域判定/TTL/version/缓存降级/503 用例保持不变。

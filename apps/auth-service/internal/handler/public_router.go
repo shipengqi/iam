@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -30,21 +29,22 @@ type BrandingView struct {
 // 这些端点不返回任何用户数据，仅返回租户白标与策略。
 type PublicRouter struct {
 	engine    *gin.Engine
-	configs   usecase.ConfigReader
 	store     *db.Store
 	admission tenantadmission.TenantAdmission
 }
 
-func NewPublicRouter(configs usecase.ConfigReader, store *db.Store) *PublicRouter {
+// NewPublicRouter 构造公开只读路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
+// 与认证入口共用同一个 Service 实例；策略读不到就 503，绝不返回默认策略。
+func NewPublicRouter(admission tenantadmission.TenantAdmission, store *db.Store) *PublicRouter {
 	gin.SetMode(gin.ReleaseMode)
-	r := &PublicRouter{engine: gin.New(), configs: configs, store: store}
+	r := &PublicRouter{
+		engine: gin.New(), store: store,
+		admission: tenantadmission.MustAdmission(admission),
+	}
 	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
-
-// SetAdmission 注入租户准入 seam：只读配置路由随底层 fail-closed。
-func (r *PublicRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
 
 func (r *PublicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.engine.ServeHTTP(w, req)
@@ -105,20 +105,13 @@ func (r *PublicRouter) config(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "tenant is required", nil))
 		return
 	}
-	cfg := domain.DefaultTenantConfig()
-	if r.admission != nil {
-		adm, err := r.admission.Admit(c.Request.Context(), tenantID)
-		if err != nil {
-			// 无法确认租户状态时不返回任何策略，随底层 fail-closed。
-			response.Fail(c.Writer, err)
-			return
-		}
-		cfg = adm.Config()
-	} else if r.configs != nil {
-		if loaded, err := r.configs.GetConfig(c.Request.Context(), tenantID); err == nil {
-			cfg = loaded
-		}
+	// 策略唯一来源是已准入上下文：读不到就 503，不再吞错返回默认策略。
+	adm, err := r.admission.Admit(c.Request.Context(), tenantID)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
 	}
+	cfg := adm.Config()
 	response.OK(c.Writer, map[string]any{
 		"auth": map[string]any{
 			"sso_enabled":    cfg.Auth.SSOEnabled,

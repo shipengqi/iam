@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -29,13 +30,22 @@ func (f fakeVerifier) VerifyToken(context.Context, string) (oidc.TokenClaims, er
 }
 
 type fakeStates struct {
-	active  map[string]bool
-	roles   []string
-	version int64
-	err     error
+	active map[string]bool
+	roles  []string
+	err    error
+	// 权威状态查询计数：准入拒绝时这些下游查询必须为 0。
+	userActiveCalls  int
+	usersActiveCalls int
+	rolesCalls       int
+}
+
+// calls 返回 fakeStates 被访问的总次数。
+func (f *fakeStates) calls() int {
+	return f.userActiveCalls + f.usersActiveCalls + f.rolesCalls
 }
 
 func (f *fakeStates) UserActive(_ context.Context, _, userID string) (bool, error) {
+	f.userActiveCalls++
 	if f.err != nil {
 		return false, f.err
 	}
@@ -43,6 +53,7 @@ func (f *fakeStates) UserActive(_ context.Context, _, userID string) (bool, erro
 }
 
 func (f *fakeStates) UsersActive(_ context.Context, _ string, ids []string) (map[string]bool, error) {
+	f.usersActiveCalls++
 	out := map[string]bool{}
 	for _, id := range ids {
 		out[id] = f.active[id]
@@ -51,11 +62,8 @@ func (f *fakeStates) UsersActive(_ context.Context, _ string, ids []string) (map
 }
 
 func (f *fakeStates) RolesForUser(context.Context, string, string) ([]string, error) {
+	f.rolesCalls++
 	return f.roles, f.err
-}
-
-func (f *fakeStates) PolicyVersion(context.Context, string) (int64, error) {
-	return f.version, f.err
 }
 
 type fakeSessions struct {
@@ -70,11 +78,14 @@ func (f *fakeSessions) Get(_ context.Context, tenantID, sessionID string) (*sso.
 	return f.sessions[tenantID+":"+sessionID], nil
 }
 
-func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore, states grpcserver.StateReader, revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
+// newClient 装配一个内存 gRPC 服务。admission 是构造必需依赖，测试用 StubAdmission 注入。
+func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore,
+	states grpcserver.StateReader, admission tenantadmission.TenantAdmission,
+	revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, sessions, states, revocations...))
+	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, sessions, states, admission, revocations...))
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
 
@@ -89,35 +100,21 @@ func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcser
 	return authpb.NewAuthServiceClient(conn)
 }
 
-// newClientWithAdmission 与 newClient 保持相同装配，额外注入准入 seam。
-func newClientWithAdmission(t *testing.T, verifier grpcserver.TokenVerifier, states grpcserver.StateReader, admission tenantadmission.TenantAdmission) authpb.AuthServiceClient {
-	t.Helper()
-	listener := bufconn.Listen(1024 * 1024)
-	srv := grpc.NewServer()
-	impl := grpcserver.NewServer(verifier, nil, states)
-	impl.SetAdmission(admission)
-	authpb.RegisterAuthServiceServer(srv, impl)
-	go func() { _ = srv.Serve(listener) }()
-	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
-
-	conn, err := grpc.NewClient("passthrough:///bufconn",
-		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return authpb.NewAuthServiceClient(conn)
+// admittedStub 返回一个放行默认配置、指定策略版本的准入桩。
+func admittedStub(policyVersion int64) *tenantadmission.StubAdmission {
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", policyVersion))
+	return stub
 }
 
-// TestValidateTokenRejectsCrossRegionTenant 证明 gRPC 入口只通过 GRPCCodeFor 映射错误。
+// TestValidateTokenRejectsCrossRegionTenant 证明 gRPC 入口只通过 GRPCCodeFor 映射错误，
+// 且准入拒绝时权威状态查询次数为 0（准入先于一切下游）。
 func TestValidateTokenRejectsCrossRegionTenant(t *testing.T) {
-	states := &fakeStates{active: map[string]bool{"u1": true}, version: 1}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	client := newClientWithAdmission(t,
-		fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, states, stub)
+	client := newClient(t,
+		fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, nil, states, stub)
 
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
@@ -129,15 +126,18 @@ func TestValidateTokenRejectsCrossRegionTenant(t *testing.T) {
 	if stub.CallCount() != 1 {
 		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
 	}
+	if states.calls() != 0 {
+		t.Fatalf("denied validation touched authoritative state %d times", states.calls())
+	}
 }
 
 // TestValidateTokenRejectsUnavailableTenant 状态不可用时同样拒绝，不查权威状态。
 func TestValidateTokenRejectsUnavailableTenant(t *testing.T) {
-	states := &fakeStates{active: map[string]bool{"u1": true}, version: 1}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	client := newClientWithAdmission(t,
-		fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, states, stub)
+	client := newClient(t,
+		fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, nil, states, stub)
 
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
@@ -146,6 +146,9 @@ func TestValidateTokenRejectsUnavailableTenant(t *testing.T) {
 	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
 		t.Fatalf("unavailable response = %+v", resp)
 	}
+	if states.calls() != 0 {
+		t.Fatalf("denied validation touched authoritative state %d times", states.calls())
+	}
 }
 
 func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
@@ -153,11 +156,11 @@ func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
 		Subject: "u1", TenantID: "t1", Roles: []string{"stale_admin"}, PolicyVersion: 1,
 	}}
 	states := &fakeStates{
-		active:  map[string]bool{"u1": true},
-		roles:   []string{"tenant_admin"},
-		version: 7,
+		active: map[string]bool{"u1": true},
+		roles:  []string{"tenant_admin"},
 	}
-	client := newClient(t, verifier, nil, states)
+	// pv 唯一来源是已准入上下文，不再读 StateReader。
+	client := newClient(t, verifier, nil, states, admittedStub(7))
 
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
@@ -174,9 +177,32 @@ func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
 	}
 }
 
+// TestValidateTokenNormalizesZeroPolicyVersion 是「pv 回退」删除后的守护用例：
+// DB 里 policy_version=0 的租户经 Admit 归一化为 1，gRPC 必须返回 1，
+// 而不是 token 里的旧值 5；若回退重现，这里会返回 5。
+func TestValidateTokenNormalizesZeroPolicyVersion(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", PolicyVersion: 5,
+	}}
+	states := &fakeStates{active: map[string]bool{"u1": true}, roles: []string{}}
+	client := newClient(t, verifier, nil, states, admittedStub(tenantadmission.DefaultPolicyVersion))
+
+	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.GetValid() {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if resp.GetPolicyVersion() != tenantadmission.DefaultPolicyVersion {
+		t.Fatalf("policy_version = %d, want %d (token claim must not leak)",
+			resp.GetPolicyVersion(), tenantadmission.DefaultPolicyVersion)
+	}
+}
+
 func TestValidateTokenRejectsDisabledUserAndMismatch(t *testing.T) {
-	states := &fakeStates{active: map[string]bool{"u1": false}, version: 1}
-	client := newClient(t, fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, nil, states)
+	states := &fakeStates{active: map[string]bool{"u1": false}}
+	client := newClient(t, fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}, nil, states, admittedStub(1))
 
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
@@ -197,7 +223,7 @@ func TestValidateTokenRejectsDisabledUserAndMismatch(t *testing.T) {
 }
 
 func TestValidateTokenMapsExpiredError(t *testing.T) {
-	client := newClient(t, fakeVerifier{err: errors.New("oidc: token expired")}, nil, nil)
+	client := newClient(t, fakeVerifier{err: errors.New("oidc: token expired")}, nil, nil, admittedStub(1))
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +234,7 @@ func TestValidateTokenMapsExpiredError(t *testing.T) {
 }
 
 func TestValidateTokenMapsRevokedError(t *testing.T) {
-	client := newClient(t, fakeVerifier{err: oidc.ErrTokenRevoked}, nil, nil)
+	client := newClient(t, fakeVerifier{err: oidc.ErrTokenRevoked}, nil, nil, admittedStub(1))
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +246,7 @@ func TestValidateTokenMapsRevokedError(t *testing.T) {
 
 func TestRevokeUserTokens(t *testing.T) {
 	store := oidc.NewMemoryRevocationStore()
-	client := newClient(t, fakeVerifier{}, nil, nil, store)
+	client := newClient(t, fakeVerifier{}, nil, nil, admittedStub(1), store)
 	ctx := context.Background()
 
 	resp, err := client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
@@ -245,7 +271,7 @@ func TestRevokeUserTokens(t *testing.T) {
 
 // TestRevokeUserTokensFailureReturnsUnavailable 证明服务端不再返回伪成功。
 func TestRevokeUserTokensFailureReturnsUnavailable(t *testing.T) {
-	client := newClient(t, fakeVerifier{}, nil, nil, failingRevocationStore{})
+	client := newClient(t, fakeVerifier{}, nil, nil, admittedStub(1), failingRevocationStore{})
 	_, err := client.RevokeUserTokens(context.Background(), &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("revocation failure must be Unavailable, got %v", err)
@@ -272,7 +298,7 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 		"t1:s1": {ID: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
 	}}
 	states := &fakeStates{active: map[string]bool{"u1": true, "u2": false}}
-	client := newClient(t, fakeVerifier{}, sessions, states)
+	client := newClient(t, fakeVerifier{}, sessions, states, admittedStub(1))
 
 	sess, err := client.GetSession(context.Background(), &authpb.GetSessionRequest{TenantId: "t1", SessionId: "s1"})
 	if err != nil || !sess.GetActive() || sess.GetUserId() != "u1" {

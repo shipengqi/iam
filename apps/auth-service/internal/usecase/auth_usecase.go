@@ -32,12 +32,6 @@ type UserWriter interface {
 	Create(ctx context.Context, u *domain.User) error
 }
 
-// ConfigReader 按租户加载可配置策略（SSO 开关、密码强度、登录保护）。
-// 未注入时使用安全基线默认值，保持向后兼容。
-type ConfigReader interface {
-	GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error)
-}
-
 // BehaviorVerifier 校验点选验证码坐标，由 captcha.BehaviorGenerator 实现。
 type BehaviorVerifier interface {
 	Verify(id string, x, y int) (bool, error)
@@ -55,42 +49,34 @@ type AuthUsecase struct {
 	behavior  BehaviorVerifier
 	// challenges 可选注入；未注入时跳过 MFA 判定（兼容既有单测与旧装配）。
 	challenges mfachallenge.Store
-	// 失败几次后要求验证码（0 表示禁用），仅当未注入 Admission 时生效
-	captchaAfter int
 }
 
-func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store, lock *lockout.Service) *AuthUsecase {
-	return &AuthUsecase{reader: reader, writer: writer, captchas: captchas, lockout: lock, captchaAfter: 3}
+// NewAuthUsecase 构造认证用例。admission 是必需依赖：nil 属装配错误，启动期 panic。
+// 租户策略（注册开关、密码强度、验证码阈值）唯一来源是 Admit 返回的已准入配置。
+func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store,
+	lock *lockout.Service, admission tenantadmission.TenantAdmission) *AuthUsecase {
+	return &AuthUsecase{
+		reader: reader, writer: writer, captchas: captchas, lockout: lock,
+		admission: tenantadmission.MustAdmission(admission),
+	}
 }
-
-// SetAdmission 注入租户准入 seam。这是生产路径唯一的租户配置入口：
-// 拿到 *Admission 才继续，任何错误原样上抛，结构上无法再用默认配置降级放行。
-func (u *AuthUsecase) SetAdmission(a tenantadmission.TenantAdmission) { u.admission = a }
 
 // SetBehaviorVerifier 注入点选验证码校验器，未注入时 behavior 模式不可用。
 func (u *AuthUsecase) SetBehaviorVerifier(v BehaviorVerifier) { u.behavior = v }
-
-// SetCaptchaAfter 调整触发验证码的失败次数阈值（仅未注入 Admission 时生效）。
-func (u *AuthUsecase) SetCaptchaAfter(n int) { u.captchaAfter = n }
 
 // SetChallengeStore 注入登录阶段强制 MFA 挑战 store。
 // 生产 main.go 必须显式注入；未注入时保持旧行为（不签发挑战）。
 func (u *AuthUsecase) SetChallengeStore(s mfachallenge.Store) { u.challenges = s }
 
-// configFor 加载已准入的租户配置；未注入 Admission 时返回仅含 captchaAfter 的最小化配置。
-// 注意：Admit 的任何错误（403/503）都原样返回，调用方禁止降级。
+// configFor 加载已准入的租户配置。
+// Admit 的任何错误（403/503）都原样返回，调用方禁止降级——结构上没有第二条路径。
 func (u *AuthUsecase) configFor(ctx context.Context) (domain.TenantConfig, error) {
-	if u.admission != nil {
-		tid, _ := domain.TenantIDFromContext(ctx)
-		adm, err := u.admission.Admit(ctx, tid)
-		if err != nil {
-			return domain.TenantConfig{}, err
-		}
-		return adm.Config(), nil
+	tid, _ := domain.TenantIDFromContext(ctx)
+	adm, err := u.admission.Admit(ctx, tid)
+	if err != nil {
+		return domain.TenantConfig{}, err
 	}
-	cfg := domain.DefaultTenantConfig()
-	cfg.Login.CaptchaAfter = u.captchaAfter
-	return cfg, nil
+	return adm.Config(), nil
 }
 
 // LoginInput 登录请求。Identifier 可为手机号、邮箱或用户名。
@@ -186,7 +172,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 			return nil, err
 		}
 		return nil, response.NewAPIError(response.CodeNeedsMFA, "MFA verification required", map[string]any{
-			"mfa_token": token,
+			"mfa_token":  token,
 			"expires_in": mfachallenge.ExpiresInSeconds,
 		})
 	}

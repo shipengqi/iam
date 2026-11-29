@@ -11,7 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	authpb 	"github.com/iam-platform/iam/packages/go/proto"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -41,13 +41,15 @@ type SessionStore interface {
 	Get(ctx context.Context, tenantID, sessionID string) (*sso.Session, error)
 }
 
-// StateReader 提供权威状态：用户是否启用、实时角色、租户策略版本。
+// StateReader 提供权威状态：用户是否启用、实时角色。
 // 实现必须遵守租户隔离约束（经 db.Store.Scoped 访问）。
+//
+// 刻意不包含 policy_version：它是租户配置的一部分，唯一来源是
+// tenantadmission.TenantAdmission.PolicyVersion()，避免同一语义出现第二个读取入口。
 type StateReader interface {
 	UserActive(ctx context.Context, tenantID, userID string) (bool, error)
 	UsersActive(ctx context.Context, tenantID string, userIDs []string) (map[string]bool, error)
 	RolesForUser(ctx context.Context, tenantID, userID string) ([]string, error)
-	PolicyVersion(ctx context.Context, tenantID string) (int64, error)
 }
 
 // Server 实现 authpb.AuthServiceServer。
@@ -60,16 +62,19 @@ type Server struct {
 	admission   tenantadmission.TenantAdmission
 }
 
-func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader, revocations ...oidc.RevocationStore) *Server {
-	s := &Server{verifier: verifier, sessions: sessions, states: states}
+// NewServer 构造权威校验服务。admission 是必需依赖：nil 属装配错误，启动期 panic。
+// 未注入时旧实现会整段跳过准入检查，这正是本轮要消灭的 fail-open 形状。
+func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader,
+	admission tenantadmission.TenantAdmission, revocations ...oidc.RevocationStore) *Server {
+	s := &Server{
+		verifier: verifier, sessions: sessions, states: states,
+		admission: tenantadmission.MustAdmission(admission),
+	}
 	if len(revocations) > 0 {
 		s.revocations = revocations[0]
 	}
 	return s
 }
-
-// SetAdmission 注入租户准入 seam。未注入时 ValidateToken 行为与旧版完全一致（向后兼容）。
-func (s *Server) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
 
 var _ authpb.AuthServiceServer = (*Server)(nil)
 
@@ -108,16 +113,16 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		return invalid(CodeTenantMissing)
 	}
 
-	// 租户准入前置检查：跨区/状态不可用立即拒绝，不查 UserActive/Roles/PolicyVersion。
+	// 租户准入前置检查：跨区/状态不可用立即拒绝，不查 UserActive/Roles。
 	// 入口不写任何地域/状态判断，错误到错误码的映射统一由 GRPCCodeFor 完成。
-	if s.admission != nil {
-		if _, err := s.admission.Admit(ctx, tenantID); err != nil {
-			return invalid(tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable))
-		}
+	adm, err := s.admission.Admit(ctx, tenantID)
+	if err != nil {
+		return invalid(tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable))
 	}
+	// policy_version 唯一来源是已准入上下文：查不到就 503，不存在「沿用 token 旧 pv」的回退。
+	policyVersion := adm.PolicyVersion()
 
 	roles := claims.Roles
-	policyVersion := claims.PolicyVersion
 	if s.states != nil {
 		active, err := s.states.UserActive(ctx, tenantID, claims.Subject)
 		if err != nil {
@@ -132,11 +137,6 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		if err != nil {
 			slog.Error("grpc validate: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
 			return invalid(CodeStateUnavailable)
-		}
-		if version, err := s.states.PolicyVersion(ctx, tenantID); err == nil {
-			policyVersion = version
-		} else {
-			slog.Warn("grpc validate: policy version lookup failed, using token claim", "error", err, "tenant", tenantID)
 		}
 	}
 

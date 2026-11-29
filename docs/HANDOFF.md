@@ -335,7 +335,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - Helm 配置新增 `policyCacheTTLSeconds` / `adminInstanceID`。
 - 测试：TTL 过期自动重载、MQ 事件触发快照失效；全量回归通过。
 - **统一失效 seam（2026-11-29，架构评审 C5）**：`apps/admin-apiserver/internal/auth/snapshot_freshness.go` 新增 `SnapshotFreshness`——一个 `Invalidate(tenantID)` 驱动 N 个已注册快照 adapter（Enforcer / ABAC 等）。`StartPolicyInvalidator` 改为面向 `SnapshotInvalidator` 接口（单个 Enforcer 仍是一个合法 adapter，签名源码兼容），ABAC CRUD 的本地失效也经同一 seam（经 `WithSnapshotFreshness` 注入）。 locality：一个事件 → 一个 seam → 所有快照；三重保证不变（MQ 驱动 seam，各快照自身的 version 对账与 TTL 过期仍在 implementation 内兜底）。
-- **租户准入缓存失效的现状与边界**：租户配置缓存已由 `internal/tenantadmission.Service` 统一持有（见 §4.20），其及时性由每次 `Admit` 的 `policy_version` 对账 + **真实 30s TTL 兜底**（`TENANT_ADMISSION_CACHE_TTL_SECONDS` 可配）+ `Invalidate` 主动删 key 三级保证。因 `ARCHITECTURE.md` §6.3 要求 auth-service 保持无状态以便 HPA 水平扩展（评审明确「不重开 §6.3」），本次**未**给 auth-service 接 MQ 订阅；region 变更靠管理端递增 `policy_version` 后由对账/TTL 生效，属**最终一致**，非实时。若未来决定让 auth 实例消费 `policy.changed`，只需把 `Service.Invalidate` 注册为 `SnapshotFreshness` 的 adapter，无需改动准入逻辑。旧的 `GormConfigReader.Invalidate` 已退化为兼容层，captcha/public 只读路由仍可用，但底层错误语义随之 fail-closed（见 §4.20）。
+- **租户准入缓存失效的现状与边界**：租户配置缓存已由 `internal/tenantadmission.Service` 统一持有（见 §4.20），其及时性由每次 `Admit` 的 `policy_version` 对账 + **真实 30s TTL 兜底**（`TENANT_ADMISSION_CACHE_TTL_SECONDS` 可配）+ `Invalidate` 主动删 key 三级保证。因 `ARCHITECTURE.md` §6.3 要求 auth-service 保持无状态以便 HPA 水平扩展（评审明确「不重开 §6.3」），本次**未**给 auth-service 接 MQ 订阅；region 变更靠管理端递增 `policy_version` 后由对账/TTL 生效，属**最终一致**，非实时。若未来决定让 auth 实例消费 `policy.changed`，只需把 `Service.Invalidate` 注册为 `SnapshotFreshness` 的 adapter，无需改动准入逻辑。captcha/public 只读路由与认证入口共用同一个 `Service` 实例，其底层错误语义随准入 fail-closed（见 §4.20；第二实例/兼容层已于 §4.24 删除）。
 
 ### 4.16 已完成：M4 运营分析基础（2026-11-28）
 
@@ -389,7 +389,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - **fail-closed**：租户状态不可用（DB 故障且缓存过期）返回 503 `STATE_UNAVAILABLE`，跨区返回 403 `FORBIDDEN`；两个错误都是精确 `*response.APIError`（`response.Fail` 用类型断言，不做 `errors.As`）。调用方拿到 `err != nil` 必须原样上抛，禁止降级。
 - **四入口统一**：账密 Login/Register、找回密码 Reset、OIDC/Federation/Passkey 签发、gRPC `ValidateToken` 全部注入同一个 `Service` 实例；`ValidateToken` 新增 `TENANT_REGION_MISMATCH` 错误码。跨区/不可用时 Login 不查用户、Reset 不改密不撤销、OIDC 不签 token、gRPC 返回 `Valid=false`。
 - **写入侧**：`admin-apiserver` 的 `tenant_service.Update` 在 region **真正变化**时递增 `policy_version`（改 name/status/domain 不递增），触发各 auth 实例对账重载。
-- **兼容性**：`GormConfigReader` 退化为薄封装并标记 deprecated，`ConfigReader`/`SetConfigReader` 类型保留给 captcha/public 只读路由；`SetClaimsProvider` 删除；`NewServer` 可变参数签名不变。
+- **兼容性（历史记录，已于 §4.24 全部删除）**：`GormConfigReader` 退化为薄封装并标记 deprecated，`ConfigReader`/`SetConfigReader` 类型保留给 captcha/public 只读路由；`SetClaimsProvider` 删除；`NewServer` 可变参数签名不变。
 
 **已确认的权衡（不可省略）**：
 1. **可用性下降**：DB 故障且缓存过期时由「降级默认配置放行」改为 503 拒绝——安全不变量优先于极端故障下的可用性。
@@ -495,7 +495,41 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 **已知限制 / 权衡**：
 - 签发器的 `secure` 由调用方按 `req.TLS != nil` 传入——这是模块唯一无法自行得知的传输事实，显式参数而非让调用方拼 Cookie。`Issued.cookie` 私有，只暴露 `Write(w)` 与属性副本 `Cookie()`，调用方改不了响应里的属性。
 - **Passkey 成功路径的 Cookie 断言仍无单测**：`login/finish` 需要真实 WebAuthn 断言（虚拟认证器只在 `webauthn/e2e_test.go` 且需 PG+Redis），路由层目前只覆盖 400 分支。`issued.Write(c.Writer)` 那一行若被删，现有测试不会失败——按候选 2 之后的测试补强项处理。
-- `OIDCRouter.ssoConfig`（仅 `authorize` 的静默认证与 TTL 续期使用）与其 `configs` 兼容层仍在，留待候选 2（准入 seam 去可选化）一并删除。
+- `OIDCRouter.ssoConfig`（仅 `authorize` 的静默认证与 TTL 续期使用）与其 `configs` 兼容层仍在——**已于 §4.24（round3 候选 2）随准入 seam 去可选化一并删除**。
+
+---
+
+### 4.24 已完成：租户准入 seam 去可选化（架构评审 round3 候选2，2026-11-30）
+
+设计全文见 `docs/tenant-admission-seam-design.md`。「开发阶段不留兼容层」，直接删除而不是标记 deprecated。
+
+**问题**：§4.20 把地域判定收进 `tenantadmission` 并把 fail-closed 写成契约，但 seam 本身是**可选**的——6 处 `admission != nil` 分支、5 种「没准入怎么办」，外加一个 deprecated 的 `usecase.ConfigReader`/`GormConfigReader` 兼容层（内部又 `NewService` 一次，于是全进程有第二个 cache / 第二个 30s TTL / 第二个 `Invalidate`，生产 `Invalidate` 零调用），`policy_version` 也有两处读取（`grpcserver.GormStateReader.PolicyVersion` + `tenantadmission`），其中前者带一个 `0 → 1` 补丁。契约写在注释里，结构上却处处可以绕过。
+
+**实现（replace，不是 layer）**：
+
+- **构造必需 + `MustAdmission`**：`tenantadmission.MustAdmission(a)` 在 `a == nil` 时 panic（沿用 `federation: session issuer is required` 风格）。`NewAuthUsecase` / `oidc.NewFlow` / `passwordreset.NewService` / `grpcserver.NewServer` / `NewCaptchaRouter` / `NewPublicRouter` / `NewOIDCRouter` 全部在构造参数上要求 admission 并经过它，于是**没有实例是「准入未注入」的**，6 处 `if admission != nil` 无处可写。
+- **删除**：`usecase.ConfigReader`、`usecase/gorm_config_reader.go`（整文件）、`SetAdmission`（5 处）、`SetCaptchaAfter` + `captchaAfter` 字段、`handler` 三个路由的 `configs` 字段、`SetSSO` 的 `configs` 参数、`StateReader.PolicyVersion` 与 `GormStateReader.PolicyVersion`。
+- **`policy_version` 单一来源**：只有 `Admission.PolicyVersion()`；`0 → 1` 归一化只发生在 `Service.Admit` 出口一处（`DefaultPolicyVersion`），缓存内保留数据源原始值以便 version 对账仍在同一表示域比较。
+- **两个只读端点转 fail-closed**：`GET /api/v1/captcha`（旧：准入失败退 `ModeImage` 照常发挑战）与 `GET /api/v1/public/tenants/:t/config`（旧：`if err == nil` 吞错后返回**默认策略**）现在一律 503。权衡：旧「可用性」是假的（渲染出与租户真实策略不符的表单，提交后照样被拒），且同一时刻登录本身也已 503。
+- **`CAPTCHA_AFTER` 环境变量删除**：它只影响已被删除的 nil 分支（生产装配恒注入 admission，该 env 早已无效果）。真实来源是租户配置 `LoginPolicy.CaptchaAfter`，未新增替代 env。
+- `main.go` 装配重排：admission 先构造（全进程唯一一次 `NewService`），再注入 usecase / flow / grpc / 两个只读路由 / oidc 路由。
+
+**顺带修掉的 2 处新 fail-open**：
+
+1. `grpcserver.ValidateToken`：`if version, err := s.states.PolicyVersion(...); err == nil { policyVersion = version } else { slog.Warn(... using token claim) }` —— 策略版本查不到时**静默沿用 token 里的旧 pv 并返回 `valid=true`**。现在 pv 取自已准入上下文，准入失败即 `STATE_UNAVAILABLE`/`TENANT_REGION_MISMATCH`，没有回退。
+2. `tenantadmission.NewService(nil, ...)`：旧实现退到 `MemoryTenantSource`，进而在 `Load` 得到 `ErrNotFound` 后**返回默认配置放行**。现在 nil source 直接 panic（装配错误启动期暴露）。
+
+**测试**：约 20 处构造签名迁移（`usecase`/`oidc`/`passwordreset`/`grpcserver`/`handler` 及 `main_wiring_test.go`）；新增守护用例——`TestLoginFailsClosedOnAdmissionUnavailable`（503 且 lockout 与 UserReader 调用计数均为 0）、`TestCaptchaGenerateFailsClosedOnAdmissionUnavailable`（503 且无 challenge）、`TestPublicConfigFailsClosedOnAdmissionUnavailable`（503 且不含策略字段）、`TestValidateTokenNormalizesZeroPolicyVersion`（DB pv=0 的租户返回 1；若「沿用 token 旧值」回退存在则返回 5）、`TestNewServiceRejectsNilSource`、`TestMustAdmissionRejectsNil`、`TestAdmitNormalizesZeroPolicyVersion`、`TestMainWiresSingleAdmissionInstance`（`main.go` 只能 `NewService` 一次且六个消费者都用同一个变量）。`fakeStates.PolicyVersion` 已不存在，gRPC 拒绝用例额外断言权威状态查询次数为 0。auth-service 17 个包 `go build`/`go vet`/`go test -count=1` 全绿；变异验证 2 项（塞回 `configFor` 的 nil 分支、塞回 gRPC 的 pv 回退）均按预期变红后撤销。
+
+**已知限制 / 权衡（本轮明确不做）**：
+
+- `Admit(ctx, "")`（无租户上下文）仍返回默认配置且不校验地域。这是 module 内部残留的 fail-open 形状，但语义是「无租户」而非「准入可选」；收紧会把 `passwordreset.Reset` 的错误码从 503 变 400，需产品确认，建议单列候选。
+- OIDC 签发 token 里的 `pv` 仍恒为 0（`flow.go` 的 `refresh.Save`/`signTokens` 实参），与 gRPC 返回的真实 pv 不一致；改动会变更已签发 token 的可观测字段，单列候选。
+- `sessions`（SSO）仍是可选 setter（`SetSSO`），与准入是两条 seam，本轮不混入。
+- `pages-web` 未对 `public/config` 的 503 增加显式「服务暂不可用」态（`App.tsx` 用 `allSettled` 且 `config` 可为 null，页面仍渲染）——记 backlog。
+- `sessionissue.New` 内部仍自带 `admission == nil` 检查（该 module 上一轮已把依赖做成构造必需并 `os.Exit(1)`），语义一致，未改动。
+
+---
 - MFA / passkey / federation / LDAP 登录**仍无失败计数**（只有账密 `Login` 调 `lockout.RecordFailure`）。本轮范围外，单列待办：lockout key 语义（identifier vs tenant+userID）与策略来源需先定。
 
 ---

@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -71,7 +72,7 @@ func (*nf) Error() string { return "not found" }
 func newTestRouter(store *memStore) *handler.Router {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(store, store, caps, lock)
+	uc := usecase.NewAuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
 	return handler.NewRouter(uc, captcha.NewGenerator(), caps)
 }
 

@@ -1,8 +1,12 @@
 # 租户准入深模块设计（Tenant Admission Module）
 
 > 架构评审 round2 · 候选1「地域 gate 只覆盖配置读取，403 在调用处被吞掉」的具体 interface 与任务分解
-> 作者：架构师（Gao） · 语言：简体中文 · 状态：设计稿，待工程师实现
+> 作者：架构师（Gao） · 语言：简体中文 · 状态：**已落地（历史设计稿，勿照此实现）**
 > 适用仓库：`D:/Code/projects/iam`（Go 多模块 `go.work`）
+>
+> **⚠ 后续演进**：本稿中的并行配置读取 port 与可选准入 setter 已在 round3 候选2 全部删除，
+> 现状以 `docs/tenant-admission-seam-design.md` 与 `HANDOFF.md §4.24` 为准。
+> 阅读本稿时请把文中出现的配置读取兼容层视为历史记录，其符号已不存在。
 
 ---
 

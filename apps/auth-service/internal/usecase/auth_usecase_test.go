@@ -3,6 +3,7 @@ package usecase_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -94,7 +95,9 @@ func makeUser(phone, email, password, status string) *domain.User {
 }
 
 func newUsecase(store *memUserStore) *usecase.AuthUsecase {
-	return usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(), lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()))
+	return usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		tenantadmission.NewStubAdmission())
 }
 
 func authCtx() context.Context { return domain.WithTenant(context.Background(), "t_1") }
@@ -152,9 +155,13 @@ func TestLoginSuspendedUserSameError(t *testing.T) {
 func TestLoginLocksAfterFailures(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	// 关闭验证码要求，专注测锁定逻辑
-	uc := usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(), lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()))
-	uc.SetCaptchaAfter(0)
+	// 关闭验证码要求，专注测锁定逻辑：阈值唯一来源是已准入配置的 Login.CaptchaAfter。
+	cfg := domain.DefaultTenantConfig()
+	cfg.Login.CaptchaAfter = 0
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc := usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 	ctx := authCtx()
 
 	for i := 0; i < 5; i++ {
@@ -293,14 +300,34 @@ func (s *countingUserStore) ExistsByEmail(ctx context.Context, v string) (bool, 
 	return s.memUserStore.ExistsByEmail(ctx, v)
 }
 
+// countingLockStore 记录锁定后端访问次数，用于证明准入拒绝时下游未被触达。
+type countingLockStore struct {
+	inner lockout.Store
+	gets  int
+}
+
+func (s *countingLockStore) Get(ctx context.Context, key string) (lockout.Status, error) {
+	s.gets++
+	return s.inner.Get(ctx, key)
+}
+
+func (s *countingLockStore) RecordFailure(ctx context.Context, key string, until time.Time) (int, error) {
+	s.gets++
+	return s.inner.RecordFailure(ctx, key, until)
+}
+
+func (s *countingLockStore) Clear(ctx context.Context, key string) error {
+	s.gets++
+	return s.inner.Clear(ctx, key)
+}
+
 // TestLoginDeniedByAdmission 证明链路 A 的 403 原样上抛，且 UserReader 未被触碰。
 func TestLoginDeniedByAdmission(t *testing.T) {
 	store := &countingUserStore{memUserStore: newMemUserStore()}
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	uc.SetAdmission(stub)
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -318,10 +345,9 @@ func TestLoginDeniedByAdmission(t *testing.T) {
 // TestRegisterDeniedByAdmission 证明注册同样被准入 seam 阻断。
 func TestRegisterDeniedByAdmission(t *testing.T) {
 	store := &countingUserStore{memUserStore: newMemUserStore()}
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	uc.SetAdmission(stub)
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -336,19 +362,30 @@ func TestRegisterDeniedByAdmission(t *testing.T) {
 	}
 }
 
-// TestLoginUnavailableDenied 状态不可用时同样不能降级放行。
-func TestLoginUnavailableDenied(t *testing.T) {
-	store := newMemUserStore()
+// TestLoginFailsClosedOnAdmissionUnavailable 状态不可用时同样不能降级放行：
+// 503 原样上抛，且 lockout 与 UserReader 的调用计数必须为 0（准入先于一切下游）。
+func TestLoginFailsClosedOnAdmissionUnavailable(t *testing.T) {
+	store := &countingUserStore{memUserStore: newMemUserStore()}
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
+	locks := &countingLockStore{inner: lockout.NewMemoryStore()}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	uc.SetAdmission(stub)
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(),
+		lockout.NewService(locks, lockout.DefaultPolicy()), stub)
 
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
 	if !ok || api.Code != tenantadmission.CodeStateUnavailable {
 		t.Fatalf("expected STATE_UNAVAILABLE, got %v", err)
+	}
+	if store.reads != 0 {
+		t.Fatalf("denied login queried user store %d times", store.reads)
+	}
+	if locks.gets != 0 {
+		t.Fatalf("denied login touched lockout store %d times", locks.gets)
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
 	}
 }
 
@@ -356,12 +393,11 @@ func TestLoginUnavailableDenied(t *testing.T) {
 func TestLoginUsesAdmittedConfig(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := newUsecase(store)
 	cfg := domain.DefaultTenantConfig()
 	cfg.Login.CaptchaAfter = 1
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc.SetAdmission(stub)
+	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	ctx := authCtx()
 	if _, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"}); err == nil {

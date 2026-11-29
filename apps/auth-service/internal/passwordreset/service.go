@@ -46,6 +46,7 @@ type Service struct {
 }
 
 // NewService 构造找回密码服务；admission 与 revocation 生产必须注入真实实现。
+// admission 为 nil 属装配错误，启动期 panic。
 func NewService(
 	users UserReader, writer UserWriter, store Store, mailer mail.Mailer,
 	admission tenantadmission.TenantAdmission, revocation platformcred.SubjectRevocation, pagesURL string,
@@ -58,14 +59,11 @@ func NewService(
 	}
 	return &Service{
 		users: users, writer: writer, store: store, mailer: mailer,
-		admission: admission, revocation: revocation,
+		admission: tenantadmission.MustAdmission(admission), revocation: revocation,
 		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password",
 		ttl: DefaultTTL,
 	}
 }
-
-// SetAdmission 注入租户准入 seam（测试覆盖用）。
-func (s *Service) SetAdmission(a tenantadmission.TenantAdmission) { s.admission = a }
 
 // SetTTL 调整令牌有效期（测试用）。
 func (s *Service) SetTTL(ttl time.Duration) {
@@ -123,14 +121,11 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 
 	// 租户准入前置：跨区/状态不可用直接拒绝，绝不改密或撤销会话。
-	cfg := domain.DefaultTenantConfig()
-	if s.admission != nil {
-		adm, err := s.admission.Admit(ctx, tenantID)
-		if err != nil {
-			return err
-		}
-		cfg = adm.Config()
+	adm, err := s.admission.Admit(ctx, tenantID)
+	if err != nil {
+		return err
 	}
+	cfg := adm.Config()
 
 	userID, err := s.store.Take(ctx, tenantID, HashToken(token))
 	if err != nil {

@@ -14,7 +14,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -67,7 +66,7 @@ func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 func TestSSOLogoutInvalidatesAccessTokenWithoutUserHeader(t *testing.T) {
 	r, _, km := newOIDCRouter()
 	sessions := sso.NewMemoryStore()
-	r.SetSSO(sessions, &memSSOConfig{cfg: domain.DefaultTenantConfig()}, sessionissue.NewStub(sessions))
+	r.SetSSO(sessions, sessionissue.NewStub(sessions))
 	revocations := oidc.NewMemoryRevocationStore()
 	km.SetRevocationStore(revocations)
 	r.SetRevocations(revocations)

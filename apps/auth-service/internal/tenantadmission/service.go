@@ -16,6 +16,10 @@ import (
 // 它兑现了 HANDOFF.md 声称却缺失的兜底：version 对账失败时，缓存最多存活 30s。
 const DefaultCacheTTL = 30 * time.Second
 
+// DefaultPolicyVersion 是 policy_version 的归一化基线：DB 中 0 表示「未初始化」，
+// 语义等同 1。归一化只在本 module 的 Admit 出口发生一次。
+const DefaultPolicyVersion int64 = 1
+
 // cacheTTLEnv 允许部署侧调整缓存新鲜度上限（秒）。
 const cacheTTLEnv = "TENANT_ADMISSION_CACHE_TTL_SECONDS"
 
@@ -51,12 +55,15 @@ type Service struct {
 
 // NewService 构造生产实现。ownRegion 来自 AUTH_REGION，空表示不设地域限制。
 // ttl <= 0 时依次使用 env TENANT_ADMISSION_CACHE_TTL_SECONDS、DefaultCacheTTL。
+//
+// source 为 nil 属装配错误，启动期直接 panic：旧实现会退到 MemoryTenantSource，
+// 于是 Load 得到 ErrNotFound 后返回默认配置——一条静默放行的降级路径。
 func NewService(source ConfigSource, ownRegion string, ttl time.Duration) *Service {
+	if source == nil {
+		panic("tenantadmission: config source is required")
+	}
 	if ttl <= 0 {
 		ttl = CacheTTLFromEnv()
-	}
-	if source == nil {
-		source = NewMemoryTenantSource()
 	}
 	return &Service{
 		source:    source,
@@ -69,6 +76,9 @@ func NewService(source ConfigSource, ownRegion string, ttl time.Duration) *Servi
 
 // Admit 完成一次准入决策：先保证新鲜度，再基于同一份快照做地域判定。
 // 任何错误都不可降级，调用方必须原样上抛。
+//
+// policy_version 的 0 -> DefaultPolicyVersion 归一化只在这里发生：它是本 module
+// 对外的唯一出口，因此调用方永远不需要为「DB 里是 0」写补丁。
 func (s *Service) Admit(ctx context.Context, tenantID string) (*Admission, error) {
 	snap, err := s.loadFresh(ctx, tenantID)
 	if err != nil {
@@ -78,7 +88,16 @@ func (s *Service) Admit(ctx context.Context, tenantID string) (*Admission, error
 	if err := s.checkRegion(snap); err != nil {
 		return nil, err
 	}
-	return NewAdmission(snap.Config, snap.Region, snap.PolicyVersion), nil
+	return NewAdmission(snap.Config, snap.Region, normalizePolicyVersion(snap.PolicyVersion)), nil
+}
+
+// normalizePolicyVersion 把「未初始化」的 0 归一化为基线版本。
+// 缓存条目里保存的仍是数据源原始值，version 对账因此始终在同一表示域内比较。
+func normalizePolicyVersion(version int64) int64 {
+	if version <= 0 {
+		return DefaultPolicyVersion
+	}
+	return version
 }
 
 // Invalidate 主动删除该租户缓存条目（变更失效的辅助手段）。

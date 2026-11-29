@@ -49,11 +49,10 @@ func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.C
 func needsMFAUsecase(user *domain.User, cfg domain.TenantConfig, store mfachallenge.Store) *usecase.AuthUsecase {
 	users := newMemUserStore()
 	users.add(user)
-	uc := usecase.NewAuthUsecase(users, users, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()))
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc.SetAdmission(adm)
+	uc := usecase.NewAuthUsecase(users, users, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 	if store != nil {
 		uc.SetChallengeStore(store)
 	}

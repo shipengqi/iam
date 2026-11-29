@@ -34,7 +34,9 @@ type resetDeps struct {
 
 type staticConfig struct{ cfg domain.TenantConfig }
 
-func (c *staticConfig) GetConfig(context.Context, string) (domain.TenantConfig, error) { return c.cfg, nil }
+func (c *staticConfig) GetConfig(context.Context, string) (domain.TenantConfig, error) {
+	return c.cfg, nil
+}
 
 type noopRevoker struct{}
 
@@ -47,7 +49,7 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active"})
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock)
+	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
 
 	deps := &resetDeps{
@@ -122,7 +124,7 @@ func TestVerifyMfaEndpoint(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	users := newMemStore()
-	uc := usecase.NewAuthUsecase(users, users, caps, lock)
+	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")

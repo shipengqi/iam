@@ -1,7 +1,6 @@
 package handler_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,21 +9,23 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-type captchaCfgReader struct{ mode string }
-
-func (r *captchaCfgReader) GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error) {
+// captchaAdmission 返回一个已准入、CaptchaMode 为给定值的桩。
+// 租户验证码模式的唯一来源是已准入配置，不再有并行的配置读取 port。
+func captchaAdmission(mode string) tenantadmission.TenantAdmission {
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = r.mode
-	return cfg, nil
+	cfg.Auth.CaptchaMode = mode
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	return adm
 }
 
 func newCaptchaRouter(mode string) *handler.CaptchaRouter {
-	return handler.NewCaptchaRouter(captcha.NewMemoryStore(), &captchaCfgReader{mode: mode})
+	return handler.NewCaptchaRouter(captcha.NewMemoryStore(), captchaAdmission(mode))
 }
 
 func captchaReq(t *testing.T, r *handler.CaptchaRouter, method, path, body string) *httptest.ResponseRecorder {
@@ -108,7 +109,31 @@ func TestCaptchaVerifyEndpoint(t *testing.T) {
 	}
 }
 
-func TestCaptchaConfigReaderInterface(t *testing.T) {
-	// 编译期确认 CaptchaRouter 接受 ConfigReader
-	var _ usecase.ConfigReader = &captchaCfgReader{mode: "image"}
+// TestCaptchaGenerateFailsClosedOnAdmissionUnavailable 守护只读端点的 fail-closed：
+// 准入失败必须 503 且不签发任何挑战，旧实现会降级到 ModeImage 照常发挑战。
+func TestCaptchaGenerateFailsClosedOnAdmissionUnavailable(t *testing.T) {
+	stub := tenantadmission.NewStubAdmission()
+	stub.SetErr(tenantadmission.UnavailableDenial())
+	r := handler.NewCaptchaRouter(captcha.NewMemoryStore(), stub)
+
+	w := captchaReq(t, r, "GET", "/api/v1/captcha", "")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "challenge") || strings.Contains(w.Body.String(), "data:image") {
+		t.Fatalf("denied captcha must not issue a challenge: %s", w.Body.String())
+	}
+	if stub.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
+	}
+}
+
+// TestCaptchaAdmissionIsRequired 说明准入是构造必需依赖：nil 在装配期 panic。
+func TestCaptchaAdmissionIsRequired(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("nil admission must panic at wiring time")
+		}
+	}()
+	_ = handler.NewCaptchaRouter(captcha.NewMemoryStore(), nil)
 }

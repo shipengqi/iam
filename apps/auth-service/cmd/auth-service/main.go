@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -67,20 +66,14 @@ func main() {
 	defer rdb.Close()
 	captchas := captcha.NewRedisStore(rdb)
 	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
-	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockout.NewService(lockStore, lockout.DefaultPolicy()))
+	// 租户准入深模块：地域判定 + version 对账 + 30s TTL + fail-closed 全部收在一处。
+	// 它是全进程唯一的准入实例：四条认证链路、captcha/public 只读路由与 gRPC 共用。
+	// 必须先于任何消费者构造——消费者不接受 nil 准入（装配错误启动期 panic）。
+	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0)
+	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas,
+		lockout.NewService(lockStore, lockout.DefaultPolicy()), admission)
 	// 点选验证码：登录请求携带坐标时由服务端口径统一校验。
 	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
-	// 租户准入深模块：地域判定 + version 对账 + 30s TTL + fail-closed 全部收在一处。
-	// 四条认证链路与 captcha/public 只读路由共用同一个 Service 实例。
-	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), os.Getenv("AUTH_REGION"), 0)
-	configReader := usecase.NewGormConfigReader(store)
-	authUC.SetAdmission(admission)
-	if v := os.Getenv("CAPTCHA_AFTER"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
-			authUC.SetCaptchaAfter(n)
-		}
-	}
 
 	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
 	revocations := oidc.NewRedisRevocationStore(rdb)
@@ -104,9 +97,8 @@ func main() {
 		os.Exit(1)
 	}
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
-	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewRefreshStore(one, credRevocation, revocations), keys)
-	// 企业定制 claims 与准入判定共用同一条 seam。
-	flow.SetAdmission(admission)
+	// 企业定制 claims 与准入判定共用同一条 seam：签发前必须先准入。
+	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewRefreshStore(one, credRevocation, revocations), keys, admission)
 	keys.SetRevocationStore(revocations)
 
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
@@ -115,12 +107,12 @@ func main() {
 	challengeStore := mfachallenge.NewRedisStore(rdb)
 	authUC.SetChallengeStore(challengeStore)
 	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
-	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer)
+	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer, admission)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
-	oidcRouter.SetSSO(sessionStore, configReader, sessionIss)
-	oidcRouter.SetAdmission(admission)
+	// 租户策略由 sessionissue 与 ssoConfig 经同一条准入 seam 读取，不再有配置源参数。
+	oidcRouter.SetSSO(sessionStore, sessionIss)
 
 	// 邮件发送器：未配置 SMTP 时退化为 NoopMailer，本地开发与测试无需外部依赖。
 	var mailer mail.Mailer = &mail.NoopMailer{}
@@ -146,11 +138,9 @@ func main() {
 	authRouter.SetMFA(mfaManager, handler.NewMFASubject(sessionStore))
 
 	// 双模式验证码：租户 AuthPolicy.CaptchaMode 决定默认模式（image/behavior）。
-	captchaRouter := handler.NewCaptchaRouter(captchas, configReader)
-	captchaRouter.SetAdmission(admission)
+	captchaRouter := handler.NewCaptchaRouter(captchas, admission)
 	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
-	publicRouter := handler.NewPublicRouter(configReader, store)
-	publicRouter.SetAdmission(admission)
+	publicRouter := handler.NewPublicRouter(admission, store)
 	router.SetPublic(publicRouter)
 	// WebAuthn：RP 默认取 AUTH_ISSUER 的 host/origin，可由 WEBAUTHN_* 覆盖。
 	if waCfg, err := webauthn.ConfigFromIssuer(issuer); err == nil {
@@ -206,8 +196,8 @@ func main() {
 		os.Exit(1)
 	}
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
-	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), revocations)
-	authImpl.SetAdmission(admission) // 与 HTTP 链路共享同一个 Service 实例
+	// 与 HTTP 链路共享同一个 Service 实例：准入不再可选，pv 也只有一个来源。
+	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)

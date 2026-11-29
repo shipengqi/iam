@@ -2,7 +2,6 @@ package grpcserver
 
 import (
 	"context"
-	"errors"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -21,30 +20,6 @@ func NewGormStateReader(store *db.Store) *GormStateReader {
 }
 
 var _ StateReader = (*GormStateReader)(nil)
-
-func (r *GormStateReader) PolicyVersion(ctx context.Context, tenantID string) (int64, error) {
-	if r.store == nil || tenantID == "" {
-		return 0, errors.New("grpcserver: tenant id is required")
-	}
-	spec, err := db.System("policy-version")
-	if err != nil {
-		return 0, err
-	}
-	handle, err := r.store.Query(ctx, spec)
-	if err != nil {
-		return 0, err
-	}
-	var version int64
-	if err := handle.Model(&domain.Tenant{}).
-		Where("id = ? AND deleted_at IS NULL", tenantID).
-		Pluck("policy_version", &version).Error; err != nil {
-		return 0, err
-	}
-	if version == 0 {
-		return 1, nil // 与 domain.DefaultTenantConfig 保持一致
-	}
-	return version, nil
-}
 
 func (r *GormStateReader) UserActive(ctx context.Context, tenantID, userID string) (bool, error) {
 	if r.store == nil || tenantID == "" || userID == "" {
@@ -120,4 +95,3 @@ func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID str
 	}
 	return codes, nil
 }
-

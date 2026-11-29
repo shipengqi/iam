@@ -35,22 +35,29 @@ func (c *memClients) GetByClientID(ctx context.Context, tenantID, clientID strin
 	return nil, errors.New("not found")
 }
 
+// newOIDCRouter 用默认放行的准入桩装配路由。
 func newOIDCRouter() (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
+	return newOIDCRouterWithAdmission(tenantadmission.NewStubAdmission())
+}
+
+// newOIDCRouterWithAdmission 用给定准入实现装配路由。
+// admission 是构造必需依赖，因此「事后替换准入」的测试写法必须改为重建路由器。
+func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
 	store := newMemStore()
 	addUser(store, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(store, store, caps, lock)
+	uc := usecase.NewAuthUsecase(store, store, caps, lock, adm)
 
 	km := oidc.NewKeyManager("https://auth.example.com")
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
 
 	cl := &handler.Client{
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "测试应用",
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com"), cl, km
+	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm), cl, km
 }
 
 func TestDiscovery(t *testing.T) {
@@ -217,17 +224,10 @@ func TestUserinfoRejectsBadToken(t *testing.T) {
 
 // --- SSO 测试辅助 ---
 
-type memSSOConfig struct{ cfg domain.TenantConfig }
-
-func (m *memSSOConfig) GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error) {
-	return m.cfg, nil
-}
-
 func newSSOEnabledRouter() (*handler.OIDCRouter, *sso.MemoryStore) {
 	r, _, _ := newOIDCRouter()
 	sessions := sso.NewMemoryStore()
-	cfg := domain.DefaultTenantConfig()
-	r.SetSSO(sessions, &memSSOConfig{cfg: cfg}, sessionissue.NewStub(sessions))
+	r.SetSSO(sessions, sessionissue.NewStub(sessions))
 	r.SetRevocations(oidc.NewMemoryRevocationStore())
 	return r, sessions
 }
@@ -262,11 +262,10 @@ func TestSSOLoginCreatesSession(t *testing.T) {
 }
 
 func TestSSOLoginDisabledByTenant(t *testing.T) {
-	r, _, _ := newOIDCRouter()
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
-	// 关闭 SSO 的事实现在由准入 seam 承载（sessionissue 的唯一策略来源），
-	// 兼容层 memSSOConfig 不再参与签发判定。
+	// 关闭 SSO 的事实由准入 seam 承载（sessionissue 的唯一策略来源）；
+	// 准入在构造期注入，因此这里用关闭 SSO 的准入桩重建路由。
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	sessions := sso.NewMemoryStore()
@@ -274,8 +273,8 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.SetAdmission(adm)
-	r.SetSSO(sessions, &memSSOConfig{cfg: cfg}, issuer)
+	r, _, _ := newOIDCRouterWithAdmission(adm)
+	r.SetSSO(sessions, issuer)
 
 	req := httptest.NewRequest("POST", "/api/v1/sso/login", strings.NewReader(`{"identifier":"13800000001","password":"Str0ng!Pass"}`))
 	req.Header.Set("X-Tenant-ID", "t_1")

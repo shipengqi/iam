@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 )
 
 func TestPKCE(t *testing.T) {
@@ -57,7 +58,7 @@ func TestAuthorizeAndExchange(t *testing.T) {
 	ctx := context.Background()
 	km := oidc.NewKeyManager("https://auth.example.com")
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
@@ -95,7 +96,7 @@ func TestExchangeRejectsWrongPKCE(t *testing.T) {
 	ctx := context.Background()
 	km := oidc.NewKeyManager("issuer")
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
@@ -115,7 +116,7 @@ func TestExchangeRejectsClientMismatch(t *testing.T) {
 	ctx := context.Background()
 	km := oidc.NewKeyManager("issuer")
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
@@ -134,7 +135,7 @@ func TestRefreshRotation(t *testing.T) {
 	ctx := context.Background()
 	km := oidc.NewKeyManager("issuer")
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{

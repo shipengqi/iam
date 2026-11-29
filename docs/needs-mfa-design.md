@@ -289,7 +289,7 @@ verifyMfa: async (code, challengeToken) => { await client.verifyMfa(code, challe
 classDiagram
     class AuthUsecase {
         -UserReader reader
-        -ConfigReader cfg
+        -TenantAdmission admission
         -mfachallenge.Store challenges
         +SetChallengeStore(s Store)
         +Login(ctx, LoginInput) LoginResult

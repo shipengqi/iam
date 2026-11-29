@@ -8,7 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -19,52 +18,47 @@ type CaptchaRouter struct {
 	engine    *gin.Engine
 	image     *captcha.ImageGenerator
 	behavior  *captcha.BehaviorGenerator
-	configs   usecase.ConfigReader
 	admission tenantadmission.TenantAdmission
 }
 
-func NewCaptchaRouter(store captcha.Store, configs usecase.ConfigReader) *CaptchaRouter {
+// NewCaptchaRouter 构造验证码路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
+// 与认证入口共用同一个 Service 实例，因此只读端点与登录看到的是同一份策略。
+func NewCaptchaRouter(store captcha.Store, admission tenantadmission.TenantAdmission) *CaptchaRouter {
 	ttl := captcha.DefaultTTL
 	r := &CaptchaRouter{
-		engine:   gin.New(),
-		image:    captcha.NewImageGenerator(store, ttl),
-		behavior: captcha.NewBehaviorGenerator(store, ttl),
-		configs:  configs,
+		engine:    gin.New(),
+		image:     captcha.NewImageGenerator(store, ttl),
+		behavior:  captcha.NewBehaviorGenerator(store, ttl),
+		admission: tenantadmission.MustAdmission(admission),
 	}
 	r.routes()
 	return r
 }
 
-// SetAdmission 注入租户准入 seam：只读配置路由随底层 fail-closed。
-func (r *CaptchaRouter) SetAdmission(a tenantadmission.TenantAdmission) { r.admission = a }
-
-func (r *CaptchaRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
+func (r *CaptchaRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.engine.ServeHTTP(w, req)
+}
 
 func (r *CaptchaRouter) routes() {
 	r.engine.GET("/api/v1/captcha", r.generate)
 	r.engine.POST("/api/v1/captcha/verify", r.verify)
 }
 
-func (r *CaptchaRouter) modeFor(ctx context.Context, req *http.Request) captcha.Mode {
+// modeFor 计算本次挑战的模式：前端显式指定优先，否则取已准入配置。
+//
+// 准入失败原样上抛（403/503），不再退到 ModeImage：降级会渲染出一个与租户真实
+// 策略不符的表单，而同一时刻登录本身也已 503，可用性收益是假的。
+func (r *CaptchaRouter) modeFor(ctx context.Context, req *http.Request) (captcha.Mode, error) {
 	// 前端显式指定优先
 	if m := strings.TrimSpace(req.URL.Query().Get("mode")); m != "" {
-		return captcha.ParseMode(m)
+		return captcha.ParseMode(m), nil
 	}
 	tid, _ := domain.TenantIDFromContext(ctx)
-	if r.admission != nil {
-		adm, err := r.admission.Admit(ctx, tid)
-		if err == nil {
-			return captcha.ParseMode(adm.Config().Auth.CaptchaMode)
-		}
-		// 无法确认租户状态时退到最保守的图形验证码，绝不放行行为模式。
-		return captcha.ModeImage
+	adm, err := r.admission.Admit(ctx, tid)
+	if err != nil {
+		return "", err
 	}
-	if r.configs != nil {
-		if cfg, err := r.configs.GetConfig(ctx, tid); err == nil {
-			return captcha.ParseMode(cfg.Auth.CaptchaMode)
-		}
-	}
-	return captcha.ModeImage
+	return captcha.ParseMode(adm.Config().Auth.CaptchaMode), nil
 }
 
 func (r *CaptchaRouter) generate(c *gin.Context) {
@@ -76,10 +70,13 @@ func (r *CaptchaRouter) generate(c *gin.Context) {
 		return
 	}
 	ctx = domain.WithTenant(ctx, tid)
-	mode := r.modeFor(ctx, req)
+	mode, err := r.modeFor(ctx, req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
 
 	var ch *captcha.Challenge
-	var err error
 	if mode == captcha.ModeBehavior {
 		ch, err = r.behavior.Generate()
 	} else {

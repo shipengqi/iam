@@ -27,6 +27,10 @@ import (
 type TenantAdmission interface {
 	// Admit 完成一次准入决策：新鲜度保证 -> 地域判定 -> 生成已准入上下文。
 	// tenantID 为空串表示无租户上下文：返回默认配置，地域不设限（与现状兼容）。
+	//
+	// PolicyVersion 归一化是本 interface 的契约一部分：DB 中 0（未初始化）一律
+	// 归一化为 DefaultPolicyVersion(1) 后才出现在 *Admission 上。归一化只在
+	// 实现内部发生一次，调用方不得再对 0 做任何补丁，也不需要第二个读取入口。
 	Admit(ctx context.Context, tenantID string) (*Admission, error)
 
 	// Invalidate 供变更失效使用（装配期/MQ 消费者调用；当前 auth 无 MQ 消费者）。
@@ -44,9 +48,21 @@ type Admission struct {
 }
 
 // NewAdmission 从已准入的快照构造值对象。
-// 生产路径由 Service.Admit 调用；测试/兼容层用它注入已准入配置。
+// 生产路径由 Service.Admit 调用；测试用它注入已准入配置。
 func NewAdmission(cfg domain.TenantConfig, region string, version int64) *Admission {
 	return &Admission{cfg: cfg, region: region, version: version}
+}
+
+// MustAdmission 是装配期守卫：nil 依赖属程序员写错，不是运行期可恢复条件，
+// 因此在构造函数里立即 panic（沿用 federation: session issuer is required 的既有风格）。
+//
+// 各 module 构造函数必须经过它，从而在结构上消除「准入可选 → 每处自决降级」的形状：
+// 只要实例存在，admission 一定非 nil，调用点没有 if 分支可写。
+func MustAdmission(a TenantAdmission) TenantAdmission {
+	if a == nil {
+		panic("tenantadmission: admission is required")
+	}
+	return a
 }
 
 // Config 返回已准入的租户配置。

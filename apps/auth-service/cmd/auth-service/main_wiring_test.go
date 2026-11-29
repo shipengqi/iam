@@ -63,12 +63,52 @@ func TestMainWiresSingleSessionIssuer(t *testing.T) {
 	// 四个消费方必须拿到同一个实例变量。
 	for _, pattern := range []string{
 		`authRouter\.SetMFAChallengeLogin\(\s*challengeStore\s*,\s*sessionIss\s*\)`,
-		`oidcRouter\.SetSSO\(\s*sessionStore\s*,\s*configReader\s*,\s*sessionIss\s*\)`,
+		`oidcRouter\.SetSSO\(\s*sessionStore\s*,\s*sessionIss\s*\)`,
 		`handler\.NewWebAuthnRouter\(\s*manager\s*,\s*sessionStore\s*,\s*sessionIss\s*\)`,
 		`sessionIss\s*,\s*issuer\s*,\s*samlProvider\s*\)`,
 	} {
 		if !regexp.MustCompile(pattern).MatchString(text) {
 			t.Fatalf("main.go missing session issuer wiring: %s", pattern)
+		}
+	}
+}
+
+// TestMainWiresSingleAdmissionInstance 防止 main.go 再造第二个准入实例
+// （就是已删除的 Gorm 配置读取封装那种第二个 cache / 第二个 Invalidate）：
+// 全进程只能 NewService 一次，且所有消费者拿到同一个 admission 变量。
+func TestMainWiresSingleAdmissionInstance(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+
+	if got := strings.Count(text, "tenantadmission.NewService("); got != 1 {
+		t.Fatalf("main.go must construct exactly one admission service, got %d", got)
+	}
+	for _, pattern := range []string{
+		`(?s)usecase\.NewAuthUsecase\(.*?admission\s*\)`,
+		`(?s)oidc\.NewFlow\(.*?admission\s*\)`,
+		`(?s)grpcserver\.NewServer\(.*?admission\s*[,)]`,
+		`(?s)handler\.NewCaptchaRouter\(\s*captchas\s*,\s*admission\s*\)`,
+		`(?s)handler\.NewPublicRouter\(\s*admission\s*,\s*store\s*\)`,
+		`(?s)handler\.NewOIDCRouter\(.*?admission\s*\)`,
+	} {
+		if !regexp.MustCompile(pattern).MatchString(text) {
+			t.Fatalf("main.go missing admission wiring: %s", pattern)
+		}
+	}
+	// 字符串拆开书写：这些符号必须从仓库消失，而这条源码级断言自身
+	// 不应把仓库级 grep 结果污染成假阳性。
+	for _, forbidden := range []string{
+		"Set" + "Admission(",
+		"Set" + "CaptchaAfter(",
+		"Set" + "Config" + "Reader(",
+		"CAPTCHA" + "_AFTER",
+		"New" + "Gorm" + "Config" + "Reader(",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("main.go must not contain removed wiring: %s", forbidden)
 		}
 	}
 }

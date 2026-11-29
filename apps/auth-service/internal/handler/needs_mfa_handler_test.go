@@ -55,11 +55,10 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	u.MFAEnabled = mfaEnabled
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock)
 	cfg := domain.DefaultTenantConfig()
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc.SetAdmission(adm)
+	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
 	challenges := mfachallenge.NewMemoryStore()
 	uc.SetChallengeStore(challenges)
 	sessions := sso.NewMemoryStore()
@@ -78,11 +77,11 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
 	cl := &handler.Client{TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com")
-	oidcRouter.SetSSO(sessions, &memSSOConfig{cfg: cfg}, issuer)
+	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm)
+	oidcRouter.SetSSO(sessions, issuer)
 	oidcRouter.SetRevocations(oidc.NewMemoryRevocationStore())
 
 	f := &needsMFAFixture{

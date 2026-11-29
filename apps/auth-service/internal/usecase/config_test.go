@@ -1,7 +1,6 @@
 package usecase_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
@@ -17,32 +16,23 @@ func newLockService() *lockout.Service {
 	return lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 }
 
-// setConfig 用 StubAdmission 注入已准入配置，走唯一准入 seam。
-func setConfig(t *testing.T, uc *usecase.AuthUsecase, cfg domain.TenantConfig) {
-	t.Helper()
+// ucFor 用 StubAdmission 注入已准入配置：租户策略只经唯一准入 seam 进入用例，
+// 不存在第二个配置读取 port。
+func ucFor(store *memUserStore, cfg domain.TenantConfig) *usecase.AuthUsecase {
 	adm := tenantadmission.NewStubAdmission()
-	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 0))
-	uc.SetAdmission(adm)
-}
-
-type memConfigReader struct {
-	cfg domain.TenantConfig
-}
-
-func (r *memConfigReader) GetConfig(ctx context.Context, tenantID string) (domain.TenantConfig, error) {
-	return r.cfg, nil
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	return usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), adm)
 }
 
 func TestRegisterUsesTenantPasswordPolicy(t *testing.T) {
 	store := newMemUserStore()
-	reader := &memConfigReader{cfg: domain.DefaultTenantConfig()}
+	cfg := domain.DefaultTenantConfig()
 	// 租户放宽策略：6 位、不要符号、不要大写
-	reader.cfg.Password.MinLength = 6
-	reader.cfg.Password.RequireSymbol = false
-	reader.cfg.Password.RequireUpper = false
+	cfg.Password.MinLength = 6
+	cfg.Password.RequireSymbol = false
+	cfg.Password.RequireUpper = false
 
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	setConfig(t, uc, reader.cfg)
+	uc := ucFor(store, cfg)
 
 	u, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "lowercase1"})
 	if err != nil {
@@ -55,12 +45,11 @@ func TestRegisterUsesTenantPasswordPolicy(t *testing.T) {
 
 func TestRegisterUsesStrictTenantPasswordPolicy(t *testing.T) {
 	store := newMemUserStore()
-	reader := &memConfigReader{cfg: domain.DefaultTenantConfig()}
-	reader.cfg.Password.MinLength = 12
-	reader.cfg.Password.RequireSymbol = true
+	cfg := domain.DefaultTenantConfig()
+	cfg.Password.MinLength = 12
+	cfg.Password.RequireSymbol = true
 
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	setConfig(t, uc, reader.cfg)
+	uc := ucFor(store, cfg)
 
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	if err == nil {
@@ -74,11 +63,10 @@ func TestRegisterUsesStrictTenantPasswordPolicy(t *testing.T) {
 
 func TestRegisterDisabledByTenant(t *testing.T) {
 	store := newMemUserStore()
-	reader := &memConfigReader{cfg: domain.DefaultTenantConfig()}
-	reader.cfg.Auth.AllowRegister = false
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.AllowRegister = false
 
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	setConfig(t, uc, reader.cfg)
+	uc := ucFor(store, cfg)
 
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -90,11 +78,10 @@ func TestRegisterDisabledByTenant(t *testing.T) {
 func TestLoginUsesTenantCaptchaPolicy(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	reader := &memConfigReader{cfg: domain.DefaultTenantConfig()}
-	reader.cfg.Login.CaptchaAfter = 1 // 租户要求 1 次失败后就要验证码
+	cfg := domain.DefaultTenantConfig()
+	cfg.Login.CaptchaAfter = 1 // 租户要求 1 次失败后就要验证码
 
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService())
-	setConfig(t, uc, reader.cfg)
+	uc := ucFor(store, cfg)
 	ctx := authCtx()
 
 	uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})

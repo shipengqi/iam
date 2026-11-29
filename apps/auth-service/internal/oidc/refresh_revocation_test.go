@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -155,7 +156,7 @@ func TestFlowRefreshPreserves503(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh := newRefreshStoreForTest(errRevocationReader{}, nil)
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km, tenantadmission.NewStubAdmission())
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}

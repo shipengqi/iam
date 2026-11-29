@@ -82,13 +82,19 @@ func activeUser(id, email string, password string) *domain.User {
 }
 
 func newTestService(users *testUsers) (*Service, *mail.NoopMailer, *MemoryStore, *platformcred.MemorySink) {
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
+	return newTestServiceWithAdmission(users, adm)
+}
+
+// newTestServiceWithAdmission 用给定准入实现构造服务：admission 是构造必需依赖，
+// 不再有可选注入 setter。
+func newTestServiceWithAdmission(users *testUsers, admission tenantadmission.TenantAdmission) (*Service, *mail.NoopMailer, *MemoryStore, *platformcred.MemorySink) {
 	mailer := &mail.NoopMailer{}
 	store := NewMemoryStore()
-	adm := tenantadmission.NewStubAdmission()
-	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0))
 	sink := platformcred.NewMemorySink()
 	revocation := platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)
-	svc := NewService(users, users, store, mailer, adm, revocation, "http://localhost:5173")
+	svc := NewService(users, users, store, mailer, admission, revocation, "http://localhost:5173")
 	return svc, mailer, store, sink
 }
 
@@ -228,10 +234,9 @@ func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
 	users := newTestUsers()
 	u := activeUser("u1", "alice@example.com", "Old!Pass123")
 	users.add(u)
-	svc, _, _, sink := newTestService(users)
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	svc.SetAdmission(stub)
+	svc, _, _, sink := newTestServiceWithAdmission(users, stub)
 
 	ctx := domain.WithTenant(context.Background(), "t1")
 	token := extractToken(t, svc, ctx)
@@ -254,12 +259,11 @@ func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
 func TestResetUsesAdmittedPasswordPolicy(t *testing.T) {
 	users := newTestUsers()
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
-	svc, _, _, _ := newTestService(users)
 	cfg := domain.DefaultTenantConfig()
 	cfg.Password.MinLength = 16
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 3))
-	svc.SetAdmission(stub)
+	svc, _, _, _ := newTestServiceWithAdmission(users, stub)
 
 	ctx := domain.WithTenant(context.Background(), "t1")
 	token := extractToken(t, svc, ctx)

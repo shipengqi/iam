@@ -40,8 +40,7 @@ func TestFlowInjectsTenantCustomClaims(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.CustomClaims = map[string]string{"department": "sales"}
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "cn-north-1", 4))
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
-	flow.SetAdmission(stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
@@ -76,8 +75,7 @@ func TestFlowDeniesCrossRegionBeforeSigning(t *testing.T) {
 	km := newSigningKeys(t, nil)
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km)
-	flow.SetAdmission(stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
@@ -109,8 +107,7 @@ func TestFlowRefreshDeniedByAdmission(t *testing.T) {
 	}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km)
-	flow.SetAdmission(stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km, stub)
 
 	tokens, err := flow.Refresh(ctx, "old-token")
 	api, ok := err.(*response.APIError)
