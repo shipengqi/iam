@@ -334,6 +334,8 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - ABAC 策略 CRUD 与组织树 Create/Update/RewritePaths/Delete 成功后发布 `mq.EventPolicyChanged`；admin 实例订阅后调用 `Enforcer.Invalidate(tenantID)`，实现多实例缓存同步。发布失败只告警，不阻断主流程。
 - Helm 配置新增 `policyCacheTTLSeconds` / `adminInstanceID`。
 - 测试：TTL 过期自动重载、MQ 事件触发快照失效；全量回归通过。
+- **统一失效 seam（2026-11-29，架构评审 C5）**：`apps/admin-apiserver/internal/auth/snapshot_freshness.go` 新增 `SnapshotFreshness`——一个 `Invalidate(tenantID)` 驱动 N 个已注册快照 adapter（Enforcer / ABAC 等）。`StartPolicyInvalidator` 改为面向 `SnapshotInvalidator` 接口（单个 Enforcer 仍是一个合法 adapter，签名源码兼容），ABAC CRUD 的本地失效也经同一 seam（经 `WithSnapshotFreshness` 注入）。 locality：一个事件 → 一个 seam → 所有快照；三重保证不变（MQ 驱动 seam，各快照自身的 version 对账与 TTL 过期仍在 implementation 内兜底）。
+- **ConfigReader 失效的现状与边界**：`auth-service/internal/usecase.GormConfigReader.Invalidate` 目前无 MQ 消费者调用；因 `ARCHITECTURE.md` §6.3 要求 auth-service 保持无状态以便 HPA 水平扩展（评审明确「不重开 §6.3」），本次**未**给 auth-service 接 MQ 订阅，其 L1 配置缓存的及时性仍由每次读取的 `policy_version` 对账 + 30s TTL 兜底保证。若未来决定让 auth 实例消费 `policy.changed`，只需把 ConfigReader 注册为 `SnapshotFreshness` 的 adapter，无需改动失效逻辑。
 
 ### 4.16 已完成：M4 运营分析基础（2026-11-28）
 

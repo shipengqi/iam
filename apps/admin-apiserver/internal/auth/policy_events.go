@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/platform/mq"
-	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 // PolicyTopic 是策略变更广播主题；worker 不订阅该主题，避免与审计/通知消费者混淆。
@@ -42,10 +41,12 @@ func (p *PolicyEventPublisher) Publish(ctx context.Context, tenantID string, aff
 	})
 }
 
-// StartPolicyInvalidator 订阅策略变更并在本实例失效 RBAC/ABAC 快照。
+// StartPolicyInvalidator 订阅策略变更，经统一 SnapshotFreshness seam 失效本实例所有快照。
+// target 只需满足 SnapshotInvalidator——单个 Enforcer 是一个 adapter，
+// 聚合了 Enforcer + ABAC 等的 SnapshotFreshness 也是一个 adapter。
 // 使用独立消费组，每个 admin 实例都会收到（fan-out），与 worker 的审计/通知组隔离。
-func StartPolicyInvalidator(ctx context.Context, queue mq.Queue, engine *rbac.Enforcer, group string) error {
-	if queue == nil || engine == nil {
+func StartPolicyInvalidator(ctx context.Context, queue mq.Queue, target SnapshotInvalidator, group string) error {
+	if queue == nil || target == nil {
 		return nil
 	}
 	if group == "" {
@@ -55,7 +56,7 @@ func StartPolicyInvalidator(ctx context.Context, queue mq.Queue, engine *rbac.En
 		if event.Type != mq.EventPolicyChanged || event.TenantID == "" {
 			return nil
 		}
-		engine.Invalidate(event.TenantID)
+		target.Invalidate(event.TenantID)
 		slog.Info("policy snapshot invalidated", "tenant", event.TenantID, "event", event.ID)
 		return nil
 	})

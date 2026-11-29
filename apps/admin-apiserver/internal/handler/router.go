@@ -27,6 +27,7 @@ type Router struct {
 	abacRepo     repository.ABACPolicyRepository
 	abacEngine   *rbac.Enforcer
 	policyEvents *adminauth.PolicyEventPublisher
+	freshness    *adminauth.SnapshotFreshness
 	analyticsSvc *service.AnalyticsService
 }
 
@@ -66,6 +67,12 @@ func WithABAC(repo repository.ABACPolicyRepository, engine *rbac.Enforcer) Route
 // WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
 func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
 	return func(r *Router) { r.policyEvents = publisher }
+}
+
+// WithSnapshotFreshness 注入统一的快照失效 seam，让本地快照失效与 MQ 广播
+// 都经过同一处；未注入时 invalidateABAC 退化为直接失效引擎（向后兼容测试）。
+func WithSnapshotFreshness(f *adminauth.SnapshotFreshness) RouterOption {
+	return func(r *Router) { r.freshness = f }
 }
 
 // WithAnalytics 启用租户运营概览端点。

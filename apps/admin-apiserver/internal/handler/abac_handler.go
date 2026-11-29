@@ -55,7 +55,11 @@ func (r *Router) invalidateABAC(tenantID string, affected ...string) {
 	if tenantID == "" {
 		return
 	}
-	if r.abacEngine != nil {
+	// 本地快照失效经统一 seam；freshness 聚合了 Enforcer/ABAC 等所有 adapter。
+	// 未注入时回退到直接失效引擎，保持测试与旧装配行为。
+	if r.freshness != nil {
+		r.freshness.Invalidate(tenantID)
+	} else if r.abacEngine != nil {
 		r.abacEngine.Invalidate(tenantID)
 	}
 	if r.policyEvents != nil {

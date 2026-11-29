@@ -97,7 +97,10 @@ func main() {
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	cacheTTL := time.Duration(internalauth.EnvInt("POLICY_CACHE_TTL_SECONDS", 30)) * time.Second
 	authEngine := iamrbac.NewWithTTL(policyStore, cacheTTL)
-	if err := internalauth.StartPolicyInvalidator(subCtx, queue, authEngine, env("ADMIN_INSTANCE_ID", "iam-admin")); err != nil {
+	// 统一快照失效 seam：MQ 事件与本地 CRUD 都经此驱动所有已注册快照 adapter。
+	// 各快照自身的 version 对账与 TTL 过期仍留在 implementation 内兜底。
+	freshness := internalauth.NewSnapshotFreshness(authEngine)
+	if err := internalauth.StartPolicyInvalidator(subCtx, queue, freshness, env("ADMIN_INSTANCE_ID", "iam-admin")); err != nil {
 		logger.Warn("subscribe policy events failed", "error", err)
 	}
 	policyEvents := internalauth.NewPolicyEventPublisher(queue)
@@ -108,6 +111,7 @@ func main() {
 		handler.WithAuth(authClient),
 		handler.WithABAC(abacRepo, authEngine),
 		handler.WithPolicyEvents(policyEvents),
+		handler.WithSnapshotFreshness(freshness),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)
