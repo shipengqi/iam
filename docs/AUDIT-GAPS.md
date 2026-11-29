@@ -89,11 +89,13 @@
 - **影响**：改角色路径不存在（且无角色写端点）。
 - **落地情况**：明确语义——用户状态靠 `UserActive` DB 直读即时生效、角色变更靠 `policy` 主题 + 版本对账，`user` 事件当前无消费者，仅作未来扩展点；`user_events.go` 加注释，`ARCHITECTURE.md` §6.3 标注"该条由 DB 直读 + policy 失效替代"。保留发布端（未来审计/会话清理可用），不留误导。
 
-### P1-6 浏览器端 SDK 缺少 HTTP 鉴权通道 【待实现】
+### P1-6 浏览器端 SDK 缺少 HTTP 鉴权通道 【✅ 已完成 2026-11-29】
 
 - **来源**：P0-2 拆出的第二阶段。JS/React SDK 运行在浏览器，无法直接调 gRPC；当前 auth-service 无 HTTP introspect/authorize 端点。
 - **影响**：前端 app 无法复用 auth-service 的集中鉴权决策。
-- **验收标准**：auth-service 暴露受控的 HTTP `POST /api/v1/introspect`（token + resource + action → allowed/身份/角色），明确谁能调用（网关白名单或 mTLS）、配 CORS（P2-6）与限流（P2-3）；JS/React SDK 封装该端点；安全评审后上线。
+- **落地情况**：auth-service `POST /api/v1/introspect` 经 `SetIntrospector` 注入本进程 `grpcserver.Server`，**与 gRPC Authorize 共用同一决策器**（无逻辑分叉）；复用 token 限流（token scope）+ CORS 白名单（P2-3/P2-6）。JS SDK `IAMClient.introspect()` 封装（Bearer + X-Tenant-ID，请求体无 user_id）；React 层可直接用 IAMClient，不重复封装。
+- **验收结果**：handler 5 条（入参透传/校验/401 vs 200 拒绝/未装配 503）+ 真决策器端到端；JS SDK 3 条（契约/无伪造字段/错误语义）；反向验证 HTTP 不传 token 后变红并撤销。typecheck + 7 用例全绿。
+- **边界**：调用方鉴权（谁能调 introspect）由网关白名单 / mTLS 承担，应用内不另做；浏览器场景必须配 CORS 白名单。
 
 ---
 
@@ -153,7 +155,7 @@
 3. **P0-2** SDK Authorize —— Go SDK + 示例 ✅；浏览器端拆为 P1-6
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
 5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
-6. **P1-6** HTTP introspect + JS/React SDK（依赖 P2-3/P2-6 的安全基础）
+6. ~~**P1-6** HTTP introspect + JS SDK~~ ✅（依赖的 P2-3/P2-6 已完成）
 7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅；**P2-1/P2-2/P2-4/P2-7/P2-9** 剩余
 8. **P2-8、P2-10** 需决策项，按结论调整
 

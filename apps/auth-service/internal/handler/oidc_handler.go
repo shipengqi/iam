@@ -35,19 +35,20 @@ type ClientReader interface {
 
 // OIDCRouter 注册 OIDC Provider 端点。
 type OIDCRouter struct {
-	engine      *gin.Engine
-	flow        *oidc.Flow
-	keys        *oidc.KeyManager
-	clients     ClientReader
-	auth        *usecase.AuthUsecase
-	issuer      string
-	sessions    sso.Store // 可选：未注入时 authorize 退化为账密直接认证
-	admission   tenantadmission.TenantAdmission
-	revocations oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
-	revocation  platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
-	subject     *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
-	sessionIss  *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
-	limiter     *ratelimit.Limiter
+	engine       *gin.Engine
+	flow         *oidc.Flow
+	keys         *oidc.KeyManager
+	clients      ClientReader
+	auth         *usecase.AuthUsecase
+	issuer       string
+	sessions     sso.Store // 可选：未注入时 authorize 退化为账密直接认证
+	admission    tenantadmission.TenantAdmission
+	revocations  oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
+	revocation   platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
+	subject      *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
+	sessionIss   *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
+	limiter      *ratelimit.Limiter
+	introspector Introspector
 }
 
 // NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
@@ -106,6 +107,12 @@ func (r *OIDCRouter) routes() {
 	}
 	r.engine.POST("/oauth2/token", tokenLimit, r.token)
 	r.engine.POST("/oauth2/revoke", r.revokeToken)
+	// 浏览器端集中鉴权入口：限流后用同一决策器（与 gRPC Authorize 共用逻辑）。
+	var introspectLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
+	if r.limiter != nil {
+		introspectLimit = r.limiter.Middleware("token")
+	}
+	r.engine.POST("/api/v1/introspect", introspectLimit, r.introspect)
 	r.engine.GET("/oauth2/userinfo", r.userinfo)
 	// SSO 端点
 	r.engine.POST("/api/v1/sso/login", r.ssoLogin)
