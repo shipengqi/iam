@@ -21,16 +21,14 @@
 - **验收结果**：内存替身单测 3 条（跨实例共享、幂等、非法 PEM fail-closed）+ 双库真库 `GormKeyStoreCrossInstance`（A 签发 → B 验签、重载不轮换）；反向验证"不导入已有 key"后跨实例用例变红并撤销。PG + MySQL 均通过。
 - **剩余**：密钥轮换的 MQ 广播未做（当前轮换需重启实例加载新 active key）——低频运维操作，纳入 P1 后续。
 
-### P0-2 SDK 不暴露 Authorize，「所有 app 走 auth-service」无载体 【待实现】
+### P0-2 SDK 不暴露 Authorize，「所有 app 走 auth-service」无载体 【部分完成 2026-11-29：Go SDK + 示例】
 
 - **设计依据**：ARCHITECTURE §3「所有 app 的鉴权入口」、§11「JS/React/Go SDK，Go SDK 本地 JWKS 校验 + introspection + tenant/org context」。
 - **现状**：`packages/go/sdk/client.go:44-169` 只有 `New/Discovery/AuthCodeURL/Exchange/Userinfo/Refresh`；`packages/sdk-js/src/index.ts:76-219` 与 `packages/sdk-react/src/index.ts` 只有 `authorizeURL`，无 introspect/鉴权。唯一 Authorize 调用方是 admin（`internal/auth/middleware.go:65`）。`packages/go/sdk/doc.go` 声称的能力未实现。
 - **影响**：「其他 apps 也跳 auth-service 鉴权」没有可复用客户端；仓库无示例业务 app 跑通完整闭环。
-- **验收标准**：
-  1. Go SDK 加 `Authorize(ctx, token, resource, action, orgID, attrs)` 与 `ValidateToken`，走 gRPC（可配 TLS）；
-  2. JS/React SDK 加等价 HTTP 网关封装（若网关未暴露 gRPC，则先定义 HTTP 代理端点契约）；
-  3. doc.go 与实际导出对齐；
-  4. 一个最小示例（scripts/ 或 apps/ 下 demo）展示「跳登录页 → code 换 token → 业务请求 Authorize 放行/拒绝」闭环。
+- **已落地（Go 服务端 app）**：`packages/go/sdk/authorizer.go` 新增 `Authorizer` + 最小 `AuthRPC` seam，`Authorize/ValidateToken` 经 gRPC 委托 auth-service；`WithOrgID/WithAttrs` option；可选 TLS/mTLS，`doc.go` 与实际导出对齐（明确本地 JWKS 验签仍未实现）；`examples/sdk-authorize/` 最小示例展示业务 app 用 token + 资源模板调用鉴权（已加入 go.work 并编译通过）。
+- **验收结果**：SDK 单测 5 条（token/路由透传、校验失败不 RPC、策略拒绝干净 false、传输错误显式返回、缺地址构造失败）+ 跨模块端到端 `TestSDKAuthorizerAgainstRealServer`（SDK 客户端连真实 gRPC server，验证身份/判定/角色/org/attrs 全链路）；反向验证 SDK 丢 token 后变红并撤销。
+- **剩余（拆为独立项 P1-6）**：JS/React SDK 无法直接调 gRPC，需 auth-service 新增 HTTP introspect/authorize 端点 + CORS + 限流后才能封装。新增认证面需明确安全模型（谁能调），与 P2-3/P2-6 耦合，单独排期。
 
 ### P0-3 superadmin 语义与设计冲突，且引导路径自相矛盾 【✅ 已完成 2026-11-29：方案 A】
 
@@ -86,6 +84,12 @@
 - **影响**：改角色路径不存在（且无角色写端点）。
 - **验收标准**：明确是否需要订阅——若用户状态坚持 DB 直读，则文档删掉该条或标注"由 DB 直读替代"；不要留半截链路。
 
+### P1-6 浏览器端 SDK 缺少 HTTP 鉴权通道 【待实现】
+
+- **来源**：P0-2 拆出的第二阶段。JS/React SDK 运行在浏览器，无法直接调 gRPC；当前 auth-service 无 HTTP introspect/authorize 端点。
+- **影响**：前端 app 无法复用 auth-service 的集中鉴权决策。
+- **验收标准**：auth-service 暴露受控的 HTTP `POST /api/v1/introspect`（token + resource + action → allowed/身份/角色），明确谁能调用（网关白名单或 mTLS）、配 CORS（P2-6）与限流（P2-3）；JS/React SDK 封装该端点；安全评审后上线。
+
 ---
 
 ## P2 — 规范与工程缺口
@@ -135,13 +139,14 @@
 
 ## 实现顺序
 
-1. **P0-1** JWKS 持久化（水平扩展前提）
-2. **P0-3** superadmin 语义（需先拍板方案 A/B）
-3. **P0-2** SDK Authorize
+1. ~~**P0-1** JWKS 持久化~~ ✅ 已完成（`c6df5c6`）
+2. ~~**P0-3** superadmin 语义~~ ✅ 已完成方案 A（`743c348`）
+3. **P0-2** SDK Authorize —— Go SDK + 示例 ✅；浏览器端拆为 P1-6
 4. **P1-1 ~ P1-5** 策略同步机制
 5. **P2-5** 角色写端点（解锁 P1-1 的真实触发）
-6. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
-7. **P2-8、P2-10** 需决策项，按结论调整
+6. **P1-6** HTTP introspect + JS/React SDK（依赖 P2-3/P2-6 的安全基础）
+7. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
+8. **P2-8、P2-10** 需决策项，按结论调整
 
 ## 已验证符合设计、无需改动
 

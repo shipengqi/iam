@@ -5,6 +5,7 @@ use (
 	./apps/auth-service
 	./apps/worker
 	./packages/cli
+	./examples/sdk-authorize
 	./packages/go/domain
 	./packages/go/notify
 	./packages/go/platform

@@ -324,7 +324,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 
 `iamctl` 支持配置即代码：租户把品牌配置纳入自己仓库，GitOps 管理。
 
-> **实现偏离（2026-11-29 全局审查，详见 `AUDIT-GAPS.md` P0-2）**：上表是目标能力清单。当前 Go SDK 仅实现 `AuthCodeURL/Exchange/Userinfo/Refresh`，**未暴露 Authorize / introspection / JWKS 校验**；JS/React SDK 只到 `authorizeURL`。三个 SDK 都不具备"业务 app 调 auth-service 鉴权"的能力，§3「所有 app 的鉴权入口」在 SDK 层尚未贯通。
+> **实现偏离（2026-11-29 全局审查与修复，详见 `AUDIT-GAPS.md` P0-2 / P1-6）**：上表是目标能力清单。Go SDK 已补 `Authorizer`（gRPC `Authorize`/`ValidateToken`，可选 mTLS）与 `examples/sdk-authorize` 示例，§3 在**服务端 app** 层已贯通。仍未实现：本地 JWKS 验签中间件、introspection；JS/React SDK 因浏览器无法直连 gRPC，需 HTTP introspect 端点（P1-6）+ CORS（P2-6）+ 限流（P2-3）后才能封装，前端层尚未贯通。
 
 ---
 
