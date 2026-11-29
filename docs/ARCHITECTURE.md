@@ -214,6 +214,8 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 **用户状态不进策略快照**：`UserActive` 始终走 `StateReader` 的 DB 直读（auth-service 自有 `users` 表），保留"停用立即生效"这一已端到端验证的保证——它是认证状态，不是策略，不随策略内存化退化为最终一致。
 
+**设计第 6 条「用户变更发事件清缓存」的实现偏离（2026-11-29 审查澄清）**：admin 仍发布 `user` 主题事件，但 auth-service 不订阅——用户状态靠 DB 直读即时生效、角色变更靠 `policy` 主题 + 版本对账，该事件当前无消费者，仅作未来扩展点（见 `AUDIT-GAPS.md` P1-5）。这条设计要求实际由「DB 直读 + policy 失效」替代，而非 MQ user 事件。
+
 **已知偏差（实现与设计文档的差异，明确记录）**：
 
 - `policy_version` 实际只在租户地域变更与 `TenantConfig` 更新时递增；角色绑定 / 权限 / 组织树变更**不递增**（也无角色写端点）。因此第 2/5 条的"版本对账"对 RBAC 策略变更**不生效**，策略快照的兜底是自身 TTL（30s）+ MQ 失效，而非 version 对账。租户配置的版本对账仍有效（`tenantadmission`）。

@@ -9,8 +9,12 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
 
-// UserEventTopic 是用户变更广播主题。停用/删除/改绑后其他实例据此清会话；
-// 与 policy / audit / notification 主题隔离，避免消费者误收。
+// UserEventTopic 是用户变更广播主题。
+//
+// 当前语义（2026-11-29 审查澄清）：auth-service 不订阅本主题，用户状态即时生效
+// 不依赖它——ValidateToken 每次从 DB 直读 UserActive，角色变更走 policy 主题
+// + version 对账。本事件目前仅作未来审计/跨实例会话清理的扩展点（无消费者）。
+// 不要把它当作用户状态生效的链路，见 ARCHITECTURE §6.3 / AUDIT-GAPS P1-5。
 const UserEventTopic = "user"
 
 // ErrUserEventUnavailable 表示发布器未正确接线（queue 为空）。

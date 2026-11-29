@@ -2,12 +2,15 @@ package policysnapshot
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"gorm.io/gorm"
 )
 
@@ -127,6 +130,43 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (int, error) {
 		slog.Info("policy snapshot reconciled", "tenant", tenantID, "version", dbVersion)
 	}
 	return reloaded, nil
+}
+
+// HandlePolicyEvent 处理 MQ policy.changed：按消息版本与本地基线比较，
+// 本地已是更新版本则跳过重载（避免变更风暴下重复全量重载）；否则失效+重载。
+// 消息无 version（旧版 payload）时保守重载。
+func (r *Reconciler) HandlePolicyEvent(ctx context.Context, ev mq.Event) error {
+	if ev.Type != mq.EventPolicyChanged || ev.TenantID == "" {
+		return nil
+	}
+	var payload mq.PolicyChangedPayload
+	msgVersion := int64(0)
+	if len(ev.Payload) > 0 {
+		if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+			return fmt.Errorf("policy event payload: %w", err)
+		}
+		msgVersion = payload.Version
+	}
+	r.mu.Lock()
+	known, ok := r.versions[ev.TenantID]
+	r.mu.Unlock()
+	if ok && msgVersion > 0 && msgVersion <= known {
+		// 本地已加载同等或更新版本（对账或更早消息已生效），跳过。
+		return nil
+	}
+	r.snapshot.Invalidate(ev.TenantID)
+	if err := r.snapshot.EnsureLoaded(ctx, ev.TenantID); err != nil {
+		return err
+	}
+	// 重载成功后，基线取本地 DB 的真实版本（消息版本可能滞后）。
+	dbVersion, err := r.source.LoadVersion(ctx, ev.TenantID)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.versions[ev.TenantID] = dbVersion
+	r.mu.Unlock()
+	return nil
 }
 
 // Start 启动后台对账循环；返回的 stop 函数用于优雅关闭。

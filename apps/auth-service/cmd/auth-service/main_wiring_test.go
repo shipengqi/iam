@@ -126,8 +126,7 @@ func TestMainWiresPolicySnapshot(t *testing.T) {
 		`policysnapshot\.NewGormSource\(`,
 		`SetPolicyChecker\(policySnapshots\)`,
 		`queue\.Subscribe\([^\n]*"policy"`,
-		`policySnapshots\.Invalidate\(`,
-		`mq\.EventPolicyChanged`,
+		`reconciler\.HandlePolicyEvent\(`,
 	} {
 		if !regexp.MustCompile(pattern).MatchString(text) {
 			t.Fatalf("main.go missing policy snapshot wiring: %s", pattern)
@@ -174,5 +173,18 @@ func TestMainWiresPolicyWarmupAndReconcile(t *testing.T) {
 		if !regexp.MustCompile(pattern).MatchString(text) {
 			t.Fatalf("main.go missing warmup/reconcile wiring: %s", pattern)
 		}
+	}
+}
+
+// TestMainWiresMQToReconciler 防止 MQ 消费回退到无版本判断的直接 Invalidate：
+// 那样变更风暴下会重复全量重载同一租户策略。
+func TestMainWiresMQToReconciler(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+	if !regexp.MustCompile(`reconciler\.HandlePolicyEvent\(eventCtx, ev\)`).MatchString(text) {
+		t.Fatal("main.go must route policy events through reconciler (version-aware)")
 	}
 }

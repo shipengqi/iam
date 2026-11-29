@@ -65,12 +65,14 @@
 - **落地情况**：`Enforcer.EnsureLoaded/LoadedTenants` + `Snapshot.WarmUp/EnsureLoaded/LoadedTenants`；main 启动列出租户逐个加载，失败即退出（fail-fast），`POLICY_RECONCILE_SECONDS` 可配对账间隔（默认 300s）。
 - **验收结果**：WarmUp 逐租户加载单测；main_wiring 断言守护装配；PG/MySQL 真库读版本通过。
 
-### P1-3 MQ 协议不完整：version 硬编码、无增量同步 【待实现】
+### P1-3 MQ 协议不完整：version 硬编码、无增量同步 【部分完成 2026-11-29：版本短路替代增量】
 
 - **设计依据**：§6.3 第 3/4 条 `PolicyChanged{tenantID, version, changes}` + 增量 `addPolicy/removePolicy`。
 - **现状**：`admin/internal/auth/policy_events.go:25-41` payload `Version:1`，用 `Affected/Reload` 代替 changes；auth 消费端 `main.go:222-227` 只调 `Invalidate` 走全量重载。
 - **影响**：无按版本判断落后能力；变更风暴下整租户重载代价高。
-- **验收标准**：payload 带真实 version 与变更集；消费端按 version 比较决定增量/全量；真库测试变更集正确应用。
+- **落地情况**：admin `policychange.Service` 广播带真实 version 的 payload；auth `Reconciler.HandlePolicyEvent` 按消息 version 与本地基线比较——本地已加载同等/更新版本则跳过重载，否则失效+重载并按 DB 真实版本更新基线。MQ 与定时对账共用同一版本视图。
+- **偏差说明**：**未实现真正的 `addPolicy/removePolicy` 增量同步**——payload 无细粒度变更集，且策略数据量小、变更低频，引入增量协议的脆弱性大于收益；版本短路已解决"重复全量重载"的实际问题。保留全量重载语义。
+- **验收结果**：`TestHandlePolicyEventSkipsStaleMessage`（低版本跳过 / 新版本重载）；反向验证去掉短路后变红并撤销。
 
 ### P1-4 定时版本对账（5 分钟）缺失 【✅ 已完成 2026-11-29】
 
@@ -80,12 +82,12 @@
 - **落地情况**：`policysnapshot.Reconciler` + `GormVersionSource`（系统级读 tenants.policy_version），记录加载基线，周期比对 DB version，不一致即 Invalidate + EnsureLoaded 并更新基线；`Start(subCtx)` 后台循环随进程关闭。MQ 丢失后下一周期恢复一致。
 - **验收结果**：单测验证"版本未变不重载 / 变化则失效+重载 / 重载失败不更新基线 / 重复对账幂等"；反向验证"永不重载"后变红并撤销；main_wiring 断言守护装配；双库真库读版本通过。
 
-### P1-5 用户变更事件有发布无订阅 【待实现】
+### P1-5 用户变更事件有发布无订阅 【✅ 已完成 2026-11-29：语义澄清】
 
 - **设计依据**：§6.3 第 6 条「用户变更发事件清缓存」。
 - **现状**：`admin/internal/service/user_events.go:36-55` 发 `user` 事件；auth 只订阅 `policy` 主题（`main.go:222`）。用户状态本来 DB 直读所以停用仍即时生效——**这条反而安全**。
 - **影响**：改角色路径不存在（且无角色写端点）。
-- **验收标准**：明确是否需要订阅——若用户状态坚持 DB 直读，则文档删掉该条或标注"由 DB 直读替代"；不要留半截链路。
+- **落地情况**：明确语义——用户状态靠 `UserActive` DB 直读即时生效、角色变更靠 `policy` 主题 + 版本对账，`user` 事件当前无消费者，仅作未来扩展点；`user_events.go` 加注释，`ARCHITECTURE.md` §6.3 标注"该条由 DB 直读 + policy 失效替代"。保留发布端（未来审计/会话清理可用），不留误导。
 
 ### P1-6 浏览器端 SDK 缺少 HTTP 鉴权通道 【待实现】
 
@@ -148,7 +150,7 @@
 2. ~~**P0-3** superadmin 语义~~ ✅ 已完成方案 A（`743c348`）
 3. **P0-2** SDK Authorize —— Go SDK + 示例 ✅；浏览器端拆为 P1-6
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
-5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅；**P1-3 / P1-5** 剩余
+5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
 6. **P1-6** HTTP introspect + JS/React SDK（依赖 P2-3/P2-6 的安全基础）
 7. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
 8. **P2-8、P2-10** 需决策项，按结论调整

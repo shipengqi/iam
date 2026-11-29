@@ -253,11 +253,9 @@ func main() {
 	subCtx, subCancel := context.WithCancel(context.Background())
 	defer subCancel()
 	reconciler.Start(subCtx)
-	if err := queue.Subscribe(subCtx, "policy", env("AUTH_INSTANCE_ID", "iam-auth"), func(_ context.Context, ev mq.Event) error {
-		if ev.Type == mq.EventPolicyChanged && ev.TenantID != "" {
-			policySnapshots.Invalidate(ev.TenantID)
-		}
-		return nil
+	if err := queue.Subscribe(subCtx, "policy", env("AUTH_INSTANCE_ID", "iam-auth"), func(eventCtx context.Context, ev mq.Event) error {
+		// 按消息 version 短路：本地已加载更新版本则不重复重载。
+		return reconciler.HandlePolicyEvent(eventCtx, ev)
 	}); err != nil {
 		logger.Warn("subscribe policy events failed", "error", err)
 	}
