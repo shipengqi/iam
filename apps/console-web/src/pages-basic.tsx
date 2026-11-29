@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useConsole } from "./store";
+import { overviewMetrics } from "./origins.ts";
 
 export function OverviewPage() {
   const { data, connected, origins, loading, error, retry, setPage, notify } = useConsole();
@@ -17,10 +18,13 @@ export function OverviewPage() {
       />
       {error ? <Panel><ErrorState description={`无法加载运营数据：${error}`} onRetry={retry} /></Panel> : null}
       <div className="metrics">
-        <div className="metric"><span>用户</span><b className="mono">{data.users.length}</b></div>
-        <div className="metric"><span>组织</span><b className="mono">{data.orgs.length}</b></div>
-        <div className="metric"><span>应用</span><b className="mono">{data.apps.length}</b></div>
-        <div className="metric"><span>待处理</span><b className="mono">{data.pending.length}</b></div>
+        {overviewMetrics(data, origins).map((metric) => (
+          <div className="metric" key={metric.collection}>
+            <span>{metric.label}</span>
+            <b className="mono">{metric.value}</b>
+            <OriginBadge origin={metric.origin} />
+          </div>
+        ))}
       </div>
       {loading ? <div style={{ marginTop: 12 }}><Panel><LoadingRows /></Panel></div> : null}
       <div className="two-col" style={{ marginTop: 12 }}>

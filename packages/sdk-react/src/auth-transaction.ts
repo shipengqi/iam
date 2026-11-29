@@ -87,6 +87,21 @@ function validate(intent: AuthIntent): ValidationFailure | null {
         return { code: "VALIDATION_CREDENTIALS_REQUIRED", key: MESSAGE_KEYS.loginRequired, fallback: "请输入账号与密码" };
       }
       return null;
+    case "forgotPassword":
+      if (!intent.identifier.trim()) {
+        return { code: "VALIDATION_IDENTIFIER_REQUIRED", key: MESSAGE_KEYS.identifierRequired, fallback: "请输入账号" };
+      }
+      return null;
+    case "register":
+      // 注册没有单一 identifier 字段：手机号/邮箱至少填一项，且密码非空。
+      // 复用已有的校验专用 key，避免空表单直接打到服务端再显示「注册失败」。
+      if (!(intent.phone ?? "").trim() && !(intent.email ?? "").trim()) {
+        return { code: "VALIDATION_IDENTIFIER_REQUIRED", key: MESSAGE_KEYS.identifierRequired, fallback: "请输入手机号或邮箱" };
+      }
+      if (!intent.password) {
+        return { code: "VALIDATION_PASSWORD_REQUIRED", key: MESSAGE_KEYS.resetPasswordRequired, fallback: "请输入密码" };
+      }
+      return null;
     case "resetPassword":
       if (!intent.token.trim()) {
         return { code: "VALIDATION_TOKEN_MISSING", key: MESSAGE_KEYS.resetTokenMissing, fallback: "重置链接无效" };

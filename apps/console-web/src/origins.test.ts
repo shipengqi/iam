@@ -1,0 +1,47 @@
+// 概览卡片来源标识的行为测试：部分集合加载失败时，每张卡只能按该集合的
+// origins 标识；把 origins 判定改成无脑 live 会直接失败。
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { demoData, demoOrigins } from "./data.ts";
+import type { DataOrigins } from "./data.ts";
+import { originLabel, overviewMetrics, resolveOrigins } from "./origins.ts";
+import type { OriginLoadResults } from "./origins.ts";
+
+const partialLoad: OriginLoadResults = {
+  orgs: { status: "fulfilled", value: [] },
+  users: { status: "rejected", reason: new Error("503") },
+  providers: { status: "fulfilled", value: [] },
+  scimTokens: { status: "rejected", reason: new Error("503") },
+};
+
+function assertCardsMatchOrigins(origins: DataOrigins, expected: readonly (string | null)[]): void {
+  const cards = overviewMetrics(demoData(), origins);
+  assert.deepEqual(
+    cards.map((card) => [card.collection, card.origin]),
+    [["users", origins.users], ["orgs", origins.orgs], ["apps", origins.apps], ["pending", origins.pending]],
+    "每张卡的来源必须取自对应集合",
+  );
+  assert.deepEqual(cards.map((card) => originLabel(card.origin)), expected, "卡片徽标文案");
+}
+
+test("TestOverviewBadgesFollowPartialLoadOrigins: 部分失败时逐卡标识，不靠页脚一刀切", () => {
+  // users 上一次是 live，本次加载失败后不能被误降级为 demo；apps/pending 从来是 demo。
+  const previous = demoOrigins();
+  previous.users = "live";
+  const origins = resolveOrigins(previous, partialLoad);
+  assert.deepEqual(
+    [origins.orgs, origins.users, origins.providers, origins.scimTokens],
+    ["live", "live", "live", "demo"],
+  );
+  assertCardsMatchOrigins(origins, [null, null, "演示数据", "演示数据"]);
+});
+
+test("TestOverviewBadgesMarkDemoOnFirstFailedLoad: 首次加载失败保留 demo 且不冒充 live", () => {
+  const origins = resolveOrigins(demoOrigins(), partialLoad);
+  assert.deepEqual(
+    [origins.orgs, origins.users, origins.providers, origins.scimTokens],
+    ["live", "demo", "live", "demo"],
+  );
+  assertCardsMatchOrigins(origins, ["演示数据", null, "演示数据", "演示数据"]);
+});

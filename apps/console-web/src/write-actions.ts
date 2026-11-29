@@ -137,7 +137,8 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     saveProvider: (key, patch) => run("IDP_SAVE", { key, patch }),
     removeProvider: (key) => run("IDP_DELETE", { key }),
     testProvider: (key) => run("IDP_TEST", { key }, {
-      gapMessage: `已向「${key}」发送测试请求（后端测试连接接口待补齐）`,
+      // 本地适配器不会发起任何网络连接，文案不能声称已发送。
+      gapMessage: "演示模式：未发起真实连接测试",
     }),
     addScimToken: (name) => run("SCIM_TOKEN_CREATE", { name }, {
       // demo/local-gap 不会调用此提取器；只有 live 返回值才可能含明文。

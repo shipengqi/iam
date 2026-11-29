@@ -3,12 +3,14 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { DataOrigin } from "./data";
+import { originLabel } from "./origins.ts";
 import { useConsole } from "./store";
 
 export function OriginBadge({ origin }: { origin: DataOrigin }) {
-  if (origin === "live") return null;
+  const label = originLabel(origin);
+  if (!label) return null;
   return (
-    <span className="origin-badge" title="该板块没有真实数据源，展示演示数据">演示数据</span>
+    <span className="origin-badge" title="该板块没有真实数据源，展示演示数据">{label}</span>
   );
 }
 

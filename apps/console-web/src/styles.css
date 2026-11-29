@@ -131,6 +131,7 @@ a { color: inherit; }
 .metric:last-child { border-right: 0; }
 .metric b { display: block; font-size: 18px; font-weight: 600; margin-top: 4px; }
 .metric span { color: var(--iam-muted); font-size: 12px; }
+.metric .origin-badge { margin: 4px 0 0; font-size: 10px; }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
 .split { display: grid; grid-template-columns: 200px minmax(0, 1fr); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); overflow: hidden; background: var(--iam-surface); }

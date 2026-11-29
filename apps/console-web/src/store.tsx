@@ -14,6 +14,7 @@ import { createLocalWritePort } from "./local-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
+import { resolveOrigins } from "./origins.ts";
 
 type Theme = "light" | "dark";
 
@@ -112,15 +113,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
               ]
             : current.audit,
         }));
-        // 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 demo），
+        // 判定收在 resolveOrigins：失败时保留上一次来源（首次即 demo），
         // 绝不让演示数据冒充真实，也不把上一次真实数据误标成 demo。
-        setOrigins((current) => ({
-          ...current,
-          orgs: orgs.status === "fulfilled" ? "live" : current.orgs,
-          users: users.status === "fulfilled" ? "live" : current.users,
-          providers: providers.status === "fulfilled" ? "live" : current.providers,
-          scimTokens: tokens.status === "fulfilled" ? "live" : current.scimTokens,
-        }));
+        setOrigins((current) => resolveOrigins(current, { orgs, users, providers, scimTokens: tokens }));
         const failed = results.filter((result) => result.status === "rejected");
         if (failed.length) {
           const first = failed[0] as PromiseRejectedResult;

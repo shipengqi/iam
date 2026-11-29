@@ -143,18 +143,30 @@ test("TestIAMErrorCodePreserved: http 异常保留机器码，不抛到调用方
 });
 
 test("TestGapMessageOverride: local-only 可使用自定义缺口文案", async () => {
-  const { write } = harness(true);
+  const { http, write } = harness(true);
   const result = await write.execute({
     intent: "IDP_TEST",
     label: "测试连接",
     params: { key: "corp" },
     refresh: "none",
     localOnly: true,
-    gapMessage: "已向「corp」发送测试请求（后端测试连接接口待补齐）",
+    gapMessage: "演示模式：未发起真实连接测试",
   });
   assert.equal(result.mode, "local-gap");
   assert.equal(result.code, "IDP_TEST.LOCAL_GAP");
-  assert.equal(result.message, "已向「corp」发送测试请求（后端测试连接接口待补齐）");
+  assert.equal(result.message, "演示模式：未发起真实连接测试");
+  assert.deepEqual(http.intents, [], "未发起真实连接测试时不应触碰 HTTP");
+});
+
+test("TestIdpTestNeverClaimsSentRequest: testProvider 的缺口文案不说谎", async () => {
+  const { effects, http, write } = harness(true);
+  const actions = createAdminActions({ write, data: demoData() });
+
+  actions.testProvider("corp");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(effects.notices[0].text, "演示模式：未发起真实连接测试");
+  assert.deepEqual(http.intents, [], "测试连接不该调用 HTTP");
 });
 
 test("TestRefreshNoneSkipsInvalidation: refresh=none 不触发服务端重载", async () => {

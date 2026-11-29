@@ -118,6 +118,29 @@ test("TestValidationCoversAllRequiredKinds: 各意图校验失败均不触碰 IO
   }
 });
 
+test("TestRegisterForgotEmptyFormBlockedBeforeIO: 空表单零 IO 且显示校验专用文案", async () => {
+  const cases: Array<{ intent: AuthIntent; code: string; key: string; message: string }> = [
+    { intent: { kind: "forgotPassword", identifier: "   " }, code: "VALIDATION_IDENTIFIER_REQUIRED", key: "common.identifierRequired", message: "请输入账号" },
+    { intent: { kind: "register", password: "pw-123" }, code: "VALIDATION_IDENTIFIER_REQUIRED", key: "common.identifierRequired", message: "请输入手机号或邮箱" },
+    { intent: { kind: "register", email: "alice@example.com", password: "" }, code: "VALIDATION_PASSWORD_REQUIRED", key: "reset.passwordRequired", message: "请输入密码" },
+  ];
+  for (const tc of cases) {
+    const ops = createMemoryOperations();
+    const effects = createMemoryEffects();
+    const tx = createAuthTransaction(ops, effects);
+    const result = await tx.submit(tc.intent);
+    assert.equal(result.status, "failed", tc.intent.kind);
+    if (result.status === "failed") {
+      assert.equal(result.error.code, tc.code);
+      assert.equal(result.error.message, tc.message);
+    }
+    assert.deepEqual(effects.translations, [tc.key], `${tc.intent.kind} 必须使用校验专用 key`);
+    assert.equal(ops.calls.length, 0, `${tc.intent.kind} 不应产生 IO`);
+    assert.deepEqual(effects.assigns, []);
+    assert.equal(tx.state.busy, false);
+  }
+});
+
 test("TestBusyClearedOnError: 异常路径 finally 清 busy 并保留机器码", async () => {
   const ops = createMemoryOperations({ login: codeError("LOGIN_LOCKED", "账号已锁定") });
   const effects = createMemoryEffects();
@@ -151,7 +174,7 @@ test("TestScreenDestination:  forgot/reset/register 由 module 写成功屏", as
   await tx.submit({ kind: "resetPassword", token: "tk", password: "pw", confirm: "pw" });
   assert.equal(tx.state.screen, "done");
   tx.reset();
-  await tx.submit({ kind: "register", password: "pw" });
+  await tx.submit({ kind: "register", email: "alice@example.com", password: "pw" });
   assert.equal(tx.state.screen, "done");
 });
 
