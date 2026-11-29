@@ -38,10 +38,15 @@ type OIDCRouter struct {
 	sessions    sso.Store            // 可选：未注入时 authorize 退化为账密直接认证
 	configs     usecase.ConfigReader // 可选：用于检查 SSOEnabled 开关与 TTL
 	revocations oidc.RevocationStore // 可选：注入后支持 token 即时撤销
+	subject     *SubjectResolver     // 认证域统一主体解析；由 SetSSO 注入
 }
 
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader, auth *usecase.AuthUsecase, issuer string) *OIDCRouter {
-	r := &OIDCRouter{engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer}
+	r := &OIDCRouter{
+		engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
+		// 先用 Bearer 凭证初始化；SetSSO 注入会话后重建，两条装配路径都非空。
+		subject: NewSubjectResolver(nil, keys),
+	}
 	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
@@ -51,6 +56,7 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 func (r *OIDCRouter) SetSSO(sessions sso.Store, configs usecase.ConfigReader) {
 	r.sessions = sessions
 	r.configs = configs
+	r.subject = NewSubjectResolver(sessions, r.keys)
 }
 
 // SetRevocations 启用 access token 即时撤销（登出 / OAuth2 revoke 端点）。
@@ -137,51 +143,20 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 // ssoLogout 单点登出：删除当前会话与该用户的所有会话。
 func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	tenantID := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tenantID == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil))
-		return
-	}
 	ctx := req.Context()
-	headerUser := strings.TrimSpace(req.Header.Get("X-User-ID"))
 	cookieID := ""
 	if cookie, err := req.Cookie(ssoCookieName); err == nil {
 		cookieID = cookie.Value
 	}
 
-	// 只能由会话 Cookie 或有效 Bearer Token 证明身份，避免伪造 X-User-ID 把他人下线。
-	var sessionUser string
-	if cookieID != "" && r.sessions != nil {
-		if sess, err := r.sessions.Get(ctx, tenantID, cookieID); err == nil && sess != nil {
-			sessionUser = sess.UserID
-		}
-	}
-	var bearerClaims oidc.TokenClaims
-	hasBearer := false
-	if h := req.Header.Get("Authorization"); r.keys != nil && strings.HasPrefix(h, "Bearer ") {
-		if claims, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer ")); err == nil {
-			bearerClaims, hasBearer = claims, true
-		}
-	}
-	userID := sessionUser
-	if userID == "" && headerUser != "" {
-		if !hasBearer || bearerClaims.Subject != headerUser || (bearerClaims.TenantID != "" && bearerClaims.TenantID != tenantID) {
-			response.Fail(w, response.NewAPIError(response.CodeForbidden, "logout identity is not verified", nil))
-			return
-		}
-		userID = headerUser
-	}
-	if sessionUser != "" && headerUser != "" && headerUser != sessionUser {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "logout identity mismatch", nil))
+	// 主体解析委托给认证域统一的 SubjectResolver：登出接受 SSO 会话或 Bearer，
+	// 信任规则与 X-User-ID 冲突检测都在 implementation 内，不再散落在此 handler。
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOrBearer)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
 		return
 	}
-	if userID == "" && hasBearer && bearerClaims.TenantID == tenantID {
-		userID = bearerClaims.Subject
-	}
-	if userID == "" {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "logout identity is required", nil))
-		return
-	}
+	tenantID, userID := subject.TenantID, subject.UserID
 
 	if cookieID != "" {
 		if r.revocations != nil {

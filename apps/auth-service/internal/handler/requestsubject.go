@@ -1,0 +1,139 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// SubjectTrust 标识主体的凭证来源，是调用方唯一需要理解的「信任级别」。
+type SubjectTrust string
+
+const (
+	TrustSession SubjectTrust = "sso_session" // SSO Cookie + 有效会话
+	TrustBearer  SubjectTrust = "bearer"      // 已验签的 Bearer Token
+)
+
+// Subject 是一次请求解析出的已认证主体。
+type Subject struct {
+	TenantID string
+	UserID   string
+	Trust    SubjectTrust
+}
+
+// SubjectPolicy 声明端点接受哪种信任级别。它取代了散落在各 handler 里的
+// 「只认 Cookie / Cookie 或 Bearer」判断——这些判断全部收进 Resolve 的 implementation。
+type SubjectPolicy int
+
+const (
+	// SubjectSessionOnly：仅接受有效 SSO 会话（MFA / WebAuthn 等已登录态端点）。
+	SubjectSessionOnly SubjectPolicy = iota
+	// SubjectSessionOrBearer：接受 SSO 会话或 Bearer Token（登出需兼容 SDK）。
+	SubjectSessionOrBearer
+)
+
+// tokenVerifier 是 Bearer 凭证的 port；生产由 *oidc.KeyManager 满足，
+// 测试可用签名后的真 token 走同一个 seam。
+type tokenVerifier interface {
+	VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error)
+}
+
+// SubjectResolver 是认证域内唯一的请求主体解析 module。
+//
+// interface 只有 Resolve 一条：传入请求与信任策略，返回已验证的 Subject。
+// implementation 内部完成 header 租户解析、SSO Cookie 会话查找、Bearer 验签、
+// 凭证冲突检测与错误码映射——信任规则不再是调用方知识。
+//
+// 关于 header 与 token tid 的张力（评审点名需重开）：
+// 认证域内 X-Tenant-ID 是「租户命名空间选择器」，不是身份权威——会话以
+// (tenantID, sessionID) 复合键存储，伪造 header 无法命中他人会话；Bearer 路径
+// 则要求 claims.tid 与 header 一致。管理域（admin-apiserver）只认 token tid、
+// 拒绝 header，是另一种更高信任级别，见 middleware.go。二者并不矛盾：
+// 它们由 policy 区分，而非各自散落实现。
+type SubjectResolver struct {
+	sessions sso.Store
+	keys     tokenVerifier
+}
+
+func NewSubjectResolver(sessions sso.Store, keys tokenVerifier) *SubjectResolver {
+	return &SubjectResolver{sessions: sessions, keys: keys}
+}
+
+// Resolve 按 policy 从请求解析主体。所有凭证解析、验证与错误映射都在此完成。
+func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Subject, *response.APIError) {
+	tenantID := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
+	if tenantID == "" {
+		return nil, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
+	}
+	ctx := req.Context()
+	headerUser := strings.TrimSpace(req.Header.Get("X-User-ID"))
+
+	// SSO Session adapter：按 (tenantID, cookieID) 复合键查会话。
+	sessionUser, sessionErr := r.resolveSession(ctx, tenantID, req)
+
+	if policy == SubjectSessionOnly {
+		if sessionErr != nil {
+			return nil, sessionErr
+		}
+		return &Subject{TenantID: tenantID, UserID: sessionUser, Trust: TrustSession}, nil
+	}
+
+	// Bearer adapter：验签并检查 claims.tid 与 header 一致。
+	var claims oidc.TokenClaims
+	hasBearer := false
+	if r.keys != nil {
+		if h := req.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+			if c, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer ")); err == nil {
+				claims, hasBearer = c, true
+			}
+		}
+	}
+
+	userID := sessionUser
+	if userID == "" && headerUser != "" {
+		if !hasBearer || claims.Subject != headerUser || (claims.TenantID != "" && claims.TenantID != tenantID) {
+			return nil, response.NewAPIError(response.CodeForbidden, "logout identity is not verified", nil)
+		}
+		userID = headerUser
+	}
+	if sessionUser != "" && headerUser != "" && headerUser != sessionUser {
+		return nil, response.NewAPIError(response.CodeForbidden, "logout identity mismatch", nil)
+	}
+	if userID == "" && hasBearer && claims.TenantID == tenantID {
+		userID = claims.Subject
+	}
+	if userID == "" {
+		return nil, response.NewAPIError(response.CodeForbidden, "logout identity is required", nil)
+	}
+
+	trust := TrustBearer
+	if sessionUser != "" {
+		trust = TrustSession
+	}
+	return &Subject{TenantID: tenantID, UserID: userID, Trust: trust}, nil
+}
+
+// resolveSession 是 SSO 会话凭证的内部 adapter。错误模式（未登录 / 会话失效 /
+// 存储不可用）在此映射；登出策略会吞掉这些错误继续尝试 Bearer。
+func (r *SubjectResolver) resolveSession(ctx context.Context, tenantID string, req *http.Request) (string, *response.APIError) {
+	if r.sessions == nil {
+		return "", response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil)
+	}
+	cookie, err := req.Cookie(ssoCookieName)
+	if err != nil || cookie.Value == "" {
+		return "", response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
+	}
+	sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
+	if errors.Is(err, sso.ErrNoSession) || sess == nil {
+		return "", response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
+	}
+	if err != nil {
+		return "", response.Internal(err)
+	}
+	return sess.UserID, nil
+}

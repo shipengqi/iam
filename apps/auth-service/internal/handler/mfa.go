@@ -20,39 +20,15 @@ type mfaVerifier interface {
 	Enroll(ctx context.Context, tenantID, userID, accountName string) (*mfa.Enrollment, error)
 }
 
-// mfaSubjectResolver 从请求解析当前已认证用户：优先 SSO Cookie，其次 Bearer Token 由上游注入。
+// mfaSubjectResolver 由统一的 SubjectResolver 满足：MFA 只接受 SSO 会话信任级别。
 type mfaSubjectResolver interface {
-	Resolve(req *http.Request) (tenantID, userID string, err error)
+	Resolve(req *http.Request, policy SubjectPolicy) (*Subject, *response.APIError)
 }
 
-// ssoMfaSubject 基于 SSO Cookie 解析当前用户，复用 WebAuthn 的同等信任级别。
-type ssoMfaSubject struct {
-	sessions sso.Store
-}
-
-// NewMFASubject 构造基于 SSO Session 的 MFA 主体解析器。
-func NewMFASubject(sessions sso.Store) mfaSubjectResolver { return &ssoMfaSubject{sessions: sessions} }
-
-func (s *ssoMfaSubject) Resolve(req *http.Request) (string, string, error) {
-	tenantID := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tenantID == "" {
-		return "", "", response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
-	}
-	if s == nil || s.sessions == nil {
-		return "", "", response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil)
-	}
-	cookie, err := req.Cookie(ssoCookieName)
-	if err != nil || cookie.Value == "" {
-		return "", "", response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
-	}
-	sess, err := s.sessions.Get(req.Context(), tenantID, cookie.Value)
-	if errors.Is(err, sso.ErrNoSession) {
-		return "", "", response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
-	}
-	if err != nil {
-		return "", "", response.Internal(err)
-	}
-	return tenantID, sess.UserID, nil
+// NewMFASubject 构造 MFA 主体解析器，委托给认证域统一的 SubjectResolver。
+// 保留此构造函数以兼容现有装配与测试；信任规则集中在其 implementation 中。
+func NewMFASubject(sessions sso.Store) mfaSubjectResolver {
+	return NewSubjectResolver(sessions, nil)
 }
 
 func mfaError(err error) error {
@@ -74,11 +50,12 @@ func (r *Router) verifyMfa(c *gin.Context) {
 			"MFA verification is not connected yet", map[string]string{"next": "wire mfa.Manager.SecretStore"}))
 		return
 	}
-	tenantID, userID, err := r.mfaSubject.Resolve(req)
-	if err != nil {
-		response.Fail(w, err)
+	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
 		return
 	}
+	tenantID, userID := subject.TenantID, subject.UserID
 	var in struct {
 		Code string `json:"code"`
 	}
@@ -106,11 +83,12 @@ func (r *Router) enrollMfa(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA enrollment is not connected yet", nil))
 		return
 	}
-	tenantID, userID, err := r.mfaSubject.Resolve(req)
-	if err != nil {
-		response.Fail(w, err)
+	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
 		return
 	}
+	tenantID, userID := subject.TenantID, subject.UserID
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
 	if err != nil {

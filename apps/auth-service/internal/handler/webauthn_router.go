@@ -23,11 +23,15 @@ type WebAuthnRouter struct {
 	manager  *waweb.Manager
 	sessions sso.Store
 	configs  wa.ConfigReader
+	subject  *SubjectResolver
 }
 
 func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, configs wa.ConfigReader) *WebAuthnRouter {
 	gin.SetMode(gin.ReleaseMode)
-	r := &WebAuthnRouter{engine: gin.New(), manager: manager, sessions: sessions, configs: configs}
+	r := &WebAuthnRouter{
+		engine: gin.New(), manager: manager, sessions: sessions, configs: configs,
+		subject: NewSubjectResolver(sessions, nil),
+	}
 	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
@@ -63,26 +67,13 @@ func (r *WebAuthnRouter) tenantID(req *http.Request) (string, *response.APIError
 }
 
 // currentUser 要求已登录 SSO Session：注册与管理凭据都必须在已认证态下操作。
+// 解析委托给认证域统一的 SubjectResolver，信任级别为 SessionOnly。
 func (r *WebAuthnRouter) currentUser(req *http.Request) (string, string, *response.APIError) {
-	tenantID, apiErr := r.tenantID(req)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		return "", "", apiErr
 	}
-	if r.sessions == nil {
-		return "", "", response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil)
-	}
-	cookie, err := req.Cookie(ssoCookieName)
-	if err != nil || cookie.Value == "" {
-		return "", "", response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
-	}
-	sess, err := r.sessions.Get(req.Context(), tenantID, cookie.Value)
-	if errors.Is(err, sso.ErrNoSession) {
-		return "", "", response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
-	}
-	if err != nil {
-		return "", "", response.Internal(err)
-	}
-	return tenantID, sess.UserID, nil
+	return subject.TenantID, subject.UserID, nil
 }
 
 func waError(err error) *response.APIError {
