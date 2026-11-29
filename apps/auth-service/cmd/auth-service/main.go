@@ -97,9 +97,16 @@ func main() {
 	// OIDC Provider：JWT 密钥环 + 授权码流程。授权码与 refresh token 生产均走 Redis backend。
 	issuer := env("AUTH_ISSUER", "http://localhost"+addr)
 	keys := oidc.NewKeyManager(issuer)
-	if _, err := keys.GenerateKey(); err != nil {
-		logger.Error("generate signing key failed", "error", err)
+	// 签名密钥从 DB 加载（多实例共享同一把 active key），缺失时才生成并持久化。
+	// 这是 auth-service 水平扩展的前提：各副本签发/验签必须使用相同密钥。
+	keyStore := oidc.NewGormKeyStore(store)
+	generated, err := oidc.EnsureActiveKey(context.Background(), keys, keyStore)
+	if err != nil {
+		logger.Error("ensure active signing key failed", "error", err)
 		os.Exit(1)
+	}
+	if generated {
+		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
 	}
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	// 企业定制 claims 与准入判定共用同一条 seam：签发前必须先准入。
@@ -271,4 +278,12 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func mustCurrentKid(keys *oidc.KeyManager) string {
+	kid, _, err := keys.CurrentKey()
+	if err != nil {
+		return "unknown"
+	}
+	return kid
 }

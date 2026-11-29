@@ -134,3 +134,24 @@ func TestMainWiresPolicySnapshot(t *testing.T) {
 		}
 	}
 }
+
+// TestMainWiresPersistentJWKS 防止生产 main 回退到启动即随机生成密钥：
+// 那样多副本 JWKS 不一致，水平扩展下 A 签发的 token B 验不过。
+func TestMainWiresPersistentJWKS(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+	for _, pattern := range []string{
+		`oidc\.NewGormKeyStore\(store\)`,
+		`oidc\.EnsureActiveKey\([^\n]*keys, keyStore\)`,
+	} {
+		if !regexp.MustCompile(pattern).MatchString(text) {
+			t.Fatalf("main.go missing persistent JWKS wiring: %s", pattern)
+		}
+	}
+	if regexp.MustCompile(`keys\.GenerateKey\(\)`).MatchString(text) {
+		t.Fatal("main.go must not generate a fresh signing key on every boot")
+	}
+}

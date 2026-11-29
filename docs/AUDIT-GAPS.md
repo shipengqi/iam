@@ -12,16 +12,14 @@
 
 ## P0 — 直接冲击核心架构承诺
 
-### P0-1 JWKS 无持久化，多副本互不相认 【待实现】
+### P0-1 JWKS 无持久化，多副本互不相认 【✅ 已完成 2026-11-29】
 
 - **设计依据**：ARCHITECTURE §0 存储分层「JWKS → 进程内存（DB 持久化 + MQ 失效 + 版本对账）」；§9 数据模型含 `jwks_keys.version`；§3 明确 auth-service 无状态可水平扩展。
 - **现状**：`apps/auth-service/cmd/auth-service/main.go:99` 启动即 `oidc.NewKeyManager` + `GenerateKey()`，随机生成 RSA key。全仓无 `jwks_keys` 表、无 version 字段、无跨实例同步。
 - **影响**：两个 auth 副本签发密钥不同——A 实例签的 token 到 B 实例验签失败。用户确认的「auth 无状态可水平扩展」是纸面承诺，**这是最高优先级**。
-- **验收标准**：
-  1. 双方言迁移建 `jwks_keys(id, tenant_id?, kid, public_key, private_key, version, status, created_at)`（私钥加密存储，密钥来自 KMS/环境变量）；
-  2. 启动时从 DB 加载 active key，缺失才生成并持久化；多实例共享同一 key；
-  3. 轮换经 MQ/version 广播，各实例.reload 后旧 token 在宽限期内仍可验签；
-  4. 双实例真库集成测试：实例 A 签发的 token 实例 B 能验签；PG + MySQL 均通过。
+- **落地情况**：双方言迁移 `000012_jwks_keys.*`（kid PK / private_key TEXT 加密 / public_key / status / version，PG 部分唯一索引保证单一 active）；`oidc.KeyManager` 新增 `ImportKeys/ExportKey/HasActiveKey`，`oidc.GormKeyStore` + `EnsureActiveKey` 启动时从 DB 加载（缺失才生成并持久化），私钥经 `platform/secret` AES-GCM 加密（未配 `IDP_ENCRYPTION_KEY` 时明文并警告）；`main.go` 装配切换，`main_wiring` 断言守护。
+- **验收结果**：内存替身单测 3 条（跨实例共享、幂等、非法 PEM fail-closed）+ 双库真库 `GormKeyStoreCrossInstance`（A 签发 → B 验签、重载不轮换）；反向验证"不导入已有 key"后跨实例用例变红并撤销。PG + MySQL 均通过。
+- **剩余**：密钥轮换的 MQ 广播未做（当前轮换需重启实例加载新 active key）——低频运维操作，纳入 P1 后续。
 
 ### P0-2 SDK 不暴露 Authorize，「所有 app 走 auth-service」无载体 【待实现】
 

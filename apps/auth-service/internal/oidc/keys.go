@@ -5,8 +5,10 @@ package oidc
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"sync"
 	"time"
@@ -19,9 +21,10 @@ import (
 // KeyManager 管理签名密钥环，支持轮换（多 key 并存，按 kid 区分）。
 type KeyManager struct {
 	mu          sync.RWMutex
-	private     map[string]jwk.Key        // kid → 私钥 JWK（签名用）
-	rawPub      map[string]*rsa.PublicKey // kid → 公钥（验签用，避免 Export 类型问题）
-	public      jwk.Set                   // 公钥集合（JWKS 输出）
+	private     map[string]jwk.Key         // kid → 私钥 JWK（签名用）
+	rawPriv     map[string]*rsa.PrivateKey // kid → 原始私钥（导出 PEM 用）
+	rawPub      map[string]*rsa.PublicKey  // kid → 公钥（验签用，避免 Export 类型问题）
+	public      jwk.Set                    // 公钥集合（JWKS 输出）
 	current     string
 	issuer      string
 	revocations RevocationStore // 可选：设置后 VerifyToken 会检查即时撤销状态
@@ -30,6 +33,7 @@ type KeyManager struct {
 func NewKeyManager(issuer string) *KeyManager {
 	return &KeyManager{
 		private: map[string]jwk.Key{},
+		rawPriv: map[string]*rsa.PrivateKey{},
 		rawPub:  map[string]*rsa.PublicKey{},
 		public:  jwk.NewSet(),
 		issuer:  issuer,
@@ -66,11 +70,115 @@ func (m *KeyManager) GenerateKey() (kid string, err error) {
 
 	m.mu.Lock()
 	m.private[kid] = priv
+	m.rawPriv[kid] = raw
 	m.rawPub[kid] = &raw.PublicKey
 	_ = m.public.AddKey(pub)
 	m.current = kid
 	m.mu.Unlock()
 	return kid, nil
+}
+
+// KeyRecord 是持久化层的密钥记录（不依赖 GORM/DB，便于测试注入）。
+// PrivatePEM / PublicPEM 分别为 PKCS#8 与 PKIX 的 PEM 文本；
+// PrivatePEM 在落库前由调用方经 platform/secret 加密。
+type KeyRecord struct {
+	Kid        string
+	PrivatePEM string
+	PublicPEM  string
+	Status     string // active / retired
+	Version    int64
+}
+
+// ImportKeys 从持久化记录恢复密钥环，并把 status=active 的 key 设为当前签名密钥。
+// 多实例启动时都调用它，即可共享同一把 DB 中的 active key——这是 auth-service
+// 水平扩展的前提（各实例签发/验签使用相同密钥）。
+func (m *KeyManager) ImportKeys(records []KeyRecord) error {
+	if len(records) == 0 {
+		return fmt.Errorf("oidc: no key records to import")
+	}
+	active := ""
+	for _, rec := range records {
+		block, _ := pem.Decode([]byte(rec.PrivatePEM))
+		if block == nil {
+			return fmt.Errorf("oidc: invalid private PEM for kid %s", rec.Kid)
+		}
+		raw, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("oidc: parse private key %s: %w", rec.Kid, err)
+		}
+		privRaw, ok := raw.(*rsa.PrivateKey)
+		if !ok {
+			return fmt.Errorf("oidc: key %s is not RSA", rec.Kid)
+		}
+		priv, err := jwk.Import(privRaw)
+		if err != nil {
+			return fmt.Errorf("oidc: import private key %s: %w", rec.Kid, err)
+		}
+		_ = priv.Set(jwk.KeyIDKey, rec.Kid)
+		_ = priv.Set(jwk.AlgorithmKey, jwa.RS256().String())
+		pub, err := jwk.PublicKeyOf(priv)
+		if err != nil {
+			return fmt.Errorf("oidc: derive public key %s: %w", rec.Kid, err)
+		}
+		_ = pub.Set(jwk.KeyIDKey, rec.Kid)
+		_ = pub.Set(jwk.AlgorithmKey, jwa.RS256().String())
+		_ = pub.Set(jwk.KeyUsageKey, "sig")
+
+		m.mu.Lock()
+		m.private[rec.Kid] = priv
+		m.rawPriv[rec.Kid] = privRaw
+		m.rawPub[rec.Kid] = &privRaw.PublicKey
+		// 避免重复 AddKey（多实例各自内存为空，正常不会重复）。
+		if _, exists := m.public.LookupKeyID(rec.Kid); !exists {
+			_ = m.public.AddKey(pub)
+		}
+		m.mu.Unlock()
+		if rec.Status == "active" {
+			active = rec.Kid
+		}
+	}
+	if active == "" {
+		return fmt.Errorf("oidc: no active key in imported records")
+	}
+	m.mu.Lock()
+	m.current = active
+	m.mu.Unlock()
+	return nil
+}
+
+// ExportKey 导出指定 key 的 PEM（供持久化）。返回的是明文私钥，调用方负责加密存储。
+func (m *KeyManager) ExportKey(kid string) (KeyRecord, error) {
+	m.mu.RLock()
+	raw, ok := m.rawPriv[kid]
+	current := m.current
+	m.mu.RUnlock()
+	if !ok {
+		return KeyRecord{}, fmt.Errorf("oidc: key %s not found", kid)
+	}
+	privDER, err := x509.MarshalPKCS8PrivateKey(raw)
+	if err != nil {
+		return KeyRecord{}, err
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&raw.PublicKey)
+	if err != nil {
+		return KeyRecord{}, err
+	}
+	status := "retired"
+	if kid == current {
+		status = "active"
+	}
+	return KeyRecord{
+		Kid: kid, Status: status, Version: 1,
+		PrivatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})),
+		PublicPEM:  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})),
+	}, nil
+}
+
+// HasActiveKey 报告密钥环是否已有当前签名密钥（启动时决定是否生成新 key）。
+func (m *KeyManager) HasActiveKey() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.current != ""
 }
 
 // CurrentKey 返回当前签名密钥。
