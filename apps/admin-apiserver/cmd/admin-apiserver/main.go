@@ -134,6 +134,19 @@ func main() {
 	// 策略变更由 policyEvents 广播 policy.changed，所有 auth-service 实例重载快照。
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	policyEvents := internalauth.NewPolicyEventPublisher(queue)
+	// 角色/权限/绑定写端点：写成功后递增 policy_version + 广播真实版本。
+	rbacRepo := repository.NewGormRBACRepository(store)
+	rbacSvc := service.NewRBACAdminService(rbacRepo)
+	rbacSvc.SetNotifier(func(ctx context.Context, affected ...string) {
+		tenantID, err := db.ResolveTenant(ctx)
+		if err != nil {
+			logger.Warn("resolve tenant for policy bump failed", "error", err)
+			return
+		}
+		if _, err := policyChange.Bump(ctx, tenantID, affected...); err != nil {
+			logger.Warn("bump rbac policy version failed", "error", err, "tenant", tenantID)
+		}
+	})
 	adminRouter := handler.NewRouter(
 		service.NewTenantService(tenantRepo),
 		service.NewOrgService(orgRepo),
@@ -142,6 +155,7 @@ func main() {
 		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
 		handler.WithPolicyEvents(policyEvents),
 		handler.WithPolicyChange(policyChange),
+		handler.WithRBACAdmin(rbacSvc, rbacRepo),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 	)

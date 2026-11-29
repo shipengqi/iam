@@ -49,12 +49,13 @@
 
 ## P1 — §6.3 策略同步六条机制只落地一半
 
-### P1-1 policy_version 对 RBAC 策略变更不递增 【待实现】
+### P1-1 policy_version 对 RBAC 策略变更不递增 【✅ 已完成 2026-11-29】
 
 - **设计依据**：§6.3 第 2 条「每次角色/权限/组织变更递增 policy_version」。
 - **现状**：仅两处递增——`admin/internal/service/tenant_service.go:144`（地域变更）、`:204`（UpdateConfig）。角色绑定/权限/组织变更不递增；admin 甚至无角色/权限写端点（见 P2-5）。
 - **影响**：版本对账对 RBAC 完全失效，兜底只剩 30s TTL + MQ。
-- **验收标准**：任何 role_bindings / permissions / role_permissions / orgs 变更后同事务内递增对应 tenant 的 `policy_version`；真库断言。
+- **落地情况**：新增 `internal/policychange` 深模块收口「原子递增 version + 广播带真实 version 的 policy.changed」；`TenantRepository.BumpPolicyVersion` 用 SQL 表达式（并发不丢失）；组织树 Create/Update/Delete、ABAC CRUD、角色/权限/绑定写端点均经此编排。
+- **验收结果**：单测 3 条 + 双库真库（串行 1→4 + 并发 10 次无丢失；组织创建 1→2；角色创建 1→2）；反向验证不注入编排后变红并撤销。
 
 ### P1-2 启动全量预热缺失 【待实现】
 
@@ -110,10 +111,12 @@
 - 依据 §16.11 / `LoginPolicy`。现状配置 API 可写（`tenant_config.go:36-41`），但生产固定用 `lockout.DefaultPolicy()`（`auth-service/main.go:78`），运行期只消费 `CaptchaAfter`（`auth_usecase.go:131`）。
 - 验收：锁定服务运行时按租户 `LoginPolicy` 取阈值/时长；公开配置与行为一致；真库测试。
 
-### P2-5 运行时无角色/权限写端点 【待实现】
+### P2-5 运行时无角色/权限写端点 【✅ 已完成 2026-11-29】
 - 现状：`admin/internal/handler/router.go:113-165` 无 roles/permissions/role-bindings 写接口；`packages/cli/cmd/iamctl/main.go:34` 仅 tenant/org/user/version；只能改 seed 重启或人工写库。
 - 影响：已运行系统无法授予新角色；也直接导致 P1-1 的 version 递增无处触发。
-- 验收：admin 提供角色/权限/绑定 CRUD（或 iamctl 命令），写后递增 version + 发 MQ；与 seed 共用同一幂等语义。
+
+- **落地情况**：新增 `internal/repository/rbac_admin_repository.go`（roles/permissions/bindings/role_permissions 租户级 CRUD，写守卫）+ `internal/service/rbac_admin_service.go`（校验 + notifier）+ `internal/handler/rbac_admin_handler.go`；路由 13 个端点（`/api/v1/roles`、`/permissions`、`/role-bindings`、`/roles/:id/permissions`）；main 注入 notifier → `policychange.Bump`。删除角色/权限时级联清理关联。
+- **验收结果**：真库 `TestRoleCreateViaServiceBumpsVersion`（写角色 → version 1→2）；反向验证不设 notifier 后变红并撤销；admin 9 包 build/vet/test + 双库真库全绿。
 
 ### P2-6 CORS 缺失 【待实现】
 - 依据 §2 三域名隔离。现状 HANDOFF §4.19 记载缺失仍未补；admin/auth 均 `gin.New()` + `gin.Recovery()`；console-web 靠 vite proxy 规避。
@@ -142,8 +145,8 @@
 1. ~~**P0-1** JWKS 持久化~~ ✅ 已完成（`c6df5c6`）
 2. ~~**P0-3** superadmin 语义~~ ✅ 已完成方案 A（`743c348`）
 3. **P0-2** SDK Authorize —— Go SDK + 示例 ✅；浏览器端拆为 P1-6
-4. **P1-1 ~ P1-5** 策略同步机制
-5. **P2-5** 角色写端点（解锁 P1-1 的真实触发）
+4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
+5. **P1-2 ~ P1-5** 其余策略同步机制
 6. **P1-6** HTTP introspect + JS/React SDK（依赖 P2-3/P2-6 的安全基础）
 7. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
 8. **P2-8、P2-10** 需决策项，按结论调整

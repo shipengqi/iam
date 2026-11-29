@@ -19,19 +19,21 @@ import (
 
 // Router 注册所有管理端点。
 type Router struct {
-	engine       *gin.Engine
-	tenantSvc    *service.TenantService
-	orgSvc       *service.OrgService
-	userSvc      *service.UserService
-	abacSvc      *service.ABACService
-	idpSvc       *service.IdPService
-	scimTokenSvc *service.SCIMTokenService
-	idpRepo      repository.IdentityProviderRepository
-	tokenRepo    repository.SCIMTokenRepository
-	abacRepo     repository.ABACPolicyRepository
-	policyEvents *adminauth.PolicyEventPublisher
-	policyChange *policychange.Service
-	analyticsSvc *service.AnalyticsService
+	engine        *gin.Engine
+	tenantSvc     *service.TenantService
+	orgSvc        *service.OrgService
+	userSvc       *service.UserService
+	abacSvc       *service.ABACService
+	idpSvc        *service.IdPService
+	scimTokenSvc  *service.SCIMTokenService
+	idpRepo       repository.IdentityProviderRepository
+	tokenRepo     repository.SCIMTokenRepository
+	abacRepo      repository.ABACPolicyRepository
+	rbacAdminSvc  *service.RBACAdminService
+	rbacAdminRepo repository.RBACRepository
+	policyEvents  *adminauth.PolicyEventPublisher
+	policyChange  *policychange.Service
+	analyticsSvc  *service.AnalyticsService
 }
 
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
@@ -71,6 +73,11 @@ func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeC
 // WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
 func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
 	return func(r *Router) { r.policyEvents = publisher }
+}
+
+// WithRBACAdmin 注入角色/权限管理端点（写后触发 policy_version 递增）。
+func WithRBACAdmin(svc *service.RBACAdminService, repo repository.RBACRepository) RouterOption {
+	return func(r *Router) { r.rbacAdminSvc = svc; r.rbacAdminRepo = repo }
 }
 
 // WithPolicyChange 注入策略变更编排（递增 version + 广播真实 version）。
@@ -159,6 +166,21 @@ func (r *Router) register() {
 	scoped.POST("/api/v1/scim-tokens", r.createSCIMToken)
 	scoped.GET("/api/v1/scim-tokens", r.listSCIMTokens)
 	scoped.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)
+
+	// 角色 / 权限点 / 绑定管理（租户级；写后递增 policy_version）
+	scoped.POST("/api/v1/roles", r.createRole)
+	scoped.GET("/api/v1/roles", r.listRoles)
+	scoped.PATCH("/api/v1/roles/:id", r.updateRole)
+	scoped.DELETE("/api/v1/roles/:id", r.deleteRole)
+	scoped.POST("/api/v1/permissions", r.createPermission)
+	scoped.GET("/api/v1/permissions", r.listPermissions)
+	scoped.DELETE("/api/v1/permissions/:id", r.deletePermission)
+	scoped.POST("/api/v1/role-bindings", r.createBinding)
+	scoped.GET("/api/v1/role-bindings", r.listBindings)
+	scoped.DELETE("/api/v1/role-bindings/:id", r.deleteBinding)
+	scoped.POST("/api/v1/roles/:id/permissions", r.grantPermission)
+	scoped.DELETE("/api/v1/roles/:id/permissions/:permission_id", r.revokePermission)
+	scoped.GET("/api/v1/roles/:id/permissions", r.listRolePermissions)
 
 	// ABAC 策略管理（租户级）
 	scoped.POST("/api/v1/abac-policies", r.createABACPolicy)

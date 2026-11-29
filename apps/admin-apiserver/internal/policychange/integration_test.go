@@ -8,6 +8,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 )
@@ -132,5 +133,71 @@ func TestOrgCreateBumpsVersion(t *testing.T) {
 	}
 	if got.PolicyVersion != 2 {
 		t.Fatalf("version after org create = %d, want 2", got.PolicyVersion)
+	}
+}
+
+// TestRoleCreateViaServiceBumpsVersion 验证角色写路径触发 policy_version 递增——
+// P2-5 写端点经 service 的 notifier 调到 policychange，形成完整闭环。
+func TestRoleCreateViaServiceBumpsVersion(t *testing.T) {
+	dsn := os.Getenv("TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("TEST_PG_DSN not set")
+	}
+	driver := os.Getenv("TEST_DB_DRIVER")
+	if driver == "" {
+		driver = "postgres"
+	}
+	gdb, err := db.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	store := db.New(gdb)
+	tenantRepo := repository.NewGormTenantRepository(store)
+	pc := policychange.New(tenantRepo, nil)
+	sysCtx := domain.WithSystemCall(context.Background())
+
+	id := "pc_role_" + time.Now().Format("20060102150405.000")
+	auth, pw, login, err := domain.DefaultTenantConfig().ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := domain.Tenant{ID: id, Code: id, Name: "role version probe", Status: "active",
+		StorageMode: "shared", AuthPolicy: auth, PasswordPolicy: pw, LoginPolicy: login, PolicyVersion: 1}
+	if err := tenantRepo.Create(sysCtx, &row); err != nil {
+		t.Fatal(err)
+	}
+	defer tenantRepo.Delete(sysCtx, id)
+
+	rbacRepo := repository.NewGormRBACRepository(store)
+	svc := service.NewRBACAdminService(rbacRepo)
+	svc.SetNotifier(func(ctx context.Context, affected ...string) {
+		tid, err := db.ResolveTenant(ctx)
+		if err != nil {
+			t.Errorf("resolve tenant: %v", err)
+			return
+		}
+		if _, err := pc.Bump(ctx, tid, affected...); err != nil {
+			t.Errorf("bump: %v", err)
+		}
+	})
+	// service 用 db.ResolveTenant(ctx)，必须注入真实租户上下文（非 system）。
+	tenantCtx := domain.WithTenant(context.Background(), id)
+	role, err := svc.CreateRole(tenantCtx, service.RoleInput{Code: "probe_role", Name: "Probe"})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	defer rbacRepo.DeleteRole(tenantCtx, role.ID)
+
+	got, err := tenantRepo.GetByID(sysCtx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PolicyVersion != 2 {
+		t.Fatalf("version after role create = %d, want 2", got.PolicyVersion)
 	}
 }

@@ -1,0 +1,271 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm"
+)
+
+// RBACRepository 提供角色 / 权限点 / 绑定 / 角色-权限关联的租户级 CRUD。
+// 所有写操作经 tenantForDeclared 守卫，防止跨租户篡改。
+type RBACRepository interface {
+	// Roles
+	CreateRole(ctx context.Context, role *domain.Role) error
+	GetRole(ctx context.Context, id string) (*domain.Role, error)
+	ListRoles(ctx context.Context, offset, limit int) ([]domain.Role, int64, error)
+	UpdateRole(ctx context.Context, role *domain.Role) error
+	DeleteRole(ctx context.Context, id string) error
+	// Permissions
+	CreatePermission(ctx context.Context, p *domain.Permission) error
+	GetPermission(ctx context.Context, id string) (*domain.Permission, error)
+	ListPermissions(ctx context.Context, offset, limit int) ([]domain.Permission, int64, error)
+	DeletePermission(ctx context.Context, id string) error
+	// Bindings
+	CreateBinding(ctx context.Context, b *domain.RoleBinding) error
+	ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error)
+	DeleteBinding(ctx context.Context, id string) error
+	// Role-Permission
+	GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error
+	RevokePermission(ctx context.Context, tenantID, roleID, permissionID string) error
+	ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error)
+}
+
+// GormRBACRepository 是 RBACRepository 的 GORM 实现。
+type GormRBACRepository struct {
+	store *db.Store
+}
+
+func NewGormRBACRepository(store *db.Store) *GormRBACRepository {
+	return &GormRBACRepository{store: store}
+}
+
+var _ RBACRepository = (*GormRBACRepository)(nil)
+
+func (r *GormRBACRepository) scoped(ctx context.Context) (*gorm.DB, error) {
+	if r == nil || r.store == nil {
+		return nil, errors.New("rbac admin: store not configured")
+	}
+	return db.QueryTenant(ctx, r.store)
+}
+
+// --- Roles ---
+
+func (r *GormRBACRepository) CreateRole(ctx context.Context, role *domain.Role) error {
+	if _, err := tenantForDeclared(ctx, role.TenantID); err != nil {
+		return err
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	if role.ID == "" {
+		role.ID = uuid.NewString()
+	}
+	now := time.Now().UTC()
+	role.CreatedAt, role.UpdatedAt = now, now
+	return s.Create(role).Error
+}
+
+func (r *GormRBACRepository) GetRole(ctx context.Context, id string) (*domain.Role, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var role domain.Role
+	if err := s.Where("id = ?", id).First(&role).Error; err != nil {
+		return nil, err
+	}
+	return &role, nil
+}
+
+func (r *GormRBACRepository) ListRoles(ctx context.Context, offset, limit int) ([]domain.Role, int64, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := s.Model(&domain.Role{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var roles []domain.Role
+	if err := s.Order("created_at DESC").Offset(offset).Limit(limit).Find(&roles).Error; err != nil {
+		return nil, 0, err
+	}
+	return roles, total, nil
+}
+
+func (r *GormRBACRepository) UpdateRole(ctx context.Context, role *domain.Role) error {
+	if _, err := tenantForDeclared(ctx, role.TenantID); err != nil {
+		return err
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	role.UpdatedAt = time.Now().UTC()
+	return s.Model(&domain.Role{}).Where("id = ? AND tenant_id = ?", role.ID, role.TenantID).
+		Updates(map[string]any{
+			"code": role.Code, "name": role.Name, "description": role.Description,
+			"parent_id": role.ParentID, "updated_at": role.UpdatedAt,
+		}).Error
+}
+
+func (r *GormRBACRepository) DeleteRole(ctx context.Context, id string) error {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	// 软删（roles 有 deleted_at），同时清理该角色的绑定与权限关联。
+	now := time.Now().UTC()
+	return s.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&domain.Role{}).Where("id = ?", id).
+			Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("role_id = ?", id).Delete(&domain.RoleBinding{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("role_id = ?", id).Delete(&domain.RolePermission{}).Error
+	})
+}
+
+// --- Permissions ---
+
+func (r *GormRBACRepository) CreatePermission(ctx context.Context, p *domain.Permission) error {
+	if _, err := tenantForDeclared(ctx, p.TenantID); err != nil {
+		return err
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	p.CreatedAt = time.Now().UTC()
+	return s.Create(p).Error
+}
+
+func (r *GormRBACRepository) GetPermission(ctx context.Context, id string) (*domain.Permission, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var p domain.Permission
+	if err := s.Where("id = ?", id).First(&p).Error; err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *GormRBACRepository) ListPermissions(ctx context.Context, offset, limit int) ([]domain.Permission, int64, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := s.Model(&domain.Permission{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var list []domain.Permission
+	if err := s.Order("created_at DESC").Offset(offset).Limit(limit).Find(&list).Error; err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
+}
+
+func (r *GormRBACRepository) DeletePermission(ctx context.Context, id string) error {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("permission_id = ?", id).Delete(&domain.RolePermission{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", id).Delete(&domain.Permission{}).Error
+	})
+}
+
+// --- Bindings ---
+
+func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBinding) error {
+	if _, err := tenantForDeclared(ctx, b.TenantID); err != nil {
+		return err
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	if b.ID == "" {
+		b.ID = uuid.NewString()
+	}
+	b.CreatedAt = time.Now().UTC()
+	return s.Create(b).Error
+}
+
+func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.RoleBinding
+	q := s.Order("created_at DESC")
+	if userID != "" {
+		q = q.Where("user_id = ?", userID)
+	}
+	if err := q.Find(&out).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *GormRBACRepository) DeleteBinding(ctx context.Context, id string) error {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Where("id = ?", id).Delete(&domain.RoleBinding{}).Error
+}
+
+// --- Role-Permission ---
+
+func (r *GormRBACRepository) GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error {
+	if _, err := tenantForDeclared(ctx, tenantID); err != nil {
+		return err
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	row := domain.RolePermission{TenantID: tenantID, RoleID: roleID, PermissionID: permissionID, CreatedAt: time.Now().UTC()}
+	return s.Create(&row).Error
+}
+
+func (r *GormRBACRepository) RevokePermission(ctx context.Context, tenantID, roleID, permissionID string) error {
+	if _, err := tenantForDeclared(ctx, tenantID); err != nil {
+		return err
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Where("role_id = ? AND permission_id = ?", roleID, permissionID).Delete(&domain.RolePermission{}).Error
+}
+
+func (r *GormRBACRepository) ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.RolePermission
+	if err := s.Where("role_id = ?", roleID).Find(&out).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
+}

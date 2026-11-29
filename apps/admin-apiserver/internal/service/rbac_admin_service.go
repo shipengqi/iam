@@ -1,0 +1,199 @@
+package service
+
+import (
+	"context"
+	"strings"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// RBACAdminService 提供角色/权限/绑定写操作的校验与编排：
+// 参数规范化 → 仓储写入 → 触发 policy_version 递增 + MQ 失效。
+type RBACAdminService struct {
+	repo   repository.RBACRepository
+	notify func(ctx context.Context, affected ...string) // 由 main 注入 policychange.Service.Bump
+}
+
+func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
+	return &RBACAdminService{repo: repo}
+}
+
+// SetNotifier 注入策略变更通知（写成功后调用）。
+func (s *RBACAdminService) SetNotifier(notify func(ctx context.Context, affected ...string)) {
+	s.notify = notify
+}
+
+func (s *RBACAdminService) changed(ctx context.Context, affected ...string) {
+	if s.notify != nil {
+		s.notify(ctx, affected...)
+	}
+}
+
+// RoleInput 角色写端点请求体。
+type RoleInput struct {
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ParentID    string `json:"parent_id"`
+}
+
+// PermissionInput 权限点写端点请求体。
+type PermissionInput struct {
+	Code        string `json:"code"`
+	Resource    string `json:"resource"`
+	Action      string `json:"action"`
+	Description string `json:"description"`
+}
+
+// BindingInput 用户-角色绑定请求体。
+type BindingInput struct {
+	UserID  string `json:"user_id"`
+	RoleID  string `json:"role_id"`
+	OrgID   string `json:"org_id"`
+	Inherit bool   `json:"inherit"`
+}
+
+func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domain.Role, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	code := strings.TrimSpace(in.Code)
+	if code == "" {
+		return nil, errValidation("role code is required")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = code
+	}
+	role := &domain.Role{TenantID: tenantID, Code: code, Name: name,
+		Description: in.Description, ParentID: in.ParentID}
+	if err := s.repo.CreateRole(ctx, role); err != nil {
+		return nil, err
+	}
+	s.changed(ctx, role.ID)
+	return role, nil
+}
+
+func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInput) (*domain.Role, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	role, err := s.repo.GetRole(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if role.TenantID != tenantID {
+		return nil, repository.ErrTenantMismatch
+	}
+	if strings.TrimSpace(in.Code) == "" {
+		return nil, errValidation("role code is required")
+	}
+	role.Code, role.Name = in.Code, in.Name
+	role.Description, role.ParentID = in.Description, in.ParentID
+	if role.Name == "" {
+		role.Name = role.Code
+	}
+	if err := s.repo.UpdateRole(ctx, role); err != nil {
+		return nil, err
+	}
+	s.changed(ctx, role.ID)
+	return role, nil
+}
+
+func (s *RBACAdminService) DeleteRole(ctx context.Context, id string) error {
+	role, err := s.repo.GetRole(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.DeleteRole(ctx, id); err != nil {
+		return err
+	}
+	s.changed(ctx, role.ID)
+	return nil
+}
+
+func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionInput) (*domain.Permission, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	code := strings.TrimSpace(in.Code)
+	resource := strings.TrimSpace(in.Resource)
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if code == "" || resource == "" || action == "" {
+		return nil, errValidation("permission code, resource and action are required")
+	}
+	p := &domain.Permission{TenantID: tenantID, Code: code, Resource: resource,
+		Action: action, Description: in.Description}
+	if err := s.repo.CreatePermission(ctx, p); err != nil {
+		return nil, err
+	}
+	s.changed(ctx, p.ID)
+	return p, nil
+}
+
+func (s *RBACAdminService) DeletePermission(ctx context.Context, id string) error {
+	if err := s.repo.DeletePermission(ctx, id); err != nil {
+		return err
+	}
+	s.changed(ctx, id)
+	return nil
+}
+
+func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (*domain.RoleBinding, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.UserID) == "" || strings.TrimSpace(in.RoleID) == "" {
+		return nil, errValidation("user_id and role_id are required")
+	}
+	b := &domain.RoleBinding{TenantID: tenantID, UserID: in.UserID, RoleID: in.RoleID,
+		OrgID: in.OrgID, Inherit: in.Inherit}
+	if err := s.repo.CreateBinding(ctx, b); err != nil {
+		return nil, err
+	}
+	s.changed(ctx, in.UserID, in.RoleID)
+	return b, nil
+}
+
+func (s *RBACAdminService) DeleteBinding(ctx context.Context, id string) error {
+	if err := s.repo.DeleteBinding(ctx, id); err != nil {
+		return err
+	}
+	s.changed(ctx, id)
+	return nil
+}
+
+func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissionID string) error {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.GrantPermission(ctx, tenantID, roleID, permissionID); err != nil {
+		return err
+	}
+	s.changed(ctx, roleID)
+	return nil
+}
+
+func (s *RBACAdminService) RevokePermission(ctx context.Context, roleID, permissionID string) error {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.RevokePermission(ctx, tenantID, roleID, permissionID); err != nil {
+		return err
+	}
+	s.changed(ctx, roleID)
+	return nil
+}
+
+func errValidation(msg string) error {
+	return response.NewAPIError(response.CodeValidation, msg, nil)
+}
