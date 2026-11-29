@@ -219,15 +219,24 @@ func admissionCode(err error) string {
 }
 
 // GetSession 查询 SSO Session 是否仍然有效。
+// error_code 区分「准入被拒」（非空）与「查询正常但会话无效」（空串）——
+// 此前两者都只返回 Active=false，调用方无法判断是否该重试或告警。
 func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) (*authpb.GetSessionResponse, error) {
-	if s.sessions == nil || req == nil || req.GetSessionId() == "" {
-		return &authpb.GetSessionResponse{Active: false}, nil
+	if s.sessions == nil {
+		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeStateUnavailable}, nil
+	}
+	if req == nil || strings.TrimSpace(req.GetTenantId()) == "" {
+		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeTenantMissing}, nil
+	}
+	if req.GetSessionId() == "" {
+		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeSessionNotFound}, nil
 	}
 	// 租户准入前置：跨区/停用租户不得读到 Active=true；
 	// 拒绝时不触碰 session 与权威状态查询，返回 fail-closed 响应体而非 gRPC status error。
 	if _, err := s.admission.Admit(ctx, req.GetTenantId()); err != nil {
-		slog.Warn("grpc get session: admission denied", "reason", admissionCode(err), "tenant", req.GetTenantId())
-		return &authpb.GetSessionResponse{Active: false}, nil
+		code := admissionCode(err)
+		slog.Warn("grpc get session: admission denied", "reason", code, "tenant", req.GetTenantId())
+		return &authpb.GetSessionResponse{Active: false, ErrorCode: code}, nil
 	}
 	sess, err := s.sessions.Get(ctx, req.GetTenantId(), req.GetSessionId())
 	if err != nil || sess == nil {
@@ -235,33 +244,41 @@ func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) 
 	}
 	if s.states != nil {
 		active, err := s.states.UserActive(ctx, req.GetTenantId(), sess.UserID)
-		if err != nil || !active {
-			return &authpb.GetSessionResponse{Active: false}, nil
+		if err != nil {
+			return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeStateUnavailable}, nil
+		}
+		if !active {
+			return &authpb.GetSessionResponse{Active: false}, nil // 用户已停用，正常查询结果
 		}
 	}
 	return &authpb.GetSessionResponse{Active: true, UserId: sess.UserID}, nil
 }
 
 // CheckUsers 批量查询用户在租户下是否可用；未查询到的用户一律返回 false。
+// error_code 语义同 GetSession：非空为拒绝/不可用，空串为查询正常完成。
 func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) (*authpb.CheckUsersResponse, error) {
 	result := map[string]bool{}
 	if req == nil {
-		return &authpb.CheckUsersResponse{Active: result}, nil
+		return &authpb.CheckUsersResponse{Active: result, ErrorCode: CodeTenantMissing}, nil
 	}
 	for _, id := range req.GetUserIds() {
 		result[id] = false
 	}
-	if req.GetTenantId() == "" || len(result) == 0 {
+	if strings.TrimSpace(req.GetTenantId()) == "" {
+		return &authpb.CheckUsersResponse{Active: result, ErrorCode: CodeTenantMissing}, nil
+	}
+	if len(result) == 0 {
 		return &authpb.CheckUsersResponse{Active: result}, nil
 	}
 	// 租户准入前置：跨区/停用租户拿不到任何 Active=true，
 	// 拒绝时不触碰权威状态查询，返回 fail-closed 响应体而非 gRPC status error。
 	if _, err := s.admission.Admit(ctx, req.GetTenantId()); err != nil {
-		slog.Warn("grpc check users: admission denied", "reason", admissionCode(err), "tenant", req.GetTenantId())
-		return &authpb.CheckUsersResponse{Active: result}, nil
+		code := admissionCode(err)
+		slog.Warn("grpc check users: admission denied", "reason", code, "tenant", req.GetTenantId())
+		return &authpb.CheckUsersResponse{Active: result, ErrorCode: code}, nil
 	}
 	if s.states == nil {
-		return &authpb.CheckUsersResponse{Active: result}, nil
+		return &authpb.CheckUsersResponse{Active: result, ErrorCode: CodeStateUnavailable}, nil
 	}
 	ids := make([]string, 0, len(result))
 	for id := range result {
@@ -269,7 +286,7 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 	}
 	active, err := s.states.UsersActive(ctx, req.GetTenantId(), ids)
 	if err != nil {
-		return &authpb.CheckUsersResponse{Active: result}, nil // fail closed
+		return &authpb.CheckUsersResponse{Active: result, ErrorCode: CodeStateUnavailable}, nil // fail closed
 	}
 	for id, ok := range active {
 		if _, requested := result[id]; requested {

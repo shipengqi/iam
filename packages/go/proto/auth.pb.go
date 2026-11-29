@@ -211,9 +211,12 @@ func (x *GetSessionRequest) GetSessionId() string {
 }
 
 type GetSessionResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Active        bool                   `protobuf:"varint,1,opt,name=active,proto3" json:"active,omitempty"`
-	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Active bool                   `protobuf:"varint,1,opt,name=active,proto3" json:"active,omitempty"`
+	UserId string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// 准入拒绝时写 TENANT_REGION_MISMATCH / STATE_UNAVAILABLE / TENANT_MISSING；
+	// 空串表示查询正常完成但会话无效（无此会话/已登出），调用方可据此区分。
+	ErrorCode     string `protobuf:"bytes,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -258,6 +261,13 @@ func (x *GetSessionResponse) GetActive() bool {
 func (x *GetSessionResponse) GetUserId() string {
 	if x != nil {
 		return x.UserId
+	}
+	return ""
+}
+
+func (x *GetSessionResponse) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
 	}
 	return ""
 }
@@ -315,8 +325,11 @@ func (x *CheckUsersRequest) GetUserIds() []string {
 }
 
 type CheckUsersResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Active        map[string]bool        `protobuf:"bytes,1,rep,name=active,proto3" json:"active,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Active map[string]bool        `protobuf:"bytes,1,rep,name=active,proto3" json:"active,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// 准入拒绝时写 TENANT_REGION_MISMATCH / STATE_UNAVAILABLE / TENANT_MISSING；
+	// 空串表示查询正常完成，各 user_id 的 Active 值可信。
+	ErrorCode     string `protobuf:"bytes,2,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -356,6 +369,13 @@ func (x *CheckUsersResponse) GetActive() map[string]bool {
 		return x.Active
 	}
 	return nil
+}
+
+func (x *CheckUsersResponse) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
 }
 
 type RevokeUserTokensRequest struct {
@@ -570,15 +590,19 @@ const file_auth_proto_rawDesc = "" +
 	"\x11GetSessionRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId\"E\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\"d\n" +
 	"\x12GetSessionResponse\x12\x16\n" +
 	"\x06active\x18\x01 \x01(\bR\x06active\x12\x17\n" +
-	"\auser_id\x18\x02 \x01(\tR\x06userId\"K\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x03 \x01(\tR\terrorCode\"K\n" +
 	"\x11CheckUsersRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x19\n" +
-	"\buser_ids\x18\x02 \x03(\tR\auserIds\"\x94\x01\n" +
+	"\buser_ids\x18\x02 \x03(\tR\auserIds\"\xb3\x01\n" +
 	"\x12CheckUsersResponse\x12C\n" +
-	"\x06active\x18\x01 \x03(\v2+.iam.auth.v1.CheckUsersResponse.ActiveEntryR\x06active\x1a9\n" +
+	"\x06active\x18\x01 \x03(\v2+.iam.auth.v1.CheckUsersResponse.ActiveEntryR\x06active\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x02 \x01(\tR\terrorCode\x1a9\n" +
 	"\vActiveEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"O\n" +

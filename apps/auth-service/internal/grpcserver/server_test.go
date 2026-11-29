@@ -313,9 +313,16 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 	if err != nil || !sess.GetActive() || sess.GetUserId() != "u1" {
 		t.Fatalf("get session response = %+v, err = %v", sess, err)
 	}
+	if sess.GetErrorCode() != "" {
+		t.Fatalf("successful get session must have empty error_code, got %q", sess.GetErrorCode())
+	}
 	sess, err = client.GetSession(context.Background(), &authpb.GetSessionRequest{TenantId: "t1", SessionId: "missing"})
 	if err != nil || sess.GetActive() {
 		t.Fatalf("missing session response = %+v, err = %v", sess, err)
+	}
+	// 无此会话是正常查询结果，error_code 必须为空——调用方据此区分「被拒绝」。
+	if sess.GetErrorCode() != "" {
+		t.Fatalf("missing session error_code = %q, want empty (vs admission denial)", sess.GetErrorCode())
 	}
 
 	checked, err := client.CheckUsers(context.Background(), &authpb.CheckUsersRequest{
@@ -337,11 +344,12 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 // TestValidateTokenRejectsCrossRegionTenant / ...UnavailableTenant 守护同一 admissionCode。
 func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		denial error
+		name      string
+		denial    error
+		wantCode  string
 	}{
-		{"region", tenantadmission.RegionDenial()},
-		{"unavailable", tenantadmission.UnavailableDenial()},
+		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
+		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessions := &fakeSessions{sessions: map[string]*sso.Session{
@@ -360,6 +368,9 @@ func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 			if resp == nil || resp.GetActive() || resp.GetUserId() != "" {
 				t.Fatalf("denied session response = %+v, want fail-closed body", resp)
 			}
+			if resp.GetErrorCode() != tc.wantCode {
+				t.Fatalf("error_code = %q, want %q", resp.GetErrorCode(), tc.wantCode)
+			}
 			if sessions.getCalls != 0 {
 				t.Fatalf("denied GetSession queried sessions %d times", sessions.getCalls)
 			}
@@ -377,11 +388,12 @@ func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 // 准入失败与 ValidateToken 一样返回 fail-closed 响应体 + nil error，权威状态查询为 0。
 func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		denial error
+		name     string
+		denial   error
+		wantCode string
 	}{
-		{"region", tenantadmission.RegionDenial()},
-		{"unavailable", tenantadmission.UnavailableDenial()},
+		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
+		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			states := &fakeStates{active: map[string]bool{"u1": true}}
@@ -396,6 +408,9 @@ func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 			}
 			if resp == nil || len(resp.GetActive()) != 1 || resp.GetActive()["u1"] {
 				t.Fatalf("denied check users response = %+v, want all-false body", resp)
+			}
+			if resp.GetErrorCode() != tc.wantCode {
+				t.Fatalf("error_code = %q, want %q", resp.GetErrorCode(), tc.wantCode)
 			}
 			if states.calls() != 0 {
 				t.Fatalf("denied CheckUsers touched authoritative state %d times", states.calls())

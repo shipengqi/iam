@@ -42,6 +42,9 @@ message GetSessionRequest {
 message GetSessionResponse {
   bool active = 1;
   string user_id = 2;
+  // 准入拒绝时写 TENANT_REGION_MISMATCH / STATE_UNAVAILABLE / TENANT_MISSING；
+  // 空串表示查询正常完成但会话无效（无此会话/已登出），调用方可据此区分。
+  string error_code = 3;
 }
 
 message CheckUsersRequest {
@@ -51,6 +54,9 @@ message CheckUsersRequest {
 
 message CheckUsersResponse {
   map<string, bool> active = 1;
+  // 准入拒绝时写 TENANT_REGION_MISMATCH / STATE_UNAVAILABLE / TENANT_MISSING；
+  // 空串表示查询正常完成，各 user_id 的 Active 值可信。
+  string error_code = 2;
 }
 
 message RevokeUserTokensRequest {
