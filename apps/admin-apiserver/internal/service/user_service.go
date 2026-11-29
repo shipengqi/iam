@@ -232,6 +232,24 @@ func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput)
 	return u, nil
 }
 
+// Touch 仅推进用户版本与更新时间。供 SCIM PATCH 修改 externalId 等扩展属性
+// 时使用：这类变更不经过 Update/Bind* 等写方法，但必须推进 users.version，
+// 才能让 SCIM 的 If-Match 与管理端写路径看到同一条 ETag。
+func (s *UserService) Touch(ctx context.Context, id string) (*domain.User, error) {
+	u, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
 // SetStatus 启用/停用用户；停用时发布事件使各实例撤销其会话。
 func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain.User, error) {
 	if status != "active" && status != "suspended" {

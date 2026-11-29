@@ -22,11 +22,13 @@ func nameParts(display string) (string, string) {
 	return fields[0], strings.Join(fields[1:], " ")
 }
 
-func userVersion(ext *domain.SCIMUserExt) int64 {
-	if ext == nil || ext.Version < 1 {
+// userVersion 返回 SCIM 用户 ETag。真相源是 users.version（与 admin UI 写路径
+// 共用），因此经管理端改用户也会推进 SCIM 的 If-Match，不会用陈旧视图覆盖。
+func userVersion(u *domain.User) int64 {
+	if u == nil || u.Version < 1 {
 		return 1
 	}
-	return ext.Version
+	return u.Version
 }
 
 func externalPtr(value string) *string {
@@ -41,7 +43,7 @@ func (r *Router) loadUserExt(c *gin.Context, userID string) (*domain.SCIMUserExt
 	ext, err := r.userExts.GetByUserID(c.Request.Context(), userID)
 	if errors.Is(err, repository.ErrNotFound) {
 		tenantID, _ := domain.TenantIDFromContext(c.Request.Context())
-		return &domain.SCIMUserExt{TenantID: tenantID, UserID: userID, Version: 1}, nil
+		return &domain.SCIMUserExt{TenantID: tenantID, UserID: userID}, nil
 	}
 	return ext, err
 }
@@ -58,7 +60,7 @@ func (r *Router) userResource(c *gin.Context, u *domain.User, ext *domain.SCIMUs
 		PreferredLanguage: u.PreferredLanguage,
 		Locale:            u.Locale,
 		Timezone:          u.Timezone,
-		Meta:              newMeta("User", u.ID, u.CreatedAt, u.UpdatedAt, userVersion(ext)),
+		Meta:              newMeta("User", u.ID, u.CreatedAt, u.UpdatedAt, userVersion(u)),
 	}
 	if ext != nil && ext.ExternalID != nil {
 		resource.ExternalID = *ext.ExternalID
@@ -188,7 +190,7 @@ func (r *Router) createUser(c *gin.Context) {
 		return
 	}
 	c.Header("Location", "/scim/v2/Users/"+user.ID)
-	writeResource(c, http.StatusCreated, resource, ext.Version)
+	writeResource(c, http.StatusCreated, resource, user.Version)
 }
 
 func (r *Router) getUser(c *gin.Context) {
@@ -202,8 +204,8 @@ func (r *Router) getUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	if checkIfNoneMatch(c, ext.Version) {
-		notModified(c, ext.Version)
+	if checkIfNoneMatch(c, u.Version) {
+		notModified(c, u.Version)
 		return
 	}
 	resource, err := r.userResource(c, u, ext)
@@ -211,7 +213,7 @@ func (r *Router) getUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	writeResource(c, http.StatusOK, resource, ext.Version)
+	writeResource(c, http.StatusOK, resource, u.Version)
 }
 
 // getMe 返回 SCIM Token 绑定的用户；未绑定时保持 404 noTarget。
@@ -231,8 +233,8 @@ func (r *Router) getMe(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	if checkIfNoneMatch(c, ext.Version) {
-		notModified(c, ext.Version)
+	if checkIfNoneMatch(c, u.Version) {
+		notModified(c, u.Version)
 		return
 	}
 	resource, err := r.userResource(c, u, ext)
@@ -240,7 +242,7 @@ func (r *Router) getMe(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	writeResource(c, http.StatusOK, resource, ext.Version)
+	writeResource(c, http.StatusOK, resource, u.Version)
 }
 
 type patchOperation struct {
@@ -267,7 +269,7 @@ func (r *Router) putUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	if !checkIfMatch(c, ext.Version) {
+	if !checkIfMatch(c, existing.Version) {
 		return
 	}
 	var in scimUser
@@ -373,16 +375,12 @@ func (r *Router) setUserPhone(c *gin.Context, id, phone string) error {
 
 func (r *Router) patchUser(c *gin.Context) {
 	id := c.Param("id")
-	if _, err := r.users.Get(c.Request.Context(), id); err != nil {
-		apiError(c, err)
-		return
-	}
-	ext, err := r.loadUserExt(c, id)
+	existing, err := r.users.Get(c.Request.Context(), id)
 	if err != nil {
 		apiError(c, err)
 		return
 	}
-	if !checkIfMatch(c, ext.Version) {
+	if !checkIfMatch(c, existing.Version) {
 		return
 	}
 	var in patchRequest
@@ -411,14 +409,9 @@ func (r *Router) patchUser(c *gin.Context) {
 			return
 		}
 	}
-	// 任意属性变更都应递增 ETag，否则 If-None-Match / If-Match 语义不可靠。
-	currentExt, err := r.loadUserExt(c, id)
-	if err != nil {
-		apiError(c, err)
-		return
-	}
-	// Save 内部会把 version 递增到 existing+1。
-	if err := r.userExts.Save(c.Request.Context(), currentExt); err != nil {
+	// PATCH 里 externalId 等扩展属性不经过 UserService，不能被上面的写操作
+	// 自动递增版本；统一在这里 bump 一次 users.version，保证任何 PATCH 都推进 ETag。
+	if _, err := r.users.Touch(c.Request.Context(), id); err != nil {
 		apiError(c, err)
 		return
 	}
@@ -591,12 +584,12 @@ func boolValue(raw any) bool {
 
 func (r *Router) deleteUser(c *gin.Context) {
 	id := c.Param("id")
-	ext, err := r.loadUserExt(c, id)
+	u, err := r.users.Get(c.Request.Context(), id)
 	if err != nil {
 		apiError(c, err)
 		return
 	}
-	if !checkIfMatch(c, ext.Version) {
+	if !checkIfMatch(c, u.Version) {
 		return
 	}
 	if err := r.users.Delete(c.Request.Context(), id); err != nil {

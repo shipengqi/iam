@@ -105,14 +105,14 @@ func TestSCIMStandardRepositoryIntegration(t *testing.T) {
 	}
 
 	ext := &domain.SCIMUserExt{TenantID: tenantID, UserID: userID, ExternalID: &externalID}
-	if err := exts.Save(ctx, ext); err != nil || ext.Version != 1 {
+	if err := exts.Save(ctx, ext); err != nil {
 		t.Fatalf("save ext: %+v %v", ext, err)
 	}
-	if err := exts.Save(ctx, ext); err != nil || ext.Version != 2 {
-		t.Fatalf("save ext again: %+v %v", ext, err)
+	if err := exts.Save(ctx, ext); err != nil {
+		t.Fatalf("save ext again (upsert): %+v %v", ext, err)
 	}
 	gotExt, err := exts.GetByExternalID(ctx, externalID)
-	if err != nil || gotExt.UserID != userID || gotExt.Version != 2 {
+	if err != nil || gotExt.UserID != userID {
 		t.Fatalf("get ext: %+v %v", gotExt, err)
 	}
 	if _, err := exts.GetByUserID(other, userID); err != repository.ErrNotFound {

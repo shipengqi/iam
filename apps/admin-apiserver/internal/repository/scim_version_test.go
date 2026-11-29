@@ -50,29 +50,33 @@ func TestMemorySCIMGroupUpdateRejectsStaleWrite(t *testing.T) {
 	}
 }
 
-func TestMemorySCIMUserExtSaveRejectsStaleWrite(t *testing.T) {
+func TestMemorySCIMUserExtSaveUpsertsAttributes(t *testing.T) {
 	ctx := tenantCtx()
 	repo := repository.NewMemorySCIMUserExtRepository()
 	ext := &domain.SCIMUserExt{TenantID: "t_lock", UserID: "u1"}
 	if err := repo.Save(ctx, ext); err != nil {
 		t.Fatal(err)
 	}
-	stale, _ := repo.GetByUserID(ctx, "u1")
 	fresh, _ := repo.GetByUserID(ctx, "u1")
-	fresh.ExternalID = strPtr("winner")
+	fresh.ExternalID = strPtr("ext-1")
 	if err := repo.Save(ctx, fresh); err != nil {
-		t.Fatalf("first writer must succeed: %v", err)
-	}
-	stale.ExternalID = strPtr("loser")
-	if err := repo.Save(ctx, stale); !errors.Is(err, repository.ErrVersionConflict) {
-		t.Fatalf("stale writer must be rejected, got %v", err)
+		t.Fatalf("second save must succeed: %v", err)
 	}
 	stored, err := repo.GetByUserID(ctx, "u1")
-	if err != nil {
+	if err != nil || stored.ExternalID == nil || *stored.ExternalID != "ext-1" {
+		t.Fatalf("stored = %+v, err = %v", stored, err)
+	}
+	// 软删后重建须恢复同一行（GORM 侧靠 Unscoped().Updates 实现）。
+	if err := repo.Delete(ctx, "u1"); err != nil {
 		t.Fatal(err)
 	}
-	if stored.ExternalID == nil || *stored.ExternalID != "winner" || stored.Version != 2 {
-		t.Fatalf("stored = %+v (lost update)", stored)
+	restored := &domain.SCIMUserExt{TenantID: "t_lock", UserID: "u1", ExternalID: strPtr("ext-2")}
+	if err := repo.Save(ctx, restored); err != nil {
+		t.Fatalf("restore soft-deleted ext: %v", err)
+	}
+	stored, err = repo.GetByUserID(ctx, "u1")
+	if err != nil || stored.DeletedAt != nil || *stored.ExternalID != "ext-2" {
+		t.Fatalf("restored = %+v, err = %v", stored, err)
 	}
 }
 
@@ -231,8 +235,8 @@ func TestGormSCIMGroupConcurrentUpdateIntegration(t *testing.T) {
 	}
 }
 
-// 真库验证 SCIM UserExt：懒建（Version=1 但行不存在）仍能创建，
-// 之后按读到的版本 CAS 递增；过期版本写入被拒绝。
+// 真库验证 SCIM UserExt 退化为纯属性存储：首次懒建、重复 Save 是 upsert，
+// 软删后重建恢复同一行；版本由 users.version 统一持有。
 func TestGormSCIMUserExtSaveIntegration(t *testing.T) {
 	dsn := os.Getenv("TEST_PG_DSN")
 	if dsn == "" {
@@ -281,31 +285,35 @@ func TestGormSCIMUserExtSaveIntegration(t *testing.T) {
 
 	ctx := domain.WithTenant(context.Background(), tenantID)
 	repo := repository.NewGormSCIMUserExtRepository(db.New(gdb))
-	// 懒建：loadUserExt 对历史用户返回 Version=1 的占位，行并不存在。
-	if err := repo.Save(ctx, &domain.SCIMUserExt{TenantID: tenantID, UserID: userID, Version: 1}); err != nil {
+	// 首次懒建：历史用户没有 ext 行。
+	if err := repo.Save(ctx, &domain.SCIMUserExt{TenantID: tenantID, UserID: userID}); err != nil {
 		t.Fatalf("lazy create must succeed: %v", err)
-	}
-	stale, err := repo.GetByUserID(ctx, userID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stale.Version != 1 {
-		t.Fatalf("created version = %d, want 1", stale.Version)
-	}
-	fresh, _ := repo.GetByUserID(ctx, userID)
-	fresh.ExternalID = strPtr("ext-1")
-	if err := repo.Save(ctx, fresh); err != nil {
-		t.Fatalf("cas update must succeed: %v", err)
-	}
-	stale.ExternalID = strPtr("ext-stale")
-	if err := repo.Save(ctx, stale); !errors.Is(err, repository.ErrVersionConflict) {
-		t.Fatalf("stale save must conflict, got %v", err)
 	}
 	stored, err := repo.GetByUserID(ctx, userID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Version != 2 || stored.ExternalID == nil || *stored.ExternalID != "ext-1" {
-		t.Fatalf("stored = %+v", stored)
+	if stored.ExternalID != nil {
+		t.Fatalf("created ext must have no external_id: %+v", stored)
+	}
+	stored.ExternalID = strPtr("ext-1")
+	if err := repo.Save(ctx, stored); err != nil {
+		t.Fatalf("upsert must succeed: %v", err)
+	}
+	stored, err = repo.GetByUserID(ctx, userID)
+	if err != nil || stored.ExternalID == nil || *stored.ExternalID != "ext-1" {
+		t.Fatalf("upsert result = %+v, err = %v", stored, err)
+	}
+	// 软删后重建须恢复同一行，不能撞主键。
+	if err := repo.Delete(ctx, userID); err != nil {
+		t.Fatalf("delete ext: %v", err)
+	}
+	restored := &domain.SCIMUserExt{TenantID: tenantID, UserID: userID, ExternalID: strPtr("ext-2")}
+	if err := repo.Save(ctx, restored); err != nil {
+		t.Fatalf("restore soft-deleted ext: %v", err)
+	}
+	stored, err = repo.GetByUserID(ctx, userID)
+	if err != nil || stored.DeletedAt != nil || stored.ExternalID == nil || *stored.ExternalID != "ext-2" {
+		t.Fatalf("restored = %+v, err = %v", stored, err)
 	}
 }

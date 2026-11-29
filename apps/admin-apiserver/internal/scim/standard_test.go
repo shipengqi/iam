@@ -168,8 +168,20 @@ func TestSCIMStandardUserPUTAndIfMatch(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Carol Changed") {
 		t.Fatalf("PUT: status=%d body=%s", w.Code, w.Body.String())
 	}
-	if w.Header().Get("ETag") != `"2"` {
-		t.Fatalf("version after PUT: %s", w.Header().Get("ETag"))
+	// ETag 现在来自 users.version：PUT 可能执行多次 UserService 写（Update / 改绑邮箱 / 改密），
+	// 每次都推进版本，因此只断言「推进了」且 meta.version 与 ETag 一致，不锁死具体数字。
+	newETag := w.Header().Get("ETag")
+	if newETag == "" || newETag == etag {
+		t.Fatalf("PUT must advance ETag: before=%s after=%s", etag, newETag)
+	}
+	var updated struct {
+		Meta struct {
+			Version string `json:"version"`
+		} `json:"meta"`
+	}
+	decodeJSON(t, w.Body.String(), &updated)
+	if updated.Meta.Version != newETag {
+		t.Fatalf("meta.version=%s != ETag=%s", updated.Meta.Version, newETag)
 	}
 }
 

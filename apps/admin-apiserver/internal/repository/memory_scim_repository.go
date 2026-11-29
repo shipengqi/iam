@@ -290,14 +290,10 @@ func (r *MemorySCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIM
 	}
 	clone := *ext
 	if existing, ok := r.exts[ext.UserID]; ok {
-		// 与 GORM 实现一致：已存在的资源必须携带读到的 version，否则拒绝盲写。
-		if ext.Version != existing.Version {
-			return versionConflictError()
-		}
-		clone.Version = existing.Version + 1
+		// 版本由 users.version 统一持有，ext 只保存属性；软删行按 GORM 语义恢复。
 		clone.CreatedAt = existing.CreatedAt
+		clone.DeletedAt = nil
 	} else {
-		clone.Version = 1
 		clone.CreatedAt = time.Now().UTC()
 	}
 	clone.UpdatedAt = time.Now().UTC()
@@ -317,7 +313,6 @@ func (r *MemorySCIMUserExtRepository) Delete(ctx context.Context, userID string)
 	clone := *ext
 	clone.DeletedAt = &now
 	clone.UpdatedAt = now
-	clone.Version++
 	r.exts[userID] = &clone
 	return nil
 }

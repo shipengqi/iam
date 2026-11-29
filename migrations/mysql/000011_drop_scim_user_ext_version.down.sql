@@ -1,0 +1,1 @@
+ALTER TABLE scim_user_ext ADD COLUMN version BIGINT NOT NULL DEFAULT 1;

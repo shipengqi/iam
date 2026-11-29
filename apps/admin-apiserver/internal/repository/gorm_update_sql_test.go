@@ -215,24 +215,3 @@ func TestGormSCIMGroupUpdateReportsVersionConflict(t *testing.T) {
 		t.Fatalf("expected ErrVersionConflict, got %v", err)
 	}
 }
-
-// SCIM 用户扩展的 version 同样必须原子递增 + CAS。
-func TestGormSCIMUserExtSaveUsesAtomicVersionCAS(t *testing.T) {
-	store, pool := newRecordingStore(t, 1)
-	repo := repository.NewGormSCIMUserExtRepository(store)
-	ext := &domain.SCIMUserExt{UserID: "u1", TenantID: "t_lock", Version: 3}
-	if err := repo.Save(tenantCtx(), ext); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	if ext.Version != 4 {
-		t.Fatalf("version = %d, want 4", ext.Version)
-	}
-	queries := pool.updates()
-	if len(queries) != 1 {
-		t.Fatalf("expected exactly one UPDATE, got %v", queries)
-	}
-	assertSetClause(t, queries[0], []string{"version + 1"}, []string{`"user_id"`, `"tenant_id"`, `"created_at"`})
-	if !strings.Contains(queries[0], `version = $`) {
-		t.Fatalf("UPDATE must CAS on version: %q", queries[0])
-	}
-}

@@ -289,13 +289,10 @@ func (r *GormSCIMUserExtRepository) GetByExternalID(ctx context.Context, externa
 	return &ext, err
 }
 
-// Save 以调用方读到的 version 做 CAS，版本用 gorm.Expr 原子递增：
-// PATCH/PUT 的 If-Match 之后若有人抢先写入，本次返回 409 而不是覆盖对方。
-//
-// 两类「CAS 未命中」必须区分：
-//   - 行不存在：SCIM 对历史用户的 ext 行是懒建的（loadUserExt 返回 Version=1 的占位），
-//     这里补建，保持原先 PUT 自动建 ext 的行为；
-//   - 行存在：说明版本已过期（并发写），返回 409。
+// Save  upsert 扩展属性。版本由 users.version 统一持有，这里不再做 CAS：
+// SCIM 的 If-Match 在 handler 里对 users.version 校验，写路径经 UserService
+// 原子递增同一版本，因此 ext 表退化为纯属性存储（external_id）。
+// 软删行直接恢复，避免 ext 行被删后重建撞主键。
 func (r *GormSCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUserExt) error {
 	if _, err := tenantForDeclared(ctx, ext.TenantID); err != nil {
 		return err
@@ -305,30 +302,16 @@ func (r *GormSCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIMUs
 		return err
 	}
 	now := time.Now().UTC()
-	if ext.Version > 0 {
-		res := scoped.Model(&domain.SCIMUserExt{}).
-			Where("user_id = ? AND version = ? AND deleted_at IS NULL", ext.UserID, ext.Version).
-			Updates(map[string]any{
-				"external_id": ext.ExternalID,
-				"version":     gorm.Expr("version + 1"),
-				"updated_at":  now,
-			})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected > 0 {
-			ext.Version++
-			ext.UpdatedAt = now
-			return nil
-		}
-		if _, err := r.GetByUserID(ctx, ext.UserID); !errors.Is(err, ErrNotFound) {
-			if err != nil {
-				return err
-			}
-			return versionConflictError()
-		}
+	var existing domain.SCIMUserExt
+	err = scoped.Unscoped().Where("user_id = ?", ext.UserID).First(&existing).Error
+	if err == nil {
+		ext.CreatedAt, ext.UpdatedAt = existing.CreatedAt, now
+		return scoped.Unscoped().Model(&domain.SCIMUserExt{}).Where("user_id = ?", ext.UserID).
+			Updates(map[string]any{"external_id": ext.ExternalID, "deleted_at": nil, "updated_at": now}).Error
 	}
-	ext.Version = 1
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
 	ext.CreatedAt, ext.UpdatedAt = now, now
 	return scoped.Create(ext).Error
 }
@@ -340,7 +323,7 @@ func (r *GormSCIMUserExtRepository) Delete(ctx context.Context, userID string) e
 	}
 	now := time.Now().UTC()
 	return scoped.Model(&domain.SCIMUserExt{}).Where("user_id = ?", userID).Updates(map[string]any{
-		"deleted_at": now, "updated_at": now, "version": gorm.Expr("version + 1"),
+		"deleted_at": now, "updated_at": now,
 	}).Error
 }
 

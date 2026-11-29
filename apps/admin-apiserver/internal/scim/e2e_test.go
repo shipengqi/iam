@@ -137,12 +137,18 @@ func TestE2ESCIMWithRealDatabase(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/scim/v2/Users/"+created.ID, strings.NewReader(putBody))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/scim+json")
-	// PATCH 会递增版本，因此当前 ETag 为 "2"。
-	req.Header.Set("If-Match", `"2"`)
+	// PATCH 内每个 UserService 写（改密、停用）都会推进 users.version，
+	// 不能再硬编码具体数字；以实际读到的 ETag 作为 If-Match。
+	w = request(router, http.MethodGet, "/scim/v2/Users/"+created.ID, token, "")
+	currentETag := w.Header().Get("ETag")
+	if currentETag == "" {
+		t.Fatal("missing ETag after PATCH")
+	}
+	req.Header.Set("If-Match", currentETag)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "E2E SCIM Renamed") || w.Header().Get("ETag") != `"3"` {
-		t.Fatalf("PUT user: status=%d body=%s etag=%s", w.Code, w.Body.String(), w.Header().Get("ETag"))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "E2E SCIM Renamed") || w.Header().Get("ETag") == currentETag {
+		t.Fatalf("PUT user: status=%d body=%s etag=%s (before %s)", w.Code, w.Body.String(), w.Header().Get("ETag"), currentETag)
 	}
 	w = request(router, http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(`externalId eq "e2e-ext-user"`), token, "")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"totalResults":1`) {

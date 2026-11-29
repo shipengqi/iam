@@ -8,7 +8,6 @@ type SCIMUserExt struct {
 	TenantID   string     `json:"tenant_id" gorm:"primaryKey;size:36"`
 	UserID     string     `json:"user_id" gorm:"primaryKey;size:36"`
 	ExternalID *string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_scim_user_ext_external,priority:2"`
-	Version    int64      `json:"version" gorm:"default:1"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	DeletedAt  *time.Time `json:"deleted_at" gorm:"index"`
