@@ -31,6 +31,10 @@ func (s *recordingChallengeStore) Issue(ctx context.Context, tenantID, userID st
 	return token, err
 }
 
+func (s *recordingChallengeStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (string, error) {
+	return s.inner.Reissue(ctx, c)
+}
+
 func (s *recordingChallengeStore) Consume(ctx context.Context, token string) (mfachallenge.Challenge, error) {
 	return s.inner.Consume(ctx, token)
 }
@@ -39,6 +43,10 @@ func (s *recordingChallengeStore) Consume(ctx context.Context, token string) (mf
 type failingChallengeStore struct{ err error }
 
 func (s *failingChallengeStore) Issue(context.Context, string, string) (string, error) {
+	return "", s.err
+}
+
+func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
 	return "", s.err
 }
 
