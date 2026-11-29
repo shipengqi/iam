@@ -102,9 +102,10 @@ func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset
 //  2. Save 会把结构体里的 id / tenant_id / created_at 一并写回，stale 实体可改租户、
 //     重置创建时间，零值还覆盖真实数据。
 //
-// 同一行不同列的并发「后写覆盖先写」仍需版本列才能根除，属于已知折中。
-// 显式 map 保留零值写入（如清空 avatar_url、locked_until=nil），不受 GORM
-// Updates(struct) 跳过零值的影响。
+// 同一行不同列的并发通过 version CAS 消除：WHERE version = ? 未命中即返回 409
+// （ErrVersionConflict），调用方必须重读后重试；u.Version 在成功后递增，便于
+// 连续写用同一实体的最新值。显式 map 保留零值写入（如清空 avatar_url、
+// locked_until=nil），不受 GORM Updates(struct) 跳过零值的影响。
 func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
 		return err
@@ -114,7 +115,7 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 		return err
 	}
 	res := s.Model(&domain.User{}).
-		Where("id = ? AND deleted_at IS NULL", u.ID).
+		Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
 		Updates(map[string]any{
 			"username":           u.Username,
 			"phone":              u.Phone,
@@ -133,12 +134,14 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 			"locked_until":       u.LockedUntil,
 			"last_login_at":      u.LastLoginAt,
 			"updated_at":         u.UpdatedAt,
+			"version":            gorm.Expr("version + 1"),
 		})
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		// MySQL 对「值未变化」也返回 0，需再确认行是否存在，避免把幂等更新误判为 not found。
+		// 区分「行不存在」与「版本陈旧」——后者必须返回 409 让调用方重读重试。
+		// 注意 version + 1 永远改变行，所以 MySQL 的「值未变化返回 0」在这里不成立。
 		var count int64
 		if err := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", u.ID).Count(&count).Error; err != nil {
 			return err
@@ -146,7 +149,9 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 		if count == 0 {
 			return ErrNotFound
 		}
+		return versionConflictError()
 	}
+	u.Version++
 	return nil
 }
 

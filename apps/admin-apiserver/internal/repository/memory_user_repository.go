@@ -45,6 +45,9 @@ func (r *MemoryUserRepository) Create(ctx context.Context, u *domain.User) error
 			return ErrDuplicateCode
 		}
 	}
+	if u.Version == 0 {
+		u.Version = 1 // 与数据库列 DEFAULT 1 一致；GORM Create 也会回填该默认值。
+	}
 	clone := *u
 	r.users[u.ID] = &clone
 	if u.Phone != "" {
@@ -144,8 +147,11 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	old, ok := r.users[u.ID]
-	if !ok {
+	if !ok || old.DeletedAt != nil {
 		return ErrNotFound
+	}
+	if old.Version != u.Version {
+		return versionConflictError()
 	}
 	// 更新索引
 	if old.Phone != u.Phone {
@@ -173,7 +179,9 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 		}
 	}
 	clone := *u
+	clone.Version++ // 与 GORM 的 version + 1 对齐，调用方实体也同步到新版本。
 	r.users[u.ID] = &clone
+	u.Version = clone.Version
 	return nil
 }
 

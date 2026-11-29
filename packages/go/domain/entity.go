@@ -59,6 +59,7 @@ type User struct {
 	LastLoginAt       *time.Time `json:"last_login_at"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
+	Version           int64      `json:"-" gorm:"default:1"`
 	DeletedAt         *time.Time `json:"deleted_at" gorm:"index"`
 }
 

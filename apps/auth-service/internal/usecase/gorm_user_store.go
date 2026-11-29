@@ -66,11 +66,16 @@ func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 
 // UpdatePasswordHash 更新登录口令哈希（找回密码流程使用）。
 // 经 Store.Scoped 注入租户条件，句柄的 Statement 隔离由 Store 保证。
+// 同步递增 version：这条路径不经过 admin 的 UserService，若不递增，管理端
+// 读到的旧版本仍会通过 CAS，改密与资料修改的并发覆盖就检测不到。
 func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
 	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil { return err }
 	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
-		Updates(map[string]any{"password_hash": passwordHash})
+		Updates(map[string]any{
+			"password_hash": passwordHash,
+			"version":       gorm.Expr("version + 1"),
+		})
 	if result.Error != nil {
 		return result.Error
 	}
