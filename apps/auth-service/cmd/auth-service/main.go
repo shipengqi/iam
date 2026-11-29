@@ -215,8 +215,34 @@ func main() {
 	}
 	policyTTL := time.Duration(ttlSeconds) * time.Second
 	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), policyTTL)
+	// 启动预热 + 定时版本对账：首请求不承担加载延迟；MQ 丢消息时由对账兜底。
+	versionSource := policysnapshot.NewGormVersionSource(store)
+	reconcileSeconds := 300
+	if parsed, perr := strconv.Atoi(env("POLICY_RECONCILE_SECONDS", "300")); perr == nil && parsed > 0 {
+		reconcileSeconds = parsed
+	}
+	reconciler := policysnapshot.NewReconciler(policySnapshots, versionSource, time.Duration(reconcileSeconds)*time.Second)
+	bootstrapCtx, bootstrapCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	knownTenants, err := versionSource.ListTenants(bootstrapCtx)
+	if err != nil {
+		logger.Error("list tenants for policy warmup failed", "error", err)
+		bootstrapCancel()
+		os.Exit(1)
+	}
+	if err := policySnapshots.WarmUp(bootstrapCtx, knownTenants); err != nil {
+		logger.Error("policy snapshot warmup failed", "error", err)
+		bootstrapCancel()
+		os.Exit(1)
+	}
+	if err := reconciler.RecordLoaded(bootstrapCtx, knownTenants); err != nil {
+		logger.Error("record policy versions failed", "error", err)
+		bootstrapCancel()
+		os.Exit(1)
+	}
+	bootstrapCancel()
+	logger.Info("policy snapshots warmed", "tenants", len(knownTenants))
 	// MQ policy.changed 主动失效：role_bindings / 权限 / 组织变更经 admin 广播，
-	// auth 各实例订阅后清对应租户快照。TTL 是失效消息丢失时的兜底。
+	// auth 各实例订阅后清对应租户快照。TTL + 版本对账是消息丢失时的两级兜底。
 	mqDriver := env("MQ_DRIVER", "memory")
 	queue, err := mq.Open(mqDriver)
 	if err != nil {
@@ -226,6 +252,7 @@ func main() {
 	defer queue.Close()
 	subCtx, subCancel := context.WithCancel(context.Background())
 	defer subCancel()
+	reconciler.Start(subCtx)
 	if err := queue.Subscribe(subCtx, "policy", env("AUTH_INSTANCE_ID", "iam-auth"), func(_ context.Context, ev mq.Event) error {
 		if ev.Type == mq.EventPolicyChanged && ev.TenantID != "" {
 			policySnapshots.Invalidate(ev.TenantID)

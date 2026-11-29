@@ -105,3 +105,47 @@ func TestGormSourceTenantMismatch(t *testing.T) {
 		t.Fatalf("tenant mismatch must fail closed, got %v", err)
 	}
 }
+
+// TestGormVersionSourceReadsPolicyVersion 真库验证版本读取源能跟上 admin 侧
+// 的 policy_version 递增——这是定时对账有效的前提。
+func TestGormVersionSourceReadsPolicyVersion(t *testing.T) {
+	dsn := os.Getenv("TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("TEST_PG_DSN not set")
+	}
+	driver := os.Getenv("TEST_DB_DRIVER")
+	if driver == "" {
+		driver = "postgres"
+	}
+	gdb, err := db.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	source := policysnapshot.NewGormVersionSource(db.New(gdb))
+	ctx := domain.WithSystemCall(context.Background())
+
+	ids, err := source.ListTenants(ctx)
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("list tenants = %v / %v", ids, err)
+	}
+	// 真库至少有一个租户；读取其 version 必须为正数（归一化基线 1）。
+	var found bool
+	for _, id := range ids {
+		v, err := source.LoadVersion(ctx, id)
+		if err != nil {
+			t.Fatalf("load version %s: %v", id, err)
+		}
+		if v > 0 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("no tenant with positive policy_version")
+	}
+}

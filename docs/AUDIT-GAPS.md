@@ -57,12 +57,13 @@
 - **落地情况**：新增 `internal/policychange` 深模块收口「原子递增 version + 广播带真实 version 的 policy.changed」；`TenantRepository.BumpPolicyVersion` 用 SQL 表达式（并发不丢失）；组织树 Create/Update/Delete、ABAC CRUD、角色/权限/绑定写端点均经此编排。
 - **验收结果**：单测 3 条 + 双库真库（串行 1→4 + 并发 10 次无丢失；组织创建 1→2；角色创建 1→2）；反向验证不注入编排后变红并撤销。
 
-### P1-2 启动全量预热缺失 【待实现】
+### P1-2 启动全量预热缺失 【✅ 已完成 2026-11-29】
 
 - **设计依据**：§6.3 第 1 条「实例启动从 DB 全量加载策略」。
 - **现状**：`rbac/enforcer.go:129-188` 首次鉴权请求才 `getSnapshot` 懒加载；`auth-service/main.go:210` 仅构造，无预热。
 - **影响**：首请求承担加载延迟；策略表不可用时启动期不暴露问题。
-- **验收标准**：启动阶段按已知租户预热快照；预热失败按 fail-closed 策略明确（退出或标记不可用），有测试。
+- **落地情况**：`Enforcer.EnsureLoaded/LoadedTenants` + `Snapshot.WarmUp/EnsureLoaded/LoadedTenants`；main 启动列出租户逐个加载，失败即退出（fail-fast），`POLICY_RECONCILE_SECONDS` 可配对账间隔（默认 300s）。
+- **验收结果**：WarmUp 逐租户加载单测；main_wiring 断言守护装配；PG/MySQL 真库读版本通过。
 
 ### P1-3 MQ 协议不完整：version 硬编码、无增量同步 【待实现】
 
@@ -71,12 +72,13 @@
 - **影响**：无按版本判断落后能力；变更风暴下整租户重载代价高。
 - **验收标准**：payload 带真实 version 与变更集；消费端按 version 比较决定增量/全量；真库测试变更集正确应用。
 
-### P1-4 定时版本对账（5 分钟）缺失 【待实现】
+### P1-4 定时版本对账（5 分钟）缺失 【✅ 已完成 2026-11-29】
 
 - **设计依据**：§6.3 第 5 条。
 - **现状**：全仓无该 goroutine。租户配置靠逐请求 `Admit` 的 version 对账（30s TTL），RBAC 只有 30s 惰性过期。
 - **影响**：MQ 丢消息后 RBAC 最长 30s 不一致；设计的「定时兜底」不存在。
-- **验收标准**：每 5 分钟比对 DB version 与本地快照 version，不一致重载；可配间隔；测试模拟 MQ 丢失后由对账恢复。
+- **落地情况**：`policysnapshot.Reconciler` + `GormVersionSource`（系统级读 tenants.policy_version），记录加载基线，周期比对 DB version，不一致即 Invalidate + EnsureLoaded 并更新基线；`Start(subCtx)` 后台循环随进程关闭。MQ 丢失后下一周期恢复一致。
+- **验收结果**：单测验证"版本未变不重载 / 变化则失效+重载 / 重载失败不更新基线 / 重复对账幂等"；反向验证"永不重载"后变红并撤销；main_wiring 断言守护装配；双库真库读版本通过。
 
 ### P1-5 用户变更事件有发布无订阅 【待实现】
 
@@ -146,7 +148,7 @@
 2. ~~**P0-3** superadmin 语义~~ ✅ 已完成方案 A（`743c348`）
 3. **P0-2** SDK Authorize —— Go SDK + 示例 ✅；浏览器端拆为 P1-6
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
-5. **P1-2 ~ P1-5** 其余策略同步机制
+5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅；**P1-3 / P1-5** 剩余
 6. **P1-6** HTTP introspect + JS/React SDK（依赖 P2-3/P2-6 的安全基础）
 7. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
 8. **P2-8、P2-10** 需决策项，按结论调整

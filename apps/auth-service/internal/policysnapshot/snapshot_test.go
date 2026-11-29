@@ -27,7 +27,9 @@ func (f *fakeChecker) AllRolesForSubject(context.Context, string, string) ([]str
 	return []string{"superadmin"}, f.err
 }
 
-func (f *fakeChecker) Invalidate(tenantID string) { f.invalTID = tenantID }
+func (f *fakeChecker) EnsureLoaded(context.Context, string) error { return f.err }
+func (f *fakeChecker) LoadedTenants() []string                    { return []string{"t1"} }
+func (f *fakeChecker) Invalidate(tenantID string)                 { f.invalTID = tenantID }
 
 func isUnavailable(err error) bool {
 	apiErr, ok := err.(*response.APIError)

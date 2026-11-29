@@ -155,3 +155,24 @@ func TestMainWiresPersistentJWKS(t *testing.T) {
 		t.Fatal("main.go must not generate a fresh signing key on every boot")
 	}
 }
+
+// TestMainWiresPolicyWarmupAndReconcile 防止生产 main 漏装配启动预热或定时对账：
+// 两者缺一会让 "MQ 丢消息" 成为永久不一致（只有 30s TTL 的惰性过期）。
+func TestMainWiresPolicyWarmupAndReconcile(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+	for _, pattern := range []string{
+		`policysnapshot\.NewGormVersionSource\(store\)`,
+		`policySnapshots\.WarmUp\(bootstrapCtx, knownTenants\)`,
+		`reconciler\.RecordLoaded\(bootstrapCtx, knownTenants\)`,
+		`reconciler\.Start\(subCtx\)`,
+		`POLICY_RECONCILE_SECONDS`,
+	} {
+		if !regexp.MustCompile(pattern).MatchString(text) {
+			t.Fatalf("main.go missing warmup/reconcile wiring: %s", pattern)
+		}
+	}
+}

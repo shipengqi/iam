@@ -289,6 +289,27 @@ func (e *Enforcer) Invalidate(tenantID string) {
 	e.mu.Unlock()
 }
 
+// EnsureLoaded 在启动预热/对账时显式加载指定租户的快照（幂等）。
+// 失败返回底层错误，调用方据此决定 fail-closed 或重试。
+func (e *Enforcer) EnsureLoaded(ctx context.Context, tenantID string) error {
+	if tenantID == "" {
+		return fmt.Errorf("rbac: tenant required for warmup")
+	}
+	_, err := e.getSnapshot(ctx, tenantID)
+	return err
+}
+
+// LoadedTenants 返回当前已缓存快照的租户 ID（对账时只需比对已加载租户）。
+func (e *Enforcer) LoadedTenants() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]string, 0, len(e.snapshots))
+	for tenantID := range e.snapshots {
+		out = append(out, tenantID)
+	}
+	return out
+}
+
 // AllRolesForSubject 返回 subject 在该租户下的全部直接角色，**不经过组织作用域过滤**。
 // 与 RolesForSubject（租户级 Casbin 实例，只含 OrgID="" 的绑定）不同，它直接读快照
 // 的 bindings，因此组织级绑定（如绑定在 org 上的 superadmin）也会返回。

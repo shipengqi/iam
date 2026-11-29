@@ -12,11 +12,12 @@ package policysnapshot
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
-	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
 
 // Checker 是鉴权判定的最小 seam，由 rbac.Enforcer 实现。
@@ -26,6 +27,8 @@ type Checker interface {
 	// 组织作用域——ValidateToken/Authorize 的角色来源必须是它。
 	AllRolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error)
 	Invalidate(tenantID string)
+	EnsureLoaded(ctx context.Context, tenantID string) error
+	LoadedTenants() []string
 }
 
 // Snapshot 持有 Enforcer，并补一层按租户的并发失效协调。
@@ -80,6 +83,36 @@ func (s *Snapshot) Invalidate(tenantID string) {
 	if s != nil && s.checker != nil {
 		s.checker.Invalidate(tenantID)
 	}
+}
+
+// WarmUp 在启动期按已知租户加载策略快照：首请求不再承担全量加载延迟，
+// 策略表不可用时启动期就能暴露问题（fail-closed）。
+func (s *Snapshot) WarmUp(ctx context.Context, tenantIDs []string) error {
+	if s == nil || s.checker == nil {
+		return unavailable()
+	}
+	for _, tenantID := range tenantIDs {
+		if err := s.checker.EnsureLoaded(ctx, tenantID); err != nil {
+			return fmt.Errorf("warm up tenant %s: %w", tenantID, err)
+		}
+	}
+	return nil
+}
+
+// EnsureLoaded 显式加载单个租户快照（对账重载用）。
+func (s *Snapshot) EnsureLoaded(ctx context.Context, tenantID string) error {
+	if s == nil || s.checker == nil {
+		return unavailable()
+	}
+	return s.checker.EnsureLoaded(ctx, tenantID)
+}
+
+// LoadedTenants 返回已缓存快照的租户 ID，供定时对账使用。
+func (s *Snapshot) LoadedTenants() []string {
+	if s == nil || s.checker == nil {
+		return nil
+	}
+	return s.checker.LoadedTenants()
 }
 
 func unavailable() error {
