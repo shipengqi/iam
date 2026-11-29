@@ -219,6 +219,7 @@ type TokenClaims struct {
 	PolicyVersion int64             `json:"pv,omitempty"`
 	JTI           string            `json:"jti,omitempty"`    // token 唯一 ID，用于单点撤销
 	SessionID     string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
+	Nonce         string            `json:"nonce,omitempty"`  // OIDC authorization code 流程的 nonce 回传
 	Custom        map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
 }
 
@@ -272,6 +273,9 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	}
 	if len(claims.Roles) > 0 {
 		values["roles"] = claims.Roles
+	}
+	if claims.Nonce != "" {
+		values["nonce"] = claims.Nonce
 	}
 	values["jti"] = claims.JTI
 	if claims.SessionID != "" {

@@ -319,7 +319,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 			hash := u.PasswordBcrypt
 			if hash == "" {
 				slog.Warn("seed: plaintext password in use (dev only)", "user", u.Username)
-				raw, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcrypt.DefaultCost)
+				raw, err := bcrypt.GenerateFromPassword([]byte(u.Password), 12) // 对齐 SECURITY §12 bcrypt cost 12
 				if err != nil {
 					return fmt.Errorf("hash password for %s: %w", u.Username, err)
 				}

@@ -117,6 +117,9 @@ func (r *OIDCRouter) routes() {
 	// SSO 端点
 	r.engine.POST("/api/v1/sso/login", r.ssoLogin)
 	r.engine.POST("/api/v1/sso/logout", r.ssoLogout)
+	// OIDC RP-Initiated Logout（标准端点）
+	r.engine.GET("/oauth2/end_session", r.endSession)
+	r.engine.POST("/oauth2/end_session", r.endSession)
 }
 
 // ssoConfig 加载租户 SSO 配置，仅供 authorize 的静默认证分支使用。
@@ -223,6 +226,7 @@ func (r *OIDCRouter) discovery(c *gin.Context) {
 		"authorization_endpoint":                r.issuer + "/oauth2/authorize",
 		"token_endpoint":                        r.issuer + "/oauth2/token",
 		"revocation_endpoint":                   r.issuer + "/oauth2/revoke",
+		"end_session_endpoint":                  r.issuer + "/oauth2/end_session",
 		"userinfo_endpoint":                     r.issuer + "/oauth2/userinfo",
 		"jwks_uri":                              r.issuer + "/oauth2/jwks",
 		"response_types_supported":              []string{"code"},

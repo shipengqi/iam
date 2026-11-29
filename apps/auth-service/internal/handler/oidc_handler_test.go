@@ -609,3 +609,60 @@ func TestAuthorizeErrNoSessionStillFallsBackToPassword(t *testing.T) {
 		t.Fatalf("session gets = %d, want 1", sessions.gets)
 	}
 }
+
+// TestEndSessionRevokesAndRedirects RP-Initiated Logout：id_token_hint 验签后
+// 撤销该用户凭据并回跳已注册客户端同源 URL。
+func TestEndSessionRevokesAndRedirects(t *testing.T) {
+	r, _, km := newOIDCRouter()
+	r.SetRevocations(oidc.NewMemoryRevocationStore())
+	token, err := km.Sign(oidc.TokenClaims{
+		Subject: "u1", Audience: "app1", TenantID: "t_1", SessionID: "sid1",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := "/oauth2/end_session?id_token_hint=" + url.QueryEscape(token) +
+		"&client_id=app1&post_logout_redirect_uri=" + url.QueryEscape("https://app.example.com/logout")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, u, nil))
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "https://app.example.com/logout" {
+		t.Fatalf("status = %d, location = %q, body = %s", w.Code, w.Header().Get("Location"), w.Body.String())
+	}
+}
+
+// TestEndSessionRejectsOpenRedirect 非同源回调必须拒绝（防开放重定向）。
+func TestEndSessionRejectsOpenRedirect(t *testing.T) {
+	r, _, km := newOIDCRouter()
+	r.SetRevocations(oidc.NewMemoryRevocationStore())
+	token, _ := km.Sign(oidc.TokenClaims{Subject: "u1", Audience: "app1", TenantID: "t_1"}, time.Hour)
+	u := "/oauth2/end_session?id_token_hint=" + url.QueryEscape(token) +
+		"&client_id=app1&post_logout_redirect_uri=" + url.QueryEscape("https://evil.example.com/phish")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, u, nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if loc := w.Header().Get("Location"); loc != "" {
+		t.Fatalf("must not redirect to unregistered origin, got %q", loc)
+	}
+}
+
+// TestEndSessionRequiresHint 无 id_token_hint 时拒绝，不接受未验签身份。
+func TestEndSessionRequiresHint(t *testing.T) {
+	r, _, _ := newOIDCRouter()
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/oauth2/end_session", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+// TestDiscoveryAdvertisesEndSession discovery 必须暴露标准登出端点。
+func TestDiscoveryAdvertisesEndSession(t *testing.T) {
+	r, _, _ := newOIDCRouter()
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil))
+	if !strings.Contains(w.Body.String(), "end_session_endpoint") {
+		t.Fatalf("discovery missing end_session_endpoint: %s", w.Body.String())
+	}
+}

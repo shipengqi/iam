@@ -101,13 +101,16 @@
 
 ## P2 — 规范与工程缺口
 
-### P2-1 OIDC 单点登出不完整 【待实现】
+### P2-1 OIDC 单点登出不完整 【部分完成 2026-11-29：RP-Initiated 已实现】
 - 依据 §5.1：RP-Initiated Logout + Back-Channel Logout。现状仅自定义 `POST /api/v1/sso/logout`（`oidc_handler.go:103,156-201`），discovery 无 `end_session_endpoint`（`:205-218`），全仓无 `id_token_hint`/`logout_token`。
-- 验收：标准 `end_session_endpoint`、`id_token_hint`/`post_logout_redirect_uri` 校验、Back-Channel logout token 下发与客户端通知；SDK discovery 能读到。
+- **落地情况**：`end_session_endpoint` 写入 discovery；`GET/POST /oauth2/end_session` 验签 `id_token_hint`，撤销该用户凭据 + 清 SSO Cookie，校验 `post_logout_redirect_uri` 与已注册 client RedirectURI 同源（防开放重定向）后 302。
+- **验收结果**：4 条测试（撤销+回跳/开放重定向拒绝/缺 hint 拒绝/discovery 声明）；反向验证去掉同源校验后变红并撤销。
+- **剩余**：Back-Channel Logout（需客户端注册表加 `back_channel_logout_uri` + 会话跟踪），按 M1 范围延后。
 
-### P2-2 nonce 未回传 ID Token 【待实现】
+### P2-2 nonce 未回传 ID Token 【✅ 已完成 2026-11-29】
 - 依据 §12「state/nonce」。现状 nonce 解析后丢弃（`oidc_handler.go:267`、`oidc/flow.go:42`），`TokenClaims` 无 nonce（`oidc/keys.go:102-115`），ID Token 无 nonce claim。
-- 验收：请求含 nonce 时 ID Token 必须回传；测试断言。
+- **落地情况**：AuthRequest.Nonce 经 CodeStore 保存到 Exchange，signTokens 把 nonce 写入 ID Token（access token 不带）；TokenClaims/VerifyToken 增加 nonce 字段解析。
+- **验收结果**：`TestNoncePropagatesToIDToken`（ID Token 有 nonce、access token 无）；反向验证丢 nonce 后变红并撤销。
 
 ### P2-3 限流零实现 【✅ 已完成 2026-11-29】
 - 依据 §0「限流计数器 → Redis」。现状 auth-service 无限流器，仅 `platform/cache/cache.go:64` 一行注释。
@@ -139,9 +142,10 @@
 - 影响：功能到位，接口契约与设计不同；内存判定本身够快，性能影响有限。
 - 建议：与设计文档对齐表述（把 dom 编码改为"作用域实例"），不强行重构——**需用户确认**。
 
-### P2-9 seed 密码 cost 低于基线 【待实现】
+### P2-9 seed 密码 cost 低于基线 【✅ 已完成 2026-11-29】
 - 依据 §12 bcrypt cost 12。现状 `admin/internal/seed/seed.go:322` 用 `bcrypt.DefaultCost`（10）。
-- 验收：seed 用 cost 12；测试断言。
+- **落地情况**：seed 明文密码分支改用 cost 12（示例 seed 的 bcrypt hash 本就是 cost 12）。
+- **验收结果**：真库 `TestSeedPlaintextPasswordUsesCost12` 断言落库 hash 的 cost=12。
 
 ### P2-10 `internal/protocol/` 目录结构偏离 【暂缓】
 - 依据 §3 auth-service 目录含 `protocol/oidc` + saml/cas/ldap 预留。现状是 `internal/oidc/` 与 `internal/federation/`。功能到位，仅目录命名不同。建议改文档而非改代码。
@@ -156,7 +160,7 @@
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
 5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
 6. ~~**P1-6** HTTP introspect + JS SDK~~ ✅（依赖的 P2-3/P2-6 已完成）
-7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅；**P2-1/P2-2/P2-4/P2-7/P2-9** 剩余
+7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅ / ~~**P2-2** nonce~~ ✅ / ~~**P2-9** seed cost~~ ✅；**P2-1 剩余 Back-Channel / P2-4 / P2-7**
 8. **P2-8、P2-10** 需决策项，按结论调整
 
 ## 已验证符合设计、无需改动

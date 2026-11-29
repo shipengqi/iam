@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -119,5 +120,33 @@ func TestLoadFromFileRejectsMissingPassword(t *testing.T) {
 	}
 	if _, err := seed.LoadFromFile(path); err == nil || !strings.Contains(err.Error(), "password_bcrypt") {
 		t.Fatalf("want password validation error, got %v", err)
+	}
+}
+
+// TestSeedPlaintextPasswordUsesCost12 明文种子密码必须按 §12 基线 bcrypt cost 12 哈希。
+func TestSeedPlaintextPasswordUsesCost12(t *testing.T) {
+	store, gdb, done := testStore(t)
+	defer done()
+	f := uniqueSeed("cost_")
+	f.Users[0].Password = "PlaintextForSeed123!"
+	f.Users[0].PasswordBcrypt = ""
+	defer cleanupSeed(t, gdb, f)
+
+	if _, err := seed.Apply(context.Background(), store, f); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	ctx := domain.WithSystemCall(context.Background())
+	var hash string
+	if err := gdb.WithContext(ctx).Model(&domain.User{}).
+		Where("tenant_id IN (SELECT id FROM tenants WHERE code = ?) AND username = ?", f.Tenants[0].Code, f.Users[0].Username).
+		Select("password_hash").Scan(&hash).Error; err != nil || hash == "" {
+		t.Fatalf("read hash: %v / %q", err, hash)
+	}
+	cost, err := bcrypt.Cost([]byte(hash))
+	if err != nil {
+		t.Fatalf("bcrypt cost: %v", err)
+	}
+	if cost != 12 {
+		t.Fatalf("bcrypt cost = %d, want 12 (SECURITY baseline)", cost)
 	}
 }

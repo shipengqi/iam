@@ -175,7 +175,7 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if !VerifyPKCE(verifier, req.CodeChallenge) {
 		return nil, errors.New("oidc: PKCE verification failed")
 	}
-	return f.issueTokens(ctx, userID, req.TenantID, clientID, req.SessionID)
+	return f.issueTokens(ctx, userID, req.TenantID, clientID, req.SessionID, req.Nonce)
 }
 
 // Refresh 用 refresh token 轮换获取新 token。
@@ -203,7 +203,7 @@ type TokenResponse struct {
 	Scope        string `json:"scope,omitempty"`
 }
 
-func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sessionID string) (*TokenResponse, error) {
+func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sessionID, nonce string) (*TokenResponse, error) {
 	// 准入前置：跨区/状态不可用时不保存 refresh token，也不签任何 token。
 	adm, err := f.admitForClaims(ctx, tenantID)
 	if err != nil {
@@ -220,7 +220,7 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 		pv, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv)
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce)
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -229,11 +229,11 @@ func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, cli
 	if err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv)
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "")
 }
 
 // signTokens 只负责签发，不再读取任何租户配置或做地域判定。
-func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
+func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string) (*TokenResponse, error) {
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, Custom: custom,
@@ -243,7 +243,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	}
 	idToken, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID, Custom: custom,
+		SessionID: sessionID, Nonce: nonce, Custom: custom,
 	}, f.idTTL)
 	if err != nil {
 		return nil, err

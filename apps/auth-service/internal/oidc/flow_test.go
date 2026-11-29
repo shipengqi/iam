@@ -170,3 +170,44 @@ func TestRefreshRotation(t *testing.T) {
 		t.Fatal("token family should be revoked after replay")
 	}
 }
+
+// TestNoncePropagatesToIDToken OIDC 规范要求：authorize 请求带 nonce 时，
+// ID Token 必须原样回传，供客户端防重放。access token 不带 nonce。
+func TestNoncePropagatesToIDToken(t *testing.T) {
+	ctx := context.Background()
+	km := oidc.NewKeyManager("https://auth.example.com")
+	if _, err := km.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	verifier, _ := oidc.GenerateCodeVerifier()
+	req := oidc.AuthRequest{
+		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
+		CodeChallenge: oidc.CodeChallenge(verifier), State: "s", Nonce: "n_abc123",
+		TenantID: "t_1", Scope: "openid",
+	}
+	url, err := flow.Authorize(ctx, req, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := strings.Split(strings.Split(url, "code=")[1], "&")[0]
+	tokens, err := flow.Exchange(ctx, code, verifier, "app1", "https://app.com/cb")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	idClaims, err := km.VerifyToken(ctx, tokens.IDToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idClaims.Nonce != "n_abc123" {
+		t.Fatalf("ID Token nonce = %q, want n_abc123", idClaims.Nonce)
+	}
+	accessClaims, err := km.VerifyToken(ctx, tokens.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accessClaims.Nonce != "" {
+		t.Fatalf("access token must not carry nonce, got %q", accessClaims.Nonce)
+	}
+}
