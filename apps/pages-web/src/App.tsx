@@ -37,6 +37,18 @@ function BoundAuth({ client, navigate, children }: {
 
 const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "reset-password", "mfa", "passkey"];
 
+/** public/config 503 时的显式不可用态。放在 I18nProvider 内以取到文案。 */
+function ServiceUnavailable({ onRetry }: { onRetry: () => void }) {
+  const { t } = useI18n();
+  return (
+    <section className="iam-card" role="alert">
+      <h1>{t("service.unavailable.title")}</h1>
+      <p>{t("service.unavailable.detail")}</p>
+      <button type="button" onClick={onRetry}>{t("service.unavailable.retry")}</button>
+    </section>
+  );
+}
+
 function currentPage(): PageKey {
   const params = new URLSearchParams(window.location.search);
   const path = window.location.pathname.replace(/^\/+/, "").split("/")[0];
@@ -67,6 +79,10 @@ export function App() {
   const [page, setPage] = useState<PageKey>(currentPage);
   const [brand, setBrand] = useState<BrandTheme>({ ...DEFAULT_BRAND, tenantId: options.tenantID });
   const [config, setConfig] = useState<PublicTenantConfig | null>(null);
+  // 安全策略（public/config）加载失败时显式呈现不可用态，禁止用空配置继续渲染登录页：
+  // 空配置会让登录表单按「默认策略」渲染，而后端此刻实际是 503 fail-closed，用户提交必失败。
+  const [configFailed, setConfigFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(storedTheme);
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(storedTheme()));
 
@@ -94,10 +110,16 @@ export function App() {
           login: value.login,
         });
       }
-      if (tenantConfig.status === "fulfilled") setConfig(tenantConfig.value);
+      if (tenantConfig.status === "fulfilled") {
+        setConfig(tenantConfig.value);
+        setConfigFailed(false);
+      } else {
+        // 503（地域/租户状态不可用、后端故障）必须显式告知，不能静默按空配置渲染。
+        setConfigFailed(true);
+      }
     });
     return () => { active = false; };
-  }, [client, options.tenantID]);
+  }, [client, options.tenantID, reloadKey]);
 
   useEffect(() => {
     const next = applyTheme(themeMode, brand);
@@ -128,12 +150,18 @@ export function App() {
           resolved={resolved}
           onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
         >
-          {page === "register" ? <RegisterPage {...pageProps} /> : null}
-          {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
-          {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
-          {page === "mfa" ? <MfaPage {...pageProps} /> : null}
-          {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
-          {page === "login" ? <LoginPage {...pageProps} /> : null}
+          {configFailed ? (
+            <ServiceUnavailable onRetry={() => setReloadKey((k) => k + 1)} />
+          ) : (
+            <>
+              {page === "register" ? <RegisterPage {...pageProps} /> : null}
+              {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
+              {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
+              {page === "mfa" ? <MfaPage {...pageProps} /> : null}
+              {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
+              {page === "login" ? <LoginPage {...pageProps} /> : null}
+            </>
+          )}
         </BrandShell>
       </BoundAuth>
     </I18nProvider>

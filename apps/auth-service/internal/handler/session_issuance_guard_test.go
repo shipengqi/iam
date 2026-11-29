@@ -74,3 +74,63 @@ func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
 		t.Fatalf("会话 Cookie 只能由 sessionissue 构造:\n  %s", strings.Join(offenders, "\n  "))
 	}
 }
+
+// TestEverySessionIssueIsFollowedByCookieWrite 守护五条登录入口的成功路径：
+// 每处 sessionIss.Issue 之后必须 issued.Write(w)，否则会话在服务端建立但
+// Cookie 没下发给用户，用户拿到 200 却仍是未登录态。此前 Passkey 成功路径
+// 删掉 issued.Write 不会让任何现有测试变红。
+func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
+	root := "../" // internal/
+	var checked, offenders []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == sessionIssueDir || d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(src)
+		if !strings.Contains(text, ".Issue(") || !strings.Contains(text, "sessionIss") {
+			return nil
+		}
+		rel := filepath.ToSlash(path)
+		// federation/service.go 把 Issued 返回给 handler 写，属合法跨层分工；
+		// 其 Write 由 federation_router.go 单独守护（见下）。
+		if strings.Contains(rel, "federation/service.go") {
+			return nil
+		}
+		checked = append(checked, rel)
+		if !strings.Contains(text, "issued.Write(") {
+			offenders = append(offenders, rel+": Issue 后未 issued.Write")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/: %v", err)
+	}
+	if len(checked) < 3 {
+		t.Fatalf("只检查到 %d 个同文件签发+写入的入口，期望至少 3（mfa/oidc/webauthn）", len(checked))
+	}
+	// federation 的 Issued 跨层返回：router 必须写 Cookie。
+	routerSrc, err := os.ReadFile("federation_router.go")
+	if err != nil {
+		t.Fatalf("read federation_router.go: %v", err)
+	}
+	if !strings.Contains(string(routerSrc), "issued.Write(") {
+		offenders = append(offenders, "federation_router.go: 联邦登录回调未下发会话 Cookie")
+	}
+	if len(offenders) > 0 {
+		t.Fatalf("会话签发后必须下发 Cookie:\n  %s", strings.Join(offenders, "\n  "))
+	}
+}

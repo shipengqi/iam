@@ -12,6 +12,10 @@ export const zhCN = {
   "brand.desc": "一次登录，进入全部已授权应用。",
   "brand.defaultTenant": "默认租户",
 
+  "service.unavailable.title": "服务暂不可用",
+  "service.unavailable.detail": "安全策略暂时无法加载，请稍后重试。",
+  "service.unavailable.retry": "重新加载",
+
   "login.title": "登录",
   "login.subtitle": "使用手机号、邮箱或用户名继续。",
   "login.submit": "登录",
@@ -125,6 +129,10 @@ export const enUS: Record<MessageKey, string> = {
   "brand.headline2": "to your workspace",
   "brand.desc": "One sign-in for all your authorized apps.",
   "brand.defaultTenant": "Default tenant",
+
+  "service.unavailable.title": "Service temporarily unavailable",
+  "service.unavailable.detail": "Security policies could not be loaded. Please try again.",
+  "service.unavailable.retry": "Reload",
 
   "login.title": "Sign in",
   "login.subtitle": "Continue with your phone, email, or username.",
