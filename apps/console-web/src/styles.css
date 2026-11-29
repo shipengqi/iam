@@ -123,7 +123,9 @@ a { color: inherit; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--iam-line); flex-wrap: wrap; }
 .panel-head strong { font-weight: 600; font-size: 13px; }
 .panel-body { padding: 16px; }
-.panel + .panel { margin-top: 12px; }
+.panel + .panel, .split + .panel { margin-top: 12px; }
+/* 并排面板共享同一网格行，纵向间距会破坏顶部对齐。 */
+.two-col > .panel + .panel { margin-top: 0; }
 .stack { display: grid; gap: 12px; }
 
 .metrics { display: flex; background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); overflow: hidden; }
@@ -194,10 +196,10 @@ input::placeholder { color: var(--iam-muted); }
 
 .card { background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); padding: 16px; min-width: 0; }
 .card-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
-.card-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--iam-selected); }
+.card-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--iam-selected); }
 .card-line:last-child { border-bottom: 0; }
 .card-line span:first-child { min-width: 0; }
-.activity { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--iam-selected); }
+.activity { display: flex; align-items: center; gap: 8px; padding: 7px 16px; border-bottom: 1px solid var(--iam-selected); }
 .activity:last-child { border-bottom: 0; }
 .activity .text { flex: 1; }
 .field-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--iam-selected); }
