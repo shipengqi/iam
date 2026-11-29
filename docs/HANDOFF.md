@@ -572,11 +572,29 @@ sessionissue.Clear(w, secure)                              // 登出，与签发
 
 - ~~`users` 表没有 `version` 列，同列并发后写覆盖仍存在。~~ **已解决**：`000010_user_version`（PG/MySQL）加 `users.version BIGINT NOT NULL DEFAULT 1`；`GormUserRepository.Update` 与内存版统一 `WHERE version = ?` CAS + `version + 1`，陈旧版本返回 409 `ErrVersionConflict`（行不存在仍 404），成功后实体版本递增；auth-service 的 `UpdatePasswordHash` 同步递增，避免找回密码这条跨服务写入绕过版本检测。真库 PG/MySQL 与内存版并发用例（8 写仅 1 成功）均实跑通过。
 - ~~SCIM 双版本未合并。~~ **已解决**：`000011_drop_scim_user_ext_version`（PG/MySQL）删除 `scim_user_ext.version`；SCIM Users 的 ETag / `If-Match` / `If-None-Match` / `meta.version` 全部改读 `users.version`，管理端改用户现在会推进 SCIM 版本。`scim_user_ext` 退化为纯属性存储（external_id 等），`Save` 改为 upsert 并支持软删恢复；PATCH 尾部用 `UserService.Touch` 统一 bump，覆盖只改扩展属性的场景。真库 e2e 的硬编码 ETag 改为读实际值（一次 PATCH 内多个写操作会多次推进版本）。SCIM **Group** 的 `scim_groups.version` 保持独立（无合并目标）。
-- MFA / passkey / federation / LDAP 登录**仍无失败计数**（只有账密 `Login` 调 `lockout.RecordFailure`）。另外 `users.failed_count` / `locked_until` 是**死列**：auth-service 从不写入，只有 admin 解锁时清零；真实计数在 Redis `iam:lockout:*`。需要先定 lockout key 语义（identifier vs tenant+userID）与 DB 列是删除还是回填，再动手。
+- ~~lockout key 语义待定、admin 解锁是假解锁。~~ **已于 §4.26 修复**：手机号/邮箱/用户名归并到 userID key；新增 gRPC `ClearLockout`，admin 解锁会真正清掉 Redis 计数。`users.failed_count` / `locked_until` 仍是死列，仅作展示字段保留。
+- MFA / passkey / federation / LDAP 登录**仍无账号级失败计数**。范围判断见 §4.26：不打算给 passkey/federation/OIDC/SAML 加账号锁定；MFA 需要的是 per-session 尝试上限（待做）。
 - `/oauth2/authorize` 账密分支全链路会 `Admit` 3 次（handler `ssoConfig` + `Login.configFor` + `Flow.Authorize`），缓存命中仍每次查 `LoadVersion`。fail-closed 不受影响，但属性能放大，待评估是否在保留纵深防御的前提下合并。
 - gRPC `GetSessionResponse` / `CheckUsersResponse` 的 proto 没有 `error_code` 字段，准入原因只写服务端日志，调用方无法区分「被拒绝」与「无此用户」；改 proto 需兼容性评审。
 - QA 指出的测试盲区：11 个租户写入守卫仅 3 个被反向验证；SCIM `startIndex` 换算无用例；console 31 个 action 仅 3 个有路由断言。均为测试面，不阻塞放行。
 - `pages-web` 未对 `public/config` 的 503 增加显式「服务暂不可用」态（沿用 §4.24 backlog）。
+
+---
+
+### 4.26 已完成：失败计数归并 + 管理员解锁修复（2026-11-29）
+
+**归并语义**：lockout key 拆成两类（`internal/lockout/keys.go`）——`IdentifierKey(tid, 小写标识)` 与 `UserKey(tid, userID)`，用 `:id:` / `:u:` 前缀避免碰撞。`AuthUsecase.Login` 在准入后先解析用户：解析得到就只用 userID key（手机号/邮箱/用户名三种标识归到同一把锁，换标识无法绕过），解析不到才按 identifier 计（防对不存在标识的洪水尝试）。用户解析结果复用，不重复查库。
+
+**管理员解锁（原为假解锁）**：`users.failed_count` / `locked_until` 是死列，真实计数在 auth-service 的 Redis；旧 `UserService.Unlock` 只清 DB 列，管理员点了解锁用户仍被锁。新增 gRPC `ClearLockout`（proto + buf 生成），auth-service 一次清掉 userID key 与用户手机号/邮箱/用户名三个 identifier key；admin 经 `internal/lockout.GRPCClearer` 调用，`ResilientClient` 补上代理方法（幂等，沿用重试/熔断口径）。清失败返回 503、错误原文只写日志不进 `details`，不谎报成功。
+
+**范围判断（哪些登录方式需要失败计数）**：
+- **账密**：账号级计数 + 锁定，已有并本轮修正。
+- **MFA/TOTP**：不是独立登录方式，是密码通过后的第二因子（`Login` 先比密码，再返回 `NEEDS_MFA` 挑战）；另有 step-up 场景。TOTP 只有 6 位、验证窗口 ±1 步，需要限制，但**不应做账号级锁定**——否则攻击者可用错误 TOTP 锁定受害者。正确做法是 per-session 尝试上限（如 5 次作废当前挑战并要求重新输密码），列 backlog。
+- **Passkey/WebAuthn**：服务端只存公钥、签名无法暴力猜解，**不需要失败计数**；已有 challenge 一次性与 signCount 防重放即可。
+- **OIDC / SAML / 联邦登录**：认证委托给 IdP，本系统不持有口令，暴力破解是 IdP 的职责；**不做账号级失败计数**，靠 state/nonce/PKCE 防重放与端点级速率限制。
+- **LDAP**：若由本系统直接 bind 口令，则由 LDAP 侧策略负责锁定；本系统不做第二层账号锁定，避免双策略互相放大。
+
+**测试**：归并用例（手机号错到阈值后邮箱/用户名即使密码正确也被锁）、不存在标识仍计数；gRPC 解锁清 4 个 key、缺依赖/后端故障/跨区三种 fail-closed；admin 解锁调用 clearer、清失败 503 且不泄漏底层错误。三次反向验证（不归并、不清 Redis、漏清 identifier key）全部按预期变红后撤销。auth 17 包 / admin 8 包 build+vet+test 全绿，真库 PG 回归通过。
 
 ---
 
