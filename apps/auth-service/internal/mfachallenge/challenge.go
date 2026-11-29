@@ -25,6 +25,9 @@ const (
 	TTL = ExpiresInSeconds * time.Second
 	// tokenBytes 是随机 token 的字节数（base64url 后约 43 字符）。
 	tokenBytes = 32
+	// MaxAttempts 是单个挑战允许的失败次数。达到上限即作废，必须重新输密码
+	// 发起新挑战——攻击者拿到 mfa_token 也无法离线穷举 TOTP。
+	MaxAttempts = 5
 )
 
 // ErrInvalidChallenge 表示挑战不存在、已过期、已被消费或 token 非法。
@@ -36,6 +39,8 @@ var ErrInvalidChallenge = errors.New("mfachallenge: invalid or expired challenge
 type Challenge struct {
 	TenantID string `json:"tenant_id"`
 	UserID   string `json:"user_id"`
+	// Attempts 是本挑战已失败的验证次数，由服务端在重签时递增；客户端无法覆盖。
+	Attempts int `json:"attempts"`
 }
 
 // challengePolicy 声明本 adapter 的领域策略：挑战缺失/已消费是 ErrInvalidChallenge，
@@ -52,9 +57,12 @@ var challengePolicy = onetime.Policy{
 //     写入 Challenge 并设 TTL；参数非法返回 400，存储/随机源失败返回 503 精确 APIError。
 //  2. Consume 原子「取回并删除」；NotFound → ErrInvalidChallenge；
 //     Conflict/Unavailable → 精确 *APIError(STATE_UNAVAILABLE,503)，绝不降级为无效挑战。
-//  3. 调用方不得自行拼 key / GETDEL / 重试 / 判过期（全在 module + onetime 内部）。
+//  3. Reissue 在验证失败后按已用次数重签一个新 token；Attempts 达到 MaxAttempts
+//     即拒绝（401），不再续期。
+//  4. 调用方不得自行拼 key / GETDEL / 重试 / 判过期（全在 module + onetime 内部）。
 type Store interface {
 	Issue(ctx context.Context, tenantID, userID string) (token string, err error)
+	Reissue(ctx context.Context, c Challenge) (token string, err error)
 	Consume(ctx context.Context, token string) (Challenge, error)
 }
 
@@ -100,20 +108,36 @@ func newToken() (string, error) {
 
 // Issue 签发挑战并返回明文 token；任何失败都不返回 token。
 func (s *service) Issue(ctx context.Context, tenantID, userID string) (string, error) {
-	if s == nil || s.cred == nil {
-		return "", response.NewAPIError(response.CodeStateUnavailable, "MFA challenge store not configured", nil)
-	}
 	if tenantID == "" || userID == "" {
 		return "", response.NewAPIError(response.CodeValidation, "tenant and user are required", nil)
 	}
+	return s.issue(ctx, Challenge{TenantID: tenantID, UserID: userID})
+}
+
+// Reissue 在 TOTP 验证失败后重签一个新 token，Attempts 为本次失败后的累计次数。
+// 达到 MaxAttempts 即返回 401，要求重新输密码发起新挑战——避免攻击者持有
+// mfa_token 后无限穷举 6 位验证码。
+func (s *service) Reissue(ctx context.Context, c Challenge) (string, error) {
+	if c.TenantID == "" || c.UserID == "" {
+		return "", response.NewAPIError(response.CodeValidation, "tenant and user are required", nil)
+	}
+	if c.Attempts <= 0 || c.Attempts >= MaxAttempts {
+		return "", response.NewAPIError(response.CodeInvalidMFAChallenge, "MFA challenge attempts exhausted", nil)
+	}
+	return s.issue(ctx, c)
+}
+
+func (s *service) issue(ctx context.Context, c Challenge) (string, error) {
+	if s == nil || s.cred == nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "MFA challenge store not configured", nil)
+	}
 	token, err := newToken()
 	if err != nil {
-		return "", response.NewAPIError(response.CodeStateUnavailable, "generate MFA challenge failed",
-			map[string]any{"reason": err.Error()})
+		// 底层错误只进日志，不写进 503 的 details（避免泄漏内部状态）。
+		return "", response.NewAPIError(response.CodeStateUnavailable, "generate MFA challenge failed", nil)
 	}
-	if err := s.cred.Issue(ctx, challengeKey(token), Challenge{TenantID: tenantID, UserID: userID}, s.ttl); err != nil {
-		return "", response.NewAPIError(response.CodeStateUnavailable, "MFA challenge store temporarily unavailable",
-			map[string]any{"reason": err.Error()})
+	if err := s.cred.Issue(ctx, challengeKey(token), c, s.ttl); err != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "MFA challenge store temporarily unavailable", nil)
 	}
 	return token, nil
 }

@@ -35,6 +35,10 @@ func (s *failingChallengeStore) Issue(context.Context, string, string) (string, 
 	return "", s.err
 }
 
+func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
+	return "", s.err
+}
+
 func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
 	return mfachallenge.Challenge{}, s.err
 }

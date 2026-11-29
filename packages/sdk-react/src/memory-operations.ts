@@ -1,7 +1,7 @@
 // 测试 adapter：AuthOperations 的内存实现。可编程 script + setNext，记录调用序列。
 // 与 SdkAuthOperations 构成真 seam：核心状态机只依赖 port，不感知二者差异。
 
-import type { AuthOperations, ChallengeOrVoid, PasskeyCeremony, WebAuthnCredentialView } from "./ports.ts";
+import type { AuthOperations, ChallengeOrVoid, MfaVerifyResult, PasskeyCeremony, WebAuthnCredentialView } from "./ports.ts";
 
 export interface MemoryAuthOperations extends AuthOperations {
   calls: string[];
@@ -51,9 +51,8 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     register: async (input) => {
       await resolve<void>("register", undefined, [input.password]);
     },
-    verifyMfa: async (code, challengeToken) => {
-      await resolve<void>("verifyMfa", undefined, [code, challengeToken ?? ""]);
-    },
+    verifyMfa: async (code, challengeToken) =>
+      resolve<MfaVerifyResult>("verifyMfa", { ok: true }, [code, challengeToken ?? ""]),
     authorizeURL: () => resolve<string>("authorizeURL", "https://id.test/oauth2/authorize?pkce=1", []),
     webAuthnLoginBegin: (identifier) => resolve("webAuthnLoginBegin", { session_id: "s_login", options: { challenge: "c" } }, [identifier]),
     webAuthnLoginFinish: async (sessionID, credential) => {

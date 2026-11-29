@@ -14,6 +14,7 @@ import type {
   AuthTransaction,
   ChallengeOrVoid,
   MfaChallenge,
+  MfaVerifyResult,
   SuccessScreen,
 } from "./ports.ts";
 
@@ -226,7 +227,21 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
         case "mfa": {
           // 页面不读 challenge；token 从 module 持有的挑战态取。
           const token = state.challenge?.token;
-          await ops.verifyMfa(intent.code, token);
+          const result = (await ops.verifyMfa(intent.code, token)) as MfaVerifyResult | void;
+          if (!result || !result.ok) {
+            // TOTP 输错：后端重签了新 token，换掉旧挑战让用户续试；
+            // 次数用尽或旧 adapter 返回 void：清空挑战，要求重新输密码。
+            const retryToken = result && "retryToken" in result ? result.retryToken : undefined;
+            if (retryToken && state.challenge) {
+              state.challenge = { ...state.challenge, token: retryToken };
+            } else {
+              state.challenge = null;
+            }
+            return failed({
+              code: "MFA_FAILED",
+              message: effects.t(MESSAGE_KEYS.mfaFailed, "验证失败，请重试"),
+            });
+          }
           state.challenge = null;
           return await authorize();
         }

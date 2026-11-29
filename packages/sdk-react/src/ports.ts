@@ -71,6 +71,14 @@ export interface AuthState {
  */
 export type ChallengeOrVoid = void | { needsMfa: { token: string; expiresAt?: number } };
 
+/**
+ * MFA 验证结果。TOTP 输错时后端会重签一个带 attempts 的新挑战：
+ * - `{ok:true}`：验证通过；
+ * - `{ok:false, retryToken}`：验证码错误但仍可续试，状态机须把 challenge 换成新 token；
+ * - `{ok:false}`：挑战已作废（5 次用尽）或跨租户，必须回到重新输密码。
+ */
+export type MfaVerifyResult = { ok: true } | { ok: false; retryToken?: string };
+
 /** passkey  ceremony 种类；adapter 据此择一调用 createPasskey / getPasskey。 */
 export type PasskeyCeremony = "create" | "get";
 
@@ -81,7 +89,7 @@ export interface AuthOperations {
   forgotPassword(identifier: string): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;
-  verifyMfa(code: string, challengeToken?: string): Promise<void>;
+  verifyMfa(code: string, challengeToken?: string): Promise<MfaVerifyResult>;
   authorizeURL(): Promise<string>;
   webAuthnLoginBegin(identifier: string): Promise<{ session_id: string; options: Record<string, unknown> }>;
   webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<void>;

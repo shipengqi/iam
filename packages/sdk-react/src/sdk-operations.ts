@@ -5,7 +5,8 @@
 
 import type { IAMClient } from "@iam/sdk-js";
 import { normalizeLogin } from "./challenge-normalizer.ts";
-import type { AuthOperations, CaptchaRef, WebAuthnCredentialView } from "./ports.ts";
+import { readErrorCode, readErrorDetails } from "./error-normalize.ts";
+import type { AuthOperations, CaptchaRef, MfaVerifyResult, WebAuthnCredentialView } from "./ports.ts";
 
 function captchaOf(captcha?: CaptchaRef) {
   if (!captcha) return undefined;
@@ -41,8 +42,23 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
       });
     },
     // challengeToken 由状态机从 state.challenge 持有并传入；SDK 以 mfa_token 提交。
-    verifyMfa: async (code, challengeToken) => {
-      await client.verifyMfa(code, challengeToken);
+    // 验证码错误时后端会重签并返回 details.mfa_token，必须把它交还状态机，
+    // 否则用户下一次仍用旧 token（已被 GETDEL 消费）会被判为无效挑战。
+    verifyMfa: async (code, challengeToken): Promise<MfaVerifyResult> => {
+      try {
+        await client.verifyMfa(code, challengeToken);
+        return { ok: true };
+      } catch (error) {
+        const details = readErrorDetails(error);
+        const retryToken = details?.mfa_token;
+        if (typeof retryToken === "string" && retryToken.length > 0) {
+          return { ok: false, retryToken };
+        }
+        if (readErrorCode(error, "") === "INVALID_MFA_CHALLENGE") {
+          return { ok: false }; // 5 次用尽：challenge 作废，需重新输密码。
+        }
+        throw error; // 系统错误继续上抛，由状态机统一映射。
+      }
     },
     authorizeURL: () => client.authorizeURL(),
     webAuthnLoginBegin: async (identifier) => {

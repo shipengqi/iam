@@ -137,7 +137,33 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	if err := r.mfa.Verify(ctx, tenantID, challenge.UserID, code); err != nil {
-		response.Fail(w, mfaError(err))
+		// 只有验证码错误才允许续试；未绑定因子/后端故障重签也没有意义。
+		if !errors.Is(err, mfa.ErrInvalidCode) {
+			response.Fail(w, mfaError(err))
+			return
+		}
+		// 单次失败即作废挑战改为 5 次上限：重签带已用次数的新 token，
+		// 前端用新 token 续试；达到上限返回 401，必须重新输密码。
+		if challenge.Attempts+1 >= mfachallenge.MaxAttempts {
+			response.Fail(w, invalidMFAChallenge())
+			return
+		}
+		retryToken, issueErr := r.challenges.Reissue(ctx, mfachallenge.Challenge{
+			TenantID: challenge.TenantID, UserID: challenge.UserID,
+			Attempts: challenge.Attempts + 1,
+		})
+		if issueErr != nil {
+			response.Fail(w, issueErr)
+			return
+		}
+		fail := mfaError(err)
+		if apiErr, ok := fail.(*response.APIError); ok {
+			apiErr.Details = map[string]any{
+				"mfa_token":    retryToken,
+				"attempts_left": mfachallenge.MaxAttempts - challenge.Attempts - 1,
+			}
+		}
+		response.Fail(w, fail)
 		return
 	}
 
