@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // --- 测试用内存租户仓储 ---
@@ -147,6 +148,51 @@ func doJSON(t *testing.T, h http.Handler, method, path, body string, tenantID st
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w
+}
+
+// TestResetUserPasswordEndpoint 管理端重置不验旧密码，但新密码必须真正落库；
+// 同时守住它与自助改密（/password，必须验旧密码）的语义分离。
+func TestResetUserPasswordEndpoint(t *testing.T) {
+	orgRepo := repository.NewMemoryOrgRepository()
+	userRepo := repository.NewMemoryUserRepository()
+	oldHash, err := bcrypt.GenerateFromPassword([]byte("OldPassw0rd!"), 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{
+		ID: "u-reset", TenantID: "t_reset", Username: "alice",
+		PasswordHash: string(oldHash), Status: "active",
+	}
+	if err := userRepo.Create(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	r := handler.NewRouter(
+		service.NewTenantService(newMemTenantRepo()),
+		service.NewOrgService(orgRepo),
+		newUserSvcForTest(userRepo, orgRepo),
+	)
+
+	// 自助改密路径缺 old_password 必须 400，不能被管理端重置路径顶替。
+	w := doJSON(t, r, "POST", "/api/v1/users/u-reset/password", `{"new_password":"NewPassw0rd!"}`, "t_reset")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("self-service change without old password: status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	// 管理端重置：只给新密码即可成功。
+	w = doJSON(t, r, "POST", "/api/v1/users/u-reset/reset-password", `{"new_password":"NewPassw0rd!"}`, "t_reset")
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin reset: status = %d, body = %s", w.Code, w.Body.String())
+	}
+	stored, err := userRepo.GetByID(context.Background(), "u-reset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte("NewPassw0rd!")); err != nil {
+		t.Fatalf("new password was not persisted: %v", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte("OldPassw0rd!")); err == nil {
+		t.Fatal("old password must stop working after admin reset")
+	}
 }
 
 func TestCreateTenantEndpoint(t *testing.T) {

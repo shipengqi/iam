@@ -40,8 +40,12 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     setNext(kind: string, result: unknown): void {
       once.set(kind, result);
     },
-    login: (input) => resolve<ChallengeOrVoid>("login", undefined, [input.identifier, input.password]),
-    ssoLogin: (input) => resolve<ChallengeOrVoid>("ssoLogin", undefined, [input.identifier, input.password]),
+    login: (input) => resolve<ChallengeOrVoid>("login", undefined, [
+      input.identifier, input.password, ...(input.captcha ? [input.captcha.id] : []),
+    ]),
+    ssoLogin: (input) => resolve<ChallengeOrVoid>("ssoLogin", undefined, [
+      input.identifier, input.password, ...(input.captcha ? [input.captcha.id] : []),
+    ]),
     forgotPassword: async (identifier) => {
       await resolve<void>("forgotPassword", undefined, [identifier]);
     },

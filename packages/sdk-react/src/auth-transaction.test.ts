@@ -66,6 +66,22 @@ test("TestSsoNeedsMfaKeepsOrigin: sso 挑战 origin 为 ssoLogin", async () => {
   assert.ok(!ops.calls.some((call) => call.startsWith("login|")));
 });
 
+test("TestSsoLoginPassesCaptcha: SSO 分支不再丢弃风控验证码", async () => {
+  const ops = createMemoryOperations();
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit(loginIntent({
+    sso: true,
+    captcha: { id: "cap-sso", mode: "image", text: "A7B9" },
+  }));
+  successful(result);
+  assert.ok(
+    ops.calls.includes("ssoLogin|alice|pw-123|cap-sso"),
+    `SSO 分支必须透传 captcha，实际调用：${ops.calls.join("\n")}`,
+  );
+  assert.ok(!ops.calls.some((call) => call.startsWith("login|")));
+});
+
 test("TestMfaResumesWithChallengeToken: 页面不读 challenge，module 用持有 token 调 verifyMfa", async () => {
   const ops = createMemoryOperations({ login: needsMfa });
   const effects = createMemoryEffects();

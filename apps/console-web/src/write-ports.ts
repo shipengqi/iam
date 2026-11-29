@@ -30,12 +30,13 @@ export interface WriteParams {
   USER_CREATE: { name: string; username: string; password: string; email: string; orgIds: string[] };
   USER_STATUS: { id: string; status: Status };
   USER_DELETE: { id: string };
-  USER_PASSWORD_RESET: { id: string };
+  USER_PASSWORD_RESET: { id: string; newPassword: string };
   USER_FORCE_LOGOUT: { id: string };
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
   ROLE_CREATE: { name: string; scope: string };
   ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
-  ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> };
+  // orgId 是后端 BindingInput.org_id 的载体；orgName 仅用于本地视图展示。
+  ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> & { orgId?: string } };
   ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };
   ROLE_DATA_SCOPE: { roleId: string; scope: string };
   PERMISSION_CREATE: { input: Omit<Permission, "id" | "roleCount"> };

@@ -152,6 +152,8 @@ func (r *Router) register() {
 	scoped.POST("/api/v1/users/:id/unlock", r.unlockUser)
 	scoped.DELETE("/api/v1/users/:id", r.deleteUser)
 	scoped.POST("/api/v1/users/:id/password", r.changeUserPassword)
+	// 管理端重置：不验旧密码；与上面的自助改密是两条独立语义，不共用路径。
+	scoped.POST("/api/v1/users/:id/reset-password", r.resetUserPassword)
 	scoped.PATCH("/api/v1/users/:id/phone", r.bindUserPhone)
 	scoped.PATCH("/api/v1/users/:id/email", r.bindUserEmail)
 	scoped.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
@@ -579,6 +581,29 @@ func (r *Router) changeUserPassword(c *gin.Context) {
 		return
 	}
 	response.OK(w, map[string]string{"message": "password changed"})
+}
+
+// resetUserPassword 是管理通道改密：不校验旧密码，由 UserService.ResetPassword
+// 统一执行密码策略、哈希、凭据撤销与审计事件；与 changeUserPassword 严格分离。
+func (r *Router) resetUserPassword(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		NewPassword string `json:"new_password"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if err := r.userSvc.ResetPassword(ctx, c.Param("id"), in.NewPassword); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]string{"message": "password reset"})
 }
 
 func (r *Router) bindUserPhone(c *gin.Context) {

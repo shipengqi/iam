@@ -14,7 +14,7 @@ E2E_REDIS_ADDR ?= localhost:6379
 .PHONY: dev build test test-e2e tidy lint
 
 dev:
-	docker compose up -d
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 
 build:
 	go build $(GO_PKGS)

@@ -100,13 +100,17 @@ func TestJWKSEndpoint(t *testing.T) {
 }
 
 func TestFullOIDCFlow(t *testing.T) {
-	r, _, _ := newOIDCRouter()
+	r, sessions := newSSOEnabledRouter()
+	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. 生成 PKCE
 	verifier, _ := oidc.GenerateCodeVerifier()
 	challenge := oidc.CodeChallenge(verifier)
 
-	// 2. authorize（带账密，模块 6 会改为 SSO Session）
+	// 2. authorize：账密不再走 query，必须先有 SSO Session。
 	q := url.Values{}
 	q.Set("tenant_id", "t_1")
 	q.Set("client_id", "app1")
@@ -115,11 +119,11 @@ func TestFullOIDCFlow(t *testing.T) {
 	q.Set("scope", "openid profile")
 	q.Set("state", "xyz")
 	q.Set("code_challenge", challenge)
-	q.Set("identifier", "13800000001")
-	q.Set("password", "Str0ng!Pass")
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	authReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	r.ServeHTTP(w, authReq)
 	if w.Code != http.StatusFound {
 		t.Fatalf("authorize status = %d, body = %s", w.Code, w.Body.String())
 	}
@@ -168,16 +172,21 @@ func TestFullOIDCFlow(t *testing.T) {
 }
 
 func TestTokenRefresh(t *testing.T) {
-	r, _, _ := newOIDCRouter()
+	r, sessions := newSSOEnabledRouter()
+	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	verifier, _ := oidc.GenerateCodeVerifier()
 	q := url.Values{
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	authReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	r.ServeHTTP(w, authReq)
 	code := strings.Split(strings.Split(w.Header().Get("Location"), "code=")[1], "&")[0]
 
 	form := url.Values{
@@ -287,15 +296,16 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 	}
 }
 
-// TestAuthorizeFallsBackToPasswordWithoutSessionStore 覆盖 /oauth2/authorize 的
-// 「没有 SSO 会话可用 → 账密兜底」语义：它与 sso/login 的「关闭 SSO → 403」是两条
-// 不同语义，不能被合并。此时 authorize 仍须签发授权码。
+// TestAuthorizeWithoutSessionReturnsLoginRequired 覆盖 /oauth2/authorize 的
+// 「没有 SSO 会话 → login_required 回跳」语义：GET query 不再接受账密兜底，
+// 密码绝不能出现在 URL 中（日志/历史/Referer）。它与 sso/login 的
+// 「关闭 SSO → 403」是两条不同语义，不能被合并。
 //
 // 本用例刻意不调用 SetSSO：它证明的是「r.sessions == nil 时短路掉会话分支」。
 // 「租户明确关闭 SSO 时不得接受仍然有效的 SSO 会话」是另一个维度，由
 // TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO 覆盖——那条必须注入真实
 // session store，否则会退化成本用例已覆盖的这一半（见 6a7395a 的回归报告）。
-func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
+func TestAuthorizeWithoutSessionReturnsLoginRequired(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
 	adm := tenantadmission.NewStubAdmission()
@@ -307,7 +317,7 @@ func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
+		"state":          {"xyz"},
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
@@ -316,11 +326,30 @@ func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
 		t.Fatalf("status = %d, want 302; body = %s", w.Code, w.Body.String())
 	}
 	loc := w.Header().Get("Location")
-	if !strings.Contains(loc, "code=") {
-		t.Fatalf("authorize without session store must still issue a code via password fallback, got %q", loc)
+	if !strings.Contains(loc, "error=login_required") || strings.Contains(loc, "code=") {
+		t.Fatalf("no-session authorize must redirect with login_required and no code, got %q", loc)
 	}
 	if adm.CallCount() < 1 {
 		t.Fatalf("authorize must pass admission, calls = %d", adm.CallCount())
+	}
+}
+
+// TestAuthorizeIgnoresCredentialsInQuery 守安全边界：即使 query 里带了正确的
+// identifier/password，也不能在 authorize 上完成账密认证（密码会进日志/历史/Referer）。
+func TestAuthorizeIgnoresCredentialsInQuery(t *testing.T) {
+	r, _ := newSSOEnabledRouter()
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"},
+		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
+		"code_challenge": {oidc.CodeChallenge(verifier)}, "state": {"xyz"},
+		"identifier": {"13800000001"}, "password": {"Str0ng!Pass"},
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	loc := w.Header().Get("Location")
+	if w.Code != http.StatusFound || !strings.Contains(loc, "error=login_required") || strings.Contains(loc, "code=") {
+		t.Fatalf("query credentials must not authenticate: status=%d location=%q", w.Code, loc)
 	}
 }
 
@@ -328,7 +357,7 @@ func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
 // authorize 的那句 `if r.sessions != nil && policy.SSOEnabled`：租户显式关闭 SSO 后，
 // 即使请求携带一个仍然有效的 iam_sso Cookie，也不得被静默认证、不得签发授权码。
 //
-// 为什么必须单独一条：TestAuthorizeFallsBackToPasswordWithoutSessionStore 没有注入
+// 为什么必须单独一条：TestAuthorizeWithoutSessionReturnsLoginRequired 没有注入
 // session store（sessions == nil），短路在第一个条件就成立，`policy.SSOEnabled`
 // 这一维根本没被求值。把 `&& policy.SSOEnabled` 删掉后那条用例仍然全绿——这正是
 // 上一轮回归里发现的唯一盲区（删掉策略判定无人报警）。因此这里必须 SetSSO 注入
@@ -336,10 +365,9 @@ func TestAuthorizeFallsBackToPasswordWithoutSessionStore(t *testing.T) {
 //
 // 与 TestAuthorizeFailsClosedOnAdmissionUnavailable 的分工：那条守「准入失败」，
 // 本条守「准入成功后 SSO 开关仍生效」，两者是不同维度，不可互相替代。
-// TestAuthorizePasswordBranchDeduplicatesAdmission 证明账密分支三处 Admit
-// （ssoConfig / Login.configFor / Flow.Authorize）经请求级 memo 合并后，底层
-// 准入只被调用 1 次；纵深防御的调用点仍在，只是不再各查一次 LoadVersion。
-func TestAuthorizePasswordBranchDeduplicatesAdmission(t *testing.T) {
+// TestAuthorizeWithoutSessionDeduplicatesAdmission 证明无会话分支的两处 Admit
+// （ssoConfig / Flow.Authorize）经请求级 memo 合并后，底层准入只被调用 1 次。
+func TestAuthorizeWithoutSessionDeduplicatesAdmission(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
 	adm := tenantadmission.NewStubAdmission()
@@ -351,16 +379,16 @@ func TestAuthorizePasswordBranchDeduplicatesAdmission(t *testing.T) {
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
 
-	if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "code=") {
-		t.Fatalf("authorize failed: status=%d location=%q", w.Code, w.Header().Get("Location"))
+	loc := w.Header().Get("Location")
+	if w.Code != http.StatusFound || !strings.Contains(loc, "error=login_required") {
+		t.Fatalf("authorize failed: status=%d location=%q", w.Code, loc)
 	}
 	if got := adm.CallCount(); got != 1 {
-		t.Fatalf("bottom admission calls = %d, want 1 (3 Admit sites must dedupe via request memo)", got)
+		t.Fatalf("bottom admission calls = %d, want 1 (Admit sites must dedupe via request memo)", got)
 	}
 }
 
@@ -539,7 +567,6 @@ func authorizeQuery(verifier string) url.Values {
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 }
 
@@ -578,15 +605,15 @@ func TestAuthorizeFailsClosedOnSessionStoreFailure(t *testing.T) {
 	if sessions.gets != 1 {
 		t.Fatalf("session gets = %d, want 1", sessions.gets)
 	}
-	// 退化到账密会让 Login 内部再 Admit 一次，CallCount 变 2；这里必须是 1。
+	// 退化到账密（query 密码兜底已移除）会让 Login 再 Admit 一次变 2；这里必须是 1。
 	if adm.CallCount() != 1 {
-		t.Fatalf("admission calls = %d, want 1（退化为账密认证会让它变成 2）", adm.CallCount())
+		t.Fatalf("admission calls = %d, want 1（账密兜底复活会让它变成 2）", adm.CallCount())
 	}
 }
 
-// TestAuthorizeErrNoSessionStillFallsBackToPassword 守反向语义：真正的「没有会话」
-// 仍要正常走账密兜底，不能被 fail-closed 误伤。
-func TestAuthorizeErrNoSessionStillFallsBackToPassword(t *testing.T) {
+// TestAuthorizeErrNoSessionReturnsLoginRequired 守反向语义：真正的「没有会话」
+// 不是基础设施故障，应正常回跳 login_required，不能被 fail-closed 误伤成 503。
+func TestAuthorizeErrNoSessionReturnsLoginRequired(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	r, _, _ := newOIDCRouterWithAdmission(adm)
 
@@ -602,8 +629,8 @@ func TestAuthorizeErrNoSessionStillFallsBackToPassword(t *testing.T) {
 	if w.Code != http.StatusFound {
 		t.Fatalf("status = %d, want 302; body = %s", w.Code, w.Body.String())
 	}
-	if loc := w.Header().Get("Location"); !strings.Contains(loc, "code=") {
-		t.Fatalf("ErrNoSession must keep password fallback, got %q", loc)
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "error=login_required") || strings.Contains(loc, "code=") {
+		t.Fatalf("ErrNoSession must redirect to login_required without a code, got %q", loc)
 	}
 	if sessions.gets != 1 {
 		t.Fatalf("session gets = %d, want 1", sessions.gets)

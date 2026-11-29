@@ -110,6 +110,7 @@ export function RolesPage() {
             addRoleBinding(selected.id, {
               userId: user.id, userName: user.name,
               orgName: data.orgs.find((org) => org.id === member.orgId)?.name || "租户级",
+              orgId: member.orgId || undefined,
               inherit: member.inherit,
             });
             setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(false);
@@ -154,7 +155,7 @@ export function PermissionsPage() {
         ))}
         {!data.permissions.length ? <EmptyState title="还没有权限点" description="注册第一个权限点后，即可在角色中勾选绑定。" /> : null}
       </Panel>
-      <p className="hint">保存绑定后策略版本递增；生产环境当前仍需后端补齐权限点与角色权限绑定接口。</p>
+      <p className="hint">保存绑定后由服务端递增策略版本；权限点与角色权限绑定均走 admin API。</p>
       {creating ? (
         <Modal title="新建权限" onClose={() => setCreating(false)} footer={<button className="btn primary" form="permission-form" disabled={!form.resource.trim() || !form.action.trim()}>创建</button>}>
           <form id="permission-form" className="form-grid" onSubmit={(event) => {
@@ -166,7 +167,7 @@ export function PermissionsPage() {
               description: form.description.trim() || "—",
             });
             setForm({ resource: "", action: "", description: "" }); setCreating(false);
-            notify("权限点已创建，后端注册接口待补齐", "info");
+            notify("权限点已提交到服务端", "info");
           }}>
             <label><span>资源</span><input value={form.resource} onChange={(event) => setForm({ ...form, resource: event.target.value })} placeholder="users" autoFocus /></label>
             <label><span>操作</span><input value={form.action} onChange={(event) => setForm({ ...form, action: event.target.value })} placeholder="read" /></label>

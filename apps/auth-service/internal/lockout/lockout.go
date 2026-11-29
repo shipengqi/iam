@@ -50,6 +50,9 @@ func NewService(store Store, policy Policy) *Service {
 }
 
 // Check 检查是否已锁定。
+// 锁定期满必须在存储中清零失败计数：只返回 Locked=false 而保留 Failures，
+// 会让 captcha_after 阈值永久命中；SSO 端点此前无法提交验证码，直接形成死锁。
+// Clear 失败原样上抛（fail-closed），不返回带旧计数的「已解锁」状态。
 func (s *Service) Check(ctx context.Context, key string) (Status, error) {
 	st, err := s.store.Get(ctx, key)
 	if err != nil {
@@ -57,9 +60,15 @@ func (s *Service) Check(ctx context.Context, key string) (Status, error) {
 	}
 	if st.LockedUntil != nil && time.Now().Before(*st.LockedUntil) {
 		st.Locked = true
-	} else {
-		st.Locked = false
+		return st, nil
 	}
+	if st.LockedUntil != nil {
+		if err := s.store.Clear(ctx, key); err != nil {
+			return Status{}, err
+		}
+		return Status{}, nil
+	}
+	st.Locked = false
 	return st, nil
 }
 
@@ -74,8 +83,12 @@ func (s *Service) RecordFailure(ctx context.Context, key string, overrides ...Po
 	if err != nil {
 		return 0, nil, err
 	}
-	// 锁定已过期则重新计数
+	// 锁定已过期则重新计数；必须同时清掉存储中的旧计数，
+	// 否则返回的 failures 与存储实际值分叉（下一次 Check 又会读到旧值）。
 	if st.LockedUntil != nil && !time.Now().Before(*st.LockedUntil) {
+		if err := s.store.Clear(ctx, key); err != nil {
+			return 0, nil, err
+		}
 		st.Failures = 0
 	}
 	failures = st.Failures + 1

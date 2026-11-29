@@ -29,7 +29,7 @@ function orgCreateSpec(refresh: "server" | "none" = "server"): WriteSpec {
   return { intent: "ORG_CREATE", label: "创建组织", params: { name: "研发", code: "rd" }, refresh, localOnly: false };
 }
 
-/** 代表 action 2：local-only（ROLE_CREATE）。 */
+/** 代表 action 2：local-only 意图（fixture 显式声明 localOnly，与 ACTION_META 解耦）。 */
 function roleCreateSpec(): WriteSpec {
   return { intent: "ROLE_CREATE", label: "创建角色", params: { name: "审计员", scope: "租户级" }, refresh: "none", localOnly: true };
 }
@@ -187,6 +187,26 @@ test("TestModeSwitch: 同一 module 随连接状态切换 adapter", async () => 
   assert.deepEqual(http.intents, ["ORG_CREATE"]);
 });
 
+test("TestResetPasswordRevealsOneTimeCredential: 重置走 live 且明文只展示一次", async () => {
+  const { effects, http, local, write } = harness(true);
+  const actions = createAdminActions({ write, data: demoData() });
+
+  actions.resetPassword("u1");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(http.intents, ["USER_PASSWORD_RESET"]);
+  assert.deepEqual(local.intents, []);
+  assert.equal(effects.invalidations, 1);
+  assert.equal(effects.revealed.length, 1);
+  const credential = effects.revealed[0];
+  assert.equal(credential.label, "重置后的密码");
+  assert.ok(credential.value.length >= 8, `password too short: ${credential.value}`);
+  assert.ok(/[A-Z]/.test(credential.value), "missing uppercase");
+  assert.ok(/[a-z]/.test(credential.value), "missing lowercase");
+  assert.ok(/\d/.test(credential.value), "missing digit");
+  assert.ok(/[^A-Za-z0-9]/.test(credential.value), "missing symbol");
+});
+
 test("TestActionsRouteToPorts: 真实 action 按 localOnly 路由到正确端口", async () => {
   const { effects, http, local, write } = harness(true);
   http.respondWith((spec) => (spec.intent === "SCIM_TOKEN_CREATE" ? { token: "scim_real" } : { ok: true }));
@@ -198,8 +218,8 @@ test("TestActionsRouteToPorts: 真实 action 按 localOnly 路由到正确端口
 
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.deepEqual(http.intents, ["ORG_CREATE", "SCIM_TOKEN_CREATE"]);
-  assert.deepEqual(local.intents, ["ROLE_CREATE"]);
+  assert.deepEqual(http.intents, ["ORG_CREATE", "ROLE_CREATE", "SCIM_TOKEN_CREATE"]);
+  assert.deepEqual(local.intents, []);
   assert.equal(effects.revealed.length, 1);
   assert.equal(effects.revealed[0].value, "scim_real");
 });

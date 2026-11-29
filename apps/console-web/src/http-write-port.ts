@@ -12,6 +12,14 @@ export interface AdminHttpApi {
   setUserStatus(id: string, status: string): Promise<unknown>;
   deleteUser(id: string): Promise<unknown>;
   setUserOrgs(id: string, orgIds: string[]): Promise<unknown>;
+  resetUserPassword(id: string, newPassword: string): Promise<unknown>;
+  createRole(input: { name: string; scope: string }): Promise<unknown>;
+  grantPermission(roleID: string, permissionID: string): Promise<unknown>;
+  createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }): Promise<unknown>;
+  deleteBinding(id: string): Promise<unknown>;
+  createPermission(input: { code: string; resource: string; action: string; description: string }): Promise<unknown>;
+  deletePermission(id: string): Promise<unknown>;
+  createIdP(input: { key: string; name: string; type: string; callback: string }): Promise<unknown>;
   updateProvider(key: string, input: { name?: string; config?: Record<string, unknown>; status?: string }): Promise<unknown>;
   deleteProvider(key: string): Promise<unknown>;
   createScimToken(name: string): Promise<{ token: string }>;
@@ -39,8 +47,34 @@ export function createHttpWritePort(api: AdminHttpApi): HttpWritePort {
           return api.setUserStatus(spec.params.id, spec.params.status);
         case "USER_DELETE":
           return api.deleteUser(spec.params.id);
+        case "USER_PASSWORD_RESET":
+          return api.resetUserPassword(spec.params.id, spec.params.newPassword);
         case "USER_ORGS_UPDATE":
           return api.setUserOrgs(spec.params.id, spec.params.orgIds);
+        case "ROLE_CREATE":
+          return api.createRole(spec.params);
+        case "ROLE_PERMISSIONS_SAVE": {
+          // 后端 grantPermission 每次只收一个 permission_id：逐个提交，任一失败即上抛。
+          for (const permissionID of spec.params.permissions) {
+            await api.grantPermission(spec.params.id, permissionID);
+          }
+          return spec.params.permissions;
+        }
+        case "ROLE_BINDING_ADD":
+          return api.createBinding({
+            roleId: spec.params.roleId,
+            userId: spec.params.binding.userId,
+            orgId: spec.params.binding.orgId,
+            inherit: spec.params.binding.inherit,
+          });
+        case "ROLE_BINDING_REMOVE":
+          return api.deleteBinding(spec.params.bindingId);
+        case "PERMISSION_CREATE":
+          return api.createPermission(spec.params.input);
+        case "PERMISSION_DELETE":
+          return api.deletePermission(spec.params.id);
+        case "IDP_CREATE":
+          return api.createIdP(spec.params);
         case "IDP_SAVE":
           return api.updateProvider(spec.params.key, {
             ...(spec.params.patch.name ? { name: spec.params.patch.name } : {}),

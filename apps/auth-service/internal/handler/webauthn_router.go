@@ -154,6 +154,18 @@ func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
+	if r.sessionIss == nil {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+			"SSO session issuance is not configured", nil))
+		return
+	}
+	// 与 loginFinish 同一准入起点：跨区/不可用租户在触碰 ceremony manager 之前被拒绝。
+	ticket, err := r.sessionIss.Admit(req.Context(), tenantID)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	tenantID = ticket.TenantID()
 	var in struct {
 		Identifier string `json:"identifier"`
 	}

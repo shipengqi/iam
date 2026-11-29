@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -98,9 +99,15 @@ func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
 func (r *OIDCRouter) routes() {
+	// 未注入限流器时保持 no-op（与 Router.limit 同语义）；生产必须装配。
+	var loginLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
+	if r.limiter != nil {
+		loginLimit = r.limiter.Middleware("login")
+	}
 	r.engine.GET("/.well-known/openid-configuration", r.discovery)
 	r.engine.GET("/oauth2/jwks", r.jwks)
-	r.engine.GET("/oauth2/authorize", r.authorize)
+	// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
+	r.engine.GET("/oauth2/authorize", loginLimit, r.authorize)
 	var tokenLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
 	if r.limiter != nil {
 		tokenLimit = r.limiter.Middleware("token")
@@ -115,7 +122,7 @@ func (r *OIDCRouter) routes() {
 	r.engine.POST("/api/v1/introspect", introspectLimit, r.introspect)
 	r.engine.GET("/oauth2/userinfo", r.userinfo)
 	// SSO 端点
-	r.engine.POST("/api/v1/sso/login", r.ssoLogin)
+	r.engine.POST("/api/v1/sso/login", loginLimit, r.ssoLogin)
 	r.engine.POST("/api/v1/sso/logout", r.ssoLogout)
 	// OIDC RP-Initiated Logout（标准端点）
 	r.engine.GET("/oauth2/end_session", r.endSession)
@@ -148,15 +155,26 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Identifier string `json:"identifier"`
-		Password   string `json:"password"`
+		Identifier  string `json:"identifier"`
+		Password    string `json:"password"`
+		CaptchaID   string `json:"captcha_id,omitempty"`
+		CaptchaMode string `json:"captcha_mode,omitempty"`
+		CaptchaAns  string `json:"captcha_answer,omitempty"`
+		CaptchaX    int    `json:"captcha_x,omitempty"`
+		CaptchaY    int    `json:"captcha_y,omitempty"`
 	}
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), ticket.TenantID())
-	result, err := r.auth.Login(ctx, usecase.LoginInput{Identifier: in.Identifier, Password: in.Password})
+	// 验证码字段与 /api/v1/auth/login 完全对齐：风控阈值命中后 usecase 在密码
+	// 比对之前强制校验，SSO 入口若丢弃这些字段会形成永久登录死锁。
+	result, err := r.auth.Login(ctx, usecase.LoginInput{
+		Identifier: in.Identifier, Password: in.Password,
+		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
+		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+	})
 	if err != nil {
 		// 含 needs_mfa：401 + mfa_token 原样上抛，登录到此中止，不建会话。
 		response.Fail(w, err)
@@ -254,7 +272,8 @@ func (r *OIDCRouter) jwks(c *gin.Context) {
 // authorize 支持 SSO Session 静默认证：
 //   - prompt=none：无有效 SSO Session 时按 OIDC 规范返回 error=login_required；
 //   - 有 SSO Session：直接签发 code（跨应用静默认证）；
-//   - 未注入 SSO 或租户关闭 SSO：退化为账密认证（向后兼容）。
+//   - 无有效 SSO Session：统一 login_required 回跳；本端点不接受 URL query 账密，
+//     登录必须由托管登录页走 /api/v1/sso/login 建立会话后再回到 authorize。
 func (r *OIDCRouter) authorize(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	q := req.URL.Query()
@@ -314,7 +333,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 				// 滑动续期
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
 			case err == nil || errors.Is(err, sso.ErrNoSession):
-				// 确实没有会话：正常走「无会话」分支（prompt=none → login_required；否则账密）。
+				// 确实没有会话：正常走「无会话」分支，未登录统一 login_required 回跳。
 			default:
 				// 会话存储故障不是「没有会话」：不能退化成账密认证，
 				// 否则静默认证链路会在基础设施故障时悄悄改变认证方式。
@@ -326,27 +345,17 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	}
 
 	if userID == "" {
-		// 无有效会话
-		if q.Get("prompt") == "none" {
-			// OIDC 规范：静默认证失败时重定向回 client 并带 error 参数。
-			sep := "?"
-			if strings.Contains(redirectURI, "?") {
-				sep = "&"
-			}
-			u := redirectURI + sep + "error=login_required&state=" + q.Get("state")
-			http.Redirect(w, req, u, http.StatusFound)
-			return
+		// 无有效 SSO Session：不再从 URL query 读 identifier/password 做账密认证。
+		// query 中的密码会落进访问日志、浏览器历史与 Referer；托管登录页负责建立
+		// 会话（/api/v1/sso/login），本端点只接受 OIDC 标准参数 + 已登录会话。
+		// prompt=none 与默认模式统一按 login_required 回跳，不暴露账密兜底。
+		sep := "?"
+		if strings.Contains(redirectURI, "?") {
+			sep = "&"
 		}
-		// 退化为账密认证（未启用 SSO 或未建会话）
-		result, err := r.auth.Login(ctx, usecase.LoginInput{
-			Identifier: q.Get("identifier"), Password: q.Get("password"),
-			CaptchaID: q.Get("captcha_id"), CaptchaAns: q.Get("captcha_answer"),
-		})
-		if err != nil {
-			response.Fail(w, err)
-			return
-		}
-		userID = result.User.ID
+		u := redirectURI + sep + "error=login_required&state=" + url.QueryEscape(q.Get("state"))
+		http.Redirect(w, req, u, http.StatusFound)
+		return
 	}
 
 	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销

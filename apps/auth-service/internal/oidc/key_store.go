@@ -120,7 +120,10 @@ func (g *GormKeyStore) RetireOthers(ctx context.Context, keepKid string) error {
 }
 
 // EnsureActiveKey 是启动期入口：DB 有 active key 则导入共享，否则生成一把并持久化。
-// 返回是否新生成（供日志/测试断言）。多个实例并发启动时靠唯一索引保证只有一把 active。
+// 返回是否新生成（供日志/测试断言）。多个实例并发启动时靠 active 唯一索引保证只有一把
+// active：竞争失败的一方 Save 会报唯一键冲突，本函数 fail-fast 并把错误原样上抛，
+// 由启动流程终止该实例；重启后再次进入本函数会走 LoadAll 分支重载胜出者的共享 key，
+// 绝不吞掉冲突继续用本地生成的不同 key 签发 token。
 func EnsureActiveKey(ctx context.Context, m *KeyManager, store KeyStore) (bool, error) {
 	records, err := store.LoadAll(ctx)
 	if err != nil {
@@ -150,7 +153,7 @@ func EnsureActiveKey(ctx context.Context, m *KeyManager, store KeyStore) (bool, 
 		return false, fmt.Errorf("jwks: encrypt private key: %w", err)
 	}
 	if err := store.Save(ctx, rec, enc); err != nil {
-		return false, err
+		return false, fmt.Errorf("jwks: persist generated key %s (another instance may have won the active-key race; restart to reload the shared key): %w", kid, err)
 	}
 	if err := store.RetireOthers(ctx, kid); err != nil {
 		return false, err

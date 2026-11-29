@@ -39,7 +39,7 @@ export function oidcConfig(): OIDCConfig {
   return {
     loginBase: env("VITE_IAM_LOGIN_BASE", "http://localhost:5173").replace(/\/$/, ""),
     authBase: env("VITE_IAM_AUTH_BASE", "").replace(/\/$/, ""),
-    tenant: env("VITE_IAM_TENANT", "acme-corp"),
+    tenant: env("VITE_IAM_TENANT", "t-bootstrap"),
     clientID: env("VITE_IAM_CLIENT_ID", "console"),
     redirectURI: env("VITE_IAM_REDIRECT_URI", `${window.location.origin}/`),
   };

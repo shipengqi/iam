@@ -63,6 +63,25 @@ func TestFederationCallbackAdmissionDeniedBeforeStateTake(t *testing.T) {
 	}
 }
 
+// TestFederationBeginAdmissionDeniedBeforeProviderLookup 守护联邦链路起点：
+// Begin 必须在读取 IdP 配置和生成 state 之前完成准入，跨区租户拿不到跳转 URL。
+func TestFederationBeginAdmissionDeniedBeforeProviderLookup(t *testing.T) {
+	svc, adm, _ := newGatedService(t, domain.DefaultTenantConfig(), map[string]*domain.IdentityProvider{
+		"ldap": {Key: "ldap", Type: "ldap", Name: "Corp LDAP", Config: `{}`, Status: "active"},
+	})
+	denial := response.NewAPIError(response.CodeForbidden, "tenant region mismatch", nil)
+	adm.SetErr(denial)
+
+	_, err := svc.Begin(context.Background(), "t_test", "ldap", "/dashboard")
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
+		t.Fatalf("Begin must surface admission denial unchanged as 403, got %v", err)
+	}
+	if adm.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", adm.CallCount())
+	}
+}
+
 // TestFederationPasswordLoginDeniedWhenSSODisabled 守护：关闭 SSO 的租户
 // 在触碰 IdP 适配器之前就被拒绝（LDAP 适配器在这里根本不可用，仍应 403 而非别的码）。
 func TestFederationPasswordLoginDeniedWhenSSODisabled(t *testing.T) {

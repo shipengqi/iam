@@ -84,6 +84,12 @@ func newRecordingStore(t *testing.T, rowsAffected int64) (*db.Store, *recordingP
 	return db.New(gdb), pool
 }
 
+func (p *recordingPool) all() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.queries...)
+}
+
 func tenantCtx() context.Context {
 	return domain.WithTenant(context.Background(), "t_lock")
 }
@@ -148,6 +154,56 @@ func TestGormUserRepositoryUpdateWritesOnlyOwnedColumns(t *testing.T) {
 	}
 	if strings.Contains(strings.ToUpper(q), "ON CONFLICT") || strings.Contains(strings.ToUpper(q), "INSERT") {
 		t.Fatalf("update must not upsert: %q", q)
+	}
+}
+
+// TestGormDeleteIsSoftDelete 守 P0 软删回归：domain 实体的 DeletedAt 必须是
+// gorm.DeletedAt，Delete() 才会生成 UPDATE ... SET "deleted_at" 而不是物理
+// DELETE。物理删在有组织/绑定的用户与租户上会直接撞外键约束 500，
+// 且读方法（如 auth-service 的用户状态直读）再也不能凭 deleted_at 过滤。
+func TestGormDeleteIsSoftDelete(t *testing.T) {
+	cases := []struct {
+		name    string
+		table   string
+		perform func(*db.Store) error
+	}{
+		{"user", "users", func(store *db.Store) error {
+			return repository.NewGormUserRepository(store).Delete(tenantCtx(), "u1")
+		}},
+		{"tenant", "tenants", func(store *db.Store) error {
+			return repository.NewGormTenantRepository(store).Delete(context.Background(), "t1")
+		}},
+		{"org", "orgs", func(store *db.Store) error {
+			return repository.NewGormOrgRepository(store, nil).Delete(tenantCtx(), "o1")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, pool := newRecordingStore(t, 1)
+			if err := tc.perform(store); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			var softUpdate string
+			for _, q := range pool.all() {
+				upper := strings.ToUpper(q)
+				if strings.HasPrefix(upper, "DELETE FROM") && strings.Contains(upper, `"`+tc.table+`"`) {
+					t.Fatalf("%s must not be physically deleted: %q", tc.table, q)
+				}
+				if strings.HasPrefix(upper, "UPDATE") && strings.Contains(q, `"deleted_at"`) {
+					softUpdate = q
+				}
+			}
+			if softUpdate == "" {
+				t.Fatalf("no soft-delete UPDATE found in %v", pool.all())
+			}
+			set := setClause(t, softUpdate)
+			if !strings.Contains(set, `"deleted_at"`) {
+				t.Fatalf("SET must write deleted_at: %q", set)
+			}
+			if !strings.Contains(strings.ToUpper(softUpdate), `"DELETED_AT" IS NULL`) {
+				t.Fatalf("WHERE must skip already-deleted rows: %q", softUpdate)
+			}
+		})
 	}
 }
 

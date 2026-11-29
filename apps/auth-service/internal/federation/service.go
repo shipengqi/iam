@@ -105,6 +105,11 @@ func (s *Service) safeReturnURL(raw string) (string, error) {
 }
 
 func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (BeginResult, error) {
+	// 与 Callback / PasswordLogin 同一顺序：准入先于任何 IdP 查询与 state 写入，
+	// 跨区或不可用租户不会拿到可用于发起外部认证的跳转信息。
+	if _, err := s.sessionIss.Admit(ctx, tenantID); err != nil {
+		return BeginResult{}, err
+	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
 	if err != nil {
 		return BeginResult{}, err

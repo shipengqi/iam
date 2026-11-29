@@ -78,6 +78,22 @@ test("login 把 captcha 映射为 sdk-js 的 snake_case 字段", async () => {
   });
 });
 
+test("ssoLogin 把 captcha 映射为 sdk-js 的入参", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  await ops.ssoLogin({
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-9", mode: "image", text: "A7B9" },
+  });
+  const sso = calls.find((call) => call.method === "ssoLogin");
+  assert.deepEqual(sso?.args[0], {
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-9", mode: "image", text: "A7B9" },
+  });
+});
+
 test("verifyMfa 把 challengeToken 作为第二参数传给 sdk-js", async () => {
   const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));

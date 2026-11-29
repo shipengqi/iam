@@ -67,7 +67,7 @@ export function App() {
   const options = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     return {
-      tenantID: params.get("tenant_id") || "t_test",
+      tenantID: params.get("tenant_id") || "t-bootstrap",
       baseURL: params.get("api_base") || "",
       issuer: params.get("issuer") || params.get("api_base") || window.location.origin,
       clientID: params.get("client_id") || "console",

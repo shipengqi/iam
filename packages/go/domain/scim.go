@@ -1,16 +1,20 @@
 package domain
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // SCIMUserExt 保存 SCIM 专属的用户元数据。
 // 用户身份属性仍以 users 表为真相源，这里只放 externalId 与并发控制版本。
 type SCIMUserExt struct {
-	TenantID   string     `json:"tenant_id" gorm:"primaryKey;size:36"`
-	UserID     string     `json:"user_id" gorm:"primaryKey;size:36"`
-	ExternalID *string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_scim_user_ext_external,priority:2"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	DeletedAt  *time.Time `json:"deleted_at" gorm:"index"`
+	TenantID   string         `json:"tenant_id" gorm:"primaryKey;size:36"`
+	UserID     string         `json:"user_id" gorm:"primaryKey;size:36"`
+	ExternalID *string        `json:"external_id" gorm:"size:255;uniqueIndex:idx_scim_user_ext_external,priority:2"`
+	CreatedAt  time.Time      `json:"created_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
+	DeletedAt  gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
 func (SCIMUserExt) TableName() string { return "scim_user_ext" }
@@ -18,14 +22,14 @@ func (SCIMUserExt) TableName() string { return "scim_user_ext" }
 // SCIMGroup 是独立于组织树的 SCIM Group 资源。
 // 旧的 Group → orgs 映射仅作为兼容路径保留，不再作为 SCIM 的真相源。
 type SCIMGroup struct {
-	ID          string     `json:"id" gorm:"primaryKey;size:36"`
-	TenantID    string     `json:"tenant_id" gorm:"size:36;index:idx_scim_group_tenant"`
-	ExternalID  *string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_scim_group_external,priority:2"`
-	DisplayName string     `json:"display_name" gorm:"size:255"`
-	Version     int64      `json:"version" gorm:"default:1"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	DeletedAt   *time.Time `json:"deleted_at" gorm:"index"`
+	ID          string         `json:"id" gorm:"primaryKey;size:36"`
+	TenantID    string         `json:"tenant_id" gorm:"size:36;index:idx_scim_group_tenant"`
+	ExternalID  *string        `json:"external_id" gorm:"size:255;uniqueIndex:idx_scim_group_external,priority:2"`
+	DisplayName string         `json:"display_name" gorm:"size:255"`
+	Version     int64          `json:"version" gorm:"default:1"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
 func (SCIMGroup) TableName() string { return "scim_groups" }

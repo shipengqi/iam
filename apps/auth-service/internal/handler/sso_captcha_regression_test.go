@@ -1,0 +1,109 @@
+package handler_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+// newSSOCaptchaRouter 装配一条真实 SSO 登录链路，并把验证码 store 暴露给测试，
+// 以便模拟「用户已领取验证码」而不依赖 GET /api/v1/auth/captcha 生成的图片。
+func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
+	adm := tenantadmission.NewStubAdmission()
+	users := newMemStore()
+	addUser(users, "13800000001", "Str0ng!Pass")
+	caps := captcha.NewMemoryStore()
+	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	memoized := tenantadmission.NewRequestMemoized(adm)
+	uc := usecase.NewAuthUsecase(users, users, caps, lock, memoized)
+
+	km := oidc.NewKeyManager("https://auth.example.com")
+	km.GenerateKey()
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
+	clients := &memClients{clients: map[string]*handler.Client{
+		"t_1:app1": {TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb"},
+	}}
+	r := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized)
+	sessions := sso.NewMemoryStore()
+	r.SetSSO(sessions, sessionissue.NewStub(sessions))
+	return r, caps
+}
+
+// TestSSOLoginCaptchaAfterThreeFailures 是 P0 死锁的端到端回归：
+// 默认 CaptchaAfter=3 时，3 次错误密码后第 4 次必须提交 captcha 才能登录。
+// 修复前 ssoLogin 请求结构体没有 captcha_* 字段，decodeJSON 的
+// DisallowUnknownFields() 会让带验证码的请求直接 400，用户永久无法登录。
+func TestSSOLoginCaptchaAfterThreeFailures(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	if cfg.Login.CaptchaAfter != 3 {
+		t.Fatalf("precondition: default captcha_after = %d, want 3", cfg.Login.CaptchaAfter)
+	}
+	r, caps := newSSOCaptchaRouter()
+	const phone = "13800000001"
+
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sso/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Tenant-ID", "t_1")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1~3 次：错误密码，计数累加到 3（未达 MaxFailures=5，不锁定）。
+	for i := 1; i <= 3; i++ {
+		w := post(`{"identifier":"` + phone + `","password":"wrong"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("failure %d: status = %d, body = %s", i, w.Code, w.Body.String())
+		}
+	}
+
+	// 第 4 次：密码正确但缺 captcha，必须 fail-closed 返回 captcha required。
+	w := post(`{"identifier":"` + phone + `","password":"Str0ng!Pass"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "captcha required") {
+		t.Fatalf("4th attempt without captcha: status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	// 领取一次性验证码后，第 4 次带 captcha 的 SSO 登录必须成功。
+	if err := caps.Save(context.Background(), "cap-sso-1", "A7B9", captcha.DefaultTTL); err != nil {
+		t.Fatal(err)
+	}
+	w = post(`{"identifier":"` + phone + `","password":"Str0ng!Pass",` +
+		`"captcha_id":"cap-sso-1","captcha_mode":"image","captcha_answer":"A7B9"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("4th attempt with captcha: status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	var env response.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode response: %v (body = %s)", err, w.Body.String())
+	}
+	data, ok := env.Data.(map[string]any)
+	if !ok || data["user_id"] != "u1" {
+		t.Fatalf("unexpected response data: %v", env.Data)
+	}
+	foundCookie := false
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionissue.CookieName && c.Value != "" {
+			foundCookie = true
+		}
+	}
+	if !foundCookie {
+		t.Fatal("successful SSO login must issue a session cookie")
+	}
+}

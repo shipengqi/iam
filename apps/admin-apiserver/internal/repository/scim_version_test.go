@@ -75,7 +75,7 @@ func TestMemorySCIMUserExtSaveUpsertsAttributes(t *testing.T) {
 		t.Fatalf("restore soft-deleted ext: %v", err)
 	}
 	stored, err = repo.GetByUserID(ctx, "u1")
-	if err != nil || stored.DeletedAt != nil || *stored.ExternalID != "ext-2" {
+	if err != nil || stored.DeletedAt.Valid || *stored.ExternalID != "ext-2" {
 		t.Fatalf("restored = %+v, err = %v", stored, err)
 	}
 }
@@ -313,7 +313,7 @@ func TestGormSCIMUserExtSaveIntegration(t *testing.T) {
 		t.Fatalf("restore soft-deleted ext: %v", err)
 	}
 	stored, err = repo.GetByUserID(ctx, userID)
-	if err != nil || stored.DeletedAt != nil || stored.ExternalID == nil || *stored.ExternalID != "ext-2" {
+	if err != nil || stored.DeletedAt.Valid || stored.ExternalID == nil || *stored.ExternalID != "ext-2" {
 		t.Fatalf("restored = %+v, err = %v", stored, err)
 	}
 }

@@ -81,6 +81,12 @@ func (s *Service) RequestReset(ctx context.Context, identifier string) error {
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 
+	// 租户级准入必须前置且原样上抛（400/403/503 可暴露：它描述的是调用方租户，
+	// 不泄露账号是否存在）；账号级的不存在/停用/无邮箱仍一律静默，防枚举语义不变。
+	if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+		return err
+	}
+
 	user, err := s.resolveUser(ctx, identifier)
 	if err != nil || user == nil || user.Status != "active" || user.Email == "" {
 		return nil // 防枚举：不存在/停用/无邮箱一律静默

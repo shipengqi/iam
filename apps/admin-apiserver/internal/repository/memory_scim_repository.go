@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"gorm.io/gorm"
 )
 
 // MemorySCIMGroupRepository 是 SCIMGroupRepository 的进程内实现，仅供单元测试。
@@ -54,7 +55,7 @@ func (r *MemorySCIMGroupRepository) GetByID(ctx context.Context, id string) (*do
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	group, ok := r.groups[id]
-	if !ok || group.DeletedAt != nil {
+	if !ok || group.DeletedAt.Valid {
 		return nil, ErrNotFound
 	}
 	clone := *group
@@ -65,7 +66,7 @@ func (r *MemorySCIMGroupRepository) GetByExternalID(ctx context.Context, externa
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, group := range r.groups {
-		if group.DeletedAt == nil && group.ExternalID != nil && *group.ExternalID == externalID {
+		if !group.DeletedAt.Valid && group.ExternalID != nil && *group.ExternalID == externalID {
 			clone := *group
 			return &clone, nil
 		}
@@ -78,7 +79,7 @@ func (r *MemorySCIMGroupRepository) List(ctx context.Context, offset, limit int)
 	defer r.mu.RUnlock()
 	ids := make([]string, 0, len(r.order))
 	for i := len(r.order) - 1; i >= 0; i-- {
-		if g := r.groups[r.order[i]]; g != nil && g.DeletedAt == nil {
+		if g := r.groups[r.order[i]]; g != nil && !g.DeletedAt.Valid {
 			ids = append(ids, r.order[i])
 		}
 	}
@@ -101,7 +102,7 @@ func (r *MemorySCIMGroupRepository) Count(ctx context.Context) (int, error) {
 	defer r.mu.RUnlock()
 	total := 0
 	for _, group := range r.groups {
-		if group.DeletedAt == nil {
+		if !group.DeletedAt.Valid {
 			total++
 		}
 	}
@@ -114,7 +115,7 @@ func (r *MemorySCIMGroupRepository) Update(ctx context.Context, group *domain.SC
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.groups[group.ID]
-	if !ok || existing.DeletedAt != nil {
+	if !ok || existing.DeletedAt.Valid {
 		return ErrNotFound
 	}
 	if group.Version != existing.Version {
@@ -133,12 +134,12 @@ func (r *MemorySCIMGroupRepository) Delete(ctx context.Context, id string) error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	group, ok := r.groups[id]
-	if !ok || group.DeletedAt != nil {
+	if !ok || group.DeletedAt.Valid {
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
 	clone := *group
-	clone.DeletedAt = &now
+	clone.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
 	clone.UpdatedAt = now
 	clone.Version++
 	r.groups[id] = &clone
@@ -178,7 +179,7 @@ func (r *MemorySCIMGroupRepository) ListGroupsForMember(_ context.Context, membe
 			if m.MemberID != memberID || m.MemberType != "User" {
 				continue
 			}
-			if group, ok := r.groups[groupID]; ok && group.DeletedAt == nil {
+			if group, ok := r.groups[groupID]; ok && !group.DeletedAt.Valid {
 				out = append(out, *group)
 			}
 			break
@@ -259,7 +260,7 @@ func NewMemorySCIMUserExtRepository() *MemorySCIMUserExtRepository {
 func (r *MemorySCIMUserExtRepository) GetByUserID(ctx context.Context, userID string) (*domain.SCIMUserExt, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if ext, ok := r.exts[userID]; ok && ext.DeletedAt == nil {
+	if ext, ok := r.exts[userID]; ok && !ext.DeletedAt.Valid {
 		clone := *ext
 		return &clone, nil
 	}
@@ -270,7 +271,7 @@ func (r *MemorySCIMUserExtRepository) GetByExternalID(ctx context.Context, exter
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, ext := range r.exts {
-		if ext.DeletedAt == nil && ext.ExternalID != nil && *ext.ExternalID == externalID {
+		if !ext.DeletedAt.Valid && ext.ExternalID != nil && *ext.ExternalID == externalID {
 			clone := *ext
 			return &clone, nil
 		}
@@ -283,7 +284,7 @@ func (r *MemorySCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIM
 	defer r.mu.Unlock()
 	if ext.ExternalID != nil && *ext.ExternalID != "" {
 		for userID, existing := range r.exts {
-			if userID != ext.UserID && existing.DeletedAt == nil && existing.ExternalID != nil && *existing.ExternalID == *ext.ExternalID {
+			if userID != ext.UserID && !existing.DeletedAt.Valid && existing.ExternalID != nil && *existing.ExternalID == *ext.ExternalID {
 				return ErrDuplicateCode
 			}
 		}
@@ -292,7 +293,7 @@ func (r *MemorySCIMUserExtRepository) Save(ctx context.Context, ext *domain.SCIM
 	if existing, ok := r.exts[ext.UserID]; ok {
 		// 版本由 users.version 统一持有，ext 只保存属性；软删行按 GORM 语义恢复。
 		clone.CreatedAt = existing.CreatedAt
-		clone.DeletedAt = nil
+		clone.DeletedAt = gorm.DeletedAt{}
 	} else {
 		clone.CreatedAt = time.Now().UTC()
 	}
@@ -306,12 +307,12 @@ func (r *MemorySCIMUserExtRepository) Delete(ctx context.Context, userID string)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ext, ok := r.exts[userID]
-	if !ok || ext.DeletedAt != nil {
+	if !ok || ext.DeletedAt.Valid {
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
 	clone := *ext
-	clone.DeletedAt = &now
+	clone.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
 	clone.UpdatedAt = now
 	r.exts[userID] = &clone
 	return nil

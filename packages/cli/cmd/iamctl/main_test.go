@@ -30,6 +30,50 @@ func TestAPICall(t *testing.T) {
 	}
 }
 
+func TestAPICallSendsAuthorizationHeader(t *testing.T) {
+	oldToken := token
+	t.Cleanup(func() { token = oldToken })
+	token = "flag-token"
+	t.Setenv("IAM_TOKEN", "env-token")
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	}))
+	defer srv.Close()
+
+	serverURL = srv.URL
+	if err := apiCall("GET", "/api/v1/tenants", nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer flag-token" {
+		t.Fatalf("Authorization = %q, want flag token to take precedence over IAM_TOKEN", gotAuth)
+	}
+}
+
+func TestAPICallUsesIAMTokenEnv(t *testing.T) {
+	oldToken := token
+	t.Cleanup(func() { token = oldToken })
+	token = ""
+	t.Setenv("IAM_TOKEN", "env-token")
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	}))
+	defer srv.Close()
+
+	serverURL = srv.URL
+	if err := apiCall("GET", "/api/v1/tenants", nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer env-token" {
+		t.Fatalf("Authorization = %q, want IAM_TOKEN", gotAuth)
+	}
+}
+
 func TestAPICallWithBody(t *testing.T) {
 	var gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

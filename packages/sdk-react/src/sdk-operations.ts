@@ -26,7 +26,11 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
       password: input.password,
       ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
     })),
-    ssoLogin: (input) => normalizeLogin(() => client.ssoLogin(input)),
+    ssoLogin: (input) => normalizeLogin(() => client.ssoLogin({
+      identifier: input.identifier,
+      password: input.password,
+      ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
+    })),
     forgotPassword: async (identifier) => {
       await client.forgotPassword(identifier);
     },

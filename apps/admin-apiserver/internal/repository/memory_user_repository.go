@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"gorm.io/gorm"
 )
 
 // MemoryUserRepository 是 UserRepository 的进程内实现，仅供单元测试。
@@ -67,7 +68,7 @@ func (r *MemoryUserRepository) GetByID(ctx context.Context, id string) (*domain.
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	u, ok := r.users[id]
-	if !ok || u.DeletedAt != nil {
+	if !ok || u.DeletedAt.Valid {
 		return nil, ErrNotFound
 	}
 	clone := *u
@@ -82,7 +83,7 @@ func (r *MemoryUserRepository) getByIndex(index map[string]string, value string)
 		return nil, ErrNotFound
 	}
 	u, ok := r.users[id]
-	if !ok || u.DeletedAt != nil {
+	if !ok || u.DeletedAt.Valid {
 		return nil, ErrNotFound
 	}
 	clone := *u
@@ -104,7 +105,7 @@ func (r *MemoryUserRepository) List(ctx context.Context, offset, limit int) ([]d
 	defer r.mu.RUnlock()
 	ids := make([]string, 0, len(r.order))
 	for i := len(r.order) - 1; i >= 0; i-- {
-		if u := r.users[r.order[i]]; u != nil && u.DeletedAt == nil {
+		if u := r.users[r.order[i]]; u != nil && !u.DeletedAt.Valid {
 			ids = append(ids, r.order[i])
 		}
 	}
@@ -118,7 +119,7 @@ func (r *MemoryUserRepository) ListByOrg(ctx context.Context, orgID string, offs
 	for userID, bindings := range r.orgs {
 		for _, b := range bindings {
 			if b.OrgID == orgID {
-				if u := r.users[userID]; u != nil && u.DeletedAt == nil {
+				if u := r.users[userID]; u != nil && !u.DeletedAt.Valid {
 					ids = append(ids, userID)
 				}
 			}
@@ -147,7 +148,7 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	old, ok := r.users[u.ID]
-	if !ok || old.DeletedAt != nil {
+	if !ok || old.DeletedAt.Valid {
 		return ErrNotFound
 	}
 	if old.Version != u.Version {
@@ -194,7 +195,7 @@ func (r *MemoryUserRepository) Delete(ctx context.Context, id string) error {
 	}
 	now := time.Now()
 	clone := *u
-	clone.DeletedAt = &now
+	clone.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
 	r.users[id] = &clone
 	if u.Phone != "" {
 		delete(r.byPhone, u.Phone)

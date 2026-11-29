@@ -129,6 +129,44 @@ func TestRequestResetNoEnumeration(t *testing.T) {
 	}
 }
 
+// saveCountingStore 记录令牌写入次数，用于证明准入拒绝不会触碰存储。
+type saveCountingStore struct {
+	Store
+	saves int
+}
+
+func (s *saveCountingStore) Save(ctx context.Context, tenantID, tokenHash, userID string, ttl time.Duration) error {
+	s.saves++
+	return s.Store.Save(ctx, tenantID, tokenHash, userID, ttl)
+}
+
+// TestRequestResetAdmissionDeniedBeforeUserLookup 守护找回链路起点：
+// 跨区/不可用的租户必须 503 原样上抛，且不得查用户、不得写令牌、不得发信；
+// 账号不存在的静默语义由 TestRequestResetNoEnumeration 单独守护。
+func TestRequestResetAdmissionDeniedBeforeUserLookup(t *testing.T) {
+	users := newTestUsers()
+	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetErr(tenantadmission.UnavailableDenial())
+	mailer := &mail.NoopMailer{}
+	store := &saveCountingStore{Store: NewMemoryStore()}
+	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
+	svc := NewService(users, users, store, mailer, adm, revocation, "http://localhost:5173")
+
+	ctx := domain.WithTenant(context.Background(), "t1")
+	err := svc.RequestReset(ctx, "alice@example.com")
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
+		t.Fatalf("admission denial must surface unchanged as 503, got %v", err)
+	}
+	if adm.CallCount() != 1 {
+		t.Fatalf("admission calls = %d, want 1", adm.CallCount())
+	}
+	if store.saves != 0 || mailer.Count() != 0 {
+		t.Fatalf("denied tenant must not issue token or send mail: saves=%d mails=%d", store.saves, mailer.Count())
+	}
+}
+
 func TestResetConsumesTokenChangesPasswordAndRevokes(t *testing.T) {
 	users := newTestUsers()
 	u := activeUser("u1", "alice@example.com", "Old!Pass123")
@@ -239,7 +277,9 @@ func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
 	svc, _, _, sink := newTestServiceWithAdmission(users, stub)
 
 	ctx := domain.WithTenant(context.Background(), "t1")
-	token := extractToken(t, svc, ctx)
+	// RequestReset 现在也先做租户准入，跨区租户无法领取令牌；这里直接传占位令牌，
+	// 断言 Reset 仍在触碰 store 之前被拒绝。
+	token := "token-never-issued"
 	err := svc.Reset(ctx, token, "New!Pass456")
 	api, ok := err.(*response.APIError)
 	if !ok || api.Code != response.CodeForbidden {
@@ -274,7 +314,8 @@ func TestResetUsesAdmittedPasswordPolicy(t *testing.T) {
 	if err := svc.Reset(ctx, token2, "VeryLongStr0ng!Pass456"); err != nil {
 		t.Fatalf("admitted policy should accept long password: %v", err)
 	}
-	if stub.CallCount() != 2 {
-		t.Fatalf("admission calls = %d, want 2", stub.CallCount())
+	// 每次 extractToken（RequestReset）+ 每次 Reset 各一次 Admit：2 次发信 + 2 次重置。
+	if stub.CallCount() != 4 {
+		t.Fatalf("admission calls = %d, want 4", stub.CallCount())
 	}
 }

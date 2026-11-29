@@ -176,8 +176,25 @@ export class IAMClient {
     });
   }
 
-  ssoLogin(input: { identifier: string; password: string }): Promise<{ user_id: string }> {
-    return this.request("/api/v1/sso/login", { method: "POST", body: JSON.stringify(input) });
+  ssoLogin(input: {
+    identifier: string;
+    password: string;
+    captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
+  }): Promise<{ user_id: string }> {
+    // 与非 SSO login 完全一致：风控阈值命中后服务端要求 captcha，
+    // SSO 分支若丢弃验证码会让用户输错几次密码后永久无法登录。
+    return this.request("/api/v1/sso/login", {
+      method: "POST",
+      body: JSON.stringify({
+        identifier: input.identifier,
+        password: input.password,
+        captcha_id: input.captcha?.id,
+        captcha_mode: input.captcha?.mode,
+        captcha_answer: input.captcha?.text,
+        captcha_x: input.captcha?.x,
+        captcha_y: input.captcha?.y,
+      }),
+    });
   }
 
   register(input: { phone?: string; email?: string; password: string; display_name?: string }): Promise<{ user_id: string }> {

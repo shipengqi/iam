@@ -55,6 +55,47 @@ func TestExpiredLockResetsCounter(t *testing.T) {
 	}
 }
 
+// TestCheckClearsExpiredLock 守 P0 死锁的锁过期一半：Check 发现锁到期必须在
+// 存储层归零失败计数，否则 captcha_after 阈值会永久命中（返回 Locked=false
+// 但 Failures 仍是旧值），SSO 端点无 captcha 时用户永远过不了密码比对。
+func TestCheckClearsExpiredLock(t *testing.T) {
+	store := lockout.NewMemoryStore()
+	svc := lockout.NewService(store, lockout.DefaultPolicy())
+	ctx := context.Background()
+	key := "u-expired"
+
+	// 5 次失败触发锁定，再把到期时间改到过去。
+	for i := 0; i < 5; i++ {
+		if _, err := store.RecordFailure(ctx, key, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-time.Minute)
+	if _, err := store.RecordFailure(ctx, key, past); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := svc.Check(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Locked || st.Failures != 0 || st.LockedUntil != nil {
+		t.Fatalf("expired lock Check = %+v, want zero status", st)
+	}
+	stored, err := store.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Failures != 0 || stored.LockedUntil != nil {
+		t.Fatalf("expired lock must be cleared in store, got %+v", stored)
+	}
+	// 清零后下一次失败必须从 1 开始，而不是接着旧的 6 累加。
+	failures, _, err := svc.RecordFailure(ctx, key)
+	if err != nil || failures != 1 {
+		t.Fatalf("failure after expiry = %d, err = %v, want 1", failures, err)
+	}
+}
+
 func TestBackoffDuration(t *testing.T) {
 	p := lockout.Policy{MaxFailures: 2, LockDuration: 10 * time.Minute, BackoffFactor: 2, MaxLock: time.Hour}
 	svc := lockout.NewService(lockout.NewMemoryStore(), p)

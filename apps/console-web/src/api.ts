@@ -242,6 +242,14 @@ export const api = {
     });
   },
 
+  // 管理端重置：不验旧密码，与自助改密 /password 是两条独立端点。
+  resetUserPassword(id: string, newPassword: string) {
+    return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ new_password: newPassword }),
+    });
+  },
+
   setUserOrgs(id: string, orgIds: string[]) {
     return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/orgs`, {
       method: "PUT",
@@ -262,6 +270,66 @@ export const api = {
 
   deleteProvider(key: string) {
     return request<Json>(`/api/v1/identity-providers/${encodeURIComponent(key)}`, { method: "DELETE" });
+  },
+
+  // 角色 / 权限点 / 绑定：服务端拥有策略版本递增与租户校验，客户端只映射参数。
+  createRole(input: { name: string; scope: string }) {
+    return request<Json>("/api/v1/roles", {
+      method: "POST",
+      body: JSON.stringify({
+        // 后端 RoleInput 必填 code；console 表单只收集名称与范围，据此生成稳定 code。
+        code: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
+        name: input.name,
+        description: input.scope,
+      }),
+    });
+  },
+
+  // grantPermission 一次只接受一个 permission_id（rbac_admin_handler.go）。
+  grantPermission(roleID: string, permissionID: string) {
+    return request<null>(`/api/v1/roles/${encodeURIComponent(roleID)}/permissions`, {
+      method: "POST",
+      body: JSON.stringify({ permission_id: permissionID }),
+    });
+  },
+
+  createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }) {
+    return request<Json>("/api/v1/role-bindings", {
+      method: "POST",
+      body: JSON.stringify({
+        role_id: input.roleId,
+        user_id: input.userId,
+        ...(input.orgId ? { org_id: input.orgId } : {}),
+        inherit: input.inherit,
+      }),
+    });
+  },
+
+  deleteBinding(id: string) {
+    return request<null>(`/api/v1/role-bindings/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  createPermission(input: { code: string; resource: string; action: string; description: string }) {
+    return request<Json>("/api/v1/permissions", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  deletePermission(id: string) {
+    return request<null>(`/api/v1/permissions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  createIdP(input: { key: string; name: string; type: string; callback: string }) {
+    return request<Json>("/api/v1/identity-providers", {
+      method: "POST",
+      body: JSON.stringify({
+        key: input.key,
+        name: input.name,
+        type: input.type,
+        config: { callback_url: input.callback },
+      }),
+    });
   },
 
   createScimToken(name: string): Promise<{ token: string }> {

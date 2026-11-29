@@ -125,7 +125,7 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - `apps/pages-web`：登录、注册、忘记密码、MFA 四个页面；`BrandShell` 品牌壳；`Captcha` 组件同时支持字符图与点选行为图（含坐标读数、键盘输入无障碍模式、换一张），移动端品牌区折叠为顶部块。
 - 后端配套：`GET /api/v1/public/tenants/{tenant}/branding`、`GET /api/v1/public/tenants/{tenant}/config`；登录端点支持 `captcha_mode / captcha_x / captcha_y`，接入 `BehaviorGenerator.Verify`。
 - ~~占位端点：`POST /api/v1/auth/forgot-password` 当前只返回统一成功文案（未接邮件 Provider）；`POST /api/v1/auth/mfa/verify` 明确返回“尚未接入”，避免前端 404。~~ **已完成，见 §3.4 / §3.5**（2026-11-29）。
-- `pnpm-workspace.yaml` 允许 esbuild 构建脚本；`vite.config.ts` 把 `/api`、`/oauth2`、`/.well-known` 代理到 auth-service `:18080`。
+- `pnpm-workspace.yaml` 允许 esbuild 构建脚本；`vite.config.ts` 把 `/api`、`/oauth2`、`/.well-known` 代理到 auth-service `:8080`。
 
 ### 3.3 验证
 
@@ -690,12 +690,12 @@ cd packages/go/proto && PATH=/c/Users/10460/go/bin:$PATH buf generate
 # 启动服务（PG + Redis）
 cd apps/auth-service
 DB_DRIVER=postgres DB_DSN="postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable" \
-REDIS_ADDR=localhost:6379 AUTH_ISSUER=http://localhost:18080 AUTH_ADDR=:18080 \
+REDIS_ADDR=localhost:6379 AUTH_ISSUER=http://localhost:8080 AUTH_ADDR=:8080 \
 AUTH_GRPC_ADDR=:18090 go run ./cmd/auth-service
 
 cd apps/admin-apiserver
 DB_DRIVER=postgres DB_DSN="postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable" \
-REDIS_ADDR=localhost:6379 ADMIN_ADDR=:18081 \
+REDIS_ADDR=localhost:6379 ADMIN_ADDR=:8081 \
 AUTH_GRPC_ADDR=localhost:18090 \
 IAM_SEED_FILE=../../configs/seed.example.json go run ./cmd/admin-apiserver
 # 种子可选：不设置 IAM_SEED_FILE 则不跑；示例密码 ChangeMe123!（bcrypt），生产务必替换
@@ -753,7 +753,7 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 - 本地凭据：PG 用户 `admin` 密码 `Aa123456`，库 `iam`；MySQL 容器为 root 密码 `iam_dev`（`docker-compose.yml` 的 `MYSQL_ROOT_PASSWORD`），库 `iam`；Redis 无密码。
 - MySQL 镜像 `mysql:latest` 已在 `docker-compose.dev.yml` 覆盖。
 - 找回密码 / MFA 相关 env：`SMTP_HOST`（空则用 `NoopMailer`，不发信）、`SMTP_PORT`（默认 587）、`SMTP_USER` / `SMTP_PASSWORD`、`SMTP_FROM`（默认 `noreply@localhost`）、`SMTP_TLS`（`true` 启用）、`PAGES_BASE_URL`（重置链接根地址，默认 `http://localhost:5173`）。MFA 密钥存 Redis，无新增 env。
-- **console-web OIDC 联调（P2-7）**：三个进程——auth-service `:8080`、pages-web `:5173`、console-web `:5174`。console 的 env（`.env.local`）：`VITE_IAM_LOGIN_BASE=http://127.0.0.1:5173`、`VITE_IAM_AUTH_BASE=http://127.0.0.1:8080`、`VITE_IAM_TENANT=t_test`、`VITE_IAM_CLIENT_ID=console`、`VITE_IAM_REDIRECT_URI=http://localhost:5174/`。需在 t_test 注册 client `console`（seed `apps` 段或 SQL），其 `redirect_uris` 必须精确包含 `VITE_IAM_REDIRECT_URI`。流程：console 顶栏点「未登录」→ 跳 pages-web 登录 → 授权回调回 console 根路径 → `completeLogin()` 校验 state + 换 token → 顶栏变「已登录」；退出走 `end_session`。浏览器链路涉及跨域，需配 auth-service 的 `CORS_ALLOWED_ORIGINS`（含 5173/5174）。token 自动刷新由 SDK `TokenSession` 统一处理（临期刷新 / 并发单飞 / 轮换写回 / 401 重试一次），console 仅注入 localStorage 存储适配与重登回调；刷新失效返回 401、服务不可用返回 503，两类语义分开。
+- **console-web OIDC 联调（P2-7）**：三个进程——auth-service `:8080`、pages-web `:5173`、console-web `:5174`。console 的 env（`.env.local`）：`VITE_IAM_LOGIN_BASE=http://127.0.0.1:5173`、`VITE_IAM_AUTH_BASE=http://127.0.0.1:8080`、`VITE_IAM_TENANT=t-bootstrap`、`VITE_IAM_CLIENT_ID=console`、`VITE_IAM_REDIRECT_URI=http://localhost:5174/`。需在 t-bootstrap 注册 client `console`（seed `apps` 段或 SQL），其 `redirect_uris` 必须精确包含 `VITE_IAM_REDIRECT_URI`。流程：console 顶栏点「未登录」→ 跳 pages-web 登录 → 授权回调回 console 根路径 → `completeLogin()` 校验 state + 换 token → 顶栏变「已登录」；退出走 `end_session`。浏览器链路涉及跨域，需配 auth-service 的 `CORS_ALLOWED_ORIGINS`（含 5173/5174）。token 自动刷新由 SDK `TokenSession` 统一处理（临期刷新 / 并发单飞 / 轮换写回 / 401 重试一次），console 仅注入 localStorage 存储适配与重登回调；刷新失效返回 401、服务不可用返回 503，两类语义分开。
 
 ---
 

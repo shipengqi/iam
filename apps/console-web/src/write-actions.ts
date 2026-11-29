@@ -20,7 +20,7 @@ export interface AdminWriteActions {
   assignUserOrgs: (id: string, orgIds: string[]) => void;
   addRole: (name: string, scope: string) => void;
   saveRolePermissions: (id: string, permissions: string[]) => void;
-  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
+  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt"> & { orgId?: string }) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
   addPermission: (input: Omit<Permission, "id" | "roleCount">) => void;
@@ -58,17 +58,17 @@ export const ACTION_META: Record<WriteIntent, ActionMeta> = {
   USER_CREATE: { label: "创建用户", localOnly: false, refresh: "server" },
   USER_STATUS: { label: "更新账号状态", localOnly: false, refresh: "server" },
   USER_DELETE: { label: "删除用户", localOnly: false, refresh: "server" },
-  USER_PASSWORD_RESET: { label: "重置密码", localOnly: true, refresh: "none" },
+  USER_PASSWORD_RESET: { label: "重置密码", localOnly: false, refresh: "server" },
   USER_FORCE_LOGOUT: { label: "强制下线", localOnly: true, refresh: "none" },
   USER_ORGS_UPDATE: { label: "更新组织归属", localOnly: false, refresh: "server" },
-  ROLE_CREATE: { label: "创建角色", localOnly: true, refresh: "none" },
-  ROLE_PERMISSIONS_SAVE: { label: "保存权限", localOnly: true, refresh: "none" },
-  ROLE_BINDING_ADD: { label: "添加成员", localOnly: true, refresh: "none" },
-  ROLE_BINDING_REMOVE: { label: "移除成员", localOnly: true, refresh: "none" },
+  ROLE_CREATE: { label: "创建角色", localOnly: false, refresh: "server" },
+  ROLE_PERMISSIONS_SAVE: { label: "保存权限", localOnly: false, refresh: "server" },
+  ROLE_BINDING_ADD: { label: "添加成员", localOnly: false, refresh: "server" },
+  ROLE_BINDING_REMOVE: { label: "移除成员", localOnly: false, refresh: "server" },
   ROLE_DATA_SCOPE: { label: "更新数据范围", localOnly: true, refresh: "none" },
-  PERMISSION_CREATE: { label: "创建权限", localOnly: true, refresh: "none" },
-  PERMISSION_DELETE: { label: "删除权限", localOnly: true, refresh: "none" },
-  IDP_CREATE: { label: "添加身份来源", localOnly: true, refresh: "none" },
+  PERMISSION_CREATE: { label: "创建权限", localOnly: false, refresh: "server" },
+  PERMISSION_DELETE: { label: "删除权限", localOnly: false, refresh: "server" },
+  IDP_CREATE: { label: "添加身份来源", localOnly: false, refresh: "server" },
   IDP_SAVE: { label: "保存配置", localOnly: false, refresh: "server" },
   IDP_DELETE: { label: "删除身份来源", localOnly: false, refresh: "server" },
   IDP_TEST: { label: "测试连接", localOnly: true, refresh: "none" },
@@ -85,6 +85,27 @@ export const ACTION_META: Record<WriteIntent, ActionMeta> = {
   POLICY_SAVE: { label: "保存策略", localOnly: true, refresh: "none" },
   AUDIT_EXPORT: { label: "导出审计", localOnly: true, refresh: "none" },
 };
+
+/**
+ * 生成一次性重置密码：服务器密码策略要求大小写字母 + 数字 + 符号（至少 8 位）。
+ * 用 Web Crypto 取值，保证每个类别至少出现一次后再洗牌，避免随机失败。
+ */
+function generateResetPassword(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  const chars = ["A", "a", "7", "!"];
+  for (let i = chars.length; i < bytes.length; i++) {
+    chars.push(alphabet[bytes[i] % alphabet.length]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = bytes[i] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join("");
+}
 
 export interface AdminActionDeps {
   write: AdminWriteModule;
@@ -123,7 +144,17 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       run("USER_STATUS", { id, status }, { label: status === "active" ? "启用账号" : "停用账号" });
     },
     removeUser: (id) => run("USER_DELETE", { id }),
-    resetPassword: (id) => run("USER_PASSWORD_RESET", { id }),
+    resetPassword: (id) => {
+      const newPassword = generateResetPassword();
+      run("USER_PASSWORD_RESET", { id, newPassword }, {
+        // 只在 live 成功时由 write module 展示；demo/local-gap 绝不吐出明文。
+        onCredential: () => ({
+          label: "重置后的密码",
+          value: newPassword,
+          hint: "仅本次展示，请立即交给用户",
+        }),
+      });
+    },
     forceLogout: (id) => run("USER_FORCE_LOGOUT", { id }),
     assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
     addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),

@@ -193,7 +193,11 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
       switch (intent.kind) {
         case "login": {
           const result = intent.sso
-            ? await ops.ssoLogin({ identifier: intent.identifier, password: intent.password })
+            ? await ops.ssoLogin({
+                identifier: intent.identifier,
+                password: intent.password,
+                ...(intent.captcha ? { captcha: intent.captcha } : {}),
+              })
             : await ops.login({
                 identifier: intent.identifier,
                 password: intent.password,

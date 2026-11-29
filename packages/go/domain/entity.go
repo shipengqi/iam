@@ -1,66 +1,70 @@
 package domain
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // Tenant 是一个隔离边界：拥有独立的组织树、用户池、应用与品牌配置。
 type Tenant struct {
-	ID             string     `json:"id" gorm:"primaryKey;size:36"`
-	Code           string     `json:"code" gorm:"size:64;uniqueIndex"`
-	Name           string     `json:"name" gorm:"size:255"`
-	Status         string     `json:"status" gorm:"size:20;default:active"`
-	Domain         string     `json:"domain" gorm:"size:255"`
-	Region         string     `json:"region,omitempty" gorm:"size:32;index:idx_tenants_region"`
-	StorageMode    string     `json:"storage_mode" gorm:"size:20;default:shared"`
-	AuthPolicy     string     `json:"auth_policy" gorm:"type:jsonb"`
-	PasswordPolicy string     `json:"password_policy" gorm:"type:jsonb"`
-	LoginPolicy    string     `json:"login_policy" gorm:"type:jsonb"`
-	PolicyVersion  int64      `json:"policy_version" gorm:"default:1"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	DeletedAt      *time.Time `json:"deleted_at" gorm:"index"`
+	ID             string         `json:"id" gorm:"primaryKey;size:36"`
+	Code           string         `json:"code" gorm:"size:64;uniqueIndex"`
+	Name           string         `json:"name" gorm:"size:255"`
+	Status         string         `json:"status" gorm:"size:20;default:active"`
+	Domain         string         `json:"domain" gorm:"size:255"`
+	Region         string         `json:"region,omitempty" gorm:"size:32;index:idx_tenants_region"`
+	StorageMode    string         `json:"storage_mode" gorm:"size:20;default:shared"`
+	AuthPolicy     string         `json:"auth_policy" gorm:"type:jsonb"`
+	PasswordPolicy string         `json:"password_policy" gorm:"type:jsonb"`
+	LoginPolicy    string         `json:"login_policy" gorm:"type:jsonb"`
+	PolicyVersion  int64          `json:"policy_version" gorm:"default:1"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+	DeletedAt      gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 
 	Branding *TenantBranding `json:"branding,omitempty" gorm:"-"`
 }
 
 // Org 组织节点，Path 为物化路径（如 /rootID/childID），用于子树查询与权限继承。
 type Org struct {
-	ID        string     `json:"id" gorm:"primaryKey;size:36"`
-	TenantID  string     `json:"tenant_id" gorm:"size:36;index:idx_orgs_tenant"`
-	ParentID  string     `json:"parent_id" gorm:"size:36;index"`
-	Path      string     `json:"path" gorm:"size:512;index:idx_orgs_tenant_path,priority:2"`
-	Name      string     `json:"name" gorm:"size:255"`
-	Code      string     `json:"code" gorm:"size:64;uniqueIndex:idx_orgs_tenant_code,priority:2"`
-	SortOrder int        `json:"sort_order"`
-	Status    string     `json:"status" gorm:"size:20;default:active"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DeletedAt *time.Time `json:"deleted_at" gorm:"index"`
+	ID        string         `json:"id" gorm:"primaryKey;size:36"`
+	TenantID  string         `json:"tenant_id" gorm:"size:36;index:idx_orgs_tenant"`
+	ParentID  string         `json:"parent_id" gorm:"size:36;index"`
+	Path      string         `json:"path" gorm:"size:512;index:idx_orgs_tenant_path,priority:2"`
+	Name      string         `json:"name" gorm:"size:255"`
+	Code      string         `json:"code" gorm:"size:64;uniqueIndex:idx_orgs_tenant_code,priority:2"`
+	SortOrder int            `json:"sort_order"`
+	Status    string         `json:"status" gorm:"size:20;default:active"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
+	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
 // User 用户。手机号与邮箱为双主标识，租户内各自唯一。
 type User struct {
-	ID                string     `json:"id" gorm:"primaryKey;size:36"`
-	TenantID          string     `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
-	Username          string     `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
-	Phone             string     `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
-	Email             string     `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
-	PasswordHash      string     `json:"-" gorm:"size:255"`
-	DisplayName       string     `json:"display_name" gorm:"size:255"`
-	AvatarURL         string     `json:"avatar_url" gorm:"size:512"`
-	Title             string     `json:"title" gorm:"size:255"`
-	UserType          string     `json:"user_type" gorm:"size:64"`
-	PreferredLanguage string     `json:"preferred_language" gorm:"size:35"`
-	Locale            string     `json:"locale" gorm:"size:35"`
-	Timezone          string     `json:"timezone" gorm:"size:64"`
-	Status            string     `json:"status" gorm:"size:20;default:active"`
-	MFAEnabled        bool       `json:"mfa_enabled"`
-	FailedCount       int        `json:"-" gorm:"default:0"`
-	LockedUntil       *time.Time `json:"-"`
-	LastLoginAt       *time.Time `json:"last_login_at"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	Version           int64      `json:"-" gorm:"default:1"`
-	DeletedAt         *time.Time `json:"deleted_at" gorm:"index"`
+	ID                string         `json:"id" gorm:"primaryKey;size:36"`
+	TenantID          string         `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
+	Username          string         `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
+	Phone             string         `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
+	Email             string         `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
+	PasswordHash      string         `json:"-" gorm:"size:255"`
+	DisplayName       string         `json:"display_name" gorm:"size:255"`
+	AvatarURL         string         `json:"avatar_url" gorm:"size:512"`
+	Title             string         `json:"title" gorm:"size:255"`
+	UserType          string         `json:"user_type" gorm:"size:64"`
+	PreferredLanguage string         `json:"preferred_language" gorm:"size:35"`
+	Locale            string         `json:"locale" gorm:"size:35"`
+	Timezone          string         `json:"timezone" gorm:"size:64"`
+	Status            string         `json:"status" gorm:"size:20;default:active"`
+	MFAEnabled        bool           `json:"mfa_enabled"`
+	FailedCount       int            `json:"-" gorm:"default:0"`
+	LockedUntil       *time.Time     `json:"-"`
+	LastLoginAt       *time.Time     `json:"last_login_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	Version           int64          `json:"-" gorm:"default:1"`
+	DeletedAt         gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
 // UserOrg 用户与组织的多对多关系，IsPrimary 标记主部门。
@@ -74,16 +78,16 @@ type UserOrg struct {
 
 // Role 角色，OrgID 为空表示租户级角色，否则为组织级角色。
 type Role struct {
-	ID          string     `json:"id" gorm:"primaryKey;size:36"`
-	TenantID    string     `json:"tenant_id" gorm:"size:36;index:idx_roles_tenant"`
-	OrgID       string     `json:"org_id" gorm:"size:36"`
-	Code        string     `json:"code" gorm:"size:64;uniqueIndex:idx_roles_code,priority:2"`
-	Name        string     `json:"name" gorm:"size:255"`
-	Description string     `json:"description" gorm:"size:512"`
-	ParentID    string     `json:"parent_id" gorm:"size:36"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	DeletedAt   *time.Time `json:"deleted_at" gorm:"index"`
+	ID          string         `json:"id" gorm:"primaryKey;size:36"`
+	TenantID    string         `json:"tenant_id" gorm:"size:36;index:idx_roles_tenant"`
+	OrgID       string         `json:"org_id" gorm:"size:36"`
+	Code        string         `json:"code" gorm:"size:64;uniqueIndex:idx_roles_code,priority:2"`
+	Name        string         `json:"name" gorm:"size:255"`
+	Description string         `json:"description" gorm:"size:512"`
+	ParentID    string         `json:"parent_id" gorm:"size:36"`
+	CreatedAt   time.Time      `json:"created_at"`
+	UpdatedAt   time.Time      `json:"updated_at"`
+	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
 // Permission 权限点。

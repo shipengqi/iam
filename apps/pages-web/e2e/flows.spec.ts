@@ -5,9 +5,9 @@ import { gotoPage, mockBackend } from "./fixtures";
 test("注册成功页显示定制品牌与成功态", async ({ page }) => {
   await mockBackend(page, { branding: { productName: "流程 ID", copyright: "© Flow" } });
   await page.goto("/register");
-  // 验证码 mock 返回 image 模式，填入字符后可提交
-  await page.locator(".iam-captcha-image").waitFor();
-  await page.getByPlaceholder("输入图中字符").fill("abcd");
+  // 注册端点不校验验证码，页面也不渲染验证码：直接填业务字段提交。
+  await page.getByLabel("手机号").fill("13800000001");
+  await page.getByPlaceholder("设置登录密码").fill("Str0ng!Pass");
   await page.getByRole("button", { name: "创建账号" }).click();
 
   await expect(page.locator(".iam-title")).toHaveText("账号已创建");
@@ -19,20 +19,22 @@ test("注册成功页显示定制品牌与成功态", async ({ page }) => {
 
 test("忘记密码成功态", async ({ page }) => {
   await gotoPage(page, "/forgot-password");
+  // 找回端点不校验验证码，页面只要求填写账号标识。
   await page.getByPlaceholder("手机号或邮箱").fill("user@example.com");
-  await page.getByPlaceholder("输入图中字符").fill("abcd");
   await page.getByRole("button", { name: "发送重置链接" }).click();
   await expect(page.locator(".iam-title")).toHaveText("检查你的邮箱");
 });
 
-test("登录失败时展示服务端错误文案", async ({ page }) => {
+test("登录失败时展示可见错误提示", async ({ page }) => {
   await mockBackend(page, { fail: ["/api/v1/auth/login"] });
   await page.goto("/");
   await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("someone");
   await page.getByPlaceholder("输入密码").fill("wrong-password");
-  await page.getByPlaceholder("输入图中字符").fill("abcd");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.locator(".iam-error")).toContainText("服务端错误提示");
+  // 状态机按既定设计优先展示本地化兜底文案（login.failed → 登录失败），
+  // 服务端文案只作 fallback；这里断言「失败有可见提示」而非服务端原文。
+  await expect(page.locator(".iam-error")).toBeVisible();
+  await expect(page.locator(".iam-error")).toContainText("登录失败");
 });
 
 test("行为验证码（点选）可渲染，并展示服务端定制 prompt", async ({ page }) => {

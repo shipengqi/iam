@@ -85,7 +85,7 @@ export type PasskeyCeremony = "create" | "get";
 /** 内部 port：领域操作。生产 adapter = SdkAuthOperations；测试 adapter = MemoryAuthOperations。 */
 export interface AuthOperations {
   login(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
-  ssoLogin(i: { identifier: string; password: string }): Promise<ChallengeOrVoid>;
+  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
   forgotPassword(identifier: string): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;

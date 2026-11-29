@@ -90,6 +90,14 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 		claims.Roles = roles
 	}
 
+	// iss 必须与本发签者一致：验签用的公钥虽来自本地 JWKS，仍要阻断跨部署/跨环境的
+	// 同 kid token 混用（例如测试环境与生产共用密钥材料时的越权）。
+	if claims.Issuer == "" || claims.Issuer != m.issuer {
+		return TokenClaims{}, fmt.Errorf("oidc: unexpected issuer %q", claims.Issuer)
+	}
+	// aud 未校验：VerifyToken 调用方不传 expected audience，client_id 是租户级的且
+	// KeyManager 无 tenant 上下文；未来需在调用方传入期望 audience 后接入。
+
 	if claims.Expires < time.Now().Unix() {
 		return TokenClaims{}, errors.New("oidc: token expired")
 	}
