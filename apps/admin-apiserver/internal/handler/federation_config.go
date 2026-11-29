@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 
@@ -14,8 +15,98 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
+
+// idpConfigMask 是读到客户端时替换敏感键的占位符；回传该值时视为「未修改」。
+const idpConfigMask = "••••"
+
+// sensitiveIdPConfigKeys 是需要掩码的配置键，与 domain.IdPConfig 的 JSON 字段名一致。
+var sensitiveIdPConfigKeys = map[string]struct{}{
+	"client_secret": {}, // oidc / github
+	"app_secret":    {}, // wechat_mp / wechat_web
+	"private_key":   {}, // alipay
+	"password":      {},
+	"bind_password": {}, // ldap
+	"secret":        {},
+}
+
+func isSensitiveIdPConfigKey(key string) bool {
+	_, ok := sensitiveIdPConfigKeys[key]
+	return ok
+}
+
+// maskIdPConfig 返回配置的掩码视图：敏感键的值替换为占位符，其余原样保留。
+func maskIdPConfig(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return raw, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return "", err
+	}
+	maskConfigSecrets(cfg)
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func maskConfigSecrets(cfg map[string]any) {
+	for key, value := range cfg {
+		switch v := value.(type) {
+		case map[string]any:
+			maskConfigSecrets(v)
+		case string:
+			if isSensitiveIdPConfigKey(key) && v != "" {
+				cfg[key] = idpConfigMask
+			}
+		}
+	}
+}
+
+// mergeIdPConfig 把客户端回传的配置覆盖到库中明文配置上，掩码值保持原值不变。
+func mergeIdPConfig(incoming, existing string) (string, error) {
+	var in map[string]any
+	if err := json.Unmarshal([]byte(incoming), &in); err != nil {
+		return "", err
+	}
+	var base map[string]any
+	if strings.TrimSpace(existing) != "" {
+		_ = json.Unmarshal([]byte(existing), &base)
+	}
+	restoreMaskedSecrets(in, base)
+	out, err := json.Marshal(in)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func restoreMaskedSecrets(in, base map[string]any) {
+	for key, value := range in {
+		switch v := value.(type) {
+		case map[string]any:
+			sub, _ := base[key].(map[string]any)
+			restoreMaskedSecrets(v, sub)
+		case string:
+			if !isSensitiveIdPConfigKey(key) || v != idpConfigMask {
+				continue
+			}
+			previous, _ := base[key].(string)
+			in[key] = previous
+		}
+	}
+}
+
+// sameIdPConfig 比较两份明文配置语义是否相同（忽略空白与键顺序，jsonb 列会归一化）。
+func sameIdPConfig(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
 
 // WithFederationConfig 注入外部 IdP 与 SCIM Token 仓储。
 func WithFederationConfig(idps repository.IdentityProviderRepository, tokens repository.SCIMTokenRepository) RouterOption {
@@ -116,17 +207,28 @@ func (r *Router) createIdP(c *gin.Context) {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	encrypted, err := secret.Encrypt(provider.Config)
-	if err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
-	provider.Config = encrypted
+	// 加密与 JSONB 序列化在仓储内完成；此处只传明文配置。
 	if err := r.idpRepo.Create(ctx, provider); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.Created(c.Writer, provider)
+	masked, err := maskedProvider(provider)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.Created(c.Writer, masked)
+}
+
+// maskedProvider 返回配置已掩码的副本，避免敏感值随响应回吐。
+func maskedProvider(provider *domain.IdentityProvider) (*domain.IdentityProvider, error) {
+	masked := *provider
+	config, err := maskIdPConfig(provider.Config)
+	if err != nil {
+		return nil, err
+	}
+	masked.Config = config
+	return &masked, nil
 }
 
 func (r *Router) listIdPs(c *gin.Context) {
@@ -144,14 +246,17 @@ func (r *Router) listIdPs(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
+	// 仓储已解密，但对外只给掩码视图。
+	out := make([]domain.IdentityProvider, len(providers))
 	for i := range providers {
-		providers[i].Config, err = secret.Decrypt(providers[i].Config)
+		masked, err := maskedProvider(&providers[i])
 		if err != nil {
 			response.Fail(c.Writer, err)
 			return
 		}
+		out[i] = *masked
 	}
-	response.OK(c.Writer, map[string]any{"providers": providers})
+	response.OK(c.Writer, map[string]any{"providers": out})
 }
 
 func (r *Router) updateIdP(c *gin.Context) {
@@ -173,37 +278,34 @@ func (r *Router) updateIdP(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
+	config := ""
 	if len(in.Config) > 0 {
 		existing, err := r.idpRepo.Get(ctx, tenantFromContext(ctx), c.Param("key"))
 		if err != nil {
 			response.Fail(c.Writer, err)
 			return
 		}
-		provider := *existing
-		provider.Config, err = secret.Decrypt(provider.Config)
+		merged, err := mergeIdPConfig(string(in.Config), existing.Config)
 		if err != nil {
-			response.Fail(c.Writer, err)
+			response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "invalid provider config", nil))
 			return
 		}
-		provider.Config = string(in.Config)
+		provider := *existing
+		provider.Config = merged
 		if apiErr := validateProvider(&provider); apiErr != nil {
 			response.Fail(c.Writer, apiErr)
 			return
 		}
-	}
-	if len(in.Config) > 0 {
-		encrypted, err := secret.Encrypt(string(in.Config))
-		if err != nil {
-			response.Fail(c.Writer, err)
-			return
+		// 回传的掩码值与库中一致时不重写配置，避免密文无谓轮换。
+		if !sameIdPConfig(merged, existing.Config) {
+			config = merged
 		}
-		in.Config = []byte(encrypted)
 	}
 	if in.Status != "" && in.Status != "active" && in.Status != "disabled" {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "invalid status", nil))
 		return
 	}
-	if err := r.idpRepo.Update(ctx, tenantFromContext(ctx), c.Param("key"), in.Name, string(in.Config), in.Status); err != nil {
+	if err := r.idpRepo.Update(ctx, tenantFromContext(ctx), c.Param("key"), in.Name, config, in.Status); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}

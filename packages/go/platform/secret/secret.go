@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -59,9 +60,30 @@ func Encrypt(plaintext string) (string, error) {
 	return Prefix + base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-// Decrypt 解密带前缀的密文；旧明文原样返回，保证滚动升级兼容。
+// EncryptJSON 是 Encrypt 的 JSONB 列版本：密文以 JSON 字符串字面量（"enc:v1:..."）
+// 返回，保证整体是合法 JSON；未启用密钥时原样返回明文 JSON。
+func EncryptJSON(plaintext string) (string, error) {
+	ciphertext, err := Encrypt(plaintext)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(ciphertext, Prefix) {
+		return ciphertext, nil
+	}
+	quoted, err := json.Marshal(ciphertext)
+	if err != nil {
+		return "", err
+	}
+	return string(quoted), nil
+}
+
+// Decrypt 解密带前缀的密文；未加密的明文原样返回，保证滚动升级兼容。
+// 密文也可能以 JSON 字符串字面量出现（JSONB 列读出的形态），此时先取出字符串再解密。
 func Decrypt(value string) (string, error) {
 	if !strings.HasPrefix(value, Prefix) {
+		if inner, ok := unquoteCiphertext(value); ok {
+			return Decrypt(inner)
+		}
 		return value, nil
 	}
 	k, err := key()
@@ -88,4 +110,20 @@ func Decrypt(value string) (string, error) {
 		return "", ErrInvalidCiphertext
 	}
 	return string(plaintext), nil
+}
+
+// unquoteCiphertext 识别 "enc:v1:..." 这类 JSON 字符串字面量形式的密文。
+func unquoteCiphertext(value string) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) < 2 || trimmed[0] != '"' {
+		return "", false
+	}
+	var inner string
+	if err := json.Unmarshal([]byte(trimmed), &inner); err != nil {
+		return "", false
+	}
+	if !strings.HasPrefix(inner, Prefix) {
+		return "", false
+	}
+	return inner, true
 }
