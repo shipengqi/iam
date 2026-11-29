@@ -167,6 +167,8 @@ internal/
 - 第三方 Cookie 受限：SaaS 下产品应用分布在主域时，SDK 静默续期采用**顶层导航 + prompt=none** 或 Refresh Token，不依赖三方 Cookie。
 - SSO Session TTL 默认 12h（可配），Access Token 15min，Refresh Token 7d（轮换 + 重放检测）。
 
+> **实现偏离（2026-11-29 全局审查，详见 `AUDIT-GAPS.md` P2-1/P2-2）**：静默认射、Session/Refresh 生命周期已实现；但标准 OIDC 单点登出（RP-Initiated `end_session_endpoint` / Back-Channel Logout）尚未实现，当前只有自定义 `POST /api/v1/sso/logout`。`nonce` 解析后未回传进 ID Token。Cookie 的 `Domain` 配置（`COOKIE_DOMAIN`）在 Go 代码中未引用，跨子域共享尚未真正生效。
+
 ---
 
 ## 6. 组织与 RBAC
@@ -190,6 +192,8 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 - 权限继承：加载策略时按物化路径前缀把父组织角色展开到子组织域（避免运行时复杂 matcher），策略版本变更发 MQ 清缓存。
 - 平台超管：`dom = system`，跨租户；租户超管：`dom = t:{id}`。
 - 缓存 key：`iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`，带 policy version。
+
+> **实现偏离（2026-11-29 全局审查，详见 `AUDIT-GAPS.md` P0-3 / P2-8）**：当前 `packages/go/rbac` 的 Casbin model 是 3 参数（`sub, obj, act`）+ 每组织一个 enforcer 实例，而非上表的 4 参数 `dom` 编码；组织继承在 check-time 按物化路径过滤（语义等价，无功能缺口）。平台超管尚未实现 `dom=system` 跨租户，而是租户内 role code 字符串判定。逐元组权限缓存键未实现（内存 Enforcer 判定已够快）。这三项**是设计意图与现状的差距，不是已落地能力**。
 
 ### 6.3 策略内存化与同步机制（已确认）
 
@@ -319,6 +323,8 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | `iamctl` | 租户初始化、client 注册、品牌配置 pull/push、migrate、secret rotate |
 
 `iamctl` 支持配置即代码：租户把品牌配置纳入自己仓库，GitOps 管理。
+
+> **实现偏离（2026-11-29 全局审查，详见 `AUDIT-GAPS.md` P0-2）**：上表是目标能力清单。当前 Go SDK 仅实现 `AuthCodeURL/Exchange/Userinfo/Refresh`，**未暴露 Authorize / introspection / JWKS 校验**；JS/React SDK 只到 `authorizeURL`。三个 SDK 都不具备"业务 app 调 auth-service 鉴权"的能力，§3「所有 app 的鉴权入口」在 SDK 层尚未贯通。
 
 ---
 

@@ -7,6 +7,11 @@
 
 ## 一、项目现状（已完成）
 
+> **文档导航（2026-11-29 清理）**：
+> - `ARCHITECTURE.md` = **设计的单一真相源**（服务边界、RBAC 模型、存储分层、安全基线）。
+> - `AUDIT-GAPS.md` = **待办与审查缺口的单一真相源**（P0/P1/P2 分级、证据、验收标准、实现顺序）。本文 §4.x 是**历史演进记录**，其中标注"被取代"的章节不代表当前实现。
+> - 本文 = 交接说明 + 历史演进 + 环境与路径速查。**当前实现以代码为准，设计以 ARCHITECTURE 为准，待办以 AUDIT-GAPS 为准。**
+
 ### 1.1 技术栈与框架
 
 - **Go 1.27**，Go workspace（`go.work`）管理 9 个模块。
@@ -36,9 +41,9 @@
 - **199 个测试函数**（gRPC 新增 9 个，标准 SCIM 新增 6 个），全量 `go build` / `go vet` / `go test` 通过。
 - **端到端已验证**：PG+Redis 下实测 SSO 开关即时生效、密码策略即时生效、双模式验证码、OIDC discovery、Gin 路径参数解析。
 
-### 1.3 服务间通信现状（2026-11-28 更新）
+### 1.3 服务间通信现状（2026-11-29 更新）
 
-auth-service 与 admin-apiserver 现在通过 **gRPC 同步调用**协作：admin-apiserver 的 Gin 中间件把 `Authorization: Bearer <token>` 转发给 auth-service 的 `ValidateToken`，由 auth-service 做权威判定（用户是否停用、实时角色、租户策略版本、SSO Session）。双方仍共享 Postgres + MQ 用于异步事件，但**管理面不再直接读取 auth-service 的 token/session/user 表**。详见下文。
+auth-service 是**唯一的认证鉴权入口**：admin-apiserver 的 `WithAuth` 经 gRPC 单跳调用 `Authorize(token, resource, action, org_id, attrs)`，一次拿回身份、角色与判定；`WithABAC` 只读同请求内注入的判定结果，不再发第二次 RPC。`ValidateToken` 保留供服务间身份校验。双方共享 Postgres + MQ 用于异步事件，管理面不直读 auth 的 token/session/user 表。详见 §4.30/§4.31，设计依据见 ARCHITECTURE §3。
 
 ---
 
@@ -143,11 +148,22 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 
 ---
 
-## 四、其他已知待办（优先级低于已完成模块）
+## 四、历史演进记录（2026-11-28 ~ 11-29）
 
-| 项 | 说明 |
-|---|---|
-| — | M3 已全部完成：WebAuthn（§4.7）、SAML/CAS/LDAP/社交 IdP + SCIM（§4.8） |
+> **阅读指引**：本节按时间顺序记录已完成工作。**当前实现状态看代码，设计看 `ARCHITECTURE.md`，未完成项看 `AUDIT-GAPS.md`。** 标注"被取代"的章节（§4.15 部分、§4.29、§4.30 部分）仅作决策演进记录，不代表当前实现。
+
+**当前有效能力速览**（截至 2026-11-29）：
+
+| 域 | 当前实现 | 演进章节 |
+|---|---|---|
+| 认证 / SSO | OIDC 授权码 + PKCE、Refresh 轮换+重放检测、SSO 静默认证、账密/MFA/Passkey/联邦登录 | §3.x、§4.7/4.8/4.21/4.23 |
+| 鉴权入口 | auth-service 单跳 `Authorize`，admin `WithAuth` + `ContextChecker`；策略快照 + MQ 失效 + 30s TTL | §4.30/§4.31（§4.12/4.15/4.29 旧实现已被取代） |
+| 租户准入 | 地域判定 + 新鲜度 + fail-closed，空租户 400 | §4.20/§4.24/§4.28 |
+| 管理 CRUD | 租户/组织/用户/品牌/IdP/SCIM/审计读；**角色/权限写端点缺失** | §4.19、`AUDIT-GAPS.md` P2-5 |
+| 前端 | console-web 写事务 + 31 action；pages-web 托管页 + 503 显式态 | §3.x、§4.22/§4.28 |
+| 启动引导 | `IAM_SEED_FILE` 幂等 JSON 种子（superadmin/org/role/binding） | §4.31 |
+
+**已知缺口**：见 `AUDIT-GAPS.md`（P0 JWKS 多副本 / SDK Authorize / superadmin 语义；P1 策略同步机制；P2 规范与工程）。
 
 ### 4.1 已完成：组织树权限继承（2026-11-28）
 
@@ -238,47 +254,9 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
   - 全 10 个 Go 模块 build/vet/test 与 `pnpm typecheck/build` 通过。
 - **限制**：SAML 未实机对接外部 IdP（用库内元数据解析与签名校验）；LDAP/CAS 未连真实服务器；`IDP_ENCRYPTION_KEY` 轮换后需重新写入已有 Provider 配置。SCIM 的 Group→组织映射与 `bulk/sort/etag` 限制已在 §4.10 标准化改造中解决（`sort`/`bulk` 仍明确不支持）。
 
-### 4.9 下一轮待办状态（2026-11-28 更新）
+### 4.9 下一轮待办（历史记录）
 
-#### A. 微信 / 支付宝社交登录 Provider（✅ 已完成 2026-11-28，落地见 §4.11）
-
-- **依赖选型**：`github.com/silenceper/wechat/v2`（5.3k stars，Apache-2.0，持续维护）用于微信；`github.com/smartwalle/alipay/v3`（2.1k stars，MIT，持续维护）用于支付宝。支付宝 RSA2 签名/验签不要手写。备选 `github.com/simp-lee/authhub` 覆盖全但 0 stars，仅作接口参考；`markbates/goth` 有 wechat provider 但仓库标注缺维护者且无支付宝。
-- **新增 Provider type**：`wechat_mp`（公众号网页授权 `snsapi_userinfo`）、`wechat_web`（开放平台网站扫码登录）、`alipay`（网站支付宝登录）。接入 `apps/auth-service/internal/federation/providers.go` 的 `Provider` 接口，复用现有 `Service` 的 state/PKCE 式绑定、JIT 建号、`identities` 绑定与 SSO Session 创建链路。
-- **配置**：在 `packages/go/domain/federation.go` 增加 `WeChatMPIdPConfig` / `WeChatWebIdPConfig` / `AlipayIdPConfig`（app_id、secret、scope、sandbox、支付宝公钥/应用公钥证书/根证书路径等）；`admin-apiserver/internal/handler/federation_config.go` 的 `validateProvider` 增加三类校验；配置继续走 `IDP_ENCRYPTION_KEY` 加密。
-- **身份映射**：微信优先 `unionid`（跨应用唯一），无则 `openid` 且 provider key 需带应用维度；支付宝用 `user_id`。统一输出 `FederatedIdentity`，subject/email/phone/displayName/groups 走现有 Claim 映射。
-- **测试**：httptest 模拟微信/支付宝授权与 userinfo 端点，覆盖 Begin→Callback→JIT→SSO 闭环、错误 state、签名失败；新增配置校验单测与 PG/E2E 用例。验收标准：三类 Provider 均可通过 `/api/v1/federation/{key}/login` 完成登录，且无需修改核心 `Service`。
-
-#### B. 标准 SCIM 2.0 实现（Users + Groups，✅ 已完成 2026-11-28，落地见 §4.10）
-
-**现状判定**：当前 `/scim/v2` 是「基本可用子集」，不是 RFC 7643/7644 完整实现。
-- Users：有 CRUD/PATCH/简单 filter，但缺 `externalId`、`meta.created/lastModified/version`、`name` 子字段、`emails/phonenumbers` 完整 `type/display/primary` 语义、`attributes/excludedAttributes`、`PUT` 整体替换、准确分页与错误 `scimType`。
-- Groups：映射到 `orgs`，缺 `externalId`、`members[$ref,type,display]`、嵌套组、完整 `meta`、filter、准确 `totalResults`。
-- `ServiceProviderConfig` 声明的能力与实际行为需重新对齐（未实现的 `bulk/sort/etag` 明确为 false，不返回假 `meta.version`）。
-- 结论：当前可满足简单 HR 同步，但不满足 Okta/Azure AD 等严格 SCIM 客户端的合规校验；应做标准化改造。
-
-**标准范围**（目标：SCIM 2.0 Core，RFC 7642/7643/7644）：
-- 端点：`/ServiceProviderConfig`、`/ResourceTypes`、`/Schemas`、`/Users`、`/Groups`、`/Me`、`/Bulk`（可声明不支持）。
-- 资源：`User`、`Group` 完整核心属性；`schemas` 数组、`id`、`externalId`、`meta{resourceType,location,created,lastModified,version}`。
-- 协议：CRUD、`PUT` 替换、RFC 6902 `PATCH`、`filter`（至少 `eq/co/sw/pr` 与 `and`）、`startIndex/count`、`totalResults`、`attributes/excludedAttributes`、标准错误响应（schema + `scimType` + `status` + `detail`）、`Content-Type: application/scim+json`。
-- 鉴权：保持现有 Bearer Token（OAuth Bearer Token scheme），租户从 Token 解析。
-
-**数据模型与迁移**（双方言 `000005_scim_standard`）：
-- 新增 `scim_groups`（id、tenant_id、external_id、display_name、created_at、updated_at、version）与 `scim_group_members`（tenant_id、group_id、member_id、member_type=user|group），支持嵌套组。
-- 新增 `scim_user_ext`（tenant_id、user_id、external_id、created_at、updated_at、version）保存 SCIM 专属元数据，不改动核心 `users` 登录表；用户身份属性仍以 `users` 为真相源。
-- 旧的「Group→组织」映射保留为兼容开关/迁移脚本，不再作为 SCIM Group 的真相源。
-
-**实现要点**：
-- `apps/admin-apiserver/internal/scim/router.go` 按资源拆分 handler：`users.go` / `groups.go` / `schema.go` / `filter.go` / `errors.go`，避免单文件膨胀。
-- Group 成员返回 `members[{value,$ref,type,display}]`，`type` 为 `User`/`Group`；PATCH `add/remove/replace` 支持嵌套组；删除组时清理成员关系并阻止悬空引用。
-- Users 返回完整 `name`/`emails`/`phoneNumbers` 结构与 `meta`；`active=false` 仍映射 `suspended`；密码改密走管理通道 `ResetPassword`。
-- `ServiceProviderConfig` 如实声明：`patch=true`、`filter=true`、`changePassword=true`、`bulk=false`、`sort=false`、`etag=false`（若后续实现 `meta.version` 再打开 etag）。
-- 标准错误响应统一为 `{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"scimType":...,"status":...,"detail":...}`，错误码映射遵循 RFC 7644 §3.12。
-
-**测试与验收**：
-- 单测：schema/字段完整性、filter 解析、`attributes/excludedAttributes`、PATCH 各操作、分页与 `totalResults`、错误响应 `scimType`。
-- 集成测试：PG/MySQL 下 `scim_groups` / `scim_group_members` / `scim_user_ext` 仓储；嵌套组与用户成员的一致性。
-- E2E：`scripts/e2e-m3.sh` 增加标准 SCIM 流程（创建用户+外部 ID→创建组→加用户/子组→过滤/分页→PUT→DELETE）；正好用 RFC 7644 示例请求做断言。
-- 验收：按 RFC 7644 断言的测试全部通过，标准 SCIM 客户端可发现完整 schema 与正确 `$ref/type`，且现有登录与 SSO 链路不受影响。
+本节原为 2026-11-28 的待办规划，两项均已完成：**微信/支付宝社交登录 Provider** 落地见 §4.11，**标准 SCIM 2.0** 落地见 §4.10。规划细节已并入对应完成章节，此处不再重复。
 
 ### 4.10 已完成：标准 SCIM 2.0（RFC 7643/7644，2026-11-28）
 
@@ -334,8 +312,8 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 - ABAC 策略 CRUD 与组织树 Create/Update/RewritePaths/Delete 成功后发布 `mq.EventPolicyChanged`；admin 实例订阅后调用 `Enforcer.Invalidate(tenantID)`，实现多实例缓存同步。发布失败只告警，不阻断主流程。
 - Helm 配置新增 `policyCacheTTLSeconds` / `adminInstanceID`。
 - 测试：TTL 过期自动重载、MQ 事件触发快照失效；全量回归通过。
-- **统一失效 seam（2026-11-29，架构评审 C5）**：`apps/admin-apiserver/internal/auth/snapshot_freshness.go` 新增 `SnapshotFreshness`——一个 `Invalidate(tenantID)` 驱动 N 个已注册快照 adapter（Enforcer / ABAC 等）。`StartPolicyInvalidator` 改为面向 `SnapshotInvalidator` 接口（单个 Enforcer 仍是一个合法 adapter，签名源码兼容），ABAC CRUD 的本地失效也经同一 seam（经 `WithSnapshotFreshness` 注入）。 locality：一个事件 → 一个 seam → 所有快照；三重保证不变（MQ 驱动 seam，各快照自身的 version 对账与 TTL 过期仍在 implementation 内兜底）。
-- **租户准入缓存失效的现状与边界**：租户配置缓存已由 `internal/tenantadmission.Service` 统一持有（见 §4.20），其及时性由每次 `Admit` 的 `policy_version` 对账 + **真实 30s TTL 兜底**（`TENANT_ADMISSION_CACHE_TTL_SECONDS` 可配）+ `Invalidate` 主动删 key 三级保证。因 `ARCHITECTURE.md` §6.3 要求 auth-service 保持无状态以便 HPA 水平扩展（评审明确「不重开 §6.3」），本次**未**给 auth-service 接 MQ 订阅；region 变更靠管理端递增 `policy_version` 后由对账/TTL 生效，属**最终一致**，非实时。若未来决定让 auth 实例消费 `policy.changed`，只需把 `Service.Invalidate` 注册为 `SnapshotFreshness` 的 adapter，无需改动准入逻辑。captcha/public 只读路由与认证入口共用同一个 `Service` 实例，其底层错误语义随准入 fail-closed（见 §4.20；第二实例/兼容层已于 §4.24 删除）。
+- **统一失效 seam（2026-11-29，架构评审 C5）—— 已被 §4.30 取代**：当时的 `SnapshotFreshness` / `StartPolicyInvalidator` 跑在 admin 进程，集中鉴权改造后已整体删除；现在由 auth-service 的 `policysnapshot` 订阅 `policy.changed` 并失效快照。保留本条仅作决策演进记录。
+- **租户准入缓存失效的现状与边界**：租户配置缓存由 `internal/tenantadmission.Service` 统一持有（见 §4.20），及时性由每次 `Admit` 的 `policy_version` 对账 + 30s TTL 兜底 + `Invalidate` 主动删 key 三级保证。region 变更靠管理端递增 `policy_version` 后由对账/TTL 生效，属最终一致。captcha/public 只读路由与认证入口共用同一 `Service` 实例，底层错误语义随准入 fail-closed（第二实例/兼容层已于 §4.24 删除）。
 
 ### 4.16 已完成：M4 运营分析基础（2026-11-28）
 
@@ -366,6 +344,8 @@ Apple 风格：左侧柔和渐变品牌区，右侧 320px 窄表单卡片；系�
 **已接线的真实端点**（Envelope `{success,data,error}` 解包，Bearer 鉴权）：`GET /api/v1/orgs`、`GET /api/v1/users`、`GET /api/v1/identity-providers`、`GET /api/v1/scim-tokens`、`GET /api/v1/analytics/overview`；写操作已接 `POST /api/v1/orgs`、`DELETE /api/v1/orgs/:id`、`POST /api/v1/users`、`PATCH /api/v1/users/:id/status`、`PUT /api/v1/users/:id/orgs`、`DELETE /api/v1/users/:id`、`PUT/DELETE /api/v1/identity-providers/:key`、`POST/DELETE /api/v1/scim-tokens`。本地开发 vite 已把 `/api` 代理到 `127.0.0.1:8081`，生产需网关同域转发 `/api/v1`。
 
 **后端缺口（前端已用本地状态占位，按优先级）**：
+
+> **2026-11-29 更新**：以下缺口的当前跟踪状态以 `AUDIT-GAPS.md` 为准——角色/权限端点 = P2-5（注：`role_permissions` 表已由 `000006` 建立，本条中"未建表"表述已过时）；CORS = P2-6；console-web OIDC 自举 = P2-7；审计查询仍未实现。
 
 1. **P0 角色与权限**：零端点。缺角色 CRUD/列表、权限点 CRUD/列表、`role_permissions` 绑定/解绑、用户-角色绑定与继承、数据范围（如 `DEPT_AND_CHILD`）。`domain.Role`/`Permission`/`RoleBinding` 已有结构体，`000001` 未建 `role_permissions` 表，`gorm_policy_store.go` 只有只读策略组装。设计稿角色详情的权限勾选与成员绑定因此只能本地演示。
 2. **P0 鉴权与跨域**：admin 中间件只认 `Authorization: Bearer`，不读 SSO Cookie；CORS 中间件全仓缺失。console-web 作为独立域名会跨域被拦，当前依赖同域网关/本地代理；若要直连需后端补 CORS。租户配置类端点还需 superadmin，普通租户管理员访问 `/api/v1/tenants/:id/config` 会 403。
@@ -820,7 +800,8 @@ pnpm --filter @iam/pages-web dev --host 127.0.0.1
 | IdP/SCIM 管理端点 | `apps/admin-apiserver/internal/handler/federation_config.go` |
 | IdP/SCIM 迁移 | `migrations/{postgres,mysql}/000004_federation_scim.*` |
 | 配置加密 | `packages/go/platform/secret/secret.go` |
-| RBAC 生产存储 / 授权中间件 | `apps/admin-apiserver/internal/repository/gorm_policy_store.go`、`internal/auth/rbac_middleware.go` |
+| 审查缺口清单（P0/P1/P2） | `docs/AUDIT-GAPS.md`（**待办单一真相源**，含设计依据、证据、验收标准、实现顺序） |
+| 授权中间件编排 | `apps/admin-apiserver/internal/auth/rbac_middleware.go`（`authorize` 编排 / superadmin 放行 / org 注入） |
 | 集中鉴权入口 / 策略快照 | `apps/auth-service/internal/policysnapshot/{snapshot,source}.go`、`internal/grpcserver/server.go`（`Authorize` / `SetPolicyChecker`）、`packages/go/rbac/enforcer.go`（`AllRolesForSubject`）；`apps/admin-apiserver/internal/auth/{middleware,decision,policy_events}.go`（单跳 Authorize + `ContextChecker`） |
 | 启动种子 | `apps/admin-apiserver/internal/seed/seed.go`（`IAM_SEED_FILE`，幂等 + 单事务）、`configs/seed.example.json` |
 | gRPC TLS / 健康检查 / 容错 | `apps/auth-service/internal/grpcserver/credentials.go`、`apps/admin-apiserver/internal/auth/{credentials,health,resilient}.go` |

@@ -1,0 +1,153 @@
+# 权限认证机制审查缺口清单（2026-11-29）
+
+> 本文是**全局审查的单一真相源**：记录「最初设计」与「当前实现」的偏差，按 P0 → P1 → P2 顺序实现。
+> 设计依据见 `ARCHITECTURE.md` §0/§3/§5/§6/§11/§12，历史演进见 `HANDOFF.md`。
+> 每条格式：设计依据 → 现状（含证据）→ 影响 → 验收标准。实现完成后把状态改为 ✅ 并注明提交。
+
+## 总评
+
+核心边界（§3：auth 负责认证鉴权、admin 只 CRUD）在服务端已贯通；但「完整机制」不成立：**边界符合、机制不完整、对外接入层（SDK/前端/标准协议）基本未落地**。
+
+---
+
+## P0 — 直接冲击核心架构承诺
+
+### P0-1 JWKS 无持久化，多副本互不相认 【待实现】
+
+- **设计依据**：ARCHITECTURE §0 存储分层「JWKS → 进程内存（DB 持久化 + MQ 失效 + 版本对账）」；§9 数据模型含 `jwks_keys.version`；§3 明确 auth-service 无状态可水平扩展。
+- **现状**：`apps/auth-service/cmd/auth-service/main.go:99` 启动即 `oidc.NewKeyManager` + `GenerateKey()`，随机生成 RSA key。全仓无 `jwks_keys` 表、无 version 字段、无跨实例同步。
+- **影响**：两个 auth 副本签发密钥不同——A 实例签的 token 到 B 实例验签失败。用户确认的「auth 无状态可水平扩展」是纸面承诺，**这是最高优先级**。
+- **验收标准**：
+  1. 双方言迁移建 `jwks_keys(id, tenant_id?, kid, public_key, private_key, version, status, created_at)`（私钥加密存储，密钥来自 KMS/环境变量）；
+  2. 启动时从 DB 加载 active key，缺失才生成并持久化；多实例共享同一 key；
+  3. 轮换经 MQ/version 广播，各实例.reload 后旧 token 在宽限期内仍可验签；
+  4. 双实例真库集成测试：实例 A 签发的 token 实例 B 能验签；PG + MySQL 均通过。
+
+### P0-2 SDK 不暴露 Authorize，「所有 app 走 auth-service」无载体 【待实现】
+
+- **设计依据**：ARCHITECTURE §3「所有 app 的鉴权入口」、§11「JS/React/Go SDK，Go SDK 本地 JWKS 校验 + introspection + tenant/org context」。
+- **现状**：`packages/go/sdk/client.go:44-169` 只有 `New/Discovery/AuthCodeURL/Exchange/Userinfo/Refresh`；`packages/sdk-js/src/index.ts:76-219` 与 `packages/sdk-react/src/index.ts` 只有 `authorizeURL`，无 introspect/鉴权。唯一 Authorize 调用方是 admin（`internal/auth/middleware.go:65`）。`packages/go/sdk/doc.go` 声称的能力未实现。
+- **影响**：「其他 apps 也跳 auth-service 鉴权」没有可复用客户端；仓库无示例业务 app 跑通完整闭环。
+- **验收标准**：
+  1. Go SDK 加 `Authorize(ctx, token, resource, action, orgID, attrs)` 与 `ValidateToken`，走 gRPC（可配 TLS）；
+  2. JS/React SDK 加等价 HTTP 网关封装（若网关未暴露 gRPC，则先定义 HTTP 代理端点契约）；
+  3. doc.go 与实际导出对齐；
+  4. 一个最小示例（scripts/ 或 apps/ 下 demo）展示「跳登录页 → code 换 token → 业务请求 Authorize 放行/拒绝」闭环。
+
+### P0-3 superadmin 语义与设计冲突，且引导路径自相矛盾 【待实现】
+
+- **设计依据**：ARCHITECTURE §6.2「平台超管 `dom=system` 跨租户；租户超管 `dom=t:{id}`」。
+- **现状**：
+  - 实现是租户内 role code 字符串判定（`apps/auth-service/internal/grpcserver/server.go:40,414-423`）；seed 把 superadmin 绑在 `bootstrap` 租户的 `root` 组织（`configs/seed.example.json:63-70`），操作其它租户须分别绑定。
+  - **自相矛盾**：`server.go:413` 注释写「放行不依赖策略快照、角色来源是 DB 直读」，但上一轮已改为角色从策略快照读（`:403-405`）。若快照加载失败会 503 fail-closed——「引导阶段策略表未初始化也能放行」的目标实际不成立。
+- **影响**：平台级操作需要跨租户绑定；引导路径在策略表不可用时把自己锁死；注释误导后续维护者。
+- **验收标准**：
+  1. **先定语义**（需用户拍板）：方案 A 保留 role code 但明确「平台超管是绑定在主租户的全局角色，Authorize 命中即放行任意 tenant 请求」；方案 B 实现真正的 `dom=system` 域。
+  2. 消除注释与代码矛盾；
+  3. 引导路径有独立测试：策略表为空/快照加载失败时，仍能完成首个租户与 superadmin 创建（或明确放弃该保证并写进文档）；
+  4. 跨租户操作测试：superadmin 对非绑定租户的资源请求行为符合选定语义。
+
+---
+
+## P1 — §6.3 策略同步六条机制只落地一半
+
+### P1-1 policy_version 对 RBAC 策略变更不递增 【待实现】
+
+- **设计依据**：§6.3 第 2 条「每次角色/权限/组织变更递增 policy_version」。
+- **现状**：仅两处递增——`admin/internal/service/tenant_service.go:144`（地域变更）、`:204`（UpdateConfig）。角色绑定/权限/组织变更不递增；admin 甚至无角色/权限写端点（见 P2-5）。
+- **影响**：版本对账对 RBAC 完全失效，兜底只剩 30s TTL + MQ。
+- **验收标准**：任何 role_bindings / permissions / role_permissions / orgs 变更后同事务内递增对应 tenant 的 `policy_version`；真库断言。
+
+### P1-2 启动全量预热缺失 【待实现】
+
+- **设计依据**：§6.3 第 1 条「实例启动从 DB 全量加载策略」。
+- **现状**：`rbac/enforcer.go:129-188` 首次鉴权请求才 `getSnapshot` 懒加载；`auth-service/main.go:210` 仅构造，无预热。
+- **影响**：首请求承担加载延迟；策略表不可用时启动期不暴露问题。
+- **验收标准**：启动阶段按已知租户预热快照；预热失败按 fail-closed 策略明确（退出或标记不可用），有测试。
+
+### P1-3 MQ 协议不完整：version 硬编码、无增量同步 【待实现】
+
+- **设计依据**：§6.3 第 3/4 条 `PolicyChanged{tenantID, version, changes}` + 增量 `addPolicy/removePolicy`。
+- **现状**：`admin/internal/auth/policy_events.go:25-41` payload `Version:1`，用 `Affected/Reload` 代替 changes；auth 消费端 `main.go:222-227` 只调 `Invalidate` 走全量重载。
+- **影响**：无按版本判断落后能力；变更风暴下整租户重载代价高。
+- **验收标准**：payload 带真实 version 与变更集；消费端按 version 比较决定增量/全量；真库测试变更集正确应用。
+
+### P1-4 定时版本对账（5 分钟）缺失 【待实现】
+
+- **设计依据**：§6.3 第 5 条。
+- **现状**：全仓无该 goroutine。租户配置靠逐请求 `Admit` 的 version 对账（30s TTL），RBAC 只有 30s 惰性过期。
+- **影响**：MQ 丢消息后 RBAC 最长 30s 不一致；设计的「定时兜底」不存在。
+- **验收标准**：每 5 分钟比对 DB version 与本地快照 version，不一致重载；可配间隔；测试模拟 MQ 丢失后由对账恢复。
+
+### P1-5 用户变更事件有发布无订阅 【待实现】
+
+- **设计依据**：§6.3 第 6 条「用户变更发事件清缓存」。
+- **现状**：`admin/internal/service/user_events.go:36-55` 发 `user` 事件；auth 只订阅 `policy` 主题（`main.go:222`）。用户状态本来 DB 直读所以停用仍即时生效——**这条反而安全**。
+- **影响**：改角色路径不存在（且无角色写端点）。
+- **验收标准**：明确是否需要订阅——若用户状态坚持 DB 直读，则文档删掉该条或标注"由 DB 直读替代"；不要留半截链路。
+
+---
+
+## P2 — 规范与工程缺口
+
+### P2-1 OIDC 单点登出不完整 【待实现】
+- 依据 §5.1：RP-Initiated Logout + Back-Channel Logout。现状仅自定义 `POST /api/v1/sso/logout`（`oidc_handler.go:103,156-201`），discovery 无 `end_session_endpoint`（`:205-218`），全仓无 `id_token_hint`/`logout_token`。
+- 验收：标准 `end_session_endpoint`、`id_token_hint`/`post_logout_redirect_uri` 校验、Back-Channel logout token 下发与客户端通知；SDK discovery 能读到。
+
+### P2-2 nonce 未回传 ID Token 【待实现】
+- 依据 §12「state/nonce」。现状 nonce 解析后丢弃（`oidc_handler.go:267`、`oidc/flow.go:42`），`TokenClaims` 无 nonce（`oidc/keys.go:102-115`），ID Token 无 nonce claim。
+- 验收：请求含 nonce 时 ID Token 必须回传；测试断言。
+
+### P2-3 限流零实现 【待实现】
+- 依据 §0「限流计数器 → Redis」。现状 auth-service 无限流器，仅 `platform/cache/cache.go:64` 一行注释。
+- 验收：登录/验证码/token 端点限流，计数器存 Redis，按租户/IP 维度可配；测试。
+
+### P2-4 锁定策略「按租户可配」是假可配 【待实现】
+- 依据 §16.11 / `LoginPolicy`。现状配置 API 可写（`tenant_config.go:36-41`），但生产固定用 `lockout.DefaultPolicy()`（`auth-service/main.go:78`），运行期只消费 `CaptchaAfter`（`auth_usecase.go:131`）。
+- 验收：锁定服务运行时按租户 `LoginPolicy` 取阈值/时长；公开配置与行为一致；真库测试。
+
+### P2-5 运行时无角色/权限写端点 【待实现】
+- 现状：`admin/internal/handler/router.go:113-165` 无 roles/permissions/role-bindings 写接口；`packages/cli/cmd/iamctl/main.go:34` 仅 tenant/org/user/version；只能改 seed 重启或人工写库。
+- 影响：已运行系统无法授予新角色；也直接导致 P1-1 的 version 递增无处触发。
+- 验收：admin 提供角色/权限/绑定 CRUD（或 iamctl 命令），写后递增 version + 发 MQ；与 seed 共用同一幂等语义。
+
+### P2-6 CORS 缺失 【待实现】
+- 依据 §2 三域名隔离。现状 HANDOFF §4.19 记载缺失仍未补；admin/auth 均 `gin.New()` + `gin.Recovery()`；console-web 靠 vite proxy 规避。
+- 验收：网关或应用中间件补 CORS，白名单可配；独立域名直连联调通过。
+
+### P2-7 console-web 不是 OIDC 客户端 【待实现】
+- 依据 §0/§4.2「管理台作为 OIDC 客户端复用托管登录页」。现状 `console-web/src/api.ts:1-2` 手工填 Bearer Token（`components.tsx:190-200`），无授权码流程、无 refresh、无 401 重登。
+- 验收：console-web 跳 pages-web 登录，code 换 token；token 过期自动 refresh 或重登。
+
+### P2-8 Casbin dom 编码与权限缓存键偏离 【暂缓/需决策】
+- 依据 §6.2 `enforce(sub,dom,obj,act)`、dom=`t:{tenant}`/`t:{tenant}/o:{org}`、缓存键 `iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`。现状 rbac model 为 3 参数 + 每 org 一个 enforcer 实例（`enforcer.go:18-33,83,190-242`），语义等价但契约不同；无逐元组结果缓存。
+- 影响：功能到位，接口契约与设计不同；内存判定本身够快，性能影响有限。
+- 建议：与设计文档对齐表述（把 dom 编码改为"作用域实例"），不强行重构——**需用户确认**。
+
+### P2-9 seed 密码 cost 低于基线 【待实现】
+- 依据 §12 bcrypt cost 12。现状 `admin/internal/seed/seed.go:322` 用 `bcrypt.DefaultCost`（10）。
+- 验收：seed 用 cost 12；测试断言。
+
+### P2-10 `internal/protocol/` 目录结构偏离 【暂缓】
+- 依据 §3 auth-service 目录含 `protocol/oidc` + saml/cas/ldap 预留。现状是 `internal/oidc/` 与 `internal/federation/`。功能到位，仅目录命名不同。建议改文档而非改代码。
+
+---
+
+## 实现顺序
+
+1. **P0-1** JWKS 持久化（水平扩展前提）
+2. **P0-3** superadmin 语义（需先拍板方案 A/B）
+3. **P0-2** SDK Authorize
+4. **P1-1 ~ P1-5** 策略同步机制
+5. **P2-5** 角色写端点（解锁 P1-1 的真实触发）
+6. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
+7. **P2-8、P2-10** 需决策项，按结论调整
+
+## 已验证符合设计、无需改动
+
+- 服务边界（§3）：auth 集中鉴权 / admin CRUD ✅
+- Redis 存储分层（§0）：Session/验证码/授权码/Refresh/锁定 ✅
+- Token 生命周期（§5.2）：15min / 7d 轮换 + 重放检测 ✅
+- 组织树继承、角色层级+防环、ABAC 条件引擎（§6.2 / §4）✅
+- 用户停用即时生效（UserActive DB 直读）✅
+- 业务密码 bcrypt cost 12 ✅
