@@ -107,9 +107,10 @@
 - 依据 §12「state/nonce」。现状 nonce 解析后丢弃（`oidc_handler.go:267`、`oidc/flow.go:42`），`TokenClaims` 无 nonce（`oidc/keys.go:102-115`），ID Token 无 nonce claim。
 - 验收：请求含 nonce 时 ID Token 必须回传；测试断言。
 
-### P2-3 限流零实现 【待实现】
+### P2-3 限流零实现 【✅ 已完成 2026-11-29】
 - 依据 §0「限流计数器 → Redis」。现状 auth-service 无限流器，仅 `platform/cache/cache.go:64` 一行注释。
-- 验收：登录/验证码/token 端点限流，计数器存 Redis，按租户/IP 维度可配；测试。
+- **落地情况**：auth-service `internal/ratelimit` 固定窗口（Redis INCR+EXPIRE，多实例共享），login/register/captcha/reset/token 端点挂中间件；阈值 `RATE_LIMIT_LOGIN`/`RATE_LIMIT_TOKEN` 可配；Redis 故障 fail-closed。
+- **验收结果**：真 Redis 固定窗口（前 N 允许，N+1 拒绝）、未配置 scope 放行、Redis 故障拒绝；反向验证"永不拒绝"后变红并撤销。
 
 ### P2-4 锁定策略「按租户可配」是假可配 【待实现】
 - 依据 §16.11 / `LoginPolicy`。现状配置 API 可写（`tenant_config.go:36-41`），但生产固定用 `lockout.DefaultPolicy()`（`auth-service/main.go:78`），运行期只消费 `CaptchaAfter`（`auth_usecase.go:131`）。
@@ -122,9 +123,10 @@
 - **落地情况**：新增 `internal/repository/rbac_admin_repository.go`（roles/permissions/bindings/role_permissions 租户级 CRUD，写守卫）+ `internal/service/rbac_admin_service.go`（校验 + notifier）+ `internal/handler/rbac_admin_handler.go`；路由 13 个端点（`/api/v1/roles`、`/permissions`、`/role-bindings`、`/roles/:id/permissions`）；main 注入 notifier → `policychange.Bump`。删除角色/权限时级联清理关联。
 - **验收结果**：真库 `TestRoleCreateViaServiceBumpsVersion`（写角色 → version 1→2）；反向验证不设 notifier 后变红并撤销；admin 9 包 build/vet/test + 双库真库全绿。
 
-### P2-6 CORS 缺失 【待实现】
+### P2-6 CORS 缺失 【✅ 已完成 2026-11-29】
 - 依据 §2 三域名隔离。现状 HANDOFF §4.19 记载缺失仍未补；admin/auth 均 `gin.New()` + `gin.Recovery()`；console-web 靠 vite proxy 规避。
-- 验收：网关或应用中间件补 CORS，白名单可配；独立域名直连联调通过。
+- **落地情况**：`packages/go/platform/httpmiddleware/cors.go` 共享中间件，白名单从 `CORS_ALLOWED_ORIGINS` 读取（逗号分隔），auth/admin 两个 http.Server.Handler 统一包一层；OPTIONS 预检 204，回显具体 Origin + Vary: Origin + credentials。
+- **验收结果**：3 条单测（白名单放行/未知来源无头/预检 204）；反向验证去掉白名单校验后变红并撤销。
 
 ### P2-7 console-web 不是 OIDC 客户端 【待实现】
 - 依据 §0/§4.2「管理台作为 OIDC 客户端复用托管登录页」。现状 `console-web/src/api.ts:1-2` 手工填 Bearer Token（`components.tsx:190-200`），无授权码流程、无 refresh、无 401 重登。
@@ -152,7 +154,7 @@
 4. ~~**P1-1** version 递增~~ ✅（`f56e735`）；~~**P2-5** 角色写端点~~ ✅（`见下`）
 5. ~~**P1-2** 启动预热~~ ✅ / ~~**P1-4** 定时对账~~ ✅ / ~~**P1-3** 版本短路~~ ✅ / ~~**P1-5** 语义澄清~~ ✅
 6. **P1-6** HTTP introspect + JS/React SDK（依赖 P2-3/P2-6 的安全基础）
-7. **P2-1 ~ P2-4、P2-6 ~ P2-7、P2-9** 规范与工程
+7. ~~**P2-3** 限流~~ ✅ / ~~**P2-6** CORS~~ ✅；**P2-1/P2-2/P2-4/P2-7/P2-9** 剩余
 8. **P2-8、P2-10** 需决策项，按结论调整
 
 ## 已验证符合设计、无需改动

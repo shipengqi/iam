@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -29,6 +30,18 @@ type Router struct {
 	// needs_mfa 路径：挑战存储 + 会话签发 seam。
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
+	limiter    *ratelimit.Limiter
+}
+
+// SetLimiter 注入 Redis 限流器；生产必须装配，未注入时敏感端点不限流（仅测试/本地）。
+func (r *Router) SetLimiter(l *ratelimit.Limiter) { r.limiter = l }
+
+// limit 返回指定 scope 的限流中间件；未注入时 no-op。
+func (r *Router) limit(scope string) gin.HandlerFunc {
+	if r.limiter == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return r.limiter.Middleware(scope)
 }
 
 // SetPasswordReset 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
@@ -62,13 +75,13 @@ func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
 func (r *Router) routes() {
-	r.engine.POST("/api/v1/auth/login", r.login)
-	r.engine.POST("/api/v1/auth/register", r.register)
+	r.engine.POST("/api/v1/auth/login", r.limit("login"), r.login)
+	r.engine.POST("/api/v1/auth/register", r.limit("register"), r.register)
 	r.engine.POST("/api/v1/auth/forgot-password", r.forgotPassword)
-	r.engine.POST("/api/v1/auth/reset-password", r.resetPassword)
+	r.engine.POST("/api/v1/auth/reset-password", r.limit("reset"), r.resetPassword)
 	r.engine.POST("/api/v1/auth/mfa/verify", r.verifyMfa)
 	r.engine.POST("/api/v1/auth/mfa/enroll", r.enrollMfa)
-	r.engine.GET("/api/v1/auth/captcha", r.getCaptcha)
+	r.engine.GET("/api/v1/auth/captcha", r.limit("captcha"), r.getCaptcha)
 }
 
 func (r *Router) tenantContext(req *http.Request) (context.Context, error) {

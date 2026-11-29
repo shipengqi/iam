@@ -1,0 +1,99 @@
+// Package ratelimit 提供基于 Redis 的固定窗口限流（登录/验证码/token 等敏感端点）。
+// 计数器存 Redis（§0 存储分层），多实例共享，auth-service 保持无持久状态。
+package ratelimit
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/redis/go-redis/v9"
+)
+
+// Policy 是单个端点的限流策略。
+type Policy struct {
+	Limit  int           // 窗口内最大请求数；<=0 表示不启用
+	Window time.Duration // 窗口长度
+}
+
+// DefaultPolicies 是敏感端点的默认策略（可被环境变量覆盖）。
+var DefaultPolicies = map[string]Policy{
+	"login":    {Limit: 10, Window: time.Minute},
+	"register": {Limit: 5, Window: time.Minute},
+	"captcha":  {Limit: 30, Window: time.Minute},
+	"token":    {Limit: 60, Window: time.Minute},
+	"reset":    {Limit: 5, Window: time.Minute},
+}
+
+// Limiter 用 Redis INCR + EXPIRE 实现固定窗口计数。
+type Limiter struct {
+	rdb      *redis.Client
+	policies map[string]Policy
+	prefix   string
+}
+
+func New(rdb *redis.Client, policies map[string]Policy) *Limiter {
+	if policies == nil {
+		policies = DefaultPolicies
+	}
+	return &Limiter{rdb: rdb, policies: policies, prefix: "iam:ratelimit:"}
+}
+
+// Allow 检查指定 key 在窗口内是否还允许请求。
+func (l *Limiter) Allow(ctx context.Context, scope, identity string) (bool, error) {
+	policy, ok := l.policies[scope]
+	if !ok || policy.Limit <= 0 {
+		return true, nil
+	}
+	if l == nil || l.rdb == nil {
+		return false, fmt.Errorf("ratelimit: redis not configured")
+	}
+	key := l.prefix + scope + ":" + identity
+	pipe := l.rdb.Pipeline()
+	incr := pipe.Incr(ctx, key)
+	pipe.Expire(ctx, key, policy.Window)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return false, err
+	}
+	return incr.Val() <= int64(policy.Limit), nil
+}
+
+// Middleware 按 scope 对请求限流，identity 用客户端 IP（可由网关注入的 X-Forwarded-For 首段）。
+func (l *Limiter) Middleware(scope string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if l == nil {
+			c.Next()
+			return
+		}
+		identity := c.ClientIP()
+		allowed, err := l.Allow(c.Request.Context(), scope, identity)
+		if err != nil {
+			// Redis 故障 fail-closed：敏感端点宁可拒绝也不放行洪峰。
+			response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+				"rate limiter unavailable", map[string]any{"scope": scope}))
+			c.Abort()
+			return
+		}
+		if !allowed {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeTooManyRequests,
+				"rate limit exceeded", map[string]any{"scope": scope}))
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+// EnvInt 从环境变量读取限流阈值（未设置/非法时返回默认值）。
+func EnvInt(key string, fallback int) int {
+	if raw := os.Getenv(key); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			return v
+		}
+	}
+	return fallback
+}

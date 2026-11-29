@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -46,6 +47,7 @@ type OIDCRouter struct {
 	revocation  platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
 	subject     *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
 	sessionIss  *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
+	limiter     *ratelimit.Limiter
 }
 
 // NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
@@ -61,6 +63,9 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 	r.routes()
 	return r
 }
+
+// SetLimiter 注入 Redis 限流器（token 端点）；生产必须装配。
+func (r *OIDCRouter) SetLimiter(l *ratelimit.Limiter) { r.limiter = l }
 
 // SetSSO 启用 SSO Session 支持（会话创建、静默认证、单点登出）。
 // issuer 是签发会话与 Cookie 的唯一入口；生产必须传入 sessionissue.New 的实例。
@@ -95,7 +100,11 @@ func (r *OIDCRouter) routes() {
 	r.engine.GET("/.well-known/openid-configuration", r.discovery)
 	r.engine.GET("/oauth2/jwks", r.jwks)
 	r.engine.GET("/oauth2/authorize", r.authorize)
-	r.engine.POST("/oauth2/token", r.token)
+	var tokenLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
+	if r.limiter != nil {
+		tokenLimit = r.limiter.Middleware("token")
+	}
+	r.engine.POST("/oauth2/token", tokenLimit, r.token)
 	r.engine.POST("/oauth2/revoke", r.revokeToken)
 	r.engine.GET("/oauth2/userinfo", r.userinfo)
 	// SSO 端点

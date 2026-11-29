@@ -27,6 +27,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -34,6 +35,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
@@ -113,13 +115,23 @@ func main() {
 	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewRefreshStore(one, credRevocation, revocations), keys, admission)
 	keys.SetRevocationStore(revocations)
 
+	// 敏感端点限流：计数器存 Redis（多实例共享），阈值可经 env 覆盖。
+	limits := map[string]ratelimit.Policy{}
+	for scope, policy := range ratelimit.DefaultPolicies {
+		limits[scope] = policy
+	}
+	limits["login"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_LOGIN", 10), Window: time.Minute}
+	limits["token"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_TOKEN", 60), Window: time.Minute}
+	limiter := ratelimit.New(rdb, limits)
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
+	authRouter.SetLimiter(limiter)
 	// needs_mfa：登录阶段强制 MFA 挑战存 Redis（与 SSO Session / 授权码共用同一实例）。
 	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
 	challengeStore := mfachallenge.NewRedisStore(rdb)
 	authUC.SetChallengeStore(challengeStore)
 	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer, admission)
+	oidcRouter.SetLimiter(limiter)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
@@ -187,7 +199,7 @@ func main() {
 		router.SetFederation(handler.NewFederationRouter(fedService))
 	}
 	srv := &http.Server{
-		Addr: addr, Handler: router,
+		Addr: addr, Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}

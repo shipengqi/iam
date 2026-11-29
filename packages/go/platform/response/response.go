@@ -59,6 +59,8 @@ const (
 	CodeConflict      = "CONFLICT"
 	CodeTenantMissing = "TENANT_CONTEXT_MISSING"
 	CodeForbidden     = "FORBIDDEN"
+	// CodeTooManyRequests 表示固定窗口内请求数超过阈值（限流）。
+	CodeTooManyRequests = "TOO_MANY_REQUESTS"
 	// CodeStateUnavailable 表示无法确认可信状态（如 DB 故障且缓存过期）。
 	// 用于 fail-closed 拒绝：不降级、不放行。
 	CodeStateUnavailable = "STATE_UNAVAILABLE"
@@ -84,6 +86,7 @@ var errorStatus = map[string]int{
 	CodeConflict:            http.StatusConflict,
 	CodeTenantMissing:       http.StatusBadRequest,
 	CodeForbidden:           http.StatusForbidden,
+	CodeTooManyRequests:     http.StatusTooManyRequests,
 	CodeStateUnavailable:    http.StatusServiceUnavailable,
 	CodeOrgHasChildren:      http.StatusConflict,
 	CodeOrgHasUsers:         http.StatusConflict,
