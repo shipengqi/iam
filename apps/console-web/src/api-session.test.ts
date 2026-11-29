@@ -1,0 +1,99 @@
+// node --test：验证 console API 请求真正接上 SDK TokenSession（401 自动刷新重试）。
+// @ts-ignore
+import assert from "node:assert/strict";
+// @ts-ignore
+import { test } from "node:test";
+// @ts-ignore
+import { webcrypto } from "node:crypto";
+import { api, resetTokenSession } from "./api.ts";
+import { storageKeys, tokenStore } from "./oidc.ts";
+
+function withBrowser(fn: () => Promise<void>): Promise<void> {
+  const g = globalThis as any;
+  const prev = {
+    window: g.window, localStorage: g.localStorage, sessionStorage: g.sessionStorage,
+    cryptoDesc: Object.getOwnPropertyDescriptor(g, "crypto"), fetch: g.fetch,
+  };
+  const ls = new Map<string, string>();
+  const storage = (map: Map<string, string>) => ({
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => { map.set(k, v); },
+    removeItem: (k: string) => { map.delete(k); },
+  });
+  g.window = {
+    location: { search: "", origin: "https://console.example.com", assign: () => {} },
+    history: { replaceState: () => {} },
+  };
+  g.localStorage = storage(ls);
+  g.sessionStorage = storage(new Map());
+  Object.defineProperty(g, "crypto", { value: webcrypto, configurable: true, writable: true });
+  resetTokenSession();
+  return fn().finally(() => {
+    g.window = prev.window; g.localStorage = prev.localStorage; g.sessionStorage = prev.sessionStorage;
+    g.fetch = prev.fetch;
+    if (prev.cryptoDesc) Object.defineProperty(g, "crypto", prev.cryptoDesc); else delete g.crypto;
+    resetTokenSession();
+  });
+}
+
+test("401 → 刷新 → 重试成功：loadUsers 拿到真实数据且新 token 写回", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({
+      accessToken: "at_old", refreshToken: "rt_old",
+      expiresAt: Date.now() + 600_000, // 未临期：强制其走 401 路径而非预刷新
+    });
+    const calls: string[] = [];
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string, init: RequestInit) => {
+      calls.push(String(url));
+      if (String(url).includes("/oauth2/token")) {
+        return { ok: true, status: 200, json: async () => ({
+          success: true,
+          data: { access_token: "at_new", refresh_token: "rt_new", expires_in: 900, id_token: "idt" },
+        }) };
+      }
+      const headers = new Headers(init.headers);
+      if (headers.get("Authorization") === "Bearer at_old") {
+        return { ok: true, status: 401, json: async () => ({
+          success: false, error: { code: "UNAUTHORIZED", message: "expired" },
+        }) };
+      }
+      return { ok: true, status: 200, json: async () => ({
+        success: true, data: [{ id: "u1", username: "alice", display_name: "Alice", status: "active" }],
+      }) };
+    };
+    try {
+      const users = await api.loadUsers();
+      assert.equal(users.length, 1);
+      assert.equal(users[0].username, "alice");
+      assert.ok(calls.some((u) => u.includes("/oauth2/token")), "must refresh on 401");
+      const usersCalls = calls.filter((u) => u.includes("/api/v1/users"));
+      assert.equal(usersCalls.length, 2, "original + one retry");
+      assert.equal(localStorage.getItem(storageKeys.access), "at_new", "rotated token persisted");
+      assert.equal(localStorage.getItem(storageKeys.refresh), "rt_new");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("无需刷新时直接带 token 请求，一次成功", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const calls: string[] = [];
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string, init: RequestInit) => {
+      calls.push(String(url));
+      assert.equal(new Headers(init.headers).get("Authorization"), "Bearer at_fresh");
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    };
+    try {
+      const users = await api.loadUsers();
+      assert.equal(users.length, 0);
+      assert.equal(calls.length, 1);
+      assert.ok(!calls.some((u) => u.includes("/oauth2/token")), "no refresh when token valid");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

@@ -3,6 +3,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
@@ -86,8 +87,15 @@ var _ platformcred.Sink = memoryRevocationSink{}
 
 func refreshTokenKey(token string) string { return "iam:oidc:refresh:" + token }
 
+// ErrRefreshInvalid 是「refresh token 凭证失效」的统一 sentinel（不存在/过期/
+// 已撤销/重放/缺失）。token handler 据此返回 401，使客户端 SDK 能区分
+// 「凭证失效 → 重登」与「服务不可用 → 保留状态可重试」。
+// 注意：撤销/重放状态查询失败是 503（服务不可用），绝不包装为此 sentinel。
+var ErrRefreshInvalid = errors.New("refresh token invalid")
+
 // errRefreshTokenNotFound 是「refresh token 不存在/已过期」的领域错误，文案沿用历史值。
-var errRefreshTokenNotFound = errors.New("refresh token not found or expired")
+// 用 %w 包装 sentinel，使 Flow.Refresh 能统一判定；errors.Is 对历史文案仍成立。
+var errRefreshTokenNotFound = fmt.Errorf("%w: not found or expired", ErrRefreshInvalid)
 
 // refreshPolicy 声明本 adapter 的领域策略：token 缺失是领域错误，存储故障只能是 503。
 // 四态到语义的对应由 onetime 唯一决定。
@@ -128,7 +136,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 		return zero(response.NewAPIError(response.CodeStateUnavailable, "refresh store not configured", nil))
 	}
 	if token == "" {
-		return zero(errors.New("oidc: refresh token is required"))
+		return zero(fmt.Errorf("%w: token required", ErrRefreshInvalid))
 	}
 	key := refreshTokenKey(token)
 	var rec refreshRecord
@@ -153,7 +161,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 			map[string]any{"reason": revokeErr.Error(), "kind": "refresh_token"}))
 	}
 	if revoked {
-		return zero(errors.New("refresh token revoked"))
+		return zero(fmt.Errorf("%w: revoked", ErrRefreshInvalid))
 	}
 
 	// 重放检测：used 标记意味着该 token 已被轮换过。调用 C3 写 user marker，
@@ -167,7 +175,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 				return zero(err) // 撤销不可用一律 503，不降级放行
 			}
 		}
-		return zero(errors.New("refresh token replay detected"))
+		return zero(fmt.Errorf("%w: replay detected", ErrRefreshInvalid))
 	}
 
 	// 原 token 位置留下 used 标记：后续重放不再被当成「不存在」。

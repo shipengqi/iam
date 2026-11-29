@@ -2,6 +2,8 @@ package oidc_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +112,24 @@ func TestFlowCarriesAdmittedPolicyVersion(t *testing.T) {
 	access, err = km.VerifyToken(ctx, rotated.AccessToken)
 	if err != nil || access.PolicyVersion != 7 {
 		t.Fatalf("refreshed access pv = %+v, err = %v, want 7", access, err)
+	}
+}
+
+// TestRefreshInvalidTokenReturns401 凭证失效（不存在/过期/撤销/重放）必须返回
+// 401 CodeUnauthorized——SDK 据此清本地 token 并重新登录；
+// 不能是 500/Internal（会被误判为服务故障而反复重试）。
+func TestRefreshInvalidTokenReturns401(t *testing.T) {
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(),
+		newSigningKeys(t, nil), tenantadmission.NewStubAdmission())
+	_, err := flow.Refresh(context.Background(), "absent-refresh-token")
+	if err == nil {
+		t.Fatal("refresh with absent token must fail")
+	}
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %v (%T), want *response.APIError", err, err)
+	}
+	if apiErr.Code != response.CodeUnauthorized || apiErr.HTTPStatus != http.StatusUnauthorized {
+		t.Fatalf("code = %s / status = %d, want UNAUTHORIZED/401", apiErr.Code, apiErr.HTTPStatus)
 	}
 }

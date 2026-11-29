@@ -182,11 +182,16 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
 	newToken, userID, tenantID, clientID, sid, pv, err := f.refresh.Rotate(ctx, token)
 	if err != nil {
-		// 撤销状态不可用等结构化错误必须保持精确 *APIError：
-		// response.Fail 用 errors.As 解析，%w 包装的精确错误仍保留 fail-closed 503。
+		// 撤销/存储状态不可用等结构化错误必须保持精确 *APIError（fail-closed 503）：
+		// 客户端据此保留本地状态、稍后重试，绝不误判为凭证失效而跳登出。
 		var apiErr *response.APIError
 		if errors.As(err, &apiErr) {
 			return nil, apiErr
+		}
+		// 凭证失效（不存在/过期/撤销/重放）：返回 401，SDK 据此清本地 token
+		// 并触发重新登录。两类错误语义必须分开，否则刷新链路无法正确恢复。
+		if errors.Is(err, ErrRefreshInvalid) {
+			return nil, response.NewAPIError(response.CodeUnauthorized, "refresh token invalid", nil)
 		}
 		return nil, fmt.Errorf("oidc: refresh failed: %w", err)
 	}

@@ -4,11 +4,11 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { api, isConnected, readConnection, saveConnection } from "./api";
-import type { Connection } from "./api";
+import { api, isConnected, readConnection, saveConnection } from "./api.ts";
+import type { Connection } from "./api.ts";
 import { completeLogin, isCallback, login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
-import { demoData, demoOrigins } from "./data";
-import type { ConsoleData, DataOrigins, PageKey } from "./data";
+import { demoData, demoOrigins } from "./data.ts";
+import type { ConsoleData, DataOrigins, PageKey } from "./data.ts";
 import { consoleMode, createConsoleEffects } from "./console-effects.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
 import { createLocalWritePort } from "./local-write-port.ts";

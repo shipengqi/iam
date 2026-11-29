@@ -46,6 +46,9 @@ export interface CaptchaChallenge {
 import { IAMError, requestEnvelope } from "./envelope.ts";
 
 export { IAMError, requestEnvelope } from "./envelope.ts";
+// token 自动刷新深模块（刷新算法 + 并发单飞 + 401 重试）；app 注入存储与重登回调。
+export { TokenSession, mergeTokenSet } from "./session.ts";
+export type { TokenSnapshot, TokenStore, TokenSessionOptions } from "./session.ts";
 
 
 export interface WebAuthnCeremony {
@@ -273,6 +276,22 @@ export class IAMClient {
       tenant_id: this.tenantID,
     });
     return `${this.issuer}/oauth2/authorize?${query.toString()}`;
+  }
+
+  /** 用 refresh token 轮换新 token（RFC 6749 refresh_token grant）。 */
+  refreshToken(refreshToken: string): Promise<TokenSet> {
+    if (!refreshToken) {
+      return Promise.reject(new IAMError("refresh token is required", "VALIDATION_ERROR"));
+    }
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
+    return requestEnvelope<TokenSet>({
+      url: `${this.issuer}/oauth2/token`,
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
+      init: { method: "POST", body: body.toString() },
+    });
   }
 
   /**

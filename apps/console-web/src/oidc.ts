@@ -8,7 +8,7 @@
 // 关键不变量：verifier 只存 console 的 sessionStorage，pages-web 不接触它；
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
-import { IAMClient, type TokenSet } from "@iam/sdk-js";
+import { IAMClient, type TokenSet, type TokenSnapshot, type TokenStore } from "@iam/sdk-js";
 
 const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
@@ -116,11 +116,43 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   clearCallbackURL();
 
   const tokens = await sdk(config).exchangeCode({ code, codeVerifier: verifier });
-  localStorage.setItem(ACCESS_KEY, tokens.access_token);
-  if (tokens.refresh_token) localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
-  if (tokens.id_token) localStorage.setItem(IDTOKEN_KEY, tokens.id_token);
-  localStorage.setItem(EXPIRES_KEY, String(Date.now() + tokens.expires_in * 1000));
+  // 与刷新链路共用同一写入逻辑（轮换写回的一致性收在一处）。
+  if (!tokens.refresh_token) {
+    throw new Error("授权响应缺少 refresh_token，无法建立可刷新的会话");
+  }
+  tokenStore().write({
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token,
+    idToken: tokens.id_token,
+    expiresAt: Date.now() + tokens.expires_in * 1000,
+  });
   return tokens;
+}
+
+/** SDK TokenSession 的存储适配：读写 console 自己的 localStorage keys。 */
+export function tokenStore(): TokenStore {
+  return {
+    read(): TokenSnapshot | null {
+      try {
+        const accessToken = localStorage.getItem(ACCESS_KEY) || "";
+        const refreshToken = localStorage.getItem(REFRESH_KEY) || "";
+        if (!accessToken || !refreshToken) return null; // 缺 refresh token 无法参与轮换
+        return {
+          accessToken,
+          refreshToken,
+          idToken: localStorage.getItem(IDTOKEN_KEY) || undefined,
+          expiresAt: Number(localStorage.getItem(EXPIRES_KEY) || 0),
+        };
+      } catch { return null; }
+    },
+    write(snapshot: TokenSnapshot): void {
+      localStorage.setItem(ACCESS_KEY, snapshot.accessToken);
+      localStorage.setItem(REFRESH_KEY, snapshot.refreshToken);
+      if (snapshot.idToken) localStorage.setItem(IDTOKEN_KEY, snapshot.idToken);
+      localStorage.setItem(EXPIRES_KEY, String(snapshot.expiresAt));
+    },
+    clear(): void { clearLocalSession(); },
+  };
 }
 
 /** 当前 access token（未登录返回空串）。 */

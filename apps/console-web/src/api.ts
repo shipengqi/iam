@@ -2,9 +2,9 @@
 // （由 oidc.ts 经托管登录页换发），不再手工填写；响应统一为 {success,data,error}。
 // 未登录时页面使用演示数据。
 
-import { requestEnvelope } from "@iam/sdk-js";
+import { IAMClient, TokenSession } from "@iam/sdk-js";
 import type { Org, User, Provider, ScimToken } from "./data";
-import { accessToken, isAuthenticated, oidcConfig } from "./oidc";
+import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 
 type Json = Record<string, unknown>;
 
@@ -30,7 +30,7 @@ export function readConnection(): Connection {
     // token 唯一来源是 OIDC 会话（auth-service 签发），不再支持手工 Token。
     token: accessToken(),
     tenant: stored(TENANT_KEY) || oidcConfig().tenant,
-    base: stored(BASE_KEY) || import.meta.env.VITE_IAM_ADMIN_BASE || "",
+    base: stored(BASE_KEY) || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
   };
 }
 
@@ -49,14 +49,39 @@ export function isConnected(): boolean {
   return isAuthenticated();
 }
 
-// 管理面 adapter：Bearer Token + X-Tenant-ID；Envelope 解析与错误语义由
-// 共享 module 提供，与 SDK 公共 API 使用同一套规则。
+// token 会话：刷新算法/单飞/401 重试都在 SDK TokenSession；
+// app 只注入存储适配（oidc tokenStore）与「凭证失效 → 跳登录」回调。
+let session: TokenSession | null = null;
+/** 重置 token 会话单例（测试隔离 / 重新登录后清 in-flight 状态）。 */
+export function resetTokenSession(): void {
+  session = null;
+}
+
+function tokenSession(): TokenSession {
+  if (!session) {
+    const cfg = oidcConfig();
+    const client = new IAMClient({
+      baseURL: cfg.authBase,
+      issuer: cfg.authBase || window.location.origin,
+      tenantID: cfg.tenant,
+      clientID: cfg.clientID,
+      redirectURI: cfg.redirectURI,
+    });
+    session = new TokenSession(client, tokenStore(), {
+      // 凭证彻底失效：清本地会话（TokenSession.expire 已清）后跳托管登录页。
+      onExpired: () => { void login(cfg); },
+    });
+  }
+  return session;
+}
+
+// 管理面 adapter：Bearer Token + X-Tenant-ID；401 自动刷新重试一次由
+// TokenSession 收口，Envelope 解析与错误语义由共享 module 提供。
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const conn = readConnection();
   const headers = new Headers(init?.headers);
-  headers.set("Authorization", `Bearer ${conn.token}`);
   headers.set("X-Tenant-ID", conn.tenant);
-  return requestEnvelope<T>({ url: `${conn.base}${path}`, init, headers });
+  return tokenSession().request<T>(`${conn.base}${path}`, init, headers);
 }
 
 function text(value: unknown, fallback = ""): string {
