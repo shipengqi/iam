@@ -1,0 +1,249 @@
+# IAM 审查后实施交接：新 session 入口
+
+交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
+
+当前已完成详细审查、核心规则讨论、默认规则选择、ECS 环境准备和文档同步；**业务源码修复尚未实施，完整 IAM 功能尚未验收**。下一 session 从原始 auth 启动失败的 A1 批次开始，按依赖推进，每批保留实现与验收证据。
+
+## 1. 新 session 的接手顺序
+
+1. 阅读本文件，再读 [审查总览](reviews/2026-11-30/00-OVERVIEW.md)、[07 分批实施计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md) 和 [01 启动审查](reviews/2026-11-30/01-STARTUP-TENANT-ADMISSION.md)。实施对应批次时，再读相关专题及 ADR。
+2. 检查本机工作区、专用 SSH 和远端状态。以实际检查结果更新接手记录，不把交接时的状态当作永久事实。
+3. 保留未提交文档、原始失败证据和远端配置；建立本轮分支与可比较的源码基线，再修改业务代码。
+4. 从 A1 的真实生产装配回归用例开始：先复现，修复后在真实 PostgreSQL/Redis 下验证启动、冷加载和重载。
+5. A1 验收完成后，按 07 继续 A2、共同持久模型及后续认证/授权/事件链路；每批更新问题状态、证据和本文件的续接记录。
+
+用户偏好已明确：常规规则依据业界做法和现有决策自行判断，记录理由，不再逐条询问。必要的新选择应保留既定管理边界和验收约束。本交接只交付文档；实施由用户在新 session 发起。
+
+文档导航：
+
+| 接手场景 | 应读取的资料 |
+|---|---|
+| 了解全部缺陷、证据等级和当前状态 | [00 总览](reviews/2026-11-30/00-OVERVIEW.md) |
+| 连接、运行或恢复已有 ECS 环境 | [远端开发环境记录](REMOTE-DEV-ENV.md) |
+| 决定批次、实施依赖、迁移和完成门禁 | [07 实施计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md) |
+| 定义账号/成员/授权术语 | [领域术语](../GLOSSARY.md) |
+| 修改领域和安全规则 | [ADR-0001 起的决策记录](adr/0001-separate-account-and-organization-membership.md)，及本文件 §5 的按批次索引 |
+| 最终运行配置及真实功能验收 | [06 部署验收](reviews/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) |
+| 查历史实现过程 | [旧 HANDOFF](HANDOFF.md)、[11-29 原审查](ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md) |
+
+旧 HANDOFF/AUDIT-GAPS 中的“已完成”、旧数据库版本、默认全局登出和同源登出回调等描述属于早期记录。当前目标规则以新 ADR/审查报告为准，当前行为以代码和真实执行证据为准。原历史证据保留，不改写成新一轮通过。
+
+## 2. 首次接手检查
+
+以下在本机执行：
+
+~~~sh
+cd /Users/C5406922/code/iam
+git status --short
+git rev-parse HEAD
+ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf \
+  -o BatchMode=yes -o ConnectTimeout=15 iam-dev-ecs
+~~~
+
+SSH 别名 iam-dev-ecs 使用 root 和目标 IP。专用私钥位于 /Users/C5406922/.ssh/iam_ecs_dev_ed25519，配置位于 /Users/C5406922/.ssh/iam_ecs_dev.conf。此配置在本机可用；另一个客户端需要配置自己的获准 SSH 身份。
+
+**账号边界**：本机阿里云 CLI 属于另一个账号，本环境不使用它。先使用现有专用 SSH；连接故障先检查本机密钥、网络和目标主机，不通过该 CLI 修改实例或安全组。本机 .env 含 OS 登录凭据，不打印、不上传；远端生成凭据仅从受限配置文件供进程读取。
+
+进入远端后：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev ps
+test -d /opt/iam-dev/repo
+test -x /opt/iam-dev/bin/iam-dev
+/opt/iam-dev/bin/iam-dev shell
+# 以下在已加载工具链及运行配置的 shell 执行
+go version
+node --version
+pnpm --version
+git -C /opt/iam-dev/repo status --short
+~~~
+
+交接时最后一条 Git 命令预期提示这里不是 Git 仓库：远端只是源码快照。后续若初始化过 Git，应记录其新的状态。shell 会加载凭据，检查工具时只打印版本和必要状态，避免输出完整环境变量。
+
+接手完成条件：确认本机当前提交/修改清单、SSH 可用、远端目录和工具可用、三个基础服务健康，并记录业务进程是否运行。2026-11-30 本次复核：基础服务健康，auth/admin/worker 进程未运行，原始 auth-startup.log 仍含已知失败。
+
+## 3. 开发环境：已搭建内容与使用方式
+
+### 3.1 目录和实际基线
+
+本机不承担 Docker/Redis/RabbitMQ 验证。建议本机编辑及使用代码索引，ECS 构建、迁移和运行真实依赖测试；本机 Git 作为源码真相源。
+
+| 项目 | 已有配置 |
+|---|---|
+| ECS 系统/资源 | Alibaba Cloud Linux 3，x86_64，4 核，约 8 GB 内存，40 GB 磁盘 |
+| Docker / Compose | 26.1.3 / 2.27.0，服务器预装 |
+| Go / Node / pnpm | 1.27.3 / 24.11.1 / 11.22.0，位于 /opt/iam-dev/tools |
+| PostgreSQL | 16.16，回环 5432，开发库 iam、验证库 iam_verify |
+| Redis | 7.4.12，回环 6379 |
+| RabbitMQ | 实际 3.9.11，回环 5672，管理端回环 15672 |
+| MySQL / Kafka | MySQL 8 profile 已配置但未启动验证；Kafka 未安装 |
+| 源码 | /opt/iam-dev/repo，未包含本机 .git、索引、缓存和 .env |
+| 基础服务定义 | /opt/iam-dev/compose.yml，Compose 项目 iam-dev |
+| 工具与操作入口 | /opt/iam-dev/bin/iam-dev、migrate.sh、verify-builds.sh |
+| 工具链配置 | /opt/iam-dev/config/toolchain.sh，独立 PATH、Go 模块/构建缓存 |
+| 凭据与应用配置 | /opt/iam-dev/config/services.env、runtime.env，权限 0600 |
+| 种子及临时密码 | /opt/iam-dev/config/seed.dev.json、bootstrap-admin-password，权限 0600 |
+| 日志 | /opt/iam-dev/logs |
+
+镜像摘要、下载镜像、完整版本和原有验证日志清单见 REMOTE-DEV-ENV。RabbitMQ 的 floating tag 拉到旧版这一事实已记录；在正式部署批次固定受维护版本与摘要并重新验兼容性，不能把升级后的环境记作原基线。
+
+### 3.2 启动依赖、构建和前台运行
+
+以下在远端执行：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev up
+/opt/iam-dev/bin/iam-dev ps
+/opt/iam-dev/bin/iam-dev build
+~~~
+
+已有工具链和依赖可复用。如依赖需要恢复，在 iam-dev shell 内执行 Go 工作区同步及 pnpm frozen-lockfile 安装；按实际锁文件和工具版本处理，不随意更新版本。构建结果为 /opt/iam-dev/bin/auth-service、admin-apiserver、worker。
+
+各进程分别在独立 SSH 会话以前台运行：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev admin
+/opt/iam-dev/bin/iam-dev worker
+/opt/iam-dev/bin/iam-dev auth
+/opt/iam-dev/bin/iam-dev pages
+/opt/iam-dev/bin/iam-dev console
+~~~
+
+端口：auth HTTP 8080，admin HTTP 8081，auth gRPC 18090，pages 5173，console 5174，均以回环开发配置运行。当前 auth 会在预热阶段退出；先修 A1，再尝试完整登录。admin 引导种子为 t-bootstrap/admin，现有种子不是新独立平台模型的完成证明。
+
+浏览器访问从本机建立隧道：
+
+~~~sh
+ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
+  -o ExitOnForwardFailure=yes -N \
+  -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 \
+  -L 5173:127.0.0.1:5173 -L 5174:127.0.0.1:5174 iam-dev-ecs
+~~~
+
+随后访问 http://localhost:5174/。issuer、回调、页面 URL、Passkey RPID/Origin 使用一致的 localhost 配置；HTTP 是开发例外，生产 HTTPS/Cookie/代理配置按专题 06 另验。
+
+停止某个前台应用使用其会话中的 Ctrl-C。停止基础服务并保留命名卷：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev stop
+~~~
+
+### 3.3 迁移、验证库和恢复
+
+开发库已执行全部 **14 份 PostgreSQL up 迁移**并应用种子；MySQL 基线为 **15 份**。PostgreSQL 原本没有独立 000013 文件，编号差异不需要补造。
+
+~~~sh
+/opt/iam-dev/bin/iam-dev migrate
+~~~
+
+现有 migrate.sh 在 PostgreSQL 容器内读取 /migrations，并将每份 SQL 和 schema_migrations 版本记录同事务提交。它仅迁移开发库 iam。iam_verify 是初始化后复制的测试库，新增迁移不会自动同步；实施新 schema 时对两个库分别应用和核对。MySQL 需独立演练，部分现有 E2E 固定 PostgreSQL，不能只换 DSN 就宣称双库验证。
+
+重启服务器后的恢复顺序：检查 /opt/iam-dev 的配置/工具/数据卷 → 启动 Docker → iam-dev up → 核对迁移记录 → 构建 → 分别启动应用 → 隧道访问。沿用已有凭据和数据，保留原日志。该服务器只有开发数据，仍应在破坏性迁移前备份到受限目录并验证恢复；不要使用 compose down -v 清除现有命名卷。
+
+若整个 /opt/iam-dev 丢失，需要按 REMOTE-DEV-ENV 重新准备工具、隔离 Compose 和配置，生成新的开发凭据，恢复/迁移数据库并重新种子。bin/config 的环境辅助文件目前位于远端，不由仓库恢复；应从现有机的受限备份恢复或重新生成，不能认为 git checkout 可重建全部环境。
+
+## 4. 源码管理、同步与证据保存
+
+交接时本机 HEAD 为上述审查基线；docs/ARCHITECTURE.md 和 docs/HANDOFF.md 有修改，GLOSSARY、ADR、审查报告、远端环境记录及本交接等文档尚未提交。还有 .codegraph、.ignore、graft 等未跟踪项目，接手先检查其归属，保留它们。
+
+建议在本机建立实施分支，先仅将本次交接相关文档作为可追踪基线保存，再做 A1。不要直接 git add 整个工作区，也不要在尚未保存文档时只从旧 HEAD 创建新 worktree，导致新决策不可见。本轮没有自动提交或推送。
+
+本机作为源码真相源时，远端仅构建和运行。每批同步前检查远端是否有独立改动，确保其已保留。同步已确认的提交和目录，配置/数据放在 /opt/iam-dev/config 与命名卷中，继续保留远端 .env.local。以下是 A1 候选目录同步示例，在本机执行；根据实际修改文件调整所选目录：
+
+~~~sh
+git archive --format=tar HEAD apps/auth-service packages/go |
+  ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
+    -o ConnectTimeout=15 iam-dev-ecs 'tar -xf - -C /opt/iam-dev/repo'
+~~~
+
+此方式只包含已提交文件；未提交修改不会到远端，删除文件也不会自动删除远端旧文件。删除/重命名须按明确清单处理。同步后对本批源码与生成文件逐项比较 SHA-256，记录提交和清单，再重新 build；旧二进制不会自动跟随源码更新。不要把本机 .env、私钥、.git、索引、graft、node_modules 或私有缓存打包上传。
+
+若选择直接在远端编辑，应先建立其独立 Git 基线和分支，保留配置与生成文件，逐批将正式补丁/提交取回本机；避免两个工作区同时修改同一批代码而失去真相源。远端当前没有 CodeGraph 索引。
+
+代码定位遵循用户提供的规则：仓库根目录存在 .codegraph 时，先使用 codegraph_explore MCP 或 codegraph explore，再按需 rg/读源码；没有索引的目录直接使用 rg，索引创建由用户决定。
+
+复跑前保留原始失败证据。iam-dev verify 会覆盖 /opt/iam-dev/logs 下同名检查日志和 build-status.txt；新的每批证据建议保存到 /opt/iam-dev/logs/implementation/<批次-时间>/，将脱敏后的结论与必要复现材料写入仓库 docs/reviews/2026-11-30/evidence/。源码摘要、配置差异、夹具、完整命令、退出码、实际结果与跳过原因都需可追踪；凭据留在受限目录。
+
+## 5. 已确定的规则与按批次资料
+
+以下为决策导航，详细边界及用例以链接中的 ADR/专题为准：
+
+| 批次/领域 | 必须维持的约束 | 详细规则 |
+|---|---|---|
+| B1、D：账号与成员 | 一租户一共享账号，多组织独立成员；暂停保留且停止来源权限，移出结束生命周期，重入重新授权；无组织不自动停用；HR/租户管理员建号分配，组织管理员管理已有成员 | [ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[专题 02](reviews/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md) |
+| D：成员视图 | 组织管理员可看范围内成员完整手机号/邮箱及已确认基本字段；范围外关系/数量隐藏；全局安全、登录及角色信息按对应权限投影；共享资料与组织职务分开修改 | 专题 02 |
+| B2、D：平台与委派 | 独立平台身份/授权；操作者身份域与目标租户分别处理；目录委派与业务使用权限分开；本人授予也受同样目录/范围校验 | [ADR-0002](adr/0002-independent-platform-administration.md)、[ADR-0003](adr/0003-controlled-role-delegation.md) |
+| B3、D、F：收回与提交 | 收回成功后新授权立即使用当前权威状态；状态无法确认 503；主库版本/一致快照，同事务数据、版本、必要事件/outbox，worker relay 幂等交付 | [ADR-0004](adr/0004-authoritative-permission-revocation.md)、[ADR-0011](adr/0011-transactional-events-and-authoritative-policy.md)、[专题 05](reviews/2026-11-30/05-AUDIT-MQ-CONSISTENCY.md) |
+| C3：凭据与撤销 | 持久 credential_version；旧 code/refresh 不能补最新版本；当前浏览器、全局、family 和单 Token 明确范围；同次刷新可在 30 秒内回取同组已提交结果，重检撤销 | [ADR-0005](adr/0005-persistent-credential-generation.md)、[ADR-0006](adr/0006-explicit-revocation-scopes.md)、[ADR-0007](adr/0007-refresh-commit-and-result-recovery.md) |
+| C2：认证与 MFA | 统一真实方法/因子/时间/代际上下文；密码+TOTP、密码+安全密钥、本次 UV 的独立 Passkey；强制首登受限绑定，恢复码受限恢复；128 位单次恢复码，因子独立生命周期；平台域默认强制 MFA | [ADR-0008](adr/0008-unified-authentication-context.md)、[ADR-0009](adr/0009-mfa-authenticator-and-recovery-lifecycle.md)、[专题 03](reviews/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md) |
+| C4：外部身份 | 稳定来源/subject 明确绑定；禁止默认邮箱隐式合并；JIT 默认关闭，开启不自动组织/角色授权；外部保证映射受控 | [ADR-0010](adr/0010-explicit-federated-identity-linking.md)、专题 03 |
+| C1、E：协议/管理 | 标准顶层响应、PKCE S256、用途/audience/client 与登记回调校验；原 nonce 已写入，仍需 RP 验证；登出修复与 Back-Channel 分开；建号/分配事务、幂等及激活链路 | [专题 04](reviews/2026-11-30/04-OIDC-ADMIN-LINKS.md) |
+| G：部署 | host-only Cookie、明确外部 HTTPS/可信代理/CORS；认证的服务调用；实际 UI/存储/认证/事件完整闭环，模拟和真实提供方分别验收 | 专题 06 |
+
+首期完整依赖 profile 为 PostgreSQL+Redis+RabbitMQ；保留 MySQL/Kafka 的独立修复与验收义务。上述项目默认值与标准最低要求分别记录，不把所有选择描述成标准强制。
+
+## 6. 第一批 A1：立即可执行的实施步骤
+
+已知原始失败：
+
+~~~text
+policy snapshot warmup failed
+warm up tenant t-bootstrap: db: tenant context missing
+~~~
+
+证据位于 /opt/iam-dev/logs/auth-startup.log，原始启动退出码 1。问题是快照方法接收 tenantID，而下层 QueryTenant 仍要求 context 中存在同一个租户；启动、RPC、定时、消息调用未统一满足此要求。详细源证据在专题 01。
+
+1. **复现并保留失败**：在已有种子/真实依赖下构建当前基线，用限时启动或独立前台会话确认同样错误，保存真实退出码；不替换为临时 overlay。完成条件：失败与源码基线及实际 DB 种子可关联。
+2. **定位所有入口**：优先查询 Snapshot.WarmUp、EnsureLoaded、Check、RolesFor、ReconcileOnce、HandlePolicyEvent、GormSource、ValidateToken/Authorize，以及 auth main 的生产装配。检查启动、普通请求、过期重载、显式失效、消息和定时回调。完成条件：每条调用路径的租户可信来源及 context 绑定点明确。
+3. **回归用例和正式修复**：统一在可信编排边界建立 tenant context；缺失且来源可信时绑定、相同则复用、不同则拒绝。保留 GormSource/QueryTenant 的隔离防线。完成条件：三种 context 情况与真实生产构造顺序均有覆盖，失败用例经修复转为通过。
+4. **远端验证**：同步本批源码、核对摘要并重新 build；验证原始正式二进制有种子可启动、HTTP/gRPC 就绪、普通角色冷加载、TTL 重载、显式/MQ/定时失效以及冲突租户拒绝。普通角色需要真实策略夹具，不能全程依赖 superadmin 绕过加载。完成条件：本批指定用例无跳过，所有失败可归因。
+5. **交付本批**：提交可审阅改动，记录问题 P0-01 的修复与验收范围、命令/夹具/证据和下一个批次。完成条件：正式生产入口和重载均有证据，状态准确；A1 通过不意味着 MFA、OIDC、组织范围或整体 IAM 已完成。
+
+A1 后按 07 推进：A2 准入/错误/限流 → B1～B3 共同持久模型 → C1～C4 认证/协议/撤销/联邦 → D1/D2 组织范围与委派 → E1/E2 管理操作/登出 → F1/F2 可靠事件/审计 → G 最终部署验收。读取顺序 01～06 与实施依赖不同；跨报告模型先统一，避免互相等待后以跳过来标记完成。
+
+## 7. 测试入口与完成标准
+
+~~~sh
+/opt/iam-dev/bin/iam-dev verify
+cat /opt/iam-dev/logs/build-status.txt
+/opt/iam-dev/bin/iam-dev mq-test
+/opt/iam-dev/bin/iam-dev e2e
+~~~
+
+**verify 的重要限制**：verify-builds.sh 的 run_check 记录每项退出码后总是返回 0，最终输出也不汇总为非零退出。因此命令返回 0 不能表示检查全通过。逐项确认 build-status.txt 中所有检查的 exit=0，并检查其对应日志和实际 skip；记录这一行为，后续需要时改进环境辅助脚本。verify 没有加载 runtime.env，不自动变成完整真库测试，还会覆盖旧日志。
+
+mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E。已有构建、部分 PG/AMQP 和原有 WebAuthn/联邦/SCIM E2E 曾通过；它们不能替代独立 auth/admin/worker 进程、实际浏览器或真实外部 IdP 的验收。
+
+按修改范围补充必要测试，跨服务/安全状态使用真实依赖及故障用例。一次批次通过后按其边界交付；后续模型变更再复跑受影响用例。最终证据必须包含：正常业务、越权拒绝、撤销即时生效、故障恢复和第二次执行一致性；PG/MySQL、RabbitMQ/Kafka、模拟/真实提供方分别报告。
+
+最少夹具：A、A1 子组织、B；A/B/多组织/无组织/暂停用户；普通组织管理员、租户资料/身份/成员分配管理员、目录委派主体及独立平台管理员；public/confidential RP、两设备、两个 auth 副本和可控故障。完整矩阵沿用专题 01～06 的稳定问题/用例编号。
+
+## 8. 新 session 启动提示词与续接记录
+
+可直接向新 session 发送：
+
+~~~text
+请先阅读 docs/IMPLEMENTATION-HANDOFF-2026-11-30.md。
+按 docs/reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md 实施 IAM 修复，
+从 A1 原始 auth 启动/冷加载的租户 context 问题开始，在已有 ECS 上验证。
+本机源码为真相源，远端负责真实依赖构建/测试，保留已有配置和数据。
+已确认规则和授权默认选择沿用 ADR，不再逐项询问常规规则。
+每批完成后记录提交、测试证据、跳过项和准确状态，按依赖继续推进。
+~~~
+
+每个 session 结束时补一条续接记录，并同步最新文档；未通过的批次保持待实现/待验证。建议格式：
+
+~~~text
+接手/结束日期：
+本机分支与提交，未提交修改：
+远端同步提交/文件摘要，已构建二进制：
+本批问题/用例编号与完成范围：
+已执行命令、结果及证据目录：
+迁移在 iam / iam_verify / MySQL 的实际状态：
+正在运行的进程、故障开关及需恢复事项：
+失败/跳过及原因：
+新增决策及理由：
+下一批与第一条待执行动作：
+~~~
+
+当前续接点：文档和环境已交付；业务修改、提交、完整登录验收均未开始。下一动作是建立可追踪工作基线，保留原始失败证据，然后实施 A1。

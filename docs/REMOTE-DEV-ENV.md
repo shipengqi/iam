@@ -1,0 +1,202 @@
+# IAM 远端开发环境
+
+准备日期：2026-11-30。目标机器：47.114.47.216。
+
+基础服务、工具链、源码同步和下列构建检查已经完成。**IAM 的完整功能验收尚未通过**：原始 auth-service 在已初始化租户的数据库上仍因策略预热缺少租户上下文而退出。本次没有修复业务代码。
+
+新 session 从 [实施交接](IMPLEMENTATION-HANDOFF-2026-11-30.md) 开始，批次与门禁见 [07 实施计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)。本文记录环境及实际验证基线。
+
+## 1. 连接与目录
+
+本机已配置专用 SSH 密钥和配置文件。连接命令：
+
+~~~sh
+ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes iam-dev-ecs
+~~~
+
+该别名使用目标 IP 和 root 用户。本次准备只通过此 SSH 配置执行，没有使用本机阿里云 CLI 或 Workbench 云账号，也没有调整安全组。
+
+| 路径 | 用途 |
+| --- | --- |
+| /opt/iam-dev/repo | 当前源码快照、架构文档、ADR 和审查报告 |
+| /opt/iam-dev/compose.yml | 独立 Compose 项目 iam-dev |
+| /opt/iam-dev/bin/iam-dev | 服务、构建、测试和程序运行入口 |
+| /opt/iam-dev/bin/migrate.sh | PostgreSQL 迁移入口 |
+| /opt/iam-dev/bin/verify-builds.sh | 依赖、构建、类型检查、默认 Go 测试和 vet |
+| /opt/iam-dev/config/toolchain.sh | PATH、Go 缓存和 Go 模块代理 |
+| /opt/iam-dev/config/services.env | 远端生成的数据库和 RabbitMQ 凭据 |
+| /opt/iam-dev/config/runtime.env | 应用与基础设施测试配置 |
+| /opt/iam-dev/config/seed.dev.json | 独立开发种子，含生成的临时管理员凭据 |
+| /opt/iam-dev/config/bootstrap-admin-password | 临时管理员密码文件 |
+| /opt/iam-dev/logs | 实际构建、迁移、测试、启动日志 |
+| /opt/iam-dev/tools | 隔离安装的 Go、Node、pnpm |
+| /opt/iam-dev/cache | Go 模块与构建缓存 |
+
+配置文件权限均为 0600。真实凭据只在远端生成和保存，不在本文记录。没有同步本机 .env、私钥、.git、node_modules、.codegraph、graft 或本机私有目录。源码快照包含当前架构审查文档；00～07、ADR-0001～0011、领域术语及实施交接统一同步，具体文件以本次 SHA-256 对照为准。
+
+远端目录是源码快照，**没有 Git 历史或远端配置**。后续开发前，可建立独立 Git 工作区或继续有选择地同步；应保留远端配置、工具、缓存和数据卷。不要直接用整目录覆盖来同步本机内容。
+
+## 2. 实际工具与基础服务
+
+服务器为 Alibaba Cloud Linux 3，x86_64，4 核，约 8 GB 内存，40 GB 磁盘。完成准备时磁盘约剩余 29 GB。
+
+| 工具 | 实际版本 |
+| --- | --- |
+| Docker | 26.1.3，服务器预装 |
+| Docker Compose | 2.27.0，服务器预装 |
+| Go | 1.27.3 |
+| Node.js | 24.11.1 |
+| pnpm | 11.22.0，与根 package.json 一致 |
+| git | 2.43.7 |
+| TypeScript | 安装依赖解析为 7.0.2 |
+| Vite | 安装依赖解析为 7.3.8 |
+
+Go/Node 使用阿里云下载镜像，pnpm 使用 npm 镜像，Go 模块代理为 https://goproxy.cn,direct。Docker 使用服务器已有的镜像源配置，本次没有修改 Docker daemon 配置。
+
+| 服务 | 容器 | 实际版本 | 主机绑定 | 检查 |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | iam-dev-postgres-1 | 16.16 | 127.0.0.1:5432 | healthy；SQL 查询成功 |
+| Redis | iam-dev-redis-1 | 7.4.12 | 127.0.0.1:6379 | healthy；PING 返回 PONG |
+| RabbitMQ | iam-dev-rabbitmq-1 | 3.9.11 | 127.0.0.1:5672、127.0.0.1:15672 | healthy；原有 AMQP 集成测试通过 |
+| MySQL | 可选 mysql profile | 配置为 mysql:8 | 127.0.0.1:3306 | 尚未启动或验证 |
+
+RabbitMQ 的 3-management-alpine 标签实际拉取到 3.9.11；升级到选定的受支持版本及验证升级路径仍是部署准备事项。这里记录实际结果，不能按标签推断成 3.13。
+
+实际拉取的镜像摘要：
+
+~~~text
+postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+rabbitmq@sha256:f393f1bfdf831f03c291cf9e1507e8924e78611cc163f9b7c4ee754d39c39b47
+~~~
+
+Compose 使用独立命名卷 iam-dev_pgdata、iam-dev_redisdata、iam-dev_rabbitdata。所有基础设施端口只绑定回环地址。没有向公网暴露数据库、Redis 或 RabbitMQ。
+
+## 3. 数据库与种子
+
+- iam：开发库；已执行仓库中全部 **14 个 PostgreSQL up 迁移**，已应用开发种子。PostgreSQL 目录本来就没有独立的 000013 文件，没有补造迁移。
+- iam_verify：基础设施测试专用库，从初始化后的开发库复制，包含同样的结构和引导租户。E2E 使用这个库，不直接使用开发库。
+- 开发种子使用租户 t-bootstrap、用户名 admin，保留示例种子的角色与应用配置，但将示例密码替换为远端随机凭据。密码只存于上述远端配置文件。
+
+执行迁移：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev migrate
+~~~
+
+迁移入口通过 PostgreSQL 容器内的客户端执行当前仓库 SQL，记录 schema_migrations。每份 SQL 与对应版本记录在同一事务中应用，已经应用的版本会跳过。此入口目前只迁移开发库 iam；后续新增迁移时，需另外更新验证库，不能假设旧快照自动跟随。MySQL 的 15 份 up 迁移尚未验证。
+
+## 4. 常用操作
+
+以下命令在远端执行：
+
+~~~sh
+# 启动基础服务并等待健康；查看状态；停止并保留数据
+/opt/iam-dev/bin/iam-dev up
+/opt/iam-dev/bin/iam-dev ps
+/opt/iam-dev/bin/iam-dev stop
+
+# 基础服务日志，例如 RabbitMQ
+/opt/iam-dev/bin/iam-dev logs rabbitmq
+
+# 构建三个后端可执行文件
+/opt/iam-dev/bin/iam-dev build
+
+# 进入已加载工具链和运行配置的 shell
+/opt/iam-dev/bin/iam-dev shell
+~~~
+
+可选 MySQL 尚未启动。需要时执行：
+
+~~~sh
+docker compose --env-file /opt/iam-dev/config/services.env \
+  -f /opt/iam-dev/compose.yml --profile mysql up -d --wait
+~~~
+
+应用运行入口均以前台方式运行，便于直接查看真实错误。分别在独立 SSH 会话中执行：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev admin
+/opt/iam-dev/bin/iam-dev worker
+/opt/iam-dev/bin/iam-dev auth
+/opt/iam-dev/bin/iam-dev pages
+/opt/iam-dev/bin/iam-dev console
+~~~
+
+程序配置为回环地址：auth HTTP 8080，admin HTTP 8081，auth gRPC 18090，pages 5173，console 5174。console 的 .env.local 在远端由仓库的公开配置示例创建，使用 t-bootstrap 和 localhost 回调地址。
+
+本次只进行了限时后端启动检查，检查后程序已停止；当前持续运行的是三个基础服务容器。**auth 入口目前会复现已知的预热失败，不能据此开始完整登录验收。**
+
+需要浏览器访问时，从本机建立隧道，不需要开放新的公网端口：
+
+~~~sh
+ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
+  -N -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 \
+  -L 5173:127.0.0.1:5173 -L 5174:127.0.0.1:5174 iam-dev-ecs
+~~~
+
+后续运行成功后通过 http://localhost:5174/ 访问管理前端。localhost issuer、回调和隧道地址应保持一致；此配置服务于开发验证。
+
+## 5. 实际验证结果与复跑命令
+
+| 检查 | 结果 | 远端日志 |
+| --- | --- | --- |
+| Go workspace 依赖同步 | 通过 | go-dependencies.log |
+| pnpm frozen-lockfile 安装 | 通过 | frontend-dependencies.log |
+| Makefile GO_PKGS 构建 | 通过 | go-build.log |
+| sdk-authorize 示例、proto 模块额外构建 | 通过 | 已单独执行 go build |
+| 三个后端二进制构建 | 通过 | binaries-build.log |
+| pnpm -r build | 通过 | frontend-build.log |
+| console 配置创建后的构建 | 通过 | console-config-build.log |
+| pnpm -r typecheck | 通过 | frontend-typecheck.log |
+| Makefile 默认 Go 测试 | 通过；未设置基础设施测试环境变量的测试仍按原实现跳过 | go-tests.log |
+| Makefile GO_PKGS go vet | 通过 | go-vet.log |
+| PostgreSQL 14 份迁移 | 通过 | migrations.log |
+| 原有 TestBumpPolicyVersionAgainstDB | 通过，真实 PostgreSQL 验证并发递增 | postgres-integration.log |
+| 原有 TestRabbitMQIntegration | 通过，真实发布与消费 | rabbitmq-integration.log |
+| Makefile test-e2e | 通过：WebAuthn、OIDC federation、中国社交提供方、SCIM 的原有测试 | e2e-tests.log |
+| admin-apiserver 限时启动 | 应用种子并启动；随后由检查超时正常停止 | admin-startup.log |
+| worker 限时启动 | 连接 RabbitMQ 并启动；随后由检查超时正常停止 | worker-startup.log |
+| auth-service 限时启动 | **失败，退出码 1** | auth-startup.log |
+
+总体构建退出码保存在 /opt/iam-dev/logs/build-status.txt。469 份 Go/TypeScript/SQL 源码与同步快照的 SHA-256 对照一致，没有修改这些源码。
+
+复跑构建检查：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev verify
+cat /opt/iam-dev/logs/build-status.txt
+~~~
+
+2026-11-30 交接复核：verify-builds.sh 将每项退出码写入 build-status.txt，但 run_check 总是返回 0，脚本最终返回值不汇总各项失败。必须逐项确认 exit=0、检查对应日志和 skip；不能把 iam-dev verify 返回 0 当作全部通过。该入口不加载 runtime.env，还会覆盖同名历史检查日志，复跑前保留所需原始证据。
+
+复跑原有 AMQP 和基础设施 E2E：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev mq-test
+/opt/iam-dev/bin/iam-dev e2e
+~~~
+
+前者使用真实 RabbitMQ；后者通过独立 iam_verify DSN 和真实 Redis 运行仓库已经存在的 E2E。这些测试主要直接装配模块/处理器，不等同于完整 auth/admin/浏览器进程链路的验收，也不能证明外部身份提供方或邮件、短信服务已经接通。
+
+单独复跑 PostgreSQL 并发递增测试：
+
+~~~sh
+/opt/iam-dev/bin/iam-dev shell
+export TEST_PG_DSN="$E2E_DB_DSN" TEST_DB_DRIVER=postgres
+cd /opt/iam-dev/repo/apps/admin-apiserver
+go test ./internal/policychange -run TestBumpPolicyVersionAgainstDB -v -count=1
+~~~
+
+## 6. 尚需解决与后续验收
+
+auth-service 原样复现以下错误：
+
+~~~text
+policy snapshot warmup failed
+warm up tenant t-bootstrap: db: tenant context missing
+~~~
+
+这与 [01 启动与租户准入审查](reviews/2026-11-30/01-STARTUP-TENANT-ADMISSION.md) 中的缺陷一致。应先修复生产装配路径并增加真实种子启动验证，然后再按 [06 部署验收计划](reviews/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 打通浏览器登录、OIDC 回调、管理面 gRPC 鉴权、数据范围和撤销链路。
+
+本次未安装 Kafka/MongoDB，未运行 MySQL 验收、浏览器 E2E、真实短信/邮件/外部 IdP 接入、TLS/mTLS 或多副本测试；没有修复或绕过审查报告中的业务缺陷。远端已有环境可以用于后续逐项修改与验证。

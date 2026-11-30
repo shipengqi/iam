@@ -1,0 +1,54 @@
+基础 HTTP、MFA、租户停用
+baseline_admin_list 200 users 1
+email_only_create 409 {'success': False, 'error': {'code': 'CONFLICT', 'message': 'phone already exists'}, 'timestamp': '2026-11-29T15:22:25.970153Z'}
+id_token_as_admin_bearer 200
+discovery_top_level_issuer None keys ['success', 'data', 'message', 'timestamp']
+rate_limit_token_limit2_6requests [400, 400, 400, 400, 400, 400]
+rate_limit_login_limit2_6requests [200, 200, 200, 200, 200, 200]
+mfa_enrollment 200 persisted_mfa_enabled f
+login_after_enrollment 200
+suspended_tenant_login 200
+
+
+组织隔离与 Token 用途
+scoped_manager_B_without_header 403
+scoped_manager_B_with_A_header 200 victim_visible True
+scoped_manager_A_list 200 victim_B_visible True
+other_RP_token_audience ['review-other-app']
+other_RP_token_admin_API 200
+console_disable_payload 400
+server_suspend_payload 200
+
+ABAC 所有者伪造
+ABAC_foreign_user_without_owner_header 403
+ABAC_foreign_user_with_self_owner_header 200
+
+
+权限委派提权
+ordinary_role_manager_tenant_list_before 403
+ordinary_role_manager_self_bind_superadmin 201
+ordinary_role_manager_tenant_list_after 200 other_tenant_visible True
+
+
+非 SSO 与强制 MFA
+non_sso_login 200 {'needs_rehash': False, 'user_id': 'u-review-manager'}
+non_sso_sso_endpoint 403
+non_sso_authorize 302 True
+require_mfa_first_login 401 NEEDS_MFA
+require_mfa_enroll_without_session 401
+require_mfa_verify_without_factor 400 MFA_NOT_ENROLLED
+
+刷新故障恢复
+refresh_during_config_failure 503 STATE_UNAVAILABLE
+refresh_retry_after_recovery 401 UNAUTHORIZED
+
+
+软删除租户
+soft_deleted_tenant_login 200
+
+用户创建原子性
+create_user_with_invalid_org 404 NOT_FOUND
+user_persisted_despite_error 1
+
+审计产出
+audit_logs count after login / role / user operations: 0
