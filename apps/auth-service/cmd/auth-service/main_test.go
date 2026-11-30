@@ -29,3 +29,20 @@ func TestOIDCProductionUsesRedisCredential(t *testing.T) {
 		}
 	}
 }
+
+func TestGRPCListenAddrSeparatesFromTarget(t *testing.T) {
+	t.Setenv("AUTH_GRPC_LISTEN_ADDR", ":19090")
+	t.Setenv("AUTH_GRPC_TARGET", "auth-svc:18090")
+	t.Setenv("AUTH_GRPC_ADDR", "legacy:18090")
+	if got := grpcListenAddr(); got != ":19090" {
+		t.Fatalf("listen addr = %q, want new var", got)
+	}
+}
+
+func TestGRPCListenAddrIgnoresLegacyVar(t *testing.T) {
+	t.Setenv("AUTH_GRPC_LISTEN_ADDR", "")
+	t.Setenv("AUTH_GRPC_ADDR", "legacy:18090")
+	if got := grpcListenAddr(); got != ":18090" {
+		t.Fatalf("legacy AUTH_GRPC_ADDR must be ignored, got %q", got)
+	}
+}

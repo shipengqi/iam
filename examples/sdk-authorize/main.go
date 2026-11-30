@@ -1,8 +1,8 @@
 // Command sdk-authorize 是最小示例：展示业务 app 如何用 IAM Go SDK 把请求
 // 交给 auth-service 做集中认证鉴权（ARCHITECTURE §3「所有 app 走 auth-service」）。
 //
-// 运行前提：auth-service 已在 AUTH_GRPC_ADDR 监听，且已有可登录用户。
-//   AUTH_GRPC_ADDR=localhost:18090 \
+// 运行前提：auth-service 已监听 gRPC，且已有可登录用户。
+//   AUTH_GRPC_TARGET=localhost:18090 \
 //   IAM_TOKEN='<OIDC access token>' \
 //   go run .
 //
@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	addr := os.Getenv("AUTH_GRPC_ADDR")
+	addr := os.Getenv("AUTH_GRPC_TARGET")
 	if addr == "" {
 		addr = "localhost:18090"
 	}

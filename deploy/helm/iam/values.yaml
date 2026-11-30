@@ -21,7 +21,8 @@ config:
   rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
   kafkaBrokers: ""
   authAddr: ":18080"
-  authGRPCAddr: ":18090"
+  # auth 监听地址与 admin 拨号目标必须分开；目标由 auth Service DNS 注入。
+  authGRPCListenAddr: ":18090"
   # gRPC TLS/mTLS：路径由挂载的 Secret/ConfigMap 提供，留空则内网明文。
   authGRPSTLSCertFile: ""
   authGRPSTLSKeyFile: ""

@@ -82,7 +82,7 @@ func main() {
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
 	// TLS 未配置时保持内网明文；配置了 CA/证书后自动启用 TLS/mTLS。
-	authAddr := env("AUTH_GRPC_ADDR", "localhost:18090")
+	authAddr := authGRPCTarget()
 	creds, err := internalauth.ClientCredentials(
 		os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_KEY_FILE"),
 		os.Getenv("ADMIN_AUTH_GRPC_TLS_CA_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_SERVER_NAME"))
@@ -207,4 +207,9 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// authGRPCTarget 是 admin 拨号访问 auth-service 的目标地址，与 auth 的监听地址分离。
+func authGRPCTarget() string {
+	return env("AUTH_GRPC_TARGET", "localhost:18090")
 }

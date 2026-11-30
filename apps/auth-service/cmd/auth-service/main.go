@@ -204,7 +204,7 @@ func main() {
 	}
 
 	// gRPC 与 HTTP 并存，共享同一 DB / Redis / 密钥环。供 admin-apiserver 做权威校验。
-	grpcAddr := env("AUTH_GRPC_ADDR", ":18090")
+	grpcAddr := grpcListenAddr()
 	grpcListener, err := net.Listen("tcp", grpcAddr)
 	if err != nil {
 		logger.Error("listen grpc failed", "error", err, "addr", grpcAddr)
@@ -316,6 +316,11 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// grpcListenAddr 是 auth-service 自己的 gRPC 监听地址，与调用方拨号目标分离。
+func grpcListenAddr() string {
+	return env("AUTH_GRPC_LISTEN_ADDR", ":18090")
 }
 
 func mustCurrentKid(keys *oidc.KeyManager) string {

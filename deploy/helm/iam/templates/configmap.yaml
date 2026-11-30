@@ -14,7 +14,8 @@ data:
   RABBITMQ_URL: {{ .Values.config.rabbitmqURL | quote }}
   KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
   AUTH_ADDR: {{ .Values.config.authAddr | quote }}
-  AUTH_GRPC_ADDR: {{ .Values.config.authGRPCAddr | quote }}
+  AUTH_GRPC_LISTEN_ADDR: {{ .Values.config.authGRPCListenAddr | quote }}
+  AUTH_GRPC_TARGET: {{ printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote }}
   AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.authGRPSTLSCertFile | quote }}
   AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.authGRPSTLSKeyFile | quote }}
   AUTH_GRPC_TLS_CLIENT_CA_FILE: {{ .Values.config.authGRPSTLSClientCAFile | quote }}
