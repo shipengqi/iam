@@ -30,9 +30,12 @@ func redisClientForLimiter(t *testing.T) (*redis.Client, string) {
 	if err := rdb.Ping(context.Background()).Err(); err != nil {
 		t.Fatalf("redis unavailable: %v", err)
 	}
-	// 用例名 + 进程号 + 单调序号，避免同一 Redis 上多次运行共享计数。
-	name := strings.ReplaceAll(t.Name(), "/", "-")
-	identity := fmt.Sprintf("a2-%s-%d-%d-%d", name, os.Getpid(), time.Now().UnixNano(), limiterIdentitySeq.Add(1))
+	// gin.ClientIP 只接受合法 IP 形式的 X-Forwarded-For；用测试网段 IP 作为 identity，
+	// 并在用例开始前清掉同 key，保证重复运行不会带入上次计数。
+	seq := limiterIdentitySeq.Add(1)
+	identity := fmt.Sprintf("203.0.113.%d", seq%253+1)
+	_ = rdb.Del(context.Background(),
+		"iam:ratelimit:login:"+identity, "iam:ratelimit:token:"+identity).Err()
 	return rdb, identity
 }
 
