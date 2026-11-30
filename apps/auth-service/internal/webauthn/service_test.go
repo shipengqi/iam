@@ -202,8 +202,8 @@ func TestWebAuthnRegistrationAndLoginRoundTrip(t *testing.T) {
 	if err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse(creation.Challenge.String())); err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
-	if !users.mfa["u1"] {
-		t.Fatal("expected user.mfa_enabled to be set")
+	if users.mfa["u1"] {
+		t.Fatal("registration must not change MFA requirements through a flag")
 	}
 	stored, err := creds.List(ctx, "t1", "u1")
 	if err != nil || len(stored) != 1 {

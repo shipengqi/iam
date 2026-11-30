@@ -59,7 +59,7 @@ func TestC3RevocationMustBlockUnusedRefreshToken(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "old-token"); err == nil {
+	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "old-token"); err == nil {
 		t.Fatal("C3 user marker must block rotation of a refresh token issued before revoke")
 	}
 }
@@ -82,7 +82,7 @@ func TestRefreshTokenIssuedAfterC3RevokeIsUsable(t *testing.T) {
 	if err := refresh.Save(ctx, "fresh-token", "u1", "t1", "app1", "s1", 0, freshIssuedAt, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	newToken, _, _, _, _, _, err := refresh.Rotate(ctx, "fresh-token")
+	newToken, _, _, _, _, _, _, err := refresh.Rotate(ctx, "fresh-token")
 	if err != nil {
 		t.Fatalf("refresh token issued after revoke must be usable: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestRefreshRevocationReaderErrorIs503(t *testing.T) {
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	_, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("revocation lookup failure must be 503, got %T: %v", err, err)
@@ -117,7 +117,7 @@ func TestRefreshNilRevocationReaderIs503(t *testing.T) {
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err == nil {
+	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err == nil {
 		t.Fatal("missing revocation reader must fail closed")
 	}
 }
@@ -137,11 +137,11 @@ func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 首次轮换无 marker，正常成功。
-	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err != nil {
+	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err != nil {
 		t.Fatalf("first rotation should succeed: %v", err)
 	}
 	// 重放 used 标记 -> C3 写入失败 -> 503，绝不降级放行。
-	_, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	_, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("replay revocation failure must be 503, got %T: %v", err, err)

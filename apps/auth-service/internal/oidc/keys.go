@@ -3,13 +3,17 @@
 package oidc
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"sync"
 	"time"
 
@@ -20,14 +24,15 @@ import (
 
 // KeyManager 管理签名密钥环，支持轮换（多 key 并存，按 kid 区分）。
 type KeyManager struct {
-	mu          sync.RWMutex
-	private     map[string]jwk.Key         // kid → 私钥 JWK（签名用）
-	rawPriv     map[string]*rsa.PrivateKey // kid → 原始私钥（导出 PEM 用）
-	rawPub      map[string]*rsa.PublicKey  // kid → 公钥（验签用，避免 Export 类型问题）
-	public      jwk.Set                    // 公钥集合（JWKS 输出）
-	current     string
-	issuer      string
-	revocations RevocationStore // 可选：设置后 VerifyToken 会检查即时撤销状态
+	mu                sync.RWMutex
+	private           map[string]jwk.Key         // kid → 私钥 JWK（签名用）
+	rawPriv           map[string]*rsa.PrivateKey // kid → 原始私钥（导出 PEM 用）
+	rawPub            map[string]*rsa.PublicKey  // kid → 公钥（验签用，避免 Export 类型问题）
+	public            jwk.Set                    // 公钥集合（JWKS 输出）
+	current           string
+	issuer            string
+	credentialChecker credentialstate.Checker
+	revocations       RevocationStore // 可选：设置后 VerifyToken 会检查即时撤销状态
 }
 
 func NewKeyManager(issuer string) *KeyManager {
@@ -38,6 +43,27 @@ func NewKeyManager(issuer string) *KeyManager {
 		public:  jwk.NewSet(),
 		issuer:  issuer,
 	}
+}
+
+func NewVersionedKeyManager(issuer string, checker credentialstate.Checker) *KeyManager {
+	if checker == nil {
+		panic("oidc: authoritative credential checker required")
+	}
+	manager := NewKeyManager(issuer)
+	manager.credentialChecker = checker
+	return manager
+}
+func (m *KeyManager) CheckGeneration(ctx context.Context, tid, uid string, version int64) error {
+	if m.credentialChecker == nil {
+		return nil
+	} // cryptographic-only construction for isolated module tests
+	if err := m.credentialChecker.Check(ctx, tid, uid, version); err != nil {
+		if errors.Is(err, credentialstate.ErrInvalid) {
+			return response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
+		}
+		return err
+	}
+	return nil
 }
 
 // GenerateKey 生成新密钥并设为当前签名密钥（保留旧密钥供 JWKS 验证历史 token）。
@@ -208,19 +234,20 @@ func (m *KeyManager) JWKS() ([]byte, error) {
 
 // TokenClaims 是签发的 ID/Access Token 中的标准 claims。
 type TokenClaims struct {
-	Issuer        string            `json:"iss"`
-	Subject       string            `json:"sub"`
-	Audience      string            `json:"aud"`
-	Expires       int64             `json:"exp"`
-	IssuedAt      int64             `json:"iat"`
-	TenantID      string            `json:"tid,omitempty"`
-	Roles         []string          `json:"roles,omitempty"`
-	OrgID         string            `json:"org_id,omitempty"`
-	PolicyVersion int64             `json:"pv,omitempty"`
-	JTI           string            `json:"jti,omitempty"`    // token 唯一 ID，用于单点撤销
-	SessionID     string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
-	Nonce         string            `json:"nonce,omitempty"`  // OIDC authorization code 流程的 nonce 回传
-	Custom        map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
+	Issuer            string            `json:"iss"`
+	Subject           string            `json:"sub"`
+	Audience          string            `json:"aud"`
+	Expires           int64             `json:"exp"`
+	IssuedAt          int64             `json:"iat"`
+	TenantID          string            `json:"tid,omitempty"`
+	Roles             []string          `json:"roles,omitempty"`
+	OrgID             string            `json:"org_id,omitempty"`
+	PolicyVersion     int64             `json:"pv,omitempty"`
+	CredentialVersion int64             `json:"cv,omitempty"`
+	JTI               string            `json:"jti,omitempty"`    // token 唯一 ID，用于单点撤销
+	SessionID         string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
+	Nonce             string            `json:"nonce,omitempty"`  // OIDC authorization code 流程的 nonce 回传
+	Custom            map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
 }
 
 // SetRevocationStore 注入撤销状态存储；未注入时只做本地验签（向后兼容）。
@@ -233,6 +260,9 @@ func (m *KeyManager) RevocationStore() RevocationStore { return m.revocations }
 
 // Sign 签发 RS256 JWT，jwx 自动处理签名与 kid header。
 func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error) {
+	if m.credentialChecker != nil && claims.CredentialVersion <= 0 {
+		return "", credentialstate.ErrInvalid
+	}
 	kid, key, err := m.CurrentKey()
 	if err != nil {
 		return "", err
@@ -270,6 +300,9 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	}
 	if claims.PolicyVersion > 0 {
 		values["pv"] = claims.PolicyVersion
+	}
+	if claims.CredentialVersion > 0 {
+		values["cv"] = claims.CredentialVersion
 	}
 	if len(claims.Roles) > 0 {
 		values["roles"] = claims.Roles

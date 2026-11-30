@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"gorm.io/gorm"
 )
 
@@ -51,6 +52,10 @@ func (r *MemoryUserRepository) Create(ctx context.Context, u *domain.User) error
 	}
 	clone := *u
 	r.users[u.ID] = &clone
+	if u.CredentialVersion == 0 {
+		u.CredentialVersion = 1
+		clone.CredentialVersion = 1
+	}
 	if u.Phone != "" {
 		r.byPhone[u.Phone] = u.ID
 	}
@@ -118,7 +123,7 @@ func (r *MemoryUserRepository) ListByOrg(ctx context.Context, orgID string, offs
 	ids := make([]string, 0)
 	for userID, bindings := range r.orgs {
 		for _, b := range bindings {
-			if b.OrgID == orgID {
+			if b.OrgID == orgID && b.EndedAt == nil {
 				if u := r.users[userID]; u != nil && !u.DeletedAt.Valid {
 					ids = append(ids, userID)
 				}
@@ -181,8 +186,14 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 	}
 	clone := *u
 	clone.Version++ // 与 GORM 的 version + 1 对齐，调用方实体也同步到新版本。
+	clone.CredentialVersion = old.CredentialVersion
+	clone.PrimaryMembershipID = old.PrimaryMembershipID
+	if old.PasswordHash != u.PasswordHash || old.Phone != u.Phone || old.Email != u.Email || (old.Status == domain.AccountActive && u.Status == domain.AccountSuspended) {
+		clone.CredentialVersion++
+	}
 	r.users[u.ID] = &clone
 	u.Version = clone.Version
+	u.CredentialVersion = clone.CredentialVersion
 	return nil
 }
 
@@ -196,6 +207,8 @@ func (r *MemoryUserRepository) Delete(ctx context.Context, id string) error {
 	now := time.Now()
 	clone := *u
 	clone.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
+	clone.CredentialVersion++
+	clone.Version++
 	r.users[id] = &clone
 	if u.Phone != "" {
 		delete(r.byPhone, u.Phone)
@@ -231,19 +244,78 @@ func (r *MemoryUserRepository) SetOrgs(ctx context.Context, userID string, bindi
 	if _, ok := r.users[userID]; !ok {
 		return ErrNotFound
 	}
-	clone := make([]domain.UserOrg, len(bindings))
-	copy(clone, bindings)
-	r.orgs[userID] = clone
+	user := r.users[userID]
+	oldPrimary := user.PrimaryMembershipID
+	old := r.orgs[userID]
+	next, primary, err := membership.Reconcile(r.orgs[userID], bindings, user.TenantID, userID, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	r.orgs[userID] = next
+	user.PrimaryMembershipID = primary
+	changed := len(old) != len(next) || (oldPrimary == nil) != (primary == nil) || oldPrimary != nil && primary != nil && *oldPrimary != *primary
+	if !changed {
+		for i, m := range old {
+			if m.Status != next[i].Status {
+				changed = true
+				break
+			}
+		}
+	}
+	if changed {
+		user.Version++
+	}
 	return nil
 }
 
 func (r *MemoryUserRepository) GetOrgs(ctx context.Context, userID string) ([]domain.UserOrg, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	bindings := r.orgs[userID]
-	out := make([]domain.UserOrg, len(bindings))
-	copy(out, bindings)
+	out := make([]domain.UserOrg, 0)
+	for _, m := range r.orgs[userID] {
+		if m.EndedAt == nil {
+			out = append(out, m)
+		}
+	}
 	return out, nil
+}
+
+func (r *MemoryUserRepository) MembershipHistory(ctx context.Context, userID string) ([]domain.UserOrg, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]domain.UserOrg(nil), r.orgs[userID]...), nil
+}
+func (r *MemoryUserRepository) SetMembershipStatus(ctx context.Context, userID, id, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if status != domain.MembershipActive && status != domain.MembershipSuspended && status != domain.MembershipEnded {
+		return membership.ErrInvalid
+	}
+	for i, m := range r.orgs[userID] {
+		if m.ID != id {
+			continue
+		}
+		if m.Status == status {
+			return nil
+		}
+		if m.EndedAt != nil {
+			return membership.ErrInvalid
+		}
+		now := time.Now().UTC()
+		m.Status = status
+		m.UpdatedAt = now
+		if status == domain.MembershipEnded {
+			m.EndedAt = &now
+			m.IsPrimary = false
+			if u := r.users[userID]; u.PrimaryMembershipID != nil && *u.PrimaryMembershipID == id {
+				u.PrimaryMembershipID = nil
+			}
+		}
+		r.orgs[userID][i] = m
+		r.users[userID].Version++
+		return nil
+	}
+	return ErrNotFound
 }
 
 var _ UserRepository = (*MemoryUserRepository)(nil)

@@ -134,7 +134,7 @@ func (r *GormOrgRepository) CountUsers(ctx context.Context, orgID string) (int64
 		return 0, err
 	}
 	var count int64
-	err = s.Model(&domain.UserOrg{}).Where("org_id = ?", orgID).Count(&count).Error
+	err = s.Model(&domain.UserOrg{}).Where("org_id = ? AND ended_at IS NULL", orgID).Count(&count).Error
 	return count, err
 }
 

@@ -184,7 +184,7 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, req.TLS != nil)
+	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, user.CredentialVersion, req.TLS != nil)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -220,7 +220,7 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, req.TLS != nil)
+	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, user.CredentialVersion, req.TLS != nil)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}

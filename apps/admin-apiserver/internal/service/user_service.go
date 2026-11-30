@@ -167,6 +167,7 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		if _, err := s.assignOrgs(ctx, u.ID, in.OrgIDs); err != nil {
 			return nil, err
 		}
+		return s.repo.GetByID(ctx, u.ID)
 	}
 	return u, nil
 }
@@ -584,7 +585,7 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 	if err := s.repo.SetOrgs(ctx, userID, bindings); err != nil {
 		return nil, err
 	}
-	return bindings, nil
+	return s.repo.GetOrgs(ctx, userID)
 }
 
 // publish 发布用户变更事件（非关键步骤：写库已提交，事件只影响其他实例的缓存清理）。

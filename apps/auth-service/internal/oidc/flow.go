@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"strings"
 	"time"
 
@@ -28,22 +29,23 @@ type RefreshStore interface {
 	Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string,
 		policyVersion int64, issuedAt int64, ttl time.Duration) error
 	// Rotate 校验旧 token 并轮换；返回新 token 与用户信息（含关联 SSO Session）。
-	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion int64, err error)
+	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error)
 	// Revoke 撤销单个 token（留下 used 标记，重放时触发 C3 用户级撤销）。
 	Revoke(ctx context.Context, token string) error
 }
 
 // AuthRequest 是 /authorize 的参数集合。
 type AuthRequest struct {
-	ClientID      string
-	RedirectURI   string
-	Scope         string
-	State         string
-	Nonce         string
-	CodeChallenge string
-	ResponseType  string
-	TenantID      string
-	SessionID     string // 签发授权码时关联的 SSO Session（用于 token 撤销）
+	ClientID          string
+	RedirectURI       string
+	Scope             string
+	State             string
+	Nonce             string
+	CodeChallenge     string
+	ResponseType      string
+	TenantID          string
+	SessionID         string // 签发授权码时关联的 SSO Session（用于 token 撤销）
+	CredentialVersion int64
 }
 
 // Validate 校验授权请求参数。
@@ -133,6 +135,9 @@ func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (s
 	if _, err := f.admitForClaims(ctx, req.TenantID); err != nil {
 		return "", err
 	}
+	if err := f.keys.CheckGeneration(ctx, req.TenantID, userID, req.CredentialVersion); err != nil {
+		return "", err
+	}
 	code, err := randomToken()
 	if err != nil {
 		return "", err
@@ -175,12 +180,15 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if !VerifyPKCE(verifier, req.CodeChallenge) {
 		return nil, errors.New("oidc: PKCE verification failed")
 	}
-	return f.issueTokens(ctx, userID, req.TenantID, clientID, req.SessionID, req.Nonce)
+	if err := f.keys.CheckGeneration(ctx, req.TenantID, userID, req.CredentialVersion); err != nil {
+		return nil, err
+	}
+	return f.issueTokens(domain.WithCredentialVersion(ctx, req.CredentialVersion), userID, req.TenantID, clientID, req.SessionID, req.Nonce)
 }
 
 // Refresh 用 refresh token 轮换获取新 token。
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
-	newToken, userID, tenantID, clientID, sid, pv, err := f.refresh.Rotate(ctx, token)
+	newToken, userID, tenantID, clientID, sid, pv, cv, err := f.refresh.Rotate(ctx, token)
 	if err != nil {
 		// 撤销/存储状态不可用等结构化错误必须保持精确 *APIError（fail-closed 503）：
 		// 客户端据此保留本地状态、稍后重试，绝不误判为凭证失效而跳登出。
@@ -195,7 +203,10 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 		}
 		return nil, fmt.Errorf("oidc: refresh failed: %w", err)
 	}
-	return f.issueTokensWithRefresh(ctx, userID, tenantID, clientID, sid, newToken, pv)
+	if err := f.keys.CheckGeneration(ctx, tenantID, userID, cv); err != nil {
+		return nil, err
+	}
+	return f.issueTokensWithRefresh(domain.WithCredentialVersion(ctx, cv), userID, tenantID, clientID, sid, newToken, pv)
 }
 
 // TokenResponse 是 /token 端点响应。
@@ -225,7 +236,7 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 		pv, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce)
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx))
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -234,21 +245,21 @@ func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, cli
 	if err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "")
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx))
 }
 
 // signTokens 只负责签发，不再读取任何租户配置或做地域判定。
-func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string) (*TokenResponse, error) {
+func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64) (*TokenResponse, error) {
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID, Custom: custom,
+		SessionID: sessionID, Custom: custom, CredentialVersion: cv,
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
 	}
 	idToken, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID, Nonce: nonce, Custom: custom,
+		SessionID: sessionID, Nonce: nonce, Custom: custom, CredentialVersion: cv,
 	}, f.idTTL)
 	if err != nil {
 		return nil, err

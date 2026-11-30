@@ -80,6 +80,7 @@ func (r *Router) routes() {
 	r.engine.POST("/api/v1/auth/reset-password", r.limit("reset"), r.resetPassword)
 	r.engine.POST("/api/v1/auth/mfa/verify", r.verifyMfa)
 	r.engine.POST("/api/v1/auth/mfa/enroll", r.enrollMfa)
+	r.engine.POST("/api/v1/auth/mfa/confirm", r.limit("login"), r.confirmMfa)
 	r.engine.GET("/api/v1/auth/captcha", r.limit("captcha"), r.getCaptcha)
 }
 

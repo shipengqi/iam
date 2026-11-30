@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
@@ -37,8 +38,9 @@ var ErrInvalidChallenge = errors.New("mfachallenge: invalid or expired challenge
 // Challenge 是令牌载荷。TenantID / UserID 由服务端写入，调用方不得信任客户端覆盖。
 // 刻意不存 origin：前端状态机已从 intent.sso 自持 origin，后端再存即第二真相源。
 type Challenge struct {
-	TenantID string `json:"tenant_id"`
-	UserID   string `json:"user_id"`
+	CredentialVersion int64  `json:"credential_version"`
+	TenantID          string `json:"tenant_id"`
+	UserID            string `json:"user_id"`
 	// Attempts 是本挑战已失败的验证次数，由服务端在重签时递增；客户端无法覆盖。
 	Attempts int `json:"attempts"`
 }
@@ -111,7 +113,7 @@ func (s *service) Issue(ctx context.Context, tenantID, userID string) (string, e
 	if tenantID == "" || userID == "" {
 		return "", response.NewAPIError(response.CodeValidation, "tenant and user are required", nil)
 	}
-	return s.issue(ctx, Challenge{TenantID: tenantID, UserID: userID})
+	return s.issue(ctx, Challenge{TenantID: tenantID, UserID: userID, CredentialVersion: domain.CredentialVersionFromContext(ctx)})
 }
 
 // Reissue 在 TOTP 验证失败后重签一个新 token，Attempts 为本次失败后的累计次数。

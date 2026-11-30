@@ -6,6 +6,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
 
@@ -102,7 +103,7 @@ func (s *GormSource) LoadRoleBindings(ctx context.Context, tenantID string) ([]i
 		return nil, err
 	}
 	var bindings []domain.RoleBinding
-	if err := scoped.Find(&bindings).Error; err != nil {
+	if err := membership.EffectiveBindings(scoped).Find(&bindings).Error; err != nil {
 		return nil, err
 	}
 	if len(bindings) == 0 {

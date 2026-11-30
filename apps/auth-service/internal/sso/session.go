@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -20,11 +22,12 @@ var (
 
 // Session 是 SSO 会话内容。
 type Session struct {
-	ID        string
-	TenantID  string
-	UserID    string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID                string
+	TenantID          string
+	UserID            string
+	CredentialVersion int64
+	CreatedAt         time.Time
+	ExpiresAt         time.Time
 }
 
 // Store 抽象 SSO Session 存储。
@@ -64,8 +67,13 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 	id := base64.RawURLEncoding.EncodeToString(buf)
 	now := time.Now().UTC()
 	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		return nil, err
+	}
 	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, ssoKey(tenantID, id), userID, ttl)
+	pipe.Set(ctx, ssoKey(tenantID, id), raw, ttl)
 	pipe.SAdd(ctx, userIndexKey(tenantID, userID), id)
 	pipe.Expire(ctx, userIndexKey(tenantID, userID), ttl+time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
@@ -75,14 +83,18 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 }
 
 func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Session, error) {
-	userID, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
 	if err == redis.Nil {
 		return nil, ErrNoSession
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &Session{ID: sessionID, TenantID: tenantID, UserID: userID}, nil
+	var session Session
+	if json.Unmarshal([]byte(raw), &session) != nil || session.TenantID != tenantID || session.ID != sessionID {
+		return nil, ErrNoSession
+	}
+	return &session, nil
 }
 
 func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
@@ -90,12 +102,15 @@ func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl 
 }
 
 func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionID string) error {
-	userID, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
 	if err != nil && err != redis.Nil {
 		return err
 	}
 	pipe := s.rdb.TxPipeline()
 	pipe.Del(ctx, ssoKey(tenantID, sessionID))
+	var session Session
+	_ = json.Unmarshal([]byte(raw), &session)
+	userID := session.UserID
 	if userID != "" {
 		pipe.SRem(ctx, userIndexKey(tenantID, userID), sessionID)
 	}
@@ -135,6 +150,7 @@ func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl t
 	id := fmt.Sprintf("sess_%d", len(s.sessions)+1)
 	now := time.Now().UTC()
 	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
 	s.sessions[ssoKey(tenantID, id)] = sess
 	key := tenantID + ":" + userID
 	if s.byUser[key] == nil {

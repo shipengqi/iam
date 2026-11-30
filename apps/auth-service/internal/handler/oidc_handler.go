@@ -173,7 +173,7 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	issued, err := r.sessionIss.Issue(ctx, ticket, result.User.ID, req.TLS != nil)
+	issued, err := r.sessionIss.Issue(ctx, ticket, result.User.ID, result.User.CredentialVersion, req.TLS != nil)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -322,6 +322,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			switch {
 			case err == nil && sess != nil:
 				userID = sess.UserID
+				authReq.CredentialVersion = sess.CredentialVersion
 				sessionID = cookie.Value
 				// 滑动续期
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)

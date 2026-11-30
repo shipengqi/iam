@@ -9,6 +9,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/redis/go-redis/v9"
 )
@@ -49,7 +50,21 @@ func TestE2EWebAuthnWithRealInfrastructure(t *testing.T) {
 	userID := "u_webauthn_e2e"
 	// 物理删：users 是 gorm.DeletedAt 软删，普通 Delete 会留下主键/phone 占用的
 	// 幽灵行，导致重复跑 E2E 时 Create 撞 users_pkey / idx_users_tenant_phone。
-	_ = gdb.Unscoped().Where("id = ?", userID).Delete(&domain.User{}).Error
+	cleanup := func() {
+		if err := gdb.Exec("DELETE FROM recovery_codes WHERE tenant_id = ? AND batch_id IN (SELECT id FROM recovery_batches WHERE tenant_id = ? AND user_id = ?)", "t_test", "t_test", userID).Error; err != nil {
+			t.Error("recovery fixture cleanup failed")
+		}
+		for _, table := range []string{"recovery_batches", "webauthn_credentials", "authenticators", "users"} {
+			field := "user_id"
+			if table == "users" {
+				field = "id"
+			}
+			if err := gdb.Exec("DELETE FROM "+table+" WHERE tenant_id = ? AND "+field+" = ?", "t_test", userID).Error; err != nil {
+				t.Errorf("%s fixture cleanup failed", table)
+			}
+		}
+	}
+	cleanup()
 	now := time.Now().UTC()
 	if err := gdb.Create(&domain.User{
 		ID: userID, TenantID: "t_test", Username: "webauthn-e2e", Phone: "13600000001",
@@ -58,7 +73,7 @@ func TestE2EWebAuthnWithRealInfrastructure(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	defer func() { _ = gdb.Unscoped().Where("id = ?", userID).Delete(&domain.User{}).Error }()
+	defer cleanup()
 
 	manager, err := NewManager(
 		Config{RPID: "localhost", RPDisplayName: "IAM E2E", RPOrigins: []string{"http://localhost:5173"}},
@@ -109,7 +124,9 @@ func TestE2EWebAuthnWithRealInfrastructure(t *testing.T) {
 	}
 
 	// 断言成功后可创建 SSO Session（与 HTTP 层一致）。
-	if _, err := sso.NewRedisStore(rdb).Create(ctx, "t_test", userID, time.Hour); err != nil {
+	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialstate.New(store))
+	defer sessions.DeleteUserSessions(ctx, "t_test", userID)
+	if _, err := sessions.Create(domain.WithCredentialVersion(ctx, user.CredentialVersion), "t_test", userID, time.Hour); err != nil {
 		t.Fatalf("create SSO session: %v", err)
 	}
 }

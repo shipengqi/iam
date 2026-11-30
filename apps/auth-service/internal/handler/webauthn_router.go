@@ -220,7 +220,7 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		return
 	}
 	// Passkey 认证成功后签发 SSO Session，与账密登录共用同一实现。
-	issued, err := r.sessionIss.Issue(req.Context(), ticket, u.ID, req.TLS != nil)
+	issued, err := r.sessionIss.Issue(req.Context(), ticket, u.ID, u.CredentialVersion, req.TLS != nil)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

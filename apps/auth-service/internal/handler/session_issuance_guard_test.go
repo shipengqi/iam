@@ -62,7 +62,7 @@ func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
 		if strings.Contains(text, `"iam_sso"`) {
 			offenders = append(offenders, rel+`: 使用 "iam_sso" 字面量（用 sessionissue.CookieName）`)
 		}
-		if reSessionCreate.MatchString(text) {
+		if reSessionCreate.MatchString(text) && rel != "../sso/versioned_store.go" {
 			offenders = append(offenders, rel+": 直接调用会话 Store.Create（用 Issuer.Issue）")
 		}
 		return nil

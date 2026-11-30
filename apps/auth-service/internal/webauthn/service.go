@@ -135,7 +135,7 @@ func (m *Manager) FinishRegistration(ctx context.Context, tenantID, userID, sess
 	if err := m.creds.Save(ctx, tenantID, userID, cred); err != nil {
 		return err
 	}
-	return m.users.SetMFAEnabled(ctx, tenantID, userID, true)
+	return nil
 }
 
 // BeginLogin 按用户标识生成断言选项。

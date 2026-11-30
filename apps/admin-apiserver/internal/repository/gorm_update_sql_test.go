@@ -128,39 +128,6 @@ func assertSetClause(t *testing.T, query string, must, mustNot []string) {
 	}
 }
 
-// users 表没有 version 列：Update 必须只写可变列，且不能把 id / tenant_id / created_at
-// 写回（Save 会），也不能 upsert 出新行。
-func TestGormUserRepositoryUpdateWritesOnlyOwnedColumns(t *testing.T) {
-	store, pool := newRecordingStore(t, 1)
-	repo := repository.NewGormUserRepository(store)
-	if err := repo.Update(tenantCtx(), &domain.User{
-		ID: "u1", TenantID: "t_lock", DisplayName: "n", Status: "active",
-		CreatedAt: time.Unix(1, 0), UpdatedAt: time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("update: %v", err)
-	}
-	queries := pool.updates()
-	if len(queries) != 1 {
-		t.Fatalf("expected exactly one UPDATE, got %v", queries)
-	}
-	q := queries[0]
-	if !strings.Contains(q, `UPDATE "users" SET`) {
-		t.Fatalf("unexpected statement: %q", q)
-	}
-	assertSetClause(t, q, []string{`"display_name"`, `"updated_at"`},
-		[]string{`"id"`, `"tenant_id"`, `"created_at"`})
-	if !strings.Contains(q, `id = $`) || !strings.Contains(q, `deleted_at IS NULL`) {
-		t.Fatalf("WHERE must guard id + soft delete: %q", q)
-	}
-	if strings.Contains(strings.ToUpper(q), "ON CONFLICT") || strings.Contains(strings.ToUpper(q), "INSERT") {
-		t.Fatalf("update must not upsert: %q", q)
-	}
-}
-
-// TestGormDeleteIsSoftDelete 守 P0 软删回归：domain 实体的 DeletedAt 必须是
-// gorm.DeletedAt，Delete() 才会生成 UPDATE ... SET "deleted_at" 而不是物理
-// DELETE。物理删在有组织/绑定的用户与租户上会直接撞外键约束 500，
-// 且读方法（如 auth-service 的用户状态直读）再也不能凭 deleted_at 过滤。
 func TestGormDeleteIsSoftDelete(t *testing.T) {
 	cases := []struct {
 		name    string

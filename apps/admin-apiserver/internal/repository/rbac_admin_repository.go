@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // RBACRepository 提供角色 / 权限点 / 绑定 / 角色-权限关联的租户级 CRUD。
@@ -127,7 +128,7 @@ func (r *GormRBACRepository) DeleteRole(ctx context.Context, id string) error {
 			Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("role_id = ?", id).Delete(&domain.RoleBinding{}).Error; err != nil {
+		if err := tx.Model(&domain.RoleBinding{}).Where("role_id = ? AND revoked_at IS NULL", id).Update("revoked_at", now).Error; err != nil {
 			return err
 		}
 		return tx.Where("role_id = ?", id).Delete(&domain.RolePermission{}).Error
@@ -206,7 +207,23 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 		b.ID = uuid.NewString()
 	}
 	b.CreatedAt = time.Now().UTC()
-	return s.Create(b).Error
+	return s.Transaction(func(tx *gorm.DB) error {
+		var user domain.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", b.UserID).Error; err != nil {
+			return err
+		}
+		if b.OrgID != "" {
+			var member domain.UserOrg
+			if err := tx.Where("user_id = ? AND org_id = ? AND ended_at IS NULL AND status = ?", b.UserID, b.OrgID, domain.MembershipActive).First(&member).Error; err != nil {
+				return err
+			}
+			b.MembershipID = &member.ID
+		} else {
+			b.MembershipID = nil
+		}
+		b.RevokedAt = nil
+		return tx.Create(b).Error
+	})
 }
 
 func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {
@@ -215,7 +232,7 @@ func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([
 		return nil, err
 	}
 	var out []domain.RoleBinding
-	q := s.Order("created_at DESC")
+	q := s.Where("revoked_at IS NULL").Order("created_at DESC")
 	if userID != "" {
 		q = q.Where("user_id = ?", userID)
 	}
@@ -230,7 +247,7 @@ func (r *GormRBACRepository) DeleteBinding(ctx context.Context, id string) error
 	if err != nil {
 		return err
 	}
-	return s.Where("id = ?", id).Delete(&domain.RoleBinding{}).Error
+	return s.Model(&domain.RoleBinding{}).Where("id = ? AND revoked_at IS NULL", id).Update("revoked_at", time.Now().UTC()).Error
 }
 
 // --- Role-Permission ---

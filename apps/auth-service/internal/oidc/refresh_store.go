@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
@@ -16,14 +18,15 @@ import (
 const DefaultRefreshTTL = 7 * 24 * time.Hour
 
 type refreshRecord struct {
-	UserID        string    `json:"user_id"`
-	TenantID      string    `json:"tenant_id"`
-	ClientID      string    `json:"client_id"`
-	SessionID     string    `json:"session_id"`
-	PolicyVersion int64     `json:"policy_version"`
-	IssuedAt      int64     `json:"issued_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	Used          bool      `json:"used,omitempty"`
+	UserID            string    `json:"user_id"`
+	TenantID          string    `json:"tenant_id"`
+	ClientID          string    `json:"client_id"`
+	SessionID         string    `json:"session_id"`
+	PolicyVersion     int64     `json:"policy_version"`
+	CredentialVersion int64     `json:"credential_version"`
+	IssuedAt          int64     `json:"issued_at"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	Used              bool      `json:"used,omitempty"`
 }
 
 // revocationReader 是 C3 撤销状态的读侧子集（duck typing，避免改 RevocationStore 接口）。
@@ -39,14 +42,24 @@ type revocationReader interface {
 // Rotate 读侧强制查询 IsRevoked 且 fail-closed（查询错误/未注入均 503），
 // 本 store 不再维护任何本地 family 标记，也不自己判「未撤销」。
 type RedisRefreshStore struct {
-	cred        onetime.Credential
-	revocation  platformcred.SubjectRevocation
-	revocations revocationReader
+	cred              onetime.Credential
+	revocation        platformcred.SubjectRevocation
+	revocations       revocationReader
+	credentialChecker credentialstate.Checker
 }
 
 // NewRefreshStore 是规范构造函数；revocations 生产必须注入，nil 时 Rotate fail-closed。
 func NewRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation, revocations revocationReader) *RedisRefreshStore {
 	return &RedisRefreshStore{cred: cred, revocation: revocation, revocations: revocations}
+}
+
+func NewVersionedRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation, revocations revocationReader, checker credentialstate.Checker) *RedisRefreshStore {
+	if checker == nil {
+		panic("oidc: credential checker required")
+	}
+	store := NewRefreshStore(cred, revocation, revocations)
+	store.credentialChecker = checker
+	return store
 }
 
 // NewRedisRefreshStore 是生产便捷构造：Redis backend + C3 写侧 + C3 读侧（同一个 RevocationStore）。
@@ -119,7 +132,8 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 		ttl = DefaultRefreshTTL
 	}
 	rec := refreshRecord{
-		UserID: userID, TenantID: tenantID, ClientID: clientID,
+		CredentialVersion: domain.CredentialVersionFromContext(ctx),
+		UserID:            userID, TenantID: tenantID, ClientID: clientID,
 		SessionID: sessionID, PolicyVersion: policyVersion,
 		IssuedAt: issuedAt, ExpiresAt: time.Now().Add(ttl), Used: false,
 	}
@@ -128,9 +142,9 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 
 // Rotate 校验旧 token 并轮换。
 // 顺序：原子消费 -> 过期判定 -> C3 marker 读侧强制查询（fail-closed）-> 重放检测 -> 轮换。
-func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion int64, err error) {
-	zero := func(e error) (string, string, string, string, string, int64, error) {
-		return "", "", "", "", "", 0, e
+func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error) {
+	zero := func(e error) (string, string, string, string, string, int64, int64, error) {
+		return "", "", "", "", "", 0, 0, e
 	}
 	if s == nil || s.cred == nil {
 		return zero(response.NewAPIError(response.CodeStateUnavailable, "refresh store not configured", nil))
@@ -146,6 +160,15 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	if rec.ExpiresAt.IsZero() || time.Now().After(rec.ExpiresAt) {
 		return zero(errRefreshTokenNotFound)
 	}
+	if s.credentialChecker != nil {
+		if err := s.credentialChecker.Check(ctx, rec.TenantID, rec.UserID, rec.CredentialVersion); err != nil {
+			if errors.Is(err, credentialstate.ErrInvalid) {
+				return zero(ErrRefreshInvalid)
+			}
+			return zero(err)
+		}
+	}
+	ctx = domain.WithCredentialVersion(ctx, rec.CredentialVersion)
 
 	// 撤销唯一真相源：C3 user marker。查询失败一律 503，绝不静默放行。
 	if s.revocations == nil {
@@ -198,7 +221,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 		rec.PolicyVersion, time.Now().Unix(), remaining); err != nil {
 		return zero(err)
 	}
-	return newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID, rec.PolicyVersion, nil
+	return newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID, rec.PolicyVersion, rec.CredentialVersion, nil
 }
 
 // Revoke 显式撤销单个 token：留下 used 标记，使后续 Rotate 走上重放路径。

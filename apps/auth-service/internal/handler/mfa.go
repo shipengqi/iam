@@ -42,6 +42,10 @@ func mfaError(err error) error {
 	case errors.Is(err, mfa.ErrInvalidCode):
 		return response.NewAPIError(response.CodeValidation, "invalid verification code", nil)
 	default:
+		var api *response.APIError
+		if errors.As(err, &api) {
+			return api
+		}
 		return response.NewAPIError(response.CodeInternal, "MFA verification failed", nil)
 	}
 }
@@ -150,7 +154,8 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 		}
 		retryToken, issueErr := r.challenges.Reissue(ctx, mfachallenge.Challenge{
 			TenantID: challenge.TenantID, UserID: challenge.UserID,
-			Attempts: challenge.Attempts + 1,
+			Attempts:          challenge.Attempts + 1,
+			CredentialVersion: challenge.CredentialVersion,
 		})
 		if issueErr != nil {
 			response.Fail(w, issueErr)
@@ -159,7 +164,7 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 		fail := mfaError(err)
 		if apiErr, ok := fail.(*response.APIError); ok {
 			apiErr.Details = map[string]any{
-				"mfa_token":    retryToken,
+				"mfa_token":     retryToken,
 				"attempts_left": mfachallenge.MaxAttempts - challenge.Attempts - 1,
 			}
 		}
@@ -167,7 +172,7 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 		return
 	}
 
-	issued, err := r.sessionIss.Issue(ctx, ticket, challenge.UserID, req.TLS != nil)
+	issued, err := r.sessionIss.Issue(ctx, ticket, challenge.UserID, challenge.CredentialVersion, req.TLS != nil)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -210,8 +215,38 @@ func (r *Router) enrollMfa(c *gin.Context) {
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
 	if err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA enrollment failed", nil))
+		response.Fail(w, mfaError(err))
 		return
 	}
 	response.OK(w, enrollment)
+}
+
+// Confirmation uses the same trusted session subject as enrollment. Restricted
+// first-login/recovery transactions are connected in C2.
+func (r *Router) confirmMfa(c *gin.Context) {
+	confirmer, ok := r.mfa.(interface {
+		Confirm(context.Context, string, string, string) error
+	})
+	if !ok || r.mfaSubject == nil {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil))
+		return
+	}
+	subject, err := r.mfaSubject.Resolve(c.Request, SubjectSessionOnly)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(c.Request, &in); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	ctx := domain.WithTenant(c.Request.Context(), subject.TenantID)
+	if err := confirmer.Confirm(ctx, subject.TenantID, subject.UserID, in.Code); err != nil {
+		response.Fail(c.Writer, mfaError(err))
+		return
+	}
+	response.OK(c.Writer, map[string]bool{"confirmed": true})
 }

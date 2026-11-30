@@ -110,15 +110,23 @@ func (in Issued) Cookie() http.Cookie { return *in.cookie }
 //
 // 契约：userID 必须已经过该租户域的解析（登录校验、挑战归属比对、联邦身份解析），
 // 本模块不做用户-租户归属校验，因为它只看见「已准入的租户」与「一个用户 ID」。
-func (i *Issuer) Issue(ctx context.Context, ticket Ticket, userID string, secure bool) (Issued, error) {
+func (i *Issuer) Issue(ctx context.Context, ticket Ticket, userID string, credentialVersion int64, secure bool) (Issued, error) {
 	if !ticket.admitted {
 		// 只有拼装 Ticket 字面量才可能走到这里；fail-closed，绝不用默认租户签发。
 		return Issued{}, response.NewAPIError(response.CodeInternal,
 			"sessionissue: ticket was not admitted", nil)
 	}
+	if credentialVersion <= 0 {
+		return Issued{}, response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
+	}
+	ctx = domain.WithCredentialVersion(ctx, credentialVersion)
 	session, err := i.sessions.Create(ctx, ticket.tenantID, userID, time.Duration(ticket.ttl)*time.Second)
 	if err != nil {
 		// 存储错误细节只留在服务端日志语义里，不进客户端响应（旧实现会带出 dial tcp 等内网信息）。
+		var api *response.APIError
+		if errors.As(err, &api) && api.Code == response.CodeUnauthorized {
+			return Issued{}, api
+		}
 		return Issued{}, response.NewAPIError(response.CodeStateUnavailable,
 			"SSO session store temporarily unavailable", nil)
 	}

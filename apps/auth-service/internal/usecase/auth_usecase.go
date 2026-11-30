@@ -171,8 +171,8 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 密码正确但需强制 MFA：签发一次性挑战并中止登录。
 	// 绝不签发 access/refresh token、不保存 refresh token、不建会话；
 	// Issue 的任何错误（400/503）原样上抛，fail-closed。
-	if u.challenges != nil && (user.MFAEnabled || cfg.Auth.RequireMFA) {
-		token, err := u.challenges.Issue(ctx, tenantID(ctx), user.ID)
+	if u.challenges != nil && (user.MFARequired || cfg.Auth.RequireMFA) {
+		token, err := u.challenges.Issue(domain.WithCredentialVersion(ctx, user.CredentialVersion), tenantID(ctx), user.ID)
 		if err != nil {
 			return nil, err
 		}

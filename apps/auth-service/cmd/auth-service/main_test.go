@@ -22,7 +22,9 @@ func TestOIDCProductionUsesRedisCredential(t *testing.T) {
 	for _, required := range []string{
 		"onetime.New(onetime.NewRedisBackend(rdb)",
 		"oidc.NewCodeStore(one)",
-		"oidc.NewRefreshStore(one, credRevocation, revocations)",
+		"oidc.NewVersionedKeyManager(issuer, credentialStates)",
+		"sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)",
+		"oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)",
 	} {
 		if !strings.Contains(src, required) {
 			t.Fatalf("production assembly missing %q", required)

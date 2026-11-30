@@ -113,7 +113,7 @@ func TestFederationIssuedCookieCarriesAdmittedTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	issued, err := svc.sessionIss.Issue(ctx, ticket, "u_test", true)
+	issued, err := svc.sessionIss.Issue(ctx, ticket, "u_test", 1, true)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}

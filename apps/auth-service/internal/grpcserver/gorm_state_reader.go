@@ -5,6 +5,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 )
 
 const userStatusActive = "active"
@@ -84,7 +85,7 @@ func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID str
 		return nil, err
 	}
 	var bindings []domain.RoleBinding
-	if err := scoped.Where("user_id = ?", userID).Find(&bindings).Error; err != nil {
+	if err := membership.EffectiveBindings(scoped).Where("user_id = ?", userID).Find(&bindings).Error; err != nil {
 		return nil, err
 	}
 	if len(bindings) == 0 {

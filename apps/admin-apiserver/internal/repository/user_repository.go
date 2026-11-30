@@ -23,4 +23,6 @@ type UserRepository interface {
 	// SetOrgs 替换用户的组织关联。
 	SetOrgs(ctx context.Context, userID string, bindings []domain.UserOrg) error
 	GetOrgs(ctx context.Context, userID string) ([]domain.UserOrg, error)
+	SetMembershipStatus(ctx context.Context, userID, id, status string) error
+	MembershipHistory(ctx context.Context, userID string) ([]domain.UserOrg, error)
 }

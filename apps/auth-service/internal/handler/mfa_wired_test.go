@@ -12,8 +12,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -71,6 +71,11 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	confirm := doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/confirm", `{"code":"`+code+`"}`, "t_1", sess.ID)
+	if confirm.Code != http.StatusOK {
+		t.Fatalf("confirmation status=%d", confirm.Code)
+	}
+	code, _ = totp.GenerateCode(env.Data.Secret, time.Now().Add(30*time.Second))
 	// 3) 校验：同一个会话下的动态码必须通过。
 	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"`+code+`"}`, "t_1", sess.ID)
 	if w.Code != http.StatusOK {

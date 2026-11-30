@@ -94,9 +94,9 @@ func assertNeedsMFA(t *testing.T, result *usecase.LoginResult, err error) string
 	return token
 }
 
-func TestLoginMFAEnabledReturnsNeedsMFA(t *testing.T) {
+func TestLoginMFARequiredReturnsNeedsMFA(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	recorder := &recordingChallengeStore{inner: mfachallenge.NewMemoryStore()}
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), recorder)
 
@@ -142,7 +142,7 @@ func TestLoginWithoutMFAKeepsOldBehavior(t *testing.T) {
 
 func TestLoginChallengeIssueErrorPropagates(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	boom := response.NewAPIError(response.CodeStateUnavailable, "challenge store down", nil)
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), &failingChallengeStore{err: boom})
 
@@ -158,7 +158,7 @@ func TestLoginChallengeIssueErrorPropagates(t *testing.T) {
 
 func TestLoginWrongPasswordDoesNotIssueChallenge(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	recorder := &recordingChallengeStore{inner: mfachallenge.NewMemoryStore()}
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), recorder)
 
@@ -174,7 +174,7 @@ func TestLoginWrongPasswordDoesNotIssueChallenge(t *testing.T) {
 
 func TestLoginWithoutChallengeStoreKeepsOldBehavior(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), nil)
 
 	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})

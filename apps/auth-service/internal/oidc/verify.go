@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
@@ -82,6 +83,10 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 		}
 	}
 	var pv float64
+	var cv float64
+	if err := tok.Get("cv", &cv); err == nil {
+		claims.CredentialVersion = int64(cv)
+	}
 	if err := tok.Get("pv", &pv); err == nil {
 		claims.PolicyVersion = int64(pv)
 	}
@@ -100,6 +105,13 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 
 	if claims.Expires < time.Now().Unix() {
 		return TokenClaims{}, errors.New("oidc: token expired")
+	}
+	if err := m.CheckGeneration(ctx, claims.TenantID, claims.Subject, claims.CredentialVersion); err != nil {
+		var api *response.APIError
+		if errors.As(err, &api) && api.Code == response.CodeStateUnavailable {
+			return TokenClaims{}, ErrRevocationUnavailable
+		}
+		return TokenClaims{}, ErrTokenRevoked
 	}
 	if m.revocations != nil {
 		revoked, err := m.revocations.IsRevoked(ctx, claims)

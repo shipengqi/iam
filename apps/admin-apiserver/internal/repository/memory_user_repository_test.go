@@ -98,7 +98,7 @@ func TestMemoryUserSetOrgsAndListByOrg(t *testing.T) {
 
 	bindings := []domain.UserOrg{
 		{TenantID: "t_1", UserID: "u1", OrgID: "org_rd", IsPrimary: true},
-		{TenantID: "t_1", UserID: "u2", OrgID: "org_rd", IsPrimary: false},
+		{TenantID: "t_1", UserID: "u2", OrgID: "org_rd", IsPrimary: true},
 	}
 	r.SetOrgs(ctx, "u1", bindings[:1])
 	r.SetOrgs(ctx, "u2", bindings[1:])

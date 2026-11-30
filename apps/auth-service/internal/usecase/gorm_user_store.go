@@ -19,20 +19,28 @@ func NewGormUserStore(store *db.Store) *GormUserStore {
 
 func (s *GormUserStore) GetByID(ctx context.Context, id string) (*domain.User, error) {
 	scoped, err := db.QueryTenant(ctx, s.store)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	var u domain.User
 	err = scoped.First(&u, "id = ?", id).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) { return nil, errNotFound }
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errNotFound
+	}
 	return &u, err
 }
 
 func (s *GormUserStore) getBy(ctx context.Context, field, value string) (*domain.User, error) {
 	scoped, err := db.QueryTenant(ctx, s.store)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	var u domain.User
 	// field 由内部固定传入，不接受用户输入。
 	err = scoped.Where(field+" = ? AND deleted_at IS NULL", value).First(&u).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) { return nil, errNotFound }
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errNotFound
+	}
 	return &u, err
 }
 
@@ -47,7 +55,9 @@ func (s *GormUserStore) GetByUsername(ctx context.Context, v string) (*domain.Us
 }
 func (s *GormUserStore) existsBy(ctx context.Context, field, value string) (bool, error) {
 	scoped, err := db.QueryTenant(ctx, s.store)
-	if err != nil { return false, err }
+	if err != nil {
+		return false, err
+	}
 	var count int64
 	err = scoped.Model(&domain.User{}).Where(field+" = ? AND deleted_at IS NULL", value).Count(&count).Error
 	return count > 0, err
@@ -60,7 +70,9 @@ func (s *GormUserStore) ExistsByEmail(ctx context.Context, v string) (bool, erro
 }
 func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 	scoped, err := db.QueryTenant(ctx, s.store)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	return scoped.Create(u).Error
 }
 
@@ -70,11 +82,14 @@ func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 // 读到的旧版本仍会通过 CAS，改密与资料修改的并发覆盖就检测不到。
 func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
 	scoped, err := db.QueryTenant(ctx, s.store)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
 		Updates(map[string]any{
-			"password_hash": passwordHash,
-			"version":       gorm.Expr("version + 1"),
+			"password_hash":      passwordHash,
+			"version":            gorm.Expr("version + 1"),
+			"credential_version": gorm.Expr("credential_version + 1"),
 		})
 	if result.Error != nil {
 		return result.Error

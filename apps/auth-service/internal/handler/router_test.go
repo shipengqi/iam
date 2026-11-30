@@ -31,43 +31,66 @@ func newMemStore() *memStore {
 }
 
 func (s *memStore) add(u *domain.User) {
+	if u.CredentialVersion == 0 {
+		u.CredentialVersion = 1
+	}
 	s.byID[u.ID] = u
-	if u.Phone != "" { s.byPhone[u.Phone] = u }
-	if u.Email != "" { s.byEmail[u.Email] = u }
-	if u.Username != "" { s.byName[u.Username] = u }
+	if u.Phone != "" {
+		s.byPhone[u.Phone] = u
+	}
+	if u.Email != "" {
+		s.byEmail[u.Email] = u
+	}
+	if u.Username != "" {
+		s.byName[u.Username] = u
+	}
 }
 func (s *memStore) GetByPhone(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byPhone[v]; ok { return u, nil }
+	if u, ok := s.byPhone[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memStore) GetByEmail(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byEmail[v]; ok { return u, nil }
+	if u, ok := s.byEmail[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memStore) GetByUsername(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byName[v]; ok { return u, nil }
+	if u, ok := s.byName[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memStore) GetByID(ctx context.Context, v string) (*domain.User, error) {
-	if u, ok := s.byID[v]; ok { return u, nil }
+	if u, ok := s.byID[v]; ok {
+		return u, nil
+	}
 	return nil, errNotFound
 }
 func (s *memStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
-	_, ok := s.byPhone[v]; return ok, nil
+	_, ok := s.byPhone[v]
+	return ok, nil
 }
 func (s *memStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
-	_, ok := s.byEmail[v]; return ok, nil
+	_, ok := s.byEmail[v]
+	return ok, nil
 }
 func (s *memStore) Create(ctx context.Context, u *domain.User) error { s.add(u); return nil }
 func (s *memStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
 	u, ok := s.byID[userID]
-	if !ok { return errNotFound }
+	if !ok {
+		return errNotFound
+	}
 	u.PasswordHash = passwordHash
 	return nil
 }
 
 var errNotFound = &nf{}
+
 type nf struct{}
+
 func (*nf) Error() string { return "not found" }
 
 func newTestRouter(store *memStore) *handler.Router {
@@ -80,10 +103,16 @@ func newTestRouter(store *memStore) *handler.Router {
 func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader *bytes.Reader
-	if body == "" { reader = bytes.NewReader(nil) } else { reader = bytes.NewReader([]byte(body)) }
+	if body == "" {
+		reader = bytes.NewReader(nil)
+	} else {
+		reader = bytes.NewReader([]byte(body))
+	}
 	req := httptest.NewRequest(method, path, reader)
 	req.Header.Set("Content-Type", "application/json")
-	if tenant != "" { req.Header.Set("X-Tenant-ID", tenant) }
+	if tenant != "" {
+		req.Header.Set("X-Tenant-ID", tenant)
+	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w
@@ -106,9 +135,13 @@ func TestLoginEndpointSuccess(t *testing.T) {
 	}
 	var env response.Envelope
 	_ = json.Unmarshal(w.Body.Bytes(), &env)
-	if !env.Success { t.Fatalf("success false: %s", w.Body.String()) }
+	if !env.Success {
+		t.Fatalf("success false: %s", w.Body.String())
+	}
 	data := env.Data.(map[string]any)
-	if data["user_id"] != "u1" { t.Fatalf("data = %v", data) }
+	if data["user_id"] != "u1" {
+		t.Fatalf("data = %v", data)
+	}
 }
 
 func TestLoginEndpointWrongPassword(t *testing.T) {

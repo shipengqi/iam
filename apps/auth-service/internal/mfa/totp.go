@@ -27,43 +27,25 @@ type Enrollment struct {
 // Manager 管理 MFA 注册、校验与解绑。
 type Manager struct {
 	issuer string
-	store  SecretStore
-	flags  MFAFlagStore
+	store  LifecycleStore
 }
 
-// SecretStore 抽象 MFA 密钥存储（生产用 Redis，测试用内存）。
+// SecretStore 保存长期认证器和恢复批次。生产使用加密数据库，内存仅供测试。
 type SecretStore interface {
 	Save(ctx context.Context, tenantID, userID, secret string, recoveryCodes []string) error
 	Get(ctx context.Context, tenantID, userID string) (secret string, err error)
 	// ConsumeRecoveryCode 消费一个恢复码（一次性），返回是否成功。
 	// 冲突耗尽/存储不可用由 error 表达，绝不返回 (false, nil) 伪装成「码不存在」。
 	ConsumeRecoveryCode(ctx context.Context, tenantID, userID, code string) (bool, error)
-	// Delete 清除用户的 TOTP 密钥（解绑/重置）。恢复码 key 因代际失配不可达，
-	// 由 TTL 自然清理，无需逐个删除。
+	// Delete 原子撤销 TOTP 及其恢复批次，保留用户 MFA 要求和历史。
 	Delete(ctx context.Context, tenantID, userID string) error
 }
 
-// MFAFlagStore 是用户 mfa_enabled 标志的写入 port（生产由 webauthn.GormUserStore 满足）。
-// 解绑必须同时「清 secret」与「关标志」，顺序由 Manager.Disable 统一编排。
-type MFAFlagStore interface {
-	SetMFAEnabled(ctx context.Context, tenantID, userID string, enabled bool) error
-}
-
-// Option 用于在不破坏既有两参构造的前提下注入可选依赖。
-type Option func(*Manager)
-
-// WithMFAFlagStore 注入 mfa_enabled 标志写入端；未注入时 Disable 拒绝执行，
-// 避免出现「secret 已删但标志仍为 true」的半状态。
-func WithMFAFlagStore(store MFAFlagStore) Option {
-	return func(m *Manager) { m.flags = store }
-}
-
-func NewManager(issuer string, store SecretStore, opts ...Option) *Manager {
-	m := &Manager{issuer: issuer, store: store}
-	for _, opt := range opts {
-		opt(m)
+func NewManager(issuer string, store LifecycleStore) *Manager {
+	if store == nil {
+		panic("mfa: lifecycle store is required")
 	}
-	return m
+	return &Manager{issuer: issuer, store: store}
 }
 
 // Enroll 为用户生成 TOTP 密钥与恢复码。
@@ -78,7 +60,7 @@ func (m *Manager) Enroll(ctx context.Context, tenantID, userID, accountName stri
 	if err != nil {
 		return nil, err
 	}
-	codes, err := generateRecoveryCodes(8)
+	codes, err := generateRecoveryCodes(10)
 	if err != nil {
 		return nil, err
 	}
@@ -94,16 +76,12 @@ func (m *Manager) Enroll(ctx context.Context, tenantID, userID, accountName stri
 // Verify 校验 TOTP 码或恢复码。
 // 恢复码直接交给 store 原子消费：不再「拉全部码再本地比对」，消除 TOCTOU。
 func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) error {
-	secret, err := m.store.Get(ctx, tenantID, userID)
+	code = strings.TrimSpace(code)
+	valid, err := m.store.VerifyTOTP(ctx, tenantID, userID, code, false)
 	if err != nil {
 		return err
 	}
-	if secret == "" {
-		return ErrNotEnrolled
-	}
-	code = strings.TrimSpace(code)
-	// TOTP 校验（允许前后各 1 个时间窗口，共 ±30s）
-	if totp.Validate(code, secret) {
+	if valid {
 		return nil
 	}
 	// 恢复码校验（一次性）；ConsumeRecoveryCode 的四态已区分「码不存在」与系统错误。
@@ -117,39 +95,35 @@ func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) err
 	return ErrInvalidCode
 }
 
-// Disable 解绑 MFA：先关闭 mfa_enabled 标志，再删 TOTP 密钥。
-//
-// 顺序不可颠倒，必须选「安全退化方向」：失败时宁可留下可被重新 enrol 的旧 secret，
-// 也不能留下「标志仍为 true 却已无 secret」的死锁（用户既验证不了也无法自助重绑）。
-//   - 关标志失败 → 直接返回错误，secret 保留，用户仍可重新 enrol；
-//   - 关标志成功、删 secret 失败 → 返回错误，但用户已不在 MFA 强制侧，可自助
-//     重新 enrol；残留旧 secret 会在 Enroll 时被覆盖，不会锁死用户。
-//
-// 反过来「先删 secret 再关标志」会在标志写失败时把用户锁在 MFA 外。
+// Disable revokes the authenticator and batch atomically; MFA requirements remain.
 func (m *Manager) Disable(ctx context.Context, tenantID, userID string) error {
 	if m.store == nil {
 		return errors.New("mfa: secret store not configured")
 	}
-	if m.flags == nil {
-		// 没有标志写入端就无从保证「解绑」完整：宁可拒绝，也不动 secret。
-		return errors.New("mfa: mfa flag store not configured")
-	}
-	if err := m.flags.SetMFAEnabled(ctx, tenantID, userID, false); err != nil {
+	return m.store.Delete(ctx, tenantID, userID)
+}
+
+func (m *Manager) Confirm(ctx context.Context, tenantID, userID, code string) error {
+	ok, err := m.store.VerifyTOTP(ctx, tenantID, userID, code, true)
+	if err != nil {
 		return err
 	}
-	return m.store.Delete(ctx, tenantID, userID)
+	if !ok {
+		return ErrInvalidCode
+	}
+	return nil
 }
 
 func generateRecoveryCodes(n int) ([]string, error) {
 	codes := make([]string, 0, n)
 	for i := 0; i < n; i++ {
-		buf := make([]byte, 8)
+		buf := make([]byte, 16)
 		if _, err := rand.Read(buf); err != nil {
 			return nil, err
 		}
-		// 格式化为 XXXX-XXXX，便于用户输入
+		// 分组只改变展示，不截断任何随机字节。
 		h := strings.ToUpper(hex.EncodeToString(buf))
-		codes = append(codes, h[:4]+"-"+h[4:8])
+		codes = append(codes, h[:8]+"-"+h[8:16]+"-"+h[16:24]+"-"+h[24:])
 	}
 	return codes, nil
 }

@@ -1,0 +1,69 @@
+package handler_test
+
+import (
+	"encoding/json"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/pquerna/otp/totp"
+	"github.com/redis/go-redis/v9"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	database := db.New(gdb)
+	addr := os.Getenv("B1_REDIS_ADDR")
+	if addr == "" {
+		t.Fatal("B1 Redis required")
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: addr})
+	defer rdb.Close()
+	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialstate.New(database))
+	session, err := sessions.Create(domain.WithCredentialVersion(ctx, 1), tid, uid, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessions.DeleteUserSessions(ctx, tid, uid)
+	store, err := mfa.NewGormSecretStore(database, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := handler.NewRouter(nil, captcha.NewGenerator(), captcha.NewMemoryStore(), ratelimit.NewNoop())
+	router.SetMFA(mfa.NewManager("IAM", store), handler.NewMFASubject(sessions))
+	result := doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/enroll", "{}", tid, session.ID)
+	if result.Code != http.StatusOK {
+		t.Fatalf("enroll status=%d", result.Code)
+	}
+	var body struct {
+		Data mfa.Enrollment `json:"data"`
+	}
+	if err := json.Unmarshal(result.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := totp.GenerateCode(body.Data.Secret, time.Now())
+	payload, _ := json.Marshal(map[string]string{"code": code})
+	result = doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/confirm", string(payload), tid, session.ID)
+	if result.Code != http.StatusOK {
+		t.Fatalf("confirm status=%d", result.Code)
+	}
+	if _, err := sessions.Get(ctx, tid, session.ID); err == nil {
+		t.Fatal("old session survived credential generation change")
+	}
+	var user domain.User
+	if err := gdb.First(&user, "id = ?", uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if user.CredentialVersion != 2 || !user.MFARequired || !user.MFAEnabled {
+		t.Fatal("confirmation did not commit factor and generation together")
+	}
+}

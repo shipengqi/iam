@@ -25,6 +25,7 @@ func TestRecoveryCodeFourStateMapping(t *testing.T) {
 	if err := store.Save(ctx, "t1", "u1", "SECRET", []string{"rc-1", "rc-2"}); err != nil {
 		t.Fatal(err)
 	}
+	store.confirmed[secretKey("t1", "u1")] = true
 	if ok, err := store.ConsumeRecoveryCode(ctx, "t1", "u1", "rc-1"); !ok || err != nil {
 		t.Fatalf("consume = %v/%v, want true,nil", ok, err)
 	}
@@ -50,6 +51,7 @@ func TestRecoveryCodeConflictNeverReturnsFalseNil(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s enroll: %v", name, err)
 		}
+		store.confirmed[secretKey("t1", "u1")] = true
 		err = mgr.Verify(ctx, "t1", "u1", enroll.RecoveryCodes[0])
 		if err == nil || errors.Is(err, ErrInvalidCode) {
 			t.Fatalf("%s: system error must not look like invalid/missing code, got %v", name, err)

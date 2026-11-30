@@ -51,7 +51,7 @@ func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider)
 	}
 	return NewService(
 		&fakeProviderStore{providers: providers}, NewMemoryStateStore(),
-		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active"}},
+		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}},
 		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
 	)
 }

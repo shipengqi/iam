@@ -27,7 +27,7 @@ type recordingResolver struct {
 
 func (r *recordingResolver) Resolve(_ context.Context, _, _ string, ident *domain.FederatedIdentity, _ domain.IdPConfig) (*domain.User, error) {
 	r.ident = ident
-	return &domain.User{ID: "u_test", Status: "active"}, nil
+	return &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, nil
 }
 
 func newSocialTestService(t *testing.T, providers map[string]*domain.IdentityProvider, resolver UserResolver) *Service {

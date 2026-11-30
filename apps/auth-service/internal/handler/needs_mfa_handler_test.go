@@ -59,7 +59,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	t.Helper()
 	users := newMemStore()
 	u := addUser(users, "13800000001", "Str0ng!Pass")
-	u.MFAEnabled = mfaEnabled
+	u.MFARequired = mfaEnabled
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	cfg := domain.DefaultTenantConfig()
@@ -101,6 +101,10 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 			t.Fatal(err)
 		}
 		f.secret = enrollment.Secret
+		confirmCode, _ := totp.GenerateCode(enrollment.Secret, time.Now().Add(-30*time.Second))
+		if err := manager.Confirm(context.Background(), "t_1", "u1", confirmCode); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return f
 }

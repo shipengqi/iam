@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"net"
@@ -34,6 +35,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -84,7 +86,8 @@ func main() {
 
 	// 撤销状态存 Redis：jti 单点撤销 + sid/user 级撤销时间点，多实例共享。
 	revocations := oidc.NewRedisRevocationStore(rdb)
-	sessionStore := sso.NewRedisStore(rdb)
+	credentialStates := credentialstate.New(store)
+	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
 	// 会话签发深模块：准入 + SSO 开关 + TTL + Cookie 属性 + 失败语义的唯一实现。
 	// 五个登录入口共用同一个实例；构造失败即启动失败，不存在「未注入则放行」的降级路径。
 	sessionIss, err := sessionissue.New(admission, sessionStore)
@@ -98,7 +101,7 @@ func main() {
 
 	// OIDC Provider：JWT 密钥环 + 授权码流程。授权码与 refresh token 生产均走 Redis backend。
 	issuer := env("AUTH_ISSUER", "http://localhost"+addr)
-	keys := oidc.NewKeyManager(issuer)
+	keys := oidc.NewVersionedKeyManager(issuer, credentialStates)
 	// 签名密钥从 DB 加载（多实例共享同一把 active key），缺失时才生成并持久化。
 	// 这是 auth-service 水平扩展的前提：各副本签发/验签必须使用相同密钥。
 	keyStore := oidc.NewGormKeyStore(store)
@@ -112,7 +115,7 @@ func main() {
 	}
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	// 企业定制 claims 与准入判定共用同一条 seam：签发前必须先准入。
-	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewRefreshStore(one, credRevocation, revocations), keys, admission)
+	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates), keys, admission)
 	keys.SetRevocationStore(revocations)
 
 	// 敏感端点限流：计数器存 Redis（多实例共享），阈值可经 env 覆盖。
@@ -156,8 +159,18 @@ func main() {
 	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
 		mailer, admission, credRevocation, os.Getenv("PAGES_BASE_URL"))
 	authRouter.SetPasswordReset(resetSvc)
-	// MFA：TOTP/恢复码绑定与校验，密钥存 Redis 跨实例共享。
-	mfaManager := mfa.NewManager(issuer, mfa.NewRedisSecretStore(rdb))
+	// MFA 长期凭据必须加密持久化，缺少密钥是启动装配错误。
+	mfaKey, keyErr := base64.StdEncoding.DecodeString(os.Getenv("MFA_ENCRYPTION_KEY"))
+	if keyErr != nil || len(mfaKey) != 32 {
+		logger.Error("MFA_ENCRYPTION_KEY must encode 32 bytes")
+		os.Exit(1)
+	}
+	mfaStore, err := mfa.NewGormSecretStore(store, mfaKey)
+	if err != nil {
+		logger.Error("init MFA store failed", "error", err)
+		os.Exit(1)
+	}
+	mfaManager := mfa.NewManager(issuer, mfaStore)
 	authRouter.SetMFA(mfaManager, handler.NewMFASubject(sessionStore))
 
 	// 双模式验证码：租户 AuthPolicy.CaptchaMode 决定默认模式（image/behavior）。
