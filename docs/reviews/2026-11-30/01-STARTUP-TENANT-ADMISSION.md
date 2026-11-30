@@ -1,6 +1,6 @@
 # 01：启动、租户准入与错误语义
 
-范围：P0-01、P1-03、P1-08、N11。证据 E1/E2/V。状态：P0-01 已修复并完成 A1 指定验收（[证据](evidence/A1-verification-7e7b41c.md)）；P1-03、P1-08、N11 仍待实现/验证。
+范围：P0-01、P1-03、P1-08、N11。证据 E1/E2/V。状态：P0-01 已完成 A1 验收（[证据](evidence/A1-verification-7e7b41c.md)）；P1-03、P1-08、N11 已完成 A2 边界内验收（[证据](evidence/A2-verification-6f0defd.md)）。B1～G 未因此完成。
 
 ## 1. 应当成立的链路
 
@@ -57,6 +57,8 @@ RPC 连接失败和 STATE_UNAVAILABLE 被输出为 HTTP 401。SDK 将 401 用作
 建议统一映射：无效/过期凭据为 401，已认证主体无权限为 403，无法确认状态/上游故障为 503。HTTP introspect、管理中间件、RPC 业务 error_code、SDK 处理需一致。保留“拒绝访问”，同时明确到底应重新登录还是等待恢复。
 
 GetSession 也要检查：server.go:278 将 Redis 查询错误与会话不存在都折叠为 Active=false，未带 STATE_UNAVAILABLE。这是同一错误分类问题，应纳入故障验收。
+
+**2026-11-30 A2 结果**：租户生命周期状态进入 `TenantSnapshot`，`Service` 对不存在/删除/停用/跨区/故障返回独立机器码；状态变更与软删除递增 `policy_version`，旧缓存不再继续放行。限流器改为路由注册前必需依赖，正式 login 第 11 次请求返回 429；admin middleware 与 `GetSession` 按 401/403/503 分类，不再把上游故障当凭据失效。gRPC listen/target 已拆成 `AUTH_GRPC_LISTEN_ADDR` / `AUTH_GRPC_TARGET`，开发配置不保留旧变量兼容。详见 [A2 证据](evidence/A2-verification-6f0defd.md)。平台治理目标租户的独立身份域校验仍留待 B2/D2。
 
 ## 6. 远端验收
 

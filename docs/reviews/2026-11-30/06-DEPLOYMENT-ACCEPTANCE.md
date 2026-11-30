@@ -10,7 +10,7 @@
 
 | 当前断点 | 影响 | 建议 |
 |---|---|---|
-| AUTH_GRPC_ADDR 同时作为 auth 监听地址和 admin 拨号目标 | Chart 将 :18090 注入两个独立 Pod，admin 无法找到 auth | 分开 listen 与 target；目标使用 auth Service DNS |
+| AUTH_GRPC_ADDR 同时作为 auth 监听地址和 admin 拨号目标 | Chart 将 :18090 注入两个独立 Pod，admin 无法找到 auth | A2 已拆成 AUTH_GRPC_LISTEN_ADDR / AUTH_GRPC_TARGET，开发配置移除旧变量；Chart target 使用 auth Service DNS（[证据](evidence/A2-verification-6f0defd.md)） |
 | 样例配置 MQ_URL，实际读取 RABBITMQ_URL | 修改样例不改变实际目标，可能仍拨 localhost | 配置名与代码消费一一核对 |
 | pages 静态 Nginx 不代理 /api，UI 默认同源读配置 | 页面加载后无法读取真实认证配置 | 明确代理或受控的前端运行配置 |
 | Chart 缺完整 CORS、pages 地址、console 发布配置 | 域名拆分后登录/回调/数据加载失败 | 给出一个真正闭环的部署 profile |

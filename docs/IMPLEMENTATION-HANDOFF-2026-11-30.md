@@ -260,3 +260,18 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 新增决策及理由：db.BindTenant 成为唯一租户绑定判定（缺失绑定、相同复用、冲突拒绝、系统豁免拒绝）；Snapshot 与 RPC 入口在可信边界绑定，GormSource/QueryTenant 隔离检查保留；GormStateReader 不再无条件覆盖 context。这样让启动、冷加载、重载与消息回调共享同一规则，不以删除隔离防线换取启动成功。
 下一批与第一条待执行动作：A2 准入生命周期、错误码映射与限流装配。先读报告 01 的 §3～§5 和专题 06，按真实入口补租户不存在/停用、503 与 401 分离、限流在路由前装配的回归用例，再修改业务代码；不要以 A1 通过推断完整登录或组织隔离已成立。
 ~~~
+
+**当前续接点（2026-11-30 16:30 GMT+8）**
+
+~~~text
+接手/结束日期：2026-11-30 接续，同日完成 A2；本机 16:07–16:30 GMT+8。
+本机分支与提交，未提交修改：implementation/2026-11-30；A2 提交 d0112df（主体）、1c4a02a/00f06d3（限流测试 identity 修正）、6f0defd（gRPC listen/target 分离并移除旧变量兼容）。本轮文档更新尚未提交；未跟踪项仍为 .codegraph/、.ignore、.workbuddy-ai/、graft/，原样保留。
+远端同步提交/文件摘要，已构建二进制：最终 37 个变更文件逐项 SHA-256 与 6f0defd 一致；同步前与基线一致，无远端独立改动。/opt/iam-dev/bin/{auth-service,admin-apiserver,worker} 已重建（build 退出码 0）。远端 runtime.env 已移除 AUTH_GRPC_ADDR，写入 AUTH_GRPC_LISTEN_ADDR / AUTH_GRPC_TARGET。
+本批问题/用例编号与完成范围：P1-03、P1-08、N11 与 06 配置分离。正式二进制带种子启动，HTTP/gRPC 就绪；停用租户 login 返回 403 TENANT_DISABLED；正式 login 默认阈值 10，第 11 次请求 429；真库/真 Redis 下生命周期、删除权威拒绝、路由限流注册、共享计数、401/403/503 映射、GetSession Redis 故障、状态变更版本递增均通过。报告 01 的 B04～B07 在本批边界内完成；平台治理目标租户的独立身份域校验留待 B2/D2。
+已执行命令、结果及证据目录：本机 make test 与 go vet 通过；远端 iam-dev build、五组指定 go test（退出码均 0）、timeout 启动与 HTTP/RPC 探测通过。证据见 docs/reviews/2026-11-30/evidence/A2-verification-6f0defd.md，远端原始日志在 /opt/iam-dev/logs/implementation/A2-verify-00f06d3/。
+迁移在 iam / iam_verify / MySQL 的实际状态：iam 与 iam_verify 各 14 条 PostgreSQL 迁移；本批未新增 schema；MySQL profile 仍未启动/未验证。A2 租户夹具在两库剩余 0。
+正在运行的进程、故障开关及需恢复事项：基础服务容器 healthy；auth 已由 timeout 正常停止，admin/worker 未运行；无故障开关，无需恢复。
+失败/跳过及原因：限流集成测试首次因 X-Forwarded-For 非合法 IP/identity 冲突误判，已改为合法测试 IP 并清理同 key 后复跑通过；指定用例最终无跳过。浏览器登录、真实 IdP、MySQL/Kafka、多进程双副本、完整 E2E 与平台治理目标租户场景非本批范围。
+新增决策及理由：生命周期状态与版本在同一次权威变更中生效；不存在/删除/停用不再回退默认配置，也不被新鲜缓存掩盖。限流器成为路由构造必需依赖，生产不再有 SetLimiter 时序缺口。AUTH_GRPC_LISTEN_ADDR 与 AUTH_GRPC_TARGET 分离，开发阶段不保留旧名兼容，避免同一变量两种语义。
+下一批与第一条待执行动作：B1 共同持久模型（账号状态与 credential_version、认证器/恢复批次、成员生命周期/ID、主组织关联迁移）。先读 ADR-0001/0005/0009 与报告 02/03，按 PG/MySQL 分别演练迁移，再修改业务代码；不要以 A2 通过推断 MFA、OIDC 或组织隔离已成立。
+~~~
