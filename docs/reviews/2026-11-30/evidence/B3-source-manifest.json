@@ -1,0 +1,254 @@
+{
+  "baseline": "2fee3460da76f4b335c03ea114be1b6ebe8df26b",
+  "files": [
+    {
+      "path": "apps/admin-apiserver/cmd/admin-apiserver/main.go",
+      "baseline": "66f9fb50a3e32bd36cf46830f78adf2abd5def778415cdfbb9c2047e6de8827c",
+      "sha256": "f31d92906b73f7911b50fe9c7f359816edfcf2e742943bd7d7f0594488f7b6c0"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/handler/abac_handler.go",
+      "baseline": "d32c7ef9dbac75459d26ef447f261d94f77ef1164d0a5683fe56c1833e8ed911",
+      "sha256": "e18db57a723b7264e57519ff5eca65d076f7f16a690da867b56db9e6bbd0b3bb"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/handler/router.go",
+      "baseline": "47444a6a6aed29c13dcb609663b60f95cb01b7f6fa793e252897e3377cba3bd1",
+      "sha256": "57ee8e07aa0d1fac30084f955b5e3035ff6a31a6ee90e019ead692d07f2333e9"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/handler/router_test.go",
+      "baseline": "58cc52660ad92ae657e8eb8530b0b5ceecba6124c8e07f33fbc9e3a6910e3ec1",
+      "sha256": "a8af2b77a82a5bc28bd07154decd634c6f6078c8f5c161fe178b1b99e03bb20f"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/policychange/change.go",
+      "baseline": "0104948cba0055a287f624738878868f5439871177a7f3983d40dd35b263bba1",
+      "sha256": null
+    },
+    {
+      "path": "apps/admin-apiserver/internal/policychange/change_test.go",
+      "baseline": "4d275f1d07cca45de0731e1b1de13ca790423b64a6d04a42ec87102db3943afa",
+      "sha256": null
+    },
+    {
+      "path": "apps/admin-apiserver/internal/policychange/integration_test.go",
+      "baseline": "9eb237903ee41dbd3445cccb393e3e6004c0ecd0b9d9fa3af5c2a467a73cfbc4",
+      "sha256": null
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/abac_repository.go",
+      "baseline": "dd11b7a0797f9d50a8fab1521e0c4049dd7a63d91546e310d89b2427eb5e6eb1",
+      "sha256": "5e15705f42c881f4a27676f88daf394c2fd17a9df9f7f3a417a39cd9b593d67f"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/b3_integration_test.go",
+      "baseline": null,
+      "sha256": "d7a9c88b43b9b3f791dfac7040b6edd439bdc7410003ce2cb287868e880efbb3"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/gorm_org_repository.go",
+      "baseline": "987f1d77c855f414d83d1f12891a0e2380017d5ca5d01de0f712eac46bcc9f3a",
+      "sha256": "21b8c83b5ef15bac97b22ea671eee7bc151f12053786c004ee71e11d4ff34df3"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/gorm_tenant_repository.go",
+      "baseline": "97361aa7d2c8cb7ab7a0452280538f145e29b4891832b04e026cd1f1cdf45f38",
+      "sha256": "062632fbc5f384b1f2ecffc101da35a9ba6bf0702ccfee467eac528cdc836e50"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/gorm_update_sql_test.go",
+      "baseline": "94c50b4d4ef297bde62a7e94eb4080d4750dd3ffdc2c3a013159e53ff1698fd7",
+      "sha256": "6347e074a399e76a8e2131c54bb0af3b34e70c7635b6f75cb54b752922b5057f"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/gorm_user_repository.go",
+      "baseline": "7fe4db254a3e031a0f12509313fee6c4d875c8007d5ad216cb9edb2b0217c43e",
+      "sha256": "840e9421b31b48e13a85e9d2dfa7f7a7fffe03980f53cfbb96fb16cfbfb7c101"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/mysql_integration_test.go",
+      "baseline": "5baa15d4a42d400fd051e6e376bc6e6bf2ee3479f765d35c920c3714a712642f",
+      "sha256": "d07299b0c36ab906dc0f1542e39fea0aee7401a62d2db4c21a6391001f219cf1"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/rbac_admin_repository.go",
+      "baseline": "71779c6285650dcdbf331be65b079c6a3a52fc2972b9e3a1d64cca7d50e62fc6",
+      "sha256": "54b7fb7520a56eb8f13832a1dc26f40a1a13e73a358d001f8bdd9dfbc2f1371a"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/role_delegation_repository.go",
+      "baseline": "46f665a913c209ada2e7dbf0165c5c16f0593e7857c7173a9a0a5b5cb8e06a30",
+      "sha256": "da1b7aeaafcc62b8936beb230302383ae2bb6efef8801b12fb97c4ad0289c209"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/soft_delete_recreate_integration_test.go",
+      "baseline": "ecb97faa5d8e61295805fa522ad80219f6fbe4ef172fcaba19ff57517e74b6b0",
+      "sha256": "1704bed4ffe83e113c4c7c2bb5b4e78e9f8b84bc68660f54701c14387de192f9"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/tenant_guard_all_test.go",
+      "baseline": "960f8639159269d5341b9a2daccf61bf69b329ea2706ee49a9770ba51fc555b6",
+      "sha256": "2c5753009e1b1d6b362e8a10166bfbe9374268f4d8a9ca087365078a718792f6"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/repository/tenant_repository.go",
+      "baseline": "4ae3bc15b242f802090713a3806d6da11a5aad991c50577f29091b59964a4f4c",
+      "sha256": "3d0ed237aaf14a0991d523a1e2abb0c62c19a5b3405803dfda8a9dfc96a75126"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/scim/e2e_test.go",
+      "baseline": "adb34bdbfb702495e227b4852c638195db5bab55c3cd6ae18a5db10e32b1e38e",
+      "sha256": "485a4d7b544aad9439b61a8370f3da64dbe3882a87ef347a944e4f91e9041b12"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/service/org_service.go",
+      "baseline": "103ad2dc5fc6f4ce07a5f3d0b0f3f07258c896aba0e989c795d401835e9a596d",
+      "sha256": "5d35890a37e82d524fc81860ea245cafff291c0303b51dc173931716eaad8cf3"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/service/rbac_admin_service.go",
+      "baseline": "69566214fa56a68dda9f3e061f490cc2bc12935234ae79a741ab5d649a79a096",
+      "sha256": "5b553922915a5aa0e24f2f6249b11b2a4b5cae8a8da3c77139719775078afc60"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/service/tenant_service.go",
+      "baseline": "2eb1d9e0299314f21318845b0446f10e2eba999b61960fa3a34dfe5b9719a2c1",
+      "sha256": "0f614417c63fdb98067744bc0cf7dda286d0790c0f88ce5079e2f1110431b0df"
+    },
+    {
+      "path": "apps/admin-apiserver/internal/service/tenant_service_test.go",
+      "baseline": "c0f25eca6ab2285607aedb3c1fa90638f093010464b8193eae27a31e55265087",
+      "sha256": "aed2c5650ca84e571e33b7f6e1a428e17894d2905b5711a165b42e602b51c9f5"
+    },
+    {
+      "path": "apps/auth-service/cmd/auth-service/main.go",
+      "baseline": "89f3d8f6a37c3f12d84f91a0436e3e871a473501cbd1645fa9c99f2d0e2bb354",
+      "sha256": "90fd8a887db94d01d6b091be2073b153fdbd545dd42a80bd7c04e93713b0be76"
+    },
+    {
+      "path": "apps/auth-service/internal/grpcserver/b3_production_integration_test.go",
+      "baseline": null,
+      "sha256": "50c9e5afaf32c92d6fdec89fdf3d07bb48fc3c8f5a49cf6fe2d2029a19b37cf6"
+    },
+    {
+      "path": "apps/auth-service/internal/grpcserver/server.go",
+      "baseline": "898eadf1f96e5b7b053fda1fe11ead81283fb3b1118beef8a154a789f39eed51",
+      "sha256": "a1460da90754f40eac85ae1e077f8dfdc3b4116fedb6abaa74f4348c0461e8f7"
+    },
+    {
+      "path": "apps/auth-service/internal/policysnapshot/b3_integration_test.go",
+      "baseline": null,
+      "sha256": "fc87677300388a4fcd7e16e5fa6abff4f34b8f7e0ce2f5ec08bdf487be7368bb"
+    },
+    {
+      "path": "apps/auth-service/internal/policysnapshot/production_wiring_integration_test.go",
+      "baseline": "729a35b5c048bdaafb606585f4c9c53c17365dd358692417554508582d24a5a8",
+      "sha256": "40c4673f84462939236b96a726f3ce228332d57a27a9212d7b424d1455fb9a41"
+    },
+    {
+      "path": "apps/auth-service/internal/policysnapshot/snapshot.go",
+      "baseline": "85dcbb0eedd45bf84b91c99420089aa53f0fcf6825916ae875dea3c12fa1b283",
+      "sha256": "920f1662402eeed98f0a90647abf25e22094ce46c11cfb09f733b2096c3a5b7f"
+    },
+    {
+      "path": "apps/auth-service/internal/policysnapshot/source.go",
+      "baseline": "7ef7e649d377066719d3b17cc4cab25faacea3d2b859405f08d05073833177a2",
+      "sha256": "b8cfa6271a24341210234cfb232c5f9389604c1cb465d041676f00f6ce12b001"
+    },
+    {
+      "path": "migrations/mysql/000018_transactional_policy.down.sql",
+      "baseline": null,
+      "sha256": "f5ed0e1c047a54f27bb2d0a41b7eaa1186c47811c60b805a53073a8d6718383c"
+    },
+    {
+      "path": "migrations/mysql/000018_transactional_policy.up.sql",
+      "baseline": null,
+      "sha256": "b2b2025f1cabcb45a943a7bffa65c74a01c85733c1f016012ca4b34ea75c7c00"
+    },
+    {
+      "path": "migrations/postgres/000018_transactional_policy.down.sql",
+      "baseline": null,
+      "sha256": "38566a757f706c5b90a311245152675e1c63edf4afa38ab02f60c53651e0b1db"
+    },
+    {
+      "path": "migrations/postgres/000018_transactional_policy.up.sql",
+      "baseline": null,
+      "sha256": "a7b1979461894836467eaccbc2124a4ecfe5577393fcd0104c1e4e592301e607"
+    },
+    {
+      "path": "packages/go/platform/db/dbtest/fixture.go",
+      "baseline": "e8c927ba42ec358055cdda3cc50616872384f0f6be7c999b91e14207cd56c73a",
+      "sha256": "f328a25c1093406f5182f6d9d12332128283a66d9c26681dedab22a36f152625"
+    },
+    {
+      "path": "packages/go/platform/db/query.go",
+      "baseline": "7590d5fe66656544df4e8036c3090f8dd1b55839e8b1ac7a81a5a97ee5d14e30",
+      "sha256": "581d31d0b5c38bc9da373112dfed28f9d91cc76b258abc2edc891d16a21af052"
+    },
+    {
+      "path": "packages/go/platform/db/store.go",
+      "baseline": "5e765138de9a86c7f664d28f1dc230a183d5e1700206075330292dc6b7c24758",
+      "sha256": "f263a8d16d1dfbb70e98815fd1b80f87513bf97d8b721d835d9236288c793b92"
+    },
+    {
+      "path": "packages/go/platform/db/transaction.go",
+      "baseline": null,
+      "sha256": "084d10effbae935305810301513670ee8220e5524d0a02dd8995eecdc411a968"
+    },
+    {
+      "path": "packages/go/platform/membership/store.go",
+      "baseline": "ca83668f49e1ba986cb16252c9f163f589d1992bbc01a7e9a4b2770caf42fad6",
+      "sha256": "0a70deeddf3b9fd43970d495db848782d9acdd731975921ea56b9aa43ef5c923"
+    },
+    {
+      "path": "packages/go/platform/platformauth/store.go",
+      "baseline": "ec2ea703c96d68861efc2bd1651f94c088b0de454219f558d87bcf4b48ad6d71",
+      "sha256": "fc5aec5e417e22e1432e8f7dd717610dab8202c8c79cc6bb874d32afb2070255"
+    },
+    {
+      "path": "packages/go/platform/platformauth/store_integration_test.go",
+      "baseline": "7ebcc3975f60a8e856ffd11312bb4d4ca93563ad72382ab3e7620bf30ab99fb9",
+      "sha256": "fef9946e8d30f6f5371f351b19a7037ff26743f946f336a643dfa37edfe1a9d9"
+    },
+    {
+      "path": "packages/go/platform/uow/integration_test.go",
+      "baseline": null,
+      "sha256": "4fdda12a7cabc40972f582058f79d5faa762465cf344fb545c933e7beaa85b06"
+    },
+    {
+      "path": "packages/go/platform/uow/uow.go",
+      "baseline": null,
+      "sha256": "ef3edd585d0b3e37175718f81416978c9696529876597e7f9a13bc89caee2823"
+    },
+    {
+      "path": "packages/go/rbac/abac.go",
+      "baseline": "169b1b1c623403e53a8e9e58de8fcef7dcd23fc10879c2b2f70652d17e5853e5",
+      "sha256": "fe7d1c1be36aa5b0b6f9ebdf78755bfca50421fecdff5b62e229ca9b175e49c9"
+    },
+    {
+      "path": "packages/go/rbac/enforcer.go",
+      "baseline": "5165942e82ebf2df96ce0991f70dcd7f3f65c914ab608a73d278a532c222729b",
+      "sha256": "2d605187d245674b4d39538b1c5a51d243f06c54721221fca04c107e559f8cb5"
+    },
+    {
+      "path": "scripts/verify-b3-migrations.sh",
+      "baseline": null,
+      "sha256": "37ca1a132915d3700ce3380a93015c8c7220b17c82c6d49b85f2808b08b8391f"
+    },
+    {
+      "path": "scripts/verify-b3-models.py",
+      "baseline": null,
+      "sha256": "76e1dfccc96116350e6021c26d82fe327da074bcd0f33788193aeb66c9655d2a"
+    },
+    {
+      "path": "scripts/verify-b3-production.sh",
+      "baseline": null,
+      "sha256": "acd4b5beee6a6e465610ff61e7bd7442620c4b69526d6893405cad02546394ff"
+    }
+  ],
+  "source_commit": "c091605",
+  "remote_evidence": "/opt/iam-dev/logs/implementation/B3-20261130",
+  "verified_files": 46,
+  "verified_deletions": 3
+}

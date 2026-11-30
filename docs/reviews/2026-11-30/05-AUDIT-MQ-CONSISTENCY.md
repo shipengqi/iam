@@ -2,6 +2,9 @@
 
 范围：P2-01 的审计生产者接线、P2-02 的领域/版本/消息提交；新增 N06～N08。ECS 的 RabbitMQ 基础发布/消费测试已通过，broker 故障、多副本及完整业务事件链路仍为 E2/V，见[环境记录](../../REMOTE-DEV-ENV.md)。权限收回已确认采用 [ADR-0004](../../adr/0004-authoritative-permission-revocation.md) 的即时权威判断。
 
+
+**2026-11-30 B3 更新**：P2-02 的指定提交/读取问题已完成两库及正式双 auth 验收，见 [B3 证据](evidence/B3-verification-c091605.md)。业务 UoW 同事务记录数据、权威版本、outbox/可选操作收据；一致主库视图与每次判定版本校验使未交付消息不延长收回。M10 的双正式副本、M11 的指定事务/状态故障、M12 的并发一致视图通过。以下源码位置是原审查基线证据，旧 policychange 分离提交路径已删除。**relay/confirms、完整审计生产接线、消费收据/线性审计链、广播拓扑、RabbitMQ/Kafka 重试与外部投递仍 F1/F2 待实现/验收**，其余 M 用例不因此完成。
+
 ## 1. 消费端存在，业务生产端尚未闭环
 
 证据：packages/go/notify/audit.go:35、40；apps/worker/internal/consumer/dispatcher.go:28；auth/admin 的 main 装配。

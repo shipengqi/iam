@@ -1,0 +1,38 @@
+{
+  "source_commit": "c091605",
+  "databases": {
+    "postgres/iam": {
+      "migrations": 17,
+      "test_tenants": 0,
+      "outbox": 0,
+      "operations": 0
+    },
+    "postgres/iam_verify": {
+      "migrations": 17,
+      "test_tenants": 0,
+      "outbox": 0,
+      "operations": 0
+    },
+    "postgres/iam_b3_migration": {
+      "migrations": 17,
+      "test_tenants": 0,
+      "outbox": 0,
+      "operations": 0
+    },
+    "postgres/iam_b3_backup_restore": {
+      "migrations": 16
+    },
+    "mysql/iam_b3_migration": {
+      "migrations": 18,
+      "test_tenants": 0,
+      "outbox": 0,
+      "operations": 0
+    }
+  },
+  "binary_sha256": {
+    "auth-service": "8bff5753d618662d1ab3f2c5a6fca1617879a7daaf8a11db8234fd2a9ec6fa43",
+    "admin-apiserver": "1d7dfdf6730021997486e69f90798397d647a01523f47c4b93162287e0adf011",
+    "worker": "ff3abd3ae6d6237f96861ef274d0ba9e30d2408d81a42540931356601d4686b0"
+  },
+  "business_processes_running": false
+}

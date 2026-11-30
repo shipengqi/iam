@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 B3。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C1。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -310,4 +310,22 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败修正：shell 函数语法、GORM statement 继承旧 tenant WHERE 已修正；旧 superadmin 绕过测试改为普通权限/拒绝用例；protobuf 使用原 v1.36.10。指定矩阵最终无跳过。
 未完成边界：目录发布/grant/revoke 动作端点编排仍 D2；组织列表/总数/字段及资源解析仍 D1；普通缓存即时收回、一致快照/UoW/outbox 仍 B3。正式授权采用生产密钥/当前 cv 签名测试凭据，未冒充平台 MFA 登录、标准 RP、真实浏览器或完整 IAM 验收。
 下一批与第一条动作：B3。读 ADR-0004/0011 与专题 05，在真实 PG/MySQL 补数据/版本/事件同事务、失败回滚及旧快照收回回归，然后实现 Unit of Work 与一致快照；保留 B1 cv、B2 平台来源及动作/范围配对。
+~~~
+
+
+**当前续接点（2026-11-30 21:06 GMT+8）**
+
+~~~text
+接手/结束日期：2026-11-30 接续，完成 B3 指定共同模型、事务提交及权威授权验收。
+本机分支与提交：implementation/2026-11-30；接手 2fee346，业务提交 c091605。本条续接/证据另行提交；既有工具与索引未跟踪项保留。
+远端同步与二进制：46 个代码/SQL/测试/脚本文件 SHA-256 一致，3 个旧 policychange 文件按清单删除；覆盖前源码、配置与 B2 二进制备份保留。auth/admin/worker 最终重新构建退出码 0。
+本批完成范围：主库权威版本、业务 UoW、outbox、operation_records；数据/版本/必要事件/收据同提交、嵌套事务与最终版本；组织 Move 整体回滚及 Create/Move HTTP 同次重试回取；每次授权版本校验、repeatable-read 一致快照，RBAC/ABAC/角色/RPC 版本同一决策来源；来源收回不依赖 MQ/TTL、保留其他来源，状态/加载失败 503。
+验证与证据：本机 make test、受影响 go vet、diff --check 通过；PG/MySQL 各 15 个指定顶层用例两次通过无跳过；两库升级/晚期故障恢复/重复/空库通过；A1/A2 六组回归通过。两个正式 auth（8080/8082，18090/18091）与正式 admin（8081）两次通过：TTL/对账 3600 秒、所有测试 outbox 未发布，逐副本即时拒绝旧权限，HTTP 原结果恢复/版本不重复。见 B3-verification-c091605.md、B3-source-manifest.json。
+远端日志：/opt/iam-dev/logs/implementation/B3-20261130/；accepted-1/2 为最终模型矩阵，production-verified-first/second 为最终正式进程；migrations/、regressions.py、final-state.json、delivery-sha256.json、process-exits.log 保存。
+迁移状态：新增 000018_transactional_policy；PG iam/iam_verify/iam_b3_migration 各 17 条；MySQL iam_b3_migration 18 条。PG 缺 000013 不补造；MySQL iam 业务 profile 未接线。
+备份/恢复：/opt/iam-dev/backups/B3-20261130/；B2 iam_verify dump 恢复到 iam_b3_backup_restore，16 条迁移，恢复通过。Down 拒绝删除持久安全事实。运行配置/凭据保持原样，测试覆盖仅进程环境。
+结束状态：四项基础服务 healthy；auth 两副本/admin 正常 TERM 退出码 0，worker 未运行；无故障开关。测试租户/outbox/operation 清理，原平台 root 与 grant 保留。
+失败修正：PG CONCAT 参数类型与 MySQL substring、平台事务重复 Store 身份、远端缺 rg 的验证脚本，以及同步检查误判本 session 已同步回归文件均已修正/复验；原始失败证据保留，最终指定矩阵无跳过。
+未完成边界：worker relay/confirms/广播/重试/DLQ/完整审计与投递仍 F1/F2；共享收据不代表所有改密/MFA/建号/分配端点幂等或 Redis/DB 签发恢复完成（C2/C3/E1）。正式凭据为生产密钥/当前 cv 的签名测试凭据，不冒充 MFA、标准 RP、真实浏览器或完整 IAM 验收；D1/D2 完整范围与委派仍待实现。
+下一批与第一条动作：C1。读专题 04，补独立 RP 与标准顶层响应/client/用途/audience/PKCE/精确回调/nonce/state 用例再修协议；F1 后续从本批 outbox 的 worker relay 接线及可靠交付开始。
 ~~~
