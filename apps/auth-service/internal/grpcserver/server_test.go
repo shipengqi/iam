@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -37,6 +38,9 @@ type fakeStates struct {
 	userActiveCalls  int
 	usersActiveCalls int
 	rolesCalls       int
+
+	gotCtxTenant    string
+	gotCtxTenantErr error
 }
 
 // calls 返回 fakeStates 被访问的总次数。
@@ -44,8 +48,9 @@ func (f *fakeStates) calls() int {
 	return f.userActiveCalls + f.usersActiveCalls + f.rolesCalls
 }
 
-func (f *fakeStates) UserActive(_ context.Context, _, userID string) (bool, error) {
+func (f *fakeStates) UserActive(ctx context.Context, _, userID string) (bool, error) {
 	f.userActiveCalls++
+	f.gotCtxTenant, f.gotCtxTenantErr = db.ResolveTenant(ctx)
 	if f.err != nil {
 		return false, f.err
 	}
@@ -344,9 +349,9 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 // TestValidateTokenRejectsCrossRegionTenant / ...UnavailableTenant 守护同一 admissionCode。
 func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		denial    error
-		wantCode  string
+		name     string
+		denial   error
+		wantCode string
 	}{
 		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
 		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
@@ -419,5 +424,37 @@ func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 				t.Fatalf("admission calls = %d, want 1", stub.CallCount())
 			}
 		})
+	}
+}
+
+// TestValidateTokenBindsAndRejectsTenantContext 验证 ValidateToken 在可信边界
+// 绑定/复用租户 context；冲突租户拒绝且不触碰权威状态。
+func TestValidateTokenBindsAndRejectsTenantContext(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+
+	okStates := &fakeStates{active: map[string]bool{"u1": true}}
+	okClient := newClient(t, verifier, nil, okStates, admittedStub(7))
+	ok, err := okClient.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{Token: "jwt", TenantId: "t1"})
+	if err != nil || !ok.GetValid() {
+		t.Fatalf("validate with missing context = %+v / %v", ok, err)
+	}
+	if okStates.gotCtxTenantErr != nil || okStates.gotCtxTenant != "t1" {
+		t.Fatalf("state reader tenant = %q / %v, want t1", okStates.gotCtxTenant, okStates.gotCtxTenantErr)
+	}
+
+	conflictStates := &fakeStates{active: map[string]bool{"u1": true}}
+	// context value 不经 gRPC wire 传输，直接调用服务端方法模拟同进程内
+	// 上层已绑定其他租户的可信调用路径。
+	conflictServer := grpcserver.NewServer(verifier, nil, conflictStates, admittedStub(7))
+	ctx := domain.WithTenant(context.Background(), "t2")
+	resp, err := conflictServer.ValidateToken(ctx, &authpb.ValidateTokenRequest{Token: "jwt", TenantId: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch {
+		t.Fatalf("conflicting context response = %+v, want TENANT_MISMATCH", resp)
+	}
+	if conflictStates.calls() != 0 {
+		t.Fatalf("conflicting context touched state %d times", conflictStates.calls())
 	}
 }

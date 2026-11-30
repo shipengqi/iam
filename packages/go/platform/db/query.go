@@ -15,6 +15,9 @@ import (
 var (
 	// ErrTenantContextMissing 表示租户级访问未注入租户上下文（fail-closed 最后防线）。
 	ErrTenantContextMissing = errors.New("db: tenant context missing")
+	// ErrTenantMismatch 表示声明租户与可信 context 中的租户不一致。
+	// 声明值不能覆盖 context：这是跨租户调用的硬拒绝。
+	ErrTenantMismatch = errors.New("db: tenant mismatch")
 	// ErrEmptySystemReason 表示系统豁免未说明原因。
 	ErrEmptySystemReason = errors.New("db: system query requires reason")
 	// ErrInvalidTable 表示表限定符不是合法 SQL 标识符。
@@ -110,4 +113,31 @@ func QueryTenant(ctx context.Context, port QueryPort) (*gorm.DB, error) {
 		return nil, err
 	}
 	return port.Query(ctx, spec)
+}
+
+// BindTenant 在唯一可信编排边界把 tenantID 绑定到 context。
+// tenantID 必须来自已验证的身份域或受信任的内部任务，不能来自未经校验的请求参数。
+//
+// 三种输入严格区分：
+//   - context 无租户：新建带租户的 context；
+//   - context 已有相同租户：原样复用，不改变身份域；
+//   - context 已有不同租户：拒绝，声明值不得覆盖可信 context。
+//
+// 系统豁免 context 不能承载租户级操作；否则 WithSystemCall 会让 QueryTenant
+// 丢失租户过滤。GormSource/QueryTenant 的隔离检查保持原样，本函数只是让
+// 调用方在边界上先把可信租户放进 context。
+func BindTenant(ctx context.Context, tenantID string) (context.Context, error) {
+	if tenantID == "" {
+		return nil, ErrTenantContextMissing
+	}
+	if domain.IsSystemCall(ctx) {
+		return nil, ErrTenantContextMissing
+	}
+	if fromCtx, ok := domain.TenantIDFromContext(ctx); ok {
+		if fromCtx != tenantID {
+			return nil, ErrTenantMismatch
+		}
+		return ctx, nil
+	}
+	return domain.WithTenant(ctx, tenantID), nil
 }

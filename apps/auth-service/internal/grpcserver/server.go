@@ -13,6 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -203,9 +204,16 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		return invalid(CodeTenantMissing)
 	}
 
+	// 唯一可信边界：验签和租户一致性已通过，才把租户绑定进 context。
+	// 已有其他租户的 context 直接拒绝，声明值不能覆盖。
+	tenantCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return invalid(CodeTenantMismatch)
+	}
+
 	// 租户准入前置检查：跨区/状态不可用立即拒绝，不查 UserActive/Roles。
 	// 入口不写任何地域/状态判断，错误到错误码的映射统一由 admissionCode 完成。
-	adm, err := s.admission.Admit(ctx, tenantID)
+	adm, err := s.admission.Admit(tenantCtx, tenantID)
 	if err != nil {
 		return invalid(admissionCode(err))
 	}
@@ -215,7 +223,7 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	roles := claims.Roles
 	if s.states != nil {
 		// 用户状态仍走权威 DB 直读：停用立即生效是已验证的安全保证，不随内存化退化。
-		active, err := s.states.UserActive(ctx, tenantID, claims.Subject)
+		active, err := s.states.UserActive(tenantCtx, tenantID, claims.Subject)
 		if err != nil {
 			slog.Error("grpc validate: user status lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
 			return invalid(CodeStateUnavailable)
@@ -229,9 +237,9 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	// RolesFor 按 userID 取全部绑定（含组织级），不经 Casbin 组织作用域；
 	// 快照未装配时退回 StateReader DB 直读（测试/本地装配），两者都 fail-closed。
 	if s.policies != nil {
-		roles, err = s.policies.RolesFor(ctx, tenantID, claims.Subject)
+		roles, err = s.policies.RolesFor(tenantCtx, tenantID, claims.Subject)
 	} else if s.states != nil {
-		roles, err = s.states.RolesForUser(ctx, tenantID, claims.Subject)
+		roles, err = s.states.RolesForUser(tenantCtx, tenantID, claims.Subject)
 	}
 	if err != nil {
 		slog.Error("grpc validate: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
@@ -389,14 +397,21 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		return deny(CodeTenantMissing)
 	}
 
+	// 唯一可信边界：验签和租户一致性已通过，才把租户绑定进 context。
+	// 已有其他租户的 context 直接拒绝，声明值不能覆盖。
+	tenantCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return deny(CodeTenantMismatch)
+	}
+
 	// 准入前置：跨区/状态不可用直接拒绝，不查用户状态与策略。
-	adm, err := s.admission.Admit(ctx, tenantID)
+	adm, err := s.admission.Admit(tenantCtx, tenantID)
 	if err != nil {
 		return deny(admissionCode(err))
 	}
 	// 用户启用状态走 DB 直读，保留停用即时生效。
 	if s.states != nil {
-		active, err := s.states.UserActive(ctx, tenantID, claims.Subject)
+		active, err := s.states.UserActive(tenantCtx, tenantID, claims.Subject)
 		if err != nil {
 			slog.Error("grpc authorize: user status lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
 			return deny(CodeStateUnavailable)
@@ -410,9 +425,9 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	// 一跳合并后响应带回 roles 供调用方做 superadmin 门禁，无需再调 ValidateToken。
 	var roles []string
 	if s.policies != nil {
-		roles, err = s.policies.RolesFor(ctx, tenantID, claims.Subject)
+		roles, err = s.policies.RolesFor(tenantCtx, tenantID, claims.Subject)
 	} else if s.states != nil {
-		roles, err = s.states.RolesForUser(ctx, tenantID, claims.Subject)
+		roles, err = s.states.RolesForUser(tenantCtx, tenantID, claims.Subject)
 	}
 	if err != nil {
 		slog.Error("grpc authorize: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
@@ -439,7 +454,7 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	for key, value := range req.GetAttrs() {
 		attrs[key] = value
 	}
-	allowed, err := s.policies.Check(ctx, tenantID, claims.Subject, req.GetOrgId(),
+	allowed, err := s.policies.Check(tenantCtx, tenantID, claims.Subject, req.GetOrgId(),
 		req.GetResource(), strings.ToLower(req.GetAction()), attrs)
 	if err != nil {
 		slog.Error("grpc authorize: policy check failed", "error", err, "tenant", tenantID, "user", claims.Subject)

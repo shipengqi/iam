@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -50,6 +51,16 @@ func NewWithStore(store iamrbac.PolicyStore, ttl time.Duration) *Snapshot {
 	return New(iamrbac.NewWithTTL(store, ttl))
 }
 
+// bindTenant 是每个 Snapshot 入口的统一可信编排点：下层 GormSource 仍保留
+// 租户隔离检查，但不再要求调用者自己记得 WithTenant。
+func bindTenant(ctx context.Context, tenantID string) (context.Context, error) {
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("policysnapshot: %w", err)
+	}
+	return bound, nil
+}
+
 // Check 执行资源鉴权；任何错误都 fail-closed 返回 503。
 func (s *Snapshot) Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
 	if s == nil || s.checker == nil {
@@ -58,7 +69,11 @@ func (s *Snapshot) Check(ctx context.Context, tenantID, subject, orgID, resource
 	if tenantID == "" || subject == "" || resource == "" || action == "" {
 		return false, unavailable()
 	}
-	allowed, err := s.checker.CheckWithAttributes(ctx, tenantID, subject, orgID, resource, action, attrs)
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return false, unavailable()
+	}
+	allowed, err := s.checker.CheckWithAttributes(bound, tenantID, subject, orgID, resource, action, attrs)
 	if err != nil {
 		return false, unavailable()
 	}
@@ -71,7 +86,11 @@ func (s *Snapshot) RolesFor(ctx context.Context, tenantID, subject string) ([]st
 	if s == nil || s.checker == nil || tenantID == "" || subject == "" {
 		return nil, unavailable()
 	}
-	roles, err := s.checker.AllRolesForSubject(ctx, tenantID, subject)
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, unavailable()
+	}
+	roles, err := s.checker.AllRolesForSubject(bound, tenantID, subject)
 	if err != nil {
 		return nil, unavailable()
 	}
@@ -92,7 +111,11 @@ func (s *Snapshot) WarmUp(ctx context.Context, tenantIDs []string) error {
 		return unavailable()
 	}
 	for _, tenantID := range tenantIDs {
-		if err := s.checker.EnsureLoaded(ctx, tenantID); err != nil {
+		bound, err := bindTenant(ctx, tenantID)
+		if err != nil {
+			return fmt.Errorf("warm up tenant %s: %w", tenantID, err)
+		}
+		if err := s.checker.EnsureLoaded(bound, tenantID); err != nil {
 			return fmt.Errorf("warm up tenant %s: %w", tenantID, err)
 		}
 	}
@@ -104,7 +127,11 @@ func (s *Snapshot) EnsureLoaded(ctx context.Context, tenantID string) error {
 	if s == nil || s.checker == nil {
 		return unavailable()
 	}
-	return s.checker.EnsureLoaded(ctx, tenantID)
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return s.checker.EnsureLoaded(bound, tenantID)
 }
 
 // LoadedTenants 返回已缓存快照的租户 ID，供定时对账使用。

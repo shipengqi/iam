@@ -3,7 +3,6 @@ package policysnapshot
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -32,7 +31,8 @@ var (
 )
 
 // ErrTenantMismatch 表示快照键与 ctx 租户不一致（声明值不能覆盖 ctx）。
-var ErrTenantMismatch = errors.New("policysnapshot: tenant mismatch")
+// 与 db 包共享同一错误，方便调用方用 errors.Is 统一识别。
+var ErrTenantMismatch = db.ErrTenantMismatch
 
 // checkTenant 保证快照键与 ctx 租户一致（与 admin tenantForDeclared 同语义）。
 func (s *GormSource) checkTenant(ctx context.Context, tenantID string) error {
