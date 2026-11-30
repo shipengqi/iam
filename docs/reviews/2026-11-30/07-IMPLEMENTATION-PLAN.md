@@ -1,14 +1,14 @@
 # 07：远端分批实施计划与验收门禁
 
-日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1～G 仍未实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
+日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2～G 仍未实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
 
 ## 1. 当前可用状态
 
 - ECS：47.114.47.216，工作区 /opt/iam-dev/repo，入口 /opt/iam-dev/bin/iam-dev。
 - PostgreSQL、Redis、RabbitMQ 基础检查已通过；Go/前端构建和部分原有基础设施测试通过。
-- 原始 auth-service 仍复现 `policy snapshot warmup failed` / `db: tenant context missing`，退出码 1。完整登录和管理链路未验收。
-- 远端是源码快照，没有 Git 历史。实施前创建独立 Git 基线/分支，并核对业务源码摘要；配置、生成凭据和数据卷留在 /opt/iam-dev/config 等独立目录。
-- 14 份 PostgreSQL / 15 份 MySQL 是当前基线迁移数，后续新模型另加迁移；不能只验证旧基线或因 PG 编号缺 000013 补造文件。
+- 审查基线 auth 曾复现 `policy snapshot warmup failed` / `db: tenant context missing`，退出码 1；A1 已修复，B1 正式二进制启动及基础 HTTP/gRPC 通过。完整登录和管理链路仍未验收。
+- 远端是源码快照，没有 Git 历史；本机实施分支为源码真相源，逐批核对摘要后同步。配置、生成凭据和数据卷留在 /opt/iam-dev/config 等独立目录。
+- 审查基线为 14 份 PostgreSQL / 15 份 MySQL；B1 后 iam/iam_verify 各 15 条 PG 迁移，MySQL 验证库 16 条。后续模型另加迁移，不能因 PG 原缺 000013 补造文件。
 
 环境命令及真实日志见 [REMOTE-DEV-ENV](../../REMOTE-DEV-ENV.md)。本机连接：
 
@@ -41,7 +41,7 @@ flowchart TD
 |---|---|---|---|
 | A1 | 在唯一可信编排点绑定身份域/租户 context，修启动、冷加载、重载和 MQ 回调，已有不同租户拒绝 | 01 / P0-01 | 有真实种子原始二进制启动；普通角色冷加载及过期重载通过，租户不匹配拒绝 |
 | A2（已验收） | 生命周期准入、状态错误映射、限流在路由前装配、监听与拨号语义分开 | 01 / P1-03、P1-08、N11；06 | 不存在/停用/删除域不能正常认证；后端不可用 503，超限 429；平台治理目标租户的独立身份域校验留待 B2/D2。详见 [A2 证据](evidence/A2-verification-6f0defd.md) |
-| B1 | 账号状态与 credential_version、认证器/恢复批次、成员生命周期/ID、主组织关联迁移 | ADR-0001、0005、0009 | 数据与版本同提交；旧凭据重新认证，成员移出再加入不复活旧绑定；PG/MySQL 迁移分别演练 |
+| B1（已验收） | 账号状态与 credential_version、认证器/恢复批次、成员生命周期/ID、主组织关联迁移 | ADR-0001、0005、0009；[B1 证据](evidence/B1-verification-f27860e.md) | 数据与版本同提交；旧凭据重新认证；移出再加入不复活旧绑定；PG/MySQL 分别演练并验证。完整保证/受限恢复/撤销范围及提交恢复仍在 C2/C3/B3 |
 | B2 | 普通角色作用域类型、目录、绑定来源、独立平台域/账号/授权及资源范围模型 | ADR-0002、0003；02 / P0-02、P0-05、N13/N15 | 共享组织角色不等于租户级权限；孤立绑定不自动升级；平台种子受控，普通同名角色无平台能力 |
 | B3 | 主库权威版本、业务 Unit of Work、outbox、幂等操作记录和一致快照读取 | ADR-0004、0011；05 / P2-02 | 版本与数据/事件同事务，失败无半状态；消息丢失不延长收回权限 |
 | C1 | 标准 Discovery/Token/Userinfo、public/confidential 客户端约束、PKCE、用途/audience、nonce/state | 04 / P1-01、P1-02、N09/N10 | 至少一个独立 RP 正常接入；ID Token/错误 audience/错 client/错回调拒绝 |

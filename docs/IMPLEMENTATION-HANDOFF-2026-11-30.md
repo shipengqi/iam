@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、核心规则讨论、默认规则选择、ECS 环境准备和文档同步；**业务源码修复尚未实施，完整 IAM 功能尚未验收**。下一 session 从原始 auth 启动失败的 A1 批次开始，按依赖推进，每批保留实现与验收证据。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 B2。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -274,4 +274,21 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：限流集成测试首次因 X-Forwarded-For 非合法 IP/identity 冲突误判，已改为合法测试 IP 并清理同 key 后复跑通过；指定用例最终无跳过。浏览器登录、真实 IdP、MySQL/Kafka、多进程双副本、完整 E2E 与平台治理目标租户场景非本批范围。
 新增决策及理由：生命周期状态与版本在同一次权威变更中生效；不存在/删除/停用不再回退默认配置，也不被新鲜缓存掩盖。限流器成为路由构造必需依赖，生产不再有 SetLimiter 时序缺口。AUTH_GRPC_LISTEN_ADDR 与 AUTH_GRPC_TARGET 分离，开发阶段不保留旧名兼容，避免同一变量两种语义。
 下一批与第一条待执行动作：B1 共同持久模型（账号状态与 credential_version、认证器/恢复批次、成员生命周期/ID、主组织关联迁移）。先读 ADR-0001/0005/0009 与报告 02/03，按 PG/MySQL 分别演练迁移，再修改业务代码；不要以 A2 通过推断 MFA、OIDC 或组织隔离已成立。
+~~~
+
+**当前续接点（2026-11-30 19:19 GMT+8）**
+
+~~~text
+接手/结束日期：2026-11-30 接续，完成 B1 指定模型及生产装配验收。
+本机分支与提交：implementation/2026-11-30；接手 8ea2299，业务提交 f27860e。本条续接及 B1 证据单独提交；工具/索引未跟踪项原样保留。
+远端同步与二进制：67 个代码/SQL/配置示例/测试文件逐项 SHA-256 一致；同步校验包括已确认的本轮候选，未发现其他独立改动。三个正式二进制重建退出码 0。
+本批完成范围：credential_version 与持久数据同提交；账号/MFA 要求与因子状态分开；原代际贯穿挑战/session/code/JWT/refresh，旧凭据拒绝且不能补新代际；加密 TOTP、认证器状态、128 位 10 个恢复码与持久单次消费；成员 ID/状态/历史/主成员关联、来源授权撤销/到期及重载过滤，重入不复活旧绑定。
+验证与证据：本机 make test、受影响模块 go vet 通过；PG/MySQL 各 7 个指定真库测试通过、无跳过，核心矩阵第二次执行通过；两库 SQL 升级/回填/失败恢复/重复执行/空库初始化通过。A1 真库回归 1 个、A2 指定回归 32 个、真实 PG/Redis 虚拟 Passkey 1 个均通过。正式 auth SSO/authorize/token/userinfo/refresh 通过且 cv 沿用原认证；旧 session 返回 login_required，gRPC health SERVING。详见 B1-verification-f27860e.md 与 B1-source-manifest.json。
+远端日志：/opt/iam-dev/logs/implementation/B1-20261130T083758Z/，含 final-migrations/、两库 model-tests-{final-1,final-2,delivery}.log、回归、最终构建/摘要、正式启动/HTTP 及清理日志。
+迁移状态：新增 000016_identity_lifecycles；iam、iam_verify 与 PG 独立验证库各 15 条迁移（不补造原缺 000013）；MySQL 8.0.27 的 iam_b1_migration 验证库 16 条，MySQL iam 业务 profile 未接线。
+备份/恢复：/opt/iam-dev/backups/B1-20261130T083758Z/，两库 dump、原配置、A2 二进制和新增 MFA 配置副本保留，恢复演练通过。Down 拒绝删除安全模型，使用已验证备份恢复。MFA_ENCRYPTION_KEY 必须为 32 个随机字节的标准 Base64；远端在受限 runtime.env 配置，不打印、不上传。
+结束状态：auth 由 timeout 正常停止，退出码 124；admin/worker 未运行，无故障开关。PG/Redis/RabbitMQ/MySQL 四项基础服务运行；B1 和 u_webauthn_e2e 夹具剩余 0。
+失败修正：MySQL if 函数抑制 errexit 的验证脚本已改为显式返回码并复验；MFA 旧夹具改为独立要求/首码确认；SQL 形状替身被真库事务行为测试替代；烟测脚本适配 Python 3.6 并修正 Go workspace cwd，复跑通过。
+未完成边界：统一方法/保证、强制首登及恢复受限事务仍 C2；实际全局下线持久代际、撤销范围、刷新条件提交/回取/幂等仍 C3/B3。旧快照即时收回及平台/委派/数据范围仍 B2/B3/D。标准 RP/真实浏览器/真实 IdP/Kafka/Back-Channel/完整 UI 和部署继续按后续批次验收。
+下一批与第一条动作：B2 普通角色作用域/目录/来源、独立平台域/账号/授权及资源范围模型。先读 ADR-0002/0003 和专题 02，核对旧 roles/role_bindings 与业务 superadmin 种子，再设计两库迁移及受控平台初始化；保留 B1 成员 ID、撤销/到期与原代际规则，不将普通同名角色提升为平台身份。
 ~~~

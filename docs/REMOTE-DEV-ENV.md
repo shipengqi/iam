@@ -200,3 +200,13 @@ warm up tenant t-bootstrap: db: tenant context missing
 这与 [01 启动与租户准入审查](reviews/2026-11-30/01-STARTUP-TENANT-ADMISSION.md) 中的缺陷一致。应先修复生产装配路径并增加真实种子启动验证，然后再按 [06 部署验收计划](reviews/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 打通浏览器登录、OIDC 回调、管理面 gRPC 鉴权、数据范围和撤销链路。
 
 本次未安装 Kafka/MongoDB，未运行 MySQL 验收、浏览器 E2E、真实短信/邮件/外部 IdP 接入、TLS/mTLS 或多副本测试；没有修复或绕过审查报告中的业务缺陷。远端已有环境可以用于后续逐项修改与验证。
+
+## 7. B1 后的环境增量（2026-11-30）
+
+B1 指定范围已验证，见 [B1 证据](reviews/2026-11-30/evidence/B1-verification-f27860e.md)。上文准备阶段的版本与失败记录保留，当前续接以 IMPLEMENTATION-HANDOFF 最后一条记录为准。
+
+- iam、iam_verify 更新到 `000016_identity_lifecycles`，各 15 条 PG 迁移，两库分别更新并核对。
+- MySQL profile 本批启用，实际 8.0.27；独立 iam_b1_migration 完整 16 条 SQL 迁移及模型验证通过，未接为业务服务 profile。镜像维护/固定仍归 G。
+- 长期 TOTP/恢复批次使用数据库；runtime.env 新增受限 `MFA_ENCRYPTION_KEY`，标准 Base64 编码的 32 个随机字节，无明文回退。原/新增配置与两库备份在 `/opt/iam-dev/backups/B1-20261130T083758Z/`，不得打印或上传。
+- 三个正式二进制已重建；auth HTTP 与 gRPC SERVING 通过后由 timeout 停止。结束时无业务进程，四项基础服务运行。
+- 日志在 `/opt/iam-dev/logs/implementation/B1-20261130T083758Z/`；恢复与验证使用独立库。B1 不代表完整 MFA/刷新恢复、平台授权、组织隔离、真实 RP/浏览器或完整 IAM 验收完成。
