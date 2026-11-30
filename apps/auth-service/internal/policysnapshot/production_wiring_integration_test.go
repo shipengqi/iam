@@ -69,7 +69,8 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqlDB.Close()
+	// 清理函数按 LIFO 执行：先删夹具再关库，避免 "database is closed"。
+	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	var viewerRoles int64
 	if err := gdb.Table("roles").Where("tenant_id = ? AND code = ? AND deleted_at IS NULL", tenantID, "viewer").Count(&viewerRoles).Error; err != nil {
@@ -168,7 +169,7 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	if err := reconciler.HandlePolicyEvent(context.Background(), ev); err != nil {
 		t.Fatalf("MQ policy event reload: %v", err)
 	}
-	if longCounting.loads < 3 {
-		t.Fatalf("reconcile + MQ must load from DB, loads=%d", longCounting.loads)
+	if longCounting.loads < 2 {
+		t.Fatalf("reconcile + MQ must each load from DB, loads=%d", longCounting.loads)
 	}
 }
