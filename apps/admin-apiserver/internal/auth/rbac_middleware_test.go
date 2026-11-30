@@ -91,12 +91,12 @@ func TestRequireOrgPermissionDeniesAndFailsClosed(t *testing.T) {
 	}
 }
 
-func TestRequireOrgPermissionSuperadminBypasses(t *testing.T) {
+func TestB2RequireOrgPermissionBusinessSuperadminHasNoBypass(t *testing.T) {
 	checker := &fakeChecker{allow: false}
 	e := newRBACEngine(checker, adminauth.RoleSuperAdmin)
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/orgs/org_child", nil))
-	if w.Code != http.StatusOK || len(checker.calls) != 0 {
+	if w.Code != http.StatusForbidden || len(checker.calls) != 1 {
 		t.Fatalf("status = %d, calls = %+v", w.Code, checker.calls)
 	}
 }

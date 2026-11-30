@@ -163,20 +163,20 @@ func (s *GormSource) LoadRoleHierarchy(ctx context.Context, tenantID string) (ma
 		return nil, err
 	}
 	var roles []domain.Role
-	if err := scoped.Select("id, code, parent_id").Find(&roles).Error; err != nil {
+	if err := scoped.Select("id, code, parent_id, scope_type, org_id").Find(&roles).Error; err != nil {
 		return nil, err
 	}
-	codeByID := make(map[string]string, len(roles))
+	roleByID := make(map[string]domain.Role, len(roles))
 	for _, role := range roles {
-		codeByID[role.ID] = role.Code
+		roleByID[role.ID] = role
 	}
 	hierarchy := map[string]string{}
 	for _, role := range roles {
 		if role.ParentID == "" {
 			continue
 		}
-		if parentCode, ok := codeByID[role.ParentID]; ok {
-			hierarchy[role.Code] = parentCode
+		if parent, ok := roleByID[role.ParentID]; ok && parent.ScopeType == role.ScopeType && (parent.OrgID == "" || parent.OrgID == role.OrgID) {
+			hierarchy[role.Code] = parent.Code
 		}
 	}
 	return hierarchy, nil

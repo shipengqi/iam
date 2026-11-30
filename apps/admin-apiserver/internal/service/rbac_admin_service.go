@@ -43,6 +43,7 @@ func (s *RBACAdminService) changed(ctx context.Context, affected ...string) {
 
 // RoleInput 角色写端点请求体。
 type RoleInput struct {
+	ScopeType   string `json:"scope_type"`
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -71,6 +72,16 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 		return nil, err
 	}
 	code := strings.TrimSpace(in.Code)
+	if strings.EqualFold(code, "superadmin") {
+		return nil, errValidation("superadmin is reserved for independent platform authorization")
+	}
+	scope := in.ScopeType
+	if scope == "" {
+		scope = domain.ScopeOrganization
+	}
+	if scope != domain.ScopeOrganization && scope != domain.ScopeTenant {
+		return nil, errValidation("invalid role scope")
+	}
 	if code == "" {
 		return nil, errValidation("role code is required")
 	}
@@ -78,7 +89,7 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 	if name == "" {
 		name = code
 	}
-	role := &domain.Role{TenantID: tenantID, Code: code, Name: name,
+	role := &domain.Role{TenantID: tenantID, ScopeType: scope, Code: code, Name: name,
 		Description: in.Description, ParentID: in.ParentID}
 	if err := s.repo.CreateRole(ctx, role); err != nil {
 		return nil, err
@@ -101,6 +112,12 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	}
 	if strings.TrimSpace(in.Code) == "" {
 		return nil, errValidation("role code is required")
+	}
+	if strings.EqualFold(strings.TrimSpace(in.Code), "superadmin") {
+		return nil, errValidation("superadmin is reserved for independent platform authorization")
+	}
+	if in.ScopeType != "" && in.ScopeType != role.ScopeType {
+		return nil, errValidation("role scope is immutable; create and explicitly regrant a new role")
 	}
 	role.Code, role.Name = in.Code, in.Name
 	role.Description, role.ParentID = in.Description, in.ParentID
@@ -207,6 +224,9 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 	}
 	if role.TenantID != tenantID {
 		return repository.ErrTenantMismatch
+	}
+	if strings.EqualFold(role.Code, "superadmin") {
+		return errValidation("legacy superadmin roles cannot be newly bound")
 	}
 	return nil
 }

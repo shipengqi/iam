@@ -9,14 +9,16 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/packages/go/domain"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
 
 // 注入到 gin.Context 的键，供 handler / 审计日志使用。
 const (
-	CtxUserID        = "auth_user_id"
+	CtxUserID            = "auth_user_id"
+	CtxIdentityTenantID  = "auth_identity_tenant_id"
+	CtxPlatformAuthority = "auth_platform_authority"
 	// CtxToken 保存已验签的原始 Bearer token，供下游 Authorize 调用复用——
 	// 身份仍由 auth-service 从 token 解析，admin 不从中提取身份做判定。
 	CtxToken         = "auth_token"
@@ -24,14 +26,14 @@ const (
 	CtxPolicyVersion = "auth_policy_version"
 	CtxErrorCode     = "auth_error_code"
 
-	// RoleSuperAdmin 是平台级租户管理端点要求的最高角色。
+	// RoleSuperAdmin is a legacy business label; it never proves platform authority.
 	RoleSuperAdmin = "superadmin"
 )
 
 const defaultTimeout = 2 * time.Second
 
 const (
-	codeAuthUnavailable = "AUTH_UNAVAILABLE"
+	codeAuthUnavailable  = "AUTH_UNAVAILABLE"
 	codeStateUnavailable = response.CodeStateUnavailable
 )
 
@@ -69,6 +71,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		// resource 用路由模板，避免真实 ID 写进策略；身份由 auth-service 从 token 解析。
 		resp, err := m.client.Authorize(ctx, &authpb.AuthorizeRequest{
 			Token:    token,
+			TenantId: requestTargetTenant(c),
 			Resource: c.FullPath(),
 			Action:   strings.ToLower(c.Request.Method),
 			OrgId:    requestOrgID(c),
@@ -97,14 +100,13 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			return
 		}
 
-		// 平台级端点（租户管理）要求 superadmin：这是"正"判定，不能靠 allowed
-		// （auth-service 的 superadmin 放行对任意 resource 都是 allowed=true）。
-		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") && !hasRole(resp.GetRoles(), RoleSuperAdmin) {
-			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
-				"superadmin role is required", map[string]any{"required_role": RoleSuperAdmin}))
-			c.Abort()
+		// Platform authority is independent from all ordinary role codes.
+		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") && !resp.GetPlatformAuthority() {
+			forbid(c, "independent platform authority is required")
 			return
 		}
+		c.Set(CtxIdentityTenantID, resp.GetIdentityTenantId())
+		c.Set(CtxPlatformAuthority, resp.GetPlatformAuthority())
 
 		// 把判定结果放进 request context 供下游 checker 读取（一跳合并后不再发 RPC）。
 		ctxReq := WithDecision(c.Request.Context(), Decision{
@@ -113,6 +115,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		})
 		ctxReq = domain.WithTenant(ctxReq, resp.GetTenantId())
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())
+		ctxReq = domain.WithIdentityTenant(ctxReq, resp.GetIdentityTenantId())
 		c.Request = c.Request.WithContext(ctxReq)
 		c.Set(CtxUserID, resp.GetUserId())
 		c.Set(CtxToken, token)
@@ -130,13 +133,12 @@ func bearerToken(header string) string {
 	return strings.TrimSpace(header[len(prefix):])
 }
 
-func hasRole(roles []string, want string) bool {
-	for _, role := range roles {
-		if role == want {
-			return true
-		}
+// Candidates become trusted targets only after auth verifies current authority.
+func requestTargetTenant(c *gin.Context) string {
+	if strings.HasPrefix(c.FullPath(), "/api/v1/tenants/") {
+		return c.Param("id")
 	}
-	return false
+	return strings.TrimSpace(c.GetHeader("X-Tenant-ID"))
 }
 
 func failByCode(c *gin.Context, code, message string) {

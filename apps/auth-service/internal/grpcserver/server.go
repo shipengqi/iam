@@ -5,6 +5,7 @@ package grpcserver
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"log/slog"
 	"strings"
 
@@ -38,17 +39,7 @@ const (
 	CodeValidation           = "VALIDATION_ERROR"
 )
 
-// CodeSuperAdminRole 是**平台级** superadmin 的角色 code。
-//
-// 语义（ARCHITECTURE §6.2 的方案 A 落地）：该角色一旦授予用户，即视为平台超管，
-// 对该用户发起的**任意租户**资源请求都放行——不要求绑定租户与请求租户相同，
-// 也不要求策略表里有对应 permission。这是「平台超管跨租户」的具体实现：
-// 角色数据本身仍存在 role_bindings（带绑定租户，满足 FK 约束），但角色 code
-// 命中即具有全局效力。
-//
-// 角色来源是进程内策略快照（与 Enforce 共用一份），撤销后按 MQ 失效 + 30s TTL
-// 最终一致生效。引导路径由启动期 seed（IAM_SEED_FILE）写入角色+绑定承担，
-// 不依赖「策略表未初始化时凭空放行」——那是不可能的：角色的真相源就是策略表。
+// CodeSuperAdminRole is a legacy business label, never platform authority.
 const CodeSuperAdminRole = "superadmin"
 
 // TokenVerifier 校验 JWT 签名与有效期，由 oidc.KeyManager 实现。
@@ -75,7 +66,7 @@ type StateReader interface {
 // PolicyChecker 是 auth-service 进程内策略快照的 seam（由 policysnapshot.Snapshot 实现）。
 // Authorize 用它做 RBAC + ABAC 判定，ValidateToken / Authorize 的角色列表也从它取——
 // RolesFor 按 userID 返回全部绑定（含组织级），不经过 Casbin 组织作用域，
-// 因此 superadmin 等组织级绑定不会漏。用户启用状态仍走 StateReader DB 直读。
+// 角色列表不证明平台身份。用户启用状态仍走 StateReader DB 直读。
 type PolicyChecker interface {
 	Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
 	RolesFor(ctx context.Context, tenantID, subject string) ([]string, error)
@@ -103,7 +94,14 @@ type Server struct {
 	lockouts     LockoutClearer
 	lockoutUsers LockoutUserReader
 	policies     PolicyChecker
+	platform     PlatformChecker
 }
+
+type PlatformChecker interface {
+	Authorize(context.Context, string, string, string, string) (platformauth.Authority, error)
+}
+
+func (s *Server) SetPlatformChecker(checker PlatformChecker) { s.platform = checker }
 
 // SetPolicyChecker 注入进程内策略快照；nil 时 Authorize 返回 STATE_UNAVAILABLE
 // （fail-closed）。ValidateToken 的角色/状态始终走 StateReader DB 直读。生产必须注入。
@@ -394,11 +392,9 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	}
 
 	tenantID := claims.TenantID
-	if requested := strings.TrimSpace(req.GetTenantId()); requested != "" {
-		if tenantID != "" && tenantID != requested {
-			return deny(CodeTenantMismatch)
-		}
-		tenantID = requested
+	targetTenant := strings.TrimSpace(req.GetTenantId())
+	if targetTenant == "" {
+		targetTenant = tenantID
 	}
 	if tenantID == "" || claims.Subject == "" {
 		return deny(CodeTenantMissing)
@@ -428,8 +424,30 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		}
 	}
 
-	// 角色从策略快照读（含组织级绑定，不经过 Casbin 组织作用域）。
-	// 一跳合并后响应带回 roles 供调用方做 superadmin 门禁，无需再调 ValidateToken。
+	// Platform grants never come from ordinary role names or JWT claims.
+	if s.platform != nil {
+		capability := "tenant.manage"
+		if targetTenant == tenantID && !strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
+			capability = "platform.manage"
+		}
+		grantTarget := targetTenant
+		if req.GetResource() == "/api/v1/tenants" {
+			grantTarget = ""
+		}
+		authority, perr := s.platform.Authorize(tenantCtx, tenantID, claims.Subject, grantTarget, capability)
+		if perr != nil {
+			return deny(CodeStateUnavailable)
+		}
+		if authority.Platform {
+			return &authpb.AuthorizeResponse{Allowed: authority.Allowed, UserId: claims.Subject, TenantId: targetTenant, IdentityTenantId: tenantID, PlatformAuthority: authority.Allowed, PlatformSuperadmin: authority.Superadmin, PolicyVersion: adm.PolicyVersion()}, nil
+		}
+	}
+	if targetTenant != tenantID {
+		return deny(CodeTenantMismatch)
+	}
+	if strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
+		return &authpb.AuthorizeResponse{UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID}, nil
+	}
 	var roles []string
 	if s.policies != nil {
 		roles, err = s.policies.RolesFor(tenantCtx, tenantID, claims.Subject)
@@ -437,19 +455,7 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		roles, err = s.states.RolesForUser(tenantCtx, tenantID, claims.Subject)
 	}
 	if err != nil {
-		slog.Error("grpc authorize: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
 		return deny(CodeStateUnavailable)
-	}
-
-	// 平台级 superadmin：命中角色即放行任意租户的资源请求（跨租户语义，见常量注释）。
-	// 角色来自策略快照，撤销后按 MQ 失效 + TTL 最终一致生效；不做"无快照时凭空放行"。
-	for _, role := range roles {
-		if role == CodeSuperAdminRole {
-			return &authpb.AuthorizeResponse{
-				Allowed: true, UserId: claims.Subject, TenantId: tenantID,
-				PolicyVersion: adm.PolicyVersion(), Roles: roles,
-			}, nil
-		}
 	}
 
 	// 策略快照未装配时 fail-closed：绝不降级用 token 里的旧角色放行。
@@ -469,7 +475,7 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	}
 
 	return &authpb.AuthorizeResponse{
-		Allowed: allowed, UserId: claims.Subject, TenantId: tenantID,
+		Allowed: allowed, UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID,
 		PolicyVersion: adm.PolicyVersion(), Roles: roles,
 	}, nil
 }

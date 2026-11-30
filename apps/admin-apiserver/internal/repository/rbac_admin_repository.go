@@ -64,6 +64,15 @@ func (r *GormRBACRepository) CreateRole(ctx context.Context, role *domain.Role) 
 	if err != nil {
 		return err
 	}
+	if role.ScopeType == "" {
+		role.ScopeType = domain.ScopeOrganization
+	}
+	if role.ScopeType != domain.ScopeOrganization && role.ScopeType != domain.ScopeTenant {
+		return errors.New("role: invalid scope type")
+	}
+	if role.ScopeType == domain.ScopeTenant && role.OrgID != "" {
+		return errors.New("role: tenant scope cannot have an organization owner")
+	}
 	if role.ID == "" {
 		role.ID = uuid.NewString()
 	}
@@ -208,6 +217,23 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 	}
 	b.CreatedAt = time.Now().UTC()
 	return s.Transaction(func(tx *gorm.DB) error {
+		var role domain.Role
+		if err := tx.First(&role, "id = ? AND tenant_id = ?", b.RoleID, b.TenantID).Error; err != nil {
+			return err
+		}
+		if role.ScopeType == domain.ScopeTenant {
+			if b.OrgID != "" || b.Inherit {
+				return errors.New("binding: tenant role requires an independent tenant grant")
+			}
+			b.SourceType = domain.BindingTenant
+		} else if role.ScopeType == domain.ScopeOrganization {
+			if b.OrgID == "" || (role.OrgID != "" && role.OrgID != b.OrgID) {
+				return errors.New("binding: organization role requires its member scope")
+			}
+			b.SourceType = domain.BindingMembership
+		} else {
+			return errors.New("binding: unknown role scope")
+		}
 		var user domain.User
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", b.UserID).Error; err != nil {
 			return err

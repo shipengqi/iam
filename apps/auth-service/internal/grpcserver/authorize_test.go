@@ -110,26 +110,24 @@ func TestAuthorizeUsesTokenIdentity(t *testing.T) {
 	}
 }
 
-// TestAuthorizeSuperadminBypassesPolicy 平台级 superadmin 命中角色即放行，
-// 不查策略（Check 不调用）；角色来自策略快照。
-func TestAuthorizeSuperadminBypassesPolicy(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1"}}
+// An ordinary same-named role must go through policy and cannot become platform authority.
+func TestB2AuthorizeBusinessSuperadminHasNoBypass(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1", Roles: []string{"superadmin"}}}
 	states := &fakeStates{active: map[string]bool{"u_admin": true}}
-	checker := &fakePolicyChecker{roles: []string{"tenant_admin", "superadmin"}}
+	checker := &fakePolicyChecker{roles: []string{"superadmin"}}
 	client := newAuthorizeClient(t, verifier, states, checker)
-
 	resp, err := client.Authorize(context.Background(), authorizeReq())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resp.GetAllowed() || resp.GetErrorCode() != "" {
-		t.Fatalf("superadmin response = %+v, want clean allow", resp)
+	if resp.GetAllowed() || resp.GetPlatformAuthority() || checker.calls != 1 {
+		t.Fatalf("business role bypassed policy: %+v calls=%d", resp, checker.calls)
 	}
-	if len(resp.GetRoles()) != 2 || checker.rolesCalls != 1 {
-		t.Fatalf("roles = %v (calls = %d), want roles read once from snapshot", resp.GetRoles(), checker.rolesCalls)
-	}
-	if checker.calls != 0 {
-		t.Fatalf("superadmin must bypass Enforce, checker calls = %d", checker.calls)
+	req := authorizeReq()
+	req.Resource = "/api/v1/tenants"
+	resp, err = client.Authorize(context.Background(), req)
+	if err != nil || resp.GetAllowed() || resp.GetPlatformAuthority() {
+		t.Fatalf("business role acquired tenant governance: %+v %v", resp, err)
 	}
 }
 

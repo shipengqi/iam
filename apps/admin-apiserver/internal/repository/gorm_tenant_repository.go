@@ -34,6 +34,10 @@ func (r *GormTenantRepository) Create(ctx context.Context, t *domain.Tenant) err
 	if err != nil {
 		return err
 	}
+	if t.Kind == domain.TenantPlatform {
+		return errors.New("platform domain requires operator bootstrap")
+	}
+	t.Kind = domain.TenantBusiness
 	return handle.Create(t).Error
 }
 
@@ -85,7 +89,7 @@ func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) err
 		return err
 	}
 	res := handle.Model(&domain.Tenant{}).
-		Where("id = ? AND deleted_at IS NULL", t.ID).
+		Where("id = ? AND deleted_at IS NULL AND kind = ?", t.ID, domain.TenantBusiness).
 		Updates(map[string]any{
 			"name":            t.Name,
 			"status":          t.Status,
@@ -117,7 +121,14 @@ func (r *GormTenantRepository) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return handle.Delete(&domain.Tenant{}, "id = ?", id).Error
+	res := handle.Where("kind = ?", domain.TenantBusiness).Delete(&domain.Tenant{}, "id = ?", id)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *GormTenantRepository) ExistsByCode(ctx context.Context, code string) (bool, error) {

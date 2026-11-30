@@ -7,10 +7,11 @@ import "context"
 type contextKey string
 
 const (
-	keyTenantID contextKey = "tenant_id"
-	keyUserID   contextKey = "user_id"
-	keyOrgID    contextKey = "org_id"
-	keySystem   contextKey = "system_call"
+	keyTenantID       contextKey = "tenant_id"
+	keyUserID         contextKey = "user_id"
+	keyOrgID          contextKey = "org_id"
+	keySystem         contextKey = "system_call"
+	keyIdentityTenant contextKey = "identity_tenant_id"
 )
 
 // WithTenant 将租户 ID 注入上下文。所有租户级数据访问都必须经由它。
@@ -52,4 +53,13 @@ func WithSystemCall(ctx context.Context) context.Context {
 func IsSystemCall(ctx context.Context) bool {
 	v, _ := ctx.Value(keySystem).(bool)
 	return v
+}
+
+// Identity domain is retained when the approved repository target changes.
+func WithIdentityTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, keyIdentityTenant, tenantID)
+}
+func IdentityTenantIDFromContext(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(keyIdentityTenant).(string)
+	return v, ok && v != ""
 }

@@ -39,7 +39,7 @@ type Authorizer interface {
 }
 
 // RequireAuthorization 是授权编排的唯一入口：按 intent 在单份编排内分流，
-// 组织解析、superadmin 放行、fail-closed 与 WithOrg 注入都只有一份实现。
+// 组织解析、fail-closed 与 WithOrg 注入都只有一份实现。
 // 生产接线只需注册这一个中间件（见 main.go），不要同时挂 RequireOrgPermission
 // 与 RequireABACPermission，否则 checker 会被调用两次。
 func RequireAuthorization(checker Authorizer, intent AuthorizationIntent) gin.HandlerFunc {
@@ -52,7 +52,7 @@ func RequireAuthorization(checker Authorizer, intent AuthorizationIntent) gin.Ha
 
 // RequireOrgPermission 执行组织维度授权。
 // resource 使用路由模板（c.FullPath()），避免把真实 ID 写进策略；action 为小写 HTTP method。
-// 未注入 checker 时不做授权，保持既有路由行为；superadmin 直接放行。
+// 未注入 checker 时保持本地测试装配行为；角色名称不提供绕过。
 func RequireOrgPermission(checker PermissionChecker) gin.HandlerFunc {
 	if checker == nil {
 		return passThrough()
@@ -83,7 +83,7 @@ type authorizationRequest struct {
 	action   string
 }
 
-// authorize 是唯一的授权编排：上下文校验 → superadmin → 入参解析 → checker 判定 → 失败收敛。
+// authorize 是唯一的授权编排：上下文校验 → 入参解析 → checker 判定 → 失败收敛。
 // decide 是唯一的意图差异点（组织维度 / 属性维度各一行）。
 func authorize(kind string, decide func(*gin.Context, authorizationRequest) (bool, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -91,10 +91,6 @@ func authorize(kind string, decide func(*gin.Context, authorizationRequest) (boo
 		subject := c.GetString(CtxUserID)
 		if tenantID == "" || subject == "" {
 			forbid(c, "authentication context is missing")
-			return
-		}
-		if isSuperAdmin(c) {
-			c.Next()
 			return
 		}
 		resource := c.FullPath()
@@ -137,15 +133,6 @@ func requestOrgID(c *gin.Context) string {
 		return c.Param("id")
 	}
 	return ""
-}
-
-func isSuperAdmin(c *gin.Context) bool {
-	for _, role := range c.GetStringSlice(CtxRoles) {
-		if role == RoleSuperAdmin {
-			return true
-		}
-	}
-	return false
 }
 
 // requestAttributes 把请求上下文映射为 ABAC 可用属性；客户端头仅作为普通属性，

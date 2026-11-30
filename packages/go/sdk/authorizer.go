@@ -51,16 +51,25 @@ type Authorizer struct {
 
 // Decision 是对外暴露的判定结果，隐藏 proto 细节。
 type Decision struct {
-	Allowed       bool
-	UserID        string
-	TenantID      string
-	Roles         []string
-	PolicyVersion int64
-	ErrorCode     string // 非空表示认证/系统失败；策略拒绝时为空
+	Allowed            bool
+	UserID             string
+	TenantID           string
+	IdentityTenantID   string
+	PlatformAuthority  bool
+	PlatformSuperadmin bool
+	Roles              []string
+	PolicyVersion      int64
+	ErrorCode          string // 非空表示认证/系统失败；策略拒绝时为空
 }
 
 // AuthorizeOption 用于传入可选参数（org_id / 组织属性）。
 type AuthorizeOption func(*authpb.AuthorizeRequest)
+
+// WithTargetTenant selects a target; auth requires independent platform authority
+// when it differs from the authenticated identity domain.
+func WithTargetTenant(tenantID string) AuthorizeOption {
+	return func(req *authpb.AuthorizeRequest) { req.TenantId = tenantID }
+}
 
 // WithOrgID 指定组织作用域。
 func WithOrgID(orgID string) AuthorizeOption {
@@ -143,6 +152,7 @@ func (a *Authorizer) Authorize(ctx context.Context, token, resource, action stri
 	}
 	return Decision{
 		Allowed: resp.GetAllowed(), UserID: resp.GetUserId(), TenantID: resp.GetTenantId(),
+		IdentityTenantID: resp.GetIdentityTenantId(), PlatformAuthority: resp.GetPlatformAuthority(), PlatformSuperadmin: resp.GetPlatformSuperadmin(),
 		Roles: resp.GetRoles(), PolicyVersion: resp.GetPolicyVersion(), ErrorCode: resp.GetErrorCode(),
 	}, nil
 }

@@ -175,5 +175,11 @@ func (c TenantConfig) Validate() error {
 
 // TenantFrom tenant struct 解析配置。
 func (t *Tenant) Config() (TenantConfig, error) {
-	return ParseTenantConfig(t.AuthPolicy, t.PasswordPolicy, t.LoginPolicy)
+	cfg, err := ParseTenantConfig(t.AuthPolicy, t.PasswordPolicy, t.LoginPolicy)
+	if t.Kind == TenantPlatform {
+		cfg.Auth.RequireMFA = true
+		cfg.Auth.AllowRegister = false
+		cfg.Auth.PasswordGrant = false
+	}
+	return cfg, err
 }

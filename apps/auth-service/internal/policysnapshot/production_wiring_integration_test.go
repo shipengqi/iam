@@ -72,27 +72,31 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	// 清理函数按 LIFO 执行：先删夹具再关库，避免 "database is closed"。
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	var viewerRoles int64
-	if err := gdb.Table("roles").Where("tenant_id = ? AND code = ? AND deleted_at IS NULL", tenantID, "viewer").Count(&viewerRoles).Error; err != nil {
-		t.Fatalf("probe viewer role: %v", err)
-	}
-	if viewerRoles == 0 {
-		t.Fatalf("tenant %s has no active viewer role fixture", tenantID)
-	}
-
-	viewerID := fmt.Sprintf("u-a1-viewer-%d", time.Now().UnixNano())
-	bindingID := "rb-" + viewerID
-	if err := gdb.Exec(`INSERT INTO users (id, tenant_id, username, password_hash, status) VALUES (?, ?, ?, 'a1-test-only', 'active')`,
-		viewerID, tenantID, viewerID).Error; err != nil {
-		t.Fatalf("insert viewer fixture: %v", err)
-	}
+	stamp := fmt.Sprintf("%d", time.Now().UnixNano())
+	viewerID := "u-a1-" + stamp
+	bindingID := "rb-a1-" + stamp
+	roleID := "r-a1-" + stamp
+	permissionID := "p-a1-" + stamp
+	viewerCode := "viewer-a1-" + stamp
 	t.Cleanup(func() {
-		_ = gdb.Exec(`DELETE FROM role_bindings WHERE id = ?`, bindingID).Error
-		_ = gdb.Exec(`DELETE FROM users WHERE id = ?`, viewerID).Error
+		for _, query := range []struct {
+			sql string
+			id  string
+		}{{"DELETE FROM role_bindings WHERE id = ?", bindingID}, {"DELETE FROM role_permissions WHERE role_id = ?", roleID}, {"DELETE FROM roles WHERE id = ?", roleID}, {"DELETE FROM permissions WHERE id = ?", permissionID}, {"DELETE FROM users WHERE id = ?", viewerID}} {
+			if err := gdb.Exec(query.sql, query.id).Error; err != nil {
+				t.Error(err)
+			}
+		}
 	})
-	if err := gdb.Exec(`INSERT INTO role_bindings (id, tenant_id, user_id, role_id, org_id, inherit) VALUES (?, ?, ?, 'role-viewer', '', false)`,
-		bindingID, tenantID, viewerID).Error; err != nil {
-		t.Fatalf("insert viewer binding fixture: %v", err)
+	user := domain.User{ID: viewerID, TenantID: tenantID, Username: viewerID, PasswordHash: "a1-test-only", Status: "active"}
+	role := domain.Role{ID: roleID, TenantID: tenantID, Code: viewerCode, Name: "A1 viewer", ScopeType: domain.ScopeTenant}
+	permission := domain.Permission{ID: permissionID, TenantID: tenantID, Code: viewerCode + ":get", Resource: "/api/v1/users/*", Action: "get"}
+	link := domain.RolePermission{TenantID: tenantID, RoleID: roleID, PermissionID: permissionID}
+	binding := domain.RoleBinding{ID: bindingID, TenantID: tenantID, UserID: viewerID, RoleID: roleID, SourceType: domain.BindingTenant}
+	for _, row := range []any{&user, &role, &permission, &link, &binding} {
+		if err := gdb.Create(row).Error; err != nil {
+			t.Fatalf("A1 production fixture: %v", err)
+		}
 	}
 
 	store := db.New(gdb)
@@ -113,7 +117,7 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roles cold load: %v", err)
 	}
-	if len(roles) != 1 || roles[0] != "viewer" {
+	if len(roles) != 1 || roles[0] != viewerCode {
 		t.Fatalf("roles = %v, want [viewer]", roles)
 	}
 	allowed, err := snap.Check(context.Background(), tenantID, viewerID, "", "/api/v1/users/x", "get", nil)

@@ -27,6 +27,7 @@ apply_migrations() {
  local mode=$1 file version
  for file in "$root/migrations/$driver/"*.up.sql; do
   version=$(basename "$file" .up.sql)
+  if [[ "${version:0:6}" > 000016 ]]; then continue; fi
   if [ "$mode" = baseline ] && [[ "$version" = 000016* ]]; then continue; fi
   if [ "$(query "SELECT COUNT(*) FROM schema_migrations WHERE version='$version';")" = 1 ]; then printf 'skip %s\n' "$version";continue;fi
   printf 'apply %s\n' "$version"

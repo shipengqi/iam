@@ -233,9 +233,8 @@ export const api = {
       return {
         id: roleID,
         name: text(raw.name, text(raw.code, "未命名角色")),
-        // 后端 Role 无 scope/dataScope 字段（那是 console 的展示抽象）：
-        // org_id 非空即组织级角色；否则租户级。
-        scope: text(raw.org_id) ? "组织级" : "租户级",
+        // Definition ownership does not determine permission scope.
+        scope: raw.scope_type === "tenant" ? "租户级" : "组织级",
         members: new Set(roleBindings.map((b) => b.userId)).size,
         permissions: [], // 由 role-permissions 端点填充
         dataScope: "ALL", // 后端无此字段，默认 ALL，不伪造继承语义
@@ -356,6 +355,7 @@ export const api = {
         code: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
         name: input.name,
         description: input.scope,
+        scope_type: input.scope === "租户级" ? "tenant" : "organization",
       }),
     });
   },

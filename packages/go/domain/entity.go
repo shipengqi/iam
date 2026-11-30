@@ -8,6 +8,7 @@ import (
 
 // Tenant 是一个隔离边界：拥有独立的组织树、用户池、应用与品牌配置。
 type Tenant struct {
+	Kind           string         `json:"kind" gorm:"size:20;default:business"`
 	ID             string         `json:"id" gorm:"primaryKey;size:36"`
 	Code           string         `json:"code" gorm:"size:64;uniqueIndex"`
 	Name           string         `json:"name" gorm:"size:255"`
@@ -85,8 +86,10 @@ type UserOrg struct {
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
 }
 
-// Role 角色，OrgID 为空表示租户级角色，否则为组织级角色。
+// Role ownership and permission scope are independent. Empty OrgID allows a
+// shared organization role definition; it does not grant tenant authority.
 type Role struct {
+	ScopeType   string         `json:"scope_type" gorm:"size:20;default:organization"`
 	ID          string         `json:"id" gorm:"primaryKey;size:36"`
 	TenantID    string         `json:"tenant_id" gorm:"size:36;index:idx_roles_tenant"`
 	OrgID       string         `json:"org_id" gorm:"size:36"`
@@ -120,6 +123,7 @@ type RolePermission struct {
 
 // RoleBinding 用户-角色绑定，OrgID + Inherit 决定组织范围与是否向子组织继承。
 type RoleBinding struct {
+	SourceType   string     `json:"source_type" gorm:"size:20;default:membership"`
 	ID           string     `json:"id" gorm:"primaryKey;size:36"`
 	TenantID     string     `json:"tenant_id" gorm:"size:36;index:idx_role_bindings_tenant"`
 	OrgID        string     `json:"org_id" gorm:"size:36"`

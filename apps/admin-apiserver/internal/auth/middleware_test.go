@@ -119,7 +119,7 @@ func TestMiddlewarePropagatesErrorCode(t *testing.T) {
 	}
 }
 
-func TestPlatformEndpointsRequireSuperadmin(t *testing.T) {
+func TestB2PlatformEndpointsRequireIndependentAuthority(t *testing.T) {
 	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	e := newEngine(v)
 
@@ -132,6 +132,15 @@ func TestPlatformEndpointsRequireSuperadmin(t *testing.T) {
 	}
 
 	v.resp.Roles = []string{adminauth.RoleSuperAdmin}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil)
+	req.Header.Set("Authorization", "Bearer jwt")
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatal("same-named business role passed platform gate")
+	}
+	v.resp.PlatformAuthority = true
+	v.resp.IdentityTenantId = "platform"
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil)
 	req.Header.Set("Authorization", "Bearer jwt")

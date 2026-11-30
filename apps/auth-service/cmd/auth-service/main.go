@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"log/slog"
 	"net"
 	"net/http"
@@ -288,6 +289,7 @@ func main() {
 	// 与 HTTP 链路共享同一个 Service 实例：准入不再可选，pv 也只有一个来源。
 	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
 	authImpl.SetPolicyChecker(policySnapshots)
+	authImpl.SetPlatformChecker(platformauth.New(store))
 	// HTTP introspect 与 gRPC Authorize 共用同一决策器（同一份逻辑，避免结论分叉）。
 	oidcRouter.SetIntrospector(authImpl)
 	// 管理员解锁走同一把锁：清 userID key + 全部 identifier key，与登录侧共用 Service。

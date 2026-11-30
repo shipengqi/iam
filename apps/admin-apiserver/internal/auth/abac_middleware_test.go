@@ -86,7 +86,7 @@ func TestRequireABACPermissionDenyAndSuperadmin(t *testing.T) {
 	admin := newABACEngine(checker, adminauth.RoleSuperAdmin)
 	w = httptest.NewRecorder()
 	admin.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/users/u2", nil))
-	if w.Code != http.StatusOK || len(checker.calls) != 0 {
+	if w.Code != http.StatusForbidden || len(checker.calls) != 1 {
 		t.Fatalf("superadmin status = %d, calls = %+v", w.Code, checker.calls)
 	}
 }

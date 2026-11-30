@@ -56,7 +56,11 @@ func TestB1MembershipLifecycles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := gdb.Create(&domain.RoleBinding{ID: tid + "global", TenantID: tid, UserID: uid, RoleID: role.ID}).Error; err != nil {
+	tenantRole := domain.Role{ID: tid + "tenant-role", TenantID: tid, Code: "tenant-viewer", Name: "Tenant viewer", ScopeType: domain.ScopeTenant}
+	if err := gdb.Create(&tenantRole).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Create(&domain.RoleBinding{ID: tid + "global", TenantID: tid, UserID: uid, RoleID: tenantRole.ID, SourceType: domain.BindingTenant}).Error; err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
