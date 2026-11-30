@@ -11,12 +11,11 @@ import (
 )
 
 // RBACAdminService 提供角色/权限/绑定写操作的校验与编排：
-// 参数规范化 → 仓储写入 → 触发 policy_version 递增 + MQ 失效。
+// 仓储 Unit of Work 同事务提交数据、policy_version 与 outbox。
 type RBACAdminService struct {
-	repo   repository.RBACRepository
-	users  repository.UserRepository // 用于校验绑定引用实体属于当前租户
-	orgs   repository.OrgRepository
-	notify func(ctx context.Context, affected ...string) // 由 main 注入 policychange.Service.Bump
+	repo  repository.RBACRepository
+	users repository.UserRepository // 用于校验绑定引用实体属于当前租户
+	orgs  repository.OrgRepository
 }
 
 func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
@@ -28,17 +27,6 @@ func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
 // 生产由 main 注入以保证绑定不会引用到其他租户的 user/role/org。
 func (s *RBACAdminService) SetEntityLookup(users repository.UserRepository, orgs repository.OrgRepository) {
 	s.users, s.orgs = users, orgs
-}
-
-// SetNotifier 注入策略变更通知（写成功后调用）。
-func (s *RBACAdminService) SetNotifier(notify func(ctx context.Context, affected ...string)) {
-	s.notify = notify
-}
-
-func (s *RBACAdminService) changed(ctx context.Context, affected ...string) {
-	if s.notify != nil {
-		s.notify(ctx, affected...)
-	}
 }
 
 // RoleInput 角色写端点请求体。
@@ -94,7 +82,6 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 	if err := s.repo.CreateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, role.ID)
 	return role, nil
 }
 
@@ -127,19 +114,17 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	if err := s.repo.UpdateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, role.ID)
 	return role, nil
 }
 
 func (s *RBACAdminService) DeleteRole(ctx context.Context, id string) error {
-	role, err := s.repo.GetRole(ctx, id)
+	_, err := s.repo.GetRole(ctx, id)
 	if err != nil {
 		return err
 	}
 	if err := s.repo.DeleteRole(ctx, id); err != nil {
 		return err
 	}
-	s.changed(ctx, role.ID)
 	return nil
 }
 
@@ -159,7 +144,6 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 	if err := s.repo.CreatePermission(ctx, p); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, p.ID)
 	return p, nil
 }
 
@@ -167,7 +151,6 @@ func (s *RBACAdminService) DeletePermission(ctx context.Context, id string) erro
 	if err := s.repo.DeletePermission(ctx, id); err != nil {
 		return err
 	}
-	s.changed(ctx, id)
 	return nil
 }
 
@@ -191,7 +174,6 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if err := s.repo.CreateBinding(ctx, b); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, in.UserID, in.RoleID)
 	return b, nil
 }
 
@@ -235,7 +217,6 @@ func (s *RBACAdminService) DeleteBinding(ctx context.Context, id string) error {
 	if err := s.repo.DeleteBinding(ctx, id); err != nil {
 		return err
 	}
-	s.changed(ctx, id)
 	return nil
 }
 
@@ -247,7 +228,6 @@ func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissi
 	if err := s.repo.GrantPermission(ctx, tenantID, roleID, permissionID); err != nil {
 		return err
 	}
-	s.changed(ctx, roleID)
 	return nil
 }
 
@@ -259,7 +239,6 @@ func (s *RBACAdminService) RevokePermission(ctx context.Context, roleID, permiss
 	if err := s.repo.RevokePermission(ctx, tenantID, roleID, permissionID); err != nil {
 		return err
 	}
-	s.changed(ctx, roleID)
 	return nil
 }
 

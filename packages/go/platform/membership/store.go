@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -81,64 +82,67 @@ func scoped(tx *gorm.DB, ctx context.Context, tenantID string) *gorm.DB {
 }
 
 func (s *Store) Replace(ctx context.Context, userID string, desired []domain.UserOrg) error {
-	tenantID, err := db.ResolveTenant(ctx)
-	if err != nil {
-		return err
-	}
-	if tenantID == "" {
-		return db.ErrTenantContextMissing
-	}
-	return s.db.Transaction(ctx, func(tx *gorm.DB) error {
-		var user domain.User
-		if err := scoped(tx, ctx, tenantID).Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
-			return err
-		}
-		for _, d := range desired {
-			var org domain.Org
-			if err := scoped(tx, ctx, tenantID).First(&org, "id = ?", d.OrgID).Error; err != nil {
-				return err
-			}
-		}
-		var old []domain.UserOrg
-		if err := scoped(tx, ctx, tenantID).Where("user_id = ?", userID).Find(&old).Error; err != nil {
-			return err
-		}
-		next, primary, err := Reconcile(old, desired, tenantID, userID, time.Now().UTC())
+	return uow.New(s.db).Change(ctx, "store.Replace", []string{userID}, func(ctx context.Context) error {
+		tenantID, err := db.ResolveTenant(ctx)
 		if err != nil {
 			return err
 		}
-		oldIDs := map[string]domain.UserOrg{}
-		for _, m := range old {
-			oldIDs[m.ID] = m
+		if tenantID == "" {
+			return db.ErrTenantContextMissing
 		}
-		changed := !sameID(user.PrimaryMembershipID, primary)
-		// Clear the pointer before ending its referenced lifecycle.
-		if changed {
-			if err := scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Update("primary_membership_id", nil).Error; err != nil {
+		return s.db.Transaction(ctx, func(tx *gorm.DB) error {
+			var user domain.User
+			if err := scoped(tx, ctx, tenantID).Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
 				return err
 			}
-		}
-		for _, m := range next {
-			previous, existed := oldIDs[m.ID]
-			if !existed {
-				if err := scoped(tx, ctx, tenantID).Create(&m).Error; err != nil {
+			for _, d := range desired {
+				var org domain.Org
+				if err := scoped(tx, ctx, tenantID).First(&org, "id = ?", d.OrgID).Error; err != nil {
 					return err
 				}
-				changed = true
-			} else if previous.EndedAt == nil && m.EndedAt != nil {
-				if err := scoped(tx, ctx, tenantID).Model(&domain.UserOrg{}).Where("id = ? AND user_id = ?", m.ID, userID).Updates(map[string]any{"status": m.Status, "ended_at": m.EndedAt, "updated_at": m.UpdatedAt}).Error; err != nil {
-					return err
-				}
-				if err := endGrants(tx, ctx, tenantID, userID, m.ID, *m.EndedAt); err != nil {
-					return err
-				}
-				changed = true
 			}
-		}
-		if changed {
-			return scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Updates(map[string]any{"primary_membership_id": primary, "version": gorm.Expr("version + 1"), "updated_at": time.Now().UTC()}).Error
-		}
-		return nil
+			var old []domain.UserOrg
+			if err := scoped(tx, ctx, tenantID).Where("user_id = ?", userID).Find(&old).Error; err != nil {
+				return err
+			}
+			next, primary, err := Reconcile(old, desired, tenantID, userID, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			oldIDs := map[string]domain.UserOrg{}
+			for _, m := range old {
+				oldIDs[m.ID] = m
+			}
+			changed := !sameID(user.PrimaryMembershipID, primary)
+			// Clear the pointer before ending its referenced lifecycle.
+			if changed {
+				if err := scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Update("primary_membership_id", nil).Error; err != nil {
+					return err
+				}
+			}
+			for _, m := range next {
+				previous, existed := oldIDs[m.ID]
+				if !existed {
+					if err := scoped(tx, ctx, tenantID).Create(&m).Error; err != nil {
+						return err
+					}
+					changed = true
+				} else if previous.EndedAt == nil && m.EndedAt != nil {
+					if err := scoped(tx, ctx, tenantID).Model(&domain.UserOrg{}).Where("id = ? AND user_id = ?", m.ID, userID).Updates(map[string]any{"status": m.Status, "ended_at": m.EndedAt, "updated_at": m.UpdatedAt}).Error; err != nil {
+						return err
+					}
+					if err := endGrants(tx, ctx, tenantID, userID, m.ID, *m.EndedAt); err != nil {
+						return err
+					}
+					changed = true
+				}
+			}
+			if changed {
+				return scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Updates(map[string]any{"primary_membership_id": primary, "version": gorm.Expr("version + 1"), "updated_at": time.Now().UTC()}).Error
+			}
+			return nil
+		})
+
 	})
 }
 
@@ -172,48 +176,51 @@ func (s *Store) List(ctx context.Context, userID string, history bool) ([]domain
 
 // Transition never changes shared credentials or a different member lifecycle.
 func (s *Store) Transition(ctx context.Context, userID, id, status string) error {
-	if status != domain.MembershipActive && status != domain.MembershipSuspended && status != domain.MembershipEnded {
-		return ErrInvalid
-	}
-	tenantID, err := db.ResolveTenant(ctx)
-	if err != nil {
-		return err
-	}
-	if tenantID == "" {
-		return db.ErrTenantContextMissing
-	}
-	return s.db.Transaction(ctx, func(tx *gorm.DB) error {
-		var user domain.User
-		if err := scoped(tx, ctx, tenantID).Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
-			return err
-		}
-		var member domain.UserOrg
-		if err := scoped(tx, ctx, tenantID).Where("user_id = ?", userID).First(&member, "id = ?", id).Error; err != nil {
-			return err
-		}
-		if member.Status == status {
-			return nil
-		}
-		if member.EndedAt != nil {
+	return uow.New(s.db).Change(ctx, "store.Transition", []string{userID, id}, func(ctx context.Context) error {
+		if status != domain.MembershipActive && status != domain.MembershipSuspended && status != domain.MembershipEnded {
 			return ErrInvalid
 		}
-		now := time.Now().UTC()
-		values := map[string]any{"status": status, "updated_at": now}
-		if status == domain.MembershipEnded {
-			values["ended_at"] = now
-			if user.PrimaryMembershipID != nil && *user.PrimaryMembershipID == id {
-				if err := scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Update("primary_membership_id", nil).Error; err != nil {
+		tenantID, err := db.ResolveTenant(ctx)
+		if err != nil {
+			return err
+		}
+		if tenantID == "" {
+			return db.ErrTenantContextMissing
+		}
+		return s.db.Transaction(ctx, func(tx *gorm.DB) error {
+			var user domain.User
+			if err := scoped(tx, ctx, tenantID).Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
+				return err
+			}
+			var member domain.UserOrg
+			if err := scoped(tx, ctx, tenantID).Where("user_id = ?", userID).First(&member, "id = ?", id).Error; err != nil {
+				return err
+			}
+			if member.Status == status {
+				return nil
+			}
+			if member.EndedAt != nil {
+				return ErrInvalid
+			}
+			now := time.Now().UTC()
+			values := map[string]any{"status": status, "updated_at": now}
+			if status == domain.MembershipEnded {
+				values["ended_at"] = now
+				if user.PrimaryMembershipID != nil && *user.PrimaryMembershipID == id {
+					if err := scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Update("primary_membership_id", nil).Error; err != nil {
+						return err
+					}
+				}
+				if err := endGrants(tx, ctx, tenantID, userID, id, now); err != nil {
 					return err
 				}
 			}
-			if err := endGrants(tx, ctx, tenantID, userID, id, now); err != nil {
+			if err := scoped(tx, ctx, tenantID).Model(&domain.UserOrg{}).Where("id = ?", id).Updates(values).Error; err != nil {
 				return err
 			}
-		}
-		if err := scoped(tx, ctx, tenantID).Model(&domain.UserOrg{}).Where("id = ?", id).Updates(values).Error; err != nil {
-			return err
-		}
-		return scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Updates(map[string]any{"version": gorm.Expr("version + 1"), "updated_at": now}).Error
+			return scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Updates(map[string]any{"version": gorm.Expr("version + 1"), "updated_at": now}).Error
+		})
+
 	})
 }
 

@@ -4,6 +4,7 @@ package platformauth
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"strings"
 	"time"
 
@@ -146,34 +147,37 @@ func (s *Store) Initialize(ctx context.Context, b Bootstrap) error {
 // manage serializes platform grant changes on the domain row and rechecks the
 // authenticated manager inside the transaction. Business CRUD cannot call this
 // successfully using a business user or a same-named role.
-func (s *Store) manage(ctx context.Context, fn func(*gorm.DB, string) error) error {
-	tid, ok := domain.TenantIDFromContext(ctx)
-	uid, uok := domain.UserIDFromContext(ctx)
-	if !ok || !uok || domain.IsSystemCall(ctx) {
-		return ErrForbidden
-	}
-	return s.store.Transaction(ctx, func(tx *gorm.DB) error {
-		fresh := func() *gorm.DB { return tx.Session(&gorm.Session{NewDB: true, Context: ctx}) }
-		var d domain.PlatformDomain
-		if err := fresh().Clauses(clause.Locking{Strength: "UPDATE"}).First(&d, "id = ? AND tenant_id = ?", "platform", tid).Error; err != nil {
+func (s *Store) manage(ctx context.Context, action string, affected []string, fn func(*gorm.DB, string) error) error {
+	return uow.New(s.store).Change(ctx, action, affected, func(ctx context.Context) error {
+		tid, ok := domain.TenantIDFromContext(ctx)
+		uid, uok := domain.UserIDFromContext(ctx)
+		if !ok || !uok || domain.IsSystemCall(ctx) {
 			return ErrForbidden
 		}
-		a, err := New(db.New(tx)).Authorize(ctx, tid, uid, tid, "platform.grants.manage")
-		if err != nil {
-			return err
-		}
-		if !a.Allowed {
-			return ErrForbidden
-		}
-		if err := fn(tx, tid); err != nil {
-			return err
-		}
-		return fresh().Model(&domain.Tenant{}).Where("id = ?", tid).UpdateColumn("policy_version", gorm.Expr("policy_version + 1")).Error
+		return s.store.Transaction(ctx, func(tx *gorm.DB) error {
+			fresh := func() *gorm.DB { return tx.Session(&gorm.Session{NewDB: true, Context: ctx}) }
+			var d domain.PlatformDomain
+			if err := fresh().Clauses(clause.Locking{Strength: "UPDATE"}).First(&d, "id = ? AND tenant_id = ?", "platform", tid).Error; err != nil {
+				return ErrForbidden
+			}
+			a, err := s.Authorize(ctx, tid, uid, tid, "platform.grants.manage")
+			if err != nil {
+				return err
+			}
+			if !a.Allowed {
+				return ErrForbidden
+			}
+			if err := fn(tx, tid); err != nil {
+				return err
+			}
+			return nil
+		})
+
 	})
 }
 
 func (s *Store) CreateAccount(ctx context.Context, user domain.User) error {
-	return s.manage(ctx, func(tx *gorm.DB, tid string) error {
+	return s.manage(ctx, "platform.account.create", []string{user.ID}, func(tx *gorm.DB, tid string) error {
 		if user.TenantID != tid || user.ID == "" || user.Username == "" || len(user.PasswordHash) != 60 || !strings.HasPrefix(user.PasswordHash, "$2") {
 			return ErrForbidden
 		}
@@ -187,7 +191,8 @@ func (s *Store) CreateAccount(ctx context.Context, user domain.User) error {
 }
 
 func (s *Store) Grant(ctx context.Context, g domain.PlatformGrant) error {
-	return s.manage(ctx, func(tx *gorm.DB, tid string) error {
+	g.ID = membership.NewID()
+	return s.manage(ctx, "platform.grant.create", []string{g.ID, g.UserID}, func(tx *gorm.DB, tid string) error {
 		if g.TenantID != tid || g.UserID == "" || (g.Capability != "superadmin" && g.Capability != "tenant.manage" && g.Capability != "platform.manage" && g.Capability != "platform.grants.manage") || (g.Capability != "tenant.manage" && g.TargetTenantID != nil) {
 			return ErrForbidden
 		}
@@ -197,7 +202,6 @@ func (s *Store) Grant(ctx context.Context, g domain.PlatformGrant) error {
 				return ErrForbidden
 			}
 		}
-		g.ID = membership.NewID()
 		g.RevokedAt = nil
 		g.CreatedAt = time.Now().UTC()
 		return tx.Create(&g).Error
@@ -205,7 +209,7 @@ func (s *Store) Grant(ctx context.Context, g domain.PlatformGrant) error {
 }
 
 func (s *Store) Revoke(ctx context.Context, id string) error {
-	return s.manage(ctx, func(tx *gorm.DB, tid string) error {
+	return s.manage(ctx, "platform.grant.revoke", []string{id}, func(tx *gorm.DB, tid string) error {
 		q := tx.Session(&gorm.Session{NewDB: true, Context: ctx})
 		var g domain.PlatformGrant
 		if err := q.First(&g, "id = ? AND tenant_id = ?", id, tid).Error; err != nil {

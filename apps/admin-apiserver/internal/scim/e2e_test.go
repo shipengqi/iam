@@ -52,7 +52,7 @@ func TestE2ESCIMWithRealDatabase(t *testing.T) {
 
 	store := db.New(gdb)
 	userRepo := repository.NewGormUserRepository(store)
-	orgRepo := repository.NewGormOrgRepository(store, nil)
+	orgRepo := repository.NewGormOrgRepository(store)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
 	router := scim.NewRouter(
 		newUserSvcForTest(userRepo, orgRepo), userRepo, tokenRepo,

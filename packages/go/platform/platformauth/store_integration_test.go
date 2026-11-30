@@ -38,7 +38,7 @@ func TestB2IndependentPlatformLifecycle(t *testing.T) {
 	b.UserID = "p_" + uid
 	b.Username = "platform-admin"
 	t.Cleanup(func() {
-		for _, table := range []string{"platform_grants", "platform_accounts", "users"} {
+		for _, table := range []string{"outbox_events", "operation_records", "platform_grants", "platform_accounts", "users"} {
 			if err := gdb.Exec("DELETE FROM "+table+" WHERE tenant_id = ?", b.TenantID).Error; err != nil {
 				t.Error(err)
 			}

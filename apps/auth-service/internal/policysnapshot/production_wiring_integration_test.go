@@ -43,6 +43,14 @@ func (c *countingPolicyStore) LoadABACPolicies(ctx context.Context, tenantID str
 	return c.inner.LoadABACPolicies(ctx, tenantID)
 }
 
+func (c *countingPolicyStore) LoadVersion(ctx context.Context, tenantID string) (int64, error) {
+	return c.inner.LoadVersion(ctx, tenantID)
+}
+func (c *countingPolicyStore) LoadSnapshot(ctx context.Context, tenantID string) (iamrbac.PolicyView, error) {
+	c.loads++
+	return c.inner.LoadSnapshot(ctx, tenantID)
+}
+
 // TestProductionWiringWarmupColdLoadAndReload 覆盖真实生产构造顺序：
 // NewGormSource → NewWithStore → WarmUp(context.Background()) → RPC 冷加载/重载
 // → 显式失效 → 定时对账 → MQ 回调。普通 viewer 角色夹具由本用例创建并清理，

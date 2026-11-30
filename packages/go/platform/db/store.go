@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Store 封装 GORM；公开接口只有 Query / Transaction，Raw 与 Scoped 已删除。
+// Store 封装 GORM；Query / Transaction / Within 统一管理隔离与事务，Raw 与 Scoped 已删除。
 type Store struct {
 	db *gorm.DB
 }

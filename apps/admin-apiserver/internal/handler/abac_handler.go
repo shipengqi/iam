@@ -1,9 +1,7 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -22,24 +20,6 @@ func abacPolicyJSON(policy *domain.ABACPolicy) gin.H {
 		"effect": policy.Effect, "resource": policy.Resource, "action": policy.Action,
 		"conditions": conditions, "priority": policy.Priority, "enabled": policy.Enabled,
 		"created_at": policy.CreatedAt, "updated_at": policy.UpdatedAt,
-	}
-}
-
-func (r *Router) invalidateABAC(tenantID string, affected ...string) {
-	if tenantID == "" {
-		return
-	}
-	// 策略判定已集中在 auth-service：递增版本 + 广播带真实版本的 policy.changed，
-	// 让所有 auth-service 实例重载该租户策略（版本对账可用）。
-	if r.policyChange != nil {
-		if _, err := r.policyChange.Bump(context.Background(), tenantID, affected...); err != nil {
-			slog.Warn("bump ABAC policy version failed", "error", err, "tenant", tenantID)
-		}
-	} else if r.policyEvents != nil {
-		// 未注入编排的测试/本地装配：保留只广播的旧行为。
-		if err := r.policyEvents.Publish(context.Background(), tenantID, affected...); err != nil {
-			slog.Warn("publish policy changed event failed", "error", err, "tenant", tenantID)
-		}
 	}
 }
 

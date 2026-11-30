@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -447,6 +448,21 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	}
 	if strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
 		return &authpb.AuthorizeResponse{UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID}, nil
+	}
+	// A production snapshot supplies roles, decision and its actual version from
+	// one view. Tenant admission's earlier version cannot label newer policy data.
+	if evaluator, ok := s.policies.(interface {
+		Evaluate(context.Context, string, string, string, string, string, map[string]any) (rbac.Decision, error)
+	}); ok {
+		attrs := make(map[string]any, len(req.GetAttrs()))
+		for key, value := range req.GetAttrs() {
+			attrs[key] = value
+		}
+		decision, err := evaluator.Evaluate(tenantCtx, tenantID, claims.Subject, req.GetOrgId(), req.GetResource(), strings.ToLower(req.GetAction()), attrs)
+		if err != nil {
+			return deny(CodeStateUnavailable)
+		}
+		return &authpb.AuthorizeResponse{Allowed: decision.Allowed, UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID, PolicyVersion: decision.Version, Roles: decision.Roles}, nil
 	}
 	var roles []string
 	if s.policies != nil {

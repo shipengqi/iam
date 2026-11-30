@@ -79,12 +79,19 @@ type QueryPort interface {
 // Query 注入条件并返回 clone=2 的隔离句柄。
 // 系统豁免由这里统一施加 WithSystemCall，调用方不再持有这个知识。
 func (s *Store) Query(ctx context.Context, spec QuerySpec) (*gorm.DB, error) {
+	base := s.db
+	if active, ok := ctx.Value(transactionKey{}).(*transactionContext); ok {
+		if active.store != s || (!spec.system && spec.tenantID != active.tenantID) {
+			return nil, ErrTenantMismatch
+		}
+		base = active.tx
+	}
 	var tx *gorm.DB
 	if spec.system {
 		if spec.reason == "" {
 			return nil, ErrEmptySystemReason
 		}
-		tx = s.db.WithContext(domain.WithSystemCall(ctx))
+		tx = base.Session(&gorm.Session{NewDB: true, Context: domain.WithSystemCall(ctx)})
 	} else {
 		if spec.tenantID == "" {
 			return nil, ErrTenantContextMissing
@@ -96,7 +103,7 @@ func (s *Store) Query(ctx context.Context, spec QuerySpec) (*gorm.DB, error) {
 			}
 			column = spec.table + ".tenant_id"
 		}
-		tx = s.db.WithContext(ctx).Where(column+" = ?", spec.tenantID)
+		tx = base.Session(&gorm.Session{NewDB: true, Context: ctx}).Where(column+" = ?", spec.tenantID)
 	}
 	// Session 把句柄恢复成 clone=2 模板：后续链式调用各自复制 Statement，
 	// 租户条件不会被调用方追加的 WHERE 累积污染。

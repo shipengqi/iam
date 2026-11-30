@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +76,14 @@ func (r *memoryTenantRepo) List(ctx context.Context, offset, limit int) ([]domai
 func (r *memoryTenantRepo) Update(ctx context.Context, t *domain.Tenant) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	old, ok := r.byID[t.ID]
+	if !ok {
+		return repository.ErrNotFound
+	}
+	t.PolicyVersion = old.PolicyVersion
+	if old.Status != t.Status || old.Region != t.Region || old.AuthPolicy != t.AuthPolicy || old.PasswordPolicy != t.PasswordPolicy || old.LoginPolicy != t.LoginPolicy {
+		t.PolicyVersion++
+	}
 	clone := *t
 	r.byID[t.ID] = &clone
 	r.byCode[t.Code] = &clone
@@ -98,17 +105,6 @@ func (r *memoryTenantRepo) ExistsByCode(ctx context.Context, code string) (bool,
 	defer r.mu.RUnlock()
 	_, ok := r.byCode[code]
 	return ok, nil
-}
-
-func (r *memoryTenantRepo) BumpPolicyVersion(_ context.Context, tenantID string) (int64, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.byID[tenantID]
-	if !ok {
-		return 0, repository.ErrNotFound
-	}
-	t.PolicyVersion++
-	return t.PolicyVersion, nil
 }
 
 func TestTenantCreateSuccess(t *testing.T) {
@@ -271,88 +267,4 @@ func TestTenantNotFound(t *testing.T) {
 	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeNotFound {
 		t.Fatalf("expected NOT_FOUND, got %v", err)
 	}
-}
-
-// spyBumper 记录 Bump 调用，模拟 policychange.Service 的原子递增 + 广播。
-// 用它证明 Update/UpdateConfig 走的是编排器而非 stale 的 t.PolicyVersion++。
-type spyBumper struct {
-	calls   int
-	tenant  string
-	version int64
-}
-
-func (b *spyBumper) Bump(_ context.Context, tenantID string, _ ...string) (int64, error) {
-	b.calls++
-	b.tenant = tenantID
-	b.version++
-	return b.version, nil
-}
-
-// TestTenantMutationsBumpViaOrchestrator 锁定版本递增的唯一入口：地域变化与策略
-// 配置变化都必须经 bumper，并且返回值回读为新版本；纯 name/status 变化不触发。
-func TestTenantMutationsBumpViaOrchestrator(t *testing.T) {
-	repo := newMemoryTenantRepo()
-	svc := service.NewTenantService(repo)
-	bumper := &spyBumper{}
-	svc.SetVersionBumper(bumper)
-	ctx := context.Background()
-
-	created, err := svc.Create(ctx, service.TenantCreateInput{Code: "bump-tenant", Name: "Bump", Region: "cn-north-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// name 变化不应 bump。
-	name := "Renamed"
-	if _, err := svc.Update(ctx, created.ID, service.TenantUpdateInput{Name: &name}); err != nil {
-		t.Fatal(err)
-	}
-	if bumper.calls != 0 {
-		t.Fatalf("name change must not bump, got %d calls", bumper.calls)
-	}
-
-	// 地域变化必须 bump，且回读新版本。
-	east := "cn-east-1"
-	got, err := svc.Update(ctx, created.ID, service.TenantUpdateInput{Region: &east})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bumper.calls != 1 || bumper.tenant != created.ID {
-		t.Fatalf("region change must bump exactly once for tenant, calls=%d tenant=%q", bumper.calls, bumper.tenant)
-	}
-	if got.PolicyVersion != 1 {
-		t.Fatalf("returned version must be bumped value 1, got %d", got.PolicyVersion)
-	}
-
-	// 策略配置变化必须 bump。
-	cfg := domain.DefaultTenantConfig()
-	if _, err := svc.UpdateConfig(ctx, created.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if bumper.calls != 2 {
-		t.Fatalf("config change must bump, got %d calls", bumper.calls)
-	}
-}
-
-// TestTenantBumpFailurePropagates 证明 bump 失败时服务返回错误，业务写不会被
-// 误报成功——运维能据此发现版本对账链路故障，而不是静默产生版本漂移。
-func TestTenantBumpFailurePropagates(t *testing.T) {
-	repo := newMemoryTenantRepo()
-	svc := service.NewTenantService(repo)
-	svc.SetVersionBumper(&failingBumper{})
-	ctx := context.Background()
-	created, err := svc.Create(ctx, service.TenantCreateInput{Code: "fail-bump", Name: "Fail", Region: "cn-north-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	east := "cn-east-1"
-	if _, err := svc.Update(ctx, created.ID, service.TenantUpdateInput{Region: &east}); err == nil {
-		t.Fatal("bump failure must propagate as error")
-	}
-}
-
-type failingBumper struct{}
-
-func (failingBumper) Bump(_ context.Context, _ string, _ ...string) (int64, error) {
-	return 0, errors.New("mq down")
 }

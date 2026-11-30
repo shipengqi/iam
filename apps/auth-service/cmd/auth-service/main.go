@@ -240,7 +240,7 @@ func main() {
 	}
 	policyTTL := time.Duration(ttlSeconds) * time.Second
 	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), policyTTL)
-	// 启动预热 + 定时版本对账：首请求不承担加载延迟；MQ 丢消息时由对账兜底。
+	// 启动预热减少首请求延迟；每次授权校验主库版本，定时对账仅加速重载。
 	versionSource := policysnapshot.NewGormVersionSource(store)
 	reconcileSeconds := 300
 	if parsed, perr := strconv.Atoi(env("POLICY_RECONCILE_SECONDS", "300")); perr == nil && parsed > 0 {
@@ -267,7 +267,7 @@ func main() {
 	bootstrapCancel()
 	logger.Info("policy snapshots warmed", "tenants", len(knownTenants))
 	// MQ policy.changed 主动失效：role_bindings / 权限 / 组织变更经 admin 广播，
-	// auth 各实例订阅后清对应租户快照。TTL + 版本对账是消息丢失时的两级兜底。
+	// MQ/TTL/对账仅加速重载；主库版本保证消息丢失不延长已收回权限。
 	mqDriver := env("MQ_DRIVER", "memory")
 	queue, err := mq.Open(mqDriver)
 	if err != nil {

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -25,11 +26,14 @@ func (r *GormUserRepository) Create(ctx context.Context, u *domain.User) error {
 	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
 		return err
 	}
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	return s.Create(u).Error
+	return uow.New(r.store).Record(ctx, "gorm_user_repository.Create", []string{u.ID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		return s.Create(u).Error
+
+	})
 }
 
 func (r *GormUserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {
@@ -112,88 +116,99 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
 		return err
 	}
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	var credentialVersion int64
-	err = s.Transaction(func(tx *gorm.DB) error {
-		var old domain.User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&old, "id = ?", u.ID).Error; err != nil {
-			if isNotFound(err) {
-				return ErrNotFound
-			}
+	before := *u
+	err := uow.New(r.store).Record(ctx, "gorm_user_repository.Update", []string{u.ID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
 			return err
 		}
-		if old.Version != u.Version {
-			return versionConflictError()
+		var credentialVersion int64
+		err = s.Transaction(func(tx *gorm.DB) error {
+			var old domain.User
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&old, "id = ?", u.ID).Error; err != nil {
+				if isNotFound(err) {
+					return ErrNotFound
+				}
+				return err
+			}
+			if old.Version != u.Version {
+				return versionConflictError()
+			}
+			credentialVersion = old.CredentialVersion
+			if old.PasswordHash != u.PasswordHash || old.Phone != u.Phone || old.Email != u.Email || (old.Status == domain.AccountActive && u.Status == domain.AccountSuspended) {
+				credentialVersion++
+			}
+			res := tx.Model(&domain.User{}).
+				Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
+				Updates(map[string]any{
+					"username":           u.Username,
+					"phone":              u.Phone,
+					"email":              u.Email,
+					"password_hash":      u.PasswordHash,
+					"display_name":       u.DisplayName,
+					"avatar_url":         u.AvatarURL,
+					"title":              u.Title,
+					"user_type":          u.UserType,
+					"preferred_language": u.PreferredLanguage,
+					"locale":             u.Locale,
+					"timezone":           u.Timezone,
+					"status":             u.Status,
+					"mfa_enabled":        u.MFAEnabled,
+					"mfa_required":       u.MFARequired,
+					"credential_version": credentialVersion,
+					"failed_count":       u.FailedCount,
+					"locked_until":       u.LockedUntil,
+					"last_login_at":      u.LastLoginAt,
+					"updated_at":         u.UpdatedAt,
+					"version":            gorm.Expr("version + 1"),
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				// 区分「行不存在」与「版本陈旧」——后者必须返回 409 让调用方重读重试。
+				// 注意 version + 1 永远改变行，所以 MySQL 的「值未变化返回 0」在这里不成立。
+				var count int64
+				if err := tx.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", u.ID).Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					return ErrNotFound
+				}
+				return versionConflictError()
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		credentialVersion = old.CredentialVersion
-		if old.PasswordHash != u.PasswordHash || old.Phone != u.Phone || old.Email != u.Email || (old.Status == domain.AccountActive && u.Status == domain.AccountSuspended) {
-			credentialVersion++
+		u.Version++
+		u.CredentialVersion = credentialVersion
+		return nil
+
+	})
+	if err != nil {
+		*u = before
+	}
+	return err
+}
+
+func (r *GormUserRepository) Delete(ctx context.Context, id string) error {
+	return uow.New(r.store).Record(ctx, "gorm_user_repository.Delete", []string{id}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
 		}
-		res := tx.Model(&domain.User{}).
-			Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
-			Updates(map[string]any{
-				"username":           u.Username,
-				"phone":              u.Phone,
-				"email":              u.Email,
-				"password_hash":      u.PasswordHash,
-				"display_name":       u.DisplayName,
-				"avatar_url":         u.AvatarURL,
-				"title":              u.Title,
-				"user_type":          u.UserType,
-				"preferred_language": u.PreferredLanguage,
-				"locale":             u.Locale,
-				"timezone":           u.Timezone,
-				"status":             u.Status,
-				"mfa_enabled":        u.MFAEnabled,
-				"mfa_required":       u.MFARequired,
-				"credential_version": credentialVersion,
-				"failed_count":       u.FailedCount,
-				"locked_until":       u.LockedUntil,
-				"last_login_at":      u.LastLoginAt,
-				"updated_at":         u.UpdatedAt,
-				"version":            gorm.Expr("version + 1"),
-			})
+		res := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", id).Updates(map[string]any{"deleted_at": time.Now().UTC(), "credential_version": gorm.Expr("credential_version + 1"), "version": gorm.Expr("version + 1")})
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			// 区分「行不存在」与「版本陈旧」——后者必须返回 409 让调用方重读重试。
-			// 注意 version + 1 永远改变行，所以 MySQL 的「值未变化返回 0」在这里不成立。
-			var count int64
-			if err := tx.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", u.ID).Count(&count).Error; err != nil {
-				return err
-			}
-			if count == 0 {
-				return ErrNotFound
-			}
-			return versionConflictError()
+			return ErrNotFound
 		}
 		return nil
-	})
-	if err != nil {
-		return err
-	}
-	u.Version++
-	u.CredentialVersion = credentialVersion
-	return nil
-}
 
-func (r *GormUserRepository) Delete(ctx context.Context, id string) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	res := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", id).Updates(map[string]any{"deleted_at": time.Now().UTC(), "credential_version": gorm.Expr("credential_version + 1"), "version": gorm.Expr("version + 1")})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
 }
 
 func (r *GormUserRepository) existsByField(ctx context.Context, field, value string) (bool, error) {

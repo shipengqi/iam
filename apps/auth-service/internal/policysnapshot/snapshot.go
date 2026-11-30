@@ -7,7 +7,7 @@
 //     「停用立即生效」这一已端到端验证的安全保证。
 //   - admin / 其他 app 经 gRPC Authorize 把 token + resource + action 交给本
 //     module；身份只从 token 解析，调用方无法伪造 userID。
-//   - MQ policy.changed 主动失效 + TTL 兜底；加载/判定失败一律 fail-closed。
+//   - 每次判定校验主库权威版本；一致视图加载，MQ/TTL 仅加速重载。
 package policysnapshot
 
 import (
@@ -148,4 +148,27 @@ func unavailable() error {
 		Code:       response.CodeStateUnavailable,
 		Message:    "policy snapshot unavailable",
 	}
+}
+
+// Evaluate returns one version-bound authorization decision. Production uses
+// Enforcer.Evaluate; an unsupported checker is a wiring failure, not a fallback.
+func (s *Snapshot) Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (iamrbac.Decision, error) {
+	if s == nil || tenantID == "" || subject == "" || resource == "" || action == "" {
+		return iamrbac.Decision{}, unavailable()
+	}
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return iamrbac.Decision{}, unavailable()
+	}
+	evaluator, ok := s.checker.(interface {
+		Evaluate(context.Context, string, string, string, string, string, map[string]any) (iamrbac.Decision, error)
+	})
+	if !ok {
+		return iamrbac.Decision{}, unavailable()
+	}
+	decision, err := evaluator.Evaluate(bound, tenantID, subject, orgID, resource, action, attrs)
+	if err != nil {
+		return iamrbac.Decision{}, unavailable()
+	}
+	return decision, nil
 }

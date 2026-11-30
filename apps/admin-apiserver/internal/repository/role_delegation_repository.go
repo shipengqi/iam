@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,18 +65,21 @@ func delegationFacts(q *gorm.DB, tid string, e domain.RoleDelegation) (domain.Ro
 }
 
 func (r *GormRoleDelegationRepository) Create(ctx context.Context, e *domain.RoleDelegation) error {
-	tid, err := tenantForDeclared(ctx, e.TenantID)
-	if err != nil {
-		return err
-	}
-	return r.store.Transaction(ctx, func(tx *gorm.DB) error {
-		if _, _, err := delegationFacts(tx, tid, *e); err != nil {
+	return uow.New(r.store).Change(ctx, "role_delegation_repository.Create", []string{e.RoleID, e.DelegateBindingID}, func(ctx context.Context) error {
+		tid, err := tenantForDeclared(ctx, e.TenantID)
+		if err != nil {
 			return err
 		}
-		e.ID = uuid.NewString()
-		e.RevokedAt = nil
-		e.CreatedAt = time.Now().UTC()
-		return tx.Create(e).Error
+		return r.store.Transaction(ctx, func(tx *gorm.DB) error {
+			if _, _, err := delegationFacts(tx, tid, *e); err != nil {
+				return err
+			}
+			e.ID = uuid.NewString()
+			e.RevokedAt = nil
+			e.CreatedAt = time.Now().UTC()
+			return tx.Create(e).Error
+		})
+
 	})
 }
 func (r *GormRoleDelegationRepository) ForUser(ctx context.Context, userID string) ([]domain.RoleDelegation, error) {
@@ -107,9 +111,12 @@ func (r *GormRoleDelegationRepository) ForUser(ctx context.Context, userID strin
 	return out, nil
 }
 func (r *GormRoleDelegationRepository) Revoke(ctx context.Context, id string) error {
-	q, err := db.QueryTenant(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	return q.Model(&domain.RoleDelegation{}).Where("id = ? AND revoked_at IS NULL", id).Update("revoked_at", time.Now().UTC()).Error
+	return uow.New(r.store).Change(ctx, "role_delegation_repository.Revoke", []string{id}, func(ctx context.Context) error {
+		q, err := db.QueryTenant(ctx, r.store)
+		if err != nil {
+			return err
+		}
+		return q.Model(&domain.RoleDelegation{}).Where("id = ? AND revoked_at IS NULL", id).Update("revoked_at", time.Now().UTC()).Error
+
+	})
 }

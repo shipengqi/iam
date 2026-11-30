@@ -9,12 +9,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 // Router 注册所有管理端点。
@@ -31,8 +31,6 @@ type Router struct {
 	abacRepo      repository.ABACPolicyRepository
 	rbacAdminSvc  *service.RBACAdminService
 	rbacAdminRepo repository.RBACRepository
-	policyEvents  *adminauth.PolicyEventPublisher
-	policyChange  *policychange.Service
 	analyticsSvc  *service.AnalyticsService
 }
 
@@ -70,19 +68,9 @@ func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeC
 	}
 }
 
-// WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
-func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
-	return func(r *Router) { r.policyEvents = publisher }
-}
-
 // WithRBACAdmin 注入角色/权限管理端点（写后触发 policy_version 递增）。
 func WithRBACAdmin(svc *service.RBACAdminService, repo repository.RBACRepository) RouterOption {
 	return func(r *Router) { r.rbacAdminSvc = svc; r.rbacAdminRepo = repo }
-}
-
-// WithPolicyChange 注入策略变更编排（递增 version + 广播真实 version）。
-func WithPolicyChange(svc *policychange.Service) RouterOption {
-	return func(r *Router) { r.policyChange = svc }
 }
 
 // WithAnalytics 启用租户运营概览端点。
@@ -104,7 +92,6 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	// 写端点的 service 边界在仓储注入完成后统一装配，handler 只依赖 service。
 	if r.abacRepo != nil {
 		r.abacSvc = service.NewABACService(r.abacRepo)
-		r.abacSvc.SetNotifier(r.invalidateABAC)
 	}
 	if r.idpRepo != nil {
 		r.idpSvc = service.NewIdPService(r.idpRepo)
@@ -112,6 +99,16 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	if r.tokenRepo != nil && r.userSvc != nil {
 		r.scimTokenSvc = service.NewSCIMTokenService(r.tokenRepo, r.userSvc)
 	}
+	r.engine.Use(func(c *gin.Context) {
+		id := c.GetHeader("Idempotency-Key")
+		if len(id) > 256 {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "Idempotency-Key is too long", nil))
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(uow.WithOperationID(c.Request.Context(), id))
+		c.Next()
+	})
 	r.register()
 	return r
 }

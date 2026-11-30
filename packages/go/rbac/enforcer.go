@@ -40,7 +40,8 @@ type RoleBinding struct {
 	OrgID    string // 可选：组织维度绑定
 	// Inherit 表示组织绑定是否向下继承：为 true 时，绑定组织的所有后代组织均生效。
 	// 为 false（零值）时仅在该组织本身生效。租户级绑定（OrgID 为空）不受此字段影响。
-	Inherit bool
+	Inherit   bool
+	ExpiresAt *time.Time
 }
 
 // Policy 权限策略。
@@ -57,6 +58,23 @@ type Policy struct {
 type PolicyStore interface {
 	LoadPolicies(ctx context.Context, tenantID string) ([]Policy, error)
 	LoadRoleBindings(ctx context.Context, tenantID string) ([]RoleBinding, error)
+}
+
+// PolicyView contains all data and the actual version from one consistent view.
+type PolicyView struct {
+	Version       int64
+	Policies      []Policy
+	Bindings      []RoleBinding
+	OrgPaths      map[string]string
+	RoleHierarchy map[string]string
+	ABACPolicies  []ABACPolicy
+}
+
+// AuthoritativePolicyStore is mandatory for persistent production stores.
+// LoadVersion reads the primary; LoadSnapshot uses one repeatable-read view.
+type AuthoritativePolicyStore interface {
+	LoadVersion(context.Context, string) (int64, error)
+	LoadSnapshot(context.Context, string) (PolicyView, error)
 }
 
 // OrgTreeStore 提供组织物化路径（形如 /rootID/childID/leafID）。
@@ -79,6 +97,8 @@ type tenantSnapshot struct {
 	roleHierarchy map[string]string
 	abacPolicies  []ABACPolicy
 	loadedAt      time.Time
+	version       int64
+	validUntil    time.Time
 	mu            sync.RWMutex
 	enforcers     map[string]*casbin.Enforcer // key: 组织 ID，空串表示租户级作用域
 }
@@ -86,8 +106,9 @@ type tenantSnapshot struct {
 // Enforcer 封装 Casbin，每个租户一个快照，每个租户+组织作用域一个实例。
 type Enforcer struct {
 	store     PolicyStore
-	ttl       time.Duration // 0 表示不做定时过期；生产建议 30s，作为 MQ 失效丢失时的兜底
+	ttl       time.Duration // 生产仍在每次判定前校验主库版本；TTL 仅控制重载
 	mu        sync.RWMutex
+	loadMu    sync.Mutex
 	snapshots map[string]*tenantSnapshot
 }
 
@@ -126,65 +147,97 @@ func (e *Enforcer) CheckInOrg(ctx context.Context, tenantID, subject, orgID, res
 	return enforcer.Enforce(tenantID+":"+subject, resource, action)
 }
 
-func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSnapshot, error) {
-	e.mu.RLock()
-	snap, ok := e.snapshots[tenantID]
-	e.mu.RUnlock()
-	if ok && (e.ttl <= 0 || time.Since(snap.loadedAt) < e.ttl) {
-		return snap, nil
+func (e *Enforcer) loadView(ctx context.Context, tenantID string) (PolicyView, error) {
+	if authoritative, ok := e.store.(AuthoritativePolicyStore); ok {
+		return authoritative.LoadSnapshot(ctx, tenantID)
 	}
-	if ok {
-		// 快照过期：删除后重新加载，作为 MQ 失效消息丢失时的兜底。
-		e.Invalidate(tenantID)
-	}
-
 	policies, err := e.store.LoadPolicies(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return PolicyView{}, err
 	}
 	bindings, err := e.store.LoadRoleBindings(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return PolicyView{}, err
 	}
 	orgPaths := map[string]string{}
 	if ts, ok := e.store.(OrgTreeStore); ok {
 		orgPaths, err = ts.LoadOrgPaths(ctx, tenantID)
 		if err != nil {
-			return nil, err
+			return PolicyView{}, err
 		}
 	}
 	hierarchy := map[string]string{}
 	if rs, ok := e.store.(RoleHierarchyStore); ok {
 		hierarchy, err = rs.LoadRoleHierarchy(ctx, tenantID)
 		if err != nil {
-			return nil, err
+			return PolicyView{}, err
 		}
 	}
 	var abacPolicies []ABACPolicy
 	if as, ok := e.store.(ABACPolicyStore); ok {
 		abacPolicies, err = as.LoadABACPolicies(ctx, tenantID)
 		if err != nil {
-			return nil, err
+			return PolicyView{}, err
 		}
 	}
 
-	snap = &tenantSnapshot{
-		policies:      policies,
-		bindings:      bindings,
-		orgPaths:      orgPaths,
-		roleHierarchy: hierarchy,
-		abacPolicies:  abacPolicies,
-		loadedAt:      time.Now(),
-		enforcers:     map[string]*casbin.Enforcer{},
-	}
-	e.mu.Lock()
-	if existing, found := e.snapshots[tenantID]; found {
-		snap = existing
-	} else {
+	return PolicyView{Policies: policies, Bindings: bindings, OrgPaths: orgPaths, RoleHierarchy: hierarchy, ABACPolicies: abacPolicies}, nil
+}
+
+func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSnapshot, error) {
+	// Serialize loading/publication so an older loader cannot overwrite a newer one.
+	e.loadMu.Lock()
+	defer e.loadMu.Unlock()
+	authority, authoritative := e.store.(AuthoritativePolicyStore)
+	for attempt := 0; attempt < 3; attempt++ {
+		var version int64
+		if authoritative {
+			var err error
+			version, err = authority.LoadVersion(ctx, tenantID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		e.mu.RLock()
+		snap := e.snapshots[tenantID]
+		e.mu.RUnlock()
+		if snap != nil && (!authoritative || snap.version == version) && (e.ttl <= 0 || time.Since(snap.loadedAt) < e.ttl) && (snap.validUntil.IsZero() || time.Now().Before(snap.validUntil)) {
+			return snap, nil
+		}
+		view, err := e.loadView(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		if authoritative {
+			current, err := authority.LoadVersion(ctx, tenantID)
+			if err != nil {
+				return nil, err
+			}
+			if current != view.Version {
+				continue
+			}
+		}
+		snap = &tenantSnapshot{policies: view.Policies, bindings: view.Bindings, orgPaths: view.OrgPaths, roleHierarchy: view.RoleHierarchy, abacPolicies: view.ABACPolicies, version: view.Version, loadedAt: time.Now(), enforcers: map[string]*casbin.Enforcer{}}
+		for _, binding := range view.Bindings {
+			if binding.ExpiresAt != nil && (snap.validUntil.IsZero() || binding.ExpiresAt.Before(snap.validUntil)) {
+				snap.validUntil = *binding.ExpiresAt
+			}
+		}
+		e.mu.Lock()
 		e.snapshots[tenantID] = snap
+		e.mu.Unlock()
+		return snap, nil
 	}
-	e.mu.Unlock()
-	return snap, nil
+	return nil, fmt.Errorf("rbac: policy changed during snapshot loading")
+}
+
+// SnapshotVersion reports only the version actually loaded with policy data.
+func (e *Enforcer) SnapshotVersion(ctx context.Context, tenantID string) (int64, error) {
+	snap, err := e.getSnapshot(ctx, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return snap.version, nil
 }
 
 func (e *Enforcer) getEnforcer(ctx context.Context, tenantID, orgID string) (*casbin.Enforcer, error) {
@@ -192,6 +245,11 @@ func (e *Enforcer) getEnforcer(ctx context.Context, tenantID, orgID string) (*ca
 	if err != nil {
 		return nil, err
 	}
+
+	return e.enforcerForSnapshot(snap, tenantID, orgID)
+}
+
+func (e *Enforcer) enforcerForSnapshot(snap *tenantSnapshot, tenantID, orgID string) (*casbin.Enforcer, error) {
 
 	snap.mu.RLock()
 	en, ok := snap.enforcers[orgID]
@@ -315,12 +373,16 @@ func (e *Enforcer) LoadedTenants() []string {
 // 的 bindings，因此组织级绑定（如绑定在 org 上的 superadmin）也会返回。
 // 用于 ValidateToken 的角色来源：调用方需要知道"这个用户拥有哪些角色"，而不是
 // "这个用户在某个组织作用域下能做什么"；后者才该用 Check/CheckInOrg。
-// 快照 TTL / MQ Invalidate 与 Enforce 共用，撤销角色后同样最终一致生效。
+// 与 Enforce 共用主库版本校验；撤销后不等待 TTL 或消息传播。
 func (e *Enforcer) AllRolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
 	snap, err := e.getSnapshot(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	return rolesFromSnapshot(snap, tenantID, subject), nil
+}
+
+func rolesFromSnapshot(snap *tenantSnapshot, tenantID, subject string) []string {
 	seen := map[string]bool{}
 	out := []string{}
 	for _, b := range snap.bindings {
@@ -333,7 +395,7 @@ func (e *Enforcer) AllRolesForSubject(ctx context.Context, tenantID, subject str
 		seen[b.Role] = true
 		out = append(out, b.Role)
 	}
-	return out, nil
+	return out
 }
 
 // RolesForSubject 返回 subject 在租户级作用域的直接角色（供 SDK/前端使用）。
@@ -356,4 +418,23 @@ func (e *Enforcer) RolesForSubjectInOrg(ctx context.Context, tenantID, subject, 
 		out = append(out, strings.TrimPrefix(r, tenantID+":"))
 	}
 	return out, nil
+}
+
+// Decision binds the allow result and roles to the version actually loaded.
+type Decision struct {
+	Allowed bool
+	Roles   []string
+	Version int64
+}
+
+func (e *Enforcer) Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (Decision, error) {
+	snap, err := e.getSnapshot(ctx, tenantID)
+	if err != nil {
+		return Decision{}, err
+	}
+	allowed, err := e.checkWithSnapshot(snap, tenantID, subject, orgID, resource, action, attrs)
+	if err != nil {
+		return Decision{}, err
+	}
+	return Decision{Allowed: allowed, Roles: rolesFromSnapshot(snap, tenantID, subject), Version: snap.version}, nil
 }
