@@ -210,3 +210,11 @@ B1 指定范围已验证，见 [B1 证据](reviews/2026-11-30/evidence/B1-verifi
 - 长期 TOTP/恢复批次使用数据库；runtime.env 新增受限 `MFA_ENCRYPTION_KEY`，标准 Base64 编码的 32 个随机字节，无明文回退。原/新增配置与两库备份在 `/opt/iam-dev/backups/B1-20261130T083758Z/`，不得打印或上传。
 - 三个正式二进制已重建；auth HTTP 与 gRPC SERVING 通过后由 timeout 停止。结束时无业务进程，四项基础服务运行。
 - 日志在 `/opt/iam-dev/logs/implementation/B1-20261130T083758Z/`；恢复与验证使用独立库。B1 不代表完整 MFA/刷新恢复、平台授权、组织隔离、真实 RP/浏览器或完整 IAM 验收完成。
+
+## 2026-11-30 B2 环境增量（20:27 GMT+8）
+
+B2 主体 f7f7c44、正式进程测试 13d257a 已同步，45 文件 SHA-256 一致；详见 [B2 验收](reviews/2026-11-30/evidence/B2-verification-13d257a.md)。新增 000017 后 iam/iam_verify 各 16 条 PG 迁移，PG iam_b2_migration 为 16 条、MySQL iam_b2_migration 为 17 条；MySQL iam 尚未成为正式业务 profile。此前的环境数据/检查记录按当时基线保留。
+
+独立 operator 命令 platform-bootstrap 已构建，创建 p-platform（code platform-control）及 p-platform-admin（username platform-admin），平台授权独立于业务 roles。密码在远端 /opt/iam-dev/config/platform-admin-password 和备份，均 0600；没有上传或打印。重复 bootstrap 拒绝覆盖，平台默认强制 MFA、关闭注册/password grant，完整首登绑定仍属 C2。
+
+B1 数据、原配置/二进制及覆盖前源码备份在 /opt/iam-dev/backups/B2-20261130/。iam_verify 的 B1 dump 已恢复到独立 iam_b2_backup_restore（15 条迁移）。SQL 及模型测试使用独立 B2 库，正式 auth/admin 授权验收两次通过后已 SIGINT 停止；worker 未运行，四项基础容器 healthy，无故障开关或临时测试身份/grant 残留。日志在 /opt/iam-dev/logs/implementation/B2-20261130/。下一批 B3 的一致快照/UoW/outbox 与普通权限即时收回尚未实现。

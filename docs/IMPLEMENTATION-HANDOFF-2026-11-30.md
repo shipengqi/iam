@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 B2。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 B3。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -291,4 +291,23 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败修正：MySQL if 函数抑制 errexit 的验证脚本已改为显式返回码并复验；MFA 旧夹具改为独立要求/首码确认；SQL 形状替身被真库事务行为测试替代；烟测脚本适配 Python 3.6 并修正 Go workspace cwd，复跑通过。
 未完成边界：统一方法/保证、强制首登及恢复受限事务仍 C2；实际全局下线持久代际、撤销范围、刷新条件提交/回取/幂等仍 C3/B3。旧快照即时收回及平台/委派/数据范围仍 B2/B3/D。标准 RP/真实浏览器/真实 IdP/Kafka/Back-Channel/完整 UI 和部署继续按后续批次验收。
 下一批与第一条动作：B2 普通角色作用域/目录/来源、独立平台域/账号/授权及资源范围模型。先读 ADR-0002/0003 和专题 02，核对旧 roles/role_bindings 与业务 superadmin 种子，再设计两库迁移及受控平台初始化；保留 B1 成员 ID、撤销/到期与原代际规则，不将普通同名角色提升为平台身份。
+~~~
+
+
+**当前续接点（2026-11-30 20:27 GMT+8）**
+
+~~~text
+接手/结束日期：2026-11-30 接续，完成 B2 指定模型与正式进程验收。
+本机分支与提交：implementation/2026-11-30；接手 005fcb3，主体 f7f7c44，正式进程测试 13d257a。本条续接/验收记录另行提交；工具/索引未跟踪项原样保留。
+远端同步与二进制：45 个变更文件 SHA-256 与本机一致；同步前保留原远端 rbac go.mod/go.sum 工具生成差异和源码备份。auth/admin/worker 与独立 platform-bootstrap 构建退出码 0。
+本批完成范围：角色作用域独立于定义归属；后端验证 binding 来源及角色/成员作用域；成对角色目录及完整范围；独立平台域/账号/当前授权，普通 superadmin 名称不再产生平台能力；RPC/admin/SDK 保留真实身份域和获准目标，指定目标不扩成全平台，停用目标允许恢复治理。
+验证与证据：本机 make test、受影响 go vet 通过；PG/MySQL 各 11 个 B1/B2 模型/接口用例执行两次通过、无跳过；两库升级/回填/故障恢复/重复/空库通过。A1 回归及 A2 六组回归通过；console typecheck、29 tests 通过。正式 auth/admin HTTP/gRPC 就绪及授权矩阵两次通过。详见 B2-verification-13d257a.md、B2-source-manifest.json。
+远端日志：/opt/iam-dev/logs/implementation/B2-20261130/，含 final-migrations/、models-final-1/2、构建、bootstrap、正式进程及 production-tests-first/second、A1/A2/console 日志。
+迁移状态：新增 000017_authorization_scopes。iam/iam_verify/PG iam_b2_migration 各 16 条迁移；MySQL iam_b2_migration 17 条。MySQL iam 未接线业务 profile；旧 B1 验证库不冒充本批数据库。
+初始化/恢复：备份 /opt/iam-dev/backups/B2-20261130/；B1 iam_verify dump 恢复至独立 iam_b2_backup_restore（15 条迁移）。操作员命令新建 p-platform/platform-control、p-platform-admin/platform-admin；密码只在远端 config/platform-admin-password 及备份（0600），第二次 bootstrap 拒绝。平台默认 MFA、关闭注册/password grant，账号尚无认证器；完整首登属于 C2。
+保守迁移：role_scope_migration_decisions 仅接受操作员对明确 tenant/role ID 的事先决定，空组织字段不证明 tenant 权限；实际两库无批准映射。原业务 bootstrap superadmin 来源不明绑定已撤销、历史保留，没有转换为平台身份。
+结束状态：四项基础容器 healthy；auth/admin 正常 SIGINT 停止，worker 未运行，无故障开关。测试数据清理，仅 iam 保留新平台 root 账号和 1 份有效 grant。
+失败修正：shell 函数语法、GORM statement 继承旧 tenant WHERE 已修正；旧 superadmin 绕过测试改为普通权限/拒绝用例；protobuf 使用原 v1.36.10。指定矩阵最终无跳过。
+未完成边界：目录发布/grant/revoke 动作端点编排仍 D2；组织列表/总数/字段及资源解析仍 D1；普通缓存即时收回、一致快照/UoW/outbox 仍 B3。正式授权采用生产密钥/当前 cv 签名测试凭据，未冒充平台 MFA 登录、标准 RP、真实浏览器或完整 IAM 验收。
+下一批与第一条动作：B3。读 ADR-0004/0011 与专题 05，在真实 PG/MySQL 补数据/版本/事件同事务、失败回滚及旧快照收回回归，然后实现 Unit of Work 与一致快照；保留 B1 cv、B2 平台来源及动作/范围配对。
 ~~~
