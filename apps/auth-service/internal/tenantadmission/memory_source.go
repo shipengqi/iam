@@ -84,7 +84,7 @@ func (m *MemoryTenantSource) LoadVersion(_ context.Context, tenantID string) (in
 
 // DefaultSnapshot 返回一份使用安全基线默认配置的快照，便于测试快速构造。
 func DefaultSnapshot(region string, version int64) TenantSnapshot {
-	return TenantSnapshot{Config: domain.DefaultTenantConfig(), Region: region, PolicyVersion: version}
+	return TenantSnapshot{Config: domain.DefaultTenantConfig(), Region: region, PolicyVersion: version, Status: "active"}
 }
 
 var _ ConfigSource = (*MemoryTenantSource)(nil)

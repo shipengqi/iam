@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -40,7 +41,7 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
 	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
@@ -97,7 +98,7 @@ func TestMfaRequiresSession(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 	router.SetMFA(manager, handler.NewMFASubject(sso.NewMemoryStore()))
 

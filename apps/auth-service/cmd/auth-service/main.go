@@ -123,15 +123,14 @@ func main() {
 	limits["login"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_LOGIN", 10), Window: time.Minute}
 	limits["token"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_TOKEN", 60), Window: time.Minute}
 	limiter := ratelimit.New(rdb, limits)
-	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas)
-	authRouter.SetLimiter(limiter)
+	// 限流器作为构造必需依赖，在 routes() 注册前捕获，避免 SetLimiter 太晚导致 no-op。
+	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas, limiter)
 	// needs_mfa：登录阶段强制 MFA 挑战存 Redis（与 SSO Session / 授权码共用同一实例）。
 	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
 	challengeStore := mfachallenge.NewRedisStore(rdb)
 	authUC.SetChallengeStore(challengeStore)
 	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
-	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer, admission)
-	oidcRouter.SetLimiter(limiter)
+	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer, admission, limiter)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。

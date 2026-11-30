@@ -131,9 +131,8 @@ func (s *TenantService) List(ctx context.Context, offset, limit int) ([]domain.T
 	return s.repo.List(ctx, page.Offset, page.Limit)
 }
 
-// Update 更新租户基础字段。地域是准入语义：仅当地域真正变化时递增 policy_version，
-// 让 auth 侧的 version 对账立即重载并重新判定；name/status/domain 变化不递增，
-// 避免无谓的全量配置重载。
+// Update 更新租户基础字段。地域与状态都是准入语义：真正变化时递增 policy_version，
+// 让 auth 侧的 version 对账立即重载并重新判定；name/domain 变化不递增。
 func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdateInput) (*domain.Tenant, error) {
 	t, err := s.repo.GetByID(ctx, id)
 	if err == repository.ErrNotFound {
@@ -143,6 +142,7 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 		return nil, err
 	}
 	regionChanged := false
+	statusChanged := false
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
 		if name == "" {
@@ -167,16 +167,19 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 		if *input.Status != "active" && *input.Status != "suspended" {
 			return nil, response.NewAPIError(response.CodeValidation, "invalid status", nil)
 		}
+		if *input.Status != t.Status {
+			statusChanged = true
+		}
 		t.Status = *input.Status
 	}
 	t.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, t); err != nil {
 		return nil, err
 	}
-	// 地域变化：业务字段落库后原子递增版本并广播，让 auth 侧 version 对账
+	// 地域/状态变化：业务字段落库后原子递增版本并广播，让 auth 侧 version 对账
 	// 与 MQ 失效都能立即发现。用 bumpVersion 而非 stale 的 t.PolicyVersion++，
 	// 避免与并发策略变更互相覆盖。回读新版本写入返回值，供调用方断言。
-	if regionChanged {
+	if regionChanged || statusChanged {
 		v, err := s.bumpVersion(ctx, id)
 		if err != nil {
 			return nil, err
@@ -189,6 +192,12 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 func (s *TenantService) Delete(ctx context.Context, id string) error {
 	if _, err := s.repo.GetByID(ctx, id); err == repository.ErrNotFound {
 		return response.NewAPIError(response.CodeNotFound, "tenant not found", nil)
+	}
+	// 先递增版本再软删除：缓存中的 active 快照必须在同一权威变更中发现删除。
+	// 软删后 repository 的 BumpPolicyVersion 因 deleted_at IS NULL 不再命中，
+	// 因此顺序不能反过来。若后续 Delete 失败，多一次版本递增不会放宽权限。
+	if _, err := s.bumpVersion(ctx, id); err != nil {
+		return err
 	}
 	return s.repo.Delete(ctx, id)
 }

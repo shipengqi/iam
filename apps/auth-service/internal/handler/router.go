@@ -33,14 +33,9 @@ type Router struct {
 	limiter    *ratelimit.Limiter
 }
 
-// SetLimiter 注入 Redis 限流器；生产必须装配，未注入时敏感端点不限流（仅测试/本地）。
-func (r *Router) SetLimiter(l *ratelimit.Limiter) { r.limiter = l }
-
-// limit 返回指定 scope 的限流中间件；未注入时 no-op。
+// limit 返回指定 scope 的限流中间件。限流器是构造必需依赖，注册路由时已捕获；
+// 不存在「先注册 no-op、后 SetLimiter」的装配顺序。
 func (r *Router) limit(scope string) gin.HandlerFunc {
-	if r.limiter == nil {
-		return func(c *gin.Context) { c.Next() }
-	}
 	return r.limiter.Middleware(scope)
 }
 
@@ -60,11 +55,15 @@ func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, issuer *sessionissue
 	r.sessionIss = issuer
 }
 
-func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store) *Router {
+func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store,
+	limiter *ratelimit.Limiter) *Router {
+	if limiter == nil {
+		panic("handler: rate limiter is required")
+	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
 		engine: gin.New(), auth: auth,
-		generator: generator, captchas: captchas,
+		generator: generator, captchas: captchas, limiter: limiter,
 	}
 	r.engine.Use(gin.Recovery())
 	r.routes()

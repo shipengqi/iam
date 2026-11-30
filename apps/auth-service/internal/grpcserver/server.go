@@ -27,10 +27,13 @@ const (
 	CodeTokenRevoked   = "TOKEN_REVOKED"
 	CodeTenantMissing  = "TENANT_MISSING"
 	CodeTenantMismatch = "TENANT_MISMATCH"
-	// CodeTenantRegionMismatch 是租户地域与集群地域不符时的校验失败原因码。
-	CodeTenantRegionMismatch = "TENANT_REGION_MISMATCH"
+	// 租户准入原因码与 tenantadmission 同源，调用方据此区分重试与拒绝。
+	CodeTenantRegionMismatch = tenantadmission.CodeTenantRegionMismatch
+	CodeTenantDisabled       = tenantadmission.CodeTenantDisabled
+	CodeTenantDeleted        = tenantadmission.CodeTenantDeleted
+	CodeTenantNotFound       = tenantadmission.CodeTenantNotFound
 	CodeUserDisabled         = "USER_DISABLED"
-	CodeStateUnavailable     = "STATE_UNAVAILABLE"
+	CodeStateUnavailable     = tenantadmission.CodeStateUnavailable
 	CodeSessionNotFound      = "SESSION_NOT_FOUND"
 	CodeValidation           = "VALIDATION_ERROR"
 )
@@ -260,7 +263,7 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 // 当成可重试的传输故障，业务级租户停用因此被放大成重试/熔断。准入拒绝是业务判定，
 // 应像 ValidateToken 一样以响应体表达失败。
 func admissionCode(err error) string {
-	return tenantadmission.GRPCCodeFor(err, CodeTenantRegionMismatch, CodeStateUnavailable)
+	return tenantadmission.GRPCCodeFor(err)
 }
 
 // GetSession 查询 SSO Session 是否仍然有效。
@@ -284,7 +287,11 @@ func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) 
 		return &authpb.GetSessionResponse{Active: false, ErrorCode: code}, nil
 	}
 	sess, err := s.sessions.Get(ctx, req.GetTenantId(), req.GetSessionId())
-	if err != nil || sess == nil {
+	if err != nil {
+		// 查询故障不是「会话不存在」：必须带 STATE_UNAVAILABLE，调用方才不会误刷新/重登。
+		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeStateUnavailable}, nil
+	}
+	if sess == nil {
 		return &authpb.GetSessionResponse{Active: false}, nil
 	}
 	if s.states != nil {

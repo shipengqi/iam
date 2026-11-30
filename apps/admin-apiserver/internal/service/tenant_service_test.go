@@ -194,8 +194,8 @@ func TestTenantUpdateAndPagination(t *testing.T) {
 	if err != nil || got.Name != name || got.Status != status {
 		t.Fatalf("update failed: %+v %v", got, err)
 	}
-	if got.PolicyVersion != 1 {
-		t.Fatal("policy_version must not change when name/status only")
+	if got.PolicyVersion != 2 {
+		t.Fatalf("status change must bump policy_version, got %d", got.PolicyVersion)
 	}
 
 	list, err := svc.List(context.Background(), 0, 10)
@@ -204,6 +204,32 @@ func TestTenantUpdateAndPagination(t *testing.T) {
 	}
 	if _, err := svc.List(context.Background(), 0, 101); err == nil {
 		t.Fatal("limit > 100 should be rejected")
+	}
+}
+
+// TestTenantStatusChangeBumpsPolicyVersion 证明状态变化会让 auth 侧 version 对账
+// 立即重载生命周期，不必等待 TTL 或 MQ。
+func TestTenantStatusChangeBumpsPolicyVersion(t *testing.T) {
+	repo := newMemoryTenantRepo()
+	svc := service.NewTenantService(repo)
+	created, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "status-tenant", Name: "Status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	active := "active"
+	got, err := svc.Update(ctx, created.ID, service.TenantUpdateInput{Status: &active})
+	if err != nil || got.PolicyVersion != 1 {
+		t.Fatalf("same status must not bump version: %+v %v", got, err)
+	}
+	suspended := "suspended"
+	got, err = svc.Update(ctx, created.ID, service.TenantUpdateInput{Status: &suspended})
+	if err != nil || got.PolicyVersion != 2 {
+		t.Fatalf("status change must bump version: %+v %v", got, err)
+	}
+	stored, err := repo.GetByID(ctx, created.ID)
+	if err != nil || stored.Status != suspended || stored.PolicyVersion != 2 {
+		t.Fatalf("stored tenant = %+v, err = %v", stored, err)
 	}
 }
 

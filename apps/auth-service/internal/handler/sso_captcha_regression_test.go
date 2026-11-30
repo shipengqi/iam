@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -37,7 +38,7 @@ func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 	clients := &memClients{clients: map[string]*handler.Client{
 		"t_1:app1": {TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb"},
 	}}
-	r := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized)
+	r := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized, ratelimit.NewNoop())
 	sessions := sso.NewMemoryStore()
 	r.SetSSO(sessions, sessionissue.NewStub(sessions))
 	return r, caps

@@ -54,10 +54,16 @@ type OIDCRouter struct {
 
 // NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
-	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission) *OIDCRouter {
+	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission,
+	limiter *ratelimit.Limiter) *OIDCRouter {
+	if limiter == nil {
+		panic("handler: OIDC rate limiter is required")
+	}
 	r := &OIDCRouter{
 		engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
 		admission: tenantadmission.MustAdmission(admission),
+		// 限流器在 routes() 之前进入结构体，已注册 handler 捕获真实依赖。
+		limiter: limiter,
 		// 先用 Bearer 凭证初始化；SetSSO 注入会话后重建，两条装配路径都非空。
 		subject: NewSubjectResolver(nil, keys),
 	}
@@ -65,9 +71,6 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 	r.routes()
 	return r
 }
-
-// SetLimiter 注入 Redis 限流器（token 端点）；生产必须装配。
-func (r *OIDCRouter) SetLimiter(l *ratelimit.Limiter) { r.limiter = l }
 
 // SetSSO 启用 SSO Session 支持（会话创建、静默认证、单点登出）。
 // issuer 是签发会话与 Cookie 的唯一入口；生产必须传入 sessionissue.New 的实例。
@@ -99,26 +102,16 @@ func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
 func (r *OIDCRouter) routes() {
-	// 未注入限流器时保持 no-op（与 Router.limit 同语义）；生产必须装配。
-	var loginLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if r.limiter != nil {
-		loginLimit = r.limiter.Middleware("login")
-	}
+	loginLimit := r.limiter.Middleware("login")
 	r.engine.GET("/.well-known/openid-configuration", r.discovery)
 	r.engine.GET("/oauth2/jwks", r.jwks)
 	// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
 	r.engine.GET("/oauth2/authorize", loginLimit, r.authorize)
-	var tokenLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if r.limiter != nil {
-		tokenLimit = r.limiter.Middleware("token")
-	}
+	tokenLimit := r.limiter.Middleware("token")
 	r.engine.POST("/oauth2/token", tokenLimit, r.token)
 	r.engine.POST("/oauth2/revoke", r.revokeToken)
 	// 浏览器端集中鉴权入口：限流后用同一决策器（与 gRPC Authorize 共用逻辑）。
-	var introspectLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if r.limiter != nil {
-		introspectLimit = r.limiter.Middleware("token")
-	}
+	introspectLimit := r.limiter.Middleware("token")
 	r.engine.POST("/api/v1/introspect", introspectLimit, r.introspect)
 	r.engine.GET("/oauth2/userinfo", r.userinfo)
 	// SSO 端点

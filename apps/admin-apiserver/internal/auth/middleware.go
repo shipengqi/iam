@@ -30,6 +30,11 @@ const (
 
 const defaultTimeout = 2 * time.Second
 
+const (
+	codeAuthUnavailable = "AUTH_UNAVAILABLE"
+	codeStateUnavailable = response.CodeStateUnavailable
+)
+
 // AuthorizeClient 与 authpb.AuthServiceClient.Authorize 签名一致，便于单测注入桩。
 // 一跳合并：认证与资源鉴权都在 Authorize 内完成，身份从 token 解析不可伪造，
 // 响应带回角色与判定结果，admin 不再逐请求调两次 auth-service。
@@ -55,7 +60,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			return
 		}
 		if m.client == nil {
-			failUnauthorized(c, "AUTH_UNAVAILABLE", "authorize client is not configured")
+			failUnavailable(c, codeAuthUnavailable, "authorize client is not configured")
 			return
 		}
 
@@ -70,21 +75,21 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			Attrs:    flattenAttrs(requestAttributes(c)),
 		})
 		if err != nil {
-			failUnauthorized(c, "AUTH_UNAVAILABLE", "authorize call failed")
+			// 传输/上游故障不是凭据失效：503 可重试，避免 SDK 401 刷新风暴。
+			failUnavailable(c, codeAuthUnavailable, "authorize call failed")
 			return
 		}
-		// 认证/系统失败（TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE）→ 401；
-		// 策略拒绝（error_code 空 + allowed=false）→ 403。两者必须区分。
+		// 凭据失效 → 401；租户生命周期/策略拒绝 → 403；状态不可确认 → 503。
 		if resp == nil || resp.GetUserId() == "" || resp.GetTenantId() == "" {
 			code := "TOKEN_INVALID"
 			if resp != nil && resp.GetErrorCode() != "" {
 				code = resp.GetErrorCode()
 			}
-			failUnauthorized(c, code, "token is not valid")
+			failByCode(c, code, "token is not valid")
 			return
 		}
 		if resp.GetErrorCode() != "" {
-			failUnauthorized(c, resp.GetErrorCode(), "authorization failed")
+			failByCode(c, resp.GetErrorCode(), "authorization failed")
 			return
 		}
 		if !resp.GetAllowed() {
@@ -134,9 +139,45 @@ func hasRole(roles []string, want string) bool {
 	return false
 }
 
+func failByCode(c *gin.Context, code, message string) {
+	switch {
+	case code == codeAuthUnavailable || code == codeStateUnavailable:
+		failUnavailable(c, code, message)
+	case isTenantLifecycleCode(code) || code == response.CodeForbidden:
+		failForbiddenWithCode(c, code, message)
+	default:
+		failUnauthorized(c, code, message)
+	}
+}
+
+// isTenantLifecycleCode 与 tenantadmission 的机器码保持一致（不引入跨模块 import）。
+// 生命周期拒绝是确定性业务判定，不是凭据失效，刷新 token 不可能解除。
+func isTenantLifecycleCode(code string) bool {
+	switch code {
+	case "TENANT_DISABLED", "TENANT_DELETED", "TENANT_NOT_FOUND", "TENANT_REGION_MISMATCH":
+		return true
+	default:
+		return false
+	}
+}
+
 func failUnauthorized(c *gin.Context, code, message string) {
 	c.Set(CtxErrorCode, code)
 	response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, message,
+		map[string]any{"error_code": code}))
+	c.Abort()
+}
+
+func failForbiddenWithCode(c *gin.Context, code, message string) {
+	c.Set(CtxErrorCode, code)
+	response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, message,
+		map[string]any{"error_code": code}))
+	c.Abort()
+}
+
+func failUnavailable(c *gin.Context, code, message string) {
+	c.Set(CtxErrorCode, code)
+	response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, message,
 		map[string]any{"error_code": code}))
 	c.Abort()
 }

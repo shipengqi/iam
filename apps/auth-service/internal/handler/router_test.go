@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -73,7 +74,7 @@ func newTestRouter(store *memStore) *handler.Router {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
-	return handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	return handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {

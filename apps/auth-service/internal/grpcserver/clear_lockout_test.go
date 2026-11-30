@@ -10,7 +10,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -73,7 +72,7 @@ func TestClearLockoutFailsClosed(t *testing.T) {
 
 	// 跨区租户不得解锁。
 	adm := tenantadmission.NewStubAdmission()
-	adm.SetErr(response.NewAPIError(response.CodeForbidden, "region denied", nil))
+	adm.SetErr(tenantadmission.RegionDenial())
 	regional := grpcserver.NewServer(nil, nil, nil, adm)
 	regional.SetLockout(&recordingClearer{}, &staticLockoutUsers{})
 	_, err = regional.ClearLockout(context.Background(), &authpb.ClearLockoutRequest{TenantId: "t_1", UserId: "u1"})

@@ -342,6 +342,23 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 	}
 }
 
+// TestGetSessionReportsRedisFailure 守护 N11：SSO Session 查询故障必须与
+// 「会话不存在」分开，返回 STATE_UNAVAILABLE 让客户端等待恢复而非重新登录。
+func TestGetSessionReportsRedisFailure(t *testing.T) {
+	sessions := &fakeSessions{err: errors.New("redis down")}
+	states := &fakeStates{active: map[string]bool{}}
+	client := newClient(t, fakeVerifier{}, sessions, states, admittedStub(1))
+
+	resp, err := client.GetSession(context.Background(),
+		&authpb.GetSessionRequest{TenantId: "t1", SessionId: "s1"})
+	if err != nil {
+		t.Fatalf("session lookup failure must be a response body: %v", err)
+	}
+	if resp.GetActive() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
+		t.Fatalf("redis failure response = %+v, want STATE_UNAVAILABLE", resp)
+	}
+}
+
 // TestGetSessionRejectsDeniedTenants 守护 C9：跨区/停用租户不得读到 Active=true。
 // 准入失败与 ValidateToken 一样返回 fail-closed 响应体 + nil error（不再给 admin 的
 // resilient client 一个可重试的 codes.Unavailable），且不触碰 session 与权威状态查询。
@@ -354,6 +371,9 @@ func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 		wantCode string
 	}{
 		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
+		{"disabled", tenantadmission.TenantDisabledDenial("suspended"), grpcserver.CodeTenantDisabled},
+		{"deleted", tenantadmission.TenantDeletedDenial(), grpcserver.CodeTenantDeleted},
+		{"not found", tenantadmission.TenantNotFoundDenial(), grpcserver.CodeTenantNotFound},
 		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,6 +418,9 @@ func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 		wantCode string
 	}{
 		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
+		{"disabled", tenantadmission.TenantDisabledDenial("suspended"), grpcserver.CodeTenantDisabled},
+		{"deleted", tenantadmission.TenantDeletedDenial(), grpcserver.CodeTenantDeleted},
+		{"not found", tenantadmission.TenantNotFoundDenial(), grpcserver.CodeTenantNotFound},
 		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

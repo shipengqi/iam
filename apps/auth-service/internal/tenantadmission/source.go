@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-// ErrNotFound 表示该租户不存在（或未指定），由 module 映射为默认配置。
-// 它不代表系统故障，不会触发 503。
+// ErrNotFound 表示该租户不存在（或未指定）。它是确定性的业务拒绝，不是系统故障；
+// 新语义下不再映射为默认配置，而是映射为 TENANT_NOT_FOUND。
 var ErrNotFound = errors.New("tenant not found")
 
 // ConfigSource 是 deep module 内部的数据获取 port。

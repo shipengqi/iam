@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -74,7 +75,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	}
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
 	router.SetMFA(manager, handler.NewMFASubject(sessions))
 	router.SetMFAChallengeLogin(challenges, issuer)
 
@@ -86,7 +87,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
 	cl := &handler.Client{TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm)
+	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm, ratelimit.NewNoop())
 	oidcRouter.SetSSO(sessions, issuer)
 	oidcRouter.SetRevocations(oidc.NewMemoryRevocationStore())
 

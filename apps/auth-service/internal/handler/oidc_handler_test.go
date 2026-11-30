@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -59,7 +60,7 @@ func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.O
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "测试应用",
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized), cl, km
+	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized, ratelimit.NewNoop()), cl, km
 }
 
 func TestDiscovery(t *testing.T) {

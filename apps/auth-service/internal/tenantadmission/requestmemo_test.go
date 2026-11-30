@@ -14,8 +14,12 @@ type countingAdmission struct {
 }
 
 func newCountingAdmission() *countingAdmission {
+	source := NewMemoryTenantSource()
+	// 新语义下不存在的租户必须被拒绝；memo 用例只需要两个 active 租户。
+	source.Set("t_1", DefaultSnapshot("cn-north-1", 1))
+	source.Set("t_2", DefaultSnapshot("cn-north-1", 1))
 	return &countingAdmission{
-		inner: NewService(NewMemoryTenantSource(), "cn-north-1", time.Minute),
+		inner: NewService(source, "cn-north-1", time.Minute),
 		byTID: map[string]int{},
 	}
 }
