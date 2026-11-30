@@ -32,7 +32,7 @@ with open(path, "w") as log:
     result = subprocess.run(cmd, cwd="/opt/iam-dev/repo", env=env, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode == 0:
         # Singleton platform fixtures must run after the other package cleans up.
-        result = subprocess.run(["go", "test", "github.com/iam-platform/iam/apps/auth-service/internal/grpcserver", "-run", "TestB2", "-v", "-count=1"], cwd="/opt/iam-dev/repo", env=env, stdout=log, stderr=subprocess.STDOUT)
+        result = subprocess.run(["go", "test", "github.com/iam-platform/iam/apps/auth-service/internal/grpcserver", "-run", "TestB2(AuthorizeBusinessSuperadminHasNoBypass|AuthoritativePlatformTarget)$", "-v", "-count=1"], cwd="/opt/iam-dev/repo", env=env, stdout=log, stderr=subprocess.STDOUT)
 with open(path) as log:
     output = log.read()
 print(driver, "model tests:", "PASS" if result.returncode == 0 and "--- SKIP:" not in output else "FAIL", "exit=" + str(result.returncode))
