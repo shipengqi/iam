@@ -246,4 +246,17 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 下一批与第一条待执行动作：
 ~~~
 
-当前续接点：文档和环境已交付；业务修改、提交、完整登录验收均未开始。下一动作是建立可追踪工作基线，保留原始失败证据，然后实施 A1。
+**当前续接点（2026-11-30 15:27 GMT+8）**
+
+~~~text
+接手/结束日期：2026-11-30 接手，同日完成 A1；本机 15:15–15:27 GMT+8。
+本机分支与提交，未提交修改：implementation/2026-11-30；6de3d39 文档基线、ebc637c 接手记录、ee6853b A1 修复、7e7b41c 集成测试修正。未提交项仅 .codegraph/、.ignore、graft/ 工具与索引目录，原样保留。
+远端同步提交/文件摘要，已构建二进制：同步 7e7b41c 的 10 个源码文件，逐项 SHA-256 与本机一致；同步前 8 个待覆盖文件与基线一致，无远端独立改动。/opt/iam-dev/bin/{auth-service,admin-apiserver,worker} 已重建（build 退出码 0）。
+本批问题/用例编号与完成范围：P0-01 / A1。原始启动失败复现（退出码 1）→ 修复后正式二进制带种子启动（限时退出 124，HTTP 404 探测已监听、gRPC 可连接、日志有 policy snapshots warmed）；普通 viewer 真库夹具冷加载、GET 允许/DELETE 默认拒绝、冲突租户拒绝、TTL/显式/定时对账/MQ 事件重载均通过。报告 01 的 B01 及 B02/B03 的 context 部分完成；B04～B07 属 A2，未开始。
+已执行命令、结果及证据目录：本机 make test 与 go vet 通过；远端 iam-dev build、iam-dev shell 下三项指定 go test、timeout 45 iam-dev auth 均通过。证据见 docs/reviews/2026-11-30/evidence/A1-verification-7e7b41c.md，远端原始日志在 /opt/iam-dev/logs/implementation/{A1-baseline-20261130,A1-reproduce-20261130,A1-verify-ee6853b,A1-verify-7e7b41c}/。
+迁移在 iam / iam_verify / MySQL 的实际状态：iam 与 iam_verify 各 14 条 PostgreSQL 迁移，版本集合一致；本批未新增 schema；MySQL profile 仍未启动/未验证。
+正在运行的进程、故障开关及需恢复事项：基础服务容器 healthy；auth 已由 timeout 正常停止，admin/worker 未运行；无故障开关，无需恢复。测试夹具已在 iam_verify 清理，复查剩余 0。
+失败/跳过及原因：首次远端集成运行暴露测试自身清理顺序与重载次数断言问题，已修正并复跑通过；指定用例无跳过。浏览器登录、真实 IdP、MySQL/Kafka、多副本和完整 E2E 非本批范围，未执行。
+新增决策及理由：db.BindTenant 成为唯一租户绑定判定（缺失绑定、相同复用、冲突拒绝、系统豁免拒绝）；Snapshot 与 RPC 入口在可信边界绑定，GormSource/QueryTenant 隔离检查保留；GormStateReader 不再无条件覆盖 context。这样让启动、冷加载、重载与消息回调共享同一规则，不以删除隔离防线换取启动成功。
+下一批与第一条待执行动作：A2 准入生命周期、错误码映射与限流装配。先读报告 01 的 §3～§5 和专题 06，按真实入口补租户不存在/停用、503 与 401 分离、限流在路由前装配的回归用例，再修改业务代码；不要以 A1 通过推断完整登录或组织隔离已成立。
+~~~

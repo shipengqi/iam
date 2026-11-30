@@ -1,6 +1,6 @@
 # 01：启动、租户准入与错误语义
 
-范围：P0-01、P1-03、P1-08、N11。证据 E1/E2。状态：待实现；P0-01 的原始启动失败已在 ECS 复现，修复后的验收及其余远端用例仍待验证。
+范围：P0-01、P1-03、P1-08、N11。证据 E1/E2/V。状态：P0-01 已修复并完成 A1 指定验收（[证据](evidence/A1-verification-7e7b41c.md)）；P1-03、P1-08、N11 仍待实现/验证。
 
 ## 1. 应当成立的链路
 
@@ -21,6 +21,8 @@ Snapshot.WarmUp 接受 context 和 tenantID；GormSource 要求 context 中先�
 建议在唯一编排处绑定可信租户。至少明确三种输入：无租户 context 且 tenantID 来自可信入口时绑定；已有相同租户时复用；已有不同租户时拒绝。不要删除 GormSource 的隔离检查，也不要用无条件覆盖 context 的临时诊断写法当正式修复。
 
 需要一并检查 WarmUp、EnsureLoaded、Check、RolesFor、ReconcileOnce、HandlePolicyEvent、ValidateToken 和 Authorize。冷加载成功后还须验证过期重载，避免修了启动但运行一段时间再次失败。
+
+2026-11-30 A1 修复已按上述边界落地：`db.BindTenant` 负责三种 context 输入的统一判定，`Snapshot` 与 RPC 入口在可信边界绑定，`GormSource`/`QueryTenant` 隔离检查保留；`GormStateReader` 的无条件覆盖也改为拒绝冲突。真实 DB 集成用例覆盖普通角色冷加载、TTL/显式/对账/MQ 重载与冲突拒绝，正式二进制带种子启动成功。详见 [A1 验收证据](evidence/A1-verification-7e7b41c.md)。本项只关闭启动与 context 断点，不关闭 §3～§5 的准入、限流和错误码问题。
 
 ## 3. 准入缺少租户生命周期
 
