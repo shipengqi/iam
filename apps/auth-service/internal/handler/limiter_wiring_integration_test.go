@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/redis/go-redis/v9"
 )
+
+var limiterIdentitySeq atomic.Uint64
 
 func redisClientForLimiter(t *testing.T) (*redis.Client, string) {
 	t.Helper()
@@ -27,7 +30,10 @@ func redisClientForLimiter(t *testing.T) (*redis.Client, string) {
 	if err := rdb.Ping(context.Background()).Err(); err != nil {
 		t.Fatalf("redis unavailable: %v", err)
 	}
-	return rdb, fmt.Sprintf("a2-limit-%d", time.Now().UnixNano())
+	// 用例名 + 进程号 + 单调序号，避免同一 Redis 上多次运行共享计数。
+	name := strings.ReplaceAll(t.Name(), "/", "-")
+	identity := fmt.Sprintf("a2-%s-%d-%d-%d", name, os.Getpid(), time.Now().UnixNano(), limiterIdentitySeq.Add(1))
+	return rdb, identity
 }
 
 func limitedRequest(app http.Handler, method, path, identity, body string) *httptest.ResponseRecorder {
@@ -35,6 +41,9 @@ func limitedRequest(app http.Handler, method, path, identity, body string) *http
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("X-Tenant-ID", "t-bootstrap")
 	req.Header.Set("X-Forwarded-For", identity)
+	// httptest 的默认 RemoteAddr 会让不同用例共享同一 ClientIP；显式设置远端地址，
+	// 保证限流 key 与 cleanup 使用的 identity 一致。
+	req.RemoteAddr = identity + ":40000"
 	app.ServeHTTP(w, req)
 	return w
 }
