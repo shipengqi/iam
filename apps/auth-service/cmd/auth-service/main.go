@@ -3,9 +3,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"log/slog"
@@ -38,12 +40,14 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
+	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/outbox"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
@@ -139,6 +143,9 @@ func main() {
 	// 限流器作为构造必需依赖，在 routes() 注册前捕获，避免 SetLimiter 太晚导致 no-op。
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas, limiter)
 	authRouter.SetIssuer(issuer)
+	// F1: login facts are written to the same durable outbox as business UoW
+	// events. A broker outage cannot lose an already committed audit fact.
+	authRouter.SetAuditor(notify.NewAuditor(outbox.NewWriter(store)))
 	// needs_mfa：登录阶段待完成事务存 Redis（与 SSO Session / 授权码共用同一实例）。
 	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
 	challengeStore := mfachallenge.NewRedisStore(rdb)
@@ -312,11 +319,27 @@ func main() {
 	subCtx, subCancel := context.WithCancel(context.Background())
 	defer subCancel()
 	reconciler.Start(subCtx)
-	if err := queue.Subscribe(subCtx, "policy", env("AUTH_INSTANCE_ID", "iam-auth"), func(eventCtx context.Context, ev mq.Event) error {
+	instanceID := env("AUTH_INSTANCE_ID", "")
+	if instanceID == "" {
+		var suffix [8]byte
+		_, _ = rand.Read(suffix[:])
+		instanceID = "iam-auth-" + hex.EncodeToString(suffix[:])
+	}
+	onPolicy := func(eventCtx context.Context, ev mq.Event) error {
 		// 按消息 version 短路：本地已加载更新版本则不重复重载。
 		return reconciler.HandlePolicyEvent(eventCtx, ev)
-	}); err != nil {
+	}
+	// F1: each live auth replica gets its own transient hint queue; a shared
+	// work-queue group would let one replica consume an invalidation meant for all.
+	if hints, ok := queue.(mq.HintSubscriber); ok {
+		err = hints.SubscribeHint(subCtx, "policy", instanceID, onPolicy)
+	} else {
+		err = queue.Subscribe(subCtx, "policy", instanceID, onPolicy)
+	}
+	if err != nil {
 		logger.Warn("subscribe policy events failed", "error", err)
+	} else {
+		logger.Info("policy hints subscribed", "driver", mqDriver, "instance", instanceID)
 	}
 
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))

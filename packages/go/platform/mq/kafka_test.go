@@ -23,6 +23,15 @@ func (w *fakeKafkaWriter) WriteMessages(_ context.Context, msgs ...kafka.Message
 	return nil
 }
 func (w *fakeKafkaWriter) Close() error { return nil }
+func (w *fakeKafkaWriter) topics() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	topics := make([]string, 0, len(w.msgs))
+	for _, msg := range w.msgs {
+		topics = append(topics, msg.Topic)
+	}
+	return topics
+}
 
 type fakeKafkaReader struct {
 	msgs      chan kafka.Message
@@ -56,7 +65,7 @@ func (r *fakeKafkaReader) commits() []string {
 func TestKafkaPublish(t *testing.T) {
 	w := &fakeKafkaWriter{}
 	q := mq.NewKafkaQueueWithClients(w, nil)
-	event := mq.Event{Type: "audit.logged", TenantID: "t_1", Payload: json.RawMessage(`{"x":1}`)}
+	event := mq.Event{ID: "evt_1", Type: "audit.logged", TenantID: "t_1", Payload: json.RawMessage(`{"x":1}`)}
 	if err := q.Publish(context.Background(), "audit", event); err != nil {
 		t.Fatal(err)
 	}
@@ -66,24 +75,33 @@ func TestKafkaPublish(t *testing.T) {
 		t.Fatalf("messages = %+v", w.msgs)
 	}
 	var decoded mq.Event
-	if err := json.Unmarshal(w.msgs[0].Value, &decoded); err != nil || decoded.ID == "" {
+	if err := json.Unmarshal(w.msgs[0].Value, &decoded); err != nil || decoded.ID != "evt_1" {
 		t.Fatalf("value = %s, err = %v", w.msgs[0].Value, err)
 	}
 }
 
-func TestKafkaSubscribeCommitSemantics(t *testing.T) {
+func TestKafkaSubscribeDoesNotSkipFailedMessage(t *testing.T) {
 	r := &fakeKafkaReader{msgs: make(chan kafka.Message, 3)}
-	q := mq.NewKafkaQueueWithClients(&fakeKafkaWriter{}, func(topic, group string) mq.KafkaReader {
+	w := &fakeKafkaWriter{}
+	q := mq.NewKafkaQueueWithClients(w, func(topic, group string) mq.KafkaReader {
 		if topic != "audit" || group != "worker" {
 			t.Fatalf("topic/group = %s/%s", topic, group)
 		}
 		return r
 	})
+	q.SetRetryDelays(time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var mu sync.Mutex
+	failedOnce := false
 	if err := q.Subscribe(ctx, "audit", "worker", func(_ context.Context, ev mq.Event) error {
 		if ev.Type == "fail" {
-			return context.Canceled
+			mu.Lock()
+			defer mu.Unlock()
+			if !failedOnce {
+				failedOnce = true
+				return context.Canceled
+			}
 		}
 		return nil
 	}); err != nil {
@@ -99,8 +117,8 @@ func TestKafkaSubscribeCommitSemantics(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		commits := r.commits()
-		if len(commits) == 2 {
-			if commits[0] != "ok" || commits[1] != "poison" {
+		if len(commits) == 3 {
+			if commits[0] != "ok" || commits[1] != "fail" || commits[2] != "poison" {
 				t.Fatalf("commits = %v", commits)
 			}
 			break
@@ -109,6 +127,10 @@ func TestKafkaSubscribeCommitSemantics(t *testing.T) {
 			t.Fatalf("commits = %v", commits)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	topics := w.topics()
+	if len(topics) != 1 || topics[0] != "audit.dlq" {
+		t.Fatalf("dlq topics = %v", topics)
 	}
 }
 

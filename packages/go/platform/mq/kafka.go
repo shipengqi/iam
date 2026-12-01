@@ -11,21 +11,22 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// KafkaWriter 是 *kafka.Writer 的最小接口。
+// KafkaWriter is the minimal *kafka.Writer interface.
 type KafkaWriter interface {
 	WriteMessages(ctx context.Context, msgs ...kafka.Message) error
 	Close() error
 }
 
-// KafkaReader 是 *kafka.Reader 的最小接口。
+// KafkaReader is the minimal *kafka.Reader interface.
 type KafkaReader interface {
 	FetchMessage(ctx context.Context) (kafka.Message, error)
 	CommitMessages(ctx context.Context, msgs ...kafka.Message) error
 	Close() error
 }
 
-// KafkaQueue 用 topic 映射事件主题、group 映射消费者组。
-// 消费成功才提交 offset；handler 失败不提交，等待下次拉取重投。
+// KafkaQueue maps event topics to Kafka topics and group to consumer group.
+// A failed message blocks its partition until it succeeds or is isolated in
+// the DLQ topic; no later offset can be committed past it.
 type KafkaQueue struct {
 	writer    KafkaWriter
 	newReader func(topic, group string) KafkaReader
@@ -33,9 +34,9 @@ type KafkaQueue struct {
 	mu        sync.Mutex
 	readers   []KafkaReader
 	closing   bool
+	retry     []time.Duration
 }
 
-// NewKafkaQueue 连接给定 brokers。
 func NewKafkaQueue(brokers []string) (*KafkaQueue, error) {
 	if len(brokers) == 0 {
 		return nil, fmt.Errorf("mq: kafka brokers required")
@@ -54,9 +55,17 @@ func NewKafkaQueue(brokers []string) (*KafkaQueue, error) {
 	}), nil
 }
 
-// NewKafkaQueueWithClients 注入 writer/reader 工厂，供测试与自定义配置使用。
 func NewKafkaQueueWithClients(writer KafkaWriter, newReader func(topic, group string) KafkaReader) *KafkaQueue {
-	return &KafkaQueue{writer: writer, newReader: newReader}
+	return &KafkaQueue{writer: writer, newReader: newReader, retry: append([]time.Duration(nil), DefaultRetryDelays...)}
+}
+
+func (q *KafkaQueue) SetRetryDelays(delays ...time.Duration) {
+	if len(delays) == 0 {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.retry = append([]time.Duration(nil), delays...)
 }
 
 func (q *KafkaQueue) Publish(ctx context.Context, topic string, event Event) error {
@@ -85,18 +94,17 @@ func (q *KafkaQueue) Subscribe(ctx context.Context, topic, group string, handler
 	}
 	q.readers = append(q.readers, reader)
 	q.mu.Unlock()
-	go q.consume(ctx, reader, handler)
+	go q.consume(ctx, reader, topic, handler)
 	return nil
 }
 
-func (q *KafkaQueue) consume(ctx context.Context, reader KafkaReader, handler Handler) {
+func (q *KafkaQueue) consume(ctx context.Context, reader KafkaReader, topic string, handler Handler) {
 	for {
 		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			// 避免 broker 短暂不可用时忙循环。
 			select {
 			case <-ctx.Done():
 				return
@@ -106,15 +114,55 @@ func (q *KafkaQueue) consume(ctx context.Context, reader KafkaReader, handler Ha
 		}
 		var event Event
 		if err := json.Unmarshal(msg.Value, &event); err != nil {
-			// 毒消息无法解码，提交 offset 跳过，避免无限重投。
+			_ = q.toDeadLetter(ctx, topic, msg, "invalid envelope", err.Error())
 			_ = reader.CommitMessages(ctx, msg)
 			continue
 		}
-		if err := handler(ctx, event); err != nil {
-			continue // 不提交，等待重投
+		if err := q.handleWithRetry(ctx, topic, msg, event, handler); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue // context cancelled before disposition; leave offset uncommitted
 		}
+		// Only this message is committed, and only after it is handled or isolated.
 		_ = reader.CommitMessages(ctx, msg)
 	}
+}
+
+func (q *KafkaQueue) handleWithRetry(ctx context.Context, topic string, msg kafka.Message, event Event, handler Handler) error {
+	q.mu.Lock()
+	delays := append([]time.Duration(nil), q.retry...)
+	q.mu.Unlock()
+	for attempt := 0; ; attempt++ {
+		err := handler(ctx, event)
+		if err == nil {
+			return nil
+		}
+		if attempt >= len(delays) {
+			return q.toDeadLetter(ctx, topic, msg, "handler failed", err.Error())
+		}
+		delay := delays[attempt]
+		if delay <= 0 {
+			delay = time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (q *KafkaQueue) toDeadLetter(ctx context.Context, topic string, msg kafka.Message, reason, detail string) error {
+	headers := append([]kafka.Header(nil), msg.Headers...)
+	headers = append(headers,
+		kafka.Header{Key: "x-failure-reason", Value: []byte(reason)},
+		kafka.Header{Key: "x-failure-detail", Value: []byte(detail)},
+	)
+	return q.writer.WriteMessages(ctx, kafka.Message{
+		Topic: topic + ".dlq", Key: msg.Key, Value: msg.Value, Headers: headers,
+		Time: msg.Time,
+	})
 }
 
 func (q *KafkaQueue) Close() error {

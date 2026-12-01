@@ -4,6 +4,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -31,9 +35,14 @@ type Router struct {
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
 	limiter    *ratelimit.Limiter
+	// auditor 记录登录成功/失败的持久审计事实；生产由 outbox.Writer 支撑。
+	auditor *notify.Auditor
 	// issuer 是 SSO 关闭时返回的授权 URL 的根地址（未注入时退化为相对 URL）。
 	issuer string
 }
+
+// SetAuditor 注入持久审计写入口；缺失时登录链路不产生审计事实（旧装配）。
+func (r *Router) SetAuditor(a *notify.Auditor) { r.auditor = a }
 
 // SetIssuer 注入 issuer 根地址。生产 main.go 显式设置；缺失时授权 URL 为相对路径，
 // 仍可完成本次授权，但跨域部署下前端需要自行补全。
@@ -98,6 +107,52 @@ func (r *Router) tenantContext(req *http.Request) (context.Context, error) {
 	return domain.WithTenant(req.Context(), tid), nil
 }
 
+// auditLogin writes the durable login fact. A missing auditor preserves old
+// assembly behaviour; a configured but failing writer fails the request closed.
+func (r *Router) auditLogin(ctx context.Context, actorID, identifier, outcome string,
+	req *http.Request, extra map[string]any) error {
+	if r.auditor == nil {
+		return nil
+	}
+	tenantID, ok := domain.TenantIDFromContext(ctx)
+	if !ok || tenantID == "" {
+		return response.NewAPIError(response.CodeTenantMissing, "tenant context required for audit", nil)
+	}
+	details := map[string]any{}
+	for k, v := range extra {
+		details[k] = v
+	}
+	if identifier != "" {
+		details["identifier"] = identifier
+	}
+	event := notify.AuditEvent{
+		TenantID: tenantID, ActorID: actorID, Action: "login",
+		Resource: actorID, Outcome: outcome,
+		IP: clientIP(req), UserAgent: req.UserAgent(), Details: details,
+	}
+	if err := r.auditor.Record(ctx, event); err != nil {
+		slog.Warn("login audit persistence failed", "tenant", tenantID, "outcome", outcome, "error", err)
+		return response.NewAPIError(response.CodeStateUnavailable, "audit event could not be persisted", nil)
+	}
+	return nil
+}
+
+func apiErrorCode(err error) string {
+	var api *response.APIError
+	if errors.As(err, &api) && api.Code != "" {
+		return api.Code
+	}
+	return "internal"
+}
+
+func clientIP(req *http.Request) string {
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return req.RemoteAddr
+}
+
 func decodeJSON(req *http.Request, dst any) error {
 	dec := json.NewDecoder(req.Body)
 	dec.DisallowUnknownFields()
@@ -135,6 +190,17 @@ func (r *Router) login(c *gin.Context) {
 		Authorization: in.Authorization.toBinding(),
 	})
 	if err != nil {
+		// 审计记录失败时不能把「未知是否留下关键事实」的成功返回给调用方。
+		if auditErr := r.auditLogin(ctx, "", in.Identifier, "failure", req,
+			map[string]any{"reason": apiErrorCode(err)}); auditErr != nil {
+			response.Fail(w, auditErr)
+			return
+		}
+		response.Fail(w, err)
+		return
+	}
+	// 审计事实先于凭据交付落库；actor 只取权威主体，不采用请求自报身份。
+	if err := r.auditLogin(ctx, result.User.ID, "", "success", req, nil); err != nil {
 		response.Fail(w, err)
 		return
 	}

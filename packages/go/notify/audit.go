@@ -15,24 +15,30 @@ import (
 type AuditEvent struct {
 	ID         string         `json:"id"`
 	TenantID   string         `json:"tenant_id"`
-	ActorID    string         `json:"actor_id"`    // 操作者
-	Action     string         `json:"action"`      // login / user.create / role.bind ...
-	Resource   string         `json:"resource"`    // 目标资源
-	Outcome    string         `json:"outcome"`     // success / failure
+	ActorID    string         `json:"actor_id"` // 操作者
+	Action     string         `json:"action"`   // login / user.create / role.bind ...
+	Resource   string         `json:"resource"` // 目标资源
+	Outcome    string         `json:"outcome"`  // success / failure
 	IP         string         `json:"ip,omitempty"`
 	UserAgent  string         `json:"user_agent,omitempty"`
 	Details    map[string]any `json:"details,omitempty"`
 	OccurredAt time.Time      `json:"occurred_at"`
 }
 
-// Auditor 记录审计事件，经 MQ 异步投递（不阻塞业务主流程）。
+// Publisher 是审计事件的交付 seam。生产用 outbox.Writer 先持久事实，
+// 测试与历史装配可继续使用 mq.Queue。
+type Publisher interface {
+	Publish(ctx context.Context, topic string, event mq.Event) error
+}
+
+// Auditor 记录审计事件，经交付 seam 异步投递（不阻塞业务主流程）。
 type Auditor struct {
-	queue mq.Queue
+	queue Publisher
 	mu    sync.Mutex
 	buf   []AuditEvent // 投递失败时的内存缓冲（生产应落库）
 }
 
-func NewAuditor(queue mq.Queue) *Auditor {
+func NewAuditor(queue Publisher) *Auditor {
 	return &Auditor{queue: queue}
 }
 
@@ -52,7 +58,7 @@ func (a *Auditor) Record(ctx context.Context, event AuditEvent) error {
 		return err
 	}
 	wrapped := mq.Event{
-		Type: mq.EventAuditLogged, TenantID: event.TenantID,
+		ID: event.ID, Type: mq.EventAuditLogged, TenantID: event.TenantID,
 		Payload: payload, OccurredAt: event.OccurredAt,
 	}
 	if err := a.queue.Publish(ctx, "audit", wrapped); err != nil {
@@ -79,7 +85,10 @@ func (a *Auditor) Flush(ctx context.Context) int {
 	remaining := make([]AuditEvent, 0)
 	for _, event := range pending {
 		payload, _ := json.Marshal(event)
-		wrapped := mq.Event{Type: mq.EventAuditLogged, TenantID: event.TenantID, Payload: payload}
+		wrapped := mq.Event{
+			ID: event.ID, Type: mq.EventAuditLogged, TenantID: event.TenantID,
+			Payload: payload, OccurredAt: event.OccurredAt,
+		}
 		if err := a.queue.Publish(ctx, "audit", wrapped); err != nil {
 			remaining = append(remaining, event)
 		} else {
@@ -114,9 +123,11 @@ func (q *NoopQueue) Publish(ctx context.Context, topic string, event mq.Event) e
 	q.Events = append(q.Events, event)
 	return nil
 }
-func (q *NoopQueue) Subscribe(ctx context.Context, topic, group string, handler mq.Handler) error { return nil }
-func (q *NoopQueue) Close() error { return nil }
+func (q *NoopQueue) Subscribe(ctx context.Context, topic, group string, handler mq.Handler) error {
+	return nil
+}
+func (q *NoopQueue) Close() error   { return nil }
 func (q *NoopQueue) SetFail(f bool) { q.mu.Lock(); q.fail = f; q.mu.Unlock() }
-func (q *NoopQueue) Count() int { q.mu.Lock(); defer q.mu.Unlock(); return len(q.Events) }
+func (q *NoopQueue) Count() int     { q.mu.Lock(); defer q.mu.Unlock(); return len(q.Events) }
 
 var _ mq.Queue = (*NoopQueue)(nil)

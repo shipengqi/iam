@@ -45,6 +45,21 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		}
 		return d.fanoutWebhooks(ctx, event)
 
+	// domain.changed is the audit-topic fact committed by the UoW in the
+	// business database. It carries the trusted actor, tenant, action and
+	// affected targets; the worker turns it into a durable audit row.
+	case "domain.changed":
+		audit, err := auditFromDomainChange(event)
+		if err != nil {
+			return err
+		}
+		if d.Audit != nil {
+			if err := d.Audit.SaveAudit(ctx, audit); err != nil {
+				return err
+			}
+		}
+		return d.fanoutWebhooks(ctx, event)
+
 	case mq.EventNotification:
 		var note notify.Notification
 		if err := json.Unmarshal(event.Payload, &note); err != nil {
@@ -65,6 +80,45 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 	default:
 		return fmt.Errorf("consumer: unsupported event type %q", event.Type)
 	}
+}
+
+type domainChangedPayload struct {
+	Action           string   `json:"action"`
+	ActorID          string   `json:"actor_id,omitempty"`
+	IdentityTenantID string   `json:"identity_tenant_id"`
+	OperationID      string   `json:"operation_id,omitempty"`
+	Outcome          string   `json:"outcome"`
+	Affected         []string `json:"affected"`
+	Version          int64    `json:"version"`
+}
+
+// auditFromDomainChange maps the committed UoW fact to the audit event schema.
+// Client-supplied identity never enters this path: actor and tenant come from
+// the transaction context recorded by the producing service.
+func auditFromDomainChange(event mq.Event) (notify.AuditEvent, error) {
+	var change domainChangedPayload
+	if err := json.Unmarshal(event.Payload, &change); err != nil {
+		return notify.AuditEvent{}, fmt.Errorf("consumer: decode domain change: %w", err)
+	}
+	if change.Action == "" || event.TenantID == "" {
+		return notify.AuditEvent{}, fmt.Errorf("consumer: domain change requires action and tenant")
+	}
+	details := map[string]any{
+		"policy_version":     change.Version,
+		"identity_tenant_id": change.IdentityTenantID,
+	}
+	if change.OperationID != "" {
+		details["operation_id"] = change.OperationID
+	}
+	outcome := change.Outcome
+	if outcome == "" {
+		outcome = "committed"
+	}
+	return notify.AuditEvent{
+		ID: event.ID, TenantID: event.TenantID, ActorID: change.ActorID,
+		Action: change.Action, Resource: strings.Join(change.Affected, ","),
+		Outcome: outcome, OccurredAt: event.OccurredAt, Details: details,
+	}, nil
 }
 
 // fanoutWebhooks 按租户订阅把事件投递给 Webhook；未配置 WebhookStore 时跳过。

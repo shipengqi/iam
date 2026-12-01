@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/outbox"
 	"github.com/iam-platform/iam/packages/go/platform/sms"
 )
 
@@ -89,6 +90,26 @@ func main() {
 		os.Exit(1)
 	}
 	defer queue.Close()
+
+	// F1: committed outbox rows are delivered by this relay, not by business
+	// services blocking on the broker. Leases make multiple workers safe.
+	relay := outbox.NewRelay(store, queue, env("WORKER_RELAY_OWNER", ""))
+	if parsed, err := strconv.Atoi(env("RELAY_POLL_MS", "200")); err == nil && parsed > 0 {
+		relay.PollInterval = time.Duration(parsed) * time.Millisecond
+	}
+	if parsed, err := strconv.Atoi(env("RELAY_BATCH", "32")); err == nil && parsed > 0 {
+		relay.Batch = parsed
+	}
+	if parsed, err := strconv.Atoi(env("RELAY_MAX_ATTEMPTS", "5")); err == nil && parsed > 0 {
+		relay.MaxAttempts = parsed
+	}
+	relay.Log = logger
+	go func() {
+		if err := relay.Run(ctx); err != nil {
+			logger.Error("outbox relay stopped", "error", err)
+		}
+	}()
+
 	for _, topic := range consumer.Topics {
 		topic := topic
 		if err := queue.Subscribe(ctx, topic, "iam-worker", func(ctx context.Context, event mq.Event) error {
