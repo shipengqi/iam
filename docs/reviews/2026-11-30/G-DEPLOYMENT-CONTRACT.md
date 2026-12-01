@@ -1,0 +1,41 @@
+# G：外部 profile 与部署接线契约
+
+本批关闭的是「源码正确但真实入口读不到配置」这一类 G 缺口，不重新定义 A～F 的业务规则。实现提交 `d1fbe6e`，生产用例竞态修正 `42e3f19`。适用资料为 [06 部署验收](06-DEPLOYMENT-ACCEPTANCE.md) 与 [07 实施计划](07-IMPLEMENTATION-PLAN.md)。
+
+## 1. 配置就是接口
+
+配置名必须与代码消费一一对应，样例/Chart 不再出现「写了但没人读」的变量：
+
+| 配置项 | 消费位置 | 规则 |
+|---|---|---|
+| `RABBITMQ_URL` / `KAFKA_BROKERS` | `packages/go/platform/mq/open.go` | 样例中的旧 `MQ_URL` 已移除；Kafka 新增 `KAFKA_TLS`、`KAFKA_SASL_MECHANISM`、`KAFKA_USERNAME`、`KAFKA_PASSWORD`，非法机制或缺凭据启动失败 |
+| `REDIS_URL` | `apps/auth-service/cmd/auth-service/main.go` | 优先于 `REDIS_ADDR`；`rediss://` 由 go-redis 启用 TLS 并解析用户名/密码/DB |
+| `COOKIE_SECURE` / `TRUSTED_PROXIES` | `packages/go/platform/httpmiddleware/transport.go` | `auto` 按直连 TLS 或受控代理判定；显式 `true/false` 为部署级开关；`TRUSTED_PROXIES` 只匹配直接对端 IP/CIDR |
+| `CORS_ALLOWED_ORIGINS` | `httpmiddleware.CORS` | 精确白名单，空值不发送任何跨域头；Chart 现在显式注入 |
+| `PAGES_BASE_URL`、`WEBAUTHN_RP_ID`、`WEBAUTHN_RP_ORIGINS`、`RATE_LIMIT_*`、`AUTH_RESOURCE_AUDIENCE`、`POLICY_RECONCILE_SECONDS` | auth-service main / webauthn config | Chart 与 profile 均显式注入，不用构建期默认值代替 |
+| `MFA_ENCRYPTION_KEY`、`IDP_ENCRYPTION_KEY` | auth-service / platform secret | Chart Secret 必须提供；占位值不可用于生产 |
+
+`COOKIE_DOMAIN` 与 `CONSOLE_ORIGIN` 不再作为生效变量出现在样例/Chart。SSO Cookie 始终为 host-only（`Path=/`、`HttpOnly`、`SameSite=Lax`、无 `Domain`），跨域登录走 OIDC 重定向，不靠共享父域 Cookie。
+
+## 2. 代理与 Cookie 的信任边界
+
+- `Secure` 判定只由部署策略给出：直连 TLS 为 true；代理终止 TLS 时，只有 `RemoteAddr` 命中 `TRUSTED_PROXIES` 才读 `X-Forwarded-Proto`，且只取最后一值（受控代理应覆盖而非追加该头）。客户端自带的 `X-Forwarded-For` 不参与信任判定。
+- 配置值非法（如 `COOKIE_SECURE=yes`、非法 CIDR）在 auth 启动期退出，不降级为不安全 Cookie。
+- 五个交付点（账密、登录期 MFA、Passkey、联邦、补充认证）与两个清除点共用注入的同一判定；未注入时仍按 `r.TLS != nil`，旧单测语义不变。
+- 生产使用 `COOKIE_SECURE=true` 的显式 HTTPS 策略；`TRUSTED_PROXIES` 路径由单元测试与真实代理头用例覆盖。
+
+## 3. 静态前端运行配置
+
+- `deploy/docker/Dockerfile.pages` / `Dockerfile.console` 在容器启动时用 `envsubst` 从环境变量生成 `/config.json` 与 Nginx 配置；同一份构建产物可部署到不同域名。
+- pages 前端优先使用 URL 查询参数，其次同源 `/config.json`，最后才是原默认值；控制台在 React 挂载前加载一次运行配置。
+- Nginx 模板把 `/api`、`/oauth2`、`/.well-known` 代理到真实服务：pages 只到 auth；console 的 `/api` 到 admin、`/oauth2` 到 auth。Chart 增加 console Deployment/Service/Ingress host，pages/console 容器注入外部上游与 scheme。
+- `/config.json` 只含非敏感外部 URL/租户/client 配置，响应 `Cache-Control: no-store`。
+
+## 4. 其他接线修复
+
+- `deploy/docker/migrate.sh` 接受 `MIGRATIONS_DIR`，容器内仍默认 `/migrations`，原生执行可指向仓库目录。
+- Kafka 写入与读取共用带 TLS/SASL 的 Dialer；`NewKafkaQueue` 不再静默使用默认明文连接。
+
+## 5. 本批边界
+
+ECS 验收使用自签名证书的 `localhost:8443/8444` 与回环基础服务，**不是**真实公网域名/CA/云负载均衡验收；gRPC 仍为回环明文，未验 mTLS。Kafka 无真实 broker，MySQL 业务 profile 未接线；真实外部 IdP、短信/邮件、多节点 HA、K8s 集群内 Ingress/证书都未在本批宣称完成。C1/E1/E2/F1/F2 的正式进程矩阵在本批通过外部 HTTPS 入口复跑，只证明这台 ECS 上这些指定用例通过，不等于完整 IAM 功能矩阵已无穷尽覆盖。

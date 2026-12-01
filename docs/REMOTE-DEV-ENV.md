@@ -218,3 +218,11 @@ B2 主体 f7f7c44、正式进程测试 13d257a 已同步，45 文件 SHA-256 一
 独立 operator 命令 platform-bootstrap 已构建，创建 p-platform（code platform-control）及 p-platform-admin（username platform-admin），平台授权独立于业务 roles。密码在远端 /opt/iam-dev/config/platform-admin-password 和备份，均 0600；没有上传或打印。重复 bootstrap 拒绝覆盖，平台默认强制 MFA、关闭注册/password grant，完整首登绑定仍属 C2。
 
 B1 数据、原配置/二进制及覆盖前源码备份在 /opt/iam-dev/backups/B2-20261130/。iam_verify 的 B1 dump 已恢复到独立 iam_b2_backup_restore（15 条迁移）。SQL 及模型测试使用独立 B2 库，正式 auth/admin 授权验收两次通过后已 SIGINT 停止；worker 未运行，四项基础容器 healthy，无故障开关或临时测试身份/grant 残留。日志在 /opt/iam-dev/logs/implementation/B2-20261130/。下一批 B3 的一致快照/UoW/outbox 与普通权限即时收回尚未实现。
+
+## 2026-12-01 G 环境增量（16:15 GMT+8）
+
+G 指定外部 profile 已验收，见 [G 证据](reviews/2026-11-30/evidence/G-verification.md)。41 个变更文件与 `d1fbe6e` SHA-256 一致；三个正式二进制与 pages/console 静态产物重建。覆盖前源码、二进制与 PG/MySQL dump 在 `/opt/iam-dev/backups/G-20261201/`（0600）。
+
+验收期间临时运行 `iam-g-proxy`（nginx:alpine，回环 8443/8444，自签证书 SAN 为 localhost/127.0.0.1）与独立 auth/admin/worker 进程；auth 外部 issuer 为 `https://localhost:8443`，显式 `COOKIE_SECURE=true` 与外部 CORS 白名单。静态产物放在 `/opt/iam-dev/g-profile/static`，运行配置在同目录 `config/*.json` 与 `nginx.conf`，日志在 `/opt/iam-dev/g-profile/logs/`。验收后容器与进程已停止/移除，端口释放；基础四容器 healthy。临时 RP 与本轮浏览器 SSO 会话键已清理，先前批次保留的 `iam:sso:*` 键未删除。
+
+迁移未新增：PG `iam`/`iam_verify` 各 22 条，MySQL 仍只有独立验证库。RabbitMQ 3.9.11 的受维护版本固定尚未完成；公网域名/CA、K8s、gRPC mTLS、Kafka broker、MySQL 业务 profile 与真实外部提供方仍非当前环境事实。

@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 F2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，契约/证据/续接为 `c510a47`、`7e3ceda`；E1 业务/测试/真库修正提交为 `7e5b115`、`33c5c78`、`3e256b2`、`a7d008f`、`d892b78`、`a7983b5`，本轮契约/证据/续接另行提交；F1 提交 `2178db2`～`503db16`、文档 `572a8d5`；F2 提交 `9d94cdc`、`d35b705`、`dca3b20`、`837f193`、`3889a3a`、`0ac2e92`、`8a2e538`。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交；本轮另有 `.gitignore` 中 `graft/` 忽略规则的未提交改动，非 F2 业务内容，未纳入 F2 提交。
+**当前状态（2026-12-01 F2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，契约/证据/续接为 `c510a47`、`7e3ceda`；E1 业务/测试/真库修正提交为 `7e5b115`、`33c5c78`、`3e256b2`、`a7d008f`、`d892b78`、`a7983b5`，本轮契约/证据/续接另行提交；F1 提交 `2178db2`～`503db16`、文档 `572a8d5`；F2 提交 `9d94cdc`、`d35b705`、`dca3b20`、`837f193`、`3889a3a`、`0ac2e92`、`8a2e538`；G 提交 `d1fbe6e`、`42e3f19`，契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交；本轮另有 `.gitignore` 中 `graft/` 忽略规则的未提交改动，非 F2 业务内容，未纳入 F2 提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -493,4 +493,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：三轮真库/生产失败依次暴露冲突收据计数、Webhook 状态未随错误变化、nil 详情重算、未到期投递被提前 ACK、检查点时间戳精度、测试预期错误、MySQL 非幂等 down/歧义列、迟到删除租户与重复检查点导出；均保留原始日志并修正复跑，指定矩阵最终无跳过。完整套件两次单独失败于既有 TestE2BackchannelRealRedis 的 active=1 时序断言，三次隔离重跑及完整套件复跑通过；验证脚本仅在其为唯一失败时保留首轮日志并重试一次。真实 SMTP/第三方接收端、Kafka broker、真实浏览器/IdP、MySQL 业务 profile 与最终部署非本批范围。
 新增决策及理由：同一 event_id 同内容确认、不同内容隔离 conflict，不以唯一约束冲突作为无限重试；每租户链头作为审计序列唯一互斥点，链头/日志/收据同事务，兼容旧行两种详情序列化；外部目标按独立收据重试，成功目标不重发，未到期重投不 ACK；签名检查点用数据库外密钥，哈希链只证明给定链头下的一致性，不冒充防数据库重写。
 下一批与第一条动作：G。先读专题 06，从完整外部 profile、TLS/CORS/Cookie、真实浏览器与独立进程的最终能力矩阵开始；沿用 F1 的 outbox/confirm 与 F2 的收据/链/投递边界，不把 F2 的本地 HTTP Webhook 与模拟检查点当作真实第三方或外部归档验收。
+~~~
+
+
+**当前续接点（2026-12-01 16:15 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 G 指定外部 profile 验收；本机自 15:41 起。
+本机分支与提交：implementation/2026-11-30；接手 c4236db，业务/测试提交 d1fbe6e、42e3f19；本条续接、G 契约与证据另行提交。既有 .codegraph/.ignore/.workbuddy-ai/graft 未跟踪项与 .gitignore 的 graft/ 忽略改动原样保留；未推送。
+远端同步/文件摘要，已构建二进制：41 个变更文件同步前与 c4236db 基线一致（mismatches=0），同步后与 d1fbe6e 逐项 SHA-256 一致（checked=41 mismatches=0）；F2 用例修正文件单独核对一致。备份 /opt/iam-dev/backups/G-20261201/（原 repo、三个旧二进制、PG iam/iam_verify 与 MySQL iam_c4_migration dump，0600）。iam-dev build 与 pages/console pnpm build 退出 0；最终摘要见 /opt/iam-dev/logs/implementation/G-20261201-binaries.sha256。
+本批问题/用例编号与完成范围：专题 06 / G。外部 HTTPS profile（自签 localhost 8443/8444）、正式 auth/admin/worker 与 pages/console 静态产物、COOKIE_SECURE/TRUSTED_PROXIES 受控代理判定、host-only Secure Cookie、CORS/WebAuthn/PAGES/Redis URL/Kafka TLS+SASL/迁移目录与 Chart+console 发布接线。经 HTTPS 代理复跑 C1/E1/E2/F1/F2 正式矩阵两次均无 SKIP；真实浏览器完成登录、Secure Cookie、SSO 授权码+token 兑换、console 运行配置与未授权 401。契约见 docs/reviews/2026-11-30/G-DEPLOYMENT-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test/make lint/git diff --check、pnpm -r typecheck/test、helm lint（默认/private/saas）与 helm template 断言通过；远端 /tmp/g-verify.sh 两次 G_VERIFY_FAIL=0。证据见 docs/reviews/2026-11-30/evidence/G-verification.md，原始日志在 /opt/iam-dev/g-profile/logs/（verify-accepted-1/2.log、browser-results.txt、auth/admin/worker 日志、exits.log）。
+迁移在 iam / iam_verify / MySQL 的实际状态：本批未新增 schema；PG iam/iam_verify 各 22 条，MySQL iam_c4_migration 保持验证库，业务 profile 仍未接线。
+正在运行的进程、故障开关及需恢复事项：验收进程已 TERM 停止，iam-g-proxy 容器已移除，8080/8081/18090/8443/8444 无监听；四个基础容器 healthy，无故障开关。浏览器临时 RP g-browser-rp 已删除（剩余 0），本轮 SSO 会话键已清，iam:sso:* 剩余 91 个为先前批次数据。
+失败/跳过及原因：夹具 DSN 误指 iam_verify、连续矩阵共享登录桶触发 429、IP issuer 被 WebAuthn 拒绝、F2 delivery 状态竞态与 worker 立即重试、nginx 挂载权限 403；均保留失败日志并修正/复跑，最终指定矩阵无跳过。公网域名/CA、K8s 集群、gRPC mTLS、Kafka broker、MySQL 业务 profile、真实 IdP/邮件/短信、多副本 HA 不在本批范围。
+新增决策及理由：Cookie Secure 只由部署级 HTTPS 策略给出，受控代理以直接对端为准；样例与 Chart 的配置名必须对应真实读取点；静态前端通过同源 /config.json 取得外部域名，不把构建产物与域名绑定；Kafka/Redis 的 TLS/凭据必须真正传入连接构造器。没有以 A～F 通过推断完整 IAM 已在所有部署形态 work。
+下一批与第一条动作：无待执行指定批次；G 的指定边界已验收。后续若扩展真实公网/K8s/Kafka/MySQL/mTLS/真实外部提供方，应新建独立验收记录，先固定受维护镜像摘要与证书/密钥流程，再按 06 §5～§6 重新跑主链路与故障矩阵。
 ~~~
