@@ -151,6 +151,7 @@ func (r *GormMemberRepository) RolesInScope(ctx context.Context, scope datascope
 	if err != nil {
 		return nil, err
 	}
+	q = q.Model(&domain.RoleBinding{})
 	var rows []struct {
 		Code string `gorm:"column:code"`
 	}
