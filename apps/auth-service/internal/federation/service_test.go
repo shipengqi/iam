@@ -57,32 +57,8 @@ func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider)
 }
 
 func TestOIDCFederationRoundTrip(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer": server.URL, "authorization_endpoint": server.URL + "/authorize",
-				"token_endpoint": server.URL + "/token", "userinfo_endpoint": server.URL + "/userinfo",
-				"jwks_uri": server.URL + "/jwks", "response_types_supported": []string{"code"},
-				"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"},
-			})
-		case "/token":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"access_token":"token-1","token_type":"Bearer","expires_in":3600}`))
-		case "/userinfo":
-			if r.Header.Get("Authorization") != "Bearer token-1" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"sub":"ext-1","email":"alice@example.com","name":"Alice","groups":["dev"]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+	fixture := newC1OIDCFixture(t, "client-1", "secret", "ext-1", "token-1", map[string]any{"sub": "ext-1", "email": "alice@example.com", "name": "Alice", "groups": []string{"dev"}})
+	server := fixture.server
 
 	cfg, _ := json.Marshal(domain.IdPConfig{
 		JITProvisioning: true, LinkByEmail: true,
@@ -100,8 +76,9 @@ func TestOIDCFederationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture.capture(result.RedirectURL)
 	state := u.Query().Get("state")
-	if state == "" || u.Query().Get("code_challenge") == "" {
+	if state == "" || u.Query().Get("code_challenge") == "" || u.Query().Get("nonce") == "" {
 		t.Fatalf("missing state/PKCE: %s", result.RedirectURL)
 	}
 

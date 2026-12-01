@@ -111,7 +111,7 @@ func (p OIDCProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg
 	if err != nil {
 		return BeginResult{}, err
 	}
-	authURL := client.AuthCodeURL(state, base64.RawURLEncoding.EncodeToString(sum[:]))
+	authURL := client.AuthCodeURL(state, base64.RawURLEncoding.EncodeToString(sum[:]), stateData.Nonce)
 	if len(cfg.OIDC.Scopes) > 0 {
 		u, err := url.Parse(authURL)
 		if err != nil {
@@ -141,11 +141,11 @@ func (p OIDCProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvid
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := client.Exchange(ctx, code, stateData.CodeVerifier)
+	tokens, err := client.Exchange(ctx, code, stateData.CodeVerifier, stateData.Nonce)
 	if err != nil {
 		return nil, err
 	}
-	claims, err := client.Userinfo(ctx, tokens.AccessToken)
+	claims, err := client.Userinfo(ctx, tokens.AccessToken, tokens.IDTokenSubject)
 	if err != nil {
 		return nil, err
 	}

@@ -49,6 +49,10 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 	revocations := NewMemoryRevocationStore()
 	refresh := NewVersionedRefreshStore(one, nil, revocations, checker)
 	flow := NewFlow(codes, refresh, keys, tenantadmission.NewStubAdmission())
+	clients := b1Clients{client: &Client{TenantID: tid, ClientID: "b1-client", Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none", RedirectURIs: []string{"https://rp.example/cb"}, GrantTypes: []string{"authorization_code", "refresh_token"}, Scopes: []string{"openid", "profile"}, ResourceAudiences: []string{UserinfoAudience}}}
+	flow.SetClientReader(clients)
+	keys.SetAccessPolicy(UserinfoAudience, clients)
+	ctx = WithClientAuthentication(ctx, tid, "b1-client", "none", "")
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), checker)
 	cleanup := []string{}
 	defer func() {
@@ -57,7 +61,7 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 		}
 	}()
 	verifier, _ := GenerateCodeVerifier()
-	request := AuthRequest{TenantID: tid, ClientID: "b1-client", RedirectURI: "https://rp.example/cb", ResponseType: "code", CodeChallenge: CodeChallenge(verifier), CredentialVersion: 1}
+	request := AuthRequest{Scope: "openid profile", Resource: UserinfoAudience, TenantID: tid, ClientID: "b1-client", RedirectURI: "https://rp.example/cb", ResponseType: "code", CodeChallengeMethod: "S256", CodeChallenge: CodeChallenge(verifier), CredentialVersion: 1}
 	callback, err := flow.Authorize(ctx, request, uid)
 	if err != nil {
 		t.Fatal(err)
@@ -76,11 +80,11 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleanup = append(cleanup, refreshTokenKey(oldRefresh))
-	token, err := keys.Sign(TokenClaims{Subject: uid, TenantID: tid, Audience: request.ClientID, CredentialVersion: 1}, time.Hour)
+	token, err := keys.Sign(TokenClaims{Subject: uid, TenantID: tid, Audience: UserinfoAudience, ClientID: request.ClientID, Scope: request.Scope, CredentialVersion: 1}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyToken, err := crypto.Sign(TokenClaims{Subject: uid, TenantID: tid, Audience: request.ClientID}, time.Hour)
+	legacyToken, err := crypto.Sign(TokenClaims{Subject: uid, TenantID: tid, Audience: UserinfoAudience, ClientID: request.ClientID, Scope: request.Scope}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,4 +174,13 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 			t.Fatal("authority failure became an authentication rejection")
 		}
 	}
+}
+
+type b1Clients struct{ client *Client }
+
+func (c b1Clients) GetByClientID(_ context.Context, tenant, client string) (*Client, error) {
+	if c.client.TenantID != tenant || c.client.ClientID != client {
+		return nil, ErrClientNotFound
+	}
+	return c.client, nil
 }

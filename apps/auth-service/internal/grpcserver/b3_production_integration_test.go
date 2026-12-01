@@ -54,9 +54,22 @@ func TestB3ProductionTwoReplicasAndDurableWrites(t *testing.T) {
 	if _, err := oidc.EnsureActiveKey(ctx, keys, oidc.NewGormKeyStore(store)); err != nil {
 		t.Fatal("formal signing keys unavailable")
 	}
+	clientID := "b3-" + tid
+	for _, identity := range []string{tid, pid} {
+		app := domain.App{ID: tid + "-app-" + identity[:2], TenantID: identity, ClientID: clientID, Name: "B3 fixture", Status: "active", Scopes: "[\"openid\"]", ResourceAudiences: "[\"iam-admin\"]", RedirectURIs: "[]", GrantTypes: "[\"authorization_code\"]", AllowedOrigins: "[]"}
+		if err := gdb.Create(&app).Error; err != nil {
+			t.Fatal(err)
+		}
+		identity := identity
+		t.Cleanup(func() {
+			if err := gdb.Exec("DELETE FROM apps WHERE tenant_id=? AND client_id=?", identity, clientID).Error; err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	sign := func(tid, uid string, cv int64) string {
 		t.Helper()
-		token, err := keys.Sign(oidc.TokenClaims{TenantID: tid, Subject: uid, CredentialVersion: cv, Audience: "console", Roles: []string{"superadmin"}}, 2*time.Minute)
+		token, err := keys.Sign(oidc.TokenClaims{TenantID: tid, Subject: uid, CredentialVersion: cv, Audience: oidc.AdminAudience, ClientID: clientID, Scope: "openid", Roles: []string{"superadmin"}}, 2*time.Minute)
 		if err != nil {
 			t.Fatal("fixture signing failed")
 		}

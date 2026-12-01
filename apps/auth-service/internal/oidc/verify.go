@@ -15,7 +15,7 @@ import (
 
 // VerifyToken 用 JWKS 公钥验证 JWT 签名与 exp claims，并检查即时撤销状态。
 // 业务系统 SDK 使用相同逻辑本地验签；需要即时撤销时必须回调 auth-service。
-func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims, error) {
+func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience string) (TokenClaims, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -38,6 +38,17 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 	if header.Alg != "RS256" {
 		return TokenClaims{}, errors.New("oidc: unsupported alg")
 	}
+	var tokenHeader map[string]any
+	if err := json.Unmarshal(hb, &tokenHeader); err != nil {
+		return TokenClaims{}, err
+	}
+	expectedType := "at+jwt"
+	if purpose == "id" {
+		expectedType = "JWT"
+	}
+	if tokenHeader["typ"] != expectedType {
+		return TokenClaims{}, errors.New("oidc: unexpected token purpose")
+	}
 
 	m.mu.RLock()
 	key, ok := m.public.LookupKeyID(header.Kid)
@@ -57,6 +68,16 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 	_ = key
 
 	var claims TokenClaims
+	_ = tok.Get("token_use", &claims.Purpose)
+	_ = tok.Get("client_id", &claims.ClientID)
+	_ = tok.Get("scope", &claims.Scope)
+	claims.Audiences, _ = tok.Audience()
+	if claims.Purpose != purpose {
+		return TokenClaims{}, errors.New("oidc: unexpected token purpose")
+	}
+	if audience != "" && !contains(claims.Audiences, audience) {
+		return TokenClaims{}, errors.New("oidc: unexpected audience")
+	}
 	_ = tok.Get("iss", &claims.Issuer)
 	claims.Subject, _ = tok.Subject()
 	if aud, _ := tok.Audience(); len(aud) > 0 {
@@ -97,14 +118,31 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 
 	// iss 必须与本发签者一致：验签用的公钥虽来自本地 JWKS，仍要阻断跨部署/跨环境的
 	// 同 kid token 混用（例如测试环境与生产共用密钥材料时的越权）。
-	if claims.Issuer == "" || claims.Issuer != m.issuer {
+	if claims.Issuer == "" || claims.Issuer != m.IssuerForTenant(claims.TenantID) {
 		return TokenClaims{}, fmt.Errorf("oidc: unexpected issuer %q", claims.Issuer)
 	}
-	// aud 未校验：VerifyToken 调用方不传 expected audience，client_id 是租户级的且
-	// KeyManager 无 tenant 上下文；未来需在调用方传入期望 audience 后接入。
+	// Purpose and audience were checked above against the verifier's controlled policy.
 
-	if claims.Expires < time.Now().Unix() {
+	if claims.Expires <= time.Now().Unix() || claims.IssuedAt <= 0 || claims.IssuedAt > time.Now().Unix()+30 {
 		return TokenClaims{}, errors.New("oidc: token expired")
+	}
+	if claims.Subject == "" || len(claims.Audiences) == 0 {
+		return TokenClaims{}, errors.New("oidc: missing required claims")
+	}
+	if purpose == "access" && m.credentialChecker != nil && m.clients == nil {
+		return TokenClaims{}, ErrRevocationUnavailable
+	}
+	if purpose == "access" && m.clients != nil {
+		client, err := m.clients.GetByClientID(ctx, claims.TenantID, claims.ClientID)
+		if err != nil {
+			if errors.Is(err, ErrClientNotFound) {
+				return TokenClaims{}, ErrTokenRevoked
+			}
+			return TokenClaims{}, ErrRevocationUnavailable
+		}
+		if client == nil || client.TenantID != claims.TenantID || client.ClientID != claims.ClientID || client.Check("authorization_code", claims.Scope, claims.Audience) != nil {
+			return TokenClaims{}, ErrTokenRevoked
+		}
 	}
 	if err := m.CheckGeneration(ctx, claims.TenantID, claims.Subject, claims.CredentialVersion); err != nil {
 		var api *response.APIError
@@ -123,6 +161,24 @@ func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims
 		}
 	}
 	return claims, nil
+}
+
+// VerifyToken is the resource verifier used by RPC and protected self-service.
+// Its expected audience is server configuration, never request input.
+func (m *KeyManager) VerifyToken(ctx context.Context, token string) (TokenClaims, error) {
+	return m.verify(ctx, token, "access", m.resourceAudience)
+}
+func (m *KeyManager) VerifyAccessToken(ctx context.Context, token, audience string) (TokenClaims, error) {
+	if audience == "" {
+		return TokenClaims{}, errors.New("oidc: expected audience required")
+	}
+	return m.verify(ctx, token, "access", audience)
+}
+func (m *KeyManager) VerifyIDToken(ctx context.Context, token, clientID string) (TokenClaims, error) {
+	if clientID == "" {
+		return TokenClaims{}, errors.New("oidc: expected RP required")
+	}
+	return m.verify(ctx, token, "id", clientID)
 }
 
 // publicSetForKey 构造只含指定 kid 的公钥集合，供 jwt.Parse 按 kid 验签。

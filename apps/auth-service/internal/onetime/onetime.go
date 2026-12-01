@@ -132,6 +132,35 @@ type Credential interface {
 	Take(ctx context.Context, key string, out any) Result
 }
 
+// Inspector reads metadata before client authentication without consuming it.
+// Callers must still use Take to commit single use.
+type Inspector interface {
+	Inspect(context.Context, string, any) Result
+}
+
+func (s *service) Inspect(ctx context.Context, key string, out any) Result {
+	if s == nil || s.backend == nil || key == "" || out == nil {
+		return Result{Outcome: OutcomeUnavailable, Err: errors.New("onetime: invalid inspection")}
+	}
+	getter, ok := s.backend.(interface {
+		Get(context.Context, string) ([]byte, bool, error)
+	})
+	if !ok {
+		return Result{Outcome: OutcomeUnavailable, Err: errors.New("onetime: inspection unavailable")}
+	}
+	raw, found, err := getter.Get(ctx, key)
+	if err != nil {
+		return Result{Outcome: OutcomeUnavailable, Err: err}
+	}
+	if !found {
+		return Result{Outcome: OutcomeNotFound}
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return Result{Outcome: OutcomeUnavailable, Err: err}
+	}
+	return Result{Outcome: OutcomeConsumed}
+}
+
 // service 是 Credential 的生产实现。
 type service struct {
 	backend     Backend

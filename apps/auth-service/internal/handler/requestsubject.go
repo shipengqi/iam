@@ -89,7 +89,15 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	hasBearer := false
 	if r.keys != nil {
 		if h := req.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			c, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer "))
+			var c oidc.TokenClaims
+			var err error
+			if verifier, ok := r.keys.(interface {
+				VerifyAccessToken(context.Context, string, string) (oidc.TokenClaims, error)
+			}); ok {
+				c, err = verifier.VerifyAccessToken(ctx, strings.TrimPrefix(h, "Bearer "), oidc.UserinfoAudience)
+			} else {
+				c, err = r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer "))
+			}
 			switch {
 			case err == nil:
 				claims, hasBearer = c, true

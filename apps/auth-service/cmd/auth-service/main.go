@@ -134,7 +134,9 @@ func main() {
 	challengeStore := mfachallenge.NewRedisStore(rdb)
 	authUC.SetChallengeStore(challengeStore)
 	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
-	oidcRouter := handler.NewOIDCRouter(flow, keys, handler.NewGormClientReader(store), authUC, issuer, admission, limiter)
+	clients := handler.NewGormClientReader(store)
+	keys.SetAccessPolicy(env("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience), clients)
+	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, authUC, issuer, admission, limiter)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。

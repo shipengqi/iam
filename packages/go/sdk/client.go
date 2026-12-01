@@ -13,10 +13,13 @@ import (
 	"time"
 
 	"github.com/zitadel/oidc/v3/pkg/client"
+	"github.com/zitadel/oidc/v3/pkg/client/rp"
+	standardo "github.com/zitadel/oidc/v3/pkg/oidc"
 )
 
 // Config SDK 配置。
 type Config struct {
+	Resource     string
 	Issuer       string // 如 https://auth.example.com
 	ClientID     string
 	ClientSecret string
@@ -55,6 +58,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sdk: discovery failed: %w", err)
 	}
+	if doc.Issuer != cfg.Issuer {
+		return nil, errors.New("sdk: discovery issuer mismatch")
+	}
 	return &Client{
 		cfg: cfg, http: httpClient,
 		discovery: &Discovery{
@@ -69,13 +75,19 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 func (c *Client) Discovery() Discovery { return *c.discovery }
 
 // AuthCodeURL 生成授权 URL（含 PKCE challenge）。
-func (c *Client) AuthCodeURL(state, codeChallenge string) string {
+func (c *Client) AuthCodeURL(state, codeChallenge string, nonce ...string) string {
 	q := url.Values{}
 	q.Set("client_id", c.cfg.ClientID)
 	q.Set("redirect_uri", c.cfg.RedirectURI)
 	q.Set("response_type", "code")
 	q.Set("scope", "openid profile")
 	q.Set("state", state)
+	if len(nonce) > 0 {
+		q.Set("nonce", nonce[0])
+	}
+	if c.cfg.Resource != "" {
+		q.Set("resource", c.cfg.Resource)
+	}
 	if codeChallenge != "" {
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", "S256")
@@ -85,6 +97,7 @@ func (c *Client) AuthCodeURL(state, codeChallenge string) string {
 
 // TokenResponse 是 /token 响应。
 type TokenResponse struct {
+	IDTokenSubject   string `json:"-"`
 	AccessToken      string `json:"access_token"`
 	TokenType        string `json:"token_type"`
 	ExpiresIn        int    `json:"expires_in"`
@@ -96,7 +109,7 @@ type TokenResponse struct {
 }
 
 // Exchange 用授权码换取 Token。
-func (c *Client) Exchange(ctx context.Context, code, codeVerifier string) (*TokenResponse, error) {
+func (c *Client) Exchange(ctx context.Context, code, codeVerifier string, nonce ...string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
@@ -105,11 +118,24 @@ func (c *Client) Exchange(ctx context.Context, code, codeVerifier string) (*Toke
 	if codeVerifier != "" {
 		form.Set("code_verifier", codeVerifier)
 	}
-	return c.requestToken(ctx, form)
+	tokens, err := c.requestToken(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	if tokens.IDToken != "" {
+		claims, err := c.verifiedIDToken(ctx, tokens.IDToken, nonce...)
+		if err != nil {
+			return nil, err
+		}
+		tokens.IDTokenSubject = claims.GetSubject()
+	} else if len(nonce) > 0 {
+		return nil, errors.New("sdk: missing ID Token")
+	}
+	return tokens, nil
 }
 
 // Userinfo 用 Access Token 读取标准 userinfo 端点。
-func (c *Client) Userinfo(ctx context.Context, accessToken string) (map[string]any, error) {
+func (c *Client) Userinfo(ctx context.Context, accessToken string, subject ...string) (map[string]any, error) {
 	if c.discovery.UserinfoEndpoint == "" {
 		return nil, errors.New("sdk: userinfo endpoint not advertised")
 	}
@@ -130,6 +156,9 @@ func (c *Client) Userinfo(ctx context.Context, accessToken string) (map[string]a
 	if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil {
 		return nil, err
 	}
+	if len(subject) > 0 && (subject[0] == "" || claims["sub"] != subject[0]) {
+		return nil, errors.New("sdk: userinfo subject does not match verified ID Token")
+	}
 	return claims, nil
 }
 
@@ -139,19 +168,28 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenRespon
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
 	form.Set("client_id", c.cfg.ClientID)
-	return c.requestToken(ctx, form)
+	tokens, err := c.requestToken(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	if tokens.IDToken != "" {
+		if err := c.VerifyIDToken(ctx, tokens.IDToken); err != nil {
+			return nil, err
+		}
+	}
+	return tokens, nil
 }
 
 func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenResponse, error) {
-	if c.cfg.ClientSecret != "" {
-		form.Set("client_secret", c.cfg.ClientSecret)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.discovery.TokenEndpoint,
 		strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.cfg.ClientSecret != "" {
+		req.SetBasicAuth(url.QueryEscape(c.cfg.ClientID), url.QueryEscape(c.cfg.ClientSecret))
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -166,4 +204,21 @@ func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenRespo
 		return nil, fmt.Errorf("sdk: token request failed (%d): %s", resp.StatusCode, tokens.ErrorDescription)
 	}
 	return &tokens, nil
+}
+
+func (c *Client) VerifyIDToken(ctx context.Context, token string, nonce ...string) error {
+	_, err := c.verifiedIDToken(ctx, token, nonce...)
+	return err
+}
+
+func (c *Client) verifiedIDToken(ctx context.Context, token string, nonce ...string) (*standardo.IDTokenClaims, error) {
+	options := []rp.VerifierOption{}
+	if len(nonce) > 0 {
+		if nonce[0] == "" {
+			return nil, errors.New("sdk: expected nonce must not be empty")
+		}
+		options = append(options, rp.WithNonce(func(context.Context) string { return nonce[0] }))
+	}
+	verifier := rp.NewIDTokenVerifier(c.cfg.Issuer, c.cfg.ClientID, rp.NewRemoteKeySet(c.http, c.discovery.JWKSURI), options...)
+	return rp.VerifyIDToken[*standardo.IDTokenClaims](ctx, token, verifier)
 }

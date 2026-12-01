@@ -14,11 +14,14 @@ import (
 	"fmt"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jws"
 	"github.com/lestrrat-go/jwx/v3/jwt"
 )
 
@@ -31,6 +34,8 @@ type KeyManager struct {
 	public            jwk.Set                    // 公钥集合（JWKS 输出）
 	current           string
 	issuer            string
+	resourceAudience  string
+	clients           ClientReader
 	credentialChecker credentialstate.Checker
 	revocations       RevocationStore // 可选：设置后 VerifyToken 会检查即时撤销状态
 }
@@ -51,6 +56,7 @@ func NewVersionedKeyManager(issuer string, checker credentialstate.Checker) *Key
 	}
 	manager := NewKeyManager(issuer)
 	manager.credentialChecker = checker
+	manager.resourceAudience = AdminAudience
 	return manager
 }
 func (m *KeyManager) CheckGeneration(ctx context.Context, tid, uid string, version int64) error {
@@ -234,6 +240,10 @@ func (m *KeyManager) JWKS() ([]byte, error) {
 
 // TokenClaims 是签发的 ID/Access Token 中的标准 claims。
 type TokenClaims struct {
+	Purpose           string
+	Audiences         []string
+	ClientID          string
+	Scope             string
 	Issuer            string            `json:"iss"`
 	Subject           string            `json:"sub"`
 	Audience          string            `json:"aud"`
@@ -269,7 +279,7 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	}
 	now := time.Now().UTC()
 	if claims.Issuer == "" {
-		claims.Issuer = m.issuer
+		claims.Issuer = m.IssuerForTenant(claims.TenantID)
 	}
 	if claims.IssuedAt == 0 {
 		claims.IssuedAt = now.Unix()
@@ -286,12 +296,28 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	}
 
 	tok := jwt.New()
+	if claims.Audience == "" {
+		claims.Audience = AdminAudience
+	}
 	// aud 必须是 []string，jwx 的 Audience() 读取的是列表类型
 	values := map[string]any{
 		"iss": claims.Issuer, "sub": claims.Subject,
 		"aud": []string{claims.Audience},
 		"exp": claims.Expires, "iat": claims.IssuedAt,
 	}
+	if len(claims.Audiences) > 0 {
+		values["aud"] = claims.Audiences
+	}
+	if claims.ClientID != "" {
+		values["client_id"] = claims.ClientID
+	}
+	if claims.Scope != "" {
+		values["scope"] = claims.Scope
+	}
+	if claims.Purpose == "" {
+		claims.Purpose = "access"
+	}
+	values["token_use"] = claims.Purpose
 	if claims.TenantID != "" {
 		values["tid"] = claims.TenantID
 	}
@@ -324,9 +350,28 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	}
 
 	_ = kid // kid 已设置在 JWK 上，jwx 签名时自动带出
-	signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256(), key))
+	headers := jws.NewHeaders()
+	typ := "at+jwt"
+	if claims.Purpose == "id" {
+		typ = "JWT"
+	}
+	_ = headers.Set("typ", typ)
+	signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256(), key, jws.WithProtectedHeaders(headers)))
 	if err != nil {
 		return "", err
 	}
 	return string(signed), nil
+}
+
+func (m *KeyManager) IssuerForTenant(tenant string) string {
+	if tenant == "" {
+		return m.issuer
+	}
+	return strings.TrimRight(m.issuer, "/") + "/t/" + url.PathEscape(tenant)
+}
+func (m *KeyManager) SetAccessPolicy(audience string, clients ClientReader) {
+	if audience == "" || clients == nil {
+		panic("oidc: resource audience and client policy required")
+	}
+	m.resourceAudience, m.clients = audience, clients
 }

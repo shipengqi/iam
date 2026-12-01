@@ -43,12 +43,14 @@ type File struct {
 // App 是 OIDC 客户端种子：redirect_uris 必须与客户端实际回调地址一致，
 // 否则 authorize 端点会拒绝（防授权码劫持）。
 type App struct {
-	Tenant       string   `json:"tenant"`
-	ID           string   `json:"id"`
-	ClientID     string   `json:"client_id"`
-	Name         string   `json:"name"`
-	RedirectURIs []string `json:"redirect_uris"`
-	GrantTypes   []string `json:"grant_types"`
+	Scopes            []string `json:"scopes"`
+	ResourceAudiences []string `json:"resource_audiences"`
+	Tenant            string   `json:"tenant"`
+	ID                string   `json:"id"`
+	ClientID          string   `json:"client_id"`
+	Name              string   `json:"name"`
+	RedirectURIs      []string `json:"redirect_uris"`
+	GrantTypes        []string `json:"grant_types"`
 }
 
 type Tenant struct {
@@ -544,6 +546,20 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				ID: id, TenantID: tid, ClientID: app.ClientID, Name: name,
 				RedirectURIs: string(redirects), GrantTypes: string(grantJSON),
 				AllowedOrigins: string(originJSON), Status: "active", CreatedAt: now, UpdatedAt: now,
+			}
+			if len(app.Scopes) > 0 {
+				value, err := json.Marshal(app.Scopes)
+				if err != nil {
+					return err
+				}
+				row.Scopes = string(value)
+			}
+			if len(app.ResourceAudiences) > 0 {
+				value, err := json.Marshal(app.ResourceAudiences)
+				if err != nil {
+					return err
+				}
+				row.ResourceAudiences = string(value)
 			}
 			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
 				return fmt.Errorf("create app %s: %w", app.ClientID, err)

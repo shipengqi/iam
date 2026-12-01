@@ -22,12 +22,7 @@ import (
 )
 
 // Client 是已注册应用的最小视图。
-type Client struct {
-	TenantID    string
-	ClientID    string
-	RedirectURI string
-	Name        string
-}
+type Client = oidc.Client
 
 // ClientReader 供 OIDC 端点校验 client_id 与 redirect_uri。
 type ClientReader interface {
@@ -68,6 +63,9 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 		subject: NewSubjectResolver(nil, keys),
 	}
 	r.engine.Use(gin.Recovery())
+	if flow != nil {
+		flow.SetClientReader(clients)
+	}
 	r.routes()
 	return r
 }
@@ -106,9 +104,8 @@ func (r *OIDCRouter) routes() {
 	r.engine.GET("/.well-known/openid-configuration", r.discovery)
 	r.engine.GET("/oauth2/jwks", r.jwks)
 	// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
-	r.engine.GET("/oauth2/authorize", loginLimit, r.authorize)
-	tokenLimit := r.limiter.Middleware("token")
-	r.engine.POST("/oauth2/token", tokenLimit, r.token)
+	r.engine.GET("/oauth2/authorize", r.protocolLimit("login"), r.authorize)
+	r.engine.POST("/oauth2/token", r.protocolLimit("token"), r.token)
 	r.engine.POST("/oauth2/revoke", r.revokeToken)
 	// 浏览器端集中鉴权入口：限流后用同一决策器（与 gRPC Authorize 共用逻辑）。
 	introspectLimit := r.limiter.Middleware("token")
@@ -120,6 +117,13 @@ func (r *OIDCRouter) routes() {
 	// OIDC RP-Initiated Logout（标准端点）
 	r.engine.GET("/oauth2/end_session", r.endSession)
 	r.engine.POST("/oauth2/end_session", r.endSession)
+	group := r.engine.Group("/t/:tenantID", r.domainContext)
+	group.GET("/.well-known/openid-configuration", r.discovery)
+	group.GET("/oauth2/jwks", r.jwks)
+	group.GET("/oauth2/authorize", r.protocolLimit("login"), r.authorize)
+	group.POST("/oauth2/token", r.protocolLimit("token"), r.token)
+	group.GET("/oauth2/userinfo", r.userinfo)
+	group.POST("/oauth2/userinfo", r.userinfo)
 }
 
 // ssoConfig 加载租户 SSO 配置，仅供 authorize 的静默认证分支使用。
@@ -232,20 +236,25 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 
 func (r *OIDCRouter) discovery(c *gin.Context) {
 	w := c.Writer
-	response.OK(w, map[string]any{
-		"issuer":                                r.issuer,
-		"authorization_endpoint":                r.issuer + "/oauth2/authorize",
-		"token_endpoint":                        r.issuer + "/oauth2/token",
+	issuer := r.issuer
+	if tenant := c.Param("tenantID"); tenant != "" {
+		issuer = r.keys.IssuerForTenant(tenant)
+	}
+	protocolJSON(w, 200, map[string]any{
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/oauth2/authorize",
+		"token_endpoint":                        issuer + "/oauth2/token",
 		"revocation_endpoint":                   r.issuer + "/oauth2/revoke",
 		"end_session_endpoint":                  r.issuer + "/oauth2/end_session",
-		"userinfo_endpoint":                     r.issuer + "/oauth2/userinfo",
-		"jwks_uri":                              r.issuer + "/oauth2/jwks",
+		"userinfo_endpoint":                     issuer + "/oauth2/userinfo",
+		"jwks_uri":                              issuer + "/oauth2/jwks",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
-		"scopes_supported":                      []string{"openid", "profile"},
+		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"},
+		"scopes_supported":                      []string{"openid", "profile", "email", "phone"},
 	})
 }
 
@@ -270,26 +279,32 @@ func (r *OIDCRouter) jwks(c *gin.Context) {
 func (r *OIDCRouter) authorize(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	q := req.URL.Query()
+	for key, values := range q {
+		if len(values) != 1 {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "duplicate "+key))
+			return
+		}
+	}
 	tenantID := strings.TrimSpace(q.Get("tenant_id"))
 	if tenantID == "" {
 		tenantID = strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
 	}
 	if tenantID == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "tenant_id is required", nil))
+		protocolFail(w, oidc.ProtocolError("invalid_request", "tenant_id is required"))
 		return
 	}
 	clientID := q.Get("client_id")
 	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
 	if err != nil || client == nil {
-		response.Fail(w, response.NewAPIError(response.CodeNotFound, "client not found", nil))
+		if err == nil || errors.Is(err, oidc.ErrClientNotFound) {
+			err = oidc.ProtocolError("invalid_request", "client is not registered")
+		}
+		protocolFail(w, err)
 		return
 	}
 	redirectURI := q.Get("redirect_uri")
-	if redirectURI == "" {
-		redirectURI = client.RedirectURI
-	}
-	if redirectURI != client.RedirectURI {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "redirect_uri mismatch", nil))
+	if !client.AllowsRedirect(redirectURI) {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "redirect_uri is not registered"))
 		return
 	}
 
@@ -297,10 +312,44 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		ClientID: clientID, RedirectURI: redirectURI,
 		ResponseType: q.Get("response_type"), Scope: q.Get("scope"),
 		State: q.Get("state"), Nonce: q.Get("nonce"),
-		CodeChallenge: q.Get("code_challenge"), TenantID: tenantID,
+		CodeChallenge: q.Get("code_challenge"), CodeChallengeMethod: q.Get("code_challenge_method"), Resource: q.Get("resource"), TenantID: tenantID,
+	}
+	if authReq.Resource == "" {
+		authReq.Resource = oidc.UserinfoAudience
+	}
+	redirectError := func(err error) {
+		var oauth *oidc.OAuthError
+		if errors.As(err, &oauth) && oauth.Status < 500 {
+			target, _ := oidc.CallbackURL(redirectURI, url.Values{"error": {oauth.Code}, "error_description": {oauth.Description}, "state": {authReq.State}})
+			http.Redirect(w, req, target, 302)
+		} else {
+			protocolFail(w, err)
+		}
+	}
+	if err := client.Check("authorization_code", authReq.Scope, authReq.Resource); err != nil {
+		redirectError(err)
+		return
+	}
+	if !sliceContains(strings.Fields(authReq.Scope), "openid") {
+		redirectError(oidc.ProtocolError("invalid_scope", "openid scope is required"))
+		return
+	}
+	if authReq.ResponseType != "code" {
+		redirectError(oidc.ProtocolError("unsupported_response_type", "only code is supported"))
+		return
+	}
+	for _, key := range []string{"request", "request_uri", "max_age", "acr_values", "claims", "login_hint", "id_token_hint"} {
+		if q.Has(key) {
+			redirectError(oidc.ProtocolError("invalid_request", key+" is not supported"))
+			return
+		}
+	}
+	if (q.Get("response_mode") != "" && q.Get("response_mode") != "query") || (q.Get("prompt") != "" && q.Get("prompt") != "none") {
+		redirectError(oidc.ProtocolError("invalid_request", "unsupported response_mode or prompt"))
+		return
 	}
 	if err := authReq.Validate(); err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, err.Error(), nil))
+		redirectError(oidc.ProtocolError("invalid_request", err.Error()))
 		return
 	}
 
@@ -313,7 +362,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	// 优先尝试 SSO Session（由租户开关控制）。
 	policy, err := r.ssoConfig(ctx, tenantID)
 	if err != nil {
-		response.Fail(w, err)
+		redirectError(err)
 		return
 	}
 	if r.sessions != nil && policy.SSOEnabled {
@@ -331,7 +380,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			default:
 				// 会话存储故障不是「没有会话」：不能退化成账密认证，
 				// 否则静默认证链路会在基础设施故障时悄悄改变认证方式。
-				response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
+				protocolFail(w, response.NewAPIError(response.CodeStateUnavailable,
 					"SSO session store is temporarily unavailable", nil))
 				return
 			}
@@ -343,11 +392,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		// query 中的密码会落进访问日志、浏览器历史与 Referer；托管登录页负责建立
 		// 会话（/api/v1/sso/login），本端点只接受 OIDC 标准参数 + 已登录会话。
 		// prompt=none 与默认模式统一按 login_required 回跳，不暴露账密兜底。
-		sep := "?"
-		if strings.Contains(redirectURI, "?") {
-			sep = "&"
-		}
-		u := redirectURI + sep + "error=login_required&state=" + url.QueryEscape(q.Get("state"))
+		u, _ := oidc.CallbackURL(redirectURI, url.Values{"error": {"login_required"}, "state": {authReq.State}})
 		http.Redirect(w, req, u, http.StatusFound)
 		return
 	}
@@ -355,7 +400,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销
 	url, err := r.flow.Authorize(ctx, authReq, userID)
 	if err != nil {
-		response.Fail(w, err)
+		redirectError(err)
 		return
 	}
 	http.Redirect(w, req, url, http.StatusFound)
@@ -363,30 +408,101 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 
 func (r *OIDCRouter) token(c *gin.Context) {
 	w, req := c.Writer, c.Request
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	if err := req.ParseForm(); err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "invalid form", nil))
+		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid form"))
 		return
 	}
-	grantType := req.Form.Get("grant_type")
+	form := req.PostForm
+	for key, values := range form {
+		if len(values) != 1 {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "duplicate "+key))
+			return
+		}
+	}
+	grantType := form.Get("grant_type")
+	if grantType != "authorization_code" && grantType != "refresh_token" {
+		protocolFail(w, oidc.ProtocolError("unsupported_grant_type", "unsupported grant_type"))
+		return
+	}
+	clientID, method, secret := form.Get("client_id"), "none", ""
+	if form.Has("client_secret") {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "client_secret_post is not supported"))
+		return
+	}
+	if req.Header.Get("Authorization") != "" {
+		id, password, ok := req.BasicAuth()
+		if !ok {
+			protocolFail(w, &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401})
+			return
+		}
+		var err error
+		id, err = url.QueryUnescape(id)
+		if err != nil {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
+			return
+		}
+		secret, err = url.QueryUnescape(password)
+		if err != nil {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
+			return
+		}
+		if clientID != "" && clientID != id {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "conflicting client_id"))
+			return
+		}
+		clientID, method = id, "client_secret_basic"
+	}
+	if clientID == "" {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "client_id is required"))
+		return
+	}
+	credential := form.Get("code")
+	if grantType == "refresh_token" {
+		credential = form.Get("refresh_token")
+	}
+	tenant, tenantErr := r.flow.TokenTenant(req.Context(), grantType, credential)
+	if tenantErr != nil {
+		protocolFail(w, tenantErr)
+		return
+	}
+	expected := c.Param("tenantID")
+	if expected == "" {
+		expected = req.Header.Get("X-Tenant-ID")
+	}
+	if expected != "" && expected != tenant {
+		protocolFail(w, oidc.ProtocolError("invalid_grant", "credential belongs to another identity domain"))
+		return
+	}
+	ctx := oidc.WithClientAuthentication(domain.WithTenant(req.Context(), tenant), tenant, clientID, method, secret)
+	if _, err := r.admission.Admit(ctx, tenant); err != nil {
+		protocolFail(w, err)
+		return
+	}
 	var tokens *oidc.TokenResponse
 	var err error
 	switch grantType {
 	case "authorization_code":
-		tokens, err = r.flow.Exchange(req.Context(),
-			req.Form.Get("code"), req.Form.Get("code_verifier"),
-			req.Form.Get("client_id"), req.Form.Get("redirect_uri"))
+		tokens, err = r.flow.Exchange(ctx,
+			form.Get("code"), form.Get("code_verifier"),
+			clientID, form.Get("redirect_uri"))
 	case "refresh_token":
-		tokens, err = r.flow.Refresh(req.Context(), req.Form.Get("refresh_token"))
+		if form.Has("scope") || form.Has("resource") {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "refresh uses the original grant scope and resource"))
+			return
+		}
+		tokens, err = r.flow.Refresh(ctx, form.Get("refresh_token"))
 	default:
 		err = response.NewAPIError(response.CodeValidation, "unsupported grant_type", nil)
 	}
 	if err != nil {
-		response.Fail(w, err)
+		protocolFail(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	response.OK(w, tokens)
+	protocolJSON(w, 200, tokens)
 }
 
 // revokeToken 实现 RFC 7009 风格的即时撤销：撤销 jti 本体及该会话/用户此前签发的 token。
@@ -421,19 +537,20 @@ func (r *OIDCRouter) userinfo(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	authHeader := req.Header.Get("Authorization")
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "bearer token required", nil))
+		protocolBearerError(w, "invalid_token", 401)
 		return
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
-	claims, err := r.keys.VerifyToken(req.Context(), token)
+	claims, err := r.keys.VerifyAccessToken(req.Context(), token, oidc.UserinfoAudience)
 	if err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "invalid token", nil))
+		if errors.Is(err, oidc.ErrRevocationUnavailable) {
+			protocolFail(w, response.NewAPIError(response.CodeStateUnavailable, "identity state unavailable", nil))
+		} else {
+			protocolBearerError(w, "invalid_token", 401)
+		}
 		return
 	}
-	response.OK(w, map[string]any{
-		"sub": claims.Subject, "tid": claims.TenantID,
-		"roles": claims.Roles, "org_id": claims.OrgID,
-	})
+	r.writeUserinfo(c, claims)
 }
 
 // CombinedRouter 把认证端点与 OIDC 端点挂载到同一个 ServeMux，便于单进程测试。
@@ -470,7 +587,7 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// OIDC、SSO、双模式验证码端点路径优先
-	if strings.HasPrefix(req.URL.Path, "/oauth2/") ||
+	if strings.HasPrefix(req.URL.Path, "/t/") || strings.HasPrefix(req.URL.Path, "/oauth2/") ||
 		strings.HasPrefix(req.URL.Path, "/.well-known/") ||
 		strings.HasPrefix(req.URL.Path, "/api/v1/sso/") {
 		c.oidc.ServeHTTP(w, req)

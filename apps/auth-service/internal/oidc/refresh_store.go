@@ -18,6 +18,9 @@ import (
 const DefaultRefreshTTL = 7 * 24 * time.Hour
 
 type refreshRecord struct {
+	Scope             string
+	Resource          string
+	RedirectURI       string
 	UserID            string    `json:"user_id"`
 	TenantID          string    `json:"tenant_id"`
 	ClientID          string    `json:"client_id"`
@@ -132,6 +135,7 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 		ttl = DefaultRefreshTTL
 	}
 	rec := refreshRecord{
+		Scope: authorizationFromContext(ctx).Scope, Resource: authorizationFromContext(ctx).Resource, RedirectURI: authorizationFromContext(ctx).RedirectURI,
 		CredentialVersion: domain.CredentialVersionFromContext(ctx),
 		UserID:            userID, TenantID: tenantID, ClientID: clientID,
 		SessionID: sessionID, PolicyVersion: policyVersion,
@@ -169,6 +173,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 		}
 	}
 	ctx = domain.WithCredentialVersion(ctx, rec.CredentialVersion)
+	ctx = withAuthorization(ctx, AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI})
 
 	// 撤销唯一真相源：C3 user marker。查询失败一律 503，绝不静默放行。
 	if s.revocations == nil {
@@ -239,3 +244,15 @@ var (
 	_ revocationReader = (*RedisRevocationStore)(nil)
 	_ revocationReader = (*MemoryRevocationStore)(nil)
 )
+
+func (s *RedisRefreshStore) Inspect(ctx context.Context, token string) (AuthRequest, error) {
+	inspector, ok := s.cred.(onetime.Inspector)
+	if !ok {
+		return AuthRequest{}, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
+	}
+	var rec refreshRecord
+	if err := inspector.Inspect(ctx, refreshTokenKey(token), &rec).Resolve(refreshPolicy); err != nil {
+		return AuthRequest{}, err
+	}
+	return AuthRequest{TenantID: rec.TenantID, ClientID: rec.ClientID, Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI}, nil
+}

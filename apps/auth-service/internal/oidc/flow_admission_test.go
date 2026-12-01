@@ -35,9 +35,9 @@ func TestAuthorizeFailsClosedOnAdmission(t *testing.T) {
 	flow := oidc.NewFlow(codes, oidc.NewMemoryRefreshStore(), newSigningKeys(t, nil), stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	url, err := flow.Authorize(ctx, req, "u1")
 	api, ok := err.(*response.APIError)
@@ -83,9 +83,9 @@ func TestFlowCarriesAdmittedPolicyVersion(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	url, err := flow.Authorize(ctx, req, "u1")
 	if err != nil {
@@ -100,7 +100,7 @@ func TestFlowCarriesAdmittedPolicyVersion(t *testing.T) {
 	if err != nil || access.PolicyVersion != 7 {
 		t.Fatalf("access pv = %+v, err = %v, want 7", access, err)
 	}
-	idToken, err := km.VerifyToken(ctx, tokens.IDToken)
+	idToken, err := km.VerifyIDToken(ctx, tokens.IDToken, "app1")
 	if err != nil || idToken.PolicyVersion != 7 {
 		t.Fatalf("id_token pv = %+v, err = %v, want 7", idToken, err)
 	}

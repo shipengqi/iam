@@ -43,9 +43,9 @@ func TestFlowInjectsTenantCustomClaims(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	url, err := flow.Authorize(ctx, req, "u1")
 	if err != nil {
@@ -60,7 +60,7 @@ func TestFlowInjectsTenantCustomClaims(t *testing.T) {
 	if err != nil || claims.Custom["department"] != "sales" {
 		t.Fatalf("access claims = %+v, err = %v", claims, err)
 	}
-	claims, err = km.VerifyToken(ctx, tokens.IDToken)
+	claims, err = km.VerifyIDToken(ctx, tokens.IDToken, "app1")
 	if err != nil || claims.Custom["department"] != "sales" {
 		t.Fatalf("id claims = %+v, err = %v", claims, err)
 	}
@@ -78,9 +78,9 @@ func TestFlowDeniesCrossRegionBeforeSigning(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	// 第一步：Authorize 自身准入失败（纵深防御），不写授权码。
 	stub.SetErr(tenantadmission.RegionDenial())

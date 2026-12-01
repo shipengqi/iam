@@ -50,3 +50,17 @@ func (b *RedisBackend) GetDel(ctx context.Context, key string) ([]byte, bool, er
 }
 
 var _ Backend = (*RedisBackend)(nil)
+
+func (b *RedisBackend) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if b == nil || b.rdb == nil {
+		return nil, false, errors.New("onetime: redis backend not configured")
+	}
+	raw, err := b.rdb.Get(ctx, key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}

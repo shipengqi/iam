@@ -85,7 +85,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 		t.Fatal(err)
 	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
-	cl := &handler.Client{TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
+	cl := &handler.Client{Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none", RedirectURIs: []string{"https://app.example.com/cb"}, GrantTypes: []string{"authorization_code", "refresh_token"}, Scopes: []string{"openid", "profile"}, ResourceAudiences: []string{oidc.UserinfoAudience}, TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
 	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm, ratelimit.NewNoop())
 	oidcRouter.SetSSO(sessions, issuer)
@@ -216,7 +216,7 @@ func TestNeedsMFAEndToEnd(t *testing.T) {
 	q := url.Values{
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"scope": {"openid profile"}, "code_challenge": {oidc.CodeChallenge(verifier)},
+		"scope": {"openid profile"}, "code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 		"prompt": {"none"}, "state": {"xyz"},
 	}
 	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)

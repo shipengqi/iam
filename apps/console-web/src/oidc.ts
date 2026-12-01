@@ -16,6 +16,7 @@ const IDTOKEN_KEY = "iam_console_id_token";
 const EXPIRES_KEY = "iam_console_expires_at";
 const VERIFIER_KEY = "iam_pkce_verifier";
 const STATE_KEY = "iam_pkce_state";
+const NONCE_KEY = "iam_pkce_nonce";
 
 export interface OIDCConfig {
   /** 托管登录页根地址（pages-web），默认 http://localhost:5173。 */
@@ -51,6 +52,7 @@ function sdk(cfg: OIDCConfig): IAMClient {
     issuer: cfg.authBase || window.location.origin,
     tenantID: cfg.tenant,
     clientID: cfg.clientID,
+    resource: "iam-admin",
     redirectURI: cfg.redirectURI,
   });
 }
@@ -75,10 +77,12 @@ export async function login(config: OIDCConfig = oidcConfig()): Promise<void> {
   const nonce = random(16);
   sessionStorage.setItem(VERIFIER_KEY, verifier);
   sessionStorage.setItem(STATE_KEY, state);
+  sessionStorage.setItem(NONCE_KEY, nonce);
   const query = new URLSearchParams({
     tenant_id: config.tenant,
     client_id: config.clientID,
     redirect_uri: config.redirectURI,
+    resource: "iam-admin",
     api_base: config.authBase,
     issuer: config.authBase || window.location.origin,
     state,
@@ -105,17 +109,19 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   const state = q.get("state") || "";
   const expectedState = sessionStorage.getItem(STATE_KEY) || "";
   const verifier = sessionStorage.getItem(VERIFIER_KEY) || "";
+  const nonce = sessionStorage.getItem(NONCE_KEY) || "";
   // state 与 verifier 缺一不可：缺失意味着回调不是本域发起的（或会话已过期）。
-  if (!code || !state || !expectedState || state !== expectedState || !verifier) {
+  if (!code || !state || !expectedState || state !== expectedState || !verifier || !nonce) {
     clearCallbackURL();
     throw new Error("授权回调校验失败：state 不匹配或会话已过期");
   }
   // 先清一次性参数，再换 token：verifier/state 只应使用一次。
   sessionStorage.removeItem(STATE_KEY);
   sessionStorage.removeItem(VERIFIER_KEY);
+    sessionStorage.removeItem(NONCE_KEY);
   clearCallbackURL();
 
-  const tokens = await sdk(config).exchangeCode({ code, codeVerifier: verifier });
+  const tokens = await sdk(config).exchangeCode({ code, codeVerifier: verifier, nonce });
   // 与刷新链路共用同一写入逻辑（轮换写回的一致性收在一处）。
   if (!tokens.refresh_token) {
     throw new Error("授权响应缺少 refresh_token，无法建立可刷新的会话");
@@ -186,6 +192,7 @@ export function clearLocalSession(): void {
   try {
     sessionStorage.removeItem(STATE_KEY);
     sessionStorage.removeItem(VERIFIER_KEY);
+    sessionStorage.removeItem(NONCE_KEY);
   } catch { /* 忽略 */ }
 }
 
@@ -206,4 +213,5 @@ export const storageKeys = {
   expires: EXPIRES_KEY,
   verifier: VERIFIER_KEY,
   state: STATE_KEY,
+  nonce: NONCE_KEY,
 };

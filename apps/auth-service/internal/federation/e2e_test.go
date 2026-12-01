@@ -29,29 +29,8 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 	if dsn == "" || addr == "" {
 		t.Skip("E2E_DB_DSN / E2E_REDIS_ADDR not set")
 	}
-	var idpServer *httptest.Server
-	idpServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer": idpServer.URL, "authorization_endpoint": idpServer.URL + "/authorize",
-				"token_endpoint": idpServer.URL + "/token", "userinfo_endpoint": idpServer.URL + "/userinfo",
-				"jwks_uri": idpServer.URL + "/jwks", "response_types_supported": []string{"code"},
-				"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"},
-			})
-		case "/token":
-			_, _ = w.Write([]byte(`{"access_token":"e2e-token","token_type":"Bearer","expires_in":3600}`))
-		case "/userinfo":
-			if r.Header.Get("Authorization") != "Bearer e2e-token" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			_, _ = w.Write([]byte(`{"sub":"e2e-federation-subject","email":"e2e-federation@example.com","name":"E2E Federation"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer idpServer.Close()
+	fixture := newC1OIDCFixture(t, "e2e-client", "", "e2e-federation-subject", "e2e-token", map[string]any{"sub": "e2e-federation-subject", "email": "e2e-federation@example.com", "name": "E2E Federation"})
+	idpServer := fixture.server
 
 	gdb, err := db.Open("postgres", dsn)
 	if err != nil {
@@ -103,6 +82,7 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture.capture(result.RedirectURL)
 	state := u.Query().Get("state")
 	callbackReq := httptest.NewRequest(http.MethodGet,
 		"/api/v1/federation/e2e-oidc/callback?code=e2e-code&state="+state, nil)
@@ -110,6 +90,11 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
+	defer func() {
+		if err := sessions.DeleteUserSessions(context.Background(), "t_test", user.ID); err != nil {
+			t.Error(err)
+		}
+	}()
 	if user.Email != "e2e-federation@example.com" || sess.Session.UserID != user.ID || returnURL != "/dashboard" {
 		t.Fatalf("unexpected result: %+v %+v %s", user, sess, returnURL)
 	}

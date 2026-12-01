@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 // @ts-ignore
 import { test } from "node:test";
 import { IAMClient } from "./index.ts";
+import { oidcFixture } from "../test-support/oidc.ts";
 
 /** 在 Node 下模拟浏览器 window.location.search + sessionStorage。 */
 function withBrowser(search: string, fn: () => Promise<void>): Promise<void> {
@@ -72,37 +73,22 @@ test("externalPKCEParams 半截参数不进入代理模式", async () => {
   });
 });
 
-test("exchangeCode 用 form 编码提交 code+verifier，返回 token 集", async () => {
-  const original = globalThis.fetch;
-  const calls: Array<{ url: string; init: RequestInit }> = [];
-  (globalThis as any).fetch = async (url: string, init: RequestInit) => {
-    calls.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({
-      success: true,
-      data: {
-        access_token: "at", token_type: "Bearer", expires_in: 900,
-        refresh_token: "rt", id_token: "idt",
-      },
-    }) };
-  };
-  try {
-    const tokens = await newClient().exchangeCode({
-      code: "code123", codeVerifier: "verifier456",
-    });
-    assert.equal(tokens.access_token, "at");
-    assert.equal(tokens.refresh_token, "rt");
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://auth.example.com/oauth2/token");
-    const body = new URLSearchParams(String(calls[0].init.body));
-    assert.equal(body.get("grant_type"), "authorization_code");
-    assert.equal(body.get("code"), "code123");
-    assert.equal(body.get("code_verifier"), "verifier456");
-    assert.equal(body.get("client_id"), "console");
-    assert.equal(body.get("redirect_uri"), "https://console.example.com/");
-    assert.equal(new Headers(calls[0].init.headers).get("X-Tenant-ID"), "t1");
-  } finally {
-    globalThis.fetch = original;
-  }
+test("exchangeCode submits standard form and verifies signed ID Token with nonce", async () => {
+ const original = globalThis.fetch;
+ const fixture = await oidcFixture("https://auth.example.com/t/t1","console","original_nonce");
+ globalThis.fetch = fixture.fetcher;
+ try {
+  await withBrowser("",async()=> {
+   const tokens = await newClient().exchangeCode({code:"code123",codeVerifier:"verifier456",nonce:"original_nonce"});
+   assert.equal(tokens.access_token,"at");
+   assert.equal(tokens.id_token,fixture.idToken);
+   assert.equal(fixture.calls[0].url,"https://auth.example.com/t/t1/oauth2/token");
+   const body = new URLSearchParams(String(fixture.calls[0].init?.body));
+   assert.equal(body.get("client_id"),"console");
+   assert.equal(body.get("code_verifier"),"verifier456");
+   assert.equal(body.get("redirect_uri"),"https://console.example.com/");
+  });
+ } finally { globalThis.fetch=original; }
 });
 
 test("exchangeCode 缺参不发请求；失败映射为 IAMError", async () => {
@@ -112,14 +98,14 @@ test("exchangeCode 缺参不发请求；失败映射为 IAMError", async () => {
   );
   const original = globalThis.fetch;
   (globalThis as any).fetch = async () => ({
-    ok: true, status: 400, json: async () => ({
-      success: false, error: { code: "invalid_grant", message: "bad code" },
+    ok: false, status: 400, json: async () => ({
+      error: "invalid_grant", error_description: "bad code",
     }),
   });
   try {
     await assert.rejects(
       () => newClient().exchangeCode({ code: "bad", codeVerifier: "v" }),
-      (error: any) => error.code === "invalid_grant",
+      (error: any) => error.code === "UNAUTHORIZED",
     );
   } finally {
     globalThis.fetch = original;

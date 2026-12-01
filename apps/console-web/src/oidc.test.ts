@@ -10,6 +10,8 @@ import {
   isCallback, oidcConfig, storageKeys,
 } from "./oidc.ts";
 
+import { oidcFixture } from "../../../packages/sdk-js/test-support/oidc.ts";
+
 interface BrowserMock {
   assignCalls: string[];
   replaceCalls: string[];
@@ -105,23 +107,18 @@ test("completeLogin 用本域 verifier 换 token，存会话并清理一次性�
   await withBrowser("?code=abc&state=real_state", async (m) => {
     m.ss.set(storageKeys.state, "real_state");
     m.ss.set(storageKeys.verifier, "my_verifier");
+    m.ss.set(storageKeys.nonce, "original_nonce");
     const prevFetch = globalThis.fetch;
-    let sentBody = "";
-    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
-      sentBody = String(init.body);
-      return { ok: true, status: 200, json: async () => ({
-        success: true,
-        data: { access_token: "at123", token_type: "Bearer", expires_in: 900,
-          refresh_token: "rt", id_token: "idt" },
-      }) };
-    };
+    const fixture = await oidcFixture("https://auth.example.com/t/t1","console","original_nonce");
+    fixture.tokens.access_token = "at123";
+    globalThis.fetch = fixture.fetcher;
     try {
       const tokens = await completeLogin(testConfig);
       assert.equal(tokens.access_token, "at123");
       assert.equal(accessToken(), "at123");
       assert.equal(isAuthenticated(), true);
-      assert.equal(m.ls.get(storageKeys.idToken), "idt");
-      assert.ok(new URLSearchParams(sentBody).get("code_verifier") === "my_verifier");
+      assert.equal(m.ls.get(storageKeys.idToken), fixture.idToken);
+      assert.ok(new URLSearchParams(String(fixture.calls[0].init?.body)).get("code_verifier") === "my_verifier");
       assert.equal(m.ss.get(storageKeys.verifier), undefined, "verifier single-use");
       assert.equal(m.ss.get(storageKeys.state), undefined, "state single-use");
       assert.ok(m.replaceCalls.length >= 1, "callback params must be cleared from URL");
@@ -179,5 +176,6 @@ test("跨模块契约：console login 的 PKCE 参数被 SDK 代理模式原样�
     assert.equal(q.get("code_challenge"), original.get("code_challenge"), "challenge must survive");
     assert.equal(q.get("redirect_uri"), "https://console.example.com/", "code must return to console");
     assert.equal(q.get("code_challenge_method"), "S256");
+    assert.equal(q.get("resource"), "iam-admin");
   });
 });

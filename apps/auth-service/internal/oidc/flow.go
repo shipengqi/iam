@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"net/url"
 	"strings"
 	"time"
 
@@ -36,16 +38,18 @@ type RefreshStore interface {
 
 // AuthRequest 是 /authorize 的参数集合。
 type AuthRequest struct {
-	ClientID          string
-	RedirectURI       string
-	Scope             string
-	State             string
-	Nonce             string
-	CodeChallenge     string
-	ResponseType      string
-	TenantID          string
-	SessionID         string // 签发授权码时关联的 SSO Session（用于 token 撤销）
-	CredentialVersion int64
+	ClientID            string
+	RedirectURI         string
+	Scope               string
+	State               string
+	Nonce               string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	Resource            string
+	ResponseType        string
+	TenantID            string
+	SessionID           string // 签发授权码时关联的 SSO Session（用于 token 撤销）
+	CredentialVersion   int64
 }
 
 // Validate 校验授权请求参数。
@@ -62,7 +66,10 @@ func (r AuthRequest) Validate() error {
 	if r.CodeChallenge == "" {
 		return errors.New("code_challenge is required (PKCE)")
 	}
-	if len(r.CodeChallenge) != 43 {
+	if r.CodeChallengeMethod != "S256" {
+		return errors.New("code_challenge_method must be S256")
+	}
+	if !validChallenge(r.CodeChallenge) {
 		return errors.New("invalid code_challenge length")
 	}
 	return nil
@@ -87,7 +94,7 @@ func CodeChallenge(verifier string) string {
 
 // VerifyPKCE 校验 code_verifier 是否匹配 challenge。
 func VerifyPKCE(verifier, challenge string) bool {
-	return CodeChallenge(verifier) == challenge
+	return validVerifier(verifier) && validChallenge(challenge) && subtle.ConstantTimeCompare([]byte(CodeChallenge(verifier)), []byte(challenge)) == 1
 }
 
 // Flow 编排授权码流程。
@@ -95,6 +102,7 @@ func VerifyPKCE(verifier, challenge string) bool {
 // 自定义声明不再有独立的 ClaimsProvider 读取入口：它与地域/新鲜度判定一起
 // 由 tenantadmission.Admit 返回，token 签发前必须经过这条唯一 seam。
 type Flow struct {
+	clients    ClientReader
 	codes      CodeStore
 	refresh    RefreshStore
 	keys       *KeyManager
@@ -138,6 +146,23 @@ func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (s
 	if err := f.keys.CheckGeneration(ctx, req.TenantID, userID, req.CredentialVersion); err != nil {
 		return "", err
 	}
+	if f.clients != nil {
+		if req.Scope == "" {
+			return "", ProtocolError("invalid_scope", "openid scope is required")
+		}
+		if req.Resource == "" {
+			req.Resource = UserinfoAudience
+		}
+		client, err := f.client(ctx, req.TenantID, req.ClientID, "authorization_code", req.Scope, req.Resource, false)
+		if err != nil {
+			return "", err
+		}
+		if !client.AllowsRedirect(req.RedirectURI) {
+			return "", ProtocolError("invalid_request", "redirect_uri is not registered")
+		}
+	} else if f.keys.credentialChecker != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
+	}
 	code, err := randomToken()
 	if err != nil {
 		return "", err
@@ -145,21 +170,37 @@ func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (s
 	if err := f.codes.Save(ctx, code, req, userID, f.codeTTL); err != nil {
 		return "", err
 	}
-	sep := "?"
-	if strings.Contains(req.RedirectURI, "?") {
-		sep = "&"
-	}
-	url := req.RedirectURI + sep + "code=" + code
-	if req.State != "" {
-		url += "&state=" + req.State
-	}
-	return url, nil
+	return CallbackURL(req.RedirectURI, url.Values{"code": {code}, "state": {req.State}})
 }
 
 // Exchange 用授权码 + PKCE verifier 换取 token。
 func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectURI string) (*TokenResponse, error) {
 	if code == "" || verifier == "" {
 		return nil, errors.New("oidc: code and code_verifier are required")
+	}
+	if f.clients != nil {
+		inspector, ok := f.codes.(interface {
+			Inspect(context.Context, string) (AuthRequest, string, error)
+		})
+		if !ok {
+			return nil, response.NewAPIError(response.CodeStateUnavailable, "code inspection unavailable", nil)
+		}
+		req, _, err := inspector.Inspect(ctx, code)
+		if err != nil {
+			return nil, err
+		}
+		if req.Validate() != nil || req.Scope == "" || req.Resource == "" {
+			return nil, ProtocolError("invalid_grant", "authorization code lacks original protocol binding")
+		}
+		client, err := f.client(ctx, req.TenantID, clientID, "authorization_code", req.Scope, req.Resource, true)
+		if err != nil {
+			return nil, err
+		}
+		if req.ClientID != clientID || req.RedirectURI != redirectURI || !client.AllowsRedirect(redirectURI) || !VerifyPKCE(verifier, req.CodeChallenge) {
+			return nil, ProtocolError("invalid_grant", "authorization code binding is invalid")
+		}
+	} else if f.keys.credentialChecker != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
 	}
 	req, userID, err := f.codes.Consume(ctx, code)
 	if err != nil {
@@ -183,11 +224,39 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if err := f.keys.CheckGeneration(ctx, req.TenantID, userID, req.CredentialVersion); err != nil {
 		return nil, err
 	}
-	return f.issueTokens(domain.WithCredentialVersion(ctx, req.CredentialVersion), userID, req.TenantID, clientID, req.SessionID, req.Nonce)
+	return f.issueTokens(withAuthorization(domain.WithCredentialVersion(ctx, req.CredentialVersion), req), userID, req.TenantID, clientID, req.SessionID, req.Nonce)
 }
 
 // Refresh 用 refresh token 轮换获取新 token。
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
+	if f.clients != nil {
+		inspector, ok := f.refresh.(interface {
+			Inspect(context.Context, string) (AuthRequest, error)
+		})
+		if !ok {
+			return nil, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
+		}
+		req, err := inspector.Inspect(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		if req.Scope == "" || req.Resource == "" {
+			return nil, ProtocolError("invalid_grant", "refresh lacks original grant binding; reauthenticate")
+		}
+		client, err := f.client(ctx, req.TenantID, req.ClientID, "refresh_token", req.Scope, req.Resource, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := client.Check("authorization_code", req.Scope, req.Resource); err != nil {
+			return nil, err
+		}
+		if !client.AllowsRedirect(req.RedirectURI) {
+			return nil, ProtocolError("invalid_grant", "original redirect is no longer registered")
+		}
+		ctx = withAuthorization(ctx, req)
+	} else if f.keys.credentialChecker != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
+	}
 	newToken, userID, tenantID, clientID, sid, pv, cv, err := f.refresh.Rotate(ctx, token)
 	if err != nil {
 		// 撤销/存储状态不可用等结构化错误必须保持精确 *APIError（fail-closed 503）：
@@ -236,7 +305,7 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 		pv, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx))
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -245,28 +314,39 @@ func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, cli
 	if err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx))
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
 }
 
 // signTokens 只负责签发，不再读取任何租户配置或做地域判定。
-func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64) (*TokenResponse, error) {
+func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64, authorization AuthRequest) (*TokenResponse, error) {
+	resource := authorization.Resource
+	if resource == "" {
+		resource = UserinfoAudience
+	}
+	audiences := []string{resource}
+	if resource != UserinfoAudience && contains(strings.Fields(authorization.Scope), "openid") {
+		audiences = append(audiences, UserinfoAudience)
+	}
 	access, err := f.keys.Sign(TokenClaims{
-		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
+		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, Custom: custom, CredentialVersion: cv,
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
 	}
-	idToken, err := f.keys.Sign(TokenClaims{
-		Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID, Nonce: nonce, Custom: custom, CredentialVersion: cv,
-	}, f.idTTL)
-	if err != nil {
-		return nil, err
+	var idToken string
+	if contains(strings.Fields(authorization.Scope), "openid") {
+		idToken, err = f.keys.Sign(TokenClaims{
+			Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
+			SessionID: sessionID, Nonce: nonce, Purpose: "id", Custom: custom, CredentialVersion: cv,
+		}, f.idTTL)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &TokenResponse{
 		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(f.accessTTL.Seconds()),
-		RefreshToken: refreshToken, IDToken: idToken,
+		RefreshToken: refreshToken, IDToken: idToken, Scope: authorization.Scope,
 	}, nil
 }
 

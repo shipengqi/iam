@@ -26,13 +26,13 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "id_token_hint is required", nil))
 		return
 	}
-	claims, err := r.keys.VerifyToken(req.Context(), hint)
+	clientID := firstNonEmpty(c.Query("client_id"), c.PostForm("client_id"))
+	claims, err := r.keys.VerifyIDToken(req.Context(), hint, clientID)
 	if err != nil || claims.Subject == "" || claims.TenantID == "" {
 		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "invalid id_token_hint", nil))
 		return
 	}
 
-	clientID := firstNonEmpty(c.Query("client_id"), c.PostForm("client_id"))
 	redirect := firstNonEmpty(c.Query("post_logout_redirect_uri"), c.PostForm("post_logout_redirect_uri"))
 	if redirect != "" {
 		if clientID == "" || r.clients == nil || !sameOriginRedirect(req.Context(), redirect, clientID, claims.TenantID, r) {

@@ -30,9 +30,9 @@ func TestPKCE(t *testing.T) {
 }
 
 func TestAuthRequestValidation(t *testing.T) {
-	valid := oidc.AuthRequest{
+	valid := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb",
-		ResponseType: "code", CodeChallenge: strings.Repeat("a", 43),
+		ResponseType: "code", CodeChallengeMethod: "S256", CodeChallenge: strings.Repeat("a", 43),
 	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid request rejected: %v", err)
@@ -63,7 +63,7 @@ func TestAuthorizeAndExchange(t *testing.T) {
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), State: "xyz", TenantID: "t_1", Scope: "openid profile",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), State: "xyz", TenantID: "t_1", Scope: "openid profile",
 	}
 	url, err := flow.Authorize(ctx, req, "u1")
 	if err != nil {
@@ -99,9 +99,9 @@ func TestExchangeRejectsWrongPKCE(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	url, _ := flow.Authorize(ctx, req, "u1")
 	code := strings.Split(url, "code=")[1]
@@ -119,9 +119,9 @@ func TestExchangeRejectsClientMismatch(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	url, _ := flow.Authorize(ctx, req, "u1")
 	code := strings.Split(url, "code=")[1]
@@ -138,9 +138,9 @@ func TestRefreshRotation(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := oidc.AuthRequest{
+	req := oidc.AuthRequest{Scope: "openid profile",
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), TenantID: "t_1",
 	}
 	url, _ := flow.Authorize(ctx, req, "u1")
 	code := strings.Split(url, "code=")[1]
@@ -183,7 +183,7 @@ func TestNoncePropagatesToIDToken(t *testing.T) {
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",
-		CodeChallenge: oidc.CodeChallenge(verifier), State: "s", Nonce: "n_abc123",
+		CodeChallengeMethod: "S256", CodeChallenge: oidc.CodeChallenge(verifier), State: "s", Nonce: "n_abc123",
 		TenantID: "t_1", Scope: "openid",
 	}
 	url, err := flow.Authorize(ctx, req, "u1")
@@ -196,7 +196,7 @@ func TestNoncePropagatesToIDToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	idClaims, err := km.VerifyToken(ctx, tokens.IDToken)
+	idClaims, err := km.VerifyIDToken(ctx, tokens.IDToken, "app1")
 	if err != nil {
 		t.Fatal(err)
 	}
