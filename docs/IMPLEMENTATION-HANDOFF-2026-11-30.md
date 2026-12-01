@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 C4 完成后复核）**：本机在 `implementation/2026-11-30` 分支，C4 业务/测试与修正提交为 `2884d2d`、`7642de0`，尚未提交 C4 证据/续接文档。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
+**当前状态（2026-12-01 D1 完成后复核）**：本机在 `implementation/2026-11-30` 分支，C4 证据/续接已由 `966919e` 提交；D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，本轮契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -397,4 +397,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：首轮真库三项失败——未验证邮箱 JIT 落到 DB 唯一索引（改为任何占用邮箱都先拒绝）、测试覆盖同一模拟 IdP 单次 PKCE 状态（改为直接写登录用途 state）、测试顺序先清密码再解绑（调整顺序并清掉其余绑定）；管理映射测试缺 actor 曾返回 201（handler 显式 403）。原始失败转录见 evidence/C4-initial-failures.txt，最终指定矩阵无跳过。真实 IdP/LDAP/SAML、真实浏览器、MySQL/Kafka、多副本与完整 E2E 非本批范围。
 新增决策及理由：命名空间只取配置的稳定 issuer/实体/目录标识，不含密钥或用户属性，来源替换即失配；邮箱（含已验证）永不作为所有权证明；JIT 建号与绑定同事务且不自动授权；自助绑定把本地会话快照与 state/nonce 指纹一起写入绑定元数据，代际变化与过期认证都拒绝；管理预置必须带可信 actor 并由路由授权，默认拒绝。
 下一批与第一条动作：D1。先读专题 02 与 ADR-0001/0004，从可信资源解析、仓储数据范围、事务内复核及字段响应矩阵开始；沿用 B1～B3 的成员生命周期、平台身份域与权威版本规则，不把 C4 联邦登录成功当作组织/角色授权。
+~~~
+
+
+**当前续接点（2026-12-01 12:45 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 D1 指定实施与验收；本机 12:26–12:45 GMT+8。
+本机分支与提交：implementation/2026-11-30；接手 966919e，D1 业务/真库修正 3982147、38b8db2、980f6a5、b8e560f、9ead069、3e144a7、8198cbb、f54e314；本条续接、契约与证据另行提交。工具/索引未跟踪项原样保留，未推送。
+远端同步/文件摘要，已构建二进制：同步前 8 个已有文件与 966919e 一致、5 个新文件不存在，无远端独立改动；最终 13 个文件与 f54e314 逐项 SHA-256 一致（checked=13 mismatches=0）。备份在 /opt/iam-dev/backups/D1-20261201/（原源码、三个二进制、iam_verify dump 0600）。auth/admin/worker 重建退出码 0，摘要见 D1-20261201/binaries-final.sha256。
+本批问题/用例编号与完成范围：P0-02/P0-03/N13/N14/N15 的本批边界。新增 internal/datascope 从当前有效绑定/角色/权限/组织路径按资源+动作推导权威范围；成员仓储列表/总数/导出同范围，暂停成员可管理、结束成员不可见；显式 MemberView 返回完整范围内联系方式并剔除认证安全字段，角色投影另需角色查询权限；路径目标优先于 X-Org-ID，X-Resource-Owner 降为 request.owner_claim；成员状态在锁内复核组织范围。契约见 docs/reviews/2026-11-30/D1-DATA-SCOPE-CONTRACT.md。
+已执行命令、结果及证据目录：本机 go test/vet/diff --check 通过；远端 iam-dev shell 下 TestD1RealDependencies 两次 PASS 无跳过、admin 全量、platform membership/db、rbac、C2/C3 跨批回归均退出 0。正式 admin 无 token 401、auth discovery 200，两者 timeout 退出 124；新路由注册可见且无端口残留。证据见 docs/reviews/2026-11-30/evidence/D1-verification.md，原始日志在 /opt/iam-dev/logs/implementation/D1-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：本批未新增 schema；iam 与 iam_verify 各 19 条 PG 迁移，MySQL 业务 profile 仍未接线/未验证。d1_% 夹具租户/用户清理为 0。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；admin/auth 由 timeout 正常停止，worker 未运行；无故障开关，无需恢复。
+失败/跳过及原因：真库首轮依次暴露 casbin 路径匹配、联表 tenant_id 歧义、操作者计入 A 成员、目标缺角色绑定、裸星号不匹配、夹具列长与 Scan 模型绑定问题；均逐项修正并复跑。指定矩阵最终无跳过。真实 token 管理矩阵、真实浏览器、真实 IdP、MySQL/Kafka、多副本与完整 E2E 非本批范围。
+新增决策及理由：数据范围由权威绑定与权限按资源+动作推导，空范围不等于全租户；头只作范围选择，路径真实目标优先；resource.* 只由服务端事实填充；成员状态在写事务内再次核对组织范围，避免授权/组织变化与请求竞态。显式 MemberView 避免共享 User 新字段自动扩大响应。
+下一批与第一条动作：D2。先读 ADR-0001～0004 与专题 02 的委派/成员分配章节，从目录发布、grant/revoke 编排与建号分配动作开始；沿用 D1 的范围推导、B1 成员生命周期、B2 平台身份域与 B3 权威版本，不用组织管理权限建号或分配范围外成员。
 ~~~
