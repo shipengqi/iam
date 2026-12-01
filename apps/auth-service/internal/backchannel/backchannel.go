@@ -112,10 +112,12 @@ return due
 
 var finishScript = redis.NewScript(`
 redis.call('ZREM', KEYS[2], ARGV[1])
-if ARGV[2] == 'pending' then
-  redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
+if ARGV[2] == 'delivered' then
+  return 1
 elseif ARGV[2] == 'failed' then
   redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1])
+else
+  redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
 end
 return 1
 `)

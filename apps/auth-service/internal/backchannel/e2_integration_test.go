@@ -25,16 +25,18 @@ func TestE2BackchannelRealRedis(t *testing.T) {
 		t.Skip("B1_REDIS_ADDR is required for real Redis Back-Channel test")
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
-	defer rdb.Close()
 	ctx := context.Background()
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		t.Fatalf("redis ping: %v", err)
 	}
 	t.Cleanup(func() {
-		iter := rdb.Scan(ctx, 0, "iam:bc:*", 200).Iterator()
-		for iter.Next(ctx) {
-			_ = rdb.Del(ctx, iter.Val()).Err()
+		// KEYS is safe here: this prefix is owned by the E2 test and the set is
+		// small. Deleting while SCAN iterates can leave stale status keys behind.
+		keys, err := rdb.Keys(ctx, "iam:bc:*").Result()
+		if err == nil && len(keys) > 0 {
+			_ = rdb.Del(ctx, keys...).Err()
 		}
+		_ = rdb.Close()
 	})
 
 	issuer := os.Getenv("AUTH_ISSUER")
@@ -59,6 +61,7 @@ func TestE2BackchannelRealRedis(t *testing.T) {
 		tokens = append(tokens, r.PostForm.Get("logout_token"))
 		attempt := len(tokens)
 		mu.Unlock()
+		t.Logf("RP received logout token attempt=%d", attempt)
 		if attempt == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -102,7 +105,9 @@ func TestE2BackchannelRealRedis(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(tokens) != 2 {
-		t.Fatalf("RP received %d notifications, want 2 (one retry, no duplicate job)", len(tokens))
+		pending, active, failed, statsErr := n.Stats(ctx)
+		t.Fatalf("RP received %d notifications, want 2 (one retry, no duplicate job); queue pending=%d active=%d failed=%d statsErr=%v",
+			len(tokens), pending, active, failed, statsErr)
 	}
 	for _, token := range tokens {
 		claims, err := keys.VerifyLogoutToken(ctx, token, client.ClientID)
