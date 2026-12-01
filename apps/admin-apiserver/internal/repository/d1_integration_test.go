@@ -115,6 +115,10 @@ func TestD1RealDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	targetBinding := domain.RoleBinding{TenantID: tid, UserID: uAB, RoleID: rExact.ID, OrgID: a, SourceType: domain.BindingMembership}
+	if err := rbacRepo.CreateBinding(ctx, &targetBinding); err != nil {
+		t.Fatal(err)
+	}
 
 	exactCtx := domain.WithUser(ctx, opExact)
 	inheritCtx := domain.WithUser(ctx, opInherit)
@@ -146,18 +150,18 @@ func TestD1RealDependencies(t *testing.T) {
 		contains(exactPage.Items, uB) || contains(exactPage.Items, uNone) || contains(exactPage.Items, uA1) {
 		t.Fatalf("exact page = %+v", exactPage)
 	}
-	if exactPage.Total != int64(len(exactPage.Items)) || exactPage.Total != 3 {
+	if exactPage.Total != int64(len(exactPage.Items)) || exactPage.Total != 6 {
 		t.Fatalf("exact total = %d, items = %d", exactPage.Total, len(exactPage.Items))
 	}
 	inheritPage, err := svc.List(inheritCtx, "/api/v1/users", "get", "", 0, 100)
-	if err != nil || !contains(inheritPage.Items, uA1) || inheritPage.Total != 4 {
+	if err != nil || !contains(inheritPage.Items, uA1) || inheritPage.Total != 7 {
 		t.Fatalf("inherit page = %+v, err = %v", inheritPage, err)
 	}
 	if _, err := svc.List(exactCtx, "/api/v1/users", "get", b, 0, 100); err == nil {
 		t.Fatal("out-of-scope org selector was accepted")
 	}
 	exported, err := svc.Export(exactCtx, "/api/v1/users/export", "get", "")
-	if err != nil || len(exported) != 3 || contains(exported, uB) {
+	if err != nil || len(exported) != 6 || contains(exported, uB) {
 		t.Fatalf("export = %+v, err = %v", exported, err)
 	}
 
