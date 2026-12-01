@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"log/slog"
@@ -328,6 +329,12 @@ func main() {
 		instanceID = "iam-auth-" + hex.EncodeToString(suffix[:])
 	}
 	onPolicy := func(eventCtx context.Context, ev mq.Event) error {
+		var payload struct {
+			Version int64 `json:"version"`
+		}
+		_ = json.Unmarshal(ev.Payload, &payload)
+		logger.Info("policy hint received", "instance", instanceID, "event", ev.ID,
+			"tenant", ev.TenantID, "version", payload.Version)
 		// 按消息 version 短路：本地已加载更新版本则不重复重载。
 		return reconciler.HandlePolicyEvent(eventCtx, ev)
 	}
