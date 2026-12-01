@@ -97,6 +97,20 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 		records, err := deliveries.Records(ctx, tenant, envelope.ID)
 		return err == nil && len(records) == 2
 	})
+	// 独立 worker 先写入 delivery_records（pending），再异步调用目标并更新状态。
+	// 等待终态而不是在记录出现的第一瞬间断言，避免把正常的队列延迟判成失败。
+	waitF2(t, 20*time.Second, "webhook delivery outcomes", func() bool {
+		current, err := deliveries.Records(ctx, tenant, envelope.ID)
+		if err != nil || len(current) != 2 {
+			return false
+		}
+		for _, record := range current {
+			if record.Status == consumer.DeliveryPending {
+				return false
+			}
+		}
+		return true
+	})
 	records, err := deliveries.Records(ctx, tenant, envelope.ID)
 	if err != nil {
 		t.Fatal(err)
