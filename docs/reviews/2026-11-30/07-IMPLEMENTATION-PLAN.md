@@ -1,6 +1,6 @@
 # 07：远端分批实施计划与验收门禁
 
-日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA/非 SSO 事务验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/持久代际/刷新提交与回取验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围与字段投影验收（[D1 证据](evidence/D1-verification.md)），D2～G 仍待实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
+日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA/非 SSO 事务验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/持久代际/刷新提交与回取验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围与字段投影验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E～G 仍待实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
 
 ## 1. 当前可用状态
 
@@ -49,7 +49,7 @@ flowchart TD
 | C3（已验收指定边界） | 贯穿原认证代际、会话/family/Token 明确撤销和条件轮换/30 秒回取 | ADR-0005、0006、0007；03 / N01/N02/N03/N05/N16、P1-09；[C3 证据](evidence/C3-verification.md) | 真实 PG/Redis 两次通过：改密/全局下线后旧 code/refresh 不复活、默认退出只影响来源会话、`request_id` 同次回取并发/过期有明确语义；SDK 接线、Back-Channel 与完整 UI 仍属 E/G |
 | C4（已验收指定边界） | 稳定来源命名空间 + subject 绑定，关闭默认邮箱合并/JIT，双向确认、受控预置与解绑 | ADR-0010；03 / P0-04；[C4 证据](evidence/C4-verification.md) | 真库/真 Redis 两次通过：已验证/未验证邮箱不合并、换 issuer 不继承、JIT 显式开启且无组织/角色、停用账号不恢复、绑定与解绑有生命周期门禁；[服务端契约](C4-FEDERATED-BINDING-CONTRACT.md)。真实 IdP、保证映射与 UI/SDK 仍属 D/E/G |
 | D1（已验收指定边界） | 权威成员数据范围、列表/总数/导出同范围、显式字段投影、可信目标与事务内复核 | 02 / P0-02、P0-03、N13/N14/N15；[D1 证据](evidence/D1-verification.md) | 真库两次通过：A 精确/继承/B/无组织、暂停成员、范围外 404、假头不扩权、联系方式完整而安全字段不返回、成员状态事务复核；D2 委派与正式 token 管理矩阵未开始 |
-| D2 | 目录委派、角色定义/继承约束、成员分配与共享身份权限分开 | ADR-0001～0004；02 | 组织管理员管理已有成员，不能建号/任意加 B；本人授予也受相同目录/范围约束 |
+| D2（已验收指定边界） | 目录发布、grant/revoke 编排、角色定义/继承约束、成员分配与共享身份权限分开 | ADR-0001～0004；02；[D2 证据](evidence/D2-verification.md) | 真库两次通过：A 来源不能发布/授予 B；精确目录不能继承；本人授予同校验；HR 可建号分配且保留其他关系；组织管理员不能建号或全量替换；[服务端契约](D2-DELEGATION-PROVISIONING-CONTRACT.md)。完整 HTTP token 矩阵、组织内职务修改与 UI 仍待 E/G |
 | E1 | 用户事务与状态映射、真实客户端 CRUD/激活、前端/SDK 契约一致 | 04 / P1-04、P1-05、P1-10、P2-01 | 仅单标识连续创建，整体回滚，UI 改动重载/再次认证成立，新应用实际登录 |
 | E2 | RP-Initiated 修复、Back-Channel 登记/签名/重试、实际 RP 会话关闭 | 04 / N20；ADR-0006 | 精确登出回调/client-hint/state，通知重复幂等，实际关联会话失效 |
 | F1 | 业务审计生产接线、relay confirms、工作队列/提示队列、退避/DLQ | ADR-0011；05 / P2-01、N06/N07 | 真实事件有源有目标，重启不丢，逐 auth 副本验证；Kafka 失败 offset 独立验证 |

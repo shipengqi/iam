@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 D1 完成后复核）**：本机在 `implementation/2026-11-30` 分支，C4 证据/续接已由 `966919e` 提交；D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，本轮契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
+**当前状态（2026-12-01 D2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，本轮契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -413,4 +413,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：真库首轮依次暴露 casbin 路径匹配、联表 tenant_id 歧义、操作者计入 A 成员、目标缺角色绑定、裸星号不匹配、夹具列长与 Scan 模型绑定问题；均逐项修正并复跑。指定矩阵最终无跳过。真实 token 管理矩阵、真实浏览器、真实 IdP、MySQL/Kafka、多副本与完整 E2E 非本批范围。
 新增决策及理由：数据范围由权威绑定与权限按资源+动作推导，空范围不等于全租户；头只作范围选择，路径真实目标优先；resource.* 只由服务端事实填充；成员状态在写事务内再次核对组织范围，避免授权/组织变化与请求竞态。显式 MemberView 避免共享 User 新字段自动扩大响应。
 下一批与第一条动作：D2。先读 ADR-0001～0004 与专题 02 的委派/成员分配章节，从目录发布、grant/revoke 编排与建号分配动作开始；沿用 D1 的范围推导、B1 成员生命周期、B2 平台身份域与 B3 权威版本，不用组织管理权限建号或分配范围外成员。
+~~~
+
+
+**当前续接点（2026-12-01 13:20 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 D2 指定实施与验收；本机自 12:48 起。
+本机分支与提交：implementation/2026-11-30；接手 77ef1a3，业务/测试 389a905、58b7beb、c88f264、1b18c43；本条续接、契约与证据另行提交。工具/索引未跟踪项原样保留，未推送。
+远端同步/文件摘要，已构建二进制：同步前 11 个已有文件与 77ef1a3 一致、2 个新文件不存在，无独立改动；最终 126 个相关源码文件 SHA-256 逐项一致（checked=126 mismatches=0）。备份在 /opt/iam-dev/backups/D2-20261201/（原源码、三个二进制、PG iam_verify 与 MySQL iam_c4_migration dump，0600）。auth/admin/worker 重建退出码 0，摘要见 D2-20261201/binaries-final.sha256。
+本批问题/用例编号与完成范围：专题 02 / ADR-0001～0004 的 D2 指定边界。新增 /api/v1/role-delegations 发布/列表/撤回，按 D1 权威范围与 B2 成对目录约束；grant/revoke 统一核对动作范围、成员生命周期、角色作用域与完整继承范围，给本人同校验；角色定义/继承/权限集合保持租户侧上限；建号与租户级分配分开，新增 POST /api/v1/users/:id/memberships 幂等且不恢复暂停成员。契约见 docs/reviews/2026-11-30/D2-DELEGATION-PROVISIONING-CONTRACT.md。
+已执行命令、结果及证据目录：本机 go test/vet 受影响包与 git diff --check 通过。远端 iam-d2-verify.sh 中 PostgreSQL iam_verify 与 MySQL iam_c4_migration 各两次 TestD2RealDependencies PASS 无跳过，admin 全量+membership 全量 PASS（D2_VERIFY_FAIL=0）；iam-d2-smoke.sh 正式二进制新路由无 token 401、auth discovery 200、admin/auth timeout 退出 124。证据见 docs/reviews/2026-11-30/evidence/D2-verification.md，原始日志在 /opt/iam-dev/logs/implementation/D2-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：本批未新增 schema；PG iam_verify 19 条、MySQL iam_c4_migration 20 条；MySQL 业务 profile 仍未接线，PG 原缺 000013 未补造。两库 b1_% 夹具租户清理为 0。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；admin/auth 由 timeout 正常停止，worker 未运行；8080/8081/18090 无监听，无故障开关。
+失败/跳过及原因：首轮误用仅到 000016 的 iam_b1_migration 库，改用 iam_verify/iam_c4_migration；建号夹具空邮箱唯一性冲突改为显式唯一邮箱；HR 夹具被租户角色授予污染，改授独立目标并单独授予角色维护权限。指定矩阵最终无跳过。真实 token 管理矩阵、真实浏览器、真实 IdP、MySQL/Kafka、多副本、组织内职务修改与完整 E2E 非本批范围。
+新增决策及理由：目录条目仍是角色/完整范围成对事实；租户根因具备发布权限不再要求第二份目录副本，其他操作者逐对命中目录；租户角色与平台能力不能由组织来源产生；角色权限授予上限为操作者自身持有该权限；建号与成员分配分别授权，新增关系在事务内重查并保留其他组织/授权。
+下一批与第一条动作：E1。先读专题 04 的 P1-04/P1-05/P1-10/P2-01，从真实客户端 CRUD/激活、用户事务与状态映射、前端/SDK 契约一致开始；沿用 D2 的目录/范围与 C1～C4 的协议/认证规则，不把 D2 真库矩阵当作正式 HTTP token 管理矩阵。
 ~~~
