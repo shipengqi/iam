@@ -200,7 +200,7 @@ func TestD2RealDependencies(t *testing.T) {
 
 	// Account creation and member assignment are separate permissions.
 	created, err := userSvc.Create(hrCtx, service.UserCreateInput{
-		Phone: "+861499900001", Password: "Str0ng!Pass", OrgIDs: []string{a},
+		Phone: "+861499900001", Email: "d2created1@d2.test", Password: "Str0ng!Pass", OrgIDs: []string{a},
 	})
 	if err != nil {
 		t.Fatalf("tenant-level HR created and assigned account: %v", err)
@@ -209,7 +209,7 @@ func TestD2RealDependencies(t *testing.T) {
 		t.Fatalf("created account memberships = %+v, %v", got, err)
 	}
 	if _, err := userSvc.Create(opCtx, service.UserCreateInput{
-		Phone: "+861499900002", Password: "Str0ng!Pass", OrgIDs: []string{a},
+		Phone: "+861499900002", Email: "d2created2@d2.test", Password: "Str0ng!Pass", OrgIDs: []string{a},
 	}); err == nil {
 		t.Fatal("organization delegate created an account with assigned memberships")
 	}
