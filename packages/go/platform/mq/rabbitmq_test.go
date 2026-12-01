@@ -190,7 +190,7 @@ func TestRabbitMQSubscribeRetryAndDLQ(t *testing.T) {
 		}
 		hasRetry, hasDead := false, false
 		for _, key := range keys {
-			if key == "iam:audit:retry:1-3600000ms" {
+			if key == "iam:audit:retry:0-3600000ms" {
 				hasRetry = true
 			}
 			if key == "dead" {
