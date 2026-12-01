@@ -16,6 +16,8 @@ type Client struct {
 	TenantID, ClientID, Name, RedirectURI                                       string
 	RedirectURIs, GrantTypes, Scopes, ResourceAudiences, PostLogoutRedirectURIs []string
 	ClientType, TokenEndpointAuthMethod, SecretHash, Status                     string
+	BackChannelLogoutURI                                                        string
+	BackChannelLogoutSessionRequired                                            bool
 }
 type ClientReader interface {
 	GetByClientID(context.Context, string, string) (*Client, error)

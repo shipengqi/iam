@@ -90,18 +90,20 @@ func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
 			return err
 		}
 		res := s.Model(&domain.App{}).Where("id = ?", app.ID).Updates(map[string]any{
-			"name":                       app.Name,
-			"client_type":                app.ClientType,
-			"token_endpoint_auth_method": app.TokenEndpointAuthMethod,
-			"secret_hash":                app.SecretHash,
-			"redirect_uris":              app.RedirectURIs,
-			"post_logout_redirect_uris":  app.PostLogoutRedirectURIs,
-			"grant_types":                app.GrantTypes,
-			"scopes":                     app.Scopes,
-			"resource_audiences":         app.ResourceAudiences,
-			"allowed_origins":            app.AllowedOrigins,
-			"status":                     app.Status,
-			"updated_at":                 app.UpdatedAt,
+			"name":                                 app.Name,
+			"client_type":                          app.ClientType,
+			"token_endpoint_auth_method":           app.TokenEndpointAuthMethod,
+			"secret_hash":                          app.SecretHash,
+			"redirect_uris":                        app.RedirectURIs,
+			"post_logout_redirect_uris":            app.PostLogoutRedirectURIs,
+			"back_channel_logout_uri":              app.BackChannelLogoutURI,
+			"back_channel_logout_session_required": app.BackChannelLogoutSessionRequired,
+			"grant_types":                          app.GrantTypes,
+			"scopes":                               app.Scopes,
+			"resource_audiences":                   app.ResourceAudiences,
+			"allowed_origins":                      app.AllowedOrigins,
+			"status":                               app.Status,
+			"updated_at":                           app.UpdatedAt,
 		})
 		if res.Error != nil {
 			return duplicateError(res.Error)

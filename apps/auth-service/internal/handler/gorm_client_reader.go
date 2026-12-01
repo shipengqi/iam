@@ -32,7 +32,8 @@ func (r *GormClientReader) GetByClientID(ctx context.Context, tenantID, clientID
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy unavailable", nil)
 	}
 	c := &Client{TenantID: tenantID, ClientID: app.ClientID, Name: app.Name, Status: app.Status,
-		ClientType: app.ClientType, TokenEndpointAuthMethod: app.TokenEndpointAuthMethod, SecretHash: app.SecretHash}
+		ClientType: app.ClientType, TokenEndpointAuthMethod: app.TokenEndpointAuthMethod, SecretHash: app.SecretHash,
+		BackChannelLogoutURI: app.BackChannelLogoutURI, BackChannelLogoutSessionRequired: app.BackChannelLogoutSessionRequired}
 	for _, field := range []struct {
 		raw string
 		out *[]string

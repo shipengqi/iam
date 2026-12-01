@@ -19,6 +19,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/backchannel"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
@@ -154,6 +155,19 @@ func main() {
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。
 	// 租户策略由 sessionissue 与 ssoConfig 经同一条准入 seam 读取，不再有配置源参数。
 	oidcRouter.SetSSO(sessionStore, sessionIss)
+	// E2: Back-Channel 通知只发给本次会话使用过且已登记的 RP；签名与重试由深模块持有。
+	oidcRouter.SetSessionClients(sso.NewRedisClientIndex(rdb))
+	bcNotifier := backchannel.New(rdb, keys)
+	if parsed, err := strconv.Atoi(env("BACKCHANNEL_RETRY_BASE_MS", "1000")); err == nil && parsed > 0 {
+		bcNotifier.BaseDelay = time.Duration(parsed) * time.Millisecond
+	}
+	oidcRouter.SetBackchannel(bcNotifier)
+	bcCtx, bcCancel := context.WithCancel(context.Background())
+	defer bcCancel()
+	if err := bcNotifier.Run(bcCtx); err != nil {
+		logger.Error("start back-channel dispatcher failed", "error", err)
+		os.Exit(1)
+	}
 
 	// 邮件发送器：未配置 SMTP 时退化为 NoopMailer，本地开发与测试无需外部依赖。
 	var mailer mail.Mailer = &mail.NoopMailer{}

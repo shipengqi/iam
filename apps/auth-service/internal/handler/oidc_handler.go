@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,22 +32,30 @@ type ClientReader interface {
 	GetByClientID(ctx context.Context, tenantID, clientID string) (*Client, error)
 }
 
+// LogoutNotifier 是 E2 的 Back-Channel 通知 seam；实现负责签名、持久化与重试。
+// IAM 本地撤销先完成，通知失败不会让已撤销的会话重新有效。
+type LogoutNotifier interface {
+	NotifySessionLogout(ctx context.Context, tenantID, userID, sessionID string, clients []*oidc.Client) error
+}
+
 // OIDCRouter 注册 OIDC Provider 端点。
 type OIDCRouter struct {
-	engine       *gin.Engine
-	flow         *oidc.Flow
-	keys         *oidc.KeyManager
-	clients      ClientReader
-	auth         *usecase.AuthUsecase
-	issuer       string
-	sessions     sso.Store // 可选：未注入时 authorize 退化为账密直接认证
-	admission    tenantadmission.TenantAdmission
-	revocations  oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
-	revocation   platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
-	subject      *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
-	sessionIss   *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
-	limiter      *ratelimit.Limiter
-	introspector Introspector
+	engine         *gin.Engine
+	flow           *oidc.Flow
+	keys           *oidc.KeyManager
+	clients        ClientReader
+	auth           *usecase.AuthUsecase
+	issuer         string
+	sessions       sso.Store // 可选：未注入时 authorize 退化为账密直接认证
+	admission      tenantadmission.TenantAdmission
+	revocations    oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
+	revocation     platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
+	subject        *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
+	sessionIss     *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
+	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
+	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
+	limiter        *ratelimit.Limiter
+	introspector   Introspector
 }
 
 // NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
@@ -87,6 +96,12 @@ func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations 
 // SetRevocation 注入 C3 作废深模块；生产装配必须显式调用。
 func (r *OIDCRouter) SetRevocation(svc platformcred.SubjectRevocation) { r.revocation = svc }
 
+// SetSessionClients 注入会话→RP 绑定索引，通知只发给本次会话实际使用过的客户端。
+func (r *OIDCRouter) SetSessionClients(index sso.ClientIndex) { r.sessionClients = index }
+
+// SetBackchannel 注入 E2 Back-Channel 通知器；未注入时只做本地权威撤销。
+func (r *OIDCRouter) SetBackchannel(notifier LogoutNotifier) { r.logoutNotifier = notifier }
+
 // subjectRevocation 返回本路由使用的作废 seam。生产由 SetRevocation 注入；
 // 仅配置 RevocationStore 时用同一对 port 构造平台 module，避免调用点手写顺序。
 func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
@@ -97,6 +112,46 @@ func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
 		return platformcred.New(authcred.NewRedisSink(r.revocations, r.sessions), nil, oidc.DefaultRevocationTTL)
 	}
 	return nil
+}
+
+// notifySessionLogout 只会通知已登记且本次会话确实使用过的 RP。
+// 签名/排队失败被记录为可观察故障，不回滚已完成的本地撤销，也不返回 200 冒充成功。
+func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, sessionID string, fallback *oidc.Client) {
+	if r.logoutNotifier == nil || sessionID == "" || tenantID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ids := []string{}
+	if r.sessionClients != nil {
+		bound, err := r.sessionClients.ClientsForSession(ctx, tenantID, sessionID)
+		if err != nil {
+			slog.Warn("back-channel: session client lookup failed", "error", err, "tenant", tenantID)
+		}
+		ids = append(ids, bound...)
+	}
+	if fallback != nil {
+		ids = append(ids, fallback.ClientID)
+	}
+	seen := map[string]bool{}
+	clients := []*oidc.Client{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		client, err := r.clients.GetByClientID(ctx, tenantID, id)
+		if err != nil || client == nil || client.Status != "active" || client.BackChannelLogoutURI == "" {
+			continue
+		}
+		clients = append(clients, client)
+	}
+	if len(clients) == 0 {
+		return
+	}
+	if err := r.logoutNotifier.NotifySessionLogout(ctx, tenantID, userID, sessionID, clients); err != nil {
+		slog.Warn("back-channel: logout notification enqueue failed", "error", err, "tenant", tenantID)
+	}
 }
 
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
@@ -233,6 +288,9 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if scope.Target == platformcred.TargetSession {
+		r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, nil)
+	}
 	sessionissue.Clear(w, req.TLS != nil)
 	response.OK(w, map[string]string{"message": "logged out"})
 }
@@ -274,6 +332,8 @@ func (r *OIDCRouter) discovery(c *gin.Context) {
 		"token_endpoint":                        issuer + "/oauth2/token",
 		"revocation_endpoint":                   r.issuer + "/oauth2/revoke",
 		"end_session_endpoint":                  r.issuer + "/oauth2/end_session",
+		"backchannel_logout_supported":          true,
+		"backchannel_logout_session_supported":  true,
 		"userinfo_endpoint":                     issuer + "/oauth2/userinfo",
 		"jwks_uri":                              issuer + "/oauth2/jwks",
 		"response_types_supported":              []string{"code"},
@@ -462,6 +522,11 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	if err != nil {
 		redirectError(err)
 		return
+	}
+	if sessionID != "" && r.sessionClients != nil {
+		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), tenantID, sessionID, clientID); err != nil {
+			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", tenantID)
+		}
 	}
 	http.Redirect(w, req, url, http.StatusFound)
 }

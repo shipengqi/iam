@@ -23,45 +23,51 @@ type AppService struct{ repo repository.AppRepository }
 func NewAppService(repo repository.AppRepository) *AppService { return &AppService{repo: repo} }
 
 type AppPolicy struct {
-	Name                    string
-	ClientID                string
-	ClientType              string
-	TokenEndpointAuthMethod string
-	Status                  string
-	SecretHash              string
-	RedirectURIs            []string
-	PostLogoutRedirectURIs  []string
-	GrantTypes              []string
-	Scopes                  []string
-	ResourceAudiences       []string
-	AllowedOrigins          []string
+	Name                             string
+	ClientID                         string
+	ClientType                       string
+	TokenEndpointAuthMethod          string
+	Status                           string
+	SecretHash                       string
+	RedirectURIs                     []string
+	PostLogoutRedirectURIs           []string
+	BackChannelLogoutURI             string
+	BackChannelLogoutSessionRequired bool
+	GrantTypes                       []string
+	Scopes                           []string
+	ResourceAudiences                []string
+	AllowedOrigins                   []string
 }
 
 type AppCreateInput struct {
-	Name                    string   `json:"name"`
-	ClientID                string   `json:"client_id"`
-	ClientType              string   `json:"client_type,omitempty"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
-	RedirectURIs            []string `json:"redirect_uris"`
-	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris,omitempty"`
-	GrantTypes              []string `json:"grant_types,omitempty"`
-	Scopes                  []string `json:"scopes,omitempty"`
-	ResourceAudiences       []string `json:"resource_audiences,omitempty"`
-	AllowedOrigins          []string `json:"allowed_origins,omitempty"`
-	Status                  string   `json:"status,omitempty"`
+	Name                             string   `json:"name"`
+	ClientID                         string   `json:"client_id"`
+	ClientType                       string   `json:"client_type,omitempty"`
+	TokenEndpointAuthMethod          string   `json:"token_endpoint_auth_method,omitempty"`
+	RedirectURIs                     []string `json:"redirect_uris"`
+	PostLogoutRedirectURIs           []string `json:"post_logout_redirect_uris,omitempty"`
+	BackChannelLogoutURI             string   `json:"back_channel_logout_uri,omitempty"`
+	BackChannelLogoutSessionRequired bool     `json:"back_channel_logout_session_required,omitempty"`
+	GrantTypes                       []string `json:"grant_types,omitempty"`
+	Scopes                           []string `json:"scopes,omitempty"`
+	ResourceAudiences                []string `json:"resource_audiences,omitempty"`
+	AllowedOrigins                   []string `json:"allowed_origins,omitempty"`
+	Status                           string   `json:"status,omitempty"`
 }
 
 type AppUpdateInput struct {
-	Name                    string   `json:"name,omitempty"`
-	ClientType              string   `json:"client_type,omitempty"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
-	Status                  string   `json:"status,omitempty"`
-	RedirectURIs            []string `json:"redirect_uris,omitempty"`
-	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris,omitempty"`
-	GrantTypes              []string `json:"grant_types,omitempty"`
-	Scopes                  []string `json:"scopes,omitempty"`
-	ResourceAudiences       []string `json:"resource_audiences,omitempty"`
-	AllowedOrigins          []string `json:"allowed_origins,omitempty"`
+	Name                             string   `json:"name,omitempty"`
+	ClientType                       string   `json:"client_type,omitempty"`
+	TokenEndpointAuthMethod          string   `json:"token_endpoint_auth_method,omitempty"`
+	Status                           string   `json:"status,omitempty"`
+	RedirectURIs                     []string `json:"redirect_uris,omitempty"`
+	PostLogoutRedirectURIs           []string `json:"post_logout_redirect_uris,omitempty"`
+	BackChannelLogoutURI             *string  `json:"back_channel_logout_uri,omitempty"`
+	BackChannelLogoutSessionRequired *bool    `json:"back_channel_logout_session_required,omitempty"`
+	GrantTypes                       []string `json:"grant_types,omitempty"`
+	Scopes                           []string `json:"scopes,omitempty"`
+	ResourceAudiences                []string `json:"resource_audiences,omitempty"`
+	AllowedOrigins                   []string `json:"allowed_origins,omitempty"`
 }
 
 var (
@@ -153,6 +159,11 @@ func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
 	if err := checkRedirects("post_logout_redirect_uri", out.PostLogoutRedirectURIs); err != nil {
 		return out, err
 	}
+	out.BackChannelLogoutURI = strings.TrimSpace(in.BackChannelLogoutURI)
+	if len(out.BackChannelLogoutURI) > 2048 || (out.BackChannelLogoutURI != "" && !validRedirect(out.BackChannelLogoutURI)) {
+		return out, invalidApp("back_channel_logout_uri must be an exact https or loopback URI without wildcard or fragment")
+	}
+	out.BackChannelLogoutSessionRequired = in.BackChannelLogoutSessionRequired
 
 	out.GrantTypes = append([]string(nil), in.GrantTypes...)
 	if len(out.GrantTypes) == 0 {
@@ -225,16 +236,18 @@ func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *do
 	}
 	now := time.Now().UTC()
 	app := &domain.App{
-		ID:                      newID("app"),
-		TenantID:                tenantID,
-		ClientID:                policy.ClientID,
-		Name:                    policy.Name,
-		ClientType:              policy.ClientType,
-		TokenEndpointAuthMethod: policy.TokenEndpointAuthMethod,
-		SecretHash:              policy.SecretHash,
-		Status:                  policy.Status,
-		CreatedAt:               now,
-		UpdatedAt:               now,
+		ID:                               newID("app"),
+		TenantID:                         tenantID,
+		ClientID:                         policy.ClientID,
+		Name:                             policy.Name,
+		ClientType:                       policy.ClientType,
+		TokenEndpointAuthMethod:          policy.TokenEndpointAuthMethod,
+		SecretHash:                       policy.SecretHash,
+		Status:                           policy.Status,
+		BackChannelLogoutURI:             policy.BackChannelLogoutURI,
+		BackChannelLogoutSessionRequired: policy.BackChannelLogoutSessionRequired,
+		CreatedAt:                        now,
+		UpdatedAt:                        now,
 	}
 	if app.RedirectURIs, err = marshalList(policy.RedirectURIs); err != nil {
 		return "", nil, err
@@ -301,17 +314,19 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 		return nil, err
 	}
 	policy, err := ValidateAppPolicy(AppCreateInput{
-		Name:                    firstOf(in.Name, app.Name),
-		ClientID:                app.ClientID,
-		ClientType:              firstOf(in.ClientType, app.ClientType),
-		TokenEndpointAuthMethod: firstOf(in.TokenEndpointAuthMethod, app.TokenEndpointAuthMethod),
-		Status:                  firstOf(in.Status, app.Status),
-		RedirectURIs:            orList(in.RedirectURIs, app.RedirectURIs),
-		PostLogoutRedirectURIs:  orList(in.PostLogoutRedirectURIs, app.PostLogoutRedirectURIs),
-		GrantTypes:              orList(in.GrantTypes, app.GrantTypes),
-		Scopes:                  orList(in.Scopes, app.Scopes),
-		ResourceAudiences:       orList(in.ResourceAudiences, app.ResourceAudiences),
-		AllowedOrigins:          orList(in.AllowedOrigins, app.AllowedOrigins),
+		Name:                             firstOf(in.Name, app.Name),
+		ClientID:                         app.ClientID,
+		ClientType:                       firstOf(in.ClientType, app.ClientType),
+		TokenEndpointAuthMethod:          firstOf(in.TokenEndpointAuthMethod, app.TokenEndpointAuthMethod),
+		Status:                           firstOf(in.Status, app.Status),
+		RedirectURIs:                     orList(in.RedirectURIs, app.RedirectURIs),
+		PostLogoutRedirectURIs:           orList(in.PostLogoutRedirectURIs, app.PostLogoutRedirectURIs),
+		BackChannelLogoutURI:             optionalString(in.BackChannelLogoutURI, app.BackChannelLogoutURI),
+		BackChannelLogoutSessionRequired: optionalBool(in.BackChannelLogoutSessionRequired, app.BackChannelLogoutSessionRequired),
+		GrantTypes:                       orList(in.GrantTypes, app.GrantTypes),
+		Scopes:                           orList(in.Scopes, app.Scopes),
+		ResourceAudiences:                orList(in.ResourceAudiences, app.ResourceAudiences),
+		AllowedOrigins:                   orList(in.AllowedOrigins, app.AllowedOrigins),
 	})
 	if err != nil {
 		return nil, err
@@ -331,6 +346,8 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 	}
 	app.Name, app.ClientType, app.TokenEndpointAuthMethod = policy.Name, policy.ClientType, policy.TokenEndpointAuthMethod
 	app.Status, app.SecretHash, app.UpdatedAt = policy.Status, policy.SecretHash, time.Now().UTC()
+	app.BackChannelLogoutURI = policy.BackChannelLogoutURI
+	app.BackChannelLogoutSessionRequired = policy.BackChannelLogoutSessionRequired
 	if app.RedirectURIs, err = marshalList(policy.RedirectURIs); err != nil {
 		return nil, err
 	}
@@ -388,6 +405,21 @@ func firstOf(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// nil 指针表示本次未提交该字段；显式空串/false 表示清空或关闭。
+func optionalString(in *string, fallback string) string {
+	if in == nil {
+		return fallback
+	}
+	return strings.TrimSpace(*in)
+}
+
+func optionalBool(in *bool, fallback bool) bool {
+	if in == nil {
+		return fallback
+	}
+	return *in
 }
 
 // nil 表示本次未提交该字段；显式空数组表示清空（重定向等必填集合会被校验拒绝）。

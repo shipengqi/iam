@@ -61,7 +61,8 @@ func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.O
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 
 	cl := &handler.Client{
-		RedirectURIs: []string{"https://app.example.com/cb"}, Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none",
+		RedirectURIs: []string{"https://app.example.com/cb"}, PostLogoutRedirectURIs: []string{"https://app.example.com/logout"},
+		Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none",
 		GrantTypes: []string{"authorization_code", "refresh_token"}, Scopes: []string{"openid", "profile"}, ResourceAudiences: []string{oidc.UserinfoAudience},
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "测试应用",
 	}
