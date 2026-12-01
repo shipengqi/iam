@@ -5,7 +5,9 @@
 
 **2026-11-30 B3 更新**：P2-02 的指定提交/读取问题已完成两库及正式双 auth 验收，见 [B3 证据](evidence/B3-verification-c091605.md)。业务 UoW 同事务记录数据、权威版本、outbox/可选操作收据；一致主库视图与每次判定版本校验使未交付消息不延长收回。M10 的双正式副本、M11 的指定事务/状态故障、M12 的并发一致视图通过。以下源码位置是原审查基线证据，旧 policychange 分离提交路径已删除。
 
-**2026-12-01 F1 更新**：relay/confirms、审计生产接线、工作/提示队列与有界退避/DLQ 已完成指定验收，见 [F1 证据](evidence/F1-verification.md) 与 [F1 契约](F1-EVENT-DELIVERY-CONTRACT.md)。M01（真实登录→审计）、M02（broker 停机/恢复）、M03（两 auth 副本各自收到提示）、M04/N06（退避与死信）、M05/N07（Kafka adapter 级不越 offset）、M09（纯生产者拓扑）通过；M13 的重复交付幂等仅验证审计 event_id 唯一性。**消费收据同事务、M07/M08 的并发审计链与通知/Webhook 独立投递、M14/M15 的完整运营检查点仍属 F2/G**，其余 M 用例不因此完成。
+**2026-12-01 F2 更新**：消费收据同事务、N08 并发审计链、通知/Webhook 独立投递与可导出的签名检查点已完成指定验收，见 [F2 证据](evidence/F2-verification.md) 与 [F2 契约](F2-DELIVERY-RECEIPT-CONTRACT.md)。M07（并发不同/重复事件线性且幂等）、M08（成功 Webhook 不因另一目标失败重发）、M13（重复信封不重复落审计，冲突 ID 隔离）、M15 的链重验与签名检查点边界通过；外部 SMTP/第三方接收端、Kafka broker、外部归档与 M14 的完整运营检查点仍属 G，其余 M 用例不因此完成。
+
+**2026-12-01 F1 更新**：relay/confirms、审计生产接线、工作/提示队列与有界退避/DLQ 已完成指定验收，见 [F1 证据](evidence/F1-verification.md) 与 [F1 契约](F1-EVENT-DELIVERY-CONTRACT.md)。M01（真实登录→审计）、M02（broker 停机/恢复）、M03（两 auth 副本各自收到提示）、M04/N06（退避与死信）、M05/N07（Kafka adapter 级不越 offset）、M09（纯生产者拓扑）通过；M13 的重复交付幂等仅验证审计 event_id 唯一性。
 
 ## 1. 消费端存在，业务生产端尚未闭环
 

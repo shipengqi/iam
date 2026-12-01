@@ -1,0 +1,44 @@
+# F2：消费收据、审计链与独立投递契约
+
+本文件记录 F2 批次的服务端契约与保证边界。规则来源：[ADR-0011](../../adr/0011-transactional-events-and-authoritative-policy.md)、[专题 05](05-AUDIT-MQ-CONSISTENCY.md)、[07 实施计划](07-IMPLEMENTATION-PLAN.md)。真实验收结果见 [F2 证据](evidence/F2-verification.md)。
+
+## 1. 消费收据
+
+- `consumer_receipts.event_id` 是全局稳定消费键。收据指纹覆盖完整 MQ 信封（ID、类型、租户、payload、时间），不取客户端自报身份。
+- 审计入口在**同一个主库事务**中锁定租户/链头、插入 `audit_logs`、更新链头并写收据。通知和 Webhook 的收据与首轮投递记录也在同一事务中创建。
+- 相同 event_id + 相同内容：视为已成功处理，确认投递，不重复落库或重复调用外部目标。
+- 相同 event_id + 不同内容：把原收据标记为 `conflict` 并确认当前投递；不覆盖已落事实，不无限重试，也不触发任何新的外部副作用。收据与日志可供调查。
+- 租户行不存在时（例如开发夹具已清理但消息迟到）不阻塞：链头行仍是该租户的权威互斥点，审计事实可以继续落库。
+
+## 2. 审计链与检查点
+
+- 每个租户有独立 `audit_chain_heads`：`sequence` 单调，`head_hash` 是最后一条规范链节点。锁定链头、分配 `sequence`、写审计行、更新链头、写收据在同一事务中完成。
+- `audit_logs(tenant_id, sequence)` 唯一；同一租户并发不同事件产生 1..N 的线性序列，并发重复事件不产生第二行或第二个序号。
+- `AuditHash` 的输入为前序 hash、事件 ID/租户/操作者/动作/目标/结果/时间/规范化详情。旧行的空详情以 JSON `null` 验证，F2 起统一为 `{}`，验证器兼容两者。
+- `AuditChain.Verify` 从序列 1 重算并核对链头；分叉、缺号、改写内容或链头漂移都会失败。
+- `AuditChain.ExportCheckpoint` 在验证链后签名当前链头，写入 `audit_checkpoints` 并可由 worker 在关闭时导出为独立 JSON 文件。签名内容是租户、序号、链头和微秒精度时间；同一链头重复导出只生成新的有效签名，不视为冲突。
+- 签名默认使用 `AUDIT_CHECKPOINT_KEY`（标准 Base64，至少 16 字节，生产建议 32 字节）的 HMAC-SHA256。**密钥必须存放在数据库之外的受限配置中**。哈希链只证明给定链头下的一致性；只有密钥未被数据库写入者取得时，检查点才能发现历史重写。
+
+## 3. 通知与 Webhook 的独立投递
+
+- `delivery_records` 的幂等键是 `event_id + kind + target_key`。Webhook 的 target_key 含订阅 ID 与登记 URL，URL 变更视为新目标；邮件/短信的 target_key 由渠道、收件人和模板哈希生成，不把明文收件人写入投递表。
+- 首轮处理为每个目标写一条 `pending` 记录。目标成功写 `succeeded`，失败写 `failed` 并计算下次尝试时间；SMTP/短信网关超时等无法确认外部结果写 `unknown`，明确表示可能重复、不宣称一次送达。
+- 重投时只处理未 `succeeded` 且已到下次尝试时间的目标。成功的订阅不再被其他订阅的失败带动重发；没有到期目标但仍有未完成目标时，消费返回错误以保持 MQ 消息未确认，避免提前 ACK 丢失事件。
+- Webhook 继续以 HMAC-SHA256 签名，并新增 `X-IAM-Event-ID`；`X-IAM-Delivery` 为 `<subscription-id>:<event-id>`。接收方必须按该键显式去重，因为外部投递仍是至少一次语义。
+
+## 4. 配置
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `AUDIT_CHECKPOINT_KEY` | 空（关闭签名检查点） | Base64 编码的 HMAC 密钥，只从受限配置读取 |
+| `AUDIT_CHECKPOINT_FILE` | 空 | worker 关闭时导出 signed checkpoints 的 0600 文件路径 |
+| `WEBHOOK_ATTEMPTS` | 3 | 单次消费内 Webhook HTTP 重试次数 |
+| `WEBHOOK_BACKOFF_MS` | 200 | Webhook 单次重试的退避基数 |
+
+F1 的 outbox/relay、MQ 重试与 DLQ 配置保持不变；F2 不把这些当作外部 Webhook 或 SMTP 的投递成功证明。
+
+## 5. 明确边界
+
+- 通知外部系统（SMTP/短信）不保证幂等；本地 `unknown` 记录只说明结果未知，不把本地投递记录包装成绝对一次发送。
+- 本批未接入真实 SMTP/短信网关、真实浏览器、真实外部 IdP、Kafka broker、MySQL 业务 profile 或最终部署；Kafka 仍是 F1 的适配器级验证。
+- 检查点不是外部公证或归档服务；密钥与数据库同时失陷时不能检测重写。完整运营检查点与最终部署属 G。

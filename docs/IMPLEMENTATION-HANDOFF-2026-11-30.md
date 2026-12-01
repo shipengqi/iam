@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 E1 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，契约/证据/续接为 `c510a47`、`7e3ceda`；E1 业务/测试/真库修正提交为 `7e5b115`、`33c5c78`、`3e256b2`、`a7d008f`、`d892b78`、`a7983b5`，本轮契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
+**当前状态（2026-12-01 F2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，契约/证据/续接为 `c510a47`、`7e3ceda`；E1 业务/测试/真库修正提交为 `7e5b115`、`33c5c78`、`3e256b2`、`a7d008f`、`d892b78`、`a7983b5`，本轮契约/证据/续接另行提交；F1 提交 `2178db2`～`503db16`、文档 `572a8d5`；F2 提交 `9d94cdc`、`d35b705`、`dca3b20`、`837f193`、`3889a3a`、`0ac2e92`、`8a2e538`。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交；本轮另有 `.gitignore` 中 `graft/` 忽略规则的未提交改动，非 F2 业务内容，未纳入 F2 提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -477,4 +477,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：早期出现 relay 全局统计/跨租户抢占干扰、旧队列参数冲突、重试 TTL 变更冲突、缺 B1_REDIS_ADDR 导致旧真库用例失败、审计夹具未清理；均逐项修正/清理并复跑，最终指定矩阵无跳过。Kafka 无真实 broker，仅注入 writer/reader 适配器级验证；真实浏览器/IdP/MySQL 业务 profile/多副本完整权限矩阵与最终部署非本批范围。
 新增决策及理由：生产审计事实先持久再交付凭据，写入失败返回 503，不把未落事实的成功返回调用方；relay 租约与稳定事件 ID 支持多 worker 与重复投递，确认后才标记发布；重试队列名纳入 TTL 以兼容配置变化；每实例 exclusive 提示队列不复用工作竞争语义，丢失提示由权威版本恢复。
 下一批与第一条动作：F2。先读专题 05 §6/§8.3 与 ADR-0011，从消费收据同事务、审计链头/序号并发线性、通知/Webhook 独立投递记录与可信检查点开始；沿用 F1 的 outbox/relay 与确认边界，不把审计哈希当作防数据库重写，不把 Back-Channel 重试当作 Webhook 独立投递已验收。
+~~~
+
+
+**当前续接点（2026-12-01 15:36 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 F2 指定实施与验收；本机自 15:07 起。
+本机分支与提交，未提交修改：implementation/2026-11-30；接手 572a8d5，业务/测试提交 9d94cdc、d35b705、dca3b20、837f193、3889a3a、0ac2e92、8a2e538；本条续接、契约与证据另行提交。未跟踪工具项原样保留；另有非 F2 的 .gitignore graft/ 忽略规则未提交，未纳入本批，未推送。
+远端同步/文件摘要，已构建二进制：最终 18 个变更文件先按 572a8d5 核对远端无独立改动，后逐项 SHA-256 一致；后续修正文件分别按 18/3/4/3/2 文件同步核对，mismatches 均为 0。备份 /opt/iam-dev/backups/F2-20261201/（原源码、三旧二进制、PG iam/iam_verify 与 MySQL iam_c4_migration dump、0600 配置）。iam-dev build 退出码 0；最终摘要见 /opt/iam-dev/logs/implementation/F2-20261201/binaries-final.sha256。
+本批问题/用例编号与完成范围：ADR-0011；专题 05 / N08 的 F2 边界。consumer_receipts 与审计行/链头同事务，冲突 ID 隔离且不再触发外部副作用；audit_chain_heads 按租户锁定并分配单调序号，AuditChain.Verify 可线性重验，HMAC 签名检查点可导出；delivery_records 用 event_id+kind+target_key 独立记录通知/Webhook，成功目标不因其他目标失败重发，未到期重投保持 MQ 未确认，SMTP/短信超时为 unknown。契约见 docs/reviews/2026-11-30/F2-DELIVERY-RECEIPT-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test、make lint、git diff --check 通过；远端 /tmp/f2-verify.sh 最终 F2_VERIFY_FAIL=0、go_full_exit=0，PG iam_verify 与 MySQL iam_c4_migration 各两次通过三组 F2 用例、worker/F1 回归与 MQ 适配器，pg_f2_residual=0；/tmp/f2-prod.sh 最终 F2_PROD_FAIL=0，正式 auth+worker 上 F1 登录审计回归 PASS，F2 正式进程用例两次 PASS（ok_hits=1、fail_hits=2、chain_sequence=1），签名检查点文件 2551 字节，端口释放。证据见 docs/reviews/2026-11-30/evidence/F2-verification.md，原始日志在 /opt/iam-dev/logs/implementation/F2-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：新增 000023_f2_delivery_receipts；PG iam、iam_verify 各 22 条，MySQL iam_c4_migration 23 条；PG down→up 通过，MySQL 首次失败日志保留后修复条件 DDL 并 down→up 通过。PG 原缺 000013 未补造，MySQL 业务 profile 仍未接线。F2 夹具与 Redis/RabbitMQ 测试状态已清理。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；正式 auth/worker 由脚本 TERM 退出，8080/18090 已释放，admin 未运行；无故障开关。检查点密钥保留在 /opt/iam-dev/config/f2-checkpoint-key（0600），未上传、未打印。
+失败/跳过及原因：三轮真库/生产失败依次暴露冲突收据计数、Webhook 状态未随错误变化、nil 详情重算、未到期投递被提前 ACK、检查点时间戳精度、测试预期错误、MySQL 非幂等 down/歧义列、迟到删除租户与重复检查点导出；均保留原始日志并修正复跑，指定矩阵最终无跳过。完整套件两次单独失败于既有 TestE2BackchannelRealRedis 的 active=1 时序断言，三次隔离重跑及完整套件复跑通过；验证脚本仅在其为唯一失败时保留首轮日志并重试一次。真实 SMTP/第三方接收端、Kafka broker、真实浏览器/IdP、MySQL 业务 profile 与最终部署非本批范围。
+新增决策及理由：同一 event_id 同内容确认、不同内容隔离 conflict，不以唯一约束冲突作为无限重试；每租户链头作为审计序列唯一互斥点，链头/日志/收据同事务，兼容旧行两种详情序列化；外部目标按独立收据重试，成功目标不重发，未到期重投不 ACK；签名检查点用数据库外密钥，哈希链只证明给定链头下的一致性，不冒充防数据库重写。
+下一批与第一条动作：G。先读专题 06，从完整外部 profile、TLS/CORS/Cookie、真实浏览器与独立进程的最终能力矩阵开始；沿用 F1 的 outbox/confirm 与 F2 的收据/链/投递边界，不把 F2 的本地 HTTP Webhook 与模拟检查点当作真实第三方或外部归档验收。
 ~~~
