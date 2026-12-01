@@ -289,7 +289,7 @@ func (q *RabbitMQQueue) declareRetryQueues(topic string) {
 	delays := append([]time.Duration(nil), q.retryDelays...)
 	q.mu.Unlock()
 	for i, delay := range delays {
-		name := retryQueueName(topic, i)
+		name := retryQueueName(topic, i, delay)
 		_, err := q.ch.QueueDeclare(name, true, false, false, false, amqp.Table{
 			"x-message-ttl":             int64(delay / time.Millisecond),
 			"x-dead-letter-exchange":    rabbitExchange,
@@ -302,8 +302,10 @@ func (q *RabbitMQQueue) declareRetryQueues(topic string) {
 	}
 }
 
-func retryQueueName(topic string, attempt int) string {
-	return fmt.Sprintf("iam:%s:retry:%d", topic, attempt)
+// retryQueueName embeds the TTL so changing the configured backoff creates a
+// new queue instead of colliding with an existing queue's immutable arguments.
+func retryQueueName(topic string, attempt int, delay time.Duration) string {
+	return fmt.Sprintf("iam:%s:retry:%d-%dms", topic, attempt, delay/time.Millisecond)
 }
 
 func (q *RabbitMQQueue) consume(ctx context.Context, deliveries <-chan amqp.Delivery, topic string, handler Handler, retry bool) {
@@ -345,8 +347,9 @@ func (q *RabbitMQQueue) consume(ctx context.Context, deliveries <-chan amqp.Deli
 func (q *RabbitMQQueue) dispose(ctx context.Context, delivery amqp.Delivery, topic, reason, detail string) {
 	attempt := retryAttempt(delivery.Headers) + 1
 	q.mu.Lock()
-	max := len(q.retryDelays)
+	delays := append([]time.Duration(nil), q.retryDelays...)
 	q.mu.Unlock()
+	max := len(delays)
 	headers := amqp.Table{}
 	for k, v := range delivery.Headers {
 		headers[k] = v
@@ -360,7 +363,7 @@ func (q *RabbitMQQueue) dispose(ctx context.Context, delivery amqp.Delivery, top
 		Timestamp: delivery.Timestamp, Body: delivery.Body,
 	}
 	if attempt <= max {
-		key := retryQueueName(topic, attempt-1)
+		key := retryQueueName(topic, attempt-1, delays[attempt-1])
 		if err := q.ch.PublishWithContext(ctx, "", key, false, false, publishing); err == nil {
 			return
 		}
