@@ -123,7 +123,13 @@ func withSystemDB(ctx context.Context, store *db.Store, reason string, fn func(*
 // lives in the primary database, so no MQ timing is involved.
 func lockTenant(q *gorm.DB, tenantID string) error {
 	var tenant domain.Tenant
-	return q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ?", tenantID).Error
+	err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ?", tenantID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Late events may arrive after a development tenant was removed. The
+		// chain-head row locked by the caller is still the authoritative mutex.
+		return nil
+	}
+	return err
 }
 
 func ensureChainHead(q *gorm.DB, tenantID string) (AuditChainHead, error) {

@@ -137,7 +137,9 @@ func (c *AuditChain) ExportCheckpoint(ctx context.Context, tenantID string) (Aud
 		if err := q.First(&stored, "id = ?", saved.ID).Error; err != nil {
 			return err
 		}
-		if stored.HeadHash != saved.HeadHash || stored.Signature != saved.Signature {
+		// Re-exporting the same head creates a fresh signature (the timestamp
+		// is part of the signed payload); only a different head is a conflict.
+		if stored.HeadHash != saved.HeadHash {
 			return errors.New("consumer: checkpoint already exists for a different head")
 		}
 		saved = stored
