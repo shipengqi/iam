@@ -44,6 +44,7 @@ func TestC3RealDependencies(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	defer rdb.Close()
 	ctx := context.Background()
+	authCtx := oidc.WithClientAuthentication(ctx, tid, "c3-rp", "none", "")
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		t.Fatalf("redis unavailable: %v", err)
 	}
@@ -133,7 +134,7 @@ func TestC3RealDependencies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens, err := flow.Exchange(ctx, parsed.Query().Get("code"), verifier, "c3-rp", req.RedirectURI)
+		tokens, err := flow.Exchange(authCtx, parsed.Query().Get("code"), verifier, "c3-rp", req.RedirectURI)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,10 +179,10 @@ func TestC3RealDependencies(t *testing.T) {
 	if !tokenValid(phone.accessToken) {
 		t.Fatal("default logout must not affect independent session")
 	}
-	if _, err := flow.Refresh(ctx, computer.refresh); err == nil {
+	if _, err := flow.Refresh(authCtx, computer.refresh); err == nil {
 		t.Fatal("default logout must invalidate linked refresh token")
 	}
-	if _, err := flow.Refresh(ctx, phone.refresh); err != nil {
+	if _, err := flow.Refresh(authCtx, phone.refresh); err != nil {
 		t.Fatalf("independent refresh must remain usable: %v", err)
 	}
 	if generation() != 1 {
@@ -213,7 +214,7 @@ func TestC3RealDependencies(t *testing.T) {
 	callback, err := flow.Authorize(domain.WithCredentialVersion(ctx, 1), oldReq, uid)
 	if err == nil {
 		parsed, _ := url.Parse(callback)
-		if _, err = flow.Exchange(ctx, parsed.Query().Get("code"), pendingVerifier, "c3-rp", oldReq.RedirectURI); err == nil {
+		if _, err = flow.Exchange(authCtx, parsed.Query().Get("code"), pendingVerifier, "c3-rp", oldReq.RedirectURI); err == nil {
 			t.Fatal("code signed before global logout must not be exchanged")
 		}
 	}
@@ -258,14 +259,14 @@ func TestC3RealDependencies(t *testing.T) {
 	// C19：一条 family 的 refresh 重放只终止该链，其他 family 保留。
 	left := newDevice("left", generation())
 	right := newDevice("right", generation())
-	rotated, err := flow.Refresh(ctx, left.refresh)
+	rotated, err := flow.Refresh(authCtx, left.refresh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := flow.Refresh(ctx, left.refresh); err == nil {
+	if _, err := flow.Refresh(authCtx, left.refresh); err == nil {
 		t.Fatal("refresh replay must be rejected")
 	}
-	if _, err := flow.Refresh(ctx, right.refresh); err != nil {
+	if _, err := flow.Refresh(authCtx, right.refresh); err != nil {
 		t.Fatalf("other family must survive replay: %v", err)
 	}
 
