@@ -38,7 +38,11 @@ func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, or
 	if orgID != "" && !scope.Allows(orgID) {
 		return nil, ErrNotFound
 	}
-	q, err := db.QueryTenant(ctx, store)
+	spec, err := db.TenantOf(ctx, "users")
+	if err != nil {
+		return nil, err
+	}
+	q, err := store.Query(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +87,11 @@ func (r *GormMemberRepository) GetScoped(ctx context.Context, scope datascope.Sc
 	if userID == "" || (scope.Empty() && !scope.TenantWide) {
 		return nil, ErrNotFound
 	}
-	q, err := db.QueryTenant(ctx, r.store)
+	spec, err := db.TenantOf(ctx, "users")
+	if err != nil {
+		return nil, err
+	}
+	q, err := r.store.Query(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +143,11 @@ func (r *GormMemberRepository) MembershipsInScope(ctx context.Context, scope dat
 }
 
 func (r *GormMemberRepository) RolesInScope(ctx context.Context, scope datascope.Scope, userID string) ([]string, error) {
-	q, err := db.QueryTenant(ctx, r.store)
+	spec, err := db.TenantOf(ctx, "role_bindings")
+	if err != nil {
+		return nil, err
+	}
+	q, err := r.store.Query(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
