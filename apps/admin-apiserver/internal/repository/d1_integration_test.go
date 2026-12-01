@@ -69,9 +69,10 @@ func TestD1RealDependencies(t *testing.T) {
 	suspendedMember := join(uSuspended, a, domain.MembershipSuspended)
 	join(uA1, a1, domain.MembershipActive)
 
-	permUsers := domain.Permission{ID: "d1_perm_users" + tid, TenantID: tid, Code: "d1_users_get", Resource: "/api/v1/users/*", Action: "get"}
+	permUsers := domain.Permission{ID: "d1_perm_users" + tid, TenantID: tid, Code: "d1_users_all", Resource: "/api/v1/users*", Action: "*"}
+	permOrgUsers := domain.Permission{ID: "d1_perm_org_users" + tid, TenantID: tid, Code: "d1_org_users_all", Resource: "/api/v1/orgs/:id/users*", Action: "*"}
 	permBindings := domain.Permission{ID: "d1_perm_bindings" + tid, TenantID: tid, Code: "d1_bindings_get", Resource: "/api/v1/role-bindings", Action: "get"}
-	for _, p := range []domain.Permission{permUsers, permBindings} {
+	for _, p := range []domain.Permission{permUsers, permOrgUsers, permBindings} {
 		if err := rbacRepo.CreatePermission(ctx, &p); err != nil {
 			t.Fatal(err)
 		}
@@ -89,6 +90,9 @@ func TestD1RealDependencies(t *testing.T) {
 	rTenant := role("d1_tenant", domain.ScopeTenant)
 	for _, id := range []string{rExact.ID, rInherit.ID, rTenant.ID} {
 		if err := rbacRepo.GrantPermission(ctx, tid, id, permUsers.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := rbacRepo.GrantPermission(ctx, tid, id, permOrgUsers.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
