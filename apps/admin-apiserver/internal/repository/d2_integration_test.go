@@ -75,6 +75,7 @@ func TestD2RealDependencies(t *testing.T) {
 	memberA1 := newUser("d2m1")
 	memberB := newUser("d2mb")
 	self := newUser("d2sf")
+	tenantTarget := newUser("d2tt")
 	join(opOrg, a, domain.MembershipActive)
 	join(opOrg, a1, domain.MembershipActive)
 	join(memberA1, a1, domain.MembershipActive)
@@ -183,7 +184,7 @@ func TestD2RealDependencies(t *testing.T) {
 		t.Fatalf("self grant with the same catalog/scope checks was rejected: %v", err)
 	}
 	if _, err := rbacSvc.CreateBinding(tenantCtx, service.BindingInput{
-		UserID: opHR, RoleID: tenantRole.ID,
+		UserID: tenantTarget, RoleID: tenantRole.ID,
 	}); err != nil {
 		t.Fatalf("tenant-root manager could not grant a tenant role: %v", err)
 	}
