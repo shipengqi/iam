@@ -180,10 +180,12 @@ export function PermissionsPage() {
 }
 
 export function IdentityPage() {
-  const { data, origins, loading, error, retry, addProvider, saveProvider, removeProvider, testProvider, connected } = useConsole();
+  const { data, origins, loading, error, retry, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
+  const [mapping, setMapping] = useState(false);
   const [form, setForm] = useState({ key: "", name: "", type: "OIDC", callback: "" });
+  const [mappingForm, setMappingForm] = useState({ userId: "", providerKey: "corp", subject: "", email: "" });
   const selected = data.providers.find((provider) => provider.key === selectedKey) || data.providers[0] || null;
 
   return (
@@ -192,7 +194,10 @@ export function IdentityPage() {
         title="身份来源"
         subtitle="外部 IdP 联邦登录，支持 OIDC、SAML、CAS、LDAP 与社交登录"
         origin={origins.providers}
-        actions={<button className="btn primary" onClick={() => setCreating(true)}>添加身份来源</button>}
+        actions={<>
+          <button className="btn" onClick={() => setMapping(true)}>预置外部身份</button>
+          <button className="btn primary" onClick={() => setCreating(true)}>添加身份来源</button>
+        </>}
       />
       {error ? <ErrorState description={error} onRetry={retry} /> : null}
       <Panel>
@@ -245,6 +250,29 @@ export function IdentityPage() {
               {["OIDC", "SAML", "CAS", "LDAP", "微信", "支付宝", "GitHub"].map((type) => <option key={type}>{type}</option>)}
             </select></label>
             <label><span>回调地址</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
+          </form>
+        </Modal>
+      ) : null}
+
+      {mapping ? (
+        <Modal title="预置外部身份绑定" onClose={() => setMapping(false)} footer={<button className="btn primary" form="identity-mapping-form" disabled={!mappingForm.userId.trim() || !mappingForm.providerKey.trim() || !mappingForm.subject.trim()}>预置</button>}>
+          <form id="identity-mapping-form" className="form-grid" onSubmit={(event) => {
+            event.preventDefault();
+            if (!mappingForm.userId.trim() || !mappingForm.providerKey.trim() || !mappingForm.subject.trim()) return;
+            // 邮箱只是资料，不参与主体归属；真正授权由后端可信 actor + 稳定 subject 决定。
+            prebindIdentity({
+              userId: mappingForm.userId.trim(),
+              providerKey: mappingForm.providerKey.trim(),
+              subject: mappingForm.subject.trim(),
+              ...(mappingForm.email.trim() ? { email: mappingForm.email.trim() } : {}),
+            });
+            setMappingForm({ userId: "", providerKey: "corp", subject: "", email: "" });
+            setMapping(false);
+          }}>
+            <label><span>目标用户 ID</span><input value={mappingForm.userId} onChange={(event) => setMappingForm({ ...mappingForm, userId: event.target.value })} /></label>
+            <label><span>身份来源 Key</span><input value={mappingForm.providerKey} onChange={(event) => setMappingForm({ ...mappingForm, providerKey: event.target.value })} /></label>
+            <label className="full"><span>稳定 Subject</span><input value={mappingForm.subject} onChange={(event) => setMappingForm({ ...mappingForm, subject: event.target.value })} /></label>
+            <label className="full"><span>邮箱（仅资料）</span><input value={mappingForm.email} onChange={(event) => setMappingForm({ ...mappingForm, email: event.target.value })} /></label>
           </form>
         </Modal>
       ) : null}

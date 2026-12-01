@@ -39,6 +39,11 @@ function fakeApi(calls: Call[]): AdminHttpApi {
       return { token: "t_scim" };
     },
     revokeScimToken: record("revokeScimToken"),
+    createIdentityMapping: record("createIdentityMapping"),
+    logoutAll: record("logoutAll"),
+    createApp: record("createApp"),
+    updateApp: record("updateApp"),
+    deleteApp: record("deleteApp"),
   };
 }
 

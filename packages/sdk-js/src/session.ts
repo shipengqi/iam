@@ -18,6 +18,8 @@ export interface TokenSnapshot {
   idToken?: string;
   /** 绝对过期时间（epoch ms）。 */
   expiresAt: number;
+  /** 同一次刷新的稳定关联 ID；网络失败重试必须沿用，成功后清除。 */
+  refreshRequestID?: string;
 }
 
 /** app 注入的存储适配：console 用 localStorage，其他 app 可用内存/安全存储。 */
@@ -53,6 +55,11 @@ export function mergeTokenSet(previous: TokenSnapshot | null, tokens: TokenSet, 
 /** 刷新时「凭证彻底失效」类错误：清本地 + 跳登录。
  * 不含 FORBIDDEN（403 是权限不足，刷新 token 也无济于事）与 STATE_UNAVAILABLE
  * （503 是服务故障，保留本地状态可重试）。 */
+function newRequestID(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 function isCredentialError(error: unknown): boolean {
   return error instanceof IAMError &&
     (error.code === "UNAUTHORIZED" || error.code === "INVALID_GRANT");
@@ -96,20 +103,28 @@ export class TokenSession {
   }
 
   private async doRefresh(): Promise<TokenSnapshot> {
-    const current = this.store.read();
+    let current = this.store.read();
     if (!current?.refreshToken) {
       this.expire();
       throw new IAMError("no refresh token in session", "UNAUTHORIZED");
     }
+    // 先持久化 request_id：响应丢失后的重试必须带同一个 ID，才能命中服务端
+    // 30 秒提交结果回取，而不是用已消费的 refresh token 再轮换一次。
+    const requestID = current.refreshRequestID ?? newRequestID();
+    if (!current.refreshRequestID) {
+      this.store.write({ ...current, refreshRequestID: requestID });
+      current = { ...current, refreshRequestID: requestID };
+    }
     let tokens: TokenSet;
     try {
-      tokens = await this.client.refreshToken(current.refreshToken);
+      tokens = await this.client.refreshToken(current.refreshToken, requestID);
     } catch (err) {
-      // 503 / 网络故障：保留本地 token，不触发重登——稍后重试仍可能恢复。
+      // 503 / 网络故障：保留本地 token 与 request_id，不触发重登——稍后重试仍可恢复。
       if (isCredentialError(err)) this.expire();
       throw err;
     }
     const next = mergeTokenSet(current, tokens, Date.now());
+    next.refreshRequestID = undefined;
     if (!next.refreshToken) {
       // 服务端未返回新 refresh token：轮换链已断，明确失效而非静默续用旧值。
       this.expire();

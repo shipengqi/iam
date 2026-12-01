@@ -57,6 +57,10 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     },
     verifyMfa: async (code, challengeToken) =>
       resolve<MfaVerifyResult>("verifyMfa", { ok: true }, [code, challengeToken ?? ""]),
+    mfaEnroll: (challengeToken) => resolve("mfaEnroll", {
+      secret: "JBSWY3DPEHPK3PXP", provision_uri: "otpauth://totp/test", recovery_codes: ["AAAA-BBBB"],
+    }, [challengeToken]),
+    mfaConfirm: (code, challengeToken) => resolve("mfaConfirm", {}, [code, challengeToken]),
     authorizeURL: () => resolve<string>("authorizeURL", "https://id.test/oauth2/authorize?pkce=1", []),
     webAuthnLoginBegin: (identifier) => resolve("webAuthnLoginBegin", { session_id: "s_login", options: { challenge: "c" } }, [identifier]),
     webAuthnLoginFinish: async (sessionID, credential) => {

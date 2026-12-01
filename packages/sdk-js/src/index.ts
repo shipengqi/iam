@@ -70,6 +70,14 @@ export interface MfaEnrollment {
   recovery_codes: string[];
 }
 
+/** login / ssoLogin 成功交付；SSO 关闭时服务端返回一次性授权 URL。 */
+export interface LoginDelivery {
+  user_id: string;
+  expires_at?: string;
+  authorization_url?: string;
+  expires_in?: number;
+}
+
 /** 集中鉴权决策结果（auth-service 为唯一决策点）。 */
 export interface IntrospectDecision {
   allowed: boolean;
@@ -168,7 +176,9 @@ export class IAMClient {
     identifier: string;
     password: string;
     captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
-  }): Promise<{ user_id: string }> {
+    /** SSO 关闭时的一次性授权绑定；必须与随后 /authorize 参数逐项一致。 */
+    authorization?: Record<string, unknown>;
+  }): Promise<LoginDelivery> {
     return this.request("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({
@@ -179,6 +189,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
   }
@@ -187,7 +198,8 @@ export class IAMClient {
     identifier: string;
     password: string;
     captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
-  }): Promise<{ user_id: string }> {
+    authorization?: Record<string, unknown>;
+  }): Promise<LoginDelivery> {
     // 与非 SSO login 完全一致：风控阈值命中后服务端要求 captcha，
     // SSO 分支若丢弃验证码会让用户输错几次密码后永久无法登录。
     return this.request("/api/v1/sso/login", {
@@ -200,6 +212,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
   }
@@ -229,8 +242,18 @@ export class IAMClient {
     });
   }
 
-  enrollMfa(): Promise<MfaEnrollment> {
-    return this.request("/api/v1/auth/mfa/enroll", { method: "POST", body: JSON.stringify({}) });
+  enrollMfa(mfaToken?: string): Promise<MfaEnrollment> {
+    return this.request("/api/v1/auth/mfa/enroll", {
+      method: "POST",
+      body: JSON.stringify({ ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
+    });
+  }
+
+  confirmMfa(code: string, mfaToken?: string): Promise<LoginDelivery> {
+    return this.request("/api/v1/auth/mfa/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code, ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
+    });
   }
 
   webAuthnRegisterBegin(): Promise<WebAuthnCeremony> {
@@ -305,7 +328,7 @@ export class IAMClient {
   }
 
   /** 用 refresh token 轮换新 token（RFC 6749 refresh_token grant）。 */
-  async refreshToken(refreshToken: string): Promise<TokenSet> {
+  async refreshToken(refreshToken: string, requestID?: string): Promise<TokenSet> {
     if (!refreshToken) {
       return Promise.reject(new IAMError("refresh token is required", "VALIDATION_ERROR"));
     }
@@ -314,6 +337,8 @@ export class IAMClient {
       refresh_token: refreshToken,
       client_id: this.clientID,
     });
+    // 同一次刷新的重试必须保留原 request_id；参数指纹一致才能回取已提交结果。
+    if (requestID) body.set("request_id", requestID);
     const tokens = await requestOAuth<TokenSet>({
       url: `${this.issuer}/oauth2/token`,
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },

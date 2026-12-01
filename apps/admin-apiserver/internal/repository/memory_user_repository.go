@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -67,6 +68,20 @@ func (r *MemoryUserRepository) Create(ctx context.Context, u *domain.User) error
 	}
 	r.order = append(r.order, u.ID)
 	return nil
+}
+
+// CreateWithOrgs 保持单测仓储与 Gorm 仓储同形；真实事务语义只在 Gorm 实现中。
+func (r *MemoryUserRepository) CreateWithOrgs(ctx context.Context, u *domain.User,
+	bindings []domain.UserOrg, _ json.RawMessage) (*domain.User, error) {
+	if err := r.Create(ctx, u); err != nil {
+		return nil, err
+	}
+	if len(bindings) > 0 {
+		if err := r.SetOrgs(ctx, u.ID, bindings); err != nil {
+			return nil, err
+		}
+	}
+	return r.GetByID(ctx, u.ID)
 }
 
 func (r *MemoryUserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {

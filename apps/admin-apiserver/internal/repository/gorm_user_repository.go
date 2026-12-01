@@ -2,12 +2,13 @@ package repository
 
 import (
 	"context"
-	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"encoding/json"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -31,9 +32,58 @@ func (r *GormUserRepository) Create(ctx context.Context, u *domain.User) error {
 		if err != nil {
 			return err
 		}
-		return s.Create(u).Error
-
+		return duplicateError(s.Create(u).Error)
 	})
+}
+
+// CreateWithOrgs 是 E1 建号+分配的唯一提交边界：账号、组织校验、成员行、
+// 权威版本与 outbox 在同一主库事务内完成；失败回滚，不留半成品账号。
+func (r *GormUserRepository) CreateWithOrgs(ctx context.Context, u *domain.User,
+	bindings []domain.UserOrg, input json.RawMessage) (*domain.User, error) {
+	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
+		return nil, err
+	}
+	if len(input) == 0 {
+		input = json.RawMessage("{}")
+	}
+	affected := []string{u.ID}
+	for _, b := range bindings {
+		affected = append(affected, b.OrgID)
+	}
+	result, err := uow.New(r.store).Execute(ctx, uow.Request{
+		Action:      "user.create_with_orgs",
+		Affected:    affected,
+		OperationID: uow.OperationID(ctx),
+		Input:       input,
+	}, func(txctx context.Context) (json.RawMessage, error) {
+		s, err := r.scoped(txctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := duplicateError(s.Create(u).Error); err != nil {
+			return nil, err
+		}
+		if len(bindings) > 0 {
+			// 组织存在性与生命周期在事务内复核；嵌套 UoW 走同一事务的 savepoint，
+			// 不允许「先建号、后 404」的分离状态。
+			if err := membership.New(r.store).Replace(txctx, u.ID, bindings); err != nil {
+				return nil, err
+			}
+		}
+		stored, err := r.GetByID(txctx, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(stored)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out domain.User
+	if err := json.Unmarshal(result.Value, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (r *GormUserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {

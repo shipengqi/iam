@@ -1,0 +1,403 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// AppService 管理运行时 OIDC 客户端登记。所有策略在此集中校验，避免后台
+// 保存了 C1 执行链路根本不执行的配置；写操作经仓储事务递增权威版本。
+type AppService struct{ repo repository.AppRepository }
+
+func NewAppService(repo repository.AppRepository) *AppService { return &AppService{repo: repo} }
+
+type AppPolicy struct {
+	Name                    string
+	ClientID                string
+	ClientType              string
+	TokenEndpointAuthMethod string
+	Status                  string
+	SecretHash              string
+	RedirectURIs            []string
+	PostLogoutRedirectURIs  []string
+	GrantTypes              []string
+	Scopes                  []string
+	ResourceAudiences       []string
+	AllowedOrigins          []string
+}
+
+type AppCreateInput struct {
+	Name                    string   `json:"name"`
+	ClientID                string   `json:"client_id"`
+	ClientType              string   `json:"client_type,omitempty"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris,omitempty"`
+	GrantTypes              []string `json:"grant_types,omitempty"`
+	Scopes                  []string `json:"scopes,omitempty"`
+	ResourceAudiences       []string `json:"resource_audiences,omitempty"`
+	AllowedOrigins          []string `json:"allowed_origins,omitempty"`
+	Status                  string   `json:"status,omitempty"`
+}
+
+type AppUpdateInput struct {
+	Name                    string   `json:"name,omitempty"`
+	ClientType              string   `json:"client_type,omitempty"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
+	Status                  string   `json:"status,omitempty"`
+	RedirectURIs            []string `json:"redirect_uris,omitempty"`
+	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris,omitempty"`
+	GrantTypes              []string `json:"grant_types,omitempty"`
+	Scopes                  []string `json:"scopes,omitempty"`
+	ResourceAudiences       []string `json:"resource_audiences,omitempty"`
+	AllowedOrigins          []string `json:"allowed_origins,omitempty"`
+}
+
+var (
+	clientIDRe = regexp.MustCompile(`^[A-Za-z0-9._~-]{3,128}$`)
+	// 应用注册权限只能登记业务资源；管理 API audience 由租户/平台权限另行维护。
+	allowedResources = map[string]bool{"iam-userinfo": true}
+	allowedScopes    = map[string]bool{"openid": true, "profile": true, "email": true, "phone": true}
+	allowedGrants    = map[string]bool{"authorization_code": true, "refresh_token": true}
+)
+
+func invalidApp(message string) error {
+	return response.NewAPIError(response.CodeValidation, message, nil)
+}
+
+// validRedirect 与 C1 oidc.ValidRedirect 规则一致：精确、无通配符/片段、
+// 仅 https 或明确登记的本地回环 http。重复实现是为了不跨服务 internal 包。
+func validRedirect(uri string) bool {
+	u, err := url.Parse(uri)
+	return err == nil && u.IsAbs() && u.Host != "" && u.User == nil && u.Fragment == "" &&
+		!strings.Contains(uri, "*") &&
+		(u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")))
+}
+
+func checkRedirects(label string, values []string) error {
+	for _, value := range values {
+		if !validRedirect(value) {
+			return invalidApp(label + " must be an exact https or loopback URI without wildcard or fragment")
+		}
+	}
+	return nil
+}
+
+func checkList(label string, values []string, allowed map[string]bool) error {
+	for _, value := range values {
+		if !allowed[value] {
+			return invalidApp(label + " is not registered: " + value)
+		}
+	}
+	return nil
+}
+
+func containsString(values []string, value string) bool {
+	for _, item := range values {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateAppPolicy 返回可以直接落库的策略与一次性明文 secret（public 为空）。
+func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
+	var out AppPolicy
+	in.Name = strings.TrimSpace(in.Name)
+	in.ClientID = strings.TrimSpace(in.ClientID)
+	if in.Name == "" || !clientIDRe.MatchString(in.ClientID) {
+		return out, invalidApp("name and client_id are required")
+	}
+	out.Name, out.ClientID = in.Name, in.ClientID
+
+	out.ClientType = in.ClientType
+	if out.ClientType == "" {
+		out.ClientType = "public"
+	}
+	if out.ClientType != "public" && out.ClientType != "confidential" {
+		return out, invalidApp("client_type must be public or confidential")
+	}
+	out.TokenEndpointAuthMethod = in.TokenEndpointAuthMethod
+	if out.TokenEndpointAuthMethod == "" {
+		if out.ClientType == "confidential" {
+			out.TokenEndpointAuthMethod = "client_secret_basic"
+		} else {
+			out.TokenEndpointAuthMethod = "none"
+		}
+	}
+	if out.ClientType == "public" && out.TokenEndpointAuthMethod != "none" ||
+		out.ClientType == "confidential" && out.TokenEndpointAuthMethod != "client_secret_basic" {
+		return out, invalidApp("client_type and token_endpoint_auth_method do not match")
+	}
+
+	out.RedirectURIs = append([]string(nil), in.RedirectURIs...)
+	if len(out.RedirectURIs) == 0 {
+		return out, invalidApp("at least one redirect_uri is required")
+	}
+	if err := checkRedirects("redirect_uri", out.RedirectURIs); err != nil {
+		return out, err
+	}
+	out.PostLogoutRedirectURIs = append([]string(nil), in.PostLogoutRedirectURIs...)
+	if err := checkRedirects("post_logout_redirect_uri", out.PostLogoutRedirectURIs); err != nil {
+		return out, err
+	}
+
+	out.GrantTypes = append([]string(nil), in.GrantTypes...)
+	if len(out.GrantTypes) == 0 {
+		out.GrantTypes = []string{"authorization_code", "refresh_token"}
+	}
+	if !containsString(out.GrantTypes, "authorization_code") {
+		return out, invalidApp("authorization_code grant is required")
+	}
+	if err := checkList("grant_type", out.GrantTypes, allowedGrants); err != nil {
+		return out, err
+	}
+
+	out.Scopes = append([]string(nil), in.Scopes...)
+	if len(out.Scopes) == 0 {
+		out.Scopes = []string{"openid", "profile"}
+	}
+	if err := checkList("scope", out.Scopes, allowedScopes); err != nil {
+		return out, err
+	}
+
+	out.ResourceAudiences = append([]string(nil), in.ResourceAudiences...)
+	if len(out.ResourceAudiences) == 0 {
+		out.ResourceAudiences = []string{"iam-userinfo"}
+	}
+	for _, resource := range out.ResourceAudiences {
+		lower := strings.ToLower(resource)
+		if strings.Contains(lower, "admin") {
+			return out, invalidApp("management audience requires separate authorization: " + resource)
+		}
+	}
+	if err := checkList("resource", out.ResourceAudiences, allowedResources); err != nil {
+		return out, err
+	}
+
+	out.AllowedOrigins = append([]string(nil), in.AllowedOrigins...)
+	out.Status = in.Status
+	if out.Status == "" {
+		out.Status = "active"
+	}
+	if out.Status != "active" && out.Status != "disabled" {
+		return out, invalidApp("status must be active or disabled")
+	}
+
+	// 明文 secret 只在 Create/RotateSecret 中生成；策略校验函数保持纯校验，
+	// 不提前制造永远不会交付给调用方的凭据。
+	return out, nil
+}
+
+// Create 返回一次性明文 secret（仅 confidential），之后只能轮换、不能读回。
+func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *domain.App, error) {
+	policy, err := ValidateAppPolicy(in)
+	if err != nil {
+		return "", nil, err
+	}
+	if s.repo == nil {
+		return "", nil, errors.New("app repository is not configured")
+	}
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	secret := ""
+	if policy.ClientType == "confidential" {
+		secret = in.ClientID + "." + NewSecretToken(24)
+		hash, err := bcrypt.GenerateFromPassword([]byte(secret), 12)
+		if err != nil {
+			return "", nil, err
+		}
+		policy.SecretHash = string(hash)
+	}
+	now := time.Now().UTC()
+	app := &domain.App{
+		ID:                      newID("app"),
+		TenantID:                tenantID,
+		ClientID:                policy.ClientID,
+		Name:                    policy.Name,
+		ClientType:              policy.ClientType,
+		TokenEndpointAuthMethod: policy.TokenEndpointAuthMethod,
+		SecretHash:              policy.SecretHash,
+		Status:                  policy.Status,
+		CreatedAt:               now,
+		UpdatedAt:               now,
+	}
+	if app.RedirectURIs, err = marshalList(policy.RedirectURIs); err != nil {
+		return "", nil, err
+	}
+	if app.PostLogoutRedirectURIs, err = marshalList(policy.PostLogoutRedirectURIs); err != nil {
+		return "", nil, err
+	}
+	if app.GrantTypes, err = marshalList(policy.GrantTypes); err != nil {
+		return "", nil, err
+	}
+	if app.Scopes, err = marshalList(policy.Scopes); err != nil {
+		return "", nil, err
+	}
+	if app.ResourceAudiences, err = marshalList(policy.ResourceAudiences); err != nil {
+		return "", nil, err
+	}
+	if app.AllowedOrigins, err = marshalList(policy.AllowedOrigins); err != nil {
+		return "", nil, err
+	}
+	if err := s.repo.Create(ctx, app); err != nil {
+		if errors.Is(err, repository.ErrDuplicateCode) {
+			return "", nil, response.NewAPIError(response.CodeConflict, "client_id already exists", nil)
+		}
+		return "", nil, err
+	}
+	return secret, app, nil
+}
+
+func marshalList(values []string) (string, error) {
+	if values == nil {
+		values = []string{}
+	}
+	data, err := json.Marshal(values)
+	return string(data), err
+}
+
+func unmarshalList(raw string) ([]string, error) {
+	var values []string
+	if raw == "" {
+		return []string{}, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func (s *AppService) List(ctx context.Context) ([]domain.App, error) {
+	return s.repo.List(ctx)
+}
+
+func (s *AppService) Get(ctx context.Context, id string) (*domain.App, error) {
+	app, err := s.repo.GetByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, response.NewAPIError(response.CodeNotFound, "app not found", nil)
+	}
+	return app, err
+}
+
+// Update 只改显式提交的字段；任何策略变更都走同一校验，再整体写回。
+func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (*domain.App, error) {
+	app, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := ValidateAppPolicy(AppCreateInput{
+		Name:                    firstOf(in.Name, app.Name),
+		ClientID:                app.ClientID,
+		ClientType:              firstOf(in.ClientType, app.ClientType),
+		TokenEndpointAuthMethod: firstOf(in.TokenEndpointAuthMethod, app.TokenEndpointAuthMethod),
+		Status:                  firstOf(in.Status, app.Status),
+		RedirectURIs:            orList(in.RedirectURIs, app.RedirectURIs),
+		PostLogoutRedirectURIs:  orList(in.PostLogoutRedirectURIs, app.PostLogoutRedirectURIs),
+		GrantTypes:              orList(in.GrantTypes, app.GrantTypes),
+		Scopes:                  orList(in.Scopes, app.Scopes),
+		ResourceAudiences:       orList(in.ResourceAudiences, app.ResourceAudiences),
+		AllowedOrigins:          orList(in.AllowedOrigins, app.AllowedOrigins),
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 类型切换必须轮换凭据：public 不能继承 confidential 的 secret。
+	if policy.ClientType == "public" {
+		policy.SecretHash = ""
+	} else if app.ClientType == "public" {
+		secret := app.ClientID + "." + NewSecretToken(24)
+		hash, err := bcrypt.GenerateFromPassword([]byte(secret), 12)
+		if err != nil {
+			return nil, err
+		}
+		policy.SecretHash = string(hash)
+	} else {
+		policy.SecretHash = app.SecretHash
+	}
+	app.Name, app.ClientType, app.TokenEndpointAuthMethod = policy.Name, policy.ClientType, policy.TokenEndpointAuthMethod
+	app.Status, app.SecretHash, app.UpdatedAt = policy.Status, policy.SecretHash, time.Now().UTC()
+	if app.RedirectURIs, err = marshalList(policy.RedirectURIs); err != nil {
+		return nil, err
+	}
+	if app.PostLogoutRedirectURIs, err = marshalList(policy.PostLogoutRedirectURIs); err != nil {
+		return nil, err
+	}
+	if app.GrantTypes, err = marshalList(policy.GrantTypes); err != nil {
+		return nil, err
+	}
+	if app.Scopes, err = marshalList(policy.Scopes); err != nil {
+		return nil, err
+	}
+	if app.ResourceAudiences, err = marshalList(policy.ResourceAudiences); err != nil {
+		return nil, err
+	}
+	if app.AllowedOrigins, err = marshalList(policy.AllowedOrigins); err != nil {
+		return nil, err
+	}
+	if err := s.repo.Update(ctx, app); err != nil {
+		return nil, err
+	}
+	return app, nil
+}
+
+func (s *AppService) Delete(ctx context.Context, id string) error {
+	return s.repo.Delete(ctx, id)
+}
+
+// RotateSecret 返回新的明文 secret；public 客户端没有 secret，显式拒绝。
+func (s *AppService) RotateSecret(ctx context.Context, id string) (string, error) {
+	app, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if app.ClientType != "confidential" {
+		return "", invalidApp("public client has no secret to rotate")
+	}
+	secret := app.ClientID + "." + NewSecretToken(24)
+	hash, err := bcrypt.GenerateFromPassword([]byte(secret), 12)
+	if err != nil {
+		return "", err
+	}
+	app.SecretHash = string(hash)
+	app.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, app); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+func firstOf(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// nil 表示本次未提交该字段；显式空数组表示清空（重定向等必填集合会被校验拒绝）。
+func orList(in []string, fallback string) []string {
+	if in != nil {
+		return in
+	}
+	values, err := unmarshalList(fallback)
+	if err != nil {
+		return []string{}
+	}
+	return values
+}

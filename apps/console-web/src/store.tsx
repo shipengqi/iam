@@ -102,11 +102,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     // 故先并行拉基础集合，再拉 bindings → roles。每步失败都保留 demo，不冒充真实。
     Promise.allSettled([
       api.loadOrgs(), api.loadUsers(), api.loadPermissions(),
-      api.loadProviders(), api.loadScimTokens(), api.loadOverview(),
+      api.loadProviders(), api.loadScimTokens(), api.loadOverview(), api.loadApps(),
     ])
       .then(async (results) => {
         if (cancelled) return;
-        const [orgs, users, permissions, providers, tokens, overview] = results;
+        const [orgs, users, permissions, providers, tokens, overview, apps] = results;
         const liveOrgs = orgs.status === "fulfilled" ? orgs.value : [];
         const liveUsers = users.status === "fulfilled" ? users.value : [];
         const livePerms = permissions.status === "fulfilled" ? permissions.value : [];
@@ -124,6 +124,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           orgs: orgs.status === "fulfilled" ? orgs.value : current.orgs,
           users: users.status === "fulfilled" ? users.value : current.users,
           providers: providers.status === "fulfilled" ? providers.value : current.providers,
+          apps: apps.status === "fulfilled" ? apps.value : current.apps,
           scimTokens: tokens.status === "fulfilled" ? tokens.value : current.scimTokens,
           permissions: permissions.status === "fulfilled" ? permissions.value : current.permissions,
           roles: roles.status === "fulfilled" ? roles.value : current.roles,
@@ -140,7 +141,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         // 判定收在 resolveOrigins：失败时保留上一次来源（首次即 demo），
         // 绝不让演示数据冒充真实，也不把上一次真实数据误标成 demo。
         setOrigins((current) => resolveOrigins(current, {
-          orgs, users, providers, scimTokens: tokens, permissions, roles,
+          orgs, users, providers, scimTokens: tokens, permissions, roles, apps,
         }));
         const failed = [...results, roles].filter((result) => result.status === "rejected");
         if (failed.length) {

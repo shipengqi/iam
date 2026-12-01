@@ -13,6 +13,7 @@ export interface AdminHttpApi {
   deleteUser(id: string): Promise<unknown>;
   setUserOrgs(id: string, orgIds: string[]): Promise<unknown>;
   resetUserPassword(id: string, newPassword: string): Promise<unknown>;
+  logoutAll(id: string): Promise<unknown>;
   createRole(input: { name: string; scope: string }): Promise<unknown>;
   grantPermission(roleID: string, permissionID: string): Promise<unknown>;
   createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }): Promise<unknown>;
@@ -24,6 +25,15 @@ export interface AdminHttpApi {
   deleteProvider(key: string): Promise<unknown>;
   createScimToken(name: string): Promise<{ token: string }>;
   revokeScimToken(id: string): Promise<unknown>;
+  createIdentityMapping(input: {
+    userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean;
+  }): Promise<unknown>;
+  createApp(input: {
+    name: string; clientID: string; clientType?: string; tokenEndpointAuthMethod?: string;
+    redirectURIs: string[]; status?: string;
+  }): Promise<unknown>;
+  updateApp(id: string, patch: { status?: string; name?: string }): Promise<unknown>;
+  deleteApp(id: string): Promise<unknown>;
 }
 
 /**
@@ -52,11 +62,14 @@ export function createHttpWritePort(
             orgIds: spec.params.orgIds,
           });
         case "USER_STATUS":
-          return api.setUserStatus(spec.params.id, spec.params.status);
+          // 账号领域状态是 active/suspended；disabled 只是 UI 词汇。
+          return api.setUserStatus(spec.params.id, spec.params.status === "disabled" ? "suspended" : "active");
         case "USER_DELETE":
           return api.deleteUser(spec.params.id);
         case "USER_PASSWORD_RESET":
           return api.resetUserPassword(spec.params.id, spec.params.newPassword);
+        case "USER_FORCE_LOGOUT":
+          return api.logoutAll(spec.params.id);
         case "USER_ORGS_UPDATE":
           return api.setUserOrgs(spec.params.id, spec.params.orgIds);
         case "ROLE_CREATE":
@@ -93,10 +106,25 @@ export function createHttpWritePort(
           });
         case "IDP_DELETE":
           return api.deleteProvider(spec.params.key);
+        case "IDENTITY_MAPPING_PREBIND":
+          return api.createIdentityMapping(spec.params);
         case "SCIM_TOKEN_CREATE":
           return api.createScimToken(spec.params.name);
         case "SCIM_TOKEN_REVOKE":
           return api.revokeScimToken(spec.params.id);
+        case "APP_CREATE":
+          return api.createApp({
+            name: spec.params.name,
+            clientID: spec.params.clientId,
+            clientType: spec.params.clientType ?? "public",
+            tokenEndpointAuthMethod: spec.params.tokenEndpointAuthMethod ?? "none",
+            redirectURIs: spec.params.redirectURIs?.length ? spec.params.redirectURIs : [spec.params.callback],
+            ...(spec.params.status ? { status: spec.params.status === "disabled" ? "disabled" : "active" } : {}),
+          });
+        case "APP_TOGGLE":
+          return api.updateApp(spec.params.id, { status: spec.params.status === "active" ? "active" : "disabled" });
+        case "APP_DELETE":
+          return api.deleteApp(spec.params.id);
         default:
           // localOnly 的意图永远不会走到这里；显式失败而不是静默假装成功。
           throw new Error(`${spec.intent} 没有 HTTP 端点`);

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -9,6 +10,9 @@ import (
 // UserRepository 管理用户，所有操作在租户上下文内。
 type UserRepository interface {
 	Create(ctx context.Context, u *domain.User) error
+	// CreateWithOrgs 在单个权威事务内写账号与初始成员关系。
+	// input 描述完整意图（不含密码哈希），用于同次操作收据的幂等回取。
+	CreateWithOrgs(ctx context.Context, u *domain.User, bindings []domain.UserOrg, input json.RawMessage) (*domain.User, error)
 	GetByID(ctx context.Context, id string) (*domain.User, error)
 	GetByPhone(ctx context.Context, phone string) (*domain.User, error)
 	GetByEmail(ctx context.Context, email string) (*domain.User, error)

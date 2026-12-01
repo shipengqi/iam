@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/mail"
 	"regexp"
@@ -15,6 +17,8 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"gorm.io/gorm"
 )
 
 // UserService 处理用户生命周期业务逻辑。
@@ -107,6 +111,19 @@ func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, rea
 	})
 }
 
+// LogoutAll 是管理员显式账号级下线：只由 Target=account 决定范围，
+// 不因为传入 userID 就把它包装成会话/单 Token 撤销。
+func (s *UserService) LogoutAll(ctx context.Context, id string) error {
+	u, err := s.repo.GetByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return err
+	}
+	return s.revokeBeforeWrite(ctx, u, platformcred.ReasonLogoutAll)
+}
+
 var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
 
 // Create 管理员创建用户。手机号与邮箱至少提供一个，均做格式与唯一性校验。
@@ -139,21 +156,45 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		}
 	}
 
-	// 唯一性预检查（数据库唯一索引为最终防线）
-	if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+	// 唯一性预检查（数据库唯一索引为最终防线）。空标识不查询——
+	// 迁移 000015 明确排除空值，业务层不能再把空串当作已占用标识。
+	if phone != "" {
+		if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
+			return nil, err
+		} else if exists {
+			return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+		}
 	}
-	if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+	if email != "" {
+		if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
+			return nil, err
+		} else if exists {
+			return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+		}
 	}
 	if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
 		return nil, err
 	} else if exists {
 		return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
+	}
+
+	// 初始组织关系作为同一意图的一部分交给仓储事务，不在此处拆分写。
+	seenOrg := map[string]bool{}
+	bindings := make([]domain.UserOrg, 0, len(in.OrgIDs))
+	for i, orgID := range in.OrgIDs {
+		if strings.TrimSpace(orgID) == "" || seenOrg[orgID] {
+			return nil, response.NewAPIError(response.CodeValidation, "duplicate or empty org_id", nil)
+		}
+		seenOrg[orgID] = true
+		// 早期失败给调用方稳定的 404；仓储在事务内还会再次核对，
+		// 防止校验与提交之间组织被删除/移出租户。
+		if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
+			}
+			return nil, err
+		}
+		bindings = append(bindings, domain.UserOrg{OrgID: orgID, IsPrimary: i == 0})
 	}
 
 	if err := ValidatePassword(in.Password, s.passwordPolicy); err != nil {
@@ -190,19 +231,30 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	if u.DisplayName == "" {
 		u.DisplayName = username
 	}
-	if err := s.repo.Create(ctx, u); err != nil {
-		if err == repository.ErrDuplicateCode {
-			return nil, response.NewAPIError(response.CodeConflict, "user identifier already exists", nil)
-		}
+	// 操作收据的输入只描述意图，绝不携带密码/哈希等秘密。
+	input, err := json.Marshal(struct {
+		Phone    string   `json:"phone"`
+		Email    string   `json:"email"`
+		Username string   `json:"username"`
+		OrgIDs   []string `json:"org_ids,omitempty"`
+	}{phone, email, username, in.OrgIDs})
+	if err != nil {
 		return nil, err
 	}
-	if len(in.OrgIDs) > 0 {
-		if _, err := s.assignOrgs(ctx, u.ID, in.OrgIDs); err != nil {
+	created, err := s.repo.CreateWithOrgs(ctx, u, bindings, input)
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrDuplicateCode):
+			return nil, response.NewAPIError(response.CodeConflict, "user identifier already exists", nil)
+		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, repository.ErrNotFound):
+			return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
+		case errors.Is(err, uow.ErrOperationConflict):
+			return nil, response.NewAPIError(response.CodeConflict, "same operation id with different input", nil)
+		default:
 			return nil, err
 		}
-		return s.repo.GetByID(ctx, u.ID)
 	}
-	return u, nil
+	return created, nil
 }
 
 // Get / List 用户查询。

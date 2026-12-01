@@ -8,7 +8,7 @@ import type { Branding, Policies } from "./data";
 export function AppsPage() {
   const { data, origins, addApp, toggleApp, removeApp } = useConsole();
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "" });
+  const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" as "public" | "confidential" });
 
   return (
     <>
@@ -31,18 +31,23 @@ export function AppsPage() {
           <EmptyState title="还没有应用" description="注册第一个应用后，即可在此查看客户端与回调地址。" action={<button className="btn primary" onClick={() => setCreating(true)}>注册应用</button>} />
         ) : null}
       </Panel>
-      <p className="hint">应用注册与回调管理当前使用本地演示状态，后端接口缺口已记录在交接文档。</p>
+      <p className="hint">应用登记写入后端并立即生效：public 客户端使用 PKCE，confidential 客户端的 Client Secret 仅创建时展示一次。</p>
 
       {creating ? (
         <Modal title="注册应用" onClose={() => setCreating(false)} footer={<button className="btn primary" form="app-form" disabled={!form.name.trim() || !form.clientId.trim()}>注册</button>}>
           <form id="app-form" className="form-grid" onSubmit={(event) => {
             event.preventDefault();
             if (!form.name.trim() || !form.clientId.trim()) return;
-            addApp({ name: form.name.trim(), protocol: form.protocol as "OIDC" | "SAML", clientId: form.clientId.trim(), callback: form.callback.trim(), status: "active" });
-            setForm({ name: "", protocol: "OIDC", clientId: "", callback: "" }); setCreating(false);
+            addApp({
+              name: form.name.trim(), protocol: form.protocol as "OIDC" | "SAML",
+              clientId: form.clientId.trim(), callback: form.callback.trim(),
+              clientType: form.clientType, status: "active",
+            });
+            setForm({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" }); setCreating(false);
           }}>
             <label><span>应用名称</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoFocus /></label>
-            <label><span>协议</span><select value={form.protocol} onChange={(event) => setForm({ ...form, protocol: event.target.value })}><option>OIDC</option><option>SAML</option></select></label>
+            <label><span>协议</span><select value={form.protocol} onChange={(event) => setForm({ ...form, protocol: event.target.value })}><option>OIDC</option></select></label>
+            <label><span>客户端类型</span><select value={form.clientType} onChange={(event) => setForm({ ...form, clientType: event.target.value as "public" | "confidential" })}><option value="public">public（PKCE）</option><option value="confidential">confidential（Client Secret）</option></select></label>
             <label><span>Client ID</span><input value={form.clientId} onChange={(event) => setForm({ ...form, clientId: event.target.value })} /></label>
             <label className="full"><span>回调地址</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
           </form>

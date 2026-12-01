@@ -45,6 +45,7 @@ export interface WriteParams {
   IDP_SAVE: { key: string; patch: Partial<Provider> };
   IDP_DELETE: { key: string };
   IDP_TEST: { key: string };
+  IDENTITY_MAPPING_PREBIND: { userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean };
   SCIM_TOKEN_CREATE: { name: string };
   SCIM_TOKEN_REVOKE: { id: string };
   WEBHOOK_CREATE: Omit<Webhook, "id">;

@@ -1,0 +1,133 @@
+package repository
+
+import (
+	"context"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"gorm.io/gorm"
+)
+
+type GormAppRepository struct{ store *db.Store }
+
+func NewGormAppRepository(store *db.Store) *GormAppRepository {
+	return &GormAppRepository{store: store}
+}
+
+func (r *GormAppRepository) scoped(ctx context.Context) (*gorm.DB, error) {
+	return db.QueryTenant(ctx, r.store)
+}
+
+// 客户端生命周期变化是授权策略变化：递增版本并写 outbox，让各 auth 副本按
+// 当前权威策略重判；不再依赖旧缓存把停用的客户端当成可用。
+func (r *GormAppRepository) commit(ctx context.Context, action string, affected []string, fn func(context.Context) error) error {
+	return uow.New(r.store).Change(ctx, action, affected, fn)
+}
+
+func (r *GormAppRepository) Create(ctx context.Context, app *domain.App) error {
+	if _, err := tenantForDeclared(ctx, app.TenantID); err != nil {
+		return err
+	}
+	return r.commit(ctx, "app.create", []string{app.ID, app.ClientID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		return duplicateError(s.Create(app).Error)
+	})
+}
+
+func (r *GormAppRepository) GetByID(ctx context.Context, id string) (*domain.App, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var app domain.App
+	if err := s.First(&app, "id = ?", id).Error; err != nil {
+		if isNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &app, nil
+}
+
+func (r *GormAppRepository) GetByClientID(ctx context.Context, clientID string) (*domain.App, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var app domain.App
+	if err := s.First(&app, "client_id = ?", clientID).Error; err != nil {
+		if isNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &app, nil
+}
+
+func (r *GormAppRepository) List(ctx context.Context) ([]domain.App, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var list []domain.App
+	if err := s.Order("created_at DESC").Find(&list).Error; err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
+	if _, err := tenantForDeclared(ctx, app.TenantID); err != nil {
+		return err
+	}
+	return r.commit(ctx, "app.update", []string{app.ID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		res := s.Model(&domain.App{}).Where("id = ?", app.ID).Updates(map[string]any{
+			"name":                       app.Name,
+			"client_type":                app.ClientType,
+			"token_endpoint_auth_method": app.TokenEndpointAuthMethod,
+			"secret_hash":                app.SecretHash,
+			"redirect_uris":              app.RedirectURIs,
+			"post_logout_redirect_uris":  app.PostLogoutRedirectURIs,
+			"grant_types":                app.GrantTypes,
+			"scopes":                     app.Scopes,
+			"resource_audiences":         app.ResourceAudiences,
+			"allowed_origins":            app.AllowedOrigins,
+			"status":                     app.Status,
+			"updated_at":                 app.UpdatedAt,
+		})
+		if res.Error != nil {
+			return duplicateError(res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (r *GormAppRepository) Delete(ctx context.Context, id string) error {
+	return r.commit(ctx, "app.delete", []string{id}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		res := s.Where("id = ?", id).Delete(&domain.App{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+var _ AppRepository = (*GormAppRepository)(nil)

@@ -30,6 +30,7 @@ export type {
   ChallengeOrVoid,
   Destination,
   MfaChallenge,
+  MfaEnrollmentView,
   PasskeyCeremony,
   SuccessScreen,
   WebAuthnCredentialView,
@@ -60,6 +61,9 @@ const MESSAGE_KEYS = {
   resetPasswordRequired: "reset.passwordRequired",
   resetMismatch: "reset.mismatch",
   mfaCodeRequired: "mfa.codeRequired",
+  mfaChallengeMissing: "mfa.challengeMissing",
+  mfaEnrollFailed: "mfa.enrollFailed",
+  mfaConfirmFailed: "mfa.confirmFailed",
   identifierRequired: "common.identifierRequired",
 } as const;
 
@@ -72,6 +76,8 @@ const FAILURE_KEYS: Record<AuthIntent["kind"], string> = {
   resetPassword: MESSAGE_KEYS.resetFailed,
   register: MESSAGE_KEYS.registerFailed,
   mfa: MESSAGE_KEYS.mfaFailed,
+  mfaEnroll: MESSAGE_KEYS.mfaEnrollFailed,
+  mfaConfirm: MESSAGE_KEYS.mfaConfirmFailed,
   passkeyLogin: MESSAGE_KEYS.passkeyLoginFailed,
   passkeyRegister: MESSAGE_KEYS.passkeyRegisterFailed,
   passkeyRemove: MESSAGE_KEYS.passkeyDeleteFailed,
@@ -115,9 +121,12 @@ function validate(intent: AuthIntent): ValidationFailure | null {
       }
       return null;
     case "mfa":
+    case "mfaConfirm":
       if (!intent.code.trim()) {
         return { code: "VALIDATION_CODE_REQUIRED", key: MESSAGE_KEYS.mfaCodeRequired, fallback: "请输入验证码" };
       }
+      return null;
+    case "mfaEnroll":
       return null;
     case "passkeyLogin":
       if (!intent.identifier.trim()) {
@@ -153,6 +162,8 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     challenge: null,
     credentials: [],
     screen: null,
+    authorizationURL: null,
+    enrollment: null,
   };
 
   function challengeOf(result: ChallengeOrVoid, origin: MfaChallenge["origin"]): MfaChallenge | null {
@@ -161,16 +172,32 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
         token: result.needsMfa.token,
         ...(result.needsMfa.expiresAt === undefined ? {} : { expiresAt: result.needsMfa.expiresAt }),
         origin,
+        purpose: result.needsMfa.purpose ?? "login",
+        availableFactors: result.needsMfa.availableFactors ?? [],
       };
     }
     return null;
   }
 
+  /** 受限绑定/确认必须在服务端签发的挑战上执行，不能凭页面输入猜 token。 */
+  function challengeToken(): string | null {
+    return state.challenge?.token ?? null;
+  }
+
   /** PKCE 跳转时机集中在此：authorizeURL 生成后立刻 assign，仅一次。 */
   async function authorize(): Promise<AuthResult> {
-    const url = await ops.authorizeURL();
+    // SSO 关闭时 login/confirm 已返回与授权事务绑定的 URL；必须沿用，
+    // 否则本地重新生成 PKCE 会与服务端一次性事务参数不一致。
+    const url = state.authorizationURL ?? await ops.authorizeURL();
+    state.authorizationURL = null;
     effects.assign(url);
     return { status: "success", destination: { type: "authorize" } };
+  }
+
+  function rememberAuthorization(result: ChallengeOrVoid): void {
+    if (result && typeof result === "object" && result.authorizationURL) {
+      state.authorizationURL = result.authorizationURL;
+    }
   }
 
   async function refreshCredentials(): Promise<void> {
@@ -203,6 +230,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
                 password: intent.password,
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
               });
+          rememberAuthorization(result);
           const challenge = challengeOf(result, intent.sso ? "ssoLogin" : "login");
           if (challenge) {
             state.challenge = challenge;
@@ -249,6 +277,32 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           state.challenge = null;
           return await authorize();
         }
+        case "mfaEnroll": {
+          const token = challengeToken();
+          if (!token) {
+            return failed({
+              code: "VALIDATION_CHALLENGE_MISSING",
+              message: effects.t(MESSAGE_KEYS.mfaChallengeMissing, "认证挑战已失效，请重新登录"),
+            });
+          }
+          state.enrollment = await ops.mfaEnroll(token);
+          state.screen = "enroll";
+          return okScreen("enroll");
+        }
+        case "mfaConfirm": {
+          const token = challengeToken();
+          if (!token) {
+            return failed({
+              code: "VALIDATION_CHALLENGE_MISSING",
+              message: effects.t(MESSAGE_KEYS.mfaChallengeMissing, "认证挑战已失效，请重新登录"),
+            });
+          }
+          const delivered = await ops.mfaConfirm(intent.code, token);
+          if (delivered.authorization_url) state.authorizationURL = delivered.authorization_url;
+          state.enrollment = null;
+          state.challenge = null;
+          return await authorize();
+        }
         case "passkeyLogin": {
           const ceremony = await ops.webAuthnLoginBegin(intent.identifier.trim());
           const credential = await ops.passkey(ceremony.options, "get");
@@ -289,6 +343,8 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     state.error = null;
     state.challenge = null;
     state.screen = null;
+    state.authorizationURL = null;
+    state.enrollment = null;
   }
 
   return {

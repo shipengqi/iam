@@ -35,6 +35,7 @@ type Router struct {
 	analyticsSvc     *service.AnalyticsService
 	identityMappings identityMappingWriter
 	memberSvc        *service.MemberService
+	appSvc           *service.AppService
 }
 
 // identityMappingWriter 由平台 federation.BindingStore 实现；
@@ -95,6 +96,11 @@ func WithMembers(svc *service.MemberService) RouterOption {
 // WithAnalytics 启用租户运营概览端点。
 func WithAnalytics(svc *service.AnalyticsService) RouterOption {
 	return func(r *Router) { r.analyticsSvc = svc }
+}
+
+// WithApps 启用运行时 OIDC 客户端登记/激活端点。
+func WithApps(svc *service.AppService) RouterOption {
+	return func(r *Router) { r.appSvc = svc }
 }
 
 func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, userSvc *service.UserService, opts ...RouterOption) *Router {
@@ -168,6 +174,8 @@ func (r *Router) register() {
 	scoped.PATCH("/api/v1/users/:id", r.updateUser)
 	scoped.PATCH("/api/v1/users/:id/status", r.setUserStatus)
 	scoped.POST("/api/v1/users/:id/unlock", r.unlockUser)
+	// 管理员显式全局下线：Target=account，不靠传 UserID 隐式推断范围。
+	scoped.POST("/api/v1/users/:id/logout-all", r.logoutAllUser)
 	scoped.DELETE("/api/v1/users/:id", r.deleteUser)
 	scoped.POST("/api/v1/users/:id/password", r.changeUserPassword)
 	// 管理端重置：不验旧密码；与上面的自助改密是两条独立语义，不共用路径。
@@ -210,6 +218,14 @@ func (r *Router) register() {
 	scoped.POST("/api/v1/roles/:id/permissions", r.grantPermission)
 	scoped.DELETE("/api/v1/roles/:id/permissions/:permission_id", r.revokePermission)
 	scoped.GET("/api/v1/roles/:id/permissions", r.listRolePermissions)
+
+	// 运行时 OIDC 客户端登记（租户级）；secret 只在创建/轮换时返回一次。
+	scoped.POST("/api/v1/apps", r.createApp)
+	scoped.GET("/api/v1/apps", r.listApps)
+	scoped.GET("/api/v1/apps/:id", r.getApp)
+	scoped.PATCH("/api/v1/apps/:id", r.updateApp)
+	scoped.DELETE("/api/v1/apps/:id", r.deleteApp)
+	scoped.POST("/api/v1/apps/:id/secret", r.rotateAppSecret)
 
 	// ABAC 策略管理（租户级）
 	scoped.POST("/api/v1/abac-policies", r.createABACPolicy)

@@ -135,6 +135,8 @@ func main() {
 	rbacSvc.UseDelegation(scopeResolver, repository.NewGormRoleDelegationRepository(store))
 	orgSvc := service.NewOrgService(orgRepo)
 	orgSvc.SetUnitOfWork(uow.New(store))
+	// E1: 运行时客户端登记与 C1 的 oidc.Client 策略读取同一 apps 表。
+	appSvc := service.NewAppService(repository.NewGormAppRepository(store))
 	adminRouter := handler.NewRouter(
 		tenantSvc,
 		orgSvc,
@@ -143,6 +145,7 @@ func main() {
 		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
 		handler.WithRBACAdmin(rbacSvc, rbacRepo),
 		handler.WithMembers(memberSvc),
+		handler.WithApps(appSvc),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 		handler.WithIdentityMappings(fedbinding.NewBindingStore(store)),
