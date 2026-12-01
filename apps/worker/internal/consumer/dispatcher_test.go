@@ -22,7 +22,7 @@ type fakeAuditSink struct {
 	err    error
 }
 
-func (s *fakeAuditSink) SaveAudit(_ context.Context, e notify.AuditEvent) error {
+func (s *fakeAuditSink) SaveAudit(_ context.Context, e notify.AuditEvent, _ mq.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {

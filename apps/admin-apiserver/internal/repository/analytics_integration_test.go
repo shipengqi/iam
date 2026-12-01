@@ -91,10 +91,10 @@ func TestAnalyticsRepositoryIntegration(t *testing.T) {
 		}
 	}
 	auditLogs := []*domain.AuditLog{
-		{EventID: "evt_ana_1", TenantID: tenantID, ActorID: "ua1", Action: "login", Metadata: `{"outcome":"success"}`, CreatedAt: now},
-		{EventID: "evt_ana_2", TenantID: tenantID, ActorID: "ua2", Action: "login", Metadata: `{"outcome":"failure"}`, CreatedAt: now},
-		{EventID: "evt_ana_3", TenantID: tenantID, ActorID: "ua1", Action: "user.create", Metadata: `{"outcome":"success"}`, CreatedAt: now},
-		{EventID: "evt_ana_4", TenantID: tenantID, Action: "login", Metadata: `{"outcome":"success"}`, CreatedAt: now.AddDate(0, 0, -2)},
+		{EventID: "evt_ana_1", TenantID: tenantID, Sequence: 1, ActorID: "ua1", Action: "login", Metadata: `{"outcome":"success"}`, CreatedAt: now},
+		{EventID: "evt_ana_2", TenantID: tenantID, Sequence: 2, ActorID: "ua2", Action: "login", Metadata: `{"outcome":"failure"}`, CreatedAt: now},
+		{EventID: "evt_ana_3", TenantID: tenantID, Sequence: 3, ActorID: "ua1", Action: "user.create", Metadata: `{"outcome":"success"}`, CreatedAt: now},
+		{EventID: "evt_ana_4", TenantID: tenantID, Sequence: 4, Action: "login", Metadata: `{"outcome":"success"}`, CreatedAt: now.AddDate(0, 0, -2)},
 	}
 	for _, log := range auditLogs {
 		if err := gdb.Create(log).Error; err != nil {

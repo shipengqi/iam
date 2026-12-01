@@ -114,7 +114,7 @@ func (d *Deliverer) Deliver(ctx context.Context, sub WebhookSubscription, event 
 			case <-time.After(delay):
 			}
 		}
-		lastErr = d.post(ctx, sub, event.Type, body)
+		lastErr = d.post(ctx, sub, event, body)
 		if lastErr == nil {
 			return nil
 		}
@@ -122,7 +122,7 @@ func (d *Deliverer) Deliver(ctx context.Context, sub WebhookSubscription, event 
 	return fmt.Errorf("consumer: webhook %s delivery failed: %w", sub.ID, lastErr)
 }
 
-func (d *Deliverer) post(ctx context.Context, sub WebhookSubscription, eventType string, body []byte) error {
+func (d *Deliverer) post(ctx context.Context, sub WebhookSubscription, event mq.Event, body []byte) error {
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	signature := SignWebhook(sub.Secret, timestamp, body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.URL, bytes.NewReader(body))
@@ -130,9 +130,11 @@ func (d *Deliverer) post(ctx context.Context, sub WebhookSubscription, eventType
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-IAM-Event", eventType)
+	req.Header.Set("X-IAM-Event", event.Type)
 	req.Header.Set("X-IAM-Tenant", sub.TenantID)
-	req.Header.Set("X-IAM-Delivery", sub.ID)
+	// Receivers can dedupe at-least-once deliveries by this stable key.
+	req.Header.Set("X-IAM-Delivery", sub.ID+":"+event.ID)
+	req.Header.Set("X-IAM-Event-ID", event.ID)
 	req.Header.Set("X-IAM-Timestamp", timestamp)
 	req.Header.Set("X-IAM-Signature", "sha256="+signature)
 

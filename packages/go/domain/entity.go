@@ -237,7 +237,8 @@ type Identity struct {
 // AuditLog 审计日志，Hash 为哈希链节点，防止篡改。
 type AuditLog struct {
 	ID        int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	TenantID  string    `json:"tenant_id" gorm:"size:36;index:idx_audit_tenant,priority:2;uniqueIndex:idx_audit_event,priority:1"`
+	TenantID  string    `json:"tenant_id" gorm:"size:36;index:idx_audit_tenant,priority:2;uniqueIndex:idx_audit_event,priority:1;uniqueIndex:idx_audit_chain,priority:1"`
+	Sequence  int64     `json:"sequence" gorm:"column:sequence;default:0;uniqueIndex:idx_audit_chain,priority:2"`
 	EventID   string    `json:"event_id" gorm:"size:64;uniqueIndex:idx_audit_event,priority:2"`
 	ActorID   string    `json:"actor_id" gorm:"size:36"`
 	ActorType string    `json:"actor_type" gorm:"size:20"`

@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
 
 func TestAuditHashDeterministic(t *testing.T) {
@@ -35,10 +36,10 @@ func TestAuditHashDeterministic(t *testing.T) {
 
 func TestGormAuditSinkValidation(t *testing.T) {
 	sink := consumer.NewGormAuditSink(db.New(nil))
-	if err := sink.SaveAudit(context.Background(), notify.AuditEvent{Action: "login"}); err == nil {
+	if err := sink.SaveAudit(context.Background(), notify.AuditEvent{Action: "login"}, mq.Event{}); err == nil {
 		t.Fatal("missing tenant should be rejected")
 	}
-	if err := sink.SaveAudit(context.Background(), notify.AuditEvent{TenantID: "t_1"}); err == nil {
+	if err := sink.SaveAudit(context.Background(), notify.AuditEvent{TenantID: "t_1"}, mq.Event{}); err == nil {
 		t.Fatal("missing action should be rejected")
 	}
 }

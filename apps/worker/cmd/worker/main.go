@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -73,14 +75,32 @@ func main() {
 		logger.Warn("ALIYUN_SMS_ACCESS_KEY_ID not set, SMS uses NoopSender")
 	}
 
+	var chain *consumer.AuditChain
+	if raw := os.Getenv("AUDIT_CHECKPOINT_KEY"); raw != "" {
+		key, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			logger.Error("decode audit checkpoint key failed", "error", err)
+			os.Exit(1)
+		}
+		signer, err := consumer.NewHMACCheckpointSigner(key)
+		if err != nil {
+			logger.Error("create audit checkpoint signer failed", "error", err)
+			os.Exit(1)
+		}
+		chain = consumer.NewAuditChain(store, signer)
+	} else {
+		logger.Warn("AUDIT_CHECKPOINT_KEY not set; signed checkpoints are disabled")
+	}
+
 	attempts, _ := strconv.Atoi(env("WEBHOOK_ATTEMPTS", "3"))
 	backoffMS, _ := strconv.Atoi(env("WEBHOOK_BACKOFF_MS", "200"))
 	dispatcher := &consumer.Dispatcher{
-		Audit:     consumer.NewGormAuditSink(store),
-		Mailer:    mailer,
-		SMS:       smsSender,
-		Webhooks:  consumer.NewGormWebhookStore(store),
-		Deliverer: consumer.NewDeliverer(nil, attempts, time.Duration(backoffMS)*time.Millisecond),
+		Audit:      consumer.NewGormAuditSink(store),
+		Mailer:     mailer,
+		SMS:        smsSender,
+		Webhooks:   consumer.NewGormWebhookStore(store),
+		Deliverer:  consumer.NewDeliverer(nil, attempts, time.Duration(backoffMS)*time.Millisecond),
+		Deliveries: consumer.NewDeliveryStore(store),
 	}
 
 	driver := env("MQ_DRIVER", "memory")
@@ -127,6 +147,29 @@ func main() {
 	logger.Info("iam worker started", "version", version, "db_driver", dbDriver, "mq_driver", driver, "topics", consumer.Topics)
 	<-ctx.Done()
 	logger.Info("iam worker stopped")
+
+	// Export checkpoints after shutdown so the verified tip exists outside the
+	// audited database. The signing key is never written to this file.
+	checkpointFile := os.Getenv("AUDIT_CHECKPOINT_FILE")
+	if chain != nil && checkpointFile != "" {
+		exportCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		checkpoints, err := chain.ExportAll(exportCtx)
+		if err != nil {
+			logger.Error("audit checkpoint export failed", "error", err)
+			return
+		}
+		body, err := json.MarshalIndent(checkpoints, "", "  ")
+		if err != nil {
+			logger.Error("encode audit checkpoint failed", "error", err)
+			return
+		}
+		if err := os.WriteFile(checkpointFile, append(body, '\n'), 0600); err != nil {
+			logger.Error("write audit checkpoint failed", "error", err)
+			return
+		}
+		logger.Info("audit checkpoints exported", "file", checkpointFile, "tenants", len(checkpoints))
+	}
 }
 
 func env(key, fallback string) string {

@@ -43,9 +43,12 @@ func New(t *testing.T) (*gorm.DB, context.Context, string, string) {
 		if err := gdb.Model(&domain.User{}).Where("tenant_id = ?", tid).Update("primary_membership_id", nil).Error; err != nil {
 			t.Error("clear primary fixture failed")
 		}
-		for _, table := range []string{"outbox_events", "operation_records", "audit_logs", "role_delegations", "role_bindings", "recovery_codes", "recovery_batches", "webauthn_credentials", "authenticators", "user_orgs", "role_permissions", "roles", "permissions", "identities", "identity_providers", "users", "orgs"} {
-			if (table == "outbox_events" || table == "operation_records") && !gdb.Migrator().HasTable(table) {
-				continue
+		for _, table := range []string{"audit_checkpoints", "delivery_records", "consumer_receipts", "audit_chain_heads", "outbox_events", "operation_records", "audit_logs", "role_delegations", "role_bindings", "recovery_codes", "recovery_batches", "webauthn_credentials", "authenticators", "user_orgs", "role_permissions", "roles", "permissions", "identities", "identity_providers", "users", "orgs"} {
+			switch table {
+			case "audit_checkpoints", "delivery_records", "consumer_receipts", "audit_chain_heads", "outbox_events", "operation_records":
+				if !gdb.Migrator().HasTable(table) {
+					continue
+				}
 			}
 			if err := gdb.Exec("DELETE FROM "+table+" WHERE tenant_id = ?", tid).Error; err != nil {
 				t.Errorf("fixture cleanup %s failed", table)
