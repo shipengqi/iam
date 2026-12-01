@@ -177,10 +177,10 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 	}
 
 	if err := d.Handle(ctx, event); err == nil {
-		t.Fatal("retry should still fail only the previously failed target")
+		t.Fatal("premature redelivery must stay unacknowledged")
 	}
-	if okHits.Load() != 1 || failHits.Load() != 2 {
-		t.Fatalf("retry hits ok=%d fail=%d (successful target was redelivered)", okHits.Load(), failHits.Load())
+	if okHits.Load() != 1 || failHits.Load() != 1 {
+		t.Fatalf("premature redelivery made external calls ok=%d fail=%d", okHits.Load(), failHits.Load())
 	}
 
 	if err := gdb.Exec("UPDATE delivery_records SET next_attempt_at = ? WHERE tenant_id = ? AND target = ?",
@@ -188,9 +188,9 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := d.Handle(ctx, event); err != nil {
-		t.Fatal("second retry:", err)
+		t.Fatal("retry when due:", err)
 	}
-	if okHits.Load() != 1 || failHits.Load() != 3 {
+	if okHits.Load() != 1 || failHits.Load() != 2 {
 		t.Fatalf("final hits ok=%d fail=%d", okHits.Load(), failHits.Load())
 	}
 	records, err = deliveries.Records(ctx, tenant, event.ID)
@@ -210,7 +210,7 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 	if err := d.Handle(ctx, changed); err != nil {
 		t.Fatalf("conflicting event must be acknowledged without side effects: %v", err)
 	}
-	if okHits.Load() != 1 || failHits.Load() != 3 {
+	if okHits.Load() != 1 || failHits.Load() != 2 {
 		t.Fatal("conflicting event triggered external delivery")
 	}
 	var receipt consumer.ConsumerReceipt
