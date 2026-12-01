@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1、C2 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C3。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1、C2、C3 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C4。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -365,4 +365,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：真库用例首次因 App JSON 列缺 [] 默认值修正；真库全量套件首次因 B1 旧用例以 nil auth/sessionIss 装配、C2 确认后重签会话而 503，按新契约补齐依赖后通过；本机两条旧断言随语义改写。指定矩阵最终无跳过。真实浏览器、真实 IdP、MySQL/Kafka、完整 E2E 非本批范围。
 新增决策及理由：认证事实只由受控验证链路产生，签发/SSO 复用按当前策略同一判定（避免代际或签名冒充保证）；只有本次 UV 的 Passkey 可独立满足 MFA，密码+持有因子也可；恢复码只授权重新绑定，确认新因子后从证据中移除；SSO 关闭时交付一次性授权事务而不是长期会话；确认/补充认证重签会话以携带新证据与新代际。
 下一批与第一条动作：C3。先读 ADR-0005/0006/0007 与专题 03 §6～§9，从原认证代际贯穿刷新、明确撤销范围（会话/family/Token/账号）、条件轮换与 30 秒结果回取开始；保留 C2 的 amr/auth_time 事实与受限事务规则，不把 Token 签名有效当成认证有效。
+~~~
+
+
+**当前续接点（2026-12-01 10:45 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 C3 指定实施与验收；本机 10:08–10:45 GMT+8。
+本机分支与提交：implementation/2026-11-30；接手 82a032b，业务/测试 7b4c911，真库用例与契约 ab1ede4；本条续接与证据另行提交。工具与索引未跟踪项原样保留。
+远端同步/文件摘要，已构建二进制：31 个代码/测试文件 SHA-256 与 HEAD ab1ede4 逐项一致（同步前与 82a032b 基线一致，无独立改动）；旧源码、二进制与 iam_verify dump 保存在 /opt/iam-dev/backups/C3-20261201/。auth/admin/worker 重建退出码 0，摘要见 C3-20261201/binaries.sha256。
+本批问题/用例编号与完成范围：N01/N02/N03/N05/N16、P1-09 / C06～C08、C16～C22、C23～C30。显式 Target（account/session/family/token）取代「UserID 非空即全局」；账号范围先递增 DB credential_version 再写标记；会话/family/单 Token 用长期显式标记，取消秒级 iat 与毫秒 marker 比较；原认证 Methods/AuthTime/family 贯穿 code/refresh/token（新增 fid）；刷新采用准备→条件提交→30 秒同次回取，回取重检当前有效性。服务端契约见 docs/reviews/2026-11-30/C3-REVOCATION-REFRESH-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test、make lint、git diff --check 通过；远端真实 PG/Redis 下 TestC3RealDependencies 两次 PASS、C3 单元 7 例 PASS、auth-service 全量 21 包 PASS。正式 auth 二进制 HTTP 200、gRPC health SERVING、限时退出码 124。证据见 docs/reviews/2026-11-30/evidence/C3-verification.md，原始日志在 /opt/iam-dev/logs/implementation/C3-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：iam、iam_verify、iam_c1_migration 各 18 条 PostgreSQL 迁移，本批未新增 schema；MySQL profile 仍未接线；iam_b3_migration 保留 17 条旧快照。C3 夹具租户/应用剩余 0。
+正在运行的进程、故障开关及需恢复事项：auth 由 timeout 正常停止，无 8080/8081/18090 监听；admin/worker 未运行；无故障开关。Redis 中 C3 相关 sso/refresh/revocation/code 测试键清理为 0，仅保留既有 lockout 键。
+失败/跳过及原因：真库用例首次因 flow.Exchange 缺客户端认证上下文失败，补齐 WithClientAuthentication 后通过；提交状态机首次因内存提交后端与 onetime 存储分离导致第二次轮换失败，改为同步写回并 Seed 后 C1/C3 回归通过；旧 iat/UserID 语义断言按新规则改写。指定矩阵最终无跳过。真实浏览器、真实 IdP、MySQL/Kafka、多副本进程与完整 E2E 非本批范围。
+新增决策及理由：Target 是唯一范围判定，UserID 只用于归属，避免默认退出误伤其他设备；代际递增是全局作废权威，Redis 标记只作加速；30 秒回取是有可用性/重放时效取舍的项目选定值，不等于额外认证保证；并发冲突与确认重放分别处理，不扩大 family 范围。
+下一批与第一条动作：C4。先读 ADR-0010 与专题 03 §5，从未验证邮箱/相同邮箱不同 subject 不得合并、JIT 默认关闭、双向确认与受控映射补真实 PG/Redis 回归，再改联邦绑定；沿用已定规则，不把模拟 IdP 当真实提供方验收。
 ~~~

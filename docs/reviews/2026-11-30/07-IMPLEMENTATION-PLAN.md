@@ -1,6 +1,6 @@
 # 07：远端分批实施计划与验收门禁
 
-日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA/非 SSO 事务验收（[C2 证据](evidence/C2-verification.md)），C3～G 仍待实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
+日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA/非 SSO 事务验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/持久代际/刷新提交与回取验收（[C3 证据](evidence/C3-verification.md)），C4～G 仍待实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
 
 ## 1. 当前可用状态
 
@@ -46,7 +46,7 @@ flowchart TD
 | B3（已验收指定边界） | 主库权威版本、业务 Unit of Work、outbox、幂等操作记录和一致快照读取 | ADR-0004、0011；05 / P2-02；[B3 证据](evidence/B3-verification-c091605.md) | 两库同事务/失败回滚/一致视图通过；两正式 auth 副本在事件未交付时立即收回；relay/审计及后续端点幂等仍 F1/F2/C2/C3/E1 |
 | C1（已验收指定边界） | 标准 Discovery/Token/Userinfo、public/confidential 客户端约束、PKCE、用途/audience、nonce/state | 04 / P1-01、P1-02、N09/N10 | 独立 public/confidential RP 与正式进程两次通过；ID/错误 audience/client/PKCE/回调拒绝，当前登记缩减生效；[C1 证据](evidence/C1-verification.md)。完整认证保证/刷新提交/登出仍 C2/C3/E2 |
 | C2（已验收指定边界） | 统一真实认证上下文、非 SSO 事务、MFA 首登/因子选择/受限恢复、当前策略与时间判断 | ADR-0008、0009；03 / P1-06、P1-07、N04/N12/N17/N18/N19；[C2 证据](evidence/C2-verification.md) | 真库/真 Redis 下首登受限绑定、恢复码受限重绑、策略升级后旧密码会话拒绝、非 SSO 事务换码两次通过；Token 带 amr/auth_time。资源端强制检查、刷新时间保持、SDK/UI 消费属 D/C3/E1 |
-| C3 | 贯穿原认证代际、会话/family/Token 明确撤销和条件轮换/30 秒回取 | ADR-0005、0006、0007；03 / N01/N02/N03/N05/N16、P1-09 | 改密/下线后旧 code/refresh 不复活，当前浏览器退出不影响手机，故障/并发重试按规则处理 |
+| C3（已验收指定边界） | 贯穿原认证代际、会话/family/Token 明确撤销和条件轮换/30 秒回取 | ADR-0005、0006、0007；03 / N01/N02/N03/N05/N16、P1-09；[C3 证据](evidence/C3-verification.md) | 真实 PG/Redis 两次通过：改密/全局下线后旧 code/refresh 不复活、默认退出只影响来源会话、`request_id` 同次回取并发/过期有明确语义；SDK 接线、Back-Channel 与完整 UI 仍属 E/G |
 | C4 | 明确外部主体绑定，关闭默认邮箱合并/JIT，双向确认及受控映射 | ADR-0010；03 / P0-04 | 未验证邮箱、相同邮箱/不同主体不能接管；停用/删除账号不被首次关联恢复 |
 | D1 | 可信资源解析与仓储数据范围、事务内复核、字段响应、源/目标租户分开 | 02 / P0-02、P0-03、N13/N14/N15 | A/B/子树及列表总数/导出矩阵通过，假 owner/header 不扩权，暂停成员可管理 |
 | D2 | 目录委派、角色定义/继承约束、成员分配与共享身份权限分开 | ADR-0001～0004；02 | 组织管理员管理已有成员，不能建号/任意加 B；本人授予也受相同目录/范围约束 |

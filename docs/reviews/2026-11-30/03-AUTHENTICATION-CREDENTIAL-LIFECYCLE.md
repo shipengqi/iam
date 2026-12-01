@@ -1,10 +1,10 @@
 # 03：认证保证与凭据生命周期
 
-B1 已完成 credential_version、认证器/恢复批次、原代际贯穿与旧凭据拒绝，见 [B1 证据](evidence/B1-verification-f27860e.md)。N17 的强度/持久存储及 N18 的原子时间步基础已验证；完整认证保证、受限恢复、全局下线及刷新提交恢复仍在 C2/C3。下面的原源码证据保留为审查基线。
+B1 已完成 credential_version、认证器/恢复批次、原代际贯穿与旧凭据拒绝，见 [B1 证据](evidence/B1-verification-f27860e.md)。N17 的强度/持久存储及 N18 的原子时间步基础已验证；C2 已完成认证上下文与受限恢复，C3 已完成全局下线、显式撤销范围与刷新提交恢复的指定验收。下面的原源码证据保留为审查基线。
 
-范围：P0-04、P1-06、P1-07、P1-09；新增 N01～N05、N12、N16～N19。证据 E1/E2，新增时间/并发结论尚未远端复现。Token audience 的资源端契约同时见 04。
+范围：P0-04、P1-06、P1-07、P1-09；新增 N01～N05、N12、N16～N19。C3 的时间/并发结论已在真实 PG/Redis 下两次复现；C4 的外部身份绑定仍待实施。Token audience 的资源端契约同时见 04。
 
-持久 credential_version、明确撤销范围、刷新恢复及统一认证上下文已确认，见 [ADR-0005](../../adr/0005-persistent-credential-generation.md)、[ADR-0006](../../adr/0006-explicit-revocation-scopes.md)、[ADR-0007](../../adr/0007-refresh-commit-and-result-recovery.md)、[ADR-0008](../../adr/0008-unified-authentication-context.md)。账号全局认证作废与组织权限收回分别管理，后者按 ADR-0004 即时生效。MFA 组合和认证器生命周期已确认，见 [ADR-0009](../../adr/0009-mfa-authenticator-and-recovery-lifecycle.md)。联邦身份关联按用户授权选用 [ADR-0010](../../adr/0010-explicit-federated-identity-linking.md) 的明确绑定方案，以下均待实施验证。
+持久 credential_version、明确撤销范围、刷新恢复及统一认证上下文已确认，见 [ADR-0005](../../adr/0005-persistent-credential-generation.md)、[ADR-0006](../../adr/0006-explicit-revocation-scopes.md)、[ADR-0007](../../adr/0007-refresh-commit-and-result-recovery.md)、[ADR-0008](../../adr/0008-unified-authentication-context.md)。C2 已完成统一认证上下文、受限 MFA 与非 SSO 事务的指定验收（[C2 证据](evidence/C2-verification.md)）；C3 已完成持久代际、显式撤销范围与刷新提交/同次回取的指定验收（[C3 证据](evidence/C3-verification.md)、[服务端契约](C3-REVOCATION-REFRESH-CONTRACT.md)）。账号全局认证作废与组织权限收回分别管理，后者按 ADR-0004 即时生效。MFA 组合和认证器生命周期已确认，见 [ADR-0009](../../adr/0009-mfa-authenticator-and-recovery-lifecycle.md)。联邦身份关联按用户授权选用 [ADR-0010](../../adr/0010-explicit-federated-identity-linking.md) 的明确绑定方案；外部绑定与 SDK/UI 接线仍待后续批次验证。
 
 ## 1. 当前模块组合的根本问题
 
