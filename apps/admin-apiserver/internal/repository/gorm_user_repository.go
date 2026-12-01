@@ -83,6 +83,9 @@ func (r *GormUserRepository) CreateWithOrgs(ctx context.Context, u *domain.User,
 	if err := json.Unmarshal(result.Value, &out); err != nil {
 		return nil, err
 	}
+	// 调用方（如 SCIM 创建响应）持有传入的 u 指针读取 version/etag；
+	// 必须把数据库回填的默认值同步回去，不能只返回另一个副本。
+	*u = out
 	return &out, nil
 }
 

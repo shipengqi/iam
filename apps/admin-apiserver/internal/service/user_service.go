@@ -257,7 +257,9 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, repository.ErrNotFound):
 			return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
 		case errors.Is(err, uow.ErrOperationConflict):
-			return nil, response.NewAPIError(response.CodeConflict, "same operation id with different input", nil)
+			apiErr := response.NewAPIError(response.CodeConflict, "same operation id with different input", nil)
+			apiErr.Cause = err // 保留哨兵，调用方可 errors.Is 判定
+			return nil, apiErr
 		default:
 			return nil, err
 		}

@@ -81,7 +81,11 @@ func (r *MemoryUserRepository) CreateWithOrgs(ctx context.Context, u *domain.Use
 			return nil, err
 		}
 	}
-	return r.GetByID(ctx, u.ID)
+	stored, err := r.GetByID(ctx, u.ID)
+	if err == nil {
+		*u = *stored
+	}
+	return stored, err
 }
 
 func (r *MemoryUserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {
