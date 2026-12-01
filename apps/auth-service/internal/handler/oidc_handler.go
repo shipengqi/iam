@@ -20,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -56,7 +57,11 @@ type OIDCRouter struct {
 	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
+	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 }
+
+// SetAuditor 注入持久审计写入口。
+func (r *OIDCRouter) SetAuditor(a *notify.Auditor) { r.auditor = a }
 
 // NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
@@ -233,7 +238,16 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		Authorization: in.Authorization.toBinding(),
 	})
 	if err != nil {
+		if auditErr := recordLoginAudit(ctx, r.auditor, "", in.Identifier, "failure", req,
+			map[string]any{"reason": apiErrorCode(err)}); auditErr != nil {
+			response.Fail(w, auditErr)
+			return
+		}
 		// 含 needs_mfa / 受限绑定：401 + mfa_token 原样上抛，登录到此中止。
+		response.Fail(w, err)
+		return
+	}
+	if err := recordLoginAudit(ctx, r.auditor, result.User.ID, "", "success", req, nil); err != nil {
 		response.Fail(w, err)
 		return
 	}

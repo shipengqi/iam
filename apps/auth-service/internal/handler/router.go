@@ -111,7 +111,12 @@ func (r *Router) tenantContext(req *http.Request) (context.Context, error) {
 // assembly behaviour; a configured but failing writer fails the request closed.
 func (r *Router) auditLogin(ctx context.Context, actorID, identifier, outcome string,
 	req *http.Request, extra map[string]any) error {
-	if r.auditor == nil {
+	return recordLoginAudit(ctx, r.auditor, actorID, identifier, outcome, req, extra)
+}
+
+func recordLoginAudit(ctx context.Context, auditor *notify.Auditor, actorID, identifier, outcome string,
+	req *http.Request, extra map[string]any) error {
+	if auditor == nil {
 		return nil
 	}
 	tenantID, ok := domain.TenantIDFromContext(ctx)
@@ -130,7 +135,7 @@ func (r *Router) auditLogin(ctx context.Context, actorID, identifier, outcome st
 		Resource: actorID, Outcome: outcome,
 		IP: clientIP(req), UserAgent: req.UserAgent(), Details: details,
 	}
-	if err := r.auditor.Record(ctx, event); err != nil {
+	if err := auditor.Record(ctx, event); err != nil {
 		slog.Warn("login audit persistence failed", "tenant", tenantID, "outcome", outcome, "error", err)
 		return response.NewAPIError(response.CodeStateUnavailable, "audit event could not be persisted", nil)
 	}

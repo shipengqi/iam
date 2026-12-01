@@ -145,7 +145,8 @@ func main() {
 	authRouter.SetIssuer(issuer)
 	// F1: login facts are written to the same durable outbox as business UoW
 	// events. A broker outage cannot lose an already committed audit fact.
-	authRouter.SetAuditor(notify.NewAuditor(outbox.NewWriter(store)))
+	auditor := notify.NewAuditor(outbox.NewWriter(store))
+	authRouter.SetAuditor(auditor)
 	// needs_mfa：登录阶段待完成事务存 Redis（与 SSO Session / 授权码共用同一实例）。
 	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
 	challengeStore := mfachallenge.NewRedisStore(rdb)
@@ -157,6 +158,7 @@ func main() {
 	clients := handler.NewGormClientReader(store)
 	keys.SetAccessPolicy(env("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience), clients)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, authUC, issuer, admission, limiter)
+	oidcRouter.SetAuditor(auditor)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 	// SSO：中央 Session 存 Redis，启用与否由租户 AuthPolicy.SSOEnabled 控制。

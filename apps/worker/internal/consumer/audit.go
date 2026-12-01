@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -76,12 +77,17 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent) 
 		return nil
 	}
 
-	metadata, err := json.Marshal(event.Details)
+	// Outcome and occurrence time are part of the audit fact; audit_logs has no
+	// dedicated outcome column, so keep them in the canonical metadata payload.
+	details := make(map[string]any, len(event.Details)+2)
+	for k, v := range event.Details {
+		details[k] = v
+	}
+	details["outcome"] = event.Outcome
+	details["occurred_at"] = event.OccurredAt.UTC().Format(time.RFC3339Nano)
+	metadata, err := json.Marshal(details)
 	if err != nil {
 		return err
-	}
-	if event.Details == nil {
-		metadata = []byte("{}")
 	}
 	actorType := "user"
 	if event.ActorID == "" {
