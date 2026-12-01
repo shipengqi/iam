@@ -13,8 +13,8 @@ import (
 // stubRBACRepo 只实现 CreateBinding 的引用校验路径所需方法；其余方法 panic，
 // 确保测试不会意外走到未实现分支。
 type stubRBACRepo struct {
-	roles    map[string]*domain.Role
-	created  []*domain.RoleBinding
+	roles     map[string]*domain.Role
+	created   []*domain.RoleBinding
 	createErr error
 }
 
@@ -42,8 +42,10 @@ func (r *stubRBACRepo) ListRoles(context.Context, int, int) ([]domain.Role, int6
 	panic("unexpected")
 }
 func (r *stubRBACRepo) UpdateRole(context.Context, *domain.Role) error { panic("unexpected") }
-func (r *stubRBACRepo) DeleteRole(context.Context, string) error { panic("unexpected") }
-func (r *stubRBACRepo) CreatePermission(context.Context, *domain.Permission) error { panic("unexpected") }
+func (r *stubRBACRepo) DeleteRole(context.Context, string) error       { panic("unexpected") }
+func (r *stubRBACRepo) CreatePermission(context.Context, *domain.Permission) error {
+	panic("unexpected")
+}
 func (r *stubRBACRepo) GetPermission(context.Context, string) (*domain.Permission, error) {
 	panic("unexpected")
 }
@@ -51,12 +53,19 @@ func (r *stubRBACRepo) ListPermissions(context.Context, int, int) ([]domain.Perm
 	panic("unexpected")
 }
 func (r *stubRBACRepo) DeletePermission(context.Context, string) error { panic("unexpected") }
+func (r *stubRBACRepo) GetBinding(context.Context, string) (*domain.RoleBinding, error) {
+	panic("unexpected")
+}
 func (r *stubRBACRepo) ListBindings(context.Context, string) ([]domain.RoleBinding, error) {
 	panic("unexpected")
 }
 func (r *stubRBACRepo) DeleteBinding(context.Context, string) error { panic("unexpected") }
-func (r *stubRBACRepo) GrantPermission(context.Context, string, string, string) error { panic("unexpected") }
-func (r *stubRBACRepo) RevokePermission(context.Context, string, string, string) error { panic("unexpected") }
+func (r *stubRBACRepo) GrantPermission(context.Context, string, string, string) error {
+	panic("unexpected")
+}
+func (r *stubRBACRepo) RevokePermission(context.Context, string, string, string) error {
+	panic("unexpected")
+}
 func (r *stubRBACRepo) ListRolePermissions(context.Context, string) ([]domain.RolePermission, error) {
 	panic("unexpected")
 }

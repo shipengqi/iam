@@ -194,6 +194,51 @@ func (r *Router) deleteBinding(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// --- Controlled delegation catalog (D2) ---
+
+func (r *Router) publishDelegation(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	var in service.DelegationInput
+	if err := decodeJSON(c.Request, &in); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	entry, err := r.rbacAdminSvc.PublishDelegation(ctx, in)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.Created(c.Writer, entry)
+}
+
+func (r *Router) listDelegations(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	entries, err := r.rbacAdminSvc.ListDelegations(ctx)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"items": entries})
+}
+
+func (r *Router) revokeDelegation(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	if err := r.rbacAdminSvc.RevokeDelegation(ctx, c.Param("id")); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.NoContent(c.Writer)
+}
+
 // --- Role-Permission grant/revoke ---
 
 func (r *Router) grantPermission(c *gin.Context) {

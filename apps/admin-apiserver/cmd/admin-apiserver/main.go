@@ -103,7 +103,8 @@ func main() {
 	userRepo := repository.NewGormUserRepository(store)
 	orgRepo := repository.NewGormOrgRepository(store)
 	memberRepo := repository.NewGormMemberRepository(store)
-	memberSvc := service.NewMemberService(memberRepo, datascope.New(store))
+	scopeResolver := datascope.New(store)
+	memberSvc := service.NewMemberService(memberRepo, scopeResolver)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
 	// 持久仓储拥有数据、权威版本与 outbox 的同事务提交。
 	tenantRepo := repository.NewGormTenantRepository(store)
@@ -111,6 +112,8 @@ func main() {
 	// 管理 REST 与 SCIM 共用同一 UserService：作废顺序/失败策略由 platform 深模块持有，
 	// 跨服务投递经 GRPCSink；gRPC 失败或 Revoked:false 伪成功均映射为 503。
 	userSvc := service.NewUserService(userRepo, orgRepo)
+	// D2: 建号/成员分配要求租户级权限；组织管理员只能在获准范围内管理已有成员。
+	userSvc.SetAssignmentScope(scopeResolver, memberRepo)
 	userSvc.SetRevocation(credentialrevocation.New(
 		admincred.NewGRPCSink(authClient), nil, credentialrevocation.DefaultRevocationTTL))
 	// 管理员解锁必须清 auth-service 的 Redis 计数，不能只改 users 上的展示列。
@@ -128,6 +131,8 @@ func main() {
 	rbacSvc := service.NewRBACAdminService(rbacRepo)
 	// 绑定写端点校验 user/role/org 属于当前租户，防止跨租户 ID 被绑进本租户。
 	rbacSvc.SetEntityLookup(userRepo, orgRepo)
+	// D2: 权威数据范围 + 角色/完整范围成对目录；给本人和他人使用同一校验。
+	rbacSvc.UseDelegation(scopeResolver, repository.NewGormRoleDelegationRepository(store))
 	orgSvc := service.NewOrgService(orgRepo)
 	orgSvc.SetUnitOfWork(uow.New(store))
 	adminRouter := handler.NewRouter(

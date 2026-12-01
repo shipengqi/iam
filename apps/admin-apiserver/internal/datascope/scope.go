@@ -45,6 +45,28 @@ func (s Scope) OrgIDs() []string {
 	return out
 }
 
+// Covers checks the complete proposed organization target, including every
+// descendant implied by inherit. A scope that only matches the root of an
+// inherited grant cannot authorize the whole subtree.
+func (s Scope) Covers(orgID string, inherit bool) bool {
+	if !s.Allows(orgID) {
+		return false
+	}
+	if !inherit || orgID == "" {
+		return true
+	}
+	base := s.Paths[orgID]
+	if base == "" {
+		return false
+	}
+	for id, path := range s.Paths {
+		if isDescendant(path, base) && !s.Allows(id) {
+			return false
+		}
+	}
+	return true
+}
+
 // Resolver reads current effective bindings, role permissions and org paths
 // from the owning repository. A suspended or ended membership source, a
 // revoked binding or an inconsistent snapshot cannot widen the result.

@@ -8,10 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -24,6 +26,8 @@ type UserService struct {
 	eventReporter  EventReporter
 	revocation     platformcred.SubjectRevocation
 	lockoutClearer LockoutClearer
+	scopes         ScopeResolver               // D2: tenant-level assignment authority
+	members        repository.MemberRepository // D2: lifecycle-safe membership writes
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -70,6 +74,29 @@ func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.revoca
 // SetLockoutClearer 注入跨服务解锁；nil 会让 Unlock 返回 503，绝不假成功。
 func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.lockoutClearer = c }
 
+// SetAssignmentScope 注入 D2 成员分配权威。生产必须装配；未注入时保留
+// 直接单元测试的旧行为，不把组织管理权限自动当作分配权限。
+func (s *UserService) SetAssignmentScope(scopes ScopeResolver, members repository.MemberRepository) {
+	s.scopes, s.members = scopes, members
+}
+
+// assignmentScope requires tenant-level assignment authority. Organization
+// management scope, even when it covers the target org, is not sufficient:
+// adding or replacing relationships changes the shared account's visibility.
+func (s *UserService) assignmentScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
+	if s.scopes == nil {
+		return datascope.Scope{TenantWide: true, Orgs: map[string]bool{}}, nil
+	}
+	scope, err := s.scopes.ResolveContext(ctx, resource, action)
+	if err != nil {
+		return datascope.Scope{}, response.NewAPIError(response.CodeStateUnavailable, "authoritative assignment state is unavailable", nil)
+	}
+	if !scope.TenantWide {
+		return datascope.Scope{}, forbidden("member assignment requires tenant-level authority")
+	}
+	return scope, nil
+}
+
 // revokeBeforeWrite 是四个动作共用的唯一声明入口；调用方零分支、零编排。
 func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
 	if s.revocation == nil {
@@ -84,6 +111,12 @@ var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
 
 // Create 管理员创建用户。手机号与邮箱至少提供一个，均做格式与唯一性校验。
 func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.User, error) {
+	// 建号与成员分配分别授权：请求带组织时，两种权限必须同时成立。
+	if len(in.OrgIDs) > 0 {
+		if _, err := s.assignmentScope(ctx, AssignResource, "post"); err != nil {
+			return nil, err
+		}
+	}
 	phone := strings.TrimSpace(in.Phone)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	username := strings.TrimSpace(in.Username)
@@ -540,9 +573,45 @@ func (s *UserService) SetUsername(ctx context.Context, id, username string) (*do
 	return u, nil
 }
 
-// SetOrgs 替换用户组织关联，校验组织存在且必须有一个主部门（若非空）。
+// SetOrgs 全量替换用户组织关联，只允许租户级分配权限执行。
 func (s *UserService) SetOrgs(ctx context.Context, id string, orgIDs []string) ([]domain.UserOrg, error) {
+	if _, err := s.assignmentScope(ctx, ReplaceOrgsResource, "put"); err != nil {
+		return nil, err
+	}
 	return s.assignOrgs(ctx, id, orgIDs)
+}
+
+// AddMembership 只新增一个组织关系：保留其他组织、授权与共享凭据。
+// 已存在有效关系时幂等返回；暂停关系不会被隐式恢复。
+func (s *UserService) AddMembership(ctx context.Context, resource, action, userID, orgID string) ([]domain.UserOrg, error) {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
+	}
+	scope, err := s.assignmentScope(ctx, resource, action)
+	if err != nil {
+		return nil, err
+	}
+	if s.members == nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "membership store not configured", nil)
+	}
+	if _, err := s.repo.GetByID(ctx, userID); err != nil {
+		if err == repository.ErrNotFound {
+			return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+		}
+		return nil, err
+	}
+	if err := s.members.AddMembership(ctx, scope, userID, orgID); err != nil {
+		switch {
+		case err == membership.ErrScope, err == repository.ErrNotFound:
+			return nil, response.NewAPIError(response.CodeNotFound, "organization not found", nil)
+		case err == membership.ErrInvalid:
+			return nil, response.NewAPIError(response.CodeValidation, "membership cannot be implicitly resumed", nil)
+		default:
+			return nil, err
+		}
+	}
+	return s.repo.GetOrgs(ctx, userID)
 }
 
 // GetUserOrgs 返回用户的组织关联。

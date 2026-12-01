@@ -20,6 +20,7 @@ type MemberRepository interface {
 	MembershipsInScope(ctx context.Context, scope datascope.Scope, userID string) ([]domain.UserOrg, error)
 	RolesInScope(ctx context.Context, scope datascope.Scope, userID string) ([]string, error)
 	TransitionMembership(ctx context.Context, scope datascope.Scope, membershipID, status string) error
+	AddMembership(ctx context.Context, scope datascope.Scope, userID, orgID string) error
 }
 
 type GormMemberRepository struct {
@@ -183,6 +184,13 @@ func (r *GormMemberRepository) TransitionMembership(ctx context.Context, scope d
 	}
 	allowed := func(orgID string) bool { return scope.Allows(orgID) }
 	return r.members.TransitionByIDScoped(ctx, membershipID, status, allowed)
+}
+
+func (r *GormMemberRepository) AddMembership(ctx context.Context, scope datascope.Scope, userID, orgID string) error {
+	if scope.Empty() && !scope.TenantWide {
+		return ErrNotFound
+	}
+	return r.members.AddScoped(ctx, userID, orgID, scope.Allows)
 }
 
 var _ MemberRepository = (*GormMemberRepository)(nil)

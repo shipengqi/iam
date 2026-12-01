@@ -82,6 +82,18 @@ func (r *GormRoleDelegationRepository) Create(ctx context.Context, e *domain.Rol
 
 	})
 }
+func (r *GormRoleDelegationRepository) Get(ctx context.Context, id string) (*domain.RoleDelegation, error) {
+	q, err := db.QueryTenant(ctx, r.store)
+	if err != nil {
+		return nil, err
+	}
+	var e domain.RoleDelegation
+	if err := q.First(&e, "id = ? AND revoked_at IS NULL", id).Error; err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
 func (r *GormRoleDelegationRepository) ForUser(ctx context.Context, userID string) ([]domain.RoleDelegation, error) {
 	tid, err := db.ResolveTenant(ctx)
 	if err != nil {

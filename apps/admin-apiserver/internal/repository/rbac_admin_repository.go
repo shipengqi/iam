@@ -29,6 +29,7 @@ type RBACRepository interface {
 	DeletePermission(ctx context.Context, id string) error
 	// Bindings
 	CreateBinding(ctx context.Context, b *domain.RoleBinding) error
+	GetBinding(ctx context.Context, id string) (*domain.RoleBinding, error)
 	ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error)
 	DeleteBinding(ctx context.Context, id string) error
 	// Role-Permission
@@ -278,6 +279,18 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 		})
 
 	})
+}
+
+func (r *GormRBACRepository) GetBinding(ctx context.Context, id string) (*domain.RoleBinding, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var b domain.RoleBinding
+	if err := s.First(&b, "id = ? AND revoked_at IS NULL", id).Error; err != nil {
+		return nil, err
+	}
+	return &b, nil
 }
 
 func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {

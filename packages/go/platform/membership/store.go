@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"strings"
 	"time"
+
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -187,6 +189,58 @@ func (s *Store) TransitionByIDScoped(ctx context.Context, id, status string, all
 		return err
 	}
 	return s.TransitionScoped(ctx, member.UserID, id, status, allowed)
+}
+
+// AddScoped creates exactly one new membership for an existing account. It
+// never replaces other organizations, never resumes a suspended lifecycle and
+// is idempotent when an active membership already exists. The organization and
+// the caller's scope are both rechecked inside the writing transaction.
+func (s *Store) AddScoped(ctx context.Context, userID, orgID string, allowed func(string) bool) error {
+	return uow.New(s.db).Change(ctx, "store.AddScoped", []string{userID, orgID}, func(ctx context.Context) error {
+		tenantID, err := db.ResolveTenant(ctx)
+		if err != nil {
+			return err
+		}
+		if tenantID == "" || strings.TrimSpace(orgID) == "" {
+			return ErrInvalid
+		}
+		return s.db.Transaction(ctx, func(tx *gorm.DB) error {
+			var user domain.User
+			if err := scoped(tx, ctx, tenantID).Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
+				return err
+			}
+			var org domain.Org
+			if err := scoped(tx, ctx, tenantID).First(&org, "id = ? AND status = ?", orgID, "active").Error; err != nil {
+				return err
+			}
+			if allowed != nil && !allowed(orgID) {
+				return ErrScope
+			}
+			var existing []domain.UserOrg
+			if err := scoped(tx, ctx, tenantID).Where("user_id = ? AND org_id = ? AND ended_at IS NULL", userID, orgID).Find(&existing).Error; err != nil {
+				return err
+			}
+			if len(existing) > 0 {
+				if existing[0].Status != domain.MembershipActive {
+					return ErrInvalid
+				}
+				return nil
+			}
+			now := time.Now().UTC()
+			member := domain.UserOrg{
+				ID: NewID(), TenantID: tenantID, UserID: userID, OrgID: orgID,
+				Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now,
+			}
+			if err := scoped(tx, ctx, tenantID).Create(&member).Error; err != nil {
+				return err
+			}
+			changes := map[string]any{"version": gorm.Expr("version + 1"), "updated_at": now}
+			if user.PrimaryMembershipID == nil || *user.PrimaryMembershipID == "" {
+				changes["primary_membership_id"] = member.ID
+			}
+			return scoped(tx, ctx, tenantID).Model(&domain.User{}).Where("id = ?", userID).Updates(changes).Error
+		})
+	})
 }
 
 // ErrScope means the member belongs to an organization outside the caller's

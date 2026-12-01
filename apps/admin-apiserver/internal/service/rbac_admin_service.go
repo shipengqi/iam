@@ -13,9 +13,11 @@ import (
 // RBACAdminService 提供角色/权限/绑定写操作的校验与编排：
 // 仓储 Unit of Work 同事务提交数据、policy_version 与 outbox。
 type RBACAdminService struct {
-	repo  repository.RBACRepository
-	users repository.UserRepository // 用于校验绑定引用实体属于当前租户
-	orgs  repository.OrgRepository
+	repo    repository.RBACRepository
+	users   repository.UserRepository // 用于校验绑定引用实体属于当前租户
+	orgs    repository.OrgRepository
+	scopes  ScopeResolver     // D2: authoritative data scope for management actions
+	catalog DelegationCatalog // D2: paired role/scope delegation catalog
 }
 
 func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
@@ -79,6 +81,12 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 	}
 	role := &domain.Role{TenantID: tenantID, ScopeType: scope, Code: code, Name: name,
 		Description: in.Description, ParentID: in.ParentID}
+	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "post"); err != nil {
+		return nil, err
+	}
+	if err := s.validateParent(ctx, tenantID, role); err != nil {
+		return nil, err
+	}
 	if err := s.repo.CreateRole(ctx, role); err != nil {
 		return nil, err
 	}
@@ -111,6 +119,12 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	if role.Name == "" {
 		role.Name = role.Code
 	}
+	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "patch"); err != nil {
+		return nil, err
+	}
+	if err := s.validateParent(ctx, tenantID, role); err != nil {
+		return nil, err
+	}
 	if err := s.repo.UpdateRole(ctx, role); err != nil {
 		return nil, err
 	}
@@ -120,6 +134,9 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 func (s *RBACAdminService) DeleteRole(ctx context.Context, id string) error {
 	_, err := s.repo.GetRole(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "delete"); err != nil {
 		return err
 	}
 	if err := s.repo.DeleteRole(ctx, id); err != nil {
@@ -169,6 +186,9 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if err := s.validateBindingRefs(ctx, tenantID, in); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeBinding(ctx, "post", in.RoleID, in.OrgID, in.Inherit); err != nil {
+		return nil, err
+	}
 	b := &domain.RoleBinding{TenantID: tenantID, UserID: in.UserID, RoleID: in.RoleID,
 		OrgID: in.OrgID, Inherit: in.Inherit}
 	if err := s.repo.CreateBinding(ctx, b); err != nil {
@@ -214,6 +234,13 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 }
 
 func (s *RBACAdminService) DeleteBinding(ctx context.Context, id string) error {
+	b, err := s.repo.GetBinding(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.authorizeBinding(ctx, "delete", b.RoleID, b.OrgID, b.Inherit); err != nil {
+		return err
+	}
 	if err := s.repo.DeleteBinding(ctx, id); err != nil {
 		return err
 	}
@@ -225,6 +252,12 @@ func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissi
 	if err != nil {
 		return err
 	}
+	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "post"); err != nil {
+		return err
+	}
+	if err := s.authorizePermissionGrant(ctx, permissionID); err != nil {
+		return err
+	}
 	if err := s.repo.GrantPermission(ctx, tenantID, roleID, permissionID); err != nil {
 		return err
 	}
@@ -234,6 +267,9 @@ func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissi
 func (s *RBACAdminService) RevokePermission(ctx context.Context, roleID, permissionID string) error {
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "delete"); err != nil {
 		return err
 	}
 	if err := s.repo.RevokePermission(ctx, tenantID, roleID, permissionID); err != nil {

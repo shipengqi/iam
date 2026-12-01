@@ -175,6 +175,8 @@ func (r *Router) register() {
 	scoped.PATCH("/api/v1/users/:id/phone", r.bindUserPhone)
 	scoped.PATCH("/api/v1/users/:id/email", r.bindUserEmail)
 	scoped.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
+	// 新增单个组织关系：租户级分配权限，保留其他关系且不隐式恢复暂停成员。
+	scoped.POST("/api/v1/users/:id/memberships", r.addMembership)
 	scoped.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
 	scoped.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
 	scoped.GET("/api/v1/orgs/:id/users/export", r.exportOrgUsers)
@@ -201,6 +203,10 @@ func (r *Router) register() {
 	scoped.POST("/api/v1/role-bindings", r.createBinding)
 	scoped.GET("/api/v1/role-bindings", r.listBindings)
 	scoped.DELETE("/api/v1/role-bindings/:id", r.deleteBinding)
+	// 受控目录：角色/完整范围的成对发布与撤回，给本人和他人使用同一校验。
+	scoped.POST("/api/v1/role-delegations", r.publishDelegation)
+	scoped.GET("/api/v1/role-delegations", r.listDelegations)
+	scoped.DELETE("/api/v1/role-delegations/:id", r.revokeDelegation)
 	scoped.POST("/api/v1/roles/:id/permissions", r.grantPermission)
 	scoped.DELETE("/api/v1/roles/:id/permissions/:permission_id", r.revokePermission)
 	scoped.GET("/api/v1/roles/:id/permissions", r.listRolePermissions)
@@ -723,6 +729,28 @@ func (r *Router) setUserOrgs(c *gin.Context) {
 		return
 	}
 	bindings, err := r.userSvc.SetOrgs(ctx, c.Param("id"), in.OrgIDs)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, bindings)
+}
+
+func (r *Router) addMembership(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		OrgID string `json:"org_id"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	bindings, err := r.userSvc.AddMembership(ctx, c.FullPath(), "post", c.Param("id"), in.OrgID)
 	if err != nil {
 		response.Fail(w, err)
 		return
