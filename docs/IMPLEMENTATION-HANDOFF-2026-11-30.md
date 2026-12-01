@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C2。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1、C2 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C3。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 复核）**：本机在 `implementation/2026-11-30` 分支，HEAD 为 `5140fb0`（`docs: record C1 acceptance and C2 continuation`）。交接时的文档、ADR、审查报告、远端环境记录和本文件**均已提交**，`git status docs/` 为空。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
+**当前状态（2026-12-01 C2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，C2 业务与测试提交为 `8198349`、`194e547`、`ca9c723`、`49738e5`，随后是 C2 证据/续接文档提交。交接时的文档、ADR、审查报告、远端环境记录和本文件**均已提交**，`git status docs/` 为空。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -349,4 +349,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败修正：SQL fixture 补合法 allowed_origins；第二回调断言按自身登记 query 校验；密集 authorize 共用 login 桶引起 429 后改为明确测试限额覆盖并复跑 A2；同步审计区分最后实际交付与待交付 manifest。最终指定矩阵均通过。
 未完成边界：统一认证保证/首登/受限恢复仍 C2，刷新条件提交/30 秒回取和撤销范围仍 C3，明确外部身份绑定仍 C4。联邦验收为签名模拟 IdP，不冒充真实外部 IdP。完整管理 UI/应用 CRUD、组织范围/委派、精确 logout/Back-Channel、relay/审计与部署仍 D～G；B3 静态签名平台测试不冒充平台 MFA 登录。
 下一批与第一条动作：C2。先读 ADR-0008/0009 与专题 03，从真实方法/因子/认证时间/代际上下文、非 SSO 本次事务、首登强制绑定、恢复受限状态和旧 SSO 保证补回归；沿用已定规则，不再逐项询问常规选择。
+~~~
+
+
+**当前续接点（2026-12-01 09:55 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接手并完成 C2 指定实施与验收；本机 09:17–09:55 GMT+8。
+本机分支与提交：implementation/2026-11-30；接手 acd5e96，业务/测试 8198349、194e547、ca9c723、49738e5，本条续接与 C2 证据/契约另行提交。工具与索引未跟踪项原样保留。
+远端同步/文件摘要，已构建二进制：C2 主体 37 文件 SHA-256 逐项一致（同步前 28 个已存在文件与 acd5e96 基线一致，无独立改动），3 个后续测试提交单独同步；旧源码、二进制与 iam_verify dump 在 /opt/iam-dev/backups/C2-20261201/。auth-service/admin-apiserver/worker 重建退出码 0，摘要见 C2-20261201/binaries.sha256。
+本批问题/用例编号与完成范围：P1-06/C01/C38（非 SSO 一次性授权事务）、P1-07/C02/C03/C41/C42（受限首登绑定、真实因子选择、恢复码受限重绑）、N04/C04/C35 会话侧（策略升级后旧弱保证会话不得换码）、N12、N19/C45（同次验证结果可恢复）、C32/C33/C34/C36/C37/C39/C40。服务端契约见 docs/reviews/2026-11-30/C2-AUTH-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test、全仓 go vet、git diff --check 通过；远端真实 PG/Redis 下 TestC2RealDependencies 两次 PASS，auth-service 全量 go test ./... -count=1 全部 20 包 PASS；正式 auth 二进制 HTTP 200、gRPC health SERVING、限时退出 124。证据见 docs/reviews/2026-11-30/evidence/C2-verification.md，原始日志在 /opt/iam-dev/logs/implementation/C2-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：iam 与 iam_verify 各 18 条 PostgreSQL 迁移，本批未新增 schema；MySQL profile 仍未接线/未验证。b1_* 夹具租户/用户/应用/认证器剩余 0。
+正在运行的进程、故障开关及需恢复事项：auth 由 timeout 正常停止，无 8080/18090 监听；admin/worker 未运行；Redis 测试键（sso/sso-user/challenge/refresh）已清理为 0；无故障开关。
+失败/跳过及原因：真库用例首次因 App JSON 列缺 [] 默认值修正；真库全量套件首次因 B1 旧用例以 nil auth/sessionIss 装配、C2 确认后重签会话而 503，按新契约补齐依赖后通过；本机两条旧断言随语义改写。指定矩阵最终无跳过。真实浏览器、真实 IdP、MySQL/Kafka、完整 E2E 非本批范围。
+新增决策及理由：认证事实只由受控验证链路产生，签发/SSO 复用按当前策略同一判定（避免代际或签名冒充保证）；只有本次 UV 的 Passkey 可独立满足 MFA，密码+持有因子也可；恢复码只授权重新绑定，确认新因子后从证据中移除；SSO 关闭时交付一次性授权事务而不是长期会话；确认/补充认证重签会话以携带新证据与新代际。
+下一批与第一条动作：C3。先读 ADR-0005/0006/0007 与专题 03 §6～§9，从原认证代际贯穿刷新、明确撤销范围（会话/family/Token/账号）、条件轮换与 30 秒结果回取开始；保留 C2 的 amr/auth_time 事实与受限事务规则，不把 Token 签名有效当成认证有效。
 ~~~
