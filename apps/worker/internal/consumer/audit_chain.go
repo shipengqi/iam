@@ -118,7 +118,9 @@ func (c *AuditChain) ExportCheckpoint(ctx context.Context, tenantID string) (Aud
 		if _, err := verifyChainInTx(q, tenantID, -1); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
+		// Truncate to the database timestamp precision so a round trip cannot
+		// change the signed payload.
+		now := time.Now().UTC().Truncate(time.Microsecond)
 		signature, err := c.signer.Sign(tenantID, head.Sequence, head.HeadHash, now)
 		if err != nil {
 			return err

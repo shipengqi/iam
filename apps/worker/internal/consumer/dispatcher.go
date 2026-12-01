@@ -228,6 +228,15 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 		}
 		return err
 	}
+	if len(due) == 0 && event.ID != "" {
+		pending, err := d.Deliveries.Pending(ctx, event.TenantID, event.ID)
+		if err != nil {
+			return err
+		}
+		if pending > 0 {
+			return fmt.Errorf("consumer: %d delivery targets awaiting retry", pending)
+		}
+	}
 	var errs []string
 	for _, record := range due {
 		target, ok := byKey[record.TargetKey]

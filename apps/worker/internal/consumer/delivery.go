@@ -153,6 +153,18 @@ func (s *DeliveryStore) retryDelay(attempt int) time.Duration {
 	return delay
 }
 
+// Pending counts unfinished targets. A redelivery before their next attempt
+// must stay unacknowledged instead of silently completing the event.
+func (s *DeliveryStore) Pending(ctx context.Context, tenantID, eventID string) (int64, error) {
+	var count int64
+	err := withSystemDB(ctx, s.store, "pending delivery inspection", func(q *gorm.DB) error {
+		return q.Model(&DeliveryRecord{}).
+			Where("tenant_id = ? AND event_id = ? AND status <> ?", tenantID, eventID, DeliverySucceeded).
+			Count(&count).Error
+	})
+	return count, err
+}
+
 // Records exposes delivery state to operators and verification cases.
 func (s *DeliveryStore) Records(ctx context.Context, tenantID, eventID string) ([]DeliveryRecord, error) {
 	var rows []DeliveryRecord
