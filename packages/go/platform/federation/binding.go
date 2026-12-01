@@ -281,7 +281,9 @@ func (b *BindingStore) Resolve(ctx context.Context, tenantID string, src Source,
 	if !cfg.JITProvisioning {
 		return nil, ErrIdentityNotFound
 	}
-	if src.VerifiedEmail && ident != nil && ident.Email != "" {
+	if ident != nil && ident.Email != "" {
+		// 邮箱已被任何账号占用都不建号：声明是否验证都不能把资料相似
+		// 变成账号接管，且数据库唯一索引冲突不应作为隐式合并的证据。
 		var existing domain.User
 		err := scoped.Where("lower(email) = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&existing).Error
 		if err == nil {

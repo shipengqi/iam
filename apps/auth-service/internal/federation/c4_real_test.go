@@ -29,7 +29,6 @@ func TestC4RealDependencies(t *testing.T) {
 		t.Fatal("B1_REDIS_ADDR is required for C4 real dependency verification")
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
-	defer rdb.Close()
 	ctx := context.Background()
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		t.Fatalf("redis unavailable: %v", err)
@@ -45,6 +44,7 @@ func TestC4RealDependencies(t *testing.T) {
 				_ = rdb.Del(ctx, key).Err()
 			}
 		}
+		_ = rdb.Close()
 	})
 
 	if err := gdb.Model(&domain.Tenant{}).Where("id = ?", tid).Updates(map[string]any{
@@ -149,8 +149,8 @@ func TestC4RealDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := resolver.ResolveSource(ctx, tid, "corp", "oidc",
-			ident("jit-subject", "jit-c4@example.com", false), rotated, StateData{}); !errors.Is(err, fedbinding.ErrIdentityNotFound) {
-			t.Fatalf("rotated issuer reused binding: %v", err)
+			ident("jit-subject", "jit-c4@example.com", false), rotated, StateData{}); !errors.Is(err, fedbinding.ErrEmailInUse) {
+			t.Fatalf("rotated issuer reused email: %v", err)
 		}
 	})
 
@@ -213,13 +213,15 @@ func TestC4RealDependencies(t *testing.T) {
 		if state == "" {
 			t.Fatal("link state missing")
 		}
-		// 登录 state 不能当作绑定 state 消费。
-		login, err := svc.Begin(ctx, tid, "corp", "/")
-		if err != nil {
+		// 登录 state 不能当作绑定 state 消费；这里直接写入一份登录 state，
+		// 避免覆盖同一模拟 IdP 的单次 PKCE/challenge 状态。
+		loginState := "login-purpose-" + state
+		if err := svc.states.Save(ctx, tid, loginState, StateData{
+			ProviderKey: "corp", Purpose: "login", StateID: loginState,
+		}, time.Minute); err != nil {
 			t.Fatal(err)
 		}
-		f.capture(login.RedirectURL)
-		if _, _, err := svc.LinkCallback(ctx, tid, "corp", login.FormFields["state"],
+		if _, _, err := svc.LinkCallback(ctx, tid, "corp", loginState,
 			httptest.NewRequest("GET", "http://localhost/callback?code=code&state=x", nil)); !errors.Is(err, ErrStateInvalid) {
 			t.Fatalf("login state accepted as link: %v", err)
 		}
@@ -283,19 +285,15 @@ func TestC4RealDependencies(t *testing.T) {
 			ident("admin-subject", "", false), cfg, StateData{}); err != nil {
 			t.Fatalf("prebound identity resolution: %v", err)
 		}
-		// 只剩外部身份没有密码时不能解绑。
-		if err := gdb.Model(&domain.User{}).Where("id = ?", uid).Update("password_hash", "").Error; err != nil {
-			t.Fatal(err)
-		}
+		// 有本地密码时可解绑；只剩外部身份时不能解绑。
 		namespace := "oidc:" + f.server.URL
 		if err := svc.Unlink(ctx, tid, "corp", principal); err != nil {
 			t.Fatalf("unlink with password: %v", err)
 		}
-		if err := gdb.Model(&domain.User{}).Where("id = ?", uid).Update("password_hash", "hash").Error; err != nil {
+		// 清理本账号其余绑定，只保留下一步创建的一条外部身份。
+		if err := gdb.Model(&domain.Identity{}).Where("tenant_id = ? AND user_id = ?", tid, uid).
+			Update("status", fedbinding.IdentityRevoked).Error; err != nil {
 			t.Fatal(err)
-		}
-		if err := resolver.UnbindSource(ctx, tid, uid, "corp", namespace, principal); err != nil {
-			t.Fatalf("second unlink: %v", err)
 		}
 		if err := gdb.Model(&domain.User{}).Where("id = ?", uid).Update("password_hash", "").Error; err != nil {
 			t.Fatal(err)
