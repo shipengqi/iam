@@ -13,6 +13,7 @@ import (
 
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
@@ -101,6 +102,8 @@ func main() {
 
 	userRepo := repository.NewGormUserRepository(store)
 	orgRepo := repository.NewGormOrgRepository(store)
+	memberRepo := repository.NewGormMemberRepository(store)
+	memberSvc := service.NewMemberService(memberRepo, datascope.New(store))
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
 	// 持久仓储拥有数据、权威版本与 outbox 的同事务提交。
 	tenantRepo := repository.NewGormTenantRepository(store)
@@ -134,6 +137,7 @@ func main() {
 		handler.WithAuth(authClient),
 		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
 		handler.WithRBACAdmin(rbacSvc, rbacRepo),
+		handler.WithMembers(memberSvc),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
 		handler.WithIdentityMappings(fedbinding.NewBindingStore(store)),

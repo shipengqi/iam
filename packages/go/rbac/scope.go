@@ -64,5 +64,17 @@ type ScopedPermission struct {
 }
 
 func (p ScopedPermission) Allows(resource, action, tenantID, orgID string, paths map[string]string) bool {
-	return p.Resource != "" && resource != "" && action != "" && util.KeyMatch2(resource, p.Resource) && (p.Action == "*" || strings.EqualFold(p.Action, action)) && p.Scope.Allows(tenantID, orgID, paths)
+	return p.Resource != "" && resource != "" && action != "" && MatchResource(p.Resource, resource) && MatchAction(p.Action, action) && p.Scope.Allows(tenantID, orgID, paths)
+}
+
+// MatchResource / MatchAction are the shared pattern matchers used by both
+// policy evaluation and data-scope derivation. Keeping one implementation
+// prevents a permission from granting an action in the policy engine while its
+// repository scope resolves a different set of rows.
+func MatchResource(pattern, resource string) bool {
+	return pattern != "" && resource != "" && util.KeyMatch2(resource, pattern)
+}
+
+func MatchAction(pattern, action string) bool {
+	return pattern != "" && action != "" && (pattern == "*" || strings.EqualFold(pattern, action))
 }

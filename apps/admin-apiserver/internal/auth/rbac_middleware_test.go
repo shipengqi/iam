@@ -60,14 +60,14 @@ func TestRequireOrgPermissionAllowsAndInjectsOrg(t *testing.T) {
 	}
 }
 
-func TestRequireOrgPermissionHeaderOverridesPathOrg(t *testing.T) {
+func TestD1TrustedPathOrgWinsOverHeader(t *testing.T) {
 	checker := &fakeChecker{allow: true}
 	e := newRBACEngine(checker)
 	req := httptest.NewRequest("GET", "/api/v1/orgs/org_child", nil)
 	req.Header.Set("X-Org-ID", "org_header")
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || checker.calls[0].orgID != "org_header" {
+	if w.Code != http.StatusOK || checker.calls[0].orgID != "org_child" {
 		t.Fatalf("status = %d, call = %+v", w.Code, checker.calls)
 	}
 }

@@ -121,29 +121,34 @@ func authorize(kind string, decide func(*gin.Context, authorizationRequest) (boo
 	}
 }
 
-// requestOrgID 的优先级在编排内只定义一次：显式头 → :org_id → /api/v1/orgs/:id。
+// requestOrgID 的优先级在编排内只定义一次：真实目标路径 → 范围选择头。
+// 头只能选择已获准范围，不能覆盖路径资源身份；仓储仍按权威数据范围复核。
 func requestOrgID(c *gin.Context) string {
-	if orgID := strings.TrimSpace(c.GetHeader("X-Org-ID")); orgID != "" {
-		return orgID
-	}
-	if orgID := c.Param("org_id"); orgID != "" {
+	if orgID := strings.TrimSpace(c.Param("org_id")); orgID != "" {
 		return orgID
 	}
 	if strings.HasPrefix(c.FullPath(), "/api/v1/orgs/") {
-		return c.Param("id")
+		if orgID := strings.TrimSpace(c.Param("id")); orgID != "" {
+			return orgID
+		}
 	}
-	return ""
+	return strings.TrimSpace(c.GetHeader("X-Org-ID"))
 }
 
-// requestAttributes 把请求上下文映射为 ABAC 可用属性；客户端头仅作为普通属性，
-// 不能覆盖引擎注入的 user.id / tenant.id 等内置属性。
+// requestAttributes 把请求上下文映射为 ABAC 可用属性。resource.* 是服务端
+// 从路由目标推导的可信属性；客户端声明只能进入 request.*，不能覆盖它。
 func requestAttributes(c *gin.Context) map[string]any {
+	ownerID := ""
+	if strings.HasPrefix(c.FullPath(), "/api/v1/users/:id") {
+		ownerID = strings.TrimSpace(c.Param("id"))
+	}
 	attrs := map[string]any{
-		"request.path":      c.Request.URL.Path,
-		"request.method":    strings.ToLower(c.Request.Method),
-		"env.remote_ip":     c.ClientIP(),
-		"resource.owner_id": strings.TrimSpace(c.GetHeader("X-Resource-Owner")),
-		"headers":           map[string]any{},
+		"request.path":        c.Request.URL.Path,
+		"request.method":      strings.ToLower(c.Request.Method),
+		"env.remote_ip":       c.ClientIP(),
+		"resource.owner_id":   ownerID,
+		"request.owner_claim": strings.TrimSpace(c.GetHeader("X-Resource-Owner")),
+		"headers":             map[string]any{},
 	}
 	headers := attrs["headers"].(map[string]any)
 	for key, values := range c.Request.Header {

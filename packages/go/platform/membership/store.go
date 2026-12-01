@@ -174,8 +174,35 @@ func (s *Store) List(ctx context.Context, userID string, history bool) ([]domain
 	return result, nil
 }
 
+// TransitionByIDScoped resolves the owning user from the authoritative member
+// row before delegating to TransitionScoped. The scope recheck still happens
+// inside the writing transaction, so this lookup cannot widen authority.
+func (s *Store) TransitionByIDScoped(ctx context.Context, id, status string, allowed func(string) bool) error {
+	q, err := db.QueryTenant(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	var member domain.UserOrg
+	if err := q.First(&member, "id = ?", id).Error; err != nil {
+		return err
+	}
+	return s.TransitionScoped(ctx, member.UserID, id, status, allowed)
+}
+
+// ErrScope means the member belongs to an organization outside the caller's
+// authoritative data scope. It is distinct from ErrInvalid so handlers can
+// map it to not-found without leaking out-of-scope relationships.
+var ErrScope = errors.New("membership: outside authorized scope")
+
 // Transition never changes shared credentials or a different member lifecycle.
 func (s *Store) Transition(ctx context.Context, userID, id, status string) error {
+	return s.TransitionScoped(ctx, userID, id, status, nil)
+}
+
+// TransitionScoped repeats the scope check inside the same locked transaction
+// that changes the member, so an org move or revocation racing the request
+// cannot be used to widen authority after the route decision.
+func (s *Store) TransitionScoped(ctx context.Context, userID, id, status string, allowed func(string) bool) error {
 	return uow.New(s.db).Change(ctx, "store.Transition", []string{userID, id}, func(ctx context.Context) error {
 		if status != domain.MembershipActive && status != domain.MembershipSuspended && status != domain.MembershipEnded {
 			return ErrInvalid
@@ -193,8 +220,11 @@ func (s *Store) Transition(ctx context.Context, userID, id, status string) error
 				return err
 			}
 			var member domain.UserOrg
-			if err := scoped(tx, ctx, tenantID).Where("user_id = ?", userID).First(&member, "id = ?", id).Error; err != nil {
+			if err := scoped(tx, ctx, tenantID).Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", userID).First(&member, "id = ?", id).Error; err != nil {
 				return err
+			}
+			if allowed != nil && !allowed(member.OrgID) {
+				return ErrScope
 			}
 			if member.Status == status {
 				return nil

@@ -34,6 +34,7 @@ type Router struct {
 	rbacAdminRepo    repository.RBACRepository
 	analyticsSvc     *service.AnalyticsService
 	identityMappings identityMappingWriter
+	memberSvc        *service.MemberService
 }
 
 // identityMappingWriter 由平台 federation.BindingStore 实现；
@@ -84,6 +85,11 @@ func WithIdentityMappings(writer identityMappingWriter) RouterOption {
 // WithRBACAdmin 注入角色/权限管理端点（写后触发 policy_version 递增）。
 func WithRBACAdmin(svc *service.RBACAdminService, repo repository.RBACRepository) RouterOption {
 	return func(r *Router) { r.rbacAdminSvc = svc; r.rbacAdminRepo = repo }
+}
+
+// WithMembers 启用基于权威数据范围的成员查询与范围内成员状态操作。
+func WithMembers(svc *service.MemberService) RouterOption {
+	return func(r *Router) { r.memberSvc = svc }
 }
 
 // WithAnalytics 启用租户运营概览端点。
@@ -156,7 +162,9 @@ func (r *Router) register() {
 	// 用户管理（租户级）
 	scoped.POST("/api/v1/users", r.createUser)
 	scoped.GET("/api/v1/users", r.listUsers)
+	scoped.GET("/api/v1/users/export", r.exportUsers)
 	scoped.GET("/api/v1/users/:id", r.getUser)
+	scoped.PATCH("/api/v1/orgs/:id/users/:membership_id/status", r.setMembershipStatus)
 	scoped.PATCH("/api/v1/users/:id", r.updateUser)
 	scoped.PATCH("/api/v1/users/:id/status", r.setUserStatus)
 	scoped.POST("/api/v1/users/:id/unlock", r.unlockUser)
@@ -169,6 +177,7 @@ func (r *Router) register() {
 	scoped.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
 	scoped.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
 	scoped.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
+	scoped.GET("/api/v1/orgs/:id/users/export", r.exportOrgUsers)
 
 	// 外部 IdP 配置与 SCIM Token（租户级）
 	scoped.POST("/api/v1/identity-providers", r.createIdP)
@@ -474,6 +483,15 @@ func (r *Router) getUser(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if r.memberSvc != nil {
+		view, err := r.memberSvc.Get(ctx, c.FullPath(), "get", c.Param("id"))
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		response.OK(w, view)
+		return
+	}
 	u, err := r.userSvc.Get(ctx, c.Param("id"))
 	if err != nil {
 		response.Fail(w, err)
@@ -494,12 +512,40 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if r.memberSvc != nil {
+		page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", offset, limit)
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		response.OK(w, page)
+		return
+	}
 	list, err := r.userSvc.List(ctx, offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
 	response.OK(w, list)
+}
+
+func (r *Router) exportUsers(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.memberSvc == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
+		return
+	}
+	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", "")
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]any{"items": items, "total": len(items)})
 }
 
 func (r *Router) updateUser(c *gin.Context) {
@@ -713,10 +759,63 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if r.memberSvc != nil {
+		page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), offset, limit)
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		response.OK(w, page)
+		return
+	}
 	list, err := r.userSvc.ListByOrg(ctx, c.Param("id"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
 	response.OK(w, list)
+}
+
+func (r *Router) exportOrgUsers(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.memberSvc == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
+		return
+	}
+	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", c.Param("id"))
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]any{"items": items, "total": len(items)})
+}
+
+func (r *Router) setMembershipStatus(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.memberSvc == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
+		return
+	}
+	var in struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if err := r.memberSvc.SetMembershipStatus(ctx, c.FullPath(), "patch", c.Param("membership_id"), in.Status); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.NoContent(w)
 }
