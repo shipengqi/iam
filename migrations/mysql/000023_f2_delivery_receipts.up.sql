@@ -1,6 +1,13 @@
 -- F2: authoritative consumer receipts, linear audit chains, independent
 -- delivery records and exportable signed checkpoints.
-ALTER TABLE audit_logs ADD COLUMN sequence BIGINT NOT NULL DEFAULT 0;
+-- Conditional DDL lets a partially applied migration be recovered safely.
+SET @has_sequence := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'audit_logs' AND column_name = 'sequence'
+);
+SET @ddl := IF(@has_sequence = 0,
+    'ALTER TABLE audit_logs ADD COLUMN sequence BIGINT NOT NULL DEFAULT 0', 'SELECT 1');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 UPDATE audit_logs a
 JOIN (
@@ -9,7 +16,13 @@ JOIN (
 ) r ON a.id = r.id
 SET a.sequence = r.rn;
 
-CREATE UNIQUE INDEX idx_audit_chain ON audit_logs (tenant_id, sequence);
+SET @has_chain_index := (
+    SELECT COUNT(*) FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'audit_logs' AND index_name = 'idx_audit_chain'
+);
+SET @ddl := IF(@has_chain_index = 0,
+    'CREATE UNIQUE INDEX idx_audit_chain ON audit_logs (tenant_id, sequence)', 'SELECT 1');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS audit_chain_heads (
     tenant_id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -26,7 +39,8 @@ JOIN (
     FROM audit_logs
     GROUP BY tenant_id
 ) m ON m.tenant_id = a.tenant_id AND m.max_sequence = a.sequence
-ON DUPLICATE KEY UPDATE tenant_id = tenant_id;
+ON DUPLICATE KEY UPDATE
+    sequence = VALUES(sequence), head_hash = VALUES(head_hash), updated_at = VALUES(updated_at);
 
 CREATE TABLE IF NOT EXISTS consumer_receipts (
     event_id VARCHAR(64) NOT NULL PRIMARY KEY,
