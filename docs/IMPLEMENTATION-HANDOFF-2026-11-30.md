@@ -24,9 +24,12 @@
 | 定义账号/成员/授权术语 | [领域术语](../GLOSSARY.md) |
 | 修改领域和安全规则 | [ADR-0001 起的决策记录](adr/0001-separate-account-and-organization-membership.md)，及本文件 §5 的按批次索引 |
 | 最终运行配置及真实功能验收 | [06 部署验收](reviews/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) |
-| 查历史实现过程 | [旧 HANDOFF](HANDOFF.md)、[11-29 原审查](ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md) |
+| 查历史实现过程 | [旧 HANDOFF](archive/2026-11-29/HANDOFF.md)、[11-29 原审查](archive/2026-11-29/ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md) |
+| 查已落地模块的设计稿 | [设计稿目录](design/)、[ADR 决策记录](adr/) |
 
 旧 HANDOFF/AUDIT-GAPS 中的“已完成”、旧数据库版本、默认全局登出和同源登出回调等描述属于早期记录。当前目标规则以新 ADR/审查报告为准，当前行为以代码和真实执行证据为准。原历史证据保留，不改写成新一轮通过。
+
+`docs/` 分层约定：顶层只放当前在用的入口（本文件、`ARCHITECTURE.md`、`REMOTE-DEV-ENV.md`、`OIDC-C1-CONTRACT.md`）；`adr/` 为生效决策；`reviews/` 为当前轮审查与证据；`design/` 为已落地模块的设计稿（历史设计依据，不是现状）；`archive/` 为已被取代的轮次记录，只读保留。总索引见 [docs/README.md](README.md)。
 
 ## 2. 首次接手检查
 
@@ -144,9 +147,11 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-交接时本机 HEAD 为上述审查基线；docs/ARCHITECTURE.md 和 docs/HANDOFF.md 有修改，GLOSSARY、ADR、审查报告、远端环境记录及本交接等文档尚未提交。还有 .codegraph、.ignore、graft 等未跟踪项目，接手先检查其归属，保留它们。
+**当前状态（2026-12-01 复核）**：本机在 `implementation/2026-11-30` 分支，HEAD 为 `5140fb0`（`docs: record C1 acceptance and C2 continuation`）。交接时的文档、ADR、审查报告、远端环境记录和本文件**均已提交**，`git status docs/` 为空。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
 
-建议在本机建立实施分支，先仅将本次交接相关文档作为可追踪基线保存，再做 A1。不要直接 git add 整个工作区，也不要在尚未保存文档时只从旧 HEAD 创建新 worktree，导致新决策不可见。本轮没有自动提交或推送。
+交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
+
+本轮分支与基线已建立，可直接从 A1 的实施步骤开始，不必重复“先保存文档基线”的动作。不要把整个工作区 `git add` 提交；未跟踪的索引与缓存目录不进入仓库。
 
 本机作为源码真相源时，远端仅构建和运行。每批同步前检查远端是否有独立改动，确保其已保留。同步已确认的提交和目录，配置/数据放在 /opt/iam-dev/config 与命名卷中，继续保留远端 .env.local。以下是 A1 候选目录同步示例，在本机执行；根据实际修改文件调整所选目录：
 

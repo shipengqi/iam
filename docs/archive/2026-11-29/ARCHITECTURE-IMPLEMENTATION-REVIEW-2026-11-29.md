@@ -1,8 +1,10 @@
-# IAM 架构与实现独立复核：先验证功能正确性
+# IAM 架构与实现独立复核：先验证功能正确性（已归档）
+
+> **状态：历史证据，只读保留。** 2026-12-01 移入 `docs/archive/2026-11-29/`。保留原因是它是 A1 启动缺陷的原始复现链条（证据在 [evidence/](evidence/)），后续轮次需要回溯时不能改写或丢弃。
 
 日期：2026-11-29。评审基线：提交 3a67f5d。评审对象为当前实现，历史报告中的“已完成”不作为验收证据。
 
-2026-11-30 后续审查已拆成[总览与六份专题报告](reviews/2026-11-30/00-OVERVIEW.md)，补充组织数据范围的业务确认及长期凭据、MQ 等静态问题；远端可按专题逐份实现验证。本文保留上一轮问题与历史复现记录。
+2026-11-30 后续审查已拆成[总览与六份专题报告](../../reviews/2026-11-30/00-OVERVIEW.md)，补充组织数据范围的业务确认及长期凭据、MQ 等静态问题；远端可按专题逐份实现验证。本文保留上一轮问题与历史复现记录。
 
 **结论：当前不能认定 IAM 的核心功能已经 work。** 编译、类型检查和现有测试健康，但带示例种子的原始 auth-service 无法启动；补齐这个断点后，仍存在组织越权、权限委派提权、MFA 生命周期断点、OIDC 协议不兼容和用户管理操作失败。
 
@@ -30,11 +32,11 @@
 
 可复核证据：
 
-- [原始启动日志](review-evidence-2026-11-29/startup-original.txt)
-- [新增复现断言源码](review-evidence-2026-11-29/critical-probes.go.txt)及[运行结果](review-evidence-2026-11-29/critical-probes.txt)
-- [HTTP、授权和生命周期观察](review-evidence-2026-11-29/runtime-observations.txt)
-- [真实浏览器联调结果](review-evidence-2026-11-29/browser-live.txt)
-- [验证范围和计数](review-evidence-2026-11-29/verification.json)
+- [原始启动日志](evidence/startup-original.txt)
+- [新增复现断言源码](evidence/critical-probes.go.txt)及[运行结果](evidence/critical-probes.txt)
+- [HTTP、授权和生命周期观察](evidence/runtime-observations.txt)
+- [真实浏览器联调结果](evidence/browser-live.txt)
+- [验证范围和计数](evidence/verification.json)
 
 ## P0：启动阻塞与权限错误
 

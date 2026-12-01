@@ -71,7 +71,7 @@ MFA 规则已确认：密码+TOTP、密码+有效安全密钥断言，以及本�
 
 状态使用“已确定、待实现、待验证、已验证”；“已确定”另标用户确认或授权默认选择，不表示代码已完成。核心规则不再逐项等待确认。历史源码审查发现保留；实际问题状态按各批证据更新，不从目标规则推断完整验收。
 
-上一轮复现使用过临时源码编译的 Redis 和隔离 PG，已清理。保留为历史证据：[原报告](../../ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md)、[证据目录](../../review-evidence-2026-11-29/verification.json)。这些结果不能代替后续 ECS 环境的业务验收。
+上一轮复现使用过临时源码编译的 Redis 和隔离 PG，已清理。保留为历史证据：[原报告](../../archive/2026-11-29/ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md)、[证据目录](../../archive/2026-11-29/evidence/verification.json)。这些结果不能代替后续 ECS 环境的业务验收。
 
 ECS 环境准备已完成：PostgreSQL/Redis/RabbitMQ 健康检查、14 份 PostgreSQL 迁移、后端和前端构建及部分原有基础设施测试通过。原始 auth-service 已远端复现策略预热缺租户 context，退出码 1；未使用临时 overlay 绕过。原有模块 E2E 通过不代表独立服务与浏览器链路验收通过，完整登录仍待修复验证。详细命令、日志位置与检查边界见远端环境记录。
 

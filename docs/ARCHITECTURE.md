@@ -4,7 +4,9 @@
 
 > 2026-11-30 审查补充：当前目标规则见 §5.1.1～§5.1.6、§6.1.1～§6.4 及 [ADR](adr/0001-separate-account-and-organization-membership.md)，分批实施见 [07 计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)。原有实施状态属于历史记录；当前原始 auth 启动仍失败，完整功能尚未验收。用户已授权常规规则按业界做法选择，无需逐项等待确认。
 >
-> **实施交接见 `docs/HANDOFF.md`**（当前进度、gRPC 服务间交互待办、环境与命令速查）
+> **实施交接见 [IMPLEMENTATION-HANDOFF-2026-11-30.md](IMPLEMENTATION-HANDOFF-2026-11-30.md)**（当前进度、接手步骤、环境与验收要求）；远端环境与命令见 [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md)。
+>
+> **关于文中的历史引用**：本文多处出现「详见 `docs/archive/2026-11-29/HANDOFF.md` §4.x」的历史实现过程引用。旧交接已归档，这些引用只用于追溯 11-28～11-29 的实现细节，不代表当前状态；文中“已完成”的验证结论同样属于历史记录。`AUDIT-GAPS.md` 同理，已归档为 [archive/2026-11-29/AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md)，且其 P0-1/P1-1 编号与当前轮 P0-01/P1-01 不兼容。模块设计稿位于 [design/](design/)。
 
 ---
 
@@ -421,7 +423,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 
 `iamctl` 支持配置即代码：租户把品牌配置纳入自己仓库，GitOps 管理。
 
-> **实现偏离（2026-11-29 全局审查与修复，详见 `AUDIT-GAPS.md` P0-2 / P1-6）**：上表是目标能力清单。Go SDK 已补 `Authorizer`（gRPC `Authorize`/`ValidateToken`，可选 mTLS）与 `examples/sdk-authorize` 示例，§3 在**服务端 app** 层已贯通。仍未实现：本地 JWKS 验签中间件、introspection；JS/React SDK 因浏览器无法直连 gRPC，需 HTTP introspect 端点（P1-6）+ CORS（P2-6）+ 限流（P2-3）后才能封装，前端层尚未贯通。
+> **实现偏离（2026-11-29 全局审查与修复，详见 [AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md) P0-2 / P1-6）**：上表是目标能力清单。Go SDK 已补 `Authorizer`（gRPC `Authorize`/`ValidateToken`，可选 mTLS）与 `examples/sdk-authorize` 示例，§3 在**服务端 app** 层已贯通。仍未实现：本地 JWKS 验签中间件、introspection；JS/React SDK 因浏览器无法直连 gRPC，需 HTTP introspect 端点（P1-6）+ CORS（P2-6）+ 限流（P2-3）后才能封装，前端层尚未贯通。
 
 ---
 
@@ -676,7 +678,7 @@ iam/
   - **真实端到端验证**：PG+Redis 下实测——SSO 登录写 Cookie + Redis Session；`prompt=none` 无 Cookie 返回 login_required、带 Cookie 直接签发 code；租户关闭 SSO 后 login 返回 403；密码策略改为 12 位后 11 位被拒、16 位成功。开关与策略均**即时生效无需重启**。
   - **MySQL 迁移实测通过**：MySQL 26.10.0 容器执行 `migrations/mysql/000001_init.up.sql` 成功，12 张表全部创建。至此 PG18 与 MySQL 8+ 双方言迁移均已实机验证。
   - **access token 即时撤销（2026-11-28；2026-11-29 深化）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。**撤销编排已收进 `credentialrevocation` 深模块（HANDOFF §4.21）**：调用方只声明「主体已作废」并原样上抛错误；关键步骤失败 fail-closed 503 且不落库，非关键失败内部聚合；改密/停用等改为 revoke-before-write，旧的 `_ =`/warn-only 吞错全删。详见 HANDOFF §2.3、§4.21。
-  - **登录阶段强制 MFA（needs_mfa 端到端，2026-11-29）**：密码正确但用户 `MFAEnabled || RequireMFA` 时，`Login`/`ssoLogin` 返回 401 `NEEDS_MFA` + `mfa_token`（不签 token）；`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`，有 token 时经 `mfachallenge` 深模块（复用 C2 `onetime`）原子消费挑战、跨租户校验、验证因子后建立 SSO Session + Cookie；无 token 维持既有 Session step-up。挑战 TTL 300s、重放拒绝、存储不可用 503 fail-closed。设计见 `docs/needs-mfa-design.md`，详见 HANDOFF §4.22。
+  - **登录阶段强制 MFA（needs_mfa 端到端，2026-11-29）**：密码正确但用户 `MFAEnabled || RequireMFA` 时，`Login`/`ssoLogin` 返回 401 `NEEDS_MFA` + `mfa_token`（不签 token）；`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`，有 token 时经 `mfachallenge` 深模块（复用 C2 `onetime`）原子消费挑战、跨租户校验、验证因子后建立 SSO Session + Cookie；无 token 维持既有 Session step-up。挑战 TTL 300s、重放拒绝、存储不可用 503 fail-closed。设计见 [design/needs-mfa-design.md](design/needs-mfa-design.md)，详见 HANDOFF §4.22。
 
 - **依赖选型（GitHub 实测调研，2026-11-28）**：
   | 功能 | 选定依赖 | Stars | License | 理由 |
@@ -696,68 +698,68 @@ iam/
   - `packages/go/rbac/enforcer.go`：新增 `CheckInOrg` / `RolesForSubjectInOrg`，策略快照按「租户 + 组织作用域」缓存；`Check` 保留原租户级语义。
   - 继承规则：租户级绑定在所有组织生效；组织级绑定在绑定组织本身生效；`RoleBinding.Inherit=true` 且目标组织是绑定组织的后代（按物化路径 `/root/child/...` 判断）时继承。兄弟组织、祖先方向不生效；无路径信息时 fail closed。
   - 角色继承：可选 `RoleHierarchyStore`（子角色→父角色）映射为 Casbin `g` 关系，带环检测；`OrgTreeStore` / `RoleHierarchyStore` 均为可选接口，不实现时退化为仅精确组织绑定。
-  - `org_inheritance_test.go` 新增 11 个测试覆盖上述规则；10 个 Go 模块全量 build/vet/test 通过。详见 `docs/HANDOFF.md` §4.1。
+  - `org_inheritance_test.go` 新增 11 个测试覆盖上述规则；10 个 Go 模块全量 build/vet/test 通过。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.1。
   - 尚未接入生产 GORM `PolicyStore`（`permissions` 与 `roles` 缺 `role_permissions` 关联表）和 HTTP 鉴权中间件，属于后续工作。
 
 - **审计中心 / Webhook 消费端 worker 已完成（2026-11-28）**：
   - `apps/worker/internal/consumer`：`Dispatcher` 分发 `audit.logged`、`notification.send`、`webhook.deliver`；审计落 `audit_logs`（SHA-256 哈希链 + `event_id` 幂等键 + 租户上下文隔离），通知走 Mailer，Webhook 走 HMAC-SHA256 签名 POST + 指数退避重试；审计落库后自动按租户订阅扇出 Webhook。
   - `packages/go/platform/mq/memory.go`：进程内 `MemoryQueue`（本地/测试用）；跨进程适配器见 §17 后续小节（RabbitMQ/Kafka）。
   - `apps/worker/cmd/worker/main.go`：真实 worker 启动、订阅三主题、优雅关闭；`migrations/{postgres,mysql}/000002_audit_event_id.{up,down}.sql` 增审计幂等键。
-  - 限制：默认内存队列不跨进程；可用 `MQ_DRIVER=rabbitmq|kafka` 切换真实适配器（见下文）。详见 `docs/HANDOFF.md` §4.2。
+  - 限制：默认内存队列不跨进程；可用 `MQ_DRIVER=rabbitmq|kafka` 切换真实适配器（见下文）。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.2。
 
 - **阿里云短信 Provider 已完成（2026-11-28）**：
   - `packages/go/platform/sms`：`Sender` 接口、`NoopSender` 与 `AliyunSender`（阿里云 RPC 签名 v1.1 / HMAC-SHA1 直连 `SendSms`，无 SDK 依赖）；`notify.Notifier` 与 worker `Dispatcher` 均已支持 `channel=sms`。
   - 环境变量：`ALIYUN_SMS_ACCESS_KEY_ID` / `ALIYUN_SMS_ACCESS_KEY_SECRET` / `ALIYUN_SMS_REGION_ID` / `ALIYUN_SMS_SIGN_NAME` / `ALIYUN_SMS_TEMPLATE_CODE` / `ALIYUN_SMS_ENDPOINT`；未配置密钥时 worker 使用 `NoopSender`。
-  - 协议与错误路径以 httptest 覆盖，未做真实阿里云账号发信验证。详见 `docs/HANDOFF.md` §4.3。
+  - 协议与错误路径以 httptest 覆盖，未做真实阿里云账号发信验证。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.3。
 
 - **Kafka / RabbitMQ 队列适配已完成（2026-11-28）**：
   - `packages/go/platform/mq/rabbitmq.go`（amqp091-go）：默认 exchange + routing key=topic，消费者组队列 `iam:<topic>:<group>`，persistent 发布 + 手动 ACK/NACK。
   - `packages/go/platform/mq/kafka.go`（kafka-go）：topic 发布、消费者组订阅、成功 Commit、失败不提交；毒消息提交跳过。
-  - worker 按 `MQ_DRIVER` 选择 `memory` / `rabbitmq` / `kafka`；提供可注入 client 接口的单测及环境变量控制的真实 broker 连通测试（默认跳过）。真实 RabbitMQ 4.4.1 与 Kafka 均已实测通过，并修复了默认 exchange 不能绑定（改用 `iam.events` direct exchange）与 Kafka 主题自动创建配置。详见 `docs/HANDOFF.md` §4.4。
+  - worker 按 `MQ_DRIVER` 选择 `memory` / `rabbitmq` / `kafka`；提供可注入 client 接口的单测及环境变量控制的真实 broker 连通测试（默认跳过）。真实 RabbitMQ 4.4.1 与 Kafka 均已实测通过，并修复了默认 exchange 不能绑定（改用 `iam.events` direct exchange）与 Kafka 主题自动创建配置。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.4。
 
 - **Dockerfile 与私有化 Helm 包已完成（2026-11-28）**：
   - `deploy/docker/`：5 个多阶段 Dockerfile（Go 服务 / pages-web nginx / migrate）+ `migrate.sh`（`schema_migrations` 记录版本，实测幂等）；5 个 `iam/*:dev` 镜像已实机构建成功。
   - `deploy/helm/iam/`：单 Chart，4 个组件 Deployment + Service、ConfigMap/Secret/ServiceAccount、Ingress/HPA/迁移 Job；`values-private.yaml` / `values-saas.yaml` 两套 profile，迁移默认关闭。
-  - `helm lint` 与默认/私有化/SaaS 三种 values 渲染均通过。详见 `docs/HANDOFF.md` §4.5。
+  - `helm lint` 与默认/私有化/SaaS 三种 values 渲染均通过。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.5。
 
 - **MySQL 业务 CRUD 实机验证已完成（2026-11-28）**：
   - `mysql_integration_test.go`（env `TEST_MYSQL_DSN` 控制）在临时 MySQL 库上覆盖 Tenant/Org/User 仓储 CRUD、组织树、用户组织关联与租户隔离；实测通过。
-  - 修复两个适配问题：`ListDescendants` 与内存仓储语义不一致（现含自身）；`ListByOrg` JOIN 后 `tenant_id` 歧义（现显式限定 `users.tenant_id`）。详见 `docs/HANDOFF.md` §4.6。
+  - 修复两个适配问题：`ListDescendants` 与内存仓储语义不一致（现含自身）；`ListByOrg` JOIN 后 `tenant_id` 歧义（现显式限定 `users.tenant_id`）。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.6。
 
 - **WebAuthn / Passkey 已完成（2026-11-28，M3）**：
   - `apps/auth-service/internal/webauthn` 基于 go-webauthn v0.18.2 实现注册/断言仪式：Redis `GETDEL` 一次性 session（5 分钟，按租户+仪式隔离）、GORM 凭据仓储（`Store.Scoped` 强制租户隔离）、真实签名计数器更新；注册须有效 SSO Session，登录成功后创建 SSO Session + HttpOnly Cookie。
   - 端点：`/api/v1/webauthn/register/begin|finish`、`/login/begin|finish`、`GET/DELETE /credentials`；RP 由 `AUTH_ISSUER` 推导，`WEBAUTHN_RP_ID/RP_DISPLAY_NAME/RP_ORIGINS` 可覆盖。
   - 新增 `webauthn_credentials` 表与双方言 `000003` 迁移（PG/MySQL 实测升级+回滚）；`domain.WebAuthnCredential.TableName()` 固定表名避免 GORM 复数化。
-  - 前端 `sdk-js` 增加 ceremony/凭据 API 与 `createPasskey/getPasskey` base64url 转换；`pages-web` 增加 `/passkey` 页面。虚拟 ES256 认证器真实 roundtrip 与 PG/MySQL 仓储集成测试通过，全 workspace 回归通过。详见 `docs/HANDOFF.md` §4.7。
+  - 前端 `sdk-js` 增加 ceremony/凭据 API 与 `createPasskey/getPasskey` base64url 转换；`pages-web` 增加 `/passkey` 页面。虚拟 ES256 认证器真实 roundtrip 与 PG/MySQL 仓储集成测试通过，全 workspace 回归通过。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.7。
 
 - **外部 IdP 联邦 + SCIM 2.0 已完成（2026-11-28，M3 收尾）**：
   - 依赖：crewjam/saml（SAML SP）、go-ldap/ldap/v3、go-cas/cas、x/oauth2（GitHub）；OIDC 复用 `packages/go/sdk` 并新增 `Userinfo`。
   - `apps/auth-service/internal/federation` 统一 `Provider` 适配 OIDC/GitHub/SAML/CAS/LDAP；state 一次性（Redis GETDEL），OIDC PKCE、SAML RelayState 与 CAS service URL 均绑定 state；`UserResolver` 用 `identities` 表做绑定/邮箱关联/JIT 建号（bcrypt cost 12），成功后创建 SSO Session。
   - 管理：`/api/v1/identity-providers`、`/api/v1/scim-tokens`；联邦端点 `/api/v1/federation/*`、`/saml/{key}/metadata`、`/saml/{key}/acs`。
-  - `apps/admin-apiserver/internal/scim` 独立 Bearer Token 路由 `/scim/v2/*`；SCIM 是身份供应协议，不参与登录。初版 Users/Groups 映射到现有用户/组织仓储，后已于 2026-11-28 完成 RFC 7643/7644 标准化改造（独立 Group 表、externalId/meta/ETag、filter/投影/PUT/嵌套组），详见 `docs/HANDOFF.md` §4.10。
+  - `apps/admin-apiserver/internal/scim` 独立 Bearer Token 路由 `/scim/v2/*`；SCIM 是身份供应协议，不参与登录。初版 Users/Groups 映射到现有用户/组织仓储，后已于 2026-11-28 完成 RFC 7643/7644 标准化改造（独立 Group 表、externalId/meta/ETag、filter/投影/PUT/嵌套组），详见 `docs/archive/2026-11-29/HANDOFF.md` §4.10。
   - 新增 `identity_providers` / `scim_tokens` 表与双方言 `000004` 迁移（PG/MySQL 实测 up/down）；`packages/go/platform/secret` 用 AES-256-GCM + `IDP_ENCRYPTION_KEY` 加密 Provider 配置（兼容旧明文）。
-  - 测试：HTTP 路由单测、Redis 一次性 state/session 集成、MySQL 仓储集成、三项 env 控制 E2E（`scripts/e2e-m3.sh`）：WebAuthn 注册/断言、OIDC 联邦登录+JIT+SSO、SCIM 用户/组生命周期。限制：SAML/LDAP/CAS 未实机对接外部服务器。详见 `docs/HANDOFF.md` §4.8 与 §4.10。
+  - 测试：HTTP 路由单测、Redis 一次性 state/session 集成、MySQL 仓储集成、三项 env 控制 E2E（`scripts/e2e-m3.sh`）：WebAuthn 注册/断言、OIDC 联邦登录+JIT+SSO、SCIM 用户/组生命周期。限制：SAML/LDAP/CAS 未实机对接外部服务器。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.8 与 §4.10。
 
 - **标准 SCIM 2.0 已完成（2026-11-28）**：
   - `000005_scim_standard` 双方言迁移新增 `scim_groups` / `scim_group_members` / `scim_user_ext`；Group 独立于组织树，`member_type=User|Group` 支持嵌套组，用户扩展表 `user_id` 外键 `ON DELETE CASCADE`。
   - `internal/scim` 拆分为 router/errors/filter/schema/users/groups 六个文件；补齐 `externalId`、完整 `meta` + `ETag`、If-Match（412 `invalidVers`）、filter 操作符与属性投影、`PUT` 整体替换、标准 `scimType` 错误；`/Me` 返回 `noTarget`，`/Bulk` 声明不支持。
-  - 新增 PG/MySQL 双仓储集成测试与 RFC 7644 断言 E2E，全部通过；详见 `docs/HANDOFF.md` §4.10。
+  - 新增 PG/MySQL 双仓储集成测试与 RFC 7644 断言 E2E，全部通过；详见 `docs/archive/2026-11-29/HANDOFF.md` §4.10。
 
 - **微信 / 支付宝社交登录 Provider 已完成（2026-11-28）**：
   - `apps/auth-service/internal/federation/social_cn.go` 新增 `wechat_mp`（公众号 `snsapi_userinfo`）、`wechat_web`（开放平台扫码 `snsapi_login`）、`alipay`（网站登录）三类 `Provider` 适配器；仅在 `service.go` 注册，state 一次性、JIT 建号、`identities` 绑定与 SSO Session 全部复用既有联邦链路，无需新迁移。
   - 支付宝用 `smartwalle/alipay/v3 v3.2.31` 做 RSA2 签名/验签；微信用标准库 `net/http` 实现（该 SDK 端点硬编码且全局状态不便多租户测试），支持 `auth_url` / `api_base_url` 覆盖。微信 unionid 优先、无则 openid（应用维度由 provider key 提供）；支付宝以 `user_id` 为 subject。
   - `domain.IdPConfig` 增加三类配置，`admin-apiserver` 的 `validateProvider` 增加必填与验签材料校验，配置继续走 `IDP_ENCRYPTION_KEY` 加密。
-  - 测试：5 个 httptest 闭环/错误路径单测、配置校验单测，以及真实 PG+Redis 下 `TestE2ESocialCNProvidersWithRealInfrastructure`（本地模拟授权端点）；详见 `docs/HANDOFF.md` §4.11。未做真实微信/支付宝账号联调。
+  - 测试：5 个 httptest 闭环/错误路径单测、配置校验单测，以及真实 PG+Redis 下 `TestE2ESocialCNProvidersWithRealInfrastructure`（本地模拟授权端点）；详见 `docs/archive/2026-11-29/HANDOFF.md` §4.11。未做真实微信/支付宝账号联调。
 
 - **低优先级技术债清理完成（2026-11-28）**：
-  - gRPC 传输安全：env 驱动 TLS/mTLS（未配置仍内网明文），标准 health 服务，客户端重试（仅传输类错误）与三态熔断；详见 `docs/HANDOFF.md` §2.4。
+  - gRPC 传输安全：env 驱动 TLS/mTLS（未配置仍内网明文），标准 health 服务，客户端重试（仅传输类错误）与三态熔断；详见 `docs/archive/2026-11-29/HANDOFF.md` §2.4。
   - RBAC 生产适配：`000006_role_permissions` 双方言迁移、`GormPolicyStore` 实现全部三个存储接口、`WithRBAC` 组织维度授权中间件（可选注入，superadmin 放行，fail closed）；详见 §4.12。策略快照 TTL 与 MQ 失效已补齐，详见 §4.15。
   - SCIM 剩余缺口：`000007_scim_gaps` 双方言迁移（Core 属性落 users、Token 绑定 user_id）、sort/not/If-None-Match、User.groups 反查、Token 绑定的 `/Me`；`bulk` 按 RFC 7644 明确声明不支持；详见 §4.13。
-  - **M4 细粒度 ABAC 已完成**：`000008_abac_policies` 双方言迁移 + `domain.ABACPolicy`；`rbac.Condition` JSON DSL（all/any/not、eq/in/gt/contains/pr 等、${path} 替换）与 `CheckWithAttributes`（deny 优先于 RBAC allow）；`WithABAC` 中间件注入 request/user/org 属性；`/api/v1/abac-policies` CRUD 与策略快照失效。详见 `docs/HANDOFF.md` §4.14。
+  - **M4 细粒度 ABAC 已完成**：`000008_abac_policies` 双方言迁移 + `domain.ABACPolicy`；`rbac.Condition` JSON DSL（all/any/not、eq/in/gt/contains/pr 等、${path} 替换）与 `CheckWithAttributes`（deny 优先于 RBAC allow）；`WithABAC` 中间件注入 request/user/org 属性；`/api/v1/abac-policies` CRUD 与策略快照失效。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.14。
   - **策略快照 TTL + MQ 失效完成**：`NewWithTTL` 提供 30s 兜底过期；`mq.Open` 统一驱动；`policy` topic 广播 `policy.changed`，admin 各实例订阅后 `Invalidate`，ABAC CRUD 与组织树变更均发布。详见 §4.15。
-  - **运营分析基础完成**：`/api/v1/analytics/overview` 聚合用户/身份/Passkey/SCIM Token/审计数据，返回总量、按日趋势与 Top 操作；只读租户持久化数据，无新迁移。详见 `docs/HANDOFF.md` §4.16。
+  - **运营分析基础完成**：`/api/v1/analytics/overview` 聚合用户/身份/Passkey/SCIM Token/审计数据，返回总量、按日趋势与 Top 操作；只读租户持久化数据，无新迁移。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.16。
   - **企业定制基础完成**：租户 `auth_policy` 新增功能开关与自定义 Claim（保留字段校验），OIDC token 注入 `custom` claim，公开配置暴露 `auth.features`；无新迁移。详见 §4.17。
-  - **多区域地域亲和完成**：`000009_tenant_region` 双方言迁移；租户可绑定 region，`AUTH_REGION` 不匹配时由统一准入 seam 返回 403，在账密登录/找回密码/OIDC 签发/gRPC ValidateToken 四入口一致阻断且不可降级（2026-11-29 深化，旧的「仅配置读取入口 gate，403 可在调用方降级」已废弃）。跨区复制/全局流量调度属部署拓扑，不在代码层实现。详见 §4.18 与 §4.20；设计见 `docs/tenant-admission-design.md`。
+  - **多区域地域亲和完成**：`000009_tenant_region` 双方言迁移；租户可绑定 region，`AUTH_REGION` 不匹配时由统一准入 seam 返回 403，在账密登录/找回密码/OIDC 签发/gRPC ValidateToken 四入口一致阻断且不可降级（2026-11-29 深化，旧的「仅配置读取入口 gate，403 可在调用方降级」已废弃）。跨区复制/全局流量调度属部署拓扑，不在代码层实现。详见 §4.18 与 §4.20；设计见 [design/tenant-admission-design.md](design/tenant-admission-design.md) 与 [design/tenant-admission-seam-design.md](design/tenant-admission-seam-design.md)。
 
 - **模块 7-10 已完成（基础能力）**：
   - `internal/mfa`：TOTP（pquerna/otp）+ 一次性恢复码 + 租户隔离，SecretStore 接口。
@@ -773,11 +775,11 @@ iam/
   - `apps/pages-web` 实现登录、注册、忘记密码、MFA 四个页面，Apple 风格定稿：左侧柔和渐变品牌区 + 右侧 320px 表单卡片，系统字族与大圆角；**所有页面支持 light/dark 双主题**，默认跟随系统并可手动切换/记忆。
   - `packages/ui` 提供主题与品牌 token，`packages/sdk-js` 提供品牌/配置读取、认证 API 与 OIDC PKCE 授权 URL；`Captcha` 组件支持字符图与点选行为图（含坐标读数与键盘输入模式）。
   - 后端配套公开端点 `GET /api/v1/public/tenants/{tenant}/branding|config`，登录端点支持行为验证码坐标；找回密码与 MFA 校验为明确标注的占位端点。
-  - `pnpm typecheck` / `pnpm build` 通过，真实浏览器验证 light/dark、桌面/移动与双模式验证码。详见 `docs/HANDOFF.md` §3。
+  - `pnpm typecheck` / `pnpm build` 通过，真实浏览器验证 light/dark、桌面/移动与双模式验证码。详见 `docs/archive/2026-11-29/HANDOFF.md` §3。
 
 - **HTTP 框架切换到 Gin（2026-11-28）**：
   - auth-service 与 admin-apiserver 的 HTTP 层从标准库 `net/http.ServeMux` 切换到 **gin-gonic/gin v1.12.0**（`gin.Engine`。
   - 迁移策略：Router 的 `ServeHTTP` 委托给 `gin.Engine`（gin.Engine 实现 `http.Handler`），因此 184 个测试**一行未改**全部通过；handler 签名改 `gin.Context`，主体用 `w, req := c.Writer, c.Request` 保持；路径参数从 `req.PathValue("id")`（ServeMux 专有）改为 `c.Param("id")`（20 处），路由从 `{id}` 改 `:id`。
   - 两个服务都启用 `gin.Recovery()` 中间件，使用 `gin.ReleaseMode`。
-  - **服务间通信（2026-11-28 更新）**：已引入 gRPC（`packages/go/proto/auth.proto`，`AuthService.ValidateToken/GetSession/CheckUsers`）。auth-service 在 `:18090` 暴露权威校验；admin-apiserver 的 Gin 中间件经 `AUTH_GRPC_ADDR` 调用 `ValidateToken`，失败返回 401，`/api/v1/tenants*` 额外要求 `superadmin`。管理面不再直接读 auth-service 的 token/session/user 表。实现见 `apps/auth-service/internal/grpcserver/` 与 `apps/admin-apiserver/internal/auth/`，交接见 `docs/HANDOFF.md` §2。
+  - **服务间通信（2026-11-28 更新）**：已引入 gRPC（`packages/go/proto/auth.proto`，`AuthService.ValidateToken/GetSession/CheckUsers`）。auth-service 在 `:18090` 暴露权威校验；admin-apiserver 的 Gin 中间件经 `AUTH_GRPC_ADDR` 调用 `ValidateToken`，失败返回 401，`/api/v1/tenants*` 额外要求 `superadmin`。管理面不再直接读 auth-service 的 token/session/user 表。实现见 `apps/auth-service/internal/grpcserver/` 与 `apps/admin-apiserver/internal/auth/`，交接见 `docs/archive/2026-11-29/HANDOFF.md` §2。
   - **Gin 切换真实端到端验证**：两个服务同时启动，实测 OIDC discovery、双模式验证码、`/tenants/t_test` 与 `/tenants/t_test/config` 路径参数解析均正常。全量 build/vet/test 通过，184 个测试函数。
