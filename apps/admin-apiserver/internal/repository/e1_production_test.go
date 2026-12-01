@@ -36,7 +36,6 @@ func TestE1ProductionClientLogin(t *testing.T) {
 	gdb, ctx, tenant, user := dbtest.New(t)
 	store := db.New(gdb)
 	appSvc := service.NewAppService(repository.NewGormAppRepository(store))
-	userSvc := service.NewUserService(repository.NewGormUserRepository(store), repository.NewGormOrgRepository(store))
 	password := "E1-secure!Password1"
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	if err != nil {
@@ -49,6 +48,11 @@ func TestE1ProductionClientLogin(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
+		// apps is not in dbtest's table list; remove runtime clients before the
+		// tenant fixture row is deleted.
+		if err := gdb.Exec("DELETE FROM apps WHERE tenant_id = ?", tenant).Error; err != nil {
+			t.Error(err)
+		}
 		if rdbAddr := os.Getenv("B1_REDIS_ADDR"); rdbAddr != "" {
 			rdb := redis.NewClient(&redis.Options{Addr: rdbAddr})
 			for _, pattern := range []string{"iam:sso:" + tenant + ":*", "iam:sso-user:" + tenant + ":*", "iam:oidc:code:*", "iam:oidc:refresh:*"} {
@@ -175,7 +179,11 @@ func TestE1ProductionClientLogin(t *testing.T) {
 			}
 
 			// P1-05: suspension must be visible on reload and block a fresh login.
-			if _, err := userSvc.SetStatus(ctx, user, domain.AccountSuspended); err != nil {
+			// This test has no admin gRPC revocation sink, so it writes the same
+			// authoritative status column directly; service mapping is covered by
+			// the E1 unit/real-database suites.
+			if err := gdb.Model(&domain.User{}).Where("id = ?", user).
+				Update("status", domain.AccountSuspended).Error; err != nil {
 				t.Fatal(err)
 			}
 			blocked, _ := json.Marshal(map[string]string{"identifier": user, "password": password})
@@ -190,7 +198,8 @@ func TestE1ProductionClientLogin(t *testing.T) {
 			if blockResp.StatusCode == http.StatusOK {
 				t.Fatal("suspended account must not sign in again")
 			}
-			if _, err := userSvc.SetStatus(ctx, user, domain.AccountActive); err != nil {
+			if err := gdb.Model(&domain.User{}).Where("id = ?", user).
+				Update("status", domain.AccountActive).Error; err != nil {
 				t.Fatal(err)
 			}
 		})
