@@ -1,0 +1,267 @@
+{
+  "baseline": "307470842fa2a020f7ed11d47887d31bc016f6e4",
+  "files": [
+    {
+      "path": "apps/admin-apiserver/internal/seed/seed.go",
+      "sha256": "8028ec9b64f765678fa8f483caa3b9bdcc2774c403184a3a908e8a582b99a28c",
+      "baseline_sha256": "e70c85db6195d1f1b557dc8b8b1033ed31736517931972122e54f889276acd32"
+    },
+    {
+      "path": "apps/auth-service/cmd/auth-service/main.go",
+      "sha256": "0cad2889a24f84252f0510105e084caa6f6f4bfc9f7063e07d36f1ed1bbcf3ba",
+      "baseline_sha256": "90fd8a887db94d01d6b091be2073b153fdbd545dd42a80bd7c04e93713b0be76"
+    },
+    {
+      "path": "apps/auth-service/internal/federation/c1_oidc_fixture_test.go",
+      "sha256": "31c83ada69c0bb93ee3b5558b96b77607485858c98697958e4fcbf3b97c89eb1",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/federation/e2e_test.go",
+      "sha256": "6c39bc49453642ec5bae2e3ffb202e75e62d29d620f629d89a54873b2804e366",
+      "baseline_sha256": "6d5d154729c06c92284688fc635e3c92f3eae40577e80001e4306953410d49c9"
+    },
+    {
+      "path": "apps/auth-service/internal/federation/providers.go",
+      "sha256": "45dfba8a0a27004a070f6cb8de6666dcdd342968e967ce3b88e4cacfd2ccd4b2",
+      "baseline_sha256": "fd9fb17f2ca08331531ea4bb6348f4f23e40d4883812276947f8fb4542f20b1d"
+    },
+    {
+      "path": "apps/auth-service/internal/federation/service_test.go",
+      "sha256": "e880c9441ad56877b62f90ee4d66b19bc55c3741ff93530e525cc91c950f0f3b",
+      "baseline_sha256": "061dc00333987c53b8502d5a8503dbf562ed30575d9aa8d1735a748af84de9e6"
+    },
+    {
+      "path": "apps/auth-service/internal/grpcserver/b3_production_integration_test.go",
+      "sha256": "e82cf1bb5decc24757ba7f882c65ee583a135f080a1f63728130a788306d13c7",
+      "baseline_sha256": "50c9e5afaf32c92d6fdec89fdf3d07bb48fc3c8f5a49cf6fe2d2029a19b37cf6"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/c1_integration_test.go",
+      "sha256": "aab1fda44ecccc627bf6abbd08eed584f2ef1f21589597040e79e86f6bca46fe",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/handler/c1_protocol_test.go",
+      "sha256": "7d8010fa224c82380a2a71f06f55a7084481282649698e6d831c28bdb38fe6d0",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/handler/c1_rp_test.go",
+      "sha256": "07a178204dc1a8615d69da38c95f0e4b6b24743eb0ac44290672486e6be2673a",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/handler/end_session_handler.go",
+      "sha256": "4918745ea7c11dfe5062ce66b4a99af5376a2c6ea52f9665f4a72c282bf4505a",
+      "baseline_sha256": "ea540cd992d56e058847cbc3f5b22ee73c0f35102e55157dce7c7afca72113ae"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/gorm_client_reader.go",
+      "sha256": "c297a5638b8fdf30fa2e00fdbef7ad605ba2737956914406b09f62420deb089e",
+      "baseline_sha256": "c140391b63c5945b50718353d6d68ff33e56eb0203bf1503deab2be59e40d847"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/needs_mfa_handler_test.go",
+      "sha256": "1361b89bfa86c970eb8b2be469fb1924930f3b6bb5581a9681b09a875cbeae5e",
+      "baseline_sha256": "697e4e7e26d6bcca6851a9cfbbe7024cc865e6ce6bf4fdc8c99a45ce6edb90df"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/oidc_handler.go",
+      "sha256": "10b8b199e327c1a89c477149aa74a07629782fba6d0b1d365f30debb82211df5",
+      "baseline_sha256": "b22169176547c00ef5bcc88efb54473ac52bbd33c8a8727f26c7752faae31e7c"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/oidc_handler_test.go",
+      "sha256": "7cc38c0979f42670defab232fa7ea3ab3fd6617b473707b34c0965fc1d8cde0c",
+      "baseline_sha256": "57d7465cac0b9b1b4016dd207692dd39a0a89adfad5c4e0b63ac76870ba359fc"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/oidc_protocol.go",
+      "sha256": "f0d50e65a3336b56520fe7a667c5ed51c0fdfd08f4ee3cadd90ee879359cfa77",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/handler/requestsubject.go",
+      "sha256": "9c9ed188328c3466491d7ec25bcdd5017a61f551fb4ffc8790b8ec233b60515c",
+      "baseline_sha256": "47e622f5ab07783327b2062b615bff87bf8a6ed55194d527839e6aa8097b1b3b"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/requestsubject_test.go",
+      "sha256": "d0204229e2644b86b8000422f2ab2c4c21f39718a1b026b1ab83aef7805fd9dd",
+      "baseline_sha256": "ecec53325fc5bb14900d4953b105eae8406f09637eaf73947fb627c89dc48e99"
+    },
+    {
+      "path": "apps/auth-service/internal/handler/revocation_handler_test.go",
+      "sha256": "435d785371b40f05497295f48a556a8ed22ceb1e6f3b9202c1b16ea2ce1f6e8b",
+      "baseline_sha256": "1592c197ec04a82843ef02968e3321832505f445aa76575e1c5dec0516cd15ac"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/b1_integration_test.go",
+      "sha256": "39ea6d8a418d4995bdd30a547610d40b69cf7eb915e565c4e9e0885f9cb7db60",
+      "baseline_sha256": "ae9ade2ed76ecd96128f4e01e3bbb446e905f2b1bd28b77b8dc680b8c8f97bc3"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/c1_pkce_test.go",
+      "sha256": "dd805fd2cc716856fb0b52dccd4d8e92c8b8c037bf0f6c5f65c11d2ed939ebe5",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/client.go",
+      "sha256": "5cae2a85c68c0f51ae9c7c912ef3f2806c7d8687c13ddc9c1759421bd2d3a4cc",
+      "baseline_sha256": null
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/code_store.go",
+      "sha256": "89b1d15fa91a19667fbff60e05a557653880585f83150bac28f2a6c365920d22",
+      "baseline_sha256": "750e1e61efad97c73703a3f9a6fdc6777449defcdda4f695cd11748ddc0bf7f8"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/custom_claims_test.go",
+      "sha256": "0b7efd3eedfdde3e4df550758ac40dfa5c521cc606dc883a5a071c41be7a8616",
+      "baseline_sha256": "753703b9b1c09ff45cc29c39e960206eebb6da1958b177716de13e8e2b1536b8"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/flow.go",
+      "sha256": "36b298d354381b58b2bef57c9fa52d9a50d91ac2e51805de3f6179eaba584e23",
+      "baseline_sha256": "ed501b3f346bb764199866277d7bfee01ea561a0b6b3b2883f53e901cb7ea8d9"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/flow_admission_test.go",
+      "sha256": "d30af15558183b6d74080d0c7ef4bef8ab064b3203e5bb17ac608dbe1c4c62d3",
+      "baseline_sha256": "bd18d36522a8f652c4763c6b8bfac279f4a3b07658d1837721b7bd4d908c0d46"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/flow_test.go",
+      "sha256": "27bdbf18a20bc4f970dae6809a277587acda6f8a3cfd24bbf6554d26c5ae61b4",
+      "baseline_sha256": "68aaa83ce811c81894ac49808f8d8fc0fc76cc9b61792c45a6425c33cf81dfb7"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/key_store_test.go",
+      "sha256": "f16ee92d564fa5a087b668995b37b3e5ecacd37f66afeaefb9db0a99277b419c",
+      "baseline_sha256": "35f08852f3e0874ab8fd288cab3afd515d414b74b8ab4bccd21d242961c5f622"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/keys.go",
+      "sha256": "da2090b98ac3fdd2ad3acf91825ff5d40b2d2e89c2a747880488ab96fd2abf21",
+      "baseline_sha256": "6143fa154aeae477c2ed3661db6841c288501dee55e1af228d874db7670c72b6"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/refresh_store.go",
+      "sha256": "e96023e7fc509b5bcaabd51c80c9015fb0af4eafe39a5f10f9cfbec80bb1cd4d",
+      "baseline_sha256": "c3e26470d8d5d2949d5bd3fe8863eb739375864b09bef1c946cc9826e969f0ba"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/sign_ttl_internal_test.go",
+      "sha256": "0aacfb4498e949789aad210d7063e50c655fe883724310e70da44d3586716588",
+      "baseline_sha256": "2e7a65eee12724ca03583a4dc1abd6b41d5bc7f04c38ad5457f40030c6c46d66"
+    },
+    {
+      "path": "apps/auth-service/internal/oidc/verify.go",
+      "sha256": "aec8ebe2a9c183c0ae9aeb0fd596cbf24260249428f42669e7ae49bd16def8d0",
+      "baseline_sha256": "bc6563a86f057e652f97bdfe7d346c51bb59422904cacf9f6ab36c8c45d09b7c"
+    },
+    {
+      "path": "apps/auth-service/internal/onetime/memory_backend.go",
+      "sha256": "8e3c36d9f45e207fa51c1e56963eb62c62082fc787c6c28b0169c200b3787655",
+      "baseline_sha256": "6eb4d217d594529b11a1531db020b70ea016c7f646e54c86b5c93394fa19ee6d"
+    },
+    {
+      "path": "apps/auth-service/internal/onetime/onetime.go",
+      "sha256": "c738852fe42369620beef504b98585f5f4ffd70077ad3534d47e24426568c703",
+      "baseline_sha256": "1f079204097d287033347a97b2b4ee8e79b91aff53bace8b38822aeeba2f7af3"
+    },
+    {
+      "path": "apps/auth-service/internal/onetime/redis_backend.go",
+      "sha256": "fe5918cb8309e124187c520a85af4a786cf7a433430890d15da8a232002766e5",
+      "baseline_sha256": "6433330d2478d903d266f5a0fc137f10b9ffb2a2e5b36800ee5100e6fca4ca44"
+    },
+    {
+      "path": "apps/console-web/src/api-session.test.ts",
+      "sha256": "62119a2f81e9d15485b031db6eef4c5009113d0b0b6bc6b7998ea86cf13c06ff",
+      "baseline_sha256": "736246905bdf5e621629610d2c746268698bd4f330e2bc8cbdd5ad68563d7756"
+    },
+    {
+      "path": "apps/console-web/src/oidc.test.ts",
+      "sha256": "c4dc788911b468b8e141bc4c1c40fffa852f2df4afe0a3f16806fecb07b94f6f",
+      "baseline_sha256": "0383ed00d0c7729acf3862a4d2c194449e9c2f4cc267b966ffc1678677c2f429"
+    },
+    {
+      "path": "apps/console-web/src/oidc.ts",
+      "sha256": "cabe69dc9a7b254c553e2f3c1452b22a60c68b057042d4947cccb5e47723b77e",
+      "baseline_sha256": "1ec41f0f6266b733b7f493a9d968ad9928164a626040b9ffb64b2f42fe8df078"
+    },
+    {
+      "path": "migrations/mysql/000019_oidc_client_policy.down.sql",
+      "sha256": "022aa2a8c5d1e57a5c15a000dddf64f7c2119597a545fe552e9762780d6d190e",
+      "baseline_sha256": null
+    },
+    {
+      "path": "migrations/mysql/000019_oidc_client_policy.up.sql",
+      "sha256": "ff628c7ea358e46eb8db02d31be9219a51a90ce03dfe590f737879ac36757e79",
+      "baseline_sha256": null
+    },
+    {
+      "path": "migrations/postgres/000019_oidc_client_policy.down.sql",
+      "sha256": "69465ad4fe11fc8ce5de83891f35e03c9adde154b53e262a72ee01472d0acfa9",
+      "baseline_sha256": null
+    },
+    {
+      "path": "migrations/postgres/000019_oidc_client_policy.up.sql",
+      "sha256": "d5fce87384db2457e9c7cee2a80516ba24fb8296829442832d10e6ea6584b54f",
+      "baseline_sha256": null
+    },
+    {
+      "path": "packages/go/domain/entity.go",
+      "sha256": "0463cebb1994985b2ce1a9e70f1565897c18905225326145eefa36eab6851177",
+      "baseline_sha256": "78186a7ed5fb319a41b965f9b12d6b87bc62aef12a0263ca6e5c34e122b7c244"
+    },
+    {
+      "path": "packages/go/sdk/client.go",
+      "sha256": "04d44129274f581a92bfb27db306518fe3e69ed66b0eab38f1af8ab6ad747a11",
+      "baseline_sha256": "f2a0264690d8742e708f898ba89f25aca161005eb96db6a1d8099905aefefbc1"
+    },
+    {
+      "path": "packages/sdk-js/src/index.ts",
+      "sha256": "48a1ad7a5eb44547157bb585e469f9d18693208f55121d3f0f401e960af74ccf",
+      "baseline_sha256": "5afb82d90a83df0895449241ba3f979c0fe24b42247a62ab466d542c8922d9b2"
+    },
+    {
+      "path": "packages/sdk-js/src/oauth.test.ts",
+      "sha256": "00ba029bb472cc1aaeba9611148083592332469f7637aa69547c78234ebeb619",
+      "baseline_sha256": null
+    },
+    {
+      "path": "packages/sdk-js/src/oauth.ts",
+      "sha256": "775379a9d8c32a70af591fb4678a84007dc511723fd0ffe0a2fb6948ed533df4",
+      "baseline_sha256": null
+    },
+    {
+      "path": "packages/sdk-js/src/oidc.test.ts",
+      "sha256": "54d2ceb29ed80bfd0e1c82ff128b61395fcbe39124866724bb856ef975927671",
+      "baseline_sha256": "95f9664b9db978cc36629004696b8cebe891165248c060c5432a0b8138068e66"
+    },
+    {
+      "path": "packages/sdk-js/test-support/oidc.ts",
+      "sha256": "803e758788cac35ef4d8fb58ad1381156aaa5a577bc97fce726060e0e19e892e",
+      "baseline_sha256": null
+    },
+    {
+      "path": "scripts/verify-c1-migrations.sh",
+      "sha256": "0fc4febc788786c61f36ff4c44847f935aaab0ef6b9fee059cc3c30506233a8b",
+      "baseline_sha256": null
+    },
+    {
+      "path": "scripts/verify-c1-models.py",
+      "sha256": "20d6fbc7e917a530615184b5b547b625d874c95e842287fc152abc008d5f1d27",
+      "baseline_sha256": null
+    },
+    {
+      "path": "scripts/verify-c1-production.sh",
+      "sha256": "9dc3c871df891c119f9b425ed43762ea0b5dc3899eef4db7482c5418cf0bfd87",
+      "baseline_sha256": null
+    }
+  ],
+  "source_commit": "03e2fff9d511856d537a4e1bdeced5b81dfd81ca",
+  "verification_date": "2026-12-01"
+}

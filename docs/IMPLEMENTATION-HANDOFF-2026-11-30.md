@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C1。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C2。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -328,4 +328,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败修正：PG CONCAT 参数类型与 MySQL substring、平台事务重复 Store 身份、远端缺 rg 的验证脚本，以及同步检查误判本 session 已同步回归文件均已修正/复验；原始失败证据保留，最终指定矩阵无跳过。
 未完成边界：worker relay/confirms/广播/重试/DLQ/完整审计与投递仍 F1/F2；共享收据不代表所有改密/MFA/建号/分配端点幂等或 Redis/DB 签发恢复完成（C2/C3/E1）。正式凭据为生产密钥/当前 cv 的签名测试凭据，不冒充 MFA、标准 RP、真实浏览器或完整 IAM 验收；D1/D2 完整范围与委派仍待实现。
 下一批与第一条动作：C1。读专题 04，补独立 RP 与标准顶层响应/client/用途/audience/PKCE/精确回调/nonce/state 用例再修协议；F1 后续从本批 outbox 的 worker relay 接线及可靠交付开始。
+~~~
+
+**当前续接点（2026-12-01，GMT+8）**
+
+~~~text
+接手/结束日期：2026-11-30 开始 C1，2026-12-01 用户续接后完成指定协议验收。
+本机分支与提交：implementation/2026-11-30；接手 3074708，业务提交 03e2fff。本条续接、契约和证据另行提交；既有 .codegraph/.ignore/.workbuddy-ai/graft 工具项保留。
+远端同步与二进制：52 个代码/测试/SQL/脚本文件逐项 SHA-256 一致；原源码、配置、B3 二进制及数据库 dump 保存在 /opt/iam-dev/backups/C1-20261130/。auth/admin/worker 最终重新构建退出码 0。
+本批完成范围：标准顶层 Discovery/Token/Userinfo 与 OAuth 错误；固定 /t/{tenantID} issuer；完整 client 登记/类型/basic 认证/grant/scope/resource/状态/回调；PKCE S256；Access/ID 用途与目标区分；nonce/state 编码与 RP 校验；当前 Userinfo 投影；原授权 scope/resource/回调贯穿 refresh。缺失旧事实不补造，错误 client/policy 在消费前拒绝。
+验证与证据：make test、受影响 Go vet、diff --check 通过；JS 23/React 39/console 29 tests 及四个前端包类型检查通过；PG/MySQL 指定模型/协议/原代际矩阵各两次无跳过。两个正式 auth 和正式 admin 两次通过独立 public/confidential RP 与 B3 回归；实际密码/SSO/code/userinfo/refresh、ID/错 audience/client/secret/PKCE 拒绝、两个回调、特殊 state、当前 scope/grant/resource/回调缩减和停用 client 均有证据。联邦适配器的签名模拟 IdP + PG/Redis E2E、错 nonce/缺 ID/主体不一致、A2 真实 Redis 小限额矩阵均两次通过。见 C1-verification.md、C1-source-manifest.json、C1-final-state.json、docs/OIDC-C1-CONTRACT.md。
+远端日志：/opt/iam-dev/logs/implementation/C1-20261130/；models-03e2fff/、production-accepted/、federation-accepted.log、a2-limiter-regression.log、migrations/、build-accepted.log、final-state.json。原始 fixture/查询断言/限额失败目录保留。
+迁移状态：新增 000019_oidc_client_policy；PG iam/iam_verify/iam_c1_migration 各 18 条，MySQL iam_c1_migration 19 条。两库升级/晚期故障恢复/重复/直接 SQL 重放/空库通过；PG 原 iam_verify dump 恢复到 iam_c1_backup_restore，17 条。MySQL iam 业务 profile 仍未接线。
+配置与清理：runtime.env/凭据保持原样。正式 C1 密集矩阵仅进程覆盖 login/token=1000、TTL/对账=3600；A2 限额 2 和共享计数单独验证。四基础容器 healthy，两个 auth/admin 正常 TERM 退出 0，worker 未启动；测试 SQL/Redis namespace 剩余 0，原平台 root 与 1 份 grant 保留，无故障开关。
+失败修正：SQL fixture 补合法 allowed_origins；第二回调断言按自身登记 query 校验；密集 authorize 共用 login 桶引起 429 后改为明确测试限额覆盖并复跑 A2；同步审计区分最后实际交付与待交付 manifest。最终指定矩阵均通过。
+未完成边界：统一认证保证/首登/受限恢复仍 C2，刷新条件提交/30 秒回取和撤销范围仍 C3，明确外部身份绑定仍 C4。联邦验收为签名模拟 IdP，不冒充真实外部 IdP。完整管理 UI/应用 CRUD、组织范围/委派、精确 logout/Back-Channel、relay/审计与部署仍 D～G；B3 静态签名平台测试不冒充平台 MFA 登录。
+下一批与第一条动作：C2。先读 ADR-0008/0009 与专题 03，从真实方法/因子/认证时间/代际上下文、非 SSO 本次事务、首登强制绑定、恢复受限状态和旧 SSO 保证补回归；沿用已定规则，不再逐项询问常规选择。
 ~~~

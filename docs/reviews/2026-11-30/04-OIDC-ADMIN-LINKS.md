@@ -1,6 +1,6 @@
 # 04：OIDC 协议与管理操作端到端契约
 
-范围：P1-01、P1-02、P1-04、P1-05、P1-10；P2-01 的应用接入部分；新增 N09、N10、N20。证据 E1/E2，真实标准 RP 及管理链路待 V。
+范围：P1-01、P1-02、P1-04、P1-05、P1-10；P2-01 的应用接入部分；新增 N09、N10、N20。审查基线证据 E1/E2。C1 已完成指定协议验收（[证据](evidence/C1-verification.md)）；管理操作及完整登出仍 E1/E2 批次。下文保留原始审查发现，实际实施状态见 §11。
 
 ## 1. 标准协议端点与业务端点需要不同的响应契约
 
@@ -139,3 +139,11 @@ Back-Channel Logout 尚缺实现。正式会话闭环应登记 logout URI、使�
 | O14 | 已提交管理写请求响应丢失后同次重试，不重复创建或再次递增凭据代际 |
 
 这些改动会同时影响服务和 SDK，建议围绕协议/领域动作拆提交，避免只修改后端 JSON 后留下新的前端断点。
+
+## 11. C1 指定批次结果（2026-12-01）
+
+业务提交 03e2fff，详细命令、迁移及证据见 [C1 验收](evidence/C1-verification.md)，接入规则见 [C1 契约](../../OIDC-C1-CONTRACT.md)。P1-01、P1-02、N09/N10 的 C1 协议边界已验收。
+
+独立 public/confidential Zitadel RP 在正式 auth/admin 进程上两次完成 Discovery、PKCE code、ID 验证、Userinfo、refresh；错误用途/audience/client/secret/PKCE 拒绝，两个登记回调和特殊字符 state 正常，当前 grant/scope/resource/回调缩减及 client 停用阻断后续使用。JS/React/Go SDK 和联邦 OIDC RP 的原 nonce/主体校验对齐。Userinfo 返回当前真实资料，不默认带角色或虚假 verified。
+
+O01 的 logout、O06～O11、O14 及运行时应用 CRUD/完整认证保证不由 C1 关闭。读取预检不代表 C3 的刷新提交/回取已完成；end_session 只完成 ID 用途/RP verifier 衔接，精确独立登出回调/state/范围和 Back-Channel 仍 E2。完整 UI、真实外部 IdP 与最终部署继续按后续批次验收。

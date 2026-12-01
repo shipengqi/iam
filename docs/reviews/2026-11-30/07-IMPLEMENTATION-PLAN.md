@@ -1,6 +1,6 @@
 # 07：远端分批实施计划与验收门禁
 
-日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1～G 仍待实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
+日期：2026-11-30。审查源码基线：3a67f5d。用户已授权后续规则依据常见做法由审查者确定；A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2～G 仍待实施。此计划可直接用于远端逐批开发和验证，不再逐条等待默认规则确认。
 
 ## 1. 当前可用状态
 
@@ -44,7 +44,7 @@ flowchart TD
 | B1（已验收） | 账号状态与 credential_version、认证器/恢复批次、成员生命周期/ID、主组织关联迁移 | ADR-0001、0005、0009；[B1 证据](evidence/B1-verification-f27860e.md) | 数据与版本同提交；旧凭据重新认证；移出再加入不复活旧绑定；PG/MySQL 分别演练并验证。共同 UoW 已在 B3 验收；完整保证/受限恢复/撤销范围及签发恢复仍在 C2/C3/E1 |
 | B2（已验收指定边界） | 普通角色作用域类型、目录、绑定来源、独立平台域/账号/授权及资源范围模型 | ADR-0002、0003；02 / P0-02、P0-05、N13/N15 | 共享组织角色不等于租户级权限；孤立绑定不自动升级；平台种子受控，普通同名角色无平台能力；[B2 证据](evidence/B2-verification-13d257a.md)，完整 D1/D2/C2 仍待实施 |
 | B3（已验收指定边界） | 主库权威版本、业务 Unit of Work、outbox、幂等操作记录和一致快照读取 | ADR-0004、0011；05 / P2-02；[B3 证据](evidence/B3-verification-c091605.md) | 两库同事务/失败回滚/一致视图通过；两正式 auth 副本在事件未交付时立即收回；relay/审计及后续端点幂等仍 F1/F2/C2/C3/E1 |
-| C1 | 标准 Discovery/Token/Userinfo、public/confidential 客户端约束、PKCE、用途/audience、nonce/state | 04 / P1-01、P1-02、N09/N10 | 至少一个独立 RP 正常接入；ID Token/错误 audience/错 client/错回调拒绝 |
+| C1（已验收指定边界） | 标准 Discovery/Token/Userinfo、public/confidential 客户端约束、PKCE、用途/audience、nonce/state | 04 / P1-01、P1-02、N09/N10 | 独立 public/confidential RP 与正式进程两次通过；ID/错误 audience/client/PKCE/回调拒绝，当前登记缩减生效；[C1 证据](evidence/C1-verification.md)。完整认证保证/刷新提交/登出仍 C2/C3/E2 |
 | C2 | 统一真实认证上下文、非 SSO 事务、MFA 首登/因子选择/受限恢复、当前策略与时间判断 | ADR-0008、0009；03 / P1-06、P1-07、N04/N12/N17/N18/N19 | 实际密码、TOTP、安全密钥/UV、首登恢复链路通过，弱保证旧会话不绕过要求 |
 | C3 | 贯穿原认证代际、会话/family/Token 明确撤销和条件轮换/30 秒回取 | ADR-0005、0006、0007；03 / N01/N02/N03/N05/N16、P1-09 | 改密/下线后旧 code/refresh 不复活，当前浏览器退出不影响手机，故障/并发重试按规则处理 |
 | C4 | 明确外部主体绑定，关闭默认邮箱合并/JIT，双向确认及受控映射 | ADR-0010；03 / P0-04 | 未验证邮箱、相同邮箱/不同主体不能接管；停用/删除账号不被首次关联恢复 |
