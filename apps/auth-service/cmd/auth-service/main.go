@@ -226,7 +226,10 @@ func main() {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
 			federation.NewGormUserResolver(store), sessionIss, issuer, samlProvider)
-		router.SetFederation(handler.NewFederationRouter(fedService))
+		fedRouter := handler.NewFederationRouter(fedService)
+		// 自助绑定只接受已验证的 SSO 会话；主体解析与登出共用同一个 seam。
+		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
+		router.SetFederation(fedRouter)
 	}
 	srv := &http.Server{
 		Addr: addr, Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),

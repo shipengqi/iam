@@ -13,25 +13,33 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 // Router 注册所有管理端点。
 type Router struct {
-	engine        *gin.Engine
-	tenantSvc     *service.TenantService
-	orgSvc        *service.OrgService
-	userSvc       *service.UserService
-	abacSvc       *service.ABACService
-	idpSvc        *service.IdPService
-	scimTokenSvc  *service.SCIMTokenService
-	idpRepo       repository.IdentityProviderRepository
-	tokenRepo     repository.SCIMTokenRepository
-	abacRepo      repository.ABACPolicyRepository
-	rbacAdminSvc  *service.RBACAdminService
-	rbacAdminRepo repository.RBACRepository
-	analyticsSvc  *service.AnalyticsService
+	engine           *gin.Engine
+	tenantSvc        *service.TenantService
+	orgSvc           *service.OrgService
+	userSvc          *service.UserService
+	abacSvc          *service.ABACService
+	idpSvc           *service.IdPService
+	scimTokenSvc     *service.SCIMTokenService
+	idpRepo          repository.IdentityProviderRepository
+	tokenRepo        repository.SCIMTokenRepository
+	abacRepo         repository.ABACPolicyRepository
+	rbacAdminSvc     *service.RBACAdminService
+	rbacAdminRepo    repository.RBACRepository
+	analyticsSvc     *service.AnalyticsService
+	identityMappings identityMappingWriter
+}
+
+// identityMappingWriter 由平台 federation.BindingStore 实现；
+// 路由级 RBAC/ABAC 决定是否允许调用，仓储只信任已验证的 actorID。
+type identityMappingWriter interface {
+	Prebind(ctx context.Context, tenantID, actorID, userID string, src fedbinding.Source, ident *domain.FederatedIdentity) error
 }
 
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
@@ -66,6 +74,11 @@ func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeC
 			r.engine.Use(adminauth.RequireABACPermission(checker))
 		}
 	}
+}
+
+// WithIdentityMappings 注入受控身份映射写入端（ADR-0010）。
+func WithIdentityMappings(writer identityMappingWriter) RouterOption {
+	return func(r *Router) { r.identityMappings = writer }
 }
 
 // WithRBACAdmin 注入角色/权限管理端点（写后触发 policy_version 递增）。
@@ -162,6 +175,8 @@ func (r *Router) register() {
 	scoped.GET("/api/v1/identity-providers", r.listIdPs)
 	scoped.PUT("/api/v1/identity-providers/:key", r.updateIdP)
 	scoped.DELETE("/api/v1/identity-providers/:key", r.deleteIdP)
+	// 受控预置映射：权限由路由级 RBAC/ABAC 判定，邮箱不参与授权。
+	scoped.POST("/api/v1/identity-mappings", r.createIdentityMapping)
 	scoped.POST("/api/v1/scim-tokens", r.createSCIMToken)
 	scoped.GET("/api/v1/scim-tokens", r.listSCIMTokens)
 	scoped.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)

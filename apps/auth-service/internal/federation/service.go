@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/domain"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -21,6 +22,7 @@ type Service struct {
 	providers  ProviderStore
 	states     StateStore
 	resolver   UserResolver
+	sources    SourceResolver
 	sessionIss *sessionissue.Issuer
 	issuer     string
 	adapters   map[string]Provider
@@ -43,11 +45,15 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	if samlProvider != nil {
 		adapters["saml"] = samlProvider
 	}
-	return &Service{
+	service := &Service{
 		providers: providers, states: states, resolver: resolver,
 		sessionIss: sessionIss,
 		issuer:     strings.TrimSuffix(issuer, "/"), adapters: adapters,
 	}
+	if sourceAware, ok := resolver.(SourceResolver); ok {
+		service.sources = sourceAware
+	}
+	return service
 }
 
 type ProviderInfo struct {
@@ -133,7 +139,7 @@ func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (Be
 		return BeginResult{}, err
 	}
 	state := randomToken(32)
-	stateData := StateData{ProviderKey: key, ReturnURL: safeURL}
+	stateData := StateData{ProviderKey: key, ReturnURL: safeURL, Purpose: "login", StateID: state}
 	callbackURL := s.callbackURL(key)
 	if provider.Type == "cas" {
 		callbackURL += "?state=" + url.QueryEscape(state)
@@ -166,7 +172,7 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	if stateData.ProviderKey != key {
+	if stateData.ProviderKey != key || stateData.Purpose != "login" {
 		return nil, sessionissue.Issued{}, "", ErrStateInvalid
 	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
@@ -189,7 +195,7 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	user, err := s.resolver.Resolve(ctx, tenantID, key, identity, cfg)
+	user, err := s.resolveUser(ctx, tenantID, key, provider.Type, identity, cfg, stateData)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -228,7 +234,7 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	user, err := s.resolver.Resolve(ctx, tenantID, key, identity, cfg)
+	user, err := s.resolveUser(ctx, tenantID, key, provider.Type, identity, cfg, StateData{})
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
@@ -237,6 +243,151 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 		return nil, sessionissue.Issued{}, err
 	}
 	return user, issued, nil
+}
+
+// resolveUser 把来源类型交给权威绑定仓储；旧 resolver 供单元测试 seam 保留。
+func (s *Service) resolveUser(ctx context.Context, tenantID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig, state StateData) (*domain.User, error) {
+	if s.sources != nil {
+		return s.sources.ResolveSource(ctx, tenantID, providerKey, providerType, ident, cfg, state)
+	}
+	if s.resolver == nil {
+		return nil, errors.New("federation: user resolver not configured")
+	}
+	return s.resolver.Resolve(ctx, tenantID, providerKey, ident, cfg)
+}
+
+func validateLinkPrincipal(p LinkPrincipal) error {
+	if p.UserID == "" || p.CredentialVersion <= 0 || len(p.Methods) == 0 ||
+		p.AuthTime.IsZero() || time.Since(p.AuthTime) > fedbinding.MaxAuthAge ||
+		p.AuthTime.After(time.Now().Add(time.Minute)) {
+		return fedbinding.ErrReauthenticationRequired
+	}
+	return nil
+}
+
+// BeginLink 启动自助绑定：先由服务端解析已验证的本地会话，再把该主体快照
+// 写进一次性 state。调用方不能通过请求参数指定要绑定的账号。
+func (s *Service) BeginLink(ctx context.Context, tenantID, key, returnTo string, principal LinkPrincipal) (BeginResult, error) {
+	if err := validateLinkPrincipal(principal); err != nil {
+		return BeginResult{}, err
+	}
+	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	if err := requireSession(ticket); err != nil {
+		return BeginResult{}, err
+	}
+	provider, err := s.providers.Get(ctx, tenantID, key)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	adapter, ok := s.adapters[provider.Type]
+	if !ok {
+		return BeginResult{}, fmt.Errorf("federation: unsupported provider type %q", provider.Type)
+	}
+	cfg, err := domain.ParseIdPConfig(provider.Config)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	safeURL, err := s.safeReturnURL(returnTo)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	state := randomToken(32)
+	stateData := StateData{
+		ProviderKey: key, ReturnURL: safeURL, Purpose: "link",
+		StateID: state, LinkPrincipal: principal,
+	}
+	callbackURL := s.callbackURL(key)
+	if provider.Type == "cas" {
+		callbackURL += "?state=" + url.QueryEscape(state)
+	}
+	result, err := adapter.Begin(ctx, provider, cfg, callbackURL, state, &stateData)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	if err := s.states.Save(ctx, tenantID, state, stateData, DefaultStateTTL); err != nil {
+		return BeginResult{}, err
+	}
+	if result.FormFields == nil {
+		result.FormFields = map[string]string{}
+	}
+	result.FormFields["state"] = state
+	return result, nil
+}
+
+// LinkCallback 只在外部身份独立认证成功后写入绑定，不签发会话。
+// 登录 state 与绑定 state 不通用，避免一次外部登录被当成绑定授权。
+func (s *Service) LinkCallback(ctx context.Context, tenantID, key, state string, req *http.Request) (*domain.User, string, error) {
+	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := requireSession(ticket); err != nil {
+		return nil, "", err
+	}
+	stateData, err := s.states.Take(ctx, tenantID, state)
+	if err != nil {
+		return nil, "", err
+	}
+	if stateData.ProviderKey != key || stateData.Purpose != "link" {
+		return nil, "", ErrStateInvalid
+	}
+	principal := stateData.LinkPrincipal
+	if err := validateLinkPrincipal(principal); err != nil {
+		return nil, "", err
+	}
+	provider, err := s.providers.Get(ctx, tenantID, key)
+	if err != nil {
+		return nil, "", err
+	}
+	adapter, ok := s.adapters[provider.Type]
+	if !ok {
+		return nil, "", fmt.Errorf("federation: unsupported provider type %q", provider.Type)
+	}
+	cfg, err := domain.ParseIdPConfig(provider.Config)
+	if err != nil {
+		return nil, "", err
+	}
+	callbackURL := s.callbackURL(key)
+	if provider.Type == "cas" {
+		callbackURL += "?state=" + url.QueryEscape(state)
+	}
+	identity, err := adapter.Authenticate(ctx, provider, cfg, callbackURL, req, stateData)
+	if err != nil {
+		return nil, "", err
+	}
+	if s.sources == nil {
+		return nil, "", response.NewAPIError(response.CodeStateUnavailable, "identity binding store is not configured", nil)
+	}
+	if err := s.sources.BindSource(ctx, tenantID, principal.UserID, key, provider.Type, identity, cfg, stateData, principal); err != nil {
+		return nil, "", err
+	}
+	return &domain.User{ID: principal.UserID}, stateData.ReturnURL, nil
+}
+
+// Unlink 撤销当前账号在该来源上的绑定；仓储保留最后一种登录方式。
+func (s *Service) Unlink(ctx context.Context, tenantID, key string, principal LinkPrincipal) error {
+	if err := validateLinkPrincipal(principal); err != nil {
+		return err
+	}
+	if s.sources == nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "identity binding store is not configured", nil)
+	}
+	provider, err := s.providers.Get(ctx, tenantID, key)
+	if err != nil {
+		return err
+	}
+	cfg, err := domain.ParseIdPConfig(provider.Config)
+	if err != nil {
+		return err
+	}
+	namespace, err := fedbinding.Namespace(provider.Type, cfg)
+	if err != nil {
+		return err
+	}
+	return s.sources.UnbindSource(ctx, tenantID, principal.UserID, key, namespace, principal)
 }
 
 // requireSession 在触碰外部 IdP 之前早失败：联邦登录只交付可复用会话，

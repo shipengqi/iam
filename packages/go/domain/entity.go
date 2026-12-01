@@ -44,22 +44,25 @@ type Org struct {
 
 // User 用户。手机号与邮箱为双主标识，租户内各自唯一。
 type User struct {
-	ID                  string         `json:"id" gorm:"primaryKey;size:36"`
-	TenantID            string         `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
-	Username            string         `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
-	Phone               string         `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
-	Email               string         `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
-	PasswordHash        string         `json:"-" gorm:"size:255"`
-	DisplayName         string         `json:"display_name" gorm:"size:255"`
-	AvatarURL           string         `json:"avatar_url" gorm:"size:512"`
-	Title               string         `json:"title" gorm:"size:255"`
-	UserType            string         `json:"user_type" gorm:"size:64"`
-	PreferredLanguage   string         `json:"preferred_language" gorm:"size:35"`
-	Locale              string         `json:"locale" gorm:"size:35"`
-	Timezone            string         `json:"timezone" gorm:"size:64"`
-	Status              string         `json:"status" gorm:"size:20;default:active"`
-	MFAEnabled          bool           `json:"mfa_enabled"`
-	MFARequired         bool           `json:"mfa_required"`
+	ID                string `json:"id" gorm:"primaryKey;size:36"`
+	TenantID          string `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
+	Username          string `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
+	Phone             string `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
+	Email             string `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
+	PasswordHash      string `json:"-" gorm:"size:255"`
+	DisplayName       string `json:"display_name" gorm:"size:255"`
+	AvatarURL         string `json:"avatar_url" gorm:"size:512"`
+	Title             string `json:"title" gorm:"size:255"`
+	UserType          string `json:"user_type" gorm:"size:64"`
+	PreferredLanguage string `json:"preferred_language" gorm:"size:35"`
+	Locale            string `json:"locale" gorm:"size:35"`
+	Timezone          string `json:"timezone" gorm:"size:64"`
+	Status            string `json:"status" gorm:"size:20;default:active"`
+	MFAEnabled        bool   `json:"mfa_enabled"`
+	MFARequired       bool   `json:"mfa_required"`
+	// 资料验证状态独立于联邦声明和资料变更；未验证为 nil。
+	EmailVerifiedAt     *time.Time     `json:"-" gorm:"column:email_verified_at"`
+	PhoneVerifiedAt     *time.Time     `json:"-" gorm:"column:phone_verified_at"`
 	CredentialVersion   int64          `json:"-" gorm:"not null;default:1"`
 	PrimaryMembershipID *string        `json:"-" gorm:"size:36"`
 	FailedCount         int            `json:"-" gorm:"default:0"`
@@ -216,14 +219,17 @@ type SCIMToken struct {
 func (SCIMToken) TableName() string { return "scim_tokens" }
 
 // Identity 联邦身份绑定（SAML/CAS/LDAP/社交登录）。
+// 绑定键含来源命名空间：同一 subject 在不同发行者/目录不是同一身份。
 type Identity struct {
-	ID         string    `json:"id" gorm:"primaryKey;size:36"`
-	TenantID   string    `json:"tenant_id" gorm:"size:36;index:idx_identities_tenant"`
-	UserID     string    `json:"user_id" gorm:"size:36"`
-	Provider   string    `json:"provider" gorm:"size:64;uniqueIndex:idx_identities_provider,priority:2"`
-	ExternalID string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_identities_provider,priority:3"`
-	Metadata   string    `json:"metadata" gorm:"type:jsonb"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID              string    `json:"id" gorm:"primaryKey;size:36"`
+	TenantID        string    `json:"tenant_id" gorm:"size:36;index:idx_identities_tenant;uniqueIndex:idx_identities_source_subject,priority:2"`
+	UserID          string    `json:"user_id" gorm:"size:36"`
+	Provider        string    `json:"provider" gorm:"size:64;uniqueIndex:idx_identities_source_subject,priority:3"`
+	SourceNamespace string    `json:"source_namespace" gorm:"size:255;not null;default:'';uniqueIndex:idx_identities_source_subject,priority:4"`
+	ExternalID      string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_identities_source_subject,priority:5"`
+	Status          string    `json:"status" gorm:"size:20;not null;default:'active';uniqueIndex:idx_identities_source_subject,priority:6"`
+	Metadata        string    `json:"metadata" gorm:"type:jsonb"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // AuditLog 审计日志，Hash 为哈希链节点，防止篡改。

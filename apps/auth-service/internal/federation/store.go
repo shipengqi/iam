@@ -3,28 +3,28 @@ package federation
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
 	"github.com/redis/go-redis/v9"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
 var (
 	ErrProviderNotFound = errors.New("federation: identity provider not found")
 	ErrStateInvalid     = errors.New("federation: state invalid or expired")
-	ErrIdentityNotFound = errors.New("federation: federated identity not found")
+	ErrIdentityNotFound = fedbinding.ErrIdentityNotFound
+	ErrLinkConflict     = fedbinding.ErrLinkConflict
+	ErrLastLoginMethod  = fedbinding.ErrLastLoginMethod
+	ErrReauthentication = fedbinding.ErrReauthenticationRequired
+	ErrCredentialStale  = fedbinding.ErrCredentialStale
 )
 
 // ProviderStore 读取租户级身份源配置。
@@ -86,6 +86,22 @@ type StateData struct {
 	CodeVerifier string    `json:"code_verifier,omitempty"`
 	RequestID    string    `json:"request_id,omitempty"`
 	Expires      time.Time `json:"expires"`
+	// Purpose 区分普通联邦登录与自助绑定；两种 state 不可交叉消费。
+	Purpose string `json:"purpose,omitempty"`
+	// StateID 是一次 state 的随机标识，用于绑定证据指纹，不写入外部请求。
+	StateID string `json:"state_id,omitempty"`
+	// LinkPrincipal 只在 Purpose=link 时存在，来自已验证的本地会话。
+	LinkPrincipal LinkPrincipal `json:"link_principal,omitempty"`
+}
+
+// LinkPrincipal 是发起自助绑定时已验证的本地主体快照。
+// 浏览器不能提供这些字段；回调时仓储会复核用户仍有效且代际未变化。
+type LinkPrincipal struct {
+	UserID            string    `json:"user_id"`
+	SessionID         string    `json:"session_id,omitempty"`
+	CredentialVersion int64     `json:"credential_version"`
+	AuthTime          time.Time `json:"auth_time"`
+	Methods           []string  `json:"methods,omitempty"`
 }
 
 type StateStore interface {
@@ -148,138 +164,91 @@ func NewMemoryStateStore() *MemoryStateStore {
 	return NewStateStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
-// UserResolver 负责 JIT 建号与已有账号绑定。
+// UserResolver 保留旧 seam 供既有装配与单测使用；生产服务优先使用 SourceResolver，
+// 后者携带适配器类型，能计算稳定的来源命名空间。
 type UserResolver interface {
 	Resolve(ctx context.Context, tenantID, providerKey string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) (*domain.User, error)
 }
 
-type GormUserResolver struct{ store *db.Store }
+// SourceResolver 是 C4 的生产接口：显式来源、双向确认绑定、受控预置与解绑。
+type SourceResolver interface {
+	ResolveSource(ctx context.Context, tenantID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig, state StateData) (*domain.User, error)
+	BindSource(ctx context.Context, tenantID, userID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig, state StateData, principal LinkPrincipal) error
+	UnbindSource(ctx context.Context, tenantID, userID, providerKey, namespace string, principal LinkPrincipal) error
+	PrebindSource(ctx context.Context, tenantID, actorID, userID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) error
+}
+
+type GormUserResolver struct {
+	store    *db.Store
+	bindings *fedbinding.BindingStore
+}
 
 func NewGormUserResolver(store *db.Store) *GormUserResolver {
-	return &GormUserResolver{store: store}
+	return &GormUserResolver{store: store, bindings: fedbinding.NewBindingStore(store)}
 }
 
-func (r *GormUserResolver) scoped(ctx context.Context, tenantID string) (*gorm.DB, error) {
-	return db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+func sourceFrom(providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) (fedbinding.Source, error) {
+	namespace, err := fedbinding.Namespace(providerType, cfg)
+	if err != nil {
+		return fedbinding.Source{}, err
+	}
+	if ident == nil || ident.Subject == "" {
+		return fedbinding.Source{}, fedbinding.ErrSubjectInvalid
+	}
+	emailVerified, phoneVerified := fedbinding.VerifiedClaims(ident)
+	return fedbinding.Source{
+		Namespace: namespace, ProviderKey: providerKey, ProviderType: providerType,
+		Subject: ident.Subject, VerifiedEmail: emailVerified, VerifiedPhone: phoneVerified,
+	}, nil
 }
 
+func evidenceFrom(state StateData, principal LinkPrincipal) fedbinding.Evidence {
+	return fedbinding.Evidence{
+		CredentialVersion: principal.CredentialVersion,
+		AuthTime:          principal.AuthTime,
+		Methods:           principal.Methods,
+		StateFingerprint:  fedbinding.Fingerprint(state.StateID),
+		NonceFingerprint:  fedbinding.Fingerprint(state.Nonce),
+		RequireRecentAuth: true,
+	}
+}
+
+// Resolve 使用配置推断的适配器类型；调用方若知道 provider.Type 应走 ResolveSource。
 func (r *GormUserResolver) Resolve(ctx context.Context, tenantID, providerKey string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) (*domain.User, error) {
-	if ident.Subject == "" {
-		return nil, errors.New("federation: empty subject")
-	}
-	// Store 保证 scoped 句柄的每次链式调用各自隔离，同一句柄可安全复用于多次查询。
-	scoped, err := r.scoped(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	var link domain.Identity
-	err = scoped.Where("provider = ? AND external_id = ?", providerKey, ident.Subject).First(&link).Error
-	if err == nil {
-		var user domain.User
-		if err := scoped.Where("id = ? AND deleted_at IS NULL", link.UserID).First(&user).Error; err != nil {
-			return nil, err
-		}
-		if user.Status != "active" {
-			return nil, errors.New("federation: user is disabled")
-		}
-		return &user, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
-
-	// 按邮箱关联已有账号，避免重复建号。
-	if cfg.LinkByEmail && ident.Email != "" {
-		var user domain.User
-		if err := scoped.Where("email = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&user).Error; err == nil {
-			if err := r.bindIdentity(ctx, tenantID, user.ID, providerKey, ident); err != nil {
-				return nil, err
-			}
-			return &user, nil
-		}
-	}
-
-	if !cfg.JITProvisioning {
-		return nil, ErrIdentityNotFound
-	}
-	user, err := r.createUser(ctx, tenantID, ident)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.bindIdentity(ctx, tenantID, user.ID, providerKey, ident); err != nil {
-		return nil, err
-	}
-	return user, nil
+	return r.ResolveSource(ctx, tenantID, providerKey, fedbinding.ProviderType(cfg), ident, cfg, StateData{})
 }
 
-func (r *GormUserResolver) createUser(ctx context.Context, tenantID string, ident *domain.FederatedIdentity) (*domain.User, error) {
-	scoped, err := r.scoped(ctx, tenantID)
+func (r *GormUserResolver) ResolveSource(ctx context.Context, tenantID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig, _ StateData) (*domain.User, error) {
+	src, err := sourceFrom(providerKey, providerType, ident, cfg)
 	if err != nil {
 		return nil, err
 	}
-	password := make([]byte, 32)
-	if _, err := rand.Read(password); err != nil {
-		return nil, err
-	}
-	hash, err := bcrypt.GenerateFromPassword(password, 12)
-	if err != nil {
-		return nil, err
-	}
-	username := strings.ToLower(ident.Email)
-	if idx := strings.IndexByte(username, '@'); idx > 0 {
-		username = username[:idx]
-	}
-	if username == "" {
-		username = strings.ToLower(ident.Subject)
-	}
-	username = strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
-			return r
-		}
-		return -1
-	}, username)
-	if username == "" {
-		username = "user"
-	}
-	username = fmt.Sprintf("%s-%s", username, base64.RawURLEncoding.EncodeToString(password[:4]))
-	now := time.Now().UTC()
-	u := &domain.User{
-		ID:       "u_" + base64.RawURLEncoding.EncodeToString(password[:12]),
-		TenantID: tenantID, Username: username, Email: strings.ToLower(ident.Email),
-		Phone: ident.Phone, DisplayName: ident.DisplayName, PasswordHash: string(hash),
-		Status: "active", MFAEnabled: false, CreatedAt: now, UpdatedAt: now,
-	}
-	if u.DisplayName == "" {
-		u.DisplayName = username
-	}
-	if err := scoped.Create(u).Error; err != nil {
-		return nil, err
-	}
-	return u, nil
+	return r.bindings.Resolve(ctx, tenantID, src, cfg, ident)
 }
 
-func (r *GormUserResolver) bindIdentity(ctx context.Context, tenantID, userID, providerKey string, ident *domain.FederatedIdentity) error {
-	scoped, err := r.scoped(ctx, tenantID)
+func (r *GormUserResolver) BindSource(ctx context.Context, tenantID, userID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig, state StateData, principal LinkPrincipal) error {
+	src, err := sourceFrom(providerKey, providerType, ident, cfg)
 	if err != nil {
 		return err
 	}
-	metadata, err := json.Marshal(ident.Claims)
+	return r.bindings.Bind(ctx, tenantID, userID, src, ident, evidenceFrom(state, principal))
+}
+
+func (r *GormUserResolver) UnbindSource(ctx context.Context, tenantID, userID, providerKey, namespace string, principal LinkPrincipal) error {
+	return r.bindings.Unbind(ctx, tenantID, userID, providerKey, namespace, evidenceFrom(StateData{}, principal))
+}
+
+func (r *GormUserResolver) PrebindSource(ctx context.Context, tenantID, actorID, userID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) error {
+	src, err := sourceFrom(providerKey, providerType, ident, cfg)
 	if err != nil {
 		return err
 	}
-	id := make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
-		return err
-	}
-	return scoped.Create(&domain.Identity{
-		ID: base64.RawURLEncoding.EncodeToString(id), TenantID: tenantID,
-		UserID: userID, Provider: providerKey, ExternalID: ident.Subject,
-		Metadata: string(metadata), CreatedAt: time.Now().UTC(),
-	}).Error
+	return r.bindings.Prebind(ctx, tenantID, actorID, userID, src, ident)
 }
 
 var (
-	_ ProviderStore = (*GormProviderStore)(nil)
-	_ StateStore    = (*MemoryStateStore)(nil)
-	_ UserResolver  = (*GormUserResolver)(nil)
+	_ ProviderStore  = (*GormProviderStore)(nil)
+	_ StateStore     = (*MemoryStateStore)(nil)
+	_ UserResolver   = (*GormUserResolver)(nil)
+	_ SourceResolver = (*GormUserResolver)(nil)
 )
