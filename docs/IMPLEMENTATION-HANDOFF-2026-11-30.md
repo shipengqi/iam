@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1、C2、C3 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 C4。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1、C2、C3、C4 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 D1。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 C2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，C2 业务与测试提交为 `8198349`、`194e547`、`ca9c723`、`49738e5`，随后是 C2 证据/续接文档提交。交接时的文档、ADR、审查报告、远端环境记录和本文件**均已提交**，`git status docs/` 为空。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
+**当前状态（2026-12-01 C4 完成后复核）**：本机在 `implementation/2026-11-30` 分支，C4 业务/测试与修正提交为 `2884d2d`、`7642de0`，尚未提交 C4 证据/续接文档。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -381,4 +381,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：真库用例首次因 flow.Exchange 缺客户端认证上下文失败，补齐 WithClientAuthentication 后通过；提交状态机首次因内存提交后端与 onetime 存储分离导致第二次轮换失败，改为同步写回并 Seed 后 C1/C3 回归通过；旧 iat/UserID 语义断言按新规则改写。指定矩阵最终无跳过。真实浏览器、真实 IdP、MySQL/Kafka、多副本进程与完整 E2E 非本批范围。
 新增决策及理由：Target 是唯一范围判定，UserID 只用于归属，避免默认退出误伤其他设备；代际递增是全局作废权威，Redis 标记只作加速；30 秒回取是有可用性/重放时效取舍的项目选定值，不等于额外认证保证；并发冲突与确认重放分别处理，不扩大 family 范围。
 下一批与第一条动作：C4。先读 ADR-0010 与专题 03 §5，从未验证邮箱/相同邮箱不同 subject 不得合并、JIT 默认关闭、双向确认与受控映射补真实 PG/Redis 回归，再改联邦绑定；沿用已定规则，不把模拟 IdP 当真实提供方验收。
+~~~
+
+
+**当前续接点（2026-12-01 11:30 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 C4 指定实施与验收；本机 11:04–11:30 GMT+8。
+本机分支与提交：implementation/2026-11-30；接手 3aa882a，业务/测试 2884d2d，真库失败修正 7642de0；本条续接、契约与证据另行提交。工具与索引未跟踪项原样保留，未推送。
+远端同步/文件摘要，已构建二进制：同步前 10 个已有文件与 3aa882a 一致、8 个新文件不存在，无远端独立改动；最终 18 个代码/SQL/测试文件 SHA-256 与 7642de0 逐项一致。备份在 /opt/iam-dev/backups/C4-20261201/（两库 dump、MySQL dump、旧二进制、runtime.env 0600）；auth/admin/worker 重建退出码 0，摘要见 C4-20261201/binaries.sha256。
+本批问题/用例编号与完成范围：P0-04 / C05 / C47～C49。identities 绑定键改为租户+来源命名空间+稳定 subject+状态；link_by_email 即使为 true 也忽略；JIT 默认关闭、显式开启后同事务建号且不加入组织/授予角色；自助绑定要求近期真实本地认证与外部 IdP 独立认证双向确认，state 用途隔离、绑定不签会话；admin POST /api/v1/identity-mappings 受 RBAC/ABAC 与可信 actor 约束；解绑保留最后一种登录方式。服务端契约见 docs/reviews/2026-11-30/C4-FEDERATED-BINDING-CONTRACT.md。
+已执行命令、结果及证据目录：本机 go test/vet/diff --check 通过；远端真实 PG/Redis 下 TestC4RealDependencies 两次 PASS、无跳过；auth-service 全量 go test ./... 退出 0；platform federation 与 admin mapping 单测退出 0；跨批真库 C2/C3、C1 联邦 E2E、Gorm/Redis state 回归全部 PASS。正式 auth 二进制 HTTP 200、gRPC health SERVING、限时退出码 124。证据见 docs/reviews/2026-11-30/evidence/C4-verification.md，原始日志在 /opt/iam-dev/logs/implementation/C4-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：新增 000020_federated_identity_binding（identities 来源命名空间/状态、users 验证时间、新唯一索引）；PG iam/iam_verify/iam_c4_migration 各 19 条；MySQL iam_c4_migration 20 条；两库均完成 up→up→down→up。MySQL iam 业务 profile 仍未接线；PG 原缺 000013 未补造。iam_verify 的 b1_% 夹具剩余 0。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；auth 由 timeout 正常停止，无 8080/8081/18090 监听；admin/worker 未运行；无故障开关。C4 的 iam:federation:* Redis 键为 0；既有 iam:sso:*=22、iam:sso-user:*=10、refresh=11 是先前批次保留数据，不是本批残留。
+失败/跳过及原因：首轮真库三项失败——未验证邮箱 JIT 落到 DB 唯一索引（改为任何占用邮箱都先拒绝）、测试覆盖同一模拟 IdP 单次 PKCE 状态（改为直接写登录用途 state）、测试顺序先清密码再解绑（调整顺序并清掉其余绑定）；管理映射测试缺 actor 曾返回 201（handler 显式 403）。原始失败转录见 evidence/C4-initial-failures.txt，最终指定矩阵无跳过。真实 IdP/LDAP/SAML、真实浏览器、MySQL/Kafka、多副本与完整 E2E 非本批范围。
+新增决策及理由：命名空间只取配置的稳定 issuer/实体/目录标识，不含密钥或用户属性，来源替换即失配；邮箱（含已验证）永不作为所有权证明；JIT 建号与绑定同事务且不自动授权；自助绑定把本地会话快照与 state/nonce 指纹一起写入绑定元数据，代际变化与过期认证都拒绝；管理预置必须带可信 actor 并由路由授权，默认拒绝。
+下一批与第一条动作：D1。先读专题 02 与 ADR-0001/0004，从可信资源解析、仓储数据范围、事务内复核及字段响应矩阵开始；沿用 B1～B3 的成员生命周期、平台身份域与权威版本规则，不把 C4 联邦登录成功当作组织/角色授权。
 ~~~
