@@ -240,11 +240,21 @@ func (q *RabbitMQQueue) Subscribe(ctx context.Context, topic, group string, hand
 	}
 	q.declareRetryQueues(topic)
 	queueName := "iam:" + topic + ":" + group
+	// A queue created by an older deployment may already exist without DLX
+	// arguments. RabbitMQ cannot change those in place; keep consuming it with
+	// the legacy arguments because retries and the DLQ are still driven
+	// explicitly by the adapter. New queues get the full topology.
 	if _, err := q.ch.QueueDeclare(queueName, true, false, false, false, amqp.Table{
 		"x-dead-letter-exchange":    rabbitDLX,
 		"x-dead-letter-routing-key": "dead",
 	}); err != nil {
-		return fmt.Errorf("mq: declare queue %s: %w", queueName, err)
+		if strings.Contains(err.Error(), "PRECONDITION_FAILED") {
+			if _, legacyErr := q.ch.QueueDeclare(queueName, true, false, false, false, nil); legacyErr != nil {
+				return fmt.Errorf("mq: redeclare legacy queue %s: %w", queueName, legacyErr)
+			}
+		} else {
+			return fmt.Errorf("mq: declare queue %s: %w", queueName, err)
+		}
 	}
 	if err := q.ch.QueueBind(queueName, topic, rabbitExchange, false, nil); err != nil {
 		return fmt.Errorf("mq: bind queue %s: %w", queueName, err)
