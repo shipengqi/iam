@@ -1,6 +1,6 @@
 # 04：OIDC 协议与管理操作端到端契约
 
-范围：P1-01、P1-02、P1-04、P1-05、P1-10；P2-01 的应用接入部分；新增 N09、N10、N20。审查基线证据 E1/E2。C1 已完成指定协议验收（[证据](evidence/C1-verification.md)）；管理操作及完整登出仍 E1/E2 批次。下文保留原始审查发现，实际实施状态见 §11。
+范围：P1-01、P1-02、P1-04、P1-05、P1-10；P2-01 的应用接入部分；新增 N09、N10、N20。审查基线证据 E1/E2。C1 已完成指定协议验收（[证据](evidence/C1-verification.md)）；管理操作已完成 E1 指定验收，完整登出已完成 E2 指定验收（[E2 证据](evidence/E2-verification.md)）。下文保留原始审查发现，实际实施状态见 §11～§12 及 §13。
 
 ## 1. 标准协议端点与业务端点需要不同的响应契约
 
@@ -156,3 +156,19 @@ O06、O08、O09 与本批建号/状态/应用登记边界已验收：真库两�
 客户端完成独立 RP 的 PKCE/code/userinfo，停用账号重新登录被拒绝。
 O07 的浏览器真实操作、O10/O11 的精确登出/Back-Channel、O14 的完整 HTTP token 矩阵、
 自助联邦绑定 UI 与真实 IdP 仍不属本批，继续按 E2/G 验收。
+
+## 13. E2 指定批次结果（2026-12-01）
+
+业务提交与证据见 [E2 验收](evidence/E2-verification.md)，接入规则见
+[E2 契约](E2-LOGOUT-BACKCHANNEL-CONTRACT.md)。
+
+O10/O11 的指定边界已验收：`end_session` 对 `id_token_hint` 验签并绑定
+`client_id`/`client_hint`，回调必须逐字匹配登记集合，特殊字符 `state` 原样回传；同源未登记回调、
+冲突 client、无可信目标均拒绝。撤销只作用于来源 `sid` 或单个 `jti`，第二独立会话继续可用。
+管理端登记 `back_channel_logout_uri` 与 sid-required；本地撤销后向本次会话实际使用过的 RP
+投递 RS256 签名 logout token，首次 503 后重试成功，重复事件使用稳定 `jti`，RP 验签并删除本地会话。
+PG/MySQL 登记与真实 Redis 投递各两次 PASS；正式 auth/admin 进程上 `TestE2ProductionLogout`
+两次 PASS 无 SKIP，C1/E1 回归 PASS。
+
+真实浏览器、真实外部 IdP、Kafka/审计链与最终部署仍属 F/G；通知不替代 IAM 权威撤销。
+

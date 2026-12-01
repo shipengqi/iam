@@ -2,7 +2,7 @@
 
 交接日期：2026-11-30。本机仓库：/Users/C5406922/code/iam。审查源码基线：3a67f5d2e2208680d177a89876060877b81357a7。目标开发机：47.114.47.216。
 
-当前已完成详细审查、规则与环境准备，并完成 **A1、A2、B1、B2、B3、C1、C2、C3、C4 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 D1。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
+当前已完成详细审查、规则与环境准备，并完成 **A1～E2 的指定批次验收；完整 IAM 功能尚未验收**。下一批为 F1。下文首次接手及 A1 操作记录保留，当前实际续接点以 §8 最后一条记录与对应证据为准。
 
 ## 1. 新 session 的接手顺序
 
@@ -445,4 +445,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：真库首轮重放被唯一性预检查误判、冲突哨兵丢失、UoW 收据用 domain.User JSON 丢 version 导致 SCIM ETag 为空、正式进程夹具 DSN 不匹配、生产用例缺 gRPC 撤销器、C1 回归缺环境变量 SKIP、脚本日志文件名非法；均逐项修正并保留原始失败目录，最终指定矩阵无跳过。真实浏览器、自助联邦绑定 UI、真实 IdP、Kafka/MySQL 业务 profile、多副本完整矩阵、Back-Channel 与部署非本批范围。
 新增决策及理由：Idempotency-Key 存在时先由 UoW 收据判定，避免把同次已提交结果判成重复；收据只存 ID 并重读完整实体，version/credential_version 等 json:"-" 事实不能被序列化丢失；应用登记集中校验并与 C1 执行规则一致，管理 audience 一律拒绝；secret 只在创建/轮换返回一次；前端状态词汇只在 adapter 映射，领域保持 active/suspended。
 下一批与第一条动作：E2。先读专题 04 §9.3 与 ADR-0006，从精确独立登出回调/client_hint/state 回传、Back-Channel 登记与签名/重试、实际 RP 会话关闭开始；沿用 C3 的 session/token 范围与 E1 的正式进程验证路径，不把 E1 新客户端登录当作登出闭环。
+~~~
+
+
+**当前续接点（2026-12-01 14:25 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 E2 指定实施与验收；本机自 13:49 起。
+本机分支与提交：implementation/2026-11-30；接手 8adf73c，业务/测试 c3e0fe3、e614d2b、0c3d323；本条续接、契约与证据另行提交。工具/索引未跟踪项原样保留，未推送。
+远端同步/文件摘要，已构建二进制：同步前 9 个已有文件与 8adf73c 一致、12 个新文件不存在，无远端独立改动；最终 21 个代码/SQL/测试文件 SHA-256 与 0c3d323 逐项一致（source-check.log）。备份 /opt/iam-dev/backups/E2-20261201/（原源码）。iam-dev build 退出码 0，最终摘要见 E2-20261201/binaries-final.sha256。
+本批问题/用例编号与完成范围：N20 / O10/O11 的指定边界。end_session 验签 id_token_hint 并绑定 client_id/client_hint，post_logout_redirect_uri 与客户登记集合逐字匹配并回传特殊字符 state；无 hint 时用当前 SSO Cookie 会话和 client_id。撤销目标仅为来源 sid 或 jti，不清除其他会话 Cookie。管理端新增 back_channel_logout_uri 与 back_channel_logout_session_required 持久化；本地撤销后只通知本次会话实际使用过的登记 RP，RS256 签名 logout token 含 events/sid/jti 且无 nonce，Redis 持久化队列支持原子领取、指数退避重试与稳定 jti 去重。契约见 docs/reviews/2026-11-30/E2-LOGOUT-BACKCHANNEL-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test、make lint、git diff --check 通过；远端 /tmp/e2-verify.sh 中 PG iam_verify 与 MySQL iam_c4_migration 登记用例各两次 PASS，真实 Redis 投递/重试/去重各两次 PASS，auth/admin 全量与 pnpm typecheck 通过（E2_VERIFY_FAIL=0）；/tmp/e2-prod.sh 在正式 auth/admin 二进制上 TestE2ProductionLogout 两次 PASS 无 SKIP，C1/E1 回归 PASS，两进程 TERM 退出码 0，端口释放。证据见 docs/reviews/2026-11-30/evidence/E2-verification.md，原始日志在 /opt/iam-dev/logs/implementation/E2-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：新增 000021_backchannel_logout；PG iam 与 iam_verify 各 20 条，MySQL iam_c4_migration 21 条，列已核对。PG 原缺 000013 未补造；MySQL 业务 profile 仍未接线。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；正式 auth/admin 已 TERM 退出，8080/8081/18090 无监听；worker 未运行；无故障开关。E2 夹具与 iam:bc:* Redis 键已清理。
+失败/跳过及原因：首轮 finishScript 未把 retrying 作业重新入队；测试 cleanup 在 Redis 连接关闭后失效留下旧状态键；生产用例曾把「重试复用同一 jti」断言成唯一；均逐项修正并保留失败日志，最终指定矩阵无跳过。真实浏览器、真实外部 IdP、Kafka/审计链、MySQL 业务 profile、多副本完整矩阵与最终部署不属本批。
+新增决策及理由：精确回调而不是同源匹配，避免开放重定向；client_hint 只是验证入口提示，不能绕过 ID Token 验签；撤销目标只来自可信 sid/jti，缺少目标不退化全局；稳定 jti 让 RP 幂等处理至少一次投递，Redis 队列只承载通知，不改变 IAM 权威撤销。
+下一批与第一条动作：F1。先读专题 05 与 ADR-0011，从生产审计接线、outbox relay confirms、工作/提示队列及退避/DLQ 开始；沿用 E2 的通知边界，不把 Back-Channel 投递当作审计或 MQ 可靠投递已验收。
 ~~~

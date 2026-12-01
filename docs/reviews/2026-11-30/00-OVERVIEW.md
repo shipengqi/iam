@@ -1,6 +1,6 @@
 # IAM 架构、实现与链路审查总览
 
-日期：2026-11-30。源码基线：3a67f5d。审查阶段范围：本机静态审查、设计分析、报告拆分；业务代码修复在审查后分批实施：A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA 验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/刷新提交验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E1 已完成指定管理提交/客户端登记与正式 RP 登录验收（[E1 证据](evidence/E1-verification.md)），E2～G 仍待实施。后续用户已授权在 ECS 配置 SSH 免密登录并准备隔离开发环境，现已完成；基础设施就绪和业务功能验收分别记录。环境及实测结果见 [远端开发环境](../../REMOTE-DEV-ENV.md)。
+日期：2026-11-30。源码基线：3a67f5d。审查阶段范围：本机静态审查、设计分析、报告拆分；业务代码修复在审查后分批实施：A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA 验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/刷新提交验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E1 已完成指定管理提交/客户端登记与正式 RP 登录验收（[E1 证据](evidence/E1-verification.md)），E2 已完成指定登出与 Back-Channel 验收（[E2 证据](evidence/E2-verification.md)），F1～G 仍待实施。后续用户已授权在 ECS 配置 SSH 免密登录并准备隔离开发环境，现已完成；基础设施就绪和业务功能验收分别记录。环境及实测结果见 [远端开发环境](../../REMOTE-DEV-ENV.md)。
 
 新 session 实施入口见 [交接文档](../../IMPLEMENTATION-HANDOFF-2026-11-30.md)，包含工作区基线、环境恢复、代码同步、A1 操作步骤与后续接手提示词。
 
@@ -123,7 +123,7 @@ ECS 环境准备已完成：PostgreSQL/Redis/RabbitMQ 健康检查、14 份 Post
 | N17 | P1 | 恢复码读取 8 字节随机数却截断为 8 个十六进制字符，最终仅 32 位随机强度 | E2、V | 03 |
 | N18 | P1 | TOTP 验证只检查时间窗口，未原子记录成功时间步，新的挑战可再次接受同一验证码 | E2、V | 03 |
 | N19 | P1 | MFA 状态故障被包装为 500，先消费挑战/恢复码再签发，失败后验证结果与重试未闭环 | E2、V | 03 |
-| N20 | P1 | 标准 end_session 已存在，但未绑定 hint/client/会话，仅同源检查登出回调、不回传 state，且扩大为全局撤销 | E2、V | 04 |
+| N20 | P1 | 标准 end_session 已存在，但未绑定 hint/client/会话，仅同源检查登出回调、不回传 state，且扩大为全局撤销；E2 指定边界已修复并验收，见 [E2 证据](evidence/E2-verification.md) | E2、V | 04 |
 
 补充配置问题归入 06：示例 MQ_URL 与实际 RABBITMQ_URL 不一致；迁移脚本依赖容器内 /migrations 路径；现有 Redis/Kafka 生产构造器的连接能力需与远端认证方式核对。
 
