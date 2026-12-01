@@ -255,19 +255,24 @@ func TestE2ProductionLogout(t *testing.T) {
 	if len(delivered) < 2 {
 		t.Fatalf("back-channel retry not observed: deliveries=%d", len(delivered))
 	}
-	seen := map[string]bool{}
-	for _, token := range delivered {
+	firstJTI := ""
+	for i, token := range delivered {
 		claims, err := keys.VerifyLogoutToken(ctx, token, clientID)
 		if err != nil {
 			t.Fatalf("production logout token invalid: %v", err)
 		}
+		t.Logf("delivery %d jti=%s sid=%s subject=%s", i+1, claims.JTI, claims.SessionID, claims.Subject)
 		if claims.Subject != user || claims.SessionID != first.sessionID {
 			t.Fatalf("unexpected back-channel claims: %+v", claims)
 		}
-		if seen[claims.JTI] {
+		if i == 0 {
+			firstJTI = claims.JTI
+		} else if claims.JTI != firstJTI {
 			t.Fatal("retry must reuse the same jti so the RP can be idempotent")
 		}
-		seen[claims.JTI] = true
+	}
+	if firstJTI == "" {
+		t.Fatal("no verified logout token was delivered")
 	}
 	if rdbAddr := os.Getenv("B1_REDIS_ADDR"); rdbAddr != "" {
 		rdb := redis.NewClient(&redis.Options{Addr: rdbAddr})
