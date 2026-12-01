@@ -147,7 +147,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
 
 ## 4. 源码管理、同步与证据保存
 
-**当前状态（2026-12-01 D2 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，本轮契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
+**当前状态（2026-12-01 E1 完成后复核）**：本机在 `implementation/2026-11-30` 分支，D1 业务/测试与真库修正提交为 `3982147`、`38b8db2`、`980f6a5`、`b8e560f`、`9ead069`、`3e144a7`、`8198cbb`、`f54e314`，D1 契约/证据/续接为 `77ef1a3`；D2 业务与夹具修正提交为 `389a905`、`58b7beb`、`c88f264`、`1b18c43`，契约/证据/续接为 `c510a47`、`7e3ceda`；E1 业务/测试/真库修正提交为 `7e5b115`、`33c5c78`、`3e256b2`、`a7d008f`、`d892b78`、`a7983b5`，本轮契约/证据/续接另行提交。交接时的文档、ADR、审查报告、远端环境记录和本文件均已提交。`.codegraph`、`.ignore`、`graft`、`.workbuddy-ai` 仍为未跟踪项目，保留，不要提交。
 
 交接时（11-30 首次接手）的状态是：HEAD 为审查基线 `3a67f5d`，`docs/ARCHITECTURE.md` 与旧 `docs/HANDOFF.md` 有未提交修改，其余文档尚未提交。该状态已被上面的复核结果取代，保留仅作追溯。
 
@@ -429,4 +429,20 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 失败/跳过及原因：首轮误用仅到 000016 的 iam_b1_migration 库，改用 iam_verify/iam_c4_migration；建号夹具空邮箱唯一性冲突改为显式唯一邮箱；HR 夹具被租户角色授予污染，改授独立目标并单独授予角色维护权限。指定矩阵最终无跳过。真实 token 管理矩阵、真实浏览器、真实 IdP、MySQL/Kafka、多副本、组织内职务修改与完整 E2E 非本批范围。
 新增决策及理由：目录条目仍是角色/完整范围成对事实；租户根因具备发布权限不再要求第二份目录副本，其他操作者逐对命中目录；租户角色与平台能力不能由组织来源产生；角色权限授予上限为操作者自身持有该权限；建号与成员分配分别授权，新增关系在事务内重查并保留其他组织/授权。
 下一批与第一条动作：E1。先读专题 04 的 P1-04/P1-05/P1-10/P2-01，从真实客户端 CRUD/激活、用户事务与状态映射、前端/SDK 契约一致开始；沿用 D2 的目录/范围与 C1～C4 的协议/认证规则，不把 D2 真库矩阵当作正式 HTTP token 管理矩阵。
+~~~
+
+
+**当前续接点（2026-12-01 13:45 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 E1 指定实施与验收；本机自 13:11 起。
+本机分支与提交，未提交修改：implementation/2026-11-30；接手 7e3ceda，业务/测试/真库修正 7e5b115、33c5c78、3e256b2、a7d008f、d892b78、a7983b5；本条续接、契约与证据另行提交。工具/索引未跟踪项原样保留，未推送。
+远端同步/文件摘要，已构建二进制：同步前 28 个已有文件与 7e3ceda 一致、10 个新文件不存在，无独立改动；最终 38 文件 SHA-256 全部一致。备份 /opt/iam-dev/backups/E1-20261201/（原源码、旧二进制、配置）。iam-dev build 退出码 0；最终摘要见 /opt/iam-dev/logs/implementation/E1-20261201/binaries-final.sha256。
+本批问题/用例编号与完成范围：P1-04/P1-05/P1-10/P2-01；C2/C3/C4 前端与 SDK 待接入项。新增 /api/v1/apps CRUD/secret 轮换与 /api/v1/users/:id/logout-all；建号与初始组织关系单事务、操作收据先于唯一性预检查、返回实体带权威 version；UI disabled↔后端 suspended 映射；sdk-js/sdk-react/pages-web 消费 authorization_url、三种 MFA 挑战码、request_id 与受限绑定/确认；console 接入应用 CRUD 与受控身份预置。契约见 docs/reviews/2026-11-30/E1-ADMIN-CLIENT-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test/make lint/git diff --check 通过；远端 PG iam_verify 与 MySQL iam_c4_migration 各两次 TestE1RealDependencies PASS，admin 全量+membership+uow PASS，pnpm typecheck 与四个前端包测试 PASS；正式 auth/admin 二进制上 TestE1ProductionClientLogin 两次 PASS（public/confidential 注册→PKCE→code→userinfo，停用后再次登录拒绝，auth Discovery 200，管理路由无 token 401），C1 正式 RP 回归 PASS 无跳过。见 docs/reviews/2026-11-30/evidence/E1-verification.md，原始日志 /opt/iam-dev/logs/implementation/E1-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：本批未新增 schema；iam 与 iam_verify 各 19 条 PG 迁移，MySQL iam_c4_migration 20 条；PG 原缺 000013 未补造，MySQL 业务 profile 仍未接线。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；正式 auth/admin TERM 退出码 0，8080/8081/18090 已释放，无 worker；无故障开关。E1 失败运行遗留 b1_* 夹具与 Redis 会话已清理，两库 b1 租户/apps 为 0。
+失败/跳过及原因：真库首轮重放被唯一性预检查误判、冲突哨兵丢失、UoW 收据用 domain.User JSON 丢 version 导致 SCIM ETag 为空、正式进程夹具 DSN 不匹配、生产用例缺 gRPC 撤销器、C1 回归缺环境变量 SKIP、脚本日志文件名非法；均逐项修正并保留原始失败目录，最终指定矩阵无跳过。真实浏览器、自助联邦绑定 UI、真实 IdP、Kafka/MySQL 业务 profile、多副本完整矩阵、Back-Channel 与部署非本批范围。
+新增决策及理由：Idempotency-Key 存在时先由 UoW 收据判定，避免把同次已提交结果判成重复；收据只存 ID 并重读完整实体，version/credential_version 等 json:"-" 事实不能被序列化丢失；应用登记集中校验并与 C1 执行规则一致，管理 audience 一律拒绝；secret 只在创建/轮换返回一次；前端状态词汇只在 adapter 映射，领域保持 active/suspended。
+下一批与第一条动作：E2。先读专题 04 §9.3 与 ADR-0006，从精确独立登出回调/client_hint/state 回传、Back-Channel 登记与签名/重试、实际 RP 会话关闭开始；沿用 C3 的 session/token 范围与 E1 的正式进程验证路径，不把 E1 新客户端登录当作登出闭环。
 ~~~

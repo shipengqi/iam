@@ -147,3 +147,12 @@ Back-Channel Logout 尚缺实现。正式会话闭环应登记 logout URI、使�
 独立 public/confidential Zitadel RP 在正式 auth/admin 进程上两次完成 Discovery、PKCE code、ID 验证、Userinfo、refresh；错误用途/audience/client/secret/PKCE 拒绝，两个登记回调和特殊字符 state 正常，当前 grant/scope/resource/回调缩减及 client 停用阻断后续使用。JS/React/Go SDK 和联邦 OIDC RP 的原 nonce/主体校验对齐。Userinfo 返回当前真实资料，不默认带角色或虚假 verified。
 
 O01 的 logout、O06～O11、O14 及运行时应用 CRUD/完整认证保证不由 C1 关闭。读取预检不代表 C3 的刷新提交/回取已完成；end_session 只完成 ID 用途/RP verifier 衔接，精确独立登出回调/state/范围和 Back-Channel 仍 E2。完整 UI、真实外部 IdP 与最终部署继续按后续批次验收。
+
+## 12. E1 指定批次结果（2026-12-01）
+
+业务提交与证据见 [E1 验收](evidence/E1-verification.md)，接入规则见 [E1 契约](E1-ADMIN-CLIENT-CONTRACT.md)。
+O06、O08、O09 与本批建号/状态/应用登记边界已验收：真库两次通过单标识连续创建、
+组织校验失败整体回滚、操作收据回取与冲突；正式 auth 二进制上由新注册 public/confidential
+客户端完成独立 RP 的 PKCE/code/userinfo，停用账号重新登录被拒绝。
+O07 的浏览器真实操作、O10/O11 的精确登出/Back-Channel、O14 的完整 HTTP token 矩阵、
+自助联邦绑定 UI 与真实 IdP 仍不属本批，继续按 E2/G 验收。
