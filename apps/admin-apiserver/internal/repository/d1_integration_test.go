@@ -3,6 +3,7 @@ package repository_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -38,8 +39,11 @@ func TestD1RealDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	created := 0
 	newUser := func(id string) string {
-		u := domain.User{ID: id + tid, TenantID: tid, Username: id + tid, Phone: "+861380000" + id, Email: id + "@d1.test", Status: domain.AccountActive}
+		created++
+		phone := fmt.Sprintf("+8613%014d", created)
+		u := domain.User{ID: id + tid, TenantID: tid, Username: id + tid, Phone: phone, Email: id + "@d1.test", Status: domain.AccountActive}
 		if err := gdb.Create(&u).Error; err != nil {
 			t.Fatal(err)
 		}
