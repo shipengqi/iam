@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -74,19 +75,31 @@ func (r *GormUserRepository) CreateWithOrgs(ctx context.Context, u *domain.User,
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(stored)
+		// domain.User 的 version/credential_version 是 json:"-"；收据只存 ID，
+		// 完整实体在提交后从权威库重读，避免 SCIM ETag 拿到零值。
+		*u = *stored
+		return json.Marshal(struct {
+			ID string `json:"id"`
+		}{u.ID})
 	})
 	if err != nil {
 		return nil, err
 	}
-	var out domain.User
-	if err := json.Unmarshal(result.Value, &out); err != nil {
+	var receipt struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(result.Value, &receipt); err != nil || receipt.ID == "" {
+		if err == nil {
+			err = errors.New("user.create_with_orgs: empty operation receipt")
+		}
 		return nil, err
 	}
-	// 调用方（如 SCIM 创建响应）持有传入的 u 指针读取 version/etag；
-	// 必须把数据库回填的默认值同步回去，不能只返回另一个副本。
-	*u = out
-	return &out, nil
+	stored, err := r.GetByID(ctx, receipt.ID)
+	if err != nil {
+		return nil, err
+	}
+	*u = *stored
+	return stored, nil
 }
 
 func (r *GormUserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {

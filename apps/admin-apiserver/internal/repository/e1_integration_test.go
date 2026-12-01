@@ -74,6 +74,9 @@ func TestE1RealDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create with operation id: %v", err)
 	}
+	if created.Version < 1 || created.CredentialVersion < 1 {
+		t.Fatalf("persisted version/revision must be returned to callers (SCIM ETag depends on it): %+v", created)
+	}
 	replayed, err := userSvc.Create(opCtx, service.UserCreateInput{
 		Email: "e1-replay-" + tid + "@example.test", Password: "Passw0rd!e1", DisplayName: "replay",
 	})
