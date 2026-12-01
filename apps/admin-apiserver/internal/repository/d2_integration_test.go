@@ -112,7 +112,7 @@ func TestD2RealDependencies(t *testing.T) {
 	delegateRole := role("d2delegate", domain.ScopeOrganization, pDeleg, pBind, pRole, pRolePerm, pBiz)
 	targetRole := role("d2target", domain.ScopeOrganization, pBiz)
 	tenantRole := role("d2tenant", domain.ScopeTenant, pDeleg, pBind, pAssign, pReplace, pRole, pRolePerm, pBiz)
-	hrRole := role("d2hr", domain.ScopeTenant, pAssign, pReplace)
+	hrRole := role("d2hr", domain.ScopeTenant, pAssign, pReplace, pRole, pRolePerm)
 
 	bind := func(userID, roleID, orgID string, inherit bool) domain.RoleBinding {
 		b := domain.RoleBinding{TenantID: tid, UserID: userID, RoleID: roleID, OrgID: orgID, Inherit: inherit, SourceType: domain.BindingMembership}
