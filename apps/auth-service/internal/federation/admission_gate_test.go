@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -113,7 +114,7 @@ func TestFederationIssuedCookieCarriesAdmittedTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	issued, err := svc.sessionIss.Issue(ctx, ticket, "u_test", 1, true)
+	issued, err := svc.sessionIss.Issue(ctx, ticket, authn.NewContext("t_test", "u_test", 1, time.Now().UTC(), authn.MethodFederated), true)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}

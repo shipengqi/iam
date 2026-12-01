@@ -36,6 +36,37 @@ func TestMainWiresMFAChallengeRedisStore(t *testing.T) {
 	}
 }
 
+// TestMainWiresAuthenticationContext 防止生产 main 漏注入认证上下文的两个新依赖：
+//   - 授权事务存储：关闭 SSO 的租户没有它就无法完成本次授权（503）；
+//   - 因子读取器：没有它就无法区分「还差因子」与「必须先绑定」，
+//     只有 Passkey 的用户会继续被要求一个不存在的 TOTP（P1-07/N12）。
+func TestMainWiresAuthenticationContext(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	text := string(src)
+	for _, pattern := range []string{
+		`sessionIss\.SetTransactions\(\s*authtxn\.New\(\s*one\s*\)\s*\)`,
+		`authUC\.SetFactorReader\(\s*authn\.NewGormFactorReader\(\s*store\s*\)\s*\)`,
+		`webAuthnRouter\.SetAuthentication\(\s*authUC\s*,\s*challengeStore\s*\)`,
+		`authRouter\.SetIssuer\(\s*issuer\s*\)`,
+		`webAuthnRouter\.SetIssuer\(\s*issuer\s*\)`,
+	} {
+		if !regexp.MustCompile(pattern).MatchString(text) {
+			t.Fatalf("main.go missing authentication context wiring: %s", pattern)
+		}
+	}
+	for _, forbidden := range []string{
+		"authn.NewMemoryFactorReader(",
+		"authtxn.New(onetime.NewMemoryBackend(",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("生产 main.go 不得使用内存实现: %s", forbidden)
+		}
+	}
+}
+
 // TestMainWiresSingleSessionIssuer 防止任何一个登录入口绕过 sessionissue。
 //
 // 断言的是「实参是谁」而不是「出现过某个片段」：

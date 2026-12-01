@@ -51,6 +51,17 @@ func (b *RedisBackend) GetDel(ctx context.Context, key string) ([]byte, bool, er
 
 var _ Backend = (*RedisBackend)(nil)
 
+// Del 无条件删除 key（已不存在视为成功）。
+func (b *RedisBackend) Del(ctx context.Context, key string) error {
+	if b == nil || b.rdb == nil {
+		return errors.New("onetime: redis backend not configured")
+	}
+	if key == "" {
+		return errors.New("onetime: empty key")
+	}
+	return b.rdb.Del(ctx, key).Err()
+}
+
 func (b *RedisBackend) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if b == nil || b.rdb == nil {
 		return nil, false, errors.New("onetime: redis backend not configured")

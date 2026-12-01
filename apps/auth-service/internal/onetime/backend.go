@@ -23,4 +23,7 @@ var ErrTransientConflict = errors.New("onetime: transient conflict")
 type Backend interface {
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	GetDel(ctx context.Context, key string) (value []byte, found bool, err error)
+	// Del 无条件删除（已不存在视为成功）。它服务于「同次事务已完成验证、交付后
+	// 立即作废」：验证事实可以在短窗口内恢复，但不能在交付后继续重放。
+	Del(ctx context.Context, key string) error
 }

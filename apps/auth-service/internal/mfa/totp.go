@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
@@ -76,23 +77,32 @@ func (m *Manager) Enroll(ctx context.Context, tenantID, userID, accountName stri
 // Verify 校验 TOTP 码或恢复码。
 // 恢复码直接交给 store 原子消费：不再「拉全部码再本地比对」，消除 TOCTOU。
 func (m *Manager) Verify(ctx context.Context, tenantID, userID, code string) error {
+	_, err := m.VerifyFactor(ctx, tenantID, userID, code)
+	return err
+}
+
+// VerifyFactor 校验 TOTP 或一次性恢复码，并返回本次真实使用的认证方法。
+//
+// 区分方法不是装饰：恢复码只允许进入受限恢复事务，不能像 TOTP 那样直接完成
+// 正常 MFA（ADR-0009）。把它折成一个 bool 会让调用方无法区分这两条路径。
+func (m *Manager) VerifyFactor(ctx context.Context, tenantID, userID, code string) (string, error) {
 	code = strings.TrimSpace(code)
 	valid, err := m.store.VerifyTOTP(ctx, tenantID, userID, code, false)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if valid {
-		return nil
+		return authn.MethodTOTP, nil
 	}
 	// 恢复码校验（一次性）；ConsumeRecoveryCode 的四态已区分「码不存在」与系统错误。
 	ok, err := m.store.ConsumeRecoveryCode(ctx, tenantID, userID, code)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if ok {
-		return nil
+		return authn.MethodRecoveryCode, nil
 	}
-	return ErrInvalidCode
+	return "", ErrInvalidCode
 }
 
 // Disable revokes the authenticator and batch atomically; MFA requirements remain.

@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
@@ -115,6 +117,9 @@ func main() {
 		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
 	}
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
+	// 关闭 SSO 的租户不建立可复用会话，而是交付只服务本次授权的一次性事务（P1-06）。
+	// 与授权码/刷新共用同一 onetime 实现，但 key 前缀与 TTL 各自独立。
+	sessionIss.SetTransactions(authtxn.New(one))
 	// 企业定制 claims 与准入判定共用同一条 seam：签发前必须先准入。
 	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates), keys, admission)
 	keys.SetRevocationStore(revocations)
@@ -129,10 +134,14 @@ func main() {
 	limiter := ratelimit.New(rdb, limits)
 	// 限流器作为构造必需依赖，在 routes() 注册前捕获，避免 SetLimiter 太晚导致 no-op。
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas, limiter)
-	// needs_mfa：登录阶段强制 MFA 挑战存 Redis（与 SSO Session / 授权码共用同一实例）。
+	authRouter.SetIssuer(issuer)
+	// needs_mfa：登录阶段待完成事务存 Redis（与 SSO Session / 授权码共用同一实例）。
 	// setter 注入保持 NewAuthUsecase / NewRouter 签名不变；生产必须显式注入，禁止退回内存。
 	challengeStore := mfachallenge.NewRedisStore(rdb)
 	authUC.SetChallengeStore(challengeStore)
+	// 因子可用性来自权威存储：决定「还差哪个因子」还是「必须先受限绑定」。
+	// 未注入会让只有 Passkey 的用户被要求不存在的 TOTP（P1-07/N12）。
+	authUC.SetFactorReader(authn.NewGormFactorReader(store))
 	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
 	clients := handler.NewGormClientReader(store)
 	keys.SetAccessPolicy(env("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience), clients)
@@ -189,6 +198,9 @@ func main() {
 			logger.Error("init webauthn failed", "error", err)
 		} else {
 			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
+			// Passkey 登录与账密登录共用同一完成判定：仅 UP 的断言不构成 MFA。
+			webAuthnRouter.SetAuthentication(authUC, challengeStore)
+			webAuthnRouter.SetIssuer(issuer)
 			router.SetWebAuthn(webAuthnRouter)
 		}
 	} else {

@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 const DefaultStateTTL = 5 * time.Minute
@@ -107,7 +109,11 @@ func (s *Service) safeReturnURL(raw string) (string, error) {
 func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (BeginResult, error) {
 	// 与 Callback / PasswordLogin 同一顺序：准入先于任何 IdP 查询与 state 写入，
 	// 跨区或不可用租户不会拿到可用于发起外部认证的跳转信息。
-	if _, err := s.sessionIss.Admit(ctx, tenantID); err != nil {
+	admitted, err := s.sessionIss.Admit(ctx, tenantID)
+	if err != nil {
+		return BeginResult{}, err
+	}
+	if err := requireSession(admitted); err != nil {
 		return BeginResult{}, err
 	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
@@ -153,6 +159,9 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
+	if err := requireSession(ticket); err != nil {
+		return nil, sessionissue.Issued{}, "", err
+	}
 	stateData, err := s.states.Take(ctx, tenantID, state)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
@@ -184,7 +193,7 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, user.CredentialVersion, req.TLS != nil)
+	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), req.TLS != nil)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -195,6 +204,9 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request) (*domain.User, sessionissue.Issued, error) {
 	ticket, err := s.sessionIss.Admit(ctx, tenantID)
 	if err != nil {
+		return nil, sessionissue.Issued{}, err
+	}
+	if err := requireSession(ticket); err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
@@ -220,11 +232,28 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, user.ID, user.CredentialVersion, req.TLS != nil)
+	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), req.TLS != nil)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
 	return user, issued, nil
+}
+
+// requireSession 在触碰外部 IdP 之前早失败：联邦登录只交付可复用会话，
+// 关闭 SSO 的租户没有可交付目标，不应把用户送到外部提供方再失败。
+func requireSession(ticket sessionissue.Ticket) error {
+	if ticket.SSOEnabled() {
+		return nil
+	}
+	return response.NewAPIError(response.CodeForbidden, "SSO is disabled for this tenant", nil)
+}
+
+// federatedContext 把外部 IdP 的成功认证记为单因子证据。
+//
+// 外部保证映射默认关闭（ADR-0010）：身份来自联邦或 LDAP 不自动证明本地 MFA，
+// 因此这里不写 otp/webauthn，也不设置 UserVerified。C4 的受控映射另行提升。
+func federatedContext(tenantID string, user *domain.User) authn.Context {
+	return authn.NewContext(tenantID, user.ID, user.CredentialVersion, time.Now().UTC(), authn.MethodFederated)
 }
 
 // Metadata 返回指定 SAML Provider 的 SP 元数据。

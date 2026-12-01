@@ -258,6 +258,10 @@ type TokenClaims struct {
 	SessionID         string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
 	Nonce             string            `json:"nonce,omitempty"`  // OIDC authorization code 流程的 nonce 回传
 	Custom            map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
+	// AMR 与 AuthTime 是原认证的真实事实（OIDC amr/auth_time）。
+	// 资源端据此判断「这份凭据只证明了密码」，而不是按签发时间猜保证等级。
+	AMR      []string `json:"amr,omitempty"`
+	AuthTime int64    `json:"auth_time,omitempty"`
 }
 
 // SetRevocationStore 注入撤销状态存储；未注入时只做本地验签（向后兼容）。
@@ -342,6 +346,12 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	}
 	if len(claims.Custom) > 0 {
 		values["custom"] = claims.Custom
+	}
+	if len(claims.AMR) > 0 {
+		values["amr"] = claims.AMR
+	}
+	if claims.AuthTime > 0 {
+		values["auth_time"] = claims.AuthTime
 	}
 	for k, v := range values {
 		if err := tok.Set(k, v); err != nil {

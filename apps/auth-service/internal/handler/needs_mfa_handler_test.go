@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -36,6 +37,10 @@ func (s *failingChallengeStore) Issue(context.Context, string, string) (string, 
 	return "", s.err
 }
 
+func (s *failingChallengeStore) IssueTransaction(context.Context, mfachallenge.Challenge) (string, error) {
+	return "", s.err
+}
+
 func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
 	return "", s.err
 }
@@ -44,12 +49,23 @@ func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.C
 	return mfachallenge.Challenge{}, s.err
 }
 
+func (s *failingChallengeStore) Inspect(context.Context, string) (mfachallenge.Challenge, error) {
+	return mfachallenge.Challenge{}, s.err
+}
+
+func (s *failingChallengeStore) MarkVerified(context.Context, string, mfachallenge.Challenge) error {
+	return s.err
+}
+
+func (s *failingChallengeStore) Clear(context.Context, string) error { return s.err }
+
 type needsMFAFixture struct {
 	router     *handler.Router
 	oidc       *handler.OIDCRouter
 	sessions   *sso.MemoryStore
 	challenges mfachallenge.Store
 	issuer     *sessionissue.Issuer
+	factors    *authn.MemoryFactorReader
 	adm        *tenantadmission.StubAdmission
 	manager    *mfa.Manager
 	secret     string
@@ -68,6 +84,11 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
 	challenges := mfachallenge.NewMemoryStore()
 	uc.SetChallengeStore(challenges)
+	// 因子可用性来自权威存储：生产同样注入 GormFactorReader。
+	// 未绑定因子的用户必须进入受限绑定，而不是被要求一个不存在的 TOTP（C03）。
+	factors := authn.NewMemoryFactorReader()
+	factors.Set("t_1", "u1", authn.Factors{Password: true})
+	uc.SetFactorReader(factors)
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
@@ -94,6 +115,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	f := &needsMFAFixture{
 		router: router, oidc: oidcRouter, sessions: sessions,
 		challenges: challenges, issuer: issuer, adm: adm, manager: manager,
+		factors: factors,
 	}
 	if enroll {
 		enrollment, err := manager.Enroll(context.Background(), "t_1", "u1", "u1")
@@ -101,6 +123,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 			t.Fatal(err)
 		}
 		f.secret = enrollment.Secret
+		factors.Set("t_1", "u1", authn.Factors{Password: true, TOTP: true})
 		confirmCode, _ := totp.GenerateCode(enrollment.Secret, time.Now().Add(-30*time.Second))
 		if err := manager.Confirm(context.Background(), "t_1", "u1", confirmCode); err != nil {
 			t.Fatal(err)
@@ -313,23 +336,80 @@ func TestNeedsMFAChallengeUnavailableDoesNotLeakBackendError(t *testing.T) {
 	}
 }
 
-func TestNeedsMFANotEnrolledIsDiagnostic400(t *testing.T) {
-	f := newNeedsMFAFixture(t, true, false) // 强制 MFA 但未绑定因子
-	token := needMFAtoken(t, f.login(t, "t_1"))
-	w := f.verify(t, "t_1", token, "123456")
-	if w.Code != http.StatusBadRequest {
+// TestFirstLoginRestrictedEnrollment 覆盖 C02/C41：强制 MFA 且没有任何因子时，
+// 密码通过只进入受限绑定，绑定并确认首码后才取得完整凭据。
+func TestFirstLoginRestrictedEnrollment(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, false) // 强制 MFA，未绑定任何因子
+	w := f.login(t, "t_1")
+	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
+	// 受限状态绝不能拿到会话 Cookie。
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "iam_sso" && c.Value != "" {
+			t.Fatal("restricted enrollment must not issue a session")
+		}
+	}
 	var env response.ErrorEnvelope
-	_ = json.Unmarshal(w.Body.Bytes(), &env)
-	if env.Error.Code != response.CodeMFANotEnrolled || !strings.Contains(env.Error.Message, "未绑定因子") {
-		t.Fatalf("diagnostic error = %+v", env.Error)
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Code != response.CodeMFAEnrollmentRequired {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeMFAEnrollmentRequired)
+	}
+	details, _ := env.Error.Details.(map[string]any)
+	token, _ := details["mfa_token"].(string)
+	if token == "" || details["purpose"] != "enroll" {
+		t.Fatalf("details = %v", details)
+	}
+
+	// 1) 受限事务可以绑定认证器（不产生任何凭据）。
+	enroll := doJSON(t, f.router, "POST", "/api/v1/auth/mfa/enroll",
+		fmt.Sprintf(`{"mfa_token":%q}`, token), "t_1")
+	if enroll.Code != http.StatusOK {
+		t.Fatalf("enroll status=%d body=%s", enroll.Code, enroll.Body.String())
+	}
+	var enrollment struct {
+		Data mfa.Enrollment `json:"data"`
+	}
+	_ = json.Unmarshal(enroll.Body.Bytes(), &enrollment)
+	if enrollment.Data.Secret == "" {
+		t.Fatalf("enrollment = %s", enroll.Body.String())
+	}
+
+	// 2) 首码确认即完成受限事务：交付会话，并记录真实的两条证据。
+	code, err := totp.GenerateCode(enrollment.Data.Secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := doJSON(t, f.router, "POST", "/api/v1/auth/mfa/confirm",
+		fmt.Sprintf(`{"mfa_token":%q,"code":%q}`, token, code), "t_1")
+	if confirm.Code != http.StatusOK {
+		t.Fatalf("confirm status=%d body=%s", confirm.Code, confirm.Body.String())
+	}
+	cookie := iamSSOCookie(t, confirm)
+	sess, err := f.sessions.Get(context.Background(), "t_1", cookie.Value)
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	if !sess.AuthContext().Has(authn.MethodPassword) || !sess.AuthContext().Has(authn.MethodTOTP) {
+		t.Fatalf("methods = %v, want password + otp", sess.Methods)
+	}
+
+	// 3) 事务已终结：同一 token 不能再确认一次。
+	again := doJSON(t, f.router, "POST", "/api/v1/auth/mfa/confirm",
+		fmt.Sprintf(`{"mfa_token":%q,"code":%q}`, token, code), "t_1")
+	if again.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed confirm status=%d body=%s", again.Code, again.Body.String())
 	}
 }
 
-func TestStepUpWithoutTokenUnchanged(t *testing.T) {
+// TestStepUpReissuesSessionWithEvidence 覆盖 C37：补充认证成功后会话必须带上新证据，
+// 否则 authorize 看到的仍然只是密码保证（旧行为只返回 verified:true）。
+func TestStepUpReissuesSessionWithEvidence(t *testing.T) {
 	f := newNeedsMFAFixture(t, false, true)
-	sess, err := f.sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := f.sessions.Create(authn.WithContext(context.Background(),
+		authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,15 +421,20 @@ func TestStepUpWithoutTokenUnchanged(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("step-up status=%d body=%s", w.Code, w.Body.String())
 	}
-	for _, c := range w.Result().Cookies() {
-		if c.Name == "iam_sso" {
-			t.Fatal("step-up must not create a new SSO session")
-		}
+	upgraded := iamSSOCookie(t, w)
+	if upgraded.Value == sess.ID {
+		t.Fatal("step-up must re-issue the session with the new evidence")
 	}
-	// 下一个创建的 session id 应为 sess_2，证明 step-up 未建会话。
-	next, err := f.sessions.Create(context.Background(), "t_1", "u1", time.Hour)
-	if err != nil || next.ID != "sess_2" {
-		t.Fatalf("unexpected session id %q, err=%v", next.ID, err)
+	next, err := f.sessions.Get(context.Background(), "t_1", upgraded.Value)
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	if !next.AuthContext().Has(authn.MethodTOTP) {
+		t.Fatalf("methods = %v, want otp recorded", next.Methods)
+	}
+	// 原认证时间不被补充认证改写（C36）。
+	if !next.AuthTime.Equal(sess.AuthTime) {
+		t.Fatalf("auth_time changed: %v -> %v", sess.AuthTime, next.AuthTime)
 	}
 }
 

@@ -50,6 +50,10 @@ type AuthRequest struct {
 	TenantID            string
 	SessionID           string // 签发授权码时关联的 SSO Session（用于 token 撤销）
 	CredentialVersion   int64
+	// Methods 与 AuthTime 是原认证的真实事实，随授权码传到 Token 的 amr/auth_time。
+	// 它们不参与「是否已完成」的判定——那个判定在 /authorize 之前按当前策略做过。
+	Methods  []string  `json:"methods,omitempty"`
+	AuthTime time.Time `json:"auth_time,omitempty"`
 }
 
 // Validate 校验授权请求参数。
@@ -330,6 +334,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, Custom: custom, CredentialVersion: cv,
+		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
@@ -339,6 +344,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 		idToken, err = f.keys.Sign(TokenClaims{
 			Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
 			SessionID: sessionID, Nonce: nonce, Purpose: "id", Custom: custom, CredentialVersion: cv,
+			AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
 		}, f.idTTL)
 		if err != nil {
 			return nil, err
@@ -356,4 +362,12 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// unixOrZero 把认证时间转成秒级 claim；零值表示没有可信时间，不写该 claim。
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }

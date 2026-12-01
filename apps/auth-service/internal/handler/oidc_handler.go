@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -152,13 +154,14 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Identifier  string `json:"identifier"`
-		Password    string `json:"password"`
-		CaptchaID   string `json:"captcha_id,omitempty"`
-		CaptchaMode string `json:"captcha_mode,omitempty"`
-		CaptchaAns  string `json:"captcha_answer,omitempty"`
-		CaptchaX    int    `json:"captcha_x,omitempty"`
-		CaptchaY    int    `json:"captcha_y,omitempty"`
+		Identifier    string        `json:"identifier"`
+		Password      string        `json:"password"`
+		CaptchaID     string        `json:"captcha_id,omitempty"`
+		CaptchaMode   string        `json:"captcha_mode,omitempty"`
+		CaptchaAns    string        `json:"captcha_answer,omitempty"`
+		CaptchaX      int           `json:"captcha_x,omitempty"`
+		CaptchaY      int           `json:"captcha_y,omitempty"`
+		Authorization *authzBinding `json:"authorization,omitempty"`
 	}
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -171,19 +174,21 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+		Authorization: in.Authorization.toBinding(),
 	})
 	if err != nil {
-		// 含 needs_mfa：401 + mfa_token 原样上抛，登录到此中止，不建会话。
+		// 含 needs_mfa / 受限绑定：401 + mfa_token 原样上抛，登录到此中止。
 		response.Fail(w, err)
 		return
 	}
-	issued, err := r.sessionIss.Issue(ctx, ticket, result.User.ID, result.User.CredentialVersion, req.TLS != nil)
+	// 认证已完成：SSO 开启 → 可复用会话；关闭 → 只服务本次授权的一次性事务。
+	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), result.Context,
+		in.Authorization.toBinding(), r.issuer, req.TLS != nil)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	issued.Write(w)
-	response.OK(w, map[string]any{"user_id": result.User.ID, "expires_at": issued.Session.ExpiresAt})
+	writeLoginDelivery(w, delivery, nil)
 }
 
 // ssoLogout 单点登出：删除当前会话与该用户的所有会话。
@@ -357,7 +362,8 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	// 复用首次结果，避免缓存命中时重复 LoadVersion；纵深防御的三次调用都保留，
 	// 且 memo 不跨请求、失败不写，绕过 handler 的调用方仍走完整准入。
 	ctx := tenantadmission.WithRequestMemo(domain.WithTenant(req.Context(), tenantID))
-	var userID, sessionID string
+	var subject authn.Context
+	var sessionID string
 
 	// 优先尝试 SSO Session（由租户开关控制）。
 	policy, err := r.ssoConfig(ctx, tenantID)
@@ -370,10 +376,10 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
 			switch {
 			case err == nil && sess != nil:
-				userID = sess.UserID
-				authReq.CredentialVersion = sess.CredentialVersion
+				// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
+				subject = sess.AuthContext()
 				sessionID = cookie.Value
-				// 滑动续期
+				// 滑动续期：只延长有效期，不改变原认证时间（C36）。
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
 			case err == nil || errors.Is(err, sso.ErrNoSession):
 				// 确实没有会话：正常走「无会话」分支，未登录统一 login_required 回跳。
@@ -387,8 +393,20 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		}
 	}
 
-	if userID == "" {
-		// 无有效 SSO Session：不再从 URL query 读 identifier/password 做账密认证。
+	// 没有可复用会话时接受一次性授权事务：这是 SSO 关闭时完成本次授权的唯一路径。
+	if subject.UserID == "" {
+		if txnToken := strings.TrimSpace(q.Get("txn")); txnToken != "" {
+			txnSubject, apiErr := r.takeTransaction(ctx, txnToken, authReq)
+			if apiErr != nil {
+				protocolFail(w, apiErr)
+				return
+			}
+			subject = txnSubject
+		}
+	}
+
+	if subject.UserID == "" {
+		// 无有效会话/事务：不再从 URL query 读 identifier/password 做账密认证。
 		// query 中的密码会落进访问日志、浏览器历史与 Referer；托管登录页负责建立
 		// 会话（/api/v1/sso/login），本端点只接受 OIDC 标准参数 + 已登录会话。
 		// prompt=none 与默认模式统一按 login_required 回跳，不暴露账密兜底。
@@ -397,13 +415,83 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 
+	// 当前策略判定：策略升级后旧的弱保证会话不得直接换码（N04/C04/C35）。
+	decision, apiErr := r.decideSubject(ctx, subject)
+	if apiErr != nil {
+		protocolFail(w, apiErr)
+		return
+	}
+	if !decision.Complete() {
+		u, _ := oidc.CallbackURL(redirectURI, url.Values{
+			"error": {"login_required"}, "error_description": {"additional authentication is required"},
+			"state": {authReq.State},
+		})
+		http.Redirect(w, req, u, http.StatusFound)
+		return
+	}
+
 	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销
-	url, err := r.flow.Authorize(ctx, authReq, userID)
+	// 把真实认证事实带进授权码：Token 的 amr/auth_time 由此而来，不能重新推断。
+	authReq.Methods = subject.Methods
+	authReq.AuthTime = subject.AuthTime
+	authReq.CredentialVersion = subject.CredentialVersion
+	url, err := r.flow.Authorize(ctx, authReq, subject.UserID)
 	if err != nil {
 		redirectError(err)
 		return
 	}
 	http.Redirect(w, req, url, http.StatusFound)
+}
+
+// takeTransaction 消费一次性授权事务，并校验它与本次授权请求逐项一致。
+// 任何一项不一致都不得完成：否则同一事务可被改投其他客户端或回调。
+func (r *OIDCRouter) takeTransaction(ctx context.Context, token string, req oidc.AuthRequest) (authn.Context, error) {
+	if r.sessionIss == nil || r.sessionIss.Transactions() == nil {
+		return authn.Context{}, response.NewAPIError(response.CodeStateUnavailable,
+			"authorization transaction store is not configured", nil)
+	}
+	txn, err := r.sessionIss.Transactions().Take(ctx, token)
+	if err != nil {
+		if errors.Is(err, authtxn.ErrInvalidTransaction) {
+			return authn.Context{}, response.NewAPIError(response.CodeUnauthorized,
+				"authorization transaction is invalid or expired", nil)
+		}
+		return authn.Context{}, err
+	}
+	bind := authtxn.Binding{
+		ClientID: req.ClientID, RedirectURI: req.RedirectURI, ResponseType: req.ResponseType,
+		Scope: req.Scope, State: req.State, Nonce: req.Nonce,
+		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
+		Resource: req.Resource,
+	}
+	if txn.Subject.TenantID != req.TenantID || !txn.Binding.Matches(bind) {
+		return authn.Context{}, response.NewAPIError(response.CodeUnauthorized,
+			"authorization transaction does not match this request", nil)
+	}
+	return txn.Subject, nil
+}
+
+// decideSubject 按当前策略判定已复用主体的认证是否仍满足要求。
+// 账号级要求来自权威账号状态；读不到时 503，不沿用旧的较弱策略（C39）。
+func (r *OIDCRouter) decideSubject(ctx context.Context, subject authn.Context) (authn.Decision, error) {
+	if r.auth == nil {
+		// 协议级装配（未接认证用例，仅存在于协议测试）：本路由无法认证任何人，
+		// 只做协议校验；生产装配必然注入认证用例，因此不存在真实旁路。
+		return authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceSingle}, nil
+	}
+	user, err := r.auth.UserOrNil(ctx, subject.UserID)
+	if err != nil {
+		return authn.Decision{}, err
+	}
+	if user == nil {
+		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
+			"account is no longer available", nil)
+	}
+	if user.Status != domain.AccountActive {
+		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
+			"account is no longer active", nil)
+	}
+	return r.auth.Decide(ctx, subject, user.MFARequired)
 }
 
 func (r *OIDCRouter) token(c *gin.Context) {

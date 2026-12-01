@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -40,6 +41,11 @@ func newIssuer(t *testing.T, cfg domain.TenantConfig) (*sessionissue.Issuer, *co
 		t.Fatalf("New: %v", err)
 	}
 	return issuer, store, adm
+}
+
+// testSubject 构造一份最小可信认证事实（密码已通过）。
+func testSubject(tenantID, userID string) authn.Context {
+	return authn.NewContext(tenantID, userID, 1, time.Now().UTC(), authn.MethodPassword)
 }
 
 func apiCode(t *testing.T, err error) string {
@@ -86,14 +92,23 @@ func TestAdmitPassesThroughAdmissionError(t *testing.T) {
 	}
 }
 
-func TestAdmitRejectsTenantWithSSODisabled(t *testing.T) {
+// TestIssueRejectsTenantWithSSODisabled 守护 SSO 开关的唯一语义：
+// 关闭 SSO 的租户仍可完成准入（认证能力存在），但绝不建立可复用的长期会话。
+// 交付方式（一次性授权事务）由 Complete 决定，Issue 在这里必须 fail-closed。
+func TestIssueRejectsTenantWithSSODisabled(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
 	issuer, store, _ := newIssuer(t, cfg)
 
-	_, err := issuer.Admit(context.Background(), "t_1")
-	if apiCode(t, err) != response.CodeForbidden {
-		t.Fatalf("code = %v", err)
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit must not reject a tenant that merely disabled SSO: %v", err)
+	}
+	if ticket.SSOEnabled() {
+		t.Fatal("ticket must carry the SSO switch")
+	}
+	if _, err := issuer.Issue(context.Background(), ticket, testSubject("t_1", "u1"), true); apiCode(t, err) != response.CodeForbidden {
+		t.Fatalf("code = %v, want FORBIDDEN", err)
 	}
 	if store.creates != 0 {
 		t.Fatal("no session when SSO is disabled")
@@ -104,7 +119,7 @@ func TestAdmitRejectsTenantWithSSODisabled(t *testing.T) {
 // 零值 Ticket 无法通过 Admit 获得，这里证明即使硬造出来也不会签发会话。
 func TestIssueRequiresAdmittedTicket(t *testing.T) {
 	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
-	if _, err := issuer.Issue(context.Background(), sessionissue.Ticket{}, "u1", 1, true); apiCode(t, err) != response.CodeInternal {
+	if _, err := issuer.Issue(context.Background(), sessionissue.Ticket{}, testSubject("t_1", "u1"), true); apiCode(t, err) != response.CodeInternal {
 		t.Fatalf("code = %v", err)
 	}
 	if store.creates != 0 {
@@ -121,7 +136,7 @@ func TestIssueUsesAdmittedTTLAndCookieAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	issued, err := issuer.Issue(context.Background(), ticket, "u1", 1, true)
+	issued, err := issuer.Issue(context.Background(), ticket, testSubject("t_1", "u1"), true)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
@@ -154,7 +169,7 @@ func TestIssueUsesAdmittedTTLAndCookieAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	insecure, err := issuer.Issue(context.Background(), plain, "u1", 1, false)
+	insecure, err := issuer.Issue(context.Background(), plain, testSubject("t_1", "u1"), false)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
@@ -171,7 +186,7 @@ func TestIssueMapsStoreFailureTo503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	_, err = issuer.Issue(context.Background(), ticket, "u1", 1, true)
+	_, err = issuer.Issue(context.Background(), ticket, testSubject("t_1", "u1"), true)
 	if apiCode(t, err) != response.CodeStateUnavailable {
 		t.Fatalf("storage failure must be 503, got %v", err)
 	}
@@ -220,7 +235,7 @@ func TestAdmitTrimsTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	issued, err := issuer.Issue(context.Background(), ticket, "u1", 1, false)
+	issued, err := issuer.Issue(context.Background(), ticket, testSubject("t_1", "u1"), false)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
@@ -239,7 +254,7 @@ func TestAdmitFallsBackToDefaultTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	issued, err := issuer.Issue(context.Background(), ticket, "u1", 1, false)
+	issued, err := issuer.Issue(context.Background(), ticket, testSubject("t_1", "u1"), false)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
@@ -256,7 +271,7 @@ func TestIssuedCookieIsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Admit: %v", err)
 	}
-	issued, err := issuer.Issue(context.Background(), ticket, "u1", 1, true)
+	issued, err := issuer.Issue(context.Background(), ticket, testSubject("t_1", "u1"), true)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}

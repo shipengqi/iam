@@ -27,11 +27,17 @@ type Router struct {
 	passwordReset *passwordreset.Service
 	mfa           mfaVerifier
 	mfaSubject    mfaSubjectResolver
-	// needs_mfa 路径：挑战存储 + 会话签发 seam。
+	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
 	limiter    *ratelimit.Limiter
+	// issuer 是 SSO 关闭时返回的授权 URL 的根地址（未注入时退化为相对 URL）。
+	issuer string
 }
+
+// SetIssuer 注入 issuer 根地址。生产 main.go 显式设置；缺失时授权 URL 为相对路径，
+// 仍可完成本次授权，但跨域部署下前端需要自行补全。
+func (r *Router) SetIssuer(issuer string) { r.issuer = issuer }
 
 // limit 返回指定 scope 的限流中间件。限流器是构造必需依赖，注册路由时已捕获；
 // 不存在「先注册 no-op、后 SetLimiter」的装配顺序。
@@ -109,13 +115,14 @@ func (r *Router) login(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Identifier  string `json:"identifier"`
-		Password    string `json:"password"`
-		CaptchaID   string `json:"captcha_id,omitempty"`
-		CaptchaMode string `json:"captcha_mode,omitempty"`
-		CaptchaAns  string `json:"captcha_answer,omitempty"`
-		CaptchaX    int    `json:"captcha_x,omitempty"`
-		CaptchaY    int    `json:"captcha_y,omitempty"`
+		Identifier    string        `json:"identifier"`
+		Password      string        `json:"password"`
+		CaptchaID     string        `json:"captcha_id,omitempty"`
+		CaptchaMode   string        `json:"captcha_mode,omitempty"`
+		CaptchaAns    string        `json:"captcha_answer,omitempty"`
+		CaptchaX      int           `json:"captcha_x,omitempty"`
+		CaptchaY      int           `json:"captcha_y,omitempty"`
+		Authorization *authzBinding `json:"authorization,omitempty"`
 	}
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -125,12 +132,26 @@ func (r *Router) login(c *gin.Context) {
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+		Authorization: in.Authorization.toBinding(),
 	})
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	// 不返回密码哈希；生产此处应签发 Token，模块 5 实现。
+	// 认证已完成：交付凭据。SSO 开启 → 会话；关闭 → 只服务本次授权的事务。
+	// 未接签发器（旧装配）时保持「只返回 user_id」的历史行为。
+	if r.sessionIss != nil {
+		tenantID, _ := domain.TenantIDFromContext(ctx)
+		delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, result.Context,
+			in.Authorization.toBinding(), r.issuer, req.TLS != nil)
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		writeLoginDelivery(w, delivery, nil)
+		return
+	}
+	// 不返回密码哈希。
 	response.OK(w, map[string]any{
 		"user_id":      result.User.ID,
 		"needs_rehash": result.NeedsRehash,

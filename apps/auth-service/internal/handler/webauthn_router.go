@@ -6,11 +6,16 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -21,6 +26,10 @@ type WebAuthnRouter struct {
 	sessions   sso.Store
 	subject    *SubjectResolver
 	sessionIss *sessionissue.Issuer // 会话签发唯一入口；Passkey 登录不再自建策略
+	// auth 与 challenges 让 Passkey 登录与账密登录走同一个完成判定。
+	auth       *usecase.AuthUsecase
+	challenges mfachallenge.Store
+	issuer     string
 }
 
 func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, issuer *sessionissue.Issuer) *WebAuthnRouter {
@@ -34,6 +43,16 @@ func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, issuer *sessi
 	r.routes()
 	return r
 }
+
+// SetAuthentication 注入统一认证判定与待完成事务存储。
+// 生产 main.go 必须调用：否则 Passkey 登录无法按当前策略判定保证等级。
+func (r *WebAuthnRouter) SetAuthentication(auth *usecase.AuthUsecase, challenges mfachallenge.Store) {
+	r.auth = auth
+	r.challenges = challenges
+}
+
+// SetIssuer 注入 issuer 根地址（SSO 关闭时返回的授权 URL 需要它）。
+func (r *WebAuthnRouter) SetIssuer(issuer string) { r.issuer = issuer }
 
 func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.engine.ServeHTTP(w, req)
@@ -197,8 +216,9 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 	}
 	// 纯本地校验先做：畸形请求以 400 拒绝，不触发租户准入读取。
 	var in struct {
-		SessionID  string          `json:"session_id"`
-		Credential json.RawMessage `json:"credential"`
+		SessionID     string          `json:"session_id"`
+		Credential    json.RawMessage `json:"credential"`
+		Authorization *authzBinding   `json:"authorization,omitempty"`
 	}
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(c.Writer, err)
@@ -214,19 +234,52 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		return
 	}
 	tenantID := ticket.TenantID()
-	u, err := r.manager.FinishLogin(req.Context(), tenantID, in.SessionID, in.Credential)
+	ctx := domain.WithTenant(req.Context(), tenantID)
+	u, userVerified, err := r.manager.FinishLoginWithEvidence(ctx, tenantID, in.SessionID, in.Credential)
 	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
 	}
-	// Passkey 认证成功后签发 SSO Session，与账密登录共用同一实现。
-	issued, err := r.sessionIss.Issue(req.Context(), ticket, u.ID, u.CredentialVersion, req.TLS != nil)
+	// 断言成功只证明「持有凭据」；是否达到当前要求仍由统一判定决定。
+	// 仅 UP 的断言在强制 MFA 下不构成完成，需要补充独立因子（C40）。
+	subject := authn.NewContext(tenantID, u.ID, u.CredentialVersion, time.Now().UTC(), authn.MethodWebAuthn)
+	subject.UserVerified = userVerified
+	if r.auth != nil {
+		decision, decErr := r.auth.Decide(ctx, subject, u.MFARequired)
+		if decErr != nil {
+			response.Fail(c.Writer, decErr)
+			return
+		}
+		if !decision.Complete() {
+			if r.challenges == nil {
+				response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+					"MFA challenge store is not configured", nil))
+				return
+			}
+			token, issueErr := r.challenges.IssueTransaction(ctx, mfachallenge.Challenge{
+				TenantID: tenantID, UserID: u.ID, CredentialVersion: u.CredentialVersion,
+				Purpose: mfachallenge.PurposeLogin, Methods: subject.Methods, AuthTime: subject.AuthTime,
+				UserVerified: subject.UserVerified, Binding: in.Authorization.toBinding(),
+			})
+			if issueErr != nil {
+				response.Fail(c.Writer, issueErr)
+				return
+			}
+			response.Fail(c.Writer, response.NewAPIError(response.CodeNeedsMFA, "MFA verification required", map[string]any{
+				"mfa_token":         token,
+				"expires_in":        mfachallenge.ExpiresInSeconds,
+				"purpose":           mfachallenge.PurposeLogin,
+				"available_factors": decision.Available,
+			}))
+			return
+		}
+	}
+	delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, req.TLS != nil)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	issued.Write(c.Writer)
-	response.OK(c.Writer, map[string]any{"user_id": u.ID, "expires_at": issued.Session.ExpiresAt})
+	writeLoginDelivery(c.Writer, delivery, nil)
 }
 
 func (r *WebAuthnRouter) listCredentials(c *gin.Context) {

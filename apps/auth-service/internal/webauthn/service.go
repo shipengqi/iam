@@ -167,30 +167,40 @@ func (m *Manager) BeginLogin(ctx context.Context, tenantID, identifier string) (
 
 // FinishLogin 校验断言签名，更新签名计数器并返回认证通过的用户。
 func (m *Manager) FinishLogin(ctx context.Context, tenantID, sessionID string, response json.RawMessage) (*domain.User, error) {
+	user, _, err := m.FinishLoginWithEvidence(ctx, tenantID, sessionID, response)
+	return user, err
+}
+
+// FinishLoginWithEvidence 额外返回本次断言是否完成了用户验证（UV）。
+//
+// UV 是「本次」事实：注册时或历史断言里的 UV 不能代替它（ADR-0009）。
+// 只有本次 UV 成立时，独立 Passkey 才能单独满足 MFA；仅 UP 的断言只能与
+// 密码等独立因子组合。
+func (m *Manager) FinishLoginWithEvidence(ctx context.Context, tenantID, sessionID string, response json.RawMessage) (*domain.User, bool, error) {
 	session, err := m.sessions.Take(ctx, tenantID, CeremonyLogin, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	userID := string(session.UserID)
 	if userID == "" {
-		return nil, ErrSessionInvalid
+		return nil, false, ErrSessionInvalid
 	}
 	u, err := m.loadUser(ctx, tenantID, userID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	cred, err := m.wa.ValidateLogin(u, session, parsed)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := m.creds.Update(ctx, tenantID, userID, cred); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return u.user, nil
+	return u.user, cred.Flags.UserVerified, nil
 }
 
 // ListCredentials 返回可展示的凭据摘要（不暴露公钥与 attestation 私钥材料）。

@@ -130,6 +130,9 @@ func (r Result) Resolve(p Policy) error {
 type Credential interface {
 	Issue(ctx context.Context, key string, value any, ttl time.Duration) error
 	Take(ctx context.Context, key string, out any) Result
+	// Delete 无条件删除（不存在也返回 nil）。仅用于「已完成并交付」的收尾：
+	// 调用方不得用它替代 Take 的单次消费语义。
+	Delete(ctx context.Context, key string) error
 }
 
 // Inspector reads metadata before client authentication without consuming it.
@@ -235,6 +238,17 @@ func (s *service) Take(ctx context.Context, key string, out any) Result {
 func Digest(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// Delete 无条件删除 key。已不存在视为成功：它的用途是收尾，不是判定存在性。
+func (s *service) Delete(ctx context.Context, key string) error {
+	if s == nil || s.backend == nil {
+		return errors.New("onetime: backend not configured")
+	}
+	if key == "" {
+		return errors.New("onetime: empty key")
+	}
+	return s.backend.Del(ctx, key)
 }
 
 var _ Credential = (*service)(nil)
