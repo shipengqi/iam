@@ -94,7 +94,10 @@ type Relay struct {
 	RetryBase    time.Duration
 	RetryMax     time.Duration
 	PollInterval time.Duration
-	Log          *slog.Logger
+	// TenantID scopes claims for tests and targeted operational re-drives.
+	// Production leaves it empty so one relay serves every tenant.
+	TenantID string
+	Log      *slog.Logger
 }
 
 // Outcome is one relay delivery decision.
@@ -187,9 +190,12 @@ func (r *Relay) claim(ctx context.Context) ([]uow.Outbox, error) {
 			return err
 		}
 		now := time.Now().UTC()
-		if err := q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("published_at IS NULL AND (lease_until IS NULL OR lease_until < ?) AND available_at <= ?", now, now).
-			Order("created_at").Limit(batch).Find(&rows).Error; err != nil {
+		query := q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("published_at IS NULL AND (lease_until IS NULL OR lease_until < ?) AND available_at <= ?", now, now)
+		if r.TenantID != "" {
+			query = query.Where("tenant_id = ?", r.TenantID)
+		}
+		if err := query.Order("created_at").Limit(batch).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) == 0 {
@@ -334,13 +340,21 @@ func (r *Relay) Stats(ctx context.Context) (pending, published, dead int64, err 
 		if queryErr != nil {
 			return queryErr
 		}
-		if err := q.Model(&uow.Outbox{}).Where("published_at IS NULL").Count(&pending).Error; err != nil {
+		pendingQ := q.Model(&uow.Outbox{}).Where("published_at IS NULL")
+		publishedQ := q.Model(&uow.Outbox{}).Where("published_at IS NOT NULL")
+		deadQ := q.Model(&DeadLetter{})
+		if r.TenantID != "" {
+			pendingQ = pendingQ.Where("tenant_id = ?", r.TenantID)
+			publishedQ = publishedQ.Where("tenant_id = ?", r.TenantID)
+			deadQ = deadQ.Where("tenant_id = ?", r.TenantID)
+		}
+		if err := pendingQ.Count(&pending).Error; err != nil {
 			return err
 		}
-		if err := q.Model(&uow.Outbox{}).Where("published_at IS NOT NULL").Count(&published).Error; err != nil {
+		if err := publishedQ.Count(&published).Error; err != nil {
 			return err
 		}
-		return q.Model(&DeadLetter{}).Count(&dead).Error
+		return deadQ.Count(&dead).Error
 	})
 	return
 }

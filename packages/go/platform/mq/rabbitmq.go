@@ -103,6 +103,11 @@ func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
 		return nil, fmt.Errorf("mq: open rabbitmq channel: %w", err)
 	}
 	q := NewRabbitMQQueueWithChannel(ch, conn)
+	if raw := os.Getenv("MQ_PUBLISH_CONFIRM_TIMEOUT"); raw != "" {
+		if timeout, err := time.ParseDuration(raw); err == nil {
+			q.SetConfirmTimeout(timeout)
+		}
+	}
 	if err := q.ensureExchange(); err != nil {
 		_ = q.Close()
 		return nil, err

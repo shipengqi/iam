@@ -41,6 +41,20 @@ func (p *recordingPublisher) count() int {
 
 func dbFrom(gdb *gorm.DB) *db.Store { return db.New(gdb) }
 
+func tenantStats(t *testing.T, gdb *gorm.DB, tid string) (pending, published, dead int64) {
+	t.Helper()
+	if err := gdb.Model(&uow.Outbox{}).Where("tenant_id = ? AND published_at IS NULL", tid).Count(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Model(&uow.Outbox{}).Where("tenant_id = ? AND published_at IS NOT NULL", tid).Count(&published).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Model(&outbox.DeadLetter{}).Where("tenant_id = ?", tid).Count(&dead).Error; err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
 func TestF1OutboxWriterRelayAndDLQ(t *testing.T) {
 	gdb, ctx, tid, _ := dbtest.New(t)
 	store := dbFrom(gdb)
@@ -60,6 +74,7 @@ func TestF1OutboxWriterRelayAndDLQ(t *testing.T) {
 
 	pub := &recordingPublisher{fail: 1}
 	relay := outbox.NewRelay(store, pub, "relay-test")
+	relay.TenantID = tid
 	relay.RetryBase = time.Hour // keeps the row unavailable for the first assertion
 	if _, err := relay.ProcessOnce(ctx); err != nil {
 		t.Fatal("first relay pass:", err)
@@ -67,9 +82,9 @@ func TestF1OutboxWriterRelayAndDLQ(t *testing.T) {
 	if pub.count() != 0 {
 		t.Fatal("failed publish must not be counted as delivered")
 	}
-	pending, _, _, err := relay.Stats(ctx)
-	if err != nil || pending != 1 {
-		t.Fatalf("pending=%d err=%v", pending, err)
+	pending, _, _ := tenantStats(t, gdb, tid)
+	if pending != 1 {
+		t.Fatalf("tenant pending=%d", pending)
 	}
 	// Simulate the retry delay elapsing without sleeping in the test.
 	if err := gdb.Exec("UPDATE outbox_events SET available_at = ? WHERE id = ?", time.Now().UTC().Add(-time.Second), event.ID).Error; err != nil {
@@ -81,9 +96,9 @@ func TestF1OutboxWriterRelayAndDLQ(t *testing.T) {
 	if pub.count() != 1 {
 		t.Fatal("event must be delivered exactly once after the retry")
 	}
-	_, published, dead, err := relay.Stats(ctx)
-	if err != nil || published != 1 || dead != 0 {
-		t.Fatalf("published=%d dead=%d err=%v", published, dead, err)
+	_, published, dead := tenantStats(t, gdb, tid)
+	if published != 1 || dead != 0 {
+		t.Fatalf("tenant published=%d dead=%d", published, dead)
 	}
 
 	bad := mq.Event{ID: "f1_dead_" + tid, Type: mq.EventAuditLogged, TenantID: tid, Payload: json.RawMessage(`{}`)}
@@ -91,6 +106,7 @@ func TestF1OutboxWriterRelayAndDLQ(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadRelay := outbox.NewRelay(store, &recordingPublisher{fail: 99}, "relay-dead")
+	deadRelay.TenantID = tid
 	deadRelay.MaxAttempts = 2
 	for i := 0; i < 2; i++ {
 		if _, err := deadRelay.ProcessOnce(ctx); err != nil {
@@ -130,7 +146,10 @@ func TestF1RelayLeaseIsExclusive(t *testing.T) {
 	blocking := make(chan struct{})
 	firstPub := &blockingPublisher{hold: blocking}
 	first := outbox.NewRelay(store, firstPub, "first")
+	first.TenantID = tid
+	first.Batch = 3
 	second := outbox.NewRelay(store, &recordingPublisher{}, "second")
+	second.TenantID = tid
 	go func() {
 		_, _ = first.ProcessOnce(ctx)
 	}()
@@ -195,6 +214,7 @@ func TestF1OutboxRelayWithRealRabbitMQ(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := outbox.NewRelay(store, queue, "real-rabbit")
+	relay.TenantID = tid
 	if _, err := relay.ProcessOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
