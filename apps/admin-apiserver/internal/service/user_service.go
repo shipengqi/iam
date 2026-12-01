@@ -156,26 +156,31 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		}
 	}
 
-	// 唯一性预检查（数据库唯一索引为最终防线）。空标识不查询——
-	// 迁移 000015 明确排除空值，业务层不能再把空串当作已占用标识。
-	if phone != "" {
-		if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
+	// 有 Idempotency-Key 时先让 UoW 操作收据判定重放/冲突：
+	// 预检查看到的“已存在”可能正是同一次已提交请求，不能先把它变成 409。
+	retry := uow.OperationID(ctx) != ""
+	if !retry {
+		// 唯一性预检查（数据库唯一索引为最终防线）。空标识不查询——
+		// 迁移 000015 明确排除空值，业务层不能再把空串当作已占用标识。
+		if phone != "" {
+			if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
+				return nil, err
+			} else if exists {
+				return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+			}
+		}
+		if email != "" {
+			if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
+				return nil, err
+			} else if exists {
+				return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+			}
+		}
+		if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
 			return nil, err
 		} else if exists {
-			return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+			return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
 		}
-	}
-	if email != "" {
-		if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
-			return nil, err
-		} else if exists {
-			return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
-		}
-	}
-	if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
 	}
 
 	// 初始组织关系作为同一意图的一部分交给仓储事务，不在此处拆分写。
@@ -187,12 +192,15 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		}
 		seenOrg[orgID] = true
 		// 早期失败给调用方稳定的 404；仓储在事务内还会再次核对，
-		// 防止校验与提交之间组织被删除/移出租户。
-		if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
-			if errors.Is(err, repository.ErrNotFound) {
-				return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
+		// 防止校验与提交之间组织被删除/移出租户。重放请求必须先看收据，
+		// 不能因为后来组织被删而把已提交结果改判为 404。
+		if !retry {
+			if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
+				}
+				return nil, err
 			}
-			return nil, err
 		}
 		bindings = append(bindings, domain.UserOrg{OrgID: orgID, IsPrimary: i == 0})
 	}
