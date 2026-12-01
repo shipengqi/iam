@@ -1,6 +1,6 @@
 # IAM 架构、实现与链路审查总览
 
-日期：2026-11-30。源码基线：3a67f5d。审查阶段范围：本机静态审查、设计分析、报告拆分；业务代码修复在审查后分批实施：A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA 验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/刷新提交验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E1 已完成指定管理提交/客户端登记与正式 RP 登录验收（[E1 证据](evidence/E1-verification.md)），E2 已完成指定登出与 Back-Channel 验收（[E2 证据](evidence/E2-verification.md)），F1 已完成指定可靠交付与审计接线验收（[F1 证据](evidence/F1-verification.md)），F2 已完成指定消费收据/审计链/独立投递验收（[F2 证据](evidence/F2-verification.md)），G 仍待实施。后续用户已授权在 ECS 配置 SSH 免密登录并准备隔离开发环境，现已完成；基础设施就绪和业务功能验收分别记录。环境及实测结果见 [远端开发环境](../../REMOTE-DEV-ENV.md)。
+日期：2026-11-30。源码基线：3a67f5d。审查阶段范围：本机静态审查、设计分析、报告拆分；业务代码修复在审查后分批实施：A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA 验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/刷新提交验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E1 已完成指定管理提交/客户端登记与正式 RP 登录验收（[E1 证据](evidence/E1-verification.md)），E2 已完成指定登出与 Back-Channel 验收（[E2 证据](evidence/E2-verification.md)），F1 已完成指定可靠交付与审计接线验收（[F1 证据](evidence/F1-verification.md)），F2 已完成指定消费收据/审计链/独立投递验收（[F2 证据](evidence/F2-verification.md)），G 已完成外部 HTTPS profile/真实浏览器/正式进程矩阵的指定验收（[G 证据](evidence/G-verification.md)、[契约](../G-DEPLOYMENT-CONTRACT.md)）；A1～G 指定批次全部完成。公网域名/CA、K8s 集群、mTLS、真实外部提供方、Kafka broker 与 MySQL 业务 profile 仍按边界保留，后续扩展需独立验收记录。后续用户已授权在 ECS 配置 SSH 免密登录并准备隔离开发环境，现已完成；基础设施就绪和业务功能验收分别记录。环境及实测结果见 [远端开发环境](../../REMOTE-DEV-ENV.md)。
 
 新 session 实施入口见 [交接文档](../../IMPLEMENTATION-HANDOFF-2026-11-30.md)，包含工作区基线、环境恢复、代码同步、A1 操作步骤与后续接手提示词。
 
@@ -73,7 +73,7 @@ MFA 规则已确认：密码+TOTP、密码+有效安全密钥断言，以及本�
 
 上一轮复现使用过临时源码编译的 Redis 和隔离 PG，已清理。保留为历史证据：[原报告](../../archive/2026-11-29/ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md)、[证据目录](../../archive/2026-11-29/evidence/verification.json)。这些结果不能代替后续 ECS 环境的业务验收。
 
-ECS 环境准备已完成：PostgreSQL/Redis/RabbitMQ 健康检查、14 份 PostgreSQL 迁移、后端和前端构建及部分原有基础设施测试通过。原始 auth-service 已远端复现策略预热缺租户 context，退出码 1；未使用临时 overlay 绕过。原有模块 E2E 通过不代表独立服务与浏览器链路验收通过，完整登录仍待修复验证。详细命令、日志位置与检查边界见远端环境记录。
+ECS 环境准备已完成：PostgreSQL/Redis/RabbitMQ 健康检查、14 份 PostgreSQL 迁移、后端和前端构建及部分原有基础设施测试通过。原始 auth-service 已远端复现策略预热缺租户 context，退出码 1；未使用临时 overlay 绕过。该原始失败已由 A1 修复；C1/E1/E2/G 已在正式进程和浏览器完成登录、授权码兑换与登出的指定验收（详见对应证据），但不代表所有部署形态或真实外部提供方均已验收。详细命令、日志位置与检查边界见远端环境记录。
 
 ## 原问题归属
 
@@ -132,7 +132,7 @@ ECS 环境准备已完成：PostgreSQL/Redis/RabbitMQ 健康检查、14 份 Post
 1. **多组织用户的全局身份操作、成员视图与生命周期（已确认）**：组织成员管理权限与租户级身份管理权限严格分开。暂停/移出 A 成员身份不影响 B，管理性全局停用、改密、MFA 重置等要求相应租户级权限；没有“全部组织都在管理范围内”的例外。范围内默认成员字段已确认，组织角色及全局信息按对应查询权限返回。暂停后恢复只恢复仍有效授权，移出再加入须重新授权，管理员可按权限管理范围内暂停成员。无有效组织成员时仍按条件允许认证，默认仅本人资料和安全自助，独立租户级授权继续有效。建号和成员新增、组织分配由具备相应租户级权限的管理员/HR 执行，组织管理员管理已有成员。共享基本资料由本人或获准租户资料管理员修改，组织管理员仅修改组织内成员资料。未纳入默认视图的字段与可选邀请不作为基础实施前提。
 2. **平台权限来源、普通角色委派与收回（已确认）**：采用独立平台管理域及平台授权，普通角色采用受控目录委派，业务使用权限、管理动作及可授予范围分别判断；给本人和给他人采用相同校验。权限收回成功返回后的新授权必须使用当前权威状态，MQ 与 TTL 不延长已撤销权限，状态无法确认时 503。核心规则已确定，见 ADR-0002、ADR-0003、ADR-0004 及专题 02/05。
 3. **凭据生命周期与统一认证（已确认）**：采用持久 credential_version、明确撤销范围和 30 秒同次刷新结果回取。统一上下文记录真实认证方法、因子、时间与代际，SSO/资源访问检查当前要求，续期不提升保证。MFA 组合和受限绑定/恢复已确认，见 ADR-0005～ADR-0009 和专题 03。
-4. **联邦、事件、协议及部署（按用户授权已选定）**：明确外部身份绑定、默认关闭 JIT/邮箱隐式合并；主库权威版本及同事务 outbox；标准响应、PKCE S256、严格用途/audience 与登记回调；一次性账号激活、幂等管理提交、host-only Cookie 和可信服务调用。平台域默认强制 MFA。参考 ADR-0010/0011 及专题 01～06，待按 07 实施验证。
+4. **联邦、事件、协议及部署（按用户授权已选定）**：明确外部身份绑定、默认关闭 JIT/邮箱隐式合并；主库权威版本及同事务 outbox；标准响应、PKCE S256、严格用途/audience 与登记回调；一次性账号激活、幂等管理提交、host-only Cookie 和可信服务调用。平台域默认强制 MFA。参考 ADR-0010/0011 及专题 01～06，已按 07 完成 A1～G 指定验收；未覆盖的部署与提供方边界见 [G 证据](evidence/G-verification.md)。
 
 ## 统一的完成定义
 
