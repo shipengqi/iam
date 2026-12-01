@@ -2,13 +2,18 @@ package mq
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/segmentio/kafka-go/sasl/scram"
 )
 
 // KafkaWriter is the minimal *kafka.Writer interface.
@@ -41,18 +46,57 @@ func NewKafkaQueue(brokers []string) (*KafkaQueue, error) {
 	if len(brokers) == 0 {
 		return nil, fmt.Errorf("mq: kafka brokers required")
 	}
-	addr := kafka.TCP(brokers...)
-	writer := &kafka.Writer{
-		Addr: addr, Balancer: &kafka.LeastBytes{},
-		RequiredAcks: kafka.RequireAll, Async: false,
-		AllowAutoTopicCreation: true,
+	dialer, err := kafkaDialerFromEnv()
+	if err != nil {
+		return nil, err
 	}
+	// WriterConfig 是把 Dialer（含 TLS/SASL）传给 Writer 的受支持入口；
+	// 直接构造 Writer 会忽略 Dialer 而使用默认明文连接。
+	writer := kafka.NewWriter(kafka.WriterConfig{
+		Brokers: brokers, Dialer: dialer, Balancer: &kafka.LeastBytes{},
+		RequiredAcks: int(kafka.RequireAll), Async: false,
+	})
+	writer.AllowAutoTopicCreation = true
 	return NewKafkaQueueWithClients(writer, func(topic, group string) KafkaReader {
 		return kafka.NewReader(kafka.ReaderConfig{
 			Brokers: brokers, Topic: topic, GroupID: group,
-			MinBytes: 1, MaxBytes: 10 << 20,
+			Dialer: dialer, MinBytes: 1, MaxBytes: 10 << 20,
 		})
 	}), nil
+}
+
+// kafkaDialerFromEnv 把部署配置真正传给 Kafka 连接：TLS 与 SASL 的参数由代码读取，
+// 不再只在配置样例里出现。未知 mechanism 或缺凭据在启动期失败，不静默降级为明文。
+func kafkaDialerFromEnv() (*kafka.Dialer, error) {
+	dialer := &kafka.Dialer{}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("KAFKA_TLS")), "true") {
+		dialer.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	mechanism := strings.ToLower(strings.TrimSpace(os.Getenv("KAFKA_SASL_MECHANISM")))
+	if mechanism == "" {
+		return dialer, nil
+	}
+	username, password := os.Getenv("KAFKA_USERNAME"), os.Getenv("KAFKA_PASSWORD")
+	if username == "" || password == "" {
+		return nil, fmt.Errorf("mq: KAFKA_USERNAME and KAFKA_PASSWORD are required for SASL")
+	}
+	switch mechanism {
+	case "plain":
+		dialer.SASLMechanism = plain.Mechanism{Username: username, Password: password}
+	case "scram-sha-256", "scram-sha-512":
+		algo := scram.SHA256
+		if mechanism == "scram-sha-512" {
+			algo = scram.SHA512
+		}
+		saslMechanism, err := scram.Mechanism(algo, username, password)
+		if err != nil {
+			return nil, fmt.Errorf("mq: configure kafka SASL: %w", err)
+		}
+		dialer.SASLMechanism = saslMechanism
+	default:
+		return nil, fmt.Errorf("mq: unsupported KAFKA_SASL_MECHANISM %q", mechanism)
+	}
+	return dialer, nil
 }
 
 func NewKafkaQueueWithClients(writer KafkaWriter, newReader func(topic, group string) KafkaReader) *KafkaQueue {

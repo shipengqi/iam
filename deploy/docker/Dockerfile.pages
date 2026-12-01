@@ -12,6 +12,15 @@ RUN corepack enable \
 
 FROM ${NGINX_IMAGE}
 ARG NGINX_IMAGE
-COPY deploy/docker/nginx-pages.conf /etc/nginx/conf.d/default.conf
+# 运行配置在容器启动时由环境变量渲染，构建产物本身不绑定域名。
+ENV AUTH_UPSTREAM=http://auth-service:8080 \
+    EXTERNAL_SCHEME=https \
+    PAGES_TENANT_ID=t-bootstrap \
+    PAGES_ISSUER=https://auth.example.com \
+    PAGES_CLIENT_ID=console
+COPY deploy/docker/nginx-pages.conf /etc/nginx/templates/default.conf.template
+COPY deploy/docker/config-pages.json.template /etc/nginx/templates/config-pages.json.template
 COPY --from=builder /src/apps/pages-web/dist /usr/share/nginx/html
+RUN mkdir -p /usr/share/nginx/config
 EXPOSE 80
+CMD ["/bin/sh", "-c", "envsubst '${AUTH_UPSTREAM} ${EXTERNAL_SCHEME}' < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf && envsubst '${PAGES_TENANT_ID} ${PAGES_ISSUER} ${PAGES_CLIENT_ID}' < /etc/nginx/templates/config-pages.json.template > /usr/share/nginx/config/config.json && exec nginx -g 'daemon off;'"]

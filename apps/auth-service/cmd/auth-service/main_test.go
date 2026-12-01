@@ -48,3 +48,29 @@ func TestGRPCListenAddrIgnoresLegacyVar(t *testing.T) {
 		t.Fatalf("legacy AUTH_GRPC_ADDR must be ignored, got %q", got)
 	}
 }
+
+func TestRedisOptionsFromEnv(t *testing.T) {
+	t.Setenv("REDIS_URL", "")
+	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
+	opts, err := redisOptionsFromEnv()
+	if err != nil || opts.Addr != "127.0.0.1:6379" || opts.TLSConfig != nil {
+		t.Fatalf("addr options = %+v, err=%v", opts, err)
+	}
+
+	t.Setenv("REDIS_URL", "rediss://user:pass@redis.example.com:6380/2")
+	opts, err = redisOptionsFromEnv()
+	if err != nil {
+		t.Fatalf("parse rediss URL: %v", err)
+	}
+	if opts.Addr != "redis.example.com:6380" || opts.Username != "user" || opts.Password != "pass" || opts.DB != 2 {
+		t.Fatalf("parsed options = %+v", opts)
+	}
+	if opts.TLSConfig == nil {
+		t.Fatal("rediss:// must enable TLS")
+	}
+
+	t.Setenv("REDIS_URL", "://bad")
+	if _, err := redisOptionsFromEnv(); err == nil {
+		t.Fatal("invalid REDIS_URL must fail at startup")
+	}
+}

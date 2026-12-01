@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,6 +63,15 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	// 外部 HTTPS 策略必须在启动期解析：配置错误直接退出，不把不安全的 Cookie
+	// 属性带给生产请求。TRUSTED_PROXIES 只匹配直接对端，不读取客户端 X-Forwarded-For。
+	cookiePolicy, err := httpmiddleware.SecureCookiePolicyFromEnv()
+	if err != nil {
+		logger.Error("invalid external HTTPS policy", "error", err)
+		os.Exit(1)
+	}
+	cookieSecure := cookiePolicy.Secure
+
 	addr := env("AUTH_ADDR", ":8080")
 	dbDriver := env("DB_DRIVER", "postgres")
 	dbDSN := env("DB_DSN", "postgres://iam:iam_dev@localhost:5432/iam?sslmode=disable")
@@ -77,7 +87,13 @@ func main() {
 	store := db.New(gdb)
 	userStore := usecase.NewGormUserStore(store)
 
-	rdb := redis.NewClient(&redis.Options{Addr: env("REDIS_ADDR", "localhost:6379")})
+	// REDIS_URL 支持带密码与 TLS 的 rediss:// 连接串；未设置时保留开发用 REDIS_ADDR。
+	redisOptions, err := redisOptionsFromEnv()
+	if err != nil {
+		logger.Error("invalid REDIS_URL", "error", err)
+		os.Exit(1)
+	}
+	rdb := redis.NewClient(redisOptions)
 	defer rdb.Close()
 	captchas := captcha.NewRedisStore(rdb)
 	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
@@ -143,6 +159,7 @@ func main() {
 	limiter := ratelimit.New(rdb, limits)
 	// 限流器作为构造必需依赖，在 routes() 注册前捕获，避免 SetLimiter 太晚导致 no-op。
 	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas, limiter)
+	authRouter.SetSecureCookiePolicy(cookieSecure)
 	authRouter.SetIssuer(issuer)
 	// F1: login facts are written to the same durable outbox as business UoW
 	// events. A broker outage cannot lose an already committed audit fact.
@@ -159,6 +176,7 @@ func main() {
 	clients := handler.NewGormClientReader(store)
 	keys.SetAccessPolicy(env("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience), clients)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, authUC, issuer, admission, limiter)
+	oidcRouter.SetSecureCookiePolicy(cookieSecure)
 	oidcRouter.SetAuditor(auditor)
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
@@ -225,6 +243,7 @@ func main() {
 			logger.Error("init webauthn failed", "error", err)
 		} else {
 			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
+			webAuthnRouter.SetSecureCookiePolicy(cookieSecure)
 			// Passkey 登录与账密登录共用同一完成判定：仅 UP 的断言不构成 MFA。
 			webAuthnRouter.SetAuthentication(authUC, challengeStore)
 			webAuthnRouter.SetIssuer(issuer)
@@ -250,6 +269,7 @@ func main() {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
 			federation.NewGormUserResolver(store), sessionIss, issuer, samlProvider)
+		fedService.SetSecureCookiePolicy(cookieSecure)
 		fedRouter := handler.NewFederationRouter(fedService)
 		// 自助绑定只接受已验证的 SSO 会话；主体解析与登出共用同一个 seam。
 		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
@@ -411,4 +431,13 @@ func mustCurrentKid(keys *oidc.KeyManager) string {
 		return "unknown"
 	}
 	return kid
+}
+
+// redisOptionsFromEnv 让部署配置真正到达 Redis 客户端：rediss:// 自动启用 TLS，
+// URL 中的用户名/密码由 go-redis 解析；非法 URL 在启动期失败，不静默换回内存存储。
+func redisOptionsFromEnv() (*redis.Options, error) {
+	if raw := strings.TrimSpace(os.Getenv("REDIS_URL")); raw != "" {
+		return redis.ParseURL(raw)
+	}
+	return &redis.Options{Addr: env("REDIS_ADDR", "localhost:6379")}, nil
 }

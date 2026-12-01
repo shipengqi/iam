@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -30,6 +31,22 @@ type WebAuthnRouter struct {
 	auth       *usecase.AuthUsecase
 	challenges mfachallenge.Store
 	issuer     string
+	// secureCookie 是部署级 HTTPS 判定；未注入时只信 r.TLS。
+	secureCookie func(*http.Request) bool
+}
+
+// SetSecureCookiePolicy 注入部署级 HTTPS 判定。
+func (r *WebAuthnRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
+	if fn != nil {
+		r.secureCookie = fn
+	}
+}
+
+func (r *WebAuthnRouter) cookieSecure(req *http.Request) bool {
+	if r.secureCookie == nil {
+		return httpmiddleware.SecureFromRequest(req)
+	}
+	return r.secureCookie(req)
 }
 
 func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, issuer *sessionissue.Issuer) *WebAuthnRouter {
@@ -274,7 +291,7 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 			return
 		}
 	}
-	delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, req.TLS != nil)
+	delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

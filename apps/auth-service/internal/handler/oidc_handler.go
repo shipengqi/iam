@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -58,6 +59,21 @@ type OIDCRouter struct {
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
+	secureCookie   func(*http.Request) bool
+}
+
+// SetSecureCookiePolicy 注入部署级 HTTPS 判定；未注入时只信 r.TLS。
+func (r *OIDCRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
+	if fn != nil {
+		r.secureCookie = fn
+	}
+}
+
+func (r *OIDCRouter) cookieSecure(req *http.Request) bool {
+	if r.secureCookie == nil {
+		return httpmiddleware.SecureFromRequest(req)
+	}
+	return r.secureCookie(req)
 }
 
 // SetAuditor 注入持久审计写入口。
@@ -253,7 +269,7 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 	}
 	// 认证已完成：SSO 开启 → 可复用会话；关闭 → 只服务本次授权的一次性事务。
 	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), result.Context,
-		in.Authorization.toBinding(), r.issuer, req.TLS != nil)
+		in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -305,7 +321,7 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	if scope.Target == platformcred.TargetSession {
 		r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, nil)
 	}
-	sessionissue.Clear(w, req.TLS != nil)
+	sessionissue.Clear(w, r.cookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out"})
 }
 
@@ -330,7 +346,7 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	sessionissue.Clear(w, req.TLS != nil)
+	sessionissue.Clear(w, r.cookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out everywhere"})
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 )
 
 type e2Revocation struct {
@@ -170,5 +171,64 @@ func TestE2EndSessionWithoutHintUsesCurrentCookieSession(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "logged out everywhere") {
 		t.Fatal("session logout must not become account-wide logout")
+	}
+}
+
+// G: cookie attributes must follow the deployment HTTPS policy, not an
+// arbitrary client-supplied forwarded header.
+func TestGEndSessionCookieFollowsTrustedProxyPolicy(t *testing.T) {
+	t.Setenv("COOKIE_SECURE", "auto")
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1")
+	policy, err := httpmiddleware.SecureCookiePolicyFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		wantSecure bool
+	}{
+		{"trusted terminator", "127.0.0.1:443", true},
+		{"untrusted client", "192.0.2.9:443", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, _, _, _ := e2Router(t)
+			sessions := sso.NewMemoryStore()
+			issuer, err := sessionissue.New(tenantadmission.NewStubAdmission(), sessions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.SetSSO(sessions, issuer)
+			r.SetSecureCookiePolicy(policy.Secure)
+			sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/oauth2/end_session?client_id=app1", nil)
+			req.RemoteAddr = tc.remoteAddr
+			req.Header.Set("X-Forwarded-Proto", "https")
+			req.Header.Set("X-Tenant-ID", "t_1")
+			req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			found := false
+			for _, c := range w.Result().Cookies() {
+				if c.Name == sessionissue.CookieName && c.MaxAge < 0 {
+					found = true
+					if c.Secure != tc.wantSecure {
+						t.Fatalf("cleared cookie Secure=%v, want %v", c.Secure, tc.wantSecure)
+					}
+					if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
+						t.Fatalf("cookie attributes degraded: %+v", c)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("session cookie must be cleared")
+			}
+		})
 	}
 }

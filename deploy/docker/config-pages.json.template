@@ -1,0 +1,5 @@
+{
+  "tenantID": "${PAGES_TENANT_ID}",
+  "issuer": "${PAGES_ISSUER}",
+  "clientID": "${PAGES_CLIENT_ID}"
+}

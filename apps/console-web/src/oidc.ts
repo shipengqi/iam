@@ -9,6 +9,7 @@
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
 import { IAMClient, type TokenSet, type TokenSnapshot, type TokenStore } from "@iam/sdk-js";
+import { consoleRuntimeConfig } from "./runtime-config.ts";
 
 const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
@@ -37,12 +38,13 @@ function env(key: keyof ImportMetaEnv, fallback: string): string {
 }
 
 export function oidcConfig(): OIDCConfig {
+  const runtime = consoleRuntimeConfig();
   return {
-    loginBase: env("VITE_IAM_LOGIN_BASE", "http://localhost:5173").replace(/\/$/, ""),
-    authBase: env("VITE_IAM_AUTH_BASE", "").replace(/\/$/, ""),
-    tenant: env("VITE_IAM_TENANT", "t-bootstrap"),
-    clientID: env("VITE_IAM_CLIENT_ID", "console"),
-    redirectURI: env("VITE_IAM_REDIRECT_URI", `${window.location.origin}/`),
+    loginBase: (runtime.loginBase || env("VITE_IAM_LOGIN_BASE", "http://localhost:5173")).replace(/\/$/, ""),
+    authBase: (runtime.authBase || env("VITE_IAM_AUTH_BASE", "")).replace(/\/$/, ""),
+    tenant: runtime.tenant || env("VITE_IAM_TENANT", "t-bootstrap"),
+    clientID: runtime.clientID || env("VITE_IAM_CLIENT_ID", "console"),
+    redirectURI: runtime.redirectURI || env("VITE_IAM_REDIRECT_URI", `${window.location.origin}/`),
   };
 }
 

@@ -20,6 +20,7 @@ import { PasskeyPage } from "./pages/Passkey";
 import { I18nProvider, useI18n } from "./i18n";
 import { zhCN, type MessageKey } from "./i18n/messages";
 import type { PageKey } from "./types";
+import { loadPagesRuntimeConfig, type PagesRuntimeConfig } from "./runtime-config";
 
 /** 把 i18n 的 MessageKey 字典适配成 AuthEffects.t 的 (key, fallback) 签名。 */
 function BoundAuth({ client, navigate, children }: {
@@ -64,16 +65,32 @@ function storedTheme(): ThemeMode {
 }
 
 export function App() {
-  const options = useMemo(() => {
+  const queryOptions = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     return {
-      tenantID: params.get("tenant_id") || "t-bootstrap",
+      tenantID: params.get("tenant_id") || "",
       baseURL: params.get("api_base") || "",
-      issuer: params.get("issuer") || params.get("api_base") || window.location.origin,
-      clientID: params.get("client_id") || "console",
-      redirectURI: params.get("redirect_uri") || window.location.origin + "/",
+      issuer: params.get("issuer") || "",
+      clientID: params.get("client_id") || "",
+      redirectURI: params.get("redirect_uri") || "",
     };
   }, []);
+  const [runtime, setRuntime] = useState<PagesRuntimeConfig>({});
+  useEffect(() => {
+    let active = true;
+    void loadPagesRuntimeConfig().then((config) => {
+      if (active) setRuntime(config);
+    });
+    return () => { active = false; };
+  }, []);
+  const options = useMemo(() => ({
+    tenantID: queryOptions.tenantID || runtime.tenantID || "t-bootstrap",
+    baseURL: queryOptions.baseURL || runtime.baseURL || "",
+    issuer: queryOptions.issuer || queryOptions.baseURL || runtime.issuer ||
+      runtime.baseURL || window.location.origin,
+    clientID: queryOptions.clientID || runtime.clientID || "console",
+    redirectURI: queryOptions.redirectURI || runtime.redirectURI || window.location.origin + "/",
+  }), [queryOptions, runtime]);
   const client = useMemo(() => new IAMClient(options), [options]);
 
   const [page, setPage] = useState<PageKey>(currentPage);

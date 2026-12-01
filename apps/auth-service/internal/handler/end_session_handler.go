@@ -137,7 +137,7 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 	// 只清除真正被关闭的那个会话的 Cookie；其他设备的 Cookie 不能被顺带清掉。
 	if cookie, cookieErr := req.Cookie(sessionissue.CookieName); cookieErr == nil &&
 		cookie.Value != "" && cookie.Value == scope.SessionID {
-		sessionissue.Clear(w, req.TLS != nil)
+		sessionissue.Clear(w, r.cookieSecure(req))
 	}
 	if redirect != "" {
 		target, err := appendLogoutState(redirect, state)

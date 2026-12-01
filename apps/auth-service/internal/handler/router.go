@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -39,6 +40,23 @@ type Router struct {
 	auditor *notify.Auditor
 	// issuer 是 SSO 关闭时返回的授权 URL 的根地址（未注入时退化为相对 URL）。
 	issuer string
+	// secureCookie 是部署级 HTTPS 策略；未注入时只信 r.TLS，不信任转发头。
+	secureCookie func(*http.Request) bool
+}
+
+// SetSecureCookiePolicy 注入部署级 HTTPS 判定。生产 main.go 必须注入；
+// 默认策略保留 TLS-only 行为，避免旧测试因转发头获得 Secure Cookie。
+func (r *Router) SetSecureCookiePolicy(fn func(*http.Request) bool) {
+	if fn != nil {
+		r.secureCookie = fn
+	}
+}
+
+func (r *Router) cookieSecure(req *http.Request) bool {
+	if r.secureCookie == nil {
+		return httpmiddleware.SecureFromRequest(req)
+	}
+	return r.secureCookie(req)
 }
 
 // SetAuditor 注入持久审计写入口；缺失时登录链路不产生审计事实（旧装配）。
@@ -214,7 +232,7 @@ func (r *Router) login(c *gin.Context) {
 	if r.sessionIss != nil {
 		tenantID, _ := domain.TenantIDFromContext(ctx)
 		delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, result.Context,
-			in.Authorization.toBinding(), r.issuer, req.TLS != nil)
+			in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
 		if err != nil {
 			response.Fail(w, err)
 			return

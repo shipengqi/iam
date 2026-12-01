@@ -203,7 +203,7 @@ func (i *Issuer) Complete(ctx context.Context, ticket Ticket, subject authn.Cont
 }
 
 // Issue 建立 SSO 会话并返回可直接下发的 Cookie。
-// secure 由传输层决定（req.TLS != nil）——这是本模块唯一无法自行得知的事实，
+// secure 由部署级 HTTPS 策略决定（直连 TLS 或受控代理的 X-Forwarded-Proto）——这是本模块唯一无法自行得知的事实，
 // 显式传入而不是让各调用方自己拼 Cookie。
 func (i *Issuer) Issue(ctx context.Context, ticket Ticket, subject authn.Context, secure bool) (Issued, error) {
 	if !ticket.admitted {

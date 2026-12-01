@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
-  "required": ["global", "config", "secrets", "auth", "admin", "worker", "pages"],
+  "required": ["global", "config", "secrets", "auth", "admin", "worker", "pages", "console"],
   "properties": {
     "global": {
       "type": "object",
@@ -43,6 +43,11 @@
       "properties": { "image": { "$ref": "#/definitions/image" } }
     },
     "pages": {
+      "type": "object",
+      "required": ["image"],
+      "properties": { "image": { "$ref": "#/definitions/image" } }
+    },
+    "console": {
       "type": "object",
       "required": ["image"],
       "properties": { "image": { "$ref": "#/definitions/image" } }

@@ -1,0 +1,64 @@
+{{- if .Values.console.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "iam.fullname" . }}-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+spec:
+  replicas: {{ .Values.console.replicas }}
+  selector:
+    matchLabels:
+      {{- include "iam.componentSelectorLabels" (dict "root" . "component" "console") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "iam.componentSelectorLabels" (dict "root" . "component" "console") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "iam.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "iam.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: console
+          image: {{ include "iam.image" (dict "image" .Values.console.image "global" .Values.global "Chart" .Chart) }}
+          imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.console.image.pullPolicy }}
+          env:
+            - name: AUTH_UPSTREAM
+              value: {{ printf "http://%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.port | quote }}
+            - name: ADMIN_UPSTREAM
+              value: {{ printf "http://%s-admin:%v" (include "iam.fullname" .) .Values.admin.service.port | quote }}
+            - name: EXTERNAL_SCHEME
+              value: {{ .Values.config.externalScheme | quote }}
+            - name: CONSOLE_LOGIN_BASE
+              value: {{ printf "%s://%s" .Values.config.externalScheme .Values.ingress.hosts.pages | quote }}
+            - name: CONSOLE_AUTH_BASE
+              value: {{ .Values.config.authIssuer | quote }}
+            - name: CONSOLE_ADMIN_BASE
+              value: {{ printf "%s://%s" .Values.config.externalScheme .Values.ingress.hosts.admin | quote }}
+            - name: CONSOLE_TENANT
+              value: {{ .Values.config.pagesTenantID | quote }}
+            - name: CONSOLE_CLIENT_ID
+              value: {{ .Values.config.pagesClientID | quote }}
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.console.resources | nindent 12 }}
+{{- end }}

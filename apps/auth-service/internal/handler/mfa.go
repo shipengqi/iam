@@ -270,7 +270,7 @@ func (r *Router) completeTransaction(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), subject,
-		challenge.Binding, r.issuer, req.TLS != nil)
+		challenge.Binding, r.issuer, r.cookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -351,7 +351,7 @@ func (r *Router) reissueWithEvidence(w http.ResponseWriter, req *http.Request, c
 		response.Fail(w, err)
 		return
 	}
-	issued, err := r.sessionIss.Issue(ctx, ticket, upgraded, req.TLS != nil)
+	issued, err := r.sessionIss.Issue(ctx, ticket, upgraded, r.cookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return

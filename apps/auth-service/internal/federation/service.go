@@ -13,6 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/domain"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -26,6 +27,22 @@ type Service struct {
 	sessionIss *sessionissue.Issuer
 	issuer     string
 	adapters   map[string]Provider
+	// secureCookie 是部署级 HTTPS 判定；未注入时只信 r.TLS。
+	secureCookie func(*http.Request) bool
+}
+
+// SetSecureCookiePolicy 注入部署级 HTTPS 判定。
+func (s *Service) SetSecureCookiePolicy(fn func(*http.Request) bool) {
+	if fn != nil {
+		s.secureCookie = fn
+	}
+}
+
+func (s *Service) cookieSecure(req *http.Request) bool {
+	if s.secureCookie == nil {
+		return httpmiddleware.SecureFromRequest(req)
+	}
+	return s.secureCookie(req)
 }
 
 func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider) *Service {
@@ -199,7 +216,7 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), req.TLS != nil)
+	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), s.cookieSecure(req))
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -238,7 +255,7 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), req.TLS != nil)
+	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), s.cookieSecure(req))
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}

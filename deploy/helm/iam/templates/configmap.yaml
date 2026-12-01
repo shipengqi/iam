@@ -10,9 +10,12 @@ data:
   APP_ENV: {{ .Values.config.appEnv | quote }}
   DB_DRIVER: {{ .Values.config.dbDriver | quote }}
   REDIS_ADDR: {{ .Values.config.redisAddr | quote }}
+  REDIS_URL: {{ default "" .Values.config.redisURL | quote }}
   MQ_DRIVER: {{ .Values.config.mqDriver | quote }}
   RABBITMQ_URL: {{ .Values.config.rabbitmqURL | quote }}
   KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
+  KAFKA_TLS: {{ .Values.config.kafkaTLS | quote }}
+  KAFKA_SASL_MECHANISM: {{ .Values.config.kafkaSASLMechanism | quote }}
   AUTH_ADDR: {{ .Values.config.authAddr | quote }}
   AUTH_GRPC_LISTEN_ADDR: {{ .Values.config.authGRPCListenAddr | quote }}
   AUTH_GRPC_TARGET: {{ printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote }}
@@ -30,12 +33,22 @@ data:
   AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD: {{ .Values.config.authGRPCCircuitFailureThreshold | quote }}
   AUTH_GRPC_CIRCUIT_COOLDOWN_MS: {{ .Values.config.authGRPCCircuitCooldownMS | quote }}
   POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}
+  POLICY_RECONCILE_SECONDS: {{ .Values.config.policyReconcileSeconds | quote }}
   AUTH_REGION: {{ .Values.config.authRegion | quote }}
   ADMIN_INSTANCE_ID: {{ .Values.config.adminInstanceID | quote }}
   ADMIN_ADDR: {{ .Values.config.adminAddr | quote }}
   AUTH_ISSUER: {{ .Values.config.authIssuer | quote }}
-  CONSOLE_ORIGIN: {{ .Values.config.consoleOrigin | quote }}
-  COOKIE_DOMAIN: {{ .Values.config.cookieDomain | quote }}
+  AUTH_RESOURCE_AUDIENCE: {{ .Values.config.resourceAudience | quote }}
+  RATE_LIMIT_LOGIN: {{ .Values.config.rateLimitLogin | quote }}
+  RATE_LIMIT_TOKEN: {{ .Values.config.rateLimitToken | quote }}
+  COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
+  TRUSTED_PROXIES: {{ .Values.config.trustedProxies | quote }}
+  CORS_ALLOWED_ORIGINS: {{ .Values.config.corsAllowedOrigins | quote }}
+  CORS_ALLOW_METHODS: {{ .Values.config.corsAllowMethods | quote }}
+  CORS_ALLOW_HEADERS: {{ .Values.config.corsAllowHeaders | quote }}
+  PAGES_BASE_URL: {{ .Values.config.pagesBaseURL | quote }}
+  WEBAUTHN_RP_ID: {{ .Values.config.webauthnRPID | quote }}
+  WEBAUTHN_RP_ORIGINS: {{ .Values.config.webauthnRPOrigins | quote }}
   SMTP_HOST: {{ .Values.config.smtpHost | quote }}
   SMTP_PORT: {{ .Values.config.smtpPort | quote }}
   SMTP_FROM: {{ .Values.config.smtpFrom | quote }}

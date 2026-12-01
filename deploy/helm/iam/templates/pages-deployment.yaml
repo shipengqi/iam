@@ -27,6 +27,17 @@ spec:
         - name: pages
           image: {{ include "iam.image" (dict "image" .Values.pages.image "global" .Values.global "Chart" .Chart) }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.pages.image.pullPolicy }}
+          env:
+            - name: AUTH_UPSTREAM
+              value: {{ printf "http://%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.port | quote }}
+            - name: EXTERNAL_SCHEME
+              value: {{ .Values.config.externalScheme | quote }}
+            - name: PAGES_TENANT_ID
+              value: {{ .Values.config.pagesTenantID | quote }}
+            - name: PAGES_ISSUER
+              value: {{ .Values.config.authIssuer | quote }}
+            - name: PAGES_CLIENT_ID
+              value: {{ .Values.config.pagesClientID | quote }}
           ports:
             - name: http
               containerPort: 80

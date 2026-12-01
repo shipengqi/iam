@@ -55,4 +55,16 @@ spec:
                 port:
                   number: {{ .Values.pages.service.port }}
     {{- end }}
+    {{- if and .Values.console.enabled .Values.ingress.hosts.console }}
+    - host: {{ .Values.ingress.hosts.console | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "iam.fullname" . }}-console
+                port:
+                  number: {{ .Values.console.service.port }}
+    {{- end }}
 {{- end }}

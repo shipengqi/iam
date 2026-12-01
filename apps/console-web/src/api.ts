@@ -5,6 +5,7 @@
 import { IAMClient, TokenSession } from "@iam/sdk-js";
 import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
+import { consoleRuntimeConfig } from "./runtime-config.ts";
 
 type Json = Record<string, unknown>;
 
@@ -30,7 +31,7 @@ export function readConnection(): Connection {
     // token 唯一来源是 OIDC 会话（auth-service 签发），不再支持手工 Token。
     token: accessToken(),
     tenant: stored(TENANT_KEY) || oidcConfig().tenant,
-    base: stored(BASE_KEY) || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
+    base: stored(BASE_KEY) || consoleRuntimeConfig().adminBase || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
   };
 }
 

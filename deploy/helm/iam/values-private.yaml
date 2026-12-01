@@ -4,7 +4,13 @@ config:
   appEnv: prod
   authIssuer: "https://auth.corp.com"
   consoleOrigin: "https://console.corp.com"
-  cookieDomain: ".corp.com"
+  pagesBaseURL: "https://pages.corp.com"
+  # Cookie 始终 host-only；跨域登录走 OIDC 授权重定向，不共享父域 Cookie。
+  cookieSecure: "true"
+  trustedProxies: ""
+  corsAllowedOrigins: "https://console.corp.com,https://pages.corp.com"
+  webauthnRPID: "auth.corp.com"
+  webauthnRPOrigins: "https://auth.corp.com"
   mqDriver: rabbitmq
   rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
 
@@ -13,7 +19,8 @@ ingress:
   hosts:
     auth: auth.corp.com
     admin: admin.corp.com
-    pages: console.corp.com
+    pages: pages.corp.com
+    console: console.corp.com
 
 secrets:
   dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"

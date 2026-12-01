@@ -1,0 +1,29 @@
+ARG NODE_IMAGE=node:22-alpine
+ARG NGINX_IMAGE=nginx:alpine
+FROM ${NODE_IMAGE} AS builder
+
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps ./apps
+COPY packages ./packages
+RUN corepack enable \
+    && pnpm install --frozen-lockfile \
+    && pnpm --filter @iam/console-web build
+
+FROM ${NGINX_IMAGE}
+ARG NGINX_IMAGE
+# 管理控制台同源代理 /api 到 admin、/oauth2 到 auth；外部域名由运行配置决定。
+ENV AUTH_UPSTREAM=http://auth-service:8080 \
+    ADMIN_UPSTREAM=http://admin-apiserver:8081 \
+    EXTERNAL_SCHEME=https \
+    CONSOLE_LOGIN_BASE=https://pages.example.com \
+    CONSOLE_AUTH_BASE=https://auth.example.com \
+    CONSOLE_ADMIN_BASE=https://admin.example.com \
+    CONSOLE_TENANT=t-bootstrap \
+    CONSOLE_CLIENT_ID=console
+COPY deploy/docker/nginx-console.conf /etc/nginx/templates/default.conf.template
+COPY deploy/docker/config-console.json.template /etc/nginx/templates/config-console.json.template
+COPY --from=builder /src/apps/console-web/dist /usr/share/nginx/html
+RUN mkdir -p /usr/share/nginx/config
+EXPOSE 80
+CMD ["/bin/sh", "-c", "envsubst '${AUTH_UPSTREAM} ${ADMIN_UPSTREAM} ${EXTERNAL_SCHEME}' < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf && envsubst '${CONSOLE_LOGIN_BASE} ${CONSOLE_AUTH_BASE} ${CONSOLE_ADMIN_BASE} ${CONSOLE_TENANT} ${CONSOLE_CLIENT_ID}' < /etc/nginx/templates/config-console.json.template > /usr/share/nginx/config/config.json && exec nginx -g 'daemon off;'"]
