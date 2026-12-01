@@ -462,3 +462,19 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 新增决策及理由：精确回调而不是同源匹配，避免开放重定向；client_hint 只是验证入口提示，不能绕过 ID Token 验签；撤销目标只来自可信 sid/jti，缺少目标不退化全局；稳定 jti 让 RP 幂等处理至少一次投递，Redis 队列只承载通知，不改变 IAM 权威撤销。
 下一批与第一条动作：F1。先读专题 05 与 ADR-0011，从生产审计接线、outbox relay confirms、工作/提示队列及退避/DLQ 开始；沿用 E2 的通知边界，不把 Back-Channel 投递当作审计或 MQ 可靠投递已验收。
 ~~~
+
+
+**当前续接点（2026-12-01 15:05 GMT+8）**
+
+~~~text
+接手/结束日期：2026-12-01 接续并完成 F1 指定实施与验收；本机自 14:27 起。
+本机分支与提交，未提交修改：implementation/2026-11-30；接手 a45daca，本批提交 2178db2、2acfd2f、b1a7a16、c4768e3、df3ee2a、0b8cf62、0e5f7a7、1a13e50、503db16；本条续接、契约与证据另行提交。工具/索引未跟踪项原样保留，未推送。
+远端同步/文件摘要，已构建二进制：最终 25 个源码/迁移/测试文件 SHA-256 与 503db16 逐项一致（checked 25 mismatches 0）；同步前 22 个已有文件与 a45daca 基线一致、3 个新文件不存在，无远端独立改动。备份 /opt/iam-dev/backups/F1-20261201/（原源码、三旧二进制、PG iam/iam_verify 与 MySQL iam_c4_migration dump，0600）。iam-dev build 退出码 0，摘要见 /opt/iam-dev/logs/implementation/F1-20261201/binaries-final.sha256。
+本批问题/用例编号与完成范围：ADR-0011；专题 05 / P2-01、N06/N07 的 F1 边界。新增 outbox.Writer/Relay：租约抢占、publisher confirm/mandatory、有界退避与死信；登录成功/失败先写持久审计事实再交付凭据；UoW domain.changed 投影为审计行并保留 outcome；RabbitMQ 工作/重试/提示/DLQ 拓扑与 Kafka partition 失败不越 offset。契约见 docs/reviews/2026-11-30/F1-EVENT-DELIVERY-CONTRACT.md。
+已执行命令、结果及证据目录：本机 make test、make lint、git diff --check 均退出 0；远端 /tmp/f1-verify.sh 最终 F1_VERIFY_FAIL=0、go_full_exit=0，PG iam_verify 与 MySQL iam_c4_migration 的 outbox 用例、MQ 适配器、审计/登录接线各两次 PASS 无 SKIP，真 RabbitMQ 投递 PASS；/tmp/f1-prod.sh 最终 F1_PROD_FAIL=0，正式 auth+worker 上真实登录→审计 PASS、两个 auth 各收到 policy hint、提示队列与 DLQ 可见且退出后端口释放；/tmp/f1-outage.sh 最终 F1_OUTAGE_FAIL=0，broker 停机期间事件保持 pending，重启后 published/delivered 均为 1。证据见 docs/reviews/2026-11-30/evidence/F1-verification.md，原始日志在 /opt/iam-dev/logs/implementation/F1-20261201/。
+迁移在 iam / iam_verify / MySQL 的实际状态：新增 000022_reliable_event_delivery；PG iam、iam_verify 各 21 条，MySQL iam_c4_migration 22 条，down→up 后表存在；PG 原缺 000013 未补造，MySQL 业务 profile 仍未接线。f1/b1 夹具、死信与瞬时测试队列已清理。
+正在运行的进程、故障开关及需恢复事项：四项基础容器 healthy；正式 auth/worker 均由脚本 TERM 退出，8080/8082/18090/18091 无监听；admin 未运行；无故障开关。RabbitMQ 已恢复运行。
+失败/跳过及原因：早期出现 relay 全局统计/跨租户抢占干扰、旧队列参数冲突、重试 TTL 变更冲突、缺 B1_REDIS_ADDR 导致旧真库用例失败、审计夹具未清理；均逐项修正/清理并复跑，最终指定矩阵无跳过。Kafka 无真实 broker，仅注入 writer/reader 适配器级验证；真实浏览器/IdP/MySQL 业务 profile/多副本完整权限矩阵与最终部署非本批范围。
+新增决策及理由：生产审计事实先持久再交付凭据，写入失败返回 503，不把未落事实的成功返回调用方；relay 租约与稳定事件 ID 支持多 worker 与重复投递，确认后才标记发布；重试队列名纳入 TTL 以兼容配置变化；每实例 exclusive 提示队列不复用工作竞争语义，丢失提示由权威版本恢复。
+下一批与第一条动作：F2。先读专题 05 §6/§8.3 与 ADR-0011，从消费收据同事务、审计链头/序号并发线性、通知/Webhook 独立投递记录与可信检查点开始；沿用 F1 的 outbox/relay 与确认边界，不把审计哈希当作防数据库重写，不把 Back-Channel 重试当作 Webhook 独立投递已验收。
+~~~

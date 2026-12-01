@@ -1,6 +1,6 @@
 # IAM 架构、实现与链路审查总览
 
-日期：2026-11-30。源码基线：3a67f5d。审查阶段范围：本机静态审查、设计分析、报告拆分；业务代码修复在审查后分批实施：A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA 验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/刷新提交验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E1 已完成指定管理提交/客户端登记与正式 RP 登录验收（[E1 证据](evidence/E1-verification.md)），E2 已完成指定登出与 Back-Channel 验收（[E2 证据](evidence/E2-verification.md)），F1～G 仍待实施。后续用户已授权在 ECS 配置 SSH 免密登录并准备隔离开发环境，现已完成；基础设施就绪和业务功能验收分别记录。环境及实测结果见 [远端开发环境](../../REMOTE-DEV-ENV.md)。
+日期：2026-11-30。源码基线：3a67f5d。审查阶段范围：本机静态审查、设计分析、报告拆分；业务代码修复在审查后分批实施：A1/P0-01 与 A2/P1-03、P1-08、N11 已完成指定验收（[A1 证据](evidence/A1-verification-7e7b41c.md)、[A2 证据](evidence/A2-verification-6f0defd.md)），B1 持久模型已完成指定验收（[B1 证据](evidence/B1-verification-f27860e.md)），B2 已完成指定模型与正式进程验收（[B2 证据](evidence/B2-verification-13d257a.md)），B3 已完成指定事务与权威快照验收（[B3 证据](evidence/B3-verification-c091605.md)），C1 已完成指定协议批次验收（[C1 证据](evidence/C1-verification.md)），C2 已完成指定认证上下文/受限 MFA 验收（[C2 证据](evidence/C2-verification.md)），C3 已完成指定撤销范围/刷新提交验收（[C3 证据](evidence/C3-verification.md)），C4 已完成指定明确外部身份绑定验收（[C4 证据](evidence/C4-verification.md)），D1 已完成指定成员数据范围验收（[D1 证据](evidence/D1-verification.md)），D2 已完成指定委派与建号分配验收（[D2 证据](evidence/D2-verification.md)），E1 已完成指定管理提交/客户端登记与正式 RP 登录验收（[E1 证据](evidence/E1-verification.md)），E2 已完成指定登出与 Back-Channel 验收（[E2 证据](evidence/E2-verification.md)），F1 已完成指定可靠交付与审计接线验收（[F1 证据](evidence/F1-verification.md)），F2～G 仍待实施。后续用户已授权在 ECS 配置 SSH 免密登录并准备隔离开发环境，现已完成；基础设施就绪和业务功能验收分别记录。环境及实测结果见 [远端开发环境](../../REMOTE-DEV-ENV.md)。
 
 新 session 实施入口见 [交接文档](../../IMPLEMENTATION-HANDOFF-2026-11-30.md)，包含工作区基线、环境恢复、代码同步、A1 操作步骤与后续接手提示词。
 
@@ -109,8 +109,8 @@ ECS 环境准备已完成：PostgreSQL/Redis/RabbitMQ 健康检查、14 份 Post
 | N03 | P1 | 授权码未携带认证代际，兑换时未校验原认证是否已撤销 | E2、V | 03 |
 | N04 | P1 | 旧 SSO 会话不保存认证保证，静默授权不重新评估新 MFA 要求 | E2、V | 03 |
 | N05 | P1 | Session 滑动续期不续 user index，批量下线可能遗漏仍存活的会话 | E2、V | 03 |
-| N06 | P1 | RabbitMQ handler 失败使用不重入队 NACK，应用未建立补偿/DLQ 规则 | E2、V | 05 |
-| N07 | P1 | Kafka handler 失败后继续读下一条，后续提交可能越过失败消息 | E2、V | 05 |
+| N06 | P1 | RabbitMQ handler 失败使用不重入队 NACK，应用未建立补偿/DLQ 规则；F1 已按有界退避/死信边界修复并验收，见 [F1 证据](evidence/F1-verification.md) | E2、V | 05 |
+| N07 | P1 | Kafka handler 失败后继续读下一条，后续提交可能越过失败消息；F1 已按 partition 不越 offset 修复并做适配器级验收，无真实 Kafka | E2、V | 05 |
 | N08 | P2 | 审计哈希前序读取与插入不串行，可能分叉；幂等预检查也存在竞态 | E2、V | 05 |
 | N09 | P1 | client 多回调、grant_types、secret 等注册约束未完整进入协议执行 | E2、D、V | 04 |
 | N10 | P1 | 成功 authorize 回调直接拼接 state，特殊字符不能完整往返 | E2、V | 04 |
