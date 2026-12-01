@@ -74,6 +74,7 @@ func TestC2RealDependencies(t *testing.T) {
 		ClientType: "public", TokenEndpointAuthMethod: "none", Name: "C2 RP",
 		RedirectURIs: `["https://rp.example.com/cb"]`, GrantTypes: `["authorization_code","refresh_token"]`,
 		Scopes: `["openid","profile"]`, ResourceAudiences: `["iam-userinfo"]`,
+		PostLogoutRedirectURIs: "[]", AllowedOrigins: "[]",
 	}
 	if err := gdb.Create(&app).Error; err != nil {
 		t.Fatalf("client fixture: %v", err)
