@@ -130,7 +130,24 @@ func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Sess
 }
 
 func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
-	return s.rdb.Expire(ctx, ssoKey(tenantID, sessionID), ttl).Err()
+	// 滑动续期必须同步延长用户索引，否则会话仍在而枚举索引已消失，
+	// 批量撤销会因查不到索引而漏掉它（N05）。
+	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Bytes()
+	if err == redis.Nil {
+		return ErrNoSession
+	}
+	if err != nil {
+		return err
+	}
+	var session Session
+	if json.Unmarshal(raw, &session) != nil || session.UserID == "" {
+		return ErrNoSession
+	}
+	pipe := s.rdb.TxPipeline()
+	pipe.Expire(ctx, ssoKey(tenantID, sessionID), ttl)
+	pipe.Expire(ctx, userIndexKey(tenantID, session.UserID), ttl+time.Hour)
+	_, err = pipe.Exec(ctx)
+	return err
 }
 
 func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionID string) error {

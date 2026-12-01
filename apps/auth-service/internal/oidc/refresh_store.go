@@ -25,11 +25,18 @@ type refreshRecord struct {
 	TenantID          string    `json:"tenant_id"`
 	ClientID          string    `json:"client_id"`
 	SessionID         string    `json:"session_id"`
+	FamilyID          string    `json:"family_id"`
+	Methods           []string  `json:"methods,omitempty"`
+	AuthTime          time.Time `json:"auth_time,omitempty"`
 	PolicyVersion     int64     `json:"policy_version"`
 	CredentialVersion int64     `json:"credential_version"`
 	IssuedAt          int64     `json:"issued_at"`
 	ExpiresAt         time.Time `json:"expires_at"`
-	Used              bool      `json:"used,omitempty"`
+	Used              bool      `json:"used,omitempty"`            // 已被轮换消费
+	UsedAt            time.Time `json:"used_at,omitempty"`
+	RequestID         string    `json:"request_id,omitempty"`
+	Fingerprint       string    `json:"fingerprint,omitempty"`
+	Revoked           bool      `json:"revoked,omitempty"`          // 显式单 Token 撤销，不触发 family 重放
 }
 
 // revocationReader 是 C3 撤销状态的读侧子集（duck typing，避免改 RevocationStore 接口）。
@@ -49,6 +56,7 @@ type RedisRefreshStore struct {
 	revocation        platformcred.SubjectRevocation
 	revocations       revocationReader
 	credentialChecker credentialstate.Checker
+	commit            refreshCommitBackend
 }
 
 // NewRefreshStore 是规范构造函数；revocations 生产必须注入，nil 时 Rotate fail-closed。
@@ -78,12 +86,19 @@ type MemoryRefreshStore = RedisRefreshStore
 func NewMemoryRefreshStore() *MemoryRefreshStore {
 	store := NewMemoryRevocationStore()
 	revocation := platformcred.New(memoryRevocationSink{store: store}, nil, DefaultRevocationTTL)
-	return NewRefreshStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts), revocation, store)
+	one := onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts)
+	result := NewRefreshStore(one, revocation, store)
+	result.commit = newMemoryCommitBackendWithWriter(one)
+	return result
 }
 
 // memoryRevocationSink 把内存 RevocationStore 适配为 C3 Sink，仅供测试工厂使用；
 // 它不引入任何第二状态，写入目标就是读侧查询的同一个 store。
 type memoryRevocationSink struct{ store RevocationStore }
+
+func (s memoryRevocationSink) BumpCredentialVersion(context.Context, platformcred.Scope) error {
+	return nil // 内存工厂无权威 DB；账号范围用例必须注入真实 checker/sink。
+}
 
 func (s memoryRevocationSink) RevokeUser(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
 	return s.store.RevokeUser(ctx, scope.TenantID, scope.UserID, ttl)
@@ -95,13 +110,32 @@ func (s memoryRevocationSink) RevokeSession(ctx context.Context, scope platformc
 	return s.store.RevokeSession(ctx, scope.TenantID, scope.SessionID, ttl)
 }
 
+func (s memoryRevocationSink) RevokeFamily(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
+	return s.store.RevokeFamily(ctx, scope.TenantID, scope.FamilyID, ttl)
+}
+
 func (s memoryRevocationSink) RevokeJTI(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
 	return s.store.RevokeJTI(ctx, scope.JTI, ttl)
 }
 
+func (memoryRevocationSink) DeleteSession(context.Context, platformcred.Scope) error { return nil }
+
 var _ platformcred.Sink = memoryRevocationSink{}
 
 func refreshTokenKey(token string) string { return "iam:oidc:refresh:" + token }
+
+type refreshFamilyKey struct{}
+
+// WithRefreshFamily 把 family 标识约束在一次签发/轮换边界内；
+// 缺失时第一条 token 的明文 token 本身就是 family ID。
+func WithRefreshFamily(ctx context.Context, familyID string) context.Context {
+	return context.WithValue(ctx, refreshFamilyKey{}, familyID)
+}
+
+func refreshFamilyFromContext(ctx context.Context) string {
+	familyID, _ := ctx.Value(refreshFamilyKey{}).(string)
+	return familyID
+}
 
 // ErrRefreshInvalid 是「refresh token 凭证失效」的统一 sentinel（不存在/过期/
 // 已撤销/重放/缺失）。token handler 据此返回 401，使客户端 SDK 能区分
@@ -134,11 +168,17 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 	if ttl <= 0 {
 		ttl = DefaultRefreshTTL
 	}
+	familyID := refreshFamilyFromContext(ctx)
+	if familyID == "" {
+		familyID = token
+	}
+	auth := authorizationFromContext(ctx)
 	rec := refreshRecord{
-		Scope: authorizationFromContext(ctx).Scope, Resource: authorizationFromContext(ctx).Resource, RedirectURI: authorizationFromContext(ctx).RedirectURI,
+		Scope: auth.Scope, Resource: auth.Resource, RedirectURI: auth.RedirectURI,
+		Methods: append([]string(nil), auth.Methods...), AuthTime: auth.AuthTime,
 		CredentialVersion: domain.CredentialVersionFromContext(ctx),
 		UserID:            userID, TenantID: tenantID, ClientID: clientID,
-		SessionID: sessionID, PolicyVersion: policyVersion,
+		SessionID: sessionID, FamilyID: familyID, PolicyVersion: policyVersion,
 		IssuedAt: issuedAt, ExpiresAt: time.Now().Add(ttl), Used: false,
 	}
 	return s.cred.Issue(ctx, refreshTokenKey(token), rec, ttl)
@@ -181,7 +221,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	}
 	revoked, revokeErr := s.revocations.IsRevoked(ctx, TokenClaims{
 		Subject: rec.UserID, TenantID: rec.TenantID,
-		SessionID: rec.SessionID, IssuedAt: rec.IssuedAt,
+		SessionID: rec.SessionID, FamilyID: rec.FamilyID, IssuedAt: rec.IssuedAt,
 	})
 	if revokeErr != nil {
 		return zero(response.NewAPIError(response.CodeStateUnavailable,
@@ -192,15 +232,18 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 		return zero(fmt.Errorf("%w: revoked", ErrRefreshInvalid))
 	}
 
-	// 重放检测：used 标记意味着该 token 已被轮换过。调用 C3 写 user marker，
-	// 该用户所有早于 marker 签发的 refresh token 会在下一轮 Rotate 的读侧被拒，
-	// family 级效果由同一真相源自然达成，不再需要本地第二状态。
+	// 重放检测：used 标记意味着该 token 已被轮换过。按 ADR-0006 只终止
+	// 当前 family，绝不递增账号代际或影响其他设备；撤销不可用一律 503。
+	if rec.Revoked {
+		return zero(fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid))
+	}
 	if rec.Used {
-		if s.revocation != nil && rec.UserID != "" {
+		if s.revocation != nil && rec.FamilyID != "" {
 			if err := s.revocation.Revoke(ctx, platformcred.Scope{
-				TenantID: rec.TenantID, UserID: rec.UserID, Reason: platformcred.ReasonRefreshReplay,
+				TenantID: rec.TenantID, UserID: rec.UserID, FamilyID: rec.FamilyID,
+				Target: platformcred.TargetFamily, Reason: platformcred.ReasonRefreshReplay,
 			}); err != nil {
-				return zero(err) // 撤销不可用一律 503，不降级放行
+				return zero(err)
 			}
 		}
 		return zero(fmt.Errorf("%w: replay detected", ErrRefreshInvalid))
@@ -209,6 +252,7 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	// 原 token 位置留下 used 标记：后续重放不再被当成「不存在」。
 	used := rec
 	used.Used = true
+	used.UsedAt = time.Now().UTC()
 	remaining := time.Until(rec.ExpiresAt)
 	if remaining <= 0 {
 		return zero(errRefreshTokenNotFound)
@@ -222,21 +266,31 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	}
 	// 新 token 是「撤销后重新签发」语义：issuedAt 取当前时间，
 	// 早于 marker 签发的旧 token 被读侧拒绝，撤销后新登录的 token 仍可用。
-	if err := s.Save(ctx, newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID,
+	if err := s.Save(WithRefreshFamily(ctx, rec.FamilyID), newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID,
 		rec.PolicyVersion, time.Now().Unix(), remaining); err != nil {
 		return zero(err)
 	}
 	return newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID, rec.PolicyVersion, rec.CredentialVersion, nil
 }
 
-// Revoke 显式撤销单个 token：留下 used 标记，使后续 Rotate 走上重放路径。
+// Revoke 显式撤销单个 token：标记为 Revoked 而不是 Used，避免后续重试
+// 被误判为轮换链重放并扩大到整个 family。
 func (s *RedisRefreshStore) Revoke(ctx context.Context, token string) error {
 	if s == nil || s.cred == nil || token == "" {
 		return errors.New("oidc: refresh store not configured or empty token")
 	}
-	return s.cred.Issue(ctx, refreshTokenKey(token), refreshRecord{
-		ExpiresAt: time.Now().Add(DefaultRefreshTTL), Used: true,
-	}, DefaultRefreshTTL)
+	existing, err := s.inspectRecord(ctx, token)
+	if err != nil {
+		// 凭证已不存在时，写入短 TTL 的显式撤销标记，防止旧 token 被重建后使用。
+		existing = refreshRecord{ExpiresAt: time.Now().Add(DefaultRefreshTTL)}
+	}
+	existing.Revoked = true
+	existing.Used = false
+	ttl := time.Until(existing.ExpiresAt)
+	if ttl <= 0 {
+		ttl = DefaultRefreshTTL
+	}
+	return s.cred.Issue(ctx, refreshTokenKey(token), existing, ttl)
 }
 
 var (
@@ -245,13 +299,21 @@ var (
 	_ revocationReader = (*MemoryRevocationStore)(nil)
 )
 
-func (s *RedisRefreshStore) Inspect(ctx context.Context, token string) (AuthRequest, error) {
+func (s *RedisRefreshStore) inspectRecord(ctx context.Context, token string) (refreshRecord, error) {
+	var rec refreshRecord
 	inspector, ok := s.cred.(onetime.Inspector)
 	if !ok {
-		return AuthRequest{}, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
+		return rec, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
 	}
-	var rec refreshRecord
 	if err := inspector.Inspect(ctx, refreshTokenKey(token), &rec).Resolve(refreshPolicy); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+
+func (s *RedisRefreshStore) Inspect(ctx context.Context, token string) (AuthRequest, error) {
+	rec, err := s.inspectRecord(ctx, token)
+	if err != nil {
 		return AuthRequest{}, err
 	}
 	return AuthRequest{TenantID: rec.TenantID, ClientID: rec.ClientID, Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI}, nil

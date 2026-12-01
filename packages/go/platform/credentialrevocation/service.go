@@ -12,55 +12,93 @@ type service struct {
 	ttl      time.Duration
 }
 
-// Revoke 建立「该主体此前签发的凭据全部失效」的安全不变量。
-//
-// 顺序不可交换：user 级标记（或仅 JTI 场景的 jti 标记）先落地，读端即可按
-// iat <= marker 拒绝此前 token；随后才是 session 删除与精确标记清理。
+// Revoke 按显式 Target 建立对应范围的安全不变量。
 // 关键步骤失败立即返回精确 503，不执行后续步骤；非关键步骤失败只经 Reporter 记录。
 func (s *service) Revoke(ctx context.Context, scope Scope) error {
-	if scope.TenantID == "" || (scope.UserID == "" && scope.JTI == "") {
-		return UnavailableError(scope, "validate", ErrInvalidScope)
-	}
-
-	critical := StepRevokeUser
-	if scope.UserID == "" {
-		critical = StepRevokeJTI
+	critical, secondary, err := stepsFor(scope)
+	if err != nil {
+		return UnavailableError(scope, "validate", err)
 	}
 	if s.sink == nil {
-		return UnavailableError(scope, critical, ErrUnavailable)
+		return UnavailableError(scope, critical[0], ErrUnavailable)
 	}
-
-	if err := s.runCritical(ctx, scope, critical); err != nil {
-		return UnavailableError(scope, critical, err)
+	for _, step := range critical {
+		if err := s.runStep(ctx, scope, step); err != nil {
+			return UnavailableError(scope, step, err)
+		}
 	}
-
-	// 非关键步骤：全部尝试，不过早退出；失败只内部聚合——调用方零分支。
-	s.runSecondary(ctx, scope, critical)
+	for _, step := range secondary {
+		if err := s.runStep(ctx, scope, step); err != nil {
+			s.reporter.Degraded(ctx, scope, step, err)
+		}
+	}
 	return nil
 }
 
-// runCritical 执行唯一关键步骤，失败原样返回给 Revoke 映射为 503。
-func (s *service) runCritical(ctx context.Context, scope Scope, critical string) error {
-	if critical == StepRevokeJTI {
-		return s.sink.RevokeJTI(ctx, scope, s.ttl)
+// stepsFor 是唯一的范围展开点：Target 决定关键/非关键步骤，UserID 不参与选择。
+func stepsFor(scope Scope) (critical, secondary []string, err error) {
+	if scope.TenantID == "" {
+		return nil, nil, ErrInvalidScope
 	}
-	return s.sink.RevokeUser(ctx, scope, s.ttl)
+	switch scope.Target {
+	case TargetAccount:
+		if scope.UserID == "" {
+			return nil, nil, ErrInvalidScope
+		}
+		// 先递增权威代际，再写用户标记：两步均关键，任何失败都返回 503，
+		// 不存在「只写 Redis 标记、DB 未递增」的半提交被当成成功。
+		critical = []string{StepBumpCredentialVersion, StepRevokeUser}
+		secondary = []string{StepDeleteSessions}
+	case TargetSession:
+		if scope.SessionID == "" {
+			return nil, nil, ErrInvalidScope
+		}
+		critical = []string{StepRevokeSession}
+		secondary = []string{StepDeleteSession}
+	case TargetFamily:
+		if scope.FamilyID == "" {
+			return nil, nil, ErrInvalidScope
+		}
+		critical = []string{StepRevokeFamily}
+	case TargetToken:
+		if scope.JTI == "" {
+			return nil, nil, ErrInvalidScope
+		}
+		critical = []string{StepRevokeJTI}
+	default:
+		return nil, nil, ErrInvalidScope
+	}
+	// 精确附属目标只在对应字段存在时展开，且已作为关键步骤的不再重复。
+	if scope.SessionID != "" && scope.Target != TargetSession {
+		secondary = append(secondary, StepRevokeSession)
+	}
+	if scope.FamilyID != "" && scope.Target != TargetFamily {
+		secondary = append(secondary, StepRevokeFamily)
+	}
+	if scope.JTI != "" && scope.Target != TargetToken {
+		secondary = append(secondary, StepRevokeJTI)
+	}
+	return critical, secondary, nil
 }
 
-// runSecondary 尝试所有非关键清理步骤；criticalJTI 为真时跳过重复的 JTI 步骤。
-func (s *service) runSecondary(ctx context.Context, scope Scope, critical string) {
-	if err := s.sink.DeleteUserSessions(ctx, scope); err != nil {
-		s.reporter.Degraded(ctx, scope, StepDeleteSessions, err)
-	}
-	if scope.SessionID != "" {
-		if err := s.sink.RevokeSession(ctx, scope, s.ttl); err != nil {
-			s.reporter.Degraded(ctx, scope, StepRevokeSession, err)
-		}
-	}
-	if scope.JTI != "" && critical != StepRevokeJTI {
-		if err := s.sink.RevokeJTI(ctx, scope, s.ttl); err != nil {
-			s.reporter.Degraded(ctx, scope, StepRevokeJTI, err)
-		}
+func (s *service) runStep(ctx context.Context, scope Scope, step string) error {
+	switch step {
+	case StepBumpCredentialVersion:
+		return s.sink.BumpCredentialVersion(ctx, scope)
+	case StepRevokeUser:
+		return s.sink.RevokeUser(ctx, scope, s.ttl)
+	case StepDeleteSessions:
+		return s.sink.DeleteUserSessions(ctx, scope)
+	case StepDeleteSession:
+		return s.sink.DeleteSession(ctx, scope)
+	case StepRevokeSession:
+		return s.sink.RevokeSession(ctx, scope, s.ttl)
+	case StepRevokeFamily:
+		return s.sink.RevokeFamily(ctx, scope, s.ttl)
+	case StepRevokeJTI:
+		return s.sink.RevokeJTI(ctx, scope, s.ttl)
+	default:
+		return ErrInvalidScope
 	}
 }
 

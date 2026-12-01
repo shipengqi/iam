@@ -28,12 +28,17 @@ func (f *fakeRevocations) RevokeSession(_ context.Context, _, _ string, _ time.D
 	return f.sessionErr
 }
 
+func (f *fakeRevocations) RevokeFamily(_ context.Context, _, _ string, _ time.Duration) error {
+	return nil
+}
+
 func (f *fakeRevocations) RevokeJTI(_ context.Context, _ string, _ time.Duration) error {
 	return f.jtiErr
 }
 
 type fakeSessions struct{ err error }
 
+func (f *fakeSessions) Delete(_ context.Context, _, _ string) error { return nil }
 func (f *fakeSessions) DeleteUserSessions(_ context.Context, _, _ string) error { return f.err }
 
 func TestRedisSinkCriticalFailureIsUnavailable(t *testing.T) {
@@ -82,14 +87,15 @@ func TestModuleUsesRedisSinkOrderAndFailClosed(t *testing.T) {
 	rev := &fakeRevocations{}
 	sink := NewRedisSink(rev, &fakeSessions{})
 	svc := platformcred.New(sink, nil, time.Hour)
-	scope := platformcred.Scope{TenantID: "t1", UserID: "u1", SessionID: "s1", JTI: "j1", Reason: platformcred.ReasonLogout}
+	scope := platformcred.Scope{TenantID: "t1", UserID: "u1", SessionID: "s1", JTI: "j1",
+		Target: platformcred.TargetSession, Reason: platformcred.ReasonLogout}
 	if err := svc.Revoke(context.Background(), scope); err != nil {
 		t.Fatalf("Revoke through RedisSink: %v", err)
 	}
-	if rev.userCalls != 1 {
-		t.Fatalf("user-level revoke must run exactly once, got %d", rev.userCalls)
+	if rev.userCalls != 0 {
+		t.Fatalf("session-scoped revoke must not write user marker, got %d", rev.userCalls)
 	}
-	rev.userErr = errors.New("redis down")
+	rev.sessionErr = errors.New("redis down")
 	err := svc.Revoke(context.Background(), scope)
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != 503 || api.Code != response.CodeStateUnavailable {

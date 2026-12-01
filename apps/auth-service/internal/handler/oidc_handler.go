@@ -116,6 +116,7 @@ func (r *OIDCRouter) routes() {
 	// SSO 端点
 	r.engine.POST("/api/v1/sso/login", loginLimit, r.ssoLogin)
 	r.engine.POST("/api/v1/sso/logout", r.ssoLogout)
+	r.engine.POST("/api/v1/sso/logout-all", r.ssoLogoutAll)
 	// OIDC RP-Initiated Logout（标准端点）
 	r.engine.GET("/oauth2/end_session", r.endSession)
 	r.engine.POST("/oauth2/end_session", r.endSession)
@@ -191,14 +192,11 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 	writeLoginDelivery(w, delivery, nil)
 }
 
-// ssoLogout 单点登出：删除当前会话与该用户的所有会话。
+// ssoLogout 默认登出只作废当前可信登录会话；其他浏览器/设备保留。
+// 退出所有设备必须调用显式的 /api/v1/sso/logout-all，不能由传入 UserID 隐式扩大。
 func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()
-	cookieID := ""
-	if cookie, err := req.Cookie(sessionissue.CookieName); err == nil {
-		cookieID = cookie.Value
-	}
 
 	// 主体解析委托给认证域统一的 SubjectResolver：登出接受 SSO 会话或 Bearer，
 	// 信任规则与 X-User-ID 冲突检测都在 implementation 内，不再散落在此 handler。
@@ -207,36 +205,61 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	tenantID, userID := subject.TenantID, subject.UserID
+	rev := r.subjectRevocation()
+	if rev == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
+		return
+	}
 
-	// 单点登出：范围与顺序由 C3 持有；关键失败 503，不再吞错。
-	if userID != "" {
-		rev := r.subjectRevocation()
-		if rev == nil {
-			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
-			return
-		}
-		if err := rev.Revoke(ctx, platformcred.Scope{
-			TenantID: tenantID, UserID: userID, SessionID: cookieID, Reason: platformcred.ReasonLogout,
-		}); err != nil {
-			response.Fail(w, err)
-			return
-		}
-	} else if cookieID != "" && r.revocations != nil {
-		// 只有会话标识、没有主体时只能做单 session 撤销。
-		if err := r.revocations.RevokeSession(ctx, tenantID, cookieID, oidc.DefaultRevocationTTL); err != nil {
-			response.Fail(w, err)
-			return
-		}
-		if r.sessions != nil {
-			if err := r.sessions.Delete(ctx, tenantID, cookieID); err != nil {
-				response.Fail(w, err)
-				return
-			}
-		}
+	scope := platformcred.Scope{
+		TenantID: subject.TenantID, UserID: subject.UserID,
+		SessionID: subject.SessionID, JTI: subject.JTI,
+		Reason: platformcred.ReasonLogout,
+	}
+	switch {
+	case subject.SessionID != "" && subject.Trust == TrustSession:
+		scope.Target = platformcred.TargetSession
+	case subject.JTI != "":
+		// Bearer-only 客户端没有当前会话标识：可精确撤销该 Token，
+		// 但绝不退化为账号级下线。
+		scope.Target = platformcred.TargetToken
+		scope.SessionID = ""
+	default:
+		response.Fail(w, response.NewAPIError(response.CodeValidation,
+			"trusted session or token required for scoped logout", nil))
+		return
+	}
+	if err := rev.Revoke(ctx, scope); err != nil {
+		response.Fail(w, err)
+		return
 	}
 	sessionissue.Clear(w, req.TLS != nil)
 	response.OK(w, map[string]string{"message": "logged out"})
+}
+
+// ssoLogoutAll 是显式的「退出所有设备」：递增账号凭据代际，全部旧认证失效。
+// 它仍要求可验证的当前主体，不能仅凭请求体中的 user_id 调用。
+func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOrBearer)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
+		return
+	}
+	rev := r.subjectRevocation()
+	if rev == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
+		return
+	}
+	if err := rev.Revoke(req.Context(), platformcred.Scope{
+		TenantID: subject.TenantID, UserID: subject.UserID,
+		Target: platformcred.TargetAccount, Reason: platformcred.ReasonLogoutAll,
+	}); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	sessionissue.Clear(w, req.TLS != nil)
+	response.OK(w, map[string]string{"message": "logged out everywhere"})
 }
 
 func (r *OIDCRouter) discovery(c *gin.Context) {
@@ -564,6 +587,10 @@ func (r *OIDCRouter) token(c *gin.Context) {
 		return
 	}
 	ctx := oidc.WithClientAuthentication(domain.WithTenant(req.Context(), tenant), tenant, clientID, method, secret)
+	if grantType == "refresh_token" {
+		// request_id 是可选扩展；同一次重试必须保留原 ID 与参数。
+		ctx = oidc.WithRefreshRequest(ctx, form.Get("request_id"), oidc.RefreshFingerprint(form))
+	}
 	if _, err := r.admission.Admit(ctx, tenant); err != nil {
 		protocolFail(w, err)
 		return
@@ -611,9 +638,10 @@ func (r *OIDCRouter) revokeToken(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
 		return
 	}
+	// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
 	if err := rev.Revoke(req.Context(), platformcred.Scope{
 		TenantID: claims.TenantID, UserID: claims.Subject,
-		SessionID: claims.SessionID, JTI: claims.JTI, Reason: platformcred.ReasonLogout,
+		JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
 	}); err != nil {
 		response.Fail(w, err)
 		return

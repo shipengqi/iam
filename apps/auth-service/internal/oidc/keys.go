@@ -256,6 +256,7 @@ type TokenClaims struct {
 	CredentialVersion int64             `json:"cv,omitempty"`
 	JTI               string            `json:"jti,omitempty"`    // token 唯一 ID，用于单点撤销
 	SessionID         string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
+	FamilyID          string            `json:"fid,omitempty"`    // 关联的 refresh family，用于链级撤销
 	Nonce             string            `json:"nonce,omitempty"`  // OIDC authorization code 流程的 nonce 回传
 	Custom            map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
 	// AMR 与 AuthTime 是原认证的真实事实（OIDC amr/auth_time）。
@@ -343,6 +344,9 @@ func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error)
 	values["jti"] = claims.JTI
 	if claims.SessionID != "" {
 		values["sid"] = claims.SessionID
+	}
+	if claims.FamilyID != "" {
+		values["fid"] = claims.FamilyID
 	}
 	if len(claims.Custom) > 0 {
 		values["custom"] = claims.Custom

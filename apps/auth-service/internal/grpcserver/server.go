@@ -5,6 +5,7 @@ package grpcserver
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"log/slog"
 	"strings"
@@ -96,6 +97,7 @@ type Server struct {
 	lockoutUsers LockoutUserReader
 	policies     PolicyChecker
 	platform     PlatformChecker
+	credentials  credentialstate.Bumper
 }
 
 type PlatformChecker interface {
@@ -103,6 +105,10 @@ type PlatformChecker interface {
 }
 
 func (s *Server) SetPlatformChecker(checker PlatformChecker) { s.platform = checker }
+
+// SetCredentialBumper 注入权威代际递增器；生产装配必须调用，
+// 否则跨服务全局下线只写 Redis 标记，不能持久作废旧认证。
+func (s *Server) SetCredentialBumper(b credentialstate.Bumper) { s.credentials = b }
 
 // SetPolicyChecker 注入进程内策略快照；nil 时 Authorize 返回 STATE_UNAVAILABLE
 // （fail-closed）。ValidateToken 的角色/状态始终走 StateReader DB 直读。生产必须注入。
@@ -355,6 +361,14 @@ func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTok
 	}
 	if s.revocations == nil {
 		return nil, status.Error(codes.Unavailable, "revocation store not configured")
+	}
+	// 全局下线必须先递增身份所属域的权威代际，再写加速标记。
+	if s.credentials == nil {
+		return nil, status.Error(codes.Unavailable, "credential state not configured")
+	}
+	if err := s.credentials.Bump(ctx, req.GetTenantId(), req.GetUserId()); err != nil {
+		slog.Error("grpc credential bump failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
+		return nil, status.Error(codes.Unavailable, "bump credential version failed")
 	}
 	if err := s.revocations.RevokeUser(ctx, req.GetTenantId(), req.GetUserId(), oidc.DefaultRevocationTTL); err != nil {
 		slog.Error("grpc revoke tokens failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())

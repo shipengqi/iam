@@ -51,6 +51,11 @@ func (s *MemorySink) record(step string) error {
 	return s.failures[step]
 }
 
+// BumpCredentialVersion 记录权威代际递增步骤。
+func (s *MemorySink) BumpCredentialVersion(_ context.Context, _ Scope) error {
+	return s.record(StepBumpCredentialVersion)
+}
+
 // RevokeUser 记录关键步骤并按注入返回结果。
 func (s *MemorySink) RevokeUser(_ context.Context, _ Scope, _ time.Duration) error {
 	return s.record(StepRevokeUser)
@@ -64,6 +69,16 @@ func (s *MemorySink) DeleteUserSessions(_ context.Context, _ Scope) error {
 // RevokeSession 记录非关键步骤并按注入返回结果。
 func (s *MemorySink) RevokeSession(_ context.Context, _ Scope, _ time.Duration) error {
 	return s.record(StepRevokeSession)
+}
+
+// DeleteSession 记录精确会话删除步骤。
+func (s *MemorySink) DeleteSession(_ context.Context, _ Scope) error {
+	return s.record(StepDeleteSession)
+}
+
+// RevokeFamily 记录 refresh family 作废步骤。
+func (s *MemorySink) RevokeFamily(_ context.Context, _ Scope, _ time.Duration) error {
+	return s.record(StepRevokeFamily)
 }
 
 // RevokeJTI 记录步骤并按注入返回结果。

@@ -76,7 +76,7 @@ func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, rea
 		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
 	}
 	return s.revocation.Revoke(ctx, platformcred.Scope{
-		TenantID: u.TenantID, UserID: u.ID, Reason: reason,
+		TenantID: u.TenantID, UserID: u.ID, Target: platformcred.TargetAccount, Reason: reason,
 	})
 }
 

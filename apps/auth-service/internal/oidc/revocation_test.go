@@ -74,7 +74,7 @@ func TestRevokeJTIOnlyInvalidatesThatToken(t *testing.T) {
 	}
 }
 
-func TestRevokeSessionAndUserRespectIssuedAt(t *testing.T) {
+func TestScopedRevocationMarkers(t *testing.T) {
 	ctx := context.Background()
 	store := oidc.NewMemoryRevocationStore()
 	km := newSigningKeys(t, store)
@@ -87,26 +87,47 @@ func TestRevokeSessionAndUserRespectIssuedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := km.VerifyToken(ctx, old); !errors.Is(err, oidc.ErrTokenRevoked) {
-		t.Fatalf("old session token err = %v", err)
+		t.Fatalf("revoked session token err = %v", err)
 	}
-	// 撤销后重新登录的新 token 不受影响。
-	fresh, _ := km.Sign(oidc.TokenClaims{
+	// 同一被退出会话签发的后续 token 也必须失效，不再用秒级 iat 猜新旧。
+	freshSameSession, _ := km.Sign(oidc.TokenClaims{
 		Subject: "u1", TenantID: "t_1", SessionID: "sess_1", IssuedAt: now.Add(time.Second).Unix(),
 	}, 15*time.Minute)
-	if _, err := km.VerifyToken(ctx, fresh); err != nil {
-		t.Fatalf("fresh token should be valid: %v", err)
+	if _, err := km.VerifyToken(ctx, freshSameSession); !errors.Is(err, oidc.ErrTokenRevoked) {
+		t.Fatalf("token from revoked session err = %v", err)
+	}
+	// 其他独立会话不受影响。
+	other, _ := km.Sign(oidc.TokenClaims{
+		Subject: "u1", TenantID: "t_1", SessionID: "sess_2", IssuedAt: now.Unix(),
+	}, 15*time.Minute)
+	if _, err := km.VerifyToken(ctx, other); err != nil {
+		t.Fatalf("independent session must remain valid: %v", err)
 	}
 
-	// 用户级撤销（改密/停用）覆盖没有 sid 的 token。
-	noSID, _ := km.Sign(oidc.TokenClaims{Subject: "u1", TenantID: "t_1", IssuedAt: now.Unix()}, 15*time.Minute)
+	// Family 范围同样是显式标记，不按 UserID 合并。
+	if err := store.RevokeFamily(ctx, "t_1", "family_a", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	inFamily, _ := km.Sign(oidc.TokenClaims{
+		Subject: "u1", TenantID: "t_1", FamilyID: "family_a", IssuedAt: now.Unix(),
+	}, 15*time.Minute)
+	if _, err := km.VerifyToken(ctx, inFamily); !errors.Is(err, oidc.ErrTokenRevoked) {
+		t.Fatalf("revoked family token err = %v", err)
+	}
+	otherFamily, _ := km.Sign(oidc.TokenClaims{
+		Subject: "u1", TenantID: "t_1", FamilyID: "family_b", IssuedAt: now.Unix(),
+	}, 15*time.Minute)
+	if _, err := km.VerifyToken(ctx, otherFamily); err != nil {
+		t.Fatalf("independent family must remain valid: %v", err)
+	}
+
+	// 用户标记只是审计/加速副本；全局作废由 credential_version 的权威检查承担。
 	if err := store.RevokeUser(ctx, "t_1", "u1", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := km.VerifyToken(ctx, noSID); !errors.Is(err, oidc.ErrTokenRevoked) {
-		t.Fatalf("revoked user token err = %v", err)
-	}
-	if _, err := km.VerifyToken(ctx, fresh); err != nil {
-		t.Fatalf("fresh token should survive earlier user revocation: %v", err)
+	revoked, err := store.IsRevoked(ctx, oidc.TokenClaims{Subject: "u1", TenantID: "t_1"})
+	if err != nil || revoked {
+		t.Fatalf("user marker must not be used for time-based global revocation: revoked=%v err=%v", revoked, err)
 	}
 }
 

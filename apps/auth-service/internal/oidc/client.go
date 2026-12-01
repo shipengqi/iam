@@ -149,6 +149,25 @@ func authorizationFromContext(ctx context.Context) AuthRequest {
 	return req
 }
 
+// ClientIDFromContext 返回已通过客户端认证的 client_id；刷新提交用它绑定结果回取。
+func ClientIDFromContext(ctx context.Context) string {
+	auth, _ := ctx.Value(authenticatedClientKey{}).(clientAuthentication)
+	return auth.ClientID
+}
+
+type refreshRequestKey struct{}
+
+// WithRefreshRequest 传递可选的 request_id 与规范化参数指纹。
+// 它由 Token 端点从表单读取，不是身份凭据，不替代 Refresh Token 校验。
+func WithRefreshRequest(ctx context.Context, requestID, fingerprint string) context.Context {
+	return context.WithValue(ctx, refreshRequestKey{}, struct{ ID, Fingerprint string }{requestID, fingerprint})
+}
+
+func refreshRequestFromContext(ctx context.Context) (string, string) {
+	v, _ := ctx.Value(refreshRequestKey{}).(struct{ ID, Fingerprint string })
+	return v.ID, v.Fingerprint
+}
+
 func (f *Flow) TokenTenant(ctx context.Context, grant, credential string) (string, error) {
 	if credential == "" {
 		return "", ProtocolError("invalid_request", "credential is required")

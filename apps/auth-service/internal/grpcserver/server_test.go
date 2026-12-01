@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -90,10 +92,18 @@ func (f *fakeSessions) Get(_ context.Context, tenantID, sessionID string) (*sso.
 func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore,
 	states grpcserver.StateReader, admission tenantadmission.TenantAdmission,
 	revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
+	return newClientWithBumper(t, verifier, sessions, states, admission, &stubBumper{}, revocations...)
+}
+
+func newClientWithBumper(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore,
+	states grpcserver.StateReader, admission tenantadmission.TenantAdmission,
+	bumper credentialstate.Bumper, revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, sessions, states, admission, revocations...))
+	server := grpcserver.NewServer(verifier, sessions, states, admission, revocations...)
+	server.SetCredentialBumper(bumper)
+	authpb.RegisterAuthServiceServer(srv, server)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
 
@@ -258,23 +268,30 @@ func TestValidateTokenMapsRevokedError(t *testing.T) {
 	}
 }
 
+type stubBumper struct{ calls []string }
+
+func (s *stubBumper) Bump(_ context.Context, tenantID, userID string) error {
+	s.calls = append(s.calls, tenantID+":"+userID)
+	return nil
+}
+
 func TestRevokeUserTokens(t *testing.T) {
 	store := oidc.NewMemoryRevocationStore()
-	client := newClient(t, fakeVerifier{}, nil, nil, admittedStub(1), store)
+	bumper := &stubBumper{}
+	client := newClientWithBumper(t, fakeVerifier{}, nil, nil, admittedStub(1), bumper, store)
 	ctx := context.Background()
 
 	resp, err := client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
 	if err != nil || !resp.GetRevoked() {
 		t.Fatalf("revoke response = %+v, err = %v", resp, err)
 	}
-	// 撤销时间点之前的 token 被拒绝，之后的 token 仍可用。
-	revoked, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1", IssuedAt: time.Now().Add(-time.Minute).Unix()})
-	if err != nil || !revoked {
-		t.Fatalf("old token revoked = %v, err = %v", revoked, err)
+	// 跨服务全局下线必须先递增权威代际，再写加速标记。
+	if !reflect.DeepEqual(bumper.calls, []string{"t1:u1"}) {
+		t.Fatalf("credential generation bumps = %v", bumper.calls)
 	}
-	revoked, err = store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1", IssuedAt: time.Now().Add(time.Minute).Unix()})
-	if err != nil || revoked {
-		t.Fatalf("future token revoked = %v, err = %v", revoked, err)
+	marker, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1"})
+	if err != nil || marker {
+		t.Fatalf("user marker is auxiliary only: marker=%v err=%v", marker, err)
 	}
 
 	_, err = client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1"})
@@ -304,6 +321,9 @@ func (failingRevocationStore) RevokeSession(context.Context, string, string, tim
 	return errors.New("redis down")
 }
 func (failingRevocationStore) RevokeUser(context.Context, string, string, time.Duration) error {
+	return errors.New("redis down")
+}
+func (failingRevocationStore) RevokeFamily(context.Context, string, string, time.Duration) error {
 	return errors.New("redis down")
 }
 

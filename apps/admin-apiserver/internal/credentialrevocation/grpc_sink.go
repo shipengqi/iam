@@ -26,6 +26,10 @@ type GRPCSink struct {
 // NewGRPCSink 构造 adapter。
 func NewGRPCSink(client tokenRevokerClient) *GRPCSink { return &GRPCSink{client: client} }
 
+// BumpCredentialVersion 由对端 RevokeUserTokens 在同一次 gRPC 调用中完成
+// （权威 DB 代际递增 + Redis 标记），这里不重复投递，避免两次递增。
+func (s *GRPCSink) BumpCredentialVersion(context.Context, platformcred.Scope) error { return nil }
+
 // RevokeUser 是关键步骤：nil 客户端、gRPC 错误、Revoked:false 伪成功一律失败。
 func (s *GRPCSink) RevokeUser(ctx context.Context, scope platformcred.Scope, _ time.Duration) error {
 	if s == nil || s.client == nil {
@@ -43,11 +47,19 @@ func (s *GRPCSink) RevokeUser(ctx context.Context, scope platformcred.Scope, _ t
 	return nil
 }
 
-// DeleteUserSessions 在 admin 侧是 no-op：对端 user 级标记已覆盖所有会话。
+// DeleteUserSessions 在 admin 侧是 no-op：对端代际递增已覆盖所有会话。
 func (s *GRPCSink) DeleteUserSessions(context.Context, platformcred.Scope) error { return nil }
 
-// RevokeSession 在 admin 侧是 no-op（对端 user 标记已覆盖）。
+// DeleteSession 在 admin 侧是 no-op：管理动作只使用账号范围。
+func (s *GRPCSink) DeleteSession(context.Context, platformcred.Scope) error { return nil }
+
+// RevokeSession 在 admin 侧是 no-op（对端代际递增已覆盖）。
 func (s *GRPCSink) RevokeSession(context.Context, platformcred.Scope, time.Duration) error {
+	return nil
+}
+
+// RevokeFamily 在 admin 侧是 no-op（管理动作不使用 family 范围）。
+func (s *GRPCSink) RevokeFamily(context.Context, platformcred.Scope, time.Duration) error {
 	return nil
 }
 

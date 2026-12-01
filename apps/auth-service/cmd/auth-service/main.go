@@ -100,7 +100,7 @@ func main() {
 	}
 	// C3：调用方只声明 Scope，顺序/失败策略/跨服务语义由 platform 深模块持有。
 	credRevocation := platformcred.New(
-		authcred.NewRedisSink(revocations, sessionStore), nil, oidc.DefaultRevocationTTL)
+		authcred.NewRedisSink(revocations, sessionStore, credentialStates), nil, oidc.DefaultRevocationTTL)
 
 	// OIDC Provider：JWT 密钥环 + 授权码流程。授权码与 refresh token 生产均走 Redis backend。
 	issuer := env("AUTH_ISSUER", "http://localhost"+addr)
@@ -121,7 +121,10 @@ func main() {
 	// 与授权码/刷新共用同一 onetime 实现，但 key 前缀与 TTL 各自独立。
 	sessionIss.SetTransactions(authtxn.New(one))
 	// 企业定制 claims 与准入判定共用同一条 seam：签发前必须先准入。
-	flow := oidc.NewFlow(oidc.NewCodeStore(one), oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates), keys, admission)
+	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)
+	// 刷新提交与同次结果回取必须跨副本共享；未注入时 store 会退化为进程内后端。
+	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
+	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission)
 	keys.SetRevocationStore(revocations)
 
 	// 敏感端点限流：计数器存 Redis（多实例共享），阈值可经 env 覆盖。
@@ -302,6 +305,7 @@ func main() {
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
 	// 与 HTTP 链路共享同一个 Service 实例：准入不再可选，pv 也只有一个来源。
 	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
+	authImpl.SetCredentialBumper(credentialStates)
 	authImpl.SetPolicyChecker(policySnapshots)
 	authImpl.SetPlatformChecker(platformauth.New(store))
 	// HTTP introspect 与 gRPC Authorize 共用同一决策器（同一份逻辑，避免结论分叉）。

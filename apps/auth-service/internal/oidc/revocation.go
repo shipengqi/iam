@@ -4,16 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
-// DefaultRevocationTTL 是撤销标记的保留时间。access token 默认 15 分钟，
-// 保留 1 小时可覆盖最长有效期与时钟偏差；过期 token 本身也无法再通过验签。
-const DefaultRevocationTTL = time.Hour
+// DefaultRevocationTTL 覆盖最长 refresh 寿命（7 天）。会话/family 作废早于
+// 凭据过期消失会让未使用的长期凭据复活，因此不能用短时 marker 承担正确性。
+const DefaultRevocationTTL = 8 * 24 * time.Hour
 
 var (
 	// ErrTokenRevoked 表示 token 已被显式撤销（登出/改密/停用）。
@@ -22,19 +21,21 @@ var (
 	ErrRevocationUnavailable = errors.New("oidc: revocation store unavailable")
 )
 
-// RevocationStore 提供 access token 的即时撤销状态。
-// jti 撤销单个 token；sid / user 用"撤销时间点"拒绝此前签发的所有 token，
-// 同时允许撤销后重新登录签发的 token（按 iat 比较）。
+// RevocationStore 提供 token 与轮换链的即时撤销状态。
+// JTI / SessionID / FamilyID 都是显式范围标记：命中即拒绝，不再用秒级 iat
+// 与毫秒时间戳比较猜「撤销前签发」；全局代际由 credential_version 判定。
 type RevocationStore interface {
 	IsRevoked(ctx context.Context, claims TokenClaims) (bool, error)
 	RevokeJTI(ctx context.Context, jti string, ttl time.Duration) error
 	RevokeSession(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error
+	RevokeFamily(ctx context.Context, tenantID, familyID string, ttl time.Duration) error
 	RevokeUser(ctx context.Context, tenantID, userID string, ttl time.Duration) error
 }
 
 const (
 	jtiRevokedKey    = "iam:token-revoked:jti:"
 	sidRevokedPrefix = "iam:token-revoked:sid:"
+	familyPrefix     = "iam:token-revoked:family:"
 	userRevokedKey   = "iam:token-revoked:user:"
 )
 
@@ -42,14 +43,12 @@ func sidRevokedKey(tenantID, sid string) string {
 	return fmt.Sprintf("%s%s:%s", sidRevokedPrefix, tenantID, sid)
 }
 
-func userRevokedStoreKey(tenantID, userID string) string {
-	return fmt.Sprintf("%s%s:%s", userRevokedKey, tenantID, userID)
+func familyRevokedKey(tenantID, familyID string) string {
+	return fmt.Sprintf("%s%s:%s", familyPrefix, tenantID, familyID)
 }
 
-// revokedAfter 判断 token 是否早于撤销时间点签发。iat 与撤销时间统一换算成毫秒，
-// 避免同秒内的并发登录/登出误判。
-func revokedAfter(issuedAt int64, revokedAtMillis int64) bool {
-	return issuedAt*1000 <= revokedAtMillis
+func userRevokedStoreKey(tenantID, userID string) string {
+	return fmt.Sprintf("%s%s:%s", userRevokedKey, tenantID, userID)
 }
 
 // RedisRevocationStore 用 Redis 跨进程共享撤销状态，供多实例 auth-service 使用。
@@ -80,9 +79,21 @@ func (s *RedisRevocationStore) RevokeSession(ctx context.Context, tenantID, sess
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
 	}
-	return s.rdb.Set(ctx, sidRevokedKey(tenantID, sessionID), time.Now().UnixMilli(), ttl).Err()
+	return s.rdb.Set(ctx, sidRevokedKey(tenantID, sessionID), "1", ttl).Err()
 }
 
+func (s *RedisRevocationStore) RevokeFamily(ctx context.Context, tenantID, familyID string, ttl time.Duration) error {
+	if s == nil || s.rdb == nil || tenantID == "" || familyID == "" {
+		return ErrRevocationUnavailable
+	}
+	if ttl <= 0 {
+		ttl = DefaultRevocationTTL
+	}
+	return s.rdb.Set(ctx, familyRevokedKey(tenantID, familyID), "1", ttl).Err()
+}
+
+// RevokeUser 仍写入用户标记供审计/加速；IsRevoked 不再读它——全局作废以
+// credential_version 为唯一权威，避免同秒新登录被时间与毫秒 marker 误伤。
 func (s *RedisRevocationStore) RevokeUser(ctx context.Context, tenantID, userID string, ttl time.Duration) error {
 	if s == nil || s.rdb == nil || tenantID == "" || userID == "" {
 		return ErrRevocationUnavailable
@@ -90,15 +101,37 @@ func (s *RedisRevocationStore) RevokeUser(ctx context.Context, tenantID, userID 
 	if ttl <= 0 {
 		ttl = DefaultRevocationTTL
 	}
-	return s.rdb.Set(ctx, userRevokedStoreKey(tenantID, userID), time.Now().UnixMilli(), ttl).Err()
+	return s.rdb.Set(ctx, userRevokedStoreKey(tenantID, userID), "1", ttl).Err()
 }
 
 func (s *RedisRevocationStore) IsRevoked(ctx context.Context, claims TokenClaims) (bool, error) {
 	if s == nil || s.rdb == nil {
 		return false, ErrRevocationUnavailable
 	}
-	if claims.JTI != "" {
-		n, err := s.rdb.Exists(ctx, jtiRevokedKey+claims.JTI).Result()
+	for _, key := range []string{
+		func() string {
+			if claims.JTI == "" {
+				return ""
+			}
+			return jtiRevokedKey + claims.JTI
+		}(),
+		func() string {
+			if claims.TenantID == "" || claims.SessionID == "" {
+				return ""
+			}
+			return sidRevokedKey(claims.TenantID, claims.SessionID)
+		}(),
+		func() string {
+			if claims.TenantID == "" || claims.FamilyID == "" {
+				return ""
+			}
+			return familyRevokedKey(claims.TenantID, claims.FamilyID)
+		}(),
+	} {
+		if key == "" {
+			continue
+		}
+		n, err := s.rdb.Exists(ctx, key).Result()
 		if err != nil {
 			return false, err
 		}
@@ -106,58 +139,23 @@ func (s *RedisRevocationStore) IsRevoked(ctx context.Context, claims TokenClaims
 			return true, nil
 		}
 	}
-	if claims.TenantID != "" && claims.SessionID != "" {
-		revoked, err := s.revokedAt(ctx, sidRevokedKey(claims.TenantID, claims.SessionID), claims.IssuedAt)
-		if err != nil || revoked {
-			return revoked, err
-		}
-	}
-	if claims.TenantID != "" && claims.Subject != "" {
-		return s.revokedAt(ctx, userRevokedStoreKey(claims.TenantID, claims.Subject), claims.IssuedAt)
-	}
 	return false, nil
 }
 
-func (s *RedisRevocationStore) revokedAt(ctx context.Context, key string, issuedAt int64) (bool, error) {
-	raw, err := s.rdb.Get(ctx, key).Result()
-	if errors.Is(err, redis.Nil) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	marker, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return false, err
-	}
-	return revokedAfter(issuedAt, marker), nil
-}
-
 // MemoryRevocationStore 进程内实现，供单测与本地开发使用。
-type memoryRevocation struct {
-	at  int64
-	exp time.Time
-}
-
 type MemoryRevocationStore struct {
 	mu       sync.RWMutex
-	jtis     map[string]time.Time
-	sessions map[string]memoryRevocation
-	users    map[string]memoryRevocation
+	revoked  map[string]time.Time
 }
 
 func NewMemoryRevocationStore() *MemoryRevocationStore {
-	return &MemoryRevocationStore{
-		jtis:     map[string]time.Time{},
-		sessions: map[string]memoryRevocation{},
-		users:    map[string]memoryRevocation{},
-	}
+	return &MemoryRevocationStore{revoked: map[string]time.Time{}}
 }
 
 var _ RevocationStore = (*MemoryRevocationStore)(nil)
 
-func (s *MemoryRevocationStore) RevokeJTI(_ context.Context, jti string, ttl time.Duration) error {
-	if s == nil || jti == "" {
+func (s *MemoryRevocationStore) mark(key string, ttl time.Duration) error {
+	if s == nil || key == "" {
 		return ErrRevocationUnavailable
 	}
 	if ttl <= 0 {
@@ -165,36 +163,33 @@ func (s *MemoryRevocationStore) RevokeJTI(_ context.Context, jti string, ttl tim
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.jtis[jti] = time.Now().Add(ttl)
+	s.revoked[key] = time.Now().Add(ttl)
 	return nil
+}
+
+func (s *MemoryRevocationStore) RevokeJTI(_ context.Context, jti string, ttl time.Duration) error {
+	return s.mark(jtiRevokedKey+jti, ttl)
 }
 
 func (s *MemoryRevocationStore) RevokeSession(_ context.Context, tenantID, sessionID string, ttl time.Duration) error {
-	if s == nil || tenantID == "" || sessionID == "" {
+	if tenantID == "" || sessionID == "" {
 		return ErrRevocationUnavailable
 	}
-	if ttl <= 0 {
-		ttl = DefaultRevocationTTL
+	return s.mark(sidRevokedKey(tenantID, sessionID), ttl)
+}
+
+func (s *MemoryRevocationStore) RevokeFamily(_ context.Context, tenantID, familyID string, ttl time.Duration) error {
+	if tenantID == "" || familyID == "" {
+		return ErrRevocationUnavailable
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	s.sessions[tenantID+":"+sessionID] = memoryRevocation{at: now.UnixMilli(), exp: now.Add(ttl)}
-	return nil
+	return s.mark(familyRevokedKey(tenantID, familyID), ttl)
 }
 
 func (s *MemoryRevocationStore) RevokeUser(_ context.Context, tenantID, userID string, ttl time.Duration) error {
-	if s == nil || tenantID == "" || userID == "" {
+	if tenantID == "" || userID == "" {
 		return ErrRevocationUnavailable
 	}
-	if ttl <= 0 {
-		ttl = DefaultRevocationTTL
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	s.users[tenantID+":"+userID] = memoryRevocation{at: now.UnixMilli(), exp: now.Add(ttl)}
-	return nil
+	return s.mark(userRevokedStoreKey(tenantID, userID), ttl)
 }
 
 func (s *MemoryRevocationStore) IsRevoked(_ context.Context, claims TokenClaims) (bool, error) {
@@ -204,17 +199,19 @@ func (s *MemoryRevocationStore) IsRevoked(_ context.Context, claims TokenClaims)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := time.Now()
-	if exp, ok := s.jtis[claims.JTI]; ok && claims.JTI != "" && now.Before(exp) {
-		return true, nil
+	keys := []string{}
+	if claims.JTI != "" {
+		keys = append(keys, jtiRevokedKey+claims.JTI)
 	}
 	if claims.TenantID != "" && claims.SessionID != "" {
-		if marker, ok := s.sessions[claims.TenantID+":"+claims.SessionID]; ok && now.Before(marker.exp) && revokedAfter(claims.IssuedAt, marker.at) {
-			return true, nil
-		}
+		keys = append(keys, sidRevokedKey(claims.TenantID, claims.SessionID))
 	}
-	if claims.TenantID != "" && claims.Subject != "" {
-		if marker, ok := s.users[claims.TenantID+":"+claims.Subject]; ok && now.Before(marker.exp) {
-			return revokedAfter(claims.IssuedAt, marker.at), nil
+	if claims.TenantID != "" && claims.FamilyID != "" {
+		keys = append(keys, familyRevokedKey(claims.TenantID, claims.FamilyID))
+	}
+	for _, key := range keys {
+		if exp, ok := s.revoked[key]; ok && now.Before(exp) {
+			return true, nil
 		}
 	}
 	return false, nil

@@ -28,6 +28,11 @@ type Subject struct {
 	// Session 仅在 SSO 会话路径非空，携带原认证的真实事实（方法/时间/UV）。
 	// 补充认证与确认认证器需要它来「在原有证据上追加」，而不是重新推断保证。
 	Session *sso.Session
+	// 以下三项是可信撤销目标：来自已验证会话或已验签 Token，
+	// 不能由请求体/Header 中的自由字段填充。
+	SessionID string
+	FamilyID  string
+	JTI       string
 }
 
 // SubjectPolicy 声明端点接受哪种信任级别。它取代了散落在各 handler 里的
@@ -88,7 +93,8 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 		if sessionErr != nil {
 			return nil, sessionErr
 		}
-		return &Subject{TenantID: tenantID, UserID: sessionUser, Trust: TrustSession, Session: session}, nil
+		return &Subject{TenantID: tenantID, UserID: sessionUser, Trust: TrustSession,
+			Session: session, SessionID: session.ID}, nil
 	}
 
 	// Bearer adapter：验签并检查 claims.tid 与 header 一致。
@@ -139,7 +145,14 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	if sessionUser != "" {
 		trust = TrustSession
 	}
-	return &Subject{TenantID: tenantID, UserID: userID, Trust: trust, Session: session}, nil
+	target := Subject{TenantID: tenantID, UserID: userID, Trust: trust, Session: session}
+	if session != nil {
+		target.SessionID = session.ID
+	}
+	if hasBearer {
+		target.SessionID, target.FamilyID, target.JTI = claims.SessionID, claims.FamilyID, claims.JTI
+	}
+	return &target, nil
 }
 
 // resolveSession 是 SSO 会话凭证的内部 adapter。错误模式（未登录 / 会话失效 /

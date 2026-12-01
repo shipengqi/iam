@@ -47,10 +47,23 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
 		return
 	}
-	if err := rev.Revoke(req.Context(), platformcred.Scope{
+	// RP-Initiated Logout 默认只关闭本次可信登录会话；没有会话标识时
+	// 精确撤销 hint 中的 Token，绝不按 UserID 全局下线。
+	scope := platformcred.Scope{
 		TenantID: claims.TenantID, UserID: claims.Subject,
-		SessionID: claims.SessionID, Reason: platformcred.ReasonLogout,
-	}); err != nil {
+		SessionID: claims.SessionID, JTI: claims.JTI, Reason: platformcred.ReasonLogout,
+	}
+	if claims.SessionID != "" {
+		scope.Target = platformcred.TargetSession
+	} else if claims.JTI != "" {
+		scope.Target = platformcred.TargetToken
+		scope.SessionID = ""
+	} else {
+		response.Fail(w, response.NewAPIError(response.CodeValidation,
+			"id_token_hint lacks a scoped logout target", nil))
+		return
+	}
+	if err := rev.Revoke(req.Context(), scope); err != nil {
 		response.Fail(w, err)
 		return
 	}

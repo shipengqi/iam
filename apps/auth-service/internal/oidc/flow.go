@@ -32,8 +32,11 @@ type RefreshStore interface {
 		policyVersion int64, issuedAt int64, ttl time.Duration) error
 	// Rotate 校验旧 token 并轮换；返回新 token 与用户信息（含关联 SSO Session）。
 	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error)
-	// Revoke 撤销单个 token（留下 used 标记，重放时触发 C3 用户级撤销）。
+	// Revoke 撤销单个 token（显式单 Token 范围，不触发 family 重放）。
 	Revoke(ctx context.Context, token string) error
+	// Commit 按验证/准备/条件提交/回取顺序完成一次刷新。
+	Commit(ctx context.Context, token, clientID, requestID, fingerprint string,
+		prepare func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error)) (*TokenResponse, error)
 }
 
 // AuthRequest 是 /authorize 的参数集合。
@@ -49,6 +52,7 @@ type AuthRequest struct {
 	ResponseType        string
 	TenantID            string
 	SessionID           string // 签发授权码时关联的 SSO Session（用于 token 撤销）
+	FamilyID            string // 签发/刷新时关联的 Refresh family（用于链级撤销）
 	CredentialVersion   int64
 	// Methods 与 AuthTime 是原认证的真实事实，随授权码传到 Token 的 amr/auth_time。
 	// 它们不参与「是否已完成」的判定——那个判定在 /authorize 之前按当前策略做过。
@@ -261,25 +265,45 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 	} else if f.keys.credentialChecker != nil {
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
 	}
-	newToken, userID, tenantID, clientID, sid, pv, cv, err := f.refresh.Rotate(ctx, token)
+	requestID, fingerprint := refreshRequestFromContext(ctx)
+	clientID := ClientIDFromContext(ctx)
+	tokens, err := f.refresh.Commit(ctx, token, clientID, requestID, fingerprint,
+		func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error) {
+			// 准备阶段在条件提交之前完成准入与签名；任何失败都不消费旧 token。
+			adm, err := f.admitForClaims(ctx, facts.TenantID)
+			if err != nil {
+				return nil, time.Time{}, err
+			}
+			accessExpiry := time.Now().Add(f.accessTTL)
+			auth := facts.Auth
+			auth.FamilyID = facts.FamilyID
+			resp, err := f.signTokens(adm.CustomClaims(), facts.UserID, facts.TenantID,
+				facts.ClientID, facts.SessionID, newToken, facts.PolicyVersion, "",
+				facts.CredentialVersion, auth)
+			return resp, accessExpiry, err
+		})
 	if err != nil {
-		// 撤销/存储状态不可用等结构化错误必须保持精确 *APIError（fail-closed 503）：
-		// 客户端据此保留本地状态、稍后重试，绝不误判为凭证失效而跳登出。
+		// 撤销/提交状态不可用等结构化错误保持精确 *APIError（fail-closed 503）；
+		// 凭证失效返回 401；并发/窗口过期用标准 OAuth 错误，不能误判为 family 重放。
 		var apiErr *response.APIError
 		if errors.As(err, &apiErr) {
 			return nil, apiErr
 		}
-		// 凭证失效（不存在/过期/撤销/重放）：返回 401，SDK 据此清本地 token
-		// 并触发重新登录。两类错误语义必须分开，否则刷新链路无法正确恢复。
-		if errors.Is(err, ErrRefreshInvalid) {
+		var oauth *OAuthError
+		if errors.As(err, &oauth) {
+			return nil, oauth
+		}
+		switch {
+		case errors.Is(err, ErrRefreshInvalid):
 			return nil, response.NewAPIError(response.CodeUnauthorized, "refresh token invalid", nil)
+		case errors.Is(err, ErrRefreshConflict):
+			return nil, ProtocolError("invalid_request", "concurrent refresh request; retry with current token state")
+		case errors.Is(err, ErrRefreshResultExpired), errors.Is(err, ErrRefreshSuperseded):
+			return nil, ProtocolError("invalid_grant", "refresh result expired or superseded; resume latest state or reauthenticate")
 		}
 		return nil, fmt.Errorf("oidc: refresh failed: %w", err)
 	}
-	if err := f.keys.CheckGeneration(ctx, tenantID, userID, cv); err != nil {
-		return nil, err
-	}
-	return f.issueTokensWithRefresh(domain.WithCredentialVersion(ctx, cv), userID, tenantID, clientID, sid, newToken, pv)
+	return tokens, nil
 }
 
 // TokenResponse 是 /token 端点响应。
@@ -305,11 +329,13 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 	if err != nil {
 		return nil, err
 	}
-	if err := f.refresh.Save(ctx, refreshToken, userID, tenantID, clientID, sessionID,
+	auth := authorizationFromContext(ctx)
+	auth.FamilyID = refreshToken
+	if err := f.refresh.Save(WithRefreshFamily(ctx, refreshToken), refreshToken, userID, tenantID, clientID, sessionID,
 		pv, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
+	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), auth)
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -333,7 +359,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	}
 	access, err := f.keys.Sign(TokenClaims{
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID, Custom: custom, CredentialVersion: cv,
+		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: custom, CredentialVersion: cv,
 		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
 	}, f.accessTTL)
 	if err != nil {
@@ -343,7 +369,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	if contains(strings.Fields(authorization.Scope), "openid") {
 		idToken, err = f.keys.Sign(TokenClaims{
 			Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-			SessionID: sessionID, Nonce: nonce, Purpose: "id", Custom: custom, CredentialVersion: cv,
+			SessionID: sessionID, FamilyID: authorization.FamilyID, Nonce: nonce, Purpose: "id", Custom: custom, CredentialVersion: cv,
 			AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
 		}, f.idTTL)
 		if err != nil {

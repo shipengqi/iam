@@ -184,8 +184,8 @@ func TestResetConsumesTokenChangesPasswordAndRevokes(t *testing.T) {
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("New!Pass456")); err != nil {
 		t.Fatal("password hash not updated")
 	}
-	if got := sink.Steps(); len(got) == 0 || got[0] != platformcred.StepRevokeUser {
-		t.Fatalf("revoke must run through C3 module, steps = %v", got)
+	if got := sink.Steps(); len(got) < 2 || got[0] != platformcred.StepBumpCredentialVersion || got[1] != platformcred.StepRevokeUser {
+		t.Fatalf("account revoke must bump generation then mark user, steps = %v", got)
 	}
 	if err := svc.Reset(ctx, token, "Another!789"); err == nil {
 		t.Fatal("token should be single-use")
@@ -210,7 +210,7 @@ func TestResetRevokeFailureLeavesPasswordUntouched(t *testing.T) {
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("Old!Pass123")); err != nil {
 		t.Fatal("password was changed despite revocation failure")
 	}
-	if got := sink.Steps(); !reflectStepsEqual(got, []string{platformcred.StepRevokeUser}) {
+	if got := sink.Steps(); !reflectStepsEqual(got, []string{platformcred.StepBumpCredentialVersion, platformcred.StepRevokeUser}) {
 		t.Fatalf("must stop after critical failure, steps = %v", got)
 	}
 }

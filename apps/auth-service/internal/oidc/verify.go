@@ -93,6 +93,7 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	_ = tok.Get("org_id", &claims.OrgID)
 	_ = tok.Get("jti", &claims.JTI)
 	_ = tok.Get("sid", &claims.SessionID)
+	_ = tok.Get("fid", &claims.FamilyID)
 	_ = tok.Get("nonce", &claims.Nonce)
 	var custom map[string]any
 	if err := tok.Get("custom", &custom); err == nil {
