@@ -19,7 +19,7 @@
 ## 3. 工作队列、提示队列与失败处置
 
 - RabbitMQ 生产者在发布时声明 `iam.events`、`iam.dlx` 与 `iam:dead`，不依赖消费者先行创建 exchange（M09）。
-- 工作队列 `iam:<topic>:<group>` 为持久队列，带 DLX 参数。消费失败按 `MQ_RETRY_DELAYS_MS` 定义的退避阶梯投递到 `iam:<topic>:retry:<n>`；队列 TTL 到期后通过 DLX 回到原主题。无效消息或重试耗尽进入 `iam:dead`，原投递被 ACK，避免无声 NACK 丢弃（N06）。
+- 工作队列 `iam:<topic>:<group>` 为持久队列。消费失败按 `MQ_RETRY_DELAYS_MS` 定义的退避阶梯由适配器显式投递到 `iam:<topic>:retry:<n>`；该重试队列带 DLX，TTL 到期后回到原主题。无效消息或重试耗尽由适配器显式投递到 `iam:dead`，原投递被 ACK，避免无声 NACK 丢弃（N06）。工作队列本身不依赖不可原地修改的 broker DLX 参数，因而兼容旧队列。
 - Kafka 适配器在单个 partition 内停止拉取下一条，直到当前消息成功或隔离到 `<topic>.dlq` 后才提交当前 offset；后一条消息的成功不会越过前一条失败消息提交（N07）。当前环境没有 Kafka 服务器，验证通过注入 writer/reader 的适配器级测试完成，不冒充真实 Kafka 部署验收。
 - auth 实例的策略失效提示使用 `SubscribeHint`：RabbitMQ 下每个在线实例拥有独立 exclusive/auto-delete 队列 `iam:policy:hint:<instance>`，直接绑定到 `policy` 路由键；其他驱动退化为普通订阅。提示丢失不改变权威判定，下一次主库版本检查仍会重载。
 
