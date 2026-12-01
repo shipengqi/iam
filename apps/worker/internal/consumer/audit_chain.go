@@ -244,7 +244,14 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if AuditHash(prev, event) != row.Hash {
+		hash := AuditHash(prev, event)
+		if hash != row.Hash && len(event.Details) == 0 {
+			// Pre-F2 rows hashed an absent details map as JSON null.
+			legacy := event
+			legacy.Details = nil
+			hash = AuditHash(prev, legacy)
+		}
+		if hash != row.Hash {
 			return "", fmt.Errorf("consumer: audit hash mismatch at sequence %d", row.Sequence)
 		}
 		prev = row.Hash

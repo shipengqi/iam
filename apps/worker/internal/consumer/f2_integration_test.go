@@ -104,8 +104,8 @@ func TestF2AuditChainConcurrencyAndReceipts(t *testing.T) {
 	if err := gdb.Where("tenant_id = ?", tenant).Find(&receipts).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(receipts) != total+1 {
-		t.Fatalf("receipts = %d, want %d", len(receipts), total+1)
+	if len(receipts) != total {
+		t.Fatalf("receipts = %d, want %d (conflict reuses the original receipt)", len(receipts), total)
 	}
 	var conflicts int
 	for _, receipt := range receipts {

@@ -55,6 +55,12 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
 	}
+	// Canonicalise absent details before hashing so a replay can reconstruct
+	// the same node from the metadata projection. Legacy rows with nil details
+	// are accepted by the verifier's compatibility path.
+	if event.Details == nil {
+		event.Details = map[string]any{}
+	}
 	eventID := event.ID
 	if eventID == "" {
 		eventID = envelope.ID
