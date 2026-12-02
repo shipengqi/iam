@@ -31,8 +31,14 @@ services:
       dockerfile: deploy/docker/Dockerfile.admin
     image: iam-test-admin:local
     container_name: iam-test-admin
+    # 管理端同样读取种子文件以补全引导数据；凭据由 root 读取，不落日志。
+    user: "0:0"
     restart: unless-stopped
     env_file: /opt/iam-dev/ecs-test/runtime.env
+    environment:
+      IAM_SEED_FILE: /etc/iam/seed.dev.json
+    volumes:
+      - /opt/iam-dev/config/seed.dev.json:/etc/iam/seed.dev.json:ro
     networks: [iam-dev]
     logging: *default-logging
 

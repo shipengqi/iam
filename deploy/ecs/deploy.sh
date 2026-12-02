@@ -48,6 +48,7 @@ sed -i \
 cat >> "$tmp_env" <<EOF
 AUTH_ADDR=:8080
 ADMIN_ADDR=:8081
+REDIS_ADDR=iam-dev-redis-1:6379
 AUTH_GRPC_LISTEN_ADDR=:18090
 AUTH_GRPC_TARGET=auth-service:18090
 AUTH_ISSUER=https://$PAGES_HOST
