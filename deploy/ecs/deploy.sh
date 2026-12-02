@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 将本地源码同步到 ECS，在 ECS 上构建业务镜像并以 Compose 常驻。
-# 用法：deploy/ecs/deploy.sh
+# 用法：deploy/ecs/deploy.sh [--services <服务列表>] [--only <服务列表>]
 # 配置：默认读取 deploy/ecs/test-env.env，可用 IAM_ECS_CONFIG_FILE 指定其他文件。
 # 换服务器只需复制 test-env.env.example 为 test-env.env 并修改其中值。
 set -euo pipefail
@@ -13,6 +13,75 @@ if [ -f "$CONFIG_FILE" ]; then
   set -a
   . "$CONFIG_FILE"
   set +a
+fi
+
+usage() {
+  cat <<'USAGE'
+用法：deploy/ecs/deploy.sh [--services <服务列表>] [--only <服务列表>]
+
+服务别名：pages-web|pages、auth-service|auth、admin-apiserver|admin、worker、console、proxy。
+多个服务用逗号分隔；不传则为全量发布。也可在 test-env.env 中设置 IAM_ECS_SERVICES。
+部分发布只同步源码并构建/重启指定容器，跳过配置重写、OAuth 登记、迁移和全量 up。
+USAGE
+}
+
+CLI_SERVICES=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --services|--only)
+      [ "$#" -ge 2 ] || { echo "缺少服务列表" >&2; usage >&2; exit 2; }
+      CLI_SERVICES="$2"
+      shift 2
+      ;;
+    --services=*|--only=*)
+      CLI_SERVICES="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "未知参数：$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+SERVICES_INPUT="${CLI_SERVICES:-${IAM_ECS_SERVICES:-}}"
+IAM_ECS_PARTIAL=0
+IAM_ECS_SERVICES_CSV=""
+if [ -n "$SERVICES_INPUT" ]; then
+  IAM_ECS_PARTIAL=1
+  declare -a SELECTED_SERVICES=()
+  seen=" "
+  IFS=',' read -r -a requested <<< "$SERVICES_INPUT"
+  for raw in "${requested[@]}"; do
+    svc="${raw//[[:space:]]/}"
+    [ -n "$svc" ] || continue
+    case "$svc" in
+      pages|pages-web) svc="pages" ;;
+      auth|auth-service) svc="auth-service" ;;
+      admin|admin-apiserver) svc="admin-apiserver" ;;
+      worker|console|proxy) ;;
+      *)
+        echo "不支持的服务：$raw" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+    if [[ "$seen" != *" $svc "* ]]; then
+      seen="$seen$svc "
+      SELECTED_SERVICES+=("$svc")
+    fi
+  done
+  if [ "${#SELECTED_SERVICES[@]}" -eq 0 ]; then
+    echo "服务列表为空" >&2
+    usage >&2
+    exit 2
+  fi
+  IAM_ECS_SERVICES_CSV="$(IFS=,; echo "${SELECTED_SERVICES[*]}")"
 fi
 
 SSH_CONFIG="${IAM_ECS_SSH_CONFIG:-/Users/C5406922/.ssh/iam_ecs_dev.conf}"
@@ -47,9 +116,15 @@ COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
   "mkdir -p '$REMOTE_REPO' && tar -xzf - -C '$REMOTE_REPO'"
 
-echo "[2/3] generating config, registering clients, building and starting stack"
+if [ "$IAM_ECS_PARTIAL" = "1" ]; then
+  echo "[2/3] building and starting selected services: $IAM_ECS_SERVICES_CSV"
+else
+  echo "[2/3] generating config, registering clients, building and starting stack"
+fi
 ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
   "env \
+  IAM_ECS_PARTIAL='$IAM_ECS_PARTIAL' \
+  IAM_ECS_SERVICES_CSV='$IAM_ECS_SERVICES_CSV' \
   IAM_ECS_REMOTE_REPO='$REMOTE_REPO' \
   IAM_ECS_REMOTE_DEPLOY='$REMOTE_DEPLOY' \
   IAM_ECS_CONFIG_ROOT='$CONFIG_ROOT' \
@@ -86,6 +161,8 @@ TENANT="$IAM_ECS_TENANT"
 PAGES_CLIENT_ID="$IAM_ECS_PAGES_CLIENT_ID"
 CONSOLE_CLIENT_ID="$IAM_ECS_CONSOLE_CLIENT_ID"
 MIGRATE="$IAM_ECS_MIGRATE"
+PARTIAL="$IAM_ECS_PARTIAL"
+SERVICES_CSV="$IAM_ECS_SERVICES_CSV"
 
 external_url() {
   if [ "$HTTPS_PORT" = "443" ]; then
@@ -97,6 +174,8 @@ external_url() {
 PAGES_URL="$(external_url "$PAGES_HOST")"
 CONSOLE_URL="$(external_url "$CONSOLE_HOST")"
 
+# 部分发布不重写配置、不登记 OAuth 客户端、不执行迁移。
+if [ "$PARTIAL" != "1" ]; then
 mkdir -p "$REMOTE_DEPLOY/certs"
 
 # 容器内通过可配置的基础设施容器名访问已有服务；凭据沿用远端 0600 配置。
@@ -202,15 +281,24 @@ SQL
 if [ "$MIGRATE" = "1" ]; then
   "$DEV_BIN" migrate
 fi
+fi
 
 export IAM_ECS_DEPLOY="$REMOTE_DEPLOY"
 export IAM_ECS_SEED_FILE="$SEED_FILE"
 export IAM_ECS_NETWORK="$NETWORK"
 export IAM_ECS_HTTPS_PORT="$HTTPS_PORT"
 COMPOSE_FILE="$REMOTE_REPO/deploy/ecs/docker-compose.yml"
-docker compose -f "$COMPOSE_FILE" build
-docker compose -f "$COMPOSE_FILE" up -d --wait --remove-orphans
-docker compose -f "$COMPOSE_FILE" ps
+if [ "$PARTIAL" = "1" ]; then
+  IFS=',' read -r -a TARGET_SERVICES <<< "$SERVICES_CSV"
+  echo "partial build: ${TARGET_SERVICES[*]}"
+  docker compose -f "$COMPOSE_FILE" build "${TARGET_SERVICES[@]}"
+  docker compose -f "$COMPOSE_FILE" up -d --wait --no-deps "${TARGET_SERVICES[@]}"
+  docker compose -f "$COMPOSE_FILE" ps "${TARGET_SERVICES[@]}"
+else
+  docker compose -f "$COMPOSE_FILE" build
+  docker compose -f "$COMPOSE_FILE" up -d --wait --remove-orphans
+  docker compose -f "$COMPOSE_FILE" ps
+fi
 REMOTE
 
 echo "[3/3] smoke test from ECS loopback"
