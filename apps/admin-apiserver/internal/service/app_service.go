@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/domain/oidcpolicy"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
@@ -82,18 +82,9 @@ func invalidApp(message string) error {
 	return response.NewAPIError(response.CodeValidation, message, nil)
 }
 
-// validRedirect 与 C1 oidc.ValidRedirect 规则一致：精确、无通配符/片段、
-// 仅 https 或明确登记的本地回环 http。重复实现是为了不跨服务 internal 包。
-func validRedirect(uri string) bool {
-	u, err := url.Parse(uri)
-	return err == nil && u.IsAbs() && u.Host != "" && u.User == nil && u.Fragment == "" &&
-		!strings.Contains(uri, "*") &&
-		(u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")))
-}
-
-func checkRedirects(label string, values []string) error {
+func checkRedirects(kind oidcpolicy.Kind, label string, values []string) error {
 	for _, value := range values {
-		if !validRedirect(value) {
+		if !oidcpolicy.ValidRedirect(kind, value) {
 			return invalidApp(label + " must be an exact https or loopback URI without wildcard or fragment")
 		}
 	}
@@ -152,15 +143,15 @@ func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
 	if len(out.RedirectURIs) == 0 {
 		return out, invalidApp("at least one redirect_uri is required")
 	}
-	if err := checkRedirects("redirect_uri", out.RedirectURIs); err != nil {
+	if err := checkRedirects(oidcpolicy.Redirect, "redirect_uri", out.RedirectURIs); err != nil {
 		return out, err
 	}
 	out.PostLogoutRedirectURIs = append([]string(nil), in.PostLogoutRedirectURIs...)
-	if err := checkRedirects("post_logout_redirect_uri", out.PostLogoutRedirectURIs); err != nil {
+	if err := checkRedirects(oidcpolicy.PostLogout, "post_logout_redirect_uri", out.PostLogoutRedirectURIs); err != nil {
 		return out, err
 	}
 	out.BackChannelLogoutURI = strings.TrimSpace(in.BackChannelLogoutURI)
-	if len(out.BackChannelLogoutURI) > 2048 || (out.BackChannelLogoutURI != "" && !validRedirect(out.BackChannelLogoutURI)) {
+	if len(out.BackChannelLogoutURI) > 2048 || (out.BackChannelLogoutURI != "" && !oidcpolicy.ValidRedirect(oidcpolicy.BackChannel, out.BackChannelLogoutURI)) {
 		return out, invalidApp("back_channel_logout_uri must be an exact https or loopback URI without wildcard or fragment")
 	}
 	out.BackChannelLogoutSessionRequired = in.BackChannelLogoutSessionRequired

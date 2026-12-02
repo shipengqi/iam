@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -33,9 +34,6 @@ func NewGormMemberRepository(store *db.Store) *GormMemberRepository {
 }
 
 func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, orgID string) (*gorm.DB, error) {
-	if scope.Empty() && !scope.TenantWide {
-		return nil, ErrNotFound
-	}
 	if orgID != "" && !scope.Allows(orgID) {
 		return nil, ErrNotFound
 	}
@@ -47,21 +45,31 @@ func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, or
 	if err != nil {
 		return nil, err
 	}
-	if scope.TenantWide {
-		if orgID != "" {
-			q = q.Joins("JOIN user_orgs m ON m.user_id = users.id AND m.tenant_id = users.tenant_id AND m.ended_at IS NULL AND m.org_id = ?", orgID)
-		}
+	// A tenant-wide listing with no org filter sees every account, including
+	// one without a membership. Any other shape filters through the membership
+	// relation and therefore needs the join here; the predicate owns the rest.
+	if scope.TenantWide && orgID == "" {
 		return q, nil
 	}
-	ids := scope.OrgIDs()
-	if len(ids) == 0 {
-		return nil, ErrNotFound
+	q = q.Joins("JOIN user_orgs m ON m.user_id = users.id AND m.tenant_id = users.tenant_id")
+	q, err = datascope.ScopePredicate(q, scope, "m.org_id", "m")
+	if err != nil {
+		return nil, mapNoRows(err)
 	}
-	q = q.Joins("JOIN user_orgs m ON m.user_id = users.id AND m.tenant_id = users.tenant_id AND m.ended_at IS NULL AND m.org_id IN ?", ids)
 	if orgID != "" {
 		q = q.Where("m.org_id = ?", orgID)
 	}
 	return q, nil
+}
+
+// mapNoRows translates the shared predicate's sentinel into this repository's
+// not-found error. Each method keeps its own empty-result contract, but the
+// decision comes from one predicate.
+func mapNoRows(err error) error {
+	if errors.Is(err, datascope.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (r *GormMemberRepository) ListScoped(ctx context.Context, scope datascope.Scope, orgID string, offset, limit int) ([]domain.User, error) {
@@ -84,8 +92,24 @@ func (r *GormMemberRepository) CountScoped(ctx context.Context, scope datascope.
 	return total, err
 }
 
+// activeMembership is the correlated EXISTS relation used by single-row
+// reads. It shares the scope predicate with the collection joins.
+func activeMembership(ctx context.Context, store *db.Store, scope datascope.Scope) (*gorm.DB, error) {
+	spec, err := db.TenantOf(ctx, "user_orgs")
+	if err != nil {
+		return nil, err
+	}
+	q, err := store.Query(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	q = q.Table("user_orgs").Select("1").
+		Where("user_orgs.user_id = users.id AND user_orgs.tenant_id = users.tenant_id")
+	return datascope.ScopePredicate(q, scope, "user_orgs.org_id", "user_orgs")
+}
+
 func (r *GormMemberRepository) GetScoped(ctx context.Context, scope datascope.Scope, userID string) (*domain.User, error) {
-	if userID == "" || (scope.Empty() && !scope.TenantWide) {
+	if userID == "" {
 		return nil, ErrNotFound
 	}
 	spec, err := db.TenantOf(ctx, "users")
@@ -97,11 +121,11 @@ func (r *GormMemberRepository) GetScoped(ctx context.Context, scope datascope.Sc
 		return nil, err
 	}
 	if !scope.TenantWide {
-		ids := scope.OrgIDs()
-		if len(ids) == 0 {
-			return nil, ErrNotFound
+		active, err := activeMembership(ctx, r.store, scope)
+		if err != nil {
+			return nil, mapNoRows(err)
 		}
-		q = q.Where("EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = users.id AND m.tenant_id = users.tenant_id AND m.ended_at IS NULL AND m.org_id IN ?)", ids)
+		q = q.Where("EXISTS (?)", active)
 	}
 	var u domain.User
 	if err := q.First(&u, "users.id = ?", userID).Error; err != nil {
@@ -125,13 +149,14 @@ func (r *GormMemberRepository) MembershipsInScope(ctx context.Context, scope dat
 		}
 		return nil, err
 	}
-	q = q.Where("user_id = ? AND ended_at IS NULL", userID)
-	if !scope.TenantWide {
-		ids := scope.OrgIDs()
-		if len(ids) == 0 {
+	q = q.Where("user_id = ?", userID)
+	q, err = datascope.ScopePredicate(q, scope, "user_orgs.org_id", "user_orgs")
+	if err != nil {
+		if errors.Is(err, datascope.ErrNoRows) {
+			// A collection read has no single row to 404 on.
 			return []domain.UserOrg{}, nil
 		}
-		q = q.Where("org_id IN ?", ids)
+		return nil, err
 	}
 	var out []domain.UserOrg
 	if err := q.Order("created_at, id").Find(&out).Error; err != nil {
@@ -160,12 +185,14 @@ func (r *GormMemberRepository) RolesInScope(ctx context.Context, scope datascope
 		Select("roles.code AS code").
 		Joins("JOIN roles ON roles.id = role_bindings.role_id AND roles.tenant_id = role_bindings.tenant_id").
 		Where("role_bindings.user_id = ?", userID)
-	if !scope.TenantWide {
-		ids := scope.OrgIDs()
-		if len(ids) == 0 {
+	// EffectiveBindings already constrains the active membership source; there
+	// is no second ended_at rule to add at this call site.
+	q, err = datascope.ScopePredicate(q, scope, "role_bindings.org_id", "")
+	if err != nil {
+		if errors.Is(err, datascope.ErrNoRows) {
 			return []string{}, nil
 		}
-		q = q.Where("role_bindings.org_id IN ?", ids)
+		return nil, err
 	}
 	err = q.Group("roles.code").Order("roles.code").Scan(&rows).Error
 	if err != nil {

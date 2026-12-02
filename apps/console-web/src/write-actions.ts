@@ -3,8 +3,9 @@
 // 执行由 AdminWriteModule 选择 HttpWritePort 或 LocalWritePort 完成。
 
 import type {
-  AppItem, Branding, ConsoleData, Permission, Policies, Provider, RoleBinding, Status, Webhook,
+  AppItem, Branding, ConsoleData, Permission, Policies, Provider, RoleBinding, Webhook,
 } from "./data.ts";
+import { nextStatus } from "./status.ts";
 import type {
   AdminWriteModule, OneTimeCredential, WriteIntent, WriteParams, WriteSpec,
 } from "./write-ports.ts";
@@ -143,7 +144,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     addUser: (input) => run("USER_CREATE", input),
     toggleUserStatus: (id) => {
       const current = data.users.find((user) => user.id === id);
-      const status: Status = current?.status === "active" ? "disabled" : "active";
+      const status = nextStatus(current?.status ?? "disabled");
       run("USER_STATUS", { id, status }, { label: status === "active" ? "启用账号" : "停用账号" });
     },
     removeUser: (id) => run("USER_DELETE", { id }),
@@ -188,7 +189,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     addWebhook: (input) => run("WEBHOOK_CREATE", input),
     toggleWebhook: (id) => {
       const hook = data.webhooks.find((item) => item.id === id);
-      const status: Status = hook?.status === "active" ? "disabled" : "active";
+      const status = nextStatus(hook?.status ?? "disabled");
       run("WEBHOOK_TOGGLE", { id, status });
     },
     removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
@@ -203,7 +204,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     }),
     toggleApp: (id) => {
       const app = data.apps.find((item) => item.id === id);
-      const status: Status = app?.status === "active" ? "disabled" : "active";
+      const status = nextStatus(app?.status ?? "disabled");
       run("APP_TOGGLE", { id, status });
     },
     removeApp: (id) => run("APP_DELETE", { id }),

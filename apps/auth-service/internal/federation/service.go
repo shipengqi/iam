@@ -99,10 +99,6 @@ func (s *Service) List(ctx context.Context, tenantID string) ([]ProviderInfo, er
 	return out, nil
 }
 
-func (s *Service) callbackURL(key string) string {
-	return s.issuer + "/api/v1/federation/" + url.PathEscape(key) + "/callback"
-}
-
 // safeReturnURL 防止开放重定向：只接受站内相对路径或与 AUTH_ISSUER 同源的绝对 URL。
 func (s *Service) safeReturnURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
@@ -130,89 +126,25 @@ func (s *Service) safeReturnURL(raw string) (string, error) {
 }
 
 func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (BeginResult, error) {
-	// 与 Callback / PasswordLogin 同一顺序：准入先于任何 IdP 查询与 state 写入，
-	// 跨区或不可用租户不会拿到可用于发起外部认证的跳转信息。
-	admitted, err := s.sessionIss.Admit(ctx, tenantID)
+	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return BeginResult{}, err
 	}
-	if err := requireSession(admitted); err != nil {
-		return BeginResult{}, err
-	}
-	provider, err := s.providers.Get(ctx, tenantID, key)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	adapter, ok := s.adapters[provider.Type]
-	if !ok {
-		return BeginResult{}, fmt.Errorf("federation: unsupported provider type %q", provider.Type)
-	}
-	cfg, err := domain.ParseIdPConfig(provider.Config)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	safeURL, err := s.safeReturnURL(returnTo)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	state := randomToken(32)
-	stateData := StateData{ProviderKey: key, ReturnURL: safeURL, Purpose: "login", StateID: state}
-	callbackURL := s.callbackURL(key)
-	if provider.Type == "cas" {
-		callbackURL += "?state=" + url.QueryEscape(state)
-	}
-	result, err := adapter.Begin(ctx, provider, cfg, callbackURL, state, &stateData)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	if err := s.states.Save(ctx, tenantID, state, stateData, DefaultStateTTL); err != nil {
-		return BeginResult{}, err
-	}
-	if result.FormFields == nil {
-		result.FormFields = map[string]string{}
-	}
-	result.FormFields["state"] = state
-	return result, nil
+	return resolved.Begin(ctx, tenantID, PurposeLogin, returnTo, LinkPrincipal{})
 }
 
 // Callback 完成协议回调、身份解析与 SSO Session 创建。
-// 准入在触碰 state 之前完成：跨区/不可用租户不会消费掉 state（与其它登录入口同一顺序）。
+// 准入在触碰 state 之前完成：resolve 是五个入口共同的唯一顺序实现。
 func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req *http.Request) (*domain.User, sessionissue.Issued, string, error) {
-	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	ticket, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	if err := requireSession(ticket); err != nil {
-		return nil, sessionissue.Issued{}, "", err
-	}
-	stateData, err := s.states.Take(ctx, tenantID, state)
+	stateData, identity, err := resolved.Authenticate(ctx, tenantID, state, req, PurposeLogin)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	if stateData.ProviderKey != key || stateData.Purpose != "login" {
-		return nil, sessionissue.Issued{}, "", ErrStateInvalid
-	}
-	provider, err := s.providers.Get(ctx, tenantID, key)
-	if err != nil {
-		return nil, sessionissue.Issued{}, "", err
-	}
-	adapter, ok := s.adapters[provider.Type]
-	if !ok {
-		return nil, sessionissue.Issued{}, "", fmt.Errorf("federation: unsupported provider type %q", provider.Type)
-	}
-	cfg, err := domain.ParseIdPConfig(provider.Config)
-	if err != nil {
-		return nil, sessionissue.Issued{}, "", err
-	}
-	callbackURL := s.callbackURL(key)
-	if provider.Type == "cas" {
-		callbackURL += "?state=" + url.QueryEscape(state)
-	}
-	identity, err := adapter.Authenticate(ctx, provider, cfg, callbackURL, req, stateData)
-	if err != nil {
-		return nil, sessionissue.Issued{}, "", err
-	}
-	user, err := s.resolveUser(ctx, tenantID, key, provider.Type, identity, cfg, stateData)
+	user, err := s.resolveUser(ctx, tenantID, key, resolved.provider.Type, identity, resolved.cfg, stateData)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -225,33 +157,15 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 
 // PasswordLogin 用于 LDAP 这类直接提交凭据的 IdP。
 func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request) (*domain.User, sessionissue.Issued, error) {
-	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	ticket, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	if err := requireSession(ticket); err != nil {
-		return nil, sessionissue.Issued{}, err
-	}
-	provider, err := s.providers.Get(ctx, tenantID, key)
+	identity, err := resolved.AuthenticateDirect(ctx, req)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	if provider.Type != "ldap" {
-		return nil, sessionissue.Issued{}, errors.New("federation: provider does not accept password login")
-	}
-	adapter, ok := s.adapters["ldap"]
-	if !ok {
-		return nil, sessionissue.Issued{}, errors.New("federation: ldap adapter not configured")
-	}
-	cfg, err := domain.ParseIdPConfig(provider.Config)
-	if err != nil {
-		return nil, sessionissue.Issued{}, err
-	}
-	identity, err := adapter.Authenticate(ctx, provider, cfg, "", req, StateData{})
-	if err != nil {
-		return nil, sessionissue.Issued{}, err
-	}
-	user, err := s.resolveUser(ctx, tenantID, key, provider.Type, identity, cfg, StateData{})
+	user, err := s.resolveUser(ctx, tenantID, key, resolved.provider.Type, identity, resolved.cfg, StateData{})
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
@@ -290,97 +204,29 @@ func (s *Service) BeginLink(ctx context.Context, tenantID, key, returnTo string,
 	if err := validateLinkPrincipal(principal); err != nil {
 		return BeginResult{}, err
 	}
-	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return BeginResult{}, err
 	}
-	if err := requireSession(ticket); err != nil {
-		return BeginResult{}, err
-	}
-	provider, err := s.providers.Get(ctx, tenantID, key)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	adapter, ok := s.adapters[provider.Type]
-	if !ok {
-		return BeginResult{}, fmt.Errorf("federation: unsupported provider type %q", provider.Type)
-	}
-	cfg, err := domain.ParseIdPConfig(provider.Config)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	safeURL, err := s.safeReturnURL(returnTo)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	state := randomToken(32)
-	stateData := StateData{
-		ProviderKey: key, ReturnURL: safeURL, Purpose: "link",
-		StateID: state, LinkPrincipal: principal,
-	}
-	callbackURL := s.callbackURL(key)
-	if provider.Type == "cas" {
-		callbackURL += "?state=" + url.QueryEscape(state)
-	}
-	result, err := adapter.Begin(ctx, provider, cfg, callbackURL, state, &stateData)
-	if err != nil {
-		return BeginResult{}, err
-	}
-	if err := s.states.Save(ctx, tenantID, state, stateData, DefaultStateTTL); err != nil {
-		return BeginResult{}, err
-	}
-	if result.FormFields == nil {
-		result.FormFields = map[string]string{}
-	}
-	result.FormFields["state"] = state
-	return result, nil
+	return resolved.Begin(ctx, tenantID, PurposeLink, returnTo, principal)
 }
 
 // LinkCallback 只在外部身份独立认证成功后写入绑定，不签发会话。
 // 登录 state 与绑定 state 不通用，避免一次外部登录被当成绑定授权。
 func (s *Service) LinkCallback(ctx context.Context, tenantID, key, state string, req *http.Request) (*domain.User, string, error) {
-	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := requireSession(ticket); err != nil {
-		return nil, "", err
-	}
-	stateData, err := s.states.Take(ctx, tenantID, state)
-	if err != nil {
-		return nil, "", err
-	}
-	if stateData.ProviderKey != key || stateData.Purpose != "link" {
-		return nil, "", ErrStateInvalid
-	}
-	principal := stateData.LinkPrincipal
-	if err := validateLinkPrincipal(principal); err != nil {
-		return nil, "", err
-	}
-	provider, err := s.providers.Get(ctx, tenantID, key)
-	if err != nil {
-		return nil, "", err
-	}
-	adapter, ok := s.adapters[provider.Type]
-	if !ok {
-		return nil, "", fmt.Errorf("federation: unsupported provider type %q", provider.Type)
-	}
-	cfg, err := domain.ParseIdPConfig(provider.Config)
-	if err != nil {
-		return nil, "", err
-	}
-	callbackURL := s.callbackURL(key)
-	if provider.Type == "cas" {
-		callbackURL += "?state=" + url.QueryEscape(state)
-	}
-	identity, err := adapter.Authenticate(ctx, provider, cfg, callbackURL, req, stateData)
+	stateData, identity, err := resolved.Authenticate(ctx, tenantID, state, req, PurposeLink)
 	if err != nil {
 		return nil, "", err
 	}
 	if s.sources == nil {
 		return nil, "", response.NewAPIError(response.CodeStateUnavailable, "identity binding store is not configured", nil)
 	}
-	if err := s.sources.BindSource(ctx, tenantID, principal.UserID, key, provider.Type, identity, cfg, stateData, principal); err != nil {
+	principal := stateData.LinkPrincipal
+	if err := s.sources.BindSource(ctx, tenantID, principal.UserID, key, resolved.provider.Type, identity, resolved.cfg, stateData, principal); err != nil {
 		return nil, "", err
 	}
 	return &domain.User{ID: principal.UserID}, stateData.ReturnURL, nil

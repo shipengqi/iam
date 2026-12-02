@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
@@ -49,8 +50,11 @@ func newOrgStore() *memStore {
 				tOrgRecruit: "/org_root/org_hr/org_recruit",
 			},
 		},
-		hierarchy: map[string]map[string]string{
-			"t_1": {"junior": "manager"},
+		hierarchy: map[string][]rbac.RoleNode{
+			"t_1": {
+				{ID: "junior", Code: "junior", ParentID: "manager", ScopeType: domain.ScopeOrganization},
+				{ID: "manager", Code: "manager", ScopeType: domain.ScopeOrganization},
+			},
 		},
 	}
 }
@@ -180,7 +184,8 @@ func TestInvalidateReloadsOrgBindings(t *testing.T) {
 
 func TestRoleHierarchyCycleTerminates(t *testing.T) {
 	store := newOrgStore()
-	store.hierarchy["t_1"]["manager"] = "junior" // junior <-> manager 环
+	// junior <-> manager 环：Hierarchy 的遍历必须终止。
+	store.hierarchy["t_1"][1].ParentID = "junior"
 	e := rbac.New(store)
 	if !checkOrg(t, e, "u_child", tOrgWest, "/api/v1/orders", "delete") {
 		t.Fatal("cycle must not prevent permission resolution")

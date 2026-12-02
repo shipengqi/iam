@@ -7,6 +7,9 @@ import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBin
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
+import {
+  accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire,
+} from "./status.ts";
 
 type Json = Record<string, unknown>;
 
@@ -107,7 +110,7 @@ function orgView(raw: Json): Org {
     path: text(raw.path),
     memberCount: 0,
     bindingCount: 0,
-    status: text(raw.status) === "disabled" ? "disabled" : "active",
+    status: organizationStatusFromWire(raw.status),
   };
 }
 
@@ -116,8 +119,8 @@ function userView(raw: Json): User {
     id: text(raw.id),
     name: text(raw.display_name) || text(raw.username, "未命名用户"),
     username: text(raw.username),
-    // 后端账号状态是 active/suspended；UI 统一展示 disabled，读回不能把 suspended 误判为 active。
-    status: text(raw.status) === "suspended" || text(raw.status) === "disabled" ? "disabled" : "active",
+    // 账号 wire 的 suspended / 未知值在 mapper 里一次收口为 disabled，绝不读作 active。
+    status: accountStatusFromWire(raw.status),
     orgIds: list(raw.orgs).map((item) => text(item.id)).filter(Boolean),
     phone: text(raw.phone),
     email: text(raw.email),
@@ -135,7 +138,7 @@ function providerView(raw: Json): Provider {
     key: text(raw.key),
     name: text(raw.name, text(raw.key)),
     type: text(raw.type).toUpperCase(),
-    status: text(raw.status) === "disabled" ? "disabled" : "active",
+    status: providerStatusFromWire(raw.status),
     callback: text(config.callback_url) || text(config.redirect_uri),
     lastUsed: "—",
     clientId: text(config.client_id, "—"),
@@ -200,7 +203,7 @@ function appView(raw: Json): AppItem {
     protocol: text(raw.client_type) === "confidential" ? "OIDC" : "OIDC",
     clientId: text(raw.client_id),
     callback: redirects.length ? text(redirects[0]) : "",
-    status: text(raw.status) === "disabled" ? "disabled" : "active",
+    status: clientStatusFromWire(raw.status),
   };
 }
 
@@ -324,7 +327,7 @@ export const api = {
     });
   },
 
-  setUserStatus(id: string, status: string) {
+  setUserStatus(id: string, status: "active" | "suspended") {
     return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
@@ -354,7 +357,7 @@ export const api = {
     return request<null>(`/api/v1/users/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
 
-  updateProvider(key: string, input: { name?: string; config?: Json; status?: string }) {
+  updateProvider(key: string, input: { name?: string; config?: Json; status?: "active" | "disabled" }) {
     return request<Json>(`/api/v1/identity-providers/${encodeURIComponent(key)}`, {
       method: "PUT",
       body: JSON.stringify(input),
@@ -459,7 +462,7 @@ export const api = {
 
   createApp(input: {
     name: string; clientID: string; clientType?: string; tokenEndpointAuthMethod?: string;
-    redirectURIs: string[]; status?: string;
+    redirectURIs: string[]; status?: "active" | "disabled";
   }): Promise<{ app: Json; client_secret?: string }> {
     return request<{ app: Json; client_secret?: string }>("/api/v1/apps", {
       method: "POST",
@@ -474,7 +477,7 @@ export const api = {
     });
   },
 
-  updateApp(id: string, patch: { status?: string; name?: string }): Promise<Json> {
+  updateApp(id: string, patch: { status?: "active" | "disabled"; name?: string }): Promise<Json> {
     return request<Json>(`/api/v1/apps/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),

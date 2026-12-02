@@ -11,6 +11,9 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test src/*.test.ts"
   },
+  "dependencies": {
+    "@iam/ui": "workspace:*"
+  },
   "devDependencies": {
     "typescript": "^7.0.0"
   }

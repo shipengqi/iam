@@ -4,6 +4,7 @@
 
 import type { api } from "./api.ts";
 import type { HttpWritePort, WriteSpec } from "./write-ports.ts";
+import { accountStatusToWire, clientStatusToWire } from "./status.ts";
 
 /**
  * 只取 live 意图真正用到的原语；每个签名来自唯一的 api 模块，
@@ -49,8 +50,8 @@ export function createHttpWritePort(
             orgIds: spec.params.orgIds,
           });
         case "USER_STATUS":
-          // 账号领域状态是 active/suspended；disabled 只是 UI 词汇。
-          return api.setUserStatus(spec.params.id, spec.params.status === "disabled" ? "suspended" : "active");
+          // 账号领域状态是 active/suspended；翻译只由共享 mapper 完成。
+          return api.setUserStatus(spec.params.id, accountStatusToWire(spec.params.status));
         case "USER_DELETE":
           return api.deleteUser(spec.params.id);
         case "USER_PASSWORD_RESET":
@@ -106,10 +107,10 @@ export function createHttpWritePort(
             clientType: spec.params.clientType ?? "public",
             tokenEndpointAuthMethod: spec.params.tokenEndpointAuthMethod ?? "none",
             redirectURIs: spec.params.redirectURIs?.length ? spec.params.redirectURIs : [spec.params.callback],
-            ...(spec.params.status ? { status: spec.params.status === "disabled" ? "disabled" : "active" } : {}),
+            ...(spec.params.status ? { status: clientStatusToWire(spec.params.status) } : {}),
           });
         case "APP_TOGGLE":
-          return api.updateApp(spec.params.id, { status: spec.params.status === "active" ? "active" : "disabled" });
+          return api.updateApp(spec.params.id, { status: clientStatusToWire(spec.params.status) });
         case "APP_DELETE":
           return api.deleteApp(spec.params.id);
         default:

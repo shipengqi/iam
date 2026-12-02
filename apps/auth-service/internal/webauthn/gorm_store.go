@@ -65,7 +65,7 @@ func (s *GormCredentialStore) Save(ctx context.Context, tenantID, userID string,
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", userID).Error; err != nil {
 			return err
 		}
-		if user.Status != domain.AccountActive {
+		if !user.CanAuthenticate() {
 			return ErrUserDisabled
 		}
 		a := domain.Authenticator{ID: aid, TenantID: tenantID, UserID: userID, Kind: "webauthn", Status: domain.AuthenticatorActive, CreatedAt: now, ConfirmedAt: &now}

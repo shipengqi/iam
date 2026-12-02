@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { CollectionErrors, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useCollections, useConsole, useOrgDirectory } from "./store";
 import { overviewMetrics } from "./origins.ts";
+import { statusLabel } from "./status.ts";
 
 export function OverviewPage() {
   const { data, connected, origins, setPage, notify } = useConsole();
@@ -167,7 +168,11 @@ export function UsersPage() {
           <div className="toolbar">
             <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索姓名或邮箱" aria-label="搜索用户" />
             <div className="segmented" role="group" aria-label="状态筛选">
-              {[["all", "全部"], ["active", "正常"], ["disabled", "已停用"]].map(([value, label]) => (
+              {[
+                ["all", "全部"],
+                ["active", statusLabel("active")],
+                ["disabled", statusLabel("disabled")],
+              ].map(([value, label]) => (
                 <button key={value} className={status === value ? "active" : ""} onClick={() => setStatus(value)}>{label}</button>
               ))}
             </div>
@@ -186,7 +191,7 @@ export function UsersPage() {
                   tabIndex={0}
                 >
                   <span>{user.name} <span className="mono small">{user.id}</span></span>
-                  <span><Status value={user.status} labels={{ active: "正常", disabled: "已停用" }} /></span>
+                  <span><Status value={user.status} /></span>
                   <span className="subtle">{user.orgIds.map(orgName).join(" / ") || "—"}</span>
                   <span className="mono small right">{user.lastLogin ?? "—"}</span>
                 </div>

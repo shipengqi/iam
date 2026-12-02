@@ -4,8 +4,6 @@ package outbox
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,13 +38,19 @@ func (w *Writer) Publish(ctx context.Context, topic string, event mq.Event) erro
 	if w == nil || w.store == nil {
 		return errors.New("outbox: writer is not configured")
 	}
-	if topic == "" || event.TenantID == "" || event.ID == "" {
+	if topic == "" {
 		return ErrInvalidEvent
 	}
-	if event.OccurredAt.IsZero() {
-		event.OccurredAt = time.Now().UTC()
+	// The writer is a durable producer: the caller supplies the event ID and
+	// NewEvent owns field validation plus the single UTC normalization.
+	envelope, err := mq.NewEvent(mq.EventSpec{
+		ID: event.ID, Type: event.Type, TenantID: event.TenantID, Version: event.Version,
+		Payload: event.Payload, OccurredAt: event.OccurredAt, Durable: true,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidEvent, err)
 	}
-	body, err := json.Marshal(event)
+	body, err := json.Marshal(envelope)
 	if err != nil {
 		return err
 	}
@@ -59,7 +63,7 @@ func (w *Writer) Publish(ctx context.Context, topic string, event mq.Event) erro
 		}
 		now := time.Now().UTC()
 		return q.Create(&uow.Outbox{
-			ID: event.ID, TenantID: event.TenantID, Topic: topic,
+			ID: envelope.ID, TenantID: envelope.TenantID, Topic: topic,
 			EventJSON: string(body), CreatedAt: now, AvailableAt: now,
 		}).Error
 	})
@@ -112,7 +116,14 @@ type Outcome struct {
 
 func NewRelay(store *db.Store, publisher Publisher, owner string) *Relay {
 	if owner == "" {
-		owner = newID()
+		id, err := mq.NewID()
+		if err != nil {
+			// A lease label is not an event ID; keep the relay usable if the
+			// random source fails instead of refusing to start.
+			owner = fmt.Sprintf("relay_%d", time.Now().UnixNano())
+		} else {
+			owner = id
+		}
 	}
 	return &Relay{
 		store: store, publisher: publisher, owner: owner,
@@ -341,12 +352,4 @@ func (r *Relay) Stats(ctx context.Context) (pending, published, dead int64, err 
 		return deadQ.Count(&dead).Error
 	})
 	return
-}
-
-func newID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("relay_%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b[:])
 }

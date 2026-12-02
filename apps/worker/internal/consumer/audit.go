@@ -3,7 +3,6 @@ package consumer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -39,23 +38,9 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 		event.OccurredAt = time.Now().UTC()
 	}
 	codec := AuditCodec{}
-	eventID := event.ID
-	if eventID == "" {
-		eventID = envelope.ID
-	}
-	if eventID == "" {
-		// Legacy callers may omit the envelope ID; derive a stable one before
-		// hashing so retries carry the same audit id.
-		eventID = codec.Hash("", event)
-	}
-	event.ID = eventID
-	fingerprint, err := EventFingerprint(envelope)
-	if err != nil {
-		return err
-	}
 
 	var conflict bool
-	err = withSystemDB(ctx, s.store, "audit chain lock, row, head and receipt", func(q *gorm.DB) error {
+	err := withSystemDB(ctx, s.store, "audit chain lock, row, head and receipt", func(q *gorm.DB) error {
 		if err := lockTenant(q, event.TenantID); err != nil {
 			return err
 		}
@@ -63,20 +48,21 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 		if err != nil {
 			return err
 		}
-		var receipt ConsumerReceipt
-		err = q.First(&receipt, "event_id = ?", eventID).Error
-		if err == nil {
-			if receipt.Status == ReceiptConflict || receipt.PayloadHash != fingerprint {
-				if err := storeConflict(q, receipt, "same event ID with different content"); err != nil {
-					return err
-				}
-				conflict = true
-				return nil
-			}
-			return nil // already committed with the same content
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		// One claim module owns the ID fallback, three-state decision and
+		// conflict receipt. This adapter keeps only its post-commit hook.
+		claim, err := ClaimEvent(ctx, gormClaimStore{q}, Claim{
+			Envelope: envelope, Topic: "audit", Status: ReceiptAudited,
+		})
+		if err != nil {
 			return err
+		}
+		if claim.State == ClaimConflict {
+			conflict = true
+			return nil
+		}
+		event.ID = claim.EventID
+		if claim.State == ClaimDuplicate {
+			return nil // already committed with the same content
 		}
 
 		sequence := head.Sequence + 1
@@ -91,15 +77,8 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 		if err := q.Create(&row).Error; err != nil {
 			return err
 		}
-		if err := q.Model(&AuditChainHead{}).Where("tenant_id = ?", event.TenantID).Updates(map[string]any{
+		return q.Model(&AuditChainHead{}).Where("tenant_id = ?", event.TenantID).Updates(map[string]any{
 			"sequence": sequence, "head_hash": hash, "updated_at": now,
-		}).Error; err != nil {
-			return err
-		}
-		return q.Create(&ConsumerReceipt{
-			EventID: eventID, TenantID: event.TenantID, Topic: "audit",
-			EventType: envelope.Type, PayloadHash: fingerprint,
-			Status: ReceiptAudited, CreatedAt: now, CompletedAt: &now,
 		}).Error
 	})
 	if err != nil {

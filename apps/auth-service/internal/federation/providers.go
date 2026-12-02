@@ -39,11 +39,20 @@ type BeginResult struct {
 }
 
 // Provider 是各外部身份协议的统一适配器。
+//
+// CallbackURL 由适配器自己拥有：只有 CAS 需要把 state 挂到回调 URL 上，
+// 因此除 CAS 外的适配器统一使用 plainCallback，调用方不再重复这一协议细节。
 type Provider interface {
 	Type() string
+	CallbackURL(base, state string) string
 	Begin(ctx context.Context, provider *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL, state string, stateData *StateData) (BeginResult, error)
 	Authenticate(ctx context.Context, provider *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL string, req *http.Request, stateData StateData) (*domain.FederatedIdentity, error)
 }
+
+// plainCallback 是绝大多数协议的回调 URL 策略：base 即最终 URL。
+type plainCallback struct{}
+
+func (plainCallback) CallbackURL(base, _ string) string { return base }
 
 func randomToken(bytes int) string {
 	buf := make([]byte, bytes)
@@ -92,7 +101,7 @@ func groupsClaim(claims map[string]any, key string) []string {
 }
 
 // OIDCProvider 支持标准 OIDC 社交 IdP（Google、企业微信、Keycloak 等）。
-type OIDCProvider struct{}
+type OIDCProvider struct{ plainCallback }
 
 func (OIDCProvider) Type() string { return "oidc" }
 
@@ -170,7 +179,7 @@ func stringMap(claims map[string]any) map[string]string {
 }
 
 // GitHubProvider 是 GitHub OAuth2 登录（基于 golang.org/x/oauth2）。
-type GitHubProvider struct{}
+type GitHubProvider struct{ plainCallback }
 
 func (GitHubProvider) Type() string { return "github" }
 
@@ -278,6 +287,12 @@ type CASProvider struct{}
 
 func (CASProvider) Type() string { return "cas" }
 
+// CallbackURL 保留 CAS 的 ?state= 约定：发起和校验 service 参数必须一致。
+// 这是该 quirk 唯一的实现点，不再散落在五个入口里。
+func (CASProvider) CallbackURL(base, state string) string {
+	return base + "?state=" + url.QueryEscape(state)
+}
+
 func (p CASProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL, state string, _ *StateData) (BeginResult, error) {
 	if cfg.CAS == nil || cfg.CAS.BaseURL == "" {
 		return BeginResult{}, errors.New("federation: cas base_url is required")
@@ -348,7 +363,7 @@ func (p CASProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvide
 }
 
 // LDAPProvider 通过 Bind 验证账号密码，再读取属性生成联邦身份。
-type LDAPProvider struct{}
+type LDAPProvider struct{ plainCallback }
 
 func (LDAPProvider) Type() string { return "ldap" }
 
@@ -425,6 +440,7 @@ func (p LDAPProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvid
 
 // SAMLProvider 是 SAML 2.0 Service Provider（支持 Redirect 绑定发起与 POST ACS 响应）。
 type SAMLProvider struct {
+	plainCallback
 	key  *rsa.PrivateKey
 	cert *x509.Certificate
 }

@@ -221,6 +221,13 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 	for _, target := range targets {
 		byKey[target.TargetKey] = target
 	}
+	// One ID fallback for every consumer: hand-built events without an ID
+	// still reach the same receipt as the claim module.
+	eventID, err := ClaimID(event)
+	if err != nil {
+		return err
+	}
+	event.ID = eventID
 	due, err := d.Deliveries.Plan(ctx, event, targets)
 	if err != nil {
 		if errors.Is(err, ErrReceiptConflict) {
@@ -228,7 +235,7 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 		}
 		return err
 	}
-	if len(due) == 0 && event.ID != "" {
+	if len(due) == 0 {
 		pending, err := d.Deliveries.Pending(ctx, event.TenantID, event.ID)
 		if err != nil {
 			return err

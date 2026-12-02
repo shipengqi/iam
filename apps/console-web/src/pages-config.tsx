@@ -78,7 +78,7 @@ export function BrandingPage() {
         <div className="preview-pane">
           <div className="subtle" style={{ marginBottom: 12 }}>登录页预览</div>
           <div className="login-preview">
-            <div className="login-mark" style={{ background: draft.gradient }} />
+            <div className="login-mark" style={{ background: draft.primaryColor }} />
             <div className="login-title">{draft.productName}</div>
             <div className="subtle" style={{ marginBottom: 16 }}>登录以继续</div>
             <div className="login-field">邮箱</div>
@@ -90,8 +90,8 @@ export function BrandingPage() {
             <div className="panel-body">
               <label className="field-row"><span>产品名称</span><input value={draft.productName} onChange={(event) => set({ productName: event.target.value })} /></label>
               <label className="field-row"><span>版权文案</span><input value={draft.copyright} onChange={(event) => set({ copyright: event.target.value })} /></label>
-              <label className="field-row"><span>渐变末端色</span><span className="head-actions"><span className="mono">{draft.gradient.toUpperCase()}</span><input type="color" value={draft.gradient} onChange={(event) => set({ gradient: event.target.value })} aria-label="渐变末端色" /></span></label>
-              <div className="field-row"><span>Logo</span><span className="head-actions"><span className="mono small">{draft.logo}</span><button className="btn small" onClick={() => notify("Logo 上传接口待后端补齐", "info")}>更换</button></span></div>
+              <label className="field-row"><span>品牌主色</span><span className="head-actions"><span className="mono">{draft.primaryColor.toUpperCase()}</span><input type="color" value={draft.primaryColor} onChange={(event) => set({ primaryColor: event.target.value })} aria-label="品牌主色" /></span></label>
+              <div className="field-row"><span>Logo</span><span className="head-actions"><span className="mono small">{draft.logoUrl || "—"}</span><button className="btn small" onClick={() => notify("Logo 上传接口待后端补齐", "info")}>更换</button></span></div>
             </div>
           </Panel>
           <p className="hint">品牌草稿与发布当前为本地演示状态；公开读取端点已存在，写入端点待后端补齐。</p>
@@ -186,7 +186,7 @@ export function AuditPage() {
         {filtered.map((event) => (
           <div className="row c5d" key={event.id}>
             <span className="mono">{event.at}</span><span>{event.event}</span><span>{event.actor}</span>
-            <span className="mono small">{event.ip}</span><span><Status value={event.result} labels={{ success: "成功", failure: "失败" }} /></span>
+            <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
           </div>
         ))}
         {!filtered.length ? <EmptyState title="没有匹配的审计事件" description="调整筛选条件后再试。" /> : null}

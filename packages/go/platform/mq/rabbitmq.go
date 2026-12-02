@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
@@ -82,7 +81,6 @@ func RetryDelaysFromEnv() []time.Duration {
 type RabbitMQQueue struct {
 	ch      RabbitChannel
 	conn    io.Closer
-	seq     atomic.Uint64
 	mu      sync.Mutex
 	closing bool
 
@@ -173,9 +171,8 @@ func (q *RabbitMQQueue) Publish(ctx context.Context, topic string, event Event) 
 	if err := q.ensureExchange(); err != nil {
 		return err
 	}
-	if event.ID == "" {
-		event.ID = fmt.Sprintf("evt_%d", q.seq.Add(1))
-	}
+	// Identity and time belong to the envelope produced by NewEvent; the
+	// transport only maps them onto AMQP fields.
 	body, err := json.Marshal(event)
 	if err != nil {
 		return err

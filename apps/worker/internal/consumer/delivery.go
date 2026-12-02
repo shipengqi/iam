@@ -36,57 +36,34 @@ func (s *DeliveryStore) Plan(ctx context.Context, event mq.Event, targets []Deli
 	if event.TenantID == "" || event.Type == "" {
 		return nil, errors.New("consumer: delivery event tenant/type required")
 	}
-	fingerprint, err := EventFingerprint(event)
-	if err != nil {
-		return nil, err
-	}
-	eventID := event.ID
-	if eventID == "" {
-		eventID = "evt_" + fingerprint
-		event.ID = eventID
-		fingerprint, err = EventFingerprint(event)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	var conflict bool
-	err = withSystemDB(ctx, s.store, "delivery receipt and independent targets", func(q *gorm.DB) error {
+	err := withSystemDB(ctx, s.store, "delivery receipt and independent targets", func(q *gorm.DB) error {
 		if err := lockTenant(q, event.TenantID); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		var receipt ConsumerReceipt
-		err := q.First(&receipt, "event_id = ?", eventID).Error
-		switch {
-		case err == nil:
-			if receipt.Status == ReceiptConflict || receipt.PayloadHash != fingerprint {
-				if err := storeConflict(q, receipt, "same event ID with different content"); err != nil {
-					return err
-				}
-				conflict = true
-				return nil
-			}
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			receipt = ConsumerReceipt{
-				EventID: eventID, TenantID: event.TenantID, Topic: event.Type,
-				EventType: event.Type, PayloadHash: fingerprint,
-				Status: ReceiptDelivering, CreatedAt: now,
-			}
-			if err := q.Create(&receipt).Error; err != nil {
-				return err
-			}
-		default:
+		// The same claim module as the audit consumer decides replay vs
+		// conflict and writes the conflict receipt; delivery keeps only its
+		// independent-target hook below.
+		claim, err := ClaimEvent(ctx, gormClaimStore{q}, Claim{
+			Envelope: event, Topic: event.Type, Status: ReceiptDelivering,
+		})
+		if err != nil {
 			return err
 		}
+		if claim.State == ClaimConflict {
+			conflict = true
+			return nil
+		}
+		event.ID = claim.EventID
+		now := time.Now().UTC()
 
 		for _, target := range targets {
 			if target.Kind == "" || target.TargetKey == "" {
 				return errors.New("consumer: delivery target kind/key required")
 			}
 			row := DeliveryRecord{
-				ID:       deliveryRecordID(event.TenantID, eventID, target),
-				TenantID: event.TenantID, EventID: eventID,
+				ID:       deliveryRecordID(event.TenantID, event.ID, target),
+				TenantID: event.TenantID, EventID: event.ID,
 				Kind: target.Kind, TargetKey: target.TargetKey, Target: target.Target,
 				Status: DeliveryPending, NextAttemptAt: now,
 				CreatedAt: now, UpdatedAt: now,
@@ -95,7 +72,7 @@ func (s *DeliveryStore) Plan(ctx context.Context, event mq.Event, targets []Deli
 				return err
 			}
 		}
-		return q.Where("event_id = ? AND status <> ? AND next_attempt_at <= ?", eventID, DeliverySucceeded, now).
+		return q.Where("event_id = ? AND status <> ? AND next_attempt_at <= ?", event.ID, DeliverySucceeded, now).
 			Order("id").Find(&due).Error
 	})
 	if err != nil {

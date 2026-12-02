@@ -67,7 +67,7 @@ type PolicyView struct {
 	Policies      []Policy
 	Bindings      []RoleBinding
 	OrgPaths      map[string]string
-	RoleHierarchy map[string]string
+	RoleHierarchy *RoleHierarchy
 	ABACPolicies  []ABACPolicy
 }
 
@@ -84,10 +84,10 @@ type OrgTreeStore interface {
 	LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error)
 }
 
-// RoleHierarchyStore 提供角色继承关系：map[子角色]父角色。
-// key/value 均为角色名（与 Policy.Role / RoleBinding.Role 一致）。
+// RoleHierarchyStore 提供已由 RoleHierarchy 校验的继承图。兼容性、祖先
+// 遍历与环都由同一个模块判定，store 不再自行过滤。
 type RoleHierarchyStore interface {
-	LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error)
+	LoadRoleHierarchy(ctx context.Context, tenantID string) (*RoleHierarchy, error)
 }
 
 // tenantSnapshot 一个租户的策略快照；按组织作用域分别构建 Casbin 实例。
@@ -95,7 +95,7 @@ type tenantSnapshot struct {
 	policies      []Policy
 	bindings      []RoleBinding
 	orgPaths      map[string]string
-	roleHierarchy map[string]string
+	roleHierarchy *RoleHierarchy
 	abacPolicies  []ABACPolicy
 	loadedAt      time.Time
 	version       int64
@@ -167,7 +167,7 @@ func (e *Enforcer) loadView(ctx context.Context, tenantID string) (PolicyView, e
 			return PolicyView{}, err
 		}
 	}
-	hierarchy := map[string]string{}
+	var hierarchy *RoleHierarchy
 	if rs, ok := e.store.(RoleHierarchyStore); ok {
 		hierarchy, err = rs.LoadRoleHierarchy(ctx, tenantID)
 		if err != nil {
@@ -218,7 +218,11 @@ func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSna
 				continue
 			}
 		}
-		snap = &tenantSnapshot{policies: view.Policies, bindings: view.Bindings, orgPaths: view.OrgPaths, roleHierarchy: view.RoleHierarchy, abacPolicies: view.ABACPolicies, version: view.Version, loadedAt: time.Now(), enforcers: map[string]*casbin.Enforcer{}}
+		hierarchy := view.RoleHierarchy
+		if hierarchy == nil {
+			hierarchy = NewRoleHierarchy(nil)
+		}
+		snap = &tenantSnapshot{policies: view.Policies, bindings: view.Bindings, orgPaths: view.OrgPaths, roleHierarchy: hierarchy, abacPolicies: view.ABACPolicies, version: view.Version, loadedAt: time.Now(), enforcers: map[string]*casbin.Enforcer{}}
 		for _, binding := range view.Bindings {
 			if binding.ExpiresAt != nil && (snap.validUntil.IsZero() || binding.ExpiresAt.Before(snap.validUntil)) {
 				snap.validUntil = *binding.ExpiresAt
@@ -274,10 +278,12 @@ func (e *Enforcer) enforcerForSnapshot(snap *tenantSnapshot, tenantID, orgID str
 		_, _ = en.AddPolicy(tenantID+":"+p.Role, p.Resource, p.Action)
 	}
 
-	// 角色继承：子角色 -> 父角色，Casbin 的 g(r.sub, p.sub) 会让用户经子角色获得父角色权限。
-	// 带 visited 集合防止脏数据成环导致死循环。
-	for child, parent := range snap.roleHierarchy {
-		addRoleInheritance(en, tenantID, child, parent, snap.roleHierarchy)
+	// 角色继承：只走 RoleHierarchy 认可的兼容边。不兼容的边和环在这里
+	// 都被拒绝，enforcer 不再自行判断作用域或处理脏数据。
+	for _, child := range snap.roleHierarchy.Roles() {
+		for _, ancestor := range snap.roleHierarchy.Ancestors(child) {
+			_, _ = en.AddGroupingPolicy(tenantID+":"+child, tenantID+":"+ancestor)
+		}
 	}
 
 	for _, b := range snap.bindings {
@@ -318,18 +324,6 @@ func bindingApplies(b RoleBinding, scopeOrgID string, orgPaths map[string]string
 		return false // 无物化路径时无法证明祖先关系，fail closed
 	}
 	return domain.IsSelfOrDescendant(scopePath, bindingPath)
-}
-
-func addRoleInheritance(en *casbin.Enforcer, tenantID, child, parent string, hierarchy map[string]string) {
-	visited := map[string]bool{child: true}
-	from, current := child, parent
-	for current != "" && !visited[current] {
-		visited[current] = true
-		// from 继承 current 的权限（Casbin g(from, current)）。
-		_, _ = en.AddGroupingPolicy(tenantID+":"+from, tenantID+":"+current)
-		from = current
-		current = hierarchy[from]
-	}
 }
 
 // Invalidate 策略变更时清除租户的所有组织作用域缓存。

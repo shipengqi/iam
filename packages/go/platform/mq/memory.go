@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // MemoryQueue 是进程内 Queue 实现，供本地开发与单进程测试使用。
@@ -15,7 +14,6 @@ type MemoryQueue struct {
 	subs   map[string][]*memorySubscription
 	closed bool
 	buffer int
-	nextID atomic.Uint64
 }
 
 type memorySubscription struct {
@@ -39,9 +37,8 @@ func (q *MemoryQueue) Publish(_ context.Context, topic string, event Event) erro
 	if q.closed {
 		return fmt.Errorf("mq: memory queue closed")
 	}
-	if event.ID == "" {
-		event.ID = fmt.Sprintf("evt_%d", q.nextID.Add(1))
-	}
+	// The envelope owns identity and time. This adapter never generates IDs:
+	// a process-local counter would recycle them after a restart (ADR-0011).
 	dropped := 0
 	prefix := topic + "\x00"
 	for key, subs := range q.subs {

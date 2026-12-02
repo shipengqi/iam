@@ -155,7 +155,7 @@ func (s *GormSource) LoadOrgPaths(ctx context.Context, tenantID string) (map[str
 	return paths, nil
 }
 
-func (s *GormSource) LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error) {
+func (s *GormSource) LoadRoleHierarchy(ctx context.Context, tenantID string) (*iamrbac.RoleHierarchy, error) {
 	if err := s.checkTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -167,20 +167,16 @@ func (s *GormSource) LoadRoleHierarchy(ctx context.Context, tenantID string) (ma
 	if err := scoped.Select("id, code, parent_id, scope_type, org_id").Find(&roles).Error; err != nil {
 		return nil, err
 	}
-	roleByID := make(map[string]domain.Role, len(roles))
+	// Adapter only: hand the current role rows to RoleHierarchy, which owns
+	// compatibility, ancestor traversal and cycle handling.
+	nodes := make([]iamrbac.RoleNode, 0, len(roles))
 	for _, role := range roles {
-		roleByID[role.ID] = role
+		nodes = append(nodes, iamrbac.RoleNode{
+			ID: role.ID, Code: role.Code, ParentID: role.ParentID,
+			ScopeType: role.ScopeType, OrgID: role.OrgID,
+		})
 	}
-	hierarchy := map[string]string{}
-	for _, role := range roles {
-		if role.ParentID == "" {
-			continue
-		}
-		if parent, ok := roleByID[role.ParentID]; ok && parent.ScopeType == role.ScopeType && (parent.OrgID == "" || parent.OrgID == role.OrgID) {
-			hierarchy[role.Code] = parent.Code
-		}
-	}
-	return hierarchy, nil
+	return iamrbac.NewRoleHierarchy(nodes), nil
 }
 
 func (s *GormSource) LoadABACPolicies(ctx context.Context, tenantID string) ([]iamrbac.ABACPolicy, error) {

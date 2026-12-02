@@ -44,11 +44,15 @@ func NewAuditor(queue Publisher) *Auditor {
 
 // Record 记录审计事件。队列未配置时仅丢弃（开发环境）。
 func (a *Auditor) Record(ctx context.Context, event AuditEvent) error {
-	if event.ID == "" {
-		event.ID = fmt.Sprintf("audit_%d", time.Now().UnixNano())
+	// The audit fact's ID belongs to its producer: retries and Flush must
+	// reuse it so the worker's receipt dedupe (ADR-0011) stays meaningful.
+	if a.queue != nil && event.ID == "" {
+		return fmt.Errorf("notify: audit event ID required for durable publish")
 	}
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
+	} else {
+		event.OccurredAt = event.OccurredAt.UTC()
 	}
 	if a.queue == nil {
 		return nil
@@ -57,9 +61,12 @@ func (a *Auditor) Record(ctx context.Context, event AuditEvent) error {
 	if err != nil {
 		return err
 	}
-	wrapped := mq.Event{
+	wrapped, err := mq.NewEvent(mq.EventSpec{
 		ID: event.ID, Type: mq.EventAuditLogged, TenantID: event.TenantID,
-		Payload: payload, OccurredAt: event.OccurredAt,
+		Payload: payload, OccurredAt: event.OccurredAt, Durable: true,
+	})
+	if err != nil {
+		return err
 	}
 	if err := a.queue.Publish(ctx, "audit", wrapped); err != nil {
 		// 投递失败缓冲，由后台 Flush 重试
@@ -84,10 +91,18 @@ func (a *Auditor) Flush(ctx context.Context) int {
 	sent := 0
 	remaining := make([]AuditEvent, 0)
 	for _, event := range pending {
-		payload, _ := json.Marshal(event)
-		wrapped := mq.Event{
+		payload, err := json.Marshal(event)
+		if err != nil {
+			remaining = append(remaining, event)
+			continue
+		}
+		wrapped, err := mq.NewEvent(mq.EventSpec{
 			ID: event.ID, Type: mq.EventAuditLogged, TenantID: event.TenantID,
-			Payload: payload, OccurredAt: event.OccurredAt,
+			Payload: payload, OccurredAt: event.OccurredAt, Durable: true,
+		})
+		if err != nil {
+			remaining = append(remaining, event)
+			continue
 		}
 		if err := a.queue.Publish(ctx, "audit", wrapped); err != nil {
 			remaining = append(remaining, event)

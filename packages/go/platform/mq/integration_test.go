@@ -30,7 +30,11 @@ func TestRabbitMQIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Publish(ctx, "iam.integration", mq.Event{Type: "integration.check", TenantID: "t_1"}); err != nil {
+	event, err := mq.NewEvent(mq.EventSpec{Type: "integration.check", TenantID: "t_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Publish(ctx, "iam.integration", event); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -64,7 +68,11 @@ func TestKafkaIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Publish(ctx, "iam.integration", mq.Event{Type: "integration.check", TenantID: "t_1"}); err != nil {
+	event, err := mq.NewEvent(mq.EventSpec{Type: "integration.check", TenantID: "t_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Publish(ctx, "iam.integration", event); err != nil {
 		t.Fatal(err)
 	}
 	select {

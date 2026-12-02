@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import type { BrandTheme, ResolvedTheme } from "@iam/ui";
+import type { Branding, ResolvedTheme } from "@iam/ui";
 import { useI18n, type Locale } from "../i18n";
 
 interface BrandShellProps {
-  brand: BrandTheme;
+  brand: Branding;
   resolved: ResolvedTheme;
   onToggleTheme: () => void;
   children: ReactNode;

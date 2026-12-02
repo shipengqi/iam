@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -17,7 +18,7 @@ func TestAuditorRecord(t *testing.T) {
 	ctx := context.Background()
 
 	err := a.Record(ctx, notify.AuditEvent{
-		TenantID: "t_1", ActorID: "u1", Action: "login", Resource: "auth", Outcome: "success",
+		ID: "audit_1", TenantID: "t_1", ActorID: "u1", Action: "login", Resource: "auth", Outcome: "success",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +38,9 @@ func TestAuditorRecord(t *testing.T) {
 	if audit.ID == "" || audit.OccurredAt.IsZero() {
 		t.Fatal("id/timestamp not populated")
 	}
+	if ev.ID != audit.ID || ev.OccurredAt.IsZero() || ev.OccurredAt.Location() != time.UTC {
+		t.Fatalf("published envelope = %+v", ev)
+	}
 }
 
 func TestAuditorBuffersOnFailure(t *testing.T) {
@@ -45,7 +49,7 @@ func TestAuditorBuffersOnFailure(t *testing.T) {
 	a := notify.NewAuditor(queue)
 	ctx := context.Background()
 
-	_ = a.Record(ctx, notify.AuditEvent{TenantID: "t_1", Action: "login"})
+	_ = a.Record(ctx, notify.AuditEvent{ID: "audit_retry", TenantID: "t_1", Action: "login"})
 	if a.Pending() != 1 {
 		t.Fatalf("pending = %d", a.Pending())
 	}
@@ -54,6 +58,9 @@ func TestAuditorBuffersOnFailure(t *testing.T) {
 	sent := a.Flush(ctx)
 	if sent != 1 || a.Pending() != 0 {
 		t.Fatalf("flush sent=%d pending=%d", sent, a.Pending())
+	}
+	if queue.Events[0].ID != "audit_retry" {
+		t.Fatalf("retry changed the event identity: %+v", queue.Events[0])
 	}
 }
 
@@ -67,17 +74,42 @@ func TestAuditorNoQueue(t *testing.T) {
 func TestNotifierAsync(t *testing.T) {
 	queue := &notify.NoopQueue{}
 	n := notify.NewNotifier(nil, queue)
-	err := n.Send(context.Background(), notify.Notification{
-		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
-	})
-	if err != nil {
+	note := notify.Notification{
+		ID: "note_1", TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+	}
+	if err := n.Send(context.Background(), note); err != nil {
 		t.Fatal(err)
 	}
-	if queue.Count() != 1 {
+	// 重试同一个事实必须复用同一信封，消费者才能按 event_id 去重。
+	if err := n.Send(context.Background(), note); err != nil {
+		t.Fatal(err)
+	}
+	if queue.Count() != 2 {
 		t.Fatalf("events = %d", queue.Count())
 	}
-	if queue.Events[0].Type != mq.EventNotification {
-		t.Fatalf("type = %s", queue.Events[0].Type)
+	for _, event := range queue.Events {
+		if event.Type != mq.EventNotification || event.ID != note.ID {
+			t.Fatalf("published envelope = %+v", event)
+		}
+		if event.OccurredAt.IsZero() || event.OccurredAt.Location() != time.UTC {
+			t.Fatalf("published envelope time = %+v", event.OccurredAt)
+		}
+	}
+}
+
+func TestNotifierDurablePublishRequiresID(t *testing.T) {
+	n := notify.NewNotifier(nil, &notify.NoopQueue{})
+	if err := n.Send(context.Background(), notify.Notification{
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+	}); err == nil {
+		t.Fatal("direct publish without an explicit ID must fail closed")
+	}
+}
+
+func TestAuditorDurablePublishRequiresID(t *testing.T) {
+	a := notify.NewAuditor(&notify.NoopQueue{})
+	if err := a.Record(context.Background(), notify.AuditEvent{TenantID: "t_1", Action: "login"}); err == nil {
+		t.Fatal("durable audit without an explicit ID must fail closed")
 	}
 }
 
@@ -125,7 +157,7 @@ func TestNotifierSMSAsync(t *testing.T) {
 	queue := &notify.NoopQueue{}
 	n := notify.NewNotifier(nil, queue)
 	err := n.Send(context.Background(), notify.Notification{
-		TenantID: "t_1", Channel: "sms", To: "13800138000", Template: "SMS_001",
+		ID: "note_sms", TenantID: "t_1", Channel: "sms", To: "13800138000", Template: "SMS_001",
 	})
 	if err != nil || queue.Count() != 1 {
 		t.Fatalf("err=%v count=%d", err, queue.Count())

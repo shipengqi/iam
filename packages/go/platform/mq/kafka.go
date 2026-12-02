@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -35,7 +34,6 @@ type KafkaReader interface {
 type KafkaQueue struct {
 	writer    KafkaWriter
 	newReader func(topic, group string) KafkaReader
-	seq       atomic.Uint64
 	mu        sync.Mutex
 	readers   []KafkaReader
 	closing   bool
@@ -113,9 +111,8 @@ func (q *KafkaQueue) SetRetryDelays(delays ...time.Duration) {
 }
 
 func (q *KafkaQueue) Publish(ctx context.Context, topic string, event Event) error {
-	if event.ID == "" {
-		event.ID = fmt.Sprintf("evt_%d", q.seq.Add(1))
-	}
+	// Identity and time belong to the envelope produced by NewEvent; the
+	// transport only maps them onto Kafka fields.
 	body, err := json.Marshal(event)
 	if err != nil {
 		return err

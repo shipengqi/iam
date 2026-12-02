@@ -27,7 +27,7 @@ const (
 var socialHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // WeChatMPProvider 是微信公众号网页授权登录（snsapi_userinfo）。
-type WeChatMPProvider struct{}
+type WeChatMPProvider struct{ plainCallback }
 
 func (WeChatMPProvider) Type() string { return "wechat_mp" }
 
@@ -66,7 +66,7 @@ func (p WeChatMPProvider) Authenticate(ctx context.Context, _ *domain.IdentityPr
 }
 
 // WeChatWebProvider 是微信开放平台网站扫码登录。
-type WeChatWebProvider struct{}
+type WeChatWebProvider struct{ plainCallback }
 
 func (WeChatWebProvider) Type() string { return "wechat_web" }
 
@@ -205,7 +205,7 @@ func weChatAuthenticate(ctx, reqCtx context.Context, apiBase, appID, secret, cod
 }
 
 // AlipayProvider 是支付宝网站登录（RSA2 签名由 alipay SDK 完成）。
-type AlipayProvider struct{}
+type AlipayProvider struct{ plainCallback }
 
 func (AlipayProvider) Type() string { return "alipay" }
 

@@ -9,6 +9,15 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
 
+func testEvent(t *testing.T, typ string) mq.Event {
+	t.Helper()
+	event, err := mq.NewEvent(mq.EventSpec{Type: typ, TenantID: "t_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
+
 func TestMemoryQueuePubSub(t *testing.T) {
 	q := mq.NewMemoryQueue(4)
 	defer q.Close()
@@ -30,13 +39,14 @@ func TestMemoryQueuePubSub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Publish(ctx, "audit", mq.Event{Type: "audit.logged"}); err != nil {
+	first := testEvent(t, "audit.logged")
+	if err := q.Publish(ctx, "audit", first); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Publish(ctx, "other", mq.Event{Type: "ignored"}); err != nil {
+	if err := q.Publish(ctx, "other", testEvent(t, "ignored")); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Publish(ctx, "audit", mq.Event{Type: "audit.logged"}); err != nil {
+	if err := q.Publish(ctx, "audit", first); err != nil {
 		t.Fatal(err)
 	}
 
@@ -47,8 +57,8 @@ func TestMemoryQueuePubSub(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(got) != 2 || got[0].ID == "" {
-		t.Fatalf("events = %+v", got)
+	if len(got) != 2 || got[0].ID != first.ID || got[1].ID != first.ID {
+		t.Fatalf("events = %+v, want envelope ID %s", got, first.ID)
 	}
 }
 
@@ -67,7 +77,7 @@ func TestMemoryQueueCloseAndCancel(t *testing.T) {
 	}
 	cancel()
 	time.Sleep(20 * time.Millisecond)
-	if err := q.Publish(context.Background(), "topic", mq.Event{Type: "x"}); err != nil {
+	if err := q.Publish(context.Background(), "topic", testEvent(t, "x")); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -82,7 +92,7 @@ func TestMemoryQueueCloseAndCancel(t *testing.T) {
 	if err := q.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if err := q.Publish(context.Background(), "topic", mq.Event{}); err == nil {
+	if err := q.Publish(context.Background(), "topic", testEvent(t, "closed")); err == nil {
 		t.Fatal("publish after close should fail")
 	}
 	if err := q.Subscribe(context.Background(), "topic", "g", func(context.Context, mq.Event) error { return nil }); err == nil {
@@ -105,7 +115,7 @@ func TestMemoryQueueFullBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 第一条被消费者取走并阻塞，第二条填满缓冲，第三条应报错。
-	if err := q.Publish(ctx, "topic", mq.Event{Type: "a"}); err != nil {
+	if err := q.Publish(ctx, "topic", testEvent(t, "a")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -113,10 +123,10 @@ func TestMemoryQueueFullBuffer(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("consumer did not start")
 	}
-	if err := q.Publish(ctx, "topic", mq.Event{Type: "b"}); err != nil {
+	if err := q.Publish(ctx, "topic", testEvent(t, "b")); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Publish(ctx, "topic", mq.Event{Type: "c"}); err == nil {
+	if err := q.Publish(ctx, "topic", testEvent(t, "c")); err == nil {
 		t.Fatal("full subscriber buffer should be reported")
 	}
 }

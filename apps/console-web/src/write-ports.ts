@@ -6,7 +6,10 @@
 // module 只持有 spec（intent、参数、refresh、localOnly），不感知任一 adapter 的实现细节。
 
 import type {
-  AppItem, Branding, Permission, Policies, Provider, RoleBinding, Status, Webhook,
+  AccountStatus, ClientStatus, WebhookStatus,
+} from "./status.ts";
+import type {
+  AppItem, Branding, Permission, Policies, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import type { RoleScope } from "./scope.ts";
 
@@ -29,7 +32,7 @@ export interface WriteParams {
   ORG_CREATE: { name: string; code: string; parentId?: string };
   ORG_DELETE: { id: string };
   USER_CREATE: { name: string; username: string; password: string; email: string; orgIds: string[] };
-  USER_STATUS: { id: string; status: Status };
+  USER_STATUS: { id: string; status: AccountStatus };
   USER_DELETE: { id: string };
   USER_PASSWORD_RESET: { id: string; newPassword: string };
   USER_FORCE_LOGOUT: { id: string };
@@ -50,10 +53,10 @@ export interface WriteParams {
   SCIM_TOKEN_CREATE: { name: string };
   SCIM_TOKEN_REVOKE: { id: string };
   WEBHOOK_CREATE: Omit<Webhook, "id">;
-  WEBHOOK_TOGGLE: { id: string; status: Status };
+  WEBHOOK_TOGGLE: { id: string; status: WebhookStatus };
   WEBHOOK_DELETE: { id: string };
   APP_CREATE: Omit<AppItem, "id">;
-  APP_TOGGLE: { id: string; status: Status };
+  APP_TOGGLE: { id: string; status: ClientStatus };
   APP_DELETE: { id: string };
   BRANDING_SAVE: { patch: Partial<Branding> };
   BRANDING_PUBLISH: Record<string, never>;

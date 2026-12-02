@@ -11,7 +11,7 @@ type memStore struct {
 	policies  map[string][]rbac.Policy
 	bindings  map[string][]rbac.RoleBinding
 	orgPaths  map[string]map[string]string // tenant -> orgID -> materialized path
-	hierarchy map[string]map[string]string // tenant -> child role -> parent role
+	hierarchy map[string][]rbac.RoleNode   // tenant -> current role nodes
 }
 
 func (s *memStore) LoadPolicies(ctx context.Context, tenantID string) ([]rbac.Policy, error) {
@@ -23,8 +23,8 @@ func (s *memStore) LoadRoleBindings(ctx context.Context, tenantID string) ([]rba
 func (s *memStore) LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error) {
 	return s.orgPaths[tenantID], nil
 }
-func (s *memStore) LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error) {
-	return s.hierarchy[tenantID], nil
+func (s *memStore) LoadRoleHierarchy(ctx context.Context, tenantID string) (*rbac.RoleHierarchy, error) {
+	return rbac.NewRoleHierarchy(s.hierarchy[tenantID]), nil
 }
 
 func newStore() *memStore {

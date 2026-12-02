@@ -1,0 +1,326 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+type completionAuth struct {
+	user        *domain.User
+	decision    authn.Decision
+	userCalls   int
+	decideCalls int
+}
+
+func (a *completionAuth) UserByID(context.Context, string) (*domain.User, error) {
+	a.userCalls++
+	return a.user, nil
+}
+
+func (a *completionAuth) Decide(context.Context, authn.Context, bool) (authn.Decision, error) {
+	a.decideCalls++
+	return a.decision, nil
+}
+
+type completionFactors struct {
+	method       string
+	verifyErr    error
+	confirmErr   error
+	verifyCalls  int
+	confirmCalls int
+}
+
+func (f *completionFactors) Verify(context.Context, string, string, string) error { return nil }
+func (f *completionFactors) VerifyFactor(context.Context, string, string, string) (string, error) {
+	f.verifyCalls++
+	return f.method, f.verifyErr
+}
+func (f *completionFactors) Enroll(context.Context, string, string, string) (*mfa.Enrollment, error) {
+	return &mfa.Enrollment{}, nil
+}
+func (f *completionFactors) Confirm(context.Context, string, string, string) error {
+	f.confirmCalls++
+	return f.confirmErr
+}
+
+// recordingStore 只记录终结步骤的顺序，其余语义仍由真实内存 store 提供。
+type recordingStore struct {
+	mfachallenge.Store
+	steps   *[]string
+	markErr error
+}
+
+func (s *recordingStore) MarkVerified(ctx context.Context, token string, c mfachallenge.Challenge) error {
+	*s.steps = append(*s.steps, "mark")
+	if s.markErr != nil {
+		return s.markErr
+	}
+	return s.Store.MarkVerified(ctx, token, c)
+}
+
+func (s *recordingStore) Clear(ctx context.Context, token string) error {
+	*s.steps = append(*s.steps, "clear")
+	return s.Store.Clear(ctx, token)
+}
+
+func (s *recordingStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (string, error) {
+	*s.steps = append(*s.steps, "reissue")
+	return s.Store.Reissue(ctx, c)
+}
+
+type completionFixture struct {
+	complete   *mfaComplete
+	steps      *[]string
+	auth       *completionAuth
+	factors    *completionFactors
+	challenges mfachallenge.Store
+	issuer     *sessionissue.Issuer
+	ticket     sessionTicket
+	request    *http.Request
+	writer     *httptest.ResponseRecorder
+}
+
+func newCompletionFixture(t *testing.T) *completionFixture {
+	t.Helper()
+	auth := &completionAuth{
+		user:     &domain.User{ID: "u1", CredentialVersion: 7, MFARequired: true},
+		decision: authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
+	}
+	factors := &completionFactors{method: authn.MethodTOTP}
+	base := mfachallenge.NewMemoryStore()
+	steps := []string{}
+	store := &recordingStore{Store: base, steps: &steps}
+	sessions := sso.NewMemoryStore()
+	issuer, err := sessionissue.New(tenantadmission.NewStubAdmission(), sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := newMFAComplete(auth, factors, store, issuer,
+		httpsurface.New(httpsurface.Deps{}), "https://auth.example.com")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mfa/verify", nil)
+	req.Header.Set("X-Tenant-ID", "t_1")
+	return &completionFixture{
+		complete: complete, steps: &steps, auth: auth, factors: factors,
+		challenges: store, issuer: issuer, ticket: ticket,
+		request: req, writer: httptest.NewRecorder(),
+	}
+}
+
+func (f *completionFixture) challenge(t *testing.T, purpose string) (mfachallenge.Challenge, string) {
+	t.Helper()
+	c := mfachallenge.Challenge{
+		TenantID: "t_1", UserID: "u1", Purpose: purpose,
+		Methods: []string{authn.MethodPassword}, AuthTime: time.Now().UTC(),
+	}
+	token, err := f.challenges.IssueTransaction(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, token
+}
+
+// TestMFACompleteOrdering 覆盖一次因子验证成功后的固定顺序：
+// 权威 reload → Decide → MarkVerified → deliver → Clear；失败时不得交付。
+func TestMFACompleteOrdering(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		decision   authn.Decision
+		markErr    error
+		wantStatus int
+		wantSteps  []string
+	}{
+		{
+			name:       "complete marks before delivery then clears",
+			decision:   authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
+			wantStatus: http.StatusOK,
+			wantSteps:  []string{"mark", "clear"},
+		},
+		{
+			name:       "policy not complete never marks or clears",
+			decision:   authn.Decision{State: authn.StateNeedsEnrollment},
+			wantStatus: http.StatusUnauthorized,
+			wantSteps:  []string{},
+		},
+		{
+			name:       "mark failure stops before delivery and clear",
+			decision:   authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
+			markErr:    response.NewAPIError(response.CodeStateUnavailable, "store down", nil),
+			wantStatus: http.StatusServiceUnavailable,
+			wantSteps:  []string{"mark"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCompletionFixture(t)
+			f.auth.decision = tc.decision
+			f.challenges.(*recordingStore).markErr = tc.markErr
+			_, token := f.challenge(t, mfachallenge.PurposeLogin)
+			subject := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword).
+				Verified(authn.MethodTOTP, time.Now().UTC(), false)
+			err := f.complete.Complete(context.Background(), f.writer, f.request,
+				f.ticket, mfachallenge.Challenge{TenantID: "t_1", UserID: "u1"}, token, subject)
+			if err != nil {
+				response.Fail(f.writer, err)
+			}
+			if f.writer.Code != tc.wantStatus {
+				t.Fatalf("status=%d body=%s", f.writer.Code, f.writer.Body.String())
+			}
+			if !reflect.DeepEqual(*f.steps, tc.wantSteps) {
+				t.Fatalf("steps=%v, want %v", *f.steps, tc.wantSteps)
+			}
+			if f.auth.userCalls == 0 || f.auth.decideCalls == 0 {
+				t.Fatalf("authoritative reload/decide missing: %+v", f.auth)
+			}
+		})
+	}
+}
+
+// TestMFAVerifiedRetryCannotReconsumeFactor 守护：同一事务的重试只做签发。
+func TestMFAVerifiedRetryCannotReconsumeFactor(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeLogin)
+	verified := c
+	verified.Verified = true
+	verified.Methods = []string{authn.MethodPassword, authn.MethodTOTP}
+	verified.AuthTime = time.Now().UTC()
+	if err := f.challenges.MarkVerified(context.Background(), token, verified); err != nil {
+		t.Fatal(err)
+	}
+	subject, decision, err := f.complete.Evidence(context.Background(), verified, "000000")
+	if err != nil || !decision.Complete() || !reflect.DeepEqual(subject.Methods, verified.Methods) {
+		t.Fatalf("verified retry evidence = %+v %+v %v", subject, decision, err)
+	}
+	if f.factors.verifyCalls != 0 {
+		t.Fatalf("verified retry re-consumed a factor: %d calls", f.factors.verifyCalls)
+	}
+}
+
+// TestMFACompletionPaths 覆盖受限确认、重签与准入门槛的三条显式路径。
+func TestMFACompletionPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		purpose     string
+		forceErr    error
+		wantStatus  int
+		wantSteps   []string
+		wantVerify  int
+		wantConfirm int
+		wantCookie  bool
+	}{
+		{
+			name: "enrollment confirm completes transaction", purpose: mfachallenge.PurposeEnroll,
+			wantStatus: http.StatusOK, wantSteps: []string{"mark", "clear"}, wantConfirm: 1, wantCookie: true,
+		},
+		{
+			name: "step-up reissue never marks or clears", purpose: mfachallenge.PurposeLogin,
+			wantStatus: http.StatusOK, wantSteps: []string{}, wantVerify: 1, wantCookie: true,
+		},
+		{
+			name: "restricted confirm rejects login challenge", purpose: mfachallenge.PurposeLogin,
+			wantStatus: http.StatusForbidden, wantSteps: []string{}, wantCookie: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCompletionFixture(t)
+			c, token := f.challenge(t, tc.purpose)
+			ctx := context.Background()
+			switch tc.name {
+			case "restricted confirm rejects login challenge":
+				if err := f.complete.AllowEnrollment(c); err == nil {
+					t.Fatal("login challenge must not allow enrollment")
+				}
+			case "enrollment confirm completes transaction":
+				err := f.complete.ConfirmEnrollment(ctx, f.writer, f.request, f.ticket, c, token, "123456")
+				if err != nil {
+					response.Fail(f.writer, err)
+				}
+			case "step-up reissue never marks or clears":
+				base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
+				err := f.complete.ReissueStepUp(ctx, f.writer, f.request, "t_1", "u1", base, "123456",
+					map[string]any{"verified": true})
+				if err != nil {
+					response.Fail(f.writer, err)
+				}
+			}
+			if tc.name == "restricted confirm rejects login challenge" {
+				// 直接调用以断言 ConfirmEnrollment 自身也执行门槛，而不是依赖 handler。
+				if err := f.complete.ConfirmEnrollment(ctx, f.writer, f.request, f.ticket, c, token, "123456"); err == nil {
+					t.Fatal("ConfirmEnrollment must enforce enrollment gating itself")
+				} else {
+					response.Fail(f.writer, err)
+				}
+			}
+			if f.writer.Code != tc.wantStatus {
+				t.Fatalf("status=%d body=%s", f.writer.Code, f.writer.Body.String())
+			}
+			if !reflect.DeepEqual(*f.steps, tc.wantSteps) {
+				t.Fatalf("steps=%v, want %v", *f.steps, tc.wantSteps)
+			}
+			if f.factors.verifyCalls != tc.wantVerify || f.factors.confirmCalls != tc.wantConfirm {
+				t.Fatalf("factor calls = %d confirm calls = %d", f.factors.verifyCalls, f.factors.confirmCalls)
+			}
+			cookie := false
+			for _, c := range f.writer.Result().Cookies() {
+				if c.Name == "iam_sso" && c.Value != "" {
+					cookie = true
+				}
+			}
+			if cookie != tc.wantCookie {
+				t.Fatalf("cookie present = %v, want %v", cookie, tc.wantCookie)
+			}
+		})
+	}
+}
+
+func TestMFAEnrollmentConfirmationFailureDoesNotConsume(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeEnroll)
+	f.factors.confirmErr = mfa.ErrInvalidCode
+	err := f.complete.ConfirmEnrollment(context.Background(), f.writer, f.request, f.ticket, c, token, "000000")
+	if err != nil {
+		response.Fail(f.writer, err)
+	}
+	if f.writer.Code != http.StatusBadRequest || !reflect.DeepEqual(*f.steps, []string{"reissue"}) {
+		t.Fatalf("status=%d steps=%v body=%s", f.writer.Code, *f.steps, f.writer.Body.String())
+	}
+	if f.auth.userCalls != 0 {
+		t.Fatal("invalid confirmation code must not reload or deliver")
+	}
+	if !errors.Is(f.factors.confirmErr, mfa.ErrInvalidCode) {
+		t.Fatal("fixture lost its cause")
+	}
+}
+
+// TestMFANeedsEnrollmentKeepsOriginalEvidence 守护：没有可用因子时进入受限绑定，
+// 但原事务已经验证的密码证据不能丢，否则首码确认后会签发无密码的单因子会话。
+func TestMFANeedsEnrollmentKeepsOriginalEvidence(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, _ := f.challenge(t, mfachallenge.PurposeLogin)
+	f.factors.verifyErr = mfa.ErrNotEnrolled
+	subject, decision, err := f.complete.Evidence(context.Background(), c, "123456")
+	if err != nil || decision.State != authn.StateNeedsEnrollment {
+		t.Fatalf("decision = %+v, err = %v", decision, err)
+	}
+	if subject.TenantID != "t_1" || subject.UserID != "u1" ||
+		!reflect.DeepEqual(subject.Methods, []string{authn.MethodPassword}) {
+		t.Fatalf("restricted enrollment lost original evidence: %+v", subject)
+	}
+}

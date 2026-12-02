@@ -40,7 +40,7 @@ function Page() {
 }
 
 function ConsoleShell() {
-  const { page, setPage, data, theme, toggleTheme, connected, setScope } = useConsole();
+  const { page, setPage, data, theme, themeMode, setThemeMode, connected, setScope } = useConsole();
   const [connecting, setConnecting] = useState(false);
 
   useEffect(() => {
@@ -68,7 +68,12 @@ function ConsoleShell() {
         <span className="console-spacer" />
         <span className="console-user">管理员</span>
         <span className="console-avatar" aria-hidden="true">管</span>
-        <button className="btn" onClick={toggleTheme} aria-label="切换主题">{theme === "dark" ? "切换浅色" : "切换深色"}</button>
+        <button
+          className="btn"
+          onClick={() => setThemeMode(themeMode === "light" ? "dark" : themeMode === "dark" ? "system" : "light")}
+          aria-label="切换主题"
+          title={`当前主题：${theme}`}
+        >{themeMode === "light" ? "浅色" : themeMode === "dark" ? "深色" : "跟随系统"}</button>
       </header>
       <div className="console-layout">
         <nav className="console-nav" aria-label="主导航">

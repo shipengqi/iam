@@ -4,6 +4,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import {
+  applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
+  type ResolvedTheme, type ThemeMode,
+} from "@iam/ui";
 import { api, isConnected, readConnection, saveConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { completeLogin, isCallback, login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
@@ -23,9 +27,7 @@ import {
   declaredErrors, initialRetryState, loadPlan, retryReducer, type CollectionErrors,
 } from "./collections.ts";
 
-type Theme = "light" | "dark";
-
-const THEME_KEY = "iam_console_theme";
+const themeStore = createThemeStorage("iam_console_theme");
 
 const BASE_COLLECTIONS = ["orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit"] as const;
 
@@ -37,8 +39,10 @@ export interface ConsoleContextValue extends AdminWriteActions {
   setPage: (page: PageKey) => void;
   scope: string | null;
   setScope: (scope: string | null) => void;
-  theme: Theme;
-  toggleTheme: () => void;
+  /** 当前实际呈现的主题；模式为 system 时随系统偏好变化。 */
+  theme: ResolvedTheme;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
   connected: boolean;
   connection: Connection;
   /** 触发 OIDC 登录（跳托管登录页）；成功后回调换 token 并刷新状态。 */
@@ -60,14 +64,6 @@ export interface ConsoleContextValue extends AdminWriteActions {
 
 const ConsoleContext = createContext<ConsoleContextValue | null>(null);
 
-function initialTheme(): Theme {
-  try {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") return saved;
-  } catch { /* localStorage 不可用时退回系统主题 */ }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 function errorMessage(error: unknown): string {
   return toConsoleError(error).message;
 }
@@ -77,7 +73,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [origins, setOrigins] = useState<DataOrigins>(demoOrigins);
   const [page, setPage] = useState<PageKey>("overview");
   const [scope, setScope] = useState<string | null>(null);
-  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
+  const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(themeStore.read()));
   const [connected, setConnected] = useState(isConnected);
   const [connection, setConnection] = useState<Connection>(readConnection);
   const [loading, setLoading] = useState(false);
@@ -91,11 +88,18 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const dataRef = useRef(data);
   dataRef.current = data;
 
+  // 主题模式持久化 + system 模式跟随：与 pages-web 共用 @iam/ui 的解析/存储适配。
   useEffect(() => {
-    document.documentElement.dataset.iamTheme = theme;
-    document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem(THEME_KEY, theme); } catch { /* 忽略 */ }
-  }, [theme]);
+    themeStore.write(themeMode);
+    const next = applyTheme(themeMode, data.branding);
+    setResolved(next);
+    return watchSystemTheme((theme) => {
+      if (themeMode === "system") {
+        setResolved(theme);
+        applyTheme("system", data.branding);
+      }
+    });
+  }, [themeMode, data.branding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -243,13 +247,13 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ConsoleContextValue>(() => ({
     data, origins, page, setPage, scope, setScope,
-    theme, toggleTheme: () => setTheme((current) => (current === "dark" ? "light" : "dark")),
+    theme: resolved, themeMode, setThemeMode,
     connected, connection, connect, disconnect, finishLogin,
     loading, errors, retryCollections: (collections) => dispatchRetry({ kind: "retry", collections }),
     notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, finishLogin, loading, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, finishLogin, loading, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }

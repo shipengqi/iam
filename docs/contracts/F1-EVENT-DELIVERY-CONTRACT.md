@@ -6,6 +6,7 @@
 
 - `uow.Store.Execute` 在一个主库事务中提交业务数据、权威 `policy_version`、outbox 事件与可选操作收据。业务服务不直接依赖 broker 成功。
 - `outbox.Writer.Publish` 为不经过 UoW 的认证事实（登录成功/失败）提供同样的持久入口：事件 ID、租户、主题、信封与 occurred_at 必须在写库前确定；缺任一项返回错误，不生成半条事件。
+- 所有持久生产者（UoW、outbox、审计与通知直发）的身份由 `mq.NewEvent` 统一收口：显式 ID 原样保留、时间统一 UTC、必填字段校验；传输适配器不再生成 `evt_%d` 计数器 ID。ADR-0011 允许至少一次交付，因此直发事件也携带稳定 ID：同一事实的重试与 Flush 必须复用原 ID，不能重建信封；`notify.Notification.ID` 与 `notify.AuditEvent.ID` 缺失时直发路径返回错误。消费者按 `event_id` 去重、按内容哈希识别冲突，不能再假设只有 broker 重投才会产生重复。
 - 登录入口 `/api/v1/auth/login` 与 `/api/v1/sso/login` 都在认证判定后、凭据交付前写入 `audit.logged`。actor 只取权威主体，失败事件 actor 为空且 `identifier` 仅作为尝试目标写入 details；密码不进入事件。审计写入失败返回 503，不把未落事实的登录报告为成功。
 - `domain.changed` 是 UoW 写入 audit 主题的事实，载荷含 action、actor_id、identity_tenant_id、operation_id、outcome、affected 与 version。worker 将其投影为审计行；租户和 actor 均来自事务上下文，不来自客户端请求头。
 

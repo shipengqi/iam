@@ -57,6 +57,7 @@ type OIDCRouter struct {
 	sessionIss     *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
 	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
 	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
+	logoutModule   *logout                       // 登出顺序与范围的唯一实现
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
@@ -179,6 +180,29 @@ func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
 		return platformcred.New(authcred.NewRedisSink(r.revocations, r.sessions), nil, oidc.DefaultRevocationTTL)
 	}
 	return nil
+}
+
+// logout 返回统一的登出模块；撤销 seam 与 HTTP 副作用由本路由提供。
+func (r *OIDCRouter) logout() *logout {
+	if r.logoutModule == nil {
+		r.logoutModule = newLogout(
+			r.subjectRevocation(),
+			func(ctx context.Context, scope platformcred.Scope, fallback *oidc.Client) {
+				r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, fallback)
+			},
+			func(w http.ResponseWriter, req *http.Request) {
+				sessionissue.Clear(w, r.surface.CookieSecure(req))
+			},
+			func(req *http.Request) string {
+				cookie, err := req.Cookie(sessionissue.CookieName)
+				if err != nil {
+					return ""
+				}
+				return cookie.Value
+			},
+		)
+	}
+	return r.logoutModule
 }
 
 // notifySessionLogout 只会通知已登记且本次会话确实使用过的 RP。
@@ -317,8 +341,6 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 // 退出所有设备必须调用显式的 /api/v1/sso/logout-all，不能由传入 UserID 隐式扩大。
 func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	ctx := req.Context()
-
 	// 主体解析委托给认证域统一的 SubjectResolver：登出接受 SSO 会话或 Bearer，
 	// 信任规则与 X-User-ID 冲突检测都在 implementation 内，不再散落在此 handler。
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOrBearer)
@@ -326,38 +348,19 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	rev := r.subjectRevocation()
-	if rev == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
-		return
-	}
-
-	scope := platformcred.Scope{
+	flow := r.logout()
+	scope, err := flow.Resolve(logoutEvidence{
 		TenantID: subject.TenantID, UserID: subject.UserID,
-		SessionID: subject.SessionID, JTI: subject.JTI,
-		Reason: platformcred.ReasonLogout,
-	}
-	switch {
-	case subject.SessionID != "" && subject.Trust == TrustSession:
-		scope.Target = platformcred.TargetSession
-	case subject.JTI != "":
-		// Bearer-only 客户端没有当前会话标识：可精确撤销该 Token，
-		// 但绝不退化为账号级下线。
-		scope.Target = platformcred.TargetToken
-		scope.SessionID = ""
-	default:
-		response.Fail(w, response.NewAPIError(response.CodeValidation,
-			"trusted session or token required for scoped logout", nil))
-		return
-	}
-	if err := rev.Revoke(ctx, scope); err != nil {
+		SessionID: subject.SessionID, JTI: subject.JTI, Trust: subject.Trust,
+	})
+	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	if scope.Target == platformcred.TargetSession {
-		r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, nil)
+	if err := flow.Execute(req.Context(), w, req, scope, nil, clearCookieAlways); err != nil {
+		response.Fail(w, err)
+		return
 	}
-	sessionissue.Clear(w, r.surface.CookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out"})
 }
 
@@ -370,19 +373,10 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	rev := r.subjectRevocation()
-	if rev == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
-		return
-	}
-	if err := rev.Revoke(req.Context(), platformcred.Scope{
-		TenantID: subject.TenantID, UserID: subject.UserID,
-		Target: platformcred.TargetAccount, Reason: platformcred.ReasonLogoutAll,
-	}); err != nil {
+	if err := r.logout().RevokeAll(req.Context(), w, req, subject.TenantID, subject.UserID); err != nil {
 		response.Fail(w, err)
 		return
 	}
-	sessionissue.Clear(w, r.surface.CookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out everywhere"})
 }
 
@@ -641,7 +635,7 @@ func (r *OIDCRouter) decideSubject(ctx context.Context, subject authn.Context) (
 		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
 			"account is no longer available", nil)
 	}
-	if user.Status != domain.AccountActive {
+	if !user.CanAuthenticate() {
 		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
 			"account is no longer active", nil)
 	}

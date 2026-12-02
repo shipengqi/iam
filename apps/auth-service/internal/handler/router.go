@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -34,6 +35,8 @@ type Router struct {
 	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
+	// completion 是 MFA 完成的唯一状态机；由现有依赖惰性构造，装配无需新增 seam。
+	completionModule *mfaComplete
 	limiter    *ratelimit.Limiter
 	// auditor 记录登录成功/失败的持久审计事实；生产由 outbox.Writer 支撑。
 	auditor *notify.Auditor
@@ -181,8 +184,12 @@ func recordLoginAudit(ctx context.Context, auditor *notify.Auditor, actorID, ide
 	if identifier != "" {
 		details["identifier"] = identifier
 	}
+	eventID, err := mq.NewID()
+	if err != nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "audit event ID unavailable", nil)
+	}
 	event := notify.AuditEvent{
-		TenantID: tenantID, ActorID: actorID, Action: "login",
+		ID: eventID, TenantID: tenantID, ActorID: actorID, Action: "login",
 		Resource: actorID, Outcome: outcome,
 		IP: clientIP(req), UserAgent: req.UserAgent(), Details: details,
 	}

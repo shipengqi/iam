@@ -7,6 +7,7 @@ import type { OrgNode } from "./org-directory.ts";
 import { collectionLabel, type CollectionErrors } from "./collections.ts";
 import { describeConsoleError, type ConsoleError } from "./console-error.ts";
 import { originLabel, type LoadedCollection } from "./origins.ts";
+import { statusPresentation, type StatusValue } from "./status.ts";
 import { useConsole } from "./store";
 
 export function OriginBadge({ origin }: { origin: DataOrigin }) {
@@ -59,11 +60,10 @@ export function Panel({ title, subtitle, actions, children, className = "" }: {
   );
 }
 
-export function Status({ value, labels }: { value: string; labels?: Record<string, string> }) {
-  const normalized = value === "active" || value === "success" ? "active" : value === "failure" || value === "bad" ? "failure" : "disabled";
-  return <span><i className={`status-dot ${normalized}`} />{labels?.[value] ?? (
-    normalized === "active" ? "正常" : normalized === "failure" ? "失败" : "已停用"
-  )}</span>;
+/** 状态视图只接受已命名的联合类型；文案与圆点样式由 status.ts 一处给出。 */
+export function Status({ value }: { value: StatusValue }) {
+  const { tone, label } = statusPresentation(value);
+  return <span><i className={`status-dot ${tone}`} />{label}</span>;
 }
 
 /** 唯一的作用域栏：缩进与展开标记来自目录的 depth / hasChildren，不再读 path。 */

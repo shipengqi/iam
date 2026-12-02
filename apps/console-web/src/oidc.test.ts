@@ -79,7 +79,8 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
     assert.ok(q.get("state"));
     assert.ok(q.get("nonce"));
     assert.ok(q.get("code_challenge"));
-    // verifier 存本域 sessionStorage——pages-web 只拿到 challenge，拿不到 verifier。
+    // verifier 存本域、命名空间独立的 sessionStorage——pages-web 只拿到 challenge。
+    assert.equal(storageKeys.verifier, "iam_pkce_console_verifier");
     assert.ok(m.ss.get(storageKeys.verifier));
     assert.equal(m.ss.get(storageKeys.state), q.get("state"));
     assert.equal(q.get("code_verifier"), null, "URL must never carry verifier");
@@ -122,6 +123,31 @@ test("completeLogin 用本域 verifier 换 token，存会话并清理一次性�
       assert.equal(m.ss.get(storageKeys.verifier), undefined, "verifier single-use");
       assert.equal(m.ss.get(storageKeys.state), undefined, "state single-use");
       assert.ok(m.replaceCalls.length >= 1, "callback params must be cleared from URL");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
+test("console 与 SDK 直接模式键空间隔离；verifier 单次消费", async () => {
+  // @ts-ignore -- workspace 依赖，node ESM 可解析
+  const { pkceKeys } = await import("@iam/sdk-js");
+  assert.notEqual(storageKeys.verifier, pkceKeys("sdk-js").verifier);
+  assert.notEqual(storageKeys.state, pkceKeys("sdk-js").state);
+
+  await withBrowser("?code=abc&state=real_state", async (m) => {
+    m.ss.set(storageKeys.state, "real_state");
+    m.ss.set(storageKeys.verifier, "one_time_verifier");
+    m.ss.set(storageKeys.nonce, "nonce");
+    const prevFetch = globalThis.fetch;
+    const fixture = await oidcFixture("https://auth.example.com/t/t1", "console", "nonce");
+    globalThis.fetch = fixture.fetcher;
+    try {
+      await completeLogin(testConfig);
+      assert.equal(m.ss.get(storageKeys.verifier), undefined, "首次换发后 verifier 必须清除");
+      await (assert as any).rejects(() => completeLogin(testConfig), /state 不匹配/);
+      const tokenCalls = fixture.calls.filter((call) => String(call.url).endsWith("/oauth2/token"));
+      assert.equal(tokenCalls.length, 1, "重放不得再次换 token");
     } finally {
       globalThis.fetch = prevFetch;
     }

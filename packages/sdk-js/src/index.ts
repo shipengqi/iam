@@ -1,19 +1,12 @@
 // 浏览器端 IAM SDK：品牌/配置读取、认证 API、OIDC PKCE 跳转。
 // 只依赖 fetch 与 WebCrypto，便于 pages-web 与自有应用复用。
 
+import type { Branding } from "@iam/ui";
+
 export type CaptchaMode = "image" | "behavior";
 
-export interface Branding {
-  tenantId: string;
-  productName: string;
-  organizationName: string;
-  logoUrl?: string;
-  faviconUrl?: string;
-  copyright: string;
-  primaryColor: string;
-  locale?: string[];
-  login?: { showRegister?: boolean; showForgotPassword?: boolean; captcha?: string };
-}
+/** getBranding 的 wire 形状由 @iam/ui 独占，SDK 只透出，不再复制一份。 */
+export type { Branding } from "@iam/ui";
 
 export interface PublicTenantConfig {
   auth: {
@@ -45,7 +38,15 @@ export interface CaptchaChallenge {
 
 import { IAMError, requestEnvelope } from "./envelope.ts";
 import { requestOAuth, verifyIDToken } from "./oauth.ts";
+import {
+  base64url, createPKCESession, pkceKeys,
+  type PKCESession, type PKCEStorage,
+} from "./pkce.ts";
 export { verifyIDToken } from "./oauth.ts";
+export {
+  base64url, challengeFor, createPKCE, createPKCESession, pkceKeys,
+  type PKCE, type PKCEKeys, type PKCESession, type PKCEStorage,
+} from "./pkce.ts";
 
 export { IAMError, readIAMError, requestEnvelope } from "./envelope.ts";
 export type { IAMErrorView } from "./envelope.ts";
@@ -95,6 +96,10 @@ export interface IAMClientOptions {
   clientID?: string;
   redirectURI?: string;
   issuer?: string;
+  /** PKCE 存储命名空间；同源多应用必须各用不同 owner。 */
+  pkceOwner?: string;
+  /** 直接模式的存储适配；默认浏览器 sessionStorage。 */
+  pkceStorage?: PKCEStorage;
 }
 
 export class IAMClient {
@@ -104,6 +109,7 @@ export class IAMClient {
   private readonly redirectURI: string;
   private readonly issuer: string;
   private readonly resource: string;
+  private readonly pkce: PKCESession;
 
   constructor(options: IAMClientOptions) {
     this.baseURL = (options.baseURL || "").replace(/\/$/, "");
@@ -114,6 +120,10 @@ export class IAMClient {
     const domain = "/t/" + encodeURIComponent(this.tenantID);
     this.issuer = baseIssuer.endsWith(domain) ? baseIssuer : baseIssuer + domain;
     this.resource = options.resource || "iam-userinfo";
+    this.pkce = createPKCESession(
+      pkceKeys(options.pkceOwner || "sdk-js"),
+      options.pkceStorage || browserSessionStorage(),
+    );
   }
 
   private request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -303,15 +313,10 @@ export class IAMClient {
     let nonce: string;
     let challenge: string;
     if (external) {
+      // 代理模式：参数来自上游 app，这里不生成也不存任何 PKCE 状态。
       ({ state, nonce, challenge } = external);
     } else {
-      const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-      challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-      state = base64url(crypto.getRandomValues(new Uint8Array(16)));
-      nonce = base64url(crypto.getRandomValues(new Uint8Array(16)));
-      sessionStorage.setItem("iam_pkce_verifier", verifier);
-      sessionStorage.setItem("iam_pkce_state", state);
-      sessionStorage.setItem("iam_pkce_nonce", nonce);
+      ({ state, nonce, challenge } = await this.pkce.begin());
     }
     const query = new URLSearchParams({
       client_id: this.clientID,
@@ -377,10 +382,9 @@ export class IAMClient {
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
       init: { method: "POST", body: body.toString() },
     });
-    const nonce = input.nonce ?? sessionStorage.getItem("iam_pkce_nonce") ?? "";
+    const nonce = input.nonce ?? this.pkce.takeNonce() ?? "";
     if (!tokens.id_token || !nonce) throw new IAMError("Missing ID Token or authorization nonce", "INVALID_ID_TOKEN");
     await verifyIDToken(tokens.id_token, this.issuer, input.clientID || this.clientID, nonce);
-    sessionStorage.removeItem("iam_pkce_nonce");
     return tokens;
   }
 }
@@ -405,10 +409,13 @@ function externalPKCEParams(): { state: string; nonce: string; challenge: string
   return state && nonce && challenge ? { state, nonce, challenge, resource:q.get("resource") || "iam-userinfo" } : null;
 }
 
-function base64url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+/** SDK 直接模式的存储适配宿主：sessionStorage 由应用环境提供。 */
+function browserSessionStorage(): PKCEStorage {
+  return {
+    get: (key) => sessionStorage.getItem(key),
+    set: (key, value) => sessionStorage.setItem(key, value),
+    remove: (key) => sessionStorage.removeItem(key),
+  };
 }
 
 function fromBase64URL(value: string): Uint8Array {

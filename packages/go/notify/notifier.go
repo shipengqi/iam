@@ -11,8 +11,10 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/sms"
 )
 
-// Notification 通知请求。
+// Notification 通知请求。ID 是持有者分配的持久事实身份；重试同一个通知
+// 必须复用原 ID，否则消费者会把一次事实当成两次（ADR-0011）。
 type Notification struct {
+	ID       string            `json:"id"`
 	TenantID string            `json:"tenant_id"`
 	Channel  string            `json:"channel"` // email / sms
 	To       string            `json:"to"`
@@ -49,13 +51,23 @@ func (n *Notifier) Send(ctx context.Context, note Notification) error {
 		return fmt.Errorf("notify: tenant/to/template required")
 	}
 	if n.queue != nil {
+		if note.ID == "" {
+			return fmt.Errorf("notify: notification ID required for durable publish")
+		}
 		payload, err := json.Marshal(note)
 		if err != nil {
 			return err
 		}
-		return n.queue.Publish(ctx, "notification", mq.Event{
-			Type: mq.EventNotification, TenantID: note.TenantID, Payload: payload,
+		// Durable producer: ADR-0011 is at-least-once, so the caller's stable
+		// ID is carried verbatim. The envelope never invents a new one.
+		envelope, err := mq.NewEvent(mq.EventSpec{
+			ID: note.ID, Type: mq.EventNotification, TenantID: note.TenantID,
+			Payload: payload, Durable: true,
 		})
+		if err != nil {
+			return err
+		}
+		return n.queue.Publish(ctx, "notification", envelope)
 	}
 	return n.sendDirect(ctx, note)
 }

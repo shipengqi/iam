@@ -12,32 +12,28 @@ import (
 // 租户级查询一律经 db.BindTenant + QueryTenant，防止跨租户读取；
 // 已有其他租户的 context 会拒绝，声明值不能覆盖。
 type GormStateReader struct {
-	store *db.Store
+	store       *db.Store
+	eligibility domain.AccountEligibilityReader
 }
 
 func NewGormStateReader(store *db.Store) *GormStateReader {
-	return &GormStateReader{store: store}
+	return &GormStateReader{store: store, eligibility: NewGormAccountEligibility(store)}
+}
+
+// SetAccountEligibility 注入窄谓词读取端口；测试与替代存储用它替换 SQL adapter。
+func (r *GormStateReader) SetAccountEligibility(e domain.AccountEligibilityReader) {
+	if e != nil {
+		r.eligibility = e
+	}
 }
 
 var _ StateReader = (*GormStateReader)(nil)
 
 func (r *GormStateReader) UserActive(ctx context.Context, tenantID, userID string) (bool, error) {
-	if r.store == nil || tenantID == "" || userID == "" {
+	if r.store == nil || tenantID == "" || userID == "" || r.eligibility == nil {
 		return false, nil
 	}
-	tenantCtx, err := db.BindTenant(ctx, tenantID)
-	if err != nil {
-		return false, err
-	}
-	scoped, err := db.QueryTenant(tenantCtx, r.store)
-	if err != nil {
-		return false, err
-	}
-	var count int64
-	err = scoped.Model(&domain.User{}).
-		Where("id = ? AND status = ? AND deleted_at IS NULL", userID, domain.AccountActive).
-		Count(&count).Error
-	return count > 0, err
+	return r.eligibility.Eligible(ctx, tenantID, userID)
 }
 
 func (r *GormStateReader) UsersActive(ctx context.Context, tenantID string, userIDs []string) (map[string]bool, error) {
@@ -45,27 +41,10 @@ func (r *GormStateReader) UsersActive(ctx context.Context, tenantID string, user
 	for _, id := range userIDs {
 		result[id] = false
 	}
-	if r.store == nil || tenantID == "" || len(userIDs) == 0 {
+	if r.store == nil || tenantID == "" || len(userIDs) == 0 || r.eligibility == nil {
 		return result, nil
 	}
-	tenantCtx, err := db.BindTenant(ctx, tenantID)
-	if err != nil {
-		return result, err
-	}
-	scoped, err := db.QueryTenant(tenantCtx, r.store)
-	if err != nil {
-		return result, err
-	}
-	var users []domain.User
-	if err := scoped.Select("id").
-		Where("id IN ? AND status = ? AND deleted_at IS NULL", userIDs, domain.AccountActive).
-		Find(&users).Error; err != nil {
-		return result, err
-	}
-	for _, u := range users {
-		result[u.ID] = true
-	}
-	return result, nil
+	return r.eligibility.EligibleBatch(ctx, tenantID, userIDs)
 }
 
 func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID string) ([]string, error) {

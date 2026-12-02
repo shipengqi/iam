@@ -111,11 +111,15 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 		if strings.Contains(rel, "federation/service.go") {
 			return nil
 		}
-		if !strings.Contains(text, "sessionIss") && !strings.Contains(text, "flow.Run(") {
+		// mfacomplete 是完成路径的深模块：签发器字段叫 issuer，仍须被同一守卫覆盖。
+		hasIssuer := strings.Contains(text, "sessionIss") ||
+			strings.Contains(text, "sessionissue.Issuer")
+		if !hasIssuer && !strings.Contains(text, "flow.Run(") {
 			return nil
 		}
 		usesDelivery := strings.Contains(text, "deliverLogin(") || strings.Contains(text, "flow.Run(")
-		usesIssue := strings.Contains(text, "sessionIss.Issue(")
+		usesIssue := strings.Contains(text, "sessionIss.Issue(") ||
+			strings.Contains(text, ".issuer.Issue(")
 		if !usesDelivery && !usesIssue {
 			return nil
 		}

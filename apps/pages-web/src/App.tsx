@@ -3,10 +3,12 @@ import { IAMClient, type PublicTenantConfig } from "@iam/sdk-js";
 import { IamProvider } from "@iam/sdk-react";
 import {
   applyTheme,
+  brandingFromWire,
+  createThemeStorage,
   DEFAULT_BRAND,
   resolveTheme,
   watchSystemTheme,
-  type BrandTheme,
+  type Branding,
   type ResolvedTheme,
   type ThemeMode,
 } from "@iam/ui";
@@ -59,12 +61,8 @@ function currentPage(): PageKey {
   return PAGE_KEYS.find((key) => key === fromQuery) || "login";
 }
 
-function storedTheme(): ThemeMode {
-  const value = localStorage.getItem("iam-theme");
-  return value === "light" || value === "dark" || value === "system" ? value : "system";
-}
-
 export function App() {
+  const themeStore = useMemo(() => createThemeStorage("iam-theme"), []);
   const queryOptions = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     return {
@@ -94,14 +92,14 @@ export function App() {
   const client = useMemo(() => new IAMClient(options), [options]);
 
   const [page, setPage] = useState<PageKey>(currentPage);
-  const [brand, setBrand] = useState<BrandTheme>({ ...DEFAULT_BRAND, tenantId: options.tenantID });
+  const [brand, setBrand] = useState<Branding>({ ...DEFAULT_BRAND, tenantId: options.tenantID });
   const [config, setConfig] = useState<PublicTenantConfig | null>(null);
   // 安全策略（public/config）加载失败时显式呈现不可用态，禁止用空配置继续渲染登录页：
   // 空配置会让登录表单按「默认策略」渲染，而后端此刻实际是 503 fail-closed，用户提交必失败。
   const [configFailed, setConfigFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(storedTheme);
-  const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(storedTheme()));
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
+  const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(themeStore.read()));
 
   useEffect(() => {
     const onPopState = () => setPage(currentPage());
@@ -114,18 +112,7 @@ export function App() {
     void Promise.allSettled([client.getBranding(), client.getTenantConfig()]).then(([branding, tenantConfig]) => {
       if (!active) return;
       if (branding.status === "fulfilled") {
-        const value = branding.value;
-        setBrand({
-          tenantId: options.tenantID,
-          productName: value.productName,
-          organizationName: value.organizationName,
-          logoUrl: value.logoUrl,
-          faviconUrl: value.faviconUrl,
-          copyright: value.copyright,
-          primaryColor: value.primaryColor,
-          locale: value.locale,
-          login: value.login,
-        });
+        setBrand(brandingFromWire(branding.value, options.tenantID));
       }
       if (tenantConfig.status === "fulfilled") {
         setConfig(tenantConfig.value);
@@ -139,16 +126,16 @@ export function App() {
   }, [client, options.tenantID, reloadKey]);
 
   useEffect(() => {
+    themeStore.write(themeMode);
     const next = applyTheme(themeMode, brand);
     setResolved(next);
-    localStorage.setItem("iam-theme", themeMode);
     return watchSystemTheme((theme) => {
       if (themeMode === "system") {
         setResolved(theme);
         applyTheme("system", brand);
       }
     });
-  }, [themeMode, brand]);
+  }, [themeMode, brand, themeStore]);
 
   function navigate(next: PageKey) {
     const url = new URL(window.location.href);

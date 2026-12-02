@@ -3,9 +3,11 @@ package oidc
 import (
 	"context"
 	"errors"
-	"golang.org/x/crypto/bcrypt"
 	"net/url"
 	"strings"
+
+	"github.com/iam-platform/iam/packages/go/domain/oidcpolicy"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const UserinfoAudience = "iam-userinfo"
@@ -36,12 +38,7 @@ func ProtocolError(code, description string) error {
 }
 
 func (c *Client) AllowsRedirect(uri string) bool {
-	return ValidRedirect(uri) && contains(c.RedirectURIs, uri)
-}
-func ValidRedirect(uri string) bool {
-	u, err := url.Parse(uri)
-	return err == nil && u.IsAbs() && u.Host != "" && u.User == nil && u.Fragment == "" && !strings.Contains(uri, "*") &&
-		(u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")))
+	return oidcpolicy.ValidRedirect(oidcpolicy.Redirect, uri) && contains(c.RedirectURIs, uri)
 }
 func (c *Client) Check(grant, scope, resource string) error {
 	if c == nil || c.Status != "active" {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 // @ts-ignore
 import { test } from "node:test";
-import { IAMClient } from "./index.ts";
+import { IAMClient, pkceKeys } from "./index.ts";
 import { oidcFixture } from "../test-support/oidc.ts";
 
 /** 在 Node 下模拟浏览器 window.location.search + sessionStorage。 */
@@ -46,7 +46,7 @@ test("authorizeURL 代理模式：复用上游 PKCE 参数，且不覆盖 verifi
     assert.equal(q.get("redirect_uri"), "https://console.example.com/");
     assert.equal(q.get("code_challenge_method"), "S256");
     assert.equal(q.get("tenant_id"), "t1");
-    assert.equal((globalThis as any).sessionStorage.getItem("iam_pkce_verifier"), null,
+    assert.equal((globalThis as any).sessionStorage.getItem(pkceKeys("sdk-js").verifier), null,
       "proxy mode must not store verifier — upstream holds it");
   });
 });
@@ -59,7 +59,7 @@ test("authorizeURL 直接模式：无外部参数时自行生成并存 verifier"
     assert.ok(q.get("nonce"));
     assert.ok(q.get("code_challenge"));
     assert.equal(q.get("redirect_uri"), "https://console.example.com/");
-    assert.ok((globalThis as any).sessionStorage.getItem("iam_pkce_verifier"),
+    assert.ok((globalThis as any).sessionStorage.getItem(pkceKeys("sdk-js").verifier),
       "direct mode must store verifier in sessionStorage");
   });
 });
@@ -69,7 +69,7 @@ test("externalPKCEParams 半截参数不进入代理模式", async () => {
     const url = await newClient().authorizeURL();
     const q = new URL(url).searchParams;
     assert.notEqual(q.get("state"), "s_only", "incomplete params must be ignored");
-    assert.ok((globalThis as any).sessionStorage.getItem("iam_pkce_verifier"));
+    assert.ok((globalThis as any).sessionStorage.getItem(pkceKeys("sdk-js").verifier));
   });
 });
 

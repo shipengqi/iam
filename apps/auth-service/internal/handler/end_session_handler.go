@@ -13,7 +13,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -107,37 +106,21 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 		}
 	}
 
-	rev := r.subjectRevocation()
-	if rev == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
-		return
-	}
-	scope := platformcred.Scope{
+	flow := r.logout()
+	scope, err := flow.Resolve(logoutEvidence{
 		TenantID: claims.TenantID, UserID: claims.Subject,
-		SessionID: claims.SessionID, JTI: claims.JTI, Reason: platformcred.ReasonLogout,
-	}
-	switch {
-	case claims.SessionID != "":
-		scope.Target = platformcred.TargetSession
-	case claims.JTI != "":
-		scope.Target = platformcred.TargetToken
-		scope.SessionID = ""
-	default:
-		response.Fail(w, response.NewAPIError(response.CodeValidation,
-			"id_token_hint lacks a scoped logout target", nil))
-		return
-	}
-	if err := rev.Revoke(ctx, scope); err != nil {
+		SessionID: claims.SessionID, JTI: claims.JTI,
+		Trust: TrustSession,
+	})
+	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	if scope.Target == platformcred.TargetSession {
-		r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, client)
-	}
-	// 只清除真正被关闭的那个会话的 Cookie；其他设备的 Cookie 不能被顺带清掉。
-	if cookie, cookieErr := req.Cookie(sessionissue.CookieName); cookieErr == nil &&
-		cookie.Value != "" && cookie.Value == scope.SessionID {
-		sessionissue.Clear(w, r.surface.CookieSecure(req))
+	// RP-Initiated Logout 只关闭同一个会话：本地撤销成功后才通知 RP，
+	// 并且只在该 Cookie 确实属于被撤销会话时才清除它。
+	if err := flow.Execute(ctx, w, req, scope, client, clearCookieOnlyIfMatches); err != nil {
+		response.Fail(w, err)
+		return
 	}
 	if redirect != "" {
 		target, err := appendLogoutState(redirect, state)

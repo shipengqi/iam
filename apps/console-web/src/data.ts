@@ -1,12 +1,14 @@
 // console-web 领域模型与演示数据。真实后端返回字段由 api.ts 映射成这些视图模型。
 
+import type { Branding as BrandingWire } from "@iam/ui";
 import { roleScope, tenantScope, type RoleScope } from "./scope.ts";
+import type {
+  AccountStatus, AuditResult, ClientStatus, OrganizationStatus, ProviderStatus, WebhookStatus,
+} from "./status.ts";
 
 export type PageKey =
   | "overview" | "orgs" | "users" | "roles" | "permissions"
   | "identity" | "integrations" | "apps" | "branding" | "policies" | "audit";
-
-export type Status = "active" | "disabled";
 
 export interface Org {
   id: string;
@@ -17,14 +19,14 @@ export interface Org {
   path: string;
   memberCount: number;
   bindingCount: number;
-  status: Status;
+  status: OrganizationStatus;
 }
 
 export interface User {
   id: string;
   name: string;
   username: string;
-  status: Status;
+  status: AccountStatus;
   orgIds: string[];
   phone: string;
   email: string;
@@ -78,7 +80,7 @@ export interface Provider {
   key: string;
   name: string;
   type: string;
-  status: Status;
+  status: ProviderStatus;
   callback: string;
   lastUsed: string;
   clientId: string;
@@ -97,7 +99,7 @@ export interface Webhook {
   id: string;
   name: string;
   events: string;
-  status: Status;
+  status: WebhookStatus;
 }
 
 export interface AppItem {
@@ -106,18 +108,15 @@ export interface AppItem {
   protocol: "OIDC" | "SAML";
   clientId: string;
   callback: string;
-  status: Status;
+  status: ClientStatus;
   /** 运行时登记的完整策略；演示数据可省略，live 数据由 api.ts 映射。 */
   clientType?: "public" | "confidential";
   tokenEndpointAuthMethod?: "none" | "client_secret_basic";
   redirectURIs?: string[];
 }
 
-export interface Branding {
-  productName: string;
-  copyright: string;
-  gradient: string;
-  logo: string;
+/** 管理端草稿/发布模型：消费共享 Branding wire 形状，另加本地版本元数据。 */
+export interface Branding extends BrandingWire {
   draftVersion: number;
   publishedAt: string;
 }
@@ -135,7 +134,7 @@ export interface AuditEvent {
   event: string;
   actor: string;
   ip: string;
-  result: "success" | "failure";
+  result: AuditResult;
 }
 
 export interface Activity {
@@ -251,7 +250,11 @@ export function demoData(): ConsoleData {
       { id: "a2", name: "移动端", protocol: "OIDC", clientId: "cli_mobile", callback: "com.acme.app://oauth/callback", status: "active" },
       { id: "a3", name: "合作伙伴门户", protocol: "SAML", clientId: "saml_partner", callback: "https://partner.acme.com/acs", status: "disabled" },
     ],
-    branding: { productName: "Acme Corp", copyright: "© 2026 Acme Corp", gradient: "#FFE3D6", logo: "acme-logo.svg", draftVersion: 4, publishedAt: "11 月 24 日" },
+    branding: {
+      tenantId: "acme-corp", productName: "Acme Corp", organizationName: "Acme Corp",
+      copyright: "© 2026 Acme Corp", primaryColor: "#FFE3D6", logoUrl: "acme-logo.svg",
+      draftVersion: 4, publishedAt: "11 月 24 日",
+    },
     policies: {
       password: { minLength: 8, reuse: 5, blacklist: true },
       login: { sessionPolicy: "multi", maxSessions: 10, idleMinutes: 30, captcha: "字符图" },

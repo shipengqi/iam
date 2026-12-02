@@ -8,16 +8,30 @@
 // 关键不变量：verifier 只存 console 的 sessionStorage，pages-web 不接触它；
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
-import { IAMClient, type TokenSet, type TokenSnapshot, type TokenStore } from "@iam/sdk-js";
+import {
+  IAMClient, createPKCESession, pkceKeys, type PKCEStorage,
+  type TokenSet, type TokenSnapshot, type TokenStore,
+} from "@iam/sdk-js";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 
 const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
 const IDTOKEN_KEY = "iam_console_id_token";
 const EXPIRES_KEY = "iam_console_expires_at";
-const VERIFIER_KEY = "iam_pkce_verifier";
-const STATE_KEY = "iam_pkce_state";
-const NONCE_KEY = "iam_pkce_nonce";
+/** console 自己的键空间：同源的 pages-web / 其他 RP 不会覆盖本域授权状态。 */
+const PKCE_OWNER = "console";
+const KEYS = pkceKeys(PKCE_OWNER);
+
+/** console 自己提供 PKCE 存储适配（本域 sessionStorage）。 */
+function consolePKCEStorage(): PKCEStorage {
+  return {
+    get: (key) => sessionStorage.getItem(key),
+    set: (key, value) => sessionStorage.setItem(key, value),
+    remove: (key) => sessionStorage.removeItem(key),
+  };
+}
+
+const pkce = createPKCESession(KEYS, consolePKCEStorage());
 
 export interface OIDCConfig {
   /** 托管登录页根地址（pages-web），默认 http://localhost:5173。 */
@@ -59,27 +73,10 @@ function sdk(cfg: OIDCConfig): IAMClient {
   });
 }
 
-function base64url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-}
-
-function random(count: number): string {
-  return base64url(crypto.getRandomValues(new Uint8Array(count)));
-}
-
-/** 发起登录：生成 PKCE 参数存本域 sessionStorage，跳托管登录页。 */
+/** 发起登录：共享 PKCE 模块生成并落盘，只把 challenge 交给托管登录页。 */
 export async function login(config: OIDCConfig = oidcConfig()): Promise<void> {
-  const verifier = random(32);
-  const challenge = base64url(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
-  );
-  const state = random(16);
-  const nonce = random(16);
-  sessionStorage.setItem(VERIFIER_KEY, verifier);
-  sessionStorage.setItem(STATE_KEY, state);
-  sessionStorage.setItem(NONCE_KEY, nonce);
+  const params = await pkce.begin();
+  const { state, nonce, challenge } = params;
   const query = new URLSearchParams({
     tenant_id: config.tenant,
     client_id: config.clientID,
@@ -109,21 +106,17 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   const q = new URLSearchParams(window.location.search);
   const code = q.get("code") || "";
   const state = q.get("state") || "";
-  const expectedState = sessionStorage.getItem(STATE_KEY) || "";
-  const verifier = sessionStorage.getItem(VERIFIER_KEY) || "";
-  const nonce = sessionStorage.getItem(NONCE_KEY) || "";
-  // state 与 verifier 缺一不可：缺失意味着回调不是本域发起的（或会话已过期）。
-  if (!code || !state || !expectedState || state !== expectedState || !verifier || !nonce) {
+  // state 校验 + verifier/nonce 取回与清理由 PKCE 模块收口：一次性，绝不重放。
+  const consumed = code ? pkce.take(state) : null;
+  if (!consumed) {
     clearCallbackURL();
     throw new Error("授权回调校验失败：state 不匹配或会话已过期");
   }
-  // 先清一次性参数，再换 token：verifier/state 只应使用一次。
-  sessionStorage.removeItem(STATE_KEY);
-  sessionStorage.removeItem(VERIFIER_KEY);
-    sessionStorage.removeItem(NONCE_KEY);
   clearCallbackURL();
 
-  const tokens = await sdk(config).exchangeCode({ code, codeVerifier: verifier, nonce });
+  const tokens = await sdk(config).exchangeCode({
+    code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
+  });
   // 与刷新链路共用同一写入逻辑（轮换写回的一致性收在一处）。
   if (!tokens.refresh_token) {
     throw new Error("授权响应缺少 refresh_token，无法建立可刷新的会话");
@@ -191,11 +184,7 @@ export function clearLocalSession(): void {
   [ACCESS_KEY, REFRESH_KEY, IDTOKEN_KEY, EXPIRES_KEY].forEach((key) => {
     try { localStorage.removeItem(key); } catch { /* 忽略 */ }
   });
-  try {
-    sessionStorage.removeItem(STATE_KEY);
-    sessionStorage.removeItem(VERIFIER_KEY);
-    sessionStorage.removeItem(NONCE_KEY);
-  } catch { /* 忽略 */ }
+  try { pkce.clear(); } catch { /* 忽略 */ }
 }
 
 function clearCallbackURL(): void {
@@ -213,7 +202,7 @@ export const storageKeys = {
   refresh: REFRESH_KEY,
   idToken: IDTOKEN_KEY,
   expires: EXPIRES_KEY,
-  verifier: VERIFIER_KEY,
-  state: STATE_KEY,
-  nonce: NONCE_KEY,
+  verifier: KEYS.verifier,
+  state: KEYS.state,
+  nonce: KEYS.nonce,
 };

@@ -32,10 +32,6 @@ const (
 	DeliveryUnknown = "unknown"
 )
 
-// ErrReceiptConflict marks the same event ID delivered with different content.
-// It is isolated in a receipt row and acknowledged, never retried forever.
-var ErrReceiptConflict = errors.New("consumer: event ID reused with different content")
-
 // ErrCheckpointSignerMissing means no out-of-band key was configured for a
 // signed audit checkpoint.
 var ErrCheckpointSignerMissing = errors.New("consumer: checkpoint signer is not configured")
@@ -144,14 +140,6 @@ func ensureChainHead(q *gorm.DB, tenantID string) (AuditChainHead, error) {
 		return head, err
 	}
 	return head, nil
-}
-
-func storeConflict(q *gorm.DB, receipt ConsumerReceipt, reason string) error {
-	if receipt.Status == ReceiptConflict {
-		return nil
-	}
-	return q.Model(&ConsumerReceipt{}).Where("event_id = ? AND status <> ?", receipt.EventID, ReceiptConflict).
-		Updates(map[string]any{"status": ReceiptConflict, "last_error": reason, "completed_at": time.Now().UTC()}).Error
 }
 
 func strPtr(s string) *string {

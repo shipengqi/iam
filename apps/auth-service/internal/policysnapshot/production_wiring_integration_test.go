@@ -35,7 +35,7 @@ func (c *countingPolicyStore) LoadOrgPaths(ctx context.Context, tenantID string)
 	return c.inner.LoadOrgPaths(ctx, tenantID)
 }
 
-func (c *countingPolicyStore) LoadRoleHierarchy(ctx context.Context, tenantID string) (map[string]string, error) {
+func (c *countingPolicyStore) LoadRoleHierarchy(ctx context.Context, tenantID string) (*iamrbac.RoleHierarchy, error) {
 	return c.inner.LoadRoleHierarchy(ctx, tenantID)
 }
 

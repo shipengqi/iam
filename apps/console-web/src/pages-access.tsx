@@ -210,7 +210,7 @@ export function IdentityPage() {
           <div className="row c5 head"><span>名称</span><span>类型</span><span>状态</span><span>回调地址</span><span>最近使用</span></div>
           {data.providers.map((provider) => (
             <div key={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
-              <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} labels={{ active: "启用", disabled: "停用" }} /></span>
+              <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} /></span>
               <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed || "—"}</span>
             </div>
           ))}
@@ -311,7 +311,7 @@ export function IntegrationsPage() {
           <div className="row c4 head"><span>名称</span><span>事件</span><span>状态</span><span>操作</span></div>
           {data.webhooks.map((item) => (
             <div className="row c4" key={item.id}>
-              <span>{item.name}</span><span className="small">{item.events}</span><span><Status value={item.status} labels={{ active: "启用", disabled: "停用" }} /></span>
+              <span>{item.name}</span><span className="small">{item.events}</span><span><Status value={item.status} /></span>
               <span className="head-actions"><button className="btn ghost small" onClick={() => toggleWebhook(item.id)}>{item.status === "active" ? "停用" : "启用"}</button><button className="btn ghost small" onClick={() => removeWebhook(item.id)}>删除</button></span>
             </div>
           ))}

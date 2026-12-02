@@ -264,22 +264,19 @@ func (s *RBACAdminService) authorizeRoleMaintenance(ctx context.Context, resourc
 	return nil
 }
 
-// validateParent rejects cycles and incompatible inheritance. Organization
-// roles can never inherit tenant or platform capabilities.
+// validateParent loads the proposed chain and lets RoleHierarchy apply the
+// one ADR-0003 rule to every edge, including cycles. Organization roles can
+// never inherit tenant capabilities, on write or at enforcement time.
 func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, role *domain.Role) error {
 	if strings.TrimSpace(role.ParentID) == "" {
 		return nil
 	}
-	seen := map[string]bool{}
-	if role.ID != "" {
-		seen[role.ID] = true
-	}
-	current := role.ParentID
-	for current != "" {
-		if seen[current] {
-			return errValidation("role inheritance cycle")
-		}
-		seen[current] = true
+	nodes := []rbac.RoleNode{{
+		ID: role.ID, Code: role.Code, ParentID: role.ParentID,
+		ScopeType: role.ScopeType, OrgID: role.OrgID,
+	}}
+	seen := map[string]bool{role.ID: true}
+	for current := role.ParentID; current != "" && !seen[current]; {
 		parent, err := s.repo.GetRole(ctx, current)
 		if err != nil {
 			return err
@@ -287,13 +284,26 @@ func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, 
 		if parent.TenantID != tenantID {
 			return repository.ErrTenantMismatch
 		}
-		if parent.ScopeType != role.ScopeType {
+		nodes = append(nodes, rbac.RoleNode{
+			ID: parent.ID, Code: parent.Code, ParentID: parent.ParentID,
+			ScopeType: parent.ScopeType, OrgID: parent.OrgID,
+		})
+		seen[parent.ID] = true
+		current = parent.ParentID
+	}
+	hierarchy := rbac.NewRoleHierarchy(nodes)
+	if cycle := hierarchy.DetectCycle(); cycle != "" {
+		return errValidation("role inheritance cycle: " + cycle)
+	}
+	for i := 0; i+1 < len(nodes); i++ {
+		child, parent := nodes[i], nodes[i+1]
+		if rbac.Compatible(child, parent) {
+			continue
+		}
+		if child.ScopeType != parent.ScopeType {
 			return errValidation("role inheritance must keep the same scope type")
 		}
-		if parent.OrgID != "" && role.OrgID != "" && parent.OrgID != role.OrgID {
-			return errValidation("role inheritance must keep the same organization scope")
-		}
-		current = parent.ParentID
+		return errValidation("role inheritance must keep the same organization scope")
 	}
 	return nil
 }

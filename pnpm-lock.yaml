@@ -87,6 +87,10 @@ importers:
         version: 7.3.8
 
   packages/sdk-js:
+    dependencies:
+      '@iam/ui':
+        specifier: workspace:*
+        version: link:../ui
     devDependencies:
       typescript:
         specifier: ^7.0.0

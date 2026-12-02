@@ -5,7 +5,6 @@ package uow
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -71,13 +70,6 @@ func (Outbox) TableName() string { return "outbox_events" }
 type Store struct{ db *db.Store }
 
 func New(store *db.Store) *Store { return &Store{store} }
-func newID() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
-}
 
 // Execute serializes each tenant's mutations on the authority row. Repeated
 // committed operations return the saved result without running fn or bumping
@@ -159,7 +151,9 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 			return err
 		}
 		now := time.Now().UTC()
-		id, err := newID()
+		// Durable fact: the ID is minted here once, before the envelope is
+		// built, so a replay of the operation cannot produce a new identity.
+		id, err := mq.NewID()
 		if err != nil {
 			return err
 		}
@@ -178,7 +172,14 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		if policy {
 			eventType, topic = mq.EventPolicyChanged, "policy"
 		}
-		event, err := json.Marshal(mq.Event{ID: id, Type: eventType, TenantID: tid, Payload: payload, OccurredAt: now})
+		envelope, err := mq.NewEvent(mq.EventSpec{
+			ID: id, Type: eventType, TenantID: tid, Payload: payload,
+			OccurredAt: now, Durable: true,
+		})
+		if err != nil {
+			return err
+		}
+		event, err := json.Marshal(envelope)
 		if err != nil {
 			return err
 		}

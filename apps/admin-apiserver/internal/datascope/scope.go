@@ -85,7 +85,7 @@ func (r *Resolver) ResolveContext(ctx context.Context, resource, action string) 
 }
 
 // Resolve builds the scope for subject/resource/action. Role inheritance is
-// followed only for compatible roles, mirroring the policy snapshot loader.
+// followed through the shared RoleHierarchy, the same graph the enforcer uses.
 func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string) (Scope, error) {
 	if r == nil || r.store == nil || subject == "" || resource == "" || action == "" {
 		return Scope{}, ErrInvalidInput
@@ -137,13 +137,23 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 		if !ok || !rbac.MatchResource(p.Resource, resource) || !rbac.MatchAction(p.Action, action) {
 			continue
 		}
-		granting[link.RoleID] = true
+		if role, ok := rolesByID[link.RoleID]; ok {
+			granting[role.Code] = true
+		}
 	}
+	nodes := make([]rbac.RoleNode, 0, len(roles))
+	for _, role := range roles {
+		nodes = append(nodes, rbac.RoleNode{
+			ID: role.ID, Code: role.Code, ParentID: role.ParentID,
+			ScopeType: role.ScopeType, OrgID: role.OrgID,
+		})
+	}
+	hierarchy := rbac.NewRoleHierarchy(nodes)
 
 	scope := Scope{TenantID: tenantID, Orgs: map[string]bool{}, Paths: paths}
 	for _, binding := range bindings {
 		role, ok := rolesByID[binding.RoleID]
-		if !ok || !roleGrants(role, rolesByID, granting) {
+		if !ok || !roleGrants(role, hierarchy, granting) {
 			continue
 		}
 		if role.ScopeType == domain.ScopeTenant && binding.SourceType == domain.BindingTenant &&
@@ -171,23 +181,16 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 	return scope, nil
 }
 
-// roleGrants follows compatible parent roles and rejects cycles.
-func roleGrants(role domain.Role, byID map[string]domain.Role, granting map[string]bool) bool {
-	seen := map[string]bool{}
-	cur := role
-	for cur.ID != "" && !seen[cur.ID] {
-		seen[cur.ID] = true
-		if granting[cur.ID] {
+// roleGrants reads the same validated graph as the enforcer: the role itself
+// or one of its compatible ancestors must carry the permission.
+func roleGrants(role domain.Role, hierarchy *rbac.RoleHierarchy, granting map[string]bool) bool {
+	if granting[role.Code] {
+		return true
+	}
+	for _, ancestor := range hierarchy.Ancestors(role.Code) {
+		if granting[ancestor] {
 			return true
 		}
-		if cur.ParentID == "" {
-			return false
-		}
-		parent, ok := byID[cur.ParentID]
-		if !ok || parent.ScopeType != cur.ScopeType || (parent.OrgID != "" && parent.OrgID != cur.OrgID) {
-			return false
-		}
-		cur = parent
 	}
 	return false
 }
