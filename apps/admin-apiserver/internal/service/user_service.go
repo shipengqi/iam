@@ -26,10 +26,7 @@ type UserService struct {
 	repo           repository.UserRepository
 	orgRepo        repository.OrgRepository
 	passwordPolicy PasswordPolicy
-	eventPublisher EventPublisher // nil 表示无发布意图（单测/本地直连）
-	eventReporter  EventReporter
-	revocation     platformcred.SubjectRevocation
-	lockoutClearer LockoutClearer
+	account        *UserAccount
 	scopes         ScopeResolver               // D2: tenant-level assignment authority
 	members        repository.MemberRepository // D2: lifecycle-safe membership writes
 }
@@ -64,19 +61,20 @@ func NewUserService(repo repository.UserRepository, orgRepo repository.OrgReposi
 	return &UserService{
 		repo: repo, orgRepo: orgRepo,
 		passwordPolicy: DefaultPasswordPolicy(),
-		eventReporter:  SlogEventReporter{},
+		account:        NewUserAccount(repo),
 	}
 }
 
-func (s *UserService) SetEventPublisher(p EventPublisher) { s.eventPublisher = p }
-func (s *UserService) SetEventReporter(r EventReporter)   { s.eventReporter = r }
+// 以下 Set* 保留原有注入接口；依赖实际落在 UserAccount 模块上，Handler 与装配代码不变。
+func (s *UserService) SetEventPublisher(p EventPublisher) { s.account.SetEventPublisher(p) }
+func (s *UserService) SetEventReporter(r EventReporter)   { s.account.SetEventReporter(r) }
 func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p }
 
-// SetRevocation 注入 C3 作废深模块：四个凭据变更动作在写库前调用，失败即 503。
-func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.revocation = r }
+// SetRevocation 注入 C3 作废深模块：凭据变更动作在写库前调用，失败即 503。
+func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.account.SetRevocation(r) }
 
 // SetLockoutClearer 注入跨服务解锁；nil 会让 Unlock 返回 503，绝不假成功。
-func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.lockoutClearer = c }
+func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.account.SetLockoutClearer(c) }
 
 // SetAssignmentScope 注入 D2 成员分配权威。生产必须装配；未注入时保留
 // 直接单元测试的旧行为，不把组织管理权限自动当作分配权限。
@@ -101,16 +99,6 @@ func (s *UserService) assignmentScope(ctx context.Context, resource, action stri
 	return scope, nil
 }
 
-// revokeBeforeWrite 是四个动作共用的唯一声明入口；调用方零分支、零编排。
-func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
-	if s.revocation == nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
-	}
-	return s.revocation.Revoke(ctx, platformcred.Scope{
-		TenantID: u.TenantID, UserID: u.ID, Target: platformcred.TargetAccount, Reason: reason,
-	})
-}
-
 // LogoutAll 是管理员显式账号级下线：只由 Target=account 决定范围，
 // 不因为传入 userID 就把它包装成会话/单 Token 撤销。
 func (s *UserService) LogoutAll(ctx context.Context, id string) error {
@@ -121,7 +109,7 @@ func (s *UserService) LogoutAll(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.revokeBeforeWrite(ctx, u, platformcred.ReasonLogoutAll)
+	return s.account.Revoke(ctx, u, platformcred.ReasonLogoutAll)
 }
 
 var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
@@ -299,61 +287,44 @@ func (s *UserService) ListByOrg(ctx context.Context, orgID string, offset, limit
 
 // Update 更新用户基础字段（不含凭据与状态）。
 func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput) (*domain.User, error) {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if in.DisplayName != nil {
-		name := strings.TrimSpace(*in.DisplayName)
-		if name == "" {
-			return nil, response.NewAPIError(response.CodeValidation, "display_name cannot be empty", nil)
-		}
-		u.DisplayName = name
-	}
-	if in.AvatarURL != nil {
-		u.AvatarURL = strings.TrimSpace(*in.AvatarURL)
-	}
-	if in.Title != nil {
-		u.Title = strings.TrimSpace(*in.Title)
-	}
-	if in.UserType != nil {
-		u.UserType = strings.TrimSpace(*in.UserType)
-	}
-	if in.PreferredLanguage != nil {
-		u.PreferredLanguage = strings.TrimSpace(*in.PreferredLanguage)
-	}
-	if in.Locale != nil {
-		u.Locale = strings.TrimSpace(*in.Locale)
-	}
-	if in.Timezone != nil {
-		u.Timezone = strings.TrimSpace(*in.Timezone)
-	}
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.update",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if in.DisplayName != nil {
+				name := strings.TrimSpace(*in.DisplayName)
+				if name == "" {
+					return false, response.NewAPIError(response.CodeValidation, "display_name cannot be empty", nil)
+				}
+				u.DisplayName = name
+			}
+			if in.AvatarURL != nil {
+				u.AvatarURL = strings.TrimSpace(*in.AvatarURL)
+			}
+			if in.Title != nil {
+				u.Title = strings.TrimSpace(*in.Title)
+			}
+			if in.UserType != nil {
+				u.UserType = strings.TrimSpace(*in.UserType)
+			}
+			if in.PreferredLanguage != nil {
+				u.PreferredLanguage = strings.TrimSpace(*in.PreferredLanguage)
+			}
+			if in.Locale != nil {
+				u.Locale = strings.TrimSpace(*in.Locale)
+			}
+			if in.Timezone != nil {
+				u.Timezone = strings.TrimSpace(*in.Timezone)
+			}
+			return false, nil
+		},
+	})
 }
 
 // Touch 仅推进用户版本与更新时间。供 SCIM PATCH 修改 externalId 等扩展属性
 // 时使用：这类变更不经过 Update/Bind* 等写方法，但必须推进 users.version，
 // 才能让 SCIM 的 If-Match 与管理端写路径看到同一条 ETag。
 func (s *UserService) Touch(ctx context.Context, id string) (*domain.User, error) {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{Action: "user.touch"})
 }
 
 // SetStatus 启用/停用用户；停用时发布事件使各实例撤销其会话。
@@ -361,132 +332,94 @@ func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain
 	if status != "active" && status != "suspended" {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid status", nil)
 	}
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if status == "suspended" {
-		if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonDisabled); err != nil {
-			return nil, err
-		}
-	}
-	u.Status = status
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
+	change := AccountChange{
+		Action: "user.activated",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			u.Status = status
+			return false, nil
+		},
 	}
 	if status == "suspended" {
-		s.publish(ctx, u, "suspended")
+		change.Action = "user.suspended"
+		change.Revoke = platformcred.ReasonDisabled
+		change.Event = "suspended"
 	}
-	return u, nil
+	return s.account.Apply(ctx, id, change)
 }
 
 // Unlock 清除失败计数与锁定时间（管理员解锁）。
 func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, error) {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	u.FailedCount = 0
-	u.LockedUntil = nil
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	// 真实计数在 auth-service 的 Redis 里；只清上面的 DB 列是假解锁。
-	// 清失败返回 503 让管理员重试，绝不报告成功（幂等，重试安全）。
-	if s.lockoutClearer == nil {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "unlock unavailable: lockout clearer not configured", nil)
-	}
-	if err := s.lockoutClearer.Clear(ctx, u.TenantID, u.ID); err != nil {
-		slog.Warn("unlock: lockout clear failed", "error", err, "tenant", u.TenantID, "user", u.ID)
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "unlock failed: lockout not cleared", nil)
-	}
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.unlocked",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			// 预检必须在写库之前：否则 clearer 未装配时会留下「DB 已解锁、Redis 仍锁定」。
+			if s.account.clearer == nil {
+				return false, response.NewAPIError(response.CodeStateUnavailable, "unlock unavailable: lockout clearer not configured", nil)
+			}
+			u.FailedCount = 0
+			u.LockedUntil = nil
+			return false, nil
+		},
+		AfterWrite: func(ctx context.Context, u *domain.User) error {
+			// 真实计数在 auth-service 的 Redis 里；只清 DB 列是假解锁。
+			// 清失败返回 503 让管理员重试，绝不报告成功（幂等，重试安全）。
+			if err := s.account.clearer.Clear(ctx, u.TenantID, u.ID); err != nil {
+				slog.Warn("unlock: lockout clear failed", "error", err, "tenant", u.TenantID, "user", u.ID)
+				return response.NewAPIError(response.CodeStateUnavailable, "unlock failed: lockout not cleared", nil)
+			}
+			return nil
+		},
+	})
 }
 
 // Delete 软删除用户并发布事件。
 func (s *UserService) Delete(ctx context.Context, id string) error {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return err
-	}
-	if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonDeleted); err != nil {
-		return err
-	}
-	if err := s.repo.Delete(ctx, id); err != nil {
-		return err
-	}
-	s.publish(ctx, u, "deleted")
-	return nil
+	return s.account.Remove(ctx, id)
 }
 
 // ChangePassword 修改密码：校验旧密码、强度策略，成功后发布事件（强制下线）。
 func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPassword string) error {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return err
-	}
-	if !VerifyPassword(oldPassword, u.PasswordHash) {
-		return response.NewAPIError(response.CodeValidation, "old password is incorrect", nil)
-	}
-	if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
-		return err
-	}
-	hash, err := HashPassword(newPassword)
-	if err != nil {
-		return err
-	}
-	if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonPasswordChanged); err != nil {
-		return err
-	}
-	u.PasswordHash = hash
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return err
-	}
-	s.publish(ctx, u, "password_changed")
-	return nil
+	_, err := s.account.Apply(ctx, id, AccountChange{
+		Action: "user.password_changed",
+		Revoke: platformcred.ReasonPasswordChanged,
+		Event:  "password_changed",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if !VerifyPassword(oldPassword, u.PasswordHash) {
+				return false, response.NewAPIError(response.CodeValidation, "old password is incorrect", nil)
+			}
+			if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
+				return false, err
+			}
+			hash, err := HashPassword(newPassword)
+			if err != nil {
+				return false, err
+			}
+			u.PasswordHash = hash
+			return false, nil
+		},
+	})
+	return err
 }
 
 // ResetPassword 是管理通道（SCIM/管理员）改密，不校验旧密码。
 func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string) error {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return err
-	}
-	if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
-		return err
-	}
-	hash, err := HashPassword(newPassword)
-	if err != nil {
-		return err
-	}
-	if err := s.revokeBeforeWrite(ctx, u, platformcred.ReasonPasswordReset); err != nil {
-		return err
-	}
-	u.PasswordHash = hash
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return err
-	}
-	s.publish(ctx, u, "password_reset")
-	return nil
+	_, err := s.account.Apply(ctx, id, AccountChange{
+		Action: "user.password_reset",
+		Revoke: platformcred.ReasonPasswordReset,
+		Event:  "password_reset",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
+				return false, err
+			}
+			hash, err := HashPassword(newPassword)
+			if err != nil {
+				return false, err
+			}
+			u.PasswordHash = hash
+			return false, nil
+		},
+	})
+	return err
 }
 
 // 标识（手机号/邮箱）属于登录凭据的一部分：改绑必须撤销既有会话，
@@ -502,29 +435,21 @@ func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.
 	if !phoneRe.MatchString(phone) {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid phone format", nil)
 	}
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if u.Phone == phone {
-		return u, nil
-	}
-	if exists, _ := s.repo.ExistsByPhone(ctx, phone); exists {
-		return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
-	}
-	if err := s.revokeBeforeWrite(ctx, u, ReasonPhoneChanged); err != nil {
-		return nil, err
-	}
-	u.Phone = phone
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	s.publish(ctx, u, "phone_changed")
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.phone_changed",
+		Revoke: ReasonPhoneChanged,
+		Event:  "phone_changed",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if u.Phone == phone {
+				return true, nil
+			}
+			if exists, _ := s.repo.ExistsByPhone(ctx, phone); exists {
+				return false, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+			}
+			u.Phone = phone
+			return false, nil
+		},
+	})
 }
 
 func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.User, error) {
@@ -532,77 +457,53 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 	if _, err := mail.ParseAddress(email); err != nil {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid email format", nil)
 	}
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if u.Email == email {
-		return u, nil
-	}
-	if exists, _ := s.repo.ExistsByEmail(ctx, email); exists {
-		return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
-	}
-	if err := s.revokeBeforeWrite(ctx, u, ReasonEmailChanged); err != nil {
-		return nil, err
-	}
-	u.Email = email
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	s.publish(ctx, u, "email_changed")
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.email_changed",
+		Revoke: ReasonEmailChanged,
+		Event:  "email_changed",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if u.Email == email {
+				return true, nil
+			}
+			if exists, _ := s.repo.ExistsByEmail(ctx, email); exists {
+				return false, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+			}
+			u.Email = email
+			return false, nil
+		},
+	})
 }
 
 // ClearPhone / ClearEmail 供 SCIM PUT/PATCH 的 remove 语义使用：
 // 清空登录标识同样经过规范化、唯一性与撤销，不允许调用方直接写库。
 func (s *UserService) ClearPhone(ctx context.Context, id string) (*domain.User, error) {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if u.Phone == "" {
-		return u, nil
-	}
-	if err := s.revokeBeforeWrite(ctx, u, ReasonPhoneChanged); err != nil {
-		return nil, err
-	}
-	u.Phone = ""
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	s.publish(ctx, u, "phone_changed")
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.phone_changed",
+		Revoke: ReasonPhoneChanged,
+		Event:  "phone_changed",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if u.Phone == "" {
+				return true, nil
+			}
+			u.Phone = ""
+			return false, nil
+		},
+	})
 }
 
 func (s *UserService) ClearEmail(ctx context.Context, id string) (*domain.User, error) {
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if u.Email == "" {
-		return u, nil
-	}
-	if err := s.revokeBeforeWrite(ctx, u, ReasonEmailChanged); err != nil {
-		return nil, err
-	}
-	u.Email = ""
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	s.publish(ctx, u, "email_changed")
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.email_changed",
+		Revoke: ReasonEmailChanged,
+		Event:  "email_changed",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if u.Email == "" {
+				return true, nil
+			}
+			u.Email = ""
+			return false, nil
+		},
+	})
 }
 
 // SetUsername 供 SCIM 改 userName：补齐 trim、非空与唯一性校验。
@@ -611,28 +512,22 @@ func (s *UserService) SetUsername(ctx context.Context, id, username string) (*do
 	if username == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "username cannot be empty", nil)
 	}
-	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if u.Username == username {
-		return u, nil
-	}
-	if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
-	}
-	u.Username = username
-	u.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, u); err != nil {
-		return nil, err
-	}
-	s.publish(ctx, u, "username_changed")
-	return u, nil
+	return s.account.Apply(ctx, id, AccountChange{
+		Action: "user.username_changed",
+		Event:  "username_changed",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			if u.Username == username {
+				return true, nil
+			}
+			if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
+				return false, err
+			} else if exists {
+				return false, response.NewAPIError(response.CodeConflict, "username already exists", nil)
+			}
+			u.Username = username
+			return false, nil
+		},
+	})
 }
 
 // SetOrgs 全量替换用户组织关联，只允许租户级分配权限执行。
@@ -717,23 +612,6 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 		return nil, err
 	}
 	return s.repo.GetOrgs(ctx, userID)
-}
-
-// publish 发布用户变更事件（非关键步骤：写库已提交，事件只影响其他实例的缓存清理）。
-// 失败不回滚、不上抛——回滚会向调用方谎报「未生效」，重试也无法撤销已提交的写入；
-// 但必须经 Reporter 留痕，禁止 `_ =` 静默吞掉。
-func (s *UserService) publish(ctx context.Context, u *domain.User, action string) {
-	if s.eventPublisher == nil {
-		return
-	}
-	if err := s.eventPublisher.PublishUserChanged(ctx, u.TenantID, u.ID, action); err != nil {
-		reporter := s.eventReporter
-		if reporter == nil {
-			reporter = SlogEventReporter{}
-		}
-		reporter.Degraded(ctx, u.TenantID, u.ID, action, err)
-	}
-	// 撤销不在这里做：四个凭据变更动作已在写库前调用 revokeBeforeWrite。
 }
 
 type UserCreateInput struct {
