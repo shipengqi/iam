@@ -15,4 +15,4 @@
 ## 注意
 
 - 文中出现的 `docs/HANDOFF.md`、`docs/xxx-design.md` 等路径写于 2026-11-29，当时这些文件都在 `docs/` 顶层。现在旧交接在 [../archive/2026-11-29/HANDOFF.md](../archive/2026-11-29/HANDOFF.md)，设计稿在本目录。
-- 文中“任务清单”表格（`| 序号 | 文件 | 操作 |`）是当时的实施计划，多数已完成，不要当待办执行。当前待办只看 [../reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md](../reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)。
+- 文中“任务清单”表格（`| 序号 | 文件 | 操作 |`）是当时的实施计划，均已落地，不要当待办执行。11-30 轮的分批计划也已全部验收并归档在 [../archive/2026-11-30/07-IMPLEMENTATION-PLAN.md](../archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)，当前没有待执行批次。

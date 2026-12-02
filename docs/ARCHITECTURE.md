@@ -2,9 +2,9 @@
 
 > 版本 v0.3 · 定稿 · 2026-11-27 · 目标：一套 IAM 服务多个系统产品，支持 SaaS 与私有化部署
 
-> 2026-11-30 审查补充：当前目标规则见 §5.1.1～§5.1.6、§6.1.1～§6.4 及 [ADR](adr/0001-separate-account-and-organization-membership.md)，分批实施见 [07 计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)。原有实施状态属于历史记录；当前原始 auth 启动仍失败，完整功能尚未验收。用户已授权常规规则按业界做法选择，无需逐项等待确认。
+> 2026-11-30 审查补充：当前目标规则见 §5.1.1～§5.1.6、§6.1.1～§6.4 及 [ADR](adr/0001-separate-account-and-organization-membership.md)，分批实施计划见 [归档的 07 计划](archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)。该轮指定批次 A1～G 已于 2026-12-01 全部验收，原始 auth 启动/冷加载断点已修复；本文中早于该轮的“已完成/待完成”表述属于历史记录。公网域名/CA、K8s、gRPC mTLS、Kafka broker、MySQL 业务 profile 与真实外部提供方仍未验收。
 >
-> **实施交接见 [IMPLEMENTATION-HANDOFF-2026-11-30.md](IMPLEMENTATION-HANDOFF-2026-11-30.md)**（当前进度、接手步骤、环境与验收要求）；远端环境与命令见 [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md)。
+> **本轮实施记录见 [归档的交接文档](archive/2026-11-30/IMPLEMENTATION-HANDOFF-2026-11-30.md)**（接手步骤、批次范围、证据索引）；已验收接口契约见 [contracts/](contracts/README.md)；远端环境与命令见 [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md)。
 >
 > **关于文中的历史引用**：本文多处出现「详见 `docs/archive/2026-11-29/HANDOFF.md` §4.x」的历史实现过程引用。旧交接已归档，这些引用只用于追溯 11-28～11-29 的实现细节，不代表当前状态；文中“已完成”的验证结论同样属于历史记录。`AUDIT-GAPS.md` 同理，已归档为 [archive/2026-11-29/AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md)，且其 P0-1/P1-1 编号与当前轮 P0-01/P1-01 不兼容。模块设计稿位于 [design/](design/)。
 
@@ -263,7 +263,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 这里的“全局”仅指当前租户的所有组织及应用。现有 user_orgs 尚无独立成员状态，以上是已确认目标模型，存储、接口和权限实现仍待落地。多组织账号的基础管理边界已确认；未纳入默认视图的字段和可选邀请可在有需求时再定义，独立平台管理模型及受控角色委派见 §6.2.1、§6.2.2。
 
-决策及取舍见 [ADR-0001](adr/0001-separate-account-and-organization-membership.md)，术语见 [GLOSSARY](../GLOSSARY.md)，缺陷和远端验收见[专题 02](reviews/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。
+决策及取舍见 [ADR-0001](adr/0001-separate-account-and-organization-membership.md)，术语见 [GLOSSARY](../GLOSSARY.md)，缺陷和远端验收见[专题 02](archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。
 
 ### 6.2 Casbin 组织维度
 
@@ -284,7 +284,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 跨租户请求分别保留操作者身份所属域、可信主体和目标租户。普通租户主体继续维持租户一致性；已验证平台授权的主体可明确选择获准目标，业务仓储使用该目标，审计同时记录真实平台主体与目标租户。
 
-决策及取舍见 [ADR-0002](adr/0002-independent-platform-administration.md)，现有缺陷与远端验收见[专题 02](reviews/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。模型已确认，业务实现仍待完成。
+决策及取舍见 [ADR-0002](adr/0002-independent-platform-administration.md)，现有缺陷与远端验收见[专题 02](archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。模型已确认，业务实现仍待完成。
 
 ### 6.2.2 受控角色目录委派（2026-11-30 已确认）
 
@@ -294,7 +294,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 给本人和给他人授予采用同样的动作权限、目录、成员及完整范围校验，不增加额外审批；本人目标不免除限制，也不能借授予改变可委派目录或共享角色定义。
 
-决策及取舍见 [ADR-0003](adr/0003-controlled-role-delegation.md)，绑定、角色和目录变更的实现与验收见[专题 02](reviews/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。目录、给本人授予及即时收回规则已确认，业务实现仍待完成。
+决策及取舍见 [ADR-0003](adr/0003-controlled-role-delegation.md)，绑定、角色和目录变更的实现与验收见[专题 02](archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。目录、给本人授予及即时收回规则已确认，业务实现仍待完成。
 
 ### 6.3 策略内存化与同步机制（已确认）
 
@@ -316,7 +316,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 - auth-service 的 `internal/policysnapshot` 和 `rbac.Enforcer` 已集中处理策略，快照使用 30 秒 TTL 和 `policy.changed` 失效。全局用户状态有 DB 直读，但角色读取未消费成员生命周期，平台身份仍按普通角色名称判定；见专题 02 的 N13、P0-05。
 - admin-apiserver 单跳调用 gRPC `Authorize`，响应决策下传本次请求。可信目标解析、组织仓储过滤、成员字段响应及平台目标租户尚未打通；见专题 02 的 P0-02/P0-03、N14/N15。
-- 角色写端点已经存在，但领域数据、版本递增和广播当前是分步操作，失败可能留下数据已变、版本或消息不完整的状态；见[专题 05](reviews/2026-11-30/05-AUDIT-MQ-CONSISTENCY.md)。
+- 角色写端点已经存在，但领域数据、版本递增和广播当前是分步操作，失败可能留下数据已变、版本或消息不完整的状态；见[专题 05](archive/2026-11-30/05-AUDIT-MQ-CONSISTENCY.md)。
 - MQ 默认同 group 的 auth 实例会竞争消费，不等于每个独立快照都收到失效。仅靠现有 TTL 和广播不能证明新的即时收回规则；多副本及消息丢失测试待完成。
 - admin 发布的 user 事件尚未形成完整消费链路；管理端对授权状态不可用还会误报 401。事件接线及 503/401 语义仍需修复，不能把局部装配或模块测试记为完整链路验收。
 
@@ -482,7 +482,9 @@ iam/
 
 ## 15. 下一步
 
-当前仓库已具备骨架及大量实现，不重新从 M1 骨架开始。优先修复原始 auth 的租户 context 启动/冷加载断点，再按 [分批实施计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md) 完成共同持久模型、真实认证、数据范围、标准协议、可靠事件及部署验收。本轮仅完成审查与设计，业务修复尚未实施。
+2026-11-30 审查轮指定的 A1～G 批次已于 2026-12-01 全部验收：租户 context 启动/冷加载、共同持久模型、真实认证与凭据代际、数据范围与委派、标准协议与登出、可靠事件与审计、外部 HTTPS profile 均已落地，证据与契约见 [archive/2026-11-30/](archive/2026-11-30/README.md) 与 [contracts/](contracts/README.md)。
+
+后续扩展不属于上述验收范围，需建立独立验收记录：公网域名与 CA、K8s 集群部署、gRPC mTLS、真实 Kafka broker、MySQL 业务 profile、真实外部 IdP/邮件/短信、多副本 HA。扩展前先固定受维护镜像摘要与证书/密钥流程，再按 [归档的 06 部署验收](archive/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 重跑主链路与故障矩阵。
 
 ---
 
@@ -596,7 +598,7 @@ iam/
 
 ## 17. M1 模块拆解（逐模块实现）
 
-> 本节及后续“已完成”条目保留历史开发记录，不能作为 2026-11-30 的完整业务验收结论。当前问题、规则和远端实测以 [审查总览](reviews/2026-11-30/00-OVERVIEW.md) 和 REMOTE-DEV-ENV 为准。
+> 本节及后续“已完成”条目保留历史开发记录，不能作为 2026-11-30 的完整业务验收结论。当前问题、规则和远端实测以 [审查总览](archive/2026-11-30/00-OVERVIEW.md) 和 REMOTE-DEV-ENV 为准。
 
 按依赖关系逐个交付，每个模块可独立验收：
 

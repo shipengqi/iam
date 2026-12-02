@@ -45,4 +45,4 @@ date: 2026-11-30
 
 多组织账号的成员视图、生命周期、无有效成员认证、建号/分配及共享资料修改边界已经确认。未纳入默认成员视图的字段和可选邀请可在后续有业务需求时再定义，不作为本次基础成员链路的前提；平台权限来源采用 [ADR-0002](0002-independent-platform-administration.md) 的独立模型，普通角色委派及给本人授予采用 [ADR-0003](0003-controlled-role-delegation.md) 的受控目录，权限收回采用 [ADR-0004](0004-authoritative-permission-revocation.md) 的即时权威判断。具体实现及验收见专题 02。
 
-术语见 [GLOSSARY](../../GLOSSARY.md)，实现缺陷与验收见 [专题 02](../reviews/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。
+术语见 [GLOSSARY](../../GLOSSARY.md)，实现缺陷与验收见 [专题 02](../archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。

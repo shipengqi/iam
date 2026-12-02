@@ -21,4 +21,4 @@ date: 2026-11-30
 
 现有业务租户中的同名 `superadmin` 角色不能仅凭名称转换为平台授权，需由可信初始化或明确的受控迁移决定。独立平台模型已确认，具体存储、迁移、接口和失效实现仍待验证；普通租户/组织角色委派采用 [ADR-0003](0003-controlled-role-delegation.md) 的受控目录，平台授权收回采用 [ADR-0004](0004-authoritative-permission-revocation.md) 的权威即时失效规则。
 
-源码缺陷、目标选择断点及远端验收见 [专题 02](../reviews/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)，术语见 [GLOSSARY](../../GLOSSARY.md)。
+源码缺陷、目标选择断点及远端验收见 [专题 02](../archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)，术语见 [GLOSSARY](../../GLOSSARY.md)。

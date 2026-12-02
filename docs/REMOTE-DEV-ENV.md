@@ -2,9 +2,9 @@
 
 准备日期：2026-11-30。目标机器：47.114.47.216。
 
-基础服务、工具链、源码同步和下列构建检查已经完成。**IAM 的完整功能验收尚未通过**：原始 auth-service 在已初始化租户的数据库上仍因策略预热缺少租户上下文而退出。本次准备没有修复业务代码；后续 A1 已修复并验证该启动断点，见 [A1 证据](reviews/2026-11-30/evidence/A1-verification-7e7b41c.md)，本文保留准备阶段的原始记录与基线。
+基础服务、工具链、源码同步和下列构建检查已经完成。**IAM 的完整功能验收尚未通过**：原始 auth-service 在已初始化租户的数据库上仍因策略预热缺少租户上下文而退出。本次准备没有修复业务代码；后续 A1 已修复并验证该启动断点，见 [A1 证据](archive/2026-11-30/evidence/A1-verification-7e7b41c.md)，本文保留准备阶段的原始记录与基线。
 
-新 session 从 [实施交接](IMPLEMENTATION-HANDOFF-2026-11-30.md) 开始，批次与门禁见 [07 实施计划](reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)。本文记录环境及实际验证基线。
+11-30 轮的实施过程与逐批验收记录已归档，见[实施交接](archive/2026-11-30/IMPLEMENTATION-HANDOFF-2026-11-30.md)与[07 分批计划](archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)（该轮 A1～G 已全部验收）。本文记录环境及实际验证基线；常驻容器测试环境的使用方式见下文 2026-12-02 一节。
 
 ## 1. 连接与目录
 
@@ -197,13 +197,13 @@ policy snapshot warmup failed
 warm up tenant t-bootstrap: db: tenant context missing
 ~~~
 
-这与 [01 启动与租户准入审查](reviews/2026-11-30/01-STARTUP-TENANT-ADMISSION.md) 中的缺陷一致。应先修复生产装配路径并增加真实种子启动验证，然后再按 [06 部署验收计划](reviews/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 打通浏览器登录、OIDC 回调、管理面 gRPC 鉴权、数据范围和撤销链路。
+这与 [01 启动与租户准入审查](archive/2026-11-30/01-STARTUP-TENANT-ADMISSION.md) 中的缺陷一致。应先修复生产装配路径并增加真实种子启动验证，然后再按 [06 部署验收计划](archive/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 打通浏览器登录、OIDC 回调、管理面 gRPC 鉴权、数据范围和撤销链路。
 
 本次未安装 Kafka/MongoDB，未运行 MySQL 验收、浏览器 E2E、真实短信/邮件/外部 IdP 接入、TLS/mTLS 或多副本测试；没有修复或绕过审查报告中的业务缺陷。远端已有环境可以用于后续逐项修改与验证。
 
 ## 7. B1 后的环境增量（2026-11-30）
 
-B1 指定范围已验证，见 [B1 证据](reviews/2026-11-30/evidence/B1-verification-f27860e.md)。上文准备阶段的版本与失败记录保留，当前续接以 IMPLEMENTATION-HANDOFF 最后一条记录为准。
+B1 指定范围已验证，见 [B1 证据](archive/2026-11-30/evidence/B1-verification-f27860e.md)。上文准备阶段的版本与失败记录保留，当前续接以 IMPLEMENTATION-HANDOFF 最后一条记录为准。
 
 - iam、iam_verify 更新到 `000016_identity_lifecycles`，各 15 条 PG 迁移，两库分别更新并核对。
 - MySQL profile 本批启用，实际 8.0.27；独立 iam_b1_migration 完整 16 条 SQL 迁移及模型验证通过，未接为业务服务 profile。镜像维护/固定仍归 G。
@@ -213,7 +213,7 @@ B1 指定范围已验证，见 [B1 证据](reviews/2026-11-30/evidence/B1-verifi
 
 ## 2026-11-30 B2 环境增量（20:27 GMT+8）
 
-B2 主体 f7f7c44、正式进程测试 13d257a 已同步，45 文件 SHA-256 一致；详见 [B2 验收](reviews/2026-11-30/evidence/B2-verification-13d257a.md)。新增 000017 后 iam/iam_verify 各 16 条 PG 迁移，PG iam_b2_migration 为 16 条、MySQL iam_b2_migration 为 17 条；MySQL iam 尚未成为正式业务 profile。此前的环境数据/检查记录按当时基线保留。
+B2 主体 f7f7c44、正式进程测试 13d257a 已同步，45 文件 SHA-256 一致；详见 [B2 验收](archive/2026-11-30/evidence/B2-verification-13d257a.md)。新增 000017 后 iam/iam_verify 各 16 条 PG 迁移，PG iam_b2_migration 为 16 条、MySQL iam_b2_migration 为 17 条；MySQL iam 尚未成为正式业务 profile。此前的环境数据/检查记录按当时基线保留。
 
 独立 operator 命令 platform-bootstrap 已构建，创建 p-platform（code platform-control）及 p-platform-admin（username platform-admin），平台授权独立于业务 roles。密码在远端 /opt/iam-dev/config/platform-admin-password 和备份，均 0600；没有上传或打印。重复 bootstrap 拒绝覆盖，平台默认强制 MFA、关闭注册/password grant，完整首登绑定仍属 C2。
 
@@ -221,7 +221,7 @@ B1 数据、原配置/二进制及覆盖前源码备份在 /opt/iam-dev/backups/
 
 ## 2026-12-01 G 环境增量（16:15 GMT+8）
 
-G 指定外部 profile 已验收，见 [G 证据](reviews/2026-11-30/evidence/G-verification.md)。41 个变更文件与 `d1fbe6e` SHA-256 一致；三个正式二进制与 pages/console 静态产物重建。覆盖前源码、二进制与 PG/MySQL dump 在 `/opt/iam-dev/backups/G-20261201/`（0600）。
+G 指定外部 profile 已验收，见 [G 证据](archive/2026-11-30/evidence/G-verification.md)。41 个变更文件与 `d1fbe6e` SHA-256 一致；三个正式二进制与 pages/console 静态产物重建。覆盖前源码、二进制与 PG/MySQL dump 在 `/opt/iam-dev/backups/G-20261201/`（0600）。
 
 验收期间临时运行 `iam-g-proxy`（nginx:alpine，回环 8443/8444，自签证书 SAN 为 localhost/127.0.0.1）与独立 auth/admin/worker 进程；auth 外部 issuer 为 `https://localhost:8443`，显式 `COOKIE_SECURE=true` 与外部 CORS 白名单。静态产物放在 `/opt/iam-dev/g-profile/static`，运行配置在同目录 `config/*.json` 与 `nginx.conf`，日志在 `/opt/iam-dev/g-profile/logs/`。验收后容器与进程已停止/移除，端口释放；基础四容器 healthy。临时 RP 与本轮浏览器 SSO 会话键已清理，先前批次保留的 `iam:sso:*` 键未删除。
 
@@ -248,6 +248,15 @@ deploy/ecs/deploy.sh
 ```
 
 脚本会 tar-over-SSH 同步源码（ECS 未装 rsync）、在 ECS 上构建 auth/admin/worker/pages/console 镜像、生成 `/opt/iam-dev/ecs-test/` 下的 runtime/frontend 配置与自签证书、幂等更新 `pages-web`/`console` 回调、执行迁移并重启 Compose 栈，最后在 ECS 回环做 healthz 检查。
+
+只想发布某个服务时，可指定服务列表；部分发布仍同步源码，但跳过配置重写、OAuth 登记、迁移和全量 up，只构建并重启目标容器：
+
+```sh
+deploy/ecs/deploy.sh --services pages-web
+# 也可写 --services pages、--only pages-web，或在 test-env.env 中设置 IAM_ECS_SERVICES=pages-web
+```
+
+服务别名：`pages-web|pages`、`auth-service|auth`、`admin-apiserver|admin`、`worker`、`console`、`proxy`，多个用逗号分隔。
 
 ### 换服务器
 

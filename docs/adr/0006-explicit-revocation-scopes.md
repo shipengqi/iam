@@ -21,4 +21,4 @@ date: 2026-11-30
 
 SSO Cookie 的自然到期与主动会话退出分别处理，关联应用凭据可有不同剩余寿命；主动退出后相关凭据的实际使用应失效。权威状态不可确认时返回 503，作用范围和原认证代际均不能被新请求覆盖。
 
-范围及刷新恢复规则已确认，实现与远端验收仍待完成。刷新提交、并发及响应丢失重试见 [ADR-0007](0007-refresh-commit-and-result-recovery.md) 和 [专题 03](../reviews/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。
+范围及刷新恢复规则已确认，实现与远端验收仍待完成。刷新提交、并发及响应丢失重试见 [ADR-0007](0007-refresh-commit-and-result-recovery.md) 和 [专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。

@@ -21,4 +21,4 @@ date: 2026-11-30
 
 验证密码等认证证据与读取代际需使用一致的身份事实，避免旧密码验证后发生改密，再读取新版本为旧认证签发。服务恢复、索引清理和并发签发均须验证；Redis marker 可作为加速或清理辅助，不再是全局撤销的唯一依据。
 
-会话、单个 Token、Refresh family、刷新恢复及统一认证上下文已确认，见 [ADR-0006](0006-explicit-revocation-scopes.md)、[ADR-0007](0007-refresh-commit-and-result-recovery.md)、[ADR-0008](0008-unified-authentication-context.md)。版本号不能代替认证方法与当前策略检查；MFA 组合和生命周期已确认，见 [ADR-0009](0009-mfa-authenticator-and-recovery-lifecycle.md)。问题和验收见 [专题 03](../reviews/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)，业务实现仍待完成。
+会话、单个 Token、Refresh family、刷新恢复及统一认证上下文已确认，见 [ADR-0006](0006-explicit-revocation-scopes.md)、[ADR-0007](0007-refresh-commit-and-result-recovery.md)、[ADR-0008](0008-unified-authentication-context.md)。版本号不能代替认证方法与当前策略检查；MFA 组合和生命周期已确认，见 [ADR-0009](0009-mfa-authenticator-and-recovery-lifecycle.md)。问题和验收见 [专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)，业务实现仍待完成。

@@ -578,4 +578,4 @@ graph LR
 | D11 | `main.go` 漏注入 challenge store 或退回 Memory | `main_wiring_test.go` 源码级断言 |
 | D12 | 前端状态机在 MFA 成功前 `authorize()` | 既有 `auth-transaction.test.ts`（已有守护） |
 
-**全量验收命令**（命令入口以 [IMPLEMENTATION-HANDOFF §7](../IMPLEMENTATION-HANDOFF-2026-11-30.md) 和 [REMOTE-DEV-ENV](../REMOTE-DEV-ENV.md) 为准；下文是 11-29 当时在开发机执行的原始清单）：10 个 Go 模块 `go build && go vet && go test -count=1`（带 `TEST_REDIS_ADDR=localhost:6379`）；`pnpm typecheck && pnpm build`；`pnpm --filter @iam/sdk-react test`、`pnpm --filter @iam/sdk-js test`；`bash scripts/e2e-m3.sh` 无回归。
+**全量验收命令**（命令入口以 [IMPLEMENTATION-HANDOFF §7](../archive/2026-11-30/IMPLEMENTATION-HANDOFF-2026-11-30.md) 和 [REMOTE-DEV-ENV](../REMOTE-DEV-ENV.md) 为准；下文是 11-29 当时在开发机执行的原始清单）：10 个 Go 模块 `go build && go vet && go test -count=1`（带 `TEST_REDIS_ADDR=localhost:6379`）；`pnpm typecheck && pnpm build`；`pnpm --filter @iam/sdk-react test`、`pnpm --filter @iam/sdk-js test`；`bash scripts/e2e-m3.sh` 无回归。

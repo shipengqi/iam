@@ -1,8 +1,8 @@
 # HANDOFF — IAM 项目交接文档（已归档，只读）
 
-> **状态：已被取代，仅作历史追溯，不要按本文实施。** 本文是 11-28～11-29 轮的交接与演进记录，2026-12-01 随文档整理移入 `docs/archive/2026-11-29/`。当前入口是 [IMPLEMENTATION-HANDOFF-2026-11-30.md](../../IMPLEMENTATION-HANDOFF-2026-11-30.md)。
+> **状态：已被取代，仅作历史追溯，不要按本文实施。** 本文是 11-28～11-29 轮的交接与演进记录，2026-12-01 随文档整理移入 `docs/archive/2026-11-29/`。当前入口是 [IMPLEMENTATION-HANDOFF-2026-11-30.md](../2026-11-30/IMPLEMENTATION-HANDOFF-2026-11-30.md)。
 > “已完成”和旧验证结论不代表当前完整功能验收；原始 auth 启动失败已在 ECS 复现，业务修复在 11-30 轮分批实施。
-> 当前规则看 [ADR](../../adr/) 与 [ARCHITECTURE](../../ARCHITECTURE.md)；缺陷及实施顺序看 [11-30 审查总览](../../reviews/2026-11-30/00-OVERVIEW.md) 和 [07 实施计划](../../reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)；同目录的 [AUDIT-GAPS.md](AUDIT-GAPS.md) 也已归档。
+> 当前规则看 [ADR](../../adr/) 与 [ARCHITECTURE](../../ARCHITECTURE.md)；缺陷及实施顺序看 [11-30 审查总览](../2026-11-30/00-OVERVIEW.md) 和 [07 实施计划](../2026-11-30/07-IMPLEMENTATION-PLAN.md)；同目录的 [AUDIT-GAPS.md](AUDIT-GAPS.md) 也已归档。
 
 ---
 
@@ -675,5 +675,5 @@ round2/round3 的 1–20 号候选落地后，HANDOFF 里仍散落着若干「�
 原文的「五、环境与常用命令」与「六、关键文件路径速查」已删除，原因：
 
 - 环境与命令以 [docs/REMOTE-DEV-ENV.md](../../REMOTE-DEV-ENV.md) 为唯一现行来源。原文内容已失效：仓库路径写的是 Windows `D:/Code/projects/iam`，数据库写的是 PostgreSQL 18 / MySQL 26.10，迁移到 000015、21 张业务表；实际环境为 PG 16.16、MySQL 8 profile 未验证。
-- 文件路径速查表指向的符号已不存在（如 `usecase/gorm_config_reader.go` 已按 tenant-admission seam 设计删除），且 `AUDIT-GAPS.md` 不再是待办真相源（现为 [reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md](../../reviews/2026-11-30/07-IMPLEMENTATION-PLAN.md)）。查路径请用 codegraph 或 rg。
+- 文件路径速查表指向的符号已不存在（如 `usecase/gorm_config_reader.go` 已按 tenant-admission seam 设计删除），且 `AUDIT-GAPS.md` 不再是待办真相源（现为 [archive/2026-11-30/07-IMPLEMENTATION-PLAN.md](../2026-11-30/07-IMPLEMENTATION-PLAN.md)）。查路径请用 codegraph 或 rg。
 - 本文件 §4.x 的历史演进记录与验证证据全部保留，未作改动。
