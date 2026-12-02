@@ -47,7 +47,8 @@ import { IAMError, requestEnvelope } from "./envelope.ts";
 import { requestOAuth, verifyIDToken } from "./oauth.ts";
 export { verifyIDToken } from "./oauth.ts";
 
-export { IAMError, requestEnvelope } from "./envelope.ts";
+export { IAMError, readIAMError, requestEnvelope } from "./envelope.ts";
+export type { IAMErrorView } from "./envelope.ts";
 // token 自动刷新深模块（刷新算法 + 并发单飞 + 401 重试）；app 注入存储与重登回调。
 export { TokenSession, mergeTokenSet } from "./session.ts";
 export type { TokenSnapshot, TokenStore, TokenSessionOptions } from "./session.ts";
