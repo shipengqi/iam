@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/domain/credentialgeneration"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
@@ -200,10 +201,7 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 			if old.Version != u.Version {
 				return versionConflictError()
 			}
-			credentialVersion = old.CredentialVersion
-			if old.PasswordHash != u.PasswordHash || old.Phone != u.Phone || old.Email != u.Email || (old.Status == domain.AccountActive && u.Status == domain.AccountSuspended) {
-				credentialVersion++
-			}
+			credentialVersion, _ = credentialgeneration.Next(old, *u)
 			res := tx.Model(&domain.User{}).
 				Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
 				Updates(map[string]any{

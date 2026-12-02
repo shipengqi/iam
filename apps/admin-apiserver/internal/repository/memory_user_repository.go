@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/domain/credentialgeneration"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"gorm.io/gorm"
 )
@@ -205,11 +206,8 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 	}
 	clone := *u
 	clone.Version++ // 与 GORM 的 version + 1 对齐，调用方实体也同步到新版本。
-	clone.CredentialVersion = old.CredentialVersion
+	clone.CredentialVersion, _ = credentialgeneration.Next(*old, *u)
 	clone.PrimaryMembershipID = old.PrimaryMembershipID
-	if old.PasswordHash != u.PasswordHash || old.Phone != u.Phone || old.Email != u.Email || (old.Status == domain.AccountActive && u.Status == domain.AccountSuspended) {
-		clone.CredentialVersion++
-	}
 	r.users[u.ID] = &clone
 	u.Version = clone.Version
 	u.CredentialVersion = clone.CredentialVersion
