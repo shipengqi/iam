@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -128,19 +127,8 @@ type identityMappingInput struct {
 }
 
 func identityMappingError(err error) *response.APIError {
-	switch {
-	case errors.Is(err, fedbinding.ErrMappingDenied):
-		return response.NewAPIError(response.CodeForbidden, "identity mapping actor is missing", nil)
-	case errors.Is(err, fedbinding.ErrLinkConflict):
-		return response.NewAPIError(response.CodeConflict, "identity is bound to another account", nil)
-	case errors.Is(err, fedbinding.ErrAccountNotActive):
-		return response.NewAPIError(response.CodeNotFound, "account is not active", nil)
-	case errors.Is(err, fedbinding.ErrSubjectInvalid), errors.Is(err, fedbinding.ErrSourceInvalid):
-		return response.NewAPIError(response.CodeValidation, "invalid identity mapping source or subject", nil)
-	}
-	var apiErr *response.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr
+	if mapped := fedbinding.APIError(err); mapped != nil {
+		return mapped
 	}
 	return response.NewAPIError(response.CodeStateUnavailable, "identity mapping temporarily unavailable", nil)
 }

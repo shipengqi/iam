@@ -61,7 +61,21 @@ handler 还要求请求上下文中已验证的 `actor_id`；缺失时直接 `40
 仓储写入时要求 actorID 非空、目标账号 active，记录 `binding_method=admin_prebind` 与 actor。
 邮箱字段只是资料，不参与主体判定；停用账号不会被预置或 JIT 恢复。
 
-## 5. 仍不属于 C4 的范围
+## 5. 绑定错误状态
+
+`platform/federation.APIError` 是绑定域错误状态的唯一映射，认证端与管理端都穿过它：
+
+| 领域事实 | HTTP 状态 |
+|---|---|
+| `ErrMappingDenied` | 403 |
+| `ErrAccountNotActive` | 404 |
+| `ErrSubjectInvalid` / `ErrSourceInvalid` | 400 |
+| `ErrLinkConflict` / `ErrEmailInUse` | 409 |
+
+结构化 `*response.APIError`（含包装）原样透传，避免准入的 403 与存储故障的 503 被折叠成 401；
+其他错误由各端点自行给出 fail-closed 的 503 文案。
+
+## 6. 仍不属于 C4 的范围
 
 - 外部保证到 MFA 的受控声明映射、外部属性变更后的策略重判仍按 ADR-0010/0008 在 D/G 验证。
 - 身份绑定变更的 outbox/审计链与 Webhook 投递属 F1/F2；本批只把证据写入 `identities.metadata`。
