@@ -82,6 +82,21 @@ type Evidence struct {
 	RequireRecentAuth bool
 }
 
+// RequireRecentAuth 是「近期真实认证」的唯一判定：凭据代际、已验证因子、
+// 认证时间窗口与时钟偏移都在这一处。RequireRecentAuth 为假表示本次绑定不要求
+// 该保证（例如管理性映射），为真时任何缺失或异常都 fail closed。
+func RequireRecentAuth(ev Evidence) error {
+	if !ev.RequireRecentAuth {
+		return nil
+	}
+	now := time.Now()
+	if ev.CredentialVersion <= 0 || len(ev.Methods) == 0 || ev.AuthTime.IsZero() ||
+		ev.AuthTime.After(now.Add(time.Minute)) || now.Sub(ev.AuthTime) > MaxAuthAge {
+		return ErrReauthenticationRequired
+	}
+	return nil
+}
+
 // Metadata 与 identities.metadata（JSON/JSONB）一一对应。旧数据只有 claims，
 // 读取时缺失字段一律按「来源未确认」处理，不把它升级成可信绑定。
 type Metadata struct {
@@ -442,11 +457,8 @@ func (b *BindingStore) Bind(ctx context.Context, tenantID, userID string, src So
 	if err := src.Validate(); err != nil {
 		return err
 	}
-	if ev.RequireRecentAuth {
-		if ev.CredentialVersion <= 0 || len(ev.Methods) == 0 || ev.AuthTime.IsZero() ||
-			time.Since(ev.AuthTime) > MaxAuthAge || ev.AuthTime.After(time.Now().Add(time.Minute)) {
-			return ErrReauthenticationRequired
-		}
+	if err := RequireRecentAuth(ev); err != nil {
+		return err
 	}
 	ev.Method = MethodSelfService
 	txCtx := domain.WithTenant(ctx, tenantID)
@@ -560,9 +572,8 @@ func (b *BindingStore) Unbind(ctx context.Context, tenantID, userID, providerKey
 	if providerKey == "" || namespace == "" {
 		return ErrSourceInvalid
 	}
-	if ev.RequireRecentAuth && (ev.CredentialVersion <= 0 || ev.AuthTime.IsZero() ||
-		time.Since(ev.AuthTime) > MaxAuthAge || len(ev.Methods) == 0) {
-		return ErrReauthenticationRequired
+	if err := RequireRecentAuth(ev); err != nil {
+		return err
 	}
 	txCtx := domain.WithTenant(ctx, tenantID)
 	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
