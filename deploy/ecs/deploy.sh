@@ -118,12 +118,16 @@ docker compose -f "$COMPOSE_FILE" up -d --wait --remove-orphans
 docker compose -f "$COMPOSE_FILE" ps
 REMOTE
 
-echo "[3/3] smoke test"
+echo "[3/3] smoke test from ECS loopback"
+ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
+  "PAGES_HOST='$PAGES_HOST' CONSOLE_HOST='$CONSOLE_HOST' bash -s" <<'REMOTE'
+set -euo pipefail
 for host in "$PAGES_HOST" "$CONSOLE_HOST"; do
-  code="$(curl -k -s -o /dev/null -w '%{http_code}' --resolve "$host:443:47.114.47.216" --max-time 10 "https://$host/healthz")"
+  code="$(curl -k -s -o /dev/null -w '%{http_code}' --resolve "$host:443:127.0.0.1" --max-time 10 "https://$host/healthz")"
   echo "https://$host/healthz -> $code"
   [ "$code" = "200" ]
 done
+REMOTE
 
 echo
 echo "Pages/Login: https://$PAGES_HOST/"
