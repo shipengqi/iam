@@ -13,6 +13,7 @@ export interface Org {
   name: string;
   code: string;
   parentId: string | null;
+  /** 服务端物化路径。UI 不解析、不展示它；层级由 org-directory 按 parentId 解释。 */
   path: string;
   memberCount: number;
   bindingCount: number;
@@ -36,15 +37,20 @@ export interface User {
   roles: string[];
 }
 
+/** 绑定的组织身份：id 是权威键，name 只用于展示。 */
+export interface OrgRef {
+  id: string;
+  name: string;
+}
+
 export interface RoleBinding {
   id: string;
   /** 绑定的角色 ID（live 数据由后端 role_id 映射；demo 数据可省略）。 */
   roleId?: string;
   userId: string;
   userName: string;
-  /** 权威组织 ID；orgName 只是展示名，不能作为筛选键。 */
-  orgID?: string;
-  orgName: string;
+  /** 唯一的绑定组织身份；id 参与筛选，name 只用于展示。null = 租户级绑定。 */
+  org: OrgRef | null;
   inherit: boolean;
   createdAt: string;
 }
@@ -192,8 +198,8 @@ export interface ConsoleData {
 
 export function demoData(): ConsoleData {
   const r3Bindings: RoleBinding[] = [
-    { id: "b1", userId: "u_8f2a", userName: "林知远", orgID: "o1", orgName: "研发中心", inherit: true, createdAt: "11月12日" },
-    { id: "b2", userId: "u_5e30", userName: "周雅", orgID: "o3", orgName: "研发中心 / 应用组", inherit: false, createdAt: "11月20日" },
+    { id: "b1", userId: "u_8f2a", userName: "林知远", org: { id: "o1", name: "研发中心" }, inherit: true, createdAt: "11月12日" },
+    { id: "b2", userId: "u_5e30", userName: "周雅", org: { id: "o3", name: "应用组" }, inherit: false, createdAt: "11月20日" },
   ];
   return {
     tenant: { key: "acme-corp", name: "Acme Corp" },

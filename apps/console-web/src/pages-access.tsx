@@ -1,20 +1,20 @@
 // 角色 / 权限 / 身份来源 / 集成
 
-import { describeConsoleError } from "./console-error.ts";
 import { useMemo, useState } from "react";
-import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
-import { useConsole } from "./store";
+import { CollectionErrors, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
+import { useCollections, useConsole, useOrgDirectory } from "./store";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "./scope.ts";
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, loading, errors, retryCollection, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
-  const error = errors.roles ?? errors.permissions;
-  const retry = () => { retryCollection("roles"); retryCollection("permissions"); };
+  const { data, origins, scope, setScope, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState<{ name: string; scope: RoleScope }>({ name: "", scope: tenantScope });
   const [addingMember, setAddingMember] = useState(false);
   const [member, setMember] = useState({ userId: "", orgId: "", inherit: true });
+  const directory = useOrgDirectory();
+  const nodes = directory.flatten();
   const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
   const togglePermission = (code: string) => {
@@ -33,9 +33,9 @@ export function RolesPage() {
         origin={origins.roles}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建角色</button>}
       />
-      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
+      <CollectionErrors errors={errors} retry={retry} />
       <div className="split">
-        <ScopeRail title="作用域" items={data.orgs.map((org) => ({ id: org.id, label: org.name }))} selected={scope} onSelect={setScope} />
+        <ScopeRail title="作用域" nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
           {loading ? <LoadingRows columns={4} /> : null}
           {!loading && roles.length ? (
@@ -76,7 +76,7 @@ export function RolesPage() {
               <div className="row c5 head" style={{ borderTop: "1px solid var(--iam-line)" }}><span>成员</span><span>组织</span><span>继承</span><span>绑定时间</span><span>操作</span></div>
               {selected.bindings.map((binding) => (
                 <div className="row c5" key={binding.id}>
-                  <span>{binding.userName}</span><span className="subtle">{binding.orgName}</span>
+                  <span>{binding.userName}</span><span className="subtle">{binding.org ? directory.name(binding.org.id) : "租户级"}</span>
                   <span>{binding.inherit ? <span className="pill">向下继承</span> : <span className="subtle">仅本组织</span>}</span>
                   <span className="mono small">{binding.createdAt}</span>
                   <button className="btn ghost small" onClick={() => removeRoleBinding(selected.id, binding.id)}>移除</button>
@@ -113,8 +113,7 @@ export function RolesPage() {
             if (!user) return;
             addRoleBinding(selected.id, {
               userId: user.id, userName: user.name,
-              orgName: data.orgs.find((org) => org.id === member.orgId)?.name || "租户级",
-              orgId: member.orgId || undefined,
+              org: directory.ref(member.orgId),
               inherit: member.inherit,
             });
             setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(false);
@@ -125,7 +124,7 @@ export function RolesPage() {
             </select></label>
             <label className="full"><span>组织</span><select value={member.orgId} onChange={(event) => setMember({ ...member, orgId: event.target.value })}>
               <option value="">租户级</option>
-              {data.orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+              {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
             </select></label>
             <label className="full"><input type="checkbox" checked={member.inherit} onChange={(event) => setMember({ ...member, inherit: event.target.checked })} /> 向下继承到子组织</label>
           </form>
@@ -184,9 +183,8 @@ export function PermissionsPage() {
 }
 
 export function IdentityPage() {
-  const { data, origins, loading, errors, retryCollection, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
-  const error = errors.providers ?? errors.scimTokens;
-  const retry = () => { retryCollection("providers"); retryCollection("scimTokens"); };
+  const { data, origins, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
+  const { loading, errors, retry } = useCollections(["providers", "scimTokens"]);
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);
@@ -205,7 +203,7 @@ export function IdentityPage() {
           <button className="btn primary" onClick={() => setCreating(true)}>添加身份来源</button>
         </>}
       />
-      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
+      <CollectionErrors errors={errors} retry={retry} />
       <Panel>
         {loading ? <LoadingRows columns={5} /> : null}
         {!loading ? <>

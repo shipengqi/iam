@@ -24,8 +24,11 @@ import (
 // Checker 是鉴权判定的最小 seam，由 rbac.Enforcer 实现。
 type Checker interface {
 	CheckWithAttributes(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
+	// Evaluate 在同一快照视图上给出决策、角色与实际加载版本。
+	// Checker 的实现必须声明它；Snapshot 不再做匿名断言或降级贴标签。
+	Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (iamrbac.Decision, error)
 	// AllRolesForSubject 按 userID 返回全部角色（含组织级绑定），不经过 Casbin
-	// 组织作用域——ValidateToken/Authorize 的角色来源必须是它。
+	// 组织作用域——ValidateToken 的角色来源必须是它。
 	AllRolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error)
 	Invalidate(tenantID string)
 	EnsureLoaded(ctx context.Context, tenantID string) error
@@ -150,23 +153,18 @@ func unavailable() error {
 	}
 }
 
-// Evaluate returns one version-bound authorization decision. Production uses
-// Enforcer.Evaluate; an unsupported checker is a wiring failure, not a fallback.
+// Evaluate 返回同一快照视图下的决策、角色与实际版本。
+// Checker interface 已声明该能力，装配期就能发现缺失的 adapter；这里不保留
+// 运行时匿名断言，也不允许调用方用准入时的版本给新决策贴标签（ADR-0011）。
 func (s *Snapshot) Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (iamrbac.Decision, error) {
-	if s == nil || tenantID == "" || subject == "" || resource == "" || action == "" {
+	if s == nil || s.checker == nil || tenantID == "" || subject == "" || resource == "" || action == "" {
 		return iamrbac.Decision{}, unavailable()
 	}
 	bound, err := bindTenant(ctx, tenantID)
 	if err != nil {
 		return iamrbac.Decision{}, unavailable()
 	}
-	evaluator, ok := s.checker.(interface {
-		Evaluate(context.Context, string, string, string, string, string, map[string]any) (iamrbac.Decision, error)
-	})
-	if !ok {
-		return iamrbac.Decision{}, unavailable()
-	}
-	decision, err := evaluator.Evaluate(bound, tenantID, subject, orgID, resource, action, attrs)
+	decision, err := s.checker.Evaluate(bound, tenantID, subject, orgID, resource, action, attrs)
 	if err != nil {
 		return iamrbac.Decision{}, unavailable()
 	}

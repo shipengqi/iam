@@ -60,7 +60,7 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
   await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "r1", permissions: ["users:read", "users:write"] }));
   await port.perform(ws("ROLE_BINDING_ADD", {
     roleId: "r1",
-    binding: { userId: "u1", userName: "张三", orgName: "研发中心", orgId: "o1", inherit: true },
+    binding: { userId: "u1", userName: "张三", org: { id: "o1", name: "研发中心" }, inherit: true },
   }));
   await port.perform(ws("ROLE_BINDING_REMOVE", { roleId: "r1", bindingId: "b1" }));
   await port.perform(ws("PERMISSION_CREATE", { input: { code: "users:read", resource: "users", action: "read", description: "读取用户" } }));

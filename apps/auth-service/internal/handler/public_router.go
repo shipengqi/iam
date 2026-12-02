@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -28,7 +29,7 @@ type BrandingView struct {
 // PublicRouter 提供托管页面启动时需要读取的公开只读端点。
 // 这些端点不返回任何用户数据，仅返回租户白标与策略。
 type PublicRouter struct {
-	engine    *gin.Engine
+	surface   *httpsurface.Surface
 	store     *db.Store
 	admission tenantadmission.TenantAdmission
 }
@@ -38,29 +39,33 @@ type PublicRouter struct {
 func NewPublicRouter(admission tenantadmission.TenantAdmission, store *db.Store) *PublicRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &PublicRouter{
-		engine: gin.New(), store: store,
+		surface:   httpsurface.New(httpsurface.Deps{Admission: admission}),
+		store:     store,
 		admission: tenantadmission.MustAdmission(admission),
 	}
-	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
 
 func (r *PublicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	r.engine.ServeHTTP(w, req)
+	r.surface.ServeHTTP(w, req)
 }
 
-func (r *PublicRouter) routes() {
-	r.engine.GET("/api/v1/public/tenants/:tenant/branding", r.branding)
-	r.engine.GET("/api/v1/public/tenants/:tenant/config", r.config)
+func (r *PublicRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+
+func (r *PublicRouter) routes() { r.routesOn(r.surface) }
+
+func (r *PublicRouter) routesOn(s *httpsurface.Surface) {
+	s.Routes(
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/public/tenants/:tenant/branding",
+			Tenant: httpsurface.TenantPathParam, TenantParam: "tenant", Handler: r.branding},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/public/tenants/:tenant/config",
+			Tenant: httpsurface.TenantPathParam, TenantParam: "tenant", Handler: r.config},
+	)
 }
 
 func (r *PublicRouter) branding(c *gin.Context) {
-	tenantID := strings.TrimSpace(c.Param("tenant"))
-	if tenantID == "" {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "tenant is required", nil))
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	view := defaultBranding(tenantID)
 	if r.store != nil {
 		// 租户来自 URL 路径：显式注入上下文后走 TenantOf，表限定由 module 生成，
@@ -100,13 +105,9 @@ func (r *PublicRouter) branding(c *gin.Context) {
 }
 
 func (r *PublicRouter) config(c *gin.Context) {
-	tenantID := strings.TrimSpace(c.Param("tenant"))
-	if tenantID == "" {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "tenant is required", nil))
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	// 策略唯一来源是已准入上下文：读不到就 503，不再吞错返回默认策略。
-	adm, err := r.admission.Admit(c.Request.Context(), tenantID)
+	adm, err := r.surface.Admit(c.Request.Context(), tenantID)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

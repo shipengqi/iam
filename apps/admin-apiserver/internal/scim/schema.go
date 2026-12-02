@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 )
 
 func (r *Router) serviceProviderConfig(c *gin.Context) {
@@ -13,7 +14,7 @@ func (r *Router) serviceProviderConfig(c *gin.Context) {
 		"documentationUri": "https://datatracker.ietf.org/doc/html/rfc7644",
 		"patch":            gin.H{"supported": true},
 		"bulk":             gin.H{"supported": false, "maxOperations": 0, "maxPayloadSize": 0},
-		"filter":           gin.H{"supported": true, "maxResults": 200},
+		"filter":           gin.H{"supported": true, "maxResults": service.PageMax},
 		"changePassword":   gin.H{"supported": true},
 		"sort":             gin.H{"supported": true},
 		"etag":             gin.H{"supported": true},

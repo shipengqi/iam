@@ -1,17 +1,13 @@
 // 概览 / 组织 / 用户
 
-import { describeConsoleError } from "./console-error.ts";
 import { useMemo, useState } from "react";
-import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
-import { useConsole } from "./store";
+import { CollectionErrors, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
+import { useCollections, useConsole, useOrgDirectory } from "./store";
 import { overviewMetrics } from "./origins.ts";
 
 export function OverviewPage() {
-  const { data, connected, origins, loading, errors, retryCollection, setPage, notify } = useConsole();
-  const error = errors.audit ?? errors.users ?? errors.orgs ?? errors.apps;
-  const retry = () => {
-    retryCollection("audit"); retryCollection("users"); retryCollection("orgs"); retryCollection("apps");
-  };
+  const { data, connected, origins, setPage, notify } = useConsole();
+  const { loading, errors, retry } = useCollections(["audit", "users", "orgs", "apps"]);
   const now = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
   return (
@@ -21,7 +17,7 @@ export function OverviewPage() {
         subtitle={`${data.tenant.name} · 身份服务运行正常`}
         meta={`截至今天 ${now}${connected ? " · API 已连接，未落地的板块标注为演示数据" : " · 演示数据"}`}
       />
-      {error ? <Panel><ErrorState description={`无法加载运营数据：${describeConsoleError(error)}`} onRetry={retry} /></Panel> : null}
+      <CollectionErrors errors={errors} retry={retry} />
       <div className="metrics">
         {overviewMetrics(data, origins).map((metric) => (
           <div className="metric" key={metric.collection}>
@@ -61,14 +57,15 @@ export function OverviewPage() {
 }
 
 export function OrgsPage() {
-  const { data, origins, scope, setScope, addOrg, removeOrg, loading, errors, retryCollection } = useConsole();
-  const error = errors.orgs;
-  const retry = () => retryCollection("orgs");
+  const { origins, scope, setScope, addOrg, removeOrg } = useConsole();
+  const { loading, errors, retry } = useCollections(["orgs"]);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [parentId, setParentId] = useState("");
-  const selected = data.orgs.find((org) => org.id === scope) || null;
+  const directory = useOrgDirectory();
+  const nodes = directory.flatten();
+  const selected = directory.org(scope ?? "") || null;
 
   return (
     <>
@@ -78,25 +75,9 @@ export function OrgsPage() {
         origin={origins.orgs}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建组织</button>}
       />
-      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
+      <CollectionErrors errors={errors} retry={retry} />
       <div className="split wide">
-        <aside className="scope-rail" aria-label="组织树">
-          <div className="rail-title">全部组织 <span className="mono">{data.orgs.length}</span></div>
-          <button className={`scope-item ${scope === null ? "selected" : ""}`} onClick={() => setScope(null)}>
-            <span>全部组织</span><span className="count">{data.orgs.reduce((sum, org) => sum + org.memberCount, 0)}</span>
-          </button>
-          {data.orgs.map((org) => (
-            <button
-              key={org.id}
-              className={`scope-item ${scope === org.id ? "selected" : ""}`}
-              style={{ paddingLeft: org.parentId ? 28 : 10 }}
-              onClick={() => setScope(org.id)}
-            >
-              <span>{org.parentId ? "" : org.path ? "▾ " : ""}{org.name}</span>
-              <span className="count">{org.memberCount || ""}</span>
-            </button>
-          ))}
-        </aside>
+        <ScopeRail title="组织" nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
           {loading ? <div className="split-inner"><LoadingRows rows={2} columns={2} /></div> : null}
           {selected ? (
@@ -104,7 +85,7 @@ export function OrgsPage() {
               <div className="page-head" style={{ marginBottom: 14 }}>
                 <div>
                   <h2>{selected.name}</h2>
-                  <p className="subtle">路径 {selected.path || "—"} · {data.orgs.filter((org) => org.parentId === selected.id).length} 个子组织 · {selected.memberCount} 名成员</p>
+                  <p className="subtle">路径 {directory.ancestors(selected.id).map((org) => org.name).join(" / ") || "—"} · {directory.children(selected.id).length} 个子组织 · {selected.memberCount} 名成员</p>
                 </div>
                 <div className="head-actions">
                   <span className="subtle">编辑组织</span>
@@ -142,7 +123,7 @@ export function OrgsPage() {
             <label><span>标识 code</span><input value={code} onChange={(event) => setCode(event.target.value)} placeholder="algorithm" /></label>
             <label><span>上级组织</span><select value={parentId} onChange={(event) => setParentId(event.target.value)}>
               <option value="">无（顶层组织）</option>
-              {data.orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+              {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
             </select></label>
           </form>
         </Modal>
@@ -152,14 +133,15 @@ export function OrgsPage() {
 }
 
 export function UsersPage() {
-  const { data, origins, scope, setScope, connected, loading, errors, retryCollection, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
-  const error = errors.users ?? errors.orgs;
-  const retry = () => { retryCollection("users"); retryCollection("orgs"); };
+  const { data, origins, scope, setScope, connected, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const { loading, errors, retry } = useCollections(["users", "orgs"]);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ name: "", username: "", password: "", email: "", orgId: "" });
+  const directory = useOrgDirectory();
+  const nodes = directory.flatten();
 
   const filtered = useMemo(() => data.users.filter((user) => {
     const inScope = !scope || user.orgIds.includes(scope);
@@ -168,7 +150,7 @@ export function UsersPage() {
     return inScope && matchesSearch && matchesStatus;
   }), [data.users, scope, search, status]);
   const selected = data.users.find((user) => user.id === selectedId) || filtered[0] || null;
-  const orgName = (id: string) => data.orgs.find((org) => org.id === id)?.name || id;
+  const orgName = (id: string) => directory.name(id);
 
   return (
     <>
@@ -178,14 +160,9 @@ export function UsersPage() {
         origin={origins.users}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>创建用户</button>}
       />
-      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
+      <CollectionErrors errors={errors} retry={retry} />
       <div className="split">
-        <ScopeRail
-          title="作用域"
-          items={data.orgs.map((org) => ({ id: org.id, label: org.name, count: org.memberCount }))}
-          selected={scope}
-          onSelect={setScope}
-        />
+        <ScopeRail title="作用域" nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
           <div className="toolbar">
             <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索姓名或邮箱" aria-label="搜索用户" />
@@ -268,7 +245,7 @@ export function UsersPage() {
             <label><span>初始密码</span><input type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
             <label className="full"><span>组织</span><select value={form.orgId} onChange={(event) => setForm({ ...form, orgId: event.target.value })}>
               <option value="">不指定</option>
-              {data.orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+              {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
             </select></label>
           </form>
         </Modal>

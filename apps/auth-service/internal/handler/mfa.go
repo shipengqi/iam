@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -78,7 +79,7 @@ func (r *Router) verifyMfa(c *gin.Context) {
 		Code     string `json:"code"`
 		MFAToken string `json:"mfa_token,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -128,8 +129,9 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 	}
 	if method == authn.MethodRecoveryCode {
 		// 恢复码只授权「重新绑定」：即使已登录，也不能把当前会话升级为 MFA。
-		r.failWithRestricted(ctx, w, response.CodeMFARecoveryRequired,
-			sess.AuthContext().Verified(method, time.Now().UTC(), false), nil)
+		response.Fail(w, pending.Begin(ctx, r.challenges,
+			sess.AuthContext().Verified(method, time.Now().UTC(), false), nil,
+			authn.Decision{State: authn.StateNeedsRecovery}))
 		return
 	}
 	upgraded := sess.AuthContext().Verified(method, time.Now().UTC(), false)
@@ -149,7 +151,7 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
 		return
 	}
-	ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+	ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 	if err != nil {
 		response.Fail(w, err) // 400/403/503 原样上抛，fail-closed。
 		return
@@ -186,7 +188,8 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		}
 		if errors.Is(err, mfa.ErrNotEnrolled) {
 			// 策略要求因子但用户没有可用因子：转入受限绑定，不再返回「联系管理员」死锁。
-			r.failWithRestricted(ctx, w, response.CodeMFAEnrollmentRequired, challenge.AuthContext(), challenge.Binding)
+			response.Fail(w, pending.Begin(ctx, r.challenges, challenge.AuthContext(),
+				challenge.Binding, authn.Decision{State: authn.StateNeedsEnrollment}))
 			return
 		}
 		response.Fail(w, mfaError(err))
@@ -195,7 +198,8 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 	subject := challenge.AuthContext().Verified(method, time.Now().UTC(), false)
 	if method == authn.MethodRecoveryCode {
 		// 恢复码成功：进入受限恢复，重新绑定并确认认证器后才取得完整凭据。
-		r.failWithRestricted(ctx, w, response.CodeMFARecoveryRequired, subject, challenge.Binding)
+		response.Fail(w, pending.Begin(ctx, r.challenges, subject, challenge.Binding,
+			authn.Decision{State: authn.StateNeedsRecovery}))
 		return
 	}
 	r.completeTransaction(ctx, w, req, ticket, challenge, mfaToken, subject)
@@ -251,11 +255,7 @@ func (r *Router) completeTransaction(ctx context.Context, w http.ResponseWriter,
 	}
 	if !decision.Complete() {
 		// 事务期间策略或因子状态变化：仍不得签发完整凭据，回到对应受限状态。
-		code := response.CodeNeedsMFA
-		if decision.State == authn.StateNeedsEnrollment {
-			code = response.CodeMFAEnrollmentRequired
-		}
-		r.failWithRestricted(ctx, w, code, subject, challenge.Binding)
+		response.Fail(w, pending.Begin(ctx, r.challenges, subject, challenge.Binding, decision))
 		return
 	}
 	// 先固化「已完成验证」事实：签发失败时同一次重试只做签发，不重复消费因子。
@@ -270,7 +270,7 @@ func (r *Router) completeTransaction(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), subject,
-		challenge.Binding, r.issuer, r.cookieSecure(req))
+		challenge.Binding, r.issuer, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -278,33 +278,6 @@ func (r *Router) completeTransaction(ctx context.Context, w http.ResponseWriter,
 	// 凭据已交付：作废事务，使验证事实不能继续重放。
 	_ = r.challenges.Clear(ctx, mfaToken)
 	writeLoginDelivery(w, delivery, map[string]any{"verified": true})
-}
-
-// failWithRestricted 签发受限事务并返回对应错误码（不签发任何完整凭据）。
-// binding 沿用原授权请求条件：受限流程结束后仍能完成同一个授权事务。
-func (r *Router) failWithRestricted(ctx context.Context, w http.ResponseWriter, code string,
-	subject authn.Context, binding *authtxnBinding) {
-	token, err := r.challenges.IssueTransaction(ctx, mfachallenge.Challenge{
-		TenantID: subject.TenantID, UserID: subject.UserID,
-		CredentialVersion: subject.CredentialVersion,
-		Purpose:           mfachallenge.PurposeEnroll,
-		Methods:           subject.Methods, AuthTime: subject.AuthTime, UserVerified: subject.UserVerified,
-		Binding: binding,
-	})
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
-	message := "multi-factor authentication must be bound before this account can sign in"
-	if code == response.CodeMFARecoveryRequired {
-		message = "recovery code accepted; rebind an authenticator to finish signing in"
-	}
-	response.Fail(w, response.NewAPIError(code, message, map[string]any{
-		"mfa_token":         token,
-		"expires_in":        mfachallenge.ExpiresInSeconds,
-		"purpose":           mfachallenge.PurposeEnroll,
-		"available_factors": []string{authn.FactorTOTP, authn.FactorWebAuthn},
-	}))
 }
 
 // retryChallenge 在验证码错误时重签带已用次数的新 token，供前端续试；
@@ -351,7 +324,7 @@ func (r *Router) reissueWithEvidence(w http.ResponseWriter, req *http.Request, c
 		response.Fail(w, err)
 		return
 	}
-	issued, err := r.sessionIss.Issue(ctx, ticket, upgraded, r.cookieSecure(req))
+	issued, err := r.sessionIss.Issue(ctx, ticket, upgraded, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -393,7 +366,7 @@ func (r *Router) enrollMfa(c *gin.Context) {
 	var in struct {
 		MFAToken string `json:"mfa_token,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -465,7 +438,7 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		Code     string `json:"code"`
 		MFAToken string `json:"mfa_token,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -480,7 +453,7 @@ func (r *Router) confirmMfa(c *gin.Context) {
 			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session issuance is not configured", nil))
 			return
 		}
-		ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+		ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 		if err != nil {
 			response.Fail(w, err)
 			return

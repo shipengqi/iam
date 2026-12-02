@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -15,7 +16,7 @@ import (
 // CaptchaRouter 提供双模式验证码端点：image（字符图片）/ behavior（点选行为）。
 // 租户通过 AuthPolicy.CaptchaMode 配置默认模式；前端可用 ?mode= 覆盖。
 type CaptchaRouter struct {
-	engine    *gin.Engine
+	surface   *httpsurface.Surface
 	image     *captcha.ImageGenerator
 	behavior  *captcha.BehaviorGenerator
 	admission tenantadmission.TenantAdmission
@@ -26,7 +27,7 @@ type CaptchaRouter struct {
 func NewCaptchaRouter(store captcha.Store, admission tenantadmission.TenantAdmission) *CaptchaRouter {
 	ttl := captcha.DefaultTTL
 	r := &CaptchaRouter{
-		engine:    gin.New(),
+		surface:   httpsurface.New(httpsurface.Deps{Admission: admission}),
 		image:     captcha.NewImageGenerator(store, ttl),
 		behavior:  captcha.NewBehaviorGenerator(store, ttl),
 		admission: tenantadmission.MustAdmission(admission),
@@ -36,12 +37,22 @@ func NewCaptchaRouter(store captcha.Store, admission tenantadmission.TenantAdmis
 }
 
 func (r *CaptchaRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	r.engine.ServeHTTP(w, req)
+	r.surface.ServeHTTP(w, req)
 }
 
-func (r *CaptchaRouter) routes() {
-	r.engine.GET("/api/v1/captcha", r.generate)
-	r.engine.POST("/api/v1/captcha/verify", r.verify)
+func (r *CaptchaRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+
+func (r *CaptchaRouter) HTTPDeps() httpsurface.Deps { return r.surface.Deps() }
+
+func (r *CaptchaRouter) routes() { r.routesOn(r.surface) }
+
+func (r *CaptchaRouter) routesOn(s *httpsurface.Surface) {
+	s.Routes(
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/captcha",
+			Tenant: httpsurface.TenantHeader, Handler: r.generate},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/captcha/verify",
+			Tenant: httpsurface.TenantHeader, Handler: r.verify},
+	)
 }
 
 // modeFor 计算本次挑战的模式：先准入，再在已准入租户内做模式覆盖。
@@ -52,7 +63,7 @@ func (r *CaptchaRouter) routes() {
 func (r *CaptchaRouter) modeFor(ctx context.Context, req *http.Request) (captcha.Mode, error) {
 	// 准入先于一切分支。
 	tid, _ := domain.TenantIDFromContext(ctx)
-	adm, err := r.admission.Admit(ctx, tid)
+	adm, err := r.surface.Admit(ctx, tid)
 	if err != nil {
 		return "", err
 	}
@@ -65,13 +76,7 @@ func (r *CaptchaRouter) modeFor(ctx context.Context, req *http.Request) (captcha
 
 func (r *CaptchaRouter) generate(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	ctx := req.Context()
-	tid := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tid == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil))
-		return
-	}
-	ctx = domain.WithTenant(ctx, tid)
+	ctx, _ := r.surface.TenantContext(req)
 	mode, err := r.modeFor(ctx, req)
 	if err != nil {
 		response.Fail(w, err)
@@ -93,11 +98,6 @@ func (r *CaptchaRouter) generate(c *gin.Context) {
 
 func (r *CaptchaRouter) verify(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	tid := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tid == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil))
-		return
-	}
 	var in struct {
 		ID   string `json:"id"`
 		Mode string `json:"mode"`
@@ -105,7 +105,7 @@ func (r *CaptchaRouter) verify(c *gin.Context) {
 		X    int    `json:"x,omitempty"`
 		Y    int    `json:"y,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}

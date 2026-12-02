@@ -164,8 +164,8 @@ function permissionView(raw: Json): Permission {
   };
 }
 
-// bindings 的 userName/orgName 后端不返回（只有 user_id/org_id），由调用方用已加载的
-// users/orgs 反查填入；反查不到时退回 ID，绝不编造姓名。
+// bindings 的 userName / 组织展示名后端不返回（只有 user_id / org_id），由调用方用已加载的
+// users / orgs 反查填入；反查不到时退回 ID，绝不编造姓名。
 function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: string) => string): RoleBinding {
   const userID = text(raw.user_id);
   const orgID = text(raw.org_id);
@@ -174,8 +174,7 @@ function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: 
     roleId: text(raw.role_id),
     userId: userID,
     userName: userName(userID) || userID,
-    orgID: orgID || undefined,
-    orgName: orgID ? (orgName(orgID) || orgID) : "租户级",
+    org: orgID ? { id: orgID, name: orgName(orgID) || orgID } : null,
     inherit: flag(raw.inherit),
     createdAt: raw.created_at ? text(raw.created_at).slice(0, 16).replace("T", " ") : "—",
   };

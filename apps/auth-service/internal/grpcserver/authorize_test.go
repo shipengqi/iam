@@ -9,8 +9,10 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -28,6 +30,24 @@ type fakePolicyChecker struct {
 	roles                                                 []string
 	rolesErr                                              error
 	rolesCalls                                            int
+	version                                               int64
+}
+
+// Evaluate 实现 grpcserver.PolicyChecker：一次调用同时给出决策、角色与版本。
+// 测试 adapter 与生产 Snapshot 走同一个 seam，不再有匿名断言分支。
+func (f *fakePolicyChecker) Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (rbac.Decision, error) {
+	f.calls++
+	f.rolesCalls++
+	f.gotTenant, f.gotSubject, f.gotOrg = tenantID, subject, orgID
+	f.gotResource, f.gotAction, f.gotAttrs = resource, action, attrs
+	f.gotCtxTenant, f.gotCtxTenantErr = db.ResolveTenant(ctx)
+	if f.err != nil {
+		return rbac.Decision{}, f.err
+	}
+	if f.rolesErr != nil {
+		return rbac.Decision{}, f.rolesErr
+	}
+	return rbac.Decision{Allowed: f.allow, Roles: f.roles, Version: f.version}, nil
 }
 
 func (f *fakePolicyChecker) Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
@@ -200,8 +220,8 @@ func TestAuthorizeRolesErrorFailClosed(t *testing.T) {
 	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
 		t.Fatalf("response = %+v, want fail-closed", resp)
 	}
-	if checker.calls != 0 {
-		t.Fatalf("policy checker must not be called after roles error")
+	if checker.calls != 1 {
+		t.Fatalf("one Evaluate call expected on the single decision path, got %d", checker.calls)
 	}
 }
 
@@ -320,5 +340,100 @@ func TestAuthorizeRejectsConflictingTenantContext(t *testing.T) {
 	}
 	if checker.calls != 0 || checker.rolesCalls != 0 {
 		t.Fatalf("policy snapshot must not run on conflict, calls=%d roles=%d", checker.calls, checker.rolesCalls)
+	}
+}
+
+type fakePlatformChecker struct {
+	authority                                               platformauth.Authority
+	err                                                     error
+	gotIdentityTenant, gotSubject, gotTarget, gotCapability string
+}
+
+func (f *fakePlatformChecker) Authorize(_ context.Context, identityTenant, subject, target, capability string) (platformauth.Authority, error) {
+	f.gotIdentityTenant, f.gotSubject, f.gotTarget, f.gotCapability = identityTenant, subject, target, capability
+	return f.authority, f.err
+}
+
+// TestAuthorizeCrossTenantPlatformTarget 守护 C2：目标租户与身份所属域不同时，
+// identity 仍返回完整事实；平台授权路径可以据此继续，不会被 TENANT_MISMATCH 吞掉。
+func TestAuthorizeCrossTenantPlatformTarget(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid"}}
+	states := &fakeStates{active: map[string]bool{"p1": true}}
+	checker := &fakePolicyChecker{allow: true}
+	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
+	server := grpcserver.NewServer(verifier, nil, states, admittedStub(7))
+	server.SetPolicyChecker(checker)
+	server.SetPlatformChecker(platform)
+
+	req := authorizeReq()
+	req.TenantId = "tid"
+	resp, err := server.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.GetAllowed() || !resp.GetPlatformAuthority() || resp.GetErrorCode() != "" ||
+		resp.GetTenantId() != "tid" || resp.GetIdentityTenantId() != "pid" {
+		t.Fatalf("cross-tenant platform response = %+v", resp)
+	}
+	if platform.gotIdentityTenant != "pid" || platform.gotTarget != "tid" ||
+		platform.gotCapability != "tenant.manage" || platform.gotSubject != "p1" {
+		t.Fatalf("platform grants = %+v", platform)
+	}
+	if checker.calls != 0 {
+		t.Fatalf("platform authority must short-circuit policy evaluation, calls=%d", checker.calls)
+	}
+
+	// 同租户时 capability 回落到 platform.manage，目标仍是身份所属域。
+	req.TenantId = "pid"
+	resp, err = server.Authorize(context.Background(), req)
+	if err != nil || !resp.GetAllowed() || platform.gotCapability != "platform.manage" || platform.gotTarget != "pid" {
+		t.Fatalf("same-tenant platform response = %+v / %v, grants = %+v", resp, err, platform)
+	}
+}
+
+// TestAuthorizeBindFailureNeverEntersCrossTenantPath 保护可信边界：
+// 上层 context 已绑定其他租户导致 BindTenant 失败时，即使目标租户也不同，
+// 也不能把 mismatch 当作合法跨租户平台路径并带着未绑定的 context 调平台 checker。
+func TestAuthorizeBindFailureNeverEntersCrossTenantPath(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid"}}
+	states := &fakeStates{active: map[string]bool{"p1": true}}
+	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
+	server := grpcserver.NewServer(verifier, nil, states, admittedStub(7))
+	server.SetPolicyChecker(&fakePolicyChecker{allow: true})
+	server.SetPlatformChecker(platform)
+
+	ctx := domain.WithTenant(context.Background(), "already-bound")
+	req := authorizeReq()
+	req.TenantId = "tid"
+	resp, err := server.Authorize(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch {
+		t.Fatalf("response = %+v", resp)
+	}
+	if platform.gotTarget != "" || states.userActiveCalls != 0 {
+		t.Fatalf("bind failure reached downstream: platform=%+v states=%d", platform, states.userActiveCalls)
+	}
+}
+
+// TestAuthorizeCrossTenantWithoutGrantDenies 平台 checker 存在但未授予平台权限时，
+// 目标租户不同仍按 TENANT_MISMATCH 拒绝，且不做策略判定。
+func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	checker := &fakePolicyChecker{allow: true}
+	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: false}}
+	server := grpcserver.NewServer(verifier, nil, &fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7))
+	server.SetPolicyChecker(checker)
+	server.SetPlatformChecker(platform)
+
+	req := authorizeReq()
+	req.TenantId = "other"
+	resp, err := server.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch || checker.calls != 0 {
+		t.Fatalf("response = %+v, checker calls = %d", resp, checker.calls)
 	}
 }

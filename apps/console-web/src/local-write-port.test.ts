@@ -88,7 +88,7 @@ test("TestLocalDoesNotRecomputeRoleMembers: 增删绑定不改成员数", () => 
     label: "添加成员",
     params: {
       roleId: "r3",
-      binding: { userId: "u_8f2a", userName: "林知远", orgName: "研发中心", inherit: true },
+      binding: { userId: "u_8f2a", userName: "林知远", org: { id: "o1", name: "研发中心" }, inherit: true },
     },
     refresh: "none",
     localOnly: true,

@@ -37,7 +37,7 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 		return
 	}
 	var in IntrospectInput
-	if err := decodeJSON(c.Request, &in); err != nil {
+	if err := r.surface.DecodeJSON(c.Request, &in); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}

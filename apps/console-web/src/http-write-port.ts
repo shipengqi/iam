@@ -75,7 +75,7 @@ export function createHttpWritePort(
           return api.createBinding({
             roleId: spec.params.roleId,
             userId: spec.params.binding.userId,
-            orgId: spec.params.binding.orgId,
+            orgId: spec.params.binding.org?.id,
             inherit: spec.params.binding.inherit,
           });
         case "ROLE_BINDING_REMOVE":

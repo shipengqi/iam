@@ -21,7 +21,7 @@ export interface AdminWriteActions {
   assignUserOrgs: (id: string, orgIds: string[]) => void;
   addRole: (name: string, scope: RoleScope) => void;
   saveRolePermissions: (id: string, permissions: string[]) => void;
-  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt"> & { orgId?: string }) => void;
+  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
   addPermission: (input: Omit<Permission, "id" | "roleCount">) => void;

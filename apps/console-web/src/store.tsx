@@ -2,7 +2,7 @@
 // 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort / LocalWritePort 完成。
 // 本文件只做装配，并如实记录每个集合的数据来源（live / demo）。
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api, isConnected, readConnection, saveConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
@@ -18,15 +18,16 @@ import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
 import { resolveLoadErrors, resolveOrigins } from "./origins.ts";
 import type { LoadedCollection, LoadErrors, OriginLoadResults } from "./origins.ts";
 import { toConsoleError } from "./console-error.ts";
+import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
+import {
+  declaredErrors, initialRetryState, loadPlan, retryReducer, type CollectionErrors,
+} from "./collections.ts";
 
 type Theme = "light" | "dark";
 
 const THEME_KEY = "iam_console_theme";
 
 const BASE_COLLECTIONS = ["orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit"] as const;
-const LOADED_COLLECTIONS: readonly LoadedCollection[] = [
-  "orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit", "roles",
-];
 
 export interface ConsoleContextValue extends AdminWriteActions {
   data: ConsoleData;
@@ -48,8 +49,8 @@ export interface ConsoleContextValue extends AdminWriteActions {
   finishLogin: () => Promise<void>;
   loading: boolean;
   errors: LoadErrors;
-  /** 只重试指定集合的加载；其它集合的错误与数据不受影响。 */
-  retryCollection: (collection: LoadedCollection) => void;
+  /** 一次重试覆盖声明的全部集合；其它集合的错误与数据不受影响。 */
+  retryCollections: (collections: readonly LoadedCollection[]) => void;
   notice: Notice | null;
   notify: (text: string, tone?: Notice["tone"]) => void;
   dismissNotice: () => void;
@@ -81,10 +82,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [connection, setConnection] = useState<Connection>(readConnection);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<LoadErrors>({});
-  const retryOnlyRef = useRef<LoadedCollection[]>([]);
+  const [retryState, dispatchRetry] = useReducer(retryReducer, initialRetryState);
+  const { attempt } = retryState;
   const [notice, setNotice] = useState<Notice | null>(null);
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
-  const [attempt, setAttempt] = useState(0);
 
   // local adapter 需要读取最新快照（导出 CSV 等），但 module 只装配一次。
   const dataRef = useRef(data);
@@ -103,16 +104,17 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       setOrigins(demoOrigins());
       setLoading(false);
       setErrors({});
+      dispatchRetry({ kind: "load" });
       return;
     }
-    // retryCollection 只把目标集合放进一次性 ref；写路径的 attempt 递增仍然全量重载。
-    const targets = retryOnlyRef.current.length ? retryOnlyRef.current : LOADED_COLLECTIONS;
-    retryOnlyRef.current = [];
-    const base = BASE_COLLECTIONS.filter((collection) => targets.includes(collection));
+    // 重试计划只在 attempt / connected 变化时消费一次；清空目标不会重跑本 effect。
+    const plan = loadPlan(retryState);
+    dispatchRetry({ kind: "load" });
+    const base = BASE_COLLECTIONS.filter((collection) => plan.includes(collection));
     setLoading(true);
     setErrors((current) => {
       const next = { ...current };
-      for (const collection of targets) delete next[collection];
+      for (const collection of plan) delete next[collection];
       return next;
     });
     const settled = Promise.allSettled(base.map((collection) => {
@@ -138,7 +140,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         const liveUsers = valueOf(by.users, snapshot.users);
         const livePerms = valueOf(by.permissions, snapshot.permissions);
         let roles: PromiseSettledResult<ConsoleData["roles"]> | undefined;
-        if (targets.includes("roles")) {
+        if (plan.includes("roles")) {
           try {
             const bindings = await api.loadBindings(liveUsers, liveOrgs);
             roles = { status: "fulfilled", value: await api.loadRoles(livePerms, bindings) };
@@ -195,7 +197,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const write = useMemo(
     () => createAdminWriteModule({
       mode: consoleMode,
-      effects: createConsoleEffects(setAttempt, setNotice, setCredential),
+      effects: createConsoleEffects(() => dispatchRetry({ kind: "invalidate" }), setNotice, setCredential),
       http: createHttpWritePort(api, (code) => {
         // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；
         // 把 UI 勾选的 code 解析成 id 提交。demo 模式下映射为空则原样透传。
@@ -204,7 +206,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       }),
       local: createLocalWritePort({ current: () => dataRef.current, update: setData }),
     }),
-    [],
+    [dispatchRetry],
   );
 
   const connect = useCallback(async (next?: Connection) => {
@@ -227,12 +229,12 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       await completeLogin();
       setConnection(readConnection());
       setConnected(true);
-      setAttempt((value) => value + 1);
+      dispatchRetry({ kind: "invalidate" });
       notify("登录成功，正在加载真实数据", "success");
     } catch (err) {
       notify(`登录失败：${errorMessage(err)}`, "error");
     }
-  }, [notify]);
+  }, [dispatchRetry, notify]);
 
   // 授权回调：URL 带 code/state 时自动完成换发（回调页会跳回 console 根路径）。
   useEffect(() => {
@@ -243,13 +245,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     data, origins, page, setPage, scope, setScope,
     theme, toggleTheme: () => setTheme((current) => (current === "dark" ? "light" : "dark")),
     connected, connection, connect, disconnect, finishLogin,
-    loading, errors, retryCollection: (collection) => {
-      retryOnlyRef.current = [collection];
-      setAttempt((value) => value + 1);
-    }, notice, notify, dismissNotice: () => setNotice(null),
+    loading, errors, retryCollections: (collections) => dispatchRetry({ kind: "retry", collections }),
+    notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, finishLogin, loading, errors, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, finishLogin, loading, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }
@@ -258,4 +258,27 @@ export function useConsole(): ConsoleContextValue {
   const context = useContext(ConsoleContext);
   if (!context) throw new Error("useConsole 必须在 ConsoleProvider 内使用");
   return context;
+}
+
+/** 组织目录的唯一装配点：同一份 orgs 只构造一次，所有页面共用同一棵树。 */
+export function useOrgDirectory(): OrgDirectory {
+  const { data } = useConsole();
+  return useMemo(() => createOrgDirectory(data.orgs), [data.orgs]);
+}
+
+export interface CollectionView {
+  loading: boolean;
+  /** 只含本页声明集合的错误，逐集合保留。 */
+  errors: CollectionErrors;
+  retry: () => void;
+}
+
+/** 页面只声明依赖集合，不再自己拼 error pick 与 retry 序列。 */
+export function useCollections(collections: readonly LoadedCollection[]): CollectionView {
+  const { loading, errors, retryCollections } = useConsole();
+  return {
+    loading,
+    errors: declaredErrors(errors, collections),
+    retry: () => retryCollections(collections),
+  };
 }

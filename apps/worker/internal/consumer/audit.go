@@ -3,15 +3,10 @@ package consumer
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -23,20 +18,8 @@ type AuditSink interface {
 	SaveAudit(ctx context.Context, event notify.AuditEvent, envelope mq.Event) error
 }
 
-// AuditHash 计算审计哈希链节点：前序哈希 + 事件关键字段 + 详情 JSON。
-// 同一事件（ID/OccurredAt 不变）重复消费会得到相同哈希，用于幂等去重。
-func AuditHash(prev string, event notify.AuditEvent) string {
-	details, _ := json.Marshal(event.Details)
-	payload := strings.Join([]string{
-		prev, event.ID, event.TenantID, event.ActorID, event.Action,
-		event.Resource, event.Outcome, event.OccurredAt.UTC().Format("2006-01-02T15:04:05.000000000Z"),
-		string(details),
-	}, "|")
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
-}
-
 // GormAuditSink 把审计事件写入 audit_logs，按租户上下文强制隔离。
+// 编码规则由 AuditCodec 持有，sink 只负责事务内的链锁与持久化。
 type GormAuditSink struct {
 	store *db.Store
 }
@@ -55,12 +38,7 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
 	}
-	// Canonicalise absent details before hashing so a replay can reconstruct
-	// the same node from the metadata projection. Legacy rows with nil details
-	// are accepted by the verifier's compatibility path.
-	if event.Details == nil {
-		event.Details = map[string]any{}
-	}
+	codec := AuditCodec{}
 	eventID := event.ID
 	if eventID == "" {
 		eventID = envelope.ID
@@ -68,7 +46,7 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 	if eventID == "" {
 		// Legacy callers may omit the envelope ID; derive a stable one before
 		// hashing so retries carry the same audit id.
-		eventID = AuditHash("", event)
+		eventID = codec.Hash("", event)
 	}
 	event.ID = eventID
 	fingerprint, err := EventFingerprint(envelope)
@@ -102,32 +80,14 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 		}
 
 		sequence := head.Sequence + 1
-		hash := AuditHash(head.HeadHash, event)
-
-		// Outcome and occurrence time are part of the audit fact; audit_logs has
-		// no dedicated outcome column, so keep them in canonical metadata.
-		details := make(map[string]any, len(event.Details)+2)
-		for k, v := range event.Details {
-			details[k] = v
-		}
-		details["outcome"] = event.Outcome
-		details["occurred_at"] = event.OccurredAt.UTC().Format(time.RFC3339Nano)
-		metadata, err := json.Marshal(details)
+		hash := codec.Hash(head.HeadHash, event)
+		row, err := codec.Encode(event)
 		if err != nil {
 			return err
 		}
-		actorType := "user"
-		if event.ActorID == "" {
-			actorType = "system"
-		}
+		row.Sequence = sequence
+		row.Hash = hash
 		now := time.Now().UTC()
-		row := domain.AuditLog{
-			TenantID: event.TenantID, Sequence: sequence, EventID: eventID,
-			ActorID: event.ActorID, ActorType: actorType,
-			Action: event.Action, Target: event.Resource, IP: event.IP,
-			UserAgent: event.UserAgent, Metadata: string(metadata), Hash: hash,
-			CreatedAt: event.OccurredAt,
-		}
 		if err := q.Create(&row).Error; err != nil {
 			return err
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 type fakeChecker struct {
@@ -36,6 +37,15 @@ func (f *fakeChecker) CheckWithAttributes(ctx context.Context, _, _, _, _, _ str
 	f.checkCall++
 	f.record(ctx)
 	return f.allow, f.err
+}
+
+func (f *fakeChecker) Evaluate(ctx context.Context, _, _, _, _, _ string, _ map[string]any) (rbac.Decision, error) {
+	f.checkCall++
+	f.record(ctx)
+	if f.err != nil {
+		return rbac.Decision{}, f.err
+	}
+	return rbac.Decision{Allowed: f.allow, Version: 7}, nil
 }
 
 func (f *fakeChecker) AllRolesForSubject(ctx context.Context, _, _ string) ([]string, error) {
@@ -95,6 +105,20 @@ func TestCheckRejectsMissingParams(t *testing.T) {
 		if allowed || !isUnavailable(err) {
 			t.Fatalf("params %+v must fail closed, got %v / %v", tc, allowed, err)
 		}
+	}
+}
+
+// TestEvaluateUsesDeclaredChecker 守护 C3：Evaluate 是 Checker interface 的一部分，
+// 决策与版本直接来自同一 adapter，不再有匿名断言与旧版本贴标签的第二条路径。
+func TestEvaluateUsesDeclaredChecker(t *testing.T) {
+	fake := &fakeChecker{allow: true}
+	snap := policysnapshot.New(fake)
+	decision, err := snap.Evaluate(context.Background(), "t1", "u1", "", "/r", "get", nil)
+	if err != nil || !decision.Allowed || decision.Version != 7 {
+		t.Fatalf("decision = %+v, err = %v", decision, err)
+	}
+	if fake.checkCall != 1 {
+		t.Fatalf("evaluate calls = %d, want 1", fake.checkCall)
 	}
 }
 
@@ -165,6 +189,14 @@ func TestSnapshotBindsTenantAtTrustedBoundary(t *testing.T) {
 				return err
 			},
 			count: func(f *fakeChecker) int { return f.roleCall },
+		},
+		{
+			name: "Evaluate",
+			calls: func(f *fakeChecker, s *policysnapshot.Snapshot, ctx context.Context) error {
+				_, err := s.Evaluate(ctx, "t1", "u1", "", "/r", "get", nil)
+				return err
+			},
+			count: func(f *fakeChecker) int { return f.checkCall },
 		},
 	}
 

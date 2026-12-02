@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,26 +22,53 @@ const (
 	listSchema  = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 	errorSchema = "urn:ietf:params:scim:api:messages:2.0:Error"
 	patchSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
-
-	// maxResults 限制单次 SCIM 查询扫描上限，防止无界全表扫描。
-	maxResults = 10000
 )
 
 type Router struct {
-	engine   *gin.Engine
-	users    *service.UserService
-	userRepo repository.UserRepository
-	tokens   repository.SCIMTokenRepository
-	groups   repository.SCIMGroupRepository
-	userExts repository.SCIMUserExtRepository
+	engine      *gin.Engine
+	users       *service.UserService
+	userRepo    repository.UserRepository
+	tokens      repository.SCIMTokenRepository
+	groups      repository.SCIMGroupRepository
+	userExts    repository.SCIMUserExtRepository
+	userLister  Lister
+	groupLister Lister
 }
 
 func NewRouter(users *service.UserService, userRepo repository.UserRepository, tokens repository.SCIMTokenRepository, groups repository.SCIMGroupRepository, userExts repository.SCIMUserExtRepository) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{engine: gin.New(), users: users, userRepo: userRepo, tokens: tokens, groups: groups, userExts: userExts}
+	r.userLister = NewLister(&userSource{router: r})
+	r.groupLister = NewLister(&groupSource{router: r})
 	r.engine.Use(gin.Recovery(), r.authenticate())
 	r.routes()
 	return r
+}
+
+// criteriaFromRequest 把 SCIM 查询串解析为已校验的 Criteria：HTTP 细节留在此处，
+// 查询 module 只消费值对象。startIndex 为 1 基，换算成 offset 后复用统一分页规则。
+func criteriaFromRequest(c *gin.Context) (Criteria, error) {
+	rawOffset := ""
+	if raw := strings.TrimSpace(c.Query("startIndex")); raw != "" {
+		start, err := strconv.Atoi(raw)
+		if err != nil || start < 1 {
+			return Criteria{}, service.InvalidPagination("startIndex", "startIndex must be an integer >= 1")
+		}
+		rawOffset = strconv.Itoa(start - 1)
+	}
+	page, err := service.ParsePagination(rawOffset, c.Query("count"), service.PageDefaultSCIM, service.PageMax)
+	if err != nil {
+		return Criteria{}, err
+	}
+	return Criteria{
+		Filter:             c.Query("filter"),
+		Attributes:         queryList(c, "attributes"),
+		ExcludedAttributes: queryList(c, "excludedAttributes"),
+		SortBy:             c.Query("sortBy"),
+		SortOrder:          c.Query("sortOrder"),
+		StartIndex:         page.Offset + 1,
+		Count:              page.Limit,
+	}, nil
 }
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }

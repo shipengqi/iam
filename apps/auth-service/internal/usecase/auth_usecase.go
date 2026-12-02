@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -230,31 +231,11 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash), Context: subject}, nil
 	}
 
-	// 未完成：签发受限事务，绝不签发任何 Token/会话。
-	// 目的决定允许的动作集合：还差因子 → 验证；无任何因子 → 受限绑定。
-	purpose := mfachallenge.PurposeLogin
-	code := response.CodeNeedsMFA
-	if decision.State == authn.StateNeedsEnrollment {
-		purpose = mfachallenge.PurposeEnroll
-		code = response.CodeMFAEnrollmentRequired
-	}
-	token, err := u.challenges.IssueTransaction(
+	// 未完成：只把判定交给 pending module，绝不签发任何 Token/会话。
+	// 目的、原因码、文案、因子与 envelope 全部由该 module 按 state 统一映射。
+	return nil, pending.Begin(
 		domain.WithCredentialVersion(ctx, user.CredentialVersion),
-		mfachallenge.Challenge{
-			TenantID: tenantID(ctx), UserID: user.ID,
-			CredentialVersion: user.CredentialVersion,
-			Purpose:           purpose, Methods: subject.Methods, AuthTime: subject.AuthTime,
-			Binding: in.Authorization,
-		})
-	if err != nil {
-		return nil, err
-	}
-	return nil, response.NewAPIError(code, enrollmentMessage(decision.State), map[string]any{
-		"mfa_token":         token,
-		"expires_in":        mfachallenge.ExpiresInSeconds,
-		"purpose":           purpose,
-		"available_factors": decision.Available,
-	})
+		u.challenges, subject, in.Authorization, decision)
 }
 
 // Decide 按当前租户策略与用户因子判定一次认证是否完成。
@@ -308,13 +289,6 @@ func (u *AuthUsecase) decide(ctx context.Context, subject authn.Context, userMFA
 	}
 	requireMFA := userMFARequired || cfg.Auth.RequireMFA
 	return authn.Evaluate(subject, authn.Requirement{RequireMFA: requireMFA}, factors), nil
-}
-
-func enrollmentMessage(state authn.State) string {
-	if state == authn.StateNeedsEnrollment {
-		return "multi-factor authentication must be bound before this account can sign in"
-	}
-	return "MFA verification required"
 }
 
 func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) {
