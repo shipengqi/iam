@@ -135,7 +135,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
   -L 5173:127.0.0.1:5173 -L 5174:127.0.0.1:5174 iam-dev-ecs
 ~~~
 
-后续运行成功后通过 http://localhost:5174/ 访问管理前端。localhost issuer、回调和隧道地址应保持一致；此配置服务于开发验证。
+后续运行成功后通过 http://localhost:5174/ 访问管理前端。localhost issuer、回调和隧道地址应保持一致；此配置服务于旧独立进程调试。2026-12-02 起常驻容器测试环境优先使用文末的 sslip.io 地址。
 
 ## 5. 实际验证结果与复跑命令
 
