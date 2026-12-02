@@ -329,7 +329,7 @@ func (s *UserService) Touch(ctx context.Context, id string) (*domain.User, error
 
 // SetStatus 启用/停用用户；停用时发布事件使各实例撤销其会话。
 func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain.User, error) {
-	if status != "active" && status != "suspended" {
+	if status != domain.AccountActive && status != domain.AccountSuspended {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid status", nil)
 	}
 	change := AccountChange{

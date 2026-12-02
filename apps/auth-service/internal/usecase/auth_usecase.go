@@ -175,7 +175,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}
-	if user.Status != "active" {
+	if !user.CanAuthenticate() {
 		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}

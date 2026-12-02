@@ -88,7 +88,7 @@ func (s *Service) RequestReset(ctx context.Context, identifier string) error {
 	}
 
 	user, err := s.resolveUser(ctx, identifier)
-	if err != nil || user == nil || user.Status != "active" || user.Email == "" {
+	if err != nil || user == nil || !user.CanAuthenticate() || user.Email == "" {
 		return nil // 防枚举：不存在/停用/无邮箱一律静默
 	}
 
@@ -141,7 +141,7 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		return err // 四态中的 Conflict/Unavailable 已由 adapter 映射为 503
 	}
 	user, err := s.users.GetByID(ctx, userID)
-	if err != nil || user == nil || user.Status != "active" {
+	if err != nil || user == nil || !user.CanAuthenticate() {
 		return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
 	}
 

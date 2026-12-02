@@ -52,7 +52,7 @@ func (r *Router) userResource(c *gin.Context, u *domain.User, ext *domain.SCIMUs
 	given, family := nameParts(u.DisplayName)
 	resource := scimUser{
 		Schemas: []string{userSchema}, ID: u.ID, UserName: u.Username,
-		DisplayName: u.DisplayName, Active: u.Status == "active",
+		DisplayName: u.DisplayName, Active: u.CanAuthenticate(),
 		Name:              &name{Formatted: u.DisplayName, GivenName: given, FamilyName: family},
 		ProfileURL:        u.AvatarURL,
 		Title:             u.Title,
@@ -331,10 +331,10 @@ func (r *Router) putUser(c *gin.Context) {
 			return
 		}
 	}
-	if in.Active != (existing.Status == "active") {
-		status := "suspended"
+	if in.Active != existing.CanAuthenticate() {
+		status := domain.AccountSuspended
 		if in.Active {
-			status = "active"
+			status = domain.AccountActive
 		}
 		if _, err := r.users.SetStatus(c.Request.Context(), id, status); err != nil {
 			apiError(c, err)
@@ -431,9 +431,9 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 	remove := strings.EqualFold(op.Op, "remove")
 	switch path {
 	case "active":
-		status := "suspended"
+		status := domain.AccountSuspended
 		if !remove && boolValue(op.Value) {
-			status = "active"
+			status = domain.AccountActive
 		}
 		if _, err := r.users.SetStatus(c.Request.Context(), id, status); err != nil {
 			apiError(c, err)
