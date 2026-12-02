@@ -1,11 +1,14 @@
 // 角色 / 权限 / 身份来源 / 集成
 
+import { describeConsoleError } from "./console-error.ts";
 import { useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useConsole } from "./store";
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, loading, error, retry, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const { data, origins, scope, setScope, loading, errors, retryCollection, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const error = errors.roles ?? errors.permissions;
+  const retry = () => { retryCollection("roles"); retryCollection("permissions"); };
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState({ name: "", scope: "租户级" });
@@ -29,7 +32,7 @@ export function RolesPage() {
         origin={origins.roles}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建角色</button>}
       />
-      {error ? <ErrorState description={error.message} onRetry={retry} /> : null}
+      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
       <div className="split">
         <ScopeRail title="作用域" items={data.orgs.map((org) => ({ id: org.id, label: org.name }))} selected={scope} onSelect={setScope} />
         <div className="split-main">
@@ -180,7 +183,9 @@ export function PermissionsPage() {
 }
 
 export function IdentityPage() {
-  const { data, origins, loading, error, retry, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
+  const { data, origins, loading, errors, retryCollection, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
+  const error = errors.providers ?? errors.scimTokens;
+  const retry = () => { retryCollection("providers"); retryCollection("scimTokens"); };
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);
@@ -199,7 +204,7 @@ export function IdentityPage() {
           <button className="btn primary" onClick={() => setCreating(true)}>添加身份来源</button>
         </>}
       />
-      {error ? <ErrorState description={error.message} onRetry={retry} /> : null}
+      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
       <Panel>
         {loading ? <LoadingRows columns={5} /> : null}
         {!loading ? <>

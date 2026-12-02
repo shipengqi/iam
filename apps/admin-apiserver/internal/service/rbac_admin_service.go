@@ -24,6 +24,26 @@ func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
 	return &RBACAdminService{repo: repo}
 }
 
+// The read half of this module owns what an admin may observe. Today the repo
+// already answers these queries inside the tenant scope; keeping the methods
+// here means later scoping or effective-grant policy has one place to land
+// instead of being re-derived in each handler.
+func (s *RBACAdminService) ListRoles(ctx context.Context, offset, limit int) ([]domain.Role, int64, error) {
+	return s.repo.ListRoles(ctx, offset, limit)
+}
+
+func (s *RBACAdminService) ListPermissions(ctx context.Context, offset, limit int) ([]domain.Permission, int64, error) {
+	return s.repo.ListPermissions(ctx, offset, limit)
+}
+
+func (s *RBACAdminService) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {
+	return s.repo.ListBindings(ctx, userID)
+}
+
+func (s *RBACAdminService) ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error) {
+	return s.repo.ListRolePermissions(ctx, roleID)
+}
+
 // SetEntityLookup 注入用户/组织查询仓储，用于 CreateBinding 的跨租户引用校验。
 // 未注入时 CreateBinding 退化为不带引用校验（兼容仅测 RBAC 仓储的调用方），
 // 生产由 main 注入以保证绑定不会引用到其他租户的 user/role/org。

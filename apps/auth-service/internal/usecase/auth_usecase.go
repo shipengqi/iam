@@ -56,8 +56,36 @@ type AuthUsecase struct {
 	factors authn.FactorReader
 }
 
-// NewAuthUsecase 构造认证用例。admission 是必需依赖：nil 属装配错误，启动期 panic。
-// 租户策略（注册开关、密码强度、验证码阈值）唯一来源是 Admit 返回的已准入配置。
+// Deps is the complete interface of this module. A caller that supplies Deps
+// cannot omit the MFA pieces and silently fall back to "no MFA" behaviour.
+// Tenant policy has one source: the Admit result from Admission.
+type Deps struct {
+	Reader     UserReader
+	Writer     UserWriter
+	Captchas   captcha.Store
+	Lockout    *lockout.Service
+	Admission  tenantadmission.TenantAdmission
+	Challenges mfachallenge.Store
+	Factors    authn.FactorReader
+	Behavior   BehaviorVerifier
+}
+
+// New constructs the module from one dependency value. Required dependencies
+// are checked here, at construction, rather than discovered on a request.
+func New(deps Deps) *AuthUsecase {
+	if deps.Reader == nil || deps.Writer == nil || deps.Captchas == nil || deps.Lockout == nil ||
+		deps.Challenges == nil || deps.Factors == nil || deps.Behavior == nil {
+		panic("usecase: incomplete dependencies")
+	}
+	return &AuthUsecase{
+		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
+		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
+		challenges: deps.Challenges, factors: deps.Factors, behavior: deps.Behavior,
+	}
+}
+
+// NewAuthUsecase is the legacy five-argument constructor kept for unit tests
+// that intentionally exercise the pre-MFA path. Production composition uses New.
 func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store,
 	lock *lockout.Service, admission tenantadmission.TenantAdmission) *AuthUsecase {
 	return &AuthUsecase{
@@ -175,7 +203,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}
-	if user.Status != "active" {
+	if !user.CanAuthenticate() {
 		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}

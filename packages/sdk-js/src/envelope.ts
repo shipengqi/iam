@@ -16,6 +16,30 @@ export class IAMError extends Error {
   }
 }
 
+// One reader for the error shape this module throws and every consumer sees.
+// Callers in console-web and sdk-react used to re-implement this sniffing with
+// different assumptions about whether IAMError survives as an instance.
+export interface IAMErrorView {
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+export function readIAMError(error: unknown, fallbackCode: string, fallbackMessage: string): IAMErrorView {
+  if (error instanceof IAMError) {
+    return { code: error.code, message: error.message, details: error.details };
+  }
+  if (error !== null && typeof error === "object") {
+    const candidate = error as { code?: unknown; message?: unknown; details?: unknown };
+    return {
+      code: typeof candidate.code === "string" && candidate.code ? candidate.code : fallbackCode,
+      message: typeof candidate.message === "string" && candidate.message ? candidate.message : fallbackMessage,
+      details: candidate.details,
+    };
+  }
+  return { code: fallbackCode, message: fallbackMessage };
+}
+
 export interface Envelope<T> {
   success: boolean;
   data?: T;

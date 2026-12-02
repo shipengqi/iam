@@ -1,12 +1,17 @@
 // 概览 / 组织 / 用户
 
+import { describeConsoleError } from "./console-error.ts";
 import { useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useConsole } from "./store";
 import { overviewMetrics } from "./origins.ts";
 
 export function OverviewPage() {
-  const { data, connected, origins, loading, error, retry, setPage, notify } = useConsole();
+  const { data, connected, origins, loading, errors, retryCollection, setPage, notify } = useConsole();
+  const error = errors.audit ?? errors.users ?? errors.orgs ?? errors.apps;
+  const retry = () => {
+    retryCollection("audit"); retryCollection("users"); retryCollection("orgs"); retryCollection("apps");
+  };
   const now = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
   return (
@@ -16,7 +21,7 @@ export function OverviewPage() {
         subtitle={`${data.tenant.name} · 身份服务运行正常`}
         meta={`截至今天 ${now}${connected ? " · API 已连接，未落地的板块标注为演示数据" : " · 演示数据"}`}
       />
-      {error ? <Panel><ErrorState description={`无法加载运营数据：${error.message}`} onRetry={retry} /></Panel> : null}
+      {error ? <Panel><ErrorState description={`无法加载运营数据：${describeConsoleError(error)}`} onRetry={retry} /></Panel> : null}
       <div className="metrics">
         {overviewMetrics(data, origins).map((metric) => (
           <div className="metric" key={metric.collection}>
@@ -56,7 +61,9 @@ export function OverviewPage() {
 }
 
 export function OrgsPage() {
-  const { data, origins, scope, setScope, addOrg, removeOrg, loading, error, retry } = useConsole();
+  const { data, origins, scope, setScope, addOrg, removeOrg, loading, errors, retryCollection } = useConsole();
+  const error = errors.orgs;
+  const retry = () => retryCollection("orgs");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -71,7 +78,7 @@ export function OrgsPage() {
         origin={origins.orgs}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建组织</button>}
       />
-      {error ? <ErrorState description={error.message} onRetry={retry} /> : null}
+      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
       <div className="split wide">
         <aside className="scope-rail" aria-label="组织树">
           <div className="rail-title">全部组织 <span className="mono">{data.orgs.length}</span></div>
@@ -145,7 +152,9 @@ export function OrgsPage() {
 }
 
 export function UsersPage() {
-  const { data, origins, scope, setScope, connected, loading, error, retry, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const { data, origins, scope, setScope, connected, loading, errors, retryCollection, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const error = errors.users ?? errors.orgs;
+  const retry = () => { retryCollection("users"); retryCollection("orgs"); };
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -169,7 +178,7 @@ export function UsersPage() {
         origin={origins.users}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>创建用户</button>}
       />
-      {error ? <ErrorState description={error.message} onRetry={retry} /> : null}
+      {error ? <ErrorState description={describeConsoleError(error)} onRetry={retry} /> : null}
       <div className="split">
         <ScopeRail
           title="作用域"

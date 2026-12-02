@@ -67,7 +67,7 @@ func (r *GormClientReader) Userinfo(ctx context.Context, tenantID, userID string
 		}
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "userinfo unavailable", nil)
 	}
-	if user.Status != "active" {
+	if !user.CanAuthenticate() {
 		return nil, oidc.ErrTokenRevoked
 	}
 	return &user, nil

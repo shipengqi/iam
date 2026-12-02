@@ -17,6 +17,13 @@ func CredentialVersionFromContext(ctx context.Context) int64 {
 	return v
 }
 
+// CanAuthenticate is the one predicate for "this User Account may be used as
+// a login subject". Membership state is deliberately absent: ADR-0001 keeps
+// account status independent of any organization membership.
+func (u User) CanAuthenticate() bool {
+	return u.Status == AccountActive && !u.DeletedAt.Valid
+}
+
 const (
 	AccountActive        = "active"
 	AccountSuspended     = "suspended"

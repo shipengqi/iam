@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IAMError } from "@iam/sdk-js";
-import { toConsoleError } from "./console-error.ts";
+import { describeConsoleError, toConsoleError } from "./console-error.ts";
 
 test("IAMError keeps code, message and details", () => {
   const details = { field: "status" };
@@ -27,4 +27,13 @@ test("unknown errors use the caller's fallback code", () => {
   const empty = toConsoleError(null);
   assert.equal(empty.code, "UNKNOWN");
   assert.equal(empty.message, "操作失败，请重试");
+});
+
+test("pages branch on the error code, not only the message", () => {
+  const forbidden = toConsoleError(new IAMError("denied", "FORBIDDEN"));
+  assert.ok(/授权范围不足/.test(describeConsoleError(forbidden)));
+  const unavailable = toConsoleError(new IAMError("down", "STATE_UNAVAILABLE"));
+  assert.ok(/暂时不可用/.test(describeConsoleError(unavailable)));
+  const validation = toConsoleError(new IAMError("字段错误", "VALIDATION_ERROR"));
+  assert.equal(describeConsoleError(validation), "字段错误");
 });

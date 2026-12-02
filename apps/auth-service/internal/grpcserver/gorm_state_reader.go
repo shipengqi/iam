@@ -8,8 +8,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 )
 
-const userStatusActive = "active"
-
 // GormStateReader 是 StateReader 的生产实现。
 // 租户级查询一律经 db.BindTenant + QueryTenant，防止跨租户读取；
 // 已有其他租户的 context 会拒绝，声明值不能覆盖。
@@ -37,7 +35,7 @@ func (r *GormStateReader) UserActive(ctx context.Context, tenantID, userID strin
 	}
 	var count int64
 	err = scoped.Model(&domain.User{}).
-		Where("id = ? AND status = ? AND deleted_at IS NULL", userID, userStatusActive).
+		Where("id = ? AND status = ? AND deleted_at IS NULL", userID, domain.AccountActive).
 		Count(&count).Error
 	return count > 0, err
 }
@@ -60,7 +58,7 @@ func (r *GormStateReader) UsersActive(ctx context.Context, tenantID string, user
 	}
 	var users []domain.User
 	if err := scoped.Select("id").
-		Where("id IN ? AND status = ? AND deleted_at IS NULL", userIDs, userStatusActive).
+		Where("id IN ? AND status = ? AND deleted_at IS NULL", userIDs, domain.AccountActive).
 		Find(&users).Error; err != nil {
 		return result, err
 	}

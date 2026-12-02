@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { demoData, demoOrigins } from "./data.ts";
 import type { DataOrigins } from "./data.ts";
-import { originLabel, overviewMetrics, resolveOrigins } from "./origins.ts";
+import { originLabel, overviewMetrics, resolveLoadErrors, resolveOrigins } from "./origins.ts";
 import type { OriginLoadResults } from "./origins.ts";
 
 const partialLoad: OriginLoadResults = {
@@ -44,4 +44,29 @@ test("TestOverviewBadgesMarkDemoOnFirstFailedLoad: 首次加载失败保留 demo
     ["live", "demo", "live", "demo"],
   );
   assertCardsMatchOrigins(origins, ["演示数据", null, "演示数据", "演示数据"]);
+});
+
+
+test("TestLoadErrorsHaveACollectionOwner: 失败只落在自己的集合上", () => {
+  const errors = resolveLoadErrors({
+    ...partialLoad,
+    roles: { status: "rejected", reason: new Error("FORBIDDEN") },
+    apps: { status: "fulfilled", value: [] },
+  });
+  assert.deepEqual(Object.keys(errors).sort(), ["roles", "scimTokens", "users"]);
+  assert.equal(errors.users?.code, "USERS.LOAD_FAILED");
+  assert.equal(errors.users?.message, "503");
+  assert.equal(errors.roles?.message, "FORBIDDEN");
+  assert.equal(errors.apps, undefined);
+});
+
+test("TestLoadErrorsKeepBackendCode: 服务端 code 透传到集合错误", () => {
+  const errors = resolveLoadErrors({
+    ...partialLoad,
+    users: { status: "rejected", reason: { code: "FORBIDDEN", message: "no scope" } },
+    scimTokens: { status: "fulfilled", value: [] },
+  });
+  assert.equal(errors.users?.code, "FORBIDDEN");
+  assert.equal(errors.users?.message, "no scope");
+  assert.equal(errors.scimTokens, undefined);
 });

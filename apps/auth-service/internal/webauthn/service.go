@@ -74,7 +74,7 @@ func (m *Manager) loadUser(ctx context.Context, tenantID, userID string) (*waUse
 	if err != nil {
 		return nil, err
 	}
-	if u.Status != "active" {
+	if !u.CanAuthenticate() {
 		return nil, ErrUserDisabled
 	}
 	creds, err := m.creds.List(ctx, tenantID, userID)

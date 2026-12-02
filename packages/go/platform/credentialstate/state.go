@@ -50,7 +50,7 @@ func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error
 	if err != nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
 	}
-	if user.Status != domain.AccountActive || user.CredentialVersion != version {
+	if !user.CanAuthenticate() || user.CredentialVersion != version {
 		return ErrInvalid
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/rbac"
@@ -77,7 +78,7 @@ func TestABACCreateIsNormalizedByService(t *testing.T) {
 				c.Next()
 			})
 		},
-		handler.WithABAC(repo, engine),
+		handler.WithABAC(service.NewABACService(repo), engine),
 	)
 
 	w := abacRequest(router, http.MethodPost, "/api/v1/abac-policies",

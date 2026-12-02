@@ -61,7 +61,7 @@ func (r *Router) listRoles(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	roles, total, err := r.rbacAdminRepo.ListRoles(ctx, offset, limit)
+	roles, total, err := r.rbacAdminSvc.ListRoles(ctx, offset, limit)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -129,7 +129,7 @@ func (r *Router) listPermissions(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	list, total, err := r.rbacAdminRepo.ListPermissions(ctx, offset, limit)
+	list, total, err := r.rbacAdminSvc.ListPermissions(ctx, offset, limit)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -174,7 +174,7 @@ func (r *Router) listBindings(c *gin.Context) {
 		return
 	}
 	ctx, _ := r.tenantContext(c.Request)
-	list, err := r.rbacAdminRepo.ListBindings(ctx, c.Query("user_id"))
+	list, err := r.rbacAdminSvc.ListBindings(ctx, c.Query("user_id"))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -281,7 +281,7 @@ func (r *Router) listRolePermissions(c *gin.Context) {
 		return
 	}
 	ctx, _ := r.tenantContext(c.Request)
-	list, err := r.rbacAdminRepo.ListRolePermissions(ctx, c.Param("id"))
+	list, err := r.rbacAdminSvc.ListRolePermissions(ctx, c.Param("id"))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

@@ -12,6 +12,7 @@ import (
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -50,7 +51,7 @@ func TestABACPolicyEndpointsAndEventPublication(t *testing.T) {
 			c.Next()
 		})
 	}
-	router := handler.NewRouter(nil, nil, nil, authContext, handler.WithABAC(repo, engine))
+	router := handler.NewRouter(nil, nil, nil, authContext, handler.WithABAC(service.NewABACService(repo), engine))
 
 	body := `{"name":"owner-get","effect":"allow","resource":"/api/v1/orders/*","action":"get","conditions":{"attr":"resource.owner_id","op":"eq","value":"${user.id}"},"priority":10,"enabled":true}`
 	w := abacRequest(router, http.MethodPost, "/api/v1/abac-policies", body)

@@ -3,27 +3,54 @@
 // 不让页脚一句「演示数据」替四张卡片背书。
 
 import type { ConsoleData, DataCollection, DataOrigin, DataOrigins } from "./data.ts";
+import { toConsoleError } from "./console-error.ts";
+import type { ConsoleError } from "./console-error.ts";
+
+/** 一次加载真正涉及的集合。错误按集合归属，而不是全局第一个失败。 */
+export type LoadedCollection =
+  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "roles" | "apps" | "audit";
+export type LoadErrors = Partial<Record<LoadedCollection, ConsoleError>>;
+
+/** 每个失败集合保留自己的错误；成功集合不携带别人的错误。 */
+export function resolveLoadErrors(results: OriginLoadResults): LoadErrors {
+  const errors: LoadErrors = {};
+  const add = (collection: LoadedCollection, result?: PromiseSettledResult<unknown>) => {
+    if (result?.status === "rejected") {
+      errors[collection] = toConsoleError(result.reason, `${collection.toUpperCase()}.LOAD_FAILED`);
+    }
+  };
+  add("orgs", results.orgs);
+  add("users", results.users);
+  add("permissions", results.permissions);
+  add("providers", results.providers);
+  add("scimTokens", results.scimTokens);
+  add("roles", results.roles);
+  add("apps", results.apps);
+  add("audit", results.audit);
+  return errors;
+}
 
 /** 与 store 里各加载集合一一对应（RBAC roles/permissions 也已接后端）。 */
 export interface OriginLoadResults {
-  orgs: PromiseSettledResult<unknown>;
-  users: PromiseSettledResult<unknown>;
-  providers: PromiseSettledResult<unknown>;
-  scimTokens: PromiseSettledResult<unknown>;
-  /** RBAC / 应用集合可选：未提供时保留当前来源（兼容只测部分集合的调用方）。 */
+  /** 每个字段可选：定向重试只带回目标集合的结算结果。 */
+  orgs?: PromiseSettledResult<unknown>;
+  users?: PromiseSettledResult<unknown>;
+  providers?: PromiseSettledResult<unknown>;
+  scimTokens?: PromiseSettledResult<unknown>;
   permissions?: PromiseSettledResult<unknown>;
   roles?: PromiseSettledResult<unknown>;
   apps?: PromiseSettledResult<unknown>;
+  audit?: PromiseSettledResult<unknown>;
 }
 
 /** 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 demo）。 */
 export function resolveOrigins(current: DataOrigins, results: OriginLoadResults): DataOrigins {
   return {
     ...current,
-    orgs: results.orgs.status === "fulfilled" ? "live" : current.orgs,
-    users: results.users.status === "fulfilled" ? "live" : current.users,
-    providers: results.providers.status === "fulfilled" ? "live" : current.providers,
-    scimTokens: results.scimTokens.status === "fulfilled" ? "live" : current.scimTokens,
+    orgs: results.orgs?.status === "fulfilled" ? "live" : current.orgs,
+    users: results.users?.status === "fulfilled" ? "live" : current.users,
+    providers: results.providers?.status === "fulfilled" ? "live" : current.providers,
+    scimTokens: results.scimTokens?.status === "fulfilled" ? "live" : current.scimTokens,
     permissions: results.permissions?.status === "fulfilled" ? "live" : current.permissions,
     roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
     apps: results.apps?.status === "fulfilled" ? "live" : current.apps,

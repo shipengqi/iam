@@ -60,9 +60,9 @@ type Infra struct {
 	Queue mq.Queue
 }
 
-// Build constructs, wires and validates the whole auth-service graph. One
-// call returns a runnable App or an error; there is no partially wired state
-// for main to start by accident.
+// Build constructs, wires and validates the whole auth-service graph. Every
+// module receives its dependencies through one constructor value, so the
+// interface states what production actually requires.
 func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	logger := slog.Default()
 	app := &App{logger: logger, version: cfg.Version, addr: cfg.Addr, grpcAddr: cfg.GRPCAddr}
@@ -81,14 +81,21 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	captchas := captcha.NewRedisStore(rdb)
 	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
 	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
-	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockouts, admission)
-	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
+	challengeStore := mfachallenge.NewRedisStore(rdb)
+	factorReader := authn.NewGormFactorReader(store)
+	authUC := usecase.New(usecase.Deps{
+		Reader: userStore, Writer: userStore, Captchas: captchas, Lockout: lockouts,
+		Admission: admission, Challenges: challengeStore, Factors: factorReader,
+		Behavior: captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL),
+	})
 
 	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本。
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	credentialStates := credentialstate.New(store)
 	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
-	sessionIss, err := sessionissue.New(admission, sessionStore)
+	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
+	transactions := authtxn.New(one)
+	sessionIss, err := sessionissue.NewWithTransactions(admission, sessionStore, transactions)
 	if err != nil {
 		return nil, fmt.Errorf("init session issuance: %w", err)
 	}
@@ -104,9 +111,6 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	if generated {
 		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
 	}
-
-	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
-	sessionIss.SetTransactions(authtxn.New(one))
 	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)
 	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
 	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission)
@@ -120,34 +124,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	limits["token"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_TOKEN", 60), Window: time.Minute}
 	limiter := ratelimit.New(rdb, limits)
 
-	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas, limiter)
-	authRouter.SetSecureCookiePolicy(cfg.CookieSecure)
-	authRouter.SetIssuer(cfg.Issuer)
 	auditor := notify.NewAuditor(outbox.NewWriter(store))
-	authRouter.SetAuditor(auditor)
-	challengeStore := mfachallenge.NewRedisStore(rdb)
-	authUC.SetChallengeStore(challengeStore)
-	authUC.SetFactorReader(authn.NewGormFactorReader(store))
-	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
-	clients := handler.NewGormClientReader(store)
-	keys.SetAccessPolicy(cfg.ResourceAudience, clients)
-
-	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, authUC, cfg.Issuer, admission, limiter)
-	oidcRouter.SetSecureCookiePolicy(cfg.CookieSecure)
-	oidcRouter.SetAuditor(auditor)
-	oidcRouter.SetRevocations(revocations)
-	oidcRouter.SetRevocation(credRevocation)
-	oidcRouter.SetSSO(sessionStore, sessionIss)
-	oidcRouter.SetSessionClients(sso.NewRedisClientIndex(rdb))
-	bcNotifier := backchannel.New(rdb, keys)
-	bcNotifier.BaseDelay = cfg.Backchannel
-	oidcRouter.SetBackchannel(bcNotifier)
-	bcCtx, bcCancel := context.WithCancel(context.Background())
-	app.closers = append(app.closers, bcCancel)
-	if err := bcNotifier.Run(bcCtx); err != nil {
-		return nil, fmt.Errorf("start back-channel dispatcher: %w", err)
-	}
-
 	var mailer mail.Mailer = &mail.NoopMailer{}
 	if cfg.SMTPHost != "" {
 		sm, err := mail.NewSMTPMailer(mail.Config{
@@ -163,70 +140,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
 		mailer, admission, credRevocation, cfg.PagesBaseURL)
-	authRouter.SetPasswordReset(resetSvc)
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
 	if err != nil {
 		return nil, fmt.Errorf("init MFA store: %w", err)
 	}
 	mfaManager := mfa.NewManager(cfg.Issuer, mfaStore)
-	authRouter.SetMFA(mfaManager, handler.NewMFASubject(sessionStore))
-
-	captchaRouter := handler.NewCaptchaRouter(captchas, admission)
-	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
-	router.SetPublic(handler.NewPublicRouter(admission, store))
-	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
-		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
-			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
-		if err != nil {
-			logger.Error("init webauthn failed", "error", err)
-		} else {
-			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
-			webAuthnRouter.SetSecureCookiePolicy(cfg.CookieSecure)
-			webAuthnRouter.SetAuthentication(authUC, challengeStore)
-			webAuthnRouter.SetIssuer(cfg.Issuer)
-			router.SetWebAuthn(webAuthnRouter)
-		}
-	} else {
-		logger.Warn("webauthn disabled", "error", err)
-	}
-
-	var samlKey *rsa.PrivateKey
-	var samlCert *x509.Certificate
-	if cfg.SAMLCertFile != "" && cfg.SAMLKeyFile != "" {
-		samlKey, samlCert, err = federation.LoadSAMLKeyPair(cfg.SAMLCertFile, cfg.SAMLKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("load SAML SP key: %w", err)
-		}
-	}
-	if samlProvider, err := federation.NewSAMLProvider(samlKey, samlCert); err != nil {
-		logger.Error("init saml provider failed", "error", err)
-	} else {
-		fedService := federation.NewService(
-			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
-			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider)
-		fedService.SetSecureCookiePolicy(cfg.CookieSecure)
-		fedRouter := handler.NewFederationRouter(fedService)
-		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
-		router.SetFederation(fedRouter)
-	}
-
-	app.httpSrv = &http.Server{
-		Addr: cfg.Addr, Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
-		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
-	}
-
-	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
-	if err != nil {
-		return nil, fmt.Errorf("listen grpc: %w", err)
-	}
-	app.grpcListener = grpcListener
-	app.closers = append(app.closers, func() { _ = grpcListener.Close() })
-	creds, err := grpcserver.ServerCredentials(cfg.GRPCCertFile, cfg.GRPCKeyFile, cfg.GRPCClientCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("configure grpc credentials: %w", err)
-	}
 
 	// 角色快照从 DB 预热；每次授权校验主库版本，MQ 失效与对账只加速重载。
 	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), cfg.PolicyTTL)
@@ -280,13 +199,94 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		logger.Info("policy hints subscribed", "driver", cfg.MQDriver, "instance", instanceID)
 	}
 
+	clients := handler.NewGormClientReader(store)
+	keys.SetAccessPolicy(cfg.ResourceAudience, clients)
+
+	authImpl := grpcserver.NewServerWithDeps(grpcserver.ServerDeps{
+		Verifier: keys, Sessions: sessionStore, States: grpcserver.NewGormStateReader(store),
+		Admission: admission, Revocations: revocations, Credentials: credentialStates,
+		Policies: policySnapshots, Platform: platformauth.New(store),
+		Lockouts: lockouts, LockoutUsers: userStore,
+	})
+
+	authRouter := handler.NewRouterWithDeps(handler.RouterDeps{
+		Auth: authUC, Generator: captcha.NewGenerator(), Captchas: captchas, Limiter: limiter,
+		SecureCookie: cfg.CookieSecure, Issuer: cfg.Issuer, Auditor: auditor,
+		PasswordReset: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
+		Challenges: challengeStore, SessionIss: sessionIss,
+	})
+	bcNotifier := backchannel.New(rdb, keys)
+	bcNotifier.BaseDelay = cfg.Backchannel
+	oidcRouter := handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
+		Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
+		Admission: admission, Limiter: limiter, SecureCookie: cfg.CookieSecure, Auditor: auditor,
+		Sessions: sessionStore, SessionIss: sessionIss, Revocations: revocations,
+		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
+		Backchannel: bcNotifier, Introspector: authImpl,
+	})
+
+	bcCtx, bcCancel := context.WithCancel(context.Background())
+	app.closers = append(app.closers, bcCancel)
+	if err := bcNotifier.Run(bcCtx); err != nil {
+		return nil, fmt.Errorf("start back-channel dispatcher: %w", err)
+	}
+
+	captchaRouter := handler.NewCaptchaRouter(captchas, admission)
+	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
+	router.SetPublic(handler.NewPublicRouter(admission, store))
+	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
+		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
+			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
+		if err != nil {
+			logger.Error("init webauthn failed", "error", err)
+		} else {
+			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
+			webAuthnRouter.SetSecureCookiePolicy(cfg.CookieSecure)
+			webAuthnRouter.SetAuthentication(authUC, challengeStore)
+			webAuthnRouter.SetIssuer(cfg.Issuer)
+			router.SetWebAuthn(webAuthnRouter)
+		}
+	} else {
+		logger.Warn("webauthn disabled", "error", err)
+	}
+
+	var samlKey *rsa.PrivateKey
+	var samlCert *x509.Certificate
+	if cfg.SAMLCertFile != "" && cfg.SAMLKeyFile != "" {
+		samlKey, samlCert, err = federation.LoadSAMLKeyPair(cfg.SAMLCertFile, cfg.SAMLKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load SAML SP key pair: %w", err)
+		}
+	}
+	if samlProvider, err := federation.NewSAMLProvider(samlKey, samlCert); err != nil {
+		logger.Error("init saml provider failed", "error", err)
+	} else {
+		fedService := federation.NewService(
+			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
+			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider)
+		fedService.SetSecureCookiePolicy(cfg.CookieSecure)
+		fedRouter := handler.NewFederationRouter(fedService)
+		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
+		router.SetFederation(fedRouter)
+	}
+
+	app.httpSrv = &http.Server{
+		Addr: cfg.Addr, Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+
+	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen grpc: %w", err)
+	}
+	app.grpcListener = grpcListener
+	app.closers = append(app.closers, func() { _ = grpcListener.Close() })
+	creds, err := grpcserver.ServerCredentials(cfg.GRPCCertFile, cfg.GRPCKeyFile, cfg.GRPCClientCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("configure grpc credentials: %w", err)
+	}
 	grpcSrv := grpc.NewServer(grpc.Creds(creds))
-	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
-	authImpl.SetCredentialBumper(credentialStates)
-	authImpl.SetPolicyChecker(policySnapshots)
-	authImpl.SetPlatformChecker(platformauth.New(store))
-	oidcRouter.SetIntrospector(authImpl)
-	authImpl.SetLockout(lockouts, userStore)
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)

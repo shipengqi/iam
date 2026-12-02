@@ -132,7 +132,7 @@ func (r *OIDCRouter) writeUserinfo(c *gin.Context, claims oidc.TokenClaims) {
 		}
 		return
 	}
-	if user == nil || user.ID != claims.Subject || user.TenantID != claims.TenantID || user.Status != "active" {
+	if user == nil || user.ID != claims.Subject || user.TenantID != claims.TenantID || !user.CanAuthenticate() {
 		protocolBearerError(w, "invalid_token", 401)
 		return
 	}
