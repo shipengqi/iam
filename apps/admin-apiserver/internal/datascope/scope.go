@@ -60,7 +60,7 @@ func (s Scope) Covers(orgID string, inherit bool) bool {
 		return false
 	}
 	for id, path := range s.Paths {
-		if isDescendant(path, base) && !s.Allows(id) {
+		if domain.IsDescendant(path, base) && !s.Allows(id) {
 			return false
 		}
 	}
@@ -162,7 +162,7 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 				continue
 			}
 			for orgID, path := range paths {
-				if orgID == binding.OrgID || isDescendant(path, base) {
+				if orgID == binding.OrgID || domain.IsDescendant(path, base) {
 					scope.Orgs[orgID] = true
 				}
 			}
@@ -190,8 +190,4 @@ func roleGrants(role domain.Role, byID map[string]domain.Role, granting map[stri
 		cur = parent
 	}
 	return false
-}
-
-func isDescendant(path, ancestor string) bool {
-	return len(path) > len(ancestor) && strings.HasPrefix(path, ancestor+"/")
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/casbin/casbin/v2"
 	"github.com/casbin/casbin/v2/model"
+	"github.com/iam-platform/iam/packages/go/domain"
 )
 
 // 默认 Casbin 模型：
@@ -78,7 +79,7 @@ type AuthoritativePolicyStore interface {
 }
 
 // OrgTreeStore 提供组织物化路径（形如 /rootID/childID/leafID）。
-// rbac 只用路径判断祖先关系，不修改组织树；实现方可复用 admin-apiserver 的 orgpath 规则。
+// rbac 只用路径判断祖先关系，不修改组织树；祖先包含判定统一走 domain.IsSelfOrDescendant。
 type OrgTreeStore interface {
 	LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error)
 }
@@ -316,16 +317,7 @@ func bindingApplies(b RoleBinding, scopeOrgID string, orgPaths map[string]string
 	if !boundOK || !scopeOK {
 		return false // 无物化路径时无法证明祖先关系，fail closed
 	}
-	return isSelfOrDescendant(scopePath, bindingPath)
-}
-
-// isSelfOrDescendant 判断 path 是否为 ancestorPath 自身或其后代。
-func isSelfOrDescendant(path, ancestorPath string) bool {
-	if path == ancestorPath || ancestorPath == "" {
-		return path == ancestorPath
-	}
-	prefix := strings.TrimSuffix(ancestorPath, "/") + "/"
-	return strings.HasPrefix(path, prefix)
+	return domain.IsSelfOrDescendant(scopePath, bindingPath)
 }
 
 func addRoleInheritance(en *casbin.Enforcer, tenantID, child, parent string, hierarchy map[string]string) {

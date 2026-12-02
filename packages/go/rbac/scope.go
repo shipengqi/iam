@@ -34,7 +34,7 @@ func (s Scope) Allows(tenantID, orgID string, orgPaths map[string]string) bool {
 	}
 	bound, ok := orgPaths[s.OrgID]
 	target, targetOK := orgPaths[orgID]
-	return s.Inherit && ok && targetOK && bound != "" && isSelfOrDescendant(target, bound)
+	return s.Inherit && ok && targetOK && domain.IsSelfOrDescendant(target, bound)
 }
 
 // Contains checks the entire proposed scope, including descendant inheritance.

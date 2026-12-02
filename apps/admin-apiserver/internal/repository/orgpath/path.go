@@ -2,7 +2,11 @@
 // path 形如 /rootID/childID/leafID，以 ID 序列表示从根到当前节点的路径。
 package orgpath
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+)
 
 const separator = "/"
 
@@ -31,17 +35,14 @@ func Depth(path string) int {
 }
 
 // IsDescendantOf 判断 path 是否为 ancestorPath 的后代（不含自身）。
+// 判定规则属于 domain，本包只保留物化路径的构造与变换。
 func IsDescendantOf(path, ancestorPath string) bool {
-	if path == ancestorPath || ancestorPath == "" {
-		return false
-	}
-	prefix := strings.TrimSuffix(ancestorPath, separator) + separator
-	return strings.HasPrefix(path, prefix)
+	return domain.IsDescendant(path, ancestorPath)
 }
 
 // IsSelfOrDescendant 判断 path 是否为自身或其后代。
 func IsSelfOrDescendant(path, nodePath string) bool {
-	return path == nodePath || IsDescendantOf(path, nodePath)
+	return domain.IsSelfOrDescendant(path, nodePath)
 }
 
 // ParentPath 返回直接父路径；根节点返回空串。
