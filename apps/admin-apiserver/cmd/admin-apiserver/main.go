@@ -11,20 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/adminapp"
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
-	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
-	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
-	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
-	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
-	"github.com/iam-platform/iam/packages/go/platform/uow"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
@@ -100,65 +90,16 @@ func main() {
 	authClient := internalauth.NewResilientClient(
 		authpb.NewAuthServiceClient(authConn), internalauth.ResilienceConfigFromEnv())
 
-	userRepo := repository.NewGormUserRepository(store)
-	orgRepo := repository.NewGormOrgRepository(store)
-	memberRepo := repository.NewGormMemberRepository(store)
-	scopeResolver := datascope.New(store)
-	memberSvc := service.NewMemberService(memberRepo, scopeResolver)
-	tokenRepo := repository.NewGormSCIMTokenRepository(store)
-	// 持久仓储拥有数据、权威版本与 outbox 的同事务提交。
-	tenantRepo := repository.NewGormTenantRepository(store)
-	tenantSvc := service.NewTenantService(tenantRepo)
-	// 管理 REST 与 SCIM 共用同一 UserService：作废顺序/失败策略由 platform 深模块持有，
-	// 跨服务投递经 GRPCSink；gRPC 失败或 Revoked:false 伪成功均映射为 503。
-	userSvc := service.NewUserService(userRepo, orgRepo)
-	// D2: 建号/成员分配要求租户级权限；组织管理员只能在获准范围内管理已有成员。
-	userSvc.SetAssignmentScope(scopeResolver, memberRepo)
-	userSvc.SetRevocation(credentialrevocation.New(
-		admincred.NewGRPCSink(authClient), nil, credentialrevocation.DefaultRevocationTTL))
-	// 管理员解锁必须清 auth-service 的 Redis 计数，不能只改 users 上的展示列。
-	userSvc.SetLockoutClearer(adminlockout.NewGRPCClearer(authClient))
-	// 用户持久变更由仓储记录 outbox；后台交付归属 worker relay。
-	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
-	// 授权编排只有一份（internalauth.RequireAuthorization → authorize）；生产只注册 ABAC 这一个，
-	// 不要再叠加 handler.WithRBAC：否则同一请求会两次调用 checker、两次注入 WithOrg。
-	// 策略判定已集中在 auth-service：admin 只保留 ABAC 策略的 CRUD（abacRepo），
-	// 资源鉴权经 GRPCAuthorizer 调 auth-service 的 Authorize RPC。
-	// 权威版本阻止旧快照放行，outbox 提示由后续 worker relay 交付。
-	abacRepo := repository.NewGormABACPolicyStore(store)
-	// 角色/权限/绑定仓储同事务递增 policy_version 并记录事件。
-	rbacRepo := repository.NewGormRBACRepository(store)
-	rbacSvc := service.NewRBACAdminService(rbacRepo)
-	// 绑定写端点校验 user/role/org 属于当前租户，防止跨租户 ID 被绑进本租户。
-	rbacSvc.SetEntityLookup(userRepo, orgRepo)
-	// D2: 权威数据范围 + 角色/完整范围成对目录；给本人和他人使用同一校验。
-	rbacSvc.UseDelegation(scopeResolver, repository.NewGormRoleDelegationRepository(store))
-	orgSvc := service.NewOrgService(orgRepo)
-	orgSvc.SetUnitOfWork(uow.New(store))
-	// E1: 运行时客户端登记与 C1 的 oidc.Client 策略读取同一 apps 表。
-	appSvc := service.NewAppService(repository.NewGormAppRepository(store))
-	adminRouter := handler.NewRouter(
-		tenantSvc,
-		orgSvc,
-		userSvc,
-		handler.WithAuth(authClient),
-		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
-		handler.WithRBACAdmin(rbacSvc, rbacRepo),
-		handler.WithMembers(memberSvc),
-		handler.WithApps(appSvc),
-		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
-		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
-		handler.WithIdentityMappings(fedbinding.NewBindingStore(store)),
-	)
-	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
-		userSvc, userRepo, tokenRepo,
-		repository.NewGormSCIMGroupRepository(store),
-		repository.NewGormSCIMUserExtRepository(store),
-	))
+	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
+	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient})
+	if err != nil {
+		logger.Error("build admin graph failed", "error", err)
+		os.Exit(1)
+	}
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
+		Handler:           app.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

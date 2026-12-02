@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
@@ -51,7 +52,7 @@ func newMappingRouter(t *testing.T, writer *fakeMappingWriter, withAuth bool) (h
 	}
 	tokens := &fakeSCIMTokenRepo{tokens: map[string]*domain.SCIMToken{}}
 	options := []handler.RouterOption{
-		handler.WithFederationConfig(idps, tokens),
+		handler.WithFederationConfig(service.NewIdPService(idps), service.NewSCIMTokenService(tokens, nil)),
 		handler.WithIdentityMappings(writer),
 	}
 	if withAuth {

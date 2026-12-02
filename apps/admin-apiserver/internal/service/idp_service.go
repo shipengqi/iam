@@ -174,6 +174,15 @@ func (s *IdPService) Create(ctx context.Context, in IdPCreateInput) (*domain.Ide
 	return maskedProvider(provider)
 }
 
+// Get 返回掩码视图，供受控身份映射读取发行者/目录标识。
+func (s *IdPService) Get(ctx context.Context, key string) (*domain.IdentityProvider, error) {
+	provider, err := s.repo.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return maskedProvider(provider)
+}
+
 // List 返回掩码视图：仓储已解密，但对外不吐敏感值。
 func (s *IdPService) List(ctx context.Context) ([]domain.IdentityProvider, error) {
 	providers, err := s.repo.List(ctx)

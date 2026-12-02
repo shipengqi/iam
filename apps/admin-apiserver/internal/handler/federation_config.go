@@ -7,18 +7,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// WithFederationConfig 注入外部 IdP 与 SCIM Token 仓储。
-func WithFederationConfig(idps repository.IdentityProviderRepository, tokens repository.SCIMTokenRepository) RouterOption {
+// WithFederationConfig 注入外部 IdP 与 SCIM Token 模块。
+func WithFederationConfig(idps *service.IdPService, tokens *service.SCIMTokenService) RouterOption {
 	return func(r *Router) {
-		r.idpRepo = idps
-		r.tokenRepo = tokens
+		r.idpSvc = idps
+		r.scimTokenSvc = tokens
 	}
 }
 
@@ -147,7 +146,7 @@ func identityMappingError(err error) *response.APIError {
 }
 
 func (r *Router) createIdentityMapping(c *gin.Context) {
-	if r.identityMappings == nil || r.idpRepo == nil {
+	if r.identityMappings == nil || r.idpSvc == nil {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
 			"identity mapping service is not configured", nil))
 		return
@@ -162,7 +161,7 @@ func (r *Router) createIdentityMapping(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	provider, err := r.idpRepo.Get(ctx, in.ProviderKey)
+	provider, err := r.idpSvc.Get(ctx, in.ProviderKey)
 	if err != nil {
 		response.Fail(c.Writer, identityMappingError(err))
 		return

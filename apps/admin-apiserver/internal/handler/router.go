@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -27,11 +26,7 @@ type Router struct {
 	abacSvc          *service.ABACService
 	idpSvc           *service.IdPService
 	scimTokenSvc     *service.SCIMTokenService
-	idpRepo          repository.IdentityProviderRepository
-	tokenRepo        repository.SCIMTokenRepository
-	abacRepo         repository.ABACPolicyRepository
 	rbacAdminSvc     *service.RBACAdminService
-	rbacAdminRepo    repository.RBACRepository
 	analyticsSvc     *service.AnalyticsService
 	identityMappings identityMappingWriter
 	memberSvc        *service.MemberService
@@ -68,10 +63,10 @@ func WithRBAC(checker adminauth.PermissionChecker) RouterOption {
 // WithABAC 启用属性策略授权并提供 /api/v1/abac-policies 管理端点。
 // checker 负责所有租户级请求的 CheckWithAttributes 判定：生产传 GRPCAuthorizer
 // （委托 auth-service 集中鉴权），单测可传本地 rbac.Enforcer 作替身。
-// repo 仅供管理端点 CRUD 使用，不参与请求判定。
-func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeChecker) RouterOption {
+// svc 只服务管理端点 CRUD，不参与请求判定。
+func WithABAC(svc *service.ABACService, checker adminauth.AttributeChecker) RouterOption {
 	return func(r *Router) {
-		r.abacRepo = repo
+		r.abacSvc = svc
 		if checker != nil {
 			r.engine.Use(adminauth.RequireABACPermission(checker))
 		}
@@ -83,9 +78,9 @@ func WithIdentityMappings(writer identityMappingWriter) RouterOption {
 	return func(r *Router) { r.identityMappings = writer }
 }
 
-// WithRBACAdmin 注入角色/权限管理端点（写后触发 policy_version 递增）。
-func WithRBACAdmin(svc *service.RBACAdminService, repo repository.RBACRepository) RouterOption {
-	return func(r *Router) { r.rbacAdminSvc = svc; r.rbacAdminRepo = repo }
+// WithRBACAdmin 注入角色/权限管理端点（读写都经同一模块，写后触发 policy_version 递增）。
+func WithRBACAdmin(svc *service.RBACAdminService) RouterOption {
+	return func(r *Router) { r.rbacAdminSvc = svc }
 }
 
 // WithMembers 启用基于权威数据范围的成员查询与范围内成员状态操作。
@@ -114,16 +109,7 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	for _, opt := range opts {
 		opt(r)
 	}
-	// 写端点的 service 边界在仓储注入完成后统一装配，handler 只依赖 service。
-	if r.abacRepo != nil {
-		r.abacSvc = service.NewABACService(r.abacRepo)
-	}
-	if r.idpRepo != nil {
-		r.idpSvc = service.NewIdPService(r.idpRepo)
-	}
-	if r.tokenRepo != nil && r.userSvc != nil {
-		r.scimTokenSvc = service.NewSCIMTokenService(r.tokenRepo, r.userSvc)
-	}
+	// 所有 service 由组合模块在 NewRouter 之前装配；handler 不创建、不持有仓储。
 	r.engine.Use(func(c *gin.Context) {
 		id := c.GetHeader("Idempotency-Key")
 		if len(id) > 256 {
