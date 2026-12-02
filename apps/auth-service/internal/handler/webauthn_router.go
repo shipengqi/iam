@@ -34,14 +34,10 @@ type WebAuthnRouter struct {
 	issuer     string
 }
 
-// SetSecureCookiePolicy 把部署级 HTTPS 判定交给 HTTP surface 统一持有。
-func (r *WebAuthnRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if r.surface != nil {
-		r.surface.SetSecureCookiePolicy(fn)
-	}
-}
-
-func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, issuer *sessionissue.Issuer) *WebAuthnRouter {
+// NewWebAuthnRouter 为独立测试构造 Passkey 路由，自建一个 Surface。
+// 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
+func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store,
+	issuer *sessionissue.Issuer) *WebAuthnRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
 		surface: httpsurface.New(httpsurface.Deps{}), manager: manager, sessions: sessions,
@@ -66,7 +62,13 @@ func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.surface.ServeHTTP(w, req)
 }
 
-func (r *WebAuthnRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+func (r *WebAuthnRouter) Mount(s *httpsurface.Surface) {
+	if s == nil || s == r.surface {
+		return
+	}
+	r.surface = s
+	r.routesOn(s)
+}
 
 func (r *WebAuthnRouter) routes() { r.routesOn(r.surface) }
 

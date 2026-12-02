@@ -8,6 +8,7 @@
 
 import type { ConsoleData, Org, Provider, Role, ScimToken, User } from "./data.ts";
 import type { LocalWritePort, WriteSpec } from "./write-ports.ts";
+import { toInstant, formatAuditCsv } from "./audit-time.ts";
 
 export interface LocalWritePortDeps {
   current(): ConsoleData;
@@ -70,12 +71,11 @@ export function createLocalWritePort({ current, update }: LocalWritePortDeps): L
           return undefined;
         }
         case "USER_PASSWORD_RESET": {
-          const at = new Date().toLocaleString("zh-CN", { hour12: false });
           update((data) => ({
             ...data,
             audit: [{
               id: id("audit"),
-              at,
+              occurredAt: toInstant(new Date()),
               event: "管理员重置密码",
               actor: spec.params.id,
               ip: "本地",
@@ -255,9 +255,8 @@ export function createLocalWritePort({ current, update }: LocalWritePortDeps): L
           return spec.params.patch;
         }
         case "AUDIT_EXPORT": {
-          const events = current().audit;
-          const csv = ["时间,事件,操作者,来源 IP,结果", ...events.map((event) =>
-            [event.at, event.event, event.actor, event.ip, event.result === "success" ? "成功" : "失败"].join(","))].join("\n");
+          // 时间列输出完整 ISO instant，不经过展示格式化，避免秒/毫秒精度丢失。
+          const csv = formatAuditCsv(current().audit);
           const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" }));
           const link = document.createElement("a");
           link.href = url;

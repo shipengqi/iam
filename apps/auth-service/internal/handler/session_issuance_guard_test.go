@@ -24,7 +24,12 @@ var (
 	reSessionCreate = regexp.MustCompile(`\.Create\s*\(\s*[^()]*,[^()]*,[^()]*,[^()]*\)`)
 )
 
-const sessionIssueDir = "sessionissue"
+const (
+	sessionIssueDir = "sessionissue"
+	// contracttest 是只供测试装配的共享夹具包，不进生产二进制。它为验证 Store
+	// seam 必须直接调用 Create，因此不受「生产只能走 Issuer.Issue」的源码守卫约束。
+	contractTestDir = "contracttest"
+)
 
 // TestSessionCookieOnlyBuiltInSessionIssue 是源码级不变式守卫：
 // 会话 Cookie 的构造、下发与清除只能发生在 sessionissue 包内。
@@ -38,7 +43,7 @@ func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == sessionIssueDir || d.Name() == "node_modules" {
+			if d.Name() == sessionIssueDir || d.Name() == contractTestDir || d.Name() == "node_modules" {
 				return filepath.SkipDir
 			}
 			return nil

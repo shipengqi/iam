@@ -86,7 +86,7 @@ func TestE2EFederationOIDCWithRealInfrastructure(t *testing.T) {
 	state := u.Query().Get("state")
 	callbackReq := httptest.NewRequest(http.MethodGet,
 		"/api/v1/federation/e2e-oidc/callback?code=e2e-code&state="+state, nil)
-	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "e2e-oidc", state, callbackReq)
+	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "e2e-oidc", state, callbackReq, false)
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}

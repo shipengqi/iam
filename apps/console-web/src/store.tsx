@@ -8,7 +8,7 @@ import {
   applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
   type ResolvedTheme, type ThemeMode,
 } from "@iam/ui";
-import { api, isConnected, readConnection, saveConnection } from "./api.ts";
+import { api, auditSummaryToView, isConnected, readConnection, saveConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { completeLogin, isCallback, login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import { demoData, demoOrigins } from "./data.ts";
@@ -154,6 +154,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         }
         if (cancelled) return;
         const overview = by.audit;
+        const auditSummaries = overview?.status === "fulfilled"
+          ? (overview.value as { trends: { date: string }[] }).trends.slice(-2)
+              .map((trend, index) => auditSummaryToView(trend, index))
+          : [];
         setData((current) => ({
           ...current,
           ...(by.orgs?.status === "fulfilled" ? { orgs: by.orgs.value as ConsoleData["orgs"] } : {}),
@@ -164,14 +168,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           ...(by.permissions?.status === "fulfilled" ? { permissions: by.permissions.value as ConsoleData["permissions"] } : {}),
           ...(roles?.status === "fulfilled" ? { roles: roles.value } : {}),
           tenant: { ...current.tenant, key: readConnection().tenant },
-          ...(overview?.status === "fulfilled" ? {
-            audit: [
-              ...current.audit.slice(0, 1),
-              ...(overview.value as { trends: { date: string }[] }).trends.slice(-2).map((trend, index) => ({
-                id: `trend-${index}`, at: trend.date, event: "审计事件汇总", actor: "—", ip: "—", result: "success" as const,
-              })),
-            ],
-          } : {}),
+          ...(auditSummaries.length ? { audit: [...current.audit.slice(0, 1), ...auditSummaries] } : {}),
         }));
         const loads: OriginLoadResults = {};
         base.forEach((collection, index) => { (loads as unknown as Record<string, unknown>)[collection] = results[index]; });

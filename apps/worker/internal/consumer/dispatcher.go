@@ -62,7 +62,7 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 	// domain.changed is the audit-topic fact committed by the UoW in the
 	// business database. It carries the trusted actor, tenant, action and
 	// affected targets; the worker turns it into a durable audit row.
-	case "domain.changed":
+	case mq.EventDomainChanged:
 		audit, err := auditFromDomainChange(event)
 		if err != nil {
 			return err
@@ -113,26 +113,13 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 	}
 }
 
-type domainChangedPayload struct {
-	Action           string   `json:"action"`
-	ActorID          string   `json:"actor_id,omitempty"`
-	IdentityTenantID string   `json:"identity_tenant_id"`
-	OperationID      string   `json:"operation_id,omitempty"`
-	Outcome          string   `json:"outcome"`
-	Affected         []string `json:"affected"`
-	Version          int64    `json:"version"`
-}
-
 // auditFromDomainChange maps the committed UoW fact to the audit event schema.
 // Client-supplied identity never enters this path: actor and tenant come from
 // the transaction context recorded by the producing service.
 func auditFromDomainChange(event mq.Event) (notify.AuditEvent, error) {
-	var change domainChangedPayload
-	if err := json.Unmarshal(event.Payload, &change); err != nil {
-		return notify.AuditEvent{}, fmt.Errorf("consumer: decode domain change: %w", err)
-	}
-	if change.Action == "" || event.TenantID == "" {
-		return notify.AuditEvent{}, fmt.Errorf("consumer: domain change requires action and tenant")
+	change, err := mq.DecodeDomainChange(event.Payload, event.TenantID)
+	if err != nil {
+		return notify.AuditEvent{}, fmt.Errorf("consumer: domain change: %w", err)
 	}
 	details := map[string]any{
 		"policy_version":     change.Version,
@@ -141,14 +128,10 @@ func auditFromDomainChange(event mq.Event) (notify.AuditEvent, error) {
 	if change.OperationID != "" {
 		details["operation_id"] = change.OperationID
 	}
-	outcome := change.Outcome
-	if outcome == "" {
-		outcome = "committed"
-	}
 	return notify.AuditEvent{
 		ID: event.ID, TenantID: event.TenantID, ActorID: change.ActorID,
 		Action: change.Action, Resource: strings.Join(change.Affected, ","),
-		Outcome: outcome, OccurredAt: event.OccurredAt, Details: details,
+		Outcome: change.Outcome, OccurredAt: event.OccurredAt, Details: details,
 	}, nil
 }
 
@@ -255,8 +238,7 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 			status = DeliverySucceeded
 			if err != nil {
 				status = DeliveryFailed
-				var unknown *unknownDeliveryError
-				if errors.As(err, &unknown) {
+				if errors.Is(err, notify.ErrDeliveryUnknown) {
 					status = DeliveryUnknown
 				}
 			}
@@ -278,51 +260,17 @@ func (d *Dispatcher) sendNotification(ctx context.Context, event mq.Event, note 
 	if note.TenantID == "" {
 		return fmt.Errorf("consumer: notification tenant required")
 	}
+	// Queue consumption is the second adapter of the notify.Delivery seam.
+	// Channel resolution, body fallback and unknown-result marking already
+	// happened inside that module; this adapter only maps the error to a
+	// durable receipt status.
+	send := func(ctx context.Context) error {
+		return (notify.Delivery{Mailer: d.Mailer, SMS: d.SMS}).Send(ctx, note)
+	}
 	if d.Deliveries == nil {
-		return d.sendNotificationOnce(ctx, note)
+		return send(ctx)
 	}
 	return d.deliver(ctx, event, []DeliveryTarget{notificationTarget(note)}, func(DeliveryTarget) (string, error) {
-		return "", d.sendNotificationOnce(ctx, note)
+		return "", send(ctx)
 	})
 }
-
-func (d *Dispatcher) sendNotificationOnce(ctx context.Context, note notify.Notification) error {
-	if note.Channel == "sms" {
-		if d.SMS == nil {
-			return fmt.Errorf("consumer: sms sender not configured")
-		}
-		msg, err := notify.ToSMSMessage(note)
-		if err != nil {
-			return err
-		}
-		if err := d.SMS.Send(ctx, msg); err != nil {
-			// An external SMS gateway may have accepted the request before
-			// the error; record the unknown result explicitly.
-			return &unknownDeliveryError{err: err}
-		}
-		return nil
-	}
-	if d.Mailer == nil {
-		return fmt.Errorf("consumer: mailer not configured")
-	}
-	if note.Channel != "" && note.Channel != "email" {
-		return fmt.Errorf("consumer: unsupported notification channel %q", note.Channel)
-	}
-	body := note.Data["body"]
-	if body == "" {
-		body = fmt.Sprintf("notification: %s", note.Template)
-	}
-	if err := d.Mailer.Send(ctx, mail.Message{
-		To: []string{note.To}, Subject: note.Template, Body: body,
-	}); err != nil {
-		return &unknownDeliveryError{err: err}
-	}
-	return nil
-}
-
-// unknownDeliveryError marks an external send whose result cannot be
-// confirmed. It stays a failure for retry but is recorded as unknown.
-type unknownDeliveryError struct{ err error }
-
-func (e *unknownDeliveryError) Error() string { return "external result unknown: " + e.err.Error() }
-func (e *unknownDeliveryError) Unwrap() error { return e.err }

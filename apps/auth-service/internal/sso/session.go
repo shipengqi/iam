@@ -50,11 +50,23 @@ func (s *Session) AuthContext() authn.Context {
 	}
 }
 
-// Store 抽象 SSO Session 存储。
+// Store 抽象登录会话（Login Session）存储。该 interface 是测试面：
+// contracttest.RunStoreContract 对任意 adapter 跑同一组共享契约用例。
+//
+// 统一语义：
+//   - Get 在租户错配、会话不存在或已过期时返回 ErrNoSession；
+//   - Touch 只滑动已存在且未过期的会话有效期，缺失/过期一律 ErrNoSession；
+//   - Delete 与 DeleteUserSessions 幂等，且严格限定 tenantID（+ userID）范围。
+//
+// 能力边界（不进入跨 adapter 断言）：
+//   - Redis 维护独立的用户索引，其 TTL 为会话 TTL + 1h，Touch 同步延长，
+//     保证会话存续期间批量撤销能枚举到它；
+//   - MemoryStore 无独立索引 TTL，过期由 Get/Touch 按 ExpiresAt 判定，
+//     byUser 索引在 Delete/DeleteUserSessions 时清理。
+//     两者都保证：会话存活期内（含 Touch 后）批量撤销覆盖全部会话。
 type Store interface {
 	Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error)
 	Get(ctx context.Context, tenantID, sessionID string) (*Session, error)
-	// Touch 滑动续期。
 	Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error
 	Delete(ctx context.Context, tenantID, sessionID string) error
 	// DeleteUserSessions 删除用户在租户下的所有会话（单点登出/改密/停用）。
@@ -224,9 +236,12 @@ func (s *MemoryStore) Get(ctx context.Context, tenantID, sessionID string) (*Ses
 func (s *MemoryStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess, ok := s.sessions[ssoKey(tenantID, sessionID)]; ok {
-		sess.ExpiresAt = time.Now().Add(ttl)
+	sess, ok := s.sessions[ssoKey(tenantID, sessionID)]
+	if !ok || time.Now().After(sess.ExpiresAt) {
+		// 与 RedisStore 一致：缺失或已过期的会话不能被续期/复活。
+		return ErrNoSession
 	}
+	sess.ExpiresAt = time.Now().Add(ttl)
 	return nil
 }
 

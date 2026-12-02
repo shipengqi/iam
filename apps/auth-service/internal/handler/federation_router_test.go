@@ -12,6 +12,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -59,7 +60,7 @@ func newFederationTestRouter(t *testing.T) http.Handler {
 		"http://localhost:18080", samlProvider,
 	)
 	router := handler.NewFederationRouter(service)
-	combined := handler.NewCombinedRouter(nil, nil)
+	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{}), nil, nil)
 	combined.SetFederation(router)
 	return combined
 }
@@ -151,7 +152,7 @@ func newFederationRouterWithProviders(t *testing.T, providers federation.Provide
 		providers, federation.NewMemoryStateStore(), fakeFederationResolver{},
 		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
 	)
-	combined := handler.NewCombinedRouter(nil, nil)
+	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{}), nil, nil)
 	combined.SetFederation(handler.NewFederationRouter(service))
 	return combined
 }

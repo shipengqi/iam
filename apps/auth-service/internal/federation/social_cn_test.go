@@ -101,7 +101,7 @@ func TestWeChatMPFederationRoundTrip(t *testing.T) {
 	state := u.Query().Get("state")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/wechat/callback?code=code-1&state="+state, nil)
-	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "wechat", state, req)
+	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "wechat", state, req, false)
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestWeChatWebFederationRoundTrip(t *testing.T) {
 	}
 	state := u.Query().Get("state")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/qr/callback?code=code-2&state="+state, nil)
-	if _, _, _, err := svc.Callback(context.Background(), "t_test", "qr", state, req); err != nil {
+	if _, _, _, err := svc.Callback(context.Background(), "t_test", "qr", state, req, false); err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
 	// 无 unionid 时以 openid 作为 subject，provider key 提供应用维度。
@@ -197,11 +197,11 @@ func TestWeChatRejectsBadStateAndAPIError(t *testing.T) {
 
 	// state 不匹配时回调应被拒绝，且不消耗 token 换取。
 	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/federation/wx/callback?code=x&state=wrong", nil)
-	if _, _, _, err := svc.Callback(context.Background(), "t_test", "wx", "wrong", badReq); err != ErrStateInvalid {
+	if _, _, _, err := svc.Callback(context.Background(), "t_test", "wx", "wrong", badReq, false); err != ErrStateInvalid {
 		t.Fatalf("expected ErrStateInvalid, got %v", err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/wx/callback?code=x&state="+state, nil)
-	if _, _, _, err := svc.Callback(context.Background(), "t_test", "wx", state, req); err == nil || !strings.Contains(err.Error(), "40029") {
+	if _, _, _, err := svc.Callback(context.Background(), "t_test", "wx", state, req, false); err == nil || !strings.Contains(err.Error(), "40029") {
 		t.Fatalf("expected wechat api error, got %v", err)
 	}
 }
@@ -308,7 +308,7 @@ func TestAlipayFederationRoundTrip(t *testing.T) {
 	}
 	state := u.Query().Get("state")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/alipay/callback?auth_code=auth-code-1&state="+state, nil)
-	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "alipay", state, req)
+	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "alipay", state, req, false)
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestAlipayRejectsInvalidSignature(t *testing.T) {
 	u, _ := url.Parse(result.RedirectURL)
 	state := u.Query().Get("state")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/ali/callback?auth_code=x&state="+state, nil)
-	if _, _, _, err := svc.Callback(context.Background(), "t_test", "ali", state, req); err == nil {
+	if _, _, _, err := svc.Callback(context.Background(), "t_test", "ali", state, req, false); err == nil {
 		t.Fatal("invalid alipay signature must be rejected")
 	}
 	if resolver.ident != nil {

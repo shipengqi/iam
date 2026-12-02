@@ -51,7 +51,7 @@ func TestFederationCallbackAdmissionDeniedBeforeStateTake(t *testing.T) {
 	denial := response.NewAPIError(response.CodeForbidden, "tenant region mismatch", nil)
 	adm.SetErr(denial)
 
-	_, _, _, err := svc.Callback(ctx, "t_test", "ldap", "state-1", httptest.NewRequest("GET", "/callback?state=state-1", nil))
+	_, _, _, err := svc.Callback(ctx, "t_test", "ldap", "state-1", httptest.NewRequest("GET", "/callback?state=state-1", nil), false)
 	if !errors.Is(err, denial) && err.Error() != denial.Error() {
 		t.Fatalf("expected admission denial to surface unchanged, got %v", err)
 	}
@@ -92,7 +92,7 @@ func TestFederationPasswordLoginDeniedWhenSSODisabled(t *testing.T) {
 		"ldap": {Key: "ldap", Type: "ldap", Name: "Corp LDAP", Config: `{}`, Status: "active"},
 	})
 
-	_, _, err := svc.PasswordLogin(context.Background(), "t_test", "ldap", httptest.NewRequest("POST", "/ldap/login", nil))
+	_, _, err := svc.PasswordLogin(context.Background(), "t_test", "ldap", httptest.NewRequest("POST", "/ldap/login", nil), false)
 	var apiErr *response.APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
 		t.Fatalf("SSO disabled must be a typed 403, got %v", err)

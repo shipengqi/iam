@@ -128,8 +128,10 @@ func (n *Notifier) NotifySessionLogout(ctx context.Context, tenantID, userID, se
 	var firstErr error
 	now := time.Now().Unix()
 	for _, client := range clients {
-		if client == nil || client.Status != "active" || client.TenantID != tenantID ||
-			client.BackChannelLogoutURI == "" || (client.BackChannelLogoutSessionRequired && sessionID == "") {
+		if (oidc.ClientEligibility{
+			Client: client, TargetTenant: tenantID,
+			NeedLogoutURI: true, NeedSessionID: true, SessionID: sessionID,
+		}).Decide() != oidc.ClientEligible {
 			continue
 		}
 		jti := eventJTI(tenantID, client.ClientID, sessionID, userID)

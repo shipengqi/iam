@@ -19,6 +19,8 @@ type FederationRouter struct {
 	subjects *SubjectResolver
 }
 
+// NewFederationRouter 为独立测试构造联邦路由，自建一个 Surface。
+// 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
 func NewFederationRouter(service *federation.Service) *FederationRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &FederationRouter{surface: httpsurface.New(httpsurface.Deps{}), service: service}
@@ -33,7 +35,13 @@ func (r *FederationRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.surface.ServeHTTP(w, req)
 }
 
-func (r *FederationRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+func (r *FederationRouter) Mount(s *httpsurface.Surface) {
+	if s == nil || s == r.surface {
+		return
+	}
+	r.surface = s
+	r.routesOn(s)
+}
 
 func (r *FederationRouter) routes() { r.routesOn(r.surface) }
 
@@ -116,7 +124,8 @@ func (r *FederationRouter) samlACS(c *gin.Context) {
 
 func (r *FederationRouter) finish(c *gin.Context, key, state string) {
 	tenantID := r.surface.TenantID(c.Request)
-	user, issued, returnURL, err := r.service.Callback(c.Request.Context(), tenantID, key, state, c.Request)
+	user, issued, returnURL, err := r.service.Callback(c.Request.Context(), tenantID, key, state, c.Request,
+		r.surface.CookieSecure(c.Request))
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
 		return
@@ -131,7 +140,8 @@ func (r *FederationRouter) finish(c *gin.Context, key, state string) {
 
 func (r *FederationRouter) passwordLogin(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
-	user, issued, err := r.service.PasswordLogin(c.Request.Context(), tenantID, c.Param("key"), c.Request)
+	user, issued, err := r.service.PasswordLogin(c.Request.Context(), tenantID, c.Param("key"), c.Request,
+		r.surface.CookieSecure(c.Request))
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
 		return

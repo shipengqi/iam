@@ -72,34 +72,11 @@ func (n *Notifier) Send(ctx context.Context, note Notification) error {
 	return n.sendDirect(ctx, note)
 }
 
-// sendDirect 同步发送（邮件 / 短信通道）。
+// sendDirect 是 Delivery seam 的直发 adapter：它只负责记录成功投递，所有
+// channel / body / 结果分类判定都留在 Delivery 内。
 func (n *Notifier) sendDirect(ctx context.Context, note Notification) error {
-	switch note.Channel {
-	case "email", "":
-		if n.mailer != nil {
-			body := note.Data["body"]
-			if body == "" {
-				body = fmt.Sprintf("notification: %s", note.Template)
-			}
-			if err := n.mailer.Send(ctx, mail.Message{
-				To: []string{note.To}, Subject: note.Template, Body: body,
-			}); err != nil {
-				return err
-			}
-		}
-	case "sms":
-		if n.smsSender == nil {
-			return fmt.Errorf("notify: sms sender not configured")
-		}
-		msg, err := ToSMSMessage(note)
-		if err != nil {
-			return err
-		}
-		if err := n.smsSender.Send(ctx, msg); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("notify: unsupported channel %q", note.Channel)
+	if err := (Delivery{Mailer: n.mailer, SMS: n.smsSender}).Send(ctx, note); err != nil {
+		return err
 	}
 	n.mu.Lock()
 	n.sent = append(n.sent, note)

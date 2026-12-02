@@ -41,7 +41,7 @@ func (c *Client) AllowsRedirect(uri string) bool {
 	return oidcpolicy.ValidRedirect(oidcpolicy.Redirect, uri) && contains(c.RedirectURIs, uri)
 }
 func (c *Client) Check(grant, scope, resource string) error {
-	if c == nil || c.Status != "active" {
+	if (ClientEligibility{Client: c}).Decide() != ClientEligible {
 		return ProtocolError("unauthorized_client", "client is unavailable")
 	}
 	if !contains(c.GrantTypes, grant) {
@@ -59,7 +59,7 @@ func (c *Client) Check(grant, scope, resource string) error {
 }
 func (c *Client) Authenticate(method, secret string) error {
 	invalid := &OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}
-	if c == nil || c.Status != "active" {
+	if (ClientEligibility{Client: c}).Decide() != ClientEligible {
 		return invalid
 	}
 	switch {

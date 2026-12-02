@@ -18,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
@@ -123,7 +124,7 @@ func TestC2RealDependencies(t *testing.T) {
 	oidcRouter.SetRevocations(revocations)
 	oidcRouter.SetRevocation(credRevocation)
 
-	combined := handler.NewCombinedRouter(authRouter, oidcRouter)
+	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{Admission: adm}), authRouter, oidcRouter)
 	verifier, _ := oidc.GenerateCodeVerifier()
 
 	// ── 阶段 1：首登强制绑定 ────────────────────────────────────────────────

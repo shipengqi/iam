@@ -16,21 +16,21 @@ import (
 // CaptchaRouter 提供双模式验证码端点：image（字符图片）/ behavior（点选行为）。
 // 租户通过 AuthPolicy.CaptchaMode 配置默认模式；前端可用 ?mode= 覆盖。
 type CaptchaRouter struct {
-	surface   *httpsurface.Surface
-	image     *captcha.ImageGenerator
-	behavior  *captcha.BehaviorGenerator
-	admission tenantadmission.TenantAdmission
+	surface  *httpsurface.Surface
+	image    *captcha.ImageGenerator
+	behavior *captcha.BehaviorGenerator
 }
 
-// NewCaptchaRouter 构造验证码路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
-// 与认证入口共用同一个 Service 实例，因此只读端点与登录看到的是同一份策略。
+// NewCaptchaRouter 为独立测试构造验证码路由，自建一个带准入的 Surface。
+// 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
+// admission 是必需依赖：nil 属装配错误，启动期 panic（fail-closed）。
 func NewCaptchaRouter(store captcha.Store, admission tenantadmission.TenantAdmission) *CaptchaRouter {
+	tenantadmission.MustAdmission(admission)
 	ttl := captcha.DefaultTTL
 	r := &CaptchaRouter{
-		surface:   httpsurface.New(httpsurface.Deps{Admission: admission}),
-		image:     captcha.NewImageGenerator(store, ttl),
-		behavior:  captcha.NewBehaviorGenerator(store, ttl),
-		admission: tenantadmission.MustAdmission(admission),
+		surface:  httpsurface.New(httpsurface.Deps{Admission: admission}),
+		image:    captcha.NewImageGenerator(store, ttl),
+		behavior: captcha.NewBehaviorGenerator(store, ttl),
 	}
 	r.routes()
 	return r
@@ -40,9 +40,13 @@ func (r *CaptchaRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.surface.ServeHTTP(w, req)
 }
 
-func (r *CaptchaRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
-
-func (r *CaptchaRouter) HTTPDeps() httpsurface.Deps { return r.surface.Deps() }
+func (r *CaptchaRouter) Mount(s *httpsurface.Surface) {
+	if s == nil || s == r.surface {
+		return
+	}
+	r.surface = s
+	r.routesOn(s)
+}
 
 func (r *CaptchaRouter) routes() { r.routesOn(r.surface) }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
@@ -210,17 +211,20 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Lockouts: lockouts, LockoutUsers: userStore,
 	})
 
+	// 唯一的 HTTP surface：租户准入与 Cookie 安全策略只在这里装配一次，
+	// 所有端点模块共享同一份请求级策略。
+	surface := httpsurface.New(httpsurface.Deps{Admission: admission, SecureCookie: cfg.CookieSecure})
 	authRouter := handler.NewRouterWithDeps(handler.RouterDeps{
-		Auth: authUC, Generator: captcha.NewGenerator(), Captchas: captchas, Limiter: limiter,
-		SecureCookie: cfg.CookieSecure, Issuer: cfg.Issuer, Auditor: auditor,
+		Surface: surface, Auth: authUC, Generator: captcha.NewGenerator(), Captchas: captchas, Limiter: limiter,
+		Issuer: cfg.Issuer, Auditor: auditor,
 		PasswordReset: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
 		Challenges: challengeStore, SessionIss: sessionIss,
 	})
 	bcNotifier := backchannel.New(rdb, keys)
 	bcNotifier.BaseDelay = cfg.Backchannel
 	oidcRouter := handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
-		Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
-		Admission: admission, Limiter: limiter, SecureCookie: cfg.CookieSecure, Auditor: auditor,
+		Surface: surface, Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
+		Admission: admission, Limiter: limiter, Auditor: auditor,
 		Sessions: sessionStore, SessionIss: sessionIss, Revocations: revocations,
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
 		Backchannel: bcNotifier, Introspector: authImpl, States: stateReader,
@@ -233,7 +237,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 
 	captchaRouter := handler.NewCaptchaRouter(captchas, admission)
-	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
+	router := handler.NewCombinedRouter(surface, authRouter, oidcRouter, captchaRouter)
 	router.SetPublic(handler.NewPublicRouter(admission, store))
 	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
 		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
@@ -242,7 +246,6 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 			logger.Error("init webauthn failed", "error", err)
 		} else {
 			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
-			webAuthnRouter.SetSecureCookiePolicy(cfg.CookieSecure)
 			webAuthnRouter.SetAuthentication(authUC, challengeStore)
 			webAuthnRouter.SetIssuer(cfg.Issuer)
 			router.SetWebAuthn(webAuthnRouter)
@@ -265,7 +268,6 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
 			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider)
-		fedService.SetSecureCookiePolicy(cfg.CookieSecure)
 		fedRouter := handler.NewFederationRouter(fedService)
 		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
 		router.SetFederation(fedRouter)

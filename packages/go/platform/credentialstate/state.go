@@ -5,13 +5,19 @@ package credentialstate
 import (
 	"context"
 	"errors"
+
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/authoritative"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"gorm.io/gorm"
 )
 
-var ErrInvalid = errors.New("credential generation invalid: reauthentication required")
+var (
+	// ErrInvalid 表示代际不匹配或用户账号不可认证（业务结果，需重新认证）。
+	ErrInvalid = errors.New("credential generation invalid: reauthentication required")
+	// ErrAccountNotFound 表示用户账号在身份所属域不存在（业务结果，不是权威状态不可用）。
+	ErrAccountNotFound = errors.New("credential state: user account not found")
+)
 
 type Checker interface {
 	Check(context.Context, string, string, int64) error
@@ -30,6 +36,7 @@ func New(store *db.Store) *Store {
 	}
 	return &Store{store: store}
 }
+
 func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error {
 	if tid == "" || uid == "" || version <= 0 {
 		return ErrInvalid
@@ -38,9 +45,10 @@ func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error
 	if err != nil {
 		return err
 	}
+	scope := authoritative.Scope{Domain: "credential_state", TenantID: tid, UserID: uid}
 	q, err := db.QueryTenant(ctx, s.store)
 	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+		return authoritative.Unavailable(scope, "query_tenant", err)
 	}
 	var user domain.User
 	err = q.Select("id,status,credential_version").First(&user, "id = ?", uid).Error
@@ -48,7 +56,7 @@ func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error
 		return ErrInvalid
 	}
 	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+		return authoritative.Unavailable(scope, "load_user", err)
 	}
 	if !user.CanAuthenticate() || user.CredentialVersion != version {
 		return ErrInvalid
@@ -57,10 +65,12 @@ func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error
 }
 
 // Bump 递增身份所属域账号的 credential_version；查询与更新同处租户隔离的
-// 权威事务外，但每条语句都在 QueryTenant 约束下执行。失败一律 503。
+// 权威事务外，但每条语句都在 QueryTenant 约束下执行。只有基础设施不可用
+// 才经 authoritative 返回 503；找不到用户账号是业务结果。
 func (s *Store) Bump(ctx context.Context, tid, uid string) error {
+	scope := authoritative.Scope{Domain: "credential_state", TenantID: tid, UserID: uid}
 	if tid == "" || uid == "" {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+		return authoritative.Unavailable(scope, "validate", errors.New("tenant_id and user_id required"))
 	}
 	ctx, err := db.BindTenant(ctx, tid)
 	if err != nil {
@@ -68,12 +78,16 @@ func (s *Store) Bump(ctx context.Context, tid, uid string) error {
 	}
 	q, err := db.QueryTenant(ctx, s.store)
 	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+		return authoritative.Unavailable(scope, "query_tenant", err)
 	}
 	result := q.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", uid).
 		UpdateColumn("credential_version", gorm.Expr("credential_version + 1"))
-	if result.Error != nil || result.RowsAffected == 0 {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+	if result.Error != nil {
+		return authoritative.Unavailable(scope, "bump_credential_version", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		// 用户账号不存在是业务结果，不能冒充权威状态不可用（ADR-0005）。
+		return ErrAccountNotFound
 	}
 	return nil
 }

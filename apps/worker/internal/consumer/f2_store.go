@@ -101,16 +101,7 @@ func deliveryRecordID(tenantID, eventID string, target DeliveryTarget) string {
 }
 
 func withSystemDB(ctx context.Context, store *db.Store, reason string, fn func(*gorm.DB) error) error {
-	sysCtx := domain.WithSystemCall(ctx)
-	return store.Within(sysCtx, nil, func(txctx context.Context) error {
-		spec, err := db.System(reason)
-		if err != nil {
-			return err
-		}
-		q, err := store.Query(txctx, spec)
-		if err != nil {
-			return err
-		}
+	return store.WithinSystem(ctx, reason, func(_ context.Context, q *gorm.DB) error {
 		return fn(q)
 	})
 }

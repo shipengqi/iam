@@ -13,7 +13,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/domain"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
-	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -27,22 +26,6 @@ type Service struct {
 	sessionIss *sessionissue.Issuer
 	issuer     string
 	adapters   map[string]Provider
-	// secureCookie 是部署级 HTTPS 判定；未注入时只信 r.TLS。
-	secureCookie func(*http.Request) bool
-}
-
-// SetSecureCookiePolicy 注入部署级 HTTPS 判定。
-func (s *Service) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if fn != nil {
-		s.secureCookie = fn
-	}
-}
-
-func (s *Service) cookieSecure(req *http.Request) bool {
-	if s.secureCookie == nil {
-		return httpmiddleware.SecureFromRequest(req)
-	}
-	return s.secureCookie(req)
 }
 
 func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider) *Service {
@@ -135,7 +118,8 @@ func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (Be
 
 // Callback 完成协议回调、身份解析与 SSO Session 创建。
 // 准入在触碰 state 之前完成：resolve 是五个入口共同的唯一顺序实现。
-func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req *http.Request) (*domain.User, sessionissue.Issued, string, error) {
+// secure 是调用方（HTTP 层）按请求给出的 Cookie 安全判定；Service 不持有部署级策略。
+func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req *http.Request, secure bool) (*domain.User, sessionissue.Issued, string, error) {
 	ticket, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
@@ -148,7 +132,7 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), s.cookieSecure(req))
+	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -156,7 +140,8 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 }
 
 // PasswordLogin 用于 LDAP 这类直接提交凭据的 IdP。
-func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request) (*domain.User, sessionissue.Issued, error) {
+// secure 与 Callback 一样由调用方按请求传入。
+func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request, secure bool) (*domain.User, sessionissue.Issued, error) {
 	ticket, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
@@ -169,7 +154,7 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), s.cookieSecure(req))
+	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}

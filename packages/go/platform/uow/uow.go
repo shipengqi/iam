@@ -92,12 +92,7 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 	if req.OperationID != "" && (actor == "" || !json.Valid(req.Input)) {
 		return result, ErrOperationConflict
 	}
-	err = s.db.Within(ctx, nil, func(txctx context.Context) error {
-		spec, _ := db.System("unit of work authority, operation receipt and outbox")
-		q, err := s.db.Query(txctx, spec)
-		if err != nil {
-			return err
-		}
+	err = s.db.WithinSystem(ctx, "unit of work authority, operation receipt and outbox", func(txctx context.Context, q *gorm.DB) error {
 		var tenant domain.Tenant
 		if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ? AND deleted_at IS NULL", tid).Error; err != nil {
 			return err
@@ -157,18 +152,14 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		if err != nil {
 			return err
 		}
-		payload, err := json.Marshal(struct {
-			mq.PolicyChangedPayload
-			Action           string `json:"action"`
-			ActorID          string `json:"actor_id,omitempty"`
-			IdentityTenantID string `json:"identity_tenant_id"`
-			OperationID      string `json:"operation_id,omitempty"`
-			Outcome          string `json:"outcome"`
-		}{mq.PolicyChangedPayload{TenantID: tid, Version: version, Affected: req.Affected, Reload: policy}, req.Action, actor, identity, key, "committed"})
+		payload, err := mq.EncodeDomainChange(mq.DomainChange{
+			TenantID: tid, Version: version, Affected: req.Affected, Reload: policy,
+			Action: req.Action, ActorID: actor, IdentityTenantID: identity, OperationID: key,
+		})
 		if err != nil {
 			return err
 		}
-		eventType, topic := "domain.changed", "audit"
+		eventType, topic := mq.EventDomainChanged, "audit"
 		if policy {
 			eventType, topic = mq.EventPolicyChanged, "policy"
 		}

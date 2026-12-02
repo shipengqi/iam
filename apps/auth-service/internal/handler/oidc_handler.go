@@ -64,19 +64,22 @@ type OIDCRouter struct {
 	identity       *identity.Resolver
 }
 
-// SetSecureCookiePolicy 把部署级 HTTPS 判定交给 HTTP surface 统一持有。
+// SetAuditor 注入持久审计写入口。
+func (r *OIDCRouter) SetAuditor(a *notify.Auditor) { r.auditor = a }
+
+// SetSecureCookiePolicy 只供独立测试的 OIDC 路由设置其自建 Surface 的策略；
+// 生产装配不调用它（Build 在唯一 Surface 上设置一次）。
 func (r *OIDCRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
 	if r.surface != nil {
 		r.surface.SetSecureCookiePolicy(fn)
 	}
 }
 
-// SetAuditor 注入持久审计写入口。
-func (r *OIDCRouter) SetAuditor(a *notify.Auditor) { r.auditor = a }
-
 // OIDCRouterDeps is the production interface of the OIDC module. All seams
 // that used to be mutated after construction are listed here.
 type OIDCRouterDeps struct {
+	// Surface 是装配层构造的唯一 HTTP surface；OIDC 模块只把端点声明挂到它上面。
+	Surface        *httpsurface.Surface
 	Flow           *oidc.Flow
 	Keys           *oidc.KeyManager
 	Clients        ClientReader
@@ -84,7 +87,6 @@ type OIDCRouterDeps struct {
 	Issuer         string
 	Admission      tenantadmission.TenantAdmission
 	Limiter        *ratelimit.Limiter
-	SecureCookie   func(*http.Request) bool
 	Auditor        *notify.Auditor
 	Sessions       sso.Store
 	SessionIss     *sessionissue.Issuer
@@ -98,14 +100,12 @@ type OIDCRouterDeps struct {
 
 // NewOIDCRouterWithDeps constructs the whole module in one call.
 func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
-	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil || deps.Introspector == nil {
+	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil || deps.Introspector == nil || deps.Surface == nil {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
 	r := &OIDCRouter{
-		surface: httpsurface.New(httpsurface.Deps{
-			Admission: deps.Admission, SecureCookie: deps.SecureCookie,
-		}),
+		surface: deps.Surface,
 		flow: deps.Flow, keys: deps.Keys, clients: deps.Clients,
 		auth: deps.Auth, issuer: deps.Issuer,
 		admission: tenantadmission.MustAdmission(deps.Admission),
@@ -122,11 +122,12 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 	if deps.Flow != nil {
 		deps.Flow.SetClientReader(deps.Clients)
 	}
-	r.routes()
+	r.routesOn(deps.Surface)
 	return r
 }
 
-// NewOIDCRouter is the legacy constructor kept for tests that wire a subset.
+// NewOIDCRouter 为独立测试构造 OIDC 模块，自建一个 Surface。生产装配走
+// NewOIDCRouterWithDeps：Surface 由 Build 唯一构造后注入。
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission,
 	limiter *ratelimit.Limiter) *OIDCRouter {
@@ -232,7 +233,9 @@ func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, 
 		}
 		seen[id] = true
 		client, err := r.clients.GetByClientID(ctx, tenantID, id)
-		if err != nil || client == nil || client.Status != "active" || client.BackChannelLogoutURI == "" {
+		if (oidc.ClientEligibility{
+			Client: client, LookupErr: err, TargetTenant: tenantID, NeedLogoutURI: true,
+		}).Decide() != oidc.ClientEligible {
 			continue
 		}
 		clients = append(clients, client)
@@ -247,10 +250,15 @@ func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, 
 
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.surface.ServeHTTP(w, req) }
 
-// Mount 把 OIDC 端点声明挂到组合 surface；端点只声明策略，不自带 engine。
-func (r *OIDCRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
-
-func (r *OIDCRouter) HTTPDeps() httpsurface.Deps { return r.surface.Deps() }
+// Mount 把 OIDC 端点声明挂到组合 surface。构造期已挂到同一实例时直接返回，
+// 避免同一 surface 上重复注册导致 gin panic。
+func (r *OIDCRouter) Mount(s *httpsurface.Surface) {
+	if s == nil || s == r.surface {
+		return
+	}
+	r.surface = s
+	r.routesOn(s)
+}
 
 func (r *OIDCRouter) routes() { r.routesOn(r.surface) }
 
@@ -820,14 +828,15 @@ type CombinedRouter struct {
 	federation *FederationRouter
 }
 
-func NewCombinedRouter(auth *Router, oidcRouter *OIDCRouter, captchaRouter ...*CaptchaRouter) *CombinedRouter {
-	deps := httpsurface.Deps{}
-	if oidcRouter != nil {
-		deps = oidcRouter.HTTPDeps()
-	} else if auth != nil {
-		deps = auth.HTTPDeps()
+// NewCombinedRouter 把全部端点模块挂到调用方传入的唯一 Surface 上。
+// 生产在 Build 里只构造一个 Surface；组合层不再从某个 router 借用 Deps 另建
+// surface，所有端点因此共享同一份租户准入与 Cookie 策略。
+func NewCombinedRouter(surface *httpsurface.Surface, auth *Router, oidcRouter *OIDCRouter,
+	captchaRouter ...*CaptchaRouter) *CombinedRouter {
+	if surface == nil {
+		panic("handler: HTTP surface is required")
 	}
-	c := &CombinedRouter{surface: httpsurface.New(deps), auth: auth, oidc: oidcRouter}
+	c := &CombinedRouter{surface: surface, auth: auth, oidc: oidcRouter}
 	if len(captchaRouter) > 0 {
 		c.captcha = captchaRouter[0]
 	}

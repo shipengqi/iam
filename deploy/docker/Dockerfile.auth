@@ -16,7 +16,9 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/auth-service ./cmd
 
 FROM ${RUNTIME_IMAGE}
 ARG RUNTIME_IMAGE
-RUN apk add --no-cache ca-certificates tzdata \
+ARG APK_MIRROR=https://mirrors.aliyun.com
+RUN sed -i "s#https://dl-cdn.alpinelinux.org#$APK_MIRROR#g" /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata \
     && addgroup -S iam && adduser -S iam -G iam
 COPY --from=builder /out/auth-service /usr/local/bin/auth-service
 USER iam

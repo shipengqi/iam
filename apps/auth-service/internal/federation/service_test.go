@@ -83,7 +83,7 @@ func TestOIDCFederationRoundTrip(t *testing.T) {
 	}
 
 	callbackReq := httptest.NewRequest(http.MethodGet, "/api/v1/federation/google/callback?code=abc&state="+state, nil)
-	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "google", state, callbackReq)
+	user, sess, returnURL, err := svc.Callback(context.Background(), "t_test", "google", state, callbackReq, false)
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestCASFederationRoundTrip(t *testing.T) {
 
 	callbackURL := "/api/v1/federation/cas/callback?state=" + state + "&ticket=ST-1"
 	callbackReq := httptest.NewRequest(http.MethodGet, callbackURL, nil)
-	user, sess, _, err := svc.Callback(context.Background(), "t_test", "cas", state, callbackReq)
+	user, sess, _, err := svc.Callback(context.Background(), "t_test", "cas", state, callbackReq, false)
 	if err != nil {
 		t.Fatalf("Callback: %v", err)
 	}

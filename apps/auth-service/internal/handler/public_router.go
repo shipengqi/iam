@@ -29,19 +29,19 @@ type BrandingView struct {
 // PublicRouter 提供托管页面启动时需要读取的公开只读端点。
 // 这些端点不返回任何用户数据，仅返回租户白标与策略。
 type PublicRouter struct {
-	surface   *httpsurface.Surface
-	store     *db.Store
-	admission tenantadmission.TenantAdmission
+	surface *httpsurface.Surface
+	store   *db.Store
 }
 
-// NewPublicRouter 构造公开只读路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
-// 与认证入口共用同一个 Service 实例；策略读不到就 503，绝不返回默认策略。
+// NewPublicRouter 为独立测试构造公开只读路由，自建一个带准入的 Surface。
+// 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
+// admission 是必需依赖：nil 属装配错误，启动期 panic；策略读不到就 503。
 func NewPublicRouter(admission tenantadmission.TenantAdmission, store *db.Store) *PublicRouter {
+	tenantadmission.MustAdmission(admission)
 	gin.SetMode(gin.ReleaseMode)
 	r := &PublicRouter{
-		surface:   httpsurface.New(httpsurface.Deps{Admission: admission}),
-		store:     store,
-		admission: tenantadmission.MustAdmission(admission),
+		surface: httpsurface.New(httpsurface.Deps{Admission: admission}),
+		store:   store,
 	}
 	r.routes()
 	return r
@@ -51,7 +51,13 @@ func (r *PublicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.surface.ServeHTTP(w, req)
 }
 
-func (r *PublicRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+func (r *PublicRouter) Mount(s *httpsurface.Surface) {
+	if s == nil || s == r.surface {
+		return
+	}
+	r.surface = s
+	r.routesOn(s)
+}
 
 func (r *PublicRouter) routes() { r.routesOn(r.surface) }
 

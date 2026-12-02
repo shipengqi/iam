@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
+	"gorm.io/gorm"
 )
 
 // GormSource 是 auth-service 侧的策略只读 adapter，实现 rbac 的四个 Store 接口。
@@ -246,16 +247,16 @@ func (s *GormSource) LoadVersion(ctx context.Context, tenantID string) (int64, e
 	if err := s.checkTenant(ctx, tenantID); err != nil {
 		return 0, err
 	}
-	spec, _ := db.System("authoritative policy version")
-	q, err := s.store.Query(ctx, spec)
-	if err != nil {
-		return 0, err
-	}
-	var row domain.Tenant
-	if err := q.Select("id, policy_version").First(&row, "id = ? AND deleted_at IS NULL", tenantID).Error; err != nil {
-		return 0, err
-	}
-	return row.PolicyVersion, nil
+	var version int64
+	err := s.store.WithinSystem(ctx, "authoritative policy version", func(_ context.Context, q *gorm.DB) error {
+		var row domain.Tenant
+		if err := q.Select("id, policy_version").First(&row, "id = ? AND deleted_at IS NULL", tenantID).Error; err != nil {
+			return err
+		}
+		version = row.PolicyVersion
+		return nil
+	})
+	return version, err
 }
 func (s *GormSource) LoadSnapshot(ctx context.Context, tenantID string) (iamrbac.PolicyView, error) {
 	var view iamrbac.PolicyView

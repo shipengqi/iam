@@ -157,7 +157,7 @@ func TestE2ESocialCNProvidersWithRealInfrastructure(t *testing.T) {
 			}
 			callbackReq := httptest.NewRequest(http.MethodGet,
 				"/api/v1/federation/"+tc.key+"/callback?"+tc.callbackParam+"&state="+state, nil)
-			user, sess, returnURL, err := svc.Callback(ctx, "t_test", tc.key, state, callbackReq)
+			user, sess, returnURL, err := svc.Callback(ctx, "t_test", tc.key, state, callbackReq, false)
 			if err != nil {
 				t.Fatalf("Callback: %v", err)
 			}

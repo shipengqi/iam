@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { EmptyState, Modal, PageHead, Panel, Status } from "./components";
 import { useConsole } from "./store";
 import type { Branding, Policies } from "./data";
+import { AUDIT_HEADERS, formatInstant, inRange, type AuditRange } from "./audit-time.ts";
 
 export function AppsPage() {
   const { data, origins, addApp, toggleApp, removeApp } = useConsole();
@@ -159,14 +160,18 @@ export function AuditPage() {
   const { data, origins, exportAudit } = useConsole();
   const [actor, setActor] = useState("");
   const [eventType, setEventType] = useState("all");
-  const [range, setRange] = useState("all");
-  const [applied, setApplied] = useState({ actor: "", eventType: "all", range: "all" });
-  const filtered = useMemo(() => data.audit.filter((event) => {
-    const matchesActor = !applied.actor || event.actor.includes(applied.actor);
-    const matchesType = applied.eventType === "all" || event.event.includes(applied.eventType);
-    const matchesRange = applied.range === "all" || (applied.range === "today" ? event.at.includes("今天") : !event.at.includes("今天"));
-    return matchesActor && matchesType && matchesRange;
-  }), [data.audit, applied]);
+  const [range, setRange] = useState<AuditRange>("all");
+  const [applied, setApplied] = useState<{ actor: string; eventType: string; range: AuditRange }>({ actor: "", eventType: "all", range: "all" });
+  const filtered = useMemo(() => {
+    const now = new Date();
+    return data.audit.filter((event) => {
+      const matchesActor = !applied.actor || event.actor.includes(applied.actor);
+      const matchesType = applied.eventType === "all" || event.event.includes(applied.eventType);
+      // 时间范围只由唯一 instant 事实判定，与展示串无关。
+      const matchesRange = inRange(event.occurredAt, applied.range, now);
+      return matchesActor && matchesType && matchesRange;
+    });
+  }, [data.audit, applied]);
 
   return (
     <>
@@ -175,17 +180,17 @@ export function AuditPage() {
         <select value={eventType} onChange={(event) => setEventType(event.target.value)} aria-label="事件类型">
           <option value="all">全部事件</option><option value="登录">登录</option><option value="角色">角色</option><option value="发布">发布</option><option value="密码">密码</option>
         </select>
-        <select value={range} onChange={(event) => setRange(event.target.value)} aria-label="时间范围">
+        <select value={range} onChange={(event) => setRange(event.target.value as AuditRange)} aria-label="时间范围">
           <option value="all">全部时间</option><option value="today">今天</option><option value="older">更早</option>
         </select>
         <input type="search" value={actor} onChange={(event) => setActor(event.target.value)} placeholder="操作者" aria-label="操作者" />
         <button className="btn" onClick={() => setApplied({ actor, eventType, range })}>筛选</button>
       </div>
       <Panel>
-        <div className="row c5d head"><span>时间</span><span>事件</span><span>操作者</span><span>来源 IP</span><span>结果</span></div>
+        <div className="row c5d head">{AUDIT_HEADERS.map((label) => <span key={label}>{label}</span>)}</div>
         {filtered.map((event) => (
           <div className="row c5d" key={event.id}>
-            <span className="mono">{event.at}</span><span>{event.event}</span><span>{event.actor}</span>
+            <span className="mono">{formatInstant(event.occurredAt)}</span><span>{event.event}</span><span>{event.actor}</span>
             <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
           </div>
         ))}

@@ -5,6 +5,7 @@ import { CollectionErrors, EmptyState, LoadingRows, Modal, OriginBadge, PageHead
 import { useCollections, useConsole, useOrgDirectory } from "./store";
 import { overviewMetrics } from "./origins.ts";
 import { statusLabel } from "./status.ts";
+import { formatInstant } from "./audit-time.ts";
 
 export function OverviewPage() {
   const { data, connected, origins, setPage, notify } = useConsole();
@@ -35,7 +36,7 @@ export function OverviewPage() {
             <div className="card-line" key={item.id}>
               <div>
                 <div>{item.text}</div>
-                <div className="subtle">{item.at} · {item.action}</div>
+                <div className="subtle">{formatInstant(item.occurredAt)} · {item.action}</div>
               </div>
               <button className="btn small" onClick={() => notify(`已打开：${item.text}`, "info")}>{item.action}</button>
             </div>
@@ -47,7 +48,7 @@ export function OverviewPage() {
             <div className="activity" key={item.id}>
               <i className={`status-dot ${item.tone}`} />
               <span className="text">{item.text}</span>
-              <span className="mono small">{item.at}</span>
+              <span className="mono small">{formatInstant(item.occurredAt)}</span>
             </div>
           ))}
           <div className="hint"><button className="btn ghost small" onClick={() => setPage("audit")}>查看全部审计 →</button></div>

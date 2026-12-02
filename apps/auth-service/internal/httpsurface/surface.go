@@ -66,12 +66,9 @@ func New(deps Deps) *Surface {
 
 func (s *Surface) ServeHTTP(w http.ResponseWriter, req *http.Request) { s.engine.ServeHTTP(w, req) }
 
-// Deps 返回本 surface 的策略，供组合层把同一份声明挂到新的 surface 上。
-func (s *Surface) Deps() Deps {
-	return Deps{Admission: s.admission, SecureCookie: s.secureCookie}
-}
-
 // SetSecureCookiePolicy 更新部署级 HTTPS 判定；已注册的路由共享同一份策略。
+// 这是请求级 Cookie 策略的唯一写入口：生产只在装配层构造一个 Surface 后调用一次，
+// 各端点模块不持有也不改写策略。
 func (s *Surface) SetSecureCookiePolicy(fn func(*http.Request) bool) {
 	if fn != nil {
 		s.secureCookie = fn

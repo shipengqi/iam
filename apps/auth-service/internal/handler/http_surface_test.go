@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 )
 
@@ -14,6 +15,7 @@ import (
 func TestCombinedRouterRouteTable(t *testing.T) {
 	oidcRouter, _, _ := newOIDCRouter()
 	combined := handler.NewCombinedRouter(
+		httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()}),
 		newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
 	combined.SetPublic(handler.NewPublicRouter(tenantadmission.NewStubAdmission(), nil))
 	wa, _, _ := newWebAuthnTestRouter(t)
@@ -54,7 +56,9 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 
 func TestCombinedRouterNilAdaptersReturn404(t *testing.T) {
 	oidcRouter, _, _ := newOIDCRouter()
-	combined := handler.NewCombinedRouter(newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
+	combined := handler.NewCombinedRouter(
+		httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()}),
+		newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
 	for _, path := range []string{
 		"/api/v1/webauthn/credentials",
 		"/api/v1/federation/providers",

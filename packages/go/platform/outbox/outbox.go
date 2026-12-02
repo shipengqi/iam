@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
@@ -54,13 +53,7 @@ func (w *Writer) Publish(ctx context.Context, topic string, event mq.Event) erro
 	if err != nil {
 		return err
 	}
-	sysCtx := domain.WithSystemCall(ctx)
-	return w.store.Within(sysCtx, nil, func(txctx context.Context) error {
-		spec, _ := db.System("outbox writer persists a trusted event fact")
-		q, err := w.store.Query(txctx, spec)
-		if err != nil {
-			return err
-		}
+	return w.store.WithinSystem(ctx, "outbox writer persists a trusted event fact", func(_ context.Context, q *gorm.DB) error {
 		now := time.Now().UTC()
 		return q.Create(&uow.Outbox{
 			ID: envelope.ID, TenantID: envelope.TenantID, Topic: topic,
@@ -194,13 +187,7 @@ func (r *Relay) claim(ctx context.Context) ([]uow.Outbox, error) {
 		lease = 30 * time.Second
 	}
 	var rows []uow.Outbox
-	sysCtx := domain.WithSystemCall(ctx)
-	err := r.store.Within(sysCtx, nil, func(txctx context.Context) error {
-		spec, _ := db.System("outbox relay claims rows for delivery")
-		q, err := r.store.Query(txctx, spec)
-		if err != nil {
-			return err
-		}
+	err := r.store.WithinSystem(ctx, "outbox relay claims rows for delivery", func(_ context.Context, q *gorm.DB) error {
 		now := time.Now().UTC()
 		query := q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
 			Where("published_at IS NULL AND (lease_until IS NULL OR lease_until < ?) AND available_at <= ?", now, now)
@@ -271,20 +258,8 @@ func (r *Relay) maxAttempts() int { return r.policy().Normalize().MaxAttempts }
 
 func (r *Relay) retryDelay(attempt int) time.Duration { return r.policy().Delay(attempt) }
 
-func (r *Relay) withSystem(ctx context.Context, fn func(context.Context, *gorm.DB) error) error {
-	sysCtx := domain.WithSystemCall(ctx)
-	return r.store.Within(sysCtx, nil, func(txctx context.Context) error {
-		spec, _ := db.System("outbox relay updates delivery state")
-		q, err := r.store.Query(txctx, spec)
-		if err != nil {
-			return err
-		}
-		return fn(txctx, q)
-	})
-}
-
 func (r *Relay) markPublished(ctx context.Context, row uow.Outbox) error {
-	return r.withSystem(ctx, func(_ context.Context, q *gorm.DB) error {
+	return r.store.WithinSystem(ctx, "outbox relay marks a row published", func(_ context.Context, q *gorm.DB) error {
 		now := time.Now().UTC()
 		return q.Model(&uow.Outbox{}).Where("id = ? AND lease_owner = ?", row.ID, r.owner).
 			Updates(map[string]any{"published_at": now, "lease_until": nil, "lease_owner": nil, "last_error": nil}).Error
@@ -292,7 +267,7 @@ func (r *Relay) markPublished(ctx context.Context, row uow.Outbox) error {
 }
 
 func (r *Relay) markRetry(ctx context.Context, row uow.Outbox, delay time.Duration, reason string) error {
-	return r.withSystem(ctx, func(_ context.Context, q *gorm.DB) error {
+	return r.store.WithinSystem(ctx, "outbox relay records a retry", func(_ context.Context, q *gorm.DB) error {
 		return q.Model(&uow.Outbox{}).Where("id = ? AND lease_owner = ?", row.ID, r.owner).
 			Updates(map[string]any{
 				"available_at": time.Now().UTC().Add(delay),
@@ -302,7 +277,7 @@ func (r *Relay) markRetry(ctx context.Context, row uow.Outbox, delay time.Durati
 }
 
 func (r *Relay) deadLetter(ctx context.Context, row uow.Outbox, reason string) error {
-	return r.withSystem(ctx, func(_ context.Context, q *gorm.DB) error {
+	return r.store.WithinSystem(ctx, "outbox relay dead-letters a row", func(_ context.Context, q *gorm.DB) error {
 		now := time.Now().UTC()
 		dead := DeadLetter{
 			ID: row.ID, TenantID: row.TenantID, Topic: row.Topic, EventJSON: row.EventJSON,
@@ -328,13 +303,7 @@ func outboxError(err error) string {
 
 // Stats reports pending, published and dead-letter counts for observability.
 func (r *Relay) Stats(ctx context.Context) (pending, published, dead int64, err error) {
-	sysCtx := domain.WithSystemCall(ctx)
-	err = r.store.Within(sysCtx, nil, func(txctx context.Context) error {
-		spec, _ := db.System("outbox relay reads delivery metrics")
-		q, queryErr := r.store.Query(txctx, spec)
-		if queryErr != nil {
-			return queryErr
-		}
+	err = r.store.WithinSystem(ctx, "outbox relay reads delivery metrics", func(_ context.Context, q *gorm.DB) error {
 		pendingQ := q.Model(&uow.Outbox{}).Where("published_at IS NULL")
 		publishedQ := q.Model(&uow.Outbox{}).Where("published_at IS NOT NULL")
 		deadQ := q.Model(&DeadLetter{})

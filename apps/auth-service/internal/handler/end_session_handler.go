@@ -150,7 +150,9 @@ func (r *OIDCRouter) logoutClient(ctx context.Context, tenantID, clientID string
 		return nil, response.NewAPIError(response.CodeValidation, "client is not registered", nil)
 	}
 	client, err := r.clients.GetByClientID(ctx, tenantID, clientID)
-	if err != nil || client == nil || client.TenantID != tenantID || client.Status != "active" {
+	if (oidc.ClientEligibility{
+		Client: client, LookupErr: err, TargetTenant: tenantID,
+	}).Decide() != oidc.ClientEligible {
 		return nil, response.NewAPIError(response.CodeValidation, "client is not registered", nil)
 	}
 	return client, nil

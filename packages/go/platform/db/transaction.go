@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/iam-platform/iam/packages/go/domain"
 	"gorm.io/gorm"
 )
 
@@ -23,13 +24,21 @@ func (s *Store) Within(ctx context.Context, opts *sql.TxOptions, fn func(context
 		return err
 	}
 	base := s.db.Session(&gorm.Session{NewDB: true, Context: ctx})
+	tenantID := tid
 	if active, ok := ctx.Value(transactionKey{}).(*transactionContext); ok {
-		if active.store != s || active.tenantID != tid {
+		if active.store != s {
+			return ErrTenantMismatch
+		}
+		// 系统豁免没有租户 ID；嵌套在租户事务里时沿用外层事务的租户归属，
+		// 以便系统 Query 命中同一句柄，又不会把声明租户提升为租户级权限。
+		if domain.IsSystemCall(ctx) {
+			tenantID = active.tenantID
+		} else if active.tenantID != tid {
 			return ErrTenantMismatch
 		}
 		base = active.tx.Session(&gorm.Session{NewDB: true, Context: ctx})
 	}
 	return base.Transaction(func(tx *gorm.DB) error {
-		return fn(context.WithValue(ctx, transactionKey{}, &transactionContext{s, tx, tid}))
+		return fn(context.WithValue(ctx, transactionKey{}, &transactionContext{s, tx, tenantID}))
 	}, opts)
 }

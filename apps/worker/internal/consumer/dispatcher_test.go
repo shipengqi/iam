@@ -108,6 +108,60 @@ func TestDispatchDomainChangeAsAudit(t *testing.T) {
 	}
 }
 
+func TestDispatchDomainChangeDetailsFromCodecAndLegacy(t *testing.T) {
+	encoded, err := mq.EncodeDomainChange(mq.DomainChange{
+		Action: "user.create", ActorID: "u_admin", IdentityTenantID: "t_1",
+		OperationID: "op_1", Affected: []string{"u_new"}, Version: 7,
+		Reload: false, TenantID: "t_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		payload json.RawMessage
+	}{
+		{name: "producer codec", payload: encoded},
+		{
+			name:    "legacy outbox row",
+			payload: json.RawMessage(`{"action":"user.create","actor_id":"u_admin","identity_tenant_id":"t_1","operation_id":"op_1","affected":["u_new"],"version":7}`),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			audit := &fakeAuditSink{}
+			d := &consumer.Dispatcher{Audit: audit}
+			event := mq.Event{
+				ID: "evt_codec_1", Type: mq.EventDomainChanged, TenantID: "t_1",
+				Payload: tt.payload, OccurredAt: time.Now().UTC(),
+			}
+			if err := d.Handle(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			if audit.Count() != 1 {
+				t.Fatalf("audit count = %d", audit.Count())
+			}
+			got := audit.events[0]
+			wantDetails := map[string]any{
+				"policy_version":     int64(7),
+				"identity_tenant_id": "t_1",
+				"operation_id":       "op_1",
+			}
+			if len(got.Details) != len(wantDetails) {
+				t.Fatalf("details = %+v, want %+v", got.Details, wantDetails)
+			}
+			for key, want := range wantDetails {
+				if got.Details[key] != want {
+					t.Fatalf("details[%q] = %v, want %v", key, got.Details[key], want)
+				}
+			}
+			if got.Outcome != "committed" || got.Resource != "u_new" || got.Action != "user.create" {
+				t.Fatalf("audit = %+v", got)
+			}
+		})
+	}
+}
+
 func TestDispatchNotification(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	d := &consumer.Dispatcher{Mailer: mailer}

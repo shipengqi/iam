@@ -3,9 +3,10 @@
 // 未登录时页面使用演示数据。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding } from "./data";
+import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
+import { toInstant } from "./audit-time.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
 import {
   accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire,
@@ -204,6 +205,19 @@ function appView(raw: Json): AppItem {
     clientId: text(raw.client_id),
     callback: redirects.length ? text(redirects[0]) : "",
     status: clientStatusFromWire(raw.status),
+  };
+}
+
+// wire adapter：把 analytics trend（UTC 日期串 "YYYY-MM-DD"）映射成审计事件视图。
+// 时间与 demo / local-write 一样经 toInstant 归一成同一 ISO instant，绝不留展示串字段。
+export function auditSummaryToView(trend: { date: string }, index: number): AuditEvent {
+  return {
+    id: `trend-${index}`,
+    occurredAt: toInstant(trend.date),
+    event: "审计事件汇总",
+    actor: "—",
+    ip: "—",
+    result: "success",
   };
 }
 

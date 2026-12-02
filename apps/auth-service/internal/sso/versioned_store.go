@@ -14,6 +14,10 @@ type versionedStore struct {
 	checker credentialstate.Checker
 }
 
+// Touch 不包装：它只滑动登录会话有效期，不改变凭据代际判定；代际校验发生在
+// Create/Get。嵌入的 Store.Touch 已满足共享契约（缺失/过期返回 ErrNoSession），
+// 因此无需在这里重复一层校验或额外查库。
+
 func NewVersionedStore(store Store, checker credentialstate.Checker) Store {
 	if store == nil || checker == nil {
 		panic("sso: store and credential checker required")

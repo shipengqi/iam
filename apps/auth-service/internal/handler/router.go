@@ -44,13 +44,6 @@ type Router struct {
 	issuer string
 }
 
-// SetSecureCookiePolicy 把部署级 HTTPS 判定交给 HTTP surface 统一持有。
-func (r *Router) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if r.surface != nil {
-		r.surface.SetSecureCookiePolicy(fn)
-	}
-}
-
 // SetAuditor 注入持久审计写入口；缺失时登录链路不产生审计事实（旧装配）。
 func (r *Router) SetAuditor(a *notify.Auditor) { r.auditor = a }
 
@@ -84,11 +77,13 @@ func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, issuer *sessionissue
 // to be injected after construction are present here, so a complete graph is
 // one literal and a forgotten dependency is visible at the construction site.
 type RouterDeps struct {
+	// Surface 是装配层构造的唯一 HTTP surface；登录模块只把端点声明挂到它上面，
+	// 不再自建 surface 或持有请求级策略。
+	Surface       *httpsurface.Surface
 	Auth          *usecase.AuthUsecase
 	Generator     *captcha.Generator
 	Captchas      captcha.Store
 	Limiter       *ratelimit.Limiter
-	SecureCookie  func(*http.Request) bool
 	Issuer        string
 	Auditor       *notify.Auditor
 	PasswordReset *passwordreset.Service
@@ -100,25 +95,26 @@ type RouterDeps struct {
 
 // NewRouterWithDeps constructs the whole module in one call.
 func NewRouterWithDeps(deps RouterDeps) *Router {
-	if deps.Auth == nil || deps.Limiter == nil || deps.Challenges == nil || deps.SessionIss == nil {
+	if deps.Auth == nil || deps.Limiter == nil || deps.Challenges == nil || deps.SessionIss == nil || deps.Surface == nil {
 		panic("handler: incomplete login module dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
-		surface: httpsurface.New(httpsurface.Deps{SecureCookie: deps.SecureCookie}),
+		surface: deps.Surface,
 		auth:    deps.Auth, generator: deps.Generator,
 		captchas: deps.Captchas, limiter: deps.Limiter,
 		issuer: deps.Issuer, auditor: deps.Auditor,
 		passwordReset: deps.PasswordReset, mfa: deps.MFA, mfaSubject: deps.MFASubject,
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
-	r.routes()
+	r.routesOn(deps.Surface)
 	return r
 }
 
-// NewRouter is the legacy constructor kept for tests that wire a subset.
-func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store,
-	limiter *ratelimit.Limiter) *Router {
+// NewRouter 为独立测试构造登录模块，自建一个 Surface。生产装配走
+// NewRouterWithDeps：Surface 由 Build 唯一构造后注入，所有模块共享它。
+func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator,
+	captchas captcha.Store, limiter *ratelimit.Limiter) *Router {
 	if limiter == nil {
 		panic("handler: rate limiter is required")
 	}
@@ -134,11 +130,15 @@ func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas
 // ServeHTTP 委托给唯一的 HTTP surface。
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.surface.ServeHTTP(w, req) }
 
-// Mount 把同一组端点声明挂到组合 surface 的 route table 上。
-func (r *Router) Mount(s *httpsurface.Surface) { r.routesOn(s) }
-
-// HTTPDeps 让组合层复用本模块的租户准入与 Cookie 策略声明。
-func (r *Router) HTTPDeps() httpsurface.Deps { return r.surface.Deps() }
+// Mount 把同一组端点声明挂到组合 surface 的 route table 上。装配层构造的 Surface
+// 与构造期传入的是同一实例时，构造已完成注册，这里直接返回，避免 gin 重复注册 panic。
+func (r *Router) Mount(s *httpsurface.Surface) {
+	if s == nil || s == r.surface {
+		return
+	}
+	r.surface = s
+	r.routesOn(s)
+}
 
 func (r *Router) routes() { r.routesOn(r.surface) }
 

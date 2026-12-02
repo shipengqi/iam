@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
@@ -152,7 +153,7 @@ func TestWebAuthnRouterLoginValidation(t *testing.T) {
 
 func TestCombinedRouterDispatchesWebAuthn(t *testing.T) {
 	router, _, sess := newWebAuthnTestRouter(t)
-	combined := handler.NewCombinedRouter(nil, nil)
+	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{}), nil, nil)
 	combined.SetWebAuthn(router)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/webauthn/credentials", nil)

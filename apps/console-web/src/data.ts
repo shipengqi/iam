@@ -2,6 +2,7 @@
 
 import type { Branding as BrandingWire } from "@iam/ui";
 import { roleScope, tenantScope, type RoleScope } from "./scope.ts";
+import { toInstant } from "./audit-time.ts";
 import type {
   AccountStatus, AuditResult, ClientStatus, OrganizationStatus, ProviderStatus, WebhookStatus,
 } from "./status.ts";
@@ -130,24 +131,28 @@ export interface Policies {
 
 export interface AuditEvent {
   id: string;
-  at: string;
+  /** 唯一时间事实：UTC ISO instant。展示串由 audit-time.formatInstant 派生，绝不用于过滤/比较。 */
+  occurredAt: string;
   event: string;
   actor: string;
   ip: string;
   result: AuditResult;
 }
 
+/** 共用同一时间事实的活动 / 待办视图模型。 */
 export interface Activity {
   id: string;
   text: string;
-  at: string;
+  /** UTC ISO instant；展示串由 formatInstant 派生。 */
+  occurredAt: string;
   tone: "ok" | "info" | "off";
 }
 
 export interface PendingItem {
   id: string;
   text: string;
-  at: string;
+  /** UTC ISO instant；展示串由 formatInstant 派生。 */
+  occurredAt: string;
   action: string;
 }
 
@@ -196,6 +201,15 @@ export interface ConsoleData {
 }
 
 export function demoData(): ConsoleData {
+  const now = new Date();
+  // demo adapter：与 wire / local-write 一样，时间一律经 toInstant 归一化成同形 ISO instant。
+  // 相对当前 UTC 日历日生成，保持「今天 / 昨天 / 更早」的演示语义在任意时刻都成立。
+  const instant = (daysAgo: number, hour: number, minute: number): string => {
+    const d = new Date(now);
+    d.setUTCDate(d.getUTCDate() - daysAgo);
+    d.setUTCHours(hour, minute, 0, 0);
+    return toInstant(d);
+  };
   const r3Bindings: RoleBinding[] = [
     { id: "b1", userId: "u_8f2a", userName: "林知远", org: { id: "o1", name: "研发中心" }, inherit: true, createdAt: "11月12日" },
     { id: "b2", userId: "u_5e30", userName: "周雅", org: { id: "o3", name: "应用组" }, inherit: false, createdAt: "11月20日" },
@@ -262,21 +276,21 @@ export function demoData(): ConsoleData {
       version: 12,
     },
     audit: [
-      { id: "e1", at: "今天 09:14", event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success" },
-      { id: "e2", at: "昨天 16:40", event: "角色绑定变更", actor: "陈舒", ip: "10.0.2.44", result: "success" },
-      { id: "e3", at: "11月24日", event: "品牌发布", actor: "赵启明", ip: "203.0.113.8", result: "success" },
-      { id: "e4", at: "11月25日", event: "密码重置尝试", actor: "未知", ip: "198.51.100.12", result: "failure" },
+      { id: "e1", occurredAt: instant(0, 9, 14), event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success" },
+      { id: "e2", occurredAt: instant(1, 16, 40), event: "角色绑定变更", actor: "陈舒", ip: "10.0.2.44", result: "success" },
+      { id: "e3", occurredAt: instant(8, 0, 0), event: "品牌发布", actor: "赵启明", ip: "203.0.113.8", result: "success" },
+      { id: "e4", occurredAt: instant(7, 0, 0), event: "密码重置尝试", actor: "未知", ip: "198.51.100.12", result: "failure" },
     ],
     activities: [
-      { id: "ac1", text: "林知远 登录成功", at: "09:14", tone: "ok" },
-      { id: "ac2", text: "角色「研发成员」权限更新", at: "08:52", tone: "info" },
-      { id: "ac3", text: "赵启明 账号已停用", at: "昨天", tone: "off" },
-      { id: "ac4", text: "品牌草稿 v4 已保存", at: "昨天", tone: "info" },
+      { id: "ac1", text: "林知远 登录成功", occurredAt: instant(0, 9, 14), tone: "ok" },
+      { id: "ac2", text: "角色「研发成员」权限更新", occurredAt: instant(0, 8, 52), tone: "info" },
+      { id: "ac3", text: "赵启明 账号已停用", occurredAt: instant(1, 0, 0), tone: "off" },
+      { id: "ac4", text: "品牌草稿 v4 已保存", occurredAt: instant(1, 0, 0), tone: "info" },
     ],
     pending: [
-      { id: "t1", text: "陈舒申请研发中心访问权限", at: "2 小时前", action: "审批" },
-      { id: "t2", text: "新设备登录需要确认", at: "5 小时前", action: "查看" },
-      { id: "t3", text: "2 个用户密码即将过期", at: "昨天", action: "通知" },
+      { id: "t1", text: "陈舒申请研发中心访问权限", occurredAt: instant(0, 7, 0), action: "审批" },
+      { id: "t2", text: "新设备登录需要确认", occurredAt: instant(0, 4, 0), action: "查看" },
+      { id: "t3", text: "2 个用户密码即将过期", occurredAt: instant(1, 0, 0), action: "通知" },
     ],
   };
 }

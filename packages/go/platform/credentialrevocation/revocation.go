@@ -5,11 +5,9 @@ package credentialrevocation
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"time"
 
-	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/authoritative"
 )
 
 // DefaultRevocationTTL 覆盖最长 refresh 寿命（7 天）与时钟偏差。
@@ -67,33 +65,23 @@ type SubjectRevocation interface {
 }
 
 var (
-	// ErrUnavailable 是哨兵，供 errors.Is 与测试断言；对外错误仍是精确 *APIError。
-	ErrUnavailable = errors.New("credential revocation unavailable")
+	// ErrUnavailable 是权威状态不可用哨兵的唯一别名，供 errors.Is 与测试断言；
+	// 对外错误仍是精确 *APIError，由 authoritative 包统一构造。
+	ErrUnavailable = authoritative.ErrUnavailable
 	// ErrInvalidScope 表示调用方传入的 Scope 不足以建立任何撤销不变量。
 	ErrInvalidScope = errors.New("credential revocation: invalid scope")
 )
 
-// UnavailableError 构造精确类型错误（response.Fail 只认 *APIError）。
-// Cause 字段使 errors.Is(err, ErrUnavailable) 成立，不改变精确类型。
+// UnavailableError 保留本包名，但只委托共享 seam：错误类型、状态码/错误码、
+// Cause wrapping 与哨兵都只有一个 owner（authoritative）。
 func UnavailableError(scope Scope, step string, cause error) error {
-	causeText := ""
-	if cause != nil {
-		causeText = cause.Error()
-	}
-	return &response.APIError{
-		HTTPStatus: http.StatusServiceUnavailable,
-		Code:       response.CodeStateUnavailable,
-		Message:    "credential revocation unavailable",
-		Details: map[string]any{
-			"step":      step,
-			"reason":    string(scope.Reason),
-			"tenant_id": scope.TenantID,
-			"user_id":   scope.UserID,
-			"target":    string(scope.Target),
-			"cause":     causeText,
-		},
-		Cause: fmt.Errorf("%w: step=%s: %v", ErrUnavailable, step, cause),
-	}
+	return authoritative.Unavailable(authoritative.Scope{
+		Domain:   "credential_revocation",
+		TenantID: scope.TenantID,
+		UserID:   scope.UserID,
+		Reason:   string(scope.Reason),
+		Target:   string(scope.Target),
+	}, step, cause)
 }
 
 // New 构造作废服务。sink 为 nil 时关键步骤 fail-closed；reporter 为 nil 时使用
