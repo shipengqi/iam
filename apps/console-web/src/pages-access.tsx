@@ -6,7 +6,9 @@ import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Pane
 import { useConsole } from "./store";
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, loading, error, retry, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const { data, origins, scope, setScope, loading, errors, retryCollection, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const error = errors.roles ?? errors.permissions;
+  const retry = () => { retryCollection("roles"); retryCollection("permissions"); };
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState({ name: "", scope: "租户级" });
@@ -181,7 +183,9 @@ export function PermissionsPage() {
 }
 
 export function IdentityPage() {
-  const { data, origins, loading, error, retry, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
+  const { data, origins, loading, errors, retryCollection, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
+  const error = errors.providers ?? errors.scimTokens;
+  const retry = () => { retryCollection("providers"); retryCollection("scimTokens"); };
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);

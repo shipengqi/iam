@@ -7,7 +7,11 @@ import { useConsole } from "./store";
 import { overviewMetrics } from "./origins.ts";
 
 export function OverviewPage() {
-  const { data, connected, origins, loading, error, retry, setPage, notify } = useConsole();
+  const { data, connected, origins, loading, errors, retryCollection, setPage, notify } = useConsole();
+  const error = errors.audit ?? errors.users ?? errors.orgs ?? errors.apps;
+  const retry = () => {
+    retryCollection("audit"); retryCollection("users"); retryCollection("orgs"); retryCollection("apps");
+  };
   const now = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
   return (
@@ -57,7 +61,9 @@ export function OverviewPage() {
 }
 
 export function OrgsPage() {
-  const { data, origins, scope, setScope, addOrg, removeOrg, loading, error, retry } = useConsole();
+  const { data, origins, scope, setScope, addOrg, removeOrg, loading, errors, retryCollection } = useConsole();
+  const error = errors.orgs;
+  const retry = () => retryCollection("orgs");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -146,7 +152,9 @@ export function OrgsPage() {
 }
 
 export function UsersPage() {
-  const { data, origins, scope, setScope, connected, loading, error, retry, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const { data, origins, scope, setScope, connected, loading, errors, retryCollection, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const error = errors.users ?? errors.orgs;
+  const retry = () => { retryCollection("users"); retryCollection("orgs"); };
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);

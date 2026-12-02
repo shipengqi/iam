@@ -15,12 +15,18 @@ import { createLocalWritePort } from "./local-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
-import { resolveOrigins } from "./origins.ts";
-import { toConsoleError, type ConsoleError } from "./console-error.ts";
+import { resolveLoadErrors, resolveOrigins } from "./origins.ts";
+import type { LoadedCollection, LoadErrors, OriginLoadResults } from "./origins.ts";
+import { toConsoleError } from "./console-error.ts";
 
 type Theme = "light" | "dark";
 
 const THEME_KEY = "iam_console_theme";
+
+const BASE_COLLECTIONS = ["orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit"] as const;
+const LOADED_COLLECTIONS: readonly LoadedCollection[] = [
+  "orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit", "roles",
+];
 
 export interface ConsoleContextValue extends AdminWriteActions {
   data: ConsoleData;
@@ -41,11 +47,12 @@ export interface ConsoleContextValue extends AdminWriteActions {
   /** 由回调页面调用：完成 code→token 换发并刷新状态。 */
   finishLogin: () => Promise<void>;
   loading: boolean;
-  error: ConsoleError | null;
+  errors: LoadErrors;
+  /** 只重试指定集合的加载；其它集合的错误与数据不受影响。 */
+  retryCollection: (collection: LoadedCollection) => void;
   notice: Notice | null;
   notify: (text: string, tone?: Notice["tone"]) => void;
   dismissNotice: () => void;
-  retry: () => void;
   credential: OneTimeCredential | null;
   closeCredential: () => void;
 }
@@ -73,7 +80,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(isConnected);
   const [connection, setConnection] = useState<Connection>(readConnection);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<ConsoleError | null>(null);
+  const [errors, setErrors] = useState<LoadErrors>({});
+  const retryOnlyRef = useRef<LoadedCollection[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -94,63 +102,80 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       setData(demoData());
       setOrigins(demoOrigins());
       setLoading(false);
-      setError(null);
+      setErrors({});
       return;
     }
+    // retryCollection 只把目标集合放进一次性 ref；写路径的 attempt 递增仍然全量重载。
+    const targets = retryOnlyRef.current.length ? retryOnlyRef.current : LOADED_COLLECTIONS;
+    retryOnlyRef.current = [];
+    const base = BASE_COLLECTIONS.filter((collection) => targets.includes(collection));
     setLoading(true);
-    setError(null);
-    // 两阶段加载：roles 视图需要 users/orgs/permissions 做 ID→名称/code 反查，
-    // 故先并行拉基础集合，再拉 bindings → roles。每步失败都保留 demo，不冒充真实。
-    Promise.allSettled([
-      api.loadOrgs(), api.loadUsers(), api.loadPermissions(),
-      api.loadProviders(), api.loadScimTokens(), api.loadOverview(), api.loadApps(),
-    ])
+    setErrors((current) => {
+      const next = { ...current };
+      for (const collection of targets) delete next[collection];
+      return next;
+    });
+    const settled = Promise.allSettled(base.map((collection) => {
+      switch (collection) {
+        case "orgs": return api.loadOrgs();
+        case "users": return api.loadUsers();
+        case "permissions": return api.loadPermissions();
+        case "providers": return api.loadProviders();
+        case "scimTokens": return api.loadScimTokens();
+        case "apps": return api.loadApps();
+        case "audit": return api.loadOverview();
+      }
+    }));
+    settled
       .then(async (results) => {
         if (cancelled) return;
-        const [orgs, users, permissions, providers, tokens, overview, apps] = results;
-        const liveOrgs = orgs.status === "fulfilled" ? orgs.value : [];
-        const liveUsers = users.status === "fulfilled" ? users.value : [];
-        const livePerms = permissions.status === "fulfilled" ? permissions.value : [];
-        // 依赖阶段：bindings 反查 users/orgs，roles 反查 permissions/bindings。
-        let roles: PromiseSettledResult<ConsoleData["roles"]>;
-        try {
-          const liveBindings = await api.loadBindings(liveUsers, liveOrgs);
-          roles = { status: "fulfilled", value: await api.loadRoles(livePerms, liveBindings) };
-        } catch (reason) {
-          roles = { status: "rejected", reason };
+        const by = {} as Partial<Record<(typeof BASE_COLLECTIONS)[number], PromiseSettledResult<never>>>;
+        base.forEach((collection, index) => { by[collection] = results[index] as PromiseSettledResult<never>; });
+        const valueOf = <T,>(result: PromiseSettledResult<never> | undefined, fallback: T): T =>
+          result?.status === "fulfilled" ? (result.value as T) : fallback;
+        const snapshot = dataRef.current;
+        const liveOrgs = valueOf(by.orgs, snapshot.orgs);
+        const liveUsers = valueOf(by.users, snapshot.users);
+        const livePerms = valueOf(by.permissions, snapshot.permissions);
+        let roles: PromiseSettledResult<ConsoleData["roles"]> | undefined;
+        if (targets.includes("roles")) {
+          try {
+            const bindings = await api.loadBindings(liveUsers, liveOrgs);
+            roles = { status: "fulfilled", value: await api.loadRoles(livePerms, bindings) };
+          } catch (reason) {
+            roles = { status: "rejected", reason };
+          }
         }
         if (cancelled) return;
+        const overview = by.audit;
         setData((current) => ({
           ...current,
-          orgs: orgs.status === "fulfilled" ? orgs.value : current.orgs,
-          users: users.status === "fulfilled" ? users.value : current.users,
-          providers: providers.status === "fulfilled" ? providers.value : current.providers,
-          apps: apps.status === "fulfilled" ? apps.value : current.apps,
-          scimTokens: tokens.status === "fulfilled" ? tokens.value : current.scimTokens,
-          permissions: permissions.status === "fulfilled" ? permissions.value : current.permissions,
-          roles: roles.status === "fulfilled" ? roles.value : current.roles,
+          ...(by.orgs?.status === "fulfilled" ? { orgs: by.orgs.value as ConsoleData["orgs"] } : {}),
+          ...(by.users?.status === "fulfilled" ? { users: by.users.value as ConsoleData["users"] } : {}),
+          ...(by.providers?.status === "fulfilled" ? { providers: by.providers.value as ConsoleData["providers"] } : {}),
+          ...(by.apps?.status === "fulfilled" ? { apps: by.apps.value as ConsoleData["apps"] } : {}),
+          ...(by.scimTokens?.status === "fulfilled" ? { scimTokens: by.scimTokens.value as ConsoleData["scimTokens"] } : {}),
+          ...(by.permissions?.status === "fulfilled" ? { permissions: by.permissions.value as ConsoleData["permissions"] } : {}),
+          ...(roles?.status === "fulfilled" ? { roles: roles.value } : {}),
           tenant: { ...current.tenant, key: readConnection().tenant },
-          audit: overview.status === "fulfilled"
-            ? [
-                ...current.audit.slice(0, 1),
-                ...overview.value.trends.slice(-2).map((trend, index) => ({
-                  id: `trend-${index}`, at: trend.date, event: "审计事件汇总", actor: "—", ip: "—", result: "success" as const,
-                })),
-              ]
-            : current.audit,
+          ...(overview?.status === "fulfilled" ? {
+            audit: [
+              ...current.audit.slice(0, 1),
+              ...(overview.value as { trends: { date: string }[] }).trends.slice(-2).map((trend, index) => ({
+                id: `trend-${index}`, at: trend.date, event: "审计事件汇总", actor: "—", ip: "—", result: "success" as const,
+              })),
+            ],
+          } : {}),
         }));
-        // 判定收在 resolveOrigins：失败时保留上一次来源（首次即 demo），
-        // 绝不让演示数据冒充真实，也不把上一次真实数据误标成 demo。
-        setOrigins((current) => resolveOrigins(current, {
-          orgs, users, providers, scimTokens: tokens, permissions, roles, apps,
-        }));
-        const failed = [...results, roles].filter((result) => result.status === "rejected");
-        if (failed.length) {
-          const first = failed[0] as PromiseRejectedResult;
-          setError(toConsoleError(first.reason));
-        }
+        const loads: OriginLoadResults = {};
+        base.forEach((collection, index) => { (loads as unknown as Record<string, unknown>)[collection] = results[index]; });
+        if (roles) loads.roles = roles;
+        setOrigins((current) => resolveOrigins(current, loads));
+        setErrors((current) => ({ ...current, ...resolveLoadErrors(loads) }));
       })
-      .catch((reason) => { if (!cancelled) setError(toConsoleError(reason)); })
+      .catch((reason) => {
+        if (!cancelled) setErrors((current) => ({ ...current, audit: toConsoleError(reason, "CONSOLE_LOAD_FAILED") }));
+      })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [connected, attempt]);
@@ -218,10 +243,13 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     data, origins, page, setPage, scope, setScope,
     theme, toggleTheme: () => setTheme((current) => (current === "dark" ? "light" : "dark")),
     connected, connection, connect, disconnect, finishLogin,
-    loading, error, notice, notify, dismissNotice: () => setNotice(null), retry: () => setAttempt((value) => value + 1),
+    loading, errors, retryCollection: (collection) => {
+      retryOnlyRef.current = [collection];
+      setAttempt((value) => value + 1);
+    }, notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, finishLogin, loading, error, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, theme, connected, connection, connect, disconnect, finishLogin, loading, errors, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }
