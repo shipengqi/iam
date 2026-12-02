@@ -1,5 +1,6 @@
 # ECS 测试环境：所有业务镜像在服务器上从源码构建，Compose 常驻。
 # 由 deploy/ecs/deploy.sh 生成配置后使用；不要手工把密钥写进本文件。
+# 路径、域名、端口和网络均通过 test-env.env 注入，换服务器只改配置。
 
 x-logging: &default-logging
   driver: json-file
@@ -17,11 +18,11 @@ services:
     # 种子文件含随机管理员密码，由 root 读取；容器内不落盘、不写日志。
     user: "0:0"
     restart: unless-stopped
-    env_file: /opt/iam-dev/ecs-test/runtime.env
+    env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
     environment:
       IAM_SEED_FILE: /etc/iam/seed.dev.json
     volumes:
-      - /opt/iam-dev/config/seed.dev.json:/etc/iam/seed.dev.json:ro
+      - ${IAM_ECS_SEED_FILE:-/opt/iam-dev/config/seed.dev.json}:/etc/iam/seed.dev.json:ro
     networks: [iam-dev]
     logging: *default-logging
 
@@ -34,11 +35,11 @@ services:
     # 管理端同样读取种子文件以补全引导数据；凭据由 root 读取，不落日志。
     user: "0:0"
     restart: unless-stopped
-    env_file: /opt/iam-dev/ecs-test/runtime.env
+    env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
     environment:
       IAM_SEED_FILE: /etc/iam/seed.dev.json
     volumes:
-      - /opt/iam-dev/config/seed.dev.json:/etc/iam/seed.dev.json:ro
+      - ${IAM_ECS_SEED_FILE:-/opt/iam-dev/config/seed.dev.json}:/etc/iam/seed.dev.json:ro
     networks: [iam-dev]
     logging: *default-logging
 
@@ -49,7 +50,7 @@ services:
     image: iam-test-worker:local
     container_name: iam-test-worker
     restart: unless-stopped
-    env_file: /opt/iam-dev/ecs-test/runtime.env
+    env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
     networks: [iam-dev]
     logging: *default-logging
 
@@ -60,12 +61,7 @@ services:
     image: iam-test-pages:local
     container_name: iam-test-pages
     restart: unless-stopped
-    environment:
-      AUTH_UPSTREAM: http://auth-service:8080
-      EXTERNAL_SCHEME: https
-      PAGES_TENANT_ID: t-bootstrap
-      PAGES_ISSUER: https://iam.47.114.47.216.sslip.io
-      PAGES_CLIENT_ID: pages-web
+    env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/frontend.env
     networks: [iam-dev]
     logging: *default-logging
 
@@ -76,15 +72,7 @@ services:
     image: iam-test-console:local
     container_name: iam-test-console
     restart: unless-stopped
-    environment:
-      AUTH_UPSTREAM: http://auth-service:8080
-      ADMIN_UPSTREAM: http://admin-apiserver:8081
-      EXTERNAL_SCHEME: https
-      CONSOLE_LOGIN_BASE: https://iam.47.114.47.216.sslip.io
-      CONSOLE_AUTH_BASE: https://iam.47.114.47.216.sslip.io
-      CONSOLE_ADMIN_BASE: ""
-      CONSOLE_TENANT: t-bootstrap
-      CONSOLE_CLIENT_ID: console
+    env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/frontend.env
     networks: [iam-dev]
     logging: *default-logging
 
@@ -98,12 +86,12 @@ services:
       - pages
       - console
     ports:
-      - "443:443"
+      - "${IAM_ECS_HTTPS_PORT:-443}:443"
     volumes:
-      - /opt/iam-dev/ecs-test/nginx.conf:/etc/nginx/nginx.conf:ro
-      - /opt/iam-dev/ecs-test/certs:/etc/nginx/certs:ro
-      - /opt/iam-dev/ecs-test/pages.json:/etc/nginx/config/pages.json:ro
-      - /opt/iam-dev/ecs-test/console.json:/etc/nginx/config/console.json:ro
+      - ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/certs:/etc/nginx/certs:ro
+      - ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/pages.json:/etc/nginx/config/pages.json:ro
+      - ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/console.json:/etc/nginx/config/console.json:ro
     networks: [iam-dev]
     healthcheck:
       test: ["CMD", "wget", "--no-check-certificate", "-q", "-O", "-", "https://127.0.0.1/healthz"]
@@ -115,5 +103,5 @@ services:
 
 networks:
   iam-dev:
-    name: iam-dev_default
+    name: ${IAM_ECS_NETWORK:-iam-dev_default}
     external: true
