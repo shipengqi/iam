@@ -272,46 +272,20 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		response.Fail(w, err) // 400 缺租户 / 403 关闭 SSO 或跨区 / 503 无法确认，均不可降级
 		return
 	}
-	var in struct {
-		Identifier    string        `json:"identifier"`
-		Password      string        `json:"password"`
-		CaptchaID     string        `json:"captcha_id,omitempty"`
-		CaptchaMode   string        `json:"captcha_mode,omitempty"`
-		CaptchaAns    string        `json:"captcha_answer,omitempty"`
-		CaptchaX      int           `json:"captcha_x,omitempty"`
-		CaptchaY      int           `json:"captcha_y,omitempty"`
-		Authorization *authzBinding `json:"authorization,omitempty"`
-	}
+	var in passwordLoginInput
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), ticket.TenantID())
+	flow := passwordLogin{
+		auth: r.auth, auditor: r.auditor, iss: r.sessionIss,
+		issuer: r.issuer, secure: r.cookieSecure(req),
+	}
 	// 验证码字段与 /api/v1/auth/login 完全对齐：风控阈值命中后 usecase 在密码
 	// 比对之前强制校验，SSO 入口若丢弃这些字段会形成永久登录死锁。
-	result, err := r.auth.Login(ctx, usecase.LoginInput{
-		Identifier: in.Identifier, Password: in.Password,
-		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
-		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
-		Authorization: in.Authorization.toBinding(),
-	})
-	if err != nil {
-		if auditErr := recordLoginAudit(ctx, r.auditor, "", in.Identifier, "failure", req,
-			map[string]any{"reason": apiErrorCode(err)}); auditErr != nil {
-			response.Fail(w, auditErr)
-			return
-		}
-		// 含 needs_mfa / 受限绑定：401 + mfa_token 原样上抛，登录到此中止。
-		response.Fail(w, err)
-		return
-	}
-	if err := recordLoginAudit(ctx, r.auditor, result.User.ID, "", "success", req, nil); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	// 认证已完成：SSO 开启 → 可复用会话；关闭 → 只服务本次授权的一次性事务。
-	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), result.Context,
-		in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
+	// 含 needs_mfa / 受限绑定时返回 401 + mfa_token，登录到此中止。
+	_, delivery, err := flow.Run(ctx, ticket.TenantID(), req, in)
 	if err != nil {
 		response.Fail(w, err)
 		return
