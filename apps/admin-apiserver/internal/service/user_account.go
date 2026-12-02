@@ -1,0 +1,139 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
+)
+
+// AccountChange describes one User Account write. Apply owns the whole
+// sequence between loading the account and observing the result; callers only
+// say what changes and which domain facts follow the write.
+type AccountChange struct {
+	// Action is the domain Audit Event action for this write.
+	Action string
+	// Revoke is the account-scope invalidation reason. Empty means no revocation.
+	Revoke platformcred.Reason
+	// Event is the UserChanged event action. Empty means no event.
+	Event string
+	// Prepare validates and applies the intended edit to the loaded account.
+	// Returning true means a no-op: no write, no event, no version bump.
+	Prepare func(context.Context, *domain.User) (bool, error)
+	// AfterWrite runs after the write has been committed. Its failure is
+	// reported as unavailable because the write cannot be rolled back.
+	AfterWrite func(context.Context, *domain.User) error
+}
+
+// UserAccount is the write module for a shared User Account. Every mutating
+// path crosses this one interface, so revocation, versioning, auditing and
+// event publication keep the same order no matter which endpoint called it.
+type UserAccount struct {
+	repo       repository.UserRepository
+	revocation platformcred.SubjectRevocation
+	publisher  EventPublisher
+	reporter   EventReporter
+	clearer    LockoutClearer
+}
+
+func NewUserAccount(repo repository.UserRepository) *UserAccount {
+	return &UserAccount{repo: repo, reporter: SlogEventReporter{}}
+}
+
+// 这些注入点是 UserAccount 自身的 seam：调用方与测试都穿过它，不绕进 UserService。
+func (a *UserAccount) SetRevocation(r platformcred.SubjectRevocation) { a.revocation = r }
+func (a *UserAccount) SetEventPublisher(p EventPublisher)             { a.publisher = p }
+func (a *UserAccount) SetEventReporter(r EventReporter)               { a.reporter = r }
+func (a *UserAccount) SetLockoutClearer(c LockoutClearer)             { a.clearer = c }
+
+// Apply loads, optionally revokes, edits, commits and reports one change.
+// A failed revocation leaves the account untouched; a failed post-commit side
+// effect cannot undo the write and is reported as unavailable instead.
+func (a *UserAccount) Apply(ctx context.Context, id string, change AccountChange) (*domain.User, error) {
+	u, err := a.repo.GetByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if change.Prepare != nil {
+		unchanged, err := change.Prepare(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		if unchanged {
+			return u, nil
+		}
+	}
+	if change.Revoke != "" {
+		if err := a.Revoke(ctx, u, change.Revoke); err != nil {
+			return nil, err
+		}
+	}
+	u.UpdatedAt = time.Now().UTC()
+	// The Audit Event action crosses the repository seam with the caller's
+	// intent, so the persisted action names this change, not the write method.
+	if err := a.repo.Update(uow.WithAction(ctx, change.Action), u); err != nil {
+		return nil, err
+	}
+	a.publish(ctx, u, change.Event)
+	if change.AfterWrite != nil {
+		if err := change.AfterWrite(ctx, u); err != nil {
+			var apiErr *response.APIError
+			if errors.As(err, &apiErr) {
+				return nil, err
+			}
+			return nil, response.NewAPIError(response.CodeStateUnavailable, "user account side effect failed", nil)
+		}
+	}
+	return u, nil
+}
+
+// Remove owns the account-deletion lifecycle: revoke, soft-delete, publish.
+func (a *UserAccount) Remove(ctx context.Context, id string) error {
+	u, err := a.repo.GetByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return err
+	}
+	if err := a.Revoke(ctx, u, platformcred.ReasonDeleted); err != nil {
+		return err
+	}
+	if err := a.repo.Delete(uow.WithAction(ctx, "user.delete"), id); err != nil {
+		return err
+	}
+	a.publish(ctx, u, "deleted")
+	return nil
+}
+
+// Revoke is the single declaration point for account-scope invalidation.
+// LogoutAll uses it without a write; the mutation paths call it via Apply.
+func (a *UserAccount) Revoke(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
+	if a.revocation == nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
+	}
+	return a.revocation.Revoke(ctx, platformcred.Scope{
+		TenantID: u.TenantID, UserID: u.ID, Target: platformcred.TargetAccount, Reason: reason,
+	})
+}
+
+func (a *UserAccount) publish(ctx context.Context, u *domain.User, action string) {
+	if action == "" || a.publisher == nil {
+		return
+	}
+	if err := a.publisher.PublishUserChanged(ctx, u.TenantID, u.ID, action); err != nil {
+		reporter := a.reporter
+		if reporter == nil {
+			reporter = SlogEventReporter{}
+		}
+		reporter.Degraded(ctx, u.TenantID, u.ID, action, err)
+	}
+}
