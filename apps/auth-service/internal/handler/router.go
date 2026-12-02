@@ -228,59 +228,31 @@ func (r *Router) login(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	var in struct {
-		Identifier    string        `json:"identifier"`
-		Password      string        `json:"password"`
-		CaptchaID     string        `json:"captcha_id,omitempty"`
-		CaptchaMode   string        `json:"captcha_mode,omitempty"`
-		CaptchaAns    string        `json:"captcha_answer,omitempty"`
-		CaptchaX      int           `json:"captcha_x,omitempty"`
-		CaptchaY      int           `json:"captcha_y,omitempty"`
-		Authorization *authzBinding `json:"authorization,omitempty"`
-	}
+	var in passwordLoginInput
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
-	result, err := r.auth.Login(ctx, usecase.LoginInput{
-		Identifier: in.Identifier, Password: in.Password,
-		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
-		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
-		Authorization: in.Authorization.toBinding(),
-	})
+	tenantID, _ := domain.TenantIDFromContext(ctx)
+	flow := passwordLogin{
+		auth: r.auth, auditor: r.auditor, iss: r.sessionIss,
+		issuer: r.issuer, secure: r.cookieSecure(req),
+	}
+	result, delivery, err := flow.Run(ctx, tenantID, req, in)
 	if err != nil {
-		// 审计记录失败时不能把「未知是否留下关键事实」的成功返回给调用方。
-		if auditErr := r.auditLogin(ctx, "", in.Identifier, "failure", req,
-			map[string]any{"reason": apiErrorCode(err)}); auditErr != nil {
-			response.Fail(w, auditErr)
-			return
-		}
 		response.Fail(w, err)
 		return
 	}
-	// 审计事实先于凭据交付落库；actor 只取权威主体，不采用请求自报身份。
-	if err := r.auditLogin(ctx, result.User.ID, "", "success", req, nil); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	// 认证已完成：交付凭据。SSO 开启 → 会话；关闭 → 只服务本次授权的事务。
 	// 未接签发器（旧装配）时保持「只返回 user_id」的历史行为。
-	if r.sessionIss != nil {
-		tenantID, _ := domain.TenantIDFromContext(ctx)
-		delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, result.Context,
-			in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
-		if err != nil {
-			response.Fail(w, err)
-			return
-		}
-		writeLoginDelivery(w, delivery, nil)
+	if r.sessionIss == nil {
+		// 不返回密码哈希。
+		response.OK(w, map[string]any{
+			"user_id":      result.User.ID,
+			"needs_rehash": result.NeedsRehash,
+		})
 		return
 	}
-	// 不返回密码哈希。
-	response.OK(w, map[string]any{
-		"user_id":      result.User.ID,
-		"needs_rehash": result.NeedsRehash,
-	})
+	writeLoginDelivery(w, delivery, nil)
 }
 
 func (r *Router) register(c *gin.Context) {

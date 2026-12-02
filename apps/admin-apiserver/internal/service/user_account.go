@@ -25,9 +25,23 @@ type AccountChange struct {
 	// Prepare validates and applies the intended edit to the loaded account.
 	// Returning true means a no-op: no write, no event, no version bump.
 	Prepare func(context.Context, *domain.User) (bool, error)
+	// RevokeFor picks the invalidation reason after Prepare has established
+	// which credential-bearing fields actually changed. It is used when one
+	// write carries more than one kind of change.
+	RevokeFor func(*domain.User) platformcred.Reason
+	// WithinTx runs inside the same repository transaction as the write. Use
+	// it for dependent rows that must not survive a failed account write.
+	WithinTx func(context.Context) error
 	// AfterWrite runs after the write has been committed. Its failure is
 	// reported as unavailable because the write cannot be rolled back.
 	AfterWrite func(context.Context, *domain.User) error
+}
+
+// TransactionRunner lets a compound write span the account row and its
+// dependent rows. The production adapter is db.Store.Within; without it the
+// module still runs against in-memory repositories in unit tests.
+type TransactionRunner interface {
+	Within(ctx context.Context, fn func(context.Context) error) error
 }
 
 // UserAccount is the write module for a shared User Account. Every mutating
@@ -39,6 +53,7 @@ type UserAccount struct {
 	publisher  EventPublisher
 	reporter   EventReporter
 	clearer    LockoutClearer
+	tx         TransactionRunner
 }
 
 func NewUserAccount(repo repository.UserRepository) *UserAccount {
@@ -50,6 +65,7 @@ func (a *UserAccount) SetRevocation(r platformcred.SubjectRevocation) { a.revoca
 func (a *UserAccount) SetEventPublisher(p EventPublisher)             { a.publisher = p }
 func (a *UserAccount) SetEventReporter(r EventReporter)               { a.reporter = r }
 func (a *UserAccount) SetLockoutClearer(c LockoutClearer)             { a.clearer = c }
+func (a *UserAccount) SetTransaction(r TransactionRunner)            { a.tx = r }
 
 // Apply loads, optionally revokes, edits, commits and reports one change.
 // A failed revocation leaves the account untouched; a failed post-commit side
@@ -71,15 +87,28 @@ func (a *UserAccount) Apply(ctx context.Context, id string, change AccountChange
 			return u, nil
 		}
 	}
-	if change.Revoke != "" {
-		if err := a.Revoke(ctx, u, change.Revoke); err != nil {
+	reason := change.Revoke
+	if reason == "" && change.RevokeFor != nil {
+		reason = change.RevokeFor(u)
+	}
+	if reason != "" {
+		if err := a.Revoke(ctx, u, reason); err != nil {
 			return nil, err
 		}
 	}
 	u.UpdatedAt = time.Now().UTC()
 	// The Audit Event action crosses the repository seam with the caller's
 	// intent, so the persisted action names this change, not the write method.
-	if err := a.repo.Update(uow.WithAction(ctx, change.Action), u); err != nil {
+	commit := func(txctx context.Context) error {
+		if err := a.repo.Update(uow.WithAction(txctx, change.Action), u); err != nil {
+			return err
+		}
+		if change.WithinTx != nil {
+			return change.WithinTx(txctx)
+		}
+		return nil
+	}
+	if err := a.commit(ctx, commit); err != nil {
 		return nil, err
 	}
 	a.publish(ctx, u, change.Event)
@@ -95,8 +124,24 @@ func (a *UserAccount) Apply(ctx context.Context, id string, change AccountChange
 	return u, nil
 }
 
+// commit runs a write with its dependent rows inside one transaction when a
+// runner is configured. GORM reuses the active transaction through savepoints,
+// so repositories opening their own UoW still join this transaction.
+func (a *UserAccount) commit(ctx context.Context, fn func(context.Context) error) error {
+	if a.tx == nil {
+		return fn(ctx)
+	}
+	return a.tx.Within(ctx, fn)
+}
+
 // Remove owns the account-deletion lifecycle: revoke, soft-delete, publish.
 func (a *UserAccount) Remove(ctx context.Context, id string) error {
+	return a.RemoveWith(ctx, id, nil)
+}
+
+// RemoveWith also commits dependent-row cleanup with the soft delete. A
+// failed cleanup no longer leaves an orphan row behind a successful delete.
+func (a *UserAccount) RemoveWith(ctx context.Context, id string, withinTx func(context.Context) error) error {
 	u, err := a.repo.GetByID(ctx, id)
 	if errors.Is(err, repository.ErrNotFound) {
 		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
@@ -107,7 +152,16 @@ func (a *UserAccount) Remove(ctx context.Context, id string) error {
 	if err := a.Revoke(ctx, u, platformcred.ReasonDeleted); err != nil {
 		return err
 	}
-	if err := a.repo.Delete(uow.WithAction(ctx, "user.delete"), id); err != nil {
+	commit := func(txctx context.Context) error {
+		if err := a.repo.Delete(uow.WithAction(txctx, "user.delete"), id); err != nil {
+			return err
+		}
+		if withinTx != nil {
+			return withinTx(txctx)
+		}
+		return nil
+	}
+	if err := a.commit(ctx, commit); err != nil {
 		return err
 	}
 	a.publish(ctx, u, "deleted")

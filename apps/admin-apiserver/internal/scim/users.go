@@ -1,6 +1,7 @@
 package scim
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -297,12 +298,6 @@ func (r *Router) putUser(c *gin.Context) {
 		scimError(c, http.StatusBadRequest, "invalidValue", "userName is required")
 		return
 	}
-	if username != existing.Username {
-		if _, err := r.users.SetUsername(c.Request.Context(), id, username); err != nil {
-			apiError(c, err)
-			return
-		}
-	}
 	displayName := strings.TrimSpace(in.DisplayName)
 	if displayName == "" && in.Name != nil {
 		displayName = strings.TrimSpace(in.Name.Formatted)
@@ -310,67 +305,30 @@ func (r *Router) putUser(c *gin.Context) {
 	// PUT 为整体替换：缺失的可空 Core 属性按空值清空。
 	avatarURL, title, userType := in.ProfileURL, in.Title, in.UserType
 	language, locale, timezone := in.PreferredLanguage, in.Locale, in.Timezone
-	if _, err := r.users.Update(c.Request.Context(), id, service.UserUpdateInput{
+	email := firstValue(in.Emails)
+	phone := firstValue(in.PhoneNumbers)
+	status := domain.AccountSuspended
+	if in.Active {
+		status = domain.AccountActive
+	}
+	replace := service.UserReplaceInput{
+		Username: &username, Email: &email, Phone: &phone,
 		DisplayName: &displayName, AvatarURL: &avatarURL, Title: &title, UserType: &userType,
 		PreferredLanguage: &language, Locale: &locale, Timezone: &timezone,
-	}); err != nil {
-		apiError(c, err)
-		return
-	}
-	email := firstValue(in.Emails)
-	if email != existing.Email {
-		if err := r.setUserEmail(c, id, email); err != nil {
-			apiError(c, err)
-			return
-		}
-	}
-	phone := firstValue(in.PhoneNumbers)
-	if phone != existing.Phone {
-		if err := r.setUserPhone(c, id, phone); err != nil {
-			apiError(c, err)
-			return
-		}
-	}
-	if in.Active != existing.CanAuthenticate() {
-		status := domain.AccountSuspended
-		if in.Active {
-			status = domain.AccountActive
-		}
-		if _, err := r.users.SetStatus(c.Request.Context(), id, status); err != nil {
-			apiError(c, err)
-			return
-		}
+		Status: &status, Force: true,
+		WithinTx: func(ctx context.Context) error {
+			ext.ExternalID = externalID
+			return r.userExts.Save(ctx, ext)
+		},
 	}
 	if in.Password != "" {
-		if err := r.users.ResetPassword(c.Request.Context(), id, in.Password); err != nil {
-			apiError(c, err)
-			return
-		}
+		replace.Password = &in.Password
 	}
-	ext.ExternalID = externalID
-	if err := r.userExts.Save(c.Request.Context(), ext); err != nil {
+	if _, err := r.users.Replace(c.Request.Context(), id, replace); err != nil {
 		apiError(c, err)
 		return
 	}
 	r.getUser(c)
-}
-
-func (r *Router) setUserEmail(c *gin.Context, id, email string) error {
-	if email == "" {
-		_, err := r.users.ClearEmail(c.Request.Context(), id)
-		return err
-	}
-	_, err := r.users.BindEmail(c.Request.Context(), id, email)
-	return err
-}
-
-func (r *Router) setUserPhone(c *gin.Context, id, phone string) error {
-	if phone == "" {
-		_, err := r.users.ClearPhone(c.Request.Context(), id)
-		return err
-	}
-	_, err := r.users.BindPhone(c.Request.Context(), id, phone)
-	return err
 }
 
 func (r *Router) patchUser(c *gin.Context) {
@@ -387,6 +345,9 @@ func (r *Router) patchUser(c *gin.Context) {
 	if !decode(c, &in) {
 		return
 	}
+	replace := service.UserReplaceInput{Force: true}
+	var ext *domain.SCIMUserExt
+	var extChanged bool
 	for _, op := range in.Operations {
 		if !validPatchOp(op.Op) {
 			scimError(c, http.StatusBadRequest, "invalidValue", "unsupported patch op: "+op.Op)
@@ -399,19 +360,21 @@ func (r *Router) patchUser(c *gin.Context) {
 				return
 			}
 			for key, value := range fields {
-				if !r.applyUserPatch(c, id, patchOperation{Op: op.Op, Path: key, Value: value}) {
+				if !r.applyUserPatch(c, id, &replace, &ext, &extChanged, patchOperation{Op: op.Op, Path: key, Value: value}) {
 					return
 				}
 			}
 			continue
 		}
-		if !r.applyUserPatch(c, id, op) {
+		if !r.applyUserPatch(c, id, &replace, &ext, &extChanged, op) {
 			return
 		}
 	}
-	// PATCH 里 externalId 等扩展属性不经过 UserService，不能被上面的写操作
-	// 自动递增版本；统一在这里 bump 一次 users.version，保证任何 PATCH 都推进 ETag。
-	if _, err := r.users.Touch(c.Request.Context(), id); err != nil {
+	if extChanged {
+		replace.WithinTx = func(ctx context.Context) error { return r.userExts.Save(ctx, ext) }
+	}
+	// 一个 PATCH 只提交一次：Core 字段、扩展行、版本与审计在同一事务内完成。
+	if _, err := r.users.Replace(c.Request.Context(), id, replace); err != nil {
 		apiError(c, err)
 		return
 	}
@@ -426,7 +389,9 @@ func validPatchOp(op string) bool {
 	return false
 }
 
-func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bool {
+// applyUserPatch 只把一次 PATCH 操作折叠进待提交的 UserReplaceInput，
+// 不自行写库。所有操作收集完毕后由 Replace 一次提交。
+func (r *Router) applyUserPatch(c *gin.Context, id string, replace *service.UserReplaceInput, ext **domain.SCIMUserExt, extChanged *bool, op patchOperation) bool {
 	path := normalizeAttr(op.Path)
 	remove := strings.EqualFold(op.Op, "remove")
 	switch path {
@@ -435,10 +400,7 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 		if !remove && boolValue(op.Value) {
 			status = domain.AccountActive
 		}
-		if _, err := r.users.SetStatus(c.Request.Context(), id, status); err != nil {
-			apiError(c, err)
-			return false
-		}
+		replace.Status = &status
 	case "password":
 		if remove {
 			scimError(c, http.StatusBadRequest, "mutability", "password cannot be removed")
@@ -450,20 +412,14 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 			return false
 		}
 		// SCIM 供应接口为管理通道，改密不校验旧密码。
-		if err := r.users.ResetPassword(c.Request.Context(), id, password); err != nil {
-			apiError(c, err)
-			return false
-		}
+		replace.Password = &password
 	case "displayname", "nickname", "name.formatted", "name.familyname", "name.givenname":
 		text, ok := op.Value.(string)
 		if !ok {
 			scimError(c, http.StatusBadRequest, "invalidValue", path+" must be a string")
 			return false
 		}
-		if _, err := r.users.Update(c.Request.Context(), id, service.UserUpdateInput{DisplayName: &text}); err != nil {
-			apiError(c, err)
-			return false
-		}
+		replace.DisplayName = &text
 	case "emails", "emails.value":
 		value := ""
 		if !remove {
@@ -473,10 +429,7 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 				return false
 			}
 		}
-		if err := r.setUserEmail(c, id, value); err != nil {
-			apiError(c, err)
-			return false
-		}
+		replace.Email = &value
 	case "phonenumbers", "phonenumbers.value":
 		value := ""
 		if !remove {
@@ -486,10 +439,7 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 				return false
 			}
 		}
-		if err := r.setUserPhone(c, id, value); err != nil {
-			apiError(c, err)
-			return false
-		}
+		replace.Phone = &value
 	case "profileurl", "title", "usertype", "preferredlanguage", "locale", "timezone":
 		value := ""
 		if !remove {
@@ -500,24 +450,19 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 				}
 			}
 		}
-		var update service.UserUpdateInput
 		switch path {
 		case "profileurl":
-			update.AvatarURL = &value
+			replace.AvatarURL = &value
 		case "title":
-			update.Title = &value
+			replace.Title = &value
 		case "usertype":
-			update.UserType = &value
+			replace.UserType = &value
 		case "preferredlanguage":
-			update.PreferredLanguage = &value
+			replace.PreferredLanguage = &value
 		case "locale":
-			update.Locale = &value
+			replace.Locale = &value
 		case "timezone":
-			update.Timezone = &value
-		}
-		if _, err := r.users.Update(c.Request.Context(), id, update); err != nil {
-			apiError(c, err)
-			return false
+			replace.Timezone = &value
 		}
 	case "externalid":
 		var externalID *string
@@ -537,16 +482,13 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 			}
 			externalID = externalPtr(value)
 		}
-		ext, err := r.loadUserExt(c, id)
+		loaded, err := r.loadUserExt(c, id)
 		if err != nil {
 			apiError(c, err)
 			return false
 		}
-		ext.ExternalID = externalID
-		if err := r.userExts.Save(c.Request.Context(), ext); err != nil {
-			apiError(c, err)
-			return false
-		}
+		loaded.ExternalID = externalID
+		*ext, *extChanged = loaded, true
 	case "username":
 		if remove {
 			scimError(c, http.StatusBadRequest, "mutability", "userName cannot be removed")
@@ -557,10 +499,7 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, op patchOperation) bo
 			scimError(c, http.StatusBadRequest, "invalidValue", "userName must be a non-empty string")
 			return false
 		}
-		if _, err := r.users.SetUsername(c.Request.Context(), id, username); err != nil {
-			apiError(c, err)
-			return false
-		}
+		replace.Username = &username
 	default:
 		scimError(c, http.StatusBadRequest, "invalidPath", "unsupported patch path: "+op.Path)
 		return false
@@ -592,10 +531,11 @@ func (r *Router) deleteUser(c *gin.Context) {
 	if !checkIfMatch(c, u.Version) {
 		return
 	}
-	if err := r.users.Delete(c.Request.Context(), id); err != nil {
+	if err := r.users.DeleteWith(c.Request.Context(), id, func(ctx context.Context) error {
+		return r.userExts.Delete(ctx, id)
+	}); err != nil {
 		apiError(c, err)
 		return
 	}
-	_ = r.userExts.Delete(c.Request.Context(), id)
 	c.Status(http.StatusNoContent)
 }

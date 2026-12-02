@@ -274,12 +274,14 @@ func (s *Service) resolveUser(ctx context.Context, tenantID, providerKey, provid
 }
 
 func validateLinkPrincipal(p LinkPrincipal) error {
-	if p.UserID == "" || p.CredentialVersion <= 0 || len(p.Methods) == 0 ||
-		p.AuthTime.IsZero() || time.Since(p.AuthTime) > fedbinding.MaxAuthAge ||
-		p.AuthTime.After(time.Now().Add(time.Minute)) {
+	if p.UserID == "" {
 		return fedbinding.ErrReauthenticationRequired
 	}
-	return nil
+	// 自助绑定始终要求近期真实认证；证据判定与 Bind/Unbind 共用同一模块。
+	return fedbinding.RequireRecentAuth(fedbinding.Evidence{
+		CredentialVersion: p.CredentialVersion, AuthTime: p.AuthTime,
+		Methods: p.Methods, RequireRecentAuth: true,
+	})
 }
 
 // BeginLink 启动自助绑定：先由服务端解析已验证的本地会话，再把该主体快照

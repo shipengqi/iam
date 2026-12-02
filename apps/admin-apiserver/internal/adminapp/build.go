@@ -33,6 +33,15 @@ type AuthClient interface {
 	ClearLockout(context.Context, *authpb.ClearLockoutRequest, ...grpc.CallOption) (*authpb.ClearLockoutResponse, error)
 }
 
+// storeTransaction is the production adapter for compound account writes.
+// db.Store reuses an active transaction through GORM savepoints, so a
+// repository opening its own UoW still joins the caller's transaction.
+type storeTransaction struct{ store *db.Store }
+
+func (t storeTransaction) Within(ctx context.Context, fn func(context.Context) error) error {
+	return t.store.Within(ctx, nil, fn)
+}
+
 // Infra is owned by the caller; Build wires on top of it and never closes it.
 type Infra struct {
 	Store      *db.Store
@@ -68,6 +77,7 @@ func Build(infra Infra) (*App, error) {
 	tenantSvc := service.NewTenantService(tenantRepo)
 	userSvc := service.NewUserService(userRepo, orgRepo)
 	userSvc.SetAssignmentScope(scopeResolver, memberRepo)
+	userSvc.SetTransaction(storeTransaction{store: store})
 	userSvc.SetRevocation(credentialrevocation.New(
 		admincred.NewGRPCSink(infra.AuthClient), nil, credentialrevocation.DefaultRevocationTTL))
 	userSvc.SetLockoutClearer(adminlockout.NewGRPCClearer(infra.AuthClient))

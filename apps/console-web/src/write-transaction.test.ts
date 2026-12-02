@@ -9,6 +9,7 @@ import { createMemoryEffects } from "./memory-effects.ts";
 import { createRecordingHttpPort, createRecordingLocalPort } from "./memory-write-ports.ts";
 import { demoData } from "./data.ts";
 import type { OneTimeCredential, WriteSpec } from "./write-ports.ts";
+import { tenantScope } from "./scope.ts";
 
 function codeError(code: string, message: string): Error & { code: string } {
   const error = new Error(message) as Error & { code: string };
@@ -31,7 +32,7 @@ function orgCreateSpec(refresh: "server" | "none" = "server"): WriteSpec {
 
 /** 代表 action 2：local-only 意图（fixture 显式声明 localOnly，与 ACTION_META 解耦）。 */
 function roleCreateSpec(): WriteSpec {
-  return { intent: "ROLE_CREATE", label: "创建角色", params: { name: "审计员", scope: "租户级" }, refresh: "none", localOnly: true };
+  return { intent: "ROLE_CREATE", label: "创建角色", params: { name: "审计员", scope: tenantScope }, refresh: "none", localOnly: true };
 }
 
 /** 代表 action 3：带一次性凭据（SCIM_TOKEN_CREATE）。 */
@@ -213,7 +214,7 @@ test("TestActionsRouteToPorts: 真实 action 按 localOnly 路由到正确端口
   const actions = createAdminActions({ write, data: demoData() });
 
   actions.addOrg({ name: "新部门", code: "new" });
-  actions.addRole("审计员", "租户级");
+  actions.addRole("审计员", tenantScope);
   actions.addScimToken("hr-sync");
 
   await new Promise((resolve) => setTimeout(resolve, 0));

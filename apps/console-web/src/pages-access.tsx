@@ -4,6 +4,7 @@ import { describeConsoleError } from "./console-error.ts";
 import { useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useConsole } from "./store";
+import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "./scope.ts";
 
 export function RolesPage() {
   const { data, origins, scope, setScope, loading, errors, retryCollection, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
@@ -11,10 +12,10 @@ export function RolesPage() {
   const retry = () => { retryCollection("roles"); retryCollection("permissions"); };
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
-  const [newRole, setNewRole] = useState({ name: "", scope: "租户级" });
+  const [newRole, setNewRole] = useState<{ name: string; scope: RoleScope }>({ name: "", scope: tenantScope });
   const [addingMember, setAddingMember] = useState(false);
   const [member, setMember] = useState({ userId: "", orgId: "", inherit: true });
-  const roles = useMemo(() => (scope ? data.roles.filter((role) => role.scope === data.orgs.find((org) => org.id === scope)?.name) : data.roles), [data.roles, data.orgs, scope]);
+  const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
   const togglePermission = (code: string) => {
     if (!selected) return;
@@ -42,7 +43,7 @@ export function RolesPage() {
               <div className="row c4r head"><span>角色</span><span>作用域</span><span>成员</span><span>权限</span></div>
               {roles.map((role) => (
                 <div key={role.id} className={`row c4r clickable ${selected?.id === role.id ? "selected" : ""}`} onClick={() => setSelectedId(role.id)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedId(role.id); }}>
-                  <span>{role.name}</span><span className="subtle">{role.scope}</span><span className="mono">{role.members}</span><span className="mono">{role.permissions.length || "—"}</span>
+                  <span>{role.name}</span><span className="subtle">{scopeLabel(role.scope, data.orgs)}</span><span className="mono">{role.members}</span><span className="mono">{role.permissions.length || "—"}</span>
                 </div>
               ))}
             </>
@@ -93,12 +94,12 @@ export function RolesPage() {
             event.preventDefault();
             if (!newRole.name.trim()) return;
             addRole(newRole.name.trim(), newRole.scope);
-            setNewRole({ name: "", scope: "租户级" }); setCreating(false);
+            setNewRole({ name: "", scope: tenantScope }); setCreating(false);
           }}>
             <label className="full"><span>角色名称</span><input value={newRole.name} onChange={(event) => setNewRole({ ...newRole, name: event.target.value })} autoFocus /></label>
-            <label className="full"><span>作用域</span><select value={newRole.scope} onChange={(event) => setNewRole({ ...newRole, scope: event.target.value })}>
-              <option value="租户级">租户级</option>
-              {data.orgs.map((org) => <option key={org.id} value={org.name}>{org.name}</option>)}
+            <label className="full" title="组织身份由成员绑定决定，角色定义只声明作用范围类型"><span>作用域</span><select value={selectionValue(newRole.scope)} onChange={(event) => setNewRole({ ...newRole, scope: scopeFromSelection(event.target.value) })}>
+              <option value="tenant">租户级</option>
+              <option value="organization">组织级</option>
             </select></label>
           </form>
         </Modal>

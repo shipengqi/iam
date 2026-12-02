@@ -1,0 +1,154 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+)
+
+type countingRepo struct {
+	*repository.MemoryUserRepository
+	writes int
+}
+
+func (r *countingRepo) Update(ctx context.Context, u *domain.User) error {
+	r.writes++
+	return r.MemoryUserRepository.Update(ctx, u)
+}
+
+func (r *countingRepo) Delete(ctx context.Context, id string) error {
+	r.writes++
+	return r.MemoryUserRepository.Delete(ctx, id)
+}
+
+type reasonCapture struct {
+	*platformcred.MemorySink
+	reasons []platformcred.Reason
+}
+
+func (c *reasonCapture) BumpCredentialVersion(_ context.Context, scope platformcred.Scope) error {
+	c.reasons = append(c.reasons, scope.Reason)
+	return nil
+}
+
+func newReasonCapture() *reasonCapture {
+	return &reasonCapture{MemorySink: platformcred.NewMemorySink()}
+}
+
+type recordingTx struct {
+	calls []string
+	fail  bool
+}
+
+func (t *recordingTx) Within(_ context.Context, fn func(context.Context) error) error {
+	t.calls = append(t.calls, "begin")
+	if err := fn(context.Background()); err != nil {
+		t.calls = append(t.calls, "rollback")
+		return err
+	}
+	t.calls = append(t.calls, "commit")
+	return nil
+}
+
+func newReplaceService(t *testing.T) (*service.UserService, *countingRepo, *reasonCapture, *capturingPublisher) {
+	t.Helper()
+	repo := &countingRepo{MemoryUserRepository: repository.NewMemoryUserRepository()}
+	u := &domain.User{
+		ID: "u_1", TenantID: "t_1", Username: "old", Email: "old@example.com",
+		Phone: "13800000001", Status: domain.AccountActive, CredentialVersion: 1, Version: 1,
+	}
+	if err := repo.Create(userCtx(), u); err != nil {
+		t.Fatal(err)
+	}
+	reasons := newReasonCapture()
+	publisher := &capturingPublisher{}
+	svc := service.NewUserService(repo, nil)
+	svc.SetRevocation(platformcred.New(reasons, platformcred.NewMemoryReporter(), time.Hour))
+	svc.SetEventPublisher(publisher)
+	return svc, repo, reasons, publisher
+}
+
+func strPtr(s string) *string { return &s }
+
+func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
+	svc, repo, reasons, publisher := newReplaceService(t)
+	tx := &recordingTx{}
+	svc.SetTransaction(tx)
+
+	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+		Username: strPtr("new"), Email: strPtr("new@example.com"),
+		Phone: strPtr("13800000002"), Status: strPtr(domain.AccountSuspended),
+		DisplayName: strPtr("新名字"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.writes != 1 {
+		t.Fatalf("writes = %d, want 1 compound write", repo.writes)
+	}
+	if len(publisher.actions) != 1 || publisher.actions[0] != "updated" {
+		t.Fatalf("published events = %v, want one 'updated'", publisher.actions)
+	}
+	if len(reasons.reasons) != 1 || reasons.reasons[0] != service.ReasonEmailChanged {
+		t.Fatalf("revocation reasons = %v, want one email_changed", reasons.reasons)
+	}
+	if got.Version != 2 {
+		t.Fatalf("version = %d, want one bump to 2", got.Version)
+	}
+	if want := []string{"begin", "commit"}; !reflect.DeepEqual(tx.calls, want) {
+		t.Fatalf("transaction calls = %v, want %v", tx.calls, want)
+	}
+	if got.Username != "new" || got.DisplayName != "新名字" || got.Status != domain.AccountSuspended {
+		t.Fatalf("compound change not fully applied: %+v", got)
+	}
+}
+
+func TestReplaceDependentRowFailurePropagates(t *testing.T) {
+	svc, repo, _, publisher := newReplaceService(t)
+	svc.SetTransaction(&recordingTx{})
+	failure := errors.New("extension row unavailable")
+	_, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+		DisplayName: strPtr("changed"),
+		WithinTx: func(context.Context) error { return failure },
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("err = %v, want the dependent-row failure", err)
+	}
+	if len(publisher.actions) != 0 {
+		t.Fatalf("published after a failed commit: %v", publisher.actions)
+	}
+	if repo.writes != 1 {
+		t.Fatalf("writes = %d, want the account write to have been attempted", repo.writes)
+	}
+	// The in-memory repository has no rollback; production rolls the account
+	// write back through db.Store.Within, which this module delegates to.
+}
+
+func TestDeleteWithCommitsCleanupWithAccount(t *testing.T) {
+	svc, repo, _, publisher := newReplaceService(t)
+	tx := &recordingTx{}
+	svc.SetTransaction(tx)
+	calls := []string{}
+	if err := svc.DeleteWith(userCtx(), "u_1", func(context.Context) error {
+		calls = append(calls, "cleanup")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"cleanup"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("dependent calls = %v, want %v", calls, want)
+	}
+	if repo.writes != 1 || len(publisher.actions) != 1 || publisher.actions[0] != "deleted" {
+		t.Fatalf("writes=%d events=%v", repo.writes, publisher.actions)
+	}
+	if want := []string{"begin", "commit"}; !reflect.DeepEqual(tx.calls, want) {
+		t.Fatalf("transaction calls = %v, want %v", tx.calls, want)
+	}
+}

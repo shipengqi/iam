@@ -8,6 +8,7 @@
 import type {
   AppItem, Branding, Permission, Policies, Provider, RoleBinding, Status, Webhook,
 } from "./data.ts";
+import type { RoleScope } from "./scope.ts";
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -33,7 +34,7 @@ export interface WriteParams {
   USER_PASSWORD_RESET: { id: string; newPassword: string };
   USER_FORCE_LOGOUT: { id: string };
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
-  ROLE_CREATE: { name: string; scope: string };
+  ROLE_CREATE: { name: string; scope: RoleScope };
   ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
   // orgId 是后端 BindingInput.org_id 的载体；orgName 仅用于本地视图展示。
   ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> & { orgId?: string } };

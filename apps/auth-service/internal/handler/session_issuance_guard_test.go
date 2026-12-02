@@ -78,7 +78,8 @@ func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
 // TestEverySessionIssueIsFollowedByCookieWrite 守护登录交付的两条合法形态：
 //
 //	(a) deliverLogin(...) + writeLoginDelivery(...)  —— 会话或一次性授权事务；
-//	(b) sessionIss.Issue(...) + issued.Write(...)    —— 只交付会话（补充认证）。
+//	(b) flow.Run(...) + writeLoginDelivery(...)      —— 账密入口经统一登录模块；
+//	(c) sessionIss.Issue(...) + issued.Write(...)    —— 只交付会话（补充认证）。
 //
 // 任一形态缺了后半步都会让「服务端已建立会话但浏览器没拿到 Cookie」，
 // 此前 Passkey 成功路径删掉 issued.Write 不会让任何现有测试变红。
@@ -110,10 +111,10 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 		if strings.Contains(rel, "federation/service.go") {
 			return nil
 		}
-		if !strings.Contains(text, "sessionIss") {
+		if !strings.Contains(text, "sessionIss") && !strings.Contains(text, "flow.Run(") {
 			return nil
 		}
-		usesDelivery := strings.Contains(text, "deliverLogin(")
+		usesDelivery := strings.Contains(text, "deliverLogin(") || strings.Contains(text, "flow.Run(")
 		usesIssue := strings.Contains(text, "sessionIss.Issue(")
 		if !usesDelivery && !usesIssue {
 			return nil
@@ -132,6 +133,16 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 	}
 	if len(checked) < 4 {
 		t.Fatalf("只检查到 %d 个登录交付入口，期望至少 4（router/oidc/mfa/webauthn）", len(checked))
+	}
+	// 账密入口只许穿过统一模块，不再各自重述认证→审计→交付顺序。
+	for _, name := range []string{"router.go", "oidc_handler.go"} {
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(src), "auth.Login(") {
+			offenders = append(offenders, name+": 账密入口绕过统一登录模块")
+		}
 	}
 	// federation 的 Issued 跨层返回：router 必须写 Cookie。
 	routerSrc, err := os.ReadFile("federation_router.go")

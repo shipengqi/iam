@@ -8,6 +8,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -46,6 +48,57 @@ func (b *authzBinding) toBinding() *authtxn.Binding {
 		CodeChallenge: b.CodeChallenge, CodeChallengeMethod: b.CodeChallengeMethod,
 		Resource: resource,
 	}
+}
+
+// passwordLoginInput 是两个账密入口共用的请求体形状。字段增删只发生在这里，
+// handler 只负责解码与写响应。
+type passwordLoginInput struct {
+	Identifier    string        `json:"identifier"`
+	Password      string        `json:"password"`
+	CaptchaID     string        `json:"captcha_id,omitempty"`
+	CaptchaMode   string        `json:"captcha_mode,omitempty"`
+	CaptchaAns    string        `json:"captcha_answer,omitempty"`
+	CaptchaX      int           `json:"captcha_x,omitempty"`
+	CaptchaY      int           `json:"captcha_y,omitempty"`
+	Authorization *authzBinding `json:"authorization,omitempty"`
+}
+
+// passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
+// 两个 HTTP 入口只在租户来源和响应写法上不同，不各自重述这条规则。
+type passwordLogin struct {
+	auth    *usecase.AuthUsecase
+	auditor *notify.Auditor
+	iss     *sessionissue.Issuer
+	issuer  string
+	secure  bool
+}
+
+// Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。
+// iss 为 nil 时保留旧装配的「只返回认证结果」行为，由 handler 决定响应形状。
+func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Request, in passwordLoginInput) (*usecase.LoginResult, loginDelivery, error) {
+	result, err := l.auth.Login(ctx, usecase.LoginInput{
+		Identifier: in.Identifier, Password: in.Password,
+		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
+		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+		Authorization: in.Authorization.toBinding(),
+	})
+	if err != nil {
+		// 审计失败时不能返回「未知是否留下关键事实」的成功。
+		if auditErr := recordLoginAudit(ctx, l.auditor, "", in.Identifier, "failure", req,
+			map[string]any{"reason": apiErrorCode(err)}); auditErr != nil {
+			return nil, loginDelivery{}, auditErr
+		}
+		return nil, loginDelivery{}, err
+	}
+	// actor 只取权威主体，不采用请求自报身份。
+	if err := recordLoginAudit(ctx, l.auditor, result.User.ID, "", "success", req, nil); err != nil {
+		return nil, loginDelivery{}, err
+	}
+	if l.iss == nil {
+		return result, loginDelivery{}, nil
+	}
+	delivery, err := deliverLogin(ctx, l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
+	return result, delivery, err
 }
 
 // loginDelivery 是一次登录交付的结果：会话 Cookie，或只服务本次授权的一次性事务。
