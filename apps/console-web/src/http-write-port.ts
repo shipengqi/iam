@@ -2,39 +2,26 @@
 // 领域规则（组织级联、成员数、路径、last_login 等）全部由服务端负责，
 // 客户端只负责把 spec 的参数映射成请求。
 
+import type { api } from "./api.ts";
 import type { HttpWritePort, WriteSpec } from "./write-ports.ts";
 
-/** 只声明 live 意图真正用到的 admin API 原语，避免 adapter 依赖整个 api 模块。 */
-export interface AdminHttpApi {
-  createOrg(input: { name: string; code: string; parentId?: string }): Promise<unknown>;
-  deleteOrg(id: string): Promise<unknown>;
-  createUser(input: { username: string; password: string; displayName: string; email?: string; orgIds?: string[] }): Promise<unknown>;
-  setUserStatus(id: string, status: string): Promise<unknown>;
-  deleteUser(id: string): Promise<unknown>;
-  setUserOrgs(id: string, orgIds: string[]): Promise<unknown>;
-  resetUserPassword(id: string, newPassword: string): Promise<unknown>;
-  logoutAll(id: string): Promise<unknown>;
-  createRole(input: { name: string; scope: string }): Promise<unknown>;
-  grantPermission(roleID: string, permissionID: string): Promise<unknown>;
-  createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }): Promise<unknown>;
-  deleteBinding(id: string): Promise<unknown>;
-  createPermission(input: { code: string; resource: string; action: string; description: string }): Promise<unknown>;
-  deletePermission(id: string): Promise<unknown>;
-  createIdP(input: { key: string; name: string; type: string; callback: string }): Promise<unknown>;
-  updateProvider(key: string, input: { name?: string; config?: Record<string, unknown>; status?: string }): Promise<unknown>;
-  deleteProvider(key: string): Promise<unknown>;
-  createScimToken(name: string): Promise<{ token: string }>;
-  revokeScimToken(id: string): Promise<unknown>;
-  createIdentityMapping(input: {
-    userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean;
-  }): Promise<unknown>;
-  createApp(input: {
-    name: string; clientID: string; clientType?: string; tokenEndpointAuthMethod?: string;
-    redirectURIs: string[]; status?: string;
-  }): Promise<unknown>;
-  updateApp(id: string, patch: { status?: string; name?: string }): Promise<unknown>;
-  deleteApp(id: string): Promise<unknown>;
-}
+/**
+ * 只取 live 意图真正用到的原语；每个签名来自唯一的 api 模块，
+ * 参数形状漂移会在此处直接编译失败，不再有第二份声明。
+ */
+type AdminApiMethods = Pick<typeof api,
+  | "createOrg" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
+  | "setUserOrgs" | "resetUserPassword" | "logoutAll" | "createRole" | "grantPermission"
+  | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
+  | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
+  | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
+>;
+
+// 参数形状必须跟 api.ts 一致；返回值对 adapter 保持未知，
+// 测试替身无需伪造后端完整响应结构。
+export type AdminHttpApi = {
+  [K in keyof AdminApiMethods]: (...args: Parameters<AdminApiMethods[K]>) => Promise<unknown>;
+};
 
 /**
  * @param resolvePermissionID 将 UI 使用的权限 code 解析成后端可接受的 permission_id。

@@ -13,6 +13,7 @@ import type {
   WriteResult,
   WriteSpec,
 } from "./write-ports.ts";
+import { toConsoleError } from "./console-error.ts";
 
 export type {
   AdminWriteModule,
@@ -26,23 +27,12 @@ export type {
   WriteSpec,
 } from "./write-ports.ts";
 
-const FALLBACK_MESSAGE = "操作失败，请重试";
-
 function codeOf(error: unknown, intent: string): string {
-  if (error !== null && typeof error === "object" && "code" in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code.length > 0) return code;
-  }
-  return `${intent}.FAILED`;
+  return toConsoleError(error, `${intent}.FAILED`).code;
 }
 
 function messageOf(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (error !== null && typeof error === "object" && "message" in error) {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === "string" && message) return message;
-  }
-  return FALLBACK_MESSAGE;
+  return toConsoleError(error).message;
 }
 
 export interface AdminWriteDeps {

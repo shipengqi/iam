@@ -16,6 +16,7 @@ import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
 import { resolveOrigins } from "./origins.ts";
+import { toConsoleError, type ConsoleError } from "./console-error.ts";
 
 type Theme = "light" | "dark";
 
@@ -40,7 +41,7 @@ export interface ConsoleContextValue extends AdminWriteActions {
   /** 由回调页面调用：完成 code→token 换发并刷新状态。 */
   finishLogin: () => Promise<void>;
   loading: boolean;
-  error: string | null;
+  error: ConsoleError | null;
   notice: Notice | null;
   notify: (text: string, tone?: Notice["tone"]) => void;
   dismissNotice: () => void;
@@ -60,7 +61,7 @@ function initialTheme(): Theme {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "操作失败，请重试";
+  return toConsoleError(error).message;
 }
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
@@ -72,7 +73,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(isConnected);
   const [connection, setConnection] = useState<Connection>(readConnection);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ConsoleError | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -146,10 +147,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         const failed = [...results, roles].filter((result) => result.status === "rejected");
         if (failed.length) {
           const first = failed[0] as PromiseRejectedResult;
-          setError(errorMessage(first.reason));
+          setError(toConsoleError(first.reason));
         }
       })
-      .catch((reason) => { if (!cancelled) setError(errorMessage(reason)); })
+      .catch((reason) => { if (!cancelled) setError(toConsoleError(reason)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [connected, attempt]);
