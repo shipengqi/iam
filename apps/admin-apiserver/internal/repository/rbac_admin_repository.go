@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -267,7 +268,8 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 			}
 			if b.OrgID != "" {
 				var member domain.UserOrg
-				if err := tx.Where("user_id = ? AND org_id = ? AND ended_at IS NULL AND status = ?", b.UserID, b.OrgID, domain.MembershipActive).First(&member).Error; err != nil {
+				lookup := membership.ActiveMembership(tx.Where("user_id = ? AND org_id = ?", b.UserID, b.OrgID), "")
+				if err := lookup.First(&member).Error; err != nil {
 					return err
 				}
 				b.MembershipID = &member.ID
@@ -281,13 +283,16 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 	})
 }
 
+// GetBinding and ListBindings are management reads of grants in force. They
+// compose the same authority as authorization (EffectiveBindings), so a grant
+// the console shows is one the policy decision can actually honour.
 func (r *GormRBACRepository) GetBinding(ctx context.Context, id string) (*domain.RoleBinding, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var b domain.RoleBinding
-	if err := s.First(&b, "id = ? AND revoked_at IS NULL", id).Error; err != nil {
+	if err := membership.EffectiveBindings(s).First(&b, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &b, nil
@@ -299,7 +304,7 @@ func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([
 		return nil, err
 	}
 	var out []domain.RoleBinding
-	q := s.Where("revoked_at IS NULL").Order("created_at DESC")
+	q := membership.EffectiveBindings(s).Order("created_at DESC")
 	if userID != "" {
 		q = q.Where("user_id = ?", userID)
 	}

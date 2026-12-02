@@ -1,12 +1,15 @@
 package repository_test
 
 import (
+	"errors"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"gorm.io/gorm"
 	"testing"
+	"time"
 )
 
 func TestB2RoleSourcesAndDelegationCatalog(t *testing.T) {
@@ -96,5 +99,78 @@ func TestB2RoleSourcesAndDelegationCatalog(t *testing.T) {
 	entries, err = catalog.ForUser(ctx, uid)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("rejoined member recovered old delegation source")
+	}
+}
+
+// TestBindingReadsUseTheEffectiveAuthority proves that management reads agree
+// with what authorization enforces: a suspended membership and an expired
+// binding must disappear from both, then come back on resumption.
+func TestBindingReadsUseTheEffectiveAuthority(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	store := db.New(gdb)
+	repo := repository.NewGormRBACRepository(store)
+	org := domain.Org{ID: "A" + tid, TenantID: tid, Code: "A", Name: "A", Path: "/A"}
+	if err := gdb.Create(&org).Error; err != nil {
+		t.Fatal(err)
+	}
+	m := domain.UserOrg{ID: membership.NewID(), TenantID: tid, UserID: uid, OrgID: org.ID, Status: domain.MembershipActive}
+	if err := gdb.Create(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	role := domain.Role{TenantID: tid, Code: "reader", Name: "Reader", ScopeType: domain.ScopeOrganization}
+	if err := repo.CreateRole(ctx, &role); err != nil {
+		t.Fatal(err)
+	}
+	b := domain.RoleBinding{TenantID: tid, UserID: uid, RoleID: role.ID, OrgID: org.ID}
+	if err := repo.CreateBinding(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+
+	assertVisible := func(want bool, phase string) {
+		t.Helper()
+		list, err := repo.ListBindings(ctx, uid)
+		if err != nil {
+			t.Fatalf("%s: list: %v", phase, err)
+		}
+		found := false
+		for _, row := range list {
+			if row.ID == b.ID {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("%s: list found=%v want=%v", phase, found, want)
+		}
+		if _, err := repo.GetBinding(ctx, b.ID); (err == nil) != want {
+			t.Fatalf("%s: get err=%v want visible=%v", phase, err, want)
+		}
+	}
+	assertVisible(true, "active membership")
+
+	if err := membership.New(store).Transition(ctx, uid, m.ID, domain.MembershipSuspended); err != nil {
+		t.Fatal(err)
+	}
+	assertVisible(false, "suspended membership")
+	if err := repo.CreateBinding(ctx, &domain.RoleBinding{TenantID: tid, UserID: uid, RoleID: role.ID, OrgID: org.ID}); err == nil {
+		t.Fatal("suspended member accepted a new grant")
+	}
+
+	if err := membership.New(store).Transition(ctx, uid, m.ID, domain.MembershipActive); err != nil {
+		t.Fatal(err)
+	}
+	assertVisible(true, "resumed membership")
+
+	past := time.Now().UTC().Add(-time.Hour)
+	if err := gdb.Model(&domain.RoleBinding{}).Where("id = ?", b.ID).Update("expires_at", past).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertVisible(false, "expired binding")
+
+	if err := gdb.Model(&domain.RoleBinding{}).Where("id = ?", b.ID).Update("expires_at", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertVisible(true, "restored binding")
+	if _, err := repo.GetBinding(ctx, "missing"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing binding returned %v", err)
 	}
 }

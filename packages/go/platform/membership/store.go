@@ -308,8 +308,31 @@ func (s *Store) TransitionScoped(ctx context.Context, userID, id, status string,
 	})
 }
 
+// ActiveMembershipPredicate is the one definition of a membership row being in
+// force: it has not ended and its status is active. Callers pass the table
+// alias they need ("m" inside a subquery, "" on the outer query).
+func ActiveMembershipPredicate(alias string) (string, []any) {
+	if alias != "" {
+		alias += "."
+	}
+	return alias + "ended_at IS NULL AND " + alias + "status = ?", []any{domain.MembershipActive}
+}
+
+// ActiveMembership constrains q to current membership rows. Write-time member
+// lookup and read-time grant evaluation both use this predicate.
+func ActiveMembership(q *gorm.DB, alias string) *gorm.DB {
+	clause, args := ActiveMembershipPredicate(alias)
+	return q.Where(clause, args...)
+}
+
 // EffectiveBindings is shared by auth and admin policy readers. A member source
 // must match the tenant, user and granting organization, including inheritance.
 func EffectiveBindings(q *gorm.DB) *gorm.DB {
-	return q.Where("EXISTS (SELECT 1 FROM roles r WHERE r.tenant_id = role_bindings.tenant_id AND r.id = role_bindings.role_id AND r.deleted_at IS NULL AND ((r.scope_type = 'tenant' AND role_bindings.source_type = 'tenant' AND COALESCE(role_bindings.org_id, '') = '' AND role_bindings.membership_id IS NULL AND NOT role_bindings.inherit) OR (r.scope_type = 'organization' AND role_bindings.source_type = 'membership' AND COALESCE(role_bindings.org_id, '') <> '' AND (COALESCE(r.org_id, '') = '' OR r.org_id = role_bindings.org_id))))").Where("role_bindings.revoked_at IS NULL AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > ?) AND ((COALESCE(role_bindings.org_id, '') = '' AND role_bindings.membership_id IS NULL) OR EXISTS (SELECT 1 FROM user_orgs m WHERE m.id = role_bindings.membership_id AND m.tenant_id = role_bindings.tenant_id AND m.user_id = role_bindings.user_id AND m.org_id = role_bindings.org_id AND m.status = ? AND m.ended_at IS NULL))", time.Now().UTC(), domain.MembershipActive)
+	active, activeArgs := ActiveMembershipPredicate("m")
+	var args []any
+	args = append(args, time.Now().UTC())
+	args = append(args, activeArgs...)
+	return q.Where("EXISTS (SELECT 1 FROM roles r WHERE r.tenant_id = role_bindings.tenant_id AND r.id = role_bindings.role_id AND r.deleted_at IS NULL AND ((r.scope_type = 'tenant' AND role_bindings.source_type = 'tenant' AND COALESCE(role_bindings.org_id, '') = '' AND role_bindings.membership_id IS NULL AND NOT role_bindings.inherit) OR (r.scope_type = 'organization' AND role_bindings.source_type = 'membership' AND COALESCE(role_bindings.org_id, '') <> '' AND (COALESCE(r.org_id, '') = '' OR r.org_id = role_bindings.org_id))))").Where(
+		"role_bindings.revoked_at IS NULL AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > ?) AND ((COALESCE(role_bindings.org_id, '') = '' AND role_bindings.membership_id IS NULL) OR EXISTS (SELECT 1 FROM user_orgs m WHERE m.id = role_bindings.membership_id AND m.tenant_id = role_bindings.tenant_id AND m.user_id = role_bindings.user_id AND m.org_id = role_bindings.org_id AND "+active+"))",
+		args...)
 }
