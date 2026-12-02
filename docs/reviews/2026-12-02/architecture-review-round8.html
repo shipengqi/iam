@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>IAM 架构深化评审 · 2026-12-02 · round 8</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose", flowchart: { curve: "basis" } });
+</script>
+<style>
+  :root { --ink:#1e293b; --muted:#64748b; --line:#e7e5e4; --paper:#faf9f7; --deep:#0f172a; --red:#dc2626; --amber:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; -webkit-font-smoothing:antialiased; }
+  .wrap { max-width:1100px; margin:0 auto; padding:56px 28px 96px; }
+  h1,h2,h3 { font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif; font-weight:600; letter-spacing:-.01em; }
+  .eyebrow { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:30px 32px; margin-bottom:38px; box-shadow:0 1px 2px rgba(15,23,42,.03); }
+  .card-head { display:flex; align-items:flex-start; gap:14px; flex-wrap:wrap; }
+  .num { font-family:Georgia,serif; font-size:34px; line-height:1; color:#d6d3d1; min-width:52px; }
+  .badge { font-size:11px; letter-spacing:.06em; text-transform:uppercase; padding:4px 10px; border-radius:999px; font-weight:700; white-space:nowrap; }
+  .b-strong { background:#d1fae5; color:#065f46; }
+  .b-explore { background:#fef3c7; color:#92400e; }
+  .b-spec { background:#e7e5e4; color:#44403c; }
+  .tag { font-size:11px; letter-spacing:.04em; padding:4px 10px; border-radius:999px; border:1px solid #d6d3d1; color:var(--muted); white-space:nowrap; }
+  .files { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; line-height:1.75; color:#475569; background:#f7f7f6; border:1px solid #eeece9; border-radius:8px; padding:12px 16px; margin:18px 0 22px; word-break:break-all; }
+  .files b { color:#0f172a; font-weight:600; }
+  .ba { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:860px) { .ba { grid-template-columns:1fr; } }
+  .panel { border:1px solid var(--line); border-radius:10px; background:#fdfdfc; padding:14px; min-height:322px; display:flex; flex-direction:column; }
+  .panel > .cap { font-size:10px; text-transform:uppercase; letter-spacing:.16em; color:var(--muted); margin-bottom:12px; display:flex; justify-content:space-between; }
+  .panel > .body { flex:1; display:flex; flex-direction:column; gap:8px; }
+  .box { border:1px solid #cbd5e1; background:#fff; border-radius:6px; padding:8px 10px; font-size:11px; line-height:1.45; }
+  .box .t { font-size:10px; text-transform:uppercase; letter-spacing:.1em; color:var(--muted); display:block; margin-bottom:3px; }
+  .box.deep { background:linear-gradient(135deg,#0f172a,#1e293b); border:2px solid #0f172a; color:#f8fafc; }
+  .box.deep .t { color:#94a3b8; }
+  .box.bad { border-color:#fca5a5; background:#fef2f2; }
+  .box.ghost { border-style:dashed; color:#94a3b8; background:transparent; }
+  .box .inner { border-top:1px dashed #475569; margin-top:8px; padding-top:8px; display:flex; flex-wrap:wrap; gap:6px; }
+  .box .inner span { font-size:10px; color:#cbd5e1; border:1px solid #475569; border-radius:4px; padding:3px 6px; }
+  .row { display:flex; align-items:center; gap:8px; }
+  .row.wrap2 { flex-wrap:wrap; }
+  .grow { flex:1; }
+  .arrow { color:#94a3b8; font-size:14px; text-align:center; line-height:1; }
+  .note { font-size:10.5px; color:var(--muted); margin-top:auto; padding-top:10px; line-height:1.5; }
+  .note.red { color:var(--red); }
+  .band { border-left:3px solid #cbd5e1; background:#fff; border-radius:0 5px 5px 0; padding:7px 10px; font-size:11px; }
+  .band .t { font-size:10px; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); }
+  .band.big { flex:1; border-left-width:5px; border-left-color:var(--deep); background:var(--deep); color:#f8fafc; display:flex; flex-direction:column; justify-content:center; }
+  .band.big .t { color:#94a3b8; }
+  .band.big .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .band.big .chips span { font-size:10px; border:1px solid #475569; border-radius:4px; padding:3px 7px; color:#e2e8f0; }
+  .mass { display:flex; flex-direction:column; gap:6px; height:100%; }
+  .mass .iface { border:1px solid #cbd5e1; background:#fff; border-radius:6px; padding:8px 10px; font-size:11px; }
+  .mass .impl { border:1px solid #cbd5e1; background:#f8fafc; border-radius:6px; padding:8px 10px; font-size:11px; flex:1; }
+  .mass .lbl { font-size:10px; text-transform:uppercase; letter-spacing:.1em; color:var(--muted); }
+  .prose { display:grid; grid-template-columns:1fr 1fr; gap:22px; margin-top:22px; }
+  @media (max-width:860px) { .prose { grid-template-columns:1fr; } }
+  .prose h4 { font-size:10px; text-transform:uppercase; letter-spacing:.14em; color:var(--muted); margin:0 0 6px; font-family:inherit; font-weight:700; }
+  .prose p { margin:0 0 14px; font-size:13px; line-height:1.65; }
+  .wins { list-style:none; margin:0; padding:0; }
+  .wins li { font-size:12.5px; line-height:1.7; padding-left:16px; position:relative; }
+  .wins li::before { content:"—"; position:absolute; left:0; color:#a8a29e; }
+  .adr { margin-top:20px; background:#fffbeb; border:1px solid #fde68a; border-left:3px solid #d97706; border-radius:6px; padding:10px 14px; font-size:12px; line-height:1.6; color:#78350f; }
+  .adr b { color:#92400e; }
+  pre.mermaid { margin:0; font-size:11px; background:transparent; display:flex; justify-content:center; }
+  .legend { display:flex; flex-wrap:wrap; gap:18px; font-size:11.5px; color:var(--muted); align-items:center; }
+  .legend i { display:inline-block; width:22px; height:0; border-top:2px solid #94a3b8; vertical-align:middle; margin-right:6px; }
+  .legend i.dash { border-top-style:dashed; }
+  .legend i.red { border-top-color:var(--red); }
+  .legend i.deep { border-top-width:5px; border-top-color:var(--deep); }
+  .top { background:var(--deep); color:#f8fafc; border-radius:14px; padding:34px 36px; }
+  .top h2 { color:#fff; margin:6px 0 12px; font-size:27px; }
+  .top p { color:#cbd5e1; font-size:14px; line-height:1.75; max-width:760px; margin:0 0 18px; }
+  .top a { color:#7dd3fc; font-size:13px; text-decoration:underline; text-underline-offset:3px; }
+  .foot { color:var(--muted); font-size:11px; margin-top:26px; line-height:1.7; }
+</style>
+</head>
+<body>
+<main class="wrap">
+
+  <header style="margin-bottom:44px">
+    <div class="eyebrow">Architecture review · round 8 · baseline c5e02fa · 2026-12-02</div>
+    <h1 style="font-size:38px;margin:10px 0 8px">IAM · 架构深化候选</h1>
+    <div style="font-size:13px;color:#64748b;margin-bottom:20px">排除前七轮 17 个深化提交（220 个文件）已收割的 seam · 6 个新候选</div>
+    <div class="legend">
+      <span><i></i>实线 = module</span>
+      <span><i class="dash"></i>虚线 = seam</span>
+      <span><i class="red"></i>红色 = 复杂度跨 seam 泄漏</span>
+      <span><i class="deep"></i>深色 = deep module</span>
+    </div>
+  </header>
+
+  <section id="candidates">
+
+  <!-- C1 -->
+  <article class="card" id="c1">
+    <div class="card-head">
+      <div class="num">01</div>
+      <div class="grow">
+        <h2 style="font-size:22px;margin:0 0 10px">把凭据代际判定收进一个 deep module</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge b-strong">Strong</span>
+          <span class="tag">in-process</span>
+          <span class="tag">adapter · 2 实现</span>
+        </div>
+      </div>
+    </div>
+    <div class="files"><b>Files</b> · apps/auth-service/internal/oidc/{keys.go, verify.go, flow.go, refresh_store.go, refresh_commit.go} · internal/authapp/{build.go, config_test.go}</div>
+
+    <div class="ba">
+      <div class="panel">
+        <div class="cap"><span>Before</span><span>shallow · 6 处 nil 判定</span></div>
+        <div class="body">
+          <pre class="mermaid">
+flowchart TB
+  T["~40 个 _test.go"] --> K["NewKeyManager<br/>checker = nil"]
+  P["authapp/build.go<br/>唯一生产装配"] --> V["NewVersionedKeyManager<br/>checker = Redis"]
+  K --> G["跳过代际校验<br/>跳过 client eligibility<br/>跳过 fail-closed 503"]
+  V --> G2["CheckGeneration<br/>权威状态判定"]
+  F["Flow"] -.->|"读私有字段<br/>credentialChecker"| K
+  C["config_test.go"] -.->|"os.ReadFile 扫源码<br/>越过 interface"| P
+  style G fill:#fee2e2,stroke:#dc2626,stroke-width:2px
+  style K fill:#fff7ed,stroke:#ea580c
+          </pre>
+        </div>
+        <div class="note red">interface 有两套构造子；纯函数 CheckGeneration 在 nil 时直接 return nil，真实 bug 藏在调用点的模式判定里。</div>
+      </div>
+      <div class="panel">
+        <div class="cap"><span>After</span><span>deep · 一个拥有者</span></div>
+        <div class="body">
+          <div class="box deep">
+            <span class="t">Small interface · Decide(AuthenticationContext)</span>
+            这个认证上下文能否继续用于签发、验签、Refresh 轮换链续期
+            <div class="inner">
+              <span>credentialstate.Checker</span><span>client eligibility</span><span>revocation store</span><span>503 fail-closed</span>
+            </div>
+          </div>
+          <div class="arrow">↓</div>
+          <div class="row wrap2">
+            <div class="box grow"><span class="t">Adapter · prod</span>Redis 权威状态读取</div>
+            <div class="box grow"><span class="t">Adapter · test</span>确定性假 checker</div>
+          </div>
+          <div class="box ghost"><span class="t">消失</span>NewKeyManager 降级构造子 · Flow 的私有字段读取 · 源文本断言测试</div>
+        </div>
+        <div class="note">2 个 adapter 说明 seam 是 real；此前 3 个 module 各持一份判定，无人拥有。</div>
+      </div>
+    </div>
+
+    <div class="prose">
+      <div>
+        <h4>Problem</h4>
+        <p>凭据代际（Credential Generation）与认证上下文（Authentication Context）的有效性判定，以 <code>if checker != nil</code> 散落在 6 个调用点；<code>NewKeyManager</code> 让约 40 个测试跑在关闭守卫的实现上，<code>Flow</code> 还跨 seam 读 <code>keys.credentialChecker</code>。</p>
+        <h4>Solution</h4>
+        <p>一个 module 单独拥有三者的组合不变量，只暴露一个判定；测试注入显式 adapter，而不是用 nil 关掉守卫。</p>
+      </div>
+      <div>
+        <h4>Wins</h4>
+        <ul class="wins">
+          <li>locality：fail-closed 只在一处</li>
+          <li>leverage：签发 / 验签 / 刷新共用 interface</li>
+          <li>interface 成为有效 test surface</li>
+          <li>删除测试：删 CheckGeneration 会让复杂度回到 6 个调用点</li>
+        </ul>
+      </div>
+    </div>
+    <div class="adr"><b>ADR 偏离（非重开决策）</b> · ADR-0005 / 0007 / 0008 要求「状态缺失时不得当作未撤销」并回取时重检代际；<code>refresh_commit.go</code> 的 <code>revalidateResult</code> 与 access token 验签在 nil checker 下跳过这些判定，属实现已偏离已接受规则。</div>
+  </article>
+
+  <!-- C2 -->
+  <article class="card" id="c2">
+    <div class="card-head">
+      <div class="num">02</div>
+      <div class="grow">
+        <h2 style="font-size:22px;margin:0 0 10px">给双方言迁移一个拥有 parity 契约的 module</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge b-strong">Strong</span>
+          <span class="tag">ports &amp; adapters</span>
+          <span class="tag">2 adapters</span>
+        </div>
+      </div>
+    </div>
+    <div class="files"><b>Files</b> · migrations/mysql/*.up.sql (23) · migrations/postgres/*.up.sql (22) · deploy/docker/migrate.sh · scripts/verify-{b1,b2,b3,c1}-migrations.sh · packages/go/platform/db/dbtest/fixture.go</div>
+
+    <div class="ba">
+      <div class="panel">
+        <div class="cap"><span>Before</span><span>6 份复制的应用循环</span></div>
+        <div class="body">
+          <div class="band"><span class="t">migrate.sh · pg</span> for f in *.up.sql → apply → record version</div>
+          <div class="band"><span class="t">migrate.sh · mysql</span> 同上，编号已分叉（000013 仅 mysql）</div>
+          <div class="band"><span class="t">verify-b1</span> 循环 + 截到 000016</div>
+          <div class="band"><span class="t">verify-b2 / b3 / c1</span> 循环 + 000017 / 000018 / 000019</div>
+          <div class="band bad" style="border-left-color:#dc2626;background:#fef2f2"><span class="t" style="color:#b91c1c">无执行的 000023</span> mysql 覆盖链头 / pg ON CONFLICT DO NOTHING</div>
+        </div>
+        <div class="note red">46 个 SQL 文件手工对齐；链头回填语义分叉，只在失败恢复路径暴露。</div>
+      </div>
+      <div class="panel">
+        <div class="cap"><span>After</span><span>1 份 implementation</span></div>
+        <div class="body">
+          <div class="band big">
+            <span class="t">Deep module · Migration</span>
+            版本顺序 · 幂等 · 方言翻译 · 部分应用后的失败恢复
+            <div class="chips"><span>生产 migrate.sh</span><span>4 个 verify 脚本</span><span>parity contract test</span></div>
+          </div>
+          <div class="arrow">↓ 同一声明产出两方言</div>
+          <div class="row wrap2">
+            <div class="box grow"><span class="t">Adapter · mysql</span>生成列模拟部分索引</div>
+            <div class="box grow"><span class="t">Adapter · postgres</span>原生部分索引</div>
+          </div>
+          <div class="box ghost"><span class="t">删除测试</span>删任一 verify 脚本，复杂度仍在其余 5 份循环里 —— 复制而非拥有</div>
+        </div>
+        <div class="note">two adapters ⇒ seam 是 real，却无共享 implementation，leverage 全耗在手工对齐。</div>
+      </div>
+    </div>
+
+    <div class="prose">
+      <div>
+        <h4>Problem</h4>
+        <p>「按版本顺序应用 + 跳过已应用 + 记录版本」被复制 6 遍，schema 概念在两个方言间手工同步；没有任何测试断言审计事件（Audit Event）链头回填等价，测试无 DSN 即 <code>t.Skip</code>。</p>
+        <h4>Solution</h4>
+        <p>一个 migration module 拥有顺序、幂等与恢复语义，生产与全部 verify 脚本共同调用；contract test 让两个 adapter 从同一声明产出并比对副作用。</p>
+      </div>
+      <div>
+        <h4>Wins</h4>
+        <ul class="wins">
+          <li>locality：恢复语义只写一次</li>
+          <li>leverage：6 个调用点收敛到 1 个 interface</li>
+          <li>interface 可测：链头等价成为断言</li>
+          <li>删除测试：删单份 SQL 只是把复杂度推给另一方言</li>
+        </ul>
+      </div>
+    </div>
+    <div class="adr"><b>ADR-0011 实现契约风险</b> · 审计链头与业务写入同事务的规则依赖链头初始化一致；两方言的 <code>audit_chain_heads</code> 回填行为已分叉。此处不重开决策，只标注偏离。</div>
+  </article>
+
+  <!-- C3 -->
+  <article class="card" id="c3">
+    <div class="card-head">
+      <div class="num">03</div>
+      <div class="grow">
+        <h2 style="font-size:22px;margin:0 0 10px">让每个进程拥有一个 LoadConfig module</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge b-strong">Strong</span>
+          <span class="tag">in-process</span>
+          <span class="tag">~10 env readers</span>
+        </div>
+      </div>
+    </div>
+    <div class="files"><b>Files</b> · auth-service/internal/authapp/config.go · worker/cmd/worker/main.go · admin-apiserver/cmd/{admin-apiserver,platform-bootstrap}/main.go · internal/auth/resilient.go · ratelimit/limiter.go · httpmiddleware/cors.go</div>
+
+    <div class="ba">
+      <div class="panel">
+        <div class="cap"><span>Before</span><span>散装解析 + 默认值漂移</span></div>
+        <div class="body">
+          <div class="row wrap2">
+            <div class="box grow"><span class="t">authapp</span>LoadConfig · 4 个 helper · 有校验</div>
+            <div class="box grow"><span class="t">worker/main.go</span>os.Getenv · <code>Atoi(..., _)</code> 静默吞错</div>
+          </div>
+          <div class="row wrap2">
+            <div class="box grow"><span class="t">admin main</span>env() + InternalAuth.EnvInt</div>
+            <div class="box grow"><span class="t">8 个子 module</span>EnvInt / CORSFromEnv / ConfigFromIssuer …</div>
+          </div>
+          <div class="box bad"><span class="t" style="color:#b91c1c">漂移证据</span>DB_DSN 默认 <code>admin:Aa123456</code> vs <code>iam:iam_dev</code><br/>SMTP_FROM <code>no-reply@iam.local</code> vs <code>noreply@localhost</code><br/><code>SMTP_PORT="abc"</code> → 0，无报错</div>
+          <div class="box ghost">ratelimit.EnvInt 有单测，仅 2 个调用点；真实 bug 留在 worker 的 Atoi 调用点。</div>
+        </div>
+        <div class="note red">纯 helper 为可测性抽出，却没覆盖真实调用点 —— locality 丢失。</div>
+      </div>
+      <div class="panel">
+        <div class="cap"><span>After</span><span>3 个 deep module</span></div>
+        <div class="body">
+          <div class="row wrap2">
+            <div class="box deep grow" style="padding:10px"><span class="t">auth-service</span>LoadConfig → typed Config</div>
+          </div>
+          <div class="row wrap2">
+            <div class="box deep grow" style="padding:10px"><span class="t">worker</span>LoadConfig → typed Config</div>
+          </div>
+          <div class="row wrap2">
+            <div class="box deep grow" style="padding:10px"><span class="t">admin-apiserver</span>LoadConfig → typed Config</div>
+          </div>
+          <div class="arrow">↓ 键名 · 类型 · 默认值 · 校验 · 错误模式归一处</div>
+          <div class="box"><span class="t">Adapter · env</span>唯一读取实现细节；envInt / splitEnv / secondsEnv 被吸收进 implementation</div>
+        </div>
+        <div class="note">删除测试：删 LoadConfig 会把 ~100 行校验推回 main.go ⇒ earns its keep；删 EnvInt 只是搬 6 行 ⇒ shallow。</div>
+      </div>
+    </div>
+
+    <div class="prose">
+      <div>
+        <h4>Problem</h4>
+        <p>只有 auth-service 有 deep 配置入口；worker 与 admin 在 <code>main.go</code> 直接读 env，约 10 个 module 自带解析 helper，键名、默认值与校验严格度没有任何 module 拥有。</p>
+        <h4>Solution</h4>
+        <p>每个进程一个 <code>LoadConfig</code> module，拥有键名与错误模式并产出 typed Config；env 读取退为唯一 adapter 下的实现细节。</p>
+      </div>
+      <div>
+        <h4>Wins</h4>
+        <ul class="wins">
+          <li>locality：默认值不再跨进程漂移</li>
+          <li>leverage：启动期校验覆盖三个进程</li>
+          <li>interface 即 test surface：负例可测</li>
+          <li>删除 shallow helper 不损失任何复杂度</li>
+        </ul>
+      </div>
+    </div>
+    <div class="adr"><b>前提风险</b> · ADR-0002 与 ADR-0008 依赖 AUTH_ISSUER / COOKIE_SECURE / AUTH_REGION 跨进程一致；散装默认值漂移会侵蚀这些前提。无直接冲突。</div>
+  </article>
+
+  <!-- C4 -->
+  <article class="card" id="c4">
+    <div class="card-head">
+      <div class="num">04</div>
+      <div class="grow">
+        <h2 style="font-size:22px;margin:0 0 10px">把重试熔断从 6 个 RPC 包装器收成一个 interceptor</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge b-explore">Worth exploring</span>
+          <span class="tag">in-process</span>
+          <span class="tag">seam 位置选错</span>
+        </div>
+      </div>
+    </div>
+    <div class="files"><b>Files</b> · admin-apiserver/internal/auth/resilient.go · packages/go/proto/auth.proto · packages/go/sdk/authorizer.go · internal/auth/middleware.go · internal/auth/resilient_test.go</div>
+
+    <div class="ba">
+      <div class="panel">
+        <div class="cap"><span>Before</span><span>mass · interface ≈ implementation</span></div>
+        <div class="body">
+          <div class="mass">
+            <div class="iface" style="flex:1;display:flex;flex-direction:column;justify-content:center">
+              <span class="lbl">Interface · 宽</span>
+              <div style="margin-top:8px;line-height:1.7">6 个 RPC 声明，每个带 <code>...grpc.CallOption</code><br/><span style="color:#b91c1c">proto 加第 7 个 rpc → 这里必须加第 7 段样板</span></div>
+            </div>
+            <div class="impl" style="flex:.55">
+              <span class="lbl">Implementation · 薄</span>
+              <div style="margin-top:6px">6 段逐字相同的 7 行转发；唯一有价值的是 invoke 里 40 行状态机</div>
+            </div>
+          </div>
+        </div>
+        <div class="note red">生产只调用 3 个 RPC；另 3 个仅为满足 <code>var _ authpb.AuthServiceClient</code> 断言而存在。fakeAuthClient 必须实现 6 个方法，测试还要改 <code>c.now</code> / <code>c.sleep</code> 私有字段。</div>
+      </div>
+      <div class="panel">
+        <div class="cap"><span>After</span><span>mass · 深</span></div>
+        <div class="body">
+          <div class="mass">
+            <div class="iface" style="flex:.16;display:flex;align-items:center">
+              <span class="lbl">Interface · 1 个函数</span> &nbsp; UnaryClientInterceptor(ctx, method, req, reply, invoker, opts…)
+            </div>
+            <div class="impl" style="flex:1;background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc;border-color:#0f172a;display:flex;flex-direction:column;justify-content:center">
+              <span class="lbl" style="color:#94a3b8">Implementation · 全部策略归此处</span>
+              <div style="margin-top:8px;line-height:1.8">before / invoke / onSuccess / onFailure · 重试次数 · 熔断窗口 · <code>codes.Unavailable → 503</code><br/>现有与未来 RPC 自动获得同一策略</div>
+            </div>
+          </div>
+        </div>
+        <div class="note">删除测试：删 ResilientClient 会把状态机推进 3 个调用点 ⇒ 行为 earns its keep，浅的是 seam 的形状。</div>
+      </div>
+    </div>
+
+    <div class="prose">
+      <div>
+        <h4>Problem</h4>
+        <p><code>ResilientClient</code> 的 interface 宽度几乎等于 implementation 宽度：6 个方法名摊薄了唯一有价值的状态机，proto 的方法列表跨 seam 泄漏进这个本不该关心方法列表的 module。</p>
+        <h4>Solution</h4>
+        <p>改用 <code>grpc.UnaryClientInterceptor</code>，一个函数承载策略；调用方的 port 窄化到实际使用的 3 个 RPC。</p>
+      </div>
+      <div>
+        <h4>Wins</h4>
+        <ul class="wins">
+          <li>leverage：1 处策略覆盖 N 个 RPC</li>
+          <li>interface 缩小，测试不再伪造 6 个方法</li>
+          <li>locality：状态机不再逐方法复制</li>
+          <li>proto 演进不再穿过 seam</li>
+        </ul>
+      </div>
+    </div>
+  </article>
+
+  <!-- C5 -->
+  <article class="card" id="c5">
+    <div class="card-head">
+      <div class="num">05</div>
+      <div class="grow">
+        <h2 style="font-size:22px;margin:0 0 10px">给管理面 HTTP interface 一个跨语言 owner</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge b-explore">Worth exploring</span>
+          <span class="tag">ports &amp; adapters</span>
+          <span class="tag">2 adapters · 无 module</span>
+        </div>
+      </div>
+    </div>
+    <div class="files"><b>Files</b> · api/openapi/.gitkeep（空目录） · admin-apiserver/internal/handler/router.go (68 条注册) · console-web/src/{api.ts, write-ports.ts, http-write-port.ts, local-write-port.ts, write-actions-coverage.test.ts} · 20 个硬编码 /api/v1 的测试</div>
+
+    <div class="ba">
+      <div class="panel">
+        <div class="cap"><span>Before</span><span>四份手工清单</span></div>
+        <div class="body">
+          <pre class="mermaid">
+flowchart LR
+  R["router.go<br/>68 条注册"] --> X["? 无 owner"]
+  A["api.ts<br/>34 处路径字面量"] --> X
+  W["WriteSpec<br/>32 个 intent<br/>2 份 switch"] --> X
+  T["20 个集成测试<br/>+ 32 条 CASES 表"] --> X
+  X -.->|"新增写意图需改 5 处"| D["漂移：注释写 31<br/>断言写 32"]
+  style X fill:#fef2f2,stroke:#dc2626,stroke-width:2px
+  style D fill:#fff7ed,stroke:#ea580c
+          </pre>
+        </div>
+        <div class="note red">删掉四份清单中任意一份，接口清单这个概念仍在其余三份里 —— 复杂度被复制，不是被拥有。</div>
+      </div>
+      <div class="panel">
+        <div class="cap"><span>After</span><span>一份声明</span></div>
+        <div class="body">
+          <pre class="mermaid">
+flowchart TB
+  C["Contract module<br/>path · method · 请求/响应类型 · 所需权限"]
+  C --> G["Adapter · gin 注册"]
+  C --> S["Adapter · TS client"]
+  C --> I["派生 WriteIntent"]
+  C --> V["派生覆盖测试"]
+  style C fill:#0f172a,stroke:#0f172a,color:#ffffff,stroke-width:3px
+          </pre>
+        </div>
+        <div class="note">两个 adapter 已存在 ⇒ seam 是 real，但背后没有共享 implementation。</div>
+      </div>
+    </div>
+
+    <div class="prose">
+      <div>
+        <h4>Problem</h4>
+        <p>同一个「管理面接口」概念被复制成 68 条 Go 注册、34 处 TS 路径、32 个写意图与 20 个测试里的字符串；<code>api/openapi/</code> 只有占位文件，覆盖表靠人肉同步且已漂移。</p>
+        <h4>Solution</h4>
+        <p>一个 contract module 拥有路由描述符，两个 adapter 由它生成；写意图与覆盖表从同一声明派生。</p>
+      </div>
+      <div>
+        <h4>Wins</h4>
+        <ul class="wins">
+          <li>locality：新增端点只改一处声明</li>
+          <li>leverage：Go 与 TS 共用一份真相</li>
+          <li>interface 成为 test surface</li>
+          <li>手工 CASES 枚举消失</li>
+        </ul>
+      </div>
+    </div>
+    <div class="adr"><b>契约缺口</b> · ADR-0001 / 0003 的角色授权（Role Assignment）、组织数据范围（Organization Data Scope）与角色作用域（Role Scope）判定都在服务端，缺少共享契约时「前端以为可写、后端按权威状态拒绝」的差异无法经由 interface 被测出。非决策冲突。</div>
+  </article>
+
+  <!-- C6 -->
+  <article class="card" id="c6">
+    <div class="card-head">
+      <div class="num">06</div>
+      <div class="grow">
+        <h2 style="font-size:22px;margin:0 0 10px">让部署 env 契约与 OIDC 客户端登记各有一个 owner</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge b-spec">Speculative</span>
+          <span class="tag">ports &amp; adapters</span>
+          <span class="tag">4+ adapters</span>
+        </div>
+      </div>
+    </div>
+    <div class="files"><b>Files</b> · deploy/ecs/{deploy.sh, docker-compose.yml, test-env.env.example} · deploy/helm/iam/{templates/configmap.yaml, values.yaml} · docker-compose.yml · configs/*.env.example · console-web/src/runtime-config.ts · pages-web/src/runtime-config.ts</div>
+
+    <div class="ba">
+      <div class="panel">
+        <div class="cap"><span>Before</span><span>6 处手工镜像</span></div>
+        <div class="body">
+          <div class="row wrap2">
+            <div class="box grow"><span class="t">deploy.sh</span>14 键 grep -v 黑名单 + 13 键 heredoc</div>
+            <div class="box grow"><span class="t">helm / compose / docker</span>同一批键各写一遍</div>
+          </div>
+          <div class="box bad"><span class="t" style="color:#b91c1c">跨 seam 泄漏</span>新增 env 键 → deploy.sh 不报错，静默沿用旧值<br/>内联 <code>INSERT INTO apps (13 列)</code> 复制表形状；000019 / 000021 加列不会让它失败</div>
+          <div class="box ghost"><span class="t">重复实现</span>external_url() / url() 同一函数两遍 · 两个 runtime-config.ts 几乎逐字相同</div>
+        </div>
+        <div class="note red">唯一断言是两次 healthz curl；没有测试校验「生成键 ⊆ 被解析键」或内联 SQL 与迁移后的表一致。</div>
+      </div>
+      <div class="panel">
+        <div class="cap"><span>After</span><span>声明 → adapters → 契约测试</span></div>
+        <div class="body">
+          <div class="box deep"><span class="t">Deep module · Deployment Contract</span>env 键名 · 类型 · 默认值 · 消费方 · OIDC 客户端登记形状
+            <div class="inner"><span>compose</span><span>helm</span><span>ecs</span><span>docker</span><span>frontend runtime</span></div>
+          </div>
+          <div class="arrow">↓</div>
+          <div class="row wrap2">
+            <div class="box grow"><span class="t">Contract test 1</span>生成的键都被解析，被解析的键都有来源</div>
+            <div class="box grow"><span class="t">Contract test 2</span>登记语句与迁移后实体一致</div>
+          </div>
+          <div class="box ghost">两个 runtime-config.ts 变为同一 module 的两份字段映射</div>
+        </div>
+        <div class="note">删除测试：删 deploy.sh 只是把 329 行推进运维手册；删任一 env 样例，契约仍在其余 5 处。</div>
+      </div>
+    </div>
+
+    <div class="prose">
+      <div>
+        <h4>Problem</h4>
+        <p>部署配置的 interface 是散落在 6 处的 env 键清单与生成文件；<code>deploy.sh</code> 的黑名单手工镜像了 Go 侧解析器，内联 SQL 手工镜像了 <code>apps</code> 表，二者都不会随源码变更报错。</p>
+        <h4>Solution</h4>
+        <p>一个部署契约 module 拥有键与实体形状，各部署目标作为 adapter 由它生成；客户端登记改走受控 module。</p>
+      </div>
+      <div>
+        <h4>Wins</h4>
+        <ul class="wins">
+          <li>locality：键名与列清单只写一次</li>
+          <li>leverage：4 个 adapter 共用声明</li>
+          <li>启动前即可测出漂移</li>
+          <li>删除 shallow 复制不损失复杂度</li>
+        </ul>
+      </div>
+    </div>
+  </article>
+
+  </section>
+
+  <section class="top" id="top-recommendation">
+    <div class="eyebrow" style="color:#94a3b8">Top recommendation</div>
+    <h2>01 · 把凭据代际判定收进一个 deep module</h2>
+    <p>其余五条是结构摩擦，这一条是语义正确性：ADR-0005 / 0007 / 0008 要求的 fail-closed 判定，被约 40 个测试使用的降级构造子关掉了；同一判定分散在 <code>KeyManager</code>、<code>RefreshStore</code>、<code>Flow</code> 三处，seam 真实存在却无人拥有。深化后 locality 与 leverage 一次性回归，且测试终于能经由 interface 触达生产行为。</p>
+    <a href="#c1">查看候选 01 →</a>
+  </section>
+
+  <div class="foot">基线 c5e02fa（第七轮深化已提交）· 已排除前七轮 17 个提交涉及的 220 个文件与全部已落地候选 · 本报告只描述深化方向，未提出任何 interface 签名 · 报告与交接文档位于 docs/reviews/2026-12-02/。</div>
+
+</main>
+</body>
+</html>
