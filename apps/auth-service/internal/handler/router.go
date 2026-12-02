@@ -88,6 +88,43 @@ func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, issuer *sessionissue
 	r.sessionIss = issuer
 }
 
+// RouterDeps is the production interface of the login module. Fields that used
+// to be injected after construction are present here, so a complete graph is
+// one literal and a forgotten dependency is visible at the construction site.
+type RouterDeps struct {
+	Auth          *usecase.AuthUsecase
+	Generator     *captcha.Generator
+	Captchas      captcha.Store
+	Limiter       *ratelimit.Limiter
+	SecureCookie  func(*http.Request) bool
+	Issuer        string
+	Auditor       *notify.Auditor
+	PasswordReset *passwordreset.Service
+	MFA           mfaVerifier
+	MFASubject    mfaSubjectResolver
+	Challenges    mfachallenge.Store
+	SessionIss    *sessionissue.Issuer
+}
+
+// NewRouterWithDeps constructs the whole module in one call.
+func NewRouterWithDeps(deps RouterDeps) *Router {
+	if deps.Auth == nil || deps.Limiter == nil || deps.Challenges == nil || deps.SessionIss == nil {
+		panic("handler: incomplete login module dependencies")
+	}
+	gin.SetMode(gin.ReleaseMode)
+	r := &Router{
+		engine: gin.New(), auth: deps.Auth, generator: deps.Generator,
+		captchas: deps.Captchas, limiter: deps.Limiter,
+		secureCookie: deps.SecureCookie, issuer: deps.Issuer, auditor: deps.Auditor,
+		passwordReset: deps.PasswordReset, mfa: deps.MFA, mfaSubject: deps.MFASubject,
+		challenges: deps.Challenges, sessionIss: deps.SessionIss,
+	}
+	r.engine.Use(gin.Recovery())
+	r.routes()
+	return r
+}
+
+// NewRouter is the legacy constructor kept for tests that wire a subset.
 func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas captcha.Store,
 	limiter *ratelimit.Limiter) *Router {
 	if limiter == nil {
@@ -95,8 +132,7 @@ func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
-		engine: gin.New(), auth: auth,
-		generator: generator, captchas: captchas, limiter: limiter,
+		engine: gin.New(), auth: auth, generator: generator, captchas: captchas, limiter: limiter,
 	}
 	r.engine.Use(gin.Recovery())
 	r.routes()

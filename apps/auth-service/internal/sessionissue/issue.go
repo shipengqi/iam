@@ -50,13 +50,20 @@ type Issuer struct {
 // New 构造签发器。缺少准入 seam 或会话存储时直接失败——
 // 这是装配错误，应该在启动期暴露，而不是运行期退化成「无策略建会话」。
 func New(admission tenantadmission.TenantAdmission, sessions sso.Store) (*Issuer, error) {
+	return NewWithTransactions(admission, sessions, nil)
+}
+
+// NewWithTransactions is the production constructor: the authorization
+// transaction store is a required dependency, not a setter that can be
+// forgotten and then discovered as a 503 on the first SSO-disabled login.
+func NewWithTransactions(admission tenantadmission.TenantAdmission, sessions sso.Store, transactions authtxn.Store) (*Issuer, error) {
 	if admission == nil {
 		return nil, errors.New("sessionissue: tenant admission is required")
 	}
 	if sessions == nil {
 		return nil, errors.New("sessionissue: sso session store is required")
 	}
-	return &Issuer{admission: admission, sessions: sessions}, nil
+	return &Issuer{admission: admission, sessions: sessions, transactions: transactions}, nil
 }
 
 // SetTransactions 注入授权事务存储（SSO 关闭时完成本次授权用）。

@@ -120,8 +120,37 @@ func (s *Server) SetLockout(clearer LockoutClearer, users LockoutUserReader) {
 	s.lockouts, s.lockoutUsers = clearer, users
 }
 
-// NewServer 构造权威校验服务。admission 是必需依赖：nil 属装配错误，启动期 panic。
-// 未注入时旧实现会整段跳过准入检查，这正是本轮要消灭的 fail-open 形状。
+// ServerDeps is the production interface of the authoritative gRPC module.
+type ServerDeps struct {
+	Verifier     TokenVerifier
+	Sessions     SessionStore
+	States       StateReader
+	Admission    tenantadmission.TenantAdmission
+	Revocations  oidc.RevocationStore
+	Credentials  credentialstate.Bumper
+	Policies     PolicyChecker
+	Platform     PlatformChecker
+	Lockouts     LockoutClearer
+	LockoutUsers LockoutUserReader
+}
+
+// NewServerWithDeps constructs the whole module in one call. A caller cannot
+// forget the credential bumper and leave global sign-out half-applied.
+func NewServerWithDeps(deps ServerDeps) *Server {
+	if deps.Credentials == nil || deps.Policies == nil || deps.Platform == nil ||
+		deps.Lockouts == nil || deps.LockoutUsers == nil {
+		panic("grpcserver: incomplete authoritative module dependencies")
+	}
+	return &Server{
+		verifier: deps.Verifier, sessions: deps.Sessions, states: deps.States,
+		admission:   tenantadmission.MustAdmission(deps.Admission),
+		revocations: deps.Revocations, credentials: deps.Credentials,
+		policies: deps.Policies, platform: deps.Platform,
+		lockouts: deps.Lockouts, lockoutUsers: deps.LockoutUsers,
+	}
+}
+
+// NewServer is the legacy constructor kept for tests that wire a subset.
 func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader,
 	admission tenantadmission.TenantAdmission, revocations ...oidc.RevocationStore) *Server {
 	s := &Server{

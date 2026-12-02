@@ -79,7 +79,52 @@ func (r *OIDCRouter) cookieSecure(req *http.Request) bool {
 // SetAuditor 注入持久审计写入口。
 func (r *OIDCRouter) SetAuditor(a *notify.Auditor) { r.auditor = a }
 
-// NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
+// OIDCRouterDeps is the production interface of the OIDC module. All seams
+// that used to be mutated after construction are listed here.
+type OIDCRouterDeps struct {
+	Flow           *oidc.Flow
+	Keys           *oidc.KeyManager
+	Clients        ClientReader
+	Auth           *usecase.AuthUsecase
+	Issuer         string
+	Admission      tenantadmission.TenantAdmission
+	Limiter        *ratelimit.Limiter
+	SecureCookie   func(*http.Request) bool
+	Auditor        *notify.Auditor
+	Sessions       sso.Store
+	SessionIss     *sessionissue.Issuer
+	Revocations    oidc.RevocationStore
+	Revocation     platformcred.SubjectRevocation
+	SessionClients sso.ClientIndex
+	Backchannel    LogoutNotifier
+	Introspector   Introspector
+}
+
+// NewOIDCRouterWithDeps constructs the whole module in one call.
+func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
+	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil || deps.Introspector == nil {
+		panic("handler: incomplete OIDC module dependencies")
+	}
+	sessions := deps.Sessions
+	r := &OIDCRouter{
+		engine: gin.New(), flow: deps.Flow, keys: deps.Keys, clients: deps.Clients,
+		auth: deps.Auth, issuer: deps.Issuer,
+		admission: tenantadmission.MustAdmission(deps.Admission),
+		limiter:   deps.Limiter, secureCookie: deps.SecureCookie, auditor: deps.Auditor,
+		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
+		revocations: deps.Revocations, revocation: deps.Revocation,
+		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
+		introspector: deps.Introspector,
+	}
+	r.engine.Use(gin.Recovery())
+	if deps.Flow != nil {
+		deps.Flow.SetClientReader(deps.Clients)
+	}
+	r.routes()
+	return r
+}
+
+// NewOIDCRouter is the legacy constructor kept for tests that wire a subset.
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission,
 	limiter *ratelimit.Limiter) *OIDCRouter {
@@ -88,10 +133,7 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 	}
 	r := &OIDCRouter{
 		engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
-		admission: tenantadmission.MustAdmission(admission),
-		// 限流器在 routes() 之前进入结构体，已注册 handler 捕获真实依赖。
-		limiter: limiter,
-		// 先用 Bearer 凭证初始化；SetSSO 注入会话后重建，两条装配路径都非空。
+		admission: tenantadmission.MustAdmission(admission), limiter: limiter,
 		subject: NewSubjectResolver(nil, keys),
 	}
 	r.engine.Use(gin.Recovery())
