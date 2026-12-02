@@ -260,4 +260,19 @@ deploy/ecs/deploy.sh
 
 `test-env.env` 是本机私有配置，不提交 Git。关键变量：`IAM_ECS_SSH_CONFIG`、`IAM_ECS_SSH_ALIAS`、`IAM_ECS_REMOTE_REPO`、`IAM_ECS_REMOTE_DEPLOY`、`IAM_ECS_PAGES_HOST`、`IAM_ECS_CONSOLE_HOST`、`IAM_ECS_HTTPS_PORT`、`IAM_ECS_NETWORK`、`IAM_ECS_DB_HOST`、`IAM_ECS_REDIS_HOST`、`IAM_ECS_RABBITMQ_HOST`、`IAM_ECS_TENANT`。新域名的 sslip.io 主机名必须内嵌新服务器公网 IP，且新服务器安全组需放行对应 HTTPS 端口。
 
-管理员登录：租户 `t-bootstrap`、用户 `admin`，密码仅在远端 `/opt/iam-dev/config/bootstrap-admin-password`（0600）。
+### 测试环境登录账号
+
+| 项目 | 值 |
+|---|---|
+| 租户 | `t-bootstrap` |
+| 用户名 | `admin` |
+| 密码 | 远端随机生成，仅存于 `/opt/iam-dev/config/bootstrap-admin-password`（0600） |
+
+从本机读取密码（不要把密码写入文档、Git 或日志）：
+
+~~~sh
+ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf iam-dev-ecs \
+  'cat /opt/iam-dev/config/bootstrap-admin-password'
+~~~
+
+该账号用于上述 pages/console 测试环境。平台引导账号 `platform-admin` 的密码另存于 `/opt/iam-dev/config/platform-admin-password`（0600），只在需要平台治理能力时使用。

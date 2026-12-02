@@ -530,3 +530,12 @@ deploy/ecs/deploy.sh
 ~~~
 
 脚本同步源码、在 ECS 构建镜像、生成 0600 运行配置和自签证书、幂等登记 OAuth 回调、执行迁移并重启 Compose 栈。换服务器时复制 `deploy/ecs/test-env.env.example` 为 `deploy/ecs/test-env.env`，按新目标修改 SSH、域名、端口、远端目录和基础设施容器名；该本地配置不提交 Git。细节见 [远端开发环境](REMOTE-DEV-ENV.md) 的 2026-12-02 常驻容器测试环境一节。
+
+测试环境登录用户名为 `admin`，租户为 `t-bootstrap`。密码不在文档中保存；从本机按需读取：
+
+~~~sh
+ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf iam-dev-ecs \
+  'cat /opt/iam-dev/config/bootstrap-admin-password'
+~~~
+
+不要把密码写入文档、Git 或日志。
