@@ -15,7 +15,7 @@ CONSOLE_HOST="${IAM_ECS_CONSOLE_HOST:-console.47.114.47.216.sslip.io}"
 
 echo "[1/3] syncing source to $SSH_ALIAS:$REMOTE_REPO"
 # ECS 未安装 rsync；用 tar 流同步，避免依赖额外软件包。
-tar -czf - -C "$REPO_ROOT" \
+COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude '.git' \
   --exclude '.workbuddy-ai' \
   --exclude '.codegraph' \
