@@ -76,7 +76,7 @@ func TestSoftDeletedBusinessKeyCanBeReused(t *testing.T) {
 	}
 
 	// org：创建 → 软删 → 同 code 重建。
-	orgRepo := repository.NewGormOrgRepository(store, nil)
+	orgRepo := repository.NewGormOrgRepository(store)
 	o1 := &domain.Org{ID: "o1_" + suffix, TenantID: tid, Code: "team", Name: "Team", Path: "/team"}
 	if err := orgRepo.Create(tenantCtx, o1); err != nil {
 		t.Fatalf("create org: %v", err)

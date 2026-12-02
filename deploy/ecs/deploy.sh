@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# 将本地源码同步到 ECS，在 ECS 上构建业务镜像并以 Compose 常驻。
+# 用法：deploy/ecs/deploy.sh [--services <服务列表>] [--only <服务列表>]
+# 配置：默认读取 deploy/ecs/test-env.env，可用 IAM_ECS_CONFIG_FILE 指定其他文件。
+# 换服务器只需复制 test-env.env.example 为 test-env.env 并修改其中值。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+CONFIG_FILE="${IAM_ECS_CONFIG_FILE:-$SCRIPT_DIR/test-env.env}"
+if [ -f "$CONFIG_FILE" ]; then
+  set -a
+  . "$CONFIG_FILE"
+  set +a
+fi
+
+usage() {
+  cat <<'USAGE'
+用法：deploy/ecs/deploy.sh [--services <服务列表>] [--only <服务列表>]
+
+服务别名：pages-web|pages、auth-service|auth、admin-apiserver|admin、worker、console、proxy。
+多个服务用逗号分隔；不传则为全量发布。也可在 test-env.env 中设置 IAM_ECS_SERVICES。
+部分发布只同步源码并构建/重启指定容器，跳过配置重写、OAuth 登记、迁移和全量 up。
+USAGE
+}
+
+CLI_SERVICES=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --services|--only)
+      [ "$#" -ge 2 ] || { echo "缺少服务列表" >&2; usage >&2; exit 2; }
+      CLI_SERVICES="$2"
+      shift 2
+      ;;
+    --services=*|--only=*)
+      CLI_SERVICES="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "未知参数：$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+SERVICES_INPUT="${CLI_SERVICES:-${IAM_ECS_SERVICES:-}}"
+IAM_ECS_PARTIAL=0
+IAM_ECS_SERVICES_CSV=""
+if [ -n "$SERVICES_INPUT" ]; then
+  IAM_ECS_PARTIAL=1
+  declare -a SELECTED_SERVICES=()
+  seen=" "
+  IFS=',' read -r -a requested <<< "$SERVICES_INPUT"
+  for raw in "${requested[@]}"; do
+    svc="${raw//[[:space:]]/}"
+    [ -n "$svc" ] || continue
+    case "$svc" in
+      pages|pages-web) svc="pages" ;;
+      auth|auth-service) svc="auth-service" ;;
+      admin|admin-apiserver) svc="admin-apiserver" ;;
+      worker|console|proxy) ;;
+      *)
+        echo "不支持的服务：$raw" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+    if [[ "$seen" != *" $svc "* ]]; then
+      seen="$seen$svc "
+      SELECTED_SERVICES+=("$svc")
+    fi
+  done
+  if [ "${#SELECTED_SERVICES[@]}" -eq 0 ]; then
+    echo "服务列表为空" >&2
+    usage >&2
+    exit 2
+  fi
+  IAM_ECS_SERVICES_CSV="$(IFS=,; echo "${SELECTED_SERVICES[*]}")"
+fi
+
+SSH_CONFIG="${IAM_ECS_SSH_CONFIG:-/Users/C5406922/.ssh/iam_ecs_dev.conf}"
+SSH_ALIAS="${IAM_ECS_SSH_ALIAS:-${IAM_ECS_ALIAS:-iam-dev-ecs}}"
+REMOTE_REPO="${IAM_ECS_REMOTE_REPO:-/opt/iam-dev/repo}"
+REMOTE_DEPLOY="${IAM_ECS_REMOTE_DEPLOY:-/opt/iam-dev/ecs-test}"
+CONFIG_ROOT="${IAM_ECS_CONFIG_ROOT:-/opt/iam-dev/config}"
+SEED_FILE="${IAM_ECS_SEED_FILE:-$CONFIG_ROOT/seed.dev.json}"
+DEV_BIN="${IAM_ECS_DEV_BIN:-/opt/iam-dev/bin/iam-dev}"
+PAGES_HOST="${IAM_ECS_PAGES_HOST:-iam.47.114.47.216.sslip.io}"
+CONSOLE_HOST="${IAM_ECS_CONSOLE_HOST:-console.47.114.47.216.sslip.io}"
+HTTPS_PORT="${IAM_ECS_HTTPS_PORT:-443}"
+NETWORK="${IAM_ECS_NETWORK:-iam-dev_default}"
+DB_HOST="${IAM_ECS_DB_HOST:-iam-dev-postgres-1}"
+REDIS_HOST="${IAM_ECS_REDIS_HOST:-iam-dev-redis-1}"
+RABBITMQ_HOST="${IAM_ECS_RABBITMQ_HOST:-iam-dev-rabbitmq-1}"
+TENANT="${IAM_ECS_TENANT:-t-bootstrap}"
+PAGES_CLIENT_ID="${IAM_ECS_PAGES_CLIENT_ID:-pages-web}"
+CONSOLE_CLIENT_ID="${IAM_ECS_CONSOLE_CLIENT_ID:-console}"
+MIGRATE="${IAM_ECS_MIGRATE:-1}"
+
+echo "[1/3] syncing source to $SSH_ALIAS:$REMOTE_REPO"
+# ECS 未安装 rsync；用 tar 流同步，避免依赖额外软件包。
+COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
+  --exclude '.git' \
+  --exclude '.workbuddy-ai' \
+  --exclude '.codegraph' \
+  --exclude 'node_modules' \
+  --exclude 'dist' \
+  --exclude '.ignore' \
+  --exclude 'deploy/ecs/test-env.env' \
+  . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
+  "mkdir -p '$REMOTE_REPO' && tar -xzf - -C '$REMOTE_REPO'"
+
+if [ "$IAM_ECS_PARTIAL" = "1" ]; then
+  echo "[2/3] building and starting selected services: $IAM_ECS_SERVICES_CSV"
+else
+  echo "[2/3] generating config, registering clients, building and starting stack"
+fi
+ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
+  "env \
+  IAM_ECS_PARTIAL='$IAM_ECS_PARTIAL' \
+  IAM_ECS_SERVICES_CSV='$IAM_ECS_SERVICES_CSV' \
+  IAM_ECS_REMOTE_REPO='$REMOTE_REPO' \
+  IAM_ECS_REMOTE_DEPLOY='$REMOTE_DEPLOY' \
+  IAM_ECS_CONFIG_ROOT='$CONFIG_ROOT' \
+  IAM_ECS_SEED_FILE='$SEED_FILE' \
+  IAM_ECS_DEV_BIN='$DEV_BIN' \
+  IAM_ECS_PAGES_HOST='$PAGES_HOST' \
+  IAM_ECS_CONSOLE_HOST='$CONSOLE_HOST' \
+  IAM_ECS_HTTPS_PORT='$HTTPS_PORT' \
+  IAM_ECS_NETWORK='$NETWORK' \
+  IAM_ECS_DB_HOST='$DB_HOST' \
+  IAM_ECS_REDIS_HOST='$REDIS_HOST' \
+  IAM_ECS_RABBITMQ_HOST='$RABBITMQ_HOST' \
+  IAM_ECS_TENANT='$TENANT' \
+  IAM_ECS_PAGES_CLIENT_ID='$PAGES_CLIENT_ID' \
+  IAM_ECS_CONSOLE_CLIENT_ID='$CONSOLE_CLIENT_ID' \
+  IAM_ECS_MIGRATE='$MIGRATE' \
+  bash -s" <<'REMOTE'
+set -euo pipefail
+umask 077
+
+REMOTE_REPO="$IAM_ECS_REMOTE_REPO"
+REMOTE_DEPLOY="$IAM_ECS_REMOTE_DEPLOY"
+CONFIG_ROOT="$IAM_ECS_CONFIG_ROOT"
+SEED_FILE="$IAM_ECS_SEED_FILE"
+DEV_BIN="$IAM_ECS_DEV_BIN"
+PAGES_HOST="$IAM_ECS_PAGES_HOST"
+CONSOLE_HOST="$IAM_ECS_CONSOLE_HOST"
+HTTPS_PORT="$IAM_ECS_HTTPS_PORT"
+NETWORK="$IAM_ECS_NETWORK"
+DB_HOST="$IAM_ECS_DB_HOST"
+REDIS_HOST="$IAM_ECS_REDIS_HOST"
+RABBITMQ_HOST="$IAM_ECS_RABBITMQ_HOST"
+TENANT="$IAM_ECS_TENANT"
+PAGES_CLIENT_ID="$IAM_ECS_PAGES_CLIENT_ID"
+CONSOLE_CLIENT_ID="$IAM_ECS_CONSOLE_CLIENT_ID"
+MIGRATE="$IAM_ECS_MIGRATE"
+PARTIAL="$IAM_ECS_PARTIAL"
+SERVICES_CSV="$IAM_ECS_SERVICES_CSV"
+
+external_url() {
+  if [ "$HTTPS_PORT" = "443" ]; then
+    echo "https://$1"
+  else
+    echo "https://$1:$HTTPS_PORT"
+  fi
+}
+PAGES_URL="$(external_url "$PAGES_HOST")"
+CONSOLE_URL="$(external_url "$CONSOLE_HOST")"
+
+# 部分发布不重写配置、不登记 OAuth 客户端、不执行迁移。
+if [ "$PARTIAL" != "1" ]; then
+mkdir -p "$REMOTE_DEPLOY/certs"
+
+# 容器内通过可配置的基础设施容器名访问已有服务；凭据沿用远端 0600 配置。
+tmp_env="$(mktemp)"
+grep -v -E '^(AUTH_ADDR|ADMIN_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|PAGES_BASE_URL|CORS_ALLOWED_ORIGINS|COOKIE_SECURE|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS|IAM_SEED_FILE|REDIS_ADDR|REDIS_URL)=' \
+  "$CONFIG_ROOT/runtime.env" > "$tmp_env"
+sed -i \
+  -e "s#127\.0\.0\.1:5432#$DB_HOST:5432#g" \
+  -e "s#localhost:5432#$DB_HOST:5432#g" \
+  -e "s#127\.0\.0\.1:6379#$REDIS_HOST:6379#g" \
+  -e "s#localhost:6379#$REDIS_HOST:6379#g" \
+  -e "s#127\.0\.0\.1:5672#$RABBITMQ_HOST:5672#g" \
+  -e "s#localhost:5672#$RABBITMQ_HOST:5672#g" \
+  "$tmp_env"
+cat >> "$tmp_env" <<EOF
+AUTH_ADDR=:8080
+ADMIN_ADDR=:8081
+REDIS_ADDR=$REDIS_HOST:6379
+AUTH_GRPC_LISTEN_ADDR=:18090
+AUTH_GRPC_TARGET=auth-service:18090
+AUTH_ISSUER=$PAGES_URL
+PAGES_BASE_URL=$PAGES_URL
+CORS_ALLOWED_ORIGINS=$PAGES_URL,$CONSOLE_URL
+COOKIE_SECURE=true
+TRUSTED_PROXIES=
+WEBAUTHN_RP_ID=$PAGES_HOST
+WEBAUTHN_RP_ORIGINS=$PAGES_URL
+IAM_SEED_FILE=/etc/iam/seed.dev.json
+EOF
+install -m 600 "$tmp_env" "$REMOTE_DEPLOY/runtime.env"
+rm -f "$tmp_env"
+
+# 静态前端的运行配置与镜像解耦；换域名只改这个文件并重启容器。
+cat > "$REMOTE_DEPLOY/frontend.env" <<EOF
+AUTH_UPSTREAM=http://auth-service:8080
+ADMIN_UPSTREAM=http://admin-apiserver:8081
+EXTERNAL_SCHEME=https
+PAGES_TENANT_ID=$TENANT
+PAGES_ISSUER=$PAGES_URL
+PAGES_CLIENT_ID=$PAGES_CLIENT_ID
+CONSOLE_LOGIN_BASE=$PAGES_URL
+CONSOLE_AUTH_BASE=$PAGES_URL
+CONSOLE_ADMIN_BASE=
+CONSOLE_TENANT=$TENANT
+CONSOLE_CLIENT_ID=$CONSOLE_CLIENT_ID
+EOF
+chmod 600 "$REMOTE_DEPLOY/frontend.env"
+
+cat > "$REMOTE_DEPLOY/pages.json" <<EOF
+{"tenantID":"$TENANT","issuer":"$PAGES_URL","clientID":"$PAGES_CLIENT_ID"}
+EOF
+cat > "$REMOTE_DEPLOY/console.json" <<EOF
+{"loginBase":"$PAGES_URL","authBase":"$PAGES_URL","adminBase":"","tenant":"$TENANT","clientID":"$CONSOLE_CLIENT_ID"}
+EOF
+chmod 644 "$REMOTE_DEPLOY/pages.json" "$REMOTE_DEPLOY/console.json"
+
+sed -e "s#__PAGES_HOST__#$PAGES_HOST#g" -e "s#__CONSOLE_HOST__#$CONSOLE_HOST#g" \
+  "$REMOTE_REPO/deploy/ecs/nginx.conf.template" > "$REMOTE_DEPLOY/nginx.conf"
+chmod 644 "$REMOTE_DEPLOY/nginx.conf"
+
+# 证书缺失或域名变化时重新签发，保证 SAN 与当前 issuer 匹配。
+needs_cert=0
+if [ ! -s "$REMOTE_DEPLOY/certs/cert.pem" ] || [ ! -s "$REMOTE_DEPLOY/certs/key.pem" ]; then
+  needs_cert=1
+elif ! openssl x509 -in "$REMOTE_DEPLOY/certs/cert.pem" -noout -text | grep -qF "$PAGES_HOST"; then
+  needs_cert=1
+elif ! openssl x509 -in "$REMOTE_DEPLOY/certs/cert.pem" -noout -text | grep -qF "$CONSOLE_HOST"; then
+  needs_cert=1
+fi
+if [ "$needs_cert" = "1" ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+    -keyout "$REMOTE_DEPLOY/certs/key.pem" \
+    -out "$REMOTE_DEPLOY/certs/cert.pem" \
+    -subj "/CN=$PAGES_HOST" \
+    -addext "subjectAltName=DNS:$PAGES_HOST,DNS:$CONSOLE_HOST"
+fi
+chmod 600 "$REMOTE_DEPLOY/certs/key.pem"
+chmod 644 "$REMOTE_DEPLOY/certs/cert.pem"
+
+# 幂等登记测试环境回调；不改动其他客户端。
+docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 -U iam -d iam <<SQL
+INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
+VALUES ('$TENANT-pages-web', '$TENANT', '$PAGES_CLIENT_ID', 'IAM 测试登录页',
+        '["$PAGES_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
+        '["openid","profile"]', '["iam-userinfo"]', '["$PAGES_URL/"]')
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET
+  name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types,
+  client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method,
+  scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences,
+  post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
+
+INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
+VALUES ('$TENANT-console', '$TENANT', '$CONSOLE_CLIENT_ID', 'IAM 管理控制台',
+        '["$CONSOLE_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
+        '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["$CONSOLE_URL/"]')
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET
+  redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types,
+  client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method,
+  scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences,
+  post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
+SQL
+
+if [ "$MIGRATE" = "1" ]; then
+  "$DEV_BIN" migrate
+fi
+fi
+
+export IAM_ECS_DEPLOY="$REMOTE_DEPLOY"
+export IAM_ECS_SEED_FILE="$SEED_FILE"
+export IAM_ECS_NETWORK="$NETWORK"
+export IAM_ECS_HTTPS_PORT="$HTTPS_PORT"
+COMPOSE_FILE="$REMOTE_REPO/deploy/ecs/docker-compose.yml"
+if [ "$PARTIAL" = "1" ]; then
+  IFS=',' read -r -a TARGET_SERVICES <<< "$SERVICES_CSV"
+  echo "partial build: ${TARGET_SERVICES[*]}"
+  docker compose -f "$COMPOSE_FILE" build "${TARGET_SERVICES[@]}"
+  docker compose -f "$COMPOSE_FILE" up -d --wait --no-deps "${TARGET_SERVICES[@]}"
+  docker compose -f "$COMPOSE_FILE" ps "${TARGET_SERVICES[@]}"
+else
+  docker compose -f "$COMPOSE_FILE" build
+  docker compose -f "$COMPOSE_FILE" up -d --wait --remove-orphans
+  docker compose -f "$COMPOSE_FILE" ps
+fi
+REMOTE
+
+echo "[3/3] smoke test from ECS loopback"
+ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
+  "PAGES_HOST='$PAGES_HOST' CONSOLE_HOST='$CONSOLE_HOST' HTTPS_PORT='$HTTPS_PORT' bash -s" <<'REMOTE'
+set -euo pipefail
+for host in "$PAGES_HOST" "$CONSOLE_HOST"; do
+  code="$(curl -k -s -o /dev/null -w '%{http_code}' --resolve "$host:$HTTPS_PORT:127.0.0.1" --max-time 10 "https://$host:$HTTPS_PORT/healthz")"
+  echo "https://$host:$HTTPS_PORT/healthz -> $code"
+  [ "$code" = "200" ]
+done
+REMOTE
+
+url() {
+  if [ "$HTTPS_PORT" = "443" ]; then
+    echo "https://$1"
+  else
+    echo "https://$1:$HTTPS_PORT"
+  fi
+}
+
+echo
+echo "Config:      $CONFIG_FILE"
+echo "Pages/Login: $(url "$PAGES_HOST")/"
+echo "Console:     $(url "$CONSOLE_HOST")/"
+echo "Discovery:   $(url "$PAGES_HOST")/.well-known/openid-configuration"
+echo
+echo "Note: cert is self-signed; browser will show a warning. ECS security group must allow TCP $HTTPS_PORT."

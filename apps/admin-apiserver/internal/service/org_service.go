@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"strings"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 // OrgService 处理组织树业务逻辑。
 type OrgService struct {
 	repo repository.OrgRepository
+	unit *uow.Store
 }
 
 func NewOrgService(repo repository.OrgRepository) *OrgService {
@@ -22,7 +26,7 @@ func NewOrgService(repo repository.OrgRepository) *OrgService {
 }
 
 // Create 创建组织。ParentID 为空表示创建根组织。
-func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.Org, error) {
+func (s *OrgService) create(ctx context.Context, input OrgCreateInput) (*domain.Org, error) {
 	code := strings.TrimSpace(input.Code)
 	name := strings.TrimSpace(input.Name)
 	if code == "" || name == "" {
@@ -83,7 +87,7 @@ func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.
 }
 
 // Move 将组织移动到新父节点下，同步重写自身及所有后代的 path。
-func (s *OrgService) Move(ctx context.Context, id, newParentID string) (*domain.Org, error) {
+func (s *OrgService) move(ctx context.Context, id, newParentID string) (*domain.Org, error) {
 	org, err := s.repo.GetByID(ctx, id)
 	if err == repository.ErrNotFound {
 		return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
@@ -196,4 +200,64 @@ type OrgCreateInput struct {
 	Name      string `json:"name"`
 	Code      string `json:"code"`
 	SortOrder int    `json:"sort_order,omitempty"`
+}
+
+// SetUnitOfWork is wired by the production constructor; the in-memory adapter
+// remains useful for pure validation tests.
+func (s *OrgService) SetUnitOfWork(unit *uow.Store) { s.unit = unit }
+
+func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.Org, error) {
+	if s.unit == nil {
+		return s.create(ctx, input)
+	}
+	fingerprint, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.unit.Execute(ctx, uow.Request{Action: "org.create", OperationID: uow.OperationID(ctx), Input: fingerprint, Policy: true}, func(ctx context.Context) (json.RawMessage, error) {
+		org, err := s.create(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(org)
+	})
+	if errors.Is(err, uow.ErrOperationConflict) {
+		return nil, response.NewAPIError(response.CodeConflict, "operation ID reused with different input", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var org domain.Org
+	if err := json.Unmarshal(result.Value, &org); err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
+func (s *OrgService) Move(ctx context.Context, id, newParentID string) (*domain.Org, error) {
+	if s.unit == nil {
+		return s.move(ctx, id, newParentID)
+	}
+	input, err := json.Marshal([]string{id, newParentID})
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.unit.Execute(ctx, uow.Request{Action: "org.move", OperationID: uow.OperationID(ctx), Input: input, Policy: true}, func(ctx context.Context) (json.RawMessage, error) {
+		org, err := s.move(ctx, id, newParentID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(org)
+	})
+	if errors.Is(err, uow.ErrOperationConflict) {
+		return nil, response.NewAPIError(response.CodeConflict, "operation ID reused with different input", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var org domain.Org
+	if err := json.Unmarshal(result.Value, &org); err != nil {
+		return nil, err
+	}
+	return &org, nil
 }

@@ -5,12 +5,14 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 )
 
 const userStatusActive = "active"
 
 // GormStateReader 是 StateReader 的生产实现。
-// 租户级查询一律经 Store.Scoped，防止跨租户读取；仅 tenants 表走系统上下文。
+// 租户级查询一律经 db.BindTenant + QueryTenant，防止跨租户读取；
+// 已有其他租户的 context 会拒绝，声明值不能覆盖。
 type GormStateReader struct {
 	store *db.Store
 }
@@ -25,7 +27,11 @@ func (r *GormStateReader) UserActive(ctx context.Context, tenantID, userID strin
 	if r.store == nil || tenantID == "" || userID == "" {
 		return false, nil
 	}
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+	tenantCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	scoped, err := db.QueryTenant(tenantCtx, r.store)
 	if err != nil {
 		return false, err
 	}
@@ -44,7 +50,11 @@ func (r *GormStateReader) UsersActive(ctx context.Context, tenantID string, user
 	if r.store == nil || tenantID == "" || len(userIDs) == 0 {
 		return result, nil
 	}
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+	tenantCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return result, err
+	}
+	scoped, err := db.QueryTenant(tenantCtx, r.store)
 	if err != nil {
 		return result, err
 	}
@@ -66,12 +76,16 @@ func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID str
 	}
 	// Store 保证句柄可安全复用：每次链式调用各自 clone Statement，
 	// 下面的 user_id 条件不会带进 roles 查询，无需重新获取句柄。
-	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), r.store)
+	tenantCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(tenantCtx, r.store)
 	if err != nil {
 		return nil, err
 	}
 	var bindings []domain.RoleBinding
-	if err := scoped.Where("user_id = ?", userID).Find(&bindings).Error; err != nil {
+	if err := membership.EffectiveBindings(scoped).Where("user_id = ?", userID).Find(&bindings).Error; err != nil {
 		return nil, err
 	}
 	if len(bindings) == 0 {

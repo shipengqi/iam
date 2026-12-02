@@ -59,14 +59,14 @@ func TestOIDCRefreshStoreFourStateMapping(t *testing.T) {
 	if err := refresh.Save(ctx, "tok1", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	newToken, userID, _, _, _, _, err := refresh.Rotate(ctx, "tok1")
+	newToken, userID, _, _, _, _, _, err := refresh.Rotate(ctx, "tok1")
 	if err != nil || newToken == "" || userID != "u1" {
 		t.Fatalf("rotate = %q/%q/%v", newToken, userID, err)
 	}
 
 	// NotFound：未知 token 是领域错误，不是 503。
 	missing := NewRefreshStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts), nil, nil)
-	if _, _, _, _, _, _, err := missing.Rotate(ctx, "absent"); !errors.Is(err, errRefreshTokenNotFound) {
+	if _, _, _, _, _, _, _, err := missing.Rotate(ctx, "absent"); !errors.Is(err, errRefreshTokenNotFound) {
 		t.Fatalf("absent refresh token = %v, want errRefreshTokenNotFound", err)
 	}
 }
@@ -78,7 +78,7 @@ func TestOIDCRefreshStoreSystemErrorsAre503(t *testing.T) {
 		"unavailable": NewRefreshStore(onetime.New(onetime.NewConflictBackend(0, errors.New("redis down")), onetime.DefaultMaxAttempts), nil, nil),
 	}
 	for name, store := range stores {
-		_, _, _, _, _, _, err := store.Rotate(ctx, "tok1")
+		_, _, _, _, _, _, _, err := store.Rotate(ctx, "tok1")
 		contracttest.AssertStateUnavailable(t, err)
 		if errors.Is(err, errRefreshTokenNotFound) {
 			t.Fatalf("%s must not degrade to not-found", name)

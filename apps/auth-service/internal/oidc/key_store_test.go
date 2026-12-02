@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 )
@@ -78,7 +79,7 @@ func TestVerifyTokenRejectsForeignIssuer(t *testing.T) {
 	if _, err := oidc.EnsureActiveKey(ctx, a, store); err != nil {
 		t.Fatal(err)
 	}
-	token, err := a.Sign(oidc.TokenClaims{Subject: "u1", Audience: "app"}, 0)
+	token, err := a.Sign(oidc.TokenClaims{Subject: "u1", Audience: "app"}, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestEnsureActiveKeySharedAcrossInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := a.Sign(oidc.TokenClaims{Subject: "u1", Audience: "app"}, 0)
+	token, err := a.Sign(oidc.TokenClaims{Subject: "u1", Audience: "app"}, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

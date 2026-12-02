@@ -64,6 +64,18 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
         throw error; // 系统错误继续上抛，由状态机统一映射。
       }
     },
+    mfaEnroll: async (challengeToken) => {
+      const enrollment = await client.enrollMfa(challengeToken);
+      return {
+        secret: enrollment.secret,
+        ...(enrollment.provision_uri ? { provision_uri: enrollment.provision_uri } : {}),
+        ...(enrollment.recovery_codes ? { recovery_codes: enrollment.recovery_codes } : {}),
+      };
+    },
+    mfaConfirm: async (code, challengeToken) => {
+      const delivered = await client.confirmMfa(code, challengeToken);
+      return { ...(delivered.authorization_url ? { authorization_url: delivered.authorization_url } : {}) };
+    },
     authorizeURL: () => client.authorizeURL(),
     webAuthnLoginBegin: async (identifier) => {
       const ceremony = await client.webAuthnLoginBegin(identifier);

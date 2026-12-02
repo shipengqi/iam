@@ -11,12 +11,13 @@ import (
 )
 
 // RBACAdminService 提供角色/权限/绑定写操作的校验与编排：
-// 参数规范化 → 仓储写入 → 触发 policy_version 递增 + MQ 失效。
+// 仓储 Unit of Work 同事务提交数据、policy_version 与 outbox。
 type RBACAdminService struct {
-	repo   repository.RBACRepository
-	users  repository.UserRepository // 用于校验绑定引用实体属于当前租户
-	orgs   repository.OrgRepository
-	notify func(ctx context.Context, affected ...string) // 由 main 注入 policychange.Service.Bump
+	repo    repository.RBACRepository
+	users   repository.UserRepository // 用于校验绑定引用实体属于当前租户
+	orgs    repository.OrgRepository
+	scopes  ScopeResolver     // D2: authoritative data scope for management actions
+	catalog DelegationCatalog // D2: paired role/scope delegation catalog
 }
 
 func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
@@ -30,19 +31,9 @@ func (s *RBACAdminService) SetEntityLookup(users repository.UserRepository, orgs
 	s.users, s.orgs = users, orgs
 }
 
-// SetNotifier 注入策略变更通知（写成功后调用）。
-func (s *RBACAdminService) SetNotifier(notify func(ctx context.Context, affected ...string)) {
-	s.notify = notify
-}
-
-func (s *RBACAdminService) changed(ctx context.Context, affected ...string) {
-	if s.notify != nil {
-		s.notify(ctx, affected...)
-	}
-}
-
 // RoleInput 角色写端点请求体。
 type RoleInput struct {
+	ScopeType   string `json:"scope_type"`
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -71,6 +62,16 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 		return nil, err
 	}
 	code := strings.TrimSpace(in.Code)
+	if strings.EqualFold(code, "superadmin") {
+		return nil, errValidation("superadmin is reserved for independent platform authorization")
+	}
+	scope := in.ScopeType
+	if scope == "" {
+		scope = domain.ScopeOrganization
+	}
+	if scope != domain.ScopeOrganization && scope != domain.ScopeTenant {
+		return nil, errValidation("invalid role scope")
+	}
 	if code == "" {
 		return nil, errValidation("role code is required")
 	}
@@ -78,12 +79,17 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 	if name == "" {
 		name = code
 	}
-	role := &domain.Role{TenantID: tenantID, Code: code, Name: name,
+	role := &domain.Role{TenantID: tenantID, ScopeType: scope, Code: code, Name: name,
 		Description: in.Description, ParentID: in.ParentID}
+	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "post"); err != nil {
+		return nil, err
+	}
+	if err := s.validateParent(ctx, tenantID, role); err != nil {
+		return nil, err
+	}
 	if err := s.repo.CreateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, role.ID)
 	return role, nil
 }
 
@@ -102,27 +108,40 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	if strings.TrimSpace(in.Code) == "" {
 		return nil, errValidation("role code is required")
 	}
+	if strings.EqualFold(strings.TrimSpace(in.Code), "superadmin") {
+		return nil, errValidation("superadmin is reserved for independent platform authorization")
+	}
+	if in.ScopeType != "" && in.ScopeType != role.ScopeType {
+		return nil, errValidation("role scope is immutable; create and explicitly regrant a new role")
+	}
 	role.Code, role.Name = in.Code, in.Name
 	role.Description, role.ParentID = in.Description, in.ParentID
 	if role.Name == "" {
 		role.Name = role.Code
 	}
+	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "patch"); err != nil {
+		return nil, err
+	}
+	if err := s.validateParent(ctx, tenantID, role); err != nil {
+		return nil, err
+	}
 	if err := s.repo.UpdateRole(ctx, role); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, role.ID)
 	return role, nil
 }
 
 func (s *RBACAdminService) DeleteRole(ctx context.Context, id string) error {
-	role, err := s.repo.GetRole(ctx, id)
+	_, err := s.repo.GetRole(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "delete"); err != nil {
 		return err
 	}
 	if err := s.repo.DeleteRole(ctx, id); err != nil {
 		return err
 	}
-	s.changed(ctx, role.ID)
 	return nil
 }
 
@@ -142,7 +161,6 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 	if err := s.repo.CreatePermission(ctx, p); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, p.ID)
 	return p, nil
 }
 
@@ -150,7 +168,6 @@ func (s *RBACAdminService) DeletePermission(ctx context.Context, id string) erro
 	if err := s.repo.DeletePermission(ctx, id); err != nil {
 		return err
 	}
-	s.changed(ctx, id)
 	return nil
 }
 
@@ -169,12 +186,14 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if err := s.validateBindingRefs(ctx, tenantID, in); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeBinding(ctx, "post", in.RoleID, in.OrgID, in.Inherit); err != nil {
+		return nil, err
+	}
 	b := &domain.RoleBinding{TenantID: tenantID, UserID: in.UserID, RoleID: in.RoleID,
 		OrgID: in.OrgID, Inherit: in.Inherit}
 	if err := s.repo.CreateBinding(ctx, b); err != nil {
 		return nil, err
 	}
-	s.changed(ctx, in.UserID, in.RoleID)
 	return b, nil
 }
 
@@ -208,14 +227,23 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 	if role.TenantID != tenantID {
 		return repository.ErrTenantMismatch
 	}
+	if strings.EqualFold(role.Code, "superadmin") {
+		return errValidation("legacy superadmin roles cannot be newly bound")
+	}
 	return nil
 }
 
 func (s *RBACAdminService) DeleteBinding(ctx context.Context, id string) error {
+	b, err := s.repo.GetBinding(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.authorizeBinding(ctx, "delete", b.RoleID, b.OrgID, b.Inherit); err != nil {
+		return err
+	}
 	if err := s.repo.DeleteBinding(ctx, id); err != nil {
 		return err
 	}
-	s.changed(ctx, id)
 	return nil
 }
 
@@ -224,10 +252,15 @@ func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissi
 	if err != nil {
 		return err
 	}
+	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "post"); err != nil {
+		return err
+	}
+	if err := s.authorizePermissionGrant(ctx, permissionID); err != nil {
+		return err
+	}
 	if err := s.repo.GrantPermission(ctx, tenantID, roleID, permissionID); err != nil {
 		return err
 	}
-	s.changed(ctx, roleID)
 	return nil
 }
 
@@ -236,10 +269,12 @@ func (s *RBACAdminService) RevokePermission(ctx context.Context, roleID, permiss
 	if err != nil {
 		return err
 	}
+	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "delete"); err != nil {
+		return err
+	}
 	if err := s.repo.RevokePermission(ctx, tenantID, roleID, permissionID); err != nil {
 		return err
 	}
-	s.changed(ctx, roleID)
 	return nil
 }
 

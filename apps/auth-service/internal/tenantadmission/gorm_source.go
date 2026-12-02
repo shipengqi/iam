@@ -22,7 +22,8 @@ func NewGormTenantSource(store *db.Store) *GormTenantSource {
 	return &GormTenantSource{store: store}
 }
 
-// Load 读取租户的完整快照。租户不存在时返回 ErrNotFound，由 Service 映射为默认配置。
+// Load 读取租户的完整快照。不存在与软删除分别返回 ErrNotFound / ErrTenantDeleted；
+// 生命周期状态随快照返回，由 Service 做唯一准入判定。
 func (s *GormTenantSource) Load(ctx context.Context, tenantID string) (TenantSnapshot, error) {
 	if tenantID == "" {
 		return TenantSnapshot{}, ErrNotFound
@@ -39,17 +40,23 @@ func (s *GormTenantSource) Load(ctx context.Context, tenantID string) (TenantSna
 		return TenantSnapshot{}, err
 	}
 	var tenant domain.Tenant
-	if err := handle.Where("id = ? AND deleted_at IS NULL", tenantID).First(&tenant).Error; err != nil {
+	// Unscoped 是必需的：软删除必须给出独立机器码，不能折叠成「不存在」。
+	if err := handle.Unscoped().Where("id = ?", tenantID).First(&tenant).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return TenantSnapshot{}, ErrNotFound
 		}
 		return TenantSnapshot{}, err
 	}
+	if tenant.DeletedAt.Valid {
+		return TenantSnapshot{}, ErrTenantDeleted
+	}
 	cfg, err := tenant.Config()
 	if err != nil {
 		return TenantSnapshot{}, err
 	}
-	return TenantSnapshot{Config: cfg, Region: tenant.Region, PolicyVersion: tenant.PolicyVersion}, nil
+	return TenantSnapshot{
+		Config: cfg, Region: tenant.Region, PolicyVersion: tenant.PolicyVersion, Status: tenant.Status,
+	}, nil
 }
 
 // LoadVersion 轻量查询 policy_version，供缓存命中时对账。
@@ -68,12 +75,18 @@ func (s *GormTenantSource) LoadVersion(ctx context.Context, tenantID string) (in
 	if err != nil {
 		return 0, err
 	}
-	var version int64
-	if err := handle.Model(&domain.Tenant{}).Where("id = ?", tenantID).
-		Pluck("policy_version", &version).Error; err != nil {
+	var tenant domain.Tenant
+	if err := handle.Unscoped().Model(&domain.Tenant{}).
+		Select("policy_version", "deleted_at").Where("id = ?", tenantID).First(&tenant).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, ErrNotFound
+		}
 		return 0, err
 	}
-	return version, nil
+	if tenant.DeletedAt.Valid {
+		return 0, ErrTenantDeleted
+	}
+	return tenant.PolicyVersion, nil
 }
 
 var _ ConfigSource = (*GormTenantSource)(nil)

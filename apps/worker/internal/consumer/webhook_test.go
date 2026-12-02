@@ -16,7 +16,7 @@ import (
 
 func TestWebhookDeliverySignature(t *testing.T) {
 	var received mq.Event
-	var sig, timestamp, eventType, tenant, delivery string
+	var sig, timestamp, eventType, tenant, delivery, eventID string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &received)
@@ -25,6 +25,7 @@ func TestWebhookDeliverySignature(t *testing.T) {
 		eventType = r.Header.Get("X-IAM-Event")
 		tenant = r.Header.Get("X-IAM-Tenant")
 		delivery = r.Header.Get("X-IAM-Delivery")
+		eventID = r.Header.Get("X-IAM-Event-ID")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
@@ -34,8 +35,9 @@ func TestWebhookDeliverySignature(t *testing.T) {
 	if err := consumer.NewDeliverer(nil, 1, 0).Deliver(context.Background(), sub, event); err != nil {
 		t.Fatal(err)
 	}
-	if received.ID != "evt_1" || eventType != "audit.logged" || tenant != "t_1" || delivery != "wh_1" {
-		t.Fatalf("unexpected delivery: %+v headers=%s/%s/%s/%s", received, eventType, tenant, delivery, timestamp)
+	if received.ID != "evt_1" || eventType != "audit.logged" || tenant != "t_1" ||
+		delivery != "wh_1:evt_1" || eventID != "evt_1" {
+		t.Fatalf("unexpected delivery: %+v headers=%s/%s/%s/%s/%s", received, eventType, tenant, delivery, eventID, timestamp)
 	}
 	body, _ := json.Marshal(event)
 	want := "sha256=" + consumer.SignWebhook(sub.Secret, timestamp, body)

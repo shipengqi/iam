@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -34,6 +35,10 @@ func (r *GormTenantRepository) Create(ctx context.Context, t *domain.Tenant) err
 	if err != nil {
 		return err
 	}
+	if t.Kind == domain.TenantPlatform {
+		return errors.New("platform domain requires operator bootstrap")
+	}
+	t.Kind = domain.TenantBusiness
 	return handle.Create(t).Error
 }
 
@@ -77,15 +82,37 @@ func (r *GormTenantRepository) List(ctx context.Context, offset, limit int) ([]d
 // 用字段级 Updates(map) 而非整体 Save：stale 实体不会改写身份列，零值（如清空 domain）
 // 仍按调用方意图写入；不存在的主键不再被 Save upsert 成新租户。
 // policy_version 刻意不在此列：版本是并发敏感的单调计数器，唯一写入点是
-// BumpPolicyVersion 的 SQL 原子递增；若在此处用 stale 实体的旧值写回，会把
+// Unit of Work 中的 SQL 原子递增；若在此处用 stale 实体的旧值写回，会把
 // 并发策略变更已递增的版本写小，导致 auth 侧版本对账失效。
 func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) error {
+	bound, err := db.BindTenant(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	version, err := uow.New(r.store).ChangeWhen(bound, "tenant.update", []string{t.ID}, func(ctx context.Context) (bool, error) {
+		old, err := r.GetByID(ctx, t.ID)
+		if err != nil {
+			return false, err
+		}
+		if old.Kind != domain.TenantBusiness {
+			return false, ErrNotFound
+		}
+		changed := old.Status != t.Status || old.Region != t.Region || old.AuthPolicy != t.AuthPolicy || old.PasswordPolicy != t.PasswordPolicy || old.LoginPolicy != t.LoginPolicy
+		return changed, r.update(ctx, t)
+	})
+	if err != nil {
+		return err
+	}
+	t.PolicyVersion = version
+	return nil
+}
+func (r *GormTenantRepository) update(ctx context.Context, t *domain.Tenant) error {
 	handle, err := r.handle(ctx)
 	if err != nil {
 		return err
 	}
 	res := handle.Model(&domain.Tenant{}).
-		Where("id = ? AND deleted_at IS NULL", t.ID).
+		Where("id = ? AND deleted_at IS NULL AND kind = ?", t.ID, domain.TenantBusiness).
 		Updates(map[string]any{
 			"name":            t.Name,
 			"status":          t.Status,
@@ -113,11 +140,25 @@ func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) err
 }
 
 func (r *GormTenantRepository) Delete(ctx context.Context, id string) error {
+	bound, err := db.BindTenant(ctx, id)
+	if err != nil {
+		return err
+	}
+	return uow.New(r.store).Change(bound, "tenant.delete", []string{id}, func(ctx context.Context) error { return r.delete(ctx, id) })
+}
+func (r *GormTenantRepository) delete(ctx context.Context, id string) error {
 	handle, err := r.handle(ctx)
 	if err != nil {
 		return err
 	}
-	return handle.Delete(&domain.Tenant{}, "id = ?", id).Error
+	res := handle.Where("kind = ?", domain.TenantBusiness).Delete(&domain.Tenant{}, "id = ?", id)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *GormTenantRepository) ExistsByCode(ctx context.Context, code string) (bool, error) {
@@ -128,28 +169,4 @@ func (r *GormTenantRepository) ExistsByCode(ctx context.Context, code string) (b
 	var count int64
 	err = handle.Model(&domain.Tenant{}).Where("code = ?", code).Count(&count).Error
 	return count > 0, err
-}
-
-// BumpPolicyVersion 原子递增 policy_version 并返回新值。
-// 用 SQL 表达式而非读-改-写，避免并发策略变更时版本丢失。
-func (r *GormTenantRepository) BumpPolicyVersion(ctx context.Context, tenantID string) (int64, error) {
-	handle, err := r.handle(ctx)
-	if err != nil {
-		return 0, err
-	}
-	res := handle.Model(&domain.Tenant{}).
-		Where("id = ? AND deleted_at IS NULL", tenantID).
-		UpdateColumn("policy_version", gorm.Expr("policy_version + 1"))
-	if res.Error != nil {
-		return 0, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return 0, ErrNotFound
-	}
-	var version int64
-	if err := handle.Model(&domain.Tenant{}).Where("id = ?", tenantID).
-		Select("policy_version").Scan(&version).Error; err != nil {
-		return 0, err
-	}
-	return version, nil
 }

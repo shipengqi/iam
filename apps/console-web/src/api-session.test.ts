@@ -48,8 +48,7 @@ test("401 → 刷新 → 重试成功：loadUsers 拿到真实数据且新 token
       calls.push(String(url));
       if (String(url).includes("/oauth2/token")) {
         return { ok: true, status: 200, json: async () => ({
-          success: true,
-          data: { access_token: "at_new", refresh_token: "rt_new", expires_in: 900, id_token: "idt" },
+          access_token: "at_new", refresh_token: "rt_new", expires_in: 900,
         }) };
       }
       const headers = new Headers(init.headers);

@@ -1,4 +1,4 @@
-// Package sessionissue 是「凭据已校验 → 建立 SSO 会话并下发 Cookie」的唯一实现。
+// Package sessionissue 是「认证已完成 → 交付本次登录凭据」的唯一实现。
 //
 // 五个登录入口（账密 / 登录期 MFA / Passkey / 联邦回调 / LDAP 密码）此后只做两件事：
 // 校验凭据，然后调用本模块。准入判定、SSO 开关、会话时长、Cookie 属性、失败语义
@@ -6,25 +6,28 @@
 //
 // 顺序由类型强制，而非靠注释提醒：
 //
-//	ticket, err := issuer.Admit(ctx, tenantID)   // 准入 + SSO 开关 + 时长
-//	...验证凭据...
-//	issued, err := issuer.Issue(ctx, ticket, userID, secure)
-//	http.SetCookie(w, issued.Cookie)
+//	ticket, err := issuer.Admit(ctx, tenantID)          // 准入 + SSO 开关 + 时长
+//	...验证凭据，得到 authn.Context...
+//	done, err := issuer.Complete(ctx, ticket, subject, bind, secure)
+//	done.Write(w) / done.AuthorizeURL(issuer)
 //
-// Ticket 字段全部私有且只能由 Admit 产出，因此「先准入再签发」在编译期成立；
-// 空 Ticket 无法拼装出来。
+// SSO 开启时交付可复用的会话 Cookie；SSO 关闭时不建立可跨应用复用的长期会话，
+// 而是交付一次性授权事务（P1-06）：用户仍能完成本次授权，但凭据不外溢。
 //
 // 错误一律为精确 *response.APIError，可被 response.Fail 直接映射：
-// 缺租户 400、租户关闭 SSO / 跨区 403、存储不可用 503。调用方不得降级。
+// 缺租户 400、跨区/关闭 SSO 且无可完成事务 403、存储不可用 503。调用方不得降级。
 package sessionissue
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -35,11 +38,13 @@ import (
 // 签发方（本包）与读取方（主体解析、静默认证、登出）共用同一常量，避免字面量漂移。
 const CookieName = "iam_sso"
 
-// Issuer 持有签发会话所需的两项依赖：已准入的租户策略与会话存储。
-// 两者都是构造必需，没有「未注入则降级默认配置」的分支。
+// Issuer 持有交付凭据所需的依赖：已准入的租户策略、会话存储与授权事务存储。
+// 准入与会话存储是构造必需；事务存储只在租户关闭 SSO 时使用，未注入时该路径
+// 返回 503（fail-closed），不会退化成「照旧建会话」。
 type Issuer struct {
-	admission tenantadmission.TenantAdmission
-	sessions  sso.Store
+	admission    tenantadmission.TenantAdmission
+	sessions     sso.Store
+	transactions authtxn.Store
 }
 
 // New 构造签发器。缺少准入 seam 或会话存储时直接失败——
@@ -54,19 +59,34 @@ func New(admission tenantadmission.TenantAdmission, sessions sso.Store) (*Issuer
 	return &Issuer{admission: admission, sessions: sessions}, nil
 }
 
-// Ticket 是「该租户允许建立 SSO 会话」的凭据，附带本次签发应使用的时长。
+// SetTransactions 注入授权事务存储（SSO 关闭时完成本次授权用）。
+// 生产 main.go 必须注入；未注入时关闭 SSO 的租户无法登录（503），不会静默降级。
+func (i *Issuer) SetTransactions(store authtxn.Store) { i.transactions = store }
+
+// Transactions 返回事务存储，供 /authorize 消费一次性事务。
+// 消费点仍只有授权端点一处：签发方只负责写入。
+func (i *Issuer) Transactions() authtxn.Store { return i.transactions }
+
+// Ticket 是「该租户已准入」的凭据，附带本次交付应使用的策略事实。
 // 字段私有：包外只能通过 Admit 获得，因而无法绕过准入直接签发。
 type Ticket struct {
-	tenantID string
-	ttl      int
-	admitted bool
+	tenantID   string
+	ttl        int
+	ssoEnabled bool
+	admitted   bool
 }
 
 // TenantID 返回已确认的租户，供调用方绑定后续校验（例如挑战归属比对）。
 func (t Ticket) TenantID() string { return t.tenantID }
 
-// Admit 完成准入判定与 SSO 开关检查，返回可签发的 Ticket。
-// 任何错误原样上抛，调用方禁止降级：跨区 403、状态不可用 503、未开 SSO 403。
+// SSOEnabled 报告该租户是否允许建立可复用会话。
+func (t Ticket) SSOEnabled() bool { return t.ssoEnabled }
+
+// Admit 完成准入判定并返回可交付凭据的 Ticket。
+// 任何错误原样上抛，调用方禁止降级：跨区 403、状态不可用 503。
+//
+// 关闭 SSO 不再是准入错误：它是「交付方式」而不是「能否认证」。真正的
+// 交付方式在 Complete 里决定，避免两个地方各自解释同一个开关。
 func (i *Issuer) Admit(ctx context.Context, tenantID string) (Ticket, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
@@ -79,15 +99,11 @@ func (i *Issuer) Admit(ctx context.Context, tenantID string) (Ticket, error) {
 		return Ticket{}, err
 	}
 	policy := admitted.Config().Auth
-	if !policy.SSOEnabled {
-		return Ticket{}, response.NewAPIError(response.CodeForbidden,
-			"SSO is disabled for this tenant", nil)
-	}
 	ttl := policy.SSOSessionTTL
 	if ttl <= 0 {
 		ttl = domain.DefaultTenantConfig().Auth.SSOSessionTTL
 	}
-	return Ticket{tenantID: tenantID, ttl: ttl, admitted: true}, nil
+	return Ticket{tenantID: tenantID, ttl: ttl, ssoEnabled: policy.SSOEnabled, admitted: true}, nil
 }
 
 // Issued 是一次成功签发的全部产物。
@@ -104,21 +120,117 @@ func (in Issued) Write(w http.ResponseWriter) { http.SetCookie(w, in.cookie) }
 // Cookie 返回 Cookie 的属性副本，仅供诊断与测试断言；修改副本不影响响应。
 func (in Issued) Cookie() http.Cookie { return *in.cookie }
 
-// Issue 建立 SSO 会话并返回可直接下发的 Cookie。
-// secure 由传输层决定（req.TLS != nil）——这是本模块唯一无法自行得知的事实，
-// 显式传入而不是让各调用方自己拼 Cookie。
+// Completion 是一次登录的交付结果：可复用会话，或只服务本次授权的一次性事务。
+// 两者互斥且必居其一；调用方不得自行拼装其中任一凭据。
+type Completion struct {
+	Session *Issued
+	// Transaction 是 SSO 关闭时交付的不透明事务 token，只能由 /authorize 消费。
+	Transaction string
+}
+
+// Write 交付会话 Cookie；事务模式下不写任何 Cookie。
+func (c Completion) Write(w http.ResponseWriter) {
+	if c.Session != nil {
+		c.Session.Write(w)
+	}
+}
+
+// AuthorizeURL 在事务模式下返回可继续本次授权的 URL；会话模式返回空串。
+// issuer 必须与授权端点的 issuer 一致，tenantID 取自已准入的 Ticket。
+func (c Completion) AuthorizeURL(issuer, tenantID string, bind authtxn.Binding) string {
+	if c.Transaction == "" {
+		return ""
+	}
+	q := url.Values{}
+	q.Set("tenant_id", tenantID)
+	q.Set("client_id", bind.ClientID)
+	q.Set("redirect_uri", bind.RedirectURI)
+	q.Set("response_type", bind.ResponseType)
+	q.Set("scope", bind.Scope)
+	q.Set("state", bind.State)
+	q.Set("nonce", bind.Nonce)
+	q.Set("code_challenge", bind.CodeChallenge)
+	q.Set("code_challenge_method", bind.CodeChallengeMethod)
+	if bind.Resource != "" {
+		q.Set("resource", bind.Resource)
+	}
+	q.Set("txn", c.Transaction)
+	base := strings.TrimRight(issuer, "/") + "/t/" + url.PathEscape(tenantID) + "/oauth2/authorize"
+	return base + "?" + q.Encode()
+}
+
+// Complete 把已完成的认证交付出去：SSO 开启 → 可复用会话；关闭 → 一次性授权事务。
 //
-// 契约：userID 必须已经过该租户域的解析（登录校验、挑战归属比对、联邦身份解析），
-// 本模块不做用户-租户归属校验，因为它只看见「已准入的租户」与「一个用户 ID」。
-func (i *Issuer) Issue(ctx context.Context, ticket Ticket, userID string, secure bool) (Issued, error) {
+// 契约：subject 必须来自受控验证链路，且与 ticket 的租户一致。本模块不做
+// 用户-租户归属校验（它只看见「已准入的租户」与一份已确认的认证事实），
+// 归属由登录入口在解析用户时确认。
+func (i *Issuer) Complete(ctx context.Context, ticket Ticket, subject authn.Context, bind *authtxn.Binding, secure bool) (Completion, error) {
 	if !ticket.admitted {
 		// 只有拼装 Ticket 字面量才可能走到这里；fail-closed，绝不用默认租户签发。
+		return Completion{}, response.NewAPIError(response.CodeInternal,
+			"sessionissue: ticket was not admitted", nil)
+	}
+	if err := subject.Validate(); err != nil {
+		return Completion{}, response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
+	}
+	if subject.TenantID != ticket.tenantID {
+		return Completion{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context belongs to another identity domain", nil)
+	}
+	if ticket.ssoEnabled {
+		issued, err := i.Issue(ctx, ticket, subject, secure)
+		if err != nil {
+			return Completion{}, err
+		}
+		return Completion{Session: &issued}, nil
+	}
+	// 关闭 SSO：本次授权事务必须绑定原请求条件，否则没有可完成的目标。
+	// 先判定「有没有可完成的目标」，再判定「能不能存」——没有目标时 403 与
+	// 存储是否装配无关，这样错误语义不随部署细节变化。
+	if bind == nil || bind.Empty() {
+		return Completion{}, response.NewAPIError(response.CodeForbidden,
+			"SSO is disabled for this tenant", nil)
+	}
+	if i.transactions == nil {
+		return Completion{}, response.NewAPIError(response.CodeStateUnavailable,
+			"authorization transaction store is not configured", nil)
+	}
+	token, err := i.transactions.Issue(ctx, authtxn.Transaction{Subject: subject, Binding: *bind})
+	if err != nil {
+		return Completion{}, err
+	}
+	return Completion{Transaction: token}, nil
+}
+
+// Issue 建立 SSO 会话并返回可直接下发的 Cookie。
+// secure 由部署级 HTTPS 策略决定（直连 TLS 或受控代理的 X-Forwarded-Proto）——这是本模块唯一无法自行得知的事实，
+// 显式传入而不是让各调用方自己拼 Cookie。
+func (i *Issuer) Issue(ctx context.Context, ticket Ticket, subject authn.Context, secure bool) (Issued, error) {
+	if !ticket.admitted {
 		return Issued{}, response.NewAPIError(response.CodeInternal,
 			"sessionissue: ticket was not admitted", nil)
 	}
-	session, err := i.sessions.Create(ctx, ticket.tenantID, userID, time.Duration(ticket.ttl)*time.Second)
+	if !ticket.ssoEnabled {
+		// 租户明确关闭 SSO：绝不建立可跨应用复用的长期会话。
+		return Issued{}, response.NewAPIError(response.CodeForbidden,
+			"SSO is disabled for this tenant", nil)
+	}
+	if err := subject.Validate(); err != nil {
+		return Issued{}, response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
+	}
+	if subject.TenantID != ticket.tenantID {
+		return Issued{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context belongs to another identity domain", nil)
+	}
+	ctx = domain.WithCredentialVersion(ctx, subject.CredentialVersion)
+	ctx = authn.WithContext(ctx, subject)
+	session, err := i.sessions.Create(ctx, ticket.tenantID, subject.UserID, time.Duration(ticket.ttl)*time.Second)
 	if err != nil {
 		// 存储错误细节只留在服务端日志语义里，不进客户端响应（旧实现会带出 dial tcp 等内网信息）。
+		var api *response.APIError
+		if errors.As(err, &api) && api.Code == response.CodeUnauthorized {
+			return Issued{}, api
+		}
 		return Issued{}, response.NewAPIError(response.CodeStateUnavailable,
 			"SSO session store temporarily unavailable", nil)
 	}

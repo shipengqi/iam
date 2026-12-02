@@ -1,0 +1,7 @@
+=== RUN   TestProductionWiringWarmupColdLoadAndReload
+2026/11/30 15:25:56 INFO policy snapshot reconciled tenant=t-bootstrap version=2
+--- PASS: TestProductionWiringWarmupColdLoadAndReload (0.12s)
+PASS
+ok  	github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot	0.126s
+ok  	github.com/iam-platform/iam/packages/go/platform/db	0.010s
+ok  	github.com/iam-platform/iam/apps/auth-service/internal/grpcserver	0.013s

@@ -9,14 +9,16 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/packages/go/domain"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
 
 // 注入到 gin.Context 的键，供 handler / 审计日志使用。
 const (
-	CtxUserID        = "auth_user_id"
+	CtxUserID            = "auth_user_id"
+	CtxIdentityTenantID  = "auth_identity_tenant_id"
+	CtxPlatformAuthority = "auth_platform_authority"
 	// CtxToken 保存已验签的原始 Bearer token，供下游 Authorize 调用复用——
 	// 身份仍由 auth-service 从 token 解析，admin 不从中提取身份做判定。
 	CtxToken         = "auth_token"
@@ -24,11 +26,16 @@ const (
 	CtxPolicyVersion = "auth_policy_version"
 	CtxErrorCode     = "auth_error_code"
 
-	// RoleSuperAdmin 是平台级租户管理端点要求的最高角色。
+	// RoleSuperAdmin is a legacy business label; it never proves platform authority.
 	RoleSuperAdmin = "superadmin"
 )
 
 const defaultTimeout = 2 * time.Second
+
+const (
+	codeAuthUnavailable  = "AUTH_UNAVAILABLE"
+	codeStateUnavailable = response.CodeStateUnavailable
+)
 
 // AuthorizeClient 与 authpb.AuthServiceClient.Authorize 签名一致，便于单测注入桩。
 // 一跳合并：认证与资源鉴权都在 Authorize 内完成，身份从 token 解析不可伪造，
@@ -55,7 +62,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			return
 		}
 		if m.client == nil {
-			failUnauthorized(c, "AUTH_UNAVAILABLE", "authorize client is not configured")
+			failUnavailable(c, codeAuthUnavailable, "authorize client is not configured")
 			return
 		}
 
@@ -64,27 +71,28 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		// resource 用路由模板，避免真实 ID 写进策略；身份由 auth-service 从 token 解析。
 		resp, err := m.client.Authorize(ctx, &authpb.AuthorizeRequest{
 			Token:    token,
+			TenantId: requestTargetTenant(c),
 			Resource: c.FullPath(),
 			Action:   strings.ToLower(c.Request.Method),
 			OrgId:    requestOrgID(c),
 			Attrs:    flattenAttrs(requestAttributes(c)),
 		})
 		if err != nil {
-			failUnauthorized(c, "AUTH_UNAVAILABLE", "authorize call failed")
+			// 传输/上游故障不是凭据失效：503 可重试，避免 SDK 401 刷新风暴。
+			failUnavailable(c, codeAuthUnavailable, "authorize call failed")
 			return
 		}
-		// 认证/系统失败（TOKEN_* / USER_DISABLED / STATE_UNAVAILABLE）→ 401；
-		// 策略拒绝（error_code 空 + allowed=false）→ 403。两者必须区分。
+		// 凭据失效 → 401；租户生命周期/策略拒绝 → 403；状态不可确认 → 503。
 		if resp == nil || resp.GetUserId() == "" || resp.GetTenantId() == "" {
 			code := "TOKEN_INVALID"
 			if resp != nil && resp.GetErrorCode() != "" {
 				code = resp.GetErrorCode()
 			}
-			failUnauthorized(c, code, "token is not valid")
+			failByCode(c, code, "token is not valid")
 			return
 		}
 		if resp.GetErrorCode() != "" {
-			failUnauthorized(c, resp.GetErrorCode(), "authorization failed")
+			failByCode(c, resp.GetErrorCode(), "authorization failed")
 			return
 		}
 		if !resp.GetAllowed() {
@@ -92,14 +100,13 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			return
 		}
 
-		// 平台级端点（租户管理）要求 superadmin：这是"正"判定，不能靠 allowed
-		// （auth-service 的 superadmin 放行对任意 resource 都是 allowed=true）。
-		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") && !hasRole(resp.GetRoles(), RoleSuperAdmin) {
-			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
-				"superadmin role is required", map[string]any{"required_role": RoleSuperAdmin}))
-			c.Abort()
+		// Platform authority is independent from all ordinary role codes.
+		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") && !resp.GetPlatformAuthority() {
+			forbid(c, "independent platform authority is required")
 			return
 		}
+		c.Set(CtxIdentityTenantID, resp.GetIdentityTenantId())
+		c.Set(CtxPlatformAuthority, resp.GetPlatformAuthority())
 
 		// 把判定结果放进 request context 供下游 checker 读取（一跳合并后不再发 RPC）。
 		ctxReq := WithDecision(c.Request.Context(), Decision{
@@ -108,6 +115,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		})
 		ctxReq = domain.WithTenant(ctxReq, resp.GetTenantId())
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())
+		ctxReq = domain.WithIdentityTenant(ctxReq, resp.GetIdentityTenantId())
 		c.Request = c.Request.WithContext(ctxReq)
 		c.Set(CtxUserID, resp.GetUserId())
 		c.Set(CtxToken, token)
@@ -125,18 +133,53 @@ func bearerToken(header string) string {
 	return strings.TrimSpace(header[len(prefix):])
 }
 
-func hasRole(roles []string, want string) bool {
-	for _, role := range roles {
-		if role == want {
-			return true
-		}
+// Candidates become trusted targets only after auth verifies current authority.
+func requestTargetTenant(c *gin.Context) string {
+	if strings.HasPrefix(c.FullPath(), "/api/v1/tenants/") {
+		return c.Param("id")
 	}
-	return false
+	return strings.TrimSpace(c.GetHeader("X-Tenant-ID"))
+}
+
+func failByCode(c *gin.Context, code, message string) {
+	switch {
+	case code == codeAuthUnavailable || code == codeStateUnavailable:
+		failUnavailable(c, code, message)
+	case isTenantLifecycleCode(code) || code == response.CodeForbidden:
+		failForbiddenWithCode(c, code, message)
+	default:
+		failUnauthorized(c, code, message)
+	}
+}
+
+// isTenantLifecycleCode 与 tenantadmission 的机器码保持一致（不引入跨模块 import）。
+// 生命周期拒绝是确定性业务判定，不是凭据失效，刷新 token 不可能解除。
+func isTenantLifecycleCode(code string) bool {
+	switch code {
+	case "TENANT_DISABLED", "TENANT_DELETED", "TENANT_NOT_FOUND", "TENANT_REGION_MISMATCH":
+		return true
+	default:
+		return false
+	}
 }
 
 func failUnauthorized(c *gin.Context, code, message string) {
 	c.Set(CtxErrorCode, code)
 	response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, message,
+		map[string]any{"error_code": code}))
+	c.Abort()
+}
+
+func failForbiddenWithCode(c *gin.Context, code, message string) {
+	c.Set(CtxErrorCode, code)
+	response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, message,
+		map[string]any{"error_code": code}))
+	c.Abort()
+}
+
+func failUnavailable(c *gin.Context, code, message string) {
+	c.Set(CtxErrorCode, code)
+	response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, message,
 		map[string]any{"error_code": code}))
 	c.Abort()
 }

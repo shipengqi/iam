@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -32,7 +33,11 @@ func (c *memClients) GetByClientID(ctx context.Context, tenantID, clientID strin
 	if cl, ok := c.clients[key]; ok {
 		return cl, nil
 	}
-	return nil, errors.New("not found")
+	return nil, oidc.ErrClientNotFound
+}
+
+func (c *memClients) Userinfo(_ context.Context, tenant, user string) (*domain.User, error) {
+	return &domain.User{ID: user, TenantID: tenant, Status: "active", DisplayName: "Test User"}, nil
 }
 
 // newOIDCRouter 用默认放行的准入桩装配路由。
@@ -56,10 +61,13 @@ func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.O
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 
 	cl := &handler.Client{
+		RedirectURIs: []string{"https://app.example.com/cb"}, PostLogoutRedirectURIs: []string{"https://app.example.com/logout"},
+		Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none",
+		GrantTypes: []string{"authorization_code", "refresh_token"}, Scopes: []string{"openid", "profile"}, ResourceAudiences: []string{oidc.UserinfoAudience},
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "测试应用",
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized), cl, km
+	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized, ratelimit.NewNoop()), cl, km
 }
 
 func TestDiscovery(t *testing.T) {
@@ -69,9 +77,8 @@ func TestDiscovery(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
-	var env response.Envelope
-	json.Unmarshal(w.Body.Bytes(), &env)
-	data := env.Data.(map[string]any)
+	var data map[string]any
+	json.Unmarshal(w.Body.Bytes(), &data)
 	if data["issuer"] != "https://auth.example.com" {
 		t.Fatalf("issuer = %v", data["issuer"])
 	}
@@ -118,6 +125,7 @@ func TestFullOIDCFlow(t *testing.T) {
 	q.Set("response_type", "code")
 	q.Set("scope", "openid profile")
 	q.Set("state", "xyz")
+	q.Set("code_challenge_method", "S256")
 	q.Set("code_challenge", challenge)
 
 	w := httptest.NewRecorder()
@@ -147,9 +155,8 @@ func TestFullOIDCFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("token status = %d, body = %s", w.Code, w.Body.String())
 	}
-	var env response.Envelope
-	json.Unmarshal(w.Body.Bytes(), &env)
-	tokens := env.Data.(map[string]any)
+	var tokens map[string]any
+	json.Unmarshal(w.Body.Bytes(), &tokens)
 	accessToken := tokens["access_token"].(string)
 	if tokens["token_type"] != "Bearer" || tokens["refresh_token"] == nil {
 		t.Fatalf("tokens = %v", tokens)
@@ -163,10 +170,9 @@ func TestFullOIDCFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("userinfo status = %d, body = %s", w.Code, w.Body.String())
 	}
-	var env2 response.Envelope
-	json.Unmarshal(w.Body.Bytes(), &env2)
-	info := env2.Data.(map[string]any)
-	if info["tid"] != "t_1" {
+	var info map[string]any
+	json.Unmarshal(w.Body.Bytes(), &info)
+	if info["sub"] != "u1" || info["roles"] != nil {
 		t.Fatalf("userinfo = %v", info)
 	}
 }
@@ -178,10 +184,10 @@ func TestTokenRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 	}
 	w := httptest.NewRecorder()
 	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
@@ -198,11 +204,11 @@ func TestTokenRefresh(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	var env response.Envelope
-	json.Unmarshal(w.Body.Bytes(), &env)
-	refreshToken := env.Data.(map[string]any)["refresh_token"].(string)
+	var tokens map[string]any
+	json.Unmarshal(w.Body.Bytes(), &tokens)
+	refreshToken := tokens["refresh_token"].(string)
 
-	form2 := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}
+	form2 := url.Values{"client_id": {"app1"}, "grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}
 	req = httptest.NewRequest("POST", "/oauth2/token", strings.NewReader(form2.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w = httptest.NewRecorder()
@@ -217,7 +223,7 @@ func TestAuthorizeRejectsUnknownClient(t *testing.T) {
 	q := url.Values{"tenant_id": {"t_1"}, "client_id": {"evil"}, "response_type": {"code"}}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
-	if w.Code != http.StatusNotFound {
+	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d", w.Code)
 	}
 }
@@ -228,7 +234,7 @@ func TestUserinfoRejectsBadToken(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer garbage.token.here")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
+	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d", w.Code)
 	}
 }
@@ -313,11 +319,11 @@ func TestAuthorizeWithoutSessionReturnsLoginRequired(t *testing.T) {
 	r, _, _ := newOIDCRouterWithAdmission(adm)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"state":          {"xyz"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
+		"state": {"xyz"},
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
@@ -339,10 +345,10 @@ func TestAuthorizeWithoutSessionReturnsLoginRequired(t *testing.T) {
 func TestAuthorizeIgnoresCredentialsInQuery(t *testing.T) {
 	r, _ := newSSOEnabledRouter()
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)}, "state": {"xyz"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "state": {"xyz"},
 		"identifier": {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
@@ -375,10 +381,10 @@ func TestAuthorizeWithoutSessionDeduplicatesAdmission(t *testing.T) {
 	r, _, _ := newOIDCRouterWithAdmission(adm)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
@@ -412,10 +418,10 @@ func TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO(t *testing.T) {
 	}
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
 	}
 	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
@@ -443,11 +449,11 @@ func TestAuthorizeFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	r, _, _ := newOIDCRouterWithAdmission(stub)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)},
-		"identifier":     {"13800000001"}, "password": {"Str0ng!Pass"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
+		"identifier": {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
@@ -458,11 +464,11 @@ func TestAuthorizeFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	if loc := w.Header().Get("Location"); loc != "" {
 		t.Fatalf("denied authorize must not redirect with a code, got %q", loc)
 	}
-	var env response.ErrorEnvelope
+	var env struct{ Error string }
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 		t.Fatalf("decode error envelope: %v (body = %s)", err, w.Body.String())
 	}
-	if env.Success || env.Error.Code != response.CodeStateUnavailable {
+	if env.Error != "temporarily_unavailable" {
 		t.Fatalf("expected %s, got %+v", response.CodeStateUnavailable, env.Error)
 	}
 	// 这条计数断言是唯一能抓住「ssoConfig 恢复 default-config 回退」的断言，不可删：
@@ -481,10 +487,10 @@ func TestSilentAuthWithSSOSession(t *testing.T) {
 	sess, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"},
 	}
 	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: "iam_sso", Value: sess.ID})
@@ -502,10 +508,10 @@ func TestSilentAuthWithSSOSession(t *testing.T) {
 func TestSilentAuthWithoutSessionReturnsLoginRequired(t *testing.T) {
 	r, _ := newSSOEnabledRouter()
 	verifier, _ := oidc.GenerateCodeVerifier()
-	q := url.Values{
+	q := url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
 	}
 	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
 	w := httptest.NewRecorder()
@@ -563,10 +569,10 @@ func (s *failingSessionStore) Get(ctx context.Context, tenantID, sessionID strin
 }
 
 func authorizeQuery(verifier string) url.Values {
-	return url.Values{
+	return url.Values{"scope": {"openid profile"},
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
-		"code_challenge": {oidc.CodeChallenge(verifier)},
+		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 	}
 }
 
@@ -595,11 +601,11 @@ func TestAuthorizeFailsClosedOnSessionStoreFailure(t *testing.T) {
 	if loc := w.Header().Get("Location"); loc != "" {
 		t.Fatalf("session store failure must not redirect with a code, got %q", loc)
 	}
-	var env response.ErrorEnvelope
+	var env struct{ Error string }
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 		t.Fatalf("decode error envelope: %v (body = %s)", err, w.Body.String())
 	}
-	if env.Success || env.Error.Code != response.CodeStateUnavailable {
+	if env.Error != "temporarily_unavailable" {
 		t.Fatalf("expected %s, got %+v", response.CodeStateUnavailable, env.Error)
 	}
 	if sessions.gets != 1 {
@@ -642,7 +648,7 @@ func TestAuthorizeErrNoSessionReturnsLoginRequired(t *testing.T) {
 func TestEndSessionRevokesAndRedirects(t *testing.T) {
 	r, _, km := newOIDCRouter()
 	r.SetRevocations(oidc.NewMemoryRevocationStore())
-	token, err := km.Sign(oidc.TokenClaims{
+	token, err := km.Sign(oidc.TokenClaims{Purpose: "id",
 		Subject: "u1", Audience: "app1", TenantID: "t_1", SessionID: "sid1",
 	}, time.Hour)
 	if err != nil {
@@ -661,7 +667,7 @@ func TestEndSessionRevokesAndRedirects(t *testing.T) {
 func TestEndSessionRejectsOpenRedirect(t *testing.T) {
 	r, _, km := newOIDCRouter()
 	r.SetRevocations(oidc.NewMemoryRevocationStore())
-	token, _ := km.Sign(oidc.TokenClaims{Subject: "u1", Audience: "app1", TenantID: "t_1"}, time.Hour)
+	token, _ := km.Sign(oidc.TokenClaims{Purpose: "id", Subject: "u1", Audience: "app1", TenantID: "t_1"}, time.Hour)
 	u := "/oauth2/end_session?id_token_hint=" + url.QueryEscape(token) +
 		"&client_id=app1&post_logout_redirect_uri=" + url.QueryEscape("https://evil.example.com/phish")
 	w := httptest.NewRecorder()

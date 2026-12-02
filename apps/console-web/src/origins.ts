@@ -10,9 +10,10 @@ export interface OriginLoadResults {
   users: PromiseSettledResult<unknown>;
   providers: PromiseSettledResult<unknown>;
   scimTokens: PromiseSettledResult<unknown>;
-  /** RBAC 集合可选：未提供时保留当前来源（兼容只测部分集合的调用方）。 */
+  /** RBAC / 应用集合可选：未提供时保留当前来源（兼容只测部分集合的调用方）。 */
   permissions?: PromiseSettledResult<unknown>;
   roles?: PromiseSettledResult<unknown>;
+  apps?: PromiseSettledResult<unknown>;
 }
 
 /** 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 demo）。 */
@@ -25,6 +26,7 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     scimTokens: results.scimTokens.status === "fulfilled" ? "live" : current.scimTokens,
     permissions: results.permissions?.status === "fulfilled" ? "live" : current.permissions,
     roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
+    apps: results.apps?.status === "fulfilled" ? "live" : current.apps,
   };
 }
 

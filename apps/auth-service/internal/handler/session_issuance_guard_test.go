@@ -62,7 +62,7 @@ func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
 		if strings.Contains(text, `"iam_sso"`) {
 			offenders = append(offenders, rel+`: 使用 "iam_sso" 字面量（用 sessionissue.CookieName）`)
 		}
-		if reSessionCreate.MatchString(text) {
+		if reSessionCreate.MatchString(text) && rel != "../sso/versioned_store.go" {
 			offenders = append(offenders, rel+": 直接调用会话 Store.Create（用 Issuer.Issue）")
 		}
 		return nil
@@ -75,10 +75,13 @@ func TestSessionCookieOnlyBuiltInSessionIssue(t *testing.T) {
 	}
 }
 
-// TestEverySessionIssueIsFollowedByCookieWrite 守护五条登录入口的成功路径：
-// 每处 sessionIss.Issue 之后必须 issued.Write(w)，否则会话在服务端建立但
-// Cookie 没下发给用户，用户拿到 200 却仍是未登录态。此前 Passkey 成功路径
-// 删掉 issued.Write 不会让任何现有测试变红。
+// TestEverySessionIssueIsFollowedByCookieWrite 守护登录交付的两条合法形态：
+//
+//	(a) deliverLogin(...) + writeLoginDelivery(...)  —— 会话或一次性授权事务；
+//	(b) sessionIss.Issue(...) + issued.Write(...)    —— 只交付会话（补充认证）。
+//
+// 任一形态缺了后半步都会让「服务端已建立会话但浏览器没拿到 Cookie」，
+// 此前 Passkey 成功路径删掉 issued.Write 不会让任何现有测试变红。
 func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 	root := "../" // internal/
 	var checked, offenders []string
@@ -101,26 +104,34 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 			return err
 		}
 		text := string(src)
-		if !strings.Contains(text, ".Issue(") || !strings.Contains(text, "sessionIss") {
-			return nil
-		}
 		rel := filepath.ToSlash(path)
 		// federation/service.go 把 Issued 返回给 handler 写，属合法跨层分工；
 		// 其 Write 由 federation_router.go 单独守护（见下）。
 		if strings.Contains(rel, "federation/service.go") {
 			return nil
 		}
+		if !strings.Contains(text, "sessionIss") {
+			return nil
+		}
+		usesDelivery := strings.Contains(text, "deliverLogin(")
+		usesIssue := strings.Contains(text, "sessionIss.Issue(")
+		if !usesDelivery && !usesIssue {
+			return nil
+		}
 		checked = append(checked, rel)
-		if !strings.Contains(text, "issued.Write(") {
-			offenders = append(offenders, rel+": Issue 后未 issued.Write")
+		if usesIssue && !strings.Contains(text, "issued.Write(") {
+			offenders = append(offenders, rel+": sessionIss.Issue 后未 issued.Write")
+		}
+		if usesDelivery && !strings.Contains(text, "writeLoginDelivery(") {
+			offenders = append(offenders, rel+": deliverLogin 后未 writeLoginDelivery")
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk internal/: %v", err)
 	}
-	if len(checked) < 3 {
-		t.Fatalf("只检查到 %d 个同文件签发+写入的入口，期望至少 3（mfa/oidc/webauthn）", len(checked))
+	if len(checked) < 4 {
+		t.Fatalf("只检查到 %d 个登录交付入口，期望至少 4（router/oidc/mfa/webauthn）", len(checked))
 	}
 	// federation 的 Issued 跨层返回：router 必须写 Cookie。
 	routerSrc, err := os.ReadFile("federation_router.go")

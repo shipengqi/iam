@@ -2,17 +2,23 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"gorm.io/gorm"
 )
 
 // UserService 处理用户生命周期业务逻辑。
@@ -24,6 +30,8 @@ type UserService struct {
 	eventReporter  EventReporter
 	revocation     platformcred.SubjectRevocation
 	lockoutClearer LockoutClearer
+	scopes         ScopeResolver               // D2: tenant-level assignment authority
+	members        repository.MemberRepository // D2: lifecycle-safe membership writes
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -70,20 +78,62 @@ func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.revoca
 // SetLockoutClearer 注入跨服务解锁；nil 会让 Unlock 返回 503，绝不假成功。
 func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.lockoutClearer = c }
 
+// SetAssignmentScope 注入 D2 成员分配权威。生产必须装配；未注入时保留
+// 直接单元测试的旧行为，不把组织管理权限自动当作分配权限。
+func (s *UserService) SetAssignmentScope(scopes ScopeResolver, members repository.MemberRepository) {
+	s.scopes, s.members = scopes, members
+}
+
+// assignmentScope requires tenant-level assignment authority. Organization
+// management scope, even when it covers the target org, is not sufficient:
+// adding or replacing relationships changes the shared account's visibility.
+func (s *UserService) assignmentScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
+	if s.scopes == nil {
+		return datascope.Scope{TenantWide: true, Orgs: map[string]bool{}}, nil
+	}
+	scope, err := s.scopes.ResolveContext(ctx, resource, action)
+	if err != nil {
+		return datascope.Scope{}, response.NewAPIError(response.CodeStateUnavailable, "authoritative assignment state is unavailable", nil)
+	}
+	if !scope.TenantWide {
+		return datascope.Scope{}, forbidden("member assignment requires tenant-level authority")
+	}
+	return scope, nil
+}
+
 // revokeBeforeWrite 是四个动作共用的唯一声明入口；调用方零分支、零编排。
 func (s *UserService) revokeBeforeWrite(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
 	if s.revocation == nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
 	}
 	return s.revocation.Revoke(ctx, platformcred.Scope{
-		TenantID: u.TenantID, UserID: u.ID, Reason: reason,
+		TenantID: u.TenantID, UserID: u.ID, Target: platformcred.TargetAccount, Reason: reason,
 	})
+}
+
+// LogoutAll 是管理员显式账号级下线：只由 Target=account 决定范围，
+// 不因为传入 userID 就把它包装成会话/单 Token 撤销。
+func (s *UserService) LogoutAll(ctx context.Context, id string) error {
+	u, err := s.repo.GetByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return err
+	}
+	return s.revokeBeforeWrite(ctx, u, platformcred.ReasonLogoutAll)
 }
 
 var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
 
 // Create 管理员创建用户。手机号与邮箱至少提供一个，均做格式与唯一性校验。
 func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.User, error) {
+	// 建号与成员分配分别授权：请求带组织时，两种权限必须同时成立。
+	if len(in.OrgIDs) > 0 {
+		if _, err := s.assignmentScope(ctx, AssignResource, "post"); err != nil {
+			return nil, err
+		}
+	}
 	phone := strings.TrimSpace(in.Phone)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	username := strings.TrimSpace(in.Username)
@@ -106,21 +156,53 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		}
 	}
 
-	// 唯一性预检查（数据库唯一索引为最终防线）
-	if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+	// 有 Idempotency-Key 时先让 UoW 操作收据判定重放/冲突：
+	// 预检查看到的“已存在”可能正是同一次已提交请求，不能先把它变成 409。
+	retry := uow.OperationID(ctx) != ""
+	if !retry {
+		// 唯一性预检查（数据库唯一索引为最终防线）。空标识不查询——
+		// 迁移 000015 明确排除空值，业务层不能再把空串当作已占用标识。
+		if phone != "" {
+			if exists, err := s.repo.ExistsByPhone(ctx, phone); err != nil {
+				return nil, err
+			} else if exists {
+				return nil, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
+			}
+		}
+		if email != "" {
+			if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
+				return nil, err
+			} else if exists {
+				return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
+			}
+		}
+		if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
+			return nil, err
+		} else if exists {
+			return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
+		}
 	}
-	if exists, err := s.repo.ExistsByEmail(ctx, email); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "email already exists", nil)
-	}
-	if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
-		return nil, err
-	} else if exists {
-		return nil, response.NewAPIError(response.CodeConflict, "username already exists", nil)
+
+	// 初始组织关系作为同一意图的一部分交给仓储事务，不在此处拆分写。
+	seenOrg := map[string]bool{}
+	bindings := make([]domain.UserOrg, 0, len(in.OrgIDs))
+	for i, orgID := range in.OrgIDs {
+		if strings.TrimSpace(orgID) == "" || seenOrg[orgID] {
+			return nil, response.NewAPIError(response.CodeValidation, "duplicate or empty org_id", nil)
+		}
+		seenOrg[orgID] = true
+		// 早期失败给调用方稳定的 404；仓储在事务内还会再次核对，
+		// 防止校验与提交之间组织被删除/移出租户。重放请求必须先看收据，
+		// 不能因为后来组织被删而把已提交结果改判为 404。
+		if !retry {
+			if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
+				}
+				return nil, err
+			}
+		}
+		bindings = append(bindings, domain.UserOrg{OrgID: orgID, IsPrimary: i == 0})
 	}
 
 	if err := ValidatePassword(in.Password, s.passwordPolicy); err != nil {
@@ -157,18 +239,32 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	if u.DisplayName == "" {
 		u.DisplayName = username
 	}
-	if err := s.repo.Create(ctx, u); err != nil {
-		if err == repository.ErrDuplicateCode {
-			return nil, response.NewAPIError(response.CodeConflict, "user identifier already exists", nil)
-		}
+	// 操作收据的输入只描述意图，绝不携带密码/哈希等秘密。
+	input, err := json.Marshal(struct {
+		Phone    string   `json:"phone"`
+		Email    string   `json:"email"`
+		Username string   `json:"username"`
+		OrgIDs   []string `json:"org_ids,omitempty"`
+	}{phone, email, username, in.OrgIDs})
+	if err != nil {
 		return nil, err
 	}
-	if len(in.OrgIDs) > 0 {
-		if _, err := s.assignOrgs(ctx, u.ID, in.OrgIDs); err != nil {
+	created, err := s.repo.CreateWithOrgs(ctx, u, bindings, input)
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrDuplicateCode):
+			return nil, response.NewAPIError(response.CodeConflict, "user identifier already exists", nil)
+		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, repository.ErrNotFound):
+			return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
+		case errors.Is(err, uow.ErrOperationConflict):
+			apiErr := response.NewAPIError(response.CodeConflict, "same operation id with different input", nil)
+			apiErr.Cause = err // 保留哨兵，调用方可 errors.Is 判定
+			return nil, apiErr
+		default:
 			return nil, err
 		}
 	}
-	return u, nil
+	return created, nil
 }
 
 // Get / List 用户查询。
@@ -539,9 +635,45 @@ func (s *UserService) SetUsername(ctx context.Context, id, username string) (*do
 	return u, nil
 }
 
-// SetOrgs 替换用户组织关联，校验组织存在且必须有一个主部门（若非空）。
+// SetOrgs 全量替换用户组织关联，只允许租户级分配权限执行。
 func (s *UserService) SetOrgs(ctx context.Context, id string, orgIDs []string) ([]domain.UserOrg, error) {
+	if _, err := s.assignmentScope(ctx, ReplaceOrgsResource, "put"); err != nil {
+		return nil, err
+	}
 	return s.assignOrgs(ctx, id, orgIDs)
+}
+
+// AddMembership 只新增一个组织关系：保留其他组织、授权与共享凭据。
+// 已存在有效关系时幂等返回；暂停关系不会被隐式恢复。
+func (s *UserService) AddMembership(ctx context.Context, resource, action, userID, orgID string) ([]domain.UserOrg, error) {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
+	}
+	scope, err := s.assignmentScope(ctx, resource, action)
+	if err != nil {
+		return nil, err
+	}
+	if s.members == nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "membership store not configured", nil)
+	}
+	if _, err := s.repo.GetByID(ctx, userID); err != nil {
+		if err == repository.ErrNotFound {
+			return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+		}
+		return nil, err
+	}
+	if err := s.members.AddMembership(ctx, scope, userID, orgID); err != nil {
+		switch {
+		case err == membership.ErrScope, err == repository.ErrNotFound:
+			return nil, response.NewAPIError(response.CodeNotFound, "organization not found", nil)
+		case err == membership.ErrInvalid:
+			return nil, response.NewAPIError(response.CodeValidation, "membership cannot be implicitly resumed", nil)
+		default:
+			return nil, err
+		}
+	}
+	return s.repo.GetOrgs(ctx, userID)
 }
 
 // GetUserOrgs 返回用户的组织关联。
@@ -584,7 +716,7 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 	if err := s.repo.SetOrgs(ctx, userID, bindings); err != nil {
 		return nil, err
 	}
-	return bindings, nil
+	return s.repo.GetOrgs(ctx, userID)
 }
 
 // publish 发布用户变更事件（非关键步骤：写库已提交，事件只影响其他实例的缓存清理）。

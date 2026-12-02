@@ -8,6 +8,7 @@ import (
 
 // Tenant 是一个隔离边界：拥有独立的组织树、用户池、应用与品牌配置。
 type Tenant struct {
+	Kind           string         `json:"kind" gorm:"size:20;default:business"`
 	ID             string         `json:"id" gorm:"primaryKey;size:36"`
 	Code           string         `json:"code" gorm:"size:64;uniqueIndex"`
 	Name           string         `json:"name" gorm:"size:255"`
@@ -43,41 +44,55 @@ type Org struct {
 
 // User 用户。手机号与邮箱为双主标识，租户内各自唯一。
 type User struct {
-	ID                string         `json:"id" gorm:"primaryKey;size:36"`
-	TenantID          string         `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
-	Username          string         `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
-	Phone             string         `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
-	Email             string         `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
-	PasswordHash      string         `json:"-" gorm:"size:255"`
-	DisplayName       string         `json:"display_name" gorm:"size:255"`
-	AvatarURL         string         `json:"avatar_url" gorm:"size:512"`
-	Title             string         `json:"title" gorm:"size:255"`
-	UserType          string         `json:"user_type" gorm:"size:64"`
-	PreferredLanguage string         `json:"preferred_language" gorm:"size:35"`
-	Locale            string         `json:"locale" gorm:"size:35"`
-	Timezone          string         `json:"timezone" gorm:"size:64"`
-	Status            string         `json:"status" gorm:"size:20;default:active"`
-	MFAEnabled        bool           `json:"mfa_enabled"`
-	FailedCount       int            `json:"-" gorm:"default:0"`
-	LockedUntil       *time.Time     `json:"-"`
-	LastLoginAt       *time.Time     `json:"last_login_at"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
-	Version           int64          `json:"-" gorm:"default:1"`
-	DeletedAt         gorm.DeletedAt `json:"deleted_at" gorm:"index"`
+	ID                string `json:"id" gorm:"primaryKey;size:36"`
+	TenantID          string `json:"tenant_id" gorm:"size:36;index:idx_users_tenant"`
+	Username          string `json:"username" gorm:"size:64;uniqueIndex:idx_users_username,priority:2"`
+	Phone             string `json:"phone" gorm:"size:32;uniqueIndex:idx_users_phone,priority:2"`
+	Email             string `json:"email" gorm:"size:255;uniqueIndex:idx_users_email,priority:2"`
+	PasswordHash      string `json:"-" gorm:"size:255"`
+	DisplayName       string `json:"display_name" gorm:"size:255"`
+	AvatarURL         string `json:"avatar_url" gorm:"size:512"`
+	Title             string `json:"title" gorm:"size:255"`
+	UserType          string `json:"user_type" gorm:"size:64"`
+	PreferredLanguage string `json:"preferred_language" gorm:"size:35"`
+	Locale            string `json:"locale" gorm:"size:35"`
+	Timezone          string `json:"timezone" gorm:"size:64"`
+	Status            string `json:"status" gorm:"size:20;default:active"`
+	MFAEnabled        bool   `json:"mfa_enabled"`
+	MFARequired       bool   `json:"mfa_required"`
+	// 资料验证状态独立于联邦声明和资料变更；未验证为 nil。
+	EmailVerifiedAt     *time.Time     `json:"-" gorm:"column:email_verified_at"`
+	PhoneVerifiedAt     *time.Time     `json:"-" gorm:"column:phone_verified_at"`
+	CredentialVersion   int64          `json:"-" gorm:"not null;default:1"`
+	PrimaryMembershipID *string        `json:"-" gorm:"size:36"`
+	FailedCount         int            `json:"-" gorm:"default:0"`
+	LockedUntil         *time.Time     `json:"-"`
+	LastLoginAt         *time.Time     `json:"last_login_at"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
+	Version             int64          `json:"-" gorm:"default:1"`
+	DeletedAt           gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
-// UserOrg 用户与组织的多对多关系，IsPrimary 标记主部门。
+// UserOrg 是一次组织成员生命周期；结束后重新加入必须使用新的 ID。
+// IsPrimary 从 User.PrimaryMembershipID 投影，不是另一份持久状态。
 type UserOrg struct {
-	TenantID  string    `json:"tenant_id" gorm:"primaryKey;size:36"`
-	UserID    string    `json:"user_id" gorm:"primaryKey;size:36"`
-	OrgID     string    `json:"org_id" gorm:"primaryKey;size:36"`
-	IsPrimary bool      `json:"is_primary"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantID  string     `json:"tenant_id" gorm:"size:36;not null"`
+	UserID    string     `json:"user_id" gorm:"size:36;not null"`
+	OrgID     string     `json:"org_id" gorm:"size:36;not null"`
+	Status    string     `json:"status" gorm:"size:20;not null;default:active"`
+	Title     string     `json:"title" gorm:"size:255"`
+	IsPrimary bool       `json:"is_primary" gorm:"-"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
 }
 
-// Role 角色，OrgID 为空表示租户级角色，否则为组织级角色。
+// Role ownership and permission scope are independent. Empty OrgID allows a
+// shared organization role definition; it does not grant tenant authority.
 type Role struct {
+	ScopeType   string         `json:"scope_type" gorm:"size:20;default:organization"`
 	ID          string         `json:"id" gorm:"primaryKey;size:36"`
 	TenantID    string         `json:"tenant_id" gorm:"size:36;index:idx_roles_tenant"`
 	OrgID       string         `json:"org_id" gorm:"size:36"`
@@ -111,28 +126,39 @@ type RolePermission struct {
 
 // RoleBinding 用户-角色绑定，OrgID + Inherit 决定组织范围与是否向子组织继承。
 type RoleBinding struct {
-	ID        string    `json:"id" gorm:"primaryKey;size:36"`
-	TenantID  string    `json:"tenant_id" gorm:"size:36;index:idx_role_bindings_tenant"`
-	OrgID     string    `json:"org_id" gorm:"size:36"`
-	UserID    string    `json:"user_id" gorm:"size:36;index:idx_role_bindings_user,priority:2"`
-	RoleID    string    `json:"role_id" gorm:"size:36"`
-	Inherit   bool      `json:"inherit"`
-	CreatedAt time.Time `json:"created_at"`
+	SourceType   string     `json:"source_type" gorm:"size:20;default:membership"`
+	ID           string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantID     string     `json:"tenant_id" gorm:"size:36;index:idx_role_bindings_tenant"`
+	OrgID        string     `json:"org_id" gorm:"size:36"`
+	UserID       string     `json:"user_id" gorm:"size:36;index:idx_role_bindings_user,priority:2"`
+	RoleID       string     `json:"role_id" gorm:"size:36"`
+	Inherit      bool       `json:"inherit"`
+	MembershipID *string    `json:"membership_id,omitempty" gorm:"size:36"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 // App 已注册的应用（OIDC Client）。
 type App struct {
-	ID             string    `json:"id" gorm:"primaryKey;size:36"`
-	TenantID       string    `json:"tenant_id" gorm:"size:36;index:idx_apps_tenant"`
-	ClientID       string    `json:"client_id" gorm:"size:128;uniqueIndex:idx_apps_client,priority:2"`
-	SecretHash     string    `json:"-" gorm:"size:255"`
-	Name           string    `json:"name" gorm:"size:255"`
-	RedirectURIs   string    `json:"redirect_uris" gorm:"type:jsonb"`
-	GrantTypes     string    `json:"grant_types" gorm:"type:jsonb"`
-	AllowedOrigins string    `json:"allowed_origins" gorm:"type:jsonb"`
-	Status         string    `json:"status" gorm:"size:20;default:active"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ClientType                       string    `json:"client_type" gorm:"size:20;not null;default:public"`
+	TokenEndpointAuthMethod          string    `json:"token_endpoint_auth_method" gorm:"size:32;not null;default:none"`
+	Scopes                           string    `json:"scopes" gorm:"type:jsonb;not null;default:'[\"openid\",\"profile\"]'"`
+	ResourceAudiences                string    `json:"resource_audiences" gorm:"type:jsonb;not null;default:'[\"iam-userinfo\"]'"`
+	PostLogoutRedirectURIs           string    `json:"post_logout_redirect_uris" gorm:"type:jsonb;not null;default:'[]'"`
+	BackChannelLogoutURI             string    `json:"back_channel_logout_uri" gorm:"size:2048;not null;default:''"`
+	BackChannelLogoutSessionRequired bool      `json:"back_channel_logout_session_required" gorm:"not null;default:false"`
+	ID                               string    `json:"id" gorm:"primaryKey;size:36"`
+	TenantID                         string    `json:"tenant_id" gorm:"size:36;index:idx_apps_tenant"`
+	ClientID                         string    `json:"client_id" gorm:"size:128;uniqueIndex:idx_apps_client,priority:2"`
+	SecretHash                       string    `json:"-" gorm:"size:255"`
+	Name                             string    `json:"name" gorm:"size:255"`
+	RedirectURIs                     string    `json:"redirect_uris" gorm:"type:jsonb"`
+	GrantTypes                       string    `json:"grant_types" gorm:"type:jsonb"`
+	AllowedOrigins                   string    `json:"allowed_origins" gorm:"type:jsonb"`
+	Status                           string    `json:"status" gorm:"size:20;default:active"`
+	CreatedAt                        time.Time `json:"created_at"`
+	UpdatedAt                        time.Time `json:"updated_at"`
 }
 
 // TenantBranding 品牌白标配置（产品名、组织名、Logo、主题色、背景、copyright）。
@@ -149,14 +175,15 @@ type TenantBranding struct {
 // Data 保存 go-webauthn Credential 的 JSON（含公钥、attestation 与认证器标志），
 // CredentialID 单独列便于断言时按凭据 ID 检索与租户内唯一约束。
 type WebAuthnCredential struct {
-	ID           string     `json:"id" gorm:"primaryKey;size:64"`
-	TenantID     string     `json:"tenant_id" gorm:"size:36;uniqueIndex:idx_webauthn_cred_tenant_cred,priority:1;index:idx_webauthn_cred_tenant_user,priority:1"`
-	UserID       string     `json:"user_id" gorm:"size:36;index:idx_webauthn_cred_tenant_user,priority:2"`
-	CredentialID []byte     `json:"credential_id" gorm:"uniqueIndex:idx_webauthn_cred_tenant_cred,priority:2"`
-	Data         string     `json:"data" gorm:"type:jsonb"`
-	SignCount    uint32     `json:"sign_count"`
-	CreatedAt    time.Time  `json:"created_at"`
-	LastUsedAt   *time.Time `json:"last_used_at"`
+	ID              string     `json:"id" gorm:"primaryKey;size:64"`
+	TenantID        string     `json:"tenant_id" gorm:"size:36;uniqueIndex:idx_webauthn_cred_tenant_cred,priority:1;index:idx_webauthn_cred_tenant_user,priority:1"`
+	UserID          string     `json:"user_id" gorm:"size:36;index:idx_webauthn_cred_tenant_user,priority:2"`
+	AuthenticatorID string     `json:"authenticator_id" gorm:"size:36;not null"`
+	CredentialID    []byte     `json:"credential_id" gorm:"uniqueIndex:idx_webauthn_cred_tenant_cred,priority:2"`
+	Data            string     `json:"data" gorm:"type:jsonb"`
+	SignCount       uint32     `json:"sign_count"`
+	CreatedAt       time.Time  `json:"created_at"`
+	LastUsedAt      *time.Time `json:"last_used_at"`
 }
 
 // TableName 固定表名，避免 GORM 把 WebAuthn 拆成 web_authn。
@@ -194,20 +221,24 @@ type SCIMToken struct {
 func (SCIMToken) TableName() string { return "scim_tokens" }
 
 // Identity 联邦身份绑定（SAML/CAS/LDAP/社交登录）。
+// 绑定键含来源命名空间：同一 subject 在不同发行者/目录不是同一身份。
 type Identity struct {
-	ID         string    `json:"id" gorm:"primaryKey;size:36"`
-	TenantID   string    `json:"tenant_id" gorm:"size:36;index:idx_identities_tenant"`
-	UserID     string    `json:"user_id" gorm:"size:36"`
-	Provider   string    `json:"provider" gorm:"size:64;uniqueIndex:idx_identities_provider,priority:2"`
-	ExternalID string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_identities_provider,priority:3"`
-	Metadata   string    `json:"metadata" gorm:"type:jsonb"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID              string    `json:"id" gorm:"primaryKey;size:36"`
+	TenantID        string    `json:"tenant_id" gorm:"size:36;index:idx_identities_tenant;uniqueIndex:idx_identities_source_subject,priority:2"`
+	UserID          string    `json:"user_id" gorm:"size:36"`
+	Provider        string    `json:"provider" gorm:"size:64;uniqueIndex:idx_identities_source_subject,priority:3"`
+	SourceNamespace string    `json:"source_namespace" gorm:"size:255;not null;default:'';uniqueIndex:idx_identities_source_subject,priority:4"`
+	ExternalID      string    `json:"external_id" gorm:"size:255;uniqueIndex:idx_identities_source_subject,priority:5"`
+	Status          string    `json:"status" gorm:"size:20;not null;default:'active';uniqueIndex:idx_identities_source_subject,priority:6"`
+	Metadata        string    `json:"metadata" gorm:"type:jsonb"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // AuditLog 审计日志，Hash 为哈希链节点，防止篡改。
 type AuditLog struct {
 	ID        int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	TenantID  string    `json:"tenant_id" gorm:"size:36;index:idx_audit_tenant,priority:2;uniqueIndex:idx_audit_event,priority:1"`
+	TenantID  string    `json:"tenant_id" gorm:"size:36;index:idx_audit_tenant,priority:2;uniqueIndex:idx_audit_event,priority:1;uniqueIndex:idx_audit_chain,priority:1"`
+	Sequence  int64     `json:"sequence" gorm:"column:sequence;default:0;uniqueIndex:idx_audit_chain,priority:2"`
 	EventID   string    `json:"event_id" gorm:"size:64;uniqueIndex:idx_audit_event,priority:2"`
 	ActorID   string    `json:"actor_id" gorm:"size:36"`
 	ActorType string    `json:"actor_type" gorm:"size:20"`

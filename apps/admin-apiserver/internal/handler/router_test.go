@@ -80,6 +80,14 @@ func (r *memTenantRepo) List(ctx context.Context, offset, limit int) ([]domain.T
 func (r *memTenantRepo) Update(ctx context.Context, t *domain.Tenant) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	old, ok := r.byID[t.ID]
+	if !ok {
+		return repository.ErrNotFound
+	}
+	t.PolicyVersion = old.PolicyVersion
+	if old.Status != t.Status || old.Region != t.Region || old.AuthPolicy != t.AuthPolicy || old.PasswordPolicy != t.PasswordPolicy || old.LoginPolicy != t.LoginPolicy {
+		t.PolicyVersion++
+	}
 	c := *t
 	r.byID[t.ID] = &c
 	r.byCode[t.Code] = &c
@@ -102,17 +110,6 @@ func (r *memTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, er
 }
 
 type fakeLockoutClearer struct{}
-
-func (r *memTenantRepo) BumpPolicyVersion(_ context.Context, tenantID string) (int64, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.byID[tenantID]
-	if !ok {
-		return 0, repository.ErrNotFound
-	}
-	t.PolicyVersion++
-	return t.PolicyVersion, nil
-}
 
 func (fakeLockoutClearer) Clear(context.Context, string, string) error { return nil }
 

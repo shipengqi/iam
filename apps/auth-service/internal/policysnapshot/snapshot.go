@@ -7,7 +7,7 @@
 //     「停用立即生效」这一已端到端验证的安全保证。
 //   - admin / 其他 app 经 gRPC Authorize 把 token + resource + action 交给本
 //     module；身份只从 token 解析，调用方无法伪造 userID。
-//   - MQ policy.changed 主动失效 + TTL 兜底；加载/判定失败一律 fail-closed。
+//   - 每次判定校验主库权威版本；一致视图加载，MQ/TTL 仅加速重载。
 package policysnapshot
 
 import (
@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -50,6 +51,16 @@ func NewWithStore(store iamrbac.PolicyStore, ttl time.Duration) *Snapshot {
 	return New(iamrbac.NewWithTTL(store, ttl))
 }
 
+// bindTenant 是每个 Snapshot 入口的统一可信编排点：下层 GormSource 仍保留
+// 租户隔离检查，但不再要求调用者自己记得 WithTenant。
+func bindTenant(ctx context.Context, tenantID string) (context.Context, error) {
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("policysnapshot: %w", err)
+	}
+	return bound, nil
+}
+
 // Check 执行资源鉴权；任何错误都 fail-closed 返回 503。
 func (s *Snapshot) Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
 	if s == nil || s.checker == nil {
@@ -58,7 +69,11 @@ func (s *Snapshot) Check(ctx context.Context, tenantID, subject, orgID, resource
 	if tenantID == "" || subject == "" || resource == "" || action == "" {
 		return false, unavailable()
 	}
-	allowed, err := s.checker.CheckWithAttributes(ctx, tenantID, subject, orgID, resource, action, attrs)
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return false, unavailable()
+	}
+	allowed, err := s.checker.CheckWithAttributes(bound, tenantID, subject, orgID, resource, action, attrs)
 	if err != nil {
 		return false, unavailable()
 	}
@@ -71,7 +86,11 @@ func (s *Snapshot) RolesFor(ctx context.Context, tenantID, subject string) ([]st
 	if s == nil || s.checker == nil || tenantID == "" || subject == "" {
 		return nil, unavailable()
 	}
-	roles, err := s.checker.AllRolesForSubject(ctx, tenantID, subject)
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, unavailable()
+	}
+	roles, err := s.checker.AllRolesForSubject(bound, tenantID, subject)
 	if err != nil {
 		return nil, unavailable()
 	}
@@ -92,7 +111,11 @@ func (s *Snapshot) WarmUp(ctx context.Context, tenantIDs []string) error {
 		return unavailable()
 	}
 	for _, tenantID := range tenantIDs {
-		if err := s.checker.EnsureLoaded(ctx, tenantID); err != nil {
+		bound, err := bindTenant(ctx, tenantID)
+		if err != nil {
+			return fmt.Errorf("warm up tenant %s: %w", tenantID, err)
+		}
+		if err := s.checker.EnsureLoaded(bound, tenantID); err != nil {
 			return fmt.Errorf("warm up tenant %s: %w", tenantID, err)
 		}
 	}
@@ -104,7 +127,11 @@ func (s *Snapshot) EnsureLoaded(ctx context.Context, tenantID string) error {
 	if s == nil || s.checker == nil {
 		return unavailable()
 	}
-	return s.checker.EnsureLoaded(ctx, tenantID)
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return s.checker.EnsureLoaded(bound, tenantID)
 }
 
 // LoadedTenants 返回已缓存快照的租户 ID，供定时对账使用。
@@ -121,4 +148,27 @@ func unavailable() error {
 		Code:       response.CodeStateUnavailable,
 		Message:    "policy snapshot unavailable",
 	}
+}
+
+// Evaluate returns one version-bound authorization decision. Production uses
+// Enforcer.Evaluate; an unsupported checker is a wiring failure, not a fallback.
+func (s *Snapshot) Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (iamrbac.Decision, error) {
+	if s == nil || tenantID == "" || subject == "" || resource == "" || action == "" {
+		return iamrbac.Decision{}, unavailable()
+	}
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return iamrbac.Decision{}, unavailable()
+	}
+	evaluator, ok := s.checker.(interface {
+		Evaluate(context.Context, string, string, string, string, string, map[string]any) (iamrbac.Decision, error)
+	})
+	if !ok {
+		return iamrbac.Decision{}, unavailable()
+	}
+	decision, err := evaluator.Evaluate(bound, tenantID, subject, orgID, resource, action, attrs)
+	if err != nil {
+		return iamrbac.Decision{}, unavailable()
+	}
+	return decision, nil
 }

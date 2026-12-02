@@ -73,7 +73,7 @@ func TestAdmitDenialIsPreciseAPIError(t *testing.T) {
 	if got := HTTPStatusFor(err); got != http.StatusForbidden {
 		t.Fatalf("HTTPStatusFor = %d", got)
 	}
-	if got := GRPCCodeFor(err, "TENANT_REGION_MISMATCH", "STATE_UNAVAILABLE"); got != "TENANT_REGION_MISMATCH" {
+	if got := GRPCCodeFor(err); got != CodeTenantRegionMismatch {
 		t.Fatalf("GRPCCodeFor = %q", got)
 	}
 }
@@ -194,14 +194,14 @@ func TestDBFailureWithoutFreshCacheIsUnavailable(t *testing.T) {
 	if apiErr.Code != CodeStateUnavailable || apiErr.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("unexpected denial: %+v", apiErr)
 	}
-	if got := GRPCCodeFor(err, "TENANT_REGION_MISMATCH", "STATE_UNAVAILABLE"); got != "STATE_UNAVAILABLE" {
+	if got := GRPCCodeFor(err); got != CodeStateUnavailable {
 		t.Fatalf("GRPCCodeFor = %q", got)
 	}
 }
 
 // TestGRPCCodeForUnknownIsUnavailable 证明未知错误也不放行。
 func TestGRPCCodeForUnknownIsUnavailable(t *testing.T) {
-	if got := GRPCCodeFor(errors.New("unknown"), "TENANT_REGION_MISMATCH", "STATE_UNAVAILABLE"); got != "STATE_UNAVAILABLE" {
+	if got := GRPCCodeFor(errors.New("unknown")); got != CodeStateUnavailable {
 		t.Fatalf("GRPCCodeFor = %q", got)
 	}
 	if got := HTTPStatusFor(errors.New("unknown")); got != http.StatusServiceUnavailable {
@@ -232,12 +232,94 @@ func TestEmptyTenantIDRejected(t *testing.T) {
 	}
 }
 
-// TestNotFoundTenantUsesDefaultConfig 与旧 load 行为一致：租户不存在视为默认配置。
-func TestNotFoundTenantUsesDefaultConfig(t *testing.T) {
+// TestNotFoundTenantIsRejected 关闭 fail-open：租户不存在不再退回默认配置。
+func TestNotFoundTenantIsRejected(t *testing.T) {
 	svc := NewService(NewMemoryTenantSource(), "cn-south-1", time.Minute)
 	adm, err := svc.Admit(context.Background(), "t_missing")
-	if err != nil || adm.Config().Password.MinLength != 8 {
-		t.Fatalf("not found should use defaults: %+v %v", adm, err)
+	if adm != nil || !IsTenantNotFound(err) {
+		t.Fatalf("missing tenant must be rejected: %+v %v", adm, err)
+	}
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != CodeTenantNotFound || apiErr.HTTPStatus != http.StatusNotFound {
+		t.Fatalf("unexpected not-found denial: %+v", err)
+	}
+	if got := GRPCCodeFor(err); got != CodeTenantNotFound {
+		t.Fatalf("GRPCCodeFor = %q, want %q", got, CodeTenantNotFound)
+	}
+	loads, versions := svc.source.(*MemoryTenantSource).CallCounts()
+	if loads == 0 {
+		t.Fatalf("not-found decision must read source: loads=%d versions=%d", loads, versions)
+	}
+}
+
+// TestTenantLifecycleDenials 覆盖存在但不可准入的租户：suspended/disabled/deleted
+// 各自返回稳定机器码；active 仍然放行。成功返回后不得读取旧配置。
+func TestTenantLifecycleDenials(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		status     string
+		wantCode   string
+		wantStatus int
+	}{
+		{"suspended", "suspended", CodeTenantDisabled, http.StatusForbidden},
+		{"disabled", "disabled", CodeTenantDisabled, http.StatusForbidden},
+		{"pending", "pending", CodeTenantDisabled, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := NewMemoryTenantSource()
+			snap := DefaultSnapshot("", 1)
+			snap.Status = tc.status
+			source.Set("t_1", snap)
+			svc := NewService(source, "", time.Minute)
+
+			adm, err := svc.Admit(ctx, "t_1")
+			if adm != nil || !IsTenantDisabled(err) {
+				t.Fatalf("status %q must be denied: %+v %v", tc.status, adm, err)
+			}
+			apiErr, ok := err.(*response.APIError)
+			if !ok || apiErr.Code != tc.wantCode || apiErr.HTTPStatus != tc.wantStatus {
+				t.Fatalf("status %q denial = %+v", tc.status, err)
+			}
+			if got := GRPCCodeFor(err); got != tc.wantCode {
+				t.Fatalf("GRPCCodeFor = %q, want %q", got, tc.wantCode)
+			}
+		})
+	}
+
+	t.Run("active passes", func(t *testing.T) {
+		source := NewMemoryTenantSource()
+		source.Set("t_1", DefaultSnapshot("cn-north-1", 1))
+		svc := NewService(source, "cn-north-1", time.Minute)
+		adm, err := svc.Admit(ctx, "t_1")
+		if err != nil || adm == nil || adm.Region() != "cn-north-1" {
+			t.Fatalf("active tenant must pass: %+v %v", adm, err)
+		}
+	})
+}
+
+// TestDeletedTenantDenialIsAuthoritative 证明软删除在版本对账阶段即可发现，
+// 不等待 TTL 过期，也不会继续使用此前缓存的 active 快照。
+func TestDeletedTenantDenialIsAuthoritative(t *testing.T) {
+	source := NewMemoryTenantSource()
+	source.Set("t_1", DefaultSnapshot("", 1))
+	svc := NewService(source, "", time.Hour)
+	if _, err := svc.Admit(context.Background(), "t_1"); err != nil {
+		t.Fatalf("first admit: %v", err)
+	}
+
+	source.SetVersionErr(ErrTenantDeleted)
+	source.SetLoadErr(ErrTenantDeleted)
+	adm, err := svc.Admit(context.Background(), "t_1")
+	if adm != nil || !IsTenantDeleted(err) {
+		t.Fatalf("deleted tenant must be denied without waiting for TTL: %+v %v", adm, err)
+	}
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != CodeTenantDeleted || apiErr.HTTPStatus != http.StatusNotFound {
+		t.Fatalf("unexpected deleted denial: %+v", err)
+	}
+	if got := GRPCCodeFor(err); got != CodeTenantDeleted {
+		t.Fatalf("GRPCCodeFor = %q, want %q", got, CodeTenantDeleted)
 	}
 }
 

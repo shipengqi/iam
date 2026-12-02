@@ -44,6 +44,8 @@ export interface CaptchaChallenge {
 }
 
 import { IAMError, requestEnvelope } from "./envelope.ts";
+import { requestOAuth, verifyIDToken } from "./oauth.ts";
+export { verifyIDToken } from "./oauth.ts";
 
 export { IAMError, requestEnvelope } from "./envelope.ts";
 // token 自动刷新深模块（刷新算法 + 并发单飞 + 401 重试）；app 注入存储与重登回调。
@@ -68,6 +70,14 @@ export interface MfaEnrollment {
   recovery_codes: string[];
 }
 
+/** login / ssoLogin 成功交付；SSO 关闭时服务端返回一次性授权 URL。 */
+export interface LoginDelivery {
+  user_id: string;
+  expires_at?: string;
+  authorization_url?: string;
+  expires_in?: number;
+}
+
 /** 集中鉴权决策结果（auth-service 为唯一决策点）。 */
 export interface IntrospectDecision {
   allowed: boolean;
@@ -78,6 +88,7 @@ export interface IntrospectDecision {
 }
 
 export interface IAMClientOptions {
+  resource?: string;
   baseURL?: string;
   tenantID: string;
   clientID?: string;
@@ -91,13 +102,17 @@ export class IAMClient {
   private readonly clientID: string;
   private readonly redirectURI: string;
   private readonly issuer: string;
+  private readonly resource: string;
 
   constructor(options: IAMClientOptions) {
     this.baseURL = (options.baseURL || "").replace(/\/$/, "");
     this.tenantID = options.tenantID;
     this.clientID = options.clientID || "console";
     this.redirectURI = options.redirectURI || window.location.origin + "/";
-    this.issuer = (options.issuer || this.baseURL).replace(/\/$/, "");
+    const baseIssuer = (options.issuer || this.baseURL || window.location.origin).replace(/\/$/, "");
+    const domain = "/t/" + encodeURIComponent(this.tenantID);
+    this.issuer = baseIssuer.endsWith(domain) ? baseIssuer : baseIssuer + domain;
+    this.resource = options.resource || "iam-userinfo";
   }
 
   private request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -161,7 +176,9 @@ export class IAMClient {
     identifier: string;
     password: string;
     captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
-  }): Promise<{ user_id: string }> {
+    /** SSO 关闭时的一次性授权绑定；必须与随后 /authorize 参数逐项一致。 */
+    authorization?: Record<string, unknown>;
+  }): Promise<LoginDelivery> {
     return this.request("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({
@@ -172,6 +189,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
   }
@@ -180,7 +198,8 @@ export class IAMClient {
     identifier: string;
     password: string;
     captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
-  }): Promise<{ user_id: string }> {
+    authorization?: Record<string, unknown>;
+  }): Promise<LoginDelivery> {
     // 与非 SSO login 完全一致：风控阈值命中后服务端要求 captcha，
     // SSO 分支若丢弃验证码会让用户输错几次密码后永久无法登录。
     return this.request("/api/v1/sso/login", {
@@ -193,6 +212,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
   }
@@ -222,8 +242,18 @@ export class IAMClient {
     });
   }
 
-  enrollMfa(): Promise<MfaEnrollment> {
-    return this.request("/api/v1/auth/mfa/enroll", { method: "POST", body: JSON.stringify({}) });
+  enrollMfa(mfaToken?: string): Promise<MfaEnrollment> {
+    return this.request("/api/v1/auth/mfa/enroll", {
+      method: "POST",
+      body: JSON.stringify({ ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
+    });
+  }
+
+  confirmMfa(code: string, mfaToken?: string): Promise<LoginDelivery> {
+    return this.request("/api/v1/auth/mfa/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code, ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
+    });
   }
 
   webAuthnRegisterBegin(): Promise<WebAuthnCeremony> {
@@ -280,6 +310,7 @@ export class IAMClient {
       nonce = base64url(crypto.getRandomValues(new Uint8Array(16)));
       sessionStorage.setItem("iam_pkce_verifier", verifier);
       sessionStorage.setItem("iam_pkce_state", state);
+      sessionStorage.setItem("iam_pkce_nonce", nonce);
     }
     const query = new URLSearchParams({
       client_id: this.clientID,
@@ -291,24 +322,30 @@ export class IAMClient {
       code_challenge: challenge,
       code_challenge_method: "S256",
       tenant_id: this.tenantID,
+      resource: external?.resource || this.resource,
     });
     return `${this.issuer}/oauth2/authorize?${query.toString()}`;
   }
 
   /** 用 refresh token 轮换新 token（RFC 6749 refresh_token grant）。 */
-  refreshToken(refreshToken: string): Promise<TokenSet> {
+  async refreshToken(refreshToken: string, requestID?: string): Promise<TokenSet> {
     if (!refreshToken) {
       return Promise.reject(new IAMError("refresh token is required", "VALIDATION_ERROR"));
     }
     const body = new URLSearchParams({
       grant_type: "refresh_token",
       refresh_token: refreshToken,
+      client_id: this.clientID,
     });
-    return requestEnvelope<TokenSet>({
+    // 同一次刷新的重试必须保留原 request_id；参数指纹一致才能回取已提交结果。
+    if (requestID) body.set("request_id", requestID);
+    const tokens = await requestOAuth<TokenSet>({
       url: `${this.issuer}/oauth2/token`,
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
       init: { method: "POST", body: body.toString() },
     });
+    if (tokens.id_token) await verifyIDToken(tokens.id_token, this.issuer, this.clientID);
+    return tokens;
   }
 
   /**
@@ -316,9 +353,10 @@ export class IAMClient {
    * 用于「上游 app 持有 verifier」的代理授权模式：code 回到上游后，
    * 上游用自己 sessionStorage 里的 verifier 调本方法完成换发。
    */
-  exchangeCode(input: {
+  async exchangeCode(input: {
     code: string;
     codeVerifier: string;
+    nonce?: string;
     redirectURI?: string;
     clientID?: string;
   }): Promise<TokenSet> {
@@ -332,12 +370,17 @@ export class IAMClient {
       client_id: input.clientID || this.clientID,
       redirect_uri: input.redirectURI || this.redirectURI,
     });
-    // token 端点同样返回统一 Envelope，复用唯一解析 seam（错误语义不漂移）。
-    return requestEnvelope<TokenSet>({
+    // Standard protocol response; verify the ID Token before accepting login.
+    const tokens = await requestOAuth<TokenSet>({
       url: `${this.issuer}/oauth2/token`,
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
       init: { method: "POST", body: body.toString() },
     });
+    const nonce = input.nonce ?? sessionStorage.getItem("iam_pkce_nonce") ?? "";
+    if (!tokens.id_token || !nonce) throw new IAMError("Missing ID Token or authorization nonce", "INVALID_ID_TOKEN");
+    await verifyIDToken(tokens.id_token, this.issuer, input.clientID || this.clientID, nonce);
+    sessionStorage.removeItem("iam_pkce_nonce");
+    return tokens;
   }
 }
 
@@ -352,13 +395,13 @@ export interface TokenSet {
 }
 
 /** 若当前 URL 带外部 PKCE 参数（托管登录页代理授权），返回之；否则 null。 */
-function externalPKCEParams(): { state: string; nonce: string; challenge: string } | null {
+function externalPKCEParams(): { state: string; nonce: string; challenge: string; resource: string } | null {
   const q = new URLSearchParams(window.location.search);
   const state = q.get("state") || "";
   const nonce = q.get("nonce") || "";
   const challenge = q.get("code_challenge") || "";
   // 三个参数必须齐全才进入代理模式，避免半截参数破坏授权流程。
-  return state && nonce && challenge ? { state, nonce, challenge } : null;
+  return state && nonce && challenge ? { state, nonce, challenge, resource:q.get("resource") || "iam-userinfo" } : null;
 }
 
 function base64url(bytes: Uint8Array): string {

@@ -13,17 +13,18 @@ import (
 
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
-	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
@@ -71,18 +72,9 @@ func main() {
 			"role_permissions", result.RolePermissions)
 	}
 
-	// MQ 用于策略变更广播；驱动与 worker 共用，默认 memory 便于本地运行。
-	mqDriver := env("MQ_DRIVER", "memory")
-	queue, err := mq.Open(mqDriver)
-	if err != nil {
-		logger.Error("open queue failed", "driver", mqDriver, "error", err)
-		os.Exit(1)
-	}
-	defer queue.Close()
-
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
 	// TLS 未配置时保持内网明文；配置了 CA/证书后自动启用 TLS/mTLS。
-	authAddr := env("AUTH_GRPC_ADDR", "localhost:18090")
+	authAddr := authGRPCTarget()
 	creds, err := internalauth.ClientCredentials(
 		os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_KEY_FILE"),
 		os.Getenv("ADMIN_AUTH_GRPC_TLS_CA_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_SERVER_NAME"))
@@ -109,62 +101,54 @@ func main() {
 		authpb.NewAuthServiceClient(authConn), internalauth.ResilienceConfigFromEnv())
 
 	userRepo := repository.NewGormUserRepository(store)
-	orgRepo := repository.NewGormOrgRepository(store, queue)
+	orgRepo := repository.NewGormOrgRepository(store)
+	memberRepo := repository.NewGormMemberRepository(store)
+	scopeResolver := datascope.New(store)
+	memberSvc := service.NewMemberService(memberRepo, scopeResolver)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
-	// 策略变更统一编排：递增 tenant.policy_version + 广播带真实版本的 policy.changed。
-	// 组织树 / ABAC / 将来的角色绑定写端点都经此，保证版本对账对 RBAC 变更有效。
+	// 持久仓储拥有数据、权威版本与 outbox 的同事务提交。
 	tenantRepo := repository.NewGormTenantRepository(store)
-	policyChange := policychange.New(tenantRepo, queue)
-	orgRepo.SetPolicyChange(policyChange)
-	// 租户地域/策略变更与组织/RBAC 变更共用同一策略变更编排：保证 version
-	// 原子递增 + 广播真实版本，避免 service 层 stale 读-改-写回退版本。
 	tenantSvc := service.NewTenantService(tenantRepo)
-	tenantSvc.SetVersionBumper(policyChange)
 	// 管理 REST 与 SCIM 共用同一 UserService：作废顺序/失败策略由 platform 深模块持有，
 	// 跨服务投递经 GRPCSink；gRPC 失败或 Revoked:false 伪成功均映射为 503。
 	userSvc := service.NewUserService(userRepo, orgRepo)
+	// D2: 建号/成员分配要求租户级权限；组织管理员只能在获准范围内管理已有成员。
+	userSvc.SetAssignmentScope(scopeResolver, memberRepo)
 	userSvc.SetRevocation(credentialrevocation.New(
 		admincred.NewGRPCSink(authClient), nil, credentialrevocation.DefaultRevocationTTL))
 	// 管理员解锁必须清 auth-service 的 Redis 计数，不能只改 users 上的展示列。
 	userSvc.SetLockoutClearer(adminlockout.NewGRPCClearer(authClient))
-	// 用户变更事件必须真实投递：停用/删除/改绑后其他实例据此清会话。
-	// 投递发生在写库之后，属非关键步骤——失败由 UserService 的 Reporter 记日志，
-	// 不回滚、不上抛（详见 service.UserService.publish 的语义说明）。
-	userSvc.SetEventPublisher(service.NewUserEventPublisher(queue))
+	// 用户持久变更由仓储记录 outbox；后台交付归属 worker relay。
 	// RBAC + ABAC 共用同一 Enforcer：CheckWithAttributes 内部先做组织维度 RBAC，再叠加属性策略。
 	// 授权编排只有一份（internalauth.RequireAuthorization → authorize）；生产只注册 ABAC 这一个，
 	// 不要再叠加 handler.WithRBAC：否则同一请求会两次调用 checker、两次注入 WithOrg。
 	// 策略判定已集中在 auth-service：admin 只保留 ABAC 策略的 CRUD（abacRepo），
 	// 资源鉴权经 GRPCAuthorizer 调 auth-service 的 Authorize RPC。
-	// 策略变更由 policyEvents 广播 policy.changed，所有 auth-service 实例重载快照。
+	// 权威版本阻止旧快照放行，outbox 提示由后续 worker relay 交付。
 	abacRepo := repository.NewGormABACPolicyStore(store)
-	policyEvents := internalauth.NewPolicyEventPublisher(queue)
-	// 角色/权限/绑定写端点：写成功后递增 policy_version + 广播真实版本。
+	// 角色/权限/绑定仓储同事务递增 policy_version 并记录事件。
 	rbacRepo := repository.NewGormRBACRepository(store)
 	rbacSvc := service.NewRBACAdminService(rbacRepo)
 	// 绑定写端点校验 user/role/org 属于当前租户，防止跨租户 ID 被绑进本租户。
 	rbacSvc.SetEntityLookup(userRepo, orgRepo)
-	rbacSvc.SetNotifier(func(ctx context.Context, affected ...string) {
-		tenantID, err := db.ResolveTenant(ctx)
-		if err != nil {
-			logger.Warn("resolve tenant for policy bump failed", "error", err)
-			return
-		}
-		if _, err := policyChange.Bump(ctx, tenantID, affected...); err != nil {
-			logger.Warn("bump rbac policy version failed", "error", err, "tenant", tenantID)
-		}
-	})
+	// D2: 权威数据范围 + 角色/完整范围成对目录；给本人和他人使用同一校验。
+	rbacSvc.UseDelegation(scopeResolver, repository.NewGormRoleDelegationRepository(store))
+	orgSvc := service.NewOrgService(orgRepo)
+	orgSvc.SetUnitOfWork(uow.New(store))
+	// E1: 运行时客户端登记与 C1 的 oidc.Client 策略读取同一 apps 表。
+	appSvc := service.NewAppService(repository.NewGormAppRepository(store))
 	adminRouter := handler.NewRouter(
 		tenantSvc,
-		service.NewOrgService(orgRepo),
+		orgSvc,
 		userSvc,
 		handler.WithAuth(authClient),
 		handler.WithABAC(abacRepo, internalauth.NewContextChecker()),
-		handler.WithPolicyEvents(policyEvents),
-		handler.WithPolicyChange(policyChange),
 		handler.WithRBACAdmin(rbacSvc, rbacRepo),
+		handler.WithMembers(memberSvc),
+		handler.WithApps(appSvc),
 		handler.WithAnalytics(service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))),
 		handler.WithFederationConfig(repository.NewGormIdentityProviderRepository(store), tokenRepo),
+		handler.WithIdentityMappings(fedbinding.NewBindingStore(store)),
 	)
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,
@@ -207,4 +191,9 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// authGRPCTarget 是 admin 拨号访问 auth-service 的目标地址，与 auth 的监听地址分离。
+func authGRPCTarget() string {
+	return env("AUTH_GRPC_TARGET", "localhost:18090")
 }

@@ -21,24 +21,18 @@
   "roles": [
     {
       "tenant": "bootstrap",
-      "id": "role-superadmin",
-      "code": "superadmin",
-      "name": "平台超级管理员",
-      "description": "平台级最高角色，放行所有资源"
-    },
-    {
-      "tenant": "bootstrap",
       "id": "role-admin",
       "code": "admin",
       "name": "租户管理员",
-      "description": "管理本租户资源"
+      "description": "管理本租户资源",
+      "scope_type": "tenant"
     },
     {
       "tenant": "bootstrap",
       "id": "role-viewer",
       "code": "viewer",
       "name": "只读用户",
-      "parent": "admin"
+      "scope_type": "tenant"
     }
   ],
   "users": [
@@ -63,16 +57,20 @@
   "role_bindings": [
     {
       "tenant": "bootstrap",
-      "org": "root",
       "user": "admin",
-      "role": "superadmin",
-      "inherit": true
+      "role": "admin",
+      "inherit": false
     }
   ],
   "role_permissions": [
     {
       "tenant": "bootstrap",
       "role": "viewer",
+      "permission": "users:get"
+    },
+    {
+      "tenant": "bootstrap",
+      "role": "admin",
       "permission": "users:get"
     }
   ],
@@ -82,8 +80,13 @@
       "id": "app-console",
       "client_id": "console",
       "name": "IAM 管理控制台",
-      "redirect_uris": ["http://localhost:5174/"],
-      "grant_types": ["authorization_code", "refresh_token"]
+      "redirect_uris": [
+        "http://localhost:5174/"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ]
     }
   ]
 }

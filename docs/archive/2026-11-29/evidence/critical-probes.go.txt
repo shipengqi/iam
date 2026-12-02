@@ -1,0 +1,61 @@
+package reviewprobe_test
+
+import (
+ "context"
+ "os"
+ "testing"
+ "time"
+
+ "github.com/iam-platform/iam/apps/auth-service/internal/federation"
+ "github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
+ "github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+ "github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
+ "github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+ "github.com/iam-platform/iam/packages/go/domain"
+ "github.com/iam-platform/iam/packages/go/platform/db"
+ authpb "github.com/iam-platform/iam/packages/go/proto"
+ "github.com/iam-platform/iam/packages/go/sdk"
+)
+
+func store(t *testing.T) *db.Store {
+ t.Helper()
+ g, err := db.Open("postgres", os.Getenv("REVIEW_DB_DSN"))
+ if err != nil { t.Fatal(err) }
+ sql, err := g.DB()
+ if err != nil { t.Fatal(err) }
+ t.Cleanup(func() { sql.Close() })
+ return db.New(g)
+}
+
+func TestReviewProductionWarmup(t *testing.T) {
+ snap := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store(t)), time.Minute)
+ if err := snap.WarmUp(context.Background(), []string{"t-bootstrap"}); err != nil {
+  t.Fatalf("production warmup should load existing tenant: %v", err)
+ }
+}
+
+func TestReviewColdGRPCAuthorize(t *testing.T) {
+ st := store(t)
+ keys := oidc.NewKeyManager("http://localhost:8080")
+ if _, err := oidc.EnsureActiveKey(context.Background(), keys, oidc.NewGormKeyStore(st)); err != nil { t.Fatal(err) }
+ token, err := keys.Sign(oidc.TokenClaims{Subject:"u-bootstrap-admin",TenantID:"t-bootstrap",Audience:"console"},time.Minute)
+ if err != nil { t.Fatal(err) }
+ admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(st),"cn-east",time.Minute)
+ srv := grpcserver.NewServer(keys,nil,grpcserver.NewGormStateReader(st),admission)
+ srv.SetPolicyChecker(policysnapshot.NewWithStore(policysnapshot.NewGormSource(st),time.Minute))
+ resp, err := srv.Authorize(context.Background(), &authpb.AuthorizeRequest{Token:token, Resource:"/api/v1/users",Action:"get"})
+ if err != nil { t.Fatal(err) }
+ if !resp.GetAllowed() { t.Fatalf("valid bootstrap admin should be allowed after cold load: error_code=%s",resp.GetErrorCode()) }
+}
+
+func TestReviewUnverifiedEmailMustNotLinkAdmin(t *testing.T) {
+ resolver := federation.NewGormUserResolver(store(t))
+ user, err := resolver.Resolve(context.Background(), "t-bootstrap","review-unverified-idp", &domain.FederatedIdentity{Subject:"attacker-subject",Email:"admin@bootstrap.local",Claims:map[string]string{"email_verified":"false"}},domain.IdPConfig{LinkByEmail:true})
+ if err == nil && user.ID == "u-bootstrap-admin" { t.Fatal("unverified external email linked to existing administrator") }
+}
+
+func TestReviewGoSDKAgainstIAM(t *testing.T) {
+ client, err := sdk.New(context.Background(),sdk.Config{Issuer:"http://localhost:8080",ClientID:"console",RedirectURI:"http://localhost:5174/"})
+ if err != nil { t.Fatalf("Go SDK should discover IAM provider: %v",err) }
+ if client.Discovery().Issuer == "" || client.Discovery().TokenEndpoint == "" { t.Fatalf("Go SDK discovered empty protocol fields: %+v",client.Discovery()) }
+}

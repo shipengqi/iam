@@ -9,6 +9,7 @@ WORKDIR /src
 COPY go.work go.work.sum ./
 COPY apps ./apps
 COPY packages ./packages
+COPY examples ./examples
 
 WORKDIR /src/apps/admin-apiserver
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/admin-apiserver ./cmd/admin-apiserver

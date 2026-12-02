@@ -25,6 +25,14 @@ type Subject struct {
 	TenantID string
 	UserID   string
 	Trust    SubjectTrust
+	// Session 仅在 SSO 会话路径非空，携带原认证的真实事实（方法/时间/UV）。
+	// 补充认证与确认认证器需要它来「在原有证据上追加」，而不是重新推断保证。
+	Session *sso.Session
+	// 以下三项是可信撤销目标：来自已验证会话或已验签 Token，
+	// 不能由请求体/Header 中的自由字段填充。
+	SessionID string
+	FamilyID  string
+	JTI       string
 }
 
 // SubjectPolicy 声明端点接受哪种信任级别。它取代了散落在各 handler 里的
@@ -75,13 +83,18 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	headerUser := strings.TrimSpace(req.Header.Get("X-User-ID"))
 
 	// SSO Session adapter：按 (tenantID, cookieID) 复合键查会话。
-	sessionUser, sessionErr := r.resolveSession(ctx, tenantID, req)
+	session, sessionErr := r.resolveSession(ctx, tenantID, req)
+	sessionUser := ""
+	if session != nil {
+		sessionUser = session.UserID
+	}
 
 	if policy == SubjectSessionOnly {
 		if sessionErr != nil {
 			return nil, sessionErr
 		}
-		return &Subject{TenantID: tenantID, UserID: sessionUser, Trust: TrustSession}, nil
+		return &Subject{TenantID: tenantID, UserID: sessionUser, Trust: TrustSession,
+			Session: session, SessionID: session.ID}, nil
 	}
 
 	// Bearer adapter：验签并检查 claims.tid 与 header 一致。
@@ -89,7 +102,15 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	hasBearer := false
 	if r.keys != nil {
 		if h := req.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-			c, err := r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer "))
+			var c oidc.TokenClaims
+			var err error
+			if verifier, ok := r.keys.(interface {
+				VerifyAccessToken(context.Context, string, string) (oidc.TokenClaims, error)
+			}); ok {
+				c, err = verifier.VerifyAccessToken(ctx, strings.TrimPrefix(h, "Bearer "), oidc.UserinfoAudience)
+			} else {
+				c, err = r.keys.VerifyToken(ctx, strings.TrimPrefix(h, "Bearer "))
+			}
 			switch {
 			case err == nil:
 				claims, hasBearer = c, true
@@ -124,25 +145,32 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	if sessionUser != "" {
 		trust = TrustSession
 	}
-	return &Subject{TenantID: tenantID, UserID: userID, Trust: trust}, nil
+	target := Subject{TenantID: tenantID, UserID: userID, Trust: trust, Session: session}
+	if session != nil {
+		target.SessionID = session.ID
+	}
+	if hasBearer {
+		target.SessionID, target.FamilyID, target.JTI = claims.SessionID, claims.FamilyID, claims.JTI
+	}
+	return &target, nil
 }
 
 // resolveSession 是 SSO 会话凭证的内部 adapter。错误模式（未登录 / 会话失效 /
 // 存储不可用）在此映射；登出策略会吞掉这些错误继续尝试 Bearer。
-func (r *SubjectResolver) resolveSession(ctx context.Context, tenantID string, req *http.Request) (string, *response.APIError) {
+func (r *SubjectResolver) resolveSession(ctx context.Context, tenantID string, req *http.Request) (*sso.Session, *response.APIError) {
 	if r.sessions == nil {
-		return "", response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil)
+		return nil, response.NewAPIError(response.CodeInternal, "SSO session store not configured", nil)
 	}
 	cookie, err := req.Cookie(sessionissue.CookieName)
 	if err != nil || cookie.Value == "" {
-		return "", response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
+		return nil, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
 	}
 	sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
 	if errors.Is(err, sso.ErrNoSession) || sess == nil {
-		return "", response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
+		return nil, response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
 	}
 	if err != nil {
-		return "", response.Internal(err)
+		return nil, response.Internal(err)
 	}
-	return sess.UserID, nil
+	return sess, nil
 }

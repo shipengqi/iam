@@ -7,6 +7,8 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -20,21 +22,25 @@ type fakePolicyChecker struct {
 	// 记录判定入参，用于断言身份来自 token 而非调用方声称。
 	gotTenant, gotSubject, gotOrg, gotResource, gotAction string
 	gotAttrs                                              map[string]any
+	gotCtxTenant                                          string
+	gotCtxTenantErr                                       error
 	calls                                                 int
 	roles                                                 []string
 	rolesErr                                              error
 	rolesCalls                                            int
 }
 
-func (f *fakePolicyChecker) Check(_ context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
+func (f *fakePolicyChecker) Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
 	f.calls++
 	f.gotTenant, f.gotSubject, f.gotOrg = tenantID, subject, orgID
 	f.gotResource, f.gotAction, f.gotAttrs = resource, action, attrs
+	f.gotCtxTenant, f.gotCtxTenantErr = db.ResolveTenant(ctx)
 	return f.allow, f.err
 }
 
-func (f *fakePolicyChecker) RolesFor(context.Context, string, string) ([]string, error) {
+func (f *fakePolicyChecker) RolesFor(ctx context.Context, _, _ string) ([]string, error) {
 	f.rolesCalls++
+	f.gotCtxTenant, f.gotCtxTenantErr = db.ResolveTenant(ctx)
 	return f.roles, f.rolesErr
 }
 
@@ -94,32 +100,34 @@ func TestAuthorizeUsesTokenIdentity(t *testing.T) {
 	if checker.gotAttrs["env.remote_ip"] != "1.2.3.4" {
 		t.Fatalf("attrs = %v", checker.gotAttrs)
 	}
+	// RPC 入口在可信边界绑定租户，下层快照和状态读取无需自行猜测租户来源。
+	if checker.gotCtxTenantErr != nil || checker.gotCtxTenant != "t1" {
+		t.Fatalf("checker context tenant = %q / %v, want t1", checker.gotCtxTenant, checker.gotCtxTenantErr)
+	}
 	// 一跳合并：角色随鉴权响应带回且来自 DB，不合并 token 里的陈旧角色。
 	if checker.rolesCalls != 1 || len(resp.GetRoles()) != 1 || resp.GetRoles()[0] != "db_authoritative_role" {
 		t.Fatalf("roles = %v (snapshot calls = %d), want [db_authoritative_role] read once from snapshot", resp.GetRoles(), checker.rolesCalls)
 	}
 }
 
-// TestAuthorizeSuperadminBypassesPolicy 平台级 superadmin 命中角色即放行，
-// 不查策略（Check 不调用）；角色来自策略快照。
-func TestAuthorizeSuperadminBypassesPolicy(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1"}}
+// An ordinary same-named role must go through policy and cannot become platform authority.
+func TestB2AuthorizeBusinessSuperadminHasNoBypass(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1", Roles: []string{"superadmin"}}}
 	states := &fakeStates{active: map[string]bool{"u_admin": true}}
-	checker := &fakePolicyChecker{roles: []string{"tenant_admin", "superadmin"}}
+	checker := &fakePolicyChecker{roles: []string{"superadmin"}}
 	client := newAuthorizeClient(t, verifier, states, checker)
-
 	resp, err := client.Authorize(context.Background(), authorizeReq())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resp.GetAllowed() || resp.GetErrorCode() != "" {
-		t.Fatalf("superadmin response = %+v, want clean allow", resp)
+	if resp.GetAllowed() || resp.GetPlatformAuthority() || checker.calls != 1 {
+		t.Fatalf("business role bypassed policy: %+v calls=%d", resp, checker.calls)
 	}
-	if len(resp.GetRoles()) != 2 || checker.rolesCalls != 1 {
-		t.Fatalf("roles = %v (calls = %d), want roles read once from snapshot", resp.GetRoles(), checker.rolesCalls)
-	}
-	if checker.calls != 0 {
-		t.Fatalf("superadmin must bypass Enforce, checker calls = %d", checker.calls)
+	req := authorizeReq()
+	req.Resource = "/api/v1/tenants"
+	resp, err = client.Authorize(context.Background(), req)
+	if err != nil || resp.GetAllowed() || resp.GetPlatformAuthority() {
+		t.Fatalf("business role acquired tenant governance: %+v %v", resp, err)
 	}
 }
 
@@ -289,5 +297,28 @@ func TestAuthorizeWithoutPolicyChecker(t *testing.T) {
 	}
 	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
 		t.Fatalf("response = %+v", resp)
+	}
+}
+
+// TestAuthorizeRejectsConflictingTenantContext 调用上下文已有其他租户时，
+// 声明的 token 租户不能覆盖它；这与 Snapshot/GormSource 的隔离防线一致。
+func TestAuthorizeRejectsConflictingTenantContext(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	checker := &fakePolicyChecker{allow: true, roles: []string{"viewer"}}
+	// context value 不经 gRPC wire 传输，直接调用服务端方法模拟同进程内
+	// 上层已绑定其他租户的可信调用路径。
+	server := grpcserver.NewServer(verifier, nil, &fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7))
+	server.SetPolicyChecker(checker)
+
+	ctx := domain.WithTenant(context.Background(), "t2")
+	resp, err := server.Authorize(ctx, authorizeReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch {
+		t.Fatalf("conflicting context response = %+v, want TENANT_MISMATCH", resp)
+	}
+	if checker.calls != 0 || checker.rolesCalls != 0 {
+		t.Fatalf("policy snapshot must not run on conflict, calls=%d roles=%d", checker.calls, checker.rolesCalls)
 	}
 }

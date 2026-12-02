@@ -2,11 +2,12 @@ package policysnapshot
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
-	"errors"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
 
@@ -32,7 +33,8 @@ var (
 )
 
 // ErrTenantMismatch 表示快照键与 ctx 租户不一致（声明值不能覆盖 ctx）。
-var ErrTenantMismatch = errors.New("policysnapshot: tenant mismatch")
+// 与 db 包共享同一错误，方便调用方用 errors.Is 统一识别。
+var ErrTenantMismatch = db.ErrTenantMismatch
 
 // checkTenant 保证快照键与 ctx 租户一致（与 admin tenantForDeclared 同语义）。
 func (s *GormSource) checkTenant(ctx context.Context, tenantID string) error {
@@ -102,7 +104,7 @@ func (s *GormSource) LoadRoleBindings(ctx context.Context, tenantID string) ([]i
 		return nil, err
 	}
 	var bindings []domain.RoleBinding
-	if err := scoped.Find(&bindings).Error; err != nil {
+	if err := membership.EffectiveBindings(scoped).Find(&bindings).Error; err != nil {
 		return nil, err
 	}
 	if len(bindings) == 0 {
@@ -128,7 +130,7 @@ func (s *GormSource) LoadRoleBindings(ctx context.Context, tenantID string) ([]i
 		}
 		out = append(out, iamrbac.RoleBinding{
 			TenantID: tenantID, Subject: b.UserID, Role: code,
-			OrgID: b.OrgID, Inherit: b.Inherit,
+			OrgID: b.OrgID, Inherit: b.Inherit, ExpiresAt: b.ExpiresAt,
 		})
 	}
 	return out, nil
@@ -162,20 +164,20 @@ func (s *GormSource) LoadRoleHierarchy(ctx context.Context, tenantID string) (ma
 		return nil, err
 	}
 	var roles []domain.Role
-	if err := scoped.Select("id, code, parent_id").Find(&roles).Error; err != nil {
+	if err := scoped.Select("id, code, parent_id, scope_type, org_id").Find(&roles).Error; err != nil {
 		return nil, err
 	}
-	codeByID := make(map[string]string, len(roles))
+	roleByID := make(map[string]domain.Role, len(roles))
 	for _, role := range roles {
-		codeByID[role.ID] = role.Code
+		roleByID[role.ID] = role
 	}
 	hierarchy := map[string]string{}
 	for _, role := range roles {
 		if role.ParentID == "" {
 			continue
 		}
-		if parentCode, ok := codeByID[role.ParentID]; ok {
-			hierarchy[role.Code] = parentCode
+		if parent, ok := roleByID[role.ParentID]; ok && parent.ScopeType == role.ScopeType && (parent.OrgID == "" || parent.OrgID == role.OrgID) {
+			hierarchy[role.Code] = parent.Code
 		}
 	}
 	return hierarchy, nil
@@ -241,3 +243,58 @@ func uniqueIDs(links []domain.RolePermission) ([]string, []string) {
 	}
 	return roleIDs, permIDs
 }
+
+// LoadVersion deliberately uses the primary connection and distinguishes a
+// missing authority row from version zero.
+func (s *GormSource) LoadVersion(ctx context.Context, tenantID string) (int64, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return 0, err
+	}
+	spec, _ := db.System("authoritative policy version")
+	q, err := s.store.Query(ctx, spec)
+	if err != nil {
+		return 0, err
+	}
+	var row domain.Tenant
+	if err := q.Select("id, policy_version").First(&row, "id = ? AND deleted_at IS NULL", tenantID).Error; err != nil {
+		return 0, err
+	}
+	return row.PolicyVersion, nil
+}
+func (s *GormSource) LoadSnapshot(ctx context.Context, tenantID string) (iamrbac.PolicyView, error) {
+	var view iamrbac.PolicyView
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return view, err
+	}
+	err := s.store.Within(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(ctx context.Context) error {
+		var err error
+		view.Version, err = s.LoadVersion(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		view.Policies, err = s.LoadPolicies(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		view.Bindings, err = s.LoadRoleBindings(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		view.OrgPaths, err = s.LoadOrgPaths(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		view.RoleHierarchy, err = s.LoadRoleHierarchy(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		view.ABACPolicies, err = s.LoadABACPolicies(ctx, tenantID)
+		return err
+	})
+	if err != nil {
+		return iamrbac.PolicyView{}, err
+	}
+	return view, nil
+}
+
+var _ iamrbac.AuthoritativePolicyStore = (*GormSource)(nil)

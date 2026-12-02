@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useId, useState, type MouseEvent } from "react";
 import { IAMClient, type CaptchaChallenge, type CaptchaMode } from "@iam/sdk-js";
 import { useI18n } from "../i18n";
 
@@ -26,6 +26,7 @@ function imageSrc(value?: string): string | undefined {
 
 export function Captcha({ client, mode, onChange }: CaptchaProps) {
   const { locale, t } = useI18n();
+  const inputId = useId();
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
   const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
   const [loading, setLoading] = useState(false);
@@ -88,15 +89,24 @@ export function Captcha({ client, mode, onChange }: CaptchaProps) {
   if (mode === "image") {
     return (
       <div className="iam-stack">
-        <img className="iam-captcha-image" src={imageSrc(challenge.data)} alt={t("captcha.imageAlt")} />
-        <input
-          className="iam-input"
-          placeholder={t("captcha.imagePlaceholder")}
-          value={answer?.text ?? ""}
-          onChange={(event) => emit({ id: challenge.id, mode, text: event.target.value })}
-        />
+        <div className="iam-row iam-captcha-row">
+          <input
+            id={inputId}
+            className="iam-input iam-captcha-input"
+            placeholder={t("captcha.imagePlaceholder")}
+            value={answer?.text ?? ""}
+            onChange={(event) => emit({ id: challenge.id, mode, text: event.target.value })}
+          />
+          <img
+            className="iam-captcha-image"
+            src={imageSrc(challenge.data)}
+            alt={t("captcha.imageAlt")}
+            width={120}
+            height={40}
+          />
+        </div>
         <div className="iam-meta">
-          <span>{t("captcha.imageAlt")}</span>
+          <label htmlFor={inputId}>{t("captcha.imageAlt")}</label>
           <button type="button" className="iam-link" onClick={() => void load()}>{t("captcha.refresh")}</button>
         </div>
       </div>

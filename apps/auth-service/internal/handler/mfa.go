@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -18,6 +20,9 @@ import (
 // 用接口而非直接依赖 *mfa.Manager，便于测试与渐进接入。
 type mfaVerifier interface {
 	Verify(ctx context.Context, tenantID, userID, code string) error
+	// VerifyFactor 返回本次真实使用的认证方法（otp / recovery）。
+	// 恢复码只允许进入受限恢复，因此调用方必须能区分两者。
+	VerifyFactor(ctx context.Context, tenantID, userID, code string) (string, error)
 	Enroll(ctx context.Context, tenantID, userID, accountName string) (*mfa.Enrollment, error)
 }
 
@@ -32,17 +37,26 @@ func NewMFASubject(sessions sso.Store) mfaSubjectResolver {
 	return NewSubjectResolver(sessions, nil)
 }
 
+// mfaError 把因子校验错误映射为精确响应。
+//
+// 已知业务错误（未绑定/验证码错误）保持 4xx 可诊断；其余一律 503 ——
+// 认证器状态、时间步使用状态或恢复码消费结果无法确认时，既不能报 500
+// （暗示代码缺陷），也不能报 400（暗示用户输错），更不能降级为密码认证。
 func mfaError(err error) error {
 	switch {
 	case errors.Is(err, mfa.ErrNotEnrolled):
-		// 账户被要求 MFA 但未绑定因子：保持 fail-closed，同时给出可诊断的 400，
-		// 而不是裸 404 或被吞成 500。首登死锁是本轮已知限制，不扩大 enrollment 策略范围。
 		return response.NewAPIError(response.CodeMFANotEnrolled,
-			"账户需要 MFA 但未绑定因子，请联系管理员完成因子绑定", nil)
+			"no usable authenticator for this account", nil)
 	case errors.Is(err, mfa.ErrInvalidCode):
 		return response.NewAPIError(response.CodeValidation, "invalid verification code", nil)
 	default:
-		return response.NewAPIError(response.CodeInternal, "MFA verification failed", nil)
+		var api *response.APIError
+		if errors.As(err, &api) {
+			return api
+		}
+		return response.NewAPIError(response.CodeStateUnavailable,
+			"authenticator state temporarily unavailable",
+			map[string]any{"reason": "verification_state_unknown"})
 	}
 }
 
@@ -50,11 +64,9 @@ func invalidMFAChallenge() error {
 	return response.NewAPIError(response.CodeInvalidMFAChallenge, "invalid or expired MFA challenge", nil)
 }
 
-// verifyMfa 校验 TOTP 或一次性恢复码，接受两种互斥身份来源：
-//   - mfa_token 非空：登录阶段挑战路径。先原子消费（防重放）→ 校验挑战租户 → 验证因子 →
-//     建立 SSO Session + 下发 iam_sso Cookie，返回 {verified,user_id,expires_at}。
-//   - mfa_token 为空：既有 SSO Session step-up 路径，身份来自 Cookie，不新建会话，
-//     返回 {verified:true}，行为保持不变。
+// verifyMfa 接受两种互斥身份来源：
+//   - mfa_token 非空：登录阶段待完成事务路径（可能停在「还差因子」或「受限绑定」）；
+//   - mfa_token 为空：既有 SSO 会话补充认证（step-up）路径，身份来自 Cookie。
 func (r *Router) verifyMfa(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	if r.mfa == nil {
@@ -74,39 +86,59 @@ func (r *Router) verifyMfa(c *gin.Context) {
 	mfaToken := strings.TrimSpace(in.MFAToken)
 
 	if mfaToken != "" {
-		r.verifyMfaWithChallenge(w, req, code, mfaToken)
+		r.verifyMfaTransaction(w, req, code, mfaToken)
 		return
 	}
+	r.verifyMfaStepUp(w, req, code)
+}
 
-	// step-up：身份来自 SSO Session；不消费任何挑战，也不新建会话。
+// verifyMfaStepUp 在既有会话上补充认证，并把新证据写回会话。
+//
+// 只返回 {verified:true} 会让「验证成功」停留在响应里：会话仍然只证明密码，
+// 后续 authorize/资源访问看到的还是旧保证。因此成功即重签会话（代际与证据同源）。
+func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code string) {
 	if r.mfaSubject == nil {
 		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA subject resolver is not connected yet", nil))
 		return
 	}
+	// 先解析主体：未登录/会话无效应当是 401，而不是「签发器未装配」的 500。
 	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
 		return
 	}
-	tenantID, userID := subject.TenantID, subject.UserID
 	if code == "" {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
 		return
 	}
-	ctx := domain.WithTenant(req.Context(), tenantID)
-	if err := r.mfa.Verify(ctx, tenantID, userID, code); err != nil {
+	sess := subject.Session
+	if sess == nil {
+		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
+		return
+	}
+	if r.sessionIss == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session issuance is not configured", nil))
+		return
+	}
+	ctx := domain.WithTenant(req.Context(), subject.TenantID)
+	method, err := r.mfa.VerifyFactor(ctx, subject.TenantID, subject.UserID, code)
+	if err != nil {
 		response.Fail(w, mfaError(err))
 		return
 	}
-	response.OK(w, map[string]any{"verified": true})
+	if method == authn.MethodRecoveryCode {
+		// 恢复码只授权「重新绑定」：即使已登录，也不能把当前会话升级为 MFA。
+		r.failWithRestricted(ctx, w, response.CodeMFARecoveryRequired,
+			sess.AuthContext().Verified(method, time.Now().UTC(), false), nil)
+		return
+	}
+	upgraded := sess.AuthContext().Verified(method, time.Now().UTC(), false)
+	r.reissueWithEvidence(w, req, ctx, subject, upgraded, map[string]any{"verified": true})
 }
 
-// verifyMfaWithChallenge 是登录阶段挑战路径。
-// 顺序由 sessionissue.Ticket 强制：先准入（跨区/停用 SSO 的租户连挑战都碰不到）
-// → 原子消费 → 租户归属比对 → 验因子 → 签发会话。
-// 注意：挑战一旦消费即销毁，所以「已准入租户 + 他人 token」仍会烧掉该 token，
-// 这是单挑战 DoS 面（HANDOFF §4.22），不是越权；要彻底消除得先校验再消费（引入 TOCTOU）。
-func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request, code, mfaToken string) {
+// verifyMfaTransaction 是登录阶段待完成事务路径。
+// 顺序：准入 → 原子消费 → 租户归属比对 → 按目的验证 → 当前策略判定 → 交付。
+func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, code, mfaToken string) {
 	if r.challenges == nil || r.sessionIss == nil {
 		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
 			"MFA challenge store or session issuance not configured", nil))
@@ -122,7 +154,6 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 		response.Fail(w, err) // 400/403/503 原样上抛，fail-closed。
 		return
 	}
-
 	tenantID := ticket.TenantID()
 	challenge, err := r.challenges.Consume(req.Context(), mfaToken)
 	if err != nil {
@@ -134,48 +165,203 @@ func (r *Router) verifyMfaWithChallenge(w http.ResponseWriter, req *http.Request
 		response.Fail(w, invalidMFAChallenge())
 		return
 	}
-
 	ctx := domain.WithTenant(req.Context(), tenantID)
-	if err := r.mfa.Verify(ctx, tenantID, challenge.UserID, code); err != nil {
-		// 只有验证码错误才允许续试；未绑定因子/后端故障重签也没有意义。
-		if !errors.Is(err, mfa.ErrInvalidCode) {
-			response.Fail(w, mfaError(err))
-			return
-		}
-		// 单次失败即作废挑战改为 5 次上限：重签带已用次数的新 token，
-		// 前端用新 token 续试；达到上限返回 401，必须重新输密码。
-		if challenge.Attempts+1 >= mfachallenge.MaxAttempts {
-			response.Fail(w, invalidMFAChallenge())
-			return
-		}
-		retryToken, issueErr := r.challenges.Reissue(ctx, mfachallenge.Challenge{
-			TenantID: challenge.TenantID, UserID: challenge.UserID,
-			Attempts: challenge.Attempts + 1,
-		})
-		if issueErr != nil {
-			response.Fail(w, issueErr)
-			return
-		}
-		fail := mfaError(err)
-		if apiErr, ok := fail.(*response.APIError); ok {
-			apiErr.Details = map[string]any{
-				"mfa_token":    retryToken,
-				"attempts_left": mfachallenge.MaxAttempts - challenge.Attempts - 1,
-			}
-		}
-		response.Fail(w, fail)
+
+	// 同次事务已完成验证：只做签发，不重新消费 TOTP 时间步或恢复码。
+	if challenge.Verified {
+		r.completeTransaction(ctx, w, req, ticket, challenge, mfaToken, challenge.AuthContext())
 		return
 	}
 
-	issued, err := r.sessionIss.Issue(ctx, ticket, challenge.UserID, req.TLS != nil)
+	if challenge.PurposeOrDefault() == mfachallenge.PurposeEnroll {
+		r.completeEnrollment(ctx, w, req, ticket, challenge, mfaToken, code)
+		return
+	}
+
+	method, err := r.mfa.VerifyFactor(ctx, tenantID, challenge.UserID, code)
+	if err != nil {
+		if errors.Is(err, mfa.ErrInvalidCode) {
+			r.retryChallenge(ctx, w, challenge, err)
+			return
+		}
+		if errors.Is(err, mfa.ErrNotEnrolled) {
+			// 策略要求因子但用户没有可用因子：转入受限绑定，不再返回「联系管理员」死锁。
+			r.failWithRestricted(ctx, w, response.CodeMFAEnrollmentRequired, challenge.AuthContext(), challenge.Binding)
+			return
+		}
+		response.Fail(w, mfaError(err))
+		return
+	}
+	subject := challenge.AuthContext().Verified(method, time.Now().UTC(), false)
+	if method == authn.MethodRecoveryCode {
+		// 恢复码成功：进入受限恢复，重新绑定并确认认证器后才取得完整凭据。
+		r.failWithRestricted(ctx, w, response.CodeMFARecoveryRequired, subject, challenge.Binding)
+		return
+	}
+	r.completeTransaction(ctx, w, req, ticket, challenge, mfaToken, subject)
+}
+
+// completeEnrollment 处理受限绑定/恢复事务的首码确认。
+//
+// 确认会启用认证器并递增凭据代际，因此完成后的上下文必须使用新的代际；
+// 恢复码只授权重新绑定，最终证据是「密码 + 新因子」，恢复码被移除。
+func (r *Router) completeEnrollment(ctx context.Context, w http.ResponseWriter, req *http.Request,
+	ticket sessionTicket, challenge mfachallenge.Challenge, mfaToken, code string) {
+	confirmer, ok := r.mfa.(interface {
+		Confirm(context.Context, string, string, string) error
+	})
+	if !ok {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil))
+		return
+	}
+	if err := confirmer.Confirm(ctx, challenge.TenantID, challenge.UserID, code); err != nil {
+		if errors.Is(err, mfa.ErrInvalidCode) {
+			r.retryChallenge(ctx, w, challenge, err)
+			return
+		}
+		response.Fail(w, mfaError(err))
+		return
+	}
+	// 代际已递增：用权威账号状态建立完成上下文，绝不沿用旧代际。
+	user, err := r.auth.UserByID(ctx, challenge.UserID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	subject := challenge.AuthContext().
+		Without(authn.MethodRecoveryCode).
+		Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	subject.CredentialVersion = user.CredentialVersion
+	r.completeTransaction(ctx, w, req, ticket, challenge, mfaToken, subject)
+}
+
+// completeTransaction 按当前策略判定并交付（会话或一次性授权事务）。
+func (r *Router) completeTransaction(ctx context.Context, w http.ResponseWriter, req *http.Request,
+	ticket sessionTicket, challenge mfachallenge.Challenge, mfaToken string, subject authn.Context) {
+	user, err := r.auth.UserByID(ctx, subject.UserID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	subject.CredentialVersion = user.CredentialVersion
+	decision, err := r.auth.Decide(ctx, subject, user.MFARequired)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if !decision.Complete() {
+		// 事务期间策略或因子状态变化：仍不得签发完整凭据，回到对应受限状态。
+		code := response.CodeNeedsMFA
+		if decision.State == authn.StateNeedsEnrollment {
+			code = response.CodeMFAEnrollmentRequired
+		}
+		r.failWithRestricted(ctx, w, code, subject, challenge.Binding)
+		return
+	}
+	// 先固化「已完成验证」事实：签发失败时同一次重试只做签发，不重复消费因子。
+	// 写回的是本次真实证据（含新因子与最新代际），否则重试会按旧证据判定为未完成。
+	verified := challenge
+	verified.Methods = subject.Methods
+	verified.AuthTime = subject.AuthTime
+	verified.UserVerified = subject.UserVerified
+	verified.CredentialVersion = subject.CredentialVersion
+	if err := r.challenges.MarkVerified(ctx, mfaToken, verified); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), subject,
+		challenge.Binding, r.issuer, r.cookieSecure(req))
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	// 凭据已交付：作废事务，使验证事实不能继续重放。
+	_ = r.challenges.Clear(ctx, mfaToken)
+	writeLoginDelivery(w, delivery, map[string]any{"verified": true})
+}
+
+// failWithRestricted 签发受限事务并返回对应错误码（不签发任何完整凭据）。
+// binding 沿用原授权请求条件：受限流程结束后仍能完成同一个授权事务。
+func (r *Router) failWithRestricted(ctx context.Context, w http.ResponseWriter, code string,
+	subject authn.Context, binding *authtxnBinding) {
+	token, err := r.challenges.IssueTransaction(ctx, mfachallenge.Challenge{
+		TenantID: subject.TenantID, UserID: subject.UserID,
+		CredentialVersion: subject.CredentialVersion,
+		Purpose:           mfachallenge.PurposeEnroll,
+		Methods:           subject.Methods, AuthTime: subject.AuthTime, UserVerified: subject.UserVerified,
+		Binding: binding,
+	})
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	message := "multi-factor authentication must be bound before this account can sign in"
+	if code == response.CodeMFARecoveryRequired {
+		message = "recovery code accepted; rebind an authenticator to finish signing in"
+	}
+	response.Fail(w, response.NewAPIError(code, message, map[string]any{
+		"mfa_token":         token,
+		"expires_in":        mfachallenge.ExpiresInSeconds,
+		"purpose":           mfachallenge.PurposeEnroll,
+		"available_factors": []string{authn.FactorTOTP, authn.FactorWebAuthn},
+	}))
+}
+
+// retryChallenge 在验证码错误时重签带已用次数的新 token，供前端续试；
+// 达到上限返回 401，必须重新输密码。
+func (r *Router) retryChallenge(ctx context.Context, w http.ResponseWriter, challenge mfachallenge.Challenge, cause error) {
+	if challenge.Attempts+1 >= mfachallenge.MaxAttempts {
+		response.Fail(w, invalidMFAChallenge())
+		return
+	}
+	retry := challenge
+	retry.Attempts = challenge.Attempts + 1
+	retry.Verified = false
+	retryToken, err := r.challenges.Reissue(ctx, retry)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	fail := mfaError(cause)
+	if apiErr, ok := fail.(*response.APIError); ok {
+		apiErr.Details = map[string]any{
+			"mfa_token":     retryToken,
+			"attempts_left": mfachallenge.MaxAttempts - challenge.Attempts - 1,
+		}
+	}
+	response.Fail(w, fail)
+}
+
+// reissueWithEvidence 用新的认证事实重签会话（补充认证/确认认证器后）。
+func (r *Router) reissueWithEvidence(w http.ResponseWriter, req *http.Request, ctx context.Context,
+	subject *Subject, upgraded authn.Context, extra map[string]any) {
+	user, err := r.auth.UserByID(ctx, subject.UserID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	upgraded.CredentialVersion = user.CredentialVersion
+	decision, err := r.auth.Decide(ctx, upgraded, user.MFARequired)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	ticket, err := r.sessionIss.Admit(req.Context(), subject.TenantID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	issued, err := r.sessionIss.Issue(ctx, ticket, upgraded, r.cookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
 	issued.Write(w)
-	response.OK(w, map[string]any{
-		"verified": true, "user_id": challenge.UserID, "expires_at": issued.Session.ExpiresAt,
-	})
+	data := map[string]any{"assurance": decision.Assurance, "expires_at": issued.Session.ExpiresAt}
+	for k, v := range extra {
+		data[k] = v
+	}
+	response.OK(w, data)
 }
 
 // failChallengeConsume 把消费失败映射为精确错误：
@@ -194,11 +380,132 @@ func (r *Router) failChallengeConsume(w http.ResponseWriter, err error) {
 		map[string]any{"reason": "backend_unavailable"}))
 }
 
-// enrollMfa 为当前已登录用户绑定 TOTP，返回密钥与恢复码供前端展示。
+// enrollMfa 为当前主体绑定 TOTP，返回密钥与恢复码供前端展示。
+//
+// 接受两种身份来源：已登录会话（普通绑定）与受限事务（首登强制绑定/恢复重绑）。
+// 受限事务只能执行绑定动作，绑定本身不产生任何登录凭据。
 func (r *Router) enrollMfa(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.mfa == nil || r.mfaSubject == nil {
+	if r.mfa == nil {
 		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA enrollment is not connected yet", nil))
+		return
+	}
+	var in struct {
+		MFAToken string `json:"mfa_token,omitempty"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	tenantID, userID, err := r.enrollmentSubject(req, in.MFAToken)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	ctx := domain.WithTenant(req.Context(), tenantID)
+	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
+	if err != nil {
+		response.Fail(w, mfaError(err))
+		return
+	}
+	response.OK(w, enrollment)
+}
+
+// enrollmentSubject 解析「谁在绑定认证器」：受限事务优先，其次已登录会话。
+func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, string, error) {
+	if mfaToken != "" {
+		challenge, err := r.restrictedChallenge(req.Context(), mfaToken)
+		if err != nil {
+			return "", "", err
+		}
+		return challenge.TenantID, challenge.UserID, nil
+	}
+	if r.mfaSubject == nil {
+		return "", "", response.NewAPIError(response.CodeInternal, "MFA subject resolver is not connected yet", nil)
+	}
+	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		return "", "", apiErr
+	}
+	return subject.TenantID, subject.UserID, nil
+}
+
+// restrictedChallenge 读取受限事务（不消费）：绑定是非终结动作，
+// 只有确认首码才终结事务。非受限事务不能用于绑定。
+func (r *Router) restrictedChallenge(ctx context.Context, token string) (mfachallenge.Challenge, error) {
+	if r.challenges == nil {
+		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeStateUnavailable,
+			"MFA challenge store not configured", nil)
+	}
+	challenge, err := r.challenges.Inspect(ctx, token)
+	if err != nil {
+		return mfachallenge.Challenge{}, err
+	}
+	if !challenge.Restricted() {
+		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeForbidden,
+			"this transaction does not allow enrollment", nil)
+	}
+	return challenge, nil
+}
+
+// confirmMfa 确认待确认认证器（首码校验）。
+//
+// 会话路径：确认后凭据代际递增，旧会话随即失效，因此必须用新的认证事实重签。
+// 受限路径：确认即完成受限事务，按当前策略判定后交付。
+func (r *Router) confirmMfa(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	confirmer, ok := r.mfa.(interface {
+		Confirm(context.Context, string, string, string) error
+	})
+	if !ok {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil))
+		return
+	}
+	var in struct {
+		Code     string `json:"code"`
+		MFAToken string `json:"mfa_token,omitempty"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	code := strings.TrimSpace(in.Code)
+	if code == "" {
+		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
+		return
+	}
+
+	if in.MFAToken != "" {
+		if r.sessionIss == nil {
+			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session issuance is not configured", nil))
+			return
+		}
+		ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		challenge, err := r.challenges.Consume(req.Context(), in.MFAToken)
+		if err != nil {
+			r.failChallengeConsume(w, err)
+			return
+		}
+		if challenge.TenantID != ticket.TenantID() {
+			response.Fail(w, invalidMFAChallenge())
+			return
+		}
+		if challenge.PurposeOrDefault() != mfachallenge.PurposeEnroll {
+			response.Fail(w, response.NewAPIError(response.CodeForbidden,
+				"this transaction does not allow enrollment", nil))
+			return
+		}
+		ctx := domain.WithTenant(req.Context(), ticket.TenantID())
+		r.completeEnrollment(ctx, w, req, ticket, challenge, in.MFAToken, code)
+		return
+	}
+
+	if r.mfaSubject == nil || r.sessionIss == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil))
 		return
 	}
 	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
@@ -206,12 +513,16 @@ func (r *Router) enrollMfa(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	tenantID, userID := subject.TenantID, subject.UserID
-	ctx := domain.WithTenant(req.Context(), tenantID)
-	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
-	if err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA enrollment failed", nil))
+	sess := subject.Session
+	if sess == nil {
+		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
-	response.OK(w, enrollment)
+	ctx := domain.WithTenant(req.Context(), subject.TenantID)
+	if err := confirmer.Confirm(ctx, subject.TenantID, subject.UserID, code); err != nil {
+		response.Fail(w, mfaError(err))
+		return
+	}
+	upgraded := sess.AuthContext().Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	r.reissueWithEvidence(w, req, ctx, subject, upgraded, map[string]any{"confirmed": true})
 }

@@ -9,31 +9,39 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/policychange"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 // Router 注册所有管理端点。
 type Router struct {
-	engine        *gin.Engine
-	tenantSvc     *service.TenantService
-	orgSvc        *service.OrgService
-	userSvc       *service.UserService
-	abacSvc       *service.ABACService
-	idpSvc        *service.IdPService
-	scimTokenSvc  *service.SCIMTokenService
-	idpRepo       repository.IdentityProviderRepository
-	tokenRepo     repository.SCIMTokenRepository
-	abacRepo      repository.ABACPolicyRepository
-	rbacAdminSvc  *service.RBACAdminService
-	rbacAdminRepo repository.RBACRepository
-	policyEvents  *adminauth.PolicyEventPublisher
-	policyChange  *policychange.Service
-	analyticsSvc  *service.AnalyticsService
+	engine           *gin.Engine
+	tenantSvc        *service.TenantService
+	orgSvc           *service.OrgService
+	userSvc          *service.UserService
+	abacSvc          *service.ABACService
+	idpSvc           *service.IdPService
+	scimTokenSvc     *service.SCIMTokenService
+	idpRepo          repository.IdentityProviderRepository
+	tokenRepo        repository.SCIMTokenRepository
+	abacRepo         repository.ABACPolicyRepository
+	rbacAdminSvc     *service.RBACAdminService
+	rbacAdminRepo    repository.RBACRepository
+	analyticsSvc     *service.AnalyticsService
+	identityMappings identityMappingWriter
+	memberSvc        *service.MemberService
+	appSvc           *service.AppService
+}
+
+// identityMappingWriter 由平台 federation.BindingStore 实现；
+// 路由级 RBAC/ABAC 决定是否允许调用，仓储只信任已验证的 actorID。
+type identityMappingWriter interface {
+	Prebind(ctx context.Context, tenantID, actorID, userID string, src fedbinding.Source, ident *domain.FederatedIdentity) error
 }
 
 // RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
@@ -70,9 +78,9 @@ func WithABAC(repo repository.ABACPolicyRepository, checker adminauth.AttributeC
 	}
 }
 
-// WithPolicyEvents 在策略变更后向其他 admin 实例广播缓存失效事件。
-func WithPolicyEvents(publisher *adminauth.PolicyEventPublisher) RouterOption {
-	return func(r *Router) { r.policyEvents = publisher }
+// WithIdentityMappings 注入受控身份映射写入端（ADR-0010）。
+func WithIdentityMappings(writer identityMappingWriter) RouterOption {
+	return func(r *Router) { r.identityMappings = writer }
 }
 
 // WithRBACAdmin 注入角色/权限管理端点（写后触发 policy_version 递增）。
@@ -80,14 +88,19 @@ func WithRBACAdmin(svc *service.RBACAdminService, repo repository.RBACRepository
 	return func(r *Router) { r.rbacAdminSvc = svc; r.rbacAdminRepo = repo }
 }
 
-// WithPolicyChange 注入策略变更编排（递增 version + 广播真实 version）。
-func WithPolicyChange(svc *policychange.Service) RouterOption {
-	return func(r *Router) { r.policyChange = svc }
+// WithMembers 启用基于权威数据范围的成员查询与范围内成员状态操作。
+func WithMembers(svc *service.MemberService) RouterOption {
+	return func(r *Router) { r.memberSvc = svc }
 }
 
 // WithAnalytics 启用租户运营概览端点。
 func WithAnalytics(svc *service.AnalyticsService) RouterOption {
 	return func(r *Router) { r.analyticsSvc = svc }
+}
+
+// WithApps 启用运行时 OIDC 客户端登记/激活端点。
+func WithApps(svc *service.AppService) RouterOption {
+	return func(r *Router) { r.appSvc = svc }
 }
 
 func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, userSvc *service.UserService, opts ...RouterOption) *Router {
@@ -104,7 +117,6 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	// 写端点的 service 边界在仓储注入完成后统一装配，handler 只依赖 service。
 	if r.abacRepo != nil {
 		r.abacSvc = service.NewABACService(r.abacRepo)
-		r.abacSvc.SetNotifier(r.invalidateABAC)
 	}
 	if r.idpRepo != nil {
 		r.idpSvc = service.NewIdPService(r.idpRepo)
@@ -112,6 +124,16 @@ func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, use
 	if r.tokenRepo != nil && r.userSvc != nil {
 		r.scimTokenSvc = service.NewSCIMTokenService(r.tokenRepo, r.userSvc)
 	}
+	r.engine.Use(func(c *gin.Context) {
+		id := c.GetHeader("Idempotency-Key")
+		if len(id) > 256 {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "Idempotency-Key is too long", nil))
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(uow.WithOperationID(c.Request.Context(), id))
+		c.Next()
+	})
 	r.register()
 	return r
 }
@@ -146,10 +168,14 @@ func (r *Router) register() {
 	// 用户管理（租户级）
 	scoped.POST("/api/v1/users", r.createUser)
 	scoped.GET("/api/v1/users", r.listUsers)
+	scoped.GET("/api/v1/users/export", r.exportUsers)
 	scoped.GET("/api/v1/users/:id", r.getUser)
+	scoped.PATCH("/api/v1/orgs/:id/users/:membership_id/status", r.setMembershipStatus)
 	scoped.PATCH("/api/v1/users/:id", r.updateUser)
 	scoped.PATCH("/api/v1/users/:id/status", r.setUserStatus)
 	scoped.POST("/api/v1/users/:id/unlock", r.unlockUser)
+	// 管理员显式全局下线：Target=account，不靠传 UserID 隐式推断范围。
+	scoped.POST("/api/v1/users/:id/logout-all", r.logoutAllUser)
 	scoped.DELETE("/api/v1/users/:id", r.deleteUser)
 	scoped.POST("/api/v1/users/:id/password", r.changeUserPassword)
 	// 管理端重置：不验旧密码；与上面的自助改密是两条独立语义，不共用路径。
@@ -157,14 +183,19 @@ func (r *Router) register() {
 	scoped.PATCH("/api/v1/users/:id/phone", r.bindUserPhone)
 	scoped.PATCH("/api/v1/users/:id/email", r.bindUserEmail)
 	scoped.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
+	// 新增单个组织关系：租户级分配权限，保留其他关系且不隐式恢复暂停成员。
+	scoped.POST("/api/v1/users/:id/memberships", r.addMembership)
 	scoped.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
 	scoped.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
+	scoped.GET("/api/v1/orgs/:id/users/export", r.exportOrgUsers)
 
 	// 外部 IdP 配置与 SCIM Token（租户级）
 	scoped.POST("/api/v1/identity-providers", r.createIdP)
 	scoped.GET("/api/v1/identity-providers", r.listIdPs)
 	scoped.PUT("/api/v1/identity-providers/:key", r.updateIdP)
 	scoped.DELETE("/api/v1/identity-providers/:key", r.deleteIdP)
+	// 受控预置映射：权限由路由级 RBAC/ABAC 判定，邮箱不参与授权。
+	scoped.POST("/api/v1/identity-mappings", r.createIdentityMapping)
 	scoped.POST("/api/v1/scim-tokens", r.createSCIMToken)
 	scoped.GET("/api/v1/scim-tokens", r.listSCIMTokens)
 	scoped.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)
@@ -180,9 +211,21 @@ func (r *Router) register() {
 	scoped.POST("/api/v1/role-bindings", r.createBinding)
 	scoped.GET("/api/v1/role-bindings", r.listBindings)
 	scoped.DELETE("/api/v1/role-bindings/:id", r.deleteBinding)
+	// 受控目录：角色/完整范围的成对发布与撤回，给本人和他人使用同一校验。
+	scoped.POST("/api/v1/role-delegations", r.publishDelegation)
+	scoped.GET("/api/v1/role-delegations", r.listDelegations)
+	scoped.DELETE("/api/v1/role-delegations/:id", r.revokeDelegation)
 	scoped.POST("/api/v1/roles/:id/permissions", r.grantPermission)
 	scoped.DELETE("/api/v1/roles/:id/permissions/:permission_id", r.revokePermission)
 	scoped.GET("/api/v1/roles/:id/permissions", r.listRolePermissions)
+
+	// 运行时 OIDC 客户端登记（租户级）；secret 只在创建/轮换时返回一次。
+	scoped.POST("/api/v1/apps", r.createApp)
+	scoped.GET("/api/v1/apps", r.listApps)
+	scoped.GET("/api/v1/apps/:id", r.getApp)
+	scoped.PATCH("/api/v1/apps/:id", r.updateApp)
+	scoped.DELETE("/api/v1/apps/:id", r.deleteApp)
+	scoped.POST("/api/v1/apps/:id/secret", r.rotateAppSecret)
 
 	// ABAC 策略管理（租户级）
 	scoped.POST("/api/v1/abac-policies", r.createABACPolicy)
@@ -462,6 +505,15 @@ func (r *Router) getUser(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if r.memberSvc != nil {
+		view, err := r.memberSvc.Get(ctx, c.FullPath(), "get", c.Param("id"))
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		response.OK(w, view)
+		return
+	}
 	u, err := r.userSvc.Get(ctx, c.Param("id"))
 	if err != nil {
 		response.Fail(w, err)
@@ -482,12 +534,40 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if r.memberSvc != nil {
+		page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", offset, limit)
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		response.OK(w, page)
+		return
+	}
 	list, err := r.userSvc.List(ctx, offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
 	response.OK(w, list)
+}
+
+func (r *Router) exportUsers(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.memberSvc == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
+		return
+	}
+	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", "")
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]any{"items": items, "total": len(items)})
 }
 
 func (r *Router) updateUser(c *gin.Context) {
@@ -672,6 +752,28 @@ func (r *Router) setUserOrgs(c *gin.Context) {
 	response.OK(w, bindings)
 }
 
+func (r *Router) addMembership(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in struct {
+		OrgID string `json:"org_id"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	bindings, err := r.userSvc.AddMembership(ctx, c.FullPath(), "post", c.Param("id"), in.OrgID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, bindings)
+}
+
 func (r *Router) getUserOrgs(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx, err := r.tenantContext(req)
@@ -701,10 +803,63 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	if r.memberSvc != nil {
+		page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), offset, limit)
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		response.OK(w, page)
+		return
+	}
 	list, err := r.userSvc.ListByOrg(ctx, c.Param("id"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
 	response.OK(w, list)
+}
+
+func (r *Router) exportOrgUsers(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.memberSvc == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
+		return
+	}
+	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", c.Param("id"))
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]any{"items": items, "total": len(items)})
+}
+
+func (r *Router) setMembershipStatus(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if r.memberSvc == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
+		return
+	}
+	var in struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if err := r.memberSvc.SetMembershipStatus(ctx, c.FullPath(), "patch", c.Param("membership_id"), in.Status); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.NoContent(w)
 }

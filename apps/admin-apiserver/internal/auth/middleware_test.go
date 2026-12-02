@@ -119,7 +119,7 @@ func TestMiddlewarePropagatesErrorCode(t *testing.T) {
 	}
 }
 
-func TestPlatformEndpointsRequireSuperadmin(t *testing.T) {
+func TestB2PlatformEndpointsRequireIndependentAuthority(t *testing.T) {
 	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	e := newEngine(v)
 
@@ -136,6 +136,15 @@ func TestPlatformEndpointsRequireSuperadmin(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil)
 	req.Header.Set("Authorization", "Bearer jwt")
 	e.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatal("same-named business role passed platform gate")
+	}
+	v.resp.PlatformAuthority = true
+	v.resp.IdentityTenantId = "platform"
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil)
+	req.Header.Set("Authorization", "Bearer jwt")
+	e.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
@@ -148,13 +157,51 @@ func TestMiddlewareHandlesGRPCError(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer jwt")
 	newEngine(v).ServeHTTP(w, req)
 
-	if w.Code != http.StatusUnauthorized {
+	// 传输/上游故障不是凭据失效：必须 503，避免 SDK 触发刷新与重登风暴。
+	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d", w.Code)
 	}
 	env := decodeError(t, w)
 	details, _ := env.Error.Details.(map[string]any)
-	if details["error_code"] != "AUTH_UNAVAILABLE" {
-		t.Fatalf("details = %v", env.Error.Details)
+	if details["error_code"] != "AUTH_UNAVAILABLE" || env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("envelope = %+v", env.Error)
+	}
+}
+
+// TestMiddlewareClassifiesStateAndLifecycleCodes 守护 401/403/503 三态映射：
+// 状态不可用可重试，租户生命周期拒绝禁止刷新，凭据失效才触发重登。
+func TestMiddlewareClassifiesStateAndLifecycleCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		code       string
+		wantStatus int
+		wantCode   string
+	}{
+		{"state unavailable", "STATE_UNAVAILABLE", http.StatusServiceUnavailable, response.CodeStateUnavailable},
+		{"tenant disabled", "TENANT_DISABLED", http.StatusForbidden, response.CodeForbidden},
+		{"tenant deleted", "TENANT_DELETED", http.StatusForbidden, response.CodeForbidden},
+		{"tenant not found", "TENANT_NOT_FOUND", http.StatusForbidden, response.CodeForbidden},
+		{"token invalid", "TOKEN_INVALID", http.StatusUnauthorized, response.CodeUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &fakeAuthorizer{resp: &authpb.AuthorizeResponse{ErrorCode: tc.code}}
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/orgs", nil)
+			req.Header.Set("Authorization", "Bearer jwt")
+			newEngine(v).ServeHTTP(w, req)
+
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			env := decodeError(t, w)
+			if env.Error.Code != tc.wantCode {
+				t.Fatalf("error code = %s, want %s", env.Error.Code, tc.wantCode)
+			}
+			details, _ := env.Error.Details.(map[string]any)
+			if details["error_code"] != tc.code {
+				t.Fatalf("details = %v", env.Error.Details)
+			}
+		})
 	}
 }
 

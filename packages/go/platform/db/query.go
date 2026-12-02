@@ -15,6 +15,9 @@ import (
 var (
 	// ErrTenantContextMissing 表示租户级访问未注入租户上下文（fail-closed 最后防线）。
 	ErrTenantContextMissing = errors.New("db: tenant context missing")
+	// ErrTenantMismatch 表示声明租户与可信 context 中的租户不一致。
+	// 声明值不能覆盖 context：这是跨租户调用的硬拒绝。
+	ErrTenantMismatch = errors.New("db: tenant mismatch")
 	// ErrEmptySystemReason 表示系统豁免未说明原因。
 	ErrEmptySystemReason = errors.New("db: system query requires reason")
 	// ErrInvalidTable 表示表限定符不是合法 SQL 标识符。
@@ -76,12 +79,19 @@ type QueryPort interface {
 // Query 注入条件并返回 clone=2 的隔离句柄。
 // 系统豁免由这里统一施加 WithSystemCall，调用方不再持有这个知识。
 func (s *Store) Query(ctx context.Context, spec QuerySpec) (*gorm.DB, error) {
+	base := s.db
+	if active, ok := ctx.Value(transactionKey{}).(*transactionContext); ok {
+		if active.store != s || (!spec.system && spec.tenantID != active.tenantID) {
+			return nil, ErrTenantMismatch
+		}
+		base = active.tx
+	}
 	var tx *gorm.DB
 	if spec.system {
 		if spec.reason == "" {
 			return nil, ErrEmptySystemReason
 		}
-		tx = s.db.WithContext(domain.WithSystemCall(ctx))
+		tx = base.Session(&gorm.Session{NewDB: true, Context: domain.WithSystemCall(ctx)})
 	} else {
 		if spec.tenantID == "" {
 			return nil, ErrTenantContextMissing
@@ -93,7 +103,7 @@ func (s *Store) Query(ctx context.Context, spec QuerySpec) (*gorm.DB, error) {
 			}
 			column = spec.table + ".tenant_id"
 		}
-		tx = s.db.WithContext(ctx).Where(column+" = ?", spec.tenantID)
+		tx = base.Session(&gorm.Session{NewDB: true, Context: ctx}).Where(column+" = ?", spec.tenantID)
 	}
 	// Session 把句柄恢复成 clone=2 模板：后续链式调用各自复制 Statement，
 	// 租户条件不会被调用方追加的 WHERE 累积污染。
@@ -110,4 +120,31 @@ func QueryTenant(ctx context.Context, port QueryPort) (*gorm.DB, error) {
 		return nil, err
 	}
 	return port.Query(ctx, spec)
+}
+
+// BindTenant 在唯一可信编排边界把 tenantID 绑定到 context。
+// tenantID 必须来自已验证的身份域或受信任的内部任务，不能来自未经校验的请求参数。
+//
+// 三种输入严格区分：
+//   - context 无租户：新建带租户的 context；
+//   - context 已有相同租户：原样复用，不改变身份域；
+//   - context 已有不同租户：拒绝，声明值不得覆盖可信 context。
+//
+// 系统豁免 context 不能承载租户级操作；否则 WithSystemCall 会让 QueryTenant
+// 丢失租户过滤。GormSource/QueryTenant 的隔离检查保持原样，本函数只是让
+// 调用方在边界上先把可信租户放进 context。
+func BindTenant(ctx context.Context, tenantID string) (context.Context, error) {
+	if tenantID == "" {
+		return nil, ErrTenantContextMissing
+	}
+	if domain.IsSystemCall(ctx) {
+		return nil, ErrTenantContextMissing
+	}
+	if fromCtx, ok := domain.TenantIDFromContext(ctx); ok {
+		if fromCtx != tenantID {
+			return nil, ErrTenantMismatch
+		}
+		return ctx, nil
+	}
+	return domain.WithTenant(ctx, tenantID), nil
 }

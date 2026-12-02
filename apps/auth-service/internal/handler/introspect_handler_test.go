@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
@@ -28,7 +29,7 @@ func (f *fakeIntrospector) Authorize(_ context.Context, req *authpb.AuthorizeReq
 func newIntrospectRouter(i handler.Introspector) *handler.OIDCRouter {
 	gin.SetMode(gin.TestMode)
 	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil, "iss",
-		tenantadmission.NewStubAdmission())
+		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
 	r.SetIntrospector(i)
 	return r
 }
@@ -98,7 +99,7 @@ func TestIntrospectPolicyDenyIs200(t *testing.T) {
 func TestIntrospectFailsClosedWithoutDecider(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil, "iss",
-		tenantadmission.NewStubAdmission())
+		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
 	w := introspectReq(r, `{"token":"jwt","resource":"/r","action":"get"}`)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
@@ -115,7 +116,7 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil, "iss",
-		tenantadmission.NewStubAdmission())
+		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
 	r.SetIntrospector(server)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/introspect",

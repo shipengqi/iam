@@ -17,7 +17,12 @@ func Open(driver string) (Queue, error) {
 		if url == "" {
 			url = "amqp://guest:guest@localhost:5672/"
 		}
-		return NewRabbitMQQueue(url)
+		queue, err := NewRabbitMQQueue(url)
+		if err != nil {
+			return nil, err
+		}
+		queue.SetRetryDelays(RetryDelaysFromEnv()...)
+		return queue, nil
 	case "kafka":
 		brokers := strings.Split(os.Getenv("KAFKA_BROKERS"), ",")
 		if len(brokers) == 1 && brokers[0] == "" {
@@ -26,7 +31,12 @@ func Open(driver string) (Queue, error) {
 		for i := range brokers {
 			brokers[i] = strings.TrimSpace(brokers[i])
 		}
-		return NewKafkaQueue(brokers)
+		queue, err := NewKafkaQueue(brokers)
+		if err != nil {
+			return nil, err
+		}
+		queue.SetRetryDelays(RetryDelaysFromEnv()...)
+		return queue, nil
 	default:
 		return nil, fmt.Errorf("mq: unsupported driver %q", driver)
 	}

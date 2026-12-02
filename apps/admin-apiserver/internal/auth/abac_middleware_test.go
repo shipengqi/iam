@@ -58,7 +58,7 @@ func TestRequireABACPermissionPassesRequestAttributes(t *testing.T) {
 	if call.tenantID != "t_1" || call.subject != "u1" || call.resource != "/api/v1/users/:id" || call.action != "get" {
 		t.Fatalf("check call = %+v", call)
 	}
-	if call.attrs["resource.owner_id"] != "u1" || call.attrs["request.path"] != "/api/v1/users/u2" {
+	if call.attrs["resource.owner_id"] != "u2" || call.attrs["request.owner_claim"] != "u1" || call.attrs["request.path"] != "/api/v1/users/u2" {
 		t.Fatalf("attrs = %+v", call.attrs)
 	}
 	headers := call.attrs["headers"].(map[string]any)
@@ -86,7 +86,7 @@ func TestRequireABACPermissionDenyAndSuperadmin(t *testing.T) {
 	admin := newABACEngine(checker, adminauth.RoleSuperAdmin)
 	w = httptest.NewRecorder()
 	admin.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/users/u2", nil))
-	if w.Code != http.StatusOK || len(checker.calls) != 0 {
+	if w.Code != http.StatusForbidden || len(checker.calls) != 1 {
 		t.Fatalf("superadmin status = %d, calls = %+v", w.Code, checker.calls)
 	}
 }

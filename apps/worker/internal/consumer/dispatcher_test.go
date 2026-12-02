@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -21,7 +22,7 @@ type fakeAuditSink struct {
 	err    error
 }
 
-func (s *fakeAuditSink) SaveAudit(_ context.Context, e notify.AuditEvent) error {
+func (s *fakeAuditSink) SaveAudit(_ context.Context, e notify.AuditEvent, _ mq.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
@@ -76,6 +77,34 @@ func TestDispatchAuditAndFanoutWebhook(t *testing.T) {
 	}
 	if hits != 1 {
 		t.Fatalf("webhook hits = %d", hits)
+	}
+}
+
+func TestDispatchDomainChangeAsAudit(t *testing.T) {
+	audit := &fakeAuditSink{}
+	d := &consumer.Dispatcher{Audit: audit}
+	event := mq.Event{
+		ID: "evt_uow_1", Type: "domain.changed", TenantID: "t_1",
+		Payload: payload(t, map[string]any{
+			"action": "user.create", "actor_id": "u_admin", "identity_tenant_id": "t_1",
+			"operation_id": "op_1", "outcome": "committed",
+			"affected": []string{"u_new"}, "version": int64(7),
+		}),
+		OccurredAt: time.Now().UTC(),
+	}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if audit.Count() != 1 {
+		t.Fatalf("audit count = %d", audit.Count())
+	}
+	got := audit.events[0]
+	if got.ID != "evt_uow_1" || got.ActorID != "u_admin" || got.Action != "user.create" ||
+		got.Resource != "u_new" || got.Outcome != "committed" || got.TenantID != "t_1" {
+		t.Fatalf("audit = %+v", got)
+	}
+	if got.Details["identity_tenant_id"] != "t_1" || got.Details["operation_id"] != "op_1" {
+		t.Fatalf("details = %+v", got.Details)
 	}
 }
 

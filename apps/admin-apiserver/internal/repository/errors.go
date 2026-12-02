@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm"
 )
 
 var (
@@ -18,6 +20,22 @@ var (
 
 // tenantForDeclared 从 ctx 解析租户，并校验实体/rbac 端口声明的租户与之一致。
 // 声明值只用于写入与一致性校验，查询限定始终由 db.QueryTenant 从 ctx 注入。
+// duplicateError 把驱动的最终唯一约束防线映射为稳定业务错误。
+// GORM TranslateError 已经能识别 gorm.ErrDuplicatedKey；字符串兜底覆盖少数驱动版本。
+func duplicateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) || errors.Is(err, ErrDuplicateCode) {
+		return ErrDuplicateCode
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "duplicate key") || strings.Contains(msg, "duplicate entry") {
+		return ErrDuplicateCode
+	}
+	return err
+}
+
 func tenantForDeclared(ctx context.Context, declaredTenant string) (string, error) {
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {

@@ -98,17 +98,20 @@ type AlipayIdPConfig struct {
 
 // IdPConfig 是 IdentityProvider.Config 的 JSON 结构。
 type IdPConfig struct {
-	JITProvisioning bool                `json:"jit_provisioning"`
-	LinkByEmail     bool                `json:"link_by_email"`
-	Mapping         ClaimMapping        `json:"mapping,omitempty"`
-	OIDC            *OIDCIdPConfig      `json:"oidc,omitempty"`
-	GitHub          *GitHubIdPConfig    `json:"github,omitempty"`
-	SAML            *SAMLIdPConfig      `json:"saml,omitempty"`
-	CAS             *CASIdPConfig       `json:"cas,omitempty"`
-	LDAP            *LDAPIdPConfig      `json:"ldap,omitempty"`
-	WeChatMP        *WeChatMPIdPConfig  `json:"wechat_mp,omitempty"`
-	WeChatWeb       *WeChatWebIdPConfig `json:"wechat_web,omitempty"`
-	Alipay          *AlipayIdPConfig    `json:"alipay,omitempty"`
+	// JIT 默认关闭；只有获准租户显式开启才允许首次外部登录建号。
+	JITProvisioning bool `json:"jit_provisioning"`
+	// Deprecated: 邮箱字符串从不构成身份所有权证明（ADR-0010）。
+	// 读取旧配置为 true 时必须忽略；绑定只按来源命名空间 + 稳定 subject。
+	LinkByEmail bool                `json:"link_by_email"`
+	Mapping     ClaimMapping        `json:"mapping,omitempty"`
+	OIDC        *OIDCIdPConfig      `json:"oidc,omitempty"`
+	GitHub      *GitHubIdPConfig    `json:"github,omitempty"`
+	SAML        *SAMLIdPConfig      `json:"saml,omitempty"`
+	CAS         *CASIdPConfig       `json:"cas,omitempty"`
+	LDAP        *LDAPIdPConfig      `json:"ldap,omitempty"`
+	WeChatMP    *WeChatMPIdPConfig  `json:"wechat_mp,omitempty"`
+	WeChatWeb   *WeChatWebIdPConfig `json:"wechat_web,omitempty"`
+	Alipay      *AlipayIdPConfig    `json:"alipay,omitempty"`
 }
 
 func ParseIdPConfig(raw string) (IdPConfig, error) {

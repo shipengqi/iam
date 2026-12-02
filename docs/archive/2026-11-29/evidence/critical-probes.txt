@@ -1,0 +1,20 @@
+=== RUN   TestReviewProductionWarmup
+    review_test.go:33: production warmup should load existing tenant: warm up tenant t-bootstrap: db: tenant context missing
+--- FAIL: TestReviewProductionWarmup (0.01s)
+=== RUN   TestReviewColdGRPCAuthorize
+WARNING: IDP_ENCRYPTION_KEY not set; JWKS private key stored in plaintext (dev only)
+2026/11/29 23:26:43 ERROR grpc authorize: roles lookup failed error="policy snapshot unavailable" tenant=t-bootstrap user=u-bootstrap-admin
+    review_test.go:48: valid bootstrap admin should be allowed after cold load: error_code=STATE_UNAVAILABLE
+--- FAIL: TestReviewColdGRPCAuthorize (0.09s)
+=== RUN   TestReviewUnverifiedEmailMustNotLinkAdmin
+
+2026/11/29 23:26:43 /Users/C5406922/code/iam/apps/auth-service/internal/federation/store.go:176 record not found
+[4.890ms] [rows:0] SELECT * FROM "identities" WHERE tenant_id = 't-bootstrap' AND (provider = 'review-unverified-idp' AND external_id = 'attacker-subject') ORDER BY "identities"."id" LIMIT 1
+    review_test.go:54: unverified external email linked to existing administrator
+--- FAIL: TestReviewUnverifiedEmailMustNotLinkAdmin (0.02s)
+=== RUN   TestReviewGoSDKAgainstIAM
+    review_test.go:59: Go SDK should discover IAM provider: sdk: discovery failed: issuer does not match
+--- FAIL: TestReviewGoSDKAgainstIAM (0.01s)
+FAIL
+FAIL	github.com/iam-platform/iam/apps/auth-service/reviewprobe	0.920s
+FAIL

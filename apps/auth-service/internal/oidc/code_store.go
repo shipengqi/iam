@@ -77,3 +77,15 @@ func (s *RedisCodeStore) Consume(ctx context.Context, code string) (AuthRequest,
 }
 
 var _ CodeStore = (*RedisCodeStore)(nil)
+
+func (s *RedisCodeStore) Inspect(ctx context.Context, code string) (AuthRequest, string, error) {
+	inspector, ok := s.cred.(onetime.Inspector)
+	if !ok {
+		return AuthRequest{}, "", response.NewAPIError(response.CodeStateUnavailable, "code inspection unavailable", nil)
+	}
+	var stored storedCode
+	if err := inspector.Inspect(ctx, codeKey(code), &stored).Resolve(codePolicy); err != nil {
+		return AuthRequest{}, "", err
+	}
+	return stored.Req, stored.UserID, nil
+}

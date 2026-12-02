@@ -73,3 +73,27 @@ func (b *MemoryBackend) SetAt(key string, value []byte, expiresAt time.Time) {
 }
 
 var _ Backend = (*MemoryBackend)(nil)
+
+// Del 无条件删除条目。
+func (b *MemoryBackend) Del(_ context.Context, key string) error {
+	if b == nil {
+		return errors.New("onetime: memory backend not configured")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.data, key)
+	return nil
+}
+
+func (b *MemoryBackend) Get(_ context.Context, key string) ([]byte, bool, error) {
+	if b == nil {
+		return nil, false, errors.New("onetime: memory backend not configured")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, ok := b.data[key]
+	if !ok || time.Now().After(e.expiresAt) {
+		return nil, false, nil
+	}
+	return append([]byte(nil), e.value...), true, nil
+}

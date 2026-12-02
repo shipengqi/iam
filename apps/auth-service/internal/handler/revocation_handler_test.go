@@ -113,9 +113,8 @@ func TestDiscoveryAdvertisesRevocationEndpoint(t *testing.T) {
 	r, _, _ := newOIDCRouter()
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/openid-configuration", nil))
-	var env response.Envelope
-	_ = json.Unmarshal(w.Body.Bytes(), &env)
-	data := env.Data.(map[string]any)
+	var data map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &data)
 	if data["revocation_endpoint"] != "https://auth.example.com/oauth2/revoke" {
 		t.Fatalf("revocation_endpoint = %v", data["revocation_endpoint"])
 	}

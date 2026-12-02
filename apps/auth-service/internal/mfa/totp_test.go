@@ -22,7 +22,7 @@ func TestEnrollAndVerifyTOTP(t *testing.T) {
 	if enroll.Secret == "" || !strings.HasPrefix(enroll.ProvisionURI, "otpauth://") {
 		t.Fatalf("enrollment = %+v", enroll)
 	}
-	if len(enroll.RecoveryCodes) != 8 {
+	if len(enroll.RecoveryCodes) != 10 {
 		t.Fatalf("recovery codes = %d", len(enroll.RecoveryCodes))
 	}
 
@@ -31,7 +31,10 @@ func TestEnrollAndVerifyTOTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.Verify(ctx, "t_1", "u1", code); err != nil {
+	if err := mgr.Verify(ctx, "t_1", "u1", code); err == nil {
+		t.Fatal("pending authenticator accepted")
+	}
+	if err := mgr.Confirm(ctx, "t_1", "u1", code); err != nil {
 		t.Fatalf("valid TOTP rejected: %v", err)
 	}
 	if err := mgr.Verify(ctx, "t_1", "u1", "000000"); err == nil {
@@ -46,6 +49,10 @@ func TestRecoveryCodeSingleUse(t *testing.T) {
 
 	enroll, _ := mgr.Enroll(ctx, "t_1", "u1", "user@example.com")
 	rc := enroll.RecoveryCodes[0]
+	code, _ := totp.GenerateCode(enroll.Secret, time.Now())
+	if err := mgr.Confirm(ctx, "t_1", "u1", code); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := mgr.Verify(ctx, "t_1", "u1", rc); err != nil {
 		t.Fatalf("recovery code rejected: %v", err)

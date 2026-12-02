@@ -74,11 +74,19 @@ func decodeCondition(raw map[string]any) (Condition, error) {
 //  3. RBAC 已放行则直接允许；
 //  4. 否则任一 ABAC allow 命中即允许；默认拒绝。
 func (e *Enforcer) CheckWithAttributes(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
-	rbacAllowed, err := e.CheckInOrg(ctx, tenantID, subject, orgID, resource, action)
+	snap, err := e.getSnapshot(ctx, tenantID)
 	if err != nil {
 		return false, err
 	}
-	snap, err := e.getSnapshot(ctx, tenantID)
+	return e.checkWithSnapshot(snap, tenantID, subject, orgID, resource, action, attrs)
+}
+
+func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
+	en, err := e.enforcerForSnapshot(snap, tenantID, orgID)
+	if err != nil {
+		return false, err
+	}
+	rbacAllowed, err := en.Enforce(tenantID+":"+subject, resource, action)
 	if err != nil {
 		return false, err
 	}

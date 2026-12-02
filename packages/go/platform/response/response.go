@@ -77,6 +77,12 @@ const (
 	CodeInvalidMFAChallenge = "INVALID_MFA_CHALLENGE"
 	// CodeMFANotEnrolled 表示账户被要求 MFA 但尚未绑定任何因子（fail-closed 的可诊断拒绝）。
 	CodeMFANotEnrolled = "MFA_NOT_ENROLLED"
+	// CodeMFAEnrollmentRequired 表示强制 MFA 且用户没有任何因子：密码已通过，
+	// 但只能进入受限绑定事务，确认新因子前不签发任何完整凭据（ADR-0009）。
+	CodeMFAEnrollmentRequired = "MFA_ENROLLMENT_REQUIRED"
+	// CodeMFARecoveryRequired 表示本次使用了恢复码：只能进入受限恢复事务，
+	// 重新绑定并确认认证器后才完成正常认证（ADR-0009）。
+	CodeMFARecoveryRequired = "MFA_RECOVERY_REQUIRED"
 )
 
 var errorStatus = map[string]int{
@@ -95,6 +101,10 @@ var errorStatus = map[string]int{
 	CodeNeedsMFA:            http.StatusUnauthorized,
 	CodeInvalidMFAChallenge: http.StatusUnauthorized,
 	CodeMFANotEnrolled:      http.StatusBadRequest,
+	// 受限绑定/恢复与 NEEDS_MFA 同属「认证未完成」，因此都是 401：
+	// 调用方按 code 分支处理，不会误判为权限不足（403）或服务故障（503）。
+	CodeMFAEnrollmentRequired: http.StatusUnauthorized,
+	CodeMFARecoveryRequired:   http.StatusUnauthorized,
 }
 
 func NewAPIError(code, message string, details any) *APIError {

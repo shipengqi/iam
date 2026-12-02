@@ -1,0 +1,20 @@
+package main
+
+import "testing"
+
+func TestAuthGRPCTargetSeparatesFromListen(t *testing.T) {
+	t.Setenv("AUTH_GRPC_TARGET", "auth-svc:18090")
+	t.Setenv("AUTH_GRPC_LISTEN_ADDR", ":19090")
+	t.Setenv("AUTH_GRPC_ADDR", "legacy:18090")
+	if got := authGRPCTarget(); got != "auth-svc:18090" {
+		t.Fatalf("target = %q, want new var", got)
+	}
+}
+
+func TestAuthGRPCTargetIgnoresLegacyVar(t *testing.T) {
+	t.Setenv("AUTH_GRPC_TARGET", "")
+	t.Setenv("AUTH_GRPC_ADDR", "legacy:18090")
+	if got := authGRPCTarget(); got != "localhost:18090" {
+		t.Fatalf("legacy AUTH_GRPC_ADDR must be ignored, got %q", got)
+	}
+}

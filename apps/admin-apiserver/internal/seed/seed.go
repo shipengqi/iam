@@ -43,12 +43,14 @@ type File struct {
 // App 是 OIDC 客户端种子：redirect_uris 必须与客户端实际回调地址一致，
 // 否则 authorize 端点会拒绝（防授权码劫持）。
 type App struct {
-	Tenant       string   `json:"tenant"`
-	ID           string   `json:"id"`
-	ClientID     string   `json:"client_id"`
-	Name         string   `json:"name"`
-	RedirectURIs []string `json:"redirect_uris"`
-	GrantTypes   []string `json:"grant_types"`
+	Scopes            []string `json:"scopes"`
+	ResourceAudiences []string `json:"resource_audiences"`
+	Tenant            string   `json:"tenant"`
+	ID                string   `json:"id"`
+	ClientID          string   `json:"client_id"`
+	Name              string   `json:"name"`
+	RedirectURIs      []string `json:"redirect_uris"`
+	GrantTypes        []string `json:"grant_types"`
 }
 
 type Tenant struct {
@@ -71,6 +73,7 @@ type Org struct {
 }
 
 type Role struct {
+	ScopeType   string `json:"scope_type"`
 	Tenant      string `json:"tenant"`
 	ID          string `json:"id"`
 	Code        string `json:"code"`
@@ -193,6 +196,9 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 			err := tx.WithContext(sysCtx).Where("code = ?", t.Code).First(&existing).Error
 			switch {
 			case err == nil:
+				if existing.Kind == domain.TenantPlatform {
+					return fmt.Errorf("business seed cannot modify the platform identity domain")
+				}
 				tenantIDs[t.Code] = existing.ID
 				continue
 			case !errors.Is(err, gorm.ErrRecordNotFound):
@@ -320,7 +326,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 			}
 			row := domain.Role{
 				ID: id, TenantID: tid, Code: r.Code, Name: name,
-				Description: r.Description, ParentID: parentID,
+				Description: r.Description, ParentID: parentID, ScopeType: seedRoleScope(f, r),
 				CreatedAt: now, UpdatedAt: now,
 			}
 			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
@@ -438,6 +444,22 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				ID: uuid.NewString(), TenantID: tid, OrgID: orgID,
 				UserID: uid, RoleID: rid, Inherit: b.Inherit, CreatedAt: now,
 			}
+			var role domain.Role
+			if err := tx.First(&role, "id = ? AND tenant_id = ?", rid, tid).Error; err != nil {
+				return err
+			}
+			if role.ScopeType == domain.ScopeTenant && orgID == "" && !b.Inherit {
+				row.SourceType = domain.BindingTenant
+			} else if role.ScopeType == domain.ScopeOrganization && orgID != "" {
+				var m domain.UserOrg
+				if err := tx.Where("tenant_id = ? AND user_id = ? AND org_id = ? AND status = 'active' AND ended_at IS NULL", tid, uid, orgID).First(&m).Error; err != nil {
+					return fmt.Errorf("seed organization grant requires an existing active member: %w", err)
+				}
+				row.SourceType = domain.BindingMembership
+				row.MembershipID = &m.ID
+			} else {
+				return fmt.Errorf("seed role binding scope mismatch")
+			}
 			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
 				return fmt.Errorf("create role binding: %w", err)
 			}
@@ -525,6 +547,20 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				RedirectURIs: string(redirects), GrantTypes: string(grantJSON),
 				AllowedOrigins: string(originJSON), Status: "active", CreatedAt: now, UpdatedAt: now,
 			}
+			if len(app.Scopes) > 0 {
+				value, err := json.Marshal(app.Scopes)
+				if err != nil {
+					return err
+				}
+				row.Scopes = string(value)
+			}
+			if len(app.ResourceAudiences) > 0 {
+				value, err := json.Marshal(app.ResourceAudiences)
+				if err != nil {
+					return err
+				}
+				row.ResourceAudiences = string(value)
+			}
 			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
 				return fmt.Errorf("create app %s: %w", app.ClientID, err)
 			}
@@ -533,4 +569,24 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 		return nil
 	})
 	return out, err
+}
+
+// Legacy seed scope needs positive evidence, with organization precedence.
+func seedRoleScope(f *File, r Role) string {
+	if r.ScopeType != "" {
+		return r.ScopeType
+	}
+	tenantBinding := false
+	for _, b := range f.RoleBindings {
+		if b.Tenant == r.Tenant && b.Role == r.Code {
+			if b.Org != "" {
+				return domain.ScopeOrganization
+			}
+			tenantBinding = true
+		}
+	}
+	if tenantBinding {
+		return domain.ScopeTenant
+	}
+	return domain.ScopeOrganization
 }

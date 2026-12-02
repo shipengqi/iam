@@ -1,0 +1,7 @@
+{
+  "loginBase": "${CONSOLE_LOGIN_BASE}",
+  "authBase": "${CONSOLE_AUTH_BASE}",
+  "adminBase": "${CONSOLE_ADMIN_BASE}",
+  "tenant": "${CONSOLE_TENANT}",
+  "clientID": "${CONSOLE_CLIENT_ID}"
+}

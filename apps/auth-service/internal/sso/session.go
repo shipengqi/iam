@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -19,12 +22,32 @@ var (
 )
 
 // Session 是 SSO 会话内容。
+//
+// 它保存的是「原认证的真实事实」而不是「当前策略是否满足」：方法、认证时间、
+// 本次是否完成 UV 与凭据代际。每次静默授权/复用时按当前策略重新判定（ADR-0008），
+// 因此策略升级后旧的密码会话不会自动变成 MFA 会话。
+//
+// Methods/AuthTime 为空表示无法证明保证（本批次之前建立的旧会话）：
+// 保守按「只有未知单因子」处理，绝不补填当前用户的因子状态。
 type Session struct {
-	ID        string
-	TenantID  string
-	UserID    string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID                string
+	TenantID          string
+	UserID            string
+	CredentialVersion int64
+	Methods           []string  `json:"methods,omitempty"`
+	AuthTime          time.Time `json:"auth_time,omitempty"`
+	UserVerified      bool      `json:"uv,omitempty"`
+	CreatedAt         time.Time
+	ExpiresAt         time.Time
+}
+
+// AuthContext 把会话中的真实认证事实转成判定上下文。
+func (s *Session) AuthContext() authn.Context {
+	return authn.Context{
+		TenantID: s.TenantID, UserID: s.UserID,
+		AuthTime: s.AuthTime, Methods: append([]string(nil), s.Methods...),
+		UserVerified: s.UserVerified, CredentialVersion: s.CredentialVersion,
+	}
 }
 
 // Store 抽象 SSO Session 存储。
@@ -56,6 +79,17 @@ func userIndexKey(tenantID, userID string) string {
 	return fmt.Sprintf("iam:sso-user:%s:%s", tenantID, userID)
 }
 
+// authFacts 从 context 取出签发边界写入的认证事实。
+// 只有 sessionissue 会在建立会话前写入它；缺失时保持空事实（旧会话语义），
+// 绝不在这里读取当前用户的因子状态去「补齐」保证。
+func authFacts(ctx context.Context) (methods []string, authTime time.Time, userVerified bool) {
+	c, ok := authn.FromContext(ctx)
+	if !ok {
+		return nil, time.Time{}, false
+	}
+	return append([]string(nil), c.Methods...), c.AuthTime, c.UserVerified
+}
+
 func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
@@ -64,8 +98,14 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 	id := base64.RawURLEncoding.EncodeToString(buf)
 	now := time.Now().UTC()
 	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
+	sess.Methods, sess.AuthTime, sess.UserVerified = authFacts(ctx)
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		return nil, err
+	}
 	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, ssoKey(tenantID, id), userID, ttl)
+	pipe.Set(ctx, ssoKey(tenantID, id), raw, ttl)
 	pipe.SAdd(ctx, userIndexKey(tenantID, userID), id)
 	pipe.Expire(ctx, userIndexKey(tenantID, userID), ttl+time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
@@ -75,27 +115,51 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 }
 
 func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Session, error) {
-	userID, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
 	if err == redis.Nil {
 		return nil, ErrNoSession
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &Session{ID: sessionID, TenantID: tenantID, UserID: userID}, nil
+	var session Session
+	if json.Unmarshal([]byte(raw), &session) != nil || session.TenantID != tenantID || session.ID != sessionID {
+		return nil, ErrNoSession
+	}
+	return &session, nil
 }
 
 func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
-	return s.rdb.Expire(ctx, ssoKey(tenantID, sessionID), ttl).Err()
+	// 滑动续期必须同步延长用户索引，否则会话仍在而枚举索引已消失，
+	// 批量撤销会因查不到索引而漏掉它（N05）。
+	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Bytes()
+	if err == redis.Nil {
+		return ErrNoSession
+	}
+	if err != nil {
+		return err
+	}
+	var session Session
+	if json.Unmarshal(raw, &session) != nil || session.UserID == "" {
+		return ErrNoSession
+	}
+	pipe := s.rdb.TxPipeline()
+	pipe.Expire(ctx, ssoKey(tenantID, sessionID), ttl)
+	pipe.Expire(ctx, userIndexKey(tenantID, session.UserID), ttl+time.Hour)
+	_, err = pipe.Exec(ctx)
+	return err
 }
 
 func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionID string) error {
-	userID, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
 	if err != nil && err != redis.Nil {
 		return err
 	}
 	pipe := s.rdb.TxPipeline()
 	pipe.Del(ctx, ssoKey(tenantID, sessionID))
+	var session Session
+	_ = json.Unmarshal([]byte(raw), &session)
+	userID := session.UserID
 	if userID != "" {
 		pipe.SRem(ctx, userIndexKey(tenantID, userID), sessionID)
 	}
@@ -135,6 +199,8 @@ func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl t
 	id := fmt.Sprintf("sess_%d", len(s.sessions)+1)
 	now := time.Now().UTC()
 	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
+	sess.Methods, sess.AuthTime, sess.UserVerified = authFacts(ctx)
 	s.sessions[ssoKey(tenantID, id)] = sess
 	key := tenantID + ":" + userID
 	if s.byUser[key] == nil {

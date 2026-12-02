@@ -56,4 +56,9 @@ func (b *ConflictBackend) Calls() int {
 	return b.calls
 }
 
+// Del 委托内存后端删除。
+func (b *ConflictBackend) Del(ctx context.Context, key string) error {
+	return b.memory.Del(ctx, key)
+}
+
 var _ Backend = (*ConflictBackend)(nil)

@@ -97,6 +97,10 @@ export interface AppItem {
   clientId: string;
   callback: string;
   status: Status;
+  /** 运行时登记的完整策略；演示数据可省略，live 数据由 api.ts 映射。 */
+  clientType?: "public" | "confidential";
+  tokenEndpointAuthMethod?: "none" | "client_secret_basic";
+  redirectURIs?: string[];
 }
 
 export interface Branding {

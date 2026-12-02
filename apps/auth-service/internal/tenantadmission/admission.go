@@ -26,7 +26,7 @@ import (
 // 统一错误语义四项行为。
 type TenantAdmission interface {
 	// Admit 完成一次准入决策：新鲜度保证 -> 地域判定 -> 生成已准入上下文。
-	// tenantID 为空串表示无租户上下文：返回默认配置，地域不设限（与现状兼容）。
+	// tenantID 为空串表示无租户上下文：返回 ErrTenantRequired 拒绝，不查库、不放行。
 	//
 	// PolicyVersion 归一化是本 interface 的契约一部分：DB 中 0（未初始化）一律
 	// 归一化为 DefaultPolicyVersion(1) 后才出现在 *Admission 上。归一化只在
@@ -78,10 +78,11 @@ func (a *Admission) PolicyVersion() int64 { return a.version }
 // Region 返回准入时确认的租户地域。
 func (a *Admission) Region() string { return a.region }
 
-// TenantSnapshot 是数据源返回的完整快照：配置 + 地域 + 版本。
-// 它只描述「读到了什么」，不含任何准入决策。
+// TenantSnapshot 是数据源返回的完整快照：配置 + 地域 + 版本 + 生命周期状态。
+// 它只描述「读到了什么」，不含任何准入决策；状态由 Service 统一判定。
 type TenantSnapshot struct {
 	Config        domain.TenantConfig
 	Region        string
 	PolicyVersion int64
+	Status        string
 }

@@ -17,11 +17,18 @@ import (
 // sinkForTest 把读侧 RevocationStore 适配为 C3 Sink，保证测试里读写共享同一真相源。
 type sinkForTest struct{ store oidc.RevocationStore }
 
+func (sinkForTest) BumpCredentialVersion(context.Context, platformcred.Scope) error { return nil }
+
 func (s sinkForTest) RevokeUser(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
 	return s.store.RevokeUser(ctx, scope.TenantID, scope.UserID, ttl)
 }
 
 func (sinkForTest) DeleteUserSessions(context.Context, platformcred.Scope) error { return nil }
+func (sinkForTest) DeleteSession(context.Context, platformcred.Scope) error       { return nil }
+
+func (s sinkForTest) RevokeFamily(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
+	return s.store.RevokeFamily(ctx, scope.TenantID, scope.FamilyID, ttl)
+}
 
 func (s sinkForTest) RevokeSession(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
 	return s.store.RevokeSession(ctx, scope.TenantID, scope.SessionID, ttl)
@@ -55,36 +62,35 @@ func TestC3RevocationMustBlockUnusedRefreshToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := writeSide.Revoke(ctx, platformcred.Scope{
-		TenantID: "t1", UserID: "u1", Reason: platformcred.ReasonDisabled,
+		TenantID: "t1", UserID: "u1", SessionID: "s1",
+		Target: platformcred.TargetSession, Reason: platformcred.ReasonLogout,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "old-token"); err == nil {
-		t.Fatal("C3 user marker must block rotation of a refresh token issued before revoke")
+	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "old-token"); err == nil {
+		t.Fatal("session-scoped revocation must block rotation of its linked refresh token")
 	}
 }
 
-// TestRefreshTokenIssuedAfterC3RevokeIsUsable 证明用的是 iat 比较而非无条件拒绝：
-// marker 之后重新签发的 token 仍可轮换。
-func TestRefreshTokenIssuedAfterC3RevokeIsUsable(t *testing.T) {
+// TestScopedRevokeDoesNotAffectOtherSession：会话范围不得扩大为账号范围。
+func TestScopedRevokeDoesNotAffectOtherSession(t *testing.T) {
 	ctx := context.Background()
 	readSide := oidc.NewMemoryRevocationStore()
 	writeSide := platformcred.New(sinkForTest{store: readSide}, nil, time.Hour)
 	refresh := newRefreshStoreForTest(readSide, writeSide)
 
 	if err := writeSide.Revoke(ctx, platformcred.Scope{
-		TenantID: "t1", UserID: "u1", Reason: platformcred.ReasonPasswordChanged,
+		TenantID: "t1", UserID: "u1", SessionID: "phone-session",
+		Target: platformcred.TargetSession, Reason: platformcred.ReasonLogout,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 严格晚于 marker（marker 用 UnixMilli，issuedAt 用 Unix 秒）。
-	freshIssuedAt := time.Now().Add(time.Second).Unix()
-	if err := refresh.Save(ctx, "fresh-token", "u1", "t1", "app1", "s1", 0, freshIssuedAt, time.Hour); err != nil {
+	if err := refresh.Save(ctx, "fresh-token", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	newToken, _, _, _, _, _, err := refresh.Rotate(ctx, "fresh-token")
+	newToken, _, _, _, _, _, _, err := refresh.Rotate(ctx, "fresh-token")
 	if err != nil {
-		t.Fatalf("refresh token issued after revoke must be usable: %v", err)
+		t.Fatalf("independent session must remain usable: %v", err)
 	}
 	if newToken == "" {
 		t.Fatal("rotation must return a new token")
@@ -104,7 +110,7 @@ func TestRefreshRevocationReaderErrorIs503(t *testing.T) {
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	_, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("revocation lookup failure must be 503, got %T: %v", err, err)
@@ -117,7 +123,7 @@ func TestRefreshNilRevocationReaderIs503(t *testing.T) {
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err == nil {
+	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err == nil {
 		t.Fatal("missing revocation reader must fail closed")
 	}
 }
@@ -126,7 +132,7 @@ func TestRefreshNilRevocationReaderIs503(t *testing.T) {
 type errSubjectRevocation struct{}
 
 func (errSubjectRevocation) Revoke(_ context.Context, scope platformcred.Scope) error {
-	return platformcred.UnavailableError(scope, platformcred.StepRevokeUser, errors.New("redis down"))
+	return platformcred.UnavailableError(scope, platformcred.StepRevokeFamily, errors.New("redis down"))
 }
 
 func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
@@ -137,11 +143,11 @@ func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 首次轮换无 marker，正常成功。
-	if _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err != nil {
+	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err != nil {
 		t.Fatalf("first rotation should succeed: %v", err)
 	}
 	// 重放 used 标记 -> C3 写入失败 -> 503，绝不降级放行。
-	_, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	_, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("replay revocation failure must be 503, got %T: %v", err, err)

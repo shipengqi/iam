@@ -81,10 +81,10 @@ message ClearLockoutResponse {
 }
 
 // AuthorizeRequest 的 token 是身份的唯一来源：subject/tenant 从 token 解析，
-// 请求里的 tenant_id 仅作一致性校验，不接受任何形式的 user_id 覆盖。
+// tenant_id selects a target; ordinary subjects must match their identity domain.
 message AuthorizeRequest {
   string token = 1;
-  string tenant_id = 2;    // 可选，与 token 中的 tid 不一致时拒绝
+  string tenant_id = 2;    // Optional target tenant; cross-tenant access requires independent platform authority
   string resource = 3;     // 路由模板，如 /api/v1/orgs/:id
   string action = 4;       // 小写 HTTP method
   string org_id = 5;       // 可选：组织作用域
@@ -103,6 +103,9 @@ message AuthorizeResponse {
   // 鉴权拒绝（策略不放行）时 allowed=false 且 error_code 为空。
   string error_code = 5;
   // 用户的全部角色（含组织级绑定，按 userID 查，不经过组织作用域过滤）。
-  // 一跳合并后调用方用它做 superadmin 门禁，无需再调 ValidateToken。
+  // Role labels are informational; platform authority comes from independent grants.
   repeated string roles = 6;
+  string identity_tenant_id = 7;
+  bool platform_authority = 8;
+  bool platform_superadmin = 9;
 }

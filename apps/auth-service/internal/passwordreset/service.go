@@ -158,7 +158,8 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
 	}
 	if err := s.revocation.Revoke(ctx, platformcred.Scope{
-		TenantID: tenantID, UserID: user.ID, Reason: platformcred.ReasonPasswordReset,
+		TenantID: tenantID, UserID: user.ID, Target: platformcred.TargetAccount,
+		Reason: platformcred.ReasonPasswordReset,
 	}); err != nil {
 		return err
 	}

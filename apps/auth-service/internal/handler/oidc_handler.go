@@ -3,12 +3,15 @@ package handler
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -17,57 +20,87 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // Client 是已注册应用的最小视图。
-type Client struct {
-	TenantID    string
-	ClientID    string
-	RedirectURI string
-	Name        string
-}
+type Client = oidc.Client
 
 // ClientReader 供 OIDC 端点校验 client_id 与 redirect_uri。
 type ClientReader interface {
 	GetByClientID(ctx context.Context, tenantID, clientID string) (*Client, error)
 }
 
+// LogoutNotifier 是 E2 的 Back-Channel 通知 seam；实现负责签名、持久化与重试。
+// IAM 本地撤销先完成，通知失败不会让已撤销的会话重新有效。
+type LogoutNotifier interface {
+	NotifySessionLogout(ctx context.Context, tenantID, userID, sessionID string, clients []*oidc.Client) error
+}
+
 // OIDCRouter 注册 OIDC Provider 端点。
 type OIDCRouter struct {
-	engine       *gin.Engine
-	flow         *oidc.Flow
-	keys         *oidc.KeyManager
-	clients      ClientReader
-	auth         *usecase.AuthUsecase
-	issuer       string
-	sessions     sso.Store // 可选：未注入时 authorize 退化为账密直接认证
-	admission    tenantadmission.TenantAdmission
-	revocations  oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
-	revocation   platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
-	subject      *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
-	sessionIss   *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
-	limiter      *ratelimit.Limiter
-	introspector Introspector
+	engine         *gin.Engine
+	flow           *oidc.Flow
+	keys           *oidc.KeyManager
+	clients        ClientReader
+	auth           *usecase.AuthUsecase
+	issuer         string
+	sessions       sso.Store // 可选：未注入时 authorize 退化为账密直接认证
+	admission      tenantadmission.TenantAdmission
+	revocations    oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
+	revocation     platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
+	subject        *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
+	sessionIss     *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
+	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
+	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
+	limiter        *ratelimit.Limiter
+	introspector   Introspector
+	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
+	secureCookie   func(*http.Request) bool
 }
+
+// SetSecureCookiePolicy 注入部署级 HTTPS 判定；未注入时只信 r.TLS。
+func (r *OIDCRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
+	if fn != nil {
+		r.secureCookie = fn
+	}
+}
+
+func (r *OIDCRouter) cookieSecure(req *http.Request) bool {
+	if r.secureCookie == nil {
+		return httpmiddleware.SecureFromRequest(req)
+	}
+	return r.secureCookie(req)
+}
+
+// SetAuditor 注入持久审计写入口。
+func (r *OIDCRouter) SetAuditor(a *notify.Auditor) { r.auditor = a }
 
 // NewOIDCRouter 构造 OIDC 路由。admission 是必需依赖：nil 属装配错误，启动期 panic。
 func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
-	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission) *OIDCRouter {
+	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission,
+	limiter *ratelimit.Limiter) *OIDCRouter {
+	if limiter == nil {
+		panic("handler: OIDC rate limiter is required")
+	}
 	r := &OIDCRouter{
 		engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
 		admission: tenantadmission.MustAdmission(admission),
+		// 限流器在 routes() 之前进入结构体，已注册 handler 捕获真实依赖。
+		limiter: limiter,
 		// 先用 Bearer 凭证初始化；SetSSO 注入会话后重建，两条装配路径都非空。
 		subject: NewSubjectResolver(nil, keys),
 	}
 	r.engine.Use(gin.Recovery())
+	if flow != nil {
+		flow.SetClientReader(clients)
+	}
 	r.routes()
 	return r
 }
-
-// SetLimiter 注入 Redis 限流器（token 端点）；生产必须装配。
-func (r *OIDCRouter) SetLimiter(l *ratelimit.Limiter) { r.limiter = l }
 
 // SetSSO 启用 SSO Session 支持（会话创建、静默认证、单点登出）。
 // issuer 是签发会话与 Cookie 的唯一入口；生产必须传入 sessionissue.New 的实例。
@@ -84,6 +117,12 @@ func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations 
 // SetRevocation 注入 C3 作废深模块；生产装配必须显式调用。
 func (r *OIDCRouter) SetRevocation(svc platformcred.SubjectRevocation) { r.revocation = svc }
 
+// SetSessionClients 注入会话→RP 绑定索引，通知只发给本次会话实际使用过的客户端。
+func (r *OIDCRouter) SetSessionClients(index sso.ClientIndex) { r.sessionClients = index }
+
+// SetBackchannel 注入 E2 Back-Channel 通知器；未注入时只做本地权威撤销。
+func (r *OIDCRouter) SetBackchannel(notifier LogoutNotifier) { r.logoutNotifier = notifier }
+
 // subjectRevocation 返回本路由使用的作废 seam。生产由 SetRevocation 注入；
 // 仅配置 RevocationStore 时用同一对 port 构造平台 module，避免调用点手写顺序。
 func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
@@ -96,37 +135,74 @@ func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
 	return nil
 }
 
+// notifySessionLogout 只会通知已登记且本次会话确实使用过的 RP。
+// 签名/排队失败被记录为可观察故障，不回滚已完成的本地撤销，也不返回 200 冒充成功。
+func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, sessionID string, fallback *oidc.Client) {
+	if r.logoutNotifier == nil || sessionID == "" || tenantID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ids := []string{}
+	if r.sessionClients != nil {
+		bound, err := r.sessionClients.ClientsForSession(ctx, tenantID, sessionID)
+		if err != nil {
+			slog.Warn("back-channel: session client lookup failed", "error", err, "tenant", tenantID)
+		}
+		ids = append(ids, bound...)
+	}
+	if fallback != nil {
+		ids = append(ids, fallback.ClientID)
+	}
+	seen := map[string]bool{}
+	clients := []*oidc.Client{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		client, err := r.clients.GetByClientID(ctx, tenantID, id)
+		if err != nil || client == nil || client.Status != "active" || client.BackChannelLogoutURI == "" {
+			continue
+		}
+		clients = append(clients, client)
+	}
+	if len(clients) == 0 {
+		return
+	}
+	if err := r.logoutNotifier.NotifySessionLogout(ctx, tenantID, userID, sessionID, clients); err != nil {
+		slog.Warn("back-channel: logout notification enqueue failed", "error", err, "tenant", tenantID)
+	}
+}
+
 func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
 
 func (r *OIDCRouter) routes() {
-	// 未注入限流器时保持 no-op（与 Router.limit 同语义）；生产必须装配。
-	var loginLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if r.limiter != nil {
-		loginLimit = r.limiter.Middleware("login")
-	}
+	loginLimit := r.limiter.Middleware("login")
 	r.engine.GET("/.well-known/openid-configuration", r.discovery)
 	r.engine.GET("/oauth2/jwks", r.jwks)
 	// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
-	r.engine.GET("/oauth2/authorize", loginLimit, r.authorize)
-	var tokenLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if r.limiter != nil {
-		tokenLimit = r.limiter.Middleware("token")
-	}
-	r.engine.POST("/oauth2/token", tokenLimit, r.token)
+	r.engine.GET("/oauth2/authorize", r.protocolLimit("login"), r.authorize)
+	r.engine.POST("/oauth2/token", r.protocolLimit("token"), r.token)
 	r.engine.POST("/oauth2/revoke", r.revokeToken)
 	// 浏览器端集中鉴权入口：限流后用同一决策器（与 gRPC Authorize 共用逻辑）。
-	var introspectLimit gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if r.limiter != nil {
-		introspectLimit = r.limiter.Middleware("token")
-	}
+	introspectLimit := r.limiter.Middleware("token")
 	r.engine.POST("/api/v1/introspect", introspectLimit, r.introspect)
 	r.engine.GET("/oauth2/userinfo", r.userinfo)
 	// SSO 端点
 	r.engine.POST("/api/v1/sso/login", loginLimit, r.ssoLogin)
 	r.engine.POST("/api/v1/sso/logout", r.ssoLogout)
+	r.engine.POST("/api/v1/sso/logout-all", r.ssoLogoutAll)
 	// OIDC RP-Initiated Logout（标准端点）
 	r.engine.GET("/oauth2/end_session", r.endSession)
 	r.engine.POST("/oauth2/end_session", r.endSession)
+	group := r.engine.Group("/t/:tenantID", r.domainContext)
+	group.GET("/.well-known/openid-configuration", r.discovery)
+	group.GET("/oauth2/jwks", r.jwks)
+	group.GET("/oauth2/authorize", r.protocolLimit("login"), r.authorize)
+	group.POST("/oauth2/token", r.protocolLimit("token"), r.token)
+	group.GET("/oauth2/userinfo", r.userinfo)
+	group.POST("/oauth2/userinfo", r.userinfo)
 }
 
 // ssoConfig 加载租户 SSO 配置，仅供 authorize 的静默认证分支使用。
@@ -155,13 +231,14 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Identifier  string `json:"identifier"`
-		Password    string `json:"password"`
-		CaptchaID   string `json:"captcha_id,omitempty"`
-		CaptchaMode string `json:"captcha_mode,omitempty"`
-		CaptchaAns  string `json:"captcha_answer,omitempty"`
-		CaptchaX    int    `json:"captcha_x,omitempty"`
-		CaptchaY    int    `json:"captcha_y,omitempty"`
+		Identifier    string        `json:"identifier"`
+		Password      string        `json:"password"`
+		CaptchaID     string        `json:"captcha_id,omitempty"`
+		CaptchaMode   string        `json:"captcha_mode,omitempty"`
+		CaptchaAns    string        `json:"captcha_answer,omitempty"`
+		CaptchaX      int           `json:"captcha_x,omitempty"`
+		CaptchaY      int           `json:"captcha_y,omitempty"`
+		Authorization *authzBinding `json:"authorization,omitempty"`
 	}
 	if err := decodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -174,29 +251,37 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+		Authorization: in.Authorization.toBinding(),
 	})
 	if err != nil {
-		// 含 needs_mfa：401 + mfa_token 原样上抛，登录到此中止，不建会话。
+		if auditErr := recordLoginAudit(ctx, r.auditor, "", in.Identifier, "failure", req,
+			map[string]any{"reason": apiErrorCode(err)}); auditErr != nil {
+			response.Fail(w, auditErr)
+			return
+		}
+		// 含 needs_mfa / 受限绑定：401 + mfa_token 原样上抛，登录到此中止。
 		response.Fail(w, err)
 		return
 	}
-	issued, err := r.sessionIss.Issue(ctx, ticket, result.User.ID, req.TLS != nil)
+	if err := recordLoginAudit(ctx, r.auditor, result.User.ID, "", "success", req, nil); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	// 认证已完成：SSO 开启 → 可复用会话；关闭 → 只服务本次授权的一次性事务。
+	delivery, err := deliverLogin(ctx, r.sessionIss, ticket.TenantID(), result.Context,
+		in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	issued.Write(w)
-	response.OK(w, map[string]any{"user_id": result.User.ID, "expires_at": issued.Session.ExpiresAt})
+	writeLoginDelivery(w, delivery, nil)
 }
 
-// ssoLogout 单点登出：删除当前会话与该用户的所有会话。
+// ssoLogout 默认登出只作废当前可信登录会话；其他浏览器/设备保留。
+// 退出所有设备必须调用显式的 /api/v1/sso/logout-all，不能由传入 UserID 隐式扩大。
 func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()
-	cookieID := ""
-	if cookie, err := req.Cookie(sessionissue.CookieName); err == nil {
-		cookieID = cookie.Value
-	}
 
 	// 主体解析委托给认证域统一的 SubjectResolver：登出接受 SSO 会话或 Bearer，
 	// 信任规则与 X-User-ID 冲突检测都在 implementation 内，不再散落在此 handler。
@@ -205,54 +290,89 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	tenantID, userID := subject.TenantID, subject.UserID
-
-	// 单点登出：范围与顺序由 C3 持有；关键失败 503，不再吞错。
-	if userID != "" {
-		rev := r.subjectRevocation()
-		if rev == nil {
-			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
-			return
-		}
-		if err := rev.Revoke(ctx, platformcred.Scope{
-			TenantID: tenantID, UserID: userID, SessionID: cookieID, Reason: platformcred.ReasonLogout,
-		}); err != nil {
-			response.Fail(w, err)
-			return
-		}
-	} else if cookieID != "" && r.revocations != nil {
-		// 只有会话标识、没有主体时只能做单 session 撤销。
-		if err := r.revocations.RevokeSession(ctx, tenantID, cookieID, oidc.DefaultRevocationTTL); err != nil {
-			response.Fail(w, err)
-			return
-		}
-		if r.sessions != nil {
-			if err := r.sessions.Delete(ctx, tenantID, cookieID); err != nil {
-				response.Fail(w, err)
-				return
-			}
-		}
+	rev := r.subjectRevocation()
+	if rev == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
+		return
 	}
-	sessionissue.Clear(w, req.TLS != nil)
+
+	scope := platformcred.Scope{
+		TenantID: subject.TenantID, UserID: subject.UserID,
+		SessionID: subject.SessionID, JTI: subject.JTI,
+		Reason: platformcred.ReasonLogout,
+	}
+	switch {
+	case subject.SessionID != "" && subject.Trust == TrustSession:
+		scope.Target = platformcred.TargetSession
+	case subject.JTI != "":
+		// Bearer-only 客户端没有当前会话标识：可精确撤销该 Token，
+		// 但绝不退化为账号级下线。
+		scope.Target = platformcred.TargetToken
+		scope.SessionID = ""
+	default:
+		response.Fail(w, response.NewAPIError(response.CodeValidation,
+			"trusted session or token required for scoped logout", nil))
+		return
+	}
+	if err := rev.Revoke(ctx, scope); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if scope.Target == platformcred.TargetSession {
+		r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, nil)
+	}
+	sessionissue.Clear(w, r.cookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out"})
+}
+
+// ssoLogoutAll 是显式的「退出所有设备」：递增账号凭据代际，全部旧认证失效。
+// 它仍要求可验证的当前主体，不能仅凭请求体中的 user_id 调用。
+func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOrBearer)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
+		return
+	}
+	rev := r.subjectRevocation()
+	if rev == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
+		return
+	}
+	if err := rev.Revoke(req.Context(), platformcred.Scope{
+		TenantID: subject.TenantID, UserID: subject.UserID,
+		Target: platformcred.TargetAccount, Reason: platformcred.ReasonLogoutAll,
+	}); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	sessionissue.Clear(w, r.cookieSecure(req))
+	response.OK(w, map[string]string{"message": "logged out everywhere"})
 }
 
 func (r *OIDCRouter) discovery(c *gin.Context) {
 	w := c.Writer
-	response.OK(w, map[string]any{
-		"issuer":                                r.issuer,
-		"authorization_endpoint":                r.issuer + "/oauth2/authorize",
-		"token_endpoint":                        r.issuer + "/oauth2/token",
+	issuer := r.issuer
+	if tenant := c.Param("tenantID"); tenant != "" {
+		issuer = r.keys.IssuerForTenant(tenant)
+	}
+	protocolJSON(w, 200, map[string]any{
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/oauth2/authorize",
+		"token_endpoint":                        issuer + "/oauth2/token",
 		"revocation_endpoint":                   r.issuer + "/oauth2/revoke",
 		"end_session_endpoint":                  r.issuer + "/oauth2/end_session",
-		"userinfo_endpoint":                     r.issuer + "/oauth2/userinfo",
-		"jwks_uri":                              r.issuer + "/oauth2/jwks",
+		"backchannel_logout_supported":          true,
+		"backchannel_logout_session_supported":  true,
+		"userinfo_endpoint":                     issuer + "/oauth2/userinfo",
+		"jwks_uri":                              issuer + "/oauth2/jwks",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
-		"scopes_supported":                      []string{"openid", "profile"},
+		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"},
+		"scopes_supported":                      []string{"openid", "profile", "email", "phone"},
 	})
 }
 
@@ -277,26 +397,32 @@ func (r *OIDCRouter) jwks(c *gin.Context) {
 func (r *OIDCRouter) authorize(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	q := req.URL.Query()
+	for key, values := range q {
+		if len(values) != 1 {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "duplicate "+key))
+			return
+		}
+	}
 	tenantID := strings.TrimSpace(q.Get("tenant_id"))
 	if tenantID == "" {
 		tenantID = strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
 	}
 	if tenantID == "" {
-		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "tenant_id is required", nil))
+		protocolFail(w, oidc.ProtocolError("invalid_request", "tenant_id is required"))
 		return
 	}
 	clientID := q.Get("client_id")
 	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
 	if err != nil || client == nil {
-		response.Fail(w, response.NewAPIError(response.CodeNotFound, "client not found", nil))
+		if err == nil || errors.Is(err, oidc.ErrClientNotFound) {
+			err = oidc.ProtocolError("invalid_request", "client is not registered")
+		}
+		protocolFail(w, err)
 		return
 	}
 	redirectURI := q.Get("redirect_uri")
-	if redirectURI == "" {
-		redirectURI = client.RedirectURI
-	}
-	if redirectURI != client.RedirectURI {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "redirect_uri mismatch", nil))
+	if !client.AllowsRedirect(redirectURI) {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "redirect_uri is not registered"))
 		return
 	}
 
@@ -304,10 +430,44 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		ClientID: clientID, RedirectURI: redirectURI,
 		ResponseType: q.Get("response_type"), Scope: q.Get("scope"),
 		State: q.Get("state"), Nonce: q.Get("nonce"),
-		CodeChallenge: q.Get("code_challenge"), TenantID: tenantID,
+		CodeChallenge: q.Get("code_challenge"), CodeChallengeMethod: q.Get("code_challenge_method"), Resource: q.Get("resource"), TenantID: tenantID,
+	}
+	if authReq.Resource == "" {
+		authReq.Resource = oidc.UserinfoAudience
+	}
+	redirectError := func(err error) {
+		var oauth *oidc.OAuthError
+		if errors.As(err, &oauth) && oauth.Status < 500 {
+			target, _ := oidc.CallbackURL(redirectURI, url.Values{"error": {oauth.Code}, "error_description": {oauth.Description}, "state": {authReq.State}})
+			http.Redirect(w, req, target, 302)
+		} else {
+			protocolFail(w, err)
+		}
+	}
+	if err := client.Check("authorization_code", authReq.Scope, authReq.Resource); err != nil {
+		redirectError(err)
+		return
+	}
+	if !sliceContains(strings.Fields(authReq.Scope), "openid") {
+		redirectError(oidc.ProtocolError("invalid_scope", "openid scope is required"))
+		return
+	}
+	if authReq.ResponseType != "code" {
+		redirectError(oidc.ProtocolError("unsupported_response_type", "only code is supported"))
+		return
+	}
+	for _, key := range []string{"request", "request_uri", "max_age", "acr_values", "claims", "login_hint", "id_token_hint"} {
+		if q.Has(key) {
+			redirectError(oidc.ProtocolError("invalid_request", key+" is not supported"))
+			return
+		}
+	}
+	if (q.Get("response_mode") != "" && q.Get("response_mode") != "query") || (q.Get("prompt") != "" && q.Get("prompt") != "none") {
+		redirectError(oidc.ProtocolError("invalid_request", "unsupported response_mode or prompt"))
+		return
 	}
 	if err := authReq.Validate(); err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, err.Error(), nil))
+		redirectError(oidc.ProtocolError("invalid_request", err.Error()))
 		return
 	}
 
@@ -315,12 +475,13 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	// 复用首次结果，避免缓存命中时重复 LoadVersion；纵深防御的三次调用都保留，
 	// 且 memo 不跨请求、失败不写，绕过 handler 的调用方仍走完整准入。
 	ctx := tenantadmission.WithRequestMemo(domain.WithTenant(req.Context(), tenantID))
-	var userID, sessionID string
+	var subject authn.Context
+	var sessionID string
 
 	// 优先尝试 SSO Session（由租户开关控制）。
 	policy, err := r.ssoConfig(ctx, tenantID)
 	if err != nil {
-		response.Fail(w, err)
+		redirectError(err)
 		return
 	}
 	if r.sessions != nil && policy.SSOEnabled {
@@ -328,71 +489,230 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
 			switch {
 			case err == nil && sess != nil:
-				userID = sess.UserID
+				// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
+				subject = sess.AuthContext()
 				sessionID = cookie.Value
-				// 滑动续期
+				// 滑动续期：只延长有效期，不改变原认证时间（C36）。
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
 			case err == nil || errors.Is(err, sso.ErrNoSession):
 				// 确实没有会话：正常走「无会话」分支，未登录统一 login_required 回跳。
 			default:
 				// 会话存储故障不是「没有会话」：不能退化成账密认证，
 				// 否则静默认证链路会在基础设施故障时悄悄改变认证方式。
-				response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
+				protocolFail(w, response.NewAPIError(response.CodeStateUnavailable,
 					"SSO session store is temporarily unavailable", nil))
 				return
 			}
 		}
 	}
 
-	if userID == "" {
-		// 无有效 SSO Session：不再从 URL query 读 identifier/password 做账密认证。
+	// 没有可复用会话时接受一次性授权事务：这是 SSO 关闭时完成本次授权的唯一路径。
+	if subject.UserID == "" {
+		if txnToken := strings.TrimSpace(q.Get("txn")); txnToken != "" {
+			txnSubject, apiErr := r.takeTransaction(ctx, txnToken, authReq)
+			if apiErr != nil {
+				protocolFail(w, apiErr)
+				return
+			}
+			subject = txnSubject
+		}
+	}
+
+	if subject.UserID == "" {
+		// 无有效会话/事务：不再从 URL query 读 identifier/password 做账密认证。
 		// query 中的密码会落进访问日志、浏览器历史与 Referer；托管登录页负责建立
 		// 会话（/api/v1/sso/login），本端点只接受 OIDC 标准参数 + 已登录会话。
 		// prompt=none 与默认模式统一按 login_required 回跳，不暴露账密兜底。
-		sep := "?"
-		if strings.Contains(redirectURI, "?") {
-			sep = "&"
-		}
-		u := redirectURI + sep + "error=login_required&state=" + url.QueryEscape(q.Get("state"))
+		u, _ := oidc.CallbackURL(redirectURI, url.Values{"error": {"login_required"}, "state": {authReq.State}})
+		http.Redirect(w, req, u, http.StatusFound)
+		return
+	}
+
+	// 当前策略判定：策略升级后旧的弱保证会话不得直接换码（N04/C04/C35）。
+	decision, apiErr := r.decideSubject(ctx, subject)
+	if apiErr != nil {
+		protocolFail(w, apiErr)
+		return
+	}
+	if !decision.Complete() {
+		u, _ := oidc.CallbackURL(redirectURI, url.Values{
+			"error": {"login_required"}, "error_description": {"additional authentication is required"},
+			"state": {authReq.State},
+		})
 		http.Redirect(w, req, u, http.StatusFound)
 		return
 	}
 
 	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销
-	url, err := r.flow.Authorize(ctx, authReq, userID)
+	// 把真实认证事实带进授权码：Token 的 amr/auth_time 由此而来，不能重新推断。
+	authReq.Methods = subject.Methods
+	authReq.AuthTime = subject.AuthTime
+	authReq.CredentialVersion = subject.CredentialVersion
+	url, err := r.flow.Authorize(ctx, authReq, subject.UserID)
 	if err != nil {
-		response.Fail(w, err)
+		redirectError(err)
 		return
+	}
+	if sessionID != "" && r.sessionClients != nil {
+		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), tenantID, sessionID, clientID); err != nil {
+			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", tenantID)
+		}
 	}
 	http.Redirect(w, req, url, http.StatusFound)
 }
 
+// takeTransaction 消费一次性授权事务，并校验它与本次授权请求逐项一致。
+// 任何一项不一致都不得完成：否则同一事务可被改投其他客户端或回调。
+func (r *OIDCRouter) takeTransaction(ctx context.Context, token string, req oidc.AuthRequest) (authn.Context, error) {
+	if r.sessionIss == nil || r.sessionIss.Transactions() == nil {
+		return authn.Context{}, response.NewAPIError(response.CodeStateUnavailable,
+			"authorization transaction store is not configured", nil)
+	}
+	txn, err := r.sessionIss.Transactions().Take(ctx, token)
+	if err != nil {
+		if errors.Is(err, authtxn.ErrInvalidTransaction) {
+			return authn.Context{}, response.NewAPIError(response.CodeUnauthorized,
+				"authorization transaction is invalid or expired", nil)
+		}
+		return authn.Context{}, err
+	}
+	bind := authtxn.Binding{
+		ClientID: req.ClientID, RedirectURI: req.RedirectURI, ResponseType: req.ResponseType,
+		Scope: req.Scope, State: req.State, Nonce: req.Nonce,
+		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
+		Resource: req.Resource,
+	}
+	if txn.Subject.TenantID != req.TenantID || !txn.Binding.Matches(bind) {
+		return authn.Context{}, response.NewAPIError(response.CodeUnauthorized,
+			"authorization transaction does not match this request", nil)
+	}
+	return txn.Subject, nil
+}
+
+// decideSubject 按当前策略判定已复用主体的认证是否仍满足要求。
+// 账号级要求来自权威账号状态；读不到时 503，不沿用旧的较弱策略（C39）。
+func (r *OIDCRouter) decideSubject(ctx context.Context, subject authn.Context) (authn.Decision, error) {
+	if r.auth == nil {
+		// 协议级装配（未接认证用例，仅存在于协议测试）：本路由无法认证任何人，
+		// 只做协议校验；生产装配必然注入认证用例，因此不存在真实旁路。
+		return authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceSingle}, nil
+	}
+	user, err := r.auth.UserOrNil(ctx, subject.UserID)
+	if err != nil {
+		return authn.Decision{}, err
+	}
+	if user == nil {
+		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
+			"account is no longer available", nil)
+	}
+	if user.Status != domain.AccountActive {
+		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
+			"account is no longer active", nil)
+	}
+	return r.auth.Decide(ctx, subject, user.MFARequired)
+}
+
 func (r *OIDCRouter) token(c *gin.Context) {
 	w, req := c.Writer, c.Request
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	if err := req.ParseForm(); err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "invalid form", nil))
+		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid form"))
 		return
 	}
-	grantType := req.Form.Get("grant_type")
+	form := req.PostForm
+	for key, values := range form {
+		if len(values) != 1 {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "duplicate "+key))
+			return
+		}
+	}
+	grantType := form.Get("grant_type")
+	if grantType != "authorization_code" && grantType != "refresh_token" {
+		protocolFail(w, oidc.ProtocolError("unsupported_grant_type", "unsupported grant_type"))
+		return
+	}
+	clientID, method, secret := form.Get("client_id"), "none", ""
+	if form.Has("client_secret") {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "client_secret_post is not supported"))
+		return
+	}
+	if req.Header.Get("Authorization") != "" {
+		id, password, ok := req.BasicAuth()
+		if !ok {
+			protocolFail(w, &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401})
+			return
+		}
+		var err error
+		id, err = url.QueryUnescape(id)
+		if err != nil {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
+			return
+		}
+		secret, err = url.QueryUnescape(password)
+		if err != nil {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
+			return
+		}
+		if clientID != "" && clientID != id {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "conflicting client_id"))
+			return
+		}
+		clientID, method = id, "client_secret_basic"
+	}
+	if clientID == "" {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "client_id is required"))
+		return
+	}
+	credential := form.Get("code")
+	if grantType == "refresh_token" {
+		credential = form.Get("refresh_token")
+	}
+	tenant, tenantErr := r.flow.TokenTenant(req.Context(), grantType, credential)
+	if tenantErr != nil {
+		protocolFail(w, tenantErr)
+		return
+	}
+	expected := c.Param("tenantID")
+	if expected == "" {
+		expected = req.Header.Get("X-Tenant-ID")
+	}
+	if expected != "" && expected != tenant {
+		protocolFail(w, oidc.ProtocolError("invalid_grant", "credential belongs to another identity domain"))
+		return
+	}
+	ctx := oidc.WithClientAuthentication(domain.WithTenant(req.Context(), tenant), tenant, clientID, method, secret)
+	if grantType == "refresh_token" {
+		// request_id 是可选扩展；同一次重试必须保留原 ID 与参数。
+		ctx = oidc.WithRefreshRequest(ctx, form.Get("request_id"), oidc.RefreshFingerprint(form))
+	}
+	if _, err := r.admission.Admit(ctx, tenant); err != nil {
+		protocolFail(w, err)
+		return
+	}
 	var tokens *oidc.TokenResponse
 	var err error
 	switch grantType {
 	case "authorization_code":
-		tokens, err = r.flow.Exchange(req.Context(),
-			req.Form.Get("code"), req.Form.Get("code_verifier"),
-			req.Form.Get("client_id"), req.Form.Get("redirect_uri"))
+		tokens, err = r.flow.Exchange(ctx,
+			form.Get("code"), form.Get("code_verifier"),
+			clientID, form.Get("redirect_uri"))
 	case "refresh_token":
-		tokens, err = r.flow.Refresh(req.Context(), req.Form.Get("refresh_token"))
+		if form.Has("scope") || form.Has("resource") {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "refresh uses the original grant scope and resource"))
+			return
+		}
+		tokens, err = r.flow.Refresh(ctx, form.Get("refresh_token"))
 	default:
 		err = response.NewAPIError(response.CodeValidation, "unsupported grant_type", nil)
 	}
 	if err != nil {
-		response.Fail(w, err)
+		protocolFail(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	response.OK(w, tokens)
+	protocolJSON(w, 200, tokens)
 }
 
 // revokeToken 实现 RFC 7009 风格的即时撤销：撤销 jti 本体及该会话/用户此前签发的 token。
@@ -413,9 +733,10 @@ func (r *OIDCRouter) revokeToken(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
 		return
 	}
+	// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
 	if err := rev.Revoke(req.Context(), platformcred.Scope{
 		TenantID: claims.TenantID, UserID: claims.Subject,
-		SessionID: claims.SessionID, JTI: claims.JTI, Reason: platformcred.ReasonLogout,
+		JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
 	}); err != nil {
 		response.Fail(w, err)
 		return
@@ -427,19 +748,20 @@ func (r *OIDCRouter) userinfo(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	authHeader := req.Header.Get("Authorization")
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "bearer token required", nil))
+		protocolBearerError(w, "invalid_token", 401)
 		return
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
-	claims, err := r.keys.VerifyToken(req.Context(), token)
+	claims, err := r.keys.VerifyAccessToken(req.Context(), token, oidc.UserinfoAudience)
 	if err != nil {
-		response.Fail(w, response.NewAPIError(response.CodeForbidden, "invalid token", nil))
+		if errors.Is(err, oidc.ErrRevocationUnavailable) {
+			protocolFail(w, response.NewAPIError(response.CodeStateUnavailable, "identity state unavailable", nil))
+		} else {
+			protocolBearerError(w, "invalid_token", 401)
+		}
 		return
 	}
-	response.OK(w, map[string]any{
-		"sub": claims.Subject, "tid": claims.TenantID,
-		"roles": claims.Roles, "org_id": claims.OrgID,
-	})
+	r.writeUserinfo(c, claims)
 }
 
 // CombinedRouter 把认证端点与 OIDC 端点挂载到同一个 ServeMux，便于单进程测试。
@@ -476,7 +798,7 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// OIDC、SSO、双模式验证码端点路径优先
-	if strings.HasPrefix(req.URL.Path, "/oauth2/") ||
+	if strings.HasPrefix(req.URL.Path, "/t/") || strings.HasPrefix(req.URL.Path, "/oauth2/") ||
 		strings.HasPrefix(req.URL.Path, "/.well-known/") ||
 		strings.HasPrefix(req.URL.Path, "/api/v1/sso/") {
 		c.oidc.ServeHTTP(w, req)

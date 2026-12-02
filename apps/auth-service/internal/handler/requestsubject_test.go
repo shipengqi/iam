@@ -45,7 +45,7 @@ func newSubjectFixture(t *testing.T) (*handler.SubjectResolver, *sso.MemoryStore
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	token, err := km.Sign(oidc.TokenClaims{
+	token, err := km.Sign(oidc.TokenClaims{Audience: oidc.UserinfoAudience,
 		Subject: "u1", TenantID: "t_1", SessionID: sess.ID, IssuedAt: time.Now().Unix(),
 	}, 15*time.Minute)
 	if err != nil {
@@ -108,7 +108,7 @@ func TestSubjectSessionOrBearerRejectsForgedUserHeader(t *testing.T) {
 func TestSubjectSessionOrBearerRejectsTenantMismatch(t *testing.T) {
 	km := oidc.NewKeyManager("https://auth.example.com")
 	km.GenerateKey()
-	token, _ := km.Sign(oidc.TokenClaims{
+	token, _ := km.Sign(oidc.TokenClaims{Audience: oidc.UserinfoAudience,
 		Subject: "u1", TenantID: "t_other", IssuedAt: time.Now().Unix(),
 	}, 15*time.Minute)
 	r := handler.NewSubjectResolver(nil, km)
@@ -134,7 +134,7 @@ type revocationUnavailableVerifier struct{ calls int }
 
 func (v *revocationUnavailableVerifier) VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error) {
 	v.calls++
-	return oidc.TokenClaims{}, fmt.Errorf("%w: redis read timeout", oidc.ErrRevocationUnavailable)
+	return oidc.TokenClaims{Audience: oidc.UserinfoAudience}, fmt.Errorf("%w: redis read timeout", oidc.ErrRevocationUnavailable)
 }
 
 // countingSessionStore 统计会话读取次数，用于断言失败路径没有触发额外下游查询。

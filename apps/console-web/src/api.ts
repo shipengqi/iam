@@ -3,8 +3,9 @@
 // 未登录时页面使用演示数据。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { Org, User, Provider, ScimToken, Role, Permission, RoleBinding } from "./data";
+import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
+import { consoleRuntimeConfig } from "./runtime-config.ts";
 
 type Json = Record<string, unknown>;
 
@@ -30,7 +31,7 @@ export function readConnection(): Connection {
     // token 唯一来源是 OIDC 会话（auth-service 签发），不再支持手工 Token。
     token: accessToken(),
     tenant: stored(TENANT_KEY) || oidcConfig().tenant,
-    base: stored(BASE_KEY) || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
+    base: stored(BASE_KEY) || consoleRuntimeConfig().adminBase || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
   };
 }
 
@@ -114,7 +115,8 @@ function userView(raw: Json): User {
     id: text(raw.id),
     name: text(raw.display_name) || text(raw.username, "未命名用户"),
     username: text(raw.username),
-    status: text(raw.status) === "disabled" ? "disabled" : "active",
+    // 后端账号状态是 active/suspended；UI 统一展示 disabled，读回不能把 suspended 误判为 active。
+    status: text(raw.status) === "suspended" || text(raw.status) === "disabled" ? "disabled" : "active",
     orgIds: list(raw.orgs).map((item) => text(item.id)).filter(Boolean),
     phone: text(raw.phone),
     email: text(raw.email),
@@ -189,6 +191,18 @@ export interface OverviewMetrics {
   topActions: { action: string; count: number }[];
 }
 
+function appView(raw: Json): AppItem {
+  const redirects = Array.isArray(raw.redirect_uris) ? raw.redirect_uris : [];
+  return {
+    id: text(raw.id),
+    name: text(raw.name, "未命名应用"),
+    protocol: text(raw.client_type) === "confidential" ? "OIDC" : "OIDC",
+    clientId: text(raw.client_id),
+    callback: redirects.length ? text(redirects[0]) : "",
+    status: text(raw.status) === "disabled" ? "disabled" : "active",
+  };
+}
+
 export const api = {
   async loadOrgs(): Promise<Org[]> {
     const data = await request<Json[] | { items?: Json[] }>("/api/v1/orgs?offset=0&limit=200");
@@ -233,9 +247,8 @@ export const api = {
       return {
         id: roleID,
         name: text(raw.name, text(raw.code, "未命名角色")),
-        // 后端 Role 无 scope/dataScope 字段（那是 console 的展示抽象）：
-        // org_id 非空即组织级角色；否则租户级。
-        scope: text(raw.org_id) ? "组织级" : "租户级",
+        // Definition ownership does not determine permission scope.
+        scope: raw.scope_type === "tenant" ? "租户级" : "组织级",
         members: new Set(roleBindings.map((b) => b.userId)).size,
         permissions: [], // 由 role-permissions 端点填充
         dataScope: "ALL", // 后端无此字段，默认 ALL，不伪造继承语义
@@ -317,6 +330,10 @@ export const api = {
     });
   },
 
+  logoutAll(id: string) {
+    return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/logout-all`, { method: "POST" });
+  },
+
   // 管理端重置：不验旧密码，与自助改密 /password 是两条独立端点。
   resetUserPassword(id: string, newPassword: string) {
     return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/reset-password`, {
@@ -356,6 +373,7 @@ export const api = {
         code: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
         name: input.name,
         description: input.scope,
+        scope_type: input.scope === "租户级" ? "tenant" : "organization",
       }),
     });
   },
@@ -416,5 +434,53 @@ export const api = {
 
   revokeScimToken(id: string) {
     return request<Json>(`/api/v1/scim-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  createIdentityMapping(input: {
+    userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean;
+  }) {
+    return request<Json>("/api/v1/identity-mappings", {
+      method: "POST",
+      body: JSON.stringify({
+        user_id: input.userId,
+        provider_key: input.providerKey,
+        subject: input.subject,
+        ...(input.email ? { email: input.email } : {}),
+        ...(input.emailVerified === undefined ? {} : { email_verified: input.emailVerified }),
+      }),
+    });
+  },
+
+  async loadApps(): Promise<AppItem[]> {
+    const raw = await request<Json[]>("/api/v1/apps");
+    return (Array.isArray(raw) ? raw : []).map(appView);
+  },
+
+  createApp(input: {
+    name: string; clientID: string; clientType?: string; tokenEndpointAuthMethod?: string;
+    redirectURIs: string[]; status?: string;
+  }): Promise<{ app: Json; client_secret?: string }> {
+    return request<{ app: Json; client_secret?: string }>("/api/v1/apps", {
+      method: "POST",
+      body: JSON.stringify({
+        name: input.name,
+        client_id: input.clientID,
+        ...(input.clientType ? { client_type: input.clientType } : {}),
+        ...(input.tokenEndpointAuthMethod ? { token_endpoint_auth_method: input.tokenEndpointAuthMethod } : {}),
+        redirect_uris: input.redirectURIs,
+        ...(input.status ? { status: input.status } : {}),
+      }),
+    });
+  },
+
+  updateApp(id: string, patch: { status?: string; name?: string }): Promise<Json> {
+    return request<Json>(`/api/v1/apps/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteApp(id: string) {
+    return request<Json>(`/api/v1/apps/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
 };

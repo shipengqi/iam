@@ -21,10 +21,10 @@ type abacTestStore struct {
 }
 
 func (s *abacTestStore) LoadPolicies(context.Context, string) ([]rbac.Policy, error) {
-	return nil, nil
+	return []rbac.Policy{{TenantID: "t_abac", Role: "policy-manager", Resource: "/api/v1/abac-policies", Action: "*"}, {TenantID: "t_abac", Role: "policy-manager", Resource: "/api/v1/abac-policies/:id", Action: "*"}}, nil
 }
 func (s *abacTestStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
-	return nil, nil
+	return []rbac.RoleBinding{{TenantID: "t_abac", Subject: "u1", Role: "policy-manager"}}, nil
 }
 
 func abacRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {

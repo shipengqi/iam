@@ -1,0 +1,233 @@
+// Package uow commits domain changes, authoritative policy versions, durable
+// event facts and optional operation results in the same primary DB transaction.
+package uow
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var ErrOperationConflict = errors.New("uow: operation ID reused with different input")
+
+type Request struct {
+	Action   string
+	Affected []string
+	// OperationID is scoped to the trusted actor, identity domain, target tenant
+	// and action. Input must describe the complete intent, excluding secrets.
+	OperationID string
+	Input       json.RawMessage
+	Policy      bool
+}
+type Result struct {
+	Value    json.RawMessage
+	Replayed bool
+	Version  int64
+}
+type Operation struct {
+	ID               string `gorm:"primaryKey"`
+	TenantID         string
+	IdentityTenantID string
+	ActorID          string
+	Action           string
+	InputHash        string
+	ResultJSON       string
+	PolicyVersion    int64
+	CreatedAt        time.Time
+}
+
+func (Operation) TableName() string { return "operation_records" }
+
+// Outbox is the durable envelope and minimal audit fact. Delivery state belongs
+// to the worker relay (F1); a broker outage never turns a committed write into
+// an ambiguous synchronous publishing error.
+type Outbox struct {
+	ID          string `gorm:"primaryKey"`
+	TenantID    string
+	Topic       string
+	EventJSON   string
+	CreatedAt   time.Time
+	AvailableAt time.Time
+	LeaseOwner  *string
+	LeaseUntil  *time.Time
+	Attempts    int
+	PublishedAt *time.Time
+	LastError   *string
+}
+
+func (Outbox) TableName() string { return "outbox_events" }
+
+type Store struct{ db *db.Store }
+
+func New(store *db.Store) *Store { return &Store{store} }
+func newID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// Execute serializes each tenant's mutations on the authority row. Repeated
+// committed operations return the saved result without running fn or bumping
+// a credential/policy version again. Rolled back operations leave no receipt.
+// Current authorization must be checked before calling Execute, including replay.
+func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Context) (json.RawMessage, error)) (Result, error) {
+	var result Result
+	tid, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return result, err
+	}
+	if tid == "" || req.Action == "" {
+		return result, db.ErrTenantContextMissing
+	}
+	actor, _ := domain.UserIDFromContext(ctx)
+	identity, _ := domain.IdentityTenantIDFromContext(ctx)
+	if identity == "" {
+		identity = tid
+	}
+	if req.OperationID != "" && (actor == "" || !json.Valid(req.Input)) {
+		return result, ErrOperationConflict
+	}
+	err = s.db.Within(ctx, nil, func(txctx context.Context) error {
+		spec, _ := db.System("unit of work authority, operation receipt and outbox")
+		q, err := s.db.Query(txctx, spec)
+		if err != nil {
+			return err
+		}
+		var tenant domain.Tenant
+		if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ? AND deleted_at IS NULL", tid).Error; err != nil {
+			return err
+		}
+		var key, hash string
+		if req.OperationID != "" {
+			keyBytes, _ := json.Marshal([]string{identity, actor, tid, req.Action, req.OperationID})
+			h := sha256.Sum256(keyBytes)
+			key = hex.EncodeToString(h[:])
+			var canonical any
+			decoder := json.NewDecoder(bytes.NewReader(req.Input))
+			decoder.UseNumber()
+			if err := decoder.Decode(&canonical); err != nil {
+				return err
+			}
+			canonicalBytes, _ := json.Marshal(canonical)
+			h = sha256.Sum256(canonicalBytes)
+			hash = hex.EncodeToString(h[:])
+			var old Operation
+			err := q.First(&old, "id = ?", key).Error
+			if err == nil {
+				if old.InputHash != hash {
+					return ErrOperationConflict
+				}
+				result = Result{Value: json.RawMessage(old.ResultJSON), Replayed: true, Version: old.PolicyVersion}
+				return nil
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		policy := req.Policy
+		txctx = context.WithValue(txctx, policyKey{}, &policy)
+		value, err := fn(txctx)
+		if err != nil {
+			return err
+		}
+		if len(value) == 0 {
+			value = json.RawMessage("null")
+		}
+		if !json.Valid(value) {
+			return errors.New("uow: invalid operation result")
+		}
+		version := tenant.PolicyVersion
+		if policy {
+			if err := q.Unscoped().Model(&domain.Tenant{}).Where("id = ?", tid).UpdateColumn("policy_version", gorm.Expr("policy_version + 1")).Error; err != nil {
+				return err
+			}
+		}
+		if err := q.Unscoped().Model(&domain.Tenant{}).Where("id = ?", tid).Select("policy_version").Scan(&version).Error; err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		payload, err := json.Marshal(struct {
+			mq.PolicyChangedPayload
+			Action           string `json:"action"`
+			ActorID          string `json:"actor_id,omitempty"`
+			IdentityTenantID string `json:"identity_tenant_id"`
+			OperationID      string `json:"operation_id,omitempty"`
+			Outcome          string `json:"outcome"`
+		}{mq.PolicyChangedPayload{TenantID: tid, Version: version, Affected: req.Affected, Reload: policy}, req.Action, actor, identity, key, "committed"})
+		if err != nil {
+			return err
+		}
+		eventType, topic := "domain.changed", "audit"
+		if policy {
+			eventType, topic = mq.EventPolicyChanged, "policy"
+		}
+		event, err := json.Marshal(mq.Event{ID: id, Type: eventType, TenantID: tid, Payload: payload, OccurredAt: now})
+		if err != nil {
+			return err
+		}
+		if err := q.Create(&Outbox{ID: id, TenantID: tid, Topic: topic, EventJSON: string(event), CreatedAt: now, AvailableAt: now}).Error; err != nil {
+			return err
+		}
+		if key != "" {
+			if err := q.Create(&Operation{ID: key, TenantID: tid, IdentityTenantID: identity, ActorID: actor, Action: req.Action, InputHash: hash, ResultJSON: string(value), PolicyVersion: version, CreatedAt: now}).Error; err != nil {
+				return err
+			}
+		}
+		result = Result{Value: value, Version: version}
+		return nil
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
+
+// Change is for single durable mutations without a recoverable response. A
+// compound business operation uses Execute around all its repository calls.
+func (s *Store) Change(ctx context.Context, action string, affected []string, fn func(context.Context) error) error {
+	_, err := s.Execute(ctx, Request{Action: action, Affected: affected, Policy: true}, func(txctx context.Context) (json.RawMessage, error) { return nil, fn(txctx) })
+	return err
+}
+
+// Record commits an event without changing the policy version.
+func (s *Store) Record(ctx context.Context, action string, affected []string, fn func(context.Context) error) error {
+	_, err := s.Execute(ctx, Request{Action: action, Affected: affected}, func(txctx context.Context) (json.RawMessage, error) { return nil, fn(txctx) })
+	return err
+}
+
+type policyKey struct{}
+
+// ChangeWhen decides whether authorization changed from locked persisted state.
+func (s *Store) ChangeWhen(ctx context.Context, action string, affected []string, fn func(context.Context) (bool, error)) (int64, error) {
+	result, err := s.Execute(ctx, Request{Action: action, Affected: affected}, func(txctx context.Context) (json.RawMessage, error) {
+		changed, err := fn(txctx)
+		*txctx.Value(policyKey{}).(*bool) = changed
+		return nil, err
+	})
+	return result.Version, err
+}
+
+type operationKey struct{}
+
+// WithOperationID attaches a caller's retry key; it conveys no authority.
+func WithOperationID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, operationKey{}, id)
+}
+func OperationID(ctx context.Context) string { id, _ := ctx.Value(operationKey{}).(string); return id }

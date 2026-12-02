@@ -29,6 +29,7 @@ export interface AdminWriteActions {
   saveProvider: (key: string, patch: Partial<Provider>) => void;
   removeProvider: (key: string) => void;
   testProvider: (key: string) => void;
+  prebindIdentity: (input: { userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean }) => void;
   addScimToken: (name: string) => void;
   removeScimToken: (id: string) => void;
   addWebhook: (input: Omit<Webhook, "id">) => void;
@@ -59,7 +60,7 @@ export const ACTION_META: Record<WriteIntent, ActionMeta> = {
   USER_STATUS: { label: "更新账号状态", localOnly: false, refresh: "server" },
   USER_DELETE: { label: "删除用户", localOnly: false, refresh: "server" },
   USER_PASSWORD_RESET: { label: "重置密码", localOnly: false, refresh: "server" },
-  USER_FORCE_LOGOUT: { label: "强制下线", localOnly: true, refresh: "none" },
+  USER_FORCE_LOGOUT: { label: "强制下线", localOnly: false, refresh: "server" },
   USER_ORGS_UPDATE: { label: "更新组织归属", localOnly: false, refresh: "server" },
   ROLE_CREATE: { label: "创建角色", localOnly: false, refresh: "server" },
   ROLE_PERMISSIONS_SAVE: { label: "保存权限", localOnly: false, refresh: "server" },
@@ -72,14 +73,15 @@ export const ACTION_META: Record<WriteIntent, ActionMeta> = {
   IDP_SAVE: { label: "保存配置", localOnly: false, refresh: "server" },
   IDP_DELETE: { label: "删除身份来源", localOnly: false, refresh: "server" },
   IDP_TEST: { label: "测试连接", localOnly: true, refresh: "none" },
+  IDENTITY_MAPPING_PREBIND: { label: "预置外部身份", localOnly: false, refresh: "server" },
   SCIM_TOKEN_CREATE: { label: "创建 Token", localOnly: false, refresh: "server" },
   SCIM_TOKEN_REVOKE: { label: "吊销 Token", localOnly: false, refresh: "server" },
   WEBHOOK_CREATE: { label: "添加 Webhook", localOnly: true, refresh: "none" },
   WEBHOOK_TOGGLE: { label: "更新 Webhook", localOnly: true, refresh: "none" },
   WEBHOOK_DELETE: { label: "删除 Webhook", localOnly: true, refresh: "none" },
-  APP_CREATE: { label: "注册应用", localOnly: true, refresh: "none" },
-  APP_TOGGLE: { label: "更新应用", localOnly: true, refresh: "none" },
-  APP_DELETE: { label: "删除应用", localOnly: true, refresh: "none" },
+  APP_CREATE: { label: "注册应用", localOnly: false, refresh: "server" },
+  APP_TOGGLE: { label: "更新应用", localOnly: false, refresh: "server" },
+  APP_DELETE: { label: "删除应用", localOnly: false, refresh: "server" },
   BRANDING_SAVE: { label: "保存草稿", localOnly: true, refresh: "none" },
   BRANDING_PUBLISH: { label: "发布品牌", localOnly: true, refresh: "none" },
   POLICY_SAVE: { label: "保存策略", localOnly: true, refresh: "none" },
@@ -171,6 +173,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       // 本地适配器不会发起任何网络连接，文案不能声称已发送。
       gapMessage: "演示模式：未发起真实连接测试",
     }),
+    prebindIdentity: (input) => run("IDENTITY_MAPPING_PREBIND", input),
     addScimToken: (name) => run("SCIM_TOKEN_CREATE", { name }, {
       // demo/local-gap 不会调用此提取器；只有 live 返回值才可能含明文。
       onCredential: (value) => {
@@ -188,7 +191,15 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       run("WEBHOOK_TOGGLE", { id, status });
     },
     removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
-    addApp: (input) => run("APP_CREATE", input),
+    addApp: (input) => run("APP_CREATE", input, {
+      // confidential 客户端 secret 只在创建响应里出现一次；demo/local-gap 不展示。
+      onCredential: (value) => {
+        if (!value || typeof value !== "object" || !("client_secret" in value)) return null;
+        const plain = (value as { client_secret?: unknown }).client_secret;
+        if (typeof plain !== "string" || !plain) return null;
+        return { label: "应用 Client Secret", value: plain, hint: "仅本次展示，请立即交给应用开发者" };
+      },
+    }),
     toggleApp: (id) => {
       const app = data.apps.find((item) => item.id === id);
       const status: Status = app?.status === "active" ? "disabled" : "active";

@@ -1,0 +1,55 @@
+{
+  "commit": "3a67f5d",
+  "date": "2026-11-29",
+  "go": {
+    "unit_and_existing_tests_pass_records": 750,
+    "skipped_records": 55,
+    "build": "passed",
+    "vet": "passed"
+  },
+  "frontend": {
+    "unit_pass": 95,
+    "typecheck": "passed",
+    "build": "passed",
+    "pages_mock_e2e_pass": 68
+  },
+  "pg_redis_targeted": {
+    "latest_pass_records": 43,
+    "skipped_records": 4,
+    "skipped_reasons": [
+      "2 policy tests require preexisting t_rbac or bootstrap-specific fixtures",
+      "RabbitMQ unavailable",
+      "Kafka unavailable"
+    ],
+    "initial_missing_fixture_fail_records": 6,
+    "after_t_test_fixture_rerun_pass_records": 9
+  },
+  "review_probes_against_original_source": {
+    "tests": 4,
+    "failed": 4,
+    "names": [
+      "TestReviewProductionWarmup",
+      "TestReviewColdGRPCAuthorize",
+      "TestReviewUnverifiedEmailMustNotLinkAdmin",
+      "TestReviewGoSDKAgainstIAM"
+    ]
+  },
+  "diagnostic_build": {
+    "overlay_only": "Snapshot forwards a tenant context to its four checker operations; original repo production files unchanged",
+    "purpose": "probe downstream behavior after original startup blocker"
+  },
+  "helm": {
+    "version": "3.19.1",
+    "lint": "passed",
+    "private_template": "rendered",
+    "cluster_deployment": "not tested"
+  },
+  "not_tested": [
+    "MySQL",
+    "RabbitMQ",
+    "Kafka",
+    "Kubernetes deployment",
+    "live external IdPs",
+    "real WebAuthn authenticator"
+  ]
+}

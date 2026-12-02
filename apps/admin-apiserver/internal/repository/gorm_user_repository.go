@@ -2,10 +2,16 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type GormUserRepository struct{ store *db.Store }
@@ -22,11 +28,78 @@ func (r *GormUserRepository) Create(ctx context.Context, u *domain.User) error {
 	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
 		return err
 	}
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
+	return uow.New(r.store).Record(ctx, "gorm_user_repository.Create", []string{u.ID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		return duplicateError(s.Create(u).Error)
+	})
+}
+
+// CreateWithOrgs 是 E1 建号+分配的唯一提交边界：账号、组织校验、成员行、
+// 权威版本与 outbox 在同一主库事务内完成；失败回滚，不留半成品账号。
+func (r *GormUserRepository) CreateWithOrgs(ctx context.Context, u *domain.User,
+	bindings []domain.UserOrg, input json.RawMessage) (*domain.User, error) {
+	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
+		return nil, err
 	}
-	return s.Create(u).Error
+	if len(input) == 0 {
+		input = json.RawMessage("{}")
+	}
+	affected := []string{u.ID}
+	for _, b := range bindings {
+		affected = append(affected, b.OrgID)
+	}
+	result, err := uow.New(r.store).Execute(ctx, uow.Request{
+		Action:      "user.create_with_orgs",
+		Affected:    affected,
+		OperationID: uow.OperationID(ctx),
+		Input:       input,
+	}, func(txctx context.Context) (json.RawMessage, error) {
+		s, err := r.scoped(txctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := duplicateError(s.Create(u).Error); err != nil {
+			return nil, err
+		}
+		if len(bindings) > 0 {
+			// 组织存在性与生命周期在事务内复核；嵌套 UoW 走同一事务的 savepoint，
+			// 不允许「先建号、后 404」的分离状态。
+			if err := membership.New(r.store).Replace(txctx, u.ID, bindings); err != nil {
+				return nil, err
+			}
+		}
+		stored, err := r.GetByID(txctx, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		// domain.User 的 version/credential_version 是 json:"-"；收据只存 ID，
+		// 完整实体在提交后从权威库重读，避免 SCIM ETag 拿到零值。
+		*u = *stored
+		return json.Marshal(struct {
+			ID string `json:"id"`
+		}{u.ID})
+	})
+	if err != nil {
+		return nil, err
+	}
+	var receipt struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(result.Value, &receipt); err != nil || receipt.ID == "" {
+		if err == nil {
+			err = errors.New("user.create_with_orgs: empty operation receipt")
+		}
+		return nil, err
+	}
+	stored, err := r.GetByID(ctx, receipt.ID)
+	if err != nil {
+		return nil, err
+	}
+	*u = *stored
+	return stored, nil
 }
 
 func (r *GormUserRepository) GetByID(ctx context.Context, id string) (*domain.User, error) {
@@ -89,15 +162,14 @@ func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset
 	}
 	var list []domain.User
 	err = s.Joins("JOIN user_orgs ON user_orgs.user_id = users.id AND user_orgs.tenant_id = users.tenant_id").
-		Where("user_orgs.org_id = ?", orgID).
+		Where("user_orgs.org_id = ? AND user_orgs.ended_at IS NULL", orgID).
 		Offset(offset).Limit(limit).Find(&list).Error
 	return list, err
 }
 
 // Update 只写本仓储拥有的可变列，并对 id/tenant_id/软删做显式限定。
 //
-// users 表没有 version 列（版本只存在于 scim_user_ext），因此这里无法做 CAS；
-// 取舍是：用字段级 Updates(map) 取代整体 Save，消除两类丢更新——
+// 字段级 Updates(map) 取代整体 Save，消除两类丢更新——
 //  1. Save 会按主键 upsert：主键不存在时凭空 INSERT 一条记录；
 //  2. Save 会把结构体里的 id / tenant_id / created_at 一并写回，stale 实体可改租户、
 //     重置创建时间，零值还覆盖真实数据。
@@ -110,58 +182,99 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
 		return err
 	}
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	res := s.Model(&domain.User{}).
-		Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
-		Updates(map[string]any{
-			"username":           u.Username,
-			"phone":              u.Phone,
-			"email":              u.Email,
-			"password_hash":      u.PasswordHash,
-			"display_name":       u.DisplayName,
-			"avatar_url":         u.AvatarURL,
-			"title":              u.Title,
-			"user_type":          u.UserType,
-			"preferred_language": u.PreferredLanguage,
-			"locale":             u.Locale,
-			"timezone":           u.Timezone,
-			"status":             u.Status,
-			"mfa_enabled":        u.MFAEnabled,
-			"failed_count":       u.FailedCount,
-			"locked_until":       u.LockedUntil,
-			"last_login_at":      u.LastLoginAt,
-			"updated_at":         u.UpdatedAt,
-			"version":            gorm.Expr("version + 1"),
-		})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		// 区分「行不存在」与「版本陈旧」——后者必须返回 409 让调用方重读重试。
-		// 注意 version + 1 永远改变行，所以 MySQL 的「值未变化返回 0」在这里不成立。
-		var count int64
-		if err := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", u.ID).Count(&count).Error; err != nil {
+	before := *u
+	err := uow.New(r.store).Record(ctx, "gorm_user_repository.Update", []string{u.ID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
 			return err
 		}
-		if count == 0 {
-			return ErrNotFound
+		var credentialVersion int64
+		err = s.Transaction(func(tx *gorm.DB) error {
+			var old domain.User
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&old, "id = ?", u.ID).Error; err != nil {
+				if isNotFound(err) {
+					return ErrNotFound
+				}
+				return err
+			}
+			if old.Version != u.Version {
+				return versionConflictError()
+			}
+			credentialVersion = old.CredentialVersion
+			if old.PasswordHash != u.PasswordHash || old.Phone != u.Phone || old.Email != u.Email || (old.Status == domain.AccountActive && u.Status == domain.AccountSuspended) {
+				credentialVersion++
+			}
+			res := tx.Model(&domain.User{}).
+				Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
+				Updates(map[string]any{
+					"username":           u.Username,
+					"phone":              u.Phone,
+					"email":              u.Email,
+					"password_hash":      u.PasswordHash,
+					"display_name":       u.DisplayName,
+					"avatar_url":         u.AvatarURL,
+					"title":              u.Title,
+					"user_type":          u.UserType,
+					"preferred_language": u.PreferredLanguage,
+					"locale":             u.Locale,
+					"timezone":           u.Timezone,
+					"status":             u.Status,
+					"mfa_enabled":        u.MFAEnabled,
+					"mfa_required":       u.MFARequired,
+					"credential_version": credentialVersion,
+					"failed_count":       u.FailedCount,
+					"locked_until":       u.LockedUntil,
+					"last_login_at":      u.LastLoginAt,
+					"updated_at":         u.UpdatedAt,
+					"version":            gorm.Expr("version + 1"),
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				// 区分「行不存在」与「版本陈旧」——后者必须返回 409 让调用方重读重试。
+				// 注意 version + 1 永远改变行，所以 MySQL 的「值未变化返回 0」在这里不成立。
+				var count int64
+				if err := tx.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", u.ID).Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					return ErrNotFound
+				}
+				return versionConflictError()
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		return versionConflictError()
+		u.Version++
+		u.CredentialVersion = credentialVersion
+		return nil
+
+	})
+	if err != nil {
+		*u = before
 	}
-	u.Version++
-	return nil
+	return err
 }
 
 func (r *GormUserRepository) Delete(ctx context.Context, id string) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	// 软删除：GORM 的 DeletedAt 字段自动转为 UPDATE deleted_at。
-	return s.Delete(&domain.User{}, "id = ?", id).Error
+	return uow.New(r.store).Record(ctx, "gorm_user_repository.Delete", []string{id}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		res := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", id).Updates(map[string]any{"deleted_at": time.Now().UTC(), "credential_version": gorm.Expr("credential_version + 1"), "version": gorm.Expr("version + 1")})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+
+	})
 }
 
 func (r *GormUserRepository) existsByField(ctx context.Context, field, value string) (bool, error) {
@@ -185,29 +298,18 @@ func (r *GormUserRepository) ExistsByUsername(ctx context.Context, username stri
 }
 
 func (r *GormUserRepository) SetOrgs(ctx context.Context, userID string, bindings []domain.UserOrg) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	return s.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ?", userID).Delete(&domain.UserOrg{}).Error; err != nil {
-			return err
-		}
-		if len(bindings) == 0 {
-			return nil
-		}
-		return tx.Create(&bindings).Error
-	})
+	return membership.New(r.store).Replace(ctx, userID, bindings)
 }
 
 func (r *GormUserRepository) GetOrgs(ctx context.Context, userID string) ([]domain.UserOrg, error) {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var list []domain.UserOrg
-	err = s.Where("user_id = ?", userID).Find(&list).Error
-	return list, err
+	return membership.New(r.store).List(ctx, userID, false)
+}
+
+func (r *GormUserRepository) SetMembershipStatus(ctx context.Context, userID, id, status string) error {
+	return membership.New(r.store).Transition(ctx, userID, id, status)
+}
+func (r *GormUserRepository) MembershipHistory(ctx context.Context, userID string) ([]domain.UserOrg, error) {
+	return membership.New(r.store).List(ctx, userID, true)
 }
 
 var _ UserRepository = (*GormUserRepository)(nil)

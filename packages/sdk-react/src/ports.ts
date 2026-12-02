@@ -12,6 +12,8 @@ export type AuthIntent =
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
   | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string }
   | { kind: "mfa"; code: string; recovery: boolean }
+  | { kind: "mfaEnroll" }
+  | { kind: "mfaConfirm"; code: string }
   | { kind: "passkeyLogin"; identifier: string }
   | { kind: "passkeyRegister" }
   | { kind: "passkeyRemove"; credentialID: string };
@@ -27,7 +29,7 @@ export interface CaptchaRef {
 /** 结果去向：module 在成功后执行，页面不再自己跳转或刷新。 */
 export type Destination =
   | { type: "authorize" }
-  | { type: "screen"; screen: "sent" | "done" }
+  | { type: "screen"; screen: "sent" | "done" | "enroll" }
   | { type: "refresh-credentials" };
 
 /** needs_mfa 挑战态：pending challenge 由 module 持有，页面不接触。 */
@@ -35,6 +37,9 @@ export interface MfaChallenge {
   token: string;
   expiresAt?: number;
   origin: "login" | "ssoLogin";
+  /** login=验证已有因子；enroll=首登绑定或恢复码重绑。 */
+  purpose: "login" | "enroll";
+  availableFactors: string[];
 }
 
 export interface AuthFailure {
@@ -54,7 +59,13 @@ export interface WebAuthnCredentialView {
 }
 
 /** 成功态屏由 module 持有，页面只读；reset() 清屏。 */
-export type SuccessScreen = "sent" | "done" | null;
+export type SuccessScreen = "sent" | "done" | "enroll" | null;
+
+export interface MfaEnrollmentView {
+  secret: string;
+  provision_uri?: string;
+  recovery_codes?: string[];
+}
 
 export interface AuthState {
   busy: boolean;
@@ -62,6 +73,9 @@ export interface AuthState {
   challenge: MfaChallenge | null;
   credentials: WebAuthnCredentialView[];
   screen: SuccessScreen;
+  /** SSO 关闭时服务端返回的一次性授权 URL；存在则优先于本地 PKCE 生成。 */
+  authorizationURL: string | null;
+  enrollment: MfaEnrollmentView | null;
 }
 
 /**
@@ -69,7 +83,10 @@ export interface AuthState {
  * 协议已定稿：签发细节为 IAMError.details.mfa_token（相对秒数 expires_in 由服务端权威执行），
  * 验证入参为 verifyMfa(code, mfaToken)。归一化只在 SdkAuthOperations 完成，状态机只认此类型。
  */
-export type ChallengeOrVoid = void | { needsMfa: { token: string; expiresAt?: number } };
+export type ChallengeOrVoid = void | {
+  needsMfa?: { token: string; expiresAt?: number; purpose?: "login" | "enroll"; availableFactors?: string[] };
+  authorizationURL?: string;
+};
 
 /**
  * MFA 验证结果。TOTP 输错时后端会重签一个带 attempts 的新挑战：
@@ -90,6 +107,8 @@ export interface AuthOperations {
   resetPassword(token: string, password: string): Promise<void>;
   register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;
   verifyMfa(code: string, challengeToken?: string): Promise<MfaVerifyResult>;
+  mfaEnroll(challengeToken: string): Promise<MfaEnrollmentView>;
+  mfaConfirm(code: string, challengeToken: string): Promise<{ authorization_url?: string }>;
   authorizeURL(): Promise<string>;
   webAuthnLoginBegin(identifier: string): Promise<{ session_id: string; options: Record<string, unknown> }>;
   webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<void>;

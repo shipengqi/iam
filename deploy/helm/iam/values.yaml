@@ -17,11 +17,16 @@ config:
   appEnv: prod
   dbDriver: postgres
   redisAddr: "redis:6379"
+  # 需要密码/TLS 时设置 rediss:// 连接串；设置后优先于 redisAddr。
+  redisURL: ""
   mqDriver: rabbitmq
   rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
   kafkaBrokers: ""
+  kafkaTLS: "false"
+  kafkaSASLMechanism: ""
   authAddr: ":18080"
-  authGRPCAddr: ":18090"
+  # auth 监听地址与 admin 拨号目标必须分开；目标由 auth Service DNS 注入。
+  authGRPCListenAddr: ":18090"
   # gRPC TLS/mTLS：路径由挂载的 Secret/ConfigMap 提供，留空则内网明文。
   authGRPSTLSCertFile: ""
   authGRPSTLSKeyFile: ""
@@ -41,8 +46,25 @@ config:
   adminInstanceID: "iam-admin"
   adminAddr: ":18081"
   authIssuer: "https://auth.example.com"
+  externalScheme: "https"
+  pagesTenantID: "t-bootstrap"
+  pagesClientID: "console"
   consoleOrigin: "https://console.example.com"
-  cookieDomain: ""
+  # SSO Cookie 始终 host-only；没有 COOKIE_DOMAIN 这个生效变量。
+  # 显式 HTTPS 策略：生产域名一律 https；代理终止 TLS 也可改用 auto + trustedProxies。
+  cookieSecure: "true"
+  trustedProxies: ""
+  pagesBaseURL: "https://pages.example.com"
+  # CORS 白名单为空时不发送任何跨域头；必须按外部域名显式配置。
+  corsAllowedOrigins: ""
+  corsAllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
+  corsAllowHeaders: "Authorization,Content-Type,X-Tenant-ID,X-Org-ID,X-Resource-Owner,Idempotency-Key"
+  webauthnRPID: "auth.example.com"
+  webauthnRPOrigins: "https://auth.example.com"
+  resourceAudience: "iam-admin"
+  rateLimitLogin: "10"
+  rateLimitToken: "60"
+  policyReconcileSeconds: "300"
   smtpHost: ""
   smtpPort: "587"
   smtpFrom: "no-reply@iam.local"
@@ -55,6 +77,13 @@ secrets:
   create: true
   existingSecret: ""
   dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"
+  # 部署时必须覆盖为随机密钥；占位值不能用于生产。
+  # MFA：32 随机字节的标准 Base64（openssl rand -base64 32）。
+  mfaEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
+  # IdP 配置加密：同样使用 32 随机字节的标准 Base64。
+  idpEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
+  kafkaUsername: ""
+  kafkaPassword: ""
   smtpUser: ""
   smtpPassword: ""
   mysqlPassword: ""
@@ -116,6 +145,17 @@ pages:
     type: ClusterIP
     port: 80
 
+console:
+  enabled: true
+  replicas: 1
+  image:
+    repository: iam/console-web
+    tag: dev
+  resources: {}
+  service:
+    type: ClusterIP
+    port: 80
+
 ingress:
   enabled: false
   className: nginx
@@ -123,7 +163,9 @@ ingress:
   hosts:
     auth: auth.example.com
     admin: admin.example.com
-    pages: console.example.com
+    pages: pages.example.com
+    console: console.example.com
+  # 生产必须提供外部证书；空 tls 表示未启用外部 HTTPS，不能用于生产 profile。
   tls: []
 
 hpa:

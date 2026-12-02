@@ -33,10 +33,13 @@ function fakeClient(opts: {
 }) {
   const f = {
     calls: 0,
-    async refreshToken(_token: string) {
+    requestIDs: [] as (string | undefined)[],
+    error: opts.error,
+    async refreshToken(_token: string, requestID?: string) {
       f.calls++;
+      f.requestIDs.push(requestID);
       if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
-      if (opts.error) throw opts.error;
+      if (f.error) throw f.error;
       const t = opts.tokens?.() || { access_token: "at_new", refresh_token: "rt_new", expires_in: 900, id_token: "idt_new" };
       return t;
     },
@@ -59,7 +62,8 @@ test("临期 access token 主动刷新，写回轮换后的新 refresh token", a
   const session = new TokenSession(client as any, s);
   assert.equal(await session.accessToken(), "at_new");
   assert.equal(client.calls, 1);
-  assert.equal(s.writes, 1);
+  // 第一次写落 request_id（供响应丢失重试），第二次写轮换结果。
+  assert.equal(s.writes, 2);
   assert.equal(s.data()?.refreshToken, "rt_new", "rotated refresh token must be persisted");
   assert.equal(s.data()?.idToken, "idt_new");
 });
@@ -71,7 +75,7 @@ test("并发刷新单飞：10 个并发调用只轮换一次", async () => {
   const results = await Promise.all(Array.from({ length: 10 }, () => session.accessToken()));
   assert.ok(results.every((v) => v === "at_new"));
   assert.equal(client.calls, 1, "concurrent refresh must be deduplicated");
-  assert.equal(s.writes, 1);
+  assert.equal(s.writes, 2);
 });
 
 test("401 触发刷新并重试一次；二次 401 原样上抛", async () => {
@@ -125,4 +129,20 @@ test("refresh 响应缺新 refresh token → 判失效（防续用旧 token repl
   const session = new TokenSession(client as any, s);
   await assert.rejects(() => session.accessToken(), (e: any) => e.code === "UNAUTHORIZED");
   assert.equal(s.clears, 1);
+});
+
+test("C3: 网络失败后重试沿用同一 request_id，成功后清除", async () => {
+  const s = store(snap({ expiresAt: Date.now() - 1 }));
+  const client = fakeClient({ error: new IAMError("network", "STATE_UNAVAILABLE") });
+  const session = new TokenSession(client as any, s);
+  await assert.rejects(() => session.accessToken(), (e: any) => e.code === "STATE_UNAVAILABLE");
+  const pendingID = s.data()?.refreshRequestID;
+  assert.ok(pendingID, "request_id must be persisted before the call");
+
+  // 恢复后同一会话重试：必须带原 ID，服务端才能回取已提交结果。
+  client.error = undefined;
+  await session.refresh();
+  assert.equal(client.requestIDs[0], pendingID);
+  assert.equal(client.requestIDs[1], pendingID);
+  assert.equal(s.data()?.refreshRequestID, undefined, "request_id is scoped to one rotation");
 });

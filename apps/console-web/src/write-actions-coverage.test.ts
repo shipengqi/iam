@@ -37,6 +37,7 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "saveProvider", intent: "IDP_SAVE", invoke: (a) => a.saveProvider("k", { name: "n2" }) },
   { name: "removeProvider", intent: "IDP_DELETE", invoke: (a) => a.removeProvider("k") },
   { name: "testProvider", intent: "IDP_TEST", invoke: (a) => a.testProvider("k") },
+  { name: "prebindIdentity", intent: "IDENTITY_MAPPING_PREBIND", invoke: (a) => a.prebindIdentity({ userId: "u1", providerKey: "corp", subject: "s-1" }) },
   { name: "addScimToken", intent: "SCIM_TOKEN_CREATE", invoke: (a) => a.addScimToken("hr") },
   { name: "removeScimToken", intent: "SCIM_TOKEN_REVOKE", invoke: (a) => a.removeScimToken("t1") },
   { name: "addWebhook", intent: "WEBHOOK_CREATE", invoke: (a) => a.addWebhook({ name: "w", url: "https://x", events: [] } as never) },
@@ -52,8 +53,8 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
 ];
 
 test("TestAllActionsRouteToCorrectPort: 31 个 action 的 intent 与 localOnly 路由全覆盖", async () => {
-  assert.equal(CASES.length, 31, "必须与 31 个写 action 一一对应");
-  assert.equal(Object.keys(ACTION_META).length, 31, "ACTION_META 必须覆盖全部 intent");
+  assert.equal(CASES.length, 32, "必须与 32 个写 action 一一对应");
+  assert.equal(Object.keys(ACTION_META).length, 32, "ACTION_META 必须覆盖全部 intent");
 
   for (const tc of CASES) {
     const effects = createMemoryEffects(true);

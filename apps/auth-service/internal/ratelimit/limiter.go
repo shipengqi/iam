@@ -34,6 +34,8 @@ type Limiter struct {
 	rdb      *redis.Client
 	policies map[string]Policy
 	prefix   string
+	// noop 仅供不经过 HTTP 路由的单元测试使用；生产必须用 New 装配真实 Redis。
+	noop bool
 }
 
 func New(rdb *redis.Client, policies map[string]Policy) *Limiter {
@@ -43,13 +45,22 @@ func New(rdb *redis.Client, policies map[string]Policy) *Limiter {
 	return &Limiter{rdb: rdb, policies: policies, prefix: "iam:ratelimit:"}
 }
 
+// NewNoop 构造测试专用放行 limiter。它不能用于生产：生产入口必须传入 New 的实例，
+// 让限流中间件在路由注册前捕获到真实依赖。
+func NewNoop() *Limiter {
+	return &Limiter{policies: DefaultPolicies, prefix: "iam:ratelimit:", noop: true}
+}
+
 // Allow 检查指定 key 在窗口内是否还允许请求。
 func (l *Limiter) Allow(ctx context.Context, scope, identity string) (bool, error) {
+	if l == nil || l.noop {
+		return true, nil
+	}
 	policy, ok := l.policies[scope]
 	if !ok || policy.Limit <= 0 {
 		return true, nil
 	}
-	if l == nil || l.rdb == nil {
+	if l.rdb == nil {
 		return false, fmt.Errorf("ratelimit: redis not configured")
 	}
 	key := l.prefix + scope + ":" + identity
@@ -65,7 +76,7 @@ func (l *Limiter) Allow(ctx context.Context, scope, identity string) (bool, erro
 // Middleware 按 scope 对请求限流，identity 用客户端 IP（可由网关注入的 X-Forwarded-For 首段）。
 func (l *Limiter) Middleware(scope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if l == nil {
+		if l == nil || l.noop {
 			c.Next()
 			return
 		}

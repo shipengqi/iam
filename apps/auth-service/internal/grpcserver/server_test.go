@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -37,6 +40,9 @@ type fakeStates struct {
 	userActiveCalls  int
 	usersActiveCalls int
 	rolesCalls       int
+
+	gotCtxTenant    string
+	gotCtxTenantErr error
 }
 
 // calls 返回 fakeStates 被访问的总次数。
@@ -44,8 +50,9 @@ func (f *fakeStates) calls() int {
 	return f.userActiveCalls + f.usersActiveCalls + f.rolesCalls
 }
 
-func (f *fakeStates) UserActive(_ context.Context, _, userID string) (bool, error) {
+func (f *fakeStates) UserActive(ctx context.Context, _, userID string) (bool, error) {
 	f.userActiveCalls++
+	f.gotCtxTenant, f.gotCtxTenantErr = db.ResolveTenant(ctx)
 	if f.err != nil {
 		return false, f.err
 	}
@@ -85,10 +92,18 @@ func (f *fakeSessions) Get(_ context.Context, tenantID, sessionID string) (*sso.
 func newClient(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore,
 	states grpcserver.StateReader, admission tenantadmission.TenantAdmission,
 	revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
+	return newClientWithBumper(t, verifier, sessions, states, admission, &stubBumper{}, revocations...)
+}
+
+func newClientWithBumper(t *testing.T, verifier grpcserver.TokenVerifier, sessions grpcserver.SessionStore,
+	states grpcserver.StateReader, admission tenantadmission.TenantAdmission,
+	bumper credentialstate.Bumper, revocations ...oidc.RevocationStore) authpb.AuthServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, sessions, states, admission, revocations...))
+	server := grpcserver.NewServer(verifier, sessions, states, admission, revocations...)
+	server.SetCredentialBumper(bumper)
+	authpb.RegisterAuthServiceServer(srv, server)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
 
@@ -253,23 +268,30 @@ func TestValidateTokenMapsRevokedError(t *testing.T) {
 	}
 }
 
+type stubBumper struct{ calls []string }
+
+func (s *stubBumper) Bump(_ context.Context, tenantID, userID string) error {
+	s.calls = append(s.calls, tenantID+":"+userID)
+	return nil
+}
+
 func TestRevokeUserTokens(t *testing.T) {
 	store := oidc.NewMemoryRevocationStore()
-	client := newClient(t, fakeVerifier{}, nil, nil, admittedStub(1), store)
+	bumper := &stubBumper{}
+	client := newClientWithBumper(t, fakeVerifier{}, nil, nil, admittedStub(1), bumper, store)
 	ctx := context.Background()
 
 	resp, err := client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
 	if err != nil || !resp.GetRevoked() {
 		t.Fatalf("revoke response = %+v, err = %v", resp, err)
 	}
-	// 撤销时间点之前的 token 被拒绝，之后的 token 仍可用。
-	revoked, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1", IssuedAt: time.Now().Add(-time.Minute).Unix()})
-	if err != nil || !revoked {
-		t.Fatalf("old token revoked = %v, err = %v", revoked, err)
+	// 跨服务全局下线必须先递增权威代际，再写加速标记。
+	if !reflect.DeepEqual(bumper.calls, []string{"t1:u1"}) {
+		t.Fatalf("credential generation bumps = %v", bumper.calls)
 	}
-	revoked, err = store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1", IssuedAt: time.Now().Add(time.Minute).Unix()})
-	if err != nil || revoked {
-		t.Fatalf("future token revoked = %v, err = %v", revoked, err)
+	marker, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1"})
+	if err != nil || marker {
+		t.Fatalf("user marker is auxiliary only: marker=%v err=%v", marker, err)
 	}
 
 	_, err = client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1"})
@@ -299,6 +321,9 @@ func (failingRevocationStore) RevokeSession(context.Context, string, string, tim
 	return errors.New("redis down")
 }
 func (failingRevocationStore) RevokeUser(context.Context, string, string, time.Duration) error {
+	return errors.New("redis down")
+}
+func (failingRevocationStore) RevokeFamily(context.Context, string, string, time.Duration) error {
 	return errors.New("redis down")
 }
 
@@ -337,6 +362,23 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 	}
 }
 
+// TestGetSessionReportsRedisFailure 守护 N11：SSO Session 查询故障必须与
+// 「会话不存在」分开，返回 STATE_UNAVAILABLE 让客户端等待恢复而非重新登录。
+func TestGetSessionReportsRedisFailure(t *testing.T) {
+	sessions := &fakeSessions{err: errors.New("redis down")}
+	states := &fakeStates{active: map[string]bool{}}
+	client := newClient(t, fakeVerifier{}, sessions, states, admittedStub(1))
+
+	resp, err := client.GetSession(context.Background(),
+		&authpb.GetSessionRequest{TenantId: "t1", SessionId: "s1"})
+	if err != nil {
+		t.Fatalf("session lookup failure must be a response body: %v", err)
+	}
+	if resp.GetActive() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
+		t.Fatalf("redis failure response = %+v, want STATE_UNAVAILABLE", resp)
+	}
+}
+
 // TestGetSessionRejectsDeniedTenants 守护 C9：跨区/停用租户不得读到 Active=true。
 // 准入失败与 ValidateToken 一样返回 fail-closed 响应体 + nil error（不再给 admin 的
 // resilient client 一个可重试的 codes.Unavailable），且不触碰 session 与权威状态查询。
@@ -344,11 +386,14 @@ func TestGetSessionAndCheckUsers(t *testing.T) {
 // TestValidateTokenRejectsCrossRegionTenant / ...UnavailableTenant 守护同一 admissionCode。
 func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		denial    error
-		wantCode  string
+		name     string
+		denial   error
+		wantCode string
 	}{
 		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
+		{"disabled", tenantadmission.TenantDisabledDenial("suspended"), grpcserver.CodeTenantDisabled},
+		{"deleted", tenantadmission.TenantDeletedDenial(), grpcserver.CodeTenantDeleted},
+		{"not found", tenantadmission.TenantNotFoundDenial(), grpcserver.CodeTenantNotFound},
 		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -393,6 +438,9 @@ func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 		wantCode string
 	}{
 		{"region", tenantadmission.RegionDenial(), grpcserver.CodeTenantRegionMismatch},
+		{"disabled", tenantadmission.TenantDisabledDenial("suspended"), grpcserver.CodeTenantDisabled},
+		{"deleted", tenantadmission.TenantDeletedDenial(), grpcserver.CodeTenantDeleted},
+		{"not found", tenantadmission.TenantNotFoundDenial(), grpcserver.CodeTenantNotFound},
 		{"unavailable", tenantadmission.UnavailableDenial(), grpcserver.CodeStateUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -419,5 +467,37 @@ func TestCheckUsersRejectsDeniedTenants(t *testing.T) {
 				t.Fatalf("admission calls = %d, want 1", stub.CallCount())
 			}
 		})
+	}
+}
+
+// TestValidateTokenBindsAndRejectsTenantContext 验证 ValidateToken 在可信边界
+// 绑定/复用租户 context；冲突租户拒绝且不触碰权威状态。
+func TestValidateTokenBindsAndRejectsTenantContext(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+
+	okStates := &fakeStates{active: map[string]bool{"u1": true}}
+	okClient := newClient(t, verifier, nil, okStates, admittedStub(7))
+	ok, err := okClient.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{Token: "jwt", TenantId: "t1"})
+	if err != nil || !ok.GetValid() {
+		t.Fatalf("validate with missing context = %+v / %v", ok, err)
+	}
+	if okStates.gotCtxTenantErr != nil || okStates.gotCtxTenant != "t1" {
+		t.Fatalf("state reader tenant = %q / %v, want t1", okStates.gotCtxTenant, okStates.gotCtxTenantErr)
+	}
+
+	conflictStates := &fakeStates{active: map[string]bool{"u1": true}}
+	// context value 不经 gRPC wire 传输，直接调用服务端方法模拟同进程内
+	// 上层已绑定其他租户的可信调用路径。
+	conflictServer := grpcserver.NewServer(verifier, nil, conflictStates, admittedStub(7))
+	ctx := domain.WithTenant(context.Background(), "t2")
+	resp, err := conflictServer.ValidateToken(ctx, &authpb.ValidateTokenRequest{Token: "jwt", TenantId: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetValid() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch {
+		t.Fatalf("conflicting context response = %+v, want TENANT_MISMATCH", resp)
+	}
+	if conflictStates.calls() != 0 {
+		t.Fatalf("conflicting context touched state %d times", conflictStates.calls())
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
@@ -49,6 +51,9 @@ type AuthUsecase struct {
 	behavior  BehaviorVerifier
 	// challenges 可选注入；未注入时跳过 MFA 判定（兼容既有单测与旧装配）。
 	challenges mfachallenge.Store
+	// factors 读取用户实际拥有的因子；未注入时按旧语义假定存在 TOTP。
+	// 生产 main.go 必须注入，否则「只有 Passkey 的用户被要求 TOTP」无法消除。
+	factors authn.FactorReader
 }
 
 // NewAuthUsecase 构造认证用例。admission 是必需依赖：nil 属装配错误，启动期 panic。
@@ -64,9 +69,14 @@ func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store
 // SetBehaviorVerifier 注入点选验证码校验器，未注入时 behavior 模式不可用。
 func (u *AuthUsecase) SetBehaviorVerifier(v BehaviorVerifier) { u.behavior = v }
 
-// SetChallengeStore 注入登录阶段强制 MFA 挑战 store。
+// SetChallengeStore 注入登录阶段待完成事务 store。
 // 生产 main.go 必须显式注入；未注入时保持旧行为（不签发挑战）。
 func (u *AuthUsecase) SetChallengeStore(s mfachallenge.Store) { u.challenges = s }
+
+// SetFactorReader 注入用户因子可用性读取器。
+// 生产 main.go 必须注入；未注入时按旧语义假定「密码 + TOTP 可用」，
+// 仅用于未接 MFA 的旧装配与单测，不能作为「不要求用户不拥有的因子」的依据。
+func (u *AuthUsecase) SetFactorReader(r authn.FactorReader) { u.factors = r }
 
 // configFor 加载已准入的租户配置。
 // Admit 的任何错误（403/503）都原样返回，调用方禁止降级——结构上没有第二条路径。
@@ -88,12 +98,18 @@ type LoginInput struct {
 	CaptchaAns  string
 	CaptchaX    int
 	CaptchaY    int
+	// Authorization 是原授权请求条件（SSO 关闭时完成本次授权必需）。
+	// 它由服务端在 /authorize 已校验过的参数构成，不接受浏览器自造的客户端绑定。
+	Authorization *authtxn.Binding
 }
 
-// LoginResult 登录成功返回用户与是否需要强制改密等信息。
+// LoginResult 登录成功返回用户与真实认证事实。
 type LoginResult struct {
 	User        *domain.User
 	NeedsRehash bool
+	// Context 是本次已确认的认证事实（密码，可能还有补充因子）。
+	// 签发方只消费它，不再自己推断「MFA 是否完成」。
+	Context authn.Context
 }
 
 // Login 校验账密。账号枚举防护：无论账号是否存在、密码是否错误，统一返回同一错误。
@@ -168,26 +184,109 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, invalidCredentials()
 	}
 
-	// 密码正确但需强制 MFA：签发一次性挑战并中止登录。
-	// 绝不签发 access/refresh token、不保存 refresh token、不建会话；
-	// Issue 的任何错误（400/503）原样上抛，fail-closed。
-	if u.challenges != nil && (user.MFAEnabled || cfg.Auth.RequireMFA) {
-		token, err := u.challenges.Issue(ctx, tenantID(ctx), user.ID)
-		if err != nil {
-			return nil, err
-		}
-		return nil, response.NewAPIError(response.CodeNeedsMFA, "MFA verification required", map[string]any{
-			"mfa_token":  token,
-			"expires_in": mfachallenge.ExpiresInSeconds,
-		})
+	// 密码正确：本次认证事实只有「密码」这一条，不能据此推断 MFA 已完成。
+	subject := authn.NewContext(tenantID(ctx), user.ID, user.CredentialVersion, time.Now().UTC(), authn.MethodPassword)
+
+	// 未接待完成事务 store（旧装配/单测）：保持历史行为，不做 MFA 判定。
+	if u.challenges == nil {
+		_ = u.lockout.Clear(ctx, lockKey)
+		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash), Context: subject}, nil
 	}
 
-	// 登录成功：清除失败计数。
-	_ = u.lockout.Clear(ctx, lockKey)
-	return &LoginResult{
-		User:        user,
-		NeedsRehash: needsRehash(user.PasswordHash),
-	}, nil
+	decision, err := u.decide(ctx, subject, user.MFARequired, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if decision.Complete() {
+		_ = u.lockout.Clear(ctx, lockKey)
+		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash), Context: subject}, nil
+	}
+
+	// 未完成：签发受限事务，绝不签发任何 Token/会话。
+	// 目的决定允许的动作集合：还差因子 → 验证；无任何因子 → 受限绑定。
+	purpose := mfachallenge.PurposeLogin
+	code := response.CodeNeedsMFA
+	if decision.State == authn.StateNeedsEnrollment {
+		purpose = mfachallenge.PurposeEnroll
+		code = response.CodeMFAEnrollmentRequired
+	}
+	token, err := u.challenges.IssueTransaction(
+		domain.WithCredentialVersion(ctx, user.CredentialVersion),
+		mfachallenge.Challenge{
+			TenantID: tenantID(ctx), UserID: user.ID,
+			CredentialVersion: user.CredentialVersion,
+			Purpose:           purpose, Methods: subject.Methods, AuthTime: subject.AuthTime,
+			Binding: in.Authorization,
+		})
+	if err != nil {
+		return nil, err
+	}
+	return nil, response.NewAPIError(code, enrollmentMessage(decision.State), map[string]any{
+		"mfa_token":         token,
+		"expires_in":        mfachallenge.ExpiresInSeconds,
+		"purpose":           purpose,
+		"available_factors": decision.Available,
+	})
+}
+
+// Decide 按当前租户策略与用户因子判定一次认证是否完成。
+//
+// 登录、补充认证、受限绑定与授权复用都调用同一个判定，避免每个入口各自解释
+// 「MFA 是否已完成」。判定需要的租户配置经同一条准入 seam 读取，错误原样上抛。
+// userMFARequired 是账号级要求（User.MFARequired），由调用方从权威账号状态读取。
+func (u *AuthUsecase) Decide(ctx context.Context, subject authn.Context, userMFARequired bool) (authn.Decision, error) {
+	cfg, err := u.configFor(ctx)
+	if err != nil {
+		return authn.Decision{}, err
+	}
+	return u.decide(ctx, subject, userMFARequired, cfg)
+}
+
+// UserByID 读取权威账号状态（确认认证器后代际已变化，签发必须用新值）。
+func (u *AuthUsecase) UserByID(ctx context.Context, id string) (*domain.User, error) {
+	user, err := u.reader.GetByID(ctx, id)
+	if err != nil || user == nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "account state temporarily unavailable", nil)
+	}
+	return user, nil
+}
+
+// UserOrNil 读取权威账号状态：账号不存在返回 (nil, nil)，无法确认返回 503。
+// 静默授权用它在「账号已删除」与「状态读不到」之间做出不同处理。
+func (u *AuthUsecase) UserOrNil(ctx context.Context, id string) (*domain.User, error) {
+	user, err := u.reader.GetByID(ctx, id)
+	if err == nil && user != nil {
+		return user, nil
+	}
+	if errors.Is(err, errNotFound) {
+		return nil, nil
+	}
+	return nil, response.NewAPIError(response.CodeStateUnavailable, "account state temporarily unavailable", nil)
+}
+
+// decide 按当前策略判定本次认证是否完成。
+//
+// 因子可用性来自权威存储；读取失败一律上抛（503），不能猜用户有什么因子。
+// 未注入 reader 时按旧语义假定「密码 + TOTP」，只为兼容旧装配。
+func (u *AuthUsecase) decide(ctx context.Context, subject authn.Context, userMFARequired bool, cfg domain.TenantConfig) (authn.Decision, error) {
+	factors := authn.Factors{Password: true, TOTP: true}
+	if u.factors != nil {
+		read, err := u.factors.Factors(ctx, subject.TenantID, subject.UserID)
+		if err != nil {
+			return authn.Decision{}, response.NewAPIError(response.CodeStateUnavailable,
+				"authenticator state temporarily unavailable", nil)
+		}
+		factors = read
+	}
+	requireMFA := userMFARequired || cfg.Auth.RequireMFA
+	return authn.Evaluate(subject, authn.Requirement{RequireMFA: requireMFA}, factors), nil
+}
+
+func enrollmentMessage(state authn.State) string {
+	if state == authn.StateNeedsEnrollment {
+		return "multi-factor authentication must be bound before this account can sign in"
+	}
+	return "MFA verification required"
 }
 
 func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) {

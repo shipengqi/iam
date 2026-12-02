@@ -1,0 +1,12 @@
+SET @c4_sql = IF((SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'identities' AND index_name = 'idx_identities_source_subject') > 0, 'ALTER TABLE identities DROP INDEX idx_identities_source_subject', 'SELECT 1');
+PREPARE c4_stmt FROM @c4_sql; EXECUTE c4_stmt; DEALLOCATE PREPARE c4_stmt;
+SET @c4_sql = IF((SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'identities' AND index_name = 'uk_identities') = 0, 'ALTER TABLE identities ADD UNIQUE INDEX uk_identities (tenant_id, provider, external_id)', 'SELECT 1');
+PREPARE c4_stmt FROM @c4_sql; EXECUTE c4_stmt; DEALLOCATE PREPARE c4_stmt;
+SET @c4_sql = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'email_verified_at') > 0, 'ALTER TABLE users DROP COLUMN email_verified_at', 'SELECT 1');
+PREPARE c4_stmt FROM @c4_sql; EXECUTE c4_stmt; DEALLOCATE PREPARE c4_stmt;
+SET @c4_sql = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'phone_verified_at') > 0, 'ALTER TABLE users DROP COLUMN phone_verified_at', 'SELECT 1');
+PREPARE c4_stmt FROM @c4_sql; EXECUTE c4_stmt; DEALLOCATE PREPARE c4_stmt;
+SET @c4_sql = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'identities' AND column_name = 'status') > 0, 'ALTER TABLE identities DROP COLUMN status', 'SELECT 1');
+PREPARE c4_stmt FROM @c4_sql; EXECUTE c4_stmt; DEALLOCATE PREPARE c4_stmt;
+SET @c4_sql = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'identities' AND column_name = 'source_namespace') > 0, 'ALTER TABLE identities DROP COLUMN source_namespace', 'SELECT 1');
+PREPARE c4_stmt FROM @c4_sql; EXECUTE c4_stmt; DEALLOCATE PREPARE c4_stmt;

@@ -36,15 +36,17 @@ var recoveryPolicy = onetime.Policy{
 // WATCH 乐观锁 ×3 的重试循环已整段删除：冲突耗尽由 onetime 四态显式表达，
 // 不再有 `false, nil` 伪装成「码不存在」的 bug。
 type RedisSecretStore struct {
-	mu      sync.Mutex
-	secrets map[string]string // 仅内存模式（rdb==nil）使用
-	rdb     *redis.Client
-	cred    onetime.Credential
+	mu        sync.Mutex
+	secrets   map[string]string // 仅内存模式（rdb==nil）使用
+	confirmed map[string]bool
+	steps     map[string]int64
+	rdb       *redis.Client
+	cred      onetime.Credential
 }
 
 // NewSecretStore 是规范构造函数，可注入任意 Credential。
 func NewSecretStore(rdb *redis.Client, cred onetime.Credential) *RedisSecretStore {
-	return &RedisSecretStore{secrets: map[string]string{}, rdb: rdb, cred: cred}
+	return &RedisSecretStore{secrets: map[string]string{}, confirmed: map[string]bool{}, steps: map[string]int64{}, rdb: rdb, cred: cred}
 }
 
 // NewRedisSecretStore 是生产便捷构造。
@@ -64,6 +66,8 @@ func (s *RedisSecretStore) putSecret(ctx context.Context, key, secret string) er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.secrets[key] = secret
+	delete(s.confirmed, key)
+	delete(s.steps, key)
 	return nil
 }
 
@@ -87,6 +91,8 @@ func (s *RedisSecretStore) deleteSecret(ctx context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.secrets, key)
+	delete(s.confirmed, key)
+	delete(s.steps, key)
 	return nil
 }
 
@@ -154,3 +160,28 @@ func (s *RedisSecretStore) Delete(ctx context.Context, tenantID, userID string) 
 type MemorySecretStore = RedisSecretStore
 
 var _ SecretStore = (*RedisSecretStore)(nil)
+
+// VerifyTOTP is only the test adapter. Redis cannot hold authoritative long-lived
+// authenticators; production must use GormSecretStore.
+func (s *RedisSecretStore) VerifyTOTP(ctx context.Context, tid, uid, code string, confirm bool) (bool, error) {
+	if s.rdb != nil {
+		return false, response.NewAPIError(response.CodeStateUnavailable, "legacy Redis authenticator store refused", nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := secretKey(tid, uid)
+	secret := s.secrets[key]
+	if secret == "" || (!confirm && !s.confirmed[key]) {
+		return false, ErrNotEnrolled
+	}
+	step, ok := matchingStep(code, secret, time.Now())
+	old, used := s.steps[key]
+	if !ok || used && step <= old {
+		return false, nil
+	}
+	s.steps[key] = step
+	if confirm {
+		s.confirmed[key] = true
+	}
+	return true, nil
+}

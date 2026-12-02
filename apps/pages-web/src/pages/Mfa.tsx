@@ -8,11 +8,49 @@ export function MfaPage({ navigate }: PageProps) {
   const { submit, state } = useAuth();
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState(false);
+  const enrollmentRequired = state.challenge?.purpose === "enroll";
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     // 不读 challenge：token 由 module 从 state.challenge 取得。
     void submit({ kind: "mfa", code, recovery });
+  }
+
+  // 首登强制绑定 / 恢复码重绑：受限事务只能绑定新因子并用首码确认，
+  // 不能把恢复码当成一次普通 MFA 验证来升级会话。
+  if (enrollmentRequired) {
+    return (
+      <form className="iam-card" onSubmit={(event) => {
+        event.preventDefault();
+        void submit({ kind: "mfaConfirm", code });
+      }}>
+        <div className="iam-title">{t("mfa.enrollTitle")}</div>
+        <p className="iam-subtitle">{t("mfa.enrollSubtitle")}</p>
+        <div className="iam-stack">
+          {!state.enrollment ? (
+            <button className="iam-button" type="button" disabled={state.busy}
+              onClick={() => { void submit({ kind: "mfaEnroll" }); }}>
+              {state.busy ? t("mfa.submitting") : t("mfa.enrollBegin")}
+            </button>
+          ) : (
+            <>
+              <div className="iam-label">{t("mfa.secret")}: <code>{state.enrollment.secret}</code></div>
+              <label className="iam-label">{t("mfa.code")}
+                <input className="iam-input iam-code" inputMode="numeric" maxLength={6}
+                  value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="000000" />
+              </label>
+            </>
+          )}
+          {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+          {state.enrollment ? (
+            <button className="iam-button" type="submit" disabled={state.busy || !code}>{t("mfa.confirm")}</button>
+          ) : null}
+        </div>
+        <div className="iam-links">
+          <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
+        </div>
+      </form>
+    );
   }
 
   return (

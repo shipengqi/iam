@@ -9,10 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -34,16 +38,28 @@ func doJSONCookie(t *testing.T, h http.Handler, method, path, body, tenant, cook
 	return w
 }
 
-// TestMfaEnrollAndVerifyWithSession 覆盖真实 MFA 接线：SSO 会话 → 绑定 TOTP → 生成动态码 → 校验通过。
+// TestMfaEnrollAndVerifyWithSession 覆盖真实 MFA 接线：SSO 会话 → 绑定 TOTP → 首码确认 →
+// 重签会话（代际已变）→ 用新会话补充认证。
+//
+// 确认首码会递增凭据代际，旧会话随即失效，所以确认必须交付新会话；
+// 这正是「补充认证产生新证据」而不是「验证成功后什么都不变」（C37）。
 func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	users := newMemStore()
+	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	adm := tenantadmission.NewStubAdmission()
+	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.SetMFAChallengeLogin(mfachallenge.NewMemoryStore(), issuer)
+	sess, err := sessions.Create(authn.WithContext(context.Background(),
+		authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +80,31 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 		t.Fatalf("invalid enrollment: %+v", env.Data)
 	}
 
-	// 2) 生成当前时间窗口的动态码。
+	// 2) 生成当前时间窗口的动态码并确认首码。
 	code, err := totp.GenerateCode(env.Data.Secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 3) 校验：同一个会话下的动态码必须通过。
-	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"`+code+`"}`, "t_1", sess.ID)
+	confirm := doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/confirm", `{"code":"`+code+`"}`, "t_1", sess.ID)
+	if confirm.Code != http.StatusOK {
+		t.Fatalf("confirmation status=%d body=%s", confirm.Code, confirm.Body.String())
+	}
+	upgraded := iamSSOCookie(t, confirm)
+	if upgraded.Value == sess.ID {
+		t.Fatal("confirm must deliver a new session: the old one belongs to the previous credential generation")
+	}
+	upgradedSess, err := sessions.Get(context.Background(), "t_1", upgraded.Value)
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	if !upgradedSess.AuthContext().Has(authn.MethodTOTP) || !upgradedSess.AuthContext().Has(authn.MethodPassword) {
+		t.Fatalf("session evidence = %+v, want password + otp", upgradedSess.Methods)
+	}
+
+	// 3) 用新会话补充认证：下一个时间步的动态码必须通过。
+	code, _ = totp.GenerateCode(env.Data.Secret, time.Now().Add(30*time.Second))
+	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"`+code+`"}`, "t_1", upgraded.Value)
 	if w.Code != http.StatusOK {
 		t.Fatalf("verify status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -85,7 +118,7 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	}
 
 	// 4) 错误码必须被拒绝。
-	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"000000"}`, "t_1", sess.ID)
+	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"000000"}`, "t_1", upgraded.Value)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("wrong code status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -97,7 +130,7 @@ func TestMfaRequiresSession(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps)
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 	router.SetMFA(manager, handler.NewMFASubject(sso.NewMemoryStore()))
 

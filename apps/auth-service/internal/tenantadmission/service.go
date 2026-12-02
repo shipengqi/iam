@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // DefaultCacheTTL 是租户配置缓存的新鲜度上限。
@@ -87,13 +87,40 @@ func (s *Service) Admit(ctx context.Context, tenantID string) (*Admission, error
 	}
 	snap, err := s.loadFresh(ctx, tenantID)
 	if err != nil {
-		// fail-closed：DB 故障且缓存过期时返回 503，绝不回退默认配置放行。
-		return nil, UnavailableDenial()
+		return nil, denyForSourceError(err)
+	}
+	if err := s.checkLifecycle(snap); err != nil {
+		return nil, err
 	}
 	if err := s.checkRegion(snap); err != nil {
 		return nil, err
 	}
 	return NewAdmission(snap.Config, snap.Region, normalizePolicyVersion(snap.PolicyVersion)), nil
+}
+
+// denyForSourceError 把数据源事实转为稳定机器码。精确 *APIError 原样上抛；
+// 不存在/删除是确定性业务拒绝，其余无法确认的状态一律 503。
+func denyForSourceError(err error) error {
+	if apiErr, ok := err.(*response.APIError); ok {
+		return apiErr
+	}
+	switch {
+	case errors.Is(err, ErrTenantDeleted):
+		return TenantDeletedDenial()
+	case errors.Is(err, ErrNotFound):
+		return TenantNotFoundDenial()
+	default:
+		return UnavailableDenial()
+	}
+}
+
+// checkLifecycle 是生命周期准入的唯一位置。只有 active（以及兼容旧快照的空值）
+// 可以进入后续鉴权；任何明确的非 active 状态都 fail-closed，不读取旧配置。
+func (s *Service) checkLifecycle(snap TenantSnapshot) error {
+	if snap.Status == "" || snap.Status == "active" {
+		return nil
+	}
+	return TenantDisabledDenial(snap.Status)
 }
 
 // normalizePolicyVersion 把「未初始化」的 0 归一化为基线版本。
@@ -136,12 +163,11 @@ func (s *Service) loadFresh(ctx context.Context, tenantID string) (TenantSnapsho
 	}
 
 	snap, err := s.source.Load(ctx, tenantID)
-	if errors.Is(err, ErrNotFound) {
-		return TenantSnapshot{Config: domain.DefaultTenantConfig()}, nil
-	}
 	if err != nil {
-		if fresh {
-			// 缓存仍新鲜时可降级读缓存；地域仍由 checkRegion 基于该快照判定。
+		// 不存在/删除是权威事实，不能因为有新鲜缓存就继续放行。
+		lifecycleDenied := errors.Is(err, ErrNotFound) || errors.Is(err, ErrTenantDeleted)
+		if fresh && !lifecycleDenied {
+			// 其他读取故障仍可降级读缓存；地域/生命周期由该快照继续判定。
 			return cached.snap, nil
 		}
 		return TenantSnapshot{}, err

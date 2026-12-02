@@ -1,0 +1,92 @@
+# C2 认证契约（服务端已实现）
+
+C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时的一次性授权事务。
+本文件记录**服务端已落地的接口事实**，供 SDK/前端在 E1 接入；它不是设计意图，
+也不是对其他批次的验收声明。规则来源见 [ADR-0008](../adr/0008-unified-authentication-context.md)、
+[ADR-0009](../adr/0009-mfa-authenticator-and-recovery-lifecycle.md) 与
+[专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。
+
+## 1. 认证事实模型
+
+服务端只消费受控验证链路产生的证据：
+
+| 事实 | 存储位置 | 说明 |
+|---|---|---|
+| 方法、认证时间、UV、凭据代际 | SSO Session（`methods`、`auth_time`、`uv`）、待完成事务、授权码、Token `amr`/`auth_time` | 方法值：`pwd`、`otp`、`webauthn`、`recovery`、`fed` |
+| 用户实际拥有的因子 | `authenticators` 表（active 且未撤销） | 可用性，不证明本次验证过 |
+| 当前策略 | 租户 `auth_policy` + `users.mfa_required` | 每次复用/签发前重新判定，不能用旧标记代替 |
+| 受限状态 | `mfa_token` 事务（`purpose=enroll`） | 非终结动作（绑定）可读取；确认首码才终结 |
+
+判定结果只有四种：`completed` / `needs_factor` / `needs_enrollment` / `needs_recovery`。
+只有 `completed` 允许建立会话或签发授权码。
+
+## 2. 登录端点
+
+`POST /api/v1/auth/login` 与 `POST /api/v1/sso/login` 共用同一判定和交付路径。
+
+请求体新增可选字段：
+
+```json
+{
+  "identifier": "13800000001",
+  "password": "...",
+  "authorization": {
+    "client_id": "console",
+    "redirect_uri": "https://app.example/",
+    "response_type": "code",
+    "scope": "openid profile",
+    "state": "...",
+    "nonce": "...",
+    "code_challenge": "...",
+    "code_challenge_method": "S256",
+    "resource": "iam-admin"
+  }
+}
+```
+
+`authorization` 必须与随后 `/authorize` 的参数逐项一致；`resource` 缺省与
+`/authorize` 相同（`iam-userinfo`）。它只在租户关闭 SSO 时必需。
+
+| 场景 | HTTP | `error.code` | 关键 details |
+|---|---|---|---|
+| 完成认证 | 200 | — | `user_id`、`expires_at`；SSO 开启时下发 `iam_sso` Cookie |
+| SSO 关闭且完成认证 | 200 | — | `user_id`、`authorization_url`、`expires_in=300`；**不下发 Cookie** |
+| 密码通过但还差因子 | 401 | `NEEDS_MFA` | `mfa_token`、`expires_in=300`、`purpose=login`、`available_factors` |
+| 强制 MFA 但没有任何因子 | 401 | `MFA_ENROLLMENT_REQUIRED` | `mfa_token`、`purpose=enroll`、`available_factors` |
+| 使用恢复码 | 401 | `MFA_RECOVERY_REQUIRED` | `mfa_token`、`purpose=enroll`、`available_factors` |
+
+`available_factors` 只列用户**实际拥有**且能推进本次认证的因子（`password`/`totp`/`webauthn`）。
+只有 Passkey 的用户不会收到 `totp`。浏览器自行声明 `mfa_verified`/`amr` 等字段会被
+严格 JSON 解析拒绝（400），不产生认证事实。
+
+## 3. MFA 端点
+
+- `POST /api/v1/auth/mfa/verify`：请求体 `{code, mfa_token?}`。
+  - 有 `mfa_token`：按事务目的验证；成功且完成后交付凭据（会话或授权事务）。
+  - 无 `mfa_token`：既有 SSO 会话 step-up，成功后**重签会话**并把新证据写入其中；
+    原 `auth_time` 不变。
+  - 恢复码成功只进入受限恢复，不能升级会话为 MFA。
+- `POST /api/v1/auth/mfa/enroll`：请求体 `{mfa_token?}`。可接受受限事务；
+  绑定本身不终结事务、不产生凭据。
+- `POST /api/v1/auth/mfa/confirm`：请求体 `{code, mfa_token?}`。有 token 时终结
+  受限事务；无 token 时要求 SSO 会话，确认后重签会话（代际已递增）。
+
+ `mfa_token` 是单一字段名：受限绑定、恢复、验证续试共用它，`purpose` 决定允许动作。
+验证码错误时 400 的 `details.mfa_token` 是重签后的新 token，必须替换旧值。
+
+## 4. 授权端点
+
+- `GET /oauth2/authorize?...&txn=<token>`（或租户路径 `/t/{tenantID}/oauth2/authorize`）：
+  接受登录端点返回的授权事务。事务一次性消费，且 client、回调、`response_type`、
+  scope/resource、state、nonce、PKCE 必须与请求逐项一致，否则按 OAuth 错误返回 400。
+- 复用 SSO 会话时按**当前**策略重新判定：策略升级后旧密码会话返回
+  `error=login_required`，不再签发授权码；`prompt=none` 无法交互时同样返回该错误。
+- ID Token / Access Token 新增 `amr`（本次真实方法数组）与 `auth_time`（原认证时间，秒）。
+  资源级保证要求的执行点仍属 D/G，本批只保证事实可信、可被下游消费。
+
+## 5. SDK/UI 待接入（E1，不属于本批验收）
+
+服务端契约已可用，但 `packages/sdk-js`、`packages/sdk-react`、`apps/pages-web`
+尚未消费 `authorization_url`、`MFA_ENROLLMENT_REQUIRED`、`MFA_RECOVERY_REQUIRED`
+和新增 details 字段。因此浏览器端在「SSO 关闭」或「平台账号首登」场景仍会显示错误，
+必须以 E1 的前端/SDK 契约批次接入后复验。这不改变本批 API 层的验收结论。

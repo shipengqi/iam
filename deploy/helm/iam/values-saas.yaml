@@ -4,6 +4,12 @@ config:
   appEnv: prod
   authIssuer: "https://auth.example.com"
   consoleOrigin: "https://console.example.com"
+  pagesBaseURL: "https://pages.example.com"
+  cookieSecure: "true"
+  trustedProxies: ""
+  corsAllowedOrigins: "https://console.example.com,https://pages.example.com"
+  webauthnRPID: "auth.example.com"
+  webauthnRPOrigins: "https://auth.example.com"
   authAddr: ":18080"
   adminAddr: ":18081"
   mqDriver: rabbitmq
@@ -19,4 +25,5 @@ ingress:
   hosts:
     auth: auth.example.com
     admin: admin.example.com
-    pages: console.example.com
+    pages: pages.example.com
+    console: console.example.com

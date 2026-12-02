@@ -1,27 +1,46 @@
 package handler_test
 
 import (
-	"os"
-	"strings"
 	"testing"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 )
 
-// TestOIDCRoutesAreRateLimited 守源码级装配：authorize 与 ssoLogin 都承载认证，
-// 必须挂 login 限流中间件（与 token/introspect 的装配方式一致）。
-// 用源码断言而非 Redis 集成，避免单测依赖外部基础设施。
-func TestOIDCRoutesAreRateLimited(t *testing.T) {
-	src, err := os.ReadFile("oidc_handler.go")
-	if err != nil {
-		t.Fatal(err)
+// TestRouterConstructorsRequireLimiter 把「限流是构造必需依赖」固化为行为断言：
+// 传 nil 必须在构造期失败，而不是注册一个之后无法修正的 no-op handler。
+func TestRouterConstructorsRequireLimiter(t *testing.T) {
+	t.Run("auth router", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("NewRouter must panic when limiter is nil")
+			}
+		}()
+		_ = handler.NewRouter(nil, nil, nil, nil)
+	})
+	t.Run("oidc router", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("NewOIDCRouter must panic when limiter is nil")
+			}
+		}()
+		_ = handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil,
+			"iss", tenantadmission.NewStubAdmission(), nil)
+	})
+}
+
+// TestRoutersAcceptInjectedLimiter 证明生产构造顺序可接受真实依赖注入；
+// 实际中间件生效由 TestRouterLimiterRegisteredBeforeRoutes / TestOIDCRouterLimiterRegisteredBeforeRoutes
+// 在真实 Redis 下验证。
+func TestRoutersAcceptInjectedLimiter(t *testing.T) {
+	limiter := ratelimit.NewNoop()
+	if router := handler.NewRouter(nil, nil, nil, limiter); router == nil {
+		t.Fatal("auth router not constructed")
 	}
-	text := string(src)
-	for _, want := range []string{
-		`r.engine.GET("/oauth2/authorize", loginLimit, r.authorize)`,
-		`r.engine.POST("/api/v1/sso/login", loginLimit, r.ssoLogin)`,
-		`loginLimit = r.limiter.Middleware("login")`,
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("rate-limit guard missing: %q", want)
-		}
+	if router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil,
+		"iss", tenantadmission.NewStubAdmission(), limiter); router == nil {
+		t.Fatal("oidc router not constructed")
 	}
 }

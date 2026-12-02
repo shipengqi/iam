@@ -8,10 +8,13 @@ import (
 
 // 撤销步骤的稳定名称，供 MemorySink.SetFail / Reporter.Degraded 使用。
 const (
-	StepRevokeUser     = "revoke_user"
-	StepDeleteSessions = "delete_sessions"
-	StepRevokeSession  = "revoke_session"
-	StepRevokeJTI      = "revoke_jti"
+	StepBumpCredentialVersion = "bump_credential_version"
+	StepRevokeUser            = "revoke_user"
+	StepDeleteSessions        = "delete_sessions"
+	StepDeleteSession         = "delete_session"
+	StepRevokeSession         = "revoke_session"
+	StepRevokeFamily          = "revoke_family"
+	StepRevokeJTI             = "revoke_jti"
 )
 
 // Sink 是 module 内部的撤销动作 port；调用方看不到它。
@@ -21,11 +24,15 @@ const (
 //   - GRPCSink   （admin-apiserver，跨服务投递到 auth-service）
 //   - MemorySink （测试，可注入每步真实失败并记录调用顺序）
 type Sink interface {
-	// RevokeUser 写 user 级撤销时间点——关键步骤，失败即整体 503 且不继续。
+	// BumpCredentialVersion 在权威账号记录中递增凭据代际——账号范围的关键步骤。
+	BumpCredentialVersion(ctx context.Context, s Scope) error
+	// RevokeUser 写 user 级撤销标记（代际递增的加速/审计副本）——关键步骤。
 	RevokeUser(ctx context.Context, s Scope, ttl time.Duration) error
 	// 以下为非关键清理步骤：失败由 Reporter 内部聚合，不向调用方返回。
 	DeleteUserSessions(ctx context.Context, s Scope) error
+	DeleteSession(ctx context.Context, s Scope) error
 	RevokeSession(ctx context.Context, s Scope, ttl time.Duration) error
+	RevokeFamily(ctx context.Context, s Scope, ttl time.Duration) error
 	RevokeJTI(ctx context.Context, s Scope, ttl time.Duration) error
 }
 

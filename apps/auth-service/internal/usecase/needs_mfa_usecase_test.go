@@ -19,6 +19,7 @@ type recordingChallengeStore struct {
 	issues int
 	tenant string
 	user   string
+	last   mfachallenge.Challenge
 }
 
 func (s *recordingChallengeStore) Issue(ctx context.Context, tenantID, userID string) (string, error) {
@@ -31,8 +32,31 @@ func (s *recordingChallengeStore) Issue(ctx context.Context, tenantID, userID st
 	return token, err
 }
 
+func (s *recordingChallengeStore) IssueTransaction(ctx context.Context, c mfachallenge.Challenge) (string, error) {
+	token, err := s.inner.IssueTransaction(ctx, c)
+	if err == nil {
+		s.issues++
+		s.tenant = c.TenantID
+		s.user = c.UserID
+		s.last = c
+	}
+	return token, err
+}
+
 func (s *recordingChallengeStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (string, error) {
 	return s.inner.Reissue(ctx, c)
+}
+
+func (s *recordingChallengeStore) MarkVerified(ctx context.Context, token string, c mfachallenge.Challenge) error {
+	return s.inner.MarkVerified(ctx, token, c)
+}
+
+func (s *recordingChallengeStore) Clear(ctx context.Context, token string) error {
+	return s.inner.Clear(ctx, token)
+}
+
+func (s *recordingChallengeStore) Inspect(ctx context.Context, token string) (mfachallenge.Challenge, error) {
+	return s.inner.Inspect(ctx, token)
 }
 
 func (s *recordingChallengeStore) Consume(ctx context.Context, token string) (mfachallenge.Challenge, error) {
@@ -46,11 +70,25 @@ func (s *failingChallengeStore) Issue(context.Context, string, string) (string, 
 	return "", s.err
 }
 
+func (s *failingChallengeStore) IssueTransaction(context.Context, mfachallenge.Challenge) (string, error) {
+	return "", s.err
+}
+
 func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
 	return "", s.err
 }
 
 func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
+	return mfachallenge.Challenge{}, s.err
+}
+
+func (s *failingChallengeStore) MarkVerified(context.Context, string, mfachallenge.Challenge) error {
+	return s.err
+}
+
+func (s *failingChallengeStore) Clear(context.Context, string) error { return s.err }
+
+func (s *failingChallengeStore) Inspect(context.Context, string) (mfachallenge.Challenge, error) {
 	return mfachallenge.Challenge{}, s.err
 }
 
@@ -94,9 +132,9 @@ func assertNeedsMFA(t *testing.T, result *usecase.LoginResult, err error) string
 	return token
 }
 
-func TestLoginMFAEnabledReturnsNeedsMFA(t *testing.T) {
+func TestLoginMFARequiredReturnsNeedsMFA(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	recorder := &recordingChallengeStore{inner: mfachallenge.NewMemoryStore()}
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), recorder)
 
@@ -142,7 +180,7 @@ func TestLoginWithoutMFAKeepsOldBehavior(t *testing.T) {
 
 func TestLoginChallengeIssueErrorPropagates(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	boom := response.NewAPIError(response.CodeStateUnavailable, "challenge store down", nil)
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), &failingChallengeStore{err: boom})
 
@@ -158,7 +196,7 @@ func TestLoginChallengeIssueErrorPropagates(t *testing.T) {
 
 func TestLoginWrongPasswordDoesNotIssueChallenge(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	recorder := &recordingChallengeStore{inner: mfachallenge.NewMemoryStore()}
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), recorder)
 
@@ -174,7 +212,7 @@ func TestLoginWrongPasswordDoesNotIssueChallenge(t *testing.T) {
 
 func TestLoginWithoutChallengeStoreKeepsOldBehavior(t *testing.T) {
 	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFAEnabled = true
+	user.MFARequired = true
 	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), nil)
 
 	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})

@@ -39,7 +39,7 @@ func TestAllTenantGuardsRejectForeignTenant(t *testing.T) {
 	}
 	{
 		store, _ := newRecordingStore(t, 1)
-		r := repository.NewGormOrgRepository(store, nil)
+		r := repository.NewGormOrgRepository(store)
 		check("orgs.create", r.Create(ctx, &domain.Org{ID: "o1", TenantID: foreign}))
 		check("orgs.update", r.Update(ctx, &domain.Org{ID: "o1", TenantID: foreign}))
 	}

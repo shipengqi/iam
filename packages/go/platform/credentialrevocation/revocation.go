@@ -12,8 +12,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// DefaultRevocationTTL 与 oidc.DefaultRevocationTTL 对齐；撤销标记的保留时间。
-const DefaultRevocationTTL = time.Hour
+// DefaultRevocationTTL 覆盖最长 refresh 寿命（7 天）与时钟偏差。
+// 撤销状态早于凭据过期消失会让未使用的长期凭据复活，因此不能用 1 小时标记。
+const DefaultRevocationTTL = 8 * 24 * time.Hour
 
 // Reason 只用于审计/日志/测试断言，不影响撤销语义——调用方不传「怎么撤销」。
 type Reason string
@@ -24,16 +25,33 @@ const (
 	ReasonDisabled        Reason = "disabled"
 	ReasonDeleted         Reason = "deleted"
 	ReasonLogout          Reason = "logout"
+	ReasonLogoutAll       Reason = "logout_all"
 	ReasonRefreshReplay   Reason = "refresh_replay"
 )
 
+// Target 是撤销范围的唯一判定依据。UserID 只用于归属校验和 DB 版本递增的
+// 定位，绝不因为「传了 UserID」就把会话/链/单 Token 扩大成账号全局作废。
+type Target string
+
+const (
+	// TargetAccount 递增账号权威凭据代际并写用户标记；全部旧代际认证失效。
+	TargetAccount Target = "account"
+	// TargetSession 只作废可信登录会话及其关联凭据。
+	TargetSession Target = "session"
+	// TargetFamily 只作废一条 refresh 轮换链及其关联访问凭据。
+	TargetFamily Target = "family"
+	// TargetToken 只作废明确且获准的单个 Token（RFC 7009）。
+	TargetToken Target = "token"
+)
+
 // Scope 是调用方唯一需要构造的输入。
-// UserID 非空时 user 级标记是关键步骤；UserID 为空时 JTI 成为关键步骤（RFC7009 单 token 撤销）。
 type Scope struct {
 	TenantID  string
-	UserID    string
-	SessionID string // 可选：精确撤销某 SSO Session
-	JTI       string // 可选：精确撤销某 access token
+	UserID    string // 归属/权限判断，不决定范围
+	SessionID string // TargetSession 的关键目标
+	FamilyID  string // TargetFamily 的关键目标
+	JTI       string // TargetToken 的关键目标，或其它范围的精确附属目标
+	Target    Target
 	Reason    Reason
 }
 
@@ -71,6 +89,7 @@ func UnavailableError(scope Scope, step string, cause error) error {
 			"reason":    string(scope.Reason),
 			"tenant_id": scope.TenantID,
 			"user_id":   scope.UserID,
+			"target":    string(scope.Target),
 			"cause":     causeText,
 		},
 		Cause: fmt.Errorf("%w: step=%s: %v", ErrUnavailable, step, cause),

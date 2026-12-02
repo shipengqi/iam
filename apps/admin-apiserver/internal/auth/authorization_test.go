@@ -122,8 +122,8 @@ func TestAuthorizationSharesOrgResolutionAcrossIntents(t *testing.T) {
 			} else if len(checker.attrCalls) == 1 {
 				got = checker.attrCalls[0].orgID
 			}
-			if got != "org_header" {
-				t.Fatalf("org id = %q, want header override", got)
+			if got != "org_path" {
+				t.Fatalf("org id = %q, want trusted path target", got)
 			}
 		})
 	}

@@ -13,9 +13,14 @@ import (
 
 func fullScope() Scope {
 	return Scope{
-		TenantID: "t1", UserID: "u1", SessionID: "s1", JTI: "j1",
-		Reason: ReasonPasswordChanged,
+		TenantID: "t1", UserID: "u1", SessionID: "s1", JTI: "j1", FamilyID: "f1",
+		Target: TargetAccount, Reason: ReasonPasswordChanged,
 	}
+}
+
+func accountSteps() []string {
+	return []string{StepBumpCredentialVersion, StepRevokeUser, StepDeleteSessions,
+		StepRevokeSession, StepRevokeFamily, StepRevokeJTI}
 }
 
 func assertFailClosed503(t *testing.T, err error, wantStep string) {
@@ -31,7 +36,7 @@ func assertFailClosed503(t *testing.T, err error, wantStep string) {
 		t.Fatalf("want 503 STATE_UNAVAILABLE, got %d/%s", api.HTTPStatus, api.Code)
 	}
 	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("error must wrap ErrUnavailable sentinel: %v", err)
+		t.Fatalf("error must wrap ErrUnavailable: %v", err)
 	}
 	if details, ok := api.Details.(map[string]any); !ok || details["step"] != wantStep {
 		t.Fatalf("details step = %v, want %s", api.Details, wantStep)
@@ -45,9 +50,8 @@ func TestRevokeOrder(t *testing.T) {
 	if err := svc.Revoke(context.Background(), fullScope()); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	want := []string{StepRevokeUser, StepDeleteSessions, StepRevokeSession, StepRevokeJTI}
-	if got := sink.Steps(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("steps = %v, want %v", got, want)
+	if got := sink.Steps(); !reflect.DeepEqual(got, accountSteps()) {
+		t.Fatalf("steps = %v, want %v", got, accountSteps())
 	}
 	if len(reporter.Snapshot()) != 0 {
 		t.Fatalf("unexpected degradations: %+v", reporter.Snapshot())
@@ -63,7 +67,7 @@ func TestRevokeCriticalFailureIsFailClosed(t *testing.T) {
 
 	err := svc.Revoke(context.Background(), fullScope())
 	assertFailClosed503(t, err, StepRevokeUser)
-	if got := sink.Steps(); !reflect.DeepEqual(got, []string{StepRevokeUser}) {
+	if got := sink.Steps(); !reflect.DeepEqual(got, []string{StepBumpCredentialVersion, StepRevokeUser}) {
 		t.Fatalf("critical failure must stop immediately, steps = %v", got)
 	}
 	if len(reporter.Snapshot()) != 0 {
@@ -77,10 +81,10 @@ func TestRevokeSecondaryFailureIsAggregatedInternally(t *testing.T) {
 	reporter := NewMemoryReporter()
 	svc := New(sink, reporter, time.Hour)
 
-	if err := svc.Revoke(context.Background(), Scope{TenantID: "t1", UserID: "u1"}); err != nil {
+	if err := svc.Revoke(context.Background(), Scope{TenantID: "t1", UserID: "u1", Target: TargetAccount}); err != nil {
 		t.Fatalf("invariant established; caller must see nil, got %v", err)
 	}
-	if got := sink.Steps(); !reflect.DeepEqual(got, []string{StepRevokeUser, StepDeleteSessions}) {
+	if got := sink.Steps(); !reflect.DeepEqual(got, []string{StepBumpCredentialVersion, StepRevokeUser, StepDeleteSessions}) {
 		t.Fatalf("steps = %v", got)
 	}
 	events := reporter.Snapshot()
@@ -99,8 +103,7 @@ func TestRevokeTriesAllSecondaryStepsAfterFailure(t *testing.T) {
 	if err := svc.Revoke(context.Background(), fullScope()); err != nil {
 		t.Fatalf("secondary failures must not reach caller, got %v", err)
 	}
-	if got := sink.Steps(); !reflect.DeepEqual(got,
-		[]string{StepRevokeUser, StepDeleteSessions, StepRevokeSession, StepRevokeJTI}) {
+	if got := sink.Steps(); !reflect.DeepEqual(got, accountSteps()) {
 		t.Fatalf("all secondary steps must be attempted, steps = %v", got)
 	}
 	events := reporter.Snapshot()
@@ -113,7 +116,7 @@ func TestRevokeJTIOnlyCritical(t *testing.T) {
 	sink := NewMemorySink()
 	sink.SetFail(StepRevokeJTI, errors.New("redis down"))
 	svc := New(sink, NewMemoryReporter(), time.Hour)
-	err := svc.Revoke(context.Background(), Scope{TenantID: "t1", JTI: "j1", Reason: ReasonLogout})
+	err := svc.Revoke(context.Background(), Scope{TenantID: "t1", JTI: "j1", Target: TargetToken, Reason: ReasonLogout})
 	assertFailClosed503(t, err, StepRevokeJTI)
 	if got := sink.Steps(); !reflect.DeepEqual(got, []string{StepRevokeJTI}) {
 		t.Fatalf("jti-only critical failure must stop before cleanup, steps = %v", got)
@@ -125,6 +128,8 @@ func TestRevokeInvalidScopeFailClosed(t *testing.T) {
 	for _, scope := range []Scope{
 		{UserID: "u1"},
 		{TenantID: "t1"},
+		{TenantID: "t1", UserID: "u1", Reason: ReasonLogout},
+		{TenantID: "t1", UserID: "u1", Target: TargetSession, Reason: ReasonLogout},
 	} {
 		err := svc.Revoke(context.Background(), scope)
 		assertFailClosed503(t, err, "validate")
@@ -134,7 +139,7 @@ func TestRevokeInvalidScopeFailClosed(t *testing.T) {
 func TestRevokeNilSinkFailClosed(t *testing.T) {
 	svc := New(nil, NewMemoryReporter(), time.Hour)
 	err := svc.Revoke(context.Background(), fullScope())
-	assertFailClosed503(t, err, StepRevokeUser)
+	assertFailClosed503(t, err, StepBumpCredentialVersion)
 }
 
 func TestRevokeIsIdempotent(t *testing.T) {
@@ -148,20 +153,15 @@ func TestRevokeIsIdempotent(t *testing.T) {
 	if err := svc.Revoke(ctx, scope); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		StepRevokeUser, StepDeleteSessions, StepRevokeSession, StepRevokeJTI,
-		StepRevokeUser, StepDeleteSessions, StepRevokeSession, StepRevokeJTI,
-	}
+	want := append(accountSteps(), accountSteps()...)
 	if got := sink.Steps(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("idempotent revoke steps = %v, want %v", got, want)
 	}
 }
 
-// 以下为 §6.2「删除测试」的可执行对应物。
+// 以下为既有「删除测试」的可执行对应物，语义按 C3 显式范围更新。
 
 func TestDeletionFailOpenCannotBeReintroduced(t *testing.T) {
-	// 若把关键步骤失败改成 slog.Warn 后返回 nil，本用例与
-	// TestRevokeCriticalFailureIsFailClosed 同时失败。
 	sink := NewMemorySink()
 	sink.SetFail(StepRevokeUser, errors.New("redis down"))
 	svc := New(sink, NewMemoryReporter(), time.Hour)
@@ -171,7 +171,6 @@ func TestDeletionFailOpenCannotBeReintroduced(t *testing.T) {
 }
 
 func TestDeletionSecondaryErrorsNotSurfaced(t *testing.T) {
-	// 若把非关键失败上抛，调用方就又多一个分支，本用例失败。
 	sink := NewMemorySink()
 	sink.SetFail(StepRevokeSession, errors.New("sso down"))
 	svc := New(sink, NewMemoryReporter(), time.Hour)
@@ -181,7 +180,6 @@ func TestDeletionSecondaryErrorsNotSurfaced(t *testing.T) {
 }
 
 func TestDeletionMemoryAdaptersExist(t *testing.T) {
-	// 删掉 MemorySink / MemoryReporter 时本包测试无法编译。
 	var _ Sink = NewMemorySink()
 	var _ Reporter = NewMemoryReporter()
 }

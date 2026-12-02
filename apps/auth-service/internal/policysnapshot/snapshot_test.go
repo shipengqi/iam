@@ -3,9 +3,12 @@ package policysnapshot_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -14,22 +17,40 @@ type fakeChecker struct {
 	err       error
 	checkCall int
 	roleCall  int
+	loads     int
 	invalTID  string
+
+	// lastTenant / lastTenantErr 记录下层实际看到的 context，
+	// 用于证明 Snapshot 在可信边界完成了租户绑定，而不是依赖调用者预先 WithTenant。
+	lastTenant    string
+	lastTenantErr error
+	lastCtx       context.Context
 }
 
-func (f *fakeChecker) CheckWithAttributes(_ context.Context, _, _, _, _, _ string, _ map[string]any) (bool, error) {
+func (f *fakeChecker) record(ctx context.Context) {
+	f.lastTenant, f.lastTenantErr = db.ResolveTenant(ctx)
+	f.lastCtx = ctx
+}
+
+func (f *fakeChecker) CheckWithAttributes(ctx context.Context, _, _, _, _, _ string, _ map[string]any) (bool, error) {
 	f.checkCall++
+	f.record(ctx)
 	return f.allow, f.err
 }
 
-func (f *fakeChecker) AllRolesForSubject(context.Context, string, string) ([]string, error) {
+func (f *fakeChecker) AllRolesForSubject(ctx context.Context, _, _ string) ([]string, error) {
 	f.roleCall++
+	f.record(ctx)
 	return []string{"superadmin"}, f.err
 }
 
-func (f *fakeChecker) EnsureLoaded(context.Context, string) error { return f.err }
-func (f *fakeChecker) LoadedTenants() []string                    { return []string{"t1"} }
-func (f *fakeChecker) Invalidate(tenantID string)                 { f.invalTID = tenantID }
+func (f *fakeChecker) EnsureLoaded(ctx context.Context, _ string) error {
+	f.loads++
+	f.record(ctx)
+	return f.err
+}
+func (f *fakeChecker) LoadedTenants() []string    { return []string{"t1"} }
+func (f *fakeChecker) Invalidate(tenantID string) { f.invalTID = tenantID }
 
 func isUnavailable(err error) bool {
 	apiErr, ok := err.(*response.APIError)
@@ -93,4 +114,102 @@ func TestNewRejectsNilChecker(t *testing.T) {
 		}
 	}()
 	policysnapshot.New(nil)
+}
+
+// TestSnapshotBindsTenantAtTrustedBoundary 覆盖三种 context 输入：
+// 缺失时绑定、相同租户复用、不同租户拒绝。Snapshot 是所有生产入口
+// （启动预热、RPC、定时对账、MQ 回调）共同经过的编排边界。
+func TestSnapshotBindsTenantAtTrustedBoundary(t *testing.T) {
+	cases := []struct {
+		name      string
+		ctx       context.Context
+		wantErr   bool
+		wantReuse bool
+	}{
+		{name: "missing", ctx: context.Background()},
+		{name: "matching", ctx: domain.WithTenant(context.Background(), "t1"), wantReuse: true},
+		{name: "conflicting", ctx: domain.WithTenant(context.Background(), "t2"), wantErr: true},
+	}
+
+	methods := []struct {
+		name  string
+		calls func(f *fakeChecker, snap *policysnapshot.Snapshot, ctx context.Context) error
+		count func(f *fakeChecker) int
+	}{
+		{
+			name: "WarmUp",
+			calls: func(f *fakeChecker, s *policysnapshot.Snapshot, ctx context.Context) error {
+				return s.WarmUp(ctx, []string{"t1"})
+			},
+			count: func(f *fakeChecker) int { return f.loads },
+		},
+		{
+			name: "EnsureLoaded",
+			calls: func(f *fakeChecker, s *policysnapshot.Snapshot, ctx context.Context) error {
+				return s.EnsureLoaded(ctx, "t1")
+			},
+			count: func(f *fakeChecker) int { return f.loads },
+		},
+		{
+			name: "Check",
+			calls: func(f *fakeChecker, s *policysnapshot.Snapshot, ctx context.Context) error {
+				_, err := s.Check(ctx, "t1", "u1", "", "/r", "get", nil)
+				return err
+			},
+			count: func(f *fakeChecker) int { return f.checkCall },
+		},
+		{
+			name: "RolesFor",
+			calls: func(f *fakeChecker, s *policysnapshot.Snapshot, ctx context.Context) error {
+				_, err := s.RolesFor(ctx, "t1", "u1")
+				return err
+			},
+			count: func(f *fakeChecker) int { return f.roleCall },
+		},
+	}
+
+	for _, tc := range cases {
+		for _, method := range methods {
+			t.Run(tc.name+"/"+method.name, func(t *testing.T) {
+				fake := &fakeChecker{allow: true}
+				snap := policysnapshot.New(fake)
+				err := method.calls(fake, snap, tc.ctx)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatal("conflicting tenant must be rejected")
+					}
+					if got := method.count(fake); got != 0 {
+						t.Fatalf("lower layer must not run on conflict, calls = %d", got)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("%s with %s context: %v", method.name, tc.name, err)
+				}
+				if got := method.count(fake); got != 1 {
+					t.Fatalf("%s calls = %d, want 1", method.name, got)
+				}
+				if fake.lastTenantErr != nil || fake.lastTenant != "t1" {
+					t.Fatalf("lower layer tenant = %q / %v, want t1", fake.lastTenant, fake.lastTenantErr)
+				}
+				if tc.wantReuse && fake.lastCtx != tc.ctx {
+					t.Fatal("matching context must be reused unchanged")
+				}
+			})
+		}
+	}
+}
+
+// TestWarmUpWrapsTenantMismatch 启动预热对冲突租户保留原因，便于日志定位。
+func TestWarmUpWrapsTenantMismatch(t *testing.T) {
+	fake := &fakeChecker{}
+	snap := policysnapshot.New(fake)
+	ctx := domain.WithTenant(context.Background(), "t2")
+	err := snap.WarmUp(ctx, []string{"t1"})
+	if !errors.Is(err, db.ErrTenantMismatch) {
+		t.Fatalf("warmup conflict error = %v, want tenant mismatch", err)
+	}
+	if !strings.Contains(err.Error(), "t1") {
+		t.Fatalf("warmup error must name tenant, got %v", err)
+	}
 }

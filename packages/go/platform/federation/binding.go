@@ -1,0 +1,602 @@
+// Package federation 实现跨服务共用的外部身份绑定事实（ADR-0010）。
+//
+// 邮箱相同不是身份所有权证明：绑定键是「租户 + 来源命名空间 + 稳定 subject」。
+// auth-service 用它解析联邦登录与自助双向确认，admin-apiserver 用它做受控预置。
+// 本包不读 HTTP、不签发会话，只保证数据写入与生命周期判定一致。
+package federation
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
+)
+
+const (
+	IdentityActive  = "active"
+	IdentityRevoked = "revoked"
+
+	MethodSelfService  = "self_service_mutual"
+	MethodAdminPrebind = "admin_prebind"
+	MethodJIT          = "jit_provision"
+
+	// MaxAuthAge 是自助绑定所要求的「近期真实认证」窗口（项目选定值）。
+	MaxAuthAge = 5 * time.Minute
+)
+
+var (
+	ErrIdentityNotFound         = errors.New("federation: federated identity not found")
+	ErrSourceInvalid            = errors.New("federation: identity source namespace is missing or unstable")
+	ErrSubjectInvalid           = errors.New("federation: external subject is missing")
+	ErrLinkConflict             = errors.New("federation: subject is already bound to another identity")
+	ErrAccountNotActive         = errors.New("federation: account is not active")
+	ErrReauthenticationRequired = errors.New("federation: recent authentication is required")
+	ErrCredentialStale          = errors.New("federation: credential generation changed")
+	ErrLastLoginMethod          = errors.New("federation: cannot remove the last login method")
+	ErrMappingDenied            = errors.New("federation: authoritative mapping actor is missing")
+	ErrEmailInUse               = errors.New("federation: email belongs to another account")
+)
+
+// Source 是一次外部身份认证的来源事实。Namespace 由配置推导，不能由回调参数填写：
+// 发行者/目录标识改变即产生新的命名空间，旧 subject 不应继承原绑定。
+type Source struct {
+	Namespace     string
+	ProviderKey   string
+	ProviderType  string
+	Subject       string
+	VerifiedEmail bool
+	VerifiedPhone bool
+}
+
+func (s Source) Validate() error {
+	if strings.TrimSpace(s.Namespace) == "" {
+		return ErrSourceInvalid
+	}
+	if strings.TrimSpace(s.ProviderKey) == "" || strings.TrimSpace(s.Subject) == "" {
+		return ErrSubjectInvalid
+	}
+	return nil
+}
+
+// Evidence 是建立绑定时必须一起持久化的一次性证据。
+type Evidence struct {
+	CredentialVersion int64
+	AuthTime          time.Time
+	Methods           []string
+	StateFingerprint  string
+	NonceFingerprint  string
+	ActorID           string
+	Method            string
+	RequireRecentAuth bool
+}
+
+// Metadata 与 identities.metadata（JSON/JSONB）一一对应。旧数据只有 claims，
+// 读取时缺失字段一律按「来源未确认」处理，不把它升级成可信绑定。
+type Metadata struct {
+	SourceNamespace   string            `json:"source_namespace,omitempty"`
+	VerifiedEmail     bool              `json:"verified_email,omitempty"`
+	VerifiedPhone     bool              `json:"verified_phone,omitempty"`
+	BindingMethod     string            `json:"binding_method,omitempty"`
+	CredentialVersion int64             `json:"credential_version,omitempty"`
+	StateFingerprint  string            `json:"state_fingerprint,omitempty"`
+	NonceFingerprint  string            `json:"nonce_fingerprint,omitempty"`
+	ActorID           string            `json:"actor_id,omitempty"`
+	ConfirmedAt       time.Time         `json:"confirmed_at,omitempty"`
+	Claims            map[string]string `json:"claims,omitempty"`
+}
+
+// Namespace 返回不可变的身份源命名空间。只包含源的稳定标识，不含密钥或用户属性。
+func Namespace(providerType string, cfg domain.IdPConfig) (string, error) {
+	switch providerType {
+	case "oidc":
+		if cfg.OIDC == nil || strings.TrimSpace(cfg.OIDC.Issuer) == "" {
+			return "", ErrSourceInvalid
+		}
+		return "oidc:" + strings.TrimRight(strings.TrimSpace(cfg.OIDC.Issuer), "/"), nil
+	case "saml":
+		if cfg.SAML == nil || strings.TrimSpace(cfg.SAML.EntityID) == "" {
+			return "", ErrSourceInvalid
+		}
+		return "saml:" + strings.TrimSpace(cfg.SAML.EntityID), nil
+	case "ldap":
+		if cfg.LDAP == nil || strings.TrimSpace(cfg.LDAP.URL) == "" || strings.TrimSpace(cfg.LDAP.BaseDN) == "" {
+			return "", ErrSourceInvalid
+		}
+		return "ldap:" + strings.TrimSpace(cfg.LDAP.URL) + "|" + strings.TrimSpace(cfg.LDAP.BaseDN), nil
+	case "cas":
+		if cfg.CAS == nil || strings.TrimSpace(cfg.CAS.BaseURL) == "" {
+			return "", ErrSourceInvalid
+		}
+		return "cas:" + strings.TrimRight(strings.TrimSpace(cfg.CAS.BaseURL), "/"), nil
+	case "github":
+		api := "https://api.github.com"
+		if cfg.GitHub != nil && strings.TrimSpace(cfg.GitHub.APIURL) != "" {
+			api = strings.TrimRight(strings.TrimSpace(cfg.GitHub.APIURL), "/")
+		}
+		return "github:" + api, nil
+	case "wechat_mp":
+		if cfg.WeChatMP == nil || strings.TrimSpace(cfg.WeChatMP.AppID) == "" {
+			return "", ErrSourceInvalid
+		}
+		return "wechat_mp:" + strings.TrimSpace(cfg.WeChatMP.AppID), nil
+	case "wechat_web":
+		if cfg.WeChatWeb == nil || strings.TrimSpace(cfg.WeChatWeb.AppID) == "" {
+			return "", ErrSourceInvalid
+		}
+		return "wechat_web:" + strings.TrimSpace(cfg.WeChatWeb.AppID), nil
+	case "alipay":
+		if cfg.Alipay == nil || strings.TrimSpace(cfg.Alipay.AppID) == "" {
+			return "", ErrSourceInvalid
+		}
+		sandbox := ""
+		if cfg.Alipay.Sandbox {
+			sandbox = "|sandbox"
+		}
+		return "alipay:" + strings.TrimSpace(cfg.Alipay.AppID) + sandbox, nil
+	default:
+		return "", ErrSourceInvalid
+	}
+}
+
+// ProviderType 从配置推断适配器类型，供只拿到 cfg 的旧调用点使用。
+// 生产服务始终传入 provider.Type；这里只为兼容既有 seam，不猜测空配置。
+func ProviderType(cfg domain.IdPConfig) string {
+	switch {
+	case cfg.OIDC != nil:
+		return "oidc"
+	case cfg.SAML != nil:
+		return "saml"
+	case cfg.LDAP != nil:
+		return "ldap"
+	case cfg.CAS != nil:
+		return "cas"
+	case cfg.GitHub != nil:
+		return "github"
+	case cfg.WeChatMP != nil:
+		return "wechat_mp"
+	case cfg.WeChatWeb != nil:
+		return "wechat_web"
+	case cfg.Alipay != nil:
+		return "alipay"
+	default:
+		return ""
+	}
+}
+
+func truthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// VerifiedClaims 只接受来自已验证外部认证的显式布尔声明；缺失或未确认一律 false。
+func VerifiedClaims(ident *domain.FederatedIdentity) (email, phone bool) {
+	if ident == nil {
+		return false, false
+	}
+	email = truthy(ident.Claims["email_verified"])
+	phone = truthy(ident.Claims["phone_verified"]) || truthy(ident.Claims["phone_number_verified"])
+	return email, phone
+}
+
+// Fingerprint 把一次性 state/nonce 变成可审计但不能回放的指纹。
+func Fingerprint(value string) string {
+	if value == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func encodeMetadata(src Source, ident *domain.FederatedIdentity, ev Evidence) (string, error) {
+	claims := map[string]string{}
+	if ident != nil {
+		for k, v := range ident.Claims {
+			claims[k] = v
+		}
+	}
+	raw, err := json.Marshal(Metadata{
+		SourceNamespace: src.Namespace, VerifiedEmail: src.VerifiedEmail,
+		VerifiedPhone: src.VerifiedPhone, BindingMethod: ev.Method,
+		CredentialVersion: ev.CredentialVersion, StateFingerprint: ev.StateFingerprint,
+		NonceFingerprint: ev.NonceFingerprint, ActorID: ev.ActorID,
+		ConfirmedAt: time.Now().UTC(), Claims: claims,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// DecodeMetadata 读取绑定元数据；无法解析时返回错误而不是把内容当作空绑定。
+func DecodeMetadata(raw string) (Metadata, error) {
+	var md Metadata
+	if raw == "" {
+		return md, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &md); err != nil {
+		return Metadata{}, err
+	}
+	return md, nil
+}
+
+// BindingStore 是唯一写 identities 的权威仓储。
+type BindingStore struct{ store *db.Store }
+
+func NewBindingStore(store *db.Store) *BindingStore {
+	if store == nil {
+		panic("federation: db store is required")
+	}
+	return &BindingStore{store: store}
+}
+
+func (b *BindingStore) scoped(ctx context.Context, tenantID string) (*gorm.DB, error) {
+	return db.QueryTenant(domain.WithTenant(ctx, tenantID), b.store)
+}
+
+// Resolve 按稳定来源解析用户。未绑定时只有在显式开启 JIT 且邮箱不属于任何既有账号
+// 时才创建账号；新账号不加入组织、不获得角色。
+func (b *BindingStore) Resolve(ctx context.Context, tenantID string, src Source, cfg domain.IdPConfig, ident *domain.FederatedIdentity) (*domain.User, error) {
+	if b == nil {
+		return nil, errors.New("federation: binding store not configured")
+	}
+	if err := src.Validate(); err != nil {
+		return nil, err
+	}
+	scoped, err := b.scoped(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var link domain.Identity
+	err = scoped.Where("provider = ? AND source_namespace = ? AND external_id = ? AND status = ?",
+		src.ProviderKey, src.Namespace, src.Subject, IdentityActive).First(&link).Error
+	if err == nil {
+		var user domain.User
+		if err := scoped.Where("id = ? AND deleted_at IS NULL AND status = ?", link.UserID, domain.AccountActive).First(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrAccountNotActive
+			}
+			return nil, err
+		}
+		return &user, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if !cfg.JITProvisioning {
+		return nil, ErrIdentityNotFound
+	}
+	if ident != nil && ident.Email != "" {
+		// 邮箱已被任何账号占用都不建号：声明是否验证都不能把资料相似
+		// 变成账号接管，且数据库唯一索引冲突不应作为隐式合并的证据。
+		var existing domain.User
+		err := scoped.Where("lower(email) = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&existing).Error
+		if err == nil {
+			// 邮箱相同不构成合并授权；即使该邮箱来自已验证声明也不得接管账号。
+			return nil, ErrEmailInUse
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	var created *domain.User
+	txCtx := domain.WithTenant(ctx, tenantID)
+	err = b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
+		tx, err := b.scoped(txCtx, tenantID)
+		if err != nil {
+			return err
+		}
+		user, err := createUser(tx, tenantID, src, ident)
+		if err != nil {
+			return err
+		}
+		metadata, err := encodeMetadata(src, ident, Evidence{CredentialVersion: user.CredentialVersion, Method: MethodJIT})
+		if err != nil {
+			return err
+		}
+		link, err := newIdentity(tenantID, user.ID, src, metadata)
+		if err != nil {
+			return err
+		}
+		if err := tx.Create(link).Error; err != nil {
+			if isDuplicate(err) {
+				return ErrLinkConflict
+			}
+			return err
+		}
+		created = user
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+func isDuplicate(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate key") || strings.Contains(msg, "duplicate entry")
+}
+
+func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.FederatedIdentity) (*domain.User, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	hash, err := bcrypt.GenerateFromPassword(secret, 12)
+	if err != nil {
+		return nil, err
+	}
+	username := ""
+	if ident != nil {
+		username = strings.ToLower(ident.Email)
+		if idx := strings.IndexByte(username, '@'); idx > 0 {
+			username = username[:idx]
+		}
+		if username == "" {
+			username = strings.ToLower(src.Subject)
+		}
+		username = strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+				return r
+			}
+			return -1
+		}, username)
+	}
+	if username == "" {
+		username = "user"
+	}
+	username = fmt.Sprintf("%s-%s", username, base64.RawURLEncoding.EncodeToString(secret[:4]))
+	now := time.Now().UTC()
+	user := &domain.User{
+		ID:       "u_" + base64.RawURLEncoding.EncodeToString(secret[:12]),
+		TenantID: tenantID, Username: username, PasswordHash: string(hash),
+		Status: domain.AccountActive, CreatedAt: now, UpdatedAt: now,
+	}
+	if ident != nil {
+		user.Email = strings.ToLower(ident.Email)
+		user.Phone = ident.Phone
+		user.DisplayName = ident.DisplayName
+		if src.VerifiedEmail {
+			user.EmailVerifiedAt = &now
+		}
+		if src.VerifiedPhone {
+			user.PhoneVerifiedAt = &now
+		}
+	}
+	if user.DisplayName == "" {
+		user.DisplayName = username
+	}
+	if err := tx.Create(user).Error; err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+func newIdentity(tenantID, userID string, src Source, metadata string) (*domain.Identity, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return nil, err
+	}
+	return &domain.Identity{
+		ID: base64.RawURLEncoding.EncodeToString(id), TenantID: tenantID,
+		UserID: userID, Provider: src.ProviderKey, SourceNamespace: src.Namespace,
+		ExternalID: src.Subject, Metadata: metadata, Status: IdentityActive,
+		CreatedAt: time.Now().UTC(),
+	}, nil
+}
+
+func (b *BindingStore) activeLink(ctx context.Context, tenantID string, src Source) (*domain.Identity, error) {
+	scoped, err := b.scoped(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var link domain.Identity
+	err = scoped.Where("provider = ? AND source_namespace = ? AND external_id = ? AND status = ?",
+		src.ProviderKey, src.Namespace, src.Subject, IdentityActive).First(&link).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &link, nil
+}
+
+func (b *BindingStore) activeUser(ctx context.Context, scoped *gorm.DB, tenantID, userID string) (*domain.User, error) {
+	var user domain.User
+	err := scoped.Where("id = ? AND tenant_id = ? AND deleted_at IS NULL AND status = ?", userID, tenantID, domain.AccountActive).First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrAccountNotActive
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+// Bind 完成自助双向确认绑定：请求方先以近期真实认证确认本地账号，
+// 外部 IdP 再独立确认 subject；两者都成立才写入绑定。
+func (b *BindingStore) Bind(ctx context.Context, tenantID, userID string, src Source, ident *domain.FederatedIdentity, ev Evidence) error {
+	if b == nil {
+		return errors.New("federation: binding store not configured")
+	}
+	if err := src.Validate(); err != nil {
+		return err
+	}
+	if ev.RequireRecentAuth {
+		if ev.CredentialVersion <= 0 || len(ev.Methods) == 0 || ev.AuthTime.IsZero() ||
+			time.Since(ev.AuthTime) > MaxAuthAge || ev.AuthTime.After(time.Now().Add(time.Minute)) {
+			return ErrReauthenticationRequired
+		}
+	}
+	ev.Method = MethodSelfService
+	txCtx := domain.WithTenant(ctx, tenantID)
+	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
+		tx, err := b.scoped(txCtx, tenantID)
+		if err != nil {
+			return err
+		}
+		user, err := b.activeUser(txCtx, tx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		if ev.CredentialVersion > 0 && user.CredentialVersion != ev.CredentialVersion {
+			return ErrCredentialStale
+		}
+		link, err := b.activeLink(txCtx, tenantID, src)
+		if err != nil {
+			return err
+		}
+		if link != nil {
+			if link.UserID == userID {
+				return nil
+			}
+			return ErrLinkConflict
+		}
+		var sameProvider domain.Identity
+		err = tx.Where("user_id = ? AND provider = ? AND source_namespace = ? AND status = ?",
+			userID, src.ProviderKey, src.Namespace, IdentityActive).First(&sameProvider).Error
+		if err == nil {
+			return ErrLinkConflict
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		ev.CredentialVersion = user.CredentialVersion
+		metadata, err := encodeMetadata(src, ident, ev)
+		if err != nil {
+			return err
+		}
+		link, err = newIdentity(tenantID, userID, src, metadata)
+		if err != nil {
+			return err
+		}
+		if err := tx.Create(link).Error; err != nil {
+			if isDuplicate(err) {
+				return ErrLinkConflict
+			}
+			return err
+		}
+		return nil
+	})
+}
+
+// Prebind 是受控管理预置：actorID 必须由管理域的已验证身份提供，
+// 且该请求已通过管理域身份映射权限判定；邮箱只作资料，不作为授权依据。
+func (b *BindingStore) Prebind(ctx context.Context, tenantID, actorID, userID string, src Source, ident *domain.FederatedIdentity) error {
+	if b == nil {
+		return errors.New("federation: binding store not configured")
+	}
+	if strings.TrimSpace(actorID) == "" {
+		return ErrMappingDenied
+	}
+	if err := src.Validate(); err != nil {
+		return err
+	}
+	txCtx := domain.WithTenant(ctx, tenantID)
+	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
+		tx, err := b.scoped(txCtx, tenantID)
+		if err != nil {
+			return err
+		}
+		user, err := b.activeUser(txCtx, tx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		link, err := b.activeLink(txCtx, tenantID, src)
+		if err != nil {
+			return err
+		}
+		if link != nil {
+			if link.UserID == userID {
+				return nil
+			}
+			return ErrLinkConflict
+		}
+		metadata, err := encodeMetadata(src, ident, Evidence{
+			CredentialVersion: user.CredentialVersion, ActorID: actorID, Method: MethodAdminPrebind,
+		})
+		if err != nil {
+			return err
+		}
+		link, err = newIdentity(tenantID, userID, src, metadata)
+		if err != nil {
+			return err
+		}
+		if err := tx.Create(link).Error; err != nil {
+			if isDuplicate(err) {
+				return ErrLinkConflict
+			}
+			return err
+		}
+		return nil
+	})
+}
+
+// Unbind 撤销当前来源绑定；保留最后一种可用登录方式的账号不被解绑。
+func (b *BindingStore) Unbind(ctx context.Context, tenantID, userID, providerKey, namespace string, ev Evidence) error {
+	if b == nil {
+		return errors.New("federation: binding store not configured")
+	}
+	if providerKey == "" || namespace == "" {
+		return ErrSourceInvalid
+	}
+	if ev.RequireRecentAuth && (ev.CredentialVersion <= 0 || ev.AuthTime.IsZero() ||
+		time.Since(ev.AuthTime) > MaxAuthAge || len(ev.Methods) == 0) {
+		return ErrReauthenticationRequired
+	}
+	txCtx := domain.WithTenant(ctx, tenantID)
+	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
+		tx, err := b.scoped(txCtx, tenantID)
+		if err != nil {
+			return err
+		}
+		user, err := b.activeUser(txCtx, tx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		if ev.CredentialVersion > 0 && user.CredentialVersion != ev.CredentialVersion {
+			return ErrCredentialStale
+		}
+		var link domain.Identity
+		err = tx.Where("user_id = ? AND provider = ? AND source_namespace = ? AND status = ?",
+			userID, providerKey, namespace, IdentityActive).First(&link).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIdentityNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(user.PasswordHash) == "" {
+			var others int64
+			if err := tx.Model(&domain.Identity{}).Where("user_id = ? AND status = ? AND id <> ?",
+				userID, IdentityActive, link.ID).Count(&others).Error; err != nil {
+				return err
+			}
+			if others == 0 {
+				return ErrLastLoginMethod
+			}
+		}
+		return tx.Model(&domain.Identity{}).Where("id = ? AND status = ?", link.ID, IdentityActive).
+			Update("status", IdentityRevoked).Error
+	})
+}
