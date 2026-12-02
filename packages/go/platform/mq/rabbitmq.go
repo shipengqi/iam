@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -52,9 +53,8 @@ type HintSubscriber interface {
 }
 
 // DefaultRetryDelays follows the bounded backoff selected in ADR-0011.
-var DefaultRetryDelays = []time.Duration{
-	time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute,
-}
+// The schedule is owned by retrypolicy; this adapter only materializes it.
+var DefaultRetryDelays = retrypolicy.TransportDelays()
 
 // RetryDelaysFromEnv lets deployments shorten or extend the schedule without
 // changing code. Values are comma-separated milliseconds.

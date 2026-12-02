@@ -105,7 +105,7 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 			return d.Deliverer.Deliver(ctx, delivery.Webhook, delivery.Event)
 		}
 		return d.deliver(ctx, event, []DeliveryTarget{webhookTarget(delivery.Webhook)}, func(target DeliveryTarget) (string, error) {
-			return "", d.Deliverer.Deliver(ctx, delivery.Webhook, delivery.Event)
+			return "", d.Deliverer.DeliverOnce(ctx, delivery.Webhook, delivery.Event)
 		})
 
 	default:
@@ -189,7 +189,7 @@ func (d *Dispatcher) fanoutWebhooks(ctx context.Context, event mq.Event) error {
 		// with the same stable key used for the delivery record.
 		for _, sub := range subs {
 			if sub.ID == target.Target {
-				return "", d.Deliverer.Deliver(ctx, sub, event)
+				return "", d.Deliverer.DeliverOnce(ctx, sub, event)
 			}
 		}
 		return DeliveryFailed, fmt.Errorf("consumer: webhook subscription %s no longer active", target.Target)

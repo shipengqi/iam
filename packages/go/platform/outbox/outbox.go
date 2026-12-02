@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -250,31 +251,14 @@ func (r *Relay) deliver(ctx context.Context, row uow.Outbox) Outcome {
 	return outcome
 }
 
-func (r *Relay) maxAttempts() int {
-	if r.MaxAttempts <= 0 {
-		return 5
-	}
-	return r.MaxAttempts
+// policy projects the relay's configurable fields onto the shared curve.
+func (r *Relay) policy() retrypolicy.Policy {
+	return retrypolicy.Policy{MaxAttempts: r.MaxAttempts, Base: r.RetryBase, Max: r.RetryMax}
 }
 
-func (r *Relay) retryDelay(attempt int) time.Duration {
-	base := r.RetryBase
-	if base <= 0 {
-		base = time.Second
-	}
-	max := r.RetryMax
-	if max <= 0 {
-		max = 10 * time.Minute
-	}
-	delay := base
-	for i := 1; i < attempt && delay < max; i++ {
-		delay *= 2
-	}
-	if delay > max {
-		return max
-	}
-	return delay
-}
+func (r *Relay) maxAttempts() int { return r.policy().Normalize().MaxAttempts }
+
+func (r *Relay) retryDelay(attempt int) time.Duration { return r.policy().Delay(attempt) }
 
 func (r *Relay) withSystem(ctx context.Context, fn func(context.Context, *gorm.DB) error) error {
 	sysCtx := domain.WithSystemCall(ctx)
