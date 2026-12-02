@@ -1,5 +1,7 @@
 // console-web 领域模型与演示数据。真实后端返回字段由 api.ts 映射成这些视图模型。
 
+import { roleScope, tenantScope, type RoleScope } from "./scope.ts";
+
 export type PageKey =
   | "overview" | "orgs" | "users" | "roles" | "permissions"
   | "identity" | "integrations" | "apps" | "branding" | "policies" | "audit";
@@ -40,6 +42,8 @@ export interface RoleBinding {
   roleId?: string;
   userId: string;
   userName: string;
+  /** 权威组织 ID；orgName 只是展示名，不能作为筛选键。 */
+  orgID?: string;
   orgName: string;
   inherit: boolean;
   createdAt: string;
@@ -48,7 +52,7 @@ export interface RoleBinding {
 export interface Role {
   id: string;
   name: string;
-  scope: string;
+  scope: RoleScope;
   members: number;
   permissions: string[];
   dataScope: string;
@@ -187,6 +191,10 @@ export interface ConsoleData {
 }
 
 export function demoData(): ConsoleData {
+  const r3Bindings: RoleBinding[] = [
+    { id: "b1", userId: "u_8f2a", userName: "林知远", orgID: "o1", orgName: "研发中心", inherit: true, createdAt: "11月12日" },
+    { id: "b2", userId: "u_5e30", userName: "周雅", orgID: "o3", orgName: "研发中心 / 应用组", inherit: false, createdAt: "11月20日" },
+  ];
   return {
     tenant: { key: "acme-corp", name: "Acme Corp" },
     orgs: [
@@ -205,13 +213,10 @@ export function demoData(): ConsoleData {
       { id: "u_9a14", name: "吴桐", username: "wu.tong", status: "active", orgIds: ["o6"], phone: "135****0077", email: "wu@acme.com", lastLogin: "11月26日", mfa: false, sessions: 1, roles: [] },
     ],
     roles: [
-      { id: "r1", name: "超级管理员", scope: "租户级", members: 3, permissions: ["users:read", "users:write", "orgs:manage", "apps:manage", "branding:publish", "audit:read"], dataScope: "ALL", bindings: [] },
-      { id: "r2", name: "应用管理员", scope: "租户级", members: 8, permissions: ["users:read", "apps:manage"], dataScope: "ALL", bindings: [] },
-      { id: "r3", name: "研发成员", scope: "研发中心", members: 42, permissions: ["users:read", "users:write", "orgs:read"], dataScope: "DEPT_AND_CHILD", bindings: [
-        { id: "b1", userId: "u_8f2a", userName: "林知远", orgName: "研发中心", inherit: true, createdAt: "11月12日" },
-        { id: "b2", userId: "u_5e30", userName: "周雅", orgName: "研发中心 / 应用组", inherit: false, createdAt: "11月20日" },
-      ] },
-      { id: "r4", name: "只读审计员", scope: "租户级", members: 5, permissions: ["users:read", "audit:read"], dataScope: "ALL", bindings: [] },
+      { id: "r1", name: "超级管理员", scope: tenantScope, members: 3, permissions: ["users:read", "users:write", "orgs:manage", "apps:manage", "branding:publish", "audit:read"], dataScope: "ALL", bindings: [] },
+      { id: "r2", name: "应用管理员", scope: tenantScope, members: 8, permissions: ["users:read", "apps:manage"], dataScope: "ALL", bindings: [] },
+      { id: "r3", name: "研发成员", scope: roleScope("organization", r3Bindings), members: 42, permissions: ["users:read", "users:write", "orgs:read"], dataScope: "DEPT_AND_CHILD", bindings: r3Bindings },
+      { id: "r4", name: "只读审计员", scope: tenantScope, members: 5, permissions: ["users:read", "audit:read"], dataScope: "ALL", bindings: [] },
     ],
     permissions: [
       { id: "p1", code: "users:read", resource: "users", action: "read", description: "查看用户与组织归属", roleCount: 3 },

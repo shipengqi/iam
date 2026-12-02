@@ -8,6 +8,7 @@ import type {
 import type {
   AdminWriteModule, OneTimeCredential, WriteIntent, WriteParams, WriteSpec,
 } from "./write-ports.ts";
+import type { RoleScope } from "./scope.ts";
 
 export interface AdminWriteActions {
   addOrg: (input: { name: string; code: string; parentId?: string }) => void;
@@ -18,7 +19,7 @@ export interface AdminWriteActions {
   resetPassword: (id: string) => void;
   forceLogout: (id: string) => void;
   assignUserOrgs: (id: string, orgIds: string[]) => void;
-  addRole: (name: string, scope: string) => void;
+  addRole: (name: string, scope: RoleScope) => void;
   saveRolePermissions: (id: string, permissions: string[]) => void;
   addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt"> & { orgId?: string }) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;

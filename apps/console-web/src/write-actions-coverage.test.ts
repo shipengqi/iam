@@ -10,6 +10,7 @@ import { createAdminActions } from "./write-actions.ts";
 import { ACTION_META } from "./write-actions.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
 import { createRecordingHttpPort, createRecordingLocalPort } from "./memory-write-ports.ts";
+import { tenantScope } from "./scope.ts";
 import { demoData } from "./data.ts";
 import type { AdminWriteActions } from "./write-actions.ts";
 import type { WriteIntent } from "./write-ports.ts";
@@ -26,7 +27,7 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "resetPassword", intent: "USER_PASSWORD_RESET", invoke: (a) => a.resetPassword("u1") },
   { name: "forceLogout", intent: "USER_FORCE_LOGOUT", invoke: (a) => a.forceLogout("u1") },
   { name: "assignUserOrgs", intent: "USER_ORGS_UPDATE", invoke: (a) => a.assignUserOrgs("u1", ["o1"]) },
-  { name: "addRole", intent: "ROLE_CREATE", invoke: (a) => a.addRole("r", "租户级") },
+  { name: "addRole", intent: "ROLE_CREATE", invoke: (a) => a.addRole("r", tenantScope) },
   { name: "saveRolePermissions", intent: "ROLE_PERMISSIONS_SAVE", invoke: (a) => a.saveRolePermissions("r1", ["users:read"]) },
   { name: "addRoleBinding", intent: "ROLE_BINDING_ADD", invoke: (a) => a.addRoleBinding("r1", { principalType: "user", principalId: "u1" } as never) },
   { name: "removeRoleBinding", intent: "ROLE_BINDING_REMOVE", invoke: (a) => a.removeRoleBinding("r1", "b1") },

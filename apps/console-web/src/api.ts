@@ -6,6 +6,7 @@ import { IAMClient, TokenSession } from "@iam/sdk-js";
 import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
+import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
 
 type Json = Record<string, unknown>;
 
@@ -173,6 +174,7 @@ function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: 
     roleId: text(raw.role_id),
     userId: userID,
     userName: userName(userID) || userID,
+    orgID: orgID || undefined,
     orgName: orgID ? (orgName(orgID) || orgID) : "租户级",
     inherit: flag(raw.inherit),
     createdAt: raw.created_at ? text(raw.created_at).slice(0, 16).replace("T", " ") : "—",
@@ -247,8 +249,8 @@ export const api = {
       return {
         id: roleID,
         name: text(raw.name, text(raw.code, "未命名角色")),
-        // Definition ownership does not determine permission scope.
-        scope: raw.scope_type === "tenant" ? "租户级" : "组织级",
+        // Definition ownership does not determine permission scope; bindings do.
+        scope: roleScope(text(raw.scope_type), roleBindings),
         members: new Set(roleBindings.map((b) => b.userId)).size,
         permissions: [], // 由 role-permissions 端点填充
         dataScope: "ALL", // 后端无此字段，默认 ALL，不伪造继承语义
@@ -365,15 +367,15 @@ export const api = {
   },
 
   // 角色 / 权限点 / 绑定：服务端拥有策略版本递增与租户校验，客户端只映射参数。
-  createRole(input: { name: string; scope: string }) {
+  createRole(input: { name: string; scope: RoleScope }) {
     return request<Json>("/api/v1/roles", {
       method: "POST",
       body: JSON.stringify({
         // 后端 RoleInput 必填 code；console 表单只收集名称与范围，据此生成稳定 code。
         code: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
         name: input.name,
-        description: input.scope,
-        scope_type: input.scope === "租户级" ? "tenant" : "organization",
+        // 组织身份由后续绑定表达，scope_type 只声明角色的作用范围类型。
+        scope_type: toBackendScope(input.scope),
       }),
     });
   },
