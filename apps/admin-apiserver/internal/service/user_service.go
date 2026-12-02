@@ -75,6 +75,7 @@ func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.accoun
 
 // SetLockoutClearer 注入跨服务解锁；nil 会让 Unlock 返回 503，绝不假成功。
 func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.account.SetLockoutClearer(c) }
+func (s *UserService) SetTransaction(r TransactionRunner) { s.account.SetTransaction(r) }
 
 // SetAssignmentScope 注入 D2 成员分配权威。生产必须装配；未注入时保留
 // 直接单元测试的旧行为，不把组织管理权限自动当作分配权限。
