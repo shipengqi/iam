@@ -4,7 +4,6 @@
 import { isConnected } from "./api.ts";
 import type { Notice, OneTimeCredential, WriteEffects, WriteModeSource } from "./write-ports.ts";
 
-export type SetAttempt = (updater: (value: number) => number) => void;
 export type SetNotice = (value: Notice | null) => void;
 export type SetCredential = (value: OneTimeCredential | null) => void;
 
@@ -13,18 +12,18 @@ export const consoleMode: WriteModeSource = {
 };
 
 export function createConsoleEffects(
-  setAttempt: SetAttempt,
+  invalidate: () => void,
   setNotice: SetNotice,
   setCredential: SetCredential,
 ): WriteEffects {
   return {
     notify: (notice) => setNotice(notice),
-    invalidate: () => setAttempt((value) => value + 1),
+    invalidate,
     revealCredential: (credential) => setCredential(credential),
   };
 }
 
-const _effectsAdapter: (a: SetAttempt, n: SetNotice, c: SetCredential) => WriteEffects = createConsoleEffects;
+const _effectsAdapter: (i: () => void, n: SetNotice, c: SetCredential) => WriteEffects = createConsoleEffects;
 const _modeAdapter: WriteModeSource = consoleMode;
 void _effectsAdapter;
 void _modeAdapter;

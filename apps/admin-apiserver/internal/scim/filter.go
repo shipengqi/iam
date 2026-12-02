@@ -9,7 +9,6 @@ import (
 	"unicode"
 
 	"github.com/gin-gonic/gin"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 )
 
 // 标准 filter 支持的比较符；not 是一元逻辑运算符，gt/lt 等比较符未实现。
@@ -339,23 +338,36 @@ var sortableAttrs = map[string]bool{
 	"meta.created":  true, "meta.lastmodified": true, "meta.version": true,
 }
 
-// sortResources 在投影前对资源排序，避免属性裁剪后丢失排序字段。
-// sortBy 使用与 filter 相同的属性路径；id 作为稳定 tie-break 保证分页确定性。
-func sortResources(resources []any, sortBy, sortOrder string) ([]any, error) {
+// validateSort 解析排序意图；返回空 key 表示不排序。查询 module 在扫描前
+// 用它做前置校验，sortResources 再用它执行排序，规则只有一份。
+func validateSort(sortBy, sortOrder string) (string, string, error) {
 	sortBy = strings.TrimSpace(sortBy)
 	if sortBy == "" {
-		return resources, nil
+		return "", "", nil
 	}
 	order := strings.ToLower(strings.TrimSpace(sortOrder))
 	if order == "" {
 		order = "asc"
 	}
 	if order != "asc" && order != "desc" {
-		return nil, fmt.Errorf("invalid sortOrder %q", sortOrder)
+		return "", "", fmt.Errorf("invalid sortOrder %q", sortOrder)
 	}
 	key := normalizeAttr(sortBy)
 	if !sortableAttrs[key] {
-		return nil, fmt.Errorf("unsupported sortBy %q", sortBy)
+		return "", "", fmt.Errorf("unsupported sortBy %q", sortBy)
+	}
+	return key, order, nil
+}
+
+// sortResources 在投影前对资源排序，避免属性裁剪后丢失排序字段。
+// sortBy 使用与 filter 相同的属性路径；id 作为稳定 tie-break 保证分页确定性。
+func sortResources(resources []any, sortBy, sortOrder string) ([]any, error) {
+	key, order, err := validateSort(sortBy, sortOrder)
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return resources, nil
 	}
 	sort.SliceStable(resources, func(i, j int) bool {
 		a := firstCandidate(filterValues(resources[i])[key])
@@ -405,34 +417,6 @@ func compareSCIMValues(a, b string) int {
 		}
 	}
 	return strings.Compare(strings.ToLower(a), strings.ToLower(b))
-}
-
-// selectResources 执行 filter、sort 与 attributes/excludedAttributes 投影。
-func selectResources(resources []any, filter string, attributes, excluded []string, sortBy, sortOrder string) ([]any, error) {
-	node, err := parseFilter(filter)
-	if err != nil {
-		return nil, err
-	}
-	matched := make([]any, 0, len(resources))
-	for _, resource := range resources {
-		if node != nil && !node.match(filterValues(resource)) {
-			continue
-		}
-		matched = append(matched, resource)
-	}
-	sorted, err := sortResources(matched, sortBy, sortOrder)
-	if err != nil {
-		return nil, err
-	}
-	projected := make([]any, 0, len(sorted))
-	for _, resource := range sorted {
-		projectedResource, err := projectResource(resource, attributes, excluded)
-		if err != nil {
-			return nil, err
-		}
-		projected = append(projected, projectedResource)
-	}
-	return projected, nil
 }
 
 // projectResource 实现 RFC 7644 §3.4.2.3 的属性投影；schemas/id/externalId/meta 始终返回。
@@ -500,33 +484,4 @@ func queryList(c *gin.Context, key string) []string {
 		}
 	}
 	return out
-}
-
-// pagination 把 SCIM 的 1 基 startIndex 换算成统一 offset/limit 后交给
-// service.ParsePagination；SCIM 协议要求 startIndex 从 1 开始。
-func pagination(c *gin.Context) (int, int, error) {
-	rawOffset := ""
-	if raw := strings.TrimSpace(c.Query("startIndex")); raw != "" {
-		start, err := strconv.Atoi(raw)
-		if err != nil || start < 1 {
-			return 0, 0, service.InvalidPagination("startIndex", "startIndex must be an integer >= 1")
-		}
-		rawOffset = strconv.Itoa(start - 1)
-	}
-	page, err := service.ParsePagination(rawOffset, c.Query("count"), service.PageDefaultSCIM, service.PageMax)
-	if err != nil {
-		return 0, 0, err
-	}
-	return page.Offset + 1, page.Limit, nil
-}
-
-func pageSlice(resources []any, start, count int) []any {
-	if start > len(resources) {
-		return []any{}
-	}
-	end := start - 1 + count
-	if end > len(resources) {
-		end = len(resources)
-	}
-	return resources[start-1 : end]
 }

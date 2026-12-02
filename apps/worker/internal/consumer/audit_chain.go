@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -240,25 +238,16 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 	}
 	var expected int64
 	prev := ""
+	codec := AuditCodec{}
 	for _, row := range rows {
 		if row.Sequence <= 0 || row.Sequence != expected+1 {
 			return "", fmt.Errorf("consumer: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
 		}
-		event, err := auditEventFromRow(row)
+		hash, err := codec.VerifyRow(prev, row)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("consumer: audit hash mismatch at sequence %d: %w", row.Sequence, err)
 		}
-		hash := AuditHash(prev, event)
-		if hash != row.Hash && len(event.Details) == 0 {
-			// Pre-F2 rows hashed an absent details map as JSON null.
-			legacy := event
-			legacy.Details = nil
-			hash = AuditHash(prev, legacy)
-		}
-		if hash != row.Hash {
-			return "", fmt.Errorf("consumer: audit hash mismatch at sequence %d", row.Sequence)
-		}
-		prev = row.Hash
+		prev = hash
 		expected = row.Sequence
 	}
 	if upTo >= 0 {
@@ -275,30 +264,4 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 		return "", errors.New("consumer: verified chain does not match stored head")
 	}
 	return prev, nil
-}
-
-// auditEventFromRow reverses the canonical metadata projection used by
-// GormAuditSink so the stored hash can be recomputed independently.
-func auditEventFromRow(row domain.AuditLog) (notify.AuditEvent, error) {
-	details := map[string]any{}
-	if row.Metadata != "" {
-		if err := json.Unmarshal([]byte(row.Metadata), &details); err != nil {
-			return notify.AuditEvent{}, err
-		}
-	}
-	outcome, _ := details["outcome"].(string)
-	occurred := row.CreatedAt
-	if raw, ok := details["occurred_at"].(string); ok {
-		if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-			occurred = parsed.UTC()
-		}
-	}
-	delete(details, "outcome")
-	delete(details, "occurred_at")
-	return notify.AuditEvent{
-		ID: row.EventID, TenantID: row.TenantID, ActorID: row.ActorID,
-		Action: row.Action, Resource: row.Target, Outcome: outcome,
-		IP: row.IP, UserAgent: row.UserAgent, Details: details,
-		OccurredAt: occurred,
-	}, nil
 }

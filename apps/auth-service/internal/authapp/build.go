@@ -202,8 +202,9 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	clients := handler.NewGormClientReader(store)
 	keys.SetAccessPolicy(cfg.ResourceAudience, clients)
 
+	stateReader := grpcserver.NewGormStateReader(store)
 	authImpl := grpcserver.NewServerWithDeps(grpcserver.ServerDeps{
-		Verifier: keys, Sessions: sessionStore, States: grpcserver.NewGormStateReader(store),
+		Verifier: keys, Sessions: sessionStore, States: stateReader,
 		Admission: admission, Revocations: revocations, Credentials: credentialStates,
 		Policies: policySnapshots, Platform: platformauth.New(store),
 		Lockouts: lockouts, LockoutUsers: userStore,
@@ -222,7 +223,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Admission: admission, Limiter: limiter, SecureCookie: cfg.CookieSecure, Auditor: auditor,
 		Sessions: sessionStore, SessionIss: sessionIss, Revocations: revocations,
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
-		Backchannel: bcNotifier, Introspector: authImpl,
+		Backchannel: bcNotifier, Introspector: authImpl, States: stateReader,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

@@ -72,9 +72,9 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 			return
 		}
 		// 先解析客户端以得到可信身份域，再按该域读取会话。
-		tenantID := req.Header.Get("X-Tenant-ID")
+		tenantID := r.surface.TenantID(req)
 		if tenantID == "" {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "X-Tenant-ID is required without id_token_hint", nil))
+			response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID is required without id_token_hint", nil))
 			return
 		}
 		client, err = r.logoutClient(ctx, tenantID, clientID)
@@ -137,7 +137,7 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 	// 只清除真正被关闭的那个会话的 Cookie；其他设备的 Cookie 不能被顺带清掉。
 	if cookie, cookieErr := req.Cookie(sessionissue.CookieName); cookieErr == nil &&
 		cookie.Value != "" && cookie.Value == scope.SessionID {
-		sessionissue.Clear(w, r.cookieSecure(req))
+		sessionissue.Clear(w, r.surface.CookieSecure(req))
 	}
 	if redirect != "" {
 		target, err := appendLogoutState(redirect, state)

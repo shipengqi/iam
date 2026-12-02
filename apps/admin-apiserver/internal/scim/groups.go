@@ -1,6 +1,7 @@
 package scim
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
-func (r *Router) groupResource(c *gin.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) scimGroup {
+func (r *Router) groupResource(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) scimGroup {
 	resource := scimGroup{
 		Schemas: []string{groupSchema}, ID: group.ID, DisplayName: group.DisplayName,
 		Meta: newMeta("Group", group.ID, group.CreatedAt, group.UpdatedAt, group.Version),
@@ -24,12 +25,12 @@ func (r *Router) groupResource(c *gin.Context, group *domain.SCIMGroup, members 
 		item := memberItem{Value: m.MemberID, Type: m.MemberType}
 		if m.MemberType == "Group" {
 			item.Ref = "/scim/v2/Groups/" + m.MemberID
-			if child, err := r.groups.GetByID(c.Request.Context(), m.MemberID); err == nil {
+			if child, err := r.groups.GetByID(ctx, m.MemberID); err == nil {
 				item.Display = child.DisplayName
 			}
 		} else {
 			item.Ref = "/scim/v2/Users/" + m.MemberID
-			if user, err := r.userRepo.GetByID(c.Request.Context(), m.MemberID); err == nil {
+			if user, err := r.userRepo.GetByID(ctx, m.MemberID); err == nil {
 				item.Display = user.DisplayName
 			}
 		}
@@ -91,17 +92,26 @@ func (r *Router) tenantFromRequest(c *gin.Context) string {
 	return tenantID
 }
 
-func (r *Router) allGroups(c *gin.Context) ([]*domain.SCIMGroup, error) {
-	out := make([]*domain.SCIMGroup, 0)
-	for offset := 0; offset < maxResults; offset += 200 {
-		rows, err := r.groups.List(c.Request.Context(), offset, 200)
+// groupSource 是组集合的查询 adapter：分批读到全集耗尽，再逐行加载成员。
+// 扫描与 N+1 都留在这里，查询语义留在 module 内。
+type groupSource struct{ router *Router }
+
+func (s *groupSource) All(ctx context.Context) ([]any, error) {
+	out := make([]any, 0)
+	for offset := 0; ; offset += scanBatch {
+		rows, err := s.router.groups.List(ctx, offset, scanBatch)
 		if err != nil {
 			return nil, err
 		}
 		for i := range rows {
-			out = append(out, &rows[i])
+			group := &rows[i]
+			members, err := s.router.groups.ListMembers(ctx, group.ID)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s.router.groupResource(ctx, group, members))
 		}
-		if len(rows) < 200 {
+		if len(rows) < scanBatch {
 			break
 		}
 	}
@@ -109,31 +119,22 @@ func (r *Router) allGroups(c *gin.Context) ([]*domain.SCIMGroup, error) {
 }
 
 func (r *Router) listGroups(c *gin.Context) {
-	groups, err := r.allGroups(c)
-	if err != nil {
-		apiError(c, err)
-		return
-	}
-	resources := make([]any, 0, len(groups))
-	for _, group := range groups {
-		members, err := r.groups.ListMembers(c.Request.Context(), group.ID)
-		if err != nil {
-			apiError(c, err)
-			return
-		}
-		resources = append(resources, r.groupResource(c, group, members))
-	}
-	selected, err := selectResources(resources, c.Query("filter"), queryList(c, "attributes"), queryList(c, "excludedAttributes"), c.Query("sortBy"), c.Query("sortOrder"))
-	if err != nil {
-		scimError(c, http.StatusBadRequest, "invalidFilter", err.Error())
-		return
-	}
-	start, count, err := pagination(c)
+	criteria, err := criteriaFromRequest(c)
 	if err != nil {
 		scimError(c, http.StatusBadRequest, "invalidValue", "invalid pagination")
 		return
 	}
-	writeList(c, pageSlice(selected, start, count), len(selected), start, count)
+	page, err := r.groupLister.List(c.Request.Context(), criteria)
+	if err != nil {
+		var invalid *InvalidCriteria
+		if errors.As(err, &invalid) {
+			scimError(c, http.StatusBadRequest, invalid.ScimType, invalid.Message)
+			return
+		}
+		apiError(c, err)
+		return
+	}
+	writeList(c, page.Resources, page.TotalResults, page.StartIndex, page.ItemsPerPage)
 }
 
 func (r *Router) createGroup(c *gin.Context) {
@@ -173,7 +174,7 @@ func (r *Router) createGroup(c *gin.Context) {
 		return
 	}
 	c.Header("Location", "/scim/v2/Groups/"+group.ID)
-	writeResource(c, http.StatusCreated, r.groupResource(c, group, members), group.Version)
+	writeResource(c, http.StatusCreated, r.groupResource(c.Request.Context(), group, members), group.Version)
 }
 
 func (r *Router) getGroup(c *gin.Context) {
@@ -191,7 +192,7 @@ func (r *Router) getGroup(c *gin.Context) {
 		notModified(c, group.Version)
 		return
 	}
-	writeResource(c, http.StatusOK, r.groupResource(c, group, members), group.Version)
+	writeResource(c, http.StatusOK, r.groupResource(c.Request.Context(), group, members), group.Version)
 }
 
 func (r *Router) putGroup(c *gin.Context) {

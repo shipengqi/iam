@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -71,37 +72,15 @@ func (r *OIDCRouter) protocolLimit(scope string) gin.HandlerFunc {
 		c.Next()
 	}
 }
-func (r *OIDCRouter) domainContext(c *gin.Context) {
-	tenant := c.Param("tenantID")
-	for _, candidate := range []string{c.Request.Header.Get("X-Tenant-ID"), c.Query("tenant_id")} {
-		if candidate != "" && candidate != tenant {
-			protocolFail(c.Writer, oidc.ProtocolError("invalid_request", "conflicting identity domain"))
-			c.Abort()
-			return
-		}
-	}
-	if tenant == "" || strings.ContainsAny(tenant, "/\\") {
-		protocolFail(c.Writer, oidc.ProtocolError("invalid_request", "invalid identity domain"))
-		c.Abort()
-		return
-	}
-	c.Request = c.Request.WithContext(domain.WithTenant(c.Request.Context(), tenant))
-	c.Request.Header.Set("X-Tenant-ID", tenant)
-	c.Next()
-}
 
-func (r *OIDCRouter) writeUserinfo(c *gin.Context, claims oidc.TokenClaims) {
-	w, req := c.Writer, c.Request
+// writeUserinfo 只把 identity.Resolve 的事实映射成 OIDC userinfo 响应。
+// 租户绑定、准入与账号状态已由 identity 完成；这里只保留客户端绑定、scope
+// 与资料投影这些协议专属检查。
+func (r *OIDCRouter) writeUserinfo(c *gin.Context, resolved identity.Resolved) {
+	w := c.Writer
+	claims := resolved.Claims
 	w.Header().Set("Cache-Control", "no-store")
-	if expected := c.Param("tenantID"); expected != "" && expected != claims.TenantID {
-		protocolBearerError(w, "invalid_token", 401)
-		return
-	}
-	ctx := domain.WithTenant(req.Context(), claims.TenantID)
-	if _, err := r.admission.Admit(ctx, claims.TenantID); err != nil {
-		protocolFail(w, err)
-		return
-	}
+	ctx := resolved.TenantCtx
 	client, err := r.clients.GetByClientID(ctx, claims.TenantID, claims.ClientID)
 	if err != nil {
 		protocolFail(w, err)

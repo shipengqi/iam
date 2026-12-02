@@ -7,21 +7,21 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // FederationRouter 暴露外部 IdP 登录、回调、自助绑定与 SAML 元数据端点。
 type FederationRouter struct {
-	engine   *gin.Engine
+	surface  *httpsurface.Surface
 	service  *federation.Service
 	subjects *SubjectResolver
 }
 
 func NewFederationRouter(service *federation.Service) *FederationRouter {
 	gin.SetMode(gin.ReleaseMode)
-	r := &FederationRouter{engine: gin.New(), service: service}
-	r.engine.Use(gin.Recovery())
+	r := &FederationRouter{surface: httpsurface.New(httpsurface.Deps{}), service: service}
 	r.routes()
 	return r
 }
@@ -30,19 +30,29 @@ func NewFederationRouter(service *federation.Service) *FederationRouter {
 func (r *FederationRouter) SetSubjects(resolver *SubjectResolver) { r.subjects = resolver }
 
 func (r *FederationRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	r.engine.ServeHTTP(w, req)
+	r.surface.ServeHTTP(w, req)
 }
 
-func (r *FederationRouter) routes() {
-	r.engine.GET("/api/v1/federation/providers", r.list)
-	r.engine.GET("/api/v1/federation/:key/login", r.begin)
-	r.engine.POST("/api/v1/federation/:key/login", r.passwordLogin)
-	r.engine.GET("/api/v1/federation/:key/callback", r.callback)
-	r.engine.POST("/api/v1/federation/:key/link/begin", r.linkBegin)
-	r.engine.GET("/api/v1/federation/:key/link/callback", r.linkCallback)
-	r.engine.POST("/api/v1/federation/:key/unlink", r.unlink)
-	r.engine.GET("/saml/:key/metadata", r.metadata)
-	r.engine.POST("/saml/:key/acs", r.samlACS)
+func (r *FederationRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+
+func (r *FederationRouter) routes() { r.routesOn(r.surface) }
+
+func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
+	tenantRoute := func(method, path string, handler gin.HandlerFunc) httpsurface.Route {
+		return httpsurface.Route{Method: method, Path: path,
+			Tenant: httpsurface.TenantHeader, Handler: handler}
+	}
+	s.Routes(
+		tenantRoute(http.MethodGet, "/api/v1/federation/providers", r.list),
+		tenantRoute(http.MethodGet, "/api/v1/federation/:key/login", r.begin),
+		tenantRoute(http.MethodPost, "/api/v1/federation/:key/login", r.passwordLogin),
+		tenantRoute(http.MethodGet, "/api/v1/federation/:key/callback", r.callback),
+		tenantRoute(http.MethodPost, "/api/v1/federation/:key/link/begin", r.linkBegin),
+		tenantRoute(http.MethodGet, "/api/v1/federation/:key/link/callback", r.linkCallback),
+		tenantRoute(http.MethodPost, "/api/v1/federation/:key/unlink", r.unlink),
+		tenantRoute(http.MethodGet, "/saml/:key/metadata", r.metadata),
+		tenantRoute(http.MethodPost, "/saml/:key/acs", r.samlACS),
+	)
 }
 
 func federationError(err error) *response.APIError {
@@ -72,20 +82,8 @@ func federationError(err error) *response.APIError {
 		"federation service temporarily unavailable", nil)
 }
 
-func (r *FederationRouter) tenant(req *http.Request) (string, *response.APIError) {
-	tid := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tid == "" {
-		return "", response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
-	}
-	return tid, nil
-}
-
 func (r *FederationRouter) list(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	providers, err := r.service.List(c.Request.Context(), tenantID)
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
@@ -95,11 +93,7 @@ func (r *FederationRouter) list(c *gin.Context) {
 }
 
 func (r *FederationRouter) begin(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	result, err := r.service.Begin(c.Request.Context(), tenantID, c.Param("key"), c.Query("return_to"))
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
@@ -121,11 +115,7 @@ func (r *FederationRouter) samlACS(c *gin.Context) {
 }
 
 func (r *FederationRouter) finish(c *gin.Context, key, state string) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	user, issued, returnURL, err := r.service.Callback(c.Request.Context(), tenantID, key, state, c.Request)
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
@@ -140,11 +130,7 @@ func (r *FederationRouter) finish(c *gin.Context, key, state string) {
 }
 
 func (r *FederationRouter) passwordLogin(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	user, issued, err := r.service.PasswordLogin(c.Request.Context(), tenantID, c.Param("key"), c.Request)
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
@@ -178,11 +164,7 @@ func (r *FederationRouter) linkPrincipal(c *gin.Context) (federation.LinkPrincip
 }
 
 func (r *FederationRouter) linkBegin(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	principal, apiErr := r.linkPrincipal(c)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
@@ -201,11 +183,7 @@ func (r *FederationRouter) linkBegin(c *gin.Context) {
 }
 
 func (r *FederationRouter) linkCallback(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	user, returnURL, err := r.service.LinkCallback(c.Request.Context(), tenantID, c.Param("key"), c.Query("state"), c.Request)
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))
@@ -216,11 +194,7 @@ func (r *FederationRouter) linkCallback(c *gin.Context) {
 }
 
 func (r *FederationRouter) unlink(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	principal, apiErr := r.linkPrincipal(c)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
@@ -234,11 +208,7 @@ func (r *FederationRouter) unlink(c *gin.Context) {
 }
 
 func (r *FederationRouter) metadata(c *gin.Context) {
-	tenantID, apiErr := r.tenant(c.Request)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(c.Request)
 	data, err := r.service.Metadata(c.Request.Context(), tenantID, c.Param("key"))
 	if err != nil {
 		response.Fail(c.Writer, federationError(err))

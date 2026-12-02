@@ -7,8 +7,8 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/packages/go/sdk"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/packages/go/sdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"

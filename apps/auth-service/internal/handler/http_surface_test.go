@@ -1,0 +1,72 @@
+package handler_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+)
+
+// TestCombinedRouterRouteTable 证明所有端点在一张 route table 上注册：
+// 已声明的路径不会因为前缀清单漏改而静默 404；未装配的 adapter 路径仍是 404。
+func TestCombinedRouterRouteTable(t *testing.T) {
+	oidcRouter, _, _ := newOIDCRouter()
+	combined := handler.NewCombinedRouter(
+		newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
+	combined.SetPublic(handler.NewPublicRouter(tenantadmission.NewStubAdmission(), nil))
+	wa, _, _ := newWebAuthnTestRouter(t)
+	combined.SetWebAuthn(wa)
+	combined.SetFederation(handler.NewFederationRouter(nil))
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		tenant string
+		want   int
+	}{
+		{name: "auth route", method: http.MethodPost, path: "/api/v1/auth/login", tenant: "t_1", want: http.StatusBadRequest},
+		{name: "oidc route", method: http.MethodGet, path: "/.well-known/openid-configuration", want: http.StatusOK},
+		{name: "tenant oidc route", method: http.MethodGet, path: "/t/t_1/.well-known/openid-configuration", want: http.StatusOK},
+		{name: "captcha route", method: http.MethodGet, path: "/api/v1/captcha", want: http.StatusBadRequest},
+		{name: "public route", method: http.MethodGet, path: "/api/v1/public/tenants/t_1/config", want: http.StatusOK},
+		{name: "webauthn route", method: http.MethodPost, path: "/api/v1/webauthn/login/begin", want: http.StatusBadRequest},
+		{name: "federation route", method: http.MethodGet, path: "/api/v1/federation/providers", want: http.StatusBadRequest},
+		{name: "unknown path", method: http.MethodGet, path: "/api/v1/auth/not-registered", want: http.StatusNotFound},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.tenant != "" {
+				req.Header.Set("X-Tenant-ID", tc.tenant)
+			}
+			w := httptest.NewRecorder()
+			combined.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("status = %d, want %d; body = %s", w.Code, tc.want, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestCombinedRouterNilAdaptersReturn404(t *testing.T) {
+	oidcRouter, _, _ := newOIDCRouter()
+	combined := handler.NewCombinedRouter(newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
+	for _, path := range []string{
+		"/api/v1/webauthn/credentials",
+		"/api/v1/federation/providers",
+		"/saml/key/metadata",
+		"/api/v1/public/tenants/t_1/config",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Tenant-ID", "t_1")
+		w := httptest.NewRecorder()
+		combined.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404 (adapter not mounted)", path, w.Code)
+		}
+	}
+}

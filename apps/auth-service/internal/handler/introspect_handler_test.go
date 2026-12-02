@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 type fakeIntrospector struct {
@@ -159,6 +160,9 @@ type introspectPolicy struct {
 	roles []string
 }
 
+func (p *introspectPolicy) Evaluate(context.Context, string, string, string, string, string, map[string]any) (rbac.Decision, error) {
+	return rbac.Decision{Allowed: p.allow, Roles: p.roles}, nil
+}
 func (p *introspectPolicy) Check(context.Context, string, string, string, string, string, map[string]any) (bool, error) {
 	return p.allow, nil
 }

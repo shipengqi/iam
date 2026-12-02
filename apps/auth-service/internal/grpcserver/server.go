@@ -4,18 +4,18 @@ package grpcserver
 
 import (
 	"context"
-	"errors"
-	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
-	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"log/slog"
 	"strings"
 
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc/codes"
@@ -24,19 +24,19 @@ import (
 
 // 校验失败原因码，写入 ValidateTokenResponse.error_code 供调用方区分处理。
 const (
-	CodeTokenMissing   = "TOKEN_MISSING"
-	CodeTokenInvalid   = "TOKEN_INVALID"
-	CodeTokenExpired   = "TOKEN_EXPIRED"
-	CodeTokenRevoked   = "TOKEN_REVOKED"
-	CodeTenantMissing  = "TENANT_MISSING"
-	CodeTenantMismatch = "TENANT_MISMATCH"
-	// 租户准入原因码与 tenantadmission 同源，调用方据此区分重试与拒绝。
+	// 原因码的唯一真相源在 identity；这里只是本 RPC 的对外契约别名。
+	CodeTokenMissing         = identity.ReasonTokenMissing
+	CodeTokenInvalid         = identity.ReasonTokenInvalid
+	CodeTokenExpired         = identity.ReasonTokenExpired
+	CodeTokenRevoked         = identity.ReasonTokenRevoked
+	CodeTenantMissing        = identity.ReasonTenantMissing
+	CodeTenantMismatch       = identity.ReasonTenantMismatch
+	CodeUserDisabled         = identity.ReasonUserDisabled
+	CodeStateUnavailable     = identity.ReasonStateUnavailable
 	CodeTenantRegionMismatch = tenantadmission.CodeTenantRegionMismatch
 	CodeTenantDisabled       = tenantadmission.CodeTenantDisabled
 	CodeTenantDeleted        = tenantadmission.CodeTenantDeleted
 	CodeTenantNotFound       = tenantadmission.CodeTenantNotFound
-	CodeUserDisabled         = "USER_DISABLED"
-	CodeStateUnavailable     = tenantadmission.CodeStateUnavailable
 	CodeSessionNotFound      = "SESSION_NOT_FOUND"
 	CodeValidation           = "VALIDATION_ERROR"
 )
@@ -70,6 +70,9 @@ type StateReader interface {
 // RolesFor 按 userID 返回全部绑定（含组织级），不经过 Casbin 组织作用域，
 // 角色列表不证明平台身份。用户启用状态仍走 StateReader DB 直读。
 type PolicyChecker interface {
+	// Evaluate 返回同一视图下的决策、角色与实际加载版本。
+	// 生产 adapter 必须实现它；不存在 RolesFor + Check + 旧 policy_version 的第二条路径。
+	Evaluate(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (rbac.Decision, error)
 	Check(ctx context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error)
 	RolesFor(ctx context.Context, tenantID, subject string) ([]string, error)
 	Invalidate(tenantID string)
@@ -93,6 +96,7 @@ type Server struct {
 	states       StateReader
 	revocations  oidc.RevocationStore
 	admission    tenantadmission.TenantAdmission
+	identity     *identity.Resolver
 	lockouts     LockoutClearer
 	lockoutUsers LockoutUserReader
 	policies     PolicyChecker
@@ -141,13 +145,17 @@ func NewServerWithDeps(deps ServerDeps) *Server {
 		deps.Lockouts == nil || deps.LockoutUsers == nil {
 		panic("grpcserver: incomplete authoritative module dependencies")
 	}
-	return &Server{
+	s := &Server{
 		verifier: deps.Verifier, sessions: deps.Sessions, states: deps.States,
 		admission:   tenantadmission.MustAdmission(deps.Admission),
 		revocations: deps.Revocations, credentials: deps.Credentials,
 		policies: deps.Policies, platform: deps.Platform,
 		lockouts: deps.Lockouts, lockoutUsers: deps.LockoutUsers,
 	}
+	s.identity = identity.New(identity.Deps{
+		Verifier: deps.Verifier, States: deps.States, Admission: deps.Admission,
+	})
+	return s
 }
 
 // NewServer is the legacy constructor kept for tests that wire a subset.
@@ -157,6 +165,9 @@ func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader
 		verifier: verifier, sessions: sessions, states: states,
 		admission: tenantadmission.MustAdmission(admission),
 	}
+	s.identity = identity.New(identity.Deps{
+		Verifier: verifier, States: states, Admission: admission,
+	})
 	if len(revocations) > 0 {
 		s.revocations = revocations[0]
 	}
@@ -206,86 +217,48 @@ func (s *Server) ClearLockout(ctx context.Context, req *authpb.ClearLockoutReque
 	return &authpb.ClearLockoutResponse{Cleared: true}, nil
 }
 
-// ValidateToken 先本地验签（快速路径），再查询权威状态：
-// 用户停用、角色变更、策略版本均以 auth-service 的读模型为准。
+// ValidateToken 只把 identity.Resolve 的结果映射成 RPC 响应。
+// 验签错误分类、租户绑定、准入、账号状态全部在 identity 模块内完成。
 func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenRequest) (*authpb.ValidateTokenResponse, error) {
 	invalid := func(code string) (*authpb.ValidateTokenResponse, error) {
 		return &authpb.ValidateTokenResponse{Valid: false, ErrorCode: code}, nil
 	}
-	if s.verifier == nil || req == nil || strings.TrimSpace(req.GetToken()) == "" {
+	if req == nil || strings.TrimSpace(req.GetToken()) == "" {
 		return invalid(CodeTokenMissing)
 	}
 
-	claims, err := s.verifier.VerifyToken(ctx, req.GetToken())
-	if err != nil {
-		code := CodeTokenInvalid
-		switch {
-		case errors.Is(err, oidc.ErrTokenRevoked):
-			code = CodeTokenRevoked
-		case errors.Is(err, oidc.ErrRevocationUnavailable):
-			code = CodeStateUnavailable
-		case strings.Contains(strings.ToLower(err.Error()), "expired"):
-			code = CodeTokenExpired
-		}
-		return invalid(code)
-	}
-
-	tenantID := claims.TenantID
-	if requested := strings.TrimSpace(req.GetTenantId()); requested != "" {
-		if tenantID != "" && tenantID != requested {
-			return invalid(CodeTenantMismatch)
-		}
-		tenantID = requested
-	}
-	if tenantID == "" || claims.Subject == "" {
-		return invalid(CodeTenantMissing)
-	}
-
-	// 唯一可信边界：验签和租户一致性已通过，才把租户绑定进 context。
-	// 已有其他租户的 context 直接拒绝，声明值不能覆盖。
-	tenantCtx, err := db.BindTenant(ctx, tenantID)
-	if err != nil {
+	resolved, reason, cause := s.identity.Resolve(ctx, req.GetToken(), req.GetTenantId())
+	// 严格语义：请求声明的目标租户与身份所属域不同即拒绝，
+	// 即使解析期间还发生了别的原因码，也不让声明值越权。
+	if resolved.TargetDiffers {
 		return invalid(CodeTenantMismatch)
 	}
-
-	// 租户准入前置检查：跨区/状态不可用立即拒绝，不查 UserActive/Roles。
-	// 入口不写任何地域/状态判断，错误到错误码的映射统一由 admissionCode 完成。
-	adm, err := s.admission.Admit(tenantCtx, tenantID)
-	if err != nil {
-		return invalid(admissionCode(err))
-	}
-	// policy_version 唯一来源是已准入上下文：查不到就 503，不存在「沿用 token 旧 pv」的回退。
-	policyVersion := adm.PolicyVersion()
-
-	roles := claims.Roles
-	if s.states != nil {
-		// 用户状态仍走权威 DB 直读：停用立即生效是已验证的安全保证，不随内存化退化。
-		active, err := s.states.UserActive(tenantCtx, tenantID, claims.Subject)
-		if err != nil {
-			slog.Error("grpc validate: user status lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
-			return invalid(CodeStateUnavailable)
+	if reason != "" {
+		if cause != nil {
+			slog.Debug("grpc validate: resolution denied", "reason", reason, "error", cause)
 		}
-		if !active {
-			return invalid(CodeUserDisabled)
-		}
+		return invalid(reason)
 	}
 
 	// 角色以策略快照为准（内存化），不合并 token 中的旧角色，避免撤销后仍可越权。
 	// RolesFor 按 userID 取全部绑定（含组织级），不经 Casbin 组织作用域；
 	// 快照未装配时退回 StateReader DB 直读（测试/本地装配），两者都 fail-closed。
+	roles := resolved.Claims.Roles
+	var err error
 	if s.policies != nil {
-		roles, err = s.policies.RolesFor(tenantCtx, tenantID, claims.Subject)
+		roles, err = s.policies.RolesFor(resolved.TenantCtx, resolved.TenantID, resolved.Claims.Subject)
 	} else if s.states != nil {
-		roles, err = s.states.RolesForUser(tenantCtx, tenantID, claims.Subject)
+		roles, err = s.states.RolesForUser(resolved.TenantCtx, resolved.TenantID, resolved.Claims.Subject)
 	}
 	if err != nil {
-		slog.Error("grpc validate: roles lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
+		slog.Error("grpc validate: roles lookup failed", "error", err,
+			"tenant", resolved.TenantID, "user", resolved.Claims.Subject)
 		return invalid(CodeStateUnavailable)
 	}
 
 	return &authpb.ValidateTokenResponse{
-		Valid: true, UserId: claims.Subject, TenantId: tenantID,
-		Roles: roles, PolicyVersion: policyVersion,
+		Valid: true, UserId: resolved.Claims.Subject, TenantId: resolved.TenantID,
+		Roles: roles, PolicyVersion: resolved.Admission.PolicyVersion(),
 	}, nil
 }
 
@@ -407,68 +380,41 @@ func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTok
 }
 
 // Authorize 是集中式认证鉴权入口：身份只从 token 解析，调用方无法伪造 userID。
-// 顺序为 验签 → 租户一致性 → 准入 → 用户状态 → 策略判定；任一失败 fail-closed。
+// 身份事实由 identity.Resolve 一次产出；本函数只做平台授权分支与策略判定的响应映射。
 // 鉴权拒绝（策略不放行）返回 allowed=false 且 error_code 为空；认证/系统失败
 // 返回 error_code 供调用方区分。
 func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
 	deny := func(code string) (*authpb.AuthorizeResponse, error) {
 		return &authpb.AuthorizeResponse{Allowed: false, ErrorCode: code}, nil
 	}
-	if s.verifier == nil || req == nil || strings.TrimSpace(req.GetToken()) == "" {
+	if req == nil || strings.TrimSpace(req.GetToken()) == "" {
 		return deny(CodeTokenMissing)
 	}
 	if strings.TrimSpace(req.GetResource()) == "" || strings.TrimSpace(req.GetAction()) == "" {
 		return deny(CodeValidation)
 	}
 
-	claims, err := s.verifier.VerifyToken(ctx, req.GetToken())
-	if err != nil {
-		code := CodeTokenInvalid
-		switch {
-		case errors.Is(err, oidc.ErrTokenRevoked):
-			code = CodeTokenRevoked
-		case errors.Is(err, oidc.ErrRevocationUnavailable):
-			code = CodeStateUnavailable
-		case strings.Contains(strings.ToLower(err.Error()), "expired"):
-			code = CodeTokenExpired
+	resolved, reason, cause := s.identity.Resolve(ctx, req.GetToken(), req.GetTenantId())
+	// 目标租户与身份所属域不同且已完成租户绑定时，identity 返回 ReasonTenantMismatch，
+	// 但事实是完整的。只有平台授权路径可以带着这个事实继续；绑定失败的 mismatch
+	// 与其余路径一律按拒绝处理，不能带着未绑定的 context 调平台 checker。
+	crossTenant := reason == CodeTenantMismatch && resolved.TargetDiffers && resolved.Bound
+	if reason != "" && !crossTenant {
+		if cause != nil {
+			slog.Debug("grpc authorize: resolution denied", "reason", reason, "error", cause)
 		}
-		return deny(code)
+		return deny(reason)
 	}
-
-	tenantID := claims.TenantID
-	targetTenant := strings.TrimSpace(req.GetTenantId())
-	if targetTenant == "" {
-		targetTenant = tenantID
-	}
-	if tenantID == "" || claims.Subject == "" {
+	tenantID := resolved.Claims.TenantID
+	if tenantID == "" {
 		return deny(CodeTenantMissing)
 	}
-
-	// 唯一可信边界：验签和租户一致性已通过，才把租户绑定进 context。
-	// 已有其他租户的 context 直接拒绝，声明值不能覆盖。
-	tenantCtx, err := db.BindTenant(ctx, tenantID)
-	if err != nil {
-		return deny(CodeTenantMismatch)
-	}
-
-	// 准入前置：跨区/状态不可用直接拒绝，不查用户状态与策略。
-	adm, err := s.admission.Admit(tenantCtx, tenantID)
-	if err != nil {
-		return deny(admissionCode(err))
-	}
-	// 用户启用状态走 DB 直读，保留停用即时生效。
-	if s.states != nil {
-		active, err := s.states.UserActive(tenantCtx, tenantID, claims.Subject)
-		if err != nil {
-			slog.Error("grpc authorize: user status lookup failed", "error", err, "tenant", tenantID, "user", claims.Subject)
-			return deny(CodeStateUnavailable)
-		}
-		if !active {
-			return deny(CodeUserDisabled)
-		}
-	}
+	targetTenant := resolved.TargetTenant
+	ctx = resolved.TenantCtx
 
 	// Platform grants never come from ordinary role names or JWT claims.
+	// 平台身份域的操作者可以管理另一目标租户：目标租户是授权作用对象，
+	// 不是身份所属域；这条路径不得被上面的 mismatch 拒绝吞掉。
 	if s.platform != nil {
 		capability := "tenant.manage"
 		if targetTenant == tenantID && !strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
@@ -478,46 +424,30 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		if req.GetResource() == "/api/v1/tenants" {
 			grantTarget = ""
 		}
-		authority, perr := s.platform.Authorize(tenantCtx, tenantID, claims.Subject, grantTarget, capability)
+		authority, perr := s.platform.Authorize(ctx, tenantID, resolved.Claims.Subject, grantTarget, capability)
 		if perr != nil {
 			return deny(CodeStateUnavailable)
 		}
 		if authority.Platform {
-			return &authpb.AuthorizeResponse{Allowed: authority.Allowed, UserId: claims.Subject, TenantId: targetTenant, IdentityTenantId: tenantID, PlatformAuthority: authority.Allowed, PlatformSuperadmin: authority.Superadmin, PolicyVersion: adm.PolicyVersion()}, nil
+			return &authpb.AuthorizeResponse{
+				Allowed: authority.Allowed, UserId: resolved.Claims.Subject,
+				TenantId: targetTenant, IdentityTenantId: tenantID,
+				PlatformAuthority: authority.Allowed, PlatformSuperadmin: authority.Superadmin,
+				PolicyVersion: resolved.Admission.PolicyVersion(),
+			}, nil
 		}
 	}
 	if targetTenant != tenantID {
 		return deny(CodeTenantMismatch)
 	}
 	if strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
-		return &authpb.AuthorizeResponse{UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID}, nil
-	}
-	// A production snapshot supplies roles, decision and its actual version from
-	// one view. Tenant admission's earlier version cannot label newer policy data.
-	if evaluator, ok := s.policies.(interface {
-		Evaluate(context.Context, string, string, string, string, string, map[string]any) (rbac.Decision, error)
-	}); ok {
-		attrs := make(map[string]any, len(req.GetAttrs()))
-		for key, value := range req.GetAttrs() {
-			attrs[key] = value
-		}
-		decision, err := evaluator.Evaluate(tenantCtx, tenantID, claims.Subject, req.GetOrgId(), req.GetResource(), strings.ToLower(req.GetAction()), attrs)
-		if err != nil {
-			return deny(CodeStateUnavailable)
-		}
-		return &authpb.AuthorizeResponse{Allowed: decision.Allowed, UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID, PolicyVersion: decision.Version, Roles: decision.Roles}, nil
-	}
-	var roles []string
-	if s.policies != nil {
-		roles, err = s.policies.RolesFor(tenantCtx, tenantID, claims.Subject)
-	} else if s.states != nil {
-		roles, err = s.states.RolesForUser(tenantCtx, tenantID, claims.Subject)
-	}
-	if err != nil {
-		return deny(CodeStateUnavailable)
+		return &authpb.AuthorizeResponse{
+			UserId: resolved.Claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID,
+		}, nil
 	}
 
-	// 策略快照未装配时 fail-closed：绝不降级用 token 里的旧角色放行。
+	// 策略快照是判定与版本的唯一来源；未装配时 fail-closed，
+	// 绝不降级用 RolesFor + Check + 准入时的旧 policy_version 贴标签。
 	if s.policies == nil {
 		slog.Error("grpc authorize: policy checker not configured", "tenant", tenantID)
 		return deny(CodeStateUnavailable)
@@ -526,15 +456,16 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	for key, value := range req.GetAttrs() {
 		attrs[key] = value
 	}
-	allowed, err := s.policies.Check(tenantCtx, tenantID, claims.Subject, req.GetOrgId(),
-		req.GetResource(), strings.ToLower(req.GetAction()), attrs)
+	decision, err := s.policies.Evaluate(ctx, tenantID, resolved.Claims.Subject,
+		req.GetOrgId(), req.GetResource(), strings.ToLower(req.GetAction()), attrs)
 	if err != nil {
-		slog.Error("grpc authorize: policy check failed", "error", err, "tenant", tenantID, "user", claims.Subject)
+		slog.Error("grpc authorize: policy evaluation failed", "error", err,
+			"tenant", tenantID, "user", resolved.Claims.Subject)
 		return deny(CodeStateUnavailable)
 	}
-
 	return &authpb.AuthorizeResponse{
-		Allowed: allowed, UserId: claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID,
-		PolicyVersion: adm.PolicyVersion(), Roles: roles,
+		Allowed: decision.Allowed, UserId: resolved.Claims.Subject,
+		TenantId: tenantID, IdentityTenantId: tenantID,
+		PolicyVersion: decision.Version, Roles: decision.Roles,
 	}, nil
 }

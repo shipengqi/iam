@@ -8,7 +8,7 @@ import {
 
 test("role scope comes from bindings, never from a display label", () => {
   const orgs = demoData().orgs;
-  const bindings = [{ id: "b1", userId: "u1", userName: "u", orgID: "o3", orgName: "应用组", inherit: true, createdAt: "" }];
+  const bindings = [{ id: "b1", userId: "u1", userName: "u", org: { id: "o3", name: "应用组" }, inherit: true, createdAt: "" }];
   const scope = roleScope("organization", bindings);
   assert.deepEqual(scope, organizationScope("o3"));
   assert.equal(scopeLabel(scope, orgs), "应用组");

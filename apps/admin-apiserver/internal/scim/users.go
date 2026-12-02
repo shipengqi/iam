@@ -40,16 +40,16 @@ func externalPtr(value string) *string {
 	return &v
 }
 
-func (r *Router) loadUserExt(c *gin.Context, userID string) (*domain.SCIMUserExt, error) {
-	ext, err := r.userExts.GetByUserID(c.Request.Context(), userID)
+func (r *Router) loadUserExt(ctx context.Context, userID string) (*domain.SCIMUserExt, error) {
+	ext, err := r.userExts.GetByUserID(ctx, userID)
 	if errors.Is(err, repository.ErrNotFound) {
-		tenantID, _ := domain.TenantIDFromContext(c.Request.Context())
+		tenantID, _ := domain.TenantIDFromContext(ctx)
 		return &domain.SCIMUserExt{TenantID: tenantID, UserID: userID}, nil
 	}
 	return ext, err
 }
 
-func (r *Router) userResource(c *gin.Context, u *domain.User, ext *domain.SCIMUserExt) (scimUser, error) {
+func (r *Router) userResource(ctx context.Context, u *domain.User, ext *domain.SCIMUserExt) (scimUser, error) {
 	given, family := nameParts(u.DisplayName)
 	resource := scimUser{
 		Schemas: []string{userSchema}, ID: u.ID, UserName: u.Username,
@@ -73,7 +73,7 @@ func (r *Router) userResource(c *gin.Context, u *domain.User, ext *domain.SCIMUs
 		resource.PhoneNumbers = []valueItem{{Value: u.Phone, Primary: true, Type: "mobile"}}
 	}
 	// User.groups 来自 scim_group_members 的直接成员关系（不传递、不映射 orgs）。
-	groups, err := r.groups.ListGroupsForMember(c.Request.Context(), u.ID)
+	groups, err := r.groups.ListGroupsForMember(ctx, u.ID)
 	if err != nil {
 		return scimUser{}, err
 	}
@@ -87,18 +87,30 @@ func (r *Router) userResource(c *gin.Context, u *domain.User, ext *domain.SCIMUs
 	return resource, nil
 }
 
-// allUsers 分批读取全部用户；SCIM 过滤与分页在资源层完成，保证 totalResults 准确。
-func (r *Router) allUsers(c *gin.Context) ([]*domain.User, error) {
-	out := make([]*domain.User, 0)
-	for offset := 0; offset < maxResults; offset += 200 {
-		rows, err := r.users.List(c.Request.Context(), offset, 200)
+// userSource 是用户集合的查询 adapter：分批读到全集耗尽，再逐行加载扩展与
+// 直接组关系。扫描与 N+1 都留在这里，查询语义留在 module 内。
+type userSource struct{ router *Router }
+
+func (s *userSource) All(ctx context.Context) ([]any, error) {
+	out := make([]any, 0)
+	for offset := 0; ; offset += scanBatch {
+		rows, err := s.router.users.List(ctx, offset, scanBatch)
 		if err != nil {
 			return nil, err
 		}
 		for i := range rows {
-			out = append(out, &rows[i])
+			u := &rows[i]
+			ext, err := s.router.loadUserExt(ctx, u.ID)
+			if err != nil {
+				return nil, err
+			}
+			resource, err := s.router.userResource(ctx, u, ext)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, resource)
 		}
-		if len(rows) < 200 {
+		if len(rows) < scanBatch {
 			break
 		}
 	}
@@ -106,36 +118,22 @@ func (r *Router) allUsers(c *gin.Context) ([]*domain.User, error) {
 }
 
 func (r *Router) listUsers(c *gin.Context) {
-	users, err := r.allUsers(c)
-	if err != nil {
-		apiError(c, err)
-		return
-	}
-	resources := make([]any, 0, len(users))
-	for _, u := range users {
-		ext, err := r.loadUserExt(c, u.ID)
-		if err != nil {
-			apiError(c, err)
-			return
-		}
-		resource, err := r.userResource(c, u, ext)
-		if err != nil {
-			apiError(c, err)
-			return
-		}
-		resources = append(resources, resource)
-	}
-	selected, err := selectResources(resources, c.Query("filter"), queryList(c, "attributes"), queryList(c, "excludedAttributes"), c.Query("sortBy"), c.Query("sortOrder"))
-	if err != nil {
-		scimError(c, http.StatusBadRequest, "invalidFilter", err.Error())
-		return
-	}
-	start, count, err := pagination(c)
+	criteria, err := criteriaFromRequest(c)
 	if err != nil {
 		scimError(c, http.StatusBadRequest, "invalidValue", "invalid pagination")
 		return
 	}
-	writeList(c, pageSlice(selected, start, count), len(selected), start, count)
+	page, err := r.userLister.List(c.Request.Context(), criteria)
+	if err != nil {
+		var invalid *InvalidCriteria
+		if errors.As(err, &invalid) {
+			scimError(c, http.StatusBadRequest, invalid.ScimType, invalid.Message)
+			return
+		}
+		apiError(c, err)
+		return
+	}
+	writeList(c, page.Resources, page.TotalResults, page.StartIndex, page.ItemsPerPage)
 }
 
 func (r *Router) createUser(c *gin.Context) {
@@ -185,7 +183,7 @@ func (r *Router) createUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	resource, err := r.userResource(c, user, ext)
+	resource, err := r.userResource(c.Request.Context(), user, ext)
 	if err != nil {
 		apiError(c, err)
 		return
@@ -200,7 +198,7 @@ func (r *Router) getUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	ext, err := r.loadUserExt(c, u.ID)
+	ext, err := r.loadUserExt(c.Request.Context(), u.ID)
 	if err != nil {
 		apiError(c, err)
 		return
@@ -209,7 +207,7 @@ func (r *Router) getUser(c *gin.Context) {
 		notModified(c, u.Version)
 		return
 	}
-	resource, err := r.userResource(c, u, ext)
+	resource, err := r.userResource(c.Request.Context(), u, ext)
 	if err != nil {
 		apiError(c, err)
 		return
@@ -229,7 +227,7 @@ func (r *Router) getMe(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	ext, err := r.loadUserExt(c, userID)
+	ext, err := r.loadUserExt(c.Request.Context(), userID)
 	if err != nil {
 		apiError(c, err)
 		return
@@ -238,7 +236,7 @@ func (r *Router) getMe(c *gin.Context) {
 		notModified(c, u.Version)
 		return
 	}
-	resource, err := r.userResource(c, u, ext)
+	resource, err := r.userResource(c.Request.Context(), u, ext)
 	if err != nil {
 		apiError(c, err)
 		return
@@ -265,7 +263,7 @@ func (r *Router) putUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	ext, err := r.loadUserExt(c, id)
+	ext, err := r.loadUserExt(c.Request.Context(), id)
 	if err != nil {
 		apiError(c, err)
 		return
@@ -482,7 +480,7 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, replace *service.User
 			}
 			externalID = externalPtr(value)
 		}
-		loaded, err := r.loadUserExt(c, id)
+		loaded, err := r.loadUserExt(c.Request.Context(), id)
 		if err != nil {
 			apiError(c, err)
 			return false

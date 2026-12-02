@@ -3,7 +3,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -19,13 +19,12 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
-	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // Router 注册认证端点（基于 Gin）。
 type Router struct {
-	engine        *gin.Engine
+	surface       *httpsurface.Surface
 	auth          *usecase.AuthUsecase
 	generator     *captcha.Generator
 	captchas      captcha.Store
@@ -40,23 +39,13 @@ type Router struct {
 	auditor *notify.Auditor
 	// issuer 是 SSO 关闭时返回的授权 URL 的根地址（未注入时退化为相对 URL）。
 	issuer string
-	// secureCookie 是部署级 HTTPS 策略；未注入时只信 r.TLS，不信任转发头。
-	secureCookie func(*http.Request) bool
 }
 
-// SetSecureCookiePolicy 注入部署级 HTTPS 判定。生产 main.go 必须注入；
-// 默认策略保留 TLS-only 行为，避免旧测试因转发头获得 Secure Cookie。
+// SetSecureCookiePolicy 把部署级 HTTPS 判定交给 HTTP surface 统一持有。
 func (r *Router) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if fn != nil {
-		r.secureCookie = fn
+	if r.surface != nil {
+		r.surface.SetSecureCookiePolicy(fn)
 	}
-}
-
-func (r *Router) cookieSecure(req *http.Request) bool {
-	if r.secureCookie == nil {
-		return httpmiddleware.SecureFromRequest(req)
-	}
-	return r.secureCookie(req)
 }
 
 // SetAuditor 注入持久审计写入口；缺失时登录链路不产生审计事实（旧装配）。
@@ -113,13 +102,13 @@ func NewRouterWithDeps(deps RouterDeps) *Router {
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
-		engine: gin.New(), auth: deps.Auth, generator: deps.Generator,
+		surface: httpsurface.New(httpsurface.Deps{SecureCookie: deps.SecureCookie}),
+		auth:    deps.Auth, generator: deps.Generator,
 		captchas: deps.Captchas, limiter: deps.Limiter,
-		secureCookie: deps.SecureCookie, issuer: deps.Issuer, auditor: deps.Auditor,
+		issuer: deps.Issuer, auditor: deps.Auditor,
 		passwordReset: deps.PasswordReset, mfa: deps.MFA, mfaSubject: deps.MFASubject,
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
-	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
@@ -132,33 +121,41 @@ func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator, captchas
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
-		engine: gin.New(), auth: auth, generator: generator, captchas: captchas, limiter: limiter,
+		surface: httpsurface.New(httpsurface.Deps{}),
+		auth:    auth, generator: generator, captchas: captchas, limiter: limiter,
 	}
-	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
 
-// ServeHTTP 委托给 gin.Engine（gin.Engine 实现 http.Handler，测试可直接用 httptest）。
-func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
+// ServeHTTP 委托给唯一的 HTTP surface。
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.surface.ServeHTTP(w, req) }
 
-func (r *Router) routes() {
-	r.engine.POST("/api/v1/auth/login", r.limit("login"), r.login)
-	r.engine.POST("/api/v1/auth/register", r.limit("register"), r.register)
-	r.engine.POST("/api/v1/auth/forgot-password", r.forgotPassword)
-	r.engine.POST("/api/v1/auth/reset-password", r.limit("reset"), r.resetPassword)
-	r.engine.POST("/api/v1/auth/mfa/verify", r.verifyMfa)
-	r.engine.POST("/api/v1/auth/mfa/enroll", r.enrollMfa)
-	r.engine.POST("/api/v1/auth/mfa/confirm", r.limit("login"), r.confirmMfa)
-	r.engine.GET("/api/v1/auth/captcha", r.limit("captcha"), r.getCaptcha)
-}
+// Mount 把同一组端点声明挂到组合 surface 的 route table 上。
+func (r *Router) Mount(s *httpsurface.Surface) { r.routesOn(s) }
 
-func (r *Router) tenantContext(req *http.Request) (context.Context, error) {
-	tid := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tid == "" {
-		return nil, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
-	}
-	return domain.WithTenant(req.Context(), tid), nil
+// HTTPDeps 让组合层复用本模块的租户准入与 Cookie 策略声明。
+func (r *Router) HTTPDeps() httpsurface.Deps { return r.surface.Deps() }
+
+func (r *Router) routes() { r.routesOn(r.surface) }
+
+func (r *Router) routesOn(s *httpsurface.Surface) {
+	s.Routes(
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/login",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.login},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/register",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("register")}, Handler: r.register},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/forgot-password",
+			Tenant: httpsurface.TenantHeader, Handler: r.forgotPassword},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/reset-password",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("reset")}, Handler: r.resetPassword},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/verify", Handler: r.verifyMfa},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/enroll", Handler: r.enrollMfa},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/confirm",
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.confirmMfa},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/auth/captcha",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("captcha")}, Handler: r.getCaptcha},
+	)
 }
 
 // auditLogin writes the durable login fact. A missing auditor preserves old
@@ -212,31 +209,18 @@ func clientIP(req *http.Request) string {
 	return req.RemoteAddr
 }
 
-func decodeJSON(req *http.Request, dst any) error {
-	dec := json.NewDecoder(req.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return response.NewAPIError(response.CodeValidation, "invalid JSON body", nil)
-	}
-	return nil
-}
-
 func (r *Router) login(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	ctx, err := r.tenantContext(req)
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
+	ctx := req.Context()
 	var in passwordLoginInput
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 	flow := passwordLogin{
 		auth: r.auth, auditor: r.auditor, iss: r.sessionIss,
-		issuer: r.issuer, secure: r.cookieSecure(req),
+		issuer: r.issuer, secure: r.surface.CookieSecure(req),
 	}
 	result, delivery, err := flow.Run(ctx, tenantID, req, in)
 	if err != nil {
@@ -257,18 +241,14 @@ func (r *Router) login(c *gin.Context) {
 
 func (r *Router) register(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	ctx, err := r.tenantContext(req)
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
+	ctx := req.Context()
 	var in struct {
 		Phone       string `json:"phone,omitempty"`
 		Email       string `json:"email,omitempty"`
 		Password    string `json:"password"`
 		DisplayName string `json:"display_name,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -285,15 +265,11 @@ func (r *Router) register(c *gin.Context) {
 // forgotPassword 触发重置邮件。无论账号是否存在都返回统一成功文案，防账号枚举。
 func (r *Router) forgotPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	ctx, err := r.tenantContext(req)
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
+	ctx := req.Context()
 	var in struct {
 		Identifier string `json:"identifier"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -313,16 +289,12 @@ func (r *Router) forgotPassword(c *gin.Context) {
 // resetPassword 消费一次性令牌并按租户密码策略改密，成功后撤销该用户全部 token 与会话。
 func (r *Router) resetPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	ctx, err := r.tenantContext(req)
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
+	ctx := req.Context()
 	var in struct {
 		Token    string `json:"token"`
 		Password string `json:"password"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -339,11 +311,7 @@ func (r *Router) resetPassword(c *gin.Context) {
 
 func (r *Router) getCaptcha(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	// 验证码不依赖租户数据，但为统一审计仍要求租户头。
-	if _, err := r.tenantContext(req); err != nil {
-		response.Fail(w, err)
-		return
-	}
+	// 租户头由 surface 的路由策略统一校验；这里只生成挑战。
 	id, answer, pngBytes, err := r.generator.Generate()
 	if err != nil {
 		response.Fail(w, err)

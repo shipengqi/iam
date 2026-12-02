@@ -9,6 +9,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 type stubVersionSource struct {
@@ -32,6 +33,9 @@ type countingChecker struct {
 
 func (c *countingChecker) CheckWithAttributes(context.Context, string, string, string, string, string, map[string]any) (bool, error) {
 	return true, nil
+}
+func (c *countingChecker) Evaluate(context.Context, string, string, string, string, string, map[string]any) (rbac.Decision, error) {
+	return rbac.Decision{}, nil
 }
 func (c *countingChecker) AllRolesForSubject(context.Context, string, string) ([]string, error) {
 	return nil, nil

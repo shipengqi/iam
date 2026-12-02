@@ -10,19 +10,20 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // WebAuthnRouter 提供 Passkey 注册、认证与凭据管理端点。
 type WebAuthnRouter struct {
-	engine     *gin.Engine
+	surface    *httpsurface.Surface
 	manager    *waweb.Manager
 	sessions   sso.Store
 	subject    *SubjectResolver
@@ -31,32 +32,22 @@ type WebAuthnRouter struct {
 	auth       *usecase.AuthUsecase
 	challenges mfachallenge.Store
 	issuer     string
-	// secureCookie 是部署级 HTTPS 判定；未注入时只信 r.TLS。
-	secureCookie func(*http.Request) bool
 }
 
-// SetSecureCookiePolicy 注入部署级 HTTPS 判定。
+// SetSecureCookiePolicy 把部署级 HTTPS 判定交给 HTTP surface 统一持有。
 func (r *WebAuthnRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if fn != nil {
-		r.secureCookie = fn
+	if r.surface != nil {
+		r.surface.SetSecureCookiePolicy(fn)
 	}
-}
-
-func (r *WebAuthnRouter) cookieSecure(req *http.Request) bool {
-	if r.secureCookie == nil {
-		return httpmiddleware.SecureFromRequest(req)
-	}
-	return r.secureCookie(req)
 }
 
 func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store, issuer *sessionissue.Issuer) *WebAuthnRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
-		engine: gin.New(), manager: manager, sessions: sessions,
+		surface: httpsurface.New(httpsurface.Deps{}), manager: manager, sessions: sessions,
 		sessionIss: issuer,
 		subject:    NewSubjectResolver(sessions, nil),
 	}
-	r.engine.Use(gin.Recovery())
 	r.routes()
 	return r
 }
@@ -72,16 +63,28 @@ func (r *WebAuthnRouter) SetAuthentication(auth *usecase.AuthUsecase, challenges
 func (r *WebAuthnRouter) SetIssuer(issuer string) { r.issuer = issuer }
 
 func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	r.engine.ServeHTTP(w, req)
+	r.surface.ServeHTTP(w, req)
 }
 
-func (r *WebAuthnRouter) routes() {
-	r.engine.POST("/api/v1/webauthn/register/begin", r.registerBegin)
-	r.engine.POST("/api/v1/webauthn/register/finish", r.registerFinish)
-	r.engine.POST("/api/v1/webauthn/login/begin", r.loginBegin)
-	r.engine.POST("/api/v1/webauthn/login/finish", r.loginFinish)
-	r.engine.GET("/api/v1/webauthn/credentials", r.listCredentials)
-	r.engine.DELETE("/api/v1/webauthn/credentials/:id", r.deleteCredential)
+func (r *WebAuthnRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+
+func (r *WebAuthnRouter) routes() { r.routesOn(r.surface) }
+
+func (r *WebAuthnRouter) routesOn(s *httpsurface.Surface) {
+	s.Routes(
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/register/begin",
+			Tenant: httpsurface.TenantHeader, Handler: r.registerBegin},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/register/finish",
+			Tenant: httpsurface.TenantHeader, Handler: r.registerFinish},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/login/begin",
+			Tenant: httpsurface.TenantHeader, Handler: r.loginBegin},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/login/finish",
+			Tenant: httpsurface.TenantHeader, Handler: r.loginFinish},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/webauthn/credentials",
+			Tenant: httpsurface.TenantHeader, Handler: r.listCredentials},
+		httpsurface.Route{Method: http.MethodDelete, Path: "/api/v1/webauthn/credentials/:id",
+			Tenant: httpsurface.TenantHeader, Handler: r.deleteCredential},
+	)
 }
 
 func (r *WebAuthnRouter) ready(w http.ResponseWriter) bool {
@@ -90,14 +93,6 @@ func (r *WebAuthnRouter) ready(w http.ResponseWriter) bool {
 		return false
 	}
 	return true
-}
-
-func (r *WebAuthnRouter) tenantID(req *http.Request) (string, *response.APIError) {
-	tid := strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
-	if tid == "" {
-		return "", response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID header is required", nil)
-	}
-	return tid, nil
 }
 
 // currentUser 要求已登录 SSO Session：注册与管理凭据都必须在已认证态下操作。
@@ -165,7 +160,7 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 		SessionID  string          `json:"session_id"`
 		Credential json.RawMessage `json:"credential"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
@@ -185,11 +180,7 @@ func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
 	if !r.ready(c.Writer) {
 		return
 	}
-	tenantID, apiErr := r.tenantID(req)
-	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
-		return
-	}
+	tenantID := r.surface.TenantID(req)
 	if r.sessionIss == nil {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
 			"SSO session issuance is not configured", nil))
@@ -205,7 +196,7 @@ func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
 	var in struct {
 		Identifier string `json:"identifier"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
@@ -237,7 +228,7 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		Credential    json.RawMessage `json:"credential"`
 		Authorization *authzBinding   `json:"authorization,omitempty"`
 	}
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
@@ -245,7 +236,7 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "session_id and credential are required", nil))
 		return
 	}
-	ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+	ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 	if err != nil {
 		response.Fail(c.Writer, err) // 400/403/503 原样上抛，与其它登录入口同一语义
 		return
@@ -268,30 +259,13 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 			return
 		}
 		if !decision.Complete() {
-			if r.challenges == nil {
-				response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
-					"MFA challenge store is not configured", nil))
-				return
-			}
-			token, issueErr := r.challenges.IssueTransaction(ctx, mfachallenge.Challenge{
-				TenantID: tenantID, UserID: u.ID, CredentialVersion: u.CredentialVersion,
-				Purpose: mfachallenge.PurposeLogin, Methods: subject.Methods, AuthTime: subject.AuthTime,
-				UserVerified: subject.UserVerified, Binding: in.Authorization.toBinding(),
-			})
-			if issueErr != nil {
-				response.Fail(c.Writer, issueErr)
-				return
-			}
-			response.Fail(c.Writer, response.NewAPIError(response.CodeNeedsMFA, "MFA verification required", map[string]any{
-				"mfa_token":         token,
-				"expires_in":        mfachallenge.ExpiresInSeconds,
-				"purpose":           mfachallenge.PurposeLogin,
-				"available_factors": decision.Available,
-			}))
+			// 与账密/MFA 入口共用同一个受限事务 module；HTTP 401 由 pending 的原因码映射。
+			response.Fail(c.Writer, pending.Begin(ctx, r.challenges, subject,
+				in.Authorization.toBinding(), decision))
 			return
 		}
 	}
-	delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.cookieSecure(req))
+	delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

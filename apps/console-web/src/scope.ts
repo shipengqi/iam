@@ -22,7 +22,7 @@ export function selectionValue(scope: RoleScope): string {
  * binding has no org identity yet; the form cannot invent one. */
 export function roleScope(scopeType: string, bindings: RoleBinding[]): RoleScope {
   if (scopeType === "tenant") return tenantScope;
-  return organizationScope(...bindings.map((binding) => binding.orgID).filter((id): id is string => !!id));
+  return organizationScope(...bindings.map((binding) => binding.org?.id).filter((id): id is string => !!id));
 }
 
 export function inScope(scope: RoleScope, selectedOrgID: string | null): boolean {

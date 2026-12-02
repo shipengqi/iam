@@ -13,6 +13,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
@@ -22,7 +24,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
-	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -42,7 +43,7 @@ type LogoutNotifier interface {
 
 // OIDCRouter 注册 OIDC Provider 端点。
 type OIDCRouter struct {
-	engine         *gin.Engine
+	surface        *httpsurface.Surface
 	flow           *oidc.Flow
 	keys           *oidc.KeyManager
 	clients        ClientReader
@@ -59,21 +60,14 @@ type OIDCRouter struct {
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
-	secureCookie   func(*http.Request) bool
+	identity       *identity.Resolver
 }
 
-// SetSecureCookiePolicy 注入部署级 HTTPS 判定；未注入时只信 r.TLS。
+// SetSecureCookiePolicy 把部署级 HTTPS 判定交给 HTTP surface 统一持有。
 func (r *OIDCRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if fn != nil {
-		r.secureCookie = fn
+	if r.surface != nil {
+		r.surface.SetSecureCookiePolicy(fn)
 	}
-}
-
-func (r *OIDCRouter) cookieSecure(req *http.Request) bool {
-	if r.secureCookie == nil {
-		return httpmiddleware.SecureFromRequest(req)
-	}
-	return r.secureCookie(req)
 }
 
 // SetAuditor 注入持久审计写入口。
@@ -98,6 +92,7 @@ type OIDCRouterDeps struct {
 	SessionClients sso.ClientIndex
 	Backchannel    LogoutNotifier
 	Introspector   Introspector
+	States         identity.StateReader
 }
 
 // NewOIDCRouterWithDeps constructs the whole module in one call.
@@ -107,16 +102,22 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 	}
 	sessions := deps.Sessions
 	r := &OIDCRouter{
-		engine: gin.New(), flow: deps.Flow, keys: deps.Keys, clients: deps.Clients,
+		surface: httpsurface.New(httpsurface.Deps{
+			Admission: deps.Admission, SecureCookie: deps.SecureCookie,
+		}),
+		flow: deps.Flow, keys: deps.Keys, clients: deps.Clients,
 		auth: deps.Auth, issuer: deps.Issuer,
 		admission: tenantadmission.MustAdmission(deps.Admission),
-		limiter:   deps.Limiter, secureCookie: deps.SecureCookie, auditor: deps.Auditor,
+		limiter:   deps.Limiter, auditor: deps.Auditor,
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
 		revocations: deps.Revocations, revocation: deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector,
 	}
-	r.engine.Use(gin.Recovery())
+	r.identity = identity.New(identity.Deps{
+		Verifier: userinfoVerifier{keys: deps.Keys},
+		States:   deps.States, Admission: deps.Admission,
+	})
 	if deps.Flow != nil {
 		deps.Flow.SetClientReader(deps.Clients)
 	}
@@ -132,11 +133,14 @@ func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
 		panic("handler: OIDC rate limiter is required")
 	}
 	r := &OIDCRouter{
-		engine: gin.New(), flow: flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
+		surface: httpsurface.New(httpsurface.Deps{Admission: admission}),
+		flow:    flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
 		admission: tenantadmission.MustAdmission(admission), limiter: limiter,
 		subject: NewSubjectResolver(nil, keys),
 	}
-	r.engine.Use(gin.Recovery())
+	r.identity = identity.New(identity.Deps{
+		Verifier: userinfoVerifier{keys: keys}, Admission: admission,
+	})
 	if flow != nil {
 		flow.SetClientReader(clients)
 	}
@@ -217,40 +221,56 @@ func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, 
 	}
 }
 
-func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
+func (r *OIDCRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.surface.ServeHTTP(w, req) }
 
-func (r *OIDCRouter) routes() {
+// Mount 把 OIDC 端点声明挂到组合 surface；端点只声明策略，不自带 engine。
+func (r *OIDCRouter) Mount(s *httpsurface.Surface) { r.routesOn(s) }
+
+func (r *OIDCRouter) HTTPDeps() httpsurface.Deps { return r.surface.Deps() }
+
+func (r *OIDCRouter) routes() { r.routesOn(r.surface) }
+
+func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 	loginLimit := r.limiter.Middleware("login")
-	r.engine.GET("/.well-known/openid-configuration", r.discovery)
-	r.engine.GET("/oauth2/jwks", r.jwks)
-	// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
-	r.engine.GET("/oauth2/authorize", r.protocolLimit("login"), r.authorize)
-	r.engine.POST("/oauth2/token", r.protocolLimit("token"), r.token)
-	r.engine.POST("/oauth2/revoke", r.revokeToken)
-	// 浏览器端集中鉴权入口：限流后用同一决策器（与 gRPC Authorize 共用逻辑）。
 	introspectLimit := r.limiter.Middleware("token")
-	r.engine.POST("/api/v1/introspect", introspectLimit, r.introspect)
-	r.engine.GET("/oauth2/userinfo", r.userinfo)
-	// SSO 端点
-	r.engine.POST("/api/v1/sso/login", loginLimit, r.ssoLogin)
-	r.engine.POST("/api/v1/sso/logout", r.ssoLogout)
-	r.engine.POST("/api/v1/sso/logout-all", r.ssoLogoutAll)
-	// OIDC RP-Initiated Logout（标准端点）
-	r.engine.GET("/oauth2/end_session", r.endSession)
-	r.engine.POST("/oauth2/end_session", r.endSession)
-	group := r.engine.Group("/t/:tenantID", r.domainContext)
-	group.GET("/.well-known/openid-configuration", r.discovery)
-	group.GET("/oauth2/jwks", r.jwks)
-	group.GET("/oauth2/authorize", r.protocolLimit("login"), r.authorize)
-	group.POST("/oauth2/token", r.protocolLimit("token"), r.token)
-	group.GET("/oauth2/userinfo", r.userinfo)
-	group.POST("/oauth2/userinfo", r.userinfo)
+	pathTenant := func(method, path string, handler gin.HandlerFunc, middlewares ...gin.HandlerFunc) httpsurface.Route {
+		return httpsurface.Route{
+			Method: method, Path: "/t/:tenantID" + path,
+			Tenant: httpsurface.TenantPathParam, TenantParam: "tenantID",
+			Middlewares: middlewares, Handler: handler,
+		}
+	}
+	s.Routes(
+		httpsurface.Route{Method: http.MethodGet, Path: "/.well-known/openid-configuration", Handler: r.discovery},
+		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/jwks", Handler: r.jwks},
+		// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
+		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/authorize",
+			Middlewares: []gin.HandlerFunc{r.protocolLimit("login")}, Handler: r.authorize},
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/token",
+			Middlewares: []gin.HandlerFunc{r.protocolLimit("token")}, Handler: r.token},
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/revoke", Handler: r.revokeToken},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/introspect",
+			Middlewares: []gin.HandlerFunc{introspectLimit}, Handler: r.introspect},
+		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/userinfo", Handler: r.userinfo},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/login",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{loginLimit}, Handler: r.ssoLogin},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout", Handler: r.ssoLogout},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout-all", Handler: r.ssoLogoutAll},
+		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/end_session", Handler: r.endSession},
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/end_session", Handler: r.endSession},
+		pathTenant(http.MethodGet, "/.well-known/openid-configuration", r.discovery),
+		pathTenant(http.MethodGet, "/oauth2/jwks", r.jwks),
+		pathTenant(http.MethodGet, "/oauth2/authorize", r.authorize, r.protocolLimit("login")),
+		pathTenant(http.MethodPost, "/oauth2/token", r.token, r.protocolLimit("token")),
+		pathTenant(http.MethodGet, "/oauth2/userinfo", r.userinfo),
+		pathTenant(http.MethodPost, "/oauth2/userinfo", r.userinfo),
+	)
 }
 
 // ssoConfig 加载租户 SSO 配置，仅供 authorize 的静默认证分支使用。
 // 签发路径已改为 sessionissue.Issuer，不再经过这里。准入错误原样上抛。
 func (r *OIDCRouter) ssoConfig(ctx context.Context, tenantID string) (domain.AuthPolicy, error) {
-	adm, err := r.admission.Admit(ctx, tenantID)
+	adm, err := r.surface.Admit(ctx, tenantID)
 	if err != nil {
 		return domain.AuthPolicy{}, err
 	}
@@ -267,20 +287,20 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 			"SSO session issuance is not configured", nil))
 		return
 	}
-	ticket, err := r.sessionIss.Admit(req.Context(), req.Header.Get("X-Tenant-ID"))
+	ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 	if err != nil {
 		response.Fail(w, err) // 400 缺租户 / 403 关闭 SSO 或跨区 / 503 无法确认，均不可降级
 		return
 	}
 	var in passwordLoginInput
-	if err := decodeJSON(req, &in); err != nil {
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), ticket.TenantID())
 	flow := passwordLogin{
 		auth: r.auth, auditor: r.auditor, iss: r.sessionIss,
-		issuer: r.issuer, secure: r.cookieSecure(req),
+		issuer: r.issuer, secure: r.surface.CookieSecure(req),
 	}
 	// 验证码字段与 /api/v1/auth/login 完全对齐：风控阈值命中后 usecase 在密码
 	// 比对之前强制校验，SSO 入口若丢弃这些字段会形成永久登录死锁。
@@ -337,7 +357,7 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	if scope.Target == platformcred.TargetSession {
 		r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, nil)
 	}
-	sessionissue.Clear(w, r.cookieSecure(req))
+	sessionissue.Clear(w, r.surface.CookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out"})
 }
 
@@ -362,7 +382,7 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	sessionissue.Clear(w, r.cookieSecure(req))
+	sessionissue.Clear(w, r.surface.CookieSecure(req))
 	response.OK(w, map[string]string{"message": "logged out everywhere"})
 }
 
@@ -421,7 +441,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	}
 	tenantID := strings.TrimSpace(q.Get("tenant_id"))
 	if tenantID == "" {
-		tenantID = strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
+		tenantID = r.surface.TenantID(req)
 	}
 	if tenantID == "" {
 		protocolFail(w, oidc.ProtocolError("invalid_request", "tenant_id is required"))
@@ -691,7 +711,7 @@ func (r *OIDCRouter) token(c *gin.Context) {
 	}
 	expected := c.Param("tenantID")
 	if expected == "" {
-		expected = req.Header.Get("X-Tenant-ID")
+		expected = r.surface.TenantID(req)
 	}
 	if expected != "" && expected != tenant {
 		protocolFail(w, oidc.ProtocolError("invalid_grant", "credential belongs to another identity domain"))
@@ -702,7 +722,7 @@ func (r *OIDCRouter) token(c *gin.Context) {
 		// request_id 是可选扩展；同一次重试必须保留原 ID 与参数。
 		ctx = oidc.WithRefreshRequest(ctx, form.Get("request_id"), oidc.RefreshFingerprint(form))
 	}
-	if _, err := r.admission.Admit(ctx, tenant); err != nil {
+	if _, err := r.surface.Admit(ctx, tenant); err != nil {
 		protocolFail(w, err)
 		return
 	}
@@ -760,6 +780,17 @@ func (r *OIDCRouter) revokeToken(c *gin.Context) {
 	response.OK(w, map[string]any{"revoked": true})
 }
 
+// userinfoVerifier 把 userinfo 的 audience 策略绑定进 identity 的验签端口。
+// 调用方只提供 token；audience 由服务端声明，不接受请求输入。
+type userinfoVerifier struct{ keys *oidc.KeyManager }
+
+func (v userinfoVerifier) VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error) {
+	if v.keys == nil {
+		return oidc.TokenClaims{}, oidc.ErrRevocationUnavailable
+	}
+	return v.keys.VerifyAccessToken(ctx, token, oidc.UserinfoAudience)
+}
+
 func (r *OIDCRouter) userinfo(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	authHeader := req.Header.Get("Authorization")
@@ -768,20 +799,25 @@ func (r *OIDCRouter) userinfo(c *gin.Context) {
 		return
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
-	claims, err := r.keys.VerifyAccessToken(req.Context(), token, oidc.UserinfoAudience)
-	if err != nil {
-		if errors.Is(err, oidc.ErrRevocationUnavailable) {
+	resolved, reason, _ := r.identity.Resolve(req.Context(), token, c.Param("tenantID"))
+	if reason != "" {
+		if reason == identity.ReasonStateUnavailable {
 			protocolFail(w, response.NewAPIError(response.CodeStateUnavailable, "identity state unavailable", nil))
-		} else {
-			protocolBearerError(w, "invalid_token", 401)
+			return
 		}
+		// revoked / expired / invalid / mismatch / missing 在 userinfo 协议里
+		// 都是同一个 bearer 拒绝，不再各自解析错误文本。
+		protocolBearerError(w, "invalid_token", 401)
 		return
 	}
-	r.writeUserinfo(c, claims)
+	r.writeUserinfo(c, resolved)
 }
 
-// CombinedRouter 把认证端点与 OIDC 端点挂载到同一个 ServeMux，便于单进程测试。
+// CombinedRouter 把所有认证端点挂到同一张 route table。
+// 它不再按路径前缀转发：端点在注册时就声明自己的完整路径，
+// 因此新端点不会因漏改前缀清单而静默 404；未挂载的 adapter 路径仍然是 404。
 type CombinedRouter struct {
+	surface    *httpsurface.Surface
 	auth       *Router
 	oidc       *OIDCRouter
 	captcha    *CaptchaRouter
@@ -791,46 +827,52 @@ type CombinedRouter struct {
 }
 
 func NewCombinedRouter(auth *Router, oidcRouter *OIDCRouter, captchaRouter ...*CaptchaRouter) *CombinedRouter {
-	c := &CombinedRouter{auth: auth, oidc: oidcRouter}
+	deps := httpsurface.Deps{}
+	if oidcRouter != nil {
+		deps = oidcRouter.HTTPDeps()
+	} else if auth != nil {
+		deps = auth.HTTPDeps()
+	}
+	c := &CombinedRouter{surface: httpsurface.New(deps), auth: auth, oidc: oidcRouter}
 	if len(captchaRouter) > 0 {
 		c.captcha = captchaRouter[0]
+	}
+	if auth != nil {
+		auth.Mount(c.surface)
+	}
+	if oidcRouter != nil {
+		oidcRouter.Mount(c.surface)
+	}
+	if c.captcha != nil {
+		c.captcha.Mount(c.surface)
 	}
 	return c
 }
 
 // SetPublic 挂载托管页面所需的公开只读端点。
-func (c *CombinedRouter) SetPublic(public *PublicRouter) { c.public = public }
+func (c *CombinedRouter) SetPublic(public *PublicRouter) {
+	c.public = public
+	if public != nil {
+		public.Mount(c.surface)
+	}
+}
 
 // SetWebAuthn 挂载 Passkey 注册/认证端点（未配置时这些路径返回 404）。
-func (c *CombinedRouter) SetWebAuthn(router *WebAuthnRouter) { c.webauthn = router }
+func (c *CombinedRouter) SetWebAuthn(router *WebAuthnRouter) {
+	c.webauthn = router
+	if router != nil {
+		router.Mount(c.surface)
+	}
+}
 
-// SetFederation 挂载外部 IdP 联邦端点。
-func (c *CombinedRouter) SetFederation(router *FederationRouter) { c.federation = router }
+// SetFederation 挂载外部 IdP 联邦端点（未配置时这些路径返回 404）。
+func (c *CombinedRouter) SetFederation(router *FederationRouter) {
+	c.federation = router
+	if router != nil {
+		router.Mount(c.surface)
+	}
+}
 
 func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	// 公开品牌/配置端点优先（托管页面启动时需要）
-	if c.public != nil && strings.HasPrefix(req.URL.Path, "/api/v1/public/") {
-		c.public.ServeHTTP(w, req)
-		return
-	}
-	// OIDC、SSO、双模式验证码端点路径优先
-	if strings.HasPrefix(req.URL.Path, "/t/") || strings.HasPrefix(req.URL.Path, "/oauth2/") ||
-		strings.HasPrefix(req.URL.Path, "/.well-known/") ||
-		strings.HasPrefix(req.URL.Path, "/api/v1/sso/") {
-		c.oidc.ServeHTTP(w, req)
-		return
-	}
-	if c.captcha != nil && strings.HasPrefix(req.URL.Path, "/api/v1/captcha") {
-		c.captcha.ServeHTTP(w, req)
-		return
-	}
-	if c.webauthn != nil && strings.HasPrefix(req.URL.Path, "/api/v1/webauthn") {
-		c.webauthn.ServeHTTP(w, req)
-		return
-	}
-	if c.federation != nil && (strings.HasPrefix(req.URL.Path, "/api/v1/federation") || strings.HasPrefix(req.URL.Path, "/saml/")) {
-		c.federation.ServeHTTP(w, req)
-		return
-	}
-	c.auth.ServeHTTP(w, req)
+	c.surface.ServeHTTP(w, req)
 }

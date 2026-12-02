@@ -3,7 +3,10 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { DataOrigin } from "./data";
-import { originLabel } from "./origins.ts";
+import type { OrgNode } from "./org-directory.ts";
+import { collectionLabel, type CollectionErrors } from "./collections.ts";
+import { describeConsoleError, type ConsoleError } from "./console-error.ts";
+import { originLabel, type LoadedCollection } from "./origins.ts";
 import { useConsole } from "./store";
 
 export function OriginBadge({ origin }: { origin: DataOrigin }) {
@@ -63,21 +66,29 @@ export function Status({ value, labels }: { value: string; labels?: Record<strin
   )}</span>;
 }
 
-export function ScopeRail({ title, items, selected, onSelect }: {
+/** 唯一的作用域栏：缩进与展开标记来自目录的 depth / hasChildren，不再读 path。 */
+export function ScopeRail({ title, nodes, selected, onSelect }: {
   title: string;
-  items: { id: string; label: string; count?: number | string }[];
+  nodes: readonly OrgNode[];
   selected: string | null;
   onSelect: (id: string | null) => void;
 }) {
+  const total = nodes.reduce((sum, node) => sum + node.org.memberCount, 0);
   return (
     <aside className="scope-rail" aria-label="作用域">
-      <div className="rail-title">{title}</div>
+      <div className="rail-title">{title} <span className="mono">{nodes.length}</span></div>
       <button className={`scope-item ${selected === null ? "selected" : ""}`} onClick={() => onSelect(null)}>
-        <span>全部</span><span className="count">{items.reduce((sum, item) => sum + (Number(item.count) || 0), 0) || ""}</span>
+        <span>全部</span><span className="count">{total || ""}</span>
       </button>
-      {items.map((item) => (
-        <button key={item.id} className={`scope-item ${selected === item.id ? "selected" : ""}`} onClick={() => onSelect(item.id)}>
-          <span>{item.label}</span>{item.count !== undefined ? <span className="count">{item.count}</span> : null}
+      {nodes.map(({ org, depth, hasChildren }) => (
+        <button
+          key={org.id}
+          className={`scope-item ${selected === org.id ? "selected" : ""}`}
+          style={{ paddingLeft: 10 + depth * 18 }}
+          onClick={() => onSelect(org.id)}
+        >
+          <span>{hasChildren ? "▾ " : ""}{org.name}</span>
+          <span className="count">{org.memberCount || ""}</span>
         </button>
       ))}
     </aside>
@@ -102,6 +113,20 @@ export function ErrorState({ description, onRetry }: { description: string; onRe
       action={<button className="btn" onClick={onRetry}>重试</button>}
     />
   );
+}
+
+/** 每个失败集合一条，不再用 errors.a ?? errors.b 只露第一个。 */
+export function CollectionErrors({ errors, retry }: { errors: CollectionErrors; retry: () => void }) {
+  const failed = Object.entries(errors) as [LoadedCollection, ConsoleError][];
+  if (!failed.length) return null;
+  return <>{failed.map(([collection, error]) => (
+    <Panel key={collection}>
+      <ErrorState
+        description={`无法加载${collectionLabel(collection)}：${describeConsoleError(error)}`}
+        onRetry={retry}
+      />
+    </Panel>
+  ))}</>;
 }
 
 export function LoadingRows({ rows = 3, columns = 4 }: { rows?: number; columns?: number }) {

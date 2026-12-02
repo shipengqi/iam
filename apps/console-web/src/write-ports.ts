@@ -36,8 +36,8 @@ export interface WriteParams {
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
   ROLE_CREATE: { name: string; scope: RoleScope };
   ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
-  // orgId 是后端 BindingInput.org_id 的载体；orgName 仅用于本地视图展示。
-  ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> & { orgId?: string } };
+  // 绑定的组织身份只有 binding.org 一处；租户级为 null。
+  ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> };
   ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };
   ROLE_DATA_SCOPE: { roleId: string; scope: string };
   PERMISSION_CREATE: { input: Omit<Permission, "id" | "roleCount"> };
