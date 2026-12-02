@@ -510,3 +510,23 @@ mq-test 使用真实 RabbitMQ；e2e 加载 runtime.env 后执行原有模块 E2E
 新增决策及理由：Cookie Secure 只由部署级 HTTPS 策略给出，受控代理以直接对端为准；样例与 Chart 的配置名必须对应真实读取点；静态前端通过同源 /config.json 取得外部域名，不把构建产物与域名绑定；Kafka/Redis 的 TLS/凭据必须真正传入连接构造器。没有以 A～F 通过推断完整 IAM 已在所有部署形态 work。
 下一批与第一条动作：无待执行指定批次；G 的指定边界已验收。后续若扩展真实公网/K8s/Kafka/MySQL/mTLS/真实外部提供方，应新建独立验收记录，先固定受维护镜像摘要与证书/密钥流程，再按 06 §5～§6 重新跑主链路与故障矩阵。
 ~~~
+
+## 9. 常驻容器测试环境（2026-12-02 新增）
+
+用户决定把 `47.114.47.216` 作为常驻测试环境，后续改动都要同步到服务器，且服务用 Docker 容器、在 ECS 上构建。A1～G 的指定验收结论不变；本节只描述测试环境的使用方式，不把临时验收升级为正式公网/备案验收。
+
+| 用途 | 地址 |
+|---|---|
+| 登录页 / pages | https://iam.47.114.47.216.sslip.io/ |
+| 管理控制台 | https://console.47.114.47.216.sslip.io/ |
+| OIDC Discovery | https://iam.47.114.47.216.sslip.io/.well-known/openid-configuration |
+
+`sslip.io` 免费公共 DNS 把域名中内嵌的 IP 解析回该 IP，因此无需自有 DNS；证书是 ECS 上生成的自签证书，浏览器须忽略告警。该地址只用于测试，不等同于公网域名/CA 或 ICP 备案验收。用户已放行 ECS 安全组 TCP 443；公网 healthz、pages/console、config.json、Discovery 与未登录 401 均验证通过。
+
+从本机部署最新代码：
+
+~~~sh
+deploy/ecs/deploy.sh
+~~~
+
+脚本同步源码、在 ECS 构建镜像、生成 0600 运行配置和自签证书、幂等登记 OAuth 回调、执行迁移并重启 Compose 栈。换服务器时复制 `deploy/ecs/test-env.env.example` 为 `deploy/ecs/test-env.env`，按新目标修改 SSH、域名、端口、远端目录和基础设施容器名；该本地配置不提交 Git。细节见 [远端开发环境](REMOTE-DEV-ENV.md) 的 2026-12-02 常驻容器测试环境一节。

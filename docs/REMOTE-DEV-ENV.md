@@ -226,3 +226,38 @@ G 指定外部 profile 已验收，见 [G 证据](reviews/2026-11-30/evidence/G-
 验收期间临时运行 `iam-g-proxy`（nginx:alpine，回环 8443/8444，自签证书 SAN 为 localhost/127.0.0.1）与独立 auth/admin/worker 进程；auth 外部 issuer 为 `https://localhost:8443`，显式 `COOKIE_SECURE=true` 与外部 CORS 白名单。静态产物放在 `/opt/iam-dev/g-profile/static`，运行配置在同目录 `config/*.json` 与 `nginx.conf`，日志在 `/opt/iam-dev/g-profile/logs/`。验收后容器与进程已停止/移除，端口释放；基础四容器 healthy。临时 RP 与本轮浏览器 SSO 会话键已清理，先前批次保留的 `iam:sso:*` 键未删除。
 
 迁移未新增：PG `iam`/`iam_verify` 各 22 条，MySQL 仍只有独立验证库。RabbitMQ 3.9.11 的受维护版本固定尚未完成；公网域名/CA、K8s、gRPC mTLS、Kafka broker、MySQL 业务 profile 与真实外部提供方仍非当前环境事实。
+
+## 2026-12-02 常驻容器测试环境（sslip.io）
+
+用户决定把本机 ECS 作为常驻测试环境，后续代码改动都要部署到服务器，且服务用 Docker 容器、在 ECS 上构建。实现见 `deploy/ecs/`（Compose、nginx 模板、部署脚本），当前 6 个容器 `restart: unless-stopped`，公网 443 已由用户放行。
+
+| 用途 | 地址 |
+|---|---|
+| 登录页 / pages | https://iam.47.114.47.216.sslip.io/ |
+| 管理控制台 | https://console.47.114.47.216.sslip.io/ |
+| OIDC Discovery | https://iam.47.114.47.216.sslip.io/.well-known/openid-configuration |
+
+`sslip.io` 是免费公共 DNS：域名中内嵌的 IP 会被解析回该 IP，因此不需要自有 DNS；它不是我们控制的正式域名，证书为 ECS 上生成的自签证书，浏览器须忽略告警。该地址用于测试，**不等同于公网域名/CA 或 ICP 备案验收**；长期正式公网服务应换自有域名并完成备案，或使用境外节点。
+
+公网验证（2026-12-02 08:54–09:00 GMT+8）：TCP 443 可达；pages/console 200；`/config.json` 的 issuer 为 `https://iam.47.114.47.216.sslip.io`；Discovery issuer 一致；未登录访问 `/api/v1/apps` 返回 401。
+
+### 从本机部署最新代码
+
+```sh
+deploy/ecs/deploy.sh
+```
+
+脚本会 tar-over-SSH 同步源码（ECS 未装 rsync）、在 ECS 上构建 auth/admin/worker/pages/console 镜像、生成 `/opt/iam-dev/ecs-test/` 下的 runtime/frontend 配置与自签证书、幂等更新 `pages-web`/`console` 回调、执行迁移并重启 Compose 栈，最后在 ECS 回环做 healthz 检查。
+
+### 换服务器
+
+先复制示例配置，再修改其中 SSH、目标 IP、域名、远端目录和基础设施容器名：
+
+```sh
+cp deploy/ecs/test-env.env.example deploy/ecs/test-env.env
+deploy/ecs/deploy.sh
+```
+
+`test-env.env` 是本机私有配置，不提交 Git。关键变量：`IAM_ECS_SSH_CONFIG`、`IAM_ECS_SSH_ALIAS`、`IAM_ECS_REMOTE_REPO`、`IAM_ECS_REMOTE_DEPLOY`、`IAM_ECS_PAGES_HOST`、`IAM_ECS_CONSOLE_HOST`、`IAM_ECS_HTTPS_PORT`、`IAM_ECS_NETWORK`、`IAM_ECS_DB_HOST`、`IAM_ECS_REDIS_HOST`、`IAM_ECS_RABBITMQ_HOST`、`IAM_ECS_TENANT`。新域名的 sslip.io 主机名必须内嵌新服务器公网 IP，且新服务器安全组需放行对应 HTTPS 端口。
+
+管理员登录：租户 `t-bootstrap`、用户 `admin`，密码仅在远端 `/opt/iam-dev/config/bootstrap-admin-password`（0600）。
