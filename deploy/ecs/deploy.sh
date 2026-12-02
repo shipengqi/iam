@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 将本地源码同步到 ECS，在 ECS 上构建业务镜像并以 Compose 常驻。
 # 用法：deploy/ecs/deploy.sh
-# 需要：rsync、ssh 免密别名 iam-dev-ecs；ECS 上已有 /opt/iam-dev/config/runtime.env。
+# 需要：tar、ssh 免密别名 iam-dev-ecs；ECS 上已有 /opt/iam-dev/config/runtime.env。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,18 +13,17 @@ REMOTE_DEPLOY="${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}"
 PAGES_HOST="${IAM_ECS_PAGES_HOST:-iam.47.114.47.216.sslip.io}"
 CONSOLE_HOST="${IAM_ECS_CONSOLE_HOST:-console.47.114.47.216.sslip.io}"
 
-command -v rsync >/dev/null || { echo "rsync not found" >&2; exit 1; }
-
 echo "[1/3] syncing source to $SSH_ALIAS:$REMOTE_REPO"
-rsync -az --delete \
-  --exclude '.git/' \
-  --exclude '.workbuddy-ai/' \
-  --exclude '.codegraph/' \
-  --exclude 'node_modules/' \
-  --exclude 'dist/' \
+# ECS 未安装 rsync；用 tar 流同步，避免依赖额外软件包。
+tar -czf - -C "$REPO_ROOT" \
+  --exclude '.git' \
+  --exclude '.workbuddy-ai' \
+  --exclude '.codegraph' \
+  --exclude 'node_modules' \
+  --exclude 'dist' \
   --exclude '.ignore' \
-  -e "ssh -F '$SSH_CONFIG' -o BatchMode=yes" \
-  "$REPO_ROOT/" "$SSH_ALIAS:$REMOTE_REPO/"
+  . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
+  "mkdir -p '$REMOTE_REPO' && tar -xzf - -C '$REMOTE_REPO'"
 
 echo "[2/3] generating config, registering clients, building and starting stack"
 ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
