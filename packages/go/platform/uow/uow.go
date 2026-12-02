@@ -231,3 +231,16 @@ func WithOperationID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, operationKey{}, id)
 }
 func OperationID(ctx context.Context) string { id, _ := ctx.Value(operationKey{}).(string); return id }
+
+type actionKey struct{}
+
+// WithAction carries the domain action of a write across a repository seam.
+// It describes intent only; it never grants authority.
+func WithAction(ctx context.Context, action string) context.Context {
+	return context.WithValue(ctx, actionKey{}, action)
+}
+
+// Action returns the domain action supplied by the caller, or "" if none was
+// attached. Repositories use it so an Audit Event names a business fact rather
+// than the persistence method that happened to write it.
+func Action(ctx context.Context) string { action, _ := ctx.Value(actionKey{}).(string); return action }

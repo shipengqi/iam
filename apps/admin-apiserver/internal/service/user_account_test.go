@@ -11,15 +11,20 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 type orderRepo struct {
 	*repository.MemoryUserRepository
-	calls *[]string
+	calls   *[]string
+	actions *[]string
 }
 
 func (r *orderRepo) Update(ctx context.Context, u *domain.User) error {
 	*r.calls = append(*r.calls, "write")
+	if r.actions != nil {
+		*r.actions = append(*r.actions, uow.Action(ctx))
+	}
 	return r.MemoryUserRepository.Update(ctx, u)
 }
 
@@ -72,6 +77,8 @@ func newUserAccount(t *testing.T) (*service.UserAccount, *orderRepo, *[]string) 
 
 func TestUserAccountApplyOrdersRevokeWritePublish(t *testing.T) {
 	account, repo, calls := newUserAccount(t)
+	actions := &[]string{}
+	repo.actions = actions
 	got, err := account.Apply(userCtx(), "u_1", service.AccountChange{
 		Action: "user.suspended",
 		Revoke: platformcred.ReasonDisabled,
@@ -87,6 +94,9 @@ func TestUserAccountApplyOrdersRevokeWritePublish(t *testing.T) {
 	want := []string{"revoke", "write", "publish"}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("calls = %v, want %v", *calls, want)
+	}
+	if wantActions := []string{"user.suspended"}; !reflect.DeepEqual(*actions, wantActions) {
+		t.Fatalf("audit actions reaching the repository = %v, want %v", *actions, wantActions)
 	}
 	if got.Status != domain.AccountSuspended || got.CredentialVersion != 2 {
 		t.Fatalf("account not written: %+v", got)

@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 // AccountChange describes one User Account write. Apply owns the whole
@@ -76,7 +77,9 @@ func (a *UserAccount) Apply(ctx context.Context, id string, change AccountChange
 		}
 	}
 	u.UpdatedAt = time.Now().UTC()
-	if err := a.repo.Update(ctx, u); err != nil {
+	// The Audit Event action crosses the repository seam with the caller's
+	// intent, so the persisted action names this change, not the write method.
+	if err := a.repo.Update(uow.WithAction(ctx, change.Action), u); err != nil {
 		return nil, err
 	}
 	a.publish(ctx, u, change.Event)
@@ -104,7 +107,7 @@ func (a *UserAccount) Remove(ctx context.Context, id string) error {
 	if err := a.Revoke(ctx, u, platformcred.ReasonDeleted); err != nil {
 		return err
 	}
-	if err := a.repo.Delete(ctx, id); err != nil {
+	if err := a.repo.Delete(uow.WithAction(ctx, "user.delete"), id); err != nil {
 		return err
 	}
 	a.publish(ctx, u, "deleted")

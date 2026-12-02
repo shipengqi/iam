@@ -25,11 +25,20 @@ func (r *GormUserRepository) scoped(ctx context.Context) (*gorm.DB, error) {
 	return db.QueryTenant(ctx, r.store)
 }
 
+// userAction lets the caller name the business change; a direct repository
+// call without that context still gets a stable domain action.
+func userAction(ctx context.Context, fallback string) string {
+	if action := uow.Action(ctx); action != "" {
+		return action
+	}
+	return fallback
+}
+
 func (r *GormUserRepository) Create(ctx context.Context, u *domain.User) error {
 	if _, err := tenantForDeclared(ctx, u.TenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Record(ctx, "gorm_user_repository.Create", []string{u.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Record(ctx, userAction(ctx, "user.create"), []string{u.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -184,7 +193,7 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 		return err
 	}
 	before := *u
-	err := uow.New(r.store).Record(ctx, "gorm_user_repository.Update", []string{u.ID}, func(ctx context.Context) error {
+	err := uow.New(r.store).Record(ctx, userAction(ctx, "user.update"), []string{u.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -258,7 +267,7 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 }
 
 func (r *GormUserRepository) Delete(ctx context.Context, id string) error {
-	return uow.New(r.store).Record(ctx, "gorm_user_repository.Delete", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Record(ctx, userAction(ctx, "user.delete"), []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
