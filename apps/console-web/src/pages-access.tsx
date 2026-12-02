@@ -29,7 +29,7 @@ export function RolesPage() {
         origin={origins.roles}
         actions={<button className="btn primary" onClick={() => setCreating(true)}>新建角色</button>}
       />
-      {error ? <ErrorState description={error} onRetry={retry} /> : null}
+      {error ? <ErrorState description={error.message} onRetry={retry} /> : null}
       <div className="split">
         <ScopeRail title="作用域" items={data.orgs.map((org) => ({ id: org.id, label: org.name }))} selected={scope} onSelect={setScope} />
         <div className="split-main">
@@ -199,7 +199,7 @@ export function IdentityPage() {
           <button className="btn primary" onClick={() => setCreating(true)}>添加身份来源</button>
         </>}
       />
-      {error ? <ErrorState description={error} onRetry={retry} /> : null}
+      {error ? <ErrorState description={error.message} onRetry={retry} /> : null}
       <Panel>
         {loading ? <LoadingRows columns={5} /> : null}
         {!loading ? <>

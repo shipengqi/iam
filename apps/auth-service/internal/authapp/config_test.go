@@ -1,6 +1,7 @@
-package main
+package authapp
 
 import (
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
@@ -9,7 +10,7 @@ import (
 // TestOIDCProductionUsesRedisCredential 是 §6.1「生产装配 Memory」的删除测试：
 // 一旦把 code/refresh 改回 NewMemoryCodeStore/NewMemoryRefreshStore，本用例失败。
 func TestOIDCProductionUsesRedisCredential(t *testing.T) {
-	buf, err := os.ReadFile("main.go")
+	buf, err := os.ReadFile("build.go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,13 +23,28 @@ func TestOIDCProductionUsesRedisCredential(t *testing.T) {
 	for _, required := range []string{
 		"onetime.New(onetime.NewRedisBackend(rdb)",
 		"oidc.NewCodeStore(one)",
-		"oidc.NewVersionedKeyManager(issuer, credentialStates)",
+		"oidc.NewVersionedKeyManager(cfg.Issuer, credentialStates)",
 		"sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)",
 		"oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)",
 	} {
 		if !strings.Contains(src, required) {
 			t.Fatalf("production assembly missing %q", required)
 		}
+	}
+}
+
+func TestLoadConfigRejectsBadMFASecretBeforeInfrastructure(t *testing.T) {
+	t.Setenv("MFA_ENCRYPTION_KEY", "not-base64")
+	if _, err := LoadConfig("test"); err == nil || !strings.Contains(err.Error(), "MFA_ENCRYPTION_KEY") {
+		t.Fatalf("expected MFA key validation error, got %v", err)
+	}
+}
+
+func TestLoadConfigRejectsBadRedisURL(t *testing.T) {
+	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("REDIS_URL", "://bad")
+	if _, err := LoadConfig("test"); err == nil || !strings.Contains(err.Error(), "REDIS_URL") {
+		t.Fatalf("expected REDIS_URL validation error, got %v", err)
 	}
 }
 

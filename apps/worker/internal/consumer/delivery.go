@@ -8,6 +8,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -135,22 +136,7 @@ func (s *DeliveryStore) Mark(ctx context.Context, record DeliveryRecord, status 
 }
 
 func (s *DeliveryStore) retryDelay(attempt int) time.Duration {
-	base := s.RetryBase
-	if base <= 0 {
-		base = time.Second
-	}
-	max := s.RetryMax
-	if max <= 0 {
-		max = 10 * time.Minute
-	}
-	delay := base
-	for i := 1; i < attempt && delay < max; i++ {
-		delay *= 2
-	}
-	if delay > max {
-		return max
-	}
-	return delay
+	return retrypolicy.Policy{Base: s.RetryBase, Max: s.RetryMax}.Delay(attempt)
 }
 
 // Pending counts unfinished targets. A redelivery before their next attempt

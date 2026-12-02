@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 )
 
 // WebhookSubscription 订阅配置（来自 webhooks 表）。
@@ -107,7 +108,7 @@ func (d *Deliverer) Deliver(ctx context.Context, sub WebhookSubscription, event 
 	var lastErr error
 	for attempt := 0; attempt < d.attempts; attempt++ {
 		if attempt > 0 {
-			delay := d.backoff * time.Duration(1<<(attempt-1))
+			delay := retrypolicy.Backoff(d.backoff, attempt, 0)
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -120,6 +121,19 @@ func (d *Deliverer) Deliver(ctx context.Context, sub WebhookSubscription, event 
 		}
 	}
 	return fmt.Errorf("consumer: webhook %s delivery failed: %w", sub.ID, lastErr)
+}
+
+// DeliverOnce performs one signed POST. The durable path uses it so the
+// attempt budget lives in DeliveryStore instead of inside the transport.
+func (d *Deliverer) DeliverOnce(ctx context.Context, sub WebhookSubscription, event mq.Event) error {
+	if sub.URL == "" || !sub.Wants(event.Type) {
+		return nil
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	return d.post(ctx, sub, event, body)
 }
 
 func (d *Deliverer) post(ctx context.Context, sub WebhookSubscription, event mq.Event, body []byte) error {

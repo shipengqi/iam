@@ -1,0 +1,305 @@
+package authapp
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/backchannel"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
+	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
+	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
+	"github.com/iam-platform/iam/packages/go/notify"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
+	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/outbox"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+)
+
+// Infra is the shared infrastructure owned by the caller. Build wires the
+// graph on top of it and never closes it.
+type Infra struct {
+	Store *db.Store
+	SQLDB *sql.DB
+	Redis *redis.Client
+	Queue mq.Queue
+}
+
+// Build constructs, wires and validates the whole auth-service graph. One
+// call returns a runnable App or an error; there is no partially wired state
+// for main to start by accident.
+func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
+	logger := slog.Default()
+	app := &App{logger: logger, version: cfg.Version, addr: cfg.Addr, grpcAddr: cfg.GRPCAddr}
+	ok := false
+	defer func() {
+		if !ok {
+			app.Close()
+		}
+	}()
+	store, rdb := infra.Store, infra.Redis
+	userStore := usecase.NewGormUserStore(store)
+
+	// 租户准入是全进程唯一实例；必须先于所有消费者构造。
+	admission := tenantadmission.NewRequestMemoized(
+		tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), cfg.Region, 0))
+	captchas := captcha.NewRedisStore(rdb)
+	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
+	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
+	authUC := usecase.NewAuthUsecase(userStore, userStore, captchas, lockouts, admission)
+	authUC.SetBehaviorVerifier(captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL))
+
+	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本。
+	revocations := oidc.NewRedisRevocationStore(rdb)
+	credentialStates := credentialstate.New(store)
+	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
+	sessionIss, err := sessionissue.New(admission, sessionStore)
+	if err != nil {
+		return nil, fmt.Errorf("init session issuance: %w", err)
+	}
+	credRevocation := platformcred.New(
+		authcred.NewRedisSink(revocations, sessionStore, credentialStates), nil, oidc.DefaultRevocationTTL)
+
+	// 签名密钥从 DB 加载并持久化，供多副本共享。
+	keys := oidc.NewVersionedKeyManager(cfg.Issuer, credentialStates)
+	generated, err := oidc.EnsureActiveKey(ctx, keys, oidc.NewGormKeyStore(store))
+	if err != nil {
+		return nil, fmt.Errorf("ensure active signing key: %w", err)
+	}
+	if generated {
+		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
+	}
+
+	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
+	sessionIss.SetTransactions(authtxn.New(one))
+	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)
+	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
+	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission)
+	keys.SetRevocationStore(revocations)
+
+	limits := map[string]ratelimit.Policy{}
+	for scope, policy := range ratelimit.DefaultPolicies {
+		limits[scope] = policy
+	}
+	limits["login"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_LOGIN", 10), Window: time.Minute}
+	limits["token"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_TOKEN", 60), Window: time.Minute}
+	limiter := ratelimit.New(rdb, limits)
+
+	authRouter := handler.NewRouter(authUC, captcha.NewGenerator(), captchas, limiter)
+	authRouter.SetSecureCookiePolicy(cfg.CookieSecure)
+	authRouter.SetIssuer(cfg.Issuer)
+	auditor := notify.NewAuditor(outbox.NewWriter(store))
+	authRouter.SetAuditor(auditor)
+	challengeStore := mfachallenge.NewRedisStore(rdb)
+	authUC.SetChallengeStore(challengeStore)
+	authUC.SetFactorReader(authn.NewGormFactorReader(store))
+	authRouter.SetMFAChallengeLogin(challengeStore, sessionIss)
+	clients := handler.NewGormClientReader(store)
+	keys.SetAccessPolicy(cfg.ResourceAudience, clients)
+
+	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, authUC, cfg.Issuer, admission, limiter)
+	oidcRouter.SetSecureCookiePolicy(cfg.CookieSecure)
+	oidcRouter.SetAuditor(auditor)
+	oidcRouter.SetRevocations(revocations)
+	oidcRouter.SetRevocation(credRevocation)
+	oidcRouter.SetSSO(sessionStore, sessionIss)
+	oidcRouter.SetSessionClients(sso.NewRedisClientIndex(rdb))
+	bcNotifier := backchannel.New(rdb, keys)
+	bcNotifier.BaseDelay = cfg.Backchannel
+	oidcRouter.SetBackchannel(bcNotifier)
+	bcCtx, bcCancel := context.WithCancel(context.Background())
+	app.closers = append(app.closers, bcCancel)
+	if err := bcNotifier.Run(bcCtx); err != nil {
+		return nil, fmt.Errorf("start back-channel dispatcher: %w", err)
+	}
+
+	var mailer mail.Mailer = &mail.NoopMailer{}
+	if cfg.SMTPHost != "" {
+		sm, err := mail.NewSMTPMailer(mail.Config{
+			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+			Username: cfg.SMTPUser, Password: cfg.SMTPPassword,
+			From: cfg.SMTPFrom, FromName: cfg.SMTPFromName, UseTLS: cfg.SMTPUseTLS,
+		})
+		if err != nil {
+			logger.Warn("configure mailer failed", "error", err)
+		} else {
+			mailer = sm
+		}
+	}
+	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
+		mailer, admission, credRevocation, cfg.PagesBaseURL)
+	authRouter.SetPasswordReset(resetSvc)
+
+	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
+	if err != nil {
+		return nil, fmt.Errorf("init MFA store: %w", err)
+	}
+	mfaManager := mfa.NewManager(cfg.Issuer, mfaStore)
+	authRouter.SetMFA(mfaManager, handler.NewMFASubject(sessionStore))
+
+	captchaRouter := handler.NewCaptchaRouter(captchas, admission)
+	router := handler.NewCombinedRouter(authRouter, oidcRouter, captchaRouter)
+	router.SetPublic(handler.NewPublicRouter(admission, store))
+	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
+		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
+			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
+		if err != nil {
+			logger.Error("init webauthn failed", "error", err)
+		} else {
+			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
+			webAuthnRouter.SetSecureCookiePolicy(cfg.CookieSecure)
+			webAuthnRouter.SetAuthentication(authUC, challengeStore)
+			webAuthnRouter.SetIssuer(cfg.Issuer)
+			router.SetWebAuthn(webAuthnRouter)
+		}
+	} else {
+		logger.Warn("webauthn disabled", "error", err)
+	}
+
+	var samlKey *rsa.PrivateKey
+	var samlCert *x509.Certificate
+	if cfg.SAMLCertFile != "" && cfg.SAMLKeyFile != "" {
+		samlKey, samlCert, err = federation.LoadSAMLKeyPair(cfg.SAMLCertFile, cfg.SAMLKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load SAML SP key: %w", err)
+		}
+	}
+	if samlProvider, err := federation.NewSAMLProvider(samlKey, samlCert); err != nil {
+		logger.Error("init saml provider failed", "error", err)
+	} else {
+		fedService := federation.NewService(
+			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
+			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider)
+		fedService.SetSecureCookiePolicy(cfg.CookieSecure)
+		fedRouter := handler.NewFederationRouter(fedService)
+		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
+		router.SetFederation(fedRouter)
+	}
+
+	app.httpSrv = &http.Server{
+		Addr: cfg.Addr, Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+
+	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen grpc: %w", err)
+	}
+	app.grpcListener = grpcListener
+	app.closers = append(app.closers, func() { _ = grpcListener.Close() })
+	creds, err := grpcserver.ServerCredentials(cfg.GRPCCertFile, cfg.GRPCKeyFile, cfg.GRPCClientCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("configure grpc credentials: %w", err)
+	}
+
+	// 角色快照从 DB 预热；每次授权校验主库版本，MQ 失效与对账只加速重载。
+	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), cfg.PolicyTTL)
+	versionSource := policysnapshot.NewGormVersionSource(store)
+	reconciler := policysnapshot.NewReconciler(policySnapshots, versionSource, cfg.Reconcile)
+	bootstrapCtx, bootstrapCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	knownTenants, err := versionSource.ListTenants(bootstrapCtx)
+	if err != nil {
+		bootstrapCancel()
+		return nil, fmt.Errorf("list tenants for policy warmup: %w", err)
+	}
+	if err := policySnapshots.WarmUp(bootstrapCtx, knownTenants); err != nil {
+		bootstrapCancel()
+		return nil, fmt.Errorf("policy snapshot warmup: %w", err)
+	}
+	if err := reconciler.RecordLoaded(bootstrapCtx, knownTenants); err != nil {
+		bootstrapCancel()
+		return nil, fmt.Errorf("record policy versions: %w", err)
+	}
+	bootstrapCancel()
+	logger.Info("policy snapshots warmed", "tenants", len(knownTenants))
+
+	queue := infra.Queue
+	subCtx, subCancel := context.WithCancel(context.Background())
+	app.closers = append(app.closers, subCancel)
+	reconciler.Start(subCtx)
+	instanceID := cfg.InstanceID
+	if instanceID == "" {
+		var suffix [8]byte
+		_, _ = rand.Read(suffix[:])
+		instanceID = "iam-auth-" + hex.EncodeToString(suffix[:])
+	}
+	onPolicy := func(eventCtx context.Context, ev mq.Event) error {
+		var payload struct {
+			Version int64 `json:"version"`
+		}
+		_ = json.Unmarshal(ev.Payload, &payload)
+		logger.Info("policy hint received", "instance", instanceID, "event", ev.ID,
+			"tenant", ev.TenantID, "version", payload.Version)
+		return reconciler.HandlePolicyEvent(eventCtx, ev)
+	}
+	// 每个 auth 副本用独立临时队列；共享工作队列会让一个副本吃掉发给所有副本的失效消息。
+	if hints, ok := queue.(mq.HintSubscriber); ok {
+		err = hints.SubscribeHint(subCtx, "policy", instanceID, onPolicy)
+	} else {
+		err = queue.Subscribe(subCtx, "policy", instanceID, onPolicy)
+	}
+	if err != nil {
+		logger.Warn("subscribe policy events failed", "error", err)
+	} else {
+		logger.Info("policy hints subscribed", "driver", cfg.MQDriver, "instance", instanceID)
+	}
+
+	grpcSrv := grpc.NewServer(grpc.Creds(creds))
+	authImpl := grpcserver.NewServer(keys, sessionStore, grpcserver.NewGormStateReader(store), admission, revocations)
+	authImpl.SetCredentialBumper(credentialStates)
+	authImpl.SetPolicyChecker(policySnapshots)
+	authImpl.SetPlatformChecker(platformauth.New(store))
+	oidcRouter.SetIntrospector(authImpl)
+	authImpl.SetLockout(lockouts, userStore)
+	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
+	healthSrv := health.NewServer()
+	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
+	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+	app.grpcSrv, app.health = grpcSrv, healthSrv
+	ok = true
+	return app, nil
+}
+
+func mustCurrentKid(keys *oidc.KeyManager) string {
+	kid, _, err := keys.CurrentKey()
+	if err != nil {
+		return "unknown"
+	}
+	return kid
+}

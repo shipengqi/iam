@@ -1,0 +1,30 @@
+// 错误 seam 的测试：IAMError 的 code/details 必须穿过存储层到达页面。
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { IAMError } from "@iam/sdk-js";
+import { toConsoleError } from "./console-error.ts";
+
+test("IAMError keeps code, message and details", () => {
+  const details = { field: "status" };
+  const normalized = toConsoleError(new IAMError("没有权限", "FORBIDDEN", details));
+  assert.equal(normalized.code, "FORBIDDEN");
+  assert.equal(normalized.message, "没有权限");
+  assert.deepEqual(normalized.details, details);
+});
+
+test("a plain coded error keeps its code", () => {
+  const normalized = toConsoleError({ code: "VALIDATION_ERROR", message: "参数不合法" });
+  assert.equal(normalized.code, "VALIDATION_ERROR");
+  assert.equal(normalized.message, "参数不合法");
+});
+
+test("unknown errors use the caller's fallback code", () => {
+  const normalized = toConsoleError(new Error("boom"), "USER_CREATE.FAILED");
+  assert.equal(normalized.code, "USER_CREATE.FAILED");
+  assert.equal(normalized.message, "boom");
+
+  const empty = toConsoleError(null);
+  assert.equal(empty.code, "UNKNOWN");
+  assert.equal(empty.message, "操作失败，请重试");
+});
