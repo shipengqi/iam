@@ -1,0 +1,283 @@
+// console-web e2e 公共夹具：注入 OIDC 会话、同源运行配置与可写的 admin API 内存替身。
+// 所有写操作只在浏览器进程内的 state 上生效，测试之间互不共享数据。
+import type { Page, Route } from "@playwright/test";
+
+type Row = Record<string, unknown>;
+
+export interface ConsoleMockState {
+  orgs: Row[];
+  users: Row[];
+  permissions: Row[];
+  roles: Row[];
+  bindings: Row[];
+  providers: Row[];
+  tokens: Row[];
+  apps: Row[];
+  grants: Record<string, string[]>;
+  analytics: Row;
+}
+
+export interface RecordedRequest {
+  method: string;
+  path: string;
+  body?: unknown;
+}
+
+export interface ConsoleMock {
+  state: ConsoleMockState;
+  requests: RecordedRequest[];
+  fail: (path: string) => void;
+  clearFail: (path: string) => void;
+}
+
+export interface MockOptions {
+  /** 默认 true；false 时不注入 token，用于验证未登录跳转。 */
+  authenticated?: boolean;
+  /** 让指定路径返回 500 + INJECTED_FAILURE，用于验证逐集合错误与重试。 */
+  fail?: string[];
+}
+
+function obj(value: unknown): Row {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
+}
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+function arr(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function seedState(): ConsoleMockState {
+  return {
+    orgs: [
+      { id: "o-root", name: "研发中心", code: "rd", parent_id: null, path: "/o-root", status: "active" },
+      { id: "o-child", name: "算法组", code: "algo", parent_id: "o-root", path: "/o-root/o-child", status: "active" },
+    ],
+    users: [
+      {
+        id: "u-alice", username: "alice", display_name: "Alice", status: "active",
+        orgs: [{ id: "o-root" }], email: "alice@example.com", last_login_at: "2026-12-03T09:00:00Z", mfa_enabled: true,
+      },
+      {
+        id: "u-bob", username: "bob", display_name: "Bob", status: "suspended",
+        orgs: [{ id: "o-child" }], email: "bob@example.com", last_login_at: null, mfa_enabled: false,
+      },
+    ],
+    permissions: [
+      { id: "p-read", code: "users:read", resource: "users", action: "read", description: "读取用户" },
+      { id: "p-write", code: "users:write", resource: "users", action: "write", description: "写入用户" },
+    ],
+    roles: [{ id: "r-1", name: "管理员", code: "admin", scope_type: "tenant" }],
+    bindings: [{ id: "b-1", role_id: "r-1", user_id: "u-alice", org_id: null, inherit: true, created_at: "2026-12-01T10:00:00Z" }],
+    providers: [{
+      key: "corp", name: "企业 IdP", type: "OIDC", status: "active",
+      config: { client_id: "cid", issuer: "https://issuer.example", callback_url: "https://example.com/cb" },
+    }],
+    tokens: [],
+    apps: [{
+      id: "app-1", name: "Demo", client_id: "demo", client_type: "public",
+      redirect_uris: ["https://example.com/cb"], status: "active",
+    }],
+    grants: { "r-1": ["p-read"] },
+    analytics: {
+      users: { total: 2, active: 1, mfa_enabled: 1, passkey_users: 0 },
+      audit: { total: 3, success: 2, failure: 1 },
+      trends: [{ date: "2026-12-02", events: 3 }, { date: "2026-12-03", events: 2 }],
+      top_actions: [],
+    },
+  };
+}
+
+function respond(state: ConsoleMockState, method: string, pathname: string, body: unknown): unknown {
+  const payload = obj(body);
+  let match: RegExpMatchArray | null;
+
+  if (method === "GET" && pathname === "/api/v1/orgs") return state.orgs;
+  if (method === "POST" && pathname === "/api/v1/orgs") {
+    const id = `o-${state.orgs.length + 1}`;
+    const org: Row = {
+      id, name: str(payload.name), code: str(payload.code),
+      parent_id: str(payload.parent_id) || null, path: `/${id}`, status: "active",
+    };
+    state.orgs.push(org);
+    return org;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/orgs\/([^/]+)$/)) && method === "DELETE") {
+    state.orgs = state.orgs.filter((org) => org.id !== match![1]);
+    return {};
+  }
+
+  if (method === "GET" && pathname === "/api/v1/users") return state.users;
+  if (method === "POST" && pathname === "/api/v1/users") {
+    const id = `u-${state.users.length + 1}`;
+    const orgIds = arr(payload.org_ids).map(String);
+    const user: Row = {
+      id, username: str(payload.username), display_name: str(payload.display_name),
+      status: "active", orgs: orgIds.map((orgId) => ({ id: orgId })),
+      email: str(payload.email), last_login_at: null, mfa_enabled: false,
+    };
+    state.users.push(user);
+    return user;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)\/status$/)) && method === "PATCH") {
+    const user = state.users.find((item) => item.id === match![1]);
+    if (user) user.status = str(payload.status) || "suspended";
+    return {};
+  }
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)\/(reset-password|logout-all)$/)) && method === "POST") return {};
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)$/)) && method === "DELETE") {
+    state.users = state.users.filter((user) => user.id !== match![1]);
+    return {};
+  }
+
+  if (method === "GET" && pathname === "/api/v1/permissions") return state.permissions;
+  if (method === "POST" && pathname === "/api/v1/permissions") {
+    const permission: Row = {
+      id: `p-${state.permissions.length + 1}`, code: str(payload.code),
+      resource: str(payload.resource), action: str(payload.action), description: str(payload.description),
+    };
+    state.permissions.push(permission);
+    return permission;
+  }
+
+  if (method === "GET" && pathname === "/api/v1/roles") return state.roles;
+  if (method === "POST" && pathname === "/api/v1/roles") {
+    const role: Row = {
+      id: `r-${state.roles.length + 1}`, name: str(payload.name),
+      code: str(payload.code), scope_type: str(payload.scope_type) || "tenant",
+    };
+    state.roles.push(role);
+    state.grants[role.id as string] = [];
+    return role;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/roles\/([^/]+)\/permissions\/([^/]+)$/)) && method === "DELETE") {
+    const roleID = match[1];
+    state.grants[roleID] = (state.grants[roleID] ?? []).filter((id) => id !== match![2]);
+    return {};
+  }
+  if ((match = pathname.match(/^\/api\/v1\/roles\/([^/]+)\/permissions$/))) {
+    const roleID = match[1];
+    if (method === "GET") {
+      return { items: (state.grants[roleID] ?? []).map((permissionId) => ({ permission_id: permissionId })) };
+    }
+    if (method === "POST") {
+      const permissionID = str(payload.permission_id);
+      state.grants[roleID] = [...new Set([...(state.grants[roleID] ?? []), permissionID])];
+      return {};
+    }
+  }
+  if (method === "GET" && pathname === "/api/v1/role-bindings") return { items: state.bindings };
+
+  if (method === "GET" && pathname === "/api/v1/identity-providers") return { providers: state.providers };
+  if (method === "POST" && pathname === "/api/v1/identity-providers") return {};
+
+  if (method === "GET" && pathname === "/api/v1/scim-tokens") return { tokens: state.tokens };
+  if (method === "POST" && pathname === "/api/v1/scim-tokens") {
+    const id = `t-${state.tokens.length + 1}`;
+    state.tokens.push({ id, name: str(payload.name), prefix: `iam-${id}`, last_used_at: null });
+    return { token: `plain-${id}-secret` };
+  }
+  if ((match = pathname.match(/^\/api\/v1\/scim-tokens\/([^/]+)$/)) && method === "DELETE") {
+    state.tokens = state.tokens.filter((token) => token.id !== match![1]);
+    return {};
+  }
+
+  if (method === "GET" && pathname === "/api/v1/apps") return state.apps;
+  if (method === "POST" && pathname === "/api/v1/apps") {
+    const id = `app-${state.apps.length + 1}`;
+    const app: Row = {
+      id, name: str(payload.name), client_id: str(payload.client_id),
+      client_type: str(payload.client_type) || "public",
+      redirect_uris: arr(payload.redirect_uris).map(String),
+      status: str(payload.status) || "active",
+    };
+    state.apps.push(app);
+    return { app, ...(app.client_type === "confidential" ? { client_secret: "plain-app-secret" } : {}) };
+  }
+  if ((match = pathname.match(/^\/api\/v1\/apps\/([^/]+)$/))) {
+    if (method === "PATCH") {
+      const app = state.apps.find((item) => item.id === match![1]);
+      if (app) app.status = str(payload.status) || app.status;
+      return {};
+    }
+    if (method === "DELETE") {
+      state.apps = state.apps.filter((app) => app.id !== match![1]);
+      return {};
+    }
+  }
+
+  if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;
+  return {};
+}
+
+/** 注入会话与后端替身；返回的 mock 可查看请求、注入失败或清理失败。 */
+export async function mockConsole(page: Page, options: MockOptions = {}): Promise<ConsoleMock> {
+  const state = seedState();
+  const requests: RecordedRequest[] = [];
+  const failures = new Set(options.fail ?? []);
+  const mock: ConsoleMock = {
+    state,
+    requests,
+    fail: (path) => { failures.add(path); },
+    clearFail: (path) => { failures.delete(path); },
+  };
+  const authenticated = options.authenticated ?? true;
+
+  await page.addInitScript(({ authenticated: signedIn }) => {
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem("iam_console_tenant", "t-bootstrap");
+    localStorage.setItem("iam_console_base", "");
+    if (signedIn) {
+      localStorage.setItem("iam_console_access_token", "e2e-access-token");
+      localStorage.setItem("iam_console_refresh_token", "e2e-refresh-token");
+      // 长过期时间：避免 TokenSession 主动刷新，测试中不应出现 token 端点请求。
+      localStorage.setItem("iam_console_expires_at", String(Date.now() + 3_600_000));
+    }
+  }, { authenticated });
+
+  await page.route("**/config.json", (route) => {
+    const origin = new URL(route.request().url()).origin;
+    return route.fulfill({
+      json: {
+        tenant: "t-bootstrap",
+        clientID: "console",
+        loginBase: `${origin}/mock-login`,
+        authBase: "",
+        redirectURI: `${origin}/`,
+      },
+    });
+  });
+  await page.route("**/mock-login/**", (route) => route.fulfill({
+    contentType: "text/html", body: "<h1>mock login</h1>",
+  }));
+
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const pathname = url.pathname;
+    let body: unknown;
+    const raw = request.postData();
+    if (raw) {
+      try { body = JSON.parse(raw); } catch { body = raw; }
+    }
+    requests.push({ method: request.method(), path: pathname, ...(body === undefined ? {} : { body }) });
+
+    if (failures.has(pathname)) {
+      return route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        json: { success: false, error: { code: "INJECTED_FAILURE", message: "注入失败" } },
+      });
+    }
+    return route.fulfill({ json: { success: true, data: respond(state, request.method(), pathname, body) } });
+  });
+
+  return mock;
+}
+
+/** 已登录场景常用入口：打开页面并等待主导航出现。 */
+export async function gotoConsole(page: Page, hash = ""): Promise<void> {
+  await page.goto(`/${hash}`);
+  await page.locator(".console-nav").waitFor();
+}

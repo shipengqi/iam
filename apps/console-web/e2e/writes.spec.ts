@@ -1,0 +1,93 @@
+// 写路径：参数映射、写后失效重载、权限草稿提交、一次性凭据与失败 notice。
+import { expect, test } from "@playwright/test";
+import { gotoConsole, mockConsole, type RecordedRequest } from "./fixtures";
+
+function bodyOf(request: RecordedRequest | undefined): Record<string, unknown> {
+  return request?.body && typeof request.body === "object" && !Array.isArray(request.body)
+    ? request.body as Record<string, unknown>
+    : {};
+}
+
+test("创建用户写后重载列表，停用账号发送 suspended", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#users");
+  await expect(page.locator(".row", { hasText: "Alice" })).toBeVisible();
+
+  await page.getByRole("button", { name: "创建用户" }).click();
+  const dialog = page.getByRole("dialog", { name: "创建用户" });
+  await dialog.getByLabel("姓名").fill("Carol");
+  await dialog.getByLabel("用户名").fill("carol");
+  await dialog.getByLabel("邮箱").fill("carol@example.com");
+  await dialog.getByLabel("初始密码").fill("Str0ng!Pass");
+  await dialog.getByRole("button", { name: "创建" }).click();
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".row", { hasText: "Carol" })).toBeVisible();
+  const created = mock.requests.find((request) => request.method === "POST" && request.path === "/api/v1/users");
+  expect(bodyOf(created)).toMatchObject({
+    username: "carol", display_name: "Carol", email: "carol@example.com",
+  });
+  await expect(page.locator(".notice", { hasText: "创建用户成功" })).toBeVisible();
+
+  await page.locator(".row", { hasText: "Alice" }).first().click();
+  await page.getByRole("button", { name: "停用账号" }).click();
+  const status = mock.requests.find((request) => request.method === "PATCH" && request.path === "/api/v1/users/u-alice/status");
+  expect(bodyOf(status)).toEqual({ status: "suspended" });
+  await expect(page.locator(".row", { hasText: "Alice" })).toContainText("已停用");
+});
+
+test("角色权限勾选只改草稿，保存才提交 grant 与 revoke", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#roles");
+  const panel = page.locator(".role-permissions");
+  const read = panel.locator('input[aria-label="users:read"]');
+  const write = panel.locator('input[aria-label="users:write"]');
+  await expect(read).toBeChecked();
+  await expect(write).not.toBeChecked();
+
+  await write.check();
+  await read.uncheck();
+  const writesBeforeSave = mock.requests.filter((request) =>
+    ["POST", "DELETE"].includes(request.method) && request.path.startsWith("/api/v1/roles/"));
+  expect(writesBeforeSave).toEqual([]);
+
+  await panel.getByRole("button", { name: "保存权限" }).click();
+  await expect.poll(() => mock.requests.some((request) =>
+    request.method === "POST" &&
+    request.path === "/api/v1/roles/r-1/permissions" &&
+    bodyOf(request).permission_id === "p-write")).toBe(true);
+  await expect.poll(() => mock.requests.some((request) =>
+    request.method === "DELETE" && request.path === "/api/v1/roles/r-1/permissions/p-read")).toBe(true);
+
+  await expect(write).toBeChecked();
+  await expect(read).not.toBeChecked();
+});
+
+test("SCIM Token 明文只在创建后展示一次，关闭即清空", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#integrations");
+  await page.getByRole("button", { name: "创建 Token" }).click();
+  const createDialog = page.getByRole("dialog", { name: "创建 SCIM Token" });
+  await createDialog.getByLabel("名称").fill("hr-sync");
+  await createDialog.getByRole("button", { name: "创建" }).click();
+
+  const credential = page.getByRole("dialog", { name: "SCIM Token" });
+  await expect(credential.locator(".credential-plain")).toHaveText("plain-t-1-secret");
+  await credential.getByRole("button", { name: "取消" }).click();
+  await expect(credential).toHaveCount(0);
+  await expect(page.getByText("plain-t-1-secret")).toHaveCount(0);
+  expect(mock.requests.some((request) => request.method === "POST" && request.path === "/api/v1/scim-tokens")).toBe(true);
+});
+
+test("写失败展示服务端错误文案，且不把未提交数据显示成已保存", async ({ page }) => {
+  const mock = await mockConsole(page, { fail: ["/api/v1/orgs"] });
+  await gotoConsole(page, "#orgs");
+  await page.getByRole("button", { name: "新建组织" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "新建组织" });
+  await dialog.getByLabel("组织名称").fill("临时组织");
+  await dialog.getByRole("button", { name: "创建" }).click();
+
+  await expect(page.locator(".notice", { hasText: "创建组织失败：注入失败" })).toBeVisible();
+  expect(mock.requests.some((request) => request.method === "POST" && request.path === "/api/v1/orgs")).toBe(true);
+  await expect(page.getByText("临时组织")).toHaveCount(0);
+});
