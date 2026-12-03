@@ -19,26 +19,31 @@ function captchaOf(captcha?: CaptchaRef) {
   };
 }
 
-export function createSdkOperations(client: IAMClient): AuthOperations {
+/**
+ * client 可直接传实例，也可传解析函数：React 绑定在 provider 生命周期内保持
+ * 同一个状态机实例，运行配置加载后重建的 client 通过函数按需解析。
+ */
+export function createSdkOperations(client: IAMClient | (() => IAMClient)): AuthOperations {
+  const resolveClient = typeof client === "function" ? client : () => client;
   return {
-    login: (input) => normalizeLogin(() => client.login({
+    login: (input) => normalizeLogin(() => resolveClient().login({
       identifier: input.identifier,
       password: input.password,
       ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
     })),
-    ssoLogin: (input) => normalizeLogin(() => client.ssoLogin({
+    ssoLogin: (input) => normalizeLogin(() => resolveClient().ssoLogin({
       identifier: input.identifier,
       password: input.password,
       ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
     })),
     forgotPassword: async (identifier) => {
-      await client.forgotPassword(identifier);
+      await resolveClient().forgotPassword(identifier);
     },
     resetPassword: async (token, password) => {
-      await client.resetPassword(token, password);
+      await resolveClient().resetPassword(token, password);
     },
     register: async (input) => {
-      await client.register({
+      await resolveClient().register({
         ...(input.phone ? { phone: input.phone } : {}),
         ...(input.email ? { email: input.email } : {}),
         ...(input.displayName ? { display_name: input.displayName } : {}),
@@ -50,7 +55,7 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
     // 否则用户下一次仍用旧 token（已被 GETDEL 消费）会被判为无效挑战。
     verifyMfa: async (code, challengeToken): Promise<MfaVerifyResult> => {
       try {
-        await client.verifyMfa(code, challengeToken);
+        await resolveClient().verifyMfa(code, challengeToken);
         return { ok: true };
       } catch (error) {
         const details = readErrorDetails(error);
@@ -65,7 +70,7 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
       }
     },
     mfaEnroll: async (challengeToken) => {
-      const enrollment = await client.enrollMfa(challengeToken);
+      const enrollment = await resolveClient().enrollMfa(challengeToken);
       return {
         secret: enrollment.secret,
         ...(enrollment.provision_uri ? { provision_uri: enrollment.provision_uri } : {}),
@@ -73,30 +78,30 @@ export function createSdkOperations(client: IAMClient): AuthOperations {
       };
     },
     mfaConfirm: async (code, challengeToken) => {
-      const delivered = await client.confirmMfa(code, challengeToken);
+      const delivered = await resolveClient().confirmMfa(code, challengeToken);
       return { ...(delivered.authorization_url ? { authorization_url: delivered.authorization_url } : {}) };
     },
-    authorizeURL: () => client.authorizeURL(),
+    authorizeURL: () => resolveClient().authorizeURL(),
     webAuthnLoginBegin: async (identifier) => {
-      const ceremony = await client.webAuthnLoginBegin(identifier);
+      const ceremony = await resolveClient().webAuthnLoginBegin(identifier);
       return { session_id: ceremony.session_id, options: ceremony.options as Record<string, unknown> };
     },
     webAuthnLoginFinish: async (sessionID, credential) => {
-      await client.webAuthnLoginFinish(sessionID, credential);
+      await resolveClient().webAuthnLoginFinish(sessionID, credential);
     },
     webAuthnRegisterBegin: async () => {
-      const ceremony = await client.webAuthnRegisterBegin();
+      const ceremony = await resolveClient().webAuthnRegisterBegin();
       return { session_id: ceremony.session_id, options: ceremony.options as Record<string, unknown> };
     },
     webAuthnRegisterFinish: async (sessionID, credential) => {
-      await client.webAuthnRegisterFinish(sessionID, credential);
+      await resolveClient().webAuthnRegisterFinish(sessionID, credential);
     },
     webAuthnCredentials: async () => {
-      const result = await client.webAuthnCredentials();
+      const result = await resolveClient().webAuthnCredentials();
       return { credentials: result.credentials as WebAuthnCredentialView[] };
     },
     webAuthnDeleteCredential: async (id) => {
-      await client.webAuthnDeleteCredential(id);
+      await resolveClient().webAuthnDeleteCredential(id);
     },
     passkey: async (options, kind) => {
       const { createPasskey, getPasskey } = await import("@iam/sdk-js");

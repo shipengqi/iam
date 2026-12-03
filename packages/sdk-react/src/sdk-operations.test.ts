@@ -125,3 +125,15 @@ test("resetPassword 透传 token 与 password", async () => {
   await ops.resetPassword("reset-token", "new-pw");
   assert.deepEqual(calls.find((call) => call.method === "resetPassword")?.args, ["reset-token", "new-pw"]);
 });
+
+test("client 解析函数每次操作都取最新 client", async () => {
+  const firstCalls: Call[] = [];
+  const secondCalls: Call[] = [];
+  let current = fakeClient(firstCalls);
+  const ops = createSdkOperations(() => current);
+  await ops.register({ phone: "13800000001", password: "pw-123" });
+  current = fakeClient(secondCalls);
+  await ops.forgotPassword("alice@example.com");
+  assert.equal(firstCalls.length, 1);
+  assert.deepEqual(secondCalls, [{ method: "forgotPassword", args: ["alice@example.com"] }]);
+});

@@ -10,7 +10,6 @@
 | [contracts/](contracts/README.md) | C1～G 已验收的服务端接口契约（OIDC、认证、撤销、联邦、数据范围、委派、管理端、登出、事件交付、部署接线） | 改协议、接入 RP/SDK、改管理端行为 |
 | [adr/](adr/0001-separate-account-and-organization-membership.md) | ADR-0001～0011 生效决策 | 改领域或安全规则前必读 |
 | [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md) | 远端 ECS 开发环境与常驻容器测试环境：连接、工具链、服务、部署、实测记录 | 连接、部署或恢复环境 |
-| [reviews/2026-12-02/](reviews/2026-12-02/00-HANDOFF.md) | 第八轮架构评审：6 个深化候选、交接文档与可视化报告 | 开始下一轮深化前 |
 
 ## 历史（只读，不照它做事）
 

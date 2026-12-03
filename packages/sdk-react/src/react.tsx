@@ -25,30 +25,34 @@ export interface IamProviderProps {
 
 /**
  * 在 provider 生命周期内保持一个 AuthTransaction 实例：
- * needs_mfa 的 challenge 存在状态机里，不能因 navigate / t 的引用变化而丢失。
+ * needs_mfa 的 challenge 与提交后的成功态都存在状态机里，不能因 navigate / t
+ * 或 client 的引用变化而丢失（运行配置加载完成后 client 会被重建）。
+ * client 通过 ref 解析，操作实现始终打到最新版本，但状态机不重建。
  */
 export function IamProvider({ client, navigate, t, children }: IamProviderProps): ReactNode {
   const latest = useRef({ navigate, t });
   latest.current = { navigate, t };
 
   const clientRef = useRef<IAMClient>(client);
+  clientRef.current = client;
   const txRef = useRef<AuthTransaction | null>(null);
-  if (txRef.current === null || clientRef.current !== client) {
-    clientRef.current = client;
-    txRef.current = createAuthTransaction(
-      createSdkOperations(client),
+  let tx = txRef.current;
+  if (tx === null) {
+    tx = createAuthTransaction(
+      createSdkOperations(() => clientRef.current),
       createBrowserEffects(
         (screen) => latest.current.navigate(screen),
         (key, fallback) => latest.current.t(key, fallback),
       ),
     );
+    txRef.current = tx;
   }
 
   const [tick, setTick] = useState(0);
   const bump = useCallback(() => setTick((value) => value + 1), []);
   const value = useMemo<IamContextValue>(
-    () => ({ tx: txRef.current as AuthTransaction, tick, bump }),
-    [tick, bump],
+    () => ({ tx, tick, bump }),
+    [tx, tick, bump],
   );
 
   return <IamContext.Provider value={value}>{children}</IamContext.Provider>;

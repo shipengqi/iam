@@ -217,7 +217,7 @@ submit(intent):
 
 ```ts
 // 生产：packages/sdk-react/src/sdk-operations.ts —— 唯一 import @iam/sdk-js 运行时的文件
-export function createSdkOperations(client: IAMClient): AuthOperations;
+export function createSdkOperations(client: IAMClient | (() => IAMClient)): AuthOperations;
 // login/ssoLogin 的两态归一化：
 //   若 resolve 出 { needs_mfa } 或 reject 出 IAMError{code:"NEEDS_MFA", details:{challenge_token}}
 //   → 统一 return { needsMfa: { token, expiresAt } }；其余错误原样 throw。
