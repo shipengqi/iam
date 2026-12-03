@@ -9,9 +9,10 @@ import type {
   AccountStatus, ClientStatus, WebhookStatus,
 } from "./status.ts";
 import type {
-  AppItem, Branding, Permission, Policies, Provider, RoleBinding, Webhook,
+  AppItem, Branding, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import type { RoleScope } from "./scope.ts";
+import type { TenantConfig } from "./tenant-config.ts";
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -61,7 +62,7 @@ export interface WriteParams {
   APP_DELETE: { id: string };
   BRANDING_SAVE: { patch: Partial<Branding> };
   BRANDING_PUBLISH: Record<string, never>;
-  POLICY_SAVE: { patch: Partial<Policies> };
+  POLICY_SAVE: { config: TenantConfig };
   AUDIT_EXPORT: Record<string, never>;
 }
 

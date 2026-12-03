@@ -10,6 +10,8 @@ export const ROUTES = {
   "deleteTenant": { method: "DELETE", path: "/api/v1/tenants/{id}", scope: "platform" },
   "getTenantConfig": { method: "GET", path: "/api/v1/tenants/{id}/config", scope: "platform" },
   "updateTenantConfig": { method: "PUT", path: "/api/v1/tenants/{id}/config", scope: "platform" },
+  "getOwnTenantConfig": { method: "GET", path: "/api/v1/tenants/me/config", scope: "tenant" },
+  "updateOwnTenantConfig": { method: "PUT", path: "/api/v1/tenants/me/config", scope: "tenant" },
   "createOrg": { method: "POST", path: "/api/v1/orgs", scope: "tenant" },
   "listOrgs": { method: "GET", path: "/api/v1/orgs", scope: "tenant" },
   "getOrg": { method: "GET", path: "/api/v1/orgs/{id}", scope: "tenant" },
@@ -98,6 +100,7 @@ export const INTENTS = {
   "APP_CREATE": { routeID: "createApp", localOnly: false, label: "注册应用", refresh: "server" },
   "APP_TOGGLE": { routeID: "updateApp", localOnly: false, label: "更新应用", refresh: "server" },
   "APP_DELETE": { routeID: "deleteApp", localOnly: false, label: "删除应用", refresh: "server" },
+  "POLICY_SAVE": { routeID: "updateOwnTenantConfig", localOnly: false, label: "保存策略", refresh: "server" },
   "ROLE_DATA_SCOPE": { routeID: null, localOnly: true, label: "更新数据范围", refresh: "none" },
   "IDP_TEST": { routeID: null, localOnly: true, label: "测试连接", refresh: "none" },
   "WEBHOOK_CREATE": { routeID: null, localOnly: true, label: "添加 Webhook", refresh: "none" },
@@ -105,7 +108,6 @@ export const INTENTS = {
   "WEBHOOK_DELETE": { routeID: null, localOnly: true, label: "删除 Webhook", refresh: "none" },
   "BRANDING_SAVE": { routeID: null, localOnly: true, label: "保存草稿", refresh: "none" },
   "BRANDING_PUBLISH": { routeID: null, localOnly: true, label: "发布品牌", refresh: "none" },
-  "POLICY_SAVE": { routeID: null, localOnly: true, label: "保存策略", refresh: "none" },
   "AUDIT_EXPORT": { routeID: null, localOnly: true, label: "导出审计", refresh: "none" },
 } as const;
 

@@ -46,6 +46,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     createApp: record("createApp"),
     updateApp: record("updateApp"),
     deleteApp: record("deleteApp"),
+    saveOwnTenantConfig: record("saveOwnTenantConfig"),
   };
 }
 
@@ -92,6 +93,20 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
   assert.deepEqual(calls[6].args, [{ code: "users:read", resource: "users", action: "read", description: "读取用户" }]);
   assert.deepEqual(calls[7].args, ["p1"]);
   assert.deepEqual(calls[8].args, [{ key: "corp", name: "企业 IdP", type: "oidc", callback: "https://app.example.com/cb" }]);
+});
+
+test("POLICY_SAVE 用完整配置调用租户自助配置端点", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+  const config = {
+    auth: { sso_enabled: false },
+    password: { min_length: 12, max_length: 64, require_upper: true, require_lower: true, require_digit: true, require_symbol: false, check_leaked: false },
+    login: { max_failures: 7 },
+  };
+  await port.perform(ws("POLICY_SAVE", { config }));
+
+  assert.deepEqual(calls.map((call) => call.method), ["saveOwnTenantConfig"]);
+  assert.deepEqual(calls[0].args, [config]);
 });
 
 test("ROLE_PERMISSIONS_SAVE 把 UI 权限 code 解析成后端 permission_id", async () => {

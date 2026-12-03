@@ -29,6 +29,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     createIdentityMapping: record("createIdentityMapping"),
     createApp: record("createApp"),
     updateApp: record("updateApp"), deleteApp: record("deleteApp"),
+    saveOwnTenantConfig: record("saveOwnTenantConfig"),
     logoutAll: record("logoutAll"),
   };
 }

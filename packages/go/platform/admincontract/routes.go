@@ -12,6 +12,9 @@ var Routes = []Route{
 	route("deleteTenant", MethodDelete, "/api/v1/tenants/:id", ScopePlatform, ""),
 	route("getTenantConfig", MethodGet, "/api/v1/tenants/:id/config", ScopePlatform, ""),
 	route("updateTenantConfig", MethodPut, "/api/v1/tenants/:id/config", ScopePlatform, ""),
+	// 租户自助配置：只作用于当前租户，和平台级 tenants/:id 路由分开鉴权。
+	route("getOwnTenantConfig", MethodGet, "/api/v1/tenants/me/config", ScopeTenant, ""),
+	route("updateOwnTenantConfig", MethodPut, "/api/v1/tenants/me/config", ScopeTenant, "POLICY_SAVE"),
 
 	// 组织管理（租户级）
 	route("createOrg", MethodPost, "/api/v1/orgs", ScopeTenant, "ORG_CREATE"),

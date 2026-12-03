@@ -11,7 +11,7 @@ import { ACTION_META } from "./write-actions.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
 import { createRecordingHttpPort } from "./memory-write-ports.ts";
 import { tenantScope } from "./scope.ts";
-import { fixtureData } from "./test-fixtures/data.ts";
+import { fixtureData, tenantConfigFixture } from "./test-fixtures/data.ts";
 import type { AdminWriteActions } from "./write-actions.ts";
 import type { WriteIntent } from "./write-ports.ts";
 
@@ -50,7 +50,7 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "removeApp", intent: "APP_DELETE", invoke: (a) => a.removeApp("a1") },
   { name: "updateBranding", intent: "BRANDING_SAVE", invoke: (a) => a.updateBranding({ productName: "新" }) },
   { name: "publishBranding", intent: "BRANDING_PUBLISH", invoke: (a) => a.publishBranding() },
-  { name: "savePolicies", intent: "POLICY_SAVE", invoke: (a) => a.savePolicies({ login: { sessionPolicy: "multi", maxSessions: 5, idleMinutes: 30, captcha: "off" } }) },
+  { name: "savePolicies", intent: "POLICY_SAVE", invoke: (a) => { void a.savePolicies(tenantConfigFixture()); } },
   { name: "exportAudit", intent: "AUDIT_EXPORT", invoke: (a) => a.exportAudit() },
 ];
 

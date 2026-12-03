@@ -7,6 +7,12 @@ test("组织作用域只显示直接归属成员，切换页面后清空作用�
   await gotoConsole(page, "#users");
   await expect(page.getByText("仅显示直接归属所选组织的用户；子组织成员请从左侧选择。")).toBeVisible();
 
+  // 作用域提示的文字左边应与搜索框、列表列对齐，而不是贴住 split 左侧边框。
+  const hintTextLeft = await page.locator(".split-main .main-hint").evaluate((el) =>
+    el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
+  const searchLeft = (await page.getByRole("searchbox", { name: "搜索用户" }).boundingBox())!.x;
+  expect(Math.abs(hintTextLeft - searchLeft)).toBeLessThanOrEqual(1);
+
   const rail = page.locator(".scope-rail");
   await rail.getByRole("button", { name: /研发中心/ }).click();
   await expect(page.locator(".row", { hasText: "Alice" })).toBeVisible();
@@ -56,6 +62,27 @@ test("退出登录位于右上角管理员菜单，连接设置弹窗不再提�
   const dialog = page.getByRole("dialog", { name: "已登录 IAM" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "退出登录" })).toHaveCount(0);
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  await expect(dialog).toContainText("t-bootstrap");
+  await expect(dialog).toContainText("同源 /api 代理");
+  await expect(dialog).toContainText("只读");
+});
+
+test("连接配置忽略浏览器中的旧租户/API 地址覆盖", async ({ page }) => {
+  await mockConsole(page);
+  // 模拟历史版本留在 localStorage 的用户级配置，必须不生效。
+  await page.addInitScript(() => {
+    localStorage.setItem("iam_console_tenant", "t-spoofed");
+    localStorage.setItem("iam_console_base", "http://spoofed.invalid");
+  });
+  await gotoConsole(page);
+
+  await page.locator(".console-chip").first().click();
+  const dialog = page.getByRole("dialog", { name: "已登录 IAM" });
+  await expect(dialog).toContainText("t-bootstrap");
+  await expect(dialog).toContainText("同源 /api 代理");
+  await expect(dialog).not.toContainText("t-spoofed");
+  await expect(dialog).not.toContainText("spoofed.invalid");
 });
 
 test("localOnly 功能入口一律禁用并标注暂不可用", async ({ page }) => {
@@ -74,4 +101,32 @@ test("localOnly 功能入口一律禁用并标注暂不可用", async ({ page })
 
   await page.locator(".console-nav a", { hasText: "审计" }).click();
   await expect(page.getByRole("button", { name: "导出（暂不可用）" })).toBeDisabled();
+});
+
+test("主题切换是管理员左侧的图标按钮，并按三态循环", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page);
+
+  const header = page.locator(".console-header");
+  const toggle = header.getByRole("button", { name: "切换主题" });
+  const loginChip = header.getByRole("button", { name: "已登录" });
+  const adminChip = page.locator(".console-user-chip");
+
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("");
+  await expect(toggle.locator("svg")).toHaveCount(1);
+
+  const [toggleBox, loginBox, adminBox] = await Promise.all([
+    toggle.boundingBox(), loginChip.boundingBox(), adminChip.boundingBox(),
+  ]);
+  expect(toggleBox!.x).toBeGreaterThan(loginBox!.x);
+  expect(toggleBox!.x).toBeLessThan(adminBox!.x);
+
+  await expect(toggle).toHaveAttribute("title", "主题：跟随系统，点击切换到浅色");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("title", "主题：浅色，点击切换到深色");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("title", "主题：深色，点击切换到跟随系统");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("title", "主题：跟随系统，点击切换到浅色");
 });

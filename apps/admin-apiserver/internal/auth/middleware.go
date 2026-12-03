@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -52,6 +53,17 @@ type Middleware struct {
 
 func New(client AuthorizeClient) *Middleware {
 	return &Middleware{client: client, timeout: defaultTimeout}
+}
+
+// tenantScopedTenantRoute 判断 /api/v1/tenants 下是否是可由租户身份访问的自助路由。
+// 声明来自 admincontract，避免中间件硬编码路径后与契约漂移。
+func tenantScopedTenantRoute(fullPath string) bool {
+	for _, route := range admincontract.Routes {
+		if route.Path == fullPath && route.Scope == admincontract.ScopeTenant {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Middleware) Handler() gin.HandlerFunc {
@@ -101,7 +113,8 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		}
 
 		// Platform authority is independent from all ordinary role codes.
-		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") && !resp.GetPlatformAuthority() {
+		if strings.HasPrefix(c.FullPath(), "/api/v1/tenants") &&
+			!tenantScopedTenantRoute(c.FullPath()) && !resp.GetPlatformAuthority() {
 			forbid(c, "independent platform authority is required")
 			return
 		}

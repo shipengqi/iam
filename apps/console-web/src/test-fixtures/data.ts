@@ -1,7 +1,21 @@
 // Test samples only; never imported by the console application.
 import type { ConsoleData, RoleBinding } from "../data.ts";
+import type { TenantConfig } from "../tenant-config.ts";
 import { roleScope, tenantScope } from "../scope.ts";
 import { toInstant } from "../audit-time.ts";
+
+/** 后端完整 TenantConfig 的确定性样本；auth/login 段用于验证全量回传不丢字段。 */
+export function tenantConfigFixture(): TenantConfig {
+  return {
+    auth: { sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image" },
+    password: {
+      min_length: 8, max_length: 128,
+      require_upper: true, require_lower: true, require_digit: true,
+      require_symbol: true, check_leaked: true,
+    },
+    login: { captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2 },
+  };
+}
 
 export function fixtureData(): ConsoleData {
   const now = new Date("2026-12-03T12:00:00.000Z");

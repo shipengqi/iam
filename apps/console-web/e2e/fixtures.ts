@@ -15,6 +15,7 @@ export interface ConsoleMockState {
   apps: Row[];
   grants: Record<string, string[]>;
   analytics: Row;
+  tenantConfig: Row;
 }
 
 export interface RecordedRequest {
@@ -84,6 +85,15 @@ function seedState(): ConsoleMockState {
       audit: { total: 3, success: 2, failure: 1 },
       trends: [{ date: "2026-12-02", events: 3 }, { date: "2026-12-03", events: 2 }],
       top_actions: [],
+    },
+    tenantConfig: {
+      auth: { sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image" },
+      password: {
+        min_length: 8, max_length: 128,
+        require_upper: true, require_lower: true, require_digit: true,
+        require_symbol: true, check_leaked: true,
+      },
+      login: { captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2 },
     },
   };
 }
@@ -206,6 +216,14 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
     }
   }
 
+  if (pathname === "/api/v1/tenants/me/config") {
+    if (method === "GET") return state.tenantConfig;
+    if (method === "PUT") {
+      state.tenantConfig = obj(payload);
+      return state.tenantConfig;
+    }
+  }
+
   if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;
   return {};
 }
@@ -226,8 +244,6 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
   await page.addInitScript(({ authenticated: signedIn }) => {
     localStorage.clear();
     sessionStorage.clear();
-    localStorage.setItem("iam_console_tenant", "t-bootstrap");
-    localStorage.setItem("iam_console_base", "");
     if (signedIn) {
       localStorage.setItem("iam_console_access_token", "e2e-access-token");
       localStorage.setItem("iam_console_refresh_token", "e2e-refresh-token");

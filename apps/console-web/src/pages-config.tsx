@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { EmptyState, Modal, PageHead, Panel, Status } from "./components";
 import { useConsole } from "./store";
+import { useTenantPolicy } from "./use-tenant-policy.ts";
 import { AUDIT_HEADERS, formatInstant, inRange, type AuditRange } from "./audit-time.ts";
 
 export function AppsPage() {
@@ -62,7 +63,56 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  return <><PageHead title="策略" subtitle="功能暂不可用" /><Panel><div className="panel-body"><p>策略配置功能暂不可用。</p></div></Panel></>;
+  const { draft, loading, saving, error, update, reload, save } = useTenantPolicy();
+  const numeric = (value: string) => (value === "" ? 0 : Number(value));
+
+  return (
+    <>
+      <PageHead
+        title="策略"
+        subtitle="配置注册与找回密码时使用的口令强度"
+        actions={<>
+          <button className="btn" onClick={() => void reload()} disabled={loading}>重新加载</button>
+          <button className="btn primary" onClick={() => void save()} disabled={!draft || loading || saving}>
+            {saving ? "保存中…" : "保存策略"}
+          </button>
+        </>}
+      />
+      <Panel title="密码策略" subtitle="保存后由服务端校验并递增策略版本，注册与找回密码立即使用新规则。">
+        <div className="panel-body">
+          {loading ? <p className="small">加载中…</p> : null}
+          {error ? <p className="policy-error" role="alert">{error}</p> : null}
+          {draft ? (
+            <div className="form-grid">
+              <label>
+                <span>最小长度（4–64）</span>
+                <input type="number" aria-label="最小长度" min={4} max={64} value={draft.minLength}
+                  onChange={(event) => update({ minLength: numeric(event.target.value) })} />
+              </label>
+              <label>
+                <span>最大长度（≤ 256）</span>
+                <input type="number" aria-label="最大长度" min={4} max={256} value={draft.maxLength}
+                  onChange={(event) => update({ maxLength: numeric(event.target.value) })} />
+              </label>
+              <div className="full policy-flags">
+                <label><input type="checkbox" aria-label="要求大写字母" checked={draft.requireUpper}
+                  onChange={(event) => update({ requireUpper: event.target.checked })} /><span>要求大写字母</span></label>
+                <label><input type="checkbox" aria-label="要求小写字母" checked={draft.requireLower}
+                  onChange={(event) => update({ requireLower: event.target.checked })} /><span>要求小写字母</span></label>
+                <label><input type="checkbox" aria-label="要求数字" checked={draft.requireDigit}
+                  onChange={(event) => update({ requireDigit: event.target.checked })} /><span>要求数字</span></label>
+                <label><input type="checkbox" aria-label="要求特殊字符" checked={draft.requireSymbol}
+                  onChange={(event) => update({ requireSymbol: event.target.checked })} /><span>要求特殊字符</span></label>
+                <label><input type="checkbox" aria-label="检查弱口令" checked={draft.checkLeaked}
+                  onChange={(event) => update({ checkLeaked: event.target.checked })} /><span>检查弱口令</span></label>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </Panel>
+      <p className="hint">修改租户策略需要平台管理员权限；管理端创建 / 重置用户密码仍使用默认策略。</p>
+    </>
+  );
 }
 
 export function AuditPage() {

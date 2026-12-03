@@ -516,6 +516,37 @@ func TestTenantConfigEndpoints(t *testing.T) {
 	}
 }
 
+func TestOwnTenantConfigEndpointsUseRequestTenant(t *testing.T) {
+	r := newTestRouter()
+	w := doJSON(t, r, "POST", "/api/v1/tenants", `{"code":"acme","name":"Acme"}`, "")
+	var created response.Envelope
+	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	id := created.Data.(map[string]any)["id"].(string)
+
+	w = doJSON(t, r, "GET", "/api/v1/tenants/me/config", "", id)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get own config status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	update := `{"auth":{"sso_enabled":true,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":12,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true},"login":{"captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2}}`
+	w = doJSON(t, r, "PUT", "/api/v1/tenants/me/config", update, id)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update own config status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	// 平台级端点仍从路径取租户 ID，证明两条路由没有混用身份来源。
+	w = doJSON(t, r, "GET", "/api/v1/tenants/"+id+"/config", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("platform config status = %d", w.Code)
+	}
+	var env response.Envelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	pw := env.Data.(map[string]any)["password"].(map[string]any)
+	if pw["min_length"] != float64(12) {
+		t.Fatalf("own config update did not reach tenant: %v", pw)
+	}
+}
+
 func TestTenantConfigRejectsInvalid(t *testing.T) {
 	r := newTestRouter()
 	w := doJSON(t, r, "POST", "/api/v1/tenants", `{"code":"acme","name":"Acme"}`, "")

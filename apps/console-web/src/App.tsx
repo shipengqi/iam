@@ -1,6 +1,7 @@
 // IAM 管理台外壳：顶栏 + 导航 + 页面容器。
 
 import { useEffect, useRef, useState } from "react";
+import type { ThemeMode } from "@iam/ui";
 import * as session from "./oidc.ts";
 import { enterConsole } from "./console-session.ts";
 import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
@@ -24,6 +25,36 @@ const NAV: { key: PageKey; label: string }[] = [
   { key: "audit", label: "审计" },
 ];
 
+function nextThemeMode(mode: ThemeMode): ThemeMode {
+  return mode === "light" ? "dark" : mode === "dark" ? "system" : "light";
+}
+
+function themeModeLabel(mode: ThemeMode): string {
+  return mode === "light" ? "浅色" : mode === "dark" ? "深色" : "跟随系统";
+}
+
+function ThemeIcon({ mode }: { mode: ThemeMode }) {
+  const glyph = {
+    width: 16,
+    height: 16,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+
+  if (mode === "dark") {
+    return <svg {...glyph}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>;
+  }
+  if (mode === "system") {
+    return <svg {...glyph}><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
+  }
+  return <svg {...glyph}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" /></svg>;
+}
+
 function Page() {
   const { page } = useConsole();
   switch (page) {
@@ -42,7 +73,7 @@ function Page() {
 }
 
 function ConsoleShell() {
-  const { page, setPage, data, theme, themeMode, setThemeMode, connected, disconnect, setScope } = useConsole();
+  const { page, setPage, data, themeMode, setThemeMode, connected, disconnect, setScope } = useConsole();
   const [connecting, setConnecting] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -79,35 +110,43 @@ function ConsoleShell() {
     window.location.hash = key;
   };
 
+  const nextMode = nextThemeMode(themeMode);
+  const themeTitle = `主题：${themeModeLabel(themeMode)}，点击切换到${themeModeLabel(nextMode)}`;
+
   return (
     <div className="console-shell">
       <header className="console-header">
         <span className="console-brand">IAM Console</span>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{data.tenant.key} ▾</button>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{connected ? "已登录" : "未登录"}</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title="连接状态（只读）">{data.tenant.key} ▾</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title="连接状态（只读）">{connected ? "已登录" : "未登录"}</button>
         <span className="console-spacer" />
-        <div className="console-user-menu" ref={userMenuRef}>
+        <div className="console-header-actions">
           <button
-            className="console-user-chip"
-            aria-haspopup="menu"
-            aria-expanded={userMenuOpen}
-            onClick={() => setUserMenuOpen((open) => !open)}
+            type="button"
+            className="console-icon-btn"
+            onClick={() => setThemeMode(nextMode)}
+            aria-label="切换主题"
+            title={themeTitle}
           >
-            <span className="console-user">管理员</span>
-            <span className="console-avatar" aria-hidden="true">管</span>
+            <ThemeIcon mode={themeMode} />
           </button>
-          {userMenuOpen ? (
-            <div className="console-menu" role="menu">
-              <button className="console-menu-item" role="menuitem" onClick={() => { setUserMenuOpen(false); disconnect(); }}>退出登录</button>
-            </div>
-          ) : null}
+          <div className="console-user-menu" ref={userMenuRef}>
+            <button
+              className="console-user-chip"
+              aria-haspopup="menu"
+              aria-expanded={userMenuOpen}
+              onClick={() => setUserMenuOpen((open) => !open)}
+            >
+              <span className="console-user">管理员</span>
+              <span className="console-avatar" aria-hidden="true">管</span>
+            </button>
+            {userMenuOpen ? (
+              <div className="console-menu" role="menu">
+                <button className="console-menu-item" role="menuitem" onClick={() => { setUserMenuOpen(false); disconnect(); }}>退出登录</button>
+              </div>
+            ) : null}
+          </div>
         </div>
-        <button
-          className="btn"
-          onClick={() => setThemeMode(themeMode === "light" ? "dark" : themeMode === "dark" ? "system" : "light")}
-          aria-label="切换主题"
-          title={`当前主题：${theme}`}
-        >{themeMode === "light" ? "浅色" : themeMode === "dark" ? "深色" : "跟随系统"}</button>
       </header>
       <div className="console-layout">
         <nav className="console-nav" aria-label="主导航">

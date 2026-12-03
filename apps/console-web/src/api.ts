@@ -9,6 +9,7 @@ import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { toInstant } from "./audit-time.ts";
 import { path } from "./admin-contract.generated.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
+import type { TenantConfig } from "./tenant-config.ts";
 import {
   accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire,
 } from "./status.ts";
@@ -21,35 +22,15 @@ export interface Connection {
   base: string;
 }
 
-const TENANT_KEY = "iam_console_tenant";
-const BASE_KEY = "iam_console_base";
-
-function stored(key: string): string {
-  try {
-    return localStorage.getItem(key) || "";
-  } catch {
-    return "";
-  }
-}
-
+// 连接配置只来自部署的同源 /config.json（本地开发可用 VITE_* 兜底）。
+// 页面不再读写租户 / API 地址，避免普通用户提供错误地址或冒用租户头。
 export function readConnection(): Connection {
   return {
     // token 唯一来源是 OIDC 会话（auth-service 签发），不再支持手工 Token。
     token: accessToken(),
-    tenant: stored(TENANT_KEY) || oidcConfig().tenant,
-    base: stored(BASE_KEY) || consoleRuntimeConfig().adminBase || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
+    tenant: oidcConfig().tenant,
+    base: consoleRuntimeConfig().adminBase || import.meta.env?.VITE_IAM_ADMIN_BASE || "",
   };
-}
-
-export function saveConnection(next: Connection): void {
-  // 仅保存非凭据的连接配置（租户 / API 地址）；token 由 oidc.ts 会话管理。
-  localStorage.setItem(TENANT_KEY, next.tenant.trim() || oidcConfig().tenant);
-  localStorage.setItem(BASE_KEY, next.base.trim());
-}
-
-export function clearConnection(): void {
-  localStorage.removeItem(TENANT_KEY);
-  localStorage.removeItem(BASE_KEY);
 }
 
 export function isConnected(): boolean {
@@ -285,6 +266,18 @@ export const api = {
         .filter((code): code is string => !!code);
     }));
     return roles;
+  },
+
+  // 租户自助配置：目标租户由 X-Tenant-ID 决定，URL 不含可伪造的租户 ID。
+  loadOwnTenantConfig(): Promise<TenantConfig> {
+    return request<TenantConfig>(path("getOwnTenantConfig"));
+  },
+
+  saveOwnTenantConfig(config: TenantConfig): Promise<TenantConfig> {
+    return request<TenantConfig>(path("updateOwnTenantConfig"), {
+      method: "PUT",
+      body: JSON.stringify(config),
+    });
   },
 
   async loadOverview(): Promise<OverviewMetrics> {

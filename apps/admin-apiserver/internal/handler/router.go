@@ -161,6 +161,8 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"deleteTenant":          r.deleteTenant,
 		"getTenantConfig":       r.getTenantConfig,
 		"updateTenantConfig":    r.updateTenantConfig,
+		"getOwnTenantConfig":    r.getOwnTenantConfig,
+		"updateOwnTenantConfig": r.updateOwnTenantConfig,
 		"createOrg":             r.createOrg,
 		"listOrgs":              r.listOrgs,
 		"getOrg":                r.getOrg,
@@ -350,6 +352,42 @@ func (r *Router) updateTenantConfig(c *gin.Context) {
 		return
 	}
 	updated, err := r.tenantSvc.UpdateConfig(req.Context(), c.Param("id"), cfg)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, updated)
+}
+
+// 租户自助配置：租户身份来自中间件已验证的 context，不读取请求体/路径里的租户 ID。
+func (r *Router) getOwnTenantConfig(c *gin.Context) {
+	w := c.Writer
+	tenantID, ok := domain.TenantIDFromContext(c.Request.Context())
+	if !ok {
+		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "tenant context is required", nil))
+		return
+	}
+	cfg, err := r.tenantSvc.GetConfig(c.Request.Context(), tenantID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, cfg)
+}
+
+func (r *Router) updateOwnTenantConfig(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	tenantID, ok := domain.TenantIDFromContext(req.Context())
+	if !ok {
+		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "tenant context is required", nil))
+		return
+	}
+	var cfg domain.TenantConfig
+	if err := decodeJSON(req, &cfg); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	updated, err := r.tenantSvc.UpdateConfig(req.Context(), tenantID, cfg)
 	if err != nil {
 		response.Fail(w, err)
 		return

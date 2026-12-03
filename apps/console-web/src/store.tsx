@@ -8,7 +8,7 @@ import {
   applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
   type ResolvedTheme, type ThemeMode,
 } from "@iam/ui";
-import { api, isConnected, readConnection, saveConnection } from "./api.ts";
+import { api, isConnected, readConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import { emptyData, emptyOrigins } from "./data.ts";
@@ -46,7 +46,7 @@ export interface ConsoleContextValue extends AdminWriteActions {
   connected: boolean;
   connection: Connection;
   /** 触发 OIDC 登录（跳托管登录页）；成功后回调换 token 并刷新状态。 */
-  connect: (next?: Connection) => Promise<void>;
+  connect: () => Promise<void>;
   /** OIDC 登出：清本地 token + 跳 end_session 撤销服务端凭据。 */
   disconnect: () => void;
   loading: boolean;
@@ -165,9 +165,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [dispatchRetry],
   );
 
-  const connect = useCallback(async (next?: Connection) => {
-    // 登录完全委托 pages-web：保存非凭据配置后跳授权页；token 由回调换发。
-    if (next) saveConnection(next);
+  const connect = useCallback(async () => {
+    // 登录完全委托 pages-web：连接配置来自部署配置，页面不保存任何连接信息。
     try {
       await oidcLogin();
     } catch (err) {

@@ -69,6 +69,14 @@ a { color: inherit; }
 }
 .console-chip:hover { background: var(--iam-selected); }
 .console-spacer { flex: 1; }
+.console-header-actions { display: flex; align-items: center; gap: 8px; }
+.console-icon-btn {
+  width: 30px; height: 30px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--iam-muted);
+}
+.console-icon-btn:hover { background: var(--iam-selected); border-color: var(--iam-line); color: var(--iam-ink); }
 .console-user { color: var(--iam-muted); font-size: 12px; white-space: nowrap; }
 .console-avatar {
   width: 26px; height: 26px; border-radius: 50%;
@@ -137,6 +145,8 @@ a { color: inherit; }
 .small { font-size: 11px; color: var(--iam-muted); }
 .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--iam-muted); margin: 12px 0 0; }
+/* 与 toolbar / row 的 16px 内容边距对齐，避免紧贴 split 左侧边框。 */
+.main-hint { margin: 0; padding: 10px 16px 12px; }
 
 .panel { background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); overflow: hidden; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--iam-line); flex-wrap: wrap; }
@@ -232,6 +242,10 @@ input::placeholder { color: var(--iam-muted); }
 .form-grid label { display: grid; gap: 5px; font-size: 12px; color: var(--iam-muted); }
 .form-grid input, .form-grid select { width: 100%; color: var(--iam-ink); }
 .form-grid .full { grid-column: 1 / -1; }
+.policy-flags { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.policy-flags label { display: flex; align-items: center; gap: 6px; color: var(--iam-ink); font-size: 13px; }
+.policy-flags input { width: auto; }
+.policy-error { color: var(--iam-red); font-size: 13px; }
 
 .segmented { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--iam-selected); }
 .segmented button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; color: var(--iam-muted); }

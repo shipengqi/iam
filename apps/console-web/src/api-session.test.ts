@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-ignore
 import { webcrypto } from "node:crypto";
-import { api, resetTokenSession } from "./api.ts";
+import { api, readConnection, resetTokenSession } from "./api.ts";
 import { storageKeys, tokenStore } from "./oidc.ts";
+import { loadConsoleRuntimeConfig } from "./runtime-config.ts";
 
 function withBrowser(fn: () => Promise<void>): Promise<void> {
   const g = globalThis as any;
@@ -91,6 +92,29 @@ test("无需刷新时直接带 token 请求，一次成功", async () => {
       assert.equal(users.length, 0);
       assert.equal(calls.length, 1);
       assert.ok(!calls.some((u) => u.includes("/oauth2/token")), "no refresh when token valid");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("连接配置只取运行时配置，忽略浏览器中的旧覆盖", async () => {
+  await withBrowser(async () => {
+    localStorage.setItem("iam_console_tenant", "t-spoofed");
+    localStorage.setItem("iam_console_base", "http://spoofed.invalid");
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string) => {
+      assert.equal(String(url), "/config.json");
+      return { ok: true, json: async () => ({
+        tenant: "t-runtime", adminBase: "", clientID: "console",
+        loginBase: "https://pages.example", authBase: "", redirectURI: "https://console.example/",
+      }) };
+    };
+    try {
+      await loadConsoleRuntimeConfig();
+      const connection = readConnection();
+      assert.equal(connection.tenant, "t-runtime");
+      assert.equal(connection.base, "");
     } finally {
       globalThis.fetch = original;
     }

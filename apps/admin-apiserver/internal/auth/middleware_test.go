@@ -45,6 +45,8 @@ func newEngine(v *fakeAuthorizer) *gin.Engine {
 		})
 	})
 	e.GET("/api/v1/tenants", func(c *gin.Context) { c.Status(http.StatusOK) })
+	e.GET("/api/v1/tenants/:id/config", func(c *gin.Context) { c.Status(http.StatusOK) })
+	e.GET("/api/v1/tenants/me/config", func(c *gin.Context) { c.Status(http.StatusOK) })
 	return e
 }
 
@@ -147,6 +149,32 @@ func TestB2PlatformEndpointsRequireIndependentAuthority(t *testing.T) {
 	e.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTenantScopedConfigRouteNeedsNoPlatformAuthority(t *testing.T) {
+	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
+	e := newEngine(v)
+
+	// 同一 URL 前缀下，平台级路由仍要求独立平台权限。
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/t1/config", nil)
+	req.Header.Set("Authorization", "Bearer jwt")
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("platform config route status = %d", w.Code)
+	}
+
+	// 契约声明为 tenant scope 的自助配置路由只走普通 RBAC。
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tenants/me/config", nil)
+	req.Header.Set("Authorization", "Bearer jwt")
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("own config route status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if v.gotReq.GetResource() != "/api/v1/tenants/me/config" {
+		t.Fatalf("authorize resource = %q", v.gotReq.GetResource())
 	}
 }
 

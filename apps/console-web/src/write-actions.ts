@@ -4,13 +4,14 @@
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
-  AppItem, Branding, ConsoleData, Permission, Policies, Provider, RoleBinding, Webhook,
+  AppItem, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import { nextStatus } from "./status.ts";
 import type {
-  AdminWriteModule, OneTimeCredential, WriteIntent, WriteParams, WriteSpec,
+  AdminWriteModule, OneTimeCredential, WriteIntent, WriteParams, WriteResult, WriteSpec,
 } from "./write-ports.ts";
 import type { RoleScope } from "./scope.ts";
+import type { TenantConfig } from "./tenant-config.ts";
 
 export interface AdminWriteActions {
   addOrg: (input: { name: string; code: string; parentId?: string }) => void;
@@ -44,7 +45,7 @@ export interface AdminWriteActions {
   removeApp: (id: string) => void;
   updateBranding: (patch: Partial<Branding>) => void;
   publishBranding: () => void;
-  savePolicies: (patch: Partial<Policies>) => void;
+  savePolicies: (config: TenantConfig) => Promise<WriteResult>;
   exportAudit: () => void;
 }
 
@@ -107,7 +108,11 @@ interface SpecOverrides {
 }
 
 export function createAdminActions({ write, data }: AdminActionDeps): AdminWriteActions {
-  function run<K extends WriteIntent>(intent: K, params: WriteParams[K], overrides: SpecOverrides = {}): void {
+  function runAsync<K extends WriteIntent>(
+    intent: K,
+    params: WriteParams[K],
+    overrides: SpecOverrides = {},
+  ): Promise<WriteResult> {
     const meta = ACTION_META[intent];
     const spec = {
       intent,
@@ -118,7 +123,11 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       ...(overrides.gapMessage ? { gapMessage: overrides.gapMessage } : {}),
       ...(overrides.onCredential ? { onCredential: overrides.onCredential } : {}),
     } as WriteSpec;
-    void write.execute(spec);
+    return write.execute(spec);
+  }
+
+  function run<K extends WriteIntent>(intent: K, params: WriteParams[K], overrides: SpecOverrides = {}): void {
+    void runAsync(intent, params, overrides);
   }
 
   return {
@@ -194,7 +203,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     removeApp: (id) => run("APP_DELETE", { id }),
     updateBranding: (patch) => run("BRANDING_SAVE", { patch }),
     publishBranding: () => run("BRANDING_PUBLISH", {}),
-    savePolicies: (patch) => run("POLICY_SAVE", { patch }),
+    savePolicies: (config) => runAsync("POLICY_SAVE", { config }),
     exportAudit: () => run("AUDIT_EXPORT", {}),
   };
 }

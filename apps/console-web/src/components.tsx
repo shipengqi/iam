@@ -209,9 +209,7 @@ export function OneTimeCredentialModal() {
 
 export function ConnectionDialog({ onClose }: { onClose: () => void }) {
   const { connection, connect, connected } = useConsole();
-  const [draft, setDraft] = useState(connection);
   const [busy, setBusy] = useState(false);
-  const set = (key: keyof typeof draft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
   return (
     <Modal
       title={connected ? "已登录 IAM" : "登录 IAM 管理台"}
@@ -220,15 +218,13 @@ export function ConnectionDialog({ onClose }: { onClose: () => void }) {
         ? undefined
         : <button className="btn primary" disabled={busy} onClick={() => {
             setBusy(true);
-            void connect(draft);
+            void connect();
           }}>{busy ? "正在跳转登录…" : "跳转到登录页"}</button>}
     >
-      <div className="form-grid">
-        <label className="full"><span>租户 ID</span><input value={draft.tenant} onChange={(event) => set("tenant", event.target.value)} /></label>
-        <label className="full"><span>API 地址（留空走同源 /api 代理）</span><input value={draft.base} placeholder="http://localhost:8081" onChange={(event) => set("base", event.target.value)} /></label>
-      </div>
-      <p className="hint">登录由统一登录页（pages-web）托管：跳转后输入账号密码，授权回调会自动带回身份，控制台不再手工填写 Token。未登录时必须先完成认证。</p>
-      {connected ? <p className="hint">当前通过 OIDC 授权码登录，身份由 auth-service 签发。</p> : null}
+      <p className="hint">租户：<code className="mono">{connection.tenant}</code></p>
+      <p className="hint">管理 API：<code className="mono">{connection.base || "同源 /api 代理"}</code></p>
+      <p className="hint">连接配置由部署的 /config.json 决定，页面内只读，不提供手工填写 Token 或租户 / API 地址。</p>
+      <p className="hint">登录由统一登录页（pages-web）托管；{connected ? "当前通过 OIDC 授权码登录，身份由 auth-service 签发。" : "未登录时必须先完成认证。"}</p>
     </Modal>
   );
 }
