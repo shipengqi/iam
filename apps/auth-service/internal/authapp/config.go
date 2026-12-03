@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/packages/go/platform/configenv"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/redis/go-redis/v9"
 )
@@ -52,6 +52,9 @@ type Config struct {
 	SMTPFrom     string
 	SMTPFromName string
 	SMTPUseTLS   bool
+
+	RateLimitLogin int
+	RateLimitToken int
 }
 
 // LoadConfig parses and validates startup configuration. A configuration error
@@ -70,18 +73,45 @@ func LoadConfig(version string) (Config, error) {
 		return Config{}, errors.New("auth config: MFA_ENCRYPTION_KEY must encode 32 bytes")
 	}
 
-	addr := env("AUTH_ADDR", ":8080")
-	smtpPort, _ := strconv.Atoi(env("SMTP_PORT", "587"))
+	addr := configenv.String("AUTH_ADDR", ":8080")
+	smtpPort, err := configenv.PositiveInt("SMTP_PORT", configenv.DefaultSMTPPort)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	policyTTL, err := configenv.Duration("POLICY_CACHE_TTL_SECONDS", 30*time.Second, time.Second)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	reconcile, err := configenv.Duration("POLICY_RECONCILE_SECONDS", 300*time.Second, time.Second)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	backchannel, err := configenv.Duration("BACKCHANNEL_RETRY_BASE_MS", 1000*time.Millisecond, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	rateLogin, err := configenv.PositiveInt("RATE_LIMIT_LOGIN", 10)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	rateToken, err := configenv.PositiveInt("RATE_LIMIT_TOKEN", 60)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	smtpTLS, err := configenv.Bool("SMTP_TLS", false)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
 	return Config{
 		Addr:             addr,
-		DBDriver:         env("DB_DRIVER", "postgres"),
-		DBDSN:            env("DB_DSN", "postgres://iam:iam_dev@localhost:5432/iam?sslmode=disable"),
-		Issuer:           env("AUTH_ISSUER", "http://localhost"+addr),
-		ResourceAudience: env("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience),
+		DBDriver:         configenv.String("DB_DRIVER", configenv.DefaultDBDriver),
+		DBDSN:            configenv.String("DB_DSN", configenv.DefaultDBDSN),
+		Issuer:           configenv.String("AUTH_ISSUER", "http://localhost"+addr),
+		ResourceAudience: configenv.String("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience),
 		CookieSecure:     policy.Secure,
 		Region:           os.Getenv("AUTH_REGION"),
 		PagesBaseURL:     os.Getenv("PAGES_BASE_URL"),
-		InstanceID:       env("AUTH_INSTANCE_ID", ""),
+		InstanceID:       configenv.String("AUTH_INSTANCE_ID", ""),
 		Version:          version,
 
 		GRPCAddr:         grpcListenAddr(),
@@ -93,46 +123,27 @@ func LoadConfig(version string) (Config, error) {
 		SAMLCertFile: os.Getenv("SAML_SP_CERT_FILE"),
 		SAMLKeyFile:  os.Getenv("SAML_SP_KEY_FILE"),
 		RedisOptions: redisOptions,
-		MQDriver:     env("MQ_DRIVER", "memory"),
-		PolicyTTL:    secondsEnv("POLICY_CACHE_TTL_SECONDS", 30),
-		Reconcile:    secondsEnv("POLICY_RECONCILE_SECONDS", 300),
-		Backchannel:  millisEnv("BACKCHANNEL_RETRY_BASE_MS", 1000),
+		MQDriver:     configenv.String("MQ_DRIVER", configenv.DefaultMQDriver),
+		PolicyTTL:    policyTTL,
+		Reconcile:    reconcile,
+		Backchannel:  backchannel,
 
-		SMTPHost:     os.Getenv("SMTP_HOST"),
-		SMTPPort:     smtpPort,
-		SMTPUser:     os.Getenv("SMTP_USER"),
-		SMTPPassword: os.Getenv("SMTP_PASSWORD"),
-		SMTPFrom:     env("SMTP_FROM", "noreply@localhost"),
-		SMTPFromName: "IAM",
-		SMTPUseTLS:   os.Getenv("SMTP_TLS") == "true",
+		SMTPHost:       os.Getenv("SMTP_HOST"),
+		SMTPPort:       smtpPort,
+		SMTPUser:       os.Getenv("SMTP_USER"),
+		SMTPPassword:   os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:       configenv.String("SMTP_FROM", configenv.DefaultSMTPFrom),
+		SMTPFromName:   "IAM",
+		SMTPUseTLS:     smtpTLS,
+		RateLimitLogin: rateLogin,
+		RateLimitToken: rateToken,
 	}, nil
-}
-
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 // grpcListenAddr is auth-service's own gRPC listen address, distinct from the
 // address callers dial. The legacy AUTH_GRPC_ADDR is deliberately ignored.
 func grpcListenAddr() string {
-	return env("AUTH_GRPC_LISTEN_ADDR", ":18090")
-}
-
-func secondsEnv(key string, fallback int) time.Duration {
-	if parsed, err := strconv.Atoi(env(key, strconv.Itoa(fallback))); err == nil && parsed > 0 {
-		return time.Duration(parsed) * time.Second
-	}
-	return time.Duration(fallback) * time.Second
-}
-
-func millisEnv(key string, fallback int) time.Duration {
-	if parsed, err := strconv.Atoi(env(key, strconv.Itoa(fallback))); err == nil && parsed > 0 {
-		return time.Duration(parsed) * time.Millisecond
-	}
-	return time.Duration(fallback) * time.Millisecond
+	return configenv.String("AUTH_GRPC_LISTEN_ADDR", ":18090")
 }
 
 // redisOptionsFromEnv lets deployment config reach Redis; rediss:// enables
@@ -141,5 +152,5 @@ func redisOptionsFromEnv() (*redis.Options, error) {
 	if raw := strings.TrimSpace(os.Getenv("REDIS_URL")); raw != "" {
 		return redis.ParseURL(raw)
 	}
-	return &redis.Options{Addr: env("REDIS_ADDR", "localhost:6379")}, nil
+	return &redis.Options{Addr: configenv.String("REDIS_ADDR", configenv.DefaultRedisAddr)}, nil
 }

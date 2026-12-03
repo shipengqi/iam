@@ -108,7 +108,7 @@ func TestE2ProductionLogout(t *testing.T) {
 		}
 	})
 
-	keys := oidc.NewKeyManager(issuer)
+	keys := oidc.NewKeyManager(issuer, oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := oidc.EnsureActiveKey(ctx, keys, oidc.NewGormKeyStore(store)); err != nil {
 		t.Fatalf("load production signing keys: %v", err)
 	}

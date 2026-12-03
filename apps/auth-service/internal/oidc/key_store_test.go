@@ -63,7 +63,7 @@ func (s *failingSaveKeyStore) Save(ctx context.Context, rec oidc.KeyRecord, priv
 // 终止启动并给出「重启重载」提示，不能让实例用本地生成的 key 继续签发 token。
 func TestEnsureActiveKeyFailsFastOnConflict(t *testing.T) {
 	store := &failingSaveKeyStore{err: errors.New("duplicate key value violates unique constraint")}
-	km := oidc.NewKeyManager("issuer")
+	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(context.Background(), km, store)
 	if generated || err == nil || !strings.Contains(err.Error(), "active-key race") {
 		t.Fatalf("conflict must fail fast with reload hint: generated=%v err=%v", generated, err)
@@ -75,7 +75,7 @@ func TestEnsureActiveKeyFailsFastOnConflict(t *testing.T) {
 func TestVerifyTokenRejectsForeignIssuer(t *testing.T) {
 	ctx := context.Background()
 	store := &memKeyStore{}
-	a := oidc.NewKeyManager("https://auth.example.com")
+	a := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := oidc.EnsureActiveKey(ctx, a, store); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestVerifyTokenRejectsForeignIssuer(t *testing.T) {
 		store.records[i].PrivatePEM = store.decrypt(store.records[i].Kid)
 	}
 
-	foreign := oidc.NewKeyManager("https://other.example.com")
+	foreign := oidc.NewKeyManager("https://other.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := oidc.EnsureActiveKey(ctx, foreign, store); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestVerifyTokenRejectsForeignIssuer(t *testing.T) {
 		t.Fatalf("foreign issuer must be rejected, got %v", err)
 	}
 
-	same := oidc.NewKeyManager("https://auth.example.com")
+	same := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := oidc.EnsureActiveKey(ctx, same, store); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestEnsureActiveKeySharedAcrossInstances(t *testing.T) {
 	ctx := context.Background()
 	store := &memKeyStore{}
 
-	a := oidc.NewKeyManager("https://auth.example.com")
+	a := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(ctx, a, store)
 	if err != nil || !generated {
 		t.Fatalf("first instance ensure = %v / %v, want generated", generated, err)
@@ -129,7 +129,7 @@ func TestEnsureActiveKeySharedAcrossInstances(t *testing.T) {
 		store.records[i].PrivatePEM = store.decrypt(store.records[i].Kid)
 	}
 
-	b := oidc.NewKeyManager("https://auth.example.com")
+	b := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generatedB, err := oidc.EnsureActiveKey(ctx, b, store)
 	if err != nil || generatedB {
 		t.Fatalf("second instance ensure = %v / %v, want loaded", generatedB, err)
@@ -154,7 +154,7 @@ func TestEnsureActiveKeySharedAcrossInstances(t *testing.T) {
 func TestEnsureActiveKeyIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	store := &memKeyStore{}
-	a := oidc.NewKeyManager("issuer")
+	a := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := oidc.EnsureActiveKey(ctx, a, store); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestEnsureActiveKeyIsIdempotent(t *testing.T) {
 		store.records[i].PrivatePEM = store.decrypt(store.records[i].Kid)
 	}
 
-	b := oidc.NewKeyManager("issuer")
+	b := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(ctx, b, store)
 	if err != nil || generated {
 		t.Fatalf("second ensure = %v / %v, want not generated", generated, err)
@@ -176,7 +176,7 @@ func TestEnsureActiveKeyIsIdempotent(t *testing.T) {
 
 // TestEnsureActiveKeyRejectsEmptyStoreWithoutGenerate 空存储必须生成，不能无密钥启动。
 func TestImportKeysRejectsNoActive(t *testing.T) {
-	m := oidc.NewKeyManager("issuer")
+	m := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	err := m.ImportKeys([]oidc.KeyRecord{{Kid: "k1", PrivatePEM: "not-pem", Status: "active"}})
 	if err == nil || !strings.Contains(err.Error(), "invalid private PEM") {
 		t.Fatalf("want invalid PEM error, got %v", err)

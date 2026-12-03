@@ -60,10 +60,6 @@ func c1RP(t *testing.T, confidential bool) *c1RPFixture {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.router.ServeHTTP(w, r) }))
 	t.Cleanup(f.server.Close)
 	f.issuer = f.server.URL + "/t/t_1"
-	f.keys = oidc.NewKeyManager(f.server.URL)
-	if _, err := f.keys.GenerateKey(); err != nil {
-		t.Fatal(err)
-	}
 	f.client = &handler.Client{TenantID: "t_1", ClientID: "rp", Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none",
 		RedirectURIs: []string{f.server.URL + "/rp/one?existing=kept", f.server.URL + "/rp/two"}, GrantTypes: []string{"authorization_code", "refresh_token"},
 		Scopes: []string{"openid", "profile", "email", "phone"}, ResourceAudiences: []string{oidc.UserinfoAudience, oidc.AdminAudience}}
@@ -83,7 +79,10 @@ func c1RP(t *testing.T, confidential bool) *c1RPFixture {
 	other.SecretHash = ""
 	other.ResourceAudiences = []string{oidc.UserinfoAudience}
 	f.clients = &c1ClientStore{clients: map[string]*handler.Client{"rp": f.client, "other": &other}, user: domain.User{ID: "u1", TenantID: "t_1", Status: "active", DisplayName: "Real Profile", Email: "unverified@example.com", Phone: "+8613800000000"}}
-	f.keys.SetAccessPolicy(oidc.AdminAudience, f.clients)
+	f.keys = oidc.NewKeyManager(f.server.URL, oidc.NewTestGate(nil, f.clients, nil, oidc.AdminAudience), oidc.AdminAudience)
+	if _, err := f.keys.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
 	adm := tenantadmission.NewStubAdmission()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), f.keys, adm)
 	f.router = handler.NewOIDCRouter(flow, f.keys, f.clients, nil, f.server.URL, adm, ratelimit.NewNoop())

@@ -31,6 +31,7 @@
 - **深化方向**：一个 migration module 拥有版本顺序、幂等、方言翻译、失败恢复语义；生产 `migrate.sh` 与 4 个 verify 脚本都调用它；contract test 让两个 adapter 从同一声明产出 DDL 并断言链头回填等副作用等价。
 - **测试**：无 DSN 也能跑的 parity 契约；现有 `dbtest/fixture.go` 与 `*_integration_test.go` 无 DSN 即 `t.Skip`，无法覆盖该链路。
 - **风险 / ADR**：与 ADR-0011（审计链头与业务写入同事务）的**实现契约**相抵触：链头初始化语义在两方言间分叉会削弱不变量。非决策冲突，不重开 ADR。
+- **C2 已完成**：`packages/go/platform/migrate` 拥有顺序/幂等/方言/恢复声明，`packages/cli/cmd/migcontract` 为唯一 CLI adapter，`migrate.sh` 与四个 verify 脚本改走该 adapter；`000023` MySQL 链头回填改为保留既有值，与 PG `ON CONFLICT DO NOTHING` 等价；000012/000013 以不可重编号的 alias 记录。DSN-free 契约可用 `make test-migrate`。
 
 ### C3 — 让每个进程拥有一个 LoadConfig module · **Strong** · in-process
 

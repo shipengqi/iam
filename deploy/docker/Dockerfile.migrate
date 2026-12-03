@@ -1,8 +1,26 @@
+ARG GO_IMAGE=golang:1.27-alpine
 ARG RUNTIME_IMAGE=alpine:3.20
-FROM ${RUNTIME_IMAGE}
+ARG GOPROXY=https://goproxy.cn,direct
+FROM ${GO_IMAGE} AS builder
+ARG GOPROXY
+ENV GOPROXY=${GOPROXY}
 
-RUN apk add --no-cache bash ca-certificates postgresql-client mariadb-client
+WORKDIR /src
+COPY go.work go.work.sum ./
+COPY apps ./apps
+COPY packages ./packages
+COPY examples ./examples
+
+WORKDIR /src/packages/cli
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/migcontract ./cmd/migcontract
+
+FROM ${RUNTIME_IMAGE}
+ARG RUNTIME_IMAGE
+ARG APK_MIRROR=https://mirrors.aliyun.com
+RUN sed -i "s#https://dl-cdn.alpinelinux.org#$APK_MIRROR#g" /etc/apk/repositories \
+    && apk add --no-cache bash ca-certificates postgresql-client mariadb-client
 COPY migrations /migrations
+COPY --from=builder /out/migcontract /usr/local/bin/migcontract
 COPY deploy/docker/migrate.sh /usr/local/bin/migrate.sh
 RUN chmod +x /usr/local/bin/migrate.sh
 ENTRYPOINT ["/usr/local/bin/migrate.sh"]

@@ -1,10 +1,11 @@
-// C5 内部 port 与共享类型。纯 TS，无运行时 import（对 data.ts 只有 type import）。
+// C5 内部 port 与共享类型。写意图清单来自生成的跨语言契约，不在此重复声明。
 //
 // 一个写意图 = 一份纯数据 spec + 两个 WritePort adapter：
 //   - HttpWritePort：live 模式，调用 admin API（服务端拥有领域规则）
 //   - LocalWritePort：demo / local-gap 模式，只做诚实的本地视图变更
 // module 只持有 spec（intent、参数、refresh、localOnly），不感知任一 adapter 的实现细节。
 
+import { INTENTS } from "./admin-contract.generated.ts";
 import type {
   AccountStatus, ClientStatus, WebhookStatus,
 } from "./status.ts";
@@ -64,7 +65,14 @@ export interface WriteParams {
   AUDIT_EXPORT: Record<string, never>;
 }
 
-export type WriteIntent = keyof WriteParams;
+/** 写意图集合由生成的 INTENTS 唯一拥有；WriteParams 只补充参数形状。 */
+export type WriteIntent = keyof typeof INTENTS;
+
+export type LocalOnlyIntent = {
+  [K in WriteIntent]: (typeof INTENTS)[K]["localOnly"] extends true ? K : never;
+}[WriteIntent];
+
+export type LiveIntent = Exclude<WriteIntent, LocalOnlyIntent>;
 
 interface WriteSpecBase<K extends WriteIntent> {
   intent: K;
@@ -82,6 +90,10 @@ interface WriteSpecBase<K extends WriteIntent> {
 
 /** 声明式写意图：只有 intent / 参数 / refresh / localOnly，不含任何执行路径。 */
 export type WriteSpec = { [K in WriteIntent]: WriteSpecBase<K> }[WriteIntent];
+
+/** 由生成契约派生的意图子集；HTTP adapter 只实现 LiveIntent。 */
+export type LiveWriteSpec = Extract<WriteSpec, { intent: LiveIntent }>;
+export type LocalOnlyWriteSpec = Extract<WriteSpec, { intent: LocalOnlyIntent }>;
 
 export type WriteMode = "live" | "local-gap" | "demo";
 

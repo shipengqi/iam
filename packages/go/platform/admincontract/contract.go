@@ -1,0 +1,92 @@
+// Package admincontract is the single owner of the management-plane HTTP
+// interface. Both adapters derive from it: the gin router registers Route
+// descriptors, and the console-web client is generated from the same data.
+//
+// Permission mirrors the server-side authorize middleware: resource is the
+// route template (gin FullPath) and action is the lower-cased HTTP method.
+// Authorization itself stays on the server; this package only describes the
+// resource/action pair that the server checks.
+package admincontract
+
+import "strings"
+
+// Method is an HTTP method supported by the management plane.
+type Method string
+
+const (
+	MethodGet    Method = "GET"
+	MethodPost   Method = "POST"
+	MethodPut    Method = "PUT"
+	MethodPatch  Method = "PATCH"
+	MethodDelete Method = "DELETE"
+)
+
+// Scope selects the middleware group a route is registered on.
+// Platform routes bypass tenant filtering; tenant routes carry X-Tenant-ID.
+type Scope string
+
+const (
+	ScopePlatform Scope = "platform"
+	ScopeTenant   Scope = "tenant"
+)
+
+// Refresh declares what a successful live write invalidates on the client.
+type Refresh string
+
+const (
+	RefreshServer Refresh = "server"
+	RefreshNone   Refresh = "none"
+)
+
+// Permission is the resource/action pair consumed by the server authorize
+// middleware (resource = route template, action = lower-case HTTP method).
+type Permission struct {
+	Resource string `json:"resource"`
+	Action   string `json:"action"`
+}
+
+// Route describes one registered management endpoint. ID is stable across
+// languages: gin uses it for handler dispatch, generated TS uses it as the
+// path-builder key. Intent is empty for endpoints with no console write action.
+type Route struct {
+	ID     string
+	Method Method
+	Path   string
+	Scope  Scope
+	Intent string
+}
+
+// Permission returns the server-side permission coordinates for the route.
+func (r Route) Permission() Permission {
+	return Permission{Resource: r.Path, Action: strings.ToLower(string(r.Method))}
+}
+
+// Intent describes one console write intent. RouteID is empty exactly for
+// local-only intents (no server endpoint exists for them).
+type Intent struct {
+	ID        string
+	RouteID   string
+	LocalOnly bool
+	Label     string
+	Refresh   Refresh
+}
+
+// RouteByID resolves a route by its stable cross-language ID.
+func RouteByID(id string) (Route, bool) {
+	for _, route := range Routes {
+		if route.ID == id {
+			return route, true
+		}
+	}
+	return Route{}, false
+}
+
+// RouteForIntent resolves the route backing a live write intent.
+func RouteForIntent(intentID string) (Route, bool) {
+	for _, intent := range Intents {
+		if intent.ID == intentID && intent.RouteID != "" {
+			return RouteByID(intent.RouteID)
+		}
+	}
+	return Route{}, false
+}

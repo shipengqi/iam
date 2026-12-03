@@ -11,7 +11,21 @@ GO_PKGS = github.com/iam-platform/iam/apps/auth-service/... \
 E2E_DB_DSN ?= postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable
 E2E_REDIS_ADDR ?= localhost:6379
 
-.PHONY: dev build test test-e2e tidy lint
+.PHONY: dev build test test-migrate test-e2e tidy lint gen-contract gen-deploy-contract check-deploy-contract
+
+# Regenerate the checked-in console-web client contract from the Go declaration.
+gen-contract:
+	go run ./packages/go/platform/admincontract/cmd/gen-ts
+
+# Regenerate / verify the deployment env + OIDC registration adapters.
+gen-deploy-contract:
+	go run ./packages/cli/cmd/gendeploycontract
+
+check-deploy-contract:
+	go run ./packages/cli/cmd/gendeploycontract --check
+	go test ./packages/go/platform/deploycontract/...
+	go vet ./packages/go/platform/deploycontract/... ./packages/cli/cmd/gendeploycontract/...
+	bash -n deploy/ecs/deploy.sh
 
 dev:
 	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
@@ -22,6 +36,12 @@ build:
 
 test:
 	go test $(GO_PKGS)
+
+# DSN-free parity contract for the shared migration module and its CLI adapter.
+test-migrate:
+	go test ./packages/go/platform/migrate ./packages/cli/cmd/migcontract
+	go vet ./packages/go/platform/migrate ./packages/cli/cmd/migcontract
+	bash -n deploy/docker/migrate.sh scripts/verify-b1-migrations.sh scripts/verify-b2-migrations.sh scripts/verify-b3-migrations.sh scripts/verify-c1-migrations.sh
 
 test-e2e:
 	cd apps/auth-service && E2E_DB_DSN='$(E2E_DB_DSN)' E2E_REDIS_ADDR='$(E2E_REDIS_ADDR)' \

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -111,6 +112,7 @@ func VerifyPKCE(verifier, challenge string) bool {
 // 由 tenantadmission.Admit 返回，token 签发前必须经过这条唯一 seam。
 type Flow struct {
 	clients    ClientReader
+	gate       credentialgate.Gate
 	codes      CodeStore
 	refresh    RefreshStore
 	keys       *KeyManager
@@ -125,7 +127,7 @@ type Flow struct {
 func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager,
 	admission tenantadmission.TenantAdmission) *Flow {
 	return &Flow{
-		codes: codes, refresh: refresh, keys: keys,
+		codes: codes, refresh: refresh, keys: keys, gate: keys.Gate(),
 		admission:  tenantadmission.MustAdmission(admission),
 		codeTTL:    5 * time.Minute,
 		accessTTL:  15 * time.Minute,
@@ -140,6 +142,21 @@ func (f *Flow) admitForClaims(ctx context.Context, tenantID string) (*tenantadmi
 	return f.admission.Admit(ctx, tenantID)
 }
 
+// checkContext routes every issuance/refresh decision through the one gate.
+// The two sentinel results keep the HTTP mapping (401 vs fail-closed 503)
+// identical across all callers.
+func (f *Flow) checkContext(ctx context.Context, op credentialgate.Operation, facts credentialgate.Facts) error {
+	err := f.gate.Check(ctx, op, facts)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, credentialgate.ErrStateUnavailable):
+		return response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+	default:
+		return response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
+	}
+}
+
 // Authorize 生成授权码并返回带 state 的回调 URL。
 func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (string, error) {
 	if err := req.Validate(); err != nil {
@@ -151,7 +168,11 @@ func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (s
 	if _, err := f.admitForClaims(ctx, req.TenantID); err != nil {
 		return "", err
 	}
-	if err := f.keys.CheckGeneration(ctx, req.TenantID, userID, req.CredentialVersion); err != nil {
+	if err := f.checkContext(ctx, credentialgate.OperationIssue, credentialgate.Facts{
+		TenantID: req.TenantID, UserID: userID, ClientID: req.ClientID,
+		SessionID: req.SessionID, FamilyID: req.FamilyID, Scope: req.Scope,
+		Audience: req.Resource, Grant: "authorization_code", CredentialVersion: req.CredentialVersion,
+	}); err != nil {
 		return "", err
 	}
 	if f.clients != nil {
@@ -168,7 +189,7 @@ func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (s
 		if !client.AllowsRedirect(req.RedirectURI) {
 			return "", ProtocolError("invalid_request", "redirect_uri is not registered")
 		}
-	} else if f.keys.credentialChecker != nil {
+	} else if f.gate.HasClientPolicy() {
 		return "", response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
 	}
 	code, err := randomToken()
@@ -207,7 +228,7 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 		if req.ClientID != clientID || req.RedirectURI != redirectURI || !client.AllowsRedirect(redirectURI) || !VerifyPKCE(verifier, req.CodeChallenge) {
 			return nil, ProtocolError("invalid_grant", "authorization code binding is invalid")
 		}
-	} else if f.keys.credentialChecker != nil {
+	} else if f.gate.HasClientPolicy() {
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
 	}
 	req, userID, err := f.codes.Consume(ctx, code)
@@ -229,7 +250,11 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if !VerifyPKCE(verifier, req.CodeChallenge) {
 		return nil, errors.New("oidc: PKCE verification failed")
 	}
-	if err := f.keys.CheckGeneration(ctx, req.TenantID, userID, req.CredentialVersion); err != nil {
+	if err := f.checkContext(ctx, credentialgate.OperationIssue, credentialgate.Facts{
+		TenantID: req.TenantID, UserID: userID, ClientID: clientID,
+		SessionID: req.SessionID, FamilyID: req.FamilyID, Scope: req.Scope,
+		Audience: req.Resource, Grant: "authorization_code", CredentialVersion: req.CredentialVersion,
+	}); err != nil {
 		return nil, err
 	}
 	return f.issueTokens(withAuthorization(domain.WithCredentialVersion(ctx, req.CredentialVersion), req), userID, req.TenantID, clientID, req.SessionID, req.Nonce)
@@ -262,7 +287,7 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 			return nil, ProtocolError("invalid_grant", "original redirect is no longer registered")
 		}
 		ctx = withAuthorization(ctx, req)
-	} else if f.keys.credentialChecker != nil {
+	} else if f.gate.HasClientPolicy() {
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
 	}
 	requestID, fingerprint := refreshRequestFromContext(ctx)

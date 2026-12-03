@@ -83,10 +83,6 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	authRouter.SetMFAChallengeLogin(challenges, issuer)
 	authRouter.SetIssuer(c2Issuer)
 
-	keys := oidc.NewKeyManager(c2Issuer)
-	if _, err := keys.GenerateKey(); err != nil {
-		t.Fatal(err)
-	}
 	client := &handler.Client{
 		TenantID: "t_1", ClientID: "app1", Status: "active", ClientType: "public",
 		TokenEndpointAuthMethod: "none", RedirectURIs: []string{"https://app.example.com/cb"},
@@ -94,7 +90,10 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 		Scopes:     []string{"openid", "profile"}, ResourceAudiences: []string{oidc.UserinfoAudience},
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": client}}
-	keys.SetAccessPolicy(oidc.AdminAudience, clients)
+	keys := oidc.NewKeyManager(c2Issuer, oidc.NewTestGate(nil, clients, nil, oidc.AdminAudience))
+	if _, err := keys.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, adm)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, uc, c2Issuer, adm, ratelimit.NewNoop())
 	oidcRouter.SetSSO(sessions, issuer)

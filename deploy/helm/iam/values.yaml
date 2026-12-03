@@ -12,22 +12,29 @@ serviceAccount:
   name: ""
 
 # 非敏感配置，注入 ConfigMap。
+# BEGIN deploycontract-generated
 config:
-  deployMode: private
-  appEnv: prod
-  dbDriver: postgres
+  # DEPLOY_MODE: deployment profile label
+  deployMode: "private"
+  # APP_ENV: deployment environment label
+  appEnv: "prod"
+  adminInstanceID: "iam-admin"
+  dbDriver: "postgres"
   redisAddr: "redis:6379"
-  # 需要密码/TLS 时设置 rediss:// 连接串；设置后优先于 redisAddr。
+  # REDIS_URL: rediss:// takes precedence over REDIS_ADDR; ECS clears it
   redisURL: ""
-  mqDriver: rabbitmq
+  mqDriver: "rabbitmq"
+  # RABBITMQ_URL: replaces the retired MQ_URL
   rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
   kafkaBrokers: ""
   kafkaTLS: "false"
   kafkaSASLMechanism: ""
   authAddr: ":18080"
-  # auth 监听地址与 admin 拨号目标必须分开；目标由 auth Service DNS 注入。
+  adminAddr: ":18081"
+  authIssuer: "https://auth.example.com"
+  authRegion: ""
   authGRPCListenAddr: ":18090"
-  # gRPC TLS/mTLS：路径由挂载的 Secret/ConfigMap 提供，留空则内网明文。
+  authGRPCTarget: "localhost:18090"
   authGRPSTLSCertFile: ""
   authGRPSTLSKeyFile: ""
   authGRPSTLSClientCAFile: ""
@@ -41,59 +48,50 @@ config:
   authGRPCRetryBackoffMS: "50"
   authGRPCCircuitFailureThreshold: "5"
   authGRPCCircuitCooldownMS: "5000"
+  resourceAudience: "iam-admin"
   policyCacheTTLSeconds: "30"
-  authRegion: ""
-  adminInstanceID: "iam-admin"
-  adminAddr: ":18081"
-  authIssuer: "https://auth.example.com"
-  externalScheme: "https"
-  pagesTenantID: "t-bootstrap"
-  pagesClientID: "console"
-  consoleOrigin: "https://console.example.com"
-  # SSO Cookie 始终 host-only；没有 COOKIE_DOMAIN 这个生效变量。
-  # 显式 HTTPS 策略：生产域名一律 https；代理终止 TLS 也可改用 auto + trustedProxies。
+  policyReconcileSeconds: "300"
+  rateLimitLogin: "10"
+  rateLimitToken: "60"
+  # COOKIE_SECURE: true/false force a policy; auto uses TLS or trusted proxy, never a silent fallback
   cookieSecure: "true"
   trustedProxies: ""
-  pagesBaseURL: "https://pages.example.com"
-  # CORS 白名单为空时不发送任何跨域头；必须按外部域名显式配置。
   corsAllowedOrigins: ""
   corsAllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
   corsAllowHeaders: "Authorization,Content-Type,X-Tenant-ID,X-Org-ID,X-Resource-Owner,Idempotency-Key"
+  pagesBaseURL: "https://pages.example.com"
   webauthnRPID: "auth.example.com"
   webauthnRPOrigins: "https://auth.example.com"
-  resourceAudience: "iam-admin"
-  rateLimitLogin: "10"
-  rateLimitToken: "60"
-  policyReconcileSeconds: "300"
   smtpHost: ""
   smtpPort: "587"
   smtpFrom: "no-reply@iam.local"
   smtpTLS: "false"
   webhookAttempts: "3"
   webhookBackoffMS: "200"
+  externalScheme: "https"
+  pagesTenantID: "t-bootstrap"
+  pagesClientID: "console"
 
 # 敏感配置：create=true 时由 Chart 创建 Secret；也可设 create=false + existingSecret。
 secrets:
   create: true
   existingSecret: ""
   dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"
-  # 部署时必须覆盖为随机密钥；占位值不能用于生产。
-  # MFA：32 随机字节的标准 Base64（openssl rand -base64 32）。
-  mfaEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
-  # IdP 配置加密：同样使用 32 随机字节的标准 Base64。
-  idpEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
   kafkaUsername: ""
   kafkaPassword: ""
   smtpUser: ""
   smtpPassword: ""
-  mysqlPassword: ""
+  # MFA_ENCRYPTION_KEY: 32 random bytes in standard base64; no plaintext fallback
+  mfaEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
+  idpEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
   aliyunAccessKeyID: ""
   aliyunAccessKeySecret: ""
   aliyunSMSRegionID: "cn-hangzhou"
   aliyunSMSEndpoint: ""
   aliyunSMSSignName: ""
   aliyunSMSTemplateCode: ""
-
+  mysqlPassword: ""
+# END deploycontract-generated
 auth:
   enabled: true
   replicas: 1

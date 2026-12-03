@@ -1,0 +1,115 @@
+package admincontract
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestRoutesWellFormed(t *testing.T) {
+	if len(Routes) != 68 {
+		t.Fatalf("route count = %d, want 68", len(Routes))
+	}
+	ids := map[string]bool{}
+	endpoints := map[string]bool{}
+	for _, route := range Routes {
+		if ids[route.ID] {
+			t.Errorf("duplicate route ID %q", route.ID)
+		}
+		ids[route.ID] = true
+		endpoint := string(route.Method) + " " + route.Path
+		if endpoints[endpoint] {
+			t.Errorf("duplicate endpoint %q", endpoint)
+		}
+		endpoints[endpoint] = true
+		if !strings.HasPrefix(route.Path, "/api/v1/") {
+			t.Errorf("%s: path %q missing /api/v1 prefix", route.ID, route.Path)
+		}
+		switch route.Method {
+		case MethodGet, MethodPost, MethodPut, MethodPatch, MethodDelete:
+		default:
+			t.Errorf("%s: unsupported method %q", route.ID, route.Method)
+		}
+		switch route.Scope {
+		case ScopePlatform, ScopeTenant:
+		default:
+			t.Errorf("%s: unsupported scope %q", route.ID, route.Scope)
+		}
+		for _, segment := range strings.Split(route.Path, "/") {
+			if strings.HasPrefix(segment, ":") && len(segment) == 1 {
+				t.Errorf("%s: empty path param in %q", route.ID, route.Path)
+			}
+		}
+		permission := route.Permission()
+		if permission.Resource != route.Path {
+			t.Errorf("%s: permission resource = %q, want path %q", route.ID, permission.Resource, route.Path)
+		}
+		if want := strings.ToLower(string(route.Method)); permission.Action != want {
+			t.Errorf("%s: permission action = %q, want %q", route.ID, permission.Action, want)
+		}
+	}
+}
+
+func TestIntentsAndRoutesAgree(t *testing.T) {
+	if len(Intents) != 32 {
+		t.Fatalf("intent count = %d, want 32", len(Intents))
+	}
+	ids := map[string]bool{}
+	localCount := 0
+	for _, intent := range Intents {
+		if ids[intent.ID] {
+			t.Errorf("duplicate intent ID %q", intent.ID)
+		}
+		ids[intent.ID] = true
+		if intent.Label == "" {
+			t.Errorf("%s: empty label", intent.ID)
+		}
+		if intent.LocalOnly {
+			localCount++
+			if intent.RouteID != "" || intent.Refresh != RefreshNone {
+				t.Errorf("%s: local-only intent must have no route and no refresh", intent.ID)
+			}
+			continue
+		}
+		if intent.Refresh != RefreshServer {
+			t.Errorf("%s: live intent must refresh server", intent.ID)
+		}
+		route, ok := RouteByID(intent.RouteID)
+		if !ok {
+			t.Errorf("%s: route %q not declared", intent.ID, intent.RouteID)
+			continue
+		}
+		if route.Intent != intent.ID {
+			t.Errorf("%s: route %q declares intent %q", intent.ID, route.ID, route.Intent)
+		}
+		if got, ok := RouteForIntent(intent.ID); !ok || got.ID != route.ID {
+			t.Errorf("%s: RouteForIntent did not resolve %q", intent.ID, route.ID)
+		}
+	}
+	if localCount != 9 {
+		t.Errorf("local-only intent count = %d, want 9", localCount)
+	}
+	for _, route := range Routes {
+		if route.Intent == "" {
+			continue
+		}
+		if !ids[route.Intent] {
+			t.Errorf("%s: undeclared intent %q", route.ID, route.Intent)
+			continue
+		}
+		if route.Scope != ScopeTenant || route.Method == MethodGet {
+			t.Errorf("%s: write intent on a read or platform route", route.ID)
+		}
+	}
+}
+
+func TestGeneratedTSMatchesCheckedInFile(t *testing.T) {
+	want := GenerateTS()
+	got, err := os.ReadFile(GeneratedFilePath())
+	if err != nil {
+		t.Fatalf("read generated TS: %v (run make gen-contract)", err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("generated TS drifted; run make gen-contract\n got: %d bytes\nwant: %d bytes", len(got), len(want))
+	}
+}

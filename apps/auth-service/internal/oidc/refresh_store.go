@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
-	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
@@ -32,11 +32,11 @@ type refreshRecord struct {
 	CredentialVersion int64     `json:"credential_version"`
 	IssuedAt          int64     `json:"issued_at"`
 	ExpiresAt         time.Time `json:"expires_at"`
-	Used              bool      `json:"used,omitempty"`            // 已被轮换消费
+	Used              bool      `json:"used,omitempty"` // 已被轮换消费
 	UsedAt            time.Time `json:"used_at,omitempty"`
 	RequestID         string    `json:"request_id,omitempty"`
 	Fingerprint       string    `json:"fingerprint,omitempty"`
-	Revoked           bool      `json:"revoked,omitempty"`          // 显式单 Token 撤销，不触发 family 重放
+	Revoked           bool      `json:"revoked,omitempty"` // 显式单 Token 撤销，不触发 family 重放
 }
 
 // revocationReader 是 C3 撤销状态的读侧子集（duck typing，避免改 RevocationStore 接口）。
@@ -52,25 +52,25 @@ type revocationReader interface {
 // Rotate 读侧强制查询 IsRevoked 且 fail-closed（查询错误/未注入均 503），
 // 本 store 不再维护任何本地 family 标记，也不自己判「未撤销」。
 type RedisRefreshStore struct {
-	cred              onetime.Credential
-	revocation        platformcred.SubjectRevocation
-	revocations       revocationReader
-	credentialChecker credentialstate.Checker
-	commit            refreshCommitBackend
+	cred       onetime.Credential
+	revocation platformcred.SubjectRevocation
+	gate       credentialgate.Gate
+	commit     refreshCommitBackend
 }
 
-// NewRefreshStore 是规范构造函数；revocations 生产必须注入，nil 时 Rotate fail-closed。
+// NewRefreshStore builds an isolated store whose gate only reads the supplied
+// revocation store. Production uses NewVersionedRefreshStore instead.
 func NewRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation, revocations revocationReader) *RedisRefreshStore {
-	return &RedisRefreshStore{cred: cred, revocation: revocation, revocations: revocations}
+	return &RedisRefreshStore{cred: cred, revocation: revocation, gate: NewTestGateWithRevocationRequired(revocations)}
 }
 
-func NewVersionedRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation, revocations revocationReader, checker credentialstate.Checker) *RedisRefreshStore {
-	if checker == nil {
-		panic("oidc: credential checker required")
+// NewVersionedRefreshStore uses the production gate. Every credential decision
+// in the rotation and commit paths crosses that one seam.
+func NewVersionedRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation, gate credentialgate.Gate) *RedisRefreshStore {
+	if gate == nil {
+		panic("oidc: credential gate required")
 	}
-	store := NewRefreshStore(cred, revocation, revocations)
-	store.credentialChecker = checker
-	return store
+	return &RedisRefreshStore{cred: cred, revocation: revocation, gate: gate}
 }
 
 // NewRedisRefreshStore 是生产便捷构造：Redis backend + C3 写侧 + C3 读侧（同一个 RevocationStore）。
@@ -204,32 +204,14 @@ func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken,
 	if rec.ExpiresAt.IsZero() || time.Now().After(rec.ExpiresAt) {
 		return zero(errRefreshTokenNotFound)
 	}
-	if s.credentialChecker != nil {
-		if err := s.credentialChecker.Check(ctx, rec.TenantID, rec.UserID, rec.CredentialVersion); err != nil {
-			if errors.Is(err, credentialstate.ErrInvalid) {
-				return zero(ErrRefreshInvalid)
-			}
-			return zero(err)
-		}
-	}
 	ctx = domain.WithCredentialVersion(ctx, rec.CredentialVersion)
 	ctx = withAuthorization(ctx, AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI})
-
-	// 撤销唯一真相源：C3 user marker。查询失败一律 503，绝不静默放行。
-	if s.revocations == nil {
-		return zero(response.NewAPIError(response.CodeStateUnavailable, "revocation store not configured", nil))
-	}
-	revoked, revokeErr := s.revocations.IsRevoked(ctx, TokenClaims{
-		Subject: rec.UserID, TenantID: rec.TenantID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID, IssuedAt: rec.IssuedAt,
-	})
-	if revokeErr != nil {
-		return zero(response.NewAPIError(response.CodeStateUnavailable,
-			"revocation state unavailable",
-			map[string]any{"reason": revokeErr.Error(), "kind": "refresh_token"}))
-	}
-	if revoked {
-		return zero(fmt.Errorf("%w: revoked", ErrRefreshInvalid))
+	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, credentialgate.Facts{
+		TenantID: rec.TenantID, UserID: rec.UserID, ClientID: rec.ClientID,
+		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
+		CredentialVersion: rec.CredentialVersion, IssuedAt: rec.IssuedAt,
+	}); err != nil {
+		return zero(refreshGateError(err))
 	}
 
 	// 重放检测：used 标记意味着该 token 已被轮换过。按 ADR-0006 只终止

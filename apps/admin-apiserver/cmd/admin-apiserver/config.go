@@ -1,0 +1,72 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
+	"github.com/iam-platform/iam/packages/go/platform/configenv"
+)
+
+// Config is the complete startup contract of admin-apiserver. The process
+// composes infrastructure from it; no module reads these keys directly.
+type Config struct {
+	Addr     string
+	DBDriver string
+	DBDSN    string
+	SeedFile string
+
+	AuthGRPCTarget        string
+	AuthGRPCTLSCertFile   string
+	AuthGRPCTLSKeyFile    string
+	AuthGRPCTLSCAFile     string
+	AuthGRPCTLSServerName string
+	AuthGRPCHealthCheck   bool
+	AuthGRPCHealthTimeout time.Duration
+	Resilience            internalauth.ResilienceConfig
+}
+
+// LoadConfig validates every admin startup input before the database and gRPC
+// client are opened. A malformed value is an error, never a silent default.
+func LoadConfig() (Config, error) {
+	var cfg Config
+	var err error
+	cfg.Addr = configenv.String("ADMIN_ADDR", ":8081")
+	cfg.DBDriver = configenv.String("DB_DRIVER", configenv.DefaultDBDriver)
+	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
+	cfg.SeedFile = os.Getenv("IAM_SEED_FILE")
+
+	cfg.AuthGRPCTarget = configenv.String("AUTH_GRPC_TARGET", configenv.DefaultGRPCTarget)
+	cfg.AuthGRPCTLSCertFile = os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE")
+	cfg.AuthGRPCTLSKeyFile = os.Getenv("ADMIN_AUTH_GRPC_TLS_KEY_FILE")
+	cfg.AuthGRPCTLSCAFile = os.Getenv("ADMIN_AUTH_GRPC_TLS_CA_FILE")
+	cfg.AuthGRPCTLSServerName = os.Getenv("ADMIN_AUTH_GRPC_TLS_SERVER_NAME")
+	cfg.AuthGRPCHealthCheck, err = configenv.Bool("AUTH_GRPC_HEALTH_CHECK", false)
+	if err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
+	cfg.AuthGRPCHealthTimeout, err = configenv.Duration("AUTH_GRPC_HEALTH_TIMEOUT_MS", 1000*time.Millisecond, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
+
+	cfg.Resilience = internalauth.DefaultResilienceConfig()
+	cfg.Resilience.MaxAttempts, err = configenv.PositiveInt("AUTH_GRPC_RETRY_MAX", cfg.Resilience.MaxAttempts)
+	if err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
+	cfg.Resilience.FailureThreshold, err = configenv.PositiveInt("AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD", cfg.Resilience.FailureThreshold)
+	if err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
+	cfg.Resilience.Backoff, err = configenv.Duration("AUTH_GRPC_RETRY_BACKOFF_MS", cfg.Resilience.Backoff, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
+	cfg.Resilience.Cooldown, err = configenv.Duration("AUTH_GRPC_CIRCUIT_COOLDOWN_MS", cfg.Resilience.Cooldown, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
+	return cfg, nil
+}

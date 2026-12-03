@@ -101,7 +101,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	router.SetMFAChallengeLogin(challenges, issuer)
 
 	// 共用同一 sessions 实例的 OIDC Router，用于验证 MFA 成功后可静默认证。
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

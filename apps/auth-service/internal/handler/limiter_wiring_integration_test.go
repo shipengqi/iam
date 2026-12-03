@@ -89,7 +89,7 @@ func TestOIDCRouterLimiterRegisteredBeforeRoutes(t *testing.T) {
 	limiter := ratelimit.New(rdb, map[string]ratelimit.Policy{
 		"token": {Limit: 2, Window: time.Minute},
 	})
-	router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil,
+	router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,
 		"iss", tenantadmission.NewStubAdmission(), limiter)
 
 	for i := 0; i < 2; i++ {

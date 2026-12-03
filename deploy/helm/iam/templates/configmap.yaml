@@ -6,52 +6,54 @@ metadata:
   labels:
     {{- include "iam.labels" . | nindent 4 }}
 data:
-  DEPLOY_MODE: {{ .Values.config.deployMode | quote }}
-  APP_ENV: {{ .Values.config.appEnv | quote }}
-  DB_DRIVER: {{ .Values.config.dbDriver | quote }}
-  REDIS_ADDR: {{ .Values.config.redisAddr | quote }}
-  REDIS_URL: {{ default "" .Values.config.redisURL | quote }}
-  MQ_DRIVER: {{ .Values.config.mqDriver | quote }}
-  RABBITMQ_URL: {{ .Values.config.rabbitmqURL | quote }}
-  KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
-  KAFKA_TLS: {{ .Values.config.kafkaTLS | quote }}
-  KAFKA_SASL_MECHANISM: {{ .Values.config.kafkaSASLMechanism | quote }}
-  AUTH_ADDR: {{ .Values.config.authAddr | quote }}
-  AUTH_GRPC_LISTEN_ADDR: {{ .Values.config.authGRPCListenAddr | quote }}
-  AUTH_GRPC_TARGET: {{ printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote }}
-  AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.authGRPSTLSCertFile | quote }}
-  AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.authGRPSTLSKeyFile | quote }}
-  AUTH_GRPC_TLS_CLIENT_CA_FILE: {{ .Values.config.authGRPSTLSClientCAFile | quote }}
+# BEGIN deploycontract-generated
+  ADMIN_ADDR: {{ .Values.config.adminAddr | quote }}
+  ADMIN_AUTH_GRPC_TLS_CA_FILE: {{ .Values.config.adminAuthGRPSTLSCAFile | quote }}
   ADMIN_AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.adminAuthGRPSTLSCertFile | quote }}
   ADMIN_AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.adminAuthGRPSTLSKeyFile | quote }}
-  ADMIN_AUTH_GRPC_TLS_CA_FILE: {{ .Values.config.adminAuthGRPSTLSCAFile | quote }}
   ADMIN_AUTH_GRPC_TLS_SERVER_NAME: {{ .Values.config.adminAuthGRPCTLServerName | quote }}
+  ADMIN_INSTANCE_ID: {{ .Values.config.adminInstanceID | quote }}
+  APP_ENV: {{ .Values.config.appEnv | quote }}
+  AUTH_ADDR: {{ .Values.config.authAddr | quote }}
+  AUTH_GRPC_CIRCUIT_COOLDOWN_MS: {{ .Values.config.authGRPCCircuitCooldownMS | quote }}
+  AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD: {{ .Values.config.authGRPCCircuitFailureThreshold | quote }}
   AUTH_GRPC_HEALTH_CHECK: {{ .Values.config.authGRPCHealthCheck | quote }}
   AUTH_GRPC_HEALTH_TIMEOUT_MS: {{ .Values.config.authGRPCHealthTimeoutMS | quote }}
-  AUTH_GRPC_RETRY_MAX: {{ .Values.config.authGRPCRetryMax | quote }}
+  AUTH_GRPC_LISTEN_ADDR: {{ .Values.config.authGRPCListenAddr | quote }}
   AUTH_GRPC_RETRY_BACKOFF_MS: {{ .Values.config.authGRPCRetryBackoffMS | quote }}
-  AUTH_GRPC_CIRCUIT_FAILURE_THRESHOLD: {{ .Values.config.authGRPCCircuitFailureThreshold | quote }}
-  AUTH_GRPC_CIRCUIT_COOLDOWN_MS: {{ .Values.config.authGRPCCircuitCooldownMS | quote }}
+  AUTH_GRPC_RETRY_MAX: {{ .Values.config.authGRPCRetryMax | quote }}
+  AUTH_GRPC_TARGET: {{ printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote }}
+  AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.authGRPSTLSCertFile | quote }}
+  AUTH_GRPC_TLS_CLIENT_CA_FILE: {{ .Values.config.authGRPSTLSClientCAFile | quote }}
+  AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.authGRPSTLSKeyFile | quote }}
+  AUTH_ISSUER: {{ .Values.config.authIssuer | quote }}
+  AUTH_REGION: {{ .Values.config.authRegion | quote }}
+  AUTH_RESOURCE_AUDIENCE: {{ .Values.config.resourceAudience | quote }}
+  COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
+  CORS_ALLOWED_ORIGINS: {{ .Values.config.corsAllowedOrigins | quote }}
+  CORS_ALLOW_HEADERS: {{ .Values.config.corsAllowHeaders | quote }}
+  CORS_ALLOW_METHODS: {{ .Values.config.corsAllowMethods | quote }}
+  DB_DRIVER: {{ .Values.config.dbDriver | quote }}
+  DEPLOY_MODE: {{ .Values.config.deployMode | quote }}
+  KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
+  KAFKA_SASL_MECHANISM: {{ .Values.config.kafkaSASLMechanism | quote }}
+  KAFKA_TLS: {{ .Values.config.kafkaTLS | quote }}
+  MQ_DRIVER: {{ .Values.config.mqDriver | quote }}
+  PAGES_BASE_URL: {{ .Values.config.pagesBaseURL | quote }}
   POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}
   POLICY_RECONCILE_SECONDS: {{ .Values.config.policyReconcileSeconds | quote }}
-  AUTH_REGION: {{ .Values.config.authRegion | quote }}
-  ADMIN_INSTANCE_ID: {{ .Values.config.adminInstanceID | quote }}
-  ADMIN_ADDR: {{ .Values.config.adminAddr | quote }}
-  AUTH_ISSUER: {{ .Values.config.authIssuer | quote }}
-  AUTH_RESOURCE_AUDIENCE: {{ .Values.config.resourceAudience | quote }}
+  RABBITMQ_URL: {{ .Values.config.rabbitmqURL | quote }}
   RATE_LIMIT_LOGIN: {{ .Values.config.rateLimitLogin | quote }}
   RATE_LIMIT_TOKEN: {{ .Values.config.rateLimitToken | quote }}
-  COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
-  TRUSTED_PROXIES: {{ .Values.config.trustedProxies | quote }}
-  CORS_ALLOWED_ORIGINS: {{ .Values.config.corsAllowedOrigins | quote }}
-  CORS_ALLOW_METHODS: {{ .Values.config.corsAllowMethods | quote }}
-  CORS_ALLOW_HEADERS: {{ .Values.config.corsAllowHeaders | quote }}
-  PAGES_BASE_URL: {{ .Values.config.pagesBaseURL | quote }}
-  WEBAUTHN_RP_ID: {{ .Values.config.webauthnRPID | quote }}
-  WEBAUTHN_RP_ORIGINS: {{ .Values.config.webauthnRPOrigins | quote }}
+  REDIS_ADDR: {{ .Values.config.redisAddr | quote }}
+  REDIS_URL: {{ default "" .Values.config.redisURL | quote }}
+  SMTP_FROM: {{ .Values.config.smtpFrom | quote }}
   SMTP_HOST: {{ .Values.config.smtpHost | quote }}
   SMTP_PORT: {{ .Values.config.smtpPort | quote }}
-  SMTP_FROM: {{ .Values.config.smtpFrom | quote }}
   SMTP_TLS: {{ .Values.config.smtpTLS | quote }}
+  TRUSTED_PROXIES: {{ .Values.config.trustedProxies | quote }}
+  WEBAUTHN_RP_ID: {{ .Values.config.webauthnRPID | quote }}
+  WEBAUTHN_RP_ORIGINS: {{ .Values.config.webauthnRPOrigins | quote }}
   WEBHOOK_ATTEMPTS: {{ .Values.config.webhookAttempts | quote }}
   WEBHOOK_BACKOFF_MS: {{ .Values.config.webhookBackoffMS | quote }}
+# END deploycontract-generated

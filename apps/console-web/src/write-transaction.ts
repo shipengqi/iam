@@ -3,6 +3,7 @@
 // 交给两个 WritePort adapter——live 用 HttpWritePort，demo / local-gap 用 LocalWritePort。
 // 通知、失效、返回值与机器码在此统一产出，adapter 不得各自决定。
 
+import { INTENTS } from "./admin-contract.generated.ts";
 import type {
   AdminWriteModule,
   HttpWritePort,
@@ -44,10 +45,14 @@ export interface AdminWriteDeps {
 
 export function createAdminWriteModule({ mode, effects, http, local }: AdminWriteDeps): AdminWriteModule {
   async function execute(spec: WriteSpec): Promise<WriteResult> {
-    // live 只属于「有后端端点」的意图；local-only 在已连接时仍是 local-gap。
-    const currentMode: WriteMode = mode.connected() ? (spec.localOnly ? "local-gap" : "live") : "demo";
+    // 生成契约是 localOnly 的真相源：即使 spec 被手工构造为 false，
+    // 契约里的 local-only 意图也绝不路由到 HTTP 端口；spec 标志仍可让
+    // 调用方把 live 意图降级为 local-gap（现有 fixture 依赖此行为）。
+    const localOnly: boolean = INTENTS[spec.intent].localOnly || spec.localOnly;
+    const currentMode: WriteMode = mode.connected() ? (localOnly ? "local-gap" : "live") : "demo";
     const successCode = `${spec.intent}.${currentMode === "live" ? "OK" : currentMode === "local-gap" ? "LOCAL_GAP" : "DEMO_OK"}`;
     try {
+      // localOnly 意图由生成判别式拦在 local-gap，HTTP 端口无需 default:throw。
       if (currentMode === "live") {
         // HttpWritePort 是唯一调用服务端的地方；返回值与机器码必须原样保留。
         const value = await http.perform(spec);

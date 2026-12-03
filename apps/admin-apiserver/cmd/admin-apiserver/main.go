@@ -25,11 +25,13 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	addr := env("ADMIN_ADDR", ":8081")
-	dbDriver := env("DB_DRIVER", "postgres")
-	dbDSN := env("DB_DSN", "postgres://iam:iam_dev@localhost:5432/iam?sslmode=disable")
+	cfg, err := LoadConfig()
+	if err != nil {
+		logger.Error("invalid admin configuration", "error", err)
+		os.Exit(1)
+	}
 
-	gdb, err := db.Open(dbDriver, dbDSN)
+	gdb, err := db.Open(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
 		logger.Error("open database failed", "error", err)
 		os.Exit(1)
@@ -45,18 +47,18 @@ func main() {
 
 	// 启动期种子（可选）：设置 IAM_SEED_FILE 时幂等创建 superadmin / 租户 / 角色等。
 	// 失败即退出，绝不带着半成品种子继续服务；未设置时行为完全不变。
-	if seedPath := os.Getenv("IAM_SEED_FILE"); seedPath != "" {
-		seedFile, err := seed.LoadFromFile(seedPath)
+	if cfg.SeedFile != "" {
+		seedFile, err := seed.LoadFromFile(cfg.SeedFile)
 		if err != nil {
-			logger.Error("load seed file failed", "path", seedPath, "error", err)
+			logger.Error("load seed file failed", "path", cfg.SeedFile, "error", err)
 			os.Exit(1)
 		}
 		result, err := seed.Apply(context.Background(), store, seedFile)
 		if err != nil {
-			logger.Error("apply seed failed", "path", seedPath, "error", err)
+			logger.Error("apply seed failed", "path", cfg.SeedFile, "error", err)
 			os.Exit(1)
 		}
-		logger.Info("seed applied", "path", seedPath, "tenants", result.Tenants,
+		logger.Info("seed applied", "path", cfg.SeedFile, "tenants", result.Tenants,
 			"orgs", result.Orgs, "roles", result.Roles, "users", result.Users,
 			"permissions", result.Permissions, "bindings", result.RoleBindings,
 			"role_permissions", result.RolePermissions)
@@ -64,31 +66,31 @@ func main() {
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
 	// TLS 未配置时保持内网明文；配置了 CA/证书后自动启用 TLS/mTLS。
-	authAddr := authGRPCTarget()
+	authAddr := cfg.AuthGRPCTarget
 	creds, err := internalauth.ClientCredentials(
-		os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_KEY_FILE"),
-		os.Getenv("ADMIN_AUTH_GRPC_TLS_CA_FILE"), os.Getenv("ADMIN_AUTH_GRPC_TLS_SERVER_NAME"))
+		cfg.AuthGRPCTLSCertFile, cfg.AuthGRPCTLSKeyFile,
+		cfg.AuthGRPCTLSCAFile, cfg.AuthGRPCTLSServerName)
 	if err != nil {
 		logger.Error("configure grpc credentials failed", "error", err)
 		os.Exit(1)
 	}
-	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(creds))
+	authConn, err := grpc.NewClient(authAddr,
+		grpc.WithTransportCredentials(creds),
+		grpc.WithChainUnaryInterceptor(internalauth.NewResilientInterceptor(cfg.Resilience)))
 	if err != nil {
 		logger.Error("connect auth-service failed", "error", err, "addr", authAddr)
 		os.Exit(1)
 	}
 	defer authConn.Close()
-	if os.Getenv("AUTH_GRPC_HEALTH_CHECK") == "true" {
-		timeout := time.Duration(internalauth.EnvInt("AUTH_GRPC_HEALTH_TIMEOUT_MS", 1000)) * time.Millisecond
-		healthCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	if cfg.AuthGRPCHealthCheck {
+		healthCtx, cancel := context.WithTimeout(context.Background(), cfg.AuthGRPCHealthTimeout)
 		if err := internalauth.CheckHealth(healthCtx, authConn, "iam.auth.v1.AuthService"); err != nil {
 			logger.Warn("auth-service health check failed", "error", err)
 		}
 		cancel()
 	}
-	// 重试只针对传输类瞬时错误；熔断打开后快速失败，由 middleware 映射为 AUTH_UNAVAILABLE。
-	authClient := internalauth.NewResilientClient(
-		authpb.NewAuthServiceClient(authConn), internalauth.ResilienceConfigFromEnv())
+	// 重试/熔断由连接级 interceptor 统一承担；调用方只持有它实际用到的 3 个 RPC。
+	authClient := authpb.NewAuthServiceClient(authConn)
 
 	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
 	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient})
@@ -98,7 +100,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:              addr,
+		Addr:              cfg.Addr,
 		Handler:           app.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -107,7 +109,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("admin-apiserver started", "version", version, "addr", addr, "auth_grpc", authAddr, "db_driver", dbDriver)
+		logger.Info("admin-apiserver started", "version", version, "addr", cfg.Addr, "auth_grpc", authAddr, "db_driver", cfg.DBDriver)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server failed", "error", err)
 			os.Exit(1)
@@ -125,16 +127,4 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("admin-apiserver stopped")
-}
-
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
-// authGRPCTarget 是 admin 拨号访问 auth-service 的目标地址，与 auth 的监听地址分离。
-func authGRPCTarget() string {
-	return env("AUTH_GRPC_TARGET", "localhost:18090")
 }

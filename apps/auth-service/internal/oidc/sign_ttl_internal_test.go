@@ -12,7 +12,7 @@ import (
 // 只改 idTTL 时 id_token 的 exp-iat 必须随之变化，而 ExpiresIn 仍反映 access TTL。
 // 该用例放在包内，直接改写未导出的 TTL 字段，无需为测试扩公开 API。
 func TestSignTokensUsesIndependentIDTTL(t *testing.T) {
-	km := NewKeyManager("https://auth.example.com")
+	km := NewKeyManager("https://auth.example.com", NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,7 @@ import (
 )
 
 func TestGenerateKeyAndJWKS(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	kid, err := km.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestGenerateKeyAndJWKS(t *testing.T) {
 }
 
 func TestSignAndVerify(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 
 	token, err := km.Sign(oidc.TokenClaims{
@@ -101,7 +101,7 @@ func TestSignAndVerify(t *testing.T) {
 }
 
 func TestKeyRotationKeepsOldKeys(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	kid1, _ := km.GenerateKey()
 	kid2, _ := km.GenerateKey()
 	if kid1 == kid2 {
@@ -122,7 +122,7 @@ func TestKeyRotationKeepsOldKeys(t *testing.T) {
 }
 
 func TestSignWithoutKeyFails(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.Sign(oidc.TokenClaims{}, time.Minute); err == nil {
 		t.Fatal("sign without key should fail")
 	}

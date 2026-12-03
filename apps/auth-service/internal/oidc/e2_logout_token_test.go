@@ -9,7 +9,7 @@ import (
 )
 
 func TestE2LogoutTokenSignAndVerify(t *testing.T) {
-	keys := oidc.NewKeyManager("https://auth.example.com")
+	keys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := keys.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

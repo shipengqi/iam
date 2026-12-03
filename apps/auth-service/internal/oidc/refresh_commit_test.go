@@ -12,15 +12,19 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-func commitTestStore(t *testing.T) (*RedisRefreshStore, string) {
+func commitTestStore(t *testing.T) (*RedisRefreshStore, string, *MemoryRevocationStore) {
 	t.Helper()
-	store := NewMemoryRefreshStore()
+	revocations := NewMemoryRevocationStore()
+	revocation := platformcred.New(memoryRevocationSink{store: revocations}, nil, DefaultRevocationTTL)
+	one := onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts)
+	store := &RedisRefreshStore{cred: one, revocation: revocation, gate: NewTestGate(nil, nil, revocations, "")}
+	store.commit = newMemoryCommitBackendWithWriter(one)
 	token := "refresh-" + t.Name()
 	ctx := context.Background()
 	if err := store.Save(ctx, token, "u1", "t1", "app1", "sess-1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	return store, token
+	return store, token, revocations
 }
 
 func commitPrepare(calls *int) func(string, RefreshFacts) (*TokenResponse, time.Time, error) {
@@ -33,7 +37,7 @@ func commitPrepare(calls *int) func(string, RefreshFacts) (*TokenResponse, time.
 
 func TestC3PrepareFailureDoesNotConsumeRefreshToken(t *testing.T) {
 	ctx := context.Background()
-	store, token := commitTestStore(t)
+	store, token, _ := commitTestStore(t)
 	calls := 0
 	_, err := store.Commit(ctx, token, "app1", "req-1", "fp-1",
 		func(string, RefreshFacts) (*TokenResponse, time.Time, error) {
@@ -55,7 +59,7 @@ func TestC3PrepareFailureDoesNotConsumeRefreshToken(t *testing.T) {
 
 func TestC3SameRequestRecoversSameResult(t *testing.T) {
 	ctx := context.Background()
-	store, token := commitTestStore(t)
+	store, token, _ := commitTestStore(t)
 	calls := 0
 	first, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if err != nil {
@@ -82,7 +86,7 @@ func TestC3SameRequestRecoversSameResult(t *testing.T) {
 
 func TestC3RecoveryRechecksCurrentValidity(t *testing.T) {
 	ctx := context.Background()
-	store, token := commitTestStore(t)
+	store, token, _ := commitTestStore(t)
 	calls := 0
 	if _, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls)); err != nil {
 		t.Fatal(err)
@@ -100,7 +104,7 @@ func TestC3RecoveryRechecksCurrentValidity(t *testing.T) {
 
 func TestC3DifferentRequestConcurrentIsConflict(t *testing.T) {
 	ctx := context.Background()
-	store, token := commitTestStore(t)
+	store, token, _ := commitTestStore(t)
 	oldDigest := onetime.Digest(token)
 	if _, _, err := store.commit.Begin(ctx, refreshInflightKey(oldDigest), "other-request", ResultRecoveryWindow); err != nil {
 		t.Fatal(err)
@@ -117,7 +121,7 @@ func TestC3DifferentRequestConcurrentIsConflict(t *testing.T) {
 
 func TestC3ResultWindowExpiryIsExplicit(t *testing.T) {
 	ctx := context.Background()
-	store, token := commitTestStore(t)
+	store, token, _ := commitTestStore(t)
 	calls := 0
 	if _, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls)); err != nil {
 		t.Fatal(err)
@@ -149,7 +153,7 @@ func TestC3ResultWindowExpiryIsExplicit(t *testing.T) {
 
 func TestC3SameIDDifferentParametersCannotShareResult(t *testing.T) {
 	ctx := context.Background()
-	store, token := commitTestStore(t)
+	store, token, revocations := commitTestStore(t)
 	calls := 0
 	first, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if err != nil {
@@ -163,7 +167,7 @@ func TestC3SameIDDifferentParametersCannotShareResult(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("no second signing allowed, calls = %d", calls)
 	}
-	revoked, err := store.revocations.IsRevoked(ctx, TokenClaims{TenantID: "t1", FamilyID: token})
+	revoked, err := revocations.IsRevoked(ctx, TokenClaims{TenantID: "t1", FamilyID: token})
 	if err != nil || !revoked {
 		t.Fatalf("confirmed replay must revoke family, revoked=%v err=%v", revoked, err)
 	}

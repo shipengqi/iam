@@ -41,7 +41,7 @@ func newSubjectFixture(t *testing.T) (*handler.SubjectResolver, *sso.MemoryStore
 	if err != nil {
 		t.Fatal(err)
 	}
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestSubjectSessionOrBearerRejectsForgedUserHeader(t *testing.T) {
 }
 
 func TestSubjectSessionOrBearerRejectsTenantMismatch(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 	token, _ := km.Sign(oidc.TokenClaims{Audience: oidc.UserinfoAudience,
 		Subject: "u1", TenantID: "t_other", IssuedAt: time.Now().Unix(),
@@ -180,7 +180,7 @@ func TestSubjectRevocationUnavailableFailsClosed(t *testing.T) {
 // TestSubjectInvalidBearerStillTreatedAsNoBearer 守「其余错误语义不变」：
 // 验签失败（非撤销故障）仍按「没有 Bearer」处理，不能一并升级成 503。
 func TestSubjectInvalidBearerStillTreatedAsNoBearer(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

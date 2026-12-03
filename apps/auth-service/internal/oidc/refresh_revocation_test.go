@@ -24,7 +24,7 @@ func (s sinkForTest) RevokeUser(ctx context.Context, scope platformcred.Scope, t
 }
 
 func (sinkForTest) DeleteUserSessions(context.Context, platformcred.Scope) error { return nil }
-func (sinkForTest) DeleteSession(context.Context, platformcred.Scope) error       { return nil }
+func (sinkForTest) DeleteSession(context.Context, platformcred.Scope) error      { return nil }
 
 func (s sinkForTest) RevokeFamily(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {
 	return s.store.RevokeFamily(ctx, scope.TenantID, scope.FamilyID, ttl)
@@ -157,7 +157,7 @@ func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
 // TestFlowRefreshPreserves503 保证 503 在 Flow 层不被 %w 包装降级成 500。
 func TestFlowRefreshPreserves503(t *testing.T) {
 	ctx := context.Background()
-	km := oidc.NewKeyManager("issuer")
+	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

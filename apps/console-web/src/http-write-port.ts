@@ -113,9 +113,7 @@ export function createHttpWritePort(
           return api.updateApp(spec.params.id, { status: clientStatusToWire(spec.params.status) });
         case "APP_DELETE":
           return api.deleteApp(spec.params.id);
-        default:
-          // localOnly 的意图永远不会走到这里；显式失败而不是静默假装成功。
-          throw new Error(`${spec.intent} 没有 HTTP 端点`);
+        // localOnly 意图由生成契约在 write-transaction 拦下，HTTP adapter 不再枚举它们。
       }
     },
   };

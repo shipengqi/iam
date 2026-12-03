@@ -29,7 +29,7 @@ func (f *fakeIntrospector) Authorize(_ context.Context, req *authpb.AuthorizeReq
 
 func newIntrospectRouter(i handler.Introspector) *handler.OIDCRouter {
 	gin.SetMode(gin.TestMode)
-	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil, "iss",
+	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil, "iss",
 		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
 	r.SetIntrospector(i)
 	return r
@@ -99,7 +99,7 @@ func TestIntrospectPolicyDenyIs200(t *testing.T) {
 // TestIntrospectFailsClosedWithoutDecider 未注入决策器时 503，不降级放行。
 func TestIntrospectFailsClosedWithoutDecider(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil, "iss",
+	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil, "iss",
 		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
 	w := introspectReq(r, `{"token":"jwt","resource":"/r","action":"get"}`)
 	if w.Code != http.StatusServiceUnavailable {
@@ -116,7 +116,7 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 	server.SetPolicyChecker(&introspectPolicy{allow: true, roles: []string{"viewer"}})
 
 	gin.SetMode(gin.TestMode)
-	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil, "iss",
+	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil, "iss",
 		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
 	r.SetIntrospector(server)
 

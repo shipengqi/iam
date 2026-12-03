@@ -32,7 +32,7 @@ func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 	memoized := tenantadmission.NewRequestMemoized(adm)
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, memoized)
 
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 	clients := &memClients{clients: map[string]*handler.Client{

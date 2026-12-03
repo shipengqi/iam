@@ -8,6 +8,14 @@ evidence=${2:?evidence directory}
 mkdir -p "$evidence"
 database=iam_b3_migration
 root=$(cd "$(dirname "$0")/.." && pwd)
+export database
+# Ordering, idempotency and recovery are owned by platform/migrate.
+migration_bin="${MIGCONTRACT_BIN:-migcontract}"
+command -v "$migration_bin" >/dev/null 2>&1 || { echo 'migcontract required (set MIGCONTRACT_BIN)' >&2; exit 2; }
+migration_exec='docker exec -i iam-dev-postgres-1 psql -U iam -d "$database" -v ON_ERROR_STOP=1 -At'
+if [[ "$driver" = mysql ]];then
+ migration_exec="docker exec -i iam-dev-mysql-1 sh -c 'MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\" exec mysql -uroot --batch --raw --skip-column-names \"\$1\"' sh \"\$database\""
+fi
 sql(){
  if [[ "$driver" = postgres ]];then docker exec -i iam-dev-postgres-1 psql -U iam -d "$database" -v ON_ERROR_STOP=1 -At
  else docker exec -i iam-dev-mysql-1 sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --batch --raw --skip-column-names "$1"' sh "$database";fi
@@ -18,15 +26,10 @@ reset_database(){
  else docker exec iam-dev-mysql-1 sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -e "DROP DATABASE IF EXISTS iam_b3_migration; CREATE DATABASE iam_b3_migration CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"';fi
 }
 apply(){
- local mode=$1 file version
- for file in "$root/migrations/$driver/"*.up.sql;do
-  version=$(basename "$file" .up.sql)
-  [[ "$mode" != baseline || "${version:0:6}" < 000018 ]] || continue
-  if [[ "$(query "SELECT count(*) FROM schema_migrations WHERE version='$version';")" = 1 ]];then printf 'skip %s\n' "$version";continue;fi
-  printf 'apply %s\n' "$version"
-  if [[ "$driver" = postgres ]];then { printf 'BEGIN;\n';cat "$file";printf "\nINSERT INTO schema_migrations(version) VALUES ('%s'); COMMIT;\n" "$version"; } | sql || return $?
-  else sql < "$file" || return $?;query "INSERT INTO schema_migrations(version) VALUES ('$version');" || return $?;fi
- done
+ local mode=$1 max=0
+ # Baseline stops before 000018; "all" has no upper bound.
+ [[ "$mode" != baseline ]] || max=17
+ "$migration_bin" run --root "$root/migrations" --dialect "$driver" --max "$max" --exec "$migration_exec"
 }
 baseline(){ reset_database;query 'CREATE TABLE schema_migrations(version VARCHAR(100) PRIMARY KEY);';apply baseline;}
 assert_value(){ local actual;actual=$(query "$2");[[ "$actual" = "$3" ]] || { printf 'FAIL %s: %s expected %s\n' "$1" "$actual" "$3";exit 1; };printf 'PASS %s\n' "$1"; }

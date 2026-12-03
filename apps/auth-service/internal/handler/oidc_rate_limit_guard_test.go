@@ -26,7 +26,7 @@ func TestRouterConstructorsRequireLimiter(t *testing.T) {
 				t.Fatal("NewOIDCRouter must panic when limiter is nil")
 			}
 		}()
-		_ = handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil,
+		_ = handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,
 			"iss", tenantadmission.NewStubAdmission(), nil)
 	})
 }
@@ -39,7 +39,7 @@ func TestRoutersAcceptInjectedLimiter(t *testing.T) {
 	if router := handler.NewRouter(nil, nil, nil, limiter); router == nil {
 		t.Fatal("auth router not constructed")
 	}
-	if router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss"), nil, nil,
+	if router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,
 		"iss", tenantadmission.NewStubAdmission(), limiter); router == nil {
 		t.Fatal("oidc router not constructed")
 	}

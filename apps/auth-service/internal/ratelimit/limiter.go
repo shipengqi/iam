@@ -5,8 +5,6 @@ package ratelimit
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -97,14 +95,4 @@ func (l *Limiter) Middleware(scope string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
-}
-
-// EnvInt 从环境变量读取限流阈值（未设置/非法时返回默认值）。
-func EnvInt(key string, fallback int) int {
-	if raw := os.Getenv(key); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			return v
-		}
-	}
-	return fallback
 }

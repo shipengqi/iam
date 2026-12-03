@@ -1,10 +1,10 @@
-// 31 个管理端写 action 的路由全覆盖：此前只有 3 个 action（ORG_CREATE /
-// ROLE_CREATE / SCIM_TOKEN_CREATE）有断言，其余 28 个的 intent 拼错或
-// localOnly 标反都不会被发现。这里逐个调用全部 action，断言产出的 spec
-// intent 正确，且按 ACTION_META.localOnly 路由到 HttpWritePort / LocalWritePort。
+// 管理端写 action 的路由全覆盖：逐个调用全部 action，断言产出的 spec intent
+// 与生成的 INTENTS 一致，并按生成契约的 localOnly 路由到对应 port。
+// 期望集合从 INTENTS 派生，不再手工维护 31/32 的计数。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { INTENTS } from "./admin-contract.generated.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import { createAdminActions } from "./write-actions.ts";
 import { ACTION_META } from "./write-actions.ts";
@@ -17,7 +17,7 @@ import type { WriteIntent } from "./write-ports.ts";
 
 type Invoke = (actions: AdminWriteActions) => void;
 
-/** 每个 action 的调用方式 + 期望 intent。共 31 条，与 AdminWriteActions 一一对应。 */
+/** 每个 action 的调用方式 + 期望 intent；覆盖集合由生成的 INTENTS 校验。 */
 const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke: Invoke }> = [
   { name: "addOrg", intent: "ORG_CREATE", invoke: (a) => a.addOrg({ name: "n", code: "c" }) },
   { name: "removeOrg", intent: "ORG_DELETE", invoke: (a) => a.removeOrg("o1") },
@@ -53,9 +53,10 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "exportAudit", intent: "AUDIT_EXPORT", invoke: (a) => a.exportAudit() },
 ];
 
-test("TestAllActionsRouteToCorrectPort: 31 个 action 的 intent 与 localOnly 路由全覆盖", async () => {
-  assert.equal(CASES.length, 32, "必须与 32 个写 action 一一对应");
-  assert.equal(Object.keys(ACTION_META).length, 32, "ACTION_META 必须覆盖全部 intent");
+test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly 路由全覆盖", async () => {
+  const declared = Object.keys(INTENTS).sort();
+  assert.deepEqual(CASES.map((tc) => tc.intent).sort(), declared, "CASES 必须覆盖生成的每个写意图");
+  assert.deepEqual(Object.keys(ACTION_META).sort(), declared, "ACTION_META 必须覆盖生成的每个写意图");
 
   for (const tc of CASES) {
     const effects = createMemoryEffects(true);
@@ -67,11 +68,11 @@ test("TestAllActionsRouteToCorrectPort: 31 个 action 的 intent 与 localOnly �
     tc.invoke(actions);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    const meta = ACTION_META[tc.intent];
-    const expected = meta.localOnly ? local.intents : http.intents;
-    const unexpected = meta.localOnly ? http.intents : local.intents;
+    const localOnly = INTENTS[tc.intent].localOnly;
+    const expected = localOnly ? local.intents : http.intents;
+    const unexpected = localOnly ? http.intents : local.intents;
 
-    assert.deepEqual(expected, [tc.intent], `${tc.name}: 应路由到 ${meta.localOnly ? "local" : "http"} 且 intent=${tc.intent}`);
-    assert.deepEqual(unexpected, [], `${tc.name}: 不应触达 ${meta.localOnly ? "http" : "local"} 端口`);
+    assert.deepEqual(expected, [tc.intent], `${tc.name}: 应路由到 ${localOnly ? "local" : "http"} 且 intent=${tc.intent}`);
+    assert.deepEqual(unexpected, [], `${tc.name}: 不应触达 ${localOnly ? "http" : "local"} 端口`);
   }
 });

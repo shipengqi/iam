@@ -144,8 +144,8 @@ func (s *RedisRevocationStore) IsRevoked(ctx context.Context, claims TokenClaims
 
 // MemoryRevocationStore 进程内实现，供单测与本地开发使用。
 type MemoryRevocationStore struct {
-	mu       sync.RWMutex
-	revoked  map[string]time.Time
+	mu      sync.RWMutex
+	revoked map[string]time.Time
 }
 
 func NewMemoryRevocationStore() *MemoryRevocationStore {

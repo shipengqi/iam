@@ -103,6 +103,18 @@ PAGES_CLIENT_ID="${IAM_ECS_PAGES_CLIENT_ID:-pages-web}"
 CONSOLE_CLIENT_ID="${IAM_ECS_CONSOLE_CLIENT_ID:-console}"
 MIGRATE="${IAM_ECS_MIGRATE:-1}"
 
+# One URL helper for the local CLI output and the values passed to the remote
+# shell; the remote heredoc intentionally does not redefine it.
+external_url() {
+  if [ "$HTTPS_PORT" = "443" ]; then
+    echo "https://$1"
+  else
+    echo "https://$1:$HTTPS_PORT"
+  fi
+}
+PAGES_URL="$(external_url "$PAGES_HOST")"
+CONSOLE_URL="$(external_url "$CONSOLE_HOST")"
+
 echo "[1/3] syncing source to $SSH_ALIAS:$REMOTE_REPO"
 # ECS 未安装 rsync；用 tar 流同步，避免依赖额外软件包。
 COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
@@ -141,6 +153,8 @@ ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
   IAM_ECS_PAGES_CLIENT_ID='$PAGES_CLIENT_ID' \
   IAM_ECS_CONSOLE_CLIENT_ID='$CONSOLE_CLIENT_ID' \
   IAM_ECS_MIGRATE='$MIGRATE' \
+  IAM_ECS_PAGES_URL='$PAGES_URL' \
+  IAM_ECS_CONSOLE_URL='$CONSOLE_URL' \
   bash -s" <<'REMOTE'
 set -euo pipefail
 umask 077
@@ -163,16 +177,9 @@ CONSOLE_CLIENT_ID="$IAM_ECS_CONSOLE_CLIENT_ID"
 MIGRATE="$IAM_ECS_MIGRATE"
 PARTIAL="$IAM_ECS_PARTIAL"
 SERVICES_CSV="$IAM_ECS_SERVICES_CSV"
-
-external_url() {
-  if [ "$HTTPS_PORT" = "443" ]; then
-    echo "https://$1"
-  else
-    echo "https://$1:$HTTPS_PORT"
-  fi
-}
-PAGES_URL="$(external_url "$PAGES_HOST")"
-CONSOLE_URL="$(external_url "$CONSOLE_HOST")"
+# Computed locally by external_url() and passed over SSH; no second definition.
+PAGES_URL="$IAM_ECS_PAGES_URL"
+CONSOLE_URL="$IAM_ECS_CONSOLE_URL"
 
 # 部分发布不重写配置、不登记 OAuth 客户端、不执行迁移。
 if [ "$PARTIAL" != "1" ]; then
@@ -180,8 +187,10 @@ mkdir -p "$REMOTE_DEPLOY/certs"
 
 # 容器内通过可配置的基础设施容器名访问已有服务；凭据沿用远端 0600 配置。
 tmp_env="$(mktemp)"
-grep -v -E '^(AUTH_ADDR|ADMIN_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|PAGES_BASE_URL|CORS_ALLOWED_ORIGINS|COOKIE_SECURE|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS|IAM_SEED_FILE|REDIS_ADDR|REDIS_URL)=' \
+# BEGIN deploycontract-generated blacklist
+grep -v -E '^(ADMIN_ADDR|AUTH_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|COOKIE_SECURE|CORS_ALLOWED_ORIGINS|IAM_SEED_FILE|PAGES_BASE_URL|REDIS_ADDR|REDIS_URL|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS)=' \
   "$CONFIG_ROOT/runtime.env" > "$tmp_env"
+# END deploycontract-generated blacklist
 sed -i \
   -e "s#127\.0\.0\.1:5432#$DB_HOST:5432#g" \
   -e "s#localhost:5432#$DB_HOST:5432#g" \
@@ -191,36 +200,40 @@ sed -i \
   -e "s#localhost:5672#$RABBITMQ_HOST:5672#g" \
   "$tmp_env"
 cat >> "$tmp_env" <<EOF
-AUTH_ADDR=:8080
+# BEGIN deploycontract-generated runtime.env
 ADMIN_ADDR=:8081
-REDIS_ADDR=$REDIS_HOST:6379
+AUTH_ADDR=:8080
 AUTH_GRPC_LISTEN_ADDR=:18090
 AUTH_GRPC_TARGET=auth-service:18090
 AUTH_ISSUER=$PAGES_URL
-PAGES_BASE_URL=$PAGES_URL
-CORS_ALLOWED_ORIGINS=$PAGES_URL,$CONSOLE_URL
 COOKIE_SECURE=true
+CORS_ALLOWED_ORIGINS=$PAGES_URL,$CONSOLE_URL
+IAM_SEED_FILE=/etc/iam/seed.dev.json
+PAGES_BASE_URL=$PAGES_URL
+REDIS_ADDR=$REDIS_HOST:6379
 TRUSTED_PROXIES=
 WEBAUTHN_RP_ID=$PAGES_HOST
 WEBAUTHN_RP_ORIGINS=$PAGES_URL
-IAM_SEED_FILE=/etc/iam/seed.dev.json
+# END deploycontract-generated runtime.env
 EOF
 install -m 600 "$tmp_env" "$REMOTE_DEPLOY/runtime.env"
 rm -f "$tmp_env"
 
 # 静态前端的运行配置与镜像解耦；换域名只改这个文件并重启容器。
 cat > "$REMOTE_DEPLOY/frontend.env" <<EOF
-AUTH_UPSTREAM=http://auth-service:8080
+# BEGIN deploycontract-generated frontend.env
 ADMIN_UPSTREAM=http://admin-apiserver:8081
-EXTERNAL_SCHEME=https
-PAGES_TENANT_ID=$TENANT
-PAGES_ISSUER=$PAGES_URL
-PAGES_CLIENT_ID=$PAGES_CLIENT_ID
-CONSOLE_LOGIN_BASE=$PAGES_URL
-CONSOLE_AUTH_BASE=$PAGES_URL
+AUTH_UPSTREAM=http://auth-service:8080
 CONSOLE_ADMIN_BASE=
-CONSOLE_TENANT=$TENANT
+CONSOLE_AUTH_BASE=$PAGES_URL
 CONSOLE_CLIENT_ID=$CONSOLE_CLIENT_ID
+CONSOLE_LOGIN_BASE=$PAGES_URL
+CONSOLE_TENANT=$TENANT
+EXTERNAL_SCHEME=https
+PAGES_CLIENT_ID=$PAGES_CLIENT_ID
+PAGES_ISSUER=$PAGES_URL
+PAGES_TENANT_ID=$TENANT
+# END deploycontract-generated frontend.env
 EOF
 chmod 600 "$REMOTE_DEPLOY/frontend.env"
 
@@ -257,25 +270,20 @@ chmod 644 "$REMOTE_DEPLOY/certs/cert.pem"
 
 # 幂等登记测试环境回调；不改动其他客户端。
 docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 -U iam -d iam <<SQL
+-- BEGIN deploycontract-generated registration
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
 VALUES ('$TENANT-pages-web', '$TENANT', '$PAGES_CLIENT_ID', 'IAM 测试登录页',
         '["$PAGES_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
         '["openid","profile"]', '["iam-userinfo"]', '["$PAGES_URL/"]')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
-  name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types,
-  client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method,
-  scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences,
-  post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
-
+  name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
 VALUES ('$TENANT-console', '$TENANT', '$CONSOLE_CLIENT_ID', 'IAM 管理控制台',
         '["$CONSOLE_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
         '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["$CONSOLE_URL/"]')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
-  redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types,
-  client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method,
-  scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences,
-  post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
+  redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
+-- END deploycontract-generated registration
 SQL
 
 if [ "$MIGRATE" = "1" ]; then
@@ -312,18 +320,10 @@ for host in "$PAGES_HOST" "$CONSOLE_HOST"; do
 done
 REMOTE
 
-url() {
-  if [ "$HTTPS_PORT" = "443" ]; then
-    echo "https://$1"
-  else
-    echo "https://$1:$HTTPS_PORT"
-  fi
-}
-
 echo
 echo "Config:      $CONFIG_FILE"
-echo "Pages/Login: $(url "$PAGES_HOST")/"
-echo "Console:     $(url "$CONSOLE_HOST")/"
-echo "Discovery:   $(url "$PAGES_HOST")/.well-known/openid-configuration"
+echo "Pages/Login: $PAGES_URL/"
+echo "Console:     $CONSOLE_URL/"
+echo "Discovery:   $PAGES_URL/.well-known/openid-configuration"
 echo
 echo "Note: cert is self-signed; browser will show a warning. ECS security group must allow TCP $HTTPS_PORT."

@@ -31,7 +31,7 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 		t.Fatal("B1 Redis is unavailable")
 	}
 	checker := credentialstate.New(db.New(gdb))
-	crypto := NewKeyManager("https://b1.example")
+	crypto := NewKeyManager("https://b1.example", NewTestGate(nil, nil, nil, ""))
 	kid, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -40,18 +40,18 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := NewVersionedKeyManager("https://b1.example", checker)
-	if err := keys.ImportKeys([]KeyRecord{key}); err != nil {
-		t.Fatal(err)
-	}
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	codes := NewCodeStore(one)
 	revocations := NewMemoryRevocationStore()
-	refresh := NewVersionedRefreshStore(one, nil, revocations, checker)
-	flow := NewFlow(codes, refresh, keys, tenantadmission.NewStubAdmission())
 	clients := b1Clients{client: &Client{TenantID: tid, ClientID: "b1-client", Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none", RedirectURIs: []string{"https://rp.example/cb"}, GrantTypes: []string{"authorization_code", "refresh_token"}, Scopes: []string{"openid", "profile"}, ResourceAudiences: []string{UserinfoAudience}}}
+	gate := NewGate(checker, clients, revocations, UserinfoAudience)
+	keys := NewKeyManager("https://b1.example", gate, UserinfoAudience)
+	if err := keys.ImportKeys([]KeyRecord{key}); err != nil {
+		t.Fatal(err)
+	}
+	refresh := NewVersionedRefreshStore(one, nil, gate)
+	flow := NewFlow(codes, refresh, keys, tenantadmission.NewStubAdmission())
 	flow.SetClientReader(clients)
-	keys.SetAccessPolicy(UserinfoAudience, clients)
 	ctx = WithClientAuthentication(ctx, tid, "b1-client", "none", "")
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), checker)
 	cleanup := []string{}

@@ -7,17 +7,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/redis/go-redis/v9"
 )
 
 func newSigningKeys(t *testing.T, store oidc.RevocationStore) *oidc.KeyManager {
 	t.Helper()
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, store, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	km.SetRevocationStore(store)
 	return km
 }
 
@@ -89,12 +89,12 @@ func TestScopedRevocationMarkers(t *testing.T) {
 	if _, err := km.VerifyToken(ctx, old); !errors.Is(err, oidc.ErrTokenRevoked) {
 		t.Fatalf("revoked session token err = %v", err)
 	}
-	// 同一被退出会话签发的后续 token 也必须失效，不再用秒级 iat 猜新旧。
-	freshSameSession, _ := km.Sign(oidc.TokenClaims{
+	// 同一被退出会话不得再签发新 token：门禁在签发入口就关闭该上下文，
+	// 不再用秒级 iat 猜新旧。
+	if _, err := km.Sign(oidc.TokenClaims{
 		Subject: "u1", TenantID: "t_1", SessionID: "sess_1", IssuedAt: now.Add(time.Second).Unix(),
-	}, 15*time.Minute)
-	if _, err := km.VerifyToken(ctx, freshSameSession); !errors.Is(err, oidc.ErrTokenRevoked) {
-		t.Fatalf("token from revoked session err = %v", err)
+	}, 15*time.Minute); !errors.Is(err, credentialgate.ErrDenied) {
+		t.Fatalf("revoked session must be denied at signing, err = %v", err)
 	}
 	// 其他独立会话不受影响。
 	other, _ := km.Sign(oidc.TokenClaims{
@@ -108,11 +108,10 @@ func TestScopedRevocationMarkers(t *testing.T) {
 	if err := store.RevokeFamily(ctx, "t_1", "family_a", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	inFamily, _ := km.Sign(oidc.TokenClaims{
+	if _, err := km.Sign(oidc.TokenClaims{
 		Subject: "u1", TenantID: "t_1", FamilyID: "family_a", IssuedAt: now.Unix(),
-	}, 15*time.Minute)
-	if _, err := km.VerifyToken(ctx, inFamily); !errors.Is(err, oidc.ErrTokenRevoked) {
-		t.Fatalf("revoked family token err = %v", err)
+	}, 15*time.Minute); !errors.Is(err, credentialgate.ErrDenied) {
+		t.Fatalf("revoked family must be denied at signing, err = %v", err)
 	}
 	otherFamily, _ := km.Sign(oidc.TokenClaims{
 		Subject: "u1", TenantID: "t_1", FamilyID: "family_b", IssuedAt: now.Unix(),

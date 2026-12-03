@@ -90,9 +90,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Behavior: captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL),
 	})
 
-	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本。
+	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本；客户端策略来自 DB。
+	// 三者组合成唯一的凭据门禁，签发/验签/轮换链都只问它。
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	credentialStates := credentialstate.New(store)
+	clients := handler.NewGormClientReader(store)
+	credentialGate := oidc.NewGate(credentialStates, clients, revocations, cfg.ResourceAudience)
 	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	transactions := authtxn.New(one)
@@ -104,7 +107,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		authcred.NewRedisSink(revocations, sessionStore, credentialStates), nil, oidc.DefaultRevocationTTL)
 
 	// 签名密钥从 DB 加载并持久化，供多副本共享。
-	keys := oidc.NewVersionedKeyManager(cfg.Issuer, credentialStates)
+	keys := oidc.NewKeyManager(cfg.Issuer, credentialGate, cfg.ResourceAudience)
 	generated, err := oidc.EnsureActiveKey(ctx, keys, oidc.NewGormKeyStore(store))
 	if err != nil {
 		return nil, fmt.Errorf("ensure active signing key: %w", err)
@@ -112,17 +115,16 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	if generated {
 		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
 	}
-	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)
+	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, credentialGate)
 	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
 	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission)
-	keys.SetRevocationStore(revocations)
 
 	limits := map[string]ratelimit.Policy{}
 	for scope, policy := range ratelimit.DefaultPolicies {
 		limits[scope] = policy
 	}
-	limits["login"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_LOGIN", 10), Window: time.Minute}
-	limits["token"] = ratelimit.Policy{Limit: ratelimit.EnvInt("RATE_LIMIT_TOKEN", 60), Window: time.Minute}
+	limits["login"] = ratelimit.Policy{Limit: cfg.RateLimitLogin, Window: time.Minute}
+	limits["token"] = ratelimit.Policy{Limit: cfg.RateLimitToken, Window: time.Minute}
 	limiter := ratelimit.New(rdb, limits)
 
 	auditor := notify.NewAuditor(outbox.NewWriter(store))
@@ -199,9 +201,6 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	} else {
 		logger.Info("policy hints subscribed", "driver", cfg.MQDriver, "instance", instanceID)
 	}
-
-	clients := handler.NewGormClientReader(store)
-	keys.SetAccessPolicy(cfg.ResourceAudience, clients)
 
 	stateReader := grpcserver.NewGormStateReader(store)
 	authImpl := grpcserver.NewServerWithDeps(grpcserver.ServerDeps{

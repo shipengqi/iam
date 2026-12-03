@@ -1,0 +1,350 @@
+package deploycontract_test
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/iam-platform/iam/packages/go/platform/deploycontract"
+)
+
+// testOnlyKeys are read by Go code but deliberately absent from deployment
+// artifacts (local/test harnesses). Every other env literal read by a process
+// must be declared in the contract.
+var testOnlyKeys = map[string]struct{}{
+	"B1_DB_DSN":    {}, // dbtest fixture, DSN-free contract tests skip without it
+	"B1_DB_DRIVER": {},
+}
+
+// scanGoEnvKeys walks the Go process sources. It returns all string literals
+// shaped like env keys (so a C3 LoadConfig refactor that stores keys in a
+// struct or map still counts as consumption) and the narrower set of literals
+// actually passed to env readers.
+func scanGoEnvKeys(t *testing.T, root string) (all, readers map[string]struct{}) {
+	t.Helper()
+	all, readers = map[string]struct{}{}, map[string]struct{}{}
+	roots := []string{
+		filepath.Join(root, "apps"),
+		filepath.Join(root, "packages", "go", "platform"),
+		filepath.Join(root, "packages", "cli"),
+	}
+	keyShape := regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,}$`)
+	readerName := regexp.MustCompile(`(?i)env`)
+
+	for _, scanRoot := range roots {
+		err := filepath.Walk(scanRoot, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			consts := map[string]string{}
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch v := n.(type) {
+				case *ast.GenDecl:
+					if v.Tok != token.CONST {
+						return true
+					}
+					for _, spec := range v.Specs {
+						vs, ok := spec.(*ast.ValueSpec)
+						if !ok || len(vs.Values) == 0 {
+							continue
+						}
+						lit, ok := vs.Values[0].(*ast.BasicLit)
+						if !ok || lit.Kind != token.STRING {
+							continue
+						}
+						raw := strings.Trim(lit.Value, `"`+"`")
+						if keyShape.MatchString(raw) {
+							consts[vs.Names[0].Name] = raw
+							all[raw] = struct{}{}
+						}
+					}
+				case *ast.BasicLit:
+					if v.Kind != token.STRING {
+						return true
+					}
+					raw := strings.Trim(v.Value, `"`+"`")
+					if keyShape.MatchString(raw) {
+						all[raw] = struct{}{}
+					}
+				case *ast.CallExpr:
+					name := ""
+					switch fn := v.Fun.(type) {
+					case *ast.Ident:
+						name = fn.Name
+					case *ast.SelectorExpr:
+						name = fn.Sel.Name
+					}
+					if !readerName.MatchString(name) || len(v.Args) == 0 {
+						return true
+					}
+					switch arg := v.Args[0].(type) {
+					case *ast.BasicLit:
+						if arg.Kind == token.STRING {
+							raw := strings.Trim(arg.Value, `"`+"`")
+							if keyShape.MatchString(raw) {
+								readers[raw] = struct{}{}
+							}
+						}
+					case *ast.Ident:
+						if raw, ok := consts[arg.Name]; ok {
+							readers[raw] = struct{}{}
+						}
+					}
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("scan %s: %v", scanRoot, err)
+		}
+	}
+	return all, readers
+}
+
+func TestEnvKeyParity(t *testing.T) {
+	root, err := deploycontract.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, readers := scanGoEnvKeys(t, root)
+	declared := map[string]struct{}{}
+	var goConsumed []string
+	for _, k := range deploycontract.Keys() {
+		declared[k.Name] = struct{}{}
+		for _, c := range k.Consumers {
+			switch c {
+			case "auth", "admin", "worker", "bootstrap", "iamctl":
+				goConsumed = append(goConsumed, k.Name)
+			}
+		}
+	}
+	for _, key := range goConsumed {
+		if _, ok := all[key]; !ok {
+			t.Errorf("deployment-injected/consumed key %q is not read anywhere in Go processes", key)
+		}
+	}
+	for key := range readers {
+		if _, ok := declared[key]; ok {
+			continue
+		}
+		if _, ok := testOnlyKeys[key]; ok {
+			continue
+		}
+		t.Errorf("Go process reads undeclared env key %q", key)
+	}
+}
+
+func TestNoSilentEnvFallbackMarkers(t *testing.T) {
+	// The contract never renders an `err == nil -> default` style fallback:
+	// generated env lines are explicit assignments or empty values only.
+	for _, target := range []deploycontract.Target{
+		deploycontract.TargetECSRuntime, deploycontract.TargetECSFrontend,
+		deploycontract.TargetEnvPrivate, deploycontract.TargetEnvSaaS,
+	} {
+		for _, line := range strings.Split(deploycontract.RenderEnv(target, "private"), "\n") {
+			if strings.Contains(line, "||") || strings.Contains(line, ":-") {
+				t.Errorf("target %s renders a silent fallback: %s", target, line)
+			}
+		}
+	}
+}
+
+func TestArtifactKeySetParity(t *testing.T) {
+	root, err := deploycontract.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range deploycontract.ValidateArtifacts(root) {
+		t.Error(v.String())
+	}
+}
+
+func TestRenderedBlocksAreCurrent(t *testing.T) {
+	root, err := deploycontract.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(rel, begin, end, want string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, ok := deploycontract.Block(string(data), begin, end)
+		if !ok {
+			t.Fatalf("%s: missing generated block %q", rel, begin)
+		}
+		if strings.TrimSpace(block) != strings.TrimSpace(want) {
+			t.Errorf("%s: generated block drifted from manifest\nwant:\n%s\ngot:\n%s", rel, want, block)
+		}
+	}
+	check("deploy/ecs/deploy.sh", deploycontract.BeginMarker+" runtime.env", deploycontract.EndMarker, deploycontract.RenderEnv(deploycontract.TargetECSRuntime, ""))
+	check("deploy/ecs/deploy.sh", deploycontract.BeginMarker+" frontend.env", deploycontract.EndMarker, deploycontract.RenderEnv(deploycontract.TargetECSFrontend, ""))
+	registrations, err := deploycontract.RenderRegistrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("deploy/ecs/deploy.sh", deploycontract.SQLBeginMarker+" registration", deploycontract.SQLEndNamed("registration"), registrations)
+	check("deploy/helm/iam/templates/configmap.yaml", deploycontract.BeginMarker, deploycontract.EndMarker, deploycontract.RenderConfigMapYAML())
+	check("configs/private.env.example", deploycontract.BeginMarker, deploycontract.EndMarker, deploycontract.RenderEnv(deploycontract.TargetEnvPrivate, "private"))
+	check("configs/saas.env.example", deploycontract.BeginMarker, deploycontract.EndMarker, deploycontract.RenderEnv(deploycontract.TargetEnvSaaS, "saas"))
+
+	consoleTS, err := os.ReadFile(filepath.Join(root, "apps/console-web/src/runtime-config.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pagesTS, err := os.ReadFile(filepath.Join(root, "apps/pages-web/src/runtime-config.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := deploycontract.RenderFrontendRuntimeTS()
+	for name, content := range map[string][]byte{"console": consoleTS, "pages": pagesTS} {
+		block, ok := deploycontract.Block(string(content), deploycontract.TSBegin, deploycontract.TSEnd)
+		if !ok {
+			t.Fatalf("%s runtime-config.ts: missing generated block", name)
+		}
+		want, _ := deploycontract.Block(shared, deploycontract.TSBegin, deploycontract.TSEnd)
+		if block != want {
+			t.Errorf("%s runtime-config.ts: generated reader drifted from manifest", name)
+		}
+	}
+}
+
+// appsColumns parses the apps table shape from the initial migrations and all
+// later ADD COLUMN migrations, for both dialects.
+func appsColumns(t *testing.T, root string) map[string]struct{} {
+	t.Helper()
+	cols := map[string]struct{}{}
+	files := []string{
+		"migrations/postgres/000001_init.up.sql",
+		"migrations/postgres/000019_oidc_client_policy.up.sql",
+		"migrations/postgres/000021_backchannel_logout.up.sql",
+		"migrations/mysql/000001_init.up.sql",
+		"migrations/mysql/000019_oidc_client_policy.up.sql",
+		"migrations/mysql/000021_backchannel_logout.up.sql",
+	}
+	create := regexp.MustCompile(`(?is)CREATE TABLE apps \((.*?)\);`)
+	addCol := regexp.MustCompile(`(?i)ALTER TABLE apps ADD COLUMN (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`)
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v (run migrations before this test)", rel, err)
+		}
+		body := string(data)
+		for _, m := range create.FindAllStringSubmatch(body, -1) {
+			re := regexp.MustCompile(`(?m)^\s*([a-z_][a-z0-9_]*)\s+`)
+			for _, line := range re.FindAllStringSubmatch(m[1], -1) {
+				switch line[1] {
+				case "unique", "primary", "constraint", "key", "check", "foreign":
+					continue
+				}
+				cols[line[1]] = struct{}{}
+			}
+		}
+		for _, m := range addCol.FindAllStringSubmatch(body, -1) {
+			cols[m[1]] = struct{}{}
+		}
+	}
+	return cols
+}
+
+func TestRegistrationInsertMatchesMigrations(t *testing.T) {
+	root, err := deploycontract.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := appsColumns(t, root)
+	for _, col := range deploycontract.RegistrationColumns {
+		if _, ok := cols[col]; !ok {
+			t.Errorf("registration column %q does not exist in migrations", col)
+		}
+	}
+	for _, col := range deploycontract.RegistrationUpsertColumns {
+		if _, ok := cols[col]; !ok {
+			t.Errorf("upsert column %q does not exist in migrations", col)
+		}
+	}
+
+	deploy, err := os.ReadFile(filepath.Join(root, "deploy/ecs/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertCols := regexp.MustCompile(`(?i)INSERT INTO apps \(([^)]*)\)`)
+	matches := insertCols.FindAllStringSubmatch(string(deploy), -1)
+	if len(matches) == 0 {
+		t.Fatal("deploy.sh contains no inline apps INSERT")
+	}
+	seen := map[string]struct{}{}
+	for _, m := range matches {
+		for _, col := range strings.Split(m[1], ",") {
+			col = strings.TrimSpace(col)
+			if col == "" {
+				continue
+			}
+			seen[col] = struct{}{}
+			if _, ok := cols[col]; !ok {
+				t.Errorf("inline INSERT column %q does not exist in migrations", col)
+			}
+		}
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	want := append([]string(nil), deploycontract.RegistrationColumns...)
+	sort.Strings(want)
+	if strings.Join(keys, ",") != strings.Join(want, ",") {
+		t.Errorf("inline INSERT columns drifted from contract: got %v want %v", keys, want)
+	}
+}
+
+func TestRegistrationRenderPreservesConflictSemantics(t *testing.T) {
+	pages, err := deploycontract.RenderInsert("pages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	console, err := deploycontract.RenderInsert("console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pages, "name=EXCLUDED.name") {
+		t.Error("pages INSERT must keep refreshing name on conflict")
+	}
+	if strings.Contains(console, "name=EXCLUDED.name") {
+		t.Error("console INSERT must not refresh name on conflict")
+	}
+	deploy, err := os.ReadFile(filepath.Join(rootPath(t), "deploy/ecs/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{pages, console} {
+		if !strings.Contains(string(deploy), strings.TrimSpace(want)) {
+			t.Error("deploy.sh registration INSERT drifted from contract rendering")
+		}
+	}
+}
+
+func rootPath(t *testing.T) string {
+	t.Helper()
+	root, err := deploycontract.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}

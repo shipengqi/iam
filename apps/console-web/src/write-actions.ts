@@ -1,7 +1,8 @@
-// 31 个管理端写 action 的声明层：每个 action 只产出一份纯数据 spec
+// 管理端写 action 的声明层：每个 action 只产出一份纯数据 spec
 // （intent / 参数 / refresh / localOnly），不内联任何 live / local 分支。
 // 执行由 AdminWriteModule 选择 HttpWritePort 或 LocalWritePort 完成。
 
+import { INTENTS } from "./admin-contract.generated.ts";
 import type {
   AppItem, Branding, ConsoleData, Permission, Policies, Provider, RoleBinding, Webhook,
 } from "./data.ts";
@@ -54,41 +55,22 @@ interface ActionMeta {
   refresh: "server" | "none";
 }
 
-/** 每个写意图的元数据。是「是否 local-only / 成功后刷新什么」的唯一声明处。 */
-export const ACTION_META: Record<WriteIntent, ActionMeta> = {
-  ORG_CREATE: { label: "创建组织", localOnly: false, refresh: "server" },
-  ORG_DELETE: { label: "删除组织", localOnly: false, refresh: "server" },
-  USER_CREATE: { label: "创建用户", localOnly: false, refresh: "server" },
-  USER_STATUS: { label: "更新账号状态", localOnly: false, refresh: "server" },
-  USER_DELETE: { label: "删除用户", localOnly: false, refresh: "server" },
-  USER_PASSWORD_RESET: { label: "重置密码", localOnly: false, refresh: "server" },
-  USER_FORCE_LOGOUT: { label: "强制下线", localOnly: false, refresh: "server" },
-  USER_ORGS_UPDATE: { label: "更新组织归属", localOnly: false, refresh: "server" },
-  ROLE_CREATE: { label: "创建角色", localOnly: false, refresh: "server" },
-  ROLE_PERMISSIONS_SAVE: { label: "保存权限", localOnly: false, refresh: "server" },
-  ROLE_BINDING_ADD: { label: "添加成员", localOnly: false, refresh: "server" },
-  ROLE_BINDING_REMOVE: { label: "移除成员", localOnly: false, refresh: "server" },
-  ROLE_DATA_SCOPE: { label: "更新数据范围", localOnly: true, refresh: "none" },
-  PERMISSION_CREATE: { label: "创建权限", localOnly: false, refresh: "server" },
-  PERMISSION_DELETE: { label: "删除权限", localOnly: false, refresh: "server" },
-  IDP_CREATE: { label: "添加身份来源", localOnly: false, refresh: "server" },
-  IDP_SAVE: { label: "保存配置", localOnly: false, refresh: "server" },
-  IDP_DELETE: { label: "删除身份来源", localOnly: false, refresh: "server" },
-  IDP_TEST: { label: "测试连接", localOnly: true, refresh: "none" },
-  IDENTITY_MAPPING_PREBIND: { label: "预置外部身份", localOnly: false, refresh: "server" },
-  SCIM_TOKEN_CREATE: { label: "创建 Token", localOnly: false, refresh: "server" },
-  SCIM_TOKEN_REVOKE: { label: "吊销 Token", localOnly: false, refresh: "server" },
-  WEBHOOK_CREATE: { label: "添加 Webhook", localOnly: true, refresh: "none" },
-  WEBHOOK_TOGGLE: { label: "更新 Webhook", localOnly: true, refresh: "none" },
-  WEBHOOK_DELETE: { label: "删除 Webhook", localOnly: true, refresh: "none" },
-  APP_CREATE: { label: "注册应用", localOnly: false, refresh: "server" },
-  APP_TOGGLE: { label: "更新应用", localOnly: false, refresh: "server" },
-  APP_DELETE: { label: "删除应用", localOnly: false, refresh: "server" },
-  BRANDING_SAVE: { label: "保存草稿", localOnly: true, refresh: "none" },
-  BRANDING_PUBLISH: { label: "发布品牌", localOnly: true, refresh: "none" },
-  POLICY_SAVE: { label: "保存策略", localOnly: true, refresh: "none" },
-  AUDIT_EXPORT: { label: "导出审计", localOnly: true, refresh: "none" },
-};
+type IntentMetaMap = { [K in WriteIntent]: ActionMeta };
+
+/**
+ * 每个写意图的 label / localOnly / refresh 由生成的跨语言 INTENTS 派生；
+ * 这里只投影出 adapter 需要的字段，不再维护第二份枚举。
+ */
+export const ACTION_META: IntentMetaMap = Object.fromEntries(
+  (Object.keys(INTENTS) as WriteIntent[]).map((intent) => [
+    intent,
+    {
+      label: INTENTS[intent].label,
+      localOnly: INTENTS[intent].localOnly,
+      refresh: INTENTS[intent].refresh,
+    },
+  ]),
+) as IntentMetaMap;
 
 /**
  * 生成一次性重置密码：服务器密码策略要求大小写字母 + 数字 + 符号（至少 8 位）。

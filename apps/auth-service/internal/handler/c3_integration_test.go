@@ -84,18 +84,17 @@ func TestC3RealDependencies(t *testing.T) {
 	}
 	issuer.SetTransactions(authtxn.New(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)))
 
-	keys := oidc.NewVersionedKeyManager("https://auth.example.com", state)
+	clients := handler.NewGormClientReader(database)
+	revocations := oidc.NewRedisRevocationStore(rdb)
+	gate := oidc.NewGate(state, clients, revocations, oidc.AdminAudience)
+	keys := oidc.NewKeyManager("https://auth.example.com", gate, oidc.AdminAudience)
 	if _, err := keys.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	clients := handler.NewGormClientReader(database)
-	keys.SetAccessPolicy(oidc.AdminAudience, clients)
-	revocations := oidc.NewRedisRevocationStore(rdb)
 	credRevocation := platformcred.New(authcred.NewRedisSink(revocations, sessions, state), nil, oidc.DefaultRevocationTTL)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
-	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, revocations, state)
+	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, gate)
 	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
-	keys.SetRevocationStore(revocations)
 	flow := oidc.NewFlow(oidc.NewRedisCodeStore(rdb), refreshStore, keys, admission)
 	flow.SetClientReader(clients)
 

@@ -35,7 +35,7 @@ func TestClientEligibilityDecide(t *testing.T) {
 		{
 			name: "disabled client is inactive",
 			in: oidc.ClientEligibility{
-				Client: func() *oidc.Client { c := active(); c.Status = "disabled"; return c }(),
+				Client:       func() *oidc.Client { c := active(); c.Status = "disabled"; return c }(),
 				TargetTenant: "t_1",
 			},
 			want: oidc.ClientInactive,
@@ -48,7 +48,7 @@ func TestClientEligibilityDecide(t *testing.T) {
 		{
 			name: "missing back-channel logout URI",
 			in: oidc.ClientEligibility{
-				Client: func() *oidc.Client { c := active(); c.BackChannelLogoutURI = ""; return c }(),
+				Client:       func() *oidc.Client { c := active(); c.BackChannelLogoutURI = ""; return c }(),
 				TargetTenant: "t_1", NeedLogoutURI: true,
 			},
 			want: oidc.ClientMissingLogoutURI,
@@ -85,7 +85,7 @@ func TestClientEligibilityDecide(t *testing.T) {
 		{
 			name: "capability not requested ignores missing URI",
 			in: oidc.ClientEligibility{
-				Client: func() *oidc.Client { c := active(); c.BackChannelLogoutURI = ""; return c }(),
+				Client:       func() *oidc.Client { c := active(); c.BackChannelLogoutURI = ""; return c }(),
 				TargetTenant: "t_1",
 			},
 			want: oidc.ClientEligible,

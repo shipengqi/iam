@@ -1,0 +1,50 @@
+package admincontract
+
+// Intents is the complete declaration of console write intents, including the
+// nine local-only ones that have no server endpoint. Every live intent names a
+// Route.ID; the generated TS INTENTS table is derived from this declaration.
+var Intents = []Intent{
+	// Live intents: the server owns the domain rules and each maps to a route.
+	live("ORG_CREATE", "createOrg", "创建组织"),
+	live("ORG_DELETE", "deleteOrg", "删除组织"),
+	live("USER_CREATE", "createUser", "创建用户"),
+	live("USER_STATUS", "setUserStatus", "更新账号状态"),
+	live("USER_DELETE", "deleteUser", "删除用户"),
+	live("USER_PASSWORD_RESET", "resetUserPassword", "重置密码"),
+	live("USER_FORCE_LOGOUT", "logoutAllUser", "强制下线"),
+	live("USER_ORGS_UPDATE", "setUserOrgs", "更新组织归属"),
+	live("ROLE_CREATE", "createRole", "创建角色"),
+	live("ROLE_PERMISSIONS_SAVE", "grantPermission", "保存权限"),
+	live("ROLE_BINDING_ADD", "createBinding", "添加成员"),
+	live("ROLE_BINDING_REMOVE", "deleteBinding", "移除成员"),
+	live("PERMISSION_CREATE", "createPermission", "创建权限"),
+	live("PERMISSION_DELETE", "deletePermission", "删除权限"),
+	live("IDP_CREATE", "createIdP", "添加身份来源"),
+	live("IDP_SAVE", "updateIdP", "保存配置"),
+	live("IDP_DELETE", "deleteIdP", "删除身份来源"),
+	live("IDENTITY_MAPPING_PREBIND", "createIdentityMapping", "预置外部身份"),
+	live("SCIM_TOKEN_CREATE", "createSCIMToken", "创建 Token"),
+	live("SCIM_TOKEN_REVOKE", "revokeSCIMToken", "吊销 Token"),
+	live("APP_CREATE", "createApp", "注册应用"),
+	live("APP_TOGGLE", "updateApp", "更新应用"),
+	live("APP_DELETE", "deleteApp", "删除应用"),
+
+	// Local-only intents: no registered endpoint; never routed to the HTTP port.
+	local("ROLE_DATA_SCOPE", "更新数据范围"),
+	local("IDP_TEST", "测试连接"),
+	local("WEBHOOK_CREATE", "添加 Webhook"),
+	local("WEBHOOK_TOGGLE", "更新 Webhook"),
+	local("WEBHOOK_DELETE", "删除 Webhook"),
+	local("BRANDING_SAVE", "保存草稿"),
+	local("BRANDING_PUBLISH", "发布品牌"),
+	local("POLICY_SAVE", "保存策略"),
+	local("AUDIT_EXPORT", "导出审计"),
+}
+
+func live(id, routeID, label string) Intent {
+	return Intent{ID: id, RouteID: routeID, Label: label, Refresh: RefreshServer}
+}
+
+func local(id, label string) Intent {
+	return Intent{ID: id, Label: label, LocalOnly: true, Refresh: RefreshNone}
+}

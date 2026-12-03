@@ -7,6 +7,7 @@ import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBin
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { toInstant } from "./audit-time.ts";
+import { path } from "./admin-contract.generated.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
 import {
   accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire,
@@ -223,22 +224,22 @@ export function auditSummaryToView(trend: { date: string }, index: number): Audi
 
 export const api = {
   async loadOrgs(): Promise<Org[]> {
-    const data = await request<Json[] | { items?: Json[] }>("/api/v1/orgs?offset=0&limit=200");
+    const data = await request<Json[] | { items?: Json[] }>(path("listOrgs", {}, { offset: 0, limit: 200 }));
     return (Array.isArray(data) ? data : data.items || []).map(orgView);
   },
 
   async loadUsers(): Promise<User[]> {
-    const data = await request<Json[] | { items?: Json[] }>("/api/v1/users?offset=0&limit=200");
+    const data = await request<Json[] | { items?: Json[] }>(path("listUsers", {}, { offset: 0, limit: 200 }));
     return (Array.isArray(data) ? data : data.items || []).map(userView);
   },
 
   async loadProviders(): Promise<Provider[]> {
-    const data = await request<{ providers?: Json[] }>("/api/v1/identity-providers");
+    const data = await request<{ providers?: Json[] }>(path("listIdPs"));
     return (data.providers || []).map(providerView);
   },
 
   async loadScimTokens(): Promise<ScimToken[]> {
-    const data = await request<{ tokens?: Json[] }>("/api/v1/scim-tokens");
+    const data = await request<{ tokens?: Json[] }>(path("listSCIMTokens"));
     return (data.tokens || []).map(tokenView);
   },
 
@@ -246,19 +247,19 @@ export const api = {
   // 打真库 404。Role.permissions 对外保持 code 语义（与 UI 勾选一致），
   // 由 permission_id 列表经 permissions 映射反查得到。
   async loadPermissions(): Promise<Permission[]> {
-    const data = await request<Json[] | { items?: Json[] }>("/api/v1/permissions?offset=0&limit=200");
+    const data = await request<Json[] | { items?: Json[] }>(path("listPermissions", {}, { offset: 0, limit: 200 }));
     return (Array.isArray(data) ? data : data.items || []).map(permissionView);
   },
 
   async loadBindings(users: User[], orgs: Org[]): Promise<RoleBinding[]> {
-    const data = await request<{ items?: Json[] }>("/api/v1/role-bindings");
+    const data = await request<{ items?: Json[] }>(path("listBindings"));
     const userName = (id: string) => users.find((u) => u.id === id)?.name || "";
     const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || "";
     return (data.items || []).map((raw) => bindingView(raw, userName, orgName));
   },
 
   async loadRoles(permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]> {
-    const data = await request<Json[] | { items?: Json[] }>("/api/v1/roles?offset=0&limit=200");
+    const data = await request<Json[] | { items?: Json[] }>(path("listRoles", {}, { offset: 0, limit: 200 }));
     const roles = (Array.isArray(data) ? data : data.items || []).map((raw): Role => {
       const roleID = text(raw.id);
       const roleBindings = bindings.filter((b) => b.roleId === roleID);
@@ -277,7 +278,7 @@ export const api = {
     // 每个角色的权限点来自 GET /roles/:id/permissions（返回 permission_id）。
     await Promise.all(roles.map(async (role) => {
       try {
-        const rp = await request<{ items?: Json[] }>(`/api/v1/roles/${encodeURIComponent(role.id)}/permissions`);
+        const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: role.id }));
         role.permissions = (rp.items || [])
           .map((item) => codeByID.get(text(item.permission_id)))
           .filter((code): code is string => !!code);
@@ -290,7 +291,7 @@ export const api = {
   },
 
   async loadOverview(): Promise<OverviewMetrics> {
-    const data = await request<Json>("/api/v1/analytics/overview?days=7");
+    const data = await request<Json>(path("analyticsOverview", {}, { days: 7 }));
     const users = data.users && typeof data.users === "object" ? (data.users as Json) : {};
     const audit = data.audit && typeof data.audit === "object" ? (data.audit as Json) : {};
     return {
@@ -307,7 +308,7 @@ export const api = {
   },
 
   createOrg(input: { name: string; code: string; parentId?: string }) {
-    return request<Json>("/api/v1/orgs", {
+    return request<Json>(path("createOrg"), {
       method: "POST",
       body: JSON.stringify({
         name: input.name,
@@ -318,18 +319,18 @@ export const api = {
   },
 
   moveOrg(id: string, parentId: string | null) {
-    return request<Json>(`/api/v1/orgs/${encodeURIComponent(id)}/move`, {
+    return request<Json>(path("moveOrg", { id }), {
       method: "PATCH",
       body: JSON.stringify({ parent_id: parentId }),
     });
   },
 
   deleteOrg(id: string) {
-    return request<null>(`/api/v1/orgs/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return request<null>(path("deleteOrg", { id }), { method: "DELETE" });
   },
 
   createUser(input: { username: string; password: string; displayName: string; email?: string; orgIds?: string[] }) {
-    return request<Json>("/api/v1/users", {
+    return request<Json>(path("createUser"), {
       method: "POST",
       body: JSON.stringify({
         username: input.username,
@@ -342,49 +343,49 @@ export const api = {
   },
 
   setUserStatus(id: string, status: "active" | "suspended") {
-    return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/status`, {
+    return request<Json>(path("setUserStatus", { id }), {
       method: "PATCH",
       body: JSON.stringify({ status }),
     });
   },
 
   logoutAll(id: string) {
-    return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/logout-all`, { method: "POST" });
+    return request<Json>(path("logoutAllUser", { id }), { method: "POST" });
   },
 
   // 管理端重置：不验旧密码，与自助改密 /password 是两条独立端点。
   resetUserPassword(id: string, newPassword: string) {
-    return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/reset-password`, {
+    return request<Json>(path("resetUserPassword", { id }), {
       method: "POST",
       body: JSON.stringify({ new_password: newPassword }),
     });
   },
 
   setUserOrgs(id: string, orgIds: string[]) {
-    return request<Json>(`/api/v1/users/${encodeURIComponent(id)}/orgs`, {
+    return request<Json>(path("setUserOrgs", { id }), {
       method: "PUT",
       body: JSON.stringify({ org_ids: orgIds }),
     });
   },
 
   deleteUser(id: string) {
-    return request<null>(`/api/v1/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return request<null>(path("deleteUser", { id }), { method: "DELETE" });
   },
 
   updateProvider(key: string, input: { name?: string; config?: Json; status?: "active" | "disabled" }) {
-    return request<Json>(`/api/v1/identity-providers/${encodeURIComponent(key)}`, {
+    return request<Json>(path("updateIdP", { key }), {
       method: "PUT",
       body: JSON.stringify(input),
     });
   },
 
   deleteProvider(key: string) {
-    return request<Json>(`/api/v1/identity-providers/${encodeURIComponent(key)}`, { method: "DELETE" });
+    return request<Json>(path("deleteIdP", { key }), { method: "DELETE" });
   },
 
   // 角色 / 权限点 / 绑定：服务端拥有策略版本递增与租户校验，客户端只映射参数。
   createRole(input: { name: string; scope: RoleScope }) {
-    return request<Json>("/api/v1/roles", {
+    return request<Json>(path("createRole"), {
       method: "POST",
       body: JSON.stringify({
         // 后端 RoleInput 必填 code；console 表单只收集名称与范围，据此生成稳定 code。
@@ -398,14 +399,14 @@ export const api = {
 
   // grantPermission 一次只接受一个 permission_id（rbac_admin_handler.go）。
   grantPermission(roleID: string, permissionID: string) {
-    return request<null>(`/api/v1/roles/${encodeURIComponent(roleID)}/permissions`, {
+    return request<null>(path("grantPermission", { id: roleID }), {
       method: "POST",
       body: JSON.stringify({ permission_id: permissionID }),
     });
   },
 
   createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }) {
-    return request<Json>("/api/v1/role-bindings", {
+    return request<Json>(path("createBinding"), {
       method: "POST",
       body: JSON.stringify({
         role_id: input.roleId,
@@ -417,22 +418,22 @@ export const api = {
   },
 
   deleteBinding(id: string) {
-    return request<null>(`/api/v1/role-bindings/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return request<null>(path("deleteBinding", { id }), { method: "DELETE" });
   },
 
   createPermission(input: { code: string; resource: string; action: string; description: string }) {
-    return request<Json>("/api/v1/permissions", {
+    return request<Json>(path("createPermission"), {
       method: "POST",
       body: JSON.stringify(input),
     });
   },
 
   deletePermission(id: string) {
-    return request<null>(`/api/v1/permissions/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return request<null>(path("deletePermission", { id }), { method: "DELETE" });
   },
 
   createIdP(input: { key: string; name: string; type: string; callback: string }) {
-    return request<Json>("/api/v1/identity-providers", {
+    return request<Json>(path("createIdP"), {
       method: "POST",
       body: JSON.stringify({
         key: input.key,
@@ -444,20 +445,20 @@ export const api = {
   },
 
   createScimToken(name: string): Promise<{ token: string }> {
-    return request<{ token: string }>("/api/v1/scim-tokens", {
+    return request<{ token: string }>(path("createSCIMToken"), {
       method: "POST",
       body: JSON.stringify({ name }),
     });
   },
 
   revokeScimToken(id: string) {
-    return request<Json>(`/api/v1/scim-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return request<Json>(path("revokeSCIMToken", { id }), { method: "DELETE" });
   },
 
   createIdentityMapping(input: {
     userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean;
   }) {
-    return request<Json>("/api/v1/identity-mappings", {
+    return request<Json>(path("createIdentityMapping"), {
       method: "POST",
       body: JSON.stringify({
         user_id: input.userId,
@@ -470,7 +471,7 @@ export const api = {
   },
 
   async loadApps(): Promise<AppItem[]> {
-    const raw = await request<Json[]>("/api/v1/apps");
+    const raw = await request<Json[]>(path("listApps"));
     return (Array.isArray(raw) ? raw : []).map(appView);
   },
 
@@ -478,7 +479,7 @@ export const api = {
     name: string; clientID: string; clientType?: string; tokenEndpointAuthMethod?: string;
     redirectURIs: string[]; status?: "active" | "disabled";
   }): Promise<{ app: Json; client_secret?: string }> {
-    return request<{ app: Json; client_secret?: string }>("/api/v1/apps", {
+    return request<{ app: Json; client_secret?: string }>(path("createApp"), {
       method: "POST",
       body: JSON.stringify({
         name: input.name,
@@ -492,13 +493,13 @@ export const api = {
   },
 
   updateApp(id: string, patch: { status?: "active" | "disabled"; name?: string }): Promise<Json> {
-    return request<Json>(`/api/v1/apps/${encodeURIComponent(id)}`, {
+    return request<Json>(path("updateApp", { id }), {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
   deleteApp(id: string) {
-    return request<Json>(`/api/v1/apps/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return request<Json>(path("deleteApp", { id }), { method: "DELETE" });
   },
 };

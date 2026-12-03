@@ -11,6 +11,7 @@ import (
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -133,95 +134,95 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Router) register() {
-	// 租户管理（平台级，不经过租户过滤）
-	r.engine.POST("/api/v1/tenants", r.createTenant)
-	r.engine.GET("/api/v1/tenants", r.listTenants)
-	r.engine.GET("/api/v1/tenants/:id", r.getTenant)
-	r.engine.PATCH("/api/v1/tenants/:id", r.updateTenant)
-	r.engine.DELETE("/api/v1/tenants/:id", r.deleteTenant)
-	r.engine.GET("/api/v1/tenants/:id/config", r.getTenantConfig)
-	r.engine.PUT("/api/v1/tenants/:id/config", r.updateTenantConfig)
-
-	// 组织管理（租户级，必须携带 X-Tenant-ID 头）
+	// The declared contract owns method/path/scope; handlers are the only
+	// router-local knowledge, keyed by the same stable route ID.
+	handlers := r.handlers()
 	scoped := r.engine.Group("", tenantMiddleware(r))
-	scoped.POST("/api/v1/orgs", r.createOrg)
-	scoped.GET("/api/v1/orgs", r.listOrgs)
-	scoped.GET("/api/v1/orgs/:id", r.getOrg)
-	scoped.PATCH("/api/v1/orgs/:id/move", r.moveOrg)
-	scoped.GET("/api/v1/orgs/:id/descendants", r.descendantsOrg)
-	scoped.DELETE("/api/v1/orgs/:id", r.deleteOrg)
+	for _, route := range admincontract.Routes {
+		handler, ok := handlers[route.ID]
+		if !ok {
+			panic("handler: no gin.HandlerFunc for route " + route.ID)
+		}
+		var target gin.IRoutes = r.engine
+		if route.Scope == admincontract.ScopeTenant {
+			target = scoped
+		}
+		target.Handle(string(route.Method), route.Path, handler)
+	}
+}
 
-	// 用户管理（租户级）
-	scoped.POST("/api/v1/users", r.createUser)
-	scoped.GET("/api/v1/users", r.listUsers)
-	scoped.GET("/api/v1/users/export", r.exportUsers)
-	scoped.GET("/api/v1/users/:id", r.getUser)
-	scoped.PATCH("/api/v1/orgs/:id/users/:membership_id/status", r.setMembershipStatus)
-	scoped.PATCH("/api/v1/users/:id", r.updateUser)
-	scoped.PATCH("/api/v1/users/:id/status", r.setUserStatus)
-	scoped.POST("/api/v1/users/:id/unlock", r.unlockUser)
-	// 管理员显式全局下线：Target=account，不靠传 UserID 隐式推断范围。
-	scoped.POST("/api/v1/users/:id/logout-all", r.logoutAllUser)
-	scoped.DELETE("/api/v1/users/:id", r.deleteUser)
-	scoped.POST("/api/v1/users/:id/password", r.changeUserPassword)
-	// 管理端重置：不验旧密码；与上面的自助改密是两条独立语义，不共用路径。
-	scoped.POST("/api/v1/users/:id/reset-password", r.resetUserPassword)
-	scoped.PATCH("/api/v1/users/:id/phone", r.bindUserPhone)
-	scoped.PATCH("/api/v1/users/:id/email", r.bindUserEmail)
-	scoped.PUT("/api/v1/users/:id/orgs", r.setUserOrgs)
-	// 新增单个组织关系：租户级分配权限，保留其他关系且不隐式恢复暂停成员。
-	scoped.POST("/api/v1/users/:id/memberships", r.addMembership)
-	scoped.GET("/api/v1/users/:id/orgs", r.getUserOrgs)
-	scoped.GET("/api/v1/orgs/:id/users", r.listOrgUsers)
-	scoped.GET("/api/v1/orgs/:id/users/export", r.exportOrgUsers)
-
-	// 外部 IdP 配置与 SCIM Token（租户级）
-	scoped.POST("/api/v1/identity-providers", r.createIdP)
-	scoped.GET("/api/v1/identity-providers", r.listIdPs)
-	scoped.PUT("/api/v1/identity-providers/:key", r.updateIdP)
-	scoped.DELETE("/api/v1/identity-providers/:key", r.deleteIdP)
-	// 受控预置映射：权限由路由级 RBAC/ABAC 判定，邮箱不参与授权。
-	scoped.POST("/api/v1/identity-mappings", r.createIdentityMapping)
-	scoped.POST("/api/v1/scim-tokens", r.createSCIMToken)
-	scoped.GET("/api/v1/scim-tokens", r.listSCIMTokens)
-	scoped.DELETE("/api/v1/scim-tokens/:id", r.revokeSCIMToken)
-
-	// 角色 / 权限点 / 绑定管理（租户级；写后递增 policy_version）
-	scoped.POST("/api/v1/roles", r.createRole)
-	scoped.GET("/api/v1/roles", r.listRoles)
-	scoped.PATCH("/api/v1/roles/:id", r.updateRole)
-	scoped.DELETE("/api/v1/roles/:id", r.deleteRole)
-	scoped.POST("/api/v1/permissions", r.createPermission)
-	scoped.GET("/api/v1/permissions", r.listPermissions)
-	scoped.DELETE("/api/v1/permissions/:id", r.deletePermission)
-	scoped.POST("/api/v1/role-bindings", r.createBinding)
-	scoped.GET("/api/v1/role-bindings", r.listBindings)
-	scoped.DELETE("/api/v1/role-bindings/:id", r.deleteBinding)
-	// 受控目录：角色/完整范围的成对发布与撤回，给本人和他人使用同一校验。
-	scoped.POST("/api/v1/role-delegations", r.publishDelegation)
-	scoped.GET("/api/v1/role-delegations", r.listDelegations)
-	scoped.DELETE("/api/v1/role-delegations/:id", r.revokeDelegation)
-	scoped.POST("/api/v1/roles/:id/permissions", r.grantPermission)
-	scoped.DELETE("/api/v1/roles/:id/permissions/:permission_id", r.revokePermission)
-	scoped.GET("/api/v1/roles/:id/permissions", r.listRolePermissions)
-
-	// 运行时 OIDC 客户端登记（租户级）；secret 只在创建/轮换时返回一次。
-	scoped.POST("/api/v1/apps", r.createApp)
-	scoped.GET("/api/v1/apps", r.listApps)
-	scoped.GET("/api/v1/apps/:id", r.getApp)
-	scoped.PATCH("/api/v1/apps/:id", r.updateApp)
-	scoped.DELETE("/api/v1/apps/:id", r.deleteApp)
-	scoped.POST("/api/v1/apps/:id/secret", r.rotateAppSecret)
-
-	// ABAC 策略管理（租户级）
-	scoped.POST("/api/v1/abac-policies", r.createABACPolicy)
-	scoped.GET("/api/v1/abac-policies", r.listABACPolicies)
-	scoped.GET("/api/v1/abac-policies/:id", r.getABACPolicy)
-	scoped.PUT("/api/v1/abac-policies/:id", r.updateABACPolicy)
-	scoped.DELETE("/api/v1/abac-policies/:id", r.deleteABACPolicy)
-
-	// 运营分析（租户级）
-	scoped.GET("/api/v1/analytics/overview", r.analyticsOverview)
+// handlers is the route-ID -> handler dispatch map for the declared contract.
+func (r *Router) handlers() map[string]gin.HandlerFunc {
+	return map[string]gin.HandlerFunc{
+		"createTenant":          r.createTenant,
+		"listTenants":           r.listTenants,
+		"getTenant":             r.getTenant,
+		"updateTenant":          r.updateTenant,
+		"deleteTenant":          r.deleteTenant,
+		"getTenantConfig":       r.getTenantConfig,
+		"updateTenantConfig":    r.updateTenantConfig,
+		"createOrg":             r.createOrg,
+		"listOrgs":              r.listOrgs,
+		"getOrg":                r.getOrg,
+		"moveOrg":               r.moveOrg,
+		"descendantsOrg":        r.descendantsOrg,
+		"deleteOrg":             r.deleteOrg,
+		"createUser":            r.createUser,
+		"listUsers":             r.listUsers,
+		"exportUsers":           r.exportUsers,
+		"getUser":               r.getUser,
+		"setMembershipStatus":   r.setMembershipStatus,
+		"updateUser":            r.updateUser,
+		"setUserStatus":         r.setUserStatus,
+		"unlockUser":            r.unlockUser,
+		"logoutAllUser":         r.logoutAllUser,
+		"deleteUser":            r.deleteUser,
+		"changeUserPassword":    r.changeUserPassword,
+		"resetUserPassword":     r.resetUserPassword,
+		"bindUserPhone":         r.bindUserPhone,
+		"bindUserEmail":         r.bindUserEmail,
+		"setUserOrgs":           r.setUserOrgs,
+		"addMembership":         r.addMembership,
+		"getUserOrgs":           r.getUserOrgs,
+		"listOrgUsers":          r.listOrgUsers,
+		"exportOrgUsers":        r.exportOrgUsers,
+		"createIdP":             r.createIdP,
+		"listIdPs":              r.listIdPs,
+		"updateIdP":             r.updateIdP,
+		"deleteIdP":             r.deleteIdP,
+		"createIdentityMapping": r.createIdentityMapping,
+		"createSCIMToken":       r.createSCIMToken,
+		"listSCIMTokens":        r.listSCIMTokens,
+		"revokeSCIMToken":       r.revokeSCIMToken,
+		"createRole":            r.createRole,
+		"listRoles":             r.listRoles,
+		"updateRole":            r.updateRole,
+		"deleteRole":            r.deleteRole,
+		"createPermission":      r.createPermission,
+		"listPermissions":       r.listPermissions,
+		"deletePermission":      r.deletePermission,
+		"createBinding":         r.createBinding,
+		"listBindings":          r.listBindings,
+		"deleteBinding":         r.deleteBinding,
+		"publishDelegation":     r.publishDelegation,
+		"listDelegations":       r.listDelegations,
+		"revokeDelegation":      r.revokeDelegation,
+		"grantPermission":       r.grantPermission,
+		"revokePermission":      r.revokePermission,
+		"listRolePermissions":   r.listRolePermissions,
+		"createApp":             r.createApp,
+		"listApps":              r.listApps,
+		"getApp":                r.getApp,
+		"updateApp":             r.updateApp,
+		"deleteApp":             r.deleteApp,
+		"rotateAppSecret":       r.rotateAppSecret,
+		"createABACPolicy":      r.createABACPolicy,
+		"listABACPolicies":      r.listABACPolicies,
+		"getABACPolicy":         r.getABACPolicy,
+		"updateABACPolicy":      r.updateABACPolicy,
+		"deleteABACPolicy":      r.deleteABACPolicy,
+		"analyticsOverview":     r.analyticsOverview,
+	}
 }
 
 // tenantContext 是管理面唯一的租户兜底入口：已认证上下文优先，

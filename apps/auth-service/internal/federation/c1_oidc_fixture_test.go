@@ -29,7 +29,7 @@ func newC1OIDCFixture(t *testing.T, client, secret, subject, access string, info
 	f.challenge.Store("")
 	f.overrideNonce.Store("")
 	f.server = httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
-	f.keys = oidc.NewKeyManager("http://" + f.server.Listener.Addr().String())
+	f.keys = oidc.NewKeyManager("http://"+f.server.Listener.Addr().String(), oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := f.keys.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

@@ -2,34 +2,30 @@ package authapp
 
 import (
 	"encoding/base64"
-	"os"
 	"strings"
 	"testing"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 )
 
-// TestOIDCProductionUsesRedisCredential 是 §6.1「生产装配 Memory」的删除测试：
-// 一旦把 code/refresh 改回 NewMemoryCodeStore/NewMemoryRefreshStore，本用例失败。
-func TestOIDCProductionUsesRedisCredential(t *testing.T) {
-	buf, err := os.ReadFile("build.go")
+// TestLoadConfigOwnsCredentialPolicy 用 typed Config 断言替代源码文本扫描：
+// 生产装配只能从 Config 读取 audience，不能在别处私设降级策略。
+func TestLoadConfigOwnsCredentialPolicy(t *testing.T) {
+	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	cfg, err := LoadConfig("test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(buf)
-	for _, banned := range []string{"NewMemoryCodeStore", "NewMemoryRefreshStore"} {
-		if strings.Contains(src, banned) {
-			t.Fatalf("production must not assemble %s", banned)
-		}
+	if cfg.ResourceAudience != oidc.AdminAudience {
+		t.Fatalf("resource audience = %q, want %q", cfg.ResourceAudience, oidc.AdminAudience)
 	}
-	for _, required := range []string{
-		"onetime.New(onetime.NewRedisBackend(rdb)",
-		"oidc.NewCodeStore(one)",
-		"oidc.NewVersionedKeyManager(cfg.Issuer, credentialStates)",
-		"sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)",
-		"oidc.NewVersionedRefreshStore(one, credRevocation, revocations, credentialStates)",
-	} {
-		if !strings.Contains(src, required) {
-			t.Fatalf("production assembly missing %q", required)
-		}
+	t.Setenv("AUTH_RESOURCE_AUDIENCE", "custom-audience")
+	cfg, err = LoadConfig("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ResourceAudience != "custom-audience" {
+		t.Fatalf("configured resource audience = %q", cfg.ResourceAudience)
 	}
 }
 

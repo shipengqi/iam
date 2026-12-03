@@ -7,6 +7,14 @@ evidence=${2:?evidence directory}
 mkdir -p "$evidence"
 database=iam_b1_migration
 root=$(cd "$(dirname "$0")/.." && pwd)
+export database
+# The shared platform/migrate module owns ordering, idempotency and recovery.
+migration_bin="${MIGCONTRACT_BIN:-migcontract}"
+command -v "$migration_bin" >/dev/null 2>&1 || { echo 'migcontract required (set MIGCONTRACT_BIN)' >&2; exit 2; }
+migration_exec='docker exec -i iam-dev-postgres-1 psql -U iam -d "$database" -v ON_ERROR_STOP=1 -At'
+if [ "$driver" = mysql ]; then
+ migration_exec="docker exec -i iam-dev-mysql-1 sh -c 'MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\" exec mysql -uroot --batch --raw --skip-column-names \"\$1\"' sh \"\$database\""
+fi
 sql() {
  if [ "$driver" = postgres ]; then
   docker exec -i iam-dev-postgres-1 psql -U iam -d "$database" -v ON_ERROR_STOP=1 -At
@@ -24,20 +32,10 @@ reset_database() {
  fi
 }
 apply_migrations() {
- local mode=$1 file version
- for file in "$root/migrations/$driver/"*.up.sql; do
-  version=$(basename "$file" .up.sql)
-  if [[ "${version:0:6}" > 000016 ]]; then continue; fi
-  if [ "$mode" = baseline ] && [[ "$version" = 000016* ]]; then continue; fi
-  if [ "$(query "SELECT COUNT(*) FROM schema_migrations WHERE version='$version';")" = 1 ]; then printf 'skip %s\n' "$version";continue;fi
-  printf 'apply %s\n' "$version"
-  if [ "$driver" = postgres ]; then
-   { printf 'BEGIN;\n';cat "$file";printf "\nINSERT INTO schema_migrations(version) VALUES ('%s'); COMMIT;\n" "$version"; } | sql || return $?
-  else
-   cat "$file" | sql || return $?
-   query "INSERT INTO schema_migrations(version) VALUES ('$version');" || return $?
-  fi
- done
+ local mode=$1 max=16
+ # Baseline stops before the invariant under test (000016); "all" includes it.
+ [ "$mode" = baseline ] && max=15
+ "$migration_bin" run --root "$root/migrations" --dialect "$driver" --max "$max" --exec "$migration_exec"
 }
 baseline() {
  reset_database

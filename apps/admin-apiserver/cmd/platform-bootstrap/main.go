@@ -18,7 +18,11 @@ import (
 func run() error {
 	tid := flag.String("tenant-id", "", "new platform identity domain ID")
 	code := flag.String("tenant-code", "", "new platform identity domain code")
-	region := flag.String("region", os.Getenv("AUTH_REGION"), "platform identity region; targets must use the same configured topology")
+	cfg, err := LoadConfig()
+	if err != nil {
+		return err
+	}
+	region := flag.String("region", cfg.Region, "platform identity region; targets must use the same configured topology")
 	uid := flag.String("user-id", "", "new platform account ID")
 	username := flag.String("username", "", "new platform account username")
 	passwordFile := flag.String("password-file", "", "0600 file containing the initial password")
@@ -42,14 +46,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("password hashing failed")
 	}
-	driver := os.Getenv("DB_DRIVER")
-	if driver == "" {
-		driver = "postgres"
-	}
-	if os.Getenv("DB_DSN") == "" {
-		return fmt.Errorf("DB_DSN is required")
-	}
-	gdb, err := db.Open(driver, os.Getenv("DB_DSN"))
+	gdb, err := db.Open(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
 		return fmt.Errorf("database connection failed")
 	}

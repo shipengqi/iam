@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
-	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
@@ -49,13 +49,13 @@ type preparedRefresh struct {
 }
 
 type refreshResult struct {
-	RequestID       string          `json:"request_id"`
-	Fingerprint     string          `json:"fingerprint"`
-	OldTokenDigest  string          `json:"old_token_digest"`
-	NewToken        string          `json:"new_token"`
-	Facts           RefreshFacts    `json:"facts"`
-	Prepared        preparedRefresh `json:"prepared"`
-	CommittedAt     time.Time       `json:"committed_at"`
+	RequestID      string          `json:"request_id"`
+	Fingerprint    string          `json:"fingerprint"`
+	OldTokenDigest string          `json:"old_token_digest"`
+	NewToken       string          `json:"new_token"`
+	Facts          RefreshFacts    `json:"facts"`
+	Prepared       preparedRefresh `json:"prepared"`
+	CommittedAt    time.Time       `json:"committed_at"`
 }
 
 type commitOutcome int
@@ -284,7 +284,9 @@ func refreshResultKey(clientID, oldTokenDigest, requestID, fingerprint string) s
 	return "iam:oidc:refresh-result:" + onetime.Digest(seed)
 }
 
-func refreshInflightKey(oldTokenDigest string) string { return "iam:oidc:refresh-inflight:" + oldTokenDigest }
+func refreshInflightKey(oldTokenDigest string) string {
+	return "iam:oidc:refresh-inflight:" + oldTokenDigest
+}
 
 // RefreshFingerprint 把同一次 Token 请求的参数规范化为稳定指纹。
 // request_id 本身不参与指纹，其余参数（含 refresh_token）缺一不可；
@@ -310,28 +312,17 @@ func RefreshFingerprint(values url.Values) string {
 // SetCommitBackend 注入提交后端；生产必须由 main 注入 Redis 实现。
 func (s *RedisRefreshStore) SetCommitBackend(b refreshCommitBackend) { s.commit = b }
 
+func refreshGateFacts(facts RefreshFacts) credentialgate.Facts {
+	return credentialgate.Facts{
+		TenantID: facts.TenantID, UserID: facts.UserID, ClientID: facts.ClientID,
+		SessionID: facts.SessionID, FamilyID: facts.FamilyID,
+		CredentialVersion: facts.CredentialVersion, IssuedAt: facts.Auth.AuthTime.Unix(),
+	}
+}
+
 func (s *RedisRefreshStore) revalidateResult(ctx context.Context, result refreshResult) error {
-	if s.credentialChecker != nil {
-		if err := s.credentialChecker.Check(ctx, result.Facts.TenantID, result.Facts.UserID, result.Facts.CredentialVersion); err != nil {
-			if errors.Is(err, credentialstate.ErrInvalid) {
-				return ErrRefreshInvalid
-			}
-			return err
-		}
-	}
-	if s.revocations == nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "revocation store not configured", nil)
-	}
-	revoked, err := s.revocations.IsRevoked(ctx, TokenClaims{
-		Subject: result.Facts.UserID, TenantID: result.Facts.TenantID,
-		SessionID: result.Facts.SessionID, FamilyID: result.Facts.FamilyID,
-		IssuedAt: result.Facts.Auth.AuthTime.Unix(),
-	})
-	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "revocation state unavailable", nil)
-	}
-	if revoked {
-		return ErrRefreshInvalid
+	if err := s.gate.Check(ctx, credentialgate.OperationRevalidate, refreshGateFacts(result.Facts)); err != nil {
+		return refreshGateError(err)
 	}
 	// 已提交的结果若已被后继轮换消费，不能把历史凭据重新交付。
 	newRec, err := s.inspectRecord(ctx, result.NewToken)
@@ -417,26 +408,12 @@ func (s *RedisRefreshStore) Commit(ctx context.Context, token, clientID, request
 	if rec.Revoked {
 		return fail(fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid))
 	}
-	if s.credentialChecker != nil {
-		if err := s.credentialChecker.Check(ctx, rec.TenantID, rec.UserID, rec.CredentialVersion); err != nil {
-			if errors.Is(err, credentialstate.ErrInvalid) {
-				return fail(ErrRefreshInvalid)
-			}
-			return fail(err)
-		}
-	}
-	if s.revocations == nil {
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "revocation store not configured", nil))
-	}
-	revoked, err := s.revocations.IsRevoked(ctx, TokenClaims{
-		Subject: rec.UserID, TenantID: rec.TenantID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID, IssuedAt: rec.IssuedAt,
-	})
-	if err != nil {
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "revocation state unavailable", nil))
-	}
-	if revoked {
-		return fail(fmt.Errorf("%w: revoked", ErrRefreshInvalid))
+	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, credentialgate.Facts{
+		TenantID: rec.TenantID, UserID: rec.UserID, ClientID: rec.ClientID,
+		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
+		CredentialVersion: rec.CredentialVersion, IssuedAt: rec.IssuedAt,
+	}); err != nil {
+		return fail(refreshGateError(err))
 	}
 	if rec.Used {
 		if rec.RequestID == requestID && rec.Fingerprint == fingerprint && requestID != "" {
@@ -532,7 +509,7 @@ func (s *RedisRefreshStore) Commit(ctx context.Context, token, clientID, request
 	result := refreshResult{
 		RequestID: requestID, Fingerprint: fingerprint, OldTokenDigest: oldDigest,
 		NewToken: newToken, Facts: facts,
-		Prepared: preparedRefresh{Response: prepared, AccessExpiresAt: accessExpiry},
+		Prepared:    preparedRefresh{Response: prepared, AccessExpiresAt: accessExpiry},
 		CommittedAt: time.Now().UTC(),
 	}
 	resultBytes, err := json.Marshal(result)

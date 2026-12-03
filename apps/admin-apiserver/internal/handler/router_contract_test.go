@@ -1,0 +1,33 @@
+package handler_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
+)
+
+// TestRegisteredRoutesMatchContract keeps the gin adapter honest: every
+// registered method/path must come from the declared contract and vice versa.
+func TestRegisteredRoutesMatchContract(t *testing.T) {
+	r := handler.NewRouter(nil, nil, nil)
+	registered := map[string]bool{}
+	for _, route := range r.Engine().Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	if len(registered) != len(admincontract.Routes) {
+		t.Errorf("gin registered %d routes, contract declares %d", len(registered), len(admincontract.Routes))
+	}
+	for _, route := range admincontract.Routes {
+		endpoint := string(route.Method) + " " + route.Path
+		if !registered[endpoint] {
+			t.Errorf("declared route %s (%s) is not registered in gin", route.ID, endpoint)
+			continue
+		}
+		permission := route.Permission()
+		if permission.Resource != route.Path || permission.Action != strings.ToLower(string(route.Method)) {
+			t.Errorf("%s: unstable permission coordinates", route.ID)
+		}
+	}
+}

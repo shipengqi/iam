@@ -56,7 +56,7 @@ func TestAuthRequestValidation(t *testing.T) {
 
 func TestAuthorizeAndExchange(t *testing.T) {
 	ctx := context.Background()
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
@@ -94,7 +94,7 @@ func TestAuthorizeAndExchange(t *testing.T) {
 
 func TestExchangeRejectsWrongPKCE(t *testing.T) {
 	ctx := context.Background()
-	km := oidc.NewKeyManager("issuer")
+	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
@@ -114,7 +114,7 @@ func TestExchangeRejectsWrongPKCE(t *testing.T) {
 
 func TestExchangeRejectsClientMismatch(t *testing.T) {
 	ctx := context.Background()
-	km := oidc.NewKeyManager("issuer")
+	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
@@ -133,7 +133,7 @@ func TestExchangeRejectsClientMismatch(t *testing.T) {
 
 func TestRefreshRotation(t *testing.T) {
 	ctx := context.Background()
-	km := oidc.NewKeyManager("issuer")
+	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
 
@@ -175,7 +175,7 @@ func TestRefreshRotation(t *testing.T) {
 // ID Token 必须原样回传，供客户端防重放。access token 不带 nonce。
 func TestNoncePropagatesToIDToken(t *testing.T) {
 	ctx := context.Background()
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}

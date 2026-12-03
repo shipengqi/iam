@@ -14,13 +14,13 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
-	r, _, km := newOIDCRouter()
 	revocations := oidc.NewMemoryRevocationStore()
-	km.SetRevocationStore(revocations)
+	r, _, km := newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, revocations, ""), tenantadmission.NewStubAdmission())
 	r.SetRevocations(revocations)
 
 	ctx := context.Background()
@@ -64,11 +64,10 @@ func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 }
 
 func TestSSOLogoutInvalidatesAccessTokenWithoutUserHeader(t *testing.T) {
-	r, _, km := newOIDCRouter()
 	sessions := sso.NewMemoryStore()
-	r.SetSSO(sessions, sessionissue.NewStub(sessions))
 	revocations := oidc.NewMemoryRevocationStore()
-	km.SetRevocationStore(revocations)
+	r, _, km := newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, revocations, ""), tenantadmission.NewStubAdmission())
+	r.SetSSO(sessions, sessionissue.NewStub(sessions))
 	r.SetRevocations(revocations)
 
 	ctx := context.Background()

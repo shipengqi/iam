@@ -6,8 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jwt"
@@ -130,36 +131,16 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	if claims.Subject == "" || len(claims.Audiences) == 0 {
 		return TokenClaims{}, errors.New("oidc: missing required claims")
 	}
-	if purpose == "access" && m.credentialChecker != nil && m.clients == nil {
-		return TokenClaims{}, ErrRevocationUnavailable
-	}
-	if purpose == "access" && m.clients != nil {
-		client, err := m.clients.GetByClientID(ctx, claims.TenantID, claims.ClientID)
-		if err != nil {
-			if errors.Is(err, ErrClientNotFound) {
-				return TokenClaims{}, ErrTokenRevoked
-			}
-			return TokenClaims{}, ErrRevocationUnavailable
-		}
-		if client == nil || client.TenantID != claims.TenantID || client.ClientID != claims.ClientID || client.Check("authorization_code", claims.Scope, claims.Audience) != nil {
-			return TokenClaims{}, ErrTokenRevoked
-		}
-	}
-	if err := m.CheckGeneration(ctx, claims.TenantID, claims.Subject, claims.CredentialVersion); err != nil {
-		var api *response.APIError
-		if errors.As(err, &api) && api.Code == response.CodeStateUnavailable {
+	if err := m.gate.Check(ctx, credentialgate.OperationVerify, credentialgate.Facts{
+		TenantID: claims.TenantID, UserID: claims.Subject, ClientID: claims.ClientID,
+		SessionID: claims.SessionID, FamilyID: claims.FamilyID, JTI: claims.JTI,
+		Scope: claims.Scope, Audience: claims.Audience, Grant: "authorization_code",
+		CredentialVersion: claims.CredentialVersion, IssuedAt: claims.IssuedAt,
+	}); err != nil {
+		if errors.Is(err, credentialgate.ErrStateUnavailable) {
 			return TokenClaims{}, ErrRevocationUnavailable
 		}
 		return TokenClaims{}, ErrTokenRevoked
-	}
-	if m.revocations != nil {
-		revoked, err := m.revocations.IsRevoked(ctx, claims)
-		if err != nil {
-			return TokenClaims{}, fmt.Errorf("%w: %v", ErrRevocationUnavailable, err)
-		}
-		if revoked {
-			return TokenClaims{}, ErrTokenRevoked
-		}
 	}
 	return claims, nil
 }

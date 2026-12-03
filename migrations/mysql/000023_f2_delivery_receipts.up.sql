@@ -39,8 +39,10 @@ JOIN (
     FROM audit_logs
     GROUP BY tenant_id
 ) m ON m.tenant_id = a.tenant_id AND m.max_sequence = a.sequence
-ON DUPLICATE KEY UPDATE
-    sequence = VALUES(sequence), head_hash = VALUES(head_hash), updated_at = VALUES(updated_at);
+-- A partially applied re-run must never advance a head that a committed
+-- transaction already moved (ADR-0011: event + head in one transaction).
+-- Keep the same preserve-existing policy as PostgreSQL's ON CONFLICT DO NOTHING.
+ON DUPLICATE KEY UPDATE tenant_id = tenant_id;
 
 CREATE TABLE IF NOT EXISTS consumer_receipts (
     event_id VARCHAR(64) NOT NULL PRIMARY KEY,

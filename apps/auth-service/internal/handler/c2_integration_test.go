@@ -108,17 +108,17 @@ func TestC2RealDependencies(t *testing.T) {
 	authRouter.SetMFAChallengeLogin(challenges, issuer)
 
 	issuerURL := "https://auth.example.com"
-	keys := oidc.NewKeyManager(issuerURL)
+	clients := handler.NewGormClientReader(database)
+	revocations := oidc.NewRedisRevocationStore(rdb)
+	gate := oidc.NewTestGate(nil, clients, revocations, oidc.AdminAudience)
+	keys := oidc.NewKeyManager(issuerURL, gate, oidc.AdminAudience)
 	if _, err := keys.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	clients := handler.NewGormClientReader(database)
-	keys.SetAccessPolicy(oidc.AdminAudience, clients)
-	revocations := oidc.NewRedisRevocationStore(rdb)
 	credRevocation := platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL)
 	flow := oidc.NewFlow(oidc.NewRedisCodeStore(rdb),
 		oidc.NewVersionedRefreshStore(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts),
-			credRevocation, revocations, state), keys, adm)
+			credRevocation, gate), keys, adm)
 	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, uc, issuerURL, adm, ratelimit.NewNoop())
 	oidcRouter.SetSSO(sessions, issuer)
 	oidcRouter.SetRevocations(revocations)

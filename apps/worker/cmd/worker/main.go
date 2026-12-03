@@ -4,12 +4,10 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -30,9 +28,12 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	dbDriver := env("DB_DRIVER", "postgres")
-	dbDSN := env("DB_DSN", "postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable")
-	gdb, err := db.Open(dbDriver, dbDSN)
+	cfg, err := LoadConfig()
+	if err != nil {
+		logger.Error("invalid worker configuration", "error", err)
+		os.Exit(1)
+	}
+	gdb, err := db.Open(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
 		logger.Error("open database failed", "error", err)
 		os.Exit(1)
@@ -42,12 +43,11 @@ func main() {
 	store := db.New(gdb)
 
 	var mailer mail.Mailer = &mail.NoopMailer{}
-	if host := os.Getenv("SMTP_HOST"); host != "" {
-		port, _ := strconv.Atoi(env("SMTP_PORT", "587"))
+	if cfg.SMTPHost != "" {
 		smtpMailer, err := mail.NewSMTPMailer(mail.Config{
-			Host: host, Port: port, Username: os.Getenv("SMTP_USER"),
-			Password: os.Getenv("SMTP_PASSWORD"), From: env("SMTP_FROM", "no-reply@iam.local"),
-			FromName: "IAM", UseTLS: os.Getenv("SMTP_TLS") == "true",
+			Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUser,
+			Password: cfg.SMTPPassword, From: cfg.SMTPFrom,
+			FromName: "IAM", UseTLS: cfg.SMTPUseTLS,
 		})
 		if err != nil {
 			logger.Error("create smtp mailer failed", "error", err)
@@ -57,14 +57,14 @@ func main() {
 	}
 
 	var smsSender sms.Sender = &sms.NoopSender{}
-	if ak := os.Getenv("ALIYUN_SMS_ACCESS_KEY_ID"); ak != "" {
+	if cfg.SMSAccessKeyID != "" {
 		aliyunSender, err := sms.NewAliyunSender(sms.AliyunConfig{
-			AccessKeyID:         ak,
-			AccessKeySecret:     os.Getenv("ALIYUN_SMS_ACCESS_KEY_SECRET"),
-			RegionID:            env("ALIYUN_SMS_REGION_ID", "cn-hangzhou"),
-			Endpoint:            os.Getenv("ALIYUN_SMS_ENDPOINT"),
-			SignName:            os.Getenv("ALIYUN_SMS_SIGN_NAME"),
-			DefaultTemplateCode: os.Getenv("ALIYUN_SMS_TEMPLATE_CODE"),
+			AccessKeyID:         cfg.SMSAccessKeyID,
+			AccessKeySecret:     cfg.SMSAccessKeySecret,
+			RegionID:            cfg.SMSRegionID,
+			Endpoint:            cfg.SMSEndpoint,
+			SignName:            cfg.SMSSignName,
+			DefaultTemplateCode: cfg.SMSTemplateCode,
 		})
 		if err != nil {
 			logger.Error("create aliyun sms sender failed", "error", err)
@@ -76,13 +76,8 @@ func main() {
 	}
 
 	var chain *consumer.AuditChain
-	if raw := os.Getenv("AUDIT_CHECKPOINT_KEY"); raw != "" {
-		key, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil {
-			logger.Error("decode audit checkpoint key failed", "error", err)
-			os.Exit(1)
-		}
-		signer, err := consumer.NewHMACCheckpointSigner(key)
+	if len(cfg.AuditCheckpointKey) > 0 {
+		signer, err := consumer.NewHMACCheckpointSigner(cfg.AuditCheckpointKey)
 		if err != nil {
 			logger.Error("create audit checkpoint signer failed", "error", err)
 			os.Exit(1)
@@ -92,37 +87,28 @@ func main() {
 		logger.Warn("AUDIT_CHECKPOINT_KEY not set; signed checkpoints are disabled")
 	}
 
-	attempts, _ := strconv.Atoi(env("WEBHOOK_ATTEMPTS", "3"))
-	backoffMS, _ := strconv.Atoi(env("WEBHOOK_BACKOFF_MS", "200"))
 	dispatcher := &consumer.Dispatcher{
 		Audit:      consumer.NewGormAuditSink(store),
 		Mailer:     mailer,
 		SMS:        smsSender,
 		Webhooks:   consumer.NewGormWebhookStore(store),
-		Deliverer:  consumer.NewDeliverer(nil, attempts, time.Duration(backoffMS)*time.Millisecond),
+		Deliverer:  consumer.NewDeliverer(nil, cfg.WebhookAttempts, cfg.WebhookBackoff),
 		Deliveries: consumer.NewDeliveryStore(store),
 	}
 
-	driver := env("MQ_DRIVER", "memory")
-	queue, err := mq.Open(driver)
+	queue, err := mq.Open(cfg.MQDriver)
 	if err != nil {
-		logger.Error("open queue failed", "driver", driver, "error", err)
+		logger.Error("open queue failed", "driver", cfg.MQDriver, "error", err)
 		os.Exit(1)
 	}
 	defer queue.Close()
 
 	// F1: committed outbox rows are delivered by this relay, not by business
 	// services blocking on the broker. Leases make multiple workers safe.
-	relay := outbox.NewRelay(store, queue, env("WORKER_RELAY_OWNER", ""))
-	if parsed, err := strconv.Atoi(env("RELAY_POLL_MS", "200")); err == nil && parsed > 0 {
-		relay.PollInterval = time.Duration(parsed) * time.Millisecond
-	}
-	if parsed, err := strconv.Atoi(env("RELAY_BATCH", "32")); err == nil && parsed > 0 {
-		relay.Batch = parsed
-	}
-	if parsed, err := strconv.Atoi(env("RELAY_MAX_ATTEMPTS", "5")); err == nil && parsed > 0 {
-		relay.MaxAttempts = parsed
-	}
+	relay := outbox.NewRelay(store, queue, cfg.RelayOwner)
+	relay.PollInterval = cfg.RelayPoll
+	relay.Batch = cfg.RelayBatch
+	relay.MaxAttempts = cfg.RelayMaxAttempts
 	relay.Log = logger
 	go func() {
 		if err := relay.Run(ctx); err != nil {
@@ -144,13 +130,13 @@ func main() {
 		}
 	}
 
-	logger.Info("iam worker started", "version", version, "db_driver", dbDriver, "mq_driver", driver, "topics", consumer.Topics)
+	logger.Info("iam worker started", "version", version, "db_driver", cfg.DBDriver, "mq_driver", cfg.MQDriver, "topics", consumer.Topics)
 	<-ctx.Done()
 	logger.Info("iam worker stopped")
 
 	// Export checkpoints after shutdown so the verified tip exists outside the
 	// audited database. The signing key is never written to this file.
-	checkpointFile := os.Getenv("AUDIT_CHECKPOINT_FILE")
+	checkpointFile := cfg.AuditCheckpointFile
 	if chain != nil && checkpointFile != "" {
 		exportCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -170,11 +156,4 @@ func main() {
 		}
 		logger.Info("audit checkpoints exported", "file", checkpointFile, "tenants", len(checkpoints))
 	}
-}
-
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

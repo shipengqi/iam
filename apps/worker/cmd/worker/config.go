@@ -1,0 +1,105 @@
+package main
+
+import (
+	"encoding/base64"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/iam-platform/iam/packages/go/platform/configenv"
+)
+
+// Config is everything the worker process reads from its environment. main
+// only opens infrastructure and runs it; parsing and validation live here.
+type Config struct {
+	DBDriver string
+	DBDSN    string
+	MQDriver string
+
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
+	SMTPUseTLS   bool
+
+	SMSAccessKeyID     string
+	SMSAccessKeySecret string
+	SMSRegionID        string
+	SMSEndpoint        string
+	SMSSignName        string
+	SMSTemplateCode    string
+
+	AuditCheckpointKey  []byte
+	AuditCheckpointFile string
+
+	WebhookAttempts int
+	WebhookBackoff  time.Duration
+
+	RelayOwner       string
+	RelayPoll        time.Duration
+	RelayBatch       int
+	RelayMaxAttempts int
+}
+
+// LoadConfig reads and validates the worker contract before any infrastructure
+// is opened. Malformed integers are startup errors, never silent defaults.
+func LoadConfig() (Config, error) {
+	var cfg Config
+	var err error
+	cfg.DBDriver = configenv.String("DB_DRIVER", configenv.DefaultDBDriver)
+	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
+	cfg.MQDriver = configenv.String("MQ_DRIVER", configenv.DefaultMQDriver)
+
+	cfg.SMTPHost = os.Getenv("SMTP_HOST")
+	cfg.SMTPPort, err = configenv.PositiveInt("SMTP_PORT", configenv.DefaultSMTPPort)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.SMTPUser = os.Getenv("SMTP_USER")
+	cfg.SMTPPassword = os.Getenv("SMTP_PASSWORD")
+	cfg.SMTPFrom = configenv.String("SMTP_FROM", configenv.DefaultSMTPFrom)
+	cfg.SMTPUseTLS, err = configenv.Bool("SMTP_TLS", false)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+
+	cfg.SMSAccessKeyID = os.Getenv("ALIYUN_SMS_ACCESS_KEY_ID")
+	cfg.SMSAccessKeySecret = os.Getenv("ALIYUN_SMS_ACCESS_KEY_SECRET")
+	cfg.SMSRegionID = configenv.String("ALIYUN_SMS_REGION_ID", "cn-hangzhou")
+	cfg.SMSEndpoint = os.Getenv("ALIYUN_SMS_ENDPOINT")
+	cfg.SMSSignName = os.Getenv("ALIYUN_SMS_SIGN_NAME")
+	cfg.SMSTemplateCode = os.Getenv("ALIYUN_SMS_TEMPLATE_CODE")
+
+	if raw := os.Getenv("AUDIT_CHECKPOINT_KEY"); raw != "" {
+		cfg.AuditCheckpointKey, err = base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("worker config: AUDIT_CHECKPOINT_KEY must be base64: %w", err)
+		}
+	}
+	cfg.AuditCheckpointFile = os.Getenv("AUDIT_CHECKPOINT_FILE")
+
+	cfg.WebhookAttempts, err = configenv.PositiveInt("WEBHOOK_ATTEMPTS", 3)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.WebhookBackoff, err = configenv.Duration("WEBHOOK_BACKOFF_MS", 200*time.Millisecond, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+
+	cfg.RelayOwner = os.Getenv("WORKER_RELAY_OWNER")
+	cfg.RelayPoll, err = configenv.Duration("RELAY_POLL_MS", 200*time.Millisecond, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.RelayBatch, err = configenv.PositiveInt("RELAY_BATCH", 32)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.RelayMaxAttempts, err = configenv.PositiveInt("RELAY_MAX_ATTEMPTS", 5)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	return cfg, nil
+}

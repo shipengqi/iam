@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -48,6 +49,12 @@ func newOIDCRouter() (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
 // newOIDCRouterWithAdmission 用给定准入实现装配路由。
 // admission 是构造必需依赖，因此「事后替换准入」的测试写法必须改为重建路由器。
 func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
+	return newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, nil, ""), adm)
+}
+
+// newOIDCRouterWithGate lets tests inject an explicit deterministic gate
+// instead of mutating a key manager after construction.
+func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantAdmission) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
 	store := newMemStore()
 	addUser(store, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
@@ -56,7 +63,7 @@ func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.O
 	memoized := tenantadmission.NewRequestMemoized(adm)
 	uc := usecase.NewAuthUsecase(store, store, caps, lock, memoized)
 
-	km := oidc.NewKeyManager("https://auth.example.com")
+	km := oidc.NewKeyManager("https://auth.example.com", gate)
 	km.GenerateKey()
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 

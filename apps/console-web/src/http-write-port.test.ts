@@ -3,9 +3,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { INTENTS } from "./admin-contract.generated.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
 import type { AdminHttpApi } from "./http-write-port.ts";
-import type { WriteSpec } from "./write-ports.ts";
+import type { LiveWriteSpec, WriteSpec } from "./write-ports.ts";
 
 interface Call {
   method: string;
@@ -105,13 +106,11 @@ test("ROLE_PERMISSIONS_SAVE 把 UI 权限 code 解析成后端 permission_id", a
   ]);
 });
 
-test("HTTP 写端口对 localOnly 意图显式失败，不伪造成功", async () => {
-  const port = createHttpWritePort(fakeApi([]));
-  let rejected = false;
-  try {
-    await port.perform(ws("AUDIT_EXPORT", {}));
-  } catch (error) {
-    rejected = /没有 HTTP 端点/.test(String(error));
-  }
-  assert.equal(rejected, true);
+test("生成契约在类型层把 localOnly 意图排除在 HTTP 端口之外", () => {
+  const intent = "AUDIT_EXPORT" as const;
+  assert.equal(INTENTS[intent].localOnly, true);
+  assert.equal(INTENTS[intent].routeID, null);
+  // @ts-expect-error localOnly 意图不属于 LiveWriteSpec，HTTP 端口不再需要 default:throw
+  const forbidden: LiveWriteSpec = { intent, label: "导出审计", params: {}, refresh: "none", localOnly: true };
+  assert.equal(forbidden.intent, intent);
 });

@@ -52,7 +52,7 @@ func TestB2ProductionAuthorization(t *testing.T) {
 	if err := gdb.Select("id, tenant_id, credential_version").First(&root, "tenant_id = ? AND id = ?", pid, puid).Error; err != nil {
 		t.Fatal("controlled platform bootstrap is required")
 	}
-	keys := oidc.NewVersionedKeyManager(os.Getenv("AUTH_ISSUER"), credentialstate.New(store))
+	keys := oidc.NewKeyManager(os.Getenv("AUTH_ISSUER"), oidc.NewTestGate(credentialstate.New(store), nil, nil, ""))
 	if _, err := oidc.EnsureActiveKey(ctx, keys, oidc.NewGormKeyStore(store)); err != nil {
 		t.Fatal("production key ring unavailable")
 	}
