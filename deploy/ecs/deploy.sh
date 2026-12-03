@@ -116,7 +116,10 @@ PAGES_URL="$(external_url "$PAGES_HOST")"
 CONSOLE_URL="$(external_url "$CONSOLE_HOST")"
 
 echo "[1/3] syncing source to $SSH_ALIAS:$REMOTE_REPO"
-# ECS 未安装 rsync；用 tar 流同步，避免依赖额外软件包。
+# ECS 未安装 rsync；用 tar 流同步到 staging 目录，成功后原子替换源码树。
+# 直接解压到旧目录会残留已删除的源文件（例如旧 demo 模式文件），导致远端构建失败。
+REMOTE_STAGE="${REMOTE_REPO}.stage"
+REMOTE_BACKUP="${REMOTE_REPO}.backup"
 COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude '.git' \
   --exclude '.workbuddy-ai' \
@@ -126,7 +129,7 @@ COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude '.ignore' \
   --exclude 'deploy/ecs/test-env.env' \
   . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
-  "mkdir -p '$REMOTE_REPO' && tar -xzf - -C '$REMOTE_REPO'"
+  "set -e; rm -rf '$REMOTE_STAGE' '$REMOTE_BACKUP'; mkdir -p '$REMOTE_STAGE'; tar -xzf - -C '$REMOTE_STAGE'; if [ -d '$REMOTE_REPO' ]; then mv '$REMOTE_REPO' '$REMOTE_BACKUP'; fi; mv '$REMOTE_STAGE' '$REMOTE_REPO'; rm -rf '$REMOTE_BACKUP'"
 
 if [ "$IAM_ECS_PARTIAL" = "1" ]; then
   echo "[2/3] building and starting selected services: $IAM_ECS_SERVICES_CSV"
