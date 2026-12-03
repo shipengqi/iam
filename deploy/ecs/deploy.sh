@@ -116,10 +116,12 @@ PAGES_URL="$(external_url "$PAGES_HOST")"
 CONSOLE_URL="$(external_url "$CONSOLE_HOST")"
 
 echo "[1/3] syncing source to $SSH_ALIAS:$REMOTE_REPO"
-# ECS 未安装 rsync；用 tar 流同步到 staging 目录，成功后原子替换源码树。
-# 直接解压到旧目录会残留已删除的源文件（例如旧 demo 模式文件），导致远端构建失败。
+# ECS 未安装 rsync；用 tar 流同步到 staging 目录，再原地替换源码内容。
+# 必须保留 repo 及所有子目录的 inode：postgres 以 bind mount 挂载
+# repo/migrations/postgres，替换目录（甚至只删除该子目录）都会让挂载指向
+# 已删除的 inode，新增迁移 SQL 因而永远看不到。所以只删文件/链接再覆盖，
+# 不删目录；残留的空目录不会让构建失败（旧 demo 源文件才会）。
 REMOTE_STAGE="${REMOTE_REPO}.stage"
-REMOTE_BACKUP="${REMOTE_REPO}.backup"
 COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude '.git' \
   --exclude '.workbuddy-ai' \
@@ -129,7 +131,7 @@ COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude '.ignore' \
   --exclude 'deploy/ecs/test-env.env' \
   . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
-  "set -e; rm -rf '$REMOTE_STAGE' '$REMOTE_BACKUP'; mkdir -p '$REMOTE_STAGE'; tar -xzf - -C '$REMOTE_STAGE'; if [ -d '$REMOTE_REPO' ]; then mv '$REMOTE_REPO' '$REMOTE_BACKUP'; fi; mv '$REMOTE_STAGE' '$REMOTE_REPO'; rm -rf '$REMOTE_BACKUP'"
+  "set -e; rm -rf '$REMOTE_STAGE'; mkdir -p '$REMOTE_STAGE' '$REMOTE_REPO'; tar -xzf - -C '$REMOTE_STAGE'; find '$REMOTE_REPO' -depth \( -type f -o -type l \) -delete; cp -a '$REMOTE_STAGE/.' '$REMOTE_REPO/'; rm -rf '$REMOTE_STAGE'"
 
 if [ "$IAM_ECS_PARTIAL" = "1" ]; then
   echo "[2/3] building and starting selected services: $IAM_ECS_SERVICES_CSV"
@@ -161,6 +163,11 @@ ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
   bash -s" <<'REMOTE'
 set -euo pipefail
 umask 077
+
+# 构建前回收未使用的 Docker 数据与构建缓存，避免磁盘写满导致 PostgreSQL 无法完成恢复。
+# 不传 --volumes：数据卷属于业务数据，不由部署脚本回收。
+echo "[deploy] pruning unused Docker data"
+docker system prune -f
 
 REMOTE_REPO="$IAM_ECS_REMOTE_REPO"
 REMOTE_DEPLOY="$IAM_ECS_REMOTE_DEPLOY"
