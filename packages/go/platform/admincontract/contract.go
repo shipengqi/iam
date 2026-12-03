@@ -90,3 +90,15 @@ func RouteForIntent(intentID string) (Route, bool) {
 	}
 	return Route{}, false
 }
+
+// TenantScopedPath reports whether a gin FullPath is declared as a tenant-scope
+// management route. Both admin middleware and auth-service policy evaluation use
+// this so platform-only guards never swallow tenant self-service endpoints.
+func TenantScopedPath(fullPath string) bool {
+	for _, route := range Routes {
+		if route.Path == fullPath && route.Scope == ScopeTenant {
+			return true
+		}
+	}
+	return false
+}

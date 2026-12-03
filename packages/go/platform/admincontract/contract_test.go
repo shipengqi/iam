@@ -103,6 +103,18 @@ func TestIntentsAndRoutesAgree(t *testing.T) {
 	}
 }
 
+func TestTenantScopedPath(t *testing.T) {
+	if !TenantScopedPath("/api/v1/tenants/me/config") {
+		t.Error("tenant self-service config route must be tenant-scoped")
+	}
+	if TenantScopedPath("/api/v1/tenants/:id/config") {
+		t.Error("platform config route must not be tenant-scoped")
+	}
+	if TenantScopedPath("/api/v1/unknown") {
+		t.Error("undeclared path must not be tenant-scoped")
+	}
+}
+
 func TestGeneratedTSMatchesCheckedInFile(t *testing.T) {
 	want := GenerateTS()
 	got, err := os.ReadFile(GeneratedFilePath())

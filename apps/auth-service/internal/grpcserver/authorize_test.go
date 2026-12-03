@@ -151,6 +151,30 @@ func TestB2AuthorizeBusinessSuperadminHasNoBypass(t *testing.T) {
 	}
 }
 
+// 租户自助配置路由必须走策略判定，不能被平台租户短路吞掉。
+func TestAuthorizeTenantScopedConfigUsesPolicy(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
+	checker := &fakePolicyChecker{allow: true, roles: []string{"admin"}}
+	client := newAuthorizeClient(t, verifier, states, checker)
+
+	req := authorizeReq()
+	req.Resource = "/api/v1/tenants/me/config"
+	resp, err := client.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.GetAllowed() || checker.calls != 1 {
+		t.Fatalf("tenant self-service config must use policy: allowed=%v calls=%d", resp.GetAllowed(), checker.calls)
+	}
+	if checker.gotResource != req.Resource {
+		t.Fatalf("policy resource = %q, want %q", checker.gotResource, req.Resource)
+	}
+	if resp.GetPlatformAuthority() {
+		t.Fatal("tenant-scoped route must not claim platform authority")
+	}
+}
+
 // TestAuthorizeSuperadminStillRequiresTokenTenantMatch 平台超管再强也不能
 // 伪造调用上下文：token tid 与请求 tenant 不一致时仍拒绝（防跨租户上下文伪造）。
 // 方案 A 的"跨租户"体现在：superadmin bypass 该租户的策略表（见上一条），

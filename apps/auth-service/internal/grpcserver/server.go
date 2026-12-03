@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 
@@ -440,7 +441,10 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	if targetTenant != tenantID {
 		return deny(CodeTenantMismatch)
 	}
-	if strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
+	// 平台级租户管理端点不接受业务角色；契约声明为 tenant scope 的自助路由
+	// （当前 /tenants/me/config）仍走正常策略判定，否则业务管理员永远无法配置。
+	if strings.HasPrefix(req.GetResource(), "/api/v1/tenants") &&
+		!admincontract.TenantScopedPath(req.GetResource()) {
 		return &authpb.AuthorizeResponse{
 			UserId: resolved.Claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID,
 		}, nil
