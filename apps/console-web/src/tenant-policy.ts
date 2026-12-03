@@ -1,8 +1,8 @@
-// 租户密码策略的深模块：一个实例拥有一个租户的一份原始配置，
-// 调用方只需「加载 → 改 password 草稿 → 保存」，不必知道后端是三段 JSON、
-// 更新是全量 PUT、也不能自行拼装 auth/login。校验与 wire 映射都在这里。
+// 租户策略的深模块：一个实例拥有一份服务端配置基准，
+// 调用方只需「加载 → 改草稿 → 保存」。wire 映射、默认值、校验与
+// 全量回传都在这里；auth / login 中未编辑的字段原样保留。
 
-import type { PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import type { CaptchaMode, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
 
 export interface TenantPolicyPort {
   /** 读取当前租户配置；adapter 负责 Bearer / 租户头。 */
@@ -11,73 +11,100 @@ export interface TenantPolicyPort {
   save(config: TenantConfig): Promise<TenantConfig>;
 }
 
-function passwordDraft(config: TenantConfig): PasswordPolicyDraft {
+/** 一次保存同时提交两段策略，避免两个草稿各自维护基准。 */
+export interface PolicyDraft {
+  password: PasswordPolicyDraft;
+  captchaMode: CaptchaMode;
+}
+
+/** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
+export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; label: string }> = [
+  { value: "image", label: "字符图片验证码" },
+  { value: "behavior", label: "点选行为验证码" },
+];
+
+const CAPTCHA_MODES = new Set<string>(CAPTCHA_MODE_OPTIONS.map((option) => option.value));
+const DEFAULT_CAPTCHA_MODE: CaptchaMode = "image";
+
+function captchaModeOf(auth: TenantConfig["auth"]): CaptchaMode {
+  const value = auth?.captcha_mode;
+  // wire 边界不可信：未知值归一为服务端默认，绝不把非法模式交给下拉。
+  return typeof value === "string" && CAPTCHA_MODES.has(value) ? value : DEFAULT_CAPTCHA_MODE;
+}
+
+function draftOf(config: TenantConfig): PolicyDraft {
   const policy = config.password;
   return {
-    minLength: policy.min_length,
-    maxLength: policy.max_length,
-    requireUpper: policy.require_upper,
-    requireLower: policy.require_lower,
-    requireDigit: policy.require_digit,
-    requireSymbol: policy.require_symbol,
-    checkLeaked: policy.check_leaked,
+    password: {
+      minLength: policy.min_length,
+      maxLength: policy.max_length,
+      requireUpper: policy.require_upper,
+      requireLower: policy.require_lower,
+      requireDigit: policy.require_digit,
+      requireSymbol: policy.require_symbol,
+      checkLeaked: policy.check_leaked,
+    },
+    captchaMode: captchaModeOf(config.auth),
   };
 }
 
-function withPassword(config: TenantConfig, draft: PasswordPolicyDraft): TenantConfig {
+function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
   return {
-    ...config,
+    ...base,
+    auth: { ...base.auth, captcha_mode: draft.captchaMode },
     password: {
-      ...config.password,
-      min_length: draft.minLength,
-      max_length: draft.maxLength,
-      require_upper: draft.requireUpper,
-      require_lower: draft.requireLower,
-      require_digit: draft.requireDigit,
-      require_symbol: draft.requireSymbol,
-      check_leaked: draft.checkLeaked,
+      ...base.password,
+      min_length: draft.password.minLength,
+      max_length: draft.password.maxLength,
+      require_upper: draft.password.requireUpper,
+      require_lower: draft.password.requireLower,
+      require_digit: draft.password.requireDigit,
+      require_symbol: draft.password.requireSymbol,
+      check_leaked: draft.password.checkLeaked,
     },
   };
 }
 
-// 与后端 domain.Validate 的 password 区间一致；只用于即时反馈，
+// 与后端 domain.Validate 的区间一致；只用于即时反馈，
 // 服务端校验仍是拒绝非法配置的唯一权威。
-export function validatePasswordDraft(draft: PasswordPolicyDraft): string | null {
-  if (!Number.isInteger(draft.minLength) || draft.minLength < 4 || draft.minLength > 64) {
+function validate(draft: PolicyDraft): string | null {
+  const password = draft.password;
+  if (!Number.isInteger(password.minLength) || password.minLength < 4 || password.minLength > 64) {
     return "最小长度需为 4–64 的整数";
   }
-  if (!Number.isInteger(draft.maxLength) || draft.maxLength > 256) {
+  if (!Number.isInteger(password.maxLength) || password.maxLength > 256) {
     return "最大长度需为不超过 256 的整数";
   }
-  if (draft.maxLength < draft.minLength) {
+  if (password.maxLength < password.minLength) {
     return "最大长度不能小于最小长度";
   }
+  if (!CAPTCHA_MODES.has(draft.captchaMode)) return "验证码模式不受支持";
   return null;
 }
 
 export interface TenantPolicyEditor {
-  /** 加载并投影出 password 草稿；重复调用以服务端最新配置为准。 */
-  loadPassword(): Promise<PasswordPolicyDraft>;
-  /** 仅提交 password 改动，auth/login 原样保留；返回服务端确认后的草稿。 */
-  savePassword(draft: PasswordPolicyDraft): Promise<PasswordPolicyDraft>;
+  /** 加载并投影出可编辑草稿；重复调用以服务端最新配置为准。 */
+  load(): Promise<PolicyDraft>;
+  /** 提交草稿；返回服务端确认后的草稿，失败时加载基准不变。 */
+  save(draft: PolicyDraft): Promise<PolicyDraft>;
 }
 
 export function createTenantPolicyModule(port: TenantPolicyPort): TenantPolicyEditor {
   let loaded: TenantConfig | null = null;
 
   return {
-    async loadPassword() {
+    async load() {
       loaded = await port.load();
-      return passwordDraft(loaded);
+      return draftOf(loaded);
     },
-    async savePassword(draft) {
+    async save(draft) {
       if (!loaded) throw new Error("策略尚未加载，请刷新后重试");
-      const invalid = validatePasswordDraft(draft);
+      const invalid = validate(draft);
       if (invalid) throw new Error(invalid);
-      const saved = await port.save(withPassword(loaded, draft));
-      // 只有服务端确认后才替换基准，失败重试仍基于同一份原始 auth/login。
+      // 只有服务端确认后才替换基准，失败重试仍基于同一份原始配置。
+      const saved = await port.save(withDraft(loaded, draft));
       loaded = saved;
-      return passwordDraft(saved);
+      return draftOf(saved);
     },
   };
 }

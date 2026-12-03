@@ -31,9 +31,8 @@ func NewBrandingService(repo repository.BrandingRepository, recorder brandingRec
 
 // BrandingLogin 使用指针布尔，确保显式的 false 不会被 omitempty 吞掉。
 type BrandingLogin struct {
-	ShowRegister       *bool  `json:"showRegister,omitempty"`
-	ShowForgotPassword *bool  `json:"showForgotPassword,omitempty"`
-	Captcha            string `json:"captcha,omitempty"`
+	ShowRegister       *bool `json:"showRegister,omitempty"`
+	ShowForgotPassword *bool `json:"showForgotPassword,omitempty"`
 }
 
 // brandingConfig 是持久化与公开视图共用的 wire 形状，不含管理端元数据。
@@ -79,7 +78,7 @@ var (
 		"primaryColor": true, "locale": true, "login": true,
 	}
 	brandLoginFields = map[string]bool{
-		"showRegister": true, "showForgotPassword": true, "captcha": true,
+		"showRegister": true, "showForgotPassword": true,
 	}
 )
 
@@ -203,11 +202,6 @@ func decodeBranding(tenantID string, raw []byte) (BrandingView, string, error) {
 				login.ShowRegister = &flag
 			} else {
 				login.ShowForgotPassword = &flag
-			}
-		}
-		if value, ok := loginFields["captcha"]; ok {
-			if err := json.Unmarshal(value, &login.Captcha); err != nil {
-				return view, "", brandingError("login.captcha must be a string")
 			}
 		}
 		view.Login = login

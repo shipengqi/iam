@@ -1,12 +1,12 @@
-// 密码策略深模块的接口级测试：调用方只看到 loadPassword / savePassword，
-// wire 映射、全量配置保留、区间校验与失败后的基准都在模块内。
+// 策略深模块的接口级测试：调用方只看到 load / save，
+// wire 映射、全量配置保留、区间校验、模式归一与失败基准都在模块内。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTenantPolicyModule } from "./tenant-policy.ts";
 import { tenantConfigFixture } from "./test-fixtures/data.ts";
-import type { TenantConfig } from "./tenant-config.ts";
-import type { PasswordPolicyDraft } from "./tenant-config.ts";
+import type { CaptchaMode, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import type { PolicyDraft } from "./tenant-policy.ts";
 
 async function expectRejection(run: () => Promise<unknown>, expected: RegExp): Promise<void> {
   let rejected: unknown;
@@ -20,11 +20,12 @@ async function expectRejection(run: () => Promise<unknown>, expected: RegExp): P
   assert.ok(expected.test(message), `unexpected rejection: ${message}`);
 }
 
-test("loadPassword 投影 wire 配置；savePassword 只改 password 并全量回传", async () => {
+test("load 投影两段草稿；save 只改 password 与 captcha_mode 并全量回传", async () => {
   const original = tenantConfigFixture();
   const saved: TenantConfig[] = [];
   const returned: TenantConfig = {
     ...original,
+    auth: { ...original.auth, captcha_mode: "behavior" },
     password: { ...original.password, min_length: 10, require_symbol: false },
   };
   const editor = createTenantPolicyModule({
@@ -35,25 +36,35 @@ test("loadPassword 投影 wire 配置；savePassword 只改 password 并全量�
     },
   });
 
-  const draft = await editor.loadPassword();
+  const draft = await editor.load();
   assert.deepEqual(draft, {
-    minLength: 8, maxLength: 128,
-    requireUpper: true, requireLower: true, requireDigit: true,
-    requireSymbol: true, checkLeaked: true,
+    password: {
+      minLength: 8, maxLength: 128,
+      requireUpper: true, requireLower: true, requireDigit: true,
+      requireSymbol: true, checkLeaked: true,
+    },
+    captchaMode: "image",
   });
 
-  draft.minLength = 10;
-  draft.requireSymbol = false;
-  const confirmed = await editor.savePassword(draft);
+  const next: PolicyDraft = {
+    password: { ...draft.password, minLength: 10, requireSymbol: false },
+    captchaMode: "behavior",
+  };
+  const confirmed = await editor.save(next);
 
   assert.equal(saved.length, 1);
-  assert.deepEqual(saved[0].auth, original.auth);
+  assert.deepEqual(saved[0].auth, {
+    sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "behavior",
+  });
   assert.deepEqual(saved[0].login, original.login);
   assert.deepEqual(saved[0].password, returned.password);
   assert.deepEqual(confirmed, {
-    minLength: 10, maxLength: 128,
-    requireUpper: true, requireLower: true, requireDigit: true,
-    requireSymbol: false, checkLeaked: true,
+    password: {
+      minLength: 10, maxLength: 128,
+      requireUpper: true, requireLower: true, requireDigit: true,
+      requireSymbol: false, checkLeaked: true,
+    },
+    captchaMode: "behavior",
   });
 });
 
@@ -64,17 +75,39 @@ test("非法草稿在写请求之前被拒绝", async () => {
     load: async () => original,
     save: async () => { saveCalls++; return original; },
   });
-  const base = await editor.loadPassword();
-  const drafts: Array<[Partial<PasswordPolicyDraft>, RegExp]> = [
+  const base = await editor.load();
+  const passwordDrafts: Array<[Partial<PasswordPolicyDraft>, RegExp]> = [
     [{ minLength: 3 }, /最小长度/],
     [{ minLength: 1.5 }, /最小长度/],
     [{ maxLength: 257 }, /最大长度需为/],
     [{ minLength: 20, maxLength: 10 }, /不能小于最小长度/],
   ];
-  for (const [patch, expected] of drafts) {
-    await expectRejection(() => editor.savePassword({ ...base, ...patch }), expected);
+  for (const [patch, expected] of passwordDrafts) {
+    await expectRejection(
+      () => editor.save({ ...base, password: { ...base.password, ...patch } }),
+      expected,
+    );
   }
+  await expectRejection(
+    () => editor.save({ ...base, captchaMode: "slide" as CaptchaMode }),
+    /验证码模式/,
+  );
   assert.equal(saveCalls, 0);
+});
+
+test("wire 中未知的 captcha_mode 归一为默认模式", async () => {
+  const original: TenantConfig = {
+    ...tenantConfigFixture(),
+    auth: { ...tenantConfigFixture().auth, captcha_mode: "slide" as CaptchaMode },
+  };
+  const editor = createTenantPolicyModule({
+    load: async () => original,
+    save: async (config) => config,
+  });
+  const draft = await editor.load();
+  assert.equal(draft.captchaMode, "image");
+  const saved = await editor.save(draft);
+  assert.equal(saved.captchaMode, "image");
 });
 
 test("保存失败不替换加载基准，重试仍基于服务端原始配置", async () => {
@@ -91,13 +124,16 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
     },
   });
 
-  const draft = await editor.loadPassword();
-  draft.minLength = 12;
-  await expectRejection(() => editor.savePassword(draft), /注入失败/);
-  const confirmed = await editor.savePassword(draft);
+  const draft = await editor.load();
+  draft.password.minLength = 12;
+  draft.captchaMode = "behavior";
+  await expectRejection(() => editor.save(draft), /注入失败/);
+  const confirmed = await editor.save(draft);
 
-  assert.equal(confirmed.minLength, 12);
+  assert.equal(confirmed.password.minLength, 12);
+  assert.equal(confirmed.captchaMode, "behavior");
   assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted[0].auth, original.auth);
+  assert.deepEqual(submitted[0].auth, { ...original.auth, captcha_mode: "behavior" });
+  assert.deepEqual(submitted[1].auth, { ...original.auth, captcha_mode: "behavior" });
   assert.deepEqual(submitted[1].login, original.login);
 });

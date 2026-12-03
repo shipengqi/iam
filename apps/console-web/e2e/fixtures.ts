@@ -99,7 +99,7 @@ function seedState(): ConsoleMockState {
     branding: {
       tenantId: "t-bootstrap", productName: "Acme Corp", organizationName: "Acme Ltd",
       copyright: "© 2026 Acme", primaryColor: "#FFE3D6", logoUrl: "/acme.svg",
-      locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true, captcha: "" },
+      locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true },
       draftVersion: 4, publishedAt: "2026-11-24T00:00:00Z",
     },
   };

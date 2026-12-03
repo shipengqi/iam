@@ -18,7 +18,7 @@ test("normalize fills every wire field and keeps version metadata", () => {
   assert.equal(view.primaryColor, "#FFE3D6");
   assert.equal(view.draftVersion, 0);
   assert.equal(view.publishedAt, "");
-  assert.deepEqual(view.login, { showRegister: true, showForgotPassword: true, captcha: "" } as never);
+  assert.deepEqual(view.login, { showRegister: true, showForgotPassword: true } as never);
 });
 
 test("update only accepts editable fields", () => {

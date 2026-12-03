@@ -4,19 +4,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
-import { createTenantPolicyModule, type TenantPolicyEditor } from "./tenant-policy.ts";
-import type { PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import { createTenantPolicyModule, type TenantPolicyEditor, type PolicyDraft } from "./tenant-policy.ts";
+import type { CaptchaMode, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export interface TenantPolicyView {
-  draft: PasswordPolicyDraft | null;
+  draft: PolicyDraft | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
-  update: (patch: Partial<PasswordPolicyDraft>) => void;
+  updatePassword: (patch: Partial<PasswordPolicyDraft>) => void;
+  updateCaptchaMode: (mode: CaptchaMode) => void;
   reload: () => Promise<void>;
   save: () => Promise<boolean>;
 }
@@ -38,7 +39,7 @@ export function useTenantPolicy(): TenantPolicyView {
     },
   }), []);
 
-  const [draft, setDraft] = useState<PasswordPolicyDraft | null>(null);
+  const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +48,7 @@ export function useTenantPolicy(): TenantPolicyView {
     setLoading(true);
     setError(null);
     try {
-      setDraft(await editor.loadPassword());
+      setDraft(await editor.load());
     } catch (reason) {
       setError(messageOf(reason));
     } finally {
@@ -57,8 +58,12 @@ export function useTenantPolicy(): TenantPolicyView {
 
   useEffect(() => { void reload(); }, [reload]);
 
-  const update = useCallback((patch: Partial<PasswordPolicyDraft>) => {
-    setDraft((current) => (current ? { ...current, ...patch } : current));
+  const updatePassword = useCallback((patch: Partial<PasswordPolicyDraft>) => {
+    setDraft((current) => current ? { ...current, password: { ...current.password, ...patch } } : current);
+  }, []);
+
+  const updateCaptchaMode = useCallback((mode: CaptchaMode) => {
+    setDraft((current) => current ? { ...current, captchaMode: mode } : current);
   }, []);
 
   const save = useCallback(async () => {
@@ -66,7 +71,7 @@ export function useTenantPolicy(): TenantPolicyView {
     setSaving(true);
     setError(null);
     try {
-      setDraft(await editor.savePassword(draft));
+      setDraft(await editor.save(draft));
       return true;
     } catch (reason) {
       setError(messageOf(reason));
@@ -76,5 +81,5 @@ export function useTenantPolicy(): TenantPolicyView {
     }
   }, [draft, editor, saving]);
 
-  return { draft, loading, saving, error, update, reload, save };
+  return { draft, loading, saving, error, updatePassword, updateCaptchaMode, reload, save };
 }

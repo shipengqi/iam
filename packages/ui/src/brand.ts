@@ -17,7 +17,6 @@ export interface Branding {
   login?: {
     showRegister?: boolean;
     showForgotPassword?: boolean;
-    captcha?: string;
   };
 }
 

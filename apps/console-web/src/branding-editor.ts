@@ -43,7 +43,7 @@ export function createBrandingEditor() {
         organizationName: value.organizationName || DEFAULT_BRAND.organizationName,
         copyright: value.copyright || DEFAULT_BRAND.copyright,
         primaryColor: value.primaryColor || DEFAULT_BRAND.primaryColor,
-        login: value.login ?? { showRegister: true, showForgotPassword: true, captcha: "" },
+        login: value.login ?? { showRegister: true, showForgotPassword: true },
       };
       return {
         tenantId: value.tenantId,

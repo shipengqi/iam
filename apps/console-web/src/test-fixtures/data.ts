@@ -88,7 +88,7 @@ export function fixtureData(): ConsoleData {
     },
     policies: {
       password: { minLength: 8, reuse: 5, blacklist: true },
-      login: { sessionPolicy: "multi", maxSessions: 10, idleMinutes: 30, captcha: "字符图" },
+      login: { sessionPolicy: "multi", maxSessions: 10, idleMinutes: 30 },
       ssoMfa: { sso: true, mfaTenant: true, mfaOrg: true },
       version: 12,
     },

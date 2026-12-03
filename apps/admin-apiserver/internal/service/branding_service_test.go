@@ -102,7 +102,7 @@ func TestBrandingSaveDraftKeepsFalseAndNormalizes(t *testing.T) {
 	body := []byte(`{"tenantId":"t1","productName":"Acme","organizationName":"Acme Ltd",` +
 		`"copyright":"© Acme","primaryColor":"#AABBCC","logoUrl":"/logo.svg",` +
 		`"faviconUrl":"https://cdn.example/favicon.ico","locale":["zh-CN","en-US"],` +
-		`"login":{"showRegister":false,"showForgotPassword":true,"captcha":"off"}}`)
+		`"login":{"showRegister":false,"showForgotPassword":true}}`)
 	view, err := svc.SaveDraft(context.Background(), "t1", body)
 	if err != nil {
 		t.Fatal(err)

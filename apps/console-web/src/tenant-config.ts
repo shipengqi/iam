@@ -1,9 +1,18 @@
 // 租户配置的 wire 形状：与后端 domain.TenantConfig 一一对应。
-// console 只编辑 password 段；auth/login 通过原样回传保留，绝不伪造默认值。
+// console 编辑 password 与 auth.captcha_mode；其余 auth/login 字段原样回传保留。
 
-/** 后端 GET/PUT /api/v1/tenants/:id/config 的完整请求/响应体。 */
+/** 托管登录页的验证码挑战类型，与 SDK 的 CaptchaMode 取值一致。 */
+export type CaptchaMode = "image" | "behavior";
+
+/** auth 段中 captcha_mode 可编辑，其余字段只透传。 */
+export interface TenantAuthConfig {
+  captcha_mode: CaptchaMode;
+  [key: string]: unknown;
+}
+
+/** 后端 GET/PUT /api/v1/tenants/me/config 的完整请求/响应体。 */
 export interface TenantConfig {
-  auth: Record<string, unknown>;
+  auth: TenantAuthConfig;
   password: TenantPasswordConfig;
   login: Record<string, unknown>;
 }

@@ -142,7 +142,7 @@ internal/
   "primaryColor": "#4F46E5",
   "background": { "type": "image", "url": "...", "overlay": 0.3 },
   "locale": ["zh-CN", "en-US"],
-  "login": { "showRegister": true, "showForgotPassword": true, "captcha": "risk" }
+  "login": { "showRegister": true, "showForgotPassword": true }
 }
 ```
 

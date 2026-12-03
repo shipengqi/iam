@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { EmptyState, Modal, PageHead, Panel, Status } from "./components";
 import { useConsole } from "./store";
 import { useTenantPolicy } from "./use-tenant-policy.ts";
+import { CAPTCHA_MODE_OPTIONS } from "./tenant-policy.ts";
+import type { CaptchaMode } from "./tenant-config.ts";
 import { createBrandingEditor } from "./branding-editor.ts";
 import { useBranding } from "./use-branding.ts";
 import { AUDIT_HEADERS, formatInstant, inRange, type AuditRange } from "./audit-time.ts";
@@ -107,7 +109,6 @@ export function BrandingPage() {
                 <label><span>Logo 地址</span><input value={draft.logoUrl ?? ""} placeholder="/logo.svg" onChange={(event) => update({ logoUrl: event.target.value })} /></label>
                 <label><span>Favicon 地址</span><input value={draft.faviconUrl ?? ""} placeholder="https://…/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
                 <label className="full"><span>语言（逗号分隔）</span><input value={locales} placeholder="zh-CN, en-US" onChange={(event) => update({ locale: brandEditor.parseLocales(event.target.value) })} /></label>
-                <label><span>验证码模式</span><input value={draft.login?.captcha ?? ""} onChange={(event) => update({ login: { ...draft.login, captcha: event.target.value } })} /></label>
                 <div className="full policy-flags">
                   <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>显示注册入口</span></label>
                   <label><input type="checkbox" checked={draft.login?.showForgotPassword !== false} onChange={(event) => update({ login: { ...draft.login, showForgotPassword: event.target.checked } })} /><span>显示忘记密码</span></label>
@@ -123,14 +124,14 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  const { draft, loading, saving, error, update, reload, save } = useTenantPolicy();
+  const { draft, loading, saving, error, updatePassword, updateCaptchaMode, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
 
   return (
     <>
       <PageHead
         title="策略"
-        subtitle="配置注册与找回密码时使用的口令强度"
+        subtitle="配置口令强度与登录验证码模式"
         actions={<>
           <button className="btn" onClick={() => void reload()} disabled={loading}>重新加载</button>
           <button className="btn primary" onClick={() => void save()} disabled={!draft || loading || saving}>
@@ -146,26 +147,43 @@ export function PoliciesPage() {
             <div className="form-grid">
               <label>
                 <span>最小长度（4–64）</span>
-                <input type="number" aria-label="最小长度" min={4} max={64} value={draft.minLength}
-                  onChange={(event) => update({ minLength: numeric(event.target.value) })} />
+                <input type="number" aria-label="最小长度" min={4} max={64} value={draft.password.minLength}
+                  onChange={(event) => updatePassword({ minLength: numeric(event.target.value) })} />
               </label>
               <label>
                 <span>最大长度（≤ 256）</span>
-                <input type="number" aria-label="最大长度" min={4} max={256} value={draft.maxLength}
-                  onChange={(event) => update({ maxLength: numeric(event.target.value) })} />
+                <input type="number" aria-label="最大长度" min={4} max={256} value={draft.password.maxLength}
+                  onChange={(event) => updatePassword({ maxLength: numeric(event.target.value) })} />
               </label>
               <div className="full policy-flags">
-                <label><input type="checkbox" aria-label="要求大写字母" checked={draft.requireUpper}
-                  onChange={(event) => update({ requireUpper: event.target.checked })} /><span>要求大写字母</span></label>
-                <label><input type="checkbox" aria-label="要求小写字母" checked={draft.requireLower}
-                  onChange={(event) => update({ requireLower: event.target.checked })} /><span>要求小写字母</span></label>
-                <label><input type="checkbox" aria-label="要求数字" checked={draft.requireDigit}
-                  onChange={(event) => update({ requireDigit: event.target.checked })} /><span>要求数字</span></label>
-                <label><input type="checkbox" aria-label="要求特殊字符" checked={draft.requireSymbol}
-                  onChange={(event) => update({ requireSymbol: event.target.checked })} /><span>要求特殊字符</span></label>
-                <label><input type="checkbox" aria-label="检查弱口令" checked={draft.checkLeaked}
-                  onChange={(event) => update({ checkLeaked: event.target.checked })} /><span>检查弱口令</span></label>
+                <label><input type="checkbox" aria-label="要求大写字母" checked={draft.password.requireUpper}
+                  onChange={(event) => updatePassword({ requireUpper: event.target.checked })} /><span>要求大写字母</span></label>
+                <label><input type="checkbox" aria-label="要求小写字母" checked={draft.password.requireLower}
+                  onChange={(event) => updatePassword({ requireLower: event.target.checked })} /><span>要求小写字母</span></label>
+                <label><input type="checkbox" aria-label="要求数字" checked={draft.password.requireDigit}
+                  onChange={(event) => updatePassword({ requireDigit: event.target.checked })} /><span>要求数字</span></label>
+                <label><input type="checkbox" aria-label="要求特殊字符" checked={draft.password.requireSymbol}
+                  onChange={(event) => updatePassword({ requireSymbol: event.target.checked })} /><span>要求特殊字符</span></label>
+                <label><input type="checkbox" aria-label="检查弱口令" checked={draft.password.checkLeaked}
+                  onChange={(event) => updatePassword({ checkLeaked: event.target.checked })} /><span>检查弱口令</span></label>
               </div>
+            </div>
+          ) : null}
+        </div>
+      </Panel>
+      <Panel title="登录保护" subtitle="验证码模式决定托管登录页在风控命中时展示的挑战类型，保存后即生效。">
+        <div className="panel-body">
+          {draft ? (
+            <div className="form-grid">
+              <label>
+                <span>验证码模式</span>
+                <select aria-label="验证码模式" value={draft.captchaMode}
+                  onChange={(event) => updateCaptchaMode(event.target.value as CaptchaMode)}>
+                  {CAPTCHA_MODE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
             </div>
           ) : null}
         </div>

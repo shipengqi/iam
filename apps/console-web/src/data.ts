@@ -124,7 +124,7 @@ export interface Branding extends BrandingWire {
 
 export interface Policies {
   password: { minLength: number; reuse: number; blacklist: boolean };
-  login: { sessionPolicy: string; maxSessions: number; idleMinutes: number; captcha: string };
+  login: { sessionPolicy: string; maxSessions: number; idleMinutes: number };
   ssoMfa: { sso: boolean; mfaTenant: boolean; mfaOrg: boolean };
   version: number;
 }
@@ -208,7 +208,7 @@ export function emptyData(tenant = ""): ConsoleData {
     branding: { ...DEFAULT_BRAND, tenantId: tenant, draftVersion: 0, publishedAt: "" },
     policies: {
       password: { minLength: 0, reuse: 0, blacklist: false },
-      login: { sessionPolicy: "", maxSessions: 0, idleMinutes: 0, captcha: "" },
+      login: { sessionPolicy: "", maxSessions: 0, idleMinutes: 0 },
       ssoMfa: { sso: false, mfaTenant: false, mfaOrg: false }, version: 0,
     },
   };
