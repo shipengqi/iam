@@ -39,6 +39,7 @@ export interface WriteParams {
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
   ROLE_CREATE: { name: string; scope: RoleScope };
   ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
+  ROLE_PERMISSIONS_REVOKE: { id: string; permissions: string[] };
   // 绑定的组织身份只有 binding.org 一处；租户级为 null。
   ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> };
   ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };

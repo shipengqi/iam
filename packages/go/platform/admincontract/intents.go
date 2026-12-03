@@ -15,6 +15,7 @@ var Intents = []Intent{
 	live("USER_ORGS_UPDATE", "setUserOrgs", "更新组织归属"),
 	live("ROLE_CREATE", "createRole", "创建角色"),
 	live("ROLE_PERMISSIONS_SAVE", "grantPermission", "保存权限"),
+	live("ROLE_PERMISSIONS_REVOKE", "revokePermission", "撤销权限"),
 	live("ROLE_BINDING_ADD", "createBinding", "添加成员"),
 	live("ROLE_BINDING_REMOVE", "deleteBinding", "移除成员"),
 	live("PERMISSION_CREATE", "createPermission", "创建权限"),

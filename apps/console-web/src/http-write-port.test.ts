@@ -28,6 +28,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     resetUserPassword: record("resetUserPassword"),
     createRole: record("createRole"),
     grantPermission: record("grantPermission"),
+    revokePermission: record("revokePermission"),
     createBinding: record("createBinding"),
     deleteBinding: record("deleteBinding"),
     createPermission: record("createPermission"),
@@ -102,6 +103,16 @@ test("ROLE_PERMISSIONS_SAVE 把 UI 权限 code 解析成后端 permission_id", a
   assert.deepEqual(calls.map((c) => c.args), [
     ["role-uuid", "perm-uuid-1"],
     ["role-uuid", "perm-uuid-2"],
+    ["role-uuid", "unknown:code"],
+  ]);
+});
+
+test("ROLE_PERMISSIONS_REVOKE 把 UI 权限 code 解析成后端 permission_id", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls), (code) => ({ "users:read": "perm-uuid-1" })[code]);
+  await port.perform(ws("ROLE_PERMISSIONS_REVOKE", { id: "role-uuid", permissions: ["users:read", "unknown:code"] }));
+  assert.deepEqual(calls.map((c) => c.args), [
+    ["role-uuid", "perm-uuid-1"],
     ["role-uuid", "unknown:code"],
   ]);
 });

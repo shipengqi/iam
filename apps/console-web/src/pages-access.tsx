@@ -1,12 +1,12 @@
 // 角色 / 权限 / 身份来源 / 集成
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CollectionErrors, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, ScopeRail, Status } from "./components";
 import { useCollections, useConsole, useOrgDirectory } from "./store";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "./scope.ts";
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, addRole, saveRolePermissions, addRoleBinding, removeRoleBinding, setRoleDataScope } = useConsole();
+  const { data, origins, scope, setScope, notify, addRole, saveRolePermissions, revokeRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
@@ -17,12 +17,28 @@ export function RolesPage() {
   const nodes = directory.flatten();
   const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
+  const [draftPermissions, setDraftPermissions] = useState<string[]>(selected?.permissions ?? []);
+  useEffect(() => {
+    setDraftPermissions(selected?.permissions ?? []);
+  }, [selected?.id, selected?.permissions]);
+
+  // 勾选只改本地草稿；服务端变更统一由「保存权限」提交。
   const togglePermission = (code: string) => {
+    setDraftPermissions((current) => current.includes(code)
+      ? current.filter((item) => item !== code)
+      : [...current, code]);
+  };
+  const savePermissions = () => {
     if (!selected) return;
-    const next = selected.permissions.includes(code)
-      ? selected.permissions.filter((item) => item !== code)
-      : [...selected.permissions, code];
-    saveRolePermissions(selected.id, next);
+    const saved = selected.permissions;
+    const added = draftPermissions.filter((code) => !saved.includes(code));
+    const removed = saved.filter((code) => !draftPermissions.includes(code));
+    if (!added.length && !removed.length) {
+      notify("权限没有变更", "info");
+      return;
+    }
+    if (added.length) saveRolePermissions(selected.id, added);
+    if (removed.length) revokeRolePermissions(selected.id, removed);
   };
 
   return (
@@ -53,26 +69,26 @@ export function RolesPage() {
 
       {selected ? (
         <>
-          <Panel className="role-permissions" title={`${selected.name} · 权限绑定`} subtitle="按资源勾选权限点；保存后策略版本递增">
+          <Panel className="role-permissions" title={`${selected.name} · 权限绑定`} subtitle="勾选后点保存才提交；取消勾选会撤销，保存后策略版本递增">
             <div className="panel-body">
               {data.permissions.map((permission) => (
                 <label className="field-row" key={permission.id} style={{ cursor: "pointer" }}>
                   <span className="mono">{permission.code}</span>
-                  <input type="checkbox" checked={selected.permissions.includes(permission.code)} onChange={() => togglePermission(permission.code)} aria-label={permission.code} />
+                  <input type="checkbox" checked={draftPermissions.includes(permission.code)} onChange={() => togglePermission(permission.code)} aria-label={permission.code} />
                 </label>
               ))}
             </div>
             <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
-              <button className="btn primary" onClick={() => saveRolePermissions(selected.id, selected.permissions)}>保存权限</button>
+              <button className="btn primary" onClick={savePermissions}>保存权限</button>
             </div>
           </Panel>
 
           <Panel className="role-members" title={`${selected.name} · 成员与数据范围`} subtitle="角色绑定决定谁能拿到角色；数据范围决定能看到哪些数据"
             actions={<button className="btn primary" onClick={() => setAddingMember(true)}>添加成员</button>}>
             <div className="panel-body">
-              <label className="field-row"><span>数据范围</span><select value={selected.dataScope} onChange={(event) => setRoleDataScope(selected.id, event.target.value)}>
+              <label className="field-row"><span>数据范围</span><select value={selected.dataScope} disabled title="功能暂不可用">
                 <option value="ALL">ALL</option><option value="DEPT_AND_CHILD">DEPT_AND_CHILD</option><option value="SELF">SELF</option>
-              </select></label>
+              </select><span className="subtle">暂不可用</span></label>
               <div className="row c5 head" style={{ borderTop: "1px solid var(--iam-line)" }}><span>成员</span><span>组织</span><span>继承</span><span>绑定时间</span><span>操作</span></div>
               {selected.bindings.map((binding) => (
                 <div className="row c5" key={binding.id}>
@@ -183,7 +199,7 @@ export function PermissionsPage() {
 }
 
 export function IdentityPage() {
-  const { data, origins, addProvider, saveProvider, removeProvider, testProvider, prebindIdentity, connected } = useConsole();
+  const { data, origins, addProvider, saveProvider, removeProvider, prebindIdentity } = useConsole();
   const { loading, errors, retry } = useCollections(["providers", "scimTokens"]);
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
@@ -221,7 +237,7 @@ export function IdentityPage() {
       {selected ? (
         <Panel title={`${selected.name} · 配置`} subtitle="配置以 AES-256-GCM 加密保存；修改后需测试连接"
           actions={<>
-            <button className="btn" onClick={() => testProvider(selected.key)}>测试连接</button>
+            <button className="btn" disabled title="功能暂不可用">测试连接（暂不可用）</button>
             <button className="btn primary" onClick={() => saveProvider(selected.key, { name: selected.name })}>保存配置</button>
           </>}>
           <div className="panel-body">
@@ -237,7 +253,7 @@ export function IdentityPage() {
           </div>
         </Panel>
       ) : null}
-      {connected ? <p className="hint">连接测试暂不可用。</p> : null}
+      <p className="hint">连接测试暂不可用，入口已禁用。</p>
 
       {creating ? (
         <Modal title="添加身份来源" onClose={() => setCreating(false)} footer={<button className="btn primary" form="provider-form" disabled={!form.key.trim() || !form.name.trim()}>添加</button>}>
@@ -285,11 +301,9 @@ export function IdentityPage() {
 }
 
 export function IntegrationsPage() {
-  const { data, origins, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, connected } = useConsole();
+  const { data, origins, addScimToken, removeScimToken } = useConsole();
   const [addingToken, setAddingToken] = useState(false);
   const [tokenName, setTokenName] = useState("");
-  const [addingHook, setAddingHook] = useState(false);
-  const [hook, setHook] = useState({ name: "", events: "" });
 
   return (
     <>
@@ -307,18 +321,18 @@ export function IntegrationsPage() {
           {!data.scimTokens.length ? <EmptyState title="还没有 Token" description="创建 Token 后，HR 系统即可通过 SCIM 同步用户与组。" /> : null}
         </Panel>
         <Panel title="Webhook" subtitle="HMAC-SHA256 签名，失败按指数退避重试"
-          actions={<><OriginBadge origin={origins.webhooks} /><button className="btn primary" onClick={() => setAddingHook(true)}>添加 Webhook</button></>}>
+          actions={<><OriginBadge origin={origins.webhooks} /><button className="btn primary" disabled title="功能暂不可用">添加 Webhook（暂不可用）</button></>}>
           <div className="row c4 head"><span>名称</span><span>事件</span><span>状态</span><span>操作</span></div>
           {data.webhooks.map((item) => (
             <div className="row c4" key={item.id}>
               <span>{item.name}</span><span className="small">{item.events}</span><span><Status value={item.status} /></span>
-              <span className="head-actions"><button className="btn ghost small" onClick={() => toggleWebhook(item.id)}>{item.status === "active" ? "停用" : "启用"}</button><button className="btn ghost small" onClick={() => removeWebhook(item.id)}>删除</button></span>
+              <span className="head-actions"><button className="btn ghost small" disabled title="功能暂不可用">{item.status === "active" ? "停用" : "启用"}</button><button className="btn ghost small" disabled title="功能暂不可用">删除</button></span>
             </div>
           ))}
           {!data.webhooks.length ? <EmptyState title="还没有 Webhook" description="订阅身份事件后，外部系统可以及时收到变更通知。" /> : null}
         </Panel>
       </div>
-      {connected ? <p className="hint">真实模式下 SCIM Token 的创建与吊销走 admin API；Webhook 管理接口待后端补齐。</p> : null}
+      <p className="hint">SCIM Token 的创建与吊销走 admin API；Webhook 管理接口待后端补齐，相关操作已禁用。</p>
 
       {addingToken ? (
         <Modal title="创建 SCIM Token" onClose={() => setAddingToken(false)} footer={<button className="btn primary" form="token-form" disabled={!tokenName.trim()}>创建</button>}>
@@ -333,19 +347,6 @@ export function IntegrationsPage() {
         </Modal>
       ) : null}
 
-      {addingHook ? (
-        <Modal title="添加 Webhook" onClose={() => setAddingHook(false)} footer={<button className="btn primary" form="hook-form" disabled={!hook.name.trim() || !hook.events.trim()}>添加</button>}>
-          <form id="hook-form" className="form-grid" onSubmit={(event) => {
-            event.preventDefault();
-            if (!hook.name.trim() || !hook.events.trim()) return;
-            addWebhook({ name: hook.name.trim(), events: hook.events.trim(), status: "active" });
-            setHook({ name: "", events: "" }); setAddingHook(false);
-          }}>
-            <label><span>名称</span><input value={hook.name} onChange={(event) => setHook({ ...hook, name: event.target.value })} /></label>
-            <label><span>事件</span><input value={hook.events} onChange={(event) => setHook({ ...hook, events: event.target.value })} placeholder="audit.*" /></label>
-          </form>
-        </Modal>
-      ) : null}
     </>
   );
 }

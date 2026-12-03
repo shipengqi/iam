@@ -23,6 +23,7 @@ export interface AdminWriteActions {
   assignUserOrgs: (id: string, orgIds: string[]) => void;
   addRole: (name: string, scope: RoleScope) => void;
   saveRolePermissions: (id: string, permissions: string[]) => void;
+  revokeRolePermissions: (id: string, permissions: string[]) => void;
   addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
@@ -145,6 +146,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
     addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),
     saveRolePermissions: (id, permissions) => run("ROLE_PERMISSIONS_SAVE", { id, permissions }),
+    revokeRolePermissions: (id, permissions) => run("ROLE_PERMISSIONS_REVOKE", { id, permissions }),
     addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
     removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),
     setRoleDataScope: (roleId, scope) => run("ROLE_DATA_SCOPE", { roleId, scope }),

@@ -402,6 +402,12 @@ export const api = {
     });
   },
 
+  revokePermission(roleID: string, permissionID: string) {
+    return request<null>(path("revokePermission", { id: roleID, permission_id: permissionID }), {
+      method: "DELETE",
+    });
+  },
+
   createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }) {
     return request<Json>(path("createBinding"), {
       method: "POST",

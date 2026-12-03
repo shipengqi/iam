@@ -84,6 +84,7 @@ export const INTENTS = {
   "USER_ORGS_UPDATE": { routeID: "setUserOrgs", localOnly: false, label: "更新组织归属", refresh: "server" },
   "ROLE_CREATE": { routeID: "createRole", localOnly: false, label: "创建角色", refresh: "server" },
   "ROLE_PERMISSIONS_SAVE": { routeID: "grantPermission", localOnly: false, label: "保存权限", refresh: "server" },
+  "ROLE_PERMISSIONS_REVOKE": { routeID: "revokePermission", localOnly: false, label: "撤销权限", refresh: "server" },
   "ROLE_BINDING_ADD": { routeID: "createBinding", localOnly: false, label: "添加成员", refresh: "server" },
   "ROLE_BINDING_REMOVE": { routeID: "deleteBinding", localOnly: false, label: "移除成员", refresh: "server" },
   "PERMISSION_CREATE": { routeID: "createPermission", localOnly: false, label: "创建权限", refresh: "server" },

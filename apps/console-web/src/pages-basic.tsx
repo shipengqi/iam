@@ -178,6 +178,7 @@ export function UsersPage() {
               ))}
             </div>
           </div>
+          <p className="hint">仅显示直接归属所选组织的用户；子组织成员请从左侧选择。</p>
           {loading ? <LoadingRows columns={4} /> : null}
           {!loading && filtered.length ? (
             <>

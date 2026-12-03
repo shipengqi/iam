@@ -12,7 +12,7 @@ import { accountStatusToWire, clientStatusToWire } from "./status.ts";
  */
 type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
-  | "setUserOrgs" | "resetUserPassword" | "logoutAll" | "createRole" | "grantPermission"
+  | "setUserOrgs" | "resetUserPassword" | "logoutAll"   | "createRole" | "grantPermission" | "revokePermission"
   | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
@@ -69,6 +69,13 @@ export function createHttpWritePort(
           for (const code of spec.params.permissions) {
             const permissionID = resolvePermissionID?.(code) ?? code;
             await api.grantPermission(spec.params.id, permissionID);
+          }
+          return spec.params.permissions;
+        }
+        case "ROLE_PERMISSIONS_REVOKE": {
+          for (const code of spec.params.permissions) {
+            const permissionID = resolvePermissionID?.(code) ?? code;
+            await api.revokePermission(spec.params.id, permissionID);
           }
           return spec.params.permissions;
         }

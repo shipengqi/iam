@@ -66,7 +66,7 @@ export function PoliciesPage() {
 }
 
 export function AuditPage() {
-  const { data, origins, exportAudit } = useConsole();
+  const { data, origins } = useConsole();
   const [actor, setActor] = useState("");
   const [eventType, setEventType] = useState("all");
   const [range, setRange] = useState<AuditRange>("all");
@@ -84,7 +84,7 @@ export function AuditPage() {
 
   return (
     <>
-      <PageHead title="审计" subtitle="登录、权限变更与配置发布全量留痕" origin={origins.audit} actions={<button className="btn" onClick={() => exportAudit()}>导出</button>} />
+      <PageHead title="审计" subtitle="登录、权限变更与配置发布全量留痕" origin={origins.audit} actions={<button className="btn" disabled title="功能暂不可用">导出（暂不可用）</button>} />
       <div className="toolbar" style={{ border: "1px solid var(--iam-line)", borderRadius: "var(--iam-radius)", background: "var(--iam-surface)", marginBottom: 12 }}>
         <select value={eventType} onChange={(event) => setEventType(event.target.value)} aria-label="事件类型">
           <option value="all">全部事件</option><option value="登录">登录</option><option value="角色">角色</option><option value="发布">发布</option><option value="密码">密码</option>
