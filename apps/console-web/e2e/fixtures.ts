@@ -88,7 +88,7 @@ function seedState(): ConsoleMockState {
       top_actions: [],
     },
     tenantConfig: {
-      auth: { sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image" },
+      auth: { sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image", require_mfa: false },
       password: {
         min_length: 8, max_length: 128,
         require_upper: true, require_lower: true, require_digit: true,

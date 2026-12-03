@@ -18,6 +18,7 @@ export interface TenantPolicyView {
   error: string | null;
   updatePassword: (patch: Partial<PasswordPolicyDraft>) => void;
   updateCaptchaMode: (mode: CaptchaMode) => void;
+  updateRequireMfa: (requireMfa: boolean) => void;
   reload: () => Promise<void>;
   save: () => Promise<boolean>;
 }
@@ -66,6 +67,10 @@ export function useTenantPolicy(): TenantPolicyView {
     setDraft((current) => current ? { ...current, captchaMode: mode } : current);
   }, []);
 
+  const updateRequireMfa = useCallback((requireMfa: boolean) => {
+    setDraft((current) => current ? { ...current, requireMfa } : current);
+  }, []);
+
   const save = useCallback(async () => {
     if (!draft || saving) return false;
     setSaving(true);
@@ -81,5 +86,5 @@ export function useTenantPolicy(): TenantPolicyView {
     }
   }, [draft, editor, saving]);
 
-  return { draft, loading, saving, error, updatePassword, updateCaptchaMode, reload, save };
+  return { draft, loading, saving, error, updatePassword, updateCaptchaMode, updateRequireMfa, reload, save };
 }

@@ -47,12 +47,21 @@ function envelope<T>(data: T) {
   return { success: true, data };
 }
 
+/** 首登强制绑定时 login 的挑战与 enroll 的密钥；供 MFA 绑定页 e2e 使用。 */
+export interface MfaEnrollmentMock {
+  secret: string;
+  provision_uri: string;
+  recovery_codes: string[];
+}
+
 export interface MockOptions {
   branding?: BrandingOverride;
   config?: typeof DEFAULT_CONFIG;
   captchaMode?: "image" | "behavior";
   /** 让指定端点返回失败，用于测错误态。 */
   fail?: string[];
+  /** 配置后 login 返回受限绑定挑战，mfa/enroll 返回绑定密钥。 */
+  mfaEnrollment?: MfaEnrollmentMock;
 }
 
 export async function mockBackend(page: Page, options: MockOptions = {}) {
@@ -94,6 +103,22 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
     }
     if (url.includes("register")) return route.fulfill({ json: envelope({ user_id: "u-1" }) });
     if (url.includes("forgot-password")) return route.fulfill({ json: envelope(true) });
+    if (options.mfaEnrollment && url.includes("/auth/login")) {
+      return route.fulfill({
+        status: 401,
+        json: {
+          success: false,
+          error: {
+            code: "MFA_ENROLLMENT_REQUIRED",
+            message: "需要先绑定认证器",
+            details: { mfa_token: "tk_enroll", purpose: "enroll", available_factors: ["totp", "webauthn"] },
+          },
+        },
+      });
+    }
+    if (options.mfaEnrollment && url.includes("/auth/mfa/enroll")) {
+      return route.fulfill({ json: envelope(options.mfaEnrollment) });
+    }
     await route.fulfill({ json: envelope({ user_id: "u-1" }) });
   });
 

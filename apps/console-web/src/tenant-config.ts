@@ -1,12 +1,13 @@
 // 租户配置的 wire 形状：与后端 domain.TenantConfig 一一对应。
-// console 编辑 password 与 auth.captcha_mode；其余 auth/login 字段原样回传保留。
+// console 编辑 password、auth.captcha_mode 与 auth.require_mfa；其余 auth/login 字段原样回传保留。
 
 /** 托管登录页的验证码挑战类型，与 SDK 的 CaptchaMode 取值一致。 */
 export type CaptchaMode = "image" | "behavior";
 
-/** auth 段中 captcha_mode 可编辑，其余字段只透传。 */
+/** auth 段中 captcha_mode / require_mfa 可编辑，其余字段只透传。 */
 export interface TenantAuthConfig {
   captcha_mode: CaptchaMode;
+  require_mfa?: boolean;
   [key: string]: unknown;
 }
 

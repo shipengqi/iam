@@ -10,7 +10,7 @@ function bodyOf(request: RecordedRequest | undefined): Record<string, unknown> {
     : {};
 }
 
-test("策略页加载密码策略，保存时全量回传且只改 password 与 captcha_mode", async ({ page }) => {
+test("策略页加载密码策略，保存时全量回传且只改 editable 字段", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#policies");
 
@@ -53,6 +53,23 @@ test("验证码模式通过下拉保存，写入 auth.captcha_mode 并回显", a
     sso_enabled: true, sso_session_ttl: 43200, captcha_mode: "behavior",
   });
   await expect(mode).toHaveValue("behavior");
+});
+
+test("强制 MFA 通过勾选写入 auth.require_mfa 并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const toggle = page.getByRole("checkbox", { name: "强制 MFA" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).auth).toMatchObject({
+    sso_enabled: true, sso_session_ttl: 43200, captcha_mode: "image", require_mfa: true,
+  });
+  await expect(toggle).toBeChecked();
 });
 
 test("非法长度在客户端被拦截，不产生 PUT 请求", async ({ page }) => {

@@ -1,5 +1,5 @@
 // 策略深模块的接口级测试：调用方只看到 load / save，
-// wire 映射、全量配置保留、区间校验、模式归一与失败基准都在模块内。
+// wire 映射、全量配置保留、区间校验、模式/布尔归一与失败基准都在模块内。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -20,12 +20,12 @@ async function expectRejection(run: () => Promise<unknown>, expected: RegExp): P
   assert.ok(expected.test(message), `unexpected rejection: ${message}`);
 }
 
-test("load 投影两段草稿；save 只改 password 与 captcha_mode 并全量回传", async () => {
+test("load 投影三段草稿；save 只改 password / captcha_mode / require_mfa 并全量回传", async () => {
   const original = tenantConfigFixture();
   const saved: TenantConfig[] = [];
   const returned: TenantConfig = {
     ...original,
-    auth: { ...original.auth, captcha_mode: "behavior" },
+    auth: { ...original.auth, captcha_mode: "behavior", require_mfa: true },
     password: { ...original.password, min_length: 10, require_symbol: false },
   };
   const editor = createTenantPolicyModule({
@@ -44,17 +44,19 @@ test("load 投影两段草稿；save 只改 password 与 captcha_mode 并全量�
       requireSymbol: true, checkLeaked: true,
     },
     captchaMode: "image",
+    requireMfa: false,
   });
 
   const next: PolicyDraft = {
     password: { ...draft.password, minLength: 10, requireSymbol: false },
     captchaMode: "behavior",
+    requireMfa: true,
   };
   const confirmed = await editor.save(next);
 
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0].auth, {
-    sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "behavior",
+    sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "behavior", require_mfa: true,
   });
   assert.deepEqual(saved[0].login, original.login);
   assert.deepEqual(saved[0].password, returned.password);
@@ -65,6 +67,7 @@ test("load 投影两段草稿；save 只改 password 与 captcha_mode 并全量�
       requireSymbol: false, checkLeaked: true,
     },
     captchaMode: "behavior",
+    requireMfa: true,
   });
 });
 
@@ -133,7 +136,28 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
   assert.equal(confirmed.password.minLength, 12);
   assert.equal(confirmed.captchaMode, "behavior");
   assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted[0].auth, { ...original.auth, captcha_mode: "behavior" });
-  assert.deepEqual(submitted[1].auth, { ...original.auth, captcha_mode: "behavior" });
+  assert.deepEqual(submitted[0].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false });
+  assert.deepEqual(submitted[1].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false });
   assert.deepEqual(submitted[1].login, original.login);
+});
+
+test("wire 中 require_mfa 缺省或非布尔时归一为关闭，true 时投影为开启", async () => {
+  const fixture = tenantConfigFixture();
+  for (const value of [undefined, "true", 1]) {
+    let submitted: TenantConfig | null = null;
+    const editor = createTenantPolicyModule({
+      load: async () => ({ ...fixture, auth: { ...fixture.auth, require_mfa: value as unknown as boolean } }),
+      save: async (config) => { submitted = config; return config; },
+    });
+    const draft = await editor.load();
+    assert.equal(draft.requireMfa, false, `wire 值 ${String(value)} 应归一为关闭`);
+    await editor.save(draft);
+    assert.equal((submitted as TenantConfig | null)?.auth.require_mfa, false);
+  }
+
+  const enabled = createTenantPolicyModule({
+    load: async () => ({ ...fixture, auth: { ...fixture.auth, require_mfa: true } }),
+    save: async (config) => config,
+  });
+  assert.equal((await enabled.load()).requireMfa, true);
 });

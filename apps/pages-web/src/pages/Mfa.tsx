@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
+import { enrollmentViewOf } from "./mfa-enrollment-view.ts";
 
 export function MfaPage({ navigate }: PageProps) {
   const { t } = useI18n();
@@ -9,6 +10,7 @@ export function MfaPage({ navigate }: PageProps) {
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState(false);
   const enrollmentRequired = state.challenge?.purpose === "enroll";
+  const enrollment = enrollmentViewOf(state.enrollment);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -27,14 +29,28 @@ export function MfaPage({ navigate }: PageProps) {
         <div className="iam-title">{t("mfa.enrollTitle")}</div>
         <p className="iam-subtitle">{t("mfa.enrollSubtitle")}</p>
         <div className="iam-stack">
-          {!state.enrollment ? (
+          {!enrollment ? (
             <button className="iam-button" type="button" disabled={state.busy}
               onClick={() => { void submit({ kind: "mfaEnroll" }); }}>
               {state.busy ? t("mfa.submitting") : t("mfa.enrollBegin")}
             </button>
           ) : (
             <>
-              <div className="iam-label">{t("mfa.secret")}: <code>{state.enrollment.secret}</code></div>
+              <div className="iam-qr-block">
+                {enrollment.qrDataURL ? (
+                  <img className="iam-qr-code" src={enrollment.qrDataURL} alt={t("mfa.qrAlt")} />
+                ) : null}
+                <p className="iam-subtitle iam-qr-hint">{t("mfa.qrHint")}</p>
+              </div>
+              <div className="iam-label">{t("mfa.secret")}: <code className="iam-secret">{enrollment.secret}</code></div>
+              {enrollment.recoveryCodes.length ? (
+                <div className="iam-recovery">
+                  <div className="iam-label">{t("mfa.recoveryCodes")}</div>
+                  <div className="iam-recovery-codes">
+                    {enrollment.recoveryCodes.map((item) => <code key={item}>{item}</code>)}
+                  </div>
+                </div>
+              ) : null}
               <label className="iam-label">{t("mfa.code")}
                 <input className="iam-input iam-code" inputMode="numeric" maxLength={6}
                   value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="000000" />
@@ -42,7 +58,7 @@ export function MfaPage({ navigate }: PageProps) {
             </>
           )}
           {state.error ? <div className="iam-error">{state.error.message}</div> : null}
-          {state.enrollment ? (
+          {enrollment ? (
             <button className="iam-button" type="submit" disabled={state.busy || !code}>{t("mfa.confirm")}</button>
           ) : null}
         </div>

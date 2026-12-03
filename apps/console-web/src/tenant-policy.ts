@@ -11,10 +11,11 @@ export interface TenantPolicyPort {
   save(config: TenantConfig): Promise<TenantConfig>;
 }
 
-/** 一次保存同时提交两段策略，避免两个草稿各自维护基准。 */
+/** 一次保存同时提交 auth 与 password 两段策略，避免多个草稿各自维护基准。 */
 export interface PolicyDraft {
   password: PasswordPolicyDraft;
   captchaMode: CaptchaMode;
+  requireMfa: boolean;
 }
 
 /** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
@@ -32,6 +33,11 @@ function captchaModeOf(auth: TenantConfig["auth"]): CaptchaMode {
   return typeof value === "string" && CAPTCHA_MODES.has(value) ? value : DEFAULT_CAPTCHA_MODE;
 }
 
+function requireMfaOf(auth: TenantConfig["auth"]): boolean {
+  // wire 边界不可信：缺省或非布尔值一律按服务端默认（关闭）处理。
+  return auth?.require_mfa === true;
+}
+
 function draftOf(config: TenantConfig): PolicyDraft {
   const policy = config.password;
   return {
@@ -45,13 +51,14 @@ function draftOf(config: TenantConfig): PolicyDraft {
       checkLeaked: policy.check_leaked,
     },
     captchaMode: captchaModeOf(config.auth),
+    requireMfa: requireMfaOf(config.auth),
   };
 }
 
 function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
   return {
     ...base,
-    auth: { ...base.auth, captcha_mode: draft.captchaMode },
+    auth: { ...base.auth, captcha_mode: draft.captchaMode, require_mfa: draft.requireMfa },
     password: {
       ...base.password,
       min_length: draft.password.minLength,

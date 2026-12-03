@@ -92,7 +92,11 @@ export const zhCN = {
   "mfa.enrollTitle": "绑定认证器",
   "mfa.enrollSubtitle": "这是首次登录或恢复码重绑：请先用验证器 App 绑定，再输入第一个动态码确认。",
   "mfa.enrollBegin": "生成绑定密钥",
+  "mfa.qrTitle": "扫描二维码绑定",
+  "mfa.qrHint": "用验证器 App 扫描二维码，或手动输入下方密钥。",
+  "mfa.qrAlt": "认证器绑定二维码",
   "mfa.secret": "绑定密钥",
+  "mfa.recoveryCodes": "恢复码（请离线保存，每个仅可用一次）",
   "mfa.confirm": "确认首码并继续",
 
   "passkey.title": "Passkey 登录",
@@ -218,7 +222,11 @@ export const enUS: Record<MessageKey, string> = {
   "mfa.enrollTitle": "Bind an authenticator",
   "mfa.enrollSubtitle": "First sign-in or recovery rebind: add the secret to your authenticator app, then confirm with the first code.",
   "mfa.enrollBegin": "Generate binding secret",
+  "mfa.qrTitle": "Scan to bind",
+  "mfa.qrHint": "Scan the QR code with your authenticator app, or enter the secret below manually.",
+  "mfa.qrAlt": "Authenticator binding QR code",
   "mfa.secret": "Secret",
+  "mfa.recoveryCodes": "Recovery codes (save offline; each can be used once)",
   "mfa.confirm": "Confirm and continue",
 
   "passkey.title": "Passkey sign-in",

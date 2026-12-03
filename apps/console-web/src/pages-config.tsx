@@ -124,7 +124,7 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  const { draft, loading, saving, error, updatePassword, updateCaptchaMode, reload, save } = useTenantPolicy();
+  const { draft, loading, saving, error, updatePassword, updateCaptchaMode, updateRequireMfa, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
 
   return (
@@ -171,7 +171,7 @@ export function PoliciesPage() {
           ) : null}
         </div>
       </Panel>
-      <Panel title="登录保护" subtitle="验证码模式决定托管登录页在风控命中时展示的挑战类型，保存后即生效。">
+      <Panel title="登录保护" subtitle="验证码模式决定托管登录页在风控命中时展示的挑战类型；强制 MFA 要求所有用户登录时完成二次验证。保存后即生效。">
         <div className="panel-body">
           {draft ? (
             <div className="form-grid">
@@ -184,6 +184,10 @@ export function PoliciesPage() {
                   ))}
                 </select>
               </label>
+              <div className="full policy-flags">
+                <label><input type="checkbox" aria-label="强制 MFA" checked={draft.requireMfa}
+                  onChange={(event) => updateRequireMfa(event.target.checked)} /><span>强制 MFA</span></label>
+              </div>
             </div>
           ) : null}
         </div>
