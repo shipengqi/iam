@@ -52,6 +52,14 @@
       "code": "users:get",
       "resource": "/api/v1/users/*",
       "action": "get"
+    },
+    {
+      "tenant": "bootstrap",
+      "id": "perm-console-admin",
+      "code": "console:admin",
+      "resource": "/api/v1/*",
+      "action": "*",
+      "description": "租户内控制台全部管理权限；平台级租户管理仍需独立平台授权"
     }
   ],
   "role_bindings": [
@@ -72,6 +80,11 @@
       "tenant": "bootstrap",
       "role": "admin",
       "permission": "users:get"
+    },
+    {
+      "tenant": "bootstrap",
+      "role": "admin",
+      "permission": "console:admin"
     }
   ],
   "apps": [

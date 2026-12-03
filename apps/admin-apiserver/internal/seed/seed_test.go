@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -244,5 +245,57 @@ func TestSeedRegistersOIDCClient(t *testing.T) {
 	}
 	if second.Apps != 0 {
 		t.Fatalf("second apply created %d apps, want 0 (idempotent)", second.Apps)
+	}
+}
+
+// TestExampleSeedGrantsConsoleAdmin guards the bootstrap path that makes the
+// console usable after B2 removed the legacy superadmin bypass. The example
+// admin must have a validated tenant binding and a permission that matches
+// every tenant-scoped console route; platform tenant routes stay independent.
+func TestExampleSeedGrantsConsoleAdmin(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "configs", "seed.example.json")
+	f, err := seed.LoadFromFile(path)
+	if err != nil {
+		t.Fatalf("load example seed: %v", err)
+	}
+
+	var adminScope string
+	for _, role := range f.Roles {
+		if role.Tenant == "bootstrap" && role.Code == "admin" {
+			adminScope = role.ScopeType
+		}
+	}
+	if adminScope != "tenant" {
+		t.Fatalf("admin role scope = %q, want tenant", adminScope)
+	}
+
+	hasBinding := false
+	for _, binding := range f.RoleBindings {
+		if binding.Tenant == "bootstrap" && binding.User == "admin" && binding.Role == "admin" && binding.Org == "" && !binding.Inherit {
+			hasBinding = true
+		}
+	}
+	if !hasBinding {
+		t.Fatal("example seed must bind admin to the tenant-scoped admin role")
+	}
+
+	consolePermission := ""
+	for _, permission := range f.Permissions {
+		if permission.Tenant == "bootstrap" && permission.Resource == "/api/v1/*" && permission.Action == "*" {
+			consolePermission = permission.Code
+		}
+	}
+	if consolePermission == "" {
+		t.Fatal("example seed must grant a wildcard tenant-console permission")
+	}
+
+	hasGrant := false
+	for _, grant := range f.RolePermissions {
+		if grant.Tenant == "bootstrap" && grant.Role == "admin" && grant.Permission == consolePermission {
+			hasGrant = true
+		}
+	}
+	if !hasGrant {
+		t.Fatalf("admin role must be granted %q", consolePermission)
 	}
 }
