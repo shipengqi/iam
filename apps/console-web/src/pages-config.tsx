@@ -58,11 +58,11 @@ export function AppsPage() {
 }
 
 export function BrandingPage() {
-  return <><PageHead title="品牌" subtitle="功能暂不可用" /><Panel><p>品牌配置功能暂不可用。</p></Panel></>;
+  return <><PageHead title="品牌" subtitle="功能暂不可用" /><Panel><div className="panel-body"><p>品牌配置功能暂不可用。</p></div></Panel></>;
 }
 
 export function PoliciesPage() {
-  return <><PageHead title="策略" subtitle="功能暂不可用" /><Panel><p>策略配置功能暂不可用。</p></Panel></>;
+  return <><PageHead title="策略" subtitle="功能暂不可用" /><Panel><div className="panel-body"><p>策略配置功能暂不可用。</p></div></Panel></>;
 }
 
 export function AuditPage() {

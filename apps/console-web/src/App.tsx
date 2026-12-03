@@ -42,8 +42,10 @@ function Page() {
 }
 
 function ConsoleShell() {
-  const { page, setPage, data, theme, themeMode, setThemeMode, connected, setScope } = useConsole();
+  const { page, setPage, data, theme, themeMode, setThemeMode, connected, disconnect, setScope } = useConsole();
   const [connecting, setConnecting] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const syncHash = () => {
@@ -54,6 +56,22 @@ function ConsoleShell() {
     window.addEventListener("hashchange", syncHash);
     return () => window.removeEventListener("hashchange", syncHash);
   }, [setPage]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!userMenuRef.current?.contains(event.target as Node)) setUserMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setUserMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [userMenuOpen]);
 
   const selectPage = (key: PageKey) => {
     setPage(key);
@@ -68,8 +86,22 @@ function ConsoleShell() {
         <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{data.tenant.key} ▾</button>
         <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{connected ? "已登录" : "未登录"}</button>
         <span className="console-spacer" />
-        <span className="console-user">管理员</span>
-        <span className="console-avatar" aria-hidden="true">管</span>
+        <div className="console-user-menu" ref={userMenuRef}>
+          <button
+            className="console-user-chip"
+            aria-haspopup="menu"
+            aria-expanded={userMenuOpen}
+            onClick={() => setUserMenuOpen((open) => !open)}
+          >
+            <span className="console-user">管理员</span>
+            <span className="console-avatar" aria-hidden="true">管</span>
+          </button>
+          {userMenuOpen ? (
+            <div className="console-menu" role="menu">
+              <button className="console-menu-item" role="menuitem" onClick={() => { setUserMenuOpen(false); disconnect(); }}>退出登录</button>
+            </div>
+          ) : null}
+        </div>
         <button
           className="btn"
           onClick={() => setThemeMode(themeMode === "light" ? "dark" : themeMode === "dark" ? "system" : "light")}

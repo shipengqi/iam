@@ -22,6 +22,42 @@ test("组织作用域只显示直接归属成员，切换页面后清空作用�
   await expect(page.locator(".row", { hasText: "Bob" })).toBeVisible();
 });
 
+test("卡片之间保留间距，暂不可用文案在面板内有内边距", async ({ page }) => {
+  await mockConsole(page, { fail: ["/api/v1/users"] });
+  await gotoConsole(page, "#users");
+
+  const errorBox = await page.locator(".panel", { hasText: "无法加载用户" }).boundingBox();
+  const splitBox = await page.locator(".split").boundingBox();
+  expect(splitBox!.y - (errorBox!.y + errorBox!.height)).toBeGreaterThanOrEqual(10);
+
+  await page.locator(".console-nav a", { hasText: "概览" }).click();
+  const overviewBox = await page.locator(".panel", { hasText: "无法加载用户" }).boundingBox();
+  const metricsBox = await page.locator(".metrics").boundingBox();
+  expect(metricsBox!.y - (overviewBox!.y + overviewBox!.height)).toBeGreaterThanOrEqual(10);
+
+  await page.locator(".console-nav a", { hasText: "品牌" }).click();
+  const paddingLeft = await page.locator(".panel-body").evaluate((el) => getComputedStyle(el).paddingLeft);
+  expect(parseInt(paddingLeft, 10)).toBeGreaterThanOrEqual(12);
+});
+
+test("退出登录位于右上角管理员菜单，连接设置弹窗不再提供退出", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page);
+
+  const userChip = page.locator(".console-user-chip");
+  await expect(userChip).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "退出登录" })).toHaveCount(0);
+  await userChip.click();
+  await expect(page.getByRole("menuitem", { name: "退出登录" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem", { name: "退出登录" })).toHaveCount(0);
+
+  await page.locator(".console-chip").first().click();
+  const dialog = page.getByRole("dialog", { name: "已登录 IAM" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "退出登录" })).toHaveCount(0);
+});
+
 test("localOnly 功能入口一律禁用并标注暂不可用", async ({ page }) => {
   await mockConsole(page);
   await gotoConsole(page);

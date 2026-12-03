@@ -208,7 +208,7 @@ export function OneTimeCredentialModal() {
 }
 
 export function ConnectionDialog({ onClose }: { onClose: () => void }) {
-  const { connection, connect, disconnect, connected } = useConsole();
+  const { connection, connect, connected } = useConsole();
   const [draft, setDraft] = useState(connection);
   const [busy, setBusy] = useState(false);
   const set = (key: keyof typeof draft, value: string) => setDraft((current) => ({ ...current, [key]: value }));
@@ -217,7 +217,7 @@ export function ConnectionDialog({ onClose }: { onClose: () => void }) {
       title={connected ? "已登录 IAM" : "登录 IAM 管理台"}
       onClose={onClose}
       footer={connected
-        ? <button className="btn" onClick={() => { disconnect(); }}>退出登录</button>
+        ? undefined
         : <button className="btn primary" disabled={busy} onClick={() => {
             setBusy(true);
             void connect(draft);
