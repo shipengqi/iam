@@ -1,3 +1,4 @@
+import { t, useI18n } from "./i18n/index.ts";
 // IAM 管理台外壳：顶栏 + 导航 + 页面容器。
 
 import { useEffect, useRef, useState } from "react";
@@ -11,18 +12,19 @@ import { AppsPage, AuditPage, BrandingPage, PoliciesPage } from "./pages-config"
 import { IdentityPage, IntegrationsPage, PermissionsPage, RolesPage } from "./pages-access";
 import { OrgsPage, OverviewPage, UsersPage } from "./pages-basic";
 
-const NAV: { key: PageKey; label: string }[] = [
-  { key: "overview", label: "概览" },
-  { key: "orgs", label: "组织" },
-  { key: "users", label: "用户" },
-  { key: "roles", label: "角色" },
-  { key: "permissions", label: "权限" },
-  { key: "identity", label: "身份来源" },
-  { key: "integrations", label: "集成" },
-  { key: "apps", label: "应用" },
-  { key: "branding", label: "品牌" },
-  { key: "policies", label: "策略" },
-  { key: "audit", label: "审计" },
+// 翻译必须发生在渲染期：模块加载时取一次 t() 会让语言切换后导航仍是旧语言。
+const NAV: { key: PageKey; labelKey: string }[] = [
+  { key: "overview", labelKey: "nav.overview" },
+  { key: "orgs", labelKey: "nav.orgs" },
+  { key: "users", labelKey: "nav.users" },
+  { key: "roles", labelKey: "nav.roles" },
+  { key: "permissions", labelKey: "nav.permissions" },
+  { key: "identity", labelKey: "nav.identity" },
+  { key: "integrations", labelKey: "nav.integrations" },
+  { key: "apps", labelKey: "nav.apps" },
+  { key: "branding", labelKey: "nav.branding" },
+  { key: "policies", labelKey: "nav.policies" },
+  { key: "audit", labelKey: "nav.audit" },
 ];
 
 function nextThemeMode(mode: ThemeMode): ThemeMode {
@@ -30,7 +32,7 @@ function nextThemeMode(mode: ThemeMode): ThemeMode {
 }
 
 function themeModeLabel(mode: ThemeMode): string {
-  return mode === "light" ? "浅色" : mode === "dark" ? "深色" : "跟随系统";
+  return mode === "light" ? t("theme.light") : mode === "dark" ? t("theme.dark") : t("theme.system");
 }
 
 function ThemeIcon({ mode }: { mode: ThemeMode }) {
@@ -74,6 +76,7 @@ function Page() {
 
 function ConsoleShell() {
   const { page, setPage, data, themeMode, setThemeMode, connected, disconnect, setScope } = useConsole();
+  const { locale, setLocale } = useI18n();
   const [connecting, setConnecting] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -111,21 +114,32 @@ function ConsoleShell() {
   };
 
   const nextMode = nextThemeMode(themeMode);
-  const themeTitle = `主题：${themeModeLabel(themeMode)}，点击切换到${themeModeLabel(nextMode)}`;
+  const themeTitle = t("header.themeTitle", {
+    current: themeModeLabel(themeMode), next: themeModeLabel(nextMode),
+  });
 
   return (
     <div className="console-shell">
       <header className="console-header">
         <span className="console-brand">IAM Console</span>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="连接状态（只读）">{data.tenant.key} ▾</button>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="连接状态（只读）">{connected ? "已登录" : "未登录"}</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title={t("header.connectionStatus")}>{data.tenant.key} ▾</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title={t("header.connectionStatus")}>{connected ? t("header.signedIn") : t("header.signedOut")}</button>
         <span className="console-spacer" />
         <div className="console-header-actions">
           <button
             type="button"
+            className="console-icon-btn console-locale-btn"
+            onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+            aria-label={t("header.toggleLocale")}
+            title={t("header.toggleLocale")}
+          >
+            {locale === "zh-CN" ? "EN" : "中文"}
+          </button>
+          <button
+            type="button"
             className="console-icon-btn"
             onClick={() => setThemeMode(nextMode)}
-            aria-label="切换主题"
+            aria-label={t("header.toggleTheme")}
             title={themeTitle}
           >
             <ThemeIcon mode={themeMode} />
@@ -137,24 +151,24 @@ function ConsoleShell() {
               aria-expanded={userMenuOpen}
               onClick={() => setUserMenuOpen((open) => !open)}
             >
-              <span className="console-user">管理员</span>
-              <span className="console-avatar" aria-hidden="true">管</span>
+              <span className="console-user">{t("header.admin")}</span>
+              <span className="console-avatar" aria-hidden="true">{t("header.avatarInitial")}</span>
             </button>
             {userMenuOpen ? (
               <div className="console-menu" role="menu">
-                <button className="console-menu-item" role="menuitem" onClick={() => { setUserMenuOpen(false); disconnect(); }}>退出登录</button>
+                <button className="console-menu-item" role="menuitem" onClick={() => { setUserMenuOpen(false); disconnect(); }}>{t("header.signOut")}</button>
               </div>
             ) : null}
           </div>
         </div>
       </header>
       <div className="console-layout">
-        <nav className="console-nav" aria-label="主导航">
+        <nav className="console-nav" aria-label={t("nav.ariaLabel")}>
           {NAV.map((item) => (
             <a key={item.key} href={`#${item.key}`} className={page === item.key ? "active" : ""}
               aria-current={page === item.key ? "page" : undefined}
               onClick={(event) => { event.preventDefault(); selectPage(item.key); }}>
-              {item.label}
+              {t(item.labelKey)}
             </a>
           ))}
         </nav>
@@ -178,22 +192,22 @@ export function App() {
     void entry.current.then((authenticated) => {
       if (active) setReady(authenticated);
     }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : "无法完成登录");
+      if (active) setError(reason instanceof Error ? reason.message : t("error.consoleLoginFailed"));
     });
     return () => { active = false; };
   }, []);
 
   if (!ready) return (
     <main className="panel" role={error ? "alert" : "status"}>
-      <h1>{error ? "登录失败" : "正在跳转登录…"}</h1>
+      <h1>{error ? t("app.loginFailed") : t("app.redirecting")}</h1>
       {error ? <>
         <p>{error}</p>
         <button className="btn primary" onClick={() => {
           setError(null);
           void session.login().catch((reason: unknown) => {
-            setError(reason instanceof Error ? reason.message : "无法跳转登录");
+            setError(reason instanceof Error ? reason.message : t("error.loginRedirectFailed"));
           });
-        }}>重新登录</button>
+        }}>{t("app.relogin")}</button>
       </> : null}
     </main>
   );

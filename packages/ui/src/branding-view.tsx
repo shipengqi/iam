@@ -4,6 +4,7 @@
 
 import type { CSSProperties, FormEvent, ReactNode } from "react";
 import { brandingLocale, DEFAULT_BRAND, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
+import { sharedMessage } from "./messages.ts";
 
 export type LoginLink = "passkey" | "register" | "forgot-password";
 
@@ -25,38 +26,6 @@ export interface LoginFormState {
   error?: string;
 }
 
-const ZH: Record<string, string> = {
-  "theme.toggle": "切换主题", "theme.light": "浅色", "theme.dark": "深色",
-  "locale.switch": "切换语言",
-  "brand.headline1": "欢迎回到", "brand.headline2": "你的工作空间",
-  "brand.desc": "一次登录，进入全部已授权应用。", "brand.defaultTenant": "默认租户",
-  "login.title": "登录", "login.subtitle": "使用手机号、邮箱或用户名继续。",
-  "login.submit": "登录", "login.submitting": "正在登录…",
-  "login.passkey": "Passkey 登录", "login.register": "注册账号", "login.forgot": "忘记密码",
-  "common.identifier": "账号", "common.identifierPlaceholder": "手机号 / 邮箱 / 用户名",
-  "common.password": "密码", "common.passwordPlaceholder": "输入密码",
-  "captcha.preview": "验证码", "captcha.behaviorPreview": "点选验证码",
-};
-
-const EN: Record<string, string> = {
-  "theme.toggle": "Toggle theme", "theme.light": "Light", "theme.dark": "Dark",
-  "locale.switch": "Switch language",
-  "brand.headline1": "Welcome back", "brand.headline2": "to your workspace",
-  "brand.desc": "One sign-in for all your authorized apps.", "brand.defaultTenant": "Default tenant",
-  "login.title": "Sign in", "login.subtitle": "Continue with your phone, email, or username.",
-  "login.submit": "Sign in", "login.submitting": "Signing in…",
-  "login.passkey": "Sign in with Passkey", "login.register": "Create an account", "login.forgot": "Forgot password?",
-  "common.identifier": "Account", "common.identifierPlaceholder": "Phone / email / username",
-  "common.password": "Password", "common.passwordPlaceholder": "Enter your password",
-  "captcha.preview": "Captcha", "captcha.behaviorPreview": "Click captcha",
-};
-
-/** 宿主可注入自己的 i18n；返回 undefined 的 key 回落到视图内置字典。 */
-function translator(locale: string | undefined, injected?: (key: string) => string | undefined): (key: string) => string {
-  const dict = locale === "en-US" ? EN : ZH;
-  return (key) => injected?.(key) ?? dict[key] ?? ZH[key] ?? key;
-}
-
 export interface LoginFormViewProps {
   brand: Branding;
   locale?: string;
@@ -69,7 +38,7 @@ export interface LoginFormViewProps {
 
 /** 登录卡片的完整 DOM。传 form/captcha/onNavigate 即 live，不传即只读预览。 */
 export function LoginFormView({ brand, locale = brandingLocale(brand), t, runtime, form, captcha, onNavigate }: LoginFormViewProps) {
-  const tr = translator(locale, t);
+  const tr = (key: string) => sharedMessage(locale, key, t);
   const readOnly = !form;
   const showRegister = brand.login?.showRegister !== false && runtime?.allowRegister !== false;
   const showForgot = brand.login?.showForgotPassword !== false;
@@ -140,7 +109,7 @@ export function BrandingView({
   brand = DEFAULT_BRAND, theme = "light", locale = brandingLocale(brand), t, runtime, form, captcha, onNavigate,
   onToggleTheme, onToggleLocale, preview = false, children,
 }: BrandingViewProps) {
-  const tr = translator(locale, t);
+  const tr = (key: string) => sharedMessage(locale, key, t);
   const style = themeVars(brand) as CSSProperties;
   const tools = onToggleTheme || onToggleLocale;
 

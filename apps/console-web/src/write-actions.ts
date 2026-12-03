@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 管理端写 action 的声明层：每个 action 只产出一份纯数据 spec
 // （intent / 参数 / refresh / localOnly），不内联任何 live / local 分支。
 // 执行由 AdminWriteModule 调用 HttpWritePort 完成。
@@ -137,7 +138,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     toggleUserStatus: (id) => {
       const current = data.users.find((user) => user.id === id);
       const status = nextStatus(current?.status ?? "disabled");
-      run("USER_STATUS", { id, status }, { label: status === "active" ? "启用账号" : "停用账号" });
+      run("USER_STATUS", { id, status }, { label: status === "active" ? t("users.enableAccount") : t("users.disableAccount") });
     },
     removeUser: (id) => run("USER_DELETE", { id }),
     resetPassword: (id) => {
@@ -145,9 +146,9 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       run("USER_PASSWORD_RESET", { id, newPassword }, {
         // 只在 live 成功时由 write module 展示；未实现功能 绝不吐出明文。
         onCredential: () => ({
-          label: "重置后的密码",
+          label: t("users.resetPasswordLabel"),
           value: newPassword,
-          hint: "仅本次展示，请立即交给用户",
+          hint: t("users.passwordHint"),
         }),
       });
     },
@@ -166,7 +167,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     removeProvider: (key) => run("IDP_DELETE", { key }),
     testProvider: (key) => run("IDP_TEST", { key }, {
       // 本地适配器不会发起任何网络连接，文案不能声称已发送。
-      gapMessage: "连接测试暂不可用",
+      gapMessage: t("write.connectionTestUnavailable"),
     }),
     prebindIdentity: (input) => run("IDENTITY_MAPPING_PREBIND", input),
     addScimToken: (name) => run("SCIM_TOKEN_CREATE", { name }, {
@@ -175,7 +176,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
         if (!value || typeof value !== "object" || !("token" in value)) return null;
         const plain = (value as { token?: unknown }).token;
         if (typeof plain !== "string" || plain.length === 0) return null;
-        return { label: "SCIM Token", value: plain, hint: "仅创建时返回一次，请立即复制" };
+        return { label: "SCIM Token", value: plain, hint: t("integrations.onlyOnceCopy") };
       },
     }),
     removeScimToken: (id) => run("SCIM_TOKEN_REVOKE", { id }),
@@ -192,7 +193,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
         if (!value || typeof value !== "object" || !("client_secret" in value)) return null;
         const plain = (value as { client_secret?: unknown }).client_secret;
         if (typeof plain !== "string" || !plain) return null;
-        return { label: "应用 Client Secret", value: plain, hint: "仅本次展示，请立即交给应用开发者" };
+        return { label: t("apps.clientSecret"), value: plain, hint: t("apps.secretHint") };
       },
     }),
     toggleApp: (id) => {

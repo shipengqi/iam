@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // console-web 的 admin API 客户端（P2-7）：Bearer Token 来自 OIDC 会话
 // （由 oidc.ts 经托管登录页换发），不再手工填写；响应统一为 {success,data,error}。
 // 未登录时必须先完成认证。
@@ -87,7 +88,7 @@ function list(value: unknown): Json[] {
 function orgView(raw: Json): Org {
   return {
     id: text(raw.id),
-    name: text(raw.name, "未命名组织"),
+    name: text(raw.name, t("orgs.unnamed")),
     code: text(raw.code),
     parentId: raw.parent_id == null ? null : text(raw.parent_id),
     path: text(raw.path),
@@ -100,7 +101,7 @@ function orgView(raw: Json): Org {
 function userView(raw: Json): User {
   return {
     id: text(raw.id),
-    name: text(raw.display_name) || text(raw.username, "未命名用户"),
+    name: text(raw.display_name) || text(raw.username, t("users.unnamed")),
     username: text(raw.username),
     // 账号 wire 的 suspended / 未知值在 mapper 里一次收口为 disabled，绝不读作 active。
     status: accountStatusFromWire(raw.status),
@@ -133,9 +134,9 @@ function providerView(raw: Json): Provider {
 function tokenView(raw: Json): ScimToken {
   return {
     id: text(raw.id),
-    name: text(raw.name, "未命名 Token"),
+    name: text(raw.name, t("integrations.unnamedToken")),
     prefix: text(raw.prefix),
-    lastUsed: raw.last_used_at ? text(raw.last_used_at).slice(0, 16).replace("T", " ") : "从未使用",
+    lastUsed: raw.last_used_at ? text(raw.last_used_at).slice(0, 16).replace("T", " ") : t("users.neverUsed"),
   };
 }
 
@@ -182,7 +183,7 @@ function appView(raw: Json): AppItem {
   const redirects = Array.isArray(raw.redirect_uris) ? raw.redirect_uris : [];
   return {
     id: text(raw.id),
-    name: text(raw.name, "未命名应用"),
+    name: text(raw.name, t("apps.unnamed")),
     protocol: text(raw.client_type) === "confidential" ? "OIDC" : "OIDC",
     clientId: text(raw.client_id),
     callback: redirects.length ? text(redirects[0]) : "",
@@ -196,7 +197,7 @@ export function auditSummaryToView(trend: { date: string }, index: number): Audi
   return {
     id: `trend-${index}`,
     occurredAt: toInstant(trend.date),
-    event: "审计事件汇总",
+    event: t("audit.summary"),
     actor: "—",
     ip: "—",
     result: "success",
@@ -246,7 +247,7 @@ export const api = {
       const roleBindings = bindings.filter((b) => b.roleId === roleID);
       return {
         id: roleID,
-        name: text(raw.name, text(raw.code, "未命名角色")),
+        name: text(raw.name, text(raw.code, t("roles.unnamed"))),
         // Definition ownership does not determine permission scope; bindings do.
         scope: roleScope(text(raw.scope_type), roleBindings),
         members: new Set(roleBindings.map((b) => b.userId)).size,

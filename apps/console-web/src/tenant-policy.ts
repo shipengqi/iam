@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 租户策略的深模块：一个实例拥有一份服务端配置基准，
 // 调用方只需「加载 → 改草稿 → 保存」。wire 映射、默认值、校验与
 // 全量回传都在这里；auth / login 中未编辑的字段原样保留。
@@ -21,8 +22,8 @@ export interface PolicyDraft {
 
 /** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
 export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; label: string }> = [
-  { value: "image", label: "字符图片验证码" },
-  { value: "behavior", label: "点选行为验证码" },
+  { value: "image", label: t("policies.captchaImage") },
+  { value: "behavior", label: t("policies.captchaBehavior") },
 ];
 
 const CAPTCHA_MODES = new Set<string>(CAPTCHA_MODE_OPTIONS.map((option) => option.value));
@@ -87,15 +88,15 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
 function validate(draft: PolicyDraft): string | null {
   const password = draft.password;
   if (!Number.isInteger(password.minLength) || password.minLength < 4 || password.minLength > 64) {
-    return "最小长度需为 4–64 的整数";
+    return t("policies.error.minRange");
   }
   if (!Number.isInteger(password.maxLength) || password.maxLength > 256) {
-    return "最大长度需为不超过 256 的整数";
+    return t("policies.error.maxRange");
   }
   if (password.maxLength < password.minLength) {
-    return "最大长度不能小于最小长度";
+    return t("policies.error.maxBelowMin");
   }
-  if (!CAPTCHA_MODES.has(draft.captchaMode)) return "验证码模式不受支持";
+  if (!CAPTCHA_MODES.has(draft.captchaMode)) return t("policies.error.captchaModeUnsupported");
   return null;
 }
 
@@ -115,7 +116,7 @@ export function createTenantPolicyModule(port: TenantPolicyPort): TenantPolicyEd
       return draftOf(loaded);
     },
     async save(draft) {
-      if (!loaded) throw new Error("策略尚未加载，请刷新后重试");
+      if (!loaded) throw new Error(t("policies.error.notLoaded"));
       const invalid = validate(draft);
       if (invalid) throw new Error(invalid);
       // 只有服务端确认后才替换基准，失败重试仍基于同一份原始配置。

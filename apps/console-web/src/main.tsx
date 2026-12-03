@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { I18nProvider } from "./i18n/index.ts";
 import { loadConsoleRuntimeConfig } from "./runtime-config.ts";
 import "@iam/ui/branding-view.css";
 import "./styles.css";
@@ -9,7 +10,7 @@ import "./styles.css";
 void loadConsoleRuntimeConfig().finally(() => {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <App />
+      <I18nProvider><App /></I18nProvider>
     </StrictMode>,
   );
 });

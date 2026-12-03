@@ -77,6 +77,7 @@ a { color: inherit; }
   background: transparent; color: var(--iam-muted);
 }
 .console-icon-btn:hover { background: var(--iam-selected); border-color: var(--iam-line); color: var(--iam-ink); }
+.console-locale-btn { width: auto; min-width: 34px; padding: 0 6px; font-size: 12px; font-weight: 600; }
 .console-user { color: var(--iam-muted); font-size: 12px; white-space: nowrap; }
 .console-avatar {
   width: 26px; height: 26px; border-radius: 50%;

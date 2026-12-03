@@ -1,36 +1,19 @@
 // 两种语言的文案字典。key 由简体中文版本推导，英文版本必须一一对应，缺少 key 会在编译期报错。
+// 共享视图（@iam/ui 品牌外壳/登录卡片）的文案直接从 @iam/ui 复用，避免两端各存一份。
+import { sharedEnUS, sharedZhCN } from "@iam/ui";
 
 export const zhCN = {
+  ...sharedZhCN,
   "app.title": "IAM 通用页面",
-  "theme.toggle": "切换主题",
-  "theme.light": "浅色",
-  "theme.dark": "深色",
-  "locale.switch": "切换语言",
-
-  "brand.headline1": "欢迎回到",
-  "brand.headline2": "你的工作空间",
-  "brand.desc": "一次登录，进入全部已授权应用。",
-  "brand.defaultTenant": "默认租户",
 
   "service.unavailable.title": "服务暂不可用",
   "service.unavailable.detail": "安全策略暂时无法加载，请稍后重试。",
   "service.unavailable.retry": "重新加载",
 
-  "login.title": "登录",
-  "login.subtitle": "使用手机号、邮箱或用户名继续。",
-  "login.submit": "登录",
-  "login.submitting": "正在登录…",
   "login.failed": "登录失败",
   "login.credentialsRequired": "请输入账号与密码",
-  "login.passkey": "Passkey 登录",
-  "login.register": "注册账号",
-  "login.forgot": "忘记密码",
 
-  "common.identifier": "账号",
   "common.identifierRequired": "请输入账号",
-  "common.identifierPlaceholder": "手机号 / 邮箱 / 用户名",
-  "common.password": "密码",
-  "common.passwordPlaceholder": "输入密码",
   "common.phone": "手机号",
   "common.email": "邮箱",
   "common.name": "姓名",
@@ -144,36 +127,17 @@ export const zhCN = {
 export type MessageKey = keyof typeof zhCN;
 
 export const enUS: Record<MessageKey, string> = {
+  ...sharedEnUS,
   "app.title": "IAM Hosted Pages",
-  "theme.toggle": "Toggle theme",
-  "theme.light": "Light",
-  "theme.dark": "Dark",
-  "locale.switch": "Switch language",
-
-  "brand.headline1": "Welcome back",
-  "brand.headline2": "to your workspace",
-  "brand.desc": "One sign-in for all your authorized apps.",
-  "brand.defaultTenant": "Default tenant",
 
   "service.unavailable.title": "Service temporarily unavailable",
   "service.unavailable.detail": "Security policies could not be loaded. Please try again.",
   "service.unavailable.retry": "Reload",
 
-  "login.title": "Sign in",
-  "login.subtitle": "Continue with your phone, email, or username.",
-  "login.submit": "Sign in",
-  "login.submitting": "Signing in…",
   "login.failed": "Sign-in failed",
   "login.credentialsRequired": "Enter your account and password",
-  "login.passkey": "Sign in with Passkey",
-  "login.register": "Create an account",
-  "login.forgot": "Forgot password?",
 
-  "common.identifier": "Account",
   "common.identifierRequired": "Enter your account",
-  "common.identifierPlaceholder": "Phone / email / username",
-  "common.password": "Password",
-  "common.passwordPlaceholder": "Enter your password",
   "common.phone": "Phone",
   "common.email": "Email",
   "common.name": "Name",

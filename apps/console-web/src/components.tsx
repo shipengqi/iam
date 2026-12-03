@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 共享展示组件：Apple 风格外壳、状态、弹窗与作用域栏。
 
 import { useEffect, useState } from "react";
@@ -14,7 +15,7 @@ export function OriginBadge({ origin }: { origin: DataOrigin }) {
   const label = originLabel(origin);
   if (!label) return null;
   return (
-    <span className="origin-badge" title="该板块尚无服务端数据">{label}</span>
+    <span className="origin-badge" title={t("common.noServerData")}>{label}</span>
   );
 }
 
@@ -75,10 +76,10 @@ export function ScopeRail({ title, nodes, selected, onSelect }: {
 }) {
   const total = nodes.reduce((sum, node) => sum + node.org.memberCount, 0);
   return (
-    <aside className="scope-rail" aria-label="作用域">
+    <aside className="scope-rail" aria-label={t("common.scope")}>
       <div className="rail-title">{title} <span className="mono">{nodes.length}</span></div>
       <button className={`scope-item ${selected === null ? "selected" : ""}`} onClick={() => onSelect(null)}>
-        <span>全部</span><span className="count">{total || ""}</span>
+        <span>{t("common.all")}</span><span className="count">{total || ""}</span>
       </button>
       {nodes.map(({ org, depth, hasChildren }) => (
         <button
@@ -108,9 +109,9 @@ export function EmptyState({ title, description, action }: { title: string; desc
 export function ErrorState({ description, onRetry }: { description: string; onRetry: () => void }) {
   return (
     <EmptyState
-      title="请求失败"
+      title={t("common.requestFailed")}
       description={description}
-      action={<button className="btn" onClick={onRetry}>重试</button>}
+      action={<button className="btn" onClick={onRetry}>{t("common.retry")}</button>}
     />
   );
 }
@@ -122,7 +123,9 @@ export function CollectionErrors({ errors, retry }: { errors: CollectionErrors; 
   return <>{failed.map(([collection, error]) => (
     <Panel key={collection}>
       <ErrorState
-        description={`无法加载${collectionLabel(collection)}：${describeConsoleError(error)}`}
+        description={t("error.collectionLoadFailed", {
+          collection: collectionLabel(collection), detail: describeConsoleError(error),
+        })}
         onRetry={retry}
       />
     </Panel>
@@ -131,7 +134,7 @@ export function CollectionErrors({ errors, retry }: { errors: CollectionErrors; 
 
 export function LoadingRows({ rows = 3, columns = 4 }: { rows?: number; columns?: number }) {
   return (
-    <div aria-busy="true" aria-label="正在加载">
+    <div aria-busy="true" aria-label={t("common.loadingShort")}>
       {Array.from({ length: rows }, (_, index) => (
         <div className="row" key={index} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
           {Array.from({ length: columns }, (__, column) => <div className="skeleton" key={column} style={{ width: column === 0 ? "70%" : "50%" }} />)}
@@ -159,7 +162,7 @@ export function Modal({ title, children, onClose, footer }: {
         <div className="modal-head">{title}</div>
         <div className="modal-body">{children}</div>
         <div className="modal-foot">
-          <button className="btn" onClick={onClose}>取消</button>
+          <button className="btn" onClick={onClose}>{t("common.cancel")}</button>
           {footer}
         </div>
       </div>
@@ -174,7 +177,7 @@ export function Notice() {
     <div className={`notice ${notice.tone}`} role="status" aria-live="polite">
       <i className="status-dot" />
       <span style={{ flex: 1 }}>{notice.text}</span>
-      <button className="btn ghost small" onClick={dismissNotice} aria-label="关闭提示">关闭</button>
+      <button className="btn ghost small" onClick={dismissNotice} aria-label={t("common.closeNotice")}>{t("common.close")}</button>
     </div>
   );
 }
@@ -198,11 +201,11 @@ export function OneTimeCredentialModal() {
     <Modal
       title={credential.label}
       onClose={closeCredential}
-      footer={<button className="btn primary" onClick={copy}>{copied ? "已复制" : "复制"}</button>}
+      footer={<button className="btn primary" onClick={copy}>{copied ? t("common.copied") : t("common.copy")}</button>}
     >
       <p className="hint">{credential.hint}</p>
       <code className="mono credential-plain">{credential.value}</code>
-      <p className="hint">关闭此窗口后明文不再保留，请立即保存到同步系统。</p>
+      <p className="hint">{t("dialog.credentialHint")}</p>
     </Modal>
   );
 }
@@ -212,19 +215,19 @@ export function ConnectionDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   return (
     <Modal
-      title={connected ? "已登录 IAM" : "登录 IAM 管理台"}
+      title={connected ? t("dialog.signedIn") : t("dialog.loginConsole")}
       onClose={onClose}
       footer={connected
         ? undefined
         : <button className="btn primary" disabled={busy} onClick={() => {
             setBusy(true);
             void connect();
-          }}>{busy ? "正在跳转登录…" : "跳转到登录页"}</button>}
+          }}>{busy ? t("app.redirecting") : t("dialog.goToLogin")}</button>}
     >
-      <p className="hint">租户：<code className="mono">{connection.tenant}</code></p>
-      <p className="hint">管理 API：<code className="mono">{connection.base || "同源 /api 代理"}</code></p>
-      <p className="hint">连接配置由部署的 /config.json 决定，页面内只读，不提供手工填写 Token 或租户 / API 地址。</p>
-      <p className="hint">登录由统一登录页（pages-web）托管；{connected ? "当前通过 OIDC 授权码登录，身份由 auth-service 签发。" : "未登录时必须先完成认证。"}</p>
+      <p className="hint">{t("dialog.tenant")}<code className="mono">{connection.tenant}</code></p>
+      <p className="hint">{t("dialog.adminApi")}<code className="mono">{connection.base || t("dialog.sameOriginProxy")}</code></p>
+      <p className="hint">{t("dialog.configHint")}</p>
+      <p className="hint">{t("dialog.loginHosted")}{connected ? t("dialog.oidcSignedIn") : t("dialog.mustSignIn")}</p>
     </Modal>
   );
 }

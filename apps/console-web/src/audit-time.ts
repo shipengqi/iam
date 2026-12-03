@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 审计事件 view-model 的唯一时间事实（C8）。
 //
 // 时间归一、展示、筛选与 CSV 导出共用 UTC ISO instant。
@@ -19,7 +20,7 @@ const INSTANT_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 export function toInstant(value: string | number | Date): Instant {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) {
-    throw new Error(`不是有效的时间事实: ${String(value)}`);
+    throw new Error(t("error.invalidInstant", { value: String(value) }));
   }
   return date.toISOString();
 }
@@ -37,7 +38,7 @@ export function formatInstant(instant: Instant): string {
 export type AuditRange = "today" | "older" | "all";
 
 /**
- * 时间范围谓词：只比较 instant 的 UTC 日历日，与展示串（"今天" 等）无关。
+ * 时间范围谓词：只比较 instant 的 UTC 日历日，与展示串（今天等文案）无关。
  * now 可注入以便表驱动测试跨日边界；默认取系统时钟。older = 不是今天（与旧筛选语义一致）。
  */
 export function inRange(instant: Instant, range: AuditRange, now: Date = new Date()): boolean {
@@ -47,7 +48,9 @@ export function inRange(instant: Instant, range: AuditRange, now: Date = new Dat
 }
 
 /** 审计表格列标题：表格表头与 CSV 导出共用同一定义，避免两处各自决定「哪些字段」。 */
-export const AUDIT_HEADERS = ["时间", "事件", "操作者", "来源 IP", "结果"] as const;
+export function auditHeaders(): string[] {
+  return [t("audit.time"), t("audit.event"), t("audit.actor"), t("audit.sourceIp"), t("audit.result")];
+}
 
 /**
  * 导出用完整 occurredAt（含秒 / 毫秒 / Z），不经过 formatInstant 截断，
@@ -55,13 +58,13 @@ export const AUDIT_HEADERS = ["时间", "事件", "操作者", "来源 IP", "结
  */
 export function formatAuditCsv(events: readonly AuditEvent[]): string {
   return [
-    AUDIT_HEADERS.join(","),
+    auditHeaders().join(","),
     ...events.map((event) => [
       event.occurredAt,
       event.event,
       event.actor,
       event.ip,
-      event.result === "success" ? "成功" : "失败",
+      event.result === "success" ? t("audit.success") : t("audit.failed"),
     ].join(",")),
   ].join("\n");
 }

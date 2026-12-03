@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 import type { Org, RoleBinding } from "./data.ts";
 
 /** A role's scope is either the whole tenant or an Organization (组织) reached
@@ -31,9 +32,9 @@ export function inScope(scope: RoleScope, selectedOrgID: string | null): boolean
 }
 
 export function scopeLabel(scope: RoleScope, orgs: Org[]): string {
-  if (scope.kind === "tenant") return "租户级";
+  if (scope.kind === "tenant") return t("roles.scopeTenant");
   const name = scope.orgIDs.map((id) => orgs.find((org) => org.id === id)?.name).filter(Boolean);
-  return name.length ? name.join(" / ") : "组织级";
+  return name.length ? name.join(" / ") : t("roles.scopeOrg");
 }
 
 /** Everything the admin API accepts is scope_type; org identity lives in bindings. */

@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // C5 核心：管理端写事务深模块。
 // module 只持有 spec（intent / 参数 / refresh / localOnly）并仲裁模式；真正的执行
 // 交给 HttpWritePort；未登录或未实现的操作直接拒绝。
@@ -45,14 +46,14 @@ export function createAdminWriteModule({ mode, effects, http }: AdminWriteDeps):
   async function execute(spec: WriteSpec): Promise<WriteResult> {
     const currentMode: WriteMode = "live";
     try {
-      if (!mode.connected()) throw { code: "LOGIN_REQUIRED", message: "请先登录管理台" };
+      if (!mode.connected()) throw { code: "LOGIN_REQUIRED", message: t("error.signInFirst") };
       if (INTENTS[spec.intent].localOnly || spec.localOnly) {
-        throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + "：功能暂不可用") };
+        throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + t("common.featureUnavailableSuffix")) };
       }
       const value = await http.perform(spec);
       if (spec.refresh === "server") effects.invalidate();
       const credential = spec.onCredential ? spec.onCredential(value) : null;
-      const message = spec.label + "成功";
+      const message = spec.label + t("audit.success");
       const code = spec.intent + ".OK";
       effects.notify({ text: message, tone: "success", code });
       if (credential) effects.revealCredential(credential);

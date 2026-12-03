@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // console-web 的 OIDC 会话层（P2-7）：console 是标准 OIDC RP，
 // 登录 UI 完全由 pages-web 托管。链路：
 //   console.login() → pages-web/login?{client_id,redirect_uri,PKCE…}
@@ -110,7 +111,7 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   const consumed = code ? pkce.take(state) : null;
   if (!consumed) {
     clearCallbackURL();
-    throw new Error("授权回调校验失败：state 不匹配或会话已过期");
+    throw new Error(t("error.stateMismatch"));
   }
   clearCallbackURL();
 
@@ -119,7 +120,7 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   });
   // 与刷新链路共用同一写入逻辑（轮换写回的一致性收在一处）。
   if (!tokens.refresh_token) {
-    throw new Error("授权响应缺少 refresh_token，无法建立可刷新的会话");
+    throw new Error(t("error.missingRefreshToken"));
   }
   tokenStore().write({
     accessToken: tokens.access_token,

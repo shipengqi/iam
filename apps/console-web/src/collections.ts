@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 页面数据依赖的纯 seam：页面只声明要哪些集合，错误按集合归属，重试一次覆盖全部声明。
 // 不持有 React 状态，也不读全局 error；store 是唯一的 adapter。
 
@@ -9,8 +10,8 @@ export type CollectionErrors = Partial<Record<LoadedCollection, ConsoleError>>;
 
 /** 全部集合的单一声明：顺序即全量加载顺序，新增成员由 Record 强制补齐文案。 */
 const COLLECTION_LABELS: Record<LoadedCollection, string> = {
-  orgs: "组织", users: "用户", permissions: "权限",
-  providers: "身份来源", scimTokens: "SCIM Token", apps: "应用", branding: "品牌", audit: "审计", roles: "角色",
+  orgs: "nav.orgs", users: "nav.users", permissions: "nav.permissions",
+  providers: "nav.identity", scimTokens: "SCIM Token", apps: "nav.apps", branding: "nav.branding", audit: "nav.audit", roles: "nav.roles",
 };
 
 /** 有加载器的全部集合；重试计划为空时表示写路径触发的全量重载。 */
@@ -57,7 +58,8 @@ export function loadPlan(state: RetryState): readonly LoadedCollection[] {
   return state.targets.length ? state.targets : ALL_COLLECTIONS;
 }
 
-/** ErrorState 用的集合展示名。 */
+/** ErrorState 用的集合展示名；翻译在调用时完成，语言切换后即时生效。 */
 export function collectionLabel(collection: LoadedCollection): string {
-  return COLLECTION_LABELS[collection];
+  const key = COLLECTION_LABELS[collection];
+  return key === "SCIM Token" ? key : t(key);
 }

@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 品牌页的 React 适配：只把服务端快照、草稿状态与两个写动作接起来。
 // 字段规则与 dirty 判定属于 branding-editor；这里不重复实现任何品牌领域知识。
 
@@ -77,7 +78,7 @@ export function useBranding(): BrandingEditorView {
   const publish = useCallback(async () => {
     if (!draft || publishing) return false;
     if (editor.dirty(draft, baseline ?? draft)) {
-      setError("请先保存草稿，再发布品牌");
+      setError(t("branding.publishBlocked"));
       return false;
     }
     setPublishing(true);

@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 概览 / 组织 / 用户
 
 import { useMemo, useState } from "react";
@@ -15,9 +16,9 @@ export function OverviewPage() {
   return (
     <>
       <PageHead
-        title="概览"
+        title={t("nav.overview")}
         subtitle={data.tenant.name}
-        meta={`截至今天 ${now}`}
+        meta={t("overview.asOf", { time: now })}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="metrics">
@@ -31,19 +32,19 @@ export function OverviewPage() {
       </div>
       {loading ? <div style={{ marginTop: 12 }}><Panel><LoadingRows /></Panel></div> : null}
       <div className="two-col" style={{ marginTop: 12 }}>
-        <Panel title="待处理" actions={<OriginBadge origin={origins.pending} />}>
+        <Panel title={t("overview.pending")} actions={<OriginBadge origin={origins.pending} />}>
           {data.pending.map((item) => (
             <div className="card-line" key={item.id}>
               <div>
                 <div>{item.text}</div>
                 <div className="subtle">{formatInstant(item.occurredAt)} · {item.action}</div>
               </div>
-              <button className="btn small" onClick={() => notify(`已打开：${item.text}`, "info")}>{item.action}</button>
+              <button className="btn small" onClick={() => notify(t("overview.opened", { item: item.text }), "info")}>{item.action}</button>
             </div>
           ))}
-          {!data.pending.length ? <EmptyState title="没有待处理事项" description="审批、设备确认与到期提醒会显示在这里。" /> : null}
+          {!data.pending.length ? <EmptyState title={t("overview.noPending")} description={t("overview.emptyPendingDesc")} /> : null}
         </Panel>
-        <Panel title="最近活动" actions={<OriginBadge origin={origins.activities} />}>
+        <Panel title={t("overview.recentActivity")} actions={<OriginBadge origin={origins.activities} />}>
           {data.activities.map((item) => (
             <div className="activity" key={item.id}>
               <i className={`status-dot ${item.tone}`} />
@@ -51,7 +52,7 @@ export function OverviewPage() {
               <span className="mono small">{formatInstant(item.occurredAt)}</span>
             </div>
           ))}
-          <div className="hint"><button className="btn ghost small" onClick={() => setPage("audit")}>查看全部审计 →</button></div>
+          <div className="hint"><button className="btn ghost small" onClick={() => setPage("audit")}>{t("overview.viewAllAudit")}</button></div>
         </Panel>
       </div>
     </>
@@ -72,14 +73,14 @@ export function OrgsPage() {
   return (
     <>
       <PageHead
-        title="组织"
-        subtitle="维护组织树，权限沿物化路径向下继承"
+        title={t("nav.orgs")}
+        subtitle={t("orgs.desc")}
         origin={origins.orgs}
-        actions={<button className="btn primary" onClick={() => setCreating(true)}>新建组织</button>}
+        actions={<button className="btn primary" onClick={() => setCreating(true)}>{t("orgs.create")}</button>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split wide">
-        <ScopeRail title="组织" nodes={nodes} selected={scope} onSelect={setScope} />
+        <ScopeRail title={t("nav.orgs")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
           {loading ? <div className="split-inner"><LoadingRows rows={2} columns={2} /></div> : null}
           {selected ? (
@@ -87,33 +88,37 @@ export function OrgsPage() {
               <div className="page-head" style={{ marginBottom: 14 }}>
                 <div>
                   <h2>{selected.name}</h2>
-                  <p className="subtle">路径 {directory.ancestors(selected.id).map((org) => org.name).join(" / ") || "—"} · {directory.children(selected.id).length} 个子组织 · {selected.memberCount} 名成员</p>
+                  <p className="subtle">{t("orgs.pathSummary", {
+                    path: directory.ancestors(selected.id).map((org) => org.name).join(" / ") || "—",
+                    children: directory.children(selected.id).length,
+                    members: selected.memberCount,
+                  })}</p>
                 </div>
                 <div className="head-actions">
-                  <span className="subtle">编辑组织</span>
-                  <button className="btn small danger" onClick={() => { removeOrg(selected.id); setScope(null); }}>删除</button>
+                  <span className="subtle">{t("orgs.edit")}</span>
+                  <button className="btn small danger" onClick={() => { removeOrg(selected.id); setScope(null); }}>{t("common.delete")}</button>
                 </div>
               </div>
               <div className="two-col" style={{ borderTop: "1px solid var(--iam-selected)", paddingTop: 14 }}>
-                <div className="card"><div className="subtle">成员</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.memberCount}</div></div>
-                <div className="card"><div className="subtle">角色绑定</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.bindingCount}</div></div>
+                <div className="card"><div className="subtle">{t("orgs.members")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.memberCount}</div></div>
+                <div className="card"><div className="subtle">{t("orgs.roleBindings")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.bindingCount}</div></div>
               </div>
-              <p className="hint">组织级绑定在此节点始终生效；开启继承后，子组织一并生效。</p>
+              <p className="hint">{t("orgs.inheritHint")}</p>
             </div>
           ) : (
             <EmptyState
-              title="选择一个组织"
-              description="从左侧树中查看成员数、角色绑定与继承关系。"
-              action={<button className="btn primary" onClick={() => setCreating(true)}>新建组织</button>}
+              title={t("orgs.select")}
+              description={t("orgs.emptyDesc")}
+              action={<button className="btn primary" onClick={() => setCreating(true)}>{t("orgs.create")}</button>}
             />
           )}
         </div>
       </div>
       {creating ? (
         <Modal
-          title="新建组织"
+          title={t("orgs.create")}
           onClose={() => setCreating(false)}
-          footer={<button className="btn primary" form="org-form" disabled={!name.trim()}>创建</button>}
+          footer={<button className="btn primary" form="org-form" disabled={!name.trim()}>{t("common.create")}</button>}
         >
           <form id="org-form" className="form-grid" onSubmit={(event) => {
             event.preventDefault();
@@ -121,10 +126,10 @@ export function OrgsPage() {
             addOrg({ name: name.trim(), code: code.trim() || name.trim(), ...(parentId ? { parentId } : {}) });
             setName(""); setCode(""); setParentId(""); setCreating(false);
           }}>
-            <label className="full"><span>组织名称</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：算法组" autoFocus /></label>
-            <label><span>标识 code</span><input value={code} onChange={(event) => setCode(event.target.value)} placeholder="algorithm" /></label>
-            <label><span>上级组织</span><select value={parentId} onChange={(event) => setParentId(event.target.value)}>
-              <option value="">无（顶层组织）</option>
+            <label className="full"><span>{t("orgs.name")}</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("orgs.namePlaceholder")} autoFocus /></label>
+            <label><span>{t("orgs.code")}</span><input value={code} onChange={(event) => setCode(event.target.value)} placeholder="algorithm" /></label>
+            <label><span>{t("orgs.parent")}</span><select value={parentId} onChange={(event) => setParentId(event.target.value)}>
+              <option value="">{t("orgs.noParent")}</option>
               {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
             </select></label>
           </form>
@@ -157,20 +162,20 @@ export function UsersPage() {
   return (
     <>
       <PageHead
-        title="用户"
-        subtitle="管理组织内的身份、状态与登录方式"
+        title={t("nav.users")}
+        subtitle={t("users.desc")}
         origin={origins.users}
-        actions={<button className="btn primary" onClick={() => setCreating(true)}>创建用户</button>}
+        actions={<button className="btn primary" onClick={() => setCreating(true)}>{t("users.create")}</button>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split">
-        <ScopeRail title="作用域" nodes={nodes} selected={scope} onSelect={setScope} />
+        <ScopeRail title={t("common.scope")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
           <div className="toolbar">
-            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索姓名或邮箱" aria-label="搜索用户" />
-            <div className="segmented" role="group" aria-label="状态筛选">
+            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("users.searchPlaceholder")} aria-label={t("users.searchAria")} />
+            <div className="segmented" role="group" aria-label={t("users.statusFilter")}>
               {[
-                ["all", "全部"],
+                ["all", t("common.all")],
                 ["active", statusLabel("active")],
                 ["disabled", statusLabel("disabled")],
               ].map(([value, label]) => (
@@ -178,11 +183,11 @@ export function UsersPage() {
               ))}
             </div>
           </div>
-          <p className="hint main-hint">仅显示直接归属所选组织的用户；子组织成员请从左侧选择。</p>
+          <p className="hint main-hint">{t("users.scopeHint")}</p>
           {loading ? <LoadingRows columns={4} /> : null}
           {!loading && filtered.length ? (
             <>
-              <div className="row c4 head"><span>姓名</span><span>状态</span><span>组织</span><span className="right">最近登录</span></div>
+              <div className="row c4 head"><span>{t("users.name")}</span><span>{t("common.status")}</span><span>{t("nav.orgs")}</span><span className="right">{t("users.lastLogin")}</span></div>
               {filtered.map((user) => (
                 <div
                   key={user.id}
@@ -201,40 +206,40 @@ export function UsersPage() {
             </>
           ) : null}
           {!loading && !filtered.length ? (
-            <EmptyState title="没有匹配的用户" description="试试清除搜索条件，或切换到其他作用域。" />
+            <EmptyState title={t("users.noMatch")} description={t("users.noMatchDesc")} />
           ) : null}
         </div>
       </div>
 
       {selected ? (
-        <Panel className="user-detail" title={`${selected.name} · 用户详情`} subtitle="点击列表行打开；包含基本信息、组织、角色、会话与安全设置">
+        <Panel className="user-detail" title={`${selected.name} · 用户详情`} subtitle={t("users.detailHint")}>
           <div className="panel-body two-col">
             <div className="field-stack">
-              <div className="field-row"><span>手机号</span><span className="mono">{selected.phone || "—"}</span></div>
-              <div className="field-row"><span>邮箱</span><span>{selected.email || "—"}</span></div>
-              <div className="field-row"><span>组织</span><span>{selected.orgIds.map(orgName).join(" / ") || "—"}</span></div>
+              <div className="field-row"><span>{t("users.phone")}</span><span className="mono">{selected.phone || "—"}</span></div>
+              <div className="field-row"><span>{t("users.email")}</span><span>{selected.email || "—"}</span></div>
+              <div className="field-row"><span>{t("nav.orgs")}</span><span>{selected.orgIds.map(orgName).join(" / ") || "—"}</span></div>
             </div>
             <div className="field-stack">
-              <div className="field-row"><span>角色</span><span>{selected.roles.join("、") || "未分配"}</span></div>
-              <div className="field-row"><span>活动会话</span><span className="mono">{selected.sessions ?? "—"}</span></div>
-              <div className="field-row"><span>MFA</span><span>{selected.mfa == null ? "—" : selected.mfa ? <><i className="status-dot ok" />已启用</> : "未启用"}</span></div>
+              <div className="field-row"><span>{t("nav.roles")}</span><span>{selected.roles.join("、") || t("users.unassigned")}</span></div>
+              <div className="field-row"><span>{t("users.sessions")}</span><span className="mono">{selected.sessions ?? "—"}</span></div>
+              <div className="field-row"><span>MFA</span><span>{selected.mfa == null ? "—" : selected.mfa ? <><i className="status-dot ok" />{t("common.enabled")}</> : t("users.mfaDisabled")}</span></div>
             </div>
           </div>
           <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="btn" onClick={() => resetPassword(selected.id)}>重置密码</button>
-            <button className="btn" onClick={() => forceLogout(selected.id)}>强制下线</button>
-            <button className="btn" onClick={() => toggleUserStatus(selected.id)}>{selected.status === "active" ? "停用账号" : "启用账号"}</button>
-            <button className="btn danger" onClick={() => { removeUser(selected.id); setSelectedId(null); }}>删除用户</button>
+            <button className="btn" onClick={() => resetPassword(selected.id)}>{t("users.resetPassword")}</button>
+            <button className="btn" onClick={() => forceLogout(selected.id)}>{t("users.forceLogout")}</button>
+            <button className="btn" onClick={() => toggleUserStatus(selected.id)}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
+            <button className="btn danger" onClick={() => { removeUser(selected.id); setSelectedId(null); }}>{t("users.delete")}</button>
           </div>
         </Panel>
       ) : null}
-      {connected ? <p className="hint">真实模式下仅用户列表、状态、创建、删除与组织归属走 admin API；其余操作已在交接文档中记录为后端缺口。</p> : null}
+      {connected ? <p className="hint">{t("users.liveHint")}</p> : null}
 
       {creating ? (
         <Modal
-          title="创建用户"
+          title={t("users.create")}
           onClose={() => setCreating(false)}
-          footer={<button className="btn primary" form="user-form" disabled={!form.name.trim() || !form.username.trim() || !form.password}>创建</button>}
+          footer={<button className="btn primary" form="user-form" disabled={!form.name.trim() || !form.username.trim() || !form.password}>{t("common.create")}</button>}
         >
           <form id="user-form" className="form-grid" onSubmit={(event) => {
             event.preventDefault();
@@ -246,12 +251,12 @@ export function UsersPage() {
             setForm({ name: "", username: "", password: "", email: "", orgId: "" });
             setCreating(false);
           }}>
-            <label><span>姓名</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoFocus /></label>
-            <label><span>用户名</span><input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} /></label>
-            <label><span>邮箱</span><input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
-            <label><span>初始密码</span><input type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
-            <label className="full"><span>组织</span><select value={form.orgId} onChange={(event) => setForm({ ...form, orgId: event.target.value })}>
-              <option value="">不指定</option>
+            <label><span>{t("users.name")}</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoFocus /></label>
+            <label><span>{t("users.username")}</span><input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} /></label>
+            <label><span>{t("users.email")}</span><input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
+            <label><span>{t("users.initialPassword")}</span><input type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
+            <label className="full"><span>{t("nav.orgs")}</span><select value={form.orgId} onChange={(event) => setForm({ ...form, orgId: event.target.value })}>
+              <option value="">{t("common.unspecified")}</option>
               {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
             </select></label>
           </form>

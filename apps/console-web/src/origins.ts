@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 集合来源判定与概览卡片视图模型。
 // store 用 resolveOrigins 记录每个集合真实来源；页面按 overviewMetrics 逐卡标识，
 // 加载失败时保留来源事实。
@@ -71,14 +72,14 @@ export interface OverviewMetric {
 /** 四张概览卡片各自的来源，直接取自对应集合的 origins。 */
 export function overviewMetrics(data: ConsoleData, origins: DataOrigins): OverviewMetric[] {
   return [
-    { label: "用户", value: data.users.length, origin: origins.users, collection: "users" },
-    { label: "组织", value: data.orgs.length, origin: origins.orgs, collection: "orgs" },
-    { label: "应用", value: data.apps.length, origin: origins.apps, collection: "apps" },
-    { label: "待处理", value: data.pending.length, origin: origins.pending, collection: "pending" },
+    { label: t("nav.users"), value: data.users.length, origin: origins.users, collection: "users" },
+    { label: t("nav.orgs"), value: data.orgs.length, origin: origins.orgs, collection: "orgs" },
+    { label: t("nav.apps"), value: data.apps.length, origin: origins.apps, collection: "apps" },
+    { label: t("overview.pending"), value: data.pending.length, origin: origins.pending, collection: "pending" },
   ];
 }
 
 /** OriginBadge 的唯一文案来源：live 不标，unavailable 标「暂无数据」。 */
 export function originLabel(origin: DataOrigin): string | null {
-  return origin === "live" ? null : "暂无数据";
+  return origin === "live" ? null : t("common.noData");
 }

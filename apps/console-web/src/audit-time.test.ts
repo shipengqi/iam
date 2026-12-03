@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  AUDIT_HEADERS, formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
+  auditHeaders, formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
 } from "./audit-time.ts";
 import { type AuditEvent } from "./data.ts";
 import { auditSummaryToView } from "./api.ts";
@@ -98,19 +98,19 @@ test("inRange: 注入 now 按 UTC 日历日命中 today / older / all，含跨�
   }
 });
 
-test("formatAuditCsv: 列头与 AUDIT_HEADERS 一致，时间列保留完整 instant", () => {
+test("formatAuditCsv: 列头与 auditHeaders() 一致，时间列保留完整 instant", () => {
   const events: AuditEvent[] = [
     { id: "e1", occurredAt: INSTANT, event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success" },
     { id: "e2", occurredAt: "2026-12-01T16:40:00.123Z", event: "角色绑定变更", actor: "陈舒", ip: "10.0.2.44", result: "failure" },
   ];
   const lines = formatAuditCsv(events).split("\n");
   assert.equal(lines.length, events.length + 1);
-  assert.equal(lines[0], AUDIT_HEADERS.join(","));
+  assert.equal(lines[0], auditHeaders().join(","));
   assert.equal(lines[0], "时间,事件,操作者,来源 IP,结果");
 
   for (let i = 0; i < events.length; i++) {
     const cells = lines[i + 1].split(",");
-    assert.equal(cells.length, AUDIT_HEADERS.length, `第 ${i + 1} 行列数`);
+    assert.equal(cells.length, auditHeaders().length, `第 ${i + 1} 行列数`);
     assert.equal(cells[0], events[i].occurredAt, "CSV 不得用展示串替换 instant");
     assert.ok(isInstant(cells[0]), "CSV 时间列必须是 ISO instant");
     assert.ok(!cells[0].includes(" "), "CSV 时间列不得是 YYYY-MM-DD HH:mm");
@@ -130,9 +130,9 @@ test("formatAuditCsv: result 映射成中文，空集合只输出列头", () => 
   for (const { result, label } of cases) {
     const row = formatAuditCsv([{ ...base, result }]).split("\n")[1].split(",");
     assert.equal(row[4], label, `${result} 映射`);
-    assert.equal(row.length, AUDIT_HEADERS.length);
+    assert.equal(row.length, auditHeaders().length);
   }
-  assert.equal(formatAuditCsv([]), AUDIT_HEADERS.join(","), "空集合无数据行");
+  assert.equal(formatAuditCsv([]), auditHeaders().join(","), "空集合无数据行");
 });
 
 test("wire audit timestamps use canonical ISO instants", () => {

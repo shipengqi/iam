@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 控制台全局状态：仅消费真实 admin API 数据。
 // 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort 完成。
 // 本文件只做装配，并如实记录每个集合的数据来源（live / unavailable）。
@@ -194,7 +195,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
 export function useConsole(): ConsoleContextValue {
   const context = useContext(ConsoleContext);
-  if (!context) throw new Error("useConsole 必须在 ConsoleProvider 内使用");
+  if (!context) throw new Error(t("error.useConsoleOutsideProvider"));
   return context;
 }
 

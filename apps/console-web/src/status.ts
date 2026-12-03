@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 一个领域概念一个状态词汇。wire 值只在 adapter 处解释一次；
 // 视图只接收已收口的联合类型，不再接收任意字符串 + 页面级 label map。
 
@@ -60,15 +61,16 @@ export interface StatusPresentation {
 }
 
 /** 状态文案与圆点样式的唯一声明处；页面不再传 label map。 */
-const PRESENTATION: Record<StatusValue, StatusPresentation> = {
-  active: { tone: "active", label: "正常" },
-  disabled: { tone: "disabled", label: "已停用" },
-  success: { tone: "active", label: "成功" },
-  failure: { tone: "failure", label: "失败" },
+const PRESENTATION: Record<StatusValue, { tone: StatusPresentation["tone"]; labelKey: string }> = {
+  active: { tone: "active", labelKey: "common.normal" },
+  disabled: { tone: "disabled", labelKey: "common.disabled" },
+  success: { tone: "active", labelKey: "audit.success" },
+  failure: { tone: "failure", labelKey: "audit.failed" },
 };
 
 export function statusPresentation(value: StatusValue): StatusPresentation {
-  return PRESENTATION[value];
+  const item = PRESENTATION[value];
+  return { tone: item.tone, label: t(item.labelKey) };
 }
 
 export function statusLabel(value: StatusValue): string {

@@ -16,6 +16,7 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "@iam/ui": ["./packages/ui/src/index.ts"],
+      "@iam/ui/i18n": ["./packages/ui/src/i18n.ts"],
       "@iam/ui/branding-view": ["./packages/ui/src/branding-view.tsx"],
       "@iam/sdk-js": ["./packages/sdk-js/src/index.ts"],
       "@iam/sdk-react": ["./packages/sdk-react/src/index.ts"]

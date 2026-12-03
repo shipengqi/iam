@@ -1,3 +1,4 @@
+import { t } from "./i18n/index.ts";
 // 品牌草稿的纯深模块：字段白名单、默认值补齐、校验与 dirty 判定都在这里。
 // 组件和 hook 只看到 Branding 形状，不需要知道哪些字段可编辑、哪些是版本元数据，
 // 也不需要重复一遍后端的 URL / 色值约束。
@@ -64,15 +65,15 @@ export function createBrandingEditor() {
     },
 
     validate(current: Branding): string | null {
-      if (!current.productName.trim()) return "产品名称不能为空";
-      if (current.productName.length > 80) return "产品名称不能超过 80 个字符";
-      if ((current.organizationName ?? "").length > 120) return "组织名称不能超过 120 个字符";
-      if ((current.copyright ?? "").length > 200) return "版权文案不能超过 200 个字符";
-      if (!COLOR.test(current.primaryColor)) return "主色必须是 #RRGGBB 格式";
-      if (!safeURL(current.logoUrl)) return "Logo 地址必须是 https 或同源路径";
-      if (!safeURL(current.faviconUrl)) return "Favicon 地址必须是 https 或同源路径";
-      if (current.locale && current.locale.length > 10) return "语言最多 10 个";
-      if (current.locale?.some((tag) => !tag.trim())) return "语言标签不能为空";
+      if (!current.productName.trim()) return t("branding.error.productNameRequired");
+      if (current.productName.length > 80) return t("branding.error.productNameTooLong");
+      if ((current.organizationName ?? "").length > 120) return t("orgs.error.nameTooLong");
+      if ((current.copyright ?? "").length > 200) return t("branding.error.copyrightTooLong");
+      if (!COLOR.test(current.primaryColor)) return t("branding.error.primaryColor");
+      if (!safeURL(current.logoUrl)) return t("branding.error.logoUrl");
+      if (!safeURL(current.faviconUrl)) return t("branding.error.faviconUrl");
+      if (current.locale && current.locale.length > 10) return t("branding.error.tooManyLocales");
+      if (current.locale?.some((tag) => !tag.trim())) return t("branding.error.emptyLocale");
       return null;
     },
 
