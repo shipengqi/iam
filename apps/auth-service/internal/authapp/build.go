@@ -18,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/backchannel"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
@@ -50,6 +51,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 )
 
 // Infra is the shared infrastructure owned by the caller. Build wires the
@@ -95,7 +97,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	credentialStates := credentialstate.New(store)
 	clients := handler.NewGormClientReader(store)
-	credentialGate := oidc.NewGate(credentialStates, clients, revocations, cfg.ResourceAudience)
+	// 生产门禁的唯一实例：请求级去重只合并同一请求内完全相同的事实集合，
+	// 不削弱任何权威判定，也不跨请求存活。
+	credentialGate := credentialgate.Memoized(
+		oidc.NewGate(credentialStates, clients, revocations, cfg.ResourceAudience))
 	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	transactions := authtxn.New(one)
@@ -288,7 +293,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure grpc credentials: %w", err)
 	}
-	grpcSrv := grpc.NewServer(grpc.Creds(creds))
+	// 管理面客户端每 30s 发一次空闲 ping；服务端必须显式放宽默认 5 分钟的
+	// enforcement policy，否则长连接会被 too_many_pings 断开。
+	grpcSrv := grpc.NewServer(grpc.Creds(creds),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime: 30 * time.Second, PermitWithoutStream: true,
+		}))
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)

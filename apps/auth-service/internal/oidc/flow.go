@@ -31,8 +31,6 @@ type RefreshStore interface {
 	// Save 写入 token；issuedAt 必须是签发时刻（秒），供 C3 marker 做 iat 比较。
 	Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string,
 		policyVersion int64, issuedAt int64, ttl time.Duration) error
-	// Rotate 校验旧 token 并轮换；返回新 token 与用户信息（含关联 SSO Session）。
-	Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error)
 	// Revoke 撤销单个 token（显式单 Token 范围，不触发 family 重放）。
 	Revoke(ctx context.Context, token string) error
 	// Commit 按验证/准备/条件提交/回取顺序完成一次刷新。
@@ -302,7 +300,7 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 			accessExpiry := time.Now().Add(f.accessTTL)
 			auth := facts.Auth
 			auth.FamilyID = facts.FamilyID
-			resp, err := f.signTokens(adm.CustomClaims(), facts.UserID, facts.TenantID,
+			resp, err := f.signTokens(ctx, adm.CustomClaims(), facts.UserID, facts.TenantID,
 				facts.ClientID, facts.SessionID, newToken, facts.PolicyVersion, "",
 				facts.CredentialVersion, auth)
 			return resp, accessExpiry, err
@@ -360,7 +358,7 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 		pv, time.Now().Unix(), f.refreshTTL); err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), auth)
+	return f.signTokens(ctx, adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), auth)
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -369,11 +367,11 @@ func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, cli
 	if err != nil {
 		return nil, err
 	}
-	return f.signTokens(adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
+	return f.signTokens(ctx, adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
 }
 
 // signTokens 只负责签发，不再读取任何租户配置或做地域判定。
-func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64, authorization AuthRequest) (*TokenResponse, error) {
+func (f *Flow) signTokens(ctx context.Context, custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64, authorization AuthRequest) (*TokenResponse, error) {
 	resource := authorization.Resource
 	if resource == "" {
 		resource = UserinfoAudience
@@ -382,7 +380,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	if resource != UserinfoAudience && contains(strings.Fields(authorization.Scope), "openid") {
 		audiences = append(audiences, UserinfoAudience)
 	}
-	access, err := f.keys.Sign(TokenClaims{
+	access, err := f.keys.SignWithContext(ctx, TokenClaims{
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: custom, CredentialVersion: cv,
 		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
@@ -392,7 +390,7 @@ func (f *Flow) signTokens(custom map[string]string, userID, tenantID, clientID, 
 	}
 	var idToken string
 	if contains(strings.Fields(authorization.Scope), "openid") {
-		idToken, err = f.keys.Sign(TokenClaims{
+		idToken, err = f.keys.SignWithContext(ctx, TokenClaims{
 			Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
 			SessionID: sessionID, FamilyID: authorization.FamilyID, Nonce: nonce, Purpose: "id", Custom: custom, CredentialVersion: cv,
 			AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),

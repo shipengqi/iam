@@ -48,25 +48,25 @@ func (s *memUserStore) GetByPhone(ctx context.Context, v string) (*domain.User, 
 	if u, ok := s.byPhone[v]; ok {
 		return u, nil
 	}
-	return nil, errNotFound
+	return nil, usecase.ErrUserNotFound
 }
 func (s *memUserStore) GetByEmail(ctx context.Context, v string) (*domain.User, error) {
 	if u, ok := s.byEmail[v]; ok {
 		return u, nil
 	}
-	return nil, errNotFound
+	return nil, usecase.ErrUserNotFound
 }
 func (s *memUserStore) GetByUsername(ctx context.Context, v string) (*domain.User, error) {
 	if u, ok := s.byName[v]; ok {
 		return u, nil
 	}
-	return nil, errNotFound
+	return nil, usecase.ErrUserNotFound
 }
 func (s *memUserStore) GetByID(ctx context.Context, v string) (*domain.User, error) {
 	if u, ok := s.byID[v]; ok {
 		return u, nil
 	}
-	return nil, errNotFound
+	return nil, usecase.ErrUserNotFound
 }
 func (s *memUserStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
 	_, ok := s.byPhone[v]
@@ -80,12 +80,6 @@ func (s *memUserStore) Create(ctx context.Context, u *domain.User) error {
 	s.add(u)
 	return nil
 }
-
-var errNotFound = &nfError{}
-
-type nfError struct{}
-
-func (*nfError) Error() string { return "not found" }
 
 func makeUser(phone, email, password, status string) *domain.User {
 	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 12)

@@ -46,6 +46,9 @@ test-migrate:
 test-e2e:
 	cd apps/auth-service && E2E_DB_DSN='$(E2E_DB_DSN)' E2E_REDIS_ADDR='$(E2E_REDIS_ADDR)' \
 		go test ./internal/webauthn ./internal/federation -run TestE2E -v
+	cd apps/auth-service && B1_DB_DSN='$(E2E_DB_DSN)' B1_DB_DRIVER='postgres' \
+		B1_REDIS_ADDR='$(E2E_REDIS_ADDR)' E2E_DB_DSN='$(E2E_DB_DSN)' E2E_REDIS_ADDR='$(E2E_REDIS_ADDR)' \
+		go test ./internal/handler -run 'Test(E2E|B1|C1|C2|C3|D1|E2Production|F1Production|IntrospectWithRealDecider)' -v
 	cd apps/admin-apiserver && E2E_DB_DSN='$(E2E_DB_DSN)' \
 		go test ./internal/scim -run TestE2E -v
 

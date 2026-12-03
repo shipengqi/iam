@@ -225,30 +225,42 @@ func chainHeadInTx(q *gorm.DB, tenantID string) (AuditChainHead, error) {
 	return head, err
 }
 
-// verifyChainInTx walks rows in sequence order. upTo < 0 means compare with
-// the current head; otherwise it verifies a checkpoint prefix only.
+// auditVerifyBatch bounds the memory used by a full chain walk. A tenant with
+// millions of audit rows must not be materialised into one slice.
+const auditVerifyBatch = 1000
+
+// verifyChainInTx walks rows in sequence order in bounded batches. upTo < 0
+// means compare with the current head; otherwise it verifies a checkpoint prefix only.
 func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
-	query := q.Where("tenant_id = ?", tenantID)
-	if upTo >= 0 {
-		query = query.Where("sequence <= ?", upTo)
-	}
-	var rows []domain.AuditLog
-	if err := query.Order("sequence").Find(&rows).Error; err != nil {
-		return "", err
-	}
 	var expected int64
 	prev := ""
 	codec := AuditCodec{}
-	for _, row := range rows {
-		if row.Sequence <= 0 || row.Sequence != expected+1 {
-			return "", fmt.Errorf("consumer: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
+	for {
+		// NewDB keeps each batch's WHERE clauses independent while staying on
+		// the same transaction connection.
+		query := q.Session(&gorm.Session{NewDB: true}).Model(&domain.AuditLog{}).
+			Where("tenant_id = ?", tenantID).Where("sequence > ?", expected)
+		if upTo >= 0 {
+			query = query.Where("sequence <= ?", upTo)
 		}
-		hash, err := codec.VerifyRow(prev, row)
-		if err != nil {
-			return "", fmt.Errorf("consumer: audit hash mismatch at sequence %d: %w", row.Sequence, err)
+		var rows []domain.AuditLog
+		if err := query.Order("sequence").Limit(auditVerifyBatch).Find(&rows).Error; err != nil {
+			return "", err
 		}
-		prev = hash
-		expected = row.Sequence
+		for _, row := range rows {
+			if row.Sequence <= 0 || row.Sequence != expected+1 {
+				return "", fmt.Errorf("consumer: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
+			}
+			hash, err := codec.VerifyRow(prev, row)
+			if err != nil {
+				return "", fmt.Errorf("consumer: audit hash mismatch at sequence %d: %w", row.Sequence, err)
+			}
+			prev = hash
+			expected = row.Sequence
+		}
+		if len(rows) < auditVerifyBatch {
+			break
+		}
 	}
 	if upTo >= 0 {
 		if expected != upTo {

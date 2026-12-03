@@ -153,10 +153,12 @@ func failByCode(c *gin.Context, code, message string) {
 }
 
 // isTenantLifecycleCode 与 tenantadmission 的机器码保持一致（不引入跨模块 import）。
-// 生命周期拒绝是确定性业务判定，不是凭据失效，刷新 token 不可能解除。
+// 租户生命周期与身份域不匹配都是确定性业务判定（403），不是凭据失效；
+// 映射成 401 会让 SDK 误判为 token 过期并触发刷新风暴。TENANT_MISMATCH 由
+// grpcserver 在跨租户目标非平台授权时返回，因此也归入此类。
 func isTenantLifecycleCode(code string) bool {
 	switch code {
-	case "TENANT_DISABLED", "TENANT_DELETED", "TENANT_NOT_FOUND", "TENANT_REGION_MISMATCH":
+	case "TENANT_DISABLED", "TENANT_DELETED", "TENANT_NOT_FOUND", "TENANT_REGION_MISMATCH", "TENANT_MISMATCH":
 		return true
 	default:
 		return false

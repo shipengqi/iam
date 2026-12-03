@@ -21,6 +21,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// mapNotFound 只把仓储的 NotFound 映射为 404；数据库故障等其他错误必须原样上抛，
+// 否则会被当作「查无此人」继续写入组织绑定或返回空结果。
+func mapNotFound(err error, message string) error {
+	if errors.Is(err, repository.ErrNotFound) {
+		return response.NewAPIError(response.CodeNotFound, message, nil)
+	}
+	return err
+}
+
 // UserService 处理用户生命周期业务逻辑。
 type UserService struct {
 	repo           repository.UserRepository
@@ -262,10 +271,10 @@ func (s *UserService) Get(ctx context.Context, id string) (*domain.User, error) 
 		return nil, response.NewAPIError(response.CodeValidation, "id is required", nil)
 	}
 	u, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	if err != nil {
+		return nil, mapNotFound(err, "user not found")
 	}
-	return u, err
+	return u, nil
 }
 
 func (s *UserService) List(ctx context.Context, offset, limit int) ([]domain.User, error) {
@@ -280,8 +289,8 @@ func (s *UserService) ListByOrg(ctx context.Context, orgID string, offset, limit
 	if strings.TrimSpace(orgID) == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
 	}
-	if _, err := s.orgRepo.GetByID(ctx, orgID); err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
+	if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
+		return nil, mapNotFound(err, "org not found")
 	}
 	return s.repo.ListByOrg(ctx, orgID, offset, limit)
 }
@@ -554,14 +563,11 @@ func (s *UserService) AddMembership(ctx context.Context, resource, action, userI
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "membership store not configured", nil)
 	}
 	if _, err := s.repo.GetByID(ctx, userID); err != nil {
-		if err == repository.ErrNotFound {
-			return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
-		}
-		return nil, err
+		return nil, mapNotFound(err, "user not found")
 	}
 	if err := s.members.AddMembership(ctx, scope, userID, orgID); err != nil {
 		switch {
-		case err == membership.ErrScope, err == repository.ErrNotFound:
+		case errors.Is(err, membership.ErrScope), errors.Is(err, repository.ErrNotFound):
 			return nil, response.NewAPIError(response.CodeNotFound, "organization not found", nil)
 		case err == membership.ErrInvalid:
 			return nil, response.NewAPIError(response.CodeValidation, "membership cannot be implicitly resumed", nil)
@@ -574,15 +580,15 @@ func (s *UserService) AddMembership(ctx context.Context, resource, action, userI
 
 // GetUserOrgs 返回用户的组织关联。
 func (s *UserService) GetUserOrgs(ctx context.Context, id string) ([]domain.UserOrg, error) {
-	if _, err := s.repo.GetByID(ctx, id); err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	if _, err := s.repo.GetByID(ctx, id); err != nil {
+		return nil, mapNotFound(err, "user not found")
 	}
 	return s.repo.GetOrgs(ctx, id)
 }
 
 func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []string) ([]domain.UserOrg, error) {
-	if _, err := s.repo.GetByID(ctx, userID); err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	if _, err := s.repo.GetByID(ctx, userID); err != nil {
+		return nil, mapNotFound(err, "user not found")
 	}
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
@@ -596,8 +602,8 @@ func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []st
 			return nil, response.NewAPIError(response.CodeValidation, "duplicate org_id", nil)
 		}
 		seen[orgID] = true
-		if _, err := s.orgRepo.GetByID(ctx, orgID); err == repository.ErrNotFound {
-			return nil, response.NewAPIError(response.CodeNotFound, "org not found: "+orgID, nil)
+		if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
+			return nil, mapNotFound(err, "org not found: "+orgID)
 		}
 		bindings = append(bindings, domain.UserOrg{
 			TenantID: tenantID, UserID: userID, OrgID: orgID, IsPrimary: i == 0,

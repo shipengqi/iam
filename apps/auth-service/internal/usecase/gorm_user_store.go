@@ -25,7 +25,7 @@ func (s *GormUserStore) GetByID(ctx context.Context, id string) (*domain.User, e
 	var u domain.User
 	err = scoped.First(&u, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, errNotFound
+		return nil, ErrUserNotFound
 	}
 	return &u, err
 }
@@ -39,7 +39,7 @@ func (s *GormUserStore) getBy(ctx context.Context, field, value string) (*domain
 	// field 由内部固定传入，不接受用户输入。
 	err = scoped.Where(field+" = ? AND deleted_at IS NULL", value).First(&u).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, errNotFound
+		return nil, ErrUserNotFound
 	}
 	return &u, err
 }
@@ -95,7 +95,7 @@ func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return errNotFound
+		return ErrUserNotFound
 	}
 	return nil
 }

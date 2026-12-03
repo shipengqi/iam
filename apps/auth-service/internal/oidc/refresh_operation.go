@@ -118,11 +118,10 @@ func (o *refreshOperation) candidate(ctx context.Context, binding refreshBinding
 	if rec.Revoked {
 		return nil, false, fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid)
 	}
-	if err := o.store.gate.Check(ctx, credentialgate.OperationRefresh, credentialgate.Facts{
-		TenantID: rec.TenantID, UserID: rec.UserID, ClientID: rec.ClientID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
-		CredentialVersion: rec.CredentialVersion, IssuedAt: rec.IssuedAt,
-	}); err != nil {
+	// 必须携带原授权绑定的 scope/resource/grant：门禁在 Audience 为空时会回落到
+	// 部署级受众（AUTH_RESOURCE_AUDIENCE），而业务应用注册的受众是 iam-userinfo，
+	// 缺失这些事实会让每次 refresh 被误判为 invalid_target 并直接 401。
+	if err := o.store.gate.Check(ctx, credentialgate.OperationRefresh, refreshGrantFacts(rec)); err != nil {
 		return nil, false, refreshGateError(err)
 	}
 	if rec.Used {
@@ -179,6 +178,9 @@ func (o *refreshOperation) commitInput(ctx context.Context, binding refreshBindi
 	next.RequestID = ""
 	next.Fingerprint = ""
 	next.IssuedAt = time.Now().Unix()
+	// 契约：refresh family 采用绝对生命周期，轮换不延长过期时间。
+	// 这是有意的会话上限（与撤销 marker 的 TTL 对齐），不是遗漏的滑动续期；
+	// 需要更长会话必须重新认证并开启新的 family。
 	next.ExpiresAt = rec.ExpiresAt
 	result := refreshResult{
 		RequestID: binding.RequestID, Fingerprint: binding.Fingerprint,
@@ -281,8 +283,9 @@ func (o *refreshOperation) Commit(ctx context.Context, token, clientID, requestI
 	return nil, ErrRefreshConflict
 }
 
-// Rotate 是 consume-first 轮换：原子消费后检查当前有效性与重放，再写入 used
-// 标记和新 token。它与 Commit 共用同一个 Refresh Operation 实现及其分类规则。
+// Rotate 是 consume-first 的旧轮换入口：它先 Take 再判定，门禁失败时旧 token
+// 已经被消费，不能作为生产路径。生产只走 Commit（prepare-then-conditional-commit）。
+// 这里保留实现仅为存量契约测试；它已不属于 RefreshStore 生产 seam。
 func (o *refreshOperation) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error) {
 	zero := func(e error) (string, string, string, string, string, int64, int64, error) {
 		return "", "", "", "", "", 0, 0, e
@@ -304,11 +307,7 @@ func (o *refreshOperation) Rotate(ctx context.Context, token string) (newToken, 
 	}
 	ctx = domain.WithCredentialVersion(ctx, rec.CredentialVersion)
 	ctx = withAuthorization(ctx, AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI})
-	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, credentialgate.Facts{
-		TenantID: rec.TenantID, UserID: rec.UserID, ClientID: rec.ClientID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
-		CredentialVersion: rec.CredentialVersion, IssuedAt: rec.IssuedAt,
-	}); err != nil {
+	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, refreshGrantFacts(rec)); err != nil {
 		return zero(refreshGateError(err))
 	}
 	// 按 ADR-0006 只终止当前 family，绝不递增账号代际或影响其他设备。

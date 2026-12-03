@@ -106,8 +106,10 @@ func withSystemDB(ctx context.Context, store *db.Store, reason string, fn func(*
 	})
 }
 
-// lockTenant serializes all receipt/chain mutations for one tenant. The row
-// lives in the primary database, so no MQ timing is involved.
+// lockTenant serializes delivery-plan mutations for one tenant inside the
+// same transaction as the receipt. Audit writes must not use it: their mutex
+// is the audit_chain_heads row lock taken by ensureChainHead, and locking the
+// tenants row would make every audit write contend with tenant management.
 func lockTenant(q *gorm.DB, tenantID string) error {
 	var tenant domain.Tenant
 	err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ?", tenantID).Error

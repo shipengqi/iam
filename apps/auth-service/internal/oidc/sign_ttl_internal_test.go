@@ -20,11 +20,11 @@ func TestSignTokensUsesIndependentIDTTL(t *testing.T) {
 	flow.accessTTL = 10 * time.Minute
 	flow.idTTL = 2 * time.Hour
 
-	resp, err := flow.signTokens(nil, "u1", "t1", "app1", "", "refresh-token", 1, "", 1, AuthRequest{Scope: "openid"})
+	ctx := context.Background()
+	resp, err := flow.signTokens(ctx, nil, "u1", "t1", "app1", "", "refresh-token", 1, "", 1, AuthRequest{Scope: "openid"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
 	access, err := km.VerifyToken(ctx, resp.AccessToken)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
@@ -98,7 +99,11 @@ func (s *Surface) tenantMiddleware(route Route) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		ctx := domain.WithTenant(c.Request.Context(), tenant)
+		// 所有带租户的端点共享同一个请求级准入备忘录：/token、/login 与
+		// /authorize 一样会在一次请求内多次 Admit（handler 纵深防御 + 签发门禁），
+		// memo 让重复调用复用首次结果，底层 LoadVersion 每请求只查一次库。
+		ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+			domain.WithTenant(c.Request.Context(), tenant)))
 		c.Request = c.Request.WithContext(ctx)
 		// 下游仍按 X-Tenant-ID 读取同一个事实；这里保证它与路径参数一致。
 		c.Request.Header.Set("X-Tenant-ID", tenant)

@@ -40,7 +40,21 @@ type BehaviorVerifier interface {
 	Verify(id string, x, y int) (bool, error)
 }
 
-var errNotFound = errors.New("user not found")
+// ErrUserNotFound 是 UserReader 表达「账号不存在」的唯一哨兵。
+// 其他错误（DB 不可用等）必须原样返回，由 Login 映射为 503。
+var ErrUserNotFound = errors.New("user not found")
+
+// dummyPasswordHash 让「用户不存在」与「密码错误」走同一条 bcrypt 路径，
+// 消除以响应耗时区分账号是否存在的旁路。cost 与实际密码哈希一致（12）。
+var dummyPasswordHash = mustDummyHash()
+
+func mustDummyHash() string {
+	hash, err := bcrypt.GenerateFromPassword([]byte("iam-dummy-password-never-used"), 12)
+	if err != nil {
+		panic("usecase: generate dummy password hash: " + err.Error())
+	}
+	return string(hash)
+}
 
 // AuthUsecase 编排登录与注册。
 type AuthUsecase struct {
@@ -158,6 +172,11 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 用户名三种标识归到同一把锁（换标识无法绕过）；解析不到才按 identifier
 	// 计，防止对不存在标识的洪水尝试。用户解析结果在下面复用，不重复查库。
 	user, resolveErr := u.resolveUser(ctx, identifier)
+	// 权威账号状态读不到是服务不可用，不是「密码错误」：不能返回业务错误，
+	// 更不能因此对合法用户累加失败计数并把他锁死。
+	if resolveErr != nil && !errors.Is(resolveErr, ErrUserNotFound) {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "account state temporarily unavailable", nil)
+	}
 	lockKey := lockout.IdentifierKey(tenantID(ctx), identifier)
 	if resolveErr == nil && user != nil {
 		lockKey = lockout.UserKey(tenantID(ctx), user.ID)
@@ -200,7 +219,9 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		}
 	}
 
-	if resolveErr != nil {
+	if resolveErr != nil || user == nil {
+		// 始终做一次同成本的 bcrypt 比较，避免响应时间泄露账号是否存在。
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(in.Password))
 		u.recordFailure(ctx, lockKey, cfg.Login)
 		return nil, invalidCredentials()
 	}
@@ -267,7 +288,7 @@ func (u *AuthUsecase) UserOrNil(ctx context.Context, id string) (*domain.User, e
 	if err == nil && user != nil {
 		return user, nil
 	}
-	if errors.Is(err, errNotFound) {
+	if errors.Is(err, ErrUserNotFound) {
 		return nil, nil
 	}
 	return nil, response.NewAPIError(response.CodeStateUnavailable, "account state temporarily unavailable", nil)
@@ -330,7 +351,7 @@ func (u *AuthUsecase) resolveUser(ctx context.Context, identifier string) (*doma
 		user, err = u.reader.GetByUsername(ctx, identifier)
 	}
 	if err != nil {
-		return nil, errNotFound
+		return nil, err // 保留基础设施错误，由 Login 映射为 503
 	}
 	return user, nil
 }

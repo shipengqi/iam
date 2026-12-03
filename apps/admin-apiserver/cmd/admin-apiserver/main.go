@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 )
 
 var version = "dev"
@@ -74,8 +75,13 @@ func main() {
 		logger.Error("configure grpc credentials failed", "error", err)
 		os.Exit(1)
 	}
+	// 长连接空闲时发送 HTTP/2 ping，避免 LB/NAT 静默回收后首次请求 502。
+	// 服务端在 authapp.Build 中配置了匹配的 enforcement policy。
 	authConn, err := grpc.NewClient(authAddr,
 		grpc.WithTransportCredentials(creds),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time: 30 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: true,
+		}),
 		grpc.WithChainUnaryInterceptor(internalauth.NewResilientInterceptor(cfg.Resilience)))
 	if err != nil {
 		logger.Error("connect auth-service failed", "error", err, "addr", authAddr)

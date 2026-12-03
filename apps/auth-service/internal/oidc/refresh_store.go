@@ -184,7 +184,8 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 	return s.cred.Issue(ctx, refreshTokenKey(token), rec, ttl)
 }
 
-// Rotate 是 consume-first 轮换；生命周期属于 refreshOperation。
+// Rotate 是存量 consume-first 轮换适配器，仅供契约测试使用；
+// 生产的 RefreshStore seam 不再暴露它，签发路径统一走 Commit。
 func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error) {
 	return s.operation().Rotate(ctx, token)
 }

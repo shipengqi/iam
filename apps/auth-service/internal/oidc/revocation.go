@@ -108,34 +108,27 @@ func (s *RedisRevocationStore) IsRevoked(ctx context.Context, claims TokenClaims
 	if s == nil || s.rdb == nil {
 		return false, ErrRevocationUnavailable
 	}
-	for _, key := range []string{
-		func() string {
-			if claims.JTI == "" {
-				return ""
-			}
-			return jtiRevokedKey + claims.JTI
-		}(),
-		func() string {
-			if claims.TenantID == "" || claims.SessionID == "" {
-				return ""
-			}
-			return sidRevokedKey(claims.TenantID, claims.SessionID)
-		}(),
-		func() string {
-			if claims.TenantID == "" || claims.FamilyID == "" {
-				return ""
-			}
-			return familyRevokedKey(claims.TenantID, claims.FamilyID)
-		}(),
-	} {
-		if key == "" {
-			continue
-		}
-		n, err := s.rdb.Exists(ctx, key).Result()
-		if err != nil {
-			return false, err
-		}
-		if n > 0 {
+	// 一次 MGET 取代三次串行 EXISTS：门禁在签发/刷新/回取时会被多次调用，
+	// 每次少两次 Redis 往返，高频 /token 路径的放大尤其明显。
+	keys := make([]string, 0, 3)
+	if claims.JTI != "" {
+		keys = append(keys, jtiRevokedKey+claims.JTI)
+	}
+	if claims.TenantID != "" && claims.SessionID != "" {
+		keys = append(keys, sidRevokedKey(claims.TenantID, claims.SessionID))
+	}
+	if claims.TenantID != "" && claims.FamilyID != "" {
+		keys = append(keys, familyRevokedKey(claims.TenantID, claims.FamilyID))
+	}
+	if len(keys) == 0 {
+		return false, nil
+	}
+	values, err := s.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return false, err
+	}
+	for _, value := range values {
+		if value != nil {
 			return true, nil
 		}
 	}

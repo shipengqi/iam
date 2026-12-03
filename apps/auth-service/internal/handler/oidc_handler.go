@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
@@ -57,7 +58,7 @@ type OIDCRouter struct {
 	sessionIss     *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
 	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
 	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
-	logoutModule   *logout                       // 登出顺序与范围的唯一实现
+	logoutModule   *logout                        // 登出顺序与范围的唯一实现
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
@@ -106,7 +107,7 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 	sessions := deps.Sessions
 	r := &OIDCRouter{
 		surface: deps.Surface,
-		flow: deps.Flow, keys: deps.Keys, clients: deps.Clients,
+		flow:    deps.Flow, keys: deps.Keys, clients: deps.Clients,
 		auth: deps.Auth, issuer: deps.Issuer,
 		admission: tenantadmission.MustAdmission(deps.Admission),
 		limiter:   deps.Limiter, auditor: deps.Auditor,
@@ -509,10 +510,11 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 
-	// 请求级准入 memo：本请求内 ssoConfig / Login / Flow.Authorize 三处 Admit
-	// 复用首次结果，避免缓存命中时重复 LoadVersion；纵深防御的三次调用都保留，
-	// 且 memo 不跨请求、失败不写，绕过 handler 的调用方仍走完整准入。
-	ctx := tenantadmission.WithRequestMemo(domain.WithTenant(req.Context(), tenantID))
+	// /authorize 不经过 tenantMiddleware（租户来自 query），必须在此挂载请求级
+	// memo：ssoConfig / Login / Flow.Authorize 三处 Admit 与签发门禁共用同一请求
+	// 上下文，底层权威查询每请求只做一次。
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+		domain.WithTenant(req.Context(), tenantID)))
 	var subject authn.Context
 	var sessionID string
 
@@ -719,7 +721,12 @@ func (r *OIDCRouter) token(c *gin.Context) {
 		protocolFail(w, oidc.ProtocolError("invalid_grant", "credential belongs to another identity domain"))
 		return
 	}
-	ctx := oidc.WithClientAuthentication(domain.WithTenant(req.Context(), tenant), tenant, clientID, method, secret)
+	// /token 同样不经过 tenantMiddleware（租户来自 code/refresh token），
+	// 在这里挂请求级 memo：surface.Admit、客户端策略、Flow 签发与两次 Sign
+	// 共享同一请求上下文，避免重复查租户版本与凭据状态。
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+		domain.WithTenant(req.Context(), tenant)))
+	ctx = oidc.WithClientAuthentication(ctx, tenant, clientID, method, secret)
 	if grantType == "refresh_token" {
 		// request_id 是可选扩展；同一次重试必须保留原 ID 与参数。
 		ctx = oidc.WithRefreshRequest(ctx, form.Get("request_id"), oidc.RefreshFingerprint(form))

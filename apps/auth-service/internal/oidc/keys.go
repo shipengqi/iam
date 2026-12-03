@@ -255,8 +255,18 @@ type TokenClaims struct {
 }
 
 // Sign 签发 RS256 JWT，jwx 自动处理签名与 kid header。
+// 保留旧签名给不关心请求生命周期的调用方；签发 HTTP 响应时必须使用
+// SignWithContext，让门禁查询继承请求的 deadline 与取消信号。
 func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error) {
-	if err := m.gate.Check(context.Background(), credentialgate.OperationIssue, credentialgate.Facts{
+	return m.SignWithContext(context.Background(), claims, ttl)
+}
+
+// SignWithContext 使用调用方 context 完成门禁判定后再签发。
+func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, ttl time.Duration) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := m.gate.Check(ctx, credentialgate.OperationIssue, credentialgate.Facts{
 		TenantID: claims.TenantID, UserID: claims.Subject, ClientID: claims.ClientID,
 		SessionID: claims.SessionID, FamilyID: claims.FamilyID, JTI: claims.JTI,
 		Scope: claims.Scope, Audience: claims.Audience, Grant: "authorization_code",

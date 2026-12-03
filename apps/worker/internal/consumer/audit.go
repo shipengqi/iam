@@ -41,9 +41,9 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 
 	var conflict bool
 	err := withSystemDB(ctx, s.store, "audit chain lock, row, head and receipt", func(q *gorm.DB) error {
-		if err := lockTenant(q, event.TenantID); err != nil {
-			return err
-		}
+		// 互斥由 ensureChainHead 对 chain-head 行的 FOR UPDATE 独占承担。
+		// 不再锁 tenants 行：那会让同一租户的全部审计写入与管理面租户更新
+		// 争同一把锁，把审计吞吐压到单行串行。
 		head, err := ensureChainHead(q, event.TenantID)
 		if err != nil {
 			return err
