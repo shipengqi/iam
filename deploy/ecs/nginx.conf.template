@@ -48,6 +48,15 @@ http {
       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
+    # SDK issuer 带 /t/<tenant>；租户前缀下的认证端点同样必须到 auth-service，
+    # 否则 /t/.../oauth2/authorize 会被静态站当成 SPA 路由返回 200。
+    location ~ ^/t/[^/]+/(oauth2|api|\.well-known)/ {
+      proxy_pass http://auth-service:8080;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
     location / {
       proxy_pass http://pages:80;
       proxy_set_header Host $host;
@@ -89,6 +98,14 @@ http {
     }
 
     location /.well-known/ {
+      proxy_pass http://auth-service:8080;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # 管理台也会在 issuer 后拼 /t/<tenant>；同样转发到 auth-service。
+    location ~ ^/t/[^/]+/(oauth2|\.well-known)/ {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;

@@ -312,6 +312,10 @@ if [ "$PARTIAL" = "1" ]; then
 else
   docker compose -f "$COMPOSE_FILE" build
   docker compose -f "$COMPOSE_FILE" up -d --wait --remove-orphans
+  # /opt/iam-dev/ecs-test/nginx.conf 是 bind mount，配置变化不会自动重载。
+  if [ -n "$(docker compose -f "$COMPOSE_FILE" ps -q proxy)" ]; then
+    docker compose -f "$COMPOSE_FILE" exec -T proxy nginx -s reload >/dev/null
+  fi
   docker compose -f "$COMPOSE_FILE" ps
 fi
 REMOTE
