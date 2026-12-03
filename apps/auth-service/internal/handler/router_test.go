@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -84,6 +85,17 @@ func (s *memStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, pas
 		return errNotFound
 	}
 	u.PasswordHash = passwordHash
+	return nil
+}
+
+func (s *memStore) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {
+	u, ok := s.byID[userID]
+	if !ok {
+		return errNotFound
+	}
+	u.Email = email
+	now := time.Now()
+	u.EmailVerifiedAt = &now
 	return nil
 }
 

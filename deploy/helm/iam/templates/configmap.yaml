@@ -38,6 +38,7 @@ data:
   KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
   KAFKA_SASL_MECHANISM: {{ .Values.config.kafkaSASLMechanism | quote }}
   KAFKA_TLS: {{ .Values.config.kafkaTLS | quote }}
+  MAIL_REQUIRED: {{ .Values.config.mailRequired | quote }}
   MQ_DRIVER: {{ .Values.config.mqDriver | quote }}
   PAGES_BASE_URL: {{ .Values.config.pagesBaseURL | quote }}
   POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}
@@ -48,6 +49,7 @@ data:
   REDIS_ADDR: {{ .Values.config.redisAddr | quote }}
   REDIS_URL: {{ default "" .Values.config.redisURL | quote }}
   SMTP_FROM: {{ .Values.config.smtpFrom | quote }}
+  SMTP_FROM_NAME: {{ .Values.config.smtpFromName | quote }}
   SMTP_HOST: {{ .Values.config.smtpHost | quote }}
   SMTP_PORT: {{ .Values.config.smtpPort | quote }}
   SMTP_TLS: {{ .Values.config.smtpTLS | quote }}

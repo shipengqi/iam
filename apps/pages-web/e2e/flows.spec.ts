@@ -11,7 +11,7 @@ test("注册成功页显示定制品牌与成功态", async ({ page }) => {
   await page.getByRole("button", { name: "创建账号" }).click();
 
   await expect(page.locator(".iam-title")).toHaveText("账号已创建");
-  await expect(page.locator(".iam-success")).toContainText("现在可以登录");
+  await expect(page.locator(".iam-success")).toContainText("验证邮件已发送");
   // 品牌区仍在
   await expect(page.locator(".iam-brand-top span")).toHaveText("流程 ID");
   await expect(page.locator(".iam-brand-foot")).toContainText("© Flow");
@@ -53,4 +53,18 @@ test("Passkey 管理态可切换", async ({ page }) => {
   await page.getByRole("button", { name: "管理我的 Passkey" }).click();
   await expect(page.getByText("尚未绑定 Passkey")).toBeVisible();
   await expect(page.getByRole("button", { name: "添加 Passkey" })).toBeVisible();
+});
+
+
+test("邮箱验证链接自动提交并显示成功态", async ({ page }) => {
+  await gotoPage(page, "/verify-email?token=tk_verify");
+  await expect(page.locator(".iam-title")).toHaveText("邮箱已验证");
+  await expect(page.locator(".iam-success")).toContainText("现在可以返回登录");
+});
+
+test("邮箱验证页可重发验证邮件", async ({ page }) => {
+  await gotoPage(page, "/verify-email");
+  await page.getByPlaceholder("邮箱地址").fill("user@example.com");
+  await page.getByRole("button", { name: "重新发送验证邮件" }).click();
+  await expect(page.locator(".iam-title")).toHaveText("检查你的邮箱");
 });

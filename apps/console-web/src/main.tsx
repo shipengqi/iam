@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { loadConsoleRuntimeConfig } from "./runtime-config.ts";
+import "@iam/ui/branding-view.css";
 import "./styles.css";
 
 // 先读同源运行配置再挂载，避免首次渲染用构建期 localhost 默认值发起错误域名跳转。

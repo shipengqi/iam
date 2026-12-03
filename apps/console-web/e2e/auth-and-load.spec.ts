@@ -29,11 +29,11 @@ test("已登录时加载真实集合，且不可用集合不冒充 live 数据",
   await mockConsole(page);
   await gotoConsole(page);
   await expect(page.locator(".console-chip", { hasText: "已登录" })).toBeVisible();
-  const metrics = await page.locator(".metric").allTextContents();
-  expect(metrics.find((text) => text.includes("用户"))).toContain("2");
-  expect(metrics.find((text) => text.includes("组织"))).toContain("2");
-  expect(metrics.find((text) => text.includes("应用"))).toContain("1");
-  expect(metrics.find((text) => text.includes("待处理"))).toContain("暂无数据");
+  // 集合是异步加载的：用可重试断言等待每个 metric 收敛，避免 allTextContents 读到加载前快照。
+  await expect(page.locator(".metric").filter({ hasText: "用户" })).toContainText("2");
+  await expect(page.locator(".metric").filter({ hasText: "组织" })).toContainText("2");
+  await expect(page.locator(".metric").filter({ hasText: "应用" })).toContainText("1");
+  await expect(page.locator(".metric").filter({ hasText: "待处理" })).toContainText("暂无数据");
 });
 
 test("单个集合失败时只标记自己，重试只恢复该集合", async ({ page }) => {

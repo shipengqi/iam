@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -90,6 +91,30 @@ func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID
 			"password_hash":      passwordHash,
 			"version":            gorm.Expr("version + 1"),
 			"credential_version": gorm.Expr("credential_version + 1"),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// UpdateEmailVerified 把邮箱标记为已验证（邮箱验证流程使用）。
+// 只更新 email / email_verified_at，不动 credential_version：验证是资料事实，
+// 不构成凭据代际变化，也不应把用户已有的会话登出。
+func (s *GormUserStore) UpdateEmailVerified(ctx context.Context, tenantID, userID, email string) error {
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
+		Updates(map[string]any{
+			"email":              email,
+			"email_verified_at":  now,
+			"version":            gorm.Expr("version + 1"),
 		})
 	if result.Error != nil {
 		return result.Error

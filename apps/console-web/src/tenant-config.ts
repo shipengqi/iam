@@ -8,6 +8,7 @@ export type CaptchaMode = "image" | "behavior";
 export interface TenantAuthConfig {
   captcha_mode: CaptchaMode;
   require_mfa?: boolean;
+  require_verified_email?: boolean;
   [key: string]: unknown;
 }
 

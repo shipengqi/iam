@@ -266,3 +266,25 @@ test("TestResetClearsChallenge: reset 同时清挑战，不影响凭据", async 
   assert.equal(tx.state.challenge, null);
   assert.equal(tx.state.credentials.length, 1);
 });
+
+test("TestEmailVerificationIntent: 验证令牌后落 done 屏且不跳转", async () => {
+  const ops = createMemoryOperations();
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit({ kind: "verifyEmail", token: "verify_1" });
+  successful(result);
+  assert.equal(tx.state.screen, "done");
+  assert.deepEqual(effects.navigations, []);
+  assert.deepEqual(effects.assigns, []);
+});
+
+test("TestEmailVerificationRequiredNavigates: 登录被拦时导航验证页且不交付凭据", async () => {
+  const ops = createMemoryOperations({ login: codeError("EMAIL_VERIFICATION_REQUIRED", "verify first") });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  const result = await tx.submit(loginIntent());
+  successful(result);
+  assert.deepEqual(effects.navigations, ["verify-email"]);
+  assert.deepEqual(effects.assigns, []);
+  assert.equal(tx.state.error, null);
+});

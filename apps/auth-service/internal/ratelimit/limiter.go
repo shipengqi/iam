@@ -20,11 +20,13 @@ type Policy struct {
 
 // DefaultPolicies 是敏感端点的默认策略（可被环境变量覆盖）。
 var DefaultPolicies = map[string]Policy{
-	"login":    {Limit: 10, Window: time.Minute},
-	"register": {Limit: 5, Window: time.Minute},
-	"captcha":  {Limit: 30, Window: time.Minute},
-	"token":    {Limit: 60, Window: time.Minute},
-	"reset":    {Limit: 5, Window: time.Minute},
+	"login":            {Limit: 10, Window: time.Minute},
+	"register":         {Limit: 5, Window: time.Minute},
+	"captcha":          {Limit: 30, Window: time.Minute},
+	"token":            {Limit: 60, Window: time.Minute},
+	"reset":            {Limit: 5, Window: time.Minute},
+	"recovery_request": {Limit: 5, Window: 15 * time.Minute},
+	"email_verify":     {Limit: 10, Window: 15 * time.Minute},
 }
 
 // Limiter 用 Redis INCR + EXPIRE 实现固定窗口计数。

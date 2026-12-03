@@ -1,12 +1,17 @@
+// 登录页的行为适配：DOM、主题、文案、链接显隐全部由 @iam/ui 的 LoginFormView 提供。
+// 这里只把 useAuth / Captcha / navigate 接进共享视图，不再维护第二套登录 UI。
+
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
+import { LoginFormView } from "@iam/ui/branding-view";
 import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { useI18n } from "../i18n";
+import { zhCN, type MessageKey } from "../i18n/messages";
 
 export function LoginPage({ client, brand, config, navigate }: PageProps) {
   const mode = config?.auth.captcha_mode ?? "image";
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { submit, state, reset } = useAuth();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -14,7 +19,7 @@ export function LoginPage({ client, brand, config, navigate }: PageProps) {
 
   useEffect(() => { reset(); }, [reset]);
 
-  function handleSubmit(event: FormEvent) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void submit({
       kind: "login",
@@ -26,29 +31,22 @@ export function LoginPage({ client, brand, config, navigate }: PageProps) {
   }
 
   return (
-    <form className="iam-card" onSubmit={handleSubmit}>
-      <div className="iam-title">{t("login.title")}</div>
-      <p className="iam-subtitle">{t("login.subtitle")}</p>
-      <div className="iam-stack">
-        <label className="iam-label">{t("common.identifier")}
-          <input className="iam-input" autoComplete="username" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("common.identifierPlaceholder")} />
-        </label>
-        <label className="iam-label">{t("common.password")}
-          <input className="iam-input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("common.passwordPlaceholder")} />
-        </label>
-        <Captcha client={client} mode={mode} onChange={setCaptcha} />
-        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
-        <button className="iam-button" type="submit" disabled={state.busy}>{state.busy ? t("login.submitting") : t("login.submit")}</button>
-      </div>
-      <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => navigate("passkey")}>{t("login.passkey")}</button>
-        {brand.login?.showRegister !== false && config?.auth.allow_register !== false && (
-          <button className="iam-link" type="button" onClick={() => navigate("register")}>{t("login.register")}</button>
-        )}
-        {brand.login?.showForgotPassword !== false && (
-          <button className="iam-link" type="button" onClick={() => navigate("forgot-password")}>{t("login.forgot")}</button>
-        )}
-      </div>
-    </form>
+    <LoginFormView
+      brand={brand}
+      locale={locale}
+      t={(key) => (key in zhCN ? t(key as MessageKey) : undefined)}
+      runtime={{ allowRegister: config?.auth.allow_register !== false, captchaMode: mode }}
+      form={{
+        identifier,
+        password,
+        onIdentifierChange: setIdentifier,
+        onPasswordChange: setPassword,
+        onSubmit: handleSubmit,
+        busy: state.busy,
+        error: state.error?.message,
+      }}
+      captcha={<Captcha client={client} mode={mode} onChange={setCaptcha} />}
+      onNavigate={navigate}
+    />
   );
 }

@@ -42,6 +42,12 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
     resetPassword: async (token, password) => {
       await resolveClient().resetPassword(token, password);
     },
+    verifyEmail: async (token) => {
+      await resolveClient().verifyEmail(token);
+    },
+    resendEmailVerification: async (identifier) => {
+      await resolveClient().resendEmailVerification(identifier);
+    },
     register: async (input) => {
       await resolveClient().register({
         ...(input.phone ? { phone: input.phone } : {}),

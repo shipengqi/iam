@@ -45,18 +45,20 @@ test("load 投影三段草稿；save 只改 password / captcha_mode / require_mf
     },
     captchaMode: "image",
     requireMfa: false,
+    requireVerifiedEmail: true,
   });
 
   const next: PolicyDraft = {
     password: { ...draft.password, minLength: 10, requireSymbol: false },
     captchaMode: "behavior",
     requireMfa: true,
+    requireVerifiedEmail: true,
   };
   const confirmed = await editor.save(next);
 
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0].auth, {
-    sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "behavior", require_mfa: true,
+    sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "behavior", require_mfa: true, require_verified_email: true,
   });
   assert.deepEqual(saved[0].login, original.login);
   assert.deepEqual(saved[0].password, returned.password);
@@ -68,6 +70,7 @@ test("load 投影三段草稿；save 只改 password / captcha_mode / require_mf
     },
     captchaMode: "behavior",
     requireMfa: true,
+    requireVerifiedEmail: true,
   });
 });
 
@@ -136,8 +139,8 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
   assert.equal(confirmed.password.minLength, 12);
   assert.equal(confirmed.captchaMode, "behavior");
   assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted[0].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false });
-  assert.deepEqual(submitted[1].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false });
+  assert.deepEqual(submitted[0].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false, require_verified_email: true });
+  assert.deepEqual(submitted[1].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false, require_verified_email: true });
   assert.deepEqual(submitted[1].login, original.login);
 });
 

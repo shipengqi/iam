@@ -204,6 +204,8 @@ var EnvKeys = []EnvKey{
 	{Name: "SMTP_HOST", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "", HelmValue: "smtpHost"},
 	{Name: "SMTP_PORT", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "587", HelmValue: "smtpPort"},
 	{Name: "SMTP_FROM", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "no-reply@iam.local", HelmValue: "smtpFrom"},
+	{Name: "SMTP_FROM_NAME", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "IAM", HelmValue: "smtpFromName"},
+	{Name: "MAIL_REQUIRED", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "false", HelmValue: "mailRequired", Note: "true requires SMTP_HOST and PAGES_BASE_URL at startup; never silently degrades to NoopMailer"},
 	{Name: "SMTP_TLS", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "false", HelmValue: "smtpTLS"},
 	{Name: "SMTP_USER", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Secret: true, Targets: []Target{TargetHelmSecret}, Default: "", HelmValue: "smtpUser"},
 	{Name: "SMTP_PASSWORD", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Secret: true, Targets: []Target{TargetHelmSecret}, Default: "", HelmValue: "smtpPassword"},

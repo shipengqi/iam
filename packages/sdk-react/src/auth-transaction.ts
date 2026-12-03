@@ -51,6 +51,8 @@ const MESSAGE_KEYS = {
   loginFailed: "login.failed",
   forgotFailed: "forgot.failed",
   resetFailed: "reset.failed",
+  verifyFailed: "verify.failed",
+  resendFailed: "verify.resendFailed",
   registerFailed: "register.failed",
   mfaFailed: "mfa.failed",
   passkeyLoginFailed: "passkey.loginFailed",
@@ -58,13 +60,14 @@ const MESSAGE_KEYS = {
   passkeyDeleteFailed: "passkey.deleteFailed",
   loginRequired: "login.credentialsRequired",
   resetTokenMissing: "reset.tokenMissing",
+  verifyTokenMissing: "verify.tokenMissing",
+  identifierRequired: "common.identifierRequired",
   resetPasswordRequired: "reset.passwordRequired",
   resetMismatch: "reset.mismatch",
   mfaCodeRequired: "mfa.codeRequired",
   mfaChallengeMissing: "mfa.challengeMissing",
   mfaEnrollFailed: "mfa.enrollFailed",
   mfaConfirmFailed: "mfa.confirmFailed",
-  identifierRequired: "common.identifierRequired",
 } as const;
 
 export const AUTH_MESSAGE_KEYS: readonly string[] = Object.freeze(Object.values(MESSAGE_KEYS));
@@ -74,6 +77,8 @@ const FAILURE_KEYS: Record<AuthIntent["kind"], string> = {
   login: MESSAGE_KEYS.loginFailed,
   forgotPassword: MESSAGE_KEYS.forgotFailed,
   resetPassword: MESSAGE_KEYS.resetFailed,
+  verifyEmail: MESSAGE_KEYS.verifyFailed,
+  resendVerification: MESSAGE_KEYS.resendFailed,
   register: MESSAGE_KEYS.registerFailed,
   mfa: MESSAGE_KEYS.mfaFailed,
   mfaEnroll: MESSAGE_KEYS.mfaEnrollFailed,
@@ -107,6 +112,16 @@ function validate(intent: AuthIntent): ValidationFailure | null {
       }
       if (!intent.password) {
         return { code: "VALIDATION_PASSWORD_REQUIRED", key: MESSAGE_KEYS.resetPasswordRequired, fallback: "请输入密码" };
+      }
+      return null;
+    case "verifyEmail":
+      if (!intent.token.trim()) {
+        return { code: "VALIDATION_TOKEN_MISSING", key: MESSAGE_KEYS.verifyTokenMissing, fallback: "验证链接无效" };
+      }
+      return null;
+    case "resendVerification":
+      if (!intent.identifier.trim()) {
+        return { code: "VALIDATION_IDENTIFIER_REQUIRED", key: MESSAGE_KEYS.identifierRequired, fallback: "请输入邮箱" };
       }
       return null;
     case "resetPassword":
@@ -247,6 +262,14 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           await ops.resetPassword(intent.token, intent.password);
           state.screen = "done";
           return okScreen("done");
+        case "verifyEmail":
+          await ops.verifyEmail(intent.token);
+          state.screen = "done";
+          return okScreen("done");
+        case "resendVerification":
+          await ops.resendEmailVerification(intent.identifier);
+          state.screen = "sent";
+          return okScreen("sent");
         case "register":
           await ops.register({
             ...(intent.phone ? { phone: intent.phone } : {}),
@@ -327,8 +350,15 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
         }
       }
     } catch (error) {
+      const code = readErrorCode(error, "AUTH_FAILED");
+      // 邮箱验证是认证未完成：密码正确但未验证时导航到验证页，不暴露为普通失败。
+      if (code === "EMAIL_VERIFICATION_REQUIRED") {
+        state.error = null;
+        effects.navigate("verify-email");
+        return { status: "success", destination: { type: "screen", screen: "sent" } };
+      }
       const errorResult: AuthFailure = {
-        code: readErrorCode(error, "AUTH_FAILED"),
+        code,
         message: messageOf(error, intent, effects),
       };
       state.error = errorResult;

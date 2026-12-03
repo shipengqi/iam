@@ -1,0 +1,161 @@
+/* 品牌登录视图的唯一样式实现：托管登录页与管理台预览共用。
+   所有 token 限定在 .iam-view 作用域内——console-web 有自己的 --iam-canvas/--iam-ink，
+   若挂在 :root 会把管理台整体换色。尺寸响应改用 container query：预览容器只有 ~320px，
+   @media 看的是视口宽度，永远触发不了移动版单列布局。 */
+
+/* .iam-theme-root 给托管页面挂在 <html> 上（变量继承 + 既有 data-iam-theme 断言保持）；
+   .iam-view 给视图自身和管理台预览用。两者都定义变量，谁都不写 :root。 */
+.iam-view,
+.iam-theme-root,
+.iam-view[data-iam-theme="light"],
+.iam-theme-root[data-iam-theme="light"] {
+  --iam-canvas: #f5f5f7;
+  --iam-card: #ffffff;
+  --iam-ink: #1d1d1f;
+  --iam-muted: #6e6e73;
+  --iam-hairline: rgba(29, 29, 31, 0.12);
+  --iam-field: #f5f5f7;
+  --iam-link: #2e6b63;
+  --iam-grad-1: #ddebff;
+  --iam-grad-2: #e9e4ff;
+  --iam-overlay: rgba(9, 9, 11, 0);
+  --iam-primary: #1d1d1f;
+  --iam-primary-ink: #ffffff;
+  --iam-ring: rgba(29, 29, 31, 0.32);
+  --iam-stage-glow: rgba(233, 228, 255, 0.5);
+  --iam-card-shadow: 0 12px 40px rgba(29, 29, 31, 0.06);
+  --brand-primary: #ffe3d6;
+}
+
+.iam-view[data-iam-theme="dark"],
+.iam-theme-root[data-iam-theme="dark"] {
+  --iam-canvas: #0e0e10;
+  --iam-card: #1c1c1e;
+  --iam-ink: #f5f5f7;
+  --iam-muted: #a1a1a6;
+  --iam-hairline: rgba(255, 255, 255, 0.14);
+  --iam-field: #2c2c2e;
+  --iam-link: #7fd1c1;
+  --iam-grad-1: #1b2a44;
+  --iam-grad-2: #2e2340;
+  --iam-overlay: rgba(9, 9, 11, 0.38);
+  --iam-primary: #f5f5f7;
+  --iam-primary-ink: #1d1d1f;
+  --iam-ring: rgba(255, 255, 255, 0.42);
+  --iam-stage-glow: rgba(46, 35, 64, 0.45);
+  --iam-card-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+}
+
+.iam-theme-root,
+.iam-view {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Noto Sans SC", Inter, sans-serif;
+  color: var(--iam-ink);
+  background: var(--iam-canvas);
+  -webkit-font-smoothing: antialiased;
+}
+/* 查询容器与 grid 必须分离：@container 无法样式化容器自身。 */
+.iam-view {
+  container-type: inline-size;
+  container-name: iam-view;
+}
+.iam-view *, .iam-view *::before, .iam-view *::after { box-sizing: border-box; }
+
+.iam-shell { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 38vw, 460px); }
+.iam-brand {
+  position: relative;
+  overflow: hidden;
+  padding: 40px 44px;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(135deg, var(--iam-grad-1) 0%, var(--iam-grad-2) 48%, var(--brand-primary) 100%);
+}
+.iam-brand::after { content: ""; position: absolute; inset: 0; background: var(--iam-overlay); pointer-events: none; }
+.iam-brand > * { position: relative; z-index: 1; }
+.iam-brand-mark { width: 32px; height: 32px; border-radius: 9px; background: var(--iam-primary); color: var(--iam-primary-ink); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 500; }
+.iam-brand-logo { width: 32px; height: 32px; border-radius: 9px; object-fit: contain; padding: 4px; background: rgba(255, 255, 255, 0.6); }
+.iam-brand-favicon { width: 16px; height: 16px; border-radius: 4px; object-fit: contain; }
+.iam-brand-top { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 500; }
+.iam-brand-main { margin-top: auto; }
+.iam-brand-title { font-size: 28px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.15; margin: 0; max-width: 320px; }
+.iam-brand-desc { font-size: 15px; line-height: 1.6; color: var(--iam-muted); max-width: 260px; margin: 14px 0 0; }
+.iam-brand-org { font-size: 12px; line-height: 1.5; color: var(--iam-muted); margin: 8px 0 0; }
+.iam-brand-foot { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--iam-hairline); display: flex; justify-content: space-between; gap: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--iam-muted); }
+.iam-view[data-iam-theme="dark"] .iam-brand-desc,
+.iam-theme-root[data-iam-theme="dark"] .iam-brand-desc,
+.iam-view[data-iam-theme="dark"] .iam-brand-org,
+.iam-theme-root[data-iam-theme="dark"] .iam-brand-org,
+.iam-view[data-iam-theme="dark"] .iam-brand-foot,
+.iam-theme-root[data-iam-theme="dark"] .iam-brand-foot { color: rgba(255, 255, 255, 0.82); }
+.iam-ring { position: absolute; border: 1px solid var(--iam-hairline); border-radius: 50%; pointer-events: none; }
+.iam-ring-a { width: 220px; height: 220px; right: -60px; top: -70px; }
+.iam-ring-b { width: 140px; height: 140px; right: 10px; top: 20px; }
+
+.iam-stage { display: flex; align-items: center; justify-content: center; padding: 32px 24px; position: relative; background: radial-gradient(90% 80% at 100% 100%, var(--iam-stage-glow), transparent 70%); }
+.iam-card {
+  width: 100%;
+  max-width: 360px;
+  background: var(--iam-card);
+  border: 1px solid var(--iam-hairline);
+  border-radius: 18px;
+  padding: 28px;
+  box-shadow: var(--iam-card-shadow);
+  animation: iam-in 240ms ease-out both;
+}
+@keyframes iam-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.iam-title { font-size: 24px; font-weight: 500; letter-spacing: -0.01em; margin: 0 0 6px; }
+.iam-subtitle { font-size: 13px; line-height: 1.6; color: var(--iam-muted); margin: 0 0 24px; }
+.iam-stack { display: grid; gap: 14px; }
+.iam-label { font-size: 12px; color: var(--iam-muted); display: grid; gap: 6px; }
+.iam-input {
+  width: 100%;
+  background: var(--iam-field);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--iam-ink);
+  outline: none;
+}
+.iam-input:focus { border-color: var(--iam-primary); box-shadow: 0 0 0 2px var(--iam-ring); }
+.iam-row { display: flex; gap: 8px; align-items: stretch; }
+.iam-row .iam-input { min-width: 0; flex: 1; }
+.iam-captcha-row { flex-wrap: wrap; align-items: center; }
+.iam-row .iam-captcha-input { width: auto; flex: 1 1 140px; min-width: 0; }
+.iam-captcha-image { flex: 0 0 120px; width: 120px; height: auto; aspect-ratio: 3 / 1; max-width: 100%; border-radius: 8px; display: block; border: 1px solid var(--iam-hairline); }
+.iam-captcha-figure { min-width: 84px; height: 40px; border-radius: 10px; background: var(--iam-field); display: flex; align-items: center; justify-content: center; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; overflow: hidden; }
+.iam-captcha-figure img { width: 100%; height: 100%; object-fit: cover; cursor: crosshair; }
+.iam-captcha-placeholder { height: 40px; border-radius: 10px; background: var(--iam-field); border: 1px dashed var(--iam-hairline); display: flex; align-items: center; padding: 0 12px; font-size: 12px; color: var(--iam-muted); }
+.iam-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--iam-muted); }
+.iam-link { color: var(--iam-link); background: none; border: 0; padding: 0; font: inherit; font-size: 12px; cursor: pointer; }
+.iam-link-static { cursor: default; }
+.iam-button { background: var(--iam-primary); color: var(--iam-primary-ink); border: 1px solid var(--iam-primary); border-radius: 10px; padding: 12px 14px; font: inherit; font-size: 13px; font-weight: 500; width: 100%; cursor: pointer; }
+.iam-button:disabled { opacity: 0.55; cursor: default; }
+.iam-links { display: flex; justify-content: space-between; font-size: 12px; color: var(--iam-muted); margin-top: 14px; }
+.iam-meter { height: 4px; border-radius: 999px; background: var(--iam-field); overflow: hidden; }
+.iam-meter > div { height: 100%; background: var(--iam-link); transition: width 160ms ease-out; }
+.iam-error { font-size: 12px; color: #b8411f; line-height: 1.5; }
+.iam-success { font-size: 12px; color: var(--iam-link); line-height: 1.5; }
+.iam-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.iam-tools { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; gap: 8px; }
+.iam-tool { border: 1px solid var(--iam-hairline); background: var(--iam-card); color: var(--iam-muted); border-radius: 999px; padding: 5px 10px; font: inherit; font-size: 11px; cursor: pointer; }
+.iam-locale { min-width: 42px; font-weight: 500; }
+
+/* 容器宽度而非视口宽度：管理台 320px 预览栏与真实 375px 手机走同一套单列布局。 */
+@container iam-view (max-width: 860px) {
+  .iam-shell { grid-template-columns: 1fr; }
+  .iam-brand { min-height: 220px; padding: 24px; }
+  .iam-brand-title { font-size: 24px; }
+  .iam-stage { padding: 52px 16px 40px; align-items: flex-start; }
+  .iam-tools { top: 12px; right: 12px; }
+}
+
+/* 预览态：不撑满视口、不重播入场动画；这些差异属于视图模块，不散到调用方。 */
+.branding-preview .iam-shell { min-height: 0; }
+.branding-preview .iam-brand { min-height: 150px; }
+.branding-preview .iam-stage { padding: 20px 16px 24px; }
+.branding-preview .iam-card { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .iam-card { animation: none; }
+}

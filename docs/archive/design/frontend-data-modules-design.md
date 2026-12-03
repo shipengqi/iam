@@ -1,3 +1,13 @@
+> ## 归档（已落地设计稿，勿照此实现）
+>
+> 归档日期：2026-12-03 · 原位置：`docs/design/frontend-data-modules-design.md`
+>
+> 前端数据模块 C4/C5/C6 的设计稿（sdk-react 状态机、console 写事务、租户查询）。目标模块均已落地，设计稿中的行号/符号可能已漂移。
+>
+> 当前形态以代码为准；架构现状见 `docs/ARCHITECTURE.md`。
+
+---
+
 # 前端与租户查询深模块设计：C4 / C5 / C6
 
 > 架构评审 round2 · 候选4（React auth transaction）+ 候选5（Admin write transaction）+ 候选6（Tenant-scoped query）的具体 interface、文件清单、任务分解与删除测试

@@ -479,6 +479,9 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 				return false, response.NewAPIError(response.CodeConflict, "email already exists", nil)
 			}
 			u.Email = email
+			// 新邮箱尚未验证：必须清空验证时间，否则改绑后可直接接管找回链路。
+			// 这与 accountrecovery.recoverableEmail 的唯一判据保持一致。
+			u.EmailVerifiedAt = nil
 			return false, nil
 		},
 	})
@@ -507,10 +510,11 @@ func (s *UserService) ClearEmail(ctx context.Context, id string) (*domain.User, 
 		Revoke: ReasonEmailChanged,
 		Event:  "email_changed",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if u.Email == "" {
+			if u.Email == "" && u.EmailVerifiedAt == nil {
 				return true, nil
 			}
 			u.Email = ""
+			u.EmailVerifiedAt = nil
 			return false, nil
 		},
 	})

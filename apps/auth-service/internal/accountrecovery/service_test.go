@@ -1,4 +1,4 @@
-package passwordreset
+package accountrecovery
 
 import (
 	"context"
@@ -76,9 +76,21 @@ func (s *testUsers) UpdatePasswordHash(_ context.Context, _ string, userID, hash
 	return nil
 }
 
+func (s *testUsers) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {
+	u, ok := s.byID[userID]
+	if !ok {
+		return errors.New("not found")
+	}
+	u.Email = email
+	now := time.Now()
+	u.EmailVerifiedAt = &now
+	return nil
+}
+
 func activeUser(id, email string, password string) *domain.User {
 	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 12)
-	return &domain.User{ID: id, Email: email, Username: strings.Split(email, "@")[0], PasswordHash: string(hash), Status: "active"}
+	now := time.Now()
+	return &domain.User{ID: id, Email: email, Username: strings.Split(email, "@")[0], PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now}
 }
 
 func newTestService(users *testUsers) (*Service, *mail.NoopMailer, *MemoryStore, *platformcred.MemorySink) {
@@ -135,9 +147,9 @@ type saveCountingStore struct {
 	saves int
 }
 
-func (s *saveCountingStore) Save(ctx context.Context, tenantID, tokenHash, userID string, ttl time.Duration) error {
+func (s *saveCountingStore) Issue(ctx context.Context, tenantID string, p Purpose, tokenHash, userID string, ttl time.Duration) error {
 	s.saves++
-	return s.Store.Save(ctx, tenantID, tokenHash, userID, ttl)
+	return s.Store.Issue(ctx, tenantID, p, tokenHash, userID, ttl)
 }
 
 // TestRequestResetAdmissionDeniedBeforeUserLookup 守护找回链路起点：
@@ -317,5 +329,59 @@ func TestResetUsesAdmittedPasswordPolicy(t *testing.T) {
 	// 每次 extractToken（RequestReset）+ 每次 Reset 各一次 Admit：2 次发信 + 2 次重置。
 	if stub.CallCount() != 4 {
 		t.Fatalf("admission calls = %d, want 4", stub.CallCount())
+	}
+}
+
+// TestUnverifiedEmailCannotRecover 守护恢复资格判据：未验证邮箱不发放重置令牌，
+// 且响应与发信行为和不存在的账号完全一致（防枚举）。
+func TestUnverifiedEmailCannotRecover(t *testing.T) {
+	users := newTestUsers()
+	u := activeUser("u1", "alice@example.com", "Old!Pass123")
+	u.EmailVerifiedAt = nil
+	users.add(u)
+	svc, mailer, _, _ := newTestService(users)
+	ctx := domain.WithTenant(context.Background(), "t1")
+
+	if err := svc.RequestReset(ctx, "alice@example.com"); err != nil {
+		t.Fatalf("unverified account must not error: %v", err)
+	}
+	if mailer.Count() != 0 {
+		t.Fatalf("unverified email must not receive reset link, got %d", mailer.Count())
+	}
+}
+
+// TestVerificationLifecycle 验证邮箱验证令牌可消费、标记已验证、且单次使用。
+func TestVerificationLifecycle(t *testing.T) {
+	users := newTestUsers()
+	u := activeUser("u1", "alice@example.com", "Old!Pass123")
+	u.EmailVerifiedAt = nil
+	users.add(u)
+	svc, mailer, _, _ := newTestService(users)
+	ctx := domain.WithTenant(context.Background(), "t1")
+
+	if err := svc.RequestVerification(ctx, "t1", "u1", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if mailer.Count() != 1 {
+		t.Fatalf("expected 1 verification email, got %d", mailer.Count())
+	}
+	body := mailer.Messages[0].Body
+	const marker = "token="
+	idx := strings.Index(body, marker)
+	if idx < 0 {
+		t.Fatal("verification email missing token")
+	}
+	token := body[idx+len(marker):]
+	if end := strings.IndexAny(token, "\"&< "); end >= 0 {
+		token = token[:end]
+	}
+	if err := svc.VerifyEmail(ctx, token); err != nil {
+		t.Fatalf("VerifyEmail: %v", err)
+	}
+	if users.byID["u1"].EmailVerifiedAt == nil {
+		t.Fatal("email must be marked verified")
+	}
+	if err := svc.VerifyEmail(ctx, token); err == nil {
+		t.Fatal("verification token must be single-use")
 	}
 }

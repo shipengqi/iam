@@ -10,10 +10,11 @@ import (
 type AuthPolicy struct {
 	SSOEnabled    bool   `json:"sso_enabled"`     // 是否启用 SSO 静默认证（prompt=none）
 	SSOSessionTTL int    `json:"sso_session_ttl"` // SSO Session 时长（秒），默认 43200（12h）
-	AllowRegister bool   `json:"allow_register"`  // 是否允许自助注册
-	RequireMFA    bool   `json:"require_mfa"`     // 是否强制 MFA
-	PasswordGrant bool   `json:"password_grant"`  // 是否允许 Resource Owner Password Credentials
-	CaptchaMode   string `json:"captcha_mode"`    // 验证码类型：image（字符图片）或 behavior（点选行为）
+	AllowRegister        bool   `json:"allow_register"`          // 是否允许自助注册
+	RequireMFA           bool   `json:"require_mfa"`             // 是否强制 MFA
+	RequireVerifiedEmail bool   `json:"require_verified_email"`  // 是否要求邮箱验证后才能登录与找回
+	PasswordGrant        bool   `json:"password_grant"`          // 是否允许 Resource Owner Password Credentials
+	CaptchaMode          string `json:"captcha_mode"`            // 验证码类型：image（字符图片）或 behavior（点选行为）
 
 	// Features 租户级功能开关（企业定制），供登录页与前端按租户渐进开放。
 	Features map[string]bool `json:"features,omitempty"`
@@ -52,7 +53,7 @@ func DefaultTenantConfig() TenantConfig {
 	return TenantConfig{
 		Auth: AuthPolicy{
 			SSOEnabled: true, SSOSessionTTL: 43200,
-			AllowRegister: true, RequireMFA: false, PasswordGrant: false,
+			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, PasswordGrant: false,
 			CaptchaMode: "image",
 			Features:    map[string]bool{}, CustomClaims: map[string]string{},
 		},

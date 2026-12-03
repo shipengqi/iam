@@ -1,3 +1,13 @@
+> ## 归档（已落地设计稿，勿照此实现）
+>
+> 归档日期：2026-12-03 · 原位置：`docs/design/session-issuance-design.md`
+>
+> 会话签发 sessionissue 的设计稿。模块已落地，文中行号与符号可能已漂移。
+>
+> 当前形态以代码为准；架构现状见 `docs/ARCHITECTURE.md`。
+
+---
+
 # 会话签发深模块（sessionissue）
 
 > 架构评审 round3 候选 1。对应提交 `refactor(r3-c1)`。

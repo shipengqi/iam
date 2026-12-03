@@ -29,7 +29,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
-	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
@@ -146,8 +146,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 			mailer = sm
 		}
 	}
-	resetSvc := passwordreset.NewService(userStore, userStore, passwordreset.NewRedisStore(rdb),
+	resetSvc := accountrecovery.NewService(userStore, userStore, accountrecovery.NewRedisStore(rdb),
 		mailer, admission, credRevocation, cfg.PagesBaseURL)
+	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
+	resetSvc.SetDelivery(outbox.NewWriter(store), auditor)
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
 	if err != nil {
@@ -221,7 +223,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	authRouter := handler.NewRouterWithDeps(handler.RouterDeps{
 		Surface: surface, Auth: authUC, Generator: captcha.NewGenerator(), Captchas: captchas, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,
-		PasswordReset: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
+		Recovery: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
 		Challenges: challengeStore, SessionIss: sessionIss,
 	})
 	bcNotifier := backchannel.New(rdb, keys)

@@ -1,3 +1,13 @@
+> ## 归档（已落地设计稿，勿照此实现）
+>
+> 归档日期：2026-12-03 · 原位置：`docs/design/security-modules-design.md`
+>
+> 一次性凭据 C2 与主体凭据作废 C3 的设计稿。onetime / credentialrevocation 均已落地；文中「待工程师实现」状态已过时。
+>
+> 当前形态以代码为准；架构现状见 `docs/ARCHITECTURE.md`。
+
+---
+
 # 安全深模块设计：一次性凭据（C2）与主体凭据作废（C3）
 
 > 架构评审 round2 · 候选2 + 候选3 的具体 interface、契约测试、文件清单与任务分解

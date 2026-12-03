@@ -19,7 +19,7 @@ export function createMemoryEffects(): MemoryAuthEffects {
     assign(url: string): void {
       assigns.push(url);
     },
-    navigate(screen: "mfa" | "login"): void {
+    navigate(screen: "mfa" | "login" | "verify-email"): void {
       navigations.push(screen);
     },
     t(key: string, fallback?: string): string {

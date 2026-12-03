@@ -33,6 +33,12 @@ export function brandingFromWire(wire: Branding, tenantId?: string): Branding {
   return { ...DEFAULT_BRAND, ...wire, tenantId: tenantId ?? wire.tenantId };
 }
 
+/** 租户声明的语言列表决定视图默认文案；未声明或不支持时回落简体中文。 */
+export function brandingLocale(brand: Branding = DEFAULT_BRAND): "zh-CN" | "en-US" {
+  const first = brand.locale?.[0]?.toLowerCase();
+  return first?.startsWith("en") ? "en-US" : "zh-CN";
+}
+
 export interface PresentationTheme {
   resolved: ResolvedTheme;
   primaryColor: string;
@@ -89,13 +95,20 @@ export function createThemeStorage(key: string, storage?: KeyValueStorage): Them
   };
 }
 
-/** 把主题与品牌写入根元素 CSS 变量，布局结构与对比度基线不受品牌影响。 */
+/** 纯函数：品牌驱动的变量表。视图把它写到自己的容器，宿主根节点不受影响。 */
+export function themeVars(brand: Branding = DEFAULT_BRAND): Record<string, string> {
+  return { "--brand-primary": brand.primaryColor || DEFAULT_BRAND.primaryColor };
+}
+
+/** 把主题与品牌写入根元素；.iam-view 作用域内的视图另用 themeVars 写自己的容器。 */
 export function applyTheme(mode: ThemeMode, brand: Branding = DEFAULT_BRAND): ResolvedTheme {
   const theme = presentationTheme(mode, brand);
   if (typeof document === "undefined") return theme.resolved;
   const root = document.documentElement;
   root.dataset.iamTheme = theme.resolved;
-  root.style.setProperty("--brand-primary", theme.primaryColor);
+  for (const [name, value] of Object.entries(themeVars(brand))) {
+    root.style.setProperty(name, value);
+  }
   if (theme.faviconUrl) {
     let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
     if (!link) {

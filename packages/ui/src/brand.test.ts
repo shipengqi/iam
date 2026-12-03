@@ -1,10 +1,11 @@
 // 品牌/主题模块的唯一测试面：wire 归一化、模式解析与存储适配。
 import assert from "node:assert/strict";
 import { test } from "node:test";
+// 从 brand.ts 而非 index.ts 导入：index 还导出 JSX 视图，Node 的 test runner 不解析 JSX。
 import {
-  brandingFromWire, createThemeStorage, DEFAULT_BRAND, presentationTheme, resolveTheme,
+  brandingFromWire, brandingLocale, createThemeStorage, DEFAULT_BRAND, presentationTheme, resolveTheme, themeVars,
   type Branding, type KeyValueStorage,
-} from "./index.ts";
+} from "./brand.ts";
 
 function memoryStorage(seed: Record<string, string> = {}): KeyValueStorage {
   const values = new Map(Object.entries(seed));
@@ -28,6 +29,20 @@ test("brandingFromWire 一次补齐缺省字段，调用方不再逐字段复制
   assert.equal(brand.organizationName, wire.organizationName);
   assert.equal(brand.login?.showRegister, false);
   assert.equal(brandingFromWire(wire, "t2").tenantId, "t2", "租户 ID 可由宿主覆盖");
+});
+
+test("brandingLocale 由租户语言列表决定，缺省回落中文", () => {
+  assert.equal(brandingLocale(wire), "zh-CN");
+  assert.equal(brandingLocale({ ...wire, locale: ["en-US", "zh-CN"] }), "en-US");
+  assert.equal(brandingLocale({ ...wire, locale: ["fr-FR"] }), "zh-CN");
+});
+
+test("themeVars 是纯函数，产出品牌变量而不触碰宿主根节点", () => {
+  assert.deepEqual(themeVars(wire), { "--brand-primary": "#4F46E5" });
+  assert.deepEqual(
+    themeVars({ ...wire, primaryColor: "" }),
+    { "--brand-primary": DEFAULT_BRAND.primaryColor },
+  );
 });
 
 test("presentationTheme 从 wire 与模式推导展示主题", () => {

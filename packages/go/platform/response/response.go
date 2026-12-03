@@ -83,6 +83,9 @@ const (
 	// CodeMFARecoveryRequired 表示本次使用了恢复码：只能进入受限恢复事务，
 	// 重新绑定并确认认证器后才完成正常认证（ADR-0009）。
 	CodeMFARecoveryRequired = "MFA_RECOVERY_REQUIRED"
+	// CodeEmailVerificationRequired 表示密码正确但租户要求先验证邮箱。
+	// 与 MFA 挑战同属「认证未完成」，映射 401，调用方按 code 分支处理。
+	CodeEmailVerificationRequired = "EMAIL_VERIFICATION_REQUIRED"
 )
 
 var errorStatus = map[string]int{
@@ -103,8 +106,9 @@ var errorStatus = map[string]int{
 	CodeMFANotEnrolled:      http.StatusBadRequest,
 	// 受限绑定/恢复与 NEEDS_MFA 同属「认证未完成」，因此都是 401：
 	// 调用方按 code 分支处理，不会误判为权限不足（403）或服务故障（503）。
-	CodeMFAEnrollmentRequired: http.StatusUnauthorized,
-	CodeMFARecoveryRequired:   http.StatusUnauthorized,
+	CodeMFAEnrollmentRequired:     http.StatusUnauthorized,
+	CodeMFARecoveryRequired:       http.StatusUnauthorized,
+	CodeEmailVerificationRequired: http.StatusUnauthorized,
 }
 
 func NewAPIError(code, message string, details any) *APIError {

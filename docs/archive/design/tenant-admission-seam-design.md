@@ -1,3 +1,13 @@
+> ## 归档（已落地设计稿，勿照此实现）
+>
+> 归档日期：2026-12-03 · 原位置：`docs/design/tenant-admission-seam-design.md`
+>
+> 租户准入 seam 去可选化 round3 设计稿。已落地（2026-11-30），文中 HANDOFF §4.24 引用指向 archive/2026-11-29/HANDOFF.md。
+>
+> 当前形态以代码为准；架构现状见 `docs/ARCHITECTURE.md`。
+
+---
+
 # 租户准入 seam 去可选化（round3 候选 2）
 
 > 基线：`f3fe37d`。范围：`apps/auth-service`。**不改前端、不改协议**。

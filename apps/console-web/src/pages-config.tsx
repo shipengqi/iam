@@ -1,6 +1,9 @@
 // 应用 / 品牌 / 策略 / 审计
 
 import { useMemo, useState } from "react";
+import { type ResolvedTheme } from "@iam/ui";
+import { BrandingView } from "@iam/ui/branding-view";
+import { resolveLoginPage } from "./login-page-url.ts";
 import { EmptyState, Modal, PageHead, Panel, Status } from "./components";
 import { useConsole } from "./store";
 import { useTenantPolicy } from "./use-tenant-policy.ts";
@@ -68,6 +71,14 @@ export function BrandingPage() {
   const { origins } = useConsole();
   const { draft, dirty, saving, publishing, error, update, save, publish, reload } = useBranding();
   const locales = draft?.locale?.join(", ") ?? "";
+  const [previewTheme, setPreviewTheme] = useState<ResolvedTheme>("light");
+  // 部署期配置在挂载前已加载完成，一次解析即可；与 OIDC 登录共用 loginBase。
+  const loginPage = useMemo(() => resolveLoginPage(), []);
+  const openDisabledReason = !draft?.publishedAt
+    ? "尚未发布：托管登录页仍使用默认品牌"
+    : dirty
+      ? "请先保存或放弃未发布的草稿，避免打开后看到旧版本"
+      : loginPage.ok ? "" : loginPage.reason;
 
   return (
     <>
@@ -84,16 +95,37 @@ export function BrandingPage() {
       {error ? <p className="policy-error" role="alert">{error}</p> : null}
       <div className="preview-wrap">
         <div className="preview-pane">
-          <div className="subtle" style={{ marginBottom: 12 }}>登录页预览</div>
-          <div className="login-preview">
-            <div className="login-mark" style={{ background: draft?.primaryColor || "#FFE3D6" }} />
-            <div className="login-title">{draft?.productName || "Workforce ID"}</div>
-            <div className="subtle" style={{ marginBottom: 16 }}>{draft?.organizationName || "IAM"}</div>
-            <div className="login-field">邮箱</div>
-            <div className="login-field">密码</div>
-            {draft?.login?.showRegister === false ? null : <div className="small">显示注册入口</div>}
+          <div className="subtle" style={{ marginBottom: 12 }}>登录页预览 · 移动端</div>
+          <div className="branding-preview-frame">
+            {draft ? (
+              <BrandingView
+                brand={draft}
+                theme={previewTheme}
+                preview
+                onToggleTheme={() => setPreviewTheme((current) => current === "light" ? "dark" : "light")}
+              />
+            ) : <div className="small" style={{ padding: 16 }}>加载中…</div>}
           </div>
-          <div className="small" style={{ marginTop: 12 }}>{draft?.copyright || "© 2026 IAM"}</div>
+          <p className="small" style={{ marginTop: 12 }}>
+            预览与托管登录页使用同一套渲染；Favicon 仅在发布后作用于浏览器标签。
+          </p>
+          <div style={{ marginTop: 12 }}>
+            {loginPage.ok && !openDisabledReason && !saving && !publishing ? (
+              <a
+                className="btn"
+                href={loginPage.target.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`打开 ${loginPage.target.host} 上当前租户的已发布登录页`}
+              >打开已发布登录页 ↗</a>
+            ) : (
+              <button
+                className="btn"
+                disabled
+                title={openDisabledReason || "正在保存或发布…"}
+              >打开已发布登录页 ↗</button>
+            )}
+          </div>
         </div>
         <Panel title="品牌字段" subtitle="字段修改先保存为草稿，发布后才会出现在托管登录页。">
           <div className="panel-body">
@@ -124,7 +156,7 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  const { draft, loading, saving, error, updatePassword, updateCaptchaMode, updateRequireMfa, reload, save } = useTenantPolicy();
+  const { draft, loading, saving, error, updatePassword, updateCaptchaMode, updateRequireMfa, updateRequireVerifiedEmail, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
 
   return (
@@ -171,7 +203,7 @@ export function PoliciesPage() {
           ) : null}
         </div>
       </Panel>
-      <Panel title="登录保护" subtitle="验证码模式决定托管登录页在风控命中时展示的挑战类型；强制 MFA 要求所有用户登录时完成二次验证。保存后即生效。">
+      <Panel title="登录保护" subtitle="验证码模式决定托管登录页在风控命中时展示的挑战类型；强制 MFA 要求所有用户登录时完成二次验证；邮箱验证要求用户先验证邮箱才能登录。保存后即生效。">
         <div className="panel-body">
           {draft ? (
             <div className="form-grid">
@@ -187,6 +219,8 @@ export function PoliciesPage() {
               <div className="full policy-flags">
                 <label><input type="checkbox" aria-label="强制 MFA" checked={draft.requireMfa}
                   onChange={(event) => updateRequireMfa(event.target.checked)} /><span>强制 MFA</span></label>
+                <label><input type="checkbox" aria-label="要求邮箱验证" checked={draft.requireVerifiedEmail}
+                  onChange={(event) => updateRequireVerifiedEmail(event.target.checked)} /><span>要求邮箱验证</span></label>
               </div>
             </div>
           ) : null}

@@ -52,6 +52,12 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     resetPassword: async (token, password) => {
       await resolve<void>("resetPassword", undefined, [token, password]);
     },
+    verifyEmail: async (token) => {
+      await resolve<void>("verifyEmail", undefined, [token]);
+    },
+    resendEmailVerification: async (identifier) => {
+      await resolve<void>("resendEmailVerification", undefined, [identifier]);
+    },
     register: async (input) => {
       await resolve<void>("register", undefined, [input.password]);
     },

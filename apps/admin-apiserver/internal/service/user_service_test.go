@@ -240,6 +240,28 @@ func TestUserBindPhoneAndEmail(t *testing.T) {
 	}
 }
 
+func TestUserBindEmailClearsVerifiedState(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass"})
+	now := time.Now()
+	u.EmailVerifiedAt = &now
+	if err := ur.Update(userCtx(), u); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.BindEmail(userCtx(), u.ID, "new@x.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EmailVerifiedAt != nil {
+		t.Fatal("new email must not inherit verified state; it can otherwise take over password recovery")
+	}
+	stored, _ := ur.GetByID(userCtx(), u.ID)
+	if stored.EmailVerifiedAt != nil {
+		t.Fatal("cleared verified state must be persisted")
+	}
+}
+
 func TestUserDelete(t *testing.T) {
 	svc, ur, _ := newUserService()
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})

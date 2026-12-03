@@ -30,6 +30,7 @@ export async function readRuntimeConfig<T extends object>(
   }
 }
 // END deploycontract-generated
+
 export interface PagesRuntimeConfig {
   tenantID?: string;
   issuer?: string;

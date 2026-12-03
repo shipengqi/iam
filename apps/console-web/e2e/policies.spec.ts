@@ -96,3 +96,19 @@ test("服务端保存失败展示错误，未提交成功的草稿仍留在页�
   await expect(page.locator(".notice", { hasText: "保存策略失败：注入失败" })).toBeVisible();
   await expect(page.getByLabel("最小长度")).toHaveValue("10");
 });
+
+
+test("邮箱验证开关写入 auth.require_verified_email 并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const toggle = page.getByRole("checkbox", { name: "要求邮箱验证" });
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).auth).toMatchObject({ require_verified_email: false });
+  await expect(toggle).not.toBeChecked();
+});

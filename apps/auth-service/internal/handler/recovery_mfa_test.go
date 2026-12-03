@@ -12,7 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -47,7 +47,8 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	t.Helper()
 	users := newMemStore()
 	hash, _ := bcrypt.GenerateFromPassword([]byte("Old!Pass123"), 12)
-	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active"})
+	now := time.Now()
+	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now})
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
@@ -60,8 +61,8 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0))
 	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
-	svc := passwordreset.NewService(users, users, passwordreset.NewMemoryStore(), deps.mailer, adm, revocation, "http://localhost:5173")
-	router.SetPasswordReset(svc)
+	svc := accountrecovery.NewService(users, users, accountrecovery.NewMemoryStore(), deps.mailer, adm, revocation, "http://localhost:5173")
+	router.SetRecovery(svc)
 	return router, deps
 }
 
@@ -144,7 +145,7 @@ func TestRandomTokenUniqueness(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		buf := make([]byte, 32)
 		_, _ = rand.Read(buf)
-		token := passwordreset.HashToken(string(buf))
+		token := accountrecovery.HashToken(string(buf))
 		if seen[token] {
 			t.Fatal("duplicate token hash")
 		}

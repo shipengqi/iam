@@ -1,3 +1,13 @@
+> ## 归档（已落地设计稿，勿照此实现）
+>
+> 归档日期：2026-12-03 · 原位置：`docs/design/tenant-admission-design.md`
+>
+> 租户准入 round2 设计稿。**已被 tenant-admission-seam-design.md 部分取代**，文中 ConfigReader 兼容层已删除。
+>
+> 当前形态以代码为准；架构现状见 `docs/ARCHITECTURE.md`。
+
+---
+
 # 租户准入深模块设计（Tenant Admission Module）
 
 > 架构评审 round2 · 候选1「地域 gate 只覆盖配置读取，403 在调用处被吞掉」的具体 interface 与任务分解

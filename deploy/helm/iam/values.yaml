@@ -65,6 +65,9 @@ config:
   smtpHost: ""
   smtpPort: "587"
   smtpFrom: "no-reply@iam.local"
+  smtpFromName: "IAM"
+  # MAIL_REQUIRED: true requires SMTP_HOST and PAGES_BASE_URL at startup; never silently degrades to NoopMailer
+  mailRequired: "false"
   smtpTLS: "false"
   webhookAttempts: "3"
   webhookBackoffMS: "200"
@@ -92,6 +95,7 @@ secrets:
   aliyunSMSTemplateCode: ""
   mysqlPassword: ""
 # END deploycontract-generated
+
 auth:
   enabled: true
   replicas: 1

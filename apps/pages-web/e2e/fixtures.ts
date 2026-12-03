@@ -27,7 +27,7 @@ const DEFAULT_BRANDING = {
 };
 
 const DEFAULT_CONFIG = {
-  auth: { sso_enabled: false, allow_register: true, captcha_mode: "image", require_mfa: false },
+  auth: { sso_enabled: false, allow_register: true, captcha_mode: "image", require_mfa: false, require_verified_email: true },
   password: {
     min_length: 8,
     max_length: 128,
@@ -103,6 +103,7 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
     }
     if (url.includes("register")) return route.fulfill({ json: envelope({ user_id: "u-1" }) });
     if (url.includes("forgot-password")) return route.fulfill({ json: envelope(true) });
+    if (url.includes("email-verification")) return route.fulfill({ json: envelope({ message: "ok" }) });
     if (options.mfaEnrollment && url.includes("/auth/login")) {
       return route.fulfill({
         status: 401,
@@ -138,4 +139,6 @@ export async function gotoPage(page: Page, path: string, branding?: BrandingOver
   await page.locator(".iam-brand-top span").waitFor();
 }
 
-export const PAGES = ["/", "/register", "/forgot-password", "/mfa", "/passkey"] as const;
+// 共享页面清单：品牌、主题/i18n、响应式都按每个路径逐一断言。
+// reset-password 不传 token 时会渲染「链接无效」卡片，但品牌外壳与表单卡片的样式路径一致，仍是可覆盖的合法渲染态。
+export const PAGES = ["/", "/register", "/forgot-password", "/reset-password", "/verify-email", "/mfa", "/passkey"] as const;

@@ -257,12 +257,11 @@ input::placeholder { color: var(--iam-muted); }
 .policy-toggle:hover { background: var(--iam-selected); }
 .policy-body { padding: 0 16px 12px; background: var(--iam-canvas); }
 
-.preview-wrap { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 20px; }
+.preview-wrap { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; align-items: start; }
 .preview-pane { background: var(--iam-canvas); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); padding: 18px; }
-.login-preview { background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); padding: 20px; }
+/* 共享视图自带 .iam-view 作用域 token；这里只负责裁切与边框，不复制任何登录页样式。 */
+.branding-preview-frame { border: 1px solid var(--iam-line); border-radius: var(--iam-radius); overflow: hidden; background: var(--iam-surface); }
 .login-mark { width: 32px; height: 32px; border-radius: 8px; background: var(--iam-selected); margin-bottom: 14px; }
-.login-title { font-size: 13px; font-weight: 600; }
-.login-field { border: 1px solid var(--iam-line); border-radius: 8px; padding: 7px 10px; color: var(--iam-muted); margin-bottom: 8px; }
 
 .empty { padding: 32px 20px; text-align: center; color: var(--iam-muted); }
 .empty .empty-title { font-size: 13px; font-weight: 600; color: var(--iam-ink); margin-bottom: 6px; }

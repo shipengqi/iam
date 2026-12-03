@@ -680,7 +680,7 @@ iam/
   - **真实端到端验证**：PG+Redis 下实测——SSO 登录写 Cookie + Redis Session；`prompt=none` 无 Cookie 返回 login_required、带 Cookie 直接签发 code；租户关闭 SSO 后 login 返回 403；密码策略改为 12 位后 11 位被拒、16 位成功。开关与策略均**即时生效无需重启**。
   - **MySQL 迁移实测通过**：MySQL 26.10.0 容器执行 `migrations/mysql/000001_init.up.sql` 成功，12 张表全部创建。至此 PG18 与 MySQL 8+ 双方言迁移均已实机验证。
   - **access token 即时撤销（2026-11-28；2026-11-29 深化）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。**撤销编排已收进 `credentialrevocation` 深模块（HANDOFF §4.21）**：调用方只声明「主体已作废」并原样上抛错误；关键步骤失败 fail-closed 503 且不落库，非关键失败内部聚合；改密/停用等改为 revoke-before-write，旧的 `_ =`/warn-only 吞错全删。详见 HANDOFF §2.3、§4.21。
-  - **登录阶段强制 MFA（needs_mfa 端到端，2026-11-29）**：密码正确但用户 `MFAEnabled || RequireMFA` 时，`Login`/`ssoLogin` 返回 401 `NEEDS_MFA` + `mfa_token`（不签 token）；`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`，有 token 时经 `mfachallenge` 深模块（复用 C2 `onetime`）原子消费挑战、跨租户校验、验证因子后建立 SSO Session + Cookie；无 token 维持既有 Session step-up。挑战 TTL 300s、重放拒绝、存储不可用 503 fail-closed。设计见 [design/needs-mfa-design.md](design/needs-mfa-design.md)，详见 HANDOFF §4.22。
+  - **登录阶段强制 MFA（needs_mfa 端到端，2026-11-29）**：密码正确但用户 `MFAEnabled || RequireMFA` 时，`Login`/`ssoLogin` 返回 401 `NEEDS_MFA` + `mfa_token`（不签 token）；`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`，有 token 时经 `mfachallenge` 深模块（复用 C2 `onetime`）原子消费挑战、跨租户校验、验证因子后建立 SSO Session + Cookie；无 token 维持既有 Session step-up。挑战 TTL 300s、重放拒绝、存储不可用 503 fail-closed。设计见 [archive/design/needs-mfa-design.md](archive/design/needs-mfa-design.md)，详见 HANDOFF §4.22。
 
 - **依赖选型（GitHub 实测调研，2026-11-28）**：
   | 功能 | 选定依赖 | Stars | License | 理由 |
@@ -761,7 +761,7 @@ iam/
   - **策略快照 TTL + MQ 失效完成**：`NewWithTTL` 提供 30s 兜底过期；`mq.Open` 统一驱动；`policy` topic 广播 `policy.changed`，admin 各实例订阅后 `Invalidate`，ABAC CRUD 与组织树变更均发布。详见 §4.15。
   - **运营分析基础完成**：`/api/v1/analytics/overview` 聚合用户/身份/Passkey/SCIM Token/审计数据，返回总量、按日趋势与 Top 操作；只读租户持久化数据，无新迁移。详见 `docs/archive/2026-11-29/HANDOFF.md` §4.16。
   - **企业定制基础完成**：租户 `auth_policy` 新增功能开关与自定义 Claim（保留字段校验），OIDC token 注入 `custom` claim，公开配置暴露 `auth.features`；无新迁移。详见 §4.17。
-  - **多区域地域亲和完成**：`000009_tenant_region` 双方言迁移；租户可绑定 region，`AUTH_REGION` 不匹配时由统一准入 seam 返回 403，在账密登录/找回密码/OIDC 签发/gRPC ValidateToken 四入口一致阻断且不可降级（2026-11-29 深化，旧的「仅配置读取入口 gate，403 可在调用方降级」已废弃）。跨区复制/全局流量调度属部署拓扑，不在代码层实现。详见 §4.18 与 §4.20；设计见 [design/tenant-admission-design.md](design/tenant-admission-design.md) 与 [design/tenant-admission-seam-design.md](design/tenant-admission-seam-design.md)。
+  - **多区域地域亲和完成**：`000009_tenant_region` 双方言迁移；租户可绑定 region，`AUTH_REGION` 不匹配时由统一准入 seam 返回 403，在账密登录/找回密码/OIDC 签发/gRPC ValidateToken 四入口一致阻断且不可降级（2026-11-29 深化，旧的「仅配置读取入口 gate，403 可在调用方降级」已废弃）。跨区复制/全局流量调度属部署拓扑，不在代码层实现。详见 §4.18 与 §4.20；设计见 [archive/design/tenant-admission-design.md](archive/design/tenant-admission-design.md) 与 [archive/design/tenant-admission-seam-design.md](archive/design/tenant-admission-seam-design.md)。
 
 - **模块 7-10 已完成（基础能力）**：
   - `internal/mfa`：TOTP（pquerna/otp）+ 一次性恢复码 + 租户隔离，SecretStore 接口。

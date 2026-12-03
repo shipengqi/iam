@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -66,11 +67,12 @@ type passwordLoginInput struct {
 // passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
 // 两个 HTTP 入口只在租户来源和响应写法上不同，不各自重述这条规则。
 type passwordLogin struct {
-	auth    *usecase.AuthUsecase
-	auditor *notify.Auditor
-	iss     *sessionissue.Issuer
-	issuer  string
-	secure  bool
+	auth       *usecase.AuthUsecase
+	auditor    *notify.Auditor
+	iss        *sessionissue.Issuer
+	recovery   *accountrecovery.Service
+	issuer     string
+	secure     bool
 }
 
 // Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。
@@ -89,6 +91,18 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 			return nil, loginDelivery{}, auditErr
 		}
 		return nil, loginDelivery{}, err
+	}
+	// 邮箱验证前置：密码正确但未验证时不得交付任何凭据。发信与审计完成后
+	// 返回专用 401，前端据此导航到验证页；凭据交付在此短路。
+	if result.NeedsEmailVerification {
+		if l.recovery != nil {
+			_ = l.recovery.RequestVerification(ctx, tenantID, result.User.ID, result.User.Email)
+		}
+		return nil, loginDelivery{}, response.NewAPIError(
+			response.CodeEmailVerificationRequired,
+			"email verification required before sign-in",
+			map[string]any{"identifier": result.User.Email},
+		)
 	}
 	// actor 只取权威主体，不采用请求自报身份。
 	if err := recordLoginAudit(ctx, l.auditor, result.User.ID, "", "success", req, nil); err != nil {

@@ -13,7 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/passwordreset"
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -29,7 +29,7 @@ type Router struct {
 	auth          *usecase.AuthUsecase
 	generator     *captcha.Generator
 	captchas      captcha.Store
-	passwordReset *passwordreset.Service
+	recovery *accountrecovery.Service
 	mfa           mfaVerifier
 	mfaSubject    mfaSubjectResolver
 	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
@@ -57,8 +57,8 @@ func (r *Router) limit(scope string) gin.HandlerFunc {
 	return r.limiter.Middleware(scope)
 }
 
-// SetPasswordReset 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
-func (r *Router) SetPasswordReset(svc *passwordreset.Service) { r.passwordReset = svc }
+// SetRecovery 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
+func (r *Router) SetRecovery(svc *accountrecovery.Service) { r.recovery = svc }
 
 // SetMFA 注入真实 MFA 校验器与主体解析；未注入时 verify 端点明确提示未接入。
 func (r *Router) SetMFA(v mfaVerifier, subject mfaSubjectResolver) {
@@ -86,7 +86,7 @@ type RouterDeps struct {
 	Limiter       *ratelimit.Limiter
 	Issuer        string
 	Auditor       *notify.Auditor
-	PasswordReset *passwordreset.Service
+	Recovery *accountrecovery.Service
 	MFA           mfaVerifier
 	MFASubject    mfaSubjectResolver
 	Challenges    mfachallenge.Store
@@ -104,7 +104,7 @@ func NewRouterWithDeps(deps RouterDeps) *Router {
 		auth:    deps.Auth, generator: deps.Generator,
 		captchas: deps.Captchas, limiter: deps.Limiter,
 		issuer: deps.Issuer, auditor: deps.Auditor,
-		passwordReset: deps.PasswordReset, mfa: deps.MFA, mfaSubject: deps.MFASubject,
+		recovery: deps.Recovery, mfa: deps.MFA, mfaSubject: deps.MFASubject,
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
 	r.routesOn(deps.Surface)
@@ -149,9 +149,13 @@ func (r *Router) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/register",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("register")}, Handler: r.register},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/forgot-password",
-			Tenant: httpsurface.TenantHeader, Handler: r.forgotPassword},
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("recovery_request")}, Handler: r.forgotPassword},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/reset-password",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("reset")}, Handler: r.resetPassword},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/email-verification",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("email_verify")}, Handler: r.verifyEmail},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/email-verification/resend",
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("recovery_request")}, Handler: r.resendEmailVerification},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/verify", Handler: r.verifyMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/enroll", Handler: r.enrollMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/confirm",
@@ -226,7 +230,7 @@ func (r *Router) login(c *gin.Context) {
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 	flow := passwordLogin{
-		auth: r.auth, auditor: r.auditor, iss: r.sessionIss,
+		auth: r.auth, auditor: r.auditor, iss: r.sessionIss, recovery: r.recovery,
 		issuer: r.issuer, secure: r.surface.CookieSecure(req),
 	}
 	result, delivery, err := flow.Run(ctx, tenantID, req, in)
@@ -266,7 +270,65 @@ func (r *Router) register(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
+	// 注册后立即发验证邮件；发信失败不回滚已创建的账号（异步投递可重试），
+	// 账号也可能通过 resend 端点补发。
+	tenantID, _ := domain.TenantIDFromContext(ctx)
+	if r.recovery != nil && u.Email != "" {
+		if verr := r.recovery.RequestVerification(ctx, tenantID, u.ID, u.Email); verr != nil {
+			slog.Warn("registration verification delivery failed", "user", u.ID, "error", verr)
+		}
+	}
 	response.Created(w, map[string]any{"user_id": u.ID})
+}
+
+// verifyEmail 消费邮箱验证令牌，把用户邮箱标记为已验证。
+func (r *Router) verifyEmail(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx := req.Context()
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if strings.TrimSpace(in.Token) == "" {
+		response.Fail(w, response.NewAPIError(response.CodeValidation, "token is required", nil))
+		return
+	}
+	if r.recovery == nil {
+		response.Fail(w, response.NewAPIError(response.CodeInternal, "account recovery is not configured", nil))
+		return
+	}
+	if err := r.recovery.VerifyEmail(ctx, in.Token); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]string{"message": "邮箱已验证"})
+}
+
+// resendEmailVerification 重发验证邮件；响应恒定，防账号枚举。
+func (r *Router) resendEmailVerification(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx := req.Context()
+	var in struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if strings.TrimSpace(in.Identifier) == "" {
+		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
+		return
+	}
+	if r.recovery != nil {
+		if err := r.recovery.ResendVerification(ctx, in.Identifier); err != nil {
+			response.Fail(w, err)
+			return
+		}
+	}
+	response.OK(w, map[string]string{"message": "如果账号存在且邮箱未验证，验证链接已发送"})
 }
 
 // forgotPassword 触发重置邮件。无论账号是否存在都返回统一成功文案，防账号枚举。
@@ -284,8 +346,8 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
 		return
 	}
-	if r.passwordReset != nil {
-		if err := r.passwordReset.RequestReset(ctx, in.Identifier); err != nil {
+	if r.recovery != nil {
+		if err := r.recovery.RequestReset(ctx, in.Identifier); err != nil {
 			response.Fail(w, err)
 			return
 		}
@@ -305,11 +367,11 @@ func (r *Router) resetPassword(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if r.passwordReset == nil {
+	if r.recovery == nil {
 		response.Fail(w, response.NewAPIError(response.CodeInternal, "password reset is not configured", nil))
 		return
 	}
-	if err := r.passwordReset.Reset(ctx, in.Token, in.Password); err != nil {
+	if err := r.recovery.Reset(ctx, in.Token, in.Password); err != nil {
 		response.Fail(w, err)
 		return
 	}

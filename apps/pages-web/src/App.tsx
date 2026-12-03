@@ -12,11 +12,12 @@ import {
   type ResolvedTheme,
   type ThemeMode,
 } from "@iam/ui";
-import { BrandShell } from "./components/BrandShell";
+import { BrandingView } from "@iam/ui/branding-view";
 import { LoginPage } from "./pages/Login";
 import { RegisterPage } from "./pages/Register";
 import { ForgotPasswordPage } from "./pages/ForgotPassword";
 import { ResetPasswordPage } from "./pages/ResetPassword";
+import { VerifyEmailPage } from "./pages/VerifyEmail";
 import { MfaPage } from "./pages/Mfa";
 import { PasskeyPage } from "./pages/Passkey";
 import { I18nProvider, useI18n } from "./i18n";
@@ -27,7 +28,7 @@ import { loadPagesRuntimeConfig, type PagesRuntimeConfig } from "./runtime-confi
 /** 把 i18n 的 MessageKey 字典适配成 AuthEffects.t 的 (key, fallback) 签名。 */
 function BoundAuth({ client, navigate, children }: {
   client: IAMClient;
-  navigate: (screen: "mfa" | "login") => void;
+  navigate: (screen: "mfa" | "login" | "verify-email") => void;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -38,7 +39,29 @@ function BoundAuth({ client, navigate, children }: {
   return <IamProvider client={client} navigate={navigate} t={translate}>{children}</IamProvider>;
 }
 
-const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "reset-password", "mfa", "passkey"];
+/** 把 pages-web 的 i18n / 主题适配到共享视图。App 在 I18nProvider 之外，故单独一层适配器。 */
+function HostedShell({ brand, resolved, onToggleTheme, children }: {
+  brand: Branding;
+  resolved: ResolvedTheme;
+  onToggleTheme: () => void;
+  children: ReactNode;
+}) {
+  const { locale, setLocale, t } = useI18n();
+  return (
+    <BrandingView
+      brand={brand}
+      theme={resolved}
+      locale={locale}
+      t={(key) => (key in zhCN ? t(key as MessageKey) : undefined)}
+      onToggleTheme={onToggleTheme}
+      onToggleLocale={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+    >
+      {children}
+    </BrandingView>
+  );
+}
+
+const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "reset-password", "verify-email", "mfa", "passkey"];
 
 /** public/config 503 时的显式不可用态。放在 I18nProvider 内以取到文案。 */
 function ServiceUnavailable({ onRetry }: { onRetry: () => void }) {
@@ -148,12 +171,12 @@ export function App() {
 
   return (
     <I18nProvider brandLocales={brand.locale}>
-      <BoundAuth client={client} navigate={navigate}>
-        <BrandShell
-          brand={brand}
-          resolved={resolved}
-          onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
-        >
+      <HostedShell
+        brand={brand}
+        resolved={resolved}
+        onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
+      >
+        <BoundAuth client={client} navigate={navigate}>
           {configFailed ? (
             <ServiceUnavailable onRetry={() => setReloadKey((k) => k + 1)} />
           ) : (
@@ -161,13 +184,14 @@ export function App() {
               {page === "register" ? <RegisterPage {...pageProps} /> : null}
               {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
               {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
+              {page === "verify-email" ? <VerifyEmailPage {...pageProps} /> : null}
               {page === "mfa" ? <MfaPage {...pageProps} /> : null}
               {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
               {page === "login" ? <LoginPage {...pageProps} /> : null}
             </>
           )}
-        </BrandShell>
-      </BoundAuth>
+        </BoundAuth>
+      </HostedShell>
     </I18nProvider>
   );
 }

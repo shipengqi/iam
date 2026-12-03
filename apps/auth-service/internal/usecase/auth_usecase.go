@@ -150,6 +150,9 @@ type LoginInput struct {
 type LoginResult struct {
 	User        *domain.User
 	NeedsRehash bool
+	// NeedsEmailVerification 表示密码正确但租户策略要求先验证邮箱。
+	// 它是「认证未完成」标志：签发方必须短路，不得交付会话或 Token。
+	NeedsEmailVerification bool
 	// Context 是本次已确认的认证事实（密码，可能还有补充因子）。
 	// 签发方只消费它，不再自己推断「MFA 是否完成」。
 	Context authn.Context
@@ -237,10 +240,15 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 密码正确：本次认证事实只有「密码」这一条，不能据此推断 MFA 已完成。
 	subject := authn.NewContext(tenantID(ctx), user.ID, user.CredentialVersion, time.Now().UTC(), authn.MethodPassword)
 
+	// 邮箱验证是租户级的认证前置条件：策略开启且用户邮箱未验证时，
+	// 密码虽正确仍不得签发任何凭据。判据与账号恢复共用 users.email_verified_at。
+	needsVerify := cfg.Auth.RequireVerifiedEmail && user.Email != "" && user.EmailVerifiedAt == nil
+
 	// 未接待完成事务 store（旧装配/单测）：保持历史行为，不做 MFA 判定。
 	if u.challenges == nil {
 		_ = u.lockout.Clear(ctx, lockKey)
-		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash), Context: subject}, nil
+		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
+			NeedsEmailVerification: needsVerify, Context: subject}, nil
 	}
 
 	decision, err := u.decide(ctx, subject, user.MFARequired, cfg)
@@ -249,7 +257,8 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}
 	if decision.Complete() {
 		_ = u.lockout.Clear(ctx, lockKey)
-		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash), Context: subject}, nil
+		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
+			NeedsEmailVerification: needsVerify, Context: subject}, nil
 	}
 
 	// 未完成：只把判定交给 pending module，绝不签发任何 Token/会话。

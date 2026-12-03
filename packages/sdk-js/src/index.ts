@@ -246,6 +246,20 @@ export class IAMClient {
     });
   }
 
+  verifyEmail(token: string): Promise<{ message: string }> {
+    return this.request("/api/v1/auth/email-verification", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  resendEmailVerification(identifier: string): Promise<{ message: string }> {
+    return this.request("/api/v1/auth/email-verification/resend", {
+      method: "POST",
+      body: JSON.stringify({ identifier }),
+    });
+  }
+
   verifyMfa(code: string, mfaToken?: string): Promise<{ verified: boolean }> {
     return this.request("/api/v1/auth/mfa/verify", {
       method: "POST",

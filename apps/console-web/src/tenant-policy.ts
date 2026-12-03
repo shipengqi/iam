@@ -16,6 +16,7 @@ export interface PolicyDraft {
   password: PasswordPolicyDraft;
   captchaMode: CaptchaMode;
   requireMfa: boolean;
+  requireVerifiedEmail: boolean;
 }
 
 /** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
@@ -38,6 +39,11 @@ function requireMfaOf(auth: TenantConfig["auth"]): boolean {
   return auth?.require_mfa === true;
 }
 
+function requireVerifiedEmailOf(auth: TenantConfig["auth"]): boolean {
+  // 服务端默认是 true；只有显式 false 才关闭。
+  return auth?.require_verified_email !== false;
+}
+
 function draftOf(config: TenantConfig): PolicyDraft {
   const policy = config.password;
   return {
@@ -52,13 +58,17 @@ function draftOf(config: TenantConfig): PolicyDraft {
     },
     captchaMode: captchaModeOf(config.auth),
     requireMfa: requireMfaOf(config.auth),
+    requireVerifiedEmail: requireVerifiedEmailOf(config.auth),
   };
 }
 
 function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
   return {
     ...base,
-    auth: { ...base.auth, captcha_mode: draft.captchaMode, require_mfa: draft.requireMfa },
+    auth: {
+      ...base.auth, captcha_mode: draft.captchaMode, require_mfa: draft.requireMfa,
+      require_verified_email: draft.requireVerifiedEmail,
+    },
     password: {
       ...base.password,
       min_length: draft.password.minLength,

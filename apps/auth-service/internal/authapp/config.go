@@ -52,6 +52,7 @@ type Config struct {
 	SMTPFrom     string
 	SMTPFromName string
 	SMTPUseTLS   bool
+	MailRequired bool
 
 	RateLimitLogin int
 	RateLimitToken int
@@ -102,6 +103,19 @@ func LoadConfig(version string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("auth config: %w", err)
 	}
+	mailRequired, err := configenv.Bool("MAIL_REQUIRED", false)
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
+	pagesBaseURL := strings.TrimSpace(os.Getenv("PAGES_BASE_URL"))
+	// 邮件链路必需时，发信主机与重置链接根地址缺一不可；不再静默降级到
+	// NoopMailer 或 localhost，避免生产环境发出不可达的重置链接。
+	if mailRequired && (os.Getenv("SMTP_HOST") == "" || pagesBaseURL == "") {
+		return Config{}, errors.New("auth config: MAIL_REQUIRED needs SMTP_HOST and PAGES_BASE_URL")
+	}
+	if pagesBaseURL != "" && !strings.HasPrefix(pagesBaseURL, "http://") && !strings.HasPrefix(pagesBaseURL, "https://") {
+		return Config{}, errors.New("auth config: PAGES_BASE_URL must be an http(s) URL")
+	}
 	return Config{
 		Addr:             addr,
 		DBDriver:         configenv.String("DB_DRIVER", configenv.DefaultDBDriver),
@@ -110,7 +124,7 @@ func LoadConfig(version string) (Config, error) {
 		ResourceAudience: configenv.String("AUTH_RESOURCE_AUDIENCE", oidc.AdminAudience),
 		CookieSecure:     policy.Secure,
 		Region:           os.Getenv("AUTH_REGION"),
-		PagesBaseURL:     os.Getenv("PAGES_BASE_URL"),
+		PagesBaseURL:     pagesBaseURL,
 		InstanceID:       configenv.String("AUTH_INSTANCE_ID", ""),
 		Version:          version,
 
@@ -133,8 +147,9 @@ func LoadConfig(version string) (Config, error) {
 		SMTPUser:       os.Getenv("SMTP_USER"),
 		SMTPPassword:   os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:       configenv.String("SMTP_FROM", configenv.DefaultSMTPFrom),
-		SMTPFromName:   "IAM",
+		SMTPFromName:   configenv.String("SMTP_FROM_NAME", "IAM"),
 		SMTPUseTLS:     smtpTLS,
+		MailRequired:   mailRequired,
 		RateLimitLogin: rateLogin,
 		RateLimitToken: rateToken,
 	}, nil

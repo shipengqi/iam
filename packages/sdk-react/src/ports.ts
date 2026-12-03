@@ -10,6 +10,8 @@ export type AuthIntent =
   | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean }
   | { kind: "forgotPassword"; identifier: string }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
+  | { kind: "verifyEmail"; token: string }
+  | { kind: "resendVerification"; identifier: string }
   | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string }
   | { kind: "mfa"; code: string; recovery: boolean }
   | { kind: "mfaEnroll" }
@@ -105,6 +107,8 @@ export interface AuthOperations {
   ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
   forgotPassword(identifier: string): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
+  verifyEmail(token: string): Promise<void>;
+  resendEmailVerification(identifier: string): Promise<void>;
   register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;
   verifyMfa(code: string, challengeToken?: string): Promise<MfaVerifyResult>;
   mfaEnroll(challengeToken: string): Promise<MfaEnrollmentView>;
@@ -126,7 +130,7 @@ export interface AuthOperations {
 /** 内部 port：副作用。生产 adapter = BrowserAuthEffects；测试 adapter = MemoryAuthEffects。 */
 export interface AuthEffects {
   assign(url: string): void;
-  navigate(screen: "mfa" | "login"): void;
+  navigate(screen: "mfa" | "login" | "verify-email"): void;
   t(key: string, fallback?: string): string;
 }
 
