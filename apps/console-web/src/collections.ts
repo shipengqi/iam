@@ -10,7 +10,7 @@ export type CollectionErrors = Partial<Record<LoadedCollection, ConsoleError>>;
 /** 全部集合的单一声明：顺序即全量加载顺序，新增成员由 Record 强制补齐文案。 */
 const COLLECTION_LABELS: Record<LoadedCollection, string> = {
   orgs: "组织", users: "用户", permissions: "权限",
-  providers: "身份来源", scimTokens: "SCIM Token", apps: "应用", audit: "审计", roles: "角色",
+  providers: "身份来源", scimTokens: "SCIM Token", apps: "应用", branding: "品牌", audit: "审计", roles: "角色",
 };
 
 /** 有加载器的全部集合；重试计划为空时表示写路径触发的全量重载。 */

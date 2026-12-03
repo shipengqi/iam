@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { EmptyState, Modal, PageHead, Panel, Status } from "./components";
 import { useConsole } from "./store";
 import { useTenantPolicy } from "./use-tenant-policy.ts";
+import { createBrandingEditor } from "./branding-editor.ts";
+import { useBranding } from "./use-branding.ts";
 import { AUDIT_HEADERS, formatInstant, inRange, type AuditRange } from "./audit-time.ts";
 
 export function AppsPage() {
@@ -58,8 +60,66 @@ export function AppsPage() {
   );
 }
 
+const brandEditor = createBrandingEditor();
+
 export function BrandingPage() {
-  return <><PageHead title="品牌" subtitle="功能暂不可用" /><Panel><div className="panel-body"><p>品牌配置功能暂不可用。</p></div></Panel></>;
+  const { origins } = useConsole();
+  const { draft, dirty, saving, publishing, error, update, save, publish, reload } = useBranding();
+  const locales = draft?.locale?.join(", ") ?? "";
+
+  return (
+    <>
+      <PageHead
+        title="品牌"
+        subtitle={draft ? `草稿 v${draft.draftVersion} · ${draft.publishedAt ? `上次发布 ${draft.publishedAt.slice(0, 10)}` : "尚未发布"}` : "加载中…"}
+        origin={origins.branding}
+        actions={<>
+          <button className="btn" onClick={reload} disabled={saving || publishing}>重新加载</button>
+          <button className="btn" onClick={() => void save()} disabled={!draft || saving || publishing || !dirty}>保存草稿</button>
+          <button className="btn primary" onClick={() => void publish()} disabled={!draft || saving || publishing || dirty}>发布</button>
+        </>}
+      />
+      {error ? <p className="policy-error" role="alert">{error}</p> : null}
+      <div className="preview-wrap">
+        <div className="preview-pane">
+          <div className="subtle" style={{ marginBottom: 12 }}>登录页预览</div>
+          <div className="login-preview">
+            <div className="login-mark" style={{ background: draft?.primaryColor || "#FFE3D6" }} />
+            <div className="login-title">{draft?.productName || "Workforce ID"}</div>
+            <div className="subtle" style={{ marginBottom: 16 }}>{draft?.organizationName || "IAM"}</div>
+            <div className="login-field">邮箱</div>
+            <div className="login-field">密码</div>
+            {draft?.login?.showRegister === false ? null : <div className="small">显示注册入口</div>}
+          </div>
+          <div className="small" style={{ marginTop: 12 }}>{draft?.copyright || "© 2026 IAM"}</div>
+        </div>
+        <Panel title="品牌字段" subtitle="字段修改先保存为草稿，发布后才会出现在托管登录页。">
+          <div className="panel-body">
+            {!draft ? <p className="small">加载中…</p> : (
+              <div className="form-grid">
+                <label><span>产品名称</span><input value={draft.productName} onChange={(event) => update({ productName: event.target.value })} /></label>
+                <label><span>组织名称</span><input value={draft.organizationName ?? ""} onChange={(event) => update({ organizationName: event.target.value })} /></label>
+                <label className="full"><span>版权文案</span><input value={draft.copyright} onChange={(event) => update({ copyright: event.target.value })} /></label>
+                <label><span>主色（#RRGGBB）</span><input value={draft.primaryColor} onChange={(event) => update({ primaryColor: event.target.value })} /></label>
+                <div className="field-row" style={{ alignItems: "end" }}>
+                  <span className="login-mark" style={{ marginBottom: 0, background: draft.primaryColor }} />
+                </div>
+                <label><span>Logo 地址</span><input value={draft.logoUrl ?? ""} placeholder="/logo.svg" onChange={(event) => update({ logoUrl: event.target.value })} /></label>
+                <label><span>Favicon 地址</span><input value={draft.faviconUrl ?? ""} placeholder="https://…/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
+                <label className="full"><span>语言（逗号分隔）</span><input value={locales} placeholder="zh-CN, en-US" onChange={(event) => update({ locale: brandEditor.parseLocales(event.target.value) })} /></label>
+                <label><span>验证码模式</span><input value={draft.login?.captcha ?? ""} onChange={(event) => update({ login: { ...draft.login, captcha: event.target.value } })} /></label>
+                <div className="full policy-flags">
+                  <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>显示注册入口</span></label>
+                  <label><input type="checkbox" checked={draft.login?.showForgotPassword !== false} onChange={(event) => update({ login: { ...draft.login, showForgotPassword: event.target.checked } })} /><span>显示忘记密码</span></label>
+                </div>
+              </div>
+            )}
+          </div>
+        </Panel>
+      </div>
+      <p className="hint">品牌草稿只影响管理端预览；只有发布后，托管登录页才会使用新配置。修改租户授权策略不在此处完成。</p>
+    </>
+  );
 }
 
 export function PoliciesPage() {

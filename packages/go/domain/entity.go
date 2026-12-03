@@ -162,13 +162,17 @@ type App struct {
 }
 
 // TenantBranding 品牌白标配置（产品名、组织名、Logo、主题色、背景、copyright）。
+// ConfigJSON/Version/PublishedAt 描述已发布版本；DraftJSON/DraftVersion 仅供管理端。
+// 不变量：草稿从不出现在公开端点，发布只会把草稿提升为已发布版本并递增 Version。
 type TenantBranding struct {
-	ID          string     `json:"id" gorm:"primaryKey;size:36"`
-	TenantID    string     `json:"tenant_id" gorm:"size:36;uniqueIndex"`
-	ConfigJSON  string     `json:"config_json" gorm:"type:jsonb"`
-	Version     int        `json:"version" gorm:"default:1"`
-	PublishedAt *time.Time `json:"published_at"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID           string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantID     string     `json:"tenant_id" gorm:"size:36;uniqueIndex"`
+	ConfigJSON   string     `json:"config_json" gorm:"type:jsonb"`
+	Version      int        `json:"version" gorm:"default:1"`
+	PublishedAt  *time.Time `json:"published_at"`
+	DraftJSON    string     `json:"draft_json" gorm:"type:jsonb"`
+	DraftVersion int        `json:"draft_version" gorm:"default:0"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 // WebAuthnCredential 是已注册的 Passkey/安全密钥。

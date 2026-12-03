@@ -60,7 +60,7 @@ export interface WriteParams {
   APP_CREATE: Omit<AppItem, "id">;
   APP_TOGGLE: { id: string; status: ClientStatus };
   APP_DELETE: { id: string };
-  BRANDING_SAVE: { patch: Partial<Branding> };
+  BRANDING_SAVE: { config: Branding };
   BRANDING_PUBLISH: Record<string, never>;
   POLICY_SAVE: { config: TenantConfig };
   AUDIT_EXPORT: Record<string, never>;

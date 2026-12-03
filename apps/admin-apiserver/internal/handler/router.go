@@ -32,6 +32,7 @@ type Router struct {
 	identityMappings identityMappingWriter
 	memberSvc        *service.MemberService
 	appSvc           *service.AppService
+	brandingSvc      *service.BrandingService
 }
 
 // identityMappingWriter 由平台 federation.BindingStore 实现；
@@ -163,6 +164,9 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"updateTenantConfig":    r.updateTenantConfig,
 		"getOwnTenantConfig":    r.getOwnTenantConfig,
 		"updateOwnTenantConfig": r.updateOwnTenantConfig,
+		"getOwnBranding":        r.getOwnBranding,
+		"saveBrandingDraft":     r.saveBrandingDraft,
+		"publishBranding":       r.publishBranding,
 		"createOrg":             r.createOrg,
 		"listOrgs":              r.listOrgs,
 		"getOrg":                r.getOrg,

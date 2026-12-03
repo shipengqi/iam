@@ -8,7 +8,7 @@ import type { ConsoleError } from "./console-error.ts";
 
 /** 一次加载真正涉及的集合。错误按集合归属，而不是全局第一个失败。 */
 export type LoadedCollection =
-  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "roles" | "apps" | "audit";
+  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "roles" | "apps" | "branding" | "audit";
 export type LoadErrors = Partial<Record<LoadedCollection, ConsoleError>>;
 
 /** 每个失败集合保留自己的错误；成功集合不携带别人的错误。 */
@@ -26,6 +26,7 @@ export function resolveLoadErrors(results: OriginLoadResults): LoadErrors {
   add("scimTokens", results.scimTokens);
   add("roles", results.roles);
   add("apps", results.apps);
+  add("branding", results.branding);
   add("audit", results.audit);
   return errors;
 }
@@ -40,6 +41,7 @@ export interface OriginLoadResults {
   permissions?: PromiseSettledResult<unknown>;
   roles?: PromiseSettledResult<unknown>;
   apps?: PromiseSettledResult<unknown>;
+  branding?: PromiseSettledResult<unknown>;
   audit?: PromiseSettledResult<unknown>;
 }
 
@@ -55,6 +57,7 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
     audit: results.audit?.status === "fulfilled" ? "live" : current.audit,
     apps: results.apps?.status === "fulfilled" ? "live" : current.apps,
+    branding: results.branding?.status === "fulfilled" ? "live" : current.branding,
   };
 }
 

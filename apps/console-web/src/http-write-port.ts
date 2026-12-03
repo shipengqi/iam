@@ -16,7 +16,7 @@ type AdminApiMethods = Pick<typeof api,
   | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
-  | "saveOwnTenantConfig"
+  | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
 >;
 
 // 参数形状必须跟 api.ts 一致；返回值对 adapter 保持未知，
@@ -123,6 +123,10 @@ export function createHttpWritePort(
           return api.deleteApp(spec.params.id);
         case "POLICY_SAVE":
           return api.saveOwnTenantConfig(spec.params.config);
+        case "BRANDING_SAVE":
+          return api.saveBranding(spec.params.config);
+        case "BRANDING_PUBLISH":
+          return api.publishBranding();
         // localOnly 意图由生成契约在 write-transaction 拦下，HTTP adapter 不再枚举它们。
       }
     },

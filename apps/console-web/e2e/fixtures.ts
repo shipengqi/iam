@@ -16,6 +16,7 @@ export interface ConsoleMockState {
   grants: Record<string, string[]>;
   analytics: Row;
   tenantConfig: Row;
+  branding: Row;
 }
 
 export interface RecordedRequest {
@@ -94,6 +95,12 @@ function seedState(): ConsoleMockState {
         require_symbol: true, check_leaked: true,
       },
       login: { captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2 },
+    },
+    branding: {
+      tenantId: "t-bootstrap", productName: "Acme Corp", organizationName: "Acme Ltd",
+      copyright: "© 2026 Acme", primaryColor: "#FFE3D6", logoUrl: "/acme.svg",
+      locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true, captcha: "" },
+      draftVersion: 4, publishedAt: "2026-11-24T00:00:00Z",
     },
   };
 }
@@ -222,6 +229,21 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
       state.tenantConfig = obj(payload);
       return state.tenantConfig;
     }
+  }
+
+  if (pathname === "/api/v1/tenants/me/branding") {
+    if (method === "GET") return state.branding;
+    if (method === "PUT") {
+      state.branding = {
+        ...state.branding, ...payload,
+        draftVersion: Number(state.branding.draftVersion ?? 0) + 1,
+      };
+      return state.branding;
+    }
+  }
+  if (method === "POST" && pathname === "/api/v1/tenants/me/branding/publish") {
+    state.branding = { ...state.branding, publishedAt: new Date().toISOString() };
+    return state.branding;
   }
 
   if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;

@@ -3,7 +3,7 @@
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
+import type { AppItem, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { toInstant } from "./audit-time.ts";
@@ -278,6 +278,24 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(config),
     });
+  },
+
+  // 品牌草稿与已发布配置由 admin API 提供；公开登录页仍读 auth-service 的 published 视图。
+  loadBranding(): Promise<Branding> {
+    return request<Branding>(path("getOwnBranding"));
+  },
+
+  saveBranding(config: Branding): Promise<Branding> {
+    // 管理端元数据不进入 wire：后端只接受 packages/ui 的品牌字段。
+    const { draftVersion: _draftVersion, publishedAt: _publishedAt, ...wire } = config;
+    return request<Branding>(path("saveBrandingDraft"), {
+      method: "PUT",
+      body: JSON.stringify(wire),
+    });
+  },
+
+  publishBranding(): Promise<Branding> {
+    return request<Branding>(path("publishBranding"), { method: "POST" });
   },
 
   async loadOverview(): Promise<OverviewMetrics> {

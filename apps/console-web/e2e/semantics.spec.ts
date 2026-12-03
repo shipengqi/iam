@@ -28,7 +28,7 @@ test("组织作用域只显示直接归属成员，切换页面后清空作用�
   await expect(page.locator(".row", { hasText: "Bob" })).toBeVisible();
 });
 
-test("卡片之间保留间距，暂不可用文案在面板内有内边距", async ({ page }) => {
+test("卡片之间保留间距，面板内表单有内边距", async ({ page }) => {
   await mockConsole(page, { fail: ["/api/v1/users"] });
   await gotoConsole(page, "#users");
 
@@ -42,6 +42,7 @@ test("卡片之间保留间距，暂不可用文案在面板内有内边距", as
   expect(metricsBox!.y - (overviewBox!.y + overviewBox!.height)).toBeGreaterThanOrEqual(10);
 
   await page.locator(".console-nav a", { hasText: "品牌" }).click();
+  // 品牌页的表单面板沿用统一 .panel-body 内边距，预览区不占用该选择器。
   const paddingLeft = await page.locator(".panel-body").evaluate((el) => getComputedStyle(el).paddingLeft);
   expect(parseInt(paddingLeft, 10)).toBeGreaterThanOrEqual(12);
 });

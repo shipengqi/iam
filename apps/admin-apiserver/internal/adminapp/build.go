@@ -94,6 +94,7 @@ func Build(infra Infra) (*App, error) {
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
 	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
+	brandingSvc := service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
 
 	adminRouter := handler.NewRouter(
 		tenantSvc, orgSvc, userSvc,
@@ -103,6 +104,7 @@ func Build(infra Infra) (*App, error) {
 		handler.WithMembers(memberSvc),
 		handler.WithApps(appSvc),
 		handler.WithAnalytics(analyticsSvc),
+		handler.WithBranding(brandingSvc),
 		handler.WithFederationConfig(idpSvc, tokenSvc),
 		handler.WithIdentityMappings(fedbinding.NewBindingStore(store)),
 	)

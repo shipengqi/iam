@@ -15,6 +15,10 @@ var Routes = []Route{
 	// 租户自助配置：只作用于当前租户，和平台级 tenants/:id 路由分开鉴权。
 	route("getOwnTenantConfig", MethodGet, "/api/v1/tenants/me/config", ScopeTenant, ""),
 	route("updateOwnTenantConfig", MethodPut, "/api/v1/tenants/me/config", ScopeTenant, "POLICY_SAVE"),
+	// 品牌草稿只对管理端可见；公开端点仍由 auth-service 的 published 视图提供。
+	route("getOwnBranding", MethodGet, "/api/v1/tenants/me/branding", ScopeTenant, ""),
+	route("saveBrandingDraft", MethodPut, "/api/v1/tenants/me/branding", ScopeTenant, "BRANDING_SAVE"),
+	route("publishBranding", MethodPost, "/api/v1/tenants/me/branding/publish", ScopeTenant, "BRANDING_PUBLISH"),
 
 	// 组织管理（租户级）
 	route("createOrg", MethodPost, "/api/v1/orgs", ScopeTenant, "ORG_CREATE"),

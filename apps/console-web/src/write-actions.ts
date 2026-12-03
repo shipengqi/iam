@@ -43,8 +43,8 @@ export interface AdminWriteActions {
   addApp: (input: Omit<AppItem, "id">) => void;
   toggleApp: (id: string) => void;
   removeApp: (id: string) => void;
-  updateBranding: (patch: Partial<Branding>) => void;
-  publishBranding: () => void;
+  updateBranding: (config: Branding) => Promise<WriteResult>;
+  publishBranding: () => Promise<WriteResult>;
   savePolicies: (config: TenantConfig) => Promise<WriteResult>;
   exportAudit: () => void;
 }
@@ -201,8 +201,8 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       run("APP_TOGGLE", { id, status });
     },
     removeApp: (id) => run("APP_DELETE", { id }),
-    updateBranding: (patch) => run("BRANDING_SAVE", { patch }),
-    publishBranding: () => run("BRANDING_PUBLISH", {}),
+    updateBranding: (config) => runAsync("BRANDING_SAVE", { config }),
+    publishBranding: () => runAsync("BRANDING_PUBLISH", {}),
     savePolicies: (config) => runAsync("POLICY_SAVE", { config }),
     exportAudit: () => run("AUDIT_EXPORT", {}),
   };

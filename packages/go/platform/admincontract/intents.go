@@ -1,7 +1,7 @@
 package admincontract
 
 // Intents is the complete declaration of console write intents, including the
-// eight local-only ones that have no server endpoint. Every live intent names a
+// six local-only ones that have no server endpoint. Every live intent names a
 // Route.ID; the generated TS INTENTS table is derived from this declaration.
 var Intents = []Intent{
 	// Live intents: the server owns the domain rules and each maps to a route.
@@ -30,6 +30,8 @@ var Intents = []Intent{
 	live("APP_TOGGLE", "updateApp", "更新应用"),
 	live("APP_DELETE", "deleteApp", "删除应用"),
 	live("POLICY_SAVE", "updateOwnTenantConfig", "保存策略"),
+	live("BRANDING_SAVE", "saveBrandingDraft", "保存品牌草稿"),
+	live("BRANDING_PUBLISH", "publishBranding", "发布品牌"),
 
 	// Local-only intents: no registered endpoint; never routed to the HTTP port.
 	local("ROLE_DATA_SCOPE", "更新数据范围"),
@@ -37,8 +39,6 @@ var Intents = []Intent{
 	local("WEBHOOK_CREATE", "添加 Webhook"),
 	local("WEBHOOK_TOGGLE", "更新 Webhook"),
 	local("WEBHOOK_DELETE", "删除 Webhook"),
-	local("BRANDING_SAVE", "保存草稿"),
-	local("BRANDING_PUBLISH", "发布品牌"),
 	local("AUDIT_EXPORT", "导出审计"),
 }
 

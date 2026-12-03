@@ -48,7 +48,13 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "addApp", intent: "APP_CREATE", invoke: (a) => a.addApp({ name: "app", callback: "https://x" } as never) },
   { name: "toggleApp", intent: "APP_TOGGLE", invoke: (a) => a.toggleApp("a1") },
   { name: "removeApp", intent: "APP_DELETE", invoke: (a) => a.removeApp("a1") },
-  { name: "updateBranding", intent: "BRANDING_SAVE", invoke: (a) => a.updateBranding({ productName: "新" }) },
+  {
+    name: "updateBranding", intent: "BRANDING_SAVE",
+    invoke: (a) => a.updateBranding({
+      tenantId: "t1", productName: "新", organizationName: "Acme", copyright: "© Acme",
+      primaryColor: "#FFE3D6", draftVersion: 0, publishedAt: "",
+    }),
+  },
   { name: "publishBranding", intent: "BRANDING_PUBLISH", invoke: (a) => a.publishBranding() },
   { name: "savePolicies", intent: "POLICY_SAVE", invoke: (a) => { void a.savePolicies(tenantConfigFixture()); } },
   { name: "exportAudit", intent: "AUDIT_EXPORT", invoke: (a) => a.exportAudit() },

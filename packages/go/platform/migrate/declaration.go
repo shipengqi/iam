@@ -146,6 +146,7 @@ func Declared() Declaration {
 					Conflict: PreserveExisting,
 				},
 			},
+			{Version: 24, Name: "000024_branding_draft"},
 		},
 		Numbering: []NumberingAlias{
 			{

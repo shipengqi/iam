@@ -17,6 +17,7 @@ function memoryPort(calls: string[], overrides: Partial<ConsoleReadPort> = {}): 
     async loadProviders() { calls.push("providers"); return snapshot.providers; },
     async loadScimTokens() { calls.push("scimTokens"); return snapshot.scimTokens; },
     async loadApps() { calls.push("apps"); return snapshot.apps; },
+    async loadBranding() { calls.push("branding"); return snapshot.branding; },
     async loadOverview() { calls.push("audit"); return {
       users: snapshot.users.length, active: 1, mfa: 1, passkey: 0,
       auditTotal: 2, auditSuccess: 1, auditFailure: 1,

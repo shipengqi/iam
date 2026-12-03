@@ -47,6 +47,8 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     updateApp: record("updateApp"),
     deleteApp: record("deleteApp"),
     saveOwnTenantConfig: record("saveOwnTenantConfig"),
+    saveBranding: record("saveBranding"),
+    publishBranding: record("publishBranding"),
   };
 }
 

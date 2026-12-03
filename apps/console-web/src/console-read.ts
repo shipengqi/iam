@@ -3,7 +3,7 @@
 
 import { auditSummaryToView, type OverviewMetrics } from "./api.ts";
 import type {
-  AppItem, ConsoleData, DataOrigins, Org, Permission, Provider, Role, RoleBinding, ScimToken, User,
+  AppItem, Branding, ConsoleData, DataOrigins, Org, Permission, Provider, Role, RoleBinding, ScimToken, User,
 } from "./data.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
 
@@ -14,6 +14,7 @@ export interface ConsoleReadPort {
   loadProviders(): Promise<Provider[]>;
   loadScimTokens(): Promise<ScimToken[]>;
   loadApps(): Promise<AppItem[]>;
+  loadBranding(): Promise<Branding>;
   loadOverview(): Promise<OverviewMetrics>;
   loadBindings(users: User[], orgs: Org[]): Promise<RoleBinding[]>;
   loadRoles(permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]>;
@@ -36,7 +37,7 @@ export interface ConsoleReadResult {
 }
 
 const BASE_COLLECTIONS: readonly LoadedCollection[] = [
-  "orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit",
+  "orgs", "users", "permissions", "providers", "scimTokens", "apps", "branding", "audit",
 ];
 
 const ROLE_DEPENDENCIES: readonly LoadedCollection[] = ["users", "orgs", "permissions"];
@@ -51,6 +52,7 @@ function readBase(port: ConsoleReadPort, collection: LoadedCollection): Promise<
     case "providers": return port.loadProviders();
     case "scimTokens": return port.loadScimTokens();
     case "apps": return port.loadApps();
+    case "branding": return port.loadBranding();
     case "audit": return port.loadOverview();
     default: throw new Error(`console-read: unsupported base collection ${collection}`);
   }
@@ -77,6 +79,7 @@ export function createConsoleReadModule(port: ConsoleReadPort) {
       if (by.providers?.status === "fulfilled") data.providers = by.providers.value as Provider[];
       if (by.scimTokens?.status === "fulfilled") data.scimTokens = by.scimTokens.value as ScimToken[];
       if (by.apps?.status === "fulfilled") data.apps = by.apps.value as AppItem[];
+      if (by.branding?.status === "fulfilled") data.branding = by.branding.value as Branding;
       data.tenant = { ...input.snapshot.tenant, key: input.tenantKey };
       if (by.audit?.status === "fulfilled") {
         const summaries = (by.audit.value as OverviewMetrics).trends.slice(-2)

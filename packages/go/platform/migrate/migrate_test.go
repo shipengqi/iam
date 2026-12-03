@@ -26,8 +26,8 @@ func TestOrderedPlanningAndNumbering(t *testing.T) {
 		count   int
 		has13   bool
 	}{
-		{Postgres, 22, false},
-		{MySQL, 23, true},
+		{Postgres, 23, false},
+		{MySQL, 24, true},
 	} {
 		steps, err := Plan(Config{Root: root, Dialect: tc.dialect})
 		if err != nil {
@@ -48,8 +48,8 @@ func TestOrderedPlanningAndNumbering(t *testing.T) {
 		if has13 != tc.has13 {
 			t.Fatalf("%s: version 13 present = %v, want %v", tc.dialect, has13, tc.has13)
 		}
-		if steps[len(steps)-1].Migration.Version != 23 {
-			t.Fatalf("%s: plan stops at %s, want 000023", tc.dialect, steps[len(steps)-1].Migration.Version)
+		if steps[len(steps)-1].Migration.Version != 24 {
+			t.Fatalf("%s: plan stops at %s, want 000024", tc.dialect, steps[len(steps)-1].Migration.Version)
 		}
 	}
 
@@ -63,7 +63,7 @@ func TestOrderedPlanningAndNumbering(t *testing.T) {
 		t.Fatalf("baseline max=16 exclude=16: len=%d err=%v", len(steps), err)
 	}
 	steps, err = Plan(Config{Root: root, Dialect: MySQL, BaselineExclude: 19})
-	if err != nil || len(steps) != 22 { // 23 mysql versions minus 000019
+	if err != nil || len(steps) != 23 { // 24 mysql versions minus 000019
 		t.Fatalf("exclude=19: len=%d err=%v", len(steps), err)
 	}
 
@@ -141,7 +141,17 @@ func mustPlan(t *testing.T, cfg Config) []Step {
 func TestBackfillConflictParity(t *testing.T) {
 	root := filepath.Join(repoRoot(t), "migrations")
 	decl := Declared()
-	recovery, ok := decl.Migrations[len(decl.Migrations)-1].Backfill()
+	// The latest migration need not be the backfill one; find the declared owner.
+	var backfillMigration *Migration
+	for i := range decl.Migrations {
+		if _, ok := decl.Migrations[i].Backfill(); ok {
+			backfillMigration = &decl.Migrations[i]
+		}
+	}
+	if backfillMigration == nil || backfillMigration.Version != 23 {
+		t.Fatalf("backfill owner = %+v, want 000023", backfillMigration)
+	}
+	recovery, ok := backfillMigration.Backfill()
 	if !ok || recovery.Backfill != AuditChainHead || recovery.Conflict != PreserveExisting {
 		t.Fatalf("000023 recovery = %+v", recovery)
 	}
