@@ -40,6 +40,8 @@ type mfaComplete struct {
 	surface    *httpsurface.Surface
 	issuerURL  string
 	now        func() time.Time
+	// completion 拥有原始证据有效性、代际裁定与显式转换；调用方不再覆盖代际。
+	completion authn.Completion
 }
 
 func newMFAComplete(auth mfaAuth, factors mfaVerifier, challenges mfachallenge.Store,
@@ -84,20 +86,52 @@ func (c *mfaComplete) AllowEnrollment(challenge mfachallenge.Challenge) error {
 	return nil
 }
 
-// Complete 按当前策略判定并交付登录结果。
-// 它先 reload 权威账号、用最新代际做决策，再固化验证事实，交付后才 Clear。
-func (c *mfaComplete) Complete(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	ticket sessionTicket, challenge mfachallenge.Challenge, token string, subject authn.Context) error {
-	user, err := c.auth.UserByID(ctx, subject.UserID)
+// loadAccount 从权威账号读取当前状态；读不到时 fail-closed，而不是把旧证据升级。
+func (c *mfaComplete) loadAccount(ctx context.Context, userID string) (*domain.User, authn.AccountState, error) {
+	user, err := c.auth.UserByID(ctx, userID)
+	if err != nil {
+		return nil, authn.AccountState{}, err
+	}
+	if user == nil {
+		return nil, authn.AccountState{}, invalidMFAChallenge()
+	}
+	return user, authn.AccountState{
+		CredentialVersion: user.CredentialVersion,
+		Active:            user.CanAuthenticate(),
+	}, nil
+}
+
+// ValidateOriginal 在因子使用之前校验证据记录的原始代际仍有效。
+// 密码重置、全局下线、账号不可用或证据代际不匹配都在这里被拒绝。
+func (c *mfaComplete) ValidateOriginal(ctx context.Context, subject authn.Context) error {
+	_, state, err := c.loadAccount(ctx, subject.UserID)
 	if err != nil {
 		return err
 	}
-	return c.completeWithUser(ctx, w, req, ticket, challenge, token, subject, user)
+	if err := c.completion.AuthorizeOriginal(subject, state); err != nil {
+		return invalidMFAChallenge()
+	}
+	return nil
+}
+
+// Complete 按当前策略判定并交付登录结果。
+// 原证据代际在交付前再次确认；只有交付成功才 Clear 事务。
+func (c *mfaComplete) Complete(ctx context.Context, w http.ResponseWriter, req *http.Request,
+	ticket sessionTicket, challenge mfachallenge.Challenge, token string, subject authn.Context) error {
+	user, state, err := c.loadAccount(ctx, subject.UserID)
+	if err != nil {
+		return err
+	}
+	return c.completeWithUser(ctx, w, req, ticket, challenge, token, subject, user, state, false)
 }
 
 func (c *mfaComplete) completeWithUser(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	ticket sessionTicket, challenge mfachallenge.Challenge, token string, subject authn.Context, user *domain.User) error {
-	subject.CredentialVersion = user.CredentialVersion
+	ticket sessionTicket, challenge mfachallenge.Challenge, token string, subject authn.Context,
+	user *domain.User, state authn.AccountState, transition bool) error {
+	subject, err := c.completion.Completed(subject, state, transition)
+	if err != nil {
+		return invalidMFAChallenge()
+	}
 	decision, err := c.auth.Decide(ctx, subject, user.MFARequired)
 	if err != nil {
 		return err
@@ -134,6 +168,10 @@ func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, w http.ResponseWrit
 	if err := c.AllowEnrollment(challenge); err != nil {
 		return err
 	}
+	// 确认也会消费因子输入：原证据必须在确认前有效。
+	if err := c.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
+		return err
+	}
 	confirmer, ok := c.factors.(mfaConfirmer)
 	if !ok {
 		return response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
@@ -144,14 +182,15 @@ func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, w http.ResponseWrit
 		}
 		return mfaError(err)
 	}
-	user, err := c.auth.UserByID(ctx, challenge.UserID)
+	// 确认成功后代际变化是本次完成内部拥有的唯一显式转换。
+	user, state, err := c.loadAccount(ctx, challenge.UserID)
 	if err != nil {
 		return err
 	}
 	subject := challenge.AuthContext().
 		Without(authn.MethodRecoveryCode).
 		Verified(authn.MethodTOTP, c.now(), false)
-	return c.completeWithUser(ctx, w, req, ticket, challenge, token, subject, user)
+	return c.completeWithUser(ctx, w, req, ticket, challenge, token, subject, user, state, true)
 }
 
 // Retry 在验证码错误时重签带已用次数的新 token；达到上限必须重新输密码。
@@ -181,6 +220,9 @@ func (c *mfaComplete) Retry(ctx context.Context, w http.ResponseWriter, challeng
 // 恢复码不能升级会话，只能进入受限恢复重新绑定。
 func (c *mfaComplete) ReissueStepUp(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	tenantID, userID string, base authn.Context, code string, extra map[string]any) error {
+	if err := c.ValidateOriginal(ctx, base); err != nil {
+		return err
+	}
 	method, err := c.factors.VerifyFactor(ctx, tenantID, userID, code)
 	if err != nil {
 		return mfaError(err)
@@ -192,12 +234,15 @@ func (c *mfaComplete) ReissueStepUp(ctx context.Context, w http.ResponseWriter, 
 		return nil
 	}
 	return c.ReissueSession(ctx, w, req, tenantID, userID,
-		base.Verified(method, c.now(), false), extra)
+		base.Verified(method, c.now(), false), extra, false)
 }
 
 // ConfirmSession 确认会话路径的待确认认证器，再用新代际重签会话。
 func (c *mfaComplete) ConfirmSession(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	tenantID, userID string, base authn.Context, code string, extra map[string]any) error {
+	if err := c.ValidateOriginal(ctx, base); err != nil {
+		return err
+	}
 	confirmer, ok := c.factors.(mfaConfirmer)
 	if !ok {
 		return response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
@@ -206,18 +251,22 @@ func (c *mfaComplete) ConfirmSession(ctx context.Context, w http.ResponseWriter,
 		return mfaError(err)
 	}
 	return c.ReissueSession(ctx, w, req, tenantID, userID,
-		base.Verified(authn.MethodTOTP, c.now(), false), extra)
+		base.Verified(authn.MethodTOTP, c.now(), false), extra, true)
 }
 
 // ReissueSession 用新的认证事实重签既有会话。
 // 它只做 Decide → Issue：不做 MarkVerified/Clear，也不触碰登录事务。
+// transition 只由 ConfirmSession 传入，表示已确认认证器带来的显式代际转换。
 func (c *mfaComplete) ReissueSession(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	tenantID, userID string, upgraded authn.Context, extra map[string]any) error {
-	user, err := c.auth.UserByID(ctx, userID)
+	tenantID, userID string, upgraded authn.Context, extra map[string]any, transition bool) error {
+	user, state, err := c.loadAccount(ctx, userID)
 	if err != nil {
 		return err
 	}
-	upgraded.CredentialVersion = user.CredentialVersion
+	upgraded, err = c.completion.Completed(upgraded, state, transition)
+	if err != nil {
+		return invalidMFAChallenge()
+	}
 	decision, err := c.auth.Decide(ctx, upgraded, user.MFARequired)
 	if err != nil {
 		return err

@@ -48,30 +48,32 @@ type MemberPage struct {
 type MemberService struct {
 	repo     repository.MemberRepository
 	resolver *datascope.Resolver
+	// read 是成员读取的唯一投影实现；入口只负责分页、路由和写入事务。
+	read *memberRead
 }
 
 func NewMemberService(repo repository.MemberRepository, resolver *datascope.Resolver) *MemberService {
-	return &MemberService{repo: repo, resolver: resolver}
+	return &MemberService{repo: repo, resolver: resolver, read: newMemberRead(repo, resolver)}
 }
 
 func (s *MemberService) List(ctx context.Context, resource, action, orgID string, offset, limit int) (*MemberPage, error) {
-	scope, err := s.resolver.ResolveContext(ctx, resource, action)
+	scopes, err := s.read.scopes(ctx, resource, action)
 	if err != nil {
-		return nil, scopeError(err)
+		return nil, err
 	}
 	page, err := NormalizePagination(offset, limit, PageMax)
 	if err != nil {
 		return nil, err
 	}
-	users, err := s.repo.ListScoped(ctx, scope, strings.TrimSpace(orgID), page.Offset, page.Limit)
+	users, err := s.repo.ListScoped(ctx, scopes.members, strings.TrimSpace(orgID), page.Offset, page.Limit)
 	if err != nil {
 		return nil, mapMemberError(err)
 	}
-	total, err := s.repo.CountScoped(ctx, scope, strings.TrimSpace(orgID))
+	total, err := s.repo.CountScoped(ctx, scopes.members, strings.TrimSpace(orgID))
 	if err != nil {
 		return nil, mapMemberError(err)
 	}
-	views, err := s.views(ctx, scope, users)
+	views, err := s.read.project(ctx, scopes, users)
 	if err != nil {
 		return nil, err
 	}
@@ -79,27 +81,27 @@ func (s *MemberService) List(ctx context.Context, resource, action, orgID string
 }
 
 func (s *MemberService) Export(ctx context.Context, resource, action, orgID string) ([]MemberView, error) {
-	scope, err := s.resolver.ResolveContext(ctx, resource, action)
+	scopes, err := s.read.scopes(ctx, resource, action)
 	if err != nil {
-		return nil, scopeError(err)
+		return nil, err
 	}
-	users, err := s.repo.ListScoped(ctx, scope, strings.TrimSpace(orgID), 0, PageMax)
+	users, err := s.repo.ListScoped(ctx, scopes.members, strings.TrimSpace(orgID), 0, PageMax)
 	if err != nil {
 		return nil, mapMemberError(err)
 	}
-	return s.views(ctx, scope, users)
+	return s.read.project(ctx, scopes, users)
 }
 
 func (s *MemberService) Get(ctx context.Context, resource, action, userID string) (*MemberView, error) {
-	scope, err := s.resolver.ResolveContext(ctx, resource, action)
+	scopes, err := s.read.scopes(ctx, resource, action)
 	if err != nil {
-		return nil, scopeError(err)
+		return nil, err
 	}
-	u, err := s.repo.GetScoped(ctx, scope, userID)
+	u, err := s.repo.GetScoped(ctx, scopes.members, userID)
 	if err != nil {
 		return nil, mapMemberError(err)
 	}
-	views, err := s.views(ctx, scope, []domain.User{*u})
+	views, err := s.read.project(ctx, scopes, []domain.User{*u})
 	if err != nil {
 		return nil, err
 	}
@@ -125,52 +127,6 @@ func (s *MemberService) SetMembershipStatus(ctx context.Context, resource, actio
 		return response.NewAPIError(response.CodeValidation, "invalid membership transition", nil)
 	}
 	return mapMemberError(err)
-}
-
-func (s *MemberService) views(ctx context.Context, scope datascope.Scope, users []domain.User) ([]MemberView, error) {
-	canReadRoles := false
-	if subject, ok := domain.UserIDFromContext(ctx); ok {
-		roleScope, err := s.resolver.Resolve(ctx, subject, "/api/v1/role-bindings", "get")
-		if err != nil {
-			return nil, scopeError(err)
-		}
-		canReadRoles = !roleScope.Empty()
-	}
-	out := make([]MemberView, 0, len(users))
-	for _, u := range users {
-		memberships, err := s.repo.MembershipsInScope(ctx, scope, u.ID)
-		if err != nil {
-			return nil, mapMemberError(err)
-		}
-		orgs := make([]MemberOrgView, 0, len(memberships))
-		primary := ""
-		for _, m := range memberships {
-			if !scope.Allows(m.OrgID) {
-				continue
-			}
-			if m.IsPrimary {
-				primary = m.OrgID
-			}
-			orgs = append(orgs, MemberOrgView{
-				OrgID: m.OrgID, Status: m.Status, Title: m.Title,
-				JoinedAt: m.CreatedAt, IsPrimary: m.IsPrimary,
-			})
-		}
-		view := MemberView{
-			ID: u.ID, Username: u.Username, DisplayName: u.DisplayName,
-			AvatarURL: u.AvatarURL, Phone: u.Phone, Email: u.Email,
-			AccountStatus: u.Status, PrimaryOrgID: primary, Memberships: orgs,
-		}
-		if canReadRoles {
-			roles, err := s.repo.RolesInScope(ctx, scope, u.ID)
-			if err != nil {
-				return nil, mapMemberError(err)
-			}
-			view.Roles = roles
-		}
-		out = append(out, view)
-	}
-	return out, nil
 }
 
 func mapMemberError(err error) error {

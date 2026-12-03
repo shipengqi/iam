@@ -18,8 +18,8 @@ type MemberRepository interface {
 	ListScoped(ctx context.Context, scope datascope.Scope, orgID string, offset, limit int) ([]domain.User, error)
 	CountScoped(ctx context.Context, scope datascope.Scope, orgID string) (int64, error)
 	GetScoped(ctx context.Context, scope datascope.Scope, userID string) (*domain.User, error)
-	MembershipsInScope(ctx context.Context, scope datascope.Scope, userID string) ([]domain.UserOrg, error)
-	RolesInScope(ctx context.Context, scope datascope.Scope, userID string) ([]string, error)
+	MembershipsForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]domain.UserOrg, error)
+	RolesForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]string, error)
 	TransitionMembership(ctx context.Context, scope datascope.Scope, membershipID, status string) error
 	AddMembership(ctx context.Context, scope datascope.Scope, userID, orgID string) error
 }
@@ -137,38 +137,63 @@ func (r *GormMemberRepository) GetScoped(ctx context.Context, scope datascope.Sc
 	return &u, nil
 }
 
-func (r *GormMemberRepository) MembershipsInScope(ctx context.Context, scope datascope.Scope, userID string) ([]domain.UserOrg, error) {
-	q, err := db.QueryTenant(ctx, r.store)
+type membershipRow struct {
+	domain.UserOrg
+	PrimaryMembershipID *string `gorm:"column:primary_membership_id"`
+}
+
+// MembershipsForUsers 用一次查询取回整页用户的可见成员关系，并在同一行里
+// 带上账号的 primary_membership_id；不再逐用户回查账号。
+func (r *GormMemberRepository) MembershipsForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]domain.UserOrg, error) {
+	out := map[string][]domain.UserOrg{}
+	if len(userIDs) == 0 || scope.Empty() {
+		return out, nil
+	}
+	spec, err := db.TenantOf(ctx, "user_orgs")
 	if err != nil {
 		return nil, err
 	}
-	var user domain.User
-	if err := q.Select("id, primary_membership_id").First(&user, "id = ?", userID).Error; err != nil {
-		if isNotFound(err) {
-			return nil, ErrNotFound
-		}
+	q, err := r.store.Query(ctx, spec)
+	if err != nil {
 		return nil, err
 	}
-	q = q.Where("user_id = ?", userID)
-	q, err = datascope.ScopePredicate(q, scope, "user_orgs.org_id", "user_orgs")
+	// The tenant predicate must be table-qualified: this query joins users,
+	// which also has a tenant_id column.
+	q = q.Model(&domain.UserOrg{}).
+		Select("user_orgs.*, users.primary_membership_id AS primary_membership_id").
+		Joins("JOIN users ON users.id = user_orgs.user_id AND users.tenant_id = user_orgs.tenant_id").
+		Where("user_orgs.user_id IN ?", userIDs)
+	q, err = datascope.ScopePredicate(q, scope, "user_orgs.org_id", "")
 	if err != nil {
 		if errors.Is(err, datascope.ErrNoRows) {
-			// A collection read has no single row to 404 on.
-			return []domain.UserOrg{}, nil
+			return out, nil
 		}
 		return nil, err
 	}
-	var out []domain.UserOrg
-	if err := q.Order("created_at, id").Find(&out).Error; err != nil {
+	var rows []membershipRow
+	if err := q.Order("user_orgs.user_id, user_orgs.created_at, user_orgs.id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	for i := range out {
-		out[i].IsPrimary = user.PrimaryMembershipID != nil && *user.PrimaryMembershipID == out[i].ID
+	for _, row := range rows {
+		entry := row.UserOrg
+		entry.IsPrimary = row.PrimaryMembershipID != nil && *row.PrimaryMembershipID == row.ID
+		out[entry.UserID] = append(out[entry.UserID], entry)
 	}
 	return out, nil
 }
 
-func (r *GormMemberRepository) RolesInScope(ctx context.Context, scope datascope.Scope, userID string) ([]string, error) {
+type roleRow struct {
+	UserID string `gorm:"column:user_id"`
+	Code   string `gorm:"column:code"`
+}
+
+// RolesForUsers 用一次查询取回整页用户在角色查询范围内的角色；调用方必须
+// 传入独立推导的 role scope，而不是成员可见范围。
+func (r *GormMemberRepository) RolesForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	if len(userIDs) == 0 || scope.Empty() {
+		return out, nil
+	}
 	spec, err := db.TenantOf(ctx, "role_bindings")
 	if err != nil {
 		return nil, err
@@ -177,30 +202,25 @@ func (r *GormMemberRepository) RolesInScope(ctx context.Context, scope datascope
 	if err != nil {
 		return nil, err
 	}
-	q = q.Model(&domain.RoleBinding{})
-	var rows []struct {
-		Code string `gorm:"column:code"`
-	}
-	q = membership.EffectiveBindings(q).
-		Select("roles.code AS code").
+	var rows []roleRow
+	q = membership.EffectiveBindings(q.Model(&domain.RoleBinding{})).
+		Select("role_bindings.user_id AS user_id, roles.code AS code").
 		Joins("JOIN roles ON roles.id = role_bindings.role_id AND roles.tenant_id = role_bindings.tenant_id").
-		Where("role_bindings.user_id = ?", userID)
-	// EffectiveBindings already constrains the active membership source; there
-	// is no second ended_at rule to add at this call site.
+		Where("role_bindings.user_id IN ?", userIDs)
+	// EffectiveBindings already constrains the active membership source.
 	q, err = datascope.ScopePredicate(q, scope, "role_bindings.org_id", "")
 	if err != nil {
 		if errors.Is(err, datascope.ErrNoRows) {
-			return []string{}, nil
+			return out, nil
 		}
 		return nil, err
 	}
-	err = q.Group("roles.code").Order("roles.code").Scan(&rows).Error
-	if err != nil {
+	if err := q.Group("role_bindings.user_id, roles.code").
+		Order("role_bindings.user_id, roles.code").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, row.Code)
+		out[row.UserID] = append(out[row.UserID], row.Code)
 	}
 	return out, nil
 }

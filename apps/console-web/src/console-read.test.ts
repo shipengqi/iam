@@ -1,0 +1,91 @@
+// 控制台读取深模块的契约：依赖顺序、部分失败、角色权限错误与定向重试。
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { IAMError } from "./console-error.ts";
+import { createConsoleReadModule, type ConsoleReadPort } from "./console-read.ts";
+import { demoData, demoOrigins } from "./data.ts";
+import { ALL_COLLECTIONS } from "./collections.ts";
+
+function memoryPort(calls: string[], overrides: Partial<ConsoleReadPort> = {}): ConsoleReadPort {
+  const snapshot = demoData();
+  return {
+    async loadOrgs() { calls.push("orgs"); return snapshot.orgs; },
+    async loadUsers() { calls.push("users"); return snapshot.users; },
+    async loadPermissions() { calls.push("permissions"); return snapshot.permissions; },
+    async loadProviders() { calls.push("providers"); return snapshot.providers; },
+    async loadScimTokens() { calls.push("scimTokens"); return snapshot.scimTokens; },
+    async loadApps() { calls.push("apps"); return snapshot.apps; },
+    async loadOverview() { calls.push("audit"); return {
+      users: snapshot.users.length, active: 1, mfa: 1, passkey: 0,
+      auditTotal: 2, auditSuccess: 1, auditFailure: 1,
+      trends: [{ date: "2026-12-02", events: 1 }, { date: "2026-12-03", events: 1 }],
+      topActions: [],
+    }; },
+    async loadBindings() { calls.push("bindings"); return snapshot.roles.flatMap((role) => role.bindings); },
+    async loadRoles() { calls.push("roles"); return snapshot.roles; },
+    ...overrides,
+  };
+}
+
+test("base reads run before the role join and every collection is published together", async () => {
+  const calls: string[] = [];
+  const result = await createConsoleReadModule(memoryPort(calls)).load({
+    plan: ALL_COLLECTIONS, snapshot: demoData(), origins: demoOrigins(), tenantKey: "t1",
+  });
+  const bindingIndex = calls.indexOf("bindings");
+  assert.ok(bindingIndex >= 0, "bindings must be loaded");
+  for (const collection of ["users", "orgs", "permissions"]) {
+    assert.ok(calls.indexOf(collection) < bindingIndex, `${collection} must be read before the role join`);
+  }
+  assert.ok(calls.indexOf("roles") > bindingIndex, "roles must be projected after bindings");
+  assert.equal(result.data.roles?.length, demoData().roles.length);
+  assert.equal(result.origins.roles, "live");
+  assert.deepEqual(result.errors, {});
+  assert.equal(result.data.tenant?.key, "t1");
+});
+
+test("a failed role-permission read is visible and never marked live", async () => {
+  const calls: string[] = [];
+  const port = memoryPort(calls, {
+    async loadRoles() {
+      calls.push("roles");
+      throw new IAMError("角色权限读取失败", "ROLE_PERMISSIONS.LOAD_FAILED");
+    },
+  });
+  const result = await createConsoleReadModule(port).load({
+    plan: ["roles"], snapshot: demoData(), origins: demoOrigins(), tenantKey: "t1",
+  });
+  assert.equal(result.errors.roles?.code, "ROLE_PERMISSIONS.LOAD_FAILED");
+  assert.equal(result.origins.roles, "demo");
+  assert.equal(result.data.roles, undefined, "previous role data must be retained");
+  assert.deepEqual(calls, ["bindings", "roles"]);
+});
+
+test("a failed role dependency does not feed stale demo data into the join", async () => {
+  const calls: string[] = [];
+  const port = memoryPort(calls, {
+    async loadUsers() { calls.push("users"); throw new IAMError("用户读取失败", "USERS.LOAD_FAILED"); },
+  });
+  const result = await createConsoleReadModule(port).load({
+    plan: ALL_COLLECTIONS, snapshot: demoData(), origins: demoOrigins(), tenantKey: "t1",
+  });
+  assert.equal(result.errors.users?.code, "USERS.LOAD_FAILED");
+  assert.ok(result.errors.roles, "roles must report its failed dependency");
+  assert.ok(!calls.includes("bindings"), "no join may run with an unproven dependency");
+  assert.equal(result.origins.roles, "demo");
+  assert.equal(result.origins.orgs, "live", "successful collections stay live");
+  assert.ok(result.data.orgs, "successful data is still published");
+});
+
+test("retrying only roles skips base reads and keeps other origins", async () => {
+  const calls: string[] = [];
+  const origins = { ...demoOrigins(), orgs: "live" as const, users: "live" as const };
+  const result = await createConsoleReadModule(memoryPort(calls)).load({
+    plan: ["roles"], snapshot: demoData(), origins, tenantKey: "t1",
+  });
+  assert.deepEqual(calls, ["bindings", "roles"]);
+  assert.equal(result.origins.orgs, "live");
+  assert.equal(result.origins.roles, "live");
+  assert.deepEqual(result.errors, {});
+});

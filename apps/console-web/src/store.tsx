@@ -8,7 +8,7 @@ import {
   applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
   type ResolvedTheme, type ThemeMode,
 } from "@iam/ui";
-import { api, auditSummaryToView, isConnected, readConnection, saveConnection } from "./api.ts";
+import { api, isConnected, readConnection, saveConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { completeLogin, isCallback, login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import { demoData, demoOrigins } from "./data.ts";
@@ -19,8 +19,8 @@ import { createLocalWritePort } from "./local-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
-import { resolveLoadErrors, resolveOrigins } from "./origins.ts";
-import type { LoadedCollection, LoadErrors, OriginLoadResults } from "./origins.ts";
+import type { LoadedCollection, LoadErrors } from "./origins.ts";
+import { createConsoleReadModule } from "./console-read.ts";
 import { toConsoleError } from "./console-error.ts";
 import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
 import {
@@ -29,7 +29,8 @@ import {
 
 const themeStore = createThemeStorage("iam_console_theme");
 
-const BASE_COLLECTIONS = ["orgs", "users", "permissions", "providers", "scimTokens", "apps", "audit"] as const;
+// 唯一的读取生命周期；React 只消费一次 load 的结果。
+const consoleRead = createConsoleReadModule(api);
 
 export interface ConsoleContextValue extends AdminWriteActions {
   data: ConsoleData;
@@ -87,6 +88,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   // local adapter 需要读取最新快照（导出 CSV 等），但 module 只装配一次。
   const dataRef = useRef(data);
   dataRef.current = data;
+  const originsRef = useRef(origins);
+  originsRef.current = origins;
 
   // 主题模式持久化 + system 模式跟随：与 pages-web 共用 @iam/ui 的解析/存储适配。
   useEffect(() => {
@@ -114,67 +117,23 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     // 重试计划只在 attempt / connected 变化时消费一次；清空目标不会重跑本 effect。
     const plan = loadPlan(retryState);
     dispatchRetry({ kind: "load" });
-    const base = BASE_COLLECTIONS.filter((collection) => plan.includes(collection));
     setLoading(true);
     setErrors((current) => {
       const next = { ...current };
       for (const collection of plan) delete next[collection];
       return next;
     });
-    const settled = Promise.allSettled(base.map((collection) => {
-      switch (collection) {
-        case "orgs": return api.loadOrgs();
-        case "users": return api.loadUsers();
-        case "permissions": return api.loadPermissions();
-        case "providers": return api.loadProviders();
-        case "scimTokens": return api.loadScimTokens();
-        case "apps": return api.loadApps();
-        case "audit": return api.loadOverview();
-      }
-    }));
-    settled
-      .then(async (results) => {
+    void consoleRead.load({
+      plan,
+      snapshot: dataRef.current,
+      origins: originsRef.current,
+      tenantKey: readConnection().tenant,
+    })
+      .then((result) => {
         if (cancelled) return;
-        const by = {} as Partial<Record<(typeof BASE_COLLECTIONS)[number], PromiseSettledResult<never>>>;
-        base.forEach((collection, index) => { by[collection] = results[index] as PromiseSettledResult<never>; });
-        const valueOf = <T,>(result: PromiseSettledResult<never> | undefined, fallback: T): T =>
-          result?.status === "fulfilled" ? (result.value as T) : fallback;
-        const snapshot = dataRef.current;
-        const liveOrgs = valueOf(by.orgs, snapshot.orgs);
-        const liveUsers = valueOf(by.users, snapshot.users);
-        const livePerms = valueOf(by.permissions, snapshot.permissions);
-        let roles: PromiseSettledResult<ConsoleData["roles"]> | undefined;
-        if (plan.includes("roles")) {
-          try {
-            const bindings = await api.loadBindings(liveUsers, liveOrgs);
-            roles = { status: "fulfilled", value: await api.loadRoles(livePerms, bindings) };
-          } catch (reason) {
-            roles = { status: "rejected", reason };
-          }
-        }
-        if (cancelled) return;
-        const overview = by.audit;
-        const auditSummaries = overview?.status === "fulfilled"
-          ? (overview.value as { trends: { date: string }[] }).trends.slice(-2)
-              .map((trend, index) => auditSummaryToView(trend, index))
-          : [];
-        setData((current) => ({
-          ...current,
-          ...(by.orgs?.status === "fulfilled" ? { orgs: by.orgs.value as ConsoleData["orgs"] } : {}),
-          ...(by.users?.status === "fulfilled" ? { users: by.users.value as ConsoleData["users"] } : {}),
-          ...(by.providers?.status === "fulfilled" ? { providers: by.providers.value as ConsoleData["providers"] } : {}),
-          ...(by.apps?.status === "fulfilled" ? { apps: by.apps.value as ConsoleData["apps"] } : {}),
-          ...(by.scimTokens?.status === "fulfilled" ? { scimTokens: by.scimTokens.value as ConsoleData["scimTokens"] } : {}),
-          ...(by.permissions?.status === "fulfilled" ? { permissions: by.permissions.value as ConsoleData["permissions"] } : {}),
-          ...(roles?.status === "fulfilled" ? { roles: roles.value } : {}),
-          tenant: { ...current.tenant, key: readConnection().tenant },
-          ...(auditSummaries.length ? { audit: [...current.audit.slice(0, 1), ...auditSummaries] } : {}),
-        }));
-        const loads: OriginLoadResults = {};
-        base.forEach((collection, index) => { (loads as unknown as Record<string, unknown>)[collection] = results[index]; });
-        if (roles) loads.roles = roles;
-        setOrigins((current) => resolveOrigins(current, loads));
-        setErrors((current) => ({ ...current, ...resolveLoadErrors(loads) }));
+        setData((current) => ({ ...current, ...result.data }));
+        setOrigins(result.origins);
+        setErrors((current) => ({ ...current, ...result.errors }));
       })
       .catch((reason) => {
         if (!cancelled) setErrors((current) => ({ ...current, audit: toConsoleError(reason, "CONSOLE_LOAD_FAILED") }));

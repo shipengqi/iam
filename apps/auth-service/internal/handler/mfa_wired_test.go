@@ -20,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -58,8 +59,9 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	router.SetMFAChallengeLogin(mfachallenge.NewMemoryStore(), issuer)
-	sess, err := sessions.Create(authn.WithContext(context.Background(),
-		authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(
+		authn.WithContext(context.Background(),
+			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

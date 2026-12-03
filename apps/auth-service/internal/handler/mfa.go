@@ -172,6 +172,11 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	complete := r.completion()
+	// 因子使用之前先确认原认证代际仍有效：旧事务不能借新的账号状态复活。
+	if err := complete.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
+		r.failComplete(w, err)
+		return
+	}
 
 	// 受限绑定事务由 ConfirmEnrollment 独占；其余事务先取得证据再交付。
 	if !challenge.Verified && challenge.PurposeOrDefault() == mfachallenge.PurposeEnroll {

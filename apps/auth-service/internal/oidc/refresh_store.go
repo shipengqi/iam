@@ -55,7 +55,7 @@ type RedisRefreshStore struct {
 	cred       onetime.Credential
 	revocation platformcred.SubjectRevocation
 	gate       credentialgate.Gate
-	commit     refreshCommitBackend
+	commit     refreshCommitState
 }
 
 // NewRefreshStore builds an isolated store whose gate only reads the supplied
@@ -184,75 +184,15 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 	return s.cred.Issue(ctx, refreshTokenKey(token), rec, ttl)
 }
 
-// Rotate 校验旧 token 并轮换。
-// 顺序：原子消费 -> 过期判定 -> C3 marker 读侧强制查询（fail-closed）-> 重放检测 -> 轮换。
+// Rotate 是 consume-first 轮换；生命周期属于 refreshOperation。
 func (s *RedisRefreshStore) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error) {
-	zero := func(e error) (string, string, string, string, string, int64, int64, error) {
-		return "", "", "", "", "", 0, 0, e
-	}
-	if s == nil || s.cred == nil {
-		return zero(response.NewAPIError(response.CodeStateUnavailable, "refresh store not configured", nil))
-	}
-	if token == "" {
-		return zero(fmt.Errorf("%w: token required", ErrRefreshInvalid))
-	}
-	key := refreshTokenKey(token)
-	var rec refreshRecord
-	if err := s.cred.Take(ctx, key, &rec).Resolve(refreshPolicy); err != nil {
-		return zero(err)
-	}
-	if rec.ExpiresAt.IsZero() || time.Now().After(rec.ExpiresAt) {
-		return zero(errRefreshTokenNotFound)
-	}
-	ctx = domain.WithCredentialVersion(ctx, rec.CredentialVersion)
-	ctx = withAuthorization(ctx, AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI})
-	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, credentialgate.Facts{
-		TenantID: rec.TenantID, UserID: rec.UserID, ClientID: rec.ClientID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
-		CredentialVersion: rec.CredentialVersion, IssuedAt: rec.IssuedAt,
-	}); err != nil {
-		return zero(refreshGateError(err))
-	}
+	return s.operation().Rotate(ctx, token)
+}
 
-	// 重放检测：used 标记意味着该 token 已被轮换过。按 ADR-0006 只终止
-	// 当前 family，绝不递增账号代际或影响其他设备；撤销不可用一律 503。
-	if rec.Revoked {
-		return zero(fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid))
-	}
-	if rec.Used {
-		if s.revocation != nil && rec.FamilyID != "" {
-			if err := s.revocation.Revoke(ctx, platformcred.Scope{
-				TenantID: rec.TenantID, UserID: rec.UserID, FamilyID: rec.FamilyID,
-				Target: platformcred.TargetFamily, Reason: platformcred.ReasonRefreshReplay,
-			}); err != nil {
-				return zero(err)
-			}
-		}
-		return zero(fmt.Errorf("%w: replay detected", ErrRefreshInvalid))
-	}
-
-	// 原 token 位置留下 used 标记：后续重放不再被当成「不存在」。
-	used := rec
-	used.Used = true
-	used.UsedAt = time.Now().UTC()
-	remaining := time.Until(rec.ExpiresAt)
-	if remaining <= 0 {
-		return zero(errRefreshTokenNotFound)
-	}
-	if err := s.cred.Issue(ctx, key, used, remaining); err != nil {
-		return zero(err)
-	}
-	newToken, err = randomToken()
-	if err != nil {
-		return zero(err)
-	}
-	// 新 token 是「撤销后重新签发」语义：issuedAt 取当前时间，
-	// 早于 marker 签发的旧 token 被读侧拒绝，撤销后新登录的 token 仍可用。
-	if err := s.Save(WithRefreshFamily(ctx, rec.FamilyID), newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID,
-		rec.PolicyVersion, time.Now().Unix(), remaining); err != nil {
-		return zero(err)
-	}
-	return newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID, rec.PolicyVersion, rec.CredentialVersion, nil
+// Commit 是 prepare-then-conditional-commit 轮换；生命周期属于 refreshOperation。
+func (s *RedisRefreshStore) Commit(ctx context.Context, token, clientID, requestID, fingerprint string,
+	prepare func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error)) (*TokenResponse, error) {
+	return s.operation().Commit(ctx, token, clientID, requestID, fingerprint, prepare)
 }
 
 // Revoke 显式撤销单个 token：标记为 Revoked 而不是 Used，避免后续重试

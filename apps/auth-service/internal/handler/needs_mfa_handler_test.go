@@ -408,8 +408,9 @@ func TestFirstLoginRestrictedEnrollment(t *testing.T) {
 // 否则 authorize 看到的仍然只是密码保证（旧行为只返回 verified:true）。
 func TestStepUpReissuesSessionWithEvidence(t *testing.T) {
 	f := newNeedsMFAFixture(t, false, true)
-	sess, err := f.sessions.Create(authn.WithContext(context.Background(),
-		authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), "t_1", "u1", time.Hour)
+	sess, err := f.sessions.Create(domain.WithCredentialVersion(
+		authn.WithContext(context.Background(),
+			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

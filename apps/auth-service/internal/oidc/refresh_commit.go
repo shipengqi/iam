@@ -14,7 +14,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -68,15 +67,56 @@ const (
 	commitRace
 )
 
-// refreshCommitBackend 把「旧 token 未消费 + 同次结果不存在 -> 一次性提交」
-// 做成后端原子的两个实现（Redis Lua / 进程内 mutex）。领域层只看到结果状态。
-type refreshCommitBackend interface {
-	Begin(ctx context.Context, key, requestID string, ttl time.Duration) (bool, string, error)
-	End(ctx context.Context, key, requestID string) error
-	Get(ctx context.Context, key string) (string, bool, error)
-	// Seed 把调用方已读取的旧记录补入进程内快照；Redis 后端已有该 key，无需写入。
-	Seed(ctx context.Context, key, value string, ttl time.Duration) error
-	Commit(ctx context.Context, oldKey, oldValue, newKey, newValue, resultKey, resultValue, inflightKey, requestID string, oldTTL, resultTTL time.Duration) (commitOutcome, error)
+// leaseOutcome 是两种存储后端必须给出的同一种原子抢占结果。
+// 同一次请求重复抢占不再伪装成「获取成功」，避免出现两条签名分支。
+type leaseOutcome int
+
+const (
+	leaseAcquired leaseOutcome = iota
+	leaseSameOperation
+	leaseDifferentOperation
+	leaseExpired
+)
+
+// refreshBinding 是一次 Refresh Operation 的不可变身份。
+// key、编码、lease 都是后端私有细节，不出现在这个结构上。
+type refreshBinding struct {
+	Token       string
+	ClientID    string
+	RequestID   string
+	Fingerprint string
+}
+
+func (b refreshBinding) digest() string { return onetime.Digest(b.Token) }
+
+func refreshResultKey(b refreshBinding) string {
+	seed := strings.Join([]string{b.ClientID, b.digest(), b.RequestID, b.Fingerprint}, "|")
+	return "iam:oidc:refresh-result:" + onetime.Digest(seed)
+}
+
+func refreshInflightKey(b refreshBinding) string {
+	return "iam:oidc:refresh-inflight:" + b.digest()
+}
+
+// refreshCommitInput 是条件提交的语义输入；后端负责编码与写入顺序。
+type refreshCommitInput struct {
+	NewToken  string
+	Used      refreshRecord
+	Next      refreshRecord
+	Result    refreshResult
+	OldTTL    time.Duration
+	ResultTTL time.Duration
+}
+
+// refreshCommitState 是 Refresh Operation 的内部 seam：
+// 原子抢占、结果回取、旧记录补写和条件提交都在实现内部完成。
+// 领域层只看到记录、状态和错误，不再接触 key、编码或 lease。
+type refreshCommitState interface {
+	Acquire(ctx context.Context, binding refreshBinding, ttl time.Duration) (leaseOutcome, error)
+	Release(ctx context.Context, binding refreshBinding) error
+	Result(ctx context.Context, binding refreshBinding) (refreshResult, bool, error)
+	Seed(ctx context.Context, binding refreshBinding, old refreshRecord, ttl time.Duration) error
+	Commit(ctx context.Context, binding refreshBinding, input refreshCommitInput) (commitOutcome, error)
 }
 
 // ---------- 进程内实现（测试/内存 store） ----------
@@ -87,9 +127,10 @@ type commitEntry struct {
 }
 
 type memoryCommitBackend struct {
-	mu     sync.Mutex
-	data   map[string]commitEntry
-	writer func(context.Context, string, string, time.Duration) error
+	mu        sync.Mutex
+	data      map[string]commitEntry
+	writer    func(context.Context, string, string, time.Duration) error
+	writeHook func(string) error // 测试注入第二次写入失败
 }
 
 func newMemoryCommitBackend() *memoryCommitBackend {
@@ -115,45 +156,79 @@ func (b *memoryCommitBackend) live(key string, now time.Time) (string, bool) {
 	return e.value, true
 }
 
-func (b *memoryCommitBackend) Begin(_ context.Context, key, requestID string, ttl time.Duration) (bool, string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if existing, ok := b.live(key, time.Now()); ok {
-		return existing == requestID, existing, nil
+func (b *memoryCommitBackend) write(ctx context.Context, key, value string, ttl time.Duration) error {
+	if b.writeHook != nil {
+		if err := b.writeHook(key); err != nil {
+			return err
+		}
 	}
-	b.data[key] = commitEntry{value: requestID, exp: time.Now().Add(ttl)}
-	return true, requestID, nil
+	if b.writer != nil {
+		return b.writer(ctx, key, value, ttl)
+	}
+	return nil
 }
 
-func (b *memoryCommitBackend) End(_ context.Context, key, requestID string) error {
+func (b *memoryCommitBackend) Acquire(_ context.Context, binding refreshBinding, ttl time.Duration) (leaseOutcome, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if existing, ok := b.live(key, time.Now()); ok && existing == requestID {
+	key := refreshInflightKey(binding)
+	now := time.Now()
+	if existing, ok := b.live(key, now); ok {
+		if existing == binding.RequestID {
+			return leaseSameOperation, nil
+		}
+		return leaseDifferentOperation, nil
+	}
+	b.data[key] = commitEntry{value: binding.RequestID, exp: now.Add(ttl)}
+	return leaseAcquired, nil
+}
+
+func (b *memoryCommitBackend) Release(_ context.Context, binding refreshBinding) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := refreshInflightKey(binding)
+	if existing, ok := b.live(key, time.Now()); ok && existing == binding.RequestID {
 		delete(b.data, key)
 	}
 	return nil
 }
 
-func (b *memoryCommitBackend) Seed(_ context.Context, key, value string, ttl time.Duration) error {
+func (b *memoryCommitBackend) Result(_ context.Context, binding refreshBinding) (refreshResult, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, ok := b.live(key, time.Now()); !ok {
-		b.data[key] = commitEntry{value: value, exp: time.Now().Add(ttl)}
+	raw, found := b.live(refreshResultKey(binding), time.Now())
+	if !found {
+		return refreshResult{}, false, nil
 	}
+	var result refreshResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return refreshResult{}, false, err
+	}
+	return result, true, nil
+}
+
+func (b *memoryCommitBackend) Seed(_ context.Context, binding refreshBinding, old refreshRecord, ttl time.Duration) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := refreshTokenKey(binding.Token)
+	if _, ok := b.live(key, time.Now()); ok {
+		return nil
+	}
+	raw, err := json.Marshal(old)
+	if err != nil {
+		return err
+	}
+	b.data[key] = commitEntry{value: string(raw), exp: time.Now().Add(ttl)}
 	return nil
 }
 
-func (b *memoryCommitBackend) Get(_ context.Context, key string) (string, bool, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	value, found := b.live(key, time.Now())
-	return value, found, nil
-}
-
-func (b *memoryCommitBackend) Commit(ctx context.Context, oldKey, oldValue, newKey, newValue, resultKey, resultValue, inflightKey, requestID string, oldTTL, resultTTL time.Duration) (commitOutcome, error) {
+func (b *memoryCommitBackend) Commit(ctx context.Context, binding refreshBinding, input refreshCommitInput) (commitOutcome, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
+	oldKey := refreshTokenKey(binding.Token)
+	newKey := refreshTokenKey(input.NewToken)
+	resultKey := refreshResultKey(binding)
 	raw, found := b.live(oldKey, now)
 	if !found {
 		return commitNotFound, nil
@@ -168,24 +243,39 @@ func (b *memoryCommitBackend) Commit(ctx context.Context, oldKey, oldValue, newK
 	if _, exists := b.live(resultKey, now); exists {
 		return commitRace, nil
 	}
-	if b.writer != nil {
-		if err := b.writer(ctx, oldKey, oldValue, oldTTL); err != nil {
-			return commitConflict, err
-		}
-		if err := b.writer(ctx, newKey, newValue, oldTTL); err != nil {
-			return commitConflict, err
-		}
+	usedBytes, err := json.Marshal(input.Used)
+	if err != nil {
+		return commitConflict, err
 	}
-	b.data[oldKey] = commitEntry{value: oldValue, exp: now.Add(oldTTL)}
-	b.data[newKey] = commitEntry{value: newValue, exp: now.Add(oldTTL)}
-	b.data[resultKey] = commitEntry{value: resultValue, exp: now.Add(resultTTL)}
-	if existing, ok := b.live(inflightKey, now); ok && existing == requestID {
-		delete(b.data, inflightKey)
+	nextBytes, err := json.Marshal(input.Next)
+	if err != nil {
+		return commitConflict, err
+	}
+	resultBytes, err := json.Marshal(input.Result)
+	if err != nil {
+		return commitConflict, err
+	}
+	// 两次写入在 writer 上不是原子的：第二次失败时恢复旧记录，
+	// 使调用方看到的是「没有发生提交」，而不是半个轮换。
+	if err := b.write(ctx, oldKey, string(usedBytes), input.OldTTL); err != nil {
+		return commitConflict, err
+	}
+	if err := b.write(ctx, newKey, string(nextBytes), input.OldTTL); err != nil {
+		if restoreErr := b.write(ctx, oldKey, raw, input.OldTTL); restoreErr != nil {
+			return commitConflict, fmt.Errorf("%w (rollback failed: %v)", err, restoreErr)
+		}
+		return commitConflict, err
+	}
+	b.data[oldKey] = commitEntry{value: string(usedBytes), exp: now.Add(input.OldTTL)}
+	b.data[newKey] = commitEntry{value: string(nextBytes), exp: now.Add(input.OldTTL)}
+	b.data[resultKey] = commitEntry{value: string(resultBytes), exp: now.Add(input.ResultTTL)}
+	if existing, ok := b.live(refreshInflightKey(binding), now); ok && existing == binding.RequestID {
+		delete(b.data, refreshInflightKey(binding))
 	}
 	return commitOK, nil
 }
 
-var _ refreshCommitBackend = (*memoryCommitBackend)(nil)
+var _ refreshCommitState = (*memoryCommitBackend)(nil)
 
 // ---------- Redis 实现（生产，多副本共享） ----------
 
@@ -195,50 +285,85 @@ func NewRedisCommitBackend(rdb *redis.Client) *redisCommitBackend {
 	return &redisCommitBackend{rdb: rdb}
 }
 
-func (b *redisCommitBackend) Begin(ctx context.Context, key, requestID string, ttl time.Duration) (bool, string, error) {
+func (b *redisCommitBackend) unavailable() error {
 	if b == nil || b.rdb == nil {
-		return false, "", ErrRevocationUnavailable
+		return ErrRevocationUnavailable
 	}
-	ok, err := b.rdb.SetNX(ctx, key, requestID, ttl).Result()
+	return nil
+}
+
+func (b *redisCommitBackend) Acquire(ctx context.Context, binding refreshBinding, ttl time.Duration) (leaseOutcome, error) {
+	if err := b.unavailable(); err != nil {
+		return leaseDifferentOperation, err
+	}
+	key := refreshInflightKey(binding)
+	ok, err := b.rdb.SetNX(ctx, key, binding.RequestID, ttl).Result()
 	if err != nil {
-		return false, "", err
+		return leaseDifferentOperation, err
 	}
 	if ok {
-		return true, requestID, nil
+		return leaseAcquired, nil
 	}
 	existing, err := b.rdb.Get(ctx, key).Result()
 	if errors.Is(err, redis.Nil) {
-		return false, "", nil // 刚过期，调用方重试即可
+		return leaseExpired, nil // 刚过期，调用方重试即可
 	}
-	return false, existing, err
+	if err != nil {
+		return leaseDifferentOperation, err
+	}
+	if existing == binding.RequestID {
+		return leaseSameOperation, nil
+	}
+	return leaseDifferentOperation, nil
 }
 
-func (b *redisCommitBackend) End(ctx context.Context, key, requestID string) error {
-	if b == nil || b.rdb == nil {
-		return ErrRevocationUnavailable
+func (b *redisCommitBackend) Release(ctx context.Context, binding refreshBinding) error {
+	if err := b.unavailable(); err != nil {
+		return err
 	}
 	// 只删除属于本请求的 inflight，避免清掉另一个请求的并发标记。
 	return b.rdb.Eval(ctx, `
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
-return 0`, []string{key}, requestID).Err()
+return 0`, []string{refreshInflightKey(binding)}, binding.RequestID).Err()
 }
 
-func (b *redisCommitBackend) Seed(context.Context, string, string, time.Duration) error { return nil }
-
-func (b *redisCommitBackend) Get(ctx context.Context, key string) (string, bool, error) {
-	if b == nil || b.rdb == nil {
-		return "", false, ErrRevocationUnavailable
+func (b *redisCommitBackend) Result(ctx context.Context, binding refreshBinding) (refreshResult, bool, error) {
+	if err := b.unavailable(); err != nil {
+		return refreshResult{}, false, err
 	}
-	raw, err := b.rdb.Get(ctx, key).Result()
+	raw, err := b.rdb.Get(ctx, refreshResultKey(binding)).Result()
 	if errors.Is(err, redis.Nil) {
-		return "", false, nil
+		return refreshResult{}, false, nil
 	}
-	return raw, err == nil, err
+	if err != nil {
+		return refreshResult{}, false, err
+	}
+	var result refreshResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return refreshResult{}, false, err
+	}
+	return result, true, nil
 }
 
-func (b *redisCommitBackend) Commit(ctx context.Context, oldKey, oldValue, newKey, newValue, resultKey, resultValue, inflightKey, requestID string, oldTTL, resultTTL time.Duration) (commitOutcome, error) {
-	if b == nil || b.rdb == nil {
-		return commitConflict, ErrRevocationUnavailable
+func (b *redisCommitBackend) Seed(context.Context, refreshBinding, refreshRecord, time.Duration) error {
+	return nil // Redis 后端已有该 key，无需写入快照
+}
+
+func (b *redisCommitBackend) Commit(ctx context.Context, binding refreshBinding, input refreshCommitInput) (commitOutcome, error) {
+	if err := b.unavailable(); err != nil {
+		return commitConflict, err
+	}
+	usedBytes, err := json.Marshal(input.Used)
+	if err != nil {
+		return commitConflict, err
+	}
+	nextBytes, err := json.Marshal(input.Next)
+	if err != nil {
+		return commitConflict, err
+	}
+	resultBytes, err := json.Marshal(input.Result)
+	if err != nil {
+		return commitConflict, err
 	}
 	// 0=提交成功 1=旧 token 不存在 2=已消费 3=并发 4=同次结果已存在 5=数据损坏
 	outcome, err := b.rdb.Eval(ctx, `
@@ -253,9 +378,9 @@ redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
 redis.call('SET', KEYS[3], ARGV[5], 'PX', ARGV[6])
 if redis.call('GET', KEYS[4]) == ARGV[7] then redis.call('DEL', KEYS[4]) end
 return 0`,
-		[]string{oldKey, newKey, resultKey, inflightKey},
-		oldValue, oldTTL.Milliseconds(), newValue, oldTTL.Milliseconds(),
-		resultValue, resultTTL.Milliseconds(), requestID).Int64()
+		[]string{refreshTokenKey(binding.Token), refreshTokenKey(input.NewToken), refreshResultKey(binding), refreshInflightKey(binding)},
+		string(usedBytes), input.OldTTL.Milliseconds(), string(nextBytes), input.OldTTL.Milliseconds(),
+		string(resultBytes), input.ResultTTL.Milliseconds(), binding.RequestID).Int64()
 	if err != nil {
 		return commitConflict, err
 	}
@@ -275,18 +400,7 @@ return 0`,
 	}
 }
 
-var _ refreshCommitBackend = (*redisCommitBackend)(nil)
-
-// ---------- 领域层提交编排 ----------
-
-func refreshResultKey(clientID, oldTokenDigest, requestID, fingerprint string) string {
-	seed := strings.Join([]string{clientID, oldTokenDigest, requestID, fingerprint}, "|")
-	return "iam:oidc:refresh-result:" + onetime.Digest(seed)
-}
-
-func refreshInflightKey(oldTokenDigest string) string {
-	return "iam:oidc:refresh-inflight:" + oldTokenDigest
-}
+var _ refreshCommitState = (*redisCommitBackend)(nil)
 
 // RefreshFingerprint 把同一次 Token 请求的参数规范化为稳定指纹。
 // request_id 本身不参与指纹，其余参数（含 refresh_token）缺一不可；
@@ -310,244 +424,13 @@ func RefreshFingerprint(values url.Values) string {
 }
 
 // SetCommitBackend 注入提交后端；生产必须由 main 注入 Redis 实现。
-func (s *RedisRefreshStore) SetCommitBackend(b refreshCommitBackend) { s.commit = b }
+func (s *RedisRefreshStore) SetCommitBackend(b refreshCommitState) { s.commit = b }
 
 func refreshGateFacts(facts RefreshFacts) credentialgate.Facts {
 	return credentialgate.Facts{
 		TenantID: facts.TenantID, UserID: facts.UserID, ClientID: facts.ClientID,
 		SessionID: facts.SessionID, FamilyID: facts.FamilyID,
 		CredentialVersion: facts.CredentialVersion, IssuedAt: facts.Auth.AuthTime.Unix(),
-	}
-}
-
-func (s *RedisRefreshStore) revalidateResult(ctx context.Context, result refreshResult) error {
-	if err := s.gate.Check(ctx, credentialgate.OperationRevalidate, refreshGateFacts(result.Facts)); err != nil {
-		return refreshGateError(err)
-	}
-	// 已提交的结果若已被后继轮换消费，不能把历史凭据重新交付。
-	newRec, err := s.inspectRecord(ctx, result.NewToken)
-	if err != nil {
-		if errors.Is(err, errRefreshTokenNotFound) {
-			return ErrRefreshSuperseded
-		}
-		return err
-	}
-	if newRec.Used || newRec.Revoked || newRec.FamilyID != result.Facts.FamilyID {
-		return ErrRefreshSuperseded
-	}
-	return nil
-}
-
-func remainingExpiresIn(responseValue *TokenResponse, at time.Time) *TokenResponse {
-	if responseValue == nil {
-		return nil
-	}
-	copyValue := *responseValue
-	left := int(time.Until(at).Seconds())
-	if left < 0 {
-		left = 0
-	}
-	copyValue.ExpiresIn = left
-	return &copyValue
-}
-
-// Commit 实现「先准备、后条件提交、可回取」的刷新状态机。
-// token 始终是必填的当前 Refresh Token；requestID/fingerprint 为空时退化为
-// 普通一次性轮换，不承诺同次结果回取。
-func (s *RedisRefreshStore) Commit(ctx context.Context, token, clientID, requestID, fingerprint string,
-	prepare func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error)) (*TokenResponse, error) {
-
-	fail := func(err error) (*TokenResponse, error) { return nil, err }
-	if s == nil || s.cred == nil || token == "" {
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh store not configured", nil))
-	}
-	if prepare == nil {
-		return fail(errors.New("oidc: refresh prepare callback required"))
-	}
-	if s.commit == nil {
-		s.commit = newMemoryCommitBackend()
-	}
-	if requestID == "" {
-		generated, err := randomToken()
-		if err != nil {
-			return fail(err)
-		}
-		requestID = generated
-	}
-	oldDigest := onetime.Digest(token)
-	resultKey := refreshResultKey(clientID, oldDigest, requestID, fingerprint)
-	inflightKey := refreshInflightKey(oldDigest)
-
-	// 已提交但响应丢失：同 ID + 同参数在窗口内回取同一组凭据。
-	if raw, found, err := s.commit.Get(ctx, resultKey); err != nil {
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh result state unavailable", nil))
-	} else if found {
-		var result refreshResult
-		if err := json.Unmarshal([]byte(raw), &result); err != nil {
-			return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh result corrupt", nil))
-		}
-		if result.RequestID != requestID || result.Fingerprint != fingerprint || result.OldTokenDigest != oldDigest {
-			return fail(ProtocolError("invalid_grant", "refresh request binding mismatch"))
-		}
-		if time.Now().After(result.CommittedAt.Add(ResultRecoveryWindow)) {
-			return fail(ErrRefreshResultExpired)
-		}
-		if err := s.revalidateResult(ctx, result); err != nil {
-			return fail(err)
-		}
-		return remainingExpiresIn(result.Prepared.Response, result.Prepared.AccessExpiresAt), nil
-	}
-
-	rec, err := s.inspectRecord(ctx, token)
-	if err != nil {
-		return fail(err)
-	}
-	if rec.ExpiresAt.IsZero() || time.Now().After(rec.ExpiresAt) {
-		return fail(errRefreshTokenNotFound)
-	}
-	if rec.Revoked {
-		return fail(fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid))
-	}
-	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, credentialgate.Facts{
-		TenantID: rec.TenantID, UserID: rec.UserID, ClientID: rec.ClientID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
-		CredentialVersion: rec.CredentialVersion, IssuedAt: rec.IssuedAt,
-	}); err != nil {
-		return fail(refreshGateError(err))
-	}
-	if rec.Used {
-		if rec.RequestID == requestID && rec.Fingerprint == fingerprint && requestID != "" {
-			if _, found, _ := s.commit.Get(ctx, resultKey); found {
-				// 极端竞态：结果刚写入后旧记录被看到，直接按回取处理。
-				return s.Commit(ctx, token, clientID, requestID, fingerprint, prepare)
-			}
-			return fail(ErrRefreshResultExpired)
-		}
-		if s.revocation != nil && rec.FamilyID != "" {
-			revokeErr := s.revocation.Revoke(ctx, ScopeForFamilyReplay(rec.TenantID, rec.UserID, rec.FamilyID))
-			if revokeErr != nil {
-				return fail(revokeErr)
-			}
-		}
-		return fail(fmt.Errorf("%w: replay detected", ErrRefreshInvalid))
-	}
-
-	acquired, existing, err := s.commit.Begin(ctx, inflightKey, requestID, ResultRecoveryWindow)
-	if err != nil {
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh commit state unavailable", nil))
-	}
-	if !acquired {
-		if existing == requestID {
-			// 同一次请求并发到达且尚无结果：让后到者短暂重试提交状态。
-			if raw, found, _ := s.commit.Get(ctx, resultKey); found {
-				var result refreshResult
-				if json.Unmarshal([]byte(raw), &result) == nil && result.RequestID == requestID && result.Fingerprint == fingerprint {
-					if err := s.revalidateResult(ctx, result); err != nil {
-						return fail(err)
-					}
-					return remainingExpiresIn(result.Prepared.Response, result.Prepared.AccessExpiresAt), nil
-				}
-			}
-		}
-		return fail(ErrRefreshConflict)
-	}
-
-	// 准备阶段：生成候选凭据并签名；任何失败都不消费旧 token。
-	newToken, err := randomToken()
-	if err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(err)
-	}
-	facts := RefreshFacts{
-		UserID: rec.UserID, TenantID: rec.TenantID, ClientID: rec.ClientID,
-		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
-		PolicyVersion: rec.PolicyVersion, CredentialVersion: rec.CredentialVersion,
-		Auth: AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI,
-			Methods: rec.Methods, AuthTime: rec.AuthTime},
-	}
-	prepared, accessExpiry, err := prepare(newToken, facts)
-	if err != nil || prepared == nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		if err != nil {
-			return fail(err)
-		}
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh token preparation failed", nil))
-	}
-
-	remaining := time.Until(rec.ExpiresAt)
-	if remaining <= 0 {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(errRefreshTokenNotFound)
-	}
-	originalBytes, err := json.Marshal(rec)
-	if err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(err)
-	}
-	used := rec
-	used.Used = true
-	used.UsedAt = time.Now().UTC()
-	used.RequestID = requestID
-	used.Fingerprint = fingerprint
-	usedBytes, err := json.Marshal(used)
-	if err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(err)
-	}
-	next := rec
-	next.Used = false
-	next.Revoked = false
-	next.RequestID = ""
-	next.Fingerprint = ""
-	next.IssuedAt = time.Now().Unix()
-	next.ExpiresAt = rec.ExpiresAt
-	nextBytes, err := json.Marshal(next)
-	if err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(err)
-	}
-	result := refreshResult{
-		RequestID: requestID, Fingerprint: fingerprint, OldTokenDigest: oldDigest,
-		NewToken: newToken, Facts: facts,
-		Prepared:    preparedRefresh{Response: prepared, AccessExpiresAt: accessExpiry},
-		CommittedAt: time.Now().UTC(),
-	}
-	resultBytes, err := json.Marshal(result)
-	if err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(err)
-	}
-
-	if err := s.commit.Seed(ctx, refreshTokenKey(token), string(originalBytes), remaining); err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh commit state unavailable", nil))
-	}
-	outcome, err := s.commit.Commit(ctx, refreshTokenKey(token), string(usedBytes),
-		refreshTokenKey(newToken), string(nextBytes), resultKey, string(resultBytes),
-		inflightKey, requestID, remaining, ResultRecoveryWindow)
-	if err != nil {
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh commit failed", nil))
-	}
-	switch outcome {
-	case commitOK:
-		return remainingExpiresIn(prepared, accessExpiry), nil
-	case commitRace:
-		// 同一请求已被另一副本提交：回到开头回取，不再次轮换。
-		return s.Commit(ctx, token, clientID, requestID, fingerprint, prepare)
-	case commitNotFound, commitReplay, commitConflict:
-		_ = s.commit.End(ctx, inflightKey, requestID)
-		if outcome == commitReplay && rec.FamilyID != "" && s.revocation != nil {
-			if revokeErr := s.revocation.Revoke(ctx, ScopeForFamilyReplay(rec.TenantID, rec.UserID, rec.FamilyID)); revokeErr != nil {
-				return fail(revokeErr)
-			}
-		}
-		if outcome == commitConflict {
-			return fail(ErrRefreshConflict)
-		}
-		return fail(fmt.Errorf("%w: replay detected", ErrRefreshInvalid))
-	default:
-		return fail(response.NewAPIError(response.CodeStateUnavailable, "refresh commit unavailable", nil))
 	}
 }
 

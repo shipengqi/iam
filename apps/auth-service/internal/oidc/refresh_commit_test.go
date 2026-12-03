@@ -2,7 +2,6 @@ package oidc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -102,13 +101,47 @@ func TestC3RecoveryRechecksCurrentValidity(t *testing.T) {
 	}
 }
 
+// scriptedCommitState 只在测试里改写 seam 的原子结果，不触碰后端私有状态；
+// 所有断言仍通过 Refresh Operation 的公开结果完成。
+type scriptedCommitState struct {
+	refreshCommitState
+	lease            *leaseOutcome
+	result           *refreshResult
+	commitErr        error
+	commitWriteFirst bool
+}
+
+func (s *scriptedCommitState) Acquire(ctx context.Context, binding refreshBinding, ttl time.Duration) (leaseOutcome, error) {
+	if s.lease != nil {
+		return *s.lease, nil
+	}
+	return s.refreshCommitState.Acquire(ctx, binding, ttl)
+}
+
+func (s *scriptedCommitState) Result(ctx context.Context, binding refreshBinding) (refreshResult, bool, error) {
+	if s.result != nil {
+		return *s.result, true, nil
+	}
+	return s.refreshCommitState.Result(ctx, binding)
+}
+
+func (s *scriptedCommitState) Commit(ctx context.Context, binding refreshBinding, input refreshCommitInput) (commitOutcome, error) {
+	if s.commitWriteFirst {
+		if _, err := s.refreshCommitState.Commit(ctx, binding, input); err != nil {
+			return commitConflict, err
+		}
+	}
+	if s.commitErr != nil {
+		return commitConflict, s.commitErr
+	}
+	return s.refreshCommitState.Commit(ctx, binding, input)
+}
+
 func TestC3DifferentRequestConcurrentIsConflict(t *testing.T) {
 	ctx := context.Background()
 	store, token, _ := commitTestStore(t)
-	oldDigest := onetime.Digest(token)
-	if _, _, err := store.commit.Begin(ctx, refreshInflightKey(oldDigest), "other-request", ResultRecoveryWindow); err != nil {
-		t.Fatal(err)
-	}
+	other := leaseDifferentOperation
+	store.SetCommitBackend(&scriptedCommitState{refreshCommitState: store.commit, lease: &other})
 	calls := 0
 	_, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if !errors.Is(err, ErrRefreshConflict) {
@@ -122,32 +155,18 @@ func TestC3DifferentRequestConcurrentIsConflict(t *testing.T) {
 func TestC3ResultWindowExpiryIsExplicit(t *testing.T) {
 	ctx := context.Background()
 	store, token, _ := commitTestStore(t)
+	stale := refreshResult{
+		RequestID: "req-1", Fingerprint: "fp-1", OldTokenDigest: onetime.Digest(token),
+		CommittedAt: time.Now().Add(-ResultRecoveryWindow - time.Second),
+	}
+	store.SetCommitBackend(&scriptedCommitState{refreshCommitState: store.commit, result: &stale})
 	calls := 0
-	if _, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls)); err != nil {
-		t.Fatal(err)
-	}
-	resultKey := refreshResultKey("app1", onetime.Digest(token), "req-1", "fp-1")
-	backend := store.commit.(*memoryCommitBackend)
-	entry, found := backend.live(resultKey, time.Now())
-	if !found {
-		t.Fatal("committed result missing")
-	}
-	var result refreshResult
-	if err := json.Unmarshal([]byte(entry), &result); err != nil {
-		t.Fatal(err)
-	}
-	result.CommittedAt = time.Now().Add(-ResultRecoveryWindow - time.Second)
-	stale, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend.mu.Lock()
-	backend.data[resultKey] = commitEntry{value: string(stale), exp: time.Now().Add(time.Minute)}
-	backend.mu.Unlock()
-
-	_, err = store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
+	_, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if !errors.Is(err, ErrRefreshResultExpired) {
 		t.Fatalf("expired result must be explicit, got %v", err)
+	}
+	if calls != 0 {
+		t.Fatal("expired result must not trigger another rotation")
 	}
 }
 

@@ -1,0 +1,105 @@
+package handler
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+)
+
+func loginSubject(generation int64) authn.Context {
+	return authn.NewContext("t_1", "u1", generation, time.Now().UTC(), authn.MethodPassword).
+		Verified(authn.MethodTOTP, time.Now().UTC(), false)
+}
+
+func sessionWasCreated(f *completionFixture) bool {
+	_, err := f.sessions.Get(context.Background(), "t_1", "sess_1")
+	return err == nil
+}
+
+// 密码重置/全局下线在挑战签发后推进代际：旧证据必须被拒绝，不能创建会话。
+func TestMFACompletionRejectsStaleEvidence(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeLogin)
+	f.auth.user.CredentialVersion = 2
+	err := f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, loginSubject(1))
+	if err != nil {
+		response.Fail(f.writer, err)
+	}
+	if f.writer.Code != http.StatusUnauthorized || sessionWasCreated(f) {
+		t.Fatalf("stale evidence status=%d session=%v body=%s", f.writer.Code, sessionWasCreated(f), f.writer.Body.String())
+	}
+	if f.auth.decideCalls != 0 || len(*f.steps) != 0 {
+		t.Fatalf("stale evidence must not reach policy or delivery: decide=%d steps=%v", f.auth.decideCalls, *f.steps)
+	}
+}
+
+// 因子验证期间发生代际变化：交付前再次确认，不能把新代际搬到旧证据上。
+func TestMFACompletionRejectsGenerationChangedDuringFactorUse(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeLogin)
+	subject := loginSubject(1)
+	if err := f.complete.ValidateOriginal(context.Background(), subject); err != nil {
+		t.Fatalf("original evidence must be valid before factor use: %v", err)
+	}
+	f.factors.onVerify = func() { f.auth.user.CredentialVersion = 2 }
+	evidence, decision, err := f.complete.Evidence(context.Background(), c, "123456")
+	if err != nil || !decision.Complete() {
+		t.Fatalf("evidence = %+v %+v %v", evidence, decision, err)
+	}
+	err = f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, evidence)
+	if err != nil {
+		response.Fail(f.writer, err)
+	}
+	if f.writer.Code != http.StatusUnauthorized || sessionWasCreated(f) {
+		t.Fatalf("changed generation status=%d session=%v", f.writer.Code, sessionWasCreated(f))
+	}
+}
+
+func TestMFACompletionUnavailableAccountFailsClosed(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeLogin)
+	f.auth.userErr = response.NewAPIError(response.CodeStateUnavailable, "account state unknown", nil)
+	err := f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, loginSubject(1))
+	if err != nil {
+		response.Fail(f.writer, err)
+	}
+	if f.writer.Code != http.StatusServiceUnavailable || sessionWasCreated(f) {
+		t.Fatalf("unavailable account status=%d session=%v", f.writer.Code, sessionWasCreated(f))
+	}
+}
+
+// 已确认认证器绑定是唯一允许的代际转换；它必须在完成模块内部生效。
+func TestMFAEnrollmentConfirmationOwnsGenerationTransition(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeEnroll)
+	f.factors.onConfirm = func() { f.auth.user.CredentialVersion = 2 }
+	err := f.complete.ConfirmEnrollment(context.Background(), f.writer, f.request, f.ticket, c, token, "123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.writer.Code != http.StatusOK || !sessionWasCreated(f) {
+		t.Fatalf("confirmed enrollment status=%d session=%v body=%s", f.writer.Code, sessionWasCreated(f), f.writer.Body.String())
+	}
+	if len(f.auth.decided) != 1 || f.auth.decided[0].CredentialVersion != 2 {
+		t.Fatalf("confirmed enrollment must decide with the new generation: %+v", f.auth.decided)
+	}
+}
+
+func TestMFAOrdinaryCompletionKeepsOriginalGeneration(t *testing.T) {
+	f := newCompletionFixture(t)
+	c, token := f.challenge(t, mfachallenge.PurposeLogin)
+	f.auth.user.CredentialVersion = 3
+	subject := authn.NewContext("t_1", "u1", 3, time.Now().UTC(), authn.MethodPassword).
+		Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	if err := f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, subject); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.auth.decided) != 1 || f.auth.decided[0].CredentialVersion != 3 {
+		t.Fatalf("original generation lost: %+v", f.auth.decided)
+	}
+}

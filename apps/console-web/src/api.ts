@@ -276,16 +276,13 @@ export const api = {
     });
     const codeByID = new Map(permissions.map((p) => [p.id, p.code]));
     // 每个角色的权限点来自 GET /roles/:id/permissions（返回 permission_id）。
+    // 读取失败必须向上抛，让加载模块把它归属到 roles 集合并保留上一次数据；
+    // 这里吞掉会同时产生「live」来源和空权限的假完成状态。
     await Promise.all(roles.map(async (role) => {
-      try {
-        const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: role.id }));
-        role.permissions = (rp.items || [])
-          .map((item) => codeByID.get(text(item.permission_id)))
-          .filter((code): code is string => !!code);
-      } catch {
-        // 单个角色的权限加载失败不阻断列表；保留空权限，由 error 状态提示。
-        role.permissions = [];
-      }
+      const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: role.id }));
+      role.permissions = (rp.items || [])
+        .map((item) => codeByID.get(text(item.permission_id)))
+        .filter((code): code is string => !!code);
     }));
     return roles;
   },

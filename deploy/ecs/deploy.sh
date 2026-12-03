@@ -301,6 +301,10 @@ if [ "$PARTIAL" = "1" ]; then
   echo "partial build: ${TARGET_SERVICES[*]}"
   docker compose -f "$COMPOSE_FILE" build "${TARGET_SERVICES[@]}"
   docker compose -f "$COMPOSE_FILE" up -d --wait --no-deps "${TARGET_SERVICES[@]}"
+  # 重建会改变容器 IP；代理在启动时解析 upstream DNS，不重载会继续指向旧 IP。
+  if [ -n "$(docker compose -f "$COMPOSE_FILE" ps -q proxy)" ]; then
+    docker compose -f "$COMPOSE_FILE" exec -T proxy nginx -s reload >/dev/null
+  fi
   docker compose -f "$COMPOSE_FILE" ps "${TARGET_SERVICES[@]}"
 else
   docker compose -f "$COMPOSE_FILE" build

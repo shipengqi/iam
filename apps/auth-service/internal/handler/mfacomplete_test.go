@@ -22,18 +22,24 @@ import (
 
 type completionAuth struct {
 	user        *domain.User
+	userErr     error
 	decision    authn.Decision
 	userCalls   int
 	decideCalls int
+	decided     []authn.Context
 }
 
 func (a *completionAuth) UserByID(context.Context, string) (*domain.User, error) {
 	a.userCalls++
+	if a.userErr != nil {
+		return nil, a.userErr
+	}
 	return a.user, nil
 }
 
-func (a *completionAuth) Decide(context.Context, authn.Context, bool) (authn.Decision, error) {
+func (a *completionAuth) Decide(_ context.Context, subject authn.Context, _ bool) (authn.Decision, error) {
 	a.decideCalls++
+	a.decided = append(a.decided, subject)
 	return a.decision, nil
 }
 
@@ -41,6 +47,8 @@ type completionFactors struct {
 	method       string
 	verifyErr    error
 	confirmErr   error
+	onVerify     func()
+	onConfirm    func()
 	verifyCalls  int
 	confirmCalls int
 }
@@ -48,6 +56,9 @@ type completionFactors struct {
 func (f *completionFactors) Verify(context.Context, string, string, string) error { return nil }
 func (f *completionFactors) VerifyFactor(context.Context, string, string, string) (string, error) {
 	f.verifyCalls++
+	if f.onVerify != nil {
+		f.onVerify()
+	}
 	return f.method, f.verifyErr
 }
 func (f *completionFactors) Enroll(context.Context, string, string, string) (*mfa.Enrollment, error) {
@@ -55,6 +66,9 @@ func (f *completionFactors) Enroll(context.Context, string, string, string) (*mf
 }
 func (f *completionFactors) Confirm(context.Context, string, string, string) error {
 	f.confirmCalls++
+	if f.onConfirm != nil {
+		f.onConfirm()
+	}
 	return f.confirmErr
 }
 
@@ -90,6 +104,7 @@ type completionFixture struct {
 	factors    *completionFactors
 	challenges mfachallenge.Store
 	issuer     *sessionissue.Issuer
+	sessions   *sso.MemoryStore
 	ticket     sessionTicket
 	request    *http.Request
 	writer     *httptest.ResponseRecorder
@@ -98,7 +113,7 @@ type completionFixture struct {
 func newCompletionFixture(t *testing.T) *completionFixture {
 	t.Helper()
 	auth := &completionAuth{
-		user:     &domain.User{ID: "u1", CredentialVersion: 7, MFARequired: true},
+		user:     &domain.User{ID: "u1", Status: domain.AccountActive, CredentialVersion: 1, MFARequired: true},
 		decision: authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
 	}
 	factors := &completionFactors{method: authn.MethodTOTP}
@@ -120,7 +135,7 @@ func newCompletionFixture(t *testing.T) *completionFixture {
 	req.Header.Set("X-Tenant-ID", "t_1")
 	return &completionFixture{
 		complete: complete, steps: &steps, auth: auth, factors: factors,
-		challenges: store, issuer: issuer, ticket: ticket,
+		challenges: store, issuer: issuer, sessions: sessions, ticket: ticket,
 		request: req, writer: httptest.NewRecorder(),
 	}
 }
@@ -130,6 +145,7 @@ func (f *completionFixture) challenge(t *testing.T, purpose string) (mfachalleng
 	c := mfachallenge.Challenge{
 		TenantID: "t_1", UserID: "u1", Purpose: purpose,
 		Methods: []string{authn.MethodPassword}, AuthTime: time.Now().UTC(),
+		CredentialVersion: 1,
 	}
 	token, err := f.challenges.IssueTransaction(context.Background(), c)
 	if err != nil {
@@ -301,8 +317,8 @@ func TestMFAEnrollmentConfirmationFailureDoesNotConsume(t *testing.T) {
 	if f.writer.Code != http.StatusBadRequest || !reflect.DeepEqual(*f.steps, []string{"reissue"}) {
 		t.Fatalf("status=%d steps=%v body=%s", f.writer.Code, *f.steps, f.writer.Body.String())
 	}
-	if f.auth.userCalls != 0 {
-		t.Fatal("invalid confirmation code must not reload or deliver")
+	if f.auth.decideCalls != 0 {
+		t.Fatal("invalid confirmation code must not reach policy or delivery")
 	}
 	if !errors.Is(f.factors.confirmErr, mfa.ErrInvalidCode) {
 		t.Fatal("fixture lost its cause")
