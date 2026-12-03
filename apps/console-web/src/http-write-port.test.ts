@@ -97,7 +97,7 @@ test("ROLE_PERMISSIONS_SAVE 把 UI 权限 code 解析成后端 permission_id", a
   const calls: Call[] = [];
   const port = createHttpWritePort(fakeApi(calls), (code) => ({ "users:read": "perm-uuid-1", "users:write": "perm-uuid-2" })[code]);
   await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "role-uuid", permissions: ["users:read", "users:write"] }));
-  // 未命中映射的 code 原样透传，避免 demo 模式把值吞掉。
+  // 未命中映射的 code 原样透传，避免 空数据把值吞掉。
   await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "role-uuid", permissions: ["unknown:code"] }));
   assert.deepEqual(calls.map((c) => c.args), [
     ["role-uuid", "perm-uuid-1"],

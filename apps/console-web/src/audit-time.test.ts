@@ -1,15 +1,13 @@
 // C8 收尾：audit-time 是审计时间事实的唯一拥有者。表驱动锁定三件事：
-// 三个 adapter 归一化成同形 instant、展示串绝不参与过滤、导出保留完整 instant 精度。
+// 服务端时间归一化成 ISO instant、展示串绝不参与过滤、导出保留完整 instant 精度。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   AUDIT_HEADERS, formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
 } from "./audit-time.ts";
-import { demoData, type AuditEvent, type ConsoleData } from "./data.ts";
+import { type AuditEvent } from "./data.ts";
 import { auditSummaryToView } from "./api.ts";
-import { createLocalWritePort } from "./local-write-port.ts";
-import type { WriteSpec } from "./write-ports.ts";
 
 const INSTANT = "2026-12-02T09:41:23.456Z";
 
@@ -137,37 +135,8 @@ test("formatAuditCsv: result 映射成中文，空集合只输出列头", () => 
   assert.equal(formatAuditCsv([]), AUDIT_HEADERS.join(","), "空集合无数据行");
 });
 
-test("三个 adapter 的 occurredAt 同形：demo / wire / local-write 共用 ISO instant", () => {
-  const demo = demoData();
+test("wire audit timestamps use canonical ISO instants", () => {
   const wire = auditSummaryToView({ date: "2026-12-02" }, 0);
-
-  // local-write 取样照 local-write-port.test.ts 的惯例：最小 fake store + 一个写意图。
-  let data: ConsoleData = demo;
-  const port = createLocalWritePort({
-    current: () => data,
-    update: (updater) => { data = updater(data); },
-  });
-  port.perform({
-    intent: "USER_PASSWORD_RESET",
-    label: "重置密码",
-    params: { id: "u_8f2a", newPassword: "fake" },
-    refresh: "server",
-    localOnly: false,
-  } satisfies WriteSpec);
-  const local = data.audit[0];
-
-  const samples = [
-    { adapter: "demo/audit", value: demo.audit[0].occurredAt },
-    { adapter: "demo/activity", value: demo.activities[0].occurredAt },
-    { adapter: "demo/pending", value: demo.pending[0].occurredAt },
-    { adapter: "wire/auditSummaryToView", value: wire.occurredAt },
-    { adapter: "local-write/USER_PASSWORD_RESET", value: local.occurredAt },
-  ];
-  for (const { adapter, value } of samples) {
-    assert.ok(isInstant(value), `${adapter} 必须同形: ${value}`);
-    assert.equal(toInstant(value), value, `${adapter} 必须已归一化`);
-    assert.equal(formatInstant(value).length, 16, `${adapter} 可派生展示串`);
-  }
-  assert.equal(wire.occurredAt, "2026-12-02T00:00:00.000Z", "wire 的 UTC 日期落在当天零点");
-  assert.equal(local.event, "管理员重置密码", "local-write 确已写入审计事件");
+  assert.ok(isInstant(wire.occurredAt));
+  assert.equal(wire.occurredAt, "2026-12-02T00:00:00.000Z");
 });

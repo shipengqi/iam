@@ -1,6 +1,6 @@
 // 集合来源判定与概览卡片视图模型。
 // store 用 resolveOrigins 记录每个集合真实来源；页面按 overviewMetrics 逐卡标识，
-// 不让页脚一句「演示数据」替四张卡片背书。
+// 加载失败时保留来源事实。
 
 import type { ConsoleData, DataCollection, DataOrigin, DataOrigins } from "./data.ts";
 import { toConsoleError } from "./console-error.ts";
@@ -43,7 +43,7 @@ export interface OriginLoadResults {
   audit?: PromiseSettledResult<unknown>;
 }
 
-/** 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 demo）。 */
+/** 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 unavailable）。 */
 export function resolveOrigins(current: DataOrigins, results: OriginLoadResults): DataOrigins {
   return {
     ...current,
@@ -53,6 +53,7 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     scimTokens: results.scimTokens?.status === "fulfilled" ? "live" : current.scimTokens,
     permissions: results.permissions?.status === "fulfilled" ? "live" : current.permissions,
     roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
+    audit: results.audit?.status === "fulfilled" ? "live" : current.audit,
     apps: results.apps?.status === "fulfilled" ? "live" : current.apps,
   };
 }
@@ -74,7 +75,7 @@ export function overviewMetrics(data: ConsoleData, origins: DataOrigins): Overvi
   ];
 }
 
-/** OriginBadge 的唯一文案来源：live 不标，demo 显著标「演示数据」。 */
+/** OriginBadge 的唯一文案来源：live 不标，unavailable 标「暂无数据」。 */
 export function originLabel(origin: DataOrigin): string | null {
-  return origin === "live" ? null : "演示数据";
+  return origin === "live" ? null : "暂无数据";
 }

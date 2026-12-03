@@ -5,13 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Org } from "./data.ts";
 import { createOrgDirectory, type OrgNode } from "./org-directory.ts";
-import { demoData } from "./data.ts";
-import { inScope, roleScope } from "./scope.ts";
-import { createLocalWritePort } from "./local-write-port.ts";
-import { createAdminWriteModule } from "./write-transaction.ts";
-import { createAdminActions } from "./write-actions.ts";
-import { createMemoryEffects } from "./memory-effects.ts";
-import { createRecordingHttpPort } from "./memory-write-ports.ts";
 
 function org(id: string, parentId: string | null = null, name = `组织-${id}`): Org {
   return {
@@ -71,31 +64,4 @@ test("多根按输入顺序先序展开", () => {
   const directory = createOrgDirectory([org("r1"), org("x", "r1"), org("r2"), org("y", "r2")]);
   assert.deepEqual(directory.children(null).map((node) => node.id), ["r1", "r2"]);
   assert.deepEqual(directory.flatten().map((node) => node.org.id), ["r1", "x", "r2", "y"]);
-});
-
-test("本地新增绑定后仍在角色作用域内", async () => {
-  const data = demoData();
-  const directory = createOrgDirectory(data.orgs);
-  let snapshot = data;
-  const local = createLocalWritePort({
-    current: () => snapshot,
-    update: (updater) => { snapshot = updater(snapshot); },
-  });
-  const effects = createMemoryEffects(false);
-  const write = createAdminWriteModule({ mode: effects, effects, http: createRecordingHttpPort(), local });
-  const actions = createAdminActions({ write, data: snapshot });
-
-  actions.addRoleBinding("r3", {
-    userId: "u_9a14", userName: "吴桐", org: directory.ref("o2"), inherit: true,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-
-  const role = snapshot.roles.find((item) => item.id === "r3");
-  if (!role) throw new Error("fixture r3 missing");
-  const added = role.bindings.at(-1);
-  assert.equal(added?.org?.id, "o2", "写意图与 RoleBinding 必须共用同一个 OrgRef.id");
-  assert.equal(directory.name(added?.org?.id ?? ""), "平台组");
-  const scope = roleScope("organization", role.bindings);
-  assert.equal(inScope(scope, "o2"), true);
-  assert.equal(inScope(scope, "o5"), false);
 });

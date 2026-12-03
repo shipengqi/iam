@@ -1,7 +1,7 @@
-// 测试 adapter：两个 WritePort 的内存实现，记录实际被调用的意图。
-// 用于证明 module 在 demo 模式选 local、live 模式选 http，而不是只看源码形状。
+// 测试 adapter：记录实际调用的 HTTP 写意图。
+// 用于验证认证与功能检查先于服务端写入。
 
-import type { HttpWritePort, LocalWritePort, WriteSpec } from "./write-ports.ts";
+import type { HttpWritePort, WriteSpec } from "./write-ports.ts";
 
 export interface RecordingHttpPort extends HttpWritePort {
   readonly intents: string[];
@@ -20,22 +20,6 @@ export function createRecordingHttpPort(responder: (spec: WriteSpec) => unknown 
     async perform(spec: WriteSpec): Promise<unknown> {
       intents.push(spec.intent);
       return current(spec);
-    },
-  };
-}
-
-export interface RecordingLocalPort extends LocalWritePort {
-  readonly intents: string[];
-}
-
-export function createRecordingLocalPort(): RecordingLocalPort {
-  const intents: string[] = [];
-  return {
-    transport: "local",
-    intents,
-    perform(spec: WriteSpec): unknown {
-      intents.push(spec.intent);
-      return { intent: spec.intent };
     },
   };
 }

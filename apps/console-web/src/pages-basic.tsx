@@ -8,7 +8,7 @@ import { statusLabel } from "./status.ts";
 import { formatInstant } from "./audit-time.ts";
 
 export function OverviewPage() {
-  const { data, connected, origins, setPage, notify } = useConsole();
+  const { data, origins, setPage, notify } = useConsole();
   const { loading, errors, retry } = useCollections(["audit", "users", "orgs", "apps"]);
   const now = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
@@ -16,15 +16,15 @@ export function OverviewPage() {
     <>
       <PageHead
         title="概览"
-        subtitle={`${data.tenant.name} · 身份服务运行正常`}
-        meta={`截至今天 ${now}${connected ? " · API 已连接，未落地的板块标注为演示数据" : " · 演示数据"}`}
+        subtitle={data.tenant.name}
+        meta={`截至今天 ${now}`}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="metrics">
         {overviewMetrics(data, origins).map((metric) => (
           <div className="metric" key={metric.collection}>
             <span>{metric.label}</span>
-            <b className="mono">{metric.value}</b>
+            <b className="mono">{metric.origin === "live" ? metric.value : "—"}</b>
             <OriginBadge origin={metric.origin} />
           </div>
         ))}

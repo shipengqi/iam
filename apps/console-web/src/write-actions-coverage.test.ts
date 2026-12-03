@@ -9,9 +9,9 @@ import { createAdminWriteModule } from "./write-transaction.ts";
 import { createAdminActions } from "./write-actions.ts";
 import { ACTION_META } from "./write-actions.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
-import { createRecordingHttpPort, createRecordingLocalPort } from "./memory-write-ports.ts";
+import { createRecordingHttpPort } from "./memory-write-ports.ts";
 import { tenantScope } from "./scope.ts";
-import { demoData } from "./data.ts";
+import { fixtureData } from "./test-fixtures/data.ts";
 import type { AdminWriteActions } from "./write-actions.ts";
 import type { WriteIntent } from "./write-ports.ts";
 
@@ -61,18 +61,15 @@ test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly �
   for (const tc of CASES) {
     const effects = createMemoryEffects(true);
     const http = createRecordingHttpPort();
-    const local = createRecordingLocalPort();
-    const write = createAdminWriteModule({ mode: effects, effects, http, local });
-    const actions = createAdminActions({ write, data: demoData() });
+    const write = createAdminWriteModule({ mode: effects, effects, http });
+    const actions = createAdminActions({ write, data: fixtureData() });
 
     tc.invoke(actions);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const localOnly = INTENTS[tc.intent].localOnly;
-    const expected = localOnly ? local.intents : http.intents;
-    const unexpected = localOnly ? http.intents : local.intents;
-
-    assert.deepEqual(expected, [tc.intent], `${tc.name}: 应路由到 ${localOnly ? "local" : "http"} 且 intent=${tc.intent}`);
-    assert.deepEqual(unexpected, [], `${tc.name}: 不应触达 ${localOnly ? "http" : "local"} 端口`);
+    assert.deepEqual(http.intents, localOnly ? [] : [tc.intent], tc.name);
+    assert.equal(effects.notices[0].code, localOnly ? "FEATURE_UNAVAILABLE" : tc.intent + ".OK");
+    assert.equal(effects.notices[0].tone, localOnly ? "error" : "success");
   }
 });

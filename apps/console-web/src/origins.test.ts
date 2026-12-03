@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { demoData, demoOrigins } from "./data.ts";
+import { fixtureData } from "./test-fixtures/data.ts";
+import { emptyOrigins } from "./data.ts";
 import type { DataOrigins } from "./data.ts";
 import { originLabel, overviewMetrics, resolveLoadErrors, resolveOrigins } from "./origins.ts";
 import type { OriginLoadResults } from "./origins.ts";
@@ -16,7 +17,7 @@ const partialLoad: OriginLoadResults = {
 };
 
 function assertCardsMatchOrigins(origins: DataOrigins, expected: readonly (string | null)[]): void {
-  const cards = overviewMetrics(demoData(), origins);
+  const cards = overviewMetrics(fixtureData(), origins);
   assert.deepEqual(
     cards.map((card) => [card.collection, card.origin]),
     [["users", origins.users], ["orgs", origins.orgs], ["apps", origins.apps], ["pending", origins.pending]],
@@ -26,24 +27,24 @@ function assertCardsMatchOrigins(origins: DataOrigins, expected: readonly (strin
 }
 
 test("TestOverviewBadgesFollowPartialLoadOrigins: 部分失败时逐卡标识，不靠页脚一刀切", () => {
-  // users 上一次是 live，本次加载失败后不能被误降级为 demo；apps/pending 从来是 demo。
-  const previous = demoOrigins();
+  // users 上一次是 live，本次加载失败后不能被误降级为 unavailable；apps/pending 尚无数据。
+  const previous = emptyOrigins();
   previous.users = "live";
   const origins = resolveOrigins(previous, partialLoad);
   assert.deepEqual(
     [origins.orgs, origins.users, origins.providers, origins.scimTokens],
-    ["live", "live", "live", "demo"],
+    ["live", "live", "live", "unavailable"],
   );
-  assertCardsMatchOrigins(origins, [null, null, "演示数据", "演示数据"]);
+  assertCardsMatchOrigins(origins, [null, null, "暂无数据", "暂无数据"]);
 });
 
-test("TestOverviewBadgesMarkDemoOnFirstFailedLoad: 首次加载失败保留 demo 且不冒充 live", () => {
-  const origins = resolveOrigins(demoOrigins(), partialLoad);
+test("TestOverviewBadgesMarkUnavailableOnFirstFailedLoad: 首次加载失败标记暂无数据 且不冒充 live", () => {
+  const origins = resolveOrigins(emptyOrigins(), partialLoad);
   assert.deepEqual(
     [origins.orgs, origins.users, origins.providers, origins.scimTokens],
-    ["live", "demo", "live", "demo"],
+    ["live", "unavailable", "live", "unavailable"],
   );
-  assertCardsMatchOrigins(origins, ["演示数据", null, "演示数据", "演示数据"]);
+  assertCardsMatchOrigins(origins, ["暂无数据", null, "暂无数据", "暂无数据"]);
 });
 
 

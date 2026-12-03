@@ -14,7 +14,7 @@ export function OriginBadge({ origin }: { origin: DataOrigin }) {
   const label = originLabel(origin);
   if (!label) return null;
   return (
-    <span className="origin-badge" title="该板块没有真实数据源，展示演示数据">{label}</span>
+    <span className="origin-badge" title="该板块尚无服务端数据">{label}</span>
   );
 }
 
@@ -227,7 +227,7 @@ export function ConnectionDialog({ onClose }: { onClose: () => void }) {
         <label className="full"><span>租户 ID</span><input value={draft.tenant} onChange={(event) => set("tenant", event.target.value)} /></label>
         <label className="full"><span>API 地址（留空走同源 /api 代理）</span><input value={draft.base} placeholder="http://localhost:8081" onChange={(event) => set("base", event.target.value)} /></label>
       </div>
-      <p className="hint">登录由统一登录页（pages-web）托管：跳转后输入账号密码，授权回调会自动带回身份，控制台不再手工填写 Token。未登录时所有页面使用演示数据。</p>
+      <p className="hint">登录由统一登录页（pages-web）托管：跳转后输入账号密码，授权回调会自动带回身份，控制台不再手工填写 Token。未登录时必须先完成认证。</p>
       {connected ? <p className="hint">当前通过 OIDC 授权码登录，身份由 auth-service 签发。</p> : null}
     </Modal>
   );

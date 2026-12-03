@@ -81,9 +81,7 @@ export function createConsoleReadModule(port: ConsoleReadPort) {
       if (by.audit?.status === "fulfilled") {
         const summaries = (by.audit.value as OverviewMetrics).trends.slice(-2)
           .map((trend, index) => auditSummaryToView(trend, index));
-        if (summaries.length) {
-          data.audit = [...input.snapshot.audit.slice(0, 1), ...summaries];
-        }
+        data.audit = summaries;
       }
 
       if (input.plan.includes("roles")) {

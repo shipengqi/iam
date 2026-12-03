@@ -1,6 +1,6 @@
 // console-web 的 admin API 客户端（P2-7）：Bearer Token 来自 OIDC 会话
 // （由 oidc.ts 经托管登录页换发），不再手工填写；响应统一为 {success,data,error}。
-// 未登录时页面使用演示数据。
+// 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
 import type { AppItem, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
@@ -210,7 +210,7 @@ function appView(raw: Json): AppItem {
 }
 
 // wire adapter：把 analytics trend（UTC 日期串 "YYYY-MM-DD"）映射成审计事件视图。
-// 时间与 demo / local-write 一样经 toInstant 归一成同一 ISO instant，绝不留展示串字段。
+// 服务端时间经 toInstant 归一成 ISO instant，绝不留展示串字段。
 export function auditSummaryToView(trend: { date: string }, index: number): AuditEvent {
   return {
     id: `trend-${index}`,
@@ -243,7 +243,7 @@ export const api = {
     return (data.tokens || []).map(tokenView);
   },
 
-  // RBAC 三集合：登录后从后端加载真实数据替换 demo，避免 live 写操作带 demo ID
+  // RBAC 三集合：登录后从后端加载数据，写操作使用服务端 ID
   // 打真库 404。Role.permissions 对外保持 code 语义（与 UI 勾选一致），
   // 由 permission_id 列表经 permissions 映射反查得到。
   async loadPermissions(): Promise<Permission[]> {

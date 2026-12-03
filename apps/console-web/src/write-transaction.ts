@@ -1,13 +1,12 @@
 // C5 核心：管理端写事务深模块。
 // module 只持有 spec（intent / 参数 / refresh / localOnly）并仲裁模式；真正的执行
-// 交给两个 WritePort adapter——live 用 HttpWritePort，demo / local-gap 用 LocalWritePort。
+// 交给 HttpWritePort；未登录或未实现的操作直接拒绝。
 // 通知、失效、返回值与机器码在此统一产出，adapter 不得各自决定。
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
   AdminWriteModule,
   HttpWritePort,
-  LocalWritePort,
   WriteEffects,
   WriteMode,
   WriteModeSource,
@@ -40,41 +39,24 @@ export interface AdminWriteDeps {
   mode: WriteModeSource;
   effects: WriteEffects;
   http: HttpWritePort;
-  local: LocalWritePort;
 }
 
-export function createAdminWriteModule({ mode, effects, http, local }: AdminWriteDeps): AdminWriteModule {
+export function createAdminWriteModule({ mode, effects, http }: AdminWriteDeps): AdminWriteModule {
   async function execute(spec: WriteSpec): Promise<WriteResult> {
-    // 生成契约是 localOnly 的真相源：即使 spec 被手工构造为 false，
-    // 契约里的 local-only 意图也绝不路由到 HTTP 端口；spec 标志仍可让
-    // 调用方把 live 意图降级为 local-gap（现有 fixture 依赖此行为）。
-    const localOnly: boolean = INTENTS[spec.intent].localOnly || spec.localOnly;
-    const currentMode: WriteMode = mode.connected() ? (localOnly ? "local-gap" : "live") : "demo";
-    const successCode = `${spec.intent}.${currentMode === "live" ? "OK" : currentMode === "local-gap" ? "LOCAL_GAP" : "DEMO_OK"}`;
+    const currentMode: WriteMode = "live";
     try {
-      // localOnly 意图由生成判别式拦在 local-gap，HTTP 端口无需 default:throw。
-      if (currentMode === "live") {
-        // HttpWritePort 是唯一调用服务端的地方；返回值与机器码必须原样保留。
-        const value = await http.perform(spec);
-        if (spec.refresh === "server") effects.invalidate();
-        const credential = spec.onCredential ? spec.onCredential(value) : null;
-        const message = `${spec.label}成功`;
-        effects.notify({ text: message, tone: "success", code: successCode });
-        if (credential) effects.revealCredential(credential);
-        return { ok: true, mode: currentMode, code: successCode, message, value, credential };
+      if (!mode.connected()) throw { code: "LOGIN_REQUIRED", message: "请先登录管理台" };
+      if (INTENTS[spec.intent].localOnly || spec.localOnly) {
+        throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + "：功能暂不可用") };
       }
-
-      // demo / local-gap 只更新本地视图，不触发服务端重载；绝不伪造一次性明文。
-      const value = local.perform(spec);
-      const message = currentMode === "local-gap"
-        ? spec.gapMessage ?? `${spec.label}：后端尚未提供该接口，已更新本地视图`
-        : `${spec.label}成功`;
-      effects.notify({
-        text: message,
-        tone: currentMode === "local-gap" ? "info" : "success",
-        code: successCode,
-      });
-      return { ok: true, mode: currentMode, code: successCode, message, value, credential: null };
+      const value = await http.perform(spec);
+      if (spec.refresh === "server") effects.invalidate();
+      const credential = spec.onCredential ? spec.onCredential(value) : null;
+      const message = spec.label + "成功";
+      const code = spec.intent + ".OK";
+      effects.notify({ text: message, tone: "success", code });
+      if (credential) effects.revealCredential(credential);
+      return { ok: true, mode: currentMode, code, message, value, credential };
     } catch (error) {
       const code = codeOf(error, spec.intent);
       const message = messageOf(error);

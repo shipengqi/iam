@@ -1,6 +1,6 @@
 // 管理端写 action 的声明层：每个 action 只产出一份纯数据 spec
 // （intent / 参数 / refresh / localOnly），不内联任何 live / local 分支。
-// 执行由 AdminWriteModule 选择 HttpWritePort 或 LocalWritePort 完成。
+// 执行由 AdminWriteModule 调用 HttpWritePort 完成。
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
@@ -49,7 +49,7 @@ export interface AdminWriteActions {
 
 interface ActionMeta {
   label: string;
-  /** true = 后端没有该端点；执行永远交给 LocalWritePort。 */
+  /** true = 后端没有该端点；操作直接拒绝。 */
   localOnly: boolean;
   /** 仅 live 成功后的失效声明。 */
   refresh: "server" | "none";
@@ -133,7 +133,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     resetPassword: (id) => {
       const newPassword = generateResetPassword();
       run("USER_PASSWORD_RESET", { id, newPassword }, {
-        // 只在 live 成功时由 write module 展示；demo/local-gap 绝不吐出明文。
+        // 只在 live 成功时由 write module 展示；未实现功能 绝不吐出明文。
         onCredential: () => ({
           label: "重置后的密码",
           value: newPassword,
@@ -155,11 +155,11 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     removeProvider: (key) => run("IDP_DELETE", { key }),
     testProvider: (key) => run("IDP_TEST", { key }, {
       // 本地适配器不会发起任何网络连接，文案不能声称已发送。
-      gapMessage: "演示模式：未发起真实连接测试",
+      gapMessage: "连接测试暂不可用",
     }),
     prebindIdentity: (input) => run("IDENTITY_MAPPING_PREBIND", input),
     addScimToken: (name) => run("SCIM_TOKEN_CREATE", { name }, {
-      // demo/local-gap 不会调用此提取器；只有 live 返回值才可能含明文。
+      // 未实现功能 不会调用此提取器；只有 live 返回值才可能含明文。
       onCredential: (value) => {
         if (!value || typeof value !== "object" || !("token" in value)) return null;
         const plain = (value as { token?: unknown }).token;
@@ -176,7 +176,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     },
     removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
     addApp: (input) => run("APP_CREATE", input, {
-      // confidential 客户端 secret 只在创建响应里出现一次；demo/local-gap 不展示。
+      // confidential 客户端 secret 只在创建响应里出现一次；未实现功能 不展示。
       onCredential: (value) => {
         if (!value || typeof value !== "object" || !("client_secret" in value)) return null;
         const plain = (value as { client_secret?: unknown }).client_secret;

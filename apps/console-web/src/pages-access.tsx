@@ -237,7 +237,7 @@ export function IdentityPage() {
           </div>
         </Panel>
       ) : null}
-      {connected ? <p className="hint">真实模式下列表、状态与删除走 admin API；Claim 映射展示与测试连接仍为演示数据。</p> : null}
+      {connected ? <p className="hint">连接测试暂不可用。</p> : null}
 
       {creating ? (
         <Modal title="添加身份来源" onClose={() => setCreating(false)} footer={<button className="btn primary" form="provider-form" disabled={!form.key.trim() || !form.name.trim()}>添加</button>}>

@@ -1,8 +1,7 @@
 // C5 内部 port 与共享类型。写意图清单来自生成的跨语言契约，不在此重复声明。
 //
-// 一个写意图 = 一份纯数据 spec + 两个 WritePort adapter：
+// 一个写意图 = 一份纯数据 spec + HttpWritePort adapter：
 //   - HttpWritePort：live 模式，调用 admin API（服务端拥有领域规则）
-//   - LocalWritePort：demo / local-gap 模式，只做诚实的本地视图变更
 // module 只持有 spec（intent、参数、refresh、localOnly），不感知任一 adapter 的实现细节。
 
 import { INTENTS } from "./admin-contract.generated.ts";
@@ -80,11 +79,11 @@ interface WriteSpecBase<K extends WriteIntent> {
   params: WriteParams[K];
   /** 成功后是否让服务端数据重新加载；只对 live 生效。 */
   refresh: "server" | "none";
-  /** true 表示后端没有该端点——任何模式下都只能由 LocalWritePort 执行。 */
+  /** true 表示后端没有该端点——操作将被拒绝。 */
   localOnly: boolean;
-  /** 覆盖 local-gap 的默认缺口文案。 */
+  /** 覆盖未实现功能的默认文案。 */
   gapMessage?: string;
-  /** 仅 live 返回值可能含一次性明文；demo/local-gap 绝不调用。 */
+  /** 仅 live 返回值可能含一次性明文；未实现功能绝不调用。 */
   onCredential?: (value: unknown) => OneTimeCredential | null;
 }
 
@@ -95,7 +94,7 @@ export type WriteSpec = { [K in WriteIntent]: WriteSpecBase<K> }[WriteIntent];
 export type LiveWriteSpec = Extract<WriteSpec, { intent: LiveIntent }>;
 export type LocalOnlyWriteSpec = Extract<WriteSpec, { intent: LocalOnlyIntent }>;
 
-export type WriteMode = "live" | "local-gap" | "demo";
+export type WriteMode = "live";
 
 export type WriteResult =
   | { ok: true; mode: WriteMode; code: string; message: string; value: unknown; credential: OneTimeCredential | null }
@@ -115,7 +114,7 @@ export interface WriteEffects {
 
 /** 写端口公共形态：module 只按 transport 选择，不关心实现。 */
 export interface WritePort {
-  readonly transport: "http" | "local";
+  readonly transport: "http";
   perform(spec: WriteSpec): unknown | Promise<unknown>;
 }
 
@@ -123,12 +122,6 @@ export interface WritePort {
 export interface HttpWritePort extends WritePort {
   readonly transport: "http";
   perform(spec: WriteSpec): Promise<unknown>;
-}
-
-/** demo / local-gap adapter：只做显式、可预测的本地视图变更。 */
-export interface LocalWritePort extends WritePort {
-  readonly transport: "local";
-  perform(spec: WriteSpec): unknown;
 }
 
 /** 唯一外部 seam。页面与 store 只依赖 execute(spec)。 */

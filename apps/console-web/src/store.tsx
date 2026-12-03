@@ -1,6 +1,6 @@
-// 控制台全局状态：演示数据 / 真实 admin API 双模式。
-// 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort / LocalWritePort 完成。
-// 本文件只做装配，并如实记录每个集合的数据来源（live / demo）。
+// 控制台全局状态：仅消费真实 admin API 数据。
+// 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort 完成。
+// 本文件只做装配，并如实记录每个集合的数据来源（live / unavailable）。
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -10,12 +10,11 @@ import {
 } from "@iam/ui";
 import { api, isConnected, readConnection, saveConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
-import { completeLogin, isCallback, login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
-import { demoData, demoOrigins } from "./data.ts";
+import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
+import { emptyData, emptyOrigins } from "./data.ts";
 import type { ConsoleData, DataOrigins, PageKey } from "./data.ts";
 import { consoleMode, createConsoleEffects } from "./console-effects.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
-import { createLocalWritePort } from "./local-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
@@ -34,7 +33,7 @@ const consoleRead = createConsoleReadModule(api);
 
 export interface ConsoleContextValue extends AdminWriteActions {
   data: ConsoleData;
-  /** 每个集合的数据来源：页面按此渲染「演示数据」标识，而不是用 connected 冒充真实。 */
+  /** 每个集合的数据来源：页面按此渲染「暂无数据」标识，而不是用 connected 冒充真实。 */
   origins: DataOrigins;
   page: PageKey;
   setPage: (page: PageKey) => void;
@@ -50,8 +49,6 @@ export interface ConsoleContextValue extends AdminWriteActions {
   connect: (next?: Connection) => Promise<void>;
   /** OIDC 登出：清本地 token + 跳 end_session 撤销服务端凭据。 */
   disconnect: () => void;
-  /** 由回调页面调用：完成 code→token 换发并刷新状态。 */
-  finishLogin: () => Promise<void>;
   loading: boolean;
   errors: LoadErrors;
   /** 一次重试覆盖声明的全部集合；其它集合的错误与数据不受影响。 */
@@ -70,14 +67,14 @@ function errorMessage(error: unknown): string {
 }
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<ConsoleData>(demoData);
-  const [origins, setOrigins] = useState<DataOrigins>(demoOrigins);
+  const [data, setData] = useState<ConsoleData>(() => emptyData(readConnection().tenant));
+  const [origins, setOrigins] = useState<DataOrigins>(emptyOrigins);
   const [page, setPage] = useState<PageKey>("overview");
   const [scope, setScope] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(themeStore.read()));
-  const [connected, setConnected] = useState(isConnected);
-  const [connection, setConnection] = useState<Connection>(readConnection);
+  const [connected] = useState(isConnected);
+  const [connection] = useState<Connection>(readConnection);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<LoadErrors>({});
   const [retryState, dispatchRetry] = useReducer(retryReducer, initialRetryState);
@@ -85,7 +82,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
 
-  // local adapter 需要读取最新快照（导出 CSV 等），但 module 只装配一次。
+  // 读取和写入依赖最新快照，但 module 只装配一次。
   const dataRef = useRef(data);
   dataRef.current = data;
   const originsRef = useRef(origins);
@@ -107,8 +104,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     if (!connected) {
-      setData(demoData());
-      setOrigins(demoOrigins());
+      setData(emptyData(readConnection().tenant));
+      setOrigins(emptyOrigins());
       setLoading(false);
       setErrors({});
       dispatchRetry({ kind: "load" });
@@ -153,18 +150,17 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, []);
   const closeCredential = useCallback(() => setCredential(null), []);
 
-  // 深模块装配：两个 WritePort 是唯一执行入口；模式来源绑定 localStorage 连接状态。
+  // 深模块装配：HttpWritePort 是唯一执行入口；模式来源绑定 localStorage 连接状态。
   const write = useMemo(
     () => createAdminWriteModule({
       mode: consoleMode,
       effects: createConsoleEffects(() => dispatchRetry({ kind: "invalidate" }), setNotice, setCredential),
       http: createHttpWritePort(api, (code) => {
         // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；
-        // 把 UI 勾选的 code 解析成 id 提交。demo 模式下映射为空则原样透传。
+        // 把 UI 勾选的 code 解析成 id 提交。映射为空则原样透传。
         const match = dataRef.current.permissions.find((p) => p.code === code || p.id === code);
         return match?.id;
       }),
-      local: createLocalWritePort({ current: () => dataRef.current, update: setData }),
     }),
     [dispatchRetry],
   );
@@ -184,32 +180,15 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     oidcLogout();
   }, []);
 
-  const finishLogin = useCallback(async () => {
-    try {
-      await completeLogin();
-      setConnection(readConnection());
-      setConnected(true);
-      dispatchRetry({ kind: "invalidate" });
-      notify("登录成功，正在加载真实数据", "success");
-    } catch (err) {
-      notify(`登录失败：${errorMessage(err)}`, "error");
-    }
-  }, [dispatchRetry, notify]);
-
-  // 授权回调：URL 带 code/state 时自动完成换发（回调页会跳回 console 根路径）。
-  useEffect(() => {
-    if (isCallback()) void finishLogin();
-  }, [finishLogin]);
-
   const value = useMemo<ConsoleContextValue>(() => ({
     data, origins, page, setPage, scope, setScope,
     theme: resolved, themeMode, setThemeMode,
-    connected, connection, connect, disconnect, finishLogin,
+    connected, connection, connect, disconnect,
     loading, errors, retryCollections: (collections) => dispatchRetry({ kind: "retry", collections }),
     notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, finishLogin, loading, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, loading, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }

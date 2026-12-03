@@ -1,6 +1,8 @@
 // IAM 管理台外壳：顶栏 + 导航 + 页面容器。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import * as session from "./oidc.ts";
+import { enterConsole } from "./console-session.ts";
 import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole } from "./store";
 import type { PageKey } from "./data";
@@ -64,7 +66,7 @@ function ConsoleShell() {
       <header className="console-header">
         <span className="console-brand">IAM Console</span>
         <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{data.tenant.key} ▾</button>
-        <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{connected ? "已登录" : "未登录 · 演示数据"}</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title="登录 / 连接设置">{connected ? "已登录" : "未登录"}</button>
         <span className="console-spacer" />
         <span className="console-user">管理员</span>
         <span className="console-avatar" aria-hidden="true">管</span>
@@ -95,5 +97,34 @@ function ConsoleShell() {
 }
 
 export function App() {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // StrictMode replays effects; an authorization code must only be consumed once.
+  const entry = useRef<Promise<boolean> | null>(null);
+  useEffect(() => {
+    let active = true;
+    entry.current ??= enterConsole(session);
+    void entry.current.then((authenticated) => {
+      if (active) setReady(authenticated);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : "无法完成登录");
+    });
+    return () => { active = false; };
+  }, []);
+
+  if (!ready) return (
+    <main className="panel" role={error ? "alert" : "status"}>
+      <h1>{error ? "登录失败" : "正在跳转登录…"}</h1>
+      {error ? <>
+        <p>{error}</p>
+        <button className="btn primary" onClick={() => {
+          setError(null);
+          void session.login().catch((reason: unknown) => {
+            setError(reason instanceof Error ? reason.message : "无法跳转登录");
+          });
+        }}>重新登录</button>
+      </> : null}
+    </main>
+  );
   return <ConsoleProvider><ConsoleShell /></ConsoleProvider>;
 }
