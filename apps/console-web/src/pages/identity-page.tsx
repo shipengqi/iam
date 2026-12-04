@@ -1,0 +1,107 @@
+import { t } from "../i18n/index.ts";
+// 身份来源与外部主体预绑定
+import { useState } from "react";
+import { CollectionErrors, EmptyState, LoadingRows, Modal, PageHead, Panel, Status } from "../components";
+import { useCollections, useConsole } from "../store";
+
+export function IdentityPage() {
+  const { data, origins, addProvider, saveProvider, removeProvider, prebindIdentity } = useConsole();
+  const { loading, errors, retry } = useCollections(["providers", "scimTokens"]);
+  const [selectedKey, setSelectedKey] = useState("corp");
+  const [creating, setCreating] = useState(false);
+  const [mapping, setMapping] = useState(false);
+  const [form, setForm] = useState({ key: "", name: "", type: "OIDC", callback: "" });
+  const [mappingForm, setMappingForm] = useState({ userId: "", providerKey: "corp", subject: "", email: "" });
+  const selected = data.providers.find((provider) => provider.key === selectedKey) || data.providers[0] || null;
+
+  return (
+    <>
+      <PageHead
+        title={t("nav.identity")}
+        subtitle={t("identity.desc")}
+        origin={origins.providers}
+        actions={<>
+          <button className="btn" onClick={() => setMapping(true)}>{t("identity.presetExternal")}</button>
+          <button className="btn primary" onClick={() => setCreating(true)}>{t("identity.add")}</button>
+        </>}
+      />
+      <CollectionErrors errors={errors} retry={retry} />
+      <Panel>
+        {loading ? <LoadingRows columns={5} /> : null}
+        {!loading ? <>
+          <div className="row c5 head"><span>{t("common.name")}</span><span>{t("common.type")}</span><span>{t("common.status")}</span><span>{t("apps.callbackUrl")}</span><span>{t("integrations.lastUsed")}</span></div>
+          {data.providers.map((provider) => (
+            <div key={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
+              <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} /></span>
+              <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed || "—"}</span>
+            </div>
+          ))}
+          {!data.providers.length ? <EmptyState title={t("identity.empty")} description={t("identity.emptyDesc")} /> : null}
+        </> : null}
+      </Panel>
+
+      {selected ? (
+        <Panel title={t("integrations.configTitle", { name: selected.name })} subtitle={t("identity.configHint")}
+          actions={<>
+            <button className="btn" disabled title={t("common.unavailable")}>{t("integrations.testUnavailable")}</button>
+            <button className="btn primary" onClick={() => saveProvider(selected.key, { name: selected.name })}>{t("integrations.saveConfig")}</button>
+          </>}>
+          <div className="panel-body">
+            <div className="field-row"><span>Client ID</span><span className="mono">{selected.clientId || "—"}</span></div>
+            <div className="field-row"><span>Client Secret</span><span className="mono">••••••••••••</span></div>
+            <div className="field-row"><span>Issuer</span><span className="small">{selected.issuer || "—"}</span></div>
+            <div className="field-row"><span>{t("identity.claimMapping")}</span><span className="subtle">{selected.claims || "—"}</span></div>
+            <div className="field-row"><span>{t("common.status")}</span><button className="btn small" onClick={() => saveProvider(selected.key, { status: selected.status === "active" ? "disabled" : "active" })}>{selected.status === "active" ? t("common.disable") : t("common.enable")}</button></div>
+            <div className="field-row"><span>{t("apps.callbackUrl")}</span><span className="small">{selected.callback || "—"}</span></div>
+          </div>
+          <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
+            <button className="btn danger" onClick={() => { removeProvider(selected.key); setSelectedKey(""); }}>{t("identity.delete")}</button>
+          </div>
+        </Panel>
+      ) : null}
+      <p className="hint">{t("identity.testDisabled")}</p>
+
+      {creating ? (
+        <Modal title={t("identity.add")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="provider-form" disabled={!form.key.trim() || !form.name.trim()}>{t("common.add")}</button>}>
+          <form id="provider-form" className="form-grid" onSubmit={(event) => {
+            event.preventDefault();
+            if (!form.key.trim() || !form.name.trim()) return;
+            addProvider({ key: form.key.trim(), name: form.name.trim(), type: form.type, callback: form.callback.trim() });
+            setSelectedKey(form.key.trim());
+            setForm({ key: "", name: "", type: "OIDC", callback: "" }); setCreating(false);
+          }}>
+            <label><span>Key</span><input value={form.key} onChange={(event) => setForm({ ...form, key: event.target.value })} placeholder="corp_sso" /></label>
+            <label><span>{t("common.name")}</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+            <label><span>{t("common.type")}</span><select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>
+              {["OIDC", "SAML", "CAS", "LDAP", t("identity.wechat"), t("identity.alipay"), "GitHub"].map((type) => <option key={type}>{type}</option>)}
+            </select></label>
+            <label><span>{t("apps.callbackUrl")}</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
+          </form>
+        </Modal>
+      ) : null}
+
+      {mapping ? (
+        <Modal title={t("identity.presetBinding")} onClose={() => setMapping(false)} footer={<button className="btn primary" form="identity-mapping-form" disabled={!mappingForm.userId.trim() || !mappingForm.providerKey.trim() || !mappingForm.subject.trim()}>{t("identity.preset")}</button>}>
+          <form id="identity-mapping-form" className="form-grid" onSubmit={(event) => {
+            event.preventDefault();
+            if (!mappingForm.userId.trim() || !mappingForm.providerKey.trim() || !mappingForm.subject.trim()) return;
+            // 邮箱只是资料，不参与主体归属；真正授权由后端可信 actor + 稳定 subject 决定。
+            prebindIdentity({
+              userId: mappingForm.userId.trim(),
+              providerKey: mappingForm.providerKey.trim(),
+              subject: mappingForm.subject.trim(),
+              ...(mappingForm.email.trim() ? { email: mappingForm.email.trim() } : {}),
+            });
+            setMappingForm({ userId: "", providerKey: "corp", subject: "", email: "" });
+            setMapping(false);
+          }}>
+            <label><span>{t("users.targetUserId")}</span><input value={mappingForm.userId} onChange={(event) => setMappingForm({ ...mappingForm, userId: event.target.value })} /></label>
+            <label><span>{t("identity.key")}</span><input value={mappingForm.providerKey} onChange={(event) => setMappingForm({ ...mappingForm, providerKey: event.target.value })} /></label>
+            <label className="full"><span>{t("identity.stableSubject")}</span><input value={mappingForm.subject} onChange={(event) => setMappingForm({ ...mappingForm, subject: event.target.value })} /></label>
+            <label className="full"><span>{t("users.emailProfileOnly")}</span><input value={mappingForm.email} onChange={(event) => setMappingForm({ ...mappingForm, email: event.target.value })} /></label>
+          </form>
+        </Modal>
+      ) : null}
+    </>
+  );
+}

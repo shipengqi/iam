@@ -1,0 +1,94 @@
+import { t } from "../i18n/index.ts";
+// ABAC 策略管理
+import { useState } from "react";
+import { EmptyState, Modal, PageHead, Panel, Status } from "../components";
+import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
+import { useABACPolicies } from "../use-abac-policies.ts";
+
+export function ABACPage() {
+  const { policies, loading, error, reload, create, save, remove } = useABACPolicies();
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState<ABACDraft | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const current = policies.find((policy) => policy.id === editing) ?? null;
+
+  async function submit() {
+    if (!draft || busy) return;
+    const invalid = validateABACDraft(draft);
+    if (invalid) { setDraftError(invalid); return; }
+    setBusy(true);
+    setDraftError(null);
+    try {
+      const input = abacInputOf(draft);
+      const ok = editing && current ? await save(editing, input) : await create(input);
+      if (ok) { setEditing(null); setDraft(null); }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggle(policy: typeof policies[number]) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await save(policy.id, {
+        name: policy.name, effect: policy.effect, resource: policy.resource,
+        action: policy.action, conditions: policy.conditions, priority: policy.priority,
+        enabled: !policy.enabled,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHead
+        title={t("abac.title")}
+        subtitle={t("abac.desc")}
+        actions={<>
+          <button className="btn" onClick={() => void reload()} disabled={loading}>{t("common.reload")}</button>
+          <button className="btn primary" onClick={() => { setEditing(null); setDraft(abacDraftOf()); setDraftError(null); }}>{t("abac.create")}</button>
+        </>}
+      />
+      <Panel>
+        <div className="row c5a head"><span>{t("abac.effect")}</span><span>{t("abac.resource")}</span><span>{t("abac.action")}</span><span>{t("abac.priority")}</span><span>{t("common.status")}</span></div>
+        {policies.map((policy) => (
+          <div className="row c5a" key={policy.id}>
+            <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
+            <span className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
+              <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
+              <button className="btn ghost small" disabled={busy} onClick={() => void toggle(policy)}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
+              <button className="btn ghost small" disabled={busy} onClick={() => void remove(policy.id)}>{t("abac.delete")}</button>
+            </span>
+          </div>
+        ))}
+        {!policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}
+        {error ? <p className="policy-error" role="alert">{error}</p> : null}
+      </Panel>
+
+      {draft ? (
+        <Modal
+          title={current ? `${t("common.edit")} · ${current.name}` : t("abac.create")}
+          onClose={() => { setEditing(null); setDraft(null); setDraftError(null); }}
+          footer={<button className="btn primary" onClick={() => void submit()} disabled={busy}>{busy ? t("common.saving") : t("abac.save")}</button>}
+        >
+          <p className="hint">{t("abac.desc")}</p>
+          <div className="form-grid">
+            <label><span>{t("abac.name")}</span><input aria-label={t("abac.name")} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoFocus /></label>
+            <label><span>{t("abac.effect")}</span><select aria-label={t("abac.effect")} value={draft.effect} onChange={(event) => setDraft({ ...draft, effect: event.target.value as ABACDraft["effect"] })}><option value="allow">allow</option><option value="deny">deny</option></select></label>
+            <label><span>{t("abac.resource")}</span><input aria-label={t("abac.resource")} value={draft.resource} onChange={(event) => setDraft({ ...draft, resource: event.target.value })} /></label>
+            <label><span>{t("abac.action")}</span><input aria-label={t("abac.action")} value={draft.action} onChange={(event) => setDraft({ ...draft, action: event.target.value })} /></label>
+            <label><span>{t("abac.priority")}</span><input type="number" aria-label={t("abac.priority")} value={draft.priority} onChange={(event) => setDraft({ ...draft, priority: event.target.value })} /></label>
+            <label className="full policy-flags"><input type="checkbox" aria-label={t("abac.enabled")} checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>{t("abac.enabled")}</span></label>
+            <label className="full"><span>{t("abac.conditions")}</span><small className="small subtle">{t("abac.conditionsHint")} {t("abac.emptyConditionHint")}</small>
+              <textarea aria-label={t("abac.conditions")} rows={8} value={draft.conditionsText} onChange={(event) => setDraft({ ...draft, conditionsText: event.target.value })} />
+            </label>
+            {draftError ? <p className="policy-error full" role="alert">{draftError}</p> : null}
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}

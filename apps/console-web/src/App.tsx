@@ -9,9 +9,18 @@ import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole } from "./store";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import type { PageKey } from "./data";
-import { ABACPage, AppsPage, AuditPage, BrandingPage, PoliciesPage } from "./pages-config";
-import { IdentityPage, IntegrationsPage, PermissionsPage, RolesPage } from "./pages-access";
-import { OrgsPage, OverviewPage, UsersPage } from "./pages-basic";
+import { ABACPage } from "./pages/abac-page.tsx";
+import { AppsPage } from "./pages/apps-page.tsx";
+import { AuditPage } from "./pages/audit-page.tsx";
+import { BrandingPage } from "./pages/branding-page.tsx";
+import { PoliciesPage } from "./pages/policies-page.tsx";
+import { IdentityPage } from "./pages/identity-page.tsx";
+import { IntegrationsPage } from "./pages/integrations-page.tsx";
+import { PermissionsPage } from "./pages/permissions-page.tsx";
+import { RolesPage } from "./pages/roles-page.tsx";
+import { OrgsPage } from "./pages/orgs-page.tsx";
+import { OverviewPage } from "./pages/overview-page.tsx";
+import { UsersPage } from "./pages/users-page.tsx";
 
 // 翻译必须发生在渲染期：模块加载时取一次 t() 会让语言切换后导航仍是旧语言。
 const NAV: { key: PageKey; labelKey: string }[] = [

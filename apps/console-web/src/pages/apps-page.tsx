@@ -1,0 +1,103 @@
+import { t } from "../i18n/index.ts";
+// 应用注册与策略配置
+import { useState } from "react";
+import { EmptyState, Modal, PageHead, Panel, Status } from "../components";
+import { useConsole } from "../store";
+import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "../app-policy.ts";
+
+export function AppsPage() {
+  const { data, origins, addApp, toggleApp, removeApp, saveApp } = useConsole();
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<AppPolicyDraft | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" as "public" | "confidential" });
+
+  const editedApp = data.apps.find((app) => app.id === editing) ?? null;
+
+  async function savePolicy() {
+    if (!editedApp || !policy || policySaving) return;
+    const invalid = validateAppPolicy(policy);
+    if (invalid) { setPolicyError(invalid); return; }
+    setPolicySaving(true);
+    setPolicyError(null);
+    try {
+      const result = await saveApp(editedApp.id, appPolicyPatch(policy));
+      if (result.ok) { setEditing(null); setPolicy(null); }
+      else setPolicyError(result.message);
+    } finally {
+      setPolicySaving(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHead
+        title={t("nav.apps")}
+        subtitle={t("apps.desc")}
+        origin={origins.apps}
+        actions={<button className="btn primary" onClick={() => setCreating(true)}>{t("apps.create")}</button>}
+      />
+      <Panel>
+        <div className="row c5a head"><span>{t("nav.apps")}</span><span>{t("apps.protocol")}</span><span>Client ID</span><span>{t("apps.callbackUrl")}</span><span>{t("common.status")}</span></div>
+        {data.apps.map((app) => (
+          <div className="row c5a" key={app.id}>
+            <span>{app.name}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
+            <span className="small">{app.callback}</span>
+            <span className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.policy")}</button><button className="btn ghost small" onClick={() => toggleApp(app.id)}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" onClick={() => removeApp(app.id)}>{t("common.delete")}</button></span>
+          </div>
+        ))}
+        {!data.apps.length ? (
+          <EmptyState title={t("apps.empty")} description={t("apps.emptyDesc")} action={<button className="btn primary" onClick={() => setCreating(true)}>{t("apps.create")}</button>} />
+        ) : null}
+      </Panel>
+      <p className="hint">{t("apps.createHint")}</p>
+
+      {creating ? (
+        <Modal title={t("apps.create")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="app-form" disabled={!form.name.trim() || !form.clientId.trim()}>{t("apps.register")}</button>}>
+          <form id="app-form" className="form-grid" onSubmit={(event) => {
+            event.preventDefault();
+            if (!form.name.trim() || !form.clientId.trim()) return;
+            addApp({
+              name: form.name.trim(), protocol: form.protocol as "OIDC" | "SAML",
+              clientId: form.clientId.trim(), callback: form.callback.trim(),
+              clientType: form.clientType, status: "active",
+            });
+            setForm({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" }); setCreating(false);
+          }}>
+            <label><span>{t("apps.name")}</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoFocus /></label>
+            <label><span>{t("apps.protocol")}</span><select value={form.protocol} onChange={(event) => setForm({ ...form, protocol: event.target.value })}><option>OIDC</option></select></label>
+            <label><span>{t("apps.clientType")}</span><select value={form.clientType} onChange={(event) => setForm({ ...form, clientType: event.target.value as "public" | "confidential" })}><option value="public">public（PKCE）</option><option value="confidential">confidential（Client Secret）</option></select></label>
+            <label><span>Client ID</span><input value={form.clientId} onChange={(event) => setForm({ ...form, clientId: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.callbackUrl")}</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
+          </form>
+        </Modal>
+      ) : null}
+
+      {editedApp && policy ? (
+        <Modal
+          title={`${t("apps.policy")} · ${editedApp.name}`}
+          onClose={() => { setEditing(null); setPolicy(null); setPolicyError(null); }}
+          footer={<button className="btn primary" onClick={() => void savePolicy()} disabled={policySaving}>{policySaving ? t("common.saving") : t("apps.savePolicy")}</button>}
+        >
+          <p className="hint">{t("apps.policyHint")}</p>
+          <div className="form-grid">
+            <label><span>{t("apps.name")}</span><input aria-label={t("apps.name")} value={policy.name} onChange={(event) => setPolicy({ ...policy, name: event.target.value })} /></label>
+            <label><span>{t("apps.clientType")}</span><input aria-label={t("apps.clientType")} value={editedApp.clientType ?? ""} readOnly /></label>
+            <label><span>{t("apps.tokenEndpointAuth")}</span><input aria-label={t("apps.tokenEndpointAuth")} value={editedApp.tokenEndpointAuthMethod ?? ""} readOnly /></label>
+            <label className="full"><span>{t("apps.redirects")}</span><textarea aria-label={t("apps.redirects")} rows={3} value={policy.redirectURIs} onChange={(event) => setPolicy({ ...policy, redirectURIs: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.postLogout")}</span><textarea aria-label={t("apps.postLogout")} rows={3} value={policy.postLogoutRedirectURIs} onChange={(event) => setPolicy({ ...policy, postLogoutRedirectURIs: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.backChannel")}</span><input aria-label={t("apps.backChannel")} value={policy.backChannelLogoutURI} onChange={(event) => setPolicy({ ...policy, backChannelLogoutURI: event.target.value })} /></label>
+            <label className="full policy-flags"><input type="checkbox" aria-label={t("apps.backChannelRequired")} checked={policy.backChannelLogoutSessionRequired} onChange={(event) => setPolicy({ ...policy, backChannelLogoutSessionRequired: event.target.checked })} /><span>{t("apps.backChannelRequired")}</span></label>
+            <label className="full"><span>{t("apps.grants")}</span><textarea aria-label={t("apps.grants")} rows={2} value={policy.grantTypes} onChange={(event) => setPolicy({ ...policy, grantTypes: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.scopes")}</span><textarea aria-label={t("apps.scopes")} rows={2} value={policy.scopes} onChange={(event) => setPolicy({ ...policy, scopes: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.audiences")}</span><textarea aria-label={t("apps.audiences")} rows={2} value={policy.resourceAudiences} onChange={(event) => setPolicy({ ...policy, resourceAudiences: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.allowedOrigins")}</span><textarea aria-label={t("apps.allowedOrigins")} rows={2} value={policy.allowedOrigins} onChange={(event) => setPolicy({ ...policy, allowedOrigins: event.target.value })} /></label>
+            {policyError ? <p className="policy-error full" role="alert">{policyError}</p> : null}
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}
