@@ -11,6 +11,14 @@ test("TestEveryKeyHasBothTranslations", () => {
   }
 });
 
+test("TestErrorBoundaryKeysAreCovered", () => {
+  const keys: (keyof typeof zhCN)[] = ["error.unexpected.title", "error.unexpected.detail", "error.retry"];
+  for (const key of keys) {
+    assert.ok(zhCN[key]?.trim(), `zhCN 缺少 ${key}`);
+    assert.ok(enUS[key]?.trim(), `enUS 缺少 ${key}`);
+  }
+});
+
 test("TestSharedViewKeysAreCovered", () => {
   for (const key of Object.keys(sharedZhCN)) {
     assert.ok(key in zhCN, `zhCN 缺少共享视图 key: ${key}`);

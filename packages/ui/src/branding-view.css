@@ -135,6 +135,7 @@
 .iam-meter { height: 4px; border-radius: 999px; background: var(--iam-field); overflow: hidden; }
 .iam-meter > div { height: 100%; background: var(--iam-link); transition: width 160ms ease-out; }
 .iam-error { font-size: 12px; color: #b8411f; line-height: 1.5; }
+.iam-notice { font-size: 12px; color: var(--iam-muted); line-height: 1.5; border-left: 3px solid var(--iam-link); padding-left: 10px; }
 .iam-success { font-size: 12px; color: var(--iam-link); line-height: 1.5; }
 .iam-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .iam-tools { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; gap: 8px; }

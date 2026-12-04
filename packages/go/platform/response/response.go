@@ -59,6 +59,9 @@ const (
 	CodeConflict      = "CONFLICT"
 	CodeTenantMissing = "TENANT_CONTEXT_MISSING"
 	CodeForbidden     = "FORBIDDEN"
+	// CodeAccountLocked 表示认证被账号锁定拒绝：属于认证域而非权限域，
+	// 与 CodeForbidden（已认证但权限不足）分开，避免前端把锁定误报为越权。
+	CodeAccountLocked = "ACCOUNT_LOCKED"
 	// CodeTooManyRequests 表示固定窗口内请求数超过阈值（限流）。
 	CodeTooManyRequests = "TOO_MANY_REQUESTS"
 	// CodeStateUnavailable 表示无法确认可信状态（如 DB 故障且缓存过期）。
@@ -95,6 +98,7 @@ var errorStatus = map[string]int{
 	CodeConflict:            http.StatusConflict,
 	CodeTenantMissing:       http.StatusBadRequest,
 	CodeForbidden:           http.StatusForbidden,
+	CodeAccountLocked:       http.StatusLocked,
 	CodeTooManyRequests:     http.StatusTooManyRequests,
 	CodeStateUnavailable:    http.StatusServiceUnavailable,
 	CodeOrgHasChildren:      http.StatusConflict,

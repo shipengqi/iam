@@ -1,7 +1,7 @@
 package usecase_test
 
 import (
-	"strings"
+	"errors"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 func noCaptchaUsecase(store *memUserStore, locks *lockout.Service) *usecase.AuthUsecase {
@@ -36,7 +37,8 @@ func TestLoginFailuresMergeAcrossIdentifiers(t *testing.T) {
 	}
 	for _, identifier := range []string{"a@x.com", "alice", "13800000001"} {
 		_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: identifier, Password: "Str0ng!Pass"})
-		if err == nil || !strings.Contains(err.Error(), "locked") {
+		var apiErr *response.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != response.CodeAccountLocked {
 			t.Fatalf("login by %s must be locked by merged counter: %v", identifier, err)
 		}
 	}

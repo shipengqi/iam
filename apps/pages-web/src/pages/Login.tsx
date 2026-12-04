@@ -8,11 +8,13 @@ import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { useI18n } from "../i18n";
 import { zhCN, type MessageKey } from "../i18n/messages";
+import { loginErrorKey } from "../login-error.ts";
 
 export function LoginPage({ client, brand, config, navigate }: PageProps) {
   const mode = config?.auth.captcha_mode ?? "image";
   const { t, locale } = useI18n();
   const { submit, state, reset } = useAuth();
+  const sessionExpired = new URLSearchParams(window.location.search).get("session_expired") === "1";
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [captcha, setCaptcha] = useState<CaptchaAnswer | null>(null);
@@ -43,7 +45,8 @@ export function LoginPage({ client, brand, config, navigate }: PageProps) {
         onPasswordChange: setPassword,
         onSubmit: handleSubmit,
         busy: state.busy,
-        error: state.error?.message,
+        notice: sessionExpired ? t("login.sessionExpired") : undefined,
+        error: state.error ? t(loginErrorKey(state.error.code)) : undefined,
       }}
       captcha={<Captcha client={client} mode={mode} onChange={setCaptcha} />}
       onNavigate={navigate}

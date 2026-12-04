@@ -54,6 +54,7 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 | 密码通过但还差因子 | 401 | `NEEDS_MFA` | `mfa_token`、`expires_in=300`、`purpose=login`、`available_factors` |
 | 强制 MFA 但没有任何因子 | 401 | `MFA_ENROLLMENT_REQUIRED` | `mfa_token`、`purpose=enroll`、`available_factors` |
 | 使用恢复码 | 401 | `MFA_RECOVERY_REQUIRED` | `mfa_token`、`purpose=enroll`、`available_factors` |
+| 账号临时锁定 | 423 | `ACCOUNT_LOCKED` | 无：不向未认证调用方暴露账号存在性或精确解锁时间；管理员查看 `locked_until` 走 admin API |
 
 `available_factors` 只列用户**实际拥有**且能推进本次认证的因子（`password`/`totp`/`webauthn`）。
 只有 Passkey 的用户不会收到 `totp`。浏览器自行声明 `mfa_verified`/`amr` 等字段会被

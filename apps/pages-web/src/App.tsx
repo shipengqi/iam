@@ -24,6 +24,8 @@ import { I18nProvider, useI18n } from "./i18n";
 import { zhCN, type MessageKey } from "./i18n/messages";
 import type { PageKey } from "./types";
 import { loadPagesRuntimeConfig, type PagesRuntimeConfig } from "./runtime-config";
+import { ErrorBoundary, ErrorState } from "./error-state.tsx";
+import { resolvePage } from "./page-route.ts";
 
 /** 把 i18n 的 MessageKey 字典适配成 AuthEffects.t 的 (key, fallback) 签名。 */
 function BoundAuth({ client, navigate, children }: {
@@ -61,27 +63,9 @@ function HostedShell({ brand, resolved, onToggleTheme, children }: {
   );
 }
 
-const PAGE_KEYS: PageKey[] = ["login", "register", "forgot-password", "reset-password", "verify-email", "mfa", "passkey"];
-
-/** public/config 503 时的显式不可用态。放在 I18nProvider 内以取到文案。 */
-function ServiceUnavailable({ onRetry }: { onRetry: () => void }) {
-  const { t } = useI18n();
-  return (
-    <section className="iam-card" role="alert">
-      <h1>{t("service.unavailable.title")}</h1>
-      <p>{t("service.unavailable.detail")}</p>
-      <button type="button" onClick={onRetry}>{t("service.unavailable.retry")}</button>
-    </section>
-  );
-}
-
-function currentPage(): PageKey {
-  const params = new URLSearchParams(window.location.search);
-  const path = window.location.pathname.replace(/^\/+/, "").split("/")[0];
-  const fromPath = PAGE_KEYS.find((key) => key === path);
-  if (fromPath) return fromPath;
-  const fromQuery = params.get("page");
-  return PAGE_KEYS.find((key) => key === fromQuery) || "login";
+/** null 表示未知地址：由调用方渲染显式错误态，不冒充「未登录」。 */
+function currentPage(): PageKey | null {
+  return resolvePage(window.location.pathname, window.location.search);
 }
 
 export function App() {
@@ -114,7 +98,7 @@ export function App() {
   }), [queryOptions, runtime]);
   const client = useMemo(() => new IAMClient(options), [options]);
 
-  const [page, setPage] = useState<PageKey>(currentPage);
+  const [page, setPage] = useState<PageKey | null>(currentPage);
   const [brand, setBrand] = useState<Branding>({ ...DEFAULT_BRAND, tenantId: options.tenantID });
   const [config, setConfig] = useState<PublicTenantConfig | null>(null);
   // 安全策略（public/config）加载失败时显式呈现不可用态，禁止用空配置继续渲染登录页：
@@ -171,27 +155,31 @@ export function App() {
 
   return (
     <I18nProvider brandLocales={brand.locale}>
-      <HostedShell
-        brand={brand}
-        resolved={resolved}
-        onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
-      >
-        <BoundAuth client={client} navigate={navigate}>
-          {configFailed ? (
-            <ServiceUnavailable onRetry={() => setReloadKey((k) => k + 1)} />
-          ) : (
-            <>
-              {page === "register" ? <RegisterPage {...pageProps} /> : null}
-              {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
-              {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
-              {page === "verify-email" ? <VerifyEmailPage {...pageProps} /> : null}
-              {page === "mfa" ? <MfaPage {...pageProps} /> : null}
-              {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
-              {page === "login" ? <LoginPage {...pageProps} /> : null}
-            </>
-          )}
-        </BoundAuth>
-      </HostedShell>
+      <ErrorBoundary>
+        <HostedShell
+          brand={brand}
+          resolved={resolved}
+          onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
+        >
+          <BoundAuth client={client} navigate={navigate}>
+            {configFailed ? (
+              <ErrorState kind="config" onRetry={() => setReloadKey((k) => k + 1)} />
+            ) : page === null ? (
+              <ErrorState kind="unknown-page" onRetry={() => navigate("login")} />
+            ) : (
+              <>
+                {page === "register" ? <RegisterPage {...pageProps} /> : null}
+                {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
+                {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}
+                {page === "verify-email" ? <VerifyEmailPage {...pageProps} /> : null}
+                {page === "mfa" ? <MfaPage {...pageProps} /> : null}
+                {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
+                {page === "login" ? <LoginPage {...pageProps} /> : null}
+              </>
+            )}
+          </BoundAuth>
+        </HostedShell>
+      </ErrorBoundary>
     </I18nProvider>
   );
 }

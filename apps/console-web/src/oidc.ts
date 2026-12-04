@@ -19,6 +19,8 @@ const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
 const IDTOKEN_KEY = "iam_console_id_token";
 const EXPIRES_KEY = "iam_console_expires_at";
+/** 重新登录前的所在页；回调成功后一次消费，避免把用户丢回 overview。 */
+const RETURN_TO_KEY = "iam_console_return_to";
 /** console 自己的键空间：同源的 pages-web / 其他 RP 不会覆盖本域授权状态。 */
 const PKCE_OWNER = "console";
 const KEYS = pkceKeys(PKCE_OWNER);
@@ -63,6 +65,30 @@ export function oidcConfig(): OIDCConfig {
   };
 }
 
+/** 登录触发原因：会话失效时托管登录页需要给出明确说明。 */
+export type LoginReason = "user" | "session-expired";
+
+/** 只接受单个页面键，绝不接受完整 URL：hash 不参与跨站导航，但仍需收窄写入面。 */
+function isPageHash(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(value);
+}
+
+function rememberReturnTo(): void {
+  try {
+    const hash = window.location.hash.replace(/^#/, "");
+    if (isPageHash(hash)) sessionStorage.setItem(RETURN_TO_KEY, hash);
+  } catch { /* 存储不可用时只是不记忆页面，不影响登录 */ }
+}
+
+function restoreReturnTo(): void {
+  try {
+    const saved = sessionStorage.getItem(RETURN_TO_KEY);
+    if (!saved) return;
+    sessionStorage.removeItem(RETURN_TO_KEY);
+    if (isPageHash(saved)) window.location.hash = `#${saved}`;
+  } catch { /* 存储不可用时保持当前页 */ }
+}
+
 function sdk(cfg: OIDCConfig): IAMClient {
   return new IAMClient({
     baseURL: cfg.authBase,
@@ -75,7 +101,8 @@ function sdk(cfg: OIDCConfig): IAMClient {
 }
 
 /** 发起登录：共享 PKCE 模块生成并落盘，只把 challenge 交给托管登录页。 */
-export async function login(config: OIDCConfig = oidcConfig()): Promise<void> {
+export async function login(config: OIDCConfig = oidcConfig(), reason: LoginReason = "user"): Promise<void> {
+  rememberReturnTo();
   const params = await pkce.begin();
   const { state, nonce, challenge } = params;
   const query = new URLSearchParams({
@@ -90,6 +117,7 @@ export async function login(config: OIDCConfig = oidcConfig()): Promise<void> {
     code_challenge: challenge,
     code_challenge_method: "S256",
   });
+  if (reason === "session-expired") query.set("session_expired", "1");
   window.location.assign(`${config.loginBase}/login?${query.toString()}`);
 }
 
@@ -128,6 +156,8 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
     idToken: tokens.id_token,
     expiresAt: Date.now() + tokens.expires_in * 1000,
   });
+  // 回调成功后才恢复所在页：失败路径保留目标，用户重新登录仍回原处。
+  restoreReturnTo();
   return tokens;
 }
 
@@ -203,6 +233,7 @@ export const storageKeys = {
   refresh: REFRESH_KEY,
   idToken: IDTOKEN_KEY,
   expires: EXPIRES_KEY,
+  returnTo: RETURN_TO_KEY,
   verifier: KEYS.verifier,
   state: KEYS.state,
   nonce: KEYS.nonce,

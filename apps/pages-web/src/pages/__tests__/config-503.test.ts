@@ -20,7 +20,7 @@ test("TestConfig503ShowsExplicitUnavailableState", () => {
   assert.ok(app.includes("tenantConfig.status === \"fulfilled\"") && app.includes("setConfigFailed(false)"),
     "成功时必须清除失败态");
   assert.ok(app.includes("setConfigFailed(true)"), "失败时必须置位（不能用 allSettled 静默吞掉）");
-  assert.ok(app.includes("<ServiceUnavailable"), "失败时必须渲染显式不可用态组件");
+  assert.ok(app.includes('<ErrorState kind="config"'), "失败时必须走共享错误态组件");
   assert.ok(app.includes("setReloadKey"), "必须提供重试入口");
   // 关键：失败态必须替代页面渲染，而不是与登录页并存。
   assert.ok(app.includes("configFailed ? (") && app.includes(") : ("), "失败态必须替换而非叠加页面");

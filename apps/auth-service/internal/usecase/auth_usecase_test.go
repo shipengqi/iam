@@ -3,6 +3,8 @@ package usecase_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,8 +170,14 @@ func TestLoginLocksAfterFailures(t *testing.T) {
 	// 第 6 次即使密码正确也应被锁定
 	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api := err.(*response.APIError)
-	if api.Code != response.CodeForbidden {
-		t.Fatalf("expected FORBIDDEN (locked), got %+v", api)
+	if api.Code != response.CodeAccountLocked {
+		t.Fatalf("expected ACCOUNT_LOCKED, got %+v", api)
+	}
+	if api.HTTPStatus != http.StatusLocked {
+		t.Fatalf("locked login must be 423, got %d", api.HTTPStatus)
+	}
+	if api.Details != nil || strings.Contains(api.Message, "locked") {
+		t.Fatalf("locked login leaked account state: %+v", api)
 	}
 }
 
@@ -470,7 +478,10 @@ func TestLockoutUsesTenantLoginPolicy(t *testing.T) {
 		t.Fatal("account should be locked after tenant max_failures=2")
 	}
 	var apiErr *response.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
-		t.Fatalf("want 403 locked, got %v", err)
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeAccountLocked {
+		t.Fatalf("want ACCOUNT_LOCKED, got %v", err)
+	}
+	if apiErr.Details != nil {
+		t.Fatalf("locked login must not return locked_until to unauthenticated callers: %+v", apiErr.Details)
 	}
 }

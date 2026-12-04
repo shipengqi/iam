@@ -198,9 +198,9 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, err
 	}
 	if status.Locked {
-		return nil, response.NewAPIError(response.CodeForbidden, "account temporarily locked", map[string]any{
-			"locked_until": status.LockedUntil,
-		})
+		// 未认证端点不暴露账号存在性与精确解锁时间：details 留空，文案与
+		// 其它认证失败一致。管理员端查看 locked_until 走 admin API，不走这里。
+		return nil, response.NewAPIError(response.CodeAccountLocked, "sign-in failed", nil)
 	}
 
 	// 验证码要求：阈值来自已准入配置（默认 3，0 表示禁用）。

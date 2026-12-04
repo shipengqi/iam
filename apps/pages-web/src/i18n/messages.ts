@@ -10,8 +10,17 @@ export const zhCN = {
   "service.unavailable.detail": "安全策略暂时无法加载，请稍后重试。",
   "service.unavailable.retry": "重新加载",
 
+  "error.pageNotFound.title": "页面不存在",
+  "error.pageNotFound.detail": "该地址没有对应的页面，请返回登录页继续。",
+  "error.unexpected.title": "页面暂时无法显示",
+  "error.unexpected.detail": "加载时发生错误，请重试。",
+
   "login.failed": "登录失败",
   "login.credentialsRequired": "请输入账号与密码",
+  "login.sessionExpired": "会话已过期，请重新登录。",
+  "login.error.accountLocked": "账号已临时锁定，请稍后重试或联系管理员。",
+  "login.error.rateLimited": "尝试次数过多，请稍后再试。",
+  "login.error.serviceUnavailable": "服务暂不可用，请稍后重试。",
 
   "common.identifierRequired": "请输入账号",
   "common.phone": "手机号",
@@ -134,8 +143,17 @@ export const enUS: Record<MessageKey, string> = {
   "service.unavailable.detail": "Security policies could not be loaded. Please try again.",
   "service.unavailable.retry": "Reload",
 
+  "error.pageNotFound.title": "Page not found",
+  "error.pageNotFound.detail": "This address has no matching page. Return to sign in to continue.",
+  "error.unexpected.title": "This page cannot be displayed",
+  "error.unexpected.detail": "Something went wrong while loading. Please try again.",
+
   "login.failed": "Sign-in failed",
   "login.credentialsRequired": "Enter your account and password",
+  "login.sessionExpired": "Your session expired. Please sign in again.",
+  "login.error.accountLocked": "This account is temporarily locked. Try again later or contact your administrator.",
+  "login.error.rateLimited": "Too many attempts. Please try again later.",
+  "login.error.serviceUnavailable": "Service temporarily unavailable. Please try again later.",
 
   "common.identifierRequired": "Enter your account",
   "common.phone": "Phone",

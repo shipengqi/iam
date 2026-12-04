@@ -7,6 +7,7 @@ import * as session from "./oidc.ts";
 import { enterConsole } from "./console-session.ts";
 import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole } from "./store";
+import { ErrorBoundary } from "./error-boundary.tsx";
 import type { PageKey } from "./data";
 import { AppsPage, AuditPage, BrandingPage, PoliciesPage } from "./pages-config";
 import { IdentityPage, IntegrationsPage, PermissionsPage, RolesPage } from "./pages-access";
@@ -211,5 +212,5 @@ export function App() {
       </> : null}
     </main>
   );
-  return <ConsoleProvider><ConsoleShell /></ConsoleProvider>;
+  return <ErrorBoundary><ConsoleProvider><ConsoleShell /></ConsoleProvider></ErrorBoundary>;
 }

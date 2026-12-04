@@ -23,6 +23,8 @@ export interface LoginFormState {
   onPasswordChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   busy?: boolean;
+  /** 非错误提示（如会话过期）；与 error 分开，避免把流程信息当提交失败。 */
+  notice?: string;
   error?: string;
 }
 
@@ -78,6 +80,7 @@ export function LoginFormView({ brand, locale = brandingLocale(brand), t, runtim
             {runtime?.captchaMode === "behavior" ? tr("captcha.behaviorPreview") : tr("captcha.preview")}
           </div>
         )}
+        {form?.notice ? <div className="iam-notice" role="status">{form.notice}</div> : null}
         {form?.error ? <div className="iam-error" role="alert">{form.error}</div> : null}
         <button className="iam-button" type="submit" disabled={readOnly || form?.busy}>
           {form?.busy ? tr("login.submitting") : tr("login.submit")}

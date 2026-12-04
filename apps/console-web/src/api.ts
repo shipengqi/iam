@@ -64,7 +64,8 @@ function tokenSession(): TokenSession {
     });
     session = new TokenSession(client, tokenStore(), {
       // 凭证彻底失效：清本地会话（TokenSession.expire 已清）后跳托管登录页。
-      onExpired: () => { void login(cfg); },
+      // 标记原因让托管登录页说明「会话已过期」，并保留当前页供回调后恢复。
+      onExpired: () => { void login(cfg, "session-expired"); },
     });
   }
   return session;

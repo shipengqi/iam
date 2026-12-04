@@ -15,6 +15,7 @@ import { oidcFixture } from "../../../packages/sdk-js/test-support/oidc.ts";
 interface BrowserMock {
   assignCalls: string[];
   replaceCalls: string[];
+  location: { hash: string };
   ls: Map<string, string>;
   ss: Map<string, string>;
   restore: () => void;
@@ -36,19 +37,21 @@ function withBrowser(search: string, fn: (m: BrowserMock) => Promise<void>): Pro
     setItem: (k: string, v: string) => { map.set(k, v); },
     removeItem: (k: string) => { map.delete(k); },
   });
+  const location = {
+    search,
+    origin: "https://console.example.com",
+    href: "https://console.example.com/" + search,
+    hash: "",
+    assign: (url: string) => assignCalls.push(url),
+  };
   g.window = {
-    location: {
-      search,
-      origin: "https://console.example.com",
-      href: "https://console.example.com/" + search,
-      assign: (url: string) => assignCalls.push(url),
-    },
+    location,
     history: { replaceState: (_s: unknown, _t: string, url: string) => replaceCalls.push(url) },
   };
   g.localStorage = storage(ls);
   g.sessionStorage = storage(ss);
   Object.defineProperty(g, "crypto", { value: webcrypto, configurable: true, writable: true });
-  const mock: BrowserMock = { assignCalls, replaceCalls, ls, ss, restore: () => {
+  const mock: BrowserMock = { assignCalls, replaceCalls, location, ls, ss, restore: () => {
     g.window = prev.window; g.localStorage = prev.localStorage;
     g.sessionStorage = prev.sessionStorage; g.fetch = prev.fetch;
     if (prev.cryptoDesc) Object.defineProperty(g, "crypto", prev.cryptoDesc);
@@ -85,6 +88,37 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
     assert.equal(m.ss.get(storageKeys.state), q.get("state"));
     assert.equal(q.get("code_verifier"), null, "URL must never carry verifier");
   });
+});
+
+test("会话过期触发的登录带过期标记，并记住当前页", async () => {
+  await withBrowser("", async (m) => {
+    m.location.hash = "#users";
+    await login(testConfig, "session-expired");
+    const q = new URL(m.assignCalls[0]).searchParams;
+    assert.equal(q.get("session_expired"), "1");
+    assert.equal(m.ss.get(storageKeys.returnTo), "users", "只存页面键，不存 URL");
+  });
+});
+
+test("回调成功后一次性恢复所在页；恶意 return_to 不会被写入 hash", async () => {
+  for (const saved of ["users", "https://evil.example/"]) {
+    await withBrowser("?code=abc&state=real_state", async (m) => {
+      m.ss.set(storageKeys.state, "real_state");
+      m.ss.set(storageKeys.verifier, "verifier");
+      m.ss.set(storageKeys.nonce, "nonce");
+      m.ss.set(storageKeys.returnTo, saved);
+      const prevFetch = globalThis.fetch;
+      const fixture = await oidcFixture("https://auth.example.com/t/t1", "console", "nonce");
+      globalThis.fetch = fixture.fetcher;
+      try {
+        await completeLogin(testConfig);
+        assert.equal(m.location.hash, saved === "users" ? "#users" : "");
+        assert.equal(m.ss.get(storageKeys.returnTo), undefined, "回跳目标一次消费");
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+  }
 });
 
 test("completeLogin 校验 state：不匹配则拒绝且不换 token", async () => {
