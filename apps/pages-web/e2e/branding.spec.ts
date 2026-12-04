@@ -36,6 +36,15 @@ test.describe("品牌定制在各页面生效", () => {
     });
   }
 
+  test("未配置品牌 favicon 时使用 console-web 的 IAM 默认图标", async ({ page }) => {
+    await gotoPage(page, "/", { faviconUrl: "" });
+
+    await expect(page.locator("link[rel='icon']")).toHaveAttribute("href", "/favicon.svg");
+    const response = await page.request.get("/favicon.svg");
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toContain("image/svg+xml");
+  });
+
   test("未配置 Logo 时回退到默认 ID 标记", async ({ page }) => {
     await gotoPage(page, "/", { productName: "无 Logo 租户", logoUrl: "" });
     await expect(page.locator(".iam-brand-mark")).toHaveText("ID");

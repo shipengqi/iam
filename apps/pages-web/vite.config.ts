@@ -3,6 +3,9 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
+  // 默认 favicon 与 console-web 共用同一份静态资源（路径相对项目根目录）。
+  // 品牌配置里的 faviconUrl 由 applyTheme 覆盖此默认值，无需在 pages 另存一份。
+  publicDir: "../console-web/public",
   server: {
     port: 5173,
     proxy: {

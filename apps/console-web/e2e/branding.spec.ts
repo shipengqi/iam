@@ -72,6 +72,16 @@ test("预览覆盖全部品牌字段：链接显隐、语言与主题都随草�
   await expect(preview.locator(".iam-view")).toHaveAttribute("data-iam-theme", "dark");
 });
 
+test("默认 favicon 指向 IAM 图标", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page, "#branding");
+
+  await expect(page.locator("link[rel='icon']")).toHaveAttribute("href", "/favicon.svg");
+  const response = await page.request.get("/favicon.svg");
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toContain("image/svg+xml");
+});
+
 test("非法主色在客户端被拦截，不产生 PUT 请求", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#branding");
