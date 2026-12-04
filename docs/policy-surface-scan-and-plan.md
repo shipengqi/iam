@@ -610,3 +610,43 @@ Phase A 与 Phase B 已落地，按提交边界拆成四块。
 - `features` / `custom_claims` 高级 JSON 编辑（Phase C）
 - 应用级 OIDC 策略、ABAC 页面、会话/设备策略、密码历史与哈希算法
 - 前端旧 `Policies` demo 模型清理（`data.ts` / fixtures）
+
+---
+
+## 11. 部署与运行验证（2026-12-04，ECS 常驻测试环境）
+
+部署目标：`iam.47.114.47.216.sslip.io` / `console.47.114.47.216.sslip.io`，租户 `t-bootstrap`，代码 `2940979`。
+入口：`deploy/ecs/deploy.sh`（源码 tar-over-SSH 同步，镜像在 ECS 上构建）。
+
+### 11.1 部署结果
+
+- 全量构建并重启 6 个容器（proxy / pages / console / auth / admin / worker），全部 healthy；耗时约 6m42s。
+- 镜像内 `pnpm --filter @iam/console-web build`（`tsc --noEmit && vite build`）**通过** —— 本机 pnpm 损坏导致的类型检查疑点就此排除。
+- 迁移无新增（本次改动全部落在既有 JSON 列），幂等跳过。
+- 公网 `healthz` 两个域名均 200，Discovery 200，未登录访问 `/api/v1/apps` 返回 401。
+
+### 11.2 运行期验证
+
+用 `t-bootstrap` 管理员登录建立会话，经 PKCE（`resource=iam-admin`）取得 Bearer token 后逐项验证：
+
+| # | 检查 | 结果 |
+|---|---|---|
+| 1 | 旧租户 JSON 缺新字段时 GET 回读 | 返回 `reset_token_ttl_minutes:15`、`mfa_challenge_ttl_seconds:300`、`mfa_challenge_max_attempts:5`，证明确认了读路径回填（§4.1） |
+| 2 | PUT 自定义值后回读与落库 | 响应与回读一致；DB JSON 变为规范形态并含三个新字段，`policy_version` 递增 |
+| 3 | 服务端越界校验 | `mfa ttl=59`、`mfa attempts=11`、`reset ttl=4`、`backoff=99` 四项均 400，错误信息分别对应新规则 |
+| 4 | 省略字段的部分 PUT | 只提交 `password.min_length` 返回 200（修复前为 400），其余字段回填 15/300/43200 |
+| 5 | MFA 挑战 TTL | 配置 120 秒后登录响应 `expires_in:120`；Redis key TTL 116（签发后 4 秒读取），载荷含 `max_attempts:3, ttl_seconds:120` 快照 |
+| 6 | 重置令牌 TTL | 配置 30 分钟后，`forgot-password` 生成的 Redis 令牌与 latest 索引 TTL 均为 1797 秒（≈30 分钟），邮件正文写「30 分钟」且含重置链接 |
+| 7 | 锁定阈值 | 配置 `max_failures:3, lock_minutes:20, captcha_after:0` 后，第 3 次失败写入 `failures:3`，第 4 次请求返回 403 且 `locked_until` 恰为签发时刻 +20 分钟 |
+
+验证 #5/#6/#7 均先在数据库/API 写入测试值并递增 `policy_version`，确认 auth-service 重载后生效 —— 同时验证了 §6.3 的版本对账路径。
+
+### 11.3 环境还原
+
+验证过程中临时修改过的状态已全部还原：三个策略 JSON 列恢复为原始内容，`users.email_verified_at` 恢复为 NULL，Redis 中的锁定 / MFA 挑战 / 重置令牌测试 key 已删除，`policy_version` 保留递增后的值（单调计数器不回退，确保各实例重载到还原后的配置）。还原后 GET 回读为原始策略，管理员登录回到原有的 `EMAIL_VERIFICATION_REQUIRED` 状态，健康检查和 Discovery 全部 200。
+
+审计与 outbox 中由验证产生的记录保留，它们是测试环境里真实产生的事件痕迹。
+
+### 11.4 已知边界
+
+部分 PUT 中 `captcha_after` 省略会解出 0，而 0 的语义是「关闭验证码」。这是该字段用非指针 `int` 表达的固有歧义；console 始终提交完整配置，不受影响。若后续要支持真正的部分更新，需要把该字段改成 `*int` 或引入 PATCH 语义，属于独立变更。
