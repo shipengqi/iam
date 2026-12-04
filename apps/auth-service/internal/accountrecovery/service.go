@@ -55,7 +55,6 @@ type Service struct {
 	pagesURL   string // 托管页面根地址，用于拼链接
 	resetPath  string
 	verifyPath string
-	ttl        time.Duration
 	verifyTTL  time.Duration
 	minWait    time.Duration
 }
@@ -76,20 +75,13 @@ func NewService(
 		users: users, writer: writer, store: store, mailer: mailer,
 		admission: tenantadmission.MustAdmission(admission), revocation: revocation,
 		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
-		ttl: DefaultTTL, verifyTTL: VerifyTTL, minWait: 150 * time.Millisecond,
+		verifyTTL: VerifyTTL, minWait: 150 * time.Millisecond,
 	}
 }
 
 // SetDelivery 注入异步投递 seam；未注入时退回同步发信（仅测试/开发装配）。
 func (s *Service) SetDelivery(publisher Publisher, auditor *notify.Auditor) {
 	s.publisher, s.auditor = publisher, auditor
-}
-
-// SetTTL 调整令牌有效期（测试用）。
-func (s *Service) SetTTL(ttl time.Duration) {
-	if ttl > 0 {
-		s.ttl = ttl
-	}
 }
 
 // SetMinWait 调整统一响应耗时下限（测试用）。
@@ -122,7 +114,8 @@ func (s *Service) RequestReset(ctx context.Context, identifier string) error {
 
 		// 租户级准入必须前置且原样上抛（400/403/503 可暴露：它描述的是调用方租户，
 		// 不泄露账号是否存在）；账号级的不存在/停用/无邮箱仍一律静默，防枚举语义不变。
-		if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+		adm, err := s.admission.Admit(ctx, tenantID)
+		if err != nil {
 			return err
 		}
 
@@ -132,7 +125,13 @@ func (s *Service) RequestReset(ctx context.Context, identifier string) error {
 			return nil
 		}
 
-		purpose, ttl, path := PurposePasswordReset, s.ttl, s.resetPath
+		// 令牌有效期按租户策略生效；配置缺字段时回落 DefaultTTL。
+		// 只影响新签发的令牌：已签发的仍按原 TTL 过期。
+		ttl := time.Duration(adm.Config().Password.ResetTokenTTLMinutes) * time.Minute
+		if ttl <= 0 {
+			ttl = DefaultTTL
+		}
+		purpose, path := PurposePasswordReset, s.resetPath
 		if err := s.issueAndDeliver(ctx, tenantID, user, purpose, ttl, path, "重置你的 IAM 密码", resetBody); err != nil {
 			// 发信失败不向客户端暴露账号存在性；令牌仍有效，可在页面重试。
 			slog.Warn("account recovery delivery failed", "tenant", tenantID, "purpose", purpose, "error", err)

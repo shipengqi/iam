@@ -145,11 +145,61 @@ func TestRequestResetNoEnumeration(t *testing.T) {
 type saveCountingStore struct {
 	Store
 	saves int
+	ttl   time.Duration
 }
 
 func (s *saveCountingStore) Issue(ctx context.Context, tenantID string, p Purpose, tokenHash, userID string, ttl time.Duration) error {
 	s.saves++
+	s.ttl = ttl
 	return s.Store.Issue(ctx, tenantID, p, tokenHash, userID, ttl)
+}
+
+// ttlService 用给定租户配置构造服务，返回能观察实际写入 TTL 的 store。
+func ttlService(t *testing.T, cfg domain.TenantConfig) (*Service, *saveCountingStore, *mail.NoopMailer) {
+	t.Helper()
+	users := newTestUsers()
+	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	mailer := &mail.NoopMailer{}
+	store := &saveCountingStore{Store: NewMemoryStore()}
+	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
+	return NewService(users, users, store, mailer, adm, revocation, "http://localhost:5173"), store, mailer
+}
+
+// 重置令牌 TTL 必须来自租户配置，且邮件文案与实际 TTL 一致。
+func TestRequestResetUsesAdmittedResetTTL(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Password.ResetTokenTTLMinutes = 30
+	svc, store, mailer := ttlService(t, cfg)
+
+	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), "alice@example.com"); err != nil {
+		t.Fatalf("RequestReset: %v", err)
+	}
+	if store.ttl != 30*time.Minute {
+		t.Fatalf("stored TTL = %v, want 30m", store.ttl)
+	}
+	if mailer.Count() != 1 {
+		t.Fatalf("expected 1 email, got %d", mailer.Count())
+	}
+	if !strings.Contains(mailer.Messages[0].Body, "30 分钟") {
+		t.Fatalf("email copy must state the effective TTL:\n%s", mailer.Messages[0].Body)
+	}
+}
+
+// 配置缺字段（TTL 为 0）时回落到 DefaultTTL，行为与引入配置前一致。
+func TestRequestResetFallsBackToDefaultTTL(t *testing.T) {
+	svc, store, mailer := ttlService(t, domain.TenantConfig{})
+
+	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), "alice@example.com"); err != nil {
+		t.Fatalf("RequestReset: %v", err)
+	}
+	if store.ttl != DefaultTTL {
+		t.Fatalf("stored TTL = %v, want %v", store.ttl, DefaultTTL)
+	}
+	if !strings.Contains(mailer.Messages[0].Body, "15 分钟") {
+		t.Fatalf("email copy must state the default TTL:\n%s", mailer.Messages[0].Body)
+	}
 }
 
 // TestRequestResetAdmissionDeniedBeforeUserLookup 守护找回链路起点：
