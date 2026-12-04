@@ -78,7 +78,7 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	authRouter := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	authRouter := handler.NewRouter(uc, ratelimit.NewNoop())
 	authRouter.SetMFA(manager, handler.NewMFASubject(sessions))
 	authRouter.SetMFAChallengeLogin(challenges, issuer)
 	authRouter.SetIssuer(c2Issuer)
@@ -526,7 +526,7 @@ func TestC39UnknownFactorStateIs503(t *testing.T) {
 	uc := usecase.NewAuthUsecase(f.users, f.users, caps, lock, f.adm)
 	uc.SetChallengeStore(f.challenges)
 	uc.SetFactorReader(failingFactorReader{err: errors.New("db down")})
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/login",
 		`{"identifier":"13800000001","password":"Str0ng!Pass"}`, "t_1")

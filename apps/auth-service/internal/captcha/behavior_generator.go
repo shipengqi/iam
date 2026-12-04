@@ -16,25 +16,25 @@ import (
 	"github.com/wenlng/go-captcha/v2/click"
 )
 
-// CoordinateAnswer 是行为验证码的服务端答案：目标点坐标与允许区域。
-type CoordinateAnswer struct {
-	Points []ClickPoint `json:"points"`
+// coordinateAnswer 是行为验证码的服务端答案：目标点坐标与允许区域。
+type coordinateAnswer struct {
+	Points []clickPoint `json:"points"`
 }
-type ClickPoint struct {
+type clickPoint struct {
 	X int `json:"x"`
 	Y int `json:"y"`
 	W int `json:"w"`
 	H int `json:"h"`
 }
 
-// BehaviorGenerator 用 wenlng/go-captcha 生成点选行为验证码（Apache-2.0）。
-type BehaviorGenerator struct {
+// behaviorIssuer 是 Gate 内部的 behavior 实现：点选挑战 + 坐标答案落库。
+type behaviorIssuer struct {
 	builder click.Builder
 	store   Store
 	ttl     time.Duration
 }
 
-func NewBehaviorGenerator(store Store, ttl time.Duration) *BehaviorGenerator {
+func newBehaviorIssuer(store Store, ttl time.Duration) *behaviorIssuer {
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
@@ -46,11 +46,7 @@ func NewBehaviorGenerator(store Store, ttl time.Duration) *BehaviorGenerator {
 		click.WithBackgrounds([]image.Image{generatedBackground()}),
 		click.WithShapes(generatedShapes()),
 	)
-	return &BehaviorGenerator{
-		builder: builder,
-		store:   store,
-		ttl:     ttl,
-	}
+	return &behaviorIssuer{builder: builder, store: store, ttl: ttl}
 }
 
 // generatedBackground 生成渐变噪点背景图（无需外部文件）。
@@ -110,7 +106,7 @@ func abs(n int) int {
 	return n
 }
 
-func (g *BehaviorGenerator) Generate() (*Challenge, error) {
+func (g *behaviorIssuer) issue(ctx context.Context) (*Challenge, error) {
 	data, err := g.builder.MakeShape().Generate()
 	if err != nil {
 		return nil, err
@@ -125,9 +121,9 @@ func (g *BehaviorGenerator) Generate() (*Challenge, error) {
 	}
 
 	// 提取目标点坐标（答案存服务端，不下发）
-	answer := CoordinateAnswer{}
+	answer := coordinateAnswer{}
 	for _, dot := range data.GetData() {
-		answer.Points = append(answer.Points, ClickPoint{
+		answer.Points = append(answer.Points, clickPoint{
 			X: dot.X, Y: dot.Y, W: dot.Width, H: dot.Height,
 		})
 	}
@@ -136,7 +132,7 @@ func (g *BehaviorGenerator) Generate() (*Challenge, error) {
 		return nil, err
 	}
 	id := randomID()
-	if err := g.store.Save(context.Background(), id, string(answerJSON), g.ttl); err != nil {
+	if err := g.store.Save(ctx, id, string(answerJSON), g.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
@@ -146,21 +142,9 @@ func (g *BehaviorGenerator) Generate() (*Challenge, error) {
 	}, nil
 }
 
-// Verify 校验用户点击坐标是否落在目标区域内（容差 15px）。
-func (g *BehaviorGenerator) Verify(id string, x, y int) (bool, error) {
-	stored, err := g.store.VerifyWithValue(context.Background(), id)
-	if err != nil {
-		return false, err
-	}
-	if stored == "" {
-		return false, nil
-	}
-	return VerifyCoordinateAnswer(stored, x, y)
-}
-
-// VerifyCoordinateAnswer 校验坐标答案（供测试与内部复用）。
-func VerifyCoordinateAnswer(answerJSON string, x, y int) (bool, error) {
-	var answer CoordinateAnswer
+// verifyCoordinateAnswer 校验坐标答案（容差 15px），只有 Gate.Check 调用。
+func verifyCoordinateAnswer(answerJSON string, x, y int) (bool, error) {
+	var answer coordinateAnswer
 	if err := json.Unmarshal([]byte(answerJSON), &answer); err != nil {
 		return false, err
 	}

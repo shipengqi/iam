@@ -106,7 +106,7 @@ func newTestRouter(store *memStore) *handler.Router {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
-	return handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	return handler.NewRouter(uc, ratelimit.NewNoop())
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {
@@ -196,23 +196,6 @@ func TestRegisterEndpointWeakPassword(t *testing.T) {
 		`{"phone":"13800000001","password":"123456"}`, "t_1")
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d", w.Code)
-	}
-}
-
-func TestCaptchaEndpoint(t *testing.T) {
-	store := newMemStore()
-	w := doJSON(t, newTestRouter(store), "GET", "/api/v1/auth/captcha", "", "t_1")
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
-	}
-	if w.Header().Get("Content-Type") != "image/png" {
-		t.Fatalf("content-type = %q", w.Header().Get("Content-Type"))
-	}
-	if w.Header().Get("X-Captcha-ID") == "" {
-		t.Fatal("missing captcha id")
-	}
-	if !bytes.HasPrefix(w.Body.Bytes(), []byte("\x89PNG")) {
-		t.Fatal("response is not PNG")
 	}
 }
 

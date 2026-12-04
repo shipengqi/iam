@@ -103,7 +103,7 @@ func TestC2RealDependencies(t *testing.T) {
 	}
 	manager := mfa.NewManager("C2 verification", mfaStore)
 
-	authRouter := handler.NewRouter(uc, captcha.NewGenerator(), captcha.NewMemoryStore(), ratelimit.NewNoop())
+	authRouter := handler.NewRouter(uc, ratelimit.NewNoop())
 	authRouter.SetMFA(manager, handler.NewMFASubject(sessions))
 	authRouter.SetMFAChallengeLogin(challenges, issuer)
 

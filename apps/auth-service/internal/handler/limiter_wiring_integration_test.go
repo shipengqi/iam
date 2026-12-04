@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -35,7 +36,8 @@ func redisClientForLimiter(t *testing.T) (*redis.Client, string) {
 	seq := limiterIdentitySeq.Add(1)
 	identity := fmt.Sprintf("203.0.113.%d", seq%253+1)
 	_ = rdb.Del(context.Background(),
-		"iam:ratelimit:login:"+identity, "iam:ratelimit:token:"+identity).Err()
+		"iam:ratelimit:login:"+identity, "iam:ratelimit:token:"+identity,
+		"iam:ratelimit:captcha:"+identity).Err()
 	return rdb, identity
 }
 
@@ -63,7 +65,7 @@ func TestRouterLimiterRegisteredBeforeRoutes(t *testing.T) {
 	limiter := ratelimit.New(rdb, map[string]ratelimit.Policy{
 		"login": {Limit: 2, Window: time.Minute},
 	})
-	router := handler.NewRouter(nil, nil, nil, limiter)
+	router := handler.NewRouter(nil, limiter)
 
 	for i := 0; i < 2; i++ {
 		w := limitedRequest(router, http.MethodPost, "/api/v1/auth/login", identity, "not-json")
@@ -114,8 +116,8 @@ func TestRateLimitSharedAcrossInstances(t *testing.T) {
 	})
 
 	policy := map[string]ratelimit.Policy{"login": {Limit: 2, Window: time.Minute}}
-	routerA := handler.NewRouter(nil, nil, nil, ratelimit.New(rdb, policy))
-	routerB := handler.NewRouter(nil, nil, nil, ratelimit.New(rdb, policy))
+	routerA := handler.NewRouter(nil, ratelimit.New(rdb, policy))
+	routerB := handler.NewRouter(nil, ratelimit.New(rdb, policy))
 
 	if w := limitedRequest(routerA, http.MethodPost, "/api/v1/auth/login", identity, "not-json"); w.Code == http.StatusTooManyRequests {
 		t.Fatalf("first request should pass: %s", w.Body.String())
@@ -125,5 +127,32 @@ func TestRateLimitSharedAcrossInstances(t *testing.T) {
 	}
 	if w := limitedRequest(routerA, http.MethodPost, "/api/v1/auth/login", identity, "not-json"); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("third request across instances should be 429, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestCaptchaRouterLimiterRegisteredBeforeRoutes 证明合并后的挑战端点同时有
+// 租户准入与限流：贵的 PNG/点选挑战签发必须受 captcha 窗口约束。
+func TestCaptchaRouterLimiterRegisteredBeforeRoutes(t *testing.T) {
+	rdb, identity := redisClientForLimiter(t)
+	defer rdb.Close()
+	t.Cleanup(func() {
+		_ = rdb.Del(context.Background(), "iam:ratelimit:captcha:"+identity).Err()
+	})
+
+	limiter := ratelimit.New(rdb, map[string]ratelimit.Policy{
+		"captcha": {Limit: 2, Window: time.Minute},
+	})
+	router := handler.NewCaptchaRouter(captcha.NewGate(captcha.NewMemoryStore()),
+		tenantadmission.NewStubAdmission(), limiter)
+
+	for i := 0; i < 2; i++ {
+		w := limitedRequest(router, http.MethodGet, "/api/v1/captcha", identity, "")
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatalf("request %d was limited too early: %s", i+1, w.Body.String())
+		}
+	}
+	w := limitedRequest(router, http.MethodGet, "/api/v1/captcha", identity, "")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("third captcha request should be 429, got %d: %s", w.Code, w.Body.String())
 	}
 }

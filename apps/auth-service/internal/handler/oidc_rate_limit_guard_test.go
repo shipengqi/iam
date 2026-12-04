@@ -18,7 +18,7 @@ func TestRouterConstructorsRequireLimiter(t *testing.T) {
 				t.Fatal("NewRouter must panic when limiter is nil")
 			}
 		}()
-		_ = handler.NewRouter(nil, nil, nil, nil)
+		_ = handler.NewRouter(nil, nil)
 	})
 	t.Run("oidc router", func(t *testing.T) {
 		defer func() {
@@ -36,7 +36,7 @@ func TestRouterConstructorsRequireLimiter(t *testing.T) {
 // 在真实 Redis 下验证。
 func TestRoutersAcceptInjectedLimiter(t *testing.T) {
 	limiter := ratelimit.NewNoop()
-	if router := handler.NewRouter(nil, nil, nil, limiter); router == nil {
+	if router := handler.NewRouter(nil, limiter); router == nil {
 		t.Fatal("auth router not constructed")
 	}
 	if router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,

@@ -84,6 +84,9 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	admission := tenantadmission.NewRequestMemoized(
 		tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), cfg.Region, 0))
 	captchas := captcha.NewRedisStore(rdb)
+	// 验证码 module 全进程唯一实例：签发挑战与校验答案共用同一 Store，
+	// mode 只在 Check/Issue 内部从已准入配置读取。
+	captchaGate := captcha.NewGate(captchas)
 	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
 	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
 	// MFA 挑战的 TTL 与失败上限按租户策略生效；adapter 放在装配层，
@@ -93,10 +96,9 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	factorReader := authn.NewGormFactorReader(store)
 	orgPolicyReader := orgmfapolicy.NewGormReader(store)
 	authUC := usecase.New(usecase.Deps{
-		Reader: userStore, Writer: userStore, Captchas: captchas, Lockout: lockouts,
+		Reader: userStore, Writer: userStore, Captchas: captchaGate, Lockout: lockouts,
 		Admission: admission, Challenges: challengeStore, Factors: factorReader,
 		OrgPolicies: orgPolicyReader,
-		Behavior:    captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL),
 	})
 
 	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本；客户端策略来自 DB。
@@ -154,7 +156,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		}
 	}
 	resetSvc := accountrecovery.NewService(userStore, userStore, accountrecovery.NewRedisStore(rdb),
-		limiter, captcha.NewGate(captchas), mailer, admission, credRevocation, cfg.PagesBaseURL)
+		limiter, captchaGate, mailer, admission, credRevocation, cfg.PagesBaseURL)
 	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
 	resetSvc.SetDelivery(outbox.NewWriter(store), auditor)
 	// 邮件只读取已发布品牌；草稿由管理端另行发布，渲染器不持有租户状态。
@@ -230,7 +232,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	// 所有端点模块共享同一份请求级策略。
 	surface := httpsurface.New(httpsurface.Deps{Admission: admission, SecureCookie: cfg.CookieSecure})
 	authRouter := handler.NewRouterWithDeps(handler.RouterDeps{
-		Surface: surface, Auth: authUC, Generator: captcha.NewGenerator(), Captchas: captchas, Limiter: limiter,
+		Surface: surface, Auth: authUC, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,
 		Recovery: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
 		Challenges: challengeStore, SessionIss: sessionIss,
@@ -251,7 +253,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		return nil, fmt.Errorf("start back-channel dispatcher: %w", err)
 	}
 
-	captchaRouter := handler.NewCaptchaRouter(captchas, admission)
+	captchaRouter := handler.NewCaptchaRouter(captchaGate, admission, limiter)
 	router := handler.NewCombinedRouter(surface, authRouter, oidcRouter, captchaRouter)
 	router.SetPublic(handler.NewPublicRouter(admission, store))
 	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {

@@ -52,7 +52,7 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	adm := tenantadmission.NewStubAdmission()
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
@@ -133,7 +133,7 @@ func TestMfaRequiresSession(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 	router.SetMFA(manager, handler.NewMFASubject(sso.NewMemoryStore()))
 
@@ -157,7 +157,7 @@ func TestMfaEnrollRespectsAllowedFactors(t *testing.T) {
 		AllowedFactors: []string{domain.OrgMFAFactorWebAuthn},
 	})
 	uc.SetOrgPolicyReader(orgPolicies)
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
 	sess, err := sessions.Create(domain.WithCredentialVersion(

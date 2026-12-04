@@ -36,11 +36,6 @@ type UserWriter interface {
 	Create(ctx context.Context, u *domain.User) error
 }
 
-// BehaviorVerifier 校验点选验证码坐标，由 captcha.BehaviorGenerator 实现。
-type BehaviorVerifier interface {
-	Verify(id string, x, y int) (bool, error)
-}
-
 // ErrUserNotFound 是 UserReader 表达「账号不存在」的唯一哨兵。
 // 其他错误（DB 不可用等）必须原样返回，由 Login 映射为 503。
 var ErrUserNotFound = errors.New("user not found")
@@ -61,10 +56,9 @@ func mustDummyHash() string {
 type AuthUsecase struct {
 	reader    UserReader
 	writer    UserWriter
-	captchas  captcha.Store
+	captchas  *captcha.Gate
 	lockout   *lockout.Service
 	admission tenantadmission.TenantAdmission
-	behavior  BehaviorVerifier
 	// challenges 可选注入；未注入时跳过 MFA 判定（兼容既有单测与旧装配）。
 	challenges mfachallenge.Store
 	// factors 读取用户实际拥有的因子；未注入时按旧语义假定存在 TOTP。
@@ -81,27 +75,26 @@ type AuthUsecase struct {
 type Deps struct {
 	Reader     UserReader
 	Writer     UserWriter
-	Captchas   captcha.Store
+	Captchas   *captcha.Gate
 	Lockout    *lockout.Service
 	Admission  tenantadmission.TenantAdmission
 	Challenges  mfachallenge.Store
 	Factors     authn.FactorReader
 	OrgPolicies orgmfapolicy.Reader
-	Behavior    BehaviorVerifier
 }
 
 // New constructs the module from one dependency value. Required dependencies
 // are checked here, at construction, rather than discovered on a request.
 func New(deps Deps) *AuthUsecase {
 	if deps.Reader == nil || deps.Writer == nil || deps.Captchas == nil || deps.Lockout == nil ||
-		deps.Challenges == nil || deps.Factors == nil || deps.Behavior == nil {
+		deps.Challenges == nil || deps.Factors == nil {
 		panic("usecase: incomplete dependencies")
 	}
 	return &AuthUsecase{
 		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
 		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
 		challenges: deps.Challenges, factors: deps.Factors,
-		orgPolicies: deps.OrgPolicies, behavior: deps.Behavior,
+		orgPolicies: deps.OrgPolicies,
 	}
 }
 
@@ -110,13 +103,10 @@ func New(deps Deps) *AuthUsecase {
 func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store,
 	lock *lockout.Service, admission tenantadmission.TenantAdmission) *AuthUsecase {
 	return &AuthUsecase{
-		reader: reader, writer: writer, captchas: captchas, lockout: lock,
+		reader: reader, writer: writer, captchas: captcha.NewGate(captchas), lockout: lock,
 		admission: tenantadmission.MustAdmission(admission),
 	}
 }
-
-// SetBehaviorVerifier 注入点选验证码校验器，未注入时 behavior 模式不可用。
-func (u *AuthUsecase) SetBehaviorVerifier(v BehaviorVerifier) { u.behavior = v }
 
 // SetChallengeStore 注入登录阶段待完成事务 store。
 // 生产 main.go 必须显式注入；未注入时保持旧行为（不签发挑战）。
@@ -130,26 +120,24 @@ func (u *AuthUsecase) SetFactorReader(r authn.FactorReader) { u.factors = r }
 // SetOrgPolicyReader 注入组织级 MFA 策略读取器。生产装配必须显式注入。
 func (u *AuthUsecase) SetOrgPolicyReader(r orgmfapolicy.Reader) { u.orgPolicies = r }
 
-// configFor 加载已准入的租户配置。
-// Admit 的任何错误（403/503）都原样返回，调用方禁止降级——结构上没有第二条路径。
-func (u *AuthUsecase) configFor(ctx context.Context) (domain.TenantConfig, error) {
+// admitFor 是本 module 唯一的租户准入 seam。返回的 *Admission 同时承载
+// 配置与「已准入」事实：验证码校验必须拿到它（而不是裸 mode），
+// 才能确保校验方式只来自权威配置。任何错误原样上抛，禁止降级。
+func (u *AuthUsecase) admitFor(ctx context.Context) (*tenantadmission.Admission, error) {
 	tid, _ := domain.TenantIDFromContext(ctx)
-	adm, err := u.admission.Admit(ctx, tid)
-	if err != nil {
-		return domain.TenantConfig{}, err
-	}
-	return adm.Config(), nil
+	return u.admission.Admit(ctx, tid)
 }
 
 // LoginInput 登录请求。Identifier 可为手机号、邮箱或用户名。
+// LoginInput 的 captcha_* 只承载答案；请求体里的 captcha_mode 由 handler
+// 接收但绝不进入领域输入，校验方式只由已准入租户配置决定。
 type LoginInput struct {
-	Identifier  string
-	Password    string
-	CaptchaID   string
-	CaptchaMode string
-	CaptchaAns  string
-	CaptchaX    int
-	CaptchaY    int
+	Identifier string
+	Password   string
+	CaptchaID  string
+	CaptchaAns string
+	CaptchaX   int
+	CaptchaY   int
 	// Authorization 是原授权请求条件（SSO 关闭时完成本次授权必需）。
 	// 它由服务端在 /authorize 已校验过的参数构成，不接受浏览器自造的客户端绑定。
 	Authorization *authtxn.Binding
@@ -175,10 +163,11 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}
 
 	// 租户准入前置：跨区/状态不可用立即拒绝，不触碰 lockout / UserReader。
-	cfg, err := u.configFor(ctx)
+	adm, err := u.admitFor(ctx)
 	if err != nil {
 		return nil, err
 	}
+	cfg := adm.Config()
 
 	// 失败计数的 key 在准入后确定：能解析到用户就按 userID，让手机号/邮箱/
 	// 用户名三种标识归到同一把锁（换标识无法绕过）；解析不到才按 identifier
@@ -204,30 +193,14 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}
 
 	// 验证码要求：阈值来自已准入配置（默认 3，0 表示禁用）。
+	// 校验统一交给 captcha.Gate：mode 只从 adm 读取，请求体 captcha_mode
+	// 仅作传输不参与决策，缺失/错误/过期/重放都是同一条 400，
+	// 存储故障或未装配 module 为 503。
 	if cfg.Login.CaptchaAfter > 0 && status.Failures >= cfg.Login.CaptchaAfter {
-		if in.CaptchaID == "" {
-			return nil, response.NewAPIError(response.CodeValidation, "captcha required", nil)
-		}
-		var ok bool
-		if captcha.ParseMode(in.CaptchaMode) == captcha.ModeBehavior {
-			if in.CaptchaX <= 0 && in.CaptchaY <= 0 {
-				return nil, response.NewAPIError(response.CodeValidation, "captcha coordinate required", nil)
-			}
-			if u.behavior == nil {
-				return nil, response.NewAPIError(response.CodeInternal, "behavior captcha is not configured", nil)
-			}
-			ok, err = u.behavior.Verify(in.CaptchaID, in.CaptchaX, in.CaptchaY)
-		} else {
-			if in.CaptchaAns == "" {
-				return nil, response.NewAPIError(response.CodeValidation, "captcha required", nil)
-			}
-			ok, err = u.captchas.Verify(ctx, in.CaptchaID, in.CaptchaAns)
-		}
-		if err != nil {
+		if err := u.captchas.Check(ctx, adm, captcha.Input{
+			ID: in.CaptchaID, Text: in.CaptchaAns, X: in.CaptchaX, Y: in.CaptchaY,
+		}); err != nil {
 			return nil, err
-		}
-		if !ok {
-			return nil, response.NewAPIError(response.CodeValidation, "invalid captcha", nil)
 		}
 	}
 
@@ -283,10 +256,11 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 // 「MFA 是否已完成」。判定需要的租户配置经同一条准入 seam 读取，错误原样上抛。
 // userMFARequired 是账号级要求（User.MFARequired），由调用方从权威账号状态读取。
 func (u *AuthUsecase) Decide(ctx context.Context, subject authn.Context, userMFARequired bool) (authn.Decision, error) {
-	cfg, err := u.configFor(ctx)
+	adm, err := u.admitFor(ctx)
 	if err != nil {
 		return authn.Decision{}, err
 	}
+	cfg := adm.Config()
 	return u.decide(ctx, subject, userMFARequired, cfg)
 }
 
@@ -370,10 +344,11 @@ func (u *AuthUsecase) orgRequirement(ctx context.Context, tenantID, userID strin
 // MFAPolicyFor 返回当前用户生效的 MFA 要求，供自助绑定在写因子前校验。
 // ctx 必须带已准入的租户；失败一律上抛，调用方不得降级放行。
 func (u *AuthUsecase) MFAPolicyFor(ctx context.Context, tenantID, userID string) (OrgRequirement, error) {
-	cfg, err := u.configFor(ctx)
+	adm, err := u.admitFor(ctx)
 	if err != nil {
 		return OrgRequirement{}, err
 	}
+	cfg := adm.Config()
 	return u.orgRequirement(ctx, tenantID, userID, cfg)
 }
 
@@ -453,10 +428,11 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 		return nil, response.NewAPIError(response.CodeValidation, "phone or email is required", nil)
 	}
 	// 租户准入前置：跨区/状态不可用立即拒绝，不做任何用户存在性探测。
-	cfg, err := u.configFor(ctx)
+	adm, err := u.admitFor(ctx)
 	if err != nil {
 		return nil, err
 	}
+	cfg := adm.Config()
 	// 注册开关必须先于任何存在性探测：否则关闭注册时仍可通过响应码
 	// 区分「账号已存在」与「注册被禁用」，形成枚举 oracle。
 	if !cfg.Auth.AllowRegister {

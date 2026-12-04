@@ -151,6 +151,7 @@ export class IAMClient {
       body: JSON.stringify({
         identifier: input.identifier,
         captcha_id: input.captcha?.id,
+        captcha_mode: input.captcha?.mode,
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,

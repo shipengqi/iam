@@ -27,8 +27,6 @@ import (
 type Router struct {
 	surface    *httpsurface.Surface
 	auth       *usecase.AuthUsecase
-	generator  *captcha.Generator
-	captchas   captcha.Store
 	recovery   *accountrecovery.Service
 	mfa        mfaVerifier
 	mfaSubject mfaSubjectResolver
@@ -81,8 +79,6 @@ type RouterDeps struct {
 	// 不再自建 surface 或持有请求级策略。
 	Surface    *httpsurface.Surface
 	Auth       *usecase.AuthUsecase
-	Generator  *captcha.Generator
-	Captchas   captcha.Store
 	Limiter    *ratelimit.Limiter
 	Issuer     string
 	Auditor    *notify.Auditor
@@ -101,8 +97,7 @@ func NewRouterWithDeps(deps RouterDeps) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
 		surface: deps.Surface,
-		auth:    deps.Auth, generator: deps.Generator,
-		captchas: deps.Captchas, limiter: deps.Limiter,
+		auth:    deps.Auth, limiter: deps.Limiter,
 		issuer: deps.Issuer, auditor: deps.Auditor,
 		recovery: deps.Recovery, mfa: deps.MFA, mfaSubject: deps.MFASubject,
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
@@ -113,15 +108,14 @@ func NewRouterWithDeps(deps RouterDeps) *Router {
 
 // NewRouter 为独立测试构造登录模块，自建一个 Surface。生产装配走
 // NewRouterWithDeps：Surface 由 Build 唯一构造后注入，所有模块共享它。
-func NewRouter(auth *usecase.AuthUsecase, generator *captcha.Generator,
-	captchas captcha.Store, limiter *ratelimit.Limiter) *Router {
+func NewRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter) *Router {
 	if limiter == nil {
 		panic("handler: rate limiter is required")
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
 		surface: httpsurface.New(httpsurface.Deps{}),
-		auth:    auth, generator: generator, captchas: captchas, limiter: limiter,
+		auth:    auth, limiter: limiter,
 	}
 	r.routes()
 	return r
@@ -160,8 +154,6 @@ func (r *Router) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/enroll", Handler: r.enrollMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/confirm",
 			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.confirmMfa},
-		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/auth/captcha",
-			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("captcha")}, Handler: r.getCaptcha},
 	)
 }
 
@@ -386,23 +378,4 @@ func (r *Router) resetPassword(c *gin.Context) {
 		return
 	}
 	response.OK(w, map[string]string{"message": "密码已重置，请重新登录"})
-}
-
-func (r *Router) getCaptcha(c *gin.Context) {
-	w, req := c.Writer, c.Request
-	// 租户头由 surface 的路由策略统一校验；这里只生成挑战。
-	id, answer, pngBytes, err := r.generator.Generate()
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
-	if err := r.captchas.Save(req.Context(), id, answer, captcha.DefaultTTL); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Captcha-ID", id)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(pngBytes)
 }

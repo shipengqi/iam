@@ -563,6 +563,17 @@ iam/
 - **鉴权语义**：既有 `checkWithSnapshot` 已按 deny 优先、租户/资源/动作过滤、优先级排序执行，写路径经 UoW 递增 `policy_version` 触发快照失效；本批没有改变 evaluator 的判定顺序，只把条件错误提前到保存阶段。
 - **验证**：`make test`、`make check-deploy-contract` 全绿；新增 Go 用例覆盖合法/非法条件树与保存前拒绝，console 99 条单测与 `tsc --noEmit` 通过，新增 ABAC 草稿往返、写意图与页面 e2e 用例；`playwright test --list` 解析 39 条通过，但本机未实际运行浏览器 e2e。
 
+### 15.9 验证码四路径统一与 wire 契约收口（2026-12-04）
+
+第 9 轮架构深化会话 2（C1）。§15.5 只统一了找回路径；本次把签发与校验全部收进同一个 module。
+
+- **Interface**：`captcha.Gate` 只有两个操作——`Issue(ctx, *tenantadmission.Admission)` 与 `Check(ctx, *tenantadmission.Admission, Input)`。调用方交出已准入上下文，不再交 mode；`Input` 不含 mode，请求体 `captcha_mode` 仅作传输。mode 的唯一读取点是 `Gate.authoritativeMode`，`adm == nil` / 未装配实例都是 503，不猜默认 mode。
+- **路径合并**：`/api/v1/auth/captcha`（PNG + `X-Captcha-ID` 头）与旧的标准库 PNG 生成器整体删除；唯一签发端点 `GET /api/v1/captcha` 同时要求租户准入与 `captcha` 限流，`?mode=` 不再有覆盖语义。`POST /api/v1/captcha/verify` 仍保留但同样经准入 + 限流，并按权威 mode 校验。
+- **校验路径**：`AuthUsecase.Login`（同时覆盖 `/auth/login` 与 `/sso/login`）与 `accountrecovery.RequestReset` 都调用同一个 Gate；缺失/错误/过期/重放统一 400 `VALIDATION`，存储故障或未装配为 503。租户配 behavior 时，body `captcha_mode=image` + 文本答案不能把校验降级成 image。
+- **装配**：`authapp.Build` 构造一个 `captchaGate` 供登录、找回与验证码路由共用；image/behavior 两个生成器退为 module 内部实现，不再是调用方接口。
+- **客户端**：sdk-js 的 `forgotPassword` 补齐 `captcha_mode`，与 `login`/`ssoLogin` 三条 wire 映射一致。
+- **验证口径**：Go 全量与前端 5 包 typecheck/test 通过；真实 Redis 限流计数、浏览器 e2e 与真实邮件仍按既有验收清单单独执行。
+
 ---
 
 ## 16. 常见 IAM 议题补充

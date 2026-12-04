@@ -57,6 +57,8 @@ type passwordLoginInput struct {
 	Identifier    string        `json:"identifier"`
 	Password      string        `json:"password"`
 	CaptchaID     string        `json:"captcha_id,omitempty"`
+	// CaptchaMode 只接收传输字段（DecodeJSON 拒绝未知字段）；不传给领域层，
+	// 校验方式由 captcha.Gate 从已准入租户配置读取。
 	CaptchaMode   string        `json:"captcha_mode,omitempty"`
 	CaptchaAns    string        `json:"captcha_answer,omitempty"`
 	CaptchaX      int           `json:"captcha_x,omitempty"`
@@ -80,7 +82,7 @@ type passwordLogin struct {
 func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Request, in passwordLoginInput) (*usecase.LoginResult, loginDelivery, error) {
 	result, err := l.auth.Login(ctx, usecase.LoginInput{
 		Identifier: in.Identifier, Password: in.Password,
-		CaptchaID: in.CaptchaID, CaptchaMode: in.CaptchaMode,
+		CaptchaID: in.CaptchaID,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
 		Authorization: in.Authorization.toBinding(),
 	})

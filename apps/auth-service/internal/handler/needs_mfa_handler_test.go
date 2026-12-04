@@ -103,7 +103,7 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	}
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 	router.SetMFA(manager, handler.NewMFASubject(sessions))
 	router.SetMFAChallengeLogin(challenges, issuer)
 

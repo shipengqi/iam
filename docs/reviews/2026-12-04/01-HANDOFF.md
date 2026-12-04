@@ -1,0 +1,532 @@
+# 第 9 轮架构深化 · 执行交接
+
+> 本轮由 `improve-codebase-architecture` 于 2026-12-04 扫描产生。**全部 10 个候选 + 11 项附带发现都已承诺修复**，按本文件逐会话推进。用户已确认：一个会话实现一个条目或一组强耦合条目。
+
+## 接手方式
+
+1. 先看本文件的「会话总表」找到自己的编号，只读对应条目 + 「全局不变量」，**不要重扫整个仓库**。
+2. 检查 `git status` 与工作区 diff。前序会话的改动可能尚未提交；保留其他工作的改动，不要覆盖。
+3. 读 `GLOSSARY.md` 与相关 ADR 标题（本轮**不需要重开任何 ADR**：全部是实现没跟上已接受的规则）。
+4. 按条目的「必须保持的不变量」实施。开发阶段不留兼容壳、不做旧接口兼容。
+5. 跑完条目的验证命令后，在本文件对应条目下追加「实施记录」六段：对应项 / 代码缺口 / 配置与模型决策 / 修改范围 / 验证结果 / 剩余验收项。**已完成的下一次接手时跳过。**
+
+## 全局不变量（每个会话都必须保住）
+
+- **术语与词汇**：用 `codebase-design` 的 Module / Interface / Implementation / Seam / Adapter / Depth / Leverage / Locality，不用 component / service / API / boundary。领域名词严格用 `GLOSSARY.md`（Tenant、User Account、Authentication Context、Organization Membership、Role Assignment、Role Scope、Credential Generation、Authentication Assurance、Recovery Credential、Federated Identity Binding 等）。
+- **租户准入 fail-closed 优先于可用性**：不得重新引入 `err == nil → 默认配置` 的吞错分支；DB 故障且缓存过期返回 503，不降级默认配置放行。地域判定、缓存新鲜度、失效统一由 `tenantadmission.Service` 拥有。
+- **品牌草稿不可见**：公开端点只读 `tenant_brandings.config_json/version/published_at`；`draft_json/draft_version` 对 pages-web 与邮件不可见。品牌发布不改 `tenants.policy_version`。
+- **托管登录页只有一份渲染实现**：`@iam/ui/branding-view` 是唯一真相源；`@iam/ui` 主入口保持纯 TS，视图走子路径导出；CSS 变量不写 `:root`，响应式必须用 `@container`。
+- **翻译发生在渲染期**：不在 module 加载期调用 `t()`；语言切换后文案必须跟着变。
+- **服务端是规则权威**：客户端校验只做即时反馈；`TenantConfig.Validate` / `ValidateAppPolicy` / `rbac.ValidateCondition` 保持唯一权威。
+- **不新增兼容层**：直接删除旧接口、deprecated 包装与旧签名兼容。
+- **验证口径**：`make test` 通过不等于外部依赖（真实 Redis / SMTP / broker / 邮件到达 / DNS / 浏览器 e2e）已验收。剩余验收项要显式写出来。
+
+## 通用验证命令
+
+```bash
+# Go 全量 + 部署契约
+make test && make check-deploy-contract && git diff --check
+
+# 前端全量
+pnpm -r typecheck && pnpm -r test
+
+# 单包
+pnpm --filter @iam/console-web test
+pnpm --filter @iam/pages-web test
+pnpm --filter @iam/sdk-js test
+pnpm --filter @iam/sdk-react test
+
+# Playwright（本机依赖不全时至少 --list 解析，不能把解析当执行）
+pnpm --filter @iam/console-web test:e2e
+pnpm --filter @iam/pages-web test:e2e
+```
+
+## 会话总表
+
+| # | 条目 | 性质 | 依赖 | 优先级 |
+|---|---|---|---|---|
+| 1 | C2 托管登录链接 + 附带「加载期 `t()`」 | 安全 / 契约 | 无 | 最高 |
+| 2 | C1 验证码四路径 + SDK `forgotPassword` 漏 `captcha_mode` | 安全 / 策略降级 | 无 | 最高 |
+| 3 | C4 后置注入 + C6 Router 可选依赖 | 安全 / 装配完整性 | 无 | 最高 |
+| 4 | C10 错误码词汇表 | Interface 形状 | 无 | 高 |
+| 5 | C3 防枚举文案只覆盖 1/7 | 安全 / 信息泄漏 | #4 | 高 |
+| 6 | C5 已发布品牌读取三份 | Locality | 无 | 高 |
+| 7 | C7 锁定退避 Go/Lua 双实现 | Locality / 错误语义 | 无 | 高 |
+| 8 | C8 四份草稿生命周期 | Locality | 无 | 中 |
+| 9 | C9 角色权限非原子 + 附带 `INTENTS[].routeID` | Interface 形状 | 无 | 中 |
+| 10 | 附带「策略版本列名」+「JSON 校验三套」 | 规则所有权 | 无 | 中 |
+| 11 | 附带 `.iam-*` 类名 + 跨包测试读源码 | Seam 纪律 | 无 | 中 |
+| 12 | 附带「可恢复资格四处」+「挑战归一化 / `recovery`」 | Locality | 无 | 中 |
+| 13 | 附带「审计页合成数据」+「可删残留」 | 收尾 | 无 | 低 |
+
+合并原则：绑定项要么共享同一批文件，要么后者依赖前者产出的 Interface。不要拆开。
+
+---
+
+## 会话 1 · C2 托管登录链接 + 加载期 `t()`
+
+**对应项**：候选 2；附带发现「module 加载期调用 `t()`」。
+
+**为什么绑在一起**：`login-page-url.ts` 同时是链接 owner 和加载期 `t()` 的发生地。C2 让 `login()` 首次真正走这个 owner，冻结在加载期的语言会直接变成用户可见的失败文案。
+
+**文件**：
+- `apps/console-web/src/oidc.ts:104-121`（`login()` 手工拼 `${config.loginBase}/login?`，含 `api_base` / `issuer`）
+- `apps/console-web/src/page-links.ts:63-86`（规则 owner，与 Go 共用 `testdata/cases.json`）
+- `apps/console-web/src/login-page-url.ts:23-31,104-111`（owner 门面 + 加载期 `reasons` 映射）
+- `apps/console-web/src/pages/branding-page.tsx:20,55-69`（已走 owner）
+- `apps/pages-web/src/App.tsx:73-98`（query 优先于 `/config.json`）
+- `packages/sdk-js/src/client.ts:99-142`（identifier + password POST 到 `api_base`）
+
+**代码缺口**：P2 批次 2 已确认「链接只带 `tenant_id` 与可选 `token`，不带 `api_base`/`issuer`」，预览按钮也照此拒绝占位域名，但真正发起登录的 `login()` 是零校验拼接；托管页又让 query 的 `api_base`/`issuer`/`client_id`/`redirect_uri` 覆盖部署配置。结果是 PKCE challenge 与租户 ID 可以被引到任意地址，凭据 POST 到 query 指定的 `api_base`，`issuer` 还被用作 authorize URL 与 ID Token 校验基准。
+
+**必须保持的不变量**：
+- 链接只带 `tenant_id` 与可选 `token`；不带 `api_base` / `issuer`；清除来源地址已有 query/hash；保留路径前缀与尾斜杠规则。
+- 占位域名（`*.example.*`、`.test`、`.internal`、`.local`、私网/回环）在启动期或发信期拒绝；`localhost` / `127.0.0.1` 仅作显式本地开发覆盖。
+- Go `platform/pagelinks` 与 `console-web/src/page-links.ts` 共用同一组 `testdata/cases.json`，不得拆成两套规则。
+- 托管页的 `api_base` / `issuer` 只来自部署配置，query 不再提供覆盖入口。
+- `t()` 只在渲染期调用；`resolveLoginPage` 的错误原因改为调用方按 code 在渲染时翻译。
+
+**深化形状**：一个 module 拥有「托管页面链接」（路径 + 允许的 query 键 + 全部校验），预览与登录都是它的调用方。`login()` 不再自己拼 URL。
+
+**验证**：
+```bash
+make check-deploy-contract
+pnpm --filter @iam/console-web typecheck && pnpm --filter @iam/console-web test
+pnpm --filter @iam/pages-web typecheck && pnpm --filter @iam/pages-web test
+pnpm -r typecheck && pnpm -r test
+```
+新增/保留用例：占位域名与私网拒绝、前缀与尾斜杠、非法协议、URL 内凭据、query/hash 清理、`tenant_id` 强制、链接不带 `api_base`/`issuer`、托管页忽略 query 覆盖、语言切换后失败文案跟着变。
+
+### 设计决议（2026-12-04 grilling 结论，Q1–Q8）
+
+- **Q1 修复边界**：只禁 `api_base` / `issuer`；保留 OIDC 握手参数 `tenant_id`、`client_id`、`redirect_uri`、`resource`、`state`、`nonce`、`code_challenge`、`code_challenge_method`、`session_expired` 在 query 中。PKCE verifier 仍只留 console 的 sessionStorage。
+- **事实纠正**：ARCHITECTURE §15.4「只注入 tenant_id 与 token」针对 `platform/pagelinks` 生成的邮件链接与 console 预览按钮，不约束 OIDC 握手跳转。真正的问题是 `pages-web/src/App.tsx:77-78` 让任意构造的 URL 用 `api_base` / `issuer` 决定凭据 POST 目标与 ID Token 校验基准。
+- **Q2 seam**：扩展 `page-links.ts`，一个 module 两个操作——`resolvePageURL`（邮件/预览，只带 tenant_id + 可选 token）与 `resolveLoginRedirect`（OIDC 握手，白名单参数），共用内部 `validatePageBase`。不新建 `login-redirect.ts`。
+- **Q3 失败语义**：`login()` 返回 `{ok:false, code}`，失败不跳转；调用方渲染显式错误态。不抛异常（避免 `onExpired` 的 unhandled rejection）。
+- **Q4 加载期 `t()`**：删除 `login-page-url.ts` 的 `reasons` 映射，只透传 `PageLinkErrorCode`；`branding-page.tsx` 在渲染期把 code 映射到 i18n key 再调用 `t()`。
+- **Q5 pages-web 收口**：彻底删除 `App.tsx` 对 `api_base` / `issuer` 的 query 读取，并修正 `runtime-config.ts` 中「URL 查询参数仍保留为单次登录的最高优先级」的注释。
+- **Q6 VITE_ 兜底**：沿用 console 命名 `VITE_IAM_AUTH_BASE` / `VITE_IAM_ISSUER` / `VITE_IAM_TENANT` / `VITE_IAM_CLIENT_ID` / `VITE_IAM_REDIRECT_URI`；优先级 `/config.json` > `VITE_` > 现有默认值。
+- **Q7 本地开发代理**：`apps/pages-web/vite.config.ts` 增加与 ECS nginx 同形的规则，把 `/t/[^/]+/(oauth2|api|.well-known)` 转发到 `http://localhost:8080`；本地 issuer 保持同源。
+- **Q8 测试集合**：六组——白名单键、失败不跳转、预览与跳转共用校验、pages-web 忽略 query 覆盖、VITE_ 优先级、语言切换后文案变化。Go 侧共享 `testdata/cases.json` 不动。
+
+### 实施记录（2026-12-04，会话 1 完成）
+
+- **对应项**：候选 2 + 附带发现「加载期 `t()`」；按 Q1–Q8 决议实施。
+- **代码缺口与修复**：
+  - `page-links.ts` 新增私有 `assemble` 收口清 query/hash、保留路径前缀与白名单注入；对外两个操作 `resolvePageURL`（邮件/预览，只带 tenant_id + 可选 token）与 `resolveLoginRedirect`（OIDC 握手，键集合由 `LOGIN_REDIRECT_KEYS` + `OPTIONAL_LOGIN_REDIRECT_KEYS` 声明）。`api_base` / `issuer` / `code_verifier` 永远不进 URL。
+  - `oidc.ts` 的 `login()` 改走 `resolveLoginRedirect`，返回 `PageLinkResult`；失败不跳转。`ConsoleSessionPort.login()` 同步该形状，`enterConsole` 用 `LoginRedirectError(code)` 把失败送进 App 的既有错误态；重试按钮在渲染期翻译 code。
+  - `login-page-url.ts` 删除加载期 `reasons` 映射与 `t()` 导入，结果只带 `code`；新增纯常量 `LOGIN_PAGE_ERROR_KEYS`，`branding-page.tsx` 与 `App.tsx` 在渲染期 `t(...)`。
+  - `pages-web/src/App.tsx` 删除 `api_base` / `issuer` 的 query 读取，改由 `resolvePagesOptions(params, runtime, origin)` 归并：握手参数可来自 query，认证地址只来自 `/config.json` 或 VITE_。
+  - `runtime-config.ts` 修正注释，新增与 console 同名的 `VITE_IAM_*` 兜底（`loadPagesRuntimeConfig` 接受可注入 env adapter）。
+  - `vite.config.ts` 增加 `/t/[^/]+/(oauth2|api|\.well-known)/` 代理，本地 issuer 保持同源。
+  - `GLOSSARY.md` 新增「托管页面链接（Hosted Page Link）」术语。
+- **配置/模型决策**：`api_base` / `issuer` 彻底退出 URL 契约；`client_id` / `redirect_uri` / PKCE 参数保留在握手 query（协议必需，verifier 不出 console）。`/config.json` > `VITE_IAM_*` > 默认值。未改数据库、未改迁移、未改 Go 端 `platform/pagelinks` 与共享 `testdata/cases.json`。
+- **修改范围**：`apps/console-web/src/{page-links,login-page-url,oidc,console-session,api,App}.ts(tsx)`、`pages/{branding-page}.tsx` 及四个对应测试；`apps/pages-web/src/{App,runtime-config}.tsx(ts)`、`vite.config.ts` 与 `runtime-config.test.ts`；`GLOSSARY.md`；本交接文档。
+- **验证结果**：`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿（ui 9 / sdk-js 28 / sdk-react 45 / pages-web 26 / console-web 105）；`pnpm -r build` 两应用构建成功；`git diff --check` 干净。新增用例覆盖白名单键、失败不跳转、共享校验、query 覆盖失效、VITE_ 优先级与语言切换后文案。
+- **剩余验收项**：
+  - `pages-web` Playwright 全量 78 通过 / 14 失败；已用 `git stash` 对基线复测同一个 `flows.spec.ts:28`，**基线同样失败**，确认为本机既有依赖问题，非本次改动引入。浏览器 e2e 仍需在完整依赖环境补跑。
+  - `go run ./packages/cli/cmd/gendeploycontract --check` 报 8 个文件 stale，包含本次完全未改动的 `apps/console-web/src/runtime-config.ts` 与部署脚本；已比对确认本次改动前后的 `pages-web/src/runtime-config.ts` 生成块逐字一致，**属既有基线漂移**，不在本会话范围内修复。
+  - 未验证真实部署域名的 DNS/TLS 与邮件内链接点击（沿用 P1 1.5 的待验收项）。
+
+---
+
+## 会话 2 · C1 验证码四路径 + SDK `forgotPassword` 漏 `captcha_mode`
+
+**对应项**：候选 1；附带发现「SDK 两处小缺口」中的 `forgotPassword` 漏 `captcha_mode`。
+
+**为什么绑在一起**：都是 captcha wire 契约从请求体到权威配置的统一，跨 Go / TS 两端。
+
+**文件**：
+- `apps/auth-service/internal/usecase/auth_usecase.go:205-232`（`if captcha.ParseMode(in.CaptchaMode) == captcha.ModeBehavior`）
+- `apps/auth-service/internal/handler/{loginflow.go:59-84,router.go:338-359,captcha_router.go:67-137}`
+- `apps/auth-service/internal/captcha/{gate.go,captcha.go,image_generator.go,behavior_generator.go}`
+- `apps/auth-service/internal/authapp/build.go:86,99,157,233,252`
+- `packages/sdk-js/src/client.ts:148-159`（`forgotPassword` 第三份 captcha 映射，漏 `captcha_mode`）
+- `apps/pages-web`、`packages/sdk-react` 中对应的 captcha 输入透传
+
+**代码缺口**：`captcha.Gate.Check(ctx, Mode, Input)` 是深 module，但只有 accountrecovery 一个调用方。`/auth/login` 与 `/sso/login` 自己重写 mode 分支、坐标必填判定和错误映射，mode 取自请求体。同时 `GET /api/v1/captcha?mode=image` 的 query 覆盖是生效的（`TestCaptchaModeOverride` 断言它成立）。租户配 `behavior` 时，客户端可先领 image 挑战、再以 `captcha_mode:"image"` 提交，构成完整策略降级链。另有两个挑战端点与两个图片生成器并存：`/api/v1/auth/captcha` 限流 30/min 但不做租户准入，`/api/v1/captcha` 做准入但无限流——贵的 PNG 生成恰好没有限流。
+
+**必须保持的不变量**：
+- `captcha.Gate` 自述的不变量：「mode 由权威租户配置给出，不接受请求体自带 mode 来决定校验方式，防止降级绕过行为验证码」。请求体 `captcha_mode` 仅作传输，不参与决策。
+- 验证码校验在账号查询之前完成，存在与不存在账号走同一规则；缺失/错误/过期/重放统一 400 `VALIDATION`，存储故障或未装配 gate 为 503。
+- 缺失/错误/过期/重放只消费一次；存储故障不与「验证码不存在」混码。
+- 租户准入在一切分支之前；地域判定不降级。
+- 挑战端点必须同时有租户准入与限流。
+
+**深化形状**：一个 captcha module 拥有「为已准入租户签发挑战」与「按权威租户 mode 校验并消费答案」两个操作。调用方交出 `*tenantadmission.Admission`，不再交 mode；三个挑战 wire 映射、两个生成器、两个挑战端点合并。
+
+**验证**：
+```bash
+make test && make check-deploy-contract
+pnpm --filter @iam/sdk-js test
+pnpm --filter @iam/sdk-react test
+pnpm --filter @iam/pages-web test
+pnpm -r typecheck && pnpm -r test
+```
+新增/保留用例：租户配 behavior 时 body mode=image 必须被拒绝或忽略；`?mode=` 覆盖后提交行为答案；image/behavior 各自正确/缺失/错误/过期/重放；存储故障 503；零令牌写入（恢复路径）；两个挑战端点的准入与限流都被断言。
+
+### 实施记录（2026-12-04，会话 2 完成）
+
+- **对应项**：候选 1 + 附带发现「SDK `forgotPassword` 漏 `captcha_mode`」。
+- **代码缺口与修复**：
+  - `captcha.Gate` 从单一 `Check(ctx, mode, in)` 深化为两个操作：`Issue(ctx, *tenantadmission.Admission)` 与 `Check(ctx, *tenantadmission.Admission, Input)`。`Input` 不含 mode；`Gate.authoritativeMode` 是唯一 mode 读取点，`adm == nil` / 未装配实例返回 503，不猜默认 mode。
+  - 删除标准库 PNG `captcha.Generator`（含点阵字模/干扰线）与 `GET /api/v1/auth/captcha`（PNG + `X-Captcha-ID` 头）整条路径；`ImageGenerator`/`BehaviorGenerator` 退为 module 内部 `imageIssuer`/`behaviorIssuer`，不再出现在调用方接口；`EncodeAnswer`/`DecodeCoordinateAnswer`/`Answer`/`ErrInvalid`/`ErrRequired` 等死代码一并删除。
+  - `CaptchaRouter` 只保留 `GET /api/v1/captcha` 与 `POST /api/v1/captcha/verify`，两条端点都挂 `captcha` 限流并先经租户准入；`?mode=` 不再覆盖权威配置；admission 与 limiter 都是构造必需依赖。
+  - `AuthUsecase.Login`（`/auth/login` + `/sso/login`）删除自己的 mode 分支、坐标必填判定与错误映射，改走 Gate；请求体 `captcha_mode` 仍被 `passwordLoginInput` 接收（避免 `DisallowUnknownFields` 拒绝旧客户端）但不进入领域层。`accountrecovery.CaptchaGate` port 同步改为收 Admission，`RequestReset` 不再传 mode。
+  - `authapp.Build` 构造一个 `captchaGate` 供登录、找回、验证码路由共用。
+  - sdk-js `forgotPassword` 补 `captcha_mode`，三条提交路径 wire 映射一致。
+- **配置/模型决策**：mode 的唯一来源是 `adm.Config().Auth.CaptchaMode`；`ParseMode` 仍保留作字符串→Mode 的归一（默认 image），但只对已准入配置生效，不再用于请求体。挑战端点以 `captcha` scope（30/min）限流；准入错误 403/503 原样上抛。失败/过期/重放/缺失统一 400 `VALIDATION`（文案也统一为 `invalid or expired captcha`），不再区分「captcha required / coordinate required」。未改数据库、迁移或部署契约。
+- **修改范围**：`apps/auth-service/internal/{captcha,handler,usecase,accountrecovery,authapp}` 下 Gate、两个 issuer、两个 router、登录流程、恢复服务与装配，及对应测试；`packages/sdk-js/src/client.ts` 与新增 `captcha-wire.test.ts`；`ARCHITECTURE.md` §15.9；本交接文档。
+- **验证结果**：`go test`（与 `make test` 等价的 9 个包集合）中 auth-service 全部包通过，新增用例覆盖 `?mode=` 不能降级、body mode 降级被拒、`?mode=` 仍走准入、准入拒绝零写入、限流中间件挂载、存储故障 503、image/behavior 正确/错误/重放/过期。本机 `make` 不可用，故直接执行等价 go 命令。`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿（ui 9 / sdk-js 30 / sdk-react 45 / pages-web 26 / console-web 105）；`git diff --check` 干净。
+- **剩余验收项**：
+  - `go test` 全量仍有 5 个失败，均为会话 1 已记录的既有基线漂移：`TestGeneratedTSMatchesCheckedInFile`（admincontract TS 未重生成）、`deploycontract` 的 3 个用例、`cmd/migcontract/TestCLIRunUsesPorts`（本机 `make` 缺失导致子进程 exit 127）。均未触及本次改动文件。
+  - 挑战端点限流的真实 Redis 计数用例 `TestCaptchaRouterLimiterRegisteredBeforeRoutes` 需 `TEST_REDIS_ADDR`，本机未设置故跳过；已用无需 Redis 的 `TestCaptchaEndpointHasLimiter` 断言中间件挂载与 fail-closed。
+  - 浏览器 e2e（`pages-web` Playwright）与真实 SMTP 发信、邮件到达仍按既有验收清单在完整依赖环境补跑。
+
+---
+
+## 会话 3 · C4 后置注入 + C6 Router 可选依赖
+
+**对应项**：候选 4 + 候选 6。
+
+**为什么绑在一起**：都是「装配完整性必须是构造期事实，不是方法体里的 nil 分支」；两者都改 `adminapp/build.go` 与测试装配。
+
+**文件**：
+- `apps/admin-apiserver/internal/service/user_service.go:34-43,71-94,99-102`
+- `apps/admin-apiserver/internal/service/{user_account.go:181-192,user_events.go:30-61}`
+- `apps/admin-apiserver/internal/adminapp/build.go:80-116`
+- `apps/admin-apiserver/internal/handler/router.go:22-36,44-127,177-179,569-596,598-625`
+- `apps/admin-apiserver/internal/handler/{branding.go:13-24,user_verification.go:26,router_test.go:124-131,router_contract_test.go:16}`
+- `apps/auth-service/internal/usecase/auth_usecase.go:57-131,346-353`
+- `apps/auth-service/internal/handler/router.go:177-179`
+
+**代码缺口**：
+- `assignmentScope` 在 `s.scopes == nil` 时返回 `Scope{TenantWide: true, ...}`——fail-open 授权默认。装配漏掉 `SetAssignmentScope` 就让任何组织管理员获得租户级成员分配权。
+- `publish` 在 `publisher == nil` 时静默返回；生产 `build.go` 从不调 `SetEventPublisher` / `SetEventReporter`，`NewUserEventPublisher` 是纯测试 adapter——账号停用/删除/改绑的 MQ 事件在生产是关的且无信号。
+- `usecase.New(Deps)` 的 nil 守卫漏了 `OrgPolicies`，而 `Deps` 注释声明「不能省略 MFA 部件」，`orgRequirement` 却是 `if u.orgPolicies != nil` 静默降级。
+- `NewRouter(tenantSvc, orgSvc, userSvc, opts ...RouterOption)` + 10 个 `With*`，12 个字段里 9 个可为 nil。`getUser`/`listUsers`/`listOrgUsers` 随装配返回 `MemberView` 或完整 `managementUser`——同一个 `GET /api/v1/users/:id` 有两种不兼容 JSON 形状。`newTestRouter()` 永不注入 `WithMembers`，所以被测试的不是生产契约；`admincontract.Route` 只声明 method/path/scope，不声明响应形状。
+- `markUserEmailVerified` 返回 `managementUser` 但 `LockedUntil` 永远 nil，而 `getUser` 会填——同一形状两种语义。
+
+**必须保持的不变量**：
+- ADR-0001（账号与组织成员分离）、ADR-0003（受控角色委派）：组织管理范围即使覆盖目标组织，也不足以做成员分配；必须 TenantWide 且来自权威 resolver。
+- ADR-0011：无法持久记录关键身份/权限变化则操作不成功；事件投递失败必须被报告，不能静默。
+- ADR-0004：无法确认当前状态时返回 503，不返回默认放行。
+- 生产与测试走同一响应形状；成员读投影是用户读取的唯一响应。
+- `tenantadmission.MustAdmission` 是参考形状：构造期检查，缺依赖是启动错误而不是降级请求。
+
+**深化形状**：每个 module 一个必需依赖值、构造期检查；方法体里没有 nil 分支；测试用各 port 的内存 adapter 搭同一形状的图。
+
+**验证**：
+```bash
+make test && make check-deploy-contract && go vet ./apps/admin-apiserver/... ./apps/auth-service/...
+```
+新增/保留用例：未装配 scope resolver 时启动失败而非 TenantWide；未装配 publisher 时启动失败或写操作失败；Router 在缺任一必需依赖时构造失败；`GET /api/v1/users/:id` 在生产与测试装配下响应形状一致；`markUserEmailVerified` 与 `getUser` 的 `LockedUntil` 语义一致。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 4 · C10 错误码词汇表
+
+**对应项**：候选 10。是会话 5 的前置。
+
+**文件**：
+- `packages/sdk-js/src/oauth.ts:21,41-43`
+- `packages/sdk-js/src/envelope.ts:70`
+- `packages/sdk-js/src/session.ts:64-67,172-174`
+- `apps/console-web/src/{write-transaction.ts:32,57,62,origins.ts:20,console-error.ts:16-27}`
+- `apps/pages-web/src/login-error.ts:14-25`
+
+**代码缺口**：四个生产者（`oauth.ts` 的 `invalid_grant → UNAUTHORIZED`、5xx → `STATE_UNAVAILABLE`；`envelope.ts` 服务端 code 透传；`write-transaction.ts` 的 `${intent}.FAILED/.OK`；`origins.ts` 的 `${COLLECTION}.LOAD_FAILED`）产出的都是 `string`，被两张互不相识的映射消费（`console-error.ts` 认 3 个、`login-error.ts` 认另外 3 个）。已经漂移：`session.ts:64-67` 的 `isCredentialError` 仍测 `"INVALID_GRANT"`，而 `oauth.ts:21` 早已映射成 `"UNAUTHORIZED"`——死分支；`session.ts:172-174` 的 `isUnauthorized` 要求恰好 `"UNAUTHORIZED"`，但 `envelope.ts:70` 透传，401 带别的 code 就静默跳过 refresh-and-retry。
+
+**必须保持的不变量**：不把服务端 message 当未认证 UI 文案（会话 5 会消费本 module 的安全文案映射）；401 refresh-and-retry 不能因 code 变体静默跳过；`TokenSession` 的单飞与 `onExpired` 语义不变。
+
+**深化形状**：一个 module 拥有 code 词汇表（声明式联合）与 code →（重试？重登？安全文案？）映射；`readIAMError` 返回该联合，两处 `switch` 消失。
+
+**验证**：
+```bash
+pnpm --filter @iam/sdk-js test && pnpm --filter @iam/sdk-react test
+pnpm -r typecheck && pnpm -r test
+```
+新增用例：`INVALID_GRANT` 经 oauth 映射后仍被 credential-error 判定命中；401 带非标准 code 仍触发 refresh-and-retry；新增/未知 code 在编译期或运行时被显式处理。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 5 · C3 防枚举文案只覆盖 1/7
+
+**对应项**：候选 3。依赖会话 4。
+
+**文件**：
+- `apps/pages-web/src/login-error.ts:1-26`
+- `apps/pages-web/src/pages/{Login,Mfa,Register,Passkey,ForgotPassword,ResetPassword,VerifyEmail}.tsx`
+- `packages/sdk-react/src/auth-transaction.ts:130-135`
+
+**代码缺口**：`login-error.ts` 声明「不把服务端 message 放到未认证 UI」，只有 `Login.tsx:49` 用。其余 6 处直接渲染 `state.error.message`。而 `messageOf` 在 i18n key 缺失时回落 `readErrorMessage(error, ...)` = 服务端原文，所以 `AuthState.error.message` 本身就能带服务端文案。最需要防枚举的三个端点（forgot-password / register / resend-verification，P2 批次 0 加固的对象）恰好都在泄漏。
+
+**必须保持的不变量**：
+- 公开响应不泄露账号存在性、停用状态、恢复渠道有无；不同账号状态的公开响应一致。
+- 账号无关的验证码错误可以反馈，账号状态仍保持统一响应。
+- 已发布品牌的登录页文案规则不变；i18n key 全覆盖中英文。
+
+**深化形状**：状态机（或它拥有的错误投影 module）产出未认证调用方唯一可见的文案，按 code 分流；`AuthFailure` 不再携带服务端派生 message。`login-error.ts` 这个 26 行浅 helper 删除。
+
+**验证**：
+```bash
+pnpm --filter @iam/sdk-react test && pnpm --filter @iam/pages-web test
+pnpm -r typecheck && pnpm -r test
+pnpm --filter @iam/pages-web test:e2e
+```
+新增用例：7 个入口在账号存在/不存在/停用/无恢复渠道下的公开文案完全一致；错误响应不含服务端原文；i18n key 双语齐全。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 6 · C5 已发布品牌读取三份
+
+**对应项**：候选 5。
+
+**文件**：
+- `apps/auth-service/internal/handler/public_router.go:17-27,71-110,147-155`
+- `apps/auth-service/internal/tenantbranding/reader.go:16-79`
+- `apps/admin-apiserver/internal/service/branding_service.go:32-71,224-251`
+- `packages/go/platform/mail/template.go:30-38`
+
+**代码缺口**：`tenantbranding.Reader` 存在，但同进程的 `public_router.go` 绕过它直接 `Where("published_at IS NOT NULL").Order("version DESC").First(&row)`，用自己那份 `BrandingView`（`Login any`，admin 严格校验过的 `showRegister`/`showForgotPassword` 在公开路径完全不被校验）。admin 侧是第三份 `brandingConfig`/`BrandingView`。默认品牌字面量（`"Workforce ID"` / `"IAM"` / `"© 2026 IAM"` / `"#FFE3D6"`）复制 3 份，「空字段回落默认」的 4 行循环复制 3 份，行选择谓词写 2 遍，注释只声称「与…保持一致」，无任何断言守护。错误策略与同进程的 `tenantadmission` 相反：那边任何错误 fail-closed，这边任何错误（含 DB 不可用）静默回落默认品牌，恢复邮件会带错品牌发出去。
+
+**必须保持的不变量**：
+- 公开端点只读已发布列；草稿对 pages-web 与邮件不可见。
+- 品牌发布不递增 `tenants.policy_version`（品牌不改授权）。
+- 品牌色只接受 `#RRGGBB` 形式（以现有 `platform/mail` 的规则为准），否则回落默认色；品牌文字必须转义。
+- 语言优先级：用户偏好 → 租户已发布 locale → 默认中文。
+- 渲染失败不产生误导成功事实；DB 故障不能被当成「租户没配品牌」。
+
+**深化形状**：一个品牌 module 拥有已发布品牌的读取（行谓词、wire 类型、默认值、逐字段回落、错误语义），是唯一触碰 `tenant_brandings` 的地方；公开端点、邮件渲染、admin 草稿/发布都经它。
+
+**验证**：
+```bash
+make test && make check-deploy-contract
+```
+新增用例：三处默认值与 wire 类型由同一声明派生（漂移测试）；DB 故障返回显式错误而不是默认品牌；草稿不泄漏；跨租户无品牌串用；公开路径的 `showRegister`/`showForgotPassword` 被校验。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 7 · C7 锁定退避 Go/Lua 双实现
+
+**对应项**：候选 7。
+
+**文件**：
+- `apps/auth-service/internal/lockout/{lockout.go:39-49,53-71,90-153,redis_store.go:32-69,128-169,redis_store_test.go:13-25}`
+- `apps/auth-service/internal/usecase/auth_usecase.go:380-397`
+- `apps/auth-service/internal/authapp/build.go:87-88`
+
+**代码缺口**：退避公式 `round=(failures-max)/max+1; duration=base*factor^(round-1)` 封顶 `MaxLock`，在 `lockUntil` 与 `recordAndLockScript` 各写一遍，注释只声称「一致」，时间源还不同（进程 `time.Now()` vs Redis `TIME`）。所有 `lockout.Service` 单测用 `NewMemoryStore()` 走 Go 非原子路径（`redis_store_test.go` 无 `TEST_REDIS_ADDR` 即 `t.Skip`），生产是 `RedisStore` 走 Lua——`make test` 默认完全不覆盖生产退避逻辑。`RecordFailure(ctx, key, overrides ...Policy)` 的变参 + `overrides[0].MaxFailures > 0` 守卫是隐式约定；可选 `AtomicStore` 靠运行时类型断言发现。`recordFailure` 用 `_, _, _ =` 吞掉全部错误，Redis 故障时失败计数静默停止，而 `Check` 是 fail-closed。
+
+**必须保持的不变量**：
+- ADR-0004：无法确认当前状态时返回 503；读写错误模式对称，不吞 Redis 错误。
+- 未认证端点不暴露账号存在性与精确解锁时间；管理员端 `locked_until` 走 admin API。
+- 时间源统一，亚秒不被 `int64(duration/time.Second)` 截断。
+- 策略作为必需值随调用传入，不用变参 + 隐式守卫。
+
+**深化形状**：store 拥有整条规则（只有一份实现）；module 的 interface 变成「按此策略记一次失败 / 读状态」，没有可选能力发现；两个 adapter（Redis / 内存）走同一份规则，测试覆盖生产语义。
+
+**验证**：
+```bash
+make test && go test ./apps/auth-service/internal/lockout/... -v
+```
+新增用例：Go 与 Lua 在同一组策略下产生相同退避序列；Redis 故障时 `RecordFailure` 返回错误而非静默；亚秒 TTL 不截断；两条 adapter 的契约测试共用同一组用例。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 8 · C8 四份草稿生命周期
+
+**对应项**：候选 8（含其中「双重报错」小项）。
+
+**文件**：
+- `apps/console-web/src/{use-tenant-policy.ts,use-abac-policies.ts,use-org-mfa-policy.ts,use-branding.ts}`
+- `apps/console-web/src/{console-read.ts,collections.ts,console-error.ts,origins.ts,write-transaction.ts}`
+- `apps/console-web/src/pages/orgs-page.tsx:51,94`
+
+**代码缺口**：四个 hook 各 60–116 行同一「读自己 + 草稿 + 存」生命周期；三个（`use-tenant-policy` / `use-abac-policies` / `use-org-mfa-policy`）直连 `api.*` 并各自重抄 `messageOf`，绕过 `console-error.ts:10-27`，因此没有 `FORBIDDEN`/`UNAUTHORIZED`/`STATE_UNAVAILABLE` 分流，直接显示服务端原文。来源、错误、重试对 `origins.ts`/`collections.ts` 不可见——`LoadedCollection` 没有 `policies` 成员，尽管 `data.ts:202-205` 声明了；`orgs-page.tsx:51` 与 `:94` 在同一页走两条读路径。`write-transaction.ts:58,64` 已 `effects.notify(...)`，四个 hook 又把同一失败写进内联 error，保存失败同时出 toast 和段落。
+
+**必须保持的不变量**：
+- 服务端是规则权威；客户端校验只做即时反馈。
+- 保存失败保留草稿与服务端基准；未编辑字段原样保留。
+- 写后失效仍由既有 `policy_version` / 集合 invalidation 链路触发。
+- `tenant-policy.ts`（298 行、interface 只有 `load`/`save`）是参考形状，不要拆回小 helper。
+
+**深化形状**：一个 module 拥有「有服务端基准的集合 + 本地草稿 + 一个写意图」，把自己的集合声明进 `LoadedCollection` 从而免费获得 origins / errors / retry；hook 退成 ~10 行视图。
+
+**验证**：
+```bash
+pnpm --filter @iam/console-web typecheck && pnpm --filter @iam/console-web test
+pnpm -r typecheck && pnpm -r test
+```
+新增用例：三集合的来源与错误出现在 origins/errors 中；`FORBIDDEN`/`UNAUTHORIZED`/`STATE_UNAVAILABLE` 分流生效；保存失败只报一次（toast 或内联，二选一）；草稿与基准保持。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 9 · C9 角色权限非原子 + `INTENTS[].routeID`
+
+**对应项**：候选 9；附带发现「生成契约接了 80%：`INTENTS[].routeID` 在 TS 侧完全未被引用」。
+
+**文件**：
+- `apps/console-web/src/pages/roles-page.tsx:31-42`（自己算 added/removed，两个 `void` 写意图不 await）
+- `apps/console-web/src/http-write-port.ts:72-88`（各自 `for (const code of ...) await api.grantPermission(...)`，40 分支 switch）
+- `apps/console-web/src/write-transaction.ts:54`（每个 intent 各触发一次 `effects.invalidate()`）
+- `apps/console-web/src/admin-contract.generated.ts:99-100`
+
+**代码缺口**：`ROLE_PERMISSIONS_SAVE` / `ROLE_PERMISSIONS_REVOKE` 作为两个 intent 是 pass-through；adapter 再把每个 intent 扇出 N 次。第 3 个 grant 失败时前 2 个已生效、revoke 未执行，页面拿不到合并结果，而 `roles-page.tsx:21-23` 的 effect 会在重载后静默重置草稿。两次 `invalidate()` 全量重载相互竞争，两条通知。另：`INTENTS[].routeID` 在 TS 侧完全未被引用，intent → route 绑定仍由 `http-write-port.ts` 的 40 分支 switch 手工推导，契约只接了 80%。
+
+**必须保持的不变量**：服务端 `policy_version` 递增与权限收回的即时性不变（ADR-0004）；无权限/保存失败不显示成功；`admincontract` 仍是跨语言单一 owner，`gen-contract` 生成结果不手改。
+
+**深化形状**：一个 intent 表达目标集合（「把角色权限设为 X」），写 module 拥有差集、排序，以及服务端无法原子时如何报告；`routeID` 成为生成的 intent → route 绑定的唯一来源。
+
+**验证**：
+```bash
+make gen-contract && git diff --exit-code
+pnpm --filter @iam/console-web typecheck && pnpm --filter @iam/console-web test
+pnpm -r typecheck && pnpm -r test
+```
+新增用例：一次保存只触发一次 `invalidate()`；部分失败有明确结果且草稿不重置；`routeID` 生成物与 adapter 的路由绑定无漂移。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 10 · 策略版本列名 + JSON 校验三套
+
+**对应项**：附带发现「哪些租户字段变化要递增权威策略版本写在 repository 的列名列表里」+「管理面 JSON 严格校验有三套机制、三种错误形状」。
+
+**文件**：
+- `apps/admin-apiserver/internal/repository/gorm_tenant_repository.go:81-108`
+- `apps/admin-apiserver/internal/service/tenant_service.go:112-152,172-205`
+- `packages/go/domain/tenant_config.go:99-140,175-243,242-248`
+- `apps/admin-apiserver/internal/handler/router.go:270-279`
+- `apps/admin-apiserver/internal/handler/tenant_config_input.go:14-46`
+- `apps/admin-apiserver/internal/service/branding_service.go:73-215`
+- `apps/admin-apiserver/internal/handler/branding.go:52-58`
+
+**代码缺口**：`changed := old.Status != t.Status || old.Region != t.Region || old.AuthPolicy != ...` 是 5 个硬编码列名；同一规则另两处表达在 `TenantService.Update` 注释和 `domain.Tenant.Config()`。给 `tenants` 加策略列没有任何人会记得加进这个列表 → auth-service 在 TTL 内继续用旧策略。另：全量策略 PUT 的必填字段从 struct tag 派生（`tenant_config_input.go` 用 `reflect.TypeFor` 读 `json` tag，把 `omitempty` 当可选），给 `domain.TenantConfig` 加无 `omitempty` 的字段就静默改变 wire 契约，与 `WithDefaults` 的意图相反；`requireConfigFields` 只对 `reflect.Struct` 递归；品牌走相反契约（缺字段 = 保留默认）且白名单手工同步；错误形状三种。
+
+**必须保持的不变量**：
+- ADR-0004 / ADR-0011：权威策略变更必须递增 `policy_version` 并触发快照失效；写后即时收回。
+- 租户准入地域判定与服务区策略一致；`name`/`domain` 变化不递增。
+- 服务端 `TenantConfig.Validate` 是唯一权威；客户端只做即时反馈。
+- 品牌草稿与已发布分离，品牌发布不改 `policy_version`。
+
+**深化形状**：租户 module 声明哪些字段是策略承载字段，repository 从该声明派生变更谓词；租户配置 module 自己拥有「解码一次全量策略替换」与「解码一份品牌草稿」两个声明式 wire 契约和统一错误形状，HTTP adapter 只绑字节。
+
+**验证**：
+```bash
+make test && make check-deploy-contract
+```
+新增用例：「列集合 == 实体上所有非身份列」的漂移测试；新增策略列后 `policy_version` 确实递增；新增 `TenantConfig` 字段不会静默改变必填契约；三种错误形状统一。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 11 · `.iam-*` 类名 + 跨包测试读源码
+
+**对应项**：附带发现「`.iam-*` 类名是未声明的跨包 interface」+「跨包测试靠相对路径读别的包源码；grep 当 lint」。
+
+**文件**：
+- `packages/ui/src/branding-view.css`
+- `apps/pages-web/src/pages/{Mfa,Register,ResetPassword,VerifyEmail,Captcha,Passkey,ForgotPassword}.tsx`、`error-state.tsx`
+- `apps/pages-web/src/pages/__tests__/{pages.thin.test.ts,i18n.keys.test.ts}`
+- `apps/console-web/src/i18n/keys.test.ts`
+- `packages/ui/package.json`（exports map）
+
+**代码缺口**：149 处 `.iam-*` 引用分布在 7 个托管页，全部由另一个包的 CSS 解析，而 `@iam/ui` 不导出任何类名常量或对应组件。重命名 `.iam-card` 会静默让托管页失去全部样式，无编译期也无测试期守卫。三处测试绕过 `exports` map 用相对路径 `readFile` 别的包源码；`pages.thin.test.ts:20` 用 `"catch ("` / `"const [busy,"` / `"const [error,"` 的源码文本匹配证明「页面不持状态机」，改变量名即破，页面需要本地错误态就被拦。
+
+**必须保持的不变量**：
+- `@iam/ui/branding-view` 是品牌登录页唯一渲染实现；`@iam/ui` 主入口保持纯 TS（Node `--test` 不解析 `.tsx`，视图只能走子路径导出）。
+- CSS 变量不写 `:root`，只挂 `.iam-view` / `<html class="iam-theme-root">`；响应式必须用 `@container`，查询容器与 `.iam-shell` grid 分两层。
+- 禁止再新增第二套 `.login-*` 预览 DOM。
+- i18n key 的双语契约校验必须保留，但改走公开 exports 入口。
+
+**深化形状**：`@iam/ui` 导出卡片原语（title / subtitle / stack / label / input / button / links / error），类名不再是 interface；薄页守卫改成类型层断言；跨包 key 校验走 `exports`。
+
+**验证**：
+```bash
+pnpm -r typecheck && pnpm -r test && pnpm -r build
+pnpm --filter @iam/pages-web test:e2e
+```
+新增用例：品牌外壳改名时编译期或测试期失败；薄页守卫不再因重命名局部变量而失败；i18n key 校验仍覆盖中英文。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 12 · 可恢复资格四处 + 挑战归一化 / `recovery`
+
+**对应项**：附带发现「账号恢复的可恢复资格在四处用不同组合内联判据」+「挑战归一化写了两遍；`recovery` 意图字段无人读」。
+
+**文件**：
+- `apps/auth-service/internal/accountrecovery/{service.go:173,250,354,497-499,management.go:31}`
+- `packages/sdk-react/src/{challenge-normalizer.ts:15-30,auth-transaction.ts:130-135,157-168,258,ports.ts:16,85-86,113}`
+- 消费 `MfaChallenge` 的托管页
+
+**代码缺口**：`recoverableEmail` 已是命名规则但只在一处用，另三处各自内联不同变体的 `!CanAuthenticate()` 组合。`challenge-normalizer.ts` 产 `ChallengeOrVoid`，`auth-transaction.ts` 的 `challengeOf` 再重推 `purpose ?? "login"` / `availableFactors ?? []` / 条件 `expiresAt`；同一对象混读 snake_case 与 camelCase；`ports.ts:85-86` 说服务端发相对 `expires_in`，所以 `MfaChallenge.expiresAt` 永远不会被填却是对外 interface 的一部分；`ports.ts:16` 的 `recovery: boolean` 从未被读，`Mfa.tsx` 收集 9 位恢复码却被当普通 `code` 提交；`auth-transaction.ts:258` 把 `ops.verifyMfa(...)` 强转成 `MfaVerifyResult | void` 并防御 `void`，而端口声明的是 `Promise<MfaVerifyResult>`。
+
+**必须保持的不变量**：
+- 防枚举：账号存在/不存在、停用、无恢复渠道的公开响应一致；统一响应不表示验证码错误必须伪装成功。
+- 恢复限流三级（IP / identifier / tenant）与 decoy 令牌语义不变；投递结果与请求受理是两条独立审计事实。
+- ADR-0009（MFA 认证器与恢复凭据生命周期）：恢复码与普通 TOTP 的验证路径不得混同。
+- 管理员兜底恢复路径不被破坏。
+
+**深化形状**：一个恢复资格 predicate 被四处共用；一个归一化器直接产出页面消费的 `MfaChallenge`，去掉 `ChallengeOrVoid` 中间态；`recovery` 要么成为真分支，要么离开 intent；`expiresAt` 与 `expires_in` 只保留一种表达。
+
+**验证**：
+```bash
+make test && pnpm --filter @iam/sdk-react test && pnpm --filter @iam/pages-web test
+pnpm -r typecheck && pnpm -r test
+```
+新增用例：四种资格判据一致（参数化）；恢复码走恢复分支；`expiresAt` 由 `expires_in` 正确推导或接口中移除；`verifyMfa` 不再需要 `void` 强转。
+
+**实施记录**：（待填）
+
+---
+
+## 会话 13 · 审计页合成数据 + 可删残留
+
+**对应项**：附带发现「审计页展示的是合成数据」+「可删的残留（deletion test 通过）」。
+
+**文件**：
+- `apps/console-web/src/api.ts:228-237`（`auditSummaryToView`）
+- `apps/console-web/src/pages/audit-page.tsx:16-22`
+- `apps/console-web/src/write-ports.ts:105,107,114-116,126-129`
+- `apps/console-web/src/adapter-contracts.ts:22`
+- `apps/console-web/src/pages/roles-page.tsx:11`（`useState<string>("r3")`）
+
+**代码缺口**：`auditSummaryToView` 把 analytics trend 合成 `event: t("audit.summary")`、`actor: "—"`、`ip: "—"` 的假 `AuditEvent`，而 `audit-page.tsx` 的事件类型过滤把翻译后的字符串当 option value 与 `event.event` 匹配——actor / 类型过滤永不命中，审计页展示的是 2 行合成数据。`WriteMode = "live"`（单成员联合）、`WritePort`（空基类）、`LocalOnlyWriteSpec`（零引用）、`WriteModeSource`（1 方法、1 生产 adapter + 1 测试替身）都是被移除的 local adapter 残留；`ADAPTER_PORT_COUNT = 6` 把 3 个测试替身算作「真实 adapter」。
+
+**必须保持的不变量**：审计事件是「实际主体、目标、时间及结果的业务发生事实」（GLOSSARY），不伪造 actor / 类型 / IP；缺失数据要显式标注不可用，不能拿摘要冒充事件。真实审计事件来自后端，不合成。
+
+**深化形状**：审计页只读真实 `AuditEvent`，摘要单独呈现；残留类型与常量直接删除，不保留兼容壳。
+
+**验证**：
+```bash
+pnpm --filter @iam/console-web typecheck && pnpm --filter @iam/console-web test
+pnpm -r typecheck && pnpm -r test
+```
+新增用例：事件类型过滤用稳定的 code 而非翻译后字符串；摘要不出现在事件列表；删除残留后 adapter 计数反映真实 adapter 数量。
+
+**实施记录**：（待填）
+
+---
+
+## 全部完成后的收尾
+
+- 把本文件 `git mv` 到 `docs/archive/2026-12-04/`，按 `docs/README.md` 的维护约定更新索引。
+- 汇总实现记录到 `ARCHITECTURE.md` 对应章节；`docs/TODO.md` 中已完成项删除，剩余验收项（真实 Redis / SMTP / broker / 邮件到达 / DNS / 浏览器 e2e）保留并说明不能由本地测试替代。
+- 若某个条目被用户以实质理由否决，才提出 ADR；临时理由（「现在不值得」）和自明的理由不记录。

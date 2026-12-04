@@ -42,7 +42,7 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	recovery := accountrecovery.NewService(users, users, accountrecovery.NewMemoryStore(), ratelimit.NewNoop(), captcha.NewGate(caps), mailer, adm, platformcred.New(platformcred.NewMemorySink(), nil, time.Hour), "http://localhost:5173")
 	recovery.SetMinWait(0)
-	main := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	main := handler.NewRouter(uc, ratelimit.NewNoop())
 	main.SetRecovery(recovery)
 	oidc := handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: uc,

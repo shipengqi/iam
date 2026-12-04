@@ -245,13 +245,13 @@ var _ Throttle = (*ratelimit.Limiter)(nil)
 
 type recordingGate struct {
 	calls int
-	modes []captcha.Mode
+	adms  []*tenantadmission.Admission
 	err   error
 }
 
-func (g *recordingGate) Check(_ context.Context, mode captcha.Mode, _ captcha.Input) error {
+func (g *recordingGate) Check(_ context.Context, adm *tenantadmission.Admission, _ captcha.Input) error {
 	g.calls++
-	g.modes = append(g.modes, mode)
+	g.adms = append(g.adms, adm)
 	return g.err
 }
 
@@ -305,8 +305,8 @@ func TestCaptchaModeComesFromTenantConfig(t *testing.T) {
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	if len(gate.modes) != 1 || gate.modes[0] != captcha.ModeBehavior {
-		t.Fatalf("captcha modes = %v, want behavior", gate.modes)
+	if len(gate.adms) != 1 || gate.adms[0].Config().Auth.CaptchaMode != "behavior" {
+		t.Fatalf("captcha must receive the admitted context with behavior mode, got %v", gate.adms)
 	}
 }
 

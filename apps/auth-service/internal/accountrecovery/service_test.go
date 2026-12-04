@@ -23,7 +23,7 @@ func (allowThrottle) Allow(context.Context, string, string) (bool, error) { retu
 
 type allowCaptcha struct{}
 
-func (allowCaptcha) Check(context.Context, captcha.Mode, captcha.Input) error { return nil }
+func (allowCaptcha) Check(context.Context, *tenantadmission.Admission, captcha.Input) error { return nil }
 
 func resetReq(identifier string) ResetRequest {
 	return ResetRequest{Identifier: identifier, Captcha: captcha.Input{ID: "valid", Text: "ABCD"}}

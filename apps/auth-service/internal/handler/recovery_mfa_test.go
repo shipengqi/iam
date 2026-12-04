@@ -71,7 +71,7 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 
 	deps := &resetDeps{
 		users: users, cfg: &staticConfig{cfg: domain.DefaultTenantConfig()},
@@ -147,7 +147,7 @@ func TestVerifyMfaEndpoint(t *testing.T) {
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	users := newMemStore()
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")
 	if w.Code != http.StatusInternalServerError {

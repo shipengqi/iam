@@ -87,7 +87,7 @@ func TestLoginUsesTenantCaptchaPolicy(t *testing.T) {
 	uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})
 	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
-	if !ok || api.Message != "captcha required" {
+	if !ok || api.Code != response.CodeValidation {
 		t.Fatalf("tenant captcha policy not applied: %v", err)
 	}
 }

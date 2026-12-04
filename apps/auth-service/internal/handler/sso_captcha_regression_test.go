@@ -22,7 +22,7 @@ import (
 )
 
 // newSSOCaptchaRouter 装配一条真实 SSO 登录链路，并把验证码 store 暴露给测试，
-// 以便模拟「用户已领取验证码」而不依赖 GET /api/v1/auth/captcha 生成的图片。
+// 以便模拟「用户已领取验证码」而不依赖 GET /api/v1/captcha 生成的挑战。
 func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 	adm := tenantadmission.NewStubAdmission()
 	users := newMemStore()
@@ -76,7 +76,7 @@ func TestSSOLoginCaptchaAfterThreeFailures(t *testing.T) {
 
 	// 第 4 次：密码正确但缺 captcha，必须 fail-closed 返回 captcha required。
 	w := post(`{"identifier":"` + phone + `","password":"Str0ng!Pass"}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "captcha required") {
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), response.CodeValidation) {
 		t.Fatalf("4th attempt without captcha: status = %d, body = %s", w.Code, w.Body.String())
 	}
 

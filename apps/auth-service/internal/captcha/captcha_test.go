@@ -1,47 +1,12 @@
 package captcha_test
 
 import (
-	"bytes"
 	"context"
-	"image/png"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 )
-
-func TestGeneratePNG(t *testing.T) {
-	g := captcha.NewGenerator()
-	id, answer, data, err := g.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id == "" || len(answer) != 4 {
-		t.Fatalf("id=%q answer=%q", id, answer)
-	}
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("invalid PNG: %v", err)
-	}
-	if img.Bounds().Dx() != 120 || img.Bounds().Dy() != 40 {
-		t.Fatalf("unexpected size: %v", img.Bounds())
-	}
-}
-
-func TestGenerateUniqueIDs(t *testing.T) {
-	g := captcha.NewGenerator()
-	seen := map[string]bool{}
-	for i := 0; i < 20; i++ {
-		id, _, _, err := g.Generate()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if seen[id] {
-			t.Fatalf("duplicate id %q", id)
-		}
-		seen[id] = true
-	}
-}
 
 func TestMemoryStoreVerify(t *testing.T) {
 	s := captcha.NewMemoryStore()

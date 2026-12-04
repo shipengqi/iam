@@ -53,7 +53,7 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := handler.NewRouter(uc, captcha.NewGenerator(), captcha.NewMemoryStore(), ratelimit.NewNoop())
+	router := handler.NewRouter(uc, ratelimit.NewNoop())
 	router.SetMFA(mfa.NewManager("IAM", store), handler.NewMFASubject(sessions))
 	router.SetMFAChallengeLogin(mfachallenge.NewMemoryStore(), issuer)
 	result := doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/enroll", "{}", tid, session.ID)

@@ -44,10 +44,11 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, event mq.Event) error
 }
 
-// CaptchaGate 是找回流程的验证码 seam。mode 来自租户权威配置，
+// CaptchaGate 是找回流程的验证码 seam。调用方交出已准入租户上下文，
+// 不交 mode——mode 由 Gate 从 Admission 读取，请求体字段不参与决策。
 // 实现隐藏 image/behavior 差异与单次消费；nil 属装配错误。
 type CaptchaGate interface {
-	Check(ctx context.Context, mode captcha.Mode, in captcha.Input) error
+	Check(ctx context.Context, adm *tenantadmission.Admission, in captcha.Input) error
 }
 
 // Service 编排账号恢复：发信、验证、重置、撤销。
@@ -114,11 +115,12 @@ func (s *Service) SetMailTemplates(renderer mail.Renderer, brands tenantbranding
 func (s *Service) SetMinWait(d time.Duration) { s.minWait = d }
 
 // checkCaptcha 守护找回验证码入口：缺失 gate 属装配错误，必须 fail-closed。
-func (s *Service) checkCaptcha(ctx context.Context, mode string, in captcha.Input) error {
-	if s.captchas == nil {
+// adm 是整个进程唯一的已准入租户事实，调用方不再传 mode。
+func (s *Service) checkCaptcha(ctx context.Context, adm *tenantadmission.Admission, in captcha.Input) error {
+	if s.captchas == nil || adm == nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "captcha gate not configured", nil)
 	}
-	return s.captchas.Check(ctx, captcha.ParseMode(mode), in)
+	return s.captchas.Check(ctx, adm, in)
 }
 
 // uniform 抹平「账号存在与否」路径的耗时差异，防止时序枚举。
@@ -162,7 +164,7 @@ func (s *Service) RequestReset(ctx context.Context, req ResetRequest) error {
 			return err
 		}
 		// 验证码在账号查询前校验，模式只取租户权威配置；答案错误与账号状态无关。
-		if err := s.checkCaptcha(ctx, adm.Config().Auth.CaptchaMode, req.Captcha); err != nil {
+		if err := s.checkCaptcha(ctx, adm, req.Captcha); err != nil {
 			return err
 		}
 

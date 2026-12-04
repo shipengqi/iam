@@ -194,8 +194,8 @@ func TestLoginCaptchasAfterFailures(t *testing.T) {
 	// 第 4 次要求验证码
 	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api := err.(*response.APIError)
-	if api.Message != "captcha required" {
-		t.Fatalf("expected captcha required, got %+v", api)
+	if api.Code != response.CodeValidation {
+		t.Fatalf("expected 400 VALIDATION when captcha is required, got %+v", api)
 	}
 }
 
@@ -411,7 +411,7 @@ func TestLoginUsesAdmittedConfig(t *testing.T) {
 	}
 	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
-	if !ok || api.Message != "captcha required" {
+	if !ok || api.Code != response.CodeValidation {
 		t.Fatalf("admitted captcha policy not applied: %v", err)
 	}
 	if stub.CallCount() != 2 {
