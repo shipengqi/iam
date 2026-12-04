@@ -5,6 +5,11 @@
 /** 托管登录页的验证码挑战类型，与 SDK 的 CaptchaMode 取值一致。 */
 export type CaptchaMode = "image" | "behavior";
 
+/** 可用于 MFA 的因子；与 domain.OrgMFAFactor* 一致。 */
+export type MfaFactor = "totp" | "webauthn";
+
+export const MFA_FACTORS: readonly MfaFactor[] = ["totp", "webauthn"];
+
 /** auth 段：本页编辑 captcha_mode / require_mfa / require_verified_email /
  *  sso_enabled / sso_session_ttl / allow_register，其余字段只透传。 */
 export interface TenantAuthConfig {
@@ -16,6 +21,8 @@ export interface TenantAuthConfig {
   allow_register?: boolean;
   /** ROPC 开关；当前 token 端点没有执行路径，页面只标注、不开放编辑。 */
   password_grant?: boolean;
+  /** MFA 因子白名单；空值按服务端默认补齐。 */
+  allowed_mfa_methods?: MfaFactor[];
   [key: string]: unknown;
 }
 
@@ -69,6 +76,7 @@ export interface AuthPolicyDraft {
   ssoEnabled: boolean;
   ssoSessionTtl: number;
   allowRegister: boolean;
+  allowedMfaMethods: MfaFactor[];
 }
 
 /** login 段的可编辑视图模型。 */

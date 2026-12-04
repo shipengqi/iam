@@ -15,6 +15,9 @@ type AuthPolicy struct {
 	RequireVerifiedEmail bool   `json:"require_verified_email"`  // 是否要求邮箱验证后才能登录与找回
 	PasswordGrant        bool   `json:"password_grant"`          // 是否允许 Resource Owner Password Credentials
 	CaptchaMode          string `json:"captcha_mode"`            // 验证码类型：image（字符图片）或 behavior（点选行为）
+	// AllowedMFAMethods 是租户允许的 MFA 因子白名单；空值按 DefaultTenantConfig 补齐。
+	// 值域与 domain.OrgMFAFactor* 一致：totp / webauthn。
+	AllowedMFAMethods []string `json:"allowed_mfa_methods,omitempty"`
 
 	// Features 租户级功能开关（企业定制），供登录页与前端按租户渐进开放。
 	Features map[string]bool `json:"features,omitempty"`
@@ -62,8 +65,9 @@ func DefaultTenantConfig() TenantConfig {
 	return TenantConfig{
 		Auth: AuthPolicy{
 			SSOEnabled: true, SSOSessionTTL: 43200,
-			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, PasswordGrant: false,
+			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, 			PasswordGrant: false,
 			CaptchaMode: "image",
+			AllowedMFAMethods: []string{OrgMFAFactorTOTP, OrgMFAFactorWebAuthn},
 			Features:    map[string]bool{}, CustomClaims: map[string]string{},
 		},
 		Password: PasswordPolicy{
@@ -117,6 +121,9 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	}
 	if c.Auth.CaptchaMode == "" {
 		c.Auth.CaptchaMode = d.Auth.CaptchaMode
+	}
+	if len(c.Auth.AllowedMFAMethods) == 0 {
+		c.Auth.AllowedMFAMethods = append([]string(nil), d.Auth.AllowedMFAMethods...)
 	}
 	if c.Password.MinLength <= 0 {
 		c.Password.MinLength = d.Password.MinLength
@@ -201,6 +208,14 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Auth.CaptchaMode != "image" && c.Auth.CaptchaMode != "behavior" {
 		return fmt.Errorf("captcha_mode must be image or behavior")
+	}
+	if len(c.Auth.AllowedMFAMethods) == 0 {
+		return fmt.Errorf("allowed_mfa_methods must not be empty")
+	}
+	for _, method := range c.Auth.AllowedMFAMethods {
+		if method != OrgMFAFactorTOTP && method != OrgMFAFactorWebAuthn {
+			return fmt.Errorf("allowed_mfa_methods contains unsupported value %q", method)
+		}
 	}
 	reserved := map[string]bool{
 		"iss": true, "sub": true, "aud": true, "exp": true, "iat": true,

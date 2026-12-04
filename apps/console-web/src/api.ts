@@ -10,12 +10,18 @@ import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { toInstant } from "./audit-time.ts";
 import { path } from "./admin-contract.generated.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
-import type { TenantConfig } from "./tenant-config.ts";
+import type { MfaFactor, TenantConfig } from "./tenant-config.ts";
 import {
   accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire,
 } from "./status.ts";
 
 type Json = Record<string, unknown>;
+
+/** 组织级 MFA 策略的 wire 形状；与 domain.OrgMFAPolicy 一一对应。 */
+export interface OrgMFAPolicy {
+  require_mfa: boolean;
+  allowed_factors: MfaFactor[];
+}
 
 export interface Connection {
   token: string;
@@ -331,6 +337,17 @@ export const api = {
     return request<Json>(path("moveOrg", { id }), {
       method: "PATCH",
       body: JSON.stringify({ parent_id: parentId }),
+    });
+  },
+
+  loadOrgMFAPolicy(id: string): Promise<OrgMFAPolicy> {
+    return request<OrgMFAPolicy>(path("getOrgMFAPolicy", { id }));
+  },
+
+  saveOrgMFAPolicy(id: string, policy: OrgMFAPolicy): Promise<OrgMFAPolicy> {
+    return request<OrgMFAPolicy>(path("updateOrgMFAPolicy", { id }), {
+      method: "PUT",
+      body: JSON.stringify(policy),
     });
   },
 

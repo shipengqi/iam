@@ -7,6 +7,8 @@ import { useCollections, useConsole, useOrgDirectory } from "./store";
 import { overviewMetrics } from "./origins.ts";
 import { statusLabel } from "./status.ts";
 import { formatInstant } from "./audit-time.ts";
+import { MFA_FACTORS, type MfaFactor } from "./tenant-config.ts";
+import { useOrgMfaPolicy } from "./use-org-mfa-policy.ts";
 
 export function OverviewPage() {
   const { data, origins, setPage, notify } = useConsole();
@@ -59,6 +61,46 @@ export function OverviewPage() {
   );
 }
 
+function OrgMfaPanel({ orgID }: { orgID: string }) {
+  const { draft, loading, saving, error, reload, save, update, toggleFactor } = useOrgMfaPolicy(orgID);
+
+  return (
+    <Panel title={t("orgs.mfaTitle")} subtitle={t("orgs.mfaHint")}
+      actions={<button className="btn small" onClick={() => void reload()} disabled={loading || saving}>{t("common.reload")}</button>}>
+      <div className="panel-body">
+        {loading ? <p className="small">{t("common.loading")}</p> : null}
+        {error ? <p className="policy-error" role="alert">{error}</p> : null}
+        {draft ? (
+          <div className="form-grid">
+            <div className="full policy-flags">
+              <label>
+                <input type="checkbox" aria-label={t("orgs.mfaRequire")} checked={draft.require_mfa}
+                  onChange={(event) => update({ require_mfa: event.target.checked })} />
+                <span>{t("orgs.mfaRequire")}</span>
+              </label>
+            </div>
+            <div className="full policy-flags" aria-label={t("policies.allowedMfaMethods")}>
+              {MFA_FACTORS.map((factor) => (
+                <label key={factor}>
+                  <input type="checkbox" aria-label={t(`policies.mfaFactor.${factor}`)} checked={draft.allowed_factors.includes(factor)}
+                    onChange={() => toggleFactor(factor as MfaFactor)} />
+                  <span>{t(`policies.mfaFactor.${factor}`)}</span>
+                </label>
+              ))}
+            </div>
+            <p className="full small subtle">{t("orgs.mfaScopeHint")}</p>
+            <div className="full">
+              <button className="btn primary small" disabled={saving || loading} onClick={() => void save()}>
+                {saving ? t("common.saving") : t("orgs.mfaSave")}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </Panel>
+  );
+}
+
 export function OrgsPage() {
   const { origins, scope, setScope, addOrg, removeOrg } = useConsole();
   const { loading, errors, retry } = useCollections(["orgs"]);
@@ -102,6 +144,9 @@ export function OrgsPage() {
               <div className="two-col" style={{ borderTop: "1px solid var(--iam-selected)", paddingTop: 14 }}>
                 <div className="card"><div className="subtle">{t("orgs.members")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.memberCount}</div></div>
                 <div className="card"><div className="subtle">{t("orgs.roleBindings")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.bindingCount}</div></div>
+              </div>
+              <div style={{ marginTop: 14 }}>
+                <OrgMfaPanel orgID={selected.id} />
               </div>
               <p className="hint">{t("orgs.inheritHint")}</p>
             </div>

@@ -37,6 +37,8 @@ type Org struct {
 	Code      string         `json:"code" gorm:"size:64;uniqueIndex:idx_orgs_tenant_code,priority:2"`
 	SortOrder int            `json:"sort_order"`
 	Status    string         `json:"status" gorm:"size:20;default:active"`
+	// MFAPolicy 是组织级 MFA 加强要求的 JSON 列；精确组织生效，不继承父组织。
+	MFAPolicy string         `json:"mfa_policy,omitempty" gorm:"type:jsonb"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`

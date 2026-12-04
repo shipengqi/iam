@@ -50,6 +50,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     auth: {
       captchaMode: "image", requireMfa: false, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
+      allowedMfaMethods: ["totp", "webauthn"],
     },
     login: {
       captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
@@ -68,6 +69,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
   assert.deepEqual(saved[0].auth, {
     sso_enabled: false, sso_session_ttl: 43200, allow_register: false,
     captcha_mode: "behavior", require_mfa: true, require_verified_email: true,
+    allowed_mfa_methods: ["totp", "webauthn"],
     features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
   });
   assert.deepEqual(saved[0].login, {
@@ -84,6 +86,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     auth: {
       captchaMode: "behavior", requireMfa: true, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
+      allowedMfaMethods: ["totp", "webauthn"],
     },
     login: {
       captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,

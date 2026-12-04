@@ -13,6 +13,7 @@ import type {
 } from "./data.ts";
 import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
+import type { OrgMFAPolicy } from "./api.ts";
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -31,6 +32,7 @@ export interface OneTimeCredential {
 /** 每个写意图的参数形状。是 WriteSpec 判别式窄化的依据。 */
 export interface WriteParams {
   ORG_CREATE: { name: string; code: string; parentId?: string };
+  ORG_MFA_SAVE: { id: string; policy: OrgMFAPolicy };
   ORG_DELETE: { id: string };
   USER_CREATE: { name: string; username: string; password: string; email: string; orgIds: string[] };
   USER_STATUS: { id: string; status: AccountStatus };

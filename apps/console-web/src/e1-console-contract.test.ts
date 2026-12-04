@@ -15,7 +15,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     return Promise.resolve({ ok: true });
   };
   return {
-    createOrg: record("createOrg"), deleteOrg: record("deleteOrg"),
+    createOrg: record("createOrg"), saveOrgMFAPolicy: record("saveOrgMFAPolicy"), deleteOrg: record("deleteOrg"),
     createUser: record("createUser"), setUserStatus: record("setUserStatus"),
     deleteUser: record("deleteUser"), setUserOrgs: record("setUserOrgs"),
     resetUserPassword: record("resetUserPassword"), createRole: record("createRole"),

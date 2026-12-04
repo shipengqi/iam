@@ -134,6 +134,7 @@ func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
 				"code":       org.Code,
 				"sort_order": org.SortOrder,
 				"status":     org.Status,
+				"mfa_policy": org.MFAPolicy,
 				"updated_at": org.UpdatedAt,
 			})
 		if res.Error != nil {

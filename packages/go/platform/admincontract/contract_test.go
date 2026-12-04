@@ -7,8 +7,8 @@ import (
 )
 
 func TestRoutesWellFormed(t *testing.T) {
-	if len(Routes) != 73 {
-		t.Fatalf("route count = %d, want 73", len(Routes))
+	if len(Routes) != 75 {
+		t.Fatalf("route count = %d, want 75", len(Routes))
 	}
 	ids := map[string]bool{}
 	endpoints := map[string]bool{}
@@ -51,8 +51,8 @@ func TestRoutesWellFormed(t *testing.T) {
 }
 
 func TestIntentsAndRoutesAgree(t *testing.T) {
-	if len(Intents) != 33 {
-		t.Fatalf("intent count = %d, want 33", len(Intents))
+	if len(Intents) != 34 {
+		t.Fatalf("intent count = %d, want 34", len(Intents))
 	}
 	ids := map[string]bool{}
 	localCount := 0

@@ -29,6 +29,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -89,9 +90,11 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	challengeStore := mfachallenge.NewRedisStore(rdb,
 		mfachallenge.WithPolicySource(admissionChallengePolicy{admission: admission}))
 	factorReader := authn.NewGormFactorReader(store)
+	orgPolicyReader := orgmfapolicy.NewGormReader(store)
 	authUC := usecase.New(usecase.Deps{
 		Reader: userStore, Writer: userStore, Captchas: captchas, Lockout: lockouts,
 		Admission: admission, Challenges: challengeStore, Factors: factorReader,
+		OrgPolicies: orgPolicyReader,
 		Behavior: captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL),
 	})
 

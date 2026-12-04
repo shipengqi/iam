@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -69,6 +70,9 @@ type AuthUsecase struct {
 	// factors 读取用户实际拥有的因子；未注入时按旧语义假定存在 TOTP。
 	// 生产 main.go 必须注入，否则「只有 Passkey 的用户被要求 TOTP」无法消除。
 	factors authn.FactorReader
+	// orgPolicies 读取用户所属组织的 MFA 加强要求；未注入时按「无组织加强」处理。
+	// 生产装配必须注入，否则组织级 MFA 策略不生效。
+	orgPolicies orgmfapolicy.Reader
 }
 
 // Deps is the complete interface of this module. A caller that supplies Deps
@@ -80,9 +84,10 @@ type Deps struct {
 	Captchas   captcha.Store
 	Lockout    *lockout.Service
 	Admission  tenantadmission.TenantAdmission
-	Challenges mfachallenge.Store
-	Factors    authn.FactorReader
-	Behavior   BehaviorVerifier
+	Challenges  mfachallenge.Store
+	Factors     authn.FactorReader
+	OrgPolicies orgmfapolicy.Reader
+	Behavior    BehaviorVerifier
 }
 
 // New constructs the module from one dependency value. Required dependencies
@@ -95,7 +100,8 @@ func New(deps Deps) *AuthUsecase {
 	return &AuthUsecase{
 		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
 		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
-		challenges: deps.Challenges, factors: deps.Factors, behavior: deps.Behavior,
+		challenges: deps.Challenges, factors: deps.Factors,
+		orgPolicies: deps.OrgPolicies, behavior: deps.Behavior,
 	}
 }
 
@@ -120,6 +126,9 @@ func (u *AuthUsecase) SetChallengeStore(s mfachallenge.Store) { u.challenges = s
 // 生产 main.go 必须注入；未注入时按旧语义假定「密码 + TOTP 可用」，
 // 仅用于未接 MFA 的旧装配与单测，不能作为「不要求用户不拥有的因子」的依据。
 func (u *AuthUsecase) SetFactorReader(r authn.FactorReader) { u.factors = r }
+
+// SetOrgPolicyReader 注入组织级 MFA 策略读取器。生产装配必须显式注入。
+func (u *AuthUsecase) SetOrgPolicyReader(r orgmfapolicy.Reader) { u.orgPolicies = r }
 
 // configFor 加载已准入的租户配置。
 // Admit 的任何错误（403/503）都原样返回，调用方禁止降级——结构上没有第二条路径。
@@ -317,8 +326,55 @@ func (u *AuthUsecase) decide(ctx context.Context, subject authn.Context, userMFA
 		}
 		factors = read
 	}
-	requireMFA := userMFARequired || cfg.Auth.RequireMFA
-	return authn.Evaluate(subject, authn.Requirement{RequireMFA: requireMFA}, factors), nil
+	org, err := u.orgRequirement(ctx, subject.TenantID, subject.UserID, cfg)
+	if err != nil {
+		return authn.Decision{}, err
+	}
+	requireMFA := userMFARequired || cfg.Auth.RequireMFA || org.RequireMFA
+	return authn.Evaluate(subject, authn.Requirement{RequireMFA: requireMFA, AllowedFactors: org.AllowedFactors}, factors), nil
+}
+
+// OrgRequirement 是租户与组织策略聚合后的 MFA 要求。
+// 组织策略只能加强：任一组织要求 MFA 即要求，允许因子取交集。
+type OrgRequirement struct {
+	RequireMFA     bool
+	AllowedFactors []string
+}
+
+// orgRequirement 是策略聚合的唯一实现，判定与自助绑定共用同一份结果。
+// 读取失败（含交集为空的冲突）原样上抛，绝不降级为「不加强」。
+func (u *AuthUsecase) orgRequirement(ctx context.Context, tenantID, userID string, cfg domain.TenantConfig) (OrgRequirement, error) {
+	out := OrgRequirement{
+		AllowedFactors: append([]string(nil), cfg.Auth.AllowedMFAMethods...),
+	}
+	if u.orgPolicies != nil {
+		orgPolicy, err := u.orgPolicies.ForUser(ctx, tenantID, userID)
+		if err != nil {
+			if errors.Is(err, orgmfapolicy.ErrPolicyConflict) {
+				return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
+					"organization MFA factors conflict", nil)
+			}
+			return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
+				"organization MFA policy temporarily unavailable", nil)
+		}
+		out.RequireMFA = orgPolicy.RequireMFA
+		out.AllowedFactors = domain.IntersectAllowedFactors(out.AllowedFactors, orgPolicy.AllowedFactors)
+	}
+	if len(out.AllowedFactors) == 0 {
+		return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
+			"no MFA factor is allowed by policy", nil)
+	}
+	return out, nil
+}
+
+// MFAPolicyFor 返回当前用户生效的 MFA 要求，供自助绑定在写因子前校验。
+// ctx 必须带已准入的租户；失败一律上抛，调用方不得降级放行。
+func (u *AuthUsecase) MFAPolicyFor(ctx context.Context, tenantID, userID string) (OrgRequirement, error) {
+	cfg, err := u.configFor(ctx)
+	if err != nil {
+		return OrgRequirement{}, err
+	}
+	return u.orgRequirement(ctx, tenantID, userID, cfg)
 }
 
 func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) {

@@ -13,9 +13,11 @@ import type {
 } from "./write-ports.ts";
 import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
+import type { OrgMFAPolicy } from "./api.ts";
 
 export interface AdminWriteActions {
   addOrg: (input: { name: string; code: string; parentId?: string }) => void;
+  saveOrgMfaPolicy: (id: string, policy: OrgMFAPolicy) => Promise<WriteResult>;
   removeOrg: (id: string) => void;
   addUser: (input: { name: string; username: string; password: string; email: string; orgIds: string[] }) => void;
   toggleUserStatus: (id: string) => void;
@@ -133,6 +135,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
 
   return {
     addOrg: (input) => run("ORG_CREATE", input),
+    saveOrgMfaPolicy: (id, policy) => runAsync("ORG_MFA_SAVE", { id, policy }),
     removeOrg: (id) => run("ORG_DELETE", { id }),
     addUser: (input) => run("USER_CREATE", input),
     toggleUserStatus: (id) => {

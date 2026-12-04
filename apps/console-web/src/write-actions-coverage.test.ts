@@ -20,6 +20,7 @@ type Invoke = (actions: AdminWriteActions) => void;
 /** 每个 action 的调用方式 + 期望 intent；覆盖集合由生成的 INTENTS 校验。 */
 const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke: Invoke }> = [
   { name: "addOrg", intent: "ORG_CREATE", invoke: (a) => a.addOrg({ name: "n", code: "c" }) },
+  { name: "saveOrgMfaPolicy", intent: "ORG_MFA_SAVE", invoke: (a) => { void a.saveOrgMfaPolicy("o1", { require_mfa: true, allowed_factors: ["totp"] }); } },
   { name: "removeOrg", intent: "ORG_DELETE", invoke: (a) => a.removeOrg("o1") },
   { name: "addUser", intent: "USER_CREATE", invoke: (a) => a.addUser({ name: "n", username: "u", password: "p", email: "e@x.com", orgIds: [] }) },
   { name: "toggleUserStatus", intent: "USER_STATUS", invoke: (a) => a.toggleUserStatus("u1") },

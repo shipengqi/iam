@@ -20,6 +20,8 @@ export const ROUTES = {
   "getOrg": { method: "GET", path: "/api/v1/orgs/{id}", scope: "tenant" },
   "moveOrg": { method: "PATCH", path: "/api/v1/orgs/{id}/move", scope: "tenant" },
   "descendantsOrg": { method: "GET", path: "/api/v1/orgs/{id}/descendants", scope: "tenant" },
+  "getOrgMFAPolicy": { method: "GET", path: "/api/v1/orgs/{id}/mfa-policy", scope: "tenant" },
+  "updateOrgMFAPolicy": { method: "PUT", path: "/api/v1/orgs/{id}/mfa-policy", scope: "tenant" },
   "deleteOrg": { method: "DELETE", path: "/api/v1/orgs/{id}", scope: "tenant" },
   "createUser": { method: "POST", path: "/api/v1/users", scope: "tenant" },
   "listUsers": { method: "GET", path: "/api/v1/users", scope: "tenant" },
@@ -80,6 +82,7 @@ export const ROUTES = {
 
 export const INTENTS = {
   "ORG_CREATE": { routeID: "createOrg", localOnly: false, label: "创建组织", refresh: "server" },
+  "ORG_MFA_SAVE": { routeID: "updateOrgMFAPolicy", localOnly: false, label: "保存组织 MFA 策略", refresh: "server" },
   "ORG_DELETE": { routeID: "deleteOrg", localOnly: false, label: "删除组织", refresh: "server" },
   "USER_CREATE": { routeID: "createUser", localOnly: false, label: "创建用户", refresh: "server" },
   "USER_STATUS": { routeID: "setUserStatus", localOnly: false, label: "更新账号状态", refresh: "server" },

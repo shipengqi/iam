@@ -3,6 +3,7 @@ import { t } from "./i18n/index.ts";
 // 调用方只需「加载 → 改草稿 → 保存」。wire 映射、默认值、校验与
 // 全量回传都在这里；未编辑字段原样保留。
 
+import { MFA_FACTORS, type MfaFactor } from "./tenant-config.ts";
 import type {
   AuthPolicyDraft,
   CaptchaMode,
@@ -69,6 +70,14 @@ function captchaModeOf(auth: TenantConfig["auth"]): CaptchaMode {
   return typeof value === "string" && CAPTCHA_MODES.has(value) ? value : DEFAULT_CAPTCHA_MODE;
 }
 
+/** 白名单归一：空值按服务端默认补齐，未知因子丢弃，至少保留一个。 */
+function mfaMethodsOf(auth: TenantConfig["auth"]): MfaFactor[] {
+  const raw = auth?.allowed_mfa_methods;
+  if (!Array.isArray(raw)) return [...MFA_FACTORS];
+  const cleaned = MFA_FACTORS.filter((factor) => raw.includes(factor));
+  return cleaned.length ? cleaned : [...MFA_FACTORS];
+}
+
 // 布尔策略的服务端默认值各不相同，因此逐个声明「缺省时算开还是关」。
 function boolOf(value: unknown, defaultWhenUnset: boolean): boolean {
   return typeof value === "boolean" ? value : defaultWhenUnset;
@@ -96,6 +105,7 @@ function draftOf(config: TenantConfig): PolicyDraft {
       ssoEnabled: boolOf(auth.sso_enabled, true),
       ssoSessionTtl: intOr(auth.sso_session_ttl, DEFAULTS.ssoSessionTtl),
       allowRegister: boolOf(auth.allow_register, true),
+      allowedMfaMethods: mfaMethodsOf(auth),
     },
     login: {
       // captcha_after 的 0 是有意义的「关闭」，不能被当成缺省值回填。
@@ -120,6 +130,7 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       sso_enabled: draft.auth.ssoEnabled,
       sso_session_ttl: draft.auth.ssoSessionTtl,
       allow_register: draft.auth.allowRegister,
+      allowed_mfa_methods: [...draft.auth.allowedMfaMethods],
     },
     password: {
       ...base.password,
@@ -164,6 +175,12 @@ function validate(draft: PolicyDraft): string | null {
     return t("policies.error.maxBelowMin");
   }
   if (!CAPTCHA_MODES.has(draft.auth.captchaMode)) return t("policies.error.captchaModeUnsupported");
+  if (!Array.isArray(draft.auth.allowedMfaMethods) || draft.auth.allowedMfaMethods.length === 0) {
+    return t("policies.error.mfaMethodsEmpty");
+  }
+  if (draft.auth.allowedMfaMethods.some((method) => !MFA_FACTORS.includes(method))) {
+    return t("policies.error.mfaMethodsUnsupported");
+  }
 
   const checks: Array<[number, readonly [number, number], string]> = [
     [password.resetTokenTtlMinutes, POLICY_RANGES.resetTokenTtlMinutes, t("policies.error.resetTtlRange")],

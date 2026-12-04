@@ -201,6 +201,15 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 	r.failComplete(w, complete.Complete(ctx, w, req, ticket, challenge, mfaToken, subject))
 }
 
+func containsFactor(factors []string, want string) bool {
+	for _, f := range factors {
+		if f == want {
+			return true
+		}
+	}
+	return false
+}
+
 // failChallengeConsume 把消费失败映射为精确错误：
 // ErrInvalidChallenge → 401 统一文案；*APIError 原样透传；未知错误 fail-closed 503。
 func (r *Router) failChallengeConsume(w http.ResponseWriter, err error) {
@@ -240,6 +249,20 @@ func (r *Router) enrollMfa(c *gin.Context) {
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
+	// 自助绑定也受策略约束：策略禁止的因子不能绑定，否则用户会得到一个
+	// 永远无法通过判定的认证器。策略读不到就 503，不猜「允许」。
+	if r.auth != nil {
+		policy, policyErr := r.auth.MFAPolicyFor(ctx, tenantID, userID)
+		if policyErr != nil {
+			response.Fail(w, policyErr)
+			return
+		}
+		if !containsFactor(policy.AllowedFactors, domain.OrgMFAFactorTOTP) {
+			response.Fail(w, response.NewAPIError(response.CodeValidation,
+				"TOTP is not allowed by MFA policy", nil))
+			return
+		}
+	}
 	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
 	if err != nil {
 		response.Fail(w, mfaError(err))

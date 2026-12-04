@@ -195,6 +195,42 @@ func (s *OrgService) Descendants(ctx context.Context, id string) ([]domain.Org, 
 	return s.repo.ListDescendants(ctx, org.Path)
 }
 
+// GetMFAPolicy 读取组织级 MFA 加强策略。空列按默认基线返回。
+func (s *OrgService) GetMFAPolicy(ctx context.Context, id string) (domain.OrgMFAPolicy, error) {
+	org, err := s.Get(ctx, id)
+	if err != nil {
+		return domain.OrgMFAPolicy{}, err
+	}
+	policy, err := domain.ParseOrgMFAPolicy(org.MFAPolicy)
+	if err != nil {
+		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeStateUnavailable, "org MFA policy is unreadable", nil)
+	}
+	return policy, nil
+}
+
+// UpdateMFAPolicy 全量替换组织级 MFA 策略；只加强、不继承父组织。
+// 校验失败时原组织保持不变。
+func (s *OrgService) UpdateMFAPolicy(ctx context.Context, id string, input domain.OrgMFAPolicy) (domain.OrgMFAPolicy, error) {
+	policy := input.WithDefaults()
+	if err := policy.Validate(); err != nil {
+		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeValidation, err.Error(), nil)
+	}
+	org, err := s.Get(ctx, id)
+	if err != nil {
+		return domain.OrgMFAPolicy{}, err
+	}
+	raw, err := policy.ToJSON()
+	if err != nil {
+		return domain.OrgMFAPolicy{}, err
+	}
+	org.MFAPolicy = raw
+	org.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, org); err != nil {
+		return domain.OrgMFAPolicy{}, err
+	}
+	return policy, nil
+}
+
 type OrgCreateInput struct {
 	ParentID  string `json:"parent_id,omitempty"`
 	Name      string `json:"name"`

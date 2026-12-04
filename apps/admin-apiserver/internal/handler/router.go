@@ -172,6 +172,8 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"getOrg":                r.getOrg,
 		"moveOrg":               r.moveOrg,
 		"descendantsOrg":        r.descendantsOrg,
+		"getOrgMFAPolicy":       r.getOrgMFAPolicy,
+		"updateOrgMFAPolicy":    r.updateOrgMFAPolicy,
 		"deleteOrg":             r.deleteOrg,
 		"createUser":            r.createUser,
 		"listUsers":             r.listUsers,
@@ -489,6 +491,41 @@ func (r *Router) descendantsOrg(c *gin.Context) {
 		return
 	}
 	response.OK(w, list)
+}
+
+func (r *Router) getOrgMFAPolicy(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	policy, err := r.orgSvc.GetMFAPolicy(ctx, c.Param("id"))
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, policy)
+}
+
+func (r *Router) updateOrgMFAPolicy(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	ctx, err := r.tenantContext(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	var in domain.OrgMFAPolicy
+	if err := decodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	policy, err := r.orgSvc.UpdateMFAPolicy(ctx, c.Param("id"), in)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, policy)
 }
 
 func (r *Router) deleteOrg(c *gin.Context) {

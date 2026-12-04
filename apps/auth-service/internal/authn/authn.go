@@ -153,26 +153,41 @@ func (f Factors) Any() bool { return f.Password || f.TOTP || f.WebAuthn }
 // Available 返回还能推进本次认证的因子种类，按固定顺序输出便于前端稳定渲染。
 // 已在本事务验证过且已满足的因子不再出现：这就是「不要求用户不拥有的 TOTP」
 // 与「不重复索要已验证因子」的同一条规则（C03）。
-func (f Factors) Available(c Context) []string {
+func (f Factors) Available(c Context, allowed ...string) []string {
+	permit := func(factor string) bool {
+		if len(allowed) == 0 {
+			return true
+		}
+		for _, a := range allowed {
+			if a == factor {
+				return true
+			}
+		}
+		return false
+	}
 	out := make([]string, 0, 3)
+	// 密码不是 MFA 因子，不受白名单限制。
 	if f.Password && !c.Has(MethodPassword) {
 		out = append(out, FactorPassword)
 	}
-	if f.TOTP && !c.Has(MethodTOTP) {
+	if f.TOTP && !c.Has(MethodTOTP) && permit(FactorTOTP) {
 		out = append(out, FactorTOTP)
 	}
 	// 仅有 UP 的断言不构成 MFA；若策略要求，允许再断言一次以取得本次 UV。
-	if f.WebAuthn && (!c.Has(MethodWebAuthn) || !c.UserVerified) {
+	if f.WebAuthn && (!c.Has(MethodWebAuthn) || !c.UserVerified) && permit(FactorWebAuthn) {
 		out = append(out, FactorWebAuthn)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// Requirement 是当前身份域/租户/请求对认证的最低要求。
-// 目前只有租户级与平台身份域的最低要求；资源级要求在对应访问时另判（D）。
+// Requirement 是当前身份域/租户/组织对认证的最低要求。
+// 资源级要求在对应访问时另判（D）。
 type Requirement struct {
 	RequireMFA bool
+	// AllowedFactors 是允许用于满足 MFA 的因子白名单；空表示全部允许。
+	// 由租户策略与各组织策略取交集得到，不能降低身份域最低要求。
+	AllowedFactors []string
 }
 
 // State 是统一完成判定的结果。
@@ -210,15 +225,15 @@ func (d Decision) Complete() bool { return d.State == StateCompleted }
 //   - 强制 MFA 且无可用因子 → 受限绑定，不返回「联系管理员」式的死锁。
 func Evaluate(c Context, req Requirement, f Factors) Decision {
 	if c.Has(MethodRecoveryCode) {
-		return Decision{State: StateNeedsRecovery, Available: f.Available(c)}
+		return Decision{State: StateNeedsRecovery, Available: f.Available(c, req.AllowedFactors...)}
 	}
-	if satisfiesMultiFactor(c) {
+	if satisfiesMultiFactor(c, req.AllowedFactors) {
 		return Decision{State: StateCompleted, Assurance: AssuranceMulti}
 	}
 	if !req.RequireMFA {
 		return Decision{State: StateCompleted, Assurance: AssuranceSingle}
 	}
-	available := f.Available(c)
+	available := f.Available(c, req.AllowedFactors...)
 	if len(available) == 0 {
 		return Decision{State: StateNeedsEnrollment}
 	}
@@ -226,11 +241,24 @@ func Evaluate(c Context, req Requirement, f Factors) Decision {
 }
 
 // satisfiesMultiFactor 判断本次证据是否已构成多因子。
-func satisfiesMultiFactor(c Context) bool {
-	holding := c.Has(MethodTOTP) || c.Has(MethodWebAuthn)
-	if c.Has(MethodPassword) && holding {
+// 被策略禁止的因子不能构成完成：否则管理员关闭 TOTP 后用户仍可用旧 TOTP 登录。
+func satisfiesMultiFactor(c Context, allowed []string) bool {
+	permit := func(factor string) bool {
+		if len(allowed) == 0 {
+			return true
+		}
+		for _, a := range allowed {
+			if a == factor {
+				return true
+			}
+		}
+		return false
+	}
+	totpOK := c.Has(MethodTOTP) && permit(FactorTOTP)
+	webauthnOK := c.Has(MethodWebAuthn) && permit(FactorWebAuthn)
+	if c.Has(MethodPassword) && (totpOK || webauthnOK) {
 		return true
 	}
 	// 独立 Passkey 必须本次完成 UV；注册时或历史 UV 不能代替（C40）。
-	return c.Has(MethodWebAuthn) && c.UserVerified
+	return webauthnOK && c.UserVerified
 }

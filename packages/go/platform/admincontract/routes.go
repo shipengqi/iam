@@ -26,6 +26,8 @@ var Routes = []Route{
 	route("getOrg", MethodGet, "/api/v1/orgs/:id", ScopeTenant, ""),
 	route("moveOrg", MethodPatch, "/api/v1/orgs/:id/move", ScopeTenant, ""),
 	route("descendantsOrg", MethodGet, "/api/v1/orgs/:id/descendants", ScopeTenant, ""),
+	route("getOrgMFAPolicy", MethodGet, "/api/v1/orgs/:id/mfa-policy", ScopeTenant, ""),
+	route("updateOrgMFAPolicy", MethodPut, "/api/v1/orgs/:id/mfa-policy", ScopeTenant, "ORG_MFA_SAVE"),
 	route("deleteOrg", MethodDelete, "/api/v1/orgs/:id", ScopeTenant, "ORG_DELETE"),
 
 	// 用户管理（租户级）

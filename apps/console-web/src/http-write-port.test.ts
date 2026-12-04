@@ -20,6 +20,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
   };
   return {
     createOrg: record("createOrg"),
+    saveOrgMFAPolicy: record("saveOrgMFAPolicy"),
     deleteOrg: record("deleteOrg"),
     createUser: record("createUser"),
     setUserStatus: record("setUserStatus"),

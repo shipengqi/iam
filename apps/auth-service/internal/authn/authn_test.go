@@ -141,3 +141,35 @@ func TestCloneDoesNotShareMethods(t *testing.T) {
 		t.Fatal("Clone must not share the methods slice")
 	}
 }
+
+func TestAllowedFactorsFilterAvailability(t *testing.T) {
+	f := authn.Factors{Password: true, TOTP: true, WebAuthn: true}
+	got := authn.Evaluate(passwordContext(), authn.Requirement{
+		RequireMFA:     true,
+		AllowedFactors: []string{authn.FactorWebAuthn},
+	}, f)
+	if got.State != authn.StateNeedsFactor || len(got.Available) != 1 || got.Available[0] != authn.FactorWebAuthn {
+		t.Fatalf("decision = %+v, want webauthn only", got)
+	}
+}
+
+func TestAllowedFactorsBlockVerifiedTOTP(t *testing.T) {
+	// 策略关闭 TOTP 后，本次已验证的 TOTP 不能构成多因子完成；
+	// 用户没有其他允许因子时进入受限绑定，而不是降级放行。
+	c := passwordContext().Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	got := authn.Evaluate(c, authn.Requirement{
+		RequireMFA:     true,
+		AllowedFactors: []string{authn.FactorWebAuthn},
+	}, authn.Factors{Password: true, TOTP: true})
+	if got.State != authn.StateNeedsEnrollment {
+		t.Fatalf("decision = %+v, want needs_enrollment when TOTP disallowed", got)
+	}
+	// 有 WebAuthn 时改为要求该因子。
+	got = authn.Evaluate(c, authn.Requirement{
+		RequireMFA:     true,
+		AllowedFactors: []string{authn.FactorWebAuthn},
+	}, authn.Factors{Password: true, TOTP: true, WebAuthn: true})
+	if got.State != authn.StateNeedsFactor || len(got.Available) != 1 || got.Available[0] != authn.FactorWebAuthn {
+		t.Fatalf("decision = %+v, want webauthn factor", got)
+	}
+}

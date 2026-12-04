@@ -6,6 +6,7 @@ package admincontract
 var Intents = []Intent{
 	// Live intents: the server owns the domain rules and each maps to a route.
 	live("ORG_CREATE", "createOrg", "创建组织"),
+	live("ORG_MFA_SAVE", "updateOrgMFAPolicy", "保存组织 MFA 策略"),
 	live("ORG_DELETE", "deleteOrg", "删除组织"),
 	live("USER_CREATE", "createUser", "创建用户"),
 	live("USER_STATUS", "setUserStatus", "更新账号状态"),

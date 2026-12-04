@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -139,5 +140,45 @@ func TestMfaRequiresSession(t *testing.T) {
 	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// TestMfaEnrollRespectsAllowedFactors 覆盖自助绑定的策略门禁：
+// 组织只允许 Passkey 时，TOTP enroll 必须被拒绝，用户不会绑定一个用不了的因子。
+func TestMfaEnrollRespectsAllowedFactors(t *testing.T) {
+	users := newMemStore()
+	addUser(users, "13800000002", "Str0ng!Pass")
+	caps := captcha.NewMemoryStore()
+	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
+	orgPolicies := orgmfapolicy.NewMemoryReader()
+	orgPolicies.Set("t_1", "u1", orgmfapolicy.Policy{
+		RequireMFA:     false,
+		AllowedFactors: []string{domain.OrgMFAFactorWebAuthn},
+	})
+	uc.SetOrgPolicyReader(orgPolicies)
+	router := handler.NewRouter(uc, captcha.NewGenerator(), caps, ratelimit.NewNoop())
+
+	sessions := sso.NewMemoryStore()
+	sess, err := sessions.Create(domain.WithCredentialVersion(
+		authn.WithContext(context.Background(),
+			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1), "t_1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	router.SetMFA(manager, handler.NewMFASubject(sessions))
+
+	w := doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/enroll", `{}`, "t_1", sess.ID)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("enroll with disallowed factor status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env struct {
+		Success bool           `json:"success"`
+		Data    mfa.Enrollment `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Data.Secret != "" {
+		t.Fatal("must not disclose a TOTP secret when TOTP is disallowed")
 	}
 }

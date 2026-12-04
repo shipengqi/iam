@@ -9,7 +9,7 @@ import { EmptyState, Modal, PageHead, Panel, Status } from "./components";
 import { useConsole } from "./store";
 import { useTenantPolicy } from "./use-tenant-policy.ts";
 import { CAPTCHA_MODE_OPTIONS } from "./tenant-policy.ts";
-import type { CaptchaMode } from "./tenant-config.ts";
+import { MFA_FACTORS, type CaptchaMode, type MfaFactor } from "./tenant-config.ts";
 import { createBrandingEditor } from "./branding-editor.ts";
 import { useBranding } from "./use-branding.ts";
 import { auditHeaders, formatInstant, inRange, type AuditRange } from "./audit-time.ts";
@@ -214,6 +214,7 @@ export function PoliciesPage() {
             <div className="form-grid">
               <div className="full policy-group">
                 <h4>{t("policies.captchaAndMfa")}</h4>
+                <p className="full small subtle">{t("policies.allowedMfaMethodsHint")}</p>
                 <div className="form-grid">
                   <label>
                     <span>{t("policies.captchaMode")}</span>
@@ -230,6 +231,24 @@ export function PoliciesPage() {
                     <label><input type="checkbox" aria-label={t("policies.requireVerifiedEmail")} checked={draft.auth.requireVerifiedEmail}
                       onChange={(event) => updateAuth({ requireVerifiedEmail: event.target.checked })} /><span>{t("policies.requireVerifiedEmail")}</span></label>
                   </div>
+                </div>
+                <div className="full policy-flags" aria-label={t("policies.allowedMfaMethods")}>
+                  {MFA_FACTORS.map((factor) => (
+                    <label key={factor}>
+                      <input
+                        type="checkbox"
+                        aria-label={t(`policies.mfaFactor.${factor}`)}
+                        checked={draft.auth.allowedMfaMethods.includes(factor)}
+                        onChange={(event) => {
+                          const next = event.target.checked
+                            ? [...draft.auth.allowedMfaMethods, factor]
+                            : draft.auth.allowedMfaMethods.filter((item) => item !== factor);
+                          updateAuth({ allowedMfaMethods: next.filter((item): item is MfaFactor => MFA_FACTORS.includes(item)) });
+                        }}
+                      />
+                      <span>{t(`policies.mfaFactor.${factor}`)}</span>
+                    </label>
+                  ))}
                 </div>
               </div>
 

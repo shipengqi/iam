@@ -11,7 +11,7 @@ import { accountStatusToWire, clientStatusToWire } from "./status.ts";
  * 参数形状漂移会在此处直接编译失败，不再有第二份声明。
  */
 type AdminApiMethods = Pick<typeof api,
-  | "createOrg" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
+  | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
   | "setUserOrgs" | "resetUserPassword" | "logoutAll"   | "createRole" | "grantPermission" | "revokePermission"
   | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
@@ -40,6 +40,8 @@ export function createHttpWritePort(
       switch (spec.intent) {
         case "ORG_CREATE":
           return api.createOrg(spec.params);
+        case "ORG_MFA_SAVE":
+          return api.saveOrgMFAPolicy(spec.params.id, spec.params.policy);
         case "ORG_DELETE":
           return api.deleteOrg(spec.params.id);
         case "USER_CREATE":

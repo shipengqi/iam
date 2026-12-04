@@ -26,8 +26,8 @@ func TestOrderedPlanningAndNumbering(t *testing.T) {
 		count   int
 		has13   bool
 	}{
-		{Postgres, 23, false},
-		{MySQL, 24, true},
+		{Postgres, 24, false},
+		{MySQL, 25, true},
 	} {
 		steps, err := Plan(Config{Root: root, Dialect: tc.dialect})
 		if err != nil {
@@ -48,8 +48,8 @@ func TestOrderedPlanningAndNumbering(t *testing.T) {
 		if has13 != tc.has13 {
 			t.Fatalf("%s: version 13 present = %v, want %v", tc.dialect, has13, tc.has13)
 		}
-		if steps[len(steps)-1].Migration.Version != 24 {
-			t.Fatalf("%s: plan stops at %s, want 000024", tc.dialect, steps[len(steps)-1].Migration.Version)
+		if steps[len(steps)-1].Migration.Version != 25 {
+			t.Fatalf("%s: plan stops at %s, want 000025", tc.dialect, steps[len(steps)-1].Migration.Version)
 		}
 	}
 
@@ -63,7 +63,7 @@ func TestOrderedPlanningAndNumbering(t *testing.T) {
 		t.Fatalf("baseline max=16 exclude=16: len=%d err=%v", len(steps), err)
 	}
 	steps, err = Plan(Config{Root: root, Dialect: MySQL, BaselineExclude: 19})
-	if err != nil || len(steps) != 23 { // 24 mysql versions minus 000019
+	if err != nil || len(steps) != 24 { // 25 mysql versions minus 000019
 		t.Fatalf("exclude=19: len=%d err=%v", len(steps), err)
 	}
 
