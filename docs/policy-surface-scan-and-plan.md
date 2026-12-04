@@ -1,9 +1,10 @@
 # 租户策略面扫描与补齐方案
 
-> 日期：2026-12-03
-> 状态：扫描完成，待实施
+> 日期：2026-12-03（扫描）/ 2026-12-04（Phase A+B 实施完成）
+> 状态：Phase A 与 Phase B 已实施；Phase C 与后续项未排期
 > 范围：`console-web` 策略页、`admin-apiserver` 租户配置、`auth-service` 运行期策略消费
 > 结论：锁定机制已实现但页面未展示；另有 6 项 `AuthPolicy`、4 项 `LoginPolicy`、2 项硬编码安全参数需要补齐或改为可配置；OIDC/ABAC 与三项未实现能力按决策延后。
+> 实施记录见 §10。
 
 ---
 
@@ -31,7 +32,7 @@
 | 租户配置 | `packages/go/domain/tenant_config.go`、`apps/admin-apiserver/internal/service/tenant_service.go` | 可配置字段、默认值、校验、版本递增 |
 | 登录与锁定 | `apps/auth-service/internal/usecase/auth_usecase.go`、`internal/lockout/` | 锁定、验证码、MFA 判定 |
 | MFA 挑战 | `apps/auth-service/internal/mfachallenge/`、`internal/pending/`、`internal/handler/mfacomplete.go` | TTL、失败次数、`expires_in`、`attempts_left` |
-| 密码重置 | `apps/auth-service/internal/passwordreset/` | 令牌 TTL、密码策略 |
+| 密码重置 | `apps/auth-service/internal/accountrecovery/` | 令牌 TTL、密码策略 |
 | 应用与授权 | `migrations/*/000019_oidc_client_policy.up.sql`、`migrations/*/000008_abac_policies.up.sql`、`packages/go/domain/abac.go` | 应用级 OIDC、ABAC |
 | 部署级策略 | `configs/*.env.example`、`apps/auth-service/internal/authapp/config.go`、`internal/authapp/build.go` | 限流、Cookie、CORS |
 
@@ -86,7 +87,7 @@
 | 13 | 自定义声明 | `TenantConfig.auth.custom_claims` | `{}` | token 签发 | **缺失** | 高级区 |
 | 14 | MFA 挑战 TTL | 新增 `login.mfa_challenge_ttl_seconds` | 300 秒 | `mfachallenge` | **缺失** | 新增可配置 |
 | 15 | MFA 最大失败次数 | 新增 `login.mfa_challenge_max_attempts` | 5 | `mfachallenge` | **缺失** | 新增可配置 |
-| 16 | 重置令牌 TTL | 新增 `password.reset_token_ttl_minutes` | 15 分钟 | `passwordreset` | **缺失** | 新增可配置 |
+| 16 | 重置令牌 TTL | 新增 `password.reset_token_ttl_minutes` | 15 分钟 | `accountrecovery` | **缺失** | 新增可配置 |
 | 17 | 登录限流 | 环境变量 `RATE_LIMIT_LOGIN` | 10/分钟 | `ratelimit` | 无 | 部署级，不进门 |
 | 18 | Token 限流 | 环境变量 `RATE_LIMIT_TOKEN` | 60/分钟 | `ratelimit` | 无 | 部署级，不进门 |
 | 19 | 应用级 OIDC 策略 | `apps` 表 | 见 migration 000019 | OIDC flow | 部分 | 后续 |
@@ -138,13 +139,15 @@
 
 ### 3.4 密码重置令牌：硬编码，可改为可配置
 
-当前 `apps/auth-service/internal/passwordreset/store.go:18-19`：
+> 更正：实现位于 `apps/auth-service/internal/accountrecovery/`（原文档误写为 `passwordreset`）。
+
+当前 `apps/auth-service/internal/accountrecovery/store.go:30`：
 
 ```go
 const DefaultTTL = 15 * time.Minute
 ```
 
-`Service` 在构造时固定 `ttl: DefaultTTL`（`apps/auth-service/internal/passwordreset/service.go:60-65`），`RequestReset` 用它写令牌和邮件文案（`:99-110`）。`RequestReset` 已经调用 `admission.Admit`（`:86`），只是没有使用返回的配置。
+`Service` 在构造时固定 `ttl: DefaultTTL`（`accountrecovery/service.go:75-80`），`RequestReset` 用它写令牌和邮件文案（`:135-136`）。`RequestReset` 已经调用 `admission.Admit`（`:125`），只是把返回值丢掉了。
 
 **结论**：可以改为租户可配置。建议新增 `password.reset_token_ttl_minutes`，默认 15，范围 5–1440。新配置只影响新签发的令牌；已签发令牌仍按原 TTL 过期。
 
@@ -218,12 +221,15 @@ type PasswordPolicy struct {
 需要同步修改：
 
 1. `DefaultTenantConfig()`：`MFAChallengeTTLSeconds: 300`、`MFAChallengeMaxAttempts: 5`、`ResetTokenTTLMinutes: 15`。
-2. `ParseTenantConfig()`：对三个新字段做 `<= 0` 回填默认值，保证旧租户 JSON 不需要迁移。
+2. `WithDefaults()`（新增）：对三个新字段做 `<= 0` 回填默认值，保证旧租户 JSON 不需要迁移；`ParseTenantConfig()` 在末尾统一调用它。
 3. `Validate()`：
    - `mfa_challenge_ttl_seconds` 60–1800
    - `mfa_challenge_max_attempts` 1–10
    - `reset_token_ttl_minutes` 5–1440
+   - `backoff_factor` 1–10（原文档遗漏：前端加了校验但服务端没有，等于没有约束）
 4. 更新 `packages/go/domain/tenant_config_test.go`：默认值、部分 JSON 补齐、越界拒绝。
+
+> **写路径必须先归一化再校验**（实施时发现的缺口）：`UpdateConfig` 直接 `Validate()` 时，调用方省略字段会解出零值，严格区间把「未指定」判成「非法值」而拒绝整个请求。这个缺陷在引入新字段前就存在（省略 `auth` 时 `sso_session_ttl=0` 会被拒），只是 console 一直发送完整配置所以没暴露。`UpdateConfig` 现在先 `cfg.WithDefaults()` 再 `Validate()`，并顺带让落库 JSON 保持规范形态。
 
 > 说明：`UpdateConfig` 通过 `uow.ChangeWhen` 比较三个 JSON 字符串，配置变化会自动递增 `policy_version`（`apps/admin-apiserver/internal/repository/gorm_tenant_repository.go:92-107`），auth-service 的准入缓存会按版本对账重载，不需要额外失效逻辑。
 
@@ -359,26 +365,28 @@ adapter 放在 `authapp` 或 `handler`，避免 `mfachallenge` import `tenantadm
 
 ### 4.4 密码重置令牌 TTL 改为可配置
 
-`apps/auth-service/internal/passwordreset/service.go`：
+> 更正：包名为 `accountrecovery`，Store 方法是 `Issue`（不是 `Save`），构造处为 `service.go:75-80`。
+
+`apps/auth-service/internal/accountrecovery/service.go`：
 
 - 删除固定 `ttl` 字段与 `SetTTL`（当前无调用点），改为在 `RequestReset` 中使用已准入配置：
 
 ```go
 adm, err := s.admission.Admit(ctx, tenantID)
 if err != nil {
-	return err
+	return err // 原样 403/503
 }
-cfg := adm.Config()
-ttl := time.Duration(cfg.Password.ResetTokenTTLMinutes) * time.Minute
+// ...
+ttl := time.Duration(adm.Config().Password.ResetTokenTTLMinutes) * time.Minute
 if ttl <= 0 {
 	ttl = DefaultTTL
 }
-if err := s.store.Save(ctx, tenantID, HashToken(token), user.ID, ttl); err != nil {
-	return err
+if err := s.issueAndDeliver(ctx, tenantID, user, purpose, ttl, path, "重置你的 IAM 密码", resetBody); err != nil {
+	// ...
 }
 ```
 
-- 邮件文案中的分钟数同步使用 `int(ttl.Minutes())`。
+- `issueAndDeliver` 已把 `ttl` 同时用于 `store.Issue` 与 `resetBody(link, int(ttl.Minutes()))`，邮件文案自动同步。
 - `DefaultTTL` 保留为兜底常量，默认配置仍为 15 分钟。
 
 测试：
@@ -432,8 +440,8 @@ type PasswordPolicyResolver interface {
 | 6 | `apps/auth-service/internal/handler/mfacomplete.go` | 修改 | 使用实际 `AttemptsLeft` |
 | 7 | `apps/auth-service/internal/handler/mfa_attempt_limit_test.go` | 修改 | 按策略断言 |
 | 8 | `apps/auth-service/internal/authapp/build.go` | 修改 | 注入 admission-backed `PolicySource` |
-| 9 | `apps/auth-service/internal/passwordreset/service.go` | 修改 | 从租户配置读重置 TTL |
-| 10 | `apps/auth-service/internal/passwordreset/service_test.go` | 修改 | TTL 配置与失败路径 |
+| 9 | `apps/auth-service/internal/accountrecovery/service.go` | 修改 | 从租户配置读重置 TTL |
+| 10 | `apps/auth-service/internal/accountrecovery/service_test.go` | 修改 | TTL 配置与失败路径 |
 | 11 | `apps/console-web/src/tenant-config.ts` | 修改 | 具体 `login` 类型与新增字段 |
 | 12 | `apps/console-web/src/tenant-policy.ts` | 修改 | 草稿映射与校验 |
 | 13 | `apps/console-web/src/use-tenant-policy.ts` | 修改 | 新增 update 动作或通用 patch |
@@ -473,7 +481,7 @@ go test ./packages/go/domain/...
 go test ./apps/auth-service/internal/mfachallenge/...
 go test ./apps/auth-service/internal/pending/...
 go test ./apps/auth-service/internal/handler/...
-go test ./apps/auth-service/internal/passwordreset/...
+go test ./apps/auth-service/internal/accountrecovery/...
 go test ./apps/auth-service/internal/authapp/...
 go test ./apps/admin-apiserver/internal/service/...
 go test ./apps/admin-apiserver/internal/handler/...
@@ -543,9 +551,62 @@ pnpm --filter @iam/console-web test:e2e
 | MFA 挑战常量 | `apps/auth-service/internal/mfachallenge/challenge.go:30-46` |
 | MFA 挑战响应 | `apps/auth-service/internal/pending/pending.go:29-47` |
 | MFA 失败重签 | `apps/auth-service/internal/handler/mfacomplete.go:196-217` |
-| 重置令牌 TTL | `apps/auth-service/internal/passwordreset/store.go:18-19`、`service.go:60-110` |
+| 重置令牌 TTL | `apps/auth-service/internal/accountrecovery/store.go:30`、`service.go:75-145` |
 | 管理端密码策略 | `apps/admin-apiserver/internal/service/user_service.go:69-80`、`:206`、`:400`、`:421` |
 | 应用 OIDC 策略 | `migrations/postgres/000019_oidc_client_policy.up.sql` |
 | ABAC 策略 | `migrations/postgres/000008_abac_policies.up.sql`、`packages/go/domain/abac.go` |
 | 会话/设备设计 | `docs/ARCHITECTURE.md:495-510` |
 | 密码历史/哈希设计 | `docs/ARCHITECTURE.md:521-525` |
+
+---
+
+## 10. 实施记录（2026-12-04）
+
+Phase A 与 Phase B 已落地，按提交边界拆成四块。
+
+### 10.1 后端
+
+| 文件 | 改动 |
+|---|---|
+| `packages/go/domain/tenant_config.go` | 新增 `LoginPolicy.MFAChallengeTTLSeconds` / `MFAChallengeMaxAttempts`、`PasswordPolicy.ResetTokenTTLMinutes`；新增 `WithDefaults()`（读路径与写路径共用）；`Validate()` 补 `backoff_factor` 1–10 与三项新区间 |
+| `apps/admin-apiserver/internal/service/tenant_service.go` | `UpdateConfig` 先 `WithDefaults()` 再 `Validate()`，省略字段的 PUT 不再被误判为非法 |
+| `apps/auth-service/internal/mfachallenge/challenge.go` | 新增 `Policy` / `DefaultPolicy()` / `PolicySource` / `WithPolicySource` / `Issued`；`Challenge` 增加 `max_attempts` 与 `ttl_seconds` 策略快照及 `AttemptsLimit()`；`IssueTransaction`/`Reissue` 返回 `Issued` |
+| `apps/auth-service/internal/pending/pending.go` | `expires_in` 取自 `Issued.ExpiresIn`，不再引用常量 |
+| `apps/auth-service/internal/handler/mfacomplete.go` | `Retry` 用 `challenge.AttemptsLimit()` 预检、`Issued.AttemptsLeft` 填响应 |
+| `apps/auth-service/internal/authapp/build.go` | `admissionChallengePolicy` 适配器注入 Redis store；准入失败原样上抛 |
+| `apps/auth-service/internal/accountrecovery/service.go` | 删除固定 `ttl` 与 `SetTTL`；`RequestReset` 捕获 admission，TTL 来自 `ResetTokenTTLMinutes` |
+
+设计取舍：
+
+- **策略快照写进载荷**：一次事务内的 TTL 与失败上限在签发时固化，`Reissue` 优先读载荷，因此管理员中途改配置不会让进行中的挑战漂移；旧载荷缺字段时才回落 `PolicySource`。
+- **`PolicySource` 放在装配层**：`mfachallenge` 不 import `tenantadmission`，模块边界不变；`admission` 本身是请求级 memoized，重复 `Admit` 不重复查库。
+- **`ExpiresInSeconds` / `MaxAttempts` 常量保留**：语义变为 `DefaultPolicy()` 的取值，既有测试与旧装配不受影响。
+
+### 10.2 前端
+
+| 文件 | 改动 |
+|---|---|
+| `apps/console-web/src/tenant-config.ts` | `login` 从 `Record<string, unknown>` 改为具体 `TenantLoginConfig`；`TenantAuthConfig` 补 SSO/注册字段；`TenantPasswordConfig` 补 `reset_token_ttl_minutes`；新增 `AuthPolicyDraft` / `LoginPolicyDraft` |
+| `apps/console-web/src/tenant-policy.ts` | `PolicyDraft` 改为 `password` / `auth` / `login` 三段；新增 `POLICY_RANGES` 与逐字段区间校验；wire 缺字段按服务端默认归一（`captcha_after` 的 0 保持为「关闭」） |
+| `apps/console-web/src/use-tenant-policy.ts` | 四个 `update*` 收敛为 `updatePassword` / `updateAuth` / `updateLogin` |
+| `apps/console-web/src/pages-config.tsx` | 密码面板加重置 TTL；登录保护拆为「验证码与 MFA / 失败保护 / MFA 挑战」三组；新增「身份与会话」面板 |
+| `apps/console-web/src/i18n/messages.ts` | 中英各补 32 个 key（含区间错误文案） |
+
+### 10.3 测试
+
+- `packages/go/domain/tenant_config_test.go`：默认值、显式 0 回填、`WithDefaults` 幂等与部分写、越界与边界值。
+- `apps/admin-apiserver/internal/service/tenant_service_test.go`：省略字段的 PUT 被接受且落库规范；越界仍拒绝。
+- `apps/auth-service/internal/mfachallenge/policy_test.go`：自定义 TTL/次数、策略读取失败、无 source 的默认回退、载荷快照优先于变更后的 source、旧载荷回落。
+- `apps/auth-service/internal/handler/mfa_challenge_policy_test.go`：登录响应 `expires_in`、续试链路 `attempts_left`、策略失败 503。
+- `apps/auth-service/internal/authapp/challenge_policy_test.go`：适配器投影与错误上抛。
+- `apps/auth-service/internal/accountrecovery/service_test.go`：30 分钟配置下 store 收到 30m 且邮件文案一致；缺字段回落 15m。
+- `apps/console-web/src/tenant-policy.test.ts`：三段投影、未知字段保留、13 条区间用例、布尔/数字归一。
+- `apps/console-web/e2e/policies.spec.ts`：失败保护、MFA 挑战 + 重置 TTL、身份与会话、两条越界拦截。
+
+### 10.4 未做（与原计划一致）
+
+- 管理端密码策略 resolver（§4.5）
+- 用户页锁定状态/解锁（§4.6）
+- `features` / `custom_claims` 高级 JSON 编辑（Phase C）
+- 应用级 OIDC 策略、ABAC 页面、会话/设备策略、密码历史与哈希算法
+- 前端旧 `Policies` demo 模型清理（`data.ts` / fixtures）
