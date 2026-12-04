@@ -43,6 +43,7 @@ blob-report/
 
 # 本地 WorkBuddy 工作记录（不入库）
 .workbuddy/
+.workbuddy-ai/
 
 # Editor/IDE
 # .idea/
