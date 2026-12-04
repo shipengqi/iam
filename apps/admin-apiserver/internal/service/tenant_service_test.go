@@ -268,3 +268,65 @@ func TestTenantNotFound(t *testing.T) {
 		t.Fatalf("expected NOT_FOUND, got %v", err)
 	}
 }
+
+// 省略字段的 PUT 必须被归一化后接受：旧 console / SDK 不认识新字段，
+// 解出的零值不能被严格区间当成非法值拒绝。
+func TestUpdateConfigNormalizesOmittedFields(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	created, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "partial", Name: "Partial"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 只提交 password.min_length，其余字段保持 Go 零值。
+	updated, err := svc.UpdateConfig(context.Background(), created.ID, domain.TenantConfig{
+		Password: domain.PasswordPolicy{MinLength: 12},
+	})
+	if err != nil {
+		t.Fatalf("partial config should be accepted: %v", err)
+	}
+	if updated.Password.MinLength != 12 {
+		t.Fatalf("explicit field lost: %+v", updated.Password)
+	}
+	if updated.Password.ResetTokenTTLMinutes != 15 {
+		t.Fatalf("reset TTL not backfilled: %d", updated.Password.ResetTokenTTLMinutes)
+	}
+	if updated.Login.MFAChallengeTTLSeconds != 300 || updated.Login.MFAChallengeMaxAttempts != 5 {
+		t.Fatalf("MFA challenge defaults not applied: %+v", updated.Login)
+	}
+
+	// 落库 JSON 也必须是规范形态，读回来不再依赖兜底。
+	stored, err := svc.GetConfig(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Password.ResetTokenTTLMinutes != 15 || stored.Login.MFAChallengeTTLSeconds != 300 {
+		t.Fatalf("stored config not canonical: %+v", stored)
+	}
+}
+
+// 归一化只填补零值，不能放过真正的越界配置。
+func TestUpdateConfigRejectsOutOfRange(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	created, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "range", Name: "Range"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*domain.TenantConfig)
+	}{
+		{"mfa ttl too large", func(c *domain.TenantConfig) { c.Login.MFAChallengeTTLSeconds = 3600 }},
+		{"mfa attempts too large", func(c *domain.TenantConfig) { c.Login.MFAChallengeMaxAttempts = 50 }},
+		{"reset ttl too small", func(c *domain.TenantConfig) { c.Password.ResetTokenTTLMinutes = 1 }},
+		{"backoff too large", func(c *domain.TenantConfig) { c.Login.BackoffFactor = 99 }},
+	}
+	for _, tc := range cases {
+		cfg := domain.DefaultTenantConfig()
+		tc.mutate(&cfg)
+		_, err := svc.UpdateConfig(context.Background(), created.ID, cfg)
+		if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeValidation {
+			t.Fatalf("%s: expected VALIDATION_ERROR, got %v", tc.name, err)
+		}
+	}
+}

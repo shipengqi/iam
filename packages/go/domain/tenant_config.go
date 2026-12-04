@@ -31,6 +31,10 @@ type PasswordPolicy struct {
 	RequireDigit  bool `json:"require_digit"`
 	RequireSymbol bool `json:"require_symbol"`
 	CheckLeaked   bool `json:"check_leaked"`
+
+	// ResetTokenTTLMinutes 是密码重置令牌的有效期（分钟）。
+	// 0 表示「未指定」，按默认值 15 处理，便于旧 JSON 自动补齐。
+	ResetTokenTTLMinutes int `json:"reset_token_ttl_minutes"`
 }
 
 // LoginPolicy 租户可配置的登录保护策略。
@@ -39,6 +43,11 @@ type LoginPolicy struct {
 	MaxFailures   int `json:"max_failures"`   // 失败几次后锁定
 	LockMinutes   int `json:"lock_minutes"`   // 锁定基准时长（分钟）
 	BackoffFactor int `json:"backoff_factor"` // 递增倍数
+
+	// 登录期 MFA 待完成事务的策略。0 表示「未指定」，按默认值处理。
+	// 二者都在签发事务时固化进载荷，保证一次事务内策略一致。
+	MFAChallengeTTLSeconds  int `json:"mfa_challenge_ttl_seconds"`  // 默认 300，范围 60–1800
+	MFAChallengeMaxAttempts int `json:"mfa_challenge_max_attempts"` // 默认 5，范围 1–10
 }
 
 // TenantConfig 汇总租户的全部可配置策略。
@@ -61,9 +70,11 @@ func DefaultTenantConfig() TenantConfig {
 			MinLength: 8, MaxLength: 128,
 			RequireUpper: true, RequireLower: true, RequireDigit: true,
 			RequireSymbol: true, CheckLeaked: true,
+			ResetTokenTTLMinutes: 15,
 		},
 		Login: LoginPolicy{
 			CaptchaAfter: 3, MaxFailures: 5, LockMinutes: 15, BackoffFactor: 2,
+			MFAChallengeTTLSeconds: 300, MFAChallengeMaxAttempts: 5,
 		},
 	}
 }
@@ -88,31 +99,53 @@ func ParseTenantConfig(authJSON, passwordJSON, loginJSON string) (TenantConfig, 
 		}
 	}
 	// 关键数值字段为 0 时用默认值补齐（JSON 未指定或显式 0）。
-	if cfg.Auth.SSOSessionTTL <= 0 {
-		cfg.Auth.SSOSessionTTL = DefaultTenantConfig().Auth.SSOSessionTTL
+	return cfg.WithDefaults(), nil
+}
+
+// WithDefaults 把「未指定」的零值字段回填为安全基线默认值。
+//
+// 读路径与写路径都必须经过它，但原因不同：
+//   - 读路径（ParseTenantConfig）：旧租户 JSON 缺字段时补齐，不需要数据迁移；
+//   - 写路径（UpdateConfig）：调用方省略字段时 Go 会解出零值，若不先归一化，
+//     Validate 的严格区间会把「未指定」误判成「非法值」而拒绝整个请求。
+//
+// 幂等：对已归一化的配置再调用一次不改变任何字段。
+func (c TenantConfig) WithDefaults() TenantConfig {
+	d := DefaultTenantConfig()
+	if c.Auth.SSOSessionTTL <= 0 {
+		c.Auth.SSOSessionTTL = d.Auth.SSOSessionTTL
 	}
-	if cfg.Auth.CaptchaMode == "" {
-		cfg.Auth.CaptchaMode = DefaultTenantConfig().Auth.CaptchaMode
+	if c.Auth.CaptchaMode == "" {
+		c.Auth.CaptchaMode = d.Auth.CaptchaMode
 	}
-	if cfg.Password.MinLength <= 0 {
-		cfg.Password.MinLength = DefaultTenantConfig().Password.MinLength
+	if c.Password.MinLength <= 0 {
+		c.Password.MinLength = d.Password.MinLength
 	}
-	if cfg.Password.MaxLength <= 0 {
-		cfg.Password.MaxLength = DefaultTenantConfig().Password.MaxLength
+	if c.Password.MaxLength <= 0 {
+		c.Password.MaxLength = d.Password.MaxLength
 	}
-	if cfg.Login.CaptchaAfter < 0 {
-		cfg.Login.CaptchaAfter = 0
+	if c.Password.ResetTokenTTLMinutes <= 0 {
+		c.Password.ResetTokenTTLMinutes = d.Password.ResetTokenTTLMinutes
 	}
-	if cfg.Login.MaxFailures <= 0 {
-		cfg.Login.MaxFailures = DefaultTenantConfig().Login.MaxFailures
+	if c.Login.CaptchaAfter < 0 {
+		c.Login.CaptchaAfter = 0
 	}
-	if cfg.Login.LockMinutes <= 0 {
-		cfg.Login.LockMinutes = DefaultTenantConfig().Login.LockMinutes
+	if c.Login.MaxFailures <= 0 {
+		c.Login.MaxFailures = d.Login.MaxFailures
 	}
-	if cfg.Login.BackoffFactor <= 0 {
-		cfg.Login.BackoffFactor = DefaultTenantConfig().Login.BackoffFactor
+	if c.Login.LockMinutes <= 0 {
+		c.Login.LockMinutes = d.Login.LockMinutes
 	}
-	return cfg, nil
+	if c.Login.BackoffFactor <= 0 {
+		c.Login.BackoffFactor = d.Login.BackoffFactor
+	}
+	if c.Login.MFAChallengeTTLSeconds <= 0 {
+		c.Login.MFAChallengeTTLSeconds = d.Login.MFAChallengeTTLSeconds
+	}
+	if c.Login.MFAChallengeMaxAttempts <= 0 {
+		c.Login.MFAChallengeMaxAttempts = d.Login.MFAChallengeMaxAttempts
+	}
+	return c
 }
 
 // ToJSON 序列化为三个 JSON 列，供管理台更新配置。
@@ -140,6 +173,9 @@ func (c TenantConfig) Validate() error {
 	if c.Password.MaxLength < c.Password.MinLength || c.Password.MaxLength > 256 {
 		return fmt.Errorf("password max_length invalid")
 	}
+	if c.Password.ResetTokenTTLMinutes < 5 || c.Password.ResetTokenTTLMinutes > 1440 {
+		return fmt.Errorf("reset_token_ttl_minutes must be 5-1440")
+	}
 	if c.Login.CaptchaAfter < 0 || c.Login.CaptchaAfter > 20 {
 		return fmt.Errorf("captcha_after must be 0-20")
 	}
@@ -148,6 +184,17 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Login.LockMinutes < 1 || c.Login.LockMinutes > 1440 {
 		return fmt.Errorf("lock_minutes must be 1-1440")
+	}
+	// 上限 10 是防御性约束：过大的倍数会在若干轮后直接顶到 24h 上限，
+	// 让「递增锁定」退化成「永久锁定」，与产品语义不符。
+	if c.Login.BackoffFactor < 1 || c.Login.BackoffFactor > 10 {
+		return fmt.Errorf("backoff_factor must be 1-10")
+	}
+	if c.Login.MFAChallengeTTLSeconds < 60 || c.Login.MFAChallengeTTLSeconds > 1800 {
+		return fmt.Errorf("mfa_challenge_ttl_seconds must be 60-1800")
+	}
+	if c.Login.MFAChallengeMaxAttempts < 1 || c.Login.MFAChallengeMaxAttempts > 10 {
+		return fmt.Errorf("mfa_challenge_max_attempts must be 1-10")
 	}
 	if c.Auth.SSOSessionTTL < 300 || c.Auth.SSOSessionTTL > 604800 {
 		return fmt.Errorf("sso_session_ttl must be 300-604800")

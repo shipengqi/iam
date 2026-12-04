@@ -170,7 +170,14 @@ func (s *TenantService) GetConfig(ctx context.Context, id string) (*domain.Tenan
 }
 
 // UpdateConfig 更新租户策略。校验后写入三个 JSON 列，并递增 policy_version 触发各实例重载。
+// UpdateConfig 全量替换租户策略。
+//
+// 必须先 WithDefaults 再 Validate：调用方省略某个字段时 Go 会解出零值，
+// 若直接校验，严格区间会把「未指定」误判成「非法值」而拒绝整个请求
+// （旧版 console、SDK 与脚本在新增字段后都会踩到）。归一化也让落库的
+// JSON 保持规范形态，读路径的 ParseTenantConfig 不必再兜底。
 func (s *TenantService) UpdateConfig(ctx context.Context, id string, cfg domain.TenantConfig) (*domain.TenantConfig, error) {
+	cfg = cfg.WithDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid tenant config", map[string]string{
 			"detail": err.Error(),

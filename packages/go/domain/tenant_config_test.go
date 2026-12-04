@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -10,6 +11,12 @@ func TestDefaultTenantConfig(t *testing.T) {
 	c := domain.DefaultTenantConfig()
 	if !c.Auth.SSOEnabled || c.Password.MinLength != 8 || c.Login.CaptchaAfter != 3 {
 		t.Fatalf("defaults = %+v", c)
+	}
+	if c.Login.MFAChallengeTTLSeconds != 300 || c.Login.MFAChallengeMaxAttempts != 5 {
+		t.Fatalf("MFA challenge defaults = %+v", c.Login)
+	}
+	if c.Password.ResetTokenTTLMinutes != 15 {
+		t.Fatalf("reset TTL default = %d", c.Password.ResetTokenTTLMinutes)
 	}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("defaults should be valid: %v", err)
@@ -101,6 +108,94 @@ func TestTenantConfigValidation(t *testing.T) {
 	c.Login.CaptchaAfter = -1
 	if err := c.Validate(); err == nil {
 		t.Fatal("negative captcha_after should fail")
+	}
+}
+
+// 新增三个可配置项都必须有服务端区间；前端校验只是辅助。
+func TestTenantConfigValidationNewFields(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*domain.TenantConfig)
+	}{
+		{"mfa ttl below 60", func(c *domain.TenantConfig) { c.Login.MFAChallengeTTLSeconds = 59 }},
+		{"mfa ttl above 1800", func(c *domain.TenantConfig) { c.Login.MFAChallengeTTLSeconds = 1801 }},
+		{"mfa attempts 0", func(c *domain.TenantConfig) { c.Login.MFAChallengeMaxAttempts = 0 }},
+		{"mfa attempts above 10", func(c *domain.TenantConfig) { c.Login.MFAChallengeMaxAttempts = 11 }},
+		{"reset ttl below 5", func(c *domain.TenantConfig) { c.Password.ResetTokenTTLMinutes = 4 }},
+		{"reset ttl above 1440", func(c *domain.TenantConfig) { c.Password.ResetTokenTTLMinutes = 1441 }},
+		{"backoff 0", func(c *domain.TenantConfig) { c.Login.BackoffFactor = 0 }},
+		{"backoff above 10", func(c *domain.TenantConfig) { c.Login.BackoffFactor = 11 }},
+	}
+	for _, tc := range cases {
+		cfg := domain.DefaultTenantConfig()
+		tc.mutate(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("%s should fail validation", tc.name)
+		}
+	}
+
+	// 边界值必须通过：60/1800、1/10、5/1440。
+	for _, tt := range []int{60, 1800} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Login.MFAChallengeTTLSeconds = tt
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("mfa ttl %d should pass: %v", tt, err)
+		}
+	}
+	for _, a := range []int{1, 10} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Login.MFAChallengeMaxAttempts = a
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("mfa attempts %d should pass: %v", a, err)
+		}
+	}
+	for _, m := range []int{5, 1440} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Password.ResetTokenTTLMinutes = m
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("reset ttl %d should pass: %v", m, err)
+		}
+	}
+}
+
+// 显式 0 表示「未指定」：旧 JSON 与省略字段的 PUT 都要被回填，而不是报错。
+func TestParseTenantConfigBackfillsExplicitZero(t *testing.T) {
+	c, err := domain.ParseTenantConfig("", `{"reset_token_ttl_minutes":0}`, `{"mfa_challenge_ttl_seconds":0,"mfa_challenge_max_attempts":0}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Password.ResetTokenTTLMinutes != 15 {
+		t.Fatalf("reset TTL = %d, want 15", c.Password.ResetTokenTTLMinutes)
+	}
+	if c.Login.MFAChallengeTTLSeconds != 300 || c.Login.MFAChallengeMaxAttempts != 5 {
+		t.Fatalf("MFA challenge = %+v", c.Login)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("backfilled config must validate: %v", err)
+	}
+}
+
+// 写路径：省略字段的 PUT 解出零值，WithDefaults 必须先归一化再校验。
+func TestWithDefaultsNormalizesPartialWrite(t *testing.T) {
+	// 模拟只提交 password.min_length 的请求体：其余字段都是 Go 零值。
+	partial := domain.TenantConfig{Password: domain.PasswordPolicy{MinLength: 12}}
+	normalized := partial.WithDefaults()
+	if err := normalized.Validate(); err != nil {
+		t.Fatalf("partial write should validate after WithDefaults: %v", err)
+	}
+	if normalized.Password.MinLength != 12 {
+		t.Fatalf("explicit field overwritten: %d", normalized.Password.MinLength)
+	}
+	if normalized.Password.ResetTokenTTLMinutes != 15 || normalized.Login.MFAChallengeTTLSeconds != 300 {
+		t.Fatalf("defaults not applied: %+v", normalized)
+	}
+	if normalized.Login.CaptchaAfter != 0 {
+		t.Fatalf("captcha_after 0 is meaningful (disabled) and must not be backfilled: %d", normalized.Login.CaptchaAfter)
+	}
+
+	// 幂等：归一化两次结果相同（TenantConfig 含 map，不能直接用 !=）。
+	if again := normalized.WithDefaults(); !reflect.DeepEqual(again, normalized) {
+		t.Fatalf("WithDefaults is not idempotent:\n%+v\n%+v", normalized, again)
 	}
 }
 
