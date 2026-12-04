@@ -1,4 +1,4 @@
-// 登录交付归一化：纯函数，零运行时 import（仅 import type），node --test 可直接跑。
+// 登录交付归一化：纯函数，不依赖 DOM / React；错误形状读取复用 error-normalize。
 // 服务端 C2 契约的三种"尚未完成认证"机器码都带同一个 mfa_token 字段；
 // 只有 purpose 决定后续动作（验证已有因子 / 受限绑定或恢复重绑）。
 
@@ -27,15 +27,6 @@ export function readChallenge(value: unknown): ChallengeOrVoid {
   // SSO 关闭时 login 成功响应携带一次性授权 URL，状态机必须沿用，不能另造 PKCE。
   const authorizationURL = typeof record.authorization_url === "string" ? record.authorization_url : undefined;
   return { needsMfa, ...(authorizationURL ? { authorizationURL } : {}) };
-}
-
-/** 旧别名 AUTH_NEEDS_MFA 不再识别；保留此导出供既有断言使用。 */
-export function errorCode(error: unknown): string {
-  return readErrorCode(error, "") === "NEEDS_MFA" ? "NEEDS_MFA" : "";
-}
-
-export function errorDetails(error: unknown): Record<string, unknown> | null {
-  return readErrorDetails(error);
 }
 
 /** 三种挑战码归一为 ChallengeOrVoid；其它错误原样上抛。 */

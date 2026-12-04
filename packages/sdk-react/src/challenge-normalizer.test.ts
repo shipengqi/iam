@@ -1,9 +1,9 @@
-// node --test：归一化层不 import @iam/sdk-js，可直接运行。
+// node --test：归一化层不依赖 DOM / React，可直接运行。
 // 运行：pnpm --filter @iam/sdk-react test
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { errorCode, errorDetails, normalizeLogin, readChallenge } from "./challenge-normalizer.ts";
+import { normalizeLogin, readChallenge } from "./challenge-normalizer.ts";
 
 type CodedError = Error & { code: string; details?: unknown };
 
@@ -42,19 +42,6 @@ test("非对象输入防御", () => {
   for (const value of [null, undefined, 42, "token", [], { needs_mfa: null }, { needs_mfa: "x" }]) {
     assert.equal(readChallenge(value), undefined);
   }
-});
-
-test("errorCode 只认 NEEDS_MFA", () => {
-  assert.equal(errorCode(codedError("NEEDS_MFA")), "NEEDS_MFA");
-  assert.equal(errorCode(codedError("AUTH_NEEDS_MFA")), "");
-  assert.equal(errorCode(new Error("plain")), "");
-  assert.equal(errorCode(null), "");
-});
-
-test("errorDetails 非对象返回 null", () => {
-  assert.deepEqual(errorDetails(codedError("NEEDS_MFA", { mfa_token: "tk" })), { mfa_token: "tk" });
-  assert.equal(errorDetails(codedError("NEEDS_MFA", "bad")), null);
-  assert.equal(errorDetails(new Error("plain")), null);
 });
 
 test("normalizeLogin 从 IAMError.details.mfa_token 产出挑战", async () => {

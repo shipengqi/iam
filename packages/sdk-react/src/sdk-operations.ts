@@ -1,7 +1,6 @@
 // 生产 adapter：把 IAMClient（@iam/sdk-js）适配成 AuthOperations。
-// 本文件是 sdk-react 中唯一允许运行时 import @iam/sdk-js 的模块：passkey 分支动态 import，
-// 使 node --test 加载本 adapter 验证 mfa_token 透传时不必解析 workspace 别名。
-// 核心状态机不 import 本文件。
+// passkey 分支按需动态 import，避免测试加载本 adapter 时就触碰浏览器认证器。
+// 错误形状读取复用 error-normalize.ts；核心状态机不 import 本文件。
 
 import type { IAMClient } from "@iam/sdk-js";
 import { normalizeLogin } from "./challenge-normalizer.ts";

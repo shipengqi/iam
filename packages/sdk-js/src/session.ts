@@ -9,7 +9,8 @@
 //  3. 凭证失效（401）与服务暂不可用（503）语义必须分开。
 
 import { IAMError, requestEnvelope, type EnvelopeRequestInput } from "./envelope.ts";
-import type { IAMClient, TokenSet } from "./index.ts";
+import type { TokenSet } from "./oauth.ts";
+import type { IAMClient } from "./client.ts";
 
 /** app 持有的 token 快照（与后端 TokenSet 解耦，app 可自定义存储）。 */
 export interface TokenSnapshot {

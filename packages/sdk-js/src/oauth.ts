@@ -1,5 +1,15 @@
 import { IAMError } from "./envelope.ts";
 
+/** OIDC token 响应（标准 OAuth2 字段）。 */
+export interface TokenSet {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  refresh_token?: string;
+  id_token?: string;
+  scope?: string;
+}
+
 /** Standard OAuth responses have top-level fields, including errors. */
 export async function requestOAuth<T>(input: string | {url:string;headers?:HeadersInit;init?:RequestInit}, init?: RequestInit): Promise<T> {
  const url = typeof input === "string" ? input : input.url;

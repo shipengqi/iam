@@ -1,9 +1,12 @@
 // C4 核心：框架无关的认证提交状态机。
 // 不变量：validate 在 module 内且失败零 IO；needs_mfa 挑战由 module 持有；
 // PKCE 授权跳转只在一处；busy 在 finally 清；IAMError.code 原样保留。
-// 约束：唯一运行时 import 是 error-normalize（纯函数），Node 22 可直接 node --test。
+// 约束：运行时依赖只有 error-normalize（错误形状读取），Node 22 可直接 node --test。
 
 import { readErrorCode, readErrorMessage } from "./error-normalize.ts";
+import { MESSAGE_KEYS } from "./messages.ts";
+
+export { AUTH_MESSAGE_KEYS } from "./messages.ts";
 import type {
   AuthEffects,
   AuthFailure,
@@ -41,36 +44,6 @@ interface ValidationFailure {
   key: string;
   fallback: string;
 }
-
-/**
- * module 会传给 AuthEffects.t 的全部 key。
- * 页面测试据此断言每个 key 都存在于 zhCN 字典。
- * 校验失败与认证失败使用不同 key：前者说明输入缺失，后者说明服务端拒绝。
- */
-const MESSAGE_KEYS = {
-  loginFailed: "login.failed",
-  forgotFailed: "forgot.failed",
-  resetFailed: "reset.failed",
-  verifyFailed: "verify.failed",
-  resendFailed: "verify.resendFailed",
-  registerFailed: "register.failed",
-  mfaFailed: "mfa.failed",
-  passkeyLoginFailed: "passkey.loginFailed",
-  passkeyRegisterFailed: "passkey.registerFailed",
-  passkeyDeleteFailed: "passkey.deleteFailed",
-  loginRequired: "login.credentialsRequired",
-  resetTokenMissing: "reset.tokenMissing",
-  verifyTokenMissing: "verify.tokenMissing",
-  identifierRequired: "common.identifierRequired",
-  resetPasswordRequired: "reset.passwordRequired",
-  resetMismatch: "reset.mismatch",
-  mfaCodeRequired: "mfa.codeRequired",
-  mfaChallengeMissing: "mfa.challengeMissing",
-  mfaEnrollFailed: "mfa.enrollFailed",
-  mfaConfirmFailed: "mfa.confirmFailed",
-} as const;
-
-export const AUTH_MESSAGE_KEYS: readonly string[] = Object.freeze(Object.values(MESSAGE_KEYS));
 
 /** 每种意图在服务端失败时使用的 i18n key。 */
 const FAILURE_KEYS: Record<AuthIntent["kind"], string> = {

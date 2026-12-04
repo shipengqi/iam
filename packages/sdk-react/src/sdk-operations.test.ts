@@ -1,6 +1,6 @@
 // adapter 层测试：验证 SDK 归一化接入、参数映射与 mfa_token 透传（D7 / D9 删除测试守护）。
-// passkey 分支依赖动态 import @iam/sdk-js，Node 无法解析无扩展名的内部 import，
-// 因此这里只覆盖不触发动态 import 的 adapter 方法；passkey 的 kind/options 行为在
+// passkey 分支依赖浏览器认证器，这里只覆盖不触发该分支的 adapter 方法；
+// passkey 的 kind/options 行为在
 // auth-transaction.test.ts 通过内存 adapter 断言。
 
 import assert from "node:assert/strict";
