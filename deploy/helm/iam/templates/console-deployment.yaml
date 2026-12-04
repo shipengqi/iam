@@ -35,7 +35,7 @@ spec:
             - name: EXTERNAL_SCHEME
               value: {{ .Values.config.externalScheme | quote }}
             - name: CONSOLE_LOGIN_BASE
-              value: {{ printf "%s://%s" .Values.config.externalScheme .Values.ingress.hosts.pages | quote }}
+              value: {{ .Values.config.pagesBaseURL | quote }}
             - name: CONSOLE_AUTH_BASE
               value: {{ .Values.config.authIssuer | quote }}
             - name: CONSOLE_ADMIN_BASE

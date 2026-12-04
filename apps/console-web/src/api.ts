@@ -4,7 +4,7 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { AppItem, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
+import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { toInstant } from "./audit-time.ts";
@@ -111,15 +111,17 @@ function userView(raw: Json): User {
     name: text(raw.display_name) || text(raw.username, t("users.unnamed")),
     username: text(raw.username),
     // 账号 wire 的 suspended / 未知值在 mapper 里一次收口为 disabled，绝不读作 active。
-    status: accountStatusFromWire(raw.status),
-    orgIds: list(raw.orgs).map((item) => text(item.id)).filter(Boolean),
+    status: accountStatusFromWire(raw.account_status ?? raw.status),
+    orgIds: raw.memberships ? list(raw.memberships).map((item) => text(item.org_id)).filter(Boolean) : list(raw.orgs).map((item) => text(item.id)).filter(Boolean),
     phone: text(raw.phone),
     email: text(raw.email),
+    emailVerifiedAt: raw.email_verified_at === undefined ? undefined : raw.email_verified_at ? text(raw.email_verified_at) : null,
+    lockedUntil: raw.locked_until === undefined ? undefined : raw.locked_until ? text(raw.locked_until) : null,
     lastLogin: raw.last_login_at ? text(raw.last_login_at).slice(0, 16).replace("T", " ") : null,
     // 服务端未返回时保持未知（页面显示 —），不要把缺失字段伪造成 false/0。
     mfa: raw.mfa_enabled == null ? null : flag(raw.mfa_enabled),
     sessions: null,
-    roles: [],
+    roles: Array.isArray(raw.roles) ? raw.roles.filter((role): role is string => typeof role === "string") : [],
   };
 }
 
@@ -186,15 +188,38 @@ export interface OverviewMetrics {
   topActions: { action: string; count: number }[];
 }
 
+function stringList(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.filter((item): item is string => typeof item === "string");
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function appView(raw: Json): AppItem {
-  const redirects = Array.isArray(raw.redirect_uris) ? raw.redirect_uris : [];
+  const redirects = stringList(raw.redirect_uris);
+  const clientType = text(raw.client_type);
+  const authMethod = text(raw.token_endpoint_auth_method);
   return {
     id: text(raw.id),
     name: text(raw.name, t("apps.unnamed")),
-    protocol: text(raw.client_type) === "confidential" ? "OIDC" : "OIDC",
+    protocol: "OIDC",
     clientId: text(raw.client_id),
-    callback: redirects.length ? text(redirects[0]) : "",
+    callback: redirects.length ? redirects[0] : "",
     status: clientStatusFromWire(raw.status),
+    ...(clientType === "public" || clientType === "confidential" ? { clientType } : {}),
+    ...(authMethod === "none" || authMethod === "client_secret_basic" ? { tokenEndpointAuthMethod: authMethod } : {}),
+    redirectURIs: redirects,
+    postLogoutRedirectURIs: stringList(raw.post_logout_redirect_uris),
+    backChannelLogoutURI: text(raw.back_channel_logout_uri),
+    backChannelLogoutSessionRequired: raw.back_channel_logout_session_required === true,
+    grantTypes: stringList(raw.grant_types),
+    scopes: stringList(raw.scopes),
+    resourceAudiences: stringList(raw.resource_audiences),
+    allowedOrigins: stringList(raw.allowed_origins),
   };
 }
 
@@ -212,6 +237,10 @@ export function auditSummaryToView(trend: { date: string }, index: number): Audi
 }
 
 export const api = {
+  unlockUser(id: string): Promise<unknown> { return request(path("unlockUser", { id }), { method: "POST" }); },
+  resendUserEmailVerification(id: string): Promise<unknown> { return request(path("resendUserEmailVerification", { id }), { method: "POST" }); },
+  markUserEmailVerified(id: string, email: string): Promise<unknown> { return request(path("markUserEmailVerified", { id }), { method: "POST", body: JSON.stringify({ email }) }); },
+
   async loadOrgs(): Promise<Org[]> {
     const data = await request<Json[] | { items?: Json[] }>(path("listOrgs", {}, { offset: 0, limit: 200 }));
     return (Array.isArray(data) ? data : data.items || []).map(orgView);
@@ -525,7 +554,7 @@ export const api = {
     });
   },
 
-  updateApp(id: string, patch: { status?: "active" | "disabled"; name?: string }): Promise<Json> {
+  updateApp(id: string, patch: AppPolicyPatch & { status?: "active" | "disabled" }): Promise<Json> {
     return request<Json>(path("updateApp", { id }), {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -534,5 +563,26 @@ export const api = {
 
   deleteApp(id: string) {
     return request<Json>(path("deleteApp", { id }), { method: "DELETE" });
+  },
+
+  async loadABACPolicies(): Promise<ABACPolicy[]> {
+    const raw = await request<{ items?: Json[] }>(path("listABACPolicies"));
+    return Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [];
+  },
+
+  createABACPolicy(input: ABACPolicyInput): Promise<ABACPolicy> {
+    return request<ABACPolicy>(path("createABACPolicy"), {
+      method: "POST", body: JSON.stringify(input),
+    });
+  },
+
+  saveABACPolicy(id: string, input: ABACPolicyInput): Promise<ABACPolicy> {
+    return request<ABACPolicy>(path("updateABACPolicy", { id }), {
+      method: "PUT", body: JSON.stringify(input),
+    });
+  },
+
+  deleteABACPolicy(id: string) {
+    return request<Json>(path("deleteABACPolicy", { id }), { method: "DELETE" });
   },
 };

@@ -12,11 +12,11 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
-	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/rbac"
 	"google.golang.org/grpc/codes"
@@ -103,6 +103,7 @@ type Server struct {
 	policies     PolicyChecker
 	platform     PlatformChecker
 	credentials  credentialstate.Bumper
+	recovery     EmailVerificationSender
 }
 
 type PlatformChecker interface {
@@ -137,13 +138,14 @@ type ServerDeps struct {
 	Platform     PlatformChecker
 	Lockouts     LockoutClearer
 	LockoutUsers LockoutUserReader
+	Recovery     EmailVerificationSender
 }
 
 // NewServerWithDeps constructs the whole module in one call. A caller cannot
 // forget the credential bumper and leave global sign-out half-applied.
 func NewServerWithDeps(deps ServerDeps) *Server {
 	if deps.Credentials == nil || deps.Policies == nil || deps.Platform == nil ||
-		deps.Lockouts == nil || deps.LockoutUsers == nil {
+		deps.Lockouts == nil || deps.LockoutUsers == nil || deps.Recovery == nil {
 		panic("grpcserver: incomplete authoritative module dependencies")
 	}
 	s := &Server{
@@ -151,7 +153,7 @@ func NewServerWithDeps(deps ServerDeps) *Server {
 		admission:   tenantadmission.MustAdmission(deps.Admission),
 		revocations: deps.Revocations, credentials: deps.Credentials,
 		policies: deps.Policies, platform: deps.Platform,
-		lockouts: deps.Lockouts, lockoutUsers: deps.LockoutUsers,
+		lockouts: deps.Lockouts, lockoutUsers: deps.LockoutUsers, recovery: deps.Recovery,
 	}
 	s.identity = identity.New(identity.Deps{
 		Verifier: deps.Verifier, States: deps.States, Admission: deps.Admission,
@@ -189,7 +191,11 @@ func (s *Server) ClearLockout(ctx context.Context, req *authpb.ClearLockoutReque
 	if s.lockouts == nil || s.lockoutUsers == nil {
 		return nil, status.Error(codes.Unavailable, "lockout dependencies not configured")
 	}
-	if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, status.Error(codes.PermissionDenied, "tenant context mismatch")
+	}
+	if _, err := s.admission.Admit(bound, tenantID); err != nil {
 		reason := admissionCode(err)
 		slog.Warn("grpc clear lockout: admission denied", "reason", reason, "tenant", tenantID)
 		if reason == CodeTenantRegionMismatch {
@@ -198,19 +204,12 @@ func (s *Server) ClearLockout(ctx context.Context, req *authpb.ClearLockoutReque
 		return nil, status.Error(codes.Unavailable, reason)
 	}
 
-	keys := []string{lockout.UserKey(tenantID, userID)}
-	if user, err := s.lockoutUsers.GetByID(ctx, userID); err == nil && user != nil {
-		for _, identifier := range []string{user.Phone, user.Email, user.Username} {
-			if identifier != "" {
-				keys = append(keys, lockout.IdentifierKey(tenantID, identifier))
-			}
-		}
-	} else if err != nil {
-		slog.Warn("grpc clear lockout: user lookup failed, clearing user key only",
-			"error", err, "tenant", tenantID, "user", userID)
+	keys, err := s.userLockoutKeys(bound, tenantID, userID)
+	if err != nil {
+		return nil, err
 	}
 	for _, key := range keys {
-		if err := s.lockouts.Clear(ctx, key); err != nil {
+		if err := s.lockouts.Clear(bound, key); err != nil {
 			slog.Error("grpc clear lockout: failed", "error", err, "tenant", tenantID, "user", userID)
 			return nil, status.Error(codes.Unavailable, "lockout clear failed")
 		}

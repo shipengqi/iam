@@ -17,6 +17,11 @@ import type { WriteIntent } from "./write-ports.ts";
 
 type Invoke = (actions: AdminWriteActions) => void;
 
+const abacInput = () => ({
+  name: "p", effect: "allow" as const, resource: "/r", action: "get",
+  conditions: {}, priority: 0, enabled: true,
+});
+
 /** 每个 action 的调用方式 + 期望 intent；覆盖集合由生成的 INTENTS 校验。 */
 const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke: Invoke }> = [
   { name: "addOrg", intent: "ORG_CREATE", invoke: (a) => a.addOrg({ name: "n", code: "c" }) },
@@ -25,6 +30,9 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "addUser", intent: "USER_CREATE", invoke: (a) => a.addUser({ name: "n", username: "u", password: "p", email: "e@x.com", orgIds: [] }) },
   { name: "toggleUserStatus", intent: "USER_STATUS", invoke: (a) => a.toggleUserStatus("u1") },
   { name: "removeUser", intent: "USER_DELETE", invoke: (a) => a.removeUser("u1") },
+  { name: "unlockUser", intent: "USER_UNLOCK", invoke: (a) => a.unlockUser("u1") },
+  { name: "resendUserEmailVerification", intent: "USER_EMAIL_RESEND", invoke: (a) => a.resendUserEmailVerification("u1") },
+  { name: "markUserEmailVerified", intent: "USER_EMAIL_VERIFY", invoke: (a) => a.markUserEmailVerified("u1", "a@example.com") },
   { name: "resetPassword", intent: "USER_PASSWORD_RESET", invoke: (a) => a.resetPassword("u1") },
   { name: "forceLogout", intent: "USER_FORCE_LOGOUT", invoke: (a) => a.forceLogout("u1") },
   { name: "assignUserOrgs", intent: "USER_ORGS_UPDATE", invoke: (a) => a.assignUserOrgs("u1", ["o1"]) },
@@ -49,6 +57,9 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "addApp", intent: "APP_CREATE", invoke: (a) => a.addApp({ name: "app", callback: "https://x" } as never) },
   { name: "toggleApp", intent: "APP_TOGGLE", invoke: (a) => a.toggleApp("a1") },
   { name: "removeApp", intent: "APP_DELETE", invoke: (a) => a.removeApp("a1") },
+  { name: "createABAC", intent: "ABAC_CREATE", invoke: (a) => { void a.createABAC(abacInput()); } },
+  { name: "saveABAC", intent: "ABAC_SAVE", invoke: (a) => { void a.saveABAC("abac1", abacInput()); } },
+  { name: "removeABAC", intent: "ABAC_DELETE", invoke: (a) => { void a.removeABAC("abac1"); } },
   {
     name: "updateBranding", intent: "BRANDING_SAVE",
     invoke: (a) => a.updateBranding({
@@ -80,4 +91,17 @@ test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly �
     assert.equal(effects.notices[0].code, localOnly ? "FEATURE_UNAVAILABLE" : tc.intent + ".OK");
     assert.equal(effects.notices[0].tone, localOnly ? "error" : "success");
   }
+});
+
+test("saveApp 复用 APP_TOGGLE 更新意图并透传策略 patch", async () => {
+  const effects = createMemoryEffects(true);
+  const http = createRecordingHttpPort();
+  const write = createAdminWriteModule({ mode: effects, effects, http });
+  const actions = createAdminActions({ write, data: fixtureData() });
+
+  const result = await actions.saveApp("app-1", { scopes: ["openid", "email"] });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(http.intents, ["APP_TOGGLE"]);
+  assert.equal(effects.notices[0].code, "APP_TOGGLE.OK");
 });

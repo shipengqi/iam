@@ -255,7 +255,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           return await authorize();
         }
         case "forgotPassword":
-          await ops.forgotPassword(intent.identifier);
+          await ops.forgotPassword(intent.identifier, intent.captcha);
           state.screen = "sent";
           return okScreen("sent");
         case "resetPassword":

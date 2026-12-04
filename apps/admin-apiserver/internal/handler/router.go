@@ -155,81 +155,83 @@ func (r *Router) register() {
 // handlers is the route-ID -> handler dispatch map for the declared contract.
 func (r *Router) handlers() map[string]gin.HandlerFunc {
 	return map[string]gin.HandlerFunc{
-		"createTenant":          r.createTenant,
-		"listTenants":           r.listTenants,
-		"getTenant":             r.getTenant,
-		"updateTenant":          r.updateTenant,
-		"deleteTenant":          r.deleteTenant,
-		"getTenantConfig":       r.getTenantConfig,
-		"updateTenantConfig":    r.updateTenantConfig,
-		"getOwnTenantConfig":    r.getOwnTenantConfig,
-		"updateOwnTenantConfig": r.updateOwnTenantConfig,
-		"getOwnBranding":        r.getOwnBranding,
-		"saveBrandingDraft":     r.saveBrandingDraft,
-		"publishBranding":       r.publishBranding,
-		"createOrg":             r.createOrg,
-		"listOrgs":              r.listOrgs,
-		"getOrg":                r.getOrg,
-		"moveOrg":               r.moveOrg,
-		"descendantsOrg":        r.descendantsOrg,
-		"getOrgMFAPolicy":       r.getOrgMFAPolicy,
-		"updateOrgMFAPolicy":    r.updateOrgMFAPolicy,
-		"deleteOrg":             r.deleteOrg,
-		"createUser":            r.createUser,
-		"listUsers":             r.listUsers,
-		"exportUsers":           r.exportUsers,
-		"getUser":               r.getUser,
-		"setMembershipStatus":   r.setMembershipStatus,
-		"updateUser":            r.updateUser,
-		"setUserStatus":         r.setUserStatus,
-		"unlockUser":            r.unlockUser,
-		"logoutAllUser":         r.logoutAllUser,
-		"deleteUser":            r.deleteUser,
-		"changeUserPassword":    r.changeUserPassword,
-		"resetUserPassword":     r.resetUserPassword,
-		"bindUserPhone":         r.bindUserPhone,
-		"bindUserEmail":         r.bindUserEmail,
-		"setUserOrgs":           r.setUserOrgs,
-		"addMembership":         r.addMembership,
-		"getUserOrgs":           r.getUserOrgs,
-		"listOrgUsers":          r.listOrgUsers,
-		"exportOrgUsers":        r.exportOrgUsers,
-		"createIdP":             r.createIdP,
-		"listIdPs":              r.listIdPs,
-		"updateIdP":             r.updateIdP,
-		"deleteIdP":             r.deleteIdP,
-		"createIdentityMapping": r.createIdentityMapping,
-		"createSCIMToken":       r.createSCIMToken,
-		"listSCIMTokens":        r.listSCIMTokens,
-		"revokeSCIMToken":       r.revokeSCIMToken,
-		"createRole":            r.createRole,
-		"listRoles":             r.listRoles,
-		"updateRole":            r.updateRole,
-		"deleteRole":            r.deleteRole,
-		"createPermission":      r.createPermission,
-		"listPermissions":       r.listPermissions,
-		"deletePermission":      r.deletePermission,
-		"createBinding":         r.createBinding,
-		"listBindings":          r.listBindings,
-		"deleteBinding":         r.deleteBinding,
-		"publishDelegation":     r.publishDelegation,
-		"listDelegations":       r.listDelegations,
-		"revokeDelegation":      r.revokeDelegation,
-		"grantPermission":       r.grantPermission,
-		"revokePermission":      r.revokePermission,
-		"listRolePermissions":   r.listRolePermissions,
-		"createApp":             r.createApp,
-		"listApps":              r.listApps,
-		"getApp":                r.getApp,
-		"updateApp":             r.updateApp,
-		"deleteApp":             r.deleteApp,
-		"rotateAppSecret":       r.rotateAppSecret,
-		"createABACPolicy":      r.createABACPolicy,
-		"listABACPolicies":      r.listABACPolicies,
-		"getABACPolicy":         r.getABACPolicy,
-		"updateABACPolicy":      r.updateABACPolicy,
-		"deleteABACPolicy":      r.deleteABACPolicy,
-		"analyticsOverview":     r.analyticsOverview,
+		"createTenant":                r.createTenant,
+		"listTenants":                 r.listTenants,
+		"getTenant":                   r.getTenant,
+		"updateTenant":                r.updateTenant,
+		"deleteTenant":                r.deleteTenant,
+		"getTenantConfig":             r.getTenantConfig,
+		"updateTenantConfig":          r.updateTenantConfig,
+		"getOwnTenantConfig":          r.getOwnTenantConfig,
+		"updateOwnTenantConfig":       r.updateOwnTenantConfig,
+		"getOwnBranding":              r.getOwnBranding,
+		"saveBrandingDraft":           r.saveBrandingDraft,
+		"publishBranding":             r.publishBranding,
+		"createOrg":                   r.createOrg,
+		"listOrgs":                    r.listOrgs,
+		"getOrg":                      r.getOrg,
+		"moveOrg":                     r.moveOrg,
+		"descendantsOrg":              r.descendantsOrg,
+		"getOrgMFAPolicy":             r.getOrgMFAPolicy,
+		"updateOrgMFAPolicy":          r.updateOrgMFAPolicy,
+		"deleteOrg":                   r.deleteOrg,
+		"createUser":                  r.createUser,
+		"listUsers":                   r.listUsers,
+		"exportUsers":                 r.exportUsers,
+		"getUser":                     r.getUser,
+		"setMembershipStatus":         r.setMembershipStatus,
+		"updateUser":                  r.updateUser,
+		"setUserStatus":               r.setUserStatus,
+		"unlockUser":                  r.unlockUser,
+		"resendUserEmailVerification": r.resendUserEmailVerification,
+		"markUserEmailVerified":       r.markUserEmailVerified,
+		"logoutAllUser":               r.logoutAllUser,
+		"deleteUser":                  r.deleteUser,
+		"changeUserPassword":          r.changeUserPassword,
+		"resetUserPassword":           r.resetUserPassword,
+		"bindUserPhone":               r.bindUserPhone,
+		"bindUserEmail":               r.bindUserEmail,
+		"setUserOrgs":                 r.setUserOrgs,
+		"addMembership":               r.addMembership,
+		"getUserOrgs":                 r.getUserOrgs,
+		"listOrgUsers":                r.listOrgUsers,
+		"exportOrgUsers":              r.exportOrgUsers,
+		"createIdP":                   r.createIdP,
+		"listIdPs":                    r.listIdPs,
+		"updateIdP":                   r.updateIdP,
+		"deleteIdP":                   r.deleteIdP,
+		"createIdentityMapping":       r.createIdentityMapping,
+		"createSCIMToken":             r.createSCIMToken,
+		"listSCIMTokens":              r.listSCIMTokens,
+		"revokeSCIMToken":             r.revokeSCIMToken,
+		"createRole":                  r.createRole,
+		"listRoles":                   r.listRoles,
+		"updateRole":                  r.updateRole,
+		"deleteRole":                  r.deleteRole,
+		"createPermission":            r.createPermission,
+		"listPermissions":             r.listPermissions,
+		"deletePermission":            r.deletePermission,
+		"createBinding":               r.createBinding,
+		"listBindings":                r.listBindings,
+		"deleteBinding":               r.deleteBinding,
+		"publishDelegation":           r.publishDelegation,
+		"listDelegations":             r.listDelegations,
+		"revokeDelegation":            r.revokeDelegation,
+		"grantPermission":             r.grantPermission,
+		"revokePermission":            r.revokePermission,
+		"listRolePermissions":         r.listRolePermissions,
+		"createApp":                   r.createApp,
+		"listApps":                    r.listApps,
+		"getApp":                      r.getApp,
+		"updateApp":                   r.updateApp,
+		"deleteApp":                   r.deleteApp,
+		"rotateAppSecret":             r.rotateAppSecret,
+		"createABACPolicy":            r.createABACPolicy,
+		"listABACPolicies":            r.listABACPolicies,
+		"getABACPolicy":               r.getABACPolicy,
+		"updateABACPolicy":            r.updateABACPolicy,
+		"deleteABACPolicy":            r.deleteABACPolicy,
+		"analyticsOverview":           r.analyticsOverview,
 	}
 }
 
@@ -352,12 +354,12 @@ func (r *Router) getTenantConfig(c *gin.Context) {
 
 func (r *Router) updateTenantConfig(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	var cfg domain.TenantConfig
+	var cfg tenantConfigInput
 	if err := decodeJSON(req, &cfg); err != nil {
 		response.Fail(w, err)
 		return
 	}
-	updated, err := r.tenantSvc.UpdateConfig(req.Context(), c.Param("id"), cfg)
+	updated, err := r.tenantSvc.UpdateConfig(req.Context(), c.Param("id"), cfg.TenantConfig)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -388,12 +390,12 @@ func (r *Router) updateOwnTenantConfig(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "tenant context is required", nil))
 		return
 	}
-	var cfg domain.TenantConfig
+	var cfg tenantConfigInput
 	if err := decodeJSON(req, &cfg); err != nil {
 		response.Fail(w, err)
 		return
 	}
-	updated, err := r.tenantSvc.UpdateConfig(req.Context(), tenantID, cfg)
+	updated, err := r.tenantSvc.UpdateConfig(req.Context(), tenantID, cfg.TenantConfig)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -585,7 +587,12 @@ func (r *Router) getUser(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	response.OK(w, u)
+	locks, err := r.userSvc.LockoutStates(ctx, []string{u.ID})
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, managementUser{User: u, EmailVerifiedAt: u.EmailVerifiedAt, LockedUntil: locks[u.ID]})
 }
 
 func (r *Router) listUsers(c *gin.Context) {
@@ -606,7 +613,7 @@ func (r *Router) listUsers(c *gin.Context) {
 			response.Fail(w, err)
 			return
 		}
-		response.OK(w, page)
+		r.writeMemberPage(w, ctx, page)
 		return
 	}
 	list, err := r.userSvc.List(ctx, offset, limit)
@@ -614,7 +621,7 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	response.OK(w, list)
+	r.writeUsers(w, ctx, list)
 }
 
 func (r *Router) exportUsers(c *gin.Context) {
@@ -875,7 +882,7 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 			response.Fail(w, err)
 			return
 		}
-		response.OK(w, page)
+		r.writeMemberPage(w, ctx, page)
 		return
 	}
 	list, err := r.userSvc.ListByOrg(ctx, c.Param("id"), offset, limit)
@@ -883,7 +890,7 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	response.OK(w, list)
+	r.writeUsers(w, ctx, list)
 }
 
 func (r *Router) exportOrgUsers(c *gin.Context) {

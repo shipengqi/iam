@@ -71,3 +71,17 @@ func TestAllowRedisFailureFailsClosed(t *testing.T) {
 		t.Fatalf("redis failure = %v / %v, want denied + error", ok, err)
 	}
 }
+
+// TestRecoveryScopesAreConfigured 守护模块内两级限流与路由 IP 限流的 scope 契约。
+func TestRecoveryScopesAreConfigured(t *testing.T) {
+	for scope, want := range map[string]ratelimit.Policy{
+		"recovery_ip":         {Limit: 5, Window: 15 * time.Minute},
+		"recovery_identifier": {Limit: 3, Window: 15 * time.Minute},
+		"recovery_tenant":     {Limit: 60, Window: 15 * time.Minute},
+	} {
+		got, ok := ratelimit.DefaultPolicies[scope]
+		if !ok || got != want {
+			t.Fatalf("scope %s = %+v (ok=%v), want %+v", scope, got, ok, want)
+		}
+	}
+}

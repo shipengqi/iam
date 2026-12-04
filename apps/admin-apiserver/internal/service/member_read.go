@@ -90,7 +90,7 @@ func (r *memberRead) project(ctx context.Context, scopes memberScopes, users []d
 			})
 		}
 		view := MemberView{
-			ID: u.ID, Username: u.Username, DisplayName: u.DisplayName,
+			ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, EmailVerifiedAt: u.EmailVerifiedAt,
 			AvatarURL: u.AvatarURL, Phone: u.Phone, Email: u.Email,
 			AccountStatus: u.Status, PrimaryOrgID: primary, Memberships: orgs,
 		}

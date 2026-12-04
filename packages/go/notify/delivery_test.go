@@ -46,6 +46,7 @@ func TestDeliveryRoutingTable(t *testing.T) {
 		smsErr       error
 		noMailer     bool
 		noSMS        bool
+		noSubject    bool
 		wantMail     int
 		wantSMS      int
 		wantBody     string
@@ -70,6 +71,10 @@ func TestDeliveryRoutingTable(t *testing.T) {
 			name: "sms maps template parameters", channel: "sms",
 			data:    map[string]string{"sign_name": "IAM", "params": `{"code":"123456"}`},
 			wantSMS: 1, wantParams: map[string]string{"code": "123456"},
+		},
+		{
+			name: "email without subject is a local validation error", channel: "email",
+			noSubject: true, wantAnyError: true,
 		},
 		{
 			name: "unknown channel is a local validation error", channel: "push",
@@ -104,8 +109,11 @@ func TestDeliveryRoutingTable(t *testing.T) {
 				delivery.SMS = nil
 			}
 			note := notify.Notification{
-				TenantID: "t_1", Channel: tt.channel, To: "receiver",
+				TenantID: "t_1", Channel: tt.channel, To: "receiver", Subject: "Welcome",
 				Template: "welcome", Data: tt.data,
+			}
+			if tt.noSubject {
+				note.Subject = ""
 			}
 			err := delivery.Send(context.Background(), note)
 			if tt.wantAnyError && err == nil {
@@ -120,8 +128,13 @@ func TestDeliveryRoutingTable(t *testing.T) {
 			if len(mailer.messages) != tt.wantMail || len(sender.messages) != tt.wantSMS {
 				t.Fatalf("mail=%d sms=%d, want %d/%d", len(mailer.messages), len(sender.messages), tt.wantMail, tt.wantSMS)
 			}
-			if tt.wantMail == 1 && mailer.messages[0].Body != tt.wantBody {
-				t.Fatalf("body = %q, want %q", mailer.messages[0].Body, tt.wantBody)
+			if tt.wantMail == 1 {
+				if mailer.messages[0].Body != tt.wantBody {
+					t.Fatalf("body = %q, want %q", mailer.messages[0].Body, tt.wantBody)
+				}
+				if mailer.messages[0].Subject != "Welcome" {
+					t.Fatalf("subject = %q, want explicit Notification.Subject", mailer.messages[0].Subject)
+				}
 			}
 			if tt.wantSMS == 1 {
 				if got := sender.messages[0]; got.Params["code"] != tt.wantParams["code"] || got.TemplateCode != "welcome" {
@@ -136,7 +149,7 @@ func TestNotifierDirectUsesDeliveryClassification(t *testing.T) {
 	providerErr := errors.New("smtp down")
 	notifier := notify.NewNotifier(&stubMailer{err: providerErr}, nil)
 	err := notifier.Send(context.Background(), notify.Notification{
-		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 	})
 	if !errors.Is(err, notify.ErrDeliveryUnknown) {
 		t.Fatalf("direct send did not classify provider failure: %v", err)

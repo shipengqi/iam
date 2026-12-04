@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
-import { createTenantPolicyModule, type TenantPolicyEditor, type PolicyDraft } from "./tenant-policy.ts";
+import { createTenantPolicyModule, type AdvancedPolicyDraft, type TenantPolicyEditor, type PolicyDraft } from "./tenant-policy.ts";
 import type { AuthPolicyDraft, LoginPolicyDraft, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
 
 function messageOf(error: unknown): string {
@@ -19,6 +19,7 @@ export interface TenantPolicyView {
   updatePassword: (patch: Partial<PasswordPolicyDraft>) => void;
   updateAuth: (patch: Partial<AuthPolicyDraft>) => void;
   updateLogin: (patch: Partial<LoginPolicyDraft>) => void;
+  updateAdvanced: (patch: Partial<AdvancedPolicyDraft>) => void;
   reload: () => Promise<void>;
   save: () => Promise<boolean>;
 }
@@ -71,6 +72,13 @@ export function useTenantPolicy(): TenantPolicyView {
     setDraft((current) => current ? { ...current, login: { ...current.login, ...patch } } : current);
   }, []);
 
+  const updateAdvanced = useCallback((patch: Partial<AdvancedPolicyDraft>) => {
+    setDraft((current) => current ? {
+      ...current,
+      advanced: { ...current.advanced, ...patch },
+    } : current);
+  }, []);
+
   const save = useCallback(async () => {
     if (!draft || saving) return false;
     setSaving(true);
@@ -86,5 +94,5 @@ export function useTenantPolicy(): TenantPolicyView {
     }
   }, [draft, editor, saving]);
 
-  return { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, reload, save };
+  return { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, updateAdvanced, reload, save };
 }

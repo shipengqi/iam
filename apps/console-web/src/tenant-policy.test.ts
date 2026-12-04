@@ -56,12 +56,17 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
       mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
     },
+    advanced: {
+      featuresJSON: JSON.stringify({ passkey: true }, null, 2),
+      customClaimsJSON: JSON.stringify({ tier: "gold" }, null, 2),
+    },
   });
 
   const next: PolicyDraft = {
     password: { ...draft.password, minLength: 10, requireSymbol: false, resetTokenTtlMinutes: 30 },
     auth: { ...draft.auth, captchaMode: "behavior", requireMfa: true, ssoEnabled: false, allowRegister: false },
     login: { ...draft.login, captchaAfter: 5, maxFailures: 8, lockMinutes: 20, backoffFactor: 3, mfaChallengeTtlSeconds: 600, mfaChallengeMaxAttempts: 3 },
+    advanced: draft.advanced,
   };
   const confirmed = await editor.save(next);
 
@@ -91,6 +96,10 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     login: {
       captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
       mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
+    },
+    advanced: {
+      featuresJSON: JSON.stringify({ passkey: true }, null, 2),
+      customClaimsJSON: JSON.stringify({ tier: "gold" }, null, 2),
     },
   });
 });
@@ -248,4 +257,53 @@ test("wire 缺少 login 段字段时回填服务端默认值，captcha_after 0 �
   assert.equal(draft.login.mfaChallengeTtlSeconds, 300);
   assert.equal(draft.login.mfaChallengeMaxAttempts, 5);
   assert.equal(draft.login.captchaAfter, 0, "0 表示关闭，不能被回填成 3");
+});
+
+test("高级 JSON 在请求前校验；未编辑字段与保留声明规则保持权威", async () => {
+  const original: TenantConfig = {
+    ...tenantConfigFixture(),
+    auth: {
+      ...tenantConfigFixture().auth,
+      features: { passkey: true },
+      custom_claims: { tier: "gold" },
+      password_grant: false,
+      unknown_kept: "wire",
+    },
+  };
+  const saved: TenantConfig[] = [];
+  const editor = createTenantPolicyModule({
+    load: async () => original,
+    save: async (config) => { saved.push(config); return config; },
+  });
+  const base = await editor.load();
+
+  const invalid: Array<[Partial<PolicyDraft["advanced"]>, RegExp]> = [
+    [{ featuresJSON: "[1]" }, /JSON 对象/],
+    [{ featuresJSON: "{\"flag\":1}" }, /布尔值/],
+    [{ featuresJSON: "{\"   \":true}" }, /64/],
+    [{ customClaimsJSON: "null" }, /JSON 对象/],
+    [{ customClaimsJSON: "{\"dept\":1}" }, /字符串/],
+    [{ customClaimsJSON: "{\"roles\":\"x\"}" }, /保留名称/],
+  ];
+  for (const [patch, expected] of invalid) {
+    await expectRejection(
+      () => editor.save({ ...base, advanced: { ...base.advanced, ...patch } }),
+      expected,
+    );
+  }
+  assert.equal(saved.length, 0);
+
+  const confirmed = await editor.save({
+    ...base,
+    advanced: {
+      featuresJSON: JSON.stringify({ new_ui: true }, null, 2),
+      customClaimsJSON: JSON.stringify({ department: "rd" }, null, 2),
+    },
+  });
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0].auth.features, { new_ui: true });
+  assert.deepEqual(saved[0].auth.custom_claims, { department: "rd" });
+  assert.equal(saved[0].auth.password_grant, false);
+  assert.equal(saved[0].auth.unknown_kept, "wire");
+  assert.deepEqual(confirmed.advanced.featuresJSON, JSON.stringify({ new_ui: true }, null, 2));
 });

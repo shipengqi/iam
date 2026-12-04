@@ -125,7 +125,7 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 				statusSuspended = status == domain.AccountSuspended
 			}
 			if in.Password != nil {
-				if err := ValidatePassword(*in.Password, s.passwordPolicy); err != nil {
+				if err := s.validatePassword(c, *in.Password); err != nil {
 					return false, err
 				}
 				hash, err := HashPassword(*in.Password)

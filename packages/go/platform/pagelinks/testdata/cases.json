@@ -1,0 +1,59 @@
+{
+  "bases": [
+    { "name": "valid root", "base": "https://pages.acme.com", "ok": true },
+    { "name": "valid path prefix", "base": "https://pages.acme.com/portal/", "ok": true },
+    { "name": "explicit local dev", "base": "http://localhost:5173/", "ok": true },
+    { "name": "empty", "base": "", "code": "base_missing" },
+    { "name": "not a url", "base": "not-a-url", "code": "base_invalid" },
+    { "name": "bad scheme", "base": "ftp://pages.acme.com", "code": "scheme" },
+    { "name": "url credentials", "base": "https://user:pass@pages.acme.com", "code": "credentials" },
+    { "name": "example placeholder", "base": "https://pages.example.com", "code": "placeholder" },
+    { "name": "dot test", "base": "https://pages.acme.test", "code": "placeholder" },
+    { "name": "internal host", "base": "https://pages.internal", "code": "placeholder" },
+    { "name": "private address", "base": "https://10.0.0.5", "code": "placeholder" }
+  ],
+  "links": [
+    {
+      "name": "login root",
+      "base": "https://pages.acme.com",
+      "path": "/login",
+      "tenant": "t1",
+      "token": "",
+      "want": "https://pages.acme.com/login?tenant_id=t1"
+    },
+    {
+      "name": "reset keeps prefix and escapes values",
+      "base": "https://pages.acme.com/portal/",
+      "path": "/reset-password",
+      "tenant": "acme tenant",
+      "token": "tok en&x",
+      "want": "https://pages.acme.com/portal/reset-password?tenant_id=acme+tenant&token=tok+en%26x"
+    },
+    {
+      "name": "verify clears query and hash",
+      "base": "https://pages.acme.com/iam?old=1#frag",
+      "path": "/verify-email",
+      "tenant": "t-1",
+      "token": "abc",
+      "want": "https://pages.acme.com/iam/verify-email?tenant_id=t-1&token=abc"
+    },
+    {
+      "name": "explicit local dev",
+      "base": "http://localhost:5173/",
+      "path": "/login",
+      "tenant": "dev",
+      "token": "",
+      "want": "http://localhost:5173/login?tenant_id=dev"
+    }
+  ],
+  "invalidTenant": [
+    {
+      "name": "missing tenant",
+      "base": "https://pages.acme.com",
+      "path": "/login",
+      "tenant": "",
+      "token": "",
+      "code": "tenant_missing"
+    }
+  ]
+}

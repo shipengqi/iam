@@ -14,6 +14,8 @@ interface CaptchaProps {
   client: IAMClient;
   mode: CaptchaMode;
   onChange?: (answer: CaptchaAnswer | null) => void;
+  /** 提交失败后由页面递增，强制换一张未被消费的挑战。 */
+  refreshKey?: number;
 }
 
 const IMAGE_WIDTH = 300;
@@ -24,7 +26,7 @@ function imageSrc(value?: string): string | undefined {
   return value.startsWith("data:") ? value : `data:image/png;base64,${value}`;
 }
 
-export function Captcha({ client, mode, onChange }: CaptchaProps) {
+export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps) {
   const { locale, t } = useI18n();
   const inputId = useId();
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
@@ -36,7 +38,7 @@ export function Captcha({ client, mode, onChange }: CaptchaProps) {
   useEffect(() => {
     setKeyboard(false);
     void load();
-  }, [client, mode]);
+  }, [client, mode, refreshKey]);
 
   function emit(next: CaptchaAnswer | null) {
     setAnswer(next);

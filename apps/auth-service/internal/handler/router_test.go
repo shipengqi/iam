@@ -99,11 +99,8 @@ func (s *memStore) UpdateEmailVerified(_ context.Context, _ string, userID, emai
 	return nil
 }
 
-var errNotFound = &nf{}
-
-type nf struct{}
-
-func (*nf) Error() string { return "not found" }
+// errNotFound 与生产 UserReader 共用哨兵，恢复模块据此区分「账号不存在」与存储故障。
+var errNotFound = usecase.ErrUserNotFound
 
 func newTestRouter(store *memStore) *handler.Router {
 	caps := captcha.NewMemoryStore()

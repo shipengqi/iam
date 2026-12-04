@@ -185,7 +185,7 @@ export function OrgsPage() {
 }
 
 export function UsersPage() {
-  const { data, origins, scope, setScope, connected, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout } = useConsole();
+  const { data, origins, scope, setScope, connected, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified } = useConsole();
   const { loading, errors, retry } = useCollections(["users", "orgs"]);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -243,7 +243,7 @@ export function UsersPage() {
                   tabIndex={0}
                 >
                   <span>{user.name} <span className="mono small">{user.id}</span></span>
-                  <span><Status value={user.status} /></span>
+                  <span><Status value={user.status} />{user.lockedUntil ? <span className="small"> · {t("users.lockedUntil")} {formatInstant(user.lockedUntil)}</span> : null}</span>
                   <span className="subtle">{user.orgIds.map(orgName).join(" / ") || "—"}</span>
                   <span className="mono small right">{user.lastLogin ?? "—"}</span>
                 </div>
@@ -262,17 +262,22 @@ export function UsersPage() {
             <div className="field-stack">
               <div className="field-row"><span>{t("users.phone")}</span><span className="mono">{selected.phone || "—"}</span></div>
               <div className="field-row"><span>{t("users.email")}</span><span>{selected.email || "—"}</span></div>
+              <div className="field-row"><span>{t("users.emailVerification")}</span><span>{selected.emailVerifiedAt === undefined ? "—" : selected.emailVerifiedAt ? t("users.emailVerified") : t("users.emailUnverified")}</span></div>
               <div className="field-row"><span>{t("nav.orgs")}</span><span>{selected.orgIds.map(orgName).join(" / ") || "—"}</span></div>
             </div>
             <div className="field-stack">
               <div className="field-row"><span>{t("nav.roles")}</span><span>{selected.roles.join("、") || t("users.unassigned")}</span></div>
+              <div className="field-row"><span>{t("users.lockedUntil")}</span><span>{selected.lockedUntil === undefined ? "—" : selected.lockedUntil ? formatInstant(selected.lockedUntil) : t("users.unlocked")}</span></div>
               <div className="field-row"><span>{t("users.sessions")}</span><span className="mono">{selected.sessions ?? "—"}</span></div>
               <div className="field-row"><span>MFA</span><span>{selected.mfa == null ? "—" : selected.mfa ? <><i className="status-dot ok" />{t("common.enabled")}</> : t("users.mfaDisabled")}</span></div>
             </div>
           </div>
           <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="btn" disabled={!selected.lockedUntil} onClick={() => unlockUser(selected.id)}>{t("users.unlock")}</button>
             <button className="btn" onClick={() => resetPassword(selected.id)}>{t("users.resetPassword")}</button>
             <button className="btn" onClick={() => forceLogout(selected.id)}>{t("users.forceLogout")}</button>
+            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => resendUserEmailVerification(selected.id)}>{t("users.resendVerification")}</button>
+            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => { if (window.confirm(t("users.confirmVerified", { email: selected.email }))) markUserEmailVerified(selected.id, selected.email); }}>{t("users.markVerified")}</button>
             <button className="btn" onClick={() => toggleUserStatus(selected.id)}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
             <button className="btn danger" onClick={() => { removeUser(selected.id); setSelectedId(null); }}>{t("users.delete")}</button>
           </div>

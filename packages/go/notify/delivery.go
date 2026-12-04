@@ -31,12 +31,15 @@ func (d Delivery) Send(ctx context.Context, note Notification) error {
 		if d.Mailer == nil {
 			return fmt.Errorf("notify: mailer not configured")
 		}
+		if note.Subject == "" {
+			return fmt.Errorf("notify: subject required for email")
+		}
 		body := note.Data["body"]
 		if body == "" {
 			body = fmt.Sprintf("notification: %s", note.Template)
 		}
 		if err := d.Mailer.Send(ctx, mail.Message{
-			To: []string{note.To}, Subject: note.Template, Body: body,
+			To: []string{note.To}, Subject: note.Subject, Body: body,
 		}); err != nil {
 			return unknownDelivery(err)
 		}

@@ -12,12 +12,36 @@ import { CAPTCHA_MODE_OPTIONS } from "./tenant-policy.ts";
 import { MFA_FACTORS, type CaptchaMode, type MfaFactor } from "./tenant-config.ts";
 import { createBrandingEditor } from "./branding-editor.ts";
 import { useBranding } from "./use-branding.ts";
+import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "./app-policy.ts";
+import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "./abac-policy.ts";
+import { useABACPolicies } from "./use-abac-policies.ts";
 import { auditHeaders, formatInstant, inRange, type AuditRange } from "./audit-time.ts";
 
 export function AppsPage() {
-  const { data, origins, addApp, toggleApp, removeApp } = useConsole();
+  const { data, origins, addApp, toggleApp, removeApp, saveApp } = useConsole();
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<AppPolicyDraft | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [policySaving, setPolicySaving] = useState(false);
   const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" as "public" | "confidential" });
+
+  const editedApp = data.apps.find((app) => app.id === editing) ?? null;
+
+  async function savePolicy() {
+    if (!editedApp || !policy || policySaving) return;
+    const invalid = validateAppPolicy(policy);
+    if (invalid) { setPolicyError(invalid); return; }
+    setPolicySaving(true);
+    setPolicyError(null);
+    try {
+      const result = await saveApp(editedApp.id, appPolicyPatch(policy));
+      if (result.ok) { setEditing(null); setPolicy(null); }
+      else setPolicyError(result.message);
+    } finally {
+      setPolicySaving(false);
+    }
+  }
 
   return (
     <>
@@ -33,7 +57,7 @@ export function AppsPage() {
           <div className="row c5a" key={app.id}>
             <span>{app.name}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
             <span className="small">{app.callback}</span>
-            <span className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => toggleApp(app.id)}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" onClick={() => removeApp(app.id)}>{t("common.delete")}</button></span>
+            <span className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.policy")}</button><button className="btn ghost small" onClick={() => toggleApp(app.id)}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" onClick={() => removeApp(app.id)}>{t("common.delete")}</button></span>
           </div>
         ))}
         {!data.apps.length ? (
@@ -60,6 +84,30 @@ export function AppsPage() {
             <label><span>Client ID</span><input value={form.clientId} onChange={(event) => setForm({ ...form, clientId: event.target.value })} /></label>
             <label className="full"><span>{t("apps.callbackUrl")}</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
           </form>
+        </Modal>
+      ) : null}
+
+      {editedApp && policy ? (
+        <Modal
+          title={`${t("apps.policy")} · ${editedApp.name}`}
+          onClose={() => { setEditing(null); setPolicy(null); setPolicyError(null); }}
+          footer={<button className="btn primary" onClick={() => void savePolicy()} disabled={policySaving}>{policySaving ? t("common.saving") : t("apps.savePolicy")}</button>}
+        >
+          <p className="hint">{t("apps.policyHint")}</p>
+          <div className="form-grid">
+            <label><span>{t("apps.name")}</span><input aria-label={t("apps.name")} value={policy.name} onChange={(event) => setPolicy({ ...policy, name: event.target.value })} /></label>
+            <label><span>{t("apps.clientType")}</span><input aria-label={t("apps.clientType")} value={editedApp.clientType ?? ""} readOnly /></label>
+            <label><span>{t("apps.tokenEndpointAuth")}</span><input aria-label={t("apps.tokenEndpointAuth")} value={editedApp.tokenEndpointAuthMethod ?? ""} readOnly /></label>
+            <label className="full"><span>{t("apps.redirects")}</span><textarea aria-label={t("apps.redirects")} rows={3} value={policy.redirectURIs} onChange={(event) => setPolicy({ ...policy, redirectURIs: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.postLogout")}</span><textarea aria-label={t("apps.postLogout")} rows={3} value={policy.postLogoutRedirectURIs} onChange={(event) => setPolicy({ ...policy, postLogoutRedirectURIs: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.backChannel")}</span><input aria-label={t("apps.backChannel")} value={policy.backChannelLogoutURI} onChange={(event) => setPolicy({ ...policy, backChannelLogoutURI: event.target.value })} /></label>
+            <label className="full policy-flags"><input type="checkbox" aria-label={t("apps.backChannelRequired")} checked={policy.backChannelLogoutSessionRequired} onChange={(event) => setPolicy({ ...policy, backChannelLogoutSessionRequired: event.target.checked })} /><span>{t("apps.backChannelRequired")}</span></label>
+            <label className="full"><span>{t("apps.grants")}</span><textarea aria-label={t("apps.grants")} rows={2} value={policy.grantTypes} onChange={(event) => setPolicy({ ...policy, grantTypes: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.scopes")}</span><textarea aria-label={t("apps.scopes")} rows={2} value={policy.scopes} onChange={(event) => setPolicy({ ...policy, scopes: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.audiences")}</span><textarea aria-label={t("apps.audiences")} rows={2} value={policy.resourceAudiences} onChange={(event) => setPolicy({ ...policy, resourceAudiences: event.target.value })} /></label>
+            <label className="full"><span>{t("apps.allowedOrigins")}</span><textarea aria-label={t("apps.allowedOrigins")} rows={2} value={policy.allowedOrigins} onChange={(event) => setPolicy({ ...policy, allowedOrigins: event.target.value })} /></label>
+            {policyError ? <p className="policy-error full" role="alert">{policyError}</p> : null}
+          </div>
         </Modal>
       ) : null}
     </>
@@ -155,7 +203,7 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  const { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, reload, save } = useTenantPolicy();
+  const { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, updateAdvanced, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
 
   return (
@@ -324,7 +372,123 @@ export function PoliciesPage() {
           ) : null}
         </div>
       </Panel>
+      <Panel title={t("policies.advanced")} subtitle={t("policies.advancedHint")}>
+        <div className="panel-body">
+          {draft ? (
+            <div className="form-grid">
+              <label className="full">
+                <span>{t("policies.features")}</span>
+                <small className="small subtle">{t("policies.featuresHint")}</small>
+                <textarea
+                  aria-label={t("policies.features")}
+                  rows={5}
+                  value={draft.advanced.featuresJSON}
+                  onChange={(event) => updateAdvanced({ featuresJSON: event.target.value })}
+                />
+              </label>
+              <label className="full">
+                <span>{t("policies.customClaims")}</span>
+                <small className="small subtle">{t("policies.customClaimsHint")}</small>
+                <textarea
+                  aria-label={t("policies.customClaims")}
+                  rows={5}
+                  value={draft.advanced.customClaimsJSON}
+                  onChange={(event) => updateAdvanced({ customClaimsJSON: event.target.value })}
+                />
+              </label>
+            </div>
+          ) : null}
+        </div>
+      </Panel>
       <p className="hint">{t("policies.adminHint")}</p>
+    </>
+  );
+}
+
+export function ABACPage() {
+  const { policies, loading, error, reload, create, save, remove } = useABACPolicies();
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState<ABACDraft | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const current = policies.find((policy) => policy.id === editing) ?? null;
+
+  async function submit() {
+    if (!draft || busy) return;
+    const invalid = validateABACDraft(draft);
+    if (invalid) { setDraftError(invalid); return; }
+    setBusy(true);
+    setDraftError(null);
+    try {
+      const input = abacInputOf(draft);
+      const ok = editing && current ? await save(editing, input) : await create(input);
+      if (ok) { setEditing(null); setDraft(null); }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggle(policy: typeof policies[number]) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await save(policy.id, {
+        name: policy.name, effect: policy.effect, resource: policy.resource,
+        action: policy.action, conditions: policy.conditions, priority: policy.priority,
+        enabled: !policy.enabled,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHead
+        title={t("abac.title")}
+        subtitle={t("abac.desc")}
+        actions={<>
+          <button className="btn" onClick={() => void reload()} disabled={loading}>{t("common.reload")}</button>
+          <button className="btn primary" onClick={() => { setEditing(null); setDraft(abacDraftOf()); setDraftError(null); }}>{t("abac.create")}</button>
+        </>}
+      />
+      <Panel>
+        <div className="row c5a head"><span>{t("abac.effect")}</span><span>{t("abac.resource")}</span><span>{t("abac.action")}</span><span>{t("abac.priority")}</span><span>{t("common.status")}</span></div>
+        {policies.map((policy) => (
+          <div className="row c5a" key={policy.id}>
+            <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
+            <span className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
+              <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
+              <button className="btn ghost small" disabled={busy} onClick={() => void toggle(policy)}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
+              <button className="btn ghost small" disabled={busy} onClick={() => void remove(policy.id)}>{t("abac.delete")}</button>
+            </span>
+          </div>
+        ))}
+        {!policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}
+        {error ? <p className="policy-error" role="alert">{error}</p> : null}
+      </Panel>
+
+      {draft ? (
+        <Modal
+          title={current ? `${t("common.edit")} · ${current.name}` : t("abac.create")}
+          onClose={() => { setEditing(null); setDraft(null); setDraftError(null); }}
+          footer={<button className="btn primary" onClick={() => void submit()} disabled={busy}>{busy ? t("common.saving") : t("abac.save")}</button>}
+        >
+          <p className="hint">{t("abac.desc")}</p>
+          <div className="form-grid">
+            <label><span>{t("abac.name")}</span><input aria-label={t("abac.name")} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoFocus /></label>
+            <label><span>{t("abac.effect")}</span><select aria-label={t("abac.effect")} value={draft.effect} onChange={(event) => setDraft({ ...draft, effect: event.target.value as ABACDraft["effect"] })}><option value="allow">allow</option><option value="deny">deny</option></select></label>
+            <label><span>{t("abac.resource")}</span><input aria-label={t("abac.resource")} value={draft.resource} onChange={(event) => setDraft({ ...draft, resource: event.target.value })} /></label>
+            <label><span>{t("abac.action")}</span><input aria-label={t("abac.action")} value={draft.action} onChange={(event) => setDraft({ ...draft, action: event.target.value })} /></label>
+            <label><span>{t("abac.priority")}</span><input type="number" aria-label={t("abac.priority")} value={draft.priority} onChange={(event) => setDraft({ ...draft, priority: event.target.value })} /></label>
+            <label className="full policy-flags"><input type="checkbox" aria-label={t("abac.enabled")} checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>{t("abac.enabled")}</span></label>
+            <label className="full"><span>{t("abac.conditions")}</span><small className="small subtle">{t("abac.conditionsHint")} {t("abac.emptyConditionHint")}</small>
+              <textarea aria-label={t("abac.conditions")} rows={8} value={draft.conditionsText} onChange={(event) => setDraft({ ...draft, conditionsText: event.target.value })} />
+            </label>
+            {draftError ? <p className="policy-error full" role="alert">{draftError}</p> : null}
+          </div>
+        </Modal>
+      ) : null}
     </>
   );
 }

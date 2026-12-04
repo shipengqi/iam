@@ -11,6 +11,7 @@ import (
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/emailverification"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
@@ -29,6 +30,8 @@ import (
 // authorization plus credential revocation and lockout clearing.
 type AuthClient interface {
 	internalauth.AuthorizeClient
+	emailverification.Client
+	GetUserLockouts(context.Context, *authpb.GetUserLockoutsRequest, ...grpc.CallOption) (*authpb.GetUserLockoutsResponse, error)
 	RevokeUserTokens(context.Context, *authpb.RevokeUserTokensRequest, ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error)
 	ClearLockout(context.Context, *authpb.ClearLockoutRequest, ...grpc.CallOption) (*authpb.ClearLockoutResponse, error)
 }
@@ -75,12 +78,14 @@ func Build(infra Infra) (*App, error) {
 
 	tenantRepo := repository.NewGormTenantRepository(store)
 	tenantSvc := service.NewTenantService(tenantRepo)
-	userSvc := service.NewUserService(userRepo, orgRepo)
+	userSvc := service.NewUserService(userRepo, orgRepo, tenantSvc)
 	userSvc.SetAssignmentScope(scopeResolver, memberRepo)
 	userSvc.SetTransaction(storeTransaction{store: store})
 	userSvc.SetRevocation(credentialrevocation.New(
 		admincred.NewGRPCSink(infra.AuthClient), nil, credentialrevocation.DefaultRevocationTTL))
 	userSvc.SetLockoutClearer(adminlockout.NewGRPCClearer(infra.AuthClient))
+	userSvc.SetLockoutReader(adminlockout.NewGRPCReader(infra.AuthClient))
+	userSvc.SetEmailVerificationRequester(emailverification.New(infra.AuthClient))
 
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	abacSvc := service.NewABACService(abacRepo)

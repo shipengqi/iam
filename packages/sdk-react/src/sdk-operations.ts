@@ -36,8 +36,11 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
       password: input.password,
       ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
     })),
-    forgotPassword: async (identifier) => {
-      await resolveClient().forgotPassword(identifier);
+    forgotPassword: async (identifier, captcha) => {
+      await resolveClient().forgotPassword({
+        identifier,
+        ...(captcha ? { captcha } : {}),
+      });
     },
     resetPassword: async (token, password) => {
       await resolveClient().resetPassword(token, password);

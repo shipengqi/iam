@@ -19,11 +19,18 @@ export interface TenantPolicyPort {
   save(config: TenantConfig): Promise<TenantConfig>;
 }
 
+/** 高级声明的编辑态：保留用户原始 JSON 文本，未编辑时原样回传服务端基准。 */
+export interface AdvancedPolicyDraft {
+  featuresJSON: string;
+  customClaimsJSON: string;
+}
+
 /** 一次保存同时提交 auth / password / login 三段策略，避免多个草稿各自维护基准。 */
 export interface PolicyDraft {
   password: PasswordPolicyDraft;
   auth: AuthPolicyDraft;
   login: LoginPolicyDraft;
+  advanced: AdvancedPolicyDraft;
 }
 
 /** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
@@ -59,6 +66,58 @@ export const POLICY_RANGES = {
   resetTokenTtlMinutes: [5, 1440],
   ssoSessionTtl: [300, 604800],
 } as const satisfies Record<string, readonly [number, number]>;
+
+// 与 domain.TenantConfig.Validate 的保留声明一致；这里是提前反馈，服务端仍是权威。
+const RESERVED_CLAIMS = new Set([
+  "iss", "sub", "aud", "exp", "iat", "jti", "sid", "tid",
+  "org_id", "pv", "roles", "tenant_id", "custom",
+]);
+
+type Parsed<T> = { value?: T; error: string | null };
+
+function jsonObject(raw: string, invalidMessage: string): Parsed<Record<string, unknown>> {
+  if (!raw.trim()) return { error: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { error: invalidMessage };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { error: invalidMessage };
+  }
+  return { value: parsed as Record<string, unknown>, error: null };
+}
+
+function parseFeatures(raw: string): Parsed<Record<string, boolean>> {
+  const object = jsonObject(raw, t("policies.error.featuresJSONInvalid"));
+  if (object.error || !object.value) return { error: object.error };
+  const value: Record<string, boolean> = {};
+  for (const [key, entry] of Object.entries(object.value)) {
+    if (!key.trim() || key.length > 64) return { error: t("policies.error.featuresKeyInvalid") };
+    if (typeof entry !== "boolean") return { error: t("policies.error.featuresValueInvalid") };
+    value[key] = entry;
+  }
+  return { value, error: null };
+}
+
+function parseClaims(raw: string): Parsed<Record<string, string>> {
+  const object = jsonObject(raw, t("policies.error.claimsJSONInvalid"));
+  if (object.error || !object.value) return { error: object.error };
+  const value: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(object.value)) {
+    const normalized = key.trim().toLowerCase();
+    if (!normalized || normalized.length > 64) return { error: t("policies.error.claimsKeyInvalid") };
+    if (RESERVED_CLAIMS.has(normalized)) return { error: t("policies.error.claimsKeyReserved") };
+    if (typeof entry !== "string") return { error: t("policies.error.claimsValueInvalid") };
+    value[key] = entry;
+  }
+  return { value, error: null };
+}
+
+function serialized(raw: unknown): string {
+  return JSON.stringify(raw ?? {}, null, 2);
+}
 
 function intOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
@@ -116,14 +175,22 @@ function draftOf(config: TenantConfig): PolicyDraft {
       mfaChallengeTtlSeconds: intOr(login.mfa_challenge_ttl_seconds, DEFAULTS.mfaChallengeTtlSeconds),
       mfaChallengeMaxAttempts: intOr(login.mfa_challenge_max_attempts, DEFAULTS.mfaChallengeMaxAttempts),
     },
+    advanced: {
+      featuresJSON: serialized(auth.features),
+      customClaimsJSON: serialized(auth.custom_claims),
+    },
   };
 }
 
 function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
+  const features = parseFeatures(draft.advanced?.featuresJSON ?? "").value;
+  const claims = parseClaims(draft.advanced?.customClaimsJSON ?? "").value;
   return {
     ...base,
     auth: {
       ...base.auth,
+      ...(features ? { features } : {}),
+      ...(claims ? { custom_claims: claims } : {}),
       captcha_mode: draft.auth.captchaMode,
       require_mfa: draft.auth.requireMfa,
       require_verified_email: draft.auth.requireVerifiedEmail,
@@ -196,6 +263,10 @@ function validate(draft: PolicyDraft): string | null {
     const invalid = inRange(value, range, message);
     if (invalid) return invalid;
   }
+  const features = parseFeatures(draft.advanced?.featuresJSON ?? "");
+  if (features.error) return features.error;
+  const claims = parseClaims(draft.advanced?.customClaimsJSON ?? "");
+  if (claims.error) return claims.error;
   return null;
 }
 

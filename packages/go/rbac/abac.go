@@ -56,6 +56,9 @@ func decodeCondition(raw map[string]any) (Condition, error) {
 	if raw == nil {
 		return Condition{}, nil
 	}
+	if err := ValidateCondition(raw); err != nil {
+		return Condition{}, err
+	}
 	data, err := json.Marshal(raw)
 	if err != nil {
 		return Condition{}, err
@@ -163,6 +166,9 @@ func policyMatches(policy ABACPolicy, attrs map[string]any) (bool, error) {
 	cond, err := decodeCondition(policy.Conditions)
 	if err != nil {
 		return false, fmt.Errorf("rbac: invalid ABAC conditions on %s: %w", policy.ID, err)
+	}
+	if cond.empty() {
+		return true, nil
 	}
 	return cond.match(attrs)
 }
@@ -392,4 +398,92 @@ func isEmpty(value any) bool {
 	default:
 		return false
 	}
+}
+
+var supportedABACOps = map[string]bool{
+	"eq": true, "ne": true, "gt": true, "gte": true, "lt": true, "lte": true,
+	"in": true, "not_in": true, "contains": true, "starts_with": true, "pr": true,
+}
+
+// ValidateCondition 在保存时校验条件树，规则与 match/compare 的求值语义一致。
+// 空对象表示「对该资源/动作无条件生效」；未知字段、组合混用、空组合与
+// 不支持的操作符都在落库前拒绝，避免把错误推迟到鉴权阶段。
+func ValidateCondition(raw map[string]any) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	allowedKeys := map[string]bool{"all": true, "any": true, "not": true, "attr": true, "op": true, "value": true}
+	for key := range raw {
+		if !allowedKeys[key] {
+			return fmt.Errorf("rbac: unknown ABAC condition field %q", key)
+		}
+	}
+	combinators := 0
+	for _, key := range []string{"all", "any"} {
+		if _, ok := raw[key]; !ok {
+			continue
+		}
+		children, ok := raw[key].([]any)
+		if !ok || len(children) == 0 {
+			return fmt.Errorf("rbac: ABAC %s must be a non-empty array", key)
+		}
+		for _, child := range children {
+			node, ok := child.(map[string]any)
+			if !ok {
+				return fmt.Errorf("rbac: ABAC %s children must be objects", key)
+			}
+			if err := ValidateCondition(node); err != nil {
+				return err
+			}
+		}
+		combinators++
+	}
+	if nested, ok := raw["not"]; ok {
+		node, ok := nested.(map[string]any)
+		if !ok {
+			return fmt.Errorf("rbac: ABAC not must be an object")
+		}
+		if err := ValidateCondition(node); err != nil {
+			return err
+		}
+		combinators++
+	}
+	if combinators > 1 {
+		return fmt.Errorf("rbac: ABAC condition cannot mix all/any/not")
+	}
+	if combinators > 0 {
+		for _, key := range []string{"attr", "op", "value"} {
+			if _, ok := raw[key]; ok {
+				return fmt.Errorf("rbac: ABAC combinator cannot contain %s", key)
+			}
+		}
+		return nil
+	}
+
+	attr, ok := raw["attr"].(string)
+	if !ok || strings.TrimSpace(attr) == "" {
+		return fmt.Errorf("rbac: ABAC condition missing attr")
+	}
+	op, ok := raw["op"].(string)
+	if !ok || !supportedABACOps[strings.ToLower(op)] {
+		return fmt.Errorf("rbac: ABAC condition has unsupported op")
+	}
+	value, hasValue := raw["value"]
+	if strings.EqualFold(op, "pr") {
+		return nil
+	}
+	if !hasValue || value == nil {
+		return fmt.Errorf("rbac: ABAC condition missing value")
+	}
+	if strings.EqualFold(op, "in") || strings.EqualFold(op, "not_in") {
+		if _, ok := value.([]any); !ok {
+			return fmt.Errorf("rbac: ABAC %s expects an array value", op)
+		}
+	}
+	return nil
+}
+
+func (c Condition) empty() bool {
+	return len(c.All) == 0 && len(c.Any) == 0 && c.Not == nil &&
+		c.Attr == "" && c.Op == "" && c.Value == nil
 }

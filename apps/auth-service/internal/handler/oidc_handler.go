@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
@@ -63,6 +64,7 @@ type OIDCRouter struct {
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 	identity       *identity.Resolver
+	recovery       *accountrecovery.Service
 }
 
 // SetAuditor 注入持久审计写入口。
@@ -97,11 +99,12 @@ type OIDCRouterDeps struct {
 	Backchannel    LogoutNotifier
 	Introspector   Introspector
 	States         identity.StateReader
+	Recovery       *accountrecovery.Service
 }
 
 // NewOIDCRouterWithDeps constructs the whole module in one call.
 func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
-	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil || deps.Introspector == nil || deps.Surface == nil {
+	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil || deps.Introspector == nil || deps.Surface == nil || deps.Recovery == nil {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
@@ -114,7 +117,7 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
 		revocations: deps.Revocations, revocation: deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
-		introspector: deps.Introspector,
+		introspector: deps.Introspector, recovery: deps.Recovery,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -332,7 +335,7 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 	}
 	ctx := domain.WithTenant(req.Context(), ticket.TenantID())
 	flow := passwordLogin{
-		auth: r.auth, auditor: r.auditor, iss: r.sessionIss,
+		auth: r.auth, auditor: r.auditor, iss: r.sessionIss, recovery: r.recovery,
 		issuer: r.issuer, secure: r.surface.CookieSecure(req),
 	}
 	// 验证码字段与 /api/v1/auth/login 完全对齐：风控阈值命中后 usecase 在密码

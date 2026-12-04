@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/backchannel"
@@ -30,12 +31,12 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
-	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantbranding"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -95,7 +96,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Reader: userStore, Writer: userStore, Captchas: captchas, Lockout: lockouts,
 		Admission: admission, Challenges: challengeStore, Factors: factorReader,
 		OrgPolicies: orgPolicyReader,
-		Behavior: captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL),
+		Behavior:    captcha.NewBehaviorGenerator(captchas, captcha.DefaultTTL),
 	})
 
 	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本；客户端策略来自 DB。
@@ -153,9 +154,11 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		}
 	}
 	resetSvc := accountrecovery.NewService(userStore, userStore, accountrecovery.NewRedisStore(rdb),
-		mailer, admission, credRevocation, cfg.PagesBaseURL)
+		limiter, captcha.NewGate(captchas), mailer, admission, credRevocation, cfg.PagesBaseURL)
 	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
 	resetSvc.SetDelivery(outbox.NewWriter(store), auditor)
+	// 邮件只读取已发布品牌；草稿由管理端另行发布，渲染器不持有租户状态。
+	resetSvc.SetMailTemplates(mail.NewTemplateRenderer(), tenantbranding.NewGormReader(store))
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
 	if err != nil {
@@ -220,7 +223,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Verifier: keys, Sessions: sessionStore, States: stateReader,
 		Admission: admission, Revocations: revocations, Credentials: credentialStates,
 		Policies: policySnapshots, Platform: platformauth.New(store),
-		Lockouts: lockouts, LockoutUsers: userStore,
+		Lockouts: lockouts, LockoutUsers: userStore, Recovery: resetSvc,
 	})
 
 	// 唯一的 HTTP surface：租户准入与 Cookie 安全策略只在这里装配一次，
@@ -239,7 +242,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Admission: admission, Limiter: limiter, Auditor: auditor,
 		Sessions: sessionStore, SessionIss: sessionIss, Revocations: revocations,
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
-		Backchannel: bcNotifier, Introspector: authImpl, States: stateReader,
+		Backchannel: bcNotifier, Introspector: authImpl, States: stateReader, Recovery: resetSvc,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

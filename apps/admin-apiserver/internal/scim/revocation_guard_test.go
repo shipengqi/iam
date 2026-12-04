@@ -19,7 +19,7 @@ import (
 func TestSCIMPatchPhoneTriggersCredentialRevocation(t *testing.T) {
 	userRepo := repository.NewMemoryUserRepository()
 	sink := platformcred.NewMemorySink()
-	userSvc := service.NewUserService(userRepo, repository.NewMemoryOrgRepository())
+	userSvc := service.NewUserService(userRepo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
 	userSvc.SetRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour))
 
 	plain := "scim-revocation-token"

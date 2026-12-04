@@ -5,7 +5,7 @@ import { t } from "./i18n/index.ts";
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
-  AppItem, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
+  ABACPolicyInput, AppItem, AppPolicyPatch, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import { nextStatus } from "./status.ts";
 import type {
@@ -24,6 +24,9 @@ export interface AdminWriteActions {
   removeUser: (id: string) => void;
   resetPassword: (id: string) => void;
   forceLogout: (id: string) => void;
+  unlockUser: (id: string) => void;
+  resendUserEmailVerification: (id: string) => void;
+  markUserEmailVerified: (id: string, email: string) => void;
   assignUserOrgs: (id: string, orgIds: string[]) => void;
   addRole: (name: string, scope: RoleScope) => void;
   saveRolePermissions: (id: string, permissions: string[]) => void;
@@ -45,10 +48,14 @@ export interface AdminWriteActions {
   removeWebhook: (id: string) => void;
   addApp: (input: Omit<AppItem, "id">) => void;
   toggleApp: (id: string) => void;
+  saveApp: (id: string, patch: AppPolicyPatch) => Promise<WriteResult>;
   removeApp: (id: string) => void;
   updateBranding: (config: Branding) => Promise<WriteResult>;
   publishBranding: () => Promise<WriteResult>;
   savePolicies: (config: TenantConfig) => Promise<WriteResult>;
+  createABAC: (input: ABACPolicyInput) => Promise<WriteResult>;
+  saveABAC: (id: string, input: ABACPolicyInput) => Promise<WriteResult>;
+  removeABAC: (id: string) => Promise<WriteResult>;
   exportAudit: () => void;
 }
 
@@ -156,6 +163,9 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       });
     },
     forceLogout: (id) => run("USER_FORCE_LOGOUT", { id }),
+    unlockUser: (id) => run("USER_UNLOCK", { id }, { label: t("users.unlock") }),
+    resendUserEmailVerification: (id) => run("USER_EMAIL_RESEND", { id }, { label: t("users.resendVerification") }),
+    markUserEmailVerified: (id, email) => run("USER_EMAIL_VERIFY", { id, email }, { label: t("users.markVerified") }),
     assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
     addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),
     saveRolePermissions: (id, permissions) => run("ROLE_PERMISSIONS_SAVE", { id, permissions }),
@@ -204,10 +214,14 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       const status = nextStatus(app?.status ?? "disabled");
       run("APP_TOGGLE", { id, status });
     },
+    saveApp: (id, patch) => runAsync("APP_TOGGLE", { id, patch }),
     removeApp: (id) => run("APP_DELETE", { id }),
     updateBranding: (config) => runAsync("BRANDING_SAVE", { config }),
     publishBranding: () => runAsync("BRANDING_PUBLISH", {}),
     savePolicies: (config) => runAsync("POLICY_SAVE", { config }),
+    createABAC: (input) => runAsync("ABAC_CREATE", { input }),
+    saveABAC: (id, input) => runAsync("ABAC_SAVE", { id, input }),
+    removeABAC: (id) => runAsync("ABAC_DELETE", { id }),
     exportAudit: () => run("AUDIT_EXPORT", {}),
   };
 }

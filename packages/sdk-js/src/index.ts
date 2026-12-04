@@ -5,6 +5,20 @@ import type { Branding } from "@iam/ui";
 
 export type CaptchaMode = "image" | "behavior";
 
+/** 页面与 SDK 之间传递的验证码答案；服务端按租户配置决定校验方式。 */
+export interface CaptchaAnswer {
+  id: string;
+  mode: CaptchaMode;
+  text?: string;
+  x?: number;
+  y?: number;
+}
+
+export interface ForgotPasswordInput {
+  identifier: string;
+  captcha?: CaptchaAnswer;
+}
+
 /** getBranding 的 wire 形状由 @iam/ui 独占，SDK 只透出，不再复制一份。 */
 export type { Branding } from "@iam/ui";
 
@@ -232,10 +246,16 @@ export class IAMClient {
     return this.request("/api/v1/auth/register", { method: "POST", body: JSON.stringify(input) });
   }
 
-  forgotPassword(identifier: string): Promise<{ message: string }> {
+  forgotPassword(input: ForgotPasswordInput): Promise<{ message: string }> {
     return this.request("/api/v1/auth/forgot-password", {
       method: "POST",
-      body: JSON.stringify({ identifier }),
+      body: JSON.stringify({
+        identifier: input.identifier,
+        captcha_id: input.captcha?.id,
+        captcha_answer: input.captcha?.text,
+        captcha_x: input.captcha?.x,
+        captcha_y: input.captcha?.y,
+      }),
     });
   }
 

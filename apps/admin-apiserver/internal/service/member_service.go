@@ -16,16 +16,18 @@ import (
 // MemberView is an explicit projection for organization member queries.
 // Adding a field to domain.User must never silently widen this view.
 type MemberView struct {
-	ID            string          `json:"id"`
-	Username      string          `json:"username"`
-	DisplayName   string          `json:"display_name"`
-	AvatarURL     string          `json:"avatar_url,omitempty"`
-	Phone         string          `json:"phone"`
-	Email         string          `json:"email"`
-	AccountStatus string          `json:"account_status"`
-	PrimaryOrgID  string          `json:"primary_org_id,omitempty"`
-	Memberships   []MemberOrgView `json:"memberships"`
-	Roles         []string        `json:"roles,omitempty"`
+	LockedUntil     *time.Time      `json:"locked_until"`
+	EmailVerifiedAt *time.Time      `json:"email_verified_at"`
+	ID              string          `json:"id"`
+	Username        string          `json:"username"`
+	DisplayName     string          `json:"display_name"`
+	AvatarURL       string          `json:"avatar_url,omitempty"`
+	Phone           string          `json:"phone"`
+	Email           string          `json:"email"`
+	AccountStatus   string          `json:"account_status"`
+	PrimaryOrgID    string          `json:"primary_org_id,omitempty"`
+	Memberships     []MemberOrgView `json:"memberships"`
+	Roles           []string        `json:"roles,omitempty"`
 }
 
 type MemberOrgView struct {

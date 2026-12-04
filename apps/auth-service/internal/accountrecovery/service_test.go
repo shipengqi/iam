@@ -7,13 +7,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
+
+type allowThrottle struct{}
+
+func (allowThrottle) Allow(context.Context, string, string) (bool, error) { return true, nil }
+
+type allowCaptcha struct{}
+
+func (allowCaptcha) Check(context.Context, captcha.Mode, captcha.Input) error { return nil }
+
+func resetReq(identifier string) ResetRequest {
+	return ResetRequest{Identifier: identifier, Captcha: captcha.Input{ID: "valid", Text: "ABCD"}}
+}
 
 type testUsers struct {
 	byID    map[string]*domain.User
@@ -39,32 +53,32 @@ func (s *testUsers) add(u *domain.User) {
 	}
 }
 
-func (s *testUsers) GetByID(_ context.Context, id string) (*domain.User, error) {
-	if u, ok := s.byID[id]; ok {
-		return u, nil
-	}
-	return nil, errors.New("not found")
-}
-
 func (s *testUsers) GetByEmail(_ context.Context, v string) (*domain.User, error) {
 	if u, ok := s.byMail[v]; ok {
 		return u, nil
 	}
-	return nil, errors.New("not found")
+	return nil, usecase.ErrUserNotFound
 }
 
 func (s *testUsers) GetByPhone(_ context.Context, v string) (*domain.User, error) {
 	if u, ok := s.byPhone[v]; ok {
 		return u, nil
 	}
-	return nil, errors.New("not found")
+	return nil, usecase.ErrUserNotFound
 }
 
 func (s *testUsers) GetByUsername(_ context.Context, v string) (*domain.User, error) {
 	if u, ok := s.byName[v]; ok {
 		return u, nil
 	}
-	return nil, errors.New("not found")
+	return nil, usecase.ErrUserNotFound
+}
+
+func (s *testUsers) GetByID(_ context.Context, id string) (*domain.User, error) {
+	if u, ok := s.byID[id]; ok {
+		return u, nil
+	}
+	return nil, usecase.ErrUserNotFound
 }
 
 func (s *testUsers) UpdatePasswordHash(_ context.Context, _ string, userID, hash string) error {
@@ -106,7 +120,7 @@ func newTestServiceWithAdmission(users *testUsers, admission tenantadmission.Ten
 	store := NewMemoryStore()
 	sink := platformcred.NewMemorySink()
 	revocation := platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)
-	svc := NewService(users, users, store, mailer, admission, revocation, "http://localhost:5173")
+	svc := NewService(users, users, store, allowThrottle{}, allowCaptcha{}, mailer, admission, revocation, "http://localhost:5173")
 	return svc, mailer, store, sink
 }
 
@@ -116,7 +130,7 @@ func TestRequestResetSendsEmailAndStoresHash(t *testing.T) {
 	svc, mailer, _, _ := newTestService(users)
 
 	ctx := domain.WithTenant(context.Background(), "t1")
-	if err := svc.RequestReset(ctx, "alice@example.com"); err != nil {
+	if err := svc.RequestReset(ctx, resetReq("alice@example.com")); err != nil {
 		t.Fatalf("RequestReset: %v", err)
 	}
 	if mailer.Count() != 1 {
@@ -133,7 +147,7 @@ func TestRequestResetNoEnumeration(t *testing.T) {
 	svc, mailer, _, _ := newTestService(users)
 	ctx := domain.WithTenant(context.Background(), "t1")
 
-	if err := svc.RequestReset(ctx, "nobody@example.com"); err != nil {
+	if err := svc.RequestReset(ctx, resetReq("nobody@example.com")); err != nil {
 		t.Fatalf("unknown account should not error: %v", err)
 	}
 	if mailer.Count() != 0 {
@@ -164,7 +178,7 @@ func ttlService(t *testing.T, cfg domain.TenantConfig) (*Service, *saveCountingS
 	mailer := &mail.NoopMailer{}
 	store := &saveCountingStore{Store: NewMemoryStore()}
 	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
-	return NewService(users, users, store, mailer, adm, revocation, "http://localhost:5173"), store, mailer
+	return NewService(users, users, store, allowThrottle{}, allowCaptcha{}, mailer, adm, revocation, "http://localhost:5173"), store, mailer
 }
 
 // 重置令牌 TTL 必须来自租户配置，且邮件文案与实际 TTL 一致。
@@ -173,7 +187,7 @@ func TestRequestResetUsesAdmittedResetTTL(t *testing.T) {
 	cfg.Password.ResetTokenTTLMinutes = 30
 	svc, store, mailer := ttlService(t, cfg)
 
-	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), "alice@example.com"); err != nil {
+	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatalf("RequestReset: %v", err)
 	}
 	if store.ttl != 30*time.Minute {
@@ -191,7 +205,7 @@ func TestRequestResetUsesAdmittedResetTTL(t *testing.T) {
 func TestRequestResetFallsBackToDefaultTTL(t *testing.T) {
 	svc, store, mailer := ttlService(t, domain.TenantConfig{})
 
-	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), "alice@example.com"); err != nil {
+	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatalf("RequestReset: %v", err)
 	}
 	if store.ttl != DefaultTTL {
@@ -213,10 +227,10 @@ func TestRequestResetAdmissionDeniedBeforeUserLookup(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	store := &saveCountingStore{Store: NewMemoryStore()}
 	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
-	svc := NewService(users, users, store, mailer, adm, revocation, "http://localhost:5173")
+	svc := NewService(users, users, store, allowThrottle{}, allowCaptcha{}, mailer, adm, revocation, "http://localhost:5173")
 
 	ctx := domain.WithTenant(context.Background(), "t1")
-	err := svc.RequestReset(ctx, "alice@example.com")
+	err := svc.RequestReset(ctx, resetReq("alice@example.com"))
 	var apiErr *response.APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
 		t.Fatalf("admission denial must surface unchanged as 503, got %v", err)
@@ -236,7 +250,7 @@ func TestResetConsumesTokenChangesPasswordAndRevokes(t *testing.T) {
 	svc, _, _, sink := newTestService(users)
 	ctx := domain.WithTenant(context.Background(), "t1")
 
-	if err := svc.RequestReset(ctx, "alice@example.com"); err != nil {
+	if err := svc.RequestReset(ctx, resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	token := extractToken(t, svc, ctx)
@@ -314,7 +328,7 @@ func extractToken(t *testing.T, svc *Service, ctx context.Context) string {
 	t.Helper()
 	mailer := svc.mailer.(*mail.NoopMailer)
 	before := mailer.Count()
-	if err := svc.RequestReset(ctx, "alice@example.com"); err != nil {
+	if err := svc.RequestReset(ctx, resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	msg := mailer.Messages[before]
@@ -392,7 +406,7 @@ func TestUnverifiedEmailCannotRecover(t *testing.T) {
 	svc, mailer, _, _ := newTestService(users)
 	ctx := domain.WithTenant(context.Background(), "t1")
 
-	if err := svc.RequestReset(ctx, "alice@example.com"); err != nil {
+	if err := svc.RequestReset(ctx, resetReq("alice@example.com")); err != nil {
 		t.Fatalf("unverified account must not error: %v", err)
 	}
 	if mailer.Count() != 0 {

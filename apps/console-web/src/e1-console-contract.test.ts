@@ -16,6 +16,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
   };
   return {
     createOrg: record("createOrg"), saveOrgMFAPolicy: record("saveOrgMFAPolicy"), deleteOrg: record("deleteOrg"),
+    unlockUser: record("unlockUser"), resendUserEmailVerification: record("resendUserEmailVerification"), markUserEmailVerified: record("markUserEmailVerified"),
     createUser: record("createUser"), setUserStatus: record("setUserStatus"),
     deleteUser: record("deleteUser"), setUserOrgs: record("setUserOrgs"),
     resetUserPassword: record("resetUserPassword"), createRole: record("createRole"),
@@ -32,6 +33,9 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     saveOwnTenantConfig: record("saveOwnTenantConfig"),
     saveBranding: record("saveBranding"),
     publishBranding: record("publishBranding"),
+    createABACPolicy: record("createABACPolicy"),
+    saveABACPolicy: record("saveABACPolicy"),
+    deleteABACPolicy: record("deleteABACPolicy"),
     logoutAll: record("logoutAll"),
   };
 }

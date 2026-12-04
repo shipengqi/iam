@@ -3,12 +3,12 @@
 
 /**
  * 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。
- * 验证码只出现在 login：服务端仅在登录风控触发时校验验证码，
- * 注册与找回端点当前不接收验证码，故这两个 kind 不再暴露 captcha。
+ * 验证码出现在 login 与 forgotPassword：登录由风控阈值触发，找回按租户 CaptchaMode
+ * 在账号查询前校验；注册端点仍不接收验证码。
  */
 export type AuthIntent =
   | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean }
-  | { kind: "forgotPassword"; identifier: string }
+  | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
   | { kind: "verifyEmail"; token: string }
   | { kind: "resendVerification"; identifier: string }
@@ -105,7 +105,7 @@ export type PasskeyCeremony = "create" | "get";
 export interface AuthOperations {
   login(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
   ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
-  forgotPassword(identifier: string): Promise<void>;
+  forgotPassword(identifier: string, captcha?: CaptchaRef): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   verifyEmail(token: string): Promise<void>;
   resendEmailVerification(identifier: string): Promise<void>;

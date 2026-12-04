@@ -9,7 +9,7 @@ import type {
 
 export type PageKey =
   | "overview" | "orgs" | "users" | "roles" | "permissions"
-  | "identity" | "integrations" | "apps" | "branding" | "policies" | "audit";
+  | "identity" | "integrations" | "apps" | "branding" | "policies" | "abac" | "audit";
 
 export interface Org {
   id: string;
@@ -31,6 +31,9 @@ export interface User {
   orgIds: string[];
   phone: string;
   email: string;
+  /** undefined means the server did not provide verification/lockout state. */
+  emailVerifiedAt?: string | null;
+  lockedUntil?: string | null;
   /** 服务端计算的最近登录时间；本地新建/未知时为 null，页面显示 —。 */
   lastLogin: string | null;
   /** 服务端计算的 MFA 状态；本地未知时为 null，页面显示 —。 */
@@ -114,19 +117,56 @@ export interface AppItem {
   clientType?: "public" | "confidential";
   tokenEndpointAuthMethod?: "none" | "client_secret_basic";
   redirectURIs?: string[];
+  postLogoutRedirectURIs?: string[];
+  backChannelLogoutURI?: string;
+  backChannelLogoutSessionRequired?: boolean;
+  grantTypes?: string[];
+  scopes?: string[];
+  resourceAudiences?: string[];
+  allowedOrigins?: string[];
+}
+
+export interface ABACPolicy {
+  id: string;
+  tenant_id?: string;
+  name: string;
+  effect: "allow" | "deny";
+  resource: string;
+  action: string;
+  conditions: Record<string, unknown>;
+  priority: number;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ABACPolicyInput {
+  name: string;
+  effect: "allow" | "deny";
+  resource: string;
+  action: string;
+  conditions: Record<string, unknown>;
+  priority: number;
+  enabled: boolean;
+}
+
+/** PATCH /api/v1/apps/:id 的允许字段；不含 client_type/secret，避免一次性凭据缺口。 */
+export interface AppPolicyPatch {
+  name?: string;
+  redirect_uris?: string[];
+  post_logout_redirect_uris?: string[];
+  back_channel_logout_uri?: string;
+  back_channel_logout_session_required?: boolean;
+  grant_types?: string[];
+  scopes?: string[];
+  resource_audiences?: string[];
+  allowed_origins?: string[];
 }
 
 /** 管理端草稿/发布模型：消费共享 Branding wire 形状，另加本地版本元数据。 */
 export interface Branding extends BrandingWire {
   draftVersion: number;
   publishedAt: string;
-}
-
-export interface Policies {
-  password: { minLength: number; reuse: number; blacklist: boolean };
-  login: { sessionPolicy: string; maxSessions: number; idleMinutes: number };
-  ssoMfa: { sso: boolean; mfaTenant: boolean; mfaOrg: boolean };
-  version: number;
 }
 
 export interface AuditEvent {
@@ -167,11 +207,11 @@ export const DATA_COLLECTIONS = [
 export type DataCollection = (typeof DATA_COLLECTIONS)[number];
 
 /** 有 admin API 数据源的集合。 */
-export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens", "apps", "branding", "audit"];
+export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens", "apps", "branding", "policies", "audit"];
 
 /** 尚无服务端数据源、必须如实标为 unavailable 的集合（后端无相应写端点）。 */
 export const UNAVAILABLE_COLLECTIONS: readonly DataCollection[] = [
-  "webhooks", "policies", "activities", "pending",
+  "webhooks", "activities", "pending",
 ];
 
 /** 每个集合的数据来源。未在 admin API 落地的集合必须如实标记为 unavailable。 */
@@ -194,7 +234,6 @@ export interface ConsoleData {
   webhooks: Webhook[];
   apps: AppItem[];
   branding: Branding;
-  policies: Policies;
   audit: AuditEvent[];
   activities: Activity[];
   pending: PendingItem[];
@@ -206,10 +245,5 @@ export function emptyData(tenant = ""): ConsoleData {
     orgs: [], users: [], roles: [], permissions: [], providers: [], scimTokens: [],
     webhooks: [], apps: [], audit: [], activities: [], pending: [],
     branding: { ...DEFAULT_BRAND, tenantId: tenant, draftVersion: 0, publishedAt: "" },
-    policies: {
-      password: { minLength: 0, reuse: 0, blacklist: false },
-      login: { sessionPolicy: "", maxSessions: 0, idleMinutes: 0 },
-      ssoMfa: { sso: false, mfaTenant: false, mfaOrg: false }, version: 0,
-    },
   };
 }

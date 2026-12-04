@@ -30,7 +30,7 @@ func TestD2RealDependencies(t *testing.T) {
 	rbacSvc := service.NewRBACAdminService(rbacRepo)
 	rbacSvc.SetEntityLookup(userRepo, orgRepo)
 	rbacSvc.UseDelegation(scopes, catalog)
-	userSvc := service.NewUserService(userRepo, orgRepo)
+	userSvc := service.NewUserService(userRepo, orgRepo, service.NewTenantService(repository.NewGormTenantRepository(store)))
 	userSvc.SetAssignmentScope(scopes, members)
 
 	a := "d2A" + tid

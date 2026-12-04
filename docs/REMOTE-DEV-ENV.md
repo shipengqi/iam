@@ -58,7 +58,7 @@ Go/Node 使用阿里云下载镜像，pnpm 使用 npm 镜像，Go 模块代理�
 | PostgreSQL | iam-dev-postgres-1 | 16.16 | 127.0.0.1:5432 | healthy；SQL 查询成功 |
 | Redis | iam-dev-redis-1 | 7.4.12 | 127.0.0.1:6379 | healthy；PING 返回 PONG |
 | RabbitMQ | iam-dev-rabbitmq-1 | 3.9.11 | 127.0.0.1:5672、127.0.0.1:15672 | healthy；原有 AMQP 集成测试通过 |
-| MySQL | 可选 mysql profile | 配置为 mysql:8 | 127.0.0.1:3306 | 尚未启动或验证 |
+| MySQL | 可选 mysql profile | 配置为 mysql:8 | 127.0.0.1:3306 | 迁移已在独立验证库验证；业务 profile 尚未作为当前环境事实 |
 
 RabbitMQ 的 3-management-alpine 标签实际拉取到 3.9.11；升级到选定的受支持版本及验证升级路径仍是部署准备事项。这里记录实际结果，不能按标签推断成 3.13。
 
@@ -74,7 +74,7 @@ Compose 使用独立命名卷 iam-dev_pgdata、iam-dev_redisdata、iam-dev_rabbi
 
 ## 3. 数据库与种子
 
-- iam：开发库；已执行仓库中全部 **14 个 PostgreSQL up 迁移**，已应用开发种子。PostgreSQL 目录本来就没有独立的 000013 文件，没有补造迁移。
+- iam：开发库；早期基线已执行当时的 **14 个 PostgreSQL up 迁移**并应用开发种子，后续新增迁移需按迁移入口补跑。PostgreSQL 目录没有独立的 000013 文件，不补造迁移。
 - iam_verify：基础设施测试专用库，从初始化后的开发库复制，包含同样的结构和引导租户。E2E 使用这个库，不直接使用开发库。
 - 开发种子使用租户 t-bootstrap、用户名 admin，保留示例种子的角色与应用配置，但将示例密码替换为远端随机凭据。密码只存于上述远端配置文件。
 
@@ -84,7 +84,7 @@ Compose 使用独立命名卷 iam-dev_pgdata、iam-dev_redisdata、iam-dev_rabbi
 /opt/iam-dev/bin/iam-dev migrate
 ~~~
 
-迁移入口通过 PostgreSQL 容器内的客户端执行当前仓库 SQL，记录 schema_migrations。每份 SQL 与对应版本记录在同一事务中应用，已经应用的版本会跳过。此入口目前只迁移开发库 iam；后续新增迁移时，需另外更新验证库，不能假设旧快照自动跟随。MySQL 的 15 份 up 迁移尚未验证。
+迁移入口通过 PostgreSQL 容器内的客户端执行当前仓库 SQL，记录 schema_migrations。每份 SQL 与对应版本记录在同一事务中应用，已经应用的版本会跳过。此入口只迁移开发库 iam；后续新增迁移时，需另外更新验证库，不能假设旧快照自动跟随。仓库现有 24 份 PostgreSQL 与 25 份 MySQL up 迁移；MySQL 迁移已在独立验证库验证，但尚未接入当前业务 profile。
 
 ## 4. 常用操作
 
@@ -125,7 +125,7 @@ docker compose --env-file /opt/iam-dev/config/services.env \
 
 程序配置为回环地址：auth HTTP 8080，admin HTTP 8081，auth gRPC 18090，pages 5173，console 5174。console 的 .env.local 在远端由仓库的公开配置示例创建，使用 t-bootstrap 和 localhost 回调地址。
 
-本次只进行了限时后端启动检查，检查后程序已停止；当前持续运行的是三个基础服务容器。**auth 入口目前会复现已知的预热失败，不能据此开始完整登录验收。**
+早期只进行了限时后端启动检查，检查后程序已停止；当前持续运行的是三个基础服务容器。当时的 auth 预热失败已在 11-30 轮修复，旧检查结论不再代表当前状态。
 
 需要浏览器访问时，从本机建立隧道，不需要开放新的公网端口：
 
@@ -135,7 +135,7 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
   -L 5173:127.0.0.1:5173 -L 5174:127.0.0.1:5174 iam-dev-ecs
 ~~~
 
-后续运行成功后通过 http://localhost:5174/ 访问管理前端。localhost issuer、回调和隧道地址应保持一致；此配置服务于旧独立进程调试。2026-12-02 起常驻容器测试环境优先使用文末的 sslip.io 地址。
+localhost issuer、回调和隧道地址应保持一致；localhost 用于独立进程调试。当前常驻容器测试环境优先使用文末的 sslip.io 地址。
 
 ## 5. 实际验证结果与复跑命令
 

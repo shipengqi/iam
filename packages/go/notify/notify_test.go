@@ -75,7 +75,7 @@ func TestNotifierAsync(t *testing.T) {
 	queue := &notify.NoopQueue{}
 	n := notify.NewNotifier(nil, queue)
 	note := notify.Notification{
-		ID: "note_1", TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+		ID: "note_1", TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 	}
 	if err := n.Send(context.Background(), note); err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestNotifierAsync(t *testing.T) {
 func TestNotifierDurablePublishRequiresID(t *testing.T) {
 	n := notify.NewNotifier(nil, &notify.NoopQueue{})
 	if err := n.Send(context.Background(), notify.Notification{
-		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 	}); err == nil {
 		t.Fatal("direct publish without an explicit ID must fail closed")
 	}
@@ -117,7 +117,7 @@ func TestNotifierDirect(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	n := notify.NewNotifier(mailer, nil) // 无队列 → 同步发送
 	err := n.Send(context.Background(), notify.Notification{
-		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 		Data: map[string]string{"body": "<h1>Welcome</h1>"},
 	})
 	if err != nil {

@@ -67,12 +67,12 @@ type passwordLoginInput struct {
 // passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
 // 两个 HTTP 入口只在租户来源和响应写法上不同，不各自重述这条规则。
 type passwordLogin struct {
-	auth       *usecase.AuthUsecase
-	auditor    *notify.Auditor
-	iss        *sessionissue.Issuer
-	recovery   *accountrecovery.Service
-	issuer     string
-	secure     bool
+	auth     *usecase.AuthUsecase
+	auditor  *notify.Auditor
+	iss      *sessionissue.Issuer
+	recovery *accountrecovery.Service
+	issuer   string
+	secure   bool
 }
 
 // Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。

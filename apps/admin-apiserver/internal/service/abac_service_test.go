@@ -27,7 +27,7 @@ func TestABACCreateNormalizesAndNotifies(t *testing.T) {
 	policy, err := svc.Create(abacCtx(), service.ABACPolicyInput{
 		Name: "  owner-get  ", Effect: "  ALLOW ",
 		Resource: " /api/v1/orders/* ", Action: " get ",
-		Conditions: map[string]any{"attr": "resource.owner_id"},
+		Conditions: map[string]any{"attr": "resource.owner_id", "op": "pr"},
 		Priority:   10, Enabled: &enabled,
 	})
 	if err != nil {
@@ -59,8 +59,8 @@ func TestABACCreateDefaultsNameAndEnabled(t *testing.T) {
 	if policy.Name != policy.ID || !policy.Enabled {
 		t.Fatalf("defaults wrong: %+v", policy)
 	}
-	if policy.ConditionJSON != "null" {
-		t.Fatalf("nil conditions keep legacy json.Marshal behavior, got %q", policy.ConditionJSON)
+	if policy.ConditionJSON != "{}" {
+		t.Fatalf("nil conditions must be stored as unconditional empty object, got %q", policy.ConditionJSON)
 	}
 }
 
@@ -111,5 +111,31 @@ func TestABACListRejectsOutOfRangePage(t *testing.T) {
 	}
 	if _, _, err := svc.List(abacCtx(), -1, 20); err == nil {
 		t.Fatal("negative offset must be rejected")
+	}
+}
+
+func TestABACCreateRejectsInvalidConditionsBeforePersist(t *testing.T) {
+	repo := repository.NewMemoryABACPolicyStore()
+	svc := service.NewABACService(repo)
+	cases := []map[string]any{
+		{"attr": "user.department", "op": "matches", "value": "eng"},
+		{"attr": "user.department"},
+		{"attr": "user.department", "op": "eq"},
+		{"attr": "user.department", "op": "in", "value": "eng"},
+		{"all": []any{}, "any": []any{map[string]any{"attr": "a", "op": "pr"}}},
+		{"attr": "a", "op": "pr", "unknown": true},
+		{"all": []any{map[string]any{"attr": "a", "op": "pr"}}, "not": map[string]any{"attr": "b", "op": "pr"}},
+	}
+	for _, conditions := range cases {
+		_, err := svc.Create(abacCtx(), service.ABACPolicyInput{
+			Effect: "allow", Resource: "/r", Action: "get", Conditions: conditions,
+		})
+		var apiErr *response.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != response.CodeValidation {
+			t.Fatalf("conditions %v must fail validation, got %v", conditions, err)
+		}
+	}
+	if total, err := repo.Count(abacCtx()); err != nil || total != 0 {
+		t.Fatalf("invalid conditions persisted: total=%d err=%v", total, err)
 	}
 }

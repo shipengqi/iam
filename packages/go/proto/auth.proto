@@ -17,6 +17,10 @@ service AuthService {
   // ClearLockout 清除指定用户的登录失败计数与锁定（管理员解锁）。
   // 同时清理 userID key 与该用户全部 identifier key，避免换标识仍被锁。
   rpc ClearLockout(ClearLockoutRequest) returns (ClearLockoutResponse);
+  // Queue a verification email for an authorized management request.
+  rpc SendEmailVerification(SendEmailVerificationRequest) returns (SendEmailVerificationResponse);
+  // Read current lockouts for management rows already authorized by admin API.
+  rpc GetUserLockouts(GetUserLockoutsRequest) returns (GetUserLockoutsResponse);
   // Authorize 集中式认证鉴权入口：从 token 解析身份（不接受调用方传 userID，
   // 防止伪造），校验用户状态后执行 RBAC + ABAC 判定。所有 app 的资源请求都经此。
   rpc Authorize(AuthorizeRequest) returns (AuthorizeResponse);
@@ -78,6 +82,29 @@ message ClearLockoutRequest {
 
 message ClearLockoutResponse {
   bool cleared = 1;
+}
+
+message SendEmailVerificationRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string actor_id = 3;
+}
+
+message SendEmailVerificationResponse {
+  bool queued = 1;
+}
+
+message GetUserLockoutsRequest {
+  string tenant_id = 1;
+  repeated string user_ids = 2;
+}
+
+message UserLockout {
+  int64 locked_until_unix = 1;
+}
+
+message GetUserLockoutsResponse {
+  map<string, UserLockout> states = 1;
 }
 
 // AuthorizeRequest 的 token 是身份的唯一来源：subject/tenant 从 token 解析，

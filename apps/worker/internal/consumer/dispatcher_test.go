@@ -166,7 +166,7 @@ func TestDispatchNotification(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	d := &consumer.Dispatcher{Mailer: mailer}
 	note := notify.Notification{
-		TenantID: "t_1", Channel: "email", To: "a@example.com", Template: "welcome",
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 		Data: map[string]string{"body": "hello"},
 	}
 	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventNotification, Payload: payload(t, note)}); err != nil {

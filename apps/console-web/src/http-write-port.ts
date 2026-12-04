@@ -12,11 +12,12 @@ import { accountStatusToWire, clientStatusToWire } from "./status.ts";
  */
 type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
-  | "setUserOrgs" | "resetUserPassword" | "logoutAll"   | "createRole" | "grantPermission" | "revokePermission"
+  | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"   | "createRole" | "grantPermission" | "revokePermission"
   | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
   | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
+  | "createABACPolicy" | "saveABACPolicy" | "deleteABACPolicy"
 >;
 
 // 参数形状必须跟 api.ts 一致；返回值对 adapter 保持未知，
@@ -59,6 +60,9 @@ export function createHttpWritePort(
           return api.deleteUser(spec.params.id);
         case "USER_PASSWORD_RESET":
           return api.resetUserPassword(spec.params.id, spec.params.newPassword);
+        case "USER_UNLOCK": return api.unlockUser(spec.params.id);
+        case "USER_EMAIL_RESEND": return api.resendUserEmailVerification(spec.params.id);
+        case "USER_EMAIL_VERIFY": return api.markUserEmailVerified(spec.params.id, spec.params.email);
         case "USER_FORCE_LOGOUT":
           return api.logoutAll(spec.params.id);
         case "USER_ORGS_UPDATE":
@@ -120,11 +124,20 @@ export function createHttpWritePort(
             ...(spec.params.status ? { status: clientStatusToWire(spec.params.status) } : {}),
           });
         case "APP_TOGGLE":
-          return api.updateApp(spec.params.id, { status: clientStatusToWire(spec.params.status) });
+          return api.updateApp(spec.params.id, {
+            ...(spec.params.status ? { status: clientStatusToWire(spec.params.status) } : {}),
+            ...(spec.params.patch ?? {}),
+          });
         case "APP_DELETE":
           return api.deleteApp(spec.params.id);
         case "POLICY_SAVE":
           return api.saveOwnTenantConfig(spec.params.config);
+        case "ABAC_CREATE":
+          return api.createABACPolicy(spec.params.input);
+        case "ABAC_SAVE":
+          return api.saveABACPolicy(spec.params.id, spec.params.input);
+        case "ABAC_DELETE":
+          return api.deleteABACPolicy(spec.params.id);
         case "BRANDING_SAVE":
           return api.saveBranding(spec.params.config);
         case "BRANDING_PUBLISH":

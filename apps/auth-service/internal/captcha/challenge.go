@@ -22,13 +22,13 @@ func ParseMode(s string) Mode {
 //   - image: Data 是 base64 PNG（含 data:image/png;base64, 前缀）
 //   - behavior: Image/Thumb 是 base64 图片，Prompt 是提示文字
 type Challenge struct {
-	ID       string `json:"id"`
-	Mode     Mode   `json:"mode"`
-	Data     string `json:"data,omitempty"`     // image 模式的图片
-	Image    string `json:"image,omitempty"`    // behavior 模式主图
-	Thumb    string `json:"thumb,omitempty"`    // behavior 模式缩略图
-	Prompt   string `json:"prompt,omitempty"`   // behavior 模式提示
-	ExpiresIn int   `json:"expires_in"`         // 秒
+	ID        string `json:"id"`
+	Mode      Mode   `json:"mode"`
+	Data      string `json:"data,omitempty"`   // image 模式的图片
+	Image     string `json:"image,omitempty"`  // behavior 模式主图
+	Thumb     string `json:"thumb,omitempty"`  // behavior 模式缩略图
+	Prompt    string `json:"prompt,omitempty"` // behavior 模式提示
+	ExpiresIn int    `json:"expires_in"`       // 秒
 }
 
 // Answer 是校验时提交的答案。

@@ -28,7 +28,7 @@ func TestE1RealDependencies(t *testing.T) {
 	appRepo := repository.NewGormAppRepository(store)
 	scopes := datascope.New(store)
 	members := repository.NewGormMemberRepository(store)
-	userSvc := service.NewUserService(userRepo, orgRepo)
+	userSvc := service.NewUserService(userRepo, orgRepo, service.NewTenantService(repository.NewGormTenantRepository(store)))
 	userSvc.SetAssignmentScope(scopes, members)
 	appSvc := service.NewAppService(appRepo)
 

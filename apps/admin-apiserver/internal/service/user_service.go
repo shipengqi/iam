@@ -32,12 +32,14 @@ func mapNotFound(err error, message string) error {
 
 // UserService 处理用户生命周期业务逻辑。
 type UserService struct {
-	repo           repository.UserRepository
-	orgRepo        repository.OrgRepository
-	passwordPolicy PasswordPolicy
-	account        *UserAccount
-	scopes         ScopeResolver               // D2: tenant-level assignment authority
-	members        repository.MemberRepository // D2: lifecycle-safe membership writes
+	lockoutReader UserLockoutReader
+	verification  EmailVerificationRequester
+	repo          repository.UserRepository
+	orgRepo       repository.OrgRepository
+	policies      TenantConfigReader
+	account       *UserAccount
+	scopes        ScopeResolver               // D2: tenant-level assignment authority
+	members       repository.MemberRepository // D2: lifecycle-safe membership writes
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -66,18 +68,17 @@ func (SlogEventReporter) Degraded(_ context.Context, tenantID, userID, action st
 		"error", err, "tenant", tenantID, "user", userID, "action", action)
 }
 
-func NewUserService(repo repository.UserRepository, orgRepo repository.OrgRepository) *UserService {
+func NewUserService(repo repository.UserRepository, orgRepo repository.OrgRepository, policies TenantConfigReader) *UserService {
 	return &UserService{
 		repo: repo, orgRepo: orgRepo,
-		passwordPolicy: DefaultPasswordPolicy(),
-		account:        NewUserAccount(repo),
+		policies: policies,
+		account:  NewUserAccount(repo),
 	}
 }
 
 // 以下 Set* 保留原有注入接口；依赖实际落在 UserAccount 模块上，Handler 与装配代码不变。
 func (s *UserService) SetEventPublisher(p EventPublisher) { s.account.SetEventPublisher(p) }
 func (s *UserService) SetEventReporter(r EventReporter)   { s.account.SetEventReporter(r) }
-func (s *UserService) SetPasswordPolicy(p PasswordPolicy) { s.passwordPolicy = p }
 
 // SetRevocation 注入 C3 作废深模块：凭据变更动作在写库前调用，失败即 503。
 func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.account.SetRevocation(r) }
@@ -203,7 +204,7 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		bindings = append(bindings, domain.UserOrg{OrgID: orgID, IsPrimary: i == 0})
 	}
 
-	if err := ValidatePassword(in.Password, s.passwordPolicy); err != nil {
+	if err := s.validatePassword(ctx, in.Password); err != nil {
 		return nil, err
 	}
 	hash, err := HashPassword(in.Password)
@@ -397,7 +398,7 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 			if !VerifyPassword(oldPassword, u.PasswordHash) {
 				return false, response.NewAPIError(response.CodeValidation, "old password is incorrect", nil)
 			}
-			if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
+			if err := s.validatePassword(ctx, newPassword); err != nil {
 				return false, err
 			}
 			hash, err := HashPassword(newPassword)
@@ -418,7 +419,7 @@ func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string)
 		Revoke: platformcred.ReasonPasswordReset,
 		Event:  "password_reset",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if err := ValidatePassword(newPassword, s.passwordPolicy); err != nil {
+			if err := s.validatePassword(ctx, newPassword); err != nil {
 				return false, err
 			}
 			hash, err := HashPassword(newPassword)

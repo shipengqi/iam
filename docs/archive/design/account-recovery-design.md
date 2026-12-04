@@ -1,10 +1,10 @@
 # 账号恢复与邮箱验证设计
 
-> 状态：已实现（P0 + P1，未做 P2 模板/品牌域名/验证码）。实现偏差见 §11。
+> **归档（2026-12-04）**：P0/P1/P2 均已落地；现状以 [ARCHITECTURE §15.2～15.8](../../ARCHITECTURE.md) 为准。本文只保留当时的设计依据与偏差记录。
 > 日期：2026-12-03
 > 范围：邮箱渠道为主；**短信不做**（但保留既有 seam，不新增短信代码）
 > 前提：项目处于开发阶段，**不兼容旧数据**——不做存量回填，安全默认值直接收紧。
-> 关联：[ARCHITECTURE §16.3 凭据与密码](../ARCHITECTURE.md)、[ADR-0010 显式联邦身份绑定](../adr/0010-explicit-federated-identity-linking.md)、[ADR-0011 事务事件](../adr/0011-transactional-events-and-authoritative-policy.md)、[部署契约 G](../contracts/G-DEPLOYMENT-CONTRACT.md)
+> 关联：[ARCHITECTURE §16.3 凭据与密码](../../ARCHITECTURE.md)、[ADR-0010 显式联邦身份绑定](../../adr/0010-explicit-federated-identity-linking.md)、[ADR-0011 事务事件](../../adr/0011-transactional-events-and-authoritative-policy.md)、[部署契约 G](../../contracts/G-DEPLOYMENT-CONTRACT.md)
 
 ---
 
@@ -404,18 +404,20 @@ navigate(screen: "mfa" | "login" | "verify-email"): void;
 3. **`notify.Delivery` 的 Subject 语义**：P0 让 `Template` 承载可读标题是权宜之计；P2 必须加 `Subject` 字段并同步 worker/F2 收据测试。
 4. **邮件可达性**：无 SPF/DKIM/DMARC、无退信处理、无发送配额监控时，验证邮件进垃圾箱会让「未验证邮箱不能登录」变成可用性事故。建议 P1 上线时同时提供管理员手动标记已验证的兜底端点（P2 已列，必要时提前）。
 5. **联邦 / SCIM 导入用户**：`EmailVerifiedAt` 由 IdP 声明或导入系统决定；本地流程不得覆盖，但管理员手动标记需要权限点与审计。
-6. **ARCHITECTURE §16.3 的验证码要求**：本方案 P0/P1 用限流替代、P2 补验证码，属于对既有架构条文的阶段性偏差，评审时需显式确认或调整排期。
+6. **ARCHITECTURE §16.3 的验证码要求**：本方案 P0/P1 用限流替代、2026-12-04 的 P2 批次 3 已补找回验证码（见 [ARCHITECTURE §15.5](../../ARCHITECTURE.md)），阶段性偏差关闭。
 
 ---
 
 ## 12. 实现记录与偏差（2026-12-03）
+
+> 本节保留当时的实现偏差；2026-12-04 的管理员兜底、SSO recovery 接线与验证邮件有效期修正见 [ARCHITECTURE.md](../../ARCHITECTURE.md) §15.1。
 
 已落地 P0 + P1，验证：Go 全模块 build/test ✅；前端 typecheck ✅；单测 ui 6 / sdk-js 28 / sdk-react 47 / pages 13 / console 83 ✅；build ✅；pages e2e 90/90 ✅；console e2e 23/23 ✅。
 
 相对本设计的实现偏差：
 
 1. **登录拦截用专用错误码，不走 `pending.Begin` 的 MFA challenge**。`AuthUsecase.Login` 在密码正确后按 `RequireVerifiedEmail` 设置 `LoginResult.NeedsEmailVerification`（认证未完成标志），handler 短路凭据交付并返回 `EMAIL_VERIFICATION_REQUIRED`（401，details 带 identifier）；SDK 状态机在 catch 里识别该码并 `navigate("verify-email")`。理由：邮箱验证不需要 `mfachallenge.Store` 的受限事务，复用它会把验证塞进 MFA 状态机。代价：OIDC 登录入口（`oidc_handler.go` 的 `passwordLogin`）未注入 recovery，因此只在 `/api/v1/auth/login` 主入口拦截；联邦用户由 IdP 声明验证，不受影响。
-2. **发信走 `outbox.Writer` 直接发布 `mq.EventNotification`，未构造 `notify.Notifier`**。`notify.Notifier.Send` 的 queue 分支与本实现等价，但 `Delivery` 的 channel/body fallback 由 worker 侧持有；本实现在模块内渲染 body 并填 `Notification.Data["body"]`，语义一致，少一层 adapter。
+2. **发信走 `outbox.Writer` 直接发布 `mq.EventNotification`，未构造 `notify.Notifier`**。`Delivery` 的 channel/body fallback 由 worker 侧持有；本实现在恢复模块内调用 `mail.Renderer` 渲染正文并填 `Notification.Data["body"]`，主题放新增的 `Notification.Subject`，`Template` 只保留模板标识语义，语义一致，少一层 adapter。
 3. **耗时抹平在 Service 内的 `uniform()`（默认 150ms）**，账号不存在时也走完 `Admit → resolve → Issue(decoy) → Record` 骨架；decoy 令牌带短 TTL 存 Redis，不发布通知。
 4. **未做**：管理员手动标记已验证 / 重发验证邮件的端点（P2）、邮件模板注册与 i18n/品牌化（P2）、租户品牌域名链接（P2）、找回验证码（P2）、短信（范围外）。
 5. **顺带修复**：`auth-and-load.spec.ts` 用一次性 `allTextContents()` 读异步集合导致偶发失败，改为可重试的 `toContainText` 断言。

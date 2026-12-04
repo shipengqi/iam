@@ -38,7 +38,7 @@ func (c *capturingLockoutClearer) Clear(_ context.Context, tenantID, userID stri
 func newUserService() (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	ur := repository.NewMemoryUserRepository()
 	or := repository.NewMemoryOrgRepository()
-	svc := service.NewUserService(ur, or)
+	svc := service.NewUserService(ur, or, defaultTenantConfigs{})
 	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
 	svc.SetLockoutClearer(&capturingLockoutClearer{})
 	return svc, ur, or
@@ -357,4 +357,11 @@ func TestUserListPagination(t *testing.T) {
 	if _, err := svc.List(userCtx(), 0, 201); err == nil {
 		t.Fatal("limit > 200 should fail")
 	}
+}
+
+type defaultTenantConfigs struct{}
+
+func (defaultTenantConfigs) GetConfig(context.Context, string) (*domain.TenantConfig, error) {
+	cfg := domain.DefaultTenantConfig()
+	return &cfg, nil
 }

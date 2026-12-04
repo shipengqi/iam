@@ -91,3 +91,43 @@ test("写失败展示服务端错误文案，且不把未提交数据显示成�
   expect(mock.requests.some((request) => request.method === "POST" && request.path === "/api/v1/orgs")).toBe(true);
   await expect(page.getByText("临时组织")).toHaveCount(0);
 });
+
+test("应用 OIDC 策略完整往返，客户端类型与认证方式只读", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#apps");
+  await page.getByRole("button", { name: "OIDC 策略" }).click();
+  const dialog = page.getByRole("dialog", { name: /OIDC 策略/ });
+
+  await expect(dialog.getByLabel("客户端类型")).toHaveValue("public");
+  await expect(dialog.getByLabel("Token Endpoint 认证方式")).toHaveValue("none");
+  await dialog.getByLabel("重定向 URI（每行一个）").fill("https://example.com/cb\nhttps://example.com/cb2");
+  await dialog.getByLabel("Scopes（每行一个：openid / profile / email / phone）").fill("openid\nprofile\nemail");
+  await dialog.getByLabel("允许的浏览器来源（每行一个，可选）").fill("https://example.com");
+  await dialog.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "更新应用成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PATCH" && request.path === "/api/v1/apps/app-1");
+  expect(bodyOf(put)).toMatchObject({
+    redirect_uris: ["https://example.com/cb", "https://example.com/cb2"],
+    scopes: ["openid", "profile", "email"],
+    grant_types: ["authorization_code", "refresh_token"],
+    resource_audiences: ["iam-userinfo"],
+    allowed_origins: ["https://example.com"],
+  });
+  expect(bodyOf(put)).not.toHaveProperty("client_type");
+  expect(bodyOf(put)).not.toHaveProperty("client_secret");
+});
+
+test("应用策略中的非法 scope 在请求前被拦截并保留草稿", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#apps");
+  await page.getByRole("button", { name: "OIDC 策略" }).click();
+  const dialog = page.getByRole("dialog", { name: /OIDC 策略/ });
+  const scopes = dialog.getByLabel("Scopes（每行一个：openid / profile / email / phone）");
+  await scopes.fill("openid\nadmin");
+  await dialog.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(dialog.getByRole("alert")).toContainText("scope");
+  await expect(scopes).toHaveValue("openid\nadmin");
+  expect(mock.requests.some((request) => request.method === "PATCH" && request.path === "/api/v1/apps/app-1")).toBe(false);
+});

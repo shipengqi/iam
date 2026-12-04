@@ -37,7 +37,9 @@ func TestRedisStoreVerify(t *testing.T) {
 	}
 	// GETDEL 一次性
 	ok, _ = store.Verify(ctx, id, "Ab3D")
-	if ok { t.Fatal("captcha should be single-use") }
+	if ok {
+		t.Fatal("captcha should be single-use")
+	}
 }
 
 func TestRedisStoreExpiry(t *testing.T) {
@@ -50,7 +52,9 @@ func TestRedisStoreExpiry(t *testing.T) {
 	store.Save(ctx, id, "ABCD", 100*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)
 	ok, _ := store.Verify(ctx, id, "ABCD")
-	if ok { t.Fatal("expired captcha should fail") }
+	if ok {
+		t.Fatal("expired captcha should fail")
+	}
 }
 
 func TestRedisStoreWrongAnswerConsumes(t *testing.T) {
@@ -62,7 +66,11 @@ func TestRedisStoreWrongAnswerConsumes(t *testing.T) {
 	id := "test_captcha_redis_3"
 	store.Save(ctx, id, "ABCD", time.Minute)
 	ok, _ := store.Verify(ctx, id, "WRONG")
-	if ok { t.Fatal("wrong answer should fail") }
+	if ok {
+		t.Fatal("wrong answer should fail")
+	}
 	ok, _ = store.Verify(ctx, id, "ABCD")
-	if ok { t.Fatal("wrong attempt should still consume captcha") }
+	if ok {
+		t.Fatal("wrong attempt should still consume captcha")
+	}
 }

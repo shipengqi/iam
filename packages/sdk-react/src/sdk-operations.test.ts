@@ -39,8 +39,8 @@ function fakeClient(calls: Call[]): IAMClient {
       calls.push({ method: "register", args: [input] });
       return { user_id: "u2" };
     },
-    forgotPassword: async (identifier: string) => {
-      calls.push({ method: "forgotPassword", args: [identifier] });
+    forgotPassword: async (input: { identifier: string; captcha?: { id: string } }) => {
+      calls.push({ method: "forgotPassword", args: [input] });
       return { message: "sent" };
     },
     resetPassword: async (token: string, password: string) => {
@@ -112,11 +112,14 @@ test("register 把 displayName 映射为 display_name 且省略空字段", async
   });
 });
 
-test("forgotPassword 透传 identifier", async () => {
+test("forgotPassword 透传 identifier 与验证码答案", async () => {
   const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
-  await ops.forgotPassword("alice@example.com");
-  assert.deepEqual(calls.find((call) => call.method === "forgotPassword")?.args, ["alice@example.com"]);
+  const captcha = { id: "cap1", mode: "image" as const, text: "ABCD" };
+  await ops.forgotPassword("alice@example.com", captcha);
+  assert.deepEqual(calls.find((call) => call.method === "forgotPassword")?.args, [
+    { identifier: "alice@example.com", captcha },
+  ]);
 });
 
 test("resetPassword 透传 token 与 password", async () => {
@@ -135,5 +138,5 @@ test("client 解析函数每次操作都取最新 client", async () => {
   current = fakeClient(secondCalls);
   await ops.forgotPassword("alice@example.com");
   assert.equal(firstCalls.length, 1);
-  assert.deepEqual(secondCalls, [{ method: "forgotPassword", args: ["alice@example.com"] }]);
+  assert.deepEqual(secondCalls, [{ method: "forgotPassword", args: [{ identifier: "alice@example.com" }] }]);
 });

@@ -69,7 +69,7 @@ func newReplaceService(t *testing.T) (*service.UserService, *countingRepo, *reas
 	}
 	reasons := newReasonCapture()
 	publisher := &capturingPublisher{}
-	svc := service.NewUserService(repo, nil)
+	svc := service.NewUserService(repo, nil, defaultTenantConfigs{})
 	svc.SetRevocation(platformcred.New(reasons, platformcred.NewMemoryReporter(), time.Hour))
 	svc.SetEventPublisher(publisher)
 	return svc, repo, reasons, publisher
@@ -116,7 +116,7 @@ func TestReplaceDependentRowFailurePropagates(t *testing.T) {
 	failure := errors.New("extension row unavailable")
 	_, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
 		DisplayName: strPtr("changed"),
-		WithinTx: func(context.Context) error { return failure },
+		WithinTx:    func(context.Context) error { return failure },
 	})
 	if !errors.Is(err, failure) {
 		t.Fatalf("err = %v, want the dependent-row failure", err)

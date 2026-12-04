@@ -4,7 +4,7 @@ config:
   appEnv: prod
   authIssuer: "https://auth.example.com"
   consoleOrigin: "https://console.example.com"
-  pagesBaseURL: "https://pages.example.com"
+  pagesBaseURL: "http://localhost:5173"
   cookieSecure: "true"
   trustedProxies: ""
   corsAllowedOrigins: "https://console.example.com,https://pages.example.com"

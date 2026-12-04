@@ -486,6 +486,83 @@ iam/
 
 后续扩展不属于上述验收范围，需建立独立验收记录：公网域名与 CA、K8s 集群部署、gRPC mTLS、真实 Kafka broker、MySQL 业务 profile、真实外部 IdP/邮件/短信、多副本 HA。扩展前先固定受维护镜像摘要与证书/密钥流程，再按 [归档的 06 部署验收](archive/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 重跑主链路与故障矩阵。
 
+### 15.1 管理端策略、账号恢复与锁定状态（2026-12-04）
+
+本轮完成 TODO 的下一轮代码项；以下结果来自本地自动化验证，尚未部署到测试环境。
+
+- **租户密码策略（原 3.1）**：管理端 Create、ChangePassword、ResetPassword 与 SCIM Replace 共用当前目标租户的权威策略读取；移除固定策略注入接口。租户要求 12 位时 8 位密码被拒，读取失败或配置不可确认返回 503，不改动凭据。策略读取通过 TenantConfigReader 注入，生产使用 TenantService。
+- **策略更新语义（原 3.3）**：两条配置 PUT 路由明确全量替换。请求 adapter 按领域 JSON 契约检查必填字段及 null，省略 captcha_after 或布尔保护字段返回 400；显式 0/false 仍可关闭。字段存在性不进入领域模型；console 全量提交通过浏览器验收。
+- **管理员恢复兜底（原 1.3）**：新增 POST /api/v1/users/{id}/email-verification/resend（成功入队返回 202）与 POST /api/v1/users/{id}/email-verification/confirm（请求含当前邮箱）。沿用路由鉴权和租户隔离；现有 console:admin 的 /api/v1/* 权限覆盖新增路由，无需平行权限体系。重发经内部 SendEmailVerification RPC 复用 accountrecovery、令牌存储和 outbox；通知无法入队或审计失败不能报告成功。人工确认经 UserAccount 写入，审计 action 为 account.email_verified_by_admin；邮箱变更后旧确认被拒，重复确认幂等，不修改无关联邦或手机号验证事实。
+- **登录发信一致性（原第 2 项）**：OIDC 生产装配注入 recovery。主登录与 SSO 登录已共用邮箱拦截，本轮补齐相同发信行为；未验证时两者均返回 EMAIL_VERIFICATION_REQUIRED，不交付 Cookie 或授权事务。修正验证邮件将分钟误标为小时的文案，默认显示 24 小时。
+- **真实锁定状态与解锁（原 3.2）**：新增内部批量 GetUserLockouts RPC，管理端用户/组织成员列表与详情读取 auth-service 的用户及邮箱/手机号/用户名锁，读取失败返回 503。修正 ClearLockout 的用户查询缺少租户上下文及仅清用户 key 的故障降级，用户标识读取失败时拒绝假成功。console 展示锁定时间与邮箱验证状态，提供解锁、重发、人工确认操作；写成功后重新读取，失败保留状态。管理字段在管理投影中显式暴露，domain.User 的公开 JSON 不扩展。
+- **验收（原第 4 项）**：admin-apiserver、auth-service、worker、proto 与管理契约测试通过；console typecheck/build、89 条单测及 33 条 Chrome e2e 通过（含策略选择器，以及恢复/解锁成功与失败路径）。Go 测试覆盖策略旁路、503、权限拒绝、目标租户/操作者、审计及完整标识解锁。
+
+部署时同步更新 auth-service 与 admin-apiserver 的 gRPC 契约。仅有本地 mock/内存验证的外部依赖不视为实际验收；实际邮件收件、DNS 验证、退信与配额告警仍按 [邮件验收清单](email-delivery-acceptance.md) 执行，目前缺少验收邮箱，保留在 [TODO](TODO.md)。
+
+### 15.2 P2 恢复前置修正（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §0 的前置差距修正，对应 TODO 的「前置」项。仍属本地自动化验证，未部署。
+
+- **三级限流**：路由 IP 层改为 `recovery_ip`（5 次/15 分钟）；恢复模块内新增 `recovery_identifier`（3 次/15 分钟）与 `recovery_tenant`（60 次/15 分钟），生产统一由 `ratelimit.Limiter.Allow` 支撑。identifier 在模块内归一化（trim + 小写 + 去空格），避免变形绕过；限流器未注入或 Redis 故障一律 503，不降级放行。
+- **防枚举与 decoy**：不存在、停用、无已验证邮箱以及不可重发的账号都写一枚 1 分钟 TTL 的 decoy 令牌（合成用户 ID 由租户与 identifier 摘要派生），不发布通知；权威用户存储故障上抛 503，公开响应对可恢复/不可恢复账号保持一致。耗时覆盖超过 150ms 下限的场景不再额外填充。
+- **审计语义**：`account.recovery_requested` / `account.verification_requested` 记 `accepted`（请求已受理），投递结果单独由 `account.recovery_delivery` / `account.verification_sent` 记 `success`/`failure`。投递失败仍不向客户端暴露账号状态，审计不再出现虚假的发送成功。管理员 `SendVerification` 的显式失败路径保持 503。
+- **验证**：`go test ./apps/auth-service/...` 全绿；新增测试覆盖两级限流独立触发与故障拒绝、decoy 写入与 TTL、归一化、投递失败审计、超过等待下限的耗时一致性及限流 scope 契约。管理员路径与通知 worker 未改协议。
+
+### 15.3 邮件模板、i18n 与品牌（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §1 的批次 1，对应 TODO 的 1.1，仍为本地自动化验证。
+
+- **渲染深模块**：`platform/mail.Renderer` 只接收模板标识、语言、品牌与领域变量，返回主题和正文；HTML 固定在模板资源里，`SMTPMailer.RegisterTemplate` 与 accountrecovery 中的硬编码中文 HTML 同时删除。渲染器无租户状态，中英文分别覆盖重置、验证和改密通知；过期时间从实际令牌 TTL 生成，缺失或非正数会导致渲染失败而不是写入错误文案。
+- **通知契约**：`Notification` 新增 `Subject`；`Delivery.Send` 用它作为邮件主题，`Template` 回归模板标识/短信模板码语义，邮件缺少主题属本地校验错误。worker 消费的 payload 与管理员 `SendVerification` 已同步该字段。
+- **品牌与语言**：`auth-service/internal/tenantbranding` 只读 `published_at IS NOT NULL` 的已发布配置，草稿/读取故障回落公开端点默认值；语言优先级明确为「用户偏好语言 → 用户 Locale → 租户已发布 locale → 默认 zh」。品牌文字由 `html/template` 转义，品牌色只接受 `#RRGGBB`，否则回落默认色；渲染器不跨租户持有状态。
+- **审计语义**：请求受理仍记 `accepted`，渲染/投递成功与失败分别记 `success`/`failure`；渲染失败不发布通知，也不向客户端暴露账号状态。改密通知统一走渲染器，异步/直发两种装配都使用同一主题。
+- **验证**：`go test ./apps/auth-service/...`、mail/notify/worker consumer 测试全绿；新增用例覆盖双语正文/主题、品牌转义与颜色约束、租户语言回退、用户偏好覆盖、已发布品牌读取（草稿不泄漏）、渲染失败审计及 worker 载荷中的 Subject。真实 SMTP/broker 与邮件可达性仍按 P1 1.5 单独验收。
+
+### 15.4 租户页面链接契约（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §2 的批次 2，对应 TODO 的 1.2，仍为本地自动化验证。
+
+- **契约决策**：页面根地址只有部署级一个来源 `PAGES_BASE_URL`；console `/config.json` 的 `loginBase` 在 Helm 中改为读取同一 `pagesBaseURL`，ECS 早已使用同一 `$PAGES_URL`。不把 `Tenant.Domain` 猜作页面域名，也不提供租户级覆盖；配置缺失或非法时启动/请求 fail-closed，不回退到猜测域名。
+- **共享规则**：`platform/pagelinks` 与 `console-web/src/page-links.ts` 共用 `testdata/cases.json`。两者都拒绝非 http(s)、URL 内凭据、`*.example.*`、`.test`、`.internal`、`.local`、私网/回环地址；`localhost` / `127.0.0.1` 作为显式本地开发覆盖保留。链接保留 base 的路径前缀，清除原 query/hash，只注入 `tenant_id` 与（有令牌时）`token`，不携带 `api_base`/`issuer`。
+- **接线**：auth-service 的重置/验证链接改由 `pagelinks.Resolve` 生成，启动配置用 `ValidateBase` 提前拒绝占位值；console 登录页预览复用同一前端函数。管理员 `SendVerification` 的链接同步走共享契约。
+- **验证**：Go 契约用例与 console 单测读取同一 JSON 用例集并全绿；`make test`、`make check-deploy-contract` 与 console 92 条单测通过。真实部署域名仍需在 P1 1.5 的邮件收件验收中验证链接可点击。
+
+### 15.5 找回验证码（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §3 的批次 3，对应 TODO 的 1.4，仍为本地自动化验证。
+
+- **服务端**：新增 `captcha.Gate` 作为 image/behavior 的统一校验 seam，隐藏单次消费、坐标校验与存储故障分类。`RequestReset` 在 admit 与三级限流之后、账号查询之前调用它，验证码模式只取租户 `Auth.CaptchaMode`，请求体里的 `captcha_mode` 不参与决策。缺失/错误/过期/重放是账号无关的 400，存储异常或未装配 gate 是 503。
+- **防枚举**：验证码检查仍位于恢复模块的 `uniform` 骨架内；正确与错误答案的公开响应、错误码/文案对存在与不存在账号一致，服务端测试断言失败路径不会写令牌或发信。
+- **客户端**：sdk-js `forgotPassword` 接收 `{identifier, captcha?}`；sdk-react 的 `AuthIntent`/`AuthOperations` 透传同一答案；pages-web 找回页按 `config.auth.captcha_mode` 渲染验证码，提交失败后递增刷新键换一张未被消费的挑战。
+- **验证**：`make test` 全绿；captcha gate、恢复模块与 handler 新增用例覆盖两种模式、正确/缺失/错误/过期/重放、存储故障、租户模式来源、失败路径的响应一致性与零令牌写入；sdk-js 28、sdk-react 47、pages-web 23、console 92 条单测及四个包的 `tsc --noEmit` 通过。浏览器 e2e 与真实邮件收件仍按既有验收清单单独执行。
+
+### 15.6 高级 JSON 编辑与旧 demo 清理（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §4 的批次 4，对应 TODO 的 3.4 + 3.7，仍为本地自动化验证。
+
+- **高级声明**：`tenant-policy.PolicyDraft` 增加 `advanced`，以原始 JSON 文本保存 `features` / `custom_claims`；保存前拒绝非对象、数组/null、错误值类型、空/超长键与保留声明名，未编辑或留空时原样保留服务端基准。`password_grant` 只显示预留说明，不开放开关；服务端 `Validate()` 仍是最终权威。保存失败继续保留草稿和加载基准。
+- **旧 demo 清理**：删除 `ConsoleData.policies`、`Policies` 接口、空数据与 fixtures 中的 demo 对象；`DATA_COLLECTIONS` 保留 `"policies"` 路由键并归入 live 来源，真实策略页只消费 `TenantConfig`。`policies.adminHint` 中英文改为与 P1 一致的「管理端读写目标租户权威策略」。
+- **验证**：console 93 条单测与 `tsc --noEmit` 通过，新增高级 JSON 模块的非法输入/未编辑保留/服务端权威用例；Playwright 规格新增高级 JSON 往返与非法输入拦截用例，`playwright test --list` 解析 35 条通过，但本机依赖故障下未实际运行浏览器 e2e。
+- **剩余验收项**：浏览器 e2e 需在有完整前端依赖的环境执行；服务端规则变更仍由 domain 测试守护，本批没有放宽任何服务端校验。
+
+### 15.7 应用级 OIDC 策略编辑（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §5 的批次 5，对应 TODO 的 3.5a，仍为本地自动化验证。
+
+- **读模型与写负载**：`AppItem` 补齐 scopes、audiences、重定向/登出回调、grant types、token endpoint auth、allowed origins 等字段，`api.appView` 兼容后端 jsonb 字符串或数组。`app-policy.ts` 把 wire 列表投影成可编辑文本，并在保存前按服务端白名单校验；PATCH 只输出后端允许的字段，未编辑值从读模型原样带出。
+- **写意图与凭据边界**：沿用生成契约的 `APP_TOGGLE` 更新意图（同一 PATCH 端点不允许声明两个 intent），新增 `saveApp` action 透传策略 patch；保存失败保留草稿并显示服务端错误。客户端类型与 token endpoint auth 在编辑弹窗只读，PATCH 不含 `client_type`/`client_secret`；创建 confidential 的一次性 secret 展示保持不变，类型切换的交付缺口未开放。
+- **验证**：`make test`、`make check-deploy-contract` 全绿；console 97 条单测与 `tsc --noEmit` 通过，新增 app-policy 往返/白名单/本地回环用例及 saveApp 写意图用例。Playwright 规格新增 2 条应用策略用例，`playwright test --list` 解析 37 条通过，但本机未实际执行浏览器 e2e。
+- **剩余验收项**：secret 轮换与 public→confidential 类型切换仍需独立的一次性交付流程；浏览器 e2e 需完整前端依赖环境补跑。
+
+### 15.8 ABAC 条件校验与管理页（2026-12-04）
+
+完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §6 的批次 6，对应 TODO 的 3.5b，P2 评审轮全部实施完毕；仍为本地自动化验证。
+
+- **服务端校验**：`rbac.ValidateCondition` 与 evaluator 共用规则：组合节点（all/any/not）必须是非空对象数组/对象且不可混用叶子字段；叶子必须有 attr、支持的操作符与值，`in/not_in` 必须是数组，`pr` 不需要值；未知字段、空组合与不支持的操作符在保存前返回 400。`decodeCondition` 也复用该校验，`ConditionJSON` 的 `{}` 归一化为空条件并明确表示对该资源/动作全量生效。
+- **管理页与写意图**：新增独立 ABAC 导航页，支持列表、创建、JSON 条件编辑、更新、启停与删除；新增 `ABAC_CREATE/ABAC_SAVE/ABAC_DELETE` 生成契约意图，复用现有 `PUT`/`DELETE` 路由。客户端只做基础 JSON/字段校验，服务端 `ValidateAppPolicy` 之外的 `rbac.ValidateCondition` 是条件语义权威；保存失败保留草稿，不显示成功。
+- **鉴权语义**：既有 `checkWithSnapshot` 已按 deny 优先、租户/资源/动作过滤、优先级排序执行，写路径经 UoW 递增 `policy_version` 触发快照失效；本批没有改变 evaluator 的判定顺序，只把条件错误提前到保存阶段。
+- **验证**：`make test`、`make check-deploy-contract` 全绿；新增 Go 用例覆盖合法/非法条件树与保存前拒绝，console 99 条单测与 `tsc --noEmit` 通过，新增 ABAC 草稿往返、写意图与页面 e2e 用例；`playwright test --list` 解析 39 条通过，但本机未实际运行浏览器 e2e。
+
 ---
 
 ## 16. 常见 IAM 议题补充

@@ -9,7 +9,7 @@ import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole } from "./store";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import type { PageKey } from "./data";
-import { AppsPage, AuditPage, BrandingPage, PoliciesPage } from "./pages-config";
+import { ABACPage, AppsPage, AuditPage, BrandingPage, PoliciesPage } from "./pages-config";
 import { IdentityPage, IntegrationsPage, PermissionsPage, RolesPage } from "./pages-access";
 import { OrgsPage, OverviewPage, UsersPage } from "./pages-basic";
 
@@ -25,6 +25,7 @@ const NAV: { key: PageKey; labelKey: string }[] = [
   { key: "apps", labelKey: "nav.apps" },
   { key: "branding", labelKey: "nav.branding" },
   { key: "policies", labelKey: "nav.policies" },
+  { key: "abac", labelKey: "nav.abac" },
   { key: "audit", labelKey: "nav.audit" },
 ];
 
@@ -71,6 +72,7 @@ function Page() {
     case "apps": return <AppsPage />;
     case "branding": return <BrandingPage />;
     case "policies": return <PoliciesPage />;
+    case "abac": return <ABACPage />;
     case "audit": return <AuditPage />;
   }
 }

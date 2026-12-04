@@ -38,7 +38,9 @@ var Routes = []Route{
 	route("setMembershipStatus", MethodPatch, "/api/v1/orgs/:id/users/:membership_id/status", ScopeTenant, ""),
 	route("updateUser", MethodPatch, "/api/v1/users/:id", ScopeTenant, ""),
 	route("setUserStatus", MethodPatch, "/api/v1/users/:id/status", ScopeTenant, "USER_STATUS"),
-	route("unlockUser", MethodPost, "/api/v1/users/:id/unlock", ScopeTenant, ""),
+	route("unlockUser", MethodPost, "/api/v1/users/:id/unlock", ScopeTenant, "USER_UNLOCK"),
+	route("resendUserEmailVerification", MethodPost, "/api/v1/users/:id/email-verification/resend", ScopeTenant, "USER_EMAIL_RESEND"),
+	route("markUserEmailVerified", MethodPost, "/api/v1/users/:id/email-verification/confirm", ScopeTenant, "USER_EMAIL_VERIFY"),
 	route("logoutAllUser", MethodPost, "/api/v1/users/:id/logout-all", ScopeTenant, "USER_FORCE_LOGOUT"),
 	route("deleteUser", MethodDelete, "/api/v1/users/:id", ScopeTenant, "USER_DELETE"),
 	route("changeUserPassword", MethodPost, "/api/v1/users/:id/password", ScopeTenant, ""),
@@ -88,11 +90,11 @@ var Routes = []Route{
 	route("rotateAppSecret", MethodPost, "/api/v1/apps/:id/secret", ScopeTenant, ""),
 
 	// ABAC 策略管理（租户级）
-	route("createABACPolicy", MethodPost, "/api/v1/abac-policies", ScopeTenant, ""),
+	route("createABACPolicy", MethodPost, "/api/v1/abac-policies", ScopeTenant, "ABAC_CREATE"),
 	route("listABACPolicies", MethodGet, "/api/v1/abac-policies", ScopeTenant, ""),
 	route("getABACPolicy", MethodGet, "/api/v1/abac-policies/:id", ScopeTenant, ""),
-	route("updateABACPolicy", MethodPut, "/api/v1/abac-policies/:id", ScopeTenant, ""),
-	route("deleteABACPolicy", MethodDelete, "/api/v1/abac-policies/:id", ScopeTenant, ""),
+	route("updateABACPolicy", MethodPut, "/api/v1/abac-policies/:id", ScopeTenant, "ABAC_SAVE"),
+	route("deleteABACPolicy", MethodDelete, "/api/v1/abac-policies/:id", ScopeTenant, "ABAC_DELETE"),
 
 	// 运营分析（租户级）
 	route("analyticsOverview", MethodGet, "/api/v1/analytics/overview", ScopeTenant, ""),

@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 // ABACPolicyInput 是策略写端点的解码目标（与旧 handler 请求体字段一致）。
@@ -145,6 +146,12 @@ func normalizeABACInput(in *ABACPolicyInput) (string, error) {
 	}
 	if strings.TrimSpace(in.Resource) == "" || strings.TrimSpace(in.Action) == "" {
 		return "", response.NewAPIError(response.CodeValidation, "resource and action are required", nil)
+	}
+	if in.Conditions == nil {
+		in.Conditions = map[string]any{}
+	}
+	if err := rbac.ValidateCondition(in.Conditions); err != nil {
+		return "", response.NewAPIError(response.CodeValidation, err.Error(), nil)
 	}
 	conditions, err := json.Marshal(in.Conditions)
 	if err != nil {

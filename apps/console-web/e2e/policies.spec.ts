@@ -203,3 +203,90 @@ test("越界的 MFA 挑战有效期被客户端拦截", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("MFA 挑战有效期需为 60–1800 的整数");
   expect(mock.requests.some((request) => request.method === "PUT" && request.path === CONFIG_PATH)).toBe(false);
 });
+
+test("高级 JSON 编辑写入 features/custom_claims，未编辑的 password_grant 原样保留", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const features = page.getByLabel("功能开关（JSON 对象，值为布尔）");
+  const claims = page.getByLabel("自定义声明（JSON 对象，值为字符串）");
+  await expect(features).toHaveValue('{\n  "passkey": true\n}');
+  await features.fill('{"new_ui": true, "passkey": false}');
+  await claims.fill('{"department": "rd"}');
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).auth).toMatchObject({
+    features: { new_ui: true, passkey: false },
+    custom_claims: { department: "rd" },
+    password_grant: false,
+  });
+  await expect(features).toHaveValue('{\n  "new_ui": true,\n  "passkey": false\n}');
+});
+
+test("非法高级 JSON 在请求前被拦截并保留草稿", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const claims = page.getByLabel("自定义声明（JSON 对象，值为字符串）");
+  await claims.fill('{"roles": "admin"}');
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("保留名称");
+  await expect(claims).toHaveValue('{"roles": "admin"}');
+  expect(mock.requests.some((request) => request.method === "PUT" && request.path === CONFIG_PATH)).toBe(false);
+});
+
+test("ABAC 页创建、启停与删除走独立写意图并全量回传条件", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#abac");
+
+  await expect(page.getByText("Owner only")).toBeVisible();
+  await page.getByRole("button", { name: "新建策略" }).click();
+  const dialog = page.getByRole("dialog", { name: "新建策略" });
+  await dialog.getByLabel("策略名称").fill("Deny interns");
+  await dialog.getByLabel("效果").selectOption("deny");
+  await dialog.getByLabel("资源").fill("/api/v1/orders/*");
+  await dialog.getByLabel("动作").fill("get");
+  await dialog.getByLabel("条件（JSON 对象）").fill('{"attr":"user.level","op":"eq","value":"intern"}');
+  await dialog.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "创建 ABAC 策略成功" })).toBeVisible();
+  const post = mock.requests.find((request) => request.method === "POST" && request.path === "/api/v1/abac-policies");
+  expect(bodyOf(post)).toMatchObject({
+    name: "Deny interns", effect: "deny", resource: "/api/v1/orders/*", action: "get",
+    conditions: { attr: "user.level", op: "eq", value: "intern" }, enabled: true,
+  });
+  await expect(page.getByText("Deny interns")).toBeVisible();
+
+  await page.getByRole("button", { name: "停用" }).first().click();
+  await expect(page.locator(".notice", { hasText: "保存 ABAC 策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path.startsWith("/api/v1/abac-policies/"));
+  expect(bodyOf(put).enabled).toBe(false);
+
+  await page.getByRole("button", { name: "删除" }).first().click();
+  await expect(page.locator(".notice", { hasText: "删除 ABAC 策略成功" })).toBeVisible();
+  expect(mock.requests.some((request) => request.method === "DELETE" && request.path.startsWith("/api/v1/abac-policies/"))).toBe(true);
+});
+
+test("ABAC 条件非法 JSON 在请求前被拦截，服务端失败保留草稿", async ({ page }) => {
+  const mock = await mockConsole(page, { fail: ["/api/v1/abac-policies"] });
+  await gotoConsole(page, "#abac");
+  await page.getByRole("button", { name: "新建策略" }).click();
+  const dialog = page.getByRole("dialog", { name: "新建策略" });
+  const conditions = dialog.getByLabel("条件（JSON 对象）");
+  await dialog.getByLabel("策略名称").fill("Draft kept");
+  await dialog.getByLabel("资源").fill("/r");
+  await dialog.getByLabel("动作").fill("get");
+  await conditions.fill("{");
+  await dialog.getByRole("button", { name: "保存策略" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("JSON");
+  expect(mock.requests.some((request) => request.method === "POST" && request.path === "/api/v1/abac-policies")).toBe(false);
+
+  await conditions.fill("{}");
+  await dialog.getByRole("button", { name: "保存策略" }).click();
+  await expect(page.locator(".notice", { hasText: "创建 ABAC 策略失败：注入失败" })).toBeVisible();
+  await expect(dialog.getByLabel("策略名称")).toHaveValue("Draft kept");
+  await expect(conditions).toHaveValue("{}");
+});

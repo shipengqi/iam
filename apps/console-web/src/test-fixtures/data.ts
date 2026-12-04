@@ -89,12 +89,6 @@ export function fixtureData(): ConsoleData {
       copyright: "© 2026 Acme Corp", primaryColor: "#FFE3D6", logoUrl: "acme-logo.svg",
       draftVersion: 4, publishedAt: "11 月 24 日",
     },
-    policies: {
-      password: { minLength: 8, reuse: 5, blacklist: true },
-      login: { sessionPolicy: "multi", maxSessions: 10, idleMinutes: 30 },
-      ssoMfa: { sso: true, mfaTenant: true, mfaOrg: true },
-      version: 12,
-    },
     audit: [
       { id: "e1", occurredAt: instant(0, 9, 14), event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success" },
       { id: "e2", occurredAt: instant(1, 16, 40), event: "角色绑定变更", actor: "陈舒", ip: "10.0.2.44", result: "success" },

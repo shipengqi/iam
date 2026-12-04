@@ -13,6 +13,7 @@ export interface ConsoleMockState {
   providers: Row[];
   tokens: Row[];
   apps: Row[];
+  abacPolicies: Row[];
   grants: Record<string, string[]>;
   analytics: Row;
   tenantConfig: Row;
@@ -78,7 +79,21 @@ function seedState(): ConsoleMockState {
     tokens: [],
     apps: [{
       id: "app-1", name: "Demo", client_id: "demo", client_type: "public",
-      redirect_uris: ["https://example.com/cb"], status: "active",
+      token_endpoint_auth_method: "none",
+      redirect_uris: ["https://example.com/cb"],
+      post_logout_redirect_uris: [],
+      back_channel_logout_uri: "",
+      back_channel_logout_session_required: false,
+      grant_types: ["authorization_code", "refresh_token"],
+      scopes: ["openid", "profile"],
+      resource_audiences: ["iam-userinfo"],
+      allowed_origins: [],
+      status: "active",
+    }],
+    abacPolicies: [{
+      id: "abac-1", name: "Owner only", effect: "allow", resource: "/api/v1/orders/*",
+      action: "get", conditions: { attr: "resource.owner_id", op: "eq", value: "${user.id}" },
+      priority: 10, enabled: true,
     }],
     grants: { "r-1": ["p-read"] },
     analytics: {
@@ -88,7 +103,11 @@ function seedState(): ConsoleMockState {
       top_actions: [],
     },
     tenantConfig: {
-      auth: { sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image", require_mfa: false, require_verified_email: true },
+      auth: {
+        sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image",
+        require_mfa: false, require_verified_email: true,
+        features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
+      },
       password: {
         min_length: 8, max_length: 128,
         require_upper: true, require_lower: true, require_digit: true,
@@ -127,6 +146,18 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
     return {};
   }
 
+  if (method === "POST" && pathname.startsWith("/api/v1/users/")) {
+    const parts = pathname.split("/");
+    const user = state.users.find((item) => item.id === parts[4]);
+    const action = parts.slice(5).join("/");
+    if (user && action === "unlock") { user.locked_until = null; return {}; }
+    if (user && action === "email-verification/resend") return { queued: true };
+    if (user && action === "email-verification/confirm") {
+      if (payload.email !== user.email) throw new Error("email changed");
+      user.email_verified_at = new Date().toISOString();
+      return user;
+    }
+  }
   if (method === "GET" && pathname === "/api/v1/users") return state.users;
   if (method === "POST" && pathname === "/api/v1/users") {
     const id = `u-${state.users.length + 1}`;
@@ -217,11 +248,49 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
   if ((match = pathname.match(/^\/api\/v1\/apps\/([^/]+)$/))) {
     if (method === "PATCH") {
       const app = state.apps.find((item) => item.id === match![1]);
-      if (app) app.status = str(payload.status) || app.status;
+      if (app) {
+        for (const key of [
+          "name", "status", "redirect_uris", "post_logout_redirect_uris",
+          "back_channel_logout_uri", "back_channel_logout_session_required",
+          "grant_types", "scopes", "resource_audiences", "allowed_origins",
+        ]) {
+          if (key in payload) app[key] = payload[key];
+        }
+      }
       return {};
     }
     if (method === "DELETE") {
       state.apps = state.apps.filter((app) => app.id !== match![1]);
+      return {};
+    }
+  }
+
+  if (pathname === "/api/v1/abac-policies") {
+    if (method === "GET") return { items: state.abacPolicies, total: state.abacPolicies.length };
+    if (method === "POST") {
+      const policy: Row = {
+        id: `abac-${state.abacPolicies.length + 1}`,
+        name: str(payload.name), effect: str(payload.effect) || "allow",
+        resource: str(payload.resource), action: str(payload.action),
+        conditions: obj(payload.conditions), priority: Number(payload.priority) || 0,
+        enabled: payload.enabled !== false,
+      };
+      state.abacPolicies.push(policy);
+      return policy;
+    }
+  }
+  if ((match = pathname.match(/^\/api\/v1\/abac-policies\/([^/]+)$/))) {
+    const policy = state.abacPolicies.find((item) => item.id === match![1]);
+    if (method === "PUT" && policy) {
+      Object.assign(policy, {
+        name: str(payload.name), effect: str(payload.effect), resource: str(payload.resource),
+        action: str(payload.action), conditions: obj(payload.conditions),
+        priority: Number(payload.priority) || 0, enabled: payload.enabled !== false,
+      });
+      return policy;
+    }
+    if (method === "DELETE") {
+      state.abacPolicies = state.abacPolicies.filter((item) => item.id !== match![1]);
       return {};
     }
   }
@@ -256,6 +325,7 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
 /** 注入会话与后端替身；返回的 mock 可查看请求、注入失败或清理失败。 */
 export async function mockConsole(page: Page, options: MockOptions = {}): Promise<ConsoleMock> {
   const state = seedState();
+  for (const user of state.users) { user.email_verified_at = null; user.locked_until = null; }
   const requests: RecordedRequest[] = [];
   const failures = new Set(options.fail ?? []);
   const mock: ConsoleMock = {

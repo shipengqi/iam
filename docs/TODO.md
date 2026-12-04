@@ -1,80 +1,54 @@
-# 待实现清单
+# 待实现与待验收清单
 
 > 维护日期：2026-12-04
-> 原则：只列**尚未落地**且**后续要做**的事项。已完成项移到 [ARCHITECTURE.md](ARCHITECTURE.md) 的实现记录或归档，不在这里堆积。
-> 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】/「仍未实现」的条目、[design/account-recovery-design.md](design/account-recovery-design.md) §12 的实现偏差。
+> 原则：以当前代码为准，区分具体缺口、待验收事项与候选能力；候选能力不代表开发承诺。已完成项移到 [ARCHITECTURE.md](ARCHITECTURE.md) 的实现记录或归档。
+> 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】/「仍未实现」的条目，以及历史设计稿中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
 
 ---
 
-## P1 — 下一轮优先
+## P1 — 邮件可达性待验收
 
-### 1. 账号恢复 P2（邮件体验与多租户）
+本轮 3.1、3.3、1.3、第 2 项、第 4 项与 3.2 的代码和本地自动化验证已完成，见 [ARCHITECTURE.md](ARCHITECTURE.md) §15.1。实际部署及外部邮件可达性不包含在本地验证结果中。
 
-来源：[design/account-recovery-design.md](design/account-recovery-design.md) §10/§12。P0+P1 已落地，以下为剩余项：
+### 1.5 邮件可达性（运维前置）
 
-| 项 | 内容 | 验收口径 |
-|---|---|---|
-| 1.1 | 邮件模板化：`mail.RegisterTemplate` + i18n + 品牌色，去掉代码内硬编码中文 HTML | 中英文邮件正确渲染；新增 `Notification.Subject` 字段并让 `Delivery.Send` 优先取它（同步 worker / F2 收据测试） |
-| 1.2 | 租户品牌域名链接：重置/验证链接走租户配置域名，不再依赖全局 `PAGES_BASE_URL` | 与 `console-web/src/login-page-url.ts` 的规则对齐：强制带 `tenant_id`、拒绝 `*.example.*` 占位值、不带 `api_base`/`issuer`；规则下沉为共享契约，不造第二套拼装 |
-| 1.3 | 管理端账号恢复能力：重发验证邮件、标记邮箱已验证、展示验证状态 | 走既有 `console:admin` 权限；写操作有审计；权限点按实际路由判定补齐 |
-| 1.4 | 找回验证码：按 `cfg.Auth.CaptchaMode` 在找回端点接验证码 | 不破坏防枚举：统一响应、统一耗时；验证码失败分支不得泄露账号存在性 |
+来源：[ARCHITECTURE.md](ARCHITECTURE.md) §15.2～15.8、[测试环境邮件验收清单](email-delivery-acceptance.md)。
 
-**1.5 邮件可达性（运维前置）**：无 SPF/DKIM/DMARC、退信处理、发送配额监控时，验证邮件进垃圾箱会让「未验证邮箱不能登录」变成可用性事故。上线前至少提供 1.3 的管理员兜底端点。
-
-### 2. OIDC 登录入口的邮箱验证拦截
-
-来源：[design/account-recovery-design.md](design/account-recovery-design.md) §12 偏差 1。当前只有 `/api/v1/auth/login` 拦截 `RequireVerifiedEmail`，`oidc_handler.go` 的 `passwordLogin` 未注入 recovery。
-
-- 验收：两个账密入口行为一致；联邦用户由 IdP 声明 `EmailVerifiedAt`，不受影响。
-
-### 3. 租户策略面后续补齐
-
-来源：[policy-surface-scan-and-plan.md](policy-surface-scan-and-plan.md) §4.5 / §4.6 / §5 / §11.4。Phase A+B 已落地（见该文档 §10 实施记录、§11 部署验证），以下为明确延后的部分。
-
-| 项 | 优先级 | 内容 | 验收口径 |
-|---|---|---|---|
-| 3.1 | P1 | 管理端密码策略 resolver：`admin-apiserver` 的 Create / ChangePassword / ResetPassword 改为读租户 `PasswordPolicy`，不再固定 `DefaultPasswordPolicy()` | 租户 `min_length=12` 时管理员用 8 位密码建号返回 400；配置读取失败 503 fail-closed；单独提交，不与策略页改动混在一起 |
-| 3.2 | P1 | 用户页锁定状态与解锁入口：列表/详情展示 `locked_until`，操作区加「解锁」按钮调 `POST /api/v1/users/{id}/unlock` | 用户列表接口返回 `locked_until`；解锁后审计事件可见 |
-| 3.3 | P1 | `captcha_after` 部分 PUT 歧义：非指针 `int` 的 0 同时表示「关闭」与「省略」，省略该字段的部分 PUT 会静默关闭验证码 | 改为 `*int` 或引入字段掩码 / PATCH 语义；console 全量提交路径行为不变；旧租户 JSON 仍可解析 |
-| 3.4 | P2 | 高级区：`features` / `custom_claims` JSON 文本编辑 + 保存前解析校验；`password_grant` 保持「预留」标注直到 token 端点实现 ROPC | JSON 非法时阻止提交；未编辑字段原样回传；服务端 `Validate()` 仍是唯一权威 |
-| 3.5 | 后续 | 应用级 OIDC 策略（scopes / audiences / 登出回调 / token endpoint auth）与 ABAC 策略页 | 后端表与 CRUD 已存在，只缺 console 页面与导航入口 |
-| 3.6 | 后续 | 会话/设备策略、密码历史与 Argon2id 切换 | 需 schema migration + 会话存储能力 + 用户自助设备页，独立批次 |
-| 3.7 | 后续 | 清理前端旧 `Policies` demo 模型（`data.ts` / test-fixtures），避免与真实 `TenantConfig` 混淆 | demo 类型不再参与策略页渲染；fixtures 与 wire 形状一致 |
-
-### 4. console-web e2e 尚未实际执行
-
-来源：2026-12-04 部署验证。本机 pnpm 安装损坏（`ERR_PNPM_EIO symlinkAllModules`），Playwright 只能 `test --list` 完成解析，新增的 5 条 `policies.spec.ts` 用例没有真正跑过。
-
-- 验收：在依赖完整安装的环境执行 `pnpm --filter @iam/console-web test:e2e`，确认 `getByLabel("锁定阈值")`、`getByLabel("挑战有效期")` 等选择器与实际渲染的 aria-label 匹配。
-- 补充：ECS 镜像内 `pnpm --filter @iam/console-web build`（`tsc --noEmit && vite build`）已通过，类型层面没有遗留问题；未执行的是浏览器交互层。
+- 2026-12-04 用户确认目前只有测试环境，尚无验收收件邮箱；实际收件验收保持待办。
+- 准备邮箱后，在测试部署验证注册、补验证、找回和改密通知的实际到达及链接可用性，检查 SPF/DKIM/DMARC、退信处理、发送配额监控。
+- 验收：留存投递、失败告警及管理员兜底操作证据；SMTP 发送成功、通知入队和浏览器 mock 测试不能替代实际收件验收。缺失的退信/监控能力拆成具体待办。
+- 管理员恢复兜底代码已具备；生产启用强制邮箱验证前完成部署及运维验收。
 
 ---
 
-## P2 — 架构文档明确「仍未实现」
+## 待核实 — 已有实现，只补真实剩余缺口
 
-来源：[ARCHITECTURE.md](ARCHITECTURE.md) §11、§6.1、ADR-0008/0010。
+先核对代码与既有验收记录，不能再按“整项未实现”排期。确有缺口时拆为具体待办；否则更新实现记录并删除本节对应项。
 
-| 项 | 内容 | 来源 |
+| 原项 | 当前依据 | 下一步核实与验收 |
 |---|---|---|
-| 2.1 | Go SDK 本地 JWKS JWT 校验中间件 + introspection | ARCHITECTURE §11「仍未实现」 |
-| 2.2 | HTTP introspect 端点（P1-6）+ CORS（P2-6）+ 限流（P2-3），之后才能封装 JS/React SDK | ARCHITECTURE §11；[archive/2026-11-29/AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md) |
-| 2.3 | RBAC `dom` 表示与逐元组权限缓存键 `iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}` | ARCHITECTURE §6.1「尚未实现」 |
-| 2.4 | 组织继承的成员有效性、业务数据范围、委派约束补齐；独立平台管理模型落地 | ARCHITECTURE §6.1、ADR-0002 |
-| 2.5 | 联邦身份绑定的数据结构、事务与实际身份源验收 | ADR-0010 |
-| 2.6 | `prompt=none` 静默认证、补充认证及受限流程的协议与前端衔接 | ADR-0008 |
+| P2 2.2：HTTP introspect、CORS、限流与 JS/React SDK | [OIDC 路由](../apps/auth-service/internal/handler/oidc_handler.go) 已注册限流后的 introspect；auth/admin Build 已接 CORS；JS/React SDK 已有认证流程 | 核对所需 HTTP 鉴权 SDK 封装及浏览器跨域、错误处理，不重建已有端点和中间件 |
+| P2 2.4：成员有效性、数据范围、委派、独立平台管理 | [ARCHITECTURE.md](ARCHITECTURE.md) §15 记录 A1～G 已验收；已有 [membership](../packages/go/platform/membership/store.go)、[platformauth](../packages/go/platform/platformauth/store.go) 实现 | 对照 [ADR-0002](adr/0002-independent-platform-administration.md)、[ADR-0003](adr/0003-controlled-role-delegation.md) 及既有验收证据识别剩余边界 |
+| P2 2.5：联邦身份绑定 | [BindingStore](../packages/go/platform/federation/binding.go) 已有绑定数据处理与事务 | 对照 [ADR-0010](adr/0010-explicit-federated-identity-linking.md) 核实真实身份源验收、并发与冲突边界，补缺失证据或具体缺口 |
+| P2 2.6：静默认证、补充认证与受限流程 | [OIDC 路由](../apps/auth-service/internal/handler/oidc_handler.go) 已有 `prompt=none`、授权事务与补充认证判定 | 对照 [ADR-0008](adr/0008-unified-authentication-context.md) 验收完整前后端衔接，区分协议实现与交互缺口 |
 
 ---
 
-## P3 — 【远期】（需先做产品决策）
+## 候选能力 — 需先确认需求或技术依据
 
-来源：ARCHITECTURE §16.6～16.10，均已确认「尚未纳入基础链路」。
+来源：[ARCHITECTURE.md](ARCHITECTURE.md) §6.1、§11、§16.6～16.10；以下不是已批准的开发排期。
 
-- 权限申请审批流、临时提权（带过期时间）、职责分离 SoD、委托代办、ABAC/ReBAC（§16.6）
-- 合规报表导出、GDPR 数据导出与遗忘权流程（§16.7）
-- 租户自助开通/降级、平台运营后台（§16.9）——tenant 创建当前属平台运营动作，不放进 console-web
-- 异地多活、单元化、认证服务跨区部署（§16.10）
-- 租户级配额：用户数/应用数/API QPS/邮件条数，超限告警与限流（§16.9）
+- **原 P2 2.1：Go SDK 资源服务端 JWT 校验中间件与 HTTP introspection 客户端**：由业务接入需求决定；现有 OIDC 客户端的 ID Token 验证不能替代 access token 中间件。
+- **原 P2 2.3：RBAC `dom` 表示与逐元组权限缓存**：先证明现有隔离模型有缺口或有性能瓶颈，不为匹配文档表示而重写；缓存必须满足 [ADR-0004](adr/0004-authoritative-permission-revocation.md) 的即时权限收回要求。
+- **原 3.6：会话/设备管理**：独立确认用户查看设备、撤销会话需求与现有存储能力，明确 API 和自助页面范围。
+- **原 3.6：密码历史**：独立确认客户安全要求、历史保留与校验规则、数据模型和生命周期。
+- **原 3.6：Argon2id 切换**：独立评估密码哈希安全、资源成本与切换方案，不与设备页或密码历史捆绑。
+- **租户级配额**：用户数/应用数/API QPS/邮件条数及超限告警、限流；生产 SaaS 按容量与滥用风险提前评估，明确超限行为（§16.9）。
+- 权限申请审批流、临时提权、SoD、委托代办、ABAC 扩展/ReBAC：先确认客户场景；已有基础 ABAC 及其管理页不属于从零实现 ABAC（§16.6）。
+- 合规报表、GDPR 数据导出与遗忘权流程：明确适用客户与合规需求（§16.7）。
+- 租户自助开通/降级、平台运营后台扩展：需产品决策；tenant 创建当前属平台运营动作，不放进 console-web，已有独立平台管理不属于从零开发（§16.9）。
+- 异地多活、单元化、认证服务跨区部署：由可用性目标、区域要求与预算驱动（§16.10）。
 
 ---
 
@@ -90,3 +64,4 @@
 
 - 完成某项后：从本文件删除，把结论写进 `ARCHITECTURE.md` 的对应章节或新 ADR；若是轮次产物，用 `git mv` 移入 `archive/<日期>/`。
 - 新增待办时写清楚**来源链接**与**验收口径**，不要只写「待完善」。
+- 不仅根据架构文档的旧“未实现”标记新增待办；待验收不等于未实现，候选能力不等于已批准开发。

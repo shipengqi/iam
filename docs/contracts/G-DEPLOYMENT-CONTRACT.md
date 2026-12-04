@@ -12,7 +12,7 @@
 | `REDIS_URL` | `apps/auth-service/cmd/auth-service/main.go` | 优先于 `REDIS_ADDR`；`rediss://` 由 go-redis 启用 TLS 并解析用户名/密码/DB |
 | `COOKIE_SECURE` / `TRUSTED_PROXIES` | `packages/go/platform/httpmiddleware/transport.go` | `auto` 按直连 TLS 或受控代理判定；显式 `true/false` 为部署级开关；`TRUSTED_PROXIES` 只匹配直接对端 IP/CIDR |
 | `CORS_ALLOWED_ORIGINS` | `httpmiddleware.CORS` | 精确白名单，空值不发送任何跨域头；Chart 现在显式注入 |
-| `PAGES_BASE_URL`、`WEBAUTHN_RP_ID`、`WEBAUTHN_RP_ORIGINS`、`RATE_LIMIT_*`、`AUTH_RESOURCE_AUDIENCE`、`POLICY_RECONCILE_SECONDS` | auth-service main / webauthn config | Chart 与 profile 均显式注入，不用构建期默认值代替 |
+| `PAGES_BASE_URL`、`WEBAUTHN_RP_ID`、`WEBAUTHN_RP_ORIGINS`、`RATE_LIMIT_*`、`AUTH_RESOURCE_AUDIENCE`、`POLICY_RECONCILE_SECONDS` | auth-service main / webauthn config | Chart 与 profile 均显式注入，不用构建期默认值代替。`PAGES_BASE_URL` 同时是 console `loginBase` 的唯一来源（Helm 由同一 `pagesBaseURL` 注入），占位/非法地址按 `platform/pagelinks` 契约 fail-closed |
 | `MFA_ENCRYPTION_KEY`、`IDP_ENCRYPTION_KEY` | auth-service / platform secret | Chart Secret 必须提供；占位值不可用于生产 |
 
 `COOKIE_DOMAIN` 与 `CONSOLE_ORIGIN` 不再作为生效变量出现在样例/Chart。SSO Cookie 始终为 host-only（`Path=/`、`HttpOnly`、`SameSite=Lax`、无 `Domain`），跨域登录走 OIDC 重定向，不靠共享父域 Cookie。

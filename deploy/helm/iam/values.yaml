@@ -59,7 +59,8 @@ config:
   corsAllowedOrigins: ""
   corsAllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
   corsAllowHeaders: "Authorization,Content-Type,X-Tenant-ID,X-Org-ID,X-Resource-Owner,Idempotency-Key"
-  pagesBaseURL: "https://pages.example.com"
+  # PAGES_BASE_URL: single deployment-wide hosted-page base; placeholder hosts fail closed in pagelinks
+  pagesBaseURL: "http://localhost:5173"
   webauthnRPID: "auth.example.com"
   webauthnRPOrigins: "https://auth.example.com"
   smtpHost: ""
@@ -95,7 +96,6 @@ secrets:
   aliyunSMSTemplateCode: ""
   mysqlPassword: ""
 # END deploycontract-generated
-
 auth:
   enabled: true
   replicas: 1

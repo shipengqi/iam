@@ -9,7 +9,7 @@ import type {
   AccountStatus, ClientStatus, WebhookStatus,
 } from "./status.ts";
 import type {
-  AppItem, Branding, Permission, Provider, RoleBinding, Webhook,
+  ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
@@ -39,6 +39,9 @@ export interface WriteParams {
   USER_DELETE: { id: string };
   USER_PASSWORD_RESET: { id: string; newPassword: string };
   USER_FORCE_LOGOUT: { id: string };
+  USER_UNLOCK: { id: string };
+  USER_EMAIL_RESEND: { id: string };
+  USER_EMAIL_VERIFY: { id: string; email: string };
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
   ROLE_CREATE: { name: string; scope: RoleScope };
   ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
@@ -60,11 +63,14 @@ export interface WriteParams {
   WEBHOOK_TOGGLE: { id: string; status: WebhookStatus };
   WEBHOOK_DELETE: { id: string };
   APP_CREATE: Omit<AppItem, "id">;
-  APP_TOGGLE: { id: string; status: ClientStatus };
+  APP_TOGGLE: { id: string; status?: ClientStatus; patch?: AppPolicyPatch };
   APP_DELETE: { id: string };
   BRANDING_SAVE: { config: Branding };
   BRANDING_PUBLISH: Record<string, never>;
   POLICY_SAVE: { config: TenantConfig };
+  ABAC_CREATE: { input: ABACPolicyInput };
+  ABAC_SAVE: { id: string; input: ABACPolicyInput };
+  ABAC_DELETE: { id: string };
   AUDIT_EXPORT: Record<string, never>;
 }
 

@@ -22,6 +22,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     createOrg: record("createOrg"),
     saveOrgMFAPolicy: record("saveOrgMFAPolicy"),
     deleteOrg: record("deleteOrg"),
+    unlockUser: record("unlockUser"), resendUserEmailVerification: record("resendUserEmailVerification"), markUserEmailVerified: record("markUserEmailVerified"),
     createUser: record("createUser"),
     setUserStatus: record("setUserStatus"),
     deleteUser: record("deleteUser"),
@@ -50,6 +51,9 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     saveOwnTenantConfig: record("saveOwnTenantConfig"),
     saveBranding: record("saveBranding"),
     publishBranding: record("publishBranding"),
+    createABACPolicy: record("createABACPolicy"),
+    saveABACPolicy: record("saveABACPolicy"),
+    deleteABACPolicy: record("deleteABACPolicy"),
   };
 }
 

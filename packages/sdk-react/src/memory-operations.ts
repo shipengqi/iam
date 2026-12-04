@@ -46,8 +46,10 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     ssoLogin: (input) => resolve<ChallengeOrVoid>("ssoLogin", undefined, [
       input.identifier, input.password, ...(input.captcha ? [input.captcha.id] : []),
     ]),
-    forgotPassword: async (identifier) => {
-      await resolve<void>("forgotPassword", undefined, [identifier]);
+    forgotPassword: async (identifier, captcha) => {
+      await resolve<void>("forgotPassword", undefined, [
+        identifier, ...(captcha ? [captcha.id] : []),
+      ]);
     },
     resetPassword: async (token, password) => {
       await resolve<void>("resetPassword", undefined, [token, password]);

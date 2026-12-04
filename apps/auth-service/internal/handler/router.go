@@ -10,10 +10,10 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -25,19 +25,19 @@ import (
 
 // Router 注册认证端点（基于 Gin）。
 type Router struct {
-	surface       *httpsurface.Surface
-	auth          *usecase.AuthUsecase
-	generator     *captcha.Generator
-	captchas      captcha.Store
-	recovery *accountrecovery.Service
-	mfa           mfaVerifier
-	mfaSubject    mfaSubjectResolver
+	surface    *httpsurface.Surface
+	auth       *usecase.AuthUsecase
+	generator  *captcha.Generator
+	captchas   captcha.Store
+	recovery   *accountrecovery.Service
+	mfa        mfaVerifier
+	mfaSubject mfaSubjectResolver
 	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
 	// completion 是 MFA 完成的唯一状态机；由现有依赖惰性构造，装配无需新增 seam。
 	completionModule *mfaComplete
-	limiter    *ratelimit.Limiter
+	limiter          *ratelimit.Limiter
 	// auditor 记录登录成功/失败的持久审计事实；生产由 outbox.Writer 支撑。
 	auditor *notify.Auditor
 	// issuer 是 SSO 关闭时返回的授权 URL 的根地址（未注入时退化为相对 URL）。
@@ -79,18 +79,18 @@ func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, issuer *sessionissue
 type RouterDeps struct {
 	// Surface 是装配层构造的唯一 HTTP surface；登录模块只把端点声明挂到它上面，
 	// 不再自建 surface 或持有请求级策略。
-	Surface       *httpsurface.Surface
-	Auth          *usecase.AuthUsecase
-	Generator     *captcha.Generator
-	Captchas      captcha.Store
-	Limiter       *ratelimit.Limiter
-	Issuer        string
-	Auditor       *notify.Auditor
-	Recovery *accountrecovery.Service
-	MFA           mfaVerifier
-	MFASubject    mfaSubjectResolver
-	Challenges    mfachallenge.Store
-	SessionIss    *sessionissue.Issuer
+	Surface    *httpsurface.Surface
+	Auth       *usecase.AuthUsecase
+	Generator  *captcha.Generator
+	Captchas   captcha.Store
+	Limiter    *ratelimit.Limiter
+	Issuer     string
+	Auditor    *notify.Auditor
+	Recovery   *accountrecovery.Service
+	MFA        mfaVerifier
+	MFASubject mfaSubjectResolver
+	Challenges mfachallenge.Store
+	SessionIss *sessionissue.Issuer
 }
 
 // NewRouterWithDeps constructs the whole module in one call.
@@ -149,13 +149,13 @@ func (r *Router) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/register",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("register")}, Handler: r.register},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/forgot-password",
-			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("recovery_request")}, Handler: r.forgotPassword},
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("recovery_ip")}, Handler: r.forgotPassword},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/reset-password",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("reset")}, Handler: r.resetPassword},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/email-verification",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("email_verify")}, Handler: r.verifyEmail},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/email-verification/resend",
-			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("recovery_request")}, Handler: r.resendEmailVerification},
+			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{r.limit("recovery_ip")}, Handler: r.resendEmailVerification},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/verify", Handler: r.verifyMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/enroll", Handler: r.enrollMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/confirm",
@@ -336,7 +336,12 @@ func (r *Router) forgotPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()
 	var in struct {
-		Identifier string `json:"identifier"`
+		Identifier  string `json:"identifier"`
+		CaptchaID   string `json:"captcha_id"`
+		CaptchaMode string `json:"captcha_mode,omitempty"`
+		CaptchaText string `json:"captcha_answer,omitempty"`
+		CaptchaX    int    `json:"captcha_x,omitempty"`
+		CaptchaY    int    `json:"captcha_y,omitempty"`
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -347,7 +352,12 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		return
 	}
 	if r.recovery != nil {
-		if err := r.recovery.RequestReset(ctx, in.Identifier); err != nil {
+		if err := r.recovery.RequestReset(ctx, accountrecovery.ResetRequest{
+			Identifier: in.Identifier,
+			Captcha: captcha.Input{
+				ID: in.CaptchaID, Text: in.CaptchaText, X: in.CaptchaX, Y: in.CaptchaY,
+			},
+		}); err != nil {
 			response.Fail(w, err)
 			return
 		}

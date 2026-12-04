@@ -8,17 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantbranding"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -41,17 +44,27 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, event mq.Event) error
 }
 
+// CaptchaGate 是找回流程的验证码 seam。mode 来自租户权威配置，
+// 实现隐藏 image/behavior 差异与单次消费；nil 属装配错误。
+type CaptchaGate interface {
+	Check(ctx context.Context, mode captcha.Mode, in captcha.Input) error
+}
+
 // Service 编排账号恢复：发信、验证、重置、撤销。
 // 撤销范围/顺序/失败策略由 platform/credentialrevocation 持有，本服务只声明 Scope。
 type Service struct {
 	users      UserReader
 	writer     UserWriter
 	store      Store
+	throttle   Throttle
+	captchas   CaptchaGate
 	mailer     mail.Mailer
 	admission  tenantadmission.TenantAdmission
 	revocation platformcred.SubjectRevocation
 	publisher  Publisher
 	auditor    *notify.Auditor
+	renderer   mail.Renderer
+	brands     tenantbranding.Reader
 	pagesURL   string // 托管页面根地址，用于拼链接
 	resetPath  string
 	verifyPath string
@@ -62,7 +75,7 @@ type Service struct {
 // NewService 构造找回密码服务；admission 与 revocation 生产必须注入真实实现。
 // admission 为 nil 属装配错误，启动期 panic。
 func NewService(
-	users UserReader, writer UserWriter, store Store, mailer mail.Mailer,
+	users UserReader, writer UserWriter, store Store, throttle Throttle, captchas CaptchaGate, mailer mail.Mailer,
 	admission tenantadmission.TenantAdmission, revocation platformcred.SubjectRevocation, pagesURL string,
 ) *Service {
 	if mailer == nil {
@@ -72,8 +85,10 @@ func NewService(
 		pagesURL = "http://localhost:5173"
 	}
 	return &Service{
-		users: users, writer: writer, store: store, mailer: mailer,
+		users: users, writer: writer, store: store, throttle: throttle, captchas: captchas, mailer: mailer,
 		admission: tenantadmission.MustAdmission(admission), revocation: revocation,
+		renderer: mail.NewTemplateRenderer(),
+		brands:   tenantbranding.StaticReader{Brand: tenantbranding.Brand{Brand: mail.DefaultBrand()}},
 		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
 		verifyTTL: VerifyTTL, minWait: 150 * time.Millisecond,
 	}
@@ -84,8 +99,27 @@ func (s *Service) SetDelivery(publisher Publisher, auditor *notify.Auditor) {
 	s.publisher, s.auditor = publisher, auditor
 }
 
+// SetMailTemplates 注入真实品牌读取器或自定义渲染器。生产装配必须传入
+// 已发布品牌 reader；缺省值只覆盖无数据库装配与单元测试。
+func (s *Service) SetMailTemplates(renderer mail.Renderer, brands tenantbranding.Reader) {
+	if renderer != nil {
+		s.renderer = renderer
+	}
+	if brands != nil {
+		s.brands = brands
+	}
+}
+
 // SetMinWait 调整统一响应耗时下限（测试用）。
 func (s *Service) SetMinWait(d time.Duration) { s.minWait = d }
+
+// checkCaptcha 守护找回验证码入口：缺失 gate 属装配错误，必须 fail-closed。
+func (s *Service) checkCaptcha(ctx context.Context, mode string, in captcha.Input) error {
+	if s.captchas == nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "captcha gate not configured", nil)
+	}
+	return s.captchas.Check(ctx, captcha.ParseMode(mode), in)
+}
 
 // uniform 抹平「账号存在与否」路径的耗时差异，防止时序枚举。
 func (s *Service) uniform(ctx context.Context, fn func() error) error {
@@ -100,28 +134,50 @@ func (s *Service) uniform(ctx context.Context, fn func() error) error {
 	return err
 }
 
-// RequestReset 请求重置链接。无论账号是否存在、是否有邮箱，都返回 nil —— 防账号枚举。
+// ResetRequest 是找回请求的最小输入；验证码答案由前端原样透传，模式由服务端配置决定。
+type ResetRequest struct {
+	Identifier string
+	Captcha    captcha.Input
+}
+
+// RequestReset 请求重置链接。账号存在与否、是否有恢复渠道都走同一骨架并返回相同结果；
+// 租户准入、限流、验证码与权威存储故障才上抛错误，它们与账号状态无关。
 //
-// 恢复资格以「已验证邮箱」为准（users.email_verified_at）。未验证邮箱不发放重置令牌，
-// 但统一响应与耗时不变。
-func (s *Service) RequestReset(ctx context.Context, identifier string) error {
+// 恢复资格以「已验证邮箱」为准（users.email_verified_at）。未验证邮箱只写 decoy 令牌，
+// 公开响应与耗时保持一致。
+func (s *Service) RequestReset(ctx context.Context, req ResetRequest) error {
 	return s.uniform(ctx, func() error {
-		identifier = strings.TrimSpace(identifier)
-		if identifier == "" {
+		id := normalizeIdentifier(req.Identifier)
+		if id == "" {
 			return response.NewAPIError(response.CodeValidation, "identifier is required", nil)
 		}
 		tenantID, _ := domain.TenantIDFromContext(ctx)
 
-		// 租户级准入必须前置且原样上抛（400/403/503 可暴露：它描述的是调用方租户，
-		// 不泄露账号是否存在）；账号级的不存在/停用/无邮箱仍一律静默，防枚举语义不变。
+		// 租户级准入必须前置且原样上抛（400/403/503 描述的是调用方租户，不泄露账号是否存在）。
 		adm, err := s.admission.Admit(ctx, tenantID)
 		if err != nil {
 			return err
 		}
+		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
+			return err
+		}
+		// 验证码在账号查询前校验，模式只取租户权威配置；答案错误与账号状态无关。
+		if err := s.checkCaptcha(ctx, adm.Config().Auth.CaptchaMode, req.Captcha); err != nil {
+			return err
+		}
 
-		user, err := s.resolveUser(ctx, identifier)
-		if err != nil || user == nil || !user.CanAuthenticate() || !recoverableEmail(user) {
-			s.record(ctx, tenantID, "", "account.recovery_no_channel", "failure", nil)
+		user, err := s.resolveUser(ctx, id)
+		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
+			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
+		}
+		if user == nil || !user.CanAuthenticate() || !recoverableEmail(user) {
+			// 所有不可达账号走同一条令牌写入路径；decoy 不发布，公开响应仍是恒定成功。
+			if err := s.issueDecoy(ctx, tenantID, PurposePasswordReset, id); err != nil {
+				return err
+			}
+			s.record(ctx, tenantID, "", "account.recovery_no_channel", "failure", map[string]any{
+				"purpose": string(PurposePasswordReset), "channel": "email", "reason": "no_verified_email",
+			})
 			return nil
 		}
 
@@ -131,55 +187,96 @@ func (s *Service) RequestReset(ctx context.Context, identifier string) error {
 		if ttl <= 0 {
 			ttl = DefaultTTL
 		}
-		purpose, path := PurposePasswordReset, s.resetPath
-		if err := s.issueAndDeliver(ctx, tenantID, user, purpose, ttl, path, "重置你的 IAM 密码", resetBody); err != nil {
-			// 发信失败不向客户端暴露账号存在性；令牌仍有效，可在页面重试。
-			slog.Warn("account recovery delivery failed", "tenant", tenantID, "purpose", purpose, "error", err)
+		token, err := s.issueToken(ctx, tenantID, PurposePasswordReset, user.ID, ttl)
+		if err != nil {
+			return err
 		}
-		s.record(ctx, tenantID, user.ID, "account.recovery_requested", "success", map[string]any{
-			"purpose": string(purpose), "channel": "email",
+		link, err := s.link(s.resetPath, tenantID, token)
+		if err != nil {
+			return err
+		}
+		s.record(ctx, tenantID, user.ID, "account.recovery_requested", "accepted", map[string]any{
+			"purpose": string(PurposePasswordReset), "channel": "email",
 		})
+		s.deliverAndRecord(ctx, tenantID, user, mail.KindPasswordReset, map[string]string{
+			"link": link, "minutes": strconv.Itoa(int(ttl.Minutes())),
+		}, "account.recovery_delivery")
 		return nil
 	})
 }
 
-// RequestVerification 为新注册用户发放邮箱验证链接；统一响应防枚举。
+// RequestVerification 为新注册/补验证流程发放邮箱验证链接；统一响应防枚举。
+// 这是模块内部入口，不重复计入 identifier/租户限流；公开重发入口见 ResendVerification。
 func (s *Service) RequestVerification(ctx context.Context, tenantID, userID, email string) error {
 	if tenantID == "" || userID == "" || email == "" {
 		return nil
 	}
-	user, err := s.users.GetByID(ctx, userID)
-	if err != nil || user == nil || user.Email != email {
-		return nil
-	}
 	return s.uniform(ctx, func() error {
-		if err := s.issueAndDeliver(ctx, tenantID, user, PurposeEmailVerify, s.verifyTTL, s.verifyPath, "验证你的 IAM 邮箱", verifyBody); err != nil {
-			slog.Warn("email verification delivery failed", "tenant", tenantID, "user", userID, "error", err)
+		user, err := s.users.GetByID(ctx, userID)
+		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
+			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
 		}
-		s.record(ctx, tenantID, userID, "account.verification_sent", "success", map[string]any{
-			"purpose": string(PurposeEmailVerify), "channel": "email",
-		})
-		return nil
+		if user == nil || user.Email != email {
+			if err := s.issueDecoy(ctx, tenantID, PurposeEmailVerify, email); err != nil {
+				return err
+			}
+			s.record(ctx, tenantID, "", "account.verification_no_channel", "failure", map[string]any{
+				"purpose": string(PurposeEmailVerify), "channel": "email", "reason": "user_mismatch",
+			})
+			return nil
+		}
+		return s.issueVerification(ctx, tenantID, user)
 	})
 }
 
 // ResendVerification 按 identifier 重发验证邮件；响应恒定，防枚举。
 func (s *Service) ResendVerification(ctx context.Context, identifier string) error {
 	return s.uniform(ctx, func() error {
-		identifier = strings.TrimSpace(identifier)
-		if identifier == "" {
+		id := normalizeIdentifier(identifier)
+		if id == "" {
 			return response.NewAPIError(response.CodeValidation, "identifier is required", nil)
 		}
 		tenantID, _ := domain.TenantIDFromContext(ctx)
 		if _, err := s.admission.Admit(ctx, tenantID); err != nil {
 			return err
 		}
-		user, err := s.resolveUser(ctx, identifier)
-		if err != nil || user == nil || !user.CanAuthenticate() || user.Email == "" || user.EmailVerifiedAt != nil {
+		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
+			return err
+		}
+		user, err := s.resolveUser(ctx, id)
+		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
+			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
+		}
+		if user == nil || !user.CanAuthenticate() || user.Email == "" || user.EmailVerifiedAt != nil {
+			if err := s.issueDecoy(ctx, tenantID, PurposeEmailVerify, id); err != nil {
+				return err
+			}
+			s.record(ctx, tenantID, "", "account.verification_no_channel", "failure", map[string]any{
+				"purpose": string(PurposeEmailVerify), "channel": "email", "reason": "no_unverified_email",
+			})
 			return nil
 		}
-		return s.RequestVerification(ctx, tenantID, user.ID, user.Email)
+		return s.issueVerification(ctx, tenantID, user)
 	})
+}
+
+// issueVerification 是验证邮件的唯一签发路径，不做耗时兜底以保证调用方只兜一次。
+func (s *Service) issueVerification(ctx context.Context, tenantID string, user *domain.User) error {
+	token, err := s.issueToken(ctx, tenantID, PurposeEmailVerify, user.ID, s.verifyTTL)
+	if err != nil {
+		return err
+	}
+	link, err := s.link(s.verifyPath, tenantID, token)
+	if err != nil {
+		return err
+	}
+	s.record(ctx, tenantID, user.ID, "account.verification_requested", "accepted", map[string]any{
+		"purpose": string(PurposeEmailVerify), "channel": "email",
+	})
+	s.deliverAndRecord(ctx, tenantID, user, mail.KindEmailVerify, map[string]string{
+		"link": link, "minutes": strconv.Itoa(int(s.verifyTTL.Minutes())),
+	}, "account.verification_sent")
+	return nil
 }
 
 // VerifyEmail 消费验证令牌，把用户邮箱标记为已验证。
@@ -260,65 +357,108 @@ func (s *Service) consume(ctx context.Context, p Purpose, token, newPassword str
 	return apply(user, adm)
 }
 
-// issueAndDeliver 生成令牌、持久化摘要并按投递 seam 发出链接。
-func (s *Service) issueAndDeliver(ctx context.Context, tenantID string, user *domain.User, p Purpose, ttl time.Duration, path, subject string, render func(string, int) string) error {
+// issueToken 持久化令牌摘要。令牌存储故障是权威状态故障，必须 fail-closed 上抛；
+// 公开响应和真实审计因此在存储故障时保持一致。
+func (s *Service) issueToken(ctx context.Context, tenantID string, p Purpose, userID string, ttl time.Duration) (string, error) {
+	if s.store == nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "credential store not configured", nil)
+	}
 	token, err := newToken()
+	if err != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "generate token failed", nil)
+	}
+	if err := s.store.Issue(ctx, tenantID, p, HashToken(token), userID, ttl); err != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "credential store temporarily unavailable", nil)
+	}
+	return token, nil
+}
+
+// issueDecoy 为不可达账号写入短 TTL 令牌，使令牌存储路径与真实账号一致。
+// 明文只存在于进程内并返回即丢弃，任何渠道都收不到它。
+func (s *Service) issueDecoy(ctx context.Context, tenantID string, p Purpose, identifier string) error {
+	_, err := s.issueToken(ctx, tenantID, p, decoyUserID(tenantID, identifier), DecoyTTL)
+	return err
+}
+
+// link 只委托共享契约，不在此处重写域名或查询参数规则。
+func (s *Service) link(path, tenantID, token string) (string, error) {
+	link, err := pagelinks.Resolve(s.pagesURL, path, tenantID, token)
+	if err != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "page link configuration invalid", nil)
+	}
+	return link, nil
+}
+
+// deliverAndRecord 把投递结果落成独立审计事实：请求受理与通知成功是两件事，
+// 投递失败只记失败，不给客户端返回账号相关的差异。
+func (s *Service) deliverAndRecord(ctx context.Context, tenantID string, user *domain.User,
+	kind mail.Kind, values map[string]string, action string) {
+	err := s.deliver(ctx, tenantID, user, kind, values)
+	outcome := "success"
+	if err != nil {
+		outcome = "failure"
+		slog.Warn("account recovery delivery failed", "tenant", tenantID, "purpose", kind, "error", err)
+	}
+	s.record(ctx, tenantID, user.ID, action, outcome, map[string]any{
+		"purpose": string(kind), "channel": "email",
+	})
+}
+
+// deliver 先渲染再投递；渲染错误原样上抛，绝不把失败包装成发送成功。
+func (s *Service) deliver(ctx context.Context, tenantID string, user *domain.User,
+	kind mail.Kind, values map[string]string) error {
+	brand := s.brands.Get(ctx, tenantID)
+	subject, body, err := s.renderer.Render(mail.RenderSpec{
+		Kind: kind, Language: languageFor(user, brand.Locales), Brand: brand.Brand, Values: values,
+	})
 	if err != nil {
 		return err
 	}
-	if err := s.store.Issue(ctx, tenantID, p, HashToken(token), user.ID, ttl); err != nil {
-		return err
-	}
-	link := s.pagesURL + path + "?tenant_id=" + url.QueryEscape(tenantID) + "&token=" + url.QueryEscape(token)
-	body := render(link, int(ttl.Minutes()))
 	note := notify.Notification{
 		ID:       newID("ntf"),
 		TenantID: tenantID,
 		Channel:  "email",
 		To:       user.Email,
-		Template: subject,
-		Data:     map[string]string{"body": body, "template": string(p)},
+		Subject:  subject,
+		Template: string(kind),
+		Data:     map[string]string{"body": body, "template": string(kind)},
 	}
 	if s.publisher != nil {
-		payload, err := json.Marshal(note)
-		if err != nil {
-			return err
+		var payload []byte
+		payload, err = json.Marshal(note)
+		if err == nil {
+			var envelope mq.Event
+			envelope, err = mq.NewEvent(mq.EventSpec{
+				ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true,
+			})
+			if err == nil {
+				err = s.publisher.Publish(ctx, "notification", envelope)
+			}
 		}
-		envelope, err := mq.NewEvent(mq.EventSpec{
-			ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true,
-		})
-		if err != nil {
-			return err
-		}
-		return s.publisher.Publish(ctx, "notification", envelope)
+		return err
 	}
 	return s.mailer.Send(ctx, mail.Message{To: []string{user.Email}, Subject: subject, Body: body})
 }
 
+// languageFor 明确优先级：用户偏好语言、用户地区、租户已发布语言、默认中文。
+func languageFor(user *domain.User, tenantLocales []string) string {
+	if user != nil {
+		for _, raw := range []string{user.PreferredLanguage, user.Locale} {
+			if lang := mail.NormalizeLanguage(raw); lang != "" {
+				return lang
+			}
+		}
+	}
+	for _, raw := range tenantLocales {
+		if lang := mail.NormalizeLanguage(raw); lang != "" {
+			return lang
+		}
+	}
+	return "zh"
+}
+
 func (s *Service) notifyPasswordChanged(ctx context.Context, tenantID string, user *domain.User) {
-	if s.publisher == nil {
-		return
-	}
-	note := notify.Notification{
-		ID: newID("ntf"), TenantID: tenantID, Channel: "email", To: user.Email,
-		Template: "你的 IAM 密码已变更",
-		Data: map[string]string{"body": changedBody(), "template": "password_changed"},
-	}
-	payload, err := json.Marshal(note)
-	if err != nil {
-		slog.Warn("encode password-changed notification failed", "error", err)
-		return
-	}
-	envelope, err := mq.NewEvent(mq.EventSpec{
-		ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true,
-	})
-	if err != nil {
-		slog.Warn("build password-changed event failed", "error", err)
-		return
-	}
-	if err := s.publisher.Publish(ctx, "notification", envelope); err != nil {
-		slog.Warn("publish password-changed notification failed", "error", err)
-	}
+	s.deliverAndRecord(ctx, tenantID, user, mail.KindPasswordChanged, nil, "account.password_changed_delivery")
 }
 
 // record 写审计事实；Details 只放非敏感元数据，绝不记 token / 邮箱明文。
@@ -368,28 +508,6 @@ func isPhone(s string) bool {
 		}
 	}
 	return true
-}
-
-const shellStyle = `font-family:-apple-system,Segoe UI,sans-serif;max-width:520px;margin:auto;padding:24px;color:#1d1d1f`
-
-func resetBody(link string, minutes int) string {
-	return fmt.Sprintf(`<div style="`+shellStyle+`"><h2>重置你的密码</h2>`+
-		`<p>我们收到了针对该账号的密码重置请求。请在 %d 分钟内点击下面的链接完成重置：</p>`+
-		`<p><a href="%s" style="color:#0071e3">重置密码</a></p>`+
-		`<p style="color:#86868b;font-size:13px">如果你没有发起此请求，请忽略这封邮件，你的密码不会被修改。</p></div>`, minutes, link)
-}
-
-func verifyBody(link string, hours int) string {
-	return fmt.Sprintf(`<div style="`+shellStyle+`"><h2>验证你的邮箱</h2>`+
-		`<p>请点击下面的链接完成邮箱验证，链接将在 %d 小时后失效：</p>`+
-		`<p><a href="%s" style="color:#0071e3">验证邮箱</a></p>`+
-		`<p style="color:#86868b;font-size:13px">如果你没有注册此账号，请忽略这封邮件。</p></div>`, hours, link)
-}
-
-func changedBody() string {
-	return `<div style="` + shellStyle + `"><h2>你的 IAM 密码已变更</h2>` +
-		`<p>你的账号密码刚刚被重置，此前签发的所有登录会话已失效。</p>` +
-		`<p style="color:#86868b;font-size:13px">如果不是你本人操作，请立即联系管理员。</p></div>`
 }
 
 func newToken() (string, error) {

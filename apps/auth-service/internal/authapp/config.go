@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/platform/configenv"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
+	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -113,8 +114,10 @@ func LoadConfig(version string) (Config, error) {
 	if mailRequired && (os.Getenv("SMTP_HOST") == "" || pagesBaseURL == "") {
 		return Config{}, errors.New("auth config: MAIL_REQUIRED needs SMTP_HOST and PAGES_BASE_URL")
 	}
-	if pagesBaseURL != "" && !strings.HasPrefix(pagesBaseURL, "http://") && !strings.HasPrefix(pagesBaseURL, "https://") {
-		return Config{}, errors.New("auth config: PAGES_BASE_URL must be an http(s) URL")
+	if pagesBaseURL != "" {
+		if err := pagelinks.ValidateBase(pagesBaseURL); err != nil {
+			return Config{}, fmt.Errorf("auth config: PAGES_BASE_URL: %w", err)
+		}
 	}
 	return Config{
 		Addr:             addr,

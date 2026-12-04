@@ -18,6 +18,7 @@ type Notification struct {
 	TenantID string            `json:"tenant_id"`
 	Channel  string            `json:"channel"` // email / sms
 	To       string            `json:"to"`
+	Subject  string            `json:"subject,omitempty"` // 邮件主题；Template 仍是模板标识/短信码
 	Template string            `json:"template"`
 	Data     map[string]string `json:"data"`
 }
@@ -49,6 +50,9 @@ func (n *Notifier) SetSMSSender(sender sms.Sender) {
 func (n *Notifier) Send(ctx context.Context, note Notification) error {
 	if note.TenantID == "" || note.To == "" || note.Template == "" {
 		return fmt.Errorf("notify: tenant/to/template required")
+	}
+	if note.Channel != "sms" && note.Subject == "" {
+		return fmt.Errorf("notify: subject required for email")
 	}
 	if n.queue != nil {
 		if note.ID == "" {

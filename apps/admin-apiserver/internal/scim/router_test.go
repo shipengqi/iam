@@ -22,7 +22,7 @@ import (
 type fakeTokenRepo struct{ token domain.SCIMToken }
 
 func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
-	svc := service.NewUserService(repo, orgRepo)
+	svc := service.NewUserService(repo, orgRepo, defaultTenantConfigs{})
 	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
 	return svc
 }
@@ -174,4 +174,11 @@ func TestSCIMGroupLifecycle(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "研发部") {
 		t.Fatalf("get group: status=%d body=%s", w.Code, w.Body.String())
 	}
+}
+
+type defaultTenantConfigs struct{}
+
+func (defaultTenantConfigs) GetConfig(context.Context, string) (*domain.TenantConfig, error) {
+	cfg := domain.DefaultTenantConfig()
+	return &cfg, nil
 }
