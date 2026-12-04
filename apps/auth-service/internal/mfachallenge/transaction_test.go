@@ -18,7 +18,7 @@ func binding() *authtxn.Binding {
 func TestTransactionCarriesPendingContext(t *testing.T) {
 	s := NewMemoryStore()
 	at := time.Now().Add(-time.Minute).UTC()
-	token, err := s.IssueTransaction(context.Background(), Challenge{
+	issued, err := s.IssueTransaction(context.Background(), Challenge{
 		TenantID: "t_1", UserID: "u1", CredentialVersion: 4,
 		Purpose: PurposeEnroll, Methods: []string{"pwd", "recovery"}, AuthTime: at,
 		Binding: binding(),
@@ -26,7 +26,7 @@ func TestTransactionCarriesPendingContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Consume(context.Background(), token)
+	got, err := s.Consume(context.Background(), issued.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,12 +49,13 @@ func TestTransactionCarriesPendingContext(t *testing.T) {
 func TestMarkVerifiedMakesResultRecoverable(t *testing.T) {
 	s := NewMemoryStore()
 	ctx := context.Background()
-	token, err := s.IssueTransaction(ctx, Challenge{
+	issued, err := s.IssueTransaction(ctx, Challenge{
 		TenantID: "t_1", UserID: "u1", CredentialVersion: 1, Methods: []string{"pwd"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	token := issued.Token
 	first, err := s.Consume(ctx, token)
 	if err != nil {
 		t.Fatal(err)
@@ -80,10 +81,11 @@ func TestMarkVerifiedMakesResultRecoverable(t *testing.T) {
 func TestClearRevokesCompletedTransaction(t *testing.T) {
 	s := NewMemoryStore()
 	ctx := context.Background()
-	token, err := s.IssueTransaction(ctx, Challenge{TenantID: "t_1", UserID: "u1", CredentialVersion: 1, Methods: []string{"pwd"}})
+	issued, err := s.IssueTransaction(ctx, Challenge{TenantID: "t_1", UserID: "u1", CredentialVersion: 1, Methods: []string{"pwd"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	token := issued.Token
 	ch, err := s.Consume(ctx, token)
 	if err != nil {
 		t.Fatal(err)
@@ -103,17 +105,17 @@ func TestClearRevokesCompletedTransaction(t *testing.T) {
 func TestInspectDoesNotConsume(t *testing.T) {
 	s := NewMemoryStore()
 	ctx := context.Background()
-	token, err := s.IssueTransaction(ctx, Challenge{
+	issued, err := s.IssueTransaction(ctx, Challenge{
 		TenantID: "t_1", UserID: "u1", CredentialVersion: 2, Purpose: PurposeEnroll, Methods: []string{"pwd"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Inspect(ctx, token)
+	got, err := s.Inspect(ctx, issued.Token)
 	if err != nil || got.Purpose != PurposeEnroll {
 		t.Fatalf("inspect = %+v, %v", got, err)
 	}
-	if _, err := s.Consume(ctx, token); err != nil {
+	if _, err := s.Consume(ctx, issued.Token); err != nil {
 		t.Fatalf("transaction must survive inspection: %v", err)
 	}
 }
@@ -122,14 +124,14 @@ func TestInspectDoesNotConsume(t *testing.T) {
 func TestReissuePreservesPurposeAndBinding(t *testing.T) {
 	s := NewMemoryStore()
 	ctx := context.Background()
-	token, err := s.IssueTransaction(ctx, Challenge{
+	issued, err := s.IssueTransaction(ctx, Challenge{
 		TenantID: "t_1", UserID: "u1", CredentialVersion: 1,
 		Purpose: PurposeEnroll, Methods: []string{"pwd"}, Binding: binding(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := s.Consume(ctx, token)
+	ch, err := s.Consume(ctx, issued.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +140,7 @@ func TestReissuePreservesPurposeAndBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Consume(ctx, next)
+	got, err := s.Consume(ctx, next.Token)
 	if err != nil {
 		t.Fatal(err)
 	}

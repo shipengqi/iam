@@ -26,7 +26,7 @@ func Begin(ctx context.Context, challenges mfachallenge.Store, subject authn.Con
 		return response.NewAPIError(response.CodeInternal,
 			"pending login requires an incomplete decision and a challenge store", nil)
 	}
-	token, err := challenges.IssueTransaction(ctx, mfachallenge.Challenge{
+	issued, err := challenges.IssueTransaction(ctx, mfachallenge.Challenge{
 		TenantID:          subject.TenantID,
 		UserID:            subject.UserID,
 		CredentialVersion: subject.CredentialVersion,
@@ -40,8 +40,8 @@ func Begin(ctx context.Context, challenges mfachallenge.Store, subject authn.Con
 		return err
 	}
 	return response.NewAPIError(spec.code, spec.message, map[string]any{
-		"mfa_token":         token,
-		"expires_in":        mfachallenge.ExpiresInSeconds,
+		"mfa_token":         issued.Token,
+		"expires_in":        issued.ExpiresIn,
 		"purpose":           spec.purpose,
 		"available_factors": spec.factors(decision),
 	})

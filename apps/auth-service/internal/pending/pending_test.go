@@ -18,21 +18,27 @@ type recordingStore struct {
 	challenge mfachallenge.Challenge
 	calls     int
 	err       error
+	// expiresIn 模拟签发时实际生效的 TTL；0 表示使用默认值。
+	expiresIn int
 }
 
 func (s *recordingStore) Issue(context.Context, string, string) (string, error) {
 	return "ignored", nil
 }
-func (s *recordingStore) IssueTransaction(_ context.Context, c mfachallenge.Challenge) (string, error) {
+func (s *recordingStore) IssueTransaction(_ context.Context, c mfachallenge.Challenge) (mfachallenge.Issued, error) {
 	s.calls++
 	s.challenge = c
 	if s.err != nil {
-		return "", s.err
+		return mfachallenge.Issued{}, s.err
 	}
-	return "pending-token", nil
+	expires := s.expiresIn
+	if expires <= 0 {
+		expires = mfachallenge.ExpiresInSeconds
+	}
+	return mfachallenge.Issued{Token: "pending-token", ExpiresIn: expires}, nil
 }
-func (s *recordingStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
-	return "", errors.New("not used")
+func (s *recordingStore) Reissue(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
+	return mfachallenge.Issued{}, errors.New("not used")
 }
 func (s *recordingStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
 	return mfachallenge.Challenge{}, mfachallenge.ErrInvalidChallenge
@@ -132,6 +138,25 @@ func TestBeginPropagatesStoreFailure(t *testing.T) {
 		nil, authn.Decision{State: authn.StateNeedsFactor})
 	if err == nil || err.Error() != "store down" {
 		t.Fatalf("store error = %v, want propagated", err)
+	}
+}
+
+// expires_in 必须取自签发结果，而不是模块里的常量：租户配置的 TTL
+// 只能由 store 解析，pending 不该再读一次策略。
+func TestBeginUsesIssuedExpiresIn(t *testing.T) {
+	store := &recordingStore{expiresIn: 120}
+	err := pending.Begin(context.Background(), store, authn.NewContext("t1", "u1", 7, time.Now(), authn.MethodPassword),
+		nil, authn.Decision{State: authn.StateNeedsFactor})
+	apiErr, ok := err.(*response.APIError)
+	if !ok {
+		t.Fatalf("error type = %T", err)
+	}
+	details, ok := apiErr.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("details = %T", apiErr.Details)
+	}
+	if details["expires_in"] != 120 {
+		t.Fatalf("expires_in = %v, want 120", details["expires_in"])
 	}
 }
 

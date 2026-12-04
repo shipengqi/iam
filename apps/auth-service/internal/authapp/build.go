@@ -84,7 +84,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	captchas := captcha.NewRedisStore(rdb)
 	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
 	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
-	challengeStore := mfachallenge.NewRedisStore(rdb)
+	// MFA 挑战的 TTL 与失败上限按租户策略生效；adapter 放在装配层，
+	// 避免 mfachallenge 反向依赖 tenantadmission。
+	challengeStore := mfachallenge.NewRedisStore(rdb,
+		mfachallenge.WithPolicySource(admissionChallengePolicy{admission: admission}))
 	factorReader := authn.NewGormFactorReader(store)
 	authUC := usecase.New(usecase.Deps{
 		Reader: userStore, Writer: userStore, Captchas: captchas, Lockout: lockouts,
@@ -316,4 +319,25 @@ func mustCurrentKid(keys *oidc.KeyManager) string {
 		return "unknown"
 	}
 	return kid
+}
+
+// admissionChallengePolicy 把已准入的租户配置投影成 MFA 挑战策略。
+//
+// 错误原样上抛（403/503），绝不降级为默认策略：一次配置读取故障
+// 不该静默放宽租户的失败上限或 TTL。admission 是请求级 memoized 的，
+// 同一次请求内的重复 Admit 不会重复查库。
+type admissionChallengePolicy struct {
+	admission tenantadmission.TenantAdmission
+}
+
+func (a admissionChallengePolicy) ChallengePolicy(ctx context.Context, tenantID string) (mfachallenge.Policy, error) {
+	adm, err := a.admission.Admit(ctx, tenantID)
+	if err != nil {
+		return mfachallenge.Policy{}, err
+	}
+	login := adm.Config().Login
+	return mfachallenge.Policy{
+		TTL:         time.Duration(login.MFAChallengeTTLSeconds) * time.Second,
+		MaxAttempts: login.MFAChallengeMaxAttempts,
+	}, nil
 }

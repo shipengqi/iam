@@ -37,12 +37,12 @@ func (s *failingChallengeStore) Issue(context.Context, string, string) (string, 
 	return "", s.err
 }
 
-func (s *failingChallengeStore) IssueTransaction(context.Context, mfachallenge.Challenge) (string, error) {
-	return "", s.err
+func (s *failingChallengeStore) IssueTransaction(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
+	return mfachallenge.Issued{}, s.err
 }
 
-func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
-	return "", s.err
+func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
+	return mfachallenge.Issued{}, s.err
 }
 
 func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
@@ -73,6 +73,13 @@ type needsMFAFixture struct {
 
 func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture {
 	t.Helper()
+	return newNeedsMFAFixtureWith(t, mfaEnabled, enroll)
+}
+
+// newNeedsMFAFixtureWith 允许注入挑战存储选项（如租户策略来源），
+// 其余装配与 newNeedsMFAFixture 完全一致。
+func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfachallenge.Option) *needsMFAFixture {
+	t.Helper()
 	users := newMemStore()
 	u := addUser(users, "13800000001", "Str0ng!Pass")
 	u.MFARequired = mfaEnabled
@@ -82,7 +89,7 @@ func newNeedsMFAFixture(t *testing.T, mfaEnabled, enroll bool) *needsMFAFixture 
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
-	challenges := mfachallenge.NewMemoryStore()
+	challenges := mfachallenge.NewMemoryStore(opts...)
 	uc.SetChallengeStore(challenges)
 	// 因子可用性来自权威存储：生产同样注入 GormFactorReader。
 	// 未绑定因子的用户必须进入受限绑定，而不是被要求一个不存在的 TOTP（C03）。

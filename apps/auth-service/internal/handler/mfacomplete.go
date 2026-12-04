@@ -194,22 +194,26 @@ func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, w http.ResponseWrit
 }
 
 // Retry 在验证码错误时重签带已用次数的新 token；达到上限必须重新输密码。
+//
+// 上限取自事务载荷（AttemptsLimit），与 Reissue 内部判定同源：旧令牌没有
+// 载荷快照时两边都回落到默认策略，因此这里的预检不会与 Reissue 冲突。
 func (c *mfaComplete) Retry(ctx context.Context, w http.ResponseWriter, challenge mfachallenge.Challenge, cause error) error {
-	if challenge.Attempts+1 >= mfachallenge.MaxAttempts {
+	limit := challenge.AttemptsLimit()
+	if challenge.Attempts+1 >= limit {
 		return invalidMFAChallenge()
 	}
 	retry := challenge
 	retry.Attempts = challenge.Attempts + 1
 	retry.Verified = false
-	retryToken, err := c.challenges.Reissue(ctx, retry)
+	issued, err := c.challenges.Reissue(ctx, retry)
 	if err != nil {
 		return err
 	}
 	fail := mfaError(cause)
 	if apiErr, ok := fail.(*response.APIError); ok {
 		apiErr.Details = map[string]any{
-			"mfa_token":     retryToken,
-			"attempts_left": mfachallenge.MaxAttempts - challenge.Attempts - 1,
+			"mfa_token":     issued.Token,
+			"attempts_left": issued.AttemptsLeft,
 		}
 	}
 	response.Fail(w, fail)

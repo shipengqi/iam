@@ -32,18 +32,18 @@ func (s *recordingChallengeStore) Issue(ctx context.Context, tenantID, userID st
 	return token, err
 }
 
-func (s *recordingChallengeStore) IssueTransaction(ctx context.Context, c mfachallenge.Challenge) (string, error) {
-	token, err := s.inner.IssueTransaction(ctx, c)
+func (s *recordingChallengeStore) IssueTransaction(ctx context.Context, c mfachallenge.Challenge) (mfachallenge.Issued, error) {
+	issued, err := s.inner.IssueTransaction(ctx, c)
 	if err == nil {
 		s.issues++
 		s.tenant = c.TenantID
 		s.user = c.UserID
 		s.last = c
 	}
-	return token, err
+	return issued, err
 }
 
-func (s *recordingChallengeStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (string, error) {
+func (s *recordingChallengeStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (mfachallenge.Issued, error) {
 	return s.inner.Reissue(ctx, c)
 }
 
@@ -70,12 +70,12 @@ func (s *failingChallengeStore) Issue(context.Context, string, string) (string, 
 	return "", s.err
 }
 
-func (s *failingChallengeStore) IssueTransaction(context.Context, mfachallenge.Challenge) (string, error) {
-	return "", s.err
+func (s *failingChallengeStore) IssueTransaction(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
+	return mfachallenge.Issued{}, s.err
 }
 
-func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (string, error) {
-	return "", s.err
+func (s *failingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
+	return mfachallenge.Issued{}, s.err
 }
 
 func (s *failingChallengeStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {

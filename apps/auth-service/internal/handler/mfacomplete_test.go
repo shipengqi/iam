@@ -92,7 +92,7 @@ func (s *recordingStore) Clear(ctx context.Context, token string) error {
 	return s.Store.Clear(ctx, token)
 }
 
-func (s *recordingStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (string, error) {
+func (s *recordingStore) Reissue(ctx context.Context, c mfachallenge.Challenge) (mfachallenge.Issued, error) {
 	*s.steps = append(*s.steps, "reissue")
 	return s.Store.Reissue(ctx, c)
 }
@@ -147,11 +147,11 @@ func (f *completionFixture) challenge(t *testing.T, purpose string) (mfachalleng
 		Methods: []string{authn.MethodPassword}, AuthTime: time.Now().UTC(),
 		CredentialVersion: 1,
 	}
-	token, err := f.challenges.IssueTransaction(context.Background(), c)
+	issued, err := f.challenges.IssueTransaction(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c, token
+	return c, issued.Token
 }
 
 // TestMFACompleteOrdering 覆盖一次因子验证成功后的固定顺序：
