@@ -60,11 +60,36 @@ export function validatePageBase(base: string): PageLinkErrorCode | null {
   return null;
 }
 
-export function resolvePageURL(
+/**
+ * OIDC 握手跳转允许的全部键。api_base / issuer 不在此列：托管页必须从部署配置
+ * 解析认证地址，否则任意构造的 URL 就能决定 identifier + password 发往何处。
+ * PKCE verifier 从不进入这里，只有 challenge 出 console。
+ */
+export const LOGIN_REDIRECT_KEYS = [
+  "tenant_id", "client_id", "redirect_uri", "resource", "state", "nonce",
+  "code_challenge", "code_challenge_method",
+] as const;
+
+/** 只在会话过期跳转时追加的可选键。 */
+export const OPTIONAL_LOGIN_REDIRECT_KEYS = ["session_expired"] as const;
+
+export type LoginRedirectParams = {
+  tenantID: string;
+  clientID: string;
+  redirectURI: string;
+  resource: string;
+  state: string;
+  nonce: string;
+  challenge: string;
+  sessionExpired?: boolean;
+};
+
+/** 链接拼装的唯一实现：清 query/hash、保留路径前缀、只注入白名单键。 */
+function assemble(
   base: string,
   path: string,
   tenantID: string,
-  token = "",
+  set: (params: URLSearchParams) => void,
 ): PageLinkResult {
   const invalid = validatePageBase(base);
   if (invalid) return { ok: false, code: invalid };
@@ -80,7 +105,37 @@ export function resolvePageURL(
   parsed.password = "";
   const params = new URLSearchParams();
   params.set("tenant_id", tenant);
-  if (token) params.set("token", token);
+  set(params);
   parsed.search = params.toString();
   return { ok: true, url: parsed.toString(), host: parsed.host };
+}
+
+/** 邮件链接与预览按钮：只带 tenant_id 与（有令牌时）token。 */
+export function resolvePageURL(
+  base: string,
+  path: string,
+  tenantID: string,
+  token = "",
+): PageLinkResult {
+  return assemble(base, path, tenantID, (params) => {
+    if (token) params.set("token", token);
+  });
+}
+
+/** OIDC 握手跳转：与邮件链接共用校验与拼装，参数集合按 LOGIN_REDIRECT_KEYS 收窄。 */
+export function resolveLoginRedirect(
+  base: string,
+  path: string,
+  input: LoginRedirectParams,
+): PageLinkResult {
+  return assemble(base, path, input.tenantID, (params) => {
+    params.set("client_id", input.clientID);
+    params.set("redirect_uri", input.redirectURI);
+    params.set("resource", input.resource);
+    params.set("state", input.state);
+    params.set("nonce", input.nonce);
+    params.set("code_challenge", input.challenge);
+    params.set("code_challenge_method", "S256");
+    if (input.sessionExpired) params.set("session_expired", "1");
+  });
 }

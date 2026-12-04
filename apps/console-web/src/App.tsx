@@ -4,7 +4,8 @@ import { t, useI18n } from "./i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 import type { ThemeMode } from "@iam/ui";
 import * as session from "./oidc.ts";
-import { enterConsole } from "./console-session.ts";
+import { enterConsole, LoginRedirectError } from "./console-session.ts";
+import { LOGIN_PAGE_ERROR_KEYS } from "./login-page-url.ts";
 import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole } from "./store";
 import { ErrorBoundary } from "./error-boundary.tsx";
@@ -204,7 +205,10 @@ export function App() {
     void entry.current.then((authenticated) => {
       if (active) setReady(authenticated);
     }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : t("error.consoleLoginFailed"));
+      if (!active) return;
+      setError(reason instanceof LoginRedirectError
+        ? t(LOGIN_PAGE_ERROR_KEYS[reason.code])
+        : reason instanceof Error ? reason.message : t("error.consoleLoginFailed"));
     });
     return () => { active = false; };
   }, []);
@@ -216,7 +220,9 @@ export function App() {
         <p>{error}</p>
         <button className="btn primary" onClick={() => {
           setError(null);
-          void session.login().catch((reason: unknown) => {
+          void session.login().then((result) => {
+            if (!result.ok) setError(t(LOGIN_PAGE_ERROR_KEYS[result.code]));
+          }).catch((reason: unknown) => {
             setError(reason instanceof Error ? reason.message : t("error.loginRedirectFailed"));
           });
         }}>{t("app.relogin")}</button>

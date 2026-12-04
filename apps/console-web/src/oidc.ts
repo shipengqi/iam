@@ -14,6 +14,7 @@ import {
   type TokenSet, type TokenSnapshot, type TokenStore,
 } from "@iam/sdk-js";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
+import { resolveLoginRedirect, type PageLinkResult } from "./page-links.ts";
 
 const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
@@ -100,25 +101,29 @@ function sdk(cfg: OIDCConfig): IAMClient {
   });
 }
 
-/** 发起登录：共享 PKCE 模块生成并落盘，只把 challenge 交给托管登录页。 */
-export async function login(config: OIDCConfig = oidcConfig(), reason: LoginReason = "user"): Promise<void> {
+/**
+ * 发起登录：共享 PKCE 模块生成并落盘，只把 challenge 交给托管登录页。
+ * 地址与 query 键由 page-links.ts 拥有；api_base / issuer 不进入 URL，
+ * 托管页从自己的部署配置解析认证地址。失败时返回 code，不跳转。
+ */
+export async function login(
+  config: OIDCConfig = oidcConfig(),
+  reason: LoginReason = "user",
+): Promise<PageLinkResult> {
   rememberReturnTo();
-  const params = await pkce.begin();
-  const { state, nonce, challenge } = params;
-  const query = new URLSearchParams({
-    tenant_id: config.tenant,
-    client_id: config.clientID,
-    redirect_uri: config.redirectURI,
+  const { state, nonce, challenge } = await pkce.begin();
+  const result = resolveLoginRedirect(config.loginBase, "/login", {
+    tenantID: config.tenant,
+    clientID: config.clientID,
+    redirectURI: config.redirectURI,
     resource: "iam-admin",
-    api_base: config.authBase,
-    issuer: config.authBase || window.location.origin,
     state,
     nonce,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
+    challenge,
+    sessionExpired: reason === "session-expired",
   });
-  if (reason === "session-expired") query.set("session_expired", "1");
-  window.location.assign(`${config.loginBase}/login?${query.toString()}`);
+  if (result.ok) window.location.assign(result.url);
+  return result;
 }
 
 /** 是否处于授权回调（URL 带 code + state）。 */

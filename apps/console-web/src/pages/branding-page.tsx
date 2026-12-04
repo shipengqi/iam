@@ -3,7 +3,7 @@ import { t } from "../i18n/index.ts";
 import { useMemo, useState } from "react";
 import { type ResolvedTheme } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
-import { resolveLoginPage } from "../login-page-url.ts";
+import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "../login-page-url.ts";
 import { PageHead, Panel } from "../components";
 import { useConsole } from "../store";
 import { createBrandingEditor } from "../branding-editor.ts";
@@ -22,7 +22,7 @@ export function BrandingPage() {
     ? t("branding.notPublishedHint")
     : dirty
       ? t("branding.openBlockedByDraft")
-      : loginPage.ok ? "" : loginPage.reason;
+      : loginPage.ok ? "" : t(LOGIN_PAGE_ERROR_KEYS[loginPage.code]);
 
   return (
     <>

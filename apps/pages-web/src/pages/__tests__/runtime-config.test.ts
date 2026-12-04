@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadPagesRuntimeConfig } from "../../runtime-config.ts";
+import { loadPagesRuntimeConfig, resolvePagesOptions } from "../../runtime-config.ts";
 
 test("TestRuntimeConfigReadsSameOriginJSON", async () => {
   let requested = "";
@@ -27,7 +27,52 @@ test("TestRuntimeConfigReadsSameOriginJSON", async () => {
 
 test("TestRuntimeConfigFailsClosedToDefaults", async () => {
   const fetchFn = (async () => ({ ok: false, json: async () => ({}) })) as unknown as typeof fetch;
-  assert.equal(JSON.stringify(await loadPagesRuntimeConfig(fetchFn)), "{}");
+  assert.equal(JSON.stringify(await loadPagesRuntimeConfig(fetchFn, {})), "{}");
   const throwing = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
-  assert.equal(JSON.stringify(await loadPagesRuntimeConfig(throwing)), "{}");
+  assert.equal(JSON.stringify(await loadPagesRuntimeConfig(throwing, {})), "{}");
+});
+
+test("TestRuntimeConfigFallsBackToSharedViteNames", async () => {
+  const fetchFn = (async () => ({ ok: false, json: async () => ({}) })) as unknown as typeof fetch;
+  const config = await loadPagesRuntimeConfig(fetchFn, {
+    VITE_IAM_TENANT: "t-dev",
+    VITE_IAM_ISSUER: "http://localhost:8080",
+    VITE_IAM_CLIENT_ID: "console-dev",
+    VITE_IAM_AUTH_BASE: "http://localhost:8080",
+    VITE_IAM_REDIRECT_URI: "http://localhost:5173/",
+  });
+  assert.equal(config.tenantID, "t-dev");
+  assert.equal(config.issuer, "http://localhost:8080");
+  assert.equal(config.clientID, "console-dev");
+  assert.equal(config.baseURL, "http://localhost:8080");
+  assert.equal(config.redirectURI, "http://localhost:5173/");
+});
+
+test("TestConfigJsonWinsOverViteEnv", async () => {
+  const fetchFn = (async (input: RequestInfo | URL) => {
+    assert.equal(String(input), "/config.json");
+    return { ok: true, json: async () => ({ tenantID: "t-prod", issuer: "https://auth.acme.com" }) };
+  }) as unknown as typeof fetch;
+  const config = await loadPagesRuntimeConfig(fetchFn, {
+    VITE_IAM_TENANT: "t-dev", VITE_IAM_ISSUER: "http://localhost:8080",
+  });
+  assert.equal(config.tenantID, "t-prod");
+  assert.equal(config.issuer, "https://auth.acme.com");
+});
+
+test("TestQueryCannotOverrideAuthAddress", () => {
+  const runtime = {
+    tenantID: "t-prod", issuer: "https://auth.acme.com", clientID: "console",
+    baseURL: "", redirectURI: "https://console.acme.com/",
+  };
+  const params = new URLSearchParams(
+    "tenant_id=t-prod&client_id=console&redirect_uri=https%3A%2F%2Fconsole.acme.com%2F" +
+    "&api_base=https%3A%2F%2Fevil.test&issuer=https%3A%2F%2Fevil.test&state=s&nonce=n&code_challenge=c",
+  );
+  const options = resolvePagesOptions(params, runtime, "https://pages.acme.com");
+  assert.equal(options.baseURL, "", "query 的 api_base 不生效");
+  assert.equal(options.issuer, "https://auth.acme.com", "query 的 issuer 不生效");
+  assert.equal(options.tenantID, "t-prod");
+  assert.equal(options.clientID, "console");
+  assert.equal(options.redirectURI, "https://console.acme.com/");
 });

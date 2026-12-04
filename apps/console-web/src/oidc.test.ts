@@ -61,7 +61,7 @@ function withBrowser(search: string, fn: (m: BrowserMock) => Promise<void>): Pro
 }
 
 const testConfig = {
-  loginBase: "https://pages.example.com",
+  loginBase: "https://pages.acme.com",
   authBase: "https://auth.example.com",
   tenant: "t1",
   clientID: "console",
@@ -73,7 +73,7 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
     await login(testConfig);
     assert.equal(m.assignCalls.length, 1);
     const url = new URL(m.assignCalls[0]);
-    assert.equal(url.origin + url.pathname, "https://pages.example.com/login");
+    assert.equal(url.origin + url.pathname, "https://pages.acme.com/login");
     const q = url.searchParams;
     assert.equal(q.get("tenant_id"), "t1");
     assert.equal(q.get("client_id"), "console");
@@ -87,7 +87,19 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
     assert.ok(m.ss.get(storageKeys.verifier));
     assert.equal(m.ss.get(storageKeys.state), q.get("state"));
     assert.equal(q.get("code_verifier"), null, "URL must never carry verifier");
+    assert.equal(q.get("api_base"), null, "认证地址由托管页部署配置解析，不进 URL");
+    assert.equal(q.get("issuer"), null, "issuer 由托管页部署配置解析，不进 URL");
   });
+});
+
+test("占位/非法 loginBase 时 login 返回 code 且不跳转", async () => {
+  for (const loginBase of ["https://pages.example.com", "ftp://pages.acme.com", "", "not-a-url"]) {
+    await withBrowser("", async (m) => {
+      const result = await login({ ...testConfig, loginBase });
+      assert.equal(result.ok, false, loginBase);
+      assert.equal(m.assignCalls.length, 0, loginBase);
+    });
+  }
 });
 
 test("会话过期触发的登录带过期标记，并记住当前页", async () => {

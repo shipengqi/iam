@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { enterConsole, type ConsoleSessionPort } from "./console-session.ts";
+import { enterConsole, LoginRedirectError, type ConsoleSessionPort } from "./console-session.ts";
 function session(callback = false, authenticated = false) {
   const calls: string[] = [];
   const port: ConsoleSessionPort = {
     isCallback: () => callback,
     isAuthenticated: () => authenticated,
     async completeLogin() { calls.push("callback"); authenticated = true; },
-    async login() { calls.push("login"); },
+    async login() {
+      calls.push("login");
+      return { ok: true as const, url: "https://pages.acme.com/login", host: "pages.acme.com" };
+    },
   };
   return { calls, port };
 }
@@ -35,4 +38,14 @@ test("a failed callback cannot fall back to an old session or mount the console"
   try { await enterConsole(port); } catch (reason) { error = reason; }
   assert.ok(error instanceof Error);
   assert.deepEqual(calls, []);
+});
+
+test("a refused login redirect carries the code instead of mounting the console", async () => {
+  const { calls, port } = session();
+  port.login = async () => { calls.push("login"); return { ok: false as const, code: "placeholder" }; };
+  let error: unknown;
+  try { await enterConsole(port); } catch (reason) { error = reason; }
+  assert.ok(error instanceof LoginRedirectError);
+  assert.equal((error as LoginRedirectError).code, "placeholder");
+  assert.deepEqual(calls, ["login"]);
 });

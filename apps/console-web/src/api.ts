@@ -65,7 +65,13 @@ function tokenSession(): TokenSession {
     session = new TokenSession(client, tokenStore(), {
       // 凭证彻底失效：清本地会话（TokenSession.expire 已清）后跳托管登录页。
       // 标记原因让托管登录页说明「会话已过期」，并保留当前页供回调后恢复。
-      onExpired: () => { void login(cfg, "session-expired"); },
+      onExpired: () => {
+        // 后台刷新失效：跳转失败时不制造 unhandled rejection，也不猜备用地址。
+        // 主登录路径（enterConsole / 重新登录按钮）负责把 code 渲染成显式错误态。
+        void login(cfg, "session-expired").then((result) => {
+          if (!result.ok) console.error("login redirect refused", result.code);
+        });
+      },
     });
   }
   return session;

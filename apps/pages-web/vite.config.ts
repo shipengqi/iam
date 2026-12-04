@@ -12,6 +12,8 @@ export default defineConfig({
       "/api": "http://localhost:8080",
       "/oauth2": "http://localhost:8080",
       "/.well-known": "http://localhost:8080",
+      // SDK 的 issuer 会拼 /t/<tenant>/...；与 ECS nginx 同形，本地保持同源 issuer。
+      "^/t/[^/]+/(oauth2|api|\\.well-known)/": "http://localhost:8080",
     },
   },
 });

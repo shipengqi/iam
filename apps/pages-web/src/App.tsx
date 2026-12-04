@@ -23,7 +23,7 @@ import { PasskeyPage } from "./pages/Passkey";
 import { I18nProvider, useI18n } from "./i18n";
 import { zhCN, type MessageKey } from "./i18n/messages";
 import type { PageKey } from "./types";
-import { loadPagesRuntimeConfig, type PagesRuntimeConfig } from "./runtime-config";
+import { loadPagesRuntimeConfig, resolvePagesOptions, type PagesRuntimeConfig } from "./runtime-config";
 import { ErrorBoundary, ErrorState } from "./error-state.tsx";
 import { resolvePage } from "./page-route.ts";
 
@@ -70,16 +70,7 @@ function currentPage(): PageKey | null {
 
 export function App() {
   const themeStore = useMemo(() => createThemeStorage("iam-theme"), []);
-  const queryOptions = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    return {
-      tenantID: params.get("tenant_id") || "",
-      baseURL: params.get("api_base") || "",
-      issuer: params.get("issuer") || "",
-      clientID: params.get("client_id") || "",
-      redirectURI: params.get("redirect_uri") || "",
-    };
-  }, []);
+  const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const [runtime, setRuntime] = useState<PagesRuntimeConfig>({});
   useEffect(() => {
     let active = true;
@@ -88,14 +79,11 @@ export function App() {
     });
     return () => { active = false; };
   }, []);
-  const options = useMemo(() => ({
-    tenantID: queryOptions.tenantID || runtime.tenantID || "t-bootstrap",
-    baseURL: queryOptions.baseURL || runtime.baseURL || "",
-    issuer: queryOptions.issuer || queryOptions.baseURL || runtime.issuer ||
-      runtime.baseURL || window.location.origin,
-    clientID: queryOptions.clientID || runtime.clientID || "console",
-    redirectURI: queryOptions.redirectURI || runtime.redirectURI || window.location.origin + "/",
-  }), [queryOptions, runtime]);
+  // 认证地址只从部署配置读；query 只提供 OIDC 握手参数。
+  const options = useMemo(
+    () => resolvePagesOptions(params, runtime, window.location.origin),
+    [params, runtime],
+  );
   const client = useMemo(() => new IAMClient(options), [options]);
 
   const [page, setPage] = useState<PageKey | null>(currentPage);

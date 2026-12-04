@@ -1,7 +1,7 @@
 // 跳转正确性：地址来自部署契约 loginBase，且必须锁定当前租户，绝不猜域名。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveLoginPage } from "./login-page-url.ts";
+import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "./login-page-url.ts";
 import type { OIDCConfig } from "./oidc.ts";
 
 const cfg: OIDCConfig = {
@@ -50,7 +50,7 @@ test("占位域名、非法协议、缺租户一律拒绝，不猜地址", () =>
   for (const config of bad) {
     const result = resolveLoginPage(config);
     assert.equal(result.ok, false, JSON.stringify(config));
-    if (!result.ok) assert.ok(result.reason.length > 0);
+    if (!result.ok) assert.ok(LOGIN_PAGE_ERROR_KEYS[result.code].length > 0);
   }
 });
 
@@ -58,4 +58,14 @@ test("本地开发的 localhost 地址是合法目标", () => {
   const result = resolveLoginPage({ ...cfg, loginBase: "http://localhost:5173/" });
   assert.equal(result.ok, true);
   if (result.ok) assert.equal(result.target.url, "http://localhost:5173/login?tenant_id=t-acme");
+});
+
+test("只透传 code，翻译由调用方在渲染期完成", () => {
+  const result = resolveLoginPage({ ...cfg, loginBase: "https://pages.example.com" });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.code, "placeholder");
+    assert.equal(LOGIN_PAGE_ERROR_KEYS[result.code], "error.loginBasePlaceholder");
+    assert.ok(!("reason" in result), "解析结果不携带已翻译文案");
+  }
 });
