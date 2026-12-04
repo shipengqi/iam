@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTenantPolicyModule } from "./tenant-policy.ts";
 import { tenantConfigFixture } from "./test-fixtures/data.ts";
-import type { CaptchaMode, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import type { CaptchaMode, TenantConfig } from "./tenant-config.ts";
 import type { PolicyDraft } from "./tenant-policy.ts";
 
 async function expectRejection(run: () => Promise<unknown>, expected: RegExp): Promise<void> {
@@ -20,8 +20,12 @@ async function expectRejection(run: () => Promise<unknown>, expected: RegExp): P
   assert.ok(expected.test(message), `unexpected rejection: ${message}`);
 }
 
-test("load 投影三段草稿；save 只改 password / captcha_mode / require_mfa 并全量回传", async () => {
-  const original = tenantConfigFixture();
+test("load 投影三段草稿；save 写回全部可编辑字段并保留未知字段", async () => {
+  const original: TenantConfig = {
+    ...tenantConfigFixture(),
+    // 未建模的字段必须原样回传，不能被页面编辑冲掉。
+    auth: { ...tenantConfigFixture().auth, features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false },
+  };
   const saved: TenantConfig[] = [];
   const returned: TenantConfig = {
     ...original,
@@ -41,36 +45,50 @@ test("load 投影三段草稿；save 只改 password / captcha_mode / require_mf
     password: {
       minLength: 8, maxLength: 128,
       requireUpper: true, requireLower: true, requireDigit: true,
-      requireSymbol: true, checkLeaked: true,
+      requireSymbol: true, checkLeaked: true, resetTokenTtlMinutes: 15,
     },
-    captchaMode: "image",
-    requireMfa: false,
-    requireVerifiedEmail: true,
+    auth: {
+      captchaMode: "image", requireMfa: false, requireVerifiedEmail: true,
+      ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
+    },
+    login: {
+      captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
+      mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
+    },
   });
 
   const next: PolicyDraft = {
-    password: { ...draft.password, minLength: 10, requireSymbol: false },
-    captchaMode: "behavior",
-    requireMfa: true,
-    requireVerifiedEmail: true,
+    password: { ...draft.password, minLength: 10, requireSymbol: false, resetTokenTtlMinutes: 30 },
+    auth: { ...draft.auth, captchaMode: "behavior", requireMfa: true, ssoEnabled: false, allowRegister: false },
+    login: { ...draft.login, captchaAfter: 5, maxFailures: 8, lockMinutes: 20, backoffFactor: 3, mfaChallengeTtlSeconds: 600, mfaChallengeMaxAttempts: 3 },
   };
   const confirmed = await editor.save(next);
 
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0].auth, {
-    sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "behavior", require_mfa: true, require_verified_email: true,
+    sso_enabled: false, sso_session_ttl: 43200, allow_register: false,
+    captcha_mode: "behavior", require_mfa: true, require_verified_email: true,
+    features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
   });
-  assert.deepEqual(saved[0].login, original.login);
-  assert.deepEqual(saved[0].password, returned.password);
+  assert.deepEqual(saved[0].login, {
+    captcha_after: 5, max_failures: 8, lock_minutes: 20, backoff_factor: 3,
+    mfa_challenge_ttl_seconds: 600, mfa_challenge_max_attempts: 3,
+  });
+  assert.equal(saved[0].password.reset_token_ttl_minutes, 30);
   assert.deepEqual(confirmed, {
     password: {
       minLength: 10, maxLength: 128,
       requireUpper: true, requireLower: true, requireDigit: true,
-      requireSymbol: false, checkLeaked: true,
+      requireSymbol: false, checkLeaked: true, resetTokenTtlMinutes: 15,
     },
-    captchaMode: "behavior",
-    requireMfa: true,
-    requireVerifiedEmail: true,
+    auth: {
+      captchaMode: "behavior", requireMfa: true, requireVerifiedEmail: true,
+      ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
+    },
+    login: {
+      captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
+      mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
+    },
   });
 });
 
@@ -82,11 +100,13 @@ test("非法草稿在写请求之前被拒绝", async () => {
     save: async () => { saveCalls++; return original; },
   });
   const base = await editor.load();
-  const passwordDrafts: Array<[Partial<PasswordPolicyDraft>, RegExp]> = [
+  const passwordDrafts: Array<[Partial<PolicyDraft["password"]>, RegExp]> = [
     [{ minLength: 3 }, /最小长度/],
     [{ minLength: 1.5 }, /最小长度/],
     [{ maxLength: 257 }, /最大长度需为/],
     [{ minLength: 20, maxLength: 10 }, /不能小于最小长度/],
+    [{ resetTokenTtlMinutes: 4 }, /重置令牌有效期/],
+    [{ resetTokenTtlMinutes: 1441 }, /重置令牌有效期/],
   ];
   for (const [patch, expected] of passwordDrafts) {
     await expectRejection(
@@ -94,9 +114,36 @@ test("非法草稿在写请求之前被拒绝", async () => {
       expected,
     );
   }
+
+  const loginDrafts: Array<[Partial<PolicyDraft["login"]>, RegExp]> = [
+    [{ captchaAfter: -1 }, /验证码阈值/],
+    [{ captchaAfter: 21 }, /验证码阈值/],
+    [{ maxFailures: 0 }, /锁定阈值/],
+    [{ maxFailures: 51 }, /锁定阈值/],
+    [{ lockMinutes: 0 }, /锁定时长/],
+    [{ lockMinutes: 1441 }, /锁定时长/],
+    [{ backoffFactor: 0 }, /递增倍数/],
+    [{ backoffFactor: 11 }, /递增倍数/],
+    [{ backoffFactor: 2.5 }, /递增倍数/],
+    [{ mfaChallengeTtlSeconds: 59 }, /MFA 挑战有效期/],
+    [{ mfaChallengeTtlSeconds: 1801 }, /MFA 挑战有效期/],
+    [{ mfaChallengeMaxAttempts: 0 }, /MFA 最大失败次数/],
+    [{ mfaChallengeMaxAttempts: 11 }, /MFA 最大失败次数/],
+  ];
+  for (const [patch, expected] of loginDrafts) {
+    await expectRejection(
+      () => editor.save({ ...base, login: { ...base.login, ...patch } }),
+      expected,
+    );
+  }
+
   await expectRejection(
-    () => editor.save({ ...base, captchaMode: "slide" as CaptchaMode }),
+    () => editor.save({ ...base, auth: { ...base.auth, captchaMode: "slide" as CaptchaMode } }),
     /验证码模式/,
+  );
+  await expectRejection(
+    () => editor.save({ ...base, auth: { ...base.auth, ssoSessionTtl: 299 } }),
+    /SSO 会话时长/,
   );
   assert.equal(saveCalls, 0);
 });
@@ -111,9 +158,9 @@ test("wire 中未知的 captcha_mode 归一为默认模式", async () => {
     save: async (config) => config,
   });
   const draft = await editor.load();
-  assert.equal(draft.captchaMode, "image");
+  assert.equal(draft.auth.captchaMode, "image");
   const saved = await editor.save(draft);
-  assert.equal(saved.captchaMode, "image");
+  assert.equal(saved.auth.captchaMode, "image");
 });
 
 test("保存失败不替换加载基准，重试仍基于服务端原始配置", async () => {
@@ -132,35 +179,70 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
 
   const draft = await editor.load();
   draft.password.minLength = 12;
-  draft.captchaMode = "behavior";
+  draft.auth.captchaMode = "behavior";
   await expectRejection(() => editor.save(draft), /注入失败/);
   const confirmed = await editor.save(draft);
 
   assert.equal(confirmed.password.minLength, 12);
-  assert.equal(confirmed.captchaMode, "behavior");
+  assert.equal(confirmed.auth.captchaMode, "behavior");
   assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted[0].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false, require_verified_email: true });
-  assert.deepEqual(submitted[1].auth, { ...original.auth, captcha_mode: "behavior", require_mfa: false, require_verified_email: true });
+  assert.deepEqual(submitted[0].login, original.login);
   assert.deepEqual(submitted[1].login, original.login);
 });
 
-test("wire 中 require_mfa 缺省或非布尔时归一为关闭，true 时投影为开启", async () => {
+test("wire 中布尔字段缺省或类型不对时按服务端默认归一", async () => {
   const fixture = tenantConfigFixture();
-  for (const value of [undefined, "true", 1]) {
-    let submitted: TenantConfig | null = null;
-    const editor = createTenantPolicyModule({
-      load: async () => ({ ...fixture, auth: { ...fixture.auth, require_mfa: value as unknown as boolean } }),
-      save: async (config) => { submitted = config; return config; },
-    });
-    const draft = await editor.load();
-    assert.equal(draft.requireMfa, false, `wire 值 ${String(value)} 应归一为关闭`);
-    await editor.save(draft);
-    assert.equal((submitted as TenantConfig | null)?.auth.require_mfa, false);
-  }
-
-  const enabled = createTenantPolicyModule({
-    load: async () => ({ ...fixture, auth: { ...fixture.auth, require_mfa: true } }),
+  // require_mfa 默认关闭；require_verified_email / sso_enabled / allow_register 默认开启。
+  const editor = createTenantPolicyModule({
+    load: async () => ({
+      ...fixture,
+      auth: {
+        ...fixture.auth,
+        require_mfa: "true" as unknown as boolean,
+        require_verified_email: undefined,
+        sso_enabled: undefined,
+        allow_register: undefined,
+      },
+    }),
     save: async (config) => config,
   });
-  assert.equal((await enabled.load()).requireMfa, true);
+  const draft = await editor.load();
+  assert.equal(draft.auth.requireMfa, false);
+  assert.equal(draft.auth.requireVerifiedEmail, true);
+  assert.equal(draft.auth.ssoEnabled, true);
+  assert.equal(draft.auth.allowRegister, true);
+
+  const enabled = createTenantPolicyModule({
+    load: async () => ({
+      ...fixture,
+      auth: { ...fixture.auth, require_mfa: true, sso_enabled: false, allow_register: false },
+    }),
+    save: async (config) => config,
+  });
+  const explicit = await enabled.load();
+  assert.equal(explicit.auth.requireMfa, true);
+  assert.equal(explicit.auth.ssoEnabled, false);
+  assert.equal(explicit.auth.allowRegister, false);
+});
+
+test("wire 缺少 login 段字段时回填服务端默认值，captcha_after 0 保持为关闭", async () => {
+  const fixture = tenantConfigFixture();
+  const editor = createTenantPolicyModule({
+    load: async () => ({
+      ...fixture,
+      password: { ...fixture.password, reset_token_ttl_minutes: undefined as unknown as number },
+      // 旧后端只返回四个锁定字段。
+      login: {
+        captcha_after: 0, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
+        mfa_challenge_ttl_seconds: undefined as unknown as number,
+        mfa_challenge_max_attempts: undefined as unknown as number,
+      },
+    }),
+    save: async (config) => config,
+  });
+  const draft = await editor.load();
+  assert.equal(draft.password.resetTokenTtlMinutes, 15);
+  assert.equal(draft.login.mfaChallengeTtlSeconds, 300);
+  assert.equal(draft.login.mfaChallengeMaxAttempts, 5);
+  assert.equal(draft.login.captchaAfter, 0, "0 表示关闭，不能被回填成 3");
 });

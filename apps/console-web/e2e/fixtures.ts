@@ -92,9 +92,12 @@ function seedState(): ConsoleMockState {
       password: {
         min_length: 8, max_length: 128,
         require_upper: true, require_lower: true, require_digit: true,
-        require_symbol: true, check_leaked: true,
+        require_symbol: true, check_leaked: true, reset_token_ttl_minutes: 15,
       },
-      login: { captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2 },
+      login: {
+        captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
+        mfa_challenge_ttl_seconds: 300, mfa_challenge_max_attempts: 5,
+      },
     },
     branding: {
       tenantId: "t-bootstrap", productName: "Acme Corp", organizationName: "Acme Ltd",

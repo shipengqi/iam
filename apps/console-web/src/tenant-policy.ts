@@ -1,9 +1,15 @@
 import { t } from "./i18n/index.ts";
 // 租户策略的深模块：一个实例拥有一份服务端配置基准，
 // 调用方只需「加载 → 改草稿 → 保存」。wire 映射、默认值、校验与
-// 全量回传都在这里；auth / login 中未编辑的字段原样保留。
+// 全量回传都在这里；未编辑字段原样保留。
 
-import type { CaptchaMode, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import type {
+  AuthPolicyDraft,
+  CaptchaMode,
+  LoginPolicyDraft,
+  PasswordPolicyDraft,
+  TenantConfig,
+} from "./tenant-config.ts";
 
 export interface TenantPolicyPort {
   /** 读取当前租户配置；adapter 负责 Bearer / 租户头。 */
@@ -12,12 +18,11 @@ export interface TenantPolicyPort {
   save(config: TenantConfig): Promise<TenantConfig>;
 }
 
-/** 一次保存同时提交 auth 与 password 两段策略，避免多个草稿各自维护基准。 */
+/** 一次保存同时提交 auth / password / login 三段策略，避免多个草稿各自维护基准。 */
 export interface PolicyDraft {
   password: PasswordPolicyDraft;
-  captchaMode: CaptchaMode;
-  requireMfa: boolean;
-  requireVerifiedEmail: boolean;
+  auth: AuthPolicyDraft;
+  login: LoginPolicyDraft;
 }
 
 /** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
@@ -29,24 +34,50 @@ export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; label: st
 const CAPTCHA_MODES = new Set<string>(CAPTCHA_MODE_OPTIONS.map((option) => option.value));
 const DEFAULT_CAPTCHA_MODE: CaptchaMode = "image";
 
+// 与服务端 domain.DefaultTenantConfig 一致。wire 边界不可信，
+// 缺字段或类型不对时一律按服务端默认值处理。
+const DEFAULTS = {
+  ssoSessionTtl: 43200,
+  resetTokenTtlMinutes: 15,
+  captchaAfter: 3,
+  maxFailures: 5,
+  lockMinutes: 15,
+  backoffFactor: 2,
+  mfaChallengeTtlSeconds: 300,
+  mfaChallengeMaxAttempts: 5,
+} as const;
+
+/** 后端各字段的合法区间；与服务端 domain.Validate 保持一致。 */
+export const POLICY_RANGES = {
+  captchaAfter: [0, 20],
+  maxFailures: [1, 50],
+  lockMinutes: [1, 1440],
+  backoffFactor: [1, 10],
+  mfaChallengeTtlSeconds: [60, 1800],
+  mfaChallengeMaxAttempts: [1, 10],
+  resetTokenTtlMinutes: [5, 1440],
+  ssoSessionTtl: [300, 604800],
+} as const satisfies Record<string, readonly [number, number]>;
+
+function intOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
 function captchaModeOf(auth: TenantConfig["auth"]): CaptchaMode {
   const value = auth?.captcha_mode;
-  // wire 边界不可信：未知值归一为服务端默认，绝不把非法模式交给下拉。
+  // 未知值归一为服务端默认，绝不把非法模式交给下拉。
   return typeof value === "string" && CAPTCHA_MODES.has(value) ? value : DEFAULT_CAPTCHA_MODE;
 }
 
-function requireMfaOf(auth: TenantConfig["auth"]): boolean {
-  // wire 边界不可信：缺省或非布尔值一律按服务端默认（关闭）处理。
-  return auth?.require_mfa === true;
-}
-
-function requireVerifiedEmailOf(auth: TenantConfig["auth"]): boolean {
-  // 服务端默认是 true；只有显式 false 才关闭。
-  return auth?.require_verified_email !== false;
+// 布尔策略的服务端默认值各不相同，因此逐个声明「缺省时算开还是关」。
+function boolOf(value: unknown, defaultWhenUnset: boolean): boolean {
+  return typeof value === "boolean" ? value : defaultWhenUnset;
 }
 
 function draftOf(config: TenantConfig): PolicyDraft {
   const policy = config.password;
+  const auth = config.auth ?? {};
+  const login = config.login ?? {};
   return {
     password: {
       minLength: policy.min_length,
@@ -56,10 +87,25 @@ function draftOf(config: TenantConfig): PolicyDraft {
       requireDigit: policy.require_digit,
       requireSymbol: policy.require_symbol,
       checkLeaked: policy.check_leaked,
+      resetTokenTtlMinutes: intOr(policy.reset_token_ttl_minutes, DEFAULTS.resetTokenTtlMinutes),
     },
-    captchaMode: captchaModeOf(config.auth),
-    requireMfa: requireMfaOf(config.auth),
-    requireVerifiedEmail: requireVerifiedEmailOf(config.auth),
+    auth: {
+      captchaMode: captchaModeOf(config.auth),
+      requireMfa: boolOf(auth.require_mfa, false),
+      requireVerifiedEmail: boolOf(auth.require_verified_email, true),
+      ssoEnabled: boolOf(auth.sso_enabled, true),
+      ssoSessionTtl: intOr(auth.sso_session_ttl, DEFAULTS.ssoSessionTtl),
+      allowRegister: boolOf(auth.allow_register, true),
+    },
+    login: {
+      // captcha_after 的 0 是有意义的「关闭」，不能被当成缺省值回填。
+      captchaAfter: Math.max(0, intOr(login.captcha_after, DEFAULTS.captchaAfter)),
+      maxFailures: intOr(login.max_failures, DEFAULTS.maxFailures),
+      lockMinutes: intOr(login.lock_minutes, DEFAULTS.lockMinutes),
+      backoffFactor: intOr(login.backoff_factor, DEFAULTS.backoffFactor),
+      mfaChallengeTtlSeconds: intOr(login.mfa_challenge_ttl_seconds, DEFAULTS.mfaChallengeTtlSeconds),
+      mfaChallengeMaxAttempts: intOr(login.mfa_challenge_max_attempts, DEFAULTS.mfaChallengeMaxAttempts),
+    },
   };
 }
 
@@ -67,8 +113,13 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
   return {
     ...base,
     auth: {
-      ...base.auth, captcha_mode: draft.captchaMode, require_mfa: draft.requireMfa,
-      require_verified_email: draft.requireVerifiedEmail,
+      ...base.auth,
+      captcha_mode: draft.auth.captchaMode,
+      require_mfa: draft.auth.requireMfa,
+      require_verified_email: draft.auth.requireVerifiedEmail,
+      sso_enabled: draft.auth.ssoEnabled,
+      sso_session_ttl: draft.auth.ssoSessionTtl,
+      allow_register: draft.auth.allowRegister,
     },
     password: {
       ...base.password,
@@ -79,8 +130,24 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       require_digit: draft.password.requireDigit,
       require_symbol: draft.password.requireSymbol,
       check_leaked: draft.password.checkLeaked,
+      reset_token_ttl_minutes: draft.password.resetTokenTtlMinutes,
+    },
+    login: {
+      ...base.login,
+      captcha_after: draft.login.captchaAfter,
+      max_failures: draft.login.maxFailures,
+      lock_minutes: draft.login.lockMinutes,
+      backoff_factor: draft.login.backoffFactor,
+      mfa_challenge_ttl_seconds: draft.login.mfaChallengeTtlSeconds,
+      mfa_challenge_max_attempts: draft.login.mfaChallengeMaxAttempts,
     },
   };
+}
+
+/** 区间校验的共用实现：非整数与越界都拒绝，错误文案按字段给出。 */
+function inRange(value: number, [min, max]: readonly [number, number], message: string): string | null {
+  if (!Number.isInteger(value) || value < min || value > max) return message;
+  return null;
 }
 
 // 与后端 domain.Validate 的区间一致；只用于即时反馈，
@@ -96,7 +163,22 @@ function validate(draft: PolicyDraft): string | null {
   if (password.maxLength < password.minLength) {
     return t("policies.error.maxBelowMin");
   }
-  if (!CAPTCHA_MODES.has(draft.captchaMode)) return t("policies.error.captchaModeUnsupported");
+  if (!CAPTCHA_MODES.has(draft.auth.captchaMode)) return t("policies.error.captchaModeUnsupported");
+
+  const checks: Array<[number, readonly [number, number], string]> = [
+    [password.resetTokenTtlMinutes, POLICY_RANGES.resetTokenTtlMinutes, t("policies.error.resetTtlRange")],
+    [draft.auth.ssoSessionTtl, POLICY_RANGES.ssoSessionTtl, t("policies.error.ssoTtlRange")],
+    [draft.login.captchaAfter, POLICY_RANGES.captchaAfter, t("policies.error.captchaAfterRange")],
+    [draft.login.maxFailures, POLICY_RANGES.maxFailures, t("policies.error.maxFailuresRange")],
+    [draft.login.lockMinutes, POLICY_RANGES.lockMinutes, t("policies.error.lockMinutesRange")],
+    [draft.login.backoffFactor, POLICY_RANGES.backoffFactor, t("policies.error.backoffFactorRange")],
+    [draft.login.mfaChallengeTtlSeconds, POLICY_RANGES.mfaChallengeTtlSeconds, t("policies.error.mfaTtlRange")],
+    [draft.login.mfaChallengeMaxAttempts, POLICY_RANGES.mfaChallengeMaxAttempts, t("policies.error.mfaAttemptsRange")],
+  ];
+  for (const [value, range, message] of checks) {
+    const invalid = inRange(value, range, message);
+    if (invalid) return invalid;
+  }
   return null;
 }
 

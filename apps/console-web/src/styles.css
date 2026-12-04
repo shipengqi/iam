@@ -247,6 +247,10 @@ input::placeholder { color: var(--iam-muted); }
 .policy-flags label { display: flex; align-items: center; gap: 6px; color: var(--iam-ink); font-size: 13px; }
 .policy-flags input { width: auto; }
 .policy-error { color: var(--iam-red); font-size: 13px; }
+/* 策略页的分组：同一面板内按语义分块，块之间用细分隔线而非新面板。 */
+.policy-group { display: grid; gap: 10px; }
+.policy-group + .policy-group { padding-top: 16px; border-top: 1px solid var(--iam-line); }
+.policy-group h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--iam-muted); }
 
 .segmented { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--iam-selected); }
 .segmented button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; color: var(--iam-muted); }

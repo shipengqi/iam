@@ -32,7 +32,7 @@ test("策略页加载密码策略，保存时全量回传且只改 editable 字�
   expect(bodyOf(put).password).toEqual({
     min_length: 12, max_length: 128,
     require_upper: true, require_lower: true, require_digit: true,
-    require_symbol: false, check_leaked: true,
+    require_symbol: false, check_leaked: true, reset_token_ttl_minutes: 15,
   });
   await expect(min).toHaveValue("12");
   await expect(symbol).not.toBeChecked();
@@ -111,4 +111,95 @@ test("邮箱验证开关写入 auth.require_verified_email 并回显", async ({ 
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put).auth).toMatchObject({ require_verified_email: false });
   await expect(toggle).not.toBeChecked();
+});
+
+test("失败保护四个字段写入 login 段并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const threshold = page.getByLabel("验证码阈值");
+  const maxFailures = page.getByLabel("锁定阈值");
+  const lockMinutes = page.getByLabel("锁定基准时长");
+  const backoff = page.getByLabel("递增倍数");
+  await expect(threshold).toHaveValue("3");
+  await expect(maxFailures).toHaveValue("5");
+  await expect(lockMinutes).toHaveValue("15");
+  await expect(backoff).toHaveValue("2");
+
+  await threshold.fill("5");
+  await maxFailures.fill("8");
+  await lockMinutes.fill("30");
+  await backoff.fill("3");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).login).toMatchObject({
+    captcha_after: 5, max_failures: 8, lock_minutes: 30, backoff_factor: 3,
+  });
+  await expect(threshold).toHaveValue("5");
+  await expect(backoff).toHaveValue("3");
+});
+
+test("MFA 挑战与重置令牌 TTL 写入对应字段并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  await page.getByLabel("挑战有效期").fill("600");
+  await page.getByLabel("最大失败次数").fill("3");
+  await page.getByLabel("重置令牌有效期").fill("30");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).login).toMatchObject({
+    mfa_challenge_ttl_seconds: 600, mfa_challenge_max_attempts: 3,
+  });
+  expect(bodyOf(put).password).toMatchObject({ reset_token_ttl_minutes: 30 });
+  await expect(page.getByLabel("挑战有效期")).toHaveValue("600");
+});
+
+test("身份与会话开关写入 auth 段并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const sso = page.getByRole("checkbox", { name: "启用 SSO 静默认证" });
+  const register = page.getByRole("checkbox", { name: "允许自助注册" });
+  await expect(sso).toBeChecked();
+  await expect(register).toBeChecked();
+
+  await sso.uncheck();
+  await register.uncheck();
+  await page.getByLabel("SSO 会话时长").fill("3600");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).auth).toMatchObject({
+    sso_enabled: false, allow_register: false, sso_session_ttl: 3600,
+  });
+  await expect(sso).not.toBeChecked();
+  await expect(register).not.toBeChecked();
+});
+
+test("越界的锁定参数在客户端被拦截，不产生 PUT 请求", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  await page.getByLabel("锁定阈值").fill("0");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("锁定阈值需为 1–50 的整数");
+  expect(mock.requests.some((request) => request.method === "PUT" && request.path === CONFIG_PATH)).toBe(false);
+});
+
+test("越界的 MFA 挑战有效期被客户端拦截", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  await page.getByLabel("挑战有效期").fill("30");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("MFA 挑战有效期需为 60–1800 的整数");
+  expect(mock.requests.some((request) => request.method === "PUT" && request.path === CONFIG_PATH)).toBe(false);
 });

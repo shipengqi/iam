@@ -155,7 +155,7 @@ export function BrandingPage() {
 }
 
 export function PoliciesPage() {
-  const { draft, loading, saving, error, updatePassword, updateCaptchaMode, updateRequireMfa, updateRequireVerifiedEmail, reload, save } = useTenantPolicy();
+  const { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
 
   return (
@@ -198,6 +198,12 @@ export function PoliciesPage() {
                 <label><input type="checkbox" aria-label={t("policies.checkWeak")} checked={draft.password.checkLeaked}
                   onChange={(event) => updatePassword({ checkLeaked: event.target.checked })} /><span>{t("policies.checkWeak")}</span></label>
               </div>
+              <label className="full">
+                <span>{t("policies.resetTokenTtlHint")}</span>
+                <input type="number" aria-label={t("policies.resetTokenTtl")} min={5} max={1440}
+                  value={draft.password.resetTokenTtlMinutes}
+                  onChange={(event) => updatePassword({ resetTokenTtlMinutes: numeric(event.target.value) })} />
+              </label>
             </div>
           ) : null}
         </div>
@@ -206,21 +212,95 @@ export function PoliciesPage() {
         <div className="panel-body">
           {draft ? (
             <div className="form-grid">
-              <label>
-                <span>{t("policies.captchaMode")}</span>
-                <select aria-label={t("policies.captchaMode")} value={draft.captchaMode}
-                  onChange={(event) => updateCaptchaMode(event.target.value as CaptchaMode)}>
-                  {CAPTCHA_MODE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
+              <div className="full policy-group">
+                <h4>{t("policies.captchaAndMfa")}</h4>
+                <div className="form-grid">
+                  <label>
+                    <span>{t("policies.captchaMode")}</span>
+                    <select aria-label={t("policies.captchaMode")} value={draft.auth.captchaMode}
+                      onChange={(event) => updateAuth({ captchaMode: event.target.value as CaptchaMode })}>
+                      {CAPTCHA_MODE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="policy-flags">
+                    <label><input type="checkbox" aria-label={t("policies.requireMfa")} checked={draft.auth.requireMfa}
+                      onChange={(event) => updateAuth({ requireMfa: event.target.checked })} /><span>{t("policies.requireMfa")}</span></label>
+                    <label><input type="checkbox" aria-label={t("policies.requireVerifiedEmail")} checked={draft.auth.requireVerifiedEmail}
+                      onChange={(event) => updateAuth({ requireVerifiedEmail: event.target.checked })} /><span>{t("policies.requireVerifiedEmail")}</span></label>
+                  </div>
+                </div>
+              </div>
+
+              <div className="full policy-group">
+                <h4>{t("policies.failureProtection")}</h4>
+                <div className="form-grid">
+                  <label>
+                    <span>{t("policies.captchaAfterHint")}</span>
+                    <input type="number" aria-label={t("policies.captchaAfter")} min={0} max={20}
+                      value={draft.login.captchaAfter}
+                      onChange={(event) => updateLogin({ captchaAfter: numeric(event.target.value) })} />
+                  </label>
+                  <label>
+                    <span>{t("policies.maxFailuresHint")}</span>
+                    <input type="number" aria-label={t("policies.maxFailures")} min={1} max={50}
+                      value={draft.login.maxFailures}
+                      onChange={(event) => updateLogin({ maxFailures: numeric(event.target.value) })} />
+                  </label>
+                  <label>
+                    <span>{t("policies.lockMinutesHint")}</span>
+                    <input type="number" aria-label={t("policies.lockMinutes")} min={1} max={1440}
+                      value={draft.login.lockMinutes}
+                      onChange={(event) => updateLogin({ lockMinutes: numeric(event.target.value) })} />
+                  </label>
+                  <label>
+                    <span>{t("policies.backoffFactorHint")}</span>
+                    <input type="number" aria-label={t("policies.backoffFactor")} min={1} max={10}
+                      value={draft.login.backoffFactor}
+                      onChange={(event) => updateLogin({ backoffFactor: numeric(event.target.value) })} />
+                  </label>
+                </div>
+              </div>
+
+              <div className="full policy-group">
+                <h4>{t("policies.mfaChallenge")}</h4>
+                <div className="form-grid">
+                  <label>
+                    <span>{t("policies.mfaChallengeTtlHint")}</span>
+                    <input type="number" aria-label={t("policies.mfaChallengeTtl")} min={60} max={1800}
+                      value={draft.login.mfaChallengeTtlSeconds}
+                      onChange={(event) => updateLogin({ mfaChallengeTtlSeconds: numeric(event.target.value) })} />
+                  </label>
+                  <label>
+                    <span>{t("policies.mfaChallengeMaxAttemptsHint")}</span>
+                    <input type="number" aria-label={t("policies.mfaChallengeMaxAttempts")} min={1} max={10}
+                      value={draft.login.mfaChallengeMaxAttempts}
+                      onChange={(event) => updateLogin({ mfaChallengeMaxAttempts: numeric(event.target.value) })} />
+                  </label>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </Panel>
+      <Panel title={t("policies.identitySession")} subtitle={t("policies.identitySessionHint")}>
+        <div className="panel-body">
+          {draft ? (
+            <div className="form-grid">
+              <label className="full">
+                <span>{t("policies.ssoSessionTtlHint")}</span>
+                <input type="number" aria-label={t("policies.ssoSessionTtl")} min={300} max={604800}
+                  value={draft.auth.ssoSessionTtl}
+                  onChange={(event) => updateAuth({ ssoSessionTtl: numeric(event.target.value) })} />
               </label>
               <div className="full policy-flags">
-                <label><input type="checkbox" aria-label={t("policies.requireMfa")} checked={draft.requireMfa}
-                  onChange={(event) => updateRequireMfa(event.target.checked)} /><span>{t("policies.requireMfa")}</span></label>
-                <label><input type="checkbox" aria-label={t("policies.requireVerifiedEmail")} checked={draft.requireVerifiedEmail}
-                  onChange={(event) => updateRequireVerifiedEmail(event.target.checked)} /><span>{t("policies.requireVerifiedEmail")}</span></label>
+                <label><input type="checkbox" aria-label={t("policies.ssoEnabled")} checked={draft.auth.ssoEnabled}
+                  onChange={(event) => updateAuth({ ssoEnabled: event.target.checked })} /><span>{t("policies.ssoEnabled")}</span></label>
+                <label><input type="checkbox" aria-label={t("policies.allowRegister")} checked={draft.auth.allowRegister}
+                  onChange={(event) => updateAuth({ allowRegister: event.target.checked })} /><span>{t("policies.allowRegister")}</span></label>
               </div>
+              <p className="full small subtle">{t("policies.passwordGrantReserved")}</p>
             </div>
           ) : null}
         </div>

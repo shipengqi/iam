@@ -1,14 +1,32 @@
 // 租户配置的 wire 形状：与后端 domain.TenantConfig 一一对应。
-// console 编辑 password、auth.captcha_mode 与 auth.require_mfa；其余 auth/login 字段原样回传保留。
+// console 编辑 password、auth 的六个开关与 login 的全部字段；
+// 其余未建模字段通过索引签名原样回传保留。
 
 /** 托管登录页的验证码挑战类型，与 SDK 的 CaptchaMode 取值一致。 */
 export type CaptchaMode = "image" | "behavior";
 
-/** auth 段中 captcha_mode / require_mfa 可编辑，其余字段只透传。 */
+/** auth 段：本页编辑 captcha_mode / require_mfa / require_verified_email /
+ *  sso_enabled / sso_session_ttl / allow_register，其余字段只透传。 */
 export interface TenantAuthConfig {
   captcha_mode: CaptchaMode;
   require_mfa?: boolean;
   require_verified_email?: boolean;
+  sso_enabled?: boolean;
+  sso_session_ttl?: number;
+  allow_register?: boolean;
+  /** ROPC 开关；当前 token 端点没有执行路径，页面只标注、不开放编辑。 */
+  password_grant?: boolean;
+  [key: string]: unknown;
+}
+
+/** login 段：失败保护与 MFA 待完成事务策略。 */
+export interface TenantLoginConfig {
+  captcha_after: number;
+  max_failures: number;
+  lock_minutes: number;
+  backoff_factor: number;
+  mfa_challenge_ttl_seconds: number;
+  mfa_challenge_max_attempts: number;
   [key: string]: unknown;
 }
 
@@ -16,7 +34,7 @@ export interface TenantAuthConfig {
 export interface TenantConfig {
   auth: TenantAuthConfig;
   password: TenantPasswordConfig;
-  login: Record<string, unknown>;
+  login: TenantLoginConfig;
 }
 
 /** 后端 password_policy 列解析后的字段。 */
@@ -28,6 +46,7 @@ export interface TenantPasswordConfig {
   require_digit: boolean;
   require_symbol: boolean;
   check_leaked: boolean;
+  reset_token_ttl_minutes: number;
 }
 
 /** 编辑表单使用的视图模型；wire 映射由 tenant-policy 模块收口。 */
@@ -39,4 +58,25 @@ export interface PasswordPolicyDraft {
   requireDigit: boolean;
   requireSymbol: boolean;
   checkLeaked: boolean;
+  resetTokenTtlMinutes: number;
+}
+
+/** auth 段的可编辑视图模型。 */
+export interface AuthPolicyDraft {
+  captchaMode: CaptchaMode;
+  requireMfa: boolean;
+  requireVerifiedEmail: boolean;
+  ssoEnabled: boolean;
+  ssoSessionTtl: number;
+  allowRegister: boolean;
+}
+
+/** login 段的可编辑视图模型。 */
+export interface LoginPolicyDraft {
+  captchaAfter: number;
+  maxFailures: number;
+  lockMinutes: number;
+  backoffFactor: number;
+  mfaChallengeTtlSeconds: number;
+  mfaChallengeMaxAttempts: number;
 }

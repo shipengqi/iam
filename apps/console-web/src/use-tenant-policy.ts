@@ -1,11 +1,11 @@
 // 策略页的 React 适配：把 tenant-policy 深模块接到 console context。
-// 组件只拿到草稿、加载/保存状态与三个动作，不接触 wire 形状或写意图。
+// 组件只拿到草稿、加载/保存状态与三个 patch 动作，不接触 wire 形状或写意图。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
 import { createTenantPolicyModule, type TenantPolicyEditor, type PolicyDraft } from "./tenant-policy.ts";
-import type { CaptchaMode, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import type { AuthPolicyDraft, LoginPolicyDraft, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -17,9 +17,8 @@ export interface TenantPolicyView {
   saving: boolean;
   error: string | null;
   updatePassword: (patch: Partial<PasswordPolicyDraft>) => void;
-  updateCaptchaMode: (mode: CaptchaMode) => void;
-  updateRequireMfa: (requireMfa: boolean) => void;
-  updateRequireVerifiedEmail: (value: boolean) => void;
+  updateAuth: (patch: Partial<AuthPolicyDraft>) => void;
+  updateLogin: (patch: Partial<LoginPolicyDraft>) => void;
   reload: () => Promise<void>;
   save: () => Promise<boolean>;
 }
@@ -64,16 +63,12 @@ export function useTenantPolicy(): TenantPolicyView {
     setDraft((current) => current ? { ...current, password: { ...current.password, ...patch } } : current);
   }, []);
 
-  const updateCaptchaMode = useCallback((mode: CaptchaMode) => {
-    setDraft((current) => current ? { ...current, captchaMode: mode } : current);
+  const updateAuth = useCallback((patch: Partial<AuthPolicyDraft>) => {
+    setDraft((current) => current ? { ...current, auth: { ...current.auth, ...patch } } : current);
   }, []);
 
-  const updateRequireMfa = useCallback((requireMfa: boolean) => {
-    setDraft((current) => current ? { ...current, requireMfa } : current);
-  }, []);
-
-  const updateRequireVerifiedEmail = useCallback((requireVerifiedEmail: boolean) => {
-    setDraft((current) => current ? { ...current, requireVerifiedEmail } : current);
+  const updateLogin = useCallback((patch: Partial<LoginPolicyDraft>) => {
+    setDraft((current) => current ? { ...current, login: { ...current.login, ...patch } } : current);
   }, []);
 
   const save = useCallback(async () => {
@@ -91,5 +86,5 @@ export function useTenantPolicy(): TenantPolicyView {
     }
   }, [draft, editor, saving]);
 
-  return { draft, loading, saving, error, updatePassword, updateCaptchaMode, updateRequireMfa, updateRequireVerifiedEmail, reload, save };
+  return { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, reload, save };
 }
