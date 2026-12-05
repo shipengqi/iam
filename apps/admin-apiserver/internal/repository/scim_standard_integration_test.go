@@ -96,7 +96,7 @@ func TestSCIMStandardRepositoryIntegration(t *testing.T) {
 	if err != nil || reloaded.DisplayName != "parent-renamed" || reloaded.Version != 2 {
 		t.Fatalf("reload: %+v %v", reloaded, err)
 	}
-	if err := groups.RemoveMembers(ctx, userID); err != nil {
+	if err := groups.RemoveMembers(ctx, parent.ID, userID); err != nil {
 		t.Fatalf("remove member: %v", err)
 	}
 	members, _ = groups.ListMembers(ctx, parent.ID)

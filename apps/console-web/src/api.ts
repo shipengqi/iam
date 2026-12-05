@@ -463,6 +463,17 @@ export const api = {
     return request<null>(path("deleteBinding", { id }), { method: "DELETE" });
   },
 
+  createGroupBinding(input: { groupId: string; roleId: string }) {
+    return request<Json>(path("createGroupBinding"), {
+      method: "POST",
+      body: JSON.stringify({ group_id: input.groupId, role_id: input.roleId }),
+    });
+  },
+
+  deleteGroupBinding(id: string) {
+    return request<null>(path("deleteGroupBinding", { id }), { method: "DELETE" });
+  },
+
   createPermission(input: { code: string; resource: string; action: string; description: string }) {
     return request<Json>(path("createPermission"), {
       method: "POST",

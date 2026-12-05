@@ -20,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
+	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
@@ -85,8 +86,8 @@ func Build(infra Infra) (*App, error) {
 	tenantSvc := service.NewTenantService(tenantRepo)
 	userSvc := service.NewUserService(service.UserServiceDeps{
 		Repo: userRepo, OrgRepo: orgRepo, Policies: tenantSvc,
-		LockoutReader:   adminlockout.NewGRPCReader(infra.AuthClient),
-		Verification:    emailverification.New(infra.AuthClient),
+		LockoutReader: adminlockout.NewGRPCReader(infra.AuthClient),
+		Verification:  emailverification.New(infra.AuthClient),
 		Revocation: credentialrevocation.New(
 			admincred.NewGRPCSink(infra.AuthClient), nil, credentialrevocation.DefaultRevocationTTL),
 		Publisher:       service.NewUserEventPublisher(infra.Queue),
@@ -102,6 +103,8 @@ func Build(infra Infra) (*App, error) {
 	rbacRepo := repository.NewGormRBACRepository(store)
 	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo)
 	rbacSvc.UseDelegation(scopeResolver, repository.NewGormRoleDelegationRepository(store))
+	groupGrantSvc := service.NewGroupGrantService(
+		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store))
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store))
 	appSvc := service.NewAppService(repository.NewGormAppRepository(store))
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
@@ -112,10 +115,10 @@ func Build(infra Infra) (*App, error) {
 	adminRouter := handler.NewRouter(handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc, MemberSvc: memberSvc,
 		ABACSvc: abacSvc, ABACChecker: internalauth.NewContextChecker(),
-		RBACAdminSvc: rbacSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc,
+		RBACAdminSvc: rbacSvc, GroupGrantSvc: groupGrantSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc,
 		BrandingSvc: brandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
 		IdentityMappings: fedbinding.NewBindingStore(store),
-		Auth: infra.AuthClient,
+		Auth:             infra.AuthClient,
 	})
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,

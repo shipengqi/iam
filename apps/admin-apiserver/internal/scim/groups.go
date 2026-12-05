@@ -161,15 +161,11 @@ func (r *Router) createGroup(c *gin.Context) {
 		ID: service.NewID("g"), TenantID: r.tenantFromRequest(c),
 		ExternalID: externalID, DisplayName: displayName, Version: 1,
 	}
-	if err := r.groups.Create(c.Request.Context(), group); err != nil {
-		apiError(c, err)
-		return
-	}
 	members, ok := r.normalizeMembers(c, group.ID, in.Members)
 	if !ok {
 		return
 	}
-	if err := r.groups.ReplaceMembers(c.Request.Context(), group.ID, members); err != nil {
+	if err := r.groups.CreateWithMembers(c.Request.Context(), group, members); err != nil {
 		apiError(c, err)
 		return
 	}
@@ -230,11 +226,7 @@ func (r *Router) putGroup(c *gin.Context) {
 	}
 	group.DisplayName = displayName
 	group.ExternalID = externalID
-	if err := r.groups.Update(c.Request.Context(), group); err != nil {
-		apiError(c, err)
-		return
-	}
-	if err := r.groups.ReplaceMembers(c.Request.Context(), id, members); err != nil {
+	if err := r.groups.UpdateWithMembers(c.Request.Context(), group, members); err != nil {
 		apiError(c, err)
 		return
 	}
@@ -255,6 +247,8 @@ func (r *Router) patchGroup(c *gin.Context) {
 	if !decode(c, &in) {
 		return
 	}
+	// 一次 PATCH 的所有成员操作合并为一批，在单个 uow 内提交。
+	changes := make([]domain.MemberChange, 0, len(in.Operations))
 	for _, op := range in.Operations {
 		if !validPatchOp(op.Op) {
 			scimError(c, http.StatusBadRequest, "invalidValue", "unsupported patch op: "+op.Op)
@@ -304,58 +298,41 @@ func (r *Router) patchGroup(c *gin.Context) {
 					return
 				}
 			}
-			var normalized []domain.SCIMGroupMember
 			if targetID != "" && remove {
-				// 按 value 过滤的 remove 不需要 value 字段。
-				normalized = []domain.SCIMGroupMember{{MemberID: targetID}}
-			} else {
-				raw, ok := parseMemberItems(op.Value)
-				if !ok {
-					scimError(c, http.StatusBadRequest, "invalidValue", "invalid member value")
-					return
-				}
-				normalized, ok = r.normalizeMembers(c, id, raw)
-				if !ok {
-					return
-				}
+				// 按 value 过滤的 remove 不需要 value 字段，也不能跨组删除。
+				changes = append(changes, domain.MemberChange{Kind: domain.MemberChangeRemove, TargetID: targetID})
+				continue
 			}
-			if targetID != "" && remove {
-				if err := r.groups.RemoveMembers(c.Request.Context(), targetID); err != nil {
-					apiError(c, err)
-					return
-				}
-			} else if targetID != "" {
-				if err := r.groups.RemoveMembers(c.Request.Context(), targetID); err != nil {
-					apiError(c, err)
-					return
-				}
-				if err := r.groups.AddMembers(c.Request.Context(), id, normalized); err != nil {
-					apiError(c, err)
-					return
-				}
-			} else if remove {
-				for _, m := range normalized {
-					if err := r.groups.RemoveMembers(c.Request.Context(), m.MemberID); err != nil {
-						apiError(c, err)
-						return
-					}
-				}
-			} else if strings.EqualFold(op.Op, "replace") {
-				if err := r.groups.ReplaceMembers(c.Request.Context(), id, normalized); err != nil {
-					apiError(c, err)
-					return
-				}
-			} else if err := r.groups.AddMembers(c.Request.Context(), id, normalized); err != nil {
-				apiError(c, err)
+			raw, ok := parseMemberItems(op.Value)
+			if !ok {
+				scimError(c, http.StatusBadRequest, "invalidValue", "invalid member value")
 				return
+			}
+			normalized, ok := r.normalizeMembers(c, id, raw)
+			if !ok {
+				return
+			}
+			switch {
+			case targetID != "":
+				changes = append(changes,
+					domain.MemberChange{Kind: domain.MemberChangeRemove, TargetID: targetID},
+					domain.MemberChange{Kind: domain.MemberChangeAdd, Members: normalized})
+			case remove:
+				for _, m := range normalized {
+					changes = append(changes, domain.MemberChange{Kind: domain.MemberChangeRemove, TargetID: m.MemberID})
+				}
+			case strings.EqualFold(op.Op, "replace"):
+				changes = append(changes, domain.MemberChange{Kind: domain.MemberChangeReplace, Members: normalized})
+			default:
+				changes = append(changes, domain.MemberChange{Kind: domain.MemberChangeAdd, Members: normalized})
 			}
 		default:
 			scimError(c, http.StatusBadRequest, "invalidPath", "unsupported patch path: "+op.Path)
 			return
 		}
 	}
-	// 成员变更同样递增版本，使 ETag / If-Match / If-None-Match 反映资源真实变化。
-	if err := r.groups.Update(c.Request.Context(), group); err != nil {
+	// 成员变更同样递增版本；整批在单个 uow 内提交，撤销不会被部分写入绕过。
+	if err := r.groups.ApplyMemberChanges(c.Request.Context(), id, changes, group); err != nil {
 		apiError(c, err)
 		return
 	}

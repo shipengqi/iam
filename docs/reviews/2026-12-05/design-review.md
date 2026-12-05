@@ -304,7 +304,9 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 ### 批次 B3 — 身份模型
 
-`R-08`（group → role，改动面最大，需单独设计评审）、`R-09`（service account + client_credentials）
+`R-08`（group → role）、`R-09`（service account + client_credentials）
+
+> R-08 已单独完成设计评审并定案：采用独立 `group_role_bindings` + 快照展开，不改 `role_bindings` 不变式，且不把组做成 Casbin 主体链；三个前置缺陷（SCIM 写不递增 `policy_version`、`RemoveMembers` 跨组、嵌套组无环检测）须在 B3a 先修。详见 [group-role-design-review.md](group-role-design-review.md)。**B3a 前置修复、B3b 数据模型/读链路与 B3c 写链路/管理面已完成；B3d 验收与文档待办**。
 
 ### 批次 B4 — OIDC 符合性
 

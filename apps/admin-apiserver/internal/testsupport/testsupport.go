@@ -15,9 +15,9 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
@@ -214,7 +214,7 @@ func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepos
 		Repo: repo, OrgRepo: orgRepo, Policies: policies,
 		LockoutReader: NoopLockouts{}, Verification: NoopVerification{},
 		Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
-		Publisher: NoopPublisher{}, Reporter: NoopReporter{},
+		Publisher:  NoopPublisher{}, Reporter: NoopReporter{},
 		AssignmentScope: TenantWideScope{}, Members: members,
 		LockoutClearer: NoopClearer{}, Transaction: NoopTransaction{},
 	}
@@ -229,11 +229,13 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 		MemberSvc:    service.NewMemberService(members, TenantWideScope{}),
 		ABACSvc:      service.NewABACService(nil, nil),
 		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository()),
-		AppSvc:       service.NewAppService(nil),
-		AnalyticsSvc: service.NewAnalyticsService(nil),
-		BrandingSvc:  service.NewBrandingService(nil, NoopUOW{}),
-		IdPSvc:       service.NewIdPService(nil),
-		SCIMTokenSvc: service.NewSCIMTokenService(nil, userSvc),
+		GroupGrantSvc: service.NewGroupGrantService(
+			repository.NewMemoryGroupGrantRepository(), nil),
+		AppSvc:           service.NewAppService(nil),
+		AnalyticsSvc:     service.NewAnalyticsService(nil),
+		BrandingSvc:      service.NewBrandingService(nil, NoopUOW{}),
+		IdPSvc:           service.NewIdPService(nil),
+		SCIMTokenSvc:     service.NewSCIMTokenService(nil, userSvc),
 		IdentityMappings: NoopIdentityMappings{},
 	}
 }

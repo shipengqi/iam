@@ -43,9 +43,9 @@ func New(t *testing.T) (*gorm.DB, context.Context, string, string) {
 		if err := gdb.Model(&domain.User{}).Where("tenant_id = ?", tid).Update("primary_membership_id", nil).Error; err != nil {
 			t.Error("clear primary fixture failed")
 		}
-		for _, table := range []string{"audit_checkpoints", "delivery_records", "consumer_receipts", "audit_chain_heads", "outbox_events", "operation_records", "audit_logs", "webhooks", "role_delegations", "role_bindings", "recovery_codes", "recovery_batches", "webauthn_credentials", "authenticators", "user_orgs", "role_permissions", "roles", "permissions", "identities", "identity_providers", "users", "orgs"} {
+		for _, table := range []string{"audit_checkpoints", "delivery_records", "consumer_receipts", "audit_chain_heads", "outbox_events", "operation_records", "audit_logs", "webhooks", "role_delegations", "role_bindings", "recovery_codes", "recovery_batches", "webauthn_credentials", "authenticators", "user_orgs", "role_permissions", "roles", "permissions", "identities", "identity_providers", "users", "orgs", "group_role_bindings", "scim_group_members", "scim_groups"} {
 			switch table {
-			case "audit_checkpoints", "delivery_records", "consumer_receipts", "audit_chain_heads", "outbox_events", "operation_records":
+			case "audit_checkpoints", "delivery_records", "consumer_receipts", "audit_chain_heads", "outbox_events", "operation_records", "group_role_bindings", "scim_group_members", "scim_groups":
 				if !gdb.Migrator().HasTable(table) {
 					continue
 				}

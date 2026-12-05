@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -232,19 +233,81 @@ func (r *MemorySCIMGroupRepository) AddMembers(ctx context.Context, groupID stri
 	return nil
 }
 
-func (r *MemorySCIMGroupRepository) RemoveMembers(ctx context.Context, memberID string) error {
+func (r *MemorySCIMGroupRepository) RemoveMembers(ctx context.Context, groupID, memberID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for groupID, members := range r.members {
-		kept := members[:0]
-		for _, m := range members {
-			if m.MemberID != memberID {
-				kept = append(kept, m)
+	members, ok := r.members[groupID]
+	if !ok {
+		return nil
+	}
+	kept := members[:0]
+	for _, m := range members {
+		if m.MemberID != memberID {
+			kept = append(kept, m)
+		}
+	}
+	r.members[groupID] = kept
+	return nil
+}
+
+// 内存 adapter 只服务单测：没有真实事务与策略版本，但必须复用同一套环检测。
+func (r *MemorySCIMGroupRepository) CreateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error {
+	if group == nil {
+		return errors.New("scim: group is required")
+	}
+	if err := validateNoCycle(ctx, r, group.ID, members); err != nil {
+		return err
+	}
+	if err := r.Create(ctx, group); err != nil {
+		return err
+	}
+	return r.ReplaceMembers(ctx, group.ID, members)
+}
+
+func (r *MemorySCIMGroupRepository) UpdateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error {
+	if group == nil {
+		return errors.New("scim: group is required")
+	}
+	if err := validateNoCycle(ctx, r, group.ID, members); err != nil {
+		return err
+	}
+	if err := r.Update(ctx, group); err != nil {
+		return err
+	}
+	return r.ReplaceMembers(ctx, group.ID, members)
+}
+
+func (r *MemorySCIMGroupRepository) ApplyMemberChanges(ctx context.Context, groupID string, changes []domain.MemberChange, group *domain.SCIMGroup) error {
+	if group == nil {
+		return errors.New("scim: group is required")
+	}
+	added := make([]domain.SCIMGroupMember, 0)
+	for _, change := range changes {
+		switch change.Kind {
+		case domain.MemberChangeAdd, domain.MemberChangeReplace:
+			added = append(added, change.Members...)
+		}
+	}
+	if err := validateNoCycle(ctx, r, groupID, added); err != nil {
+		return err
+	}
+	for _, change := range changes {
+		switch change.Kind {
+		case domain.MemberChangeRemove:
+			if err := r.RemoveMembers(ctx, groupID, change.TargetID); err != nil {
+				return err
+			}
+		case domain.MemberChangeAdd:
+			if err := r.AddMembers(ctx, groupID, change.Members); err != nil {
+				return err
+			}
+		case domain.MemberChangeReplace:
+			if err := r.ReplaceMembers(ctx, groupID, change.Members); err != nil {
+				return err
 			}
 		}
-		r.members[groupID] = kept
 	}
-	return nil
+	return r.Update(ctx, group)
 }
 
 // MemorySCIMUserExtRepository 是 SCIMUserExtRepository 的进程内实现，仅供单元测试。

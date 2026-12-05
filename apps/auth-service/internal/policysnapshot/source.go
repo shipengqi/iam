@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 	"gorm.io/gorm"
@@ -18,12 +20,23 @@ import (
 //
 // 与 admin 侧 GormPolicyStore 口径一致：角色用 code、软删跳过、租户经
 // db.QueryTenant 隔离；tenantID 作为快照键只做一致性校验，不用于覆盖 ctx。
+// GrantSource 是组来源绑定的 seam；生产由 groupgrant.Reader 实现，测试可注入。
+type GrantSource interface {
+	Load(ctx context.Context, tenantID string) ([]iamrbac.RoleBinding, error)
+}
+
 type GormSource struct {
-	store *db.Store
+	store  *db.Store
+	grants GrantSource
 }
 
 func NewGormSource(store *db.Store) *GormSource {
-	return &GormSource{store: store}
+	return NewGormSourceWithGrants(store, groupgrant.NewReader(store))
+}
+
+// NewGormSourceWithGrants 只用于替换组来源 seam；用户绑定与其余策略仍走 Gorm。
+func NewGormSourceWithGrants(store *db.Store, grants GrantSource) *GormSource {
+	return &GormSource{store: store, grants: grants}
 }
 
 var (
@@ -108,14 +121,11 @@ func (s *GormSource) LoadRoleBindings(ctx context.Context, tenantID string) ([]i
 	if err := membership.EffectiveBindings(scoped).Find(&bindings).Error; err != nil {
 		return nil, err
 	}
-	if len(bindings) == 0 {
-		return []iamrbac.RoleBinding{}, nil
-	}
 	roleIDs := make([]string, 0, len(bindings))
-	seen := map[string]bool{}
+	seenRole := map[string]bool{}
 	for _, b := range bindings {
-		if !seen[b.RoleID] {
-			seen[b.RoleID] = true
+		if !seenRole[b.RoleID] {
+			seenRole[b.RoleID] = true
 			roleIDs = append(roleIDs, b.RoleID)
 		}
 	}
@@ -134,7 +144,38 @@ func (s *GormSource) LoadRoleBindings(ctx context.Context, tenantID string) ([]i
 			OrgID: b.OrgID, Inherit: b.Inherit, ExpiresAt: b.ExpiresAt,
 		})
 	}
-	return out, nil
+	// 组来源是快照的一部分：加载失败必须让整次快照失败，不能沿用旧绑定放行。
+	if s.grants != nil {
+		groupBindings, err := s.grants.Load(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, groupBindings...)
+	}
+	return dedupeBindings(out), nil
+}
+
+// dedupeBindings 合并用户直绑与组展开后的同语义绑定；去重键与展开器一致。
+func dedupeBindings(in []iamrbac.RoleBinding) []iamrbac.RoleBinding {
+	type key struct {
+		subject, role, orgID, expires string
+		inherit                       bool
+	}
+	seen := make(map[key]bool, len(in))
+	out := make([]iamrbac.RoleBinding, 0, len(in))
+	for _, b := range in {
+		expiry := ""
+		if b.ExpiresAt != nil {
+			expiry = b.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
+		k := key{b.Subject, b.Role, b.OrgID, expiry, b.Inherit}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, b)
+	}
+	return out
 }
 
 func (s *GormSource) LoadOrgPaths(ctx context.Context, tenantID string) (map[string]string, error) {

@@ -49,6 +49,8 @@ export interface WriteParams {
   // 绑定的组织身份只有 binding.org 一处；租户级为 null。
   ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> };
   ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };
+  GROUP_BINDING_ADD: { groupId: string; roleId: string };
+  GROUP_BINDING_REMOVE: { id: string };
   ROLE_DATA_SCOPE: { roleId: string; scope: string };
   PERMISSION_CREATE: { input: Omit<Permission, "id" | "roleCount"> };
   PERMISSION_DELETE: { id: string };

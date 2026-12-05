@@ -33,6 +33,8 @@ export interface AdminWriteActions {
   setRolePermissions: (id: string, current: string[], permissions: string[]) => Promise<WriteResult>;
   addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
+  addGroupBinding: (groupId: string, roleId: string) => void;
+  removeGroupBinding: (id: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
   addPermission: (input: Omit<Permission, "id" | "roleCount">) => void;
   removePermission: (id: string) => void;
@@ -171,6 +173,8 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     setRolePermissions: (id, current, permissions) => runAsync("ROLE_PERMISSIONS_SET", { id, current, permissions }),
     addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
     removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),
+    addGroupBinding: (groupId, roleId) => run("GROUP_BINDING_ADD", { groupId, roleId }),
+    removeGroupBinding: (id) => run("GROUP_BINDING_REMOVE", { id }),
     setRoleDataScope: (roleId, scope) => run("ROLE_DATA_SCOPE", { roleId, scope }),
     addPermission: (input) => run("PERMISSION_CREATE", { input }),
     removePermission: (id) => run("PERMISSION_DELETE", { id }),

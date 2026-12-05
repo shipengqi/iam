@@ -24,6 +24,8 @@ var Intents = []Intent{
 	liveWith("ROLE_PERMISSIONS_SET", "grantPermission", "保存角色权限", "revokePermission"),
 	live("ROLE_BINDING_ADD", "createBinding", "添加成员"),
 	live("ROLE_BINDING_REMOVE", "deleteBinding", "移除成员"),
+	live("GROUP_BINDING_ADD", "createGroupBinding", "组授权角色"),
+	live("GROUP_BINDING_REMOVE", "deleteGroupBinding", "撤销组授权"),
 	live("PERMISSION_CREATE", "createPermission", "创建权限"),
 	live("PERMISSION_DELETE", "deletePermission", "删除权限"),
 	live("IDP_CREATE", "createIdP", "添加身份来源"),

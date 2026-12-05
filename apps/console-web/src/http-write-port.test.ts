@@ -33,6 +33,8 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     revokePermission: record("revokePermission"),
     createBinding: record("createBinding"),
     deleteBinding: record("deleteBinding"),
+    createGroupBinding: record("createGroupBinding"),
+    deleteGroupBinding: record("deleteGroupBinding"),
     createPermission: record("createPermission"),
     deletePermission: record("deletePermission"),
     createIdP: record("createIdP"),
@@ -151,6 +153,21 @@ test("ROLE_PERMISSIONS_SET 部分失败返回显式结果，不继续执行后�
   assert.deepEqual(partial.pending, ["grant:perm-b", "revoke:perm-c"]);
   assert.equal(partial.failed.operation, "grant");
   assert.deepEqual(calls.map((c) => c.method), ["grantPermission", "grantPermission"]);
+});
+
+test("组绑定意图映射到声明的 group-bindings 路由", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+
+  await port.perform(ws("GROUP_BINDING_ADD", { groupId: "g1", roleId: "r1" }));
+  await port.perform(ws("GROUP_BINDING_REMOVE", { id: "gb1" }));
+
+  assert.deepEqual(calls, [
+    { method: "createGroupBinding", args: [{ groupId: "g1", roleId: "r1" }] },
+    { method: "deleteGroupBinding", args: ["gb1"] },
+  ]);
+  assert.equal(ROUTES.createGroupBinding.path, "/api/v1/group-bindings");
+  assert.equal(ROUTES.deleteGroupBinding.path, "/api/v1/group-bindings/{id}");
 });
 
 test("生成的 routeID / routeIDs 与 HTTP adapter 的路由绑定逐项一致", () => {

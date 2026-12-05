@@ -8,6 +8,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -39,7 +40,13 @@ type SCIMGroupRepository interface {
 	ListGroupsForMember(ctx context.Context, memberID string) ([]domain.SCIMGroup, error)
 	ReplaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error
 	AddMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error
-	RemoveMembers(ctx context.Context, memberID string) error
+	// RemoveMembers 只删除指定组内的成员，不得跨组扩散。
+	RemoveMembers(ctx context.Context, groupID, memberID string) error
+	// Delete / CreateWithMembers / UpdateWithMembers / ApplyMemberChanges 是生产写入口：
+	// 数据变更、策略版本递增与 outbox 在同一次事务提交；其余单方法只作存储原语。
+	CreateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error
+	UpdateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error
+	ApplyMemberChanges(ctx context.Context, groupID string, changes []domain.MemberChange, group *domain.SCIMGroup) error
 }
 
 // SCIMUserExtRepository 保存 SCIM 用户专属元数据，身份字段仍以 users 表为准。
@@ -158,21 +165,28 @@ func (r *GormSCIMGroupRepository) Update(ctx context.Context, group *domain.SCIM
 }
 
 func (r *GormSCIMGroupRepository) Delete(ctx context.Context, id string) error {
-	scoped, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	err = scoped.Model(&domain.SCIMGroup{}).Where("id = ?", id).Updates(map[string]any{
-		"deleted_at": now, "updated_at": now, "version": gorm.Expr("version + 1"),
-	}).Error
-	if err != nil {
-		return err
-	}
-	// 删除组时清理成员关系，避免悬空引用（嵌套组子成员仍保留其自身关系）。
-	// scoped 句柄由 Store 保证可安全复用，上面的 Model 不会污染此处的条件。
-	// 同时清理该组自身持有的成员与在其他组中的成员引用，避免悬空引用。
-	return scoped.Where("group_id = ? OR member_id = ?", id, id).Delete(&domain.SCIMGroupMember{}).Error
+	return uow.New(r.store).Change(ctx, "scim.groups.delete", []string{id}, func(ctx context.Context) error {
+		scoped, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		err = scoped.Model(&domain.SCIMGroup{}).Where("id = ?", id).Updates(map[string]any{
+			"deleted_at": now, "updated_at": now, "version": gorm.Expr("version + 1"),
+		}).Error
+		if err != nil {
+			return err
+		}
+		// 删除组时清理该组自身持有的成员与在其他组中的成员引用，避免悬空引用。
+		// 组来源绑定必须一并软撤销，否则组重建后旧授权会意外复活。
+		// 全部数据变更、版本递增与 outbox 由 uow 在同一事务内提交。
+		if err := scoped.Model(&domain.GroupRoleBinding{}).
+			Where("group_id = ? AND revoked_at IS NULL", id).
+			Update("revoked_at", now).Error; err != nil {
+			return err
+		}
+		return scoped.Where("group_id = ? OR member_id = ?", id, id).Delete(&domain.SCIMGroupMember{}).Error
+	})
 }
 
 func (r *GormSCIMGroupRepository) ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error) {
@@ -249,12 +263,81 @@ func (r *GormSCIMGroupRepository) AddMembers(ctx context.Context, groupID string
 	return scoped.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
 }
 
-func (r *GormSCIMGroupRepository) RemoveMembers(ctx context.Context, memberID string) error {
+func (r *GormSCIMGroupRepository) RemoveMembers(ctx context.Context, groupID, memberID string) error {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
 	}
-	return scoped.Where("member_id = ?", memberID).Delete(&domain.SCIMGroupMember{}).Error
+	return scoped.Where("group_id = ? AND member_id = ?", groupID, memberID).Delete(&domain.SCIMGroupMember{}).Error
+}
+
+// CreateWithMembers / UpdateWithMembers / ApplyMemberChanges 是 SCIM Group 的生产写入口。
+// 每个方法只打开一次 uow：数据、policy_version 与 outbox 同事务提交；
+// 版本 CAS 失败时整批回滚，不留下部分成员变更或策略版本跳号。
+func (r *GormSCIMGroupRepository) CreateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error {
+	if group == nil {
+		return errors.New("scim: group is required")
+	}
+	return uow.New(r.store).Change(ctx, "scim.groups.create", []string{group.ID}, func(ctx context.Context) error {
+		if err := validateNoCycle(ctx, r, group.ID, members); err != nil {
+			return err
+		}
+		if err := r.Create(ctx, group); err != nil {
+			return err
+		}
+		return r.ReplaceMembers(ctx, group.ID, members)
+	})
+}
+
+func (r *GormSCIMGroupRepository) UpdateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error {
+	if group == nil {
+		return errors.New("scim: group is required")
+	}
+	return uow.New(r.store).Change(ctx, "scim.groups.update", []string{group.ID}, func(ctx context.Context) error {
+		if err := validateNoCycle(ctx, r, group.ID, members); err != nil {
+			return err
+		}
+		if err := r.Update(ctx, group); err != nil {
+			return err
+		}
+		return r.ReplaceMembers(ctx, group.ID, members)
+	})
+}
+
+func (r *GormSCIMGroupRepository) ApplyMemberChanges(ctx context.Context, groupID string, changes []domain.MemberChange, group *domain.SCIMGroup) error {
+	if group == nil {
+		return errors.New("scim: group is required")
+	}
+	return uow.New(r.store).Change(ctx, "scim.groups.patch", []string{groupID}, func(ctx context.Context) error {
+		added := make([]domain.SCIMGroupMember, 0)
+		for _, change := range changes {
+			switch change.Kind {
+			case domain.MemberChangeAdd, domain.MemberChangeReplace:
+				added = append(added, change.Members...)
+			}
+		}
+		if err := validateNoCycle(ctx, r, groupID, added); err != nil {
+			return err
+		}
+		for _, change := range changes {
+			switch change.Kind {
+			case domain.MemberChangeRemove:
+				if err := r.RemoveMembers(ctx, groupID, change.TargetID); err != nil {
+					return err
+				}
+			case domain.MemberChangeAdd:
+				if err := r.AddMembers(ctx, groupID, change.Members); err != nil {
+					return err
+				}
+			case domain.MemberChangeReplace:
+				if err := r.ReplaceMembers(ctx, groupID, change.Members); err != nil {
+					return err
+				}
+			}
+		}
+		// 成员变更同样递增 SCIM version，ETag 必须反映真实状态。
+		return r.Update(ctx, group)
+	})
 }
 
 type GormSCIMUserExtRepository struct{ store *db.Store }

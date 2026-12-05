@@ -30,6 +30,7 @@ type Router struct {
 	idpSvc           *service.IdPService
 	scimTokenSvc     *service.SCIMTokenService
 	rbacAdminSvc     *service.RBACAdminService
+	groupGrantSvc    *service.GroupGrantService
 	analyticsSvc     *service.AnalyticsService
 	identityMappings identityMappingWriter
 	memberSvc        *service.MemberService
@@ -57,6 +58,7 @@ type RouterDeps struct {
 	MemberSvc        *service.MemberService
 	ABACSvc          *service.ABACService
 	RBACAdminSvc     *service.RBACAdminService
+	GroupGrantSvc    *service.GroupGrantService
 	AppSvc           *service.AppService
 	AnalyticsSvc     *service.AnalyticsService
 	BrandingSvc      *service.BrandingService
@@ -70,7 +72,7 @@ type RouterDeps struct {
 func NewRouter(deps RouterDeps) *Router {
 	if deps.TenantSvc == nil || deps.OrgSvc == nil || deps.UserSvc == nil ||
 		deps.MemberSvc == nil || deps.ABACSvc == nil || deps.RBACAdminSvc == nil ||
-		deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.BrandingSvc == nil ||
+		deps.GroupGrantSvc == nil || deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.BrandingSvc == nil ||
 		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil {
 		panic("handler: incomplete admin router dependencies")
 	}
@@ -82,6 +84,7 @@ func NewRouter(deps RouterDeps) *Router {
 		memberSvc:        deps.MemberSvc,
 		abacSvc:          deps.ABACSvc,
 		rbacAdminSvc:     deps.RBACAdminSvc,
+		groupGrantSvc:    deps.GroupGrantSvc,
 		appSvc:           deps.AppSvc,
 		analyticsSvc:     deps.AnalyticsSvc,
 		brandingSvc:      deps.BrandingSvc,
@@ -210,6 +213,11 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"grantPermission":             r.grantPermission,
 		"revokePermission":            r.revokePermission,
 		"listRolePermissions":         r.listRolePermissions,
+		"createGroupBinding":          r.createGroupBinding,
+		"listGroupBindings":           r.listGroupBindings,
+		"listGroupEffectiveGrants":    r.listGroupEffectiveGrants,
+		"deleteGroupBinding":          r.deleteGroupBinding,
+		"listGroups":                  r.listGroups,
 		"createApp":                   r.createApp,
 		"listApps":                    r.listApps,
 		"getApp":                      r.getApp,

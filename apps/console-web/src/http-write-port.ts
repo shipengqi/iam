@@ -16,7 +16,7 @@ type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
   | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"
   | "createRole" | "grantPermission" | "revokePermission"
-  | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
+  | "createBinding" | "deleteBinding" | "createGroupBinding" | "deleteGroupBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
   | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
@@ -100,6 +100,11 @@ const ROUTE_EXECUTORS = {
     });
   },
   deleteBinding: (api, params) => api.deleteBinding(p(params, "ROLE_BINDING_REMOVE").bindingId),
+  createGroupBinding: (api, params) => {
+    const input = p(params, "GROUP_BINDING_ADD");
+    return api.createGroupBinding({ groupId: input.groupId, roleId: input.roleId });
+  },
+  deleteGroupBinding: (api, params) => api.deleteGroupBinding(p(params, "GROUP_BINDING_REMOVE").id),
   createPermission: (api, params) => api.createPermission(p(params, "PERMISSION_CREATE").input),
   deletePermission: (api, params) => api.deletePermission(p(params, "PERMISSION_DELETE").id),
   createIdP: (api, params) => api.createIdP(p(params, "IDP_CREATE")),

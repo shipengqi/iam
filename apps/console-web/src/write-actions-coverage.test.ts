@@ -43,6 +43,8 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   },
   { name: "addRoleBinding", intent: "ROLE_BINDING_ADD", invoke: (a) => a.addRoleBinding("r1", { principalType: "user", principalId: "u1" } as never) },
   { name: "removeRoleBinding", intent: "ROLE_BINDING_REMOVE", invoke: (a) => a.removeRoleBinding("r1", "b1") },
+  { name: "addGroupBinding", intent: "GROUP_BINDING_ADD", invoke: (a) => a.addGroupBinding("g1", "r1") },
+  { name: "removeGroupBinding", intent: "GROUP_BINDING_REMOVE", invoke: (a) => a.removeGroupBinding("gb1") },
   { name: "setRoleDataScope", intent: "ROLE_DATA_SCOPE", invoke: (a) => a.setRoleDataScope("r1", "ALL") },
   { name: "addPermission", intent: "PERMISSION_CREATE", invoke: (a) => a.addPermission({ code: "p", name: "p", resource: "r", action: "a" } as never) },
   { name: "removePermission", intent: "PERMISSION_DELETE", invoke: (a) => a.removePermission("p1") },

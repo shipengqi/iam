@@ -273,6 +273,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 - 权限继承：加载策略时按物化路径前缀把父组织角色展开到子组织域（避免运行时复杂 matcher），策略版本变更发 MQ 清缓存。
 - 平台超管：`dom = system`，跨租户；租户超管：`dom = t:{id}`。
 - 缓存 key：`iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`，带 policy version。
+- **组 → 角色授权（2026-12-05 B3 已落地后端）**：SCIM Group 可通过 `group_role_bindings` 授予租户级角色。`packages/go/platform/groupgrant` 在策略快照加载时把组成员（含嵌套组）展开成 user subject 的标准绑定，`rbac.Enforcer` 与 `role_bindings` 的 tenant/membership 不变式不变；组绑定、组成员与组删除均在同一 `uow.Change` 中递增 `policy_version`。B3 只支持 tenant scope，org-scoped 组绑定另立 ADR；console-web 无组管理 UI。
 
 > **现有实现及已确认变更（2026-11-30）**：当前 `packages/go/rbac` 的 Casbin model 是 3 参数（`sub, obj, act`）+ 每组织一个 enforcer 实例；组织继承在 check-time 按物化路径过滤，成员有效性、业务数据范围及委派约束仍需补齐。历史实现以普通角色 code `superadmin` 判断平台身份，该权限来源将按 ADR-0002 改为独立平台管理模型。平台级租户列表能够跨租户，但用户、组织等后续管理请求尚未正确区分身份所属域与目标租户，不能认定跨租户管理链路已完成；见专题 02 的 P0-05、N15。逐元组权限缓存键未实现，`dom` 表示和缓存键仍属于设计意图与现状的差距。
 
