@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/configenv"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
+	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -57,6 +59,8 @@ type Config struct {
 
 	RateLimitLogin int
 	RateLimitToken int
+
+	LeakChecker domain.PasswordLeakChecker
 }
 
 // LoadConfig parses and validates startup configuration. A configuration error
@@ -108,6 +112,10 @@ func LoadConfig(version string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("auth config: %w", err)
 	}
+	leakChecker, err := passwordleak.FromEnv()
+	if err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
+	}
 	pagesBaseURL := strings.TrimSpace(os.Getenv("PAGES_BASE_URL"))
 	// 邮件链路必需时，发信主机与重置链接根地址缺一不可；不再静默降级到
 	// NoopMailer 或 localhost，避免生产环境发出不可达的重置链接。
@@ -155,6 +163,7 @@ func LoadConfig(version string) (Config, error) {
 		MailRequired:   mailRequired,
 		RateLimitLogin: rateLogin,
 		RateLimitToken: rateToken,
+		LeakChecker:    leakChecker,
 	}, nil
 }
 

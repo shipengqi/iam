@@ -100,7 +100,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	authUC := usecase.New(usecase.Deps{
 		Reader: userStore, Writer: userStore, Captchas: captchaGate, Lockout: lockouts,
 		Admission: admission, Challenges: challengeStore, Factors: factorReader,
-		OrgPolicies: orgPolicyReader,
+		OrgPolicies: orgPolicyReader, LeakChecker: cfg.LeakChecker,
 	})
 
 	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本；客户端策略来自 DB。
@@ -186,7 +186,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Throttle: limiter, Captchas: captchaGate, Mailer: mailer,
 		Admission: admission, Revocation: credRevocation, PagesURL: cfg.PagesBaseURL,
 		Publisher: outbox.NewWriter(store), Auditor: auditor,
-		Renderer: mail.NewTemplateRenderer(), Brands: brandReader,
+		Renderer: mail.NewTemplateRenderer(), Brands: brandReader, LeakChecker: cfg.LeakChecker,
 	})
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)

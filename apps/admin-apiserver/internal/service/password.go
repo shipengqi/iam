@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -20,15 +21,24 @@ func DefaultPasswordPolicy() PasswordPolicy {
 	return domain.DefaultTenantConfig().Password
 }
 
-// ValidatePassword 把 domain 的结构化校验错误映射为管理面 APIError。
-// 策略规则与弱口令字典都在 domain，本函数只是错误语义 adapter。
+// ValidatePassword 用离线字典校验，供管理面策略自检与单元测试使用。
+// 用户/SCIM 写入必须走 ValidatePasswordWithChecker，由装配层注入完整泄露检测源。
 func ValidatePassword(password string, p PasswordPolicy) *response.APIError {
-	err := domain.ValidatePassword(password, p)
+	return ValidatePasswordWithChecker(context.Background(), password, p, nil)
+}
+
+// ValidatePasswordWithChecker 把 domain 的结构化校验错误映射为管理面 APIError。
+// 泄露源不可用时返回 state unavailable（503），绝不把查询失败当作「未泄露」。
+func ValidatePasswordWithChecker(ctx context.Context, password string, p PasswordPolicy, checker domain.PasswordLeakChecker) *response.APIError {
+	err := domain.ValidatePasswordWithChecker(ctx, password, p, checker)
 	if err == nil {
 		return nil
 	}
 	var ve *domain.PasswordValidationError
 	if errors.As(err, &ve) {
+		if ve.Reason == domain.PasswordLeakUnavailable {
+			return response.NewAPIError(response.CodeStateUnavailable, ve.Message, nil)
+		}
 		var details any
 		if ve.Reason == domain.PasswordMissingComplexity {
 			details = map[string]any{"missing": ve.Missing}

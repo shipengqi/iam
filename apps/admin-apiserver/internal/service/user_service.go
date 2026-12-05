@@ -16,6 +16,7 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
@@ -42,6 +43,7 @@ type UserService struct {
 	account       *UserAccount
 	scopes        ScopeResolver
 	members       repository.MemberRepository
+	leakChecker   domain.PasswordLeakChecker
 }
 
 // UserServiceDeps is the complete construction interface. A missing adapter
@@ -59,6 +61,7 @@ type UserServiceDeps struct {
 	Members         repository.MemberRepository
 	LockoutClearer  LockoutClearer
 	Transaction     TransactionRunner
+	LeakChecker     domain.PasswordLeakChecker
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -87,6 +90,13 @@ func (SlogEventReporter) Degraded(_ context.Context, tenantID, userID, action st
 		"error", err, "tenant", tenantID, "user", userID, "action", action)
 }
 
+func defaultLeakChecker(checker domain.PasswordLeakChecker) domain.PasswordLeakChecker {
+	if checker != nil {
+		return checker
+	}
+	return passwordleak.Offline()
+}
+
 func NewUserService(deps UserServiceDeps) *UserService {
 	if deps.Repo == nil || deps.OrgRepo == nil || deps.Policies == nil ||
 		deps.LockoutReader == nil || deps.Verification == nil ||
@@ -97,6 +107,8 @@ func NewUserService(deps UserServiceDeps) *UserService {
 		repo: deps.Repo, orgRepo: deps.OrgRepo, policies: deps.Policies,
 		lockoutReader: deps.LockoutReader, verification: deps.Verification,
 		scopes: deps.AssignmentScope, members: deps.Members,
+		// nil 是显式的「仅离线字典」测试/本地 seam；生产装配注入 HIBP checker。
+		leakChecker: defaultLeakChecker(deps.LeakChecker),
 		account: NewUserAccount(UserAccountDeps{
 			Repo: deps.Repo, Revocation: deps.Revocation, Publisher: deps.Publisher,
 			Reporter: deps.Reporter, Clearer: deps.LockoutClearer, Transaction: deps.Transaction,

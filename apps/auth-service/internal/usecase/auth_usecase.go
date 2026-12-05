@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -62,6 +63,7 @@ type AuthUsecase struct {
 	challenges  mfachallenge.Store
 	factors     authn.FactorReader
 	orgPolicies orgmfapolicy.Reader
+	leakChecker domain.PasswordLeakChecker
 }
 
 // Deps is the complete interface of this module. A caller that supplies Deps
@@ -76,6 +78,7 @@ type Deps struct {
 	Challenges  mfachallenge.Store
 	Factors     authn.FactorReader
 	OrgPolicies orgmfapolicy.Reader
+	LeakChecker domain.PasswordLeakChecker
 }
 
 // New constructs the module from one dependency value. Required dependencies
@@ -85,11 +88,16 @@ func New(deps Deps) *AuthUsecase {
 		deps.Challenges == nil || deps.Factors == nil || deps.OrgPolicies == nil {
 		panic("usecase: incomplete dependencies")
 	}
+	leakChecker := deps.LeakChecker
+	if leakChecker == nil {
+		// 显式本地 seam：未配置 HIBP 时只查内置离线字典，网络失败不会伪装成未泄露。
+		leakChecker = passwordleak.Offline()
+	}
 	return &AuthUsecase{
 		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
 		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
 		challenges: deps.Challenges, factors: deps.Factors,
-		orgPolicies: deps.OrgPolicies,
+		orgPolicies: deps.OrgPolicies, leakChecker: leakChecker,
 	}
 }
 
@@ -425,7 +433,7 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 			return nil, response.NewAPIError(response.CodeValidation, "unable to register with this identifier", nil)
 		}
 	}
-	if err := validatePassword(in.Password, cfg.Password); err != nil {
+	if err := ValidatePasswordWithChecker(ctx, in.Password, cfg.Password, u.leakChecker); err != nil {
 		return nil, err
 	}
 	hash, err := passwordhash.Default().Hash(in.Password)

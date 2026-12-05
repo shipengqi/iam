@@ -27,6 +27,9 @@ func TestValidatePasswordTooShort(t *testing.T) {
 }
 
 func TestValidatePasswordMissingComplexity(t *testing.T) {
+	// NIST 默认关闭复杂度；只有租户显式开启时才按字符类别拒绝。
+	p := service.DefaultPasswordPolicy()
+	p.RequireUpper, p.RequireLower, p.RequireDigit, p.RequireSymbol = true, true, true, true
 	cases := []string{
 		"alllowercase1!", // 缺大写
 		"ALLUPPERCASE1!", // 缺小写
@@ -34,10 +37,16 @@ func TestValidatePasswordMissingComplexity(t *testing.T) {
 		"NoSymbol12345",   // 缺符号
 	}
 	for _, pw := range cases {
-		err := service.ValidatePassword(pw, service.DefaultPasswordPolicy())
+		err := service.ValidatePassword(pw, p)
 		if err == nil {
 			t.Errorf("%q incorrectly accepted", pw)
 		}
+	}
+}
+
+func TestDefaultPasswordPolicyAcceptsLongPassphrase(t *testing.T) {
+	if err := service.ValidatePassword("correct-horse-battery-staple", service.DefaultPasswordPolicy()); err != nil {
+		t.Fatalf("long passphrase rejected by default policy: %v", err)
 	}
 }
 

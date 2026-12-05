@@ -198,9 +198,10 @@ mkdir -p "$REMOTE_DEPLOY/certs"
 # 容器内通过可配置的基础设施容器名访问已有服务；凭据沿用远端 0600 配置。
 tmp_env="$(mktemp)"
 # BEGIN deploycontract-generated blacklist
-grep -v -E '^(ADMIN_ADDR|AUTH_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|COOKIE_SECURE|CORS_ALLOWED_ORIGINS|IAM_SEED_FILE|PAGES_BASE_URL|REDIS_ADDR|REDIS_URL|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS)=' \
+grep -v -E '^(ADMIN_ADDR|AUTH_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|COOKIE_SECURE|CORS_ALLOWED_ORIGINS|HIBP_BASE_URL|IAM_SEED_FILE|PAGES_BASE_URL|PASSWORD_LEAK_MODE|PASSWORD_LEAK_TIMEOUT_MS|REDIS_ADDR|REDIS_URL|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS)=' \
   "$CONFIG_ROOT/runtime.env" > "$tmp_env"
 # END deploycontract-generated blacklist
+
 sed -i \
   -e "s#127\.0\.0\.1:5432#$DB_HOST:5432#g" \
   -e "s#localhost:5432#$DB_HOST:5432#g" \
@@ -218,13 +219,17 @@ AUTH_GRPC_TARGET=auth-service:18090
 AUTH_ISSUER=$PAGES_URL
 COOKIE_SECURE=true
 CORS_ALLOWED_ORIGINS=$PAGES_URL,$CONSOLE_URL
+HIBP_BASE_URL=
 IAM_SEED_FILE=/etc/iam/seed.dev.json
 PAGES_BASE_URL=$PAGES_URL
+PASSWORD_LEAK_MODE=
+PASSWORD_LEAK_TIMEOUT_MS=
 REDIS_ADDR=$REDIS_HOST:6379
 TRUSTED_PROXIES=
 WEBAUTHN_RP_ID=$PAGES_HOST
 WEBAUTHN_RP_ORIGINS=$PAGES_URL
 # END deploycontract-generated runtime.env
+
 EOF
 install -m 600 "$tmp_env" "$REMOTE_DEPLOY/runtime.env"
 rm -f "$tmp_env"
@@ -244,6 +249,7 @@ PAGES_CLIENT_ID=$PAGES_CLIENT_ID
 PAGES_ISSUER=$PAGES_URL
 PAGES_TENANT_ID=$TENANT
 # END deploycontract-generated frontend.env
+
 EOF
 chmod 600 "$REMOTE_DEPLOY/frontend.env"
 
@@ -294,6 +300,7 @@ VALUES ('$TENANT-console', '$TENANT', '$CONSOLE_CLIENT_ID', 'IAM 管理控制台
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
   redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
 -- END deploycontract-generated registration
+
 SQL
 
 if [ "$MIGRATE" = "1" ]; then

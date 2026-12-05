@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -10,20 +11,24 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// ValidatePassword 按租户密码策略校验口令，供注册与找回密码流程共用。
-// 策略规则与弱口令字典的唯一真相源在 domain；本函数把结构化错误映射为
-// 认证面 APIError，是薄 adapter。
+// ValidatePassword 用离线字典校验，供无需外部依赖的进程内策略检查使用。
+// 注册与找回入口必须使用 ValidatePasswordWithChecker。
 func ValidatePassword(password string, policy domain.PasswordPolicy) error {
-	return validatePassword(password, policy)
+	return ValidatePasswordWithChecker(context.Background(), password, policy, nil)
 }
 
-func validatePassword(password string, policy domain.PasswordPolicy) error {
-	err := domain.ValidatePassword(password, policy)
+// ValidatePasswordWithChecker 把 domain 的结构化校验错误映射为认证面 APIError。
+// 泄露源不可用时返回 503（state unavailable），不把查询失败当作未泄露。
+func ValidatePasswordWithChecker(ctx context.Context, password string, policy domain.PasswordPolicy, checker domain.PasswordLeakChecker) error {
+	err := domain.ValidatePasswordWithChecker(ctx, password, policy, checker)
 	if err == nil {
 		return nil
 	}
 	var ve *domain.PasswordValidationError
 	if errors.As(err, &ve) {
+		if ve.Reason == domain.PasswordLeakUnavailable {
+			return response.NewAPIError(response.CodeStateUnavailable, ve.Message, nil)
+		}
 		var details any
 		if ve.Reason == domain.PasswordMissingComplexity {
 			details = map[string]any{"missing": ve.Missing}

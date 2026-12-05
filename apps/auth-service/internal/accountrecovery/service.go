@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
@@ -80,6 +81,7 @@ type Service struct {
 	auditor    *notify.Auditor
 	renderer   mail.Renderer
 	brands     tenantbranding.Reader
+	leakChecker domain.PasswordLeakChecker
 	pagesURL   string // 托管页面根地址，用于拼链接
 	resetPath  string
 	verifyPath string
@@ -104,6 +106,7 @@ type Deps struct {
 	Auditor     *notify.Auditor
 	Renderer    mail.Renderer
 	Brands      tenantbranding.Reader
+	LeakChecker domain.PasswordLeakChecker
 	MinWait     time.Duration
 }
 
@@ -126,6 +129,10 @@ func NewService(deps Deps) *Service {
 	if publisher == nil {
 		publisher = mailerPublisher{mailer: mailer}
 	}
+	leakChecker := deps.LeakChecker
+	if leakChecker == nil {
+		leakChecker = passwordleak.Offline()
+	}
 	minWait := deps.MinWait
 	if minWait <= 0 {
 		minWait = 150 * time.Millisecond
@@ -135,7 +142,7 @@ func NewService(deps Deps) *Service {
 		captchas: deps.Captchas, mailer: mailer,
 		admission: tenantadmission.MustAdmission(deps.Admission), revocation: deps.Revocation,
 		publisher: publisher, auditor: deps.Auditor,
-		renderer: deps.Renderer, brands: deps.Brands,
+		renderer: deps.Renderer, brands: deps.Brands, leakChecker: leakChecker,
 		pagesURL: strings.TrimRight(deps.PagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
 		verifyTTL: VerifyTTL, minWait: minWait,
 	}
@@ -329,7 +336,7 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	return s.consume(ctx, PurposePasswordReset, token, newPassword, func(user *domain.User, adm *tenantadmission.Admission) error {
 		tenantID, _ := domain.TenantIDFromContext(ctx)
-		if err := usecase.ValidatePassword(newPassword, adm.Config().Password); err != nil {
+		if err := usecase.ValidatePasswordWithChecker(ctx, newPassword, adm.Config().Password, s.leakChecker); err != nil {
 			return err
 		}
 		hash, err := passwordhash.Default().Hash(newPassword)

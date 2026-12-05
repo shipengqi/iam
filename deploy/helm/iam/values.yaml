@@ -53,6 +53,10 @@ config:
   policyReconcileSeconds: "300"
   rateLimitLogin: "10"
   rateLimitToken: "60"
+  # PASSWORD_LEAK_MODE: offline uses the built-in dictionary; hibp requires HIBP_API_KEY and fails closed when the remote is unavailable
+  passwordLeakMode: "offline"
+  hibpBaseURL: "https://api.pwnedpasswords.com"
+  passwordLeakTimeoutMS: "2000"
   # COOKIE_SECURE: true/false force a policy; auto uses TLS or trusted proxy, never a silent fallback
   cookieSecure: "true"
   trustedProxies: ""
@@ -83,6 +87,7 @@ secrets:
   dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"
   kafkaUsername: ""
   kafkaPassword: ""
+  hibpAPIKey: "REPLACE_WITH_HIBP_API_KEY"
   smtpUser: ""
   smtpPassword: ""
   # MFA_ENCRYPTION_KEY: 32 random bytes in standard base64; no plaintext fallback
@@ -96,6 +101,7 @@ secrets:
   aliyunSMSTemplateCode: ""
   mysqlPassword: ""
 # END deploycontract-generated
+
 auth:
   enabled: true
   replicas: 1

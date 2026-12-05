@@ -50,8 +50,9 @@ func TestParseTenantConfigPasswordStrength(t *testing.T) {
 	if c.Password.MinLength != 6 || c.Password.RequireSymbol || c.Password.RequireUpper {
 		t.Fatalf("password policy = %+v", c.Password)
 	}
-	// 未指定的字段保持默认
-	if !c.Password.RequireLower || !c.Password.RequireDigit || !c.Password.CheckLeaked {
+	// 未指定的字段保持默认：复杂度默认关闭（NIST），泄露检测默认开启。
+	if c.Password.RequireLower || c.Password.RequireDigit || c.Password.RequireSymbol ||
+		!c.Password.CheckLeaked {
 		t.Fatalf("unspecified fields should keep defaults: %+v", c.Password)
 	}
 }

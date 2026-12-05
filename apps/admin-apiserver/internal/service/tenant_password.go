@@ -33,7 +33,7 @@ func (s *UserService) validatePassword(ctx context.Context, password string) err
 	if err := cfg.Validate(); err != nil {
 		return unavailable()
 	}
-	if err := ValidatePassword(password, cfg.Password); err != nil {
+	if err := ValidatePasswordWithChecker(ctx, password, cfg.Password, s.leakChecker); err != nil {
 		return err
 	}
 	return nil

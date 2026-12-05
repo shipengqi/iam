@@ -35,12 +35,15 @@ data:
   CORS_ALLOW_METHODS: {{ .Values.config.corsAllowMethods | quote }}
   DB_DRIVER: {{ .Values.config.dbDriver | quote }}
   DEPLOY_MODE: {{ .Values.config.deployMode | quote }}
+  HIBP_BASE_URL: {{ .Values.config.hibpBaseURL | quote }}
   KAFKA_BROKERS: {{ .Values.config.kafkaBrokers | quote }}
   KAFKA_SASL_MECHANISM: {{ .Values.config.kafkaSASLMechanism | quote }}
   KAFKA_TLS: {{ .Values.config.kafkaTLS | quote }}
   MAIL_REQUIRED: {{ .Values.config.mailRequired | quote }}
   MQ_DRIVER: {{ .Values.config.mqDriver | quote }}
   PAGES_BASE_URL: {{ .Values.config.pagesBaseURL | quote }}
+  PASSWORD_LEAK_MODE: {{ .Values.config.passwordLeakMode | quote }}
+  PASSWORD_LEAK_TIMEOUT_MS: {{ .Values.config.passwordLeakTimeoutMS | quote }}
   POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}
   POLICY_RECONCILE_SECONDS: {{ .Values.config.policyReconcileSeconds | quote }}
   RABBITMQ_URL: {{ .Values.config.rabbitmqURL | quote }}

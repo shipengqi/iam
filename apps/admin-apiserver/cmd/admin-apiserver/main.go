@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
@@ -106,8 +107,14 @@ func main() {
 	}
 	defer queue.Close()
 
+	leakChecker, err := passwordleak.FromEnv()
+	if err != nil {
+		logger.Error("invalid password leak configuration", "error", err)
+		os.Exit(1)
+	}
+
 	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
-	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient, Queue: queue})
+	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient, Queue: queue, LeakChecker: leakChecker})
 	if err != nil {
 		logger.Error("build admin graph failed", "error", err)
 		os.Exit(1)

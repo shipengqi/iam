@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
@@ -49,9 +50,10 @@ func (t storeTransaction) Within(ctx context.Context, fn func(context.Context) e
 
 // Infra is owned by the caller; Build wires on top of it and never closes it.
 type Infra struct {
-	Store      *db.Store
-	AuthClient AuthClient
-	Queue      mq.Queue
+	Store       *db.Store
+	AuthClient  AuthClient
+	Queue       mq.Queue
+	LeakChecker domain.PasswordLeakChecker
 }
 
 // App is the runnable admin surface. The caller owns the HTTP server and
@@ -96,6 +98,7 @@ func Build(infra Infra) (*App, error) {
 		Members:         memberRepo,
 		LockoutClearer:  adminlockout.NewGRPCClearer(infra.AuthClient),
 		Transaction:     storeTransaction{store: store},
+		LeakChecker:     infra.LeakChecker,
 	})
 
 	abacRepo := repository.NewGormABACPolicyStore(store)

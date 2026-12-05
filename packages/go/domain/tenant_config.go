@@ -86,8 +86,10 @@ func DefaultTenantConfig() TenantConfig {
 		},
 		Password: PasswordPolicy{
 			MinLength: 8, MaxLength: 128,
-			RequireUpper: true, RequireLower: true, RequireDigit: true,
-			RequireSymbol: true, CheckLeaked: true,
+			// NIST SP 800-63B：默认不强制字符类别组合，改为长度 + 泄露检测。
+			// 复杂度项保留为租户可选开关，默认关闭。
+			RequireUpper: false, RequireLower: false, RequireDigit: false,
+			RequireSymbol: false, CheckLeaked: true,
 			ResetTokenTTLMinutes: 15,
 		},
 		Login: LoginPolicy{

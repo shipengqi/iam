@@ -412,3 +412,16 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 - admin-apiserver repository 真库测试：PostgreSQL、MySQL 均全绿。
 - 全仓 `go build` / `go vet` 全绿；`git diff --check` 干净。
 - 环境限制：本机 MySQL 26 的 `@@collation_database` 为 `utf8mb4_0900_ai_ci`，与建库时指定的 `utf8mb4_unicode_ci` 混合导致 JOIN 报 1267；验证库统一列 collation 后通过。项目面向 MySQL 8，此为本机版本差异，未改迁移。
+
+---
+
+## 6.6 B6 实施记录（2026-12-05，进行中）
+
+### R-21 / R-22 密码策略与泄露检测 ✅ 已完成
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| R-22 | `domain.DefaultTenantConfig().Password` 的 `require_upper/lower/digit/symbol` 默认改为 `false`，长度仍为 8–128；复杂度保留为租户可选开关 | `domain/password_test.go:TestDefaultPolicyUsesLengthInsteadOfComplexity`、`admin/service/password_test.go:TestDefaultPasswordPolicyAcceptsLongPassphrase` |
+| R-21 | `domain` 持有 SHA-1 离线字典 + `PasswordLeakChecker` seam + `ValidatePasswordWithChecker`；`platform/passwordleak` 实现 HIBP k-anonymity（只发 5 位前缀）与 `ErrUnavailable` 语义；auth 注册/找回、admin/SCIM 写口统一注入 checker；部署契约新增 `PASSWORD_LEAK_MODE` / `HIBP_API_KEY` / `HIBP_BASE_URL` / `PASSWORD_LEAK_TIMEOUT_MS` | `passwordleak/passwordleak_test.go`（前缀不外泄、请求头、远端 503 不降级）、`domain/password_test.go:TestValidatePasswordLeakCheckUnavailableIsNotSilent`；`deploycontract` 全绿 |
+
+**语义**：`PASSWORD_LEAK_MODE=offline` 是显式本地模式（无外网依赖）；`hibp` 模式下离线未命中才查远端，远端异常即 503，禁止把查询失败解释为「密码未泄露」。生产装配由 `authapp.LoadConfig` 与 `admin-apiserver main` 各自从同一 `FromEnv` 构造 checker，测试走同一 seam。
