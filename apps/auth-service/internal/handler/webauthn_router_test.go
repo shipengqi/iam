@@ -1,6 +1,12 @@
 package handler_test
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -51,7 +57,14 @@ func newWebAuthnTestRouter(t *testing.T) (*handler.WebAuthnRouter, *sso.MemorySt
 	if err != nil {
 		t.Fatal(err)
 	}
-	return handler.NewWebAuthnRouter(manager, sessions, sessionissue.NewStub(sessions)), sessions, sess
+	uc := testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		tenantadmission.NewStubAdmission())
+	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
+		SessionIss: sessionissue.NewStub(sessions), Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Auth: uc, Challenges: mfachallenge.NewMemoryStore(),
+	}), sessions, sess
 }
 
 func decodeEnvelope(t *testing.T, body []byte) map[string]json.RawMessage {
@@ -153,8 +166,9 @@ func TestWebAuthnRouterLoginValidation(t *testing.T) {
 
 func TestCombinedRouterDispatchesWebAuthn(t *testing.T) {
 	router, _, sess := newWebAuthnTestRouter(t)
-	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{}), nil, nil)
-	combined.SetWebAuthn(router)
+	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{}), WebAuthn: router,
+	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/webauthn/credentials", nil)
 	req.Header.Set("X-Tenant-ID", "t1")

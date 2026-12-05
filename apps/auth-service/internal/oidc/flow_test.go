@@ -1,7 +1,6 @@
 package oidc_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -55,10 +54,10 @@ func TestAuthRequestValidation(t *testing.T) {
 }
 
 func TestAuthorizeAndExchange(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
@@ -93,10 +92,10 @@ func TestAuthorizeAndExchange(t *testing.T) {
 }
 
 func TestExchangeRejectsWrongPKCE(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -113,10 +112,10 @@ func TestExchangeRejectsWrongPKCE(t *testing.T) {
 }
 
 func TestExchangeRejectsClientMismatch(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -132,10 +131,10 @@ func TestExchangeRejectsClientMismatch(t *testing.T) {
 }
 
 func TestRefreshRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -174,12 +173,12 @@ func TestRefreshRotation(t *testing.T) {
 // TestNoncePropagatesToIDToken OIDC 规范要求：authorize 请求带 nonce 时，
 // ID Token 必须原样回传，供客户端防重放。access token 不带 nonce。
 func TestNoncePropagatesToIDToken(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{
 		ClientID: "app1", RedirectURI: "https://app.com/cb", ResponseType: "code",

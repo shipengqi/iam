@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -73,13 +72,13 @@ type passwordLogin struct {
 	auth     *usecase.AuthUsecase
 	auditor  *notify.Auditor
 	iss      *sessionissue.Issuer
-	recovery *accountrecovery.Service
+	recovery RecoveryService
 	issuer   string
 	secure   bool
 }
 
 // Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。
-// iss 为 nil 时保留旧装配的「只返回认证结果」行为，由 handler 决定响应形状。
+// 所有 seam 由构造期注入，不存在「只认证不交付」的降级路径。
 func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Request, in passwordLoginInput) (*usecase.LoginResult, loginDelivery, error) {
 	result, err := l.auth.Login(ctx, usecase.LoginInput{
 		Identifier: in.Identifier, Password: in.Password,
@@ -98,9 +97,7 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 	// 邮箱验证前置：密码正确但未验证时不得交付任何凭据。发信与审计完成后
 	// 返回专用 401，前端据此导航到验证页；凭据交付在此短路。
 	if result.NeedsEmailVerification {
-		if l.recovery != nil {
-			_ = l.recovery.RequestVerification(ctx, tenantID, result.User.ID, result.User.Email)
-		}
+		_ = l.recovery.RequestVerification(ctx, tenantID, result.User.ID, result.User.Email)
 		return nil, loginDelivery{}, response.NewAPIError(
 			response.CodeEmailVerificationRequired,
 			"email verification required before sign-in",
@@ -110,9 +107,6 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 	// actor 只取权威主体，不采用请求自报身份。
 	if err := recordLoginAudit(ctx, l.auditor, result.User.ID, "", "success", req, nil); err != nil {
 		return nil, loginDelivery{}, err
-	}
-	if l.iss == nil {
-		return result, loginDelivery{}, nil
 	}
 	delivery, err := deliverLogin(withRequestDevice(ctx, req), l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
 	return result, delivery, err
@@ -138,10 +132,6 @@ func withRequestDevice(ctx context.Context, req *http.Request) context.Context {
 // 这是五个登录入口共用的唯一交付点：它们不再各自决定「建不建会话」。
 func deliverLogin(ctx context.Context, iss *sessionissue.Issuer, tenantID string,
 	subject authn.Context, bind *authtxn.Binding, issuer string, secure bool) (loginDelivery, error) {
-	if iss == nil {
-		return loginDelivery{}, response.NewAPIError(response.CodeStateUnavailable,
-			"session issuance is not configured", nil)
-	}
 	ticket, err := iss.Admit(ctx, tenantID)
 	if err != nil {
 		return loginDelivery{}, err

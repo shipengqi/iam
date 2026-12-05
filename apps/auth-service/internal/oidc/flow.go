@@ -121,11 +121,15 @@ type Flow struct {
 	refreshTTL time.Duration
 }
 
-// NewFlow 构造授权码流程。admission 是必需依赖：nil 属装配错误，启动期 panic。
+// NewFlow 构造授权码流程。admission 与 clients 都是必需依赖：nil 属装配错误，启动期 panic。
 func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager,
-	admission tenantadmission.TenantAdmission) *Flow {
+	admission tenantadmission.TenantAdmission, clients ClientReader) *Flow {
+	if clients == nil {
+		panic("oidc: client policy reader required")
+	}
 	return &Flow{
 		codes: codes, refresh: refresh, keys: keys, gate: keys.Gate(),
+		clients:    clients,
 		admission:  tenantadmission.MustAdmission(admission),
 		codeTTL:    5 * time.Minute,
 		accessTTL:  15 * time.Minute,
@@ -173,22 +177,18 @@ func (f *Flow) Authorize(ctx context.Context, req AuthRequest, userID string) (s
 	}); err != nil {
 		return "", err
 	}
-	if f.clients != nil {
-		if req.Scope == "" {
-			return "", ProtocolError("invalid_scope", "openid scope is required")
-		}
-		if req.Resource == "" {
-			req.Resource = UserinfoAudience
-		}
-		client, err := f.client(ctx, req.TenantID, req.ClientID, "authorization_code", req.Scope, req.Resource, false)
-		if err != nil {
-			return "", err
-		}
-		if !client.AllowsRedirect(req.RedirectURI) {
-			return "", ProtocolError("invalid_request", "redirect_uri is not registered")
-		}
-	} else if f.gate.HasClientPolicy() {
-		return "", response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
+	if req.Scope == "" {
+		return "", ProtocolError("invalid_scope", "openid scope is required")
+	}
+	if req.Resource == "" {
+		req.Resource = UserinfoAudience
+	}
+	client, err := f.client(ctx, req.TenantID, req.ClientID, "authorization_code", req.Scope, req.Resource, false)
+	if err != nil {
+		return "", err
+	}
+	if !client.AllowsRedirect(req.RedirectURI) {
+		return "", ProtocolError("invalid_request", "redirect_uri is not registered")
 	}
 	code, err := randomToken()
 	if err != nil {
@@ -205,29 +205,25 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if code == "" || verifier == "" {
 		return nil, errors.New("oidc: code and code_verifier are required")
 	}
-	if f.clients != nil {
-		inspector, ok := f.codes.(interface {
-			Inspect(context.Context, string) (AuthRequest, string, error)
-		})
-		if !ok {
-			return nil, response.NewAPIError(response.CodeStateUnavailable, "code inspection unavailable", nil)
-		}
-		req, _, err := inspector.Inspect(ctx, code)
-		if err != nil {
-			return nil, err
-		}
-		if req.Validate() != nil || req.Scope == "" || req.Resource == "" {
-			return nil, ProtocolError("invalid_grant", "authorization code lacks original protocol binding")
-		}
-		client, err := f.client(ctx, req.TenantID, clientID, "authorization_code", req.Scope, req.Resource, true)
-		if err != nil {
-			return nil, err
-		}
-		if req.ClientID != clientID || req.RedirectURI != redirectURI || !client.AllowsRedirect(redirectURI) || !VerifyPKCE(verifier, req.CodeChallenge) {
-			return nil, ProtocolError("invalid_grant", "authorization code binding is invalid")
-		}
-	} else if f.gate.HasClientPolicy() {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
+	inspector, ok := f.codes.(interface {
+		Inspect(context.Context, string) (AuthRequest, string, error)
+	})
+	if !ok {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "code inspection unavailable", nil)
+	}
+	req, _, err := inspector.Inspect(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	if req.Validate() != nil || req.Scope == "" || req.Resource == "" {
+		return nil, ProtocolError("invalid_grant", "authorization code lacks original protocol binding")
+	}
+	client, err := f.client(ctx, req.TenantID, clientID, "authorization_code", req.Scope, req.Resource, true)
+	if err != nil {
+		return nil, err
+	}
+	if req.ClientID != clientID || req.RedirectURI != redirectURI || !client.AllowsRedirect(redirectURI) || !VerifyPKCE(verifier, req.CodeChallenge) {
+		return nil, ProtocolError("invalid_grant", "authorization code binding is invalid")
 	}
 	req, userID, err := f.codes.Consume(ctx, code)
 	if err != nil {
@@ -260,34 +256,34 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 
 // Refresh 用 refresh token 轮换获取新 token。
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
-	if f.clients != nil {
-		inspector, ok := f.refresh.(interface {
-			Inspect(context.Context, string) (AuthRequest, error)
-		})
-		if !ok {
-			return nil, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
-		}
-		req, err := inspector.Inspect(ctx, token)
-		if err != nil {
-			return nil, err
-		}
-		if req.Scope == "" || req.Resource == "" {
-			return nil, ProtocolError("invalid_grant", "refresh lacks original grant binding; reauthenticate")
-		}
-		client, err := f.client(ctx, req.TenantID, req.ClientID, "refresh_token", req.Scope, req.Resource, true)
-		if err != nil {
-			return nil, err
-		}
-		if err := client.Check("authorization_code", req.Scope, req.Resource); err != nil {
-			return nil, err
-		}
-		if !client.AllowsRedirect(req.RedirectURI) {
-			return nil, ProtocolError("invalid_grant", "original redirect is no longer registered")
-		}
-		ctx = withAuthorization(ctx, req)
-	} else if f.gate.HasClientPolicy() {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "client policy is not configured", nil)
+	inspector, ok := f.refresh.(interface {
+		Inspect(context.Context, string) (AuthRequest, error)
+	})
+	if !ok {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
 	}
+	req, err := inspector.Inspect(ctx, token)
+	if err != nil {
+		// 凭证失效必须先折叠成 401，SDK 才会清本地 token 重新登录。
+		if errors.Is(err, ErrRefreshInvalid) {
+			return nil, response.NewAPIError(response.CodeUnauthorized, "refresh token invalid", nil)
+		}
+		return nil, err
+	}
+	if req.Scope == "" || req.Resource == "" {
+		return nil, ProtocolError("invalid_grant", "refresh lacks original grant binding; reauthenticate")
+	}
+	client, err := f.client(ctx, req.TenantID, req.ClientID, "refresh_token", req.Scope, req.Resource, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Check("authorization_code", req.Scope, req.Resource); err != nil {
+		return nil, err
+	}
+	if !client.AllowsRedirect(req.RedirectURI) {
+		return nil, ProtocolError("invalid_grant", "original redirect is no longer registered")
+	}
+	ctx = withAuthorization(ctx, req)
 	requestID, fingerprint := refreshRequestFromContext(ctx)
 	clientID := ClientIDFromContext(ctx)
 	tokens, err := f.refresh.Commit(ctx, token, clientID, requestID, fingerprint,

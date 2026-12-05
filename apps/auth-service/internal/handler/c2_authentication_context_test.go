@@ -40,6 +40,7 @@ const c2Issuer = "https://auth.example.com"
 type c2Fixture struct {
 	auth       *handler.Router
 	oidc       *handler.OIDCRouter
+	uc         *usecase.AuthUsecase
 	sessions   sso.Store
 	challenges mfachallenge.Store
 	issuer     *sessionissue.Issuer
@@ -73,18 +74,21 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	})
 
 	sessions := sso.NewMemoryStore()
-	issuer, err := sessionissue.New(adm, sessions)
+	issuer, err := sessionissue.NewWithTransactions(adm, sessions,
+		authtxn.New(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer.SetTransactions(authtxn.New(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts)))
 
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-	authRouter.SetMFA(manager, handler.NewMFASubject(sessions))
-	authRouter.SetMFAChallengeLogin(challenges, issuer)
-	authRouter.SetIssuer(c2Issuer)
+	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA: manager,
+		MFASubject: handler.NewMFASubject(sessions),
+		Challenges: challenges,
+		SessionIss: issuer,
+		Issuer: c2Issuer,
+	})
 
 	client := &handler.Client{
 		TenantID: "t_1", ClientID: "app1", Status: "active", ClientType: "public",
@@ -97,13 +101,15 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	if _, err := keys.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, adm)
-	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, uc, c2Issuer, adm, ratelimit.NewNoop())
-	oidcRouter.SetSSO(sessions, issuer)
-	oidcRouter.SetRevocations(oidc.NewMemoryRevocationStore())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, adm, clients)
+	oidcRouter := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: keys, Clients: clients, Auth: uc,
+		Issuer: c2Issuer, Admission: adm,
+		Sessions: sessions, SessionIss: issuer,
+	})
 
 	return &c2Fixture{
-		auth: authRouter, oidc: oidcRouter, sessions: sessions, challenges: challenges,
+		auth: authRouter, oidc: oidcRouter, uc: uc, sessions: sessions, challenges: challenges,
 		issuer: issuer, adm: adm, manager: manager, factors: factors, users: users, cfg: cfg,
 	}
 }
@@ -482,12 +488,19 @@ func TestC45CompletedVerificationIsRecoverable(t *testing.T) {
 	}
 
 	flaky := &flakySessionStore{MemoryStore: sso.NewMemoryStore(), failures: 1}
-	issuer, err := sessionissue.New(f.adm, flaky)
+	issuer, err := sessionissue.NewWithTransactions(f.adm, flaky,
+		authtxn.New(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer.SetTransactions(authtxn.New(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts)))
-	f.auth.SetMFAChallengeLogin(f.challenges, issuer)
+	// 签发 seam 是构造期依赖：重建完整 Router，而不是事后替换 issuer。
+	f.auth = testsupport.AuthRouter(f.uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA:        f.manager,
+		MFASubject: handler.NewMFASubject(flaky),
+		Challenges: f.challenges,
+		SessionIss: issuer,
+		Issuer:     c2Issuer,
+	})
 
 	login := f.login(t, "")
 	var env response.ErrorEnvelope

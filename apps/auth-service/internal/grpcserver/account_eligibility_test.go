@@ -32,8 +32,7 @@ func TestStateReaderUsesAccountEligibilityPort(t *testing.T) {
 		single: map[string]bool{"u1": true, "u2": false},
 		batch:  map[string]bool{"u1": true, "u2": false},
 	}
-	reader := NewGormStateReader(&db.Store{}) // store 非空；SQL 路径由下面的桩端口替代
-	reader.SetAccountEligibility(port)
+	reader := NewGormStateReader(&db.Store{}, port) // store 非空；SQL 路径由桩端口替代
 	ctx := context.Background()
 	if ok, err := reader.UserActive(ctx, "t1", "u1"); err != nil || !ok {
 		t.Fatalf("UserActive(u1) = %v %v", ok, err)

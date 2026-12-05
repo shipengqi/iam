@@ -23,8 +23,7 @@ func TestSDKAuthorizerAgainstRealServer(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_sdk", TenantID: "t_sdk"}}
 	states := &fakeStates{active: map[string]bool{"u_sdk": true}}
 	checker := &fakePolicyChecker{allow: true, roles: []string{"viewer"}}
-	server := grpcserver.NewServer(verifier, nil, states, admittedStub(9))
-	server.SetPolicyChecker(checker)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(9), Policies: checker})
 	authpb.RegisterAuthServiceServer(srv, server)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })

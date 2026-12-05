@@ -11,17 +11,25 @@ import (
 	"testing"
 	"time"
 
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 	revocations := oidc.NewMemoryRevocationStore()
-	r, _, km := newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, revocations, ""), tenantadmission.NewStubAdmission())
-	r.SetRevocations(revocations)
+	sessions := sso.NewMemoryStore()
+	r, _, km := newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, revocations, ""),
+		tenantadmission.NewStubAdmission(), func(o *testsupport.OIDCRouterOptions) {
+			o.Sessions = sessions
+			o.SessionIss = sessionissue.NewStub(sessions)
+			o.Revocation = platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL)
+		})
 
 	ctx := context.Background()
 	now := time.Now()
@@ -66,9 +74,12 @@ func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 func TestSSOLogoutInvalidatesAccessTokenWithoutUserHeader(t *testing.T) {
 	sessions := sso.NewMemoryStore()
 	revocations := oidc.NewMemoryRevocationStore()
-	r, _, km := newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, revocations, ""), tenantadmission.NewStubAdmission())
-	r.SetSSO(sessions, sessionissue.NewStub(sessions))
-	r.SetRevocations(revocations)
+	r, _, km := newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, revocations, ""),
+		tenantadmission.NewStubAdmission(), func(o *testsupport.OIDCRouterOptions) {
+			o.Sessions = sessions
+			o.SessionIss = sessionissue.NewStub(sessions)
+			o.Revocation = platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL)
+		})
 
 	ctx := context.Background()
 	sess, err := sessions.Create(ctx, "t_1", "u1", time.Hour)

@@ -34,7 +34,7 @@ type mfaConfirmer interface {
 // 只 Decide → Issue，绝不 MarkVerified/Clear，也不能清掉正在进行的登录事务。
 type mfaComplete struct {
 	auth       mfaAuth
-	factors    mfaVerifier
+	factors    MFAVerifier
 	challenges mfachallenge.Store
 	issuer     *sessionissue.Issuer
 	surface    *httpsurface.Surface
@@ -44,7 +44,7 @@ type mfaComplete struct {
 	completion authn.Completion
 }
 
-func newMFAComplete(auth mfaAuth, factors mfaVerifier, challenges mfachallenge.Store,
+func newMFAComplete(auth mfaAuth, factors MFAVerifier, challenges mfachallenge.Store,
 	issuer *sessionissue.Issuer, surface *httpsurface.Surface, issuerURL string) *mfaComplete {
 	return &mfaComplete{
 		auth: auth, factors: factors, challenges: challenges,

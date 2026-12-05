@@ -12,7 +12,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -120,7 +122,13 @@ func newTestServiceWithAdmission(users *testUsers, admission tenantadmission.Ten
 	store := NewMemoryStore()
 	sink := platformcred.NewMemorySink()
 	revocation := platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)
-	svc := NewService(users, users, store, allowThrottle{}, allowCaptcha{}, mailer, admission, revocation, "http://localhost:5173")
+	svc := NewService(Deps{
+		Users: users, Writer: users, Store: store, Throttle: allowThrottle{},
+		Captchas: allowCaptcha{}, Mailer: mailer, Admission: admission,
+		Revocation: revocation, PagesURL: "http://localhost:5173",
+		Auditor: notify.NewAuditor(&notify.NoopQueue{}),
+		Renderer: mail.NewTemplateRenderer(), Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
+	})
 	return svc, mailer, store, sink
 }
 
@@ -178,7 +186,12 @@ func ttlService(t *testing.T, cfg domain.TenantConfig) (*Service, *saveCountingS
 	mailer := &mail.NoopMailer{}
 	store := &saveCountingStore{Store: NewMemoryStore()}
 	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
-	return NewService(users, users, store, allowThrottle{}, allowCaptcha{}, mailer, adm, revocation, "http://localhost:5173"), store, mailer
+	return NewService(Deps{
+		Users: users, Writer: users, Store: store, Throttle: allowThrottle{},
+		Captchas: allowCaptcha{}, Mailer: mailer, Admission: adm, Revocation: revocation,
+		PagesURL: "http://localhost:5173", 		Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
+		Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
+	}), store, mailer
 }
 
 // 重置令牌 TTL 必须来自租户配置，且邮件文案与实际 TTL 一致。
@@ -227,7 +240,12 @@ func TestRequestResetAdmissionDeniedBeforeUserLookup(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	store := &saveCountingStore{Store: NewMemoryStore()}
 	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
-	svc := NewService(users, users, store, allowThrottle{}, allowCaptcha{}, mailer, adm, revocation, "http://localhost:5173")
+	svc := NewService(Deps{
+		Users: users, Writer: users, Store: store, Throttle: allowThrottle{},
+		Captchas: allowCaptcha{}, Mailer: mailer, Admission: adm, Revocation: revocation,
+		PagesURL: "http://localhost:5173", 		Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
+		Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
+	})
 
 	ctx := domain.WithTenant(context.Background(), "t1")
 	err := svc.RequestReset(ctx, resetReq("alice@example.com"))

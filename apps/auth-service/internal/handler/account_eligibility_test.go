@@ -13,7 +13,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -37,7 +36,6 @@ func eligibilityRouter(t *testing.T, status string, deleted bool) (*handler.OIDC
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
 	cl := &handler.Client{
 		RedirectURIs: []string{"https://app.example.com/cb"}, Status: "active",
 		ClientType: "public", TokenEndpointAuthMethod: "none",
@@ -46,10 +44,13 @@ func eligibilityRouter(t *testing.T, status string, deleted bool) (*handler.OIDC
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app",
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	r := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm, ratelimit.NewNoop())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm, clients)
 	sessions := sso.NewMemoryStore()
-	r.SetSSO(sessions, sessionissue.NewStub(sessions))
-	r.SetRevocations(oidc.NewMemoryRevocationStore())
+	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: km, Clients: clients, Auth: uc,
+		Issuer: "https://auth.example.com", Admission: adm,
+		Sessions: sessions, SessionIss: sessionissue.NewStub(sessions),
+	})
 	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)

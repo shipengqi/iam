@@ -104,17 +104,13 @@ func TestRecoveryThrottleFailureIsFailClosed(t *testing.T) {
 	}
 }
 
-func TestRecoveryWithoutThrottleIsFailClosed(t *testing.T) {
-	users := newTestUsers()
-	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
-	svc, _, _, _ := newTestService(users)
-	svc.throttle = nil
-
-	err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com"))
-	var apiErr *response.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
-		t.Fatalf("missing limiter must be 503, got %v", err)
-	}
+func TestRecoveryWithoutThrottleFailsAtConstruction(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("recovery module accepted a missing limiter")
+		}
+	}()
+	_ = NewService(Deps{})
 }
 
 func TestNoChannelStillIssuesDecoyToken(t *testing.T) {
@@ -122,7 +118,7 @@ func TestNoChannelStillIssuesDecoyToken(t *testing.T) {
 	svc, mailer, store, _ := newTestService(users)
 	counting := &saveCountingStore{Store: store}
 	svc.store = counting
-	svc.SetMinWait(0)
+	svc.minWait = 0
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("nobody@example.com")); err != nil {
 		t.Fatalf("unknown account must return unified success: %v", err)
@@ -165,8 +161,8 @@ func TestDeliveryFailureDoesNotRecordSuccess(t *testing.T) {
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
 	svc, _, _, _ := newTestService(users)
 	queue := &notify.NoopQueue{}
-	svc.SetDelivery(failingPublisher{}, notify.NewAuditor(queue))
-	svc.SetMinWait(0)
+	svc.publisher, svc.auditor = failingPublisher{}, notify.NewAuditor(queue)
+	svc.minWait = 0
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatalf("delivery failure must stay hidden from public response: %v", err)
@@ -192,8 +188,8 @@ func TestVerificationDeliveryFailureDoesNotRecordSuccess(t *testing.T) {
 	users.add(u)
 	svc, _, _, _ := newTestService(users)
 	queue := &notify.NoopQueue{}
-	svc.SetDelivery(failingPublisher{}, notify.NewAuditor(queue))
-	svc.SetMinWait(0)
+	svc.publisher, svc.auditor = failingPublisher{}, notify.NewAuditor(queue)
+	svc.minWait = 0
 
 	if err := svc.RequestVerification(context.Background(), "t1", "u1", "alice@example.com"); err != nil {
 		t.Fatalf("delivery failure must stay hidden from public response: %v", err)
@@ -220,7 +216,7 @@ func TestUniformDoesNotPadWhenWorkExceedsMinWait(t *testing.T) {
 	svc, _, store, _ := newTestService(users)
 	slow := &slowStore{Store: store, delay: 25 * time.Millisecond}
 	svc.store = slow
-	svc.SetMinWait(time.Millisecond)
+	svc.minWait = time.Millisecond
 	ctx := domain.WithTenant(context.Background(), "t1")
 
 	durations := map[string]time.Duration{}
@@ -263,7 +259,7 @@ func TestCaptchaRunsBeforeAccountLookupWithUniformError(t *testing.T) {
 	svc.store = counting
 	gate := &recordingGate{err: response.NewAPIError(response.CodeValidation, "invalid or expired captcha", nil)}
 	svc.captchas = gate
-	svc.SetMinWait(0)
+	svc.minWait = 0
 	ctx := domain.WithTenant(context.Background(), "t1")
 
 	var first, second error
@@ -300,7 +296,7 @@ func TestCaptchaModeComesFromTenantConfig(t *testing.T) {
 	svc, _, _, _ := newTestServiceWithAdmission(users, adm)
 	gate := &recordingGate{}
 	svc.captchas = gate
-	svc.SetMinWait(0)
+	svc.minWait = 0
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
@@ -310,19 +306,11 @@ func TestCaptchaModeComesFromTenantConfig(t *testing.T) {
 	}
 }
 
-func TestMissingCaptchaGateFailsClosed(t *testing.T) {
-	users := newTestUsers()
-	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
-	svc, mailer, _, _ := newTestService(users)
-	svc.captchas = nil
-	svc.SetMinWait(0)
-
-	err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com"))
-	var apiErr *response.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
-		t.Fatalf("missing gate must be 503, got %v", err)
-	}
-	if mailer.Count() != 0 {
-		t.Fatal("missing gate must not send mail")
-	}
+func TestMissingCaptchaGateFailsAtConstruction(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("recovery module accepted a missing captcha gate")
+		}
+	}()
+	_ = NewService(Deps{})
 }

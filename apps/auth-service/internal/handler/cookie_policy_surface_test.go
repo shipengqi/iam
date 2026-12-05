@@ -20,12 +20,17 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -171,10 +176,9 @@ func (v *sharedPolicyAuthenticator) assertionResponse(challenge, userID string) 
 	return response
 }
 
-// TestSingleCookiePolicyAcrossAllEndpoints 证明一次 SetSecureCookiePolicy 之后，
-// 登录、OIDC、WebAuthn 与 federation 端点读到的是同一份请求级策略：
-// 注入的 fake 记录每个端点的读取，并统一返回 Secure=true，端点下发的 Set-Cookie
-// 因此全部带 Secure 标志。
+// TestSingleCookiePolicyAcrossAllEndpoints 证明共享 Surface 上的请求级策略
+// 被登录、OIDC、WebAuthn 与 federation 端点一致读取：注入的 fake 记录每个
+// 端点的读取，并统一返回 Secure=true，端点下发的 Set-Cookie 因此全部带 Secure。
 func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 	surface := httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()})
 	var mu sync.Mutex
@@ -190,17 +194,17 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 	sessions := sso.NewMemoryStore()
 	issuer := sessionissue.NewStub(sessions)
 
-	// 登录模块：SetMFAChallengeLogin 让登录端点进入会话交付路径。
+	// 登录模块：会话签发 seam 在构造期注入，登录端点走真实交付路径。
 	store := newMemStore()
 	addUser(store, "13800000001", "Str0ng!Pass")
-	login := newTestRouter(store)
-	login.SetMFAChallengeLogin(nil, issuer)
+	login := newTestRouter(store, testsupport.AuthRouterOptions{SessionIss: issuer})
 	login.Mount(surface)
 
 	// OIDC 模块：复用现有登出装配，产生一条可撤销的当前会话。
-	oidcRouter, _, _, rev, _ := e2Router(t)
-	oidcRouter.SetSSO(sessions, issuer)
-	oidcRouter.SetRevocation(rev)
+	oidcRouter, _, _, _, _ := e2Router(t, func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = issuer
+	})
 	oidcRouter.Mount(surface)
 	sess, err := sessions.Create(ctx, "t_1", "u1", time.Hour)
 	if err != nil {
@@ -225,7 +229,14 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 		va.registrationResponse(creation.Challenge.String())); err != nil {
 		t.Fatal(err)
 	}
-	waRouter := handler.NewWebAuthnRouter(manager, sessions, issuer)
+	waRouter := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
+		Surface: surface, Manager: manager, Sessions: sessions, SessionIss: issuer,
+		Keys: oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
+		Auth: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+			tenantadmission.NewStubAdmission()),
+		Challenges: mfachallenge.NewMemoryStore(), Issuer: "https://auth.example.com",
+	})
 	waRouter.Mount(surface)
 
 	// federation 模块：LDAP 登录端点在调用 service 之前就读取请求级 secure 判定。
@@ -234,7 +245,11 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 		federation.NewMemoryStateStore(), fakeFederationResolver{},
 		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost", nil,
 	)
-	fedRouter := handler.NewFederationRouter(fedSvc)
+	fedRouter := handler.NewFederationRouter(handler.FederationRouterDeps{
+		Surface: surface, Service: fedSvc,
+		Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(),
+			oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))),
+	})
 	fedRouter.Mount(surface)
 
 	beginW := doJSON(t, surface, http.MethodPost, "/api/v1/webauthn/login/begin", `{"identifier":"alice"}`, "t1")

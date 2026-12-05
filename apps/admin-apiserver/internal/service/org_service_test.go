@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"context"
 	"testing"
 
@@ -16,7 +17,7 @@ func orgCtx() context.Context {
 
 func TestOrgCreateRootAndChild(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo)
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
 	ctx := orgCtx()
 
 	root, err := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -37,7 +38,7 @@ func TestOrgCreateRootAndChild(t *testing.T) {
 }
 
 func TestOrgCreateMissingParent(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository())
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
 	_, err := svc.Create(orgCtx(), service.OrgCreateInput{ParentID: "missing", Name: "X", Code: "x"})
 	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeNotFound {
 		t.Fatalf("expected NOT_FOUND, got %v", err)
@@ -45,7 +46,7 @@ func TestOrgCreateMissingParent(t *testing.T) {
 }
 
 func TestOrgCreateDuplicateCode(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository())
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
 	if _, err := svc.Create(orgCtx(), service.OrgCreateInput{Name: "A", Code: "dup"}); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestOrgCreateDuplicateCode(t *testing.T) {
 
 func TestOrgMoveRewritesDescendants(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo)
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
 	ctx := orgCtx()
 
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -84,7 +85,7 @@ func TestOrgMoveRewritesDescendants(t *testing.T) {
 
 func TestOrgMoveUnderDescendantRejected(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo)
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
 	ctx := orgCtx()
 
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -102,7 +103,7 @@ func TestOrgMoveUnderDescendantRejected(t *testing.T) {
 
 func TestOrgMoveToRoot(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo)
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
 	ctx := orgCtx()
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
 	rd, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})
@@ -118,7 +119,7 @@ func TestOrgMoveToRoot(t *testing.T) {
 
 func TestOrgDeleteConstraints(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo)
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
 	ctx := orgCtx()
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
 	svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})
@@ -145,7 +146,7 @@ func TestOrgDeleteConstraints(t *testing.T) {
 
 func TestOrgDescendants(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo)
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
 	ctx := orgCtx()
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
 	svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})

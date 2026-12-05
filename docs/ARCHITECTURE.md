@@ -579,7 +579,7 @@ iam/
 [归档交接](archive/2026-12-04/01-HANDOFF.md) 的 10 个候选 + 11 项附带发现已全部实施，逐会话六段记录留在归档；本节只记现状。全部改动均为本地自动化验证，未部署。
 
 - **托管链接与错误文案**：`console-web/src/login-page-url.ts` 是托管登录链接与失败 code 的唯一 owner（§15.4 的规则收口），`api_base` / `issuer` 退出 URL 契约；`pages-web` 的认证地址只来自 `/config.json` 或 `VITE_IAM_*`。`packages/sdk-js/src/error-code.ts` 声明错误码语义分类，TokenSession 的刷新判据改为「已登记看语义、未知看 HTTP 401」；`auth-failure.ts` 是未认证 UI 文案的唯一投影，`AuthFailure` 从 `{code,message}` 变为 `{code,key}`，7 个入口不再渲染服务端原文。`AuthFailure.key` 在渲染期翻译。
-- **构造期完整性与权威读取**：`UserServiceDeps` / `UserAccountDeps` / `usecase.New(Deps)` / `handler.RouterDeps` 取代全部 `Set*` 与可选 `With*`，缺失 adapter 在构造期失败；admin 主程序按 `MQ_DRIVER` 装配必需 `Queue`，账号事件不再静默丢失。`platform/tenantbranding` 是已发布品牌的唯一 reader，公开端点、邮件与管理端共用；草稿对 pages-web 不可见，DB 故障返回显式错误。策略列的可变集合与 `Policy` 标志由 `packages/go/domain/tenant_columns.go` 单一声明，UoW 版本判据与写列集合全部派生；管理面严格 JSON 错误统一为 `response.Invalid`（VALIDATION_ERROR + `details`）。
+- **构造期完整性与权威读取**：`UserServiceDeps` / `UserAccountDeps` / `usecase.New(Deps)` / `handler.RouterDeps` 收口模块依赖注入用的 `Set*` 与可选 `With*`，缺失 adapter 在构造期失败；测试 stub 的状态 setter（`StubAdmission.SetAdmitted` 等）、请求级策略 setter（`Surface.SetSecureCookiePolicy`）与领域动作（`SetStatus` / `SetOrgs`）不属于依赖注入，不在清理范围。后续收口见 §15.14。admin 主程序按 `MQ_DRIVER` 装配必需 `Queue`，账号事件不再静默丢失。`platform/tenantbranding` 是已发布品牌的唯一 reader，公开端点、邮件与管理端共用；草稿对 pages-web 不可见，DB 故障返回显式错误。策略列的可变集合与 `Policy` 标志由 `packages/go/domain/tenant_columns.go` 单一声明，UoW 版本判据与写列集合全部派生；管理面严格 JSON 错误统一为 `response.Invalid`（VALIDATION_ERROR + `details`）。
 - **领域规则单点化**：`lockout.Service` 拥有退避与错误语义，Redis Lua 只做字段搬运与 token CAS；`accountrecovery/eligibility.go` 的 `eligible(user, requirement)` 是恢复资格唯一判据，四种要求等级由入口声明；`challenge-normalizer.ts` 直接产出页面消费的 `MfaChallenge`，删除 `ChallengeOrVoid` 与状态机内的二次推导和从未被读的 `recovery` 意图。所有调用点与测试跨同一 seam。
 - **前端读深模块**：`console-read.ts` 拥有依赖排序、角色投影、部分失败与来源；`draft-collection.ts` 拥有「基准 + 草稿 + 单写意图」的完整生命周期，四个 hook 退成领域声明，来源 / 错误 / 重试共用 `origins.ts` seam。`admincontract` 是写意图与路由绑定的唯一 owner，`INTENTS[].routeID` / `routeIDs` 由生成器派生；角色权限非原子写由深 module 返回 `PartialWrite`，页面在部分失败时保留草稿且不显示成功。`WriteResult` 只保留实际被消费的字段，登录检查收进最小 `isConnected` seam。
 - **样式与审计**：`packages/ui/src/view-classes.ts` 是语义样式类名唯一声明，托管页全部改用 `@iam/ui/card-view` 语义原语，主入口保持纯 TS。审计事件的 `event` 为稳定 code，`audit-time.ts` 拥有 code→i18n key 与过滤谓词；analytics 摘要作为 `ConsoleData.overview` 独立呈现，后端尚无事件列表端点时 `data.audit` 显式为空，不用趋势伪造主体 / 类型 / IP。
@@ -616,6 +616,17 @@ iam/
 - **自助端点**：`GET /api/v1/sso/sessions`、`DELETE /api/v1/sso/sessions/:sessionID`、`POST /api/v1/sso/sessions/revoke-others`，身份只从可信 SSO 会话（`SubjectSessionOnly`）解析，`X-User-ID` 不能授权；handler 测试覆盖身份伪造、跨用户撤销与保留当前会话。
 - **未做**：管理端（admin-apiserver）代撤销需要新增 session 级 gRPC RPC（现只有账号级 `RevokeUserTokens`），涉及 proto 生成物，不属于本批；按明确需求再排期。真实浏览器自助页也未实现——端点已就绪，页面范围待定。
 - **验证口径**：`go test ./apps/auth-service/... ./packages/go/sdk/...` 全绿，`go vet` 干净；sso 契约新增 S09/S10 覆盖列表范围/过期/设备字段。sid 即时失效由既有 `oidc/revocation_test.go` 证明，本批不重复断言。
+
+### 15.14 构造期收尾：依赖注入 setter 清零（2026-12-05）
+
+§15.10 当时只覆盖了部分模块；本轮把剩余「先构造、后 Set 注入」的 seam 全部收进唯一构造器，并删除请求路径上的“未注入就退化”分支。这是清理，不是新一轮架构候选。
+
+- **唯一构造器**：`handler.NewRouter(RouterDeps)`、`NewOIDCRouter(OIDCRouterDeps)`、`NewCombinedRouter(CombinedRouterDeps)`、`NewWebAuthnRouter(WebAuthnRouterDeps)`、`NewFederationRouter(FederationRouterDeps)`；`grpcserver.NewServer(ServerDeps)`；`accountrecovery.NewService(Deps)`；admin 侧 `NewOrgService` / `NewRBACAdminService` / `NewABACService`。`NewRouterWithDeps` / `NewOIDCRouterWithDeps` 与旧位置参数构造器一并删除，没有兼容壳。
+- **OIDC Flow 同源**：`oidc.NewFlow(codes, refresh, keys, admission, clients)` 是唯一构造器；`SetClientReader` 与 `if f.clients != nil` 分支一并删除，Authorize / Exchange / Refresh 一律校验已注册客户端。`WithAuthRequest` 让刷新记录在构造时保留原始授权绑定，测试用显式 client reader 与认证上下文，不再靠 nil 跳过校验。
+- **同 seam 装配**：`testsupport.AuthRouter` / `OIDCRouter` / `NewRecovery`、`grpcserver/test_helpers_test.go::newTestServer`、admin `NoopUnitOfWork` 让测试和生产跨同一个构造接口；测试不再通过 setter 事后替换 issuer、auditor、revocation、policy checker 或 challenge store。
+- **失败语义收口**：缺失依赖在构造期 panic；运行时的「X is not configured」降级分支删除。`decideSubject` 原先 `auth == nil` 返回「认证已完成」的 fail-open 改为 503；`RBACAdminService.validateBindingRefs` 不再因 users/orgs 缺失跳过跨租户校验；`accountrecovery` 不再用 localhost 冒充 `PAGES_BASE_URL`；`grpcserver` 的 Sessions / Policies 与 `GormStateReader` 的 eligibility reader 都成为必需依赖。
+- **保留的显式可选项**：不是依赖注入 setter，而是能力/部署选择——登出 `Backchannel` 未挂载时只做本地撤销（fail-closed）；恢复通知的 `Publisher` 未给时显式装配 `mailerPublisher` 同步适配器，生产用 outbox writer；未启用的 WebAuthn / Federation 模块不挂载时对应端点即 404；`sessionIss.Transactions()` 不存在时授权事务端点 503。`StubAdmission.SetAdmitted` / `SetErr` 与 `Surface.SetSecureCookiePolicy` 是 stub 状态和请求级策略，不属依赖注入。
+- **删除的死分支**：MFA 五个入口、SSO 登录/登出/会话管理、introspect、logout、gRPC `GetSession` / `Authorize`、恢复模块的 store / throttle / revocation / publisher / auditor 判空。保留的业务判空（未登录、会话失效、租户拒绝、后端错误）仍按各自 fail-closed 语义上抛。
 
 ---
 

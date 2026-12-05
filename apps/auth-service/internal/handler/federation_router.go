@@ -19,17 +19,25 @@ type FederationRouter struct {
 	subjects *SubjectResolver
 }
 
-// NewFederationRouter 为独立测试构造联邦路由，自建一个 Surface。
-// 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
-func NewFederationRouter(service *federation.Service) *FederationRouter {
-	gin.SetMode(gin.ReleaseMode)
-	r := &FederationRouter{surface: httpsurface.New(httpsurface.Deps{}), service: service}
-	r.routes()
-	return r
+// FederationRouterDeps is the complete interface of the federation module.
+// The subject resolver is required: binding endpoints must never fall back to
+// an unauthenticated identity.
+type FederationRouterDeps struct {
+	Surface  *httpsurface.Surface
+	Service  *federation.Service
+	Subjects *SubjectResolver
 }
 
-// SetSubjects 注入唯一的请求主体解析器。未注入时绑定端点 fail-closed。
-func (r *FederationRouter) SetSubjects(resolver *SubjectResolver) { r.subjects = resolver }
+// NewFederationRouter constructs the whole module in one call.
+func NewFederationRouter(deps FederationRouterDeps) *FederationRouter {
+	if deps.Surface == nil {
+		panic("handler: federation HTTP surface is required")
+	}
+	gin.SetMode(gin.ReleaseMode)
+	r := &FederationRouter{surface: deps.Surface, service: deps.Service, subjects: deps.Subjects}
+	r.routesOn(deps.Surface)
+	return r
+}
 
 func (r *FederationRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.surface.ServeHTTP(w, req)

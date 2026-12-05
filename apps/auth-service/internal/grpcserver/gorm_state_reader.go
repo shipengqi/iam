@@ -16,21 +16,17 @@ type GormStateReader struct {
 	eligibility domain.AccountEligibilityReader
 }
 
-func NewGormStateReader(store *db.Store) *GormStateReader {
-	return &GormStateReader{store: store, eligibility: NewGormAccountEligibility(store)}
-}
-
-// SetAccountEligibility 注入窄谓词读取端口；测试与替代存储用它替换 SQL adapter。
-func (r *GormStateReader) SetAccountEligibility(e domain.AccountEligibilityReader) {
-	if e != nil {
-		r.eligibility = e
+func NewGormStateReader(store *db.Store, eligibility domain.AccountEligibilityReader) *GormStateReader {
+	if store == nil || eligibility == nil {
+		panic("grpcserver: state reader requires store and eligibility reader")
 	}
+	return &GormStateReader{store: store, eligibility: eligibility}
 }
 
 var _ StateReader = (*GormStateReader)(nil)
 
 func (r *GormStateReader) UserActive(ctx context.Context, tenantID, userID string) (bool, error) {
-	if r.store == nil || tenantID == "" || userID == "" || r.eligibility == nil {
+	if tenantID == "" || userID == "" {
 		return false, nil
 	}
 	return r.eligibility.Eligible(ctx, tenantID, userID)
@@ -41,14 +37,14 @@ func (r *GormStateReader) UsersActive(ctx context.Context, tenantID string, user
 	for _, id := range userIDs {
 		result[id] = false
 	}
-	if r.store == nil || tenantID == "" || len(userIDs) == 0 || r.eligibility == nil {
+	if tenantID == "" || len(userIDs) == 0 {
 		return result, nil
 	}
 	return r.eligibility.EligibleBatch(ctx, tenantID, userIDs)
 }
 
 func (r *GormStateReader) RolesForUser(ctx context.Context, tenantID, userID string) ([]string, error) {
-	if r.store == nil || tenantID == "" || userID == "" {
+	if tenantID == "" || userID == "" {
 		return nil, nil
 	}
 	// Store 保证句柄可安全复用：每次链式调用各自 clone Statement，

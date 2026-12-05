@@ -17,9 +17,8 @@ func abacCtx() context.Context { return domain.WithTenant(context.Background(), 
 
 func TestABACCreateNormalizesAndNotifies(t *testing.T) {
 	repo := repository.NewMemoryABACPolicyStore()
-	svc := service.NewABACService(repo)
 	var notifiedTenant, notifiedID string
-	svc.SetNotifier(func(tenantID string, ids ...string) {
+	svc := service.NewABACService(repo, func(tenantID string, ids ...string) {
 		notifiedTenant, notifiedID = tenantID, ids[0]
 	})
 
@@ -49,7 +48,7 @@ func TestABACCreateNormalizesAndNotifies(t *testing.T) {
 }
 
 func TestABACCreateDefaultsNameAndEnabled(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
 	policy, err := svc.Create(abacCtx(), service.ABACPolicyInput{
 		Effect: "deny", Resource: "/r", Action: "get",
 	})
@@ -65,7 +64,7 @@ func TestABACCreateDefaultsNameAndEnabled(t *testing.T) {
 }
 
 func TestABACCreateRejectsInvalidInput(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
 	cases := []service.ABACPolicyInput{
 		{Effect: "maybe", Resource: "/r", Action: "get"},
 		{Effect: "allow", Resource: " ", Action: "get"},
@@ -81,7 +80,7 @@ func TestABACCreateRejectsInvalidInput(t *testing.T) {
 }
 
 func TestABACUpdatePreservesIdentityAndNotifies(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
 	created, err := svc.Create(abacCtx(), service.ABACPolicyInput{Effect: "allow", Resource: "/r", Action: "get", Priority: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +104,7 @@ func TestABACUpdatePreservesIdentityAndNotifies(t *testing.T) {
 }
 
 func TestABACListRejectsOutOfRangePage(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
 	if _, _, err := svc.List(abacCtx(), 0, 201); err == nil {
 		t.Fatal("limit > 200 must be rejected")
 	}
@@ -116,7 +115,7 @@ func TestABACListRejectsOutOfRangePage(t *testing.T) {
 
 func TestABACCreateRejectsInvalidConditionsBeforePersist(t *testing.T) {
 	repo := repository.NewMemoryABACPolicyStore()
-	svc := service.NewABACService(repo)
+	svc := service.NewABACService(repo, nil)
 	cases := []map[string]any{
 		{"attr": "user.department", "op": "matches", "value": "eng"},
 		{"attr": "user.department"},

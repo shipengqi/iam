@@ -71,9 +71,6 @@ func (l *logout) Resolve(evidence logoutEvidence) (platformcred.Scope, error) {
 // Execute 执行一个已解析的范围：Revoke → 条件 Notify → 条件 Clear。
 func (l *logout) Execute(ctx context.Context, w http.ResponseWriter, req *http.Request,
 	scope platformcred.Scope, fallback *oidc.Client, policy cookiePolicy) error {
-	if l.revocation == nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
-	}
 	// 本地权威撤销先完成；不可确认时返回 503，绝不继续通知或清 Cookie。
 	if err := l.revocation.Revoke(ctx, scope); err != nil {
 		return err

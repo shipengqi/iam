@@ -62,6 +62,7 @@ func (s *failingChallengeStore) Clear(context.Context, string) error { return s.
 
 type needsMFAFixture struct {
 	router     *handler.Router
+	uc         *usecase.AuthUsecase
 	oidc       *handler.OIDCRouter
 	sessions   *sso.MemoryStore
 	challenges mfachallenge.Store
@@ -106,24 +107,29 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	}
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-	router.SetMFA(manager, handler.NewMFASubject(sessions))
-	router.SetMFAChallengeLogin(challenges, issuer)
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA: manager,
+		MFASubject: handler.NewMFASubject(sessions),
+		Challenges: challenges,
+		SessionIss: issuer,
+	})
 
 	// 共用同一 sessions 实例的 OIDC Router，用于验证 MFA 成功后可静默认证。
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm)
 	cl := &handler.Client{Status: "active", ClientType: "public", TokenEndpointAuthMethod: "none", RedirectURIs: []string{"https://app.example.com/cb"}, GrantTypes: []string{"authorization_code", "refresh_token"}, Scopes: []string{"openid", "profile"}, ResourceAudiences: []string{oidc.UserinfoAudience}, TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "app"}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	oidcRouter := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", adm, ratelimit.NewNoop())
-	oidcRouter.SetSSO(sessions, issuer)
-	oidcRouter.SetRevocations(oidc.NewMemoryRevocationStore())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, adm, clients)
+	oidcRouter := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: km, Clients: clients, Auth: uc,
+		Issuer: "https://auth.example.com", Admission: adm,
+		Sessions: sessions, SessionIss: issuer,
+	})
 
 	f := &needsMFAFixture{
-		router: router, oidc: oidcRouter, sessions: sessions,
+		router: router, uc: uc, oidc: oidcRouter, sessions: sessions,
 		challenges: challenges, issuer: issuer, adm: adm, manager: manager,
 		factors: factors,
 	}
@@ -140,6 +146,17 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 		}
 	}
 	return f
+}
+
+// rebuildRouter 用替代挑战 seam 重建完整 Router。签发 seam 属于构造期依赖，
+// 不再允许请求路径上事后替换。
+func (f *needsMFAFixture) rebuildRouter(challenges mfachallenge.Store) {
+	f.router = testsupport.AuthRouter(f.uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA:        f.manager,
+		MFASubject: handler.NewMFASubject(f.sessions),
+		Challenges: challenges,
+		SessionIss: f.issuer,
+	})
 }
 
 func (f *needsMFAFixture) login(t *testing.T, tenant string) *httptest.ResponseRecorder {
@@ -301,7 +318,7 @@ func TestNeedsMFAChallengeUnavailableIs503(t *testing.T) {
 	f := newNeedsMFAFixture(t, true, true)
 	token := needMFAtoken(t, f.login(t, "t_1"))
 	boom := response.NewAPIError(response.CodeStateUnavailable, "challenge store down", nil)
-	f.router.SetMFAChallengeLogin(&failingChallengeStore{err: boom}, f.issuer)
+	f.rebuildRouter(&failingChallengeStore{err: boom})
 
 	// 用错误验证码：若实现先调 mfa.Verify 再消费，会得到 400；503 证明顺序正确（先 Consume）。
 	w := f.verify(t, "t_1", token, "000000")
@@ -321,7 +338,7 @@ func TestNeedsMFAChallengeUnavailableDoesNotLeakBackendError(t *testing.T) {
 	f := newNeedsMFAFixture(t, true, true)
 	token := needMFAtoken(t, f.login(t, "t_1"))
 	boom := errors.New("onetime: backend getdel: pgx: host=10.99.0.7 password=hunter2")
-	f.router.SetMFAChallengeLogin(&failingChallengeStore{err: boom}, f.issuer)
+	f.rebuildRouter(&failingChallengeStore{err: boom})
 
 	w := f.verify(t, "t_1", token, "000000")
 	if w.Code != http.StatusServiceUnavailable {

@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/sdk"
@@ -43,6 +46,25 @@ func (s *c1ClientStore) GetByClientID(_ context.Context, tenant, client string) 
 func (s *c1ClientStore) Userinfo(context.Context, string, string) (*domain.User, error) {
 	return &s.user, nil
 }
+
+// c1Users adapts the fixture's authoritative user to the usecase reader seam.
+type c1Users struct{ store *c1ClientStore }
+
+func (u c1Users) GetByID(context.Context, string) (*domain.User, error) {
+	return &u.store.user, nil
+}
+func (u c1Users) GetByPhone(context.Context, string) (*domain.User, error) {
+	return nil, usecase.ErrUserNotFound
+}
+func (u c1Users) GetByEmail(context.Context, string) (*domain.User, error) {
+	return nil, usecase.ErrUserNotFound
+}
+func (u c1Users) GetByUsername(context.Context, string) (*domain.User, error) {
+	return nil, usecase.ErrUserNotFound
+}
+func (u c1Users) ExistsByPhone(context.Context, string) (bool, error) { return false, nil }
+func (u c1Users) ExistsByEmail(context.Context, string) (bool, error) { return false, nil }
+func (u c1Users) Create(context.Context, *domain.User) error          { return usecase.ErrUserNotFound }
 
 type c1RPFixture struct {
 	router  *handler.OIDCRouter
@@ -84,10 +106,16 @@ func c1RP(t *testing.T, confidential bool) *c1RPFixture {
 		t.Fatal(err)
 	}
 	adm := tenantadmission.NewStubAdmission()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), f.keys, adm)
-	f.router = handler.NewOIDCRouter(flow, f.keys, f.clients, nil, f.server.URL, adm, ratelimit.NewNoop())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), f.keys, adm, f.clients)
 	sessions := sso.NewMemoryStore()
-	f.router.SetSSO(sessions, sessionissue.NewStub(sessions))
+	users := c1Users{store: f.clients}
+	authUC := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
+	f.router = testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: f.keys, Clients: f.clients, Auth: authUC,
+		Issuer: f.server.URL, Admission: adm,
+		Sessions: sessions, SessionIss: sessionissue.NewStub(sessions),
+	})
 	session, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)

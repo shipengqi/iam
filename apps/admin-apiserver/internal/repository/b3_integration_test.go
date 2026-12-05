@@ -87,8 +87,7 @@ func TestB3OrgMoveCompoundRollbackAndReplay(t *testing.T) {
 	ctx = domain.WithUser(ctx, uid)
 	store := db.New(gdb)
 	repo := repository.NewGormOrgRepository(store)
-	svc := service.NewOrgService(repo)
-	svc.SetUnitOfWork(uow.New(store))
+	svc := service.NewOrgService(repo, uow.New(store))
 	for _, o := range []domain.Org{{ID: "A", TenantID: tid, Code: "A", Name: "A", Path: "/A"}, {ID: "B", TenantID: tid, Code: "B", Name: "B", Path: "/B"}, {ID: "C", TenantID: tid, Code: "C", Name: "C", ParentID: "A", Path: "/A/C"}, {ID: "D", TenantID: tid, Code: "D", Name: "D", ParentID: "C", Path: "/A/C/D"}} {
 		if err := repo.Create(ctx, &o); err != nil {
 			t.Fatal(err)

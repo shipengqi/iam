@@ -10,9 +10,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -29,10 +32,10 @@ func (f *fakeIntrospector) Authorize(_ context.Context, req *authpb.AuthorizeReq
 
 func newIntrospectRouter(i handler.Introspector) *handler.OIDCRouter {
 	gin.SetMode(gin.TestMode)
-	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil, "iss",
-		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
-	r.SetIntrospector(i)
-	return r
+	return testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Issuer: "iss", Introspector: i,
+	})
 }
 
 func introspectReq(r *handler.OIDCRouter, body string) *httptest.ResponseRecorder {
@@ -96,29 +99,36 @@ func TestIntrospectPolicyDenyIs200(t *testing.T) {
 	}
 }
 
-// TestIntrospectFailsClosedWithoutDecider 未注入决策器时 503，不降级放行。
+// TestIntrospectFailsClosedWithoutDecider 决策器是构造必需依赖：缺它时构造失败，
+// 不存在「未配置但请求仍给出决策」的降级路径。
 func TestIntrospectFailsClosedWithoutDecider(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil, "iss",
-		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
-	w := introspectReq(r, `{"token":"jwt","resource":"/r","action":"get"}`)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
-	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("OIDC module accepted a missing introspector")
+		}
+	}()
+	_ = handler.NewOIDCRouter(handler.OIDCRouterDeps{})
 }
 
 // TestIntrospectWithRealDecider 端到端验证 HTTP introspect 走真实
 // grpcserver.Server.Authorize：身份从 token 解析、策略判定、角色回传。
 func TestIntrospectWithRealDecider(t *testing.T) {
-	// grpcserver.Server 可用 handler 包直接构造（无循环依赖）。
+	// 与生产跨同一个 ServerDeps seam；未聚焦的 seam 由显式空适配器占用。
 	verifier := &introspectVerifier{subject: "u_real", tenant: "t1"}
-	server := grpcserver.NewServer(verifier, nil, &introspectStates{}, tenantadmission.NewStubAdmission(), nil)
-	server.SetPolicyChecker(&introspectPolicy{allow: true, roles: []string{"viewer"}})
+	server := grpcserver.NewServer(grpcserver.ServerDeps{
+		Verifier: verifier, States: &introspectStates{}, Sessions: sso.NewMemoryStore(),
+		Admission: tenantadmission.NewStubAdmission(),
+		Credentials: introspectBumper{}, Policies: &introspectPolicy{allow: true, roles: []string{"viewer"}},
+		Platform: introspectPlatform{}, Lockouts: introspectLockouts{},
+		LockoutUsers: newMemStore(), Recovery: introspectSender{},
+	})
 
 	gin.SetMode(gin.TestMode)
-	r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil, "iss",
-		tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
-	r.SetIntrospector(server)
+	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Issuer: "iss", Introspector: server,
+	})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/introspect",
 		bytes.NewBufferString(`{"token":"jwt","resource":"/api/v1/orders/:id","action":"get"}`))
@@ -170,3 +180,24 @@ func (p *introspectPolicy) RolesFor(context.Context, string, string) ([]string, 
 	return p.roles, nil
 }
 func (p *introspectPolicy) Invalidate(string) {}
+
+type introspectBumper struct{}
+
+func (introspectBumper) Bump(context.Context, string, string) error { return nil }
+
+type introspectPlatform struct{}
+
+func (introspectPlatform) Authorize(context.Context, string, string, string, string) (platformauth.Authority, error) {
+	return platformauth.Authority{}, nil
+}
+
+type introspectLockouts struct{}
+
+func (introspectLockouts) Check(context.Context, string) (lockout.Status, error) {
+	return lockout.Status{}, nil
+}
+func (introspectLockouts) Clear(context.Context, string) error { return nil }
+
+type introspectSender struct{}
+
+func (introspectSender) SendVerification(context.Context, string, string) error { return nil }

@@ -113,22 +113,6 @@ type PlatformChecker interface {
 	Authorize(context.Context, string, string, string, string) (platformauth.Authority, error)
 }
 
-func (s *Server) SetPlatformChecker(checker PlatformChecker) { s.platform = checker }
-
-// SetCredentialBumper 注入权威代际递增器；生产装配必须调用，
-// 否则跨服务全局下线只写 Redis 标记，不能持久作废旧认证。
-func (s *Server) SetCredentialBumper(b credentialstate.Bumper) { s.credentials = b }
-
-// SetPolicyChecker 注入进程内策略快照；nil 时 Authorize 返回 STATE_UNAVAILABLE
-// （fail-closed）。ValidateToken 的角色/状态始终走 StateReader DB 直读。生产必须注入。
-func (s *Server) SetPolicyChecker(p PolicyChecker) { s.policies = p }
-
-// SetLockout 注入解锁依赖；nil 属装配遗漏，ClearLockout 会返回 Unavailable，
-// 不会静默返回成功（admin 解锁不能假成功）。
-func (s *Server) SetLockout(store LockoutStore, users LockoutUserReader) {
-	s.lockouts, s.lockoutUsers = store, users
-}
-
 // ServerDeps is the production interface of the authoritative gRPC module.
 type ServerDeps struct {
 	Verifier     TokenVerifier
@@ -144,10 +128,10 @@ type ServerDeps struct {
 	Recovery     EmailVerificationSender
 }
 
-// NewServerWithDeps constructs the whole module in one call. A caller cannot
+// NewServer constructs the whole module in one call. A caller cannot
 // forget the credential bumper and leave global sign-out half-applied.
-func NewServerWithDeps(deps ServerDeps) *Server {
-	if deps.Credentials == nil || deps.Policies == nil || deps.Platform == nil ||
+func NewServer(deps ServerDeps) *Server {
+	if deps.Sessions == nil || deps.Credentials == nil || deps.Policies == nil || deps.Platform == nil ||
 		deps.Lockouts == nil || deps.LockoutUsers == nil || deps.Recovery == nil {
 		panic("grpcserver: incomplete authoritative module dependencies")
 	}
@@ -164,22 +148,6 @@ func NewServerWithDeps(deps ServerDeps) *Server {
 	return s
 }
 
-// NewServer is the legacy constructor kept for tests that wire a subset.
-func NewServer(verifier TokenVerifier, sessions SessionStore, states StateReader,
-	admission tenantadmission.TenantAdmission, revocations ...oidc.RevocationStore) *Server {
-	s := &Server{
-		verifier: verifier, sessions: sessions, states: states,
-		admission: tenantadmission.MustAdmission(admission),
-	}
-	s.identity = identity.New(identity.Deps{
-		Verifier: verifier, States: states, Admission: admission,
-	})
-	if len(revocations) > 0 {
-		s.revocations = revocations[0]
-	}
-	return s
-}
-
 var _ authpb.AuthServiceServer = (*Server)(nil)
 
 // ClearLockout 清除管理员解锁对应的全部失败计数 key：userID key（归并锁） +
@@ -190,9 +158,6 @@ func (s *Server) ClearLockout(ctx context.Context, req *authpb.ClearLockoutReque
 	userID := strings.TrimSpace(req.GetUserId())
 	if tenantID == "" || userID == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id and user_id are required")
-	}
-	if s.lockouts == nil || s.lockoutUsers == nil {
-		return nil, status.Error(codes.Unavailable, "lockout dependencies not configured")
 	}
 	bound, err := db.BindTenant(ctx, tenantID)
 	if err != nil {
@@ -280,9 +245,6 @@ func admissionCode(err error) string {
 // error_code 区分「准入被拒」（非空）与「查询正常但会话无效」（空串）——
 // 此前两者都只返回 Active=false，调用方无法判断是否该重试或告警。
 func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) (*authpb.GetSessionResponse, error) {
-	if s.sessions == nil {
-		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeStateUnavailable}, nil
-	}
 	if req == nil || strings.TrimSpace(req.GetTenantId()) == "" {
 		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeTenantMissing}, nil
 	}
@@ -339,9 +301,6 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 		slog.Warn("grpc check users: admission denied", "reason", code, "tenant", req.GetTenantId())
 		return &authpb.CheckUsersResponse{Active: result, ErrorCode: code}, nil
 	}
-	if s.states == nil {
-		return &authpb.CheckUsersResponse{Active: result, ErrorCode: CodeStateUnavailable}, nil
-	}
 	ids := make([]string, 0, len(result))
 	for id := range result {
 		ids = append(ids, id)
@@ -364,13 +323,7 @@ func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTok
 	if req == nil || req.GetTenantId() == "" || req.GetUserId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id and user_id are required")
 	}
-	if s.revocations == nil {
-		return nil, status.Error(codes.Unavailable, "revocation store not configured")
-	}
 	// 全局下线必须先递增身份所属域的权威代际，再写加速标记。
-	if s.credentials == nil {
-		return nil, status.Error(codes.Unavailable, "credential state not configured")
-	}
 	if err := s.credentials.Bump(ctx, req.GetTenantId(), req.GetUserId()); err != nil {
 		slog.Error("grpc credential bump failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
 		return nil, status.Error(codes.Unavailable, "bump credential version failed")
@@ -452,12 +405,8 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		}, nil
 	}
 
-	// 策略快照是判定与版本的唯一来源；未装配时 fail-closed，
+	// 策略快照是判定与版本的唯一来源；构造期保证装配，
 	// 绝不降级用 RolesFor + Check + 准入时的旧 policy_version 贴标签。
-	if s.policies == nil {
-		slog.Error("grpc authorize: policy checker not configured", "tenant", tenantID)
-		return deny(CodeStateUnavailable)
-	}
 	attrs := make(map[string]any, len(req.GetAttrs()))
 	for key, value := range req.GetAttrs() {
 		attrs[key] = value

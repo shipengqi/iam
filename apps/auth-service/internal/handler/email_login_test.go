@@ -2,10 +2,7 @@ package handler_test
 
 import (
 	"encoding/json"
-	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
-	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -40,15 +37,15 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	mailer := &mail.NoopMailer{}
-	recovery := accountrecovery.NewService(users, users, accountrecovery.NewMemoryStore(), ratelimit.NewNoop(), captcha.NewGate(caps), mailer, adm, platformcred.New(platformcred.NewMemorySink(), nil, time.Hour), "http://localhost:5173")
-	recovery.SetMinWait(0)
-	main := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-	main.SetRecovery(recovery)
-	oidc := handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
+	revocation := platformcred.New(platformcred.NewMemorySink(), nil, time.Hour)
+	recovery := testsupport.NewRecovery(users, adm, revocation, mailer)
+	main := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		Recovery: recovery,
+	})
+	oidc := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: uc,
-		Admission: adm, Limiter: ratelimit.NewNoop(), Sessions: sessions, SessionIss: issuer,
-		Revocation:   platformcred.New(platformcred.NewMemorySink(), nil, time.Hour),
-		Introspector: grpcserver.NewServer(nil, nil, nil, adm), Recovery: recovery,
+		Admission: adm, Sessions: sessions, SessionIss: issuer,
+		Revocation: revocation, Introspector: testsupport.DenyIntrospector{}, Recovery: recovery,
 	})
 	body, _ := json.Marshal(map[string]string{"identifier": "alice@example.com", "password": "Str0ng!Password"})
 	for _, entry := range []struct {

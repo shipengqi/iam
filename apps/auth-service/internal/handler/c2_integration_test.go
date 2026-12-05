@@ -96,11 +96,11 @@ func TestC2RealDependencies(t *testing.T) {
 	})
 
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), state)
-	issuer, err := sessionissue.New(adm, sessions)
+	issuer, err := sessionissue.NewWithTransactions(adm, sessions,
+		authtxn.New(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer.SetTransactions(authtxn.New(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)))
 
 	mfaStore, err := mfa.NewGormSecretStore(database, make([]byte, 32))
 	if err != nil {
@@ -108,9 +108,12 @@ func TestC2RealDependencies(t *testing.T) {
 	}
 	manager := mfa.NewManager("C2 verification", mfaStore)
 
-	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-	authRouter.SetMFA(manager, handler.NewMFASubject(sessions))
-	authRouter.SetMFAChallengeLogin(challenges, issuer)
+	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA: manager,
+		MFASubject: handler.NewMFASubject(sessions),
+		Challenges: challenges,
+		SessionIss: issuer,
+	})
 
 	issuerURL := "https://auth.example.com"
 	clients := handler.NewGormClientReader(database)
@@ -123,13 +126,17 @@ func TestC2RealDependencies(t *testing.T) {
 	credRevocation := platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL)
 	flow := oidc.NewFlow(oidc.NewRedisCodeStore(rdb),
 		oidc.NewVersionedRefreshStore(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts),
-			credRevocation, gate), keys, adm)
-	oidcRouter := handler.NewOIDCRouter(flow, keys, clients, uc, issuerURL, adm, ratelimit.NewNoop())
-	oidcRouter.SetSSO(sessions, issuer)
-	oidcRouter.SetRevocations(revocations)
-	oidcRouter.SetRevocation(credRevocation)
+			credRevocation, gate, oidc.NewRedisCommitBackend(rdb)), keys, adm, clients)
+	oidcRouter := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: keys, Clients: clients, Auth: uc,
+		Issuer: issuerURL, Admission: adm,
+		Sessions: sessions, SessionIss: issuer,
+		Revocation: credRevocation,
+	})
 
-	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{Admission: adm}), authRouter, oidcRouter)
+	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: authRouter, OIDC: oidcRouter,
+	})
 	verifier, _ := oidc.GenerateCodeVerifier()
 
 	// ── 阶段 1：首登强制绑定 ────────────────────────────────────────────────

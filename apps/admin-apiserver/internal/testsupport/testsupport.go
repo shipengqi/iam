@@ -6,6 +6,7 @@ package testsupport
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 // TenantWideScope is the in-memory ScopeResolver adapter for tests that do
@@ -179,6 +181,19 @@ func (t StoreTransaction) Within(ctx context.Context, fn func(context.Context) e
 	return t.Store.Within(ctx, nil, fn)
 }
 
+// NoopUnitOfWork satisfies the organization write seam: it runs the operation
+// directly without a database, so in-memory tests cross the same interface.
+type NoopUnitOfWork struct{}
+
+func (NoopUnitOfWork) Execute(ctx context.Context, _ uow.Request,
+	fn func(context.Context) (json.RawMessage, error)) (uow.Result, error) {
+	value, err := fn(ctx)
+	if err != nil {
+		return uow.Result{}, err
+	}
+	return uow.Result{Value: value}, nil
+}
+
 type NoopUOW struct{}
 
 func (NoopUOW) Record(_ context.Context, _ string, _ []string, fn func(context.Context) error) error {
@@ -212,8 +227,8 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 	return handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc,
 		MemberSvc:    service.NewMemberService(members, TenantWideScope{}),
-		ABACSvc:      service.NewABACService(nil),
-		RBACAdminSvc: service.NewRBACAdminService(nil),
+		ABACSvc:      service.NewABACService(nil, nil),
+		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository()),
 		AppSvc:       service.NewAppService(nil),
 		AnalyticsSvc: service.NewAnalyticsService(nil),
 		BrandingSvc:  service.NewBrandingService(nil, NoopUOW{}),

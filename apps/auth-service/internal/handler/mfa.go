@@ -15,9 +15,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// mfaVerifier 封装真实 MFA 校验：按租户与用户校验 TOTP/恢复码，并管理绑定。
+// MFAVerifier 封装真实 MFA 校验：按租户与用户校验 TOTP/恢复码，并管理绑定。
 // 用接口而非直接依赖 *mfa.Manager，便于测试与渐进接入。
-type mfaVerifier interface {
+type MFAVerifier interface {
 	Verify(ctx context.Context, tenantID, userID, code string) error
 	// VerifyFactor 返回本次真实使用的认证方法（otp / recovery）。
 	// 恢复码只允许进入受限恢复，因此调用方必须能区分两者。
@@ -25,14 +25,14 @@ type mfaVerifier interface {
 	Enroll(ctx context.Context, tenantID, userID, accountName string) (*mfa.Enrollment, error)
 }
 
-// mfaSubjectResolver 由统一的 SubjectResolver 满足：MFA step-up 只接受 SSO 会话信任级别。
-type mfaSubjectResolver interface {
+// MFASubjectResolver 由统一的 SubjectResolver 满足：MFA step-up 只接受 SSO 会话信任级别。
+type MFASubjectResolver interface {
 	Resolve(req *http.Request, policy SubjectPolicy) (*Subject, *response.APIError)
 }
 
 // NewMFASubject 构造 MFA 主体解析器，委托给认证域统一的 SubjectResolver。
 // 保留此构造函数以兼容现有装配与测试；信任规则集中在其 implementation 中。
-func NewMFASubject(sessions sso.Store) mfaSubjectResolver {
+func NewMFASubject(sessions sso.Store) MFASubjectResolver {
 	return NewSubjectResolver(sessions, nil)
 }
 
@@ -85,11 +85,6 @@ func (r *Router) failComplete(w http.ResponseWriter, err error) bool {
 //   - mfa_token 为空：既有 SSO 会话补充认证（step-up）路径，身份来自 Cookie。
 func (r *Router) verifyMfa(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.mfa == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal,
-			"MFA verification is not connected yet", map[string]string{"next": "wire mfa.Manager.SecretStore"}))
-		return
-	}
 	var in struct {
 		Code     string `json:"code"`
 		MFAToken string `json:"mfa_token,omitempty"`
@@ -113,10 +108,6 @@ func (r *Router) verifyMfa(c *gin.Context) {
 // 只返回 {verified:true} 会让「验证成功」停留在响应里：会话仍然只证明密码，
 // 后续 authorize/资源访问看到的还是旧保证。因此成功即重签会话（代际与证据同源）。
 func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code string) {
-	if r.mfaSubject == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA subject resolver is not connected yet", nil))
-		return
-	}
 	// 先解析主体：未登录/会话无效应当是 401，而不是「签发器未装配」的 500。
 	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
@@ -132,10 +123,6 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
-	if r.sessionIss == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session issuance is not configured", nil))
-		return
-	}
 	ctx := domain.WithTenant(req.Context(), subject.TenantID)
 	r.failComplete(w, r.completion().ReissueStepUp(ctx, w, req,
 		subject.TenantID, subject.UserID, sess.AuthContext(), code, map[string]any{"verified": true}))
@@ -144,11 +131,6 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 // verifyMfaTransaction 是登录阶段待完成事务路径。
 // 顺序：准入 → 原子消费 → 租户归属比对 → 按目的验证 → 当前策略判定 → 交付。
 func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, code, mfaToken string) {
-	if r.challenges == nil || r.sessionIss == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
-			"MFA challenge store or session issuance not configured", nil))
-		return
-	}
 	// 纯本地校验先做：畸形请求应以 400 拒绝，而不是先打一次租户准入。
 	if code == "" {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
@@ -232,10 +214,6 @@ func (r *Router) failChallengeConsume(w http.ResponseWriter, err error) {
 // 受限事务只能执行绑定动作，绑定本身不产生任何登录凭据。
 func (r *Router) enrollMfa(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.mfa == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "MFA enrollment is not connected yet", nil))
-		return
-	}
 	var in struct {
 		MFAToken string `json:"mfa_token,omitempty"`
 	}
@@ -251,17 +229,15 @@ func (r *Router) enrollMfa(c *gin.Context) {
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	// 自助绑定也受策略约束：策略禁止的因子不能绑定，否则用户会得到一个
 	// 永远无法通过判定的认证器。策略读不到就 503，不猜「允许」。
-	if r.auth != nil {
-		policy, policyErr := r.auth.MFAPolicyFor(ctx, tenantID, userID)
-		if policyErr != nil {
-			response.Fail(w, policyErr)
-			return
-		}
-		if !containsFactor(policy.AllowedFactors, domain.OrgMFAFactorTOTP) {
-			response.Fail(w, response.NewAPIError(response.CodeValidation,
-				"TOTP is not allowed by MFA policy", nil))
-			return
-		}
+	policy, policyErr := r.auth.MFAPolicyFor(ctx, tenantID, userID)
+	if policyErr != nil {
+		response.Fail(w, policyErr)
+		return
+	}
+	if !containsFactor(policy.AllowedFactors, domain.OrgMFAFactorTOTP) {
+		response.Fail(w, response.NewAPIError(response.CodeValidation,
+			"TOTP is not allowed by MFA policy", nil))
+		return
 	}
 	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
 	if err != nil {
@@ -280,9 +256,6 @@ func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, 
 		}
 		return challenge.TenantID, challenge.UserID, nil
 	}
-	if r.mfaSubject == nil {
-		return "", "", response.NewAPIError(response.CodeInternal, "MFA subject resolver is not connected yet", nil)
-	}
 	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		return "", "", apiErr
@@ -293,10 +266,6 @@ func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, 
 // restrictedChallenge 读取受限事务（不消费）：绑定是非终结动作，
 // 只有确认首码才终结事务。非受限事务不能用于绑定。
 func (r *Router) restrictedChallenge(ctx context.Context, token string) (mfachallenge.Challenge, error) {
-	if r.challenges == nil {
-		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeStateUnavailable,
-			"MFA challenge store not configured", nil)
-	}
 	challenge, err := r.challenges.Inspect(ctx, token)
 	if err != nil {
 		return mfachallenge.Challenge{}, err
@@ -325,10 +294,6 @@ func (r *Router) confirmMfa(c *gin.Context) {
 	}
 
 	if in.MFAToken != "" {
-		if r.sessionIss == nil {
-			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session issuance is not configured", nil))
-			return
-		}
 		ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 		if err != nil {
 			response.Fail(w, err)
@@ -348,10 +313,6 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		return
 	}
 
-	if r.mfaSubject == nil || r.sessionIss == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil))
-		return
-	}
 	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)

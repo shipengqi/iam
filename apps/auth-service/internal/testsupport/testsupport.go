@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -21,6 +23,10 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 )
 
 // ErrNoUser is returned by the empty reader used for transport-only tests.
@@ -70,19 +76,95 @@ func AuthUsecase(reader usecase.UserReader, writer usecase.UserWriter, caps capt
 	})
 }
 
-// AuthRouter builds the same production router shape with in-memory seams for
-// the modules a focused test does not exercise.
-func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter) *handler.Router {
+// NoopRecovery satisfies the login module's recovery seam for tests that do
+// not exercise account recovery. It is a real adapter, not a nil fallback.
+type NoopRecovery struct{}
+
+func (NoopRecovery) RequestReset(context.Context, accountrecovery.ResetRequest) error { return nil }
+func (NoopRecovery) RequestVerification(context.Context, string, string, string) error {
+	return nil
+}
+func (NoopRecovery) ResendVerification(context.Context, string) error { return nil }
+func (NoopRecovery) VerifyEmail(context.Context, string) error        { return nil }
+func (NoopRecovery) Reset(context.Context, string, string) error      { return nil }
+
+// AuthRouterOptions overrides the baseline in-memory adapters for a focused
+// test. Every field that is left zero keeps the baseline value.
+type AuthRouterOptions struct {
+	Issuer     string
+	Auditor    *notify.Auditor
+	Recovery   handler.RecoveryService
+	MFA        handler.MFAVerifier
+	MFASubject handler.MFASubjectResolver
+	Challenges mfachallenge.Store
+	SessionIss *sessionissue.Issuer
+}
+
+// AuthRouter builds the same complete router shape as production. Tests and
+// production cross the same construction interface; there is no setter path.
+func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
+	opts ...AuthRouterOptions) *handler.Router {
 	if auth == nil {
 		auth = AuthUsecase(emptyUserStore{}, emptyUserStore{}, captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission())
 	}
-	return handler.NewRouterWithDeps(handler.RouterDeps{
+	sessions := sso.NewMemoryStore()
+	deps := handler.RouterDeps{
 		Surface:    httpsurface.New(httpsurface.Deps{}),
 		Auth:       auth,
 		Limiter:    limiter,
+		Auditor:    notify.NewAuditor(&notify.NoopQueue{}),
+		Recovery:   NoopRecovery{},
+		MFA:        mfa.NewManager("IAM", mfa.NewMemorySecretStore()),
+		MFASubject: handler.NewMFASubject(sessions),
 		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: sessionissue.NewStub(sso.NewMemoryStore()),
+		SessionIss: sessionissue.NewStub(sessions),
+	}
+	if len(opts) > 0 {
+		o := opts[0]
+		if o.Issuer != "" {
+			deps.Issuer = o.Issuer
+		}
+		if o.Auditor != nil {
+			deps.Auditor = o.Auditor
+		}
+		if o.Recovery != nil {
+			deps.Recovery = o.Recovery
+		}
+		if o.MFA != nil {
+			deps.MFA = o.MFA
+		}
+		if o.MFASubject != nil {
+			deps.MFASubject = o.MFASubject
+		}
+		if o.Challenges != nil {
+			deps.Challenges = o.Challenges
+		}
+		if o.SessionIss != nil {
+			deps.SessionIss = o.SessionIss
+		}
+	}
+	return handler.NewRouter(deps)
+}
+
+// NewRecovery builds a complete account recovery module with in-memory seams.
+// Production and tests cross the same construction interface.
+func NewRecovery(users interface {
+	accountrecovery.UserReader
+	accountrecovery.UserWriter
+}, admission tenantadmission.TenantAdmission, revocation platformcred.SubjectRevocation,
+	mailer mail.Mailer) *accountrecovery.Service {
+	if mailer == nil {
+		mailer = &mail.NoopMailer{}
+	}
+	return accountrecovery.NewService(accountrecovery.Deps{
+		Users: users, Writer: users, Store: accountrecovery.NewMemoryStore(),
+		Throttle: ratelimit.NewNoop(), Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Mailer: mailer, Admission: admission, Revocation: revocation,
+		PagesURL: "http://localhost:5173",
+		Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
+		Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
+		MinWait: 0,
 	})
 }

@@ -34,29 +34,35 @@ type WebAuthnRouter struct {
 	issuer     string
 }
 
-// NewWebAuthnRouter 为独立测试构造 Passkey 路由，自建一个 Surface。
-// 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
-func NewWebAuthnRouter(manager *waweb.Manager, sessions sso.Store,
-	issuer *sessionissue.Issuer) *WebAuthnRouter {
+// WebAuthnRouterDeps is the complete interface of the Passkey module. The
+// authentication judge and challenge store are required: without them a
+// Passkey assertion would bypass the current assurance policy.
+type WebAuthnRouterDeps struct {
+	Surface    *httpsurface.Surface
+	Manager    *waweb.Manager
+	Sessions   sso.Store
+	SessionIss *sessionissue.Issuer
+	Keys       tokenVerifier
+	Auth       *usecase.AuthUsecase
+	Challenges mfachallenge.Store
+	Issuer     string
+}
+
+// NewWebAuthnRouter constructs the whole Passkey module in one call.
+func NewWebAuthnRouter(deps WebAuthnRouterDeps) *WebAuthnRouter {
+	if deps.Surface == nil || deps.Manager == nil || deps.Sessions == nil ||
+		deps.SessionIss == nil || deps.Keys == nil || deps.Auth == nil || deps.Challenges == nil {
+		panic("handler: incomplete WebAuthn router dependencies")
+	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
-		surface: httpsurface.New(httpsurface.Deps{}), manager: manager, sessions: sessions,
-		sessionIss: issuer,
-		subject:    NewSubjectResolver(sessions, nil),
+		surface: deps.Surface, manager: deps.Manager, sessions: deps.Sessions,
+		sessionIss: deps.SessionIss, subject: NewSubjectResolver(deps.Sessions, deps.Keys),
+		auth: deps.Auth, challenges: deps.Challenges, issuer: deps.Issuer,
 	}
-	r.routes()
+	r.routesOn(deps.Surface)
 	return r
 }
-
-// SetAuthentication 注入统一认证判定与待完成事务存储。
-// 生产 main.go 必须调用：否则 Passkey 登录无法按当前策略判定保证等级。
-func (r *WebAuthnRouter) SetAuthentication(auth *usecase.AuthUsecase, challenges mfachallenge.Store) {
-	r.auth = auth
-	r.challenges = challenges
-}
-
-// SetIssuer 注入 issuer 根地址（SSO 关闭时返回的授权 URL 需要它）。
-func (r *WebAuthnRouter) SetIssuer(issuer string) { r.issuer = issuer }
 
 func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.surface.ServeHTTP(w, req)
@@ -87,14 +93,6 @@ func (r *WebAuthnRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodDelete, Path: "/api/v1/webauthn/credentials/:id",
 			Tenant: httpsurface.TenantHeader, Handler: r.deleteCredential},
 	)
-}
-
-func (r *WebAuthnRouter) ready(w http.ResponseWriter) bool {
-	if r.manager == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "WebAuthn not configured", nil))
-		return false
-	}
-	return true
 }
 
 // currentUser 要求已登录 SSO Session：注册与管理凭据都必须在已认证态下操作。
@@ -132,9 +130,6 @@ func waError(err error) *response.APIError {
 
 func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 	req := c.Request
-	if !r.ready(c.Writer) {
-		return
-	}
 	tenantID, userID, apiErr := r.currentUser(req)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
@@ -150,9 +145,6 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 
 func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 	req := c.Request
-	if !r.ready(c.Writer) {
-		return
-	}
 	tenantID, userID, apiErr := r.currentUser(req)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
@@ -179,15 +171,7 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 
 func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
 	req := c.Request
-	if !r.ready(c.Writer) {
-		return
-	}
 	tenantID := r.surface.TenantID(req)
-	if r.sessionIss == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
-			"SSO session issuance is not configured", nil))
-		return
-	}
 	// 与 loginFinish 同一准入起点：跨区/不可用租户在触碰 ceremony manager 之前被拒绝。
 	ticket, err := r.sessionIss.Admit(req.Context(), tenantID)
 	if err != nil {
@@ -216,14 +200,6 @@ func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
 
 func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 	req := c.Request
-	if !r.ready(c.Writer) {
-		return
-	}
-	if r.sessionIss == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
-			"SSO session issuance is not configured", nil))
-		return
-	}
 	// 纯本地校验先做：畸形请求以 400 拒绝，不触发租户准入读取。
 	var in struct {
 		SessionID     string          `json:"session_id"`
@@ -254,18 +230,16 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 	// 仅 UP 的断言在强制 MFA 下不构成完成，需要补充独立因子（C40）。
 	subject := authn.NewContext(tenantID, u.ID, u.CredentialVersion, time.Now().UTC(), authn.MethodWebAuthn)
 	subject.UserVerified = userVerified
-	if r.auth != nil {
-		decision, decErr := r.auth.Decide(ctx, subject, u.MFARequired)
-		if decErr != nil {
-			response.Fail(c.Writer, decErr)
-			return
-		}
-		if !decision.Complete() {
-			// 与账密/MFA 入口共用同一个受限事务 module；HTTP 401 由 pending 的原因码映射。
-			response.Fail(c.Writer, pending.Begin(ctx, r.challenges, subject,
-				in.Authorization.toBinding(), decision))
-			return
-		}
+	decision, decErr := r.auth.Decide(ctx, subject, u.MFARequired)
+	if decErr != nil {
+		response.Fail(c.Writer, decErr)
+		return
+	}
+	if !decision.Complete() {
+		// 与账密/MFA 入口共用同一个受限事务 module；HTTP 401 由 pending 的原因码映射。
+		response.Fail(c.Writer, pending.Begin(ctx, r.challenges, subject,
+			in.Authorization.toBinding(), decision))
+		return
 	}
 	delivery, err := deliverLogin(withRequestDevice(ctx, req), r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
 	if err != nil {
@@ -276,9 +250,6 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 }
 
 func (r *WebAuthnRouter) listCredentials(c *gin.Context) {
-	if !r.ready(c.Writer) {
-		return
-	}
 	tenantID, userID, apiErr := r.currentUser(c.Request)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
@@ -293,9 +264,6 @@ func (r *WebAuthnRouter) listCredentials(c *gin.Context) {
 }
 
 func (r *WebAuthnRouter) deleteCredential(c *gin.Context) {
-	if !r.ready(c.Writer) {
-		return
-	}
 	tenantID, userID, apiErr := r.currentUser(c.Request)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)

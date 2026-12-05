@@ -24,9 +24,6 @@ func (s *Server) SendEmailVerification(ctx context.Context, req *authpb.SendEmai
 	if err != nil {
 		return nil, status.Error(codes.PermissionDenied, "tenant context mismatch")
 	}
-	if s.recovery == nil {
-		return nil, status.Error(codes.Unavailable, "email verification unavailable")
-	}
 	if err := s.recovery.SendVerification(bound, userID, actorID); err != nil {
 		var apiErr *response.APIError
 		code := codes.Unavailable

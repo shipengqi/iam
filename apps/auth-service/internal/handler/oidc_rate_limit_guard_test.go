@@ -7,7 +7,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 )
 
 // TestRouterConstructorsRequireLimiter 把「限流是构造必需依赖」固化为行为断言：
@@ -27,8 +26,7 @@ func TestRouterConstructorsRequireLimiter(t *testing.T) {
 				t.Fatal("NewOIDCRouter must panic when limiter is nil")
 			}
 		}()
-		_ = handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,
-			"iss", tenantadmission.NewStubAdmission(), nil)
+		_ = handler.NewOIDCRouter(handler.OIDCRouterDeps{})
 	})
 }
 
@@ -40,8 +38,10 @@ func TestRoutersAcceptInjectedLimiter(t *testing.T) {
 	if router := testsupport.AuthRouter(nil, limiter); router == nil {
 		t.Fatal("auth router not constructed")
 	}
-	if router := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,
-		"iss", tenantadmission.NewStubAdmission(), limiter); router == nil {
+	if router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Issuer: "iss", Limiter: limiter,
+	}); router == nil {
 		t.Fatal("oidc router not constructed")
 	}
 }

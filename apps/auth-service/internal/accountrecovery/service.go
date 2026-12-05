@@ -44,6 +44,20 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, event mq.Event) error
 }
 
+// mailerPublisher 把通知事件直接交给同步邮件适配器。它是 Publisher 的一个
+// adapter，而不是运行时的 nil 降级：装配层可以明确选择 MQ 或同步发信。
+type mailerPublisher struct{ mailer mail.Mailer }
+
+func (p mailerPublisher) Publish(ctx context.Context, _ string, event mq.Event) error {
+	var note notify.Notification
+	if err := json.Unmarshal(event.Payload, &note); err != nil {
+		return err
+	}
+	return p.mailer.Send(ctx, mail.Message{
+		To: []string{note.To}, Subject: note.Subject, Body: note.Data["body"],
+	})
+}
+
 // CaptchaGate 是找回流程的验证码 seam。调用方交出已准入租户上下文，
 // 不交 mode——mode 由 Gate 从 Admission 读取，请求体字段不参与决策。
 // 实现隐藏 image/behavior 差异与单次消费；nil 属装配错误。
@@ -73,51 +87,64 @@ type Service struct {
 	minWait    time.Duration
 }
 
-// NewService 构造找回密码服务；admission 与 revocation 生产必须注入真实实现。
-// admission 为 nil 属装配错误，启动期 panic。
-func NewService(
-	users UserReader, writer UserWriter, store Store, throttle Throttle, captchas CaptchaGate, mailer mail.Mailer,
-	admission tenantadmission.TenantAdmission, revocation platformcred.SubjectRevocation, pagesURL string,
-) *Service {
+// Deps is the complete interface of the account recovery module. Every seam
+// the service reads is supplied in one literal; a missing one fails at
+// construction instead of silently disabling an endpoint or a notification.
+type Deps struct {
+	Users       UserReader
+	Writer      UserWriter
+	Store       Store
+	Throttle    Throttle
+	Captchas    CaptchaGate
+	Mailer      mail.Mailer
+	Admission   tenantadmission.TenantAdmission
+	Revocation  platformcred.SubjectRevocation
+	PagesURL    string
+	Publisher   Publisher
+	Auditor     *notify.Auditor
+	Renderer    mail.Renderer
+	Brands      tenantbranding.Reader
+	MinWait     time.Duration
+}
+
+// NewService constructs the whole module in one call. Publisher selects the
+// delivery topology: MQ publisher in production, synchronous mailer adapter
+// in tests/dev. An absent publisher selects the explicit mailer adapter; an
+// absent mailer is an explicit NoopMailer, never a nil that fails at request time.
+func NewService(deps Deps) *Service {
+	if deps.Users == nil || deps.Writer == nil || deps.Store == nil || deps.Throttle == nil ||
+		deps.Captchas == nil || deps.Admission == nil || deps.Revocation == nil ||
+		deps.Auditor == nil || deps.Renderer == nil || deps.Brands == nil ||
+		strings.TrimSpace(deps.PagesURL) == "" {
+		panic("accountrecovery: incomplete service dependencies")
+	}
+	mailer := deps.Mailer
 	if mailer == nil {
 		mailer = &mail.NoopMailer{}
 	}
-	if strings.TrimSpace(pagesURL) == "" {
-		pagesURL = "http://localhost:5173"
+	publisher := deps.Publisher
+	if publisher == nil {
+		publisher = mailerPublisher{mailer: mailer}
+	}
+	minWait := deps.MinWait
+	if minWait <= 0 {
+		minWait = 150 * time.Millisecond
 	}
 	return &Service{
-		users: users, writer: writer, store: store, throttle: throttle, captchas: captchas, mailer: mailer,
-		admission: tenantadmission.MustAdmission(admission), revocation: revocation,
-		renderer: mail.NewTemplateRenderer(),
-		brands:   tenantbranding.StaticReader{Config: tenantbranding.Default("")},
-		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
-		verifyTTL: VerifyTTL, minWait: 150 * time.Millisecond,
+		users: deps.Users, writer: deps.Writer, store: deps.Store, throttle: deps.Throttle,
+		captchas: deps.Captchas, mailer: mailer,
+		admission: tenantadmission.MustAdmission(deps.Admission), revocation: deps.Revocation,
+		publisher: publisher, auditor: deps.Auditor,
+		renderer: deps.Renderer, brands: deps.Brands,
+		pagesURL: strings.TrimRight(deps.PagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
+		verifyTTL: VerifyTTL, minWait: minWait,
 	}
 }
-
-// SetDelivery 注入异步投递 seam；未注入时退回同步发信（仅测试/开发装配）。
-func (s *Service) SetDelivery(publisher Publisher, auditor *notify.Auditor) {
-	s.publisher, s.auditor = publisher, auditor
-}
-
-// SetMailTemplates 注入真实品牌读取器或自定义渲染器。生产装配必须传入
-// 已发布品牌 reader；缺省值只覆盖无数据库装配与单元测试。
-func (s *Service) SetMailTemplates(renderer mail.Renderer, brands tenantbranding.Reader) {
-	if renderer != nil {
-		s.renderer = renderer
-	}
-	if brands != nil {
-		s.brands = brands
-	}
-}
-
-// SetMinWait 调整统一响应耗时下限（测试用）。
-func (s *Service) SetMinWait(d time.Duration) { s.minWait = d }
 
 // checkCaptcha 守护找回验证码入口：缺失 gate 属装配错误，必须 fail-closed。
 // adm 是整个进程唯一的已准入租户事实，调用方不再传 mode。
 func (s *Service) checkCaptcha(ctx context.Context, adm *tenantadmission.Admission, in captcha.Input) error {
-	if s.captchas == nil || adm == nil {
+	if adm == nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "captcha gate not configured", nil)
 	}
 	return s.captchas.Check(ctx, adm, in)
@@ -310,9 +337,6 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 			return err
 		}
 		// 关键失败一律上抛：调用方零分支，密码不改。
-		if s.revocation == nil {
-			return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
-		}
 		if err := s.revocation.Revoke(ctx, platformcred.Scope{
 			TenantID: tenantID, UserID: user.ID, Target: platformcred.TargetAccount,
 			Reason: platformcred.ReasonPasswordReset,
@@ -362,9 +386,6 @@ func (s *Service) consume(ctx context.Context, p Purpose, token, newPassword str
 // issueToken 持久化令牌摘要。令牌存储故障是权威状态故障，必须 fail-closed 上抛；
 // 公开响应和真实审计因此在存储故障时保持一致。
 func (s *Service) issueToken(ctx context.Context, tenantID string, p Purpose, userID string, ttl time.Duration) (string, error) {
-	if s.store == nil {
-		return "", response.NewAPIError(response.CodeStateUnavailable, "credential store not configured", nil)
-	}
 	token, err := newToken()
 	if err != nil {
 		return "", response.NewAPIError(response.CodeStateUnavailable, "generate token failed", nil)
@@ -429,21 +450,18 @@ func (s *Service) deliver(ctx context.Context, tenantID string, user *domain.Use
 		Template: string(kind),
 		Data:     map[string]string{"body": body, "template": string(kind)},
 	}
-	if s.publisher != nil {
-		var payload []byte
-		payload, err = json.Marshal(note)
+	var payload []byte
+	payload, err = json.Marshal(note)
+	if err == nil {
+		var envelope mq.Event
+		envelope, err = mq.NewEvent(mq.EventSpec{
+			ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true,
+		})
 		if err == nil {
-			var envelope mq.Event
-			envelope, err = mq.NewEvent(mq.EventSpec{
-				ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true,
-			})
-			if err == nil {
-				err = s.publisher.Publish(ctx, "notification", envelope)
-			}
+			err = s.publisher.Publish(ctx, "notification", envelope)
 		}
-		return err
 	}
-	return s.mailer.Send(ctx, mail.Message{To: []string{user.Email}, Subject: subject, Body: body})
+	return err
 }
 
 // languageFor 明确优先级：用户偏好语言、用户地区、租户已发布语言、默认中文。
@@ -469,9 +487,6 @@ func (s *Service) notifyPasswordChanged(ctx context.Context, tenantID string, us
 
 // record 写审计事实；Details 只放非敏感元数据，绝不记 token / 邮箱明文。
 func (s *Service) record(ctx context.Context, tenantID, userID, action, outcome string, details map[string]any) {
-	if s.auditor == nil {
-		return
-	}
 	if details == nil {
 		details = map[string]any{}
 	}

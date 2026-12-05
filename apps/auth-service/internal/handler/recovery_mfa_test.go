@@ -12,15 +12,18 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -69,19 +72,25 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now})
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
-	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0))
+	uc := testsupport.AuthUsecase(users, users, caps, lock, adm)
 
 	deps := &resetDeps{
 		users: users, cfg: &staticConfig{cfg: domain.DefaultTenantConfig()},
 		mailer: &mail.NoopMailer{}, revoker: &noopRevoker{}, sessions: sso.NewMemoryStore(),
 		captchas: caps,
 	}
-	adm := tenantadmission.NewStubAdmission()
-	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0))
 	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
-	svc := accountrecovery.NewService(users, users, accountrecovery.NewMemoryStore(), ratelimit.NewNoop(), captcha.NewGate(caps), deps.mailer, adm, revocation, "http://localhost:5173")
-	router.SetRecovery(svc)
+	svc := accountrecovery.NewService(accountrecovery.Deps{
+		Users: users, Writer: users, Store: accountrecovery.NewMemoryStore(),
+		Throttle: ratelimit.NewNoop(), Captchas: captcha.NewGate(caps), Mailer: deps.mailer,
+		Admission: adm, Revocation: revocation, PagesURL: "http://localhost:5173",
+		Auditor: notify.NewAuditor(&notify.NoopQueue{}),
+		Renderer: mail.NewTemplateRenderer(),
+		Brands:   tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
+	})
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{Recovery: svc})
 	return router, deps
 }
 
@@ -140,23 +149,14 @@ func TestResetPasswordEndpointSuccess(t *testing.T) {
 	}
 }
 
-func TestVerifyMfaEndpoint(t *testing.T) {
-	// 该端点签名在 handler 内部依赖私有接口，这里通过 httptest 直连验证未注入时的行为。
-	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
-	users := newMemStore()
-	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-
-	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status=%d", w.Code)
-	}
-	var env response.ErrorEnvelope
-	_ = json.Unmarshal(w.Body.Bytes(), &env)
-	if env.Success || !strings.Contains(env.Error.Message, "not connected") {
-		t.Fatalf("expected not-connected error, body=%s", w.Body.String())
-	}
+func TestMFASeamRequiredAtConstruction(t *testing.T) {
+	// MFA 不再有「未连接」的运行时降级：缺失 seam 必须在构造期失败。
+	defer func() {
+		if recover() == nil {
+			t.Fatal("login module accepted a missing MFA seam")
+		}
+	}()
+	_ = handler.NewRouter(handler.RouterDeps{})
 }
 
 func TestRandomTokenUniqueness(t *testing.T) {

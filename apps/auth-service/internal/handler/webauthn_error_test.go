@@ -11,9 +11,16 @@ import (
 	"time"
 
 	lib "github.com/go-webauthn/webauthn/webauthn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -47,7 +54,15 @@ func newWebAuthnRouterWithCreds(t *testing.T, creds webauthn.CredentialStore) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	return handler.NewWebAuthnRouter(manager, sessions, sessionissue.NewStub(sessions)), sess
+	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
+		SessionIss: sessionissue.NewStub(sessions),
+		Keys:       oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
+		Auth: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+			tenantadmission.NewStubAdmission()),
+		Challenges: mfachallenge.NewMemoryStore(), Issuer: "https://auth.example.com",
+	}), sess
 }
 
 // TestWebAuthnRouterFailsClosedOnStoreFailure 是 C5a2-3 中 waError 的行为断言：

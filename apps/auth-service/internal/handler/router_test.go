@@ -103,11 +103,11 @@ func (s *memStore) UpdateEmailVerified(_ context.Context, _ string, userID, emai
 // errNotFound 与生产 UserReader 共用哨兵，恢复模块据此区分「账号不存在」与存储故障。
 var errNotFound = usecase.ErrUserNotFound
 
-func newTestRouter(store *memStore) *handler.Router {
+func newTestRouter(store *memStore, opts ...testsupport.AuthRouterOptions) *handler.Router {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
-	return testsupport.AuthRouter(uc, ratelimit.NewNoop())
+	return testsupport.AuthRouter(uc, ratelimit.NewNoop(), opts...)
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {

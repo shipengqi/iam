@@ -28,11 +28,11 @@ func (s *countingCodeStore) Save(ctx context.Context, code string, req oidc.Auth
 // TestAuthorizeFailsClosedOnAdmission 守护纵深防御：即使调用方绕过 handler，
 // Flow.Authorize 自身也必须准入；拒绝时返回精确 *APIError 且不保存授权码。
 func TestAuthorizeFailsClosedOnAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	codes := &countingCodeStore{CodeStore: oidc.NewMemoryCodeStore()}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	flow := oidc.NewFlow(codes, oidc.NewMemoryRefreshStore(), newSigningKeys(t, nil), stub)
+	flow := oidc.NewFlow(codes, oidc.NewMemoryRefreshStore(), newSigningKeys(t, nil), stub, flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -59,9 +59,9 @@ func TestAuthorizeFailsClosedOnAdmission(t *testing.T) {
 // 授权码存储不可用（503）必须以精确 *response.APIError 传出，
 // 被 %w 包装后 response.Fail 会把它降级成 500。
 func TestExchangePreservesStateUnavailableAPIError(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	flow := oidc.NewFlow(oidc.NewCodeStore(nil), oidc.NewMemoryRefreshStore(),
-		newSigningKeys(t, nil), tenantadmission.NewStubAdmission())
+		newSigningKeys(t, nil), tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	_, err := flow.Exchange(ctx, "any-code", "any-verifier", "app1", "https://app.com/cb")
 	api, ok := err.(*response.APIError)
@@ -76,11 +76,11 @@ func TestExchangePreservesStateUnavailableAPIError(t *testing.T) {
 // TestFlowCarriesAdmittedPolicyVersion 守护 C10b：签发与 refresh 记录使用同一个
 // 已准入 policy_version，不再恒为 0；刷新轮换后仍保持该值。
 func TestFlowCarriesAdmittedPolicyVersion(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := newSigningKeys(t, nil)
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "cn-north-1", 7))
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub, flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -120,8 +120,8 @@ func TestFlowCarriesAdmittedPolicyVersion(t *testing.T) {
 // 不能是 500/Internal（会被误判为服务故障而反复重试）。
 func TestRefreshInvalidTokenReturns401(t *testing.T) {
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(),
-		newSigningKeys(t, nil), tenantadmission.NewStubAdmission())
-	_, err := flow.Refresh(context.Background(), "absent-refresh-token")
+		newSigningKeys(t, nil), tenantadmission.NewStubAdmission(), flowTestClients{})
+	_, err := flow.Refresh(flowTestContext("t_1", "app1"), "absent-refresh-token")
 	if err == nil {
 		t.Fatal("refresh with absent token must fail")
 	}

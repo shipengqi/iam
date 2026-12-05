@@ -61,10 +61,6 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 			response.Fail(w, response.NewAPIError(response.CodeValidation, "client_id and a current session are required", nil))
 			return
 		}
-		if r.sessions == nil {
-			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "SSO session store is not configured", nil))
-			return
-		}
 		cookie, cookieErr := req.Cookie(sessionissue.CookieName)
 		if cookieErr != nil || cookie.Value == "" {
 			response.Fail(w, response.NewAPIError(response.CodeValidation, "id_token_hint or current SSO session is required", nil))
@@ -146,7 +142,7 @@ func firstNonEmpty(values ...string) string {
 // logoutClient 把客户端选择限制在已登记且启用的应用；身份域来自已验证 hint，
 // 不接受请求头里的 client 覆盖。
 func (r *OIDCRouter) logoutClient(ctx context.Context, tenantID, clientID string) (*oidc.Client, error) {
-	if clientID == "" || r.clients == nil {
+	if clientID == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "client is not registered", nil)
 	}
 	client, err := r.clients.GetByClientID(ctx, tenantID, clientID)

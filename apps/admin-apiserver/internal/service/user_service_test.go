@@ -129,7 +129,7 @@ func TestUserCreateDuplicateIdentifiers(t *testing.T) {
 func TestUserCreateWithOrgAssignment(t *testing.T) {
 	svc, _, or := newUserService()
 	// 先建组织
-	orgSvc := service.NewOrgService(or)
+	orgSvc := service.NewOrgService(or, testsupport.NoopUnitOfWork{})
 	org, _ := orgSvc.Create(userCtx(), service.OrgCreateInput{Name: "研发", Code: "rd"})
 
 	u, err := svc.Create(userCtx(), service.UserCreateInput{

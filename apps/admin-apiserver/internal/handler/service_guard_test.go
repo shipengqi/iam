@@ -68,7 +68,7 @@ func TestABACCreateIsNormalizedByService(t *testing.T) {
 	repo := repository.NewMemoryABACPolicyStore()
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
-	deps.ABACSvc = service.NewABACService(repo)
+	deps.ABACSvc = service.NewABACService(repo, nil)
 	deps.ABACChecker = engine
 	deps.Before = []gin.HandlerFunc{func(c *gin.Context) {
 		ctx := domain.WithTenant(domain.WithUser(c.Request.Context(), "u1"), "t_abac")

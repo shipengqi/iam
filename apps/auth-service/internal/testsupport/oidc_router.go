@@ -1,0 +1,148 @@
+// Package testsupport holds the in-memory adapters used by auth-service
+// tests. Tests assemble the same complete dependency values as production;
+// no module is constructed with a nil adapter and no request relies on a
+// fallback that production cannot take.
+package testsupport
+
+import (
+	"context"
+	"errors"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	"github.com/iam-platform/iam/packages/go/notify"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
+)
+
+var errNoClient = errors.New("testsupport: client not registered")
+
+// DenyClientReader is the fail-closed client seam for tests that do not
+// exercise client registration. It is a real adapter, not a nil fallback.
+type DenyClientReader struct{}
+
+func (DenyClientReader) GetByClientID(context.Context, string, string) (*oidc.Client, error) {
+	return nil, errNoClient
+}
+
+// ActiveStates is the in-memory StateReader used by protocol-focused tests.
+type ActiveStates struct{}
+
+func (ActiveStates) UserActive(context.Context, string, string) (bool, error) { return true, nil }
+
+// DenyIntrospector is the baseline decision seam for tests that do not
+// exercise the introspect endpoint.
+type DenyIntrospector struct{}
+
+func (DenyIntrospector) Authorize(context.Context, *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
+	return &authpb.AuthorizeResponse{Allowed: false}, nil
+}
+
+// OIDCRouterOptions overrides the baseline in-memory adapters for a focused
+// test. Every field left zero keeps the baseline value.
+type OIDCRouterOptions struct {
+	Surface        *httpsurface.Surface
+	Flow           *oidc.Flow
+	Keys           *oidc.KeyManager
+	Clients        handler.ClientReader
+	Auth           *usecase.AuthUsecase
+	Issuer         string
+	Admission      tenantadmission.TenantAdmission
+	Limiter        *ratelimit.Limiter
+	Auditor        *notify.Auditor
+	Sessions       sso.Store
+	SessionIss     *sessionissue.Issuer
+	Revocation     platformcred.SubjectRevocation
+	SessionClients sso.ClientIndex
+	Backchannel    handler.LogoutNotifier
+	Introspector   handler.Introspector
+	States         identity.StateReader
+	Recovery       handler.RecoveryService
+}
+
+// OIDCRouter builds the same complete module shape as production. Tests and
+// production cross the same construction interface; there is no setter path.
+func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
+	adm := opts.Admission
+	if adm == nil {
+		adm = tenantadmission.NewStubAdmission()
+	}
+	issuer := opts.Issuer
+	if issuer == "" {
+		issuer = "https://auth.example.com"
+	}
+	keys := opts.Keys
+	if keys == nil {
+		keys = oidc.NewKeyManager(issuer, oidc.NewTestGate(nil, nil, nil, ""))
+	}
+	clients := opts.Clients
+	if clients == nil {
+		clients = DenyClientReader{}
+	}
+	sessions := opts.Sessions
+	if sessions == nil {
+		sessions = sso.NewMemoryStore()
+	}
+	limiter := opts.Limiter
+	if limiter == nil {
+		limiter = ratelimit.NewNoop()
+	}
+	auth := opts.Auth
+	if auth == nil {
+		auth = AuthUsecase(emptyUserStore{}, emptyUserStore{}, captcha.NewMemoryStore(),
+			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
+	}
+	flow := opts.Flow
+	if flow == nil {
+		flow = oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, adm, clients)
+	}
+	revocation := opts.Revocation
+	if revocation == nil {
+		revocation = platformcred.New(platformcred.NewMemorySink(), nil, oidc.DefaultRevocationTTL)
+	}
+	sessionIss := opts.SessionIss
+	if sessionIss == nil {
+		sessionIss = sessionissue.NewStub(sessions)
+	}
+	sessionClients := opts.SessionClients
+	if sessionClients == nil {
+		sessionClients = sso.NewMemoryClientIndex()
+	}
+	auditor := opts.Auditor
+	if auditor == nil {
+		auditor = notify.NewAuditor(&notify.NoopQueue{})
+	}
+	states := opts.States
+	if states == nil {
+		states = ActiveStates{}
+	}
+	introspector := opts.Introspector
+	if introspector == nil {
+		introspector = DenyIntrospector{}
+	}
+	recovery := opts.Recovery
+	if recovery == nil {
+		recovery = NoopRecovery{}
+	}
+	surface := opts.Surface
+	if surface == nil {
+		surface = httpsurface.New(httpsurface.Deps{Admission: adm})
+	}
+	return handler.NewOIDCRouter(handler.OIDCRouterDeps{
+		Surface: surface, Flow: flow, Keys: keys, Clients: clients,
+		Auth: auth, Issuer: issuer, Admission: adm, Limiter: limiter,
+		Auditor: auditor, Sessions: sessions, SessionIss: sessionIss,
+		Revocation: revocation, SessionClients: sessionClients,
+		Backchannel: opts.Backchannel, Introspector: introspector,
+		States: states, Recovery: recovery,
+	})
+}

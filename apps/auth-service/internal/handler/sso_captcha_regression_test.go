@@ -12,7 +12,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -34,13 +33,16 @@ func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 	clients := &memClients{clients: map[string]*handler.Client{
 		"t_1:app1": {TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb"},
 	}}
-	r := handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized, ratelimit.NewNoop())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized, clients)
 	sessions := sso.NewMemoryStore()
-	r.SetSSO(sessions, sessionissue.NewStub(sessions))
+	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: km, Clients: clients, Auth: uc,
+		Issuer: "https://auth.example.com", Admission: memoized,
+		Sessions: sessions, SessionIss: sessionissue.NewStub(sessions),
+	})
 	return r, caps
 }
 

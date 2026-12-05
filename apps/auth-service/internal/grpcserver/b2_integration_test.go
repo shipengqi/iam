@@ -37,9 +37,7 @@ func TestB2AuthoritativePlatformTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := &fakeVerifier{claims: oidc.TokenClaims{Subject: puid, TenantID: pid}}
-	server := grpcserver.NewServer(verifier, nil, grpcserver.NewGormStateReader(store), admittedStub(7))
-	server.SetPolicyChecker(policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), 0))
-	server.SetPlatformChecker(platform)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store)), Admission: admittedStub(7), Policies: policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), 0), Platform: platform})
 	req := &authpb.AuthorizeRequest{Token: "fixture", TenantId: tid, Resource: "/api/v1/users", Action: "get"}
 	resp, err := server.Authorize(context.Background(), req)
 	if err != nil || !resp.GetAllowed() || !resp.GetPlatformAuthority() || resp.GetTenantId() != tid || resp.GetIdentityTenantId() != pid || resp.GetUserId() != puid {

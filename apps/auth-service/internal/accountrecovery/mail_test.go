@@ -17,14 +17,14 @@ func TestResetEmailUsesRendererSubjectPublishedBrandAndLanguageFallback(t *testi
 	users := newTestUsers()
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
 	svc, mailer, _, _ := newTestService(users)
-	svc.SetMinWait(0)
-	svc.SetMailTemplates(nil, tenantbranding.StaticReader{Config: tenantbranding.Config{
+	svc.minWait = 0
+	svc.brands = tenantbranding.StaticReader{Config: tenantbranding.Config{
 		Brand: mail.Brand{
 			ProductName: "Acme <b>ID</b>", OrganizationName: "Acme",
 			PrimaryColor: "#ABCDEF", Copyright: "© Acme",
 		},
 		Locale: []string{"en-US"},
-	}})
+	}}
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
@@ -53,10 +53,10 @@ func TestUserPreferredLanguageOverridesTenantLocale(t *testing.T) {
 	u.PreferredLanguage = "zh-CN"
 	users.add(u)
 	svc, mailer, _, _ := newTestService(users)
-	svc.SetMinWait(0)
-	svc.SetMailTemplates(nil, tenantbranding.StaticReader{Config: tenantbranding.Config{
+	svc.minWait = 0
+	svc.brands = tenantbranding.StaticReader{Config: tenantbranding.Config{
 		Brand: mail.Brand{ProductName: "Acme"}, Locale: []string{"en-US"},
-	}})
+	}}
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
@@ -77,9 +77,9 @@ func TestRenderFailureIsAuditedAsDeliveryFailure(t *testing.T) {
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
 	svc, mailer, _, _ := newTestService(users)
 	queue := &notify.NoopQueue{}
-	svc.SetDelivery(queue, notify.NewAuditor(queue))
-	svc.SetMailTemplates(errorRenderer{}, nil)
-	svc.SetMinWait(0)
+	svc.publisher, svc.auditor = queue, notify.NewAuditor(queue)
+	svc.renderer = errorRenderer{}
+	svc.minWait = 0
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatalf("render failure must stay hidden from public response: %v", err)
@@ -102,7 +102,7 @@ func TestResetLinkUsesSharedPageContract(t *testing.T) {
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
 	svc, mailer, _, _ := newTestService(users)
 	svc.pagesURL = "https://pages.acme.com/portal/?old=1#frag"
-	svc.SetMinWait(0)
+	svc.minWait = 0
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestPasswordChangedNoticeUsesRenderedSubject(t *testing.T) {
 	u.PreferredLanguage = "en-GB"
 	users.add(u)
 	svc, mailer, _, _ := newTestService(users)
-	svc.SetMinWait(0)
+	svc.minWait = 0
 	ctx := domain.WithTenant(context.Background(), "t1")
 	token := extractToken(t, svc, ctx)
 	if err := svc.Reset(ctx, token, "New!Pass456"); err != nil {

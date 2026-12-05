@@ -23,13 +23,22 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
+// RecoveryService 是登录链路所需的账号恢复 seam；只声明端点实际调用的能力。
+type RecoveryService interface {
+	RequestReset(context.Context, accountrecovery.ResetRequest) error
+	RequestVerification(context.Context, string, string, string) error
+	ResendVerification(context.Context, string) error
+	VerifyEmail(context.Context, string) error
+	Reset(context.Context, string, string) error
+}
+
 // Router 注册认证端点（基于 Gin）。
 type Router struct {
 	surface    *httpsurface.Surface
 	auth       *usecase.AuthUsecase
-	recovery   *accountrecovery.Service
-	mfa        mfaVerifier
-	mfaSubject mfaSubjectResolver
+	recovery   RecoveryService
+	mfa        MFAVerifier
+	mfaSubject MFASubjectResolver
 	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
@@ -42,38 +51,15 @@ type Router struct {
 	issuer string
 }
 
-// SetAuditor 注入持久审计写入口；缺失时登录链路不产生审计事实（旧装配）。
-func (r *Router) SetAuditor(a *notify.Auditor) { r.auditor = a }
-
-// SetIssuer 注入 issuer 根地址。生产 main.go 显式设置；缺失时授权 URL 为相对路径，
-// 仍可完成本次授权，但跨域部署下前端需要自行补全。
-func (r *Router) SetIssuer(issuer string) { r.issuer = issuer }
-
 // limit 返回指定 scope 的限流中间件。限流器是构造必需依赖，注册路由时已捕获；
 // 不存在「先注册 no-op、后 SetLimiter」的装配顺序。
 func (r *Router) limit(scope string) gin.HandlerFunc {
 	return r.limiter.Middleware(scope)
 }
 
-// SetRecovery 注入找回密码服务；未注入时端点保持占位行为，向后兼容。
-func (r *Router) SetRecovery(svc *accountrecovery.Service) { r.recovery = svc }
-
-// SetMFA 注入真实 MFA 校验器与主体解析；未注入时 verify 端点明确提示未接入。
-func (r *Router) SetMFA(v mfaVerifier, subject mfaSubjectResolver) {
-	r.mfa = v
-	r.mfaSubject = subject
-}
-
-// SetMFAChallengeLogin 注入 needs_mfa 验证成功后的挑战存储与会话签发 seam。
-// 生产 main.go 必须显式注入；未注入时 verifyMfa 仅支持既有 Session step-up 路径。
-func (r *Router) SetMFAChallengeLogin(c mfachallenge.Store, issuer *sessionissue.Issuer) {
-	r.challenges = c
-	r.sessionIss = issuer
-}
-
-// RouterDeps is the production interface of the login module. Fields that used
-// to be injected after construction are present here, so a complete graph is
-// one literal and a forgotten dependency is visible at the construction site.
+// RouterDeps is the complete interface of the login module. Every seam the
+// handlers read is supplied in one literal; there is no post-construction
+// injection and no "unconfigured" downgrade path.
 type RouterDeps struct {
 	// Surface 是装配层构造的唯一 HTTP surface；登录模块只把端点声明挂到它上面，
 	// 不再自建 surface 或持有请求级策略。
@@ -82,16 +68,19 @@ type RouterDeps struct {
 	Limiter    *ratelimit.Limiter
 	Issuer     string
 	Auditor    *notify.Auditor
-	Recovery   *accountrecovery.Service
-	MFA        mfaVerifier
-	MFASubject mfaSubjectResolver
+	Recovery   RecoveryService
+	MFA        MFAVerifier
+	MFASubject MFASubjectResolver
 	Challenges mfachallenge.Store
 	SessionIss *sessionissue.Issuer
 }
 
-// NewRouterWithDeps constructs the whole module in one call.
-func NewRouterWithDeps(deps RouterDeps) *Router {
-	if deps.Auth == nil || deps.Limiter == nil || deps.Challenges == nil || deps.SessionIss == nil || deps.Surface == nil {
+// NewRouter constructs the whole login module in one call. A missing adapter
+// fails at the construction site rather than silently disabling an endpoint.
+func NewRouter(deps RouterDeps) *Router {
+	if deps.Surface == nil || deps.Auth == nil || deps.Limiter == nil ||
+		deps.Auditor == nil || deps.Recovery == nil || deps.MFA == nil ||
+		deps.MFASubject == nil || deps.Challenges == nil || deps.SessionIss == nil {
 		panic("handler: incomplete login module dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -103,21 +92,6 @@ func NewRouterWithDeps(deps RouterDeps) *Router {
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
 	r.routesOn(deps.Surface)
-	return r
-}
-
-// NewRouter 为独立测试构造登录模块，自建一个 Surface。生产装配走
-// NewRouterWithDeps：Surface 由 Build 唯一构造后注入，所有模块共享它。
-func NewRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter) *Router {
-	if limiter == nil {
-		panic("handler: rate limiter is required")
-	}
-	gin.SetMode(gin.ReleaseMode)
-	r := &Router{
-		surface: httpsurface.New(httpsurface.Deps{}),
-		auth:    auth, limiter: limiter,
-	}
-	r.routes()
 	return r
 }
 
@@ -157,8 +131,8 @@ func (r *Router) routesOn(s *httpsurface.Surface) {
 	)
 }
 
-// auditLogin writes the durable login fact. A missing auditor preserves old
-// assembly behaviour; a configured but failing writer fails the request closed.
+// auditLogin writes the durable login fact. A failing writer fails the request
+// closed; construction guarantees an auditor is present.
 func (r *Router) auditLogin(ctx context.Context, actorID, identifier, outcome string,
 	req *http.Request, extra map[string]any) error {
 	return recordLoginAudit(ctx, r.auditor, actorID, identifier, outcome, req, extra)
@@ -166,9 +140,6 @@ func (r *Router) auditLogin(ctx context.Context, actorID, identifier, outcome st
 
 func recordLoginAudit(ctx context.Context, auditor *notify.Auditor, actorID, identifier, outcome string,
 	req *http.Request, extra map[string]any) error {
-	if auditor == nil {
-		return nil
-	}
 	tenantID, ok := domain.TenantIDFromContext(ctx)
 	if !ok || tenantID == "" {
 		return response.NewAPIError(response.CodeTenantMissing, "tenant context required for audit", nil)
@@ -225,18 +196,9 @@ func (r *Router) login(c *gin.Context) {
 		auth: r.auth, auditor: r.auditor, iss: r.sessionIss, recovery: r.recovery,
 		issuer: r.issuer, secure: r.surface.CookieSecure(req),
 	}
-	result, delivery, err := flow.Run(ctx, tenantID, req, in)
+	_, delivery, err := flow.Run(ctx, tenantID, req, in)
 	if err != nil {
 		response.Fail(w, err)
-		return
-	}
-	// 未接签发器（旧装配）时保持「只返回 user_id」的历史行为。
-	if r.sessionIss == nil {
-		// 不返回密码哈希。
-		response.OK(w, map[string]any{
-			"user_id":      result.User.ID,
-			"needs_rehash": result.NeedsRehash,
-		})
 		return
 	}
 	writeLoginDelivery(w, delivery, nil)
@@ -265,7 +227,7 @@ func (r *Router) register(c *gin.Context) {
 	// 注册后立即发验证邮件；发信失败不回滚已创建的账号（异步投递可重试），
 	// 账号也可能通过 resend 端点补发。
 	tenantID, _ := domain.TenantIDFromContext(ctx)
-	if r.recovery != nil && u.Email != "" {
+	if u.Email != "" {
 		if verr := r.recovery.RequestVerification(ctx, tenantID, u.ID, u.Email); verr != nil {
 			slog.Warn("registration verification delivery failed", "user", u.ID, "error", verr)
 		}
@@ -286,10 +248,6 @@ func (r *Router) verifyEmail(c *gin.Context) {
 	}
 	if strings.TrimSpace(in.Token) == "" {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "token is required", nil))
-		return
-	}
-	if r.recovery == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "account recovery is not configured", nil))
 		return
 	}
 	if err := r.recovery.VerifyEmail(ctx, in.Token); err != nil {
@@ -314,11 +272,9 @@ func (r *Router) resendEmailVerification(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
 		return
 	}
-	if r.recovery != nil {
-		if err := r.recovery.ResendVerification(ctx, in.Identifier); err != nil {
-			response.Fail(w, err)
-			return
-		}
+	if err := r.recovery.ResendVerification(ctx, in.Identifier); err != nil {
+		response.Fail(w, err)
+		return
 	}
 	response.OK(w, map[string]string{"message": "如果账号存在且邮箱未验证，验证链接已发送"})
 }
@@ -343,16 +299,14 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
 		return
 	}
-	if r.recovery != nil {
-		if err := r.recovery.RequestReset(ctx, accountrecovery.ResetRequest{
-			Identifier: in.Identifier,
-			Captcha: captcha.Input{
-				ID: in.CaptchaID, Text: in.CaptchaText, X: in.CaptchaX, Y: in.CaptchaY,
-			},
-		}); err != nil {
-			response.Fail(w, err)
-			return
-		}
+	if err := r.recovery.RequestReset(ctx, accountrecovery.ResetRequest{
+		Identifier: in.Identifier,
+		Captcha: captcha.Input{
+			ID: in.CaptchaID, Text: in.CaptchaText, X: in.CaptchaX, Y: in.CaptchaY,
+		},
+	}); err != nil {
+		response.Fail(w, err)
+		return
 	}
 	response.OK(w, map[string]string{"message": "如果账号存在，重置链接已发送"})
 }
@@ -367,10 +321,6 @@ func (r *Router) resetPassword(c *gin.Context) {
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
-		return
-	}
-	if r.recovery == nil {
-		response.Fail(w, response.NewAPIError(response.CodeInternal, "password reset is not configured", nil))
 		return
 	}
 	if err := r.recovery.Reset(ctx, in.Token, in.Password); err != nil {

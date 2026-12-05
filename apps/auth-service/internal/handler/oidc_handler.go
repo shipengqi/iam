@@ -10,11 +10,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
-	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -52,11 +50,10 @@ type OIDCRouter struct {
 	clients        ClientReader
 	auth           *usecase.AuthUsecase
 	issuer         string
-	sessions       sso.Store // 可选：未注入时 authorize 退化为账密直接认证
+	sessions       sso.Store                      // 会话存储：SSO 会话与静默认证的唯一来源
 	admission      tenantadmission.TenantAdmission
-	revocations    oidc.RevocationStore           // 可选：注入后支持 token 即时撤销
 	revocation     platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
-	subject        *SubjectResolver               // 认证域统一主体解析；由 SetSSO 注入
+	subject        *SubjectResolver               // 认证域统一主体解析
 	sessionIss     *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
 	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
 	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
@@ -66,22 +63,12 @@ type OIDCRouter struct {
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 	identity       *identity.Resolver
-	recovery       *accountrecovery.Service
+	recovery       RecoveryService
 }
 
-// SetAuditor 注入持久审计写入口。
-func (r *OIDCRouter) SetAuditor(a *notify.Auditor) { r.auditor = a }
-
-// SetSecureCookiePolicy 只供独立测试的 OIDC 路由设置其自建 Surface 的策略；
-// 生产装配不调用它（Build 在唯一 Surface 上设置一次）。
-func (r *OIDCRouter) SetSecureCookiePolicy(fn func(*http.Request) bool) {
-	if r.surface != nil {
-		r.surface.SetSecureCookiePolicy(fn)
-	}
-}
-
-// OIDCRouterDeps is the production interface of the OIDC module. All seams
-// that used to be mutated after construction are listed here.
+// OIDCRouterDeps is the complete interface of the OIDC module. Every seam the
+// endpoints read is supplied in one literal; there is no post-construction
+// injection and no "unconfigured" downgrade path.
 type OIDCRouterDeps struct {
 	// Surface 是装配层构造的唯一 HTTP surface；OIDC 模块只把端点声明挂到它上面。
 	Surface        *httpsurface.Surface
@@ -95,18 +82,20 @@ type OIDCRouterDeps struct {
 	Auditor        *notify.Auditor
 	Sessions       sso.Store
 	SessionIss     *sessionissue.Issuer
-	Revocations    oidc.RevocationStore
 	Revocation     platformcred.SubjectRevocation
 	SessionClients sso.ClientIndex
 	Backchannel    LogoutNotifier
 	Introspector   Introspector
 	States         identity.StateReader
-	Recovery       *accountrecovery.Service
+	Recovery       RecoveryService
 }
 
-// NewOIDCRouterWithDeps constructs the whole module in one call.
-func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
-	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil || deps.Introspector == nil || deps.Surface == nil || deps.Recovery == nil {
+// NewOIDCRouter constructs the whole module in one call.
+func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
+	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil ||
+		deps.Introspector == nil || deps.Surface == nil || deps.Recovery == nil ||
+		deps.Auditor == nil || deps.States == nil || deps.SessionClients == nil ||
+		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
@@ -117,7 +106,7 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 		admission: tenantadmission.MustAdmission(deps.Admission),
 		limiter:   deps.Limiter, auditor: deps.Auditor,
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
-		revocations: deps.Revocations, revocation: deps.Revocation,
+		revocation: deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, recovery: deps.Recovery,
 	}
@@ -132,92 +121,28 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 		panic("handler: session management module: " + err.Error())
 	}
 	r.sessionMgmt = mgmt
-	if deps.Flow != nil {
-		deps.Flow.SetClientReader(deps.Clients)
-	}
+	r.logoutModule = newLogout(
+		deps.Revocation,
+		func(ctx context.Context, scope platformcred.Scope, fallback *oidc.Client) {
+			r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, fallback)
+		},
+		func(w http.ResponseWriter, req *http.Request) {
+			sessionissue.Clear(w, r.surface.CookieSecure(req))
+		},
+		func(req *http.Request) string {
+			cookie, err := req.Cookie(sessionissue.CookieName)
+			if err != nil {
+				return ""
+			}
+			return cookie.Value
+		},
+	)
 	r.routesOn(deps.Surface)
 	return r
 }
 
-// NewOIDCRouter 为独立测试构造 OIDC 模块，自建一个 Surface。生产装配走
-// NewOIDCRouterWithDeps：Surface 由 Build 唯一构造后注入。
-func NewOIDCRouter(flow *oidc.Flow, keys *oidc.KeyManager, clients ClientReader,
-	auth *usecase.AuthUsecase, issuer string, admission tenantadmission.TenantAdmission,
-	limiter *ratelimit.Limiter) *OIDCRouter {
-	if limiter == nil {
-		panic("handler: OIDC rate limiter is required")
-	}
-	r := &OIDCRouter{
-		surface: httpsurface.New(httpsurface.Deps{Admission: admission}),
-		flow:    flow, keys: keys, clients: clients, auth: auth, issuer: issuer,
-		admission: tenantadmission.MustAdmission(admission), limiter: limiter,
-		subject: NewSubjectResolver(nil, keys),
-	}
-	r.identity = identity.New(identity.Deps{
-		Verifier: userinfoVerifier{keys: keys}, Admission: admission,
-	})
-	if flow != nil {
-		flow.SetClientReader(clients)
-	}
-	r.routes()
-	return r
-}
-
-// SetSSO 启用 SSO Session 支持（会话创建、静默认证、单点登出）。
-// issuer 是签发会话与 Cookie 的唯一入口；生产必须传入 sessionissue.New 的实例。
-// 租户策略（含 SSO 开关）由授权器内部经同一条准入 seam 读取，本路由不再持有配置源。
-func (r *OIDCRouter) SetSSO(sessions sso.Store, issuer *sessionissue.Issuer) {
-	r.sessions = sessions
-	r.sessionIss = issuer
-	r.subject = NewSubjectResolver(sessions, r.keys)
-}
-
-// SetRevocations 启用 access token 即时撤销（登出 / OAuth2 revoke 端点）。
-func (r *OIDCRouter) SetRevocations(store oidc.RevocationStore) { r.revocations = store }
-
-// SetRevocation 注入 C3 作废深模块；生产装配必须显式调用。
-func (r *OIDCRouter) SetRevocation(svc platformcred.SubjectRevocation) { r.revocation = svc }
-
-// SetSessionClients 注入会话→RP 绑定索引，通知只发给本次会话实际使用过的客户端。
-func (r *OIDCRouter) SetSessionClients(index sso.ClientIndex) { r.sessionClients = index }
-
-// SetBackchannel 注入 E2 Back-Channel 通知器；未注入时只做本地权威撤销。
-func (r *OIDCRouter) SetBackchannel(notifier LogoutNotifier) { r.logoutNotifier = notifier }
-
-// subjectRevocation 返回本路由使用的作废 seam。生产由 SetRevocation 注入；
-// 仅配置 RevocationStore 时用同一对 port 构造平台 module，避免调用点手写顺序。
-func (r *OIDCRouter) subjectRevocation() platformcred.SubjectRevocation {
-	if r.revocation != nil {
-		return r.revocation
-	}
-	if r.revocations != nil {
-		return platformcred.New(authcred.NewRedisSink(r.revocations, r.sessions), nil, oidc.DefaultRevocationTTL)
-	}
-	return nil
-}
-
-// logout 返回统一的登出模块；撤销 seam 与 HTTP 副作用由本路由提供。
-func (r *OIDCRouter) logout() *logout {
-	if r.logoutModule == nil {
-		r.logoutModule = newLogout(
-			r.subjectRevocation(),
-			func(ctx context.Context, scope platformcred.Scope, fallback *oidc.Client) {
-				r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, fallback)
-			},
-			func(w http.ResponseWriter, req *http.Request) {
-				sessionissue.Clear(w, r.surface.CookieSecure(req))
-			},
-			func(req *http.Request) string {
-				cookie, err := req.Cookie(sessionissue.CookieName)
-				if err != nil {
-					return ""
-				}
-				return cookie.Value
-			},
-		)
-	}
-	return r.logoutModule
-}
+// logout 返回构造期完成的登出模块；撤销 seam 与 HTTP 副作用由本路由提供。
+func (r *OIDCRouter) logout() *logout { return r.logoutModule }
 
 // notifySessionLogout 只会通知已登记且本次会话确实使用过的 RP。
 // 签名/排队失败被记录为可观察故障，不回滚已完成的本地撤销，也不返回 200 冒充成功。
@@ -228,13 +153,11 @@ func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	ids := []string{}
-	if r.sessionClients != nil {
-		bound, err := r.sessionClients.ClientsForSession(ctx, tenantID, sessionID)
-		if err != nil {
-			slog.Warn("back-channel: session client lookup failed", "error", err, "tenant", tenantID)
-		}
-		ids = append(ids, bound...)
+	bound, err := r.sessionClients.ClientsForSession(ctx, tenantID, sessionID)
+	if err != nil {
+		slog.Warn("back-channel: session client lookup failed", "error", err, "tenant", tenantID)
 	}
+	ids = append(ids, bound...)
 	if fallback != nil {
 		ids = append(ids, fallback.ClientID)
 	}
@@ -330,11 +253,6 @@ func (r *OIDCRouter) ssoConfig(ctx context.Context, tenantID string) (domain.Aut
 // 本函数只负责校验凭据与写响应，因此五条登录入口不可能在策略上分叉。
 func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.sessionIss == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
-			"SSO session issuance is not configured", nil))
-		return
-	}
 	ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 	if err != nil {
 		response.Fail(w, err) // 400 缺租户 / 403 关闭 SSO 或跨区 / 503 无法确认，均不可降级
@@ -408,10 +326,6 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 // 请求体/header 中的 user_id 一律不接受；currentID 来自同一会话。
 func (r *OIDCRouter) sessionsList(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.sessionMgmt == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session management not configured", nil))
-		return
-	}
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
@@ -428,10 +342,6 @@ func (r *OIDCRouter) sessionsList(c *gin.Context) {
 // sessionRevoke 撤销一个指定设备：目标必须属于当前可信主体，不能撤销他人会话。
 func (r *OIDCRouter) sessionRevoke(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.sessionMgmt == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session management not configured", nil))
-		return
-	}
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
@@ -456,10 +366,6 @@ func (r *OIDCRouter) sessionRevoke(c *gin.Context) {
 // sessionsRevokeOthers 撤销当前设备之外的所有会话；当前会话由可信 Cookie 决定。
 func (r *OIDCRouter) sessionsRevokeOthers(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	if r.sessionMgmt == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session management not configured", nil))
-		return
-	}
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
@@ -612,7 +518,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		redirectError(err)
 		return
 	}
-	if r.sessions != nil && policy.SSOEnabled {
+	if policy.SSOEnabled {
 		if cookie, err := req.Cookie(sessionissue.CookieName); err == nil && cookie.Value != "" {
 			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
 			switch {
@@ -681,7 +587,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		redirectError(err)
 		return
 	}
-	if sessionID != "" && r.sessionClients != nil {
+	if sessionID != "" {
 		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), tenantID, sessionID, clientID); err != nil {
 			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", tenantID)
 		}
@@ -720,11 +626,6 @@ func (r *OIDCRouter) takeTransaction(ctx context.Context, token string, req oidc
 // decideSubject 按当前策略判定已复用主体的认证是否仍满足要求。
 // 账号级要求来自权威账号状态；读不到时 503，不沿用旧的较弱策略（C39）。
 func (r *OIDCRouter) decideSubject(ctx context.Context, subject authn.Context) (authn.Decision, error) {
-	if r.auth == nil {
-		// 协议级装配（未接认证用例，仅存在于协议测试）：本路由无法认证任何人，
-		// 只做协议校验；生产装配必然注入认证用例，因此不存在真实旁路。
-		return authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceSingle}, nil
-	}
 	user, err := r.auth.UserOrNil(ctx, subject.UserID)
 	if err != nil {
 		return authn.Decision{}, err
@@ -861,13 +762,8 @@ func (r *OIDCRouter) revokeToken(c *gin.Context) {
 		response.OK(w, map[string]any{"revoked": false})
 		return
 	}
-	rev := r.subjectRevocation()
-	if rev == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil))
-		return
-	}
 	// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
-	if err := rev.Revoke(req.Context(), platformcred.Scope{
+	if err := r.revocation.Revoke(req.Context(), platformcred.Scope{
 		TenantID: claims.TenantID, UserID: claims.Subject,
 		JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
 	}); err != nil {
@@ -923,52 +819,48 @@ type CombinedRouter struct {
 	federation *FederationRouter
 }
 
-// NewCombinedRouter 把全部端点模块挂到调用方传入的唯一 Surface 上。
-// 生产在 Build 里只构造一个 Surface；组合层不再从某个 router 借用 Deps 另建
-// surface，所有端点因此共享同一份租户准入与 Cookie 策略。
-func NewCombinedRouter(surface *httpsurface.Surface, auth *Router, oidcRouter *OIDCRouter,
-	captchaRouter ...*CaptchaRouter) *CombinedRouter {
-	if surface == nil {
+// CombinedRouterDeps is the complete endpoint graph. WebAuthn and Federation
+// are configuration-driven optional modules; every other endpoint is required.
+type CombinedRouterDeps struct {
+	Surface    *httpsurface.Surface
+	Auth       *Router
+	OIDC       *OIDCRouter
+	Captcha    *CaptchaRouter
+	Public     *PublicRouter
+	WebAuthn   *WebAuthnRouter
+	Federation *FederationRouter
+}
+
+// NewCombinedRouter mounts every endpoint module on one route table. No module
+// is attached after construction, so there is no partial HTTP surface.
+func NewCombinedRouter(deps CombinedRouterDeps) *CombinedRouter {
+	if deps.Surface == nil {
 		panic("handler: HTTP surface is required")
 	}
-	c := &CombinedRouter{surface: surface, auth: auth, oidc: oidcRouter}
-	if len(captchaRouter) > 0 {
-		c.captcha = captchaRouter[0]
+	c := &CombinedRouter{
+		surface: deps.Surface, auth: deps.Auth, oidc: deps.OIDC,
+		captcha: deps.Captcha, public: deps.Public,
+		webauthn: deps.WebAuthn, federation: deps.Federation,
 	}
-	if auth != nil {
-		auth.Mount(c.surface)
+	if c.auth != nil {
+		c.auth.Mount(c.surface)
 	}
-	if oidcRouter != nil {
-		oidcRouter.Mount(c.surface)
+	if c.oidc != nil {
+		c.oidc.Mount(c.surface)
 	}
 	if c.captcha != nil {
 		c.captcha.Mount(c.surface)
 	}
+	if c.public != nil {
+		c.public.Mount(c.surface)
+	}
+	if c.webauthn != nil {
+		c.webauthn.Mount(c.surface)
+	}
+	if c.federation != nil {
+		c.federation.Mount(c.surface)
+	}
 	return c
-}
-
-// SetPublic 挂载托管页面所需的公开只读端点。
-func (c *CombinedRouter) SetPublic(public *PublicRouter) {
-	c.public = public
-	if public != nil {
-		public.Mount(c.surface)
-	}
-}
-
-// SetWebAuthn 挂载 Passkey 注册/认证端点（未配置时这些路径返回 404）。
-func (c *CombinedRouter) SetWebAuthn(router *WebAuthnRouter) {
-	c.webauthn = router
-	if router != nil {
-		router.Mount(c.surface)
-	}
-}
-
-// SetFederation 挂载外部 IdP 联邦端点（未配置时这些路径返回 404）。
-func (c *CombinedRouter) SetFederation(router *FederationRouter) {
-	c.federation = router
-	if router != nil {
-		router.Mount(c.surface)
-	}
 }
 
 func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {

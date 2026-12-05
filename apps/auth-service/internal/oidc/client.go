@@ -131,17 +131,17 @@ type clientAuthentication struct{ TenantID, ClientID, Method, Secret string }
 func WithClientAuthentication(ctx context.Context, tenant, client, method, secret string) context.Context {
 	return context.WithValue(ctx, authenticatedClientKey{}, clientAuthentication{tenant, client, method, secret})
 }
-func (f *Flow) SetClientReader(reader ClientReader) {
-	if reader == nil {
-		panic("oidc: client policy reader required")
-	}
-	f.clients = reader
-}
-
 type authorizationKey struct{}
 
 func withAuthorization(ctx context.Context, req AuthRequest) context.Context {
 	return context.WithValue(ctx, authorizationKey{}, req)
+}
+
+// WithAuthRequest 把原始授权事实绑定到 ctx。RefreshStore 适配器在记录 refresh
+// token 时必须保留这份绑定，Flow.Refresh 后续会重新校验；它不是身份凭据，
+// 也不替代客户端认证。
+func WithAuthRequest(ctx context.Context, req AuthRequest) context.Context {
+	return withAuthorization(ctx, req)
 }
 func authorizationFromContext(ctx context.Context) AuthRequest {
 	req, _ := ctx.Value(authorizationKey{}).(AuthRequest)
@@ -191,9 +191,6 @@ func (f *Flow) TokenTenant(ctx context.Context, grant, credential string) (strin
 	return req.TenantID, err
 }
 func (f *Flow) client(ctx context.Context, tenant, client, grant, scope, resource string, authenticate bool) (*Client, error) {
-	if f.clients == nil {
-		return nil, errors.New("oidc: client policy reader is not configured")
-	}
 	c, err := f.clients.GetByClientID(ctx, tenant, client)
 	if err != nil {
 		return nil, err

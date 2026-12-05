@@ -48,9 +48,6 @@ func decoyUserID(tenantID, identifier string) string {
 // throttleRequest 对 identifier 和租户独立计数。任一存储故障都 fail-closed，
 // 且错误与账号是否存在无关，公开响应不会泄露账号状态。
 func (s *Service) throttleRequest(ctx context.Context, tenantID, identifier string) error {
-	if s.throttle == nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "rate limiter not configured", nil)
-	}
 	for _, check := range []struct{ scope, identity string }{
 		{ScopeIdentifier, identifier},
 		{ScopeTenant, tenantID},

@@ -49,9 +49,8 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 	if err := keys.ImportKeys([]KeyRecord{key}); err != nil {
 		t.Fatal(err)
 	}
-	refresh := NewVersionedRefreshStore(one, nil, gate)
-	flow := NewFlow(codes, refresh, keys, tenantadmission.NewStubAdmission())
-	flow.SetClientReader(clients)
+	refresh := NewVersionedRefreshStore(one, nil, gate, NewRedisCommitBackend(rdb))
+	flow := NewFlow(codes, refresh, keys, tenantadmission.NewStubAdmission(), clients)
 	ctx = WithClientAuthentication(ctx, tid, "b1-client", "none", "")
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), checker)
 	cleanup := []string{}

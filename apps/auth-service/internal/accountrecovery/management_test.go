@@ -18,7 +18,7 @@ func TestManagementVerificationQueuesEmailAndAuditsActor(t *testing.T) {
 	users.add(&domain.User{ID: "u1", TenantID: "t1", Email: "alice@example.com", Status: "active"})
 	svc, _, _, _ := newTestService(users)
 	queue := &notify.NoopQueue{}
-	svc.SetDelivery(queue, notify.NewAuditor(queue))
+	svc.publisher, svc.auditor = queue, notify.NewAuditor(queue)
 	ctx := domain.WithTenant(context.Background(), "t1")
 	if err := svc.SendVerification(ctx, "u1", "admin1"); err != nil {
 		t.Fatal(err)

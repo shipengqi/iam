@@ -1,7 +1,6 @@
 package oidc_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestSignAndVerifyCustomClaims(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := newSigningKeys(t, nil)
 	token, err := km.Sign(oidc.TokenClaims{
 		Subject: "u1", Audience: "app1", TenantID: "t_1",
@@ -34,13 +33,13 @@ func TestSignAndVerifyCustomClaims(t *testing.T) {
 // TestFlowInjectsTenantCustomClaims 证明自定义声明来自同一条准入 seam：
 // ClaimsProvider 第二读取入口已移除。
 func TestFlowInjectsTenantCustomClaims(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := newSigningKeys(t, nil)
 	stub := tenantadmission.NewStubAdmission()
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.CustomClaims = map[string]string{"department": "sales"}
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "cn-north-1", 4))
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub, flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -72,10 +71,10 @@ func TestFlowInjectsTenantCustomClaims(t *testing.T) {
 
 // TestFlowDeniesCrossRegionBeforeSigning 证明跨区租户既拿不到授权码，也拿不到任何 token。
 func TestFlowDeniesCrossRegionBeforeSigning(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := newSigningKeys(t, nil)
 	stub := tenantadmission.NewStubAdmission()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, stub, flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := oidc.AuthRequest{Scope: "openid profile",
@@ -113,7 +112,7 @@ func TestFlowDeniesCrossRegionBeforeSigning(t *testing.T) {
 
 // TestFlowRefreshDeniedByAdmission 刷新路径同样不可绕过准入。
 func TestFlowRefreshDeniedByAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t_1", "app1")
 	km := newSigningKeys(t, nil)
 	refresh := oidc.NewMemoryRefreshStore()
 	if err := refresh.Save(ctx, "old-token", "u1", "t_1", "app1", "", 1, time.Now().Unix(), time.Hour); err != nil {
@@ -121,7 +120,7 @@ func TestFlowRefreshDeniedByAdmission(t *testing.T) {
 	}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km, stub)
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km, stub, flowTestClients{})
 
 	tokens, err := flow.Refresh(ctx, "old-token")
 	api, ok := err.(*response.APIError)

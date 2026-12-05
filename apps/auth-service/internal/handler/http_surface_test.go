@@ -15,14 +15,18 @@ import (
 // 已声明的路径不会因为前缀清单漏改而静默 404；未装配的 adapter 路径仍是 404。
 func TestCombinedRouterRouteTable(t *testing.T) {
 	oidcRouter, _, _ := newOIDCRouter()
-	combined := handler.NewCombinedRouter(
-		httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()}),
-		newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
-	combined.SetPublic(handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
-		tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")}))
+	surface := httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()})
 	wa, _, _ := newWebAuthnTestRouter(t)
-	combined.SetWebAuthn(wa)
-	combined.SetFederation(handler.NewFederationRouter(nil))
+	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: surface,
+		Auth:    newTestRouter(newMemStore()),
+		OIDC:    oidcRouter,
+		Captcha: newCaptchaRouter("image"),
+		Public: handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
+			tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")}),
+		WebAuthn:   wa,
+		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface}),
+	})
 
 	cases := []struct {
 		name   string
@@ -58,9 +62,12 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 
 func TestCombinedRouterNilAdaptersReturn404(t *testing.T) {
 	oidcRouter, _, _ := newOIDCRouter()
-	combined := handler.NewCombinedRouter(
-		httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()}),
-		newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
+	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()}),
+		Auth:    newTestRouter(newMemStore()),
+		OIDC:    oidcRouter,
+		Captcha: newCaptchaRouter("image"),
+	})
 	for _, path := range []string{
 		"/api/v1/webauthn/credentials",
 		"/api/v1/federation/providers",

@@ -18,7 +18,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -79,11 +78,11 @@ func TestC3RealDependencies(t *testing.T) {
 	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), admission)
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), state)
-	issuer, err := sessionissue.New(admission, sessions)
+	issuer, err := sessionissue.NewWithTransactions(admission, sessions,
+		authtxn.New(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer.SetTransactions(authtxn.New(onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)))
 
 	clients := handler.NewGormClientReader(database)
 	revocations := oidc.NewRedisRevocationStore(rdb)
@@ -94,16 +93,14 @@ func TestC3RealDependencies(t *testing.T) {
 	}
 	credRevocation := platformcred.New(authcred.NewRedisSink(revocations, sessions, state), nil, oidc.DefaultRevocationTTL)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
-	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, gate)
-	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
-	flow := oidc.NewFlow(oidc.NewRedisCodeStore(rdb), refreshStore, keys, admission)
-	flow.SetClientReader(clients)
+	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, gate, oidc.NewRedisCommitBackend(rdb))
+	flow := oidc.NewFlow(oidc.NewRedisCodeStore(rdb), refreshStore, keys, admission, clients)
 
-	router := handler.NewOIDCRouter(flow, keys, clients, uc, "https://auth.example.com",
-		admission, ratelimit.NewNoop())
-	router.SetRevocations(revocations)
-	router.SetRevocation(credRevocation)
-	router.SetSSO(sessions, issuer)
+	router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: keys, Clients: clients, Auth: uc,
+		Issuer: "https://auth.example.com", Admission: admission,
+		Sessions: sessions, SessionIss: issuer, Revocation: credRevocation,
+	})
 
 	type device struct {
 		sessionID   string

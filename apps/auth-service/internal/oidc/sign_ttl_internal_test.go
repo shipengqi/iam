@@ -16,7 +16,7 @@ func TestSignTokensUsesIndependentIDTTL(t *testing.T) {
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
-	flow := NewFlow(NewMemoryCodeStore(), NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission())
+	flow := NewFlow(NewMemoryCodeStore(), NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 	flow.accessTTL = 10 * time.Minute
 	flow.idTTL = 2 * time.Hour
 

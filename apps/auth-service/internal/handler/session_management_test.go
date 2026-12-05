@@ -9,15 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
-	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
-	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -42,19 +38,16 @@ func newSessionManagementRouter(t *testing.T) (http.Handler, *sso.MemoryStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovery := accountrecovery.NewService(users, users, accountrecovery.NewMemoryStore(),
-		ratelimit.NewNoop(), captcha.NewGate(captcha.NewMemoryStore()), &mail.NoopMailer{},
-		adm, platformcred.New(platformcred.NewMemorySink(), nil, time.Hour), "http://localhost:5173")
+	recovery := testsupport.NewRecovery(users, adm, platformcred.New(platformcred.NewMemorySink(), nil, time.Hour), &mail.NoopMailer{})
 	// 用与生产同构的 RedisSink：sid 撤销标记 + 会话删除两个步骤都真实执行，
 	// 避免 MemorySink 的 DeleteSession no-op 让已撤销会话仍留在列表里。
 	revocations := oidc.NewMemoryRevocationStore()
 	credRevocation := platformcred.New(
 		authcred.NewRedisSink(revocations, sessions), nil, time.Hour)
-	return handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
+	return testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: uc,
-		Admission: adm, Limiter: ratelimit.NewNoop(), Sessions: sessions, SessionIss: issuer,
-		Revocation:   credRevocation,
-		Introspector: grpcserver.NewServer(nil, nil, nil, adm), Recovery: recovery,
+		Admission: adm, Sessions: sessions, SessionIss: issuer,
+		Revocation: credRevocation, Introspector: testsupport.DenyIntrospector{}, Recovery: recovery,
 	}), sessions
 }
 

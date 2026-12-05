@@ -59,9 +59,10 @@ func newFederationTestRouter(t *testing.T) http.Handler {
 		federation.NewMemoryStateStore(), fakeFederationResolver{}, sessionissue.NewStub(sso.NewMemoryStore()),
 		"http://localhost:18080", samlProvider,
 	)
-	router := handler.NewFederationRouter(service)
-	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{}), nil, nil)
-	combined.SetFederation(router)
+	router := handler.NewFederationRouter(handler.FederationRouterDeps{Surface: httpsurface.New(httpsurface.Deps{}), Service: service, Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(), nil)})
+	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{}), Federation: router,
+	})
 	return combined
 }
 
@@ -152,8 +153,13 @@ func newFederationRouterWithProviders(t *testing.T, providers federation.Provide
 		providers, federation.NewMemoryStateStore(), fakeFederationResolver{},
 		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
 	)
-	combined := handler.NewCombinedRouter(httpsurface.New(httpsurface.Deps{}), nil, nil)
-	combined.SetFederation(handler.NewFederationRouter(service))
+	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{}),
+		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{
+			Surface: httpsurface.New(httpsurface.Deps{}), Service: service,
+			Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(), nil),
+		}),
+	})
 	return combined
 }
 

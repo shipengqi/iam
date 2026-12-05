@@ -44,7 +44,7 @@ func TestABACPolicyEndpointsAndEventPublication(t *testing.T) {
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
 	// 管理端点由 superadmin 操作；策略判定直接调用 Enforcer 验证。
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
-	deps.ABACSvc = service.NewABACService(repo)
+	deps.ABACSvc = service.NewABACService(repo, nil)
 	deps.ABACChecker = engine
 	deps.Before = []gin.HandlerFunc{func(c *gin.Context) {
 		ctx := domain.WithTenant(domain.WithUser(c.Request.Context(), "u1"), "t_abac")

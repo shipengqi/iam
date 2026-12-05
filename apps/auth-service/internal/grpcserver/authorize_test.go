@@ -71,8 +71,7 @@ func newAuthorizeClient(t *testing.T, verifier grpcserver.TokenVerifier, states 
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	server := grpcserver.NewServer(verifier, nil, states, admittedStub(7))
-	server.SetPolicyChecker(checker)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: checker})
 	authpb.RegisterAuthServiceServer(srv, server)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
@@ -200,34 +199,15 @@ func TestAuthorizeSuperadminStillRequiresTokenTenantMatch(t *testing.T) {
 	}
 }
 
-// TestAuthorizeNoSnapshotFailsClosed 引导期的诚实语义：策略快照未装配时
-// 任何请求（含自称 superadmin 的 token 角色）都 fail-closed——角色的真相源
-// 是策略快照/DB，不存在"无快照凭空放行"。引导由 seed 写入角色+绑定承担。
+// TestAuthorizeNoSnapshotFailsClosed 策略快照是构造必需依赖：没有快照时
+// 不存在可放行的请求（包括自称 superadmin 的 token 角色），装配期直接失败。
 func TestAuthorizeNoSnapshotFailsClosed(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Roles: []string{"superadmin"}, // token 里的旧角色不可信
-	}}
-	listener := bufconn.Listen(1024 * 1024)
-	srv := grpc.NewServer()
-	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, nil,
-		&fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7)))
-	go func() { _ = srv.Serve(listener) }()
-	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
-	conn, err := grpc.NewClient("passthrough:///bufconn",
-		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	resp, err := authpb.NewAuthServiceClient(conn).Authorize(context.Background(), authorizeReq())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
-		t.Fatalf("no snapshot must fail closed, got %+v", resp)
-	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("authoritative module accepted a missing policy checker")
+		}
+	}()
+	_ = grpcserver.NewServer(grpcserver.ServerDeps{})
 }
 
 // TestAuthorizeRolesErrorFailClosed 角色查询失败返回 503，不降级为空角色放行。
@@ -318,32 +298,6 @@ func TestAuthorizeDenyIsNotError(t *testing.T) {
 	}
 }
 
-// TestAuthorizeWithoutPolicyChecker 未注入策略快照时 fail-closed。
-func TestAuthorizeWithoutPolicyChecker(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
-	listener := bufconn.Listen(1024 * 1024)
-	srv := grpc.NewServer()
-	authpb.RegisterAuthServiceServer(srv, grpcserver.NewServer(verifier, nil,
-		&fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7)))
-	go func() { _ = srv.Serve(listener) }()
-	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
-	conn, err := grpc.NewClient("passthrough:///bufconn",
-		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	resp, err := authpb.NewAuthServiceClient(conn).Authorize(context.Background(), authorizeReq())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeStateUnavailable {
-		t.Fatalf("response = %+v", resp)
-	}
-}
-
 // TestAuthorizeRejectsConflictingTenantContext 调用上下文已有其他租户时，
 // 声明的 token 租户不能覆盖它；这与 Snapshot/GormSource 的隔离防线一致。
 func TestAuthorizeRejectsConflictingTenantContext(t *testing.T) {
@@ -351,8 +305,7 @@ func TestAuthorizeRejectsConflictingTenantContext(t *testing.T) {
 	checker := &fakePolicyChecker{allow: true, roles: []string{"viewer"}}
 	// context value 不经 gRPC wire 传输，直接调用服务端方法模拟同进程内
 	// 上层已绑定其他租户的可信调用路径。
-	server := grpcserver.NewServer(verifier, nil, &fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7))
-	server.SetPolicyChecker(checker)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: &fakeStates{active: map[string]bool{"u1": true}}, Admission: admittedStub(7), Policies: checker})
 
 	ctx := domain.WithTenant(context.Background(), "t2")
 	resp, err := server.Authorize(ctx, authorizeReq())
@@ -385,9 +338,7 @@ func TestAuthorizeCrossTenantPlatformTarget(t *testing.T) {
 	states := &fakeStates{active: map[string]bool{"p1": true}}
 	checker := &fakePolicyChecker{allow: true}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
-	server := grpcserver.NewServer(verifier, nil, states, admittedStub(7))
-	server.SetPolicyChecker(checker)
-	server.SetPlatformChecker(platform)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: checker, Platform: platform})
 
 	req := authorizeReq()
 	req.TenantId = "tid"
@@ -422,9 +373,7 @@ func TestAuthorizeBindFailureNeverEntersCrossTenantPath(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid"}}
 	states := &fakeStates{active: map[string]bool{"p1": true}}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
-	server := grpcserver.NewServer(verifier, nil, states, admittedStub(7))
-	server.SetPolicyChecker(&fakePolicyChecker{allow: true})
-	server.SetPlatformChecker(platform)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: &fakePolicyChecker{allow: true}, Platform: platform})
 
 	ctx := domain.WithTenant(context.Background(), "already-bound")
 	req := authorizeReq()
@@ -447,9 +396,7 @@ func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
 	checker := &fakePolicyChecker{allow: true}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: false}}
-	server := grpcserver.NewServer(verifier, nil, &fakeStates{active: map[string]bool{"u1": true}}, admittedStub(7))
-	server.SetPolicyChecker(checker)
-	server.SetPlatformChecker(platform)
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: &fakeStates{active: map[string]bool{"u1": true}}, Admission: admittedStub(7), Policies: checker, Platform: platform})
 
 	req := authorizeReq()
 	req.TenantId = "other"

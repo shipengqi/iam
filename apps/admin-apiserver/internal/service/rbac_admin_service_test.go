@@ -75,8 +75,7 @@ func bindingFixture(t *testing.T) (*service.RBACAdminService, *stubRBACRepo, *re
 	rbac := newStubRBACRepo()
 	users := repository.NewMemoryUserRepository()
 	orgs := repository.NewMemoryOrgRepository()
-	svc := service.NewRBACAdminService(rbac)
-	svc.SetEntityLookup(users, orgs)
+	svc := service.NewRBACAdminService(rbac, users, orgs)
 
 	// 当前租户 t_1：user u1 / role r1 / org o1。
 	ctx := context.Background()

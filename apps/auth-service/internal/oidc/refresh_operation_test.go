@@ -164,7 +164,7 @@ func TestRefreshOperationUnknownCommitOutcomeRecoversResult(t *testing.T) {
 		commitWriteFirst:   true,
 		commitErr:          errors.New("commit result unknown"),
 	}
-	store.SetCommitBackend(state)
+	store.commit = state
 	calls := 0
 	responseValue, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if err != nil {

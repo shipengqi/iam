@@ -16,13 +16,23 @@ import (
 )
 
 // OrgService 处理组织树业务逻辑。
-type OrgService struct {
-	repo repository.OrgRepository
-	unit *uow.Store
+// UnitOfWork 是组织写的审计事务 seam；生产由 uow.Store 满足，
+// 纯内存测试由同包的 adapter 满足。两种调用方跨同一个接口。
+type UnitOfWork interface {
+	Execute(ctx context.Context, req uow.Request,
+		fn func(context.Context) (json.RawMessage, error)) (uow.Result, error)
 }
 
-func NewOrgService(repo repository.OrgRepository) *OrgService {
-	return &OrgService{repo: repo}
+type OrgService struct {
+	repo repository.OrgRepository
+	unit UnitOfWork
+}
+
+func NewOrgService(repo repository.OrgRepository, unit UnitOfWork) *OrgService {
+	if unit == nil {
+		panic("service: organization unit of work is required")
+	}
+	return &OrgService{repo: repo, unit: unit}
 }
 
 // Create 创建组织。ParentID 为空表示创建根组织。
@@ -238,14 +248,7 @@ type OrgCreateInput struct {
 	SortOrder int    `json:"sort_order,omitempty"`
 }
 
-// SetUnitOfWork is wired by the production constructor; the in-memory adapter
-// remains useful for pure validation tests.
-func (s *OrgService) SetUnitOfWork(unit *uow.Store) { s.unit = unit }
-
 func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.Org, error) {
-	if s.unit == nil {
-		return s.create(ctx, input)
-	}
 	fingerprint, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -271,9 +274,6 @@ func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.
 }
 
 func (s *OrgService) Move(ctx context.Context, id, newParentID string) (*domain.Org, error) {
-	if s.unit == nil {
-		return s.move(ctx, id, newParentID)
-	}
 	input, err := json.Marshal([]string{id, newParentID})
 	if err != nil {
 		return nil, err

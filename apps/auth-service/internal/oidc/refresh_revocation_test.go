@@ -52,7 +52,7 @@ func newRefreshStoreForTest(readSide revocationReaderForTest, writeSide platform
 // 管理面停用/改密写入 C3 user marker 后，未被重放、未过期的旧 refresh token
 // 也必须无法轮换出新 token（此前本地第二状态与 C3 互不相通而放行）。
 func TestC3RevocationMustBlockUnusedRefreshToken(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t1", "app1")
 	readSide := oidc.NewMemoryRevocationStore()
 	writeSide := platformcred.New(sinkForTest{store: readSide}, nil, time.Hour)
 	refresh := newRefreshStoreForTest(readSide, writeSide)
@@ -74,7 +74,7 @@ func TestC3RevocationMustBlockUnusedRefreshToken(t *testing.T) {
 
 // TestScopedRevokeDoesNotAffectOtherSession：会话范围不得扩大为账号范围。
 func TestScopedRevokeDoesNotAffectOtherSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t1", "app1")
 	readSide := oidc.NewMemoryRevocationStore()
 	writeSide := platformcred.New(sinkForTest{store: readSide}, nil, time.Hour)
 	refresh := newRefreshStoreForTest(readSide, writeSide)
@@ -105,7 +105,7 @@ func (errRevocationReader) IsRevoked(context.Context, oidc.TokenClaims) (bool, e
 }
 
 func TestRefreshRevocationReaderErrorIs503(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t1", "app1")
 	refresh := newRefreshStoreForTest(errRevocationReader{}, nil)
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestRefreshRevocationReaderErrorIs503(t *testing.T) {
 }
 
 func TestRefreshNilRevocationReaderIs503(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t1", "app1")
 	refresh := newRefreshStoreForTest(nil, nil)
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func (errSubjectRevocation) Revoke(_ context.Context, scope platformcred.Scope) 
 }
 
 func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t1", "app1")
 	readSide := oidc.NewMemoryRevocationStore()
 	refresh := newRefreshStoreForTest(readSide, errSubjectRevocation{})
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
@@ -156,13 +156,13 @@ func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
 
 // TestFlowRefreshPreserves503 保证 503 在 Flow 层不被 %w 包装降级成 500。
 func TestFlowRefreshPreserves503(t *testing.T) {
-	ctx := context.Background()
+	ctx := flowTestContext("t1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	if _, err := km.GenerateKey(); err != nil {
 		t.Fatal(err)
 	}
 	refresh := newRefreshStoreForTest(errRevocationReader{}, nil)
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km, tenantadmission.NewStubAdmission())
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), refresh, km, tenantadmission.NewStubAdmission(), flowTestClients{})
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}

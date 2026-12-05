@@ -34,9 +34,6 @@ func (s *Service) SendVerification(ctx context.Context, userID, actorID string) 
 	if alreadyVerified(user) {
 		return response.NewAPIError(response.CodeConflict, "email is already verified", nil)
 	}
-	if s.publisher == nil || s.auditor == nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "verification delivery is unavailable", nil)
-	}
 	// Record the administrator's intent before allowing any delivery side effect.
 	if err := s.auditor.Record(ctx, notify.AuditEvent{
 		ID: newID("aud"), TenantID: tenantID, ActorID: actorID,

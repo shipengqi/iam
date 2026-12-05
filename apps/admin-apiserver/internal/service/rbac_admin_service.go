@@ -20,8 +20,12 @@ type RBACAdminService struct {
 	catalog DelegationCatalog // D2: paired role/scope delegation catalog
 }
 
-func NewRBACAdminService(repo repository.RBACRepository) *RBACAdminService {
-	return &RBACAdminService{repo: repo}
+func NewRBACAdminService(repo repository.RBACRepository, users repository.UserRepository,
+	orgs repository.OrgRepository) *RBACAdminService {
+	if users == nil || orgs == nil {
+		panic("service: RBAC entity lookup is required")
+	}
+	return &RBACAdminService{repo: repo, users: users, orgs: orgs}
 }
 
 // The read half of this module owns what an admin may observe. Today the repo
@@ -42,13 +46,6 @@ func (s *RBACAdminService) ListBindings(ctx context.Context, userID string) ([]d
 
 func (s *RBACAdminService) ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error) {
 	return s.repo.ListRolePermissions(ctx, roleID)
-}
-
-// SetEntityLookup 注入用户/组织查询仓储，用于 CreateBinding 的跨租户引用校验。
-// 未注入时 CreateBinding 退化为不带引用校验（兼容仅测 RBAC 仓储的调用方），
-// 生产由 main 注入以保证绑定不会引用到其他租户的 user/role/org。
-func (s *RBACAdminService) SetEntityLookup(users repository.UserRepository, orgs repository.OrgRepository) {
-	s.users, s.orgs = users, orgs
 }
 
 // RoleInput 角色写端点请求体。
@@ -218,19 +215,16 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 }
 
 // validateBindingRefs 校验绑定引用的实体存在且属于当前租户。
-// 未注入查询仓储时跳过（仅影响未装配 main 的测试）；显式比较 TenantID 是为了
-// 防御不按 ctx 过滤的内存替身，生产 GORM 仓储本身已 scoped。
+// 查询仓储在构造期注入；显式比较 TenantID 是为了防御不按 ctx 过滤的内存替身。
 func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID string, in BindingInput) error {
-	if s.users != nil {
-		u, err := s.users.GetByID(ctx, in.UserID)
-		if err != nil {
-			return err
-		}
-		if u.TenantID != tenantID {
-			return repository.ErrTenantMismatch
-		}
+	u, err := s.users.GetByID(ctx, in.UserID)
+	if err != nil {
+		return err
 	}
-	if s.orgs != nil && strings.TrimSpace(in.OrgID) != "" {
+	if u.TenantID != tenantID {
+		return repository.ErrTenantMismatch
+	}
+	if strings.TrimSpace(in.OrgID) != "" {
 		o, err := s.orgs.GetByID(ctx, in.OrgID)
 		if err != nil {
 			return err

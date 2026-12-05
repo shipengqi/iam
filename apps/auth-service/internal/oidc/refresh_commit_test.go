@@ -141,7 +141,7 @@ func TestC3DifferentRequestConcurrentIsConflict(t *testing.T) {
 	ctx := context.Background()
 	store, token, _ := commitTestStore(t)
 	other := leaseDifferentOperation
-	store.SetCommitBackend(&scriptedCommitState{refreshCommitState: store.commit, lease: &other})
+	store.commit = &scriptedCommitState{refreshCommitState: store.commit, lease: &other}
 	calls := 0
 	_, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if !errors.Is(err, ErrRefreshConflict) {
@@ -159,7 +159,7 @@ func TestC3ResultWindowExpiryIsExplicit(t *testing.T) {
 		RequestID: "req-1", Fingerprint: "fp-1", OldTokenDigest: onetime.Digest(token),
 		CommittedAt: time.Now().Add(-ResultRecoveryWindow - time.Second),
 	}
-	store.SetCommitBackend(&scriptedCommitState{refreshCommitState: store.commit, result: &stale})
+	store.commit = &scriptedCommitState{refreshCommitState: store.commit, result: &stale}
 	calls := 0
 	_, err := store.Commit(ctx, token, "app1", "req-1", "fp-1", commitPrepare(&calls))
 	if !errors.Is(err, ErrRefreshResultExpired) {

@@ -17,9 +17,9 @@ func TestProductionConstructorsRejectIncompleteDependencies(t *testing.T) {
 		run  func()
 	}{
 		{"auth usecase without MFA challenge store", func() { usecase.New(usecase.Deps{}) }},
-		{"login module without challenge store or issuer", func() { handler.NewRouterWithDeps(handler.RouterDeps{}) }},
-		{"OIDC module without session issuer", func() { handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{}) }},
-		{"authoritative gRPC module without credential bumper", func() { grpcserver.NewServerWithDeps(grpcserver.ServerDeps{}) }},
+		{"login module without challenge store or issuer", func() { handler.NewRouter(handler.RouterDeps{}) }},
+		{"OIDC module without session issuer", func() { handler.NewOIDCRouter(handler.OIDCRouterDeps{}) }},
+		{"authoritative gRPC module without credential bumper", func() { grpcserver.NewServer(grpcserver.ServerDeps{}) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

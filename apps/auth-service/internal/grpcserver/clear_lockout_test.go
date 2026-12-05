@@ -40,10 +40,12 @@ func (s *staticLockoutUsers) GetByID(context.Context, string) (*domain.User, err
 
 func TestClearLockoutRemovesUserAndAllIdentifierKeys(t *testing.T) {
 	clearer := &recordingClearer{}
-	srv := grpcserver.NewServer(nil, nil, nil, tenantadmission.NewStubAdmission())
-	srv.SetLockout(clearer, &staticLockoutUsers{user: &domain.User{
-		ID: "u1", TenantID: "t_1", Phone: "13800000001", Email: "a@x.com", Username: "alice",
-	}})
+	srv := newTestServer(grpcserver.ServerDeps{
+		Admission: tenantadmission.NewStubAdmission(), Lockouts: clearer,
+		LockoutUsers: &staticLockoutUsers{user: &domain.User{
+			ID: "u1", TenantID: "t_1", Phone: "13800000001", Email: "a@x.com", Username: "alice",
+		}},
+	})
 	resp, err := srv.ClearLockout(context.Background(), &authpb.ClearLockoutRequest{TenantId: "t_1", UserId: "u1"})
 	if err != nil || resp == nil || !resp.GetCleared() {
 		t.Fatalf("clear lockout: resp=%+v err=%v", resp, err)
@@ -60,25 +62,28 @@ func TestClearLockoutRemovesUserAndAllIdentifierKeys(t *testing.T) {
 }
 
 func TestClearLockoutFailsClosed(t *testing.T) {
-	srv := grpcserver.NewServer(nil, nil, nil, tenantadmission.NewStubAdmission())
-	// 未注入依赖不得返回成功——否则管理员看到「解锁成功」而用户仍被锁。
-	_, err := srv.ClearLockout(context.Background(), &authpb.ClearLockoutRequest{TenantId: "t_1", UserId: "u1"})
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("missing dependencies must fail closed: %v", err)
-	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("authoritative module accepted missing lockout dependencies")
+		}
+	}()
+	_ = grpcserver.NewServer(grpcserver.ServerDeps{})
+}
 
+func TestClearLockoutBackendFailureAndRegionDenial(t *testing.T) {
 	clearer := &recordingClearer{err: errors.New("redis down")}
-	srv.SetLockout(clearer, &staticLockoutUsers{user: &domain.User{ID: "u1", TenantID: "t_1"}})
-	_, err = srv.ClearLockout(context.Background(), &authpb.ClearLockoutRequest{TenantId: "t_1", UserId: "u1"})
+	srv := newTestServer(grpcserver.ServerDeps{
+		Admission: tenantadmission.NewStubAdmission(), Lockouts: clearer,
+		LockoutUsers: &staticLockoutUsers{user: &domain.User{ID: "u1", TenantID: "t_1"}},
+	})
+	_, err := srv.ClearLockout(context.Background(), &authpb.ClearLockoutRequest{TenantId: "t_1", UserId: "u1"})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("backend failure must be Unavailable, not success: %v", err)
 	}
 
-	// 跨区租户不得解锁。
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetErr(tenantadmission.RegionDenial())
-	regional := grpcserver.NewServer(nil, nil, nil, adm)
-	regional.SetLockout(&recordingClearer{}, &staticLockoutUsers{})
+	regional := newTestServer(grpcserver.ServerDeps{Admission: adm, Lockouts: &recordingClearer{}, LockoutUsers: &staticLockoutUsers{}})
 	_, err = regional.ClearLockout(context.Background(), &authpb.ClearLockoutRequest{TenantId: "t_1", UserId: "u1"})
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("cross-region unlock must be denied: %v", err)

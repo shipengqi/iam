@@ -53,22 +53,26 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	adm := tenantadmission.NewStubAdmission()
 	uc := testsupport.AuthUsecase(users, users, caps, lock, adm)
-	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	router.SetMFAChallengeLogin(mfachallenge.NewMemoryStore(), issuer)
+	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		Challenges: mfachallenge.NewMemoryStore(),
+		SessionIss: issuer,
+		MFA:        manager,
+		MFASubject: handler.NewMFASubject(sessions),
+	})
+
 	sess, err := sessions.Create(domain.WithCredentialVersion(
 		authn.WithContext(context.Background(),
 			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
-	router.SetMFA(manager, handler.NewMFASubject(sessions))
 
 	// 1) 绑定：需要有效 SSO Cookie。
 	w := doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/enroll", `{}`, "t_1", sess.ID)
@@ -134,9 +138,10 @@ func TestMfaRequiresSession(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
-	router.SetMFA(manager, handler.NewMFASubject(sso.NewMemoryStore()))
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA:        mfa.NewManager("IAM", mfa.NewMemorySecretStore()),
+		MFASubject: handler.NewMFASubject(sso.NewMemoryStore()),
+	})
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")
 	if w.Code != http.StatusUnauthorized {
@@ -161,17 +166,19 @@ func TestMfaEnrollRespectsAllowedFactors(t *testing.T) {
 		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
 		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: orgPolicies,
 	})
-	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
-
 	sessions := sso.NewMemoryStore()
+	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		MFA:        manager,
+		MFASubject: handler.NewMFASubject(sessions),
+	})
+
 	sess, err := sessions.Create(domain.WithCredentialVersion(
 		authn.WithContext(context.Background(),
 			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
-	router.SetMFA(manager, handler.NewMFASubject(sessions))
 
 	w := doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/enroll", `{}`, "t_1", sess.ID)
 	if w.Code != http.StatusBadRequest {

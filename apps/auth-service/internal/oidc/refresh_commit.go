@@ -423,9 +423,6 @@ func RefreshFingerprint(values url.Values) string {
 	return onetime.Digest(builder.String())
 }
 
-// SetCommitBackend 注入提交后端；生产必须由 main 注入 Redis 实现。
-func (s *RedisRefreshStore) SetCommitBackend(b refreshCommitState) { s.commit = b }
-
 // refreshGrantFacts 从持久化的 refresh 记录还原原授权绑定。
 // 所有 refresh 决策都必须经过这里，避免某个调用点漏掉受众而回落到部署级默认值。
 func refreshGrantFacts(rec refreshRecord) credentialgate.Facts {

@@ -66,10 +66,6 @@ func NewWithTransactions(admission tenantadmission.TenantAdmission, sessions sso
 	return &Issuer{admission: admission, sessions: sessions, transactions: transactions}, nil
 }
 
-// SetTransactions 注入授权事务存储（SSO 关闭时完成本次授权用）。
-// 生产 main.go 必须注入；未注入时关闭 SSO 的租户无法登录（503），不会静默降级。
-func (i *Issuer) SetTransactions(store authtxn.Store) { i.transactions = store }
-
 // Transactions 返回事务存储，供 /authorize 消费一次性事务。
 // 消费点仍只有授权端点一处：签发方只负责写入。
 func (i *Issuer) Transactions() authtxn.Store { return i.transactions }

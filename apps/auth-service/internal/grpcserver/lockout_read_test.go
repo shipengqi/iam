@@ -33,8 +33,7 @@ func TestReadAndClearLockoutsUseTargetTenantAndAllIdentifiers(t *testing.T) {
 		t.Fatalf("seed locked state: ok=%v err=%v", ok, err)
 	}
 	locks := lockout.NewService(store, lockout.DefaultRetention)
-	server := grpcserver.NewServer(nil, nil, nil, tenantadmission.NewStubAdmission())
-	server.SetLockout(locks, scopedLockoutUsers{user})
+	server := newTestServer(grpcserver.ServerDeps{Admission: tenantadmission.NewStubAdmission(), Lockouts: locks, LockoutUsers: scopedLockoutUsers{user}})
 	request := &authpb.GetUserLockoutsRequest{TenantId: "t1", UserIds: []string{"u1"}}
 	response, err := server.GetUserLockouts(context.Background(), request)
 	if err != nil || response.States["u1"].LockedUntilUnix != until.Unix() {

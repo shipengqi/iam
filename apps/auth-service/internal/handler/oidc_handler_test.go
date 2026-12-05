@@ -12,16 +12,17 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -42,19 +43,19 @@ func (c *memClients) Userinfo(_ context.Context, tenant, user string) (*domain.U
 }
 
 // newOIDCRouter 用默认放行的准入桩装配路由。
-func newOIDCRouter() (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
-	return newOIDCRouterWithAdmission(tenantadmission.NewStubAdmission())
+func newOIDCRouter(configure ...func(*testsupport.OIDCRouterOptions)) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
+	return newOIDCRouterWithAdmission(tenantadmission.NewStubAdmission(), configure...)
 }
 
 // newOIDCRouterWithAdmission 用给定准入实现装配路由。
 // admission 是构造必需依赖，因此「事后替换准入」的测试写法必须改为重建路由器。
-func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
-	return newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, nil, ""), adm)
+func newOIDCRouterWithAdmission(adm tenantadmission.TenantAdmission, configure ...func(*testsupport.OIDCRouterOptions)) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
+	return newOIDCRouterWithGate(oidc.NewTestGate(nil, nil, nil, ""), adm, configure...)
 }
 
 // newOIDCRouterWithGate lets tests inject an explicit deterministic gate
 // instead of mutating a key manager after construction.
-func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantAdmission) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
+func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantAdmission, configure ...func(*testsupport.OIDCRouterOptions)) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager) {
 	store := newMemStore()
 	addUser(store, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
@@ -65,7 +66,6 @@ func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantA
 
 	km := oidc.NewKeyManager("https://auth.example.com", gate)
 	km.GenerateKey()
-	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized)
 
 	cl := &handler.Client{
 		RedirectURIs: []string{"https://app.example.com/cb"}, PostLogoutRedirectURIs: []string{"https://app.example.com/logout"},
@@ -74,7 +74,15 @@ func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantA
 		TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb", Name: "测试应用",
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": cl}}
-	return handler.NewOIDCRouter(flow, km, clients, uc, "https://auth.example.com", memoized, ratelimit.NewNoop()), cl, km
+	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, memoized, clients)
+	opts := testsupport.OIDCRouterOptions{
+		Flow: flow, Keys: km, Clients: clients, Auth: uc,
+		Issuer: "https://auth.example.com", Admission: memoized,
+	}
+	for _, fn := range configure {
+		fn(&opts)
+	}
+	return testsupport.OIDCRouter(opts), cl, km
 }
 
 func TestDiscovery(t *testing.T) {
@@ -249,10 +257,14 @@ func TestUserinfoRejectsBadToken(t *testing.T) {
 // --- SSO 测试辅助 ---
 
 func newSSOEnabledRouter() (*handler.OIDCRouter, *sso.MemoryStore) {
-	r, _, _ := newOIDCRouter()
 	sessions := sso.NewMemoryStore()
-	r.SetSSO(sessions, sessionissue.NewStub(sessions))
-	r.SetRevocations(oidc.NewMemoryRevocationStore())
+	r, _, _ := newOIDCRouter(func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = sessionissue.NewStub(sessions)
+		// 登出必须真的删掉会话：用带会话 sink 的作废 seam，而不是只有标记的 MemorySink。
+		o.Revocation = platformcred.New(
+			authcred.NewRedisSink(oidc.NewMemoryRevocationStore(), sessions), nil, time.Hour)
+	})
 	return r, sessions
 }
 
@@ -297,8 +309,10 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, _, _ := newOIDCRouterWithAdmission(adm)
-	r.SetSSO(sessions, issuer)
+	r, _, _ := newOIDCRouterWithAdmission(adm, func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = issuer
+	})
 
 	req := httptest.NewRequest("POST", "/api/v1/sso/login", strings.NewReader(`{"identifier":"13800000001","password":"Str0ng!Pass"}`))
 	req.Header.Set("X-Tenant-ID", "t_1")
@@ -314,10 +328,10 @@ func TestSSOLoginDisabledByTenant(t *testing.T) {
 // 密码绝不能出现在 URL 中（日志/历史/Referer）。它与 sso/login 的
 // 「关闭 SSO → 403」是两条不同语义，不能被合并。
 //
-// 本用例刻意不调用 SetSSO：它证明的是「r.sessions == nil 时短路掉会话分支」。
+// 本用例刻意不带 SSO Cookie：它证明的是「没有可复用会话时回 login_required」。
 // 「租户明确关闭 SSO 时不得接受仍然有效的 SSO 会话」是另一个维度，由
-// TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO 覆盖——那条必须注入真实
-// session store，否则会退化成本用例已覆盖的这一半（见 6a7395a 的回归报告）。
+// TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO 覆盖——那条必须真的种一条会话，
+// 否则会退化成本用例已覆盖的这一半（见 6a7395a 的回归报告）。
 func TestAuthorizeWithoutSessionReturnsLoginRequired(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.SSOEnabled = false
@@ -367,14 +381,13 @@ func TestAuthorizeIgnoresCredentialsInQuery(t *testing.T) {
 }
 
 // TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO 守的是 oidc_handler.go 中
-// authorize 的那句 `if r.sessions != nil && policy.SSOEnabled`：租户显式关闭 SSO 后，
+// authorize 的那句 `if policy.SSOEnabled`：租户显式关闭 SSO 后，
 // 即使请求携带一个仍然有效的 iam_sso Cookie，也不得被静默认证、不得签发授权码。
 //
-// 为什么必须单独一条：TestAuthorizeWithoutSessionReturnsLoginRequired 没有注入
-// session store（sessions == nil），短路在第一个条件就成立，`policy.SSOEnabled`
-// 这一维根本没被求值。把 `&& policy.SSOEnabled` 删掉后那条用例仍然全绿——这正是
-// 上一轮回归里发现的唯一盲区（删掉策略判定无人报警）。因此这里必须 SetSSO 注入
-// 真实 store，并真的种一条会话。
+// 为什么必须单独一条：TestAuthorizeWithoutSessionReturnsLoginRequired 不带 SSO Cookie，
+// 短路在「没有可复用会话」处就成立，`policy.SSOEnabled` 这一维根本没被求值。把
+// `&& policy.SSOEnabled` 删掉后那条用例仍然全绿——这正是上一轮回归里发现的唯一盲区
+// （删掉策略判定无人报警）。因此这里必须走带会话的装配路径，并真的种一条会话。
 //
 // 与 TestAuthorizeFailsClosedOnAdmissionUnavailable 的分工：那条守「准入失败」，
 // 本条守「准入成功后 SSO 开关仍生效」，两者是不同维度，不可互相替代。
@@ -410,15 +423,16 @@ func TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO(t *testing.T) {
 	cfg.Auth.SSOEnabled = false
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	r, _, _ := newOIDCRouterWithAdmission(adm)
-
 	// 关键：注入真实 session store，让会话分支活着（否则本用例测不到 SSO 开关）。
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
 		t.Fatalf("build session issuer: %v", err)
 	}
-	r.SetSSO(sessions, issuer)
+	r, _, _ := newOIDCRouterWithAdmission(adm, func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = issuer
+	})
 	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatalf("seed sso session: %v", err)
@@ -588,13 +602,14 @@ func authorizeQuery(verifier string) url.Values {
 // 「没有退化」的证据：准入只被调用 1 次（退化成账密会让 auth.Login 再 Admit 一次）。
 func TestAuthorizeFailsClosedOnSessionStoreFailure(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
-	r, _, _ := newOIDCRouterWithAdmission(adm)
-
 	sessions := &failingSessionStore{
 		MemoryStore: sso.NewMemoryStore(),
 		getErr:      errors.New("redis: connection refused"),
 	}
-	r.SetSSO(sessions, nil)
+	r, _, _ := newOIDCRouterWithAdmission(adm, func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = sessionissue.NewStub(sessions)
+	})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := httptest.NewRequest("GET", "/oauth2/authorize?"+authorizeQuery(verifier).Encode(), nil)
@@ -628,10 +643,11 @@ func TestAuthorizeFailsClosedOnSessionStoreFailure(t *testing.T) {
 // 不是基础设施故障，应正常回跳 login_required，不能被 fail-closed 误伤成 503。
 func TestAuthorizeErrNoSessionReturnsLoginRequired(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
-	r, _, _ := newOIDCRouterWithAdmission(adm)
-
 	sessions := &failingSessionStore{MemoryStore: sso.NewMemoryStore(), getErr: sso.ErrNoSession}
-	r.SetSSO(sessions, nil)
+	r, _, _ := newOIDCRouterWithAdmission(adm, func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = sessionissue.NewStub(sessions)
+	})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	req := httptest.NewRequest("GET", "/oauth2/authorize?"+authorizeQuery(verifier).Encode(), nil)
@@ -654,7 +670,6 @@ func TestAuthorizeErrNoSessionReturnsLoginRequired(t *testing.T) {
 // 撤销该用户凭据并回跳已注册客户端同源 URL。
 func TestEndSessionRevokesAndRedirects(t *testing.T) {
 	r, _, km := newOIDCRouter()
-	r.SetRevocations(oidc.NewMemoryRevocationStore())
 	token, err := km.Sign(oidc.TokenClaims{Purpose: "id",
 		Subject: "u1", Audience: "app1", TenantID: "t_1", SessionID: "sid1",
 	}, time.Hour)
@@ -673,7 +688,6 @@ func TestEndSessionRevokesAndRedirects(t *testing.T) {
 // TestEndSessionRejectsOpenRedirect 非同源回调必须拒绝（防开放重定向）。
 func TestEndSessionRejectsOpenRedirect(t *testing.T) {
 	r, _, km := newOIDCRouter()
-	r.SetRevocations(oidc.NewMemoryRevocationStore())
 	token, _ := km.Sign(oidc.TokenClaims{Purpose: "id", Subject: "u1", Audience: "app1", TenantID: "t_1"}, time.Hour)
 	u := "/oauth2/end_session?id_token_hint=" + url.QueryEscape(token) +
 		"&client_id=app1&post_logout_redirect_uri=" + url.QueryEscape("https://evil.example.com/phish")

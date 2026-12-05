@@ -101,8 +101,11 @@ func newClientWithBumper(t *testing.T, verifier grpcserver.TokenVerifier, sessio
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	server := grpcserver.NewServer(verifier, sessions, states, admission, revocations...)
-	server.SetCredentialBumper(bumper)
+	deps := grpcserver.ServerDeps{Verifier: verifier, Sessions: sessions, States: states, Admission: admission, Credentials: bumper}
+	if len(revocations) > 0 {
+		deps.Revocations = revocations[0]
+	}
+	server := newTestServer(deps)
 	authpb.RegisterAuthServiceServer(srv, server)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { srv.Stop(); _ = listener.Close() })
@@ -173,14 +176,15 @@ func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{
 		Subject: "u1", TenantID: "t1", Roles: []string{"stale_admin"}, PolicyVersion: 1,
 	}}
-	states := &fakeStates{
-		active: map[string]bool{"u1": true},
-		roles:  []string{"tenant_admin"},
-	}
-	// pv 唯一来源是已准入上下文，不再读 StateReader。
-	client := newClient(t, verifier, nil, states, admittedStub(7))
+	states := &fakeStates{active: map[string]bool{"u1": true}}
+	// 角色唯一来源是策略快照；pv 唯一来源是已准入上下文。
+	checker := &fakePolicyChecker{roles: []string{"tenant_admin"}}
+	server := newTestServer(grpcserver.ServerDeps{
+		Verifier: verifier, States: states, Admission: admittedStub(7), Policies: checker,
+	})
+	ctx := domain.WithTenant(context.Background(), "t1")
 
-	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
+	resp, err := server.ValidateToken(ctx, &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +192,7 @@ func TestValidateTokenUsesAuthoritativeState(t *testing.T) {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
 	if len(resp.GetRoles()) != 1 || resp.GetRoles()[0] != "tenant_admin" {
-		t.Fatalf("roles must come from DB, got %v", resp.GetRoles())
+		t.Fatalf("roles must come from the policy snapshot, got %v", resp.GetRoles())
 	}
 	if resp.GetPolicyVersion() != 7 {
 		t.Fatalf("policy_version = %d, want 7", resp.GetPolicyVersion())
@@ -488,7 +492,7 @@ func TestValidateTokenBindsAndRejectsTenantContext(t *testing.T) {
 	conflictStates := &fakeStates{active: map[string]bool{"u1": true}}
 	// context value 不经 gRPC wire 传输，直接调用服务端方法模拟同进程内
 	// 上层已绑定其他租户的可信调用路径。
-	conflictServer := grpcserver.NewServer(verifier, nil, conflictStates, admittedStub(7))
+	conflictServer := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: conflictStates, Admission: admittedStub(7)})
 	ctx := domain.WithTenant(context.Background(), "t2")
 	resp, err := conflictServer.ValidateToken(ctx, &authpb.ValidateTokenRequest{Token: "jwt", TenantId: "t1"})
 	if err != nil {

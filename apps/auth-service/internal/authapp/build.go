@@ -129,9 +129,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	if generated {
 		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
 	}
-	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, credentialGate)
-	refreshStore.SetCommitBackend(oidc.NewRedisCommitBackend(rdb))
-	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission)
+	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, credentialGate, oidc.NewRedisCommitBackend(rdb))
+	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission, clients)
 
 	limits := map[string]ratelimit.Policy{}
 	for scope, policy := range ratelimit.DefaultPolicies {
@@ -155,14 +154,16 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 			mailer = sm
 		}
 	}
-	resetSvc := accountrecovery.NewService(userStore, userStore, accountrecovery.NewRedisStore(rdb),
-		limiter, captchaGate, mailer, admission, credRevocation, cfg.PagesBaseURL)
-	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
-	resetSvc.SetDelivery(outbox.NewWriter(store), auditor)
-	// 邮件与公开端点共用同一个已发布品牌读取点；草稿由管理端另行发布，
-	// 渲染器与路由都不持有租户状态。
+	// 邮件与公开端点共用同一个已发布品牌读取点；草稿由管理端另行发布。
 	brandReader := tenantbranding.NewGormReader(store)
-	resetSvc.SetMailTemplates(mail.NewTemplateRenderer(), brandReader)
+	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
+	resetSvc := accountrecovery.NewService(accountrecovery.Deps{
+		Users: userStore, Writer: userStore, Store: accountrecovery.NewRedisStore(rdb),
+		Throttle: limiter, Captchas: captchaGate, Mailer: mailer,
+		Admission: admission, Revocation: credRevocation, PagesURL: cfg.PagesBaseURL,
+		Publisher: outbox.NewWriter(store), Auditor: auditor,
+		Renderer: mail.NewTemplateRenderer(), Brands: brandReader,
+	})
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
 	if err != nil {
@@ -222,8 +223,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		logger.Info("policy hints subscribed", "driver", cfg.MQDriver, "instance", instanceID)
 	}
 
-	stateReader := grpcserver.NewGormStateReader(store)
-	authImpl := grpcserver.NewServerWithDeps(grpcserver.ServerDeps{
+	stateReader := grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store))
+	authImpl := grpcserver.NewServer(grpcserver.ServerDeps{
 		Verifier: keys, Sessions: sessionStore, States: stateReader,
 		Admission: admission, Revocations: revocations, Credentials: credentialStates,
 		Policies: policySnapshots, Platform: platformauth.New(store),
@@ -233,7 +234,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	// 唯一的 HTTP surface：租户准入与 Cookie 安全策略只在这里装配一次，
 	// 所有端点模块共享同一份请求级策略。
 	surface := httpsurface.New(httpsurface.Deps{Admission: admission, SecureCookie: cfg.CookieSecure})
-	authRouter := handler.NewRouterWithDeps(handler.RouterDeps{
+	authRouter := handler.NewRouter(handler.RouterDeps{
 		Surface: surface, Auth: authUC, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,
 		Recovery: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
@@ -241,10 +242,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	})
 	bcNotifier := backchannel.New(rdb, keys)
 	bcNotifier.BaseDelay = cfg.Backchannel
-	oidcRouter := handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
+	oidcRouter := handler.NewOIDCRouter(handler.OIDCRouterDeps{
 		Surface: surface, Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
 		Admission: admission, Limiter: limiter, Auditor: auditor,
-		Sessions: sessionStore, SessionIss: sessionIss, Revocations: revocations,
+		Sessions: sessionStore, SessionIss: sessionIss,
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
 		Backchannel: bcNotifier, Introspector: authImpl, States: stateReader, Recovery: resetSvc,
 	})
@@ -256,23 +257,26 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 
 	captchaRouter := handler.NewCaptchaRouter(captchaGate, admission, limiter)
-	router := handler.NewCombinedRouter(surface, authRouter, oidcRouter, captchaRouter)
-	router.SetPublic(handler.NewPublicRouter(admission, brandReader))
+	publicRouter := handler.NewPublicRouter(admission, brandReader)
+
+	var webAuthnRouter *handler.WebAuthnRouter
 	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
 		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
 			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
 		if err != nil {
 			logger.Error("init webauthn failed", "error", err)
 		} else {
-			webAuthnRouter := handler.NewWebAuthnRouter(manager, sessionStore, sessionIss)
-			webAuthnRouter.SetAuthentication(authUC, challengeStore)
-			webAuthnRouter.SetIssuer(cfg.Issuer)
-			router.SetWebAuthn(webAuthnRouter)
+			webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
+				Surface: surface, Manager: manager, Sessions: sessionStore,
+				SessionIss: sessionIss, Keys: keys, Auth: authUC,
+				Challenges: challengeStore, Issuer: cfg.Issuer,
+			})
 		}
 	} else {
 		logger.Warn("webauthn disabled", "error", err)
 	}
 
+	var fedRouter *handler.FederationRouter
 	var samlKey *rsa.PrivateKey
 	var samlCert *x509.Certificate
 	if cfg.SAMLCertFile != "" && cfg.SAMLKeyFile != "" {
@@ -287,10 +291,17 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
 			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider)
-		fedRouter := handler.NewFederationRouter(fedService)
-		fedRouter.SetSubjects(handler.NewSubjectResolver(sessionStore, keys))
-		router.SetFederation(fedRouter)
+		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{
+			Surface: surface, Service: fedService,
+			Subjects: handler.NewSubjectResolver(sessionStore, keys),
+		})
 	}
+
+	router := handler.NewCombinedRouter(handler.CombinedRouterDeps{
+		Surface: surface, Auth: authRouter, OIDC: oidcRouter,
+		Captcha: captchaRouter, Public: publicRouter,
+		WebAuthn: webAuthnRouter, Federation: fedRouter,
+	})
 
 	app.httpSrv = &http.Server{
 		Addr: cfg.Addr, Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),

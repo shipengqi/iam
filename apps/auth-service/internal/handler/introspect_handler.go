@@ -16,9 +16,6 @@ type Introspector interface {
 	Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error)
 }
 
-// SetIntrospector 注入决策器；未注入时 introspect 端点 fail-closed（503）。
-func (r *OIDCRouter) SetIntrospector(i Introspector) { r.introspector = i }
-
 // IntrospectInput 是浏览器端 SDK 的请求体。身份不传 userID——由 token 解析，不可伪造。
 type IntrospectInput struct {
 	Token    string            `json:"token"`
@@ -31,11 +28,6 @@ type IntrospectInput struct {
 // introspect 把 token + 资源 + 动作交给同一决策器，返回 allowed / 身份 / 角色。
 // 认证/系统失败（error_code 非空）→ 401；策略拒绝 → allowed=false（200）。
 func (r *OIDCRouter) introspect(c *gin.Context) {
-	if r.introspector == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
-			"introspection not configured", nil))
-		return
-	}
 	var in IntrospectInput
 	if err := r.surface.DecodeJSON(c.Request, &in); err != nil {
 		response.Fail(c.Writer, err)

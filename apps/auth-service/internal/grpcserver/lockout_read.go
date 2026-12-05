@@ -22,9 +22,6 @@ func (s *Server) GetUserLockouts(ctx context.Context, req *authpb.GetUserLockout
 	if _, err := s.admission.Admit(bound, tenantID); err != nil {
 		return nil, status.Error(codes.Unavailable, "tenant admission unavailable")
 	}
-	if s.lockouts == nil || s.lockoutUsers == nil {
-		return nil, status.Error(codes.Unavailable, "lockout read unavailable")
-	}
 	states := make(map[string]*authpb.UserLockout, len(req.GetUserIds()))
 	for _, id := range req.GetUserIds() {
 		if id == "" {

@@ -31,13 +31,8 @@ type ABACService struct {
 	notify func(tenantID string, policyIDs ...string)
 }
 
-func NewABACService(repo repository.ABACPolicyRepository) *ABACService {
-	return &ABACService{repo: repo}
-}
-
-// SetNotifier 注入策略变更通知（本地快照失效 + 跨实例事件）。
-func (s *ABACService) SetNotifier(notify func(tenantID string, policyIDs ...string)) {
-	s.notify = notify
+func NewABACService(repo repository.ABACPolicyRepository, notifier func(string, ...string)) *ABACService {
+	return &ABACService{repo: repo, notify: notifier}
 }
 
 func (s *ABACService) changed(tenantID, policyID string) {

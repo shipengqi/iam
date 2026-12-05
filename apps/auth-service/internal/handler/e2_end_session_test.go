@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -44,17 +46,19 @@ func (n *e2Notifier) NotifySessionLogout(_ context.Context, tenantID, userID, se
 	return nil
 }
 
-func e2Router(t *testing.T) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager, *e2Revocation, *e2Notifier) {
+func e2Router(t *testing.T, configure ...func(*testsupport.OIDCRouterOptions)) (*handler.OIDCRouter, *handler.Client, *oidc.KeyManager, *e2Revocation, *e2Notifier) {
 	t.Helper()
-	r, cl, km := newOIDCRouter()
+	rev := &e2Revocation{}
+	notifier := &e2Notifier{}
+	cfgs := append([]func(*testsupport.OIDCRouterOptions){func(o *testsupport.OIDCRouterOptions) {
+		o.Revocation = rev
+		o.Backchannel = notifier
+	}}, configure...)
+	r, cl, km := newOIDCRouter(cfgs...)
 	cl.PostLogoutRedirectURIs = []string{
 		"https://app.example.com/logout", "https://app.example.com/logout?tenant=kept",
 	}
 	cl.BackChannelLogoutURI = "https://app.example.com/backchannel"
-	rev := &e2Revocation{}
-	r.SetRevocation(rev)
-	notifier := &e2Notifier{}
-	r.SetBackchannel(notifier)
 	return r, cl, km, rev, notifier
 }
 
@@ -134,13 +138,15 @@ func TestE2EndSessionRejectsConflictingClientHint(t *testing.T) {
 // Logout without an ID token uses the current SSO cookie session and must not
 // clear the cookie belonging to another independent session.
 func TestE2EndSessionWithoutHintUsesCurrentCookieSession(t *testing.T) {
-	r, _, _, rev, notifier := e2Router(t)
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(tenantadmission.NewStubAdmission(), sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.SetSSO(sessions, issuer)
+	r, _, _, rev, notifier := e2Router(t, func(o *testsupport.OIDCRouterOptions) {
+		o.Sessions = sessions
+		o.SessionIss = issuer
+	})
 	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -192,14 +198,19 @@ func TestGEndSessionCookieFollowsTrustedProxyPolicy(t *testing.T) {
 		{"untrusted client", "192.0.2.9:443", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _, _, _, _ := e2Router(t)
 			sessions := sso.NewMemoryStore()
 			issuer, err := sessionissue.New(tenantadmission.NewStubAdmission(), sessions)
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.SetSSO(sessions, issuer)
-			r.SetSecureCookiePolicy(policy.Secure)
+			surface := httpsurface.New(httpsurface.Deps{
+				Admission: tenantadmission.NewStubAdmission(), SecureCookie: policy.Secure,
+			})
+			r, _, _, _, _ := e2Router(t, func(o *testsupport.OIDCRouterOptions) {
+				o.Sessions = sessions
+				o.SessionIss = issuer
+				o.Surface = surface
+			})
 			sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
 			if err != nil {
 				t.Fatal(err)

@@ -8,8 +8,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
-	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/sdk"
 )
@@ -18,9 +17,14 @@ import (
 // Go SDK 的 wire 契约与 fail-closed 语义（不是仅靠 SDK 自己的测试桩）。
 func TestSDKIntrospectAgainstRealHandler(t *testing.T) {
 	newServer := func(allow bool) *httptest.Server {
-		decider := grpcserver.NewServer(&introspectVerifier{subject: "u_real", tenant: "t1"}, nil,
-			&introspectStates{}, tenantadmission.NewStubAdmission(), nil)
-		decider.SetPolicyChecker(&introspectPolicy{allow: allow, roles: []string{"viewer"}})
+		decider := grpcserver.NewServer(grpcserver.ServerDeps{
+			Verifier: &introspectVerifier{subject: "u_real", tenant: "t1"},
+			States:   &introspectStates{}, Sessions: sso.NewMemoryStore(),
+			Admission: tenantadmission.NewStubAdmission(),
+			Credentials: introspectBumper{}, Policies: &introspectPolicy{allow: allow, roles: []string{"viewer"}},
+			Platform: introspectPlatform{}, Lockouts: introspectLockouts{},
+			LockoutUsers: newMemStore(), Recovery: introspectSender{},
+		})
 		r := newIntrospectRouter(decider)
 		return httptest.NewServer(r)
 	}
@@ -74,10 +78,14 @@ func TestSDKIntrospectAgainstRealHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("unconfigured introspector becomes 503, never allow", func(t *testing.T) {
-		r := handler.NewOIDCRouter(nil, oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")), nil, nil,
-			"iss", tenantadmission.NewStubAdmission(), ratelimit.NewNoop())
-		srv := httptest.NewServer(r)
+	t.Run("unconfigured introspector is rejected at construction", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("OIDC module accepted a missing introspector")
+			}
+		}()
+		_ = handler.NewOIDCRouter(handler.OIDCRouterDeps{})
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		defer srv.Close()
 		inspector, _ := sdk.NewHTTPIntrospector(srv.URL, nil)
 		nextCalled := false

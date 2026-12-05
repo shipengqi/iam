@@ -28,8 +28,7 @@ func TestD2RealDependencies(t *testing.T) {
 	members := repository.NewGormMemberRepository(store)
 	scopes := datascope.New(store)
 
-	rbacSvc := service.NewRBACAdminService(rbacRepo)
-	rbacSvc.SetEntityLookup(userRepo, orgRepo)
+	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo)
 	rbacSvc.UseDelegation(scopes, catalog)
 	deps := testsupport.UserServiceDeps(userRepo, orgRepo,
 		service.NewTenantService(repository.NewGormTenantRepository(store)), members)

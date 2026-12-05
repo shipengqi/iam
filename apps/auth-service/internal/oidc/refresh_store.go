@@ -66,11 +66,12 @@ func NewRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRev
 
 // NewVersionedRefreshStore uses the production gate. Every credential decision
 // in the rotation and commit paths crosses that one seam.
-func NewVersionedRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation, gate credentialgate.Gate) *RedisRefreshStore {
-	if gate == nil {
-		panic("oidc: credential gate required")
+func NewVersionedRefreshStore(cred onetime.Credential, revocation platformcred.SubjectRevocation,
+	gate credentialgate.Gate, commit refreshCommitState) *RedisRefreshStore {
+	if gate == nil || commit == nil {
+		panic("oidc: refresh store dependencies required")
 	}
-	return &RedisRefreshStore{cred: cred, revocation: revocation, gate: gate}
+	return &RedisRefreshStore{cred: cred, revocation: revocation, gate: gate, commit: commit}
 }
 
 // NewRedisRefreshStore 是生产便捷构造：Redis backend + C3 写侧 + C3 读侧（同一个 RevocationStore）。
