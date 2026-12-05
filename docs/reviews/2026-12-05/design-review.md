@@ -368,3 +368,9 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 |---|---|---|
 | R-12 | `oidc_handler.go` discovery 补齐 `introspection_endpoint`、`response_modes_supported`、`revocation_endpoint_auth_methods_supported`、`introspection_endpoint_auth_methods_supported`、`claims_supported`、`claims_parameter_supported`、`request(_uri)_parameter_supported`、`prompt_values_supported`、`acr_values_supported`；grant 已含 client_credentials | `TestDiscoveryDeclaresSupportedCapabilities`、`TestDiscoveryAdvertisesEndSession` |
 | R-11 | `handler/oidc_stepup.go` 解析 `prompt` / `max_age` / `acr_values` / `login_hint` / `id_token_hint`；`prompt=login` 只接受一次性授权事务（复用 SSO 会话回 login_required），`max_age` 用会话 `auth_time`，`acr_values=urn:iam:acr:mfa` 要求 TOTP/WebAuthn；`acr` claim 由真实方法推导；JAR/claims 参数与 response_mode 变体仍显式拒绝 | `oidc_stepup_test.go` 全场景；auth-service 全量测试通过 |
+
+### R-14 子项进度：DPoP 验证器（基础模块已交付，端点接入待办）
+
+- **已交付**：`apps/auth-service/internal/dpop` — RFC 9449 证明校验深模块。校验 `typ=dpop+jwt`、嵌入 JWK 签名（ES256/RS256）、`htm`/`htu` 与请求绑定、`iat` 时钟偏移、`ath`（access token hash）、`jti` 重放（经必需注入的 `ReplayChecker` 原子判定，缺失则构造失败 fail-closed）；输出 RFC 7638 `jkt` 供 `cnf` 绑定。`dpop_test.go` 覆盖正常路径、重放、方法/URI/typ/ath 错配与依赖缺失。
+- **待办（同一 RFC 的接入面）**：token 端点读取 `DPoP` 头并把 `jkt` 写入 token `cnf.jkt`；access token 验签后返回 `cnf`；introspect/Authorize 接受证明并校验 `ath`/`htm`/`htu`/`jkt`；SDK 透传证明；生产装配 Redis `ReplayChecker`。
+- **R-14 其余独立 RFC**：PAR（RFC 9126）、device code（RFC 8628）、token exchange（RFC 8693）仍未开始，按各自 RFC 独立排期。

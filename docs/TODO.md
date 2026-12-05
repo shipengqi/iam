@@ -5,7 +5,7 @@
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】/「仍未实现」的条目，以及历史设计稿中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
 > **已核准的缺陷修复**（26 项，2026-12-05 全部核准排期）见 [设计评审报告](reviews/2026-12-05/design-review.md)，按其 §6 批次推进；本文件不重复收录，重复项以评审报告为准。
-> B3 的 R-08（group → role）已完成设计评审并定案，见 [B3 设计评审](reviews/2026-12-05/group-role-design-review.md)；按 B3a～B3d 顺序实施。**B3a～B3d 均已完成**（§7/§8/§9/§10；决策见 [ADR-0012](adr/0012-group-role-bindings.md)）；真库用例待 DB 环境补跑。**R-09（service account + client_credentials）已完成**，设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。B4 的 R-11/R-12 已完成（§6.4），R-14 按 RFC 逐项排期。
+> B3 的 R-08（group → role）已完成设计评审并定案，见 [B3 设计评审](reviews/2026-12-05/group-role-design-review.md)；按 B3a～B3d 顺序实施。**B3a～B3d 均已完成**（§7/§8/§9/§10；决策见 [ADR-0012](adr/0012-group-role-bindings.md)）；真库用例待 DB 环境补跑。**R-09（service account + client_credentials）已完成**，设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。B4 的 R-11/R-12 已完成（§6.4）；R-14 的 DPoP 验证器基础模块已交付，端点接入与 PAR/device code/token exchange 按 RFC 逐项排期。
 
 ---
 

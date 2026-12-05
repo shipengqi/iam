@@ -1,0 +1,235 @@
+// Package dpop implements RFC 9449 sender-constrained access tokens.
+//
+// 边界：本模块只回答「证明 JWT 是否由嵌入公钥签名，且与本次 HTTP 请求绑定」，
+// 并把公钥的 RFC 7638 缩略图 jkt 交给 token 签发侧写入 cnf。
+// jti 重放由调用方注入的 ReplayChecker 原子判定；缺失时构造失败（fail-closed）。
+package dpop
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jwt"
+)
+
+var (
+	ErrInvalidProof = errors.New("dpop: invalid proof")
+	ErrReplay       = errors.New("dpop: proof replayed")
+)
+
+type Proof struct {
+	JKT   string
+	HTTP  string // htm
+	URI   string // htu
+	Nonce string
+	JTI   string
+	IAT   time.Time
+	ATH   string
+}
+
+// ReplayChecker 原子判断 jti 是否首次出现（带 TTL）。
+type ReplayChecker interface {
+	Accept(ctx context.Context, jkt, jti string, iat time.Time) (bool, error)
+}
+
+type Verifier struct {
+	replay ReplayChecker
+	now    func() time.Time
+	skew   time.Duration
+}
+
+func NewVerifier(replay ReplayChecker) (*Verifier, error) {
+	if replay == nil {
+		return nil, errors.New("dpop: replay checker is required")
+	}
+	return &Verifier{replay: replay, now: time.Now, skew: time.Minute}, nil
+}
+
+// Verify 校验 DPoP 证明。method/URI 必须与 htm/htu 一致；
+// accessToken 非空时证明必须携带匹配的 ath（RFC 9449 §4.2）。
+func (v *Verifier) Verify(ctx context.Context, raw, method, uri, accessToken string) (Proof, error) {
+	if v == nil || strings.TrimSpace(raw) == "" {
+		return Proof{}, ErrInvalidProof
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return Proof{}, ErrInvalidProof
+	}
+	hb, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	var header struct {
+		Alg string         `json:"alg"`
+		Typ string         `json:"typ"`
+		JWK map[string]any `json:"jwk"`
+	}
+	if err := json.Unmarshal(hb, &header); err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	if !strings.EqualFold(header.Typ, "dpop+jwt") || len(header.JWK) == 0 {
+		return Proof{}, ErrInvalidProof
+	}
+	key, err := jwk.ParseKey(mustJSON(header.JWK))
+	if err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	var alg jwa.SignatureAlgorithm
+	switch header.Alg {
+	case "ES256":
+		alg = jwa.ES256()
+	case "RS256":
+		alg = jwa.RS256()
+	default:
+		return Proof{}, ErrInvalidProof
+	}
+	if _, err := jwt.Parse([]byte(raw), jwt.WithKey(alg, key), jwt.WithValidate(false)); err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	tok, err := jwt.Parse([]byte(raw), jwt.WithVerify(false), jwt.WithValidate(false))
+	if err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	var p Proof
+	if err := tok.Get("htm", &p.HTTP); err != nil || !strings.EqualFold(p.HTTP, method) {
+		return Proof{}, ErrInvalidProof
+	}
+	if err := tok.Get("htu", &p.URI); err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	gotURI, err := normalizeURI(p.URI)
+	if err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	wantURI, err := normalizeURI(uri)
+	if err != nil || gotURI != wantURI {
+		return Proof{}, ErrInvalidProof
+	}
+	if err := tok.Get("jti", &p.JTI); err != nil || p.JTI == "" {
+		return Proof{}, ErrInvalidProof
+	}
+	iat, ok := tok.IssuedAt()
+	if !ok {
+		return Proof{}, ErrInvalidProof
+	}
+	p.IAT = iat.UTC()
+	now := v.now()
+	if p.IAT.After(now.Add(v.skew)) || p.IAT.Before(now.Add(-v.skew)) {
+		return Proof{}, ErrInvalidProof
+	}
+	_ = tok.Get("nonce", &p.Nonce)
+	p.JKT, err = Thumbprint(key)
+	if err != nil {
+		return Proof{}, ErrInvalidProof
+	}
+	if accessToken != "" {
+		if err := tok.Get("ath", &p.ATH); err != nil || p.ATH != ATH(accessToken) {
+			return Proof{}, ErrInvalidProof
+		}
+	}
+	accepted, err := v.replay.Accept(ctx, p.JKT, p.JTI, p.IAT)
+	if err != nil {
+		return Proof{}, err
+	}
+	if !accepted {
+		return Proof{}, ErrReplay
+	}
+	return p, nil
+}
+
+// ATH 是 RFC 9449 §4.2 的 access token hash（SHA-256 的 base64url）。
+func ATH(accessToken string) string {
+	sum := sha256.Sum256([]byte(accessToken))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func normalizeURI(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", ErrInvalidProof
+	}
+	u.RawQuery, u.Fragment = "", ""
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + u.EscapedPath(), nil
+}
+
+func mustJSON(v any) []byte {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// Thumbprint 计算 RFC 7638 JWK thumbprint（EC/RSA 必需成员，按字典序序列化）。
+func Thumbprint(key jwk.Key) (string, error) {
+	var raw crypto.PublicKey
+	if err := jwk.Export(key, &raw); err != nil {
+		return "", err
+	}
+	var canonical []byte
+	var err error
+	switch p := raw.(type) {
+	case *ecdsa.PublicKey:
+		canonical, err = ecCanonical(p)
+	case *ecdsa.PrivateKey:
+		canonical, err = ecCanonical(&p.PublicKey)
+	case *rsa.PublicKey:
+		canonical, err = rsaCanonical(p)
+	case *rsa.PrivateKey:
+		canonical, err = rsaCanonical(&p.PublicKey)
+	default:
+		return "", errors.New("dpop: unsupported key type")
+	}
+	if err != nil {
+		return "", err
+	}
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
+func bigEndian(e int) []byte {
+	if e == 0 {
+		return []byte{0}
+	}
+	out := make([]byte, 0, 4)
+	for e > 0 {
+		out = append([]byte{byte(e & 0xff)}, out...)
+		e >>= 8
+	}
+	return out
+}
+
+func ecCanonical(p *ecdsa.PublicKey) ([]byte, error) {
+	if p.Curve != elliptic.P256() {
+		return nil, errors.New("dpop: unsupported EC curve")
+	}
+	return json.Marshal(struct {
+		Crv string `json:"crv"`
+		Kty string `json:"kty"`
+		X   string `json:"x"`
+		Y   string `json:"y"`
+	}{"P-256", "EC", base64.RawURLEncoding.EncodeToString(p.X.Bytes()), base64.RawURLEncoding.EncodeToString(p.Y.Bytes())})
+}
+
+func rsaCanonical(p *rsa.PublicKey) ([]byte, error) {
+	return json.Marshal(struct {
+		E   string `json:"e"`
+		Kty string `json:"kty"`
+		N   string `json:"n"`
+	}{base64.RawURLEncoding.EncodeToString(bigEndian(p.E)), "RSA", base64.RawURLEncoding.EncodeToString(p.N.Bytes())})
+}
