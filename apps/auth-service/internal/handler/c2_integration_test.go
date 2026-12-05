@@ -120,7 +120,7 @@ func TestC2RealDependencies(t *testing.T) {
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	gate := oidc.NewTestGate(nil, clients, revocations, oidc.AdminAudience)
 	keys := oidc.NewKeyManager(issuerURL, gate, oidc.AdminAudience)
-	if _, err := keys.GenerateKey(); err != nil {
+	if _, err := keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	credRevocation := platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL)

@@ -4,8 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 func TestValidatePasswordStrong(t *testing.T) {
@@ -83,8 +84,8 @@ func TestHashAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(hash, "$2a$") && !strings.HasPrefix(hash, "$2b$") {
-		t.Fatalf("unexpected bcrypt prefix: %s", hash[:4])
+	if !strings.HasPrefix(hash, passwordhash.Prefix) {
+		t.Fatalf("unexpected password hash prefix: %s", hash[:16])
 	}
 	if !service.VerifyPassword("Str0ng!Pass123", hash) {
 		t.Fatal("correct password should verify")
@@ -94,6 +95,21 @@ func TestHashAndVerify(t *testing.T) {
 	}
 	if service.NeedsRehash(hash) {
 		t.Fatal("fresh bcrypt cost 12 hash should not need rehash")
+	}
+}
+
+func TestHashAcceptsLongAndMultibytePasswords(t *testing.T) {
+	for _, password := range []string{
+		strings.Repeat("A", 125) + "a1!",
+		strings.Repeat("汉", 40) + "a1!",
+	} {
+		hash, err := service.HashPassword(password)
+		if err != nil {
+			t.Fatalf("HashPassword(len=%d bytes=%d): %v", len([]rune(password)), len(password), err)
+		}
+		if !service.VerifyPassword(password, hash) {
+			t.Fatalf("VerifyPassword failed for len=%d bytes=%d", len([]rune(password)), len(password))
+		}
 	}
 }
 

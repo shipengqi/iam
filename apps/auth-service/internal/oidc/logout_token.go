@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jws"
 	"github.com/lestrrat-go/jwx/v3/jwt"
 )
@@ -25,7 +24,10 @@ type LogoutTokenClaims struct {
 
 // SignLogoutToken 用当前签名密钥生成 RP 可本地验签的 logout token。
 func (m *KeyManager) SignLogoutToken(c LogoutTokenClaims, ttl time.Duration) (string, error) {
-	_, key, err := m.CurrentKey()
+	if err := m.EnsureTenantKey(context.Background(), c.TenantID); err != nil {
+		return "", err
+	}
+	_, key, err := m.CurrentKey(c.TenantID)
 	if err != nil {
 		return "", err
 	}
@@ -91,15 +93,20 @@ func (m *KeyManager) VerifyLogoutToken(ctx context.Context, token, expectedClien
 	if header.Alg != "RS256" || header.Typ != "JWT" {
 		return out, errors.New("oidc: unexpected logout token header")
 	}
-	m.mu.RLock()
-	key, ok := m.public.LookupKeyID(header.Kid)
-	m.mu.RUnlock()
-	if !ok {
-		return out, errors.New("oidc: unknown logout token kid")
+	// tid 仅作选择租户密钥环的索引提示；篡改会导致该环内 kid 不存在而拒绝。
+	var hint struct {
+		TenantID string `json:"tid"`
 	}
-	var set jwk.Set = jwk.NewSet()
-	if err := set.AddKey(key); err != nil {
+	pb, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
 		return out, err
+	}
+	if err := json.Unmarshal(pb, &hint); err != nil {
+		return out, err
+	}
+	set := m.publicSetForTenant(hint.TenantID, header.Kid)
+	if set.Len() == 0 {
+		return out, errors.New("oidc: unknown logout token kid for tenant")
 	}
 	tok, err := jwt.Parse([]byte(token), jwt.WithKeySet(set), jwt.WithValidate(true))
 	if err != nil {

@@ -33,7 +33,7 @@ func eligibilityRouter(t *testing.T, status string, deleted bool) (*handler.OIDC
 	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	if _, err := km.GenerateKey(); err != nil {
+	if _, err := km.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	cl := &handler.Client{

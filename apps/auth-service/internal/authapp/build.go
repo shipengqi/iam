@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/backchannel"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
@@ -108,8 +109,20 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	clients := handler.NewGormClientReader(store)
 	// 生产门禁的唯一实例：请求级去重只合并同一请求内完全相同的事实集合，
 	// 不削弱任何权威判定，也不跨请求存活。
+	// OAuth 授权同意：租户策略决定是否强制，撤销通过凭据门禁即时生效。
+	consents := consent.New(consent.NewGormStore(store))
+	grantChecker := &consent.GateChecker{
+		Service: consents,
+		RequiresGrant: func(ctx context.Context, tenantID string) (bool, error) {
+			adm, err := admission.Admit(ctx, tenantID)
+			if err != nil {
+				return false, err
+			}
+			return adm.Config().Auth.ConsentRequired, nil
+		},
+	}
 	credentialGate := credentialgate.Memoized(
-		oidc.NewGate(credentialStates, clients, revocations, cfg.ResourceAudience))
+		oidc.NewGateWithGrants(credentialStates, clients, revocations, cfg.ResourceAudience, grantChecker))
 	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	transactions := authtxn.New(one)
@@ -120,14 +133,24 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	credRevocation := platformcred.New(
 		authcred.NewRedisSink(revocations, sessionStore, credentialStates), nil, oidc.DefaultRevocationTTL)
 
-	// 签名密钥从 DB 加载并持久化，供多副本共享。
-	keys := oidc.NewKeyManager(cfg.Issuer, credentialGate, cfg.ResourceAudience)
-	generated, err := oidc.EnsureActiveKey(ctx, keys, oidc.NewGormKeyStore(store))
+	// 租户列表既用于策略预热，也用于启动时为每个租户准备独立签名密钥。
+	versionSource := policysnapshot.NewGormVersionSource(store)
+	bootstrapCtx, bootstrapCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer bootstrapCancel() // 装配期所有返回路径都释放；预热完成后 ctx 不再使用。
+	knownTenants, err := versionSource.ListTenants(bootstrapCtx)
+	if err != nil {
+		return nil, fmt.Errorf("list tenants for policy warmup: %w", err)
+	}
+
+	// 签名密钥按租户从 DB 加载并持久化，供多副本共享。
+	keyStore := oidc.NewGormKeyStore(store)
+	keys := oidc.NewKeyManagerWithStore(cfg.Issuer, credentialGate, keyStore, cfg.ResourceAudience)
+	generated, err := oidc.EnsureActiveKey(ctx, keys, keyStore, knownTenants...)
 	if err != nil {
 		return nil, fmt.Errorf("ensure active signing key: %w", err)
 	}
-	if generated {
-		logger.Info("generated and persisted initial signing key", "kid", mustCurrentKid(keys))
+	if generated > 0 {
+		logger.Info("generated and persisted initial signing keys", "count", generated)
 	}
 	refreshStore := oidc.NewVersionedRefreshStore(one, credRevocation, credentialGate, oidc.NewRedisCommitBackend(rdb))
 	flow := oidc.NewFlow(oidc.NewCodeStore(one), refreshStore, keys, admission, clients)
@@ -173,23 +196,13 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 
 	// 角色快照从 DB 预热；每次授权校验主库版本，MQ 失效与对账只加速重载。
 	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), cfg.PolicyTTL)
-	versionSource := policysnapshot.NewGormVersionSource(store)
 	reconciler := policysnapshot.NewReconciler(policySnapshots, versionSource, cfg.Reconcile)
-	bootstrapCtx, bootstrapCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	knownTenants, err := versionSource.ListTenants(bootstrapCtx)
-	if err != nil {
-		bootstrapCancel()
-		return nil, fmt.Errorf("list tenants for policy warmup: %w", err)
-	}
 	if err := policySnapshots.WarmUp(bootstrapCtx, knownTenants); err != nil {
-		bootstrapCancel()
 		return nil, fmt.Errorf("policy snapshot warmup: %w", err)
 	}
 	if err := reconciler.RecordLoaded(bootstrapCtx, knownTenants); err != nil {
-		bootstrapCancel()
 		return nil, fmt.Errorf("record policy versions: %w", err)
 	}
-	bootstrapCancel()
 	logger.Info("policy snapshots warmed", "tenants", len(knownTenants))
 
 	queue := infra.Queue
@@ -247,7 +260,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Admission: admission, Limiter: limiter, Auditor: auditor,
 		Sessions: sessionStore, SessionIss: sessionIss,
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
-		Backchannel: bcNotifier, Introspector: authImpl, States: stateReader, Recovery: resetSvc,
+		Backchannel: bcNotifier, Introspector: authImpl,
+		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
+		Consents: consents, ConsentBase: cfg.PagesBaseURL,
+		States: stateReader, Recovery: resetSvc,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())
@@ -332,14 +348,6 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	app.grpcSrv, app.health = grpcSrv, healthSrv
 	ok = true
 	return app, nil
-}
-
-func mustCurrentKid(keys *oidc.KeyManager) string {
-	kid, _, err := keys.CurrentKey()
-	if err != nil {
-		return "unknown"
-	}
-	return kid
 }
 
 // admissionChallengePolicy 把已准入的租户配置投影成 MFA 挑战策略。

@@ -32,7 +32,7 @@ func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 	uc := testsupport.AuthUsecase(users, users, caps, lock, memoized)
 
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	km.GenerateKey()
+	km.GenerateKey("")
 	clients := &memClients{clients: map[string]*handler.Client{
 		"t_1:app1": {TenantID: "t_1", ClientID: "app1", RedirectURI: "https://app.example.com/cb"},
 	}}

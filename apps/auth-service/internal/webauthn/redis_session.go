@@ -34,7 +34,7 @@ func NewRedisSessionStore(rdb *redis.Client) *RedisSessionStore {
 }
 
 func redisSessionKey(tenantID, ceremony, id string) string {
-	return fmt.Sprintf("iam:webauthn:%s:%s:%s", tenantID, ceremony, id)
+	return fmt.Sprintf("iam:webauthn:%s:%s:%s", tenantID, ceremony, onetime.Digest(id))
 }
 
 func (s *RedisSessionStore) Save(ctx context.Context, tenantID, ceremony, id string, data webauthn.SessionData, ttl time.Duration) error {

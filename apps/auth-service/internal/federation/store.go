@@ -129,7 +129,7 @@ func NewRedisStateStore(rdb *redis.Client) *RedisStateStore {
 }
 
 func redisStateKey(tenantID, state string) string {
-	return fmt.Sprintf("iam:federation:%s:%s", tenantID, state)
+	return fmt.Sprintf("iam:federation:%s:%s", tenantID, onetime.Digest(state))
 }
 
 func (s *RedisStateStore) Save(ctx context.Context, tenantID, state string, data StateData, ttl time.Duration) error {

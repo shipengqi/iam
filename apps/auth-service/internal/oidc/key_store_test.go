@@ -38,9 +38,19 @@ func (m *memKeyStore) Save(_ context.Context, rec oidc.KeyRecord, privatePEM str
 	return nil
 }
 
-func (m *memKeyStore) RetireOthers(_ context.Context, keepKid string) error {
+func (m *memKeyStore) LoadTenant(_ context.Context, tenantID string) ([]oidc.KeyRecord, error) {
+	var out []oidc.KeyRecord
+	for _, r := range m.records {
+		if r.TenantID == tenantID {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *memKeyStore) RetireOthers(_ context.Context, tenantID, keepKid string) error {
 	for i := range m.records {
-		if m.records[i].Kid != keepKid {
+		if m.records[i].TenantID == tenantID && m.records[i].Kid != keepKid {
 			m.records[i].Status = "retired"
 		}
 	}
@@ -65,7 +75,7 @@ func TestEnsureActiveKeyFailsFastOnConflict(t *testing.T) {
 	store := &failingSaveKeyStore{err: errors.New("duplicate key value violates unique constraint")}
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(context.Background(), km, store)
-	if generated || err == nil || !strings.Contains(err.Error(), "active-key race") {
+	if generated != 0 || err == nil || !strings.Contains(err.Error(), "active-key race") {
 		t.Fatalf("conflict must fail fast with reload hint: generated=%v err=%v", generated, err)
 	}
 }
@@ -91,8 +101,8 @@ func TestVerifyTokenRejectsForeignIssuer(t *testing.T) {
 	if _, err := oidc.EnsureActiveKey(ctx, foreign, store); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := foreign.VerifyToken(ctx, token); err == nil || !strings.Contains(err.Error(), "unexpected issuer") {
-		t.Fatalf("foreign issuer must be rejected, got %v", err)
+	if _, err := foreign.VerifyToken(ctx, token); err == nil {
+		t.Fatal("foreign issuer must be rejected")
 	}
 
 	same := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
@@ -112,10 +122,10 @@ func TestEnsureActiveKeySharedAcrossInstances(t *testing.T) {
 
 	a := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(ctx, a, store)
-	if err != nil || !generated {
+	if err != nil || generated == 0 {
 		t.Fatalf("first instance ensure = %v / %v, want generated", generated, err)
 	}
-	kidA, _, err := a.CurrentKey()
+	kidA, _, err := a.CurrentKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +141,10 @@ func TestEnsureActiveKeySharedAcrossInstances(t *testing.T) {
 
 	b := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generatedB, err := oidc.EnsureActiveKey(ctx, b, store)
-	if err != nil || generatedB {
+	if err != nil || generatedB != 0 {
 		t.Fatalf("second instance ensure = %v / %v, want loaded", generatedB, err)
 	}
-	kidB, _, err := b.CurrentKey()
+	kidB, _, err := b.CurrentKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,17 +168,17 @@ func TestEnsureActiveKeyIsIdempotent(t *testing.T) {
 	if _, err := oidc.EnsureActiveKey(ctx, a, store); err != nil {
 		t.Fatal(err)
 	}
-	kid1, _, _ := a.CurrentKey()
+	kid1, _, _ := a.CurrentKey("")
 	for i := range store.records {
 		store.records[i].PrivatePEM = store.decrypt(store.records[i].Kid)
 	}
 
 	b := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(ctx, b, store)
-	if err != nil || generated {
+	if err != nil || generated != 0 {
 		t.Fatalf("second ensure = %v / %v, want not generated", generated, err)
 	}
-	kid2, _, _ := b.CurrentKey()
+	kid2, _, _ := b.CurrentKey("")
 	if kid1 != kid2 {
 		t.Fatalf("key rotated on restart: %s -> %s", kid1, kid2)
 	}
@@ -181,7 +191,7 @@ func TestImportKeysRejectsNoActive(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid private PEM") {
 		t.Fatalf("want invalid PEM error, got %v", err)
 	}
-	if m.HasActiveKey() {
+	if m.HasActiveKey("") {
 		t.Fatal("failed import must not set active key")
 	}
 }

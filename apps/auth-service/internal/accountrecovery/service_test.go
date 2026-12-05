@@ -14,9 +14,9 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
-	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
 type allowThrottle struct{}
@@ -104,9 +104,9 @@ func (s *testUsers) UpdateEmailVerified(_ context.Context, _ string, userID, ema
 }
 
 func activeUser(id, email string, password string) *domain.User {
-	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 12)
+	hash, _ := passwordhash.Default().Hash(password)
 	now := time.Now()
-	return &domain.User{ID: id, Email: email, Username: strings.Split(email, "@")[0], PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now}
+	return &domain.User{ID: id, Email: email, Username: strings.Split(email, "@")[0], PasswordHash: hash, Status: "active", EmailVerifiedAt: &now}
 }
 
 func newTestService(users *testUsers) (*Service, *mail.NoopMailer, *MemoryStore, *platformcred.MemorySink) {
@@ -275,7 +275,7 @@ func TestResetConsumesTokenChangesPasswordAndRevokes(t *testing.T) {
 	if err := svc.Reset(ctx, token, "New!Pass456"); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("New!Pass456")); err != nil {
+	if !passwordhash.Default().Verify(u.PasswordHash, "New!Pass456") {
 		t.Fatal("password hash not updated")
 	}
 	if got := sink.Steps(); len(got) < 2 || got[0] != platformcred.StepBumpCredentialVersion || got[1] != platformcred.StepRevokeUser {
@@ -301,7 +301,7 @@ func TestResetRevokeFailureLeavesPasswordUntouched(t *testing.T) {
 	if !ok || api.HTTPStatus != 503 || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("critical revocation failure must be 503, got %v", err)
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("Old!Pass123")); err != nil {
+	if !passwordhash.Default().Verify(u.PasswordHash, "Old!Pass123") {
 		t.Fatal("password was changed despite revocation failure")
 	}
 	if got := sink.Steps(); !reflectStepsEqual(got, []string{platformcred.StepBumpCredentialVersion, platformcred.StepRevokeUser}) {
@@ -379,7 +379,7 @@ func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
 	if !ok || api.Code != response.CodeForbidden {
 		t.Fatalf("expected FORBIDDEN, got %v", err)
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("Old!Pass123")); err != nil {
+	if !passwordhash.Default().Verify(u.PasswordHash, "Old!Pass123") {
 		t.Fatal("password was changed despite region denial")
 	}
 	if len(sink.Steps()) != 0 {

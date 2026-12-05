@@ -21,7 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"gorm.io/gorm"
 )
 
@@ -350,11 +350,11 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 			hash := u.PasswordBcrypt
 			if hash == "" {
 				slog.Warn("seed: plaintext password in use (dev only)", "user", u.Username)
-				raw, err := bcrypt.GenerateFromPassword([]byte(u.Password), 12) // 对齐 SECURITY §12 bcrypt cost 12
+				raw, err := passwordhash.Default().Hash(u.Password)
 				if err != nil {
 					return fmt.Errorf("hash password for %s: %w", u.Username, err)
 				}
-				hash = string(raw)
+				hash = raw
 			}
 			status := u.Status
 			if status == "" {

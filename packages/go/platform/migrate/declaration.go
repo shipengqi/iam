@@ -148,6 +148,8 @@ func Declared() Declaration {
 			},
 			{Version: 24, Name: "000024_branding_draft"},
 			{Version: 25, Name: "000025_org_mfa_policy"},
+			{Version: 26, Name: "000026_tenant_jwks"},
+			{Version: 27, Name: "000027_oauth_grants"},
 		},
 		Numbering: []NumberingAlias{
 			{

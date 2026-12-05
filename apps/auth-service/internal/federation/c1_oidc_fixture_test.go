@@ -30,7 +30,7 @@ func newC1OIDCFixture(t *testing.T, client, secret, subject, access string, info
 	f.overrideNonce.Store("")
 	f.server = httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
 	f.keys = oidc.NewKeyManager("http://"+f.server.Listener.Addr().String(), oidc.NewTestGate(nil, nil, nil, ""))
-	if _, err := f.keys.GenerateKey(); err != nil {
+	if _, err := f.keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	f.server.Start()
@@ -48,7 +48,7 @@ func (f *c1OIDCFixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "/.well-known/openid-configuration":
 		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "userinfo_endpoint": f.server.URL + "/userinfo", "jwks_uri": f.server.URL + "/jwks", "response_types_supported": []string{"code"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}})
 	case "/jwks":
-		raw, err := f.keys.JWKS()
+		raw, err := f.keys.JWKS("")
 		if err != nil {
 			http.Error(w, "keys unavailable", 500)
 			return

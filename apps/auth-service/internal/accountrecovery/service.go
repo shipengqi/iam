@@ -21,9 +21,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // UserReader / UserWriter 只取恢复流程需要的能力，便于测试桩实现。
@@ -332,7 +332,7 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		if err := usecase.ValidatePassword(newPassword, adm.Config().Password); err != nil {
 			return err
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
+		hash, err := passwordhash.Default().Hash(newPassword)
 		if err != nil {
 			return err
 		}

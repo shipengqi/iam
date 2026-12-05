@@ -61,6 +61,10 @@ type Surface struct {
 
 func New(deps Deps) *Surface {
 	s := &Surface{engine: gin.New(), admission: deps.Admission, secureCookie: deps.SecureCookie}
+	// 默认不信任任何代理头：X-Forwarded-For 可伪造，不能让它决定限流身份与审计 IP。
+	if err := s.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
+		panic("httpsurface: configure trusted proxies: " + err.Error())
+	}
 	s.engine.Use(gin.Recovery())
 	return s
 }

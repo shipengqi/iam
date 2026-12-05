@@ -8,10 +8,12 @@ import (
 	"os"
 	"strings"
 
+	"unicode/utf8"
+
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm/logger"
 )
 
@@ -39,10 +41,10 @@ func run() error {
 		return fmt.Errorf("password file cannot be read")
 	}
 	password := strings.TrimRight(string(raw), "\r\n")
-	if len(password) < 12 || len(password) > 72 {
-		return fmt.Errorf("initial password must contain 12-72 bytes")
+	if n := utf8.RuneCountInString(password); n < 12 || n > 256 {
+		return fmt.Errorf("initial password must contain 12-256 characters")
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	hash, err := passwordhash.Default().Hash(password)
 	if err != nil {
 		return fmt.Errorf("password hashing failed")
 	}

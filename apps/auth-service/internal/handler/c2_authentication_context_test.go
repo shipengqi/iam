@@ -98,7 +98,7 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t_1:app1": client}}
 	keys := oidc.NewKeyManager(c2Issuer, oidc.NewTestGate(nil, clients, nil, oidc.AdminAudience))
-	if _, err := keys.GenerateKey(); err != nil {
+	if _, err := keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, adm, clients)

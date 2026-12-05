@@ -52,6 +52,11 @@ func NewGate(checker credentialstate.Checker, clients ClientReader, revocations 
 	return credentialgate.New(checker, asGateClients(clients), asGateRevocations(revocations), audience)
 }
 
+// NewGateWithGrants is the production adapter when OAuth consent is enforced.
+func NewGateWithGrants(checker credentialstate.Checker, clients ClientReader, revocations revocationReader, audience string, grants credentialgate.GrantChecker) credentialgate.Gate {
+	return credentialgate.NewWithGrants(checker, asGateClients(clients), asGateRevocations(revocations), audience, grants)
+}
+
 // NewTestGate is an explicit deterministic adapter for isolated module tests.
 // It is never used by the production composition root.
 func NewTestGate(checker credentialstate.Checker, clients ClientReader, revocations revocationReader, audience string) credentialgate.Gate {

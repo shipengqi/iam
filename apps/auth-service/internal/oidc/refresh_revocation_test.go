@@ -158,7 +158,7 @@ func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
 func TestFlowRefreshPreserves503(t *testing.T) {
 	ctx := flowTestContext("t1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
-	if _, err := km.GenerateKey(); err != nil {
+	if _, err := km.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	refresh := newRefreshStoreForTest(errRevocationReader{}, nil)

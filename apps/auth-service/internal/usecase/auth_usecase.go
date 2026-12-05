@@ -16,8 +16,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // UserReader 是 auth-service 读取用户的最小接口。
@@ -45,11 +45,11 @@ var ErrUserNotFound = errors.New("user not found")
 var dummyPasswordHash = mustDummyHash()
 
 func mustDummyHash() string {
-	hash, err := bcrypt.GenerateFromPassword([]byte("iam-dummy-password-never-used"), 12)
+	hash, err := passwordhash.Default().Hash("iam-dummy-password-never-used")
 	if err != nil {
 		panic("usecase: generate dummy password hash: " + err.Error())
 	}
-	return string(hash)
+	return hash
 }
 
 // AuthUsecase 编排登录与注册。
@@ -179,7 +179,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 
 	if resolveErr != nil || user == nil {
 		// 始终做一次同成本的 bcrypt 比较，避免响应时间泄露账号是否存在。
-		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(in.Password))
+		_ = passwordhash.Default().Verify(dummyPasswordHash, in.Password)
 		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
 			return nil, err
 		}
@@ -191,7 +191,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		}
 		return nil, invalidCredentials()
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(in.Password)); err != nil {
+	if !passwordhash.Default().Verify(user.PasswordHash, in.Password) {
 		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
 			return nil, err
 		}
@@ -378,8 +378,7 @@ func isPhone(s string) bool {
 }
 
 func needsRehash(hash string) bool {
-	cost, err := bcrypt.Cost([]byte(hash))
-	return err != nil || cost < 12
+	return !passwordhash.Default().IsCurrent(hash)
 }
 
 type RegisterInput struct {
@@ -429,7 +428,7 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 	if err := validatePassword(in.Password, cfg.Password); err != nil {
 		return nil, err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
+	hash, err := passwordhash.Default().Hash(in.Password)
 	if err != nil {
 		return nil, err
 	}

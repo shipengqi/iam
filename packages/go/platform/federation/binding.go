@@ -20,7 +20,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"gorm.io/gorm"
 )
 
@@ -356,7 +356,7 @@ func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.Federate
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
-	hash, err := bcrypt.GenerateFromPassword(secret, 12)
+	hash, err := passwordhash.Default().Hash(string(secret))
 	if err != nil {
 		return nil, err
 	}

@@ -32,7 +32,7 @@ func TestSDKIntrospectAgainstRealHandler(t *testing.T) {
 	t.Run("real decision through SDK client and middleware", func(t *testing.T) {
 		srv := newServer(true)
 		defer srv.Close()
-		inspector, err := sdk.NewHTTPIntrospector(srv.URL, nil)
+		inspector, err := sdk.NewHTTPIntrospector(srv.URL, nil, sdk.WithResourceServerCredentials("t1", "resource-server", "test-secret"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +65,7 @@ func TestSDKIntrospectAgainstRealHandler(t *testing.T) {
 	t.Run("real policy deny becomes 403", func(t *testing.T) {
 		srv := newServer(false)
 		defer srv.Close()
-		inspector, _ := sdk.NewHTTPIntrospector(srv.URL, nil)
+		inspector, _ := sdk.NewHTTPIntrospector(srv.URL, nil, sdk.WithResourceServerCredentials("t1", "resource-server", "test-secret"))
 		nextCalled := false
 		h := sdk.Require(inspector, "get", func(*http.Request) string { return "/r" }, nil)(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { nextCalled = true }))
@@ -87,7 +87,7 @@ func TestSDKIntrospectAgainstRealHandler(t *testing.T) {
 		_ = handler.NewOIDCRouter(handler.OIDCRouterDeps{})
 		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		defer srv.Close()
-		inspector, _ := sdk.NewHTTPIntrospector(srv.URL, nil)
+		inspector, _ := sdk.NewHTTPIntrospector(srv.URL, nil, sdk.WithResourceServerCredentials("t1", "resource-server", "test-secret"))
 		nextCalled := false
 		h := sdk.Require(inspector, "get", func(*http.Request) string { return "/r" }, nil)(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { nextCalled = true }))

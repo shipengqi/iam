@@ -96,3 +96,38 @@ func TestSurfacePolicies(t *testing.T) {
 		})
 	}
 }
+
+// TestClientIPTrustsOnlyConfiguredProxies 守护限流身份与审计 IP 的可信来源：
+// 未配置 TRUSTED_PROXIES 时，客户端自带的 X-Forwarded-For 必须被忽略。
+func TestClientIPTrustsOnlyConfiguredProxies(t *testing.T) {
+	newSurface := func() *httpsurface.Surface {
+		s := httpsurface.New(httpsurface.Deps{})
+		s.Routes(httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/client-ip",
+			Handler: func(c *stdgin.Context) { c.String(http.StatusOK, c.ClientIP()) }})
+		return s
+	}
+	request := func() *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/client-ip", nil)
+		req.RemoteAddr = "192.0.2.10:1234"
+		req.Header.Set("X-Forwarded-For", "203.0.113.99")
+		return req
+	}
+
+	t.Run("spoofed header ignored by default", func(t *testing.T) {
+		t.Setenv("TRUSTED_PROXIES", "")
+		w := httptest.NewRecorder()
+		newSurface().ServeHTTP(w, request())
+		if got := w.Body.String(); got != "192.0.2.10" {
+			t.Fatalf("ClientIP = %q, want direct peer 192.0.2.10", got)
+		}
+	})
+
+	t.Run("configured proxy header honored", func(t *testing.T) {
+		t.Setenv("TRUSTED_PROXIES", "192.0.2.10")
+		w := httptest.NewRecorder()
+		newSurface().ServeHTTP(w, request())
+		if got := w.Body.String(); got != "203.0.113.99" {
+			t.Fatalf("ClientIP = %q, want forwarded 203.0.113.99", got)
+		}
+	})
+}

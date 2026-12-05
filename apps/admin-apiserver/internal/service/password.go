@@ -4,12 +4,12 @@ import (
 	"errors"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // BcryptCost 密码哈希强度，规范要求 ≥ 12。
-const BcryptCost = 12
+const BcryptCost = passwordhash.DefaultCost
 
 // PasswordPolicy 是 domain.PasswordPolicy 的别名：策略定义只有 domain 一份，
 // 管理侧不再维护平行类型。保留别名以便现有装配与测试无需批量改名。
@@ -38,22 +38,17 @@ func ValidatePassword(password string, p PasswordPolicy) *response.APIError {
 	return response.Internal(err)
 }
 
-// HashPassword 生成 bcrypt 哈希。
+// HashPassword 生成当前格式的密码哈希。长度不受 bcrypt 72 字节上限约束。
 func HashPassword(password string) (string, error) {
-	bytes, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
-	return string(bytes), err
+	return passwordhash.Default().Hash(password)
 }
 
 // VerifyPassword 校验明文与哈希是否匹配。
 func VerifyPassword(password, hash string) bool {
-	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+	return passwordhash.Default().Verify(hash, password)
 }
 
-// NeedsRehash 判断哈希是否需要升级（成本低于当前要求）。
+// NeedsRehash 判断哈希是否需要升级（非当前格式或成本低于当前要求）。
 func NeedsRehash(hash string) bool {
-	cost, err := bcrypt.Cost([]byte(hash))
-	if err != nil {
-		return true
-	}
-	return cost < BcryptCost
+	return !passwordhash.Default().IsCurrent(hash)
 }

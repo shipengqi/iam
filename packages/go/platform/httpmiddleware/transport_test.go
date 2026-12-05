@@ -93,3 +93,35 @@ func TestSecureFromRequestIgnoresForwardedHeader(t *testing.T) {
 		t.Fatal("default policy must ignore forwarded headers")
 	}
 }
+
+func TestTrustedProxiesFromEnv(t *testing.T) {
+	t.Run("empty means trust no proxy", func(t *testing.T) {
+		t.Setenv("TRUSTED_PROXIES", "")
+		got, err := httpmiddleware.TrustedProxiesFromEnv()
+		if err != nil || len(got) != 0 {
+			t.Fatalf("got %v / %v, want empty list", got, err)
+		}
+	})
+	t.Run("accepts IPs and CIDRs", func(t *testing.T) {
+		t.Setenv("TRUSTED_PROXIES", " 127.0.0.1, 10.0.0.0/8 ")
+		got, err := httpmiddleware.TrustedProxiesFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"127.0.0.1/32", "10.0.0.0/8"}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	})
+	t.Run("invalid entry is an error", func(t *testing.T) {
+		t.Setenv("TRUSTED_PROXIES", "not-an-ip")
+		if _, err := httpmiddleware.TrustedProxiesFromEnv(); err == nil {
+			t.Fatal("invalid TRUSTED_PROXIES must fail startup")
+		}
+	})
+}

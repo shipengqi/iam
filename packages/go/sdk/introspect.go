@@ -41,11 +41,26 @@ type Decider interface {
 type HTTPIntrospector struct {
 	endpoint string
 	http     *http.Client
+	// resource server 的 OAuth confidential client 凭证（RFC 7662）。
+	// 生产必须配置；未配置时请求不带调用方身份，服务端 fail-closed 返回 401。
+	tenantID string
+	clientID string
+	secret   string
+}
+
+// IntrospectOption 配置 introspect 客户端；未配置凭证的客户端只能连允许匿名的测试服务端。
+type IntrospectOption func(*HTTPIntrospector)
+
+// WithResourceServerCredentials 设置调用方 client_secret_basic 凭证与租户。
+func WithResourceServerCredentials(tenantID, clientID, secret string) IntrospectOption {
+	return func(i *HTTPIntrospector) {
+		i.tenantID, i.clientID, i.secret = tenantID, clientID, secret
+	}
 }
 
 // NewHTTPIntrospector 用 auth-service 基址构造客户端。
 // 调用方可传入带 TLS/mTLS 配置的 http.Client；nil 时使用 2s 超时的默认客户端。
-func NewHTTPIntrospector(baseURL string, client *http.Client) (*HTTPIntrospector, error) {
+func NewHTTPIntrospector(baseURL string, client *http.Client, opts ...IntrospectOption) (*HTTPIntrospector, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return nil, fmt.Errorf("sdk: introspector base URL is required")
@@ -57,7 +72,11 @@ func NewHTTPIntrospector(baseURL string, client *http.Client) (*HTTPIntrospector
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Second}
 	}
-	return &HTTPIntrospector{endpoint: base + "/api/v1/introspect", http: client}, nil
+	i := &HTTPIntrospector{endpoint: base + "/api/v1/introspect", http: client}
+	for _, opt := range opts {
+		opt(i)
+	}
+	return i, nil
 }
 
 // Decide 把 token + 资源模板 + 动作交给 auth-service 判定。
@@ -72,12 +91,13 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 	}
 
 	body, err := json.Marshal(struct {
+		TenantID string            `json:"tenant_id,omitempty"`
 		Token    string            `json:"token"`
 		Resource string            `json:"resource"`
 		Action   string            `json:"action"`
 		OrgID    string            `json:"org_id,omitempty"`
 		Attrs    map[string]string `json:"attrs,omitempty"`
-	}{in.Token, in.Resource, strings.ToLower(in.Action), in.OrgID, in.Attrs})
+	}{i.tenantID, in.Token, in.Resource, strings.ToLower(in.Action), in.OrgID, in.Attrs})
 	if err != nil {
 		return Decision{}, fmt.Errorf("sdk: encode introspect request: %w", err)
 	}
@@ -86,7 +106,13 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 		return Decision{}, fmt.Errorf("sdk: build introspect request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+in.Token)
+	if i.clientID != "" {
+		// 调用方凭证占据 Authorization；被检查的 token 只在 body 中传递，
+		// 避免把「调用方身份」和「被检查对象」混在同一个 header。
+		req.SetBasicAuth(i.clientID, i.secret)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+in.Token)
+	}
 
 	resp, err := i.http.Do(req)
 	if err != nil {

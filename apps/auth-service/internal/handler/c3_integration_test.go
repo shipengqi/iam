@@ -88,7 +88,7 @@ func TestC3RealDependencies(t *testing.T) {
 	revocations := oidc.NewRedisRevocationStore(rdb)
 	gate := oidc.NewGate(state, clients, revocations, oidc.AdminAudience)
 	keys := oidc.NewKeyManager("https://auth.example.com", gate, oidc.AdminAudience)
-	if _, err := keys.GenerateKey(); err != nil {
+	if _, err := keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	credRevocation := platformcred.New(authcred.NewRedisSink(revocations, sessions, state), nil, oidc.DefaultRevocationTTL)

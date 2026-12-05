@@ -10,7 +10,6 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 
-	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jwt"
 )
 
@@ -51,22 +50,30 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 		return TokenClaims{}, errors.New("oidc: unexpected token purpose")
 	}
 
-	m.mu.RLock()
-	key, ok := m.public.LookupKeyID(header.Kid)
-	m.mu.RUnlock()
-	if !ok {
-		return TokenClaims{}, errors.New("oidc: unknown kid")
+	// tid 从未验签 payload 读出，仅作选择租户密钥环的索引提示。
+	// 篡改它只会选错环导致 kid 不存在而拒绝，不能绕过验签。
+	var hint struct {
+		TenantID string `json:"tid"`
+	}
+	pb, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return TokenClaims{}, err
+	}
+	if err := json.Unmarshal(pb, &hint); err != nil {
+		return TokenClaims{}, err
+	}
+	if !m.HasTenantKey(hint.TenantID, header.Kid) {
+		return TokenClaims{}, errors.New("oidc: unknown kid for tenant")
 	}
 
 	// 2. 用 jwx 验签并解析 claims（密码学细节交给成熟库）
 	tok, err := jwt.Parse([]byte(token),
-		jwt.WithKeySet(m.publicSetForKey(header.Kid)),
+		jwt.WithKeySet(m.publicSetForTenant(hint.TenantID, header.Kid)),
 		jwt.WithValidate(false),
 	)
 	if err != nil {
 		return TokenClaims{}, err
 	}
-	_ = key
 
 	var claims TokenClaims
 	_ = tok.Get("token_use", &claims.Purpose)
@@ -161,17 +168,6 @@ func (m *KeyManager) VerifyIDToken(ctx context.Context, token, clientID string) 
 		return TokenClaims{}, errors.New("oidc: expected RP required")
 	}
 	return m.verify(ctx, token, "id", clientID)
-}
-
-// publicSetForKey 构造只含指定 kid 的公钥集合，供 jwt.Parse 按 kid 验签。
-func (m *KeyManager) publicSetForKey(kid string) jwk.Set {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	set := jwk.NewSet()
-	if k, ok := m.public.LookupKeyID(kid); ok {
-		_ = set.AddKey(k)
-	}
-	return set
 }
 
 func splitToken(token string) []string {

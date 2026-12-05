@@ -44,7 +44,7 @@ func TestE2BackchannelRealRedis(t *testing.T) {
 		issuer = "http://127.0.0.1:8080"
 	}
 	keys := oidc.NewKeyManager(issuer, oidc.NewTestGate(nil, nil, nil, ""))
-	if _, err := keys.GenerateKey(); err != nil {
+	if _, err := keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 

@@ -123,7 +123,8 @@ func (memoryRevocationSink) DeleteSession(context.Context, platformcred.Scope) e
 
 var _ platformcred.Sink = memoryRevocationSink{}
 
-func refreshTokenKey(token string) string { return "iam:oidc:refresh:" + token }
+// refreshTokenKey 以摘要为键：Redis 快照泄露不得直接得到可用的 refresh token。
+func refreshTokenKey(token string) string { return "iam:oidc:refresh:" + onetime.Digest(token) }
 
 type refreshFamilyKey struct{}
 

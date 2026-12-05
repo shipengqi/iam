@@ -48,7 +48,8 @@ type storedCode struct {
 	UserID string      `json:"user_id"`
 }
 
-func codeKey(code string) string { return "iam:oidc:code:" + code }
+// codeKey 以摘要为键：授权码是一次性凭据，明文不得出现在 Redis key 中。
+func codeKey(code string) string { return "iam:oidc:code:" + onetime.Digest(code) }
 
 // Save 写入授权码与 TTL。
 func (s *RedisCodeStore) Save(ctx context.Context, code string, req AuthRequest, userID string, ttl time.Duration) error {

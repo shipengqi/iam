@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/redis/go-redis/v9"
 )
@@ -112,8 +113,10 @@ func NewRedisStore(rdb *redis.Client) *RedisStore {
 	return &RedisStore{rdb: rdb}
 }
 
+// ssoKey 以摘要为键：sessionID 就是 iam_sso Cookie 的值，明文入 key 会让
+// Redis 快照直接等价于一批可冒用的会话。
 func ssoKey(tenantID, sessionID string) string {
-	return fmt.Sprintf("iam:sso:%s:%s", tenantID, sessionID)
+	return fmt.Sprintf("iam:sso:%s:%s", tenantID, onetime.Digest(sessionID))
 }
 
 // userIndexKey 记录用户的所有 session ID，便于批量撤销（Set 结构）。

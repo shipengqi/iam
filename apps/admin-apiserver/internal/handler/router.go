@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
@@ -87,6 +88,9 @@ func NewRouter(deps RouterDeps) *Router {
 		idpSvc:           deps.IdPSvc,
 		scimTokenSvc:     deps.SCIMTokenSvc,
 		identityMappings: deps.IdentityMappings,
+	}
+	if err := r.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
+		panic("handler: configure trusted proxies: " + err.Error())
 	}
 	r.engine.Use(gin.Recovery())
 	for _, middleware := range deps.Before {

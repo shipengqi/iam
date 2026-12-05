@@ -13,7 +13,7 @@ import (
 // 该用例放在包内，直接改写未导出的 TTL 字段，无需为测试扩公开 API。
 func TestSignTokensUsesIndependentIDTTL(t *testing.T) {
 	km := NewKeyManager("https://auth.example.com", NewTestGate(nil, nil, nil, ""))
-	if _, err := km.GenerateKey(); err != nil {
+	if _, err := km.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	flow := NewFlow(NewMemoryCodeStore(), NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})

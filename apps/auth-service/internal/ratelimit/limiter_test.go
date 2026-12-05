@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/redis/go-redis/v9"
 )
@@ -48,6 +49,37 @@ func TestAllowFixedWindow(t *testing.T) {
 	}
 	// 清理测试 key。
 	_ = rdb.Del(ctx, "iam:ratelimit:login:"+identity).Err()
+}
+
+// TestAllowWindowDoesNotExtendOnEveryRequest 守护固定窗口语义：持续请求不得续期 TTL。
+func TestAllowWindowDoesNotExtendOnEveryRequest(t *testing.T) {
+	srv, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	limiter := ratelimit.New(rdb, map[string]ratelimit.Policy{
+		"login": {Limit: 100, Window: time.Minute},
+	})
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		if ok, err := limiter.Allow(ctx, "login", "ttl-check"); err != nil || !ok {
+			t.Fatalf("request %d = %v / %v", i, ok, err)
+		}
+	}
+	key := "iam:ratelimit:login:ttl-check"
+	if got := srv.TTL(key); got <= 0 || got > time.Minute {
+		t.Fatalf("TTL after 10 requests = %v, want (0,1m]", got)
+	}
+	srv.FastForward(2 * time.Minute)
+	if ok, err := limiter.Allow(ctx, "login", "ttl-check"); err != nil || !ok {
+		t.Fatalf("request after window expiry = %v / %v", ok, err)
+	}
+	if got, err := srv.Get(key); err != nil || got != "1" {
+		t.Fatalf("counter after window expiry = %q / %v, want 1", got, err)
+	}
 }
 
 // TestAllowDisabledScope 未配置的 scope 不限流（不依赖 Redis）。

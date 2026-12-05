@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
@@ -25,6 +26,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -61,6 +63,9 @@ type OIDCRouter struct {
 	sessionMgmt    *sessionmgmt.Service           // 会话/设备管理深模块
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
+	introspectAuth IntrospectAuthenticator
+	consents       *consent.Service
+	consentBase    string
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 	identity       *identity.Resolver
 	recovery       RecoveryService
@@ -86,6 +91,9 @@ type OIDCRouterDeps struct {
 	SessionClients sso.ClientIndex
 	Backchannel    LogoutNotifier
 	Introspector   Introspector
+	IntrospectAuth IntrospectAuthenticator // introspect 调用方认证（RFC 7662）
+	Consents       *consent.Service       // OAuth 授权同意记录（R-06/R-10）
+	ConsentBase    string                 // 托管 consent 页根地址
 	States         identity.StateReader
 	Recovery       RecoveryService
 }
@@ -93,7 +101,8 @@ type OIDCRouterDeps struct {
 // NewOIDCRouter constructs the whole module in one call.
 func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil ||
-		deps.Introspector == nil || deps.Surface == nil || deps.Recovery == nil ||
+		deps.Introspector == nil || deps.IntrospectAuth == nil || deps.Consents == nil ||
+		deps.Surface == nil || deps.Recovery == nil ||
 		deps.Auditor == nil || deps.States == nil || deps.SessionClients == nil ||
 		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil {
 		panic("handler: incomplete OIDC module dependencies")
@@ -108,7 +117,8 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
 		revocation: deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
-		introspector: deps.Introspector, recovery: deps.Recovery,
+		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
+		consents: deps.Consents, consentBase: deps.ConsentBase,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -220,6 +230,9 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/introspect",
 			Middlewares: []gin.HandlerFunc{introspectLimit}, Handler: r.introspect},
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/userinfo", Handler: r.userinfo},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/consent/decision", Handler: r.consentDecision},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/me/grants", Handler: r.listGrants},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/me/grants/revoke", Handler: r.revokeGrant},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/login",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{loginLimit}, Handler: r.ssoLogin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout", Handler: r.ssoLogout},
@@ -411,7 +424,9 @@ func (r *OIDCRouter) discovery(c *gin.Context) {
 
 func (r *OIDCRouter) jwks(c *gin.Context) {
 	w := c.Writer
-	data, err := r.keys.JWKS()
+	// 按租户返回公钥集：discovery 的 issuer 是 per-tenant 的，JWKS 也必须
+	// 随租户隔离，否则资源端按 issuer 取 JWKS 会跨租户接受 token。
+	data, err := r.keys.JWKS(c.Param("tenantID"))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -577,8 +592,51 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 
+	// consent 关卡（R-06/R-10）：租户要求同意且现有 grant 未覆盖本次 scope 时，
+	// 把已认证主体与本次请求绑定进一次性事务，跳转托管同意页；不在 URL 里
+	// 回传密码/凭据，也不跳过同意直接签码。
+	if policy.ConsentRequired {
+		active, err := r.consents.Active(ctx, tenantID, subject.UserID, clientID)
+		if err != nil && !errors.Is(err, consent.ErrNoGrant) {
+			redirectError(response.NewAPIError(response.CodeStateUnavailable, "consent state unavailable", nil))
+			return
+		}
+		if !consent.Satisfied(active, authReq.Scope) {
+			if r.sessionIss.Transactions() == nil {
+				redirectError(response.NewAPIError(response.CodeStateUnavailable,
+					"authorization transaction store is not configured", nil))
+				return
+			}
+			txnToken, err := r.sessionIss.Transactions().Issue(ctx, authtxn.Transaction{
+				Subject: subject,
+				Binding: authtxn.Binding{
+					ClientID: clientID, RedirectURI: redirectURI, ResponseType: authReq.ResponseType,
+					Scope: authReq.Scope, State: authReq.State, Nonce: authReq.Nonce,
+					CodeChallenge: authReq.CodeChallenge, CodeChallengeMethod: authReq.CodeChallengeMethod,
+					Resource: authReq.Resource,
+				},
+			})
+			if err != nil {
+				redirectError(err)
+				return
+			}
+			link, err := pagelinks.Resolve(r.consentBase, "/consent", tenantID, txnToken)
+			if err != nil {
+				redirectError(response.NewAPIError(response.CodeStateUnavailable, "consent page unavailable", nil))
+				return
+			}
+			http.Redirect(w, req, link, http.StatusFound)
+			return
+		}
+	}
+	r.completeAuthorization(ctx, w, req, authReq, subject, sessionID, redirectError)
+}
+
+// completeAuthorization 是 authorize 与同意决策端点共用的最后一步：
+// 把真实认证事实固化进授权码，再重定向回 RP。
+func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseWriter, req *http.Request,
+	authReq oidc.AuthRequest, subject authn.Context, sessionID string, redirectError func(error)) {
 	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销
-	// 把真实认证事实带进授权码：Token 的 amr/auth_time 由此而来，不能重新推断。
 	authReq.Methods = subject.Methods
 	authReq.AuthTime = subject.AuthTime
 	authReq.CredentialVersion = subject.CredentialVersion
@@ -588,8 +646,8 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 	if sessionID != "" {
-		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), tenantID, sessionID, clientID); err != nil {
-			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", tenantID)
+		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), authReq.TenantID, sessionID, authReq.ClientID); err != nil {
+			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", authReq.TenantID)
 		}
 	}
 	http.Redirect(w, req, url, http.StatusFound)

@@ -22,9 +22,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // resetDeps 汇总找回密码最小测试桩。
@@ -67,9 +67,9 @@ func (*noopRevoker) RevokeUser(context.Context, string, string, time.Duration) e
 func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	t.Helper()
 	users := newMemStore()
-	hash, _ := bcrypt.GenerateFromPassword([]byte("Old!Pass123"), 12)
+	hash, _ := passwordhash.Default().Hash("Old!Pass123")
 	now := time.Now()
-	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now})
+	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: hash, Status: "active", EmailVerifiedAt: &now})
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	adm := tenantadmission.NewStubAdmission()
@@ -144,7 +144,7 @@ func TestResetPasswordEndpointSuccess(t *testing.T) {
 		t.Fatalf("reset status=%d body=%s", w.Code, w.Body.String())
 	}
 	u, _ := deps.users.GetByID(context.Background(), "u1")
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("New!Pass456")) != nil {
+	if !passwordhash.Default().Verify(u.PasswordHash, "New!Pass456") {
 		t.Fatal("password not changed")
 	}
 }

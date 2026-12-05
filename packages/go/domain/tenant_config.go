@@ -13,6 +13,7 @@ type AuthPolicy struct {
 	AllowRegister        bool   `json:"allow_register"`          // 是否允许自助注册
 	RequireMFA           bool   `json:"require_mfa"`             // 是否强制 MFA
 	RequireVerifiedEmail bool   `json:"require_verified_email"`  // 是否要求邮箱验证后才能登录与找回
+	ConsentRequired      bool   `json:"consent_required"`        // 跨应用首次授权/新增 scope 时展示同意页
 	PasswordGrant        bool   `json:"password_grant"`          // 是否允许 Resource Owner Password Credentials
 	CaptchaMode          string `json:"captcha_mode"`            // 验证码类型：image（字符图片）或 behavior（点选行为）
 	// AllowedMFAMethods 是租户允许的 MFA 因子白名单；空值按 DefaultTenantConfig 补齐。

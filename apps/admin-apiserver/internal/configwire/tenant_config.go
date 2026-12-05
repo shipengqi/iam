@@ -15,6 +15,7 @@ var tenantConfigFields = []Field{
 		{Name: "allow_register", Required: true, Validate: boolean},
 		{Name: "require_mfa", Required: true, Validate: boolean},
 		{Name: "require_verified_email", Required: true, Validate: boolean},
+		{Name: "consent_required", Validate: boolean}, // 可选：缺省按 false（不强制同意）
 		{Name: "password_grant", Required: true, Validate: boolean},
 		{Name: "captcha_mode", Required: true, Validate: text(0)},
 		{Name: "allowed_mfa_methods", Validate: textList(0, 0)},

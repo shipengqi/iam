@@ -43,11 +43,20 @@ func SecureCookiePolicyFromEnv() (SecureCookiePolicy, error) {
 	default:
 		return SecureCookiePolicy{}, fmt.Errorf("httpmiddleware: COOKIE_SECURE must be auto, true or false")
 	}
-	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
-	if raw == "" {
-		return policy, nil
+	trusted, err := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		return SecureCookiePolicy{}, err
 	}
-	for _, item := range strings.Split(raw, ",") {
+	policy.trusted = trusted
+	return policy, nil
+}
+
+// parseTrustedProxies 是 TRUSTED_PROXIES 的唯一解析入口。
+// SecureCookiePolicy 与 gin 的 SetTrustedProxies 共用同一份可信网段，
+// 避免「Cookie 判定信任代理、ClientIP 却信任任意 XFF」的不一致。
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	var trusted []netip.Prefix
+	for _, item := range strings.Split(strings.TrimSpace(raw), ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
 			continue
@@ -55,18 +64,42 @@ func SecureCookiePolicyFromEnv() (SecureCookiePolicy, error) {
 		if strings.Contains(item, "/") {
 			prefix, err := netip.ParsePrefix(item)
 			if err != nil {
-				return SecureCookiePolicy{}, fmt.Errorf("httpmiddleware: invalid TRUSTED_PROXIES entry %q: %w", item, err)
+				return nil, fmt.Errorf("httpmiddleware: invalid TRUSTED_PROXIES entry %q: %w", item, err)
 			}
-			policy.trusted = append(policy.trusted, prefix.Masked())
+			trusted = append(trusted, prefix.Masked())
 			continue
 		}
 		addr, err := netip.ParseAddr(item)
 		if err != nil {
-			return SecureCookiePolicy{}, fmt.Errorf("httpmiddleware: invalid TRUSTED_PROXIES entry %q: %w", item, err)
+			return nil, fmt.Errorf("httpmiddleware: invalid TRUSTED_PROXIES entry %q: %w", item, err)
 		}
-		policy.trusted = append(policy.trusted, netip.PrefixFrom(addr, addr.BitLen()))
+		trusted = append(trusted, netip.PrefixFrom(addr, addr.BitLen()))
 	}
-	return policy, nil
+	return trusted, nil
+}
+
+// TrustedProxiesFromEnv 返回 gin.SetTrustedProxies 可直接消费的可信网段。
+// 空列表表示不信任任何代理头，ClientIP 只取 RemoteAddr——这是生产默认。
+func TrustedProxiesFromEnv() ([]string, error) {
+	prefixes, err := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		out = append(out, prefix.String())
+	}
+	return out, nil
+}
+
+// MustTrustedProxiesFromEnv 供没有 error 返回的路由构造器使用。
+// 非法配置必须在构造期终止启动，不能静默退化为「信任所有代理」。
+func MustTrustedProxiesFromEnv() []string {
+	proxies, err := TrustedProxiesFromEnv()
+	if err != nil {
+		panic(err)
+	}
+	return proxies
 }
 
 // Secure reports the cookie attribute for one request. An explicit deployment

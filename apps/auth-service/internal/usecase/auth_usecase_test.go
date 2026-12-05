@@ -14,8 +14,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // --- 内存 UserReader/Writer 桩 ---
@@ -85,10 +85,10 @@ func (s *memUserStore) Create(ctx context.Context, u *domain.User) error {
 }
 
 func makeUser(phone, email, password, status string) *domain.User {
-	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 12)
+	hash, _ := passwordhash.Default().Hash(password)
 	return &domain.User{
 		ID: "u1", TenantID: "t_1", Phone: phone, Email: email,
-		Username: phone, PasswordHash: string(hash), Status: status,
+		Username: phone, PasswordHash: hash, Status: status,
 	}
 }
 
@@ -234,7 +234,7 @@ func TestRegisterSuccess(t *testing.T) {
 	if u.Email != "a@x.com" || u.DisplayName != "张三" || u.Username != "13800000001" {
 		t.Fatalf("user = %+v", u)
 	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("Str0ng!Pass")) != nil {
+	if !passwordhash.Default().Verify(u.PasswordHash, "Str0ng!Pass") {
 		t.Fatal("password not hashed")
 	}
 }

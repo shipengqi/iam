@@ -32,11 +32,11 @@ func TestB1OriginalGenerationCannotBeUpgraded(t *testing.T) {
 	}
 	checker := credentialstate.New(db.New(gdb))
 	crypto := NewKeyManager("https://b1.example", NewTestGate(nil, nil, nil, ""))
-	kid, err := crypto.GenerateKey()
+	kid, err := crypto.GenerateKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := crypto.ExportKey(kid)
+	key, err := crypto.ExportKey("", kid)
 	if err != nil {
 		t.Fatal(err)
 	}

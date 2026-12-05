@@ -126,11 +126,19 @@ func (r *OIDCRouter) writeUserinfo(c *gin.Context, resolved identity.Resolved) {
 			data["locale"] = user.Locale
 		}
 	}
-	if sliceContains(scopes, "email") && user.Email != "" {
-		data["email"] = user.Email
+	// OIDC Core §5.1：email/phone scope 必须同时给出 verified 标志，
+	// RP 才能判断标识是否可作为账号合并/找回依据。未验证时明确返回 false。
+	if sliceContains(scopes, "email") {
+		data["email_verified"] = user.EmailVerifiedAt != nil
+		if user.Email != "" {
+			data["email"] = user.Email
+		}
 	}
-	if sliceContains(scopes, "phone") && user.Phone != "" {
-		data["phone_number"] = user.Phone
+	if sliceContains(scopes, "phone") {
+		data["phone_number_verified"] = user.PhoneVerifiedAt != nil
+		if user.Phone != "" {
+			data["phone_number"] = user.Phone
+		}
 	}
 	protocolJSON(w, 200, data)
 }

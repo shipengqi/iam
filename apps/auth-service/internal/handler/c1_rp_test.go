@@ -102,7 +102,7 @@ func c1RP(t *testing.T, confidential bool) *c1RPFixture {
 	other.ResourceAudiences = []string{oidc.UserinfoAudience}
 	f.clients = &c1ClientStore{clients: map[string]*handler.Client{"rp": f.client, "other": &other}, user: domain.User{ID: "u1", TenantID: "t_1", Status: "active", DisplayName: "Real Profile", Email: "unverified@example.com", Phone: "+8613800000000"}}
 	f.keys = oidc.NewKeyManager(f.server.URL, oidc.NewTestGate(nil, f.clients, nil, oidc.AdminAudience), oidc.AdminAudience)
-	if _, err := f.keys.GenerateKey(); err != nil {
+	if _, err := f.keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	adm := tenantadmission.NewStubAdmission()
@@ -201,7 +201,7 @@ func TestC1IndependentZitadelRP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if info["sub"] != "u1" || info["name"] != "Real Profile" || info["roles"] != nil || info["email_verified"] != nil || info["phone_number_verified"] != nil {
+			if info["sub"] != "u1" || info["name"] != "Real Profile" || info["roles"] != nil || info["email_verified"] != false || info["phone_number_verified"] != false {
 				t.Fatalf("userinfo: %#v", info)
 			}
 			refreshed, err := goSDK.Refresh(context.Background(), tokens.RefreshToken)

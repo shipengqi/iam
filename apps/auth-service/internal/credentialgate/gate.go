@@ -81,6 +81,13 @@ type Revocations interface {
 	IsRevoked(ctx context.Context, claims Claims) (bool, error)
 }
 
+// GrantChecker reports whether the tenant requires OAuth consent and, if so,
+// whether an active grant covers the requested scopes. Reading failures must
+// be returned as errors so the gate fails closed.
+type GrantChecker interface {
+	Check(ctx context.Context, tenantID, userID, clientID, scope string) (required, satisfied bool, err error)
+}
+
 // Gate is the only seam callers cross for "may this context continue?".
 type Gate interface {
 	Check(ctx context.Context, op Operation, facts Facts) error
@@ -98,6 +105,7 @@ type Guard struct {
 	audience           string
 	strict             bool
 	requireRevocations bool
+	grants             GrantChecker
 }
 
 // New constructs the production gate. Every dependency is required: a nil
@@ -107,6 +115,18 @@ func New(checker Checker, clients ClientReader, revocations Revocations, audienc
 		panic("credentialgate: checker, client policy and revocations are required")
 	}
 	return &Guard{checker: checker, clients: clients, revocations: revocations, audience: audience, strict: true}
+}
+
+// NewWithGrants is the production constructor when OAuth consent is in force.
+// Consent is checked on verification/refresh/revalidation only: issuance happens
+// before the user grants consent in the authorization flow.
+func NewWithGrants(checker Checker, clients ClientReader, revocations Revocations, audience string, grants GrantChecker) *Guard {
+	g := New(checker, clients, revocations, audience)
+	if grants == nil {
+		panic("credentialgate: grant checker required")
+	}
+	g.grants = grants
+	return g
 }
 
 // NewTest constructs an explicit deterministic adapter for isolated module
@@ -179,6 +199,15 @@ func (g *Guard) Check(ctx context.Context, op Operation, facts Facts) error {
 			resource = g.audience
 		}
 		if err := client.Check(grant, facts.Scope, resource); err != nil {
+			return ErrDenied
+		}
+	}
+	if g.grants != nil && op != OperationIssue && facts.ClientID != "" && facts.UserID != "" {
+		required, satisfied, err := g.grants.Check(ctx, facts.TenantID, facts.UserID, facts.ClientID, facts.Scope)
+		if err != nil {
+			return ErrStateUnavailable
+		}
+		if required && !satisfied {
 			return ErrDenied
 		}
 	}

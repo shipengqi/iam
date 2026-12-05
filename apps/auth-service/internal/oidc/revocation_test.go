@@ -15,7 +15,7 @@ import (
 func newSigningKeys(t *testing.T, store oidc.RevocationStore) *oidc.KeyManager {
 	t.Helper()
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, store, ""))
-	if _, err := km.GenerateKey(); err != nil {
+	if _, err := km.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	return km

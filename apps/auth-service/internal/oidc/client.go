@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/iam-platform/iam/packages/go/domain/oidcpolicy"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 )
 
 const UserinfoAudience = "iam-userinfo"
@@ -69,7 +69,7 @@ func (c *Client) Authenticate(method, secret string) error {
 		}
 		return nil
 	case c.ClientType == "confidential" && c.TokenEndpointAuthMethod == "client_secret_basic":
-		if method != "client_secret_basic" || secret == "" || bcrypt.CompareHashAndPassword([]byte(c.SecretHash), []byte(secret)) != nil {
+		if method != "client_secret_basic" || secret == "" || !passwordhash.Default().Verify(c.SecretHash, secret) {
 			return invalid
 		}
 		return nil

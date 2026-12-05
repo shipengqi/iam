@@ -56,7 +56,7 @@ func TestAuthRequestValidation(t *testing.T) {
 func TestAuthorizeAndExchange(t *testing.T) {
 	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	km.GenerateKey()
+	km.GenerateKey("")
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
@@ -94,7 +94,7 @@ func TestAuthorizeAndExchange(t *testing.T) {
 func TestExchangeRejectsWrongPKCE(t *testing.T) {
 	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
-	km.GenerateKey()
+	km.GenerateKey("")
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
@@ -114,7 +114,7 @@ func TestExchangeRejectsWrongPKCE(t *testing.T) {
 func TestExchangeRejectsClientMismatch(t *testing.T) {
 	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
-	km.GenerateKey()
+	km.GenerateKey("")
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
@@ -133,7 +133,7 @@ func TestExchangeRejectsClientMismatch(t *testing.T) {
 func TestRefreshRotation(t *testing.T) {
 	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("issuer", oidc.NewTestGate(nil, nil, nil, ""))
-	km.GenerateKey()
+	km.GenerateKey("")
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
@@ -175,7 +175,7 @@ func TestRefreshRotation(t *testing.T) {
 func TestNoncePropagatesToIDToken(t *testing.T) {
 	ctx := flowTestContext("t_1", "app1")
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	if _, err := km.GenerateKey(); err != nil {
+	if _, err := km.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), km, tenantadmission.NewStubAdmission(), flowTestClients{})

@@ -9,6 +9,7 @@ import (
 	"errors"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
@@ -65,6 +66,7 @@ type OIDCRouterOptions struct {
 	SessionClients sso.ClientIndex
 	Backchannel    handler.LogoutNotifier
 	Introspector   handler.Introspector
+	IntrospectAuth handler.IntrospectAuthenticator
 	States         identity.StateReader
 	Recovery       handler.RecoveryService
 }
@@ -143,6 +145,16 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		Auditor: auditor, Sessions: sessions, SessionIss: sessionIss,
 		Revocation: revocation, SessionClients: sessionClients,
 		Backchannel: opts.Backchannel, Introspector: introspector,
+		IntrospectAuth: introspectAuth(opts.IntrospectAuth),
+		Consents: consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
 		States: states, Recovery: recovery,
 	})
+}
+
+// introspectAuth 默认允许测试客户端匿名调用；显式注入则完全交给调用方的策略。
+func introspectAuth(injected handler.IntrospectAuthenticator) handler.IntrospectAuthenticator {
+	if injected != nil {
+		return injected
+	}
+	return handler.AllowAllIntrospectAuthenticator{}
 }

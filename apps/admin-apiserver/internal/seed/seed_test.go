@@ -12,7 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"gorm.io/gorm"
 )
 
@@ -197,9 +197,9 @@ func TestSeedPlaintextPasswordUsesCost12(t *testing.T) {
 		Select("password_hash").Scan(&hash).Error; err != nil || hash == "" {
 		t.Fatalf("read hash: %v / %q", err, hash)
 	}
-	cost, err := bcrypt.Cost([]byte(hash))
+	cost, err := passwordhash.Default().Cost(hash)
 	if err != nil {
-		t.Fatalf("bcrypt cost: %v", err)
+		t.Fatalf("password hash cost: %v", err)
 	}
 	if cost != 12 {
 		t.Fatalf("bcrypt cost = %d, want 12 (SECURITY baseline)", cost)

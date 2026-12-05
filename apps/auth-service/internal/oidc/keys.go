@@ -1,5 +1,9 @@
 // Package oidc 实现 OIDC Provider 核心：RSA 密钥环、JWT 签发与 JWKS 输出。
 // JWT/JWK 底层使用 lestrrat-go/jwx/v3（OIDC 认证库 zitadel/oidc、fosite 的同类依赖）。
+//
+// 密钥环按租户隔离（R-05）：discovery 的 issuer 是 per-tenant 的，若签名密钥
+// 全局共用，资源端按 issuer 取 JWKS 后会跨租户接受 token。每个租户有独立的
+// active key 与历史 key，JWKS 端点也按租户过滤。
 package oidc
 
 import (
@@ -8,39 +12,64 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jws"
 	"github.com/lestrrat-go/jwx/v3/jwt"
 )
 
-// KeyManager 管理签名密钥环，支持轮换（多 key 并存，按 kid 区分）。
+// tenantRing 是一个租户（含空串表示系统环）的独立密钥环。
+type tenantRing struct {
+	private map[string]jwk.Key         // kid → 私钥 JWK（签名用）
+	rawPriv map[string]*rsa.PrivateKey // kid → 原始私钥（导出 PEM 用）
+	rawPub  map[string]*rsa.PublicKey  // kid → 公钥（验签用）
+	public  jwk.Set                    // 该租户的公钥集合（JWKS 输出）
+	current string
+}
+
+func newTenantRing() *tenantRing {
+	return &tenantRing{
+		private: map[string]jwk.Key{},
+		rawPriv: map[string]*rsa.PrivateKey{},
+		rawPub:  map[string]*rsa.PublicKey{},
+		public:  jwk.NewSet(),
+	}
+}
+
+// KeyManager 管理各租户的签名密钥环，支持轮换（多 key 并存，按 kid 区分）。
+// store 非空时，签发路径会对未知租户懒加载/创建密钥；为空时只能使用已导入的密钥。
 type KeyManager struct {
 	mu               sync.RWMutex
-	private          map[string]jwk.Key         // kid → 私钥 JWK（签名用）
-	rawPriv          map[string]*rsa.PrivateKey // kid → 原始私钥（导出 PEM 用）
-	rawPub           map[string]*rsa.PublicKey  // kid → 公钥（验签用，避免 Export 类型问题）
-	public           jwk.Set                    // 公钥集合（JWKS 输出）
-	current          string
+	rings            map[string]*tenantRing
 	issuer           string
 	resourceAudience string
 	gate             credentialgate.Gate
+	store            KeyStore
+	ensureMu         sync.Mutex // 串行化懒创建，避免同租户并发生成多把 key
 }
 
 // NewKeyManager builds the keyring around one credential gate. The gate owns
 // generation, client policy and revocation; there is no constructor that turns
-// those checks off.
+// those checks off. Callers that need lazy per-tenant key provisioning use
+// NewKeyManagerWithStore; without a store, keys must be imported or generated first.
 func NewKeyManager(issuer string, gate credentialgate.Gate, audience ...string) *KeyManager {
+	return NewKeyManagerWithStore(issuer, gate, nil, audience...)
+}
+
+// NewKeyManagerWithStore wires the persistence seam so a new tenant gets its own
+// signing key on first issuance, without a service restart.
+func NewKeyManagerWithStore(issuer string, gate credentialgate.Gate, store KeyStore, audience ...string) *KeyManager {
 	if gate == nil {
 		panic("oidc: credential gate required")
 	}
@@ -49,20 +78,28 @@ func NewKeyManager(issuer string, gate credentialgate.Gate, audience ...string) 
 		resourceAudience = audience[0]
 	}
 	return &KeyManager{
-		private:          map[string]jwk.Key{},
-		rawPriv:          map[string]*rsa.PrivateKey{},
-		rawPub:           map[string]*rsa.PublicKey{},
-		public:           jwk.NewSet(),
+		rings:            map[string]*tenantRing{},
 		issuer:           issuer,
 		gate:             gate,
+		store:            store,
 		resourceAudience: resourceAudience,
 	}
 }
 
 func (m *KeyManager) Gate() credentialgate.Gate { return m.gate }
 
-// GenerateKey 生成新密钥并设为当前签名密钥（保留旧密钥供 JWKS 验证历史 token）。
-func (m *KeyManager) GenerateKey() (kid string, err error) {
+// ring 返回租户的密钥环；不存在时创建空环。
+func (m *KeyManager) ring(tenantID string) *tenantRing {
+	r, ok := m.rings[tenantID]
+	if !ok {
+		r = newTenantRing()
+		m.rings[tenantID] = r
+	}
+	return r
+}
+
+// GenerateKey 为租户生成新密钥并设为当前签名密钥（保留旧密钥供历史 token 验签）。
+func (m *KeyManager) GenerateKey(tenantID string) (kid string, err error) {
 	raw, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return "", err
@@ -71,7 +108,12 @@ func (m *KeyManager) GenerateKey() (kid string, err error) {
 	if err != nil {
 		return "", err
 	}
-	kid = fmt.Sprintf("k_%d", time.Now().UnixMilli())
+	// kid 全局唯一（verify 按 kid 定位），时间戳加随机后缀避免并发/跨租户碰撞。
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", err
+	}
+	kid = fmt.Sprintf("k_%d_%s", time.Now().UnixMilli(), hex.EncodeToString(suffix))
 	if err := priv.Set(jwk.KeyIDKey, kid); err != nil {
 		return "", err
 	}
@@ -82,6 +124,9 @@ func (m *KeyManager) GenerateKey() (kid string, err error) {
 	if err != nil {
 		return "", err
 	}
+	if err := pub.Set(jwk.KeyIDKey, kid); err != nil {
+		return "", err
+	}
 	if err := pub.Set(jwk.AlgorithmKey, jwa.RS256().String()); err != nil {
 		return "", err
 	}
@@ -90,11 +135,12 @@ func (m *KeyManager) GenerateKey() (kid string, err error) {
 	}
 
 	m.mu.Lock()
-	m.private[kid] = priv
-	m.rawPriv[kid] = raw
-	m.rawPub[kid] = &raw.PublicKey
-	_ = m.public.AddKey(pub)
-	m.current = kid
+	r := m.ring(tenantID)
+	r.private[kid] = priv
+	r.rawPriv[kid] = raw
+	r.rawPub[kid] = &raw.PublicKey
+	_ = r.public.AddKey(pub)
+	r.current = kid
 	m.mu.Unlock()
 	return kid, nil
 }
@@ -104,20 +150,20 @@ func (m *KeyManager) GenerateKey() (kid string, err error) {
 // PrivatePEM 在落库前由调用方经 platform/secret 加密。
 type KeyRecord struct {
 	Kid        string
+	TenantID   string
 	PrivatePEM string
 	PublicPEM  string
 	Status     string // active / retired
 	Version    int64
 }
 
-// ImportKeys 从持久化记录恢复密钥环，并把 status=active 的 key 设为当前签名密钥。
-// 多实例启动时都调用它，即可共享同一把 DB 中的 active key——这是 auth-service
-// 水平扩展的前提（各实例签发/验签使用相同密钥）。
+// ImportKeys 从持久化记录恢复各租户的密钥环，并把每租户 status=active 的 key
+// 设为当前签名密钥。多实例启动时都调用它，即可共享 DB 中的 active keys。
 func (m *KeyManager) ImportKeys(records []KeyRecord) error {
 	if len(records) == 0 {
 		return fmt.Errorf("oidc: no key records to import")
 	}
-	active := ""
+	active := map[string]string{}
 	for _, rec := range records {
 		block, _ := pem.Decode([]byte(rec.PrivatePEM))
 		if block == nil {
@@ -146,32 +192,39 @@ func (m *KeyManager) ImportKeys(records []KeyRecord) error {
 		_ = pub.Set(jwk.KeyUsageKey, "sig")
 
 		m.mu.Lock()
-		m.private[rec.Kid] = priv
-		m.rawPriv[rec.Kid] = privRaw
-		m.rawPub[rec.Kid] = &privRaw.PublicKey
-		// 避免重复 AddKey（多实例各自内存为空，正常不会重复）。
-		if _, exists := m.public.LookupKeyID(rec.Kid); !exists {
-			_ = m.public.AddKey(pub)
+		r := m.ring(rec.TenantID)
+		r.private[rec.Kid] = priv
+		r.rawPriv[rec.Kid] = privRaw
+		r.rawPub[rec.Kid] = &privRaw.PublicKey
+		if _, exists := r.public.LookupKeyID(rec.Kid); !exists {
+			_ = r.public.AddKey(pub)
 		}
 		m.mu.Unlock()
 		if rec.Status == "active" {
-			active = rec.Kid
+			active[rec.TenantID] = rec.Kid
 		}
 	}
-	if active == "" {
+	if len(active) == 0 {
 		return fmt.Errorf("oidc: no active key in imported records")
 	}
 	m.mu.Lock()
-	m.current = active
+	for tenantID, kid := range active {
+		m.ring(tenantID).current = kid
+	}
 	m.mu.Unlock()
 	return nil
 }
 
-// ExportKey 导出指定 key 的 PEM（供持久化）。返回的是明文私钥，调用方负责加密存储。
-func (m *KeyManager) ExportKey(kid string) (KeyRecord, error) {
+// ExportKey 导出指定租户 key 的 PEM（供持久化）。返回明文私钥，调用方负责加密存储。
+func (m *KeyManager) ExportKey(tenantID, kid string) (KeyRecord, error) {
 	m.mu.RLock()
-	raw, ok := m.rawPriv[kid]
-	current := m.current
+	r, ok := m.rings[tenantID]
+	if !ok {
+		m.mu.RUnlock()
+		return KeyRecord{}, fmt.Errorf("oidc: tenant %q has no keyring", tenantID)
+	}
+	raw, ok := r.rawPriv[kid]
+	current := r.current
 	m.mu.RUnlock()
 	if !ok {
 		return KeyRecord{}, fmt.Errorf("oidc: key %s not found", kid)
@@ -189,42 +242,98 @@ func (m *KeyManager) ExportKey(kid string) (KeyRecord, error) {
 		status = "active"
 	}
 	return KeyRecord{
-		Kid: kid, Status: status, Version: 1,
+		Kid: kid, TenantID: tenantID, Status: status, Version: 1,
 		PrivatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})),
 		PublicPEM:  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})),
 	}, nil
 }
 
-// HasActiveKey 报告密钥环是否已有当前签名密钥（启动时决定是否生成新 key）。
-func (m *KeyManager) HasActiveKey() bool {
+// HasActiveKey 报告租户密钥环是否已有当前签名密钥。
+func (m *KeyManager) HasActiveKey(tenantID string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.current != ""
+	r, ok := m.rings[tenantID]
+	return ok && r.current != ""
 }
 
-// CurrentKey 返回当前签名密钥。
-func (m *KeyManager) CurrentKey() (string, jwk.Key, error) {
+// CurrentKey 返回租户的当前签名密钥。
+func (m *KeyManager) CurrentKey(tenantID string) (string, jwk.Key, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.current == "" {
-		return "", nil, fmt.Errorf("oidc: no signing key")
+	r, ok := m.rings[tenantID]
+	if !ok || r.current == "" {
+		return "", nil, fmt.Errorf("oidc: no signing key for tenant %q", tenantID)
 	}
-	return m.current, m.private[m.current], nil
+	return r.current, r.private[r.current], nil
 }
 
-// GetKey 按 kid 查找公钥（验签用）。
+// GetKey 按 kid 全局查找公钥（验签用；kid 全局唯一）。
 func (m *KeyManager) GetKey(kid string) (*rsa.PublicKey, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	raw, ok := m.rawPub[kid]
-	return raw, ok
+	for _, r := range m.rings {
+		if raw, ok := r.rawPub[kid]; ok {
+			return raw, true
+		}
+	}
+	return nil, false
 }
 
-// JWKS 返回标准 JSON Web Key Set（由 jwx 处理 n/e 编码）。
-func (m *KeyManager) JWKS() ([]byte, error) {
+// JWKS 返回指定租户的标准 JSON Web Key Set（只含该租户的公钥）。
+func (m *KeyManager) JWKS(tenantID string) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return json.Marshal(m.public)
+	r, ok := m.rings[tenantID]
+	if !ok || r.public.Len() == 0 {
+		return nil, fmt.Errorf("oidc: no JWKS for tenant %q", tenantID)
+	}
+	return json.Marshal(r.public)
+}
+
+// EnsureTenantKey 保证租户已有 active key：内存中没有时先查库载入，
+// 库里也没有则生成并持久化。签发/验签路径共用它，新租户无需重启即可签发。
+func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error {
+	if m.HasActiveKey(tenantID) {
+		return nil
+	}
+	m.ensureMu.Lock()
+	defer m.ensureMu.Unlock()
+	if m.HasActiveKey(tenantID) {
+		return nil
+	}
+	if m.store == nil {
+		// 无持久化 seam 时是纯内存密钥环（测试替身）：仍按租户隔离，
+		// 只是不跨实例共享。绝不回退到系统环，否则会重新打开跨租户验签。
+		_, err := m.GenerateKey(tenantID)
+		return err
+	}
+	records, err := m.store.LoadTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if len(records) > 0 {
+		// 只导入该租户记录；ImportKeys 要求至少一条 active。
+		for i := range records {
+			records[i].TenantID = tenantID
+		}
+		return m.ImportKeys(records)
+	}
+	kid, err := m.GenerateKey(tenantID)
+	if err != nil {
+		return err
+	}
+	rec, err := m.ExportKey(tenantID, kid)
+	if err != nil {
+		return err
+	}
+	enc, err := encryptPrivate(rec.PrivatePEM)
+	if err != nil {
+		return fmt.Errorf("oidc: encrypt private key: %w", err)
+	}
+	if err := m.store.Save(ctx, rec, enc); err != nil {
+		return fmt.Errorf("oidc: persist generated key %s (another instance may have won the active-key race; restart to reload the shared key): %w", kid, err)
+	}
+	return m.store.RetireOthers(ctx, tenantID, kid)
 }
 
 // TokenClaims 是签发的 ID/Access Token 中的标准 claims。
@@ -243,25 +352,21 @@ type TokenClaims struct {
 	OrgID             string            `json:"org_id,omitempty"`
 	PolicyVersion     int64             `json:"pv,omitempty"`
 	CredentialVersion int64             `json:"cv,omitempty"`
-	JTI               string            `json:"jti,omitempty"`    // token 唯一 ID，用于单点撤销
-	SessionID         string            `json:"sid,omitempty"`    // 关联的 SSO Session，用于会话级撤销
-	FamilyID          string            `json:"fid,omitempty"`    // 关联的 refresh family，用于链级撤销
-	Nonce             string            `json:"nonce,omitempty"`  // OIDC authorization code 流程的 nonce 回传
-	Custom            map[string]string `json:"custom,omitempty"` // 租户自定义声明（企业定制）
-	// AMR 与 AuthTime 是原认证的真实事实（OIDC amr/auth_time）。
-	// 资源端据此判断「这份凭据只证明了密码」，而不是按签发时间猜保证等级。
-	AMR      []string `json:"amr,omitempty"`
-	AuthTime int64    `json:"auth_time,omitempty"`
+	JTI               string            `json:"jti,omitempty"`
+	SessionID         string            `json:"sid,omitempty"`
+	FamilyID          string            `json:"fid,omitempty"`
+	Nonce             string            `json:"nonce,omitempty"`
+	Custom            map[string]string `json:"custom,omitempty"`
+	AMR               []string          `json:"amr,omitempty"`
+	AuthTime          int64             `json:"auth_time,omitempty"`
 }
 
-// Sign 签发 RS256 JWT，jwx 自动处理签名与 kid header。
-// 保留旧签名给不关心请求生命周期的调用方；签发 HTTP 响应时必须使用
-// SignWithContext，让门禁查询继承请求的 deadline 与取消信号。
+// Sign 签发 RS256 JWT（保留旧签名给不关心请求生命周期的调用方）。
 func (m *KeyManager) Sign(claims TokenClaims, ttl time.Duration) (string, error) {
 	return m.SignWithContext(context.Background(), claims, ttl)
 }
 
-// SignWithContext 使用调用方 context 完成门禁判定后再签发。
+// SignWithContext 使用调用方 context 完成门禁判定后，用该租户的当前密钥签发。
 func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, ttl time.Duration) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -277,7 +382,10 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 		}
 		return "", err
 	}
-	kid, key, err := m.CurrentKey()
+	if err := m.EnsureTenantKey(ctx, claims.TenantID); err != nil {
+		return "", err
+	}
+	kid, key, err := m.CurrentKey(claims.TenantID)
 	if err != nil {
 		return "", err
 	}
@@ -303,7 +411,6 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 	if claims.Audience == "" {
 		claims.Audience = AdminAudience
 	}
-	// aud 必须是 []string，jwx 的 Audience() 读取的是列表类型
 	values := map[string]any{
 		"iss": claims.Issuer, "sub": claims.Subject,
 		"aud": []string{claims.Audience},
@@ -374,6 +481,33 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 		return "", err
 	}
 	return string(signed), nil
+}
+
+// publicSetForTenant 构造只含指定租户指定 kid 的公钥集合。
+// tid 来自未验签的 payload，仅用于选择公钥集合：篡改 tid 会导致 kid 在该租户
+// 环中不存在而验签失败，不能构成本地验签绕过。
+func (m *KeyManager) publicSetForTenant(tenantID, kid string) jwk.Set {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	set := jwk.NewSet()
+	if r, ok := m.rings[tenantID]; ok {
+		if k, found := r.public.LookupKeyID(kid); found {
+			_ = set.AddKey(k)
+		}
+	}
+	return set
+}
+
+// HasTenantKey 供验签路径判断某租户环是否已加载 kid。
+func (m *KeyManager) HasTenantKey(tenantID, kid string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rings[tenantID]
+	if !ok {
+		return false
+	}
+	_, found := r.rawPub[kid]
+	return found
 }
 
 func (m *KeyManager) IssuerForTenant(tenant string) string {

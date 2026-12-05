@@ -41,10 +41,10 @@ func TestGormKeyStoreCrossInstance(t *testing.T) {
 
 	a := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generated, err := oidc.EnsureActiveKey(ctx, a, store)
-	if err != nil || !generated {
+	if err != nil || generated == 0 {
 		t.Fatalf("first ensure = %v / %v", generated, err)
 	}
-	kidA, _, err := a.CurrentKey()
+	kidA, _, err := a.CurrentKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,10 +56,10 @@ func TestGormKeyStoreCrossInstance(t *testing.T) {
 	// 模拟第二个实例（独立内存，只共享 DB）。
 	b := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generatedB, err := oidc.EnsureActiveKey(ctx, b, store)
-	if err != nil || generatedB {
+	if err != nil || generatedB != 0 {
 		t.Fatalf("second ensure = %v / %v, want loaded from DB", generatedB, err)
 	}
-	kidB, _, err := b.CurrentKey()
+	kidB, _, err := b.CurrentKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +74,10 @@ func TestGormKeyStoreCrossInstance(t *testing.T) {
 	// 重新加载仍不轮换（重启稳定性）。
 	c := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	generatedC, err := oidc.EnsureActiveKey(ctx, c, store)
-	if err != nil || generatedC {
+	if err != nil || generatedC != 0 {
 		t.Fatalf("third ensure = %v / %v, want loaded", generatedC, err)
 	}
-	kidC, _, _ := c.CurrentKey()
+	kidC, _, _ := c.CurrentKey("")
 	if kidC != kidA {
 		t.Fatalf("key rotated on reload: %s -> %s", kidA, kidC)
 	}

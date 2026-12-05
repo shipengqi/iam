@@ -41,6 +41,8 @@ func newIntrospectRouter(i handler.Introspector) *handler.OIDCRouter {
 func introspectReq(r *handler.OIDCRouter, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/introspect", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
+	// 测试路由显式注入 AllowAllIntrospectAuthenticator；仍需携带 Basic 头走认证入口。
+	req.SetBasicAuth("resource-server", "test-secret")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
@@ -133,6 +135,7 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/introspect",
 		bytes.NewBufferString(`{"token":"jwt","resource":"/api/v1/orders/:id","action":"get"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth("resource-server", "test-secret")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {

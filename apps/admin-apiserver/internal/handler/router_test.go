@@ -15,8 +15,8 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // --- 测试用内存租户仓储 ---
@@ -175,13 +175,13 @@ func doJSON(t *testing.T, h http.Handler, method, path, body string, tenantID st
 func TestResetUserPasswordEndpoint(t *testing.T) {
 	orgRepo := repository.NewMemoryOrgRepository()
 	userRepo := repository.NewMemoryUserRepository()
-	oldHash, err := bcrypt.GenerateFromPassword([]byte("OldPassw0rd!"), 12)
+	oldHash, err := passwordhash.Default().Hash("OldPassw0rd!")
 	if err != nil {
 		t.Fatal(err)
 	}
 	user := &domain.User{
 		ID: "u-reset", TenantID: "t_reset", Username: "alice",
-		PasswordHash: string(oldHash), Status: "active",
+		PasswordHash: oldHash, Status: "active",
 	}
 	if err := userRepo.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
@@ -203,10 +203,10 @@ func TestResetUserPasswordEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte("NewPassw0rd!")); err != nil {
-		t.Fatalf("new password was not persisted: %v", err)
+	if !passwordhash.Default().Verify(stored.PasswordHash, "NewPassw0rd!") {
+		t.Fatal("new password was not persisted")
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(stored.PasswordHash), []byte("OldPassw0rd!")); err == nil {
+	if passwordhash.Default().Verify(stored.PasswordHash, "OldPassw0rd!") {
 		t.Fatal("old password must stop working after admin reset")
 	}
 }

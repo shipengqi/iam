@@ -16,14 +16,14 @@ import (
 
 func TestGenerateKeyAndJWKS(t *testing.T) {
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	kid, err := km.GenerateKey()
+	kid, err := km.GenerateKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(kid, "k_") {
 		t.Fatalf("kid = %q", kid)
 	}
-	data, err := km.JWKS()
+	data, err := km.JWKS("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestGenerateKeyAndJWKS(t *testing.T) {
 
 func TestSignAndVerify(t *testing.T) {
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	km.GenerateKey()
+	km.GenerateKey("")
 
 	token, err := km.Sign(oidc.TokenClaims{
 		Subject: "u1", Audience: "app1", TenantID: "t_1", Roles: []string{"admin"},
@@ -102,12 +102,12 @@ func TestSignAndVerify(t *testing.T) {
 
 func TestKeyRotationKeepsOldKeys(t *testing.T) {
 	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	kid1, _ := km.GenerateKey()
-	kid2, _ := km.GenerateKey()
+	kid1, _ := km.GenerateKey("")
+	kid2, _ := km.GenerateKey("")
 	if kid1 == kid2 {
 		t.Fatal("rotation should produce new kid")
 	}
-	data, _ := km.JWKS()
+	data, _ := km.JWKS("")
 	var jwks struct {
 		Keys []struct{ Kid string } `json:"keys"`
 	}
@@ -121,9 +121,33 @@ func TestKeyRotationKeepsOldKeys(t *testing.T) {
 	}
 }
 
-func TestSignWithoutKeyFails(t *testing.T) {
-	km := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
-	if _, err := km.Sign(oidc.TokenClaims{}, time.Minute); err == nil {
-		t.Fatal("sign without key should fail")
+// TestTenantKeyringsAreIsolated 守护 R-05：两个租户的 id_token 互不可验签，
+// 且 JWKS 只暴露本租户公钥。即使 issuer 不同，跨租户也不能借 JWKS 验签通过。
+func TestTenantKeyringsAreIsolated(t *testing.T) {
+	ctx := context.Background()
+	issuer := "https://auth.example.com"
+	store := &memKeyStore{}
+	a := oidc.NewKeyManagerWithStore(issuer, oidc.NewTestGate(nil, nil, nil, ""), store, "app")
+	b := oidc.NewKeyManager(issuer, oidc.NewTestGate(nil, nil, nil, ""), "app")
+
+	tokenA, err := a.Sign(oidc.TokenClaims{TenantID: "t_a", Subject: "u1", Audience: "app"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenB, err := b.Sign(oidc.TokenClaims{TenantID: "t_b", Subject: "u2", Audience: "app"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.VerifyToken(ctx, tokenB); err == nil {
+		t.Fatal("tenant B token must not verify under tenant A keyring")
+	}
+	if _, err := b.VerifyToken(ctx, tokenA); err == nil {
+		t.Fatal("tenant A token must not verify under tenant B keyring")
+	}
+	if _, err := a.JWKS("t_b"); err == nil {
+		t.Fatal("JWKS must not expose another tenant's keys")
+	}
+	if _, err := a.JWKS("t_a"); err != nil {
+		t.Fatalf("own JWKS must be available: %v", err)
 	}
 }

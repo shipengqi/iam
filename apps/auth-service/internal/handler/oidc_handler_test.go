@@ -65,7 +65,7 @@ func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantA
 	uc := testsupport.AuthUsecase(store, store, caps, lock, memoized)
 
 	km := oidc.NewKeyManager("https://auth.example.com", gate)
-	km.GenerateKey()
+	km.GenerateKey("")
 
 	cl := &handler.Client{
 		RedirectURIs: []string{"https://app.example.com/cb"}, PostLogoutRedirectURIs: []string{"https://app.example.com/logout"},

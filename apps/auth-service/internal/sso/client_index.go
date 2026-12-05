@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -18,7 +19,7 @@ type ClientIndex interface {
 }
 
 func sessionClientsKey(tenantID, sessionID string) string {
-	return fmt.Sprintf("iam:sso-clients:%s:%s", tenantID, sessionID)
+	return fmt.Sprintf("iam:sso-clients:%s:%s", tenantID, onetime.Digest(sessionID))
 }
 
 // RedisClientIndex keys off the session ID, not the user or client, so two

@@ -170,7 +170,7 @@ internal/
 
 1. **中央 SSO Session**：认证 host 下的 HttpOnly、host-only Cookie，服务端登录关联存 Redis；按身份域区分。产品通过授权跳转复用中央认证，不共享认证 Cookie 给各产品子域。
 2. **静默认证**：产品 B 发起 `/authorize?prompt=none`，auth-service 检查 SSO 的真实认证上下文是否仍有效且满足当前策略，再签发 code；无会话或需补充认证时返回相应需要交互结果，SDK 引导正常认证。
-3. **授权确认（可选）**：租户级开关 `consent_required`，首次跨应用登录展示 consent 页。
+3. **授权确认（可选）**：租户级开关 `consent_required`，首次跨应用登录或新增 scope 时展示 consent 页。2026-12-05 落地（R-06/R-10）：`oauth_grants` 记录完整授权范围；`/authorize` 用一次性事务跳托管同意页；用户自助端点 `/api/v1/me/grants` 可查看与撤销；撤销经 `credentialgate.GrantChecker` 在验签/刷新时即时生效。
 4. **单点登出**：OIDC RP-Initiated Logout（前端登出）+ Back-Channel Logout（通知各应用清除本地会话）。
 5. **会话管理**：管理台可查看活动会话、强制下线；用户自助登出其他设备。
 
@@ -800,7 +800,7 @@ iam/
   - **后续已升级**：模块 5 开始时已实现 Redis 版存储（`captcha.RedisStore` 用 GETDEL 原子消费、`lockout.RedisStore` 用 Hash + 事务管道），main.go 通过 `REDIS_ADDR` 接入；真实 Redis 集成测试通过。
 
 - **模块 5（OIDC Provider）已完成**：
-  - `internal/oidc/keys.go`：RSA 2048 密钥环、多 key 并存 + `kid`（支持 90 天轮换）、RS256 JWT 签发、标准 JWKS 输出。
+  - `internal/oidc/keys.go`：RSA 2048 密钥环、多 key 并存 + `kid`（支持 90 天轮换）、RS256 JWT 签发、标准 JWKS 输出。**2026-12-05 起密钥环按租户隔离**（R-05）：每租户独立 active key 与历史 key，JWKS 端点只返回该租户公钥；discovery 的 `issuer` 与 `jwks_uri` 均是 per-tenant 路径，避免资源端按 issuer 取 JWKS 后跨租户接受 token。
   - `internal/oidc/flow.go`：Authorization Code + PKCE（S256）、授权码一次性消费、Refresh Token 轮换 + **重放检测自动撤销该用户**（经 `credentialrevocation`，见 HANDOFF §4.21）。**CodeStore/RefreshStore 生产已改用 Redis**（`onetime.Credential` + `RedisBackend`，2026-11-29 兑现 §6.4 决策，不再有内存实现生产装配）；refresh 轮换读侧强制校验 C3 user marker（唯一真相源），查询失败 fail-closed 503。
   - `internal/oidc/verify.go`：本地 JWT 验签与 exp/iss 校验（供 SDK 与 userinfo 复用）。
   - `internal/handler/oidc_handler.go`：5 个端点——`GET /.well-known/openid-configuration`、`GET /oauth2/jwks`、`GET /oauth2/authorize`（简化版直接用账密，模块 6 改 SSO Session）、`POST /oauth2/token`（authorization_code / refresh_token）、`GET /oauth2/userinfo`（Bearer 验签）。`GormClientReader` 校验 client_id 与 redirect_uri。

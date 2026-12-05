@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 )
 
 const (
@@ -38,6 +39,9 @@ type Router struct {
 func NewRouter(users *service.UserService, userRepo repository.UserRepository, tokens repository.SCIMTokenRepository, groups repository.SCIMGroupRepository, userExts repository.SCIMUserExtRepository) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	r := &Router{engine: gin.New(), users: users, userRepo: userRepo, tokens: tokens, groups: groups, userExts: userExts}
+	if err := r.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
+		panic("scim: configure trusted proxies: " + err.Error())
+	}
 	r.userLister = NewLister(&userSource{router: r})
 	r.groupLister = NewLister(&groupSource{router: r})
 	r.engine.Use(gin.Recovery(), r.authenticate())

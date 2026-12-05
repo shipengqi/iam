@@ -5,6 +5,7 @@ package ratelimit
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -31,7 +32,17 @@ var DefaultPolicies = map[string]Policy{
 	"email_verify":        {Limit: 10, Window: 15 * time.Minute},
 }
 
-// Limiter 用 Redis INCR + EXPIRE 实现固定窗口计数。
+// incrWindow 原子完成「INCR + 首次 PEXPIRE」。Lua 保证计数与 TTL 不会被并发请求交叉改写，
+// 也不依赖 Redis 7 的 EXPIRE NX 语法。
+var incrWindow = redis.NewScript(`
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+return current
+`)
+
+// Limiter 用 Redis INCR + 首次 PEXPIRE 实现固定窗口计数：TTL 只在窗口首次建立时设置。
 type Limiter struct {
 	rdb      *redis.Client
 	policies map[string]Policy
@@ -66,13 +77,16 @@ func (l *Limiter) Allow(ctx context.Context, scope, identity string) (bool, erro
 		return false, fmt.Errorf("ratelimit: redis not configured")
 	}
 	key := l.prefix + scope + ":" + identity
-	pipe := l.rdb.Pipeline()
-	incr := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, policy.Window)
-	if _, err := pipe.Exec(ctx); err != nil {
+	windowMS := policy.Window.Milliseconds()
+	if windowMS <= 0 {
+		windowMS = 1
+	}
+	// 无条件 EXPIRE 会让持续请求不断续期，计数器永不翻篇，高频用户被永久限流。
+	current, err := incrWindow.Run(ctx, l.rdb, []string{key}, strconv.FormatInt(windowMS, 10)).Int()
+	if err != nil {
 		return false, err
 	}
-	return incr.Val() <= int64(policy.Limit), nil
+	return int64(current) <= int64(policy.Limit), nil
 }
 
 // Middleware 按 scope 对请求限流，identity 用客户端 IP（可由网关注入的 X-Forwarded-For 首段）。

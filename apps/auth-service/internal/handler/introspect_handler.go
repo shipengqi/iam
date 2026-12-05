@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -16,8 +17,10 @@ type Introspector interface {
 	Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error)
 }
 
-// IntrospectInput 是浏览器端 SDK 的请求体。身份不传 userID——由 token 解析，不可伪造。
+// IntrospectInput 是资源端 SDK 的请求体。身份不传 userID——由 token 解析，不可伪造。
+// TenantID 是调用方（资源服务器）自身的租户，配合 Basic 凭证定位调用方 client。
 type IntrospectInput struct {
+	TenantID string            `json:"tenant_id"`
 	Token    string            `json:"token"`
 	Resource string            `json:"resource"`
 	Action   string            `json:"action"`
@@ -36,6 +39,25 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 	if strings.TrimSpace(in.Token) == "" || strings.TrimSpace(in.Resource) == "" || strings.TrimSpace(in.Action) == "" {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation,
 			"token, resource and action are required", nil))
+		return
+	}
+	// RFC 7662：introspection 端点必须认证调用方。使用 client_secret_basic；
+	// 凭证错误一律 401，不区分「client 不存在」与「secret 错误」。
+	clientID, secret, ok := c.Request.BasicAuth()
+	if !ok {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
+			"resource server credentials required", nil))
+		return
+	}
+	caller, err := r.introspectAuth.Authenticate(c.Request.Context(), strings.TrimSpace(in.TenantID), clientID, secret)
+	if err != nil {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
+			"resource server authentication failed", nil))
+		return
+	}
+	if len(caller.ResourceAudiences) > 0 && !slices.Contains(caller.ResourceAudiences, in.Resource) {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
+			"resource not in caller's introspection scope", nil))
 		return
 	}
 	resp, err := r.introspector.Authorize(c.Request.Context(), &authpb.AuthorizeRequest{

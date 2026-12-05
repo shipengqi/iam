@@ -12,8 +12,8 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/domain/oidcpolicy"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // AppService 管理运行时 OIDC 客户端登记。所有策略在此集中校验，避免后台
@@ -219,11 +219,11 @@ func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *do
 	secret := ""
 	if policy.ClientType == "confidential" {
 		secret = in.ClientID + "." + NewSecretToken(24)
-		hash, err := bcrypt.GenerateFromPassword([]byte(secret), 12)
+		hash, err := passwordhash.Default().Hash(secret)
 		if err != nil {
 			return "", nil, err
 		}
-		policy.SecretHash = string(hash)
+		policy.SecretHash = hash
 	}
 	now := time.Now().UTC()
 	app := &domain.App{
@@ -327,11 +327,11 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 		policy.SecretHash = ""
 	} else if app.ClientType == "public" {
 		secret := app.ClientID + "." + NewSecretToken(24)
-		hash, err := bcrypt.GenerateFromPassword([]byte(secret), 12)
+		hash, err := passwordhash.Default().Hash(secret)
 		if err != nil {
 			return nil, err
 		}
-		policy.SecretHash = string(hash)
+		policy.SecretHash = hash
 	} else {
 		policy.SecretHash = app.SecretHash
 	}
@@ -377,11 +377,11 @@ func (s *AppService) RotateSecret(ctx context.Context, id string) (string, error
 		return "", invalidApp("public client has no secret to rotate")
 	}
 	secret := app.ClientID + "." + NewSecretToken(24)
-	hash, err := bcrypt.GenerateFromPassword([]byte(secret), 12)
+	hash, err := passwordhash.Default().Hash(secret)
 	if err != nil {
 		return "", err
 	}
-	app.SecretHash = string(hash)
+	app.SecretHash = hash
 	app.UpdatedAt = time.Now().UTC()
 	if err := s.repo.Update(ctx, app); err != nil {
 		return "", err
