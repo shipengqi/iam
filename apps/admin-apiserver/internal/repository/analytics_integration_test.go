@@ -31,14 +31,14 @@ func TestAnalyticsRepositoryIntegration(t *testing.T) {
 	defer sqlDB.Close()
 
 	const tenantID = "t_analytics_int"
-	for _, table := range []string{"audit_logs", "webauthn_credentials", "identities", "scim_tokens", "users"} {
+	for _, table := range []string{"audit_logs", "webauthn_credentials", "authenticators", "identities", "scim_tokens", "users"} {
 		if err := gdb.Exec("DELETE FROM "+table+" WHERE tenant_id = ?", tenantID).Error; err != nil {
 			t.Fatalf("clean %s: %v", table, err)
 		}
 	}
 	_ = gdb.Exec("DELETE FROM tenants WHERE id = ?", tenantID).Error
 	defer func() {
-		for _, table := range []string{"audit_logs", "webauthn_credentials", "identities", "scim_tokens", "users"} {
+		for _, table := range []string{"audit_logs", "webauthn_credentials", "authenticators", "identities", "scim_tokens", "users"} {
 			_ = gdb.Exec("DELETE FROM "+table+" WHERE tenant_id = ?", tenantID).Error
 		}
 		_ = gdb.Exec("DELETE FROM tenants WHERE id = ?", tenantID).Error
@@ -63,9 +63,19 @@ func TestAnalyticsRepositoryIntegration(t *testing.T) {
 		}
 	}
 	for i, userID := range []string{"ua1", "ua2"} {
+		suffix := string(rune('1' + i))
+		credID := "cred_a_" + suffix
+		authID := "a_analytics_" + suffix
+		auth := &domain.Authenticator{
+			ID: authID, TenantID: tenantID, UserID: userID,
+			Kind: "webauthn", Status: domain.AuthenticatorPending, CreatedAt: now,
+		}
+		if err := gdb.Create(auth).Error; err != nil {
+			t.Fatalf("authenticator: %v", err)
+		}
 		cred := &domain.WebAuthnCredential{
-			ID: "cred_a_" + string(rune('1'+i)), TenantID: tenantID, UserID: userID,
-			CredentialID: []byte("analytics-cred-" + string(rune('1'+i))), Data: "{}", CreatedAt: now,
+			ID: credID, TenantID: tenantID, UserID: userID, AuthenticatorID: authID,
+			CredentialID: []byte("analytics-cred-" + suffix), Data: "{}", CreatedAt: now,
 		}
 		if err := gdb.Create(cred).Error; err != nil {
 			t.Fatalf("credential: %v", err)

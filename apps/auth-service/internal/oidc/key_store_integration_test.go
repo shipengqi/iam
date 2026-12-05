@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -48,7 +49,7 @@ func TestGormKeyStoreCrossInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := a.Sign(oidc.TokenClaims{Subject: "u_cross", Audience: "app"}, 0)
+	token, err := a.Sign(oidc.TokenClaims{Subject: "u_cross", Audience: "app"}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

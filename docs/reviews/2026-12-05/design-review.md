@@ -375,3 +375,35 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 - **接入面已完成**：token 端点校验 `DPoP` 头并经 ctx 把 `jkt` 写入 access token `cnf.jkt`（两种 grant 路径共用）；`TokenClaims` 签发/验签支持 `cnf`；introspect 在策略判定前强制校验 DPoP-bound token 的持有证明（`ath`/`htm`/`htu`/`jkt`，`ReplayChecker` 原子去重），无证明一律 401 且不降级为 bearer；SDK `IntrospectInput` 透传证明；生产装配 Redis `ReplayChecker`（5 分钟 TTL）。
 - **待办**：`ReplayChecker` 的真库/Redis 端到端用例；DPoP nonce 挑战；资源端 SDK 从入站请求自动提取 `DPoP` 头的中间件选项。
 - **R-14 其余独立 RFC**：PAR（RFC 9126）、device code（RFC 8628）、token exchange（RFC 8693）仍未开始，按各自 RFC 独立排期。
+
+---
+
+## 6.5 真库集成验证与修复（2026-12-05）
+
+本机 Docker 启动 Redis / PostgreSQL 18 / MySQL 26 容器后，用独立 `iam_verify` 库跑全量迁移与真库集成测试。此前这些用例因无 DSN 一直跳过，单测用内存仓储，掩盖了以下生产缺陷。
+
+### 修复的生产缺陷
+
+| 缺陷 | 根因 | 修复 |
+|---|---|---|
+| **所有 uow 写在真库上失败** | `uow.Execute` 经 `WithinSystem` 给业务回调传带 system 标记的 ctx；`tenantForDeclared`/`QueryTenant` 走 `db.ResolveTenant`，遇 system 标记返回空租户，合法写入被误判跨租户 | `packages/go/platform/uow/uow.go`：改用 `Within(ctx)`（回调 ctx 带正常租户），权威行/版本/outbox 用 `db.Query(txctx, db.System(reason))` 另取系统句柄，共用同一事务，原子性不变 |
+| **同租户第二个普通 app 创建失败** | R-09 唯一索引 `WHERE service_account_id IS NOT NULL`；Go `string` 零值空串被显式写入，空串参与唯一性 | `gorm_app_repository.go`：空 subject 在 Create 用 `Omit`、Update 写 `nil`，落库 NULL |
+| **WebAuthn 撤销后凭据仍被认可** | `GormCredentialStore.Delete` 通过撤销 authenticator 生效，但 `Exists` 只按 `credential_id` 计数，不看认证器状态 | `gorm_store.go`：`Exists` 复用 `activeCredentials` 过滤，与 `Update` 一致 |
+| **Org 空 MFA 策略写 PG jsonb 失败（22P02）** | `MFAPolicy string` 零值空串显式插入 NOT NULL jsonb 列；领域上空串与 `{}` 同义 | `domain.Org` 加 `BeforeCreate/BeforeUpdate` hook 调用 `NormalizeOrgMFAPolicy`；`Updates(map)` 路径显式规范化 |
+
+### 同步的测试夹具（非生产缺陷）
+
+- group grant / SCIM policy 集成测试的 cleanup 用 `id LIKE 'g_xxx_%'` 清不到实际 ID `g_xxx`，导致 FK 残留与重跑撞主键 → 改为按 `tenant_id` 清理。
+- analytics 集成测试在 000016 新增 FK 后缺 authenticator 前置 → 补建并清理。
+- `TestGormKeyStoreCrossInstance` 用 `ttl=0` 签发立即过期 token → 改 1 小时。
+- revocation Redis 用例未随 R-14「撤销会话在签发入口关闭」语义更新 → 对齐内存版，期望 `ErrDenied`，并验证独立会话不受影响。
+- lockout 并发用例：40×2 并发竞争耗尽 8 次 CAS 重试，fail-closed 返回 503 是契约 → 允许 `CodeStateUnavailable`。
+- C1 测试直连 GORM 建两个普通 app → 显式 `Omit("service_account_id")`，与生产仓储行为一致。
+
+### 验证结果
+
+- 独立库全量迁移：PostgreSQL 28 版（仓库无 000013 文件）+ MySQL 29 版。
+- auth-service 全量真库测试：PostgreSQL + Redis **30 个包全绿**；MySQL + Redis **30 个包全绿**。
+- admin-apiserver repository 真库测试：PostgreSQL、MySQL 均全绿。
+- 全仓 `go build` / `go vet` 全绿；`git diff --check` 干净。
+- 环境限制：本机 MySQL 26 的 `@@collation_database` 为 `utf8mb4_0900_ai_ci`，与建库时指定的 `utf8mb4_unicode_ci` 混合导致 JOIN 报 1267；验证库统一列 collation 后通过。项目面向 MySQL 8，此为本机版本差异，未改迁移。

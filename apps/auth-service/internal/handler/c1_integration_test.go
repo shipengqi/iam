@@ -36,7 +36,9 @@ func TestC1RegisteredClientPolicySQL(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := gdb.Create(&app).Error; err != nil {
+	// 非机器 app 的 service_account_id 必须为 NULL（空串会撞 R-09 唯一索引）。
+	// 生产经 GormAppRepository 省略该列；夹具直连 GORM 需显式 Omit。
+	if err := gdb.Omit("service_account_id").Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}
 	safe := app
@@ -47,7 +49,7 @@ func TestC1RegisteredClientPolicySQL(t *testing.T) {
 	safe.TokenEndpointAuthMethod = "none"
 	safe.Scopes = ""
 	safe.ResourceAudiences = ""
-	if err := gdb.Create(&safe).Error; err != nil {
+	if err := gdb.Omit("service_account_id").Create(&safe).Error; err != nil {
 		t.Fatal(err)
 	}
 	reader := handler.NewGormClientReader(db.New(gdb))

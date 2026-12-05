@@ -44,6 +44,19 @@ type Org struct {
 	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
+// BeforeCreate / BeforeUpdate 保证 mfa_policy 列始终是合法 JSON。
+// PostgreSQL jsonb 拒绝空串（22P02），而领域上空串与 {} 同义表示未配置；
+// 把规范化收口在实体写入边界，生产仓储与测试夹具走同一条规则。
+func (o *Org) BeforeCreate(*gorm.DB) error {
+	o.MFAPolicy = NormalizeOrgMFAPolicy(o.MFAPolicy)
+	return nil
+}
+
+func (o *Org) BeforeUpdate(*gorm.DB) error {
+	o.MFAPolicy = NormalizeOrgMFAPolicy(o.MFAPolicy)
+	return nil
+}
+
 // User 用户。手机号与邮箱为双主标识，租户内各自唯一。
 type User struct {
 	ID                string `json:"id" gorm:"primaryKey;size:36"`

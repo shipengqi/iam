@@ -31,10 +31,11 @@ func TestGroupGrantWritesBumpPolicyVersionOnce(t *testing.T) {
 	ctx := domain.WithTenant(context.Background(), tenantID)
 	cleanup := func() {
 		_ = gdb.Exec(`DELETE FROM group_role_bindings WHERE tenant_id = ?`, tenantID).Error
-		_ = gdb.Exec(`DELETE FROM scim_group_members WHERE group_id LIKE 'g_group_grant_int_%'`).Error
-		_ = gdb.Exec(`DELETE FROM scim_groups WHERE id LIKE 'g_group_grant_int_%'`).Error
-		_ = gdb.Exec(`DELETE FROM role_permissions WHERE role_id LIKE 'r_group_grant_int_%'`).Error
+		_ = gdb.Exec(`DELETE FROM scim_group_members WHERE group_id IN (SELECT id FROM scim_groups WHERE tenant_id = ?)`, tenantID).Error
+		_ = gdb.Exec(`DELETE FROM scim_groups WHERE tenant_id = ?`, tenantID).Error
 		_ = gdb.Exec(`DELETE FROM role_bindings WHERE role_id LIKE 'r_group_grant_int_%'`).Error
+		_ = gdb.Exec(`DELETE FROM role_permissions WHERE role_id LIKE 'r_group_grant_int_%'`).Error
+		_ = gdb.Exec(`DELETE FROM roles WHERE tenant_id = ?`, tenantID).Error
 		_ = gdb.Exec(`DELETE FROM outbox_events WHERE tenant_id = ?`, tenantID).Error
 		_ = gdb.Exec(`DELETE FROM tenants WHERE id = ?`, tenantID).Error
 	}

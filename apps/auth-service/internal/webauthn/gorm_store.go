@@ -149,7 +149,9 @@ func (s *GormCredentialStore) Exists(ctx context.Context, tenantID string, crede
 		return false, err
 	}
 	var count int64
-	err = scoped.Model(&domain.WebAuthnCredential{}).
+	// 只有活跃认证器绑定的凭据才算存在：Delete 通过撤销 authenticator 生效，
+	// 若这里只按 credential_id 计数，撤销后凭据仍被误判为可用。
+	err = activeCredentials(scoped).Model(&domain.WebAuthnCredential{}).
 		Where("credential_id = ?", credentialID).Count(&count).Error
 	return count > 0, err
 }

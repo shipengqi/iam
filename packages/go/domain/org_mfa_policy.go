@@ -32,6 +32,16 @@ func DefaultOrgMFAPolicy() OrgMFAPolicy {
 	}
 }
 
+// NormalizeOrgMFAPolicy 把待写入 orgs.mfa_policy 列的 Go 零值转成合法 JSON。
+// PostgreSQL 的 jsonb 列拒绝空串（22P02）；领域上空串与 {} 同义，都表示未配置。
+// 所有写路径必须先经过它，读路径的 ParseOrgMFAPolicy 已兼容两种形态。
+func NormalizeOrgMFAPolicy(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return "{}"
+	}
+	return raw
+}
+
 // ParseOrgMFAPolicy 解析 orgs.mfa_policy 列。空值与 {} 都表示「未配置」，
 // 一律回到默认基线，避免旧组织因缺列而无法登录。
 func ParseOrgMFAPolicy(raw string) (OrgMFAPolicy, error) {

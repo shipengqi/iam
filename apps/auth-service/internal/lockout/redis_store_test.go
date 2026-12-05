@@ -2,11 +2,13 @@ package lockout_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -113,7 +115,12 @@ func TestRedisBackendConcurrentClearAndRecord(t *testing.T) {
 	}
 	for i := 0; i < rounds*2; i++ {
 		if err := <-done; err != nil {
-			t.Fatalf("concurrent op failed: %v", err)
+			// 高并发 Clear/Record 竞争可能耗尽 CAS 重试；fail-closed 返回 503
+			// 是契约的一部分，不是数据损坏。只允许这一种错误。
+			var api *response.APIError
+			if !errors.As(err, &api) || api.Code != response.CodeStateUnavailable {
+				t.Fatalf("concurrent op failed unexpectedly: %v", err)
+			}
 		}
 	}
 	st, err := svc.Check(ctx, key)

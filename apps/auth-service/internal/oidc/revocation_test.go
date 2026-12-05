@@ -171,11 +171,21 @@ func TestRedisRevocationStoreIntegration(t *testing.T) {
 	if _, err := km2.VerifyToken(ctx, sessToken); !errors.Is(err, oidc.ErrTokenRevoked) {
 		t.Fatalf("redis sid revocation err = %v", err)
 	}
-	fresh, _ := km2.Sign(oidc.TokenClaims{
+	// 与内存版一致：被撤销会话在签发入口即关闭，不按秒级 iat 猜新旧。
+	if _, err := km2.Sign(oidc.TokenClaims{
 		Subject: "u_rev2", TenantID: "t_rev", SessionID: "s_rev2", IssuedAt: now.Add(time.Second).Unix(),
+	}, 15*time.Minute); !errors.Is(err, credentialgate.ErrDenied) {
+		t.Fatalf("revoked session must be denied at signing, err = %v", err)
+	}
+	// 其他独立会话不受影响。
+	other, err := km2.Sign(oidc.TokenClaims{
+		Subject: "u_rev2", TenantID: "t_rev", SessionID: "s_rev2_other", IssuedAt: now.Unix(),
 	}, 15*time.Minute)
-	if _, err := km2.VerifyToken(ctx, fresh); err != nil {
-		t.Fatalf("fresh token after redis revocation: %v", err)
+	if err != nil {
+		t.Fatalf("independent session signing: %v", err)
+	}
+	if _, err := km2.VerifyToken(ctx, other); err != nil {
+		t.Fatalf("independent session must remain valid: %v", err)
 	}
 }
 

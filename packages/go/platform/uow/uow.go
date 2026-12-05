@@ -92,7 +92,19 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 	if req.OperationID != "" && (actor == "" || !json.Valid(req.Input)) {
 		return result, ErrOperationConflict
 	}
-	err = s.db.WithinSystem(ctx, "unit of work authority, operation receipt and outbox", func(txctx context.Context, q *gorm.DB) error {
+	// 业务回调 repositories 通过 tenantForDeclared / QueryTenant 解析租户，它们都
+	// 经 db.ResolveTenant；system 标记的 ctx 会让解析返回空租户，把合法写入误判为
+	// 跨租户。因此事务用租户 ctx 开启，回调拿到带租户的 txctx；权威行、策略版本与
+	// outbox 这些平台级表另取 system 句柄，仍落在同一事务句柄上，原子性不变。
+	systemSpec, err := db.System("unit of work authority, operation receipt and outbox")
+	if err != nil {
+		return result, err
+	}
+	err = s.db.Within(ctx, nil, func(txctx context.Context) error {
+		q, err := s.db.Query(txctx, systemSpec)
+		if err != nil {
+			return err
+		}
 		var tenant domain.Tenant
 		if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ? AND deleted_at IS NULL", tid).Error; err != nil {
 			return err

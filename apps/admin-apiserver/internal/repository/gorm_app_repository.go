@@ -34,6 +34,12 @@ func (r *GormAppRepository) Create(ctx context.Context, app *domain.App) error {
 		if err != nil {
 			return err
 		}
+		// 非机器 app 的 ServiceAccountID 零值是空串；唯一索引按 NULL 不去重，
+		// 空串却会被当作有效值，导致同租户第二个普通 app 冲突。留空时省略该列，
+		// 让数据库写入 NULL。
+		if app.ServiceAccountID == "" {
+			s = s.Omit("service_account_id")
+		}
 		return duplicateError(s.Create(app).Error)
 	})
 }
@@ -104,6 +110,11 @@ func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
 	if _, err := tenantForDeclared(ctx, app.TenantID); err != nil {
 		return err
 	}
+	// 与 Create 一致：空串必须落 NULL，否则普通 app 之间互相撞唯一索引。
+	var serviceAccountID any
+	if app.ServiceAccountID != "" {
+		serviceAccountID = app.ServiceAccountID
+	}
 	return r.commit(ctx, "app.update", []string{app.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
@@ -111,7 +122,7 @@ func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
 		}
 		res := s.Model(&domain.App{}).Where("id = ?", app.ID).Updates(map[string]any{
 			"name":                                 app.Name,
-			"service_account_id":                   app.ServiceAccountID,
+			"service_account_id":                   serviceAccountID,
 			"client_type":                          app.ClientType,
 			"token_endpoint_auth_method":           app.TokenEndpointAuthMethod,
 			"secret_hash":                          app.SecretHash,

@@ -125,16 +125,17 @@ func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
 		if err != nil {
 			return err
 		}
+		// Updates(map) 不触发实体的 BeforeUpdate hook，显式规范化 jsonb 列。
 		res := s.Model(&domain.Org{}).
 			Where("id = ? AND deleted_at IS NULL", org.ID).
 			Updates(map[string]any{
+				"mfa_policy": domain.NormalizeOrgMFAPolicy(org.MFAPolicy),
 				"parent_id":  org.ParentID,
 				"path":       org.Path,
 				"name":       org.Name,
 				"code":       org.Code,
 				"sort_order": org.SortOrder,
 				"status":     org.Status,
-				"mfa_policy": org.MFAPolicy,
 				"updated_at": org.UpdatedAt,
 			})
 		if res.Error != nil {
