@@ -1,10 +1,13 @@
 // 品牌登录视图：托管登录页与管理台预览共用的唯一渲染实现。
 // Interface 只有 brand 是必需的；主题、文案、运行时策略与表单行为都是可选注入。
 // 不注入 form 时自动成为只读预览，宿主应用无需（也不应）再拼一份登录页 DOM。
+// 卡片内部只使用 card-view 语义原语；外壳类名来自 view-classes 声明，不散成裸字符串。
 
 import type { CSSProperties, FormEvent, ReactNode } from "react";
 import { brandingLocale, DEFAULT_BRAND, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
+import { Card } from "./card-view.tsx";
 import { sharedMessage } from "./messages.ts";
+import { VIEW_CLASS } from "./view-classes.ts";
 
 export type LoginLink = "passkey" | "register" | "forgot-password";
 
@@ -51,49 +54,45 @@ export function LoginFormView({ brand, locale = brandingLocale(brand), t, runtim
   ];
 
   return (
-    <form
-      className="iam-card"
-      onSubmit={form?.onSubmit ?? ((event) => event.preventDefault())}
-      aria-label={tr("login.title")}
-    >
-      <div className="iam-title">{tr("login.title")}</div>
-      <p className="iam-subtitle">{tr("login.subtitle")}</p>
-      <div className="iam-stack">
-        <label className="iam-label">{tr("common.identifier")}
-          <input
-            className="iam-input" autoComplete="username" name="identifier"
+    <Card.Form onSubmit={form?.onSubmit ?? ((event) => event.preventDefault())} aria-label={tr("login.title")}>
+      <Card.Title>{tr("login.title")}</Card.Title>
+      <Card.Subtitle>{tr("login.subtitle")}</Card.Subtitle>
+      <Card.Stack>
+        <Card.Field>{tr("common.identifier")}
+          <Card.Input
+            autoComplete="username" name="identifier"
             value={form?.identifier ?? ""} readOnly={readOnly}
             onChange={(event) => form?.onIdentifierChange(event.target.value)}
             placeholder={tr("common.identifierPlaceholder")}
           />
-        </label>
-        <label className="iam-label">{tr("common.password")}
-          <input
-            className="iam-input" type="password" autoComplete="current-password" name="password"
+        </Card.Field>
+        <Card.Field>{tr("common.password")}
+          <Card.Input
+            type="password" autoComplete="current-password" name="password"
             value={form?.password ?? ""} readOnly={readOnly}
             onChange={(event) => form?.onPasswordChange(event.target.value)}
             placeholder={tr("common.passwordPlaceholder")}
           />
-        </label>
+        </Card.Field>
         {captcha ?? (
-          <div className="iam-captcha-placeholder">
+          <Card.CaptchaPlaceholder>
             {runtime?.captchaMode === "behavior" ? tr("captcha.behaviorPreview") : tr("captcha.preview")}
-          </div>
+          </Card.CaptchaPlaceholder>
         )}
-        {form?.notice ? <div className="iam-notice" role="status">{form.notice}</div> : null}
-        {form?.error ? <div className="iam-error" role="alert">{form.error}</div> : null}
-        <button className="iam-button" type="submit" disabled={readOnly || form?.busy}>
+        {form?.notice ? <Card.Notice role="status">{form.notice}</Card.Notice> : null}
+        {form?.error ? <Card.Error role="alert">{form.error}</Card.Error> : null}
+        <Card.Button type="submit" disabled={readOnly || form?.busy}>
           {form?.busy ? tr("login.submitting") : tr("login.submit")}
-        </button>
-      </div>
-      <div className="iam-links">
+        </Card.Button>
+      </Card.Stack>
+      <Card.Links>
         {links.map((link) => onNavigate ? (
-          <button key={link.key} className="iam-link" type="button" onClick={() => onNavigate(link.key)}>{link.label}</button>
+          <Card.Link key={link.key} type="button" onClick={() => onNavigate(link.key)}>{link.label}</Card.Link>
         ) : (
-          <span key={link.key} className="iam-link iam-link-static">{link.label}</span>
+          <Card.StaticLink key={link.key}>{link.label}</Card.StaticLink>
         ))}
-      </div>
-    </form>
+      </Card.Links>
+    </Card.Form>
   );
 }
 
@@ -118,45 +117,51 @@ export function BrandingView({
 
   return (
     <div
-      className={`iam-view${preview ? " branding-preview" : ""}`}
+      className={`${VIEW_CLASS.view}${preview ? ` ${VIEW_CLASS.preview}` : ""}`}
       data-iam-theme={theme}
       style={style}
     >
-      <div className="iam-shell">
-        <aside className="iam-brand">
-          <div className="iam-ring iam-ring-a" />
-          <div className="iam-ring iam-ring-b" />
-          <div className="iam-brand-top">
+      <div className={VIEW_CLASS.shell}>
+        <aside className={VIEW_CLASS.brand}>
+          <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringA}`} />
+          <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringB}`} />
+          <div className={VIEW_CLASS.brandTop}>
             {brand.logoUrl ? (
-              <img className="iam-brand-logo" src={brand.logoUrl} alt="" data-branding-field="logoUrl" />
+              <img className={VIEW_CLASS.brandLogo} src={brand.logoUrl} alt="" data-branding-field="logoUrl" />
             ) : (
-              <div className="iam-brand-mark">ID</div>
+              <div className={VIEW_CLASS.brandMark}>ID</div>
             )}
             <span data-branding-field="productName">{brand.productName}</span>
             {preview && brand.faviconUrl ? (
-              <img className="iam-brand-favicon" src={brand.faviconUrl} alt="" data-branding-field="faviconUrl" title="favicon" />
+              <img className={VIEW_CLASS.brandFavicon} src={brand.faviconUrl} alt="" data-branding-field="faviconUrl" title="favicon" />
             ) : null}
           </div>
-          <div className="iam-brand-main">
-            <h1 className="iam-brand-title">{tr("brand.headline1")}<br />{tr("brand.headline2")}</h1>
-            <p className="iam-brand-desc">{tr("brand.desc")}</p>
-            <p className="iam-brand-org" data-branding-field="organizationName">{brand.organizationName}</p>
+          <div className={VIEW_CLASS.brandMain}>
+            <h1 className={VIEW_CLASS.brandTitle}>{tr("brand.headline1")}<br />{tr("brand.headline2")}</h1>
+            <p className={VIEW_CLASS.brandDesc}>{tr("brand.desc")}</p>
+            <p className={VIEW_CLASS.brandOrg} data-branding-field="organizationName">{brand.organizationName}</p>
           </div>
-          <div className="iam-brand-foot">
+          <div className={VIEW_CLASS.brandFoot}>
             <span data-branding-field="tenantId">{brand.tenantId || tr("brand.defaultTenant")}</span>
             <span data-branding-field="copyright">{brand.copyright}</span>
           </div>
         </aside>
-        <main className="iam-stage">
+        <main className={VIEW_CLASS.stage}>
           {tools ? (
-            <div className="iam-tools">
+            <div className={VIEW_CLASS.tools}>
               {onToggleLocale ? (
-                <button type="button" className="iam-tool iam-locale" onClick={onToggleLocale} aria-label={tr("locale.switch")} title={tr("locale.switch")}>
+                <button
+                  type="button" className={`${VIEW_CLASS.tool} ${VIEW_CLASS.locale}`}
+                  onClick={onToggleLocale} aria-label={tr("locale.switch")} title={tr("locale.switch")}
+                >
                   {locale === "zh-CN" ? "EN" : "中文"}
                 </button>
               ) : null}
               {onToggleTheme ? (
-                <button type="button" className="iam-tool" onClick={onToggleTheme} aria-label={tr("theme.toggle")} title={tr("theme.toggle")}>
+                <button
+                  type="button" className={VIEW_CLASS.tool}
+                  onClick={onToggleTheme} aria-label={tr("theme.toggle")} title={tr("theme.toggle")}
+                >
                   {theme === "light" ? tr("theme.dark") : tr("theme.light")}
                 </button>
               ) : null}

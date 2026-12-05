@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
+import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
 import { enrollmentViewOf } from "./mfa-enrollment-view.ts";
@@ -22,61 +23,61 @@ export function MfaPage({ navigate }: PageProps) {
   // 不能把恢复码当成一次普通 MFA 验证来升级会话。
   if (enrollmentRequired) {
     return (
-      <form className="iam-card" onSubmit={(event) => {
+      <Card.Form onSubmit={(event) => {
         event.preventDefault();
         void submit({ kind: "mfaConfirm", code });
       }}>
-        <div className="iam-title">{t("mfa.enrollTitle")}</div>
-        <p className="iam-subtitle">{t("mfa.enrollSubtitle")}</p>
-        <div className="iam-stack">
+        <Card.Title>{t("mfa.enrollTitle")}</Card.Title>
+        <Card.Subtitle>{t("mfa.enrollSubtitle")}</Card.Subtitle>
+        <Card.Stack>
           {!enrollment ? (
-            <button className="iam-button" type="button" disabled={state.busy}
+            <Card.Button type="button" disabled={state.busy}
               onClick={() => { void submit({ kind: "mfaEnroll" }); }}>
               {state.busy ? t("mfa.submitting") : t("mfa.enrollBegin")}
-            </button>
+            </Card.Button>
           ) : (
             <>
-              <div className="iam-qr-block">
+              <div>
                 {enrollment.qrDataURL ? (
-                  <img className="iam-qr-code" src={enrollment.qrDataURL} alt={t("mfa.qrAlt")} />
+                  <img src={enrollment.qrDataURL} alt={t("mfa.qrAlt")} />
                 ) : null}
-                <p className="iam-subtitle iam-qr-hint">{t("mfa.qrHint")}</p>
+                <Card.Subtitle>{t("mfa.qrHint")}</Card.Subtitle>
               </div>
-              <div className="iam-label">{t("mfa.secret")}: <code className="iam-secret">{enrollment.secret}</code></div>
+              <Card.Field>{t("mfa.secret")}: <Card.Code>{enrollment.secret}</Card.Code></Card.Field>
               {enrollment.recoveryCodes.length ? (
-                <div className="iam-recovery">
-                  <div className="iam-label">{t("mfa.recoveryCodes")}</div>
-                  <div className="iam-recovery-codes">
+                <div>
+                  <Card.Field>{t("mfa.recoveryCodes")}</Card.Field>
+                  <div>
                     {enrollment.recoveryCodes.map((item) => <code key={item}>{item}</code>)}
                   </div>
                 </div>
               ) : null}
-              <label className="iam-label">{t("mfa.code")}
-                <input className="iam-input iam-code" inputMode="numeric" maxLength={6}
+              <Card.Field>{t("mfa.code")}
+                <Card.Input tone="code" inputMode="numeric" maxLength={6}
                   value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="000000" />
-              </label>
+              </Card.Field>
             </>
           )}
-          {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
+          {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
           {enrollment ? (
-            <button className="iam-button" type="submit" disabled={state.busy || !code}>{t("mfa.confirm")}</button>
+            <Card.Button type="submit" disabled={state.busy || !code}>{t("mfa.confirm")}</Card.Button>
           ) : null}
-        </div>
-        <div className="iam-links">
-          <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-        </div>
-      </form>
+        </Card.Stack>
+        <Card.Links>
+          <Card.Link type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Link>
+        </Card.Links>
+      </Card.Form>
     );
   }
 
   return (
-    <form className="iam-card" onSubmit={handleSubmit}>
-      <div className="iam-title">{t("mfa.title")}</div>
-      <p className="iam-subtitle">{recovery ? t("mfa.subtitleRecovery") : t("mfa.subtitleCode")}</p>
-      <div className="iam-stack">
-        <label className="iam-label">{recovery ? t("mfa.recovery") : t("mfa.code")}
-          <input
-            className="iam-input iam-code"
+    <Card.Form onSubmit={handleSubmit}>
+      <Card.Title>{t("mfa.title")}</Card.Title>
+      <Card.Subtitle>{recovery ? t("mfa.subtitleRecovery") : t("mfa.subtitleCode")}</Card.Subtitle>
+      <Card.Stack>
+        <Card.Field>{recovery ? t("mfa.recovery") : t("mfa.code")}
+          <Card.Input
+            tone="code"
             inputMode={recovery ? "text" : "numeric"}
             maxLength={recovery ? 9 : 6}
             value={code}
@@ -84,16 +85,16 @@ export function MfaPage({ navigate }: PageProps) {
             placeholder={recovery ? "XXXX-XXXX" : "000000"}
             style={{ letterSpacing: recovery ? 0 : "0.32em", textAlign: "center" }}
           />
-        </label>
-        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
-        <button className="iam-button" type="submit" disabled={state.busy || !code}>{state.busy ? t("mfa.submitting") : t("mfa.submit")}</button>
-      </div>
-      <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => setRecovery(!recovery)}>
+        </Card.Field>
+        {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
+        <Card.Button type="submit" disabled={state.busy || !code}>{state.busy ? t("mfa.submitting") : t("mfa.submit")}</Card.Button>
+      </Card.Stack>
+      <Card.Links>
+        <Card.Link type="button" onClick={() => setRecovery(!recovery)}>
           {recovery ? t("mfa.useCode") : t("mfa.useRecovery")}
-        </button>
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-      </div>
-    </form>
+        </Card.Link>
+        <Card.Link type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Link>
+      </Card.Links>
+    </Card.Form>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
+import { Card } from "@iam/ui/card-view";
 import type { PublicTenantConfig } from "@iam/sdk-js";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
@@ -40,45 +41,43 @@ export function RegisterPage({ config, navigate }: PageProps) {
 
   if (state.screen === "done") {
     return (
-      <section className="iam-card">
-        <div className="iam-title">{t("register.doneTitle")}</div>
-        <p className="iam-success">{t("register.doneDesc")}</p>
-        <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-        </div>
-      </section>
+      <Card.Section>
+        <Card.Title>{t("register.doneTitle")}</Card.Title>
+        <Card.Success>{t("register.doneDesc")}</Card.Success>
+        <Card.Stack style={{ marginTop: 20 }}>
+          <Card.Button type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Button>
+        </Card.Stack>
+      </Card.Section>
     );
   }
 
   const strength = passwordStrength(password, config?.password);
 
   return (
-    <form className="iam-card" onSubmit={handleSubmit}>
-      <div className="iam-title">{t("register.title")}</div>
-      <p className="iam-subtitle">{t("register.subtitle")}</p>
-      <div className="iam-stack">
-        <label className="iam-label">{t("common.phone")}
-          <input className="iam-input" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder={t("register.phonePlaceholder")} />
-        </label>
-        <label className="iam-label">{t("common.email")}
-          <input className="iam-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("common.optional")} />
-        </label>
-        <label className="iam-label">{t("common.name")}
-          <input className="iam-input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={t("common.optional")} />
-        </label>
-        <label className="iam-label">{t("common.password")}
-          <input className="iam-input" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("register.passwordPlaceholder")} />
-        </label>
-        <div className="iam-meter" aria-label={t("register.strength", { pct: Math.round(strength * 100) })}>
-          <div style={{ width: `${Math.round(strength * 100)}%` }} />
-        </div>
-        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
+    <Card.Form onSubmit={handleSubmit}>
+      <Card.Title>{t("register.title")}</Card.Title>
+      <Card.Subtitle>{t("register.subtitle")}</Card.Subtitle>
+      <Card.Stack>
+        <Card.Field>{t("common.phone")}
+          <Card.Input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder={t("register.phonePlaceholder")} />
+        </Card.Field>
+        <Card.Field>{t("common.email")}
+          <Card.Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("common.optional")} />
+        </Card.Field>
+        <Card.Field>{t("common.name")}
+          <Card.Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={t("common.optional")} />
+        </Card.Field>
+        <Card.Field>{t("common.password")}
+          <Card.Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("register.passwordPlaceholder")} />
+        </Card.Field>
+        <Card.Meter value={strength * 100} label={t("register.strength", { pct: Math.round(strength * 100) })} />
+        {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
         {/* 验证码由登录风控触发，注册端点当前不校验；这里不用它做提交门禁。 */}
-        <button className="iam-button" type="submit" disabled={state.busy}>{state.busy ? t("register.submitting") : t("register.submit")}</button>
-      </div>
-      <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("register.hasAccount")}</button>
-      </div>
-    </form>
+        <Card.Button type="submit" disabled={state.busy}>{state.busy ? t("register.submitting") : t("register.submit")}</Card.Button>
+      </Card.Stack>
+      <Card.Links>
+        <Card.Link type="button" onClick={() => navigate("login")}>{t("register.hasAccount")}</Card.Link>
+      </Card.Links>
+    </Card.Form>
   );
 }

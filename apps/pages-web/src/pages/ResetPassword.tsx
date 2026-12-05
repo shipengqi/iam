@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
+import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
 
@@ -19,45 +20,45 @@ export function ResetPasswordPage({ navigate }: PageProps) {
 
   if (!token) {
     return (
-      <section className="iam-card">
-        <div className="iam-title">{t("reset.invalidTitle")}</div>
-        <p className="iam-error">{t("reset.invalidDesc")}</p>
-        <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("forgot-password")}>{t("reset.requestNew")}</button>
-        </div>
-      </section>
+      <Card.Section>
+        <Card.Title>{t("reset.invalidTitle")}</Card.Title>
+        <Card.Error>{t("reset.invalidDesc")}</Card.Error>
+        <Card.Stack style={{ marginTop: 20 }}>
+          <Card.Button type="button" onClick={() => navigate("forgot-password")}>{t("reset.requestNew")}</Card.Button>
+        </Card.Stack>
+      </Card.Section>
     );
   }
 
   if (state.screen === "done") {
     return (
-      <section className="iam-card">
-        <div className="iam-title">{t("reset.doneTitle")}</div>
-        <p className="iam-success">{t("reset.doneDesc")}</p>
-        <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-        </div>
-      </section>
+      <Card.Section>
+        <Card.Title>{t("reset.doneTitle")}</Card.Title>
+        <Card.Success>{t("reset.doneDesc")}</Card.Success>
+        <Card.Stack style={{ marginTop: 20 }}>
+          <Card.Button type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Button>
+        </Card.Stack>
+      </Card.Section>
     );
   }
 
   return (
-    <form className="iam-card" onSubmit={handleSubmit}>
-      <div className="iam-title">{t("reset.title")}</div>
-      <p className="iam-subtitle">{t("reset.subtitle")}</p>
-      <div className="iam-stack">
-        <label className="iam-label">{t("reset.password")}
-          <input className="iam-input" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        </label>
-        <label className="iam-label">{t("reset.confirm")}
-          <input className="iam-input" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-        </label>
-        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
-        <button className="iam-button" type="submit" disabled={state.busy || !password || !confirm}>{state.busy ? t("reset.submitting") : t("reset.submit")}</button>
-      </div>
-      <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-      </div>
-    </form>
+    <Card.Form onSubmit={handleSubmit}>
+      <Card.Title>{t("reset.title")}</Card.Title>
+      <Card.Subtitle>{t("reset.subtitle")}</Card.Subtitle>
+      <Card.Stack>
+        <Card.Field>{t("reset.password")}
+          <Card.Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </Card.Field>
+        <Card.Field>{t("reset.confirm")}
+          <Card.Input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+        </Card.Field>
+        {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
+        <Card.Button type="submit" disabled={state.busy || !password || !confirm}>{state.busy ? t("reset.submitting") : t("reset.submit")}</Card.Button>
+      </Card.Stack>
+      <Card.Links>
+        <Card.Link type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Link>
+      </Card.Links>
+    </Card.Form>
   );
 }

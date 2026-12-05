@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
+import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
 
@@ -27,45 +28,47 @@ export function VerifyEmailPage({ navigate }: PageProps) {
 
   if (state.screen === "done") {
     return (
-      <section className="iam-card">
-        <div className="iam-title">{t("verify.successTitle")}</div>
-        <p className="iam-success">{t("verify.successDesc")}</p>
-        <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-        </div>
-      </section>
+      <Card.Section>
+        <Card.Title>{t("verify.successTitle")}</Card.Title>
+        <Card.Success>{t("verify.successDesc")}</Card.Success>
+        <Card.Stack style={{ marginTop: 20 }}>
+          <Card.Button type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Button>
+        </Card.Stack>
+      </Card.Section>
     );
   }
 
   if (state.screen === "sent") {
     return (
-      <section className="iam-card">
-        <div className="iam-title">{t("verify.sentTitle")}</div>
-        <p className="iam-success">{t("verify.sentDesc")}</p>
-        <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-        </div>
-      </section>
+      <Card.Section>
+        <Card.Title>{t("verify.sentTitle")}</Card.Title>
+        <Card.Success>{t("verify.sentDesc")}</Card.Success>
+        <Card.Stack style={{ marginTop: 20 }}>
+          <Card.Button type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Button>
+        </Card.Stack>
+      </Card.Section>
     );
   }
 
   const linkInvalid = !token && !submitted;
   return (
-    <section className="iam-card">
-      <div className="iam-title">{t("verify.title")}</div>
-      {linkInvalid ? <p className="iam-subtitle">{t("verify.subtitle")}</p> : null}
-      {state.error ? <p className="iam-error">{t(state.error.key)}</p> : null}
-      <form className="iam-stack" onSubmit={handleResend} style={{ marginTop: 16 }}>
-        <label className="iam-label">{t("common.identifier")}
-          <input className="iam-input" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("verify.identifierPlaceholder")} />
-        </label>
-        <button className="iam-button" type="submit" disabled={state.busy || !identifier}>
-          {state.busy ? t("verify.resending") : t("verify.resend")}
-        </button>
+    <Card.Section>
+      <Card.Title>{t("verify.title")}</Card.Title>
+      {linkInvalid ? <Card.Subtitle>{t("verify.subtitle")}</Card.Subtitle> : null}
+      {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
+      <form onSubmit={handleResend} style={{ marginTop: 16 }}>
+        <Card.Stack>
+          <Card.Field>{t("common.identifier")}
+            <Card.Input type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("verify.identifierPlaceholder")} />
+          </Card.Field>
+          <Card.Button type="submit" disabled={state.busy || !identifier}>
+            {state.busy ? t("verify.resending") : t("verify.resend")}
+          </Card.Button>
+        </Card.Stack>
       </form>
-      <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-      </div>
-    </section>
+      <Card.Links>
+        <Card.Link type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Link>
+      </Card.Links>
+    </Card.Section>
   );
 }

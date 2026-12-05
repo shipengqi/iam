@@ -2,6 +2,7 @@
 // 文案与决策在 error-state.ts；这里只做渲染与 ErrorBoundary 的状态机。
 
 import { Component, type ReactNode } from "react";
+import { Card } from "@iam/ui/card-view";
 import { useI18n } from "./i18n/index.tsx";
 import { errorStateText, type ErrorKind } from "./error-state.ts";
 
@@ -9,13 +10,13 @@ export function ErrorState({ kind, onRetry }: { kind: ErrorKind; onRetry?: () =>
   const { t } = useI18n();
   const text = errorStateText(kind, (key) => t(key));
   return (
-    <section className="iam-card" role="alert">
-      <div className="iam-title">{text.title}</div>
-      <p className="iam-subtitle">{text.detail}</p>
+    <Card.Section role="alert">
+      <Card.Title>{text.title}</Card.Title>
+      <Card.Subtitle>{text.detail}</Card.Subtitle>
       {onRetry && text.retry ? (
-        <button type="button" className="iam-button" onClick={onRetry}>{text.retry}</button>
+        <Card.Button type="button" onClick={onRetry}>{text.retry}</Card.Button>
       ) : null}
-    </section>
+    </Card.Section>
   );
 }
 

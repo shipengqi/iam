@@ -557,7 +557,18 @@ pnpm --filter @iam/pages-web test:e2e
 ```
 新增用例：品牌外壳改名时编译期或测试期失败；薄页守卫不再因重命名局部变量而失败；i18n key 校验仍覆盖中英文。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 11 完成）
+
+- **对应项**：附带发现「`.iam-*` 类名是未声明的跨包 interface」+「跨包测试靠相对路径读别的包源码；grep 当 lint」。
+- **代码缺口**：7 个托管页 + 错误态 + 验证码组件共百余处裸 `.iam-*` 字符串由另一包的 CSS 解析，`@iam/ui` 既无类名常量也无对应原语，改名只会静默掉样式。`pages.thin.test.ts` 用 `catch (` / `const [busy,` / `const [error,` 的源码文本证明「页面不持状态机」，改变量名即破，页面需要局部错误态就被误判；它和两处 i18n key 测试还用相对路径读别的包源码，绕过 `exports` map。
+- **配置与模型决策**：
+  - 新建 `packages/ui/src/view-classes.ts` 作为样式类名的唯一声明，仅在包内使用；同包 `view-classes.test.ts` 双向断言「声明 ↔ CSS 选择器」一一对应，并守住 `:root` / `@container` 两条既有不变量。类名不再是跨包 interface。
+  - 新建 `@iam/ui/card-view` TSX 子路径，导出唯一的 `Card` 语义原语 seam（`Form/Section/Title/Subtitle/Stack/Field/Input/Code/Row/Button/Links/Link/StaticLink/Error/Notice/Success/Meta/Meter/Captcha*`）；原语拒绝 `className`，把强度条的填充比例与 aria 文案也收进 `Meter`。主入口仍为纯 TS，`branding-view` 自身改走同一组原语，托管页与预览共享一份 DOM 实现。
+  - 薄页守卫改为类型层断言：`pages/page-contract.ts` 声明 `PageProps → ReactNode` 的 `HostedPage` 与页面键集合，测试文件只对页面做 `import type` 并 `satisfies` 该 seam；字段级本地 state 允许，提交状态机 / MFA 挑战 / 服务端原文由 `AuthIntent`、`AuthResult`、`AuthFailure` 的公开类型保证留在 module。两处 i18n key 校验改从 `@iam/ui` 的 `exports` 入口取 `sharedZhCN`，双语覆盖断言不变。
+  - 未改数据库、迁移、部署契约、翻译时机、品牌草稿规则与 `admincontract` 生成物；CSS 中 6 个从未定义规则的 `.iam-qr-*` / `.iam-secret` / `.iam-recovery*` 语义类随裸字符串一并删除，视觉表现不变。
+- **修改范围**：新增 `packages/ui/src/{view-classes,view-classes.test,card-view}.ts(x)`、`apps/pages-web/src/pages/page-contract.ts`；重写 `branding-view.tsx`、7 个托管页、`error-state.tsx` 与 `components/Captcha.tsx`；改 `pages.thin.test.ts`、两处 `i18n.keys.test.ts`、`packages/ui/package.json`、`tsconfig.base.json`、`packages/ui/src/node-test-shims.d.ts`（仅补 `node:fs` 与 `assert.match` 的最小类型声明）；本交接文档。
+- **验证结果**：`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿（ui 12（+3）/ sdk-js 38 / sdk-react 50 / pages-web 22 / console-web 120）；`pnpm -r build` 两应用与三包均构建成功；`git diff --check` 干净。新增用例覆盖 CSS 类名双向漂移、`:root`/`@container` 约束、页面键与路由解析一致；类型层覆盖 7 页只接受 `PageProps`、MFA `recovery` 意图与 `mfa-required` 结果在公开 seam 内、`AuthFailure` 不含服务端原文。浏览器 e2e 78 通过 / 14 失败，失败集合与会话 1 记录的既有基线完全一致（`flows.spec.ts:28` 等），非本次改动引入。
+- **剩余验收项**：Playwright 14 个既有失败（`branding` 链接开关、`flows` 登录失败与行为验证码、`mfa-enroll` 首码确认、英文标题）仍需在完整依赖环境补跑确认；类名漂移测试只读本包 CSS，真实浏览器中的卡片视觉一致性仍需 e2e 环境复核。真实 Redis / SMTP / broker / 邮件到达 / DNS 与会话 1–10 的既有验收项不变。
 
 ---
 

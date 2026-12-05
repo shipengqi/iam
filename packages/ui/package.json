@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./i18n": "./src/i18n.ts",
     "./branding-view": "./src/branding-view.tsx",
+    "./card-view": "./src/card-view.tsx",
     "./branding-view.css": "./src/branding-view.css"
   },
   "scripts": {

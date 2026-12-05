@@ -1,33 +1,34 @@
-// 源码级守卫：六页必须退成薄 adapter，不得自持提交状态机。
-// 运行：pnpm --filter @iam/pages-web test
-
+// 薄页守卫：不再读任何包的源码文本，改在类型层跨公开 seam 断言。
+// 页面内部可以有表单字段状态；提交状态机、MFA 挑战与安全文案投影留在 module 内。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { PAGE_KEYS } from "../../page-route.ts";
+import { HOSTED_PAGE_KEYS, type HostedPage, type HostedPageKey } from "../page-contract.ts";
 
-const PAGES = ["Login", "ForgotPassword", "ResetPassword", "VerifyEmail", "Mfa", "Register", "Passkey"] as const;
+// 仅类型导入：Node runner 不解析 .tsx，类型检查由 tsc 完成。
+import type { ForgotPasswordPage } from "../ForgotPassword.tsx";
+import type { LoginPage } from "../Login.tsx";
+import type { MfaPage } from "../Mfa.tsx";
+import type { PasskeyPage } from "../Passkey.tsx";
+import type { RegisterPage } from "../Register.tsx";
+import type { ResetPasswordPage } from "../ResetPassword.tsx";
+import type { VerifyEmailPage } from "../VerifyEmail.tsx";
 
-function sourceOf(page: string): string {
-  const path = new URL(`../${page}.tsx`, import.meta.url);
-  return readFileSync(path, "utf8");
-}
+type Assert<T extends true> = T;
 
-test("TestPagesDoNotOwnSubmitStateMachines", () => {
-  for (const page of PAGES) {
-    const source = sourceOf(page);
-    assert.ok(source.includes("useAuth"), `${page} 必须通过 useAuth 跨 seam`);
-    assert.ok(source.includes("submit({"), `${page} 只声明领域意图`);
-    // 未认证页面只能渲染 module 投影出的安全文案 key，不得读取服务端原文。
-    for (const forbidden of ["authorizeURL", "window.location.assign", "catch (", "const [busy,", "const [error,", "state.error.message"]) {
-      assert.ok(!source.includes(forbidden), `${page} 不得包含提交状态机片段: ${forbidden}`);
-    }
-  }
-});
+type PageModules = {
+  login: typeof LoginPage;
+  register: typeof RegisterPage;
+  "forgot-password": typeof ForgotPasswordPage;
+  "reset-password": typeof ResetPasswordPage;
+  "verify-email": typeof VerifyEmailPage;
+  mfa: typeof MfaPage;
+  passkey: typeof PasskeyPage;
+};
 
-test("TestNeedsMfaBranchLivesInModule", () => {
-  const path = new URL("../../../../../packages/sdk-react/src/auth-transaction.ts", import.meta.url);
-  const core = readFileSync(path, "utf8");
-  assert.ok(core.includes('effects.navigate("mfa")'), "needs_mfa 必须留在 module 内并自动导航");
-  assert.ok(core.includes('status: "mfa-required"'), "mfa-required 三态分支不得删除");
-  assert.ok(core.includes("state.challenge?.token"), "mfa 提交必须从 module 持有的 challenge 取 token");
+/** 七个入口都只接受 PageProps 并返回视图；多一个必需参数或改成状态机对象即编译失败。 */
+export type PagesAreThinAdapters = Assert<PageModules extends Record<HostedPageKey, HostedPage> ? true : false>;
+
+test("TestHostedPageKeysMatchRouter", () => {
+  assert.deepEqual([...HOSTED_PAGE_KEYS], [...PAGE_KEYS]);
 });

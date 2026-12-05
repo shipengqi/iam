@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type MouseEvent } from "react";
 import { IAMClient, type CaptchaChallenge, type CaptchaMode } from "@iam/sdk-js";
+import { Card } from "@iam/ui/card-view";
 import { useI18n } from "../i18n";
 
 export interface CaptchaAnswer {
@@ -75,68 +76,67 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
     emit(next);
   }
 
-  if (loading) return <div className="iam-meta">{t("captcha.loading")}</div>;
+  if (loading) return <Card.Meta>{t("captcha.loading")}</Card.Meta>;
   if (error) {
     return (
-      <div className="iam-error">
-        {error} <button type="button" className="iam-link" onClick={() => void load()}>{t("common.retry")}</button>
-      </div>
+      <Card.Error>
+        {error} <Card.Link type="button" onClick={() => void load()}>{t("common.retry")}</Card.Link>
+      </Card.Error>
     );
   }
-  if (!challenge) return <div className="iam-meta">{t("captcha.unavailable")}</div>;
+  if (!challenge) return <Card.Meta>{t("captcha.unavailable")}</Card.Meta>;
 
   // 服务端 prompt 可能是租户配置的中文文案；英文界面统一用本地提示，避免中英混杂。
   const behaviorPrompt = locale === "zh-CN" ? (challenge.prompt || t("captcha.behaviorPrompt")) : t("captcha.behaviorPrompt");
 
   if (mode === "image") {
     return (
-      <div className="iam-stack">
-        <div className="iam-row iam-captcha-row">
-          <input
+      <Card.Stack>
+        <Card.Row tone="captcha">
+          <Card.Input
             id={inputId}
-            className="iam-input iam-captcha-input"
+            tone="captcha"
             placeholder={t("captcha.imagePlaceholder")}
             value={answer?.text ?? ""}
             onChange={(event) => emit({ id: challenge.id, mode, text: event.target.value })}
           />
-          <img
-            className="iam-captcha-image"
+          <Card.CaptchaImage
             src={imageSrc(challenge.data)}
             alt={t("captcha.imageAlt")}
             width={120}
             height={40}
           />
-        </div>
-        <div className="iam-meta">
+        </Card.Row>
+        <Card.Meta>
           <label htmlFor={inputId}>{t("captcha.imageAlt")}</label>
-          <button type="button" className="iam-link" onClick={() => void load()}>{t("captcha.refresh")}</button>
-        </div>
-      </div>
+          <Card.Link type="button" onClick={() => void load()}>{t("captcha.refresh")}</Card.Link>
+        </Card.Meta>
+      </Card.Stack>
     );
   }
 
   return (
-    <div className="iam-stack">
-      <p className="iam-subtitle" style={{ marginBottom: 0 }}>{behaviorPrompt}</p>
-      <div className="iam-captcha-figure" style={{ height: "auto", minHeight: 120 }}>
+    <Card.Stack>
+      <Card.Subtitle style={{ marginBottom: 0 }}>{behaviorPrompt}</Card.Subtitle>
+      <Card.CaptchaFigure style={{ height: "auto", minHeight: 120 }}>
         {keyboard ? (
-          <div className="iam-row" style={{ width: "100%", padding: 8 }}>
-            <input className="iam-input" type="number" placeholder="x" aria-label={t("captcha.xLabel")} onChange={(e) => setCoordinate("x", e.target.value)} />
-            <input className="iam-input" type="number" placeholder="y" aria-label={t("captcha.yLabel")} onChange={(e) => setCoordinate("y", e.target.value)} />
-          </div>
+          <Card.Row style={{ width: "100%", padding: 8 }}>
+            <Card.Input type="number" placeholder="x" aria-label={t("captcha.xLabel")} onChange={(e) => setCoordinate("x", e.target.value)} />
+            <Card.Input type="number" placeholder="y" aria-label={t("captcha.yLabel")} onChange={(e) => setCoordinate("y", e.target.value)} />
+          </Card.Row>
         ) : (
           <img src={imageSrc(challenge.image)} alt={behaviorPrompt || t("captcha.behaviorAlt")} onClick={clickTarget} />
         )}
-      </div>
-      <div className="iam-meta">
+      </Card.CaptchaFigure>
+      <Card.Meta>
         <span>{t("captcha.coordinate", { x: answer?.x ?? "--", y: answer?.y ?? "--" })}</span>
         <span style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="iam-link" onClick={() => setKeyboard(!keyboard)}>
+          <Card.Link type="button" onClick={() => setKeyboard(!keyboard)}>
             {keyboard ? t("captcha.clickMode") : t("captcha.keyboardMode")}
-          </button>
-          <button type="button" className="iam-link" onClick={() => void load()}>{t("captcha.refresh")}</button>
+          </Card.Link>
+          <Card.Link type="button" onClick={() => void load()}>{t("captcha.refresh")}</Card.Link>
         </span>
-      </div>
-    </div>
+      </Card.Meta>
+    </Card.Stack>
   );
 }

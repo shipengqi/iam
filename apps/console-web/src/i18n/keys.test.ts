@@ -1,7 +1,7 @@
 // i18n 契约：与 pages-web 一致 —— zhCN 是 key 真相源，enUS 必须一一对应。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sharedZhCN } from "../../../../packages/ui/src/messages.ts";
+import { sharedZhCN } from "@iam/ui";
 import { enUS, zhCN } from "./messages.ts";
 
 test("TestEveryKeyHasBothTranslations", () => {

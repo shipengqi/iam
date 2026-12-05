@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
+import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { useI18n } from "../i18n";
@@ -27,31 +28,31 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
 
   if (state.screen === "sent") {
     return (
-      <section className="iam-card">
-        <div className="iam-title">{t("forgot.sentTitle")}</div>
-        <p className="iam-success">{t("forgot.sentDesc")}</p>
-        <div className="iam-stack" style={{ marginTop: 20 }}>
-          <button className="iam-button" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-        </div>
-      </section>
+      <Card.Section>
+        <Card.Title>{t("forgot.sentTitle")}</Card.Title>
+        <Card.Success>{t("forgot.sentDesc")}</Card.Success>
+        <Card.Stack style={{ marginTop: 20 }}>
+          <Card.Button type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Button>
+        </Card.Stack>
+      </Card.Section>
     );
   }
 
   return (
-    <form className="iam-card" onSubmit={handleSubmit}>
-      <div className="iam-title">{t("forgot.title")}</div>
-      <p className="iam-subtitle">{t("forgot.subtitle")}</p>
-      <div className="iam-stack">
-        <label className="iam-label">{t("common.identifier")}
-          <input className="iam-input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("forgot.identifierPlaceholder")} />
-        </label>
+    <Card.Form onSubmit={handleSubmit}>
+      <Card.Title>{t("forgot.title")}</Card.Title>
+      <Card.Subtitle>{t("forgot.subtitle")}</Card.Subtitle>
+      <Card.Stack>
+        <Card.Field>{t("common.identifier")}
+          <Card.Input value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("forgot.identifierPlaceholder")} />
+        </Card.Field>
         <Captcha client={client} mode={mode} onChange={setCaptcha} refreshKey={captchaKey} />
-        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
-        <button className="iam-button" type="submit" disabled={state.busy}>{state.busy ? t("forgot.submitting") : t("forgot.submit")}</button>
-      </div>
-      <div className="iam-links">
-        <button className="iam-link" type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</button>
-      </div>
-    </form>
+        {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
+        <Card.Button type="submit" disabled={state.busy}>{state.busy ? t("forgot.submitting") : t("forgot.submit")}</Card.Button>
+      </Card.Stack>
+      <Card.Links>
+        <Card.Link type="button" onClick={() => navigate("login")}>{t("common.backToLogin")}</Card.Link>
+      </Card.Links>
+    </Card.Form>
   );
 }

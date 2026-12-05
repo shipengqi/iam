@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AUTH_MESSAGE_KEYS } from "@iam/sdk-react/messages";
-import { sharedZhCN } from "../../../../../packages/ui/src/messages.ts";
+import { sharedZhCN } from "@iam/ui";
 import { enUS, zhCN } from "../../i18n/messages.ts";
 
 test("TestEveryModuleMessageKeyExistsInDictionary", () => {
