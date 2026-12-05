@@ -28,6 +28,10 @@ type IntrospectInput struct {
 	Action   string            // 小写 HTTP method
 	OrgID    string            // 可选组织作用域
 	Attrs    map[string]string // 可选 ABAC 属性；内置属性由服务端覆盖
+	// DPoP 是资源端为 DPoP-bound token 转发的持有证明；Method/URL 是被保护请求的原始值。
+	DPoP       string
+	DPoPMethod string
+	DPoPURL    string
 }
 
 // Decider 是资源端中间件所需的最小决策 seam。
@@ -91,13 +95,16 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 	}
 
 	body, err := json.Marshal(struct {
-		TenantID string            `json:"tenant_id,omitempty"`
-		Token    string            `json:"token"`
-		Resource string            `json:"resource"`
-		Action   string            `json:"action"`
-		OrgID    string            `json:"org_id,omitempty"`
-		Attrs    map[string]string `json:"attrs,omitempty"`
-	}{i.tenantID, in.Token, in.Resource, strings.ToLower(in.Action), in.OrgID, in.Attrs})
+		TenantID   string            `json:"tenant_id,omitempty"`
+		Token      string            `json:"token"`
+		Resource   string            `json:"resource"`
+		Action     string            `json:"action"`
+		OrgID      string            `json:"org_id,omitempty"`
+		Attrs      map[string]string `json:"attrs,omitempty"`
+		DPoP       string            `json:"dpop,omitempty"`
+		DPoPMethod string            `json:"dpop_method,omitempty"`
+		DPoPURL    string            `json:"dpop_url,omitempty"`
+	}{i.tenantID, in.Token, in.Resource, strings.ToLower(in.Action), in.OrgID, in.Attrs, in.DPoP, in.DPoPMethod, in.DPoPURL})
 	if err != nil {
 		return Decision{}, fmt.Errorf("sdk: encode introspect request: %w", err)
 	}

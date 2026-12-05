@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
@@ -33,7 +34,7 @@ func (f *fakeIntrospector) Authorize(_ context.Context, req *authpb.AuthorizeReq
 func newIntrospectRouter(i handler.Introspector) *handler.OIDCRouter {
 	gin.SetMode(gin.TestMode)
 	return testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
-		Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Keys:   oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Issuer: "iss", Introspector: i,
 	})
 }
@@ -120,7 +121,7 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 	verifier := &introspectVerifier{subject: "u_real", tenant: "t1"}
 	server := grpcserver.NewServer(grpcserver.ServerDeps{
 		Verifier: verifier, States: &introspectStates{}, Sessions: sso.NewMemoryStore(),
-		Admission: tenantadmission.NewStubAdmission(),
+		Admission:   tenantadmission.NewStubAdmission(),
 		Credentials: introspectBumper{}, Policies: &introspectPolicy{allow: true, roles: []string{"viewer"}},
 		Platform: introspectPlatform{}, Lockouts: introspectLockouts{},
 		LockoutUsers: newMemStore(), Recovery: introspectSender{},
@@ -128,7 +129,7 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
-		Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Keys:   oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Issuer: "iss", Introspector: server,
 	})
 
@@ -204,3 +205,30 @@ func (introspectLockouts) Clear(context.Context, string) error { return nil }
 type introspectSender struct{}
 
 func (introspectSender) SendVerification(context.Context, string, string) error { return nil }
+
+// TestIntrospectRejectsDPoPBoundTokenWithoutProof 证明 DPoP-bound token 不能被
+// 降级成 bearer：缺持有证明时必须 401，且不得调用策略决策器。
+func TestIntrospectRejectsDPoPBoundTokenWithoutProof(t *testing.T) {
+	keys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
+	keys.GenerateKey("t1")
+	token, err := keys.SignWithContext(context.Background(), oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", Audience: oidc.UserinfoAudience,
+		Audiences: []string{oidc.UserinfoAudience}, Purpose: "access", CNFJKT: "jkt-bound",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	fake := &fakeIntrospector{resp: &authpb.AuthorizeResponse{Allowed: true}}
+	gin.SetMode(gin.TestMode)
+	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Keys: keys, Issuer: "https://auth.example.com", Introspector: fake,
+	})
+	body := `{"tenant_id":"t1","token":"` + token + `","resource":"iam-userinfo","action":"GET"}`
+	w := introspectReq(r, body)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (no DPoP proof): %s", w.Code, w.Body.String())
+	}
+	if fake.req != nil {
+		t.Fatal("policy decision must not run for an unproven DPoP token")
+	}
+}

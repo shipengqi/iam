@@ -90,6 +90,12 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	claims.Subject, _ = tok.Subject()
 	_ = tok.Get("actor_type", &claims.ActorType)
 	_ = tok.Get("acr", &claims.ACR)
+	var cnf map[string]any
+	if err := tok.Get("cnf", &cnf); err == nil {
+		if jkt, ok := cnf["jkt"].(string); ok {
+			claims.CNFJKT = jkt
+		}
+	}
 	if aud, _ := tok.Audience(); len(aud) > 0 {
 		claims.Audience = aud[0]
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
+	"github.com/iam-platform/iam/apps/auth-service/internal/dpop"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -255,6 +256,14 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	})
 	bcNotifier := backchannel.New(rdb, keys)
 	bcNotifier.BaseDelay = cfg.Backchannel
+	dpopReplay, err := dpop.NewRedisReplay(rdb, 5*time.Minute)
+	if err != nil {
+		return nil, fmt.Errorf("start DPoP replay checker: %w", err)
+	}
+	dpopVerifier, err := dpop.NewVerifier(dpopReplay)
+	if err != nil {
+		return nil, fmt.Errorf("start DPoP verifier: %w", err)
+	}
 	oidcRouter := handler.NewOIDCRouter(handler.OIDCRouterDeps{
 		Surface: surface, Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
 		Admission: admission, Limiter: limiter, Auditor: auditor,
@@ -262,8 +271,9 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
 		Backchannel: bcNotifier, Introspector: authImpl,
 		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
-		Consents: consents, ConsentBase: cfg.PagesBaseURL,
+		Consents:       consents, ConsentBase: cfg.PagesBaseURL,
 		States: stateReader, Recovery: resetSvc,
+		DPoPVerify: dpopVerifier,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

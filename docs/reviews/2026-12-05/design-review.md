@@ -372,5 +372,6 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 ### R-14 子项进度：DPoP 验证器（基础模块已交付，端点接入待办）
 
 - **已交付**：`apps/auth-service/internal/dpop` — RFC 9449 证明校验深模块。校验 `typ=dpop+jwt`、嵌入 JWK 签名（ES256/RS256）、`htm`/`htu` 与请求绑定、`iat` 时钟偏移、`ath`（access token hash）、`jti` 重放（经必需注入的 `ReplayChecker` 原子判定，缺失则构造失败 fail-closed）；输出 RFC 7638 `jkt` 供 `cnf` 绑定。`dpop_test.go` 覆盖正常路径、重放、方法/URI/typ/ath 错配与依赖缺失。
-- **待办（同一 RFC 的接入面）**：token 端点读取 `DPoP` 头并把 `jkt` 写入 token `cnf.jkt`；access token 验签后返回 `cnf`；introspect/Authorize 接受证明并校验 `ath`/`htm`/`htu`/`jkt`；SDK 透传证明；生产装配 Redis `ReplayChecker`。
+- **接入面已完成**：token 端点校验 `DPoP` 头并经 ctx 把 `jkt` 写入 access token `cnf.jkt`（两种 grant 路径共用）；`TokenClaims` 签发/验签支持 `cnf`；introspect 在策略判定前强制校验 DPoP-bound token 的持有证明（`ath`/`htm`/`htu`/`jkt`，`ReplayChecker` 原子去重），无证明一律 401 且不降级为 bearer；SDK `IntrospectInput` 透传证明；生产装配 Redis `ReplayChecker`（5 分钟 TTL）。
+- **待办**：`ReplayChecker` 的真库/Redis 端到端用例；DPoP nonce 挑战；资源端 SDK 从入站请求自动提取 `DPoP` 头的中间件选项。
 - **R-14 其余独立 RFC**：PAR（RFC 9126）、device code（RFC 8628）、token exchange（RFC 8693）仍未开始，按各自 RFC 独立排期。

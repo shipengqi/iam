@@ -135,6 +135,21 @@ func WithClientAuthentication(ctx context.Context, tenant, client, method, secre
 	return context.WithValue(ctx, authenticatedClientKey{}, clientAuthentication{tenant, client, method, secret})
 }
 
+// dpopKey 携带已验证的 DPoP 证明 jkt；它只由 HTTP 层在验签通过后写入，
+// Flow 签发时读取并绑定到 token 的 cnf.jkt。token-supplied jkt 一律不被接受。
+type dpopKey struct{}
+
+// WithDPoP 把已验证的 jkt 绑定到请求上下文。
+func WithDPoP(ctx context.Context, jkt string) context.Context {
+	return context.WithValue(ctx, dpopKey{}, jkt)
+}
+
+// DPoPJKTFromContext 返回本次请求已验证的 jkt。
+func DPoPJKTFromContext(ctx context.Context) string {
+	jkt, _ := ctx.Value(dpopKey{}).(string)
+	return jkt
+}
+
 type authorizationKey struct{}
 
 func withAuthorization(ctx context.Context, req AuthRequest) context.Context {
@@ -198,7 +213,7 @@ func (f *Flow) ClientCredentials(ctx context.Context, tenantID, clientID, scope,
 		Subject: subject, ActorType: credentialgate.ActorService,
 		Audience: resource, Audiences: []string{resource}, ClientID: clientID,
 		Scope: scope, Purpose: "access", TenantID: tenantID,
-		PolicyVersion: adm.PolicyVersion(),
+		PolicyVersion: adm.PolicyVersion(), CNFJKT: DPoPJKTFromContext(ctx),
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err

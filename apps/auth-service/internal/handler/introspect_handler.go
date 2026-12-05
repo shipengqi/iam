@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/subtle"
 	"slices"
 	"strings"
 
@@ -26,6 +27,11 @@ type IntrospectInput struct {
 	Action   string            `json:"action"`
 	OrgID    string            `json:"org_id"`
 	Attrs    map[string]string `json:"attrs"`
+	// DPoP / DPoPMethod / DPoPURL 是资源端为 DPoP-bound token 出示的持有证明。
+	// 普通 bearer token 不需要；DPoP-bound token 缺失或校验失败一律 401。
+	DPoP       string `json:"dpop,omitempty"`
+	DPoPMethod string `json:"dpop_method,omitempty"`
+	DPoPURL    string `json:"dpop_url,omitempty"`
 }
 
 // introspect 把 token + 资源 + 动作交给同一决策器，返回 allowed / 身份 / 角色。
@@ -58,6 +64,25 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 	if len(caller.ResourceAudiences) > 0 && !slices.Contains(caller.ResourceAudiences, in.Resource) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
 			"resource not in caller's introspection scope", nil))
+		return
+	}
+	// DPoP 持有证明：token 的 cnf.jkt 是唯一权威，证明存在与否都先解析 token。
+	// DPoP-bound token 缺证明、证明无效或 jkt 不匹配一律 401，不能降级成 bearer。
+	claims, claimsErr := r.keys.VerifyAccessToken(c.Request.Context(), in.Token, in.Resource)
+	proof := strings.TrimSpace(in.DPoP)
+	if claimsErr == nil && claims.CNFJKT != "" {
+		if proof == "" || r.dpopVerify == nil {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "DPoP proof required", nil))
+			return
+		}
+		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, in.DPoPMethod, in.DPoPURL, in.Token)
+		if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "invalid DPoP proof", nil))
+			return
+		}
+	} else if proof != "" {
+		// bearer token 却带证明：拒绝，避免调用方误以为已受 DPoP 保护。
+		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "token is not DPoP-bound", nil))
 		return
 	}
 	resp, err := r.introspector.Authorize(c.Request.Context(), &authpb.AuthorizeRequest{

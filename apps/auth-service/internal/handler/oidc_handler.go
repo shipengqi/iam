@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
+	"github.com/iam-platform/iam/apps/auth-service/internal/dpop"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -69,6 +70,7 @@ type OIDCRouter struct {
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 	identity       *identity.Resolver
 	recovery       RecoveryService
+	dpopVerify     DPoPVerifier
 }
 
 // OIDCRouterDeps is the complete interface of the OIDC module. Every seam the
@@ -96,6 +98,14 @@ type OIDCRouterDeps struct {
 	ConsentBase    string                  // 托管 consent 页根地址
 	States         identity.StateReader
 	Recovery       RecoveryService
+	// DPoPVerify 校验 DPoP 证明；token 端点与 introspect 共用同一 seam。
+	// 生产由 dpop.Verifier 实现；测试可注入确定性替身。nil 时不接受 DPoP 请求头。
+	DPoPVerify DPoPVerifier
+}
+
+// DPoPVerifier 是端点层对 DPoP 证明校验的最小依赖（纯校验，不写 token）。
+type DPoPVerifier interface {
+	Verify(ctx context.Context, proof, method, uri, accessToken string) (dpop.Proof, error)
 }
 
 // NewOIDCRouter constructs the whole module in one call.
@@ -118,7 +128,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		revocation:     deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
-		consents: deps.Consents, consentBase: deps.ConsentBase,
+		consents: deps.Consents, consentBase: deps.ConsentBase, dpopVerify: deps.DPoPVerify,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -748,10 +758,25 @@ func (r *OIDCRouter) token(c *gin.Context) {
 		protocolFail(w, oidc.ProtocolError("unsupported_grant_type", "unsupported grant_type"))
 		return
 	}
+	// DPoP：请求头存在即必须校验通过；校验器未装配时拒绝（fail-closed）。
+	// jkt 通过 ctx 绑定到 token 的 cnf，资源端后续必须出示持有证明。
+	dpopJKT := ""
+	if proof := strings.TrimSpace(req.Header.Get("DPoP")); proof != "" {
+		if r.dpopVerify == nil {
+			protocolFail(w, oidc.ProtocolError("invalid_request", "DPoP is not available"))
+			return
+		}
+		p, err := r.dpopVerify.Verify(req.Context(), proof, http.MethodPost, r.issuer+"/oauth2/token", "")
+		if err != nil {
+			protocolFail(w, oidc.ProtocolError("invalid_dpop_proof", "DPoP proof verification failed"))
+			return
+		}
+		dpopJKT = p.JKT
+	}
 	// client_credentials 没有授权码/refresh token 可派生租户：租户来自 path/header，
 	// 且强制 client_secret_basic（与 R-13 introspect 调用方同一认证语义）。
 	if grantType == "client_credentials" {
-		r.clientCredentials(c, form)
+		r.clientCredentials(c, form, dpopJKT)
 		return
 	}
 	clientID, method, secret := form.Get("client_id"), "none", ""
@@ -809,6 +834,9 @@ func (r *OIDCRouter) token(c *gin.Context) {
 	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
 		domain.WithTenant(req.Context(), tenant)))
 	ctx = oidc.WithClientAuthentication(ctx, tenant, clientID, method, secret)
+	if dpopJKT != "" {
+		ctx = oidc.WithDPoP(ctx, dpopJKT)
+	}
 	if grantType == "refresh_token" {
 		// request_id 是可选扩展；同一次重试必须保留原 ID 与参数。
 		ctx = oidc.WithRefreshRequest(ctx, form.Get("request_id"), oidc.RefreshFingerprint(form))
@@ -844,7 +872,7 @@ func (r *OIDCRouter) token(c *gin.Context) {
 
 // clientCredentials 处理机器主体取 token：租户来自 path（已由 middleware 绑定），
 // 凭证强制 client_secret_basic。所有失败都不区分 client 不存在与 secret 错误。
-func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values) {
+func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values, dpopJKT string) {
 	w, req := c.Writer, c.Request
 	if form.Has("client_secret") || form.Has("assertion") {
 		protocolFail(w, oidc.ProtocolError("invalid_request", "only client_secret_basic is supported"))
@@ -885,6 +913,9 @@ func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values) {
 	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
 		domain.WithTenant(req.Context(), tenant)))
 	ctx = oidc.WithClientAuthentication(ctx, tenant, id, "client_secret_basic", secret)
+	if dpopJKT != "" {
+		ctx = oidc.WithDPoP(ctx, dpopJKT)
+	}
 	tokens, err := r.flow.ClientCredentials(ctx, tenant, id, form.Get("scope"), resource)
 	if err != nil {
 		protocolFail(w, err)

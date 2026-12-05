@@ -345,6 +345,7 @@ type TokenClaims struct {
 	Issuer            string            `json:"iss"`
 	Subject           string            `json:"sub"`
 	ActorType         string            `json:"actor_type,omitempty"`
+	CNFJKT            string            `json:"cnf_jkt,omitempty"`
 	Audience          string            `json:"aud"`
 	Expires           int64             `json:"exp"`
 	IssuedAt          int64             `json:"iat"`
@@ -479,6 +480,9 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 	}
 	if claims.ACR != "" {
 		values["acr"] = claims.ACR
+	}
+	if claims.CNFJKT != "" {
+		values["cnf"] = map[string]string{"jkt": claims.CNFJKT}
 	}
 	if claims.AuthTime > 0 {
 		values["auth_time"] = claims.AuthTime

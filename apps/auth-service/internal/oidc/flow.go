@@ -380,6 +380,7 @@ func (f *Flow) signTokens(ctx context.Context, custom map[string]string, userID,
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: custom, CredentialVersion: cv,
 		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
+		CNFJKT: DPoPJKTFromContext(ctx),
 	}, f.accessTTL)
 	if err != nil {
 		return nil, err
