@@ -1,8 +1,9 @@
-// MFA 续试协议测试：验证码错误时后端重签 mfa_token，SDK 必须把它交还状态机。
+// MFA 续试协议测试：验证结果由归一化器收口，状态机只消费 MfaChallenge。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IAMClient } from "@iam/sdk-js";
 import { createSdkOperations } from "./sdk-operations.ts";
+import type { MfaChallenge } from "./ports.ts";
 
 function codedError(code: string, details?: unknown): Error {
   const error = new Error("verify failed") as Error & { code: string; details?: unknown };
@@ -15,23 +16,42 @@ function clientWithVerify(verifyMfa: (code: string, token?: string) => Promise<u
   return { verifyMfa } as unknown as IAMClient;
 }
 
+const current: MfaChallenge = { token: "tk_1", origin: "login", purpose: "login", availableFactors: [] };
+
 test("TestVerifyMfaSuccessReturnsOk", async () => {
   const ops = createSdkOperations(clientWithVerify(async () => ({ verified: true })));
-  assert.deepEqual(await ops.verifyMfa("123456", "tk_1"), { ok: true });
+  assert.deepEqual(await ops.verifyMfa("123456", current), { ok: true });
 });
 
-test("TestVerifyMfaInvalidCodeReturnsRetryToken", async () => {
+test("TestVerifyMfaInvalidCodeReturnsRetryChallenge", async () => {
   const ops = createSdkOperations(clientWithVerify(async () => {
     throw codedError("VALIDATION_ERROR", { mfa_token: "tk_retry", attempts_left: 3 });
   }));
-  assert.deepEqual(await ops.verifyMfa("000000", "tk_1"), { ok: false, retryToken: "tk_retry" });
+  assert.deepEqual(await ops.verifyMfa("000000", current), {
+    ok: false,
+    challenge: { token: "tk_retry", origin: "login", purpose: "login", availableFactors: [] },
+  });
 });
 
-test("TestVerifyMfaExhaustedReturnsFailureWithoutToken", async () => {
+test("TestVerifyMfaRecoveryCodeReturnsRestrictedChallenge", async () => {
+  const ops = createSdkOperations(clientWithVerify(async () => {
+    throw codedError("MFA_RECOVERY_REQUIRED", {
+      mfa_token: "tk_rebind", purpose: "enroll", available_factors: ["totp", "webauthn"],
+    });
+  }));
+  assert.deepEqual(await ops.verifyMfa("AAAA-BBBB", current), {
+    ok: false,
+    challenge: {
+      token: "tk_rebind", origin: "login", purpose: "enroll", availableFactors: ["totp", "webauthn"],
+    },
+  });
+});
+
+test("TestVerifyMfaExhaustedReturnsFailureWithoutChallenge", async () => {
   const ops = createSdkOperations(clientWithVerify(async () => {
     throw codedError("INVALID_MFA_CHALLENGE");
   }));
-  assert.deepEqual(await ops.verifyMfa("000000", "tk_1"), { ok: false });
+  assert.deepEqual(await ops.verifyMfa("000000", current), { ok: false });
 });
 
 test("TestVerifyMfaSystemErrorStillThrows", async () => {
@@ -40,7 +60,7 @@ test("TestVerifyMfaSystemErrorStillThrows", async () => {
   }));
   let thrown: unknown;
   try {
-    await ops.verifyMfa("000000", "tk_1");
+    await ops.verifyMfa("000000", current);
   } catch (error) {
     thrown = error;
   }

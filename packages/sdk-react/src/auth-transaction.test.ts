@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createAuthTransaction } from "./auth-transaction.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
 import { createMemoryOperations } from "./memory-operations.ts";
-import type { AuthIntent, AuthResult, ChallengeOrVoid } from "./ports.ts";
+import type { AuthIntent, AuthResult, LoginOutcome } from "./ports.ts";
 
 const loginIntent = (overrides: Partial<Extract<AuthIntent, { kind: "login" }>> = {}): AuthIntent => ({
   kind: "login",
@@ -16,7 +16,9 @@ const loginIntent = (overrides: Partial<Extract<AuthIntent, { kind: "login" }>> 
   ...overrides,
 });
 
-const needsMfa: ChallengeOrVoid = { needsMfa: { token: "challenge_1", expiresAt: 1_800_000_000 } };
+const needsMfa: LoginOutcome = {
+  challenge: { token: "challenge_1", origin: "login", purpose: "login", availableFactors: [] },
+};
 
 function codeError(code: string, message: string): Error & { code: string } {
   const error = new Error(message) as Error & { code: string };
@@ -56,7 +58,9 @@ test("TestLoginNeedsMfaDoesNotRedirect: needs_mfa 存挑战 + navigate(mfa) + �
 });
 
 test("TestSsoNeedsMfaKeepsOrigin: sso 挑战 origin 为 ssoLogin", async () => {
-  const ops = createMemoryOperations({ ssoLogin: needsMfa });
+  const ops = createMemoryOperations({
+    ssoLogin: { ...needsMfa, challenge: { ...needsMfa.challenge!, origin: "ssoLogin" } },
+  });
   const effects = createMemoryEffects();
   const tx = createAuthTransaction(ops, effects);
   const result = await tx.submit(loginIntent({ sso: true }));
@@ -87,7 +91,7 @@ test("TestMfaResumesWithChallengeToken: 页面不读 challenge，module 用持�
   const effects = createMemoryEffects();
   const tx = createAuthTransaction(ops, effects);
   await tx.submit(loginIntent());
-  const result = await tx.submit({ kind: "mfa", code: "123456", recovery: false });
+  const result = await tx.submit({ kind: "mfa", code: "123456" });
   successful(result);
   assert.ok(ops.calls.includes("verifyMfa|123456|challenge_1"), ops.calls.join("\n"));
   assert.equal(tx.state.challenge, null);
@@ -100,7 +104,7 @@ test("TestMfaFailureNeverAuthorizes: verifyMfa 失败时绝不跳转（D12 顺�
   const effects = createMemoryEffects();
   const tx = createAuthTransaction(ops, effects);
   await tx.submit(loginIntent());
-  const result = await tx.submit({ kind: "mfa", code: "123456", recovery: false });
+  const result = await tx.submit({ kind: "mfa", code: "123456" });
   assert.equal(result.status, "failed");
   assert.deepEqual(effects.assigns, []);
   assert.equal(tx.state.challenge !== null, true, "失败时挑战态应保留以便重试");
@@ -122,7 +126,7 @@ test("TestValidationCoversAllRequiredKinds: 各意图校验失败均不触碰 IO
   const cases: AuthIntent[] = [
     { kind: "login", identifier: "", password: "pw", sso: false },
     { kind: "resetPassword", token: "", password: "pw", confirm: "pw" },
-    { kind: "mfa", code: "", recovery: false },
+    { kind: "mfa", code: "" },
     { kind: "passkeyLogin", identifier: "  " },
   ];
   for (const intent of cases) {

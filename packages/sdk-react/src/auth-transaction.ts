@@ -16,9 +16,7 @@ import type {
   AuthResult,
   AuthState,
   AuthTransaction,
-  ChallengeOrVoid,
-  MfaChallenge,
-  MfaVerifyResult,
+  LoginOutcome,
   SuccessScreen,
 } from "./ports.ts";
 
@@ -31,8 +29,8 @@ export type {
   AuthState,
   AuthTransaction,
   CaptchaRef,
-  ChallengeOrVoid,
   Destination,
+  LoginOutcome,
   MfaChallenge,
   MfaEnrollmentView,
   PasskeyCeremony,
@@ -131,19 +129,6 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     enrollment: null,
   };
 
-  function challengeOf(result: ChallengeOrVoid, origin: MfaChallenge["origin"]): MfaChallenge | null {
-    if (result && typeof result === "object" && result.needsMfa) {
-      return {
-        token: result.needsMfa.token,
-        ...(result.needsMfa.expiresAt === undefined ? {} : { expiresAt: result.needsMfa.expiresAt }),
-        origin,
-        purpose: result.needsMfa.purpose ?? "login",
-        availableFactors: result.needsMfa.availableFactors ?? [],
-      };
-    }
-    return null;
-  }
-
   /** 受限绑定/确认必须在服务端签发的挑战上执行，不能凭页面输入猜 token。 */
   function challengeToken(): string | null {
     return state.challenge?.token ?? null;
@@ -157,12 +142,6 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     state.authorizationURL = null;
     effects.assign(url);
     return { status: "success", destination: { type: "authorize" } };
-  }
-
-  function rememberAuthorization(result: ChallengeOrVoid): void {
-    if (result && typeof result === "object" && result.authorizationURL) {
-      state.authorizationURL = result.authorizationURL;
-    }
   }
 
   async function refreshCredentials(): Promise<void> {
@@ -184,7 +163,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
 
       switch (intent.kind) {
         case "login": {
-          const result = intent.sso
+          const outcome: LoginOutcome = intent.sso
             ? await ops.ssoLogin({
                 identifier: intent.identifier,
                 password: intent.password,
@@ -195,12 +174,11 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
                 password: intent.password,
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
               });
-          rememberAuthorization(result);
-          const challenge = challengeOf(result, intent.sso ? "ssoLogin" : "login");
-          if (challenge) {
-            state.challenge = challenge;
+          if (outcome.authorizationURL) state.authorizationURL = outcome.authorizationURL;
+          if (outcome.challenge) {
+            state.challenge = outcome.challenge;
             effects.navigate("mfa");
-            return { status: "mfa-required", challenge };
+            return { status: "mfa-required", challenge: outcome.challenge };
           }
           return await authorize();
         }
@@ -230,25 +208,34 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           state.screen = "done";
           return okScreen("done");
         case "mfa": {
-          // 页面不读 challenge；token 从 module 持有的挑战态取。
-          const token = state.challenge?.token;
-          const result = (await ops.verifyMfa(intent.code, token)) as MfaVerifyResult | void;
-          if (!result || !result.ok) {
-            // TOTP 输错：后端重签了新 token，换掉旧挑战让用户续试；
-            // 次数用尽或旧 adapter 返回 void：清空挑战，要求重新输密码。
-            const retryToken = result && "retryToken" in result ? result.retryToken : undefined;
-            if (retryToken && state.challenge) {
-              state.challenge = { ...state.challenge, token: retryToken };
-            } else {
-              state.challenge = null;
-            }
+          // 页面不读 challenge；归一化后的挑战由 module 持有并原样交给 adapter。
+          const current = state.challenge;
+          if (!current) {
             return failed({
-              code: "MFA_FAILED",
-              key: MESSAGE_KEYS.mfaFailed,
+              code: "VALIDATION_CHALLENGE_MISSING",
+              key: MESSAGE_KEYS.mfaChallengeMissing,
             });
           }
-          state.challenge = null;
-          return await authorize();
+          const result = await ops.verifyMfa(intent.code, current);
+          if (result.ok) {
+            state.challenge = null;
+            return await authorize();
+          }
+          if (result.challenge) {
+            // 服务端重签：purpose=enroll 表示恢复码/首登绑定已进入受限重绑，
+            // 清掉旧绑定视图并保持在 mfa 屏；purpose=login 只换 token 续试。
+            state.challenge = result.challenge;
+            if (result.challenge.purpose === "enroll") {
+              state.enrollment = null;
+              effects.navigate("mfa");
+            }
+          } else {
+            state.challenge = null; // 次数用尽：要求重新输密码。
+          }
+          return failed({
+            code: "MFA_FAILED",
+            key: MESSAGE_KEYS.mfaFailed,
+          });
         }
         case "mfaEnroll": {
           const token = challengeToken();

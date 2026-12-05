@@ -59,7 +59,9 @@ test("login 把 NEEDS_MFA 的 details.mfa_token 归一为挑战", async () => {
   const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
   const result = await ops.login({ identifier: "alice", password: "pw" });
-  assert.deepEqual(result, { needsMfa: { token: "tk_ops" } });
+  assert.deepEqual(result, {
+    challenge: { token: "tk_ops", origin: "login", purpose: "login", availableFactors: [] },
+  });
 });
 
 test("login 把 captcha 映射为 sdk-js 的 snake_case 字段", async () => {
@@ -94,10 +96,12 @@ test("ssoLogin 把 captcha 映射为 sdk-js 的入参", async () => {
   });
 });
 
-test("verifyMfa 把 challengeToken 作为第二参数传给 sdk-js", async () => {
+test("verifyMfa 把归一化挑战的 token 作为第二参数传给 sdk-js", async () => {
   const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
-  await ops.verifyMfa("123456", "challenge_1");
+  await ops.verifyMfa("123456", {
+    token: "challenge_1", origin: "login", purpose: "login", availableFactors: [],
+  });
   assert.deepEqual(calls.find((call) => call.method === "verifyMfa")?.args, ["123456", "challenge_1"]);
 });
 

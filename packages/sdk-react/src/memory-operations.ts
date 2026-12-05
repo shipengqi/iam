@@ -1,7 +1,7 @@
 // 测试 adapter：AuthOperations 的内存实现。可编程 script + setNext，记录调用序列。
 // 与 SdkAuthOperations 构成真 seam：核心状态机只依赖 port，不感知二者差异。
 
-import type { AuthOperations, ChallengeOrVoid, MfaVerifyResult, PasskeyCeremony, WebAuthnCredentialView } from "./ports.ts";
+import type { AuthOperations, LoginOutcome, MfaChallenge, MfaVerifyResult, PasskeyCeremony, WebAuthnCredentialView } from "./ports.ts";
 
 export interface MemoryAuthOperations extends AuthOperations {
   calls: string[];
@@ -40,10 +40,10 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     setNext(kind: string, result: unknown): void {
       once.set(kind, result);
     },
-    login: (input) => resolve<ChallengeOrVoid>("login", undefined, [
+    login: (input) => resolve<LoginOutcome>("login", { challenge: null }, [
       input.identifier, input.password, ...(input.captcha ? [input.captcha.id] : []),
     ]),
-    ssoLogin: (input) => resolve<ChallengeOrVoid>("ssoLogin", undefined, [
+    ssoLogin: (input) => resolve<LoginOutcome>("ssoLogin", { challenge: null }, [
       input.identifier, input.password, ...(input.captcha ? [input.captcha.id] : []),
     ]),
     forgotPassword: async (identifier, captcha) => {
@@ -63,8 +63,8 @@ export function createMemoryOperations(script: Script = {}): MemoryAuthOperation
     register: async (input) => {
       await resolve<void>("register", undefined, [input.password]);
     },
-    verifyMfa: async (code, challengeToken) =>
-      resolve<MfaVerifyResult>("verifyMfa", { ok: true }, [code, challengeToken ?? ""]),
+    verifyMfa: async (code, challenge: MfaChallenge) =>
+      resolve<MfaVerifyResult>("verifyMfa", { ok: true }, [code, challenge.token]),
     mfaEnroll: (challengeToken) => resolve("mfaEnroll", {
       secret: "JBSWY3DPEHPK3PXP", provision_uri: "otpauth://totp/test", recovery_codes: ["AAAA-BBBB"],
     }, [challengeToken]),

@@ -18,7 +18,7 @@ const INTENTS: readonly AuthIntent[] = [
   { kind: "verifyEmail", token: "tk" },
   { kind: "resendVerification", identifier: "alice" },
   { kind: "register", email: "alice@example.com", password: "pw" },
-  { kind: "mfa", code: "123456", recovery: false },
+  { kind: "mfa", code: "123456" },
   { kind: "mfaEnroll" },
   { kind: "mfaConfirm", code: "123456" },
   { kind: "passkeyLogin", identifier: "alice" },

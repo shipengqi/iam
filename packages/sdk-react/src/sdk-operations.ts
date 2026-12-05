@@ -3,9 +3,8 @@
 // 错误形状读取复用 error-normalize.ts；核心状态机不 import 本文件。
 
 import type { IAMClient } from "@iam/sdk-js";
-import { normalizeLogin } from "./challenge-normalizer.ts";
-import { readErrorCode, readErrorDetails } from "./error-normalize.ts";
-import type { AuthOperations, CaptchaRef, MfaVerifyResult, WebAuthnCredentialView } from "./ports.ts";
+import { normalizeLogin, normalizeVerification } from "./challenge-normalizer.ts";
+import type { AuthOperations, CaptchaRef, WebAuthnCredentialView } from "./ports.ts";
 
 function captchaOf(captcha?: CaptchaRef) {
   if (!captcha) return undefined;
@@ -29,12 +28,12 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
       identifier: input.identifier,
       password: input.password,
       ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
-    })),
+    }), "login"),
     ssoLogin: (input) => normalizeLogin(() => resolveClient().ssoLogin({
       identifier: input.identifier,
       password: input.password,
       ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
-    })),
+    }), "ssoLogin"),
     forgotPassword: async (identifier, captcha) => {
       await resolveClient().forgotPassword({
         identifier,
@@ -58,25 +57,12 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
         password: input.password,
       });
     },
-    // challengeToken 由状态机从 state.challenge 持有并传入；SDK 以 mfa_token 提交。
-    // 验证码错误时后端会重签并返回 details.mfa_token，必须把它交还状态机，
-    // 否则用户下一次仍用旧 token（已被 GETDEL 消费）会被判为无效挑战。
-    verifyMfa: async (code, challengeToken): Promise<MfaVerifyResult> => {
-      try {
-        await resolveClient().verifyMfa(code, challengeToken);
-        return { ok: true };
-      } catch (error) {
-        const details = readErrorDetails(error);
-        const retryToken = details?.mfa_token;
-        if (typeof retryToken === "string" && retryToken.length > 0) {
-          return { ok: false, retryToken };
-        }
-        if (readErrorCode(error, "") === "INVALID_MFA_CHALLENGE") {
-          return { ok: false }; // 5 次用尽：challenge 作废，需重新输密码。
-        }
-        throw error; // 系统错误继续上抛，由状态机统一映射。
-      }
-    },
+    // 状态机交出它持有的归一化挑战；adapter 只取 token 提交，并让归一化器
+    // 把「续试 / 恢复码受限重绑 / 挑战作废 / 系统错误」四种结果收敛成一个 port。
+    verifyMfa: (code, challenge) => normalizeVerification(
+      () => resolveClient().verifyMfa(code, challenge.token),
+      challenge,
+    ),
     mfaEnroll: async (challengeToken) => {
       const enrollment = await resolveClient().enrollMfa(challengeToken);
       return {

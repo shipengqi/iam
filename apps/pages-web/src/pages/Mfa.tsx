@@ -9,6 +9,7 @@ export function MfaPage({ navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state } = useAuth();
   const [code, setCode] = useState("");
+  // 仅控制输入框形态：恢复码仍需原样提交，因子判定与恢复分支由服务端权威给出。
   const [recovery, setRecovery] = useState(false);
   const enrollmentRequired = state.challenge?.purpose === "enroll";
   const enrollment = enrollmentViewOf(state.enrollment);
@@ -16,7 +17,7 @@ export function MfaPage({ navigate }: PageProps) {
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     // 不读 challenge：token 由 module 从 state.challenge 取得。
-    void submit({ kind: "mfa", code, recovery });
+    void submit({ kind: "mfa", code });
   }
 
   // 首登强制绑定 / 恢复码重绑：受限事务只能绑定新因子并用首码确认，

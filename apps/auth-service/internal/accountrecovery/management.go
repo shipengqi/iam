@@ -28,10 +28,10 @@ func (s *Service) SendVerification(ctx context.Context, userID, actorID string) 
 	if user == nil || user.TenantID != tenantID {
 		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
 	}
-	if !user.CanAuthenticate() || user.Email == "" {
+	if !eligible(user, emailPresent) {
 		return response.NewAPIError(response.CodeValidation, "account has no available email verification channel", nil)
 	}
-	if user.EmailVerifiedAt != nil {
+	if alreadyVerified(user) {
 		return response.NewAPIError(response.CodeConflict, "email is already verified", nil)
 	}
 	if s.publisher == nil || s.auditor == nil {

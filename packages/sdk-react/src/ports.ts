@@ -15,7 +15,7 @@ export type AuthIntent =
   | { kind: "verifyEmail"; token: string }
   | { kind: "resendVerification"; identifier: string }
   | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string }
-  | { kind: "mfa"; code: string; recovery: boolean }
+  | { kind: "mfa"; code: string }
   | { kind: "mfaEnroll" }
   | { kind: "mfaConfirm"; code: string }
   | { kind: "passkeyLogin"; identifier: string }
@@ -39,11 +39,19 @@ export type Destination =
 /** needs_mfa 挑战态：pending challenge 由 module 持有，页面不接触。 */
 export interface MfaChallenge {
   token: string;
-  expiresAt?: number;
   origin: "login" | "ssoLogin";
   /** login=验证已有因子；enroll=首登绑定或恢复码重绑。 */
   purpose: "login" | "enroll";
   availableFactors: string[];
+}
+
+/**
+ * 登录交付结果：归一化器直接产出页面消费的 MfaChallenge，状态机不再重推
+ * purpose / availableFactors。authorization_url 是同一响应的旁路，不属于挑战。
+ */
+export interface LoginOutcome {
+  challenge: MfaChallenge | null;
+  authorizationURL?: string;
 }
 
 /** 未认证失败的唯一对外形状：机器码 + 安全文案 key，不含服务端原文。 */
@@ -84,36 +92,29 @@ export interface AuthState {
 }
 
 /**
- * ChallengeOrVoid 把 needs_mfa 协议归一化，状态机不依赖传输形态。
- * 协议已定稿：签发细节为 IAMError.details.mfa_token（相对秒数 expires_in 由服务端权威执行），
- * 验证入参为 verifyMfa(code, mfaToken)。归一化只在 SdkAuthOperations 完成，状态机只认此类型。
- */
-export type ChallengeOrVoid = void | {
-  needsMfa?: { token: string; expiresAt?: number; purpose?: "login" | "enroll"; availableFactors?: string[] };
-  authorizationURL?: string;
-};
-
-/**
- * MFA 验证结果。TOTP 输错时后端会重签一个带 attempts 的新挑战：
+ * MFA 验证结果。归一化器把传输形态收敛为两种结果：
  * - `{ok:true}`：验证通过；
- * - `{ok:false, retryToken}`：验证码错误但仍可续试，状态机须把 challenge 换成新 token；
- * - `{ok:false}`：挑战已作废（5 次用尽）或跨租户，必须回到重新输密码。
+ * - `{ok:false, challenge}`：服务端重签的新挑战。purpose=login 时续试，
+ *   purpose=enroll 时是恢复码/首次绑定驱动的受限重绑，页面据此切换；
+ * - `{ok:false}`：挑战已作废（次数用尽）或跨租户，必须回到重新输密码。
+ *
+ * 相对有效期 expires_in 由服务端权威执行，客户端 interface 不保留副本。
  */
-export type MfaVerifyResult = { ok: true } | { ok: false; retryToken?: string };
+export type MfaVerifyResult = { ok: true } | { ok: false; challenge?: MfaChallenge };
 
 /** passkey  ceremony 种类；adapter 据此择一调用 createPasskey / getPasskey。 */
 export type PasskeyCeremony = "create" | "get";
 
 /** 内部 port：领域操作。生产 adapter = SdkAuthOperations；测试 adapter = MemoryAuthOperations。 */
 export interface AuthOperations {
-  login(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
-  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<ChallengeOrVoid>;
+  login(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<LoginOutcome>;
+  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<LoginOutcome>;
   forgotPassword(identifier: string, captcha?: CaptchaRef): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   verifyEmail(token: string): Promise<void>;
   resendEmailVerification(identifier: string): Promise<void>;
   register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;
-  verifyMfa(code: string, challengeToken?: string): Promise<MfaVerifyResult>;
+  verifyMfa(code: string, challenge: MfaChallenge): Promise<MfaVerifyResult>;
   mfaEnroll(challengeToken: string): Promise<MfaEnrollmentView>;
   mfaConfirm(code: string, challengeToken: string): Promise<{ authorization_url?: string }>;
   authorizeURL(): Promise<string>;

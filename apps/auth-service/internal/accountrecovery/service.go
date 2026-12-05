@@ -19,10 +19,10 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
-	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -172,7 +172,7 @@ func (s *Service) RequestReset(ctx context.Context, req ResetRequest) error {
 		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
 			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
 		}
-		if user == nil || !user.CanAuthenticate() || !recoverableEmail(user) {
+		if !eligible(user, emailVerified) {
 			// 所有不可达账号走同一条令牌写入路径；decoy 不发布，公开响应仍是恒定成功。
 			if err := s.issueDecoy(ctx, tenantID, PurposePasswordReset, id); err != nil {
 				return err
@@ -249,7 +249,7 @@ func (s *Service) ResendVerification(ctx context.Context, identifier string) err
 		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
 			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
 		}
-		if user == nil || !user.CanAuthenticate() || user.Email == "" || user.EmailVerifiedAt != nil {
+		if !eligible(user, emailUnverified) {
 			if err := s.issueDecoy(ctx, tenantID, PurposeEmailVerify, id); err != nil {
 				return err
 			}
@@ -353,7 +353,7 @@ func (s *Service) consume(ctx context.Context, p Purpose, token, newPassword str
 		return err // 四态中的 Conflict/Unavailable 已由 adapter 映射为 503
 	}
 	user, err := s.users.GetByID(ctx, userID)
-	if err != nil || user == nil || !user.CanAuthenticate() {
+	if err != nil || !eligible(user, emailIgnored) {
 		return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
 	}
 	return apply(user, adm)
@@ -497,11 +497,6 @@ func (s *Service) resolveUser(ctx context.Context, identifier string) (*domain.U
 		user, err = s.users.GetByUsername(ctx, identifier)
 	}
 	return user, err
-}
-
-// recoverableEmail 是「已验证邮箱可作为恢复渠道」的唯一判据。
-func recoverableEmail(u *domain.User) bool {
-	return u != nil && u.Email != "" && u.EmailVerifiedAt != nil
 }
 
 func isPhone(s string) bool {

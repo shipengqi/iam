@@ -21,7 +21,8 @@ type MfaIntent = Extract<AuthIntent, { kind: "mfa" }>;
 export type PageContractChecks = [
   Assert<IsNever<Exclude<PageKey, HostedPageKey>>>,
   Assert<IsNever<Exclude<HostedPageKey, PageKey>>>,
-  Assert<HasKey<MfaIntent, "recovery">>,
+  // 恢复码不进入 intent：因子由服务端判定，受限重绑由 MFA_RECOVERY_REQUIRED 驱动。
+  Assert<HasKey<MfaIntent, "recovery"> extends true ? false : true>,
   Assert<"mfa-required" extends AuthResult["status"] ? true : false>,
   Assert<HasKey<AuthFailure, "message"> extends true ? false : true>,
 ];

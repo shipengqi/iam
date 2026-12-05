@@ -598,7 +598,12 @@ pnpm -r typecheck && pnpm -r test
 ```
 新增用例：四种资格判据一致（参数化）；恢复码走恢复分支；`expiresAt` 由 `expires_in` 正确推导或接口中移除；`verifyMfa` 不再需要 `void` 强转。
 
-**实施记录**：（待填）
+**实施记录**：
+- **恢复资格**：新增 `apps/auth-service/internal/accountrecovery/eligibility.go`，`eligible(user, requirement)` 是唯一判据，四个等级 `emailIgnored / emailPresent / emailUnverified / emailVerified` 只在这里读 `CanAuthenticate()`、`Email`、`EmailVerifiedAt`。四处改为声明等级：`RequestReset`=verified、`ResendVerification`=unverified、`consume`=ignored、`SendVerification`=present（已验证冲突另由 `alreadyVerified` 表达）；删除 `recoverableEmail`。`eligibility_test.go` 参数化覆盖 nil / 停用 / 删除 / 无邮箱 / 未验证 / 已验证 × 四等级，并加源码守卫禁止调用点重新内联资格判据。防枚举 decoy、三级限流、投递与受理两条审计事实、管理员兜底的 400/404/409/503 语义全部保持不变。
+- **挑战归一化**：`challenge-normalizer.ts` 的 `readChallenge(value, origin, base?)` 是唯一 wire → `MfaChallenge` 读取器，直接产出页面消费对象；`normalizeLogin` 返回 `LoginOutcome{challenge, authorizationURL?}`。删除 `ChallengeOrVoid`、`auth-transaction.ts` 的 `challengeOf` 默认值重推与 `expiresAt`；`expires_in` / `expires_at` 不再复制到客户端，类型层契约禁止 `MfaChallenge` 重新携带有效期字段。受限 purpose 在续试令牌中继承，不因服务端只回 `mfa_token` 而降级。
+- **`recovery` 分支**：从 `AuthIntent` 移除从未被读的 `recovery`（页面本地 state 只控制输入框形态，恢复码仍原样提交）；新增 `normalizeVerification`，服务端 `MFA_RECOVERY_REQUIRED` / `MFA_ENROLLMENT_REQUIRED` + 新 mfa_token 归一为 `purpose:"enroll"` 挑战，普通输错只换 token，`INVALID_MFA_CHALLENGE` 无挑战，系统错误原样上抛。状态机收到 enroll 挑战时清掉旧绑定视图并留在 mfa 屏，恢复码不再被当作普通 TOTP 的成功升级；`verifyMfa` 的 `MfaVerifyResult | void` 强转与 `void` 防御删除。生产与测试 adapter 共用同一 `verifyMfa(code, challenge)` port；因子种类仍由服务端 `VerifyFactor` 判定，符合 ADR-0009。
+- **验证**：`go test ./apps/auth-service/internal/accountrecovery/...` 与 `go vet` 通过；`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿（ui 12 / sdk-js 38 / sdk-react 56（+6）/ pages-web 22 / console-web 120）；`git diff --check` 干净。本环境无 `make`，全量 Go 测试以等价 `go test` 包列表执行：仅剩 4 个既有生成物漂移基线失败（deploycontract 3 + migcontract 1），与会话 11 记录一致，非本次引入。
+- **剩余验收项**：真实 Redis / SMTP / broker / 邮件到达 / DNS 与会话 1–11 的既有验收项不变；浏览器 e2e 仍需补跑「输入 9 位恢复码 → 收到受限重绑挑战 → 绑定并首码确认 → 取得完整凭据」这一条新链路，不能由本地归一化单测替代。
 
 ---
 
