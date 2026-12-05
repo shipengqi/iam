@@ -77,6 +77,7 @@ type Ticket struct {
 	ttl        int
 	ssoEnabled bool
 	admitted   bool
+	policy     sso.Policy
 }
 
 // TenantID 返回已确认的租户，供调用方绑定后续校验（例如挑战归属比对）。
@@ -106,7 +107,18 @@ func (i *Issuer) Admit(ctx context.Context, tenantID string) (Ticket, error) {
 	if ttl <= 0 {
 		ttl = domain.DefaultTenantConfig().Auth.SSOSessionTTL
 	}
-	return Ticket{tenantID: tenantID, ttl: ttl, ssoEnabled: policy.SSOEnabled, admitted: true}, nil
+	// 会话策略在准入时从同一份已确认配置中一次性取出，固化进 Ticket，
+	// 后续签发不再读第二份配置——所有登录入口得到一致的策略快照（R-16）。
+	login := admitted.Config().Login
+	sessionPolicy := sso.Policy{
+		MaxSessions:     login.MaxSessions,
+		IdleTimeout:     time.Duration(login.IdleTimeoutMinutes) * time.Minute,
+		AbsoluteTimeout: time.Duration(login.AbsoluteTimeoutMinutes) * time.Minute,
+	}
+	return Ticket{
+		tenantID: tenantID, ttl: ttl, ssoEnabled: policy.SSOEnabled,
+		admitted: true, policy: sessionPolicy,
+	}, nil
 }
 
 // Issued 是一次成功签发的全部产物。
@@ -227,6 +239,7 @@ func (i *Issuer) Issue(ctx context.Context, ticket Ticket, subject authn.Context
 	}
 	ctx = domain.WithCredentialVersion(ctx, subject.CredentialVersion)
 	ctx = authn.WithContext(ctx, subject)
+	ctx = sso.WithPolicy(ctx, ticket.policy)
 	session, err := i.sessions.Create(ctx, ticket.tenantID, subject.UserID, time.Duration(ticket.ttl)*time.Second)
 	if err != nil {
 		// 存储错误细节只留在服务端日志语义里，不进客户端响应（旧实现会带出 dial tcp 等内网信息）。

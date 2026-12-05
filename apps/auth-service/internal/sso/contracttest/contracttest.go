@@ -300,6 +300,75 @@ func RunStoreContract(t *testing.T, factory func(t *testing.T) sso.Store) {
 			t.Fatalf("revoked session readable: %v", err)
 		}
 	})
+
+	t.Run("S11_MaxSessionsEvictsOldest", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		ctx := sso.WithPolicy(context.Background(), sso.Policy{MaxSessions: 2})
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		first, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create 1: %v", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+		second, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create 2: %v", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+		third, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create 3: %v", err)
+		}
+		if _, err := store.Get(ctx, tenant, first.ID); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("oldest session still readable: %v", err)
+		}
+		for _, keep := range []string{second.ID, third.ID} {
+			if _, err := store.Get(ctx, tenant, keep); err != nil {
+				t.Fatalf("surviving session %s unreadable: %v", keep, err)
+			}
+		}
+	})
+
+	t.Run("S12_IdleTimeoutExpiresSession", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		ctx := sso.WithPolicy(context.Background(), sso.Policy{IdleTimeout: 20 * time.Millisecond})
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		sess, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		if _, err := store.Get(ctx, tenant, sess.ID); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("idle-expired session still readable: %v", err)
+		}
+		if err := store.Touch(ctx, tenant, sess.ID, time.Hour); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("idle-expired session revived by Touch: %v", err)
+		}
+	})
+
+	t.Run("S13_AbsoluteTimeoutSurvivesTouch", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		ctx := sso.WithPolicy(context.Background(), sso.Policy{AbsoluteTimeout: 30 * time.Millisecond})
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		sess, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+		if err := store.Touch(ctx, tenant, sess.ID, time.Hour); err != nil {
+			t.Fatalf("Touch within absolute window: %v", err)
+		}
+		time.Sleep(25 * time.Millisecond)
+		if _, err := store.Get(ctx, tenant, sess.ID); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("absolute-expired session still readable after Touch: %v", err)
+		}
+	})
 }
 
 // ids 为每次调用生成互不冲突的 tenant/user，避免同一次子测试内两次调用

@@ -39,6 +39,10 @@ var tenantConfigFields = []Field{
 		{Name: "backoff_factor", Required: true, Validate: integer},
 		{Name: "mfa_challenge_ttl_seconds", Required: true, Validate: integer},
 		{Name: "mfa_challenge_max_attempts", Required: true, Validate: integer},
+		{Name: "session_policy", Required: true, Validate: text(20)},
+		{Name: "max_sessions", Required: true, Validate: integer},
+		{Name: "idle_timeout_minutes", Required: true, Validate: integer},
+		{Name: "absolute_timeout_minutes", Required: true, Validate: integer},
 	}},
 }
 

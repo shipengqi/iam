@@ -114,8 +114,9 @@ func TestTenantConfigRequiredFieldsAreExplicit(t *testing.T) {
 	want := []string{
 		"auth", "auth.allow_register", "auth.captcha_mode", "auth.password_grant",
 		"auth.require_mfa", "auth.require_verified_email", "auth.sso_enabled", "auth.sso_session_ttl",
-		"login", "login.backoff_factor", "login.captcha_after", "login.lock_minutes",
-		"login.max_failures", "login.mfa_challenge_max_attempts", "login.mfa_challenge_ttl_seconds",
+		"login", "login.absolute_timeout_minutes", "login.backoff_factor", "login.captcha_after",
+		"login.idle_timeout_minutes", "login.lock_minutes", "login.max_failures", "login.max_sessions",
+		"login.mfa_challenge_max_attempts", "login.mfa_challenge_ttl_seconds", "login.session_policy",
 		"password", "password.check_leaked", "password.max_length", "password.min_length",
 		"password.require_digit", "password.require_lower", "password.require_symbol",
 		"password.require_upper", "password.reset_token_ttl_minutes",
@@ -134,10 +135,16 @@ func TestBrandingContractMatchesModuleShape(t *testing.T) {
 // 三条写路径的失败都必须收敛成同一个错误形状。
 func TestWireErrorsShareOneShape(t *testing.T) {
 	_, err := DecodeTenantConfig([]byte(`{"auth":{},"password":{},"login":{}}`))
-	cases := []struct{ name string; err error }{
+	cases := []struct {
+		name string
+		err  error
+	}{
 		{"missing required field", err},
 		{"unknown field", func() error { _, err := DecodeTenantConfig([]byte(`{"surprise":1}`)); return err }()},
-		{"wrong type", func() error { _, err := DecodeTenantConfig([]byte(`{"auth":{"sso_enabled":"false"},"password":{},"login":{}}`)); return err }()},
+		{"wrong type", func() error {
+			_, err := DecodeTenantConfig([]byte(`{"auth":{"sso_enabled":"false"},"password":{},"login":{}}`))
+			return err
+		}()},
 		{"empty body", func() error { _, err := ReadBody(strings.NewReader("")); return err }()},
 		{"branding unknown", func() error { _, _, err := DecodeBrandingDraft("t1", []byte(`{"surprise":1}`)); return err }()},
 		{"branding bad color", func() error { _, _, err := DecodeBrandingDraft("t1", []byte(`{"primaryColor":"red"}`)); return err }()},
@@ -181,7 +188,7 @@ func TestDecodeTenantConfigKeepsExplicitFalseAndZero(t *testing.T) {
 		}
 	}
 	// 可选字段仍然可省略。
-	if _, err := DecodeTenantConfig([]byte(`{"auth":{"sso_enabled":false,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":8,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5}}`)); err != nil {
+	if _, err := DecodeTenantConfig([]byte(`{"auth":{"sso_enabled":false,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":8,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`)); err != nil {
 		t.Fatalf("omitted optional fields must be accepted: %v", err)
 	}
 }

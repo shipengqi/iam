@@ -8,14 +8,14 @@ import (
 
 // AuthPolicy 控制认证相关功能开关，由租户自助配置。
 type AuthPolicy struct {
-	SSOEnabled    bool   `json:"sso_enabled"`     // 是否启用 SSO 静默认证（prompt=none）
-	SSOSessionTTL int    `json:"sso_session_ttl"` // SSO Session 时长（秒），默认 43200（12h）
-	AllowRegister        bool   `json:"allow_register"`          // 是否允许自助注册
-	RequireMFA           bool   `json:"require_mfa"`             // 是否强制 MFA
-	RequireVerifiedEmail bool   `json:"require_verified_email"`  // 是否要求邮箱验证后才能登录与找回
-	ConsentRequired      bool   `json:"consent_required"`        // 跨应用首次授权/新增 scope 时展示同意页
-	PasswordGrant        bool   `json:"password_grant"`          // 是否允许 Resource Owner Password Credentials
-	CaptchaMode          string `json:"captcha_mode"`            // 验证码类型：image（字符图片）或 behavior（点选行为）
+	SSOEnabled           bool   `json:"sso_enabled"`            // 是否启用 SSO 静默认证（prompt=none）
+	SSOSessionTTL        int    `json:"sso_session_ttl"`        // SSO Session 时长（秒），默认 43200（12h）
+	AllowRegister        bool   `json:"allow_register"`         // 是否允许自助注册
+	RequireMFA           bool   `json:"require_mfa"`            // 是否强制 MFA
+	RequireVerifiedEmail bool   `json:"require_verified_email"` // 是否要求邮箱验证后才能登录与找回
+	ConsentRequired      bool   `json:"consent_required"`       // 跨应用首次授权/新增 scope 时展示同意页
+	PasswordGrant        bool   `json:"password_grant"`         // 是否允许 Resource Owner Password Credentials
+	CaptchaMode          string `json:"captcha_mode"`           // 验证码类型：image（字符图片）或 behavior（点选行为）
 	// AllowedMFAMethods 是租户允许的 MFA 因子白名单；空值按 DefaultTenantConfig 补齐。
 	// 值域与 domain.OrgMFAFactor* 一致：totp / webauthn。
 	AllowedMFAMethods []string `json:"allowed_mfa_methods,omitempty"`
@@ -52,7 +52,20 @@ type LoginPolicy struct {
 	// 二者都在签发事务时固化进载荷，保证一次事务内策略一致。
 	MFAChallengeTTLSeconds  int `json:"mfa_challenge_ttl_seconds"`  // 默认 300，范围 60–1800
 	MFAChallengeMaxAttempts int `json:"mfa_challenge_max_attempts"` // 默认 5，范围 1–10
+
+	// 会话策略（B5 / R-16）。SessionPolicy 只接受 "multi"，其他值校验拒绝；
+	// MaxSessions 限制同一用户同时有效的会话数，超出时最旧会话失效。
+	// IdleTimeoutMinutes / AbsoluteTimeoutMinutes 均为 0 时表示不启用额外超时
+	// （SSO 自身的 SSOSessionTTL 仍生效）。
+	SessionPolicy          string `json:"session_policy"`
+	MaxSessions            int    `json:"max_sessions"`
+	IdleTimeoutMinutes     int    `json:"idle_timeout_minutes"`
+	AbsoluteTimeoutMinutes int    `json:"absolute_timeout_minutes"`
 }
+
+// SessionPolicyMulti 是本批唯一支持的会话策略值。
+// one_per_device 依赖设备指纹，按 ARCHITECTURE §16.1 留在后续模块。
+const SessionPolicyMulti = "multi"
 
 // TenantConfig 汇总租户的全部可配置策略。
 type TenantConfig struct {
@@ -66,10 +79,10 @@ func DefaultTenantConfig() TenantConfig {
 	return TenantConfig{
 		Auth: AuthPolicy{
 			SSOEnabled: true, SSOSessionTTL: 43200,
-			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, 			PasswordGrant: false,
-			CaptchaMode: "image",
+			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, PasswordGrant: false,
+			CaptchaMode:       "image",
 			AllowedMFAMethods: []string{OrgMFAFactorTOTP, OrgMFAFactorWebAuthn},
-			Features:    map[string]bool{}, CustomClaims: map[string]string{},
+			Features:          map[string]bool{}, CustomClaims: map[string]string{},
 		},
 		Password: PasswordPolicy{
 			MinLength: 8, MaxLength: 128,
@@ -80,6 +93,7 @@ func DefaultTenantConfig() TenantConfig {
 		Login: LoginPolicy{
 			CaptchaAfter: 3, MaxFailures: 5, LockMinutes: 15, BackoffFactor: 2,
 			MFAChallengeTTLSeconds: 300, MFAChallengeMaxAttempts: 5,
+			SessionPolicy: SessionPolicyMulti, MaxSessions: 10,
 		},
 	}
 }
@@ -153,6 +167,18 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	if c.Login.MFAChallengeMaxAttempts <= 0 {
 		c.Login.MFAChallengeMaxAttempts = d.Login.MFAChallengeMaxAttempts
 	}
+	if strings.TrimSpace(c.Login.SessionPolicy) == "" {
+		c.Login.SessionPolicy = d.Login.SessionPolicy
+	}
+	if c.Login.MaxSessions <= 0 {
+		c.Login.MaxSessions = d.Login.MaxSessions
+	}
+	if c.Login.IdleTimeoutMinutes < 0 {
+		c.Login.IdleTimeoutMinutes = 0
+	}
+	if c.Login.AbsoluteTimeoutMinutes < 0 {
+		c.Login.AbsoluteTimeoutMinutes = 0
+	}
 	return c
 }
 
@@ -203,6 +229,22 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Login.MFAChallengeMaxAttempts < 1 || c.Login.MFAChallengeMaxAttempts > 10 {
 		return fmt.Errorf("mfa_challenge_max_attempts must be 1-10")
+	}
+	if c.Login.SessionPolicy != SessionPolicyMulti {
+		return fmt.Errorf("session_policy must be %q", SessionPolicyMulti)
+	}
+	if c.Login.MaxSessions < 1 || c.Login.MaxSessions > 100 {
+		return fmt.Errorf("max_sessions must be 1-100")
+	}
+	if c.Login.IdleTimeoutMinutes < 0 || c.Login.IdleTimeoutMinutes > 10080 {
+		return fmt.Errorf("idle_timeout_minutes must be 0-10080")
+	}
+	if c.Login.AbsoluteTimeoutMinutes < 0 || c.Login.AbsoluteTimeoutMinutes > 10080 {
+		return fmt.Errorf("absolute_timeout_minutes must be 0-10080")
+	}
+	if c.Login.AbsoluteTimeoutMinutes > 0 && c.Login.IdleTimeoutMinutes > 0 &&
+		c.Login.AbsoluteTimeoutMinutes < c.Login.IdleTimeoutMinutes {
+		return fmt.Errorf("absolute_timeout_minutes must not be less than idle_timeout_minutes")
 	}
 	if c.Auth.SSOSessionTTL < 300 || c.Auth.SSOSessionTTL > 604800 {
 		return fmt.Errorf("sso_session_ttl must be 300-604800")
