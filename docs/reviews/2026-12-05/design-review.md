@@ -3,7 +3,7 @@
 > 评审日期：2026-12-05
 > 范围：`docs/ARCHITECTURE.md`（930 行）、11 份 ADR、`GLOSSARY.md`、`docs/TODO.md`，以及 `apps/auth-service`、`apps/admin-apiserver`、`packages/go/{rbac,domain,platform}`、`migrations/postgres` 的实际实现。
 > 结论口径：**以代码为准**。文档声称但代码未实现的，一律记为缺口，不因文档「已定稿」而视为已落地。
-> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1（R-01～R-04）与 B2（R-05、R-06+R-10、R-07、R-13）已于 2026-12-05 完成**，记录见 §6.1 / §6.2。
+> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 均已于 2026-12-05 完成**，逐项记录见 §6.1～§6.6。R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
 > 证据复核：每条已回读源码确认行号；复核中修正了初评的两处判断，见 §5。
 
 ---
@@ -274,6 +274,8 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 **建议**：不改变 ADR-0004，但补一份可用性预算文档（目标 p99 延迟、auth-service 故障时业务侧的降级语义、连接池与超时配置、HA 拓扑）。这是「把已知权衡写清楚」，不属于缺陷修复。
 
+**已落盘（2026-12-05）**：[INTROSPECT-AVAILABILITY-BUDGET.md](../contracts/INTROSPECT-AVAILABILITY-BUDGET.md) 明确延迟/可用性目标、fail-closed 语义、生产 transport 配置、有界重试与 HA 约束；多副本 HA 与实测 p99 仍留在 TODO P1，不在本轮宣称完成。
+
 ---
 
 ## 5. 复核中对初评的修正
@@ -321,7 +323,7 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 > R-17 的哈希链与检查点校验下沉到 `platform/auditchain` 作为唯一实现。
 > R-18 的测试投递经 outbox 返回 202，不伪装成投递成功。
 
-### 批次 B6 — P2 成熟度
+### 批次 B6 — P2 成熟度 **✅ 已完成 2026-12-05**
 
 `R-21`、`R-22`、`R-23`（**建议提前到 B1 同期**，因为它是 R-01 的正解）、`R-24`、`R-25`、`R-26`，以及集中式 introspect 的可用性预算文档
 
@@ -470,3 +472,8 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 | 留痕 | 导出与删除请求均写 `user.data_exported` / `user.deletion_requested` 审计事件；审计写入失败即请求失败 | `handler/gdpr_handler.go` 的 `recordSubjectAudit` 与既有 outbox 链 |
 
 **语义**：`format` 只接受 `json`/`csv`，空值按 `json`，其他值返回 400。会话撤销失败即拒绝删除请求；到期清理可并发执行，重复处理按 `ErrAlreadyPurged` 跳过。审计哈希链不改写，审计视图只展示脱敏后的 IP/UA 与 pseudonymous actor；`outbox_events` 与 `operation_records` 作为平台运行事实保留，不在本轮导出/硬删范围。
+
+### 集中式 introspect 可用性预算 ✅ 已落盘
+
+- 新增 [INTROSPECT-AVAILABILITY-BUDGET.md](../contracts/INTROSPECT-AVAILABILITY-BUDGET.md)：端到端 p99 ≤ 100 ms、auth introspect 月度可用性 ≥ 99.95%、客户端硬超时 2 s、生产 transport 参数、最多 1 次有界重试、3 副本跨 2 AZ 拓扑与故障演练清单。
+- 明确不改变 ADR-0004：SDK 不本地验签、不缓存 allow；决策不可得即 503。HA 与实测 p99 仍是 TODO P1 的外部验收项，本轮只交付预算文档。

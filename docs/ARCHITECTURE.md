@@ -598,6 +598,7 @@ iam/
 - **Wire**：`HTTPIntrospector` 调 `POST /api/v1/introspect`，请求体只有 token/resource/action/org_id/attrs，无 user_id；身份从响应解析。服务端 200 `allowed` 是正常决策，401 携带 `details.error_code`（如 TOKEN_EXPIRED）映射为 `Decision.ErrorCode`，503/传输失败返回 error。
 - **Fail-closed**：`Require` 把缺 Bearer/认证失败→401（带 `WWW-Authenticate`）、策略拒绝→403、决策不可得→503，且绝不调用 next。资源模板默认取 Go 1.22 `r.Pattern`（`GET /r/{id}` → `/r/:id`），不从 URL 猜；ABAC 环境属性由 `DefaultAttrs` 给 `request.path` / `env.remote_ip`。
 - **验证口径**：`go test ./packages/go/sdk/...` 全绿、`go vet` 干净；跨模块集成测试 `apps/auth-service/internal/handler/sdk_introspect_integration_test.go` 用真实 introspect handler + 真实决策器覆盖允许/403/503 三条路径。
+- **可用性预算**：[INTROSPECT-AVAILABILITY-BUDGET.md](contracts/INTROSPECT-AVAILABILITY-BUDGET.md) 给出 p99 ≤ 100 ms、月度可用性 ≥ 99.95%、2 s 硬超时、生产 transport/连接池、有界重试与 HA 拓扑；多副本 HA 与实测仍为 TODO P1。
 - **明确不做**：本地 JWKS 验签不在 SDK 范围（策略快照分叉、即时收回冲突）；设备页、配额与审批流等候选仍按 TODO 逐项等需求输入。密码历史与 Argon2id 已在 B6 落地，见 §16.3。
 
 ### 15.12 原「待核实」4 项关闭（2026-12-05）
