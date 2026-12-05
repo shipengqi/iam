@@ -574,6 +574,19 @@ iam/
 - **客户端**：sdk-js 的 `forgotPassword` 补齐 `captcha_mode`，与 `login`/`ssoLogin` 三条 wire 映射一致。
 - **验证口径**：Go 全量与前端 5 包 typecheck/test 通过；真实 Redis 限流计数、浏览器 e2e 与真实邮件仍按既有验收清单单独执行。
 
+### 15.10 第 9 轮架构深化：13 个会话全部关闭（2026-12-04～05）
+
+[归档交接](archive/2026-12-04/01-HANDOFF.md) 的 10 个候选 + 11 项附带发现已全部实施，逐会话六段记录留在归档；本节只记现状。全部改动均为本地自动化验证，未部署。
+
+- **托管链接与错误文案**：`console-web/src/login-page-url.ts` 是托管登录链接与失败 code 的唯一 owner（§15.4 的规则收口），`api_base` / `issuer` 退出 URL 契约；`pages-web` 的认证地址只来自 `/config.json` 或 `VITE_IAM_*`。`packages/sdk-js/src/error-code.ts` 声明错误码语义分类，TokenSession 的刷新判据改为「已登记看语义、未知看 HTTP 401」；`auth-failure.ts` 是未认证 UI 文案的唯一投影，`AuthFailure` 从 `{code,message}` 变为 `{code,key}`，7 个入口不再渲染服务端原文。`AuthFailure.key` 在渲染期翻译。
+- **构造期完整性与权威读取**：`UserServiceDeps` / `UserAccountDeps` / `usecase.New(Deps)` / `handler.RouterDeps` 取代全部 `Set*` 与可选 `With*`，缺失 adapter 在构造期失败；admin 主程序按 `MQ_DRIVER` 装配必需 `Queue`，账号事件不再静默丢失。`platform/tenantbranding` 是已发布品牌的唯一 reader，公开端点、邮件与管理端共用；草稿对 pages-web 不可见，DB 故障返回显式错误。策略列的可变集合与 `Policy` 标志由 `packages/go/domain/tenant_columns.go` 单一声明，UoW 版本判据与写列集合全部派生；管理面严格 JSON 错误统一为 `response.Invalid`（VALIDATION_ERROR + `details`）。
+- **领域规则单点化**：`lockout.Service` 拥有退避与错误语义，Redis Lua 只做字段搬运与 token CAS；`accountrecovery/eligibility.go` 的 `eligible(user, requirement)` 是恢复资格唯一判据，四种要求等级由入口声明；`challenge-normalizer.ts` 直接产出页面消费的 `MfaChallenge`，删除 `ChallengeOrVoid` 与状态机内的二次推导和从未被读的 `recovery` 意图。所有调用点与测试跨同一 seam。
+- **前端读深模块**：`console-read.ts` 拥有依赖排序、角色投影、部分失败与来源；`draft-collection.ts` 拥有「基准 + 草稿 + 单写意图」的完整生命周期，四个 hook 退成领域声明，来源 / 错误 / 重试共用 `origins.ts` seam。`admincontract` 是写意图与路由绑定的唯一 owner，`INTENTS[].routeID` / `routeIDs` 由生成器派生；角色权限非原子写由深 module 返回 `PartialWrite`，页面在部分失败时保留草稿且不显示成功。`WriteResult` 只保留实际被消费的字段，登录检查收进最小 `isConnected` seam。
+- **样式与审计**：`packages/ui/src/view-classes.ts` 是语义样式类名唯一声明，托管页全部改用 `@iam/ui/card-view` 语义原语，主入口保持纯 TS。审计事件的 `event` 为稳定 code，`audit-time.ts` 拥有 code→i18n key 与过滤谓词；analytics 摘要作为 `ConsoleData.overview` 独立呈现，后端尚无事件列表端点时 `data.audit` 显式为空，不用趋势伪造主体 / 类型 / IP。
+
+- **验证口径**：`go test` 两侧服务全绿、`go vet` 干净；`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 最终 5 包全绿（ui 12 / sdk-js 38 / sdk-react 56 / pages-web 22 / console-web 121）；`git diff --check` 干净。全量 Go 仅剩 4 个既有生成物漂移基线失败（migcontract 1 + deploycontract 3），非本轮引入。
+- **剩余验收**：真实 Redis / SMTP / broker、邮件实际到达、DNS/TLS、多实例 token CAS 与浏览器 e2e 均不能由本地测试替代，继续保留在 [TODO.md](TODO.md) P1；页面 e2e 本机 78 通过 / 14 失败为既有依赖基线。真实审计事件列表端点落地后，wire adapter 必须产出有主体 / IP / instant 的 `AuditEvent`，不得复用已删除的合成路径。
+
 ---
 
 ## 16. 常见 IAM 议题补充
