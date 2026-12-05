@@ -11,7 +11,3 @@ export function readErrorDetails(error: unknown): Record<string, unknown> | null
   const details = readIAMError(error, "AUTH_FAILED", "").details;
   return details && typeof details === "object" ? details as Record<string, unknown> : null;
 }
-
-export function readErrorMessage(error: unknown, fallback: string): string {
-  return readIAMError(error, "AUTH_FAILED", fallback).message;
-}

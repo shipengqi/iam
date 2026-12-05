@@ -72,7 +72,7 @@ export function RegisterPage({ config, navigate }: PageProps) {
         <div className="iam-meter" aria-label={t("register.strength", { pct: Math.round(strength * 100) })}>
           <div style={{ width: `${Math.round(strength * 100)}%` }} />
         </div>
-        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
         {/* 验证码由登录风控触发，注册端点当前不校验；这里不用它做提交门禁。 */}
         <button className="iam-button" type="submit" disabled={state.busy}>{state.busy ? t("register.submitting") : t("register.submit")}</button>
       </div>

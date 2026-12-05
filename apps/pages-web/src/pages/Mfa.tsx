@@ -57,7 +57,7 @@ export function MfaPage({ navigate }: PageProps) {
               </label>
             </>
           )}
-          {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+          {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
           {enrollment ? (
             <button className="iam-button" type="submit" disabled={state.busy || !code}>{t("mfa.confirm")}</button>
           ) : null}
@@ -85,7 +85,7 @@ export function MfaPage({ navigate }: PageProps) {
             style={{ letterSpacing: recovery ? 0 : "0.32em", textAlign: "center" }}
           />
         </label>
-        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
         <button className="iam-button" type="submit" disabled={state.busy || !code}>{state.busy ? t("mfa.submitting") : t("mfa.submit")}</button>
       </div>
       <div className="iam-links">

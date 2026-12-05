@@ -18,8 +18,7 @@ const IamContext = createContext<IamContextValue | null>(null);
 
 export interface IamProviderProps {
   client: IAMClient;
-  navigate: (screen: "mfa" | "login") => void;
-  t: (key: string, fallback?: string) => string;
+  navigate: (screen: "mfa" | "login" | "verify-email") => void;
   children: ReactNode;
 }
 
@@ -29,9 +28,9 @@ export interface IamProviderProps {
  * 或 client 的引用变化而丢失（运行配置加载完成后 client 会被重建）。
  * client 通过 ref 解析，操作实现始终打到最新版本，但状态机不重建。
  */
-export function IamProvider({ client, navigate, t, children }: IamProviderProps): ReactNode {
-  const latest = useRef({ navigate, t });
-  latest.current = { navigate, t };
+export function IamProvider({ client, navigate, children }: IamProviderProps): ReactNode {
+  const latest = useRef({ navigate });
+  latest.current = { navigate };
 
   const clientRef = useRef<IAMClient>(client);
   clientRef.current = client;
@@ -40,10 +39,7 @@ export function IamProvider({ client, navigate, t, children }: IamProviderProps)
   if (tx === null) {
     tx = createAuthTransaction(
       createSdkOperations(() => clientRef.current),
-      createBrowserEffects(
-        (screen) => latest.current.navigate(screen),
-        (key, fallback) => latest.current.t(key, fallback),
-      ),
+      createBrowserEffects((screen) => latest.current.navigate(screen)),
     );
     txRef.current = tx;
   }

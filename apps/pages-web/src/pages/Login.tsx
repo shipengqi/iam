@@ -8,7 +8,6 @@ import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { useI18n } from "../i18n";
 import { zhCN, type MessageKey } from "../i18n/messages";
-import { loginErrorKey } from "../login-error.ts";
 
 export function LoginPage({ client, brand, config, navigate }: PageProps) {
   const mode = config?.auth.captcha_mode ?? "image";
@@ -46,7 +45,7 @@ export function LoginPage({ client, brand, config, navigate }: PageProps) {
         onSubmit: handleSubmit,
         busy: state.busy,
         notice: sessionExpired ? t("login.sessionExpired") : undefined,
-        error: state.error ? t(loginErrorKey(state.error.code)) : undefined,
+        error: state.error ? t(state.error.key) : undefined,
       }}
       captcha={<Captcha client={client} mode={mode} onChange={setCaptcha} />}
       onNavigate={navigate}

@@ -54,7 +54,7 @@ export function VerifyEmailPage({ navigate }: PageProps) {
     <section className="iam-card">
       <div className="iam-title">{t("verify.title")}</div>
       {linkInvalid ? <p className="iam-subtitle">{t("verify.subtitle")}</p> : null}
-      {state.error ? <p className="iam-error">{state.error.message}</p> : null}
+      {state.error ? <p className="iam-error">{t(state.error.key)}</p> : null}
       <form className="iam-stack" onSubmit={handleResend} style={{ marginTop: 16 }}>
         <label className="iam-label">{t("common.identifier")}
           <input className="iam-input" type="email" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("verify.identifierPlaceholder")} />

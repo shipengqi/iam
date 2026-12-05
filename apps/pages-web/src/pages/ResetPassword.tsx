@@ -52,7 +52,7 @@ export function ResetPasswordPage({ navigate }: PageProps) {
         <label className="iam-label">{t("reset.confirm")}
           <input className="iam-input" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </label>
-        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
         <button className="iam-button" type="submit" disabled={state.busy || !password || !confirm}>{state.busy ? t("reset.submitting") : t("reset.submit")}</button>
       </div>
       <div className="iam-links">

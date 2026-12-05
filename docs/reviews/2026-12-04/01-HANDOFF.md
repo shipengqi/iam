@@ -307,7 +307,22 @@ pnpm --filter @iam/pages-web test:e2e
 ```
 新增用例：7 个入口在账号存在/不存在/停用/无恢复渠道下的公开文案完全一致；错误响应不含服务端原文；i18n key 双语齐全。
 
-**实施记录**：（待填）
+**实施记录**：
+
+- **对应项**：候选 3（C3 防枚举文案只覆盖 1/7），会话 4 之后执行。
+
+- **代码缺口**：`AuthFailure.message` 由 `messageOf` 计算，i18n key 缺失时回落 `readErrorMessage` = 服务端原文；7 个入口中只有 `Login.tsx` 经 `login-error.ts` 按 code 分流，其余 6 处直接渲染 `state.error.message`，forgot-password / register / resend-verification 三个防枚举敏感端点全部泄漏。
+
+- **配置与模型决策**：
+  - 新增 `packages/sdk-react/src/auth-failure.ts` 作为失败投影 deep module：`failureKeyOf(code, intent)` 是唯一入口，复用 `sdk-js` 的 `publicTextClass` 做语义分流，锁定/限流/不可用跨入口共用同一组安全 key，其余 code（含未登记的 401 变体与 `VALIDATION_ERROR`）落意图通用 key。服务端 message 在 module 边界被丢弃。
+  - `AuthFailure` 从 `{ code, message }` 改为 `{ code, key: MessageKey }`；`MESSAGE_KEYS` 补齐三条安全文案 key，`AUTH_MESSAGE_KEYS` 类型收窄为 `readonly MessageKey[]`，既有 pages-web `i18n.keys.test.ts` 自动获得双语覆盖检查。
+  - 翻译移到渲染期：`AuthEffects.t`、`IamProviderProps.t`、`BoundAuth`、`createMemoryEffects.translations`、`readErrorMessage` 全部删除，宿主只需 `t(state.error.key)`。无兼容壳。
+
+- **修改范围**：新增 `auth-failure.ts` / `auth-failure.test.ts`；删除 `pages-web/src/login-error.ts` 与其测试；7 个页面统一改用 `t(state.error.key)`；改 `auth-transaction.ts`、`ports.ts`、`messages.ts`、`error-normalize.ts`、`browser-effects.ts`、`memory-effects.ts`、`react.tsx`、`App.tsx`、`sdk-js/error-code.ts` 注释、`auth-transaction.test.ts`、`pages.thin.test.ts`（PAGES 补 VerifyEmail，禁 `state.error.message`）。
+
+- **验证结果**：新增 5 个投影用例——覆盖全部 12 种 intent 的账号存在/不存在/停用/无恢复渠道 code 一致性、三类安全文案跨入口一致、投影 key 全在登记集合、失败对象仅有 `{code,key}` 且不含服务端原文、同一 code 下不同账号状态响应逐字相同。`pnpm --filter @iam/sdk-react test`（50/50）与 `pnpm --filter @iam/pages-web test`（23/23）通过；`pnpm -r typecheck` 全绿；`pnpm -r test` 全绿。
+
+- **剩余验收项**：`pnpm --filter @iam/pages-web test:e2e` 因工具审批超时未执行，需在下一会话补跑；e2e 中「登录失败」断言与新投影输出一致（未被改动），但仍需实际浏览器验证。
 
 ---
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { IAMClient, type PublicTenantConfig } from "@iam/sdk-js";
 import { IamProvider } from "@iam/sdk-react";
 import {
@@ -26,20 +26,6 @@ import type { PageKey } from "./types";
 import { loadPagesRuntimeConfig, resolvePagesOptions, type PagesRuntimeConfig } from "./runtime-config";
 import { ErrorBoundary, ErrorState } from "./error-state.tsx";
 import { resolvePage } from "./page-route.ts";
-
-/** 把 i18n 的 MessageKey 字典适配成 AuthEffects.t 的 (key, fallback) 签名。 */
-function BoundAuth({ client, navigate, children }: {
-  client: IAMClient;
-  navigate: (screen: "mfa" | "login" | "verify-email") => void;
-  children: ReactNode;
-}) {
-  const { t } = useI18n();
-  const translate = useCallback((key: string, fallback?: string): string => {
-    if (!(key in zhCN)) return fallback ?? key;
-    return t(key as MessageKey);
-  }, [t]);
-  return <IamProvider client={client} navigate={navigate} t={translate}>{children}</IamProvider>;
-}
 
 /** 把 pages-web 的 i18n / 主题适配到共享视图。App 在 I18nProvider 之外，故单独一层适配器。 */
 function HostedShell({ brand, resolved, onToggleTheme, children }: {
@@ -149,7 +135,7 @@ export function App() {
           resolved={resolved}
           onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
         >
-          <BoundAuth client={client} navigate={navigate}>
+          <IamProvider client={client} navigate={navigate}>
             {configFailed ? (
               <ErrorState kind="config" onRetry={() => setReloadKey((k) => k + 1)} />
             ) : page === null ? (
@@ -165,7 +151,7 @@ export function App() {
                 {page === "login" ? <LoginPage {...pageProps} /> : null}
               </>
             )}
-          </BoundAuth>
+          </IamProvider>
         </HostedShell>
       </ErrorBoundary>
     </I18nProvider>

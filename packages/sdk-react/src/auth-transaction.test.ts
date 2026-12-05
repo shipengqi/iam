@@ -148,9 +148,9 @@ test("TestRegisterForgotEmptyFormBlockedBeforeIO: 空表单零 IO 且显示校�
     assert.equal(result.status, "failed", tc.intent.kind);
     if (result.status === "failed") {
       assert.equal(result.error.code, tc.code);
-      assert.equal(result.error.message, tc.message);
+      assert.equal(result.error.key, tc.key);
+      assert.ok(!("message" in result.error), "失败对象不得携带服务端原文");
     }
-    assert.deepEqual(effects.translations, [tc.key], `${tc.intent.kind} 必须使用校验专用 key`);
     assert.equal(ops.calls.length, 0, `${tc.intent.kind} 不应产生 IO`);
     assert.deepEqual(effects.assigns, []);
     assert.equal(tx.state.busy, false);
@@ -165,7 +165,7 @@ test("TestBusyClearedOnError: 异常路径 finally 清 busy 并保留机器码",
   assert.equal(result.status, "failed");
   if (result.status === "failed") {
     assert.equal(result.error.code, "LOGIN_LOCKED");
-    assert.equal(result.error.message, "账号已锁定");
+    assert.equal(result.error.key, "login.failed");
   }
   assert.equal(tx.state.busy, false);
   assert.equal(tx.state.error?.code, "LOGIN_LOCKED");
@@ -243,18 +243,18 @@ test("TestPasskeyRegisterAndRemoveRefreshCredentials: 注册/删除后凭据列�
 });
 
 test("TestValidationKeyDiffersFromAuthFailureKey: 输入缺失与服务端拒绝使用不同 i18n key", async () => {
-  const effects = createMemoryEffects();
-  const tx = createAuthTransaction(createMemoryOperations(), effects);
-  await tx.submit(loginIntent({ identifier: "   " }));
-  assert.deepEqual(effects.translations, ["login.credentialsRequired"]);
+  const tx = createAuthTransaction(createMemoryOperations(), createMemoryEffects());
+  const invalid = await tx.submit(loginIntent({ identifier: "   " }));
+  assert.equal(invalid.status, "failed");
+  if (invalid.status === "failed") assert.equal(invalid.error.key, "login.credentialsRequired");
 
-  effects.translations.length = 0;
   const failing = createAuthTransaction(
     createMemoryOperations({ login: codeError("LOGIN_LOCKED", "账号已锁定") }),
-    effects,
+    createMemoryEffects(),
   );
-  await failing.submit(loginIntent());
-  assert.deepEqual(effects.translations, ["login.failed"]);
+  const rejected = await failing.submit(loginIntent());
+  assert.equal(rejected.status, "failed");
+  if (rejected.status === "failed") assert.equal(rejected.error.key, "login.failed");
 });
 
 test("TestResetClearsChallenge: reset 同时清挑战，不影响凭据", async () => {

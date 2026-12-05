@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const PAGES = ["Login", "ForgotPassword", "ResetPassword", "Mfa", "Register", "Passkey"] as const;
+const PAGES = ["Login", "ForgotPassword", "ResetPassword", "VerifyEmail", "Mfa", "Register", "Passkey"] as const;
 
 function sourceOf(page: string): string {
   const path = new URL(`../${page}.tsx`, import.meta.url);
@@ -17,7 +17,8 @@ test("TestPagesDoNotOwnSubmitStateMachines", () => {
     const source = sourceOf(page);
     assert.ok(source.includes("useAuth"), `${page} 必须通过 useAuth 跨 seam`);
     assert.ok(source.includes("submit({"), `${page} 只声明领域意图`);
-    for (const forbidden of ["authorizeURL", "window.location.assign", "catch (", "const [busy,", "const [error,"]) {
+    // 未认证页面只能渲染 module 投影出的安全文案 key，不得读取服务端原文。
+    for (const forbidden of ["authorizeURL", "window.location.assign", "catch (", "const [busy,", "const [error,", "state.error.message"]) {
       assert.ok(!source.includes(forbidden), `${page} 不得包含提交状态机片段: ${forbidden}`);
     }
   }

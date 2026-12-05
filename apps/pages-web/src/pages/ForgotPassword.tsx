@@ -46,7 +46,7 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
           <input className="iam-input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("forgot.identifierPlaceholder")} />
         </label>
         <Captcha client={client} mode={mode} onChange={setCaptcha} refreshKey={captchaKey} />
-        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
         <button className="iam-button" type="submit" disabled={state.busy}>{state.busy ? t("forgot.submitting") : t("forgot.submit")}</button>
       </div>
       <div className="iam-links">

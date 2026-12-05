@@ -26,6 +26,12 @@ export const MESSAGE_KEYS = {
   mfaChallengeMissing: "mfa.challengeMissing",
   mfaEnrollFailed: "mfa.enrollFailed",
   mfaConfirmFailed: "mfa.confirmFailed",
+  // 与账号状态无关的安全文案，跨 7 个未认证入口共用。
+  accountLocked: "login.error.accountLocked",
+  rateLimited: "login.error.rateLimited",
+  unavailable: "login.error.serviceUnavailable",
 } as const;
 
-export const AUTH_MESSAGE_KEYS: readonly string[] = Object.freeze(Object.values(MESSAGE_KEYS));
+export type MessageKey = (typeof MESSAGE_KEYS)[keyof typeof MESSAGE_KEYS];
+
+export const AUTH_MESSAGE_KEYS: readonly MessageKey[] = Object.freeze(Object.values(MESSAGE_KEYS));

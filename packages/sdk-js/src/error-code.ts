@@ -182,7 +182,7 @@ export function isCredentialFailure(error: { code: string; status?: number }): b
 export type PublicTextClass = "accountLocked" | "rateLimited" | "unavailable" | "generic";
 
 /**
- * code → 安全文案类别。这是 login-error.ts switch 的唯一替代：
+ * code → 安全文案类别。这是各未认证页面 switch 的唯一替代：
  * 只吃 code，不碰 message；具体 i18n key 由调用方在渲染期映射，module 不依赖任何 app 字典。
  */
 export function publicTextClass(code: string): PublicTextClass {

@@ -1,6 +1,8 @@
 // C4 内部 port 与共享类型。
 // 约束：本文件只有类型，不含任何运行时 import（Node 22 类型剥离后为空模块）。
 
+import type { MessageKey } from "./messages.ts";
+
 /**
  * 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。
  * 验证码出现在 login 与 forgotPassword：登录由风控阈值触发，找回按租户 CaptchaMode
@@ -44,9 +46,10 @@ export interface MfaChallenge {
   availableFactors: string[];
 }
 
+/** 未认证失败的唯一对外形状：机器码 + 安全文案 key，不含服务端原文。 */
 export interface AuthFailure {
   code: string;
-  message: string;
+  key: MessageKey;
 }
 
 export type AuthResult =
@@ -131,7 +134,6 @@ export interface AuthOperations {
 export interface AuthEffects {
   assign(url: string): void;
   navigate(screen: "mfa" | "login" | "verify-email"): void;
-  t(key: string, fallback?: string): string;
 }
 
 /** 唯一外部 seam。 */

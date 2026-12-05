@@ -59,7 +59,7 @@ export function PasskeyPage({ navigate }: PageProps) {
             {state.credentials.length === 0 ? <div className="iam-subtitle">{t("passkey.empty")}</div> : null}
           </div>
         )}
-        {state.error ? <div className="iam-error">{state.error.message}</div> : null}
+        {state.error ? <div className="iam-error">{t(state.error.key)}</div> : null}
         {mode === "login" && (
           <button className="iam-button" type="submit" disabled={state.busy || !identifier.trim()}>
             {state.busy ? t("passkey.waiting") : t("passkey.submit")}
