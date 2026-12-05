@@ -33,6 +33,7 @@ type Router struct {
 	groupGrantSvc    *service.GroupGrantService
 	analyticsSvc     *service.AnalyticsService
 	auditSvc         *service.AuditService
+	webhookSvc       *service.WebhookService
 	identityMappings identityMappingWriter
 	memberSvc        *service.MemberService
 	appSvc           *service.AppService
@@ -63,6 +64,7 @@ type RouterDeps struct {
 	AppSvc           *service.AppService
 	AnalyticsSvc     *service.AnalyticsService
 	AuditSvc         *service.AuditService
+	WebhookSvc       *service.WebhookService
 	BrandingSvc      *service.BrandingService
 	IdPSvc           *service.IdPService
 	SCIMTokenSvc     *service.SCIMTokenService
@@ -90,6 +92,7 @@ func NewRouter(deps RouterDeps) *Router {
 		appSvc:           deps.AppSvc,
 		analyticsSvc:     deps.AnalyticsSvc,
 		auditSvc:         deps.AuditSvc,
+		webhookSvc:       deps.WebhookSvc,
 		brandingSvc:      deps.BrandingSvc,
 		idpSvc:           deps.IdPSvc,
 		scimTokenSvc:     deps.SCIMTokenSvc,
@@ -236,6 +239,12 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"listAuditLogs":               r.listAuditLogs,
 		"exportAuditLogs":             r.exportAuditLogs,
 		"verifyAuditChain":            r.verifyAuditChain,
+		"createWebhook":               r.createWebhook,
+		"listWebhooks":                r.listWebhooks,
+		"updateWebhook":               r.updateWebhook,
+		"deleteWebhook":               r.deleteWebhook,
+		"testWebhook":                 r.testWebhook,
+		"listWebhookDeliveries":       r.listWebhookDeliveries,
 	}
 }
 

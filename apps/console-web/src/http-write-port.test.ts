@@ -20,6 +20,8 @@ function fakeApi(calls: Call[]): AdminHttpApi {
   };
   return {
     createOrg: record("createOrg"),
+    createWebhook: record("createWebhook"), listWebhooks: record("listWebhooks"),
+    updateWebhook: record("updateWebhook"), deleteWebhook: record("deleteWebhook"), testWebhook: record("testWebhook"),
     saveOrgMFAPolicy: record("saveOrgMFAPolicy"),
     deleteOrg: record("deleteOrg"),
     unlockUser: record("unlockUser"), resendUserEmailVerification: record("resendUserEmailVerification"), markUserEmailVerified: record("markUserEmailVerified"),

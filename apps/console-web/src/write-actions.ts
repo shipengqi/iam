@@ -48,6 +48,7 @@ export interface AdminWriteActions {
   addWebhook: (input: Omit<Webhook, "id">) => void;
   toggleWebhook: (id: string) => void;
   removeWebhook: (id: string) => void;
+  testWebhook: (id: string) => void;
   addApp: (input: Omit<AppItem, "id">) => void;
   toggleApp: (id: string) => void;
   saveApp: (id: string, patch: AppPolicyPatch) => Promise<WriteResult>;
@@ -203,6 +204,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       run("WEBHOOK_TOGGLE", { id, status });
     },
     removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
+    testWebhook: (id) => run("WEBHOOK_TEST", { id }),
     addApp: (input) => run("APP_CREATE", input, {
       // confidential 客户端 secret 只在创建响应里出现一次；未实现功能 不展示。
       onCredential: (value) => {

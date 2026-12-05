@@ -102,7 +102,9 @@ export interface ScimToken {
 export interface Webhook {
   id: string;
   name: string;
+  url: string;
   events: string;
+  secret?: string;
   status: WebhookStatus;
 }
 

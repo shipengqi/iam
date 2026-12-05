@@ -110,6 +110,14 @@ var Routes = []Route{
 	route("listAuditLogs", MethodGet, "/api/v1/audit-logs", ScopeTenant, ""),
 	route("exportAuditLogs", MethodGet, "/api/v1/audit-logs/export", ScopeTenant, ""),
 	route("verifyAuditChain", MethodGet, "/api/v1/audit-logs/verify", ScopeTenant, ""),
+
+	// Webhook 订阅管理（租户级）
+	route("createWebhook", MethodPost, "/api/v1/webhooks", ScopeTenant, "WEBHOOK_CREATE"),
+	route("listWebhooks", MethodGet, "/api/v1/webhooks", ScopeTenant, ""),
+	route("updateWebhook", MethodPut, "/api/v1/webhooks/:id", ScopeTenant, "WEBHOOK_TOGGLE"),
+	route("deleteWebhook", MethodDelete, "/api/v1/webhooks/:id", ScopeTenant, "WEBHOOK_DELETE"),
+	route("testWebhook", MethodPost, "/api/v1/webhooks/:id/test", ScopeTenant, "WEBHOOK_TEST"),
+	route("listWebhookDeliveries", MethodGet, "/api/v1/webhooks/:id/deliveries", ScopeTenant, ""),
 }
 
 func route(id string, method Method, path string, scope Scope, intent string) Route {

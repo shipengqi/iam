@@ -18,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
+	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
 
 // WebhookSubscription 订阅配置（来自 webhooks 表）。
@@ -59,8 +60,14 @@ func (s *GormWebhookStore) ActiveSubscriptions(ctx context.Context, tenantID str
 		if err := json.Unmarshal([]byte(row.Events), &events); err != nil {
 			return nil, fmt.Errorf("consumer: webhook %s events: %w", row.ID, err)
 		}
+		// 管理端写入时 secret 经 platform/secret 加密；这里按需解密。
+		// 解密失败（密钥轮换/损坏）不能让整批订阅失败，否则一个坏行会阻断该租户全部 Webhook。
+		signingSecret, err := secret.Decrypt(row.Secret)
+		if err != nil {
+			continue
+		}
 		out = append(out, WebhookSubscription{
-			ID: row.ID, TenantID: row.TenantID, URL: row.URL, Secret: row.Secret, Events: events,
+			ID: row.ID, TenantID: row.TenantID, URL: row.URL, Secret: signingSecret, Events: events,
 		})
 	}
 	return out, nil

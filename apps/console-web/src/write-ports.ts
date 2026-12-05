@@ -62,8 +62,9 @@ export interface WriteParams {
   SCIM_TOKEN_CREATE: { name: string };
   SCIM_TOKEN_REVOKE: { id: string };
   WEBHOOK_CREATE: Omit<Webhook, "id">;
-  WEBHOOK_TOGGLE: { id: string; status: WebhookStatus };
+  WEBHOOK_TOGGLE: { id: string; status?: WebhookStatus };
   WEBHOOK_DELETE: { id: string };
+  WEBHOOK_TEST: { id: string };
   APP_CREATE: Omit<AppItem, "id">;
   APP_TOGGLE: { id: string; status?: ClientStatus; patch?: AppPolicyPatch };
   APP_DELETE: { id: string };

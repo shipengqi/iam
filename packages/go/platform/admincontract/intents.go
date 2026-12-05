@@ -43,13 +43,14 @@ var Intents = []Intent{
 	live("ABAC_DELETE", "deleteABACPolicy", "删除 ABAC 策略"),
 	live("BRANDING_SAVE", "saveBrandingDraft", "保存品牌草稿"),
 	live("BRANDING_PUBLISH", "publishBranding", "发布品牌"),
+	live("WEBHOOK_CREATE", "createWebhook", "添加 Webhook"),
+	live("WEBHOOK_TOGGLE", "updateWebhook", "更新 Webhook"),
+	live("WEBHOOK_DELETE", "deleteWebhook", "删除 Webhook"),
+	live("WEBHOOK_TEST", "testWebhook", "测试 Webhook"),
 
 	// Local-only intents: no registered endpoint; never routed to the HTTP port.
 	local("ROLE_DATA_SCOPE", "更新数据范围"),
 	local("IDP_TEST", "测试连接"),
-	local("WEBHOOK_CREATE", "添加 Webhook"),
-	local("WEBHOOK_TOGGLE", "更新 Webhook"),
-	local("WEBHOOK_DELETE", "删除 Webhook"),
 	// 审计导出是只读 GET，不绑写意图；前端直接请求 exportAuditLogs 路由。
 	local("AUDIT_EXPORT", "导出审计"),
 }

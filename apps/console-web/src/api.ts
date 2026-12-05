@@ -333,6 +333,27 @@ export const api = {
     return request<Branding>(path("publishBranding"), { method: "POST" });
   },
 
+  // Webhook 订阅管理（租户级）。secret 只在创建/轮换时提交，读取接口不返回明文。
+  createWebhook(input: { url: string; events: string[]; secret: string; status?: string }) {
+    return request<Json>(path("createWebhook"), { method: "POST", body: JSON.stringify(input) });
+  },
+
+  listWebhooks(): Promise<{ items?: Json[] }> {
+    return request(path("listWebhooks"));
+  },
+
+  updateWebhook(id: string, input: { url?: string; events?: string[]; secret?: string; status?: string }) {
+    return request<Json>(path("updateWebhook", { id }), { method: "PUT", body: JSON.stringify(input) });
+  },
+
+  deleteWebhook(id: string) {
+    return request<Json>(path("deleteWebhook", { id }), { method: "DELETE" });
+  },
+
+  testWebhook(id: string) {
+    return request<Json>(path("testWebhook", { id }), { method: "POST" });
+  },
+
   // 审计事件列表来自真实后端行；主体/IP/instant 都是服务端事实，
   // 分类规则由 audit-time 的 auditTypeFromAction 唯一拥有。
   async loadAuditEvents(): Promise<AuditEvent[]> {

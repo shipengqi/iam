@@ -21,6 +21,7 @@ type AdminApiMethods = Pick<typeof api,
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
   | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
   | "createABACPolicy" | "saveABACPolicy" | "deleteABACPolicy"
+  | "createWebhook" | "listWebhooks" | "updateWebhook" | "deleteWebhook" | "testWebhook"
 >;
 
 export type AdminHttpApi = {
@@ -147,6 +148,22 @@ const ROUTE_EXECUTORS = {
   deleteABACPolicy: (api, params) => api.deleteABACPolicy(p(params, "ABAC_DELETE").id),
   saveBrandingDraft: (api, params) => api.saveBranding(p(params, "BRANDING_SAVE").config),
   publishBranding: (api) => api.publishBranding(),
+  createWebhook: (api, params) => {
+    const input = p(params, "WEBHOOK_CREATE");
+    return api.createWebhook({
+      url: input.url,
+      events: input.events ? input.events.split(",").map((e) => e.trim()).filter(Boolean) : [],
+      secret: input.secret ?? "",
+      status: input.status,
+    });
+  },
+  updateWebhook: (api, params) => {
+    const { id, status } = p(params, "WEBHOOK_TOGGLE");
+    // 启停只需 status；后端 Update 支持局部更新，保留原 url/events/secret。
+    return api.updateWebhook(id, { url: "", events: [], status });
+  },
+  deleteWebhook: (api, params) => api.deleteWebhook(p(params, "WEBHOOK_DELETE").id),
+  testWebhook: (api, params) => api.testWebhook(p(params, "WEBHOOK_TEST").id),
 } satisfies Record<LiveRouteID, RouteExecutor>;
 
 /**

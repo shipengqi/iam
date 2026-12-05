@@ -161,3 +161,22 @@ ARCHITECTURE §16.1 状态修正。auth-service 30 包真库全绿。
   前端下载需扩展 SDK 的非 JSON 响应能力，留作 UI 后续工作。
 - **验证**：契约测试（85 路由）、handler/service/repository 测试、console 122 单测全绿；
   `TestAuditRepositoryIntegration` 在 PG 验证库通过（租户隔离、游标分页、过滤、CSV、无租户 fail-closed）。
+
+### 5.3 R-18
+
+- **仓储**：`GormWebhookRepository` CRUD + `delivery_records` 只读查询，租户强制隔离；
+  创建时 secret 经 `platform/secret.Encrypt` 落库，读模型只返回 `has_secret` 不泄漏明文。
+- **服务**：`WebhookService` 拥有 SSRF 防护（仅 https、拒环回/私网/凭据）、
+  事件白名单（对齐 `mq` 事件 code，支持 `audit.*` 前缀）、输入校验先于依赖检查、
+  测试投递经 outbox 返回 202 + event_id（不伪造投递成功）。
+- **worker 适配**：`GormWebhookStore.ActiveSubscriptions` 对 secret 调 `Decrypt`；
+  单个订阅解密失败只跳过该订阅，不阻断同租户其他 Webhook。
+- **路由**：6 条 tenant 路由；`WEBHOOK_CREATE/TOGGLE/DELETE` 由 local 转 live，
+  新增 `WEBHOOK_TEST` live；契约 42 意图 / 91 路由全绿。
+- **验证**：service 单测（SSRF/白名单/fail-closed）、`TestWebhookRepositoryIntegration`
+  PG 真库（CRUD/跨租户/加密可解密/投递记录）通过；worker、console 测试全绿。
+- **既有失败（非本批引入）**：admin 全量下 `TestSoftDeletedBusinessKeyCanBeReused`
+  （sysCtx 无 tenant 但 `tenantRepo.Delete` 要求 BindTenant）、
+  `TestSeedIdempotentWhenIDsOmitted`（seed 未写 user_org 却要求 active member）、
+  `TestE2ESCIMWithRealDatabase`（SCIM patch 500）在干净验证库下仍失败，
+  均为此前真库验证批次未覆盖的历史用例，文件不在 B5 改动范围内。

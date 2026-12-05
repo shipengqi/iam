@@ -7,8 +7,8 @@ import (
 )
 
 func TestRoutesWellFormed(t *testing.T) {
-	if len(Routes) != 85 {
-		t.Fatalf("route count = %d, want 85", len(Routes))
+	if len(Routes) != 91 {
+		t.Fatalf("route count = %d, want 91", len(Routes))
 	}
 	ids := map[string]bool{}
 	endpoints := map[string]bool{}
@@ -51,8 +51,8 @@ func TestRoutesWellFormed(t *testing.T) {
 }
 
 func TestIntentsAndRoutesAgree(t *testing.T) {
-	if len(Intents) != 41 {
-		t.Fatalf("intent count = %d, want 41", len(Intents))
+	if len(Intents) != 42 {
+		t.Fatalf("intent count = %d, want 42", len(Intents))
 	}
 	ids := map[string]bool{}
 	localCount := 0
@@ -92,8 +92,8 @@ func TestIntentsAndRoutesAgree(t *testing.T) {
 			t.Errorf("%s: RouteForIntent did not resolve %q", intent.ID, intent.RouteID)
 		}
 	}
-	if localCount != 6 {
-		t.Errorf("local-only intent count = %d, want 6", localCount)
+	if localCount != 3 {
+		t.Errorf("local-only intent count = %d, want 3", localCount)
 	}
 	for _, route := range Routes {
 		if route.Intent == "" {

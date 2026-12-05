@@ -58,6 +58,7 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "addWebhook", intent: "WEBHOOK_CREATE", invoke: (a) => a.addWebhook({ name: "w", url: "https://x", events: [] } as never) },
   { name: "toggleWebhook", intent: "WEBHOOK_TOGGLE", invoke: (a) => a.toggleWebhook("w1") },
   { name: "removeWebhook", intent: "WEBHOOK_DELETE", invoke: (a) => a.removeWebhook("w1") },
+  { name: "testWebhook", intent: "WEBHOOK_TEST", invoke: (a) => a.testWebhook("w1") },
   { name: "addApp", intent: "APP_CREATE", invoke: (a) => a.addApp({ name: "app", callback: "https://x" } as never) },
   { name: "toggleApp", intent: "APP_TOGGLE", invoke: (a) => a.toggleApp("a1") },
   { name: "removeApp", intent: "APP_DELETE", invoke: (a) => a.removeApp("a1") },

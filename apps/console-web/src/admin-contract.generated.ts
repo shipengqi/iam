@@ -88,6 +88,12 @@ export const ROUTES = {
   "listAuditLogs": { method: "GET", path: "/api/v1/audit-logs", scope: "tenant" },
   "exportAuditLogs": { method: "GET", path: "/api/v1/audit-logs/export", scope: "tenant" },
   "verifyAuditChain": { method: "GET", path: "/api/v1/audit-logs/verify", scope: "tenant" },
+  "createWebhook": { method: "POST", path: "/api/v1/webhooks", scope: "tenant" },
+  "listWebhooks": { method: "GET", path: "/api/v1/webhooks", scope: "tenant" },
+  "updateWebhook": { method: "PUT", path: "/api/v1/webhooks/{id}", scope: "tenant" },
+  "deleteWebhook": { method: "DELETE", path: "/api/v1/webhooks/{id}", scope: "tenant" },
+  "testWebhook": { method: "POST", path: "/api/v1/webhooks/{id}/test", scope: "tenant" },
+  "listWebhookDeliveries": { method: "GET", path: "/api/v1/webhooks/{id}/deliveries", scope: "tenant" },
 } as const;
 
 export const INTENTS = {
@@ -126,11 +132,12 @@ export const INTENTS = {
   "ABAC_DELETE": { routeID: "deleteABACPolicy", routeIDs: ["deleteABACPolicy"], localOnly: false, label: "删除 ABAC 策略", refresh: "server" },
   "BRANDING_SAVE": { routeID: "saveBrandingDraft", routeIDs: ["saveBrandingDraft"], localOnly: false, label: "保存品牌草稿", refresh: "server" },
   "BRANDING_PUBLISH": { routeID: "publishBranding", routeIDs: ["publishBranding"], localOnly: false, label: "发布品牌", refresh: "server" },
+  "WEBHOOK_CREATE": { routeID: "createWebhook", routeIDs: ["createWebhook"], localOnly: false, label: "添加 Webhook", refresh: "server" },
+  "WEBHOOK_TOGGLE": { routeID: "updateWebhook", routeIDs: ["updateWebhook"], localOnly: false, label: "更新 Webhook", refresh: "server" },
+  "WEBHOOK_DELETE": { routeID: "deleteWebhook", routeIDs: ["deleteWebhook"], localOnly: false, label: "删除 Webhook", refresh: "server" },
+  "WEBHOOK_TEST": { routeID: "testWebhook", routeIDs: ["testWebhook"], localOnly: false, label: "测试 Webhook", refresh: "server" },
   "ROLE_DATA_SCOPE": { routeID: null, routeIDs: [], localOnly: true, label: "更新数据范围", refresh: "none" },
   "IDP_TEST": { routeID: null, routeIDs: [], localOnly: true, label: "测试连接", refresh: "none" },
-  "WEBHOOK_CREATE": { routeID: null, routeIDs: [], localOnly: true, label: "添加 Webhook", refresh: "none" },
-  "WEBHOOK_TOGGLE": { routeID: null, routeIDs: [], localOnly: true, label: "更新 Webhook", refresh: "none" },
-  "WEBHOOK_DELETE": { routeID: null, routeIDs: [], localOnly: true, label: "删除 Webhook", refresh: "none" },
   "AUDIT_EXPORT": { routeID: null, routeIDs: [], localOnly: true, label: "导出审计", refresh: "none" },
 } as const;
 
