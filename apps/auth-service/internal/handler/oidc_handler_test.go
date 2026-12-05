@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -718,5 +718,25 @@ func TestDiscoveryAdvertisesEndSession(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil))
 	if !strings.Contains(w.Body.String(), "end_session_endpoint") {
 		t.Fatalf("discovery missing end_session_endpoint: %s", w.Body.String())
+	}
+}
+
+// TestDiscoveryDeclaresSupportedCapabilities discovery 声明必须与实现一致。
+func TestDiscoveryDeclaresSupportedCapabilities(t *testing.T) {
+	r, _, _ := newOIDCRouter()
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil))
+	body := w.Body.String()
+	for _, field := range []string{
+		"introspection_endpoint", "response_modes_supported", "prompt_values_supported",
+		"acr_values_supported", "claims_supported", "revocation_endpoint_auth_methods_supported",
+		"introspection_endpoint_auth_methods_supported", "claims_parameter_supported",
+	} {
+		if !strings.Contains(body, field) {
+			t.Fatalf("discovery missing %s: %s", field, body)
+		}
+	}
+	if !strings.Contains(body, "client_credentials") {
+		t.Fatalf("discovery must declare client_credentials: %s", body)
 	}
 }

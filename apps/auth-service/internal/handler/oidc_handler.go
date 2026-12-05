@@ -403,22 +403,32 @@ func (r *OIDCRouter) discovery(c *gin.Context) {
 		issuer = r.keys.IssuerForTenant(tenant)
 	}
 	protocolJSON(w, 200, map[string]any{
-		"issuer":                                issuer,
-		"authorization_endpoint":                issuer + "/oauth2/authorize",
-		"token_endpoint":                        issuer + "/oauth2/token",
-		"revocation_endpoint":                   r.issuer + "/oauth2/revoke",
-		"end_session_endpoint":                  r.issuer + "/oauth2/end_session",
-		"backchannel_logout_supported":          true,
-		"backchannel_logout_session_supported":  true,
-		"userinfo_endpoint":                     issuer + "/oauth2/userinfo",
-		"jwks_uri":                              issuer + "/oauth2/jwks",
-		"response_types_supported":              []string{"code"},
-		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"RS256"},
-		"code_challenge_methods_supported":      []string{"S256"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token", "client_credentials"},
-		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"},
-		"scopes_supported":                      []string{"openid", "profile", "email", "phone"},
+		"issuer":                                        issuer,
+		"authorization_endpoint":                        issuer + "/oauth2/authorize",
+		"token_endpoint":                                issuer + "/oauth2/token",
+		"revocation_endpoint":                           r.issuer + "/oauth2/revoke",
+		"end_session_endpoint":                          r.issuer + "/oauth2/end_session",
+		"backchannel_logout_supported":                  true,
+		"backchannel_logout_session_supported":          true,
+		"userinfo_endpoint":                             issuer + "/oauth2/userinfo",
+		"introspection_endpoint":                        issuer + "/api/v1/introspect",
+		"jwks_uri":                                      issuer + "/oauth2/jwks",
+		"response_types_supported":                      []string{"code"},
+		"response_modes_supported":                      []string{"query"},
+		"subject_types_supported":                       []string{"public"},
+		"id_token_signing_alg_values_supported":         []string{"RS256"},
+		"code_challenge_methods_supported":              []string{"S256"},
+		"grant_types_supported":                         []string{"authorization_code", "refresh_token", "client_credentials"},
+		"token_endpoint_auth_methods_supported":         []string{"none", "client_secret_basic"},
+		"revocation_endpoint_auth_methods_supported":    []string{"none", "client_secret_basic"},
+		"introspection_endpoint_auth_methods_supported": []string{"client_secret_basic"},
+		"scopes_supported":                              []string{"openid", "profile", "email", "phone"},
+		"claims_supported":                              []string{"sub", "tid", "iss", "aud", "exp", "iat", "auth_time", "acr", "amr", "email", "email_verified", "phone_number", "phone_number_verified", "actor_type"},
+		"claims_parameter_supported":                    false,
+		"request_parameter_supported":                   false,
+		"request_uri_parameter_supported":               false,
+		"prompt_values_supported":                       []string{"none", "login"},
+		"acr_values_supported":                          []string{"urn:iam:acr:mfa"},
 	})
 }
 
@@ -504,14 +514,20 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		redirectError(oidc.ProtocolError("unsupported_response_type", "only code is supported"))
 		return
 	}
-	for _, key := range []string{"request", "request_uri", "max_age", "acr_values", "claims", "login_hint", "id_token_hint"} {
+	// R-11：解析标准 step-up 参数；request/request_uri（JAR）与 claims 参数仍不支持。
+	for _, key := range []string{"request", "request_uri", "claims"} {
 		if q.Has(key) {
 			redirectError(oidc.ProtocolError("invalid_request", key+" is not supported"))
 			return
 		}
 	}
-	if (q.Get("response_mode") != "" && q.Get("response_mode") != "query") || (q.Get("prompt") != "" && q.Get("prompt") != "none") {
-		redirectError(oidc.ProtocolError("invalid_request", "unsupported response_mode or prompt"))
+	if q.Get("response_mode") != "" && q.Get("response_mode") != "query" {
+		redirectError(oidc.ProtocolError("invalid_request", "unsupported response_mode"))
+		return
+	}
+	stepUp, err := ParseStepUp(q)
+	if err != nil {
+		redirectError(oidc.ProtocolError("invalid_request", "unsupported prompt/max_age/acr_values"))
 		return
 	}
 	if err := authReq.Validate(); err != nil {
@@ -526,6 +542,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		domain.WithTenant(req.Context(), tenantID)))
 	var subject authn.Context
 	var sessionID string
+	freshAuth := false // 一次性授权事务（托管登录页刚认证）为真；复用 SSO 会话为假
 
 	// 优先尝试 SSO Session（由租户开关控制）。
 	policy, err := r.ssoConfig(ctx, tenantID)
@@ -564,6 +581,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 				return
 			}
 			subject = txnSubject
+			freshAuth = true
 		}
 	}
 
@@ -573,6 +591,17 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		// 会话（/api/v1/sso/login），本端点只接受 OIDC 标准参数 + 已登录会话。
 		// prompt=none 与默认模式统一按 login_required 回跳，不暴露账密兜底。
 		u, _ := oidc.CallbackURL(redirectURI, url.Values{"error": {"login_required"}, "state": {authReq.State}})
+		http.Redirect(w, req, u, http.StatusFound)
+		return
+	}
+
+	// R-11：OIDC 认证保证要求在当前事实上判定，不满足时回 login_required；
+	// prompt=none 语义不变（无有效会话直接回 login_required）。
+	if !stepUp.Satisfied(subject, freshAuth, time.Now().UTC()) {
+		u, _ := oidc.CallbackURL(redirectURI, url.Values{
+			"error": {"login_required"}, "error_description": {"authentication requirements not satisfied"},
+			"state": {authReq.State},
+		})
 		http.Redirect(w, req, u, http.StatusFound)
 		return
 	}

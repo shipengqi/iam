@@ -359,3 +359,12 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 - 本报告是 26 项缺陷的**唯一真相源**；实现完成后逐项在此标记关闭并注明提交，不删除条目。
 - 关闭条目时须写明验收证据（测试名 / 迁移脚本 / 端点响应样例），避免「文档说做了但代码没有」再次发生。
 - 与 `docs/TODO.md` 的关系：TODO 记录「待验收 / 候选能力」，本报告记录「已核准的缺陷修复」。两者不互相替代，TODO 中已列的重复项以本报告为准。
+
+## 6.4 B4 实施记录（2026-12-05）
+
+**R-12 discovery 与 R-11 step-up 已完成；R-14（DPoP / PAR / device code / token exchange）按 RFC 逐项独立排期，尚未实施。**
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| R-12 | `oidc_handler.go` discovery 补齐 `introspection_endpoint`、`response_modes_supported`、`revocation_endpoint_auth_methods_supported`、`introspection_endpoint_auth_methods_supported`、`claims_supported`、`claims_parameter_supported`、`request(_uri)_parameter_supported`、`prompt_values_supported`、`acr_values_supported`；grant 已含 client_credentials | `TestDiscoveryDeclaresSupportedCapabilities`、`TestDiscoveryAdvertisesEndSession` |
+| R-11 | `handler/oidc_stepup.go` 解析 `prompt` / `max_age` / `acr_values` / `login_hint` / `id_token_hint`；`prompt=login` 只接受一次性授权事务（复用 SSO 会话回 login_required），`max_age` 用会话 `auth_time`，`acr_values=urn:iam:acr:mfa` 要求 TOTP/WebAuthn；`acr` claim 由真实方法推导；JAR/claims 参数与 response_mode 变体仍显式拒绝 | `oidc_stepup_test.go` 全场景；auth-service 全量测试通过 |
