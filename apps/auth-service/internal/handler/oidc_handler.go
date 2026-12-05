@@ -52,7 +52,7 @@ type OIDCRouter struct {
 	clients        ClientReader
 	auth           *usecase.AuthUsecase
 	issuer         string
-	sessions       sso.Store                      // 会话存储：SSO 会话与静默认证的唯一来源
+	sessions       sso.Store // 会话存储：SSO 会话与静默认证的唯一来源
 	admission      tenantadmission.TenantAdmission
 	revocation     platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
 	subject        *SubjectResolver               // 认证域统一主体解析
@@ -92,8 +92,8 @@ type OIDCRouterDeps struct {
 	Backchannel    LogoutNotifier
 	Introspector   Introspector
 	IntrospectAuth IntrospectAuthenticator // introspect 调用方认证（RFC 7662）
-	Consents       *consent.Service       // OAuth 授权同意记录（R-06/R-10）
-	ConsentBase    string                 // 托管 consent 页根地址
+	Consents       *consent.Service        // OAuth 授权同意记录（R-06/R-10）
+	ConsentBase    string                  // 托管 consent 页根地址
 	States         identity.StateReader
 	Recovery       RecoveryService
 }
@@ -115,7 +115,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		admission: tenantadmission.MustAdmission(deps.Admission),
 		limiter:   deps.Limiter, auditor: deps.Auditor,
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
-		revocation: deps.Revocation,
+		revocation:     deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
 		consents: deps.Consents, consentBase: deps.ConsentBase,
@@ -416,7 +416,7 @@ func (r *OIDCRouter) discovery(c *gin.Context) {
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"code_challenge_methods_supported":      []string{"S256"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token", "client_credentials"},
 		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"},
 		"scopes_supported":                      []string{"openid", "profile", "email", "phone"},
 	})
@@ -715,8 +715,14 @@ func (r *OIDCRouter) token(c *gin.Context) {
 		}
 	}
 	grantType := form.Get("grant_type")
-	if grantType != "authorization_code" && grantType != "refresh_token" {
+	if grantType != "authorization_code" && grantType != "refresh_token" && grantType != "client_credentials" {
 		protocolFail(w, oidc.ProtocolError("unsupported_grant_type", "unsupported grant_type"))
+		return
+	}
+	// client_credentials 没有授权码/refresh token 可派生租户：租户来自 path/header，
+	// 且强制 client_secret_basic（与 R-13 introspect 调用方同一认证语义）。
+	if grantType == "client_credentials" {
+		r.clientCredentials(c, form)
 		return
 	}
 	clientID, method, secret := form.Get("client_id"), "none", ""
@@ -798,6 +804,59 @@ func (r *OIDCRouter) token(c *gin.Context) {
 	default:
 		err = response.NewAPIError(response.CodeValidation, "unsupported grant_type", nil)
 	}
+	if err != nil {
+		protocolFail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	protocolJSON(w, 200, tokens)
+}
+
+// clientCredentials 处理机器主体取 token：租户来自 path（已由 middleware 绑定），
+// 凭证强制 client_secret_basic。所有失败都不区分 client 不存在与 secret 错误。
+func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values) {
+	w, req := c.Writer, c.Request
+	if form.Has("client_secret") || form.Has("assertion") {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "only client_secret_basic is supported"))
+		return
+	}
+	id, secret, ok := req.BasicAuth()
+	if !ok {
+		protocolFail(w, &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401})
+		return
+	}
+	var err error
+	id, err = url.QueryUnescape(id)
+	if err != nil {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
+		return
+	}
+	secret, err = url.QueryUnescape(secret)
+	if err != nil {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
+		return
+	}
+	if form.Has("client_id") && form.Get("client_id") != id {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "conflicting client_id"))
+		return
+	}
+	tenant := c.Param("tenantID")
+	if tenant == "" {
+		tenant = r.surface.TenantID(req)
+	}
+	if tenant == "" {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "tenant is required for client_credentials"))
+		return
+	}
+	resource := form.Get("resource")
+	if resource == "" {
+		resource = oidc.UserinfoAudience
+	}
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+		domain.WithTenant(req.Context(), tenant)))
+	ctx = oidc.WithClientAuthentication(ctx, tenant, id, "client_secret_basic", secret)
+	tokens, err := r.flow.ClientCredentials(ctx, tenant, id, form.Get("scope"), resource)
 	if err != nil {
 		protocolFail(w, err)
 		return

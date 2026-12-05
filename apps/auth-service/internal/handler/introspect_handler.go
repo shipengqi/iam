@@ -77,6 +77,6 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 	response.OK(c.Writer, map[string]any{
 		"allowed": resp.GetAllowed(), "user_id": resp.GetUserId(),
 		"tenant_id": resp.GetTenantId(), "roles": resp.GetRoles(),
-		"policy_version": resp.GetPolicyVersion(),
+		"policy_version": resp.GetPolicyVersion(), "actor_type": resp.GetActorType(),
 	})
 }

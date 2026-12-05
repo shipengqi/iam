@@ -227,6 +227,7 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 	return &authpb.ValidateTokenResponse{
 		Valid: true, UserId: resolved.Claims.Subject, TenantId: resolved.TenantID,
 		Roles: roles, PolicyVersion: resolved.Admission.PolicyVersion(),
+		ActorType: identity.ActorTypeFor(resolved.Claims),
 	}, nil
 }
 
@@ -390,6 +391,7 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 				TenantId: targetTenant, IdentityTenantId: tenantID,
 				PlatformAuthority: authority.Allowed, PlatformSuperadmin: authority.Superadmin,
 				PolicyVersion: resolved.Admission.PolicyVersion(),
+				ActorType:     identity.ActorTypeFor(resolved.Claims),
 			}, nil
 		}
 	}
@@ -402,6 +404,7 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		!admincontract.TenantScopedPath(req.GetResource()) {
 		return &authpb.AuthorizeResponse{
 			UserId: resolved.Claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID,
+			ActorType: identity.ActorTypeFor(resolved.Claims),
 		}, nil
 	}
 
@@ -422,5 +425,6 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 		Allowed: decision.Allowed, UserId: resolved.Claims.Subject,
 		TenantId: tenantID, IdentityTenantId: tenantID,
 		PolicyVersion: decision.Version, Roles: decision.Roles,
+		ActorType: identity.ActorTypeFor(resolved.Claims),
 	}, nil
 }

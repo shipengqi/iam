@@ -29,14 +29,14 @@ type Tenant struct {
 
 // Org 组织节点，Path 为物化路径（如 /rootID/childID），用于子树查询与权限继承。
 type Org struct {
-	ID        string         `json:"id" gorm:"primaryKey;size:36"`
-	TenantID  string         `json:"tenant_id" gorm:"size:36;index:idx_orgs_tenant"`
-	ParentID  string         `json:"parent_id" gorm:"size:36;index"`
-	Path      string         `json:"path" gorm:"size:512;index:idx_orgs_tenant_path,priority:2"`
-	Name      string         `json:"name" gorm:"size:255"`
-	Code      string         `json:"code" gorm:"size:64;uniqueIndex:idx_orgs_tenant_code,priority:2"`
-	SortOrder int            `json:"sort_order"`
-	Status    string         `json:"status" gorm:"size:20;default:active"`
+	ID        string `json:"id" gorm:"primaryKey;size:36"`
+	TenantID  string `json:"tenant_id" gorm:"size:36;index:idx_orgs_tenant"`
+	ParentID  string `json:"parent_id" gorm:"size:36;index"`
+	Path      string `json:"path" gorm:"size:512;index:idx_orgs_tenant_path,priority:2"`
+	Name      string `json:"name" gorm:"size:255"`
+	Code      string `json:"code" gorm:"size:64;uniqueIndex:idx_orgs_tenant_code,priority:2"`
+	SortOrder int    `json:"sort_order"`
+	Status    string `json:"status" gorm:"size:20;default:active"`
 	// MFAPolicy 是组织级 MFA 加强要求的 JSON 列；精确组织生效，不继承父组织。
 	MFAPolicy string         `json:"mfa_policy,omitempty" gorm:"type:jsonb"`
 	CreatedAt time.Time      `json:"created_at"`
@@ -143,8 +143,11 @@ type RoleBinding struct {
 
 // App 已注册的应用（OIDC Client）。
 type App struct {
-	ClientType                       string    `json:"client_type" gorm:"size:20;not null;default:public"`
-	TokenEndpointAuthMethod          string    `json:"token_endpoint_auth_method" gorm:"size:32;not null;default:none"`
+	ClientType              string `json:"client_type" gorm:"size:20;not null;default:public"`
+	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method" gorm:"size:32;not null;default:none"`
+	// ServiceAccountID 是 client_credentials app 的机器 subject（svc_ 前缀）。
+	// 非机器 app 为空；与 user 身份分离，不进入 users/SCIM。
+	ServiceAccountID                 string    `json:"service_account_id,omitempty" gorm:"size:36"`
 	Scopes                           string    `json:"scopes" gorm:"type:jsonb;not null;default:'[\"openid\",\"profile\"]'"`
 	ResourceAudiences                string    `json:"resource_audiences" gorm:"type:jsonb;not null;default:'[\"iam-userinfo\"]'"`
 	PostLogoutRedirectURIs           string    `json:"post_logout_redirect_uris" gorm:"type:jsonb;not null;default:'[]'"`

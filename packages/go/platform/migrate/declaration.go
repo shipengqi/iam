@@ -151,6 +151,7 @@ func Declared() Declaration {
 			{Version: 26, Name: "000026_tenant_jwks"},
 			{Version: 27, Name: "000027_oauth_grants"},
 			{Version: 28, Name: "000028_group_role_bindings"},
+			{Version: 29, Name: "000029_service_accounts"},
 		},
 		Numbering: []NumberingAlias{
 			{

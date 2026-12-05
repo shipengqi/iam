@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/packages/go/domain/oidcpolicy"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 )
@@ -18,8 +19,10 @@ type Client struct {
 	TenantID, ClientID, Name, RedirectURI                                       string
 	RedirectURIs, GrantTypes, Scopes, ResourceAudiences, PostLogoutRedirectURIs []string
 	ClientType, TokenEndpointAuthMethod, SecretHash, Status                     string
-	BackChannelLogoutURI                                                        string
-	BackChannelLogoutSessionRequired                                            bool
+	// ServiceAccountID 非空的 client 是机器主体，sub 用它而非用户 ID。
+	ServiceAccountID                 string
+	BackChannelLogoutURI             string
+	BackChannelLogoutSessionRequired bool
 }
 type ClientReader interface {
 	GetByClientID(context.Context, string, string) (*Client, error)
@@ -131,6 +134,7 @@ type clientAuthentication struct{ TenantID, ClientID, Method, Secret string }
 func WithClientAuthentication(ctx context.Context, tenant, client, method, secret string) context.Context {
 	return context.WithValue(ctx, authenticatedClientKey{}, clientAuthentication{tenant, client, method, secret})
 }
+
 type authorizationKey struct{}
 
 func withAuthorization(ctx context.Context, req AuthRequest) context.Context {
@@ -165,6 +169,43 @@ func WithRefreshRequest(ctx context.Context, requestID, fingerprint string) cont
 func refreshRequestFromContext(ctx context.Context) (string, string) {
 	v, _ := ctx.Value(refreshRequestKey{}).(struct{ ID, Fingerprint string })
 	return v.ID, v.Fingerprint
+}
+
+// ClientCredentials 为 confidential service account 签发机器 access token。
+// 机器主体不查用户状态、不签 refresh/ID token；租户来自经授权的 HTTP 入口，
+// 由调用方在 ctx 中绑定，Flow 自身再准入一次，绝不信任表单声明。
+func (f *Flow) ClientCredentials(ctx context.Context, tenantID, clientID, scope, resource string) (*TokenResponse, error) {
+	client, err := f.client(ctx, tenantID, clientID, "client_credentials", scope, resource, true)
+	if err != nil {
+		return nil, err
+	}
+	if client.ServiceAccountID == "" {
+		return nil, ProtocolError("unauthorized_client", "client is not a service account")
+	}
+	adm, err := f.admitForClaims(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	subject := client.ServiceAccountID
+	if err := f.checkContext(ctx, credentialgate.OperationIssue, credentialgate.Facts{
+		TenantID: tenantID, UserID: subject, ClientID: clientID,
+		Scope: scope, Audience: resource, Grant: "client_credentials",
+		ActorType: credentialgate.ActorService,
+	}); err != nil {
+		return nil, err
+	}
+	access, err := f.keys.SignWithContext(ctx, TokenClaims{
+		Subject: subject, ActorType: credentialgate.ActorService,
+		Audience: resource, Audiences: []string{resource}, ClientID: clientID,
+		Scope: scope, Purpose: "access", TenantID: tenantID,
+		PolicyVersion: adm.PolicyVersion(),
+	}, f.accessTTL)
+	if err != nil {
+		return nil, err
+	}
+	return &TokenResponse{
+		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(f.accessTTL.Seconds()), Scope: scope,
+	}, nil
 }
 
 func (f *Flow) TokenTenant(ctx context.Context, grant, credential string) (string, error) {

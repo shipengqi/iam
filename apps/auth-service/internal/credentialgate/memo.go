@@ -46,8 +46,8 @@ func (m *memoized) Check(ctx context.Context, op Operation, facts Facts) error {
 	if memo == nil {
 		return m.inner.Check(ctx, op, facts)
 	}
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d",
-		op, facts.TenantID, facts.UserID, facts.ClientID, facts.SessionID,
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d",
+		op, facts.ActorType, facts.TenantID, facts.UserID, facts.ClientID, facts.SessionID,
 		facts.FamilyID, facts.JTI, facts.Scope, facts.Audience, facts.Grant,
 		facts.CredentialVersion, facts.IssuedAt)
 	memo.mu.Lock()

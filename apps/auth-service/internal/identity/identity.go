@@ -43,6 +43,15 @@ type StateReader interface {
 //
 // TenantID 是已绑定、已准入的身份所属域；TargetTenant 是请求声明的目标租户。
 // 两者不同是合法事实（平台跨租户管理），由调用方按自身协议决定是否拒绝。
+// ActorTypeFor 是 actor 类型的唯一判定口径：显式 claim 优先，
+// 否则按 svc_ subject 前缀推断（兼容旧 token 未带 actor_type 的情况）。
+func ActorTypeFor(claims oidc.TokenClaims) string {
+	if claims.ActorType == "service" || strings.HasPrefix(claims.Subject, "svc_") {
+		return "service"
+	}
+	return "user"
+}
+
 type Resolved struct {
 	Claims   oidc.TokenClaims
 	TenantID string
@@ -134,7 +143,9 @@ func (r *Resolver) Resolve(ctx context.Context, token, requestedTenant string) (
 	}
 	partial.Admission = adm
 
-	if r.states != nil {
+	// 机器主体不在 users 表，跳过用户 active 查询；其余认证事实（验签、租户绑定、
+	// 准入、撤销/门禁）不因此放宽。
+	if r.states != nil && ActorTypeFor(claims) != "service" {
 		active, err := r.states.UserActive(bound, tenantID, claims.Subject)
 		if err != nil {
 			return partial, ReasonStateUnavailable, err

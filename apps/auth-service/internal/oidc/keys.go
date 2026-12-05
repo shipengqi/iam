@@ -344,6 +344,7 @@ type TokenClaims struct {
 	Scope             string
 	Issuer            string            `json:"iss"`
 	Subject           string            `json:"sub"`
+	ActorType         string            `json:"actor_type,omitempty"`
 	Audience          string            `json:"aud"`
 	Expires           int64             `json:"exp"`
 	IssuedAt          int64             `json:"iat"`
@@ -371,11 +372,16 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	grant := "authorization_code"
+	actorType := claims.ActorType
+	if actorType == credentialgate.ActorService {
+		grant = "client_credentials"
+	}
 	if err := m.gate.Check(ctx, credentialgate.OperationIssue, credentialgate.Facts{
 		TenantID: claims.TenantID, UserID: claims.Subject, ClientID: claims.ClientID,
 		SessionID: claims.SessionID, FamilyID: claims.FamilyID, JTI: claims.JTI,
-		Scope: claims.Scope, Audience: claims.Audience, Grant: "authorization_code",
-		CredentialVersion: claims.CredentialVersion, IssuedAt: claims.IssuedAt,
+		Scope: claims.Scope, Audience: claims.Audience, Grant: grant,
+		ActorType: actorType, CredentialVersion: claims.CredentialVersion, IssuedAt: claims.IssuedAt,
 	}); err != nil {
 		if errors.Is(err, credentialgate.ErrDenied) {
 			return "", credentialgate.ErrDenied
@@ -429,6 +435,9 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 		claims.Purpose = "access"
 	}
 	values["token_use"] = claims.Purpose
+	if claims.ActorType != "" {
+		values["actor_type"] = claims.ActorType
+	}
 	if claims.TenantID != "" {
 		values["tid"] = claims.TenantID
 	}

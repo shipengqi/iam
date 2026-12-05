@@ -131,6 +131,7 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 			UserID        string   `json:"user_id"`
 			TenantID      string   `json:"tenant_id"`
 			Roles         []string `json:"roles"`
+			ActorType     string   `json:"actor_type"`
 			PolicyVersion int64    `json:"policy_version"`
 		} `json:"data"`
 		Error *struct {
@@ -165,7 +166,7 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 	}
 	return Decision{
 		Allowed: wire.Data.Allowed, UserID: wire.Data.UserID, TenantID: wire.Data.TenantID,
-		Roles: wire.Data.Roles, PolicyVersion: wire.Data.PolicyVersion,
+		Roles: wire.Data.Roles, ActorType: wire.Data.ActorType, PolicyVersion: wire.Data.PolicyVersion,
 	}, nil
 }
 

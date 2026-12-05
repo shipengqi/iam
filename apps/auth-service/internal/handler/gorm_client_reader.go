@@ -33,6 +33,7 @@ func (r *GormClientReader) GetByClientID(ctx context.Context, tenantID, clientID
 	}
 	c := &Client{TenantID: tenantID, ClientID: app.ClientID, Name: app.Name, Status: app.Status,
 		ClientType: app.ClientType, TokenEndpointAuthMethod: app.TokenEndpointAuthMethod, SecretHash: app.SecretHash,
+		ServiceAccountID:     app.ServiceAccountID,
 		BackChannelLogoutURI: app.BackChannelLogoutURI, BackChannelLogoutSessionRequired: app.BackChannelLogoutSessionRequired}
 	for _, field := range []struct {
 		raw string

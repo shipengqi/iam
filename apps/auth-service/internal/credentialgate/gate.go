@@ -47,7 +47,15 @@ type Facts struct {
 	Grant             string
 	CredentialVersion int64
 	IssuedAt          int64
+	// ActorType 为空或 "user" 走用户凭据代际检查；"service" 是机器主体，
+	// 无用户代际与同意记录，但仍走 client 策略、租户准入与撤销检查。
+	ActorType string
 }
+
+const (
+	ActorUser    = "user"
+	ActorService = "service"
+)
 
 // Claims is the revocation-reader view of Facts. It deliberately contains only
 // explicit revocation scopes; generation is solely the checker's concern.
@@ -168,7 +176,8 @@ func (g *Guard) Check(ctx context.Context, op Operation, facts Facts) error {
 	if g.requireRevocations && g.revocations == nil {
 		return ErrStateUnavailable
 	}
-	if g.checker != nil {
+	// 机器主体没有用户凭据代际，跳过 checker；client 策略与撤销检查仍在下方执行。
+	if g.checker != nil && facts.ActorType != ActorService {
 		if err := g.checker.Check(ctx, facts.TenantID, facts.UserID, facts.CredentialVersion); err != nil {
 			switch {
 			case errors.Is(err, credentialstate.ErrInvalid),
@@ -202,7 +211,7 @@ func (g *Guard) Check(ctx context.Context, op Operation, facts Facts) error {
 			return ErrDenied
 		}
 	}
-	if g.grants != nil && op != OperationIssue && facts.ClientID != "" && facts.UserID != "" {
+	if g.grants != nil && op != OperationIssue && facts.ClientID != "" && facts.UserID != "" && facts.ActorType != ActorService {
 		required, satisfied, err := g.grants.Check(ctx, facts.TenantID, facts.UserID, facts.ClientID, facts.Scope)
 		if err != nil {
 			return ErrStateUnavailable

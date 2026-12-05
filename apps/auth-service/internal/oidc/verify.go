@@ -88,6 +88,7 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	}
 	_ = tok.Get("iss", &claims.Issuer)
 	claims.Subject, _ = tok.Subject()
+	_ = tok.Get("actor_type", &claims.ActorType)
 	if aud, _ := tok.Audience(); len(aud) > 0 {
 		claims.Audience = aud[0]
 	}

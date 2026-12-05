@@ -58,6 +58,7 @@ type Decision struct {
 	PlatformAuthority  bool
 	PlatformSuperadmin bool
 	Roles              []string
+	ActorType          string // user / service；机器主体的 UserID 是 svc_ subject
 	PolicyVersion      int64
 	ErrorCode          string // 非空表示认证/系统失败；策略拒绝时为空
 }
@@ -153,7 +154,7 @@ func (a *Authorizer) Authorize(ctx context.Context, token, resource, action stri
 	return Decision{
 		Allowed: resp.GetAllowed(), UserID: resp.GetUserId(), TenantID: resp.GetTenantId(),
 		IdentityTenantID: resp.GetIdentityTenantId(), PlatformAuthority: resp.GetPlatformAuthority(), PlatformSuperadmin: resp.GetPlatformSuperadmin(),
-		Roles: resp.GetRoles(), PolicyVersion: resp.GetPolicyVersion(), ErrorCode: resp.GetErrorCode(),
+		Roles: resp.GetRoles(), ActorType: resp.GetActorType(), PolicyVersion: resp.GetPolicyVersion(), ErrorCode: resp.GetErrorCode(),
 	}, nil
 }
 
@@ -176,7 +177,7 @@ func (a *Authorizer) ValidateToken(ctx context.Context, token string) (Decision,
 	}
 	return Decision{
 		Allowed: resp.GetValid(), UserID: resp.GetUserId(), TenantID: resp.GetTenantId(),
-		Roles: resp.GetRoles(), PolicyVersion: resp.GetPolicyVersion(), ErrorCode: resp.GetErrorCode(),
+		Roles: resp.GetRoles(), ActorType: resp.GetActorType(), PolicyVersion: resp.GetPolicyVersion(), ErrorCode: resp.GetErrorCode(),
 	}, nil
 }
 

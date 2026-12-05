@@ -68,6 +68,26 @@ func (r *GormAppRepository) GetByClientID(ctx context.Context, clientID string) 
 	return &app, nil
 }
 
+// GetByServiceAccountID 按机器 subject 查询同租户 app，供 RBAC 绑定校验使用。
+// 空 subject 直接返回 not found，避免退化成列表查询。
+func (r *GormAppRepository) GetByServiceAccountID(ctx context.Context, subject string) (*domain.App, error) {
+	if subject == "" {
+		return nil, ErrNotFound
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var app domain.App
+	if err := s.First(&app, "service_account_id = ?", subject).Error; err != nil {
+		if isNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &app, nil
+}
+
 func (r *GormAppRepository) List(ctx context.Context) ([]domain.App, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
@@ -91,6 +111,7 @@ func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
 		}
 		res := s.Model(&domain.App{}).Where("id = ?", app.ID).Updates(map[string]any{
 			"name":                                 app.Name,
+			"service_account_id":                   app.ServiceAccountID,
 			"client_type":                          app.ClientType,
 			"token_endpoint_auth_method":           app.TokenEndpointAuthMethod,
 			"secret_hash":                          app.SecretHash,

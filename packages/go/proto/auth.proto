@@ -39,6 +39,8 @@ message ValidateTokenResponse {
   int64 policy_version = 5;
   // TOKEN_EXPIRED / TOKEN_REVOKED / USER_DISABLED / TENANT_MISMATCH ...
   string error_code = 6;
+  // user / service；缺省按 user 处理，旧 token 语义不变。
+  string actor_type = 7;
 }
 
 message GetSessionRequest {
@@ -135,4 +137,6 @@ message AuthorizeResponse {
   string identity_tenant_id = 7;
   bool platform_authority = 8;
   bool platform_superadmin = 9;
+  // user / service；机器主体的 sub 是 svc_ subject。
+  string actor_type = 10;
 }

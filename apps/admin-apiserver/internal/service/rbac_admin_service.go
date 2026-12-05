@@ -12,10 +12,17 @@ import (
 
 // RBACAdminService 提供角色/权限/绑定写操作的校验与编排：
 // 仓储 Unit of Work 同事务提交数据、policy_version 与 outbox。
+// ServiceAccountLookup 是绑定校验对机器主体的最小依赖：按 svc_ subject 找同租户的
+// client_credentials app。由 AppRepository adapter 实现，避免 RBAC 服务依赖 app 服务。
+type ServiceAccountLookup interface {
+	GetByServiceAccountID(ctx context.Context, subject string) (*domain.App, error)
+}
+
 type RBACAdminService struct {
 	repo    repository.RBACRepository
 	users   repository.UserRepository // 用于校验绑定引用实体属于当前租户
 	orgs    repository.OrgRepository
+	apps    ServiceAccountLookup
 	scopes  ScopeResolver     // D2: authoritative data scope for management actions
 	catalog DelegationCatalog // D2: paired role/scope delegation catalog
 }
@@ -26,6 +33,12 @@ func NewRBACAdminService(repo repository.RBACRepository, users repository.UserRe
 		panic("service: RBAC entity lookup is required")
 	}
 	return &RBACAdminService{repo: repo, users: users, orgs: orgs}
+}
+
+// WithServiceAccounts 注入机器主体查询 seam；未注入时 svc_ subject 绑定被拒绝（fail-closed）。
+func (s *RBACAdminService) WithServiceAccounts(apps ServiceAccountLookup) *RBACAdminService {
+	s.apps = apps
+	return s
 }
 
 // The read half of this module owns what an admin may observe. Today the repo
@@ -217,12 +230,32 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 // validateBindingRefs 校验绑定引用的实体存在且属于当前租户。
 // 查询仓储在构造期注入；显式比较 TenantID 是为了防御不按 ctx 过滤的内存替身。
 func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID string, in BindingInput) error {
-	u, err := s.users.GetByID(ctx, in.UserID)
-	if err != nil {
-		return err
-	}
-	if u.TenantID != tenantID {
-		return repository.ErrTenantMismatch
+	if strings.HasPrefix(in.UserID, "svc_") {
+		if in.OrgID != "" || in.Inherit {
+			return errValidation("service account bindings must be tenant-scoped")
+		}
+		if s.apps == nil {
+			return errValidation("service account lookup is not configured")
+		}
+		app, err := s.apps.GetByServiceAccountID(ctx, in.UserID)
+		if err != nil {
+			return err
+		}
+		grants, err := unmarshalList(app.GrantTypes)
+		if err != nil {
+			return err
+		}
+		if app.TenantID != tenantID || !IsServiceAccount(grants) {
+			return repository.ErrNotFound
+		}
+	} else {
+		u, err := s.users.GetByID(ctx, in.UserID)
+		if err != nil {
+			return err
+		}
+		if u.TenantID != tenantID {
+			return repository.ErrTenantMismatch
+		}
 	}
 	if strings.TrimSpace(in.OrgID) != "" {
 		o, err := s.orgs.GetByID(ctx, in.OrgID)

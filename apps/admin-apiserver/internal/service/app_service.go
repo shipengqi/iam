@@ -75,8 +75,21 @@ var (
 	// 应用注册权限只能登记业务资源；管理 API audience 由租户/平台权限另行维护。
 	allowedResources = map[string]bool{"iam-userinfo": true}
 	allowedScopes    = map[string]bool{"openid": true, "profile": true, "email": true, "phone": true}
-	allowedGrants    = map[string]bool{"authorization_code": true, "refresh_token": true}
+	allowedGrants    = map[string]bool{"authorization_code": true, "refresh_token": true, "client_credentials": true}
 )
+
+// IsServiceAccount 判断策略是否登记了 client_credentials grant。
+func IsServiceAccount(grantTypes []string) bool {
+	return containsString(grantTypes, "client_credentials")
+}
+
+// serviceAccountSubject 为机器 app 生成不与用户 ID 重叠的 svc_ subject。
+func serviceAccountSubject(isService bool) string {
+	if !isService {
+		return ""
+	}
+	return newID("svc")
+}
 
 func invalidApp(message string) error {
 	return response.NewAPIError(response.CodeValidation, message, nil)
@@ -139,8 +152,9 @@ func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
 		return out, invalidApp("client_type and token_endpoint_auth_method do not match")
 	}
 
+	serviceAccount := IsServiceAccount(in.GrantTypes)
 	out.RedirectURIs = append([]string(nil), in.RedirectURIs...)
-	if len(out.RedirectURIs) == 0 {
+	if !serviceAccount && len(out.RedirectURIs) == 0 {
 		return out, invalidApp("at least one redirect_uri is required")
 	}
 	if err := checkRedirects(oidcpolicy.Redirect, "redirect_uri", out.RedirectURIs); err != nil {
@@ -160,18 +174,34 @@ func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
 	if len(out.GrantTypes) == 0 {
 		out.GrantTypes = []string{"authorization_code", "refresh_token"}
 	}
-	if !containsString(out.GrantTypes, "authorization_code") {
-		return out, invalidApp("authorization_code grant is required")
-	}
 	if err := checkList("grant_type", out.GrantTypes, allowedGrants); err != nil {
 		return out, err
+	}
+	// client_credentials 与授权码族互斥：机器没有用户会话，不能混签 refresh token。
+	if IsServiceAccount(out.GrantTypes) {
+		if out.ClientType != "confidential" || out.TokenEndpointAuthMethod != "client_secret_basic" {
+			return out, invalidApp("client_credentials requires a confidential client with client_secret_basic")
+		}
+		if len(out.GrantTypes) != 1 {
+			return out, invalidApp("client_credentials cannot be combined with other grants")
+		}
+	} else if !containsString(out.GrantTypes, "authorization_code") {
+		return out, invalidApp("authorization_code grant is required")
 	}
 
 	out.Scopes = append([]string(nil), in.Scopes...)
 	if len(out.Scopes) == 0 {
 		out.Scopes = []string{"openid", "profile"}
 	}
-	if err := checkList("scope", out.Scopes, allowedScopes); err != nil {
+	if serviceAccount {
+		// 机器 scope 是资源端权限标识（如 billing.read），不是 OIDC 登录 scope；
+		// 仍禁止 admin 保留词，避免通过 app 注册获得管理面权限。
+		for _, scope := range out.Scopes {
+			if strings.Contains(strings.ToLower(scope), "admin") {
+				return out, invalidApp("management scope requires separate authorization: " + scope)
+			}
+		}
+	} else if err := checkList("scope", out.Scopes, allowedScopes); err != nil {
 		return out, err
 	}
 
@@ -229,6 +259,7 @@ func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *do
 	app := &domain.App{
 		ID:                               newID("app"),
 		TenantID:                         tenantID,
+		ServiceAccountID:                 serviceAccountSubject(IsServiceAccount(policy.GrantTypes)),
 		ClientID:                         policy.ClientID,
 		Name:                             policy.Name,
 		ClientType:                       policy.ClientType,
@@ -337,6 +368,8 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 	}
 	app.Name, app.ClientType, app.TokenEndpointAuthMethod = policy.Name, policy.ClientType, policy.TokenEndpointAuthMethod
 	app.Status, app.SecretHash, app.UpdatedAt = policy.Status, policy.SecretHash, time.Now().UTC()
+	// 机器身份随 grant 切换生成或清空；旧 svc_ subject 立即失效（绑定仍需管理员撤销）。
+	app.ServiceAccountID = serviceAccountSubject(IsServiceAccount(policy.GrantTypes))
 	app.BackChannelLogoutURI = policy.BackChannelLogoutURI
 	app.BackChannelLogoutSessionRequired = policy.BackChannelLogoutSessionRequired
 	if app.RedirectURIs, err = marshalList(policy.RedirectURIs); err != nil {

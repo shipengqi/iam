@@ -106,7 +106,9 @@ func Build(infra Infra) (*App, error) {
 	groupGrantSvc := service.NewGroupGrantService(
 		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store))
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store))
-	appSvc := service.NewAppService(repository.NewGormAppRepository(store))
+	appRepo := repository.NewGormAppRepository(store)
+	rbacSvc.WithServiceAccounts(appRepo)
+	appSvc := service.NewAppService(appRepo)
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
 	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
