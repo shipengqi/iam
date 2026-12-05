@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { INTENTS } from "./admin-contract.generated.ts";
+import { INTENTS, ROUTES } from "./admin-contract.generated.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
 import type { AdminHttpApi } from "./http-write-port.ts";
 import type { LiveWriteSpec, WriteSpec } from "./write-ports.ts";
@@ -67,7 +67,7 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
 
   await port.perform(ws("USER_PASSWORD_RESET", { id: "u1", newPassword: "NewPassw0rd!" }));
   await port.perform(ws("ROLE_CREATE", { name: "审计员", scope: "租户级" }));
-  await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "r1", permissions: ["users:read", "users:write"] }));
+  await port.perform(ws("ROLE_PERMISSIONS_SET", { id: "r1", current: [], permissions: ["users:write", "users:read"] }));
   await port.perform(ws("ROLE_BINDING_ADD", {
     roleId: "r1",
     binding: { userId: "u1", userName: "张三", org: { id: "o1", name: "研发中心" }, inherit: true },
@@ -116,27 +116,55 @@ test("POLICY_SAVE 用完整配置调用租户自助配置端点", async () => {
   assert.deepEqual(calls[0].args, [config]);
 });
 
-test("ROLE_PERMISSIONS_SAVE 把 UI 权限 code 解析成后端 permission_id", async () => {
+test("ROLE_PERMISSIONS_SET 先授予后撤销、稳定排序并把 code 解析成 permission_id", async () => {
   const calls: Call[] = [];
-  const port = createHttpWritePort(fakeApi(calls), (code) => ({ "users:read": "perm-uuid-1", "users:write": "perm-uuid-2" })[code]);
-  await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "role-uuid", permissions: ["users:read", "users:write"] }));
-  // 未命中映射的 code 原样透传，避免 空数据把值吞掉。
-  await port.perform(ws("ROLE_PERMISSIONS_SAVE", { id: "role-uuid", permissions: ["unknown:code"] }));
-  assert.deepEqual(calls.map((c) => c.args), [
-    ["role-uuid", "perm-uuid-1"],
-    ["role-uuid", "perm-uuid-2"],
-    ["role-uuid", "unknown:code"],
+  const port = createHttpWritePort(fakeApi(calls), (code) => ({
+    "users:read": "perm-uuid-1", "users:write": "perm-uuid-2", "audit:read": "perm-uuid-3",
+  })[code]);
+  const result = await port.perform(ws("ROLE_PERMISSIONS_SET", {
+    id: "role-uuid",
+    current: ["users:read", "audit:read"],
+    permissions: ["users:write", "users:read"],
+  }));
+  assert.deepEqual(result, ["users:write", "users:read"]);
+  assert.deepEqual(calls, [
+    { method: "grantPermission", args: ["role-uuid", "perm-uuid-2"] },
+    { method: "revokePermission", args: ["role-uuid", "perm-uuid-3"] },
   ]);
 });
 
-test("ROLE_PERMISSIONS_REVOKE 把 UI 权限 code 解析成后端 permission_id", async () => {
+test("ROLE_PERMISSIONS_SET 部分失败返回显式结果，不继续执行后续提交", async () => {
   const calls: Call[] = [];
-  const port = createHttpWritePort(fakeApi(calls), (code) => ({ "users:read": "perm-uuid-1" })[code]);
-  await port.perform(ws("ROLE_PERMISSIONS_REVOKE", { id: "role-uuid", permissions: ["users:read", "unknown:code"] }));
-  assert.deepEqual(calls.map((c) => c.args), [
-    ["role-uuid", "perm-uuid-1"],
-    ["role-uuid", "unknown:code"],
-  ]);
+  const api = fakeApi(calls);
+  api.grantPermission = async (roleID: string, permissionID: string) => {
+    calls.push({ method: "grantPermission", args: [roleID, permissionID] });
+    if (permissionID === "perm-b") throw new Error("boom");
+    return { ok: true };
+  };
+  const port = createHttpWritePort(api, (code) => ({ "perm-a": "perm-a", "perm-b": "perm-b", "perm-c": "perm-c" })[code]);
+  const result = await port.perform(ws("ROLE_PERMISSIONS_SET", {
+    id: "r1", current: ["perm-c"], permissions: ["perm-a", "perm-b"],
+  }));
+  assert.ok(result && typeof result === "object" && "partial" in result);
+  const partial = result as unknown as { applied: string[]; pending: string[]; failed: { operation: string; code: string } };
+  assert.deepEqual(partial.applied, ["grant:perm-a"]);
+  assert.deepEqual(partial.pending, ["grant:perm-b", "revoke:perm-c"]);
+  assert.equal(partial.failed.operation, "grant");
+  assert.deepEqual(calls.map((c) => c.method), ["grantPermission", "grantPermission"]);
+});
+
+test("生成的 routeID / routeIDs 与 HTTP adapter 的路由绑定逐项一致", () => {
+  for (const [intent, decl] of Object.entries(INTENTS)) {
+    if (decl.routeIDs.length) assert.equal(decl.routeIDs[0], decl.routeID, intent);
+    if (decl.localOnly) {
+      assert.equal(decl.routeID, null, intent);
+      assert.deepEqual(decl.routeIDs, [], intent);
+    } else {
+      assert.ok(decl.routeID, intent);
+      for (const routeID of decl.routeIDs) assert.ok(routeID in ROUTES, `${intent}: ${routeID}`);
+    }
+  }
+  assert.deepEqual(INTENTS.ROLE_PERMISSIONS_SET.routeIDs, ["grantPermission", "revokePermission"]);
 });
 
 test("生成契约在类型层把 localOnly 意图排除在 HTTP 端口之外", () => {

@@ -1,10 +1,12 @@
 // HTTP 写 adapter：live 模式唯一调用 admin API 的地方。
-// 领域规则（组织级联、成员数、路径、last_login 等）全部由服务端负责，
-// 客户端只负责把 spec 的参数映射成请求。
+// 领域规则（组织级联、成员数、路径、差集与部分失败）由 module 拥有，
+// 本 adapter 只把生成的 intent → routeID 绑定翻译成请求参数。
 
+import { INTENTS } from "./admin-contract.generated.ts";
 import type { api } from "./api.ts";
-import type { HttpWritePort, WriteSpec } from "./write-ports.ts";
 import { accountStatusToWire, clientStatusToWire } from "./status.ts";
+import { setRolePermissions } from "./role-permissions.ts";
+import type { HttpWritePort, LiveIntent, WriteIntent, WriteParams, WriteSpec } from "./write-ports.ts";
 
 /**
  * 只取 live 意图真正用到的原语；每个签名来自唯一的 api 模块，
@@ -12,7 +14,8 @@ import { accountStatusToWire, clientStatusToWire } from "./status.ts";
  */
 type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
-  | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"   | "createRole" | "grantPermission" | "revokePermission"
+  | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"
+  | "createRole" | "grantPermission" | "revokePermission"
   | "createBinding" | "deleteBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
@@ -20,11 +23,126 @@ type AdminApiMethods = Pick<typeof api,
   | "createABACPolicy" | "saveABACPolicy" | "deleteABACPolicy"
 >;
 
-// 参数形状必须跟 api.ts 一致；返回值对 adapter 保持未知，
-// 测试替身无需伪造后端完整响应结构。
 export type AdminHttpApi = {
   [K in keyof AdminApiMethods]: (...args: Parameters<AdminApiMethods[K]>) => Promise<unknown>;
 };
+
+/** 类型层穷举：每个 live intent 声明的每个 routeID 都必须有绑定。 */
+type LiveRouteID = (typeof INTENTS)[LiveIntent]["routeIDs"][number];
+type RouteExecutor = (api: AdminHttpApi, params: unknown, resolvePermissionID?: (code: string) => string | undefined) => Promise<unknown>;
+type ResolvePermissionID = (code: string) => string | undefined;
+
+function p<K extends WriteIntent>(params: unknown, _intent: K): WriteParams[K] {
+  // WriteSpec 的判别式保证 intent 与 params 同源；这里的断言只跨过表查找的间接层。
+  return params as WriteParams[K];
+}
+
+interface SinglePermissionParams {
+  id: string;
+  permissionID: string;
+}
+
+/** 路由绑定的唯一声明：键来自生成的 routeID，不再按 intent 写 40 分支 switch。 */
+const ROUTE_EXECUTORS = {
+  createOrg: (api, params) => api.createOrg(p(params, "ORG_CREATE")),
+  updateOrgMFAPolicy: (api, params) => {
+    const { id, policy } = p(params, "ORG_MFA_SAVE");
+    return api.saveOrgMFAPolicy(id, policy);
+  },
+  deleteOrg: (api, params) => api.deleteOrg(p(params, "ORG_DELETE").id),
+  createUser: (api, params) => {
+    const input = p(params, "USER_CREATE");
+    return api.createUser({
+      username: input.username,
+      password: input.password,
+      displayName: input.name,
+      email: input.email,
+      orgIds: input.orgIds,
+    });
+  },
+  setUserStatus: (api, params) => {
+    const input = p(params, "USER_STATUS");
+    // 账号领域状态是 active/suspended；翻译只由共享 mapper 完成。
+    return api.setUserStatus(input.id, accountStatusToWire(input.status));
+  },
+  deleteUser: (api, params) => api.deleteUser(p(params, "USER_DELETE").id),
+  resetUserPassword: (api, params) => {
+    const input = p(params, "USER_PASSWORD_RESET");
+    return api.resetUserPassword(input.id, input.newPassword);
+  },
+  unlockUser: (api, params) => api.unlockUser(p(params, "USER_UNLOCK").id),
+  resendUserEmailVerification: (api, params) => api.resendUserEmailVerification(p(params, "USER_EMAIL_RESEND").id),
+  markUserEmailVerified: (api, params) => {
+    const input = p(params, "USER_EMAIL_VERIFY");
+    return api.markUserEmailVerified(input.id, input.email);
+  },
+  logoutAllUser: (api, params) => api.logoutAll(p(params, "USER_FORCE_LOGOUT").id),
+  setUserOrgs: (api, params) => {
+    const input = p(params, "USER_ORGS_UPDATE");
+    return api.setUserOrgs(input.id, input.orgIds);
+  },
+  createRole: (api, params) => api.createRole(p(params, "ROLE_CREATE")),
+  grantPermission: (api, params) => {
+    const { id, permissionID } = params as SinglePermissionParams;
+    return api.grantPermission(id, permissionID);
+  },
+  revokePermission: (api, params) => {
+    const { id, permissionID } = params as SinglePermissionParams;
+    return api.revokePermission(id, permissionID);
+  },
+  createBinding: (api, params) => {
+    const input = p(params, "ROLE_BINDING_ADD");
+    return api.createBinding({
+      roleId: input.roleId,
+      userId: input.binding.userId,
+      orgId: input.binding.org?.id,
+      inherit: input.binding.inherit,
+    });
+  },
+  deleteBinding: (api, params) => api.deleteBinding(p(params, "ROLE_BINDING_REMOVE").bindingId),
+  createPermission: (api, params) => api.createPermission(p(params, "PERMISSION_CREATE").input),
+  deletePermission: (api, params) => api.deletePermission(p(params, "PERMISSION_DELETE").id),
+  createIdP: (api, params) => api.createIdP(p(params, "IDP_CREATE")),
+  updateIdP: (api, params) => {
+    const input = p(params, "IDP_SAVE");
+    return api.updateProvider(input.key, {
+      ...(input.patch.name ? { name: input.patch.name } : {}),
+      ...(input.patch.status ? { status: input.patch.status } : {}),
+    });
+  },
+  deleteIdP: (api, params) => api.deleteProvider(p(params, "IDP_DELETE").key),
+  createIdentityMapping: (api, params) => api.createIdentityMapping(p(params, "IDENTITY_MAPPING_PREBIND")),
+  createSCIMToken: (api, params) => api.createScimToken(p(params, "SCIM_TOKEN_CREATE").name),
+  revokeSCIMToken: (api, params) => api.revokeScimToken(p(params, "SCIM_TOKEN_REVOKE").id),
+  createApp: (api, params) => {
+    const input = p(params, "APP_CREATE");
+    return api.createApp({
+      name: input.name,
+      clientID: input.clientId,
+      clientType: input.clientType ?? "public",
+      tokenEndpointAuthMethod: input.tokenEndpointAuthMethod ?? "none",
+      redirectURIs: input.redirectURIs?.length ? input.redirectURIs : [input.callback],
+      ...(input.status ? { status: clientStatusToWire(input.status) } : {}),
+    });
+  },
+  updateApp: (api, params) => {
+    const input = p(params, "APP_TOGGLE");
+    return api.updateApp(input.id, {
+      ...(input.status ? { status: clientStatusToWire(input.status) } : {}),
+      ...(input.patch ?? {}),
+    });
+  },
+  deleteApp: (api, params) => api.deleteApp(p(params, "APP_DELETE").id),
+  updateOwnTenantConfig: (api, params) => api.saveOwnTenantConfig(p(params, "POLICY_SAVE").config),
+  createABACPolicy: (api, params) => api.createABACPolicy(p(params, "ABAC_CREATE").input),
+  updateABACPolicy: (api, params) => {
+    const input = p(params, "ABAC_SAVE");
+    return api.saveABACPolicy(input.id, input.input);
+  },
+  deleteABACPolicy: (api, params) => api.deleteABACPolicy(p(params, "ABAC_DELETE").id),
+  saveBrandingDraft: (api, params) => api.saveBranding(p(params, "BRANDING_SAVE").config),
+  publishBranding: (api) => api.publishBranding(),
+} satisfies Record<LiveRouteID, RouteExecutor>;
 
 /**
  * @param resolvePermissionID 将 UI 使用的权限 code 解析成后端可接受的 permission_id。
@@ -33,117 +151,36 @@ export type AdminHttpApi = {
  */
 export function createHttpWritePort(
   api: AdminHttpApi,
-  resolvePermissionID?: (code: string) => string | undefined,
+  resolvePermissionID?: ResolvePermissionID,
 ): HttpWritePort {
+  function invoke(routeID: LiveRouteID, params: unknown): Promise<unknown> {
+    const executor: RouteExecutor = ROUTE_EXECUTORS[routeID];
+    if (!executor) throw new Error(`no write binding for route ${routeID}`);
+    return executor(api, params, resolvePermissionID);
+  }
+
   return {
     transport: "http",
     async perform(spec: WriteSpec): Promise<unknown> {
-      switch (spec.intent) {
-        case "ORG_CREATE":
-          return api.createOrg(spec.params);
-        case "ORG_MFA_SAVE":
-          return api.saveOrgMFAPolicy(spec.params.id, spec.params.policy);
-        case "ORG_DELETE":
-          return api.deleteOrg(spec.params.id);
-        case "USER_CREATE":
-          return api.createUser({
-            username: spec.params.username,
-            password: spec.params.password,
-            displayName: spec.params.name,
-            email: spec.params.email,
-            orgIds: spec.params.orgIds,
-          });
-        case "USER_STATUS":
-          // 账号领域状态是 active/suspended；翻译只由共享 mapper 完成。
-          return api.setUserStatus(spec.params.id, accountStatusToWire(spec.params.status));
-        case "USER_DELETE":
-          return api.deleteUser(spec.params.id);
-        case "USER_PASSWORD_RESET":
-          return api.resetUserPassword(spec.params.id, spec.params.newPassword);
-        case "USER_UNLOCK": return api.unlockUser(spec.params.id);
-        case "USER_EMAIL_RESEND": return api.resendUserEmailVerification(spec.params.id);
-        case "USER_EMAIL_VERIFY": return api.markUserEmailVerified(spec.params.id, spec.params.email);
-        case "USER_FORCE_LOGOUT":
-          return api.logoutAll(spec.params.id);
-        case "USER_ORGS_UPDATE":
-          return api.setUserOrgs(spec.params.id, spec.params.orgIds);
-        case "ROLE_CREATE":
-          return api.createRole(spec.params);
-        case "ROLE_PERMISSIONS_SAVE": {
-          // 后端 grantPermission 每次只收一个 permission_id（UUID）：逐个提交，
-          // 任一失败即上抛。UI 勾选的是 permission.code，先经映射转成后端 id，
-          // 否则真库会以非法 id 报 404/校验失败。
-          for (const code of spec.params.permissions) {
-            const permissionID = resolvePermissionID?.(code) ?? code;
-            await api.grantPermission(spec.params.id, permissionID);
-          }
-          return spec.params.permissions;
+      const decl = INTENTS[spec.intent];
+      if (spec.intent === "ROLE_PERMISSIONS_SET") {
+        if (decl.routeIDs.length !== 2) {
+          throw new Error("ROLE_PERMISSIONS_SET must bind grant and revoke routes");
         }
-        case "ROLE_PERMISSIONS_REVOKE": {
-          for (const code of spec.params.permissions) {
-            const permissionID = resolvePermissionID?.(code) ?? code;
-            await api.revokePermission(spec.params.id, permissionID);
-          }
-          return spec.params.permissions;
-        }
-        case "ROLE_BINDING_ADD":
-          return api.createBinding({
-            roleId: spec.params.roleId,
-            userId: spec.params.binding.userId,
-            orgId: spec.params.binding.org?.id,
-            inherit: spec.params.binding.inherit,
-          });
-        case "ROLE_BINDING_REMOVE":
-          return api.deleteBinding(spec.params.bindingId);
-        case "PERMISSION_CREATE":
-          return api.createPermission(spec.params.input);
-        case "PERMISSION_DELETE":
-          return api.deletePermission(spec.params.id);
-        case "IDP_CREATE":
-          return api.createIdP(spec.params);
-        case "IDP_SAVE":
-          return api.updateProvider(spec.params.key, {
-            ...(spec.params.patch.name ? { name: spec.params.patch.name } : {}),
-            ...(spec.params.patch.status ? { status: spec.params.patch.status } : {}),
-          });
-        case "IDP_DELETE":
-          return api.deleteProvider(spec.params.key);
-        case "IDENTITY_MAPPING_PREBIND":
-          return api.createIdentityMapping(spec.params);
-        case "SCIM_TOKEN_CREATE":
-          return api.createScimToken(spec.params.name);
-        case "SCIM_TOKEN_REVOKE":
-          return api.revokeScimToken(spec.params.id);
-        case "APP_CREATE":
-          return api.createApp({
-            name: spec.params.name,
-            clientID: spec.params.clientId,
-            clientType: spec.params.clientType ?? "public",
-            tokenEndpointAuthMethod: spec.params.tokenEndpointAuthMethod ?? "none",
-            redirectURIs: spec.params.redirectURIs?.length ? spec.params.redirectURIs : [spec.params.callback],
-            ...(spec.params.status ? { status: clientStatusToWire(spec.params.status) } : {}),
-          });
-        case "APP_TOGGLE":
-          return api.updateApp(spec.params.id, {
-            ...(spec.params.status ? { status: clientStatusToWire(spec.params.status) } : {}),
-            ...(spec.params.patch ?? {}),
-          });
-        case "APP_DELETE":
-          return api.deleteApp(spec.params.id);
-        case "POLICY_SAVE":
-          return api.saveOwnTenantConfig(spec.params.config);
-        case "ABAC_CREATE":
-          return api.createABACPolicy(spec.params.input);
-        case "ABAC_SAVE":
-          return api.saveABACPolicy(spec.params.id, spec.params.input);
-        case "ABAC_DELETE":
-          return api.deleteABACPolicy(spec.params.id);
-        case "BRANDING_SAVE":
-          return api.saveBranding(spec.params.config);
-        case "BRANDING_PUBLISH":
-          return api.publishBranding();
-        // localOnly 意图由生成契约在 write-transaction 拦下，HTTP adapter 不再枚举它们。
+        const input = p(spec.params, "ROLE_PERMISSIONS_SET");
+        const [grantRoute, revokeRoute] = decl.routeIDs as [LiveRouteID, LiveRouteID];
+        return setRolePermissions({
+          roleID: input.id,
+          current: input.current,
+          target: input.permissions,
+          resolveID: (code) => resolvePermissionID?.(code) ?? code,
+          grant: (roleID, permissionID) => invoke(grantRoute, { id: roleID, permissionID }),
+          revoke: (roleID, permissionID) => invoke(revokeRoute, { id: roleID, permissionID }),
+        });
       }
+      const routeID = decl.routeID;
+      if (!routeID) throw new Error(`intent ${spec.intent} has no write route`);
+      return invoke(routeID as LiveRouteID, spec.params);
     },
   };
 }

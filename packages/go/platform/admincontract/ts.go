@@ -41,8 +41,13 @@ export const ROUTES = {
 		if intent.RouteID != "" {
 			routeID = strconv.Quote(intent.RouteID)
 		}
-		fmt.Fprintf(&b, "  %s: { routeID: %s, localOnly: %s, label: %s, refresh: %s },\n",
-			strconv.Quote(intent.ID), routeID, strconv.FormatBool(intent.LocalOnly),
+		quoted := make([]string, 0, len(intent.AllRouteIDs()))
+		for _, id := range intent.AllRouteIDs() {
+			quoted = append(quoted, strconv.Quote(id))
+		}
+		fmt.Fprintf(&b, "  %s: { routeID: %s, routeIDs: [%s], localOnly: %s, label: %s, refresh: %s },\n",
+			strconv.Quote(intent.ID), routeID, strings.Join(quoted, ", "),
+			strconv.FormatBool(intent.LocalOnly),
 			strconv.Quote(intent.Label), strconv.Quote(string(intent.Refresh)))
 	}
 	b.WriteString(`} as const;

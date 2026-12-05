@@ -470,7 +470,18 @@ pnpm -r typecheck && pnpm -r test
 ```
 新增用例：一次保存只触发一次 `invalidate()`；部分失败有明确结果且草稿不重置；`routeID` 生成物与 adapter 的路由绑定无漂移。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 9 完成）
+
+- **对应项**：候选 9（C9 角色权限非原子）+ 附带发现「`INTENTS[].routeID` 在 TS 侧完全未被引用」。
+- **代码缺口与修复**：
+  - 跨语言契约把 `ROLE_PERMISSIONS_SAVE` / `ROLE_PERMISSIONS_REVOKE` 合并为单一 `ROLE_PERMISSIONS_SET`：一个 intent 表达目标集合，`routeID` 为主路由（`grantPermission`），`AlsoRouteIDs` 声明服务端无法原子替换时需要的第二条路由（`revokePermission`）；`AllRouteIDs()` 与生成的 `routeIDs` 是完整绑定。两条 route 的 `Intent` 都指向新 intent，Go 侧断言 39 个 intent / 6 个 local-only / 每条绑定路由都声明该 intent。
+  - 新建 `role-permissions.ts` 深 module：拥有差集、确定性排序（先授予后撤销）、code→permission_id 解析与逐步提交；部分失败返回 `PartialWrite`（已提交、未提交、失败 operation 与 code），不吞错、不说成功。HTTP adapter 不再按 intent 做 40 分支 switch，而是用生成的 `routeID` / `routeIDs` 查 `ROUTE_EXECUTORS` 表，`satisfies Record<LiveRouteID, RouteExecutor>` 让漏绑/多绑在编译期失败；角色权限的两个原语也从同一张表按生成的 routeID 取出。
+  - `write-transaction.ts` 统一处理 `PartialWrite`：`${intent}.PARTIAL` 错误码、一条 error 通知、一次 `invalidate()`（服务端状态已变，基准必须回到权威值），不暴露一次性凭证；成功路径仍是单次失效与单次成功通知。
+  - `roles-page.tsx` 改为一次异步 `setRolePermissions(id, current, target)`：页面不再自算 added/removed，也不再并发触发两个 `void` 写意图；保存后由 `heldRoleRef` 持有草稿，`acknowledgedRef` 只在服务端基准追上目标后释放；部分失败显示明确条数且草稿保留，切角色才重置。保存期间禁用按钮，避免用陈旧基准重试导致重复授予。
+- **配置/模型决策**：服务端没有原子替换端点，本轮不新增后端接口；`policy_version` 仍由每次 grant/revoke 在服务端 UoW 内递增，权限即时收回的语义不变。契约以 `routeID`（主）+ `routeIDs`（全）表达一意图多路由，local-only 仍为空；生成物只由 `go run ./packages/go/platform/admincontract/cmd/gen-ts` 产出，未手改。未改数据库、迁移、部署契约或后端 handler/seed。
+- **修改范围**：`packages/go/platform/admincontract/{contract,contract_test,intents,routes,ts}.go`；`apps/console-web/src/admin-contract.generated.ts`（生成）；新增 `role-permissions.ts` / `role-permissions.test.ts`；改 `http-write-port.ts` / `http-write-port.test.ts`、`write-ports.ts`、`write-transaction.ts` / `.test.ts`、`write-actions.ts`、`write-actions-coverage.test.ts`、`pages/roles-page.tsx`、`i18n/messages.ts`；本交接文档。
+- **验证结果**：`go run ./packages/go/platform/admincontract/cmd/gen-ts` 重复执行产物哈希一致；`go test ./packages/go/platform/admincontract/... ./apps/admin-apiserver/...` 全部通过；`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿（console-web 120，较会话 8 的 113 增加 7）；`git diff --check` 干净。新增用例覆盖：差集与稳定排序、先授予后撤销、code→id 映射、grant/revoke 各自部分失败时停止后续提交、用重载基准重试只提交剩余动作、`PARTIAL` 只失效一次且只报一次、action ↔ intent 全覆盖、生成 `routeID/routeIDs` 与路由表一致。
+- **剩余验收项**：浏览器 e2e（console-web Playwright）需在完整依赖环境补跑，重点确认部分失败后草稿保留与重试按钮可用；真实 admin API 连续 grant/revoke 的事务与 `policy_version` 递增仍需在联调环境观察。会话 1/2 已记录的既有生成物漂移与真实外部依赖验收项不变。
 
 ---
 

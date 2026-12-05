@@ -29,8 +29,8 @@ export interface AdminWriteActions {
   markUserEmailVerified: (id: string, email: string) => void;
   assignUserOrgs: (id: string, orgIds: string[]) => void;
   addRole: (name: string, scope: RoleScope) => void;
-  saveRolePermissions: (id: string, permissions: string[]) => void;
-  revokeRolePermissions: (id: string, permissions: string[]) => void;
+  /** 一次提交目标权限集合；current 是调用方看到的权威基准，用于计算差集。 */
+  setRolePermissions: (id: string, current: string[], permissions: string[]) => Promise<WriteResult>;
   addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
@@ -168,8 +168,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     markUserEmailVerified: (id, email) => run("USER_EMAIL_VERIFY", { id, email }, { label: t("users.markVerified") }),
     assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
     addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),
-    saveRolePermissions: (id, permissions) => run("ROLE_PERMISSIONS_SAVE", { id, permissions }),
-    revokeRolePermissions: (id, permissions) => run("ROLE_PERMISSIONS_REVOKE", { id, permissions }),
+    setRolePermissions: (id, current, permissions) => runAsync("ROLE_PERMISSIONS_SET", { id, current, permissions }),
     addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
     removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),
     setRoleDataScope: (roleId, scope) => run("ROLE_DATA_SCOPE", { roleId, scope }),

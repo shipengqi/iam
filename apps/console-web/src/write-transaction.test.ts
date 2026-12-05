@@ -67,6 +67,28 @@ test("credentials are exposed only after a successful authenticated server respo
   assert.equal(result.ok, true);
   assert.deepEqual(authenticated.effects.revealed, [credential]);
 });
+test("partially applied writes fail visibly, invalidate once and keep the partial result", async () => {
+  const { effects, http, write } = harness();
+  const partial = {
+    partial: true as const,
+    applied: ["grant:users:read"],
+    pending: ["revoke:users:write"],
+    failed: { operation: "grant", code: "FORBIDDEN" },
+  };
+  http.respondWith(() => partial);
+  const result = await write.execute({
+    intent: "ROLE_PERMISSIONS_SET", label: "保存角色权限",
+    params: { id: "r1", current: ["users:write"], permissions: ["users:read"] },
+    refresh: "server", localOnly: false,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "ROLE_PERMISSIONS_SET.PARTIAL");
+  assert.equal(effects.invalidations, 1);
+  assert.equal(effects.notices.length, 1);
+  assert.equal(effects.notices[0].tone, "error");
+  assert.deepEqual(result.value, partial);
+});
+
 test("server failure preserves the error code and does not refresh or expose credentials", async () => {
   const { effects, http, write } = harness();
   http.respondWith(() => { throw new IAMError("权限不足", "FORBIDDEN"); });

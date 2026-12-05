@@ -51,8 +51,8 @@ func TestRoutesWellFormed(t *testing.T) {
 }
 
 func TestIntentsAndRoutesAgree(t *testing.T) {
-	if len(Intents) != 40 {
-		t.Fatalf("intent count = %d, want 40", len(Intents))
+	if len(Intents) != 39 {
+		t.Fatalf("intent count = %d, want 39", len(Intents))
 	}
 	ids := map[string]bool{}
 	localCount := 0
@@ -66,7 +66,7 @@ func TestIntentsAndRoutesAgree(t *testing.T) {
 		}
 		if intent.LocalOnly {
 			localCount++
-			if intent.RouteID != "" || intent.Refresh != RefreshNone {
+			if intent.RouteID != "" || len(intent.AllRouteIDs()) != 0 || intent.Refresh != RefreshNone {
 				t.Errorf("%s: local-only intent must have no route and no refresh", intent.ID)
 			}
 			continue
@@ -74,16 +74,22 @@ func TestIntentsAndRoutesAgree(t *testing.T) {
 		if intent.Refresh != RefreshServer {
 			t.Errorf("%s: live intent must refresh server", intent.ID)
 		}
-		route, ok := RouteByID(intent.RouteID)
-		if !ok {
-			t.Errorf("%s: route %q not declared", intent.ID, intent.RouteID)
-			continue
+		all := intent.AllRouteIDs()
+		if len(all) == 0 || all[0] != intent.RouteID {
+			t.Errorf("%s: primary route missing from AllRouteIDs", intent.ID)
 		}
-		if route.Intent != intent.ID {
-			t.Errorf("%s: route %q declares intent %q", intent.ID, route.ID, route.Intent)
+		for _, routeID := range all {
+			route, ok := RouteByID(routeID)
+			if !ok {
+				t.Errorf("%s: route %q not declared", intent.ID, routeID)
+				continue
+			}
+			if route.Intent != intent.ID {
+				t.Errorf("%s: route %q declares intent %q", intent.ID, route.ID, route.Intent)
+			}
 		}
-		if got, ok := RouteForIntent(intent.ID); !ok || got.ID != route.ID {
-			t.Errorf("%s: RouteForIntent did not resolve %q", intent.ID, route.ID)
+		if got, ok := RouteForIntent(intent.ID); !ok || got.ID != intent.RouteID {
+			t.Errorf("%s: RouteForIntent did not resolve %q", intent.ID, intent.RouteID)
 		}
 	}
 	if localCount != 6 {
@@ -99,6 +105,36 @@ func TestIntentsAndRoutesAgree(t *testing.T) {
 		}
 		if route.Scope != ScopeTenant || route.Method == MethodGet {
 			t.Errorf("%s: write intent on a read or platform route", route.ID)
+		}
+	}
+}
+
+func TestRolePermissionsIntentBindsBothRoutes(t *testing.T) {
+	var intent *Intent
+	for i := range Intents {
+		if Intents[i].ID == "ROLE_PERMISSIONS_SET" {
+			intent = &Intents[i]
+			break
+		}
+	}
+	if intent == nil {
+		t.Fatal("ROLE_PERMISSIONS_SET intent not declared")
+	}
+	want := []string{"grantPermission", "revokePermission"}
+	got := intent.AllRouteIDs()
+	if len(got) != len(want) {
+		t.Fatalf("AllRouteIDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("AllRouteIDs = %v, want %v", got, want)
+		}
+	}
+	for _, id := range []string{"ROLE_PERMISSIONS_SAVE", "ROLE_PERMISSIONS_REVOKE"} {
+		for _, declared := range Intents {
+			if declared.ID == id {
+				t.Errorf("obsolete intent %q still declared", id)
+			}
 		}
 	}
 }

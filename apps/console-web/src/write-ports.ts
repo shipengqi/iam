@@ -44,8 +44,8 @@ export interface WriteParams {
   USER_EMAIL_VERIFY: { id: string; email: string };
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
   ROLE_CREATE: { name: string; scope: RoleScope };
-  ROLE_PERMISSIONS_SAVE: { id: string; permissions: string[] };
-  ROLE_PERMISSIONS_REVOKE: { id: string; permissions: string[] };
+  /** 目标集合：current 是写入前权威基准，permissions 是期望集合。 */
+  ROLE_PERMISSIONS_SET: { id: string; current: string[]; permissions: string[] };
   // 绑定的组织身份只有 binding.org 一处；租户级为 null。
   ROLE_BINDING_ADD: { roleId: string; binding: Omit<RoleBinding, "id" | "createdAt"> };
   ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };
@@ -106,9 +106,25 @@ export type LocalOnlyWriteSpec = Extract<WriteSpec, { intent: LocalOnlyIntent }>
 
 export type WriteMode = "live";
 
+/**
+ * 服务端无法原子完成一个意图时的显式结果：已生效的操作、未提交的操作与首个失败原因。
+ * 写模块据此报告失败（不显示成功），调用方据此保留草稿，不把部分生效说成完成。
+ */
+export interface PartialWrite {
+  partial: true;
+  applied: readonly string[];
+  pending: readonly string[];
+  failed: { operation: string; code: string };
+}
+
+export function isPartialWrite(value: unknown): value is PartialWrite {
+  return !!value && typeof value === "object" && (value as PartialWrite).partial === true
+    && Array.isArray((value as PartialWrite).applied) && Array.isArray((value as PartialWrite).pending);
+}
+
 export type WriteResult =
   | { ok: true; mode: WriteMode; code: string; message: string; value: unknown; credential: OneTimeCredential | null }
-  | { ok: false; mode: WriteMode; code: string; message: string; value: null; credential: null };
+  | { ok: false; mode: WriteMode; code: string; message: string; value: PartialWrite | null; credential: null };
 
 /** 内部 port：模式来源。生产 adapter = consoleMode；测试 adapter = MemoryModeSource。 */
 export interface WriteModeSource {

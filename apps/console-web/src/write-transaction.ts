@@ -14,6 +14,7 @@ import type {
   WriteResult,
   WriteSpec,
 } from "./write-ports.ts";
+import { isPartialWrite } from "./write-ports.ts";
 import { toConsoleError } from "./console-error.ts";
 
 export type {
@@ -51,6 +52,15 @@ export function createAdminWriteModule({ mode, effects, http }: AdminWriteDeps):
         throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + t("common.featureUnavailableSuffix")) };
       }
       const value = await http.perform(spec);
+      if (isPartialWrite(value)) {
+        // 部分生效：服务端状态已变，失效一次让基准回到权威值；
+        // 但绝不显示成功，也不暴露一次性凭证。
+        if (spec.refresh === "server") effects.invalidate();
+        const code = spec.intent + ".PARTIAL";
+        const message = t("write.partialFailure", { applied: value.applied.length, pending: value.pending.length });
+        effects.notify({ text: message, tone: "error", code });
+        return { ok: false, mode: currentMode, code, message, value, credential: null };
+      }
       if (spec.refresh === "server") effects.invalidate();
       const credential = spec.onCredential ? spec.onCredential(value) : null;
       const message = spec.label + t("audit.success");

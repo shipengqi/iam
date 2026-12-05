@@ -77,8 +77,8 @@ var Routes = []Route{
 	route("publishDelegation", MethodPost, "/api/v1/role-delegations", ScopeTenant, ""),
 	route("listDelegations", MethodGet, "/api/v1/role-delegations", ScopeTenant, ""),
 	route("revokeDelegation", MethodDelete, "/api/v1/role-delegations/:id", ScopeTenant, ""),
-	route("grantPermission", MethodPost, "/api/v1/roles/:id/permissions", ScopeTenant, "ROLE_PERMISSIONS_SAVE"),
-	route("revokePermission", MethodDelete, "/api/v1/roles/:id/permissions/:permission_id", ScopeTenant, "ROLE_PERMISSIONS_REVOKE"),
+	route("grantPermission", MethodPost, "/api/v1/roles/:id/permissions", ScopeTenant, "ROLE_PERMISSIONS_SET"),
+	route("revokePermission", MethodDelete, "/api/v1/roles/:id/permissions/:permission_id", ScopeTenant, "ROLE_PERMISSIONS_SET"),
 	route("listRolePermissions", MethodGet, "/api/v1/roles/:id/permissions", ScopeTenant, ""),
 
 	// 运行时 OIDC 客户端登记（租户级）

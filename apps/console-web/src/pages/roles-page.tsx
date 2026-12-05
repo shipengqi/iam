@@ -1,12 +1,17 @@
 import { t } from "../i18n/index.ts";
 // 角色与成员绑定
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CollectionErrors, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
+import { isPartialWrite } from "../write-ports.ts";
+
+function samePermissions(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((code) => b.includes(code));
+}
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, notify, addRole, saveRolePermissions, revokeRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
+  const { data, origins, scope, setScope, notify, addRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const [selectedId, setSelectedId] = useState<string>("r3");
   const [creating, setCreating] = useState(false);
@@ -18,27 +23,57 @@ export function RolesPage() {
   const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
   const [draftPermissions, setDraftPermissions] = useState<string[]>(selected?.permissions ?? []);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const draftRef = useRef(draftPermissions);
+  draftRef.current = draftPermissions;
+  // 一旦发出保存，本次编辑就由用户持有：部分失败或写后重载都不静默重置草稿。
+  const heldRoleRef = useRef<string | null>(null);
+  const acknowledgedRef = useRef<{ roleId: string; permissions: string[] } | null>(null);
   useEffect(() => {
-    setDraftPermissions(selected?.permissions ?? []);
+    const ack = acknowledgedRef.current;
+    // 成功后服务端基准追上目标才释放草稿；部分失败永远保留到用户重试或切换角色。
+    if (ack && ack.roleId === selected?.id && samePermissions(ack.permissions, selected?.permissions ?? [])) {
+      acknowledgedRef.current = null;
+      heldRoleRef.current = null;
+    }
+    if (heldRoleRef.current === selected?.id && selected?.id) {
+      setDraftPermissions(draftRef.current);
+    } else {
+      heldRoleRef.current = null;
+      setDraftPermissions(selected?.permissions ?? []);
+    }
   }, [selected?.id, selected?.permissions]);
 
-  // 勾选只改本地草稿；服务端变更统一由「保存权限」提交。
+  // 勾选只改本地草稿；服务端变更统一由一次「保存权限」提交。
   const togglePermission = (code: string) => {
     setDraftPermissions((current) => current.includes(code)
       ? current.filter((item) => item !== code)
       : [...current, code]);
   };
-  const savePermissions = () => {
-    if (!selected) return;
-    const saved = selected.permissions;
-    const added = draftPermissions.filter((code) => !saved.includes(code));
-    const removed = saved.filter((code) => !draftPermissions.includes(code));
-    if (!added.length && !removed.length) {
+  const savePermissions = async () => {
+    if (!selected || saving || loading) return;
+    if (samePermissions(draftPermissions, selected.permissions)) {
       notify(t("roles.noPermissionChange"), "info");
       return;
     }
-    if (added.length) saveRolePermissions(selected.id, added);
-    if (removed.length) revokeRolePermissions(selected.id, removed);
+    const target = [...draftPermissions];
+    heldRoleRef.current = selected.id;
+    acknowledgedRef.current = null;
+    setSaveError(null);
+    setSaving(true);
+    try {
+      const result = await setRolePermissions(selected.id, selected.permissions, target);
+      if (result.ok) acknowledgedRef.current = { roleId: selected.id, permissions: target };
+      if (!result.ok && isPartialWrite(result.value)) {
+        setSaveError(t("roles.partialResult", {
+          applied: result.value.applied.length,
+          pending: result.value.pending.length,
+        }));
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -79,7 +114,8 @@ export function RolesPage() {
               ))}
             </div>
             <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
-              <button className="btn primary" onClick={savePermissions}>{t("roles.savePermissions")}</button>
+              <button className="btn primary" onClick={savePermissions} disabled={saving || loading}>{t("roles.savePermissions")}</button>
+              {saveError ? <p className="subtle" role="alert">{saveError}</p> : null}
             </div>
           </Panel>
 

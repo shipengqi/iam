@@ -61,14 +61,26 @@ func (r Route) Permission() Permission {
 	return Permission{Resource: r.Path, Action: strings.ToLower(string(r.Method))}
 }
 
-// Intent describes one console write intent. RouteID is empty exactly for
-// local-only intents (no server endpoint exists for them).
+// Intent describes one console write intent. RouteID is the primary route and
+// is empty exactly for local-only intents (no server endpoint exists for them).
+// AlsoRouteIDs holds the remaining endpoints needed to carry out one intent
+// when the server cannot perform it atomically; AllRouteIDs is the complete
+// generated binding used by the client adapter.
 type Intent struct {
-	ID        string
-	RouteID   string
-	LocalOnly bool
-	Label     string
-	Refresh   Refresh
+	ID            string
+	RouteID       string
+	AlsoRouteIDs  []string
+	LocalOnly     bool
+	Label         string
+	Refresh       Refresh
+}
+
+// AllRouteIDs returns every route backing the intent, primary first.
+func (i Intent) AllRouteIDs() []string {
+	if i.RouteID == "" {
+		return nil
+	}
+	return append([]string{i.RouteID}, i.AlsoRouteIDs...)
 }
 
 // RouteByID resolves a route by its stable cross-language ID.
