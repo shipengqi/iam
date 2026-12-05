@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -54,9 +55,9 @@ func (b *authzBinding) toBinding() *authtxn.Binding {
 // passwordLoginInput 是两个账密入口共用的请求体形状。字段增删只发生在这里，
 // handler 只负责解码与写响应。
 type passwordLoginInput struct {
-	Identifier    string        `json:"identifier"`
-	Password      string        `json:"password"`
-	CaptchaID     string        `json:"captcha_id,omitempty"`
+	Identifier string `json:"identifier"`
+	Password   string `json:"password"`
+	CaptchaID  string `json:"captcha_id,omitempty"`
 	// CaptchaMode 只接收传输字段（DecodeJSON 拒绝未知字段）；不传给领域层，
 	// 校验方式由 captcha.Gate 从已准入租户配置读取。
 	CaptchaMode   string        `json:"captcha_mode,omitempty"`
@@ -82,7 +83,7 @@ type passwordLogin struct {
 func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Request, in passwordLoginInput) (*usecase.LoginResult, loginDelivery, error) {
 	result, err := l.auth.Login(ctx, usecase.LoginInput{
 		Identifier: in.Identifier, Password: in.Password,
-		CaptchaID: in.CaptchaID,
+		CaptchaID:  in.CaptchaID,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
 		Authorization: in.Authorization.toBinding(),
 	})
@@ -113,7 +114,7 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 	if l.iss == nil {
 		return result, loginDelivery{}, nil
 	}
-	delivery, err := deliverLogin(ctx, l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
+	delivery, err := deliverLogin(withRequestDevice(ctx, req), l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
 	return result, delivery, err
 }
 
@@ -122,6 +123,15 @@ type loginDelivery struct {
 	UserID       string
 	Done         sessionissue.Completion
 	AuthorizeURL string
+}
+
+// withRequestDevice 把请求的 IP/UA 作为设备事实放进 ctx，供会话存储记录。
+// IP 用与限流/审计相同的 clientIP，不信任任何请求体字段；无 req 时原样返回。
+func withRequestDevice(ctx context.Context, req *http.Request) context.Context {
+	if req == nil {
+		return ctx
+	}
+	return sso.WithDevice(ctx, sso.Device{IP: clientIP(req), UserAgent: req.UserAgent()})
 }
 
 // deliverLogin 把已完成的认证交给 sessionissue 决定交付方式。

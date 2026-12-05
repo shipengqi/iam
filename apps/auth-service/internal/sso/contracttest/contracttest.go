@@ -208,6 +208,73 @@ func RunStoreContract(t *testing.T, factory func(t *testing.T) sso.Store) {
 		}
 	})
 
+	t.Run("S09_ListByUserScopesAndSorts", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		_, other := ids(t)
+		otherTenant, _ := ids(t)
+		ctx := context.Background()
+		t.Cleanup(func() {
+			_ = store.DeleteUserSessions(ctx, tenant, user)
+			_ = store.DeleteUserSessions(ctx, tenant, other)
+			_ = store.DeleteUserSessions(ctx, otherTenant, user)
+		})
+
+		ctx = sso.WithDevice(ctx, sso.Device{IP: "203.0.113.9", UserAgent: "contract-agent"})
+		s1, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create s1: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+		ctx2 := sso.WithDevice(context.Background(), sso.Device{IP: "198.51.100.4", UserAgent: "other-agent"})
+		s2, err := store.Create(ctx2, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create s2: %v", err)
+		}
+		if _, err := store.Create(ctx, tenant, other, time.Hour); err != nil {
+			t.Fatalf("Create other user: %v", err)
+		}
+		if _, err := store.Create(ctx, otherTenant, user, time.Hour); err != nil {
+			t.Fatalf("Create other tenant: %v", err)
+		}
+		if err := store.Delete(ctx, tenant, s1.ID); err != nil {
+			t.Fatalf("Delete s1: %v", err)
+		}
+
+		list, err := store.ListByUser(ctx, tenant, user)
+		if err != nil {
+			t.Fatalf("ListByUser: %v", err)
+		}
+		if len(list) != 1 || list[0].ID != s2.ID {
+			t.Fatalf("list = %+v, want only s2", list)
+		}
+		if list[0].IP != "198.51.100.4" || list[0].UserAgent != "other-agent" {
+			t.Fatalf("device facts = %+v", list[0])
+		}
+		if got, _ := store.ListByUser(ctx, otherTenant, user); len(got) != 1 || got[0].TenantID != otherTenant {
+			t.Fatalf("cross-tenant list = %+v", got)
+		}
+		if got, _ := store.ListByUser(ctx, tenant, other); len(got) != 1 || got[0].UserID != other {
+			t.Fatalf("other-user list = %+v", got)
+		}
+	})
+
+	t.Run("S10_ListByUserExcludesExpired", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		ctx := context.Background()
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		if _, err := store.Create(ctx, tenant, user, 150*time.Millisecond); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		time.Sleep(250 * time.Millisecond)
+		list, err := store.ListByUser(ctx, tenant, user)
+		if err != nil || len(list) != 0 {
+			t.Fatalf("expired list = %+v / %v", list, err)
+		}
+	})
+
 	t.Run("S08_DeleteAndBatchRevokeAreIdempotent", func(t *testing.T) {
 		store := factory(t)
 		tenant, user := ids(t)

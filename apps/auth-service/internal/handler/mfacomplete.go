@@ -150,7 +150,7 @@ func (c *mfaComplete) completeWithUser(ctx context.Context, w http.ResponseWrite
 	if err := c.challenges.MarkVerified(ctx, token, verified); err != nil {
 		return err
 	}
-	delivery, err := deliverLogin(ctx, c.issuer, ticket.TenantID(), subject,
+	delivery, err := deliverLogin(withRequestDevice(ctx, req), c.issuer, ticket.TenantID(), subject,
 		challenge.Binding, c.issuerURL, c.surface.CookieSecure(req))
 	if err != nil {
 		return err
@@ -279,7 +279,7 @@ func (c *mfaComplete) ReissueSession(ctx context.Context, w http.ResponseWriter,
 	if err != nil {
 		return err
 	}
-	issued, err := c.issuer.Issue(ctx, ticket, upgraded, c.surface.CookieSecure(req))
+	issued, err := c.issuer.Issue(withRequestDevice(ctx, req), ticket, upgraded, c.surface.CookieSecure(req))
 	if err != nil {
 		return err
 	}

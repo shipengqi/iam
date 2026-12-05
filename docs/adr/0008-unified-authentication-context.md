@@ -21,4 +21,4 @@ date: 2026-11-30
 
 让各登录入口分别签发会话，短期改动较少，但会继续重复实现 MFA、策略升级和认证有效性判断。统一上下文需要改造认证适配器、事务和签发边界，使非 SSO 登录、联邦和旧会话升级使用同一组事实。
 
-认证、授权、凭据代际和结果回取各自维持已确认约束，版本号和签发时间不能替代认证方法与新鲜度。prompt=none、补充认证及受限流程的协议与前端衔接已落地，当前语义见 [C2 认证契约](../contracts/C2-AUTH-CONTRACT.md)；真实外部 IdP 的完整验收仍按 [TODO](../TODO.md) 待核实。MFA 组合/生命周期见 [ADR-0009](0009-mfa-authenticator-and-recovery-lifecycle.md)，联邦关联按用户授权选用 [ADR-0010](0010-explicit-federated-identity-linking.md)；当时的设计依据见 [专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。
+认证、授权、凭据代际和结果回取各自维持已确认约束，版本号和签发时间不能替代认证方法与新鲜度。prompt=none、补充认证及受限流程的协议与前端衔接已落地，当前语义见 [C2 认证契约](../contracts/C2-AUTH-CONTRACT.md)；真实外部 IdP 的完整验收仍在 [TODO](../TODO.md) P1（外部环境验收），代码链路无剩余缺口。MFA 组合/生命周期见 [ADR-0009](0009-mfa-authenticator-and-recovery-lifecycle.md)，联邦关联按用户授权选用 [ADR-0010](0010-explicit-federated-identity-linking.md)；当时的设计依据见 [专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。

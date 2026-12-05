@@ -597,6 +597,26 @@ iam/
 - **验证口径**：`go test ./packages/go/sdk/...` 全绿、`go vet` 干净；跨模块集成测试 `apps/auth-service/internal/handler/sdk_introspect_integration_test.go` 用真实 introspect handler + 真实决策器覆盖允许/403/503 三条路径。
 - **明确不做**：本地 JWKS 验签不在 SDK 范围（策略快照分叉、即时收回冲突）；设备页、密码历史、Argon2id、配额与审批流等候选仍按 TODO 逐项等需求输入。
 
+### 15.12 原「待核实」4 项关闭（2026-12-05）
+
+对照 ADR、代码与 A1～G 真库验收证据逐项核实，均无剩余代码缺口；外部依赖类验收并入 [TODO.md](TODO.md) P1。
+
+- **P2 2.2 introspect/CORS/限流/JS SDK**：`oidc_handler.go` 注册了限流后的 `/api/v1/introspect`（token 桶），auth/admin Build 都接 `httpmiddleware.CORS`（白名单来自 env），`sdk-js` 的 `IAMClient.introspect()` 已封装并导出 `IntrospectDecision`。React SDK 消费认证流程，不承载资源端鉴权；Go 资源端由 §15.11 覆盖。
+- **P2 2.4 成员/数据范围/委派/平台管理**：`membership` 的事务内范围复核、`ActiveMembership`/`EffectiveBindings`，`platformauth` 的独立平台授权（不读角色 code）均在。D1 证据（成员范围、字段投影、可信目标）与 D2 证据（受控目录、grant/revoke、建号与分配分离）均有 PG/MySQL 各两次 PASS。
+- **P2 2.5 联邦身份绑定**：`BindingStore` 覆盖 JIT 默认关闭、邮箱不隐式合并、state/nonce 指纹、双向确认与管理预置；C4 证据覆盖 C05/C47/C48/C49，含首轮失败原始日志与真库复跑。
+- **P2 2.6 静默认证/受限流程**：`prompt=none` 路由、SSO 会话判定与 needs_mfa 受限流程在 handler 测试覆盖，sdk-react `AuthTransaction` 三态含 needs_mfa 分支；ADR-0008/0009 已标注协议与前端衔接落地。
+- **剩余边界**：真实浏览器跨域与 e2e、真实外部 IdP/LDAP/SAML、MySQL 业务 profile、真实 Kafka broker、公网域名/CA、K8s、gRPC mTLS、多副本 HA 均为外部环境验收，不是代码缺口，统一留在 TODO P1。
+
+### 15.13 会话/设备管理（2026-12-05）
+
+候选能力「原 3.6 会话/设备管理」自助侧完成；管理端代撤销未做（见下）。未部署。
+
+- **Interface**：`sessionmgmt.Service` 拥有列表、单会话撤销、撤销其他设备的完整语义；调用方只给可信 `tenantID/userID/sessionID`。`sso.Store.ListByUser`（Redis/Memory adapter + 共享 contracttest S09/S10）提供列表；设备 IP/UA 经 `sso.WithDevice(ctx, ...)` 在三个签发点注入，只作展示、不参与授权。
+- **撤销复用既有 seam**：`Revoke`/`RevokeOthers` 组装 `TargetSession` Scope 交给 `credentialrevocation.SubjectRevocation`，不重建顺序——sid 撤销标记是 critical（已签发 token 立即 `ErrTokenRevoked`、阻止新签发），会话删除是 secondary；归属校验在 module 内，跨用户/跨租户目标返回 `ErrNotFound`（404），撤销不可用折叠为 503。
+- **自助端点**：`GET /api/v1/sso/sessions`、`DELETE /api/v1/sso/sessions/:sessionID`、`POST /api/v1/sso/sessions/revoke-others`，身份只从可信 SSO 会话（`SubjectSessionOnly`）解析，`X-User-ID` 不能授权；handler 测试覆盖身份伪造、跨用户撤销与保留当前会话。
+- **未做**：管理端（admin-apiserver）代撤销需要新增 session 级 gRPC RPC（现只有账号级 `RevokeUserTokens`），涉及 proto 生成物，不属于本批；按明确需求再排期。真实浏览器自助页也未实现——端点已就绪，页面范围待定。
+- **验证口径**：`go test ./apps/auth-service/... ./packages/go/sdk/...` 全绿，`go vet` 干净；sso 契约新增 S09/S10 覆盖列表范围/过期/设备字段。sid 即时失效由既有 `oidc/revocation_test.go` 证明，本批不重复断言。
+
 ---
 
 ## 16. 常见 IAM 议题补充

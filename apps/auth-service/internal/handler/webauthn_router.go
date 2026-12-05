@@ -267,7 +267,7 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 			return
 		}
 	}
-	delivery, err := deliverLogin(ctx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
+	delivery, err := deliverLogin(withRequestDevice(ctx, req), r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

@@ -20,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionmgmt"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -60,6 +61,7 @@ type OIDCRouter struct {
 	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
 	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
 	logoutModule   *logout                        // 登出顺序与范围的唯一实现
+	sessionMgmt    *sessionmgmt.Service           // 会话/设备管理深模块
 	limiter        *ratelimit.Limiter
 	introspector   Introspector
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
@@ -123,6 +125,13 @@ func NewOIDCRouterWithDeps(deps OIDCRouterDeps) *OIDCRouter {
 		Verifier: userinfoVerifier{keys: deps.Keys},
 		States:   deps.States, Admission: deps.Admission,
 	})
+	// 会话管理深模块由已装配的会话存储与撤销 seam 构造；失败即 fail-closed，
+	// 不把不完整模块放进生产路由。
+	mgmt, err := sessionmgmt.New(sessionmgmt.Deps{Sessions: sessions, Revocations: deps.Revocation})
+	if err != nil {
+		panic("handler: session management module: " + err.Error())
+	}
+	r.sessionMgmt = mgmt
 	if deps.Flow != nil {
 		deps.Flow.SetClientReader(deps.Clients)
 	}
@@ -292,6 +301,9 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{loginLimit}, Handler: r.ssoLogin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout", Handler: r.ssoLogout},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout-all", Handler: r.ssoLogoutAll},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/sso/sessions", Handler: r.sessionsList},
+		httpsurface.Route{Method: http.MethodDelete, Path: "/api/v1/sso/sessions/:sessionID", Handler: r.sessionRevoke},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/sessions/revoke-others", Handler: r.sessionsRevokeOthers},
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/end_session", Handler: r.endSession},
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/end_session", Handler: r.endSession},
 		pathTenant(http.MethodGet, "/.well-known/openid-configuration", r.discovery),
@@ -390,6 +402,79 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 		return
 	}
 	response.OK(w, map[string]string{"message": "logged out everywhere"})
+}
+
+// sessionsList 列出当前用户的会话/设备。身份只从可信 SSO 会话解析——
+// 请求体/header 中的 user_id 一律不接受；currentID 来自同一会话。
+func (r *OIDCRouter) sessionsList(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	if r.sessionMgmt == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session management not configured", nil))
+		return
+	}
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
+		return
+	}
+	views, err := r.sessionMgmt.List(req.Context(), subject.TenantID, subject.UserID, subject.SessionID)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]any{"sessions": views})
+}
+
+// sessionRevoke 撤销一个指定设备：目标必须属于当前可信主体，不能撤销他人会话。
+func (r *OIDCRouter) sessionRevoke(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	if r.sessionMgmt == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session management not configured", nil))
+		return
+	}
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
+		return
+	}
+	target := c.Param("sessionID")
+	if target == "" {
+		response.Fail(w, response.Invalid("sessionID", "required"))
+		return
+	}
+	if err := r.sessionMgmt.Revoke(req.Context(), subject.TenantID, subject.UserID, target); err != nil {
+		if errors.Is(err, sessionmgmt.ErrNotFound) {
+			response.Fail(w, response.NewAPIError(response.CodeNotFound, "session not found", nil))
+			return
+		}
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]string{"message": "session revoked"})
+}
+
+// sessionsRevokeOthers 撤销当前设备之外的所有会话；当前会话由可信 Cookie 决定。
+func (r *OIDCRouter) sessionsRevokeOthers(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	if r.sessionMgmt == nil {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session management not configured", nil))
+		return
+	}
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
+		return
+	}
+	n, err := r.sessionMgmt.RevokeOthers(req.Context(), subject.TenantID, subject.UserID, subject.SessionID)
+	if err != nil {
+		if errors.Is(err, sessionmgmt.ErrNotFound) {
+			response.Fail(w, response.NewAPIError(response.CodeNotFound, "current session not found", nil))
+			return
+		}
+		response.Fail(w, err)
+		return
+	}
+	response.OK(w, map[string]any{"revoked": n})
 }
 
 func (r *OIDCRouter) discovery(c *gin.Context) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -39,6 +40,32 @@ type Session struct {
 	UserVerified      bool      `json:"uv,omitempty"`
 	CreatedAt         time.Time
 	ExpiresAt         time.Time
+
+	// 设备展示字段：仅用于「这是哪台设备」的可读描述，绝不参与授权判定。
+	// IP/UA 来自建立会话时的请求，不信任客户端自带值；缺字段的旧会话留空。
+	IP        string `json:"ip,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
+}
+
+type deviceContextKey struct{}
+
+// Device 是建立会话时的请求设备事实（IP/User-Agent）。
+// 通过 context 注入而非改 Create 签名：既有调用点无需传参，测试可显式构造。
+type Device struct {
+	IP        string
+	UserAgent string
+}
+
+// WithDevice 把设备事实放进 context，供 sso.Store.Create 读取。
+func WithDevice(ctx context.Context, d Device) context.Context {
+	return context.WithValue(ctx, deviceContextKey{}, d)
+}
+
+func deviceFromContext(ctx context.Context) Device {
+	if d, ok := ctx.Value(deviceContextKey{}).(Device); ok {
+		return d
+	}
+	return Device{}
 }
 
 // AuthContext 把会话中的真实认证事实转成判定上下文。
@@ -71,6 +98,9 @@ type Store interface {
 	Delete(ctx context.Context, tenantID, sessionID string) error
 	// DeleteUserSessions 删除用户在租户下的所有会话（单点登出/改密/停用）。
 	DeleteUserSessions(ctx context.Context, tenantID, userID string) error
+	// ListByUser 列出用户在租户下仍未过期的会话，按创建时间倒序。
+	// 只用于展示与选择撤销对象；返回的会话不能代替 Get 做授权判定。
+	ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error)
 }
 
 // RedisStore 用 Redis 存储 SSO Session。
@@ -112,6 +142,8 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
 	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
 	sess.Methods, sess.AuthTime, sess.UserVerified = authFacts(ctx)
+	device := deviceFromContext(ctx)
+	sess.IP, sess.UserAgent = device.IP, device.UserAgent
 	raw, err := json.Marshal(sess)
 	if err != nil {
 		return nil, err
@@ -139,6 +171,32 @@ func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Sess
 		return nil, ErrNoSession
 	}
 	return &session, nil
+}
+
+func (s *RedisStore) ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error) {
+	key := userIndexKey(tenantID, userID)
+	ids, err := s.rdb.SMembers(ctx, key).Result()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	out := make([]Session, 0, len(ids))
+	for _, id := range ids {
+		sess, err := s.Get(ctx, tenantID, id)
+		if errors.Is(err, ErrNoSession) {
+			// 索引残留的过期/错配条目不展示，也不在这里清理——清理属写路径。
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if sess.UserID != userID || !sess.ExpiresAt.After(now) {
+			continue
+		}
+		out = append(out, *sess)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
 }
 
 func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
@@ -213,6 +271,8 @@ func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl t
 	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
 	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
 	sess.Methods, sess.AuthTime, sess.UserVerified = authFacts(ctx)
+	device := deviceFromContext(ctx)
+	sess.IP, sess.UserAgent = device.IP, device.UserAgent
 	s.sessions[ssoKey(tenantID, id)] = sess
 	key := tenantID + ":" + userID
 	if s.byUser[key] == nil {
@@ -264,6 +324,22 @@ func (s *MemoryStore) DeleteUserSessions(ctx context.Context, tenantID, userID s
 	}
 	delete(s.byUser, key)
 	return nil
+}
+
+func (s *MemoryStore) ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	out := make([]Session, 0, len(s.byUser[tenantID+":"+userID]))
+	for id := range s.byUser[tenantID+":"+userID] {
+		sess, ok := s.sessions[ssoKey(tenantID, id)]
+		if !ok || now.After(sess.ExpiresAt) || sess.UserID != userID {
+			continue
+		}
+		out = append(out, *sess)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
 }
 
 var (
