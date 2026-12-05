@@ -180,6 +180,19 @@ func (a *Authorizer) ValidateToken(ctx context.Context, token string) (Decision,
 	}, nil
 }
 
+// Decide 让 gRPC Authorizer 也能作为资源端中间件的 Decider：
+// 同一份 Decision 语义，不新增第二条鉴权路径。
+func (a *Authorizer) Decide(ctx context.Context, in IntrospectInput) (Decision, error) {
+	opts := make([]AuthorizeOption, 0, 2)
+	if in.OrgID != "" {
+		opts = append(opts, WithOrgID(in.OrgID))
+	}
+	if len(in.Attrs) > 0 {
+		opts = append(opts, WithAttrs(in.Attrs))
+	}
+	return a.Authorize(ctx, in.Token, in.Resource, in.Action, opts...)
+}
+
 func authorizerCredentials(cfg AuthorizerConfig) (credentials.TransportCredentials, error) {
 	if cfg.CACertFile == "" && cfg.CertFile == "" && cfg.KeyFile == "" {
 		return insecure.NewCredentials(), nil

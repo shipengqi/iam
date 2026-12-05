@@ -41,7 +41,7 @@
 
 来源：[ARCHITECTURE.md](ARCHITECTURE.md) §6.1、§11、§16.6～16.10；以下不是已批准的开发排期。
 
-- **原 P2 2.1：Go SDK 资源服务端 JWT 校验中间件与 HTTP introspection 客户端**：由业务接入需求决定；现有 OIDC 客户端的 ID Token 验证不能替代 access token 中间件。
+- ~~**原 P2 2.1：Go SDK 资源服务端 JWT 校验中间件与 HTTP introspection 客户端**~~：**2026-12-05 已完成**，从候选移出，见 [ARCHITECTURE.md](ARCHITECTURE.md) §15.11。本地 JWKS 验签按 ADR-0004 明确不做。
 - **原 P2 2.3：RBAC `dom` 表示与逐元组权限缓存**：先证明现有隔离模型有缺口或有性能瓶颈，不为匹配文档表示而重写；缓存必须满足 [ADR-0004](adr/0004-authoritative-permission-revocation.md) 的即时权限收回要求。
 - **原 3.6：会话/设备管理**：独立确认用户查看设备、撤销会话需求与现有存储能力，明确 API 和自助页面范围。
 - **原 3.6：密码历史**：独立确认客户安全要求、历史保留与校验规则、数据模型和生命周期。

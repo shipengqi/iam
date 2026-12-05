@@ -418,12 +418,12 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | `@iam/sdk-js` | OIDC PKCE、Token 存储/刷新、`prompt=none` 静默登录、租户发现 |
 | `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫；`AuthTransaction` 提交事务深模块（`submit(intent)` 三态，含 needs_mfa 分支，2026-11-29 落地，见 HANDOFF §4.22；needs_mfa 后端协议待定稿） |
 | `@iam/ui` | shadcn 品牌组件（租户自托管页面可选复用） |
-| `iam-sdk-go` | 本地 JWKS JWT 校验中间件、introspection、tenant/org context |
+| `iam-sdk-go` | 集中鉴权 gRPC/HTTP 客户端、标准 net/http 资源端中间件、tenant/org context |
 | `iamctl` | 租户初始化、client 注册、品牌配置 pull/push、migrate、secret rotate |
 
 `iamctl` 支持配置即代码：租户把品牌配置纳入自己仓库，GitOps 管理。
 
-> **实现偏离（2026-11-29 全局审查与修复，详见 [AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md) P0-2 / P1-6）**：上表是目标能力清单。Go SDK 已补 `Authorizer`（gRPC `Authorize`/`ValidateToken`，可选 mTLS）与 `examples/sdk-authorize` 示例，§3 在**服务端 app** 层已贯通。仍未实现：本地 JWKS 验签中间件、introspection；JS/React SDK 因浏览器无法直连 gRPC，需 HTTP introspect 端点（P1-6）+ CORS（P2-6）+ 限流（P2-3）后才能封装，前端层尚未贯通。
+> **实现偏离（2026-11-29 全局审查与修复，详见 [AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md) P0-2 / P1-6；2026-12-05 更新）**：上表是目标能力清单。Go SDK 已补 `Authorizer`（gRPC `Authorize`/`ValidateToken`，可选 mTLS）与 `examples/sdk-authorize` 示例，§3 在**服务端 app** 层已贯通。2026-12-05 补 `HTTPIntrospector`（调 `/api/v1/introspect`）与标准 `net/http` 中间件 `Require`：取 Bearer → 委托决策 → fail-closed（401/403/503），允许时把 `Decision` 注入 context；gRPC Authorizer 也实现同一 `Decider` seam。**不做本地 JWKS 验签**：本地验签会造成策略快照分叉、权限收回延迟，与 ADR-0004 冲突。JS SDK 的 `introspect()` 已封装同一 HTTP 端点，浏览器层由该端点承接。跨模块集成测试在 `apps/auth-service/internal/handler/sdk_introspect_integration_test.go`，用真实 handler + 真实决策器验证 wire 与三种拒绝语义。
 
 ---
 
@@ -586,6 +586,16 @@ iam/
 
 - **验证口径**：`go test` 两侧服务全绿、`go vet` 干净；`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 最终 5 包全绿（ui 12 / sdk-js 38 / sdk-react 56 / pages-web 22 / console-web 121）；`git diff --check` 干净。全量 Go 仅剩 4 个既有生成物漂移基线失败（migcontract 1 + deploycontract 3），非本轮引入。
 - **剩余验收**：真实 Redis / SMTP / broker、邮件实际到达、DNS/TLS、多实例 token CAS 与浏览器 e2e 均不能由本地测试替代，继续保留在 [TODO.md](TODO.md) P1；页面 e2e 本机 78 通过 / 14 失败为既有依赖基线。真实审计事件列表端点落地后，wire adapter 必须产出有主体 / IP / instant 的 `AuditEvent`，不得复用已删除的合成路径。
+
+### 15.11 Go SDK 资源端鉴权客户端与中间件（2026-12-05）
+
+候选能力「原 P2 2.1」关闭；从 TODO 候选移出。已完成项均为本地自动化验证，未部署。
+
+- **Interface**：`sdk.Decider`（`Decide(ctx, IntrospectInput) (Decision, error)`）是资源端中间件唯一依赖的决策 seam；`HTTPIntrospector`（HTTP）与 `Authorizer`（gRPC 薄适配）都实现它，调用方跨同一接口。中间件 `Require` 只取 Bearer、委托决策、注入 `Decision` 到 context，`DecisionFromContext` 取回；不本地验签、不缓存策略，避免权限收回分叉（ADR-0004）。
+- **Wire**：`HTTPIntrospector` 调 `POST /api/v1/introspect`，请求体只有 token/resource/action/org_id/attrs，无 user_id；身份从响应解析。服务端 200 `allowed` 是正常决策，401 携带 `details.error_code`（如 TOKEN_EXPIRED）映射为 `Decision.ErrorCode`，503/传输失败返回 error。
+- **Fail-closed**：`Require` 把缺 Bearer/认证失败→401（带 `WWW-Authenticate`）、策略拒绝→403、决策不可得→503，且绝不调用 next。资源模板默认取 Go 1.22 `r.Pattern`（`GET /r/{id}` → `/r/:id`），不从 URL 猜；ABAC 环境属性由 `DefaultAttrs` 给 `request.path` / `env.remote_ip`。
+- **验证口径**：`go test ./packages/go/sdk/...` 全绿、`go vet` 干净；跨模块集成测试 `apps/auth-service/internal/handler/sdk_introspect_integration_test.go` 用真实 introspect handler + 真实决策器覆盖允许/403/503 三条路径。
+- **明确不做**：本地 JWKS 验签不在 SDK 范围（策略快照分叉、即时收回冲突）；设备页、密码历史、Argon2id、配额与审批流等候选仍按 TODO 逐项等需求输入。
 
 ---
 
