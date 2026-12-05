@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+// ABAC 策略 React 适配：领域规则留在 abac-policy，
+// 读取 / 草稿 / 写 / 错误 / 来源 / 重试由 useDraftCollection 拥有。
+
+import { useCallback, useRef } from "react";
 import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
 import type { ABACPolicy, ABACPolicyInput } from "./data.ts";
+import type { WriteResult } from "./write-ports.ts";
+import { useDraftCollection } from "./use-draft-collection.ts";
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+type Change =
+  | { op: "create"; input: ABACPolicyInput }
+  | { op: "save"; id: string; input: ABACPolicyInput }
+  | { op: "remove"; id: string };
 
 export interface ABACView {
   policies: ABACPolicy[];
@@ -22,41 +28,31 @@ export function useABACPolicies(): ABACView {
   const actions = useRef({ createABAC, saveABAC, removeABAC });
   actions.current = { createABAC, saveABAC, removeABAC };
 
-  const [policies, setPolicies] = useState<ABACPolicy[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const view = useDraftCollection<ABACPolicy[], ABACPolicy[]>({
+    collection: "abac",
+    load: () => api.loadABACPolicies(),
+    project: (policies) => policies,
+    // 列表本身不是本地草稿：服务端是权威，command 只作为 write 的参数载体。
+    patch: (policies) => policies,
+    write: async (_policies, _server, operation) => {
+      const change = operation as Change;
+      const { createABAC: create, saveABAC: save, removeABAC: remove } = actions.current;
+      let result: WriteResult;
+      if (change.op === "create") result = await create(change.input);
+      else if (change.op === "save") result = await save(change.id, change.input);
+      else result = await remove(change.id);
+      if (result.ok) return result;
+      throw result;
+    },
+  });
 
-  const reload = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setPolicies(await api.loadABACPolicies());
-    } catch (reason) {
-      setError(messageOf(reason));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void reload(); }, [reload]);
-
-  const create = useCallback(async (input: ABACPolicyInput) => {
-    const result = await actions.current.createABAC(input);
-    if (result.ok) await reload();
-    return result.ok;
-  }, [reload]);
-
-  const save = useCallback(async (id: string, input: ABACPolicyInput) => {
-    const result = await actions.current.saveABAC(id, input);
-    if (result.ok) await reload();
-    return result.ok;
-  }, [reload]);
-
-  const remove = useCallback(async (id: string) => {
-    const result = await actions.current.removeABAC(id);
-    if (result.ok) await reload();
-    return result.ok;
-  }, [reload]);
-
-  return { policies, loading, error, reload, create, save, remove };
+  return {
+    policies: view.draft ?? [],
+    loading: view.loading,
+    error: view.error,
+    reload: view.reload,
+    create: useCallback((input) => view.save({ op: "create", input }), [view]),
+    save: useCallback((id, input) => view.save({ op: "save", id, input }), [view]),
+    remove: useCallback((id) => view.save({ op: "remove", id }), [view]),
+  };
 }

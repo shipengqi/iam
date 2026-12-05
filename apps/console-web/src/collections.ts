@@ -12,6 +12,7 @@ export type CollectionErrors = Partial<Record<LoadedCollection, ConsoleError>>;
 const COLLECTION_LABELS: Record<LoadedCollection, string> = {
   orgs: "nav.orgs", users: "nav.users", permissions: "nav.permissions",
   providers: "nav.identity", scimTokens: "SCIM Token", apps: "nav.apps", branding: "nav.branding", audit: "nav.audit", roles: "nav.roles",
+  policies: "nav.policies", abac: "abac.title", orgMfa: "orgs.mfaTitle",
 };
 
 /** 有加载器的全部集合；重试计划为空时表示写路径触发的全量重载。 */

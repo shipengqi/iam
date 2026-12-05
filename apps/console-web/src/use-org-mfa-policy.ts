@@ -1,22 +1,16 @@
-// 组织 MFA 策略的 React 适配：读取由 admin API 提供，写入走写意图。
-// 页面只看到草稿与 loading/error，wire 形状收在此模块。
+// 组织 MFA 策略 React 适配：归一、因子切换与校验都在 spec 里，
+// 读取 / 草稿 / 写 / 错误 / 来源 / 重试由 useDraftCollection 拥有。
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useRef } from "react";
 import { t } from "./i18n/index.ts";
 import { api, type OrgMFAPolicy } from "./api.ts";
 import { MFA_FACTORS, type MfaFactor } from "./tenant-config.ts";
 import { useConsole } from "./store.tsx";
+import type { WriteResult } from "./write-ports.ts";
+import { useDraftCollection } from "./use-draft-collection.ts";
+import type { CollectionErrors } from "./collections.ts";
 
-export interface OrgMfaView {
-  draft: OrgMFAPolicy | null;
-  loading: boolean;
-  saving: boolean;
-  error: string | null;
-  reload: () => Promise<void>;
-  save: () => Promise<boolean>;
-  update: (patch: Partial<OrgMFAPolicy>) => void;
-  toggleFactor: (factor: MfaFactor) => void;
-}
+type FactorChange = { kind: "patch"; patch: Partial<OrgMFAPolicy> } | { kind: "toggle"; factor: MfaFactor };
 
 function normalize(raw: OrgMFAPolicy): OrgMFAPolicy {
   const factors = MFA_FACTORS.filter((factor) => raw.allowed_factors?.includes(factor));
@@ -26,72 +20,57 @@ function normalize(raw: OrgMFAPolicy): OrgMFAPolicy {
   };
 }
 
+export interface OrgMfaView {
+  draft: OrgMFAPolicy | null;
+  loading: boolean;
+  saving: boolean;
+  error: string | null;
+  /** 与全局集合同形状的按集合错误，供页面用 CollectionErrors 统一展示。 */
+  errors: CollectionErrors;
+  retry: () => void;
+  reload: () => Promise<void>;
+  save: () => Promise<boolean>;
+  update: (patch: Partial<OrgMFAPolicy>) => void;
+  toggleFactor: (factor: MfaFactor) => void;
+}
+
 export function useOrgMfaPolicy(orgID: string | null): OrgMfaView {
-  const { saveOrgMfaPolicy, notify } = useConsole();
-  const [draft, setDraft] = useState<OrgMFAPolicy | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { saveOrgMfaPolicy } = useConsole();
+  const saveRef = useRef(saveOrgMfaPolicy);
+  saveRef.current = saveOrgMfaPolicy;
 
-  const reload = useCallback(async () => {
-    if (!orgID) {
-      setDraft(null);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      setDraft(normalize(await api.loadOrgMFAPolicy(orgID)));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setLoading(false);
-    }
-  }, [orgID]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  const update = useCallback((patch: Partial<OrgMFAPolicy>) => {
-    setDraft((current) => (current ? { ...current, ...patch } : current));
-  }, []);
-
-  const toggleFactor = useCallback((factor: MfaFactor) => {
-    setDraft((current) => {
-      if (!current) return current;
-      const set = new Set(current.allowed_factors);
-      if (set.has(factor)) set.delete(factor);
-      else set.add(factor);
+  const view = useDraftCollection<OrgMFAPolicy, OrgMFAPolicy>({
+    collection: "orgMfa",
+    load: () => (orgID ? api.loadOrgMFAPolicy(orgID) : Promise.resolve(null)),
+    project: normalize,
+    patch: (draft, change) => {
+      const input = change as FactorChange;
+      if (input.kind === "patch") return { ...draft, ...input.patch };
+      const set = new Set(draft.allowed_factors);
+      if (set.has(input.factor)) set.delete(input.factor);
+      else set.add(input.factor);
       const factors = MFA_FACTORS.filter((item) => set.has(item));
-      if (!factors.length) return current;
-      return { ...current, allowed_factors: factors };
-    });
-  }, []);
+      return factors.length ? { ...draft, allowed_factors: factors } : draft;
+    },
+    validate: (draft) => draft.allowed_factors.length ? null : t("policies.error.mfaMethodsEmpty"),
+    write: async (draft) => {
+      if (!orgID) throw new Error("no org selected");
+      const result: WriteResult = await saveRef.current(orgID, draft);
+      if (result.ok) return result;
+      throw result;
+    },
+  }, orgID);
 
-  const save = useCallback(async () => {
-    if (!orgID || !draft) return false;
-    if (!draft.allowed_factors.length) {
-      setError(t("policies.error.mfaMethodsEmpty"));
-      return false;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await saveOrgMfaPolicy(orgID, draft);
-      if (!result.ok) {
-        setError(result.message);
-        return false;
-      }
-      notify(t("orgs.mfaSaved"), "success");
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }, [orgID, draft, saveOrgMfaPolicy, notify]);
-
-  return { draft, loading, saving, error, reload, save, update, toggleFactor };
+  return {
+    draft: view.draft,
+    loading: view.loading,
+    saving: view.saving,
+    error: view.error,
+    errors: view.errors,
+    retry: view.retry,
+    reload: view.reload,
+    save: view.save,
+    update: useCallback((patch) => view.update({ kind: "patch", patch }), [view]),
+    toggleFactor: useCallback((factor) => view.update({ kind: "toggle", factor }), [view]),
+  };
 }

@@ -430,7 +430,19 @@ pnpm -r typecheck && pnpm -r test
 ```
 新增用例：三集合的来源与错误出现在 origins/errors 中；`FORBIDDEN`/`UNAUTHORIZED`/`STATE_UNAVAILABLE` 分流生效；保存失败只报一次（toast 或内联，二选一）；草稿与基准保持。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 8 完成）
+
+- **对应项**：候选 8（C8 四份草稿生命周期，含「双重报错」小项）。
+- **代码缺口与修复**：
+  - 新建 `draft-collection.ts` 深 module：一个实例拥有「服务端基准 + 本地草稿 + 一个写意图」的完整生命周期（装载、投影、编辑、即时校验、保存、发布、来源、错误、重试、generation 失效保护）。对外只暴露 `snapshot / subscribe / load / update / save / publish / retry`；四个 adapter（load / project / patch / write，publish 可选）由调用方注入。
+  - 新建 `use-draft-collection.ts` React adapter：spec 用 ref 固定，module 只构造一次；任意 notice / 全量重载不再冲掉正在编辑的草稿。`useSyncExternalStore` 消费稳定快照引用。
+  - 四个 hook 退成领域声明：`use-tenant-policy` 保留 `tenant-policy.ts` 的 load/save 深 module 并把校验导出为 `validate` 走即时反馈；`use-abac-policies` 把 create/save/remove 作为 `save(operation)` 的命令载体，列表由服务端权威重读；`use-org-mfa-policy` 归一与因子切换进 spec；`use-branding` 复用 `branding-editor` 的字段规则与 dirty 判定，save/publish 两个意图都经 module。
+  - **来源 / 错误 / 重试接进同一 seam**：`LoadedCollection` 增加 `policies` / `abac` / `orgMfa`，`data.ts` 的 `DATA_COLLECTIONS` 与 `collections.ts` 的 `COLLECTION_LABELS` 补齐成员，`origins.ts` 的 `resolveOrigins` / `resolveLoadErrors` / `OriginLoadResults` 覆盖三集合。module 用 `declaredErrors` + `resolveLoadErrors` 产出按集合归属的 errors，用 `resolveOrigins` 产出 origin，用 `describeConsoleError` 做 FORBIDDEN / UNAUTHORIZED / STATE_UNAVAILABLE 分流——三个 hook 里重抄的 `messageOf` 全部删除。
+  - **双重报错**：`write-transaction.ts` 已 notify 成功 / 失败；module 的 `save` / `publish` 失败时既不写内联 error，也吞掉 adapter 抛出的 `WriteResult`，只返回 `false`。内联 error 只承载客户端即时校验与本集合读取分流文案。`orgs-page.tsx` 的 OrgMfaPanel 改走 `CollectionErrors`，与页面 orgs 集合共用同一错误展示 seam。
+- **配置 / 模型决策**：写后刷新统一为「重新装载服务端基准」而非用写返回值替换草稿——草稿集合不在 `console-read` 全量计划中，基准必须在 module 内回到服务端最新值；写后失效仍由既有 `policy_version` / 集合 invalidation 链路在服务端触发，客户端只是把基准重新投影。ABAC 列表不由本地草稿编辑，服务端是唯一权威。`spec.validate` 只做即时反馈，服务端校验仍是唯一权威。新增三个集合只作草稿身份，不进 `ALL_COLLECTIONS` 全量加载计划。未改数据库、迁移或部署契约。
+- **修改范围**：新增 `apps/console-web/src/{draft-collection,draft-collection.test,use-draft-collection}.ts`；重写四个 hook；改 `tenant-policy.ts`（导出 `validate`）、`origins.ts`、`collections.ts`、`data.ts`、`pages/orgs-page.tsx`、`collections.test.ts`；本交接文档。
+- **验证结果**：新增 7 个 module 契约用例（三集合来源与错误归属、三类错误分流、失败只报一次、草稿与基准保持、写成功重载、即时校验不发写意图、订阅语义）+ 1 个集合声明用例。`pnpm --filter @iam/console-web test` 113/113 通过（原 105）；`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿；`git diff --check` 干净。
+- **剩余验收项**：浏览器 e2e（console-web Playwright）需完整依赖环境补跑；本会话未触碰真实后端，`policies` / `abac` / `orgMfa` 三条读取路径的真实 HTTP 行为（尤其组织 MFA 的 orgID 切换与 ABAC 写后列表刷新）仍需在联调环境确认。既有 5 个 Go 生成物漂移基线失败与会话 1 已记录项不变。
 
 ---
 

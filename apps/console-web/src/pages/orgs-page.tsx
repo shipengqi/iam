@@ -7,14 +7,15 @@ import { MFA_FACTORS, type MfaFactor } from "../tenant-config.ts";
 import { useOrgMfaPolicy } from "../use-org-mfa-policy.ts";
 
 function OrgMfaPanel({ orgID }: { orgID: string }) {
-  const { draft, loading, saving, error, reload, save, update, toggleFactor } = useOrgMfaPolicy(orgID);
+  const { draft, loading, saving, error, errors, retry, reload, save, update, toggleFactor } = useOrgMfaPolicy(orgID);
 
   return (
     <Panel title={t("orgs.mfaTitle")} subtitle={t("orgs.mfaHint")}
       actions={<button className="btn small" onClick={() => void reload()} disabled={loading || saving}>{t("common.reload")}</button>}>
       <div className="panel-body">
         {loading ? <p className="small">{t("common.loading")}</p> : null}
-        {error ? <p className="policy-error" role="alert">{error}</p> : null}
+        <CollectionErrors errors={errors} retry={retry} />
+        {error && !Object.keys(errors).length ? <p className="policy-error" role="alert">{error}</p> : null}
         {draft ? (
           <div className="form-grid">
             <div className="full policy-flags">

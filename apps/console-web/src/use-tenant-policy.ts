@@ -1,15 +1,23 @@
-// 策略页的 React 适配：把 tenant-policy 深模块接到 console context。
-// 组件只拿到草稿、加载/保存状态与三个 patch 动作，不接触 wire 形状或写意图。
+// 策略页 React 适配：领域规则留在 tenant-policy 深模块，
+// 读取 / 草稿 / 写 / 错误 / 来源 / 重试由 useDraftCollection 拥有。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
-import { createTenantPolicyModule, type AdvancedPolicyDraft, type TenantPolicyEditor, type PolicyDraft } from "./tenant-policy.ts";
+import { createTenantPolicyModule, validate, type AdvancedPolicyDraft, type PolicyDraft } from "./tenant-policy.ts";
 import type { AuthPolicyDraft, LoginPolicyDraft, PasswordPolicyDraft, TenantConfig } from "./tenant-config.ts";
+import { useDraftCollection } from "./use-draft-collection.ts";
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+type PolicyChange =
+  | { section: "password"; patch: Partial<PasswordPolicyDraft> }
+  | { section: "auth"; patch: Partial<AuthPolicyDraft> }
+  | { section: "login"; patch: Partial<LoginPolicyDraft> }
+  | { section: "advanced"; patch: Partial<AdvancedPolicyDraft> };
+
+const okResult = (value: unknown) => ({
+  ok: true as const, mode: "live" as const, code: "POLICY_SAVE.OK",
+  message: "", value, credential: null,
+});
 
 export interface TenantPolicyView {
   draft: PolicyDraft | null;
@@ -26,73 +34,39 @@ export interface TenantPolicyView {
 
 export function useTenantPolicy(): TenantPolicyView {
   const { savePolicies } = useConsole();
-
-  // store 的动作身份随数据快照变化；用 ref 固定 editor 的生命周期，
-  // 否则任意 notice / reload 都会重建 editor 并冲掉正在编辑的草稿。
   const saveRef = useRef(savePolicies);
   saveRef.current = savePolicies;
-
-  const editor = useMemo<TenantPolicyEditor>(() => createTenantPolicyModule({
+  const editor = useMemo(() => createTenantPolicyModule({
     load: () => api.loadOwnTenantConfig(),
-    save: async (config: TenantConfig) => {
+    save: async (config) => {
       const result = await saveRef.current(config);
-      if (!result.ok) throw new Error(result.message);
-      return result.value as TenantConfig;
+      if (result.ok) return result.value as TenantConfig;
+      throw result;
     },
   }), []);
 
-  const [draft, setDraft] = useState<PolicyDraft | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const view = useDraftCollection<PolicyDraft, PolicyDraft>({
+    collection: "policies",
+    load: () => editor.load(),
+    project: (draft) => draft,
+    patch: (draft, change) => {
+      const { section, patch } = change as PolicyChange;
+      return { ...draft, [section]: { ...draft[section], ...patch } } as PolicyDraft;
+    },
+    validate,
+    write: async (draft) => okResult(await editor.save(draft)),
+  });
 
-  const reload = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setDraft(await editor.load());
-    } catch (reason) {
-      setError(messageOf(reason));
-    } finally {
-      setLoading(false);
-    }
-  }, [editor]);
-
-  useEffect(() => { void reload(); }, [reload]);
-
-  const updatePassword = useCallback((patch: Partial<PasswordPolicyDraft>) => {
-    setDraft((current) => current ? { ...current, password: { ...current.password, ...patch } } : current);
-  }, []);
-
-  const updateAuth = useCallback((patch: Partial<AuthPolicyDraft>) => {
-    setDraft((current) => current ? { ...current, auth: { ...current.auth, ...patch } } : current);
-  }, []);
-
-  const updateLogin = useCallback((patch: Partial<LoginPolicyDraft>) => {
-    setDraft((current) => current ? { ...current, login: { ...current.login, ...patch } } : current);
-  }, []);
-
-  const updateAdvanced = useCallback((patch: Partial<AdvancedPolicyDraft>) => {
-    setDraft((current) => current ? {
-      ...current,
-      advanced: { ...current.advanced, ...patch },
-    } : current);
-  }, []);
-
-  const save = useCallback(async () => {
-    if (!draft || saving) return false;
-    setSaving(true);
-    setError(null);
-    try {
-      setDraft(await editor.save(draft));
-      return true;
-    } catch (reason) {
-      setError(messageOf(reason));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }, [draft, editor, saving]);
-
-  return { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, updateAdvanced, reload, save };
+  return {
+    draft: view.draft,
+    loading: view.loading,
+    saving: view.saving,
+    error: view.error,
+    updatePassword: useCallback((patch) => view.update({ section: "password", patch }), [view]),
+    updateAuth: useCallback((patch) => view.update({ section: "auth", patch }), [view]),
+    updateLogin: useCallback((patch) => view.update({ section: "login", patch }), [view]),
+    updateAdvanced: useCallback((patch) => view.update({ section: "advanced", patch }), [view]),
+    reload: view.reload,
+    save: view.save,
+  };
 }

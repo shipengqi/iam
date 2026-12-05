@@ -202,6 +202,8 @@ export type DataOrigin = "live" | "unavailable";
 export const DATA_COLLECTIONS = [
   "orgs", "users", "roles", "permissions", "providers", "scimTokens",
   "webhooks", "apps", "branding", "policies", "audit", "activities", "pending",
+  // 草稿集合：读取与错误归属由 draft-collection module 拥有，不进 console-read 的全量计划。
+  "abac", "orgMfa",
 ] as const;
 
 export type DataCollection = (typeof DATA_COLLECTIONS)[number];

@@ -1,0 +1,58 @@
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+// React adapter：把 draft-collection module 接到组件。
+// spec 的函数身份每次渲染都变，用 ref 固定到 module 上；module 本身只构造一次，
+// 因此任意 notice / 全量重载都不会冲掉用户正在编辑的草稿。
+
+import {
+  createDraftCollection, type DraftCollection, type DraftSnapshot, type DraftSpec,
+} from "./draft-collection.ts";
+
+export interface DraftView<TDraft> extends DraftSnapshot<TDraft> {
+  update(change: unknown): void;
+  save(operation?: unknown): Promise<boolean>;
+  publish(): Promise<boolean>;
+  reload(): Promise<void>;
+  retry(): void;
+}
+
+/**
+ * @param spec 领域 adapter；函数体每次渲染都可以是新的，内部只取最新值。
+ * @param reloadKey 变化时重新装载基准（如组织 MFA 策略的 orgID）。
+ */
+export function useDraftCollection<TDraft, TServer>(
+  spec: DraftSpec<TDraft, TServer>,
+  reloadKey?: string | null,
+): DraftView<TDraft> {
+  const specRef = useRef(spec);
+  specRef.current = spec;
+
+  const module = useMemo<DraftCollection<TDraft>>(() => createDraftCollection<TDraft, TServer>({
+    collection: specRef.current.collection,
+    load: () => specRef.current.load(),
+    project: (server) => specRef.current.project(server),
+    patch: (draft, change) => specRef.current.patch(draft, change),
+    validate: (draft) => specRef.current.validate?.(draft) ?? null,
+    write: (draft, server, operation) => specRef.current.write(draft, server, operation),
+    publish: specRef.current.publish
+      ? (draft, server) => specRef.current.publish!(draft, server)
+      : undefined,
+    publishGuard: specRef.current.publishGuard
+      ? (draft, baseline) => specRef.current.publishGuard!(draft, baseline)
+      : undefined,
+    dirty: specRef.current.dirty
+      ? (draft, baseline) => specRef.current.dirty!(draft, baseline)
+      : undefined,
+  }), []);
+
+  const snapshot = useSyncExternalStore(module.subscribe, module.snapshot, module.snapshot);
+
+  useEffect(() => { void module.load(); }, [module, reloadKey]);
+
+  const update = useCallback((change: unknown) => module.update(change), [module]);
+  const save = useCallback((operation?: unknown) => module.save(operation), [module]);
+  const publish = useCallback(() => module.publish(), [module]);
+  const reload = useCallback(() => module.load(), [module]);
+  const retry = useCallback(() => module.retry(), [module]);
+
+  return { ...snapshot, update, save, publish, reload, retry };
+}

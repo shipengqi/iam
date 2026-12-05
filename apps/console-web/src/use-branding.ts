@@ -1,16 +1,18 @@
 import { t } from "./i18n/index.ts";
-// 品牌页的 React 适配：只把服务端快照、草稿状态与两个写动作接起来。
-// 字段规则与 dirty 判定属于 branding-editor；这里不重复实现任何品牌领域知识。
+// 品牌页 React 适配：字段白名单、校验与 dirty 判定留在 branding-editor 深模块，
+// 读取 / 草稿 / 写 / 发布 / 错误 / 来源 / 重试由 useDraftCollection 拥有。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef } from "react";
+import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
 import { createBrandingEditor, type BrandingFields } from "./branding-editor.ts";
 import type { Branding } from "./data.ts";
 import type { WriteResult } from "./write-ports.ts";
+import { useDraftCollection } from "./use-draft-collection.ts";
 
-function messageOf(result: WriteResult): string {
-  return result.ok ? "" : result.message;
-}
+const accepted = (value: unknown): WriteResult => ({
+  ok: true, mode: "live", code: "BRANDING.OK", message: "", value, credential: null,
+});
 
 export interface BrandingEditorView {
   draft: Branding | null;
@@ -25,92 +27,43 @@ export interface BrandingEditorView {
 }
 
 export function useBranding(): BrandingEditorView {
-  const { data, retryCollections, updateBranding, publishBranding } = useConsole();
+  const { updateBranding, publishBranding } = useConsole();
   const editor = useMemo(() => createBrandingEditor(), []);
   const saveRef = useRef(updateBranding);
   saveRef.current = updateBranding;
   const publishRef = useRef(publishBranding);
   publishRef.current = publishBranding;
 
-  const [draft, setDraft] = useState<Branding | null>(null);
-  const [baseline, setBaseline] = useState<Branding | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [publishing, setPublishing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // 服务端快照是唯一的基线；保存/发布成功后写模块触发的 reload 会回到这里。
-  const serverBrand = data.branding;
-  useEffect(() => {
-    const next = editor.normalize(serverBrand);
-    setDraft(next);
-    setBaseline(next);
-    setError(null);
-  }, [serverBrand, editor]);
-
-  const update = useCallback((patch: Partial<BrandingFields>) => {
-    setDraft((current) => (current ? editor.update(current, patch) : current));
-  }, [editor]);
-
-  const save = useCallback(async () => {
-    if (!draft || saving) return false;
-    const problem = editor.validate(draft);
-    if (problem) {
-      setError(problem);
-      return false;
-    }
-    setSaving(true);
-    setError(null);
-    try {
+  const view = useDraftCollection<Branding, Branding>({
+    collection: "branding",
+    // 品牌草稿与已发布配置同源于 admin API；公开登录页只读已发布列，草稿不泄露。
+    load: () => api.loadBranding(),
+    project: (server) => editor.normalize(server),
+    patch: (draft, change) => editor.update(draft, change as Partial<BrandingFields>),
+    validate: (draft) => editor.validate(draft),
+    write: async (draft) => {
       const result = await saveRef.current(draft);
-      if (!result.ok) {
-        setError(messageOf(result));
-        return false;
-      }
-      const next = editor.normalize(result.value as Branding);
-      setDraft(next);
-      setBaseline(next);
-      return true;
-    } finally {
-      setSaving(false);
-    }
-  }, [draft, editor, saving]);
-
-  const publish = useCallback(async () => {
-    if (!draft || publishing) return false;
-    if (editor.dirty(draft, baseline ?? draft)) {
-      setError(t("branding.publishBlocked"));
-      return false;
-    }
-    setPublishing(true);
-    setError(null);
-    try {
+      if (result.ok) return accepted(result.value);
+      throw result;
+    },
+    publish: async () => {
       const result = await publishRef.current();
-      if (!result.ok) {
-        setError(messageOf(result));
-        return false;
-      }
-      const next = editor.normalize(result.value as Branding);
-      setDraft(next);
-      setBaseline(next);
-      return true;
-    } finally {
-      setPublishing(false);
-    }
-  }, [draft, baseline, editor, publishing]);
-
-  const reload = useCallback(() => {
-    retryCollections(["branding"]);
-  }, [retryCollections]);
+      if (result.ok) return accepted(result.value);
+      throw result;
+    },
+    publishGuard: (draft, baseline) => editor.dirty(draft, baseline) ? t("branding.publishBlocked") : null,
+    dirty: (draft, baseline) => editor.dirty(draft, baseline),
+  });
 
   return {
-    draft,
-    dirty: draft && baseline ? editor.dirty(draft, baseline) : false,
-    saving,
-    publishing,
-    error,
-    update,
-    save,
-    publish,
-    reload,
+    draft: view.draft,
+    dirty: view.dirty,
+    saving: view.saving,
+    publishing: view.publishing,
+    error: view.error,
+    update: useCallback((patch) => view.update(patch), [view]),
+    save: view.save,
+    publish: view.publish,
+    reload: () => { void view.reload(); },
   };
 }

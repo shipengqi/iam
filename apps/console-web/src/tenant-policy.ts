@@ -230,7 +230,7 @@ function inRange(value: number, [min, max]: readonly [number, number], message: 
 
 // 与后端 domain.Validate 的区间一致；只用于即时反馈，
 // 服务端校验仍是拒绝非法配置的唯一权威。
-function validate(draft: PolicyDraft): string | null {
+export function validate(draft: PolicyDraft): string | null {
   const password = draft.password;
   if (!Number.isInteger(password.minLength) || password.minLength < 4 || password.minLength > 64) {
     return t("policies.error.minRange");

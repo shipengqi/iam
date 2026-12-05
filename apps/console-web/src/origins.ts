@@ -9,7 +9,9 @@ import type { ConsoleError } from "./console-error.ts";
 
 /** 一次加载真正涉及的集合。错误按集合归属，而不是全局第一个失败。 */
 export type LoadedCollection =
-  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "roles" | "apps" | "branding" | "audit";
+  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "roles" | "apps" | "branding" | "audit"
+  // 草稿集合：由 draft-collection module 装载，错误与来源仍按集合归属。
+  | "policies" | "abac" | "orgMfa";
 export type LoadErrors = Partial<Record<LoadedCollection, ConsoleError>>;
 
 /** 每个失败集合保留自己的错误；成功集合不携带别人的错误。 */
@@ -29,6 +31,9 @@ export function resolveLoadErrors(results: OriginLoadResults): LoadErrors {
   add("apps", results.apps);
   add("branding", results.branding);
   add("audit", results.audit);
+  add("policies", results.policies);
+  add("abac", results.abac);
+  add("orgMfa", results.orgMfa);
   return errors;
 }
 
@@ -44,6 +49,9 @@ export interface OriginLoadResults {
   apps?: PromiseSettledResult<unknown>;
   branding?: PromiseSettledResult<unknown>;
   audit?: PromiseSettledResult<unknown>;
+  policies?: PromiseSettledResult<unknown>;
+  abac?: PromiseSettledResult<unknown>;
+  orgMfa?: PromiseSettledResult<unknown>;
 }
 
 /** 只有真正拿到服务端数据的集合才标 live；失败时保留上一次来源（首次即 unavailable）。 */
@@ -59,6 +67,9 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     audit: results.audit?.status === "fulfilled" ? "live" : current.audit,
     apps: results.apps?.status === "fulfilled" ? "live" : current.apps,
     branding: results.branding?.status === "fulfilled" ? "live" : current.branding,
+    policies: results.policies?.status === "fulfilled" ? "live" : current.policies,
+    abac: results.abac?.status === "fulfilled" ? "live" : current.abac,
+    orgMfa: results.orgMfa?.status === "fulfilled" ? "live" : current.orgMfa,
   };
 }
 
