@@ -4,17 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
 // BrandingService 是品牌草稿/发布的唯一规则点：wire 校验、默认值补齐、版本推进
 // 和审计事实都藏在实现里。调用方只需给出可信租户与原始 JSON，不需要知道表结构、
 // 草稿与已发布列的区分，也不需要自己拼装审计事件。
+//
+// 默认值、逐字段回落与 wire 形状由 platform/tenantbranding 独占；本 module 只
+// 额外负责「写方向」的严格校验与版本推进。
 type BrandingService struct {
 	repo     repository.BrandingRepository
 	recorder brandingRecorder
@@ -29,50 +32,8 @@ func NewBrandingService(repo repository.BrandingRepository, recorder brandingRec
 	return &BrandingService{repo: repo, recorder: recorder}
 }
 
-// BrandingLogin 使用指针布尔，确保显式的 false 不会被 omitempty 吞掉。
-type BrandingLogin struct {
-	ShowRegister       *bool `json:"showRegister,omitempty"`
-	ShowForgotPassword *bool `json:"showForgotPassword,omitempty"`
-}
-
-// brandingConfig 是持久化与公开视图共用的 wire 形状，不含管理端元数据。
-type brandingConfig struct {
-	TenantID         string         `json:"tenantId"`
-	ProductName      string         `json:"productName"`
-	OrganizationName string         `json:"organizationName"`
-	LogoURL          string         `json:"logoUrl,omitempty"`
-	FaviconURL       string         `json:"faviconUrl,omitempty"`
-	Copyright        string         `json:"copyright"`
-	PrimaryColor     string         `json:"primaryColor"`
-	Locale           []string       `json:"locale,omitempty"`
-	Login            *BrandingLogin `json:"login,omitempty"`
-}
-
-// BrandingView 与 packages/ui 的 Branding wire 形状对齐，另附管理端版本元数据。
-type BrandingView struct {
-	brandingConfig
-	DraftVersion int    `json:"draftVersion"`
-	PublishedAt  string `json:"publishedAt"`
-}
-
-func (v BrandingView) config() brandingConfig { return v.brandingConfig }
-func (c brandingConfig) view() BrandingView  { return BrandingView{brandingConfig: c} }
-
-// 默认值与 auth-service 的 public branding 兜底保持一致，管理端首屏不会
-// 出现与登录页不同的品牌文案。
-func defaultBrandingView(tenantID string) BrandingView {
-	return BrandingView{brandingConfig: brandingConfig{
-		TenantID:         tenantID,
-		ProductName:      "Workforce ID",
-		OrganizationName: "IAM",
-		Copyright:        "© 2026 IAM",
-		PrimaryColor:     "#FFE3D6",
-	}}
-}
-
 var (
-	brandColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
-	brandFields  = map[string]bool{
+	brandFields = map[string]bool{
 		"tenantId": true, "productName": true, "organizationName": true,
 		"logoUrl": true, "faviconUrl": true, "copyright": true,
 		"primaryColor": true, "locale": true, "login": true,
@@ -86,17 +47,18 @@ func brandingError(message string) error {
 	return response.NewAPIError(response.CodeValidation, message, nil)
 }
 
-// decodeBranding 把任意 JSON 投影为受控 wire：未知字段拒绝、类型与长度校验、
+// decodeBranding 校验写方向的原始 JSON：未知字段拒绝、类型与长度校验、
 // URL scheme 白名单；tenantId 以可信上下文为准，不接受请求体改租户。
-func decodeBranding(tenantID string, raw []byte) (BrandingView, string, error) {
-	view := defaultBrandingView(tenantID)
+// 归一化与默认值补齐交给 tenantbranding.Normalize，与公开读取共用同一份规则。
+func decodeBranding(tenantID string, raw []byte) (tenantbranding.View, string, error) {
+	fallback := tenantbranding.View{Config: tenantbranding.Default(tenantID)}
 	var fields map[string]json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return view, "", brandingError("branding config must be a JSON object")
+		return fallback, "", brandingError("branding config must be a JSON object")
 	}
 	for key := range fields {
 		if !brandFields[key] {
-			return view, "", brandingError("unknown branding field: " + key)
+			return fallback, "", brandingError("unknown branding field: " + key)
 		}
 	}
 	text := func(key string, max int) (string, error) {
@@ -113,105 +75,78 @@ func decodeBranding(tenantID string, raw []byte) (BrandingView, string, error) {
 		}
 		return out, nil
 	}
-	productName, err := text("productName", 80)
-	if err != nil {
-		return view, "", err
-	}
-	organizationName, err := text("organizationName", 120)
-	if err != nil {
-		return view, "", err
-	}
-	copyright, err := text("copyright", 200)
-	if err != nil {
-		return view, "", err
+	for _, field := range []struct {
+		name string
+		max  int
+	}{{"productName", 80}, {"organizationName", 120}, {"copyright", 200}} {
+		if _, err := text(field.name, field.max); err != nil {
+			return fallback, "", err
+		}
 	}
 	primaryColor, err := text("primaryColor", 16)
 	if err != nil {
-		return view, "", err
+		return fallback, "", err
 	}
 	logoURL, err := text("logoUrl", 2048)
 	if err != nil {
-		return view, "", err
+		return fallback, "", err
 	}
 	faviconURL, err := text("faviconUrl", 2048)
 	if err != nil {
-		return view, "", err
+		return fallback, "", err
 	}
 	tenantClaim, err := text("tenantId", 36)
 	if err != nil {
-		return view, "", err
+		return fallback, "", err
 	}
 	if tenantClaim != "" && tenantClaim != tenantID {
-		return view, "", brandingError("tenantId does not match the authenticated tenant")
+		return fallback, "", brandingError("tenantId does not match the authenticated tenant")
 	}
-	if productName != "" {
-		view.ProductName = productName
-	}
-	if organizationName != "" {
-		view.OrganizationName = organizationName
-	}
-	if copyright != "" {
-		view.Copyright = copyright
-	}
-	if primaryColor != "" {
-		if !brandColorRe.MatchString(primaryColor) {
-			return view, "", brandingError("primaryColor must be a #RRGGBB value")
-		}
-		view.PrimaryColor = primaryColor
+	if primaryColor != "" && !tenantbranding.ValidPrimaryColor(primaryColor) {
+		return fallback, "", brandingError("primaryColor must be a #RRGGBB value")
 	}
 	for name, url := range map[string]string{"logoUrl": logoURL, "faviconUrl": faviconURL} {
 		if url != "" && !brandSafeURL(url) {
-			return view, "", brandingError(name + " must be an https or same-origin path")
+			return fallback, "", brandingError(name + " must be an https or same-origin path")
 		}
 	}
-	view.LogoURL, view.FaviconURL = logoURL, faviconURL
-
 	if rawLocale, ok := fields["locale"]; ok {
 		var locale []string
 		if err := json.Unmarshal(rawLocale, &locale); err != nil || len(locale) > 10 {
-			return view, "", brandingError("locale must be an array of at most 10 tags")
+			return fallback, "", brandingError("locale must be an array of at most 10 tags")
 		}
 		for _, tag := range locale {
 			if tag == "" {
-				return view, "", brandingError("locale tags must be non-empty")
+				return fallback, "", brandingError("locale tags must be non-empty")
 			}
 		}
-		view.Locale = locale
 	}
 	if rawLogin, ok := fields["login"]; ok {
 		var loginFields map[string]json.RawMessage
 		if err := json.Unmarshal(rawLogin, &loginFields); err != nil || loginFields == nil {
-			return view, "", brandingError("login must be an object")
+			return fallback, "", brandingError("login must be an object")
 		}
 		for key := range loginFields {
 			if !brandLoginFields[key] {
-				return view, "", brandingError("unknown login field: " + key)
+				return fallback, "", brandingError("unknown login field: " + key)
 			}
 		}
-		login := &BrandingLogin{}
 		for _, key := range []string{"showRegister", "showForgotPassword"} {
-			value, ok := loginFields[key]
-			if !ok {
+			if _, ok := loginFields[key]; !ok {
 				continue
 			}
 			var flag bool
-			if err := json.Unmarshal(value, &flag); err != nil {
-				return view, "", brandingError("login." + key + " must be a boolean")
-			}
-			if key == "showRegister" {
-				login.ShowRegister = &flag
-			} else {
-				login.ShowForgotPassword = &flag
+			if err := json.Unmarshal(loginFields[key], &flag); err != nil {
+				return fallback, "", brandingError("login." + key + " must be a boolean")
 			}
 		}
-		view.Login = login
 	}
 
-	normalized, err := json.Marshal(view.config())
+	cfg, normalized, err := tenantbranding.Normalize(tenantID, string(raw))
 	if err != nil {
-		return view, "", fmt.Errorf("branding: marshal config: %w", err)
+		return fallback, "", brandingError("branding config is invalid")
 	}
-	return view, string(normalized), nil
+	return tenantbranding.View{Config: cfg}, normalized, nil
 }
 
 func brandSafeURL(value string) bool {
@@ -221,37 +156,20 @@ func brandSafeURL(value string) bool {
 	return strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//")
 }
 
-func viewFromRow(tenantID, config string, draftVersion int, publishedAt *time.Time) (BrandingView, string, error) {
-	view := defaultBrandingView(tenantID)
-	if strings.TrimSpace(config) != "" {
-		var stored brandingConfig
-		if err := json.Unmarshal([]byte(config), &stored); err == nil {
-			stored.TenantID = tenantID
-			if stored.ProductName == "" {
-				stored.ProductName = view.ProductName
-			}
-			if stored.OrganizationName == "" {
-				stored.OrganizationName = view.OrganizationName
-			}
-			if stored.Copyright == "" {
-				stored.Copyright = view.Copyright
-			}
-			if stored.PrimaryColor == "" {
-				stored.PrimaryColor = view.PrimaryColor
-			}
-			view = stored.view()
-		}
+func viewFromRow(tenantID, config string, draftVersion int, publishedAt *time.Time) (tenantbranding.View, string, error) {
+	cfg, normalized, err := tenantbranding.Normalize(tenantID, config)
+	if err != nil {
+		return tenantbranding.View{}, "", err
 	}
-	view.DraftVersion = draftVersion
+	view := tenantbranding.View{Config: cfg, DraftVersion: draftVersion}
 	if publishedAt != nil {
 		view.PublishedAt = publishedAt.UTC().Format(time.RFC3339)
 	}
-	normalized, err := json.Marshal(view.config())
-	return view, string(normalized), err
+	return view, normalized, nil
 }
 
 // Get 返回管理端草稿视图：优先草稿，草稿为空时回落到已发布配置，都没有则用默认值。
-func (s *BrandingService) Get(ctx context.Context, tenantID string) (*BrandingView, error) {
+func (s *BrandingService) Get(ctx context.Context, tenantID string) (*tenantbranding.View, error) {
 	row, err := s.repo.Get(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -268,7 +186,7 @@ func (s *BrandingService) Get(ctx context.Context, tenantID string) (*BrandingVi
 }
 
 // SaveDraft 校验并原子写入草稿版本；写入与审计事实在同一事务内提交。
-func (s *BrandingService) SaveDraft(ctx context.Context, tenantID string, raw []byte) (*BrandingView, error) {
+func (s *BrandingService) SaveDraft(ctx context.Context, tenantID string, raw []byte) (*tenantbranding.View, error) {
 	view, normalized, err := decodeBranding(tenantID, raw)
 	if err != nil {
 		return nil, err
@@ -295,17 +213,17 @@ func (s *BrandingService) SaveDraft(ctx context.Context, tenantID string, raw []
 
 // Publish 把当前草稿提升为已发布版本。首次发布保留 version=1，此后每次 +1；
 // 草稿版本不重置，保留编辑历史。品牌不改变授权，故不递增 policy_version。
-func (s *BrandingService) Publish(ctx context.Context, tenantID string) (*BrandingView, error) {
+func (s *BrandingService) Publish(ctx context.Context, tenantID string) (*tenantbranding.View, error) {
 	row, err := s.repo.Get(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(row.DraftJSON) == "" {
+		return nil, response.NewAPIError(response.CodeConflict, "no branding draft to publish", nil)
+	}
 	view, config, err := viewFromRow(tenantID, row.DraftJSON, row.DraftVersion, row.PublishedAt)
 	if err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(row.DraftJSON) == "" || strings.TrimSpace(config) == "" {
-		return nil, response.NewAPIError(response.CodeConflict, "no branding draft to publish", nil)
 	}
 	version := row.Version
 	if version < 1 {

@@ -1,47 +1,35 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
-
-// BrandingView 是公开品牌配置视图，字段与 docs/ARCHITECTURE.md §4.1 一致。
-type BrandingView struct {
-	TenantID         string   `json:"tenantId"`
-	ProductName      string   `json:"productName"`
-	OrganizationName string   `json:"organizationName"`
-	LogoURL          string   `json:"logoUrl,omitempty"`
-	FaviconURL       string   `json:"faviconUrl,omitempty"`
-	Copyright        string   `json:"copyright"`
-	PrimaryColor     string   `json:"primaryColor"`
-	Locale           []string `json:"locale,omitempty"`
-	Login            any      `json:"login,omitempty"`
-}
 
 // PublicRouter 提供托管页面启动时需要读取的公开只读端点。
 // 这些端点不返回任何用户数据，仅返回租户白标与策略。
 type PublicRouter struct {
 	surface *httpsurface.Surface
-	store   *db.Store
+	brands  tenantbranding.Reader
 }
 
 // NewPublicRouter 为独立测试构造公开只读路由，自建一个带准入的 Surface。
 // 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
-// admission 是必需依赖：nil 属装配错误，启动期 panic；策略读不到就 503。
-func NewPublicRouter(admission tenantadmission.TenantAdmission, store *db.Store) *PublicRouter {
+// admission 与 brands 都是必需依赖：nil 属装配错误，启动期 panic；
+// 策略或品牌读不到就 503，不返回默认事实冒充成功。
+func NewPublicRouter(admission tenantadmission.TenantAdmission, brands tenantbranding.Reader) *PublicRouter {
 	tenantadmission.MustAdmission(admission)
+	if brands == nil {
+		panic("public router: branding reader is required")
+	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &PublicRouter{
 		surface: httpsurface.New(httpsurface.Deps{Admission: admission}),
-		store:   store,
+		brands:  brands,
 	}
 	r.routes()
 	return r
@@ -72,42 +60,14 @@ func (r *PublicRouter) routesOn(s *httpsurface.Surface) {
 
 func (r *PublicRouter) branding(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
-	view := defaultBranding(tenantID)
-	if r.store != nil {
-		// 租户来自 URL 路径：显式注入上下文后走 TenantOf，表限定由 module 生成，
-		// 公共只读端点不再手写 tenant_id 条件。
-		tenantCtx := domain.WithTenant(c.Request.Context(), tenantID)
-		spec, specErr := db.TenantOf(tenantCtx, "tenant_brandings")
-		if specErr == nil {
-			handle, queryErr := r.store.Query(tenantCtx, spec)
-			if queryErr == nil {
-				var row domain.TenantBranding
-				err := handle.Where("published_at IS NOT NULL").
-					Order("version DESC").First(&row).Error
-				if err == nil && strings.TrimSpace(row.ConfigJSON) != "" {
-					var parsed BrandingView
-					if jsonErr := json.Unmarshal([]byte(row.ConfigJSON), &parsed); jsonErr == nil {
-						parsed.TenantID = tenantID
-						if parsed.ProductName == "" {
-							parsed.ProductName = view.ProductName
-						}
-						if parsed.OrganizationName == "" {
-							parsed.OrganizationName = view.OrganizationName
-						}
-						if parsed.Copyright == "" {
-							parsed.Copyright = view.Copyright
-						}
-						if parsed.PrimaryColor == "" {
-							parsed.PrimaryColor = view.PrimaryColor
-						}
-						view = parsed
-					}
-				}
-			}
-		}
-		// 未发布、spec 失败或 DB 故障时均用默认品牌，不阻断登录页。
+	brand, err := r.brands.Published(c.Request.Context(), tenantID)
+	if err != nil {
+		// DB 故障或已发布配置损坏不能被当成「租户没配品牌」。
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+			"branding state unavailable", nil))
+		return
 	}
-	response.OK(c.Writer, view)
+	response.OK(c.Writer, brand)
 }
 
 func (r *PublicRouter) config(c *gin.Context) {
@@ -141,14 +101,4 @@ func (r *PublicRouter) config(c *gin.Context) {
 			"max_failures":  cfg.Login.MaxFailures,
 		},
 	})
-}
-
-func defaultBranding(tenantID string) BrandingView {
-	return BrandingView{
-		TenantID:         tenantID,
-		ProductName:      "Workforce ID",
-		OrganizationName: "IAM",
-		Copyright:        "© 2026 IAM",
-		PrimaryColor:     "#FFE3D6",
-	}
 }

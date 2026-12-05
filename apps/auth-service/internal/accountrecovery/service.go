@@ -14,12 +14,12 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantbranding"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -89,7 +89,7 @@ func NewService(
 		users: users, writer: writer, store: store, throttle: throttle, captchas: captchas, mailer: mailer,
 		admission: tenantadmission.MustAdmission(admission), revocation: revocation,
 		renderer: mail.NewTemplateRenderer(),
-		brands:   tenantbranding.StaticReader{Brand: tenantbranding.Brand{Brand: mail.DefaultBrand()}},
+		brands:   tenantbranding.StaticReader{Config: tenantbranding.Default("")},
 		pagesURL: strings.TrimRight(pagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
 		verifyTTL: VerifyTTL, minWait: 150 * time.Millisecond,
 	}
@@ -409,9 +409,13 @@ func (s *Service) deliverAndRecord(ctx context.Context, tenantID string, user *d
 // deliver 先渲染再投递；渲染错误原样上抛，绝不把失败包装成发送成功。
 func (s *Service) deliver(ctx context.Context, tenantID string, user *domain.User,
 	kind mail.Kind, values map[string]string) error {
-	brand := s.brands.Get(ctx, tenantID)
+	brand, err := s.brands.Published(ctx, tenantID)
+	if err != nil {
+		// 读不到可信品牌就取消投递：绝不用默认品牌发出可能误导的邮件。
+		return err
+	}
 	subject, body, err := s.renderer.Render(mail.RenderSpec{
-		Kind: kind, Language: languageFor(user, brand.Locales), Brand: brand.Brand, Values: values,
+		Kind: kind, Language: languageFor(user, brand.Locale), Brand: brand.Brand, Values: values,
 	})
 	if err != nil {
 		return err

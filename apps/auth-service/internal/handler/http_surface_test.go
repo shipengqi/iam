@@ -8,6 +8,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
 // TestCombinedRouterRouteTable 证明所有端点在一张 route table 上注册：
@@ -17,7 +18,8 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 	combined := handler.NewCombinedRouter(
 		httpsurface.New(httpsurface.Deps{Admission: tenantadmission.NewStubAdmission()}),
 		newTestRouter(newMemStore()), oidcRouter, newCaptchaRouter("image"))
-	combined.SetPublic(handler.NewPublicRouter(tenantadmission.NewStubAdmission(), nil))
+	combined.SetPublic(handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
+		tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")}))
 	wa, _, _ := newWebAuthnTestRouter(t)
 	combined.SetWebAuthn(wa)
 	combined.SetFederation(handler.NewFederationRouter(nil))

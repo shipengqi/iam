@@ -514,7 +514,7 @@ iam/
 
 - **渲染深模块**：`platform/mail.Renderer` 只接收模板标识、语言、品牌与领域变量，返回主题和正文；HTML 固定在模板资源里，`SMTPMailer.RegisterTemplate` 与 accountrecovery 中的硬编码中文 HTML 同时删除。渲染器无租户状态，中英文分别覆盖重置、验证和改密通知；过期时间从实际令牌 TTL 生成，缺失或非正数会导致渲染失败而不是写入错误文案。
 - **通知契约**：`Notification` 新增 `Subject`；`Delivery.Send` 用它作为邮件主题，`Template` 回归模板标识/短信模板码语义，邮件缺少主题属本地校验错误。worker 消费的 payload 与管理员 `SendVerification` 已同步该字段。
-- **品牌与语言**：`auth-service/internal/tenantbranding` 只读 `published_at IS NOT NULL` 的已发布配置，草稿/读取故障回落公开端点默认值；语言优先级明确为「用户偏好语言 → 用户 Locale → 租户已发布 locale → 默认 zh」。品牌文字由 `html/template` 转义，品牌色只接受 `#RRGGBB`，否则回落默认色；渲染器不跨租户持有状态。
+- **品牌与语言**：`platform/tenantbranding` 是已发布品牌的唯一读取点（公开端点、邮件与管理端共用），只读 `published_at IS NOT NULL` 的已发布列；无已发布版本返回默认值，DB 故障或已发布配置损坏返回显式错误（公开端点 503、邮件取消投递），不再静默用默认品牌冒充租户事实。默认值与 wire 形状由该 module 单一声明，四个品牌字面量只在 `platform/mail.DefaultBrand` 出现。语言优先级明确为「用户偏好语言 → 用户 Locale → 租户已发布 locale → 默认 zh」。品牌文字由 `html/template` 转义，品牌色只接受 `#RRGGBB`，否则回落默认色；渲染器不跨租户持有状态。
 - **审计语义**：请求受理仍记 `accepted`，渲染/投递成功与失败分别记 `success`/`failure`；渲染失败不发布通知，也不向客户端暴露账号状态。改密通知统一走渲染器，异步/直发两种装配都使用同一主题。
 - **验证**：`go test ./apps/auth-service/...`、mail/notify/worker consumer 测试全绿；新增用例覆盖双语正文/主题、品牌转义与颜色约束、租户语言回退、用户偏好覆盖、已发布品牌读取（草稿不泄漏）、渲染失败审计及 worker 载荷中的 Subject。真实 SMTP/broker 与邮件可达性仍按 P1 1.5 单独验收。
 

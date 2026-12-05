@@ -20,14 +20,16 @@ const (
 )
 
 // Brand 是渲染邮件需要的已发布品牌事实。草稿品牌不得传入。
+// JSON 标签让 tenantbranding.Config 可以内嵌本类型，共用同一份 wire 声明。
 type Brand struct {
-	ProductName      string
-	OrganizationName string
-	PrimaryColor     string
-	Copyright        string
+	ProductName      string `json:"productName"`
+	OrganizationName string `json:"organizationName"`
+	PrimaryColor     string `json:"primaryColor"`
+	Copyright        string `json:"copyright"`
 }
 
-// DefaultBrand 与 auth-service 的公开品牌兜底一致，用于无已发布配置的租户。
+// DefaultBrand 是四个品牌字面量的唯一声明；公开端点、邮件与管理端都经
+// platform/tenantbranding 从这里派生默认值，用于尚无已发布配置的租户。
 func DefaultBrand() Brand {
 	return Brand{
 		ProductName:      "Workforce ID",
@@ -53,6 +55,18 @@ type Renderer interface {
 }
 
 var brandColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+
+// ValidBrandColor 是品牌色的唯一规则：只接受 #RRGGBB。
+// tenantbranding 在读取与写入校验时都复用这里的判定。
+func ValidBrandColor(value string) bool { return brandColorRe.MatchString(value) }
+
+// Normalized 把不合法的品牌色回落为默认色；其余字段保持原样。
+func (b Brand) Normalized() Brand {
+	if !ValidBrandColor(b.PrimaryColor) {
+		b.PrimaryColor = DefaultBrand().PrimaryColor
+	}
+	return b
+}
 
 // NormalizeLanguage 把用户/租户语言归一到受支持语种；未知值返回空串，
 // 由调用方按「用户偏好 → 租户已发布语言 → 默认语言」选择。
@@ -141,10 +155,7 @@ func (r *TemplateRenderer) Render(spec RenderSpec) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	brand := spec.Brand
-	if !brandColorRe.MatchString(brand.PrimaryColor) {
-		brand.PrimaryColor = DefaultBrand().PrimaryColor
-	}
+	brand := spec.Brand.Normalized()
 	data := shellData{
 		Lang: lang, PrimaryColor: brand.PrimaryColor, Title: text.Title, Intro: text.Intro,
 		Expires: expires, Link: spec.Values["link"], Action: text.Action, Footer: text.Footer,

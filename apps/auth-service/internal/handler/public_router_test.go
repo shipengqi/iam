@@ -1,7 +1,9 @@
 package handler_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,7 +13,19 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
+
+// defaultBrands 是无数据库装配下的已发布品牌读取桩；与生产 reader 跨同一 seam。
+func defaultBrands() tenantbranding.Reader {
+	return tenantbranding.StaticReader{Config: tenantbranding.Default("t1")}
+}
+
+type failingBrandReader struct{}
+
+func (failingBrandReader) Published(context.Context, string) (tenantbranding.Config, error) {
+	return tenantbranding.Config{}, errors.New("branding store unavailable")
+}
 
 // publicAdmission 返回一个已准入、携带给定租户配置的桩。
 func publicAdmission(cfg domain.TenantConfig) tenantadmission.TenantAdmission {
@@ -25,7 +39,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 	cfg.Auth.CaptchaMode = "behavior"
 	cfg.Auth.Features = map[string]bool{"passkey": true}
 	cfg.Login.CaptchaAfter = 5
-	router := handler.NewPublicRouter(publicAdmission(cfg), nil)
+	router := handler.NewPublicRouter(publicAdmission(cfg), defaultBrands())
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/config", nil)
@@ -51,7 +65,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 func TestPublicConfigFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	router := handler.NewPublicRouter(stub, nil)
+	router := handler.NewPublicRouter(stub, defaultBrands())
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/config", nil)
@@ -68,7 +82,7 @@ func TestPublicConfigFailsClosedOnAdmissionUnavailable(t *testing.T) {
 }
 
 func TestPublicBrandingFallback(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), nil)
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands())
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/branding", nil)
 	router.ServeHTTP(w, req)
@@ -82,6 +96,70 @@ func TestPublicBrandingFallback(t *testing.T) {
 	data, _ := env.Data.(map[string]any)
 	if data["tenantId"] != "t1" || data["productName"] != "Workforce ID" {
 		t.Fatalf("unexpected branding: %v", data)
+	}
+}
+
+// TestPublicBrandingDefaultsComeFromModule 是漂移测试：公开端点不再自带字面量，
+// 默认值必须与 tenantbranding（进而 mail.DefaultBrand）逐字段一致。
+func TestPublicBrandingDefaultsComeFromModule(t *testing.T) {
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/api/v1/public/tenants/t1/branding", nil))
+	var env response.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := env.Data.(map[string]any)
+	want := tenantbranding.Default("t1")
+	for key, expected := range map[string]any{
+		"tenantId": want.TenantID, "productName": want.ProductName,
+		"organizationName": want.OrganizationName, "copyright": want.Copyright,
+		"primaryColor": want.PrimaryColor,
+	} {
+		if data[key] != expected {
+			t.Errorf("%s = %v, want %v", key, data[key], expected)
+		}
+	}
+	if _, leaked := data["draftVersion"]; leaked {
+		t.Fatal("public branding must not expose draft metadata")
+	}
+}
+
+// TestPublicBrandingFailsClosedOnReadError 守护「DB 故障不等于没配品牌」：
+// 读不到已发布品牌就 503，且响应体不携带任何默认品牌字段。
+func TestPublicBrandingFailsClosedOnReadError(t *testing.T) {
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), failingBrandReader{})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/api/v1/public/tenants/t1/branding", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "Workforce ID") || strings.Contains(w.Body.String(), "primaryColor") {
+		t.Fatalf("failed branding read must not return a default brand: %s", w.Body.String())
+	}
+}
+
+// TestPublicBrandingPublishesValidatedLoginFlags 确认公开路径的登录开关是
+// 受控 wire 形状，而不是 any 透传。
+func TestPublicBrandingPublishesValidatedLoginFlags(t *testing.T) {
+	no, yes := false, true
+	brand := tenantbranding.Default("t1")
+	brand.Login = &tenantbranding.LoginFlags{ShowRegister: &no, ShowForgotPassword: &yes}
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
+		tenantbranding.StaticReader{Config: brand})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/api/v1/public/tenants/t1/branding", nil))
+	var env response.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := env.Data.(map[string]any)
+	login, ok := data["login"].(map[string]any)
+	if !ok || login["showRegister"] != false || login["showForgotPassword"] != true {
+		t.Fatalf("login flags = %v", data["login"])
 	}
 }
 

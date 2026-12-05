@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
 func TestResetEmailUsesRendererSubjectPublishedBrandAndLanguageFallback(t *testing.T) {
@@ -18,12 +18,12 @@ func TestResetEmailUsesRendererSubjectPublishedBrandAndLanguageFallback(t *testi
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
 	svc, mailer, _, _ := newTestService(users)
 	svc.SetMinWait(0)
-	svc.SetMailTemplates(nil, tenantbranding.StaticReader{Brand: tenantbranding.Brand{
+	svc.SetMailTemplates(nil, tenantbranding.StaticReader{Config: tenantbranding.Config{
 		Brand: mail.Brand{
 			ProductName: "Acme <b>ID</b>", OrganizationName: "Acme",
 			PrimaryColor: "#ABCDEF", Copyright: "© Acme",
 		},
-		Locales: []string{"en-US"},
+		Locale: []string{"en-US"},
 	}})
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
@@ -54,8 +54,8 @@ func TestUserPreferredLanguageOverridesTenantLocale(t *testing.T) {
 	users.add(u)
 	svc, mailer, _, _ := newTestService(users)
 	svc.SetMinWait(0)
-	svc.SetMailTemplates(nil, tenantbranding.StaticReader{Brand: tenantbranding.Brand{
-		Brand: mail.Brand{ProductName: "Acme"}, Locales: []string{"en-US"},
+	svc.SetMailTemplates(nil, tenantbranding.StaticReader{Config: tenantbranding.Config{
+		Brand: mail.Brand{ProductName: "Acme"}, Locale: []string{"en-US"},
 	}})
 
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {

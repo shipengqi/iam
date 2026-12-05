@@ -353,7 +353,14 @@ make test && make check-deploy-contract
 ```
 新增用例：三处默认值与 wire 类型由同一声明派生（漂移测试）；DB 故障返回显式错误而不是默认品牌；草稿不泄漏；跨租户无品牌串用；公开路径的 `showRegister`/`showForgotPassword` 被校验。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 6 完成）
+
+- **对应项**：候选 5（C5 已发布品牌读取三份）。
+- **代码缺口**：`public_router.go` 自己写 `published_at IS NOT NULL` 行谓词与 `BrandingView{Login any}`；`auth-service/internal/tenantbranding` 是第二份 wire 类型、默认值与逐字段回落；admin `branding_service.go` 是第三份 `brandingConfig`/`BrandingView` 与回落循环。四个品牌字面量散在三处，`mail.DefaultBrand` 只是其中一份却无人声称是 owner；三处遇 DB 故障一律静默回落默认品牌，恢复邮件因此可能带错品牌发出；公开路径的 `showRegister`/`showForgotPassword` 是 `any`，未经任何校验。
+- **配置与模型决策**：新建 `packages/go/platform/tenantbranding` 作为已发布品牌的唯一 module，对外只暴露 `Reader.Published(ctx, tenantID) (Config, error)` 与默认/归一函数。`Config` 内嵌 `mail.Brand`，四个文字/颜色字面量只在 `mail.DefaultBrand` 声明，wire 形状、逐字段回落、颜色规则、行谓词与错误语义都收在 module 内；`mail.ValidBrandColor` / `Brand.Normalized` 让颜色规则只有一份。无已发布行返回默认品牌；DB 故障、租户上下文不匹配、已发布配置损坏一律返回错误——公开端点 503、邮件取消投递并记为失败，不产生误导成功事实。`NewGormReader(db.QueryPort)` 让生产 `*db.Store` 与测试替身走同一条读取规则；`BindTenant` 拒绝跨租户上下文。写方向仍由 admin 做严格白名单/长度/URL 校验，归一化复用同一 module。未改数据库、迁移、`policy_version` 规则或部署契约。
+- **修改范围**：新增 `packages/go/platform/tenantbranding/{brand,reader,brand_test,reader_test}.go`；删除 `apps/auth-service/internal/tenantbranding/`（旧 `Reader.Get` 静默回落实现与测试）；改 `platform/mail/template.go`（JSON 标签 + 单一颜色规则 + 归一方法）、`apps/auth-service/internal/{accountrecovery/service,authapp/build,handler/public_router}.go` 与三个测试文件、`apps/admin-apiserver/internal/service/branding_service.go` 与其测试、`GLOSSARY.md`、`docs/ARCHITECTURE.md` §15.3、本交接文档。
+- **验证结果**：`go test` 覆盖 tenantbranding / mail / auth handler / accountrecovery / authapp / admin service 全部通过，`go vet` 上述包干净；全量 12 个 workspace 模块仅剩会话 1/2 已记录的 5 个基线失败（`migcontract` 1、`admincontract` 1、`deploycontract` 3），均为生成物漂移，未触及本次改动。`git diff --check` 干净。新增用例覆盖：默认值三处漂移、wire 键集合单一声明、草稿不泄漏、跨租户不串用、显式 false 保留、非法颜色回落、未知字段拒绝、DB 故障显式错误、公开端点 503 且不回传默认品牌、发布配置损坏即失败、品牌发布不改 `policy_version`。
+- **剩余验收项**：四个真实 SQL 用例（`TestPublishedUsesPublishedColumnsOnly` / `FallsBackWithoutPublishedRow` / `DoesNotCrossTenants` / `RejectsCorruptPublishedConfig`）因本机未设 `B1_DB_DSN` 被跳过，需在已迁移数据库环境补跑；不依赖 DB 的读写错误、租户隔离与漂移断言已本地覆盖。真实 SMTP 发信、邮件到达与浏览器 e2e 沿用会话 1 的既有验收清单，本会话未覆盖。
 
 ---
 

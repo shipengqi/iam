@@ -36,7 +36,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantbranding"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -48,6 +47,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
@@ -159,8 +159,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		limiter, captchaGate, mailer, admission, credRevocation, cfg.PagesBaseURL)
 	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
 	resetSvc.SetDelivery(outbox.NewWriter(store), auditor)
-	// 邮件只读取已发布品牌；草稿由管理端另行发布，渲染器不持有租户状态。
-	resetSvc.SetMailTemplates(mail.NewTemplateRenderer(), tenantbranding.NewGormReader(store))
+	// 邮件与公开端点共用同一个已发布品牌读取点；草稿由管理端另行发布，
+	// 渲染器与路由都不持有租户状态。
+	brandReader := tenantbranding.NewGormReader(store)
+	resetSvc.SetMailTemplates(mail.NewTemplateRenderer(), brandReader)
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
 	if err != nil {
@@ -255,7 +257,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 
 	captchaRouter := handler.NewCaptchaRouter(captchaGate, admission, limiter)
 	router := handler.NewCombinedRouter(surface, authRouter, oidcRouter, captchaRouter)
-	router.SetPublic(handler.NewPublicRouter(admission, store))
+	router.SetPublic(handler.NewPublicRouter(admission, brandReader))
 	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
 		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
 			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))

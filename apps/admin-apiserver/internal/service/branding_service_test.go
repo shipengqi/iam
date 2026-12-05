@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
 type fakeBrandingRepo struct {
@@ -68,6 +69,22 @@ func TestBrandingGetFallsBackToDefaultAndPublished(t *testing.T) {
 	view, err = svc.Get(context.Background(), "t1")
 	if err != nil || view.ProductName != "Draft" {
 		t.Fatalf("draft view = %+v, err = %v", view, err)
+	}
+}
+
+// TestAdminBrandingDefaultsComeFromModule 是三份默认值的漂移测试：管理端
+// 首屏、公开端点与邮件必须逐字段一致，任何一侧自带字面量都会在这里失败。
+func TestAdminBrandingDefaultsComeFromModule(t *testing.T) {
+	svc, _, _ := newBrandingService()
+	view, err := svc.Get(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tenantbranding.Default("t1")
+	if view.ProductName != want.ProductName || view.OrganizationName != want.OrganizationName ||
+		view.Copyright != want.Copyright || view.PrimaryColor != want.PrimaryColor ||
+		view.TenantID != want.TenantID {
+		t.Fatalf("admin default = %+v, module default = %+v", view.Config, want)
 	}
 }
 
