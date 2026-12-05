@@ -8,7 +8,8 @@
 //     否则轮换 token 互相踩踏（replay 检测会把用户踢下线）；
 //  3. 凭证失效（401）与服务暂不可用（503）语义必须分开。
 
-import { IAMError, requestEnvelope, type EnvelopeRequestInput } from "./envelope.ts";
+import { IAMError, readIAMError, requestEnvelope, type EnvelopeRequestInput } from "./envelope.ts";
+import { isAuthenticationFailure, isCredentialFailure } from "./error-code.ts";
 import type { TokenSet } from "./oauth.ts";
 import type { IAMClient } from "./client.ts";
 
@@ -54,16 +55,10 @@ export function mergeTokenSet(previous: TokenSnapshot | null, tokens: TokenSet, 
 }
 
 /** 刷新时「凭证彻底失效」类错误：清本地 + 跳登录。
- * 不含 FORBIDDEN（403 是权限不足，刷新 token 也无济于事）与 STATE_UNAVAILABLE
- * （503 是服务故障，保留本地状态可重试）。 */
+ * 判定由 error-code module 统一拥有：语义优先，未知 code 看 HTTP 401。 */
 function newRequestID(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
-
-function isCredentialError(error: unknown): boolean {
-  return error instanceof IAMError &&
-    (error.code === "UNAUTHORIZED" || error.code === "INVALID_GRANT");
 }
 
 export class TokenSession {
@@ -121,7 +116,8 @@ export class TokenSession {
       tokens = await this.client.refreshToken(current.refreshToken, requestID);
     } catch (err) {
       // 503 / 网络故障：保留本地 token 与 request_id，不触发重登——稍后重试仍可恢复。
-      if (isCredentialError(err)) this.expire();
+      // 凭证失效（含 OAuth invalid_grant 映射后的 UNAUTHORIZED 与 401 变体）才清本地。
+      if (isCredentialFailure(readIAMError(err, "AUTH_FAILED", ""))) this.expire();
       throw err;
     }
     const next = mergeTokenSet(current, tokens, Date.now());
@@ -153,9 +149,10 @@ export class TokenSession {
     try {
       return await doRequest(token);
     } catch (err) {
-      if (!isUnauthorized(err)) throw err;
-      // 401：可能是 access token 过期或服务端正撤销了凭据。强制刷新后重试一次；
-      // 若刷新失败（凭证失效），refresh() 已清会话并触发 onExpired，错误原样上抛。
+      // 401 家族由 error-code module 判定：已登记 code 看语义，未知 code 看 status。
+      // 不再要求 code 恰好等于 UNAUTHORIZED——服务端 401 带变体也能刷新重试。
+      if (!isAuthenticationFailure(readIAMError(err, "AUTH_FAILED", ""))) throw err;
+      // 强制刷新后重试一次；若刷新失败（凭证失效），refresh() 已清会话并触发 onExpired。
       const refreshed = await this.refresh();
       return doRequest(refreshed.accessToken);
     }
@@ -166,9 +163,4 @@ export class TokenSession {
     this.store.clear();
     this.onExpired?.();
   }
-}
-
-/** 仅识别 HTTP 401 对应的 UNAUTHORIZED（403 是权限不足，不应触发刷新）。 */
-function isUnauthorized(error: unknown): boolean {
-  return error instanceof IAMError && error.code === "UNAUTHORIZED";
 }

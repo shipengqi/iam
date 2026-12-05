@@ -19,7 +19,7 @@ export async function requestOAuth<T>(input: string | {url:string;headers?:Heade
  if (!response.ok || body.error) {
   const oauth = typeof body.error === "string" ? body.error : "invalid_response";
   const code = response.status >= 500 ? "STATE_UNAVAILABLE" : oauth === "invalid_grant" ? "UNAUTHORIZED" : oauth.toUpperCase();
-  throw new IAMError(body.error_description || "OAuth request failed (" + response.status + ")", code, {oauth_error:oauth,http_status:response.status});
+  throw new IAMError(body.error_description || "OAuth request failed (" + response.status + ")", code, {oauth_error:oauth,http_status:response.status}, response.status);
  }
  if (!body || typeof body !== "object" || "data" in body) throw new IAMError("Invalid OAuth response", "INVALID_RESPONSE");
  return body as T;

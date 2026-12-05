@@ -266,7 +266,18 @@ pnpm -r typecheck && pnpm -r test
 ```
 新增用例：`INVALID_GRANT` 经 oauth 映射后仍被 credential-error 判定命中；401 带非标准 code 仍触发 refresh-and-retry；新增/未知 code 在编译期或运行时被显式处理。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 4 完成）
+
+- **对应项**：候选 10（C10 错误码词汇表），会话 5 的前置。
+- **代码缺口与修复**：
+  - 新建 `packages/sdk-js/src/error-code.ts` 作为 code 语义的唯一 owner：`IAM_ERROR_CODES` 声明式联合（含 `${intent}.FAILED` / `${COLLECTION}.LOAD_FAILED` 派生态）+ `errorClassOf` 把任意 code 归入 8 个有限语义类别，`satisfies Record<KnownIAMErrorCode, IAMErrorClass>` 让新增 code 漏登记语义时编译期报错；未知/派生 code 运行期显式落 `other`。
+  - TokenSession 两处漂移一起消除：`isCredentialError`（曾测死分支 `INVALID_GRANT`）与 `isUnauthorized`（要求恰好 `UNAUTHORIZED`）删除，改调 `isCredentialFailure` / `isAuthenticationFailure`。判定规则「语义优先、未知看 status」：已登记 code 按语义（故 `NEEDS_MFA` 即使带 401 也不刷新、`FORBIDDEN` 不刷新、`STATE_UNAVAILABLE` 503 不重登），未登记 code 以 HTTP 401 兜底触发 refresh-and-retry。
+  - `IAMError` / `IAMErrorView` 增加 `status?`，`requestEnvelope` 与 `requestOAuth` 透传 `response.status`——这是「401 带非标准 code 仍能刷新」的权威信号来源；`readIAMError` 对 IAMError 实例与 plain object 都读 status。
+  - `console-error.ts` 的 `describeConsoleError` switch 改为 `Record<IAMErrorClass, i18nKey|null>` 查表；`login-error.ts` 的 `loginErrorKey` switch 改为消费 `publicTextClass` + `Record<PublicTextClass, MessageKey>`。两处 switch 消失，安全文案类别由 module 决定、具体 key 仍由各 app 在渲染期映射。
+- **配置/模型决策**：module 不持有任何 app 的 i18n key、不在加载期翻译（沿用全局不变量）；服务端 message 只在 `validation` / `other` 类别展示，未认证 UI 四类文案均不泄露账号存在性。未改数据库、迁移、部署契约，未改 Go 端 `platform/response` 的权威码表（TS 词汇表与其对齐）。`IAMErrorCode` 保留 `(string & {})` 开放尾，服务端新增 code 不会被类型系统拒绝，但落 `other` 后由 status 兜底。
+- **修改范围**：新增 `packages/sdk-js/src/error-code.ts` 与 `error-code.test.ts`；修改 `packages/sdk-js/src/{envelope,oauth,session,index}.ts`、`session.test.ts`、`apps/console-web/src/console-error.ts`、`apps/pages-web/src/login-error.ts`；本交接文档。
+- **验证结果**：`pnpm -r typecheck` 5 包全绿；`pnpm -r test` 全绿（ui 9 / sdk-js 38（新增 7+1 用例）/ sdk-react 45 / pages-web 26 / console-web 105）；`git diff --check` 本范围干净。新增用例覆盖：词汇表穷举、`INVALID_GRANT` 经 OAuth 映射后仍命中凭证失效、401 非标准 code 走完整 `request()` 链路触发一次刷新重试、认证未完成/越权/503 不刷新、未认证文案按语义分流。
+- **剩余验收项**：无本会话专属剩余项；浏览器 e2e 与真实部署环境仍沿用会话 1 已记录的既有验收清单。
 
 ---
 

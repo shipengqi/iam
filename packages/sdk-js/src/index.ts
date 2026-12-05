@@ -13,6 +13,21 @@ export { IAMClient } from "./client.ts";
 export { IAMError, readIAMError, requestEnvelope } from "./envelope.ts";
 export type { IAMErrorView } from "./envelope.ts";
 
+// 错误码词汇表：code 语义的唯一 owner。四个生产者与三个消费者共用同一份判定。
+export {
+  IAM_ERROR_CODES,
+  errorClassOf,
+  isAuthenticationFailure,
+  isCredentialFailure,
+  publicTextClass,
+} from "./error-code.ts";
+export type {
+  IAMErrorCode,
+  KnownIAMErrorCode,
+  IAMErrorClass,
+  PublicTextClass,
+} from "./error-code.ts";
+
 export { verifyIDToken } from "./oauth.ts";
 export type { TokenSet } from "./oauth.ts";
 

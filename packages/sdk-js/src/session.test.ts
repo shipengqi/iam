@@ -103,6 +103,30 @@ test("401 触发刷新并重试一次；二次 401 原样上抛", async () => {
   }
 });
 
+test("401 带非标准 code：仍触发一次 refresh-and-retry", async () => {
+  const s = store(snap());
+  const client = fakeClient({});
+  const session = new TokenSession(client as any, s);
+  let attempts = 0;
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => {
+    attempts++;
+    return { ok: true, status: 401, json: async () => ({
+      success: false, error: { code: "TOKEN_STALE", message: "stale" },
+    }) };
+  };
+  try {
+    await assert.rejects(
+      () => session.request("https://api.example.com/x", {}, {}, undefined),
+      (e: any) => e.code === "TOKEN_STALE",
+    );
+    assert.equal(attempts, 2, "非标准 code 的 401 也必须刷新后重试一次");
+    assert.equal(client.calls, 1, "必须真正发起一次 refresh");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("refresh 返回 401（凭证失效）→ 清本地 + onExpired", async () => {
   const s = store(snap({ expiresAt: Date.now() - 1 }));
   let expiredCalls = 0;

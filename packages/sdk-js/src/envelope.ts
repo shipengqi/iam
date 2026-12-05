@@ -2,17 +2,22 @@
 // 收进一个 deep implementation。两端（SDK 公共 API / console 管理面）共用它，
 // 认证方式（Bearer / SSO Cookie）作为 adapter 注入 headers，不再各自复制样板。
 
+import type { IAMErrorCode } from "./error-code.ts";
+
 export class IAMError extends Error {
-  readonly code: string;
+  readonly code: IAMErrorCode;
   readonly details?: unknown;
+  /** HTTP 状态码。401 是认证失败的权威信号：code 只是语义细化，不能反过来决定要不要刷新。 */
+  readonly status?: number;
 
   // 显式字段赋值而非参数属性：Node 22 的 strip-only 类型剥离不支持 parameter properties，
   // 测试需直接 import 本模块运行 node --test。
-  constructor(message: string, code: string, details?: unknown) {
+  constructor(message: string, code: IAMErrorCode, details?: unknown, status?: number) {
     super(message);
     this.name = "IAMError";
     this.code = code;
     this.details = details;
+    this.status = status;
   }
 }
 
@@ -20,21 +25,23 @@ export class IAMError extends Error {
 // Callers in console-web and sdk-react used to re-implement this sniffing with
 // different assumptions about whether IAMError survives as an instance.
 export interface IAMErrorView {
-  code: string;
+  code: IAMErrorCode;
   message: string;
   details?: unknown;
+  status?: number;
 }
 
-export function readIAMError(error: unknown, fallbackCode: string, fallbackMessage: string): IAMErrorView {
+export function readIAMError(error: unknown, fallbackCode: IAMErrorCode, fallbackMessage: string): IAMErrorView {
   if (error instanceof IAMError) {
-    return { code: error.code, message: error.message, details: error.details };
+    return { code: error.code, message: error.message, details: error.details, status: error.status };
   }
   if (error !== null && typeof error === "object") {
-    const candidate = error as { code?: unknown; message?: unknown; details?: unknown };
+    const candidate = error as { code?: unknown; message?: unknown; details?: unknown; status?: unknown };
     return {
       code: typeof candidate.code === "string" && candidate.code ? candidate.code : fallbackCode,
       message: typeof candidate.message === "string" && candidate.message ? candidate.message : fallbackMessage,
       details: candidate.details,
+      status: typeof candidate.status === "number" ? candidate.status : undefined,
     };
   }
   return { code: fallbackCode, message: fallbackMessage };
@@ -69,6 +76,7 @@ export async function requestEnvelope<T>(input: EnvelopeRequestInput): Promise<T
       body.error?.message || `请求失败 (${response.status})`,
       body.error?.code || "REQUEST_FAILED",
       body.error?.details,
+      response.status,
     );
   }
   return body.data;
