@@ -5,10 +5,10 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -104,7 +104,7 @@ func needsMFAUsecase(user *domain.User, cfg domain.TenantConfig, store mfachalle
 	}
 	return usecase.New(usecase.Deps{
 		Reader: users, Writer: users, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
-		Lockout: lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		Lockout:   lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		Admission: adm, Challenges: challenges,
 		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
 	})
@@ -227,7 +227,7 @@ func TestLoginRequiresChallengeStoreAtConstruction(t *testing.T) {
 	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
 	_ = usecase.New(usecase.Deps{
 		Reader: users, Writer: users, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
-		Lockout: lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		Lockout:   lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		Admission: adm, Challenges: nil, Factors: testsupport.PasswordTOTPFactors{},
 		OrgPolicies: testsupport.BaselineOrgPolicy{},
 	})

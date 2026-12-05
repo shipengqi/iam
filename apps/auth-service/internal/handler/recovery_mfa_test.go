@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -68,7 +68,7 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	now := time.Now()
 	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now})
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
@@ -143,7 +143,7 @@ func TestResetPasswordEndpointSuccess(t *testing.T) {
 func TestVerifyMfaEndpoint(t *testing.T) {
 	// 该端点签名在 handler 内部依赖私有接口，这里通过 httptest 直连验证未注入时的行为。
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	users := newMemStore()
 	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())

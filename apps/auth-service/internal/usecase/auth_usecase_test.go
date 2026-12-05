@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -94,7 +94,7 @@ func makeUser(phone, email, password, status string) *domain.User {
 
 func newUsecase(store *memUserStore) *usecase.AuthUsecase {
 	return testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		tenantadmission.NewStubAdmission())
 }
 
@@ -159,7 +159,7 @@ func TestLoginLocksAfterFailures(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	ctx := authCtx()
 
 	for i := 0; i < 5; i++ {
@@ -309,18 +309,18 @@ func (s *countingUserStore) ExistsByEmail(ctx context.Context, v string) (bool, 
 
 // countingLockStore 记录锁定后端访问次数，用于证明准入拒绝时下游未被触达。
 type countingLockStore struct {
-	inner lockout.Store
+	inner lockout.Backend
 	gets  int
 }
 
-func (s *countingLockStore) Get(ctx context.Context, key string) (lockout.Status, error) {
+func (s *countingLockStore) Load(ctx context.Context, key string) (lockout.State, time.Time, error) {
 	s.gets++
-	return s.inner.Get(ctx, key)
+	return s.inner.Load(ctx, key)
 }
 
-func (s *countingLockStore) RecordFailure(ctx context.Context, key string, until time.Time) (int, error) {
+func (s *countingLockStore) CompareAndSwap(ctx context.Context, key, expectedToken string, next lockout.State, expiresAt time.Time) (bool, error) {
 	s.gets++
-	return s.inner.RecordFailure(ctx, key, until)
+	return s.inner.CompareAndSwap(ctx, key, expectedToken, next, expiresAt)
 }
 
 func (s *countingLockStore) Clear(ctx context.Context, key string) error {
@@ -374,11 +374,11 @@ func TestRegisterDeniedByAdmission(t *testing.T) {
 func TestLoginFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	store := &countingUserStore{memUserStore: newMemUserStore()}
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	locks := &countingLockStore{inner: lockout.NewMemoryStore()}
+	locks := &countingLockStore{inner: lockout.NewMemoryBackend()}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
 	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(),
-		lockout.NewService(locks, lockout.DefaultPolicy()), stub)
+		lockout.NewService(locks, lockout.DefaultRetention), stub)
 
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -464,7 +464,7 @@ func TestLockoutUsesTenantLoginPolicy(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 
 	wrong := usecase.LoginInput{Identifier: "13800000001", Password: "WrongPass123!"}
 	for i := 1; i <= 2; i++ {
@@ -484,5 +484,83 @@ func TestLockoutUsesTenantLoginPolicy(t *testing.T) {
 	}
 	if apiErr.Details != nil {
 		t.Fatalf("locked login must not return locked_until to unauthenticated callers: %+v", apiErr.Details)
+	}
+}
+
+// selectiveFailureBackend 让指定操作失败，其余走内存实现。
+type selectiveFailureBackend struct {
+	inner     lockout.Backend
+	failWrite bool
+	failClear bool
+}
+
+func (b selectiveFailureBackend) Load(ctx context.Context, key string) (lockout.State, time.Time, error) {
+	return b.inner.Load(ctx, key)
+}
+
+func (b selectiveFailureBackend) CompareAndSwap(ctx context.Context, key, token string, next lockout.State, expiresAt time.Time) (bool, error) {
+	if b.failWrite {
+		return false, errors.New("lockout write unavailable")
+	}
+	return b.inner.CompareAndSwap(ctx, key, token, next, expiresAt)
+}
+
+func (b selectiveFailureBackend) Clear(ctx context.Context, key string) error {
+	if b.failClear {
+		return errors.New("lockout clear unavailable")
+	}
+	return b.inner.Clear(ctx, key)
+}
+
+func admittedUsecase(users *memUserStore, backend lockout.Backend) *usecase.AuthUsecase {
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
+	return testsupport.AuthUsecase(users, users, newCaptchaStore(),
+		lockout.NewService(backend, lockout.DefaultRetention), adm)
+}
+
+// TestLoginFailsClosedWhenLockoutWriteFails：计数写失败不能再被吞掉，
+// 且账号存在/不存在都得到同一条 503，不形成新的枚举 oracle。
+func TestLoginFailsClosedWhenLockoutWriteFails(t *testing.T) {
+	backend := selectiveFailureBackend{inner: lockout.NewMemoryBackend(), failWrite: true}
+	withUser := newMemUserStore()
+	withUser.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	cases := []struct {
+		name  string
+		users *memUserStore
+	}{
+		{"existing", withUser},
+		{"missing", newMemUserStore()},
+	}
+	var first *response.APIError
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			uc := admittedUsecase(tc.users, backend)
+			_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})
+			api, ok := err.(*response.APIError)
+			if !ok || api.Code != response.CodeStateUnavailable || api.HTTPStatus != http.StatusServiceUnavailable {
+				t.Fatalf("lockout write failure must be 503, got %v", err)
+			}
+			if first == nil {
+				first = api
+			} else if first.Code != api.Code || first.Message != api.Message {
+				t.Fatalf("existence leaked through lockout failure: %+v vs %+v", first, api)
+			}
+		})
+	}
+}
+
+// TestLoginFailsClosedWhenLockoutClearFails：成功认证后的清零失败不能静默，
+// 否则用户拿到凭据却仍被旧失败计数锁住。
+func TestLoginFailsClosedWhenLockoutClearFails(t *testing.T) {
+	users := newMemUserStore()
+	users.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	uc := admittedUsecase(users, selectiveFailureBackend{
+		inner: lockout.NewMemoryBackend(), failClear: true,
+	})
+	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != response.CodeStateUnavailable || api.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("lockout clear failure must be 503, got %v", err)
 	}
 }

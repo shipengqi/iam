@@ -2,176 +2,109 @@ package lockout
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
-// checkAndResetScript 原子读取失败计数与锁定状态；锁到期时整条清除，返回
-// {failures, locked_until, expired}。多实例并发下不会再出现「Check 读到过期锁
-// → 准备 Clear → 期间另一实例 RecordFailure 写入计数 → Clear 把新计数删掉」的
-// 竞态，因为读与清在同一条 Lua 里完成。
-var checkAndResetScript = redis.NewScript(`
+// loadSource 原子读取状态与后端权威时间。Lua 只搬运字段，不解释策略。
+// 时间拆成秒/微秒返回，避免大整数在 Lua number 中丢失精度。
+const loadSource = `
 local k = KEYS[1]
-local now = tonumber(ARGV[1])
-local failures = tonumber(redis.call('HGET', k, 'failures') or '0')
-local lockTil = tonumber(redis.call('HGET', k, 'locked_until') or '0')
-if lockTil > 0 and lockTil <= now then
-  redis.call('DEL', k)
-  return {0, 0, 1}
-end
-return {failures, lockTil, 0}
-`)
+local t = redis.call('TIME')
+local f = tonumber(redis.call('HGET', k, 'failures') or '0')
+local s = tonumber(redis.call('HGET', k, 'until_sec') or '0')
+local u = tonumber(redis.call('HGET', k, 'until_usec') or '0')
+local tok = redis.call('HGET', k, 'token') or ''
+return {f, s, u, tok, tonumber(t[1]), tonumber(t[2])}
+`
 
-// recordAndLockScript 原子完成一次失败记录：过期归零 → failures+1 →
-// 达阈值则按 policy 计算锁定时长并写入 locked_until，刷新 TTL。
-// 返回 {failures, locked_until}（未锁定为 0）。backoff 规则与 lockout.lockUntil
-// 一致：round = (failures-max)/max+1，duration = base*factor^(round-1)，封顶 maxLock。
-// 时间用 Redis TIME，避免多实例时钟漂移。
-var recordAndLockScript = redis.NewScript(`
+// compareAndSwapSource 只在 token 未变时写入调用方算好的状态。
+// 脚本里没有退避公式、没有时间比较、没有策略判断：规则只在 Go 的
+// Service 中实现一次，Redis adapter 负责原子性与共享存储。
+const compareAndSwapSource = `
 local k = KEYS[1]
-local maxFailures = tonumber(ARGV[1])
-local baseSec = tonumber(ARGV[2])
-local factor = tonumber(ARGV[3])
-local maxLockSec = tonumber(ARGV[4])
-local ttl = tonumber(ARGV[5])
-local nowPairs = redis.call('TIME')
-local now = tonumber(nowPairs[1])
-local failures = tonumber(redis.call('HGET', k, 'failures') or '0')
-local lockTil = tonumber(redis.call('HGET', k, 'locked_until') or '0')
-if lockTil > 0 and lockTil <= now then
-  failures = 0
-end
-failures = failures + 1
-local lockedUntil = 0
-if maxFailures > 0 and failures >= maxFailures then
-  local round = math.floor((failures - maxFailures) / maxFailures) + 1
-  local duration = baseSec
-  local i = 1
-  while i < round and factor > 1 do
-    duration = duration * factor
-    if maxLockSec > 0 and duration > maxLockSec then
-      duration = maxLockSec
-      break
-    end
-    i = i + 1
-  end
-  if maxLockSec > 0 and duration > maxLockSec then duration = maxLockSec end
-  lockedUntil = now + duration
-  redis.call('HSET', k, 'locked_until', lockedUntil)
-else
-  redis.call('HDEL', k, 'locked_until')
-end
-redis.call('HSET', k, 'failures', failures)
-redis.call('EXPIRE', k, ttl)
-return {failures, lockedUntil}
-`)
+if (redis.call('HGET', k, 'token') or '') ~= ARGV[1] then return 0 end
+redis.call('HSET', k, 'failures', ARGV[2])
+redis.call('HSET', k, 'until_sec', ARGV[3])
+redis.call('HSET', k, 'until_usec', ARGV[4])
+redis.call('HSET', k, 'token', ARGV[5])
+redis.call('PEXPIREAT', k, ARGV[6])
+return 1
+`
 
-// RedisStore 用 Redis Hash 存储失败计数与锁定状态，支持多实例共享。
-// key: iam:lockout:{key}，字段 failures / locked_until（Unix 秒）。
-type RedisStore struct {
+var (
+	loadScript           = redis.NewScript(loadSource)
+	compareAndSwapScript = redis.NewScript(compareAndSwapSource)
+)
+
+var errMalformedState = errors.New("malformed lockout state")
+
+// RedisBackend 用 Redis Hash 作共享状态，向 Service 提供 load/CAS/Clear。
+// key: iam:lockout:{key}，字段 failures / until_sec / until_usec / token。
+type RedisBackend struct {
 	rdb *redis.Client
-	ttl time.Duration // 状态保留时长（应 ≥ 最大锁定时长）
 }
 
-func NewRedisStore(rdb *redis.Client, ttl time.Duration) *RedisStore {
-	if ttl <= 0 {
-		ttl = 24 * time.Hour
-	}
-	return &RedisStore{rdb: rdb, ttl: ttl}
+func NewRedisBackend(rdb *redis.Client) *RedisBackend {
+	return &RedisBackend{rdb: rdb}
 }
 
 func keyPrefix(key string) string { return "iam:lockout:" + key }
 
-func (s *RedisStore) Get(ctx context.Context, key string) (Status, error) {
-	k := keyPrefix(key)
-	vals, err := s.rdb.HMGet(ctx, k, "failures", "locked_until").Result()
+func (b *RedisBackend) Load(ctx context.Context, key string) (State, time.Time, error) {
+	res, err := loadScript.Run(ctx, b.rdb, []string{keyPrefix(key)}).Slice()
 	if err != nil {
-		return Status{}, err
+		return State{}, time.Time{}, err
 	}
-	var st Status
-	if vals[0] != nil {
-		if n, e := strconv.Atoi(vals[0].(string)); e == nil {
-			st.Failures = n
-		}
-	}
-	if vals[1] != nil {
-		if ts, e := strconv.ParseInt(vals[1].(string), 10, 64); e == nil {
-			u := time.Unix(ts, 0)
-			st.LockedUntil = &u
-		}
-	}
-	return st, nil
-}
-
-func (s *RedisStore) RecordFailure(ctx context.Context, key string, until time.Time) (int, error) {
-	k := keyPrefix(key)
-	pipe := s.rdb.TxPipeline()
-	pipe.HIncrBy(ctx, k, "failures", 1)
-	if !until.IsZero() {
-		pipe.HSet(ctx, k, "locked_until", until.Unix())
-	}
-	pipe.Expire(ctx, k, s.ttl)
-	_, err := pipe.Exec(ctx)
-	if err != nil {
-		return 0, err
-	}
-	val, err := s.rdb.HGet(ctx, k, "failures").Int()
-	return val, err
-}
-
-func (s *RedisStore) Clear(ctx context.Context, key string) error {
-	return s.rdb.Del(ctx, keyPrefix(key)).Err()
-}
-
-// CheckAndReset 原子读取并在锁到期时清零（见 checkAndResetScript）。
-func (s *RedisStore) CheckAndReset(ctx context.Context, key string, now time.Time) (Status, error) {
-	res, err := checkAndResetScript.Run(ctx, s.rdb, []string{keyPrefix(key)}, now.Unix()).Slice()
-	if err != nil {
-		return Status{}, err
-	}
-	var st Status
-	if len(res) >= 3 {
-		st.Failures, _ = strconv.Atoi(toString(res[0]))
-		if ts, e := strconv.ParseInt(toString(res[1]), 10, 64); e == nil && ts > 0 {
-			u := time.Unix(ts, 0)
-			st.LockedUntil = &u
-		}
-	}
-	return st, nil
-}
-
-// RecordAndLock 原子完成失败计数与锁定（见 recordAndLockScript）。
-// now 参数保留以满足 AtomicStore 统一签名；脚本内部用 Redis TIME 取权威时间，
-// 避免多实例时钟漂移，故此处不使用该参数。
-func (s *RedisStore) RecordAndLock(ctx context.Context, key string, policy Policy, now time.Time) (int, *time.Time, error) {
-	_ = now
-	res, err := recordAndLockScript.Run(ctx, s.rdb, []string{keyPrefix(key)},
-		policy.MaxFailures,
-		int64(policy.LockDuration/time.Second),
-		policy.BackoffFactor,
-		int64(policy.MaxLock/time.Second),
-		int64(s.ttl/time.Second),
-	).Slice()
-	if err != nil {
-		return 0, nil, err
+	if len(res) < 6 {
+		return State{}, time.Time{}, errMalformedState
 	}
 	failures, _ := strconv.Atoi(toString(res[0]))
-	var until *time.Time
-	if len(res) >= 2 {
-		if ts, e := strconv.ParseInt(toString(res[1]), 10, 64); e == nil && ts > 0 {
-			u := time.Unix(ts, 0)
-			until = &u
-		}
+	untilSec, _ := strconv.ParseInt(toString(res[1]), 10, 64)
+	untilUSec, _ := strconv.ParseInt(toString(res[2]), 10, 64)
+	nowSec, err := strconv.ParseInt(toString(res[4]), 10, 64)
+	if err != nil {
+		return State{}, time.Time{}, errMalformedState
 	}
-	return failures, until, nil
+	nowUSec, err := strconv.ParseInt(toString(res[5]), 10, 64)
+	if err != nil {
+		return State{}, time.Time{}, errMalformedState
+	}
+	st := State{Failures: failures, Token: toString(res[3])}
+	if untilSec > 0 || untilUSec > 0 {
+		st.LockedUntil = time.Unix(untilSec, untilUSec*int64(time.Microsecond)).UTC()
+	}
+	now := time.Unix(nowSec, nowUSec*int64(time.Microsecond)).UTC()
+	return st, now, nil
+}
+
+func (b *RedisBackend) CompareAndSwap(ctx context.Context, key, expectedToken string, next State, expiresAt time.Time) (bool, error) {
+	var untilSec, untilUSec int64
+	if !next.LockedUntil.IsZero() {
+		untilSec = next.LockedUntil.Unix()
+		untilUSec = int64(next.LockedUntil.Nanosecond() / int(time.Microsecond))
+	}
+	changed, err := compareAndSwapScript.Run(ctx, b.rdb, []string{keyPrefix(key)},
+		expectedToken, next.Failures, untilSec, untilUSec, next.Token, expiresAt.UnixMilli()).Int()
+	if err != nil {
+		return false, err
+	}
+	return changed == 1, nil
+}
+
+func (b *RedisBackend) Clear(ctx context.Context, key string) error {
+	return b.rdb.Del(ctx, keyPrefix(key)).Err()
 }
 
 func toString(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
+	case []byte:
+		return string(x)
 	case int64:
 		return strconv.FormatInt(x, 10)
 	default:
@@ -179,5 +112,4 @@ func toString(v any) string {
 	}
 }
 
-var _ Store = (*RedisStore)(nil)
-var _ AtomicStore = (*RedisStore)(nil)
+var _ Backend = (*RedisBackend)(nil)

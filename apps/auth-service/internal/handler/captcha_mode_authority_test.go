@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -30,10 +30,7 @@ func TestLoginCaptchaModeComesFromTenant(t *testing.T) {
 	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
 	gate := captcha.NewGate(caps)
-	lockCfg := cfg.Login
-	locks := lockout.NewService(lockout.NewMemoryStore(), lockout.Policy{
-		MaxFailures: lockCfg.MaxFailures, LockDuration: time.Minute,
-	})
+	locks := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(users, users, caps, locks, adm)
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 

@@ -4,9 +4,9 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -14,7 +14,7 @@ import (
 
 func newCaptchaStore() captcha.Store { return captcha.NewMemoryStore() }
 func newLockService() *lockout.Service {
-	return lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	return lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 }
 
 // ucFor 用 StubAdmission 注入已准入配置：租户策略只经唯一准入 seam 进入用例，

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
@@ -24,12 +23,13 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
@@ -89,9 +89,9 @@ func TestC2RealDependencies(t *testing.T) {
 	challenges := mfachallenge.NewRedisStore(rdb)
 	uc := usecase.New(usecase.Deps{
 		Reader: users, Writer: users, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
-		Lockout: lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		Lockout:   lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		Admission: adm, Challenges: challenges,
-		Factors: authn.NewGormFactorReader(database), // 真实 authenticators 表
+		Factors:     authn.NewGormFactorReader(database), // 真实 authenticators 表
 		OrgPolicies: orgmfapolicy.NewGormReader(database),
 	})
 

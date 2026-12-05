@@ -87,8 +87,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	// 验证码 module 全进程唯一实例：签发挑战与校验答案共用同一 Store，
 	// mode 只在 Check/Issue 内部从已准入配置读取。
 	captchaGate := captcha.NewGate(captchas)
-	lockStore := lockout.NewRedisStore(rdb, 24*time.Hour)
-	lockouts := lockout.NewService(lockStore, lockout.DefaultPolicy())
+	lockBackend := lockout.NewRedisBackend(rdb)
+	lockouts := lockout.NewService(lockBackend, 24*time.Hour)
 	// MFA 挑战的 TTL 与失败上限按租户策略生效；adapter 放在装配层，
 	// 避免 mfachallenge 反向依赖 tenantadmission。
 	challengeStore := mfachallenge.NewRedisStore(rdb,

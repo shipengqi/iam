@@ -389,7 +389,18 @@ make test && go test ./apps/auth-service/internal/lockout/... -v
 ```
 新增用例：Go 与 Lua 在同一组策略下产生相同退避序列；Redis 故障时 `RecordFailure` 返回错误而非静默；亚秒 TTL 不截断；两条 adapter 的契约测试共用同一组用例。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 7 完成）
+
+- **对应项**：候选 7（C7 锁定退避 Go/Lua 双实现）。
+- **代码缺口与修复**：
+  - `lockout` 收敛为深 module：`Service` 拥有退避规则（`lockUntil`）、到期归零、失败计数推进与错误语义；`Backend` seam 只有 `Load`（状态 + 后端权威时间）、`CompareAndSwap`（token CAS + 绝对到期时间）与 `Clear`。删除 `AtomicStore` 可选能力发现和 `Store.RecordFailure(ctx,key,until)` 原始写入接口；`Policy` 成为 `RecordFailure` 的必需值，变参覆盖与 `overrides[0].MaxFailures > 0` 守卫一并消失。
+  - 退避规则只在 Go 中实现一次；Redis 的 Lua 脚本退化为字段搬运与 token CAS，不再含 `round` / `factor` / `baseSec` / `HINCRBY`，由 `TestRedisScriptOwnsNoBackoffRule` 守护。时间源统一为 `Load` 返回的权威时间（Redis `TIME` / 可注入内存时钟）；到期时间按秒+微秒传递避开 Lua number 精度问题，TTL 由 Service 按同一时间算出绝对到期点并走 `PEXPIREAT`，亚秒不再被 `int64(duration/time.Second)` 截断。
+  - 删除 `_, _, _ =` 吞错：计数写入、清零、状态读取失败统一映射 503（`response.CodeStateUnavailable` 且保留 Cause）；`AuthUsecase.Login` 的三条失败路径与成功后的清零路径都上抛，账号存在/不存在仍得到同一条公开错误。gRPC 侧 `LockoutStore` 在构造期要求 `Check` + `Clear`，删除请求期类型断言。
+  - 新增 `contract_test.go`：同一组用例驱动 `MemoryBackend` 与 miniredis 中真实 Lua（退避序列、过期归零、亚秒 TTL、stale token CAS）；原 Redis 用例保留为 `TEST_REDIS_ADDR` 可选集成测试。新增 usecase 用例证明写/清失败即 503 且不形成枚举 oracle。所有调用点改用 `NewMemoryBackend` / `NewRedisBackend` / `DefaultRetention`。
+- **配置/模型决策**：`miniredis v2.5.0+incompatible` 作为测试依赖进入 auth-service `go.mod` / `go.sum`（含 gopher-json / redigo / gopher-lua 间接项）。未改数据库、迁移、`policy_version`、对外 wire 契约或部署契约。Redis 状态字段改为 `failures / until_sec / until_usec / token`，旧 key 形状不保留兼容壳（开发阶段）；未认证响应仍不带账号存在性或精确解锁时间。
+- **修改范围**：重写 `apps/auth-service/internal/lockout/{lockout,redis_store}.go`；新增 `contract_test.go`，重写 `lockout_test.go` / `redis_store_test.go`；改 `authapp/build.go`、`usecase/auth_usecase.go`、`grpcserver/{server,lockout_read}.go` 与约 24 个装配/测试调用点；`go.mod` / `go.sum`；本交接文档。
+- **验证结果**：`go test ./apps/auth-service/...` 全部包通过；`go vet ./apps/auth-service/...` 干净；`go mod verify` 全部模块通过；`git diff --check` 干净。全量 `make test` 等价命令仍只有会话 1/2 已记录的 5 个基线失败（`migcontract` 1、`admincontract` 1、`deploycontract` 3）。新增用例覆盖两条 adapter 的相同退避序列、亚秒 TTL、过期归零、stale token 不复活、后端错误 503 与防枚举一致性。
+- **剩余验收项**：真实 Redis（`TEST_REDIS_ADDR`）下的三个集成用例本机跳过，需在连通环境补跑；多实例 token CAS 竞争与 `PEXPIREAT` 行为可在该环境再确认一次；浏览器 e2e、真实 SMTP / 邮件到达沿用既有验收清单。
 
 ---
 

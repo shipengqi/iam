@@ -3,6 +3,7 @@ module github.com/iam-platform/iam/apps/auth-service
 go 1.27
 
 require (
+	github.com/alicebob/miniredis v2.5.0+incompatible
 	github.com/crewjam/saml v0.6.3
 	github.com/fxamacker/cbor/v2 v2.9.4
 	github.com/gin-gonic/gin v1.12.0
@@ -27,6 +28,9 @@ require (
 
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect
+	github.com/alicebob/gopher-json v0.0.0-20230218143504-906a9b012302 // indirect
+	github.com/gomodule/redigo v1.9.3 // indirect
+	github.com/yuin/gopher-lua v1.1.2 // indirect
 	github.com/Azure/go-ntlmssp v0.1.1 // indirect
 	github.com/beevik/etree v1.8.1 // indirect
 	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect

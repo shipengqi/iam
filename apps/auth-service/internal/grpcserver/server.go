@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -79,8 +80,10 @@ type PolicyChecker interface {
 	Invalidate(tenantID string)
 }
 
-// LockoutClearer 清除单个失败计数 key（由 lockout.Service 实现）。
-type LockoutClearer interface {
+// LockoutStore 是管理员侧读/清锁状态的完整接口，由 lockout.Service 实现。
+// 读能力是构造期必需依赖，不再在请求里做可选能力发现。
+type LockoutStore interface {
+	Check(ctx context.Context, key string) (lockout.Status, error)
 	Clear(ctx context.Context, key string) error
 }
 
@@ -98,7 +101,7 @@ type Server struct {
 	revocations  oidc.RevocationStore
 	admission    tenantadmission.TenantAdmission
 	identity     *identity.Resolver
-	lockouts     LockoutClearer
+	lockouts     LockoutStore
 	lockoutUsers LockoutUserReader
 	policies     PolicyChecker
 	platform     PlatformChecker
@@ -122,8 +125,8 @@ func (s *Server) SetPolicyChecker(p PolicyChecker) { s.policies = p }
 
 // SetLockout 注入解锁依赖；nil 属装配遗漏，ClearLockout 会返回 Unavailable，
 // 不会静默返回成功（admin 解锁不能假成功）。
-func (s *Server) SetLockout(clearer LockoutClearer, users LockoutUserReader) {
-	s.lockouts, s.lockoutUsers = clearer, users
+func (s *Server) SetLockout(store LockoutStore, users LockoutUserReader) {
+	s.lockouts, s.lockoutUsers = store, users
 }
 
 // ServerDeps is the production interface of the authoritative gRPC module.
@@ -136,7 +139,7 @@ type ServerDeps struct {
 	Credentials  credentialstate.Bumper
 	Policies     PolicyChecker
 	Platform     PlatformChecker
-	Lockouts     LockoutClearer
+	Lockouts     LockoutStore
 	LockoutUsers LockoutUserReader
 	Recovery     EmailVerificationSender
 }

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -25,6 +24,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -85,7 +85,7 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	u := addUser(users, "13800000001", "Str0ng!Pass")
 	u.MFARequired = mfaEnabled
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	cfg := domain.DefaultTenantConfig()
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))

@@ -10,10 +10,6 @@ import (
 	"strings"
 )
 
-type LockoutReader interface {
-	Check(context.Context, string) (lockout.Status, error)
-}
-
 func (s *Server) GetUserLockouts(ctx context.Context, req *authpb.GetUserLockoutsRequest) (*authpb.GetUserLockoutsResponse, error) {
 	tenantID := strings.TrimSpace(req.GetTenantId())
 	if tenantID == "" || len(req.GetUserIds()) > 200 {
@@ -26,8 +22,7 @@ func (s *Server) GetUserLockouts(ctx context.Context, req *authpb.GetUserLockout
 	if _, err := s.admission.Admit(bound, tenantID); err != nil {
 		return nil, status.Error(codes.Unavailable, "tenant admission unavailable")
 	}
-	reader, ok := s.lockouts.(LockoutReader)
-	if !ok || s.lockoutUsers == nil {
+	if s.lockouts == nil || s.lockoutUsers == nil {
 		return nil, status.Error(codes.Unavailable, "lockout read unavailable")
 	}
 	states := make(map[string]*authpb.UserLockout, len(req.GetUserIds()))
@@ -44,7 +39,7 @@ func (s *Server) GetUserLockouts(ctx context.Context, req *authpb.GetUserLockout
 		}
 		state := &authpb.UserLockout{}
 		for _, key := range keys {
-			value, err := reader.Check(bound, key)
+			value, err := s.lockouts.Check(bound, key)
 			if err != nil {
 				return nil, status.Error(codes.Unavailable, "lockout read failed")
 			}

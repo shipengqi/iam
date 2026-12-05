@@ -3,7 +3,6 @@ package handler_test
 import (
 	"encoding/json"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
@@ -12,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
@@ -49,7 +49,7 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	users := usecase.NewGormUserStore(database)
 	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
 		t.Fatal(err)

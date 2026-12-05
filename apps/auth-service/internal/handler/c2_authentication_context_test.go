@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -27,6 +26,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -62,7 +62,7 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	users := newMemStore()
 	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	challenges := mfachallenge.NewMemoryStore()
 	factors := authn.NewMemoryFactorReader()
 	factors.Set("t_1", "u1", authn.Factors{Password: true})
@@ -525,7 +525,7 @@ func TestC39UnknownFactorStateIs503(t *testing.T) {
 
 	// 用同一条装配重建用例，只替换因子读取器为故障实现。
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := usecase.New(usecase.Deps{
 		Reader: f.users, Writer: f.users, Captchas: captcha.NewGate(caps), Lockout: lock,
 		Admission: f.adm, Challenges: f.challenges,

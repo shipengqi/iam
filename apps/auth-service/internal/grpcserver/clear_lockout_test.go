@@ -25,6 +25,10 @@ func (c *recordingClearer) Clear(_ context.Context, key string) error {
 	return c.err
 }
 
+func (c *recordingClearer) Check(context.Context, string) (lockout.Status, error) {
+	return lockout.Status{}, nil
+}
+
 type staticLockoutUsers struct {
 	user *domain.User
 	err  error

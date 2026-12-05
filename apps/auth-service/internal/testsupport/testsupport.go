@@ -28,15 +28,19 @@ var ErrNoUser = errors.New("testsupport: user store is empty")
 
 type emptyUserStore struct{}
 
-func (emptyUserStore) GetByPhone(context.Context, string) (*domain.User, error) { return nil, ErrNoUser }
-func (emptyUserStore) GetByEmail(context.Context, string) (*domain.User, error) { return nil, ErrNoUser }
+func (emptyUserStore) GetByPhone(context.Context, string) (*domain.User, error) {
+	return nil, ErrNoUser
+}
+func (emptyUserStore) GetByEmail(context.Context, string) (*domain.User, error) {
+	return nil, ErrNoUser
+}
 func (emptyUserStore) GetByUsername(context.Context, string) (*domain.User, error) {
 	return nil, ErrNoUser
 }
 func (emptyUserStore) GetByID(context.Context, string) (*domain.User, error) { return nil, ErrNoUser }
-func (emptyUserStore) ExistsByPhone(context.Context, string) (bool, error)  { return false, nil }
-func (emptyUserStore) ExistsByEmail(context.Context, string) (bool, error)  { return false, nil }
-func (emptyUserStore) Create(context.Context, *domain.User) error           { return ErrNoUser }
+func (emptyUserStore) ExistsByPhone(context.Context, string) (bool, error)   { return false, nil }
+func (emptyUserStore) ExistsByEmail(context.Context, string) (bool, error)   { return false, nil }
+func (emptyUserStore) Create(context.Context, *domain.User) error            { return ErrNoUser }
 
 // PasswordTOTPFactors is the baseline factor adapter for tests that do not
 // exercise authenticator binding. Tests with a specific factor set assemble
@@ -60,7 +64,7 @@ func AuthUsecase(reader usecase.UserReader, writer usecase.UserWriter, caps capt
 	locks *lockout.Service, admission tenantadmission.TenantAdmission) *usecase.AuthUsecase {
 	return usecase.New(usecase.Deps{
 		Reader: reader, Writer: writer, Captchas: captcha.NewGate(caps), Lockout: locks,
-		Admission: tenantadmission.MustAdmission(admission),
+		Admission:  tenantadmission.MustAdmission(admission),
 		Challenges: mfachallenge.NewMemoryStore(), Factors: PasswordTOTPFactors{},
 		OrgPolicies: BaselineOrgPolicy{},
 	})
@@ -71,7 +75,7 @@ func AuthUsecase(reader usecase.UserReader, writer usecase.UserWriter, caps capt
 func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter) *handler.Router {
 	if auth == nil {
 		auth = AuthUsecase(emptyUserStore{}, emptyUserStore{}, captcha.NewMemoryStore(),
-			lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission())
 	}
 	return handler.NewRouterWithDeps(handler.RouterDeps{

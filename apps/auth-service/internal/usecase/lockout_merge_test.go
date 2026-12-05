@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -28,7 +28,7 @@ func TestLoginFailuresMergeAcrossIdentifiers(t *testing.T) {
 	u := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
 	u.Username = "alice"
 	store.add(u)
-	locks := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	locks := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := noCaptchaUsecase(store, locks)
 
 	for i := 0; i < lockout.DefaultPolicy().MaxFailures; i++ {
@@ -48,7 +48,7 @@ func TestLoginFailuresMergeAcrossIdentifiers(t *testing.T) {
 // TestUnknownIdentifierStillCounted 守护防洪水：解析不到用户时仍按 identifier 计数。
 func TestUnknownIdentifierStillCounted(t *testing.T) {
 	store := newMemUserStore()
-	locks := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	locks := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := noCaptchaUsecase(store, locks)
 
 	for i := 0; i < lockout.DefaultPolicy().MaxFailures; i++ {

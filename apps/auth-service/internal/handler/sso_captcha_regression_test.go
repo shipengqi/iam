@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -17,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -28,7 +28,7 @@ func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 	users := newMemStore()
 	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	memoized := tenantadmission.NewRequestMemoized(adm)
 	uc := testsupport.AuthUsecase(users, users, caps, lock, memoized)
 

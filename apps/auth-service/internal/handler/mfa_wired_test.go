@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -21,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/pquerna/otp/totp"
@@ -50,7 +50,7 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	users := newMemStore()
 	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	adm := tenantadmission.NewStubAdmission()
 	uc := testsupport.AuthUsecase(users, users, caps, lock, adm)
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
@@ -132,7 +132,7 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 func TestMfaRequiresSession(t *testing.T) {
 	users := newMemStore()
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
@@ -150,7 +150,7 @@ func TestMfaEnrollRespectsAllowedFactors(t *testing.T) {
 	users := newMemStore()
 	addUser(users, "13800000002", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
-	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	orgPolicies := orgmfapolicy.NewMemoryReader()
 	orgPolicies.Set("t_1", "u1", orgmfapolicy.Policy{
 		RequireMFA:     false,

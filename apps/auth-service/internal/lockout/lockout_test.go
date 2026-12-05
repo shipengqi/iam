@@ -2,95 +2,99 @@ package lockout_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
+func newService(b lockout.Backend) *lockout.Service {
+	return lockout.NewService(b, lockout.DefaultRetention)
+}
+
 func TestLockAfterThreshold(t *testing.T) {
-	svc := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	svc := newService(lockout.NewMemoryBackend())
 	ctx := context.Background()
 	key := "u1"
 
 	for i := 1; i < 5; i++ {
-		failures, until, err := svc.RecordFailure(ctx, key)
+		failures, until, err := svc.RecordFailure(ctx, key, lockout.DefaultPolicy())
 		if err != nil || failures != i || until != nil {
 			t.Fatalf("failure %d: failures=%d until=%v err=%v", i, failures, until, err)
 		}
 	}
-	failures, until, err := svc.RecordFailure(ctx, key)
+	failures, until, err := svc.RecordFailure(ctx, key, lockout.DefaultPolicy())
 	if err != nil || failures != 5 || until == nil {
 		t.Fatalf("5th failure should lock: failures=%d until=%v err=%v", failures, until, err)
 	}
-	st, _ := svc.Check(ctx, key)
-	if !st.Locked {
-		t.Fatal("account should be locked")
+	st, err := svc.Check(ctx, key)
+	if err != nil || !st.Locked {
+		t.Fatalf("account should be locked: %+v / %v", st, err)
 	}
 }
 
 func TestClearUnlocks(t *testing.T) {
-	svc := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
+	svc := newService(lockout.NewMemoryBackend())
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		svc.RecordFailure(ctx, "u1")
+		_, _, err := svc.RecordFailure(ctx, "u1", lockout.DefaultPolicy())
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	svc.Clear(ctx, "u1")
-	st, _ := svc.Check(ctx, "u1")
-	if st.Locked || st.Failures != 0 {
-		t.Fatalf("after clear: %+v", st)
+	if err := svc.Clear(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.Check(ctx, "u1")
+	if err != nil || st.Locked || st.Failures != 0 {
+		t.Fatalf("after clear: %+v / %v", st, err)
 	}
 }
 
 func TestExpiredLockResetsCounter(t *testing.T) {
-	store := lockout.NewMemoryStore()
-	svc := lockout.NewService(store, lockout.DefaultPolicy())
+	backend := lockout.NewMemoryBackend()
+	svc := newService(backend)
 	ctx := context.Background()
-	// 直接写入已过期的锁定状态
-	past := time.Now().Add(-time.Minute)
-	store.RecordFailure(ctx, "u1", past)
-	failures, _, _ := svc.RecordFailure(ctx, "u1")
-	if failures != 1 {
-		t.Fatalf("expired lock should reset counter, got %d", failures)
+	past := time.Now().UTC().Add(-time.Minute)
+	seeded := lockout.State{Failures: 7, LockedUntil: past, Token: "seed"}
+	if ok, err := backend.CompareAndSwap(ctx, "u1", "", seeded, time.Now().UTC().Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("seed expired state: ok=%v err=%v", ok, err)
+	}
+	failures, _, err := svc.RecordFailure(ctx, "u1", lockout.DefaultPolicy())
+	if err != nil || failures != 1 {
+		t.Fatalf("expired lock should reset counter: %d / %v", failures, err)
 	}
 }
 
 // TestCheckClearsExpiredLock 守 P0 死锁的锁过期一半：Check 发现锁到期必须在
-// 存储层归零失败计数，否则 captcha_after 阈值会永久命中（返回 Locked=false
-// 但 Failures 仍是旧值），SSO 端点无 captcha 时用户永远过不了密码比对。
+// 存储层归零失败计数，否则 captcha_after 阈值会永久命中（SSO 死锁）。
 func TestCheckClearsExpiredLock(t *testing.T) {
-	store := lockout.NewMemoryStore()
-	svc := lockout.NewService(store, lockout.DefaultPolicy())
+	backend := lockout.NewMemoryBackend()
+	svc := newService(backend)
 	ctx := context.Background()
 	key := "u-expired"
-
-	// 5 次失败触发锁定，再把到期时间改到过去。
 	for i := 0; i < 5; i++ {
-		if _, err := store.RecordFailure(ctx, key, time.Time{}); err != nil {
+		if _, _, err := svc.RecordFailure(ctx, key, lockout.DefaultPolicy()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	past := time.Now().Add(-time.Minute)
-	if _, err := store.RecordFailure(ctx, key, past); err != nil {
-		t.Fatal(err)
+	st, _, _ := backend.Load(ctx, key)
+	st.LockedUntil = time.Now().UTC().Add(-time.Minute)
+	if ok, err := backend.CompareAndSwap(ctx, key, st.Token, st, time.Now().UTC().Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("expire lock: ok=%v err=%v", ok, err)
 	}
 
-	st, err := svc.Check(ctx, key)
-	if err != nil {
-		t.Fatal(err)
+	got, err := svc.Check(ctx, key)
+	if err != nil || got.Locked || got.Failures != 0 || got.LockedUntil != nil {
+		t.Fatalf("expired lock Check = %+v / %v, want zero status", got, err)
 	}
-	if st.Locked || st.Failures != 0 || st.LockedUntil != nil {
-		t.Fatalf("expired lock Check = %+v, want zero status", st)
+	stored, _, err := backend.Load(ctx, key)
+	if err != nil || stored.Failures != 0 || !stored.LockedUntil.IsZero() {
+		t.Fatalf("expired lock must be cleared in store, got %+v / %v", stored, err)
 	}
-	stored, err := store.Get(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.Failures != 0 || stored.LockedUntil != nil {
-		t.Fatalf("expired lock must be cleared in store, got %+v", stored)
-	}
-	// 清零后下一次失败必须从 1 开始，而不是接着旧的 6 累加。
-	failures, _, err := svc.RecordFailure(ctx, key)
+	failures, _, err := svc.RecordFailure(ctx, key, lockout.DefaultPolicy())
 	if err != nil || failures != 1 {
 		t.Fatalf("failure after expiry = %d, err = %v, want 1", failures, err)
 	}
@@ -98,44 +102,44 @@ func TestCheckClearsExpiredLock(t *testing.T) {
 
 func TestBackoffDuration(t *testing.T) {
 	p := lockout.Policy{MaxFailures: 2, LockDuration: 10 * time.Minute, BackoffFactor: 2, MaxLock: time.Hour}
-	svc := lockout.NewService(lockout.NewMemoryStore(), p)
+	svc := newService(lockout.NewMemoryBackend())
 	ctx := context.Background()
 
-	_, first, _ := svc.RecordFailure(ctx, "u1") // 1st, no lock
-	_ = first
-	_, second, _ := svc.RecordFailure(ctx, "u1") // 2nd -> lock 10m
-	if second == nil || time.Until(*second) < 9*time.Minute {
-		t.Fatalf("first lock should be ~10m, got %v", second)
+	_, first, err := svc.RecordFailure(ctx, "u1", p)
+	if err != nil || first != nil {
+		t.Fatalf("first failure = %v / %v", first, err)
 	}
-	// 5 more failures -> round 3 -> capped at 1h
+	_, second, err := svc.RecordFailure(ctx, "u1", p)
+	if err != nil || second == nil || time.Until(*second) < 9*time.Minute {
+		t.Fatalf("first lock should be ~10m, got %v / %v", second, err)
+	}
 	for i := 0; i < 4; i++ {
-		_, until, _ := svc.RecordFailure(ctx, "u1")
+		_, until, err := svc.RecordFailure(ctx, "u1", p)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if i == 3 && (until == nil || time.Until(*until) > time.Hour+time.Minute) {
 			t.Fatalf("lock should be capped at 1h, got %v", until)
 		}
 	}
 }
 
-func TestDefaultPolicyAppliedWhenZero(t *testing.T) {
-	svc := lockout.NewService(lockout.NewMemoryStore(), lockout.Policy{})
-	ctx := context.Background()
-	for i := 0; i < 4; i++ {
-		svc.RecordFailure(ctx, "u1")
-	}
-	_, until, _ := svc.RecordFailure(ctx, "u1")
-	if until == nil {
-		t.Fatal("default policy max_failures=5 should lock on 5th")
+// TestInvalidPolicyFailsClosed：策略是必需值，空策略不再静默回落默认值。
+func TestInvalidPolicyFailsClosed(t *testing.T) {
+	svc := newService(lockout.NewMemoryBackend())
+	_, _, err := svc.RecordFailure(context.Background(), "u1", lockout.Policy{})
+	api, ok := err.(*response.APIError)
+	if !ok || api.Code != response.CodeStateUnavailable {
+		t.Fatalf("invalid policy must fail closed with 503, got %v", err)
 	}
 }
 
-// TestRecordFailurePolicyOverride 租户策略覆盖进程默认值：阈值与锁定时长生效。
 func TestRecordFailurePolicyOverride(t *testing.T) {
-	svc := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()) // 默认 5 次 / 15min
+	svc := newService(lockout.NewMemoryBackend())
 	ctx := context.Background()
 	key := "t1:u1"
-
-	// 租户配置：2 次锁定 / 3 分钟 / 不递增。
 	custom := lockout.Policy{MaxFailures: 2, LockDuration: 3 * time.Minute, BackoffFactor: 1, MaxLock: 24 * time.Hour}
+
 	_, until, err := svc.RecordFailure(ctx, key, custom)
 	if err != nil || until != nil {
 		t.Fatalf("first failure = %v / %v, want no lock", until, err)
@@ -150,28 +154,60 @@ func TestRecordFailurePolicyOverride(t *testing.T) {
 }
 
 // TestLockUntilMatchesPolicyRule 锁定到期计算规则：首轮 base，逐轮 *factor，封顶 maxLock。
-// 该规则在 RedisStore 的 Lua 脚本中复刻，此测试锁定 Go 侧语义，
-// 真库一致性由 TestRedisLuaMatchesGoLockRule 守护。
+// 真库一致性由 contract_test.go 的共享用例守护。
 func TestLockUntilMatchesPolicyRule(t *testing.T) {
 	p := lockout.Policy{MaxFailures: 2, LockDuration: 10 * time.Minute, BackoffFactor: 2, MaxLock: time.Hour}
-	svc := lockout.NewService(lockout.NewMemoryStore(), p)
+	svc := newService(lockout.NewMemoryBackend())
 	ctx := context.Background()
-	_, first, _ := svc.RecordFailure(ctx, "rule-u1")
+	_, first, _ := svc.RecordFailure(ctx, "rule-u1", p)
 	if first != nil {
 		t.Fatalf("first failure must not lock, got %v", first)
 	}
-	_, second, _ := svc.RecordFailure(ctx, "rule-u1")
+	_, second, _ := svc.RecordFailure(ctx, "rule-u1", p)
 	if second == nil || time.Until(*second) < 9*time.Minute {
 		t.Fatalf("2nd failure should lock ~10m, got %v", second)
 	}
-	// failures=4 → round=2 → 20m；failures=8 → round=4 → 80m capped 1h。
 	for failures := 3; failures <= 8; failures++ {
-		_, until, _ := svc.RecordFailure(ctx, "rule-u1")
-		if until == nil {
-			t.Fatalf("failure %d should lock", failures)
+		_, until, err := svc.RecordFailure(ctx, "rule-u1", p)
+		if err != nil || until == nil {
+			t.Fatalf("failure %d should lock: %v / %v", failures, until, err)
 		}
 		if failures >= 8 && time.Until(*until) > time.Hour+time.Minute {
 			t.Fatalf("failure %d lock should be capped at 1h, got %v", failures, until)
 		}
+	}
+}
+
+// failingBackend 让所有读写都失败，验证三个操作都不吞错误。
+type failingBackend struct{ err error }
+
+func (b failingBackend) Load(context.Context, string) (lockout.State, time.Time, error) {
+	return lockout.State{}, time.Time{}, b.err
+}
+func (b failingBackend) CompareAndSwap(context.Context, string, string, lockout.State, time.Time) (bool, error) {
+	return false, b.err
+}
+func (b failingBackend) Clear(context.Context, string) error { return b.err }
+
+func TestBackendErrorsAreNotSwallowed(t *testing.T) {
+	boom := errors.New("redis down")
+	svc := newService(failingBackend{err: boom})
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"check", func() error { _, err := svc.Check(ctx, "k"); return err }},
+		{"record", func() error { _, _, err := svc.RecordFailure(ctx, "k", lockout.DefaultPolicy()); return err }},
+		{"clear", func() error { return svc.Clear(ctx, "k") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			api, ok := err.(*response.APIError)
+			if !ok || api.Code != response.CodeStateUnavailable || !errors.Is(err, boom) {
+				t.Fatalf("%s must fail closed with 503 and keep cause, got %v", tc.name, err)
+			}
+		})
 	}
 }

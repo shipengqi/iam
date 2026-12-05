@@ -68,11 +68,11 @@ type AuthUsecase struct {
 // cannot omit the MFA pieces and silently fall back to "no MFA" behaviour.
 // Tenant policy has one source: the Admit result from Admission.
 type Deps struct {
-	Reader     UserReader
-	Writer     UserWriter
-	Captchas   *captcha.Gate
-	Lockout    *lockout.Service
-	Admission  tenantadmission.TenantAdmission
+	Reader      UserReader
+	Writer      UserWriter
+	Captchas    *captcha.Gate
+	Lockout     *lockout.Service
+	Admission   tenantadmission.TenantAdmission
 	Challenges  mfachallenge.Store
 	Factors     authn.FactorReader
 	OrgPolicies orgmfapolicy.Reader
@@ -180,15 +180,21 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	if resolveErr != nil || user == nil {
 		// 始终做一次同成本的 bcrypt 比较，避免响应时间泄露账号是否存在。
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(in.Password))
-		u.recordFailure(ctx, lockKey, cfg.Login)
+		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
+			return nil, err
+		}
 		return nil, invalidCredentials()
 	}
 	if !user.CanAuthenticate() {
-		u.recordFailure(ctx, lockKey, cfg.Login)
+		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
+			return nil, err
+		}
 		return nil, invalidCredentials()
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(in.Password)); err != nil {
-		u.recordFailure(ctx, lockKey, cfg.Login)
+		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
+			return nil, err
+		}
 		return nil, invalidCredentials()
 	}
 
@@ -204,7 +210,10 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, err
 	}
 	if decision.Complete() {
-		_ = u.lockout.Clear(ctx, lockKey)
+		// 清零失败是认证完成的一部分：存储不可用就不交付成功事实。
+		if err := u.lockout.Clear(ctx, lockKey); err != nil {
+			return nil, err
+		}
 		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
 			NeedsEmailVerification: needsVerify, Context: subject}, nil
 	}
@@ -311,10 +320,11 @@ func (u *AuthUsecase) MFAPolicyFor(ctx context.Context, tenantID, userID string)
 	return u.orgRequirement(ctx, tenantID, userID, cfg)
 }
 
-func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) {
-	// 锁定阈值/时长按租户 LoginPolicy 生效（此前进程级全局默认，配置 API
-	// 写了却运行期不读）。RecordFailure 支持可选策略覆盖。
-	_, _, _ = u.lockout.RecordFailure(ctx, key, policyFromLogin(login))
+func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) error {
+	// 锁定阈值/时长按租户 LoginPolicy 生效。策略是 RecordFailure 的必需值；
+	// 存储故障按 503 上抛，不能静默停止计数。
+	_, _, err := u.lockout.RecordFailure(ctx, key, policyFromLogin(login))
+	return err
 }
 
 // policyFromLogin 把租户 LoginPolicy 转为锁定策略；未配置项回落默认基线。

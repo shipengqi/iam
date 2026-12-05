@@ -26,10 +26,13 @@ func (s scopedLockoutUsers) GetByID(ctx context.Context, _ string) (*domain.User
 
 func TestReadAndClearLockoutsUseTargetTenantAndAllIdentifiers(t *testing.T) {
 	user := &domain.User{ID: "u1", TenantID: "t1", Username: "alice", Email: "alice@example.com"}
-	store := lockout.NewMemoryStore()
-	until := time.Now().Add(time.Hour)
-	_, _ = store.RecordFailure(context.Background(), lockout.IdentifierKey("t1", user.Email), until)
-	locks := lockout.NewService(store, lockout.DefaultPolicy())
+	store := lockout.NewMemoryBackend()
+	until := time.Now().UTC().Add(time.Hour)
+	seeded := lockout.State{Failures: 5, LockedUntil: until, Token: "seed"}
+	if ok, err := store.CompareAndSwap(context.Background(), lockout.IdentifierKey("t1", user.Email), "", seeded, until.Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("seed locked state: ok=%v err=%v", ok, err)
+	}
+	locks := lockout.NewService(store, lockout.DefaultRetention)
 	server := grpcserver.NewServer(nil, nil, nil, tenantadmission.NewStubAdmission())
 	server.SetLockout(locks, scopedLockoutUsers{user})
 	request := &authpb.GetUserLockoutsRequest{TenantId: "t1", UserIds: []string{"u1"}}

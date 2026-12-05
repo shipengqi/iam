@@ -3,7 +3,6 @@ package handler_test
 import (
 	"encoding/json"
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -13,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -33,7 +33,7 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
 	caps := captcha.NewMemoryStore()
-	uc := testsupport.AuthUsecase(users, users, caps, lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
+	uc := testsupport.AuthUsecase(users, users, caps, lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
