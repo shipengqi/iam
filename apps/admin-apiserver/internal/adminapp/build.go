@@ -112,13 +112,14 @@ func Build(infra Infra) (*App, error) {
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
 	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
+	auditSvc := service.NewAuditService(repository.NewGormAuditRepository(store), store)
 	brandingSvc := service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
 
 	adminRouter := handler.NewRouter(handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc, MemberSvc: memberSvc,
 		ABACSvc: abacSvc, ABACChecker: internalauth.NewContextChecker(),
 		RBACAdminSvc: rbacSvc, GroupGrantSvc: groupGrantSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc,
-		BrandingSvc: brandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
+		AuditSvc: auditSvc, BrandingSvc: brandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
 		IdentityMappings: fedbinding.NewBindingStore(store),
 		Auth:             infra.AuthClient,
 	})

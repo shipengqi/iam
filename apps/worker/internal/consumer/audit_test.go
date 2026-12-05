@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
@@ -26,7 +27,7 @@ func codecTestEvent() notify.AuditEvent {
 }
 
 func TestAuditCodecHashDeterministic(t *testing.T) {
-	codec := consumer.AuditCodec{}
+	codec := auditchain.Codec{}
 	event := codecTestEvent()
 	a := codec.Hash("prev", event)
 	b := codec.Hash("prev", event)
@@ -51,7 +52,7 @@ func TestAuditCodecHashDeterministic(t *testing.T) {
 }
 
 func TestAuditCodecEncodeDecodeRoundTrip(t *testing.T) {
-	codec := consumer.AuditCodec{}
+	codec := auditchain.Codec{}
 	event := codecTestEvent()
 	row, err := codec.Encode(event)
 	if err != nil {
@@ -94,7 +95,7 @@ func TestAuditCodecEncodeDecodeRoundTrip(t *testing.T) {
 }
 
 func TestAuditCodecChainRecompute(t *testing.T) {
-	codec := consumer.AuditCodec{}
+	codec := auditchain.Codec{}
 	event := codecTestEvent()
 	hash := codec.Hash("prev", event)
 	row, err := codec.Encode(event)
@@ -115,7 +116,7 @@ func TestAuditCodecChainRecompute(t *testing.T) {
 }
 
 func TestAuditCodecLegacyAbsentDetailsHashedAsJSONNull(t *testing.T) {
-	codec := consumer.AuditCodec{}
+	codec := auditchain.Codec{}
 	event := codecTestEvent()
 	event.Details = nil
 	row, err := codec.Encode(event)

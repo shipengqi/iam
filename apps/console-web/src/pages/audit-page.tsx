@@ -1,8 +1,10 @@
 import { t } from "../i18n/index.ts";
 // 审计日志：事件列表只读真实 AuditEvent；analytics 摘要单独呈现，绝不合成事件。
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { EmptyState, PageHead, Panel, Status } from "../components";
+import { api } from "../api.ts";
 import { useConsole } from "../store";
+import type { AuditEvent } from "../data.ts";
 import {
   AUDIT_FILTER_CODES, auditEventKey, auditHeaders, filterAuditEvents,
   formatInstant, type AuditFilter, type AuditRange,
@@ -11,11 +13,21 @@ import type { AuditEventType } from "../data.ts";
 
 export function AuditPage() {
   const { data, origins } = useConsole();
+  // 审计事件列表直接来自真实后端端点；overview 摘要仍由 console-read 提供。
+  // 两者来源独立：端点失败时保留空列表，不伪造事件。
+  const [events, setEvents] = useState<AuditEvent[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    api.loadAuditEvents().then((rows) => { if (!cancelled) setEvents(rows); }).catch(() => {
+      if (!cancelled) setEvents([]);
+    });
+    return () => { cancelled = true; };
+  }, []);
   const [actor, setActor] = useState("");
   const [eventType, setEventType] = useState<AuditEventType | "all">("all");
   const [range, setRange] = useState<AuditRange>("all");
   const [applied, setApplied] = useState<AuditFilter>({ actor: "", eventType: "all", range: "all" });
-  const filtered = useMemo(() => filterAuditEvents(data.audit, applied), [data.audit, applied]);
+  const filtered = useMemo(() => filterAuditEvents(events, applied), [events, applied]);
   const summary = data.overview;
 
   return (
@@ -59,8 +71,8 @@ export function AuditPage() {
         ))}
         {!filtered.length ? (
           <EmptyState
-            title={data.audit.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
-            description={data.audit.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
+            title={events.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
+            description={events.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
           />
         ) : null}
       </Panel>

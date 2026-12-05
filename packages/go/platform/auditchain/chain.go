@@ -1,4 +1,4 @@
-package consumer
+package auditchain
 
 import (
 	"context"
@@ -17,21 +17,18 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// AuditChainHead is the per-tenant linear chain tip. It is locked and updated
-// in the same transaction as the audit row and its consumer receipt.
-type AuditChainHead struct {
+// Head 是每租户的线性链尾，与审计行、消费回执在同一事务内加锁更新。
+type Head struct {
 	TenantID  string `gorm:"primaryKey;size:64"`
 	Sequence  int64
 	HeadHash  string `gorm:"size:64"`
 	UpdatedAt time.Time
 }
 
-func (AuditChainHead) TableName() string { return "audit_chain_heads" }
+func (Head) TableName() string { return "audit_chain_heads" }
 
-// AuditCheckpoint is an exportable, signed view of a chain tip. The signature
-// key must live outside the database; a hash chain alone cannot detect a
-// database administrator who rewrites both logs and head rows.
-type AuditCheckpoint struct {
+// Checkpoint 是可导出的、带签名的链尾视图。签名密钥必须在数据库之外。
+type Checkpoint struct {
 	ID        string    `gorm:"primaryKey;size:64"`
 	TenantID  string    `gorm:"size:64;index:idx_audit_checkpoint_tenant,priority:2;uniqueIndex:idx_audit_checkpoint,priority:1"`
 	Sequence  int64     `gorm:"uniqueIndex:idx_audit_checkpoint,priority:2"`
@@ -40,21 +37,20 @@ type AuditCheckpoint struct {
 	CreatedAt time.Time `gorm:"index:idx_audit_checkpoint_tenant,priority:2"`
 }
 
-func (AuditCheckpoint) TableName() string { return "audit_checkpoints" }
+func (Checkpoint) TableName() string { return "audit_checkpoints" }
 
-// CheckpointSigner protects an exported tip with a key outside the database.
+// CheckpointSigner 用带外密钥保护导出的链尾。
 type CheckpointSigner interface {
 	Sign(tenantID string, sequence int64, headHash string, createdAt time.Time) (string, error)
 	Verify(tenantID string, sequence int64, headHash string, createdAt time.Time, signature string) error
 }
 
-// HMACCheckpointSigner is the default signer. Keep the key in a restricted
-// configuration file, never in the audited database.
+// HMACCheckpointSigner 是默认实现，密钥不得进入被审计的数据库。
 type HMACCheckpointSigner struct{ key []byte }
 
 func NewHMACCheckpointSigner(key []byte) (*HMACCheckpointSigner, error) {
 	if len(key) < 16 {
-		return nil, errors.New("consumer: checkpoint key must be at least 16 bytes")
+		return nil, errors.New("auditchain: checkpoint key must be at least 16 bytes")
 	}
 	return &HMACCheckpointSigner{key: append([]byte(nil), key...)}, nil
 }
@@ -79,19 +75,19 @@ func (s *HMACCheckpointSigner) Sign(tenantID string, sequence int64, headHash st
 func (s *HMACCheckpointSigner) Verify(tenantID string, sequence int64, headHash string, createdAt time.Time, signature string) error {
 	got, err := hex.DecodeString(signature)
 	if err != nil || !hmac.Equal(got, s.mac(tenantID, sequence, headHash, createdAt)) {
-		return errors.New("consumer: checkpoint signature mismatch")
+		return errors.New("auditchain: checkpoint signature mismatch")
 	}
 	return nil
 }
 
-// AuditChain verifies linear chains and exports signed checkpoints.
-type AuditChain struct {
+// Chain 校验线性链并导出签名检查点。写入侧与管理端共用同一实现。
+type Chain struct {
 	store  *db.Store
 	signer CheckpointSigner
 }
 
-func NewAuditChain(store *db.Store, signer CheckpointSigner) *AuditChain {
-	return &AuditChain{store: store, signer: signer}
+func New(store *db.Store, signer CheckpointSigner) *Chain {
+	return &Chain{store: store, signer: signer}
 }
 
 func checkpointID(tenantID string, sequence int64) string {
@@ -99,31 +95,36 @@ func checkpointID(tenantID string, sequence int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ExportCheckpoint signs the current head after re-verifying the whole chain.
-func (c *AuditChain) ExportCheckpoint(ctx context.Context, tenantID string) (AuditCheckpoint, error) {
-	var saved AuditCheckpoint
+func (c *Chain) within(ctx context.Context, reason string, fn func(*gorm.DB) error) error {
+	if c == nil || c.store == nil {
+		return errors.New("auditchain: store is not configured")
+	}
+	return c.store.WithinSystem(ctx, reason, func(_ context.Context, q *gorm.DB) error { return fn(q) })
+}
+
+// ExportCheckpoint 在重验整条链后签出当前链尾。
+func (c *Chain) ExportCheckpoint(ctx context.Context, tenantID string) (Checkpoint, error) {
+	var saved Checkpoint
 	if tenantID == "" {
-		return saved, fmt.Errorf("consumer: checkpoint tenant required")
+		return saved, fmt.Errorf("auditchain: checkpoint tenant required")
 	}
 	if c == nil || c.store == nil || c.signer == nil {
 		return saved, ErrCheckpointSignerMissing
 	}
-	err := withSystemDB(ctx, c.store, "audit checkpoint export", func(q *gorm.DB) error {
-		var head AuditChainHead
+	err := c.within(ctx, "audit checkpoint export", func(q *gorm.DB) error {
+		var head Head
 		if err := q.First(&head, "tenant_id = ?", tenantID).Error; err != nil {
 			return err
 		}
 		if _, err := verifyChainInTx(q, tenantID, -1); err != nil {
 			return err
 		}
-		// Truncate to the database timestamp precision so a round trip cannot
-		// change the signed payload.
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		signature, err := c.signer.Sign(tenantID, head.Sequence, head.HeadHash, now)
 		if err != nil {
 			return err
 		}
-		saved = AuditCheckpoint{
+		saved = Checkpoint{
 			ID: checkpointID(tenantID, head.Sequence), TenantID: tenantID,
 			Sequence: head.Sequence, HeadHash: head.HeadHash,
 			Signature: signature, CreatedAt: now,
@@ -131,14 +132,12 @@ func (c *AuditChain) ExportCheckpoint(ctx context.Context, tenantID string) (Aud
 		if err := q.Clauses(clause.OnConflict{DoNothing: true}).Create(&saved).Error; err != nil {
 			return err
 		}
-		var stored AuditCheckpoint
+		var stored Checkpoint
 		if err := q.First(&stored, "id = ?", saved.ID).Error; err != nil {
 			return err
 		}
-		// Re-exporting the same head creates a fresh signature (the timestamp
-		// is part of the signed payload); only a different head is a conflict.
 		if stored.HeadHash != saved.HeadHash {
-			return errors.New("consumer: checkpoint already exists for a different head")
+			return errors.New("auditchain: checkpoint already exists for a different head")
 		}
 		saved = stored
 		return nil
@@ -146,16 +145,16 @@ func (c *AuditChain) ExportCheckpoint(ctx context.Context, tenantID string) (Aud
 	return saved, err
 }
 
-// ExportAll exports one checkpoint per tenant with a chain head.
-func (c *AuditChain) ExportAll(ctx context.Context) ([]AuditCheckpoint, error) {
+// ExportAll 为每个有链尾的租户签出一个检查点。
+func (c *Chain) ExportAll(ctx context.Context) ([]Checkpoint, error) {
 	var tenants []string
-	err := withSystemDB(ctx, c.store, "audit checkpoint tenant scan", func(q *gorm.DB) error {
-		return q.Model(&AuditChainHead{}).Order("tenant_id").Pluck("tenant_id", &tenants).Error
+	err := c.within(ctx, "audit checkpoint tenant scan", func(q *gorm.DB) error {
+		return q.Model(&Head{}).Order("tenant_id").Pluck("tenant_id", &tenants).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]AuditCheckpoint, 0, len(tenants))
+	out := make([]Checkpoint, 0, len(tenants))
 	for _, tenantID := range tenants {
 		cp, err := c.ExportCheckpoint(ctx, tenantID)
 		if err != nil {
@@ -166,14 +165,13 @@ func (c *AuditChain) ExportAll(ctx context.Context) ([]AuditCheckpoint, error) {
 	return out, nil
 }
 
-// Verify re-walks every row for the tenant and compares the result with the
-// locked head. A forked chain, missing sequence or stale head fails.
-func (c *AuditChain) Verify(ctx context.Context, tenantID string) (AuditChainHead, error) {
-	var head AuditChainHead
+// Verify 重走每一行并与锁定的链尾比对。分叉、缺序列或陈旧链尾都会失败。
+func (c *Chain) Verify(ctx context.Context, tenantID string) (Head, error) {
+	var head Head
 	if tenantID == "" {
-		return head, fmt.Errorf("consumer: verify tenant required")
+		return head, fmt.Errorf("auditchain: verify tenant required")
 	}
-	err := withSystemDB(ctx, c.store, "audit chain verification", func(q *gorm.DB) error {
+	err := c.within(ctx, "audit chain verification", func(q *gorm.DB) error {
 		var err error
 		head, err = chainHeadInTx(q, tenantID)
 		if err != nil {
@@ -185,15 +183,13 @@ func (c *AuditChain) Verify(ctx context.Context, tenantID string) (AuditChainHea
 	return head, err
 }
 
-// VerifyCheckpoint checks the signature, then re-walks the chain up to the
-// checkpointed sequence. Rewriting history after export cannot keep the
-// signature valid unless the external key is also compromised.
-func (c *AuditChain) VerifyCheckpoint(ctx context.Context, tenantID string) (AuditCheckpoint, error) {
-	var cp AuditCheckpoint
+// VerifyCheckpoint 先验签名，再重走到检查点序列。
+func (c *Chain) VerifyCheckpoint(ctx context.Context, tenantID string) (Checkpoint, error) {
+	var cp Checkpoint
 	if c == nil || c.store == nil || c.signer == nil {
 		return cp, ErrCheckpointSignerMissing
 	}
-	err := withSystemDB(ctx, c.store, "audit checkpoint verification", func(q *gorm.DB) error {
+	err := c.within(ctx, "audit checkpoint verification", func(q *gorm.DB) error {
 		if err := q.Where("tenant_id = ?", tenantID).Order("created_at DESC, sequence DESC").First(&cp).Error; err != nil {
 			return err
 		}
@@ -205,39 +201,35 @@ func (c *AuditChain) VerifyCheckpoint(ctx context.Context, tenantID string) (Aud
 			return err
 		}
 		if head.Sequence < cp.Sequence {
-			return errors.New("consumer: chain head is behind checkpoint")
+			return errors.New("auditchain: chain head is behind checkpoint")
 		}
 		hash, err := verifyChainInTx(q, tenantID, cp.Sequence)
 		if err != nil {
 			return err
 		}
 		if hash != cp.HeadHash {
-			return errors.New("consumer: checkpoint head does not match verified chain")
+			return errors.New("auditchain: checkpoint head does not match verified chain")
 		}
 		return nil
 	})
 	return cp, err
 }
 
-func chainHeadInTx(q *gorm.DB, tenantID string) (AuditChainHead, error) {
-	var head AuditChainHead
+func chainHeadInTx(q *gorm.DB, tenantID string) (Head, error) {
+	var head Head
 	err := q.First(&head, "tenant_id = ?", tenantID).Error
 	return head, err
 }
 
-// auditVerifyBatch bounds the memory used by a full chain walk. A tenant with
-// millions of audit rows must not be materialised into one slice.
 const auditVerifyBatch = 1000
 
-// verifyChainInTx walks rows in sequence order in bounded batches. upTo < 0
-// means compare with the current head; otherwise it verifies a checkpoint prefix only.
+// verifyChainInTx 按序列分批遍历，避免大租户一次物化全部行。
+// upTo < 0 表示与当前链尾比对；否则只校验检查点前缀。
 func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 	var expected int64
 	prev := ""
-	codec := AuditCodec{}
+	codec := Codec{}
 	for {
-		// NewDB keeps each batch's WHERE clauses independent while staying on
-		// the same transaction connection.
 		query := q.Session(&gorm.Session{NewDB: true}).Model(&domain.AuditLog{}).
 			Where("tenant_id = ?", tenantID).Where("sequence > ?", expected)
 		if upTo >= 0 {
@@ -249,11 +241,11 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 		}
 		for _, row := range rows {
 			if row.Sequence <= 0 || row.Sequence != expected+1 {
-				return "", fmt.Errorf("consumer: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
+				return "", fmt.Errorf("auditchain: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
 			}
 			hash, err := codec.VerifyRow(prev, row)
 			if err != nil {
-				return "", fmt.Errorf("consumer: audit hash mismatch at sequence %d: %w", row.Sequence, err)
+				return "", fmt.Errorf("auditchain: audit hash mismatch at sequence %d: %w", row.Sequence, err)
 			}
 			prev = hash
 			expected = row.Sequence
@@ -264,7 +256,7 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 	}
 	if upTo >= 0 {
 		if expected != upTo {
-			return "", fmt.Errorf("consumer: chain has %d rows, checkpoint expects %d", expected, upTo)
+			return "", fmt.Errorf("auditchain: chain has %d rows, checkpoint expects %d", expected, upTo)
 		}
 		return prev, nil
 	}
@@ -273,7 +265,7 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 		return "", err
 	}
 	if expected != head.Sequence || prev != head.HeadHash {
-		return "", errors.New("consumer: verified chain does not match stored head")
+		return "", errors.New("auditchain: verified chain does not match stored head")
 	}
 	return prev, nil
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"gorm.io/gorm"
@@ -32,9 +33,9 @@ const (
 	DeliveryUnknown = "unknown"
 )
 
-// ErrCheckpointSignerMissing means no out-of-band key was configured for a
-// signed audit checkpoint.
-var ErrCheckpointSignerMissing = errors.New("consumer: checkpoint signer is not configured")
+// ErrCheckpointSignerMissing 是 auditchain.ErrCheckpointSignerMissing 的别名，
+// 错误语义与检查点实现一起收口在 platform/auditchain。
+var ErrCheckpointSignerMissing = auditchain.ErrCheckpointSignerMissing
 
 // ConsumerReceipt is the durable, transaction-bound consumption record.
 type ConsumerReceipt struct {
@@ -121,10 +122,10 @@ func lockTenant(q *gorm.DB, tenantID string) error {
 	return err
 }
 
-func ensureChainHead(q *gorm.DB, tenantID string) (AuditChainHead, error) {
-	var head AuditChainHead
+func ensureChainHead(q *gorm.DB, tenantID string) (auditchain.Head, error) {
+	var head auditchain.Head
 	now := time.Now().UTC()
-	if err := q.Clauses(clause.OnConflict{DoNothing: true}).Create(&AuditChainHead{
+	if err := q.Clauses(clause.OnConflict{DoNothing: true}).Create(&auditchain.Head{
 		TenantID: tenantID, Sequence: 0, HeadHash: "", UpdatedAt: now,
 	}).Error; err != nil {
 		return head, err

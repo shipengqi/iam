@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -75,14 +76,14 @@ func main() {
 		logger.Warn("ALIYUN_SMS_ACCESS_KEY_ID not set, SMS uses NoopSender")
 	}
 
-	var chain *consumer.AuditChain
+	var chain *auditchain.Chain
 	if len(cfg.AuditCheckpointKey) > 0 {
-		signer, err := consumer.NewHMACCheckpointSigner(cfg.AuditCheckpointKey)
+		signer, err := auditchain.NewHMACCheckpointSigner(cfg.AuditCheckpointKey)
 		if err != nil {
 			logger.Error("create audit checkpoint signer failed", "error", err)
 			os.Exit(1)
 		}
-		chain = consumer.NewAuditChain(store, signer)
+		chain = auditchain.New(store, signer)
 	} else {
 		logger.Warn("AUDIT_CHECKPOINT_KEY not set; signed checkpoints are disabled")
 	}

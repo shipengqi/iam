@@ -50,6 +50,7 @@ var Intents = []Intent{
 	local("WEBHOOK_CREATE", "添加 Webhook"),
 	local("WEBHOOK_TOGGLE", "更新 Webhook"),
 	local("WEBHOOK_DELETE", "删除 Webhook"),
+	// 审计导出是只读 GET，不绑写意图；前端直接请求 exportAuditLogs 路由。
 	local("AUDIT_EXPORT", "导出审计"),
 }
 

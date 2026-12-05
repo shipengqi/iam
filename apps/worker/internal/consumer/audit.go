@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"gorm.io/gorm"
@@ -18,7 +19,7 @@ type AuditSink interface {
 }
 
 // GormAuditSink 把审计事件写入 audit_logs，按租户上下文强制隔离。
-// 编码规则由 AuditCodec 持有，sink 只负责事务内的链锁与持久化。
+// 编码规则由 auditchain.Codec 持有，sink 只负责事务内的链锁与持久化。
 type GormAuditSink struct {
 	store *db.Store
 }
@@ -37,7 +38,7 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
 	}
-	codec := AuditCodec{}
+	codec := auditchain.Codec{}
 
 	var conflict bool
 	err := withSystemDB(ctx, s.store, "audit chain lock, row, head and receipt", func(q *gorm.DB) error {
@@ -77,7 +78,7 @@ func (s *GormAuditSink) SaveAudit(ctx context.Context, event notify.AuditEvent, 
 		if err := q.Create(&row).Error; err != nil {
 			return err
 		}
-		return q.Model(&AuditChainHead{}).Where("tenant_id = ?", event.TenantID).Updates(map[string]any{
+		return q.Model(&auditchain.Head{}).Where("tenant_id = ?", event.TenantID).Updates(map[string]any{
 			"sequence": sequence, "head_hash": hash, "updated_at": now,
 		}).Error
 	})

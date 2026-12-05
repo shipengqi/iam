@@ -48,6 +48,20 @@ export function inRange(instant: Instant, range: AuditRange, now: Date = new Dat
   return range === "today" ? isToday : !isToday;
 }
 
+/**
+ * 后端 action code → 前端展示类型的唯一映射。
+ * 审计行只带稳定的 action code；分类规则在这里定义一次，wire adapter 与页面共用。
+ * 未知 code 一律落到 other，绝不猜测业务含义。
+ */
+export function auditTypeFromAction(action: string): AuditEventType {
+  const code = action.toLowerCase();
+  if (code === "login" || code.startsWith("login.") || code.endsWith(".login") || code.includes("auth.login")) return "login";
+  if (code.startsWith("role.") || code.startsWith("group.") || code.includes(".role") || code.includes("binding")) return "role";
+  if (code.startsWith("branding.") || code.includes(".branding")) return "branding";
+  if (code.startsWith("password.") || code.includes(".password") || code.includes("account.password")) return "password";
+  return "other";
+}
+
 /** 类型 code → i18n key 的唯一映射。code 用于过滤，文案只在渲染期派生。 */
 const AUDIT_EVENT_LABELS = {
   login: "audit.loginEvent",

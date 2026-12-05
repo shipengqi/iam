@@ -85,6 +85,9 @@ export const ROUTES = {
   "updateABACPolicy": { method: "PUT", path: "/api/v1/abac-policies/{id}", scope: "tenant" },
   "deleteABACPolicy": { method: "DELETE", path: "/api/v1/abac-policies/{id}", scope: "tenant" },
   "analyticsOverview": { method: "GET", path: "/api/v1/analytics/overview", scope: "tenant" },
+  "listAuditLogs": { method: "GET", path: "/api/v1/audit-logs", scope: "tenant" },
+  "exportAuditLogs": { method: "GET", path: "/api/v1/audit-logs/export", scope: "tenant" },
+  "verifyAuditChain": { method: "GET", path: "/api/v1/audit-logs/verify", scope: "tenant" },
 } as const;
 
 export const INTENTS = {

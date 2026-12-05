@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -76,7 +77,7 @@ func TestF2AuditChainConcurrencyAndReceipts(t *testing.T) {
 		}
 	}
 
-	chain := consumer.NewAuditChain(store, nil)
+	chain := auditchain.New(store, nil)
 	head, err := chain.Verify(ctx, tenant)
 	if err != nil {
 		t.Fatal("linear chain verification:", err)
@@ -226,7 +227,7 @@ func TestF2CheckpointDetectsRewrite(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	store := db.New(gdb)
 	sink := consumer.NewGormAuditSink(store)
-	signer, err := consumer.NewHMACCheckpointSigner([]byte("0123456789abcdef0123456789abcdef"))
+	signer, err := auditchain.NewHMACCheckpointSigner([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +241,7 @@ func TestF2CheckpointDetectsRewrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	chain := consumer.NewAuditChain(store, signer)
+	chain := auditchain.New(store, signer)
 	checkpoint, err := chain.ExportCheckpoint(ctx, tenant)
 	if err != nil {
 		t.Fatal("export checkpoint:", err)

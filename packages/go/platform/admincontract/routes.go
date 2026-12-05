@@ -105,6 +105,11 @@ var Routes = []Route{
 
 	// 运营分析（租户级）
 	route("analyticsOverview", MethodGet, "/api/v1/analytics/overview", ScopeTenant, ""),
+
+	// 审计查询与完整性校验（租户级，只读）
+	route("listAuditLogs", MethodGet, "/api/v1/audit-logs", ScopeTenant, ""),
+	route("exportAuditLogs", MethodGet, "/api/v1/audit-logs/export", ScopeTenant, ""),
+	route("verifyAuditChain", MethodGet, "/api/v1/audit-logs/verify", ScopeTenant, ""),
 }
 
 func route(id string, method Method, path string, scope Scope, intent string) Route {

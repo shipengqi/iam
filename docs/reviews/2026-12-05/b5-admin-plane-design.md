@@ -139,3 +139,25 @@ worker 消费端与管理端查询面共用同一实现——**唯一真相源**
 3. **R-18** — webhook 仓储/服务/路由 + 加密适配 + 投递记录查询；完成后本地提交。
 
 每步保持 `go build`/`go vet`、相关包测试、`git diff --check` 全绿；真库用例用既有 `iam_verify` 验证库。
+
+## 5. 实施记录
+
+### 5.1 R-16（提交 `548e799`）
+
+已完成：策略字段与校验、sso 两个 adapter 共享策略执行、sessionissue 注入、共享契约 S11-S13、
+ARCHITECTURE §16.1 状态修正。auth-service 30 包真库全绿。
+
+### 5.2 R-17
+
+- **下沉实现**：`packages/go/platform/auditchain` 成为审计编码/哈希链/检查点校验的唯一实现。
+  `notify.AuditEvent` 改为类型别名，worker 写入侧与管理端校验侧共用同一 `Codec`/`Chain`；
+  原 worker 内 `audit_codec.go` / `audit_chain.go` 删除。
+- **端点**：`listAuditLogs`（游标分页 + actor/action/target/时间过滤）、`exportAuditLogs`（CSV，
+  上限 10000 行，超限报 400）、`verifyAuditChain`（重算链 + 检查点签名；篡改 409，
+  无签名密钥 503 fail-closed）。`AUDIT_EXPORT` 保持 local 意图（GET 不绑写意图）。
+- **console 接入**：`api.loadAuditEvents()` 取真实行，action→展示类型分类收口在
+  `audit-time.auditTypeFromAction`；审计页事件列表来自端点，overview 摘要仍独立。
+  **边界**：导出按钮仍禁用——后端 CSV 端点已交付，但 SDK 的 `request<T>` 只处理 JSON envelope，
+  前端下载需扩展 SDK 的非 JSON 响应能力，留作 UI 后续工作。
+- **验证**：契约测试（85 路由）、handler/service/repository 测试、console 122 单测全绿；
+  `TestAuditRepositoryIntegration` 在 PG 验证库通过（租户隔离、游标分页、过滤、CSV、无租户 fail-closed）。

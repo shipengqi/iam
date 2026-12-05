@@ -4,7 +4,25 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics } from "./data";
+import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics } from "./data";
+import { auditTypeFromAction, toInstant } from "./audit-time.ts";
+import type { AuditResult } from "./status.ts";
+
+// 审计行的 outcome 存在 metadata JSON 里；失败/未知一律按 failure 展示，
+// 不把缺失结果美化为 success。
+function auditResultFromWire(raw: Json): AuditResult {
+  const outcome = text(raw.outcome).toLowerCase();
+  if (outcome === "success") return "success";
+  if (outcome === "failure") return "failure";
+  const metadata = raw.metadata;
+  if (typeof metadata === "string" && metadata) {
+    try {
+      const parsed = JSON.parse(metadata) as Json;
+      return text(parsed.outcome).toLowerCase() === "success" ? "success" : "failure";
+    } catch { /* invalid metadata -> failure */ }
+  }
+  return "failure";
+}
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { path } from "./admin-contract.generated.ts";
@@ -313,6 +331,20 @@ export const api = {
 
   publishBranding(): Promise<Branding> {
     return request<Branding>(path("publishBranding"), { method: "POST" });
+  },
+
+  // 审计事件列表来自真实后端行；主体/IP/instant 都是服务端事实，
+  // 分类规则由 audit-time 的 auditTypeFromAction 唯一拥有。
+  async loadAuditEvents(): Promise<AuditEvent[]> {
+    const data = await request<{ items?: Json[] }>(path("listAuditLogs", {}, { limit: 100 }));
+    return (data.items || []).map((raw): AuditEvent => ({
+      id: text(raw.event_id, text(raw.id)),
+      occurredAt: toInstant(String(raw.created_at ?? "")),
+      event: auditTypeFromAction(text(raw.action)),
+      actor: text(raw.actor_id),
+      ip: text(raw.ip),
+      result: auditResultFromWire(raw),
+    }));
   },
 
   async loadOverview(): Promise<OverviewMetrics> {

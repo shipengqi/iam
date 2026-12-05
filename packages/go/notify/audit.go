@@ -8,22 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
 
-// AuditEvent 结构化审计事件（不可变，写入后不修改）。
-type AuditEvent struct {
-	ID         string         `json:"id"`
-	TenantID   string         `json:"tenant_id"`
-	ActorID    string         `json:"actor_id"` // 操作者
-	Action     string         `json:"action"`   // login / user.create / role.bind ...
-	Resource   string         `json:"resource"` // 目标资源
-	Outcome    string         `json:"outcome"`  // success / failure
-	IP         string         `json:"ip,omitempty"`
-	UserAgent  string         `json:"user_agent,omitempty"`
-	Details    map[string]any `json:"details,omitempty"`
-	OccurredAt time.Time      `json:"occurred_at"`
-}
+// AuditEvent 是 auditchain.AuditEvent 的类型别名。
+// 编码与哈希规则的唯一真相源在 platform/auditchain，写入侧与管理端校验侧共用；
+// 此处保留别名避免 14 处调用点改写，也不产生第二份结构定义。
+type AuditEvent = auditchain.AuditEvent
 
 // Publisher 是审计事件的交付 seam。生产用 outbox.Writer 先持久事实，
 // 测试与历史装配可继续使用 mq.Queue。

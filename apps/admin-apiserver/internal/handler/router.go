@@ -32,6 +32,7 @@ type Router struct {
 	rbacAdminSvc     *service.RBACAdminService
 	groupGrantSvc    *service.GroupGrantService
 	analyticsSvc     *service.AnalyticsService
+	auditSvc         *service.AuditService
 	identityMappings identityMappingWriter
 	memberSvc        *service.MemberService
 	appSvc           *service.AppService
@@ -61,6 +62,7 @@ type RouterDeps struct {
 	GroupGrantSvc    *service.GroupGrantService
 	AppSvc           *service.AppService
 	AnalyticsSvc     *service.AnalyticsService
+	AuditSvc         *service.AuditService
 	BrandingSvc      *service.BrandingService
 	IdPSvc           *service.IdPService
 	SCIMTokenSvc     *service.SCIMTokenService
@@ -87,6 +89,7 @@ func NewRouter(deps RouterDeps) *Router {
 		groupGrantSvc:    deps.GroupGrantSvc,
 		appSvc:           deps.AppSvc,
 		analyticsSvc:     deps.AnalyticsSvc,
+		auditSvc:         deps.AuditSvc,
 		brandingSvc:      deps.BrandingSvc,
 		idpSvc:           deps.IdPSvc,
 		scimTokenSvc:     deps.SCIMTokenSvc,
@@ -230,6 +233,9 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"updateABACPolicy":            r.updateABACPolicy,
 		"deleteABACPolicy":            r.deleteABACPolicy,
 		"analyticsOverview":           r.analyticsOverview,
+		"listAuditLogs":               r.listAuditLogs,
+		"exportAuditLogs":             r.exportAuditLogs,
+		"verifyAuditChain":            r.verifyAuditChain,
 	}
 }
 

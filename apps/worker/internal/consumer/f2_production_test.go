@@ -13,6 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -86,7 +87,7 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 	if auditRow.Sequence < 1 || auditRow.ActorID != audit.ActorID || auditRow.Target != audit.Resource {
 		t.Fatalf("audit row = %+v", auditRow)
 	}
-	chain := consumer.NewAuditChain(store, nil)
+	chain := auditchain.New(store, nil)
 	head, err := chain.Verify(ctx, tenant)
 	if err != nil || head.Sequence != auditRow.Sequence {
 		t.Fatalf("chain verify head=%+v err=%v", head, err)
@@ -133,11 +134,11 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := consumer.NewHMACCheckpointSigner(key)
+	signer, err := auditchain.NewHMACCheckpointSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed := consumer.NewAuditChain(store, signer)
+	signed := auditchain.New(store, signer)
 	if _, err := signed.ExportCheckpoint(ctx, tenant); err != nil {
 		t.Fatal("export checkpoint:", err)
 	}
