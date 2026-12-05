@@ -312,9 +312,14 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 `R-11`（step-up）、`R-12`（discovery 补全）、`R-14`（DPoP → PAR → device code → token exchange，逐项独立）
 
-### 批次 B5 — 管理面能力
+### 批次 B5 — 管理面能力 **✅ 已完成 2026-12-05**
 
 `R-16`（先降级文档，再实现四项基础策略）、`R-17`（审计查询 + 导出 + verify）、`R-18`（webhook CRUD）
+
+> 三项均已实施并验证。设计定案与实施记录见 [b5-admin-plane-design.md](b5-admin-plane-design.md)。
+> R-16 只落地 `multi` + 上限 + 闲置/绝对超时；`latest_only`/`one_per_device`/指纹仍为远期。
+> R-17 的哈希链与检查点校验下沉到 `platform/auditchain` 作为唯一实现。
+> R-18 的测试投递经 outbox 返回 202，不伪装成投递成功。
 
 ### 批次 B6 — P2 成熟度
 
