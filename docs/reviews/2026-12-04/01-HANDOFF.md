@@ -514,7 +514,18 @@ make test && make check-deploy-contract
 ```
 新增用例：「列集合 == 实体上所有非身份列」的漂移测试；新增策略列后 `policy_version` 确实递增；新增 `TenantConfig` 字段不会静默改变必填契约；三种错误形状统一。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 10 完成）
+
+- **对应项**：附带发现「哪些租户字段变化要递增权威策略版本写在 repository 的列名列表里」+「管理面 JSON 严格校验有三套机制、三种错误形状」。
+- **代码缺口**：`gorm_tenant_repository.go` 的 `changed := old.Status != ...` 硬编码 5 列，`tenant_service.go` 注释与 `domain.Tenant.Config()` 各重述一次规则；`update()` 又在自己那份 map 里写 9 个列名。给 `tenants` 加策略列时两处列表都不会自动跟上。另一面：全量策略 PUT 从 `TenantConfig` 的 json tag 反射推导必填集合（`omitempty` 当可选），给领域结构加字段就静默改变 wire 契约；品牌草稿在 service 里另有一份白名单 + 另一套错误形状；通用 `decodeJSON` 是第三种。
+- **配置与模型决策**：
+  - 新建 `domain/tenant_columns.go`：`TenantColumn` 声明可变列与 `Policy` 标志，`TenantPolicyChanged(old,next)` 与 `Tenant.MutableColumns()` 是仅有的两个对外操作。身份列（id/code/kind）、系统列（policy_version/created_at/deleted_at）与非持久字段不在声明内。仓储的 UoW 版本判据与写列集合全部从声明派生；service 测试替身跨同一判据。漂移测试以实体字段集合为对照面，新增列漏归类即失败；参数化用例逐列证明策略列触发版本递增、非策略列与身份列不触发。
+  - 新建 `apps/admin-apiserver/internal/configwire`：一份声明式字段契约机制驱动两份 wire 契约——全量策略 PUT 的必填集合是显式快照（不从 struct tag 派生，新增领域字段不改变它），品牌草稿全部可选并显式声明白名单/长度/URL/颜色/租户归属规则；解码后归一化与合法性仍分别由 `WithDefaults`/`Validate` 与 `tenantbranding.Normalize` 拥有。
+  - `platform/response.Invalid` 成为管理面严格 JSON 校验的唯一错误形状：`VALIDATION_ERROR` + `details{field, reason}`。全量策略 PUT、品牌草稿与通用 `decodeJSON` 三条路径都收敛到它；HTTP adapter 只负责把请求字节交给契约解码器。
+  - 未改数据库、迁移、部署契约、品牌发布不递增 `policy_version` 的规则，也未改 `admincontract` 生成物。
+- **修改范围**：新增 `packages/go/domain/tenant_columns.go` / `tenant_columns_test.go`，`apps/admin-apiserver/internal/configwire/{contract,tenant_config,branding}.go` 与 `contract_test.go`；改 `gorm_tenant_repository.go`、`tenant_service.go` 及其测试、`branding_service.go`、`handler/{router,branding}.go`、`platform/response/response.go`；`platform/mail` 的品牌规则未改；删除 `handler/tenant_config_input.go`，其测试改名为 `tenant_config_wire_test.go` 并补 HTTP 错误形状用例；更新 `GLOSSARY.md`（新增「策略承载列」）与 `ARCHITECTURE.md` 模块 6 条目。
+- **验证结果**：`go test ./apps/admin-apiserver/... ./packages/go/domain/... ./packages/go/platform/response/...` 全绿；`go vet` 上述包与 `git diff --check` 干净。新增用例覆盖：声明列集合与实体非身份列相等、每列版本判据、身份列/零值不误判、必填集合显式快照、契约与领域结构双向漂移、显式 false/0 保留、null/省略必填被拒、品牌旧规则全部保留、三条写路径的 HTTP 错误信封逐字同形。全量 Go 测试仍只剩 4 个既有基线失败（`migcontract` 的 `TestCLIRunUsesPorts`、`deploycontract` 的 3 个 stale 生成物用例），均未触及本次改动文件。
+- **剩余验收项**：`check-deploy-contract` 的既有 stale 生成物漂移（部署脚本、env 示例、两端 runtime-config.ts）与 `migcontract` 子进程依赖 `make` 的问题按前序会话记录保留；真实数据库下新增策略列的 UoW 版本递增、真实 HTTP 请求的三条错误响应需在联调环境确认。浏览器 e2e、真实 Redis / SMTP / broker 与 DNS 沿用会话 1 的既有验收清单。
 
 ---
 

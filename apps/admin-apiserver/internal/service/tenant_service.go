@@ -109,8 +109,9 @@ func (s *TenantService) List(ctx context.Context, offset, limit int) ([]domain.T
 	return s.repo.List(ctx, page.Offset, page.Limit)
 }
 
-// Update 更新租户基础字段。地域与状态都是准入语义：真正变化时递增 policy_version，
-// 让 auth 侧的 version 对账立即重载并重新判定；name/domain 变化不递增。
+// Update 更新租户基础字段。哪些变化递增权威策略版本由 domain.TenantColumns
+// 声明（状态、地域与三个策略 JSON 列）；这里只做输入归一与校验，
+// 不重述版本规则。name/domain 等非策略列的变化不递增。
 func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdateInput) (*domain.Tenant, error) {
 	t, err := s.repo.GetByID(ctx, id)
 	if err == repository.ErrNotFound {
@@ -169,8 +170,9 @@ func (s *TenantService) GetConfig(ctx context.Context, id string) (*domain.Tenan
 	return &cfg, nil
 }
 
-// UpdateConfig 更新租户策略。校验后写入三个 JSON 列，并递增 policy_version 触发各实例重载。
-// UpdateConfig 全量替换租户策略。
+// UpdateConfig 全量替换租户策略：校验后写入三个 JSON 列，版本递增由仓储按
+// domain.TenantColumns 的声明在 UoW 内完成，触发各实例重载。
+// wire 形状与必填集合由 configwire 拥有；这里只处理领域归一化与合法性。
 //
 // 必须先 WithDefaults 再 Validate：调用方省略某个字段时 Go 会解出零值，
 // 若直接校验，严格区间会把「未指定」误判成「非法值」而拒绝整个请求

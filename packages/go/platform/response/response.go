@@ -123,6 +123,16 @@ func NewAPIError(code, message string, details any) *APIError {
 	return &APIError{HTTPStatus: status, Code: code, Message: message, Details: details}
 }
 
+// Invalid 是管理面严格 JSON 校验的唯一错误形状：
+// VALIDATION_ERROR + details{field, reason}。字段路径让调用方定位输入，
+// reason 承载具体原因；任何 wire 契约都不得自带另一种错误结构。
+func Invalid(field, reason string) *APIError {
+	return NewAPIError(CodeValidation, "invalid request", map[string]string{
+		"field":  field,
+		"reason": reason,
+	})
+}
+
 // Internal 把未知错误折叠为对外统一的 500，同时保留根因，
 // 使上层仍能通过 errors.Is/As 诊断（不落日志，避免 platform 层依赖日志库）。
 func Internal(err error) *APIError {

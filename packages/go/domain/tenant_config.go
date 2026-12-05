@@ -237,6 +237,8 @@ func (c TenantConfig) Validate() error {
 }
 
 // TenantFrom tenant struct 解析配置。
+// 消费的三个策略 JSON 列正是 TenantColumns 中声明为策略承载的列；
+// 版本递增判据不要在这里重述，统一走 TenantPolicyChanged。
 func (t *Tenant) Config() (TenantConfig, error) {
 	cfg, err := ParseTenantConfig(t.AuthPolicy, t.PasswordPolicy, t.LoginPolicy)
 	if t.Kind == TenantPlatform {

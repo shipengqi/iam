@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/configwire"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/admincontract"
@@ -256,9 +257,7 @@ func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return response.NewAPIError(response.CodeValidation, "invalid JSON body", map[string]string{
-			"detail": err.Error(),
-		})
+		return response.Invalid("body", err.Error())
 	}
 	return nil
 }
@@ -339,12 +338,17 @@ func (r *Router) getTenantConfig(c *gin.Context) {
 
 func (r *Router) updateTenantConfig(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	var cfg tenantConfigInput
-	if err := decodeJSON(req, &cfg); err != nil {
+	raw, err := configwire.ReadBody(req.Body)
+	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	updated, err := r.tenantSvc.UpdateConfig(req.Context(), c.Param("id"), cfg.TenantConfig)
+	cfg, err := configwire.DecodeTenantConfig(raw)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	updated, err := r.tenantSvc.UpdateConfig(req.Context(), c.Param("id"), cfg)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -375,12 +379,17 @@ func (r *Router) updateOwnTenantConfig(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "tenant context is required", nil))
 		return
 	}
-	var cfg tenantConfigInput
-	if err := decodeJSON(req, &cfg); err != nil {
+	raw, err := configwire.ReadBody(req.Body)
+	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	updated, err := r.tenantSvc.UpdateConfig(req.Context(), tenantID, cfg.TenantConfig)
+	cfg, err := configwire.DecodeTenantConfig(raw)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	updated, err := r.tenantSvc.UpdateConfig(req.Context(), tenantID, cfg)
 	if err != nil {
 		response.Fail(w, err)
 		return

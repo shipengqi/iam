@@ -78,7 +78,7 @@ func (r *GormTenantRepository) List(ctx context.Context, offset, limit int) ([]d
 	return list, err
 }
 
-// Update 只写租户可变列（不含 id / code / created_at / policy_version）。
+// Update 只写 domain.TenantColumns 声明的可变列（不含身份列与系统列）。
 // 用字段级 Updates(map) 而非整体 Save：stale 实体不会改写身份列，零值（如清空 domain）
 // 仍按调用方意图写入；不存在的主键不再被 Save upsert 成新租户。
 // policy_version 刻意不在此列：版本是并发敏感的单调计数器，唯一写入点是
@@ -97,8 +97,8 @@ func (r *GormTenantRepository) Update(ctx context.Context, t *domain.Tenant) err
 		if old.Kind != domain.TenantBusiness {
 			return false, ErrNotFound
 		}
-		changed := old.Status != t.Status || old.Region != t.Region || old.AuthPolicy != t.AuthPolicy || old.PasswordPolicy != t.PasswordPolicy || old.LoginPolicy != t.LoginPolicy
-		return changed, r.update(ctx, t)
+		// 策略承载列由域层声明，仓储只负责把判据交给 UoW 的版本计数器。
+		return domain.TenantPolicyChanged(*old, *t), r.update(ctx, t)
 	})
 	if err != nil {
 		return err
@@ -113,17 +113,7 @@ func (r *GormTenantRepository) update(ctx context.Context, t *domain.Tenant) err
 	}
 	res := handle.Model(&domain.Tenant{}).
 		Where("id = ? AND deleted_at IS NULL AND kind = ?", t.ID, domain.TenantBusiness).
-		Updates(map[string]any{
-			"name":            t.Name,
-			"status":          t.Status,
-			"domain":          t.Domain,
-			"region":          t.Region,
-			"storage_mode":    t.StorageMode,
-			"auth_policy":     t.AuthPolicy,
-			"password_policy": t.PasswordPolicy,
-			"login_policy":    t.LoginPolicy,
-			"updated_at":      t.UpdatedAt,
-		})
+		Updates(t.MutableColumns())
 	if res.Error != nil {
 		return res.Error
 	}

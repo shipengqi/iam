@@ -81,7 +81,7 @@ func (r *memoryTenantRepo) Update(ctx context.Context, t *domain.Tenant) error {
 		return repository.ErrNotFound
 	}
 	t.PolicyVersion = old.PolicyVersion
-	if old.Status != t.Status || old.Region != t.Region || old.AuthPolicy != t.AuthPolicy || old.PasswordPolicy != t.PasswordPolicy || old.LoginPolicy != t.LoginPolicy {
+	if domain.TenantPolicyChanged(*old, *t) {
 		t.PolicyVersion++
 	}
 	clone := *t
