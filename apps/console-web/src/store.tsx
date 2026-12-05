@@ -14,7 +14,7 @@ import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import { emptyData, emptyOrigins } from "./data.ts";
 import type { ConsoleData, DataOrigins, PageKey } from "./data.ts";
-import { consoleMode, createConsoleEffects } from "./console-effects.ts";
+import { createConsoleEffects } from "./console-effects.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
@@ -151,10 +151,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, []);
   const closeCredential = useCallback(() => setCredential(null), []);
 
-  // 深模块装配：HttpWritePort 是唯一执行入口；模式来源绑定 localStorage 连接状态。
+  // 深模块装配：HttpWritePort 是唯一执行入口；登录状态由 api seam 回答。
   const write = useMemo(
     () => createAdminWriteModule({
-      mode: consoleMode,
+      isConnected,
       effects: createConsoleEffects(() => dispatchRetry({ kind: "invalidate" }), setNotice, setCredential),
       http: createHttpWritePort(api, (code) => {
         // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；

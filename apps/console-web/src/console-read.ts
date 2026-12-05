@@ -1,9 +1,8 @@
 // 控制台读取的深模块：依赖排序、角色投影、部分失败、来源与重试计划都在这里。
 // React 只把一次 load 的结果发布出去，不再自己拼 fetch / join / origins。
 
-import { auditSummaryToView, type OverviewMetrics } from "./api.ts";
 import type {
-  AppItem, Branding, ConsoleData, DataOrigins, Org, Permission, Provider, Role, RoleBinding, ScimToken, User,
+  AppItem, Branding, ConsoleData, DataOrigins, Org, OverviewMetrics, Permission, Provider, Role, RoleBinding, ScimToken, User,
 } from "./data.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
 
@@ -82,9 +81,10 @@ export function createConsoleReadModule(port: ConsoleReadPort) {
       if (by.branding?.status === "fulfilled") data.branding = by.branding.value as Branding;
       data.tenant = { ...input.snapshot.tenant, key: input.tenantKey };
       if (by.audit?.status === "fulfilled") {
-        const summaries = (by.audit.value as OverviewMetrics).trends.slice(-2)
-          .map((trend, index) => auditSummaryToView(trend, index));
-        data.audit = summaries;
+        // overview 是聚合摘要，不是事件列表；后端尚无真实审计事件端点，
+        // 所以显式清空事件集合，绝不用趋势伪造主体 / 类型 / IP。
+        data.overview = by.audit.value as OverviewMetrics;
+        data.audit = [];
       }
 
       if (input.plan.includes("roles")) {

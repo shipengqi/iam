@@ -7,7 +7,8 @@ import { t } from "./i18n/index.ts";
 // 时区契约：occurredAt 是 UTC ISO instant；today 按 UTC 日历日比较。纯字符串运算，
 // 不依赖运行环境本地时区，便于表驱动测试跨日边界。
 
-import type { AuditEvent } from "./data.ts";
+import type { AuditEvent, AuditEventType } from "./data.ts";
+import type { MessageKey } from "./i18n/messages.ts";
 
 /** 规范化 ISO instant：Date.prototype.toISOString() 的形状（UTC、毫秒精度、Z 结尾）。 */
 export type Instant = string;
@@ -47,6 +48,41 @@ export function inRange(instant: Instant, range: AuditRange, now: Date = new Dat
   return range === "today" ? isToday : !isToday;
 }
 
+/** 类型 code → i18n key 的唯一映射。code 用于过滤，文案只在渲染期派生。 */
+const AUDIT_EVENT_LABELS = {
+  login: "audit.loginEvent",
+  role: "nav.roles",
+  branding: "branding.publish",
+  password: "users.password",
+  other: "audit.eventOther",
+} as const satisfies Record<AuditEventType, MessageKey>;
+
+/** 过滤器只暴露有真实事件来源的类型；other 仅用于展示未知事件。 */
+export const AUDIT_FILTER_CODES = ["login", "role", "branding", "password"] as const satisfies readonly AuditEventType[];
+
+export function auditEventKey(type: AuditEventType): MessageKey {
+  return AUDIT_EVENT_LABELS[type];
+}
+
+export interface AuditFilter {
+  actor: string;
+  eventType: AuditEventType | "all";
+  range: AuditRange;
+}
+
+/** 审计页唯一的事件过滤规则：类型按稳定 code 比较，时间只按 instant。 */
+export function filterAuditEvents(
+  events: readonly AuditEvent[],
+  filter: AuditFilter,
+  now: Date = new Date(),
+): AuditEvent[] {
+  return events.filter((event) => {
+    if (filter.actor && !event.actor.includes(filter.actor)) return false;
+    if (filter.eventType !== "all" && event.event !== filter.eventType) return false;
+    return inRange(event.occurredAt, filter.range, now);
+  });
+}
+
 /** 审计表格列标题：表格表头与 CSV 导出共用同一定义，避免两处各自决定「哪些字段」。 */
 export function auditHeaders(): string[] {
   return [t("audit.time"), t("audit.event"), t("audit.actor"), t("audit.sourceIp"), t("audit.result")];
@@ -61,7 +97,7 @@ export function formatAuditCsv(events: readonly AuditEvent[]): string {
     auditHeaders().join(","),
     ...events.map((event) => [
       event.occurredAt,
-      event.event,
+      t(AUDIT_EVENT_LABELS[event.event]),
       event.actor,
       event.ip,
       event.result === "success" ? t("audit.success") : t("audit.failed"),

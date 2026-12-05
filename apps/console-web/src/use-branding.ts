@@ -11,7 +11,7 @@ import type { WriteResult } from "./write-ports.ts";
 import { useDraftCollection } from "./use-draft-collection.ts";
 
 const accepted = (value: unknown): WriteResult => ({
-  ok: true, mode: "live", code: "BRANDING.OK", message: "", value, credential: null,
+  ok: true, code: "BRANDING.OK", message: "", value, credential: null,
 });
 
 export interface BrandingEditorView {

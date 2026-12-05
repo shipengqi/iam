@@ -169,14 +169,30 @@ export interface Branding extends BrandingWire {
   publishedAt: string;
 }
 
+/** 审计事件类型的稳定 code：过滤与展示共用；文案只在渲染期由 i18n 派生。 */
+export type AuditEventType = "login" | "role" | "branding" | "password" | "other";
+
 export interface AuditEvent {
   id: string;
   /** 唯一时间事实：UTC ISO instant。展示串由 audit-time.formatInstant 派生，绝不用于过滤/比较。 */
   occurredAt: string;
-  event: string;
+  event: AuditEventType;
   actor: string;
   ip: string;
   result: AuditResult;
+}
+
+/** analytics overview 的聚合事实。是与审计事件列表分离的摘要，绝不充当事件。 */
+export interface OverviewMetrics {
+  users: number;
+  active: number;
+  mfa: number;
+  passkey: number;
+  auditTotal: number;
+  auditSuccess: number;
+  auditFailure: number;
+  trends: { date: string; events: number }[];
+  topActions: { action: string; count: number }[];
 }
 
 /** 共用同一时间事实的活动 / 待办视图模型。 */
@@ -236,7 +252,10 @@ export interface ConsoleData {
   webhooks: Webhook[];
   apps: AppItem[];
   branding: Branding;
+  /** 真实审计事件；后端暂无列表端点时保持空，不拿摘要合成。 */
   audit: AuditEvent[];
+  /** 独立呈现的聚合摘要；null 表示尚未取回。 */
+  overview: OverviewMetrics | null;
   activities: Activity[];
   pending: PendingItem[];
 }
@@ -245,7 +264,7 @@ export function emptyData(tenant = ""): ConsoleData {
   return {
     tenant: { key: tenant, name: tenant },
     orgs: [], users: [], roles: [], permissions: [], providers: [], scimTokens: [],
-    webhooks: [], apps: [], audit: [], activities: [], pending: [],
+    webhooks: [], apps: [], audit: [], overview: null, activities: [], pending: [],
     branding: { ...DEFAULT_BRAND, tenantId: tenant, draftVersion: 0, publishedAt: "" },
   };
 }

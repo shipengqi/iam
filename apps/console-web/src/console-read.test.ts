@@ -47,17 +47,21 @@ test("a first failed load leaves the console empty instead of displaying sample 
   assert.equal(result.errors.users?.code, "STATE_UNAVAILABLE");
 });
 
-test("an empty audit response clears old summaries instead of preserving a sample row", async () => {
+test("overview is a standalone summary and is never synthesized into audit events", async () => {
   const port = memoryPort([], {
     async loadOverview() {
-      return { users: 0, active: 0, mfa: 0, passkey: 0, auditTotal: 0,
-        auditSuccess: 0, auditFailure: 0, trends: [], topActions: [] };
+      return { users: 5, active: 1, mfa: 1, passkey: 0, auditTotal: 2,
+        auditSuccess: 1, auditFailure: 1,
+        trends: [{ date: "2026-12-02", events: 1 }, { date: "2026-12-03", events: 1 }],
+        topActions: [] };
     },
   });
   const result = await createConsoleReadModule(port).load({
     plan: ["audit"], snapshot: fixtureData(), origins: emptyOrigins(), tenantKey: "t1",
   });
-  assert.deepEqual(result.data.audit, []);
+  assert.deepEqual(result.data.audit, [], "trends must not become events with fake actor/IP");
+  assert.equal(result.data.overview?.auditTotal, 2);
+  assert.equal(result.data.overview?.trends.length, 2);
   assert.equal(result.origins.audit, "live");
 });
 

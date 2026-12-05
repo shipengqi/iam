@@ -1,33 +1,47 @@
 import { t } from "../i18n/index.ts";
-// 审计日志
+// 审计日志：事件列表只读真实 AuditEvent；analytics 摘要单独呈现，绝不合成事件。
 import { useMemo, useState } from "react";
 import { EmptyState, PageHead, Panel, Status } from "../components";
 import { useConsole } from "../store";
-import { auditHeaders, formatInstant, inRange, type AuditRange } from "../audit-time.ts";
+import {
+  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, filterAuditEvents,
+  formatInstant, type AuditFilter, type AuditRange,
+} from "../audit-time.ts";
+import type { AuditEventType } from "../data.ts";
 
 export function AuditPage() {
   const { data, origins } = useConsole();
   const [actor, setActor] = useState("");
-  const [eventType, setEventType] = useState("all");
+  const [eventType, setEventType] = useState<AuditEventType | "all">("all");
   const [range, setRange] = useState<AuditRange>("all");
-  const [applied, setApplied] = useState<{ actor: string; eventType: string; range: AuditRange }>({ actor: "", eventType: "all", range: "all" });
-  const filtered = useMemo(() => {
-    const now = new Date();
-    return data.audit.filter((event) => {
-      const matchesActor = !applied.actor || event.actor.includes(applied.actor);
-      const matchesType = applied.eventType === "all" || event.event.includes(applied.eventType);
-      // 时间范围只由唯一 instant 事实判定，与展示串无关。
-      const matchesRange = inRange(event.occurredAt, applied.range, now);
-      return matchesActor && matchesType && matchesRange;
-    });
-  }, [data.audit, applied]);
+  const [applied, setApplied] = useState<AuditFilter>({ actor: "", eventType: "all", range: "all" });
+  const filtered = useMemo(() => filterAuditEvents(data.audit, applied), [data.audit, applied]);
+  const summary = data.overview;
 
   return (
     <>
       <PageHead title={t("nav.audit")} subtitle={t("audit.desc")} origin={origins.audit} actions={<button className="btn" disabled title={t("common.unavailable")}>{t("audit.exportUnavailable")}</button>} />
-      <div className="toolbar" style={{ border: "1px solid var(--iam-line)", borderRadius: "var(--iam-radius)", background: "var(--iam-surface)", marginBottom: 12 }}>
-        <select value={eventType} onChange={(event) => setEventType(event.target.value)} aria-label={t("audit.eventType")}>
-          <option value="all">{t("audit.allEvents")}</option><option value={t("audit.loginEvent")}>{t("audit.loginEvent")}</option><option value={t("nav.roles")}>{t("nav.roles")}</option><option value={t("branding.publish")}>{t("branding.publish")}</option><option value={t("users.password")}>{t("users.password")}</option>
+      <Panel title={t("audit.summary")}>
+        <div className="metrics">
+          <div className="metric"><span>{t("audit.summaryTotal")}</span><b className="mono">{summary ? summary.auditTotal : "—"}</b></div>
+          <div className="metric"><span>{t("audit.summarySuccess")}</span><b className="mono">{summary ? summary.auditSuccess : "—"}</b></div>
+          <div className="metric"><span>{t("audit.summaryFailure")}</span><b className="mono">{summary ? summary.auditFailure : "—"}</b></div>
+        </div>
+        {summary && summary.trends.length ? (
+          <div style={{ marginTop: 12 }}>
+            <div className="subtle">{t("audit.trend")}</div>
+            {summary.trends.map((trend) => (
+              <div className="card-line" key={trend.date}>
+                <span>{trend.date}</span><b className="mono">{trend.events}</b>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </Panel>
+      <div className="toolbar" style={{ border: "1px solid var(--iam-line)", borderRadius: "var(--iam-radius)", background: "var(--iam-surface)", margin: "12px 0" }}>
+        <select value={eventType} onChange={(event) => setEventType(event.target.value as AuditEventType | "all")} aria-label={t("audit.eventType")}>
+          <option value="all">{t("audit.allEvents")}</option>
+          {AUDIT_FILTER_CODES.map((code) => <option value={code} key={code}>{t(auditEventKey(code))}</option>)}
         </select>
         <select value={range} onChange={(event) => setRange(event.target.value as AuditRange)} aria-label={t("audit.timeRange")}>
           <option value="all">{t("audit.allTime")}</option><option value="today">{t("audit.today")}</option><option value="older">{t("audit.older")}</option>
@@ -39,11 +53,16 @@ export function AuditPage() {
         <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
         {filtered.map((event) => (
           <div className="row c5d" key={event.id}>
-            <span className="mono">{formatInstant(event.occurredAt)}</span><span>{event.event}</span><span>{event.actor}</span>
+            <span className="mono">{formatInstant(event.occurredAt)}</span><span>{t(auditEventKey(event.event))}</span><span>{event.actor}</span>
             <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
           </div>
         ))}
-        {!filtered.length ? <EmptyState title={t("audit.noMatch")} description={t("audit.noMatchDesc")} /> : null}
+        {!filtered.length ? (
+          <EmptyState
+            title={data.audit.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
+            description={data.audit.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
+          />
+        ) : null}
       </Panel>
       <p className="hint">{t("audit.limitedHint")}</p>
     </>

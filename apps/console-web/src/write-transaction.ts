@@ -1,6 +1,6 @@
 import { t } from "./i18n/index.ts";
 // C5 核心：管理端写事务深模块。
-// module 只持有 spec（intent / 参数 / refresh / localOnly）并仲裁模式；真正的执行
+// module 只持有 spec（intent / 参数 / refresh / localOnly）并校验登录状态；真正的执行
 // 交给 HttpWritePort；未登录或未实现的操作直接拒绝。
 // 通知、失效、返回值与机器码在此统一产出，adapter 不得各自决定。
 
@@ -9,8 +9,6 @@ import type {
   AdminWriteModule,
   HttpWritePort,
   WriteEffects,
-  WriteMode,
-  WriteModeSource,
   WriteResult,
   WriteSpec,
 } from "./write-ports.ts";
@@ -23,8 +21,6 @@ export type {
   NoticeTone,
   OneTimeCredential,
   WriteEffects,
-  WriteMode,
-  WriteModeSource,
   WriteResult,
   WriteSpec,
 } from "./write-ports.ts";
@@ -38,16 +34,16 @@ function messageOf(error: unknown): string {
 }
 
 export interface AdminWriteDeps {
-  mode: WriteModeSource;
+  /** 登录状态 seam：只回答「能否发起写」，不参与领域规则。 */
+  isConnected: () => boolean;
   effects: WriteEffects;
   http: HttpWritePort;
 }
 
-export function createAdminWriteModule({ mode, effects, http }: AdminWriteDeps): AdminWriteModule {
+export function createAdminWriteModule({ isConnected: connected, effects, http }: AdminWriteDeps): AdminWriteModule {
   async function execute(spec: WriteSpec): Promise<WriteResult> {
-    const currentMode: WriteMode = "live";
     try {
-      if (!mode.connected()) throw { code: "LOGIN_REQUIRED", message: t("error.signInFirst") };
+      if (!connected()) throw { code: "LOGIN_REQUIRED", message: t("error.signInFirst") };
       if (INTENTS[spec.intent].localOnly || spec.localOnly) {
         throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + t("common.featureUnavailableSuffix")) };
       }
@@ -59,7 +55,7 @@ export function createAdminWriteModule({ mode, effects, http }: AdminWriteDeps):
         const code = spec.intent + ".PARTIAL";
         const message = t("write.partialFailure", { applied: value.applied.length, pending: value.pending.length });
         effects.notify({ text: message, tone: "error", code });
-        return { ok: false, mode: currentMode, code, message, value, credential: null };
+        return { ok: false, code, message, value, credential: null };
       }
       if (spec.refresh === "server") effects.invalidate();
       const credential = spec.onCredential ? spec.onCredential(value) : null;
@@ -67,12 +63,12 @@ export function createAdminWriteModule({ mode, effects, http }: AdminWriteDeps):
       const code = spec.intent + ".OK";
       effects.notify({ text: message, tone: "success", code });
       if (credential) effects.revealCredential(credential);
-      return { ok: true, mode: currentMode, code, message, value, credential };
+      return { ok: true, code, message, value, credential };
     } catch (error) {
       const code = codeOf(error, spec.intent);
       const message = messageOf(error);
       effects.notify({ text: `${spec.label}失败：${message}`, tone: "error", code });
-      return { ok: false, mode: currentMode, code, message, value: null, credential: null };
+      return { ok: false, code, message, value: null, credential: null };
     }
   }
 

@@ -80,9 +80,9 @@ test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly �
   assert.deepEqual(Object.keys(ACTION_META).sort(), declared, "ACTION_META 必须覆盖生成的每个写意图");
 
   for (const tc of CASES) {
-    const effects = createMemoryEffects(true);
+    const effects = createMemoryEffects();
     const http = createRecordingHttpPort();
-    const write = createAdminWriteModule({ mode: effects, effects, http });
+    const write = createAdminWriteModule({ isConnected: () => true, effects, http });
     const actions = createAdminActions({ write, data: fixtureData() });
 
     tc.invoke(actions);
@@ -96,9 +96,9 @@ test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly �
 });
 
 test("saveApp 复用 APP_TOGGLE 更新意图并透传策略 patch", async () => {
-  const effects = createMemoryEffects(true);
+  const effects = createMemoryEffects();
   const http = createRecordingHttpPort();
-  const write = createAdminWriteModule({ mode: effects, effects, http });
+  const write = createAdminWriteModule({ isConnected: () => true, effects, http });
   const actions = createAdminActions({ write, data: fixtureData() });
 
   const result = await actions.saveApp("app-1", { scopes: ["openid", "email"] });

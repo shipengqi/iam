@@ -160,7 +160,6 @@ export function createHttpWritePort(
   }
 
   return {
-    transport: "http",
     async perform(spec: WriteSpec): Promise<unknown> {
       const decl = INTENTS[spec.intent];
       if (spec.intent === "ROLE_PERMISSIONS_SET") {

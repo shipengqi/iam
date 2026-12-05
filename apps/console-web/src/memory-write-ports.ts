@@ -12,7 +12,6 @@ export function createRecordingHttpPort(responder: (spec: WriteSpec) => unknown 
   const intents: string[] = [];
   let current = responder;
   return {
-    transport: "http",
     intents,
     respondWith(next: (spec: WriteSpec) => unknown): void {
       current = next;

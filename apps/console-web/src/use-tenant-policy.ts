@@ -15,7 +15,7 @@ type PolicyChange =
   | { section: "advanced"; patch: Partial<AdvancedPolicyDraft> };
 
 const okResult = (value: unknown) => ({
-  ok: true as const, mode: "live" as const, code: "POLICY_SAVE.OK",
+  ok: true as const, code: "POLICY_SAVE.OK",
   message: "", value, credential: null,
 });
 

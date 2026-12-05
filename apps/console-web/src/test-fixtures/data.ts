@@ -90,11 +90,12 @@ export function fixtureData(): ConsoleData {
       draftVersion: 4, publishedAt: "11 月 24 日",
     },
     audit: [
-      { id: "e1", occurredAt: instant(0, 9, 14), event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success" },
-      { id: "e2", occurredAt: instant(1, 16, 40), event: "角色绑定变更", actor: "陈舒", ip: "10.0.2.44", result: "success" },
-      { id: "e3", occurredAt: instant(8, 0, 0), event: "品牌发布", actor: "赵启明", ip: "203.0.113.8", result: "success" },
-      { id: "e4", occurredAt: instant(7, 0, 0), event: "密码重置尝试", actor: "未知", ip: "198.51.100.12", result: "failure" },
+      { id: "e1", occurredAt: instant(0, 9, 14), event: "login", actor: "林知远", ip: "10.0.2.31", result: "success" },
+      { id: "e2", occurredAt: instant(1, 16, 40), event: "role", actor: "陈舒", ip: "10.0.2.44", result: "success" },
+      { id: "e3", occurredAt: instant(8, 0, 0), event: "branding", actor: "赵启明", ip: "203.0.113.8", result: "success" },
+      { id: "e4", occurredAt: instant(7, 0, 0), event: "password", actor: "未知", ip: "198.51.100.12", result: "failure" },
     ],
+    overview: null,
     activities: [
       { id: "ac1", text: "林知远 登录成功", occurredAt: instant(0, 9, 14), tone: "ok" },
       { id: "ac2", text: "角色「研发成员」权限更新", occurredAt: instant(0, 8, 52), tone: "info" },

@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  auditHeaders, formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
+  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, filterAuditEvents,
+  formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
 } from "./audit-time.ts";
 import { type AuditEvent } from "./data.ts";
-import { auditSummaryToView } from "./api.ts";
 
 const INSTANT = "2026-12-02T09:41:23.456Z";
 
@@ -100,8 +100,8 @@ test("inRange: 注入 now 按 UTC 日历日命中 today / older / all，含跨�
 
 test("formatAuditCsv: 列头与 auditHeaders() 一致，时间列保留完整 instant", () => {
   const events: AuditEvent[] = [
-    { id: "e1", occurredAt: INSTANT, event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success" },
-    { id: "e2", occurredAt: "2026-12-01T16:40:00.123Z", event: "角色绑定变更", actor: "陈舒", ip: "10.0.2.44", result: "failure" },
+    { id: "e1", occurredAt: INSTANT, event: "login", actor: "林知远", ip: "10.0.2.31", result: "success" },
+    { id: "e2", occurredAt: "2026-12-01T16:40:00.123Z", event: "role", actor: "陈舒", ip: "10.0.2.44", result: "failure" },
   ];
   const lines = formatAuditCsv(events).split("\n");
   assert.equal(lines.length, events.length + 1);
@@ -121,7 +121,7 @@ test("formatAuditCsv: 列头与 auditHeaders() 一致，时间列保留完整 in
 
 test("formatAuditCsv: result 映射成中文，空集合只输出列头", () => {
   const base: AuditEvent = {
-    id: "e", occurredAt: INSTANT, event: "用户登录", actor: "林知远", ip: "10.0.2.31", result: "success",
+    id: "e", occurredAt: INSTANT, event: "login", actor: "林知远", ip: "10.0.2.31", result: "success",
   };
   const cases = [
     { result: "success" as const, label: "成功" },
@@ -135,8 +135,41 @@ test("formatAuditCsv: result 映射成中文，空集合只输出列头", () => 
   assert.equal(formatAuditCsv([]), auditHeaders().join(","), "空集合无数据行");
 });
 
-test("wire audit timestamps use canonical ISO instants", () => {
-  const wire = auditSummaryToView({ date: "2026-12-02" }, 0);
-  assert.ok(isInstant(wire.occurredAt));
-  assert.equal(wire.occurredAt, "2026-12-02T00:00:00.000Z");
+test("filterAuditEvents: 类型按稳定 code 过滤，翻译后的文案不参与匹配", () => {
+  const events: AuditEvent[] = [
+    { id: "login", occurredAt: "2026-12-02T09:00:00.000Z", event: "login", actor: "alice", ip: "10.0.0.1", result: "success" },
+    { id: "role", occurredAt: "2026-12-02T10:00:00.000Z", event: "role", actor: "bob", ip: "10.0.0.2", result: "success" },
+    { id: "password", occurredAt: "2026-12-01T10:00:00.000Z", event: "password", actor: "alice", ip: "10.0.0.3", result: "failure" },
+  ];
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  assert.deepEqual(
+    filterAuditEvents(events, { actor: "", eventType: "login", range: "all" }, now).map((e) => e.id),
+    ["login"],
+  );
+  assert.deepEqual(
+    filterAuditEvents(events, { actor: "alice", eventType: "all", range: "today" }, now).map((e) => e.id),
+    ["login"],
+  );
+  assert.deepEqual(
+    filterAuditEvents(events, { actor: "", eventType: "all", range: "older" }, now).map((e) => e.id),
+    ["password"],
+  );
+  // 每个下拉 code 都有自己的展示 key，且能过滤同 code 的事件；文案变化不影响匹配。
+  for (const code of AUDIT_FILTER_CODES) {
+    assert.ok(auditEventKey(code), `${code} 必须有展示 key`);
+    const one: AuditEvent = { ...events[0], id: code, event: code };
+    assert.deepEqual(
+      filterAuditEvents([one], { actor: "", eventType: code, range: "all" }, now).map((e) => e.id),
+      [code],
+    );
+  }
+});
+
+test("formatAuditCsv: 事件类型列展示翻译文案而非内部 code", () => {
+  const event: AuditEvent = {
+    id: "e", occurredAt: INSTANT, event: "login", actor: "alice", ip: "10.0.0.1", result: "success",
+  };
+  const row = formatAuditCsv([event]).split("\n")[1].split(",");
+  assert.equal(row[1], "登录");
+  assert.ok(!row.includes("login"), "内部 code 不进入导出文案");
 });

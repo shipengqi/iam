@@ -7,9 +7,9 @@ import { IAMError } from "./console-error.ts";
 import type { OneTimeCredential, WriteSpec } from "./write-ports.ts";
 
 function harness(connected = true) {
-  const effects = createMemoryEffects(connected);
+  const effects = createMemoryEffects();
   const http = createRecordingHttpPort();
-  return { effects, http, write: createAdminWriteModule({ mode: effects, effects, http }) };
+  return { effects, http, write: createAdminWriteModule({ isConnected: () => connected, effects, http }) };
 }
 const createOrg: WriteSpec = {
   intent: "ORG_CREATE", label: "创建组织", params: { name: "研发", code: "rd" },

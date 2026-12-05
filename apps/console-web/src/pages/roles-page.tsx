@@ -13,7 +13,8 @@ function samePermissions(a: readonly string[], b: readonly string[]): boolean {
 export function RolesPage() {
   const { data, origins, scope, setScope, notify, addRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
-  const [selectedId, setSelectedId] = useState<string>("r3");
+  // 不预设样本角色 id：列表到达后由 roles[0] 兜底，避免演示数据决定首屏选择。
+  const [selectedId, setSelectedId] = useState<string>("");
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState<{ name: string; scope: RoleScope }>({ name: "", scope: tenantScope });
   const [addingMember, setAddingMember] = useState(false);

@@ -1,7 +1,7 @@
 // C5 内部 port 与共享类型。写意图清单来自生成的跨语言契约，不在此重复声明。
 //
 // 一个写意图 = 一份纯数据 spec + HttpWritePort adapter：
-//   - HttpWritePort：live 模式，调用 admin API（服务端拥有领域规则）
+//   - HttpWritePort：调用 admin API，服务端拥有领域规则
 // module 只持有 spec（intent、参数、refresh、localOnly），不感知任一 adapter 的实现细节。
 
 import { INTENTS } from "./admin-contract.generated.ts";
@@ -102,9 +102,6 @@ export type WriteSpec = { [K in WriteIntent]: WriteSpecBase<K> }[WriteIntent];
 
 /** 由生成契约派生的意图子集；HTTP adapter 只实现 LiveIntent。 */
 export type LiveWriteSpec = Extract<WriteSpec, { intent: LiveIntent }>;
-export type LocalOnlyWriteSpec = Extract<WriteSpec, { intent: LocalOnlyIntent }>;
-
-export type WriteMode = "live";
 
 /**
  * 服务端无法原子完成一个意图时的显式结果：已生效的操作、未提交的操作与首个失败原因。
@@ -123,13 +120,8 @@ export function isPartialWrite(value: unknown): value is PartialWrite {
 }
 
 export type WriteResult =
-  | { ok: true; mode: WriteMode; code: string; message: string; value: unknown; credential: OneTimeCredential | null }
-  | { ok: false; mode: WriteMode; code: string; message: string; value: PartialWrite | null; credential: null };
-
-/** 内部 port：模式来源。生产 adapter = consoleMode；测试 adapter = MemoryModeSource。 */
-export interface WriteModeSource {
-  connected(): boolean;
-}
+  | { ok: true; code: string; message: string; value: unknown; credential: OneTimeCredential | null }
+  | { ok: false; code: string; message: string; value: PartialWrite | null; credential: null };
 
 /** 内部 port：副作用。生产 adapter = ConsoleEffects；测试 adapter = MemoryEffects。 */
 export interface WriteEffects {
@@ -138,15 +130,8 @@ export interface WriteEffects {
   revealCredential(c: OneTimeCredential): void;
 }
 
-/** 写端口公共形态：module 只按 transport 选择，不关心实现。 */
-export interface WritePort {
-  readonly transport: "http";
-  perform(spec: WriteSpec): unknown | Promise<unknown>;
-}
-
-/** live adapter：调用 admin API。服务端是领域规则的唯一持有者。 */
-export interface HttpWritePort extends WritePort {
-  readonly transport: "http";
+/** 唯一执行 port：调用 admin API。服务端是领域规则的唯一持有者。 */
+export interface HttpWritePort {
   perform(spec: WriteSpec): Promise<unknown>;
 }
 

@@ -11,7 +11,7 @@ type Draft = { value: string };
 type Server = Draft;
 
 const ok = (value: unknown): WriteResult => ({
-  ok: true, mode: "live", code: "SAVE.OK", message: "", value, credential: null,
+  ok: true, code: "SAVE.OK", message: "", value, credential: null,
 });
 
 function spec(overrides: Partial<DraftSpec<Draft, Server>> = {}): DraftSpec<Draft, Server> {

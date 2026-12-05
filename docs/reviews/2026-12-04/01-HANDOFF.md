@@ -631,7 +631,14 @@ pnpm -r typecheck && pnpm -r test
 ```
 新增用例：事件类型过滤用稳定的 code 而非翻译后字符串；摘要不出现在事件列表；删除残留后 adapter 计数反映真实 adapter 数量。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-05，会话 13 完成）
+
+- **对应项**：附带发现「审计页展示的是合成数据」+「可删的残留（deletion test 通过）」，本轮最后一个条目。
+- **代码缺口**：`auditSummaryToView` 把 analytics 的每日趋势映射成 `event: t("audit.summary") / actor: "—" / ip: "—"` 的假 `AuditEvent`，`console-read` 取最近两天塞进 `data.audit`；审计页用 `t("audit.loginEvent")` 等翻译后文案当 `<option value>` 与 `event.event` 比较，过滤永不命中。后端只有 `analytics/overview` 聚合，没有审计事件列表端点，所以页面展示的 2 行完全是无主体的合成事实。另一面：local adapter 删除后留下 `WriteMode`（单成员联合）、`WritePort`（空基类）、`LocalOnlyWriteSpec`（零引用）、`WriteModeSource`（一个 `connected()` + 两个 adapter）、`consoleMode` 与 `ADAPTER_PORT_COUNT = 6`（把 3 个测试替身算作真实 adapter）；`roles-page.tsx` 还把演示角色 id `"r3"` 写成初始选择。
+- **配置/模型决策**：`OverviewMetrics` 的所有权从 `api.ts` 移到 `data.ts`，作为与事件列表分离的摘要视图模型 `ConsoleData.overview`；`api.loadOverview` 只做 wire → 摘要映射。审计事件的 `event` 收窄为稳定 code 联合 `AuditEventType`（login / role / branding / password / other），code → i18n key 映射与过滤谓词由 `audit-time.ts` 拥有，翻译只在渲染期发生；CSV 导出也用翻译文案而非内部 code。后端没有真实事件端点，`data.audit` 在 overview 成功时被显式清空，页面用独立空态说明「明细不可用」，摘要卡不混入事件表；不为合成数据新增兼容路径。写模块只保留两个 seam：`HttpWritePort.perform` 与 `isConnected: () => boolean`（不再有模式联合与模式 port）；生产 `isConnected` 来自 `api.ts`，测试用局部布尔 seam。每个 port 的生产/内存适配关系由 `adapter-contracts.ts` 的 4 个编译期断言表达，数值常量删除。`roles-page` 不再预设样本 id，首屏由 `roles[0]` 兜底。未改数据库、迁移、`policy_version`、后端 handler 与 `admincontract` 生成物。
+- **修改范围**：`apps/console-web/src/{data,api,console-read,console-read.test,audit-time,audit-time.test,write-ports,write-transaction,write-transaction.test,console-effects,memory-effects,memory-write-ports,http-write-port,adapter-contracts,store,use-branding,use-tenant-policy,draft-collection.test,write-actions-coverage.test}.ts(tsx)`、`pages/{audit-page,roles-page}.tsx`、`i18n/messages.ts`（新增 6 个双语 key）、`test-fixtures/data.ts`；本交接文档。共 24 个文件，217 行新增 / 154 行删除。
+- **验证结果**：`pnpm --filter @iam/console-web typecheck` 与 `pnpm -r typecheck` 全绿；`pnpm --filter @iam/console-web test` 121/121（较会话 9 的 120 净增 1：去掉合成时间用例，新增稳定 code 过滤与 CSV 文案用例）；`pnpm -r test` 全绿（ui 12 / sdk-js 38 / sdk-react 56 / pages-web 22 / console-web 121）；`git diff --check` 干净。新增断言覆盖：overview 趋势不变成事件且 `data.audit` 为空、摘要数值独立保留、每个下拉 code 都能过滤同 code 事件且文案变化不影响匹配、CSV 事件列输出译文而非 code、匿名写只走最小 seam 且零 HTTP 调用。
+- **剩余验收项**：真实审计事件列表端点尚未在后端落地，页面事件表在联调环境会持续显示空态；接入真实端点时须让 wire adapter 产出带主体 / IP / instant 的 `AuditEvent`，不得复用本次删除的合成路径。浏览器 e2e（console-web Playwright）需在完整依赖环境补跑，重点确认摘要卡、空态文案与筛选控件；真实 Redis / SMTP / broker / 邮件到达 / DNS 与会话 1–12 的既有验收项不变。
 
 ---
 

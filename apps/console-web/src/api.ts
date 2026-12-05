@@ -4,10 +4,9 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, AuditEvent } from "./data";
+import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics } from "./data";
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
-import { toInstant } from "./audit-time.ts";
 import { path } from "./admin-contract.generated.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
 import type { MfaFactor, TenantConfig } from "./tenant-config.ts";
@@ -182,18 +181,6 @@ function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: 
   };
 }
 
-export interface OverviewMetrics {
-  users: number;
-  active: number;
-  mfa: number;
-  passkey: number;
-  auditTotal: number;
-  auditSuccess: number;
-  auditFailure: number;
-  trends: { date: string; events: number }[];
-  topActions: { action: string; count: number }[];
-}
-
 function stringList(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.filter((item): item is string => typeof item === "string");
   if (typeof raw !== "string" || !raw.trim()) return [];
@@ -226,19 +213,6 @@ function appView(raw: Json): AppItem {
     scopes: stringList(raw.scopes),
     resourceAudiences: stringList(raw.resource_audiences),
     allowedOrigins: stringList(raw.allowed_origins),
-  };
-}
-
-// wire adapter：把 analytics trend（UTC 日期串 "YYYY-MM-DD"）映射成审计事件视图。
-// 服务端时间经 toInstant 归一成 ISO instant，绝不留展示串字段。
-export function auditSummaryToView(trend: { date: string }, index: number): AuditEvent {
-  return {
-    id: `trend-${index}`,
-    occurredAt: toInstant(trend.date),
-    event: t("audit.summary"),
-    actor: "—",
-    ip: "—",
-    result: "success",
   };
 }
 
