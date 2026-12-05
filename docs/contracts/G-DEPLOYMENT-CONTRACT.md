@@ -15,6 +15,7 @@
 | `PAGES_BASE_URL`、`WEBAUTHN_RP_ID`、`WEBAUTHN_RP_ORIGINS`、`RATE_LIMIT_*`、`AUTH_RESOURCE_AUDIENCE`、`POLICY_RECONCILE_SECONDS` | auth-service main / webauthn config | Chart 与 profile 均显式注入，不用构建期默认值代替。`PAGES_BASE_URL` 同时是 console `loginBase` 的唯一来源（Helm 由同一 `pagesBaseURL` 注入），占位/非法地址按 `platform/pagelinks` 契约 fail-closed |
 | `MFA_ENCRYPTION_KEY`、`IDP_ENCRYPTION_KEY` | auth-service / platform secret | Chart Secret 必须提供；占位值不可用于生产 |
 | `PASSWORD_LEAK_MODE` / `HIBP_API_KEY` / `HIBP_BASE_URL` / `PASSWORD_LEAK_TIMEOUT_MS` | `packages/go/platform/passwordleak.FromEnv` | `offline`（默认）只用内置离线字典；`hibp` 必须有 API Key，只发 SHA-1 前 5 位，远端故障/超时返回 503，不静默降级为未泄露 |
+| `PASSWORD_HASH_ALGORITHM` / `PASSWORD_HASH_BCRYPT_COST` / `PASSWORD_HASH_ARGON2_*` | `packages/go/platform/passwordhash.FromEnv` | `bcrypt`（默认）为 SHA-256 预哈希 + bcrypt；`argon2id` 参数写进哈希串。两种格式互相可校验，旧哈希在下一次成功认证时按当前配置升级 |
 
 `COOKIE_DOMAIN` 与 `CONSOLE_ORIGIN` 不再作为生效变量出现在样例/Chart。SSO Cookie 始终为 host-only（`Path=/`、`HttpOnly`、`SameSite=Lax`、无 `Domain`），跨域登录走 OIDC 重定向，不靠共享父域 Cookie。
 

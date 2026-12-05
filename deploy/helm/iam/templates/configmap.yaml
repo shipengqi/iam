@@ -42,6 +42,11 @@ data:
   MAIL_REQUIRED: {{ .Values.config.mailRequired | quote }}
   MQ_DRIVER: {{ .Values.config.mqDriver | quote }}
   PAGES_BASE_URL: {{ .Values.config.pagesBaseURL | quote }}
+  PASSWORD_HASH_ALGORITHM: {{ .Values.config.passwordHashAlgorithm | quote }}
+  PASSWORD_HASH_ARGON2_MEMORY_KIB: {{ .Values.config.passwordHashArgon2MemoryKiB | quote }}
+  PASSWORD_HASH_ARGON2_THREADS: {{ .Values.config.passwordHashArgon2Threads | quote }}
+  PASSWORD_HASH_ARGON2_TIME: {{ .Values.config.passwordHashArgon2Time | quote }}
+  PASSWORD_HASH_BCRYPT_COST: {{ .Values.config.passwordHashBcryptCost | quote }}
   PASSWORD_LEAK_MODE: {{ .Values.config.passwordLeakMode | quote }}
   PASSWORD_LEAK_TIMEOUT_MS: {{ .Values.config.passwordLeakTimeoutMS | quote }}
   POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}

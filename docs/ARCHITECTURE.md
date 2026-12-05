@@ -674,7 +674,7 @@ iam/
 - **【已实施】** 密码泄露检测：`domain.OfflineLeaked` 内置 SHA-1 弱口令字典；`platform/passwordleak` 支持 HIBP k-anonymity（只发 SHA-1 前 5 位）。`PASSWORD_LEAK_MODE=offline|hibp`：离线是显式模式，HIBP 远端故障/超时返回 503，不静默判为未泄露。
 - **【已确认 v0.3】** 错误锁定：默认 5 次失败锁定 15 分钟，次数/时长/递增倍数租户可配；锁定事件进审计并通知用户；支持管理员解锁与自助验证码解锁。
 - **【已确认 v0.3】** 重置 Token 一次性、15 分钟有效、用后即焚；重置成功自动踢下线所有会话并通知用户。
-- **【已确认 v0.3】** 哈希算法支持配置切换（bcrypt → Argon2id），登录成功时按需透明升级哈希。
+- **【已实施】** 哈希算法支持配置切换（默认 SHA-256 预哈希 + bcrypt；`PASSWORD_HASH_ALGORITHM=argon2id` 切换 Argon2id），参数经部署契约注入，哈希串自描述；旧格式仍可校验并在下一次成功认证时透明升级。
 
 ### 16.4 MFA
 

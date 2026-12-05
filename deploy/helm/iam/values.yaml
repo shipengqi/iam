@@ -57,6 +57,12 @@ config:
   passwordLeakMode: "offline"
   hibpBaseURL: "https://api.pwnedpasswords.com"
   passwordLeakTimeoutMS: "2000"
+  # PASSWORD_HASH_ALGORITHM: bcrypt uses SHA-256 prehash; argon2id stores parameters in the hash. Existing hashes verify under either algorithm.
+  passwordHashAlgorithm: "bcrypt"
+  passwordHashBcryptCost: "12"
+  passwordHashArgon2MemoryKiB: "65536"
+  passwordHashArgon2Time: "3"
+  passwordHashArgon2Threads: "4"
   # COOKIE_SECURE: true/false force a policy; auto uses TLS or trusted proxy, never a silent fallback
   cookieSecure: "true"
   trustedProxies: ""

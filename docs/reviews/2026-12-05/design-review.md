@@ -425,3 +425,12 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 | R-21 | `domain` 持有 SHA-1 离线字典 + `PasswordLeakChecker` seam + `ValidatePasswordWithChecker`；`platform/passwordleak` 实现 HIBP k-anonymity（只发 5 位前缀）与 `ErrUnavailable` 语义；auth 注册/找回、admin/SCIM 写口统一注入 checker；部署契约新增 `PASSWORD_LEAK_MODE` / `HIBP_API_KEY` / `HIBP_BASE_URL` / `PASSWORD_LEAK_TIMEOUT_MS` | `passwordleak/passwordleak_test.go`（前缀不外泄、请求头、远端 503 不降级）、`domain/password_test.go:TestValidatePasswordLeakCheckUnavailableIsNotSilent`；`deploycontract` 全绿 |
 
 **语义**：`PASSWORD_LEAK_MODE=offline` 是显式本地模式（无外网依赖）；`hibp` 模式下离线未命中才查远端，远端异常即 503，禁止把查询失败解释为「密码未泄露」。生产装配由 `authapp.LoadConfig` 与 `admin-apiserver main` 各自从同一 `FromEnv` 构造 checker，测试走同一 seam。
+
+### R-23 Argon2id 可配置切换 ✅ 已完成
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| 算法可切换 | `passwordhash.NewWithConfig` 支持 `bcrypt` / `argon2id`；`Default()` 进程内一次性从 `FromEnv` 构造；所有既有调用方仍只依赖 `Default()` | `passwordhash/hash_test.go:TestAlgorithmsCrossVerifyButMarkForUpgrade`、`TestFromEnvValidatesAlgorithmAndParameters` |
+| 参数可配 + 版本标识 | 新增 `$iam-argon2id$m=...,t=...,p=...,l=...$salt$hash` 自描述格式；bcrypt cost、Argon2 内存/迭代/并发全部经部署契约注入，非法参数构造期失败 | `TestArgon2idHashVerifyAndCurrent`、`TestArgon2idRejectsTamperedAndUnsafeHashes`；契约新增 5 个哈希参数变量 |
+
+**升级语义**：切换算法后新哈希使用新算法；旧哈希仍可校验但 `IsCurrent()=false`，下一次成功认证触发重哈希。两种配置互相能校验对方的哈希，避免切换期锁死用户。
