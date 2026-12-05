@@ -51,6 +51,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
+	"github.com/iam-platform/iam/packages/go/platform/terms"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
@@ -86,6 +87,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	// 租户准入是全进程唯一实例；必须先于所有消费者构造。
 	admission := tenantadmission.NewRequestMemoized(
 		tenantadmission.NewService(tenantadmission.NewGormTenantSource(store), cfg.Region, 0))
+	termsService := terms.New(terms.NewGormStore(store))
 	captchas := captcha.NewRedisStore(rdb)
 	// 验证码 module 全进程唯一实例：签发挑战与校验答案共用同一 Store，
 	// mode 只在 Check/Issue 内部从已准入配置读取。
@@ -101,7 +103,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	authUC := usecase.New(usecase.Deps{
 		Reader: userStore, Writer: userStore, Captchas: captchaGate, Lockout: lockouts,
 		Admission: admission, Challenges: challengeStore, Factors: factorReader,
-		OrgPolicies: orgPolicyReader, LeakChecker: cfg.LeakChecker,
+		OrgPolicies: orgPolicyReader, LeakChecker: cfg.LeakChecker, Terms: termsService,
 	})
 
 	// 撤销状态存 Redis；凭据代际是 DB 中的权威版本；客户端策略来自 DB。
@@ -254,7 +256,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Surface: surface, Auth: authUC, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,
 		Recovery: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
-		Challenges: challengeStore, SessionIss: sessionIss,
+		Challenges: challengeStore, SessionIss: sessionIss, Terms: termsService,
 	})
 	bcNotifier := backchannel.New(rdb, keys)
 	bcNotifier.BaseDelay = cfg.Backchannel
@@ -275,7 +277,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
 		Consents:       consents, ConsentBase: cfg.PagesBaseURL,
 		States: stateReader, Recovery: resetSvc,
-		DPoPVerify: dpopVerifier,
+		DPoPVerify: dpopVerifier, Terms: termsService,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

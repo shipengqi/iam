@@ -22,7 +22,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/terms"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // File 是 seed JSON 文件的根结构；所有列表均可省略。
@@ -38,6 +40,19 @@ type File struct {
 	RolePermissions []RolePermission `json:"role_permissions"`
 	// Apps 注册的 OIDC 客户端（如 console-web），启动后可用授权码流程登录。
 	Apps []App `json:"apps"`
+	// TermsVersions 是租户级条款/隐私版本。仅发布，不覆盖历史版本。
+	TermsVersions []TermsVersion `json:"terms_versions"`
+}
+
+// TermsVersion 是 seed 中的已发布条款版本。content_hash 由本模块计算，
+// 不接受 seed 文件自报哈希，避免发布内容与指纹不一致。
+type TermsVersion struct {
+	Tenant      string `json:"tenant"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Version     string `json:"version"`
+	Content     string `json:"content"`
+	EffectiveAt string `json:"effective_at"`
 }
 
 // App 是 OIDC 客户端种子：redirect_uris 必须与客户端实际回调地址一致，
@@ -171,12 +186,20 @@ func (f *File) validate() error {
 			return fmt.Errorf("role_permissions[%d]: tenant, role and permission are required", i)
 		}
 	}
+	for i, v := range f.TermsVersions {
+		if v.Tenant == "" || v.Kind == "" || v.Version == "" || v.Content == "" || v.EffectiveAt == "" {
+			return fmt.Errorf("terms_versions[%d]: tenant, kind, version, content and effective_at are required", i)
+		}
+		if _, err := time.Parse(time.RFC3339, v.EffectiveAt); err != nil {
+			return fmt.Errorf("terms_versions[%d]: effective_at must be RFC3339: %w", i, err)
+		}
+	}
 	return nil
 }
 
 // Apply 在单事务内幂等应用 seed。返回实际新建的各实体数量。
 type Result struct {
-	Tenants, Orgs, Roles, Users, Permissions, RoleBindings, RolePermissions, Apps int
+	Tenants, Orgs, Roles, Users, Permissions, RoleBindings, RolePermissions, Apps, TermsVersions int
 }
 
 func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
@@ -565,6 +588,32 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create app %s: %w", app.ClientID, err)
 			}
 			out.Apps++
+		}
+
+		// 条款版本：按 (tenant_id, kind, version) 幂等发布；历史版本不覆盖。
+		for _, v := range f.TermsVersions {
+			tid, err := resolveTenant(v.Tenant)
+			if err != nil {
+				return err
+			}
+			effectiveAt, err := time.Parse(time.RFC3339, v.EffectiveAt)
+			if err != nil {
+				return fmt.Errorf("terms version %s: %w", v.Version, err)
+			}
+			id := v.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			row := domain.TermsVersion{
+				ID: id, TenantID: tid, Kind: v.Kind, Version: v.Version,
+				Content: v.Content, ContentHash: terms.ContentHash(v.Content),
+				EffectiveAt: effectiveAt.UTC(), CreatedAt: now,
+			}
+			result := tx.WithContext(sysCtx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+			if result.Error != nil {
+				return fmt.Errorf("create terms version %s: %w", v.Version, result.Error)
+			}
+			out.TermsVersions += int(result.RowsAffected)
 		}
 		return nil
 	})

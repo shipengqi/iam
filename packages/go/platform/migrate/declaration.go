@@ -153,6 +153,7 @@ func Declared() Declaration {
 			{Version: 28, Name: "000028_group_role_bindings"},
 			{Version: 29, Name: "000029_service_accounts"},
 			{Version: 30, Name: "000030_password_history"},
+			{Version: 31, Name: "000031_terms_versions"},
 		},
 		Numbering: []NumberingAlias{
 			{

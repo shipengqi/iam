@@ -29,6 +29,7 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/terms"
 )
 
 // Client 是已注册应用的最小视图。
@@ -67,6 +68,7 @@ type OIDCRouter struct {
 	introspectAuth IntrospectAuthenticator
 	consents       *consent.Service
 	consentBase    string
+	terms          *terms.Service
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 	identity       *identity.Resolver
 	recovery       RecoveryService
@@ -101,6 +103,7 @@ type OIDCRouterDeps struct {
 	// DPoPVerify 校验 DPoP 证明；token 端点与 introspect 共用同一 seam。
 	// 生产由 dpop.Verifier 实现；测试可注入确定性替身。nil 时不接受 DPoP 请求头。
 	DPoPVerify DPoPVerifier
+	Terms      *terms.Service
 }
 
 // DPoPVerifier 是端点层对 DPoP 证明校验的最小依赖（纯校验，不写 token）。
@@ -118,6 +121,10 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
+	termsService := deps.Terms
+	if termsService == nil {
+		termsService = terms.New(terms.NewMemoryStore())
+	}
 	r := &OIDCRouter{
 		surface: deps.Surface,
 		flow:    deps.Flow, keys: deps.Keys, clients: deps.Clients,
@@ -129,6 +136,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
 		consents: deps.Consents, consentBase: deps.ConsentBase, dpopVerify: deps.DPoPVerify,
+		terms: termsService,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -243,6 +251,8 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/consent/decision", Handler: r.consentDecision},
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/me/grants", Handler: r.listGrants},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/me/grants/revoke", Handler: r.revokeGrant},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/terms/accept",
+			Tenant: httpsurface.TenantHeader, Handler: r.termsAccept},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/login",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{loginLimit}, Handler: r.ssoLogin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout", Handler: r.ssoLogout},

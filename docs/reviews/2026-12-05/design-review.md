@@ -447,3 +447,14 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 **语义**：历史表只存哈希；`history_count=0` 是显式关闭，不是读取策略失败后的降级。生产归档与账号写入同事务，失败即回滚。
 
 **真库验证**：`migcontract run` 在 `iam_verify` 的 PostgreSQL 与 MySQL 上均从 000029 应用到 000030；两库均确认 `password_history` 六列与 `user_id` 外键 `ON DELETE CASCADE` 存在。
+
+### R-25 条款与隐私版本化同意 ✅ 已完成
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| 规则 | `platform/terms.Service` 拥有生效版本集合、缺项判定、幂等接受与内容哈希校验；`ValidateAll` 用于注册，`RequireAccepted` 用于登录 | `terms/service_test.go:TestNewVersionBlocksUntilAccepted`、`TestAcceptRejectsInactiveVersionAndIsIdempotent`；`auth/usecase/auth_usecase_test.go:TestTermsAcceptanceBlocksLoginUntilAccepted`、`TestRegisterRequiresAllActiveTermsVersions` |
+| 存储与清理 | 迁移 000031 双库新增 `terms_versions` 与 `user_terms_acceptances`，两处外键均 `ON DELETE CASCADE`；`GormStore` 经 `db.QueryPort` 注入租户条件 | `migrate` 版本 31 断言；PG/MySQL `iam_verify` 实跑迁移并确认表与级联外键 |
+| 端点与留痕 | `GET /api/v1/terms/active`（租户头，公开只读）；`POST /api/v1/terms/accept`（仅可信 SSO 会话）；接受成功写 `terms.accepted` 审计事件，含版本 ID、IP、UA | `handler/terms_handler.go`；审计沿既有 outbox 链可查询导出 |
+| 发布 | 平台启动 seed 增加 `terms_versions`，按 `(tenant_id, kind, version)` 幂等发布，内容哈希由服务端计算；历史版本不覆盖 | `admin/seed/seed.go` 与 seed 测试全绿 |
+
+**语义**：生效时间之前版本不进入强制集合；接受未知/过期版本返回 400；同意记录存储故障和条款读取故障都上抛 503，不降级为「已同意」。

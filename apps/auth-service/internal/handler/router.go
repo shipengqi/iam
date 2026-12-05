@@ -21,6 +21,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/terms"
 )
 
 // RecoveryService 是登录链路所需的账号恢复 seam；只声明端点实际调用的能力。
@@ -47,6 +48,8 @@ type Router struct {
 	limiter          *ratelimit.Limiter
 	// auditor 记录登录成功/失败的持久审计事实；生产由 outbox.Writer 支撑。
 	auditor *notify.Auditor
+	// terms 是条款同意规则；生产与 OIDC 路由共享同一实例。
+	terms *terms.Service
 	// issuer 是 SSO 关闭时返回的授权 URL 的根地址（未注入时退化为相对 URL）。
 	issuer string
 }
@@ -73,6 +76,7 @@ type RouterDeps struct {
 	MFASubject MFASubjectResolver
 	Challenges mfachallenge.Store
 	SessionIss *sessionissue.Issuer
+	Terms      *terms.Service
 }
 
 // NewRouter constructs the whole login module in one call. A missing adapter
@@ -84,8 +88,13 @@ func NewRouter(deps RouterDeps) *Router {
 		panic("handler: incomplete login module dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
+	termsService := deps.Terms
+	if termsService == nil {
+		termsService = terms.New(terms.NewMemoryStore())
+	}
 	r := &Router{
 		surface: deps.Surface,
+		terms:   termsService,
 		auth:    deps.Auth, limiter: deps.Limiter,
 		issuer: deps.Issuer, auditor: deps.Auditor,
 		recovery: deps.Recovery, mfa: deps.MFA, mfaSubject: deps.MFASubject,
@@ -128,6 +137,8 @@ func (r *Router) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/enroll", Handler: r.enrollMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/confirm",
 			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.confirmMfa},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/terms/active",
+			Tenant: httpsurface.TenantHeader, Handler: r.termsActive},
 	)
 }
 
@@ -208,10 +219,11 @@ func (r *Router) register(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()
 	var in struct {
-		Phone       string `json:"phone,omitempty"`
-		Email       string `json:"email,omitempty"`
-		Password    string `json:"password"`
-		DisplayName string `json:"display_name,omitempty"`
+		Phone            string   `json:"phone,omitempty"`
+		Email            string   `json:"email,omitempty"`
+		Password         string   `json:"password"`
+		DisplayName      string   `json:"display_name,omitempty"`
+		TermsVersionIDs  []string `json:"terms_version_ids,omitempty"`
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -219,6 +231,7 @@ func (r *Router) register(c *gin.Context) {
 	}
 	u, err := r.auth.Register(ctx, usecase.RegisterInput{
 		Phone: in.Phone, Email: in.Email, Password: in.Password, DisplayName: in.DisplayName,
+		TermsVersionIDs: in.TermsVersionIDs, TermsIP: c.ClientIP(), TermsUserAgent: req.UserAgent(),
 	})
 	if err != nil {
 		response.Fail(w, err)
@@ -233,6 +246,21 @@ func (r *Router) register(c *gin.Context) {
 		}
 	}
 	response.Created(w, map[string]any{"user_id": u.ID})
+}
+
+// termsActive 返回当前租户生效的条款版本。只读已发布版本，内容哈希供
+// 前端校验展示内容未被篡改；租户头缺失由 surface 前置拒绝。
+func (r *Router) termsActive(c *gin.Context) {
+	versions, err := r.terms.ActiveVersions(c.Request.Context(), tenantIDFromRequest(c.Request))
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"versions": versions})
+}
+
+func tenantIDFromRequest(req *http.Request) string {
+	return strings.TrimSpace(req.Header.Get("X-Tenant-ID"))
 }
 
 // verifyEmail 消费邮箱验证令牌，把用户邮箱标记为已验证。

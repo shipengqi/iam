@@ -10,12 +10,14 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/terms"
 )
 
 // --- 内存 UserReader/Writer 桩 ---
@@ -262,6 +264,63 @@ func TestRegisterRequiresIdentifier(t *testing.T) {
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Password: "Str0ng!Pass"})
 	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeValidation {
 		t.Fatalf("expected validation error, got %v", err)
+	}
+}
+
+func TestTermsAcceptanceBlocksLoginUntilAccepted(t *testing.T) {
+	store := newMemUserStore()
+	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
+	store.add(user)
+	termStore := terms.NewMemoryStore()
+	termStore.AddVersions("t_1", domain.TermsVersion{
+		ID: "tv_1", TenantID: "t_1", Kind: domain.TermsKindTerms, Version: "1.0",
+		Content: "terms", ContentHash: terms.ContentHash("terms"),
+		EffectiveAt: time.Now().UTC().Add(-time.Hour),
+	})
+	termsService := terms.New(termStore)
+	uc := usecase.New(usecase.Deps{
+		Reader: store, Writer: store, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Lockout: lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
+		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
+		Terms: termsService,
+	})
+
+	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeForbidden {
+		t.Fatalf("expected terms gate, got %v", err)
+	}
+	if err := termsService.Accept(authCtx(), "t_1", user.ID, []string{"tv_1"}, "127.0.0.1", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"}); err != nil {
+		t.Fatalf("login after acceptance: %v", err)
+	}
+}
+
+func TestRegisterRequiresAllActiveTermsVersions(t *testing.T) {
+	store := newMemUserStore()
+	termStore := terms.NewMemoryStore()
+	termStore.AddVersions("t_1", domain.TermsVersion{
+		ID: "tv_1", TenantID: "t_1", Kind: domain.TermsKindPrivacy, Version: "1.0",
+		Content: "privacy", ContentHash: terms.ContentHash("privacy"),
+		EffectiveAt: time.Now().UTC().Add(-time.Hour),
+	})
+	uc := usecase.New(usecase.Deps{
+		Reader: store, Writer: store, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Lockout: lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
+		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
+		Terms: terms.New(termStore),
+	})
+	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	if err == nil {
+		t.Fatal("registration without terms acceptance succeeded")
+	}
+	if _, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Phone: "13800000002", Password: "Str0ng!Pass", TermsVersionIDs: []string{"tv_1"},
+	}); err != nil {
+		t.Fatalf("registration with acceptance: %v", err)
 	}
 }
 

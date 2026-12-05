@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/terms"
 )
 
 // UserReader 是 auth-service 读取用户的最小接口。
@@ -64,6 +65,7 @@ type AuthUsecase struct {
 	factors     authn.FactorReader
 	orgPolicies orgmfapolicy.Reader
 	leakChecker domain.PasswordLeakChecker
+	terms       *terms.Service
 }
 
 // Deps is the complete interface of this module. A caller that supplies Deps
@@ -79,6 +81,7 @@ type Deps struct {
 	Factors     authn.FactorReader
 	OrgPolicies orgmfapolicy.Reader
 	LeakChecker domain.PasswordLeakChecker
+	Terms       *terms.Service
 }
 
 // New constructs the module from one dependency value. Required dependencies
@@ -93,11 +96,15 @@ func New(deps Deps) *AuthUsecase {
 		// 显式本地 seam：未配置 HIBP 时只查内置离线字典，网络失败不会伪装成未泄露。
 		leakChecker = passwordleak.Offline()
 	}
+	termsService := deps.Terms
+	if termsService == nil {
+		termsService = terms.New(terms.NewMemoryStore())
+	}
 	return &AuthUsecase{
 		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
 		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
 		challenges: deps.Challenges, factors: deps.Factors,
-		orgPolicies: deps.OrgPolicies, leakChecker: leakChecker,
+		orgPolicies: deps.OrgPolicies, leakChecker: leakChecker, terms: termsService,
 	}
 }
 
@@ -204,6 +211,12 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 			return nil, err
 		}
 		return nil, invalidCredentials()
+	}
+
+	// 条款更新后未重新同意的用户：密码正确也不交付任何会话/Token。
+	// 存储故障原样上抛（503），不能当作「已同意」。
+	if err := u.terms.RequireAccepted(ctx, user.TenantID, user.ID); err != nil {
+		return nil, err
 	}
 
 	// 密码正确：本次认证事实只有「密码」这一条，不能据此推断 MFA 已完成。
@@ -390,10 +403,13 @@ func needsRehash(hash string) bool {
 }
 
 type RegisterInput struct {
-	Phone       string
-	Email       string
-	Password    string
-	DisplayName string
+	Phone            string
+	Email            string
+	Password         string
+	DisplayName      string
+	TermsVersionIDs  []string
+	TermsIP          string
+	TermsUserAgent   string
 }
 
 // Register 注册新用户。验证码由 Handler 层先校验（发码/验码走 captcha.Store）。
@@ -433,6 +449,13 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 			return nil, response.NewAPIError(response.CodeValidation, "unable to register with this identifier", nil)
 		}
 	}
+	// 注册必须一次性同意当前全部生效版本；版本 ID 无效或缺项都在建号前拒绝。
+	if _, err := u.terms.ValidateVersions(ctx, tenantID(ctx), in.TermsVersionIDs); err != nil {
+		return nil, err
+	}
+	if err := u.terms.ValidateAll(ctx, tenantID(ctx), in.TermsVersionIDs); err != nil {
+		return nil, err
+	}
 	if err := ValidatePasswordWithChecker(ctx, in.Password, cfg.Password, u.leakChecker); err != nil {
 		return nil, err
 	}
@@ -455,6 +478,11 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 		user.DisplayName = username
 	}
 	if err := u.writer.Create(ctx, user); err != nil {
+		return nil, err
+	}
+	// 同意记录写失败不回滚已创建账号，但请求返回失败；用户在接受端点补齐后
+	// 才能登录，避免「账号已建但同意缺失」的静默放行。
+	if err := u.terms.Accept(ctx, user.TenantID, user.ID, in.TermsVersionIDs, in.TermsIP, in.TermsUserAgent); err != nil {
 		return nil, err
 	}
 	return user, nil
