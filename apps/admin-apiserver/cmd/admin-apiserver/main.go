@@ -15,6 +15,7 @@ import (
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
@@ -98,8 +99,15 @@ func main() {
 	// 重试/熔断由连接级 interceptor 统一承担；调用方只持有它实际用到的 3 个 RPC。
 	authClient := authpb.NewAuthServiceClient(authConn)
 
+	queue, err := mq.Open(cfg.MQDriver)
+	if err != nil {
+		logger.Error("open queue failed", "driver", cfg.MQDriver, "error", err)
+		os.Exit(1)
+	}
+	defer queue.Close()
+
 	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
-	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient})
+	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient, Queue: queue})
 	if err != nil {
 		logger.Error("build admin graph failed", "error", err)
 		os.Exit(1)

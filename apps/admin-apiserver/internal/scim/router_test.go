@@ -15,16 +15,15 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 )
 
 type fakeTokenRepo struct{ token domain.SCIMToken }
 
 func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
-	svc := service.NewUserService(repo, orgRepo, defaultTenantConfigs{})
-	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
-	return svc
+	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	return service.NewUserService(deps)
 }
 
 func (f *fakeTokenRepo) Create(ctx context.Context, token *domain.SCIMToken) error {

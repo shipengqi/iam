@@ -8,6 +8,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
@@ -30,8 +31,11 @@ func TestD2RealDependencies(t *testing.T) {
 	rbacSvc := service.NewRBACAdminService(rbacRepo)
 	rbacSvc.SetEntityLookup(userRepo, orgRepo)
 	rbacSvc.UseDelegation(scopes, catalog)
-	userSvc := service.NewUserService(userRepo, orgRepo, service.NewTenantService(repository.NewGormTenantRepository(store)))
-	userSvc.SetAssignmentScope(scopes, members)
+	deps := testsupport.UserServiceDeps(userRepo, orgRepo,
+		service.NewTenantService(repository.NewGormTenantRepository(store)), members)
+	deps.AssignmentScope = scopes
+	deps.Transaction = testsupport.StoreTransaction{Store: store}
+	userSvc := service.NewUserService(deps)
 
 	a := "d2A" + tid
 	a1 := "d2A1" + tid

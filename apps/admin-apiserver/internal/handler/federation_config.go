@@ -12,34 +12,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// WithFederationConfig 注入外部 IdP 与 SCIM Token 模块。
-func WithFederationConfig(idps *service.IdPService, tokens *service.SCIMTokenService) RouterOption {
-	return func(r *Router) {
-		r.idpSvc = idps
-		r.scimTokenSvc = tokens
-	}
-}
-
-func (r *Router) requireIdP(c *gin.Context) bool {
-	if r.idpSvc == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeInternal, "identity provider repository not configured", nil))
-		return false
-	}
-	return true
-}
-
-func (r *Router) requireSCIMToken(c *gin.Context) bool {
-	if r.scimTokenSvc == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeInternal, "SCIM token repository not configured", nil))
-		return false
-	}
-	return true
-}
-
 func (r *Router) createIdP(c *gin.Context) {
-	if !r.requireIdP(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
@@ -59,9 +32,6 @@ func (r *Router) createIdP(c *gin.Context) {
 }
 
 func (r *Router) listIdPs(c *gin.Context) {
-	if !r.requireIdP(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
@@ -76,9 +46,6 @@ func (r *Router) listIdPs(c *gin.Context) {
 }
 
 func (r *Router) updateIdP(c *gin.Context) {
-	if !r.requireIdP(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
@@ -97,9 +64,6 @@ func (r *Router) updateIdP(c *gin.Context) {
 }
 
 func (r *Router) deleteIdP(c *gin.Context) {
-	if !r.requireIdP(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
@@ -195,9 +159,6 @@ func tenantIDFromContext(ctx context.Context) string {
 }
 
 func (r *Router) createSCIMToken(c *gin.Context) {
-	if !r.requireSCIMToken(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
@@ -221,9 +182,6 @@ func (r *Router) createSCIMToken(c *gin.Context) {
 }
 
 func (r *Router) listSCIMTokens(c *gin.Context) {
-	if !r.requireSCIMToken(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
@@ -238,9 +196,6 @@ func (r *Router) listSCIMTokens(c *gin.Context) {
 }
 
 func (r *Router) revokeSCIMToken(c *gin.Context) {
-	if !r.requireSCIMToken(c) {
-		return
-	}
 	ctx, err := r.tenantContext(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)

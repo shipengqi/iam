@@ -1,0 +1,224 @@
+// Package testsupport holds the in-memory adapters used by admin-apiserver
+// tests. Tests cross the same construction seams as production: no production
+// module receives a partial dependency graph and no test relies on nil
+// branches that do not exist in production.
+package testsupport
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+)
+
+// TenantWideScope is the in-memory ScopeResolver adapter for tests that do
+// not exercise delegation. It still derives the tenant from the trusted
+// context and never interprets an empty scope as tenant-wide by accident.
+type TenantWideScope struct{}
+
+func (TenantWideScope) ResolveContext(ctx context.Context, _, _ string) (datascope.Scope, error) {
+	return TenantWideScope{}.scope(ctx)
+}
+
+func (TenantWideScope) Resolve(ctx context.Context, _, _, _ string) (datascope.Scope, error) {
+	return TenantWideScope{}.scope(ctx)
+}
+
+func (TenantWideScope) scope(ctx context.Context) (datascope.Scope, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return datascope.Scope{}, err
+	}
+	return datascope.Scope{TenantID: tenantID, TenantWide: true, Orgs: map[string]bool{}}, nil
+}
+
+// MemberStore is the in-memory MemberRepository adapter. It keeps the
+// membership lifecycle rows that membership writes create and answers reads
+// inside the scope it is given.
+type MemberStore struct {
+	users repository.UserRepository
+	mu    sync.RWMutex
+	rows  map[string][]domain.UserOrg
+}
+
+func NewMemberStore(users repository.UserRepository) *MemberStore {
+	return &MemberStore{users: users, rows: map[string][]domain.UserOrg{}}
+}
+
+func (m *MemberStore) ListScoped(ctx context.Context, _ datascope.Scope, orgID string, offset, limit int) ([]domain.User, error) {
+	users, err := m.users.List(ctx, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	if orgID == "" {
+		return users, nil
+	}
+	out := make([]domain.User, 0, len(users))
+	for _, u := range users {
+		for _, row := range m.memberships(u.ID) {
+			if row.OrgID == orgID {
+				out = append(out, u)
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *MemberStore) CountScoped(ctx context.Context, scope datascope.Scope, orgID string) (int64, error) {
+	users, err := m.ListScoped(ctx, scope, orgID, 0, 1<<20)
+	return int64(len(users)), err
+}
+
+func (m *MemberStore) GetScoped(ctx context.Context, _ datascope.Scope, userID string) (*domain.User, error) {
+	return m.users.GetByID(ctx, userID)
+}
+
+func (m *MemberStore) MembershipsForUsers(_ context.Context, _ datascope.Scope, userIDs []string) (map[string][]domain.UserOrg, error) {
+	out := make(map[string][]domain.UserOrg, len(userIDs))
+	for _, id := range userIDs {
+		out[id] = m.memberships(id)
+	}
+	return out, nil
+}
+
+func (m *MemberStore) RolesForUsers(_ context.Context, _ datascope.Scope, userIDs []string) (map[string][]string, error) {
+	return make(map[string][]string, len(userIDs)), nil
+}
+
+func (m *MemberStore) TransitionMembership(context.Context, datascope.Scope, string, string) error {
+	return nil
+}
+
+func (m *MemberStore) AddMembership(_ context.Context, scope datascope.Scope, userID, orgID string) error {
+	if !scope.Allows(orgID) {
+		return repository.ErrNotFound
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, row := range m.rows[userID] {
+		if row.OrgID == orgID && row.Status == domain.MembershipActive {
+			return nil
+		}
+	}
+	m.rows[userID] = append(m.rows[userID], domain.UserOrg{
+		ID: "m-" + userID + "-" + orgID, UserID: userID, OrgID: orgID,
+		Status: domain.MembershipActive, IsPrimary: len(m.rows[userID]) == 0,
+		CreatedAt: time.Now().UTC(),
+	})
+	return nil
+}
+
+func (m *MemberStore) memberships(userID string) []domain.UserOrg {
+	m.mu.RLock()
+	explicit := append([]domain.UserOrg(nil), m.rows[userID]...)
+	m.mu.RUnlock()
+	stored, _ := m.users.GetOrgs(context.Background(), userID)
+	seen := make(map[string]bool, len(explicit)+len(stored))
+	out := make([]domain.UserOrg, 0, len(explicit)+len(stored))
+	for _, rows := range [][]domain.UserOrg{stored, explicit} {
+		for _, row := range rows {
+			if seen[row.OrgID] {
+				continue
+			}
+			seen[row.OrgID] = true
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// The remaining adapters are deliberately tiny: they satisfy the real ports
+// so the whole graph is constructible, while tests that care about a side
+// effect inject their own capturing adapter through the deps value.
+type NoopPublisher struct{}
+
+func (NoopPublisher) PublishUserChanged(context.Context, string, string, string) error { return nil }
+
+type NoopReporter struct{}
+
+func (NoopReporter) Degraded(context.Context, string, string, string, error) {}
+
+type NoopClearer struct{}
+
+func (NoopClearer) Clear(context.Context, string, string) error { return nil }
+
+type NoopLockouts struct{}
+
+func (NoopLockouts) Read(_ context.Context, _ string, ids []string) (map[string]*time.Time, error) {
+	out := make(map[string]*time.Time, len(ids))
+	for _, id := range ids {
+		out[id] = nil
+	}
+	return out, nil
+}
+
+type NoopVerification struct{}
+
+func (NoopVerification) Send(context.Context, string, string, string) error { return nil }
+
+type NoopTransaction struct{}
+
+func (NoopTransaction) Within(_ context.Context, fn func(context.Context) error) error {
+	return fn(context.Background())
+}
+
+// StoreTransaction is the production-shaped transaction adapter for
+// integration tests that use a real db.Store.
+type StoreTransaction struct{ Store *db.Store }
+
+func (t StoreTransaction) Within(ctx context.Context, fn func(context.Context) error) error {
+	return t.Store.Within(ctx, nil, fn)
+}
+
+type NoopUOW struct{}
+
+func (NoopUOW) Record(_ context.Context, _ string, _ []string, fn func(context.Context) error) error {
+	return fn(context.Background())
+}
+
+type NoopIdentityMappings struct{}
+
+func (NoopIdentityMappings) Prebind(context.Context, string, string, string, fedbinding.Source, *domain.FederatedIdentity) error {
+	return nil
+}
+
+// UserServiceDeps builds one complete, in-memory dependency value. Callers
+// override individual adapter fields when the test asserts that side effect.
+func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepository, policies service.TenantConfigReader,
+	members repository.MemberRepository) service.UserServiceDeps {
+	return service.UserServiceDeps{
+		Repo: repo, OrgRepo: orgRepo, Policies: policies,
+		LockoutReader: NoopLockouts{}, Verification: NoopVerification{},
+		Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
+		Publisher: NoopPublisher{}, Reporter: NoopReporter{},
+		AssignmentScope: TenantWideScope{}, Members: members,
+		LockoutClearer: NoopClearer{}, Transaction: NoopTransaction{},
+	}
+}
+
+// RouterDeps builds the same complete graph that adminapp.Build passes to the
+// router, with in-memory adapters for the modules the test does not exercise.
+func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
+	userSvc *service.UserService, members repository.MemberRepository) handler.RouterDeps {
+	return handler.RouterDeps{
+		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc,
+		MemberSvc:    service.NewMemberService(members, TenantWideScope{}),
+		ABACSvc:      service.NewABACService(nil),
+		RBACAdminSvc: service.NewRBACAdminService(nil),
+		AppSvc:       service.NewAppService(nil),
+		AnalyticsSvc: service.NewAnalyticsService(nil),
+		BrandingSvc:  service.NewBrandingService(nil, NoopUOW{}),
+		IdPSvc:       service.NewIdPService(nil),
+		SCIMTokenSvc: service.NewSCIMTokenService(nil, userSvc),
+		IdentityMappings: NoopIdentityMappings{},
+	}
+}

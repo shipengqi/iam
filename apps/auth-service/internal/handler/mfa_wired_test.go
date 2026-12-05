@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -51,8 +52,8 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	adm := tenantadmission.NewStubAdmission()
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := testsupport.AuthUsecase(users, users, caps, lock, adm)
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
@@ -132,8 +133,8 @@ func TestMfaRequiresSession(t *testing.T) {
 	users := newMemStore()
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 	router.SetMFA(manager, handler.NewMFASubject(sso.NewMemoryStore()))
 
@@ -150,14 +151,17 @@ func TestMfaEnrollRespectsAllowedFactors(t *testing.T) {
 	addUser(users, "13800000002", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	orgPolicies := orgmfapolicy.NewMemoryReader()
 	orgPolicies.Set("t_1", "u1", orgmfapolicy.Policy{
 		RequireMFA:     false,
 		AllowedFactors: []string{domain.OrgMFAFactorWebAuthn},
 	})
-	uc.SetOrgPolicyReader(orgPolicies)
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := usecase.New(usecase.Deps{
+		Reader: users, Writer: users, Captchas: captcha.NewGate(caps), Lockout: lock,
+		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
+		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: orgPolicies,
+	})
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	sessions := sso.NewMemoryStore()
 	sess, err := sessions.Create(domain.WithCredentialVersion(

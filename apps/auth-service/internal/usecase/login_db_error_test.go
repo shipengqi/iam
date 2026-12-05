@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -31,7 +32,7 @@ func TestLoginUserLookupFailureFailsClosedWithoutLockout(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Login.CaptchaAfter = 0
 	admission.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(), locks, admission)
+	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(), locks, admission)
 
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	apiErr, ok := err.(*response.APIError)

@@ -41,7 +41,9 @@ func (testBrandingRecorder) Record(_ context.Context, _ string, _ []string, fn f
 func brandingRouter() http.Handler {
 	repo := &testBrandingRepo{row: domain.TenantBranding{Version: 1}}
 	svc := service.NewBrandingService(repo, testBrandingRecorder{})
-	return handler.NewRouter(nil, nil, nil, handler.WithBranding(svc))
+	deps := fullRouterDeps(nil, nil, nil, nil, nil)
+	deps.BrandingSvc = svc
+	return handler.NewRouter(deps)
 }
 
 func brandingRequest(router http.Handler, method, path, body string, withTenant bool) *httptest.ResponseRecorder {

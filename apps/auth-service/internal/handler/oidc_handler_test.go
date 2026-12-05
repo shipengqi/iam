@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -20,7 +21,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -61,7 +61,7 @@ func newOIDCRouterWithGate(gate credentialgate.Gate, adm tenantadmission.TenantA
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	// 生产链路用请求级 memo 包装准入；测试基建对齐这一层，才能断言重复 Admit 被合并。
 	memoized := tenantadmission.NewRequestMemoized(adm)
-	uc := usecase.NewAuthUsecase(store, store, caps, lock, memoized)
+	uc := testsupport.AuthUsecase(store, store, caps, lock, memoized)
 
 	km := oidc.NewKeyManager("https://auth.example.com", gate)
 	km.GenerateKey()

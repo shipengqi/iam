@@ -10,8 +10,19 @@ import (
 
 // TestRegisteredRoutesMatchContract keeps the gin adapter honest: every
 // registered method/path must come from the declared contract and vice versa.
+func TestRouterRejectsIncompleteDependencies(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("router must fail construction when a required module is missing")
+		}
+	}()
+	deps := fullRouterDeps(nil, nil, nil, nil, nil)
+	deps.MemberSvc = nil
+	_ = handler.NewRouter(deps)
+}
+
 func TestRegisteredRoutesMatchContract(t *testing.T) {
-	r := handler.NewRouter(nil, nil, nil)
+	r := handler.NewRouter(fullRouterDeps(nil, nil, nil, nil, nil))
 	registered := map[string]bool{}
 	for _, route := range r.Engine().Routes() {
 		registered[route.Method+" "+route.Path] = true

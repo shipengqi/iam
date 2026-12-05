@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
@@ -28,8 +29,11 @@ func TestE1RealDependencies(t *testing.T) {
 	appRepo := repository.NewGormAppRepository(store)
 	scopes := datascope.New(store)
 	members := repository.NewGormMemberRepository(store)
-	userSvc := service.NewUserService(userRepo, orgRepo, service.NewTenantService(repository.NewGormTenantRepository(store)))
-	userSvc.SetAssignmentScope(scopes, members)
+	deps := testsupport.UserServiceDeps(userRepo, orgRepo,
+		service.NewTenantService(repository.NewGormTenantRepository(store)), members)
+	deps.AssignmentScope = scopes
+	deps.Transaction = testsupport.StoreTransaction{Store: store}
+	userSvc := service.NewUserService(deps)
 	appSvc := service.NewAppService(appRepo)
 
 	// O06: two email-only and two phone-only accounts in sequence.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -65,7 +66,7 @@ func TestRouterLimiterRegisteredBeforeRoutes(t *testing.T) {
 	limiter := ratelimit.New(rdb, map[string]ratelimit.Policy{
 		"login": {Limit: 2, Window: time.Minute},
 	})
-	router := handler.NewRouter(nil, limiter)
+	router := testsupport.AuthRouter(nil, limiter)
 
 	for i := 0; i < 2; i++ {
 		w := limitedRequest(router, http.MethodPost, "/api/v1/auth/login", identity, "not-json")
@@ -116,8 +117,8 @@ func TestRateLimitSharedAcrossInstances(t *testing.T) {
 	})
 
 	policy := map[string]ratelimit.Policy{"login": {Limit: 2, Window: time.Minute}}
-	routerA := handler.NewRouter(nil, ratelimit.New(rdb, policy))
-	routerB := handler.NewRouter(nil, ratelimit.New(rdb, policy))
+	routerA := testsupport.AuthRouter(nil, ratelimit.New(rdb, policy))
+	routerB := testsupport.AuthRouter(nil, ratelimit.New(rdb, policy))
 
 	if w := limitedRequest(routerA, http.MethodPost, "/api/v1/auth/login", identity, "not-json"); w.Code == http.StatusTooManyRequests {
 		t.Fatalf("first request should pass: %s", w.Body.String())

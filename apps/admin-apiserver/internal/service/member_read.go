@@ -28,10 +28,10 @@ type memberScopes struct {
 // export: scope derivation, grouped reads and field-by-field assembly.
 type memberRead struct {
 	repo     memberReadPort
-	resolver *datascope.Resolver
+	resolver ScopeResolver
 }
 
-func newMemberRead(repo memberReadPort, resolver *datascope.Resolver) *memberRead {
+func newMemberRead(repo memberReadPort, resolver ScopeResolver) *memberRead {
 	return &memberRead{repo: repo, resolver: resolver}
 }
 

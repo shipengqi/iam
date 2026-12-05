@@ -56,16 +56,28 @@ type UserAccount struct {
 	tx         TransactionRunner
 }
 
-func NewUserAccount(repo repository.UserRepository) *UserAccount {
-	return &UserAccount{repo: repo, reporter: SlogEventReporter{}}
+// UserAccountDeps is the complete construction interface of the write module.
+// Every adapter is required: a missing one is a composition error, never a
+// request-time downgrade that pretends the side effect happened.
+type UserAccountDeps struct {
+	Repo       repository.UserRepository
+	Revocation platformcred.SubjectRevocation
+	Publisher  EventPublisher
+	Reporter   EventReporter
+	Clearer    LockoutClearer
+	Transaction TransactionRunner
 }
 
-// 这些注入点是 UserAccount 自身的 seam：调用方与测试都穿过它，不绕进 UserService。
-func (a *UserAccount) SetRevocation(r platformcred.SubjectRevocation) { a.revocation = r }
-func (a *UserAccount) SetEventPublisher(p EventPublisher)             { a.publisher = p }
-func (a *UserAccount) SetEventReporter(r EventReporter)               { a.reporter = r }
-func (a *UserAccount) SetLockoutClearer(c LockoutClearer)             { a.clearer = c }
-func (a *UserAccount) SetTransaction(r TransactionRunner)            { a.tx = r }
+func NewUserAccount(deps UserAccountDeps) *UserAccount {
+	if deps.Repo == nil || deps.Revocation == nil || deps.Publisher == nil ||
+		deps.Reporter == nil || deps.Clearer == nil || deps.Transaction == nil {
+		panic("service: incomplete UserAccount dependencies")
+	}
+	return &UserAccount{
+		repo: deps.Repo, revocation: deps.Revocation, publisher: deps.Publisher,
+		reporter: deps.Reporter, clearer: deps.Clearer, tx: deps.Transaction,
+	}
+}
 
 // Apply loads, optionally revokes, edits, commits and reports one change.
 // A failed revocation leaves the account untouched; a failed post-commit side
@@ -128,9 +140,6 @@ func (a *UserAccount) Apply(ctx context.Context, id string, change AccountChange
 // runner is configured. GORM reuses the active transaction through savepoints,
 // so repositories opening their own UoW still join this transaction.
 func (a *UserAccount) commit(ctx context.Context, fn func(context.Context) error) error {
-	if a.tx == nil {
-		return fn(ctx)
-	}
 	return a.tx.Within(ctx, fn)
 }
 
@@ -171,23 +180,23 @@ func (a *UserAccount) RemoveWith(ctx context.Context, id string, withinTx func(c
 // Revoke is the single declaration point for account-scope invalidation.
 // LogoutAll uses it without a write; the mutation paths call it via Apply.
 func (a *UserAccount) Revoke(ctx context.Context, u *domain.User, reason platformcred.Reason) error {
-	if a.revocation == nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "credential revocation not configured", nil)
-	}
 	return a.revocation.Revoke(ctx, platformcred.Scope{
 		TenantID: u.TenantID, UserID: u.ID, Target: platformcred.TargetAccount, Reason: reason,
 	})
 }
 
+// ClearLockout is the single seam for clearing the authoritative failure count.
+// A failure is reported as unavailable by the caller; it is never reported as
+// a successful unlock.
+func (a *UserAccount) ClearLockout(ctx context.Context, u *domain.User) error {
+	return a.clearer.Clear(ctx, u.TenantID, u.ID)
+}
+
 func (a *UserAccount) publish(ctx context.Context, u *domain.User, action string) {
-	if action == "" || a.publisher == nil {
+	if action == "" {
 		return
 	}
 	if err := a.publisher.PublishUserChanged(ctx, u.TenantID, u.ID, action); err != nil {
-		reporter := a.reporter
-		if reporter == nil {
-			reporter = SlogEventReporter{}
-		}
-		reporter.Degraded(ctx, u.TenantID, u.ID, action, err)
+		a.reporter.Degraded(ctx, u.TenantID, u.ID, action, err)
 	}
 }

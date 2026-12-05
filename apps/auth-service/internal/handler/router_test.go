@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -105,8 +106,8 @@ var errNotFound = usecase.ErrUserNotFound
 func newTestRouter(store *memStore) *handler.Router {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
-	return handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := testsupport.AuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
+	return testsupport.AuthRouter(uc, ratelimit.NewNoop())
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {

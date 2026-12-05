@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -92,7 +93,7 @@ func makeUser(phone, email, password, status string) *domain.User {
 }
 
 func newUsecase(store *memUserStore) *usecase.AuthUsecase {
-	return usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(),
+	return testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
 		tenantadmission.NewStubAdmission())
 }
@@ -157,7 +158,7 @@ func TestLoginLocksAfterFailures(t *testing.T) {
 	cfg.Login.CaptchaAfter = 0
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(),
+	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 	ctx := authCtx()
 
@@ -333,7 +334,7 @@ func TestLoginDeniedByAdmission(t *testing.T) {
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
+	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -353,7 +354,7 @@ func TestRegisterDeniedByAdmission(t *testing.T) {
 	store := &countingUserStore{memUserStore: newMemUserStore()}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
+	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
@@ -376,7 +377,7 @@ func TestLoginFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	locks := &countingLockStore{inner: lockout.NewMemoryStore()}
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(),
+	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(),
 		lockout.NewService(locks, lockout.DefaultPolicy()), stub)
 
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
@@ -403,7 +404,7 @@ func TestLoginUsesAdmittedConfig(t *testing.T) {
 	cfg.Login.CaptchaAfter = 1
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
+	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	ctx := authCtx()
 	if _, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"}); err == nil {
@@ -429,7 +430,7 @@ func TestRegisterDisabledSkipsExistenceProbe(t *testing.T) {
 	cfg.Auth.AllowRegister = false
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
+	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
 
 	_, errExisting := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	_, errNew := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13900000002", Password: "Str0ng!Pass"})
@@ -462,7 +463,7 @@ func TestLockoutUsesTenantLoginPolicy(t *testing.T) {
 	cfg.Login.BackoffFactor = 1
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(),
+	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 
 	wrong := usecase.LoginInput{Identifier: "13800000001", Password: "WrongPass123!"}

@@ -10,11 +10,10 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -35,8 +34,8 @@ func TestLoginCaptchaModeComesFromTenant(t *testing.T) {
 	locks := lockout.NewService(lockout.NewMemoryStore(), lockout.Policy{
 		MaxFailures: lockCfg.MaxFailures, LockDuration: time.Minute,
 	})
-	uc := usecase.NewAuthUsecase(users, users, caps, locks, adm)
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := testsupport.AuthUsecase(users, users, caps, locks, adm)
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	ctx := domain.WithTenant(context.Background(), "t_1")
 	ch, err := gate.Issue(ctx, adm.Admitted)

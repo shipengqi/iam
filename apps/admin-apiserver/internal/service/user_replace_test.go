@@ -9,6 +9,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 )
@@ -57,7 +58,7 @@ func (t *recordingTx) Within(_ context.Context, fn func(context.Context) error) 
 	return nil
 }
 
-func newReplaceService(t *testing.T) (*service.UserService, *countingRepo, *reasonCapture, *capturingPublisher) {
+func newReplaceService(t *testing.T, tx ...service.TransactionRunner) (*service.UserService, *countingRepo, *reasonCapture, *capturingPublisher) {
 	t.Helper()
 	repo := &countingRepo{MemoryUserRepository: repository.NewMemoryUserRepository()}
 	u := &domain.User{
@@ -69,18 +70,20 @@ func newReplaceService(t *testing.T) (*service.UserService, *countingRepo, *reas
 	}
 	reasons := newReasonCapture()
 	publisher := &capturingPublisher{}
-	svc := service.NewUserService(repo, nil, defaultTenantConfigs{})
-	svc.SetRevocation(platformcred.New(reasons, platformcred.NewMemoryReporter(), time.Hour))
-	svc.SetEventPublisher(publisher)
-	return svc, repo, reasons, publisher
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps.Revocation = platformcred.New(reasons, platformcred.NewMemoryReporter(), time.Hour)
+	deps.Publisher = publisher
+	if len(tx) > 0 && tx[0] != nil {
+		deps.Transaction = tx[0]
+	}
+	return service.NewUserService(deps), repo, reasons, publisher
 }
 
 func strPtr(s string) *string { return &s }
 
 func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
-	svc, repo, reasons, publisher := newReplaceService(t)
 	tx := &recordingTx{}
-	svc.SetTransaction(tx)
+	svc, repo, reasons, publisher := newReplaceService(t, tx)
 
 	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
 		Username: strPtr("new"), Email: strPtr("new@example.com"),
@@ -111,8 +114,7 @@ func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 }
 
 func TestReplaceDependentRowFailurePropagates(t *testing.T) {
-	svc, repo, _, publisher := newReplaceService(t)
-	svc.SetTransaction(&recordingTx{})
+	svc, repo, _, publisher := newReplaceService(t, &recordingTx{})
 	failure := errors.New("extension row unavailable")
 	_, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
 		DisplayName: strPtr("changed"),
@@ -132,9 +134,8 @@ func TestReplaceDependentRowFailurePropagates(t *testing.T) {
 }
 
 func TestDeleteWithCommitsCleanupWithAccount(t *testing.T) {
-	svc, repo, _, publisher := newReplaceService(t)
 	tx := &recordingTx{}
-	svc.SetTransaction(tx)
+	svc, repo, _, publisher := newReplaceService(t, tx)
 	calls := []string{}
 	if err := svc.DeleteWith(userCtx(), "u_1", func(context.Context) error {
 		calls = append(calls, "cleanup")

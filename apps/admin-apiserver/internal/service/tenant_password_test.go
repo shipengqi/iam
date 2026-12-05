@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"strings"
@@ -27,7 +28,8 @@ func TestManagementPasswordWritesUseCurrentTenantPolicy(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			repo := repository.NewMemoryUserRepository()
 			policies := &changingTenantConfigs{cfg: domain.DefaultTenantConfig()}
-			svc := service.NewUserService(repo, nil, policies)
+			deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), policies, testsupport.NewMemberStore(repo))
+			svc := service.NewUserService(deps)
 			u, err := svc.Create(userCtx(), service.UserCreateInput{Email: "old@example.com", Password: "OldStr0ng!Password"})
 			if err != nil {
 				t.Fatal(err)
@@ -81,10 +83,12 @@ func TestManagementPasswordWritesUseCurrentTenantPolicy(t *testing.T) {
 }
 
 func TestManagementPasswordWriteWithoutPolicySourceFailsClosed(t *testing.T) {
-	svc := service.NewUserService(repository.NewMemoryUserRepository(), nil, nil)
-	_, err := svc.Create(userCtx(), service.UserCreateInput{Email: "a@example.com", Password: "Str0ng!Password"})
-	var apiErr *response.APIError
-	if !errors.As(err, &apiErr) || apiErr.HTTPStatus != 503 {
-		t.Fatalf("want 503, got %v", err)
-	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing tenant policy source must be a composition error")
+		}
+	}()
+	repo := repository.NewMemoryUserRepository()
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), nil, testsupport.NewMemberStore(repo))
+	_ = service.NewUserService(deps)
 }

@@ -75,15 +75,13 @@ func TestUserEventPublisherWithoutQueueFails(t *testing.T) {
 
 // 事件投递是非关键步骤：失败不阻断写库，但必须经 Reporter 留痕（不得静默吞掉）。
 func TestUserEventPublishFailureIsReportedNotFatal(t *testing.T) {
-	svc, _, _ := newUserService()
+	pubErr := errors.New("mq down")
+	reporter := &capturingEventReporter{}
+	svc, _, _ := newUserService(withPublisher(failingPublisher{err: pubErr}), withReporter(reporter))
 	u, err := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000011", Password: "Str0ng!Pass"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubErr := errors.New("mq down")
-	svc.SetEventPublisher(failingPublisher{err: pubErr})
-	reporter := &capturingEventReporter{}
-	svc.SetEventReporter(reporter)
 
 	got, err := svc.SetStatus(userCtx(), u.ID, "suspended")
 	if err != nil || got.Status != "suspended" {
@@ -113,8 +111,7 @@ func TestUserServiceWiresRealPublisher(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc, _, _ := newUserService()
-	svc.SetEventPublisher(service.NewUserEventPublisher(queue))
+	svc, _, _ := newUserService(withPublisher(service.NewUserEventPublisher(queue)))
 	u, err := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000012", Password: "Str0ng!Pass"})
 	if err != nil {
 		t.Fatal(err)

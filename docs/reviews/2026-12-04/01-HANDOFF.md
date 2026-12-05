@@ -222,7 +222,23 @@ make test && make check-deploy-contract && go vet ./apps/admin-apiserver/... ./a
 ```
 新增/保留用例：未装配 scope resolver 时启动失败而非 TenantWide；未装配 publisher 时启动失败或写操作失败；Router 在缺任一必需依赖时构造失败；`GET /api/v1/users/:id` 在生产与测试装配下响应形状一致；`markUserEmailVerified` 与 `getUser` 的 `LockedUntil` 语义一致。
 
-**实施记录**：（待填）
+### 实施记录（2026-12-04，会话 3 完成）
+
+- **对应项**：候选 4（C4 后置注入）+ 候选 6（C6 Router 可选依赖），按「构造期完整性」统一收敛。
+- **代码缺口与修复**：
+  - `UserServiceDeps` / `UserAccountDeps` 成为唯一构造入口；`NewUserService` / `NewUserAccount` 在构造期校验全部必需 adapter，删除 `SetEventPublisher` / `SetEventReporter` / `SetRevocation` / `SetLockoutClearer` / `SetTransaction` / `SetAssignmentScope` / `SetLockoutReader` / `SetEmailVerificationRequester`。`assignmentScope`、`publish`、`Unlock`、`LockoutStates`、邮件验证请求不再有 nil 分支或未装配默认。
+  - `adminapp.Build` 现在构造唯一 `service.NewUserEventPublisher(infra.Queue)` 并注入 `UserService`；`Infra` 增加必需 `Queue`，`admin-apiserver` 主程序按 `MQ_DRIVER`（默认 memory）打开并在退出时关闭。生产账号停用/删除/改绑不再静默丢事件。
+  - `handler.RouterDeps` 取代 `NewRouter(three services, opts...)` + 10 个 `With*`。Tenant/Org/User/Member/ABAC/RBAC/App/Analytics/Branding/IdP/SCIM Token/IdentityMappings 都是构造必需；`Auth` / `ABACChecker` 仍是可折衷的传输策略，`Before` 是仅用于测试的受信上下文 seam。
+  - `getUser` / `listUsers` / `listOrgUsers` / `markUserEmailVerified` 统一走 `memberSvc` 投影 + `writeMember` / `writeMemberPage` 填充权威 `locked_until`；删除 `managementUser` / `managementUsers` / `writeUsers` 与 `require*` 守卫。`memberRead` 的 resolver 改成 `ScopeResolver` 端口，`mapMemberError` 把 `ErrNotFound` 映射为 404。
+  - `usecase.New(Deps)` 把 `OrgPolicies` 纳入构造期检查；删除 `NewAuthUsecase` 与 `SetChallengeStore` / `SetFactorReader` / `SetOrgPolicyReader`，`decide` / `orgRequirement` 不再有 nil 降级；`Login` 不再因缺挑战 store 静默跳过 MFA。
+  - 新增 `internal/testsupport`：admin 侧提供 TenantWideScope、MemberStore、noop publisher/reporter/clearer/lockouts/verification/transaction/UOW/identity mappings 与完整 deps 构造器；auth 侧提供 PasswordTOTPFactors、BaselineOrgPolicy、empty user store 与完整 usecase/router 构造器。测试与生产跨同一 seam。
+- **配置/模型决策**：新增 admin `MQ_DRIVER` 启动输入（与 auth-service 同名同默认），`Queue` 从可选变必需；未改数据库、迁移、`policy_version` 规则或 `admincontract.Route`。`Before` 不是运行时能力，只是测试注入受信上下文的 seam。Auth / ABACChecker 的中间件语义不变。
+- **修改范围**：`apps/admin-apiserver/internal/service/{user_service,user_account,user_lockout,user_verification,member_service,member_read}.go`、`handler/{router,user_view,user_verification,branding,federation_config}.go`、`adminapp/build.go`、`cmd/admin-apiserver/{config,main}.go`；`apps/auth-service/internal/usecase/auth_usecase.go`；两侧 `internal/testsupport/`；相关测试约 40 个文件；本交接文档。
+- **验证结果**：`go test` 覆盖两侧服务全部包通过（admin 15 包 / auth 29 包）；`go vet ./apps/admin-apiserver/... ./apps/auth-service/...` 干净；`git diff --check` 干净。新增断言覆盖缺 scope resolver / publisher / challenge store / Router 必需依赖时构造失败，`GET /users/:id` 与邮箱确认响应同为 MemberView 且 `locked_until` 一致，成员读 404 映射，MFA 依赖读失败 503。全量 `make test` 等价命令仍有 5 个既有基线失败（`migcontract` 1、`admincontract` TS 1、`deploycontract` 3），均为会话 1/2 已记录的生成物漂移，未触及本次改动。
+- **剩余验收项**：
+  - `go run ./packages/cli/cmd/gendeploycontract --check` 仍报既有基线 stale（部署脚本、values、env 示例、两端 runtime-config.ts）；`MQ_DRIVER` 已在 env 示例中存在，本次未新增漂移。
+  - 真实 RabbitMQ/Kafka 下的用户变更事件投递、`broker` 故障与 reporter 告警需在完整依赖环境验收；本地只跑 memory queue 与 fail-closed 断言。
+  - 浏览器 e2e、真实 SMTP / 邮件到达沿用既有验收清单，本会话未覆盖。
 
 ---
 

@@ -32,6 +32,7 @@ func abacRequest(router http.Handler, method, path, body string) *httptest.Respo
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", "t_abac")
+	req = req.WithContext(domain.WithTenant(domain.WithUser(req.Context(), "u1"), "t_abac"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	return w
@@ -42,16 +43,17 @@ func TestABACPolicyEndpointsAndEventPublication(t *testing.T) {
 	repo := repository.NewMemoryABACPolicyStore()
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
 	// 管理端点由 superadmin 操作；策略判定直接调用 Enforcer 验证。
-	authContext := func(r *handler.Router) {
-		r.Engine().Use(func(c *gin.Context) {
-			ctx := domain.WithTenant(domain.WithUser(context.Background(), "u1"), "t_abac")
-			c.Request = c.Request.WithContext(ctx)
-			c.Set(adminauth.CtxUserID, "u1")
-			c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
-			c.Next()
-		})
-	}
-	router := handler.NewRouter(nil, nil, nil, authContext, handler.WithABAC(service.NewABACService(repo), engine))
+	deps := fullRouterDeps(nil, nil, nil, nil, nil)
+	deps.ABACSvc = service.NewABACService(repo)
+	deps.ABACChecker = engine
+	deps.Before = []gin.HandlerFunc{func(c *gin.Context) {
+		ctx := domain.WithTenant(domain.WithUser(c.Request.Context(), "u1"), "t_abac")
+		c.Request = c.Request.WithContext(ctx)
+		c.Set(adminauth.CtxUserID, "u1")
+		c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
+		c.Next()
+	}}
+	router := handler.NewRouter(deps)
 
 	body := `{"name":"owner-get","effect":"allow","resource":"/api/v1/orders/*","action":"get","conditions":{"attr":"resource.owner_id","op":"eq","value":"${user.id}"},"priority":10,"enabled":true}`
 	w := abacRequest(router, http.MethodPost, "/api/v1/abac-policies", body)

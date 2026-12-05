@@ -41,77 +41,62 @@ type identityMappingWriter interface {
 	Prebind(ctx context.Context, tenantID, actorID, userID string, src fedbinding.Source, ident *domain.FederatedIdentity) error
 }
 
-// RouterOption 可选注入鉴权；未注入时保持测试/本地直连行为。
-type RouterOption func(*Router)
+// RouterDeps is the complete construction interface of the admin HTTP module.
+// Every service behind a declared route is required here; a missing one is a
+// composition error discovered at startup, not a per-request nil branch.
+// Auth and ABACChecker are transport policies: nil disables the middleware for
+// local tests, while production composition always supplies both. Before is
+// the test-only seam for installing a trusted identity context.
+type RouterDeps struct {
+	Before           []gin.HandlerFunc
+	TenantSvc        *service.TenantService
+	OrgSvc           *service.OrgService
+	UserSvc          *service.UserService
+	MemberSvc        *service.MemberService
+	ABACSvc          *service.ABACService
+	RBACAdminSvc     *service.RBACAdminService
+	AppSvc           *service.AppService
+	AnalyticsSvc     *service.AnalyticsService
+	BrandingSvc      *service.BrandingService
+	IdPSvc           *service.IdPService
+	SCIMTokenSvc     *service.SCIMTokenService
+	IdentityMappings identityMappingWriter
+	Auth             adminauth.AuthorizeClient
+	ABACChecker      adminauth.AttributeChecker
+}
 
-// WithAuth 启用 gRPC 认证 + 鉴权中间件（单跳 Authorize）。
-func WithAuth(client adminauth.AuthorizeClient) RouterOption {
-	return func(r *Router) {
-		if client != nil {
-			r.engine.Use(adminauth.New(client).Handler())
-		}
+func NewRouter(deps RouterDeps) *Router {
+	if deps.TenantSvc == nil || deps.OrgSvc == nil || deps.UserSvc == nil ||
+		deps.MemberSvc == nil || deps.ABACSvc == nil || deps.RBACAdminSvc == nil ||
+		deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.BrandingSvc == nil ||
+		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil {
+		panic("handler: incomplete admin router dependencies")
 	}
-}
-
-// WithRBAC 启用组织维度授权；需在 WithAuth 之后注入，依赖其写入的用户/角色上下文。
-func WithRBAC(checker adminauth.PermissionChecker) RouterOption {
-	return func(r *Router) {
-		if checker != nil {
-			r.engine.Use(adminauth.RequireOrgPermission(checker))
-		}
-	}
-}
-
-// WithABAC 启用属性策略授权并提供 /api/v1/abac-policies 管理端点。
-// checker 负责所有租户级请求的 CheckWithAttributes 判定：生产传 GRPCAuthorizer
-// （委托 auth-service 集中鉴权），单测可传本地 rbac.Enforcer 作替身。
-// svc 只服务管理端点 CRUD，不参与请求判定。
-func WithABAC(svc *service.ABACService, checker adminauth.AttributeChecker) RouterOption {
-	return func(r *Router) {
-		r.abacSvc = svc
-		if checker != nil {
-			r.engine.Use(adminauth.RequireABACPermission(checker))
-		}
-	}
-}
-
-// WithIdentityMappings 注入受控身份映射写入端（ADR-0010）。
-func WithIdentityMappings(writer identityMappingWriter) RouterOption {
-	return func(r *Router) { r.identityMappings = writer }
-}
-
-// WithRBACAdmin 注入角色/权限管理端点（读写都经同一模块，写后触发 policy_version 递增）。
-func WithRBACAdmin(svc *service.RBACAdminService) RouterOption {
-	return func(r *Router) { r.rbacAdminSvc = svc }
-}
-
-// WithMembers 启用基于权威数据范围的成员查询与范围内成员状态操作。
-func WithMembers(svc *service.MemberService) RouterOption {
-	return func(r *Router) { r.memberSvc = svc }
-}
-
-// WithAnalytics 启用租户运营概览端点。
-func WithAnalytics(svc *service.AnalyticsService) RouterOption {
-	return func(r *Router) { r.analyticsSvc = svc }
-}
-
-// WithApps 启用运行时 OIDC 客户端登记/激活端点。
-func WithApps(svc *service.AppService) RouterOption {
-	return func(r *Router) { r.appSvc = svc }
-}
-
-func NewRouter(tenantSvc *service.TenantService, orgSvc *service.OrgService, userSvc *service.UserService, opts ...RouterOption) *Router {
 	r := &Router{
-		engine:    gin.New(),
-		tenantSvc: tenantSvc,
-		orgSvc:    orgSvc,
-		userSvc:   userSvc,
+		engine:           gin.New(),
+		tenantSvc:        deps.TenantSvc,
+		orgSvc:           deps.OrgSvc,
+		userSvc:          deps.UserSvc,
+		memberSvc:        deps.MemberSvc,
+		abacSvc:          deps.ABACSvc,
+		rbacAdminSvc:     deps.RBACAdminSvc,
+		appSvc:           deps.AppSvc,
+		analyticsSvc:     deps.AnalyticsSvc,
+		brandingSvc:      deps.BrandingSvc,
+		idpSvc:           deps.IdPSvc,
+		scimTokenSvc:     deps.SCIMTokenSvc,
+		identityMappings: deps.IdentityMappings,
 	}
 	r.engine.Use(gin.Recovery())
-	for _, opt := range opts {
-		opt(r)
+	for _, middleware := range deps.Before {
+		r.engine.Use(middleware)
 	}
-	// 所有 service 由组合模块在 NewRouter 之前装配；handler 不创建、不持有仓储。
+	if deps.Auth != nil {
+		r.engine.Use(adminauth.New(deps.Auth).Handler())
+	}
+	if deps.ABACChecker != nil {
+		r.engine.Use(adminauth.RequireABACPermission(deps.ABACChecker))
+	}
 	r.engine.Use(func(c *gin.Context) {
 		id := c.GetHeader("Idempotency-Key")
 		if len(id) > 256 {
@@ -573,26 +558,7 @@ func (r *Router) getUser(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if r.memberSvc != nil {
-		view, err := r.memberSvc.Get(ctx, c.FullPath(), "get", c.Param("id"))
-		if err != nil {
-			response.Fail(w, err)
-			return
-		}
-		response.OK(w, view)
-		return
-	}
-	u, err := r.userSvc.Get(ctx, c.Param("id"))
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
-	locks, err := r.userSvc.LockoutStates(ctx, []string{u.ID})
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
-	response.OK(w, managementUser{User: u, EmailVerifiedAt: u.EmailVerifiedAt, LockedUntil: locks[u.ID]})
+	r.writeMember(w, ctx, c.FullPath(), "get", c.Param("id"))
 }
 
 func (r *Router) listUsers(c *gin.Context) {
@@ -607,21 +573,12 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if r.memberSvc != nil {
-		page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", offset, limit)
-		if err != nil {
-			response.Fail(w, err)
-			return
-		}
-		r.writeMemberPage(w, ctx, page)
-		return
-	}
-	list, err := r.userSvc.List(ctx, offset, limit)
+	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	r.writeUsers(w, ctx, list)
+	r.writeMemberPage(w, ctx, page)
 }
 
 func (r *Router) exportUsers(c *gin.Context) {
@@ -629,10 +586,6 @@ func (r *Router) exportUsers(c *gin.Context) {
 	ctx, err := r.tenantContext(req)
 	if err != nil {
 		response.Fail(w, err)
-		return
-	}
-	if r.memberSvc == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
 		return
 	}
 	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", "")
@@ -876,21 +829,12 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if r.memberSvc != nil {
-		page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), offset, limit)
-		if err != nil {
-			response.Fail(w, err)
-			return
-		}
-		r.writeMemberPage(w, ctx, page)
-		return
-	}
-	list, err := r.userSvc.ListByOrg(ctx, c.Param("id"), offset, limit)
+	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	r.writeUsers(w, ctx, list)
+	r.writeMemberPage(w, ctx, page)
 }
 
 func (r *Router) exportOrgUsers(c *gin.Context) {
@@ -898,10 +842,6 @@ func (r *Router) exportOrgUsers(c *gin.Context) {
 	ctx, err := r.tenantContext(req)
 	if err != nil {
 		response.Fail(w, err)
-		return
-	}
-	if r.memberSvc == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
 		return
 	}
 	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", c.Param("id"))
@@ -917,10 +857,6 @@ func (r *Router) setMembershipStatus(c *gin.Context) {
 	ctx, err := r.tenantContext(req)
 	if err != nil {
 		response.Fail(w, err)
-		return
-	}
-	if r.memberSvc == nil {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "member scope is not configured", nil))
 		return
 	}
 	var in struct {

@@ -1,10 +1,11 @@
 package handler
 
 import (
-	"github.com/gin-gonic/gin"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"net/http"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 func (r *Router) resendUserEmailVerification(c *gin.Context) {
@@ -23,10 +24,11 @@ func (r *Router) markUserEmailVerified(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	u, err := r.userSvc.MarkEmailVerified(c.Request.Context(), c.Param("id"), in.Email)
-	if err != nil {
+	if _, err := r.userSvc.MarkEmailVerified(c.Request.Context(), c.Param("id"), in.Email); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.OK(c.Writer, managementUser{User: u, EmailVerifiedAt: u.EmailVerifiedAt})
+	// The confirmation writes through the same User Account module but the
+	// response is the authoritative member projection, like every other read.
+	r.writeMember(c.Writer, c.Request.Context(), "/api/v1/users/:id", "get", c.Param("id"))
 }

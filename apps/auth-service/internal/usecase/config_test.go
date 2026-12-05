@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -21,7 +22,7 @@ func newLockService() *lockout.Service {
 func ucFor(store *memUserStore, cfg domain.TenantConfig) *usecase.AuthUsecase {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	return usecase.NewAuthUsecase(store, store, newCaptchaStore(), newLockService(), adm)
+	return testsupport.AuthUsecase(store, store, newCaptchaStore(), newLockService(), adm)
 }
 
 func TestRegisterUsesTenantPasswordPolicy(t *testing.T) {

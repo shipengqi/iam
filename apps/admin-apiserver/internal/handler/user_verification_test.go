@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type verificationAuthorizer struct {
@@ -35,15 +36,16 @@ func (r *verificationRequester) Send(_ context.Context, tenant, user, actor stri
 func TestVerificationRoutesAuthorizeTargetAndAuditActor(t *testing.T) {
 	repo := repository.NewMemoryUserRepository()
 	orgs := repository.NewMemoryOrgRepository()
-	svc := newUserSvcForTest(repo, orgs)
+	requester := &verificationRequester{}
+	svc := newUserSvcForTest(repo, orgs, func(deps *service.UserServiceDeps) { deps.Verification = requester })
 	user, err := svc.Create(domain.WithTenant(context.Background(), "t_1"), service.UserCreateInput{Email: "alice@example.com", Password: "Str0ng!Password"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	requester := &verificationRequester{}
-	svc.SetEmailVerificationRequester(requester)
 	authorizer := &verificationAuthorizer{}
-	router := handler.NewRouter(service.NewTenantService(newMemTenantRepo()), service.NewOrgService(orgs), svc, handler.WithAuth(authorizer))
+	deps := fullRouterDeps(nil, service.NewOrgService(orgs), svc, orgs, repo)
+	deps.Auth = authorizer
+	router := handler.NewRouter(deps)
 	body, _ := json.Marshal(map[string]string{"email": user.Email})
 	for _, action := range []string{"resend", "confirm"} {
 		path := "/api/v1/users/" + user.ID + "/email-verification/" + action
@@ -82,6 +84,44 @@ func TestVerificationRoutesAuthorizeTargetAndAuditActor(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Data.EmailVerifiedAt == nil {
 		t.Fatalf("management verification state missing: %s", w.Body.String())
+	}
+}
+
+func TestVerificationResponseUsesTheMemberReadProjection(t *testing.T) {
+	repo := repository.NewMemoryUserRepository()
+	orgs := repository.NewMemoryOrgRepository()
+	until := time.Now().Add(time.Hour).UTC()
+	reader := &suppliedLockouts{until: &until}
+	svc := newUserSvcForTest(repo, orgs, func(deps *service.UserServiceDeps) { deps.LockoutReader = reader })
+	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs), svc, orgs, repo))
+	user, err := svc.Create(domain.WithTenant(context.Background(), "t_1"), service.UserCreateInput{
+		Email: "alice@example.com", Password: "Str0ng!Pass",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	get := doJSON(t, router, "GET", "/api/v1/users/"+user.ID, "", "t_1")
+	confirm := doJSON(t, router, "POST", "/api/v1/users/"+user.ID+"/email-verification/confirm",
+		`{"email":"alice@example.com"}`, "t_1")
+	if get.Code != http.StatusOK || confirm.Code != http.StatusOK {
+		t.Fatalf("get=%d confirm=%d: %s %s", get.Code, confirm.Code, get.Body.String(), confirm.Body.String())
+	}
+	var getEnv, confirmEnv struct {
+		Data map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(get.Body.Bytes(), &getEnv)
+	_ = json.Unmarshal(confirm.Body.Bytes(), &confirmEnv)
+	if getEnv.Data["locked_until"] == nil || confirmEnv.Data["locked_until"] == nil {
+		t.Fatalf("locked_until missing from one projection: get=%v confirm=%v", getEnv.Data, confirmEnv.Data)
+	}
+	for key := range getEnv.Data {
+		if _, ok := confirmEnv.Data[key]; !ok {
+			t.Fatalf("confirm response dropped %q from the member projection", key)
+		}
+	}
+	if _, ok := getEnv.Data["username"]; !ok {
+		t.Fatalf("getUser did not use the member projection: %v", getEnv.Data)
 	}
 }
 

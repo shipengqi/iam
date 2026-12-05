@@ -3,6 +3,7 @@ package handler_test
 import (
 	"encoding/json"
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -12,7 +13,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -33,7 +33,7 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
 	caps := captcha.NewMemoryStore()
-	uc := usecase.NewAuthUsecase(users, users, caps, lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
+	uc := testsupport.AuthUsecase(users, users, caps, lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
@@ -42,7 +42,7 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	mailer := &mail.NoopMailer{}
 	recovery := accountrecovery.NewService(users, users, accountrecovery.NewMemoryStore(), ratelimit.NewNoop(), captcha.NewGate(caps), mailer, adm, platformcred.New(platformcred.NewMemorySink(), nil, time.Hour), "http://localhost:5173")
 	recovery.SetMinWait(0)
-	main := handler.NewRouter(uc, ratelimit.NewNoop())
+	main := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	main.SetRecovery(recovery)
 	oidc := handler.NewOIDCRouterWithDeps(handler.OIDCRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: uc,

@@ -154,8 +154,10 @@ func newFederationConfigRouter(t *testing.T) (http.Handler, *fakeIDPRepo, *fakeS
 	ctx := domain.WithTenant(context.Background(), "t_test")
 	_ = userRepo.Create(ctx, &domain.User{ID: "u_scim", TenantID: "t_test", Username: "scim-subject", Phone: "13800000002", Status: "active"})
 	userSvc := newUserSvcForTest(userRepo, repository.NewMemoryOrgRepository())
-	router := handler.NewRouter(nil, nil, userSvc,
-		handler.WithFederationConfig(service.NewIdPService(idps), service.NewSCIMTokenService(tokens, userSvc)))
+	deps := fullRouterDeps(nil, nil, userSvc, nil, userRepo)
+	deps.IdPSvc = service.NewIdPService(idps)
+	deps.SCIMTokenSvc = service.NewSCIMTokenService(tokens, userSvc)
+	router := handler.NewRouter(deps)
 	return router, idps, tokens
 }
 

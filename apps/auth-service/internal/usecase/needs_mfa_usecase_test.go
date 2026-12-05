@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -97,12 +98,16 @@ func needsMFAUsecase(user *domain.User, cfg domain.TenantConfig, store mfachalle
 	users.add(user)
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(users, users, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
-	if store != nil {
-		uc.SetChallengeStore(store)
+	challenges := store
+	if challenges == nil {
+		challenges = mfachallenge.NewMemoryStore()
 	}
-	return uc
+	return usecase.New(usecase.Deps{
+		Reader: users, Writer: users, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Lockout: lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		Admission: adm, Challenges: challenges,
+		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
+	})
 }
 
 // assertNeedsMFA 断言「精确 NEEDS_MFA 错误 + mfa_token + expires_in=300 + 无 LoginResult」。
@@ -210,13 +215,20 @@ func TestLoginWrongPasswordDoesNotIssueChallenge(t *testing.T) {
 	}
 }
 
-func TestLoginWithoutChallengeStoreKeepsOldBehavior(t *testing.T) {
-	user := makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active")
-	user.MFARequired = true
-	uc := needsMFAUsecase(user, domain.DefaultTenantConfig(), nil)
-
-	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
-	if err != nil || result == nil {
-		t.Fatalf("legacy behavior broken: result=%+v err=%v", result, err)
-	}
+func TestLoginRequiresChallengeStoreAtConstruction(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing challenge store must be a composition error")
+		}
+	}()
+	users := newMemUserStore()
+	users.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
+	_ = usecase.New(usecase.Deps{
+		Reader: users, Writer: users, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Lockout: lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		Admission: adm, Challenges: nil, Factors: testsupport.PasswordTOTPFactors{},
+		OrgPolicies: testsupport.BaselineOrgPolicy{},
+	})
 }

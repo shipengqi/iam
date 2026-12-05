@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -62,12 +63,14 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
 	challenges := mfachallenge.NewMemoryStore()
 	factors := authn.NewMemoryFactorReader()
 	factors.Set("t_1", "u1", authn.Factors{Password: true})
-	uc.SetChallengeStore(challenges)
-	uc.SetFactorReader(factors)
+	uc := usecase.New(usecase.Deps{
+		Reader: users, Writer: users, Captchas: captcha.NewGate(caps), Lockout: lock,
+		Admission: adm, Challenges: challenges, Factors: factors,
+		OrgPolicies: testsupport.BaselineOrgPolicy{},
+	})
 
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
@@ -78,7 +81,7 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	authRouter := handler.NewRouter(uc, ratelimit.NewNoop())
+	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	authRouter.SetMFA(manager, handler.NewMFASubject(sessions))
 	authRouter.SetMFAChallengeLogin(challenges, issuer)
 	authRouter.SetIssuer(c2Issuer)
@@ -523,10 +526,12 @@ func TestC39UnknownFactorStateIs503(t *testing.T) {
 	// 用同一条装配重建用例，只替换因子读取器为故障实现。
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(f.users, f.users, caps, lock, f.adm)
-	uc.SetChallengeStore(f.challenges)
-	uc.SetFactorReader(failingFactorReader{err: errors.New("db down")})
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := usecase.New(usecase.Deps{
+		Reader: f.users, Writer: f.users, Captchas: captcha.NewGate(caps), Lockout: lock,
+		Admission: f.adm, Challenges: f.challenges,
+		Factors: failingFactorReader{err: errors.New("db down")}, OrgPolicies: testsupport.BaselineOrgPolicy{},
+	})
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/login",
 		`{"identifier":"13800000001","password":"Str0ng!Pass"}`, "t_1")

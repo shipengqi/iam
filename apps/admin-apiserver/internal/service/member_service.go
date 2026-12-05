@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"gorm.io/gorm"
 )
 
 // MemberView is an explicit projection for organization member queries.
@@ -49,12 +50,15 @@ type MemberPage struct {
 // Both the route decision and every row read use the same scope derivation.
 type MemberService struct {
 	repo     repository.MemberRepository
-	resolver *datascope.Resolver
+	resolver ScopeResolver
 	// read 是成员读取的唯一投影实现；入口只负责分页、路由和写入事务。
 	read *memberRead
 }
 
-func NewMemberService(repo repository.MemberRepository, resolver *datascope.Resolver) *MemberService {
+func NewMemberService(repo repository.MemberRepository, resolver ScopeResolver) *MemberService {
+	if repo == nil || resolver == nil {
+		panic("service: incomplete MemberService dependencies")
+	}
 	return &MemberService{repo: repo, resolver: resolver, read: newMemberRead(repo, resolver)}
 }
 
@@ -134,6 +138,9 @@ func (s *MemberService) SetMembershipStatus(ctx context.Context, resource, actio
 func mapMemberError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
+		return response.NewAPIError(response.CodeNotFound, "member not found", nil)
 	}
 	return err
 }

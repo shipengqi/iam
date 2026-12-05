@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -28,20 +27,12 @@ func (s *analyticsRepoStub) Overview(ctx context.Context, days int) (*domain.Ana
 func TestAnalyticsOverviewEndpoint(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := &analyticsRepoStub{}
-	router := handler.NewRouter(nil, nil, nil,
-		func(r *handler.Router) {
-			r.Engine().Use(func(c *gin.Context) {
-				ctx := domain.WithTenant(domain.WithUser(context.Background(), "u1"), "t_analytics")
-				c.Request = c.Request.WithContext(ctx)
-				c.Set(adminauth.CtxUserID, "u1")
-				c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
-				c.Next()
-			})
-		},
-		handler.WithAnalytics(service.NewAnalyticsService(repo)),
-	)
+	deps := fullRouterDeps(nil, nil, nil, nil, nil)
+	deps.AnalyticsSvc = service.NewAnalyticsService(repo)
+	router := handler.NewRouter(deps)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/overview?days=30", nil)
+	req = req.WithContext(domain.WithTenant(domain.WithUser(req.Context(), "u1"), "t_analytics"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || repo.days != 30 {

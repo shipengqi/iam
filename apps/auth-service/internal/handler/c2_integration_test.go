@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
@@ -23,6 +24,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
@@ -84,11 +86,14 @@ func TestC2RealDependencies(t *testing.T) {
 
 	adm := tenantadmission.NewService(tenantadmission.NewGormTenantSource(database), os.Getenv("AUTH_REGION"), 0)
 	users := usecase.NewGormUserStore(database)
-	uc := usecase.NewAuthUsecase(users, users, captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 	challenges := mfachallenge.NewRedisStore(rdb)
-	uc.SetChallengeStore(challenges)
-	uc.SetFactorReader(authn.NewGormFactorReader(database)) // 真实 authenticators 表
+	uc := usecase.New(usecase.Deps{
+		Reader: users, Writer: users, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Lockout: lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()),
+		Admission: adm, Challenges: challenges,
+		Factors: authn.NewGormFactorReader(database), // 真实 authenticators 表
+		OrgPolicies: orgmfapolicy.NewGormReader(database),
+	})
 
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), state)
 	issuer, err := sessionissue.New(adm, sessions)
@@ -103,7 +108,7 @@ func TestC2RealDependencies(t *testing.T) {
 	}
 	manager := mfa.NewManager("C2 verification", mfaStore)
 
-	authRouter := handler.NewRouter(uc, ratelimit.NewNoop())
+	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	authRouter.SetMFA(manager, handler.NewMFASubject(sessions))
 	authRouter.SetMFAChallengeLogin(challenges, issuer)
 

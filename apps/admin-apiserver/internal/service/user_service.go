@@ -30,7 +30,9 @@ func mapNotFound(err error, message string) error {
 	return err
 }
 
-// UserService 处理用户生命周期业务逻辑。
+// UserService handles the shared User Account and Organization Membership
+// write intents. The module owns a UserAccount write module and the
+// authoritative assignment scope; neither is optional at construction.
 type UserService struct {
 	lockoutReader UserLockoutReader
 	verification  EmailVerificationRequester
@@ -38,8 +40,25 @@ type UserService struct {
 	orgRepo       repository.OrgRepository
 	policies      TenantConfigReader
 	account       *UserAccount
-	scopes        ScopeResolver               // D2: tenant-level assignment authority
-	members       repository.MemberRepository // D2: lifecycle-safe membership writes
+	scopes        ScopeResolver
+	members       repository.MemberRepository
+}
+
+// UserServiceDeps is the complete construction interface. A missing adapter
+// is a composition error; no method invents a default or degrades silently.
+type UserServiceDeps struct {
+	Repo            repository.UserRepository
+	OrgRepo         repository.OrgRepository
+	Policies        TenantConfigReader
+	LockoutReader   UserLockoutReader
+	Verification    EmailVerificationRequester
+	Revocation      platformcred.SubjectRevocation
+	Publisher       EventPublisher
+	Reporter        EventReporter
+	AssignmentScope ScopeResolver
+	Members         repository.MemberRepository
+	LockoutClearer  LockoutClearer
+	Transaction     TransactionRunner
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -68,38 +87,27 @@ func (SlogEventReporter) Degraded(_ context.Context, tenantID, userID, action st
 		"error", err, "tenant", tenantID, "user", userID, "action", action)
 }
 
-func NewUserService(repo repository.UserRepository, orgRepo repository.OrgRepository, policies TenantConfigReader) *UserService {
-	return &UserService{
-		repo: repo, orgRepo: orgRepo,
-		policies: policies,
-		account:  NewUserAccount(repo),
+func NewUserService(deps UserServiceDeps) *UserService {
+	if deps.Repo == nil || deps.OrgRepo == nil || deps.Policies == nil ||
+		deps.LockoutReader == nil || deps.Verification == nil ||
+		deps.AssignmentScope == nil || deps.Members == nil {
+		panic("service: incomplete UserService dependencies")
 	}
-}
-
-// 以下 Set* 保留原有注入接口；依赖实际落在 UserAccount 模块上，Handler 与装配代码不变。
-func (s *UserService) SetEventPublisher(p EventPublisher) { s.account.SetEventPublisher(p) }
-func (s *UserService) SetEventReporter(r EventReporter)   { s.account.SetEventReporter(r) }
-
-// SetRevocation 注入 C3 作废深模块：凭据变更动作在写库前调用，失败即 503。
-func (s *UserService) SetRevocation(r platformcred.SubjectRevocation) { s.account.SetRevocation(r) }
-
-// SetLockoutClearer 注入跨服务解锁；nil 会让 Unlock 返回 503，绝不假成功。
-func (s *UserService) SetLockoutClearer(c LockoutClearer) { s.account.SetLockoutClearer(c) }
-func (s *UserService) SetTransaction(r TransactionRunner) { s.account.SetTransaction(r) }
-
-// SetAssignmentScope 注入 D2 成员分配权威。生产必须装配；未注入时保留
-// 直接单元测试的旧行为，不把组织管理权限自动当作分配权限。
-func (s *UserService) SetAssignmentScope(scopes ScopeResolver, members repository.MemberRepository) {
-	s.scopes, s.members = scopes, members
+	return &UserService{
+		repo: deps.Repo, orgRepo: deps.OrgRepo, policies: deps.Policies,
+		lockoutReader: deps.LockoutReader, verification: deps.Verification,
+		scopes: deps.AssignmentScope, members: deps.Members,
+		account: NewUserAccount(UserAccountDeps{
+			Repo: deps.Repo, Revocation: deps.Revocation, Publisher: deps.Publisher,
+			Reporter: deps.Reporter, Clearer: deps.LockoutClearer, Transaction: deps.Transaction,
+		}),
+	}
 }
 
 // assignmentScope requires tenant-level assignment authority. Organization
 // management scope, even when it covers the target org, is not sufficient:
 // adding or replacing relationships changes the shared account's visibility.
 func (s *UserService) assignmentScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
-	if s.scopes == nil {
-		return datascope.Scope{TenantWide: true, Orgs: map[string]bool{}}, nil
-	}
 	scope, err := s.scopes.ResolveContext(ctx, resource, action)
 	if err != nil {
 		return datascope.Scope{}, response.NewAPIError(response.CodeStateUnavailable, "authoritative assignment state is unavailable", nil)
@@ -363,10 +371,6 @@ func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, erro
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.unlocked",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			// 预检必须在写库之前：否则 clearer 未装配时会留下「DB 已解锁、Redis 仍锁定」。
-			if s.account.clearer == nil {
-				return false, response.NewAPIError(response.CodeStateUnavailable, "unlock unavailable: lockout clearer not configured", nil)
-			}
 			u.FailedCount = 0
 			u.LockedUntil = nil
 			return false, nil
@@ -374,7 +378,7 @@ func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, erro
 		AfterWrite: func(ctx context.Context, u *domain.User) error {
 			// 真实计数在 auth-service 的 Redis 里；只清 DB 列是假解锁。
 			// 清失败返回 503 让管理员重试，绝不报告成功（幂等，重试安全）。
-			if err := s.account.clearer.Clear(ctx, u.TenantID, u.ID); err != nil {
+			if err := s.account.ClearLockout(ctx, u); err != nil {
 				slog.Warn("unlock: lockout clear failed", "error", err, "tenant", u.TenantID, "user", u.ID)
 				return response.NewAPIError(response.CodeStateUnavailable, "unlock failed: lockout not cleared", nil)
 			}
@@ -563,9 +567,6 @@ func (s *UserService) AddMembership(ctx context.Context, resource, action, userI
 	scope, err := s.assignmentScope(ctx, resource, action)
 	if err != nil {
 		return nil, err
-	}
-	if s.members == nil {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "membership store not configured", nil)
 	}
 	if _, err := s.repo.GetByID(ctx, userID); err != nil {
 		return nil, mapNotFound(err, "user not found")

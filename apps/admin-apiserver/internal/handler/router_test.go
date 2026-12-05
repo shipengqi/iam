@@ -13,8 +13,8 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -113,21 +113,43 @@ type fakeLockoutClearer struct{}
 
 func (fakeLockoutClearer) Clear(context.Context, string, string) error { return nil }
 
-func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
-	svc := service.NewUserService(repo, orgRepo, defaultTenantConfigs{})
-	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
-	svc.SetLockoutClearer(fakeLockoutClearer{})
-	svc.SetLockoutReader(emptyLockouts{})
-	return svc
+func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository, opts ...func(*service.UserServiceDeps)) *service.UserService {
+	members := testsupport.NewMemberStore(repo)
+	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{}, members)
+	deps.LockoutClearer = fakeLockoutClearer{}
+	deps.LockoutReader = emptyLockouts{}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	return service.NewUserService(deps)
+}
+
+// fullRouterDeps builds the same complete graph as production. Tests that
+// assert a specific module override the corresponding field before calling
+// handler.NewRouter.
+func fullRouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
+	userSvc *service.UserService, orgRepo repository.OrgRepository, userRepo repository.UserRepository) handler.RouterDeps {
+	if orgRepo == nil {
+		orgRepo = repository.NewMemoryOrgRepository()
+	}
+	if userRepo == nil {
+		userRepo = repository.NewMemoryUserRepository()
+	}
+	if tenantSvc == nil {
+		tenantSvc = service.NewTenantService(newMemTenantRepo())
+	}
+	if orgSvc == nil {
+		orgSvc = service.NewOrgService(orgRepo)
+	}
+	if userSvc == nil {
+		userSvc = newUserSvcForTest(userRepo, orgRepo)
+	}
+	return testsupport.RouterDeps(tenantSvc, orgSvc, userSvc, testsupport.NewMemberStore(userRepo))
 }
 
 func newTestRouter() *handler.Router {
 	orgRepo := repository.NewMemoryOrgRepository() // orgSvc 与 userSvc 必须共享，否则用户看不到组织
-	return handler.NewRouter(
-		service.NewTenantService(newMemTenantRepo()),
-		service.NewOrgService(orgRepo),
-		newUserSvcForTest(repository.NewMemoryUserRepository(), orgRepo),
-	)
+	return handler.NewRouter(fullRouterDeps(nil, nil, nil, orgRepo, repository.NewMemoryUserRepository()))
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body string, tenantID string) *httptest.ResponseRecorder {
@@ -164,11 +186,7 @@ func TestResetUserPasswordEndpoint(t *testing.T) {
 	if err := userRepo.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
-	r := handler.NewRouter(
-		service.NewTenantService(newMemTenantRepo()),
-		service.NewOrgService(orgRepo),
-		newUserSvcForTest(userRepo, orgRepo),
-	)
+	r := handler.NewRouter(fullRouterDeps(nil, nil, newUserSvcForTest(userRepo, orgRepo), orgRepo, userRepo))
 
 	// 自助改密路径缺 old_password 必须 400，不能被管理端重置路径顶替。
 	w := doJSON(t, r, "POST", "/api/v1/users/u-reset/password", `{"new_password":"NewPassw0rd!"}`, "t_reset")
@@ -465,8 +483,10 @@ func TestUserOrgsEndpoint(t *testing.T) {
 	}
 	var listEnv response.Envelope
 	_ = json.Unmarshal(w.Body.Bytes(), &listEnv)
-	if len(listEnv.Data.([]any)) != 1 {
-		t.Fatalf("org users = %d, want 1", len(listEnv.Data.([]any)))
+	page := listEnv.Data.(map[string]any)
+	items := page["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("org users = %d, want 1", len(items))
 	}
 
 	// set orgs (clear)

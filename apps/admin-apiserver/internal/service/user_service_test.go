@@ -9,6 +9,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -35,13 +36,34 @@ func (c *capturingLockoutClearer) Clear(_ context.Context, tenantID, userID stri
 	return c.err
 }
 
-func newUserService() (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
+type userServiceOption func(*service.UserServiceDeps)
+
+func withPublisher(p service.EventPublisher) userServiceOption {
+	return func(deps *service.UserServiceDeps) { deps.Publisher = p }
+}
+func withClearer(c service.LockoutClearer) userServiceOption {
+	return func(deps *service.UserServiceDeps) { deps.LockoutClearer = c }
+}
+func withRevocation(r platformcred.SubjectRevocation) userServiceOption {
+	return func(deps *service.UserServiceDeps) { deps.Revocation = r }
+}
+func withVerification(v service.EmailVerificationRequester) userServiceOption {
+	return func(deps *service.UserServiceDeps) { deps.Verification = v }
+}
+func withReporter(r service.EventReporter) userServiceOption {
+	return func(deps *service.UserServiceDeps) { deps.Reporter = r }
+}
+
+func newUserService(opts ...userServiceOption) (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	ur := repository.NewMemoryUserRepository()
 	or := repository.NewMemoryOrgRepository()
-	svc := service.NewUserService(ur, or, defaultTenantConfigs{})
-	svc.SetRevocation(platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour))
-	svc.SetLockoutClearer(&capturingLockoutClearer{})
-	return svc, ur, or
+	members := testsupport.NewMemberStore(ur)
+	deps := testsupport.UserServiceDeps(ur, or, defaultTenantConfigs{}, members)
+	deps.LockoutClearer = &capturingLockoutClearer{}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	return service.NewUserService(deps), ur, or
 }
 
 func userCtx() context.Context { return domain.WithTenant(context.Background(), "t_1") }
@@ -133,10 +155,9 @@ func TestUserCreateRejectsMissingOrg(t *testing.T) {
 }
 
 func TestUserSetStatusAndUnlock(t *testing.T) {
-	svc, _, _ := newUserService()
-	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	pub := &capturingPublisher{}
-	svc.SetEventPublisher(pub)
+	svc, _, _ := newUserService(withPublisher(pub))
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 
 	got, err := svc.SetStatus(userCtx(), u.ID, "suspended")
 	if err != nil || got.Status != "suspended" {
@@ -160,9 +181,8 @@ func TestUserSetStatusAndUnlock(t *testing.T) {
 }
 
 func TestUserUnlock(t *testing.T) {
-	svc, ur, _ := newUserService()
 	clearer := &capturingLockoutClearer{}
-	svc.SetLockoutClearer(clearer)
+	svc, ur, _ := newUserService(withClearer(clearer))
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	stored, _ := ur.GetByID(userCtx(), u.ID)
 	stored.FailedCount = 5
@@ -181,10 +201,9 @@ func TestUserUnlock(t *testing.T) {
 }
 
 func TestUserUnlockFailsClosedWhenLockoutClearFails(t *testing.T) {
-	svc, ur, _ := newUserService()
-	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	clearer := &capturingLockoutClearer{err: errors.New("redis down")}
-	svc.SetLockoutClearer(clearer)
+	svc, ur, _ := newUserService(withClearer(clearer))
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	stored, _ := ur.GetByID(userCtx(), u.ID)
 	stored.FailedCount = 5
 	_ = ur.Update(userCtx(), stored)
@@ -200,10 +219,9 @@ func TestUserUnlockFailsClosedWhenLockoutClearFails(t *testing.T) {
 }
 
 func TestUserChangePassword(t *testing.T) {
-	svc, _, _ := newUserService()
-	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	pub := &capturingPublisher{}
-	svc.SetEventPublisher(pub)
+	svc, _, _ := newUserService(withPublisher(pub))
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 
 	if err := svc.ChangePassword(userCtx(), u.ID, "wrong", "NewStr0ng!Pass"); err == nil {
 		t.Fatal("wrong old password should fail")
@@ -263,10 +281,9 @@ func TestUserBindEmailClearsVerifiedState(t *testing.T) {
 }
 
 func TestUserDelete(t *testing.T) {
-	svc, ur, _ := newUserService()
-	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 	pub := &capturingPublisher{}
-	svc.SetEventPublisher(pub)
+	svc, ur, _ := newUserService(withPublisher(pub))
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 
 	if err := svc.Delete(userCtx(), u.ID); err != nil {
 		t.Fatal(err)
@@ -280,15 +297,14 @@ func TestUserDelete(t *testing.T) {
 }
 
 func TestUserChangesRevokeTokens(t *testing.T) {
-	svc, _, _ := newUserService()
+	sink := platformcred.NewMemorySink()
+	svc, _, _ := newUserService(withRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)))
 	u, err := svc.Create(userCtx(), service.UserCreateInput{
 		Phone: "13800000009", Password: "Str0ng!Pass",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := platformcred.NewMemorySink()
-	svc.SetRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour))
 
 	if _, err := svc.SetStatus(userCtx(), u.ID, "suspended"); err != nil {
 		t.Fatal(err)
@@ -312,14 +328,13 @@ func TestUserChangesRevokeTokens(t *testing.T) {
 }
 
 func TestAdminCriticalRevokeFailureLeavesStateUntouched(t *testing.T) {
-	svc, ur, _ := newUserService()
+	sink := platformcred.NewMemorySink()
+	sink.SetFail(platformcred.StepRevokeUser, errors.New("grpc unavailable"))
+	svc, ur, _ := newUserService(withRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)))
 	u, err := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000008", Password: "Str0ng!Pass"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := platformcred.NewMemorySink()
-	sink.SetFail(platformcred.StepRevokeUser, errors.New("grpc unavailable"))
-	svc.SetRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour))
 
 	if _, err := svc.SetStatus(userCtx(), u.ID, "suspended"); err == nil {
 		t.Fatal("suspend must fail when revocation is unavailable")
@@ -357,6 +372,18 @@ func TestUserListPagination(t *testing.T) {
 	if _, err := svc.List(userCtx(), 0, 201); err == nil {
 		t.Fatal("limit > 200 should fail")
 	}
+}
+
+func TestUserServiceRequiresAssignmentScopeAtConstruction(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing assignment scope must be a composition error")
+		}
+	}()
+	repo := repository.NewMemoryUserRepository()
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps.AssignmentScope = nil
+	_ = service.NewUserService(deps)
 }
 
 type defaultTenantConfigs struct{}

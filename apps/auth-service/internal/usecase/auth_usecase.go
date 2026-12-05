@@ -54,18 +54,13 @@ func mustDummyHash() string {
 
 // AuthUsecase 编排登录与注册。
 type AuthUsecase struct {
-	reader    UserReader
-	writer    UserWriter
-	captchas  *captcha.Gate
-	lockout   *lockout.Service
-	admission tenantadmission.TenantAdmission
-	// challenges 可选注入；未注入时跳过 MFA 判定（兼容既有单测与旧装配）。
-	challenges mfachallenge.Store
-	// factors 读取用户实际拥有的因子；未注入时按旧语义假定存在 TOTP。
-	// 生产 main.go 必须注入，否则「只有 Passkey 的用户被要求 TOTP」无法消除。
-	factors authn.FactorReader
-	// orgPolicies 读取用户所属组织的 MFA 加强要求；未注入时按「无组织加强」处理。
-	// 生产装配必须注入，否则组织级 MFA 策略不生效。
+	reader      UserReader
+	writer      UserWriter
+	captchas    *captcha.Gate
+	lockout     *lockout.Service
+	admission   tenantadmission.TenantAdmission
+	challenges  mfachallenge.Store
+	factors     authn.FactorReader
 	orgPolicies orgmfapolicy.Reader
 }
 
@@ -87,7 +82,7 @@ type Deps struct {
 // are checked here, at construction, rather than discovered on a request.
 func New(deps Deps) *AuthUsecase {
 	if deps.Reader == nil || deps.Writer == nil || deps.Captchas == nil || deps.Lockout == nil ||
-		deps.Challenges == nil || deps.Factors == nil {
+		deps.Challenges == nil || deps.Factors == nil || deps.OrgPolicies == nil {
 		panic("usecase: incomplete dependencies")
 	}
 	return &AuthUsecase{
@@ -97,28 +92,6 @@ func New(deps Deps) *AuthUsecase {
 		orgPolicies: deps.OrgPolicies,
 	}
 }
-
-// NewAuthUsecase is the legacy five-argument constructor kept for unit tests
-// that intentionally exercise the pre-MFA path. Production composition uses New.
-func NewAuthUsecase(reader UserReader, writer UserWriter, captchas captcha.Store,
-	lock *lockout.Service, admission tenantadmission.TenantAdmission) *AuthUsecase {
-	return &AuthUsecase{
-		reader: reader, writer: writer, captchas: captcha.NewGate(captchas), lockout: lock,
-		admission: tenantadmission.MustAdmission(admission),
-	}
-}
-
-// SetChallengeStore 注入登录阶段待完成事务 store。
-// 生产 main.go 必须显式注入；未注入时保持旧行为（不签发挑战）。
-func (u *AuthUsecase) SetChallengeStore(s mfachallenge.Store) { u.challenges = s }
-
-// SetFactorReader 注入用户因子可用性读取器。
-// 生产 main.go 必须注入；未注入时按旧语义假定「密码 + TOTP 可用」，
-// 仅用于未接 MFA 的旧装配与单测，不能作为「不要求用户不拥有的因子」的依据。
-func (u *AuthUsecase) SetFactorReader(r authn.FactorReader) { u.factors = r }
-
-// SetOrgPolicyReader 注入组织级 MFA 策略读取器。生产装配必须显式注入。
-func (u *AuthUsecase) SetOrgPolicyReader(r orgmfapolicy.Reader) { u.orgPolicies = r }
 
 // admitFor 是本 module 唯一的租户准入 seam。返回的 *Admission 同时承载
 // 配置与「已准入」事实：验证码校验必须拿到它（而不是裸 mode），
@@ -226,13 +199,6 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 密码虽正确仍不得签发任何凭据。判据与账号恢复共用 users.email_verified_at。
 	needsVerify := cfg.Auth.RequireVerifiedEmail && user.Email != "" && user.EmailVerifiedAt == nil
 
-	// 未接待完成事务 store（旧装配/单测）：保持历史行为，不做 MFA 判定。
-	if u.challenges == nil {
-		_ = u.lockout.Clear(ctx, lockKey)
-		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
-			NeedsEmailVerification: needsVerify, Context: subject}, nil
-	}
-
 	decision, err := u.decide(ctx, subject, user.MFARequired, cfg)
 	if err != nil {
 		return nil, err
@@ -289,16 +255,11 @@ func (u *AuthUsecase) UserOrNil(ctx context.Context, id string) (*domain.User, e
 // decide 按当前策略判定本次认证是否完成。
 //
 // 因子可用性来自权威存储；读取失败一律上抛（503），不能猜用户有什么因子。
-// 未注入 reader 时按旧语义假定「密码 + TOTP」，只为兼容旧装配。
 func (u *AuthUsecase) decide(ctx context.Context, subject authn.Context, userMFARequired bool, cfg domain.TenantConfig) (authn.Decision, error) {
-	factors := authn.Factors{Password: true, TOTP: true}
-	if u.factors != nil {
-		read, err := u.factors.Factors(ctx, subject.TenantID, subject.UserID)
-		if err != nil {
-			return authn.Decision{}, response.NewAPIError(response.CodeStateUnavailable,
-				"authenticator state temporarily unavailable", nil)
-		}
-		factors = read
+	factors, err := u.factors.Factors(ctx, subject.TenantID, subject.UserID)
+	if err != nil {
+		return authn.Decision{}, response.NewAPIError(response.CodeStateUnavailable,
+			"authenticator state temporarily unavailable", nil)
 	}
 	org, err := u.orgRequirement(ctx, subject.TenantID, subject.UserID, cfg)
 	if err != nil {
@@ -321,19 +282,17 @@ func (u *AuthUsecase) orgRequirement(ctx context.Context, tenantID, userID strin
 	out := OrgRequirement{
 		AllowedFactors: append([]string(nil), cfg.Auth.AllowedMFAMethods...),
 	}
-	if u.orgPolicies != nil {
-		orgPolicy, err := u.orgPolicies.ForUser(ctx, tenantID, userID)
-		if err != nil {
-			if errors.Is(err, orgmfapolicy.ErrPolicyConflict) {
-				return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
-					"organization MFA factors conflict", nil)
-			}
+	orgPolicy, err := u.orgPolicies.ForUser(ctx, tenantID, userID)
+	if err != nil {
+		if errors.Is(err, orgmfapolicy.ErrPolicyConflict) {
 			return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
-				"organization MFA policy temporarily unavailable", nil)
+				"organization MFA factors conflict", nil)
 		}
-		out.RequireMFA = orgPolicy.RequireMFA
-		out.AllowedFactors = domain.IntersectAllowedFactors(out.AllowedFactors, orgPolicy.AllowedFactors)
+		return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
+			"organization MFA policy temporarily unavailable", nil)
 	}
+	out.RequireMFA = orgPolicy.RequireMFA
+	out.AllowedFactors = domain.IntersectAllowedFactors(out.AllowedFactors, orgPolicy.AllowedFactors)
 	if len(out.AllowedFactors) == 0 {
 		return OrgRequirement{}, response.NewAPIError(response.CodeStateUnavailable,
 			"no MFA factor is allowed by policy", nil)

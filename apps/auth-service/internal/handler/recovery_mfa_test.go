@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -70,8 +69,8 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	users.add(&domain.User{ID: "u1", Email: "alice@example.com", Username: "alice", PasswordHash: string(hash), Status: "active", EmailVerifiedAt: &now})
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	deps := &resetDeps{
 		users: users, cfg: &staticConfig{cfg: domain.DefaultTenantConfig()},
@@ -146,8 +145,8 @@ func TestVerifyMfaEndpoint(t *testing.T) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy())
 	users := newMemStore()
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")
 	if w.Code != http.StatusInternalServerError {

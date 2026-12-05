@@ -21,6 +21,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -49,6 +50,7 @@ func (t storeTransaction) Within(ctx context.Context, fn func(context.Context) e
 type Infra struct {
 	Store      *db.Store
 	AuthClient AuthClient
+	Queue      mq.Queue
 }
 
 // App is the runnable admin surface. The caller owns the HTTP server and
@@ -67,6 +69,9 @@ func Build(infra Infra) (*App, error) {
 	if infra.AuthClient == nil {
 		return nil, errors.New("adminapp: auth client is required")
 	}
+	if infra.Queue == nil {
+		return nil, errors.New("adminapp: queue is required")
+	}
 	store := infra.Store
 
 	userRepo := repository.NewGormUserRepository(store)
@@ -78,14 +83,19 @@ func Build(infra Infra) (*App, error) {
 
 	tenantRepo := repository.NewGormTenantRepository(store)
 	tenantSvc := service.NewTenantService(tenantRepo)
-	userSvc := service.NewUserService(userRepo, orgRepo, tenantSvc)
-	userSvc.SetAssignmentScope(scopeResolver, memberRepo)
-	userSvc.SetTransaction(storeTransaction{store: store})
-	userSvc.SetRevocation(credentialrevocation.New(
-		admincred.NewGRPCSink(infra.AuthClient), nil, credentialrevocation.DefaultRevocationTTL))
-	userSvc.SetLockoutClearer(adminlockout.NewGRPCClearer(infra.AuthClient))
-	userSvc.SetLockoutReader(adminlockout.NewGRPCReader(infra.AuthClient))
-	userSvc.SetEmailVerificationRequester(emailverification.New(infra.AuthClient))
+	userSvc := service.NewUserService(service.UserServiceDeps{
+		Repo: userRepo, OrgRepo: orgRepo, Policies: tenantSvc,
+		LockoutReader:   adminlockout.NewGRPCReader(infra.AuthClient),
+		Verification:    emailverification.New(infra.AuthClient),
+		Revocation: credentialrevocation.New(
+			admincred.NewGRPCSink(infra.AuthClient), nil, credentialrevocation.DefaultRevocationTTL),
+		Publisher:       service.NewUserEventPublisher(infra.Queue),
+		Reporter:        service.SlogEventReporter{},
+		AssignmentScope: scopeResolver,
+		Members:         memberRepo,
+		LockoutClearer:  adminlockout.NewGRPCClearer(infra.AuthClient),
+		Transaction:     storeTransaction{store: store},
+	})
 
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	abacSvc := service.NewABACService(abacRepo)
@@ -101,18 +111,14 @@ func Build(infra Infra) (*App, error) {
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
 	brandingSvc := service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
 
-	adminRouter := handler.NewRouter(
-		tenantSvc, orgSvc, userSvc,
-		handler.WithAuth(infra.AuthClient),
-		handler.WithABAC(abacSvc, internalauth.NewContextChecker()),
-		handler.WithRBACAdmin(rbacSvc),
-		handler.WithMembers(memberSvc),
-		handler.WithApps(appSvc),
-		handler.WithAnalytics(analyticsSvc),
-		handler.WithBranding(brandingSvc),
-		handler.WithFederationConfig(idpSvc, tokenSvc),
-		handler.WithIdentityMappings(fedbinding.NewBindingStore(store)),
-	)
+	adminRouter := handler.NewRouter(handler.RouterDeps{
+		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc, MemberSvc: memberSvc,
+		ABACSvc: abacSvc, ABACChecker: internalauth.NewContextChecker(),
+		RBACAdminSvc: rbacSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc,
+		BrandingSvc: brandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
+		IdentityMappings: fedbinding.NewBindingStore(store),
+		Auth: infra.AuthClient,
+	})
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store),

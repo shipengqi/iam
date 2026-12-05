@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -75,7 +76,7 @@ func TestC3RealDependencies(t *testing.T) {
 	state := credentialstate.New(database)
 	admission := tenantadmission.NewService(tenantadmission.NewGormTenantSource(database), os.Getenv("AUTH_REGION"), 0)
 	users := usecase.NewGormUserStore(database)
-	uc := usecase.NewAuthUsecase(users, users, captcha.NewMemoryStore(),
+	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), admission)
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), state)
 	issuer, err := sessionissue.New(admission, sessions)

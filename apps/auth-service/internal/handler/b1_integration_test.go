@@ -3,6 +3,7 @@ package handler_test
 import (
 	"encoding/json"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
@@ -47,13 +48,13 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	// 老装配只返回 {confirmed:true}，会话仍停在旧代际，随后 authorize 被静默拒绝。
 	adm := tenantadmission.NewStubAdmission()
 	users := usecase.NewGormUserStore(database)
-	uc := usecase.NewAuthUsecase(users, users, captcha.NewMemoryStore(),
+	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryStore(), lockout.DefaultPolicy()), adm)
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	router.SetMFA(mfa.NewManager("IAM", store), handler.NewMFASubject(sessions))
 	router.SetMFAChallengeLogin(mfachallenge.NewMemoryStore(), issuer)
 	result := doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/enroll", "{}", tid, session.ID)

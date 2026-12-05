@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 )
@@ -19,8 +20,9 @@ import (
 func TestSCIMPatchPhoneTriggersCredentialRevocation(t *testing.T) {
 	userRepo := repository.NewMemoryUserRepository()
 	sink := platformcred.NewMemorySink()
-	userSvc := service.NewUserService(userRepo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
-	userSvc.SetRevocation(platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour))
+	deps := testsupport.UserServiceDeps(userRepo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(userRepo))
+	deps.Revocation = platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)
+	userSvc := service.NewUserService(deps)
 
 	plain := "scim-revocation-token"
 	sum := sha256.Sum256([]byte(plain))

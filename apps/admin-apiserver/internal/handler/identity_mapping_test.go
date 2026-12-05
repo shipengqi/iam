@@ -51,14 +51,14 @@ func newMappingRouter(t *testing.T, writer *fakeMappingWriter, withAuth bool) (h
 		t.Fatal(err)
 	}
 	tokens := &fakeSCIMTokenRepo{tokens: map[string]*domain.SCIMToken{}}
-	options := []handler.RouterOption{
-		handler.WithFederationConfig(service.NewIdPService(idps), service.NewSCIMTokenService(tokens, nil)),
-		handler.WithIdentityMappings(writer),
-	}
+	deps := fullRouterDeps(nil, nil, nil, nil, nil)
+	deps.IdPSvc = service.NewIdPService(idps)
+	deps.SCIMTokenSvc = service.NewSCIMTokenService(tokens, nil)
+	deps.IdentityMappings = writer
 	if withAuth {
-		options = append([]handler.RouterOption{handler.WithAuth(fakeAuthorizeClient{})}, options...)
+		deps.Auth = fakeAuthorizeClient{}
 	}
-	return handler.NewRouter(nil, nil, nil, options...), idps
+	return handler.NewRouter(deps), idps
 }
 
 func TestIdentityMappingRequiresVerifiedActorAndStableSource(t *testing.T) {

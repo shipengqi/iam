@@ -5,12 +5,13 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
@@ -61,7 +62,7 @@ func (c *orderClearer) Clear(_ context.Context, _, _ string) error {
 	return nil
 }
 
-func newUserAccount(t *testing.T) (*service.UserAccount, *orderRepo, *[]string) {
+func newUserAccount(t *testing.T, clearer ...service.LockoutClearer) (*service.UserAccount, *orderRepo, *[]string) {
 	t.Helper()
 	calls := &[]string{}
 	repo := &orderRepo{MemoryUserRepository: repository.NewMemoryUserRepository(), calls: calls}
@@ -69,10 +70,30 @@ func newUserAccount(t *testing.T) (*service.UserAccount, *orderRepo, *[]string) 
 	if err := repo.Create(userCtx(), u); err != nil {
 		t.Fatal(err)
 	}
-	account := service.NewUserAccount(repo)
-	account.SetRevocation(&orderRevocation{calls: calls})
-	account.SetEventPublisher(&orderPublisher{calls: calls})
+	clear := service.LockoutClearer(testsupport.NoopClearer{})
+	if len(clearer) > 0 && clearer[0] != nil {
+		clear = clearer[0]
+	}
+	account := service.NewUserAccount(service.UserAccountDeps{
+		Repo: repo, Revocation: &orderRevocation{calls: calls},
+		Publisher: &orderPublisher{calls: calls}, Reporter: testsupport.NoopReporter{},
+		Clearer: clear, Transaction: testsupport.NoopTransaction{},
+	})
 	return account, repo, calls
+}
+
+func TestMissingEventPublisherFailsAtConstruction(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing event publisher must be a composition error")
+		}
+	}()
+	repo := repository.NewMemoryUserRepository()
+	_ = service.NewUserAccount(service.UserAccountDeps{
+		Repo: repo, Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
+		Reporter: testsupport.NoopReporter{}, Clearer: testsupport.NoopClearer{},
+		Transaction: testsupport.NoopTransaction{},
+	})
 }
 
 func TestUserAccountApplyOrdersRevokeWritePublish(t *testing.T) {
@@ -114,9 +135,11 @@ func TestUserAccountRevocationFailureLeavesAccountUntouched(t *testing.T) {
 	if err := repo.Create(userCtx(), u); err != nil {
 		t.Fatal(err)
 	}
-	account := service.NewUserAccount(repo)
-	account.SetRevocation(&orderRevocation{calls: calls, err: errors.New("revocation unavailable")})
-	account.SetEventPublisher(&orderPublisher{calls: calls})
+	account := service.NewUserAccount(service.UserAccountDeps{
+		Repo: repo, Revocation: &orderRevocation{calls: calls, err: errors.New("revocation unavailable")},
+		Publisher: &orderPublisher{calls: calls}, Reporter: testsupport.NoopReporter{},
+		Clearer: testsupport.NoopClearer{}, Transaction: testsupport.NoopTransaction{},
+	})
 
 	_, err := account.Apply(userCtx(), "u_1", service.AccountChange{
 		Action: "user.suspended",
@@ -174,31 +197,23 @@ func TestUserAccountRemoveOrdersRevokeWritePublish(t *testing.T) {
 	}
 }
 
-func TestUnlockPreflightHappensBeforeWrite(t *testing.T) {
-	svc, ur, _ := newUserService()
-	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000009", Password: "Str0ng!Pass"})
-	stored, _ := ur.GetByID(userCtx(), u.ID)
-	stored.FailedCount = 5
-	if err := ur.Update(userCtx(), stored); err != nil {
-		t.Fatal(err)
-	}
-
-	// No LockoutClearer is injected: the preflight must fail before the DB write.
-	svc.SetLockoutClearer(nil)
-	_, err := svc.Unlock(userCtx(), u.ID)
-	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeStateUnavailable {
-		t.Fatalf("expected UNAVAILABLE, got %v", err)
-	}
-	after, _ := ur.GetByID(userCtx(), u.ID)
-	if after.FailedCount != 5 {
-		t.Fatalf("DB was written despite missing clearer: failed_count = %d", after.FailedCount)
-	}
+func TestMissingLockoutClearerFailsAtConstruction(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing lockout clearer must be a composition error")
+		}
+	}()
+	repo := repository.NewMemoryUserRepository()
+	_ = service.NewUserAccount(service.UserAccountDeps{
+		Repo: repo, Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
+		Publisher: testsupport.NoopPublisher{}, Reporter: testsupport.NoopReporter{},
+		Transaction: testsupport.NoopTransaction{},
+	})
 }
 
 func TestUserAccountAfterWriteRunsAfterCommit(t *testing.T) {
 	account, _, calls := newUserAccount(t)
 	clearer := &orderClearer{calls: calls}
-	account.SetLockoutClearer(clearer)
 	_, err := account.Apply(userCtx(), "u_1", service.AccountChange{
 		Action: "user.unlocked",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {

@@ -29,15 +29,14 @@ func (s *suppliedLockouts) Read(_ context.Context, _ string, ids []string) (map[
 func TestManagementReadsExposeAuthoritativeLockoutsAndFailClosed(t *testing.T) {
 	repo := repository.NewMemoryUserRepository()
 	orgs := repository.NewMemoryOrgRepository()
-	svc := newUserSvcForTest(repo, orgs)
+	until := time.Now().Add(time.Hour).UTC()
+	reader := &suppliedLockouts{until: &until}
+	svc := newUserSvcForTest(repo, orgs, func(deps *service.UserServiceDeps) { deps.LockoutReader = reader })
 	user, err := svc.Create(domain.WithTenant(context.Background(), "t_1"), service.UserCreateInput{Email: "alice@example.com", Password: "Str0ng!Password"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	until := time.Now().Add(time.Hour).UTC()
-	reader := &suppliedLockouts{until: &until}
-	svc.SetLockoutReader(reader)
-	router := handler.NewRouter(service.NewTenantService(newMemTenantRepo()), service.NewOrgService(orgs), svc)
+	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs), svc, orgs, repo))
 	for _, path := range []string{"/api/v1/users", "/api/v1/users/" + user.ID} {
 		w := doJSON(t, router, "GET", path, "", "t_1")
 		if w.Code != http.StatusOK {
@@ -49,9 +48,14 @@ func TestManagementReadsExposeAuthoritativeLockoutsAndFailClosed(t *testing.T) {
 		}
 		var view map[string]any
 		if path == "/api/v1/users" {
-			var views []map[string]any
-			_ = json.Unmarshal(result.Data, &views)
-			view = views[0]
+			var page struct {
+				Items []map[string]any `json:"items"`
+			}
+			_ = json.Unmarshal(result.Data, &page)
+			if len(page.Items) == 0 {
+				t.Fatalf("empty views for %s: %s", path, w.Body.String())
+			}
+			view = page.Items[0]
 		} else {
 			_ = json.Unmarshal(result.Data, &view)
 		}

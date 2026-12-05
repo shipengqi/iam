@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -17,7 +18,7 @@ func noCaptchaUsecase(store *memUserStore, locks *lockout.Service) *usecase.Auth
 	cfg := domain.DefaultTenantConfig()
 	cfg.Login.CaptchaAfter = 0
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	return usecase.NewAuthUsecase(store, store, captcha.NewMemoryStore(), locks, adm)
+	return testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(), locks, adm)
 }
 
 // TestLoginFailuresMergeAcrossIdentifiers 守护归并：手机号失败累计到阈值后，

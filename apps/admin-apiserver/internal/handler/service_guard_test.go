@@ -1,7 +1,6 @@
 package handler_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -68,18 +67,17 @@ func TestABACCreateIsNormalizedByService(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := repository.NewMemoryABACPolicyStore()
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
-	router := handler.NewRouter(nil, nil, nil,
-		func(r *handler.Router) {
-			r.Engine().Use(func(c *gin.Context) {
-				ctx := domain.WithTenant(domain.WithUser(context.Background(), "u1"), "t_abac")
-				c.Request = c.Request.WithContext(ctx)
-				c.Set(adminauth.CtxUserID, "u1")
-				c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
-				c.Next()
-			})
-		},
-		handler.WithABAC(service.NewABACService(repo), engine),
-	)
+	deps := fullRouterDeps(nil, nil, nil, nil, nil)
+	deps.ABACSvc = service.NewABACService(repo)
+	deps.ABACChecker = engine
+	deps.Before = []gin.HandlerFunc{func(c *gin.Context) {
+		ctx := domain.WithTenant(domain.WithUser(c.Request.Context(), "u1"), "t_abac")
+		c.Request = c.Request.WithContext(ctx)
+		c.Set(adminauth.CtxUserID, "u1")
+		c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
+		c.Next()
+	}}
+	router := handler.NewRouter(deps)
 
 	w := abacRequest(router, http.MethodPost, "/api/v1/abac-policies",
 		`{"name":"  owner-get  ","effect":"ALLOW","resource":" /api/v1/orders/* ","action":" get ","priority":10}`)

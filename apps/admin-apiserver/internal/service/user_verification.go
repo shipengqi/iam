@@ -12,8 +12,6 @@ type EmailVerificationRequester interface {
 	Send(context.Context, string, string, string) error
 }
 
-func (s *UserService) SetEmailVerificationRequester(r EmailVerificationRequester) { s.verification = r }
-
 func (s *UserService) ResendEmailVerification(ctx context.Context, id string) error {
 	u, err := s.Get(ctx, id)
 	if err != nil {
@@ -26,7 +24,7 @@ func (s *UserService) ResendEmailVerification(ctx context.Context, id string) er
 		return response.NewAPIError(response.CodeConflict, "email is already verified", nil)
 	}
 	actorID, _ := domain.UserIDFromContext(ctx)
-	if s.verification == nil || actorID == "" {
+	if actorID == "" {
 		return response.NewAPIError(response.CodeStateUnavailable, "email verification unavailable", nil)
 	}
 	return s.verification.Send(ctx, u.TenantID, u.ID, actorID)

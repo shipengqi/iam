@@ -16,6 +16,7 @@ type Config struct {
 	DBDriver string
 	DBDSN    string
 	SeedFile string
+	MQDriver string
 
 	AuthGRPCTarget        string
 	AuthGRPCTLSCertFile   string
@@ -36,6 +37,7 @@ func LoadConfig() (Config, error) {
 	cfg.DBDriver = configenv.String("DB_DRIVER", configenv.DefaultDBDriver)
 	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
 	cfg.SeedFile = os.Getenv("IAM_SEED_FILE")
+	cfg.MQDriver = configenv.String("MQ_DRIVER", configenv.DefaultMQDriver)
 
 	cfg.AuthGRPCTarget = configenv.String("AUTH_GRPC_TARGET", configenv.DefaultGRPCTarget)
 	cfg.AuthGRPCTLSCertFile = os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE")

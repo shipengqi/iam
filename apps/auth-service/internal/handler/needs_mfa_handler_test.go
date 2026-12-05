@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -88,14 +89,16 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	cfg := domain.DefaultTenantConfig()
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
-	uc := usecase.NewAuthUsecase(users, users, caps, lock, adm)
 	challenges := mfachallenge.NewMemoryStore(opts...)
-	uc.SetChallengeStore(challenges)
 	// 因子可用性来自权威存储：生产同样注入 GormFactorReader。
 	// 未绑定因子的用户必须进入受限绑定，而不是被要求一个不存在的 TOTP（C03）。
 	factors := authn.NewMemoryFactorReader()
 	factors.Set("t_1", "u1", authn.Factors{Password: true})
-	uc.SetFactorReader(factors)
+	uc := usecase.New(usecase.Deps{
+		Reader: users, Writer: users, Captchas: captcha.NewGate(caps), Lockout: lock,
+		Admission: adm, Challenges: challenges, Factors: factors,
+		OrgPolicies: testsupport.BaselineOrgPolicy{},
+	})
 	sessions := sso.NewMemoryStore()
 	issuer, err := sessionissue.New(adm, sessions)
 	if err != nil {
@@ -103,7 +106,7 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	}
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
-	router := handler.NewRouter(uc, ratelimit.NewNoop())
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 	router.SetMFA(manager, handler.NewMFASubject(sessions))
 	router.SetMFAChallengeLogin(challenges, issuer)
 
