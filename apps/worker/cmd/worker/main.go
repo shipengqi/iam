@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
@@ -114,6 +115,27 @@ func main() {
 	go func() {
 		if err := relay.Run(ctx); err != nil {
 			logger.Error("outbox relay stopped", "error", err)
+		}
+	}()
+
+	// R-26：到期账号硬删是平台级定时任务，不占用 MQ 事件语义；Purger 通过
+	// 显式 system reason 查询 deletion_requests，并按租户逐条清理。
+	purger, err := gdpr.NewPurger(gdpr.NewGormStore(store), cfg.GDPRPurgeInterval, cfg.GDPRPurgeBatch)
+	if err != nil {
+		logger.Error("create GDPR purger failed", "error", err)
+		os.Exit(1)
+	}
+	go func() {
+		if err := purger.Run(ctx, func(count int, err error) {
+			if err != nil {
+				logger.Error("gdpr purge failed", "error", err)
+				return
+			}
+			if count > 0 {
+				logger.Info("gdpr purge completed", "users", count)
+			}
+		}); err != nil {
+			logger.Error("gdpr purger stopped", "error", err)
 		}
 	}()
 

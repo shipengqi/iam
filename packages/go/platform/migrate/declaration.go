@@ -154,6 +154,7 @@ func Declared() Declaration {
 			{Version: 29, Name: "000029_service_accounts"},
 			{Version: 30, Name: "000030_password_history"},
 			{Version: 31, Name: "000031_terms_versions"},
+			{Version: 32, Name: "000032_deletion_requests"},
 		},
 		Numbering: []NumberingAlias{
 			{

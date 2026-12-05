@@ -16,6 +16,7 @@
 | `MFA_ENCRYPTION_KEY`、`IDP_ENCRYPTION_KEY` | auth-service / platform secret | Chart Secret 必须提供；占位值不可用于生产 |
 | `PASSWORD_LEAK_MODE` / `HIBP_API_KEY` / `HIBP_BASE_URL` / `PASSWORD_LEAK_TIMEOUT_MS` | `packages/go/platform/passwordleak.FromEnv` | `offline`（默认）只用内置离线字典；`hibp` 必须有 API Key，只发 SHA-1 前 5 位，远端故障/超时返回 503，不静默降级为未泄露 |
 | `PASSWORD_HASH_ALGORITHM` / `PASSWORD_HASH_BCRYPT_COST` / `PASSWORD_HASH_ARGON2_*` | `packages/go/platform/passwordhash.FromEnv` | `bcrypt`（默认）为 SHA-256 预哈希 + bcrypt；`argon2id` 参数写进哈希串。两种格式互相可校验，旧哈希在下一次成功认证时按当前配置升级 |
+| `GDPR_PURGE_INTERVAL_MS` / `GDPR_PURGE_BATCH` | `apps/worker/cmd/worker.LoadConfig` | 到期删除请求的固定频率扫描间隔（毫秒，默认 3600000）与单批硬删上限（默认 100）；非法值启动失败，不静默降级 |
 
 `COOKIE_DOMAIN` 与 `CONSOLE_ORIGIN` 不再作为生效变量出现在样例/Chart。SSO Cookie 始终为 host-only（`Path=/`、`HttpOnly`、`SameSite=Lax`、无 `Domain`），跨域登录走 OIDC 重定向，不靠共享父域 Cookie。
 

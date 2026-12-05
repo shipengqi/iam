@@ -240,6 +240,8 @@ var EnvKeys = []EnvKey{
 	{Name: "RELAY_POLL_MS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "200"},
 	{Name: "RELAY_BATCH", Kind: KindInternal, Consumers: []string{"worker"}, Default: "32"},
 	{Name: "RELAY_MAX_ATTEMPTS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "5"},
+	{Name: "GDPR_PURGE_INTERVAL_MS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "3600000", Note: "fixed-rate hard-delete sweep for due deletion requests"},
+	{Name: "GDPR_PURGE_BATCH", Kind: KindInternal, Consumers: []string{"worker"}, Default: "100"},
 	{Name: "MQ_RETRY_DELAYS_MS", Kind: KindInternal, Consumers: []string{"worker", "admin"}, Default: ""},
 	{Name: "MQ_PUBLISH_CONFIRM_TIMEOUT", Kind: KindInternal, Consumers: []string{"worker", "admin"}, Default: ""},
 

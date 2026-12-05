@@ -458,3 +458,15 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 | 发布 | 平台启动 seed 增加 `terms_versions`，按 `(tenant_id, kind, version)` 幂等发布，内容哈希由服务端计算；历史版本不覆盖 | `admin/seed/seed.go` 与 seed 测试全绿 |
 
 **语义**：生效时间之前版本不进入强制集合；接受未知/过期版本返回 400；同意记录存储故障和条款读取故障都上抛 503，不降级为「已同意」。
+
+### R-26 GDPR 数据导出与遗忘权 ✅ 已完成
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| 规则深模块 | `platform/gdpr.Service` 拥有导出投影、脱敏、会话撤销、保留期与幂等请求；`GormStore` / `MemoryStore` 是同一 seam 的两个 adapter；`Purger` 只负责定时调用，不复制规则 | `gdpr/service_test.go:TestExportJSONRedactsAndOmitsCredentials`、`TestDeletionRetentionAndPurge`、`TestSessionRevocationFailureBlocksDeletion`、`TestPurgerRejectsInvalidConfigAndRunsOnce` |
+| 导出 | `GET /api/v1/me/data-export?format=json\|csv`（仅可信 SSO 会话）输出用户资料、组织/角色/组关系、联邦身份、认证器非秘密事实、WebAuthn 指纹、OAuth 同意、条款接受与脱敏审计；密码哈希、TOTP 密文、恢复码摘要、token 均不导出 | `handler/gdpr_handler_test.go:TestDataExportRequiresSessionAndRedactsSecrets`；IP 归零末段、UA 指纹化 |
+| 遗忘 | `POST /api/v1/me/deletion-request` 先撤销会话，再在同一 DB 事务登记 `deletion_requests` 并软删用户、递增 `credential_version`/`version`；默认 180 天保留期后由 worker `Purger` 硬删业务数据 | `handler/gdpr_handler_test.go:TestDeletionRequestRevokesSession`；`apps/worker/cmd/worker/main.go` 定时清理；`GDPR_PURGE_INTERVAL_MS` / `GDPR_PURGE_BATCH` 已在部署契约声明 |
+| 存储与清理 | 迁移 000032 双库新增 `deletion_requests`（PG partial unique / MySQL generated column 表达 pending 唯一性）；硬删按外键顺序清理 15 类用户数据表，审计链与删除请求事实保留 | `migrate` 版本 32 断言；PG/MySQL `iam_verify` 实跑迁移、确认表与索引，并以事务回滚方式试跑全部清理 SQL |
+| 留痕 | 导出与删除请求均写 `user.data_exported` / `user.deletion_requested` 审计事件；审计写入失败即请求失败 | `handler/gdpr_handler.go` 的 `recordSubjectAudit` 与既有 outbox 链 |
+
+**语义**：`format` 只接受 `json`/`csv`，空值按 `json`，其他值返回 400。会话撤销失败即拒绝删除请求；到期清理可并发执行，重复处理按 `ErrAlreadyPurged` 跳过。审计哈希链不改写，审计视图只展示脱敏后的 IP/UA 与 pseudonymous actor；`outbox_events` 与 `operation_records` 作为平台运行事实保留，不在本轮导出/硬删范围。

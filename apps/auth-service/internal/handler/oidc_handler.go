@@ -27,6 +27,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/terms"
@@ -69,6 +70,7 @@ type OIDCRouter struct {
 	consents       *consent.Service
 	consentBase    string
 	terms          *terms.Service
+	gdpr           *gdpr.Service
 	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
 	identity       *identity.Resolver
 	recovery       RecoveryService
@@ -104,6 +106,7 @@ type OIDCRouterDeps struct {
 	// 生产由 dpop.Verifier 实现；测试可注入确定性替身。nil 时不接受 DPoP 请求头。
 	DPoPVerify DPoPVerifier
 	Terms      *terms.Service
+	GDPR       *gdpr.Service // R-26：用户数据导出与删除请求唯一入口
 }
 
 // DPoPVerifier 是端点层对 DPoP 证明校验的最小依赖（纯校验，不写 token）。
@@ -117,7 +120,8 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		deps.Introspector == nil || deps.IntrospectAuth == nil || deps.Consents == nil ||
 		deps.Surface == nil || deps.Recovery == nil ||
 		deps.Auditor == nil || deps.States == nil || deps.SessionClients == nil ||
-		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil {
+		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil ||
+		deps.GDPR == nil {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
@@ -136,7 +140,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
 		consents: deps.Consents, consentBase: deps.ConsentBase, dpopVerify: deps.DPoPVerify,
-		terms: termsService,
+		terms: termsService, gdpr: deps.GDPR,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -253,6 +257,10 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/me/grants/revoke", Handler: r.revokeGrant},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/terms/accept",
 			Tenant: httpsurface.TenantHeader, Handler: r.termsAccept},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/me/data-export",
+			Tenant: httpsurface.TenantHeader, Handler: r.dataExport},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/me/deletion-request",
+			Tenant: httpsurface.TenantHeader, Handler: r.requestDeletion},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/login",
 			Tenant: httpsurface.TenantHeader, Middlewares: []gin.HandlerFunc{loginLimit}, Handler: r.ssoLogin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/logout", Handler: r.ssoLogout},

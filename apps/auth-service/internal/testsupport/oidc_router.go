@@ -11,9 +11,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
-	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
 
@@ -69,6 +70,7 @@ type OIDCRouterOptions struct {
 	IntrospectAuth handler.IntrospectAuthenticator
 	States         identity.StateReader
 	Recovery       handler.RecoveryService
+	GDPR           *gdpr.Service
 }
 
 // OIDCRouter builds the same complete module shape as production. Tests and
@@ -139,6 +141,10 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 	if surface == nil {
 		surface = httpsurface.New(httpsurface.Deps{Admission: adm})
 	}
+	gdprService := opts.GDPR
+	if gdprService == nil {
+		gdprService = gdpr.New(gdpr.NewMemoryStore(), sessions)
+	}
 	return handler.NewOIDCRouter(handler.OIDCRouterDeps{
 		Surface: surface, Flow: flow, Keys: keys, Clients: clients,
 		Auth: auth, Issuer: issuer, Admission: adm, Limiter: limiter,
@@ -146,8 +152,8 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		Revocation: revocation, SessionClients: sessionClients,
 		Backchannel: opts.Backchannel, Introspector: introspector,
 		IntrospectAuth: introspectAuth(opts.IntrospectAuth),
-		Consents: consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
-		States: states, Recovery: recovery,
+		Consents:       consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
+		States: states, Recovery: recovery, GDPR: gdprService,
 	})
 }
 

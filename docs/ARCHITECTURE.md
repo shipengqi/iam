@@ -598,7 +598,7 @@ iam/
 - **Wire**：`HTTPIntrospector` 调 `POST /api/v1/introspect`，请求体只有 token/resource/action/org_id/attrs，无 user_id；身份从响应解析。服务端 200 `allowed` 是正常决策，401 携带 `details.error_code`（如 TOKEN_EXPIRED）映射为 `Decision.ErrorCode`，503/传输失败返回 error。
 - **Fail-closed**：`Require` 把缺 Bearer/认证失败→401（带 `WWW-Authenticate`）、策略拒绝→403、决策不可得→503，且绝不调用 next。资源模板默认取 Go 1.22 `r.Pattern`（`GET /r/{id}` → `/r/:id`），不从 URL 猜；ABAC 环境属性由 `DefaultAttrs` 给 `request.path` / `env.remote_ip`。
 - **验证口径**：`go test ./packages/go/sdk/...` 全绿、`go vet` 干净；跨模块集成测试 `apps/auth-service/internal/handler/sdk_introspect_integration_test.go` 用真实 introspect handler + 真实决策器覆盖允许/403/503 三条路径。
-- **明确不做**：本地 JWKS 验签不在 SDK 范围（策略快照分叉、即时收回冲突）；设备页、密码历史、Argon2id、配额与审批流等候选仍按 TODO 逐项等需求输入。
+- **明确不做**：本地 JWKS 验签不在 SDK 范围（策略快照分叉、即时收回冲突）；设备页、配额与审批流等候选仍按 TODO 逐项等需求输入。密码历史与 Argon2id 已在 B6 落地，见 §16.3。
 
 ### 15.12 原「待核实」4 项关闭（2026-12-05）
 
@@ -704,7 +704,8 @@ iam/
 
 - **【推荐默认】** 审计日志防篡改（哈希链）、不可删除；敏感操作二次确认；登录/登出/权限变更/品牌发布全量记录。
 - **【已实施】** 用户协议与隐私政策版本化：`terms_versions` 保存内容、SHA-256 指纹与生效时间；`user_terms_acceptances` 记录版本/IP/UA/时间。注册须一次性同意全部生效版本，条款更新后未同意用户在登录时被拦截；同意事件进入审计。版本由平台启动 seed 发布（幂等、不覆盖历史），页面展示由 `GET /api/v1/terms/active` 提供。
-- **【远期】** 合规报表导出、GDPR 数据导出与遗忘权流程。
+- **【已实施】** GDPR 数据导出与遗忘权：`GET /api/v1/me/data-export`（JSON/CSV）与 `POST /api/v1/me/deletion-request` 只接受可信 SSO 会话；导出剔除密码哈希、TOTP 密文、恢复码摘要和 token，审计视图对 IP/UA 脱敏。删除请求先撤销会话，再在同一事务软删用户并递增凭据代际；默认 180 天后 worker 定时任务硬删业务数据，`deletion_requests` 与审计哈希链作为事实保留。详见 [设计评审 §6.6 R-26](reviews/2026-12-05/design-review.md)。
+- **【远期】** 合规报表导出。
 
 ### 16.8 联邦与协议（预留，M3 落地）
 

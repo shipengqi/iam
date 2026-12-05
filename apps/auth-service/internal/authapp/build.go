@@ -44,6 +44,7 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -128,6 +129,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	credentialGate := credentialgate.Memoized(
 		oidc.NewGateWithGrants(credentialStates, clients, revocations, cfg.ResourceAudience, grantChecker))
 	sessionStore := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialStates)
+	gdprService := gdpr.New(gdpr.NewGormStore(store), sessionStore)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	transactions := authtxn.New(one)
 	sessionIss, err := sessionissue.NewWithTransactions(admission, sessionStore, transactions)
@@ -277,7 +279,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
 		Consents:       consents, ConsentBase: cfg.PagesBaseURL,
 		States: stateReader, Recovery: resetSvc,
-		DPoPVerify: dpopVerifier, Terms: termsService,
+		DPoPVerify: dpopVerifier, Terms: termsService, GDPR: gdprService,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

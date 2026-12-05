@@ -40,6 +40,9 @@ type Config struct {
 	RelayPoll        time.Duration
 	RelayBatch       int
 	RelayMaxAttempts int
+
+	GDPRPurgeInterval time.Duration
+	GDPRPurgeBatch    int
 }
 
 // LoadConfig reads and validates the worker contract before any infrastructure
@@ -98,6 +101,14 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("worker config: %w", err)
 	}
 	cfg.RelayMaxAttempts, err = configenv.PositiveInt("RELAY_MAX_ATTEMPTS", 5)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.GDPRPurgeInterval, err = configenv.Duration("GDPR_PURGE_INTERVAL_MS", time.Hour, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.GDPRPurgeBatch, err = configenv.PositiveInt("GDPR_PURGE_BATCH", 100)
 	if err != nil {
 		return Config{}, fmt.Errorf("worker config: %w", err)
 	}
