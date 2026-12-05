@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
@@ -37,6 +38,8 @@ type UserReader interface {
 
 type UserWriter interface {
 	UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error
+	// UpdatePasswordWithHistory 在同一事务里写入新哈希并归档旧哈希。
+	UpdatePasswordWithHistory(ctx context.Context, tenantID, userID, previousHash, newHash string, historyCount int) error
 	UpdateEmailVerified(ctx context.Context, tenantID, userID, email string) error
 }
 
@@ -82,6 +85,7 @@ type Service struct {
 	renderer   mail.Renderer
 	brands     tenantbranding.Reader
 	leakChecker domain.PasswordLeakChecker
+	passwordHistory *passwordhistory.Service
 	pagesURL   string // 托管页面根地址，用于拼链接
 	resetPath  string
 	verifyPath string
@@ -106,8 +110,9 @@ type Deps struct {
 	Auditor     *notify.Auditor
 	Renderer    mail.Renderer
 	Brands      tenantbranding.Reader
-	LeakChecker domain.PasswordLeakChecker
-	MinWait     time.Duration
+	LeakChecker     domain.PasswordLeakChecker
+	PasswordHistory *passwordhistory.Service
+	MinWait         time.Duration
 }
 
 // NewService constructs the whole module in one call. Publisher selects the
@@ -133,6 +138,10 @@ func NewService(deps Deps) *Service {
 	if leakChecker == nil {
 		leakChecker = passwordleak.Offline()
 	}
+	passwordHistory := deps.PasswordHistory
+	if passwordHistory == nil {
+		passwordHistory = passwordhistory.New(passwordhistory.NewMemoryStore())
+	}
 	minWait := deps.MinWait
 	if minWait <= 0 {
 		minWait = 150 * time.Millisecond
@@ -143,6 +152,7 @@ func NewService(deps Deps) *Service {
 		admission: tenantadmission.MustAdmission(deps.Admission), revocation: deps.Revocation,
 		publisher: publisher, auditor: deps.Auditor,
 		renderer: deps.Renderer, brands: deps.Brands, leakChecker: leakChecker,
+		passwordHistory: passwordHistory,
 		pagesURL: strings.TrimRight(deps.PagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
 		verifyTTL: VerifyTTL, minWait: minWait,
 	}
@@ -336,7 +346,12 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	return s.consume(ctx, PurposePasswordReset, token, newPassword, func(user *domain.User, adm *tenantadmission.Admission) error {
 		tenantID, _ := domain.TenantIDFromContext(ctx)
-		if err := usecase.ValidatePasswordWithChecker(ctx, newPassword, adm.Config().Password, s.leakChecker); err != nil {
+		policy := adm.Config().Password
+		if err := usecase.ValidatePasswordWithChecker(ctx, newPassword, policy, s.leakChecker); err != nil {
+			return err
+		}
+		historyCount := policy.MaxHistory()
+		if err := s.passwordHistory.RejectReuse(ctx, tenantID, user.ID, user.PasswordHash, newPassword, historyCount); err != nil {
 			return err
 		}
 		hash, err := passwordhash.Default().Hash(newPassword)
@@ -350,7 +365,7 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 		}); err != nil {
 			return err
 		}
-		if err := s.writer.UpdatePasswordHash(ctx, tenantID, user.ID, string(hash)); err != nil {
+		if err := s.writer.UpdatePasswordWithHistory(ctx, tenantID, user.ID, user.PasswordHash, string(hash), historyCount); err != nil {
 			return err
 		}
 		s.record(ctx, tenantID, user.ID, "account.password_reset", "success", map[string]any{

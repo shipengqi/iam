@@ -7,6 +7,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"gorm.io/gorm"
 )
 
@@ -99,6 +100,36 @@ func (s *GormUserStore) UpdatePasswordHash(ctx context.Context, tenantID, userID
 		return ErrUserNotFound
 	}
 	return nil
+}
+
+// UpdatePasswordWithHistory 在一次租户事务里写入新哈希并归档旧哈希。
+// 任一步失败都回滚，避免出现「密码已改但历史丢失」的不一致状态。
+func (s *GormUserStore) UpdatePasswordWithHistory(ctx context.Context, tenantID, userID, previousHash, newHash string, historyCount int) error {
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	history := passwordhistory.NewGormStore(s.store)
+	return s.store.Within(bound, nil, func(txctx context.Context) error {
+		scoped, err := db.QueryTenant(txctx, s.store)
+		if err != nil {
+			return err
+		}
+		result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
+			Updates(map[string]any{
+				"password_hash":      newHash,
+				"version":            gorm.Expr("version + 1"),
+				"credential_version": gorm.Expr("credential_version + 1"),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrUserNotFound
+		}
+		return history.Append(txctx, tenantID, userID, previousHash,
+			passwordhistory.AlgorithmOf(previousHash), historyCount)
+	})
 }
 
 // UpdateEmailVerified 把邮箱标记为已验证（邮箱验证流程使用）。

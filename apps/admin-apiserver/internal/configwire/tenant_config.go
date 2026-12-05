@@ -30,6 +30,7 @@ var tenantConfigFields = []Field{
 		{Name: "require_digit", Required: true, Validate: boolean},
 		{Name: "require_symbol", Required: true, Validate: boolean},
 		{Name: "check_leaked", Required: true, Validate: boolean},
+		{Name: "history_count", Validate: integer}, // 可选：缺省按默认 5，显式 0 关闭历史校验
 		{Name: "reset_token_ttl_minutes", Required: true, Validate: integer},
 	}},
 	{Name: "login", Required: true, Children: []Field{

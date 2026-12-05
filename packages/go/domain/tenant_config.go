@@ -36,9 +36,21 @@ type PasswordPolicy struct {
 	RequireSymbol bool `json:"require_symbol"`
 	CheckLeaked   bool `json:"check_leaked"`
 
+	// HistoryCount 是改密时禁止重用的历史密码数量。指针用于区分
+	// 「未指定」（nil → 默认 5）与显式 0（关闭历史校验）。
+	HistoryCount *int `json:"history_count,omitempty"`
+
 	// ResetTokenTTLMinutes 是密码重置令牌的有效期（分钟）。
 	// 0 表示「未指定」，按默认值 15 处理，便于旧 JSON 自动补齐。
 	ResetTokenTTLMinutes int `json:"reset_token_ttl_minutes"`
+}
+
+// MaxHistory 返回生效的历史密码数量。未配置时为默认 5，显式 0 表示关闭。
+func (p PasswordPolicy) MaxHistory() int {
+	if p.HistoryCount == nil {
+		return 5
+	}
+	return *p.HistoryCount
 }
 
 // LoginPolicy 租户可配置的登录保护策略。
@@ -74,6 +86,8 @@ type TenantConfig struct {
 	Login    LoginPolicy    `json:"login"`
 }
 
+func intPtr(v int) *int { return &v }
+
 // DefaultTenantConfig 返回安全基线默认值。
 func DefaultTenantConfig() TenantConfig {
 	return TenantConfig{
@@ -90,6 +104,7 @@ func DefaultTenantConfig() TenantConfig {
 			// 复杂度项保留为租户可选开关，默认关闭。
 			RequireUpper: false, RequireLower: false, RequireDigit: false,
 			RequireSymbol: false, CheckLeaked: true,
+			HistoryCount:          intPtr(5),
 			ResetTokenTTLMinutes: 15,
 		},
 		Login: LoginPolicy{
@@ -147,6 +162,9 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	}
 	if c.Password.MaxLength <= 0 {
 		c.Password.MaxLength = d.Password.MaxLength
+	}
+	if c.Password.HistoryCount == nil {
+		c.Password.HistoryCount = intPtr(d.Password.MaxHistory())
 	}
 	if c.Password.ResetTokenTTLMinutes <= 0 {
 		c.Password.ResetTokenTTLMinutes = d.Password.ResetTokenTTLMinutes
@@ -208,6 +226,9 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Password.MaxLength < c.Password.MinLength || c.Password.MaxLength > 256 {
 		return fmt.Errorf("password max_length invalid")
+	}
+	if c.Password.HistoryCount != nil && (*c.Password.HistoryCount < 0 || *c.Password.HistoryCount > 20) {
+		return fmt.Errorf("history_count must be 0-20")
 	}
 	if c.Password.ResetTokenTTLMinutes < 5 || c.Password.ResetTokenTTLMinutes > 1440 {
 		return fmt.Errorf("reset_token_ttl_minutes must be 5-1440")

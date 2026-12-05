@@ -48,6 +48,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
@@ -187,6 +188,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Admission: admission, Revocation: credRevocation, PagesURL: cfg.PagesBaseURL,
 		Publisher: outbox.NewWriter(store), Auditor: auditor,
 		Renderer: mail.NewTemplateRenderer(), Brands: brandReader, LeakChecker: cfg.LeakChecker,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),
 	})
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)

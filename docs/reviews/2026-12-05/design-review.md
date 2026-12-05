@@ -434,3 +434,16 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 | 参数可配 + 版本标识 | 新增 `$iam-argon2id$m=...,t=...,p=...,l=...$salt$hash` 自描述格式；bcrypt cost、Argon2 内存/迭代/并发全部经部署契约注入，非法参数构造期失败 | `TestArgon2idHashVerifyAndCurrent`、`TestArgon2idRejectsTamperedAndUnsafeHashes`；契约新增 5 个哈希参数变量 |
 
 **升级语义**：切换算法后新哈希使用新算法；旧哈希仍可校验但 `IsCurrent()=false`，下一次成功认证触发重哈希。两种配置互相能校验对方的哈希，避免切换期锁死用户。
+
+### R-24 密码历史 ✅ 已完成
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| 策略 | `domain.PasswordPolicy.HistoryCount *int`：nil→默认 5，显式 0→关闭；`MaxHistory()` 是唯一读取口；configwire 登记可选 `history_count` | `domain/tenant_config_test.go:TestPasswordHistoryCountDistinguishesUnsetAndDisabled` |
+| 规则 | `platform/passwordhistory.Service.RejectReuse` 同时比对当前哈希与最近 N 条历史哈希；`Record` 只归档旧哈希；`AlgorithmOf` 从前缀标注算法 | `passwordhistory/service_test.go:TestRejectsCurrentAndRecentPasswords`、`TestHistoryCountZeroIsExplicitlyDisabled` |
+| 写入原子性 | admin 的 Change/Reset/Replace 经 `AccountChange.WithinTx` 归档旧哈希；auth 找回经 `GormUserStore.UpdatePasswordWithHistory` 在单事务内写新哈希 + 归档旧哈希 | `admin/service`、`scim`、`auth/accountrecovery`、`auth/handler` 全量测试通过 |
+| 存储与清理 | 迁移 000030 双库新增 `password_history(id, tenant_id, user_id, hash, algorithm, created_at)`，`user_id` 外键 `ON DELETE CASCADE`；`GormStore` 经 `db.QueryPort` 注入租户条件并按 keep 裁剪 | `migrate/declaration.go` 版本 30 + `migrate_test.go` 断言 |
+
+**语义**：历史表只存哈希；`history_count=0` 是显式关闭，不是读取策略失败后的降级。生产归档与账号写入同事务，失败即回滚。
+
+**真库验证**：`migcontract run` 在 `iam_verify` 的 PostgreSQL 与 MySQL 上均从 000029 应用到 000030；两库均确认 `password_history` 六列与 `user_id` 外键 `ON DELETE CASCADE` 存在。

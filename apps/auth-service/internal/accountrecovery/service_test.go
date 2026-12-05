@@ -92,6 +92,10 @@ func (s *testUsers) UpdatePasswordHash(_ context.Context, _ string, userID, hash
 	return nil
 }
 
+func (s *testUsers) UpdatePasswordWithHistory(_ context.Context, _, userID, _, newHash string, _ int) error {
+	return s.UpdatePasswordHash(context.Background(), "", userID, newHash)
+}
+
 func (s *testUsers) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {
 	u, ok := s.byID[userID]
 	if !ok {

@@ -89,6 +89,10 @@ func (s *memStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, pas
 	return nil
 }
 
+func (s *memStore) UpdatePasswordWithHistory(ctx context.Context, tenantID, userID, _, newHash string, _ int) error {
+	return s.UpdatePasswordHash(ctx, tenantID, userID, newHash)
+}
+
 func (s *memStore) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {
 	u, ok := s.byID[userID]
 	if !ok {

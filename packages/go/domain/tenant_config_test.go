@@ -57,6 +57,19 @@ func TestParseTenantConfigPasswordStrength(t *testing.T) {
 	}
 }
 
+func TestPasswordHistoryCountDistinguishesUnsetAndDisabled(t *testing.T) {
+	if got := domain.DefaultTenantConfig().Password.MaxHistory(); got != 5 {
+		t.Fatalf("default history count = %d, want 5", got)
+	}
+	c, err := domain.ParseTenantConfig("", `{"history_count":0}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Password.HistoryCount == nil || *c.Password.HistoryCount != 0 || c.Password.MaxHistory() != 0 {
+		t.Fatalf("explicit zero must stay zero: %+v", c.Password)
+	}
+}
+
 func TestParseTenantConfigLoginPolicy(t *testing.T) {
 	c, err := domain.ParseTenantConfig("", "", `{"captcha_after":0,"max_failures":3,"lock_minutes":30}`)
 	if err != nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -99,6 +100,7 @@ func Build(infra Infra) (*App, error) {
 		LockoutClearer:  adminlockout.NewGRPCClearer(infra.AuthClient),
 		Transaction:     storeTransaction{store: store},
 		LeakChecker:     infra.LeakChecker,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),
 	})
 
 	abacRepo := repository.NewGormABACPolicyStore(store)

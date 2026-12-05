@@ -16,6 +16,7 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
@@ -44,6 +45,7 @@ type UserService struct {
 	scopes        ScopeResolver
 	members       repository.MemberRepository
 	leakChecker   domain.PasswordLeakChecker
+	passwordHistory *passwordhistory.Service
 }
 
 // UserServiceDeps is the complete construction interface. A missing adapter
@@ -62,6 +64,7 @@ type UserServiceDeps struct {
 	LockoutClearer  LockoutClearer
 	Transaction     TransactionRunner
 	LeakChecker     domain.PasswordLeakChecker
+	PasswordHistory *passwordhistory.Service
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -97,6 +100,13 @@ func defaultLeakChecker(checker domain.PasswordLeakChecker) domain.PasswordLeakC
 	return passwordleak.Offline()
 }
 
+func defaultPasswordHistory(service *passwordhistory.Service) *passwordhistory.Service {
+	if service != nil {
+		return service
+	}
+	return passwordhistory.New(passwordhistory.NewMemoryStore())
+}
+
 func NewUserService(deps UserServiceDeps) *UserService {
 	if deps.Repo == nil || deps.OrgRepo == nil || deps.Policies == nil ||
 		deps.LockoutReader == nil || deps.Verification == nil ||
@@ -109,6 +119,7 @@ func NewUserService(deps UserServiceDeps) *UserService {
 		scopes: deps.AssignmentScope, members: deps.Members,
 		// nil 是显式的「仅离线字典」测试/本地 seam；生产装配注入 HIBP checker。
 		leakChecker: defaultLeakChecker(deps.LeakChecker),
+		passwordHistory: defaultPasswordHistory(deps.PasswordHistory),
 		account: NewUserAccount(UserAccountDeps{
 			Repo: deps.Repo, Revocation: deps.Revocation, Publisher: deps.Publisher,
 			Reporter: deps.Reporter, Clearer: deps.LockoutClearer, Transaction: deps.Transaction,
@@ -224,7 +235,7 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		bindings = append(bindings, domain.UserOrg{OrgID: orgID, IsPrimary: i == 0})
 	}
 
-	if err := s.validatePassword(ctx, in.Password); err != nil {
+	if _, err := s.validatePassword(ctx, in.Password); err != nil {
 		return nil, err
 	}
 	hash, err := HashPassword(in.Password)
@@ -406,6 +417,8 @@ func (s *UserService) Delete(ctx context.Context, id string) error {
 
 // ChangePassword 修改密码：校验旧密码、强度策略，成功后发布事件（强制下线）。
 func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPassword string) error {
+	var previousHash, tenantID, userID string
+	var historyCount int
 	_, err := s.account.Apply(ctx, id, AccountChange{
 		Action: "user.password_changed",
 		Revoke: platformcred.ReasonPasswordChanged,
@@ -414,15 +427,24 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 			if !VerifyPassword(oldPassword, u.PasswordHash) {
 				return false, response.NewAPIError(response.CodeValidation, "old password is incorrect", nil)
 			}
-			if err := s.validatePassword(ctx, newPassword); err != nil {
+			count, err := s.validatePassword(ctx, newPassword)
+			if err != nil {
+				return false, err
+			}
+			if err := s.passwordHistory.RejectReuse(ctx, u.TenantID, u.ID, u.PasswordHash, newPassword, count); err != nil {
 				return false, err
 			}
 			hash, err := HashPassword(newPassword)
 			if err != nil {
 				return false, err
 			}
+			previousHash, historyCount = u.PasswordHash, count
+			tenantID, userID = u.TenantID, u.ID
 			u.PasswordHash = hash
 			return false, nil
+		},
+		WithinTx: func(txctx context.Context) error {
+			return s.passwordHistory.Record(txctx, tenantID, userID, previousHash, historyCount)
 		},
 	})
 	return err
@@ -430,20 +452,31 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 
 // ResetPassword 是管理通道（SCIM/管理员）改密，不校验旧密码。
 func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string) error {
+	var previousHash, tenantID, userID string
+	var historyCount int
 	_, err := s.account.Apply(ctx, id, AccountChange{
 		Action: "user.password_reset",
 		Revoke: platformcred.ReasonPasswordReset,
 		Event:  "password_reset",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if err := s.validatePassword(ctx, newPassword); err != nil {
+			count, err := s.validatePassword(ctx, newPassword)
+			if err != nil {
+				return false, err
+			}
+			if err := s.passwordHistory.RejectReuse(ctx, u.TenantID, u.ID, u.PasswordHash, newPassword, count); err != nil {
 				return false, err
 			}
 			hash, err := HashPassword(newPassword)
 			if err != nil {
 				return false, err
 			}
+			previousHash, historyCount = u.PasswordHash, count
+			tenantID, userID = u.TenantID, u.ID
 			u.PasswordHash = hash
 			return false, nil
+		},
+		WithinTx: func(txctx context.Context) error {
+			return s.passwordHistory.Record(txctx, tenantID, userID, previousHash, historyCount)
 		},
 	})
 	return err

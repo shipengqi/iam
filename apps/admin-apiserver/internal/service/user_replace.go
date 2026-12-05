@@ -41,11 +41,23 @@ type UserReplaceInput struct {
 // one load, one revocation decision, one version bump, one Audit Event.
 func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInput) (*domain.User, error) {
 	var passwordChanged, emailChanged, phoneChanged, statusSuspended bool
+	var previousHash, tenantID, userID string
+	var historyCount int
 
 	change := AccountChange{
-		Action:   "user.update",
-		Event:    "updated",
-		WithinTx: in.WithinTx,
+		Action: "user.update",
+		Event:  "updated",
+		WithinTx: func(txctx context.Context) error {
+			if in.WithinTx != nil {
+				if err := in.WithinTx(txctx); err != nil {
+					return err
+				}
+			}
+			if !passwordChanged {
+				return nil
+			}
+			return s.passwordHistory.Record(txctx, tenantID, userID, previousHash, historyCount)
+		},
 		Prepare: func(c context.Context, u *domain.User) (bool, error) {
 			changed := false
 			if in.Username != nil {
@@ -125,13 +137,19 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 				statusSuspended = status == domain.AccountSuspended
 			}
 			if in.Password != nil {
-				if err := s.validatePassword(c, *in.Password); err != nil {
+				count, err := s.validatePassword(c, *in.Password)
+				if err != nil {
+					return false, err
+				}
+				if err := s.passwordHistory.RejectReuse(c, u.TenantID, u.ID, u.PasswordHash, *in.Password, count); err != nil {
 					return false, err
 				}
 				hash, err := HashPassword(*in.Password)
 				if err != nil {
 					return false, err
 				}
+				previousHash, historyCount = u.PasswordHash, count
+				tenantID, userID = u.TenantID, u.ID
 				u.PasswordHash = hash
 				passwordChanged = true
 				changed = true
