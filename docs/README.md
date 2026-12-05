@@ -8,7 +8,7 @@
 |---|---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 设计真相源：服务边界、RBAC/ABAC 模型、存储分层、安全基线 | 判断“应该是什么样” |
 | [contracts/](contracts/README.md) | C1～G 已验收的服务端接口契约（OIDC、认证、撤销、联邦、数据范围、委派、管理端、登出、事件交付、部署接线） | 改协议、接入 RP/SDK、改管理端行为 |
-| [adr/](adr/0001-separate-account-and-organization-membership.md) | ADR-0001～0011 生效决策 | 改领域或安全规则前必读 |
+| [adr/](adr/0001-separate-account-and-organization-membership.md) | ADR-0001～0012 生效决策 | 改领域或安全规则前必读 |
 | [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md) | 远端 ECS 开发环境与常驻容器测试环境：连接、工具链、服务、部署、实测记录 | 连接、部署或恢复环境 |
 | [TODO.md](TODO.md) | 待实现事项清单：按优先级列出未做项、来源与验收口径 | 规划下一轮工作前 |
 

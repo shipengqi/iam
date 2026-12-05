@@ -146,3 +146,12 @@ group_role_bindings (
 3. 管理面：新增 `service.GroupGrantService`；有效授权查询复用 `groupgrant.Reader.LoadForGroup`，与授权快照共用同一展开逻辑，管理端不再另写权限推导。`admincontract` 新增 `GROUP_BINDING_ADD` / `GROUP_BINDING_REMOVE` 两个意图与 5 条路由（增/删/列表/有效授权/组选择器）；gin 按 route ID 分发，前端生成契约、写动作与 `http-write-port.ts` 的 routeID 执行器表同步更新，权限沿用 `console:admin` 的 `/api/v1/*` 通配。
 4. 验证：管理端全量测试通过（含新增仓储/服务/handler 测试）；前端 `tsc --noEmit` 与 122 项 node 测试通过；auth-service 新增来源隔离真库用例（撤销用户直绑不影响组来源、逐条撤销组绑定后拒绝，本地无 `B1_DB_DSN` 跳过）。
 5. 边界与待验收：真库用例 `TestGroupGrantWritesBumpPolicyVersionOnce` 验证新增/重复拒绝/撤销/组删除共 5 次版本递增与 policy outbox 计数，本地无 `TEST_PG_DSN` 跳过；B3d 需在 DB 环境补跑 B3a/B3b/B3c 三个真库用例，并确认 PostgreSQL/MySQL 双库唯一约束与 down 迁移。console-web 仍无组管理 UI，本批只交付服务端与契约。
+
+## 10. B3d 验收与文档（2026-12-05）
+
+**已完成；真库用例因本地无 DB 环境留待 CI 补跑。**
+
+1. ADR：新增 [ADR-0012](../../adr/0012-group-role-bindings.md)，记录「独立 `group_role_bindings` + 快照展开、只支持 tenant scope、org-scoped 另立 ADR、写入同事务、环与深度 fail-closed」的定案；`docs/README.md` 索引同步至 0012，`ARCHITECTURE.md` §6.2 组绑定段落链接该 ADR。
+2. 双库迁移静态复核：PG `000028_group_role_bindings.up.sql` 用 partial unique index `uq_group_role_binding_active (tenant_id, group_id, role_id) WHERE revoked_at IS NULL`，MySQL 用 generated `active_slot` + 唯一索引表达同一“当前有效唯一”语义；`down.sql` 均为 `DROP TABLE IF EXISTS`；`migrate` 声明 Version 28 已登记。`active_slot` 长度 114 = 3×36 + 2 个分隔符，覆盖固定长度 ID，撤销后置 NULL 释放槽位。
+3. 验收：本批无新增 Go/TS 代码，复用 B3a～B3c 的全模块 build/vet/测试证据；`git diff --check` 无错误。B3a/B3b/B3c 三个真库用例（SCIM 版本递增 + outbox、组来源即时撤销、组绑定版本递增 + outbox）本地无 `TEST_PG_DSN` / `B1_DB_DSN` 跳过，本机无 Docker 守护进程与 PG/MySQL 可执行文件，须在带 DB 的 CI 环境补跑。
+4. R-08 边界：本批不交付 console-web 组管理 UI；org-scoped 组绑定、机器主体（R-09 service account）均不在 B3 组授权范围。
