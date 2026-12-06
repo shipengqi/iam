@@ -131,8 +131,18 @@ type Permission struct {
 	Code        string    `json:"code" gorm:"size:64;uniqueIndex:idx_permissions_code,priority:2"`
 	Resource    string    `json:"resource" gorm:"size:255"`
 	Action      string    `json:"action" gorm:"size:64"`
+	Effect      string    `json:"effect" gorm:"size:16;default:allow"`
 	Description string    `json:"description" gorm:"size:512"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// RoleExclusion 声明两个互斥角色；RoleAID < RoleBID，存储顺序由服务层规范化。
+type RoleExclusion struct {
+	ID        string    `json:"id" gorm:"primaryKey;size:36"`
+	TenantID  string    `json:"tenant_id" gorm:"size:36;index"`
+	RoleAID   string    `json:"role_a_id" gorm:"size:36"`
+	RoleBID   string    `json:"role_b_id" gorm:"size:36"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // RolePermission 角色-权限关联，供 rbac.PolicyStore 加载策略。

@@ -8,10 +8,11 @@ import (
 )
 
 type memStore struct {
-	policies  map[string][]rbac.Policy
-	bindings  map[string][]rbac.RoleBinding
-	orgPaths  map[string]map[string]string // tenant -> orgID -> materialized path
-	hierarchy map[string][]rbac.RoleNode   // tenant -> current role nodes
+	policies   map[string][]rbac.Policy
+	bindings   map[string][]rbac.RoleBinding
+	orgPaths   map[string]map[string]string // tenant -> orgID -> materialized path
+	hierarchy  map[string][]rbac.RoleNode   // tenant -> current role nodes
+	exclusions map[string][]rbac.RoleExclusion
 }
 
 func (s *memStore) LoadPolicies(ctx context.Context, tenantID string) ([]rbac.Policy, error) {
@@ -25,6 +26,9 @@ func (s *memStore) LoadOrgPaths(ctx context.Context, tenantID string) (map[strin
 }
 func (s *memStore) LoadRoleHierarchy(ctx context.Context, tenantID string) (*rbac.RoleHierarchy, error) {
 	return rbac.NewRoleHierarchy(s.hierarchy[tenantID]), nil
+}
+func (s *memStore) LoadRoleExclusions(ctx context.Context, tenantID string) ([]rbac.RoleExclusion, error) {
+	return s.exclusions[tenantID], nil
 }
 
 func newStore() *memStore {

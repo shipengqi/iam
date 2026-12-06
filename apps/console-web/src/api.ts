@@ -516,6 +516,21 @@ export const api = {
     return request<null>(path("deleteBinding", { id }), { method: "DELETE" });
   },
 
+  createRoleExclusion(input: { roleAId: string; roleBId: string }) {
+    return request<Json>(path("createRoleExclusion"), {
+      method: "POST",
+      body: JSON.stringify({ role_a_id: input.roleAId, role_b_id: input.roleBId }),
+    });
+  },
+
+  listRoleExclusions() {
+    return request<{ items?: Json[] }>(path("listRoleExclusions"));
+  },
+
+  deleteRoleExclusion(id: string) {
+    return request<null>(path("deleteRoleExclusion", { id }), { method: "DELETE" });
+  },
+
   createGroupBinding(input: { groupId: string; roleId: string }) {
     return request<Json>(path("createGroupBinding"), {
       method: "POST",
@@ -527,10 +542,16 @@ export const api = {
     return request<null>(path("deleteGroupBinding", { id }), { method: "DELETE" });
   },
 
-  createPermission(input: { code: string; resource: string; action: string; description: string }) {
+  createPermission(input: { code: string; resource: string; action: string; effect?: "allow" | "deny"; description: string }) {
     return request<Json>(path("createPermission"), {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        code: input.code,
+        resource: input.resource,
+        action: input.action,
+        ...(input.effect ? { effect: input.effect } : {}),
+        description: input.description,
+      }),
     });
   },
 

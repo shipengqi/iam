@@ -21,13 +21,13 @@ const defaultModel = `
 r = sub, obj, act
 
 [policy_definition]
-p = sub, obj, act
+p = sub, obj, act, eft
 
 [role_definition]
 g = _, _
 
 [policy_effect]
-e = some(where (p_eft == allow))
+e = some(where (p_eft == allow)) && !some(where (p_eft == deny))
 
 [matchers]
 m = g(r.sub, p.sub) && keyMatch2(r.obj, p.obj) && (r.act == p.act || p.act == "*")
@@ -53,6 +53,14 @@ type Policy struct {
 	Code     string
 	Resource string // 支持 Casbin keyMatch2 通配符；console:admin -> *
 	Action   string // create/read/update/delete 或 *
+	Effect   string // allow（默认）或 deny；deny 优先
+}
+
+// RoleExclusion 是运行时职责分离规则，roleA/roleB 为角色 code 且已排序。
+type RoleExclusion struct {
+	TenantID string
+	RoleA    string
+	RoleB    string
 }
 
 // ResourceForPermissionCode 把权限码投影为策略 resource。
@@ -72,14 +80,35 @@ func ActionForPermissionCode(code, action string) string {
 	return strings.ToLower(strings.TrimSpace(action))
 }
 
+// NormalizeEffect 把空/未知 effect 收敛为 allow；显式 deny 才产生拒绝规则。
+// 读取历史数据用它保证旧行继续按 allow 解释；写路径必须走 ValidateEffect。
+func NormalizeEffect(effect string) string {
+	if strings.EqualFold(strings.TrimSpace(effect), "deny") {
+		return "deny"
+	}
+	return "allow"
+}
+
+// ValidateEffect 校验写路径声明的效果值。未知值不能静默落成 allow，
+// 否则管理员以为发布了 deny，实际得到的是放行规则。
+func ValidateEffect(effect string) (string, error) {
+	switch value := strings.ToLower(strings.TrimSpace(effect)); value {
+	case "", "allow", "deny":
+		return NormalizeEffect(value), nil
+	default:
+		return "", fmt.Errorf("rbac: invalid effect %q", effect)
+	}
+}
+
 // PolicyFromPermission 是权限行到策略的唯一投影。
-func PolicyFromPermission(tenantID, role, code, action string) Policy {
+func PolicyFromPermission(tenantID, role, code, action, effect string) Policy {
 	return Policy{
 		TenantID: tenantID,
 		Role:     role,
 		Code:     code,
 		Resource: ResourceForPermissionCode(code),
 		Action:   ActionForPermissionCode(code, action),
+		Effect:   NormalizeEffect(effect),
 	}
 }
 
@@ -99,6 +128,7 @@ type PolicyView struct {
 	OrgPaths      map[string]string
 	RoleHierarchy *RoleHierarchy
 	ABACPolicies  []ABACPolicy
+	Exclusions    []RoleExclusion
 }
 
 // AuthoritativePolicyStore is mandatory for persistent production stores.
@@ -120,6 +150,11 @@ type RoleHierarchyStore interface {
 	LoadRoleHierarchy(ctx context.Context, tenantID string) (*RoleHierarchy, error)
 }
 
+// RoleExclusionStore 提供已规范化的互斥角色对；未实现时没有运行时 SoD 规则。
+type RoleExclusionStore interface {
+	LoadRoleExclusions(ctx context.Context, tenantID string) ([]RoleExclusion, error)
+}
+
 // tenantSnapshot 一个租户的策略快照；按组织作用域分别构建 Casbin 实例。
 type tenantSnapshot struct {
 	policies      []Policy
@@ -127,6 +162,7 @@ type tenantSnapshot struct {
 	orgPaths      map[string]string
 	roleHierarchy *RoleHierarchy
 	abacPolicies  []ABACPolicy
+	exclusions    []RoleExclusion
 	loadedAt      time.Time
 	version       int64
 	validUntil    time.Time
@@ -170,9 +206,16 @@ func (e *Enforcer) CheckInOrg(ctx context.Context, tenantID, subject, orgID, res
 	if tenantID == "" || subject == "" || resource == "" || action == "" {
 		return false, fmt.Errorf("rbac: tenant/subject/resource/action required")
 	}
-	enforcer, err := e.getEnforcer(ctx, tenantID, orgID)
+	snap, err := e.getSnapshot(ctx, tenantID)
 	if err != nil {
 		return false, err
+	}
+	enforcer, err := e.enforcerForSnapshot(snap, tenantID, orgID)
+	if err != nil {
+		return false, err
+	}
+	if sodDenied(snap, tenantID, subject, orgID) {
+		return false, nil
 	}
 	// 租户内 subject 加前缀，防止跨租户混淆
 	return enforcer.Enforce(tenantID+":"+subject, resource, action)
@@ -211,8 +254,16 @@ func (e *Enforcer) loadView(ctx context.Context, tenantID string) (PolicyView, e
 			return PolicyView{}, err
 		}
 	}
+	var exclusions []RoleExclusion
+	if ss, ok := e.store.(RoleExclusionStore); ok {
+		exclusions, err = ss.LoadRoleExclusions(ctx, tenantID)
+		if err != nil {
+			return PolicyView{}, err
+		}
+	}
 
-	return PolicyView{Policies: policies, Bindings: bindings, OrgPaths: orgPaths, RoleHierarchy: hierarchy, ABACPolicies: abacPolicies}, nil
+	return PolicyView{Policies: policies, Bindings: bindings, OrgPaths: orgPaths, RoleHierarchy: hierarchy,
+		ABACPolicies: abacPolicies, Exclusions: exclusions}, nil
 }
 
 func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSnapshot, error) {
@@ -252,7 +303,9 @@ func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSna
 		if hierarchy == nil {
 			hierarchy = NewRoleHierarchy(nil)
 		}
-		snap = &tenantSnapshot{policies: view.Policies, bindings: view.Bindings, orgPaths: view.OrgPaths, roleHierarchy: hierarchy, abacPolicies: view.ABACPolicies, version: view.Version, loadedAt: time.Now(), enforcers: map[string]*casbin.Enforcer{}}
+		snap = &tenantSnapshot{policies: view.Policies, bindings: view.Bindings, orgPaths: view.OrgPaths,
+			roleHierarchy: hierarchy, abacPolicies: view.ABACPolicies, exclusions: view.Exclusions,
+			version: view.Version, loadedAt: time.Now(), enforcers: map[string]*casbin.Enforcer{}}
 		for _, binding := range view.Bindings {
 			if binding.ExpiresAt != nil && (snap.validUntil.IsZero() || binding.ExpiresAt.Before(snap.validUntil)) {
 				snap.validUntil = *binding.ExpiresAt
@@ -305,7 +358,7 @@ func (e *Enforcer) enforcerForSnapshot(snap *tenantSnapshot, tenantID, orgID str
 		if p.TenantID != tenantID && p.TenantID != "" {
 			continue
 		}
-		_, _ = en.AddPolicy(tenantID+":"+p.Role, p.Resource, p.Action)
+		_, _ = en.AddPolicy(tenantID+":"+p.Role, p.Resource, p.Action, NormalizeEffect(p.Effect))
 	}
 
 	// 角色继承：只走 RoleHierarchy 认可的兼容边。不兼容的边和环在这里

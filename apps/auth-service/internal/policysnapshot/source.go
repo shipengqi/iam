@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -90,7 +91,7 @@ func (s *GormSource) LoadPolicies(ctx context.Context, tenantID string) ([]iamrb
 		return nil, err
 	}
 	var perms []domain.Permission
-	if err := permScoped.Select("id, code, action").Where("id IN ?", permIDs).Find(&perms).Error; err != nil {
+	if err := permScoped.Select("id, code, action, effect").Where("id IN ?", permIDs).Find(&perms).Error; err != nil {
 		return nil, err
 	}
 	permMap := make(map[string]domain.Permission, len(perms))
@@ -104,7 +105,7 @@ func (s *GormSource) LoadPolicies(ctx context.Context, tenantID string) ([]iamrb
 		if !ok || !ok2 {
 			continue
 		}
-		out = append(out, iamrbac.PolicyFromPermission(tenantID, code, perm.Code, perm.Action))
+		out = append(out, iamrbac.PolicyFromPermission(tenantID, code, perm.Code, perm.Action, perm.Effect))
 	}
 	return out, nil
 }
@@ -266,6 +267,52 @@ func (s *GormSource) loadRoleCodes(ctx context.Context, roleIDs []string) (map[s
 	return codes, nil
 }
 
+// LoadRoleExclusions 把持久化的角色 ID 对投影成 rbac 使用的角色 code 对。
+// 角色缺失是可信数据损坏，返回错误让快照加载失败，而不是静默丢掉 SoD 规则。
+func (s *GormSource) LoadRoleExclusions(ctx context.Context, tenantID string) ([]iamrbac.RoleExclusion, error) {
+	if err := s.checkTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var rows []domain.RoleExclusion
+	if err := scoped.Where("tenant_id = ?", tenantID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return []iamrbac.RoleExclusion{}, nil
+	}
+	roleIDs := make([]string, 0, len(rows)*2)
+	seen := map[string]bool{}
+	for _, row := range rows {
+		for _, id := range []string{row.RoleAID, row.RoleBID} {
+			if !seen[id] {
+				seen[id] = true
+				roleIDs = append(roleIDs, id)
+			}
+		}
+	}
+	codes, err := s.loadRoleCodes(ctx, roleIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]iamrbac.RoleExclusion, 0, len(rows))
+	for _, row := range rows {
+		a, okA := codes[row.RoleAID]
+		b, okB := codes[row.RoleBID]
+		if !okA || !okB {
+			return nil, fmt.Errorf("policysnapshot: role exclusion %s references missing role", row.ID)
+		}
+		if a > b {
+			a, b = b, a
+		}
+		out = append(out, iamrbac.RoleExclusion{TenantID: tenantID, RoleA: a, RoleB: b})
+	}
+	return out, nil
+}
+
 func uniqueIDs(links []domain.RolePermission) ([]string, []string) {
 	roleIDs, permIDs := []string{}, []string{}
 	seenRole, seenPerm := map[string]bool{}, map[string]bool{}
@@ -327,6 +374,10 @@ func (s *GormSource) LoadSnapshot(ctx context.Context, tenantID string) (iamrbac
 			return err
 		}
 		view.ABACPolicies, err = s.LoadABACPolicies(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		view.Exclusions, err = s.LoadRoleExclusions(ctx, tenantID)
 		return err
 	})
 	if err != nil {
@@ -335,4 +386,7 @@ func (s *GormSource) LoadSnapshot(ctx context.Context, tenantID string) (iamrbac
 	return view, nil
 }
 
-var _ iamrbac.AuthoritativePolicyStore = (*GormSource)(nil)
+var (
+	_ iamrbac.AuthoritativePolicyStore = (*GormSource)(nil)
+	_ iamrbac.RoleExclusionStore       = (*GormSource)(nil)
+)

@@ -33,6 +33,8 @@ export interface AdminWriteActions {
   setRolePermissions: (id: string, current: string[], permissions: string[]) => Promise<WriteResult>;
   addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
   removeRoleBinding: (roleId: string, bindingId: string) => void;
+  addRoleExclusion: (roleAId: string, roleBId: string) => void;
+  removeRoleExclusion: (id: string) => void;
   addGroupBinding: (groupId: string, roleId: string) => void;
   removeGroupBinding: (id: string) => void;
   setRoleDataScope: (roleId: string, scope: string) => void;
@@ -174,6 +176,8 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     setRolePermissions: (id, current, permissions) => runAsync("ROLE_PERMISSIONS_SET", { id, current, permissions }),
     addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
     removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),
+    addRoleExclusion: (roleAId, roleBId) => run("ROLE_EXCLUSION_CREATE", { roleAId, roleBId }),
+    removeRoleExclusion: (id) => run("ROLE_EXCLUSION_DELETE", { id }),
     addGroupBinding: (groupId, roleId) => run("GROUP_BINDING_ADD", { groupId, roleId }),
     removeGroupBinding: (id) => run("GROUP_BINDING_REMOVE", { id }),
     setRoleDataScope: (roleId, scope) => run("ROLE_DATA_SCOPE", { roleId, scope }),

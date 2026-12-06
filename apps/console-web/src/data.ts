@@ -76,6 +76,8 @@ export interface Permission {
   code: string;
   resource: string;
   action: string;
+  /** 缺省 allow；显式 deny 覆盖 allow。 */
+  effect?: "allow" | "deny";
   description: string;
   roleCount: number;
 }

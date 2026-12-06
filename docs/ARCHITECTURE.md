@@ -647,6 +647,13 @@ iam/
 - **【已实施】** `policysnapshot` 从 `permissions.code` 构造策略，`console:admin` 在 `rbac` 内归一为 Casbin 通配；`permissions.resource` 列不再是策略真相源。keyMatch2 只服务策略内模式匹配，不再把 URL 模板当权限点。
 - **验证**：Go 全模块测试、build/vet 与部署契约检查通过。详见 [设计评审 §6.8](reviews/2026-12-05/design-review.md)。
 
+### 15.17 RBAC deny 优先与职责分离（2026-12-06）
+
+- **【已实施】** Casbin model 增加 `eft` 字段，policy effect 改为 `some(allow) && !some(deny)`；`permissions.effect` 是显式拒绝规则的唯一来源，写路径用 `rbac.ValidateEffect` 拒绝未知值，读取历史行用 `NormalizeEffect` 缺省为 allow。
+- **【已实施】** `platform/sod` 拥有互斥角色对规范化与冲突判定的唯一规则；`role_exclusions` 存角色 ID 对，策略快照投影为角色 code 对（租户 ID 与顺序均归一化）。
+- **【已实施】** 写侧绑定前检查直接持有角色冲突；运行时快照独立检查直接绑定与角色继承祖先，任一互斥对命中即拒绝该作用域的全部权限。历史脏数据或并发绕过写侧时由运行时兜底。
+- **验证**：Go 全模块测试、build/vet 与部署契约检查通过。详见 [设计评审 §6.9](reviews/2026-12-05/design-review.md)。
+
 ---
 
 ## 16. 常见 IAM 议题补充

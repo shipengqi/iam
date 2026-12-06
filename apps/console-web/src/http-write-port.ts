@@ -16,7 +16,8 @@ type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
   | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"
   | "createRole" | "grantPermission" | "revokePermission"
-  | "createBinding" | "deleteBinding" | "createGroupBinding" | "deleteGroupBinding" | "createPermission" | "deletePermission"
+  | "createBinding" | "deleteBinding" | "createRoleExclusion" | "deleteRoleExclusion"
+  | "createGroupBinding" | "deleteGroupBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
   | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
@@ -101,6 +102,11 @@ const ROUTE_EXECUTORS = {
     });
   },
   deleteBinding: (api, params) => api.deleteBinding(p(params, "ROLE_BINDING_REMOVE").bindingId),
+  createRoleExclusion: (api, params) => {
+    const { roleAId, roleBId } = p(params, "ROLE_EXCLUSION_CREATE");
+    return api.createRoleExclusion({ roleAId, roleBId });
+  },
+  deleteRoleExclusion: (api, params) => api.deleteRoleExclusion(p(params, "ROLE_EXCLUSION_DELETE").id),
   createGroupBinding: (api, params) => {
     const input = p(params, "GROUP_BINDING_ADD");
     return api.createGroupBinding({ groupId: input.groupId, roleId: input.roleId });

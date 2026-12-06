@@ -13,9 +13,11 @@ import (
 // stubRBACRepo 只实现 CreateBinding 的引用校验路径所需方法；其余方法 panic，
 // 确保测试不会意外走到未实现分支。
 type stubRBACRepo struct {
-	roles     map[string]*domain.Role
-	created   []*domain.RoleBinding
-	createErr error
+	roles      map[string]*domain.Role
+	created    []*domain.RoleBinding
+	bindings   []domain.RoleBinding
+	exclusions []domain.RoleExclusion
+	createErr  error
 }
 
 func newStubRBACRepo() *stubRBACRepo { return &stubRBACRepo{roles: map[string]*domain.Role{}} }
@@ -56,10 +58,39 @@ func (r *stubRBACRepo) DeletePermission(context.Context, string) error { panic("
 func (r *stubRBACRepo) GetBinding(context.Context, string) (*domain.RoleBinding, error) {
 	panic("unexpected")
 }
-func (r *stubRBACRepo) ListBindings(context.Context, string) ([]domain.RoleBinding, error) {
-	panic("unexpected")
+func (r *stubRBACRepo) ListBindings(_ context.Context, userID string) ([]domain.RoleBinding, error) {
+	out := make([]domain.RoleBinding, 0, len(r.bindings))
+	for _, b := range r.bindings {
+		if b.UserID == userID {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 func (r *stubRBACRepo) DeleteBinding(context.Context, string) error { panic("unexpected") }
+func (r *stubRBACRepo) CreateRoleExclusion(_ context.Context, e *domain.RoleExclusion) error {
+	copyRow := *e
+	r.exclusions = append(r.exclusions, copyRow)
+	return nil
+}
+func (r *stubRBACRepo) ListRoleExclusions(_ context.Context, tenantID string) ([]domain.RoleExclusion, error) {
+	out := make([]domain.RoleExclusion, 0, len(r.exclusions))
+	for _, row := range r.exclusions {
+		if row.TenantID == tenantID {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+func (r *stubRBACRepo) DeleteRoleExclusion(_ context.Context, id string) error {
+	for i, row := range r.exclusions {
+		if row.ID == id {
+			r.exclusions = append(r.exclusions[:i], r.exclusions[i+1:]...)
+			return nil
+		}
+	}
+	return repository.ErrNotFound
+}
 func (r *stubRBACRepo) GrantPermission(context.Context, string, string, string) error {
 	panic("unexpected")
 }
@@ -134,5 +165,39 @@ func TestCreateBindingAcceptsSameTenantRefs(t *testing.T) {
 	}
 	if len(rbac.created) != 1 {
 		t.Fatalf("expected exactly one binding, got %d", len(rbac.created))
+	}
+}
+
+func TestCreateBindingRejectsMutuallyExclusiveRole(t *testing.T) {
+	svc, rbac, _, _ := bindingFixture(t)
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor"}
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1"}}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r3", "r1"); err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+	_, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r3"})
+	if err == nil {
+		t.Fatal("binding a mutually exclusive role must be rejected")
+	}
+	if len(rbac.created) != 0 {
+		t.Fatalf("no binding should be created, got %d", len(rbac.created))
+	}
+}
+
+func TestCreateRoleExclusionNormalizesAndGuardsTenant(t *testing.T) {
+	svc, rbac, _, _ := bindingFixture(t)
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor"}
+	row, err := svc.CreateRoleExclusion(bindingCtx(), "r3", "r1")
+	if err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+	if row.RoleAID != "r1" || row.RoleBID != "r3" {
+		t.Fatalf("role pair must be normalized by ID, got %+v", row)
+	}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r1"); err == nil {
+		t.Fatal("self-exclusion must be rejected")
+	}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r2"); !errors.Is(err, repository.ErrTenantMismatch) {
+		t.Fatalf("cross-tenant exclusion must be rejected, got %v", err)
 	}
 }

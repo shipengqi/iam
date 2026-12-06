@@ -156,6 +156,7 @@ func Declared() Declaration {
 			{Version: 31, Name: "000031_terms_versions"},
 			{Version: 32, Name: "000032_deletion_requests"},
 			{Version: 33, Name: "000033_tenant_domain_unique"},
+			{Version: 34, Name: "000034_rbac_deny_and_sod"},
 		},
 		Numbering: []NumberingAlias{
 			{

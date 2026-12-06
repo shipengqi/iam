@@ -89,6 +89,9 @@ func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, or
 	if err != nil {
 		return false, err
 	}
+	if sodDenied(snap, tenantID, subject, orgID) {
+		return false, nil
+	}
 	rbacAllowed, err := en.Enforce(tenantID+":"+subject, resource, action)
 	if err != nil {
 		return false, err

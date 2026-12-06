@@ -35,6 +35,8 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     revokePermission: record("revokePermission"),
     createBinding: record("createBinding"),
     deleteBinding: record("deleteBinding"),
+    createRoleExclusion: record("createRoleExclusion"),
+    deleteRoleExclusion: record("deleteRoleExclusion"),
     createGroupBinding: record("createGroupBinding"),
     deleteGroupBinding: record("deleteGroupBinding"),
     createPermission: record("createPermission"),
@@ -104,6 +106,16 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
   assert.deepEqual(calls[6].args, [{ code: "users:read", resource: "users", action: "read", description: "读取用户" }]);
   assert.deepEqual(calls[7].args, ["p1"]);
   assert.deepEqual(calls[8].args, [{ key: "corp", name: "企业 IdP", type: "oidc", callback: "https://app.example.com/cb" }]);
+});
+
+test("互斥角色写意图调用对应 API 原语", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+  await port.perform(ws("ROLE_EXCLUSION_CREATE", { roleAId: "r1", roleBId: "r2" }));
+  await port.perform(ws("ROLE_EXCLUSION_DELETE", { id: "x1" }));
+  assert.deepEqual(calls.map((call) => call.method), ["createRoleExclusion", "deleteRoleExclusion"]);
+  assert.deepEqual(calls[0].args, [{ roleAId: "r1", roleBId: "r2" }]);
+  assert.deepEqual(calls[1].args, ["x1"]);
 });
 
 test("POLICY_SAVE 用完整配置调用租户自助配置端点", async () => {

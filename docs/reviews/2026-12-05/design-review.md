@@ -3,7 +3,7 @@
 > 评审日期：2026-12-05
 > 范围：`docs/ARCHITECTURE.md`（930 行）、11 份 ADR、`GLOSSARY.md`、`docs/TODO.md`，以及 `apps/auth-service`、`apps/admin-apiserver`、`packages/go/{rbac,domain,platform}`、`migrations/postgres` 的实际实现。
 > 结论口径：**以代码为准**。文档声称但代码未实现的，一律记为缺口，不因文档「已定稿」而视为已落地。
-> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 与补排的 R-15 均已完成**，逐项记录见 §6.1～§6.7。R-19 已完成、R-20 尚未实施；R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
+> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 与补排的 R-15、R-19、R-20 均已完成**，逐项记录见 §6.1～§6.9。R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
 > 证据复核：每条已回读源码确认行号；复核中修正了初评的两处判断，见 §5。
 
 ---
@@ -502,3 +502,17 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 | 种子 | `configs/seed.example.json` 的示例权限改为 `user:read`（resource/action 同步为语义值），`console:admin` 仍是租户内通配授权 | seed 测试通过；本地测试夹具改用语义资源 |
 
 **语义**：权限点与传输层解耦：同一 `permissions.code` 可被 HTTP 与 gRPC 共用，新增路由只需在 admincontract 声明。`permissions.resource` 列保留为兼容数据列但不再是策略真相源；未声明权限的路由 fail-closed。keyMatch2 仍用于策略内 `*` 与资源模式匹配，但不再把 URL 模板当主路径。
+
+## 6.9 R-20 deny 优先与职责分离（2026-12-06，已完成）
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| deny 优先 | `rbac` Casbin model 增加 `eft`，policy effect 为 `some(allow) && !some(deny)`；`permissions.effect` 进入策略投影，显式 deny 覆盖通配 allow | `rbac/policy_code_test.go:TestExplicitDenyOverridesAllow`、`TestValidateEffectRejectsUnknownValue`；未知写值拒绝，历史空值按 allow 读 |
+| SoD 规则 | `platform/sod` 拥有互斥角色对规范化、方向无关冲突判定与去重；`role_exclusions` 存角色 ID 对，策略快照投影为角色 code 对并在角色缺失时加载失败 | `sod/service_test.go`；`policysnapshot/source.go` 断言实现 `RoleExclusionStore` |
+| 双层阻断 | admin `CreateBinding` 在写侧检查直接持有角色冲突；`rbac` 快照在 `CheckInOrg` / `CheckWithAttributes` 独立检查直接绑定与继承祖先 | `admin/service/rbac_admin_service_test.go:TestCreateBindingRejectsMutuallyExclusiveRole`、`TestCreateRoleExclusionNormalizesAndGuardsTenant`；`rbac/policy_code_test.go:TestRoleExclusionDeniesDirectAndInheritedRoles` |
+| 管理端点 | `admincontract` 新增 3 条 role exclusion 路由和 2 个活写意图；admin handlers、console 写 actions / HTTP adapter / 生成 TS 同步接线 | `router_contract_test.go` 断言 gin 路由与契约一致；console 123 项单测与 typecheck 通过 |
+| 存储 | 迁移 000034 双库新增 `permissions.effect` 与 `role_exclusions`（租户/角色外键、互斥对唯一、禁止自互斥）；`migrate` 版本 34 已登记 | `migrate/declaration.go` 与 `migrate_test.go`；双库迁移 SQL 已落盘 |
+
+**语义**：deny 是显式策略声明，不是“没查到 allow”；未知 effect 不得静默落成 allow。互斥规则命中时拒绝当前组织作用域的全部权限，避免只屏蔽单个权限点后仍可通过其他权限绕过。写侧与运行时不共享判定缓存：历史脏数据或并发写入绕过写侧，仍由运行时快照 fail-closed。
+
+**真库验证**：执行时本机 Docker 容器未运行，000033/000034 均未做 PG/MySQL `iam_verify` 实跑；迁移已纳入 `migcontract` 声明与双库 SQL，需容器恢复后补跑并确认约束。

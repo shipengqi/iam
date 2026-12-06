@@ -194,6 +194,54 @@ func (r *Router) deleteBinding(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// --- Role exclusions (SoD) ---
+
+func (r *Router) createRoleExclusion(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	var in struct {
+		RoleAID string `json:"role_a_id"`
+		RoleBID string `json:"role_b_id"`
+	}
+	if err := decodeJSON(c.Request, &in); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	row, err := r.rbacAdminSvc.CreateRoleExclusion(ctx, in.RoleAID, in.RoleBID)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.Created(c.Writer, row)
+}
+
+func (r *Router) listRoleExclusions(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	rows, err := r.rbacAdminSvc.ListRoleExclusions(ctx)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"items": rows})
+}
+
+func (r *Router) deleteRoleExclusion(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	if err := r.rbacAdminSvc.DeleteRoleExclusion(ctx, c.Param("id")); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // --- Controlled delegation catalog (D2) ---
 
 func (r *Router) publishDelegation(c *gin.Context) {

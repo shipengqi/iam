@@ -37,6 +37,10 @@ type RBACRepository interface {
 	GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error
 	RevokePermission(ctx context.Context, tenantID, roleID, permissionID string) error
 	ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error)
+	// Role exclusions (SoD)
+	CreateRoleExclusion(ctx context.Context, e *domain.RoleExclusion) error
+	ListRoleExclusions(ctx context.Context, tenantID string) ([]domain.RoleExclusion, error)
+	DeleteRoleExclusion(ctx context.Context, id string) error
 }
 
 // GormRBACRepository 是 RBACRepository 的 GORM 实现。
@@ -366,4 +370,52 @@ func (r *GormRBACRepository) ListRolePermissions(ctx context.Context, roleID str
 		return nil, err
 	}
 	return out, nil
+}
+
+// --- Role exclusions (SoD) ---
+
+func (r *GormRBACRepository) CreateRoleExclusion(ctx context.Context, e *domain.RoleExclusion) error {
+	if _, err := tenantForDeclared(ctx, e.TenantID); err != nil {
+		return err
+	}
+	if e.ID == "" {
+		e.ID = uuid.NewString()
+	}
+	e.CreatedAt = time.Now().UTC()
+	return uow.New(r.store).Change(ctx, "rbac_admin_repository.CreateRoleExclusion", []string{e.ID}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		return s.Create(e).Error
+	})
+}
+
+func (r *GormRBACRepository) ListRoleExclusions(ctx context.Context, tenantID string) ([]domain.RoleExclusion, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.RoleExclusion
+	if err := s.Where("tenant_id = ?", tenantID).Order("role_a_id, role_b_id").Find(&out).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *GormRBACRepository) DeleteRoleExclusion(ctx context.Context, id string) error {
+	return uow.New(r.store).Change(ctx, "rbac_admin_repository.DeleteRoleExclusion", []string{id}, func(ctx context.Context) error {
+		s, err := r.scoped(ctx)
+		if err != nil {
+			return err
+		}
+		result := s.Where("id = ?", id).Delete(&domain.RoleExclusion{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }

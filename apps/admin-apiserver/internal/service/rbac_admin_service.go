@@ -8,6 +8,8 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/sod"
+	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
 
 // RBACAdminService 提供角色/权限/绑定写操作的校验与编排：
@@ -75,6 +77,7 @@ type PermissionInput struct {
 	Code        string `json:"code"`
 	Resource    string `json:"resource"`
 	Action      string `json:"action"`
+	Effect      string `json:"effect"`
 	Description string `json:"description"`
 }
 
@@ -186,8 +189,12 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 	if code == "" || resource == "" || action == "" {
 		return nil, errValidation("permission code, resource and action are required")
 	}
+	effect, err := iamrbac.ValidateEffect(in.Effect)
+	if err != nil {
+		return nil, errValidation(err.Error())
+	}
 	p := &domain.Permission{TenantID: tenantID, Code: code, Resource: resource,
-		Action: action, Description: in.Description}
+		Action: action, Effect: effect, Description: in.Description}
 	if err := s.repo.CreatePermission(ctx, p); err != nil {
 		return nil, err
 	}
@@ -199,6 +206,53 @@ func (s *RBACAdminService) DeletePermission(ctx context.Context, id string) erro
 		return err
 	}
 	return nil
+}
+
+// CreateRoleExclusion 发布互斥角色规则。角色 ID 必须属于当前租户，顺序由 sod 规范。
+func (s *RBACAdminService) CreateRoleExclusion(ctx context.Context, roleA, roleB string) (*domain.RoleExclusion, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rule, err := sod.Normalize(roleA, roleB)
+	if err != nil {
+		return nil, errValidation("role exclusions must contain two distinct roles")
+	}
+	for _, roleID := range []string{rule.RoleA, rule.RoleB} {
+		role, err := s.repo.GetRole(ctx, roleID)
+		if err != nil {
+			return nil, err
+		}
+		if role.TenantID != tenantID {
+			return nil, repository.ErrTenantMismatch
+		}
+	}
+	existing, err := s.repo.ListRoleExclusions(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range existing {
+		if row.RoleAID == rule.RoleA && row.RoleBID == rule.RoleB {
+			return nil, response.NewAPIError(response.CodeConflict, "role exclusion already exists", nil)
+		}
+	}
+	row := &domain.RoleExclusion{TenantID: tenantID, RoleAID: rule.RoleA, RoleBID: rule.RoleB}
+	if err := s.repo.CreateRoleExclusion(ctx, row); err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+func (s *RBACAdminService) ListRoleExclusions(ctx context.Context) ([]domain.RoleExclusion, error) {
+	tenantID, err := db.ResolveTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListRoleExclusions(ctx, tenantID)
+}
+
+func (s *RBACAdminService) DeleteRoleExclusion(ctx context.Context, id string) error {
+	return s.repo.DeleteRoleExclusion(ctx, id)
 }
 
 func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (*domain.RoleBinding, error) {
@@ -216,6 +270,9 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if err := s.validateBindingRefs(ctx, tenantID, in); err != nil {
 		return nil, err
 	}
+	if err := s.enforceSOD(ctx, tenantID, in.UserID, in.RoleID); err != nil {
+		return nil, err
+	}
 	if err := s.authorizeBinding(ctx, "post", in.RoleID, in.OrgID, in.Inherit); err != nil {
 		return nil, err
 	}
@@ -225,6 +282,39 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 		return nil, err
 	}
 	return b, nil
+}
+
+// enforceSOD 在写侧阻止用户持有互斥角色；运行时 rbac 快照会再次独立判定，
+// 避免历史数据或并发写入绕过这一层。
+func (s *RBACAdminService) enforceSOD(ctx context.Context, tenantID, userID, roleID string) error {
+	rows, err := s.repo.ListRoleExclusions(ctx, tenantID)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	rules := make([]sod.Rule, 0, len(rows))
+	for _, row := range rows {
+		rule, err := sod.Normalize(row.RoleAID, row.RoleBID)
+		if err != nil {
+			return errValidation("stored role exclusion is invalid")
+		}
+		rules = append(rules, rule)
+	}
+	bindings, err := s.repo.ListBindings(ctx, userID)
+	if err != nil {
+		return err
+	}
+	held := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		if binding.TenantID == tenantID {
+			held = append(held, binding.RoleID)
+		}
+	}
+	if rule, ok := sod.FindConflict(roleID, held, rules); ok {
+		return response.NewAPIError(response.CodeConflict, "mutually exclusive roles", map[string]any{
+			"role_a": rule.RoleA, "role_b": rule.RoleB,
+		})
+	}
+	return nil
 }
 
 // validateBindingRefs 校验绑定引用的实体存在且属于当前租户。

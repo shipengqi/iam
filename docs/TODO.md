@@ -5,7 +5,7 @@
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】/「仍未实现」的条目，以及历史设计稿中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
 > **已核准的缺陷修复**（26 项，2026-12-05 全部核准排期）见 [设计评审报告](reviews/2026-12-05/design-review.md)，按其 §6 批次推进；本文件不重复收录，重复项以评审报告为准。
-> B3 的 R-08（group → role）已完成设计评审并定案，见 [B3 设计评审](reviews/2026-12-05/group-role-design-review.md)；按 B3a～B3d 顺序实施。**B3a～B3d 均已完成**（§7/§8/§9/§10；决策见 [ADR-0012](adr/0012-group-role-bindings.md)）；真库用例待 DB 环境补跑。**R-09（service account + client_credentials）已完成**，设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。B4 的 R-11/R-12 已完成（§6.4）；R-14 的 DPoP 验证器与端点接入（cnf.jkt + introspect 持有证明）已交付；PAR/device code/token exchange 按 RFC 逐项排期。**B5（R-16/R-17/R-18）全部完成**，设计与实施记录见 [B5 设计评审](reviews/2026-12-05/b5-admin-plane-design.md)；真库验证见该文档 §5。**B6（R-21～R-26）全部完成**，实施记录见 [设计评审 §6.6](reviews/2026-12-05/design-review.md)；集中式 introspect 的运行时预算已落盘至 [可用性预算](contracts/INTROSPECT-AVAILABILITY-BUDGET.md)，实测 p99 与多副本 HA 仍在下列 P1 外部验收项。**补排的 R-15（域名驱动租户发现）已完成**，记录见 [设计评审 §6.7](reviews/2026-12-05/design-review.md)；R-19 已完成、R-20 仍待后续实现。
+> B3 的 R-08（group → role）已完成设计评审并定案，见 [B3 设计评审](reviews/2026-12-05/group-role-design-review.md)；按 B3a～B3d 顺序实施。**B3a～B3d 均已完成**（§7/§8/§9/§10；决策见 [ADR-0012](adr/0012-group-role-bindings.md)）；真库用例待 DB 环境补跑。**R-09（service account + client_credentials）已完成**，设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。B4 的 R-11/R-12 已完成（§6.4）；R-14 的 DPoP 验证器与端点接入（cnf.jkt + introspect 持有证明）已交付；PAR/device code/token exchange 按 RFC 逐项排期。**B5（R-16/R-17/R-18）全部完成**，设计与实施记录见 [B5 设计评审](reviews/2026-12-05/b5-admin-plane-design.md)；真库验证见该文档 §5。**B6（R-21～R-26）全部完成**，实施记录见 [设计评审 §6.6](reviews/2026-12-05/design-review.md)；集中式 introspect 的运行时预算已落盘至 [可用性预算](contracts/INTROSPECT-AVAILABILITY-BUDGET.md)，实测 p99 与多副本 HA 仍在下列 P1 外部验收项。**补排的 R-15（域名驱动租户发现）、R-19（语义化权限码鉴权）、R-20（deny 优先与 SoD）均已完成**，记录见 [设计评审 §6.7～§6.9](reviews/2026-12-05/design-review.md)；000033/000034 真库迁移待容器恢复后补跑。
 
 ---
 
@@ -42,7 +42,7 @@
 - **原 3.6：密码历史**：独立确认客户安全要求、历史保留与校验规则、数据模型和生命周期。
 - **原 3.6：Argon2id 切换**：独立评估密码哈希安全、资源成本与切换方案，不与设备页或密码历史捆绑。
 - **租户级配额**：用户数/应用数/API QPS/邮件条数及超限告警、限流；生产 SaaS 按容量与滥用风险提前评估，明确超限行为（§16.9）。
-- 权限申请审批流、临时提权、SoD、委托代办、ABAC 扩展/ReBAC：先确认客户场景；已有基础 ABAC 及其管理页不属于从零实现 ABAC（§16.6）。
+- 权限申请审批流、临时提权、委托代办、ABAC 扩展/ReBAC：先确认客户场景；基础 ABAC 与互斥角色 SoD 已交付（§15.16/§15.17），不属于从零实现（§16.6）。
 - 合规报表、GDPR 数据导出与遗忘权流程：明确适用客户与合规需求（§16.7）。
 - 租户自助开通/降级、平台运营后台扩展：需产品决策；tenant 创建当前属平台运营动作，不放进 console-web，已有独立平台管理不属于从零开发（§16.9）。
 - 异地多活、单元化、认证服务跨区部署：由可用性目标、区域要求与预算驱动（§16.10）。
