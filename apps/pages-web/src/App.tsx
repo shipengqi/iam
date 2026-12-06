@@ -58,6 +58,7 @@ export function App() {
   const themeStore = useMemo(() => createThemeStorage("iam-theme"), []);
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const [runtime, setRuntime] = useState<PagesRuntimeConfig>({});
+  const [discoveredTenantID, setDiscoveredTenantID] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     void loadPagesRuntimeConfig().then((config) => {
@@ -67,9 +68,10 @@ export function App() {
   }, []);
   // 认证地址只从部署配置读；query 只提供 OIDC 握手参数。
   const options = useMemo(
-    () => resolvePagesOptions(params, runtime, window.location.origin),
-    [params, runtime],
+    () => resolvePagesOptions(params, runtime, window.location.origin, discoveredTenantID ?? undefined),
+    [params, runtime, discoveredTenantID],
   );
+  const explicitTenantID = params.get("tenant_id") || "";
   const client = useMemo(() => new IAMClient(options), [options]);
 
   const [page, setPage] = useState<PageKey | null>(currentPage);
@@ -118,6 +120,15 @@ export function App() {
     });
   }, [themeMode, brand, themeStore]);
 
+  function onTenantResolved(tenantID: string) {
+    // 显式 tenant_id 是 console 登录链接的锁定契约，不能被邮箱域名覆盖。
+    if (explicitTenantID || tenantID === discoveredTenantID) return;
+    setDiscoveredTenantID(tenantID);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tenant_id", tenantID);
+    window.history.replaceState({}, "", url);
+  }
+
   function navigate(next: PageKey) {
     const url = new URL(window.location.href);
     url.pathname = "/" + next;
@@ -125,7 +136,10 @@ export function App() {
     setPage(next);
   }
 
-  const pageProps = { client, brand, config, navigate };
+  const pageProps = {
+    client, brand, config, navigate,
+    onTenantResolved: explicitTenantID ? undefined : onTenantResolved,
+  };
 
   return (
     <I18nProvider brandLocales={brand.locale}>

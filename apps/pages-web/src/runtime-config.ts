@@ -73,10 +73,12 @@ export function resolvePagesOptions(
   params: URLSearchParams,
   runtime: PagesRuntimeConfig,
   origin: string,
+  discoveredTenantID?: string,
 ): Required<PagesRuntimeConfig> {
   const baseURL = runtime.baseURL ?? "";
   return {
-    tenantID: params.get("tenant_id") || runtime.tenantID || "t-bootstrap",
+    // 显式握手参数（console 登录链接）优先；域名发现只填充没有显式租户的托管入口。
+    tenantID: params.get("tenant_id") || discoveredTenantID || runtime.tenantID || "t-bootstrap",
     baseURL,
     issuer: runtime.issuer || baseURL || origin,
     clientID: params.get("client_id") || runtime.clientID || "console",

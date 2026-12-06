@@ -632,6 +632,14 @@ iam/
 - **保留的显式可选项**：不是依赖注入 setter，而是能力/部署选择——登出 `Backchannel` 未挂载时只做本地撤销（fail-closed）；恢复通知的 `Publisher` 未给时显式装配 `mailerPublisher` 同步适配器，生产用 outbox writer；未启用的 WebAuthn / Federation 模块不挂载时对应端点即 404；`sessionIss.Transactions()` 不存在时授权事务端点 503。`StubAdmission.SetAdmitted` / `SetErr` 与 `Surface.SetSecureCookiePolicy` 是 stub 状态和请求级策略，不属依赖注入。
 - **删除的死分支**：MFA 五个入口、SSO 登录/登出/会话管理、introspect、logout、gRPC `GetSession` / `Authorize`、恢复模块的 store / throttle / revocation / publisher / auditor 判空。保留的业务判空（未登录、会话失效、租户拒绝、后端错误）仍按各自 fail-closed 语义上抛。
 
+### 15.15 域名驱动租户发现（2026-12-06）
+
+- **【已实施】** `domain` 唯一收口 DNS 域名归一/校验与邮箱取域名；admin 创建/更新租户时统一小写、去根点、拒绝 scheme/port/path，并以 `ExistsByDomain` 前置检查域名唯一。
+- **【已实施】** `auth-service/internal/tenantresolver` 是发现规则的深模块：从不回退默认租户；未知/停用/删除租户是确定性失败，数据源异常是 503。公开只读端点 `GET /api/v1/public/tenant-discovery` 不接收 `X-Tenant-ID`，避免发现发生在租户上下文建立之前。
+- **【已实施】** `sdk-js` 的 `discoverTenant` / `forTenant` 与 pages-web 登录页接入：邮箱域名发现后回写 `tenant_id` 并重建客户端；console 登录链接的显式 `tenant_id` 始终优先，不允许被邮箱域名覆盖。租户页面根地址仍只来自部署契约 `PAGES_BASE_URL`，不把 `Tenant.Domain` 猜作页面域名。
+- **【存储约束】** 迁移 000033 用 PG partial index / MySQL generated column 表达「未删除租户域名唯一」；数据库约束是最终防线，服务层前置校验只负责返回稳定 409。
+- **验证**：双库迁移 SQL 与 `migcontract` 声明已落盘；本机该轮 Docker 容器未运行，真库应用需在容器恢复后补跑。Go 全模块 build/vet/test 与前端 typecheck/test 通过。详见 [设计评审 §6.7](reviews/2026-12-05/design-review.md)。
+
 ---
 
 ## 16. 常见 IAM 议题补充

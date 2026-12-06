@@ -16,6 +16,7 @@ import type {
 } from "./types.ts";
 
 export class IAMClient {
+  private readonly options: IAMClientOptions;
   readonly baseURL: string;
   readonly tenantID: string;
   private readonly clientID: string;
@@ -25,6 +26,7 @@ export class IAMClient {
   private readonly pkce: PKCESession;
 
   constructor(options: IAMClientOptions) {
+    this.options = options;
     this.baseURL = (options.baseURL || "").replace(/\/$/, "");
     this.tenantID = options.tenantID;
     this.clientID = options.clientID || "console";
@@ -89,6 +91,33 @@ export class IAMClient {
 
   getTenantConfig(): Promise<PublicTenantConfig> {
     return this.request<PublicTenantConfig>(`/api/v1/public/tenants/${encodeURIComponent(this.tenantID)}/config`);
+  }
+
+  /** 返回一个只替换租户标识的客户端，PKCE/回调等部署配置保持不变。 */
+  forTenant(tenantID: string): IAMClient {
+    if (!tenantID.trim()) {
+      throw new IAMError("tenantID is required", "VALIDATION_ERROR");
+    }
+    return new IAMClient({ ...this.options, tenantID });
+  }
+
+  /**
+   * 根据邮箱域名发现租户。此端点在租户上下文建立前调用，不能注入 X-Tenant-ID；
+   * 服务端对未知域名返回显式 404，客户端不提供默认租户兜底。
+   */
+  async discoverTenant(email: string): Promise<string> {
+    const identifier = email.trim();
+    if (!identifier) {
+      throw new IAMError("email is required", "VALIDATION_ERROR");
+    }
+    const data = await requestEnvelope<{ tenant_id: string }>({
+      url: this.baseURL + "/api/v1/public/tenant-discovery?email=" + encodeURIComponent(identifier),
+      credentials: "include",
+    });
+    if (!data?.tenant_id) {
+      throw new IAMError("tenant discovery returned no tenant", "INVALID_RESPONSE");
+    }
+    return data.tenant_id;
   }
 
   getCaptcha(mode?: CaptchaMode): Promise<CaptchaChallenge> {

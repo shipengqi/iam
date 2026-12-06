@@ -38,6 +38,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -289,7 +290,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 
 	captchaRouter := handler.NewCaptchaRouter(captchaGate, admission, limiter)
-	publicRouter := handler.NewPublicRouter(admission, brandReader)
+	publicRouter := handler.NewPublicRouter(admission, brandReader,
+		tenantresolver.New(tenantresolver.NewGormStore(store)))
 
 	var webAuthnRouter *handler.WebAuthnRouter
 	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {

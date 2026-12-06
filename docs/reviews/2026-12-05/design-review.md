@@ -3,7 +3,7 @@
 > 评审日期：2026-12-05
 > 范围：`docs/ARCHITECTURE.md`（930 行）、11 份 ADR、`GLOSSARY.md`、`docs/TODO.md`，以及 `apps/auth-service`、`apps/admin-apiserver`、`packages/go/{rbac,domain,platform}`、`migrations/postgres` 的实际实现。
 > 结论口径：**以代码为准**。文档声称但代码未实现的，一律记为缺口，不因文档「已定稿」而视为已落地。
-> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 均已于 2026-12-05 完成**，逐项记录见 §6.1～§6.6。R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
+> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 与补排的 R-15 均已完成**，逐项记录见 §6.1～§6.7。R-19、R-20 尚未实施；R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
 > 证据复核：每条已回读源码确认行号；复核中修正了初评的两处判断，见 §5。
 
 ---
@@ -417,7 +417,7 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 ---
 
-## 6.6 B6 实施记录（2026-12-05，进行中）
+## 6.6 B6 实施记录（2026-12-05，已完成）
 
 ### R-21 / R-22 密码策略与泄露检测 ✅ 已完成
 
@@ -477,3 +477,17 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 - 新增 [INTROSPECT-AVAILABILITY-BUDGET.md](../contracts/INTROSPECT-AVAILABILITY-BUDGET.md)：端到端 p99 ≤ 100 ms、auth introspect 月度可用性 ≥ 99.95%、客户端硬超时 2 s、生产 transport 参数、最多 1 次有界重试、3 副本跨 2 AZ 拓扑与故障演练清单。
 - 明确不改变 ADR-0004：SDK 不本地验签、不缓存 allow；决策不可得即 503。HA 与实测 p99 仍是 TODO P1 的外部验收项，本轮只交付预算文档。
+
+## 6.7 R-15 域名驱动租户发现（2026-12-06，已完成）
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| 域名规则 | `domain.NormalizeTenantDomain` / `ValidateTenantDomain` / `TenantDomainFromEmail` 是 DNS 域名归一、校验与邮箱取域名的唯一实现；admin 创建/更新租户统一归一化并校验域名 | `domain/tenant_domain_test.go`；`admin/service/tenant_service_test.go:TestTenantDomainNormalizedAndValidated`、`TestTenantDomainConflict` |
+| 发现规则 | `auth-service/internal/tenantresolver.Service` 拥有邮箱解析、生命周期判定与错误语义；`GormStore` / `StaticStore` 共用同一 `Store` seam | `tenantresolver/service_test.go:TestByEmailResolvesActiveTenant`、`TestByDomainFailsClosed` |
+| 公开端点 | `GET /api/v1/public/tenant-discovery?email=...\|domain=...`（`TenantNone`，无 X-Tenant-ID）；未知域名 404 `TENANT_NOT_FOUND`，读取失败 503，参数缺失/歧义 400 | `handler/public_router_test.go:TestPublicTenantDiscoveryEndpoint`、`TestPublicTenantDiscoveryFailsClosed`；`http_surface_test.go` 路由表 |
+| 客户端接入 | `IAMClient.discoverTenant` 不注入租户头；`forTenant` 只替换租户标识；pages-web 登录时按邮箱域名发现并回写 `tenant_id`，显式握手参数优先且不被覆盖 | `sdk-js/src/discovery.test.ts`；`pages-web/src/pages/__tests__/runtime-config.test.ts`；`pnpm -r typecheck` / `pnpm -r test` 全绿 |
+| 存储约束 | 迁移 000033 双库新增未删除租户的域名唯一约束（PG partial index / MySQL generated column）；域名写入前另有 `ExistsByDomain` 前置校验 | `migrate` 版本 33 断言；双库迁移 SQL 已落盘 |
+
+**语义**：未知域名显式失败，不回退 `t-bootstrap` 或任何默认租户；停用/删除租户不参与发现。console 登录链接里的显式 `tenant_id` 是锁定契约，邮箱域名不得覆盖。租户页面根地址仍只来自部署契约 `PAGES_BASE_URL`，不把 `Tenant.Domain` 猜作页面域名。
+
+**真库验证**：本轮执行时本机 Docker 容器未运行，000033 未做 PG/MySQL `iam_verify` 实跑；迁移已纳入 `migcontract` 声明与双库 SQL，需在容器恢复后补跑 `migcontract run` 并确认唯一索引/生成列。

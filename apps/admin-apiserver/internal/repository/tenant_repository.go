@@ -16,4 +16,5 @@ type TenantRepository interface {
 	Update(ctx context.Context, t *domain.Tenant) error
 	Delete(ctx context.Context, id string) error
 	ExistsByCode(ctx context.Context, code string) (bool, error)
+	ExistsByDomain(ctx context.Context, tenantDomain string, excludeID string) (bool, error)
 }

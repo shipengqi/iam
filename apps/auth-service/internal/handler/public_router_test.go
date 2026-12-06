@@ -11,6 +11,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
@@ -19,6 +20,12 @@ import (
 // defaultBrands 是无数据库装配下的已发布品牌读取桩；与生产 reader 跨同一 seam。
 func defaultBrands() tenantbranding.Reader {
 	return tenantbranding.StaticReader{Config: tenantbranding.Default("t1")}
+}
+
+func defaultResolver() *tenantresolver.Service {
+	return tenantresolver.New(tenantresolver.StaticStore{Entries: map[string]tenantresolver.TenantRef{
+		"corp.com": {ID: "t1", Status: "active"},
+	}})
 }
 
 type failingBrandReader struct{}
@@ -39,7 +46,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 	cfg.Auth.CaptchaMode = "behavior"
 	cfg.Auth.Features = map[string]bool{"passkey": true}
 	cfg.Login.CaptchaAfter = 5
-	router := handler.NewPublicRouter(publicAdmission(cfg), defaultBrands())
+	router := handler.NewPublicRouter(publicAdmission(cfg), defaultBrands(), defaultResolver())
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/config", nil)
@@ -65,7 +72,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 func TestPublicConfigFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	router := handler.NewPublicRouter(stub, defaultBrands())
+	router := handler.NewPublicRouter(stub, defaultBrands(), defaultResolver())
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/config", nil)
@@ -82,7 +89,7 @@ func TestPublicConfigFailsClosedOnAdmissionUnavailable(t *testing.T) {
 }
 
 func TestPublicBrandingFallback(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/branding", nil)
 	router.ServeHTTP(w, req)
@@ -102,7 +109,7 @@ func TestPublicBrandingFallback(t *testing.T) {
 // TestPublicBrandingDefaultsComeFromModule 是漂移测试：公开端点不再自带字面量，
 // 默认值必须与 tenantbranding（进而 mail.DefaultBrand）逐字段一致。
 func TestPublicBrandingDefaultsComeFromModule(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -129,7 +136,7 @@ func TestPublicBrandingDefaultsComeFromModule(t *testing.T) {
 // TestPublicBrandingFailsClosedOnReadError 守护「DB 故障不等于没配品牌」：
 // 读不到已发布品牌就 503，且响应体不携带任何默认品牌字段。
 func TestPublicBrandingFailsClosedOnReadError(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), failingBrandReader{})
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), failingBrandReader{}, defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -148,7 +155,7 @@ func TestPublicBrandingPublishesValidatedLoginFlags(t *testing.T) {
 	brand := tenantbranding.Default("t1")
 	brand.Login = &tenantbranding.LoginFlags{ShowRegister: &no, ShowForgotPassword: &yes}
 	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
-		tenantbranding.StaticReader{Config: brand})
+		tenantbranding.StaticReader{Config: brand}, defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -171,5 +178,50 @@ func TestPublicAdmissionIsRequired(t *testing.T) {
 			t.Fatal("nil admission must panic at wiring time")
 		}
 	}()
-	_ = handler.NewPublicRouter(nil, nil)
+	_ = handler.NewPublicRouter(nil, nil, defaultResolver())
+}
+
+func TestPublicTenantDiscoveryEndpoint(t *testing.T) {
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/api/v1/public/tenant-discovery?email=Alice%40CORP.COM", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var env response.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := env.Data.(map[string]any)
+	if data["tenant_id"] != "t1" {
+		t.Fatalf("tenant discovery = %v", data)
+	}
+}
+
+func TestPublicTenantDiscoveryFailsClosed(t *testing.T) {
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
+	for _, tc := range []struct {
+		name string
+		path string
+		code string
+	}{
+		{"unknown", "/api/v1/public/tenant-discovery?email=alice%40unknown.example", tenantresolver.CodeTenantNotFound},
+		{"non-email", "/api/v1/public/tenant-discovery?email=alice", response.CodeValidation},
+		{"missing", "/api/v1/public/tenant-discovery", response.CodeValidation},
+		{"ambiguous", "/api/v1/public/tenant-discovery?email=alice%40corp.com&domain=corp.com", response.CodeValidation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			var env response.ErrorEnvelope
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			if env.Error.Code != tc.code {
+				t.Fatalf("error = %#v, want %s", env.Error, tc.code)
+			}
+		})
+	}
 }

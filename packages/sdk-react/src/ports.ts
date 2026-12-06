@@ -9,7 +9,7 @@ import type { MessageKey } from "./messages.ts";
  * 在账号查询前校验；注册端点仍不接收验证码。
  */
 export type AuthIntent =
-  | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean }
+  | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean; tenantID?: string }
   | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
   | { kind: "verifyEmail"; token: string }
@@ -107,8 +107,8 @@ export type PasskeyCeremony = "create" | "get";
 
 /** 内部 port：领域操作。生产 adapter = SdkAuthOperations；测试 adapter = MemoryAuthOperations。 */
 export interface AuthOperations {
-  login(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<LoginOutcome>;
-  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef }): Promise<LoginOutcome>;
+  login(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string }): Promise<LoginOutcome>;
+  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string }): Promise<LoginOutcome>;
   forgotPassword(identifier: string, captcha?: CaptchaRef): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   verifyEmail(token: string): Promise<void>;

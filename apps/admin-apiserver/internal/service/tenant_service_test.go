@@ -107,6 +107,17 @@ func (r *memoryTenantRepo) ExistsByCode(ctx context.Context, code string) (bool,
 	return ok, nil
 }
 
+func (r *memoryTenantRepo) ExistsByDomain(_ context.Context, tenantDomain string, excludeID string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for id, t := range r.byID {
+		if id != excludeID && t.Domain == tenantDomain {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func TestTenantCreateSuccess(t *testing.T) {
 	svc := service.NewTenantService(newMemoryTenantRepo())
 	got, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "  ACME-Corp  ", Name: "  Acme  ", Domain: "acme.example.com"})
@@ -328,5 +339,51 @@ func TestUpdateConfigRejectsOutOfRange(t *testing.T) {
 		if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeValidation {
 			t.Fatalf("%s: expected VALIDATION_ERROR, got %v", tc.name, err)
 		}
+	}
+}
+
+func TestTenantDomainNormalizedAndValidated(t *testing.T) {
+	svc := service.NewTenantService(newMemoryTenantRepo())
+	got, err := svc.Create(context.Background(), service.TenantCreateInput{
+		Code: "domain-tenant", Name: "Domain", Domain: "  Corp.Example.  ",
+	})
+	if err != nil || got.Domain != "corp.example" {
+		t.Fatalf("create domain = %q, err = %v", got.Domain, err)
+	}
+	for _, raw := range []string{"https://corp.example", "corp.example:443", "corp..example"} {
+		if _, err := svc.Create(context.Background(), service.TenantCreateInput{
+			Code: "bad-domain-" + strings.ReplaceAll(raw, ".", "x"), Name: "Bad", Domain: raw,
+		}); err == nil {
+			t.Fatalf("domain %q should be rejected", raw)
+		}
+	}
+}
+
+func TestTenantDomainConflict(t *testing.T) {
+	repo := newMemoryTenantRepo()
+	svc := service.NewTenantService(repo)
+	first, err := svc.Create(context.Background(), service.TenantCreateInput{
+		Code: "first-domain", Name: "First", Domain: "corp.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Create(context.Background(), service.TenantCreateInput{
+		Code: "second-domain", Name: "Second", Domain: "CORP.EXAMPLE.",
+	})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeConflict {
+		t.Fatalf("conflict error = %#v", err)
+	}
+	other, err := svc.Create(context.Background(), service.TenantCreateInput{Code: "other-domain", Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := "corp.example"
+	_, err = svc.Update(context.Background(), other.ID, service.TenantUpdateInput{Domain: &domain})
+	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeConflict {
+		t.Fatalf("update conflict error = %#v", err)
+	}
+	if _, err := svc.Update(context.Background(), first.ID, service.TenantUpdateInput{Domain: &domain}); err != nil {
+		t.Fatalf("same tenant should keep its own domain: %v", err)
 	}
 }

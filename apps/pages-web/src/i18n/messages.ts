@@ -16,6 +16,7 @@ export const zhCN = {
   "error.unexpected.detail": "加载时发生错误，请重试。",
 
   "login.failed": "登录失败",
+  "login.tenantNotFound": "未找到该邮箱域名对应的租户，请检查企业邮箱域名或联系管理员。",
   "login.credentialsRequired": "请输入账号与密码",
   "login.sessionExpired": "会话已过期，请重新登录。",
   "login.error.accountLocked": "账号已临时锁定，请稍后重试或联系管理员。",
@@ -149,6 +150,7 @@ export const enUS: Record<MessageKey, string> = {
   "error.unexpected.detail": "Something went wrong while loading. Please try again.",
 
   "login.failed": "Sign-in failed",
+  "login.tenantNotFound": "No tenant is registered for this email domain. Check your work email or contact your administrator.",
   "login.credentialsRequired": "Enter your account and password",
   "login.sessionExpired": "Your session expired. Please sign in again.",
   "login.error.accountLocked": "This account is temporarily locked. Try again later or contact your administrator.",

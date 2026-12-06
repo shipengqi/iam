@@ -23,6 +23,16 @@ var (
 	tenantRegionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
 
+func normalizeTenantDomain(raw string) (string, error) {
+	tenantDomain := domain.NormalizeTenantDomain(raw)
+	if err := domain.ValidateTenantDomain(tenantDomain); err != nil {
+		return "", response.NewAPIError(response.CodeValidation, "invalid tenant domain", map[string]string{
+			"domain": "must be a DNS name without scheme, port or path",
+		})
+	}
+	return tenantDomain, nil
+}
+
 func validateRegion(region string) error {
 	if region == "" {
 		return nil
@@ -78,7 +88,18 @@ func (s *TenantService) Create(ctx context.Context, input TenantCreateInput) (*d
 		UpdatedAt:      now,
 	}
 	if input.Domain != "" {
-		t.Domain = strings.TrimSpace(input.Domain)
+		tenantDomain, err := normalizeTenantDomain(input.Domain)
+		if err != nil {
+			return nil, err
+		}
+		exists, err := s.repo.ExistsByDomain(ctx, tenantDomain, "")
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, response.NewAPIError(response.CodeConflict, "tenant domain already exists", nil)
+		}
+		t.Domain = tenantDomain
 	}
 	t.Region = region
 	if input.StorageMode == "dedicated" {
@@ -128,7 +149,22 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 		t.Name = name
 	}
 	if input.Domain != nil {
-		t.Domain = strings.TrimSpace(*input.Domain)
+		tenantDomain := ""
+		if strings.TrimSpace(*input.Domain) != "" {
+			var err error
+			tenantDomain, err = normalizeTenantDomain(*input.Domain)
+			if err != nil {
+				return nil, err
+			}
+			exists, err := s.repo.ExistsByDomain(ctx, tenantDomain, id)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				return nil, response.NewAPIError(response.CodeConflict, "tenant domain already exists", nil)
+			}
+		}
+		t.Domain = tenantDomain
 	}
 	if input.Region != nil {
 		region := strings.ToLower(strings.TrimSpace(*input.Region))

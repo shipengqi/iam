@@ -24,16 +24,22 @@ function captchaOf(captcha?: CaptchaRef) {
 export function createSdkOperations(client: IAMClient | (() => IAMClient)): AuthOperations {
   const resolveClient = typeof client === "function" ? client : () => client;
   return {
-    login: (input) => normalizeLogin(() => resolveClient().login({
-      identifier: input.identifier,
-      password: input.password,
-      ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
-    }), "login"),
-    ssoLogin: (input) => normalizeLogin(() => resolveClient().ssoLogin({
-      identifier: input.identifier,
-      password: input.password,
-      ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
-    }), "ssoLogin"),
+    login: (input) => normalizeLogin(() => {
+      const client = input.tenantID ? resolveClient().forTenant(input.tenantID) : resolveClient();
+      return client.login({
+        identifier: input.identifier,
+        password: input.password,
+        ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
+      });
+    }, "login"),
+    ssoLogin: (input) => normalizeLogin(() => {
+      const client = input.tenantID ? resolveClient().forTenant(input.tenantID) : resolveClient();
+      return client.ssoLogin({
+        identifier: input.identifier,
+        password: input.password,
+        ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
+      });
+    }, "ssoLogin"),
     forgotPassword: async (identifier, captcha) => {
       await resolveClient().forgotPassword({
         identifier,

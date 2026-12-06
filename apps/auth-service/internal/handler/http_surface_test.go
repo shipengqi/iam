@@ -8,6 +8,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
@@ -23,7 +24,8 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 		OIDC:    oidcRouter,
 		Captcha: newCaptchaRouter("image"),
 		Public: handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
-			tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")}),
+			tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
+			tenantresolver.New(tenantresolver.StaticStore{})),
 		WebAuthn:   wa,
 		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface}),
 	})
@@ -40,6 +42,7 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 		{name: "tenant oidc route", method: http.MethodGet, path: "/t/t_1/.well-known/openid-configuration", want: http.StatusOK},
 		{name: "captcha route", method: http.MethodGet, path: "/api/v1/captcha", want: http.StatusBadRequest},
 		{name: "public route", method: http.MethodGet, path: "/api/v1/public/tenants/t_1/config", want: http.StatusOK},
+		{name: "discovery route", method: http.MethodGet, path: "/api/v1/public/tenant-discovery?domain=corp.com", want: http.StatusNotFound},
 		{name: "webauthn route", method: http.MethodPost, path: "/api/v1/webauthn/login/begin", want: http.StatusBadRequest},
 		{name: "federation route", method: http.MethodGet, path: "/api/v1/federation/providers", want: http.StatusBadRequest},
 		{name: "unknown path", method: http.MethodGet, path: "/api/v1/auth/not-registered", want: http.StatusNotFound},

@@ -108,6 +108,16 @@ func (r *memTenantRepo) ExistsByCode(ctx context.Context, code string) (bool, er
 	_, ok := r.byCode[code]
 	return ok, nil
 }
+func (r *memTenantRepo) ExistsByDomain(_ context.Context, tenantDomain string, excludeID string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for id, t := range r.byID {
+		if id != excludeID && t.Domain == tenantDomain {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 type fakeLockoutClearer struct{}
 

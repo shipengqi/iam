@@ -168,11 +168,13 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
                 identifier: intent.identifier,
                 password: intent.password,
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
+                ...(intent.tenantID ? { tenantID: intent.tenantID } : {}),
               })
             : await ops.login({
                 identifier: intent.identifier,
                 password: intent.password,
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
+                ...(intent.tenantID ? { tenantID: intent.tenantID } : {}),
               });
           if (outcome.authorizationURL) state.authorizationURL = outcome.authorizationURL;
           if (outcome.challenge) {

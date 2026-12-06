@@ -9,4 +9,5 @@ export interface PageProps {
   brand: Branding;
   config: PublicTenantConfig | null;
   navigate: (page: PageKey) => void;
+  onTenantResolved?: (tenantID: string) => void;
 }

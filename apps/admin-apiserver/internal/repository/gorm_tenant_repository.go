@@ -160,3 +160,19 @@ func (r *GormTenantRepository) ExistsByCode(ctx context.Context, code string) (b
 	err = handle.Model(&domain.Tenant{}).Where("code = ?", code).Count(&count).Error
 	return count > 0, err
 }
+
+// ExistsByDomain 是域名唯一性的服务前置校验；数据库 partial/generated 唯一索引仍是最终防线。
+func (r *GormTenantRepository) ExistsByDomain(ctx context.Context, tenantDomain string, excludeID string) (bool, error) {
+	handle, err := r.handle(ctx)
+	if err != nil {
+		return false, err
+	}
+	query := handle.Model(&domain.Tenant{}).
+		Where("deleted_at IS NULL AND lower(domain) = ?", tenantDomain)
+	if excludeID != "" {
+		query = query.Where("id <> ?", excludeID)
+	}
+	var count int64
+	err = query.Count(&count).Error
+	return count > 0, err
+}

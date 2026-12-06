@@ -7,6 +7,7 @@
  */
 export const MESSAGE_KEYS = {
   loginFailed: "login.failed",
+  tenantNotFound: "login.tenantNotFound",
   forgotFailed: "forgot.failed",
   resetFailed: "reset.failed",
   verifyFailed: "verify.failed",

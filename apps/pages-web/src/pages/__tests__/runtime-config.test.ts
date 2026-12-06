@@ -76,3 +76,18 @@ test("TestQueryCannotOverrideAuthAddress", () => {
   assert.equal(options.clientID, "console");
   assert.equal(options.redirectURI, "https://console.acme.com/");
 });
+
+test("TestDiscoveredTenantFillsOnlyWhenQueryIsAbsent", () => {
+  const runtime = {
+    tenantID: "t-bootstrap", issuer: "https://auth.acme.com", clientID: "console",
+    baseURL: "", redirectURI: "https://pages.acme.com/",
+  };
+  const explicit = resolvePagesOptions(
+    new URLSearchParams("tenant_id=t-console"), runtime, "https://pages.acme.com", "t-discovered",
+  );
+  assert.equal(explicit.tenantID, "t-console", "显式 tenant_id 锁定 console 登录流程");
+  const hosted = resolvePagesOptions(
+    new URLSearchParams(""), runtime, "https://pages.acme.com", "t-discovered",
+  );
+  assert.equal(hosted.tenantID, "t-discovered", "域名发现只填充没有显式租户的托管入口");
+});
