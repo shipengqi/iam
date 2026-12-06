@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 import {
   createDraftCollection, type DraftCollection, type DraftSnapshot, type DraftSpec,
 } from "./draft-collection.ts";
+import { beginCollectionLoading, endCollectionLoading } from "./collection-loading.ts";
 
 export interface DraftView<TDraft> extends DraftSnapshot<TDraft> {
   update(change: unknown): void;
@@ -42,6 +43,11 @@ export function useDraftCollection<TDraft, TServer>(
     dirty: specRef.current.dirty
       ? (draft, baseline) => specRef.current.dirty!(draft, baseline)
       : undefined,
+    onLoadingChange: (loading) => {
+      const collection = specRef.current.collection;
+      if (loading) beginCollectionLoading([collection]);
+      else endCollectionLoading([collection]);
+    },
   }), []);
 
   const snapshot = useSyncExternalStore(module.subscribe, module.snapshot, module.snapshot);

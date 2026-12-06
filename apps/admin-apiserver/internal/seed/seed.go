@@ -68,6 +68,8 @@ type App struct {
 	Name                   string   `json:"name"`
 	RedirectURIs           []string `json:"redirect_uris"`
 	GrantTypes             []string `json:"grant_types"`
+	// IsBuiltin 只允许由受控 seed 设置；管理端注册接口不接受该字段。
+	IsBuiltin bool `json:"is_builtin"`
 }
 
 type Tenant struct {
@@ -628,7 +630,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 			row := domain.App{
 				ID: id, TenantID: tid, ClientID: app.ClientID, Name: name,
 				RedirectURIs: string(redirects), GrantTypes: string(grantJSON),
-				AllowedOrigins: string(originJSON), Status: "active",
+				AllowedOrigins: string(originJSON), Status: "active", Builtin: app.IsBuiltin,
 				CreatedAt: now, UpdatedAt: now,
 			}
 			if len(app.Scopes) > 0 {

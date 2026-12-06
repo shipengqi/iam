@@ -45,6 +45,7 @@
 - 默认 scope `openid profile`，默认 resource `iam-userinfo`。应用注册不能索取管理 API
   audience 或 admin scope；管理客户端由相应租户/平台权限另行维护。
 - `status` 为 `active`/`disabled`，停用后 C1 每次读取当前客户端策略即拒绝兑换/刷新/资源访问。
+- 内置客户端（`is_builtin=true`，由 seed/deploy 登记，如 `console`/`pages-web`）不能删除，也不能提交 `status=disabled`；两种操作返回校验错误。其他策略字段与重新启用仍可提交，管理端注册接口不接受 `is_builtin`。
 - 写操作经 UoW 递增权威策略版本并写 outbox，不依赖旧缓存放行。
 - 控制台应用页改为 live：刷新后读取服务端数据；secret 只在创建响应展示一次。
 

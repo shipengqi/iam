@@ -329,10 +329,30 @@ func (s *AppService) Get(ctx context.Context, id string) (*domain.App, error) {
 	return app, err
 }
 
+// 内置客户端由部署/种子登记，是控制台与托管页的自举依赖。管理端不能
+// 删除或停用它们；启用（status=active）与其他策略字段仍可提交。
+func CheckBuiltinDelete(app *domain.App) error {
+	if app != nil && app.Builtin {
+		return response.NewAPIError(response.CodeValidation, "builtin apps cannot be deleted", nil)
+	}
+	return nil
+}
+
+// CheckBuiltinStatus 只拒绝把内置客户端改成非 active；空表示本次不改状态。
+func CheckBuiltinStatus(app *domain.App, status string) error {
+	if app != nil && app.Builtin && status != "" && status != "active" {
+		return response.NewAPIError(response.CodeValidation, "builtin apps cannot be disabled", nil)
+	}
+	return nil
+}
+
 // Update 只改显式提交的字段；任何策略变更都走同一校验，再整体写回。
 func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (*domain.App, error) {
 	app, err := s.repo.GetByID(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := CheckBuiltinStatus(app, in.Status); err != nil {
 		return nil, err
 	}
 	policy, err := ValidateAppPolicy(AppCreateInput{
@@ -397,6 +417,16 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 }
 
 func (s *AppService) Delete(ctx context.Context, id string) error {
+	if s.repo == nil {
+		return errors.New("app repository is not configured")
+	}
+	app, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := CheckBuiltinDelete(app); err != nil {
+		return err
+	}
 	return s.repo.Delete(ctx, id)
 }
 

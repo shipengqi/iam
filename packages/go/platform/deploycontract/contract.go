@@ -78,7 +78,9 @@ type ClientRegistration struct {
 	Scopes       []string
 	Audiences    []string
 	UpsertName   bool // preserve the existing ON CONFLICT semantics per client
-	JSONFields   []JSONField
+	// Builtin marks deployment-owned clients that management cannot delete or disable.
+	Builtin    bool
+	JSONFields []JSONField
 }
 
 // JSONField is one field of the rendered frontend /config.json.
@@ -93,7 +95,7 @@ type JSONField struct {
 var RegistrationColumns = []string{
 	"id", "tenant_id", "client_id", "name", "redirect_uris", "grant_types",
 	"allowed_origins", "status", "client_type", "token_endpoint_auth_method",
-	"scopes", "resource_audiences", "post_logout_redirect_uris",
+	"scopes", "resource_audiences", "post_logout_redirect_uris", "is_builtin",
 }
 
 // RegistrationUpsertColumns are updated on (tenant_id, client_id) conflict.
@@ -101,7 +103,7 @@ var RegistrationColumns = []string{
 var RegistrationUpsertColumns = []string{
 	"name", "redirect_uris", "grant_types", "client_type",
 	"token_endpoint_auth_method", "scopes", "resource_audiences",
-	"post_logout_redirect_uris",
+	"post_logout_redirect_uris", "is_builtin",
 }
 
 // Clients is the checked-in OIDC client registration declaration.
@@ -116,6 +118,7 @@ var Clients = []ClientRegistration{
 		Scopes:       []string{"openid", "profile"},
 		Audiences:    []string{"iam-userinfo"},
 		UpsertName:   true,
+		Builtin:      true,
 		JSONFields: []JSONField{
 			{JSONName: "tenantID", EnvVar: "PAGES_TENANT_ID"},
 			{JSONName: "issuer", EnvVar: "PAGES_ISSUER"},
@@ -132,6 +135,7 @@ var Clients = []ClientRegistration{
 		Scopes:       []string{"openid", "profile"},
 		Audiences:    []string{"iam-userinfo", "iam-admin"},
 		UpsertName:   false,
+		Builtin:      true,
 		JSONFields: []JSONField{
 			{JSONName: "loginBase", EnvVar: "CONSOLE_LOGIN_BASE"},
 			{JSONName: "authBase", EnvVar: "CONSOLE_AUTH_BASE"},

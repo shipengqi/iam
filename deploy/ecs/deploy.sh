@@ -202,7 +202,6 @@ tmp_env="$(mktemp)"
 grep -v -E '^(ADMIN_ADDR|AUTH_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|COOKIE_SECURE|CORS_ALLOWED_ORIGINS|HIBP_BASE_URL|IAM_SEED_FILE|PAGES_BASE_URL|PASSWORD_HASH_ALGORITHM|PASSWORD_HASH_ARGON2_MEMORY_KIB|PASSWORD_HASH_ARGON2_THREADS|PASSWORD_HASH_ARGON2_TIME|PASSWORD_HASH_BCRYPT_COST|PASSWORD_LEAK_MODE|PASSWORD_LEAK_TIMEOUT_MS|REDIS_ADDR|REDIS_URL|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS)=' \
   "$CONFIG_ROOT/runtime.env" > "$tmp_env"
 # END deploycontract-generated blacklist
-
 sed -i \
   -e "s#127\.0\.0\.1:5432#$DB_HOST:5432#g" \
   -e "s#localhost:5432#$DB_HOST:5432#g" \
@@ -235,7 +234,6 @@ TRUSTED_PROXIES=
 WEBAUTHN_RP_ID=$PAGES_HOST
 WEBAUTHN_RP_ORIGINS=$PAGES_URL
 # END deploycontract-generated runtime.env
-
 EOF
 install -m 600 "$tmp_env" "$REMOTE_DEPLOY/runtime.env"
 rm -f "$tmp_env"
@@ -255,7 +253,6 @@ PAGES_CLIENT_ID=$PAGES_CLIENT_ID
 PAGES_ISSUER=$PAGES_URL
 PAGES_TENANT_ID=$TENANT
 # END deploycontract-generated frontend.env
-
 EOF
 chmod 600 "$REMOTE_DEPLOY/frontend.env"
 
@@ -305,20 +302,19 @@ docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" run --rm --no-dep
 
 docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 -U iam -d iam <<SQL
 -- BEGIN deploycontract-generated registration
-INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
+INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris, is_builtin)
 VALUES ('$TENANT-pages-web', '$TENANT', '$PAGES_CLIENT_ID', 'IAM 测试登录页',
         '["$PAGES_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
-        '["openid","profile"]', '["iam-userinfo"]', '["$PAGES_URL/"]')
+        '["openid","profile"]', '["iam-userinfo"]', '["$PAGES_URL/"]', 'true')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
-  name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
-INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
+  name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, is_builtin=EXCLUDED.is_builtin, status='active', updated_at=now();
+INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris, is_builtin)
 VALUES ('$TENANT-console', '$TENANT', '$CONSOLE_CLIENT_ID', 'IAM 管理控制台',
         '["$CONSOLE_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
-        '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["$CONSOLE_URL/"]')
+        '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["$CONSOLE_URL/"]', 'true')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
-  redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, status='active', updated_at=now();
+  redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, is_builtin=EXCLUDED.is_builtin, status='active', updated_at=now();
 -- END deploycontract-generated registration
-
 SQL
 
 fi

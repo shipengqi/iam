@@ -174,23 +174,26 @@ type App struct {
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method" gorm:"size:32;not null;default:none"`
 	// ServiceAccountID 是 client_credentials app 的机器 subject（svc_ 前缀）。
 	// 非机器 app 为空；与 user 身份分离，不进入 users/SCIM。
-	ServiceAccountID                 string    `json:"service_account_id,omitempty" gorm:"size:36"`
-	Scopes                           string    `json:"scopes" gorm:"type:jsonb;not null;default:'[\"openid\",\"profile\"]'"`
-	ResourceAudiences                string    `json:"resource_audiences" gorm:"type:jsonb;not null;default:'[\"iam-userinfo\"]'"`
-	PostLogoutRedirectURIs           string    `json:"post_logout_redirect_uris" gorm:"type:jsonb;not null;default:'[]'"`
-	BackChannelLogoutURI             string    `json:"back_channel_logout_uri" gorm:"size:2048;not null;default:''"`
-	BackChannelLogoutSessionRequired bool      `json:"back_channel_logout_session_required" gorm:"not null;default:false"`
-	ID                               string    `json:"id" gorm:"primaryKey;size:36"`
-	TenantID                         string    `json:"tenant_id" gorm:"size:36;index:idx_apps_tenant"`
-	ClientID                         string    `json:"client_id" gorm:"size:128;uniqueIndex:idx_apps_client,priority:2"`
-	SecretHash                       string    `json:"-" gorm:"size:255"`
-	Name                             string    `json:"name" gorm:"size:255"`
-	RedirectURIs                     string    `json:"redirect_uris" gorm:"type:jsonb"`
-	GrantTypes                       string    `json:"grant_types" gorm:"type:jsonb"`
-	AllowedOrigins                   string    `json:"allowed_origins" gorm:"type:jsonb"`
-	Status                           string    `json:"status" gorm:"size:20;default:active"`
-	CreatedAt                        time.Time `json:"created_at"`
-	UpdatedAt                        time.Time `json:"updated_at"`
+	ServiceAccountID                 string `json:"service_account_id,omitempty" gorm:"size:36"`
+	Scopes                           string `json:"scopes" gorm:"type:jsonb;not null;default:'[\"openid\",\"profile\"]'"`
+	ResourceAudiences                string `json:"resource_audiences" gorm:"type:jsonb;not null;default:'[\"iam-userinfo\"]'"`
+	PostLogoutRedirectURIs           string `json:"post_logout_redirect_uris" gorm:"type:jsonb;not null;default:'[]'"`
+	BackChannelLogoutURI             string `json:"back_channel_logout_uri" gorm:"size:2048;not null;default:''"`
+	BackChannelLogoutSessionRequired bool   `json:"back_channel_logout_session_required" gorm:"not null;default:false"`
+	ID                               string `json:"id" gorm:"primaryKey;size:36"`
+	TenantID                         string `json:"tenant_id" gorm:"size:36;index:idx_apps_tenant"`
+	ClientID                         string `json:"client_id" gorm:"size:128;uniqueIndex:idx_apps_client,priority:2"`
+	// Builtin 标记由部署/种子登记的系统客户端（如 console、pages-web）。
+	// 只允许受控配置写入；管理端注册不能自报内置，内置客户端也不能删除或停用。
+	Builtin        bool      `json:"is_builtin" gorm:"not null;default:false"`
+	SecretHash     string    `json:"-" gorm:"size:255"`
+	Name           string    `json:"name" gorm:"size:255"`
+	RedirectURIs   string    `json:"redirect_uris" gorm:"type:jsonb"`
+	GrantTypes     string    `json:"grant_types" gorm:"type:jsonb"`
+	AllowedOrigins string    `json:"allowed_origins" gorm:"type:jsonb"`
+	Status         string    `json:"status" gorm:"size:20;default:active"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // TenantBranding 品牌白标配置（产品名、组织名、Logo、主题色、背景、copyright）。

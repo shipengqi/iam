@@ -211,6 +211,7 @@ func RenderInsert(key string) (string, error) {
 		fmt.Sprintf("'%s'", string(scopes)),
 		fmt.Sprintf("'%s'", string(audiences)),
 		fmt.Sprintf("'%s'", redirect),
+		fmt.Sprintf("'%t'", c.Builtin),
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "INSERT INTO apps (%s)\n", strings.Join(RegistrationColumns, ", "))

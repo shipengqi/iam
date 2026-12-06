@@ -15,53 +15,54 @@ import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
 import type { OrgMFAPolicy } from "./api.ts";
 
+/** 所有写动作统一返回 Promise：页面可 await 结果，也可以忽略但由 pending 注册表提供 busy 态。 */
 export interface AdminWriteActions {
-  addOrg: (input: { name: string; code: string; parentId?: string }) => void;
+  addOrg: (input: { name: string; code: string; parentId?: string }) => Promise<WriteResult>;
   saveOrgMfaPolicy: (id: string, policy: OrgMFAPolicy) => Promise<WriteResult>;
-  removeOrg: (id: string) => void;
-  addUser: (input: { name: string; username: string; password: string; email: string; orgIds: string[] }) => void;
-  toggleUserStatus: (id: string) => void;
-  removeUser: (id: string) => void;
-  resetPassword: (id: string) => void;
-  forceLogout: (id: string) => void;
-  unlockUser: (id: string) => void;
-  resendUserEmailVerification: (id: string) => void;
-  markUserEmailVerified: (id: string, email: string) => void;
-  assignUserOrgs: (id: string, orgIds: string[]) => void;
-  addRole: (name: string, scope: RoleScope) => void;
+  removeOrg: (id: string) => Promise<WriteResult>;
+  addUser: (input: { name: string; username: string; password: string; email: string; orgIds: string[] }) => Promise<WriteResult>;
+  toggleUserStatus: (id: string) => Promise<WriteResult>;
+  removeUser: (id: string) => Promise<WriteResult>;
+  resetPassword: (id: string) => Promise<WriteResult>;
+  forceLogout: (id: string) => Promise<WriteResult>;
+  unlockUser: (id: string) => Promise<WriteResult>;
+  resendUserEmailVerification: (id: string) => Promise<WriteResult>;
+  markUserEmailVerified: (id: string, email: string) => Promise<WriteResult>;
+  assignUserOrgs: (id: string, orgIds: string[]) => Promise<WriteResult>;
+  addRole: (name: string, scope: RoleScope) => Promise<WriteResult>;
   /** 一次提交目标权限集合；current 是调用方看到的权威基准，用于计算差集。 */
   setRolePermissions: (id: string, current: string[], permissions: string[]) => Promise<WriteResult>;
-  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => void;
-  removeRoleBinding: (roleId: string, bindingId: string) => void;
-  addRoleExclusion: (roleAId: string, roleBId: string) => void;
-  removeRoleExclusion: (id: string) => void;
-  addGroupBinding: (groupId: string, roleId: string) => void;
-  removeGroupBinding: (id: string) => void;
-  setRoleDataScope: (roleId: string, scope: string) => void;
-  addPermission: (input: Omit<Permission, "id" | "roleCount">) => void;
-  removePermission: (id: string) => void;
-  addProvider: (input: Pick<Provider, "key" | "name" | "type" | "callback">) => void;
-  saveProvider: (key: string, patch: Partial<Provider>) => void;
-  removeProvider: (key: string) => void;
-  testProvider: (key: string) => void;
-  prebindIdentity: (input: { userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean }) => void;
-  addScimToken: (name: string) => void;
-  removeScimToken: (id: string) => void;
-  addWebhook: (input: Omit<Webhook, "id">) => void;
-  toggleWebhook: (id: string) => void;
-  removeWebhook: (id: string) => void;
-  testWebhook: (id: string) => void;
-  addApp: (input: Omit<AppItem, "id">) => void;
-  toggleApp: (id: string) => void;
+  addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => Promise<WriteResult>;
+  removeRoleBinding: (roleId: string, bindingId: string) => Promise<WriteResult>;
+  addRoleExclusion: (roleAId: string, roleBId: string) => Promise<WriteResult>;
+  removeRoleExclusion: (id: string) => Promise<WriteResult>;
+  addGroupBinding: (groupId: string, roleId: string) => Promise<WriteResult>;
+  removeGroupBinding: (id: string) => Promise<WriteResult>;
+  setRoleDataScope: (roleId: string, scope: string) => Promise<WriteResult>;
+  addPermission: (input: Omit<Permission, "id" | "roleCount">) => Promise<WriteResult>;
+  removePermission: (id: string) => Promise<WriteResult>;
+  addProvider: (input: Pick<Provider, "key" | "name" | "type" | "callback">) => Promise<WriteResult>;
+  saveProvider: (key: string, patch: Partial<Provider>) => Promise<WriteResult>;
+  removeProvider: (key: string) => Promise<WriteResult>;
+  testProvider: (key: string) => Promise<WriteResult>;
+  prebindIdentity: (input: { userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean }) => Promise<WriteResult>;
+  addScimToken: (name: string) => Promise<WriteResult>;
+  removeScimToken: (id: string) => Promise<WriteResult>;
+  addWebhook: (input: Omit<Webhook, "id">) => Promise<WriteResult>;
+  toggleWebhook: (id: string) => Promise<WriteResult>;
+  removeWebhook: (id: string) => Promise<WriteResult>;
+  testWebhook: (id: string) => Promise<WriteResult>;
+  addApp: (input: Omit<AppItem, "id">) => Promise<WriteResult>;
+  toggleApp: (id: string) => Promise<WriteResult>;
   saveApp: (id: string, patch: AppPolicyPatch) => Promise<WriteResult>;
-  removeApp: (id: string) => void;
+  removeApp: (id: string) => Promise<WriteResult>;
   updateBranding: (config: Branding) => Promise<WriteResult>;
   publishBranding: () => Promise<WriteResult>;
   savePolicies: (config: TenantConfig) => Promise<WriteResult>;
   createABAC: (input: ABACPolicyInput) => Promise<WriteResult>;
   saveABAC: (id: string, input: ABACPolicyInput) => Promise<WriteResult>;
   removeABAC: (id: string) => Promise<WriteResult>;
-  exportAudit: () => void;
+  exportAudit: () => Promise<WriteResult>;
 }
 
 interface ActionMeta {
@@ -141,8 +142,9 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     return write.execute(spec);
   }
 
-  function run<K extends WriteIntent>(intent: K, params: WriteParams[K], overrides: SpecOverrides = {}): void {
-    void runAsync(intent, params, overrides);
+  /** 与 runAsync 一样返回 Promise；页面可选择 await，忽略返回值也不会产生未处理拒绝。 */
+  function run<K extends WriteIntent>(intent: K, params: WriteParams[K], overrides: SpecOverrides = {}): Promise<WriteResult> {
+    return runAsync(intent, params, overrides);
   }
 
   return {
@@ -153,12 +155,12 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     toggleUserStatus: (id) => {
       const current = data.users.find((user) => user.id === id);
       const status = nextStatus(current?.status ?? "disabled");
-      run("USER_STATUS", { id, status }, { label: status === "active" ? t("users.enableAccount") : t("users.disableAccount") });
+      return run("USER_STATUS", { id, status }, { label: status === "active" ? t("users.enableAccount") : t("users.disableAccount") });
     },
     removeUser: (id) => run("USER_DELETE", { id }),
     resetPassword: (id) => {
       const newPassword = generateResetPassword();
-      run("USER_PASSWORD_RESET", { id, newPassword }, {
+      return run("USER_PASSWORD_RESET", { id, newPassword }, {
         // 只在 live 成功时由 write module 展示；未实现功能 绝不吐出明文。
         onCredential: () => ({
           label: t("users.resetPasswordLabel"),
@@ -205,7 +207,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     toggleWebhook: (id) => {
       const hook = data.webhooks.find((item) => item.id === id);
       const status = nextStatus(hook?.status ?? "disabled");
-      run("WEBHOOK_TOGGLE", { id, status });
+      return run("WEBHOOK_TOGGLE", { id, status });
     },
     removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
     testWebhook: (id) => run("WEBHOOK_TEST", { id }),
@@ -221,7 +223,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     toggleApp: (id) => {
       const app = data.apps.find((item) => item.id === id);
       const status = nextStatus(app?.status ?? "disabled");
-      run("APP_TOGGLE", { id, status });
+      return run("APP_TOGGLE", { id, status });
     },
     saveApp: (id, patch) => runAsync("APP_TOGGLE", { id, patch }),
     removeApp: (id) => run("APP_DELETE", { id }),

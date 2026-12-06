@@ -30,7 +30,6 @@ export async function readRuntimeConfig<T extends object>(
   }
 }
 // END deploycontract-generated
-
 export interface ConsoleRuntimeConfig {
   loginBase?: string;
   authBase?: string;

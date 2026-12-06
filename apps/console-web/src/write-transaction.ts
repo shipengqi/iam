@@ -13,6 +13,7 @@ import type {
   WriteSpec,
 } from "./write-ports.ts";
 import { isPartialWrite } from "./write-ports.ts";
+import { beginWrite, endWrite } from "./write-pending.ts";
 import { toConsoleError } from "./console-error.ts";
 
 export type {
@@ -42,6 +43,7 @@ export interface AdminWriteDeps {
 
 export function createAdminWriteModule({ isConnected: connected, effects, http }: AdminWriteDeps): AdminWriteModule {
   async function execute(spec: WriteSpec): Promise<WriteResult> {
+    beginWrite(spec);
     try {
       if (!connected()) throw { code: "LOGIN_REQUIRED", message: t("error.signInFirst") };
       if (INTENTS[spec.intent].localOnly || spec.localOnly) {
@@ -69,6 +71,8 @@ export function createAdminWriteModule({ isConnected: connected, effects, http }
       const message = messageOf(error);
       effects.notify({ text: `${spec.label}失败：${message}`, tone: "error", code });
       return { ok: false, code, message, value: null, credential: null };
+    } finally {
+      endWrite(spec);
     }
   }
 

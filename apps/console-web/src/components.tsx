@@ -2,13 +2,14 @@ import { t } from "./i18n/index.ts";
 // 共享展示组件：Apple 风格外壳、状态、弹窗与作用域栏。
 
 import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
 import type { DataOrigin } from "./data";
 import type { OrgNode } from "./org-directory.ts";
 import { collectionLabel, type CollectionErrors } from "./collections.ts";
 import { describeConsoleError, type ConsoleError } from "./console-error.ts";
 import { originLabel, type LoadedCollection } from "./origins.ts";
 import { statusPresentation, type StatusValue } from "./status.ts";
+import { useAnyWritePending, useWritePending } from "./write-pending.ts";
 import { useConsole } from "./store";
 
 export function OriginBadge({ origin }: { origin: DataOrigin }) {
@@ -144,6 +145,36 @@ export function LoadingRows({ rows = 3, columns = 4 }: { rows?: number; columns?
   );
 }
 
+/** 统一的写请求按钮：pending 时禁用、切换文案，并暴露 aria-busy 给辅助技术。 */
+export function PendingButton({ pending, busyLabel, children, disabled, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  pending: boolean;
+  busyLabel?: string;
+}) {
+  return (
+    <button {...props} disabled={disabled || pending} aria-busy={pending || undefined}>
+      {pending ? (busyLabel ?? t("common.processing")) : children}
+    </button>
+  );
+}
+
+/** 读后刷新提示：保留旧数据，只在头部给一个轻量状态，不再整页闪骨架屏。 */
+export function RefreshHint({ visible }: { visible: boolean }) {
+  if (!visible) return null;
+  return <span className="small subtle" role="status" aria-live="polite">{t("common.refreshing")}</span>;
+}
+
+/** 行级写状态：按业务目标 id 置灰，阻止重复点击，不打断整页操作。 */
+export function PendingRegion({ target, children, className, style, ...props }: HTMLAttributes<HTMLSpanElement> & {
+  target: string;
+}) {
+  const pending = useWritePending(undefined, target);
+  return (
+    <span {...props} className={className} aria-busy={pending || undefined} style={{ ...style, opacity: pending ? 0.55 : style?.opacity, pointerEvents: pending ? "none" : style?.pointerEvents }}>
+      {children}
+    </span>
+  );
+}
+
 export function Modal({ title, children, onClose, footer }: {
   title: string;
   children: ReactNode;
@@ -176,19 +207,30 @@ export function ConfirmDialog({ title, description, confirmLabel, requireText, o
   description: string;
   confirmLabel?: string;
   requireText?: string;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<unknown>;
   onClose: () => void;
 }) {
   const [typed, setTyped] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const writePending = useAnyWritePending();
   const ready = !requireText || typed === requireText;
   const prompt = requireText ? t("dialog.confirmType", { name: requireText }) : "";
+  const confirm = async () => {
+    setSubmitting(true);
+    try {
+      await onConfirm();
+    } finally {
+      setSubmitting(false);
+      onClose();
+    }
+  };
   return (
     <Modal
       title={title}
       onClose={onClose}
       footer={
-        <button className="btn danger-solid" disabled={!ready} onClick={() => { onConfirm(); onClose(); }}>
-          {confirmLabel ?? t("common.confirm")}
+        <button className="btn danger-solid" disabled={!ready || submitting || writePending} onClick={() => void confirm()}>
+          {submitting ? t("common.processing") : (confirmLabel ?? t("common.confirm"))}
         </button>
       }
     >

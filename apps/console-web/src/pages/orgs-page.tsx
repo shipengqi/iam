@@ -1,8 +1,9 @@
 import { t } from "../i18n/index.ts";
 // 组织目录与组织级 MFA 策略
 import { useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { useWritePending } from "../write-pending.ts";
 import { MFA_FACTORS, type MfaFactor } from "../tenant-config.ts";
 import { useOrgMfaPolicy } from "../use-org-mfa-policy.ts";
 
@@ -36,9 +37,9 @@ function OrgMfaPanel({ orgID }: { orgID: string }) {
             </div>
             <p className="full small subtle">{t("orgs.mfaScopeHint")}</p>
             <div className="full">
-              <button className="btn primary small" disabled={saving || loading} onClick={() => void save()}>
-                {saving ? t("common.saving") : t("orgs.mfaSave")}
-              </button>
+              <PendingButton className="btn primary small" pending={saving} busyLabel={t("common.saving")} disabled={loading} onClick={() => void save()}>
+                {t("orgs.mfaSave")}
+              </PendingButton>
             </div>
           </div>
         ) : null}
@@ -50,6 +51,7 @@ function OrgMfaPanel({ orgID }: { orgID: string }) {
 export function OrgsPage() {
   const { origins, scope, setScope, addOrg, removeOrg } = useConsole();
   const { loading, errors, retry } = useCollections(["orgs"]);
+  const creatingPending = useWritePending("ORG_CREATE");
   const [creating, setCreating] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [name, setName] = useState("");
@@ -65,7 +67,7 @@ export function OrgsPage() {
         title={t("nav.orgs")}
         subtitle={t("orgs.desc")}
         origin={origins.orgs}
-        actions={<button className="btn primary" onClick={() => setCreating(true)}>{t("orgs.create")}</button>}
+        actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("orgs.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split wide">
@@ -85,7 +87,7 @@ export function OrgsPage() {
                 </div>
                 <div className="head-actions">
                   <span className="subtle">{t("orgs.edit")}</span>
-                  <button className="btn small danger" onClick={() => setConfirming(true)}>{t("common.delete")}</button>
+                  <PendingRegion target={selected.id}><button className="btn small danger" onClick={() => setConfirming(true)}>{t("common.delete")}</button></PendingRegion>
                 </div>
               </div>
               <div className="two-col" style={{ borderTop: "1px solid var(--iam-selected)", paddingTop: 14 }}>
@@ -112,19 +114,20 @@ export function OrgsPage() {
           description={t("orgs.confirmDelete", { name: selected.name, members: selected.memberCount, bindings: selected.bindingCount })}
           requireText={selected.name}
           onClose={() => setConfirming(false)}
-          onConfirm={() => { removeOrg(selected.id); setScope(null); }}
+          onConfirm={() => removeOrg(selected.id).then((result) => { if (result.ok) setScope(null); })}
         />
       ) : null}
       {creating ? (
         <Modal
           title={t("orgs.create")}
           onClose={() => setCreating(false)}
-          footer={<button className="btn primary" form="org-form" disabled={!name.trim()}>{t("common.create")}</button>}
+          footer={<PendingButton className="btn primary" form="org-form" pending={creatingPending} disabled={!name.trim()}>{t("common.create")}</PendingButton>}
         >
-          <form id="org-form" className="form-grid" onSubmit={(event) => {
+          <form id="org-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!name.trim()) return;
-            addOrg({ name: name.trim(), code: code.trim() || name.trim(), ...(parentId ? { parentId } : {}) });
+            const result = await addOrg({ name: name.trim(), code: code.trim() || name.trim(), ...(parentId ? { parentId } : {}) });
+            if (!result.ok) return;
             setName(""); setCode(""); setParentId(""); setCreating(false);
           }}>
             <label className="full"><span>{t("orgs.name")}</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("orgs.namePlaceholder")} autoFocus /></label>

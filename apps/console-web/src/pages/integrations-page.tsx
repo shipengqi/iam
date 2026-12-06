@@ -1,11 +1,14 @@
 import { t } from "../i18n/index.ts";
 // SCIM / Webhook 集成
 import { useState } from "react";
-import { ConfirmDialog, EmptyState, Modal, OriginBadge, PageHead, Panel, Status } from "../components";
-import { useConsole } from "../store";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, RefreshHint, Status } from "../components";
+import { useCollections, useConsole } from "../store";
+import { useWritePending } from "../write-pending.ts";
 
 export function IntegrationsPage() {
   const { data, origins, addScimToken, removeScimToken } = useConsole();
+  const { loading, errors, retry } = useCollections(["scimTokens"]);
+  const addingPending = useWritePending("SCIM_TOKEN_CREATE");
   const [addingToken, setAddingToken] = useState(false);
   const [confirmToken, setConfirmToken] = useState<string | null>(null);
   const [tokenName, setTokenName] = useState("");
@@ -14,17 +17,19 @@ export function IntegrationsPage() {
   return (
     <>
       <PageHead title={t("nav.integrations")} subtitle={t("integrations.desc")} />
+      <CollectionErrors errors={errors} retry={retry} />
       <div className="two-col">
         <Panel title="SCIM Token" subtitle={t("integrations.scimDesc")}
-          actions={<><OriginBadge origin={origins.scimTokens} /><button className="btn primary" onClick={() => setAddingToken(true)}>{t("integrations.createToken")}</button></>}>
+          actions={<><RefreshHint visible={loading} /><OriginBadge origin={origins.scimTokens} /><button className="btn primary" onClick={() => setAddingToken(true)}>{t("integrations.createToken")}</button></>}>
           <div className="row c4 head"><span>{t("common.name")}</span><span>{t("identity.prefix")}</span><span>{t("integrations.lastUsed")}</span><span>{t("permissions.action")}</span></div>
-          {data.scimTokens.map((token) => (
+          {loading ? <LoadingRows columns={4} /> : null}
+          {!loading ? data.scimTokens.map((token) => (
             <div className="row c4" key={token.id}>
               <span>{token.name}</span><span className="mono small">{token.prefix}</span><span className="mono small">{token.lastUsed || "—"}</span>
               <button className="btn ghost small" onClick={() => setConfirmToken(token.id)}>{t("integrations.revoke")}</button>
             </div>
-          ))}
-          {!data.scimTokens.length ? <EmptyState title={t("integrations.noTokens")} description={t("integrations.tokenDesc")} /> : null}
+          )) : null}
+          {!loading && !data.scimTokens.length ? <EmptyState title={t("integrations.noTokens")} description={t("integrations.tokenDesc")} /> : null}
         </Panel>
         <Panel title="Webhook" subtitle={t("integrations.hmacHint")}
           actions={<><OriginBadge origin={origins.webhooks} /><button className="btn primary" disabled title={t("common.unavailable")}>{t("integrations.addWebhookUnavailable")}</button></>}>
@@ -51,11 +56,13 @@ export function IntegrationsPage() {
       ) : null}
 
       {addingToken ? (
-        <Modal title={t("integrations.createScimToken")} onClose={() => setAddingToken(false)} footer={<button className="btn primary" form="token-form" disabled={!tokenName.trim()}>{t("common.create")}</button>}>
-          <form id="token-form" className="form-grid" onSubmit={(event) => {
+        <Modal title={t("integrations.createScimToken")} onClose={() => setAddingToken(false)} footer={<PendingButton className="btn primary" form="token-form" pending={addingPending} disabled={!tokenName.trim()}>{t("common.create")}</PendingButton>}>
+          <form id="token-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!tokenName.trim()) return;
-            addScimToken(tokenName.trim()); setTokenName(""); setAddingToken(false);
+            const result = await addScimToken(tokenName.trim());
+            if (!result.ok) return;
+            setTokenName(""); setAddingToken(false);
           }}>
             <label className="full"><span>{t("common.name")}</span><input value={tokenName} onChange={(event) => setTokenName(event.target.value)} placeholder="hr-sync" autoFocus /></label>
           </form>

@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // ABAC 策略管理
 import { useState } from "react";
-import { ConfirmDialog, EmptyState, Modal, PageHead, Panel, Status } from "../components";
+import { ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
 import { useABACPolicies } from "../use-abac-policies.ts";
 
@@ -49,23 +49,25 @@ export function ABACPage() {
         title={t("abac.title")}
         subtitle={t("abac.desc")}
         actions={<>
+          <RefreshHint visible={loading} />
           <button className="btn" onClick={() => void reload()} disabled={loading}>{t("common.reload")}</button>
           <button className="btn primary" onClick={() => { setEditing(null); setDraft(abacDraftOf()); setDraftError(null); }}>{t("abac.create")}</button>
         </>}
       />
       <Panel>
         <div className="row c5a head"><span>{t("abac.effect")}</span><span>{t("abac.resource")}</span><span>{t("abac.action")}</span><span>{t("abac.priority")}</span><span>{t("common.status")}</span></div>
-        {policies.map((policy) => (
+        {loading ? <LoadingRows columns={5} /> : null}
+        {!loading ? policies.map((policy) => (
           <div className="row c5a" key={policy.id}>
             <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
-            <span className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
+            <span className="head-actions"><PendingRegion target={policy.id}><Status value={policy.enabled ? "active" : "disabled"} />
               <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
               <button className="btn ghost small" disabled={busy} onClick={() => { if (policy.enabled) setConfirm({ id: policy.id, name: policy.name, kind: "disable" }); else void toggle(policy); }}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
               <button className="btn ghost small" disabled={busy} onClick={() => setConfirm({ id: policy.id, name: policy.name, kind: "delete" })}>{t("abac.delete")}</button>
-            </span>
+            </PendingRegion></span>
           </div>
-        ))}
-        {!policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}
+        )) : null}
+        {!loading && !policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}
         {error ? <p className="policy-error" role="alert">{error}</p> : null}
       </Panel>
 
@@ -75,11 +77,9 @@ export function ABACPage() {
           description={confirm.kind === "delete" ? t("abac.confirmDelete", { name: confirm.name }) : t("abac.confirmDisable", { name: confirm.name })}
           onClose={() => setConfirm(null)}
           onConfirm={() => {
-            if (confirm.kind === "delete") void remove(confirm.id);
-            else {
-              const target = policies.find((policy) => policy.id === confirm.id);
-              if (target) void toggle(target);
-            }
+            if (confirm.kind === "delete") return remove(confirm.id);
+            const target = policies.find((policy) => policy.id === confirm.id);
+            return target ? toggle(target) : undefined;
           }}
         />
       ) : null}
@@ -88,7 +88,7 @@ export function ABACPage() {
         <Modal
           title={current ? `${t("common.edit")} · ${current.name}` : t("abac.create")}
           onClose={() => { setEditing(null); setDraft(null); setDraftError(null); }}
-          footer={<button className="btn primary" onClick={() => void submit()} disabled={busy}>{busy ? t("common.saving") : t("abac.save")}</button>}
+          footer={<PendingButton className="btn primary" onClick={() => void submit()} pending={busy} busyLabel={t("common.saving")}>{t("abac.save")}</PendingButton>}
         >
           <p className="hint">{t("abac.desc")}</p>
           <div className="form-grid">

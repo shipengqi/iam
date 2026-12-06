@@ -1,14 +1,16 @@
 import { t } from "../i18n/index.ts";
 // 用户目录
 import { useMemo, useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail, Status } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { useWritePending } from "../write-pending.ts";
 import { statusLabel } from "../status.ts";
 import { formatInstant } from "../audit-time.ts";
 
 export function UsersPage() {
   const { data, origins, scope, setScope, connected, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified } = useConsole();
   const { loading, errors, retry } = useCollections(["users", "orgs"]);
+  const creatingPending = useWritePending("USER_CREATE");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -33,7 +35,7 @@ export function UsersPage() {
         title={t("nav.users")}
         subtitle={t("users.desc")}
         origin={origins.users}
-        actions={<button className="btn primary" onClick={() => setCreating(true)}>{t("users.create")}</button>}
+        actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("users.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split">
@@ -95,15 +97,15 @@ export function UsersPage() {
               <div className="field-row"><span>MFA</span><span>{selected.mfa == null ? "—" : selected.mfa ? <><i className="status-dot ok" />{t("common.enabled")}</> : t("users.mfaDisabled")}</span></div>
             </div>
           </div>
-          <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="btn" disabled={!selected.lockedUntil} onClick={() => unlockUser(selected.id)}>{t("users.unlock")}</button>
+          <PendingRegion target={selected.id} className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="btn" disabled={!selected.lockedUntil} onClick={() => void unlockUser(selected.id)}>{t("users.unlock")}</button>
             <button className="btn" onClick={() => setConfirm("resetPassword")}>{t("users.resetPassword")}</button>
             <button className="btn" onClick={() => setConfirm("forceLogout")}>{t("users.forceLogout")}</button>
-            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => resendUserEmailVerification(selected.id)}>{t("users.resendVerification")}</button>
+            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => void resendUserEmailVerification(selected.id)}>{t("users.resendVerification")}</button>
             <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => setConfirm("verify")}>{t("users.markVerified")}</button>
-            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else toggleUserStatus(selected.id); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
+            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else void toggleUserStatus(selected.id); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
             <button className="btn danger" onClick={() => setConfirm("delete")}>{t("users.delete")}</button>
-          </div>
+          </PendingRegion>
         </Panel>
       ) : null}
       {selected && confirm ? (
@@ -121,11 +123,12 @@ export function UsersPage() {
           requireText={confirm === "delete" ? selected.name : undefined}
           onClose={() => setConfirm(null)}
           onConfirm={() => {
-            if (confirm === "delete") { removeUser(selected.id); setSelectedId(null); }
-            if (confirm === "forceLogout") forceLogout(selected.id);
-            if (confirm === "disable") toggleUserStatus(selected.id);
-            if (confirm === "resetPassword") resetPassword(selected.id);
-            if (confirm === "verify" && selected.email) markUserEmailVerified(selected.id, selected.email);
+            if (confirm === "delete") return removeUser(selected.id).then((result) => { if (result.ok) setSelectedId(null); });
+            if (confirm === "forceLogout") return forceLogout(selected.id);
+            if (confirm === "disable") return toggleUserStatus(selected.id);
+            if (confirm === "resetPassword") return resetPassword(selected.id);
+            if (confirm === "verify" && selected.email) return markUserEmailVerified(selected.id, selected.email);
+            return undefined;
           }}
         />
       ) : null}
@@ -135,15 +138,16 @@ export function UsersPage() {
         <Modal
           title={t("users.create")}
           onClose={() => setCreating(false)}
-          footer={<button className="btn primary" form="user-form" disabled={!form.name.trim() || !form.username.trim() || !form.password}>{t("common.create")}</button>}
+          footer={<PendingButton className="btn primary" form="user-form" pending={creatingPending} disabled={!form.name.trim() || !form.username.trim() || !form.password}>{t("common.create")}</PendingButton>}
         >
-          <form id="user-form" className="form-grid" onSubmit={(event) => {
+          <form id="user-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!form.name.trim() || !form.username.trim() || !form.password) return;
-            addUser({
+            const result = await addUser({
               name: form.name.trim(), username: form.username.trim(), password: form.password,
               email: form.email.trim(), orgIds: form.orgId ? [form.orgId] : [],
             });
+            if (!result.ok) return;
             setForm({ name: "", username: "", password: "", email: "", orgId: "" });
             setCreating(false);
           }}>

@@ -1,12 +1,14 @@
 import { t } from "../i18n/index.ts";
 // 身份来源与外部主体预绑定
 import { useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, Status } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { useCollections, useConsole } from "../store";
+import { useWritePending } from "../write-pending.ts";
 
 export function IdentityPage() {
   const { data, origins, addProvider, saveProvider, removeProvider, prebindIdentity } = useConsole();
   const { loading, errors, retry } = useCollections(["providers", "scimTokens"]);
+  const creatingPending = useWritePending("IDP_CREATE");
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);
@@ -22,6 +24,7 @@ export function IdentityPage() {
         subtitle={t("identity.desc")}
         origin={origins.providers}
         actions={<>
+          <RefreshHint visible={loading} />
           <button className="btn" onClick={() => setMapping(true)}>{t("identity.presetExternal")}</button>
           <button className="btn primary" onClick={() => setCreating(true)}>{t("identity.add")}</button>
         </>}
@@ -32,10 +35,10 @@ export function IdentityPage() {
         {!loading ? <>
           <div className="row c5 head"><span>{t("common.name")}</span><span>{t("common.type")}</span><span>{t("common.status")}</span><span>{t("apps.callbackUrl")}</span><span>{t("integrations.lastUsed")}</span></div>
           {data.providers.map((provider) => (
-            <div key={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
+            <PendingRegion key={provider.key} target={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
               <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} /></span>
               <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed || "—"}</span>
-            </div>
+            </PendingRegion>
           ))}
           {!data.providers.length ? <EmptyState title={t("identity.empty")} description={t("identity.emptyDesc")} /> : null}
         </> : null}
@@ -43,10 +46,10 @@ export function IdentityPage() {
 
       {selected ? (
         <Panel title={t("integrations.configTitle", { name: selected.name })} subtitle={t("identity.configHint")}
-          actions={<>
+          actions={<PendingRegion target={selected.key} className="head-actions">
             <button className="btn" disabled title={t("common.unavailable")}>{t("integrations.testUnavailable")}</button>
-            <button className="btn primary" onClick={() => saveProvider(selected.key, { name: selected.name })}>{t("integrations.saveConfig")}</button>
-          </>}>
+            <button className="btn primary" onClick={() => void saveProvider(selected.key, { name: selected.name })}>{t("integrations.saveConfig")}</button>
+          </PendingRegion>}>
           <div className="panel-body">
             <div className="field-row"><span>Client ID</span><span className="mono">{selected.clientId || "—"}</span></div>
             <div className="field-row"><span>Client Secret</span><span className="mono">••••••••••••</span></div>
@@ -73,27 +76,30 @@ export function IdentityPage() {
           requireText={confirm === "delete" ? selected?.name : undefined}
           onClose={() => setConfirm(null)}
           onConfirm={() => {
-            if (confirm === "delete" && selected) { removeProvider(selected.key); setSelectedKey(""); }
-            if (confirm === "disable" && selected) saveProvider(selected.key, { status: "disabled" });
+            if (confirm === "delete" && selected) {
+              return removeProvider(selected.key).then((result) => { if (result.ok) setSelectedKey(""); });
+            }
+            if (confirm === "disable" && selected) return saveProvider(selected.key, { status: "disabled" });
             if (confirm === "prebind") {
-              prebindIdentity({
+              return prebindIdentity({
                 userId: mappingForm.userId.trim(),
                 providerKey: mappingForm.providerKey.trim(),
                 subject: mappingForm.subject.trim(),
                 ...(mappingForm.email.trim() ? { email: mappingForm.email.trim() } : {}),
-              });
-              setMappingForm({ userId: "", providerKey: "corp", subject: "", email: "" });
+              }).then((result) => { if (result.ok) setMappingForm({ userId: "", providerKey: "corp", subject: "", email: "" }); });
             }
+            return undefined;
           }}
         />
       ) : null}
 
       {creating ? (
-        <Modal title={t("identity.add")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="provider-form" disabled={!form.key.trim() || !form.name.trim()}>{t("common.add")}</button>}>
-          <form id="provider-form" className="form-grid" onSubmit={(event) => {
+        <Modal title={t("identity.add")} onClose={() => setCreating(false)} footer={<PendingButton className="btn primary" form="provider-form" pending={creatingPending} disabled={!form.key.trim() || !form.name.trim()}>{t("common.add")}</PendingButton>}>
+          <form id="provider-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!form.key.trim() || !form.name.trim()) return;
-            addProvider({ key: form.key.trim(), name: form.name.trim(), type: form.type, callback: form.callback.trim() });
+            const result = await addProvider({ key: form.key.trim(), name: form.name.trim(), type: form.type, callback: form.callback.trim() });
+            if (!result.ok) return;
             setSelectedKey(form.key.trim());
             setForm({ key: "", name: "", type: "OIDC", callback: "" }); setCreating(false);
           }}>

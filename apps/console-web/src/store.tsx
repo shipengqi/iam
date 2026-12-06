@@ -26,6 +26,9 @@ import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
 import {
   declaredErrors, initialRetryState, loadPlan, retryReducer, type CollectionErrors,
 } from "./collections.ts";
+import {
+  beginCollectionLoading, clearCollectionLoading, endCollectionLoading, useCollectionLoading,
+} from "./collection-loading.ts";
 
 const themeStore = createThemeStorage("iam_console_theme");
 
@@ -50,7 +53,6 @@ export interface ConsoleContextValue extends AdminWriteActions {
   connect: () => Promise<void>;
   /** OIDC 登出：清本地 token + 跳 end_session 撤销服务端凭据。 */
   disconnect: () => void;
-  loading: boolean;
   errors: LoadErrors;
   /** 一次重试覆盖声明的全部集合；其它集合的错误与数据不受影响。 */
   retryCollections: (collections: readonly LoadedCollection[]) => void;
@@ -76,7 +78,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(themeStore.read()));
   const [connected] = useState(isConnected);
   const [connection] = useState<Connection>(readConnection);
-  const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<LoadErrors>({});
   const [retryState, dispatchRetry] = useReducer(retryReducer, initialRetryState);
   const { attempt } = retryState;
@@ -107,7 +108,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     if (!connected) {
       setData(emptyData(readConnection().tenant));
       setOrigins(emptyOrigins());
-      setLoading(false);
+      clearCollectionLoading();
       setErrors({});
       dispatchRetry({ kind: "load" });
       return;
@@ -115,7 +116,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     // 重试计划只在 attempt / connected 变化时消费一次；清空目标不会重跑本 effect。
     const plan = loadPlan(retryState);
     dispatchRetry({ kind: "load" });
-    setLoading(true);
+    beginCollectionLoading(plan);
     setErrors((current) => {
       const next = { ...current };
       for (const collection of plan) delete next[collection];
@@ -136,7 +137,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       .catch((reason) => {
         if (!cancelled) setErrors((current) => ({ ...current, audit: toConsoleError(reason, "CONSOLE_LOAD_FAILED") }));
       })
-      .finally(() => { if (!cancelled) setLoading(false); });
+      .finally(() => { endCollectionLoading(plan); });
     return () => { cancelled = true; };
   }, [connected, attempt]);
 
@@ -184,11 +185,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     data, origins, page, setPage, scope, setScope,
     theme: resolved, themeMode, setThemeMode,
     connected, connection, connect, disconnect,
-    loading, errors, retryCollections: (collections) => dispatchRetry({ kind: "retry", collections }),
+    errors, retryCollections: (collections) => dispatchRetry({ kind: "retry", collections }),
     notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, loading, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }
@@ -214,7 +215,8 @@ export interface CollectionView {
 
 /** 页面只声明依赖集合，不再自己拼 error pick 与 retry 序列。 */
 export function useCollections(collections: readonly LoadedCollection[]): CollectionView {
-  const { loading, errors, retryCollections } = useConsole();
+  const { errors, retryCollections } = useConsole();
+  const loading = useCollectionLoading(collections);
   return {
     loading,
     errors: declaredErrors(errors, collections),

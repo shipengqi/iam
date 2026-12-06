@@ -377,3 +377,34 @@ func TestSeedNewGrantsAdvanceExistingTenantPolicy(t *testing.T) {
 		t.Fatal("idempotent seed replay changed the policy version")
 	}
 }
+
+func TestSeedBuiltinAppFlag(t *testing.T) {
+	store, gdb, done := testStore(t)
+	defer done()
+
+	f := uniqueSeed("builtin_")
+	f.Apps = []seed.App{{
+		Tenant: f.Tenants[0].Code, ID: "seed_app_" + f.Tenants[0].Code,
+		ClientID: "console", Name: "控制台", RedirectURIs: []string{"https://console.example.test/"},
+		IsBuiltin: true,
+	}}
+	defer cleanupSeed(t, gdb, f)
+
+	result, err := seed.Apply(context.Background(), store, f)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if result.Apps != 1 {
+		t.Fatalf("apps = %d, want 1", result.Apps)
+	}
+	ctx := domain.WithSystemCall(context.Background())
+	var app domain.App
+	if err := gdb.WithContext(ctx).
+		Where("client_id = ? AND tenant_id = (SELECT id FROM tenants WHERE code = ?)", "console", f.Tenants[0].Code).
+		First(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !app.Builtin {
+		t.Fatal("seeded console app must be marked builtin")
+	}
+}

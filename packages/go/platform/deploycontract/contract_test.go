@@ -234,9 +234,11 @@ func appsColumns(t *testing.T, root string) map[string]struct{} {
 		"migrations/postgres/000001_init.up.sql",
 		"migrations/postgres/000019_oidc_client_policy.up.sql",
 		"migrations/postgres/000021_backchannel_logout.up.sql",
+		"migrations/postgres/000035_app_builtin.up.sql",
 		"migrations/mysql/000001_init.up.sql",
 		"migrations/mysql/000019_oidc_client_policy.up.sql",
 		"migrations/mysql/000021_backchannel_logout.up.sql",
+		"migrations/mysql/000035_app_builtin.up.sql",
 	}
 	create := regexp.MustCompile(`(?is)CREATE TABLE apps \((.*?)\);`)
 	addCol := regexp.MustCompile(`(?i)ALTER TABLE apps ADD COLUMN (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`)
@@ -328,6 +330,11 @@ func TestRegistrationRenderPreservesConflictSemantics(t *testing.T) {
 	}
 	if strings.Contains(console, "name=EXCLUDED.name") {
 		t.Error("console INSERT must not refresh name on conflict")
+	}
+	for _, sql := range []string{pages, console} {
+		if !strings.Contains(sql, "is_builtin") || !strings.Contains(sql, "'true'") {
+			t.Error("deployment-owned clients must be registered as builtin")
+		}
 	}
 	deploy, err := os.ReadFile(filepath.Join(rootPath(t), "deploy/ecs/deploy.sh"))
 	if err != nil {

@@ -32,6 +32,8 @@ export interface DraftSpec<TDraft, TServer> {
   publishGuard?(draft: TDraft, baseline: TDraft): string | null;
   /** dirty 判定；缺省按草稿与基准的 JSON 比较。 */
   dirty?(draft: TDraft, baseline: TDraft): boolean;
+  /** 把装载状态同步到集合级 loading 注册表，供统一骨架屏消费。 */
+  onLoadingChange?(loading: boolean): void;
 }
 
 export interface DraftSnapshot<TDraft> {
@@ -69,7 +71,8 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
   let server: TServer | null = null;
   let draft: TDraft | null = null;
   let baseline: TDraft | null = null;
-  let loading = false;
+  // 首次渲染即视为加载中：避免挂载后的 useEffect 才开始 load 时闪一下空状态。
+  let loading = true;
   let saving = false;
   let publishing = false;
   let validationError: string | null = null;
@@ -121,6 +124,7 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
       const mine = ++generation;
       loading = true;
       validationError = null;
+      spec.onLoadingChange?.(true);
       publishChange();
       try {
         const next = await spec.load();
@@ -141,6 +145,8 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
         // 读取失败保留上一次草稿与基准；错误归属本集合，其余集合不受影响。
         setLoadResult("rejected", reason);
       } finally {
+        // 即使本次 load 已被更新的 generation 取代，注册表也必须释放自己的计数。
+        spec.onLoadingChange?.(false);
         if (mine === generation) {
           loading = false;
           publishChange();

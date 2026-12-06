@@ -114,6 +114,7 @@
       "id": "app-e2e-full-console",
       "client_id": "console",
       "name": "E2E 管理控制台",
+      "is_builtin": true,
       "redirect_uris": [
         "http://127.0.0.1:4182/"
       ],
@@ -138,6 +139,7 @@
       "id": "app-e2e-policy-console",
       "client_id": "console",
       "name": "E2E 管理控制台",
+      "is_builtin": true,
       "redirect_uris": [
         "http://127.0.0.1:4182/"
       ],

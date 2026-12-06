@@ -1,6 +1,6 @@
 import { t } from "../i18n/index.ts";
 // 租户策略配置
-import { PageHead, Panel } from "../components";
+import { LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useTenantPolicy } from "../use-tenant-policy.ts";
 import { CAPTCHA_MODE_OPTIONS } from "../tenant-policy.ts";
 import { MFA_FACTORS, type CaptchaMode, type MfaFactor } from "../tenant-config.ts";
@@ -15,15 +15,16 @@ export function PoliciesPage() {
         title={t("nav.policies")}
         subtitle={t("policies.desc")}
         actions={<>
+          <RefreshHint visible={loading} />
           <button className="btn" onClick={() => void reload()} disabled={loading}>{t("common.reload")}</button>
-          <button className="btn primary" onClick={() => void save()} disabled={!draft || loading || saving}>
-            {saving ? t("common.saving") : t("policies.save")}
-          </button>
+          <PendingButton className="btn primary" onClick={() => void save()} pending={saving} busyLabel={t("common.saving")} disabled={!draft || loading}>
+            {t("policies.save")}
+          </PendingButton>
         </>}
       />
+      {loading ? <Panel><LoadingRows columns={3} /></Panel> : null}
       <Panel title={t("policies.password")} subtitle={t("policies.saveHint")}>
         <div className="panel-body">
-          {loading ? <p className="small">{t("common.loading")}</p> : null}
           {error ? <p className="policy-error" role="alert">{error}</p> : null}
           {draft ? (
             <div className="form-grid">

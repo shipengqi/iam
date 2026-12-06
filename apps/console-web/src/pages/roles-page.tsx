@@ -1,8 +1,9 @@
 import { t } from "../i18n/index.ts";
 // 角色与成员绑定
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { useWritePending } from "../write-pending.ts";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
 import { isPartialWrite } from "../write-ports.ts";
 
@@ -13,6 +14,8 @@ function samePermissions(a: readonly string[], b: readonly string[]): boolean {
 export function RolesPage() {
   const { data, origins, scope, setScope, notify, addRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
+  const creatingPending = useWritePending("ROLE_CREATE");
+  const bindingPending = useWritePending("ROLE_BINDING_ADD");
   // 不预设样本角色 id：列表到达后由 roles[0] 兜底，避免演示数据决定首屏选择。
   const [selectedId, setSelectedId] = useState<string>("");
   const [creating, setCreating] = useState(false);
@@ -85,7 +88,7 @@ export function RolesPage() {
         title={t("nav.roles")}
         subtitle={t("roles.desc")}
         origin={origins.roles}
-        actions={<button className="btn primary" onClick={() => setCreating(true)}>{t("roles.create")}</button>}
+        actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("roles.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split">
@@ -117,7 +120,7 @@ export function RolesPage() {
               ))}
             </div>
             <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
-              <button className="btn primary" onClick={savePermissions} disabled={saving || loading}>{t("roles.savePermissions")}</button>
+              <PendingButton className="btn primary" onClick={savePermissions} pending={saving} busyLabel={t("common.saving")} disabled={loading}>{t("roles.savePermissions")}</PendingButton>
               {saveError ? <p className="subtle" role="alert">{saveError}</p> : null}
             </div>
           </Panel>
@@ -134,7 +137,7 @@ export function RolesPage() {
                   <span>{binding.userName}</span><span className="subtle">{binding.org ? directory.name(binding.org.id) : t("roles.scopeTenant")}</span>
                   <span>{binding.inherit ? <span className="pill">{t("roles.inherit")}</span> : <span className="subtle">{t("roles.scopeOrgOnly")}</span>}</span>
                   <span className="mono small">{binding.createdAt}</span>
-                  <button className="btn ghost small" onClick={() => setConfirmBinding(binding.id)}>{t("common.remove")}</button>
+                  <PendingRegion target={binding.id}><button className="btn ghost small" onClick={() => setConfirmBinding(binding.id)}>{t("common.remove")}</button></PendingRegion>
                 </div>
               ))}
               {!selected.bindings.length ? <EmptyState title={t("roles.noMembers")} description={t("roles.membersHint")} /> : null}
@@ -153,11 +156,12 @@ export function RolesPage() {
       ) : null}
 
       {creating ? (
-        <Modal title={t("roles.create")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="role-form" disabled={!newRole.name.trim()}>{t("common.create")}</button>}>
-          <form id="role-form" className="form-grid" onSubmit={(event) => {
+        <Modal title={t("roles.create")} onClose={() => setCreating(false)} footer={<PendingButton className="btn primary" form="role-form" pending={creatingPending} disabled={!newRole.name.trim()}>{t("common.create")}</PendingButton>}>
+          <form id="role-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!newRole.name.trim()) return;
-            addRole(newRole.name.trim(), newRole.scope);
+            const result = await addRole(newRole.name.trim(), newRole.scope);
+            if (!result.ok) return;
             setNewRole({ name: "", scope: tenantScope }); setCreating(false);
           }}>
             <label className="full"><span>{t("roles.name")}</span><input value={newRole.name} onChange={(event) => setNewRole({ ...newRole, name: event.target.value })} autoFocus /></label>
@@ -170,16 +174,17 @@ export function RolesPage() {
       ) : null}
 
       {addingMember && selected ? (
-        <Modal title={t("roles.addRoleMember")} onClose={() => setAddingMember(false)} footer={<button className="btn primary" form="binding-form" disabled={!member.userId}>{t("common.add")}</button>}>
-          <form id="binding-form" className="form-grid" onSubmit={(event) => {
+        <Modal title={t("roles.addRoleMember")} onClose={() => setAddingMember(false)} footer={<PendingButton className="btn primary" form="binding-form" pending={bindingPending} disabled={!member.userId}>{t("common.add")}</PendingButton>}>
+          <form id="binding-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             const user = data.users.find((item) => item.id === member.userId);
             if (!user) return;
-            addRoleBinding(selected.id, {
+            const result = await addRoleBinding(selected.id, {
               userId: user.id, userName: user.name,
               org: directory.ref(member.orgId),
               inherit: member.inherit,
             });
+            if (!result.ok) return;
             setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(false);
           }}>
             <label className="full"><span>{t("nav.users")}</span><select value={member.userId} onChange={(event) => setMember({ ...member, userId: event.target.value })}>

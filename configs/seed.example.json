@@ -92,6 +92,7 @@
       "id": "app-console",
       "client_id": "console",
       "name": "IAM 管理控制台",
+      "is_builtin": true,
       "redirect_uris": [
         "http://localhost:5174/"
       ],

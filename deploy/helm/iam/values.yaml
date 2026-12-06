@@ -107,7 +107,6 @@ secrets:
   aliyunSMSTemplateCode: ""
   mysqlPassword: ""
 # END deploycontract-generated
-
 auth:
   enabled: true
   replicas: 1

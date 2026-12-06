@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { type ResolvedTheme } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
 import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "../login-page-url.ts";
-import { ConfirmDialog, PageHead, Panel } from "../components";
+import { ConfirmDialog, LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useConsole } from "../store";
 import { createBrandingEditor } from "../branding-editor.ts";
 import { useBranding } from "../use-branding.ts";
@@ -15,7 +15,7 @@ type PreviewDevice = "desktop" | "mobile";
 
 export function BrandingPage() {
   const { origins } = useConsole();
-  const { draft, dirty, saving, publishing, error, update, save, publish, reload } = useBranding();
+  const { draft, dirty, loading, saving, publishing, error, update, save, publish, reload } = useBranding();
   const locales = draft?.locale?.join(", ") ?? "";
   const [previewTheme, setPreviewTheme] = useState<ResolvedTheme>("light");
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
@@ -35,15 +35,16 @@ export function BrandingPage() {
         subtitle={draft ? `草稿 v${draft.draftVersion} · ${draft.publishedAt ? `上次发布 ${draft.publishedAt.slice(0, 10)}` : t("branding.notPublished")}` : t("common.loading")}
         origin={origins.branding}
         actions={<>
+          <RefreshHint visible={loading} />
           <button className="btn" onClick={reload} disabled={saving || publishing}>{t("common.reload")}</button>
-          <button className="btn" onClick={() => void save()} disabled={!draft || saving || publishing || !dirty}>{t("branding.saveDraft")}</button>
+          <PendingButton className="btn" onClick={() => void save()} pending={saving} busyLabel={t("common.saving")} disabled={!draft || publishing || !dirty}>{t("branding.saveDraft")}</PendingButton>
           <button className="btn primary" onClick={() => setConfirming(true)} disabled={!draft || saving || publishing || dirty}>{t("branding.publish")}</button>
         </>}
       />
       {error ? <p className="policy-error" role="alert">{error}</p> : null}
       <Panel title={t("branding.fields")} subtitle={t("branding.fieldsHint")}>
         <div className="panel-body">
-          {!draft ? <p className="small">{t("common.loading")}</p> : (
+          {!draft ? <LoadingRows columns={2} /> : (
             <div className="form-grid">
               <label><span>{t("branding.productName")}</span><input value={draft.productName} onChange={(event) => update({ productName: event.target.value })} /></label>
               <label><span>{t("orgs.name")}</span><input value={draft.organizationName ?? ""} onChange={(event) => update({ organizationName: event.target.value })} /></label>
@@ -99,7 +100,7 @@ export function BrandingPage() {
               preview
               onToggleTheme={() => setPreviewTheme((current) => current === "light" ? "dark" : "light")}
             />
-          ) : <div className="small" style={{ padding: 16 }}>{t("common.loading")}</div>}
+          ) : <div style={{ padding: 16 }}><LoadingRows columns={3} /></div>}
         </div>
       </section>
       {confirming ? (
@@ -107,7 +108,7 @@ export function BrandingPage() {
           title={t("branding.publish")}
           description={t("branding.confirmPublish")}
           onClose={() => setConfirming(false)}
-          onConfirm={() => void publish()}
+          onConfirm={() => publish()}
         />
       ) : null}
       <p className="hint">{t("branding.draftHint")}</p>

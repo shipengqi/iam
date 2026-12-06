@@ -17,6 +17,7 @@ const accepted = (value: unknown): WriteResult => ({
 export interface BrandingEditorView {
   draft: Branding | null;
   dirty: boolean;
+  loading: boolean;
   saving: boolean;
   publishing: boolean;
   error: string | null;
@@ -58,6 +59,7 @@ export function useBranding(): BrandingEditorView {
   return {
     draft: view.draft,
     dirty: view.dirty,
+    loading: view.loading,
     saving: view.saving,
     publishing: view.publishing,
     error: view.error,
