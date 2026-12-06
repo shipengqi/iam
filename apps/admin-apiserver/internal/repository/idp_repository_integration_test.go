@@ -68,7 +68,11 @@ func TestIdentityProviderRepositoryIntegration(t *testing.T) {
 	}
 
 	var stored string
-	if err := gdb.Raw(`SELECT config::text FROM identity_providers WHERE id = ?`, provider.ID).Scan(&stored).Error; err != nil {
+	storedSQL := `SELECT config::text FROM identity_providers WHERE id = ?`
+	if gdb.Dialector.Name() == "mysql" {
+		storedSQL = `SELECT CAST(config AS CHAR) FROM identity_providers WHERE id = ?`
+	}
+	if err := gdb.Raw(storedSQL, provider.ID).Scan(&stored).Error; err != nil {
 		t.Fatalf("read stored config: %v", err)
 	}
 	if !json.Valid([]byte(stored)) || strings.Contains(stored, "topsecret") {
@@ -91,7 +95,7 @@ func TestIdentityProviderRepositoryIntegration(t *testing.T) {
 	if err := repo.Update(ctx, "corp", "", updated, ""); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if err := gdb.Raw(`SELECT config::text FROM identity_providers WHERE id = ?`, provider.ID).Scan(&stored).Error; err != nil {
+	if err := gdb.Raw(storedSQL, provider.ID).Scan(&stored).Error; err != nil {
 		t.Fatalf("read stored config: %v", err)
 	}
 	if decrypted, err := secret.Decrypt(stored); err != nil || decrypted != updated {

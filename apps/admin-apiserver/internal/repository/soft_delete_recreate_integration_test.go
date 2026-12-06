@@ -52,9 +52,11 @@ func TestSoftDeletedBusinessKeyCanBeReused(t *testing.T) {
 	if err := tenantRepo.Create(sysCtx, tenant); err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
-	defer func() { _ = gdb.WithContext(sysCtx).Exec(`DELETE FROM roles WHERE tenant_id = ?`, tid).Error
+	defer func() {
+		_ = gdb.WithContext(sysCtx).Exec(`DELETE FROM roles WHERE tenant_id = ?`, tid).Error
 		_ = gdb.WithContext(sysCtx).Exec(`DELETE FROM orgs WHERE tenant_id = ?`, tid).Error
-		_ = tenantRepo.Delete(sysCtx, tid) }()
+		_ = tenantRepo.Delete(tenantCtx, tid)
+	}()
 
 	// role：创建 → 软删 → 同 code 重建。
 	rbacRepo := repository.NewGormRBACRepository(store)
@@ -90,7 +92,7 @@ func TestSoftDeletedBusinessKeyCanBeReused(t *testing.T) {
 	}
 
 	// tenant：软删后同 code 重建。
-	if err := tenantRepo.Delete(sysCtx, tid); err != nil {
+	if err := tenantRepo.Delete(tenantCtx, tid); err != nil {
 		t.Fatalf("delete tenant: %v", err)
 	}
 	t2 := &domain.Tenant{ID: "t_sd2_" + suffix, Code: tenant.Code, Name: "SoftDelete again",
@@ -99,5 +101,5 @@ func TestSoftDeletedBusinessKeyCanBeReused(t *testing.T) {
 	if err := tenantRepo.Create(sysCtx, t2); err != nil {
 		t.Fatalf("recreate tenant after soft delete must succeed: %v", err)
 	}
-	defer func() { _ = tenantRepo.Delete(sysCtx, t2.ID) }()
+	defer func() { _ = tenantRepo.Delete(domain.WithTenant(context.Background(), t2.ID), t2.ID) }()
 }

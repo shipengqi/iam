@@ -11,4 +11,4 @@ WHERE domain IS NOT NULL;
 
 CREATE UNIQUE INDEX uk_tenants_active_domain
     ON tenants (lower(domain))
-    WHERE domain IS NOT NULL AND deleted_at IS NULL;
+    WHERE domain IS NOT NULL AND domain <> '' AND deleted_at IS NULL;

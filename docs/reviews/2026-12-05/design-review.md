@@ -490,7 +490,7 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 **语义**：未知域名显式失败，不回退 `t-bootstrap` 或任何默认租户；停用/删除租户不参与发现。console 登录链接里的显式 `tenant_id` 是锁定契约，邮箱域名不得覆盖。租户页面根地址仍只来自部署契约 `PAGES_BASE_URL`，不把 `Tenant.Domain` 猜作页面域名。
 
-**真库验证**：本轮执行时本机 Docker 容器未运行，000033 未做 PG/MySQL `iam_verify` 实跑；迁移已纳入 `migcontract` 声明与双库 SQL，需在容器恢复后补跑 `migcontract run` 并确认唯一索引/生成列。
+**真库验证**：PG/MySQL `iam_verify` 均已通过 `migcontract run` 应用到 000033，确认 `uk_tenants_active_domain` 存在，并以事务回滚探测确认大小写不同的活跃域名冲突。验证中发现 PG 的 partial index 原条件只排除 `NULL`、未排除空串，与 MySQL generated column 行为不一致；已收紧为 `domain <> ''`，双库语义一致。
 
 ## 6.8 R-19 语义化权限码鉴权（2026-12-06，已完成）
 
@@ -511,8 +511,8 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 | SoD 规则 | `platform/sod` 拥有互斥角色对规范化、方向无关冲突判定与去重；`role_exclusions` 存角色 ID 对，策略快照投影为角色 code 对并在角色缺失时加载失败 | `sod/service_test.go`；`policysnapshot/source.go` 断言实现 `RoleExclusionStore` |
 | 双层阻断 | admin `CreateBinding` 在写侧检查直接持有角色冲突；`rbac` 快照在 `CheckInOrg` / `CheckWithAttributes` 独立检查直接绑定与继承祖先 | `admin/service/rbac_admin_service_test.go:TestCreateBindingRejectsMutuallyExclusiveRole`、`TestCreateRoleExclusionNormalizesAndGuardsTenant`；`rbac/policy_code_test.go:TestRoleExclusionDeniesDirectAndInheritedRoles` |
 | 管理端点 | `admincontract` 新增 3 条 role exclusion 路由和 2 个活写意图；admin handlers、console 写 actions / HTTP adapter / 生成 TS 同步接线 | `router_contract_test.go` 断言 gin 路由与契约一致；console 123 项单测与 typecheck 通过 |
-| 存储 | 迁移 000034 双库新增 `permissions.effect` 与 `role_exclusions`（租户/角色外键、互斥对唯一、禁止自互斥）；`migrate` 版本 34 已登记 | `migrate/declaration.go` 与 `migrate_test.go`；双库迁移 SQL 已落盘 |
+| 存储 | 迁移 000034 双库新增 `permissions.effect` 与 `role_exclusions`（租户/角色外键、互斥对唯一、`role_a_id < role_b_id` 保证字典序并禁止反向/自互斥）；`migrate` 版本 34 已登记 | `migrate/declaration.go` 与 `migrate_test.go`；双库迁移 SQL 已实跑 |
 
 **语义**：deny 是显式策略声明，不是“没查到 allow”；未知 effect 不得静默落成 allow。互斥规则命中时拒绝当前组织作用域的全部权限，避免只屏蔽单个权限点后仍可通过其他权限绕过。写侧与运行时不共享判定缓存：历史脏数据或并发写入绕过写侧，仍由运行时快照 fail-closed。
 
-**真库验证**：执行时本机 Docker 容器未运行，000033/000034 均未做 PG/MySQL `iam_verify` 实跑；迁移已纳入 `migcontract` 声明与双库 SQL，需容器恢复后补跑并确认约束。
+**真库验证**：PG/MySQL `iam_verify` 均已通过 `migcontract run` 应用到 000034，确认 `permissions.effect` 默认/ CHECK、`role_exclusions` 唯一约束、租户/角色级联外键与字典序 CHECK；事务回滚探测确认 `deny`/`bogus`/反向互斥对被正确拒绝。新增 `policysnapshot/r20_integration_test.go` 在双库上验证 `console:admin` allow 被显式 deny 覆盖、SoD 命中拒绝，均通过。验证中发现仅靠服务层规范化无法阻止 `(a,b)/(b,a)` 双写，已将数据库 CHECK 从 `<>` 收紧为 `<`。

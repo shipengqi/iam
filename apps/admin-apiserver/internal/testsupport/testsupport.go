@@ -169,8 +169,8 @@ func (NoopVerification) Send(context.Context, string, string, string) error { re
 
 type NoopTransaction struct{}
 
-func (NoopTransaction) Within(_ context.Context, fn func(context.Context) error) error {
-	return fn(context.Background())
+func (NoopTransaction) Within(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
 }
 
 // StoreTransaction is the production-shaped transaction adapter for

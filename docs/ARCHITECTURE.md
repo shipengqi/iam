@@ -637,8 +637,8 @@ iam/
 - **【已实施】** `domain` 唯一收口 DNS 域名归一/校验与邮箱取域名；admin 创建/更新租户时统一小写、去根点、拒绝 scheme/port/path，并以 `ExistsByDomain` 前置检查域名唯一。
 - **【已实施】** `auth-service/internal/tenantresolver` 是发现规则的深模块：从不回退默认租户；未知/停用/删除租户是确定性失败，数据源异常是 503。公开只读端点 `GET /api/v1/public/tenant-discovery` 不接收 `X-Tenant-ID`，避免发现发生在租户上下文建立之前。
 - **【已实施】** `sdk-js` 的 `discoverTenant` / `forTenant` 与 pages-web 登录页接入：邮箱域名发现后回写 `tenant_id` 并重建客户端；console 登录链接的显式 `tenant_id` 始终优先，不允许被邮箱域名覆盖。租户页面根地址仍只来自部署契约 `PAGES_BASE_URL`，不把 `Tenant.Domain` 猜作页面域名。
-- **【存储约束】** 迁移 000033 用 PG partial index / MySQL generated column 表达「未删除租户域名唯一」；数据库约束是最终防线，服务层前置校验只负责返回稳定 409。
-- **验证**：双库迁移 SQL 与 `migcontract` 声明已落盘；本机该轮 Docker 容器未运行，真库应用需在容器恢复后补跑。Go 全模块 build/vet/test 与前端 typecheck/test 通过。详见 [设计评审 §6.7](reviews/2026-12-05/design-review.md)。
+- **【存储约束】** 迁移 000033 用 PG partial index / MySQL generated column 表达「未删除且非空租户域名唯一」；数据库约束是最终防线，服务层前置校验只负责返回稳定 409。
+- **验证**：PG/MySQL `iam_verify` 均已应用 000033，并以事务回滚探测确认大小写域名冲突被拒绝。Go 全模块 build/vet/test 与前端 typecheck/test 通过。详见 [设计评审 §6.7](reviews/2026-12-05/design-review.md)。
 
 ### 15.16 语义化权限码鉴权（2026-12-06）
 
@@ -650,9 +650,9 @@ iam/
 ### 15.17 RBAC deny 优先与职责分离（2026-12-06）
 
 - **【已实施】** Casbin model 增加 `eft` 字段，policy effect 改为 `some(allow) && !some(deny)`；`permissions.effect` 是显式拒绝规则的唯一来源，写路径用 `rbac.ValidateEffect` 拒绝未知值，读取历史行用 `NormalizeEffect` 缺省为 allow。
-- **【已实施】** `platform/sod` 拥有互斥角色对规范化与冲突判定的唯一规则；`role_exclusions` 存角色 ID 对，策略快照投影为角色 code 对（租户 ID 与顺序均归一化）。
+- **【已实施】** `platform/sod` 拥有互斥角色对规范化与冲突判定的唯一规则；`role_exclusions` 存角色 ID 对并要求 `role_a_id < role_b_id`，策略快照投影为角色 code 对（租户 ID 与顺序均归一化）。
 - **【已实施】** 写侧绑定前检查直接持有角色冲突；运行时快照独立检查直接绑定与角色继承祖先，任一互斥对命中即拒绝该作用域的全部权限。历史脏数据或并发绕过写侧时由运行时兜底。
-- **验证**：Go 全模块测试、build/vet 与部署契约检查通过。详见 [设计评审 §6.9](reviews/2026-12-05/design-review.md)。
+- **验证**：PG/MySQL `iam_verify` 均已应用 000034，双库真库用例验证 deny 覆盖 allow 与 SoD 命中；Go 全模块测试、build/vet 与部署契约检查通过。详见 [设计评审 §6.9](reviews/2026-12-05/design-review.md)。
 
 ---
 

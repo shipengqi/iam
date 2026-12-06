@@ -98,7 +98,9 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	})
 	user := domain.User{ID: viewerID, TenantID: tenantID, Username: viewerID, PasswordHash: "a1-test-only", Status: "active"}
 	role := domain.Role{ID: roleID, TenantID: tenantID, Code: viewerCode, Name: "A1 viewer", ScopeType: domain.ScopeTenant}
-	permission := domain.Permission{ID: permissionID, TenantID: tenantID, Code: viewerCode + ":get", Resource: "/api/v1/users/*", Action: "get"}
+	// R-19 起策略资源来自 permissions.code 的语义坐标，不再是 HTTP 路径模板。
+	permissionCode := viewerCode + ":read"
+	permission := domain.Permission{ID: permissionID, TenantID: tenantID, Code: permissionCode, Resource: "user", Action: "read"}
 	link := domain.RolePermission{TenantID: tenantID, RoleID: roleID, PermissionID: permissionID}
 	binding := domain.RoleBinding{ID: bindingID, TenantID: tenantID, UserID: viewerID, RoleID: roleID, SourceType: domain.BindingTenant}
 	for _, row := range []any{&user, &role, &permission, &link, &binding} {
@@ -128,13 +130,13 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	if len(roles) != 1 || roles[0] != viewerCode {
 		t.Fatalf("roles = %v, want [viewer]", roles)
 	}
-	allowed, err := snap.Check(context.Background(), tenantID, viewerID, "", "/api/v1/users/x", "get", nil)
+	allowed, err := snap.Check(context.Background(), tenantID, viewerID, "", permissionCode, "read", nil)
 	if err != nil || !allowed {
-		t.Fatalf("viewer GET = %v / %v, want allow", allowed, err)
+		t.Fatalf("viewer semantic read = %v / %v, want allow", allowed, err)
 	}
-	allowed, err = snap.Check(context.Background(), tenantID, viewerID, "", "/api/v1/users/x", "delete", nil)
+	allowed, err = snap.Check(context.Background(), tenantID, viewerID, "", permissionCode, "delete", nil)
 	if err != nil || allowed {
-		t.Fatalf("viewer DELETE = %v / %v, want default deny", allowed, err)
+		t.Fatalf("viewer semantic delete = %v / %v, want default deny", allowed, err)
 	}
 
 	// 冲突 context 必须拒绝，不能借声明 tenantID 读取其他租户。

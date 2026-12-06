@@ -13,5 +13,5 @@ CREATE TABLE role_exclusions (
     role_b_id   VARCHAR(36) NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_role_exclusions_pair UNIQUE (tenant_id, role_a_id, role_b_id),
-    CONSTRAINT ck_role_exclusions_distinct CHECK (role_a_id <> role_b_id)
+    CONSTRAINT ck_role_exclusions_ordered CHECK (role_a_id < role_b_id)
 );

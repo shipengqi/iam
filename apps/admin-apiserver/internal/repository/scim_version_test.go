@@ -170,11 +170,9 @@ func TestGormSCIMGroupConcurrentUpdateIntegration(t *testing.T) {
 	tenantID := tenantPrefix + suffix
 	groupID := groupPrefix + suffix
 	now := time.Now().UTC()
-	if err := gdb.Exec(
-		`INSERT INTO tenants (id, code, name, status, storage_mode, policy_version, created_at, updated_at)
-		 VALUES (?, ?, ?, 'active', 'shared', 1, ?, ?) ON CONFLICT (id) DO NOTHING`,
-		tenantID, tenantID, "lock integration", now, now,
-	).Error; err != nil {
+	if err := gdb.Create(&domain.Tenant{ID: tenantID, Code: tenantID, Name: "lock integration",
+		Status: "active", StorageMode: "shared", AuthPolicy: "{}", PasswordPolicy: "{}",
+		LoginPolicy: "{}", PolicyVersion: 1, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
 	ctx := domain.WithTenant(context.Background(), tenantID)
@@ -263,11 +261,9 @@ func TestGormSCIMUserExtSaveIntegration(t *testing.T) {
 	tenantID := "t_ext_it_" + suffix
 	userID := "u_ext_it_" + suffix
 	now := time.Now().UTC()
-	if err := gdb.Exec(
-		`INSERT INTO tenants (id, code, name, status, storage_mode, policy_version, created_at, updated_at)
-		 VALUES (?, ?, ?, 'active', 'shared', 1, ?, ?)`,
-		tenantID, tenantID, "ext integration", now, now,
-	).Error; err != nil {
+	if err := gdb.Create(&domain.Tenant{ID: tenantID, Code: tenantID, Name: "ext integration",
+		Status: "active", StorageMode: "shared", AuthPolicy: "{}", PasswordPolicy: "{}",
+		LoginPolicy: "{}", PolicyVersion: 1, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
 	if err := gdb.Exec(

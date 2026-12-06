@@ -33,6 +33,10 @@ func TestMySQLRepositoryCRUD(t *testing.T) {
 	if !gdb.Migrator().HasTable(&domain.Tenant{}) {
 		t.Fatal("test database has no tables; run migrations/mysql first")
 	}
+	// users.primary_membership_id 与 user_orgs.user_id 构成循环引用，先断开主成员指针。
+	if err := gdb.Exec("UPDATE users SET primary_membership_id = NULL").Error; err != nil {
+		t.Fatalf("clear primary membership: %v", err)
+	}
 	for _, table := range []string{"user_orgs", "users", "orgs", "tenants"} {
 		if err := gdb.Exec("DELETE FROM " + table).Error; err != nil {
 			t.Fatalf("clean %s: %v", table, err)
@@ -164,13 +168,19 @@ func TestMySQLRepositoryCRUD(t *testing.T) {
 	}
 
 	// --- 更新 / 软删除 / 路径重写 ---
+	// 前面的组织绑定会递增版本，写前用仓储中的权威版本刷新，避免测试夹具持有陈旧 version。
+	freshUser, err := userRepo.GetByID(tenantCtx, user.ID)
+	if err != nil {
+		t.Fatalf("reload user before update: %v", err)
+	}
+	user.Version = freshUser.Version
 	user.DisplayName = "Updated"
-	user.Status = "disabled"
+	user.Status = "suspended"
 	if err := userRepo.Update(tenantCtx, user); err != nil {
 		t.Fatalf("user update: %v", err)
 	}
 	updated, _ := userRepo.GetByID(tenantCtx, user.ID)
-	if updated.DisplayName != "Updated" || updated.Status != "disabled" {
+	if updated.DisplayName != "Updated" || updated.Status != "suspended" {
 		t.Fatalf("user update result: %+v", updated)
 	}
 	newRootPath := orgpath.RootPath("org_root_moved")

@@ -96,7 +96,7 @@ func TestWebhookRepositoryIntegration(t *testing.T) {
 	record := repository.DeliveryRecord{
 		ID: "del_int_1", TenantID: tenantID, EventID: "evt_int_1", Kind: "webhook",
 		TargetKey: hook.ID, Target: hook.URL, Status: "failed", Attempts: 2,
-		LastError: "timeout", CreatedAt: now, UpdatedAt: now,
+		NextAttempt: now, LastError: "timeout", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := gdb.Create(&record).Error; err != nil {
 		t.Fatalf("delivery record: %v", err)

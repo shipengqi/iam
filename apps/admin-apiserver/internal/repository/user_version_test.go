@@ -111,9 +111,13 @@ func TestMemoryUserRepositoryConcurrentUpdateOnlyOneWins(t *testing.T) {
 }
 
 func TestGormUserRepositoryVersionCAS(t *testing.T) {
+	driver := os.Getenv("TEST_DB_DRIVER")
 	dsn := os.Getenv("TEST_PG_DSN")
 	dialect := "postgres"
-	if dsn == "" {
+	if driver == "mysql" {
+		dialect = "mysql"
+		dsn = os.Getenv("TEST_MYSQL_DSN")
+	} else if dsn == "" {
 		dsn = os.Getenv("TEST_MYSQL_DSN")
 		dialect = "mysql"
 	}
