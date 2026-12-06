@@ -11,11 +11,14 @@ import { useBranding } from "../use-branding.ts";
 
 const brandEditor = createBrandingEditor();
 
+type PreviewDevice = "desktop" | "mobile";
+
 export function BrandingPage() {
   const { origins } = useConsole();
   const { draft, dirty, saving, publishing, error, update, save, publish, reload } = useBranding();
   const locales = draft?.locale?.join(", ") ?? "";
   const [previewTheme, setPreviewTheme] = useState<ResolvedTheme>("light");
+  const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
   // 部署期配置在挂载前已加载完成，一次解析即可；与 OIDC 登录共用 loginBase。
   const loginPage = useMemo(() => resolveLoginPage(), []);
   const openDisabledReason = !draft?.publishedAt
@@ -37,21 +40,39 @@ export function BrandingPage() {
         </>}
       />
       {error ? <p className="policy-error" role="alert">{error}</p> : null}
-      <div className="preview-wrap">
-        <div className="preview-pane">
-          <div className="subtle" style={{ marginBottom: 12 }}>{t("branding.previewLabel")}</div>
-          <div className="branding-preview-frame">
-            {draft ? (
-              <BrandingView
-                brand={draft}
-                theme={previewTheme}
-                preview
-                onToggleTheme={() => setPreviewTheme((current) => current === "light" ? "dark" : "light")}
-              />
-            ) : <div className="small" style={{ padding: 16 }}>{t("common.loading")}</div>}
+      <Panel title={t("branding.fields")} subtitle={t("branding.fieldsHint")}>
+        <div className="panel-body">
+          {!draft ? <p className="small">{t("common.loading")}</p> : (
+            <div className="form-grid">
+              <label><span>{t("branding.productName")}</span><input value={draft.productName} onChange={(event) => update({ productName: event.target.value })} /></label>
+              <label><span>{t("orgs.name")}</span><input value={draft.organizationName ?? ""} onChange={(event) => update({ organizationName: event.target.value })} /></label>
+              <label className="full"><span>{t("branding.copyright")}</span><input value={draft.copyright} onChange={(event) => update({ copyright: event.target.value })} /></label>
+              <label><span>{t("branding.primaryColor")}</span><input value={draft.primaryColor} onChange={(event) => update({ primaryColor: event.target.value })} /></label>
+              <div className="field-row" style={{ alignItems: "end" }}>
+                <span className="login-mark" style={{ marginBottom: 0, background: draft.primaryColor }} />
+              </div>
+              <label><span>{t("branding.logoUrl")}</span><input value={draft.logoUrl ?? ""} placeholder="/logo.svg" onChange={(event) => update({ logoUrl: event.target.value })} /></label>
+              <label><span>{t("branding.faviconUrl")}</span><input value={draft.faviconUrl ?? ""} placeholder="https://…/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
+              <label className="full"><span>{t("branding.locales")}</span><input value={locales} placeholder="zh-CN, en-US" onChange={(event) => update({ locale: brandEditor.parseLocales(event.target.value) })} /></label>
+              <div className="full policy-flags">
+                <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>{t("branding.showRegister")}</span></label>
+                <label><input type="checkbox" checked={draft.login?.showForgotPassword !== false} onChange={(event) => update({ login: { ...draft.login, showForgotPassword: event.target.checked } })} /><span>{t("branding.showForgot")}</span></label>
+              </div>
+            </div>
+          )}
+        </div>
+      </Panel>
+      <section className="preview-section">
+        <div className="preview-head">
+          <div>
+            <div className="subtle">{t("branding.previewLabel")}</div>
+            <p className="small">{t("branding.previewHint")}</p>
           </div>
-          <p className="small" style={{ marginTop: 12 }}>{t("branding.previewHint")}</p>
-          <div style={{ marginTop: 12 }}>
+          <div className="preview-actions">
+            <div className="segmented" role="group" aria-label={t("branding.previewLabel")}>
+              <button type="button" className={previewDevice === "desktop" ? "active" : ""} onClick={() => setPreviewDevice("desktop")}>{t("branding.previewDesktop")}</button>
+              <button type="button" className={previewDevice === "mobile" ? "active" : ""} onClick={() => setPreviewDevice("mobile")}>{t("branding.previewMobile")}</button>
+            </div>
             {loginPage.ok && !openDisabledReason && !saving && !publishing ? (
               <a
                 className="btn"
@@ -69,29 +90,17 @@ export function BrandingPage() {
             )}
           </div>
         </div>
-        <Panel title={t("branding.fields")} subtitle={t("branding.fieldsHint")}>
-          <div className="panel-body">
-            {!draft ? <p className="small">{t("common.loading")}</p> : (
-              <div className="form-grid">
-                <label><span>{t("branding.productName")}</span><input value={draft.productName} onChange={(event) => update({ productName: event.target.value })} /></label>
-                <label><span>{t("orgs.name")}</span><input value={draft.organizationName ?? ""} onChange={(event) => update({ organizationName: event.target.value })} /></label>
-                <label className="full"><span>{t("branding.copyright")}</span><input value={draft.copyright} onChange={(event) => update({ copyright: event.target.value })} /></label>
-                <label><span>{t("branding.primaryColor")}</span><input value={draft.primaryColor} onChange={(event) => update({ primaryColor: event.target.value })} /></label>
-                <div className="field-row" style={{ alignItems: "end" }}>
-                  <span className="login-mark" style={{ marginBottom: 0, background: draft.primaryColor }} />
-                </div>
-                <label><span>{t("branding.logoUrl")}</span><input value={draft.logoUrl ?? ""} placeholder="/logo.svg" onChange={(event) => update({ logoUrl: event.target.value })} /></label>
-                <label><span>{t("branding.faviconUrl")}</span><input value={draft.faviconUrl ?? ""} placeholder="https://…/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
-                <label className="full"><span>{t("branding.locales")}</span><input value={locales} placeholder="zh-CN, en-US" onChange={(event) => update({ locale: brandEditor.parseLocales(event.target.value) })} /></label>
-                <div className="full policy-flags">
-                  <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>{t("branding.showRegister")}</span></label>
-                  <label><input type="checkbox" checked={draft.login?.showForgotPassword !== false} onChange={(event) => update({ login: { ...draft.login, showForgotPassword: event.target.checked } })} /><span>{t("branding.showForgot")}</span></label>
-                </div>
-              </div>
-            )}
-          </div>
-        </Panel>
-      </div>
+        <div className={`branding-preview-frame${previewDevice === "mobile" ? " mobile" : ""}`}>
+          {draft ? (
+            <BrandingView
+              brand={draft}
+              theme={previewTheme}
+              preview
+              onToggleTheme={() => setPreviewTheme((current) => current === "light" ? "dark" : "light")}
+            />
+          ) : <div className="small" style={{ padding: 16 }}>{t("common.loading")}</div>}
+        </div>
+      </section>
       <p className="hint">{t("branding.draftHint")}</p>
     </>
   );

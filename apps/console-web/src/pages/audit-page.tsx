@@ -41,7 +41,7 @@ export function AuditPage() {
         </div>
         {summary && summary.trends.length ? (
           <div style={{ marginTop: 12 }}>
-            <div className="subtle">{t("audit.trend")}</div>
+            <div className="subtle trend-title">{t("audit.trend")}</div>
             {summary.trends.map((trend) => (
               <div className="card-line" key={trend.date}>
                 <span>{trend.date}</span><b className="mono">{trend.events}</b>

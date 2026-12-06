@@ -151,10 +151,7 @@
   .iam-tools { top: 12px; right: 12px; }
 }
 
-/* 预览态：不撑满视口、不重播入场动画；这些差异属于视图模块，不散到调用方。 */
-.branding-preview .iam-shell { min-height: 0; }
-.branding-preview .iam-brand { min-height: 150px; }
-.branding-preview .iam-stage { padding: 20px 16px 24px; }
+/* 预览态只关闭入场动画：布局、间距和托管页完全一致，宽度交给容器查询判断。 */
 .branding-preview .iam-card { animation: none; }
 
 @media (prefers-reduced-motion: reduce) {

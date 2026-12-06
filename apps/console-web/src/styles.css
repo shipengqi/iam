@@ -135,7 +135,7 @@ a { color: inherit; }
 }
 .console-nav a:hover, .console-nav a.active { background: var(--iam-selected); color: var(--iam-ink); }
 .console-nav a.active { font-weight: 600; }
-.console-main { padding: 24px 28px 48px; max-width: 1240px; min-width: 0; }
+.console-main { padding: 24px 28px 48px; width: 100%; max-width: 1600px; margin-inline: auto; min-width: 0; }
 
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
 .page-head h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
@@ -227,6 +227,7 @@ input::placeholder { color: var(--iam-muted); }
 
 .card { background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); padding: 16px; min-width: 0; }
 .card-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.trend-title { padding: 0 16px; }
 .card-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--iam-selected); }
 .card-line:last-child { border-bottom: 0; }
 .card-line span:first-child { min-width: 0; }
@@ -262,10 +263,15 @@ input::placeholder { color: var(--iam-muted); }
 .policy-toggle:hover { background: var(--iam-selected); }
 .policy-body { padding: 0 16px 12px; background: var(--iam-canvas); }
 
-.preview-wrap { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; align-items: start; }
-.preview-pane { background: var(--iam-canvas); border: 1px solid var(--iam-line); border-radius: var(--iam-radius); padding: 18px; }
+/* 预览独立成段、占满内容宽度：共享视图的容器查询按自身宽度决定桌面/移动布局，
+   塞进窄栏会被压成单列「缩水版」。字段在上，预览在下，两者不抢宽度。 */
+.preview-section { margin-top: 20px; }
+.preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.preview-head .small { margin: 4px 0 0; }
+.preview-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* 共享视图自带 .iam-view 作用域 token；这里只负责裁切与边框，不复制任何登录页样式。 */
 .branding-preview-frame { border: 1px solid var(--iam-line); border-radius: var(--iam-radius); overflow: hidden; background: var(--iam-surface); }
+.branding-preview-frame.mobile { max-width: 390px; margin-inline: auto; }
 .login-mark { width: 32px; height: 32px; border-radius: 8px; background: var(--iam-selected); margin-bottom: 14px; }
 
 .empty { padding: 32px 20px; text-align: center; color: var(--iam-muted); }
@@ -291,7 +297,6 @@ input::placeholder { color: var(--iam-muted); }
 .modal-foot { padding: 12px 20px; border-top: 1px solid var(--iam-line); display: flex; justify-content: flex-end; gap: 8px; }
 
 @media (max-width: 900px) {
-  .preview-wrap { grid-template-columns: 1fr; }
   .split, .split.wide { grid-template-columns: 1fr; }
   .scope-rail { border-right: 0; border-bottom: 1px solid var(--iam-line); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .scope-rail .rail-title { width: 100%; }

@@ -21,12 +21,20 @@ test("品牌页加载草稿，编辑即时预览，保存后再发布", async ({
   await expect(preview).toContainText("注册账号");
   await expect(page.getByLabel("语言（逗号分隔）")).toHaveValue("zh-CN");
 
-  // 窄栏预览必须走移动端单列（容器查询按预览宽度而非视口宽度判断）。
+  // 整宽预览默认按真实桌面两列渲染；切到移动端才按容器宽度收成单列。
   const brandBox = await preview.locator(".iam-brand").boundingBox();
   const cardBox = await preview.locator(".iam-card").boundingBox();
   expect(brandBox).not.toBeNull();
   expect(cardBox).not.toBeNull();
-  expect(brandBox!.y + brandBox!.height).toBeLessThanOrEqual(cardBox!.y + 1);
+  expect(brandBox!.y).toBeLessThan(cardBox!.y + cardBox!.height);
+  expect(cardBox!.y).toBeLessThan(brandBox!.y + brandBox!.height);
+  expect(brandBox!.x + brandBox!.width).toBeLessThanOrEqual(cardBox!.x + 1);
+
+  await page.getByRole("button", { name: "移动端" }).click();
+  await expect(preview).toHaveClass(/mobile/);
+  const mobileBrand = await preview.locator(".iam-brand").boundingBox();
+  const mobileCard = await preview.locator(".iam-card").boundingBox();
+  expect(mobileBrand!.y + mobileBrand!.height).toBeLessThanOrEqual(mobileCard!.y + 1);
 
   // 已发布且无未保存草稿时，开放指向当前租户的托管登录页。
   const openLink = page.getByRole("link", { name: OPEN_LINK });
