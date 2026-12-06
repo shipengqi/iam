@@ -193,6 +193,7 @@ input::placeholder { color: var(--iam-muted); }
 .row { display: grid; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--iam-hairline); min-width: 0; }
 .row:last-child { border-bottom: 0; }
 .row > * { min-width: 0; overflow-wrap: anywhere; }
+.audit-action { display: block; margin-top: 2px; font-size: 11px; color: var(--iam-muted); }
 .row.head { font-size: 12px; color: var(--iam-muted); background: var(--iam-canvas); }
 .row.clickable { cursor: pointer; }
 .row.clickable:hover { background: var(--iam-selected); }

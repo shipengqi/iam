@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, filterAuditEvents,
+  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, auditTypeFromAction, filterAuditEvents,
   formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
 } from "./audit-time.ts";
 import { type AuditEvent } from "./data.ts";
@@ -172,4 +172,25 @@ test("formatAuditCsv: 事件类型列展示翻译文案而非内部 code", () =>
   const row = formatAuditCsv([event]).split("\n")[1].split(",");
   assert.equal(row[1], "登录");
   assert.ok(!row.includes("login"), "内部 code 不进入导出文案");
+});
+
+test("auditTypeFromAction: account.* 归入账号事件，其他分类优先级不变", () => {
+  const cases: [string, string][] = [
+    ["login", "login"],
+    ["login.failure", "login"],
+    ["auth.login", "login"],
+    ["role.bind", "role"],
+    ["group.role_binding", "role"],
+    ["branding.publish", "branding"],
+    ["user.password_changed", "password"],
+    ["account.password_reset", "password"],
+    ["account.verification_requested", "account"],
+    ["account.verification_sent", "account"],
+    ["account.email_verified_by_admin", "account"],
+    ["user.create", "other"],
+    ["terms.accepted", "other"],
+  ];
+  for (const [action, expected] of cases) {
+    assert.equal(auditTypeFromAction(action), expected, `${action} 应归入 ${expected}`);
+  }
 });

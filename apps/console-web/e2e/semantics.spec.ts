@@ -104,6 +104,21 @@ test("localOnly 功能入口一律禁用并标注暂不可用", async ({ page })
   await expect(page.getByRole("button", { name: "导出（暂不可用）" })).toBeDisabled();
 });
 
+test("审计行保留原始 action，账号事件可筛选", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page, "#audit");
+
+  const verifyRow = page.locator(".row.c5d", { hasText: "account.verification_requested" });
+  await expect(verifyRow).toContainText("账号事件");
+  await expect(verifyRow).toContainText("成功");
+  await expect(verifyRow).toContainText("u-bootstrap-admin");
+
+  await page.getByLabel("事件类型").selectOption("account");
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect(verifyRow).toBeVisible();
+  await expect(page.locator(".row.c5d", { hasText: "登录" })).toHaveCount(0);
+});
+
 test("主题切换是管理员左侧的图标按钮，并按三态循环", async ({ page }) => {
   await mockConsole(page);
   await gotoConsole(page);

@@ -117,6 +117,8 @@ export interface AppItem {
   clientId: string;
   callback: string;
   status: ClientStatus;
+  /** 部署/种子登记的系统客户端：不能删除或停用；缺省视为普通应用。 */
+  builtin?: boolean;
   /** 运行时登记的完整策略；字段可省略，服务端数据由 api.ts 映射。 */
   clientType?: "public" | "confidential";
   tokenEndpointAuthMethod?: "none" | "client_secret_basic";
@@ -174,13 +176,15 @@ export interface Branding extends BrandingWire {
 }
 
 /** 审计事件类型的稳定 code：过滤与展示共用；文案只在渲染期由 i18n 派生。 */
-export type AuditEventType = "login" | "role" | "branding" | "password" | "other";
+export type AuditEventType = "login" | "role" | "branding" | "password" | "account" | "other";
 
 export interface AuditEvent {
   id: string;
   /** 唯一时间事实：UTC ISO instant。展示串由 audit-time.formatInstant 派生，绝不用于过滤/比较。 */
   occurredAt: string;
   event: AuditEventType;
+  /** 后端原始 action code；表格作为副文本展示，避免「其他事件」掩盖真实动作。 */
+  action?: string;
   actor: string;
   ip: string;
   result: AuditResult;

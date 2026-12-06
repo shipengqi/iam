@@ -14,6 +14,7 @@ export interface ConsoleMockState {
   tokens: Row[];
   apps: Row[];
   abacPolicies: Row[];
+  auditLogs: Row[];
   grants: Record<string, string[]>;
   analytics: Row;
   tenantConfig: Row;
@@ -106,6 +107,18 @@ export function seedState(): ConsoleMockState {
       action: "get", conditions: { attr: "resource.owner_id", op: "eq", value: "${user.id}" },
       priority: 10, enabled: true,
     }],
+    auditLogs: [
+      {
+        event_id: "a-verify", created_at: "2026-12-06T12:17:29.005Z",
+        action: "account.verification_requested", actor_id: "u-bootstrap-admin",
+        ip: "127.0.0.1", metadata: '{"outcome":"accepted"}',
+      },
+      {
+        event_id: "a-login", created_at: "2026-12-06T12:20:00.000Z",
+        action: "login", actor_id: "u-bootstrap-admin",
+        ip: "127.0.0.1", metadata: '{"outcome":"success"}',
+      },
+    ],
     grants: { "r-1": ["p-read"] },
     analytics: {
       users: { total: 2, active: 1, mfa_enabled: 1, passkey_users: 0 },
@@ -335,6 +348,7 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     return state.branding;
   }
 
+  if (method === "GET" && pathname === "/api/v1/audit-logs") return { items: state.auditLogs };
   if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;
   return {};
 }

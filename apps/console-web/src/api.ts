@@ -9,16 +9,20 @@ import { auditTypeFromAction, toInstant } from "./audit-time.ts";
 import type { AuditResult } from "./status.ts";
 
 // 审计行的 outcome 存在 metadata JSON 里；失败/未知一律按 failure 展示，
-// 不把缺失结果美化为 success。
+// 不把缺失结果美化为 success。accepted 是「请求已受理」（如验证邮件已接收），按成功展示。
+function auditResultFromOutcome(outcome: string): AuditResult {
+  const code = outcome.toLowerCase();
+  if (code === "success" || code === "accepted") return "success";
+  return "failure";
+}
 function auditResultFromWire(raw: Json): AuditResult {
-  const outcome = text(raw.outcome).toLowerCase();
-  if (outcome === "success") return "success";
-  if (outcome === "failure") return "failure";
+  const outcome = text(raw.outcome);
+  if (outcome) return auditResultFromOutcome(outcome);
   const metadata = raw.metadata;
   if (typeof metadata === "string" && metadata) {
     try {
       const parsed = JSON.parse(metadata) as Json;
-      return text(parsed.outcome).toLowerCase() === "success" ? "success" : "failure";
+      return auditResultFromOutcome(text(parsed.outcome));
     } catch { /* invalid metadata -> failure */ }
   }
   return "failure";
@@ -221,6 +225,7 @@ function appView(raw: Json): AppItem {
     clientId: text(raw.client_id),
     callback: redirects.length ? redirects[0] : "",
     status: clientStatusFromWire(raw.status),
+    builtin: raw.is_builtin === true,
     ...(clientType === "public" || clientType === "confidential" ? { clientType } : {}),
     ...(authMethod === "none" || authMethod === "client_secret_basic" ? { tokenEndpointAuthMethod: authMethod } : {}),
     redirectURIs: redirects,
@@ -362,6 +367,7 @@ export const api = {
       id: text(raw.event_id, text(raw.id)),
       occurredAt: toInstant(String(raw.created_at ?? "")),
       event: auditTypeFromAction(text(raw.action)),
+      action: text(raw.action),
       actor: text(raw.actor_id),
       ip: text(raw.ip),
       result: auditResultFromWire(raw),

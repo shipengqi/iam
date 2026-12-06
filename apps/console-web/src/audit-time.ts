@@ -59,6 +59,7 @@ export function auditTypeFromAction(action: string): AuditEventType {
   if (code.startsWith("role.") || code.startsWith("group.") || code.includes(".role") || code.includes("binding")) return "role";
   if (code.startsWith("branding.") || code.includes(".branding")) return "branding";
   if (code.startsWith("password.") || code.includes(".password") || code.includes("account.password")) return "password";
+  if (code.startsWith("account.") || code.includes(".account")) return "account";
   return "other";
 }
 
@@ -68,11 +69,12 @@ const AUDIT_EVENT_LABELS = {
   role: "nav.roles",
   branding: "branding.publish",
   password: "users.password",
+  account: "audit.accountEvent",
   other: "audit.eventOther",
 } as const satisfies Record<AuditEventType, MessageKey>;
 
 /** 过滤器只暴露有真实事件来源的类型；other 仅用于展示未知事件。 */
-export const AUDIT_FILTER_CODES = ["login", "role", "branding", "password"] as const satisfies readonly AuditEventType[];
+export const AUDIT_FILTER_CODES = ["login", "role", "branding", "password", "account"] as const satisfies readonly AuditEventType[];
 
 export function auditEventKey(type: AuditEventType): MessageKey {
   return AUDIT_EVENT_LABELS[type];

@@ -98,6 +98,45 @@ test("无需刷新时直接带 token 请求，一次成功", async () => {
   });
 });
 
+test("loadAuditEvents: 保留原始 action，accepted 按成功展示", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string) => {
+      assert.ok(String(url).includes("/api/v1/audit-logs"));
+      return {
+        ok: true, status: 200, json: async () => ({
+          success: true, data: {
+            items: [
+              {
+                event_id: "a1", created_at: "2026-12-06T12:17:29.005Z",
+                action: "account.verification_requested", actor_id: "u-bootstrap-admin",
+                ip: "127.0.0.1", metadata: '{"outcome":"accepted"}',
+              },
+              {
+                event_id: "a2", created_at: "2026-12-06T12:12:00.863Z",
+                action: "account.verification_no_channel", actor_id: "",
+                ip: "", metadata: '{"outcome":"failure"}',
+              },
+            ],
+          },
+        }),
+      };
+    };
+    try {
+      const rows = await api.loadAuditEvents();
+      assert.equal(rows.length, 2);
+      assert.equal(rows[0].event, "account");
+      assert.equal(rows[0].action, "account.verification_requested");
+      assert.equal(rows[0].result, "success", "accepted 是请求已受理，不是失败");
+      assert.equal(rows[1].event, "account");
+      assert.equal(rows[1].result, "failure");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
 test("连接配置只取运行时配置，忽略浏览器中的旧覆盖", async () => {
   await withBrowser(async () => {
     localStorage.setItem("iam_console_tenant", "t-spoofed");

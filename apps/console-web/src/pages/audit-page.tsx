@@ -65,7 +65,12 @@ export function AuditPage() {
         <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
         {filtered.map((event) => (
           <div className="row c5d" key={event.id}>
-            <span className="mono">{formatInstant(event.occurredAt)}</span><span>{t(auditEventKey(event.event))}</span><span>{event.actor}</span>
+            <span className="mono">{formatInstant(event.occurredAt)}</span>
+            <span>
+              {t(auditEventKey(event.event))}
+              {event.action ? <span className="audit-action mono">{event.action}</span> : null}
+            </span>
+            <span>{event.actor}</span>
             <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
           </div>
         ))}
