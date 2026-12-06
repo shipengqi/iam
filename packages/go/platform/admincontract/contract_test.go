@@ -41,11 +41,11 @@ func TestRoutesWellFormed(t *testing.T) {
 			}
 		}
 		permission := route.Permission()
-		if permission.Resource != route.Path {
-			t.Errorf("%s: permission resource = %q, want path %q", route.ID, permission.Resource, route.Path)
+		if strings.HasPrefix(permission.Resource, "/") || !strings.Contains(permission.Resource, ":") {
+			t.Errorf("%s: permission resource = %q, want semantic code", route.ID, permission.Resource)
 		}
-		if want := strings.ToLower(string(route.Method)); permission.Action != want {
-			t.Errorf("%s: permission action = %q, want %q", route.ID, permission.Action, want)
+		if permission.Action == "" {
+			t.Errorf("%s: permission action is empty", route.ID)
 		}
 	}
 }
@@ -159,5 +159,33 @@ func TestGeneratedTSMatchesCheckedInFile(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Errorf("generated TS drifted; run make gen-contract\n got: %d bytes\nwant: %d bytes", len(got), len(want))
+	}
+}
+
+func TestPermissionForUsesSemanticCode(t *testing.T) {
+	for _, tc := range []struct {
+		method   Method
+		path     string
+		resource string
+		action   string
+	}{
+		{MethodGet, "/api/v1/users", "user:read", "read"},
+		{MethodPost, "/api/v1/users", "user:create", "create"},
+		{MethodDelete, "/api/v1/roles/:id", "role:delete", "delete"},
+		{MethodGet, "/api/v1/audit-logs/export", "audit-log:read", "read"},
+		{MethodPost, "/api/v1/abac-policies", "abac-policy:create", "create"},
+		{MethodGet, "/api/v1/abac-policies", "abac-policy:read", "read"},
+	} {
+		got, ok := PermissionFor(string(tc.method), tc.path)
+		if !ok || got.Resource != tc.resource || got.Action != tc.action {
+			t.Fatalf("%s %s: permission = %+v ok=%v, want %s/%s", tc.method, tc.path, got, ok, tc.resource, tc.action)
+		}
+		attrs := got.Attrs()
+		if attrs[PermissionResourceAttr] != tc.resource || attrs[PermissionActionAttr] != tc.action {
+			t.Fatalf("attrs = %v", attrs)
+		}
+	}
+	if _, ok := PermissionFor(string(MethodPatch), "/api/v1/not-declared"); ok {
+		t.Fatal("undeclared route must not resolve to a permission")
 	}
 }

@@ -13,10 +13,10 @@ func TestContextCheckerReadsDecision(t *testing.T) {
 	c := adminauth.NewContextChecker()
 	decision := adminauth.Decision{
 		Allowed: true, TenantID: "t1", Subject: "u1",
-		OrgID: "org1", Resource: "/api/v1/orgs/:id", Action: "get",
+		OrgID: "org1", Resource: "org:read", Action: "read",
 	}
 	ctx := adminauth.WithDecision(context.Background(), decision)
-	allowed, err := c.CheckWithAttributes(ctx, "t1", "u1", "org1", "/api/v1/orgs/:id", "GET", nil)
+	allowed, err := c.CheckWithAttributes(ctx, "t1", "u1", "org1", "org:read", "READ", nil)
 	if err != nil || !allowed {
 		t.Fatalf("decision match = %v / %v, want true / nil", allowed, err)
 	}
@@ -25,11 +25,11 @@ func TestContextCheckerReadsDecision(t *testing.T) {
 		name                                   string
 		tenant, subject, org, resource, action string
 	}{
-		{"tenant", "t_other", "u1", "org1", "/api/v1/orgs/:id", "GET"},
-		{"subject", "t1", "u_other", "org1", "/api/v1/orgs/:id", "GET"},
-		{"org", "t1", "u1", "org_other", "/api/v1/orgs/:id", "GET"},
-		{"resource", "t1", "u1", "org1", "/api/v1/users/:id", "GET"},
-		{"action", "t1", "u1", "org1", "/api/v1/orgs/:id", "DELETE"},
+		{"tenant", "t_other", "u1", "org1", "org:read", "READ"},
+		{"subject", "t1", "u_other", "org1", "org:read", "READ"},
+		{"org", "t1", "u1", "org_other", "org:read", "READ"},
+		{"resource", "t1", "u1", "org1", "user:read", "read"},
+		{"action", "t1", "u1", "org1", "org:read", "delete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			allowed, err := c.CheckWithAttributes(ctx, tc.tenant, tc.subject, tc.org, tc.resource, tc.action, nil)

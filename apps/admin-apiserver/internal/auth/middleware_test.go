@@ -6,12 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -233,16 +233,17 @@ func TestMiddlewareClassifiesStateAndLifecycleCodes(t *testing.T) {
 	}
 }
 
-// TestMiddlewarePassesTokenAndRouteToAuthorize 证明 middleware 把 token、路由模板、
-// method 交给 auth-service Authorize（一跳合并，身份由 auth-service 从 token 解析）。
+// TestMiddlewarePassesTokenAndRouteToAuthorize 证明 middleware 把 token 与 transport
+// path 交给 auth-service，并在 attrs 中携带语义权限码；context 下游只读语义坐标。
 func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
 	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	gin.SetMode(gin.TestMode)
 	e := gin.New()
 	e.Use(adminauth.New(v).Handler())
 	e.GET("/api/v1/orgs", func(c *gin.Context) {
+		decision, _ := adminauth.DecisionFromContext(c.Request.Context())
 		c.JSON(http.StatusOK, gin.H{
-			"token": c.GetString(adminauth.CtxToken), "resource": c.FullPath(), "action": strings.ToLower(c.Request.Method),
+			"token": c.GetString(adminauth.CtxToken), "resource": decision.Resource, "action": decision.Action,
 		})
 	})
 
@@ -262,8 +263,8 @@ func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Token != "signed-jwt" || got.Resource != "/api/v1/orgs" || got.Action != "get" {
-		t.Fatalf("Authorize request = %+v", got)
+	if got.Token != "signed-jwt" || got.Resource != "org:read" || got.Action != "read" {
+		t.Fatalf("decision = %+v", got)
 	}
 	// 必须断言真正发给 auth-service 的请求：gin ctx 里的 token 正确不代表
 	// Authorize RPC 收到了它（身份由 auth-service 从 RPC token 解析）。
@@ -272,5 +273,9 @@ func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
 	}
 	if v.gotReq.GetResource() != "/api/v1/orgs" || v.gotReq.GetAction() != "get" || v.gotReq.GetOrgId() != "" {
 		t.Fatalf("Authorize RPC params = %+v", v.gotReq)
+	}
+	if v.gotReq.GetAttrs()[admincontract.PermissionResourceAttr] != "org:read" ||
+		v.gotReq.GetAttrs()[admincontract.PermissionActionAttr] != "read" {
+		t.Fatalf("Authorize RPC attrs = %v", v.gotReq.GetAttrs())
 	}
 }

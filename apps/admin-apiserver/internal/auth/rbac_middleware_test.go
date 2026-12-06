@@ -55,7 +55,7 @@ func TestRequireOrgPermissionAllowsAndInjectsOrg(t *testing.T) {
 	}
 	call := checker.calls[0]
 	if call.tenantID != "t_1" || call.subject != "u1" || call.orgID != "org_child" ||
-		call.resource != "/api/v1/orgs/:id" || call.action != "get" {
+		call.resource != "org:read" || call.action != "read" {
 		t.Fatalf("check call = %+v", call)
 	}
 }

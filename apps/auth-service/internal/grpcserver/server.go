@@ -414,8 +414,18 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	for key, value := range req.GetAttrs() {
 		attrs[key] = value
 	}
+	// R-19：策略对象是语义权限码，transport path 只用于平台授权分支。
+	// 调用方显式声明语义坐标时优先；缺失时保留旧行为，避免 proto 线格式变更。
+	resource := req.GetResource()
+	action := strings.ToLower(req.GetAction())
+	if code := strings.TrimSpace(req.GetAttrs()[admincontract.PermissionResourceAttr]); code != "" {
+		resource = code
+	}
+	if semantic := strings.TrimSpace(req.GetAttrs()[admincontract.PermissionActionAttr]); semantic != "" {
+		action = semantic
+	}
 	decision, err := s.policies.Evaluate(ctx, tenantID, resolved.Claims.Subject,
-		req.GetOrgId(), req.GetResource(), strings.ToLower(req.GetAction()), attrs)
+		req.GetOrgId(), resource, action, attrs)
 	if err != nil {
 		slog.Error("grpc authorize: policy evaluation failed", "error", err,
 			"tenant", tenantID, "user", resolved.Claims.Subject)

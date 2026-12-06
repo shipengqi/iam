@@ -45,12 +45,42 @@ type RoleBinding struct {
 	ExpiresAt *time.Time
 }
 
-// Policy 权限策略。
+// Policy 权限策略。Resource 是语义权限码（console:admin 归一为 Casbin 通配符），
+// Code 保留原始权限码，供审计与后续策略语义使用。
 type Policy struct {
 	TenantID string
 	Role     string
-	Resource string // 支持 Casbin keyMatch2 通配符，如 /api/v1/users/*
-	Action   string // get/post/put/delete 或 *
+	Code     string
+	Resource string // 支持 Casbin keyMatch2 通配符；console:admin -> *
+	Action   string // create/read/update/delete 或 *
+}
+
+// ResourceForPermissionCode 把权限码投影为策略 resource。
+// console:admin 是租户控制台通配授权，按域常量识别，不靠调用方猜字符串。
+func ResourceForPermissionCode(code string) string {
+	if strings.TrimSpace(code) == domain.PermissionCodeConsoleAdmin {
+		return "*"
+	}
+	return strings.TrimSpace(code)
+}
+
+// ActionForPermissionCode 让通配权限同时通配动作；普通权限沿用权限行声明的动作。
+func ActionForPermissionCode(code, action string) string {
+	if strings.TrimSpace(code) == domain.PermissionCodeConsoleAdmin {
+		return "*"
+	}
+	return strings.ToLower(strings.TrimSpace(action))
+}
+
+// PolicyFromPermission 是权限行到策略的唯一投影。
+func PolicyFromPermission(tenantID, role, code, action string) Policy {
+	return Policy{
+		TenantID: tenantID,
+		Role:     role,
+		Code:     code,
+		Resource: ResourceForPermissionCode(code),
+		Action:   ActionForPermissionCode(code, action),
+	}
 }
 
 // PolicyStore 策略加载接口（生产从 DB 加载，测试用内存）。

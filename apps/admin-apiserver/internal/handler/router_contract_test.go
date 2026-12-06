@@ -37,8 +37,8 @@ func TestRegisteredRoutesMatchContract(t *testing.T) {
 			continue
 		}
 		permission := route.Permission()
-		if permission.Resource != route.Path || permission.Action != strings.ToLower(string(route.Method)) {
-			t.Errorf("%s: unstable permission coordinates", route.ID)
+		if strings.HasPrefix(permission.Resource, "/") || permission.Action == "" {
+			t.Errorf("%s: unstable semantic permission coordinates: %+v", route.ID, permission)
 		}
 	}
 }

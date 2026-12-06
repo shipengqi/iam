@@ -640,6 +640,13 @@ iam/
 - **【存储约束】** 迁移 000033 用 PG partial index / MySQL generated column 表达「未删除租户域名唯一」；数据库约束是最终防线，服务层前置校验只负责返回稳定 409。
 - **验证**：双库迁移 SQL 与 `migcontract` 声明已落盘；本机该轮 Docker 容器未运行，真库应用需在容器恢复后补跑。Go 全模块 build/vet/test 与前端 typecheck/test 通过。详见 [设计评审 §6.7](reviews/2026-12-05/design-review.md)。
 
+### 15.16 语义化权限码鉴权（2026-12-06）
+
+- **【已实施】** `admincontract` 从稳定 route ID 推导 `permissions.code` 形状的语义 resource 与 action；`PermissionFor(method, fullPath)` 是 HTTP 路由到权限坐标的唯一映射，未声明路由 fail-closed。
+- **【已实施】** admin middleware 保留 transport path 给平台授权分支，同时把语义权限坐标放进 `AuthorizeRequest.attrs`；auth-service 策略判定消费语义坐标，`Decision` 下游也只传语义坐标。proto 线格式未变。
+- **【已实施】** `policysnapshot` 从 `permissions.code` 构造策略，`console:admin` 在 `rbac` 内归一为 Casbin 通配；`permissions.resource` 列不再是策略真相源。keyMatch2 只服务策略内模式匹配，不再把 URL 模板当权限点。
+- **验证**：Go 全模块测试、build/vet 与部署契约检查通过。详见 [设计评审 §6.8](reviews/2026-12-05/design-review.md)。
+
 ---
 
 ## 16. 常见 IAM 议题补充

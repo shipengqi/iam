@@ -8,6 +8,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -406,5 +407,22 @@ func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
 	}
 	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeTenantMismatch || checker.calls != 0 {
 		t.Fatalf("response = %+v, checker calls = %d", resp, checker.calls)
+	}
+}
+
+func TestAuthorizeUsesSemanticPermissionAttrs(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
+	checker := &fakePolicyChecker{allow: true}
+	client := newAuthorizeClient(t, verifier, states, checker)
+
+	req := authorizeReq()
+	req.Attrs[admincontract.PermissionResourceAttr] = "org:read"
+	req.Attrs[admincontract.PermissionActionAttr] = "read"
+	if _, err := client.Authorize(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if checker.gotResource != "org:read" || checker.gotAction != "read" {
+		t.Fatalf("policy coords = %q/%q, want org:read/read", checker.gotResource, checker.gotAction)
 	}
 }

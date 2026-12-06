@@ -120,6 +120,10 @@ type Role struct {
 	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
+// PermissionCodeConsoleAdmin 是租户内控制台的全通配权限码。
+// 它只由 seed/显式授权产生，不来自 HTTP 路由推导。
+const PermissionCodeConsoleAdmin = "console:admin"
+
 // Permission 权限点。
 type Permission struct {
 	ID          string    `json:"id" gorm:"primaryKey;size:36"`

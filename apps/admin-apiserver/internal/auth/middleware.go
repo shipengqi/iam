@@ -67,16 +67,25 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			return
 		}
 
+		permission, ok := admincontract.PermissionFor(c.Request.Method, c.FullPath())
+		if !ok {
+			forbid(c, "permission for route is not declared")
+			return
+		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), m.timeout)
 		defer cancel()
-		// resource 用路由模板，避免真实 ID 写进策略；身份由 auth-service 从 token 解析。
+		attrs := flattenAttrs(requestAttributes(c))
+		for key, value := range permission.Attrs() {
+			attrs[key] = value
+		}
+		// transport path 保留给平台授权分支；策略对象由 attrs 中的语义权限码承载。
 		resp, err := m.client.Authorize(ctx, &authpb.AuthorizeRequest{
 			Token:    token,
 			TenantId: requestTargetTenant(c),
 			Resource: c.FullPath(),
 			Action:   strings.ToLower(c.Request.Method),
 			OrgId:    requestOrgID(c),
-			Attrs:    flattenAttrs(requestAttributes(c)),
+			Attrs:    attrs,
 		})
 		if err != nil {
 			// 传输/上游故障不是凭据失效：503 可重试，避免 SDK 401 刷新风暴。
@@ -113,7 +122,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		// 把判定结果放进 request context 供下游 checker 读取（一跳合并后不再发 RPC）。
 		ctxReq := WithDecision(c.Request.Context(), Decision{
 			Allowed: true, TenantID: resp.GetTenantId(), Subject: resp.GetUserId(),
-			OrgID: requestOrgID(c), Resource: c.FullPath(), Action: strings.ToLower(c.Request.Method),
+			OrgID: requestOrgID(c), Resource: permission.Resource, Action: permission.Action,
 		})
 		ctxReq = domain.WithTenant(ctxReq, resp.GetTenantId())
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())

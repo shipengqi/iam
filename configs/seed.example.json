@@ -49,9 +49,9 @@
     {
       "tenant": "bootstrap",
       "id": "perm-users-get",
-      "code": "users:get",
-      "resource": "/api/v1/users/*",
-      "action": "get"
+      "code": "user:read",
+      "resource": "user",
+      "action": "read"
     },
     {
       "tenant": "bootstrap",
@@ -74,12 +74,12 @@
     {
       "tenant": "bootstrap",
       "role": "viewer",
-      "permission": "users:get"
+      "permission": "user:read"
     },
     {
       "tenant": "bootstrap",
       "role": "admin",
-      "permission": "users:get"
+      "permission": "user:read"
     },
     {
       "tenant": "bootstrap",

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -51,7 +52,7 @@ func RequireAuthorization(checker Authorizer, intent AuthorizationIntent) gin.Ha
 }
 
 // RequireOrgPermission 执行组织维度授权。
-// resource 使用路由模板（c.FullPath()），避免把真实 ID 写进策略；action 为小写 HTTP method。
+// resource/action 来自 admincontract 的语义权限声明，路由模板只用于查声明；
 // 未注入 checker 时保持本地测试装配行为；角色名称不提供绕过。
 func RequireOrgPermission(checker PermissionChecker) gin.HandlerFunc {
 	if checker == nil {
@@ -93,17 +94,18 @@ func authorize(kind string, decide func(*gin.Context, authorizationRequest) (boo
 			forbid(c, "authentication context is missing")
 			return
 		}
-		resource := c.FullPath()
-		if resource == "" {
-			forbid(c, "route template is unavailable")
+		fullPath := c.FullPath()
+		permission, ok := admincontract.PermissionFor(c.Request.Method, fullPath)
+		if !ok {
+			forbid(c, "permission for route is not declared")
 			return
 		}
 		req := authorizationRequest{
 			tenantID: tenantID,
 			subject:  subject,
 			orgID:    requestOrgID(c),
-			resource: resource,
-			action:   strings.ToLower(c.Request.Method),
+			resource: permission.Resource,
+			action:   permission.Action,
 		}
 		// 一跳合并后决策已由 middleware 注入 request context，checker 只读不联网。
 		allowed, err := decide(c, req)

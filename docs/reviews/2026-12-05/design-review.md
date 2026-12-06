@@ -3,7 +3,7 @@
 > 评审日期：2026-12-05
 > 范围：`docs/ARCHITECTURE.md`（930 行）、11 份 ADR、`GLOSSARY.md`、`docs/TODO.md`，以及 `apps/auth-service`、`apps/admin-apiserver`、`packages/go/{rbac,domain,platform}`、`migrations/postgres` 的实际实现。
 > 结论口径：**以代码为准**。文档声称但代码未实现的，一律记为缺口，不因文档「已定稿」而视为已落地。
-> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 与补排的 R-15 均已完成**，逐项记录见 §6.1～§6.7。R-19、R-20 尚未实施；R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
+> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 与补排的 R-15 均已完成**，逐项记录见 §6.1～§6.7。R-19 已完成、R-20 尚未实施；R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
 > 证据复核：每条已回读源码确认行号；复核中修正了初评的两处判断，见 §5。
 
 ---
@@ -491,3 +491,14 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 **语义**：未知域名显式失败，不回退 `t-bootstrap` 或任何默认租户；停用/删除租户不参与发现。console 登录链接里的显式 `tenant_id` 是锁定契约，邮箱域名不得覆盖。租户页面根地址仍只来自部署契约 `PAGES_BASE_URL`，不把 `Tenant.Domain` 猜作页面域名。
 
 **真库验证**：本轮执行时本机 Docker 容器未运行，000033 未做 PG/MySQL `iam_verify` 实跑；迁移已纳入 `migcontract` 声明与双库 SQL，需在容器恢复后补跑 `migcontract run` 并确认唯一索引/生成列。
+
+## 6.8 R-19 语义化权限码鉴权（2026-12-06，已完成）
+
+| 项 | 落点 | 验收证据 |
+|---|---|---|
+| 单一映射 | `admincontract.Route.Permission()` 从稳定 route ID 推导 `permissions.code` 形状的 resource 与语义 action；`PermissionFor(method, fullPath)` 是 transport route → 权限坐标的唯一入口，未声明路由解析失败即拒绝 | `admincontract/contract_test.go:TestPermissionForUsesSemanticCode` 覆盖 CRUD/导出/缩写词与未声明路由；`router_contract_test.go` 断言 gin 路由与契约一致 |
+| 决策链 | admin middleware 仍把 transport path 送给平台授权分支，但在 `attrs` 中携带 `iam.permission.resource/action`；auth-service gRPC 用语义坐标做策略判定；下游 `Decision` 也只保留语义坐标 | `auth/middleware_test.go`、`grpcserver/authorize_test.go:TestAuthorizeUsesSemanticPermissionAttrs`；proto 线格式未变 |
+| 策略加载 | `policysnapshot.GormSource` 从 `permissions.code` 而非 `resource` 列构造 `rbac.Policy`；`console:admin` 由 `rbac.PolicyFromPermission` 归一为 Casbin `*` 通配，不再靠 HTTP 路径匹配 | `rbac/policy_code_test.go`；`policysnapshot` / `grpcserver` / admin handler 全量测试 |
+| 种子 | `configs/seed.example.json` 的示例权限改为 `user:read`（resource/action 同步为语义值），`console:admin` 仍是租户内通配授权 | seed 测试通过；本地测试夹具改用语义资源 |
+
+**语义**：权限点与传输层解耦：同一 `permissions.code` 可被 HTTP 与 gRPC 共用，新增路由只需在 admincontract 声明。`permissions.resource` 列保留为兼容数据列但不再是策略真相源；未声明权限的路由 fail-closed。keyMatch2 仍用于策略内 `*` 与资源模式匹配，但不再把 URL 模板当主路径。

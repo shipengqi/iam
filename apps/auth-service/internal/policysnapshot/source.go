@@ -90,7 +90,7 @@ func (s *GormSource) LoadPolicies(ctx context.Context, tenantID string) ([]iamrb
 		return nil, err
 	}
 	var perms []domain.Permission
-	if err := permScoped.Select("id, resource, action").Where("id IN ?", permIDs).Find(&perms).Error; err != nil {
+	if err := permScoped.Select("id, code, action").Where("id IN ?", permIDs).Find(&perms).Error; err != nil {
 		return nil, err
 	}
 	permMap := make(map[string]domain.Permission, len(perms))
@@ -104,7 +104,7 @@ func (s *GormSource) LoadPolicies(ctx context.Context, tenantID string) ([]iamrb
 		if !ok || !ok2 {
 			continue
 		}
-		out = append(out, iamrbac.Policy{TenantID: tenantID, Role: code, Resource: perm.Resource, Action: perm.Action})
+		out = append(out, iamrbac.PolicyFromPermission(tenantID, code, perm.Code, perm.Action))
 	}
 	return out, nil
 }

@@ -55,7 +55,7 @@ func TestRequireABACPermissionPassesRequestAttributes(t *testing.T) {
 		t.Fatalf("status = %d, calls = %+v", w.Code, checker.calls)
 	}
 	call := checker.calls[0]
-	if call.tenantID != "t_1" || call.subject != "u1" || call.resource != "/api/v1/users/:id" || call.action != "get" {
+	if call.tenantID != "t_1" || call.subject != "u1" || call.resource != "user:read" || call.action != "read" {
 		t.Fatalf("check call = %+v", call)
 	}
 	if call.attrs["resource.owner_id"] != "u2" || call.attrs["request.owner_claim"] != "u1" || call.attrs["request.path"] != "/api/v1/users/u2" {
