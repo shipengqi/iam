@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 用户目录
 import { useMemo, useState } from "react";
-import { CollectionErrors, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail, Status } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail, Status } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { statusLabel } from "../status.ts";
 import { formatInstant } from "../audit-time.ts";
@@ -13,6 +13,7 @@ export function UsersPage() {
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [confirm, setConfirm] = useState<"delete" | "forceLogout" | "disable" | "resetPassword" | "verify" | null>(null);
   const [form, setForm] = useState({ name: "", username: "", password: "", email: "", orgId: "" });
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
@@ -96,14 +97,37 @@ export function UsersPage() {
           </div>
           <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn" disabled={!selected.lockedUntil} onClick={() => unlockUser(selected.id)}>{t("users.unlock")}</button>
-            <button className="btn" onClick={() => resetPassword(selected.id)}>{t("users.resetPassword")}</button>
-            <button className="btn" onClick={() => forceLogout(selected.id)}>{t("users.forceLogout")}</button>
+            <button className="btn" onClick={() => setConfirm("resetPassword")}>{t("users.resetPassword")}</button>
+            <button className="btn" onClick={() => setConfirm("forceLogout")}>{t("users.forceLogout")}</button>
             <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => resendUserEmailVerification(selected.id)}>{t("users.resendVerification")}</button>
-            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => { if (window.confirm(t("users.confirmVerified", { email: selected.email }))) markUserEmailVerified(selected.id, selected.email); }}>{t("users.markVerified")}</button>
-            <button className="btn" onClick={() => toggleUserStatus(selected.id)}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
-            <button className="btn danger" onClick={() => { removeUser(selected.id); setSelectedId(null); }}>{t("users.delete")}</button>
+            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => setConfirm("verify")}>{t("users.markVerified")}</button>
+            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else toggleUserStatus(selected.id); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
+            <button className="btn danger" onClick={() => setConfirm("delete")}>{t("users.delete")}</button>
           </div>
         </Panel>
+      ) : null}
+      {selected && confirm ? (
+        <ConfirmDialog
+          title={confirm === "delete" ? t("users.delete")
+            : confirm === "forceLogout" ? t("users.forceLogout")
+            : confirm === "disable" ? t("users.disableAccount")
+            : confirm === "resetPassword" ? t("users.resetPassword")
+            : t("users.markVerified")}
+          description={confirm === "delete" ? t("users.confirmDelete", { name: selected.name })
+            : confirm === "forceLogout" ? t("users.confirmForceLogout", { name: selected.name })
+            : confirm === "disable" ? t("users.confirmDisable", { name: selected.name })
+            : confirm === "resetPassword" ? t("users.confirmResetPassword", { name: selected.name })
+            : t("users.confirmVerified", { email: selected.email ?? "" })}
+          requireText={confirm === "delete" ? selected.name : undefined}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => {
+            if (confirm === "delete") { removeUser(selected.id); setSelectedId(null); }
+            if (confirm === "forceLogout") forceLogout(selected.id);
+            if (confirm === "disable") toggleUserStatus(selected.id);
+            if (confirm === "resetPassword") resetPassword(selected.id);
+            if (confirm === "verify" && selected.email) markUserEmailVerified(selected.id, selected.email);
+          }}
+        />
       ) : null}
       {connected ? <p className="hint">{t("users.liveHint")}</p> : null}
 

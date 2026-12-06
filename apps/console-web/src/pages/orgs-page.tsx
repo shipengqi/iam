@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 组织目录与组织级 MFA 策略
 import { useState } from "react";
-import { CollectionErrors, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { MFA_FACTORS, type MfaFactor } from "../tenant-config.ts";
 import { useOrgMfaPolicy } from "../use-org-mfa-policy.ts";
@@ -51,6 +51,7 @@ export function OrgsPage() {
   const { origins, scope, setScope, addOrg, removeOrg } = useConsole();
   const { loading, errors, retry } = useCollections(["orgs"]);
   const [creating, setCreating] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [parentId, setParentId] = useState("");
@@ -84,7 +85,7 @@ export function OrgsPage() {
                 </div>
                 <div className="head-actions">
                   <span className="subtle">{t("orgs.edit")}</span>
-                  <button className="btn small danger" onClick={() => { removeOrg(selected.id); setScope(null); }}>{t("common.delete")}</button>
+                  <button className="btn small danger" onClick={() => setConfirming(true)}>{t("common.delete")}</button>
                 </div>
               </div>
               <div className="two-col" style={{ borderTop: "1px solid var(--iam-selected)", paddingTop: 14 }}>
@@ -105,6 +106,15 @@ export function OrgsPage() {
           )}
         </div>
       </div>
+      {selected && confirming ? (
+        <ConfirmDialog
+          title={`${t("common.delete")} · ${selected.name}`}
+          description={t("orgs.confirmDelete", { name: selected.name, members: selected.memberCount, bindings: selected.bindingCount })}
+          requireText={selected.name}
+          onClose={() => setConfirming(false)}
+          onConfirm={() => { removeOrg(selected.id); setScope(null); }}
+        />
+      ) : null}
       {creating ? (
         <Modal
           title={t("orgs.create")}

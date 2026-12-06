@@ -8,7 +8,7 @@ function bodyOf(request: RecordedRequest | undefined): Record<string, unknown> {
     : {};
 }
 
-test("创建用户写后重载列表，停用账号发送 suspended", async ({ page }) => {
+test("创建用户写后重载列表，停用账号经二次确认后发送 suspended", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#users");
   await expect(page.locator(".row", { hasText: "Alice" })).toBeVisible();
@@ -31,6 +31,14 @@ test("创建用户写后重载列表，停用账号发送 suspended", async ({ p
 
   await page.locator(".row", { hasText: "Alice" }).first().click();
   await page.getByRole("button", { name: "停用账号" }).click();
+  const confirm = page.getByRole("dialog", { name: "停用账号" });
+  await expect(confirm).toContainText("Alice");
+  await expect(confirm).toContainText("停用账号");
+  await confirm.getByRole("button", { name: "取消" }).click();
+  expect(mock.requests.some((request) => request.path === "/api/v1/users/u-alice/status")).toBe(false);
+
+  await page.getByRole("button", { name: "停用账号" }).click();
+  await page.getByRole("dialog", { name: "停用账号" }).getByRole("button", { name: "确认" }).click();
   const status = mock.requests.find((request) => request.method === "PATCH" && request.path === "/api/v1/users/u-alice/status");
   expect(bodyOf(status)).toEqual({ status: "suspended" });
   await expect(page.locator(".row", { hasText: "Alice" })).toContainText("已停用");
@@ -130,4 +138,35 @@ test("应用策略中的非法 scope 在请求前被拦截并保留草稿", asyn
   await expect(dialog.getByRole("alert")).toContainText("scope");
   await expect(scopes).toHaveValue("openid\nadmin");
   expect(mock.requests.some((request) => request.method === "PATCH" && request.path === "/api/v1/apps/app-1")).toBe(false);
+});
+
+test("内置应用不能删除或停用", async ({ page }) => {
+  const mock = await mockConsole(page);
+  const builtin = { ...mock.state.apps[0], id: "app-builtin", name: "内置控制台", client_id: "console", is_builtin: true };
+  mock.state.apps.push(builtin);
+  await gotoConsole(page, "#apps");
+
+  const row = page.locator(".row", { hasText: "内置控制台" });
+  await expect(row).toContainText("内置");
+  await expect(row.getByRole("button", { name: "停用" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "删除" })).toBeDisabled();
+  expect(mock.requests.some((request) => request.path.endsWith("/api/v1/apps/app-builtin"))).toBe(false);
+});
+
+test("删除应用先二次确认，取消不发请求，确认才删除", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#apps");
+  const row = page.locator(".row", { hasText: "Demo" });
+
+  await row.getByRole("button", { name: "删除" }).click();
+  const confirm = page.getByRole("dialog", { name: "删除 · Demo" });
+  await expect(confirm).toContainText("Demo");
+  await confirm.getByRole("button", { name: "取消" }).click();
+  await expect(row).toBeVisible();
+  expect(mock.requests.some((request) => request.method === "DELETE" && request.path === "/api/v1/apps/app-1")).toBe(false);
+
+  await row.getByRole("button", { name: "删除" }).click();
+  await page.getByRole("dialog", { name: "删除 · Demo" }).getByRole("button", { name: "确认" }).click();
+  await expect(row).toHaveCount(0);
+  expect(mock.requests.some((request) => request.method === "DELETE" && request.path === "/api/v1/apps/app-1")).toBe(true);
 });

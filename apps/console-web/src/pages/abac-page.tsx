@@ -1,13 +1,14 @@
 import { t } from "../i18n/index.ts";
 // ABAC 策略管理
 import { useState } from "react";
-import { EmptyState, Modal, PageHead, Panel, Status } from "../components";
+import { ConfirmDialog, EmptyState, Modal, PageHead, Panel, Status } from "../components";
 import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
 import { useABACPolicies } from "../use-abac-policies.ts";
 
 export function ABACPage() {
   const { policies, loading, error, reload, create, save, remove } = useABACPolicies();
   const [editing, setEditing] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
   const [draft, setDraft] = useState<ABACDraft | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,14 +60,29 @@ export function ABACPage() {
             <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
             <span className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
               <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
-              <button className="btn ghost small" disabled={busy} onClick={() => void toggle(policy)}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
-              <button className="btn ghost small" disabled={busy} onClick={() => void remove(policy.id)}>{t("abac.delete")}</button>
+              <button className="btn ghost small" disabled={busy} onClick={() => { if (policy.enabled) setConfirm({ id: policy.id, name: policy.name, kind: "disable" }); else void toggle(policy); }}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
+              <button className="btn ghost small" disabled={busy} onClick={() => setConfirm({ id: policy.id, name: policy.name, kind: "delete" })}>{t("abac.delete")}</button>
             </span>
           </div>
         ))}
         {!policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}
         {error ? <p className="policy-error" role="alert">{error}</p> : null}
       </Panel>
+
+      {confirm ? (
+        <ConfirmDialog
+          title={confirm.kind === "delete" ? `${t("abac.delete")} · ${confirm.name}` : `${t("abac.disable")} · ${confirm.name}`}
+          description={confirm.kind === "delete" ? t("abac.confirmDelete", { name: confirm.name }) : t("abac.confirmDisable", { name: confirm.name })}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => {
+            if (confirm.kind === "delete") void remove(confirm.id);
+            else {
+              const target = policies.find((policy) => policy.id === confirm.id);
+              if (target) void toggle(target);
+            }
+          }}
+        />
+      ) : null}
 
       {draft ? (
         <Modal

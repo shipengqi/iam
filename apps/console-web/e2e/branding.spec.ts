@@ -57,6 +57,9 @@ test("品牌页加载草稿，编辑即时预览，保存后再发布", async ({
   await expect(page.getByRole("link", { name: OPEN_LINK })).toBeVisible();
 
   await publish.click();
+  const confirm = page.getByRole("dialog", { name: "发布" });
+  await expect(confirm).toContainText("登录页外观");
+  await confirm.getByRole("button", { name: "确认" }).click();
   await expect(page.locator(".notice", { hasText: "发布品牌成功" })).toBeVisible();
   expect(mock.requests.some((request) =>
     request.method === "POST" && request.path === `${BRANDING_PATH}/publish`)).toBe(true);

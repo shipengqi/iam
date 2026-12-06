@@ -170,6 +170,39 @@ export function Modal({ title, children, onClose, footer }: {
   );
 }
 
+/** 危险操作的统一二次确认；requireText 非空时必须原样输入资源名才能提交。 */
+export function ConfirmDialog({ title, description, confirmLabel, requireText, onConfirm, onClose }: {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  requireText?: string;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const [typed, setTyped] = useState("");
+  const ready = !requireText || typed === requireText;
+  const prompt = requireText ? t("dialog.confirmType", { name: requireText }) : "";
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      footer={
+        <button className="btn danger-solid" disabled={!ready} onClick={() => { onConfirm(); onClose(); }}>
+          {confirmLabel ?? t("common.confirm")}
+        </button>
+      }
+    >
+      <p>{description}</p>
+      {requireText ? (
+        <label className="confirm-type">
+          <span className="small subtle">{prompt}</span>
+          <input value={typed} onChange={(event) => setTyped(event.target.value)} aria-label={prompt} autoFocus />
+        </label>
+      ) : null}
+    </Modal>
+  );
+}
+
 export function Notice() {
   const { notice, dismissNotice } = useConsole();
   if (!notice) return null;

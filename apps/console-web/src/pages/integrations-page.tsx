@@ -1,13 +1,15 @@
 import { t } from "../i18n/index.ts";
 // SCIM / Webhook 集成
 import { useState } from "react";
-import { EmptyState, Modal, OriginBadge, PageHead, Panel, Status } from "../components";
+import { ConfirmDialog, EmptyState, Modal, OriginBadge, PageHead, Panel, Status } from "../components";
 import { useConsole } from "../store";
 
 export function IntegrationsPage() {
   const { data, origins, addScimToken, removeScimToken } = useConsole();
   const [addingToken, setAddingToken] = useState(false);
+  const [confirmToken, setConfirmToken] = useState<string | null>(null);
   const [tokenName, setTokenName] = useState("");
+  const confirmingToken = data.scimTokens.find((token) => token.id === confirmToken) ?? null;
 
   return (
     <>
@@ -19,7 +21,7 @@ export function IntegrationsPage() {
           {data.scimTokens.map((token) => (
             <div className="row c4" key={token.id}>
               <span>{token.name}</span><span className="mono small">{token.prefix}</span><span className="mono small">{token.lastUsed || "—"}</span>
-              <button className="btn ghost small" onClick={() => removeScimToken(token.id)}>{t("integrations.revoke")}</button>
+              <button className="btn ghost small" onClick={() => setConfirmToken(token.id)}>{t("integrations.revoke")}</button>
             </div>
           ))}
           {!data.scimTokens.length ? <EmptyState title={t("integrations.noTokens")} description={t("integrations.tokenDesc")} /> : null}
@@ -37,6 +39,16 @@ export function IntegrationsPage() {
         </Panel>
       </div>
       <p className="hint">{t("integrations.scimHint")}</p>
+
+      {confirmingToken ? (
+        <ConfirmDialog
+          title={`${t("integrations.revoke")} · ${confirmingToken.name}`}
+          description={t("integrations.confirmRevoke", { name: confirmingToken.name })}
+          requireText={confirmingToken.name}
+          onClose={() => setConfirmToken(null)}
+          onConfirm={() => removeScimToken(confirmingToken.id)}
+        />
+      ) : null}
 
       {addingToken ? (
         <Modal title={t("integrations.createScimToken")} onClose={() => setAddingToken(false)} footer={<button className="btn primary" form="token-form" disabled={!tokenName.trim()}>{t("common.create")}</button>}>

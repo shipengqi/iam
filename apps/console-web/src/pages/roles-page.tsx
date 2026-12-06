@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 角色与成员绑定
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CollectionErrors, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
 import { isPartialWrite } from "../write-ports.ts";
@@ -18,11 +18,13 @@ export function RolesPage() {
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState<{ name: string; scope: RoleScope }>({ name: "", scope: tenantScope });
   const [addingMember, setAddingMember] = useState(false);
+  const [confirmBinding, setConfirmBinding] = useState<string | null>(null);
   const [member, setMember] = useState({ userId: "", orgId: "", inherit: true });
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
   const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
+  const confirmingBinding = selected?.bindings.find((binding) => binding.id === confirmBinding) ?? null;
   const [draftPermissions, setDraftPermissions] = useState<string[]>(selected?.permissions ?? []);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -132,13 +134,22 @@ export function RolesPage() {
                   <span>{binding.userName}</span><span className="subtle">{binding.org ? directory.name(binding.org.id) : t("roles.scopeTenant")}</span>
                   <span>{binding.inherit ? <span className="pill">{t("roles.inherit")}</span> : <span className="subtle">{t("roles.scopeOrgOnly")}</span>}</span>
                   <span className="mono small">{binding.createdAt}</span>
-                  <button className="btn ghost small" onClick={() => removeRoleBinding(selected.id, binding.id)}>{t("common.remove")}</button>
+                  <button className="btn ghost small" onClick={() => setConfirmBinding(binding.id)}>{t("common.remove")}</button>
                 </div>
               ))}
               {!selected.bindings.length ? <EmptyState title={t("roles.noMembers")} description={t("roles.membersHint")} /> : null}
             </div>
           </Panel>
         </>
+      ) : null}
+
+      {selected && confirmingBinding ? (
+        <ConfirmDialog
+          title={t("common.remove")}
+          description={t("roles.confirmRemoveBinding", { name: confirmingBinding.userName, role: selected.name })}
+          onClose={() => setConfirmBinding(null)}
+          onConfirm={() => removeRoleBinding(selected.id, confirmingBinding.id)}
+        />
       ) : null}
 
       {creating ? (

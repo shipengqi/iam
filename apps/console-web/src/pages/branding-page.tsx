@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { type ResolvedTheme } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
 import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "../login-page-url.ts";
-import { PageHead, Panel } from "../components";
+import { ConfirmDialog, PageHead, Panel } from "../components";
 import { useConsole } from "../store";
 import { createBrandingEditor } from "../branding-editor.ts";
 import { useBranding } from "../use-branding.ts";
@@ -19,6 +19,7 @@ export function BrandingPage() {
   const locales = draft?.locale?.join(", ") ?? "";
   const [previewTheme, setPreviewTheme] = useState<ResolvedTheme>("light");
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
+  const [confirming, setConfirming] = useState(false);
   // 部署期配置在挂载前已加载完成，一次解析即可；与 OIDC 登录共用 loginBase。
   const loginPage = useMemo(() => resolveLoginPage(), []);
   const openDisabledReason = !draft?.publishedAt
@@ -36,7 +37,7 @@ export function BrandingPage() {
         actions={<>
           <button className="btn" onClick={reload} disabled={saving || publishing}>{t("common.reload")}</button>
           <button className="btn" onClick={() => void save()} disabled={!draft || saving || publishing || !dirty}>{t("branding.saveDraft")}</button>
-          <button className="btn primary" onClick={() => void publish()} disabled={!draft || saving || publishing || dirty}>{t("branding.publish")}</button>
+          <button className="btn primary" onClick={() => setConfirming(true)} disabled={!draft || saving || publishing || dirty}>{t("branding.publish")}</button>
         </>}
       />
       {error ? <p className="policy-error" role="alert">{error}</p> : null}
@@ -101,6 +102,14 @@ export function BrandingPage() {
           ) : <div className="small" style={{ padding: 16 }}>{t("common.loading")}</div>}
         </div>
       </section>
+      {confirming ? (
+        <ConfirmDialog
+          title={t("branding.publish")}
+          description={t("branding.confirmPublish")}
+          onClose={() => setConfirming(false)}
+          onConfirm={() => void publish()}
+        />
+      ) : null}
       <p className="hint">{t("branding.draftHint")}</p>
     </>
   );

@@ -115,6 +115,8 @@ a { color: inherit; }
 .btn.primary { background: var(--iam-blue); color: #fff; border-color: transparent; }
 .btn.primary:hover { filter: brightness(0.94); }
 .btn.danger { color: var(--iam-red); }
+.btn.danger-solid { background: var(--iam-red); color: #fff; border-color: transparent; }
+.btn.danger-solid:hover { filter: brightness(0.94); }
 .btn.ghost { border-color: transparent; color: var(--iam-muted); }
 .btn.small { padding: 4px 10px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -290,6 +292,7 @@ input::placeholder { color: var(--iam-muted); }
 .modal-head { padding: 16px 20px; border-bottom: 1px solid var(--iam-line); font-weight: 600; }
 .modal-body { padding: 20px; }
 .modal-foot { padding: 12px 20px; border-top: 1px solid var(--iam-line); display: flex; justify-content: flex-end; gap: 8px; }
+.confirm-type { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 
 @media (max-width: 900px) {
   .split, .split.wide { grid-template-columns: 1fr; }

@@ -1,13 +1,14 @@
 import { t } from "../i18n/index.ts";
 // 应用注册与策略配置
 import { useState } from "react";
-import { EmptyState, Modal, PageHead, Panel, Status } from "../components";
+import { ConfirmDialog, EmptyState, Modal, PageHead, Panel, Status } from "../components";
 import { useConsole } from "../store";
 import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "../app-policy.ts";
 
 export function AppsPage() {
   const { data, origins, addApp, toggleApp, removeApp, saveApp } = useConsole();
   const [creating, setCreating] = useState(false);
+  const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [policy, setPolicy] = useState<AppPolicyDraft | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
@@ -43,9 +44,9 @@ export function AppsPage() {
         <div className="row c5a head"><span>{t("nav.apps")}</span><span>{t("apps.protocol")}</span><span>Client ID</span><span>{t("apps.callbackUrl")}</span><span>{t("common.status")}</span></div>
         {data.apps.map((app) => (
           <div className="row c5a" key={app.id}>
-            <span>{app.name}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
+            <span>{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
             <span className="small">{app.callback}</span>
-            <span className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.policy")}</button><button className="btn ghost small" onClick={() => toggleApp(app.id)}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" onClick={() => removeApp(app.id)}>{t("common.delete")}</button></span>
+            <span className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.policy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></span>
           </div>
         ))}
         {!data.apps.length ? (
@@ -53,6 +54,15 @@ export function AppsPage() {
         ) : null}
       </Panel>
       <p className="hint">{t("apps.createHint")}</p>
+
+      {confirm ? (
+        <ConfirmDialog
+          title={confirm.kind === "delete" ? `${t("common.delete")} · ${confirm.name}` : `${t("common.disable")} · ${confirm.name}`}
+          description={confirm.kind === "delete" ? t("apps.confirmDelete", { name: confirm.name }) : t("apps.confirmDisable", { name: confirm.name })}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => { if (confirm.kind === "delete") removeApp(confirm.id); else toggleApp(confirm.id); }}
+        />
+      ) : null}
 
       {creating ? (
         <Modal title={t("apps.create")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="app-form" disabled={!form.name.trim() || !form.clientId.trim()}>{t("apps.register")}</button>}>

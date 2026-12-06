@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 身份来源与外部主体预绑定
 import { useState } from "react";
-import { CollectionErrors, EmptyState, LoadingRows, Modal, PageHead, Panel, Status } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, Status } from "../components";
 import { useCollections, useConsole } from "../store";
 
 export function IdentityPage() {
@@ -10,6 +10,7 @@ export function IdentityPage() {
   const [selectedKey, setSelectedKey] = useState("corp");
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);
+  const [confirm, setConfirm] = useState<"delete" | "disable" | "prebind" | null>(null);
   const [form, setForm] = useState({ key: "", name: "", type: "OIDC", callback: "" });
   const [mappingForm, setMappingForm] = useState({ userId: "", providerKey: "corp", subject: "", email: "" });
   const selected = data.providers.find((provider) => provider.key === selectedKey) || data.providers[0] || null;
@@ -51,15 +52,41 @@ export function IdentityPage() {
             <div className="field-row"><span>Client Secret</span><span className="mono">••••••••••••</span></div>
             <div className="field-row"><span>Issuer</span><span className="small">{selected.issuer || "—"}</span></div>
             <div className="field-row"><span>{t("identity.claimMapping")}</span><span className="subtle">{selected.claims || "—"}</span></div>
-            <div className="field-row"><span>{t("common.status")}</span><button className="btn small" onClick={() => saveProvider(selected.key, { status: selected.status === "active" ? "disabled" : "active" })}>{selected.status === "active" ? t("common.disable") : t("common.enable")}</button></div>
+            <div className="field-row"><span>{t("common.status")}</span><button className="btn small" onClick={() => { if (selected.status === "active") setConfirm("disable"); else saveProvider(selected.key, { status: "active" }); }}>{selected.status === "active" ? t("common.disable") : t("common.enable")}</button></div>
             <div className="field-row"><span>{t("apps.callbackUrl")}</span><span className="small">{selected.callback || "—"}</span></div>
           </div>
           <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
-            <button className="btn danger" onClick={() => { removeProvider(selected.key); setSelectedKey(""); }}>{t("identity.delete")}</button>
+            <button className="btn danger" onClick={() => setConfirm("delete")}>{t("identity.delete")}</button>
           </div>
         </Panel>
       ) : null}
       <p className="hint">{t("identity.testDisabled")}</p>
+
+      {confirm ? (
+        <ConfirmDialog
+          title={confirm === "delete" ? t("identity.delete")
+            : confirm === "disable" ? `${t("common.disable")} · ${selected?.name ?? ""}`
+            : t("identity.presetExternal")}
+          description={confirm === "delete" ? t("identity.confirmDelete", { name: selected?.name ?? "" })
+            : confirm === "disable" ? t("identity.confirmDisable", { name: selected?.name ?? "" })
+            : t("identity.confirmPrebind", { name: mappingForm.userId.trim(), subject: mappingForm.subject.trim() })}
+          requireText={confirm === "delete" ? selected?.name : undefined}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => {
+            if (confirm === "delete" && selected) { removeProvider(selected.key); setSelectedKey(""); }
+            if (confirm === "disable" && selected) saveProvider(selected.key, { status: "disabled" });
+            if (confirm === "prebind") {
+              prebindIdentity({
+                userId: mappingForm.userId.trim(),
+                providerKey: mappingForm.providerKey.trim(),
+                subject: mappingForm.subject.trim(),
+                ...(mappingForm.email.trim() ? { email: mappingForm.email.trim() } : {}),
+              });
+              setMappingForm({ userId: "", providerKey: "corp", subject: "", email: "" });
+            }
+          }}
+        />
+      ) : null}
 
       {creating ? (
         <Modal title={t("identity.add")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="provider-form" disabled={!form.key.trim() || !form.name.trim()}>{t("common.add")}</button>}>
@@ -86,14 +113,9 @@ export function IdentityPage() {
             event.preventDefault();
             if (!mappingForm.userId.trim() || !mappingForm.providerKey.trim() || !mappingForm.subject.trim()) return;
             // 邮箱只是资料，不参与主体归属；真正授权由后端可信 actor + 稳定 subject 决定。
-            prebindIdentity({
-              userId: mappingForm.userId.trim(),
-              providerKey: mappingForm.providerKey.trim(),
-              subject: mappingForm.subject.trim(),
-              ...(mappingForm.email.trim() ? { email: mappingForm.email.trim() } : {}),
-            });
-            setMappingForm({ userId: "", providerKey: "corp", subject: "", email: "" });
+            // 预置绑定是安全敏感写入，先走二次确认，表单值保留到确认完成。
             setMapping(false);
+            setConfirm("prebind");
           }}>
             <label><span>{t("users.targetUserId")}</span><input value={mappingForm.userId} onChange={(event) => setMappingForm({ ...mappingForm, userId: event.target.value })} /></label>
             <label><span>{t("identity.key")}</span><input value={mappingForm.providerKey} onChange={(event) => setMappingForm({ ...mappingForm, providerKey: event.target.value })} /></label>

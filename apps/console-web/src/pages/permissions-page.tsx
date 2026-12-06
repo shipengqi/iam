@@ -1,13 +1,15 @@
 import { t } from "../i18n/index.ts";
 // 权限目录
 import { useState } from "react";
-import { EmptyState, Modal, PageHead, Panel } from "../components";
+import { ConfirmDialog, EmptyState, Modal, PageHead, Panel } from "../components";
 import { useConsole } from "../store";
 
 export function PermissionsPage() {
   const { data, origins, addPermission, removePermission, notify } = useConsole();
   const [creating, setCreating] = useState(false);
+  const [confirm, setConfirm] = useState<string | null>(null);
   const [form, setForm] = useState({ resource: "", action: "", description: "" });
+  const confirming = data.permissions.find((permission) => permission.id === confirm) ?? null;
 
   return (
     <>
@@ -23,12 +25,20 @@ export function PermissionsPage() {
           <div className="row c5" key={permission.id}>
             <span className="mono">{permission.code}</span><span>{permission.resource}</span><span>{permission.action}</span>
             <span className="subtle">{permission.description}</span>
-            <span className="right"><span className="mono">{permission.roleCount}</span> <button className="btn ghost small" onClick={() => removePermission(permission.id)} aria-label={t("permissions.deleteLabel", { code: permission.code })}>{t("common.delete")}</button></span>
+            <span className="right"><span className="mono">{permission.roleCount}</span> <button className="btn ghost small" onClick={() => setConfirm(permission.id)} aria-label={t("permissions.deleteLabel", { code: permission.code })}>{t("common.delete")}</button></span>
           </div>
         ))}
         {!data.permissions.length ? <EmptyState title={t("permissions.empty")} description={t("permissions.emptyDesc")} /> : null}
       </Panel>
       <p className="hint">{t("roles.bindingHint")}</p>
+      {confirming ? (
+        <ConfirmDialog
+          title={t("permissions.deleteLabel", { code: confirming.code })}
+          description={t("permissions.confirmDelete", { code: confirming.code, roles: confirming.roleCount })}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => removePermission(confirming.id)}
+        />
+      ) : null}
       {creating ? (
         <Modal title={t("permissions.create")} onClose={() => setCreating(false)} footer={<button className="btn primary" form="permission-form" disabled={!form.resource.trim() || !form.action.trim()}>{t("common.create")}</button>}>
           <form id="permission-form" className="form-grid" onSubmit={(event) => {

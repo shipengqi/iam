@@ -260,12 +260,15 @@ test("ABAC 页创建、启停与删除走独立写意图并全量回传条件", 
   });
   await expect(page.getByText("Deny interns")).toBeVisible();
 
-  await page.getByRole("button", { name: "停用" }).first().click();
+  const denyRow = page.locator(".row", { hasText: "Deny interns" });
+  await denyRow.getByRole("button", { name: "停用" }).click();
+  await page.getByRole("dialog", { name: "停用 · Deny interns" }).getByRole("button", { name: "确认" }).click();
   await expect(page.locator(".notice", { hasText: "保存 ABAC 策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path.startsWith("/api/v1/abac-policies/"));
   expect(bodyOf(put).enabled).toBe(false);
 
-  await page.getByRole("button", { name: "删除" }).first().click();
+  await denyRow.getByRole("button", { name: "删除" }).click();
+  await page.getByRole("dialog", { name: "删除 · Deny interns" }).getByRole("button", { name: "确认" }).click();
   await expect(page.locator(".notice", { hasText: "删除 ABAC 策略成功" })).toBeVisible();
   expect(mock.requests.some((request) => request.method === "DELETE" && request.path.startsWith("/api/v1/abac-policies/"))).toBe(true);
 });
