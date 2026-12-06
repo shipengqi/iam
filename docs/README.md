@@ -12,6 +12,18 @@
 | [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md) | 远端 ECS 开发环境与常驻容器测试环境：连接、工具链、服务、部署、实测记录 | 连接、部署或恢复环境 |
 | [TODO.md](TODO.md) | 待实现事项清单：按优先级列出未做项、来源与验收口径 | 规划下一轮工作前 |
 
+## 配置生效 e2e 分层
+
+「管理台配置 → 托管页生效」由三层覆盖，按成本从低到高：
+
+| 层 | 命令 | 覆盖 | 是否进 CI |
+|---|---|---|---|
+| L1 契约 | `make test-e2e-cross-app` | 两端共享假后端；管理台真实点击保存/发布，托管页断言渲染；品牌草稿不可见 | 是 |
+| L2 真库 | `make test-e2e-config` | admin 真写策略/品牌草稿/发布 → auth-service 公开端点读；policy_version 对账、fail-closed、草稿元数据不泄漏 | 是（需先应用 migrations） |
+| L3 全栈 | `make test-e2e-full` | 真实 PG/Redis + 两个 Go 服务 + 真实 OIDC 登录 + 浏览器闭环 | 否，手动 |
+
+L2 通过 `scripts/e2e-config.sh` 把两个 Go 测试用同一个 `E2E_CONFIG_TENANT` 串成链路；L1 的共享状态在 `apps/console-web/e2e-cross-app/shared-backend.ts`，公开投影与 `auth-service/internal/handler/public_router.go` 对齐。L3 每次运行会重建独立的 `iam_e2e` 数据库（不碰开发库），用 `configs/seed.e2e.json` 预置独立租户，明文密码仅限本地开发。任何一层出现「需要 sleep 等待生效」都视为缺陷：配置靠版本对账即时可见，品牌发布后公开端点无缓存。
+
 ## 历史（只读，不照它做事）
 
 | 位置 | 内容 | 性质 |

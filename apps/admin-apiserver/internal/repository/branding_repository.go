@@ -51,8 +51,11 @@ func (r *GormBrandingRepository) SaveDraft(ctx context.Context, tenantID, config
 		return err
 	}
 	row := domain.TenantBranding{
-		ID:           uuid.NewString(),
-		TenantID:     tenantID,
+		ID: uuid.NewString(),
+		TenantID: tenantID,
+		// 新建行没有已发布配置，但 config_json 是 NOT NULL JSON 列：
+		// 必须写入合法空对象，published_at 仍为 NULL，公开端点因此看不到它。
+		ConfigJSON:   "{}",
 		DraftJSON:    config,
 		DraftVersion: 1,
 	}
@@ -60,7 +63,8 @@ func (r *GormBrandingRepository) SaveDraft(ctx context.Context, tenantID, config
 		Columns: []clause.Column{{Name: "tenant_id"}},
 		DoUpdates: clause.Assignments(map[string]any{
 			"draft_json":    clause.Column{Table: "excluded", Name: "draft_json"},
-			"draft_version": gorm.Expr("draft_version + 1"),
+			// 必须限定表名：PG 的 ON CONFLICT DO UPDATE 里裸列名会与 excluded 侧歧义。
+			"draft_version": gorm.Expr("? + 1", clause.Column{Table: "tenant_brandings", Name: "draft_version"}),
 		}),
 	}).Create(&row).Error
 }

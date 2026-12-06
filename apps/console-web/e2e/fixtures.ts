@@ -18,6 +18,8 @@ export interface ConsoleMockState {
   analytics: Row;
   tenantConfig: Row;
   branding: Row;
+  /** 已发布品牌快照：草稿写入不得改动它，只有 publish 才推进。 */
+  publishedBranding: Row;
 }
 
 export interface RecordedRequest {
@@ -38,6 +40,8 @@ export interface MockOptions {
   authenticated?: boolean;
   /** 让指定路径返回 500 + INJECTED_FAILURE，用于验证逐集合错误与重试。 */
   fail?: string[];
+  /** 跨应用 e2e：由调用方提供共享状态，使管理端写入能被托管页公开端点读到。 */
+  state?: ConsoleMockState;
 }
 
 function obj(value: unknown): Row {
@@ -50,7 +54,14 @@ function arr(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function seedState(): ConsoleMockState {
+/** 公开 brand wire 不含草稿版本/发布时间；发布时只投影已发布字段。 */
+export function stripBrandingMeta(branding: Row): Row {
+  const { draftVersion: _draft, publishedAt: _published, ...published } = branding;
+  void _draft; void _published;
+  return published;
+}
+
+export function seedState(): ConsoleMockState {
   return {
     orgs: [
       { id: "o-root", name: "研发中心", code: "rd", parent_id: null, path: "/o-root", status: "active" },
@@ -124,10 +135,15 @@ function seedState(): ConsoleMockState {
       locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true },
       draftVersion: 4, publishedAt: "2026-11-24T00:00:00Z",
     },
+    publishedBranding: {
+      tenantId: "t-bootstrap", productName: "Acme Corp", organizationName: "Acme Ltd",
+      copyright: "© 2026 Acme", primaryColor: "#FFE3D6", logoUrl: "/acme.svg",
+      locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true },
+    },
   };
 }
 
-function respond(state: ConsoleMockState, method: string, pathname: string, body: unknown): unknown {
+export function respond(state: ConsoleMockState, method: string, pathname: string, body: unknown): unknown {
   const payload = obj(body);
   let match: RegExpMatchArray | null;
 
@@ -314,6 +330,7 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
     }
   }
   if (method === "POST" && pathname === "/api/v1/tenants/me/branding/publish") {
+    state.publishedBranding = stripBrandingMeta(state.branding);
     state.branding = { ...state.branding, publishedAt: new Date().toISOString() };
     return state.branding;
   }
@@ -324,7 +341,7 @@ function respond(state: ConsoleMockState, method: string, pathname: string, body
 
 /** 注入会话与后端替身；返回的 mock 可查看请求、注入失败或清理失败。 */
 export async function mockConsole(page: Page, options: MockOptions = {}): Promise<ConsoleMock> {
-  const state = seedState();
+  const state = options.state ?? seedState();
   for (const user of state.users) { user.email_verified_at = null; user.locked_until = null; }
   const requests: RecordedRequest[] = [];
   const failures = new Set(options.fail ?? []);

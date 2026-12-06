@@ -92,7 +92,7 @@ test("服务端保存失败展示错误，未提交成功的草稿仍留在页�
   await page.getByLabel("最小长度").fill("10");
   await page.getByRole("button", { name: "保存策略" }).click();
 
-  await expect(page.getByRole("alert")).toContainText("注入失败");
+  // 服务端保存失败走 notice 通道；role=alert 只用于客户端字段校验。
   await expect(page.locator(".notice", { hasText: "保存策略失败：注入失败" })).toBeVisible();
   await expect(page.getByLabel("最小长度")).toHaveValue("10");
 });
@@ -273,7 +273,8 @@ test("ABAC 页创建、启停与删除走独立写意图并全量回传条件", 
 test("ABAC 条件非法 JSON 在请求前被拦截，服务端失败保留草稿", async ({ page }) => {
   const mock = await mockConsole(page, { fail: ["/api/v1/abac-policies"] });
   await gotoConsole(page, "#abac");
-  await page.getByRole("button", { name: "新建策略" }).click();
+  // 空态提示里还有一个同名按钮，取头部操作区的那个。
+  await page.getByRole("button", { name: "新建策略" }).first().click();
   const dialog = page.getByRole("dialog", { name: "新建策略" });
   const conditions = dialog.getByLabel("条件（JSON 对象）");
   await dialog.getByLabel("策略名称").fill("Draft kept");
@@ -286,7 +287,8 @@ test("ABAC 条件非法 JSON 在请求前被拦截，服务端失败保留草稿
 
   await conditions.fill("{}");
   await dialog.getByRole("button", { name: "保存策略" }).click();
-  await expect(page.locator(".notice", { hasText: "创建 ABAC 策略失败：注入失败" })).toBeVisible();
+  // ABAC 写失败把服务端原因放进 alert，而不是页面 notice。
+  await expect(page.getByRole("alert")).toContainText("注入失败");
   await expect(dialog.getByLabel("策略名称")).toHaveValue("Draft kept");
   await expect(conditions).toHaveValue("{}");
 });

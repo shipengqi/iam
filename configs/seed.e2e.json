@@ -1,0 +1,145 @@
+{
+  "_comment": "仅供 scripts/e2e-full.sh 使用的本地全栈 e2e 种子：每个测试场景一个独立租户，避免并行污染。明文密码只在开发环境使用。",
+  "tenants": [
+    {
+      "id": "t-e2e-full",
+      "code": "e2efull",
+      "name": "E2E 全栈租户",
+      "status": "active",
+      "region": "cn-east"
+    },
+    {
+      "id": "t-e2e-policy",
+      "code": "e2epolicy",
+      "name": "E2E 策略租户",
+      "status": "active",
+      "region": "cn-east"
+    }
+  ],
+  "orgs": [
+    {
+      "tenant": "e2efull",
+      "id": "org-e2e-full",
+      "code": "root",
+      "name": "根组织",
+      "path": "/org-e2e-full"
+    },
+    {
+      "tenant": "e2epolicy",
+      "id": "org-e2e-policy",
+      "code": "root",
+      "name": "根组织",
+      "path": "/org-e2e-policy"
+    }
+  ],
+  "roles": [
+    {
+      "tenant": "e2efull",
+      "id": "role-e2e-full-admin",
+      "code": "admin",
+      "name": "租户管理员",
+      "scope_type": "tenant"
+    },
+    {
+      "tenant": "e2epolicy",
+      "id": "role-e2e-policy-admin",
+      "code": "admin",
+      "name": "租户管理员",
+      "scope_type": "tenant"
+    }
+  ],
+  "users": [
+    {
+      "tenant": "e2efull",
+      "id": "u-e2e-full-admin",
+      "username": "admin",
+      "display_name": "E2E 管理员",
+      "password": "E2e!Admin2026#x",
+      "status": "active"
+    },
+    {
+      "tenant": "e2epolicy",
+      "id": "u-e2e-policy-admin",
+      "username": "admin",
+      "display_name": "E2E 管理员",
+      "password": "E2e!Admin2026#x",
+      "status": "active"
+    }
+  ],
+  "permissions": [
+    {
+      "tenant": "e2efull",
+      "id": "perm-e2e-full-admin",
+      "code": "console:admin",
+      "resource": "/api/v1/*",
+      "action": "*"
+    },
+    {
+      "tenant": "e2epolicy",
+      "id": "perm-e2e-policy-admin",
+      "code": "console:admin",
+      "resource": "/api/v1/*",
+      "action": "*"
+    }
+  ],
+  "role_bindings": [
+    {
+      "tenant": "e2efull",
+      "user": "admin",
+      "role": "admin",
+      "inherit": false
+    },
+    {
+      "tenant": "e2epolicy",
+      "user": "admin",
+      "role": "admin",
+      "inherit": false
+    }
+  ],
+  "role_permissions": [
+    {
+      "tenant": "e2efull",
+      "role": "admin",
+      "permission": "console:admin"
+    },
+    {
+      "tenant": "e2epolicy",
+      "role": "admin",
+      "permission": "console:admin"
+    }
+  ],
+  "apps": [
+    {
+      "tenant": "e2efull",
+      "id": "app-e2e-full-console",
+      "client_id": "console",
+      "name": "E2E 管理控制台",
+      "redirect_uris": [
+        "http://127.0.0.1:4182/"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "resource_audiences": [
+        "iam-admin"
+      ]
+    },
+    {
+      "tenant": "e2epolicy",
+      "id": "app-e2e-policy-console",
+      "client_id": "console",
+      "name": "E2E 管理控制台",
+      "redirect_uris": [
+        "http://127.0.0.1:4182/"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "resource_audiences": [
+        "iam-admin"
+      ]
+    }
+  ]
+}
