@@ -16,9 +16,58 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"golang.org/x/crypto/bcrypt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+// Check the shipped bootstrap identity with default policy and no SMTP.
+func TestBootstrapAdminCanSignInWithoutSMTP(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "configs", "seed.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seed struct {
+		Users []struct{ ID, Username, Email string }
+	}
+	if err := json.Unmarshal(raw, &seed); err != nil {
+		t.Fatal(err)
+	}
+	var admin *domain.User
+	for _, user := range seed.Users {
+		if user.ID == "u-bootstrap-admin" && user.Username == "admin" {
+			admin = &domain.User{ID: user.ID, TenantID: "t-bootstrap", Username: user.Username, Email: user.Email, Status: "active"}
+		}
+	}
+	if admin == nil {
+		t.Fatal("bootstrap admin missing from example seed")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("Str0ng!Password"), 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.PasswordHash = string(hash)
+	users := newMemStore()
+	users.add(admin)
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
+	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(), lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
+	mailer := &mail.NoopMailer{}
+	revocation := platformcred.New(platformcred.NewMemorySink(), nil, time.Hour)
+	recovery := testsupport.NewRecovery(users, adm, revocation, mailer)
+	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{Recovery: recovery})
+	w := doJSON(t, router, "POST", "/api/v1/auth/login", `{"identifier":"admin","password":"Str0ng!Password"}`, "t-bootstrap")
+	if w.Code != http.StatusOK {
+		t.Fatalf("bootstrap admin cannot sign in without SMTP: %d %s", w.Code, w.Body.String())
+	}
+	if len(w.Result().Cookies()) == 0 {
+		t.Fatal("bootstrap login did not deliver a session")
+	}
+	if mailer.Count() != 0 {
+		t.Fatal("bootstrap login must not require a verification email")
+	}
+}
 
 func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	users := newMemStore()

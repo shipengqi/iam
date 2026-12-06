@@ -102,6 +102,7 @@ TENANT="${IAM_ECS_TENANT:-t-bootstrap}"
 PAGES_CLIENT_ID="${IAM_ECS_PAGES_CLIENT_ID:-pages-web}"
 CONSOLE_CLIENT_ID="${IAM_ECS_CONSOLE_CLIENT_ID:-console}"
 MIGRATE="${IAM_ECS_MIGRATE:-1}"
+VERIFY_BOOTSTRAP="${IAM_ECS_VERIFY_BOOTSTRAP:-1}"
 
 # One URL helper for the local CLI output and the values passed to the remote
 # shell; the remote heredoc intentionally does not redefine it.
@@ -290,6 +291,18 @@ chmod 600 "$REMOTE_DEPLOY/certs/key.pem"
 chmod 644 "$REMOTE_DEPLOY/certs/cert.pem"
 
 # 幂等登记测试环境回调；不改动其他客户端。
+# Schema and tenant must exist before any client registration. The initializer
+# exits before connecting to auth-service, so first deployment has no cycle.
+if [ "$MIGRATE" = "1" ]; then
+  "$DEV_BIN" migrate
+fi
+export IAM_ECS_DEPLOY="$REMOTE_DEPLOY"
+export IAM_ECS_SEED_FILE="$SEED_FILE"
+export IAM_ECS_NETWORK="$NETWORK"
+export IAM_ECS_HTTPS_PORT="$HTTPS_PORT"
+docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" build admin-apiserver
+docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" run --rm --no-deps admin-apiserver --initialize-only < /dev/null
+
 docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 -U iam -d iam <<SQL
 -- BEGIN deploycontract-generated registration
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris)
@@ -308,9 +321,6 @@ ON CONFLICT (tenant_id, client_id) DO UPDATE SET
 
 SQL
 
-if [ "$MIGRATE" = "1" ]; then
-  "$DEV_BIN" migrate
-fi
 fi
 
 export IAM_ECS_DEPLOY="$REMOTE_DEPLOY"
@@ -325,7 +335,7 @@ if [ "$PARTIAL" = "1" ]; then
   docker compose -f "$COMPOSE_FILE" up -d --wait --no-deps "${TARGET_SERVICES[@]}"
   # 重建会改变容器 IP；代理在启动时解析 upstream DNS，不重载会继续指向旧 IP。
   if [ -n "$(docker compose -f "$COMPOSE_FILE" ps -q proxy)" ]; then
-    docker compose -f "$COMPOSE_FILE" exec -T proxy nginx -s reload >/dev/null
+    docker compose -f "$COMPOSE_FILE" exec -T proxy nginx -s reload < /dev/null >/dev/null
   fi
   docker compose -f "$COMPOSE_FILE" ps "${TARGET_SERVICES[@]}"
 else
@@ -333,7 +343,7 @@ else
   docker compose -f "$COMPOSE_FILE" up -d --wait --remove-orphans
   # /opt/iam-dev/ecs-test/nginx.conf 是 bind mount，配置变化不会自动重载。
   if [ -n "$(docker compose -f "$COMPOSE_FILE" ps -q proxy)" ]; then
-    docker compose -f "$COMPOSE_FILE" exec -T proxy nginx -s reload >/dev/null
+    docker compose -f "$COMPOSE_FILE" exec -T proxy nginx -s reload < /dev/null >/dev/null
   fi
   docker compose -f "$COMPOSE_FILE" ps
 fi
@@ -341,13 +351,16 @@ REMOTE
 
 echo "[3/3] smoke test from ECS loopback"
 ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
-  "PAGES_HOST='$PAGES_HOST' CONSOLE_HOST='$CONSOLE_HOST' HTTPS_PORT='$HTTPS_PORT' bash -s" <<'REMOTE'
+  "PAGES_HOST='$PAGES_HOST' CONSOLE_HOST='$CONSOLE_HOST' HTTPS_PORT='$HTTPS_PORT' REMOTE_REPO='$REMOTE_REPO' DB_HOST='$DB_HOST' NETWORK='$NETWORK' VERIFY_BOOTSTRAP='$VERIFY_BOOTSTRAP' bash -s" <<'REMOTE'
 set -euo pipefail
 for host in "$PAGES_HOST" "$CONSOLE_HOST"; do
   code="$(curl -k -s -o /dev/null -w '%{http_code}' --resolve "$host:$HTTPS_PORT:127.0.0.1" --max-time 10 "https://$host:$HTTPS_PORT/healthz")"
   echo "https://$host:$HTTPS_PORT/healthz -> $code"
   [ "$code" = "200" ]
 done
+if [ "$VERIFY_BOOTSTRAP" = "1" ]; then
+  python3 "$REMOTE_REPO/scripts/check-bootstrap-chain.py" --repo "$REMOTE_REPO" --postgres "$DB_HOST" --network "$NETWORK" --go-tests
+fi
 REMOTE
 
 echo

@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
-	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -106,7 +106,7 @@ type Bootstrap struct{ TenantID, TenantCode, UserID, Username, PasswordHash, Reg
 // Initialize is an operator-only creation transaction. It never adopts existing
 // business identities and a repeat cannot restore revoked authority.
 func (s *Store) Initialize(ctx context.Context, b Bootstrap) error {
-	if !domain.IsSystemCall(ctx) || b.TenantID == "" || b.TenantCode == "" || b.UserID == "" || b.Username == "" || len(b.PasswordHash) != 60 || !strings.HasPrefix(b.PasswordHash, "$2") {
+	if !domain.IsSystemCall(ctx) || b.TenantID == "" || b.TenantCode == "" || b.UserID == "" || b.Username == "" || !passwordhash.IsValid(b.PasswordHash) {
 		return ErrForbidden
 	}
 	return s.store.Transaction(ctx, func(tx *gorm.DB) error {
@@ -178,7 +178,7 @@ func (s *Store) manage(ctx context.Context, action string, affected []string, fn
 
 func (s *Store) CreateAccount(ctx context.Context, user domain.User) error {
 	return s.manage(ctx, "platform.account.create", []string{user.ID}, func(tx *gorm.DB, tid string) error {
-		if user.TenantID != tid || user.ID == "" || user.Username == "" || len(user.PasswordHash) != 60 || !strings.HasPrefix(user.PasswordHash, "$2") {
+		if user.TenantID != tid || user.ID == "" || user.Username == "" || !passwordhash.IsValid(user.PasswordHash) {
 			return ErrForbidden
 		}
 		// All account fields except credentials and display name have server defaults.

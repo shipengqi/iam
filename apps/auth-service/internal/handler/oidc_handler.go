@@ -276,6 +276,7 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		pathTenant(http.MethodPost, "/oauth2/token", r.token, r.protocolLimit("token")),
 		pathTenant(http.MethodGet, "/oauth2/userinfo", r.userinfo),
 		pathTenant(http.MethodPost, "/oauth2/userinfo", r.userinfo),
+		pathTenant(http.MethodPost, "/api/v1/introspect", r.introspect, introspectLimit),
 	)
 }
 

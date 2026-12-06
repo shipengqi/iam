@@ -9,13 +9,17 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 )
 
 func TestB2IndependentPlatformLifecycle(t *testing.T) {
 	gdb, ctx, tid, uid := dbtest.New(t)
 	s := platformauth.New(db.New(gdb))
-	hash := "$2a$12$DssJ/rz2sINc41T1c2P7UOfDr4UdHUYkT.V/LBJRZd1ONxXS6Njcu"
+	hash, err := passwordhash.Default().Hash("PlatformBootstrapPassword123!")
+	if err != nil {
+		t.Fatal(err)
+	}
 	b := platformauth.Bootstrap{TenantID: tid, TenantCode: tid, UserID: uid, Username: uid, PasswordHash: hash}
 	if !errors.Is(s.Initialize(ctx, b), platformauth.ErrForbidden) {
 		t.Fatal("business caller could bootstrap")

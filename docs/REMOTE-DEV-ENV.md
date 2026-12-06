@@ -285,3 +285,12 @@ ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf iam-dev-ecs \
 ~~~
 
 该账号用于上述 pages/console 测试环境。平台引导账号 `platform-admin` 的密码另存于 `/opt/iam-dev/config/platform-admin-password`（0600），只在需要平台治理能力时使用。
+
+2026-12-06 修复引导账号邮箱阻断：示例种子不再为 `admin` 填写
+`admin@bootstrap.local` 占位邮箱；ECS 已有引导账号和开发种子的同一占位地址也已清除。
+默认邮箱验证策略仍开启；首次设置使用用户名和原密码登录，配置真实邮件服务后再绑定并验证邮箱。
+
+初始化与登录授权复审见 [2026-12-06 复审](reviews/2026-12-06/bootstrap-auth-chain-review.md)。
+部署现默认运行独立数据库的完整链路检查，包含默认种子初始化、授权、刷新、权限失效、
+SSO 关闭、MFA 首登与退出；失败时部署命令返回非零。浏览器复验使用
+pnpm --filter @iam/console-web test:e2e:ecs，不替换实际 API 或运行配置。

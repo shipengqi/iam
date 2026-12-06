@@ -33,6 +33,7 @@ type File struct {
 	Orgs        []Org        `json:"orgs"`
 	Roles       []Role       `json:"roles"`
 	Users       []User       `json:"users"`
+	Memberships []Membership `json:"memberships"`
 	Permissions []Permission `json:"permissions"`
 	// RoleBindings 引用 code 而非 DB ID，便于人工编写。
 	RoleBindings []RoleBinding `json:"role_bindings"`
@@ -58,14 +59,15 @@ type TermsVersion struct {
 // App 是 OIDC 客户端种子：redirect_uris 必须与客户端实际回调地址一致，
 // 否则 authorize 端点会拒绝（防授权码劫持）。
 type App struct {
-	Scopes            []string `json:"scopes"`
-	ResourceAudiences []string `json:"resource_audiences"`
-	Tenant            string   `json:"tenant"`
-	ID                string   `json:"id"`
-	ClientID          string   `json:"client_id"`
-	Name              string   `json:"name"`
-	RedirectURIs      []string `json:"redirect_uris"`
-	GrantTypes        []string `json:"grant_types"`
+	Scopes                 []string `json:"scopes"`
+	ResourceAudiences      []string `json:"resource_audiences"`
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
+	Tenant                 string   `json:"tenant"`
+	ID                     string   `json:"id"`
+	ClientID               string   `json:"client_id"`
+	Name                   string   `json:"name"`
+	RedirectURIs           []string `json:"redirect_uris"`
+	GrantTypes             []string `json:"grant_types"`
 }
 
 type Tenant struct {
@@ -115,6 +117,15 @@ type Permission struct {
 	Resource    string `json:"resource"`
 	Action      string `json:"action"`
 	Description string `json:"description"`
+}
+
+// Membership explicitly assigns a seeded user to an organization. Seed never
+// reactivates or rejoins an existing membership lifecycle on subsequent runs.
+type Membership struct {
+	Tenant string `json:"tenant"`
+	ID     string `json:"id"`
+	User   string `json:"user"`
+	Org    string `json:"org"`
 }
 
 type RoleBinding struct {
@@ -170,6 +181,9 @@ func (f *File) validate() error {
 		if u.Password == "" && u.PasswordBcrypt == "" {
 			return fmt.Errorf("users[%d]: password_bcrypt (or password for dev) is required", i)
 		}
+		if u.PasswordBcrypt != "" && !passwordhash.IsValid(u.PasswordBcrypt) {
+			return fmt.Errorf("users[%d]: password_bcrypt is not a supported password hash", i)
+		}
 	}
 	for i, p := range f.Permissions {
 		if p.Tenant == "" || p.Code == "" || p.Resource == "" || p.Action == "" {
@@ -179,6 +193,11 @@ func (f *File) validate() error {
 	for i, b := range f.RoleBindings {
 		if b.Tenant == "" || b.User == "" || b.Role == "" {
 			return fmt.Errorf("role_bindings[%d]: tenant, user and role are required", i)
+		}
+	}
+	for i, m := range f.Memberships {
+		if m.Tenant == "" || m.User == "" || m.Org == "" {
+			return fmt.Errorf("memberships[%d]: tenant, user and org are required", i)
 		}
 	}
 	for i, p := range f.RolePermissions {
@@ -199,7 +218,7 @@ func (f *File) validate() error {
 
 // Apply 在单事务内幂等应用 seed。返回实际新建的各实体数量。
 type Result struct {
-	Tenants, Orgs, Roles, Users, Permissions, RoleBindings, RolePermissions, Apps, TermsVersions int
+	Tenants, Orgs, Roles, Users, Memberships, Permissions, RoleBindings, RolePermissions, Apps, TermsVersions int
 }
 
 func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
@@ -211,6 +230,8 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 	err := store.Transaction(sysCtx, func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		tenantIDs := map[string]string{} // code -> id
+		newTenants := map[string]bool{}
+		changedTenants := map[string]bool{}
 		for _, t := range f.Tenants {
 			// 先查业务键：已存在时用库里真实 ID 填映射（省略 id 时首次生成的是随机
 			// UUID，重启再生成一个新的会污染映射，导致下游 org/role/binding 探测
@@ -250,6 +271,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create tenant %s: %w", t.Code, err)
 			}
 			out.Tenants++
+			newTenants[id] = true
 		}
 		// 后续实体按 file 中的 code 解析 tenant ID；未在 seeds 中声明的租户按 code 查库。
 		resolveTenant := func(code string) (string, error) {
@@ -311,6 +333,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create org %s: %w", o.Code, err)
 			}
 			out.Orgs++
+			changedTenants[tid] = true
 		}
 
 		roleIDs := map[string]string{} // "tenant:code" -> id
@@ -356,6 +379,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create role %s: %w", r.Code, err)
 			}
 			out.Roles++
+			changedTenants[tid] = true
 		}
 
 		for _, u := range f.Users {
@@ -400,6 +424,39 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create user %s: %w", u.Username, err)
 			}
 			out.Users++
+			changedTenants[tid] = true
+		}
+
+		for _, m := range f.Memberships {
+			tid, err := resolveTenant(m.Tenant)
+			if err != nil {
+				return err
+			}
+			orgID, ok := orgIDs[tid+":"+m.Org]
+			if !ok {
+				return fmt.Errorf("membership: org %q not seeded earlier", m.Org)
+			}
+			var uid string
+			if err := tx.Model(&domain.User{}).Where("tenant_id = ? AND username = ?", tid, m.User).Select("id").First(&uid).Error; err != nil {
+				return fmt.Errorf("membership: user %q not found: %w", m.User, err)
+			}
+			var existing int64
+			if err := tx.Model(&domain.UserOrg{}).Where("tenant_id = ? AND user_id = ? AND org_id = ?", tid, uid, orgID).Count(&existing).Error; err != nil {
+				return err
+			}
+			if existing > 0 {
+				continue
+			}
+			id := m.ID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			row := domain.UserOrg{ID: id, TenantID: tid, UserID: uid, OrgID: orgID, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now}
+			if err := tx.Create(&row).Error; err != nil {
+				return fmt.Errorf("create membership: %w", err)
+			}
+			out.Memberships++
+			changedTenants[tid] = true
 		}
 
 		permIDs := map[string]string{} // "tenant:code" -> id
@@ -432,6 +489,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create permission %s: %w", p.Code, err)
 			}
 			out.Permissions++
+			changedTenants[tid] = true
 		}
 
 		for _, b := range f.RoleBindings {
@@ -487,6 +545,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create role binding: %w", err)
 			}
 			out.RoleBindings++
+			changedTenants[tid] = true
 		}
 
 		for _, rp := range f.RolePermissions {
@@ -518,6 +577,7 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create role permission: %w", err)
 			}
 			out.RolePermissions++
+			changedTenants[tid] = true
 		}
 
 		// OIDC 客户端：按 (tenant_id, client_id) 幂等注册。console-web 作为 RP
@@ -568,7 +628,8 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 			row := domain.App{
 				ID: id, TenantID: tid, ClientID: app.ClientID, Name: name,
 				RedirectURIs: string(redirects), GrantTypes: string(grantJSON),
-				AllowedOrigins: string(originJSON), Status: "active", CreatedAt: now, UpdatedAt: now,
+				AllowedOrigins: string(originJSON), Status: "active",
+				CreatedAt: now, UpdatedAt: now,
 			}
 			if len(app.Scopes) > 0 {
 				value, err := json.Marshal(app.Scopes)
@@ -584,10 +645,18 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				}
 				row.ResourceAudiences = string(value)
 			}
+			if len(app.PostLogoutRedirectURIs) > 0 {
+				value, err := json.Marshal(app.PostLogoutRedirectURIs)
+				if err != nil {
+					return err
+				}
+				row.PostLogoutRedirectURIs = string(value)
+			}
 			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
 				return fmt.Errorf("create app %s: %w", app.ClientID, err)
 			}
 			out.Apps++
+			changedTenants[tid] = true
 		}
 
 		// 条款版本：按 (tenant_id, kind, version) 幂等发布；历史版本不覆盖。
@@ -614,6 +683,21 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				return fmt.Errorf("create terms version %s: %w", v.Version, result.Error)
 			}
 			out.TermsVersions += int(result.RowsAffected)
+			if result.RowsAffected > 0 {
+				changedTenants[tid] = true
+			}
+		}
+		// Existing auth instances compare the authoritative version on every
+		// request. Commit new seed facts and their invalidation atomically.
+		for tid := range changedTenants {
+			if newTenants[tid] {
+				continue
+			}
+			if err := tx.Model(&domain.Tenant{}).Where("id = ?", tid).Updates(map[string]any{
+				"policy_version": gorm.Expr("policy_version + 1"), "updated_at": now,
+			}).Error; err != nil {
+				return fmt.Errorf("advance seed policy version: %w", err)
+			}
 		}
 		return nil
 	})

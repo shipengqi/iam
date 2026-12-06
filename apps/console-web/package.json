@@ -10,7 +10,8 @@
     "test": "node --test src/*.test.ts src/i18n/*.test.ts",
     "test:e2e": "playwright test",
     "test:e2e:cross-app": "playwright test --config playwright.cross-app.config.ts",
-    "test:e2e:full-stack": "playwright test --config playwright.full-stack.config.ts"
+    "test:e2e:full-stack": "playwright test --config playwright.full-stack.config.ts",
+    "test:e2e:ecs": "playwright test --config playwright.ecs.config.ts"
   },
   "dependencies": {
     "@iam/sdk-js": "workspace:*",

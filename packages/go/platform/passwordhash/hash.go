@@ -240,6 +240,28 @@ func (h *Hasher) Verify(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), input) == nil
 }
 
+// IsValid checks a stored hash independently of the configured write algorithm.
+// Bootstrap and account creation must accept every format Verify can consume.
+func IsValid(hash string) bool {
+	if strings.HasPrefix(hash, Argon2Prefix) {
+		_, err := parseArgon2Hash(hash)
+		return err == nil
+	}
+	hash = strings.TrimPrefix(hash, Prefix)
+	if len(hash) != 60 || !(strings.HasPrefix(hash, "$2a$") || strings.HasPrefix(hash, "$2b$") || strings.HasPrefix(hash, "$2y$")) {
+		return false
+	}
+	if _, err := bcrypt.Cost([]byte(hash)); err != nil {
+		return false
+	}
+	for _, ch := range hash[7:] {
+		if !strings.ContainsRune("./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", ch) {
+			return false
+		}
+	}
+	return true
+}
+
 // Cost 读取哈希中的强度：bcrypt 返回 cost，Argon2id 返回内存 KiB。
 // 升级判断必须用 IsCurrent，不得只比较本方法的返回值。
 func (h *Hasher) Cost(hash string) (int, error) {

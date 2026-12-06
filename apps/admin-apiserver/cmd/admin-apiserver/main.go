@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,6 +26,8 @@ import (
 var version = "dev"
 
 func main() {
+	initializeOnly := flag.Bool("initialize-only", false, "apply IAM_SEED_FILE transactionally and exit without starting servers")
+	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
@@ -47,6 +50,10 @@ func main() {
 	defer sqlDB.Close()
 
 	store := db.New(gdb)
+	if *initializeOnly && cfg.SeedFile == "" {
+		logger.Error("initialize-only requires IAM_SEED_FILE")
+		os.Exit(1)
+	}
 
 	// 启动期种子（可选）：设置 IAM_SEED_FILE 时幂等创建 superadmin / 租户 / 角色等。
 	// 失败即退出，绝不带着半成品种子继续服务；未设置时行为完全不变。
@@ -63,8 +70,12 @@ func main() {
 		}
 		logger.Info("seed applied", "path", cfg.SeedFile, "tenants", result.Tenants,
 			"orgs", result.Orgs, "roles", result.Roles, "users", result.Users,
+			"memberships", result.Memberships,
 			"permissions", result.Permissions, "bindings", result.RoleBindings,
 			"role_permissions", result.RolePermissions)
+	}
+	if *initializeOnly {
+		return
 	}
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
