@@ -144,9 +144,26 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     return { status: "success", destination: { type: "authorize" } };
   }
 
-  async function refreshCredentials(): Promise<void> {
+  /** 提交路径使用：失败由 submit 的 catch 归一成当前意图的失败文案。 */
+  async function loadCredentials(): Promise<void> {
     const result = await ops.webAuthnCredentials();
     state.credentials = result.credentials ?? [];
+  }
+
+  /**
+   * 后台刷新路径使用：失败写入可见错误态，不再让页面上的 void 调用变成 unhandled rejection。
+   * 这里不重抛，因为刷新列表不是提交动作；提交动作仍走上面的 loadCredentials。
+   */
+  async function refreshCredentials(): Promise<void> {
+    try {
+      await loadCredentials();
+      state.error = null;
+    } catch (error) {
+      state.error = {
+        code: readErrorCode(error, "CREDENTIAL_REFRESH_FAILED"),
+        key: MESSAGE_KEYS.credentialRefreshFailed,
+      };
+    }
   }
 
   async function submit(intent: AuthIntent): Promise<AuthResult> {
@@ -275,12 +292,12 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           const ceremony = await ops.webAuthnRegisterBegin();
           const credential = await ops.passkey(ceremony.options, "create");
           await ops.webAuthnRegisterFinish(ceremony.session_id, credential);
-          await refreshCredentials();
+          await loadCredentials();
           return { status: "success", destination: { type: "refresh-credentials" } };
         }
         case "passkeyRemove": {
           await ops.webAuthnDeleteCredential(intent.credentialID);
-          await refreshCredentials();
+          await loadCredentials();
           return { status: "success", destination: { type: "refresh-credentials" } };
         }
         default: {

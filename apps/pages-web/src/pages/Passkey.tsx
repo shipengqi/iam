@@ -59,7 +59,14 @@ export function PasskeyPage({ navigate }: PageProps) {
             {state.credentials.length === 0 ? <Card.Subtitle>{t("passkey.empty")}</Card.Subtitle> : null}
           </Card.Stack>
         )}
-        {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
+        {state.error ? (
+          <Card.Error>
+            {t(state.error.key)}
+            {state.error.key === "passkey.credentialsFailed" ? (
+              <> <Card.Link type="button" onClick={() => void refreshCredentials()}>{t("common.retry")}</Card.Link></>
+            ) : null}
+          </Card.Error>
+        ) : null}
         {mode === "login" && (
           <Card.Button type="submit" disabled={state.busy || !identifier.trim()}>
             {state.busy ? t("passkey.waiting") : t("passkey.submit")}

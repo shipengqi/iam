@@ -80,6 +80,8 @@ export function App() {
   // 安全策略（public/config）加载失败时显式呈现不可用态，禁止用空配置继续渲染登录页：
   // 空配置会让登录表单按「默认策略」渲染，而后端此刻实际是 503 fail-closed，用户提交必失败。
   const [configFailed, setConfigFailed] = useState(false);
+  // 品牌是非关键资源：失败时继续渲染，但显式提示并提供重试，不用默认外观冒充加载成功。
+  const [brandFailed, setBrandFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(themeStore.read()));
@@ -96,6 +98,9 @@ export function App() {
       if (!active) return;
       if (branding.status === "fulfilled") {
         setBrand(brandingFromWire(branding.value, options.tenantID));
+        setBrandFailed(false);
+      } else {
+        setBrandFailed(true);
       }
       if (tenantConfig.status === "fulfilled") {
         setConfig(tenantConfig.value);
@@ -149,6 +154,7 @@ export function App() {
           resolved={resolved}
           onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
         >
+          {brandFailed ? <ErrorState kind="branding" onRetry={() => setReloadKey((key) => key + 1)} /> : null}
           <IamProvider client={client} navigate={navigate}>
             {configFailed ? (
               <ErrorState kind="config" onRetry={() => setReloadKey((k) => k + 1)} />

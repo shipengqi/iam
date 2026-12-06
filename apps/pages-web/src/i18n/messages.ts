@@ -9,6 +9,8 @@ export const zhCN = {
   "service.unavailable.title": "服务暂不可用",
   "service.unavailable.detail": "安全策略暂时无法加载，请稍后重试。",
   "service.unavailable.retry": "重新加载",
+  "branding.loadFailed.title": "品牌信息加载失败",
+  "branding.loadFailed.detail": "当前使用默认外观，页面仍可正常使用。",
 
   "error.pageNotFound.title": "页面不存在",
   "error.pageNotFound.detail": "该地址没有对应的页面，请返回登录页继续。",
@@ -114,6 +116,7 @@ export const zhCN = {
   "passkey.loginFailed": "Passkey 验证失败",
   "passkey.registerFailed": "Passkey 注册失败",
   "passkey.deleteFailed": "删除失败",
+  "passkey.credentialsFailed": "无法加载 Passkey 列表，请重试",
   "passkey.remove": "移除",
   "passkey.empty": "尚未绑定 Passkey",
   "passkey.manage": "管理我的 Passkey",
@@ -143,6 +146,8 @@ export const enUS: Record<MessageKey, string> = {
   "service.unavailable.title": "Service temporarily unavailable",
   "service.unavailable.detail": "Security policies could not be loaded. Please try again.",
   "service.unavailable.retry": "Reload",
+  "branding.loadFailed.title": "Branding could not be loaded",
+  "branding.loadFailed.detail": "The default appearance is in use. You can still continue.",
 
   "error.pageNotFound.title": "Page not found",
   "error.pageNotFound.detail": "This address has no matching page. Return to sign in to continue.",
@@ -248,6 +253,7 @@ export const enUS: Record<MessageKey, string> = {
   "passkey.loginFailed": "Passkey verification failed",
   "passkey.registerFailed": "Passkey registration failed",
   "passkey.deleteFailed": "Failed to delete",
+  "passkey.credentialsFailed": "Could not load passkeys. Please try again.",
   "passkey.remove": "Remove",
   "passkey.empty": "No passkeys yet",
   "passkey.manage": "Manage my Passkeys",

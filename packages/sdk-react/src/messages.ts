@@ -17,6 +17,7 @@ export const MESSAGE_KEYS = {
   passkeyLoginFailed: "passkey.loginFailed",
   passkeyRegisterFailed: "passkey.registerFailed",
   passkeyDeleteFailed: "passkey.deleteFailed",
+  credentialRefreshFailed: "passkey.credentialsFailed",
   loginRequired: "login.credentialsRequired",
   resetTokenMissing: "reset.tokenMissing",
   verifyTokenMissing: "verify.tokenMissing",

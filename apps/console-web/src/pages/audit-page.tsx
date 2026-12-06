@@ -1,8 +1,9 @@
 import { t } from "../i18n/index.ts";
 // 审计日志：事件列表只读真实 AuditEvent；analytics 摘要单独呈现，绝不合成事件。
 import { useEffect, useMemo, useState } from "react";
-import { EmptyState, LoadingRows, PageHead, Panel, RefreshHint, Status } from "../components";
+import { EmptyState, ErrorState, LoadingRows, PageHead, Panel, RefreshHint, Status } from "../components";
 import { api } from "../api.ts";
+import { describeConsoleError, toConsoleError, type ConsoleError } from "../console-error.ts";
 import { useCollections, useConsole } from "../store";
 import type { AuditEvent } from "../data.ts";
 import {
@@ -18,14 +19,23 @@ export function AuditPage() {
   // 两者来源独立：端点失败时保留空列表，不伪造事件。
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [eventsLoading, setEventsLoading] = useState(true);
+  const [eventsError, setEventsError] = useState<ConsoleError | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
     let cancelled = false;
     setEventsLoading(true);
-    api.loadAuditEvents().then((rows) => { if (!cancelled) setEvents(rows); }).catch(() => {
-      if (!cancelled) setEvents([]);
+    setEventsError(null);
+    api.loadAuditEvents().then((rows) => {
+      if (!cancelled) setEvents(rows);
+    }).catch((reason: unknown) => {
+      if (!cancelled) {
+        // 失败时清空内容但保留可见错误态；不能用空列表冒充「没有审计事件」。
+        setEvents([]);
+        setEventsError(toConsoleError(reason, "AUDIT_EVENTS.LOAD_FAILED"));
+      }
     }).finally(() => { if (!cancelled) setEventsLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [reloadKey]);
   const [actor, setActor] = useState("");
   const [eventType, setEventType] = useState<AuditEventType | "all">("all");
   const [range, setRange] = useState<AuditRange>("all");
@@ -65,25 +75,34 @@ export function AuditPage() {
         <button className="btn" onClick={() => setApplied({ actor, eventType, range })}>{t("audit.filter")}</button>
       </div>
       <Panel>
-        <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
-        {eventsLoading ? <LoadingRows columns={5} /> : null}
-        {!eventsLoading ? filtered.map((event) => (
-          <div className="row c5d" key={event.id}>
-            <span className="mono">{formatInstant(event.occurredAt)}</span>
-            <span>
-              {t(auditEventKey(event.event))}
-              {event.action ? <span className="audit-action mono">{event.action}</span> : null}
-            </span>
-            <span>{event.actor}</span>
-            <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
-          </div>
-        )) : null}
-        {!eventsLoading && !filtered.length ? (
-          <EmptyState
-            title={events.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
-            description={events.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
+        {eventsError ? (
+          <ErrorState
+            description={describeConsoleError(eventsError)}
+            onRetry={() => setReloadKey((key) => key + 1)}
           />
-        ) : null}
+        ) : (
+          <>
+            <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
+            {eventsLoading ? <LoadingRows columns={5} /> : null}
+            {!eventsLoading ? filtered.map((event) => (
+              <div className="row c5d" key={event.id}>
+                <span className="mono">{formatInstant(event.occurredAt)}</span>
+                <span>
+                  {t(auditEventKey(event.event))}
+                  {event.action ? <span className="audit-action mono">{event.action}</span> : null}
+                </span>
+                <span>{event.actor}</span>
+                <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
+              </div>
+            )) : null}
+            {!eventsLoading && !filtered.length ? (
+              <EmptyState
+                title={events.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
+                description={events.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
+              />
+            ) : null}
+          </>
+        )}
       </Panel>
       <p className="hint">{t("audit.limitedHint")}</p>
     </>

@@ -27,3 +27,11 @@ test("OAuth faults retain retryable state and business envelopes are rejected",a
   await assert.rejects(()=>requestOAuth("https://auth.example/token"),(e:any)=>e.code==="INVALID_RESPONSE");
  } finally {globalThis.fetch=original;}
 });
+
+test("OAuth 网络异常统一成 STATE_UNAVAILABLE 且不泄漏底层原文",async()=> {
+ const original=globalThis.fetch;
+ try {
+  globalThis.fetch=async()=>{ throw new Error("ECONNRESET secret"); };
+  await assert.rejects(()=>requestOAuth("https://auth.example/token"),(e:any)=>e.code==="STATE_UNAVAILABLE" && e.message==="网络请求失败，请稍后重试");
+ } finally {globalThis.fetch=original;}
+});

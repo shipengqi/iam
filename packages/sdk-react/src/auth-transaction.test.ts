@@ -271,6 +271,31 @@ test("TestResetClearsChallenge: reset 同时清挑战，不影响凭据", async 
   assert.equal(tx.state.credentials.length, 1);
 });
 
+test("TestRefreshCredentialsFailureIsVisibleAndDoesNotReject", async () => {
+  const ops = createMemoryOperations();
+  ops.setNext("webAuthnCredentials", new Error("offline"));
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  let rejected = false;
+  try {
+    await tx.refreshCredentials();
+  } catch {
+    rejected = true;
+  }
+  assert.equal(rejected, false, "后台刷新失败必须转成可见错误态，不再向页面抛未处理拒绝");
+  assert.equal(tx.state.error?.code, "CREDENTIAL_REFRESH_FAILED");
+  assert.equal(tx.state.error?.key, "passkey.credentialsFailed");
+});
+
+test("TestPasskeyRegisterRefreshFailureUsesSubmitFailure", async () => {
+  const ops = createMemoryOperations({ passkey: { id: "credential-1" } });
+  ops.setNext("webAuthnCredentials", new Error("offline"));
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  const result = await tx.submit({ kind: "passkeyRegister" });
+  assert.equal(result.status, "failed");
+  if (result.status === "failed") assert.equal(result.error.key, "passkey.registerFailed");
+  assert.equal(tx.state.error?.key, "passkey.registerFailed");
+});
+
 test("TestEmailVerificationIntent: 验证令牌后落 done 屏且不跳转", async () => {
   const ops = createMemoryOperations();
   const effects = createMemoryEffects();

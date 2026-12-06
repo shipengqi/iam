@@ -14,7 +14,13 @@ export interface TokenSet {
 export async function requestOAuth<T>(input: string | {url:string;headers?:HeadersInit;init?:RequestInit}, init?: RequestInit): Promise<T> {
  const url = typeof input === "string" ? input : input.url;
  const options = typeof input === "string" ? init : {...input.init, headers:input.headers};
- const response = await fetch(url, options);
+ let response: Response;
+ try {
+  response = await fetch(url, options);
+ } catch (cause) {
+  // 网络层异常没有 OAuth 错误体；统一成可重试的“服务不可用”，不泄漏底层原文。
+  throw new IAMError("网络请求失败，请稍后重试", "STATE_UNAVAILABLE", { cause });
+ }
  const body = await response.json().catch(() => ({}));
  if (!response.ok || body.error) {
   const oauth = typeof body.error === "string" ? body.error : "invalid_response";

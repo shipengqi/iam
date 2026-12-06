@@ -67,7 +67,13 @@ export async function requestEnvelope<T>(input: EnvelopeRequestInput): Promise<T
   const headers = new Headers(input.headers);
   const init = input.init ?? {};
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(input.url, { ...init, headers, credentials: input.credentials });
+  let response: Response;
+  try {
+    response = await fetch(input.url, { ...init, headers, credentials: input.credentials });
+  } catch (cause) {
+    // 网络层异常没有 HTTP status / Envelope；统一成“不可用”，不把浏览器原文带进 UI。
+    throw new IAMError("网络请求失败，请稍后重试", "REQUEST_FAILED", { cause });
+  }
   if (response.status === 204) return undefined as T;
 
   const body = (await response.json().catch(() => ({}))) as Envelope<T>;

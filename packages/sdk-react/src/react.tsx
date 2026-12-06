@@ -67,8 +67,12 @@ export function useAuth(): AuthTransaction {
   }, [tx, bump]);
 
   const refreshCredentials = useCallback(async (): Promise<void> => {
-    await tx.refreshCredentials();
-    bump();
+    try {
+      // 状态机已把失败写成可见错误态；这里只保证视图一定刷新且不产生 unhandled rejection。
+      await tx.refreshCredentials();
+    } finally {
+      bump();
+    }
   }, [tx, bump]);
 
   const reset = useCallback((): void => {

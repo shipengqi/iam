@@ -78,3 +78,16 @@ test("非 ok 但无 error 体时抛 REQUEST_FAILED", async () => {
     restore();
   }
 });
+
+test("网络异常统一成 IAMError 且不泄漏底层原文", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error("ECONNRESET secret"); }) as unknown as typeof fetch;
+  try {
+    const error = await expectIAMError(requestEnvelope({ url: "/api/v1/offline" }));
+    assert.equal(error.code, "REQUEST_FAILED");
+    assert.equal(error.message, "网络请求失败，请稍后重试");
+    assert.ok(!error.message.includes("secret"), "网络异常原文只能进入 details");
+  } finally {
+    globalThis.fetch = original;
+  }
+});

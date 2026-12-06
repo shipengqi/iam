@@ -3,12 +3,14 @@
 
 import type { MessageKey } from "./i18n/messages.ts";
 
-export type ErrorKind = "config" | "unknown-page" | "unexpected";
+export type ErrorKind = "config" | "branding" | "unknown-page" | "unexpected";
 
 export const ERROR_STATE_KEYS = {
   configTitle: "service.unavailable.title",
   configDetail: "service.unavailable.detail",
   configRetry: "service.unavailable.retry",
+  brandingTitle: "branding.loadFailed.title",
+  brandingDetail: "branding.loadFailed.detail",
   unknownTitle: "error.pageNotFound.title",
   unknownDetail: "error.pageNotFound.detail",
   unexpectedTitle: "error.unexpected.title",
@@ -31,6 +33,13 @@ export function errorStateText(kind: ErrorKind, t: (key: MessageKey) => string):
         title: t(ERROR_STATE_KEYS.configTitle),
         detail: t(ERROR_STATE_KEYS.configDetail),
         retry: t(ERROR_STATE_KEYS.configRetry),
+      };
+    // 品牌只是外观：失败时继续渲染登录页，但必须让用户知道并可以重试。
+    case "branding":
+      return {
+        title: t(ERROR_STATE_KEYS.brandingTitle),
+        detail: t(ERROR_STATE_KEYS.brandingDetail),
+        retry: t(ERROR_STATE_KEYS.retry),
       };
     case "unknown-page":
       return {
