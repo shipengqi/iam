@@ -258,12 +258,6 @@ input::placeholder { color: var(--iam-muted); }
 .segmented button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; color: var(--iam-muted); }
 .segmented button.active { background: var(--iam-surface); color: var(--iam-ink); font-weight: 600; }
 
-.policy-group { border-bottom: 1px solid var(--iam-line); }
-.policy-group:last-child { border-bottom: 0; }
-.policy-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border: 0; background: transparent; color: var(--iam-ink); text-align: left; }
-.policy-toggle:hover { background: var(--iam-selected); }
-.policy-body { padding: 0 16px 12px; background: var(--iam-canvas); }
-
 /* 预览独立成段、占满内容宽度：共享视图的容器查询按自身宽度决定桌面/移动布局，
    塞进窄栏会被压成单列「缩水版」。字段在上，预览在下，两者不抢宽度。 */
 .preview-section { margin-top: 20px; }
