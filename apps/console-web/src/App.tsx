@@ -197,6 +197,7 @@ function ConsoleShell() {
 export function App() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showFallback, setShowFallback] = useState(false);
   // StrictMode replays effects; an authorization code must only be consumed once.
   const entry = useRef<Promise<boolean> | null>(null);
   useEffect(() => {
@@ -213,20 +214,37 @@ export function App() {
     return () => { active = false; };
   }, []);
 
+  // 浏览器拦截跳转或网络卡住时给出手动入口，避免用户停在空白中间态。
+  useEffect(() => {
+    if (ready || error) return;
+    const timer = window.setTimeout(() => setShowFallback(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, [ready, error]);
+
+  const retryLogin = () => {
+    setError(null);
+    void session.login().then((result) => {
+      if (!result.ok) setError(t(LOGIN_PAGE_ERROR_KEYS[result.code]));
+    }).catch((reason: unknown) => {
+      setError(reason instanceof Error ? reason.message : t("error.loginRedirectFailed"));
+    });
+  };
+
   if (!ready) return (
-    <main className="panel" role={error ? "alert" : "status"}>
-      <h1>{error ? t("app.loginFailed") : t("app.redirecting")}</h1>
-      {error ? <>
-        <p>{error}</p>
-        <button className="btn primary" onClick={() => {
-          setError(null);
-          void session.login().then((result) => {
-            if (!result.ok) setError(t(LOGIN_PAGE_ERROR_KEYS[result.code]));
-          }).catch((reason: unknown) => {
-            setError(reason instanceof Error ? reason.message : t("error.loginRedirectFailed"));
-          });
-        }}>{t("app.relogin")}</button>
-      </> : null}
+    <main className="entry-stage" role={error ? "alert" : "status"}>
+      <div className={`entry-card${error ? " entry-card-error" : ""}`}>
+        <div className="entry-mark" aria-hidden="true">IAM</div>
+        {error ? <>
+          <h1 className="entry-title">{t("app.loginFailed")}</h1>
+          <p className="entry-desc">{error}</p>
+          <div className="entry-actions"><button className="btn primary" onClick={retryLogin}>{t("app.relogin")}</button></div>
+        </> : <>
+          <span className="entry-spinner" aria-hidden="true" />
+          <h1 className="entry-title">{t("app.redirecting")}</h1>
+          <p className="entry-desc">{t("app.redirectingHint")}</p>
+          {showFallback ? <div className="entry-actions"><button className="btn" onClick={retryLogin}>{t("app.manualRedirect")}</button></div> : null}
+        </>}
+      </div>
     </main>
   );
   return <ErrorBoundary><ConsoleProvider><ConsoleShell /></ConsoleProvider></ErrorBoundary>;
