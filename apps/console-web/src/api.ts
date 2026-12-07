@@ -557,7 +557,14 @@ export const api = {
     });
   },
 
-  // grantPermission 一次只接受一个 permission_id（rbac_admin_handler.go）。
+  setRolePermissions(roleID: string, currentPermissionIDs: string[], permissionIDs: string[]) {
+    return request<Json>(path("setRolePermissions", { id: roleID }), {
+      method: "PUT",
+      body: JSON.stringify({ current_permission_ids: currentPermissionIDs, permission_ids: permissionIDs }),
+    });
+  },
+
+  // Legacy single-permission endpoints remain available to direct callers.
   grantPermission(roleID: string, permissionID: string) {
     return request<null>(path("grantPermission", { id: roleID }), {
       method: "POST",

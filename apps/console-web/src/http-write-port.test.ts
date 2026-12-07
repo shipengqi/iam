@@ -31,8 +31,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     setUserOrgs: record("setUserOrgs"),
     resetUserPassword: record("resetUserPassword"),
     createRole: record("createRole"),
-    grantPermission: record("grantPermission"),
-    revokePermission: record("revokePermission"),
+    setRolePermissions: record("setRolePermissions"),
     createBinding: record("createBinding"),
     deleteBinding: record("deleteBinding"),
     createRoleExclusion: record("createRoleExclusion"),
@@ -86,7 +85,7 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
   assert.deepEqual(calls.map((call) => call.method), [
     "resetUserPassword",
     "createRole",
-    "grantPermission", "grantPermission",
+    "setRolePermissions",
     "createBinding",
     "deleteBinding",
     "createPermission",
@@ -96,16 +95,14 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
 
   assert.deepEqual(calls[0].args, ["u1", "NewPassw0rd!"]);
   assert.deepEqual(calls[1].args, [{ name: "审计员", scope: "租户级" }]);
-  // grantPermission 一次只接一个 permission_id，不能把数组塞进单个请求。
-  assert.deepEqual(calls[2].args, ["r1", "users:read"]);
-  assert.deepEqual(calls[3].args, ["r1", "users:write"]);
-  assert.deepEqual(calls[4].args, [{
+  assert.deepEqual(calls[2].args, ["r1", [], ["users:write", "users:read"]]);
+  assert.deepEqual(calls[3].args, [{
     roleId: "r1", userId: "u1", orgId: "o1", inherit: true,
   }]);
-  assert.deepEqual(calls[5].args, ["b1"]);
-  assert.deepEqual(calls[6].args, [{ code: "users:read", resource: "users", action: "read", description: "读取用户" }]);
-  assert.deepEqual(calls[7].args, ["p1"]);
-  assert.deepEqual(calls[8].args, [{ key: "corp", name: "企业 IdP", type: "oidc", callback: "https://app.example.com/cb" }]);
+  assert.deepEqual(calls[4].args, ["b1"]);
+  assert.deepEqual(calls[5].args, [{ code: "users:read", resource: "users", action: "read", description: "读取用户" }]);
+  assert.deepEqual(calls[6].args, ["p1"]);
+  assert.deepEqual(calls[7].args, [{ key: "corp", name: "企业 IdP", type: "oidc", callback: "https://app.example.com/cb" }]);
 });
 
 test("Webhook 写意图把事件数组直传，并把 disabled 翻译为 inactive", async () => {
@@ -154,41 +151,22 @@ test("POLICY_SAVE 用完整配置调用租户自助配置端点", async () => {
   assert.deepEqual(calls[0].args, [config]);
 });
 
-test("ROLE_PERMISSIONS_SET 先授予后撤销、稳定排序并把 code 解析成 permission_id", async () => {
+test("ROLE_PERMISSIONS_SET 一次提交基准与目标，并把 code 解析为 ID", async () => {
   const calls: Call[] = [];
   const port = createHttpWritePort(fakeApi(calls), (code) => ({
     "users:read": "perm-uuid-1", "users:write": "perm-uuid-2", "audit:read": "perm-uuid-3",
   })[code]);
-  const result = await port.perform(ws("ROLE_PERMISSIONS_SET", {
-    id: "role-uuid",
-    current: ["users:read", "audit:read"],
-    permissions: ["users:write", "users:read"],
-  }));
-  assert.deepEqual(result, ["users:write", "users:read"]);
-  assert.deepEqual(calls, [
-    { method: "grantPermission", args: ["role-uuid", "perm-uuid-2"] },
-    { method: "revokePermission", args: ["role-uuid", "perm-uuid-3"] },
-  ]);
+  await port.perform(ws("ROLE_PERMISSIONS_SET", { id: "role-uuid", current: ["users:read", "audit:read"], permissions: ["users:write", "users:read"] }));
+  assert.deepEqual(calls, [{ method: "setRolePermissions", args: ["role-uuid", ["perm-uuid-1", "perm-uuid-3"], ["perm-uuid-2", "perm-uuid-1"]] }]);
 });
 
-test("ROLE_PERMISSIONS_SET 部分失败返回显式结果，不继续执行后续提交", async () => {
+test("角色集合保存失败只发一个请求并保留失败", async () => {
   const calls: Call[] = [];
   const api = fakeApi(calls);
-  api.grantPermission = async (roleID: string, permissionID: string) => {
-    calls.push({ method: "grantPermission", args: [roleID, permissionID] });
-    if (permissionID === "perm-b") throw new Error("boom");
-    return { ok: true };
-  };
-  const port = createHttpWritePort(api, (code) => ({ "perm-a": "perm-a", "perm-b": "perm-b", "perm-c": "perm-c" })[code]);
-  const result = await port.perform(ws("ROLE_PERMISSIONS_SET", {
-    id: "r1", current: ["perm-c"], permissions: ["perm-a", "perm-b"],
-  }));
-  assert.ok(result && typeof result === "object" && "partial" in result);
-  const partial = result as unknown as { applied: string[]; pending: string[]; failed: { operation: string; code: string } };
-  assert.deepEqual(partial.applied, ["grant:perm-a"]);
-  assert.deepEqual(partial.pending, ["grant:perm-b", "revoke:perm-c"]);
-  assert.equal(partial.failed.operation, "grant");
-  assert.deepEqual(calls.map((c) => c.method), ["grantPermission", "grantPermission"]);
+  api.setRolePermissions = async (...args) => { calls.push({ method: "setRolePermissions", args }); throw new Error("conflict"); };
+  const port = createHttpWritePort(api);
+  await assert.rejects(port.perform(ws("ROLE_PERMISSIONS_SET", { id: "r1", current: ["a"], permissions: ["b"] })), /conflict/);
+  assert.equal(calls.length, 1);
 });
 
 test("组绑定意图映射到声明的 group-bindings 路由", async () => {
@@ -217,7 +195,7 @@ test("生成的 routeID / routeIDs 与 HTTP adapter 的路由绑定逐项一致"
       for (const routeID of decl.routeIDs) assert.ok(routeID in ROUTES, `${intent}: ${routeID}`);
     }
   }
-  assert.deepEqual(INTENTS.ROLE_PERMISSIONS_SET.routeIDs, ["grantPermission", "revokePermission"]);
+  assert.deepEqual(INTENTS.ROLE_PERMISSIONS_SET.routeIDs, ["setRolePermissions"]);
 });
 
 test("生成契约在类型层把 localOnly 意图排除在 HTTP 端口之外", () => {

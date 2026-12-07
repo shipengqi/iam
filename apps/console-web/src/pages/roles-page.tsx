@@ -5,7 +5,6 @@ import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHe
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { useWritePending } from "../write-pending.ts";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
-import { isPartialWrite } from "../write-ports.ts";
 
 function samePermissions(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((code) => b.includes(code));
@@ -38,7 +37,7 @@ export function RolesPage() {
   const acknowledgedRef = useRef<{ roleId: string; permissions: string[] } | null>(null);
   useEffect(() => {
     const ack = acknowledgedRef.current;
-    // 成功后服务端基准追上目标才释放草稿；部分失败永远保留到用户重试或切换角色。
+    // 成功后服务端基准追上目标才释放草稿；失败保留到用户重试或切换角色。
     if (ack && ack.roleId === selected?.id && samePermissions(ack.permissions, selected?.permissions ?? [])) {
       acknowledgedRef.current = null;
       heldRoleRef.current = null;
@@ -71,12 +70,7 @@ export function RolesPage() {
     try {
       const result = await setRolePermissions(selected.id, selected.permissions, target);
       if (result.ok) acknowledgedRef.current = { roleId: selected.id, permissions: target };
-      if (!result.ok && isPartialWrite(result.value)) {
-        setSaveError(t("roles.partialResult", {
-          applied: result.value.applied.length,
-          pending: result.value.pending.length,
-        }));
-      }
+      if (!result.ok) setSaveError(result.message);
     } finally {
       setSaving(false);
     }

@@ -259,12 +259,23 @@ type policyKey struct{}
 
 // ChangeWhen decides whether authorization changed from locked persisted state.
 func (s *Store) ChangeWhen(ctx context.Context, action string, affected []string, fn func(context.Context) (bool, error)) (int64, error) {
-	result, err := s.Execute(ctx, Request{Action: action, Affected: affected}, func(txctx context.Context) (json.RawMessage, error) {
+	result, err := s.ExecuteWhen(ctx, Request{Action: action, Affected: affected}, func(txctx context.Context) (bool, json.RawMessage, error) {
 		changed, err := fn(txctx)
-		*txctx.Value(policyKey{}).(*bool) = changed
-		return nil, err
+		return changed, nil, err
 	})
 	return result.Version, err
+}
+
+// ExecuteWhen combines a recoverable result with a policy change determined
+// from locked persisted state. A replay skips mutation and version advancement.
+func (s *Store) ExecuteWhen(ctx context.Context, req Request, fn func(context.Context) (bool, json.RawMessage, error)) (Result, error) {
+	req.Policy = false
+	return s.Execute(ctx, req, func(txctx context.Context) (json.RawMessage, error) {
+		changed, value, err := fn(txctx)
+		policy := txctx.Value(policyKey{}).(*bool)
+		*policy = *policy || changed
+		return value, err
+	})
 }
 
 type operationKey struct{}

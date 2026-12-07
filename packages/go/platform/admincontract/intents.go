@@ -22,10 +22,8 @@ var Intents = []Intent{
 	live("USER_EMAIL_VERIFY", "markUserEmailVerified", "标记邮箱已验证"),
 	live("USER_ORGS_UPDATE", "setUserOrgs", "更新组织归属"),
 	live("ROLE_CREATE", "createRole", "创建角色"),
-	// One intent expresses the target permission set. The server exposes only
-	// single-permission endpoints, so the client module plans the difference;
-	// both routes are declared on the intent and generated into the TS binding.
-	liveWith("ROLE_PERMISSIONS_SET", "grantPermission", "保存角色权限", "revokePermission"),
+	// One target-set intent is one server-owned atomic mutation.
+	live("ROLE_PERMISSIONS_SET", "setRolePermissions", "保存角色权限"),
 	live("ROLE_BINDING_ADD", "createBinding", "添加成员"),
 	live("ROLE_BINDING_REMOVE", "deleteBinding", "移除成员"),
 	live("ROLE_EXCLUSION_CREATE", "createRoleExclusion", "添加互斥角色"),

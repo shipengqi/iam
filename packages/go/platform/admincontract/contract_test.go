@@ -7,8 +7,8 @@ import (
 )
 
 func TestRoutesWellFormed(t *testing.T) {
-	if len(Routes) != 94 {
-		t.Fatalf("route count = %d, want 94", len(Routes))
+	if len(Routes) != 95 {
+		t.Fatalf("route count = %d, want 95", len(Routes))
 	}
 	ids := map[string]bool{}
 	endpoints := map[string]bool{}
@@ -109,7 +109,7 @@ func TestIntentsAndRoutesAgree(t *testing.T) {
 	}
 }
 
-func TestRolePermissionsIntentBindsBothRoutes(t *testing.T) {
+func TestRolePermissionsIntentUsesAtomicRoute(t *testing.T) {
 	var intent *Intent
 	for i := range Intents {
 		if Intents[i].ID == "ROLE_PERMISSIONS_SET" {
@@ -120,7 +120,7 @@ func TestRolePermissionsIntentBindsBothRoutes(t *testing.T) {
 	if intent == nil {
 		t.Fatal("ROLE_PERMISSIONS_SET intent not declared")
 	}
-	want := []string{"grantPermission", "revokePermission"}
+	want := []string{"setRolePermissions"}
 	got := intent.AllRouteIDs()
 	if len(got) != len(want) {
 		t.Fatalf("AllRouteIDs = %v, want %v", got, want)

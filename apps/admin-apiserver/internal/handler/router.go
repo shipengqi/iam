@@ -220,6 +220,7 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"listDelegations":             r.listDelegations,
 		"revokeDelegation":            r.revokeDelegation,
 		"grantPermission":             r.grantPermission,
+		"setRolePermissions":          r.setRolePermissions,
 		"revokePermission":            r.revokePermission,
 		"listRolePermissions":         r.listRolePermissions,
 		"createGroupBinding":          r.createGroupBinding,

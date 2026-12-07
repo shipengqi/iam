@@ -5,7 +5,6 @@
 import { INTENTS } from "./admin-contract.generated.ts";
 import type { api } from "./api.ts";
 import { accountStatusToWire, clientStatusToWire, webhookStatusToWire } from "./status.ts";
-import { setRolePermissions } from "./role-permissions.ts";
 import type { HttpWritePort, LiveIntent, WriteIntent, WriteParams, WriteSpec } from "./write-ports.ts";
 
 /**
@@ -15,7 +14,7 @@ import type { HttpWritePort, LiveIntent, WriteIntent, WriteParams, WriteSpec } f
 type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
   | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"
-  | "createRole" | "grantPermission" | "revokePermission"
+  | "createRole" | "setRolePermissions"
   | "createBinding" | "deleteBinding" | "createRoleExclusion" | "deleteRoleExclusion"
   | "createGroupBinding" | "deleteGroupBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
@@ -37,11 +36,6 @@ type ResolvePermissionID = (code: string) => string | undefined;
 function p<K extends WriteIntent>(params: unknown, _intent: K): WriteParams[K] {
   // WriteSpec 的判别式保证 intent 与 params 同源；这里的断言只跨过表查找的间接层。
   return params as WriteParams[K];
-}
-
-interface SinglePermissionParams {
-  id: string;
-  permissionID: string;
 }
 
 /** 路由绑定的唯一声明：键来自生成的 routeID，不再按 intent 写 40 分支 switch。 */
@@ -84,13 +78,10 @@ const ROUTE_EXECUTORS = {
     return api.setUserOrgs(input.id, input.orgIds);
   },
   createRole: (api, params) => api.createRole(p(params, "ROLE_CREATE")),
-  grantPermission: (api, params) => {
-    const { id, permissionID } = params as SinglePermissionParams;
-    return api.grantPermission(id, permissionID);
-  },
-  revokePermission: (api, params) => {
-    const { id, permissionID } = params as SinglePermissionParams;
-    return api.revokePermission(id, permissionID);
+  setRolePermissions: (api, params, resolvePermissionID) => {
+    const input = p(params, "ROLE_PERMISSIONS_SET");
+    const resolve = (code: string) => resolvePermissionID?.(code) ?? code;
+    return api.setRolePermissions(input.id, input.current.map(resolve), input.permissions.map(resolve));
   },
   createBinding: (api, params) => {
     const input = p(params, "ROLE_BINDING_ADD");
@@ -174,7 +165,7 @@ const ROUTE_EXECUTORS = {
 
 /**
  * @param resolvePermissionID 将 UI 使用的权限 code 解析成后端可接受的 permission_id。
- *   live 模式下 roles/permissions 来自后端，必须按 id 提交 grantPermission；
+ *   live 模式下 roles/permissions 来自后端，必须按 id 提交目标集合；
  *   未注入时原样透传（兼容只测参数映射的单测与 code 本就是 id 的场景）。
  */
 export function createHttpWritePort(
@@ -190,21 +181,6 @@ export function createHttpWritePort(
   return {
     async perform(spec: WriteSpec): Promise<unknown> {
       const decl = INTENTS[spec.intent];
-      if (spec.intent === "ROLE_PERMISSIONS_SET") {
-        if (decl.routeIDs.length !== 2) {
-          throw new Error("ROLE_PERMISSIONS_SET must bind grant and revoke routes");
-        }
-        const input = p(spec.params, "ROLE_PERMISSIONS_SET");
-        const [grantRoute, revokeRoute] = decl.routeIDs as [LiveRouteID, LiveRouteID];
-        return setRolePermissions({
-          roleID: input.id,
-          current: input.current,
-          target: input.permissions,
-          resolveID: (code) => resolvePermissionID?.(code) ?? code,
-          grant: (roleID, permissionID) => invoke(grantRoute, { id: roleID, permissionID }),
-          revoke: (roleID, permissionID) => invoke(revokeRoute, { id: roleID, permissionID }),
-        });
-      }
       const routeID = decl.routeID;
       if (!routeID) throw new Error(`intent ${spec.intent} has no write route`);
       return invoke(routeID as LiveRouteID, spec.params);

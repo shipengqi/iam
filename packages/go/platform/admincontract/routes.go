@@ -80,8 +80,9 @@ var Routes = []Route{
 	route("publishDelegation", MethodPost, "/api/v1/role-delegations", ScopeTenant, ""),
 	route("listDelegations", MethodGet, "/api/v1/role-delegations", ScopeTenant, ""),
 	route("revokeDelegation", MethodDelete, "/api/v1/role-delegations/:id", ScopeTenant, ""),
-	route("grantPermission", MethodPost, "/api/v1/roles/:id/permissions", ScopeTenant, "ROLE_PERMISSIONS_SET"),
-	route("revokePermission", MethodDelete, "/api/v1/roles/:id/permissions/:permission_id", ScopeTenant, "ROLE_PERMISSIONS_SET"),
+	route("grantPermission", MethodPost, "/api/v1/roles/:id/permissions", ScopeTenant, ""),
+	route("revokePermission", MethodDelete, "/api/v1/roles/:id/permissions/:permission_id", ScopeTenant, ""),
+	route("setRolePermissions", MethodPut, "/api/v1/roles/:id/permissions", ScopeTenant, "ROLE_PERMISSIONS_SET"),
 	route("listRolePermissions", MethodGet, "/api/v1/roles/:id/permissions", ScopeTenant, ""),
 
 	// 组 → 角色授权（租户级，SCIM Group 是本批唯一组来源）

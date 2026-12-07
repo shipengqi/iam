@@ -67,26 +67,15 @@ test("credentials are exposed only after a successful authenticated server respo
   assert.equal(result.ok, true);
   assert.deepEqual(authenticated.effects.revealed, [credential]);
 });
-test("partially applied writes fail visibly, invalidate once and keep the partial result", async () => {
+test("role permission conflict reloads the baseline without claiming success", async () => {
   const { effects, http, write } = harness();
-  const partial = {
-    partial: true as const,
-    applied: ["grant:users:read"],
-    pending: ["revoke:users:write"],
-    failed: { operation: "grant", code: "FORBIDDEN" },
-  };
-  http.respondWith(() => partial);
-  const result = await write.execute({
-    intent: "ROLE_PERMISSIONS_SET", label: "保存角色权限",
-    params: { id: "r1", current: ["users:write"], permissions: ["users:read"] },
-    refresh: "server", localOnly: false,
-  });
+  http.respondWith(() => { throw new IAMError("reload before saving", "CONFLICT"); });
+  const result = await write.execute({ intent: "ROLE_PERMISSIONS_SET", label: "保存角色权限", params: { id: "r1", current: ["a"], permissions: ["b"] }, refresh: "server", localOnly: false });
   assert.equal(result.ok, false);
-  assert.equal(result.code, "ROLE_PERMISSIONS_SET.PARTIAL");
+  assert.equal(result.code, "CONFLICT");
   assert.equal(effects.invalidations, 1);
-  assert.equal(effects.notices.length, 1);
   assert.equal(effects.notices[0].tone, "error");
-  assert.deepEqual(result.value, partial);
+  assert.equal(result.value, null);
 });
 
 test("server failure preserves the error code and does not refresh or expose credentials", async () => {

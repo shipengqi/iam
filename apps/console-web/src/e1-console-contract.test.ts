@@ -20,7 +20,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     createUser: record("createUser"), setUserStatus: record("setUserStatus"),
     deleteUser: record("deleteUser"), setUserOrgs: record("setUserOrgs"),
     resetUserPassword: record("resetUserPassword"), createRole: record("createRole"),
-    grantPermission: record("grantPermission"), revokePermission: record("revokePermission"),
+    setRolePermissions: record("setRolePermissions"),
     createBinding: record("createBinding"),
     deleteBinding: record("deleteBinding"),
     createRoleExclusion: record("createRoleExclusion"),

@@ -37,6 +37,7 @@ type RBACRepository interface {
 	GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error
 	RevokePermission(ctx context.Context, tenantID, roleID, permissionID string) error
 	ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error)
+	SetRolePermissions(ctx context.Context, tenantID, roleID string, current, target []string, authorize func(context.Context, []string) error) ([]string, int64, error)
 	// Role exclusions (SoD)
 	CreateRoleExclusion(ctx context.Context, e *domain.RoleExclusion) error
 	ListRoleExclusions(ctx context.Context, tenantID string) ([]domain.RoleExclusion, error)

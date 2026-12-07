@@ -289,6 +289,24 @@ func (r *Router) revokeDelegation(c *gin.Context) {
 
 // --- Role-Permission grant/revoke ---
 
+func (r *Router) setRolePermissions(c *gin.Context) {
+	if !r.rbacContext(c) {
+		return
+	}
+	ctx, _ := r.tenantContext(c.Request)
+	var in service.RolePermissionsInput
+	if err := decodeJSON(c.Request, &in); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	result, err := r.rbacAdminSvc.SetRolePermissions(ctx, c.Param("id"), in)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, result)
+}
+
 func (r *Router) grantPermission(c *gin.Context) {
 	if !r.rbacContext(c) {
 		return

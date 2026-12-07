@@ -101,6 +101,10 @@ func (r *stubRBACRepo) ListRolePermissions(context.Context, string) ([]domain.Ro
 	panic("unexpected")
 }
 
+func (r *stubRBACRepo) SetRolePermissions(context.Context, string, string, []string, []string, func(context.Context, []string) error) ([]string, int64, error) {
+	panic("unexpected")
+}
+
 func bindingFixture(t *testing.T) (*service.RBACAdminService, *stubRBACRepo, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	t.Helper()
 	rbac := newStubRBACRepo()
