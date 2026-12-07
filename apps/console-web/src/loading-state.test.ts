@@ -5,7 +5,7 @@ import { test } from "node:test";
 import type { WriteSpec } from "./write-ports.ts";
 import { beginWrite, clearWritePending, endWrite, isWritePending } from "./write-pending.ts";
 import {
-  beginCollectionLoading, clearCollectionLoading, endCollectionLoading, isCollectionLoading,
+  acquireCollectionLoading, isCollectionLoading,
 } from "./collection-loading.ts";
 
 function deleteOrg(id: string): WriteSpec {
@@ -40,16 +40,14 @@ test("同一目标的并发写请求用计数合并，最后一个结束才释�
   assert.equal(isWritePending("ORG_DELETE", "org-2"), false);
 });
 
-test("集合加载按集合计数，早到的结束不误清后到的加载", () => {
-  clearCollectionLoading();
-  beginCollectionLoading(["users", "orgs"]);
-  beginCollectionLoading(["users"]);
-  endCollectionLoading(["users"]);
+test("loading leases release only their owner, including repeated late cleanup", () => {
+  const first = acquireCollectionLoading(["users", "orgs"]);
+  const second = acquireCollectionLoading(["users"]);
+  first();
   assert.equal(isCollectionLoading("users"), true);
-  assert.equal(isCollectionLoading("orgs"), true);
-  endCollectionLoading(["users"]);
-  assert.equal(isCollectionLoading("users"), false);
-  assert.equal(isCollectionLoading("orgs"), true);
-  clearCollectionLoading();
   assert.equal(isCollectionLoading("orgs"), false);
+  first();
+  assert.equal(isCollectionLoading("users"), true);
+  second();
+  assert.equal(isCollectionLoading("users"), false);
 });

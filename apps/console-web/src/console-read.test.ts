@@ -5,8 +5,6 @@ import { test } from "node:test";
 import { IAMError } from "./console-error.ts";
 import { createConsoleReadModule, type ConsoleReadPort } from "./console-read.ts";
 import { fixtureData } from "./test-fixtures/data.ts";
-import { emptyData, emptyOrigins } from "./data.ts";
-import { ALL_COLLECTIONS } from "./collections.ts";
 
 function memoryPort(calls: string[], overrides: Partial<ConsoleReadPort> = {}): ConsoleReadPort {
   const snapshot = fixtureData();
@@ -31,99 +29,129 @@ function memoryPort(calls: string[], overrides: Partial<ConsoleReadPort> = {}): 
   };
 }
 
-test("a first failed load leaves the console empty instead of displaying sample entities", async () => {
-  const snapshot = emptyData("t1");
-  const port = memoryPort([], {
-    async loadUsers() { throw new IAMError("服务不可用", "STATE_UNAVAILABLE"); },
-    async loadOrgs() { throw new IAMError("服务不可用", "STATE_UNAVAILABLE"); },
-  });
-  const result = await createConsoleReadModule(port).load({
-    plan: ["users", "orgs", "roles"], snapshot, origins: emptyOrigins(), tenantKey: "t1",
-  });
-  const data = { ...snapshot, ...result.data };
-  assert.deepEqual(data.users, []);
-  assert.deepEqual(data.orgs, []);
-  assert.deepEqual(data.roles, []);
+test("initial failures publish empty data and per-collection errors together", async () => {
+  const module = createConsoleReadModule(memoryPort([], {
+    async loadUsers() { throw new IAMError("unavailable", "STATE_UNAVAILABLE"); },
+    async loadOrgs() { throw new IAMError("unavailable", "STATE_UNAVAILABLE"); },
+  }));
+  await module.connect("t1");
+  const result = module.snapshot();
+  assert.deepEqual(result.data.users, []);
+  assert.deepEqual(result.data.orgs, []);
+  assert.deepEqual(result.data.roles, []);
   assert.equal(result.origins.users, "unavailable");
   assert.equal(result.errors.users?.code, "STATE_UNAVAILABLE");
+  assert.equal(result.origins.apps, "live");
+  assert.deepEqual(result.loading, []);
 });
 
-test("overview is a standalone summary and is never synthesized into audit events", async () => {
-  const port = memoryPort([], {
-    async loadOverview() {
-      return { users: 5, active: 1, mfa: 1, passkey: 0, auditTotal: 2,
-        auditSuccess: 1, auditFailure: 1,
-        trends: [{ date: "2026-12-02", events: 1 }, { date: "2026-12-03", events: 1 }],
-        topActions: [] };
-    },
-  });
-  const result = await createConsoleReadModule(port).load({
-    plan: ["audit"], snapshot: fixtureData(), origins: emptyOrigins(), tenantKey: "t1",
-  });
-  assert.deepEqual(result.data.audit, [], "trends must not become events with fake actor/IP");
+test("overview stays a summary and base reads precede the role join", async () => {
+  const calls: string[] = [];
+  const module = createConsoleReadModule(memoryPort(calls));
+  const publications: ReturnType<typeof module.snapshot>[] = [];
+  const unsubscribe = module.subscribe(() => publications.push(module.snapshot()));
+  await module.connect("t1");
+  unsubscribe();
+  const result = module.snapshot();
+  for (const collection of ["users", "orgs", "permissions"]) assert.ok(calls.indexOf(collection) < calls.indexOf("bindings"));
+  assert.ok(calls.indexOf("bindings") < calls.indexOf("roles"));
+  assert.deepEqual(result.data.audit, []);
   assert.equal(result.data.overview?.auditTotal, 2);
-  assert.equal(result.data.overview?.trends.length, 2);
-  assert.equal(result.origins.audit, "live");
-});
-
-test("base reads run before the role join and every collection is published together", async () => {
-  const calls: string[] = [];
-  const result = await createConsoleReadModule(memoryPort(calls)).load({
-    plan: ALL_COLLECTIONS, snapshot: fixtureData(), origins: emptyOrigins(), tenantKey: "t1",
-  });
-  const bindingIndex = calls.indexOf("bindings");
-  assert.ok(bindingIndex >= 0, "bindings must be loaded");
-  for (const collection of ["users", "orgs", "permissions"]) {
-    assert.ok(calls.indexOf(collection) < bindingIndex, `${collection} must be read before the role join`);
-  }
-  assert.ok(calls.indexOf("roles") > bindingIndex, "roles must be projected after bindings");
-  assert.equal(result.data.roles?.length, fixtureData().roles.length);
+  assert.equal(result.data.roles.length, fixtureData().roles.length);
   assert.equal(result.origins.roles, "live");
-  assert.deepEqual(result.errors, {});
-  assert.equal(result.data.tenant?.key, "t1");
+  assert.equal(result.data.tenant.key, "t1");
+  assert.ok(publications.every((state) => state.origins.roles !== "live" || state.data.roles.length > 0));
+  assert.equal(publications.filter((state) => state.origins.roles === "live").length, 1);
+  assert.strictEqual(module.snapshot(), result, "snapshot reference is stable until publication");
 });
 
-test("a failed role-permission read is visible and never marked live", async () => {
+test("a role permission failure keeps prior data, and targeted retry preserves unrelated errors", async () => {
   const calls: string[] = [];
-  const port = memoryPort(calls, {
-    async loadRoles() {
-      calls.push("roles");
-      throw new IAMError("角色权限读取失败", "ROLE_PERMISSIONS.LOAD_FAILED");
-    },
-  });
-  const result = await createConsoleReadModule(port).load({
-    plan: ["roles"], snapshot: fixtureData(), origins: emptyOrigins(), tenantKey: "t1",
-  });
-  assert.equal(result.errors.roles?.code, "ROLE_PERMISSIONS.LOAD_FAILED");
-  assert.equal(result.origins.roles, "unavailable");
-  assert.equal(result.data.roles, undefined, "previous role data must be retained");
+  let failRoles = false;
+  const module = createConsoleReadModule(memoryPort(calls, {
+    async loadApps() { throw new IAMError("apps down", "APPS.LOAD_FAILED"); },
+    async loadRoles() { calls.push("roles"); if (failRoles) throw new IAMError("roles down", "ROLE_PERMISSIONS.LOAD_FAILED"); return fixtureData().roles; },
+  }));
+  await module.connect("t1");
+  const previous = module.snapshot().data.roles;
+  failRoles = true; calls.length = 0;
+  await module.retry(["roles"]);
   assert.deepEqual(calls, ["bindings", "roles"]);
+  assert.strictEqual(module.snapshot().data.roles, previous);
+  assert.equal(module.snapshot().origins.roles, "live", "retained data keeps its real server provenance");
+  assert.equal(module.snapshot().errors.roles?.code, "ROLE_PERMISSIONS.LOAD_FAILED");
+  failRoles = false;
+  await module.retry(["roles"]);
+  assert.equal(module.snapshot().errors.roles, undefined);
+  assert.equal(module.snapshot().errors.apps?.code, "APPS.LOAD_FAILED");
 });
 
-test("a failed role dependency does not feed stale sample data into the join", async () => {
+test("retrying roles reloads unavailable dependencies before joining", async () => {
   const calls: string[] = [];
-  const port = memoryPort(calls, {
-    async loadUsers() { calls.push("users"); throw new IAMError("用户读取失败", "USERS.LOAD_FAILED"); },
-  });
-  const result = await createConsoleReadModule(port).load({
-    plan: ALL_COLLECTIONS, snapshot: fixtureData(), origins: emptyOrigins(), tenantKey: "t1",
-  });
-  assert.equal(result.errors.users?.code, "USERS.LOAD_FAILED");
-  assert.ok(result.errors.roles, "roles must report its failed dependency");
-  assert.ok(!calls.includes("bindings"), "no join may run with an unproven dependency");
-  assert.equal(result.origins.roles, "unavailable");
-  assert.equal(result.origins.orgs, "live", "successful collections stay live");
-  assert.ok(result.data.orgs, "successful data is still published");
+  let fail = true;
+  const module = createConsoleReadModule(memoryPort(calls, {
+    async loadUsers() { calls.push("users"); if (fail) throw new IAMError("users down", "USERS.LOAD_FAILED"); return fixtureData().users; },
+  }));
+  await module.connect("t1");
+  assert.ok(!calls.includes("bindings"));
+  assert.ok(module.snapshot().errors.roles);
+  fail = false; calls.length = 0;
+  await module.retry(["roles"]);
+  assert.deepEqual(calls, ["users", "bindings", "roles"]);
+  assert.equal(module.snapshot().origins.roles, "live");
+  assert.equal(module.snapshot().errors.users, undefined);
 });
 
-test("retrying only roles skips base reads and keeps other origins", async () => {
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+test("overlapping retries carry unfinished collections and ignore late cancelled results", async () => {
+  const old = deferred<ReturnType<typeof fixtureData>["users"]>();
+  let count = 0;
+  const leases: { released: boolean }[] = [];
+  const module = createConsoleReadModule(memoryPort([], {
+    loadUsers() { count++; return count === 1 ? old.promise : Promise.resolve(fixtureData().users); },
+  }), () => { const lease = { released: false }; leases.push(lease); return () => { lease.released = true; }; });
+  const first = module.connect("t1");
+  await Promise.resolve(); await Promise.resolve();
+  const second = module.retry(["apps"]);
+  assert.equal(leases[0].released, true);
+  await second;
+  const latest = module.snapshot();
+  assert.equal(latest.origins.users, "live");
+  assert.equal(latest.origins.apps, "live");
+  old.resolve([]); await first;
+  assert.strictEqual(module.snapshot(), latest);
+  assert.ok(leases.every((lease) => lease.released));
+});
+
+test("disconnect clears state and loading immediately and rejects late publication", async () => {
+  const old = deferred<ReturnType<typeof fixtureData>["users"]>();
+  let releases = 0;
+  const module = createConsoleReadModule(memoryPort([], { loadUsers: () => old.promise }), () => () => { releases++; });
+  const load = module.connect("t1");
+  module.disconnect();
+  const empty = module.snapshot();
+  assert.deepEqual(empty.loading, []);
+  assert.deepEqual(empty.errors, {});
+  assert.deepEqual(empty.data.users, []);
+  assert.equal(releases, 1);
+  old.resolve(fixtureData().users); await load;
+  assert.strictEqual(module.snapshot(), empty);
+  assert.equal(releases, 1);
+  await module.retry(["users"]);
+  assert.strictEqual(module.snapshot(), empty);
+});
+
+test("invalidation reloads all read collections and leaves independent drafts alone", async () => {
   const calls: string[] = [];
-  const origins = { ...emptyOrigins(), orgs: "live" as const, users: "live" as const };
-  const result = await createConsoleReadModule(memoryPort(calls)).load({
-    plan: ["roles"], snapshot: fixtureData(), origins, tenantKey: "t1",
-  });
-  assert.deepEqual(calls, ["bindings", "roles"]);
-  assert.equal(result.origins.orgs, "live");
-  assert.equal(result.origins.roles, "live");
-  assert.deepEqual(result.errors, {});
+  const module = createConsoleReadModule(memoryPort(calls));
+  await module.connect("t1"); calls.length = 0;
+  await module.retry(["policies", "abac", "orgMfa"]);
+  assert.equal(calls.length, 0);
+  await module.invalidate();
+  for (const collection of ["orgs", "users", "permissions", "apps", "roles", "branding"]) assert.ok(calls.includes(collection));
 });

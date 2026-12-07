@@ -145,9 +145,9 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
         // 读取失败保留上一次草稿与基准；错误归属本集合，其余集合不受影响。
         setLoadResult("rejected", reason);
       } finally {
-        // 即使本次 load 已被更新的 generation 取代，注册表也必须释放自己的计数。
-        spec.onLoadingChange?.(false);
+        // 旧 generation 不得释放新装载持有的 loading 租约。
         if (mine === generation) {
+          spec.onLoadingChange?.(false);
           loading = false;
           publishChange();
         }

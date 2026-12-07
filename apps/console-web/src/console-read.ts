@@ -4,6 +4,8 @@
 import type {
   AppItem, Branding, ConsoleData, DataOrigins, Org, OverviewMetrics, Permission, Provider, Role, RoleBinding, ScimToken, User, Webhook,
 } from "./data.ts";
+import { emptyData, emptyOrigins } from "./data.ts";
+import { toConsoleError } from "./console-error.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
 
 export interface ConsoleReadPort {
@@ -20,8 +22,8 @@ export interface ConsoleReadPort {
   loadRoles(permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]>;
 }
 
-export interface ConsoleReadInput {
-  /** 本次真正要覆盖的集合；空计划由 collections.loadPlan 归一为全量。 */
+interface ConsoleReadInput {
+  /** 本次真正要覆盖的读取集合。 */
   plan: readonly LoadedCollection[];
   /** 只读快照：基础读取失败时不再作为角色 join 的输入。 */
   snapshot: ConsoleData;
@@ -29,7 +31,7 @@ export interface ConsoleReadInput {
   tenantKey: string;
 }
 
-export interface ConsoleReadResult {
+interface ConsoleReadResult {
   /** 只包含本次成功取回的字段；未覆盖的集合保留上一次数据。 */
   data: Partial<ConsoleData>;
   origins: DataOrigins;
@@ -59,64 +61,142 @@ function readBase(port: ConsoleReadPort, collection: LoadedCollection): Promise<
   }
 }
 
-// createConsoleReadModule 拥有一个完整的加载生命周期。两个 adapter（HTTP /
-// 确定性内存）在同一 seam 上执行，调度与失败语义不随 adapter 改变。
-export function createConsoleReadModule(port: ConsoleReadPort) {
+async function read(port: ConsoleReadPort, input: ConsoleReadInput, current: () => boolean): Promise<ConsoleReadResult> {
+  const base = BASE_COLLECTIONS.filter((collection) => input.plan.includes(collection));
+  const settled = await Promise.allSettled(base.map((collection) => Promise.resolve().then(() => readBase(port, collection))));
+  if (!current()) throw new Error("read cancelled");
+  const by: Partial<Record<LoadedCollection, Settled>> = {};
+  const loads: OriginLoadResults = {};
+  base.forEach((collection, index) => {
+    by[collection] = settled[index] as Settled;
+    (loads as Record<string, unknown>)[collection] = settled[index];
+  });
+
+  const data: Partial<ConsoleData> = {};
+  if (by.orgs?.status === "fulfilled") data.orgs = by.orgs.value as Org[];
+  if (by.users?.status === "fulfilled") data.users = by.users.value as User[];
+  if (by.permissions?.status === "fulfilled") data.permissions = by.permissions.value as Permission[];
+  if (by.providers?.status === "fulfilled") data.providers = by.providers.value as Provider[];
+  if (by.scimTokens?.status === "fulfilled") data.scimTokens = by.scimTokens.value as ScimToken[];
+  if (by.webhooks?.status === "fulfilled") data.webhooks = by.webhooks.value as Webhook[];
+  if (by.apps?.status === "fulfilled") data.apps = by.apps.value as AppItem[];
+  if (by.branding?.status === "fulfilled") data.branding = by.branding.value as Branding;
+  data.tenant = { ...input.snapshot.tenant, key: input.tenantKey };
+  if (by.audit?.status === "fulfilled") {
+    // overview 是聚合摘要，不是事件列表；后端尚无真实审计事件端点，
+    // 所以显式清空事件集合，绝不用趋势伪造主体 / 类型 / IP。
+    data.overview = by.audit.value as OverviewMetrics;
+    data.audit = [];
+  }
+
+  if (input.plan.includes("roles")) {
+    const failedDependency = ROLE_DEPENDENCIES.find((collection) => by[collection]?.status === "rejected");
+    if (failedDependency) {
+      // 依赖读取失败时保留旧数据，但不能把旧数据当成新的角色快照；
+      // 错误归属 roles，定向重试只重取 roles 及其依赖。
+      loads.roles = { status: "rejected", reason: (by[failedDependency] as PromiseRejectedResult).reason };
+    } else {
+      const valueOf = <T,>(collection: LoadedCollection, fallback: T): T => {
+        const result = by[collection];
+        return result?.status === "fulfilled" ? (result.value as T) : fallback;
+      };
+      try {
+        const users = valueOf("users", input.snapshot.users);
+        const orgs = valueOf("orgs", input.snapshot.orgs);
+        const permissions = valueOf("permissions", input.snapshot.permissions);
+        const bindings = await port.loadBindings(users, orgs);
+        if (!current()) throw new Error("read cancelled");
+        const roles = await port.loadRoles(permissions, bindings);
+        loads.roles = { status: "fulfilled", value: roles };
+        data.roles = roles;
+      } catch (reason) {
+        // 角色权限读取失败到此才可见：不再被 adapter 吞成空权限列表。
+        loads.roles = { status: "rejected", reason };
+      }
+    }
+  }
+
+  return { data, origins: resolveOrigins(input.origins, loads), errors: resolveLoadErrors(loads) };
+}
+
+export interface ConsoleReadSnapshot {
+  data: ConsoleData;
+  origins: DataOrigins;
+  errors: LoadErrors;
+  loading: readonly LoadedCollection[];
+}
+
+const READ_COLLECTIONS = [...BASE_COLLECTIONS, "roles"] as const;
+type LoadingLease = (collections: readonly LoadedCollection[]) => () => void;
+
+// One observable lifetime owns publication, retries and cancellation. React and
+// tests use this same interface; draft collections retain their own lifetimes.
+export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: LoadingLease = () => () => {}) {
+  let tenantKey = "";
+  let connected = false;
+  let generation = 0;
+  let active: { plan: readonly LoadedCollection[]; release: () => void } | null = null;
+  let state: ConsoleReadSnapshot = { data: emptyData(tenantKey), origins: emptyOrigins(), errors: {}, loading: [] };
+  const listeners = new Set<() => void>();
+  const publish = (next: ConsoleReadSnapshot) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+  const cancel = () => {
+    generation++;
+    active?.release();
+    active = null;
+  };
+  const start = async (requested: readonly LoadedCollection[]): Promise<void> => {
+    if (!connected) return;
+    // Superseding a load carries its unfinished collections into the new plan.
+    // A targeted retry cannot discard an unrelated in-flight refresh.
+    const targets = new Set([...requested, ...(active?.plan ?? [])]);
+    if (targets.has("roles")) {
+      for (const dependency of ROLE_DEPENDENCIES) {
+        if (state.origins[dependency] !== "live" || state.errors[dependency]) targets.add(dependency);
+      }
+    }
+    const plan = READ_COLLECTIONS.filter((collection) => targets.has(collection));
+    if (!plan.length) return;
+    cancel();
+    const run = generation;
+    const errors = { ...state.errors };
+    for (const collection of plan) delete errors[collection];
+    const release = acquireLoading(plan);
+    active = { plan, release };
+    publish({ ...state, errors, loading: plan });
+    try {
+      const result = await read(port, { plan, snapshot: state.data, origins: state.origins, tenantKey }, () => run === generation && connected);
+      if (run !== generation || !connected) return;
+      active = null;
+      publish({ data: { ...state.data, ...result.data }, origins: result.origins, errors: { ...state.errors, ...result.errors }, loading: [] });
+      release();
+    } catch (reason) {
+      if (run !== generation || !connected) return;
+      active = null;
+      const errors = { ...state.errors };
+      for (const collection of plan) errors[collection] = toConsoleError(reason, "CONSOLE_LOAD_FAILED");
+      publish({ ...state, errors, loading: [] });
+      release();
+    }
+  };
   return {
-    async load(input: ConsoleReadInput): Promise<ConsoleReadResult> {
-      const base = BASE_COLLECTIONS.filter((collection) => input.plan.includes(collection));
-      const settled = await Promise.allSettled(base.map((collection) => readBase(port, collection)));
-      const by: Partial<Record<LoadedCollection, Settled>> = {};
-      const loads: OriginLoadResults = {};
-      base.forEach((collection, index) => {
-        by[collection] = settled[index] as Settled;
-        (loads as Record<string, unknown>)[collection] = settled[index];
-      });
-
-      const data: Partial<ConsoleData> = {};
-      if (by.orgs?.status === "fulfilled") data.orgs = by.orgs.value as Org[];
-      if (by.users?.status === "fulfilled") data.users = by.users.value as User[];
-      if (by.permissions?.status === "fulfilled") data.permissions = by.permissions.value as Permission[];
-      if (by.providers?.status === "fulfilled") data.providers = by.providers.value as Provider[];
-      if (by.scimTokens?.status === "fulfilled") data.scimTokens = by.scimTokens.value as ScimToken[];
-      if (by.webhooks?.status === "fulfilled") data.webhooks = by.webhooks.value as Webhook[];
-      if (by.apps?.status === "fulfilled") data.apps = by.apps.value as AppItem[];
-      if (by.branding?.status === "fulfilled") data.branding = by.branding.value as Branding;
-      data.tenant = { ...input.snapshot.tenant, key: input.tenantKey };
-      if (by.audit?.status === "fulfilled") {
-        // overview 是聚合摘要，不是事件列表；后端尚无真实审计事件端点，
-        // 所以显式清空事件集合，绝不用趋势伪造主体 / 类型 / IP。
-        data.overview = by.audit.value as OverviewMetrics;
-        data.audit = [];
-      }
-
-      if (input.plan.includes("roles")) {
-        const failedDependency = ROLE_DEPENDENCIES.find((collection) => by[collection]?.status === "rejected");
-        if (failedDependency) {
-          // 依赖读取失败时保留旧数据，但不能把旧数据当成新的角色快照；
-          // 错误归属 roles，定向重试只重取 roles 及其依赖。
-          loads.roles = { status: "rejected", reason: (by[failedDependency] as PromiseRejectedResult).reason };
-        } else {
-          const valueOf = <T,>(collection: LoadedCollection, fallback: T): T => {
-            const result = by[collection];
-            return result?.status === "fulfilled" ? (result.value as T) : fallback;
-          };
-          try {
-            const users = valueOf("users", input.snapshot.users);
-            const orgs = valueOf("orgs", input.snapshot.orgs);
-            const permissions = valueOf("permissions", input.snapshot.permissions);
-            const bindings = await port.loadBindings(users, orgs);
-            const roles = await port.loadRoles(permissions, bindings);
-            loads.roles = { status: "fulfilled", value: roles };
-            data.roles = roles;
-          } catch (reason) {
-            // 角色权限读取失败到此才可见：不再被 adapter 吞成空权限列表。
-            loads.roles = { status: "rejected", reason };
-          }
-        }
-      }
-
-      return { data, origins: resolveOrigins(input.origins, loads), errors: resolveLoadErrors(loads) };
+    snapshot: () => state,
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    connect(key: string): Promise<void> {
+      cancel();
+      tenantKey = key;
+      connected = true;
+      publish({ data: emptyData(key), origins: emptyOrigins(), errors: {}, loading: [] });
+      return start(READ_COLLECTIONS);
     },
+    disconnect() {
+      connected = false;
+      cancel();
+      publish({ data: emptyData(tenantKey), origins: emptyOrigins(), errors: {}, loading: [] });
+    },
+    retry(collections: readonly LoadedCollection[]) { return start(collections); },
+    invalidate() { return start(READ_COLLECTIONS); },
   };
 }

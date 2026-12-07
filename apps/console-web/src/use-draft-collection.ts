@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 import {
   createDraftCollection, type DraftCollection, type DraftSnapshot, type DraftSpec,
 } from "./draft-collection.ts";
-import { beginCollectionLoading, endCollectionLoading } from "./collection-loading.ts";
+import { acquireCollectionLoading } from "./collection-loading.ts";
 
 export interface DraftView<TDraft> extends DraftSnapshot<TDraft> {
   update(change: unknown): void;
@@ -24,6 +24,7 @@ export function useDraftCollection<TDraft, TServer>(
   spec: DraftSpec<TDraft, TServer>,
   reloadKey?: string | null,
 ): DraftView<TDraft> {
+  const releaseLoading = useRef<(() => void) | null>(null);
   const specRef = useRef(spec);
   specRef.current = spec;
 
@@ -45,14 +46,17 @@ export function useDraftCollection<TDraft, TServer>(
       : undefined,
     onLoadingChange: (loading) => {
       const collection = specRef.current.collection;
-      if (loading) beginCollectionLoading([collection]);
-      else endCollectionLoading([collection]);
+      releaseLoading.current?.();
+      releaseLoading.current = loading ? acquireCollectionLoading([collection]) : null;
     },
   }), []);
 
   const snapshot = useSyncExternalStore(module.subscribe, module.snapshot, module.snapshot);
 
-  useEffect(() => { void module.load(); }, [module, reloadKey]);
+  useEffect(() => {
+    void module.load();
+    return () => { releaseLoading.current?.(); releaseLoading.current = null; };
+  }, [module, reloadKey]);
 
   const update = useCallback((change: unknown) => module.update(change), [module]);
   const save = useCallback((operation?: unknown) => module.save(operation), [module]);

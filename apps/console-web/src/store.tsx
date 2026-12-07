@@ -3,7 +3,7 @@ import { t } from "./i18n/index.ts";
 // 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort 完成。
 // 本文件只做装配，并如实记录每个集合的数据来源（live / unavailable）。
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import {
   applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
@@ -12,7 +12,6 @@ import {
 import { api, isConnected, readConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
-import { emptyData, emptyOrigins } from "./data.ts";
 import type { ConsoleData, DataOrigins, PageKey } from "./data.ts";
 import { createConsoleEffects } from "./console-effects.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
@@ -24,16 +23,14 @@ import { createConsoleReadModule } from "./console-read.ts";
 import { toConsoleError } from "./console-error.ts";
 import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
 import {
-  declaredErrors, initialRetryState, loadPlan, retryReducer, type CollectionErrors,
+  declaredErrors, type CollectionErrors,
 } from "./collections.ts";
 import {
-  beginCollectionLoading, clearCollectionLoading, endCollectionLoading, useCollectionLoading,
+  acquireCollectionLoading, useCollectionLoading,
 } from "./collection-loading.ts";
 
 const themeStore = createThemeStorage("iam_console_theme");
 
-// 唯一的读取生命周期；React 只消费一次 load 的结果。
-const consoleRead = createConsoleReadModule(api);
 
 export interface ConsoleContextValue extends AdminWriteActions {
   data: ConsoleData;
@@ -70,25 +67,16 @@ function errorMessage(error: unknown): string {
 }
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<ConsoleData>(() => emptyData(readConnection().tenant));
-  const [origins, setOrigins] = useState<DataOrigins>(emptyOrigins);
+  const consoleRead = useMemo(() => createConsoleReadModule(api, acquireCollectionLoading), []);
+  const { data, origins, errors } = useSyncExternalStore(consoleRead.subscribe, consoleRead.snapshot, consoleRead.snapshot);
   const [page, setPage] = useState<PageKey>("overview");
   const [scope, setScope] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(themeStore.read()));
   const [connected] = useState(isConnected);
   const [connection] = useState<Connection>(readConnection);
-  const [errors, setErrors] = useState<LoadErrors>({});
-  const [retryState, dispatchRetry] = useReducer(retryReducer, initialRetryState);
-  const { attempt } = retryState;
   const [notice, setNotice] = useState<Notice | null>(null);
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
-
-  // 读取和写入依赖最新快照，但 module 只装配一次。
-  const dataRef = useRef(data);
-  dataRef.current = data;
-  const originsRef = useRef(origins);
-  originsRef.current = origins;
 
   // 主题模式持久化 + system 模式跟随：与 pages-web 共用 @iam/ui 的解析/存储适配。
   useEffect(() => {
@@ -104,42 +92,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, [themeMode, data.branding]);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!connected) {
-      setData(emptyData(readConnection().tenant));
-      setOrigins(emptyOrigins());
-      clearCollectionLoading();
-      setErrors({});
-      dispatchRetry({ kind: "load" });
-      return;
-    }
-    // 重试计划只在 attempt / connected 变化时消费一次；清空目标不会重跑本 effect。
-    const plan = loadPlan(retryState);
-    dispatchRetry({ kind: "load" });
-    beginCollectionLoading(plan);
-    setErrors((current) => {
-      const next = { ...current };
-      for (const collection of plan) delete next[collection];
-      return next;
-    });
-    void consoleRead.load({
-      plan,
-      snapshot: dataRef.current,
-      origins: originsRef.current,
-      tenantKey: readConnection().tenant,
-    })
-      .then((result) => {
-        if (cancelled) return;
-        setData((current) => ({ ...current, ...result.data }));
-        setOrigins(result.origins);
-        setErrors((current) => ({ ...current, ...result.errors }));
-      })
-      .catch((reason) => {
-        if (!cancelled) setErrors((current) => ({ ...current, audit: toConsoleError(reason, "CONSOLE_LOAD_FAILED") }));
-      })
-      .finally(() => { endCollectionLoading(plan); });
-    return () => { cancelled = true; };
-  }, [connected, attempt]);
+    if (connected) void consoleRead.connect(connection.tenant);
+    return () => consoleRead.disconnect();
+  }, [consoleRead, connected, connection.tenant]);
 
   useEffect(() => {
     if (!notice) return;
@@ -156,15 +111,15 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const write = useMemo(
     () => createAdminWriteModule({
       isConnected,
-      effects: createConsoleEffects(() => dispatchRetry({ kind: "invalidate" }), setNotice, setCredential),
+      effects: createConsoleEffects(() => { void consoleRead.invalidate(); }, setNotice, setCredential),
       http: createHttpWritePort(api, (code) => {
         // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；
         // 把 UI 勾选的 code 解析成 id 提交。映射为空则原样透传。
-        const match = dataRef.current.permissions.find((p) => p.code === code || p.id === code);
+        const match = consoleRead.snapshot().data.permissions.find((p) => p.code === code || p.id === code);
         return match?.id;
       }),
     }),
-    [dispatchRetry],
+    [consoleRead],
   );
 
   const connect = useCallback(async () => {
@@ -178,18 +133,19 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(() => {
     // OIDC 登出：清本地会话 + 跳 end_session 撤销服务端凭据与 SSO Cookie。
+    consoleRead.disconnect();
     oidcLogout();
-  }, []);
+  }, [consoleRead]);
 
   const value = useMemo<ConsoleContextValue>(() => ({
     data, origins, page, setPage, scope, setScope,
     theme: resolved, themeMode, setThemeMode,
     connected, connection, connect, disconnect,
-    errors, retryCollections: (collections) => dispatchRetry({ kind: "retry", collections }),
+    errors, retryCollections: (collections) => { void consoleRead.retry(collections); },
     notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, errors, dispatchRetry, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, errors, consoleRead, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }

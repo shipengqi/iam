@@ -15,9 +15,6 @@ const COLLECTION_LABELS: Record<LoadedCollection, string> = {
   policies: "nav.policies", abac: "abac.title", orgMfa: "orgs.mfaTitle",
 };
 
-/** 有加载器的全部集合；重试计划为空时表示写路径触发的全量重载。 */
-export const ALL_COLLECTIONS: readonly LoadedCollection[] = Object.keys(COLLECTION_LABELS) as LoadedCollection[];
-
 export function declaredErrors(errors: LoadErrors, collections: readonly LoadedCollection[]): CollectionErrors {
   const view: CollectionErrors = {};
   for (const collection of collections) {
@@ -25,38 +22,6 @@ export function declaredErrors(errors: LoadErrors, collections: readonly LoadedC
     if (error) view[collection] = error;
   }
   return view;
-}
-
-export interface RetryState {
-  /** 每次 retry / invalidate 只递增一次；一次加载内部不再重复触发 effect。 */
-  attempt: number;
-  /** 待重试集合；空 = 全量。多次声明合并，不互相覆盖。 */
-  targets: readonly LoadedCollection[];
-}
-
-export type RetryAction =
-  | { kind: "retry"; collections: readonly LoadedCollection[] }
-  | { kind: "load" }
-  | { kind: "invalidate" };
-
-export const initialRetryState: RetryState = { attempt: 0, targets: [] };
-
-export function retryReducer(state: RetryState, action: RetryAction): RetryState {
-  switch (action.kind) {
-    case "retry": {
-      const targets = [...new Set([...state.targets, ...action.collections])];
-      return { attempt: state.attempt + 1, targets };
-    }
-    case "load":
-      return { ...state, targets: [] };
-    case "invalidate":
-      return { attempt: state.attempt + 1, targets: [] };
-  }
-}
-
-/** 本次加载真正要覆盖的集合。声明 N 个就得到 N 个目标，而不是最后一个。 */
-export function loadPlan(state: RetryState): readonly LoadedCollection[] {
-  return state.targets.length ? state.targets : ALL_COLLECTIONS;
 }
 
 /** ErrorState 用的集合展示名；翻译在调用时完成，语言切换后即时生效。 */

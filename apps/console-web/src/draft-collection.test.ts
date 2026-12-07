@@ -136,3 +136,21 @@ test("订阅者在状态变更时收到通知，取消订阅后不再收到", as
   assert.equal(notifications, before, "取消订阅后不再通知");
   assert.equal(module.snapshot().draft?.value, "x", "但状态本身仍更新");
 });
+
+test("late superseded draft load cannot clear the current loading state", async () => {
+  const pending: ((value: Server) => void)[] = [];
+  const loading: boolean[] = [];
+  const module = createDraftCollection(spec({
+    load: () => new Promise<Server>((resolve) => pending.push(resolve)),
+    onLoadingChange: (value) => loading.push(value),
+  }));
+  const first = module.load();
+  const second = module.load();
+  pending[0]({ value: "old" }); await first;
+  assert.equal(module.snapshot().loading, true);
+  assert.equal(loading.includes(false), false);
+  pending[1]({ value: "new" }); await second;
+  assert.equal(module.snapshot().loading, false);
+  assert.equal(module.snapshot().draft?.value, "new");
+  assert.deepEqual(loading, [true, true, false]);
+});

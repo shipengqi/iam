@@ -6,44 +6,24 @@ import type { LoadedCollection } from "./origins.ts";
 
 type Listener = () => void;
 
-const counts = new Map<LoadedCollection, number>();
+const leases = new Map<symbol, readonly LoadedCollection[]>();
 const listeners = new Set<Listener>();
 
 function notify(): void {
   for (const listener of listeners) listener();
 }
 
-export function beginCollectionLoading(collections: readonly LoadedCollection[]): void {
-  let changed = false;
-  for (const collection of collections) {
-    counts.set(collection, (counts.get(collection) ?? 0) + 1);
-    changed = true;
-  }
-  if (changed) notify();
-}
-
-export function endCollectionLoading(collections: readonly LoadedCollection[]): void {
-  let changed = false;
-  for (const collection of collections) {
-    const next = (counts.get(collection) ?? 0) - 1;
-    if (next > 0) counts.set(collection, next);
-    else {
-      counts.delete(collection);
-      changed = true;
-    }
-  }
-  if (changed) notify();
-}
-
-/** 断开会话 / 卸载时清空，避免任何在途读取留下永久 busy 态。 */
-export function clearCollectionLoading(): void {
-  if (!counts.size) return;
-  counts.clear();
+// Each lifetime releases only its own lease, once. An old cancelled completion
+// cannot clear a replacement read or another draft's loading state.
+export function acquireCollectionLoading(collections: readonly LoadedCollection[]): () => void {
+  const token = Symbol();
+  leases.set(token, [...new Set(collections)]);
   notify();
+  return () => { if (leases.delete(token)) notify(); };
 }
 
 export function isCollectionLoading(collection: LoadedCollection): boolean {
-  return (counts.get(collection) ?? 0) > 0;
+  return [...leases.values()].some((collections) => collections.includes(collection));
 }
 
 export function subscribeCollectionLoading(listener: Listener): () => void {
@@ -64,7 +44,7 @@ export function useCollectionLoading(collections: readonly LoadedCollection[]): 
 export function useAnyCollectionLoading(): boolean {
   return useSyncExternalStore(
     subscribeCollectionLoading,
-    () => counts.size > 0,
+    () => leases.size > 0,
     () => false,
   );
 }
