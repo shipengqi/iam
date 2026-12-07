@@ -88,7 +88,7 @@ function Page() {
 }
 
 function ConsoleShell() {
-  const { page, setPage, data, themeMode, setThemeMode, connected, disconnect, setScope } = useConsole();
+  const { page, setPage, data, themeMode, setThemeMode, disconnect, setScope } = useConsole();
   const { locale, setLocale } = useI18n();
   const [connecting, setConnecting] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -135,8 +135,7 @@ function ConsoleShell() {
     <div className="console-shell">
       <header className="console-header">
         <span className="console-brand">IAM Console</span>
-        <button className="console-chip" onClick={() => setConnecting(true)} title={t("header.connectionStatus")}>{data.tenant.key} ▾</button>
-        <button className="console-chip" onClick={() => setConnecting(true)} title={t("header.connectionStatus")}>{connected ? t("header.signedIn") : t("header.signedOut")}</button>
+        <button className="console-chip" onClick={() => setConnecting(true)} title={t("header.connectionStatus")}>{data.tenant.key}</button>
         <span className="console-spacer" />
         <div className="console-header-actions">
           <button

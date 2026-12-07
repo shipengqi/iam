@@ -279,7 +279,8 @@ input::placeholder { color: var(--iam-muted); }
 @keyframes iam-pulse { 50% { opacity: 0.45; } }
 
 .notice {
-  position: fixed; right: 20px; bottom: 20px; z-index: 60; max-width: min(380px, calc(100vw - 40px));
+  /* 吸顶 header 高 56px，提示下移 16px 避免遮住右上角菜单 */
+  position: fixed; right: 20px; top: 72px; z-index: 60; max-width: min(380px, calc(100vw - 40px));
   display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px;
   background: var(--iam-surface); border: 1px solid var(--iam-line); border-radius: var(--iam-radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);

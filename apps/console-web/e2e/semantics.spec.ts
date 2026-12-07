@@ -59,7 +59,11 @@ test("退出登录位于右上角管理员菜单，连接设置弹窗不再提�
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menuitem", { name: "退出登录" })).toHaveCount(0);
 
-  await page.locator(".console-chip").first().click();
+  // 顶栏只有一个租户芯片；它展示部署配置固定的当前租户，不是租户下拉菜单。
+  await expect(page.locator(".console-chip")).toHaveCount(1);
+  await expect(page.locator(".console-chip")).toHaveText(/t-bootstrap/);
+  await expect(page.locator(".console-chip")).not.toContainText("▾");
+  await page.locator(".console-chip").click();
   const dialog = page.getByRole("dialog", { name: "已登录 IAM" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "退出登录" })).toHaveCount(0);
@@ -125,17 +129,17 @@ test("主题切换是管理员左侧的图标按钮，并按三态循环", async
 
   const header = page.locator(".console-header");
   const toggle = header.getByRole("button", { name: "切换主题" });
-  const loginChip = header.getByRole("button", { name: "已登录" });
+  const tenantChip = header.locator(".console-chip");
   const adminChip = page.locator(".console-user-chip");
 
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveText("");
   await expect(toggle.locator("svg")).toHaveCount(1);
 
-  const [toggleBox, loginBox, adminBox] = await Promise.all([
-    toggle.boundingBox(), loginChip.boundingBox(), adminChip.boundingBox(),
+  const [toggleBox, tenantBox, adminBox] = await Promise.all([
+    toggle.boundingBox(), tenantChip.boundingBox(), adminChip.boundingBox(),
   ]);
-  expect(toggleBox!.x).toBeGreaterThan(loginBox!.x);
+  expect(toggleBox!.x).toBeGreaterThan(tenantBox!.x);
   expect(toggleBox!.x).toBeLessThan(adminBox!.x);
 
   await expect(toggle).toHaveAttribute("title", "主题：跟随系统，点击切换到浅色");
