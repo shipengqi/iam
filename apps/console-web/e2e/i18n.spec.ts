@@ -17,6 +17,16 @@ test("管理台语言切换覆盖整站并持久化", async ({ page }) => {
   await expect(page.locator(".console-main")).toContainText("Pending");
   expect(await page.evaluate(() => localStorage.getItem("iam-console-locale"))).toBe("en-US");
 
+  // 策略页下拉的选项曾在模块加载时锁定为中文，语言切换后必须与其他文案一起更新。
+  await nav.getByRole("link", { name: "Policies", exact: true }).click();
+  const captchaMode = page.locator("select").first();
+  await expect(captchaMode.locator("option")).toHaveText([
+    "Character image captcha",
+    "Click-based captcha",
+  ]);
+  await page.getByRole("button", { name: "Switch language" }).click();
+  await expect(captchaMode.locator("option")).toHaveText(["字符图片验证码", "点选行为验证码"]);
+
   // 夹具每次导航都会清空 localStorage（隔离会话），故这里用 URL 参数验证优先级，
   // 持久化值本身已在上面直接断言。
   // URL lang 参数优先于本地存储，与 pages-web 的优先级一致。

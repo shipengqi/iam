@@ -73,7 +73,7 @@ export function PoliciesPage() {
                     <select aria-label={t("policies.captchaMode")} value={draft.auth.captchaMode}
                       onChange={(event) => updateAuth({ captchaMode: event.target.value as CaptchaMode })}>
                       {CAPTCHA_MODE_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
+                        <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
                       ))}
                     </select>
                   </label>

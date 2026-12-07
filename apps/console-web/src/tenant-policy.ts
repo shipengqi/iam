@@ -1,4 +1,5 @@
 import { t } from "./i18n/index.ts";
+import type { MessageKey } from "./i18n/messages.ts";
 // 租户策略的深模块：一个实例拥有一份服务端配置基准，
 // 调用方只需「加载 → 改草稿 → 保存」。wire 映射、默认值、校验与
 // 全量回传都在这里；未编辑字段原样保留。
@@ -33,10 +34,10 @@ export interface PolicyDraft {
   advanced: AdvancedPolicyDraft;
 }
 
-/** 下拉的选项与文案由模块提供；调用方不接触 wire 取值与合法集合。 */
-export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; label: string }> = [
-  { value: "image", label: t("policies.captchaImage") },
-  { value: "behavior", label: t("policies.captchaBehavior") },
+/** 下拉的选项与文案由模块提供；只存 key，渲染时按当前语言翻译。 */
+export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; labelKey: MessageKey }> = [
+  { value: "image", labelKey: "policies.captchaImage" },
+  { value: "behavior", labelKey: "policies.captchaBehavior" },
 ];
 
 const CAPTCHA_MODES = new Set<string>(CAPTCHA_MODE_OPTIONS.map((option) => option.value));
