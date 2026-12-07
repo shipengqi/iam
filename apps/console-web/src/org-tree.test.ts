@@ -47,6 +47,16 @@ test("选中后代时只展开它的祖先，其他折叠保持", () => {
   assert.equal(withExpandedAncestors(tree, next, "algo"), next);
 });
 
+test("强制展开的祖先让搜索命中的后代可见", () => {
+  const nodes = [node("root", null, 0, true), node("rd", "root", 1, true), node("algo", "rd", 2)];
+  const collapsed = new Set(["root", "rd"]);
+  assert.deepEqual(visibleOrgNodes(nodes, collapsed).map((item) => item.org.id), ["root"]);
+  assert.deepEqual(
+    visibleOrgNodes(nodes, collapsed, new Set(["root", "rd"])).map((item) => item.org.id),
+    ["root", "rd", "algo"],
+  );
+});
+
 test("互环不会让祖先展开无限循环", () => {
   const looped = [node("a", "b", 0, true), node("b", "a", 1, true)];
   const next = withExpandedAncestors(looped, new Set(["a", "b"]), "a");

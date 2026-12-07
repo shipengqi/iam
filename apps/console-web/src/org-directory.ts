@@ -24,6 +24,8 @@ export interface OrgDirectory {
   ancestors(orgID: string): Org[];
   /** 深度优先先序；孤儿按根处理，环只访问每个节点一次。 */
   flatten(): OrgNode[];
+  /** 按名称或 code 搜索；命中节点连同祖先一并返回，保持先序。空查询等于 flatten。 */
+  search(query: string): OrgNode[];
 }
 
 export function createOrgDirectory(orgs: readonly Org[]): OrgDirectory {
@@ -78,6 +80,19 @@ export function createOrgDirectory(orgs: readonly Org[]): OrgDirectory {
       }
       for (const org of orgs) visit(org, 0, new Set());
       return nodes;
+    },
+    search: (query) => {
+      const all = directory.flatten();
+      const needle = query.trim().toLocaleLowerCase();
+      if (!needle) return all;
+      const keep = new Set<string>();
+      for (const node of all) {
+        const haystack = `${node.org.name} ${node.org.code}`.toLocaleLowerCase();
+        if (!haystack.includes(needle)) continue;
+        keep.add(node.org.id);
+        for (const ancestor of directory.ancestors(node.org.id)) keep.add(ancestor.id);
+      }
+      return all.filter((node) => keep.has(node.org.id));
     },
   };
   return directory;

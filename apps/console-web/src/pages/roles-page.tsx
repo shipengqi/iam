@@ -3,6 +3,7 @@ import { t } from "../i18n/index.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
 
@@ -185,11 +186,18 @@ export function RolesPage() {
               <option value="">{t("roles.selectUser")}</option>
               {data.users.map((user) => <option key={user.id} value={user.id}>{user.name} · {user.id}</option>)}
             </select></label>
-            <label className="full"><span>{t("nav.orgs")}</span><select value={member.orgId} onChange={(event) => setMember({ ...member, orgId: event.target.value })}>
-              <option value="">{t("roles.scopeTenant")}</option>
-              {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
-            </select></label>
-            <label className="full"><input type="checkbox" checked={member.inherit} onChange={(event) => setMember({ ...member, inherit: event.target.checked })} />{t("roles.inheritToChildren")}</label>
+            <label className="full"><span>{t("nav.orgs")}</span><OrgPicker
+              value={member.orgId}
+              onChange={(orgId) => setMember({ ...member, orgId, inherit: orgId ? member.inherit : false })}
+              nullLabel={t("roles.scopeTenant")}
+            /></label>
+            <div className="full policy-flags">
+              <label>
+                <input type="checkbox" checked={member.inherit} disabled={!member.orgId} onChange={(event) => setMember({ ...member, inherit: event.target.checked })} />
+                {t("roles.inheritToChildren")}
+              </label>
+              {!member.orgId ? <span className="small subtle hint-line">{t("roles.inheritNeedsOrg")}</span> : null}
+            </div>
           </form>
         </Modal>
       ) : null}

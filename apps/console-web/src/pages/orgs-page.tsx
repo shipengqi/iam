@@ -3,6 +3,7 @@ import { t } from "../i18n/index.ts";
 import { useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { MFA_FACTORS, type MfaFactor } from "../tenant-config.ts";
 import { useOrgMfaPolicy } from "../use-org-mfa-policy.ts";
@@ -60,6 +61,7 @@ export function OrgsPage() {
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
   const selected = directory.org(scope ?? "") || null;
+  const openCreate = () => { setParentId(scope ?? ""); setCreating(true); };
 
   return (
     <>
@@ -67,7 +69,7 @@ export function OrgsPage() {
         title={t("nav.orgs")}
         subtitle={t("orgs.desc")}
         origin={origins.orgs}
-        actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("orgs.create")}</button></>}
+        actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={openCreate}>{t("orgs.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split wide">
@@ -103,7 +105,7 @@ export function OrgsPage() {
             <EmptyState
               title={t("orgs.select")}
               description={t("orgs.emptyDesc")}
-              action={<button className="btn primary" onClick={() => setCreating(true)}>{t("orgs.create")}</button>}
+              action={<button className="btn primary" onClick={openCreate}>{t("orgs.create")}</button>}
             />
           )}
         </div>
@@ -132,10 +134,7 @@ export function OrgsPage() {
           }}>
             <label className="full"><span>{t("orgs.name")}</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("orgs.namePlaceholder")} autoFocus /></label>
             <label><span>{t("orgs.code")}</span><input value={code} onChange={(event) => setCode(event.target.value)} placeholder="algorithm" /></label>
-            <label><span>{t("orgs.parent")}</span><select value={parentId} onChange={(event) => setParentId(event.target.value)}>
-              <option value="">{t("orgs.noParent")}</option>
-              {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
-            </select></label>
+            <label><span>{t("orgs.parent")}</span><OrgPicker value={parentId} onChange={setParentId} nullLabel={t("orgs.noParent")} /></label>
           </form>
         </Modal>
       ) : null}

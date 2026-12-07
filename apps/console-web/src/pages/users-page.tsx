@@ -3,6 +3,7 @@ import { t } from "../i18n/index.ts";
 import { useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { statusLabel } from "../status.ts";
 import { formatInstant } from "../audit-time.ts";
@@ -155,10 +156,7 @@ export function UsersPage() {
             <label><span>{t("users.username")}</span><input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} /></label>
             <label><span>{t("users.email")}</span><input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
             <label><span>{t("users.initialPassword")}</span><input type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
-            <label className="full"><span>{t("nav.orgs")}</span><select value={form.orgId} onChange={(event) => setForm({ ...form, orgId: event.target.value })}>
-              <option value="">{t("common.unspecified")}</option>
-              {nodes.map(({ org, depth }) => <option key={org.id} value={org.id}>{"— ".repeat(depth)}{org.name}</option>)}
-            </select></label>
+            <label className="full"><span>{t("nav.orgs")}</span><OrgPicker value={form.orgId} onChange={(orgId) => setForm({ ...form, orgId })} nullLabel={t("users.noOrg")} /></label>
           </form>
         </Modal>
       ) : null}

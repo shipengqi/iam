@@ -65,3 +65,19 @@ test("多根按输入顺序先序展开", () => {
   assert.deepEqual(directory.children(null).map((node) => node.id), ["r1", "r2"]);
   assert.deepEqual(directory.flatten().map((node) => node.org.id), ["r1", "x", "r2", "y"]);
 });
+
+test("搜索保留命中节点的祖先链，并保持先序", () => {
+  const directory = createOrgDirectory([
+    org("r", null, "根组织"),
+    org("c", "r", "研发中心"),
+    org("g", "c", "算法组"),
+    org("ops", "r", "运维组"),
+  ]);
+  assert.deepEqual(
+    directory.search("算法").map((node) => node.org.id),
+    ["r", "c", "g"],
+  );
+  assert.deepEqual(directory.search("  ").map((node) => node.org.id), ["r", "c", "g", "ops"]);
+  assert.deepEqual(directory.search("不存在"), []);
+  assert.deepEqual(directory.search("G").map((node) => node.org.id), ["r", "c", "g"], "code 也参与匹配");
+});

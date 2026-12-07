@@ -17,8 +17,12 @@ export function parentIndex(nodes: readonly OrgNode[]): Map<string, string | nul
   return parents;
 }
 
-/** flatten 是先序：祖先一旦折叠，其整棵子树都不可见。 */
-export function visibleOrgNodes(nodes: readonly OrgNode[], collapsed: CollapsedSet): OrgNode[] {
+/** flatten 是先序：祖先一旦折叠，其整棵子树都不可见；forcedExpanded 用于搜索时保证命中项可见。 */
+export function visibleOrgNodes(
+  nodes: readonly OrgNode[],
+  collapsed: CollapsedSet,
+  forcedExpanded: CollapsedSet = new Set<string>(),
+): OrgNode[] {
   const parents = parentIndex(nodes);
   const hiddenUnder = new Set<string>();
   const visible: OrgNode[] = [];
@@ -29,7 +33,7 @@ export function visibleOrgNodes(nodes: readonly OrgNode[], collapsed: CollapsedS
       continue;
     }
     visible.push(node);
-    if (collapsed.has(node.org.id)) hiddenUnder.add(node.org.id);
+    if (!forcedExpanded.has(node.org.id) && collapsed.has(node.org.id)) hiddenUnder.add(node.org.id);
   }
   return visible;
 }
@@ -53,17 +57,30 @@ export function withExpandedAncestors(
   return next.size === collapsed.size ? collapsed : next;
 }
 
-export function useOrgTree(nodes: readonly OrgNode[], selected: string | null) {
-  const [collapsed, setCollapsed] = useState<CollapsedSet>(() => new Set<string>());
+export function useOrgTree(nodes: readonly OrgNode[], selected: string | null, options: {
+  /** 该深度及以下的节点初始折叠，即默认只展开到上一层。 */
+  defaultCollapsedDepth?: number;
+  /** 搜索命中的祖先链：始终展开，且不受用户折叠影响。 */
+  forcedExpanded?: CollapsedSet;
+} = {}) {
+  const { defaultCollapsedDepth, forcedExpanded } = options;
+  const [collapsed, setCollapsed] = useState<CollapsedSet>(() => {
+    if (defaultCollapsedDepth === undefined) return new Set<string>();
+    return new Set(nodes.filter((node) => node.depth >= defaultCollapsedDepth).map((node) => node.org.id));
+  });
 
   useEffect(() => {
     if (!selected) return;
     setCollapsed((previous) => withExpandedAncestors(nodes, previous, selected));
   }, [nodes, selected]);
 
-  const visible = useMemo(() => visibleOrgNodes(nodes, collapsed), [nodes, collapsed]);
+  const visible = useMemo(
+    () => visibleOrgNodes(nodes, collapsed, forcedExpanded),
+    [nodes, collapsed, forcedExpanded],
+  );
 
   const toggle = (orgID: string) => {
+    if (forcedExpanded?.has(orgID)) return;
     setCollapsed((previous) => {
       const next = new Set(previous);
       if (next.has(orgID)) next.delete(orgID);
@@ -72,5 +89,10 @@ export function useOrgTree(nodes: readonly OrgNode[], selected: string | null) {
     });
   };
 
-  return { visible, collapsed, isExpanded: (orgID: string) => !collapsed.has(orgID), toggle };
+  return {
+    visible,
+    collapsed,
+    isExpanded: (orgID: string) => forcedExpanded?.has(orgID) === true || !collapsed.has(orgID),
+    toggle,
+  };
 }
