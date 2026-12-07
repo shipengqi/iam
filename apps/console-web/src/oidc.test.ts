@@ -6,7 +6,7 @@ import { test } from "node:test";
 // @ts-ignore
 import { webcrypto } from "node:crypto";
 import {
-  login, completeLogin, accessToken, isAuthenticated, logout,
+  login, completeLogin, accessToken, isAuthenticated, logout, validateSession,
   isCallback, oidcConfig, storageKeys,
 } from "./oidc.ts";
 
@@ -70,7 +70,7 @@ const testConfig = {
 
 test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 console）", async () => {
   await withBrowser("", async (m) => {
-    await login(testConfig);
+    await login("user", testConfig);
     assert.equal(m.assignCalls.length, 1);
     const url = new URL(m.assignCalls[0]);
     assert.equal(url.origin + url.pathname, "https://pages.acme.com/login");
@@ -95,7 +95,7 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
 test("占位/非法 loginBase 时 login 返回 code 且不跳转", async () => {
   for (const loginBase of ["https://pages.example.com", "ftp://pages.acme.com", "", "not-a-url"]) {
     await withBrowser("", async (m) => {
-      const result = await login({ ...testConfig, loginBase });
+      const result = await login("user", { ...testConfig, loginBase });
       assert.equal(result.ok, false, loginBase);
       assert.equal(m.assignCalls.length, 0, loginBase);
     });
@@ -105,7 +105,7 @@ test("占位/非法 loginBase 时 login 返回 code 且不跳转", async () => {
 test("会话过期触发的登录带过期标记，并记住当前页", async () => {
   await withBrowser("", async (m) => {
     m.location.hash = "#users";
-    await login(testConfig, "session-expired");
+    await login("session-expired", testConfig);
     const q = new URL(m.assignCalls[0]).searchParams;
     assert.equal(q.get("session_expired"), "1");
     assert.equal(m.ss.get(storageKeys.returnTo), "users", "只存页面键，不存 URL");
@@ -200,18 +200,101 @@ test("console 与 SDK 直接模式键空间隔离；verifier 单次消费", asyn
   });
 });
 
-test("logout 清本地 token 并跳 end_session（带 id_token_hint）", async () => {
+test("validateSession 接受仍有效的本地凭据", async () => {
+  await withBrowser("", async (m) => {
+    m.ls.set(storageKeys.access, "at");
+    const prevFetch = globalThis.fetch;
+    let called = "";
+    (globalThis as any).fetch = async (url: string, init: any) => {
+      called = String(url);
+      assert.equal(init.headers.Authorization, "Bearer at");
+      assert.equal(init.headers["X-Tenant-ID"], "t1");
+      return { status: 200 };
+    };
+    try {
+      assert.equal(await validateSession(testConfig), true);
+      assert.equal(isAuthenticated(), true, "有效凭据不能被清掉");
+      assert.equal(called, "https://auth.example.com/oauth2/userinfo");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
+test("validateSession 只在明确拒绝时清会话，服务不可用时不冒充退出", async () => {
+  for (const status of [401, 403]) {
+    await withBrowser("", async (m) => {
+      m.ls.set(storageKeys.access, "at");
+      const prevFetch = globalThis.fetch;
+      (globalThis as any).fetch = async () => ({ status });
+      try {
+        assert.equal(await validateSession(testConfig), false);
+        assert.equal(isAuthenticated(), false);
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+  }
+  for (const outcome of [{ status: 503 }, new Error("network down")]) {
+    await withBrowser("", async (m) => {
+      m.ls.set(storageKeys.access, "at");
+      const prevFetch = globalThis.fetch;
+      (globalThis as any).fetch = async () => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      };
+      try {
+        assert.equal(await validateSession(testConfig), true);
+        assert.equal(isAuthenticated(), true, "无法判定时不能清掉用户会话");
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+  }
+});
+
+test("logout 清本地 token；end_session 拒绝旧 hint 也不停在错误页", async () => {
+  for (const status of [302, 401]) {
+    await withBrowser("", async (m) => {
+      m.ls.set(storageKeys.access, "at");
+      m.ls.set(storageKeys.idToken, "idt");
+      const prevFetch = globalThis.fetch;
+      let endpoint = "";
+      (globalThis as any).fetch = async (url: string, init: any) => {
+        endpoint = String(url);
+        assert.equal(init.credentials, "include");
+        assert.equal(init.redirect, "manual");
+        return { status };
+      };
+      try {
+        await logout(testConfig);
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+      assert.equal(isAuthenticated(), false);
+      const url = new URL(endpoint);
+      assert.equal(url.origin + url.pathname, "https://auth.example.com/oauth2/end_session");
+      assert.equal(url.searchParams.get("id_token_hint"), "idt");
+      assert.equal(url.searchParams.get("client_id"), "console");
+      assert.equal(url.searchParams.get("post_logout_redirect_uri"), "https://console.example.com/");
+      assert.deepEqual(m.assignCalls, ["https://console.example.com/"]);
+    });
+  }
+});
+
+test("logout 在认证服务不可用时仍完成本地退出", async () => {
   await withBrowser("", async (m) => {
     m.ls.set(storageKeys.access, "at");
     m.ls.set(storageKeys.idToken, "idt");
-    logout(testConfig);
+    const prevFetch = globalThis.fetch;
+    (globalThis as any).fetch = async () => { throw new Error("network down"); };
+    try {
+      await logout(testConfig);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
     assert.equal(isAuthenticated(), false);
-    assert.equal(m.assignCalls.length, 1);
-    const url = new URL(m.assignCalls[0]);
-    assert.equal(url.origin + url.pathname, "https://auth.example.com/oauth2/end_session");
-    assert.equal(url.searchParams.get("id_token_hint"), "idt");
-    assert.equal(url.searchParams.get("client_id"), "console");
-    assert.equal(url.searchParams.get("post_logout_redirect_uri"), "https://console.example.com/");
+    assert.deepEqual(m.assignCalls, ["https://console.example.com/"]);
   });
 });
 
@@ -231,7 +314,7 @@ test("跨模块契约：console login 的 PKCE 参数被 SDK 代理模式原样�
   const { IAMClient } = await import("@iam/sdk-js");
   let jumpSearch = "";
   await withBrowser("", async (m) => {
-    await login(testConfig);
+    await login("user", testConfig);
     jumpSearch = new URL(m.assignCalls[0]).search;
   });
   // pages-web 收到 console 的跳转 URL：SDK 从其 location.search 读 PKCE 参数。

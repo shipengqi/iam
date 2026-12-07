@@ -92,7 +92,7 @@ function tokenSession(): TokenSession {
       onExpired: () => {
         // 后台刷新失效：跳转失败时不制造 unhandled rejection，也不猜备用地址。
         // 主登录路径（enterConsole / 重新登录按钮）负责把 code 渲染成显式错误态。
-        void login(cfg, "session-expired").then((result) => {
+        void login("session-expired", cfg).then((result) => {
           if (!result.ok) console.error("login redirect refused", result.code);
         });
       },

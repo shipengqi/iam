@@ -464,6 +464,13 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
   await page.route("**/mock-login/**", (route) => route.fulfill({
     contentType: "text/html", body: "<h1>mock login</h1>",
   }));
+  // 会话入口校验与退出撤销走认证端点；夹具直接给成功响应，避免打到不存在的本地代理。
+  await page.route("**/oauth2/userinfo", (route) => route.fulfill({
+    json: { sub: "e2e-admin", tid: "t-bootstrap" },
+  }));
+  await page.route("**/oauth2/end_session", (route) => route.fulfill({
+    json: { message: "logged out" },
+  }));
 
   await page.route("**/api/v1/**", async (route: Route) => {
     const request = route.request();

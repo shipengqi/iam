@@ -132,9 +132,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, [notify]);
 
   const disconnect = useCallback(() => {
-    // OIDC 登出：清本地会话 + 跳 end_session 撤销服务端凭据与 SSO Cookie。
+    // OIDC 登出：清本地会话 + 请求服务端撤销凭据，随后回到 console 登录入口。
     consoleRead.disconnect();
-    oidcLogout();
+    void oidcLogout();
   }, [consoleRead]);
 
   const value = useMemo<ConsoleContextValue>(() => ({

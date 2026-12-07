@@ -107,8 +107,8 @@ function sdk(cfg: OIDCConfig): IAMClient {
  * 托管页从自己的部署配置解析认证地址。失败时返回 code，不跳转。
  */
 export async function login(
-  config: OIDCConfig = oidcConfig(),
   reason: LoginReason = "user",
+  config: OIDCConfig = oidcConfig(),
 ): Promise<PageLinkResult> {
   rememberReturnTo();
   const { state, nonce, challenge } = await pkce.begin();
@@ -202,17 +202,55 @@ export function isAuthenticated(): boolean {
   return accessToken().length > 0;
 }
 
-/** 退出：清本地 token，跳 OIDC end_session 端点撤销服务端凭据并清 SSO Cookie。 */
-export function logout(config: OIDCConfig = oidcConfig()): void {
+/**
+ * 校验本地 access token 是否仍被认证服务接受。
+ * 只有明确的 401/403 才判定会话失效并清本地；网络故障或 5xx 不冒充用户已退出。
+ */
+export async function validateSession(config: OIDCConfig = oidcConfig()): Promise<boolean> {
+  const token = accessToken();
+  if (!token) return false;
+  let response: Response;
+  try {
+    const base = config.authBase || window.location.origin;
+    response = await fetch(`${base}/oauth2/userinfo`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Tenant-ID": config.tenant,
+      },
+      credentials: "include",
+    });
+  } catch {
+    return true;
+  }
+  if (response.status === 401 || response.status === 403) {
+    clearLocalSession();
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 退出：先请认证服务撤销凭据并清 SSO Cookie，再回到 console 根路径。
+ * end_session 的 hint 可能已过期（例如密钥轮换前的旧会话）；无论服务端是否接受，
+ * 本地会话都必须清掉，用户必须落到登录页，而不是停在原始错误响应上。
+ */
+export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
   const idToken = localStorage.getItem(IDTOKEN_KEY) || "";
   clearLocalSession();
+  const target = config.redirectURI || `${window.location.origin}/`;
   const query = new URLSearchParams({
     id_token_hint: idToken,
     client_id: config.clientID,
-    post_logout_redirect_uri: config.redirectURI,
+    post_logout_redirect_uri: target,
   });
   const base = config.authBase || window.location.origin;
-  window.location.assign(`${base}/oauth2/end_session?${query.toString()}`);
+  try {
+    await fetch(`${base}/oauth2/end_session?${query.toString()}`, {
+      credentials: "include",
+      redirect: "manual",
+    });
+  } catch { /* 认证服务不可用时仍按本地退出处理，不让用户停在错误页 */ }
+  window.location.assign(target);
 }
 
 /** 仅清本地会话（测试/内部使用）。 */
