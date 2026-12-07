@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
 import { useABACPolicies } from "../use-abac-policies.ts";
+import { usePendingAction } from "../pending-action.ts";
 
 export function ABACPage() {
   const { policies, loading, error, reload, create, save, remove } = useABACPolicies();
@@ -11,36 +12,29 @@ export function ABACPage() {
   const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
   const [draft, setDraft] = useState<ABACDraft | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { pending: busy, run } = usePendingAction();
   const current = policies.find((policy) => policy.id === editing) ?? null;
 
   async function submit() {
-    if (!draft || busy) return;
+    if (!draft) return;
     const invalid = validateABACDraft(draft);
     if (invalid) { setDraftError(invalid); return; }
-    setBusy(true);
     setDraftError(null);
-    try {
+    await run(async () => {
       const input = abacInputOf(draft);
       const ok = editing && current ? await save(editing, input) : await create(input);
       if (ok) { setEditing(null); setDraft(null); }
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function toggle(policy: typeof policies[number]) {
-    if (busy) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       await save(policy.id, {
         name: policy.name, effect: policy.effect, resource: policy.resource,
         action: policy.action, conditions: policy.conditions, priority: policy.priority,
         enabled: !policy.enabled,
       });
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (

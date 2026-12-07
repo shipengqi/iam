@@ -15,7 +15,7 @@
 | 议题 | 定稿结论 |
 |---|---|
 | 定位 | 一家公司内部多个产品共用一套 IAM，避免重复实现；同时支持 SaaS 与私有化部署 |
-| 前端 | React + shadcn/ui + TypeScript 7 + Vite |
+| 前端 | React + TypeScript 7 + Vite；UI 组件自研，不引入 shadcn 等组件库 |
 | 通用页面 | 托管页面（Hosted UI），固定响应式布局，仅做**品牌白标**：产品名、组织名、主题色、背景、Logo、copyright |
 | 管理页面 | 独立应用，不可定制；本身作为 OIDC 客户端复用托管登录页（自举） |
 | 协议 | M1 只做 OIDC/OAuth2 + 账密；协议适配器接口预留 SAML/CAS/LDAP/社交 IdP |
@@ -150,7 +150,7 @@ internal/
 
 ### 4.2 渲染机制
 
-- `pages-web` 启动时/切换租户时拉取品牌配置 → 写入 CSS 变量（`--brand-primary` 等）→ shadcn 组件消费。
+- `pages-web` 启动时/切换租户时拉取品牌配置 → 写入 CSS 变量（`--brand-primary` 等）→ `@iam/ui` 视图在 `.iam-view` / `.iam-theme-root` 作用域内消费（不写 `:root`，与管理台 token 隔离）。
 - 布局固定但响应式：`grid` + 断点（`sm/md/lg`），移动端单列、桌面端左右分栏。
 - 页面类型：`login` `register` `forgot-password` `reset-password` `mfa` `consent` `logout` `error`。
 - `copyright` 固定渲染在页面底部，文案由租户配置，支持多语言；布局位置不可定制。
@@ -420,7 +420,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 |---|---|
 | `@iam/sdk-js` | OIDC PKCE、Token 存储/刷新、`prompt=none` 静默登录、租户发现 |
 | `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫；`AuthTransaction` 提交事务深模块（`submit(intent)` 三态，含 needs_mfa 分支，2026-11-29 落地，见 HANDOFF §4.22；needs_mfa 后端协议待定稿） |
-| `@iam/ui` | shadcn 品牌组件（租户自托管页面可选复用） |
+| `@iam/ui` | 自研品牌视图（`BrandingView` / `LoginFormView` / `Card`）与主题变量，托管页与管理台预览共用 |
 | `iam-sdk-go` | 集中鉴权 gRPC/HTTP 客户端、标准 net/http 资源端中间件、tenant/org context |
 | `iamctl` | 租户初始化、client 注册、品牌配置 pull/push、migrate、secret rotate |
 

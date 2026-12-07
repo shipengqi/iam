@@ -12,7 +12,8 @@ function generatedBlock(path: string): string {
   const start = text.indexOf(BEGIN);
   const stop = text.indexOf(END, start);
   assert.ok(start >= 0 && stop > start, `${path} missing generated reader block`);
-  return text.slice(start + BEGIN.length, stop).trim();
+  // 生成块内容按 Unix 换行比对：Windows 检出会转成 CRLF，不应改变语义。
+  return text.slice(start + BEGIN.length, stop).trim().replace(/\r\n/g, "\n");
 }
 
 test("TestConsoleRuntimeConfigSharesParserWithPages", () => {

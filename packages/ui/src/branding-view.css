@@ -1,7 +1,8 @@
 /* 品牌登录视图的唯一样式实现：托管登录页与管理台预览共用。
-   所有 token 限定在 .iam-view 作用域内——console-web 有自己的 --iam-canvas/--iam-ink，
-   若挂在 :root 会把管理台整体换色。尺寸响应改用 container query：预览容器只有 ~320px，
-   @media 看的是视口宽度，永远触发不了移动版单列布局。 */
+   所有 token 限定在 .iam-view / .iam-theme-root 作用域内——console-web 的
+   --iam-canvas/--iam-ink 定义在 body 作用域，若挂到 :root 会把管理台整体换色。
+   尺寸响应改用 container query：预览容器只有 ~320px，@media 看的是视口宽度，
+   永远触发不了移动版单列布局。 */
 
 /* .iam-theme-root 给托管页面挂在 <html> 上（变量继承 + 既有 data-iam-theme 断言保持）；
    .iam-view 给视图自身和管理台预览用。两者都定义变量，谁都不写 :root。 */
