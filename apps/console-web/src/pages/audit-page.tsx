@@ -1,9 +1,10 @@
 import { t } from "../i18n/index.ts";
 // 审计日志：事件列表只读真实 AuditEvent；analytics 摘要单独呈现，绝不合成事件。
 import { useEffect, useMemo, useState } from "react";
-import { EmptyState, ErrorState, LoadingRows, PageHead, Panel, RefreshHint, Status } from "../components";
+import { EmptyState, ErrorState, LoadingRows, PageHead, Panel, PendingButton, RefreshHint, Status } from "../components";
 import { api } from "../api.ts";
 import { describeConsoleError, toConsoleError, type ConsoleError } from "../console-error.ts";
+import { saveFile } from "../download.ts";
 import { useCollections, useConsole } from "../store";
 import type { AuditEvent } from "../data.ts";
 import {
@@ -30,6 +31,8 @@ export function AuditPage() {
   const [eventType, setEventType] = useState<AuditEventType | "all">("all");
   const [range, setRange] = useState<AuditRange>("all");
   const [applied, setApplied] = useState<AuditFilter>({ actor: "", eventType: "all", range: "all" });
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<ConsoleError | null>(null);
 
   // actor 模糊匹配与 UTC 时间范围下推到服务端；事件类别依赖 auditTypeFromAction 的
   // 分类规则，后端没有等价谓词，仍在已加载行上做客户端筛选。
@@ -77,9 +80,26 @@ export function AuditPage() {
     }
   }
 
+  // 导出走服务端全量（不止已加载的 50 行），过滤条件与列表同一份 applied：
+  // actor 模糊匹配 + UTC 时间范围；事件类别只在已加载行上筛选，不参与导出。
+  async function exportCsv() {
+    if (exporting) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const file = await api.exportAuditLogs(query);
+      saveFile(file.filename, file.blob);
+    } catch (reason: unknown) {
+      setExportError(toConsoleError(reason, "AUDIT_EXPORT.FAILED"));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <>
-      <PageHead title={t("nav.audit")} subtitle={t("audit.desc")} origin={origins.audit} actions={<><RefreshHint visible={summaryLoading} /><button className="btn" disabled title={t("common.unavailable")}>{t("audit.exportUnavailable")}</button></>} />
+      <PageHead title={t("nav.audit")} subtitle={t("audit.desc")} origin={origins.audit} actions={<><RefreshHint visible={summaryLoading} /><PendingButton className="btn" onClick={() => void exportCsv()} pending={exporting} busyLabel={t("audit.exporting")}>{t("audit.export")}</PendingButton></>} />
+      {exportError ? <p className="policy-error" role="alert">{describeConsoleError(exportError)}</p> : null}
       <Panel title={t("audit.summary")}>
         <div className="metrics">
           <div className="metric"><span>{t("audit.summaryTotal")}</span><b className="mono">{summary ? summary.auditTotal : "—"}</b></div>

@@ -1,5 +1,6 @@
 // 页面语义：作用域只含直接归属、切页清空 scope、localOnly 入口禁用。
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { gotoConsole, mockConsole } from "./fixtures";
 
 test("组织作用域只显示直接归属成员，切换页面后清空作用域", async ({ page }) => {
@@ -103,9 +104,6 @@ test("localOnly 功能入口保持禁用，Webhook 管理已启用", async ({ pa
 
   await page.locator(".console-nav a", { hasText: "集成" }).click();
   await expect(page.getByRole("button", { name: "添加 Webhook" })).toBeEnabled();
-
-  await page.locator(".console-nav a", { hasText: "审计" }).click();
-  await expect(page.getByRole("button", { name: "导出（暂不可用）" })).toBeDisabled();
 });
 
 test("审计行保留原始 action，账号事件可筛选", async ({ page }) => {
@@ -121,6 +119,46 @@ test("审计行保留原始 action，账号事件可筛选", async ({ page }) =>
   await page.getByRole("button", { name: "筛选" }).click();
   await expect(verifyRow).toBeVisible();
   await expect(page.locator(".row.c5d", { hasText: "登录" })).toHaveCount(0);
+});
+
+test("审计导出按当前操作者/时间过滤请求服务端 CSV 并触发下载", async ({ page }) => {
+  await mockConsole(page);
+  const seen: { url: URL; tenant: string }[] = [];
+  const csv = "id,sequence,event_id\n1,1,e-1\n";
+  await page.route(
+    (url) => url.pathname === "/api/v1/audit-logs/export",
+    async (route) => {
+      seen.push({
+        url: new URL(route.request().url()),
+        tenant: route.request().headers()["x-tenant-id"] ?? "",
+      });
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="audit-logs.csv"',
+        },
+        body: csv,
+      });
+    },
+  );
+  await gotoConsole(page, "#audit");
+
+  await page.getByLabel("操作者").fill("u-bootstrap-admin");
+  await page.getByRole("button", { name: "筛选" }).click();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "导出 CSV" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("audit-logs.csv");
+  expect(await readFile((await download.path())!, "utf8")).toBe(csv);
+
+  // 导出必须与列表同一套服务端过滤和租户头，而不是只导出已加载的一页。
+  expect(seen).toHaveLength(1);
+  expect(seen[0].url.searchParams.get("actor_like")).toBe("u-bootstrap-admin");
+  expect(seen[0].tenant).toBe("t-bootstrap");
+  await expect(page.getByRole("button", { name: "导出 CSV" })).toBeEnabled();
 });
 
 test("主题切换是管理员左侧的图标按钮，并按三态循环", async ({ page }) => {

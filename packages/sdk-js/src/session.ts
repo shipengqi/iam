@@ -8,7 +8,7 @@
 //     否则轮换 token 互相踩踏（replay 检测会把用户踢下线）；
 //  3. 凭证失效（401）与服务暂不可用（503）语义必须分开。
 
-import { IAMError, readIAMError, requestEnvelope, type EnvelopeRequestInput } from "./envelope.ts";
+import { IAMError, readIAMError, requestEnvelope, requestRawResponse, type EnvelopeRequestInput } from "./envelope.ts";
 import { isAuthenticationFailure, isCredentialFailure } from "./error-code.ts";
 import type { TokenSet } from "./oauth.ts";
 import type { IAMClient } from "./client.ts";
@@ -153,6 +153,29 @@ export class TokenSession {
       // 不再要求 code 恰好等于 UNAUTHORIZED——服务端 401 带变体也能刷新重试。
       if (!isAuthenticationFailure(readIAMError(err, "AUTH_FAILED", ""))) throw err;
       // 强制刷新后重试一次；若刷新失败（凭证失效），refresh() 已清会话并触发 onExpired。
+      const refreshed = await this.refresh();
+      return doRequest(refreshed.accessToken);
+    }
+  }
+
+  /**
+   * 带 Bearer 的原始响应请求（CSV / 附件导出）：成功体不是 Envelope，因此不解析。
+   * token 获取、401 刷新重试与 request 完全同一套逻辑，避免导出路径绕过轮换单飞。
+   */
+  async requestRaw(url: string, init: RequestInit | undefined, headers: HeadersInit | undefined,
+                   credentials?: RequestCredentials): Promise<Response> {
+    const token = await this.accessToken();
+    if (!token) throw new IAMError("not authenticated", "UNAUTHORIZED");
+    const doRequest = (access: string) => {
+      const h = new Headers(headers);
+      h.set("Authorization", `Bearer ${access}`);
+      const input: EnvelopeRequestInput = { url, headers: h, init, credentials };
+      return requestRawResponse(input);
+    };
+    try {
+      return await doRequest(token);
+    } catch (err) {
+      if (!isAuthenticationFailure(readIAMError(err, "AUTH_FAILED", ""))) throw err;
       const refreshed = await this.refresh();
       return doRequest(refreshed.accessToken);
     }

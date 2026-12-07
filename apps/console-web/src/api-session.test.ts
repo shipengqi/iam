@@ -211,3 +211,74 @@ test("连接配置只取运行时配置，忽略浏览器中的旧覆盖", async
     }
   });
 });
+
+test("exportAuditLogs: 导出走原始响应通道，401 后刷新重试并保留服务端过滤与文件名", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({
+      accessToken: "at_old", refreshToken: "rt_old",
+      expiresAt: Date.now() + 600_000, // 未临期：强制走 401 刷新而非预刷新
+    });
+    const csv = "id,sequence,event_id\n1,1,e-1\n";
+    const calls: string[] = [];
+    let tenantHeader = "";
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string, init: RequestInit) => {
+      calls.push(String(url));
+      if (String(url).includes("/oauth2/token")) {
+        return { ok: true, status: 200, json: async () => ({
+          access_token: "at_new", refresh_token: "rt_new", expires_in: 900,
+        }) };
+      }
+      const headers = new Headers(init.headers);
+      tenantHeader = headers.get("X-Tenant-ID") ?? "";
+      if (headers.get("Authorization") === "Bearer at_old") {
+        return { ok: false, status: 401, json: async () => ({
+          success: false, error: { code: "UNAUTHORIZED", message: "expired" },
+        }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "Content-Disposition": 'attachment; filename="audit-logs.csv"' }),
+        blob: async () => new Blob([csv]),
+      };
+    };
+    try {
+      const file = await api.exportAuditLogs({ actorLike: "alice", from: "2026-12-06T00:00:00.000Z" });
+      assert.equal(file.filename, "audit-logs.csv");
+      assert.equal(await file.blob.text(), csv);
+
+      const exportCalls = calls.filter((u) => u.includes("/api/v1/audit-logs/export"));
+      assert.equal(exportCalls.length, 2, "original + one retry after refresh");
+      const query = new URL(exportCalls[1], "https://console.example.com").searchParams;
+      assert.equal(query.get("actor_like"), "alice");
+      assert.equal(query.get("from"), "2026-12-06T00:00:00.000Z");
+      assert.equal(tenantHeader, readConnection().tenant, "导出与列表同一租户头");
+      assert.equal(localStorage.getItem(storageKeys.access), "at_new", "rotated token persisted");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("exportAuditLogs: 服务端拒绝时抛 Envelope 错误而不是产出空文件", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async () => ({
+      ok: false, status: 422,
+      json: async () => ({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "audit export exceeds 10000 rows, narrow the filter" },
+      }),
+    });
+    try {
+      await assert.rejects(
+        () => api.exportAuditLogs(),
+        (err: any) => err.code === "VALIDATION_ERROR" && /exceeds 10000 rows/.test(err.message),
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

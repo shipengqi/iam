@@ -10,7 +10,7 @@ export type {
 
 export { IAMClient } from "./client.ts";
 
-export { IAMError, readIAMError, requestEnvelope } from "./envelope.ts";
+export { IAMError, readIAMError, requestEnvelope, requestRawResponse } from "./envelope.ts";
 export type { IAMErrorView } from "./envelope.ts";
 
 // 错误码词汇表：code 语义的唯一 owner。四个生产者与三个消费者共用同一份判定。

@@ -6,6 +6,7 @@ import { t } from "./i18n/index.ts";
 import { IAMClient, TokenSession } from "@iam/sdk-js";
 import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
+import { attachmentFilename } from "./download.ts";
 import type { AuditResult } from "./status.ts";
 
 // 审计行的 outcome 存在 metadata JSON 里；失败/未知一律按 failure 展示，
@@ -105,6 +106,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("X-Tenant-ID", conn.tenant);
   return tokenSession().request<T>(`${conn.base}${path}`, init, headers);
+}
+
+// 原始响应请求：CSV / 附件等非 Envelope 成功体（审计导出）。认证头与 401 刷新
+// 仍走同一个 TokenSession，只是不解包 data。
+async function requestRaw(path: string, init?: RequestInit): Promise<Response> {
+  const conn = readConnection();
+  const headers = new Headers(init?.headers);
+  headers.set("X-Tenant-ID", conn.tenant);
+  return tokenSession().requestRaw(`${conn.base}${path}`, init, headers);
 }
 
 function text(value: unknown, fallback = ""): string {
@@ -264,6 +274,12 @@ export interface AuditEventsPage {
   nextCursor: number | null;
 }
 
+/** 审计导出产物：文件名取自 Content-Disposition，内容保持服务端字节不变。 */
+export interface AuditExportFile {
+  filename: string;
+  blob: Blob;
+}
+
 export const api = {
   unlockUser(id: string): Promise<unknown> { return request(path("unlockUser", { id }), { method: "POST" }); },
   resendUserEmailVerification(id: string): Promise<unknown> { return request(path("resendUserEmailVerification", { id }), { method: "POST" }); },
@@ -406,6 +422,21 @@ export const api = {
     }));
     const cursor = Number(data.next_cursor);
     return { items, nextCursor: Number.isFinite(cursor) && cursor > 0 ? cursor : null };
+  },
+
+  // 审计导出：GET /api/v1/audit-logs/export 返回 CSV 附件。
+  // 与列表共用同一组服务端过滤（actor 模糊 + 时间范围），保证「筛选条件 = 导出范围」；
+  // 事件类别是前端分类规则，服务端没有等价谓词，因此不参与导出过滤。
+  async exportAuditLogs(query: AuditEventsQuery = {}): Promise<AuditExportFile> {
+    const response = await requestRaw(path("exportAuditLogs", {}, {
+      actor_like: query.actorLike || undefined,
+      from: query.from || undefined,
+      to: query.to || undefined,
+    }));
+    return {
+      filename: attachmentFilename(response.headers.get("content-disposition")) ?? "audit-logs.csv",
+      blob: await response.blob(),
+    };
   },
 
   async loadOverview(): Promise<OverviewMetrics> {
