@@ -54,7 +54,8 @@ export function BrandingPage() {
                 <span className="login-mark" style={{ marginBottom: 0, background: draft.primaryColor }} />
               </div>
               <label><span>{t("branding.logoUrl")}</span><input value={draft.logoUrl ?? ""} placeholder="/logo.svg" onChange={(event) => update({ logoUrl: event.target.value })} /></label>
-              <label><span>{t("branding.faviconUrl")}</span><input value={draft.faviconUrl ?? ""} placeholder="https://…/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
+              <label><span>{t("branding.faviconUrl")}</span><input value={draft.faviconUrl ?? ""} placeholder="/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
+              <p className="small full">{t("branding.assetUrlHint")}</p>
               <label className="full"><span>{t("branding.locales")}</span><input value={locales} placeholder="zh-CN, en-US" onChange={(event) => update({ locale: brandEditor.parseLocales(event.target.value) })} /></label>
               <div className="full policy-flags">
                 <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>{t("branding.showRegister")}</span></label>
