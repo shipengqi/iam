@@ -1,6 +1,11 @@
 package federation
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -52,7 +57,7 @@ func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider)
 	return NewService(
 		&fakeProviderStore{providers: providers}, NewMemoryStateStore(),
 		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}},
-		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider, completiontest.ForUser(&domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
 	)
 }
 
@@ -202,5 +207,29 @@ func TestUnsupportedAndMissingProviders(t *testing.T) {
 	})
 	if _, err := svc.Begin(context.Background(), "t_test", "unknown", "/"); err == nil || !strings.Contains(fmt.Sprint(err), "unsupported") {
 		t.Fatalf("expected unsupported error, got %v", err)
+	}
+}
+
+func TestLDAPDirectAuthenticationUsesCurrentCompletionPolicy(t *testing.T) {
+	for _, required := range []bool{false, true} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Auth.RequireMFA = required
+		admission := tenantadmission.NewStubAdmission()
+		admission.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+		issuer, err := sessionissue.New(admission, sso.NewMemoryStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := &domain.User{ID: "u_test", TenantID: "t_test", Status: domain.AccountActive, CredentialVersion: 1}
+		svc := NewService(&fakeProviderStore{providers: map[string]*domain.IdentityProvider{"ldap": {Key: "ldap", Type: "ldap", Status: "active", Config: "{}"}}}, NewMemoryStateStore(), &fakeResolver{user: user}, issuer, "http://localhost:18080", nil, completiontest.ForUser(user, admission))
+		svc.adapters["ldap"] = &recordingAdapter{}
+		_, issued, err := svc.PasswordLogin(context.Background(), "t_test", "ldap", httptest.NewRequest(http.MethodPost, "/login", nil), false)
+		if required {
+			if api, ok := err.(*response.APIError); !ok || api.HTTPStatus != 401 || issued.Session != nil {
+				t.Fatalf("LDAP bypassed policy: %+v %v", issued, err)
+			}
+		} else if err != nil || issued.Session == nil || !issued.Session.AuthContext().Has(authn.MethodFederated) {
+			t.Fatalf("LDAP lost actual evidence: %+v %v", issued, err)
+		}
 	}
 }

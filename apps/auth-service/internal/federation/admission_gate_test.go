@@ -1,6 +1,8 @@
 package federation
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+
 	"context"
 	"errors"
 	"net/http/httptest"
@@ -31,8 +33,8 @@ func newGatedService(t *testing.T, cfg domain.TenantConfig, providers map[string
 	states := NewMemoryStateStore()
 	svc := NewService(
 		&fakeProviderStore{providers: providers}, states,
-		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active"}},
-		issuer, "http://localhost:18080", samlProvider,
+		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}},
+		issuer, "http://localhost:18080", samlProvider, completiontest.ForUser(&domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, adm),
 	)
 	return svc, adm, states
 }

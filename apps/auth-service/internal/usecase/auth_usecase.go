@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
-	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
@@ -56,12 +56,12 @@ func mustDummyHash() string {
 
 // AuthUsecase 编排登录与注册。
 type AuthUsecase struct {
+	completion  *authcompletion.Module
 	reader      UserReader
 	writer      UserWriter
 	captchas    *captcha.Gate
 	lockout     *lockout.Service
 	admission   tenantadmission.TenantAdmission
-	challenges  mfachallenge.Store
 	factors     authn.FactorReader
 	orgPolicies orgmfapolicy.Reader
 	leakChecker domain.PasswordLeakChecker
@@ -100,13 +100,18 @@ func New(deps Deps) *AuthUsecase {
 	if termsService == nil {
 		termsService = terms.New(terms.NewMemoryStore())
 	}
-	return &AuthUsecase{
+	u := &AuthUsecase{
 		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
 		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
-		challenges: deps.Challenges, factors: deps.Factors,
+		factors:     deps.Factors,
 		orgPolicies: deps.OrgPolicies, leakChecker: leakChecker, terms: termsService,
 	}
+	u.completion = authcompletion.New(u, deps.Challenges)
+	return u
 }
+
+// Completion is the shared authenticated-evidence completion module.
+func (u *AuthUsecase) Completion() *authcompletion.Module { return u.completion }
 
 // admitFor 是本 module 唯一的租户准入 seam。返回的 *Admission 同时承载
 // 配置与「已准入」事实：验证码校验必须拿到它（而不是裸 mode），
@@ -226,24 +231,17 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 密码虽正确仍不得签发任何凭据。判据与账号恢复共用 users.email_verified_at。
 	needsVerify := cfg.Auth.RequireVerifiedEmail && user.Email != "" && user.EmailVerifiedAt == nil
 
-	decision, err := u.decide(ctx, subject, user.MFARequired, cfg)
+	result, err := u.completion.Finish(ctx, subject, in.Authorization)
 	if err != nil {
 		return nil, err
 	}
-	if decision.Complete() {
-		// 清零失败是认证完成的一部分：存储不可用就不交付成功事实。
-		if err := u.lockout.Clear(ctx, lockKey); err != nil {
-			return nil, err
-		}
-		return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
-			NeedsEmailVerification: needsVerify, Context: subject}, nil
+	// Completion reloaded the authoritative account without upgrading evidence.
+	user, subject = result.User, result.Context
+	if err := u.lockout.Clear(ctx, lockKey); err != nil {
+		return nil, err
 	}
-
-	// 未完成：只把判定交给 pending module，绝不签发任何 Token/会话。
-	// 目的、原因码、文案、因子与 envelope 全部由该 module 按 state 统一映射。
-	return nil, pending.Begin(
-		domain.WithCredentialVersion(ctx, user.CredentialVersion),
-		u.challenges, subject, in.Authorization, decision)
+	return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
+		NeedsEmailVerification: needsVerify, Context: subject}, nil
 }
 
 // Decide 按当前租户策略与用户因子判定一次认证是否完成。
@@ -403,13 +401,13 @@ func needsRehash(hash string) bool {
 }
 
 type RegisterInput struct {
-	Phone            string
-	Email            string
-	Password         string
-	DisplayName      string
-	TermsVersionIDs  []string
-	TermsIP          string
-	TermsUserAgent   string
+	Phone           string
+	Email           string
+	Password        string
+	DisplayName     string
+	TermsVersionIDs []string
+	TermsIP         string
+	TermsUserAgent  string
 }
 
 // Register 注册新用户。验证码由 Handler 层先校验（发码/验码走 captcha.Store）。

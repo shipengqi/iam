@@ -1,6 +1,9 @@
 package handler_test
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +45,7 @@ func (f *fakeFederationProviders) List(ctx context.Context, tenantID string) ([]
 type fakeFederationResolver struct{}
 
 func (fakeFederationResolver) Resolve(ctx context.Context, tenantID, providerKey string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) (*domain.User, error) {
-	return &domain.User{ID: "u_federated", Status: "active"}, nil
+	return &domain.User{ID: "u_federated", Status: "active", CredentialVersion: 1}, nil
 }
 
 func newFederationTestRouter(t *testing.T) http.Handler {
@@ -57,7 +60,7 @@ func newFederationTestRouter(t *testing.T) http.Handler {
 				Config: `{"cas":{"base_url":"https://cas.example.com"},"jit_provisioning":true}`},
 		}},
 		federation.NewMemoryStateStore(), fakeFederationResolver{}, sessionissue.NewStub(sso.NewMemoryStore()),
-		"http://localhost:18080", samlProvider,
+		"http://localhost:18080", samlProvider, completiontest.ForUser(&domain.User{ID: "u_federated", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
 	)
 	router := handler.NewFederationRouter(handler.FederationRouterDeps{Surface: httpsurface.New(httpsurface.Deps{}), Service: service, Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(), nil)})
 	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
@@ -151,7 +154,7 @@ func newFederationRouterWithProviders(t *testing.T, providers federation.Provide
 	}
 	service := federation.NewService(
 		providers, federation.NewMemoryStateStore(), fakeFederationResolver{},
-		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider,
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider, completiontest.ForUser(&domain.User{ID: "u_federated", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
 	)
 	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}),

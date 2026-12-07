@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"encoding/json"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
@@ -35,7 +36,8 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	defer rdb.Close()
 	sessions := sso.NewVersionedStore(sso.NewRedisStore(rdb), credentialstate.New(database))
-	session, err := sessions.Create(domain.WithCredentialVersion(ctx, 1), tid, uid, time.Hour)
+	session, err := sessions.Create(authn.WithContext(domain.WithCredentialVersion(ctx, 1),
+		authn.NewContext(tid, uid, 1, time.Now().UTC(), authn.MethodPassword)), tid, uid, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		MFA: mfa.NewManager("IAM", store),
+		MFA:        mfa.NewManager("IAM", store),
 		MFASubject: handler.NewMFASubject(sessions),
 		Challenges: mfachallenge.NewMemoryStore(),
 		SessionIss: issuer,
@@ -74,7 +76,7 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	payload, _ := json.Marshal(map[string]string{"code": code})
 	result = doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/confirm", string(payload), tid, session.ID)
 	if result.Code != http.StatusOK {
-		t.Fatalf("confirm status=%d", result.Code)
+		t.Fatalf("confirm status=%d body=%s", result.Code, result.Body.String())
 	}
 	if _, err := sessions.Get(ctx, tid, session.ID); err == nil {
 		t.Fatal("old session survived credential generation change")

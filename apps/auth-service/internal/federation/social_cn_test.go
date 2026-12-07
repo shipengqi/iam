@@ -1,6 +1,9 @@
 package federation
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -34,7 +37,7 @@ func newSocialTestService(t *testing.T, providers map[string]*domain.IdentityPro
 	t.Helper()
 	return NewService(
 		&fakeProviderStore{providers: providers}, NewMemoryStateStore(), resolver,
-		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", nil,
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", nil, completiontest.ForUser(&domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
 	)
 }
 

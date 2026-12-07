@@ -3,13 +3,13 @@ package handler
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -174,10 +174,8 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		r.failComplete(w, err)
 		return
 	}
-	if !decision.Complete() {
-		// 策略要求因子但用户没有可用因子，或本次用了恢复码：
-		// 只进入受限绑定/恢复，绝不签发完整凭据。
-		response.Fail(w, pending.Begin(ctx, r.challenges, subject, challenge.Binding, decision))
+	if decision.State == authn.StateNeedsEnrollment {
+		r.failComplete(w, complete.RequireEnrollment(ctx, subject, challenge.Binding))
 		return
 	}
 	r.failComplete(w, complete.Complete(ctx, w, req, ticket, challenge, mfaToken, subject))

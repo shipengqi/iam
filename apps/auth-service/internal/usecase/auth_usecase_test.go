@@ -90,7 +90,7 @@ func makeUser(phone, email, password, status string) *domain.User {
 	hash, _ := passwordhash.Default().Hash(password)
 	return &domain.User{
 		ID: "u1", TenantID: "t_1", Phone: phone, Email: email,
-		Username: phone, PasswordHash: hash, Status: status,
+		Username: phone, PasswordHash: hash, Status: status, CredentialVersion: 1,
 	}
 }
 
@@ -280,7 +280,7 @@ func TestTermsAcceptanceBlocksLoginUntilAccepted(t *testing.T) {
 	termsService := terms.New(termStore)
 	uc := usecase.New(usecase.Deps{
 		Reader: store, Writer: store, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
-		Lockout: lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		Lockout:   lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
 		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
 		Terms: termsService,
@@ -308,7 +308,7 @@ func TestRegisterRequiresAllActiveTermsVersions(t *testing.T) {
 	})
 	uc := usecase.New(usecase.Deps{
 		Reader: store, Writer: store, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
-		Lockout: lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		Lockout:   lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
 		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
 		Terms: terms.New(termStore),

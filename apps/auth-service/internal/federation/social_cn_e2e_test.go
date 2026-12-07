@@ -1,6 +1,10 @@
 package federation
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+
 	"context"
 	"encoding/json"
 	"net/http"
@@ -141,7 +145,7 @@ func TestE2ESocialCNProvidersWithRealInfrastructure(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := NewService(NewGormProviderStore(store), NewRedisStateStore(rdb),
-				NewGormUserResolver(store), sessionissue.NewStub(sessions), "http://localhost:18080", nil)
+				NewGormUserResolver(store), sessionissue.NewStub(sessions), "http://localhost:18080", nil, completiontest.New(usecase.NewGormUserStore(store).GetByID, tenantadmission.NewStubAdmission()))
 
 			result, err := svc.Begin(ctx, "t_test", tc.key, "/dashboard")
 			if err != nil {

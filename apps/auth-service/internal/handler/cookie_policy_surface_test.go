@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -25,7 +27,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -229,13 +230,15 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 		va.registrationResponse(creation.Challenge.String())); err != nil {
 		t.Fatal(err)
 	}
+	waAuthUsers := newMemStore()
+	waAuthUsers.add(&domain.User{ID: "u1", TenantID: "t1", Username: "alice", Status: "active", CredentialVersion: 1})
 	waRouter := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: surface, Manager: manager, Sessions: sessions, SessionIss: issuer,
 		Keys: oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
-		Auth: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+		Completion: testsupport.AuthUsecase(waAuthUsers, waAuthUsers, captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
-			tenantadmission.NewStubAdmission()),
-		Challenges: mfachallenge.NewMemoryStore(), Issuer: "https://auth.example.com",
+			tenantadmission.NewStubAdmission()).Completion(),
+		Issuer: "https://auth.example.com",
 	})
 	waRouter.Mount(surface)
 
@@ -243,7 +246,7 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 	fedSvc := federation.NewService(
 		&fakeFederationProviders{providers: map[string]*domain.IdentityProvider{}},
 		federation.NewMemoryStateStore(), fakeFederationResolver{},
-		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost", nil,
+		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost", nil, completiontest.ForUser(&domain.User{ID: "u_federated", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
 	)
 	fedRouter := handler.NewFederationRouter(handler.FederationRouterDeps{
 		Surface: surface, Service: fedSvc,

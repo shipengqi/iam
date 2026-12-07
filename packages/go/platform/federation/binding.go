@@ -20,7 +20,6 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"gorm.io/gorm"
 )
 
@@ -356,10 +355,9 @@ func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.Federate
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
-	hash, err := passwordhash.Default().Hash(string(secret))
-	if err != nil {
-		return nil, err
-	}
+	// A generated secret that the user never receives is not a local login factor.
+	// JIT provisions only the external binding; local credentials need enrollment
+	// or an explicitly authorized account recovery operation.
 	username := ""
 	if ident != nil {
 		username = strings.ToLower(ident.Email)
@@ -383,7 +381,7 @@ func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.Federate
 	now := time.Now().UTC()
 	user := &domain.User{
 		ID:       "u_" + base64.RawURLEncoding.EncodeToString(secret[:12]),
-		TenantID: tenantID, Username: username, PasswordHash: string(hash),
+		TenantID: tenantID, Username: username,
 		Status: domain.AccountActive, CreatedAt: now, UpdatedAt: now,
 	}
 	if ident != nil {

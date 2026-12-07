@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -19,6 +20,7 @@ import (
 const DefaultStateTTL = 5 * time.Minute
 
 type Service struct {
+	completion *authcompletion.Module
 	providers  ProviderStore
 	states     StateStore
 	resolver   UserResolver
@@ -28,8 +30,8 @@ type Service struct {
 	adapters   map[string]Provider
 }
 
-func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider) *Service {
-	if sessionIss == nil {
+func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider, completion *authcompletion.Module) *Service {
+	if sessionIss == nil || completion == nil {
 		// 装配错误必须在启动期炸掉：旧实现只在请求期返回一条裸 error，被路由折成 500。
 		panic("federation: session issuer is required")
 	}
@@ -47,8 +49,8 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	}
 	service := &Service{
 		providers: providers, states: states, resolver: resolver,
-		sessionIss: sessionIss,
-		issuer:     strings.TrimSuffix(issuer, "/"), adapters: adapters,
+		sessionIss: sessionIss, completion: completion,
+		issuer: strings.TrimSuffix(issuer, "/"), adapters: adapters,
 	}
 	if sourceAware, ok := resolver.(SourceResolver); ok {
 		service.sources = sourceAware
@@ -132,7 +134,12 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), secure)
+	completed, err := s.completion.Finish(domain.WithTenant(ctx, tenantID), federatedContext(tenantID, user), nil)
+	if err != nil {
+		return nil, sessionissue.Issued{}, "", withContinuation(err, stateData.ReturnURL)
+	}
+	user = completed.User
+	issued, err := s.sessionIss.Issue(ctx, ticket, completed.Context, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -154,7 +161,12 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, federatedContext(tenantID, user), secure)
+	completed, err := s.completion.Finish(domain.WithTenant(ctx, tenantID), federatedContext(tenantID, user), nil)
+	if err != nil {
+		return nil, sessionissue.Issued{}, err
+	}
+	user = completed.User
+	issued, err := s.sessionIss.Issue(ctx, ticket, completed.Context, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
@@ -275,4 +287,25 @@ func (s *Service) Metadata(ctx context.Context, tenantID, key string) ([]byte, e
 		return nil, err
 	}
 	return sp.MetadataXML(provider, cfg)
+}
+
+// Only a validated state supplies continuation; it is data on a denied response,
+// never a cookie or an automatic redirect before authentication is complete.
+func withContinuation(err error, returnURL string) error {
+	var api *response.APIError
+	if !errors.As(err, &api) {
+		return err
+	}
+	details, ok := api.Details.(map[string]any)
+	if !ok || details["reauthentication_required"] != true {
+		return err
+	}
+	next := *api
+	copied := make(map[string]any, len(details)+1)
+	for key, value := range details {
+		copied[key] = value
+	}
+	copied["return_to"] = returnURL
+	next.Details = copied
+	return &next
 }

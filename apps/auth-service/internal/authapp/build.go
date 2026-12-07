@@ -302,8 +302,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		} else {
 			webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 				Surface: surface, Manager: manager, Sessions: sessionStore,
-				SessionIss: sessionIss, Keys: keys, Auth: authUC,
-				Challenges: challengeStore, Issuer: cfg.Issuer,
+				SessionIss: sessionIss, Keys: keys, Completion: authUC.Completion(),
+				Issuer: cfg.Issuer,
 			})
 		}
 	} else {
@@ -324,7 +324,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	} else {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
-			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider)
+			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion())
 		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{
 			Surface: surface, Service: fedService,
 			Subjects: handler.NewSubjectResolver(sessionStore, keys),

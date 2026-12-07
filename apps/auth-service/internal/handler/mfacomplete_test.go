@@ -113,7 +113,7 @@ type completionFixture struct {
 func newCompletionFixture(t *testing.T) *completionFixture {
 	t.Helper()
 	auth := &completionAuth{
-		user:     &domain.User{ID: "u1", Status: domain.AccountActive, CredentialVersion: 1, MFARequired: true},
+		user:     &domain.User{ID: "u1", TenantID: "t_1", Status: domain.AccountActive, CredentialVersion: 1, MFARequired: true},
 		decision: authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
 	}
 	factors := &completionFactors{method: authn.MethodTOTP}
@@ -338,5 +338,18 @@ func TestMFANeedsEnrollmentKeepsOriginalEvidence(t *testing.T) {
 	if subject.TenantID != "t_1" || subject.UserID != "u1" ||
 		!reflect.DeepEqual(subject.Methods, []string{authn.MethodPassword}) {
 		t.Fatalf("restricted enrollment lost original evidence: %+v", subject)
+	}
+}
+
+func TestMFASessionReissueCannotDeliverIncompletePolicyDecision(t *testing.T) {
+	f := newCompletionFixture(t)
+	f.auth.decision = authn.Decision{State: authn.StateNeedsEnrollment}
+	base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
+	err := f.complete.ReissueSession(context.Background(), f.writer, f.request, "t_1", "u1", base, nil, false)
+	if err != nil {
+		response.Fail(f.writer, err)
+	}
+	if f.writer.Code != http.StatusUnauthorized || len(f.writer.Result().Cookies()) != 0 || len(*f.steps) != 0 {
+		t.Fatalf("incomplete reissue delivered credentials: %d %s steps=%v", f.writer.Code, f.writer.Body.String(), *f.steps)
 	}
 }

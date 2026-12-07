@@ -1,0 +1,43 @@
+// Package completiontest supplies a policy-reading authority for protocol tests
+// whose subject lookup is an in-memory resolver or a migrated SQL reader.
+package completiontest
+
+import (
+	"context"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
+)
+
+type Authority struct {
+	Read      func(context.Context, string) (*domain.User, error)
+	Admission tenantadmission.TenantAdmission
+	Factors   authn.Factors
+}
+
+func (a Authority) UserByID(ctx context.Context, id string) (*domain.User, error) {
+	return a.Read(ctx, id)
+}
+func (a Authority) Decide(ctx context.Context, subject authn.Context, required bool) (authn.Decision, error) {
+	admitted, err := a.Admission.Admit(ctx, subject.TenantID)
+	if err != nil {
+		return authn.Decision{}, err
+	}
+	cfg := admitted.Config()
+	return authn.Evaluate(subject, authn.Requirement{RequireMFA: required || cfg.Auth.RequireMFA, AllowedFactors: cfg.Auth.AllowedMFAMethods}, a.Factors), nil
+}
+func New(read func(context.Context, string) (*domain.User, error), admission tenantadmission.TenantAdmission) *authcompletion.Module {
+	return authcompletion.New(Authority{Read: read, Admission: admission, Factors: authn.Factors{Password: true, TOTP: true}}, mfachallenge.NewMemoryStore())
+}
+func ForUser(user *domain.User, admission tenantadmission.TenantAdmission) *authcompletion.Module {
+	return New(func(ctx context.Context, _ string) (*domain.User, error) {
+		copy := *user
+		if copy.TenantID == "" {
+			copy.TenantID, _ = domain.TenantIDFromContext(ctx)
+		}
+		return &copy, nil
+	}, admission)
+}

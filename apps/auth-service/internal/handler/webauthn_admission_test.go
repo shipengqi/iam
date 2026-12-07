@@ -10,7 +10,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -40,9 +39,9 @@ func TestWebAuthnLoginBeginAdmissionDenied(t *testing.T) {
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
 		SessionIss: issuer,
 		Keys:       oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
-		Auth: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
-			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm),
-		Challenges: mfachallenge.NewMemoryStore(), Issuer: "https://auth.example.com",
+		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm).Completion(),
+		Issuer: "https://auth.example.com",
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/login/begin",

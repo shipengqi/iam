@@ -15,7 +15,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -58,10 +57,10 @@ func newWebAuthnRouterWithCreds(t *testing.T, creds webauthn.CredentialStore) (*
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
 		SessionIss: sessionissue.NewStub(sessions),
 		Keys:       oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
-		Auth: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
-			tenantadmission.NewStubAdmission()),
-		Challenges: mfachallenge.NewMemoryStore(), Issuer: "https://auth.example.com",
+			tenantadmission.NewStubAdmission()).Completion(),
+		Issuer: "https://auth.example.com",
 	}), sess
 }
 

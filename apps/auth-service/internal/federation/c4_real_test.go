@@ -1,6 +1,9 @@
 package federation
 
 import (
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+
 	"context"
 	"errors"
 	"fmt"
@@ -194,7 +197,7 @@ func TestC4RealDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewService(NewGormProviderStore(database), NewRedisStateStore(rdb),
-		resolver, issuer, "http://localhost:8080", nil)
+		resolver, issuer, "http://localhost:8080", nil, completiontest.New(usecase.NewGormUserStore(database).GetByID, admission))
 	principal := LinkPrincipal{
 		UserID: uid, CredentialVersion: 1, AuthTime: time.Now().UTC(),
 		Methods: []string{"pwd", "otp"}, SessionID: "sess-c4",

@@ -9,13 +9,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
-	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -28,9 +26,8 @@ type WebAuthnRouter struct {
 	sessions   sso.Store
 	subject    *SubjectResolver
 	sessionIss *sessionissue.Issuer // 会话签发唯一入口；Passkey 登录不再自建策略
-	// auth 与 challenges 让 Passkey 登录与账密登录走同一个完成判定。
-	auth       *usecase.AuthUsecase
-	challenges mfachallenge.Store
+	// Passkey 只提交可信证据；完成流程由共同 module 拥有。
+	completion *authcompletion.Module
 	issuer     string
 }
 
@@ -43,22 +40,21 @@ type WebAuthnRouterDeps struct {
 	Sessions   sso.Store
 	SessionIss *sessionissue.Issuer
 	Keys       tokenVerifier
-	Auth       *usecase.AuthUsecase
-	Challenges mfachallenge.Store
+	Completion *authcompletion.Module
 	Issuer     string
 }
 
 // NewWebAuthnRouter constructs the whole Passkey module in one call.
 func NewWebAuthnRouter(deps WebAuthnRouterDeps) *WebAuthnRouter {
 	if deps.Surface == nil || deps.Manager == nil || deps.Sessions == nil ||
-		deps.SessionIss == nil || deps.Keys == nil || deps.Auth == nil || deps.Challenges == nil {
+		deps.SessionIss == nil || deps.Keys == nil || deps.Completion == nil {
 		panic("handler: incomplete WebAuthn router dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
 		surface: deps.Surface, manager: deps.Manager, sessions: deps.Sessions,
 		sessionIss: deps.SessionIss, subject: NewSubjectResolver(deps.Sessions, deps.Keys),
-		auth: deps.Auth, challenges: deps.Challenges, issuer: deps.Issuer,
+		completion: deps.Completion, issuer: deps.Issuer,
 	}
 	r.routesOn(deps.Surface)
 	return r
@@ -227,20 +223,15 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		return
 	}
 	// 断言成功只证明「持有凭据」；是否达到当前要求仍由统一判定决定。
-	// 仅 UP 的断言在强制 MFA 下不构成完成，需要补充独立因子（C40）。
+	// 仅 UP 的断言在强制 MFA 下需要本地密码认证或本次 UV（C40）。
 	subject := authn.NewContext(tenantID, u.ID, u.CredentialVersion, time.Now().UTC(), authn.MethodWebAuthn)
 	subject.UserVerified = userVerified
-	decision, decErr := r.auth.Decide(ctx, subject, u.MFARequired)
-	if decErr != nil {
-		response.Fail(c.Writer, decErr)
+	completed, err := r.completion.Finish(ctx, subject, in.Authorization.toBinding())
+	if err != nil {
+		response.Fail(c.Writer, err)
 		return
 	}
-	if !decision.Complete() {
-		// 与账密/MFA 入口共用同一个受限事务 module；HTTP 401 由 pending 的原因码映射。
-		response.Fail(c.Writer, pending.Begin(ctx, r.challenges, subject,
-			in.Authorization.toBinding(), decision))
-		return
-	}
+	subject = completed.Context
 	delivery, err := deliverLogin(withRequestDevice(ctx, req), r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)

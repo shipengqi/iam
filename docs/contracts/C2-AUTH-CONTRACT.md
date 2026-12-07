@@ -91,3 +91,11 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 尚未消费 `authorization_url`、`MFA_ENROLLMENT_REQUIRED`、`MFA_RECOVERY_REQUIRED`
 和新增 details 字段。因此浏览器端在「SSO 关闭」或「平台账号首登」场景仍会显示错误，
 必须以 E1 的前端/SDK 契约批次接入后复验。这不改变本批 API 层的验收结论。
+
+## 6. 统一认证完成模块
+
+- 密码、Passkey、MFA 和联邦入口通过 `authcompletion` 复读权威账号，检查主体/身份域、账号状态及原始凭据代际，再按当前策略与真实因子可用性决定是否完成。普通完成不替换原代际；只有已确认新认证器的路径允许显式代际转换。
+- 本地密码未达到要求时仍使用既有 `NEEDS_MFA` / `MFA_ENROLLMENT_REQUIRED` / `MFA_RECOVERY_REQUIRED` 信封，并保留原授权绑定。验证器发现因子已不可用时，在复核账号/策略后进入受限绑定。
+- MFA 完成严格保持“判定 → MarkVerified → 交付 → Clear”；交付失败后的已验证重试不重新消费 TOTP/恢复码。会话 step-up 也必须判定完成才签发，且不清理登录事务。
+- ADR-0009 保持本地密码 + TOTP/安全密钥，或本次 UV Passkey。单独联邦身份、仅 UP Passkey 及联邦身份 + TOTP 不满足 MFA；需要改用本地密码认证或 UV Passkey时返回 401 `UNAUTHORIZED`，details 含 `reauthentication_required=true` 与实际可用的 `password` / `webauthn`，不发出无法完成的 OTP token。没有可用本地方法时返回 403 `FORBIDDEN`，要求身份管理员处理。
+- 联邦回调的重新认证 details 保留经 state 校验的 `return_to`；未完成时不写 Cookie、不跳转到业务地址。LDAP 直接认证遵循相同完成规则；SSO 关闭的联邦入口仍在外部认证前拒绝。

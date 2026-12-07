@@ -1,14 +1,13 @@
 package handler_test
 
 import (
-	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
-	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
-	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
-	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"context"
 	"encoding/json"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,8 +62,7 @@ func newWebAuthnTestRouter(t *testing.T) (*handler.WebAuthnRouter, *sso.MemorySt
 	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
 		SessionIss: sessionissue.NewStub(sessions), Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
-		Auth: uc, Challenges: mfachallenge.NewMemoryStore(),
-	}), sessions, sess
+		Completion: uc.Completion()}), sessions, sess
 }
 
 func decodeEnvelope(t *testing.T, body []byte) map[string]json.RawMessage {
