@@ -44,7 +44,7 @@ test("创建用户写后重载列表，停用账号经二次确认后发送 susp
   await expect(page.locator(".row", { hasText: "Alice" })).toContainText("已停用");
 });
 
-test("角色权限勾选只改草稿，保存才提交 grant 与 revoke", async ({ page }) => {
+test("角色权限勾选只改草稿，保存才原子替换权限集合", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#roles");
   const panel = page.locator(".role-permissions");
@@ -56,16 +56,20 @@ test("角色权限勾选只改草稿，保存才提交 grant 与 revoke", async 
   await write.check();
   await read.uncheck();
   const writesBeforeSave = mock.requests.filter((request) =>
-    ["POST", "DELETE"].includes(request.method) && request.path.startsWith("/api/v1/roles/"));
+    ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && request.path.startsWith("/api/v1/roles/"));
   expect(writesBeforeSave).toEqual([]);
 
   await panel.getByRole("button", { name: "保存权限" }).click();
   await expect.poll(() => mock.requests.some((request) =>
-    request.method === "POST" &&
-    request.path === "/api/v1/roles/r-1/permissions" &&
-    bodyOf(request).permission_id === "p-write")).toBe(true);
-  await expect.poll(() => mock.requests.some((request) =>
-    request.method === "DELETE" && request.path === "/api/v1/roles/r-1/permissions/p-read")).toBe(true);
+    request.method === "PUT" && request.path === "/api/v1/roles/r-1/permissions")).toBe(true);
+  const saved = mock.requests.find((request) =>
+    request.method === "PUT" && request.path === "/api/v1/roles/r-1/permissions");
+  expect(bodyOf(saved)).toEqual({
+    current_permission_ids: ["p-read"],
+    permission_ids: ["p-write"],
+  });
+  expect(mock.requests.filter((request) =>
+    ["POST", "DELETE"].includes(request.method) && request.path.startsWith("/api/v1/roles/"))).toEqual([]);
 
   await expect(write).toBeChecked();
   await expect(read).not.toBeChecked();

@@ -255,6 +255,15 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
       state.grants[roleID] = [...new Set([...(state.grants[roleID] ?? []), permissionID])];
       return {};
     }
+    // 写端口现在走一次原子 PUT：携带基准与目标 ID，整组替换。
+    if (method === "PUT") {
+      const current = arr(payload.current_permission_ids).map(str);
+      const target = arr(payload.permission_ids).map(str);
+      const actual = state.grants[roleID] ?? [];
+      const same = current.length === actual.length && current.every((id) => actual.includes(id));
+      if (same) state.grants[roleID] = [...new Set(target)];
+      return {};
+    }
   }
   if (method === "GET" && pathname === "/api/v1/role-bindings") return { items: state.bindings };
 
