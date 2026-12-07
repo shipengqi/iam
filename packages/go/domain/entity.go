@@ -185,7 +185,7 @@ type App struct {
 	ClientID                         string `json:"client_id" gorm:"size:128;uniqueIndex:idx_apps_client,priority:2"`
 	// Builtin 标记由部署/种子登记的系统客户端（如 console、pages-web）。
 	// 只允许受控配置写入；管理端注册不能自报内置，内置客户端也不能删除或停用。
-	Builtin        bool      `json:"is_builtin" gorm:"not null;default:false"`
+	Builtin        bool      `json:"is_builtin" gorm:"column:is_builtin;not null;default:false"`
 	SecretHash     string    `json:"-" gorm:"size:255"`
 	Name           string    `json:"name" gorm:"size:255"`
 	RedirectURIs   string    `json:"redirect_uris" gorm:"type:jsonb"`
