@@ -188,6 +188,17 @@ func TestRolePermissionSetRejectsCrossTenantReferences(t *testing.T) {
 	if !errors.As(err, &api) || api.Code != response.CodeValidation {
 		t.Fatalf("foreign permission: %v", err)
 	}
+	// Historical malformed rows must not turn the no-op shortcut into acceptance.
+	if err := gdb.Create(&domain.RolePermission{TenantID: tid, RoleID: "local-role", PermissionID: "foreign-permission"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = repo.SetRolePermissions(ctx, tid, "local-role", []string{"foreign-permission"}, []string{"foreign-permission"}, authorize)
+	if !errors.As(err, &api) || api.Code != response.CodeValidation {
+		t.Fatalf("unchanged foreign permission: %v", err)
+	}
+	if err := gdb.Where("tenant_id = ?", tid).Delete(&domain.RolePermission{}).Error; err != nil {
+		t.Fatal(err)
+	}
 	var count int64
 	gdb.Model(&domain.RolePermission{}).Where("tenant_id = ?", tid).Count(&count)
 	if count != 0 {

@@ -88,13 +88,6 @@ func (r *GormRBACRepository) SetRolePermissions(ctx context.Context, tenantID, r
 		if err := authorize(txctx, grants); err != nil {
 			return false, nil, err
 		}
-		if slices.Equal(have, target) {
-			value, _ := json.Marshal(target)
-			return false, value, nil
-		}
-		if !slices.Equal(have, current) {
-			return false, nil, response.NewAPIError(response.CodeConflict, "role permissions changed; reload before saving", nil)
-		}
 		if len(target) > 0 {
 			var count int64
 			if err := q.Model(&domain.Permission{}).Where("id IN ?", target).Count(&count).Error; err != nil {
@@ -103,6 +96,13 @@ func (r *GormRBACRepository) SetRolePermissions(ctx context.Context, tenantID, r
 			if count != int64(len(target)) {
 				return false, nil, response.NewAPIError(response.CodeValidation, "permission does not belong to the current tenant", nil)
 			}
+		}
+		if slices.Equal(have, target) {
+			value, _ := json.Marshal(target)
+			return false, value, nil
+		}
+		if !slices.Equal(have, current) {
+			return false, nil, response.NewAPIError(response.CodeConflict, "role permissions changed; reload before saving", nil)
 		}
 		if len(revokes) > 0 {
 			if err := q.Where("role_id = ? AND permission_id IN ?", roleID, revokes).Delete(&domain.RolePermission{}).Error; err != nil {
