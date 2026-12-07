@@ -54,8 +54,7 @@ func TestBootstrapAdminCanSignInWithoutSMTP(t *testing.T) {
 	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
 	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(), lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	mailer := &mail.NoopMailer{}
-	revocation := platformcred.New(platformcred.NewMemorySink(), nil, time.Hour)
-	recovery := testsupport.NewRecovery(users, adm, revocation, mailer)
+	recovery := testsupport.NewRecovery(users, adm, sso.NewMemoryStore(), mailer)
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{Recovery: recovery})
 	w := doJSON(t, router, "POST", "/api/v1/auth/login", `{"identifier":"admin","password":"Str0ng!Password"}`, "t-bootstrap")
 	if w.Code != http.StatusOK {
@@ -87,7 +86,7 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	}
 	mailer := &mail.NoopMailer{}
 	revocation := platformcred.New(platformcred.NewMemorySink(), nil, time.Hour)
-	recovery := testsupport.NewRecovery(users, adm, revocation, mailer)
+	recovery := testsupport.NewRecovery(users, adm, sessions, mailer)
 	main := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		Recovery: recovery,
 	})

@@ -135,8 +135,9 @@ type Credential interface {
 	Delete(ctx context.Context, key string) error
 }
 
-// Inspector reads metadata before client authentication without consuming it.
-// Callers must still use Take to commit single use.
+// Inspector reads metadata without consuming it. Inspection does not establish
+// single use: callers must commit via Take, or an application-owned durable
+// receipt in the same transaction as the protected mutation (account recovery).
 type Inspector interface {
 	Inspect(context.Context, string, any) Result
 }

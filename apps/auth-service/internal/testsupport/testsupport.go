@@ -26,7 +26,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 )
 
 // ErrNoUser is returned by the empty reader used for transport-only tests.
@@ -153,7 +152,7 @@ func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
 func NewRecovery(users interface {
 	accountrecovery.UserReader
 	accountrecovery.UserWriter
-}, admission tenantadmission.TenantAdmission, revocation platformcred.SubjectRevocation,
+}, admission tenantadmission.TenantAdmission, sessions sso.Store,
 	mailer mail.Mailer) *accountrecovery.Service {
 	if mailer == nil {
 		mailer = &mail.NoopMailer{}
@@ -161,10 +160,10 @@ func NewRecovery(users interface {
 	return accountrecovery.NewService(accountrecovery.Deps{
 		Users: users, Writer: users, Store: accountrecovery.NewMemoryStore(),
 		Throttle: ratelimit.NewNoop(), Captchas: captcha.NewGate(captcha.NewMemoryStore()),
-		Mailer: mailer, Admission: admission, Revocation: revocation,
+		Mailer: mailer, Admission: admission, Completion: accountrecovery.NewMemoryCompletion(users, users), Sessions: sessions,
 		PagesURL: "http://localhost:5173",
-		Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
-		Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
+		Auditor:  notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
+		Brands:  tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
 		MinWait: 0,
 	})
 }

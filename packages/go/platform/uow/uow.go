@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"gorm.io/gorm"
@@ -20,9 +21,20 @@ import (
 
 var ErrOperationConflict = errors.New("uow: operation ID reused with different input")
 
+// AuditFact selects the existing audit.logged schema for a non-policy mutation.
+// Identity, event ID and time are always supplied by the transaction module.
+type AuditFact struct {
+	Resource string
+	Outcome  string
+	Details  map[string]any
+}
+
 type Request struct {
 	Action   string
 	Affected []string
+	// Audit preserves native audit subscribers; nil uses the domain-change fact.
+	// It cannot replace the policy hint of a policy-changing transaction.
+	Audit *AuditFact
 	// OperationID is scoped to the trusted actor, identity domain, target tenant
 	// and action. Input must describe the complete intent, excluding secrets.
 	OperationID string
@@ -83,6 +95,9 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 	}
 	if tid == "" || req.Action == "" {
 		return result, db.ErrTenantContextMissing
+	}
+	if req.Audit != nil && (req.Audit.Resource == "" || req.Audit.Outcome == "") {
+		return result, errors.New("uow: native audit resource and outcome required")
 	}
 	actor, _ := domain.UserIDFromContext(ctx)
 	identity, _ := domain.IdentityTenantIDFromContext(ctx)
@@ -174,6 +189,30 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		eventType, topic := mq.EventDomainChanged, "audit"
 		if policy {
 			eventType, topic = mq.EventPolicyChanged, "policy"
+		}
+		if req.Audit != nil {
+			if policy {
+				return errors.New("uow: native audit fact cannot replace a policy change")
+			}
+			details := make(map[string]any, len(req.Audit.Details)+3)
+			for key, value := range req.Audit.Details {
+				details[key] = value
+			}
+			details["identity_tenant_id"] = identity
+			details["affected"] = append([]string(nil), req.Affected...)
+			delete(details, "operation_id")
+			if key != "" {
+				details["operation_id"] = key
+			}
+			payload, err = json.Marshal(auditchain.AuditEvent{
+				ID: id, TenantID: tid, ActorID: actor, Action: req.Action,
+				Resource: req.Audit.Resource, Outcome: req.Audit.Outcome,
+				OccurredAt: now, Details: details,
+			})
+			if err != nil {
+				return err
+			}
+			eventType = mq.EventAuditLogged
 		}
 		envelope, err := mq.NewEvent(mq.EventSpec{
 			ID: id, Type: eventType, TenantID: tid, Payload: payload,

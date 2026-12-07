@@ -1,8 +1,9 @@
 // Package accountrecovery 实现账号恢复：一次性令牌、邮箱验证与密码重置。
 // 令牌只以 SHA-256 摘要形式入 Redis，明文仅出现在发给用户的链接中。
 //
-// 令牌按 Purpose 分区：重置与验证共用同一套原子消费语义，但互不顶替、
-// 各有独立 TTL。同一 Purpose + 同一用户只保留最新一枚令牌（Issue 时撤销旧令牌）。
+// 令牌按 Purpose 分区、互不顶替，各有独立 TTL。邮箱验证原子消费；
+// 密码恢复在 Completion 中提交单次结果。同一 Purpose + 同一用户只保留
+// 最新一枚令牌（Issue 时撤销旧令牌），成功改密后也不延长其原 TTL。
 package accountrecovery
 
 import (
@@ -40,10 +41,12 @@ var takePolicy = onetime.Policy{
 	Message:  "credential store temporarily unavailable",
 }
 
-// Store 保存一次性恢复令牌。Take 必须原子地取出并删除，防止重放。
+// Store 保存恢复权。邮箱验证使用 Take；改密由 Completion 的持久回执
+// 保证单次变更，Inspect 保留原 TTL 内恢复同次已提交结果的能力。
 type Store interface {
 	Issue(ctx context.Context, tenantID string, p Purpose, tokenHash, userID string, ttl time.Duration) error
 	Take(ctx context.Context, tenantID string, p Purpose, tokenHash string) (string, error)
+	Inspect(ctx context.Context, tenantID string, p Purpose, tokenHash string) (string, error)
 }
 
 // HashToken 把明文令牌转成存储用的摘要。
@@ -125,3 +128,28 @@ func NewMemoryStore() *MemoryStore {
 }
 
 var _ Store = (*RedisStore)(nil)
+
+// Inspect 只证明当前最新且未过期的恢复权，不提前消费。Completion
+// 的数据库回执是改密单次提交的权威；不得用 Inspect 代替邮箱验证的 Take。
+func (s *RedisStore) Inspect(ctx context.Context, tenantID string, p Purpose, tokenHash string) (string, error) {
+	if s == nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "credential store not configured", nil)
+	}
+	cred, ok := s.cred.(onetime.Inspector)
+	latest, latestOK := s.latest.(onetime.Inspector)
+	if !ok || !latestOK {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "credential inspection unavailable", nil)
+	}
+	var userID string
+	if err := cred.Inspect(ctx, redisKey(tenantID, p, tokenHash), &userID).Resolve(takePolicy); err != nil {
+		return "", err
+	}
+	var current string
+	if err := latest.Inspect(ctx, latestKey(tenantID, p, userID), &current).Resolve(takePolicy); err != nil {
+		return "", err
+	}
+	if current != tokenHash || userID == "" {
+		return "", ErrInvalidToken
+	}
+	return userID, nil
+}

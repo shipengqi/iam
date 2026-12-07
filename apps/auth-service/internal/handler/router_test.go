@@ -90,7 +90,11 @@ func (s *memStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, pas
 }
 
 func (s *memStore) UpdatePasswordWithHistory(ctx context.Context, tenantID, userID, _, newHash string, _ int) error {
-	return s.UpdatePasswordHash(ctx, tenantID, userID, newHash)
+	if err := s.UpdatePasswordHash(ctx, tenantID, userID, newHash); err != nil {
+		return err
+	}
+	s.byID[userID].CredentialVersion++
+	return nil
 }
 
 func (s *memStore) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {

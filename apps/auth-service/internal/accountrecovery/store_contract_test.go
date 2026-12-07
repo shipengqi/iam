@@ -3,11 +3,13 @@ package accountrecovery
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime/contracttest"
+	"github.com/redis/go-redis/v9"
 )
 
 // TestStoreFourStateMapping 测 adapter 的领域映射：
@@ -76,5 +78,45 @@ func TestLatestTokenWins(t *testing.T) {
 	}
 	if got, err := store.Take(ctx, "t1", PurposePasswordReset, "new-hash"); err != nil || got != "u1" {
 		t.Fatalf("new token must be valid: %q/%v", got, err)
+	}
+}
+
+func TestRedisRecoveryInspectionPreservesSingleUseAndLatestAuthority(t *testing.T) {
+	addr := os.Getenv("B1_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("B1_REDIS_ADDR is required for Redis inspection verification")
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = client.Close() })
+	store := NewRedisStore(client)
+	ctx := context.Background()
+	userID := newID("recovery-test")
+	const tenant = "recovery-inspection"
+	oldHash, newHash := HashToken("old-"+userID), HashToken("new-"+userID)
+	if err := store.Issue(ctx, tenant, PurposePasswordReset, oldHash, userID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if user, err := store.Inspect(ctx, tenant, PurposePasswordReset, oldHash); err != nil || user != userID {
+			t.Fatalf("inspection consumed valid authority: %s/%v", user, err)
+		}
+	}
+	if _, err := store.Inspect(ctx, tenant, PurposeEmailVerify, oldHash); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("purpose isolation failed: %v", err)
+	}
+	if err := store.Issue(ctx, tenant, PurposePasswordReset, newHash, userID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Inspect(ctx, tenant, PurposePasswordReset, oldHash); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("superseded authority accepted: %v", err)
+	}
+	if user, err := store.Inspect(ctx, tenant, PurposePasswordReset, newHash); err != nil || user != userID {
+		t.Fatalf("latest authority unavailable: %s/%v", user, err)
+	}
+	if _, err := store.Take(ctx, tenant, PurposePasswordReset, newHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Inspect(ctx, tenant, PurposePasswordReset, newHash); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("consumed authority inspected: %v", err)
 	}
 }

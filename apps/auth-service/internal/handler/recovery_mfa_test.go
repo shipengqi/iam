@@ -20,7 +20,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -81,12 +80,11 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 		mailer: &mail.NoopMailer{}, revoker: &noopRevoker{}, sessions: sso.NewMemoryStore(),
 		captchas: caps,
 	}
-	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
 	svc := accountrecovery.NewService(accountrecovery.Deps{
 		Users: users, Writer: users, Store: accountrecovery.NewMemoryStore(),
 		Throttle: ratelimit.NewNoop(), Captchas: captcha.NewGate(caps), Mailer: deps.mailer,
-		Admission: adm, Revocation: revocation, PagesURL: "http://localhost:5173",
-		Auditor: notify.NewAuditor(&notify.NoopQueue{}),
+		Admission: adm, Completion: accountrecovery.NewMemoryCompletion(users, users), Sessions: deps.sessions, PagesURL: "http://localhost:5173",
+		Auditor:  notify.NewAuditor(&notify.NoopQueue{}),
 		Renderer: mail.NewTemplateRenderer(),
 		Brands:   tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
 	})

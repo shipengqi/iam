@@ -212,3 +212,37 @@ func TestB3CompoundOperationReportsFinalCommittedVersion(t *testing.T) {
 		t.Fatal("recovery receipt lost final committed version")
 	}
 }
+
+func TestNativeAuditCannotSilentlyReplacePolicyHint(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	ctx = domain.WithUser(ctx, uid)
+	store := db.New(gdb)
+	var before domain.User
+	if err := gdb.First(&before, "id = ?", uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	request := uow.Request{Action: "policy.change", Policy: true, OperationID: "native-audit", Input: json.RawMessage("{}"), Audit: &uow.AuditFact{Resource: "account", Outcome: "success"}}
+	_, err := uow.New(store).Execute(ctx, request, func(txctx context.Context) (json.RawMessage, error) {
+		q, err := db.QueryTenant(txctx, store)
+		if err != nil {
+			return nil, err
+		}
+		return nil, q.Model(&domain.User{}).Where("id = ?", uid).UpdateColumn("credential_version", gorm.Expr("credential_version + 1")).Error
+	})
+	if err == nil {
+		t.Fatal("policy mutation committed without its required policy hint")
+	}
+	var after domain.User
+	if err := gdb.First(&after, "id = ?", uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.CredentialVersion != before.CredentialVersion {
+		t.Fatal("rejected audit representation partially committed data")
+	}
+	for _, table := range []string{"outbox_events", "operation_records"} {
+		var n int64
+		if err := gdb.Table(table).Where("tenant_id = ?", tid).Count(&n).Error; err != nil || n != 0 {
+			t.Fatalf("partial %s commit: %d/%v", table, n, err)
+		}
+	}
+}

@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
@@ -38,7 +38,7 @@ type UserReader interface {
 
 type UserWriter interface {
 	UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error
-	// UpdatePasswordWithHistory 在同一事务里写入新哈希并归档旧哈希。
+	// UpdatePasswordWithHistory 同事务写入新哈希、归档旧哈希并递增一次凭据代际。
 	UpdatePasswordWithHistory(ctx context.Context, tenantID, userID, previousHash, newHash string, historyCount int) error
 	UpdateEmailVerified(ctx context.Context, tenantID, userID, email string) error
 }
@@ -70,46 +70,48 @@ type CaptchaGate interface {
 }
 
 // Service 编排账号恢复：发信、验证、重置、撤销。
-// 撤销范围/顺序/失败策略由 platform/credentialrevocation 持有，本服务只声明 Scope。
+// 恢复完成提交密码、历史、代际和审计；会话清理与通知是提交后的独立效果。
 type Service struct {
-	users      UserReader
-	writer     UserWriter
-	store      Store
-	throttle   Throttle
-	captchas   CaptchaGate
-	mailer     mail.Mailer
-	admission  tenantadmission.TenantAdmission
-	revocation platformcred.SubjectRevocation
-	publisher  Publisher
-	auditor    *notify.Auditor
-	renderer   mail.Renderer
-	brands     tenantbranding.Reader
-	leakChecker domain.PasswordLeakChecker
+	users           UserReader
+	writer          UserWriter
+	store           Store
+	throttle        Throttle
+	captchas        CaptchaGate
+	mailer          mail.Mailer
+	admission       tenantadmission.TenantAdmission
+	completion      Completion
+	sessions        sso.Store
+	publisher       Publisher
+	auditor         *notify.Auditor
+	renderer        mail.Renderer
+	brands          tenantbranding.Reader
+	leakChecker     domain.PasswordLeakChecker
 	passwordHistory *passwordhistory.Service
-	pagesURL   string // 托管页面根地址，用于拼链接
-	resetPath  string
-	verifyPath string
-	verifyTTL  time.Duration
-	minWait    time.Duration
+	pagesURL        string // 托管页面根地址，用于拼链接
+	resetPath       string
+	verifyPath      string
+	verifyTTL       time.Duration
+	minWait         time.Duration
 }
 
 // Deps is the complete interface of the account recovery module. Every seam
 // the service reads is supplied in one literal; a missing one fails at
 // construction instead of silently disabling an endpoint or a notification.
 type Deps struct {
-	Users       UserReader
-	Writer      UserWriter
-	Store       Store
-	Throttle    Throttle
-	Captchas    CaptchaGate
-	Mailer      mail.Mailer
-	Admission   tenantadmission.TenantAdmission
-	Revocation  platformcred.SubjectRevocation
-	PagesURL    string
-	Publisher   Publisher
-	Auditor     *notify.Auditor
-	Renderer    mail.Renderer
-	Brands      tenantbranding.Reader
+	Users           UserReader
+	Writer          UserWriter
+	Store           Store
+	Throttle        Throttle
+	Captchas        CaptchaGate
+	Mailer          mail.Mailer
+	Admission       tenantadmission.TenantAdmission
+	Completion      Completion
+	Sessions        sso.Store
+	PagesURL        string
+	Publisher       Publisher
+	Auditor         *notify.Auditor
+	Renderer        mail.Renderer
+	Brands          tenantbranding.Reader
 	LeakChecker     domain.PasswordLeakChecker
 	PasswordHistory *passwordhistory.Service
 	MinWait         time.Duration
@@ -121,7 +123,7 @@ type Deps struct {
 // absent mailer is an explicit NoopMailer, never a nil that fails at request time.
 func NewService(deps Deps) *Service {
 	if deps.Users == nil || deps.Writer == nil || deps.Store == nil || deps.Throttle == nil ||
-		deps.Captchas == nil || deps.Admission == nil || deps.Revocation == nil ||
+		deps.Captchas == nil || deps.Admission == nil || deps.Completion == nil || deps.Sessions == nil ||
 		deps.Auditor == nil || deps.Renderer == nil || deps.Brands == nil ||
 		strings.TrimSpace(deps.PagesURL) == "" {
 		panic("accountrecovery: incomplete service dependencies")
@@ -149,11 +151,11 @@ func NewService(deps Deps) *Service {
 	return &Service{
 		users: deps.Users, writer: deps.Writer, store: deps.Store, throttle: deps.Throttle,
 		captchas: deps.Captchas, mailer: mailer,
-		admission: tenantadmission.MustAdmission(deps.Admission), revocation: deps.Revocation,
+		admission: tenantadmission.MustAdmission(deps.Admission), completion: deps.Completion, sessions: deps.Sessions,
 		publisher: publisher, auditor: deps.Auditor,
 		renderer: deps.Renderer, brands: deps.Brands, leakChecker: leakChecker,
 		passwordHistory: passwordHistory,
-		pagesURL: strings.TrimRight(deps.PagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
+		pagesURL:        strings.TrimRight(deps.PagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
 		verifyTTL: VerifyTTL, minWait: minWait,
 	}
 }
@@ -325,84 +327,130 @@ func (s *Service) issueVerification(ctx context.Context, tenantID string, user *
 	return nil
 }
 
-// VerifyEmail 消费验证令牌，把用户邮箱标记为已验证。
+// VerifyEmail 原子消费邮箱验证令牌；密码恢复的单次变更由 Completion 提交。
 func (s *Service) VerifyEmail(ctx context.Context, token string) error {
-	return s.consume(ctx, PurposeEmailVerify, token, "", func(user *domain.User, _ *tenantadmission.Admission) error {
-		tenantID, _ := domain.TenantIDFromContext(ctx)
-		if err := s.writer.UpdateEmailVerified(ctx, tenantID, user.ID, user.Email); err != nil {
-			return err
-		}
-		s.record(ctx, tenantID, user.ID, "account.email_verified", "success", map[string]any{
-			"purpose": string(PurposeEmailVerify), "channel": "email",
-		})
-		return nil
-	})
-}
-
-// Reset 消费一次性令牌并按租户密码策略改密。
-//
-// revoke-before-write：关键撤销失败时返回 503 且不落库（密码未改）；
-// 撤销成功但写库失败时用户已被登出，属于 fail-closed 的可接受可用性代价。
-func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
-	return s.consume(ctx, PurposePasswordReset, token, newPassword, func(user *domain.User, adm *tenantadmission.Admission) error {
-		tenantID, _ := domain.TenantIDFromContext(ctx)
-		policy := adm.Config().Password
-		if err := usecase.ValidatePasswordWithChecker(ctx, newPassword, policy, s.leakChecker); err != nil {
-			return err
-		}
-		historyCount := policy.MaxHistory()
-		if err := s.passwordHistory.RejectReuse(ctx, tenantID, user.ID, user.PasswordHash, newPassword, historyCount); err != nil {
-			return err
-		}
-		hash, err := passwordhash.Default().Hash(newPassword)
-		if err != nil {
-			return err
-		}
-		// 关键失败一律上抛：调用方零分支，密码不改。
-		if err := s.revocation.Revoke(ctx, platformcred.Scope{
-			TenantID: tenantID, UserID: user.ID, Target: platformcred.TargetAccount,
-			Reason: platformcred.ReasonPasswordReset,
-		}); err != nil {
-			return err
-		}
-		if err := s.writer.UpdatePasswordWithHistory(ctx, tenantID, user.ID, user.PasswordHash, string(hash), historyCount); err != nil {
-			return err
-		}
-		s.record(ctx, tenantID, user.ID, "account.password_reset", "success", map[string]any{
-			"purpose": string(PurposePasswordReset), "channel": "email",
-		})
-		// 改密后通知是独立事实：发布失败不回滚已完成的密码修改。
-		s.notifyPasswordChanged(ctx, tenantID, user)
-		return nil
-	})
-}
-
-// consume 是两类令牌的共同骨架：准入前置 -> 原子消费 -> 用户可用性 -> purpose 专属副作用。
-func (s *Service) consume(ctx context.Context, p Purpose, token, newPassword string, apply func(*domain.User, *tenantadmission.Admission) error) error {
 	token = strings.TrimSpace(token)
-	if token == "" || (p == PurposePasswordReset && newPassword == "") {
+	if token == "" {
 		return response.NewAPIError(response.CodeValidation, "token and password are required", nil)
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
+	if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+		return err
+	}
+	userID, err := s.store.Take(ctx, tenantID, PurposeEmailVerify, HashToken(token))
+	if err != nil {
+		return recoveryError(err)
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return recoveryError(resetAccountError(err))
+	}
+	if !eligible(user, emailIgnored) {
+		return recoveryError(ErrInvalidToken)
+	}
+	if err := s.writer.UpdateEmailVerified(ctx, tenantID, user.ID, user.Email); err != nil {
+		return err
+	}
+	s.record(ctx, tenantID, user.ID, "account.email_verified", "success", map[string]any{"purpose": string(PurposeEmailVerify), "channel": "email"})
+	return nil
+}
 
-	// 租户准入前置：跨区/状态不可用直接拒绝，绝不改密或撤销会话。
+// Reset 确认恢复完成：原恢复权保留至到期/被新链接替代，回执保证同次
+// 重试不再改密。密码、历史、代际和审计同事务；Redis 清理不再递增代际。
+func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
+	token = strings.TrimSpace(token)
+	if token == "" || newPassword == "" {
+		return response.NewAPIError(response.CodeValidation, "token and password are required", nil)
+	}
+	tenantID, _ := domain.TenantIDFromContext(ctx)
 	adm, err := s.admission.Admit(ctx, tenantID)
 	if err != nil {
 		return err
 	}
-
-	userID, err := s.store.Take(ctx, tenantID, p, HashToken(token))
+	tokenHash := HashToken(token)
+	userID, err := s.store.Inspect(ctx, tenantID, PurposePasswordReset, tokenHash)
 	if err != nil {
-		if errors.Is(err, ErrInvalidToken) {
-			return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
-		}
-		return err // 四态中的 Conflict/Unavailable 已由 adapter 映射为 503
+		return recoveryError(err)
 	}
-	user, err := s.users.GetByID(ctx, userID)
-	if err != nil || !eligible(user, emailIgnored) {
+	policy := adm.Config().Password
+	// Expensive preparation happens before taking database locks. Its errors are
+	// applied only to new operations; a committed replay does not reapply them.
+	prepareErr := usecase.ValidatePasswordWithChecker(ctx, newPassword, policy, s.leakChecker)
+	var hash string
+	if prepareErr == nil {
+		var prepared string
+		prepared, prepareErr = passwordhash.Default().Hash(newPassword)
+		hash = prepared
+	}
+	outcome, err := s.completion.Complete(ctx, ResetChange{
+		UserID: userID, TokenHash: tokenHash, Password: newPassword,
+		NewHash: hash, HistoryCount: policy.MaxHistory(),
+		Notification: func(txctx context.Context, user *domain.User) (mq.Event, error) {
+			return s.notificationEvent(txctx, tenantID, user, mail.KindPasswordChanged, nil)
+		},
+		Validate: func(txctx context.Context, user *domain.User) error {
+			current, err := s.store.Inspect(txctx, tenantID, PurposePasswordReset, tokenHash)
+			if err != nil {
+				return err
+			}
+			if current != user.ID {
+				return ErrInvalidToken
+			}
+			if prepareErr != nil {
+				return prepareErr
+			}
+			return s.passwordHistory.RejectReuse(txctx, tenantID, user.ID, user.PasswordHash, newPassword, policy.MaxHistory())
+		},
+	})
+	if err != nil {
+		return recoveryError(err)
+	}
+	// Repeating cleanup is safe: it only deletes immutable sessions from older
+	// generations. It must not mark the user or delete a fresh login after reset.
+	s.cleanupResetSessions(ctx, tenantID, outcome.User)
+	if !outcome.Replayed {
+		deliveryErr := outcome.NotificationError
+		if outcome.Notification != nil {
+			deliveryErr = s.publisher.Publish(ctx, "notification", *outcome.Notification)
+		}
+		deliveryOutcome := "success"
+		if outcome.NotificationQueued {
+			deliveryOutcome = "accepted"
+		}
+		if deliveryErr != nil {
+			deliveryOutcome = "failure"
+			slog.Warn("recovery notification failed", "tenant", tenantID, "user", outcome.User.ID, "error", deliveryErr)
+		}
+		s.record(ctx, tenantID, outcome.User.ID, "account.password_changed_delivery", deliveryOutcome, map[string]any{"purpose": string(mail.KindPasswordChanged), "channel": "email"})
+	}
+	return nil
+}
+
+func recoveryError(err error) error {
+	if errors.Is(err, ErrInvalidToken) {
 		return response.NewAPIError(response.CodeValidation, "invalid or expired reset token", nil)
 	}
-	return apply(user, adm)
+	var api *response.APIError
+	if errors.As(err, &api) {
+		return err
+	}
+	return response.NewAPIError(response.CodeStateUnavailable, "recovery completion temporarily unavailable", nil)
+}
+
+func (s *Service) cleanupResetSessions(ctx context.Context, tenantID string, user *domain.User) {
+	sessions, err := s.sessions.ListByUser(ctx, tenantID, user.ID)
+	if err != nil {
+		slog.Warn("recovery session cleanup failed", "tenant", tenantID, "user", user.ID, "error", err)
+		return
+	}
+	for _, session := range sessions {
+		if session.CredentialVersion >= user.CredentialVersion {
+			continue
+		}
+		if err := s.sessions.Delete(ctx, tenantID, session.ID); err != nil {
+			slog.Warn("recovery session cleanup failed", "tenant", tenantID, "user", user.ID, "error", err)
+		}
+	}
 }
 
 // issueToken 持久化令牌摘要。令牌存储故障是权威状态故障，必须 fail-closed 上抛；
@@ -452,38 +500,37 @@ func (s *Service) deliverAndRecord(ctx context.Context, tenantID string, user *d
 // deliver 先渲染再投递；渲染错误原样上抛，绝不把失败包装成发送成功。
 func (s *Service) deliver(ctx context.Context, tenantID string, user *domain.User,
 	kind mail.Kind, values map[string]string) error {
+	event, err := s.notificationEvent(ctx, tenantID, user, kind, values)
+	if err != nil {
+		return err
+	}
+	return s.publisher.Publish(ctx, "notification", event)
+}
+
+// notificationEvent prepares a trusted, branded notification without sending it.
+// Recovery completion can persist this envelope alongside the password commit;
+// synchronous mail adapters are only invoked after completion.
+func (s *Service) notificationEvent(ctx context.Context, tenantID string, user *domain.User,
+	kind mail.Kind, values map[string]string) (mq.Event, error) {
 	brand, err := s.brands.Published(ctx, tenantID)
 	if err != nil {
-		// 读不到可信品牌就取消投递：绝不用默认品牌发出可能误导的邮件。
-		return err
+		return mq.Event{}, err
 	}
 	subject, body, err := s.renderer.Render(mail.RenderSpec{
 		Kind: kind, Language: languageFor(user, brand.Locale), Brand: brand.Brand, Values: values,
 	})
 	if err != nil {
-		return err
+		return mq.Event{}, err
 	}
 	note := notify.Notification{
-		ID:       newID("ntf"),
-		TenantID: tenantID,
-		Channel:  "email",
-		To:       user.Email,
-		Subject:  subject,
-		Template: string(kind),
-		Data:     map[string]string{"body": body, "template": string(kind)},
+		ID: newID("ntf"), TenantID: tenantID, Channel: "email", To: user.Email,
+		Subject: subject, Template: string(kind), Data: map[string]string{"body": body, "template": string(kind)},
 	}
-	var payload []byte
-	payload, err = json.Marshal(note)
-	if err == nil {
-		var envelope mq.Event
-		envelope, err = mq.NewEvent(mq.EventSpec{
-			ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true,
-		})
-		if err == nil {
-			err = s.publisher.Publish(ctx, "notification", envelope)
-		}
+	payload, err := json.Marshal(note)
+	if err != nil {
+		return mq.Event{}, err
 	}
-	return err
+	return mq.NewEvent(mq.EventSpec{ID: newID("evt"), Type: mq.EventNotification, TenantID: tenantID, Payload: payload, Durable: true})
 }
 
 // languageFor 明确优先级：用户偏好语言、用户地区、租户已发布语言、默认中文。
@@ -501,10 +548,6 @@ func languageFor(user *domain.User, tenantLocales []string) string {
 		}
 	}
 	return "zh"
-}
-
-func (s *Service) notifyPasswordChanged(ctx context.Context, tenantID string, user *domain.User) {
-	s.deliverAndRecord(ctx, tenantID, user, mail.KindPasswordChanged, nil, "account.password_changed_delivery")
 }
 
 // record 写审计事实；Details 只放非敏感元数据，绝不记 token / 邮箱明文。

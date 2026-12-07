@@ -190,7 +190,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	resetSvc := accountrecovery.NewService(accountrecovery.Deps{
 		Users: userStore, Writer: userStore, Store: accountrecovery.NewRedisStore(rdb),
 		Throttle: limiter, Captchas: captchaGate, Mailer: mailer,
-		Admission: admission, Revocation: credRevocation, PagesURL: cfg.PagesBaseURL,
+		Admission: admission, Completion: accountrecovery.NewGormCompletion(store), Sessions: sessionStore, PagesURL: cfg.PagesBaseURL,
 		Publisher: outbox.NewWriter(store), Auditor: auditor,
 		Renderer: mail.NewTemplateRenderer(), Brands: brandReader, LeakChecker: cfg.LeakChecker,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),

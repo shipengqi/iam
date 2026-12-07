@@ -38,7 +38,7 @@ func newSessionManagementRouter(t *testing.T) (http.Handler, *sso.MemoryStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovery := testsupport.NewRecovery(users, adm, platformcred.New(platformcred.NewMemorySink(), nil, time.Hour), &mail.NoopMailer{})
+	recovery := testsupport.NewRecovery(users, adm, sessions, &mail.NoopMailer{})
 	// 用与生产同构的 RedisSink：sid 撤销标记 + 会话删除两个步骤都真实执行，
 	// 避免 MemorySink 的 DeleteSession no-op 让已撤销会话仍留在列表里。
 	revocations := oidc.NewMemoryRevocationStore()

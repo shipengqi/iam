@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
@@ -25,7 +25,9 @@ func (allowThrottle) Allow(context.Context, string, string) (bool, error) { retu
 
 type allowCaptcha struct{}
 
-func (allowCaptcha) Check(context.Context, *tenantadmission.Admission, captcha.Input) error { return nil }
+func (allowCaptcha) Check(context.Context, *tenantadmission.Admission, captcha.Input) error {
+	return nil
+}
 
 func resetReq(identifier string) ResetRequest {
 	return ResetRequest{Identifier: identifier, Captcha: captcha.Input{ID: "valid", Text: "ABCD"}}
@@ -93,7 +95,11 @@ func (s *testUsers) UpdatePasswordHash(_ context.Context, _ string, userID, hash
 }
 
 func (s *testUsers) UpdatePasswordWithHistory(_ context.Context, _, userID, _, newHash string, _ int) error {
-	return s.UpdatePasswordHash(context.Background(), "", userID, newHash)
+	if err := s.UpdatePasswordHash(context.Background(), "", userID, newHash); err != nil {
+		return err
+	}
+	s.byID[userID].CredentialVersion++
+	return nil
 }
 
 func (s *testUsers) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {
@@ -113,7 +119,7 @@ func activeUser(id, email string, password string) *domain.User {
 	return &domain.User{ID: id, Email: email, Username: strings.Split(email, "@")[0], PasswordHash: hash, Status: "active", EmailVerifiedAt: &now}
 }
 
-func newTestService(users *testUsers) (*Service, *mail.NoopMailer, *MemoryStore, *platformcred.MemorySink) {
+func newTestService(users *testUsers) (*Service, *mail.NoopMailer, *MemoryStore, *sso.MemoryStore) {
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 1))
 	return newTestServiceWithAdmission(users, adm)
@@ -121,19 +127,18 @@ func newTestService(users *testUsers) (*Service, *mail.NoopMailer, *MemoryStore,
 
 // newTestServiceWithAdmission 用给定准入实现构造服务：admission 是构造必需依赖，
 // 不再有可选注入 setter。
-func newTestServiceWithAdmission(users *testUsers, admission tenantadmission.TenantAdmission) (*Service, *mail.NoopMailer, *MemoryStore, *platformcred.MemorySink) {
+func newTestServiceWithAdmission(users *testUsers, admission tenantadmission.TenantAdmission) (*Service, *mail.NoopMailer, *MemoryStore, *sso.MemoryStore) {
 	mailer := &mail.NoopMailer{}
 	store := NewMemoryStore()
-	sink := platformcred.NewMemorySink()
-	revocation := platformcred.New(sink, platformcred.NewMemoryReporter(), time.Hour)
+	sessions := sso.NewMemoryStore()
 	svc := NewService(Deps{
 		Users: users, Writer: users, Store: store, Throttle: allowThrottle{},
 		Captchas: allowCaptcha{}, Mailer: mailer, Admission: admission,
-		Revocation: revocation, PagesURL: "http://localhost:5173",
-		Auditor: notify.NewAuditor(&notify.NoopQueue{}),
+		Completion: NewMemoryCompletion(users, users), Sessions: sessions, PagesURL: "http://localhost:5173",
+		Auditor:  notify.NewAuditor(&notify.NoopQueue{}),
 		Renderer: mail.NewTemplateRenderer(), Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
 	})
-	return svc, mailer, store, sink
+	return svc, mailer, store, sessions
 }
 
 func TestRequestResetSendsEmailAndStoresHash(t *testing.T) {
@@ -189,11 +194,11 @@ func ttlService(t *testing.T, cfg domain.TenantConfig) (*Service, *saveCountingS
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	mailer := &mail.NoopMailer{}
 	store := &saveCountingStore{Store: NewMemoryStore()}
-	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
+	sessions := sso.NewMemoryStore()
 	return NewService(Deps{
 		Users: users, Writer: users, Store: store, Throttle: allowThrottle{},
-		Captchas: allowCaptcha{}, Mailer: mailer, Admission: adm, Revocation: revocation,
-		PagesURL: "http://localhost:5173", 		Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
+		Captchas: allowCaptcha{}, Mailer: mailer, Admission: adm, Completion: NewMemoryCompletion(users, users), Sessions: sessions,
+		PagesURL: "http://localhost:5173", Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
 		Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
 	}), store, mailer
 }
@@ -243,11 +248,11 @@ func TestRequestResetAdmissionDeniedBeforeUserLookup(t *testing.T) {
 	adm.SetErr(tenantadmission.UnavailableDenial())
 	mailer := &mail.NoopMailer{}
 	store := &saveCountingStore{Store: NewMemoryStore()}
-	revocation := platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour)
+	sessions := sso.NewMemoryStore()
 	svc := NewService(Deps{
 		Users: users, Writer: users, Store: store, Throttle: allowThrottle{},
-		Captchas: allowCaptcha{}, Mailer: mailer, Admission: adm, Revocation: revocation,
-		PagesURL: "http://localhost:5173", 		Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
+		Captchas: allowCaptcha{}, Mailer: mailer, Admission: adm, Completion: NewMemoryCompletion(users, users), Sessions: sessions,
+		PagesURL: "http://localhost:5173", Auditor: notify.NewAuditor(&notify.NoopQueue{}), Renderer: mail.NewTemplateRenderer(),
 		Brands: tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
 	})
 
@@ -265,74 +270,35 @@ func TestRequestResetAdmissionDeniedBeforeUserLookup(t *testing.T) {
 	}
 }
 
-func TestResetConsumesTokenChangesPasswordAndRevokes(t *testing.T) {
+func TestResetCompletesOnceAndInvalidatesOldSessions(t *testing.T) {
 	users := newTestUsers()
 	u := activeUser("u1", "alice@example.com", "Old!Pass123")
 	users.add(u)
-	svc, _, _, sink := newTestService(users)
+	svc, _, _, sessions := newTestService(users)
 	ctx := domain.WithTenant(context.Background(), "t1")
 
 	if err := svc.RequestReset(ctx, resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	token := extractToken(t, svc, ctx)
+	if _, err := sessions.Create(ctx, "t1", u.ID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	if err := svc.Reset(ctx, token, "New!Pass456"); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 	if !passwordhash.Default().Verify(u.PasswordHash, "New!Pass456") {
 		t.Fatal("password hash not updated")
 	}
-	if got := sink.Steps(); len(got) < 2 || got[0] != platformcred.StepBumpCredentialVersion || got[1] != platformcred.StepRevokeUser {
-		t.Fatalf("account revoke must bump generation then mark user, steps = %v", got)
+	if u.CredentialVersion != 1 {
+		t.Fatalf("credential generation = %d, want exactly one increment", u.CredentialVersion)
+	}
+	remaining, err := sessions.ListByUser(ctx, "t1", u.ID)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("old sessions remain: %v/%v", remaining, err)
 	}
 	if err := svc.Reset(ctx, token, "Another!789"); err == nil {
 		t.Fatal("token should be single-use")
-	}
-}
-
-// TestResetRevokeFailureLeavesPasswordUntouched 是 revoke-before-write 的端到端注入断言。
-func TestResetRevokeFailureLeavesPasswordUntouched(t *testing.T) {
-	users := newTestUsers()
-	u := activeUser("u1", "alice@example.com", "Old!Pass123")
-	users.add(u)
-	svc, _, _, sink := newTestService(users)
-	ctx := domain.WithTenant(context.Background(), "t1")
-
-	sink.SetFail(platformcred.StepRevokeUser, errors.New("redis down"))
-	token := extractToken(t, svc, ctx)
-	err := svc.Reset(ctx, token, "New!Pass456")
-	api, ok := err.(*response.APIError)
-	if !ok || api.HTTPStatus != 503 || api.Code != response.CodeStateUnavailable {
-		t.Fatalf("critical revocation failure must be 503, got %v", err)
-	}
-	if !passwordhash.Default().Verify(u.PasswordHash, "Old!Pass123") {
-		t.Fatal("password was changed despite revocation failure")
-	}
-	if got := sink.Steps(); !reflectStepsEqual(got, []string{platformcred.StepBumpCredentialVersion, platformcred.StepRevokeUser}) {
-		t.Fatalf("must stop after critical failure, steps = %v", got)
-	}
-}
-
-func reflectStepsEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func TestResetRejectsWeakPassword(t *testing.T) {
-	users := newTestUsers()
-	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
-	svc, _, _, _ := newTestService(users)
-	ctx := domain.WithTenant(context.Background(), "t1")
-	token := extractToken(t, svc, ctx)
-	if err := svc.Reset(ctx, token, "123"); err == nil {
-		t.Fatal("weak password should be rejected")
 	}
 }
 
@@ -372,7 +338,7 @@ func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
 	users.add(u)
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
-	svc, _, _, sink := newTestServiceWithAdmission(users, stub)
+	svc, _, _, _ := newTestServiceWithAdmission(users, stub)
 
 	ctx := domain.WithTenant(context.Background(), "t1")
 	// RequestReset 现在也先做租户准入，跨区租户无法领取令牌；这里直接传占位令牌，
@@ -386,8 +352,8 @@ func TestResetDeniedByAdmissionHasNoSideEffects(t *testing.T) {
 	if !passwordhash.Default().Verify(u.PasswordHash, "Old!Pass123") {
 		t.Fatal("password was changed despite region denial")
 	}
-	if len(sink.Steps()) != 0 {
-		t.Fatalf("denied reset had side effects: %v", sink.Steps())
+	if u.CredentialVersion != 0 {
+		t.Fatal("denied reset advanced credential generation")
 	}
 	if stub.CallCount() != 1 {
 		t.Fatalf("admission calls = %d, want 1", stub.CallCount())
@@ -408,13 +374,12 @@ func TestResetUsesAdmittedPasswordPolicy(t *testing.T) {
 	if err := svc.Reset(ctx, token, "New!Pass456"); err == nil {
 		t.Fatal("password shorter than admitted policy must be rejected")
 	}
-	token2 := extractToken(t, svc, ctx)
-	if err := svc.Reset(ctx, token2, "VeryLongStr0ng!Pass456"); err != nil {
+	if err := svc.Reset(ctx, token, "VeryLongStr0ng!Pass456"); err != nil {
 		t.Fatalf("admitted policy should accept long password: %v", err)
 	}
-	// 每次 extractToken（RequestReset）+ 每次 Reset 各一次 Admit：2 次发信 + 2 次重置。
-	if stub.CallCount() != 4 {
-		t.Fatalf("admission calls = %d, want 4", stub.CallCount())
+	// 同一链接的一次发信和两次重置分别执行准入。
+	if stub.CallCount() != 3 {
+		t.Fatalf("admission calls = %d, want 3", stub.CallCount())
 	}
 }
 

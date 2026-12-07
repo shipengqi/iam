@@ -696,8 +696,17 @@ iam/
 - **【已实施】** 密码策略：长度 ≥ 8（上限 128），复杂度四项默认关闭、租户可显式开启；密码历史默认最近 5 次不可重用（`history_count=0` 显式关闭），无强制 90 天更换。默认遵循 NIST SP 800-63B：长口令短语优先于字符类别组合。
 - **【已实施】** 密码泄露检测：`domain.OfflineLeaked` 内置 SHA-1 弱口令字典；`platform/passwordleak` 支持 HIBP k-anonymity（只发 SHA-1 前 5 位）。`PASSWORD_LEAK_MODE=offline|hibp`：离线是显式模式，HIBP 远端故障/超时返回 503，不静默判为未泄露。
 - **【已确认 v0.3】** 错误锁定：默认 5 次失败锁定 15 分钟，次数/时长/递增倍数租户可配；锁定事件进审计并通知用户；支持管理员解锁与自助验证码解锁。
-- **【已确认 v0.3】** 重置 Token 一次性、15 分钟有效、用后即焚；重置成功自动踢下线所有会话并通知用户。
+- **【已实施】** 重置 Token 只允许一次改密，默认 15 分钟有效、期限可由租户策略配置；同一输入可确认已提交结果，不能再次改密或延长期限。重置成功作废全部旧代际认证并通知用户，完成与故障语义见 §16.3.1。
 - **【已实施】** 哈希算法支持配置切换（默认 SHA-256 预哈希 + bcrypt；`PASSWORD_HASH_ALGORITHM=argon2id` 切换 Argon2id），参数经部署契约注入，哈希串自描述；旧格式仍可校验并在下一次成功认证时透明升级。
+
+### 16.3.1 恢复完成（2026-12-07）
+
+- **模块与 seam**：`accountrecovery.Service.Reset` 保留原有调用 interface；`Completion` 拥有恢复完成的持久提交和回取，生产 database adapter 与确定性 memory adapter 跨同一 seam。输入校验、账号资格、历史校验与完成结果的 locality 收进恢复模块。
+- **单次与重试**：恢复权按租户、用途、最新链接和原 TTL 校验；校验失败或未提交的存储失败不提前消费链接。恢复令牌摘要标识同次操作，回取时用当前账号的密码哈希验证同一输入；回执仅保存完成代际，不保存原始令牌、密码、密码哈希或额外的低成本密码校验值。原期限内同链接、同密码只回取已完成结果；不同密码、过期或被替代链接不能再次使用。
+- **同事务提交**：复用 `uow.Execute` 的 `operation_records`、租户串行化与 outbox；锁定当前账号后校验密码历史，以锁定行的旧哈希归档。新密码、历史、一次凭据代际递增、`account.password_reset` 审计事实和回执一起提交；不递增无关策略版本。恢复完成使用原生 `audit.logged` 信封，outcome 为 `success`，保留现有 Webhook 订阅和载荷格式；worker 生成审计行，不另发重复改密审计。
+- **通知与清理**：已发布品牌可读取且可渲染时，改密通知 envelope 同事务入 outbox，响应丢失后的重试不重复入队；品牌读取/渲染失败取消通知并独立记录投递失败，不使用默认品牌冒充事实。同步邮件 adapter 在完成后才发送。旧凭据的权威失效由同事务代际递增承担；Redis 清理只删除旧代际会话，失败可观察且不把已提交改密改判为失败，也不删除后来建立的新代际登录。
+- **故障结果**：账号存储、历史、outbox 或回执无法确认时返回 503；账号不存在/不可认证或恢复权无效为校验错误。提交结果未知保留恢复权，重试查询持久回执；回取还检查当前账号状态和凭据代际，不能确认已被后续改密、全局作废或停用取代的结果。
+- **验证**：恢复 interface 的同链接纠正输入、503 重试、过期/替代链接、旧结果拒绝与新会话保留；真实 PostgreSQL 覆盖密码/历史/审计/回执失败回滚、进程重建与响应丢失回取、独立 adapter 并发仅提交一次。数据库与 Redis 不构成分布式事务；memory adapter 不作为 SQL 回滚的证明。遵循 ADR-0005 与 ADR-0011。
 
 ### 16.4 MFA
 
@@ -856,7 +865,7 @@ iam/
   - **测试**：累计 145 个测试函数，全量 build/vet/test 通过。
   - **真实端到端验证**：PG+Redis 下实测——SSO 登录写 Cookie + Redis Session；`prompt=none` 无 Cookie 返回 login_required、带 Cookie 直接签发 code；租户关闭 SSO 后 login 返回 403；密码策略改为 12 位后 11 位被拒、16 位成功。开关与策略均**即时生效无需重启**。
   - **MySQL 迁移实测通过**：MySQL 26.10.0 容器执行 `migrations/mysql/000001_init.up.sql` 成功，12 张表全部创建。至此 PG18 与 MySQL 8+ 双方言迁移均已实机验证。
-  - **access token 即时撤销（2026-11-28；2026-11-29 深化）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。**撤销编排已收进 `credentialrevocation` 深模块（HANDOFF §4.21）**：调用方只声明「主体已作废」并原样上抛错误；关键步骤失败 fail-closed 503 且不落库，非关键失败内部聚合；改密/停用等改为 revoke-before-write，旧的 `_ =`/warn-only 吞错全删。详见 HANDOFF §2.3、§4.21。
+  - **access token 即时撤销（2026-11-28；2026-11-29 深化）**：token 增加 `jti`/`sid`；Redis 保存 jti 单点撤销与 sid/user 级撤销时间点；SSO 登出、`/oauth2/revoke`、管理面停用/删除/改密（经 gRPC `RevokeUserTokens`）均使旧 token 立即失效，撤销后重新登录的 token 不受影响。登出增加 Cookie/Bearer 身份校验，防止伪造 `X-User-ID` 把他人下线。**撤销编排已收进 `credentialrevocation` 深模块（HANDOFF §4.21）**：调用方只声明「主体已作废」并原样上抛错误；关键步骤失败 fail-closed 503 且不落库，非关键失败内部聚合；当时改密/停用等改为 revoke-before-write，旧的 `_ =`/warn-only 吞错全删；用户自助密码恢复的当前提交规则见 §16.3.1。详见 HANDOFF §2.3、§4.21。
   - **登录阶段强制 MFA（needs_mfa 端到端，2026-11-29）**：密码正确但用户 `MFAEnabled || RequireMFA` 时，`Login`/`ssoLogin` 返回 401 `NEEDS_MFA` + `mfa_token`（不签 token）；`POST /api/v1/auth/mfa/verify` 接受 `{code, mfa_token?}`，有 token 时经 `mfachallenge` 深模块（复用 C2 `onetime`）原子消费挑战、跨租户校验、验证因子后建立 SSO Session + Cookie；无 token 维持既有 Session step-up。挑战 TTL 300s、重放拒绝、存储不可用 503 fail-closed。设计见 [archive/design/needs-mfa-design.md](archive/design/needs-mfa-design.md)，详见 HANDOFF §4.22。
 
 - **依赖选型（GitHub 实测调研，2026-11-28）**：
