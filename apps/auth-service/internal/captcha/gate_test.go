@@ -2,8 +2,11 @@ package captcha_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image/png"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +28,32 @@ func TestGateImageModeConsumesOnce(t *testing.T) {
 	var apiErr *response.APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeValidation {
 		t.Fatalf("replay must be 400 validation, got %v", err)
+	}
+}
+
+func TestGateImageChallengeKeepsCanvasSize(t *testing.T) {
+	gate := captcha.NewGate(captcha.NewMemoryStore())
+	challenge, err := gate.Issue(context.Background(), admitted("image"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if challenge.Mode != captcha.ModeImage || challenge.Data == "" {
+		t.Fatalf("image challenge = %+v", challenge)
+	}
+	encoded := challenge.Data
+	if i := strings.Index(encoded, "base64,"); i >= 0 {
+		encoded = encoded[i+len("base64,"):]
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := img.Bounds().Size(); got.X != 120 || got.Y != 40 {
+		t.Fatalf("captcha size = %dx%d, want 120x40", got.X, got.Y)
 	}
 }
 

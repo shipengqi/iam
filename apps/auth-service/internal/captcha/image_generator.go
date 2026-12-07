@@ -19,10 +19,16 @@ func newImageIssuer(store Store, ttl time.Duration) *imageIssuer {
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
+	// 保持原有 120x40 画布，避免改变登录页布局；字形统一用易读的
+	// 无衬线体，去掉会盖住字符的粗干扰线和容易被误认成答案的噪点字符。
+	const (
+		width  = 120
+		height = 40
+	)
 	driver := base64Captcha.NewDriverString(
-		40, 120, 6,
-		base64Captcha.OptionShowHollowLine|base64Captcha.OptionShowSineLine,
-		4, "23456789ABCDEFGHJKLMNPQRSTUVWXYZ", nil, nil, nil,
+		height, width, 0,
+		0,
+		4, "23456789ABCDEFGHJKLMNPQRSTUVWXYZ", nil, nil, []string{"wqy-microhei.ttc"},
 	)
 	return &imageIssuer{
 		captcha: base64Captcha.NewCaptcha(driver, base64Captcha.DefaultMemStore),

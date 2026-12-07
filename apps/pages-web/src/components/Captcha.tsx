@@ -21,6 +21,8 @@ interface CaptchaProps {
 
 const IMAGE_WIDTH = 300;
 const IMAGE_HEIGHT = 160;
+const TEXT_CAPTCHA_WIDTH = 120;
+const TEXT_CAPTCHA_HEIGHT = 40;
 
 function imageSrc(value?: string): string | undefined {
   if (!value) return undefined;
@@ -103,8 +105,8 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
           <Card.CaptchaImage
             src={imageSrc(challenge.data)}
             alt={t("captcha.imageAlt")}
-            width={120}
-            height={40}
+            width={TEXT_CAPTCHA_WIDTH}
+            height={TEXT_CAPTCHA_HEIGHT}
           />
         </Card.Row>
         <Card.Meta>
