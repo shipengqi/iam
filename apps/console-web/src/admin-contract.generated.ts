@@ -143,7 +143,6 @@ export const INTENTS = {
   "WEBHOOK_TEST": { routeID: "testWebhook", routeIDs: ["testWebhook"], localOnly: false, label: "测试 Webhook", refresh: "server" },
   "ROLE_DATA_SCOPE": { routeID: null, routeIDs: [], localOnly: true, label: "更新数据范围", refresh: "none" },
   "IDP_TEST": { routeID: null, routeIDs: [], localOnly: true, label: "测试连接", refresh: "none" },
-  "AUDIT_EXPORT": { routeID: null, routeIDs: [], localOnly: true, label: "导出审计", refresh: "none" },
 } as const;
 
 export type RouteID = keyof typeof ROUTES;

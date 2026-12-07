@@ -62,7 +62,6 @@ export interface AdminWriteActions {
   createABAC: (input: ABACPolicyInput) => Promise<WriteResult>;
   saveABAC: (id: string, input: ABACPolicyInput) => Promise<WriteResult>;
   removeABAC: (id: string) => Promise<WriteResult>;
-  exportAudit: () => Promise<WriteResult>;
 }
 
 interface ActionMeta {
@@ -233,6 +232,5 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     createABAC: (input) => runAsync("ABAC_CREATE", { input }),
     saveABAC: (id, input) => runAsync("ABAC_SAVE", { id, input }),
     removeABAC: (id) => runAsync("ABAC_DELETE", { id }),
-    exportAudit: () => run("AUDIT_EXPORT", {}),
   };
 }

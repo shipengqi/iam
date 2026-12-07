@@ -76,7 +76,6 @@ export interface WriteParams {
   ABAC_CREATE: { input: ABACPolicyInput };
   ABAC_SAVE: { id: string; input: ABACPolicyInput };
   ABAC_DELETE: { id: string };
-  AUDIT_EXPORT: Record<string, never>;
 }
 
 /** 写意图集合由生成的 INTENTS 唯一拥有；WriteParams 只补充参数形状。 */

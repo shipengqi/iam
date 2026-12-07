@@ -1,8 +1,12 @@
 package admincontract
 
 // Intents is the complete declaration of console write intents, including the
-// six local-only ones that have no server endpoint. Every live intent names a
+// two local-only ones that have no server endpoint. Every live intent names a
 // Route.ID; the generated TS INTENTS table is derived from this declaration.
+//
+// Read-only actions that need a non-Envelope response (audit CSV export) are
+// NOT intents: the console calls the declared route directly, since a GET has
+// no write to bind here.
 var Intents = []Intent{
 	// Live intents: the server owns the domain rules and each maps to a route.
 	live("ORG_CREATE", "createOrg", "创建组织"),
@@ -53,8 +57,6 @@ var Intents = []Intent{
 	// Local-only intents: no registered endpoint; never routed to the HTTP port.
 	local("ROLE_DATA_SCOPE", "更新数据范围"),
 	local("IDP_TEST", "测试连接"),
-	// 审计导出是只读 GET，不绑写意图；前端直接请求 exportAuditLogs 路由。
-	local("AUDIT_EXPORT", "导出审计"),
 }
 
 func live(id, routeID, label string) Intent {

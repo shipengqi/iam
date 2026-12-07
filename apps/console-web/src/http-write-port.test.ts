@@ -221,10 +221,10 @@ test("生成的 routeID / routeIDs 与 HTTP adapter 的路由绑定逐项一致"
 });
 
 test("生成契约在类型层把 localOnly 意图排除在 HTTP 端口之外", () => {
-  const intent = "AUDIT_EXPORT" as const;
+  const intent = "IDP_TEST" as const;
   assert.equal(INTENTS[intent].localOnly, true);
   assert.equal(INTENTS[intent].routeID, null);
   // @ts-expect-error localOnly 意图不属于 LiveWriteSpec，HTTP 端口不再需要 default:throw
-  const forbidden: LiveWriteSpec = { intent, label: "导出审计", params: {}, refresh: "none", localOnly: true };
+  const forbidden: LiveWriteSpec = { intent, label: "测试连接", params: {}, refresh: "none", localOnly: true };
   assert.equal(forbidden.intent, intent);
 });

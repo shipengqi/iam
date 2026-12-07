@@ -76,7 +76,6 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   },
   { name: "publishBranding", intent: "BRANDING_PUBLISH", invoke: (a) => a.publishBranding() },
   { name: "savePolicies", intent: "POLICY_SAVE", invoke: (a) => { void a.savePolicies(tenantConfigFixture()); } },
-  { name: "exportAudit", intent: "AUDIT_EXPORT", invoke: (a) => a.exportAudit() },
 ];
 
 test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly 路由全覆盖", async () => {
