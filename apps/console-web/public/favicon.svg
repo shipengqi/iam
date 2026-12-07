@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#1D1D1F"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="IAM">
+  <!-- 深色抬升底 + 白色字：浅色界面上是深色块，dark 界面上靠色差和细描边仍能看清块面。 -->
+  <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="#2C2C2E" stroke="#FFFFFF" stroke-opacity="0.35"/>
   <circle cx="50" cy="14" r="6" fill="#FFE3D6"/>
-  <text x="31" y="34" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" text-anchor="middle" dominant-baseline="central">ID</text>
+  <text x="30" y="34" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Arial, sans-serif" font-size="30" font-weight="600" text-anchor="middle" dominant-baseline="central">ID</text>
 </svg>

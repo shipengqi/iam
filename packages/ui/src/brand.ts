@@ -28,6 +28,9 @@ export const DEFAULT_BRAND: Branding = {
   primaryColor: "#FFE3D6",
 };
 
+/** 产品默认图标：favicon 与未配置 logo 时的回退标记共用同一份静态资源。 */
+export const DEFAULT_MARK_URL = "/favicon.svg";
+
 /** wire → 展示模型：字段补齐一次，调用方不再逐字段复制。 */
 export function brandingFromWire(wire: Branding, tenantId?: string): Branding {
   return { ...DEFAULT_BRAND, ...wire, tenantId: tenantId ?? wire.tenantId };

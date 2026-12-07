@@ -72,7 +72,8 @@
 }
 .iam-brand::after { content: ""; position: absolute; inset: 0; background: var(--iam-overlay); pointer-events: none; }
 .iam-brand > * { position: relative; z-index: 1; }
-.iam-brand-mark { width: 32px; height: 32px; border-radius: 9px; background: var(--iam-primary); color: var(--iam-primary-ink); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 500; }
+/* 默认产品图标就是 favicon 本体；深色主题下由 SVG 自带的浅色描边勾边，无需切换图片。 */
+.iam-brand-mark { width: 32px; height: 32px; border-radius: 9px; object-fit: contain; flex: none; }
 .iam-brand-logo { width: 32px; height: 32px; border-radius: 9px; object-fit: contain; padding: 4px; background: rgba(255, 255, 255, 0.6); }
 .iam-brand-favicon { width: 16px; height: 16px; border-radius: 4px; object-fit: contain; }
 .iam-brand-top { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 500; }

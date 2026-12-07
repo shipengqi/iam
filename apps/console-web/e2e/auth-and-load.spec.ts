@@ -28,6 +28,7 @@ test("授权回调 state 不匹配时停在失败页，不挂载管理台", asyn
 test("已登录时加载真实集合，且不可用集合不冒充 live 数据", async ({ page }) => {
   await mockConsole(page);
   await gotoConsole(page);
+  await expect(page.locator(".console-mark")).toHaveAttribute("src", "/favicon.svg");
   await expect(page.locator(".console-chip", { hasText: "t-bootstrap" })).toBeVisible();
   // 集合是异步加载的：用可重试断言等待每个 metric 收敛，避免 allTextContents 读到加载前快照。
   await expect(page.locator(".metric").filter({ hasText: "用户" })).toContainText("2");

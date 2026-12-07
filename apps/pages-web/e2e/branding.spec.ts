@@ -45,9 +45,9 @@ test.describe("品牌定制在各页面生效", () => {
     expect(response.headers()["content-type"]).toContain("image/svg+xml");
   });
 
-  test("未配置 Logo 时回退到默认 ID 标记", async ({ page }) => {
+  test("未配置 Logo 时回退到默认产品图标", async ({ page }) => {
     await gotoPage(page, "/", { productName: "无 Logo 租户", logoUrl: "" });
-    await expect(page.locator(".iam-brand-mark")).toHaveText("ID");
+    await expect(page.locator(".iam-brand-mark")).toHaveAttribute("src", "/favicon.svg");
     await expect(page.locator(".iam-brand-logo")).toHaveCount(0);
   });
 

@@ -2,7 +2,7 @@ import { t, useI18n } from "./i18n/index.ts";
 // IAM 管理台外壳：顶栏 + 导航 + 页面容器。
 
 import { useEffect, useRef, useState } from "react";
-import type { ThemeMode } from "@iam/ui";
+import { DEFAULT_MARK_URL, type ThemeMode } from "@iam/ui";
 import * as session from "./oidc.ts";
 import { enterConsole, LoginRedirectError } from "./console-session.ts";
 import { LOGIN_PAGE_ERROR_KEYS } from "./login-page-url.ts";
@@ -153,7 +153,10 @@ function ConsoleShell() {
   return (
     <div className="console-shell">
       <header className="console-header">
-        <span className="console-brand">IAM Console</span>
+        <div className="console-brand-group">
+          <img className="console-mark" src={DEFAULT_MARK_URL} alt="" />
+          <span className="console-brand">IAM Console</span>
+        </div>
         <button className="console-chip" onClick={() => setConnecting(true)} title={t("header.connectionStatus")}>{data.tenant.key}</button>
         <span className="console-spacer" />
         <div className="console-header-actions">

@@ -4,7 +4,7 @@
 // 卡片内部只使用 card-view 语义原语；外壳类名来自 view-classes 声明，不散成裸字符串。
 
 import type { CSSProperties, FormEvent, ReactNode } from "react";
-import { brandingLocale, DEFAULT_BRAND, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
+import { brandingLocale, DEFAULT_BRAND, DEFAULT_MARK_URL, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
 import { Card } from "./card-view.tsx";
 import { sharedMessage } from "./messages.ts";
 import { VIEW_CLASS } from "./view-classes.ts";
@@ -129,7 +129,7 @@ export function BrandingView({
             {brand.logoUrl ? (
               <img className={VIEW_CLASS.brandLogo} src={brand.logoUrl} alt="" data-branding-field="logoUrl" />
             ) : (
-              <div className={VIEW_CLASS.brandMark}>ID</div>
+              <img className={VIEW_CLASS.brandMark} src={DEFAULT_MARK_URL} alt="" />
             )}
             <span data-branding-field="productName">{brand.productName}</span>
             {preview && brand.faviconUrl ? (
