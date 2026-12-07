@@ -63,7 +63,7 @@ export function OverviewPage() {
           {!loading && !data.activities.length ? (
             <EmptyState title={t("overview.noActivity")} description={t("overview.emptyActivityDesc")} />
           ) : null}
-          <div className="hint"><button className="btn ghost small" onClick={() => setPage("audit")}>{t("overview.viewAllAudit")}</button></div>
+          <div className="panel-foot"><button className="link-btn" onClick={() => setPage("audit")}>{t("overview.viewAllAudit")}</button></div>
         </Panel>
       </div>
     </>

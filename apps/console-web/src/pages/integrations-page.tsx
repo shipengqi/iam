@@ -135,8 +135,7 @@ export function IntegrationsPage() {
             </div>
           )) : null}
           {!loading && !data.webhooks.length ? (
-            <EmptyState title={t("integrations.noWebhooks")} description={t("integrations.webhookDesc")}
-              action={<button className="btn primary" onClick={openWebhookForm}>{t("integrations.addWebhook")}</button>} />
+            <EmptyState title={t("integrations.noWebhooks")} description={t("integrations.webhookDesc")} />
           ) : null}
         </Panel>
       </div>

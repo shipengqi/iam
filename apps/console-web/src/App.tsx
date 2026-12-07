@@ -93,6 +93,8 @@ function ConsoleShell() {
   const [connecting, setConnecting] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const navCenteredOnce = useRef(false);
 
   useEffect(() => {
     const syncHash = () => {
@@ -103,6 +105,23 @@ function ConsoleShell() {
     window.addEventListener("hashchange", syncHash);
     return () => window.removeEventListener("hashchange", syncHash);
   }, [setPage]);
+
+  // 窄屏下导航变成横向滚动条：切换页面后把当前项滚到可视区中间，避免选中项落在屏幕外。
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || !window.matchMedia("(max-width: 820px)").matches) return;
+    const active = nav.querySelector<HTMLAnchorElement>('a[aria-current="page"]');
+    if (!active) return;
+    const navBox = nav.getBoundingClientRect();
+    const activeBox = active.getBoundingClientRect();
+    const left = Math.max(
+      0,
+      nav.scrollLeft + activeBox.left - navBox.left - (nav.clientWidth - activeBox.width) / 2,
+    );
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    nav.scrollTo({ left, behavior: reduceMotion || !navCenteredOnce.current ? "auto" : "smooth" });
+    navCenteredOnce.current = true;
+  }, [page, locale]);
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -175,7 +194,7 @@ function ConsoleShell() {
         </div>
       </header>
       <div className="console-layout">
-        <nav className="console-nav" aria-label={t("nav.ariaLabel")}>
+        <nav ref={navRef} className="console-nav" aria-label={t("nav.ariaLabel")}>
           {NAV.map((item) => (
             <a key={item.key} href={`#${item.key}`} className={page === item.key ? "active" : ""}
               aria-current={page === item.key ? "page" : undefined}

@@ -19,7 +19,7 @@ export interface TenantAuthConfig {
   sso_enabled?: boolean;
   sso_session_ttl?: number;
   allow_register?: boolean;
-  /** ROPC 开关；当前 token 端点没有执行路径，页面只标注、不开放编辑。 */
+  /** 不支持 ROPC；字段仅随配置透传保留，页面只标注、不开放编辑。 */
   password_grant?: boolean;
   /** MFA 因子白名单；空值按服务端默认补齐。 */
   allowed_mfa_methods?: MfaFactor[];

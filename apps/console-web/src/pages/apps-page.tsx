@@ -49,7 +49,7 @@ export function AppsPage() {
         {loading ? <LoadingRows columns={5} /> : null}
         {!loading ? data.apps.map((app) => (
           <div className="row c5a" key={app.id}>
-            <span>{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
+            <span className="with-pill">{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
             <span className="small">{app.callback}</span>
             <span className="head-actions"><PendingRegion target={app.id}><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.policy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion></span>
           </div>
