@@ -79,7 +79,7 @@ worker 消费端与管理端查询面共用同一实现——**唯一真相源**
 | Route ID | 方法 | 路径 | Intent |
 |---|---|---|---|
 | `listAuditLogs` | GET | `/api/v1/audit-logs` | —（只读） |
-| `exportAuditLogs` | GET | `/api/v1/audit-logs/export` | `AUDIT_EXPORT`（现有 local → live） |
+| `exportAuditLogs` | GET | `/api/v1/audit-logs/export` | —（只读；`AUDIT_EXPORT` 意图已于 2026-12-07 移除，见 §5.4） |
 | `verifyAuditChain` | GET | `/api/v1/audit-logs/verify` | —（只读） |
 
 - 查询参数：`actor`、`action`、`target`、`from`、`to`、`cursor`、`limit`；全部经 `db.QueryTenant`
@@ -154,11 +154,12 @@ ARCHITECTURE §16.1 状态修正。auth-service 30 包真库全绿。
   原 worker 内 `audit_codec.go` / `audit_chain.go` 删除。
 - **端点**：`listAuditLogs`（游标分页 + actor/action/target/时间过滤）、`exportAuditLogs`（CSV，
   上限 10000 行，超限报 400）、`verifyAuditChain`（重算链 + 检查点签名；篡改 409，
-  无签名密钥 503 fail-closed）。`AUDIT_EXPORT` 保持 local 意图（GET 不绑写意图）。
+  无签名密钥 503 fail-closed）。`AUDIT_EXPORT` 当时保持 local 意图（GET 不绑写意图）；
+  该意图已于 2026-12-07 移除，导出改为前端直接调用路由，见 §5.4。
 - **console 接入**：`api.loadAuditEvents()` 取真实行，action→展示类型分类收口在
   `audit-time.auditTypeFromAction`；审计页事件列表来自端点，overview 摘要仍独立。
   **边界**：导出按钮仍禁用——后端 CSV 端点已交付，但 SDK 的 `request<T>` 只处理 JSON envelope，
-  前端下载需扩展 SDK 的非 JSON 响应能力，留作 UI 后续工作。
+  前端下载需扩展 SDK 的非 JSON 响应能力，留作 UI 后续工作。（2026-12-07 已补齐，见 §5.4）
 - **验证**：契约测试（85 路由）、handler/service/repository 测试、console 122 单测全绿；
   `TestAuditRepositoryIntegration` 在 PG 验证库通过（租户隔离、游标分页、过滤、CSV、无租户 fail-closed）。
 
@@ -180,3 +181,26 @@ ARCHITECTURE §16.1 状态修正。auth-service 30 包真库全绿。
   `TestSeedIdempotentWhenIDsOmitted`（seed 未写 user_org 却要求 active member）、
   `TestE2ESCIMWithRealDatabase`（SCIM patch 500）在干净验证库下仍失败，
   均为此前真库验证批次未覆盖的历史用例，文件不在 B5 改动范围内。
+
+### 5.4 后续变更：审计导出接通与 `AUDIT_EXPORT` 意图移除（2026-12-07）
+
+R-17 遗留的“导出按钮禁用”已补齐，同时清掉了只为标记“功能不可用”而存在的写意图。
+
+- **SDK 非 Envelope 响应**：`envelope.ts` 拆出 `sendEnvelopeRequest`，新增 `requestRawResponse`
+  ——成功体原样返回 `Response`，失败仍按 Envelope 语义抛 `IAMError`，错误码不在导出路径上分叉；
+  `session.ts` 新增 `TokenSession.requestRaw`，token 获取与 401 刷新重试复用 `request` 的同一套
+  单飞逻辑（导出不会绕过 refresh token 轮换）。
+- **console 接入**：`api.exportAuditLogs(query)` 请求 `exportAuditLogs` 路由并返回
+  `{ filename, blob }`，文件名取自 `Content-Disposition`（只取 basename）；`download.ts` 承担
+  `attachmentFilename` 与 `saveFile`（Blob + `a[download]`，对象 URL 延后一拍释放）。
+  审计页按钮改为可用的 `PendingButton`，失败内联展示 `describeConsoleError` 结果。
+- **过滤语义（边界）**：导出复用列表同一份 `applied`——`actor_like` + UTC `from/to`，服务端全量
+  生成，不受已加载页数限制；**事件类型筛选只在已加载行上生效，不参与导出**（分类规则是前端
+  `auditTypeFromAction`，后端无等价谓词），页面底部提示已如实写明。导出列是审计原始行
+  （含 `sequence` / `hash` 等取证字段），与页面 5 列表格列不同。
+- **契约清理**：`AUDIT_EXPORT` 从 `admincontract.Intents` 移除（写意图 44 → 43，localOnly 3 → 2），
+  `write-actions.exportAudit` / `write-ports` 参数形状 / 覆盖用例同步删除；`intents.go` 头注释补充
+  规则：需要非 Envelope 响应的只读动作不是写意图，前端直接调用已声明路由。
+- **验证**：`admincontract` Go 测试（43 意图 / 2 localOnly）与 `go vet` 通过；console-web typecheck、
+  139 单测（含导出 401 刷新重试、422 拒绝、文件名解析）与 46 项 e2e 全通过（新增用例断言
+  `actor_like` 参数、租户头、下载文件名与内容）。
