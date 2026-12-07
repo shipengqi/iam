@@ -4,7 +4,7 @@
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type { api } from "./api.ts";
-import { accountStatusToWire, clientStatusToWire } from "./status.ts";
+import { accountStatusToWire, clientStatusToWire, webhookStatusToWire } from "./status.ts";
 import { setRolePermissions } from "./role-permissions.ts";
 import type { HttpWritePort, LiveIntent, WriteIntent, WriteParams, WriteSpec } from "./write-ports.ts";
 
@@ -22,7 +22,7 @@ type AdminApiMethods = Pick<typeof api,
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
   | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
   | "createABACPolicy" | "saveABACPolicy" | "deleteABACPolicy"
-  | "createWebhook" | "listWebhooks" | "updateWebhook" | "deleteWebhook" | "testWebhook"
+  | "createWebhook" | "loadWebhooks" | "updateWebhook" | "deleteWebhook" | "testWebhook"
 >;
 
 export type AdminHttpApi = {
@@ -158,15 +158,15 @@ const ROUTE_EXECUTORS = {
     const input = p(params, "WEBHOOK_CREATE");
     return api.createWebhook({
       url: input.url,
-      events: input.events ? input.events.split(",").map((e) => e.trim()).filter(Boolean) : [],
+      events: input.events,
       secret: input.secret ?? "",
-      status: input.status,
+      ...(input.status ? { status: webhookStatusToWire(input.status) } : {}),
     });
   },
   updateWebhook: (api, params) => {
     const { id, status } = p(params, "WEBHOOK_TOGGLE");
     // 启停只需 status；后端 Update 支持局部更新，保留原 url/events/secret。
-    return api.updateWebhook(id, { url: "", events: [], status });
+    return api.updateWebhook(id, { ...(status ? { status: webhookStatusToWire(status) } : {}) });
   },
   deleteWebhook: (api, params) => api.deleteWebhook(p(params, "WEBHOOK_DELETE").id),
   testWebhook: (api, params) => api.testWebhook(p(params, "WEBHOOK_TEST").id),

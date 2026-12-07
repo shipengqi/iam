@@ -41,6 +41,11 @@ export function providerStatusFromWire(wire: unknown): ProviderStatus {
   return enabledFromWire(wire);
 }
 
+/** Webhook 后端使用 active/inactive；inactive 与未知值都收口为 disabled。 */
+export function webhookStatusFromWire(wire: unknown): WebhookStatus {
+  return enabledFromWire(wire);
+}
+
 /** 账号写方向：UI 的 disabled 只有这一处翻译成后端 suspended。 */
 export function accountStatusToWire(status: AccountStatus): "active" | "suspended" {
   return status === "active" ? "active" : "suspended";
@@ -49,6 +54,11 @@ export function accountStatusToWire(status: AccountStatus): "active" | "suspende
 /** 客户端写方向：wire 本身就是 active/disabled。 */
 export function clientStatusToWire(status: ClientStatus): "active" | "disabled" {
   return status === "active" ? "active" : "disabled";
+}
+
+/** Webhook 写方向：UI 的 disabled 翻译成后端 inactive。 */
+export function webhookStatusToWire(status: WebhookStatus): "active" | "inactive" {
+  return status === "active" ? "active" : "inactive";
 }
 
 export function nextStatus<T extends EnabledStatus>(current: T): T {

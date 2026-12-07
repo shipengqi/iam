@@ -1,18 +1,98 @@
 import { t } from "../i18n/index.ts";
 // SCIM / Webhook 集成
 import { useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, RefreshHint, Status } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import type { Webhook } from "../data.ts";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
+/** 订阅事件目录；值与后端 mq 事件常量一一对应。 */
+const WEBHOOK_EVENTS = [
+  { value: "*", label: "integrations.webhookEventAll" },
+  { value: "user.changed", label: "integrations.webhookEventUser" },
+  { value: "policy.changed", label: "integrations.webhookEventPolicy" },
+  { value: "branding.changed", label: "integrations.webhookEventBranding" },
+  { value: "jwks.rotated", label: "integrations.webhookEventJwks" },
+  { value: "audit.logged", label: "integrations.webhookEventAudit" },
+  { value: "notification.send", label: "integrations.webhookEventNotification" },
+  { value: "webhook.deliver", label: "integrations.webhookEventTest" },
+] as const;
+
+/** 测试投递只对包含 webhook.deliver（或 *）的订阅有意义。 */
+function canTestWebhook(hook: Webhook): boolean {
+  return hook.status === "active" && (hook.events.includes("*") || hook.events.includes("webhook.deliver"));
+}
+
+/** 生成一次性签名密钥；只在创建表单中展示，后端不会回读明文。 */
+function newWebhookSecret(): string {
+  const bytes = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function validateWebhookForm(url: string, events: string[], secret: string): string | null {
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== "https:" || !parsed.hostname) return t("integrations.webhookUrlError");
+  } catch {
+    return t("integrations.webhookUrlError");
+  }
+  if (!events.length) return t("integrations.webhookEventsError");
+  if (!secret.trim()) return t("integrations.webhookSecretError");
+  return null;
+}
+
 export function IntegrationsPage() {
-  const { data, origins, addScimToken, removeScimToken } = useConsole();
-  const { loading, errors, retry } = useCollections(["scimTokens"]);
+  const { data, origins, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, testWebhook } = useConsole();
+  const { loading, errors, retry } = useCollections(["scimTokens", "webhooks"]);
   const addingPending = useWritePending("SCIM_TOKEN_CREATE");
+  const creatingWebhookPending = useWritePending("WEBHOOK_CREATE");
   const [addingToken, setAddingToken] = useState(false);
   const [confirmToken, setConfirmToken] = useState<string | null>(null);
   const [tokenName, setTokenName] = useState("");
+  const [creatingWebhook, setCreatingWebhook] = useState(false);
+  const [confirmWebhook, setConfirmWebhook] = useState<Webhook | null>(null);
+  const [webhookFormError, setWebhookFormError] = useState<string | null>(null);
+  const [webhookForm, setWebhookForm] = useState({ url: "", secret: "", events: ["user.changed"] as string[] });
   const confirmingToken = data.scimTokens.find((token) => token.id === confirmToken) ?? null;
+
+  function openWebhookForm() {
+    setWebhookForm({ url: "", secret: newWebhookSecret(), events: ["user.changed"] });
+    setWebhookFormError(null);
+    setCreatingWebhook(true);
+  }
+
+  function toggleWebhookEvent(value: string) {
+    setWebhookFormError(null);
+    setWebhookForm((current) => {
+      if (value === "*") {
+        return { ...current, events: current.events.includes("*") ? [] : ["*"] };
+      }
+      const events = current.events.includes(value)
+        ? current.events.filter((event) => event !== value)
+        : [...current.events.filter((event) => event !== "*"), value];
+      return { ...current, events };
+    });
+  }
+
+  async function submitWebhook() {
+    const invalid = validateWebhookForm(webhookForm.url, webhookForm.events, webhookForm.secret);
+    if (invalid) {
+      setWebhookFormError(invalid);
+      return;
+    }
+    const result = await addWebhook({
+      url: webhookForm.url.trim(),
+      secret: webhookForm.secret.trim(),
+      events: webhookForm.events,
+      status: "active",
+    });
+    if (!result.ok) {
+      setWebhookFormError(result.message);
+      return;
+    }
+    setCreatingWebhook(false);
+  }
 
   return (
     <>
@@ -31,16 +111,33 @@ export function IntegrationsPage() {
           )) : null}
           {!loading && !data.scimTokens.length ? <EmptyState title={t("integrations.noTokens")} description={t("integrations.tokenDesc")} /> : null}
         </Panel>
-        <Panel title="Webhook" subtitle={t("integrations.hmacHint")}
-          actions={<><OriginBadge origin={origins.webhooks} /><button className="btn primary" disabled title={t("common.unavailable")}>{t("integrations.addWebhookUnavailable")}</button></>}>
-          <div className="row c4 head"><span>{t("common.name")}</span><span>{t("audit.event")}</span><span>{t("common.status")}</span><span>{t("permissions.action")}</span></div>
-          {data.webhooks.map((item) => (
+        <Panel title={t("integrations.webhook")} subtitle={t("integrations.hmacHint")}
+          actions={<><RefreshHint visible={loading} /><OriginBadge origin={origins.webhooks} /><button className="btn primary" onClick={openWebhookForm}>{t("integrations.addWebhook")}</button></>}>
+          <div className="row c4 head"><span>{t("integrations.webhookUrl")}</span><span>{t("audit.event")}</span><span>{t("common.status")}</span><span>{t("permissions.action")}</span></div>
+          {loading ? <LoadingRows columns={4} /> : null}
+          {!loading ? data.webhooks.map((item) => (
             <div className="row c4" key={item.id}>
-              <span>{item.name}</span><span className="small">{item.events}</span><span><Status value={item.status} /></span>
-              <span className="head-actions"><button className="btn ghost small" disabled title={t("common.unavailable")}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled title={t("common.unavailable")}>{t("common.delete")}</button></span>
+              <span className="mono small">{item.url}</span>
+              <span className="small">{item.events.length ? item.events.join(", ") : "—"}</span>
+              <span><Status value={item.status} /></span>
+              <span>
+                <PendingRegion target={item.id} className="head-actions">
+                  <button
+                    className="btn ghost small"
+                    disabled={!canTestWebhook(item)}
+                    title={canTestWebhook(item) ? t("integrations.webhookTestHint") : t("integrations.webhookTestNeedsSubscription")}
+                    onClick={() => void testWebhook(item.id)}
+                  >{t("integrations.webhookTest")}</button>
+                  <button className="btn ghost small" onClick={() => void toggleWebhook(item.id)}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
+                  <button className="btn ghost small" onClick={() => setConfirmWebhook(item)}>{t("common.delete")}</button>
+                </PendingRegion>
+              </span>
             </div>
-          ))}
-          {!data.webhooks.length ? <EmptyState title={t("integrations.noWebhooks")} description={t("integrations.webhookDesc")} /> : null}
+          )) : null}
+          {!loading && !data.webhooks.length ? (
+            <EmptyState title={t("integrations.noWebhooks")} description={t("integrations.webhookDesc")}
+              action={<button className="btn primary" onClick={openWebhookForm}>{t("integrations.addWebhook")}</button>} />
+          ) : null}
         </Panel>
       </div>
       <p className="hint">{t("integrations.scimHint")}</p>
@@ -52,6 +149,16 @@ export function IntegrationsPage() {
           requireText={confirmingToken.name}
           onClose={() => setConfirmToken(null)}
           onConfirm={() => removeScimToken(confirmingToken.id)}
+        />
+      ) : null}
+
+      {confirmWebhook ? (
+        <ConfirmDialog
+          title={`${t("common.delete")} · ${confirmWebhook.url}`}
+          description={t("integrations.confirmDeleteWebhook", { url: confirmWebhook.url })}
+          requireText={confirmWebhook.url}
+          onClose={() => setConfirmWebhook(null)}
+          onConfirm={() => removeWebhook(confirmWebhook.id)}
         />
       ) : null}
 
@@ -70,6 +177,35 @@ export function IntegrationsPage() {
         </Modal>
       ) : null}
 
+      {creatingWebhook ? (
+        <Modal title={t("integrations.createWebhook")} onClose={() => setCreatingWebhook(false)}
+          footer={<PendingButton className="btn primary" form="webhook-form" pending={creatingWebhookPending}>{t("common.create")}</PendingButton>}>
+          <form id="webhook-form" className="form-grid" onSubmit={(event) => { event.preventDefault(); void submitWebhook(); }}>
+            <label className="full"><span>{t("integrations.webhookUrl")}</span>
+              <input value={webhookForm.url} placeholder={t("integrations.webhookUrlPlaceholder")}
+                onChange={(event) => { setWebhookFormError(null); setWebhookForm({ ...webhookForm, url: event.target.value }); }} autoFocus />
+            </label>
+            <label className="full"><span>{t("integrations.webhookSecret")}</span>
+              <input className="mono" value={webhookForm.secret}
+                onChange={(event) => { setWebhookFormError(null); setWebhookForm({ ...webhookForm, secret: event.target.value }); }} />
+            </label>
+            <p className="hint full">{t("integrations.webhookSecretHint")}</p>
+            <div className="full">
+              <span className="small subtle">{t("integrations.webhookEvents")}</span>
+              <div className="policy-flags webhook-events">
+                {WEBHOOK_EVENTS.map((option) => (
+                  <label key={option.value}>
+                    <input type="checkbox" checked={webhookForm.events.includes(option.value)} onChange={() => toggleWebhookEvent(option.value)} />
+                    <span>{t(option.label)} <code className="mono small">{option.value}</code></span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            {webhookFormError ? <p className="policy-error full" role="alert">{webhookFormError}</p> : null}
+          </form>
+          <p className="hint">{t("integrations.webhookHint")}</p>
+        </Modal>
+      ) : null}
     </>
   );
 }

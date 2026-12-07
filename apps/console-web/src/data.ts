@@ -103,11 +103,15 @@ export interface ScimToken {
 
 export interface Webhook {
   id: string;
-  name: string;
   url: string;
-  events: string;
+  /** 订阅的事件类型；"*" 表示全部事件。 */
+  events: string[];
+  /** 只在创建/轮换时提交；读取接口不返回明文。 */
   secret?: string;
   status: WebhookStatus;
+  /** 服务端是否已配置签名密钥；读取接口只返回这个布尔事实。 */
+  hasSecret?: boolean;
+  createdAt?: string;
 }
 
 export interface AppItem {
@@ -233,11 +237,11 @@ export const DATA_COLLECTIONS = [
 export type DataCollection = (typeof DATA_COLLECTIONS)[number];
 
 /** 有 admin API 数据源的集合。 */
-export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens", "apps", "branding", "policies", "audit"];
+export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding", "policies", "audit"];
 
 /** 尚无服务端数据源、必须如实标为 unavailable 的集合（后端无相应写端点）。 */
 export const UNAVAILABLE_COLLECTIONS: readonly DataCollection[] = [
-  "webhooks", "activities", "pending",
+  "activities", "pending",
 ];
 
 /** 每个集合的数据来源。未在 admin API 落地的集合必须如实标记为 unavailable。 */

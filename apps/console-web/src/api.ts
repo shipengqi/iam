@@ -4,7 +4,7 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics } from "./data";
+import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
 import type { AuditResult } from "./status.ts";
 
@@ -33,7 +33,7 @@ import { path } from "./admin-contract.generated.ts";
 import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
 import type { MfaFactor, TenantConfig } from "./tenant-config.ts";
 import {
-  accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire,
+  accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire, webhookStatusFromWire,
 } from "./status.ts";
 
 type Json = Record<string, unknown>;
@@ -173,6 +173,17 @@ function tokenView(raw: Json): ScimToken {
     name: text(raw.name, t("integrations.unnamedToken")),
     prefix: text(raw.prefix),
     lastUsed: raw.last_used_at ? text(raw.last_used_at).slice(0, 16).replace("T", " ") : t("users.neverUsed"),
+  };
+}
+
+function webhookView(raw: Json): Webhook {
+  return {
+    id: text(raw.id),
+    url: text(raw.url),
+    events: stringList(raw.events),
+    status: webhookStatusFromWire(raw.status),
+    hasSecret: flag(raw.has_secret),
+    createdAt: text(raw.created_at),
   };
 }
 
@@ -357,8 +368,9 @@ export const api = {
     return request<Json>(path("createWebhook"), { method: "POST", body: JSON.stringify(input) });
   },
 
-  listWebhooks(): Promise<{ items?: Json[] }> {
-    return request(path("listWebhooks"));
+  async loadWebhooks(): Promise<Webhook[]> {
+    const data = await request<{ items?: Json[] }>(path("listWebhooks"));
+    return (data.items || []).map(webhookView);
   },
 
   updateWebhook(id: string, input: { url?: string; events?: string[]; secret?: string; status?: string }) {

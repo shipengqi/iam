@@ -269,20 +269,41 @@ func (s *WebhookService) Test(ctx context.Context, id string) (string, error) {
 		return "", response.NewAPIError(response.CodeConflict, "webhook is not active", nil)
 	}
 	// 测试事件类型固定为 webhook.deliver；只有订阅了它的 webhook 才会真正投递。
-	if !wantsEvent(hook.Events, mq.EventWebhook) {
+	events, err := decodeWebhookEvents(hook.Events)
+	if err != nil {
+		return "", response.NewAPIError(response.CodeInternal, "stored webhook events are invalid", nil)
+	}
+	if !wantsEvent(events, mq.EventWebhook) {
 		return "", response.NewAPIError(response.CodeValidation, "subscription does not include webhook.deliver", nil)
 	}
+	// worker 的显式投递载荷是 {webhook, event}；测试也必须构造同一形状，
+	// 否则消费端解出的订阅为空，测试事件会被静默丢弃。
+	signingSecret, err := secret.Decrypt(hook.Secret)
+	if err != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable, "webhook secret is unavailable", nil)
+	}
 	eventID := NewID("whtest")
-	payload, _ := json.Marshal(map[string]any{
+	testPayload, _ := json.Marshal(map[string]any{
 		"webhook_id": id, "test": true, "message": "webhook delivery test",
 	})
 	event, err := mq.NewEvent(mq.EventSpec{
 		ID: eventID, Type: mq.EventWebhook, TenantID: tenantID,
-		Payload: payload, OccurredAt: time.Now().UTC(),
+		Payload: testPayload, OccurredAt: time.Now().UTC(),
 	})
 	if err != nil {
 		return "", err
 	}
+	delivery, err := json.Marshal(map[string]any{
+		"webhook": map[string]any{
+			"id": hook.ID, "tenant_id": tenantID, "url": hook.URL,
+			"secret": signingSecret, "events": events,
+		},
+		"event": event,
+	})
+	if err != nil {
+		return "", response.NewAPIError(response.CodeInternal, "webhook test payload is invalid", nil)
+	}
+	event.Payload = delivery
 	if err := s.writer.Publish(ctx, "webhook", event); err != nil {
 		return "", err
 	}
@@ -303,11 +324,15 @@ func (s *WebhookService) DeliveryRecords(ctx context.Context, id string, limit i
 	return s.repo.DeliveryRecords(ctx, id, limit)
 }
 
-func wantsEvent(eventsJSON string, eventType string) bool {
+func decodeWebhookEvents(eventsJSON string) ([]string, error) {
 	var events []string
-	if json.Unmarshal([]byte(eventsJSON), &events) != nil {
-		return false
+	if err := json.Unmarshal([]byte(eventsJSON), &events); err != nil {
+		return nil, err
 	}
+	return events, nil
+}
+
+func wantsEvent(events []string, eventType string) bool {
 	for _, e := range events {
 		if e == "*" || e == eventType || (strings.HasSuffix(e, ".*") && strings.HasPrefix(eventType, strings.TrimSuffix(e, "*"))) {
 			return true

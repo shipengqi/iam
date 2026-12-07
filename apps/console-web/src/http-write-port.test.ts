@@ -20,7 +20,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
   };
   return {
     createOrg: record("createOrg"),
-    createWebhook: record("createWebhook"), listWebhooks: record("listWebhooks"),
+    createWebhook: record("createWebhook"), loadWebhooks: record("loadWebhooks"),
     updateWebhook: record("updateWebhook"), deleteWebhook: record("deleteWebhook"), testWebhook: record("testWebhook"),
     saveOrgMFAPolicy: record("saveOrgMFAPolicy"),
     deleteOrg: record("deleteOrg"),
@@ -106,6 +106,28 @@ test("HTTP 写端口把改密、RBAC 与 IdP 意图映射到对应 API 原语", 
   assert.deepEqual(calls[6].args, [{ code: "users:read", resource: "users", action: "read", description: "读取用户" }]);
   assert.deepEqual(calls[7].args, ["p1"]);
   assert.deepEqual(calls[8].args, [{ key: "corp", name: "企业 IdP", type: "oidc", callback: "https://app.example.com/cb" }]);
+});
+
+test("Webhook 写意图把事件数组直传，并把 disabled 翻译为 inactive", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+
+  await port.perform(ws("WEBHOOK_CREATE", {
+    url: "https://hooks.example.com/iam",
+    events: ["user.changed", "webhook.deliver"],
+    secret: "s3cret",
+    status: "active",
+  }));
+  await port.perform(ws("WEBHOOK_TOGGLE", { id: "wh-1", status: "disabled" }));
+
+  assert.deepEqual(calls.map((call) => call.method), ["createWebhook", "updateWebhook"]);
+  assert.deepEqual(calls[0].args, [{
+    url: "https://hooks.example.com/iam",
+    events: ["user.changed", "webhook.deliver"],
+    secret: "s3cret",
+    status: "active",
+  }]);
+  assert.deepEqual(calls[1].args, ["wh-1", { status: "inactive" }]);
 });
 
 test("互斥角色写意图调用对应 API 原语", async () => {

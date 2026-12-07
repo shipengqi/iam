@@ -9,7 +9,7 @@ import type { ConsoleError } from "./console-error.ts";
 
 /** 一次加载真正涉及的集合。错误按集合归属，而不是全局第一个失败。 */
 export type LoadedCollection =
-  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "roles" | "apps" | "branding" | "audit"
+  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "webhooks" | "roles" | "apps" | "branding" | "audit"
   // 草稿集合：由 draft-collection module 装载，错误与来源仍按集合归属。
   | "policies" | "abac" | "orgMfa";
 export type LoadErrors = Partial<Record<LoadedCollection, ConsoleError>>;
@@ -27,6 +27,7 @@ export function resolveLoadErrors(results: OriginLoadResults): LoadErrors {
   add("permissions", results.permissions);
   add("providers", results.providers);
   add("scimTokens", results.scimTokens);
+  add("webhooks", results.webhooks);
   add("roles", results.roles);
   add("apps", results.apps);
   add("branding", results.branding);
@@ -44,6 +45,7 @@ export interface OriginLoadResults {
   users?: PromiseSettledResult<unknown>;
   providers?: PromiseSettledResult<unknown>;
   scimTokens?: PromiseSettledResult<unknown>;
+  webhooks?: PromiseSettledResult<unknown>;
   permissions?: PromiseSettledResult<unknown>;
   roles?: PromiseSettledResult<unknown>;
   apps?: PromiseSettledResult<unknown>;
@@ -62,6 +64,7 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     users: results.users?.status === "fulfilled" ? "live" : current.users,
     providers: results.providers?.status === "fulfilled" ? "live" : current.providers,
     scimTokens: results.scimTokens?.status === "fulfilled" ? "live" : current.scimTokens,
+    webhooks: results.webhooks?.status === "fulfilled" ? "live" : current.webhooks,
     permissions: results.permissions?.status === "fulfilled" ? "live" : current.permissions,
     roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
     audit: results.audit?.status === "fulfilled" ? "live" : current.audit,

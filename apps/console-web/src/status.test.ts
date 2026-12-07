@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   accountStatusFromWire, accountStatusToWire, clientStatusFromWire, clientStatusToWire,
-  nextStatus, statusPresentation, type AccountStatus, type MembershipStatus,
+  nextStatus, statusPresentation, webhookStatusFromWire, webhookStatusToWire,
+  type AccountStatus, type MembershipStatus,
 } from "./status.ts";
 
 test("E1: wire suspended 绝不读作 active，未知值同样 fail closed", () => {
@@ -20,6 +21,15 @@ test("客户端 wire 与账号 wire 各自翻译，互不串用", () => {
   assert.equal(clientStatusFromWire("suspended"), "disabled");
   assert.equal(accountStatusToWire("disabled"), "suspended");
   assert.equal(clientStatusToWire("disabled"), "disabled");
+});
+
+test("Webhook 的 inactive 读作 disabled，写方向还原为 inactive", () => {
+  assert.equal(webhookStatusFromWire("active"), "active");
+  assert.equal(webhookStatusFromWire("inactive"), "disabled");
+  assert.equal(webhookStatusFromWire("disabled"), "disabled");
+  assert.equal(webhookStatusFromWire(undefined), "disabled");
+  assert.equal(webhookStatusToWire("active"), "active");
+  assert.equal(webhookStatusToWire("disabled"), "inactive");
 });
 
 test("成员暂停是独立领域事实，不复用账号状态词汇", () => {

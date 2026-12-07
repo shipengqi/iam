@@ -12,6 +12,7 @@ export interface ConsoleMockState {
   bindings: Row[];
   providers: Row[];
   tokens: Row[];
+  webhooks: Row[];
   apps: Row[];
   abacPolicies: Row[];
   auditLogs: Row[];
@@ -89,6 +90,10 @@ export function seedState(): ConsoleMockState {
       config: { client_id: "cid", issuer: "https://issuer.example", callback_url: "https://example.com/cb" },
     }],
     tokens: [],
+    webhooks: [{
+      id: "wh-1", url: "https://hooks.example.com/iam",
+      events: ["user.changed", "webhook.deliver"], status: "active", has_secret: true,
+    }],
     apps: [{
       id: "app-1", name: "Demo", client_id: "demo", client_type: "public",
       token_endpoint_auth_method: "none",
@@ -262,6 +267,34 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     return {};
   }
 
+  if (method === "GET" && pathname === "/api/v1/webhooks") return { items: state.webhooks };
+  if (method === "POST" && pathname === "/api/v1/webhooks") {
+    const id = `wh-${state.webhooks.length + 1}`;
+    const webhook: Row = {
+      id, url: str(payload.url), events: arr(payload.events).map(String),
+      status: str(payload.status) || "active", has_secret: Boolean(str(payload.secret)),
+    };
+    state.webhooks.push(webhook);
+    return webhook;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/webhooks\/([^/]+)\/test$/)) && method === "POST") {
+    return { event_id: `whtest-${match[1]}`, status: "queued" };
+  }
+  if ((match = pathname.match(/^\/api\/v1\/webhooks\/([^/]+)$/))) {
+    const webhook = state.webhooks.find((item) => item.id === match![1]);
+    if (method === "PUT" && webhook) {
+      if (str(payload.status)) webhook.status = str(payload.status);
+      if (arr(payload.events).length) webhook.events = arr(payload.events).map(String);
+      if (str(payload.url)) webhook.url = str(payload.url);
+      if (str(payload.secret)) webhook.has_secret = true;
+      return webhook;
+    }
+    if (method === "DELETE") {
+      state.webhooks = state.webhooks.filter((item) => item.id !== match![1]);
+      return {};
+    }
+  }
+
   if (method === "GET" && pathname === "/api/v1/apps") return state.apps;
   if (method === "POST" && pathname === "/api/v1/apps") {
     const id = `app-${state.apps.length + 1}`;
@@ -370,7 +403,6 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
       count: page.length,
     };
   }
-
   if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;
   return {};
 }

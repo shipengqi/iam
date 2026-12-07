@@ -2,7 +2,7 @@
 // React 只把一次 load 的结果发布出去，不再自己拼 fetch / join / origins。
 
 import type {
-  AppItem, Branding, ConsoleData, DataOrigins, Org, OverviewMetrics, Permission, Provider, Role, RoleBinding, ScimToken, User,
+  AppItem, Branding, ConsoleData, DataOrigins, Org, OverviewMetrics, Permission, Provider, Role, RoleBinding, ScimToken, User, Webhook,
 } from "./data.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
 
@@ -12,6 +12,7 @@ export interface ConsoleReadPort {
   loadPermissions(): Promise<Permission[]>;
   loadProviders(): Promise<Provider[]>;
   loadScimTokens(): Promise<ScimToken[]>;
+  loadWebhooks(): Promise<Webhook[]>;
   loadApps(): Promise<AppItem[]>;
   loadBranding(): Promise<Branding>;
   loadOverview(): Promise<OverviewMetrics>;
@@ -36,7 +37,7 @@ export interface ConsoleReadResult {
 }
 
 const BASE_COLLECTIONS: readonly LoadedCollection[] = [
-  "orgs", "users", "permissions", "providers", "scimTokens", "apps", "branding", "audit",
+  "orgs", "users", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding", "audit",
 ];
 
 const ROLE_DEPENDENCIES: readonly LoadedCollection[] = ["users", "orgs", "permissions"];
@@ -50,6 +51,7 @@ function readBase(port: ConsoleReadPort, collection: LoadedCollection): Promise<
     case "permissions": return port.loadPermissions();
     case "providers": return port.loadProviders();
     case "scimTokens": return port.loadScimTokens();
+    case "webhooks": return port.loadWebhooks();
     case "apps": return port.loadApps();
     case "branding": return port.loadBranding();
     case "audit": return port.loadOverview();
@@ -77,6 +79,7 @@ export function createConsoleReadModule(port: ConsoleReadPort) {
       if (by.permissions?.status === "fulfilled") data.permissions = by.permissions.value as Permission[];
       if (by.providers?.status === "fulfilled") data.providers = by.providers.value as Provider[];
       if (by.scimTokens?.status === "fulfilled") data.scimTokens = by.scimTokens.value as ScimToken[];
+      if (by.webhooks?.status === "fulfilled") data.webhooks = by.webhooks.value as Webhook[];
       if (by.apps?.status === "fulfilled") data.apps = by.apps.value as AppItem[];
       if (by.branding?.status === "fulfilled") data.branding = by.branding.value as Branding;
       data.tenant = { ...input.snapshot.tenant, key: input.tenantKey };

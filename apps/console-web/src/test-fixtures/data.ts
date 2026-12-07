@@ -76,8 +76,8 @@ export function fixtureData(): ConsoleData {
       { id: "s2", name: "okta", prefix: "scim_3c91…", lastUsed: "11月20日" },
     ],
     webhooks: [
-      { id: "w1", name: "审计归档", url: "https://archive.example.com/iam", events: "audit.*", status: "active" },
-      { id: "w2", name: "权限变更通知", url: "https://notify.example.com/role", events: "role.changed", status: "active" },
+      { id: "w1", url: "https://archive.example.com/iam", events: ["audit.logged"], status: "active", hasSecret: true },
+      { id: "w2", url: "https://notify.example.com/role", events: ["policy.changed"], status: "active", hasSecret: true },
     ],
     apps: [
       { id: "a1", name: "控制台", protocol: "OIDC", clientId: "cli_console", callback: "https://console.acme.com/callback", status: "active" },

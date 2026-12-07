@@ -90,7 +90,7 @@ test("连接配置忽略浏览器中的旧租户/API 地址覆盖", async ({ pag
   await expect(dialog).not.toContainText("spoofed.invalid");
 });
 
-test("localOnly 功能入口一律禁用并标注暂不可用", async ({ page }) => {
+test("localOnly 功能入口保持禁用，Webhook 管理已启用", async ({ page }) => {
   await mockConsole(page);
   await gotoConsole(page);
 
@@ -102,7 +102,7 @@ test("localOnly 功能入口一律禁用并标注暂不可用", async ({ page })
   await expect(page.getByRole("button", { name: "测试连接（暂不可用）" })).toBeDisabled();
 
   await page.locator(".console-nav a", { hasText: "集成" }).click();
-  await expect(page.getByRole("button", { name: "添加 Webhook（暂不可用）" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "添加 Webhook" })).toBeEnabled();
 
   await page.locator(".console-nav a", { hasText: "审计" }).click();
   await expect(page.getByRole("button", { name: "导出（暂不可用）" })).toBeDisabled();

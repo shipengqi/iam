@@ -87,6 +87,42 @@ test("SCIM Token 明文只在创建后展示一次，关闭即清空", async ({ 
   expect(mock.requests.some((request) => request.method === "POST" && request.path === "/api/v1/scim-tokens")).toBe(true);
 });
 
+test("Webhook 创建、启停与删除走真实 admin API", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#integrations");
+  await expect(page.locator(".row", { hasText: "hooks.example.com/iam" })).toBeVisible();
+
+  await page.getByRole("button", { name: "添加 Webhook" }).click();
+  const dialog = page.getByRole("dialog", { name: "创建 Webhook" });
+  await dialog.getByLabel("回调地址").fill("https://hooks.example.com/new");
+  await dialog.getByRole("checkbox", { name: /测试投递/ }).check();
+  await dialog.getByRole("button", { name: "创建" }).click();
+
+  await expect(dialog).toHaveCount(0);
+  const row = page.locator(".row", { hasText: "hooks.example.com/new" });
+  await expect(row).toBeVisible();
+  const created = mock.requests.find((request) => request.method === "POST" && request.path === "/api/v1/webhooks");
+  expect(bodyOf(created)).toMatchObject({
+    url: "https://hooks.example.com/new",
+    events: ["user.changed", "webhook.deliver"],
+    status: "active",
+  });
+
+  await row.getByRole("button", { name: "停用" }).click();
+  await expect.poll(() => mock.requests.some((request) =>
+    request.method === "PUT" &&
+    request.path === "/api/v1/webhooks/wh-2" &&
+    bodyOf(request).status === "inactive")).toBe(true);
+  await expect(row).toContainText("已停用");
+
+  await row.getByRole("button", { name: "删除" }).click();
+  const confirm = page.getByRole("dialog", { name: /删除/ });
+  await confirm.getByLabel(/请输入/).fill("https://hooks.example.com/new");
+  await confirm.getByRole("button", { name: "确认" }).click();
+  await expect(row).toHaveCount(0);
+  expect(mock.requests.some((request) => request.method === "DELETE" && request.path === "/api/v1/webhooks/wh-2")).toBe(true);
+});
+
 test("写失败展示服务端错误文案，且不把未提交数据显示成已保存", async ({ page }) => {
   const mock = await mockConsole(page, { fail: ["/api/v1/orgs"] });
   await gotoConsole(page, "#orgs");

@@ -11,7 +11,7 @@ export type CollectionErrors = Partial<Record<LoadedCollection, ConsoleError>>;
 /** 全部集合的单一声明：顺序即全量加载顺序，新增成员由 Record 强制补齐文案。 */
 const COLLECTION_LABELS: Record<LoadedCollection, string> = {
   orgs: "nav.orgs", users: "nav.users", permissions: "nav.permissions",
-  providers: "nav.identity", scimTokens: "SCIM Token", apps: "nav.apps", branding: "nav.branding", audit: "nav.audit", roles: "nav.roles",
+  providers: "nav.identity", scimTokens: "SCIM Token", webhooks: "integrations.webhook", apps: "nav.apps", branding: "nav.branding", audit: "nav.audit", roles: "nav.roles",
   policies: "nav.policies", abac: "abac.title", orgMfa: "orgs.mfaTitle",
 };
 
