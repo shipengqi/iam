@@ -196,6 +196,9 @@ input::placeholder { color: var(--iam-muted); }
 .row:last-child { border-bottom: 0; }
 .row > * { min-width: 0; overflow-wrap: anywhere; }
 .audit-action { display: block; margin-top: 2px; font-size: 11px; color: var(--iam-muted); }
+.audit-list-scroll { max-height: 420px; overflow-y: auto; overscroll-behavior: contain; }
+.audit-list-scroll .row.head { position: sticky; top: 0; z-index: 1; }
+.audit-list-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--iam-line); }
 .row.head { font-size: 12px; color: var(--iam-muted); background: var(--iam-canvas); }
 .row.clickable { cursor: pointer; }
 .row.clickable:hover { background: var(--iam-selected); }

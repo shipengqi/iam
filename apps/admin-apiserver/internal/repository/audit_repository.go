@@ -13,13 +13,14 @@ import (
 
 // AuditFilter 是审计查询的过滤条件。租户永远来自可信上下文，不进入过滤器。
 type AuditFilter struct {
-	Actor  string
-	Action string
-	Target string
-	From   time.Time
-	To     time.Time
-	Cursor int64
-	Limit  int
+	Actor     string
+	ActorLike string
+	Action    string
+	Target    string
+	From      time.Time
+	To        time.Time
+	Cursor    int64
+	Limit     int
 }
 
 // GormAuditRepository 提供只读审计查询。所有入口强制租户作用域。
@@ -35,9 +36,17 @@ func (r *GormAuditRepository) scoped(ctx context.Context) (*gorm.DB, error) {
 	return db.QueryTenant(ctx, r.store)
 }
 
+// escapeAuditLike 转义 LIKE 通配符，避免用户输入的 % / _ 变成模式匹配。
+func escapeAuditLike(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
+
 func applyAuditFilter(q *gorm.DB, f AuditFilter) *gorm.DB {
 	if f.Actor != "" {
 		q = q.Where("actor_id = ?", f.Actor)
+	}
+	if f.ActorLike != "" {
+		q = q.Where(`actor_id LIKE ? ESCAPE '\'`, "%"+escapeAuditLike(f.ActorLike)+"%")
 	}
 	if f.Action != "" {
 		q = q.Where("action = ?", f.Action)

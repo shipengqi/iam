@@ -150,3 +150,40 @@ test("主题切换是管理员左侧的图标按钮，并按三态循环", async
   await toggle.click();
   await expect(toggle).toHaveAttribute("title", "主题：跟随系统，点击切换到浅色");
 });
+
+test("审计列表高度受限，加载更多按游标追加", async ({ page }) => {
+  await mockConsole(page);
+  const rows = [1, 2, 3, 4].map((n) => ({
+    event_id: `a-${n}`,
+    created_at: `2026-12-06T12:0${n}:00.000Z`,
+    action: n === 4 ? "account.verification_requested" : "login",
+    actor_id: `u-${n}`,
+    ip: "127.0.0.1",
+    metadata: '{"outcome":"success"}',
+  }));
+  await page.route(
+    (url) => url.pathname === "/api/v1/audit-logs",
+    async (route) => {
+      const cursor = Number(new URL(route.request().url()).searchParams.get("cursor") ?? "0");
+      const items = cursor === 0 ? rows.slice(0, 2) : rows.slice(2);
+      await route.fulfill({ json: { success: true, data: {
+        items, next_cursor: cursor === 0 ? 2 : 0, count: items.length,
+      } } });
+    },
+  );
+  await gotoConsole(page, "#audit");
+
+  const list = page.locator(".audit-list-scroll");
+  const dataRows = list.locator(".row.c5d:not(.head)");
+  await expect(dataRows).toHaveCount(2);
+  const style = await list.evaluate((el) => {
+    const computed = getComputedStyle(el);
+    return { overflowY: computed.overflowY, maxHeight: computed.maxHeight };
+  });
+  expect(style.overflowY).toBe("auto");
+  expect(style.maxHeight).toBe("420px");
+
+  await page.getByRole("button", { name: "加载更多" }).click();
+  await expect(dataRows).toHaveCount(4);
+  await expect(page.getByRole("button", { name: "加载更多" })).toHaveCount(0);
+});

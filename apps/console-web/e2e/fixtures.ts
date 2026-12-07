@@ -156,7 +156,7 @@ export function seedState(): ConsoleMockState {
   };
 }
 
-export function respond(state: ConsoleMockState, method: string, pathname: string, body: unknown): unknown {
+export function respond(state: ConsoleMockState, method: string, pathname: string, body: unknown, params?: URLSearchParams): unknown {
   const payload = obj(body);
   let match: RegExpMatchArray | null;
 
@@ -348,7 +348,29 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     return state.branding;
   }
 
-  if (method === "GET" && pathname === "/api/v1/audit-logs") return { items: state.auditLogs };
+  if (method === "GET" && pathname === "/api/v1/audit-logs") {
+    const limit = Math.max(1, Number(params?.get("limit") ?? 100) || 100);
+    const cursor = Number(params?.get("cursor") ?? 0) || 0;
+    const actorLike = params?.get("actor_like") ?? "";
+    const from = params?.get("from") ?? "";
+    const to = params?.get("to") ?? "";
+    // 用行号模拟后端数值 id，使游标分页行为与真实仓库一致。
+    let rows = state.auditLogs.map((row, index) => ({
+      ...row, id: typeof row.id === "number" ? row.id : index + 1,
+    }));
+    if (actorLike) rows = rows.filter((row) => String(row.actor_id ?? "").includes(actorLike));
+    if (from) rows = rows.filter((row) => String(row.created_at ?? "") >= from);
+    if (to) rows = rows.filter((row) => String(row.created_at ?? "") <= to);
+    if (cursor > 0) rows = rows.filter((row) => Number(row.id) < cursor);
+    rows.sort((a, b) => Number(b.id) - Number(a.id));
+    const page = rows.slice(0, limit);
+    return {
+      items: page,
+      next_cursor: page.length && rows.length > page.length ? Number(page[page.length - 1].id) : 0,
+      count: page.length,
+    };
+  }
+
   if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;
   return {};
 }
@@ -412,7 +434,7 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
         json: { success: false, error: { code: "INJECTED_FAILURE", message: "注入失败" } },
       });
     }
-    return route.fulfill({ json: { success: true, data: respond(state, request.method(), pathname, body) } });
+    return route.fulfill({ json: { success: true, data: respond(state, request.method(), pathname, body, url.searchParams) } });
   });
 
   return mock;

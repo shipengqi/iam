@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, auditTypeFromAction, filterAuditEvents,
+  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, auditRangeQuery, auditTypeFromAction, filterAuditEvents,
   formatAuditCsv, formatInstant, inRange, isInstant, toInstant,
 } from "./audit-time.ts";
 import { type AuditEvent } from "./data.ts";
@@ -172,6 +172,15 @@ test("formatAuditCsv: 事件类型列展示翻译文案而非内部 code", () =>
   const row = formatAuditCsv([event]).split("\n")[1].split(",");
   assert.equal(row[1], "登录");
   assert.ok(!row.includes("login"), "内部 code 不进入导出文案");
+});
+
+test("auditRangeQuery: UTC 日边界与 inRange 语义一致", () => {
+  const now = new Date("2026-12-07T09:25:00.000Z");
+  assert.deepEqual(auditRangeQuery("all", now), {});
+  assert.deepEqual(auditRangeQuery("today", now), { from: "2026-12-07T00:00:00.000Z" });
+  assert.deepEqual(auditRangeQuery("older", now), { to: "2026-12-06T23:59:59.999Z" });
+  assert.ok(inRange("2026-12-06T23:59:59.999Z", "older", now), "昨日末毫秒属于 older");
+  assert.ok(!inRange("2026-12-07T00:00:00.000Z", "older", now), "今日零点不属于 older");
 });
 
 test("auditTypeFromAction: account.* 归入账号事件，其他分类优先级不变", () => {

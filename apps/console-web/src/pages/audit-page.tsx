@@ -7,10 +7,13 @@ import { describeConsoleError, toConsoleError, type ConsoleError } from "../cons
 import { useCollections, useConsole } from "../store";
 import type { AuditEvent } from "../data.ts";
 import {
-  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, filterAuditEvents,
+  AUDIT_FILTER_CODES, auditEventKey, auditHeaders, auditRangeQuery, filterAuditEvents,
   formatInstant, type AuditFilter, type AuditRange,
 } from "../audit-time.ts";
 import type { AuditEventType } from "../data.ts";
+
+// 每页行数固定，列表容器由 CSS 限制高度；区分首次加载与「加载更多」，避免滚动区闪空。
+const AUDIT_PAGE_SIZE = 50;
 
 export function AuditPage() {
   const { data, origins } = useConsole();
@@ -18,30 +21,61 @@ export function AuditPage() {
   // 审计事件列表直接来自真实后端端点；overview 摘要仍由 console-read 提供。
   // 两者来源独立：端点失败时保留空列表，不伪造事件。
   const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [eventsLoading, setEventsLoading] = useState(true);
+  const [moreLoading, setMoreLoading] = useState(false);
   const [eventsError, setEventsError] = useState<ConsoleError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    setEventsLoading(true);
-    setEventsError(null);
-    api.loadAuditEvents().then((rows) => {
-      if (!cancelled) setEvents(rows);
-    }).catch((reason: unknown) => {
-      if (!cancelled) {
-        // 失败时清空内容但保留可见错误态；不能用空列表冒充「没有审计事件」。
-        setEvents([]);
-        setEventsError(toConsoleError(reason, "AUDIT_EVENTS.LOAD_FAILED"));
-      }
-    }).finally(() => { if (!cancelled) setEventsLoading(false); });
-    return () => { cancelled = true; };
-  }, [reloadKey]);
   const [actor, setActor] = useState("");
   const [eventType, setEventType] = useState<AuditEventType | "all">("all");
   const [range, setRange] = useState<AuditRange>("all");
   const [applied, setApplied] = useState<AuditFilter>({ actor: "", eventType: "all", range: "all" });
+
+  // actor 模糊匹配与 UTC 时间范围下推到服务端；事件类别依赖 auditTypeFromAction 的
+  // 分类规则，后端没有等价谓词，仍在已加载行上做客户端筛选。
+  const query = useMemo(() => ({
+    actorLike: applied.actor,
+    ...auditRangeQuery(applied.range),
+  }), [applied]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setEventsLoading(true);
+    setEventsError(null);
+    setEvents([]);
+    setNextCursor(null);
+    api.loadAuditEvents({ ...query, limit: AUDIT_PAGE_SIZE }).then((page) => {
+      if (!cancelled) {
+        setEvents(page.items);
+        setNextCursor(page.nextCursor);
+      }
+    }).catch((reason: unknown) => {
+      if (!cancelled) {
+        // 失败时清空内容但保留可见错误态；不能用空列表冒充「没有审计事件」。
+        setEvents([]);
+        setNextCursor(null);
+        setEventsError(toConsoleError(reason, "AUDIT_EVENTS.LOAD_FAILED"));
+      }
+    }).finally(() => { if (!cancelled) setEventsLoading(false); });
+    return () => { cancelled = true; };
+  }, [query, reloadKey]);
+
   const filtered = useMemo(() => filterAuditEvents(events, applied), [events, applied]);
   const summary = data.overview;
+
+  async function loadMore() {
+    if (nextCursor === null || moreLoading || eventsLoading) return;
+    setMoreLoading(true);
+    try {
+      const page = await api.loadAuditEvents({ ...query, cursor: nextCursor, limit: AUDIT_PAGE_SIZE });
+      setEvents((previous) => [...previous, ...page.items]);
+      setNextCursor(page.nextCursor);
+    } catch (reason: unknown) {
+      setEventsError(toConsoleError(reason, "AUDIT_EVENTS.LOAD_FAILED"));
+    } finally {
+      setMoreLoading(false);
+    }
+  }
 
   return (
     <>
@@ -72,7 +106,7 @@ export function AuditPage() {
           <option value="all">{t("audit.allTime")}</option><option value="today">{t("audit.today")}</option><option value="older">{t("audit.older")}</option>
         </select>
         <input type="search" value={actor} onChange={(event) => setActor(event.target.value)} placeholder={t("audit.actor")} aria-label={t("audit.actor")} />
-        <button className="btn" onClick={() => setApplied({ actor, eventType, range })}>{t("audit.filter")}</button>
+        <button className="btn" onClick={() => setApplied({ actor: actor.trim(), eventType, range })}>{t("audit.filter")}</button>
       </div>
       <Panel>
         {eventsError ? (
@@ -82,29 +116,39 @@ export function AuditPage() {
           />
         ) : (
           <>
-            <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
-            {eventsLoading ? <LoadingRows columns={5} /> : null}
-            {!eventsLoading ? filtered.map((event) => (
-              <div className="row c5d" key={event.id}>
-                <span className="mono">{formatInstant(event.occurredAt)}</span>
-                <span>
-                  {t(auditEventKey(event.event))}
-                  {event.action ? <span className="audit-action mono">{event.action}</span> : null}
-                </span>
-                <span>{event.actor}</span>
-                <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
-              </div>
-            )) : null}
-            {!eventsLoading && !filtered.length ? (
-              <EmptyState
-                title={events.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
-                description={events.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
-              />
-            ) : null}
+            <div className="audit-list-scroll" role="region" aria-label={t("audit.listAria")}>
+              <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
+              {eventsLoading ? <LoadingRows columns={5} /> : null}
+              {!eventsLoading ? filtered.map((event) => (
+                <div className="row c5d" key={event.id}>
+                  <span className="mono">{formatInstant(event.occurredAt)}</span>
+                  <span>
+                    {t(auditEventKey(event.event))}
+                    {event.action ? <span className="audit-action mono">{event.action}</span> : null}
+                  </span>
+                  <span>{event.actor}</span>
+                  <span className="mono small">{event.ip}</span><span><Status value={event.result} /></span>
+                </div>
+              )) : null}
+              {!eventsLoading && !filtered.length ? (
+                <EmptyState
+                  title={events.length ? t("audit.noMatch") : t("audit.noEventsAvailable")}
+                  description={events.length ? t("audit.noMatchDesc") : t("audit.limitedHint")}
+                />
+              ) : null}
+            </div>
+            <div className="audit-list-foot">
+              <span className="subtle">{t("audit.loadedCount", { count: filtered.length })}</span>
+              {nextCursor !== null ? (
+                <button className="btn" onClick={loadMore} disabled={moreLoading || eventsLoading}>
+                  {moreLoading ? t("audit.loadingMore") : t("audit.loadMore")}
+                </button>
+              ) : null}
+            </div>
           </>
         )}
       </Panel>
-      <p className="hint">{t("audit.limitedHint")}</p>
+      <p className="hint">{t("audit.listHint")}</p>
     </>
   );
 }

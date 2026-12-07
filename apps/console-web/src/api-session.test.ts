@@ -124,13 +124,65 @@ test("loadAuditEvents: 保留原始 action，accepted 按成功展示", async ()
       };
     };
     try {
-      const rows = await api.loadAuditEvents();
-      assert.equal(rows.length, 2);
-      assert.equal(rows[0].event, "account");
-      assert.equal(rows[0].action, "account.verification_requested");
-      assert.equal(rows[0].result, "success", "accepted 是请求已受理，不是失败");
-      assert.equal(rows[1].event, "account");
-      assert.equal(rows[1].result, "failure");
+      const page = await api.loadAuditEvents();
+      assert.equal(page.items.length, 2);
+      assert.equal(page.nextCursor, null);
+      assert.equal(page.items[0].event, "account");
+      assert.equal(page.items[0].action, "account.verification_requested");
+      assert.equal(page.items[0].result, "success", "accepted 是请求已受理，不是失败");
+      assert.equal(page.items[1].event, "account");
+      assert.equal(page.items[1].result, "failure");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("loadAuditEvents: 游标与过滤条件下推，next_cursor 原样返回", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const original = globalThis.fetch;
+    let requested = "";
+    (globalThis as any).fetch = async (url: string) => {
+      requested = String(url);
+      return {
+        ok: true, status: 200, json: async () => ({
+          success: true, data: { items: [], next_cursor: 0 },
+        }),
+      };
+    };
+    try {
+      const page = await api.loadAuditEvents({
+        cursor: 42, limit: 2, actorLike: "u-boot",
+        from: "2026-12-07T00:00:00.000Z", to: "2026-12-07T23:59:59.999Z",
+      });
+      assert.equal(page.items.length, 0);
+      assert.equal(page.nextCursor, null);
+      const url = new URL(requested, "https://console.example.com");
+      assert.equal(url.pathname, "/api/v1/audit-logs");
+      assert.equal(url.searchParams.get("cursor"), "42");
+      assert.equal(url.searchParams.get("limit"), "2");
+      assert.equal(url.searchParams.get("actor_like"), "u-boot");
+      assert.equal(url.searchParams.get("from"), "2026-12-07T00:00:00.000Z");
+      assert.equal(url.searchParams.get("to"), "2026-12-07T23:59:59.999Z");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("loadAuditEvents: next_cursor 大于 0 时暴露给调用方翻页", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async () => ({
+      ok: true, status: 200, json: async () => ({
+        success: true, data: { items: [], next_cursor: 17 },
+      }),
+    });
+    try {
+      const page = await api.loadAuditEvents();
+      assert.equal(page.nextCursor, 17);
     } finally {
       globalThis.fetch = original;
     }

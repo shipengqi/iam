@@ -15,11 +15,12 @@ func auditFilterFrom(c *gin.Context) repository.AuditFilter {
 	cursor, _ := strconv.ParseInt(q.Get("cursor"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	f := repository.AuditFilter{
-		Actor:  strings.TrimSpace(q.Get("actor")),
-		Action: strings.TrimSpace(q.Get("action")),
-		Target: strings.TrimSpace(q.Get("target")),
-		Cursor: cursor,
-		Limit:  limit,
+		Actor:     strings.TrimSpace(q.Get("actor")),
+		ActorLike: strings.TrimSpace(q.Get("actor_like")),
+		Action:    strings.TrimSpace(q.Get("action")),
+		Target:    strings.TrimSpace(q.Get("target")),
+		Cursor:    cursor,
+		Limit:     limit,
 	}
 	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
 		if t, err := time.Parse(time.RFC3339, raw); err == nil {

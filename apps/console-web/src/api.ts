@@ -239,6 +239,20 @@ function appView(raw: Json): AppItem {
   };
 }
 
+/** 审计列表游标分页查询。actorLike / from / to 下推服务端，避免只筛已加载的一页。 */
+export interface AuditEventsQuery {
+  cursor?: number;
+  limit?: number;
+  actorLike?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface AuditEventsPage {
+  items: AuditEvent[];
+  nextCursor: number | null;
+}
+
 export const api = {
   unlockUser(id: string): Promise<unknown> { return request(path("unlockUser", { id }), { method: "POST" }); },
   resendUserEmailVerification(id: string): Promise<unknown> { return request(path("resendUserEmailVerification", { id }), { method: "POST" }); },
@@ -361,9 +375,15 @@ export const api = {
 
   // 审计事件列表来自真实后端行；主体/IP/instant 都是服务端事实，
   // 分类规则由 audit-time 的 auditTypeFromAction 唯一拥有。
-  async loadAuditEvents(): Promise<AuditEvent[]> {
-    const data = await request<{ items?: Json[] }>(path("listAuditLogs", {}, { limit: 100 }));
-    return (data.items || []).map((raw): AuditEvent => ({
+  async loadAuditEvents(query: AuditEventsQuery = {}): Promise<AuditEventsPage> {
+    const data = await request<{ items?: Json[]; next_cursor?: number | string }>(path("listAuditLogs", {}, {
+      limit: query.limit ?? 100,
+      cursor: query.cursor && query.cursor > 0 ? query.cursor : undefined,
+      actor_like: query.actorLike || undefined,
+      from: query.from || undefined,
+      to: query.to || undefined,
+    }));
+    const items = (data.items || []).map((raw): AuditEvent => ({
       id: text(raw.event_id, text(raw.id)),
       occurredAt: toInstant(String(raw.created_at ?? "")),
       event: auditTypeFromAction(text(raw.action)),
@@ -372,6 +392,8 @@ export const api = {
       ip: text(raw.ip),
       result: auditResultFromWire(raw),
     }));
+    const cursor = Number(data.next_cursor);
+    return { items, nextCursor: Number.isFinite(cursor) && cursor > 0 ? cursor : null };
   },
 
   async loadOverview(): Promise<OverviewMetrics> {

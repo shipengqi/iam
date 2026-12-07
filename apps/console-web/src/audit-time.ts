@@ -49,6 +49,18 @@ export function inRange(instant: Instant, range: AuditRange, now: Date = new Dat
 }
 
 /**
+ * AuditRange → 后端 UTC 时间边界，供列表查询下推使用。
+ * today 从今日 00:00:00.000Z 起；older 截止到昨日 23:59:59.999Z，
+ * 与 inRange 的 UTC 日历日语义一致（不把今日 00:00 算进 older）。
+ */
+export function auditRangeQuery(range: AuditRange, now: Date = new Date()): { from?: string; to?: string } {
+  if (range === "all") return {};
+  const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  if (range === "today") return { from: new Date(dayStart).toISOString() };
+  return { to: new Date(dayStart - 1).toISOString() };
+}
+
+/**
  * 后端 action code → 前端展示类型的唯一映射。
  * 审计行只带稳定的 action code；分类规则在这里定义一次，wire adapter 与页面共用。
  * 未知 code 一律落到 other，绝不猜测业务含义。
