@@ -7,7 +7,7 @@ import { formatInstant } from "../audit-time.ts";
 
 export function OverviewPage() {
   const { data, origins, setPage, notify } = useConsole();
-  const { loading, errors, retry } = useCollections(["audit", "users", "orgs", "apps"]);
+  const { loading, errors, retry } = useCollections(["audit", "users", "orgs", "apps", "activities", "pending"]);
   const now = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 
   return (
@@ -34,12 +34,23 @@ export function OverviewPage() {
             <div className="card-line" key={item.id}>
               <div>
                 <div>{item.text}</div>
-                <div className="subtle">{formatInstant(item.occurredAt)} · {item.action}</div>
+                <div className="subtle">{t("overview.pendingEarliest", { time: formatInstant(item.occurredAt) })}</div>
               </div>
-              <button className="btn small" onClick={() => notify(t("overview.opened", { item: item.text }), "info")}>{item.action}</button>
+              <button
+                className="btn small"
+                onClick={() => item.page ? setPage(item.page) : notify(t("overview.opened", { item: item.text }), "info")}
+              >
+                {item.action}
+              </button>
             </div>
           ))}
-          {!data.pending.length ? <EmptyState title={t("overview.noPending")} description={t("overview.emptyPendingDesc")} /> : null}
+          {/* 读取失败时 origin 仍是 unavailable：那种情况下不能说「没有待办」。 */}
+          {!loading && !data.pending.length ? (
+            <EmptyState
+              title={origins.pending === "live" ? t("overview.noPending") : t("overview.pendingUnavailable")}
+              description={origins.pending === "live" ? t("overview.emptyPendingDesc") : t("overview.pendingUnavailableDesc")}
+            />
+          ) : null}
         </Panel>
         <Panel title={t("overview.recentActivity")} actions={<OriginBadge origin={origins.activities} />}>
           {data.activities.map((item) => (
@@ -49,6 +60,9 @@ export function OverviewPage() {
               <span className="mono small">{formatInstant(item.occurredAt)}</span>
             </div>
           ))}
+          {!loading && !data.activities.length ? (
+            <EmptyState title={t("overview.noActivity")} description={t("overview.emptyActivityDesc")} />
+          ) : null}
           <div className="hint"><button className="btn ghost small" onClick={() => setPage("audit")}>{t("overview.viewAllAudit")}</button></div>
         </Panel>
       </div>

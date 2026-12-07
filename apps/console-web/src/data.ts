@@ -222,6 +222,10 @@ export interface PendingItem {
   /** UTC ISO instant；展示串由 formatInstant 派生。 */
   occurredAt: string;
   action: string;
+  /** 同类待办的真实条数；概览指标按它求和，缺失时按单条计。 */
+  count?: number;
+  /** 操作按钮的目标页；存在时按钮走站内导航，不再只弹提示。 */
+  page?: PageKey;
 }
 
 /** 数据来源：live = 来自 admin API；unavailable = 尚无服务端数据。 */
@@ -237,12 +241,10 @@ export const DATA_COLLECTIONS = [
 export type DataCollection = (typeof DATA_COLLECTIONS)[number];
 
 /** 有 admin API 数据源的集合。 */
-export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding", "policies", "audit"];
+export const LIVE_COLLECTIONS: readonly DataCollection[] = ["orgs", "users", "roles", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding", "policies", "audit", "activities", "pending"];
 
-/** 尚无服务端数据源、必须如实标为 unavailable 的集合（后端无相应写端点）。 */
-export const UNAVAILABLE_COLLECTIONS: readonly DataCollection[] = [
-  "activities", "pending",
-];
+/** 尚无服务端数据源、必须如实标为 unavailable 的集合。当前所有集合都已接线。 */
+export const UNAVAILABLE_COLLECTIONS: readonly DataCollection[] = [];
 
 /** 每个集合的数据来源。未在 admin API 落地的集合必须如实标记为 unavailable。 */
 export type DataOrigins = Record<DataCollection, DataOrigin>;

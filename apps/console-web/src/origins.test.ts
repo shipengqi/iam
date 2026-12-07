@@ -48,6 +48,20 @@ test("TestOverviewBadgesMarkUnavailableOnFirstFailedLoad: 首次加载失败标�
 });
 
 
+test("TestOverviewPendingCardSumsCounts: 指标是待办条数，不是类别数", () => {
+  const data = fixtureData();
+  data.pending = [
+    { id: "a", text: "删除请求", occurredAt: "2026-12-06T09:00:00.000Z", action: "查看", count: 2, page: "users" },
+    { id: "b", text: "认证器", occurredAt: "2026-12-06T10:00:00.000Z", action: "查看", count: 1, page: "users" },
+  ];
+  const origins = emptyOrigins();
+  origins.pending = "live";
+  const card = overviewMetrics(data, origins).find((item) => item.collection === "pending");
+  assert.equal(card?.value, 3);
+  assert.equal(card?.origin, "live");
+  assert.equal(originLabel(card!.origin), null);
+});
+
 test("TestLoadErrorsHaveACollectionOwner: 失败只落在自己的集合上", () => {
   const errors = resolveLoadErrors({
     ...partialLoad,

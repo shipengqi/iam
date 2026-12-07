@@ -32,6 +32,7 @@ type Router struct {
 	rbacAdminSvc     *service.RBACAdminService
 	groupGrantSvc    *service.GroupGrantService
 	analyticsSvc     *service.AnalyticsService
+	pendingSvc       *service.PendingService
 	auditSvc         *service.AuditService
 	webhookSvc       *service.WebhookService
 	identityMappings identityMappingWriter
@@ -63,6 +64,7 @@ type RouterDeps struct {
 	GroupGrantSvc    *service.GroupGrantService
 	AppSvc           *service.AppService
 	AnalyticsSvc     *service.AnalyticsService
+	PendingSvc       *service.PendingService
 	AuditSvc         *service.AuditService
 	WebhookSvc       *service.WebhookService
 	BrandingSvc      *service.BrandingService
@@ -76,7 +78,7 @@ type RouterDeps struct {
 func NewRouter(deps RouterDeps) *Router {
 	if deps.TenantSvc == nil || deps.OrgSvc == nil || deps.UserSvc == nil ||
 		deps.MemberSvc == nil || deps.ABACSvc == nil || deps.RBACAdminSvc == nil ||
-		deps.GroupGrantSvc == nil || deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.BrandingSvc == nil ||
+		deps.GroupGrantSvc == nil || deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.PendingSvc == nil || deps.BrandingSvc == nil ||
 		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil {
 		panic("handler: incomplete admin router dependencies")
 	}
@@ -91,6 +93,7 @@ func NewRouter(deps RouterDeps) *Router {
 		groupGrantSvc:    deps.GroupGrantSvc,
 		appSvc:           deps.AppSvc,
 		analyticsSvc:     deps.AnalyticsSvc,
+		pendingSvc:       deps.PendingSvc,
 		auditSvc:         deps.AuditSvc,
 		webhookSvc:       deps.WebhookSvc,
 		brandingSvc:      deps.BrandingSvc,
@@ -240,6 +243,7 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"updateABACPolicy":            r.updateABACPolicy,
 		"deleteABACPolicy":            r.deleteABACPolicy,
 		"analyticsOverview":           r.analyticsOverview,
+		"analyticsPending":            r.analyticsPending,
 		"listAuditLogs":               r.listAuditLogs,
 		"exportAuditLogs":             r.exportAuditLogs,
 		"verifyAuditChain":            r.verifyAuditChain,

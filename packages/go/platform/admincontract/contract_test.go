@@ -7,8 +7,8 @@ import (
 )
 
 func TestRoutesWellFormed(t *testing.T) {
-	if len(Routes) != 95 {
-		t.Fatalf("route count = %d, want 95", len(Routes))
+	if len(Routes) != 96 {
+		t.Fatalf("route count = %d, want 96", len(Routes))
 	}
 	ids := map[string]bool{}
 	endpoints := map[string]bool{}

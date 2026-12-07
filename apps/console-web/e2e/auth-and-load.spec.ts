@@ -33,7 +33,22 @@ test("已登录时加载真实集合，且不可用集合不冒充 live 数据",
   await expect(page.locator(".metric").filter({ hasText: "用户" })).toContainText("2");
   await expect(page.locator(".metric").filter({ hasText: "组织" })).toContainText("2");
   await expect(page.locator(".metric").filter({ hasText: "应用" })).toContainText("1");
-  await expect(page.locator(".metric").filter({ hasText: "待处理" })).toContainText("暂无数据");
+  // 待处理来自真实聚合端点：指标是两类待办的总条数（2+1），不是类别数。
+  await expect(page.locator(".metric").filter({ hasText: "待处理" })).toContainText("3");
+
+  // 最近活动已接真实审计端点：面板列出审计行，不再是「暂无数据」。
+  const activityPanel = page.locator(".panel", { hasText: "最近活动" });
+  await expect(activityPanel.locator(".activity")).toHaveCount(2);
+  await expect(activityPanel).toContainText("login");
+  await expect(activityPanel).not.toContainText("暂无数据");
+
+  // 待处理列出按 kind 派生的本地化文案；「查看」按钮走站内导航。
+  const pendingPanel = page.locator(".panel", { hasText: "待处理" });
+  await expect(pendingPanel.locator(".card-line")).toHaveCount(2);
+  await expect(pendingPanel).toContainText("账号删除请求待处理：2 个");
+  await expect(pendingPanel).toContainText("认证器待确认：1 个");
+  await pendingPanel.getByRole("button", { name: "查看" }).first().click();
+  await expect(page.locator(".console-nav a", { hasText: "用户" })).toHaveAttribute("aria-current", "page");
 });
 
 test("单个集合失败时只标记自己，重试只恢复该集合", async ({ page }) => {

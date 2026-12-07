@@ -109,6 +109,8 @@ var Routes = []Route{
 
 	// 运营分析（租户级）
 	route("analyticsOverview", MethodGet, "/api/v1/analytics/overview", ScopeTenant, ""),
+	// 概览待办：只读聚合，不暴露明细行，也不需要独立的写意图。
+	route("analyticsPending", MethodGet, "/api/v1/analytics/pending", ScopeTenant, ""),
 
 	// 审计查询与完整性校验（租户级，只读）
 	route("listAuditLogs", MethodGet, "/api/v1/audit-logs", ScopeTenant, ""),

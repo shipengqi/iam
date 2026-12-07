@@ -117,6 +117,7 @@ func Build(infra Infra) (*App, error) {
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
 	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
+	pendingSvc := service.NewPendingService(repository.NewGormPendingRepository(store))
 	auditSvc := service.NewAuditService(repository.NewGormAuditRepository(store), store)
 	webhookSvc := service.NewWebhookService(repository.NewGormWebhookRepository(store), store)
 	brandingSvc := service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
@@ -124,7 +125,7 @@ func Build(infra Infra) (*App, error) {
 	adminRouter := handler.NewRouter(handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc, MemberSvc: memberSvc,
 		ABACSvc: abacSvc, ABACChecker: internalauth.NewContextChecker(),
-		RBACAdminSvc: rbacSvc, GroupGrantSvc: groupGrantSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc,
+		RBACAdminSvc: rbacSvc, GroupGrantSvc: groupGrantSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc, PendingSvc: pendingSvc,
 		AuditSvc: auditSvc, WebhookSvc: webhookSvc, BrandingSvc: brandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
 		IdentityMappings: fedbinding.NewBindingStore(store),
 		Auth:             infra.AuthClient,

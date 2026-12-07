@@ -16,6 +16,7 @@ export interface ConsoleMockState {
   apps: Row[];
   abacPolicies: Row[];
   auditLogs: Row[];
+  pendingItems: Row[];
   grants: Record<string, string[]>;
   analytics: Row;
   tenantConfig: Row;
@@ -123,6 +124,10 @@ export function seedState(): ConsoleMockState {
         action: "login", actor_id: "u-bootstrap-admin",
         ip: "127.0.0.1", metadata: '{"outcome":"success"}',
       },
+    ],
+    pendingItems: [
+      { kind: "deletion_requests", count: 2, earliest_at: "2026-12-06T09:14:29.005Z" },
+      { kind: "unconfirmed_authenticators", count: 1, earliest_at: "2026-12-06T11:00:00.000Z" },
     ],
     grants: { "r-1": ["p-read"] },
     analytics: {
@@ -404,6 +409,9 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     };
   }
   if (method === "GET" && pathname === "/api/v1/analytics/overview") return state.analytics;
+  if (method === "GET" && pathname === "/api/v1/analytics/pending") {
+    return { items: state.pendingItems, count: state.pendingItems.length };
+  }
   return {};
 }
 

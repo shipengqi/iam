@@ -23,8 +23,9 @@ function memoryPort(calls: string[], overrides: Partial<ConsoleReadPort> = {}): 
       trends: [{ date: "2026-12-02", events: 1 }, { date: "2026-12-03", events: 1 }],
       topActions: [],
     }; },
-    async loadBindings() { calls.push("bindings"); return snapshot.roles.flatMap((role) => role.bindings); },
-    async loadRoles() { calls.push("roles"); return snapshot.roles; },
+    async loadRecentActivity() { calls.push("activities"); return snapshot.activities; },
+    async loadPending() { calls.push("pending"); return snapshot.pending; },
+    async loadBindings() { calls.push("bindings"); return snapshot.roles.flatMap((role) => role.bindings); },    async loadRoles() { calls.push("roles"); return snapshot.roles; },
     ...overrides,
   };
 }
@@ -57,6 +58,10 @@ test("overview stays a summary and base reads precede the role join", async () =
   assert.ok(calls.indexOf("bindings") < calls.indexOf("roles"));
   assert.deepEqual(result.data.audit, []);
   assert.equal(result.data.overview?.auditTotal, 2);
+  assert.equal(result.data.activities.length, fixtureData().activities.length);
+  assert.equal(result.origins.activities, "live");
+  assert.equal(result.data.pending.length, fixtureData().pending.length);
+  assert.equal(result.origins.pending, "live");
   assert.equal(result.data.roles.length, fixtureData().roles.length);
   assert.equal(result.origins.roles, "live");
   assert.equal(result.data.tenant.key, "t1");
@@ -65,8 +70,22 @@ test("overview stays a summary and base reads precede the role join", async () =
   assert.strictEqual(module.snapshot(), result, "snapshot reference is stable until publication");
 });
 
-test("a role permission failure keeps prior data, and targeted retry preserves unrelated errors", async () => {
-  const calls: string[] = [];
+test("recent activity failure stays on its own collection and keeps the summary", async () => {
+  const module = createConsoleReadModule(memoryPort([], {
+    async loadRecentActivity() { throw new IAMError("audit down", "AUDIT_EVENTS.LOAD_FAILED"); },
+  }));
+  await module.connect("t1");
+  const result = module.snapshot();
+  // 摘要与活动是两条独立事实：活动读不到不能连累已成功的 overview 摘要。
+  assert.equal(result.data.overview?.auditTotal, 2);
+  assert.deepEqual(result.data.activities, []);
+  assert.equal(result.origins.audit, "live");
+  assert.equal(result.origins.activities, "unavailable");
+  assert.equal(result.errors.activities?.code, "AUDIT_EVENTS.LOAD_FAILED");
+  assert.equal(result.errors.audit, undefined);
+});
+
+test("a role permission failure keeps prior data, and targeted retry preserves unrelated errors", async () => {  const calls: string[] = [];
   let failRoles = false;
   const module = createConsoleReadModule(memoryPort(calls, {
     async loadApps() { throw new IAMError("apps down", "APPS.LOAD_FAILED"); },

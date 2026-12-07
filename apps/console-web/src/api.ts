@@ -4,8 +4,10 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
+import type { ABACPolicy, ABACPolicyInput, Activity, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
+import { RECENT_ACTIVITY_LIMIT, recentActivities } from "./recent-activity.ts";
+import { pendingItemsFromWire } from "./pending-items.ts";
 import { attachmentFilename } from "./download.ts";
 import type { AuditResult } from "./status.ts";
 
@@ -280,6 +282,29 @@ export interface AuditExportFile {
   blob: Blob;
 }
 
+// 审计列表的唯一 wire 映射：审计页列表与概览「最近活动」共用同一条路径，
+// 避免两处各自解释 actor / outcome / 时间字段。
+async function fetchAuditEvents(query: AuditEventsQuery = {}): Promise<AuditEventsPage> {
+  const data = await request<{ items?: Json[]; next_cursor?: number | string }>(path("listAuditLogs", {}, {
+    limit: query.limit ?? 100,
+    cursor: query.cursor && query.cursor > 0 ? query.cursor : undefined,
+    actor_like: query.actorLike || undefined,
+    from: query.from || undefined,
+    to: query.to || undefined,
+  }));
+  const items = (data.items || []).map((raw): AuditEvent => ({
+    id: text(raw.event_id, text(raw.id)),
+    occurredAt: toInstant(String(raw.created_at ?? "")),
+    event: auditTypeFromAction(text(raw.action)),
+    action: text(raw.action),
+    actor: text(raw.actor_id),
+    ip: text(raw.ip),
+    result: auditResultFromWire(raw),
+  }));
+  const cursor = Number(data.next_cursor);
+  return { items, nextCursor: Number.isFinite(cursor) && cursor > 0 ? cursor : null };
+}
+
 export const api = {
   unlockUser(id: string): Promise<unknown> { return request(path("unlockUser", { id }), { method: "POST" }); },
   resendUserEmailVerification(id: string): Promise<unknown> { return request(path("resendUserEmailVerification", { id }), { method: "POST" }); },
@@ -403,25 +428,15 @@ export const api = {
 
   // 审计事件列表来自真实后端行；主体/IP/instant 都是服务端事实，
   // 分类规则由 audit-time 的 auditTypeFromAction 唯一拥有。
-  async loadAuditEvents(query: AuditEventsQuery = {}): Promise<AuditEventsPage> {
-    const data = await request<{ items?: Json[]; next_cursor?: number | string }>(path("listAuditLogs", {}, {
-      limit: query.limit ?? 100,
-      cursor: query.cursor && query.cursor > 0 ? query.cursor : undefined,
-      actor_like: query.actorLike || undefined,
-      from: query.from || undefined,
-      to: query.to || undefined,
-    }));
-    const items = (data.items || []).map((raw): AuditEvent => ({
-      id: text(raw.event_id, text(raw.id)),
-      occurredAt: toInstant(String(raw.created_at ?? "")),
-      event: auditTypeFromAction(text(raw.action)),
-      action: text(raw.action),
-      actor: text(raw.actor_id),
-      ip: text(raw.ip),
-      result: auditResultFromWire(raw),
-    }));
-    const cursor = Number(data.next_cursor);
-    return { items, nextCursor: Number.isFinite(cursor) && cursor > 0 ? cursor : null };
+  loadAuditEvents(query: AuditEventsQuery = {}): Promise<AuditEventsPage> {
+    return fetchAuditEvents(query);
+  },
+
+  // 概览「最近活动」= 同一审计端点的最新若干行，映射交给 recent-activity 模块。
+  // 读不到就抛，让读取模块把失败归属到 activities 集合，而不是返回空列表冒充「没有活动」。
+  async loadRecentActivity(): Promise<Activity[]> {
+    const page = await fetchAuditEvents({ limit: RECENT_ACTIVITY_LIMIT });
+    return recentActivities(page.items);
   },
 
   // 审计导出：GET /api/v1/audit-logs/export 返回 CSV 附件。
@@ -437,6 +452,13 @@ export const api = {
       filename: attachmentFilename(response.headers.get("content-disposition")) ?? "audit-logs.csv",
       blob: await response.blob(),
     };
+  },
+
+  // 概览待办：只读聚合，后端只给 kind / 条数 / 最早时刻；
+  // 文案与跳转由 pending-items 视图模型派生，读不到就抛给集合错误。
+  async loadPending(): Promise<PendingItem[]> {
+    const data = await request<{ items?: unknown[] }>(path("analyticsPending"));
+    return pendingItemsFromWire(data.items);
   },
 
   async loadOverview(): Promise<OverviewMetrics> {

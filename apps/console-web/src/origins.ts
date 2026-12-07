@@ -9,7 +9,7 @@ import type { ConsoleError } from "./console-error.ts";
 
 /** 一次加载真正涉及的集合。错误按集合归属，而不是全局第一个失败。 */
 export type LoadedCollection =
-  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "webhooks" | "roles" | "apps" | "branding" | "audit"
+  | "orgs" | "users" | "permissions" | "providers" | "scimTokens" | "webhooks" | "roles" | "apps" | "branding" | "audit" | "activities" | "pending"
   // 草稿集合：由 draft-collection module 装载，错误与来源仍按集合归属。
   | "policies" | "abac" | "orgMfa";
 export type LoadErrors = Partial<Record<LoadedCollection, ConsoleError>>;
@@ -32,6 +32,8 @@ export function resolveLoadErrors(results: OriginLoadResults): LoadErrors {
   add("apps", results.apps);
   add("branding", results.branding);
   add("audit", results.audit);
+  add("activities", results.activities);
+  add("pending", results.pending);
   add("policies", results.policies);
   add("abac", results.abac);
   add("orgMfa", results.orgMfa);
@@ -51,6 +53,8 @@ export interface OriginLoadResults {
   apps?: PromiseSettledResult<unknown>;
   branding?: PromiseSettledResult<unknown>;
   audit?: PromiseSettledResult<unknown>;
+  activities?: PromiseSettledResult<unknown>;
+  pending?: PromiseSettledResult<unknown>;
   policies?: PromiseSettledResult<unknown>;
   abac?: PromiseSettledResult<unknown>;
   orgMfa?: PromiseSettledResult<unknown>;
@@ -68,6 +72,8 @@ export function resolveOrigins(current: DataOrigins, results: OriginLoadResults)
     permissions: results.permissions?.status === "fulfilled" ? "live" : current.permissions,
     roles: results.roles?.status === "fulfilled" ? "live" : current.roles,
     audit: results.audit?.status === "fulfilled" ? "live" : current.audit,
+    activities: results.activities?.status === "fulfilled" ? "live" : current.activities,
+    pending: results.pending?.status === "fulfilled" ? "live" : current.pending,
     apps: results.apps?.status === "fulfilled" ? "live" : current.apps,
     branding: results.branding?.status === "fulfilled" ? "live" : current.branding,
     policies: results.policies?.status === "fulfilled" ? "live" : current.policies,
@@ -89,7 +95,8 @@ export function overviewMetrics(data: ConsoleData, origins: DataOrigins): Overvi
     { label: t("nav.users"), value: data.users.length, origin: origins.users, collection: "users" },
     { label: t("nav.orgs"), value: data.orgs.length, origin: origins.orgs, collection: "orgs" },
     { label: t("nav.apps"), value: data.apps.length, origin: origins.apps, collection: "apps" },
-    { label: t("overview.pending"), value: data.pending.length, origin: origins.pending, collection: "pending" },
+    // 待办按真实条数求和，不是类别数；单条演示数据没有 count 时按一条计。
+    { label: t("overview.pending"), value: data.pending.reduce((sum, item) => sum + (item.count ?? 1), 0), origin: origins.pending, collection: "pending" },
   ];
 }
 

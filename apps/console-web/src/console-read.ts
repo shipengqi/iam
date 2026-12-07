@@ -2,7 +2,7 @@
 // React 只把一次 load 的结果发布出去，不再自己拼 fetch / join / origins。
 
 import type {
-  AppItem, Branding, ConsoleData, DataOrigins, Org, OverviewMetrics, Permission, Provider, Role, RoleBinding, ScimToken, User, Webhook,
+  Activity, AppItem, Branding, ConsoleData, DataOrigins, Org, OverviewMetrics, PendingItem, Permission, Provider, Role, RoleBinding, ScimToken, User, Webhook,
 } from "./data.ts";
 import { emptyData, emptyOrigins } from "./data.ts";
 import { toConsoleError } from "./console-error.ts";
@@ -18,6 +18,8 @@ export interface ConsoleReadPort {
   loadApps(): Promise<AppItem[]>;
   loadBranding(): Promise<Branding>;
   loadOverview(): Promise<OverviewMetrics>;
+  loadRecentActivity(): Promise<Activity[]>;
+  loadPending(): Promise<PendingItem[]>;
   loadBindings(users: User[], orgs: Org[]): Promise<RoleBinding[]>;
   loadRoles(permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]>;
 }
@@ -39,7 +41,7 @@ interface ConsoleReadResult {
 }
 
 const BASE_COLLECTIONS: readonly LoadedCollection[] = [
-  "orgs", "users", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding", "audit",
+  "orgs", "users", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding", "audit", "activities", "pending",
 ];
 
 const ROLE_DEPENDENCIES: readonly LoadedCollection[] = ["users", "orgs", "permissions"];
@@ -57,6 +59,8 @@ function readBase(port: ConsoleReadPort, collection: LoadedCollection): Promise<
     case "apps": return port.loadApps();
     case "branding": return port.loadBranding();
     case "audit": return port.loadOverview();
+    case "activities": return port.loadRecentActivity();
+    case "pending": return port.loadPending();
     default: throw new Error(`console-read: unsupported base collection ${collection}`);
   }
 }
@@ -81,10 +85,14 @@ async function read(port: ConsoleReadPort, input: ConsoleReadInput, current: () 
   if (by.webhooks?.status === "fulfilled") data.webhooks = by.webhooks.value as Webhook[];
   if (by.apps?.status === "fulfilled") data.apps = by.apps.value as AppItem[];
   if (by.branding?.status === "fulfilled") data.branding = by.branding.value as Branding;
+  // 最近活动是审计端点的最新若干行，与 overview 摘要是两条独立事实：
+  // 摘要成功不代表活动可读，反之亦然，各自按自己的结算结果发布。
+  if (by.activities?.status === "fulfilled") data.activities = by.activities.value as Activity[];
+  if (by.pending?.status === "fulfilled") data.pending = by.pending.value as PendingItem[];
   data.tenant = { ...input.snapshot.tenant, key: input.tenantKey };
   if (by.audit?.status === "fulfilled") {
-    // overview 是聚合摘要，不是事件列表；后端尚无真实审计事件端点，
-    // 所以显式清空事件集合，绝不用趋势伪造主体 / 类型 / IP。
+    // overview 是聚合摘要，不是事件列表：事件明细由审计页自己读端点，
+    // 读取模块不在这里拼一张「摘要派生的事件表」，也不用趋势伪造主体 / 类型 / IP。
     data.overview = by.audit.value as OverviewMetrics;
     data.audit = [];
   }
