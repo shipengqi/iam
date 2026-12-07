@@ -87,3 +87,15 @@ test("server failure preserves the error code and does not refresh or expose cre
   assert.equal(effects.invalidations, 0);
   assert.deepEqual(effects.revealed, []);
 });
+
+test("depth limit failure reports the actionable limit instead of the backend message", async () => {
+  const { effects, http, write } = harness();
+  http.respondWith(() => { throw new IAMError("org depth limit exceeded", "ORG_DEPTH_LIMIT", { max: 5 }); });
+  const result = await write.execute(createOrg);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "ORG_DEPTH_LIMIT");
+  assert.equal(
+    effects.notices[0].text,
+    "创建组织失败：组织层级最多支持 5 层，请选择层级更浅的上级组织后重试。",
+  );
+});

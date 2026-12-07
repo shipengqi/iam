@@ -13,7 +13,7 @@ import type {
   WriteSpec,
 } from "./write-ports.ts";
 import { beginWrite, endWrite } from "./write-pending.ts";
-import { toConsoleError } from "./console-error.ts";
+import { describeConsoleError, toConsoleError } from "./console-error.ts";
 
 export type {
   AdminWriteModule,
@@ -30,7 +30,7 @@ function codeOf(error: unknown, intent: string): string {
 }
 
 function messageOf(error: unknown): string {
-  return toConsoleError(error).message;
+  return describeConsoleError(toConsoleError(error));
 }
 
 export interface AdminWriteDeps {

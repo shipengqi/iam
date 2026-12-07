@@ -27,8 +27,9 @@ type OrgRepository interface {
 	ExistsByCode(ctx context.Context, code string) (bool, error)
 }
 
-// MaxOrgDepth 组织树最大深度（含根为 0），防止异常深链影响权限展开。
-const MaxOrgDepth = 8
+// MaxOrgDepth 组织树最大深度（根为 0），根下最多 5 级子组织。
+// 限制异常深链，避免权限继承展开与组织树移动代价失控。
+const MaxOrgDepth = 5
 
 func ValidateChildPath(parentPath, id string) error {
 	child := orgpath.ChildPath(parentPath, id)

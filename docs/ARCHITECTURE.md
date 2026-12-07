@@ -818,7 +818,7 @@ iam/
 - **模块 2（租户与组织管理）已完成**：
   - `admin-apiserver` 分层：`internal/response`（统一响应 + 错误码）、`internal/repository`（接口 + GORM 实现 + 内存桩）、`internal/service`（TenantService/OrgService）、`internal/handler`（ServeMux 路由 + httptest 集成测试）、`cmd`（真实 HTTP 服务启动 + 优雅关闭）。
   - 组织树物化路径（`internal/repository/orgpath`）：RootPath/ChildPath/Depth/IsDescendantOf/Reparent/RewriteDescendantPath 纯函数。
-  - 组织约束：创建校验父节点与深度上限（8）、移动防环（不能移到自己或后代下）并批量重写后代 path、删除检查子组织与用户占用。
+  - 组织约束：创建校验父节点与深度上限（根下最多 5 级）、移动防环（不能移到自己或后代下）并批量重写后代 path、删除检查子组织与用户占用。
   - 端点：`POST/GET /api/v1/tenants`、`GET/PATCH/DELETE /api/v1/tenants/{id}`；`POST/GET /api/v1/orgs`、`GET /api/v1/orgs/{id}`、`PATCH /api/v1/orgs/{id}/move`、`GET /api/v1/orgs/{id}/descendants`、`DELETE /api/v1/orgs/{id}`（组织端点要求 `X-Tenant-ID` 头）。
   - 租户隔离：`GormOrgRepository` 等仓储全部经 `Store.Query(ctx, spec)` 注入 `tenant_id`（`TenantOf` 对 JOIN 显式表限定，消除 HANDOFF §292 歧义故障）；系统级查询经 `System(reason)` 豁免（内部 `WithSystemCall`）；LIKE 前缀全部参数绑定。`Store.Raw`/`Store.Scoped` 已不再是公开接口（2026-11-29，HANDOFF §4.22）。
   - **测试**：41 个测试函数覆盖响应格式、错误处理、物化路径、仓储约束、Service 业务规则、Handler 全链路 CRUD。全量 `go test` 通过。

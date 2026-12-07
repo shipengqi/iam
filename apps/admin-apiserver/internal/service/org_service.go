@@ -35,6 +35,13 @@ func NewOrgService(repo repository.OrgRepository, unit UnitOfWork) *OrgService {
 	return &OrgService{repo: repo, unit: unit}
 }
 
+// orgDepthLimitError 是组织深度超限的唯一错误语义；创建与移动共用同一上限。
+func orgDepthLimitError() *response.APIError {
+	return response.NewAPIError(response.CodeOrgDepthLimit, "org depth limit exceeded", map[string]int{
+		"max": repository.MaxOrgDepth,
+	})
+}
+
 // Create 创建组织。ParentID 为空表示创建根组织。
 func (s *OrgService) create(ctx context.Context, input OrgCreateInput) (*domain.Org, error) {
 	code := strings.TrimSpace(input.Code)
@@ -64,9 +71,7 @@ func (s *OrgService) create(ctx context.Context, input OrgCreateInput) (*domain.
 		id := newID("org")
 		path = orgpath.ChildPath(parent.Path, id)
 		if orgpath.Depth(path) > repository.MaxOrgDepth {
-			return nil, response.NewAPIError(response.CodeOrgDepthLimit, "org depth limit exceeded", map[string]int{
-				"max": repository.MaxOrgDepth,
-			})
+			return nil, orgDepthLimitError()
 		}
 	}
 
@@ -127,7 +132,7 @@ func (s *OrgService) move(ctx context.Context, id, newParentID string) (*domain.
 
 	newPath := orgpath.Reparent(org.Path, newParentPath, org.ID)
 	if orgpath.Depth(newPath) > repository.MaxOrgDepth {
-		return nil, response.NewAPIError(response.CodeOrgDepthLimit, "org depth limit exceeded", nil)
+		return nil, orgDepthLimitError()
 	}
 
 	if newPath != org.Path {

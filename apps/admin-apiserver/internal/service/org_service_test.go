@@ -3,6 +3,7 @@ package service_test
 import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
@@ -34,6 +35,65 @@ func TestOrgCreateRootAndChild(t *testing.T) {
 	}
 	if child.ParentID != root.ID || child.Path != root.Path+"/"+child.ID {
 		t.Fatalf("child = %+v", child)
+	}
+}
+
+func TestOrgCreateEnforcesDepthLimit(t *testing.T) {
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	ctx := orgCtx()
+
+	parent, err := svc.Create(ctx, service.OrgCreateInput{Name: "根", Code: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 根 depth=0；再建 5 级子组织到 depth=5，仍在上限内。
+	for level := 1; level <= repository.MaxOrgDepth; level++ {
+		parent, err = svc.Create(ctx, service.OrgCreateInput{ParentID: parent.ID, Name: "子", Code: fmt.Sprintf("level-%d", level)})
+		if err != nil {
+			t.Fatalf("depth %d should be allowed: %v", level, err)
+		}
+	}
+
+	_, err = svc.Create(ctx, service.OrgCreateInput{ParentID: parent.ID, Name: "超限", Code: "too-deep"})
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != response.CodeOrgDepthLimit {
+		t.Fatalf("expected ORG_DEPTH_LIMIT, got %v", err)
+	}
+	assertDepthLimitDetails(t, apiErr)
+}
+
+func TestOrgMoveEnforcesDepthLimit(t *testing.T) {
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	ctx := orgCtx()
+
+	deep, err := svc.Create(ctx, service.OrgCreateInput{Name: "主根", Code: "main-root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for level := 1; level <= repository.MaxOrgDepth; level++ {
+		deep, err = svc.Create(ctx, service.OrgCreateInput{ParentID: deep.ID, Name: "子", Code: fmt.Sprintf("deep-%d", level)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherRoot, err := svc.Create(ctx, service.OrgCreateInput{Name: "另一根", Code: "other-root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = svc.Move(ctx, otherRoot.ID, deep.ID)
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != response.CodeOrgDepthLimit {
+		t.Fatalf("expected ORG_DEPTH_LIMIT, got %v", err)
+	}
+	assertDepthLimitDetails(t, apiErr)
+}
+
+func assertDepthLimitDetails(t *testing.T, apiErr *response.APIError) {
+	t.Helper()
+	details, ok := apiErr.Details.(map[string]int)
+	if !ok || details["max"] != repository.MaxOrgDepth {
+		t.Fatalf("depth limit details = %#v, want max=%d", apiErr.Details, repository.MaxOrgDepth)
 	}
 }
 

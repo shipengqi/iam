@@ -37,3 +37,17 @@ test("pages branch on the error code, not only the message", () => {
   const validation = toConsoleError(new IAMError("字段错误", "VALIDATION_ERROR"));
   assert.equal(describeConsoleError(validation), "字段错误");
 });
+
+test("organization depth limit shows an actionable message with the server limit", () => {
+  const withLimit = toConsoleError(new IAMError("org depth limit exceeded", "ORG_DEPTH_LIMIT", { max: 5 }));
+  assert.equal(
+    describeConsoleError(withLimit),
+    "组织层级最多支持 5 层，请选择层级更浅的上级组织后重试。",
+  );
+
+  const withoutDetails = toConsoleError(new IAMError("org depth limit exceeded", "ORG_DEPTH_LIMIT"));
+  assert.equal(
+    describeConsoleError(withoutDetails),
+    "组织层级已达上限，请选择层级更浅的上级组织后重试。",
+  );
+});
