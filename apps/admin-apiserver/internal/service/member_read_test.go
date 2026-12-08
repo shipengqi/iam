@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -173,5 +174,45 @@ func TestMemberReadWithoutRolePermissionOmitsRoles(t *testing.T) {
 	}
 	if len(views[0].Roles) != 0 || port.roleCalls != 0 {
 		t.Fatalf("no role-query permission must not read roles: %+v calls=%d", views[0], port.roleCalls)
+	}
+}
+
+type lastLoginResolver struct{ scope datascope.Scope }
+
+func (r lastLoginResolver) ResolveContext(context.Context, string, string) (datascope.Scope, error) {
+	return r.scope, nil
+}
+func (r lastLoginResolver) Resolve(context.Context, string, string, string) (datascope.Scope, error) {
+	return datascope.Scope{}, nil
+}
+
+// TestLastLoginOnlyInTenantWideView 保证组织级成员查询不泄露认证安全信息。
+func TestLastLoginOnlyInTenantWideView(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 34, 56, 0, time.UTC)
+	users := []domain.User{{ID: "u1", Username: "u1", Status: domain.AccountActive, LastLoginAt: &at}}
+	for _, tc := range []struct {
+		name  string
+		scope datascope.Scope
+		want  bool
+	}{
+		{"tenant-wide", datascope.Scope{TenantWide: true}, true},
+		{"org-scoped", scopeOf("A"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			port := &memberReadPortStub{memberships: map[string][]domain.UserOrg{}}
+			read := newMemberRead(port, lastLoginResolver{scope: tc.scope})
+			scopes, err := read.scopes(context.Background(), "/api/v1/users", "get")
+			if err != nil {
+				t.Fatal(err)
+			}
+			views, err := read.project(context.Background(), scopes, users)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := views[0].LastLoginAt != nil
+			if got != tc.want {
+				t.Fatalf("last_login_at present = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

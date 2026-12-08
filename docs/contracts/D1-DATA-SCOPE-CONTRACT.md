@@ -31,7 +31,9 @@
 
 `MemberView` 默认字段：`id`、`username`、`display_name`、`avatar_url`、`phone`、`email`、`account_status`、获准范围内的 `memberships`（`org_id`/`status`/`title`/`joined_at`/`is_primary`）以及范围内的真实 `primary_org_id`。完整手机号、邮箱在获准范围内返回，不额外要求联系方式权限。
 
-不随普通成员查询返回：`mfa_enabled`、`mfa_required`、`last_login_at`、密码哈希、TOTP/恢复码、凭据代际、语言/地区/时区/账号类型、租户级角色、范围外关系、全局认证安全信息。新增 `domain.User` 字段不会自动进入视图。
+不随普通成员查询返回：`mfa_enabled`、`mfa_required`、密码哈希、TOTP/恢复码、凭据代际、语言/地区/时区/账号类型、租户级角色、范围外关系、全局认证安全信息。新增 `domain.User` 字段不会自动进入视图。
+
+`last_login_at` 是唯一收窄的例外：仅当成员查询的范围为 `TenantWide`（租户级管理视图）时，`MemberView.last_login_at` 返回服务端记录的认证完成时刻；组织级范围一律不返回。该字段由认证完成链路单独写入，管理端资料编辑不覆盖它，写入失败不影响认证结果。
 
 仅当操作者对 `/api/v1/role-bindings` 具备当前有效的查询权限时，`MemberView.roles` 才返回其获准组织范围内的目标角色；否则省略该字段。查看联系方式不授予改绑登录标识或修改共享凭据的能力。
 

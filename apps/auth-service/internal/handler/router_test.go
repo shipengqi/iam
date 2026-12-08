@@ -80,6 +80,12 @@ func (s *memStore) ExistsByEmail(ctx context.Context, v string) (bool, error) {
 	return ok, nil
 }
 func (s *memStore) Create(ctx context.Context, u *domain.User) error { s.add(u); return nil }
+func (s *memStore) RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error {
+	if u, ok := s.byID[userID]; ok {
+		u.LastLoginAt = &at
+	}
+	return nil
+}
 func (s *memStore) UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error {
 	u, ok := s.byID[userID]
 	if !ok {

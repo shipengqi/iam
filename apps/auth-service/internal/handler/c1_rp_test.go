@@ -65,6 +65,9 @@ func (u c1Users) GetByUsername(context.Context, string) (*domain.User, error) {
 func (u c1Users) ExistsByPhone(context.Context, string) (bool, error) { return false, nil }
 func (u c1Users) ExistsByEmail(context.Context, string) (bool, error) { return false, nil }
 func (u c1Users) Create(context.Context, *domain.User) error          { return usecase.ErrUserNotFound }
+func (u c1Users) RecordLogin(context.Context, string, string, time.Time) error {
+	return usecase.ErrUserNotFound
+}
 
 type c1RPFixture struct {
 	router  *handler.OIDCRouter

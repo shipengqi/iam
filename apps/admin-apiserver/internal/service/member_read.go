@@ -94,6 +94,11 @@ func (r *memberRead) project(ctx context.Context, scopes memberScopes, users []d
 			AvatarURL: u.AvatarURL, Phone: u.Phone, Email: u.Email,
 			AccountStatus: u.Status, PrimaryOrgID: primary, Memberships: orgs,
 		}
+		// 最近登录是账号级认证安全信息：只有租户级管理视图可见，
+		// 组织级成员查询不返回（D1 契约）。
+		if scopes.members.TenantWide {
+			view.LastLoginAt = u.LastLoginAt
+		}
 		if scopes.canReadRoles {
 			view.Roles = roles[u.ID]
 		}

@@ -33,9 +33,10 @@ type UserReader interface {
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
 }
 
-// UserWriter 注册时创建用户。
+// UserWriter 注册时创建用户，并在认证完成时记录最近登录时间。
 type UserWriter interface {
 	Create(ctx context.Context, u *domain.User) error
+	RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error
 }
 
 // ErrUserNotFound 是 UserReader 表达「账号不存在」的唯一哨兵。
@@ -267,6 +268,13 @@ func (u *AuthUsecase) UserByID(ctx context.Context, id string) (*domain.User, er
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "account state temporarily unavailable", nil)
 	}
 	return user, nil
+}
+
+// RecordLoginOnComplete 记录一次已完成认证的最近登录时间。
+// userID/auth_time 由认证完成模块从权威账号 reload 与证据时间给出；
+// 目标租户只从 ctx 读取，写入端也只按 ctx 注入的租户定位行。
+func (u *AuthUsecase) RecordLoginOnComplete(ctx context.Context, userID string, at time.Time) error {
+	return u.writer.RecordLogin(ctx, tenantID(ctx), userID, at)
 }
 
 // UserOrNil 读取权威账号状态：账号不存在返回 (nil, nil)，无法确认返回 503。

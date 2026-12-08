@@ -4,6 +4,8 @@ package authcompletion
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
@@ -16,6 +18,9 @@ import (
 type Authority interface {
 	UserByID(context.Context, string) (*domain.User, error)
 	Decide(context.Context, authn.Context, bool) (authn.Decision, error)
+	// RecordLoginOnComplete 在认证判定完成后记录本次登录时间。
+	// 它是展示/审计事实，不参与授权判定：写入失败只告警，不使已完成的认证失败。
+	RecordLoginOnComplete(context.Context, string, time.Time) error
 }
 
 type Result struct {
@@ -120,6 +125,11 @@ func (m *Module) finish(ctx context.Context, subject authn.Context, binding *aut
 			return Result{}, response.NewAPIError(code, message, map[string]any{"reauthentication_required": true, "available_factors": available})
 		}
 		return Result{}, pending.Begin(ctx, m.challenges, subject, binding, decision)
+	}
+	// 认证已判定完成：记录最近登录。auth_time 是本次证据的权威时刻，
+	// 补充因子不改写它；写失败仅告警，不能撤销一次已成立的认证。
+	if err := m.authority.RecordLoginOnComplete(ctx, user.ID, subject.AuthTime); err != nil {
+		slog.Warn("record last login failed", "tenant", user.TenantID, "user", user.ID, "error", err)
 	}
 	return Result{User: user, Context: subject, Decision: decision}, nil
 }

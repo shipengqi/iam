@@ -156,6 +156,25 @@ func (s *GormUserStore) UpdateEmailVerified(ctx context.Context, tenantID, userI
 	return nil
 }
 
+// RecordLogin 只更新 last_login_at。它是认证链路产生的展示/审计事实：
+// 不递增 version（不干扰 admin 的资料编辑 CAS），也不动 credential_version
+// （不把用户已有会话登出）。租户由 ctx 注入，不接收调用方自报的目标。
+func (s *GormUserStore) RecordLogin(ctx context.Context, _ string, userID string, at time.Time) error {
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return err
+	}
+	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
+		Updates(map[string]any{"last_login_at": at.UTC()})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
 var (
 	_ UserReader = (*GormUserStore)(nil)
 	_ UserWriter = (*GormUserStore)(nil)

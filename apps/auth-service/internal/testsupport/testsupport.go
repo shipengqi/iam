@@ -7,6 +7,7 @@ package testsupport
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
@@ -42,10 +43,11 @@ func (emptyUserStore) GetByEmail(context.Context, string) (*domain.User, error) 
 func (emptyUserStore) GetByUsername(context.Context, string) (*domain.User, error) {
 	return nil, ErrNoUser
 }
-func (emptyUserStore) GetByID(context.Context, string) (*domain.User, error) { return nil, ErrNoUser }
-func (emptyUserStore) ExistsByPhone(context.Context, string) (bool, error)   { return false, nil }
-func (emptyUserStore) ExistsByEmail(context.Context, string) (bool, error)   { return false, nil }
-func (emptyUserStore) Create(context.Context, *domain.User) error            { return ErrNoUser }
+func (emptyUserStore) GetByID(context.Context, string) (*domain.User, error)        { return nil, ErrNoUser }
+func (emptyUserStore) ExistsByPhone(context.Context, string) (bool, error)          { return false, nil }
+func (emptyUserStore) ExistsByEmail(context.Context, string) (bool, error)          { return false, nil }
+func (emptyUserStore) Create(context.Context, *domain.User) error                   { return ErrNoUser }
+func (emptyUserStore) RecordLogin(context.Context, string, string, time.Time) error { return ErrNoUser }
 
 // PasswordTOTPFactors is the baseline factor adapter for tests that do not
 // exercise authenticator binding. Tests with a specific factor set assemble

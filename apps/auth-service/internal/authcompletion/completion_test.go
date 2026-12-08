@@ -22,6 +22,9 @@ type authority struct {
 	allowed            []string
 	readErr, policyErr error
 	policyCalls        int
+	loginCalls         int
+	loginAt            time.Time
+	loginErr           error
 }
 
 func (a *authority) UserByID(context.Context, string) (*domain.User, error) { return a.user, a.readErr }
@@ -31,6 +34,11 @@ func (a *authority) Decide(_ context.Context, c authn.Context, required bool) (a
 		return authn.Decision{}, a.policyErr
 	}
 	return authn.Evaluate(c, authn.Requirement{RequireMFA: required || a.required, AllowedFactors: a.allowed}, a.factors), nil
+}
+func (a *authority) RecordLoginOnComplete(_ context.Context, _ string, at time.Time) error {
+	a.loginCalls++
+	a.loginAt = at
+	return a.loginErr
 }
 func assertCode(t *testing.T, err error, code string) *response.APIError {
 	t.Helper()
@@ -157,4 +165,48 @@ func TestFederatedAndUPDoNotEnterAnUnfinishableOTPTransaction(t *testing.T) {
 	a.allowed = []string{authn.FactorTOTP}
 	_, err := m.Finish(ctx, uv, nil)
 	assertCode(t, err, response.CodeForbidden)
+}
+
+// TestRecordLoginOnSuccessfulCompletion 证明最近登录只在认证判定完成时记录，
+// 且取本次证据的 auth_time；记录失败不撤销已经成立的认证。
+func TestRecordLoginOnSuccessfulCompletion(t *testing.T) {
+	ctx := domain.WithTenant(context.Background(), "t")
+	at := time.Date(2026, 12, 8, 12, 34, 56, 0, time.UTC)
+	a := &authority{user: &domain.User{ID: "u", TenantID: "t", Status: domain.AccountActive, CredentialVersion: 1}, factors: authn.Factors{Password: true}}
+	m := authcompletion.New(a, mfachallenge.NewMemoryStore())
+	subject := authn.NewContext("t", "u", 1, at, authn.MethodPassword)
+	if _, err := m.Finish(ctx, subject, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a.loginCalls != 1 || !a.loginAt.Equal(at) {
+		t.Fatalf("login recorded calls=%d at=%v, want 1 at=%v", a.loginCalls, a.loginAt, at)
+	}
+
+	// 补充因子不改写 auth_time，记录仍是原始认证时刻。
+	a2 := &authority{user: &domain.User{ID: "u", TenantID: "t", Status: domain.AccountActive, CredentialVersion: 1}, factors: authn.Factors{Password: true, TOTP: true}, required: true}
+	m2 := authcompletion.New(a2, mfachallenge.NewMemoryStore())
+	if _, err := m2.Finish(ctx, subject, nil); err == nil {
+		t.Fatal("expected pending MFA")
+	}
+	if a2.loginCalls != 0 {
+		t.Fatal("pending authentication must not record login")
+	}
+	later := at.Add(3 * time.Minute)
+	done, err := m2.Finish(ctx, subject.Verified(authn.MethodTOTP, later, false), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !done.Context.AuthTime.Equal(at) {
+		t.Fatalf("auth_time rewritten: %v", done.Context.AuthTime)
+	}
+	if a2.loginCalls != 1 || !a2.loginAt.Equal(at) {
+		t.Fatalf("login recorded at=%v, want original auth_time %v", a2.loginAt, at)
+	}
+
+	// 存储失败只告警：认证成功返回，不把已成立的认证改成 503。
+	a3 := &authority{user: &domain.User{ID: "u", TenantID: "t", Status: domain.AccountActive, CredentialVersion: 1}, factors: authn.Factors{Password: true}, loginErr: errors.New("db down")}
+	m3 := authcompletion.New(a3, mfachallenge.NewMemoryStore())
+	if _, err := m3.Finish(ctx, subject, nil); err != nil {
+		t.Fatalf("recording failure must not fail authentication: %v", err)
+	}
 }

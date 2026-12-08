@@ -231,7 +231,7 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 					"credential_version": credentialVersion,
 					"failed_count":       u.FailedCount,
 					"locked_until":       u.LockedUntil,
-					"last_login_at":      u.LastLoginAt,
+					// last_login_at 只由认证链路写入；admin 资料编辑不得把它覆盖成旧值。
 					"updated_at":         u.UpdatedAt,
 					"version":            gorm.Expr("version + 1"),
 				})

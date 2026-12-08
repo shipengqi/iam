@@ -4,6 +4,7 @@ package completiontest
 
 import (
 	"context"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
@@ -13,13 +14,20 @@ import (
 )
 
 type Authority struct {
-	Read      func(context.Context, string) (*domain.User, error)
-	Admission tenantadmission.TenantAdmission
-	Factors   authn.Factors
+	Read         func(context.Context, string) (*domain.User, error)
+	Admission    tenantadmission.TenantAdmission
+	Factors      authn.Factors
+	RecordLogin  func(context.Context, string, time.Time) error
 }
 
 func (a Authority) UserByID(ctx context.Context, id string) (*domain.User, error) {
 	return a.Read(ctx, id)
+}
+func (a Authority) RecordLoginOnComplete(ctx context.Context, id string, at time.Time) error {
+	if a.RecordLogin != nil {
+		return a.RecordLogin(ctx, id, at)
+	}
+	return nil
 }
 func (a Authority) Decide(ctx context.Context, subject authn.Context, required bool) (authn.Decision, error) {
 	admitted, err := a.Admission.Admit(ctx, subject.TenantID)

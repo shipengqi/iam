@@ -43,6 +43,8 @@ func (a *completionAuth) Decide(_ context.Context, subject authn.Context, _ bool
 	return a.decision, nil
 }
 
+func (a *completionAuth) RecordLoginOnComplete(context.Context, string, time.Time) error { return nil }
+
 type completionFactors struct {
 	method       string
 	verifyErr    error

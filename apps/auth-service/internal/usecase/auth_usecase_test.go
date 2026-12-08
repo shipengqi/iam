@@ -23,10 +23,12 @@ import (
 // --- 内存 UserReader/Writer 桩 ---
 
 type memUserStore struct {
-	byPhone map[string]*domain.User
-	byEmail map[string]*domain.User
-	byName  map[string]*domain.User
-	byID    map[string]*domain.User
+	byPhone    map[string]*domain.User
+	byEmail    map[string]*domain.User
+	byName     map[string]*domain.User
+	byID       map[string]*domain.User
+	loginCalls int
+	loginAt    time.Time
 }
 
 func newMemUserStore() *memUserStore {
@@ -83,6 +85,16 @@ func (s *memUserStore) ExistsByEmail(ctx context.Context, v string) (bool, error
 }
 func (s *memUserStore) Create(ctx context.Context, u *domain.User) error {
 	s.add(u)
+	return nil
+}
+func (s *memUserStore) RecordLogin(ctx context.Context, tenantID, userID string, at time.Time) error {
+	s.loginCalls++
+	s.loginAt = at
+	if u, ok := s.byID[userID]; ok {
+		copy := *u
+		copy.LastLoginAt = &at
+		s.byID[userID] = &copy
+	}
 	return nil
 }
 
@@ -621,5 +633,26 @@ func TestLoginFailsClosedWhenLockoutClearFails(t *testing.T) {
 	api, ok := err.(*response.APIError)
 	if !ok || api.Code != response.CodeStateUnavailable || api.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("lockout clear failure must be 503, got %v", err)
+	}
+}
+
+// TestLoginRecordsLastLogin 证明登录成功经 Authority seam 写入最近登录时间。
+func TestLoginRecordsLastLogin(t *testing.T) {
+	store := newMemUserStore()
+	u := makeUser("13800000088", "loginstamp@x.com", "Str0ng!Pass", domain.AccountActive)
+	store.add(u)
+	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		tenantadmission.NewStubAdmission())
+	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "loginstamp@x.com", Password: "Str0ng!Pass"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.loginCalls != 1 {
+		t.Fatalf("record login calls = %d, want 1", store.loginCalls)
+	}
+	stored := store.byID[u.ID]
+	if stored.LastLoginAt == nil || !stored.LastLoginAt.Equal(result.Context.AuthTime) {
+		t.Fatalf("last_login_at = %v, want auth_time %v", stored.LastLoginAt, result.Context.AuthTime)
 	}
 }

@@ -19,6 +19,8 @@ import (
 type MemberView struct {
 	LockedUntil     *time.Time      `json:"locked_until"`
 	EmailVerifiedAt *time.Time      `json:"email_verified_at"`
+	// LastLoginAt 只在租户级管理视图返回：组织级成员查询按 D1 契约不暴露认证安全信息。
+	LastLoginAt     *time.Time      `json:"last_login_at,omitempty"`
 	ID              string          `json:"id"`
 	Username        string          `json:"username"`
 	DisplayName     string          `json:"display_name"`
