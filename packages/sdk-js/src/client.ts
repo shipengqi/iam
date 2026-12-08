@@ -4,6 +4,7 @@
 
 import type { Branding } from "@iam/ui";
 import { IAMError, requestEnvelope } from "./envelope.ts";
+import { hostedLoginURL as buildHostedLoginURL, type HostedLoginConfig } from "./hosted-login.ts";
 import { requestOAuth, verifyIDToken, type TokenSet } from "./oauth.ts";
 import {
   createPKCESession, pkceKeys,
@@ -23,6 +24,7 @@ export class IAMClient {
   private readonly redirectURI: string;
   private readonly issuer: string;
   private readonly resource: string;
+  private readonly loginBase: string;
   private readonly pkce: PKCESession;
 
   constructor(options: IAMClientOptions) {
@@ -35,6 +37,7 @@ export class IAMClient {
     const domain = "/t/" + encodeURIComponent(this.tenantID);
     this.issuer = baseIssuer.endsWith(domain) ? baseIssuer : baseIssuer + domain;
     this.resource = options.resource || "iam-userinfo";
+    this.loginBase = (options.loginBase || "").replace(/\/$/, "");
     this.pkce = createPKCESession(
       pkceKeys(options.pkceOwner || "sdk-js"),
       options.pkceStorage || browserSessionStorage(),
@@ -294,6 +297,48 @@ export class IAMClient {
       resource: external?.resource || this.resource,
     });
     return `${this.issuer}/oauth2/authorize?${query.toString()}`;
+  }
+
+  /**
+   * 发起托管登录：生成并保存 PKCE，返回托管登录页的握手 URL。
+   * 调用方负责跳转（window.location.assign）；本方法不改动当前页面。
+   * verifier 留在本域 PKCE 存储，只把 challenge 交给托管页。
+   */
+  async hostedLoginURL(): Promise<string> {
+    if (!this.loginBase) {
+      throw new IAMError("loginBase 未配置，无法发起托管登录", "VALIDATION_ERROR");
+    }
+    const { state, nonce, challenge } = await this.pkce.begin();
+    const config: HostedLoginConfig = {
+      loginBase: this.loginBase,
+      tenantID: this.tenantID,
+      clientID: this.clientID,
+      redirectURI: this.redirectURI,
+      resource: this.resource,
+    };
+    return buildHostedLoginURL(config, { state, nonce, challenge });
+  }
+
+  /**
+   * 完成托管登录回调：校验 state → 用本域 verifier 换 token。
+   * state 不匹配或 PKCE 会话已被消费时抛 IAMError(INVALID_GRANT)，
+   * 调用方应重新发起登录，绝不重试同一个 code。
+   */
+  async completeHostedLogin(search?: string): Promise<TokenSet> {
+    const params = new URLSearchParams(
+      search ?? (typeof window === "undefined" ? "" : window.location.search),
+    );
+    const code = params.get("code") || "";
+    const state = params.get("state") || "";
+    if (!code) throw new IAMError("授权回调缺少 code", "VALIDATION_ERROR");
+    // state 校验 + verifier/nonce 取回由 PKCE 会话收口：一次性，绝不重放。
+    const consumed = this.pkce.take(state);
+    if (!consumed) {
+      throw new IAMError("授权回调 state 不匹配或会话已过期", "INVALID_GRANT");
+    }
+    return this.exchangeCode({
+      code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
+    });
   }
 
   /** 用 refresh token 轮换新 token（RFC 6749 refresh_token grant）。 */

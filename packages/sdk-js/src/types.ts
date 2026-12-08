@@ -89,6 +89,11 @@ export interface IAMClientOptions {
   clientID?: string;
   redirectURI?: string;
   issuer?: string;
+  /**
+   * 托管登录页根地址（部署配置）。只有调用 hostedLoginURL() / completeHostedLogin()
+   * 时需要；绝不接受来自 URL query 的值。
+   */
+  loginBase?: string;
   /** PKCE 存储命名空间；同源多应用必须各用不同 owner。 */
   pkceOwner?: string;
   /** 直接模式的存储适配；默认浏览器 sessionStorage。 */
