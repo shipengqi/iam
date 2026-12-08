@@ -158,9 +158,6 @@ export function RolesPage() {
           <Panel className="role-members" title={t("roles.membersTitle", { name: selected.name })} subtitle={t("roles.memberScopeHint")}
             actions={<button className="btn primary" onClick={() => setAddingMember(true)}>{t("roles.addMember")}</button>}>
             <div className="panel-body">
-              <label className="field-row"><span>{t("roles.dataScope")}</span><select value={selected.dataScope} disabled title={t("common.unavailable")}>
-                <option value="ALL">ALL</option><option value="DEPT_AND_CHILD">DEPT_AND_CHILD</option><option value="SELF">SELF</option>
-              </select><span className="subtle">{t("common.temporarilyUnavailable")}</span></label>
               <div className="row c5 head" style={{ borderTop: "1px solid var(--iam-line)" }}><span>{t("orgs.members")}</span><span>{t("nav.orgs")}</span><span>{t("common.inherit")}</span><span>{t("roles.boundAt")}</span><span>{t("permissions.action")}</span></div>
               {selected.bindings.map((binding) => (
                 <div className="row c5" key={binding.id}>

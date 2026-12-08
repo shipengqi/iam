@@ -361,7 +361,6 @@ export const api = {
         scope: roleScope(text(raw.scope_type), roleBindings),
         members: new Set(roleBindings.map((b) => b.userId)).size,
         permissions: [], // 由 role-permissions 端点填充
-        dataScope: "ALL", // 后端无此字段，默认 ALL，不伪造继承语义
         bindings: roleBindings,
       };
     });

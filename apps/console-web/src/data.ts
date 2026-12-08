@@ -80,7 +80,6 @@ export interface Role {
   scope: RoleScope;
   members: number;
   permissions: string[];
-  dataScope: string;
   bindings: RoleBinding[];
 }
 

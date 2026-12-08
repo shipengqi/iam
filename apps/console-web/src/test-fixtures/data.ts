@@ -56,10 +56,10 @@ export function fixtureData(): ConsoleData {
       { id: "u_9a14", name: "吴桐", username: "wu.tong", status: "active", orgIds: ["o6"], phone: "135****0077", email: "wu@acme.com", lastLogin: "11月26日", mfa: false, sessions: 1, roles: [] },
     ],
     roles: [
-      { id: "r1", code: "platform_admin", name: "超级管理员", description: "平台级全量权限", parentId: "", scope: tenantScope, members: 3, permissions: ["users:read", "users:write", "orgs:manage", "apps:manage", "branding:publish", "audit:read"], dataScope: "ALL", bindings: [] },
-      { id: "r2", code: "app_admin", name: "应用管理员", description: "管理应用注册与授权", parentId: "", scope: tenantScope, members: 8, permissions: ["users:read", "apps:manage"], dataScope: "ALL", bindings: [] },
-      { id: "r3", code: "dev_member", name: "研发成员", description: "研发团队日常访问", parentId: "", scope: roleScope("organization", r3Bindings), members: 42, permissions: ["users:read", "users:write", "orgs:read"], dataScope: "DEPT_AND_CHILD", bindings: r3Bindings },
-      { id: "r4", code: "audit_viewer", name: "只读审计员", description: "仅查看审计与用户", parentId: "", scope: tenantScope, members: 5, permissions: ["users:read", "audit:read"], dataScope: "ALL", bindings: [] },
+      { id: "r1", code: "platform_admin", name: "超级管理员", description: "平台级全量权限", parentId: "", scope: tenantScope, members: 3, permissions: ["users:read", "users:write", "orgs:manage", "apps:manage", "branding:publish", "audit:read"], bindings: [] },
+      { id: "r2", code: "app_admin", name: "应用管理员", description: "管理应用注册与授权", parentId: "", scope: tenantScope, members: 8, permissions: ["users:read", "apps:manage"], bindings: [] },
+      { id: "r3", code: "dev_member", name: "研发成员", description: "研发团队日常访问", parentId: "", scope: roleScope("organization", r3Bindings), members: 42, permissions: ["users:read", "users:write", "orgs:read"], bindings: r3Bindings },
+      { id: "r4", code: "audit_viewer", name: "只读审计员", description: "仅查看审计与用户", parentId: "", scope: tenantScope, members: 5, permissions: ["users:read", "audit:read"], bindings: [] },
     ],
     permissions: [
       { id: "p1", code: "users:read", resource: "users", action: "read", description: "查看用户与组织归属", roleCount: 3 },

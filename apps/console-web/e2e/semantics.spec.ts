@@ -95,10 +95,6 @@ test("localOnly 功能入口保持禁用，Webhook 管理已启用", async ({ pa
   await mockConsole(page);
   await gotoConsole(page);
 
-  await page.locator(".console-nav a", { hasText: "角色" }).click();
-  await expect(page.locator(".role-members select")).toBeDisabled();
-  await expect(page.locator(".role-members", { hasText: "暂不可用" })).toBeVisible();
-
   await page.locator(".console-nav a", { hasText: "身份来源" }).click();
   await expect(page.getByRole("button", { name: "测试连接（暂不可用）" })).toBeDisabled();
 
