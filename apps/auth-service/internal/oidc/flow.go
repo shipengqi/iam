@@ -109,16 +109,17 @@ func VerifyPKCE(verifier, challenge string) bool {
 // 自定义声明不再有独立的 ClaimsProvider 读取入口：它与地域/新鲜度判定一起
 // 由 tenantadmission.Admit 返回，token 签发前必须经过这条唯一 seam。
 type Flow struct {
-	clients    ClientReader
-	gate       credentialgate.Gate
-	codes      CodeStore
-	refresh    RefreshStore
-	keys       *KeyManager
-	admission  tenantadmission.TenantAdmission
-	codeTTL    time.Duration
-	accessTTL  time.Duration
-	idTTL      time.Duration
-	refreshTTL time.Duration
+	clients   ClientReader
+	gate      credentialgate.Gate
+	codes     CodeStore
+	refresh   RefreshStore
+	keys      *KeyManager
+	admission tenantadmission.TenantAdmission
+	codeTTL   time.Duration
+	// idTTL 是 id_token 的固定寿命：它是「本次登录」的收据，不是会话凭据，
+	// 因此不随租户的 token 策略变化。access/refresh 寿命逐次从已准入的
+	// 租户配置读取，不存在进程级默认值可以覆盖它。
+	idTTL time.Duration
 }
 
 // NewFlow 构造授权码流程。admission 与 clients 都是必需依赖：nil 属装配错误，启动期 panic。
@@ -129,12 +130,10 @@ func NewFlow(codes CodeStore, refresh RefreshStore, keys *KeyManager,
 	}
 	return &Flow{
 		codes: codes, refresh: refresh, keys: keys, gate: keys.Gate(),
-		clients:    clients,
-		admission:  tenantadmission.MustAdmission(admission),
-		codeTTL:    5 * time.Minute,
-		accessTTL:  15 * time.Minute,
-		idTTL:      15 * time.Minute,
-		refreshTTL: 7 * 24 * time.Hour,
+		clients:   clients,
+		admission: tenantadmission.MustAdmission(admission),
+		codeTTL:   5 * time.Minute,
+		idTTL:     15 * time.Minute,
 	}
 }
 
@@ -293,13 +292,13 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 			if err != nil {
 				return nil, time.Time{}, err
 			}
-			accessExpiry := time.Now().Add(f.accessTTL)
 			auth := facts.Auth
 			auth.FamilyID = facts.FamilyID
-			resp, err := f.signTokens(ctx, adm.CustomClaims(), facts.UserID, facts.TenantID,
+			// 新 access 的寿命取当前租户策略；refresh 的到期时间沿用原记录
+			// （绝对寿命），所以这里不需要也不允许重算 refresh TTL。
+			return f.signTokens(ctx, adm, facts.UserID, facts.TenantID,
 				facts.ClientID, facts.SessionID, newToken, facts.PolicyVersion, "",
 				facts.CredentialVersion, auth)
-			return resp, accessExpiry, err
 		})
 	if err != nil {
 		// 撤销/提交状态不可用等结构化错误保持精确 *APIError（fail-closed 503）；
@@ -350,11 +349,14 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 	}
 	auth := authorizationFromContext(ctx)
 	auth.FamilyID = refreshToken
+	// refresh 寿命逐次取自租户策略：这条记录一旦写入，其到期时间就是该轮换链的
+	// 绝对上限，后续轮换沿用原值，不会因为改配置而延长已存在的会话。
 	if err := f.refresh.Save(WithRefreshFamily(ctx, refreshToken), refreshToken, userID, tenantID, clientID, sessionID,
-		pv, time.Now().Unix(), f.refreshTTL); err != nil {
+		pv, time.Now().Unix(), adm.Config().Auth.Token.RefreshTTL()); err != nil {
 		return nil, err
 	}
-	return f.signTokens(ctx, adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), auth)
+	resp, _, err := f.signTokens(ctx, adm, userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), auth)
+	return resp, err
 }
 
 func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
@@ -363,11 +365,17 @@ func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, cli
 	if err != nil {
 		return nil, err
 	}
-	return f.signTokens(ctx, adm.CustomClaims(), userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
+	resp, _, err := f.signTokens(ctx, adm, userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
+	return resp, err
 }
 
-// signTokens 只负责签发，不再读取任何租户配置或做地域判定。
-func (f *Flow) signTokens(ctx context.Context, custom map[string]string, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64, authorization AuthRequest) (*TokenResponse, error) {
+// signTokens 只负责签发：地域与配置新鲜度由准入保证，这里只从已准入上下文取值，
+// 不再自行读库、也不做降级判断。
+//
+// access 的寿命来自已准入的租户策略，id_token 的寿命是固定值；两者刻意独立，
+// 因为 id_token 是登录收据而非会话凭据。返回值第二项是 access 的绝对到期时间，
+// 供刷新结果回取按剩余寿命回算 ExpiresIn，避免把旧结果当成新寿命交付。
+func (f *Flow) signTokens(ctx context.Context, adm *tenantadmission.Admission, userID, tenantID, clientID, sessionID, refreshToken string, pv int64, nonce string, cv int64, authorization AuthRequest) (*TokenResponse, time.Time, error) {
 	resource := authorization.Resource
 	if resource == "" {
 		resource = UserinfoAudience
@@ -376,30 +384,32 @@ func (f *Flow) signTokens(ctx context.Context, custom map[string]string, userID,
 	if resource != UserinfoAudience && contains(strings.Fields(authorization.Scope), "openid") {
 		audiences = append(audiences, UserinfoAudience)
 	}
+	accessTTL := adm.Config().Auth.Token.AccessTTL()
+	accessExpiry := time.Now().Add(accessTTL)
 	access, err := f.keys.SignWithContext(ctx, TokenClaims{
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
-		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: custom, CredentialVersion: cv,
+		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: adm.CustomClaims(), CredentialVersion: cv,
 		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
 		CNFJKT: DPoPJKTFromContext(ctx),
-	}, f.accessTTL)
+	}, accessTTL)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	var idToken string
 	if contains(strings.Fields(authorization.Scope), "openid") {
 		idToken, err = f.keys.SignWithContext(ctx, TokenClaims{
 			Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
-			SessionID: sessionID, FamilyID: authorization.FamilyID, Nonce: nonce, Purpose: "id", Custom: custom, CredentialVersion: cv,
+			SessionID: sessionID, FamilyID: authorization.FamilyID, Nonce: nonce, Purpose: "id", Custom: adm.CustomClaims(), CredentialVersion: cv,
 			AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
 		}, f.idTTL)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 	}
 	return &TokenResponse{
-		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(f.accessTTL.Seconds()),
+		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(accessTTL.Seconds()),
 		RefreshToken: refreshToken, IDToken: idToken, Scope: authorization.Scope,
-	}, nil
+	}, accessExpiry, nil
 }
 
 func randomToken() (string, error) {

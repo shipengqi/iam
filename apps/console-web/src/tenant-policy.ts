@@ -47,6 +47,8 @@ const DEFAULT_CAPTCHA_MODE: CaptchaMode = "image";
 // 缺字段或类型不对时一律按服务端默认值处理。
 const DEFAULTS = {
   ssoSessionTtl: 43200,
+  accessTtlSeconds: 900,
+  refreshTtlSeconds: 604800,
   resetTokenTtlMinutes: 15,
   captchaAfter: 3,
   maxFailures: 5,
@@ -66,6 +68,9 @@ export const POLICY_RANGES = {
   mfaChallengeMaxAttempts: [1, 10],
   resetTokenTtlMinutes: [5, 1440],
   ssoSessionTtl: [300, 604800],
+  // 与 domain.TokenPolicy 的区间一致；refresh 下限 600 正好是 access 下限的两倍。
+  accessTtlSeconds: [300, 3600],
+  refreshTtlSeconds: [600, 2592000],
 } as const satisfies Record<string, readonly [number, number]>;
 
 // 与 domain.TenantConfig.Validate 的保留声明一致；这里是提前反馈，服务端仍是权威。
@@ -187,6 +192,11 @@ function draftOf(config: TenantConfig): PolicyDraft {
       ssoSessionTtl: intOr(auth.sso_session_ttl, DEFAULTS.ssoSessionTtl),
       allowRegister: boolOf(auth.allow_register, true),
       allowedMfaMethods: mfaMethodsOf(auth),
+      // 旧后端没有 token 段：缺字段按服务端安全基线补齐，不把 0 当有效配置。
+      token: {
+        accessTtlSeconds: intOr(auth.token?.access_ttl_seconds, DEFAULTS.accessTtlSeconds),
+        refreshTtlSeconds: intOr(auth.token?.refresh_ttl_seconds, DEFAULTS.refreshTtlSeconds),
+      },
     },
     login: {
       // captcha_after 的 0 是有意义的「关闭」，不能被当成缺省值回填。
@@ -220,6 +230,12 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       sso_session_ttl: draft.auth.ssoSessionTtl,
       allow_register: draft.auth.allowRegister,
       allowed_mfa_methods: [...draft.auth.allowedMfaMethods],
+      // 保留 token 段里未建模的键（wire 契约会拒绝未知键，这里仅对历史配置宽容）。
+      token: {
+        ...(base.auth.token ?? {}),
+        access_ttl_seconds: draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds,
+        refresh_ttl_seconds: draft.auth.token?.refreshTtlSeconds ?? DEFAULTS.refreshTtlSeconds,
+      },
     },
     password: {
       ...base.password,
@@ -274,6 +290,8 @@ export function validate(draft: PolicyDraft): string | null {
   const checks: Array<[number, readonly [number, number], string]> = [
     [password.resetTokenTtlMinutes, POLICY_RANGES.resetTokenTtlMinutes, t("policies.error.resetTtlRange")],
     [draft.auth.ssoSessionTtl, POLICY_RANGES.ssoSessionTtl, t("policies.error.ssoTtlRange")],
+    [draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds, POLICY_RANGES.accessTtlSeconds, t("policies.error.accessTtlRange")],
+    [draft.auth.token?.refreshTtlSeconds ?? DEFAULTS.refreshTtlSeconds, POLICY_RANGES.refreshTtlSeconds, t("policies.error.refreshTtlRange")],
     [draft.login.captchaAfter, POLICY_RANGES.captchaAfter, t("policies.error.captchaAfterRange")],
     [draft.login.maxFailures, POLICY_RANGES.maxFailures, t("policies.error.maxFailuresRange")],
     [draft.login.lockMinutes, POLICY_RANGES.lockMinutes, t("policies.error.lockMinutesRange")],
@@ -285,6 +303,12 @@ export function validate(draft: PolicyDraft): string | null {
     const invalid = inRange(value, range, message);
     if (invalid) return invalid;
   }
+  // 服务端 domain.TokenPolicy.Validate 的同一条关系约束：refresh 至少是
+  // access 的两倍。前端只做提前反馈，拒绝权仍属于服务端。
+  const accessTtl = draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds;
+  const refreshTtl = draft.auth.token?.refreshTtlSeconds ?? DEFAULTS.refreshTtlSeconds;
+  if (refreshTtl < 2 * accessTtl) return t("policies.error.refreshBelowTwiceAccess");
+
   const features = parseFeatures(draft.advanced?.featuresJSON ?? "");
   if (features.error) return features.error;
   const claims = parseClaims(draft.advanced?.customClaimsJSON ?? "");

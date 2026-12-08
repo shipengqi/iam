@@ -3,12 +3,17 @@ import { t } from "../i18n/index.ts";
 import { LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useTenantPolicy } from "../use-tenant-policy.ts";
 import { CAPTCHA_MODE_OPTIONS, previewCustomClaims } from "../tenant-policy.ts";
-import { MFA_FACTORS, type CaptchaMode, type MfaFactor } from "../tenant-config.ts";
+import { MFA_FACTORS, type CaptchaMode, type MfaFactor, type TokenPolicyDraft } from "../tenant-config.ts";
 
 export function PoliciesPage() {
   const { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, updateAdvanced, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
   const claimsPreview = previewCustomClaims(draft?.advanced.customClaimsJSON ?? "");
+  // token 是 auth 段里的子对象：一次只改一项，另一项必须原样保留。
+  const updateToken = (patch: Partial<TokenPolicyDraft>) => {
+    if (!draft) return;
+    updateAuth({ token: { ...draft.auth.token, ...patch } });
+  };
 
   return (
     <>
@@ -173,6 +178,27 @@ export function PoliciesPage() {
                   onChange={(event) => updateAuth({ allowRegister: event.target.checked })} /><span>{t("policies.allowRegister")}</span></label>
               </div>
               <p className="full small subtle">{t("policies.passwordGrantReserved")}</p>
+            </div>
+          ) : null}
+        </div>
+      </Panel>
+      <Panel title={t("policies.credentials")} subtitle={t("policies.credentialsHint")}>
+        <div className="panel-body">
+          {draft ? (
+            <div className="form-grid">
+              <label>
+                <span>{t("policies.accessTtlHint")}</span>
+                <input type="number" aria-label={t("policies.accessTtl")} min={300} max={3600}
+                  value={draft.auth.token.accessTtlSeconds}
+                  onChange={(event) => updateToken({ accessTtlSeconds: numeric(event.target.value) })} />
+              </label>
+              <label>
+                <span>{t("policies.refreshTtlHint")}</span>
+                <input type="number" aria-label={t("policies.refreshTtl")} min={600} max={2592000}
+                  value={draft.auth.token.refreshTtlSeconds}
+                  onChange={(event) => updateToken({ refreshTtlSeconds: numeric(event.target.value) })} />
+              </label>
+              <p className="full small subtle">{t("policies.tokenPolicyEffective")}</p>
             </div>
           ) : null}
         </div>

@@ -43,7 +43,7 @@
   `iam:bc:job:<jti>`。多 auth 副本通过 Lua 原子领取；领取超时后重新入队。
 - 默认 5 次尝试、指数退避（基期 1 秒，可用 `BACKCHANNEL_RETRY_BASE_MS` 覆盖），
   只接受 RP 的 2xx；5xx/网络错误重试，最终失败进入 dead 集并把状态记为 `failed`。
-  状态保留 8 天，覆盖 refresh 寿命。
+  状态保留期由 `domain.MaxTokenRefreshTTL + 24h` 派生，覆盖租户可配置的最长 refresh 寿命。
 - 这是通知语义，不替代 IAM 权威撤销；只有接入该通知并删除本地会话的 RP，或实时查询 IAM 的资源端，才能声称 RP 本地会话同步失效。
 
 ## 4. 未纳入本批

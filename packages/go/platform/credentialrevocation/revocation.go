@@ -7,12 +7,15 @@ import (
 	"errors"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/authoritative"
 )
 
-// DefaultRevocationTTL 覆盖最长 refresh 寿命（7 天）与时钟偏差。
-// 撤销状态早于凭据过期消失会让未使用的长期凭据复活，因此不能用 1 小时标记。
-const DefaultRevocationTTL = 8 * 24 * time.Hour
+// DefaultRevocationTTL 必须覆盖租户可配置的最长 refresh 寿命
+// （domain.MaxTokenRefreshTTL），再加一天的时钟偏差余量。
+// 撤销状态早于凭据过期消失会让未使用的长期凭据复活，因此不能用 1 小时标记；
+// 这里与 auth-service 的同名常量同源，任何一处放宽 refresh 上限都必须同步。
+const DefaultRevocationTTL = domain.MaxTokenRefreshTTL + 24*time.Hour
 
 // Reason 只用于审计/日志/测试断言，不影响撤销语义——调用方不传「怎么撤销」。
 type Reason string

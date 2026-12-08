@@ -234,7 +234,7 @@ SSO 复用和有保证要求的资源访问对照当前策略，旧密码保证�
 ### 5.2 注意事项
 
 - 第三方 Cookie 受限：SaaS 下产品应用分布在主域时，SDK 静默续期采用**顶层导航 + prompt=none** 或 Refresh Token，不依赖三方 Cookie。
-- SSO Session TTL 默认 12h（可配），Access Token 15min，Refresh Token 7d（轮换 + 重放检测）。
+- SSO Session TTL 默认 12h（可配），Access Token 默认 15min、Refresh Token 默认 7d（轮换 + 重放检测）。后两者由租户策略 `auth_policy.token` 配置：access 300–3600s、refresh 600–2592000s 且 ≥ 2×access；id_token 寿命固定不开放。改配置只影响新签发的凭据，refresh 轮换沿用 family 的绝对到期时间；撤销标记保留期由 `domain.MaxTokenRefreshTTL` 派生，必须覆盖最长 refresh 寿命。
 
 > **当前实现及历史结论修正（2026-11-30）**：RP-Initiated `/oauth2/end_session` 已注册并声明，但 hint/client/会话关联、精确登出回调、state 及撤销范围未闭环，见 N20。授权码兑换已把原 nonce 传入 ID Token，KeyManager.Sign 也已写入 nonce；这一项不再记为源码缺失，仍需标准 RP 实测。Back-Channel Logout 尚缺实现。生产 host-only Cookie、外部 HTTPS 和可信代理配置仍待按专题 06 验证。
 

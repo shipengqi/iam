@@ -7,7 +7,11 @@ import { toInstant } from "../audit-time.ts";
 /** 后端完整 TenantConfig 的确定性样本；auth/login 段用于验证全量回传不丢字段。 */
 export function tenantConfigFixture(): TenantConfig {
   return {
-    auth: { sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image", require_mfa: false },
+    auth: {
+      sso_enabled: true, sso_session_ttl: 43200, allow_register: true,
+      captcha_mode: "image", require_mfa: false,
+      token: { access_ttl_seconds: 900, refresh_ttl_seconds: 604800 },
+    },
     password: {
       min_length: 8, max_length: 128,
       require_upper: true, require_lower: true, require_digit: true,

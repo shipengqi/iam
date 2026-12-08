@@ -19,7 +19,7 @@
 | Refresh 重放 | `family` | 只终止当前 family 及关联访问凭据 | 其他 family、账号代际 |
 
 - 主体 ID 仅用于归属、权限与审计，不扩大范围；缺少可信当前会话标识时不退化为全局下线。
-- 会话/family/单 Token 标记保留 8 天（覆盖 7 天 refresh 寿命），不再依赖 1 小时 marker 承担正确性。
+- 会话/family/单 Token 标记的保留期由 `domain.MaxTokenRefreshTTL + 24h` 派生（默认配置下 31 天，覆盖默认 7 天 refresh 寿命），并随租户可配置的最长 refresh 寿命一起变化；不再依赖 1 小时 marker 承担正确性。
 - 全局作废以数据库 `users.credential_version` 为权威；Redis 用户标记只是加速/审计副本，`IsRevoked` 不再读它做时间比较。
 - 因此不存在「秒级 iat 与毫秒 marker 比较误伤同秒新登录」的问题；新登录必须来自新的权威代际。
 

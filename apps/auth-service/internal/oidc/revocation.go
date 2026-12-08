@@ -7,12 +7,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/redis/go-redis/v9"
 )
 
-// DefaultRevocationTTL 覆盖最长 refresh 寿命（7 天）。会话/family 作废早于
-// 凭据过期消失会让未使用的长期凭据复活，因此不能用短时 marker 承担正确性。
-const DefaultRevocationTTL = 8 * 24 * time.Hour
+// DefaultRevocationTTL 必须覆盖租户可配置的最长 refresh 寿命，再加一天的
+// 时钟偏差余量。会话/family 作废早于凭据过期消失会让未使用的长期凭据复活，
+// 因此不能用短时 marker 承担正确性：refresh 上限一旦放宽而这里没跟上，
+// 被作废的轮换链会在 marker 过期后重新可用。
+const DefaultRevocationTTL = domain.MaxTokenRefreshTTL + 24*time.Hour
 
 var (
 	// ErrTokenRevoked 表示 token 已被显式撤销（登出/改密/停用）。

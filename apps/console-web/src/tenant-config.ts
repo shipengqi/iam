@@ -10,8 +10,15 @@ export type MfaFactor = "totp" | "webauthn";
 
 export const MFA_FACTORS: readonly MfaFactor[] = ["totp", "webauthn"];
 
+/** 凭据寿命：id_token 寿命固定，wire 上只有 access 与 refresh 两项。 */
+export interface TenantTokenConfig {
+  access_ttl_seconds?: number;
+  refresh_ttl_seconds?: number;
+  [key: string]: unknown;
+}
+
 /** auth 段：本页编辑 captcha_mode / require_mfa / require_verified_email /
- *  sso_enabled / sso_session_ttl / allow_register，其余字段只透传。 */
+ *  sso_enabled / sso_session_ttl / allow_register / token，其余字段只透传。 */
 export interface TenantAuthConfig {
   captcha_mode: CaptchaMode;
   require_mfa?: boolean;
@@ -23,6 +30,8 @@ export interface TenantAuthConfig {
   password_grant?: boolean;
   /** MFA 因子白名单；空值按服务端默认补齐。 */
   allowed_mfa_methods?: MfaFactor[];
+  /** 凭据寿命；旧后端没有这一段，缺省按服务端默认补齐。 */
+  token?: TenantTokenConfig;
   [key: string]: unknown;
 }
 
@@ -68,6 +77,12 @@ export interface PasswordPolicyDraft {
   resetTokenTtlMinutes: number;
 }
 
+/** 凭据寿命的可编辑视图模型（单位：秒）。 */
+export interface TokenPolicyDraft {
+  accessTtlSeconds: number;
+  refreshTtlSeconds: number;
+}
+
 /** auth 段的可编辑视图模型。 */
 export interface AuthPolicyDraft {
   captchaMode: CaptchaMode;
@@ -77,6 +92,7 @@ export interface AuthPolicyDraft {
   ssoSessionTtl: number;
   allowRegister: boolean;
   allowedMfaMethods: MfaFactor[];
+  token: TokenPolicyDraft;
 }
 
 /** login 段的可编辑视图模型。 */

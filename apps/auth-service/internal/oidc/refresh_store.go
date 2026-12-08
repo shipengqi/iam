@@ -14,8 +14,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// DefaultRefreshTTL 与 Flow 的默认 refresh TTL 对齐；用于「已用」标记的保留期。
-const DefaultRefreshTTL = 7 * 24 * time.Hour
+// DefaultRefreshTTL 是 refresh 未指定寿命时的兜底值，与 domain 的安全基线同源。
+// 正常签发路径总是显式传入租户策略算出的寿命；这里只在调用方漏传时兜底。
+const DefaultRefreshTTL = time.Duration(domain.DefaultRefreshTTLSeconds) * time.Second
 
 type refreshRecord struct {
 	Scope             string

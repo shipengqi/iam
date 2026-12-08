@@ -51,6 +51,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       captchaMode: "image", requireMfa: false, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
+      token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
     },
     login: {
       captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
@@ -76,6 +77,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     captcha_mode: "behavior", require_mfa: true, require_verified_email: true,
     allowed_mfa_methods: ["totp", "webauthn"],
     features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
+    token: { access_ttl_seconds: 900, refresh_ttl_seconds: 604800 },
   });
   assert.deepEqual(saved[0].login, {
     captcha_after: 5, max_failures: 8, lock_minutes: 20, backoff_factor: 3,
@@ -92,6 +94,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       captchaMode: "behavior", requireMfa: true, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
+      token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
     },
     login: {
       captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
@@ -158,6 +161,50 @@ test("非法草稿在写请求之前被拒绝", async () => {
     /SSO 会话时长/,
   );
   assert.equal(saveCalls, 0);
+});
+
+// 凭据寿命的区间与关系约束必须在写请求之前拦住：
+// 服务端 domain.TokenPolicy.Validate 是权威，这里只验证前端不会白跑一趟。
+test("凭据寿命草稿在写请求之前被拒绝", async () => {
+  let saveCalls = 0;
+  const editor = createTenantPolicyModule({
+    load: async () => tenantConfigFixture(),
+    save: async () => { saveCalls++; return tenantConfigFixture(); },
+  });
+  const base = await editor.load();
+  const cases: Array<[Partial<PolicyDraft["auth"]["token"]>, RegExp]> = [
+    [{ accessTtlSeconds: 299 }, /Access token 有效期/],
+    [{ accessTtlSeconds: 3601 }, /Access token 有效期/],
+    [{ refreshTtlSeconds: 599 }, /Refresh token 有效期/],
+    [{ refreshTtlSeconds: 2592001 }, /Refresh token 有效期/],
+    [{ accessTtlSeconds: 3600, refreshTtlSeconds: 7000 }, /两倍/],
+  ];
+  for (const [patch, expected] of cases) {
+    await expectRejection(
+      () => editor.save({ ...base, auth: { ...base.auth, token: { ...base.auth.token, ...patch } } }),
+      expected,
+    );
+  }
+  assert.equal(saveCalls, 0);
+});
+
+test("凭据寿命缺字段时回填默认值；只改一项时另一项保持不变", async () => {
+  const submitted: TenantConfig[] = [];
+  const editor = createTenantPolicyModule({
+    load: async () => ({
+      ...tenantConfigFixture(),
+      // 模拟旧后端：auth 段没有 token 子对象。
+      auth: { ...tenantConfigFixture().auth, token: undefined },
+    }),
+    save: async (config) => { submitted.push(config); return config; },
+  });
+  const draft = await editor.load();
+  assert.deepEqual(draft.auth.token, { accessTtlSeconds: 900, refreshTtlSeconds: 604800 });
+
+  draft.auth.token.accessTtlSeconds = 1200;
+  const confirmed = await editor.save(draft);
+  assert.equal(confirmed.auth.token.accessTtlSeconds, 1200);
+  assert.deepEqual(submitted[0].auth.token, { access_ttl_seconds: 1200, refresh_ttl_seconds: 604800 });
 });
 
 test("wire 中未知的 captcha_mode 归一为默认模式", async () => {

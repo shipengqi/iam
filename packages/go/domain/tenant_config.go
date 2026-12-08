@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // AuthPolicy 控制认证相关功能开关，由租户自助配置。
@@ -24,6 +25,74 @@ type AuthPolicy struct {
 	Features map[string]bool `json:"features,omitempty"`
 	// CustomClaims 注入到 access/ID token 的自定义标量声明（值限字符串）。
 	CustomClaims map[string]string `json:"custom_claims,omitempty"`
+
+	// Token 控制签发给客户端的凭据寿命；零值表示未配置，按默认值处理。
+	Token TokenPolicy `json:"token"`
+}
+
+// TokenPolicy 是租户可配置的凭据寿命。
+//
+// 只覆盖 access 与 refresh：id_token 是「本次登录」的收据而不是会话凭据，
+// 其寿命固定，不开放给租户——开放只会让人误以为能延长登录态。
+type TokenPolicy struct {
+	AccessTTLSeconds  int `json:"access_ttl_seconds"`  // 默认 900，范围 300–3600
+	RefreshTTLSeconds int `json:"refresh_ttl_seconds"` // 默认 604800，范围 600–2592000 且 ≥ 2×access
+}
+
+const (
+	// access 下限 300 秒给客户端「提前刷新」留出 5 倍余量：SDK 默认在剩余
+	// 60 秒时主动刷新，TTL 再短会让每次请求都触发轮换。
+	MinAccessTTLSeconds = 300
+	// access 是无状态 JWT，撤销只能靠标记与代际，寿命越长泄露窗口越大。
+	MaxAccessTTLSeconds     = 3600
+	DefaultAccessTTLSeconds = 900
+
+	// refresh 是轮换链的绝对寿命（轮换不续期），下限保证它至少能换两次 access。
+	MinRefreshTTLSeconds     = 600
+	MaxRefreshTTLSeconds     = 30 * 24 * 60 * 60
+	DefaultRefreshTTLSeconds = 7 * 24 * 60 * 60
+)
+
+// MaxTokenRefreshTTL 是最长可配置 refresh 寿命的 Duration 形式。
+//
+// 撤销标记（会话/family/单 token）的保留期必须覆盖它：标记早于凭据消失，
+// 会让已作废的轮换链在标记过期后复活。该常量是两个撤销实现派生 TTL 的唯一依据。
+const MaxTokenRefreshTTL = time.Duration(MaxRefreshTTLSeconds) * time.Second
+
+// AccessTTL 返回生效的 access token 寿命；未配置时为默认值。
+func (p TokenPolicy) AccessTTL() time.Duration {
+	seconds := p.AccessTTLSeconds
+	if seconds <= 0 {
+		seconds = DefaultAccessTTLSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// RefreshTTL 返回生效的 refresh token 寿命。
+// 这是轮换链的绝对上限：后续轮换沿用原到期时间，不会因续期而延长。
+func (p TokenPolicy) RefreshTTL() time.Duration {
+	seconds := p.RefreshTTLSeconds
+	if seconds <= 0 {
+		seconds = DefaultRefreshTTLSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// Validate 校验凭据寿命。调用前必须已过 WithDefaults：这里的区间判断把
+// 「未配置」当成非法值，归一化不是它的职责。
+func (p TokenPolicy) Validate() error {
+	if p.AccessTTLSeconds < MinAccessTTLSeconds || p.AccessTTLSeconds > MaxAccessTTLSeconds {
+		return fmt.Errorf("access_ttl_seconds must be %d-%d", MinAccessTTLSeconds, MaxAccessTTLSeconds)
+	}
+	if p.RefreshTTLSeconds < MinRefreshTTLSeconds || p.RefreshTTLSeconds > MaxRefreshTTLSeconds {
+		return fmt.Errorf("refresh_ttl_seconds must be %d-%d", MinRefreshTTLSeconds, MaxRefreshTTLSeconds)
+	}
+	// refresh 至少是 access 的两倍：否则 refresh 会先于它换来的 access 失效，
+	// 客户端退化成「每次都要重新登录」，配置看起来合法、用起来是故障。
+	if p.RefreshTTLSeconds < 2*p.AccessTTLSeconds {
+		return fmt.Errorf("refresh_ttl_seconds must be at least twice access_ttl_seconds")
+	}
+	return nil
 }
 
 // PasswordPolicy 租户可配置的密码强度策略。
@@ -97,6 +166,10 @@ func DefaultTenantConfig() TenantConfig {
 			CaptchaMode:       "image",
 			AllowedMFAMethods: []string{OrgMFAFactorTOTP, OrgMFAFactorWebAuthn},
 			Features:          map[string]bool{}, CustomClaims: map[string]string{},
+			Token: TokenPolicy{
+				AccessTTLSeconds:  DefaultAccessTTLSeconds,
+				RefreshTTLSeconds: DefaultRefreshTTLSeconds,
+			},
 		},
 		Password: PasswordPolicy{
 			MinLength: 8, MaxLength: 128,
@@ -156,6 +229,12 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	}
 	if len(c.Auth.AllowedMFAMethods) == 0 {
 		c.Auth.AllowedMFAMethods = append([]string(nil), d.Auth.AllowedMFAMethods...)
+	}
+	if c.Auth.Token.AccessTTLSeconds <= 0 {
+		c.Auth.Token.AccessTTLSeconds = d.Auth.Token.AccessTTLSeconds
+	}
+	if c.Auth.Token.RefreshTTLSeconds <= 0 {
+		c.Auth.Token.RefreshTTLSeconds = d.Auth.Token.RefreshTTLSeconds
 	}
 	if c.Password.MinLength <= 0 {
 		c.Password.MinLength = d.Password.MinLength
@@ -271,6 +350,11 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Auth.SSOSessionTTL < 300 || c.Auth.SSOSessionTTL > 604800 {
 		return fmt.Errorf("sso_session_ttl must be 300-604800")
+	}
+	// 凭据寿命是安全边界：区间与 access/refresh 的关系约束都在 TokenPolicy 内，
+	// 这里只负责在归一化之后触发一次。
+	if err := c.Auth.Token.Validate(); err != nil {
+		return err
 	}
 	if c.Auth.CaptchaMode != "image" && c.Auth.CaptchaMode != "behavior" {
 		return fmt.Errorf("captcha_mode must be image or behavior")
