@@ -80,7 +80,8 @@ export function App() {
   // 安全策略（public/config）加载失败时显式呈现不可用态，禁止用空配置继续渲染登录页：
   // 空配置会让登录表单按「默认策略」渲染，而后端此刻实际是 503 fail-closed，用户提交必失败。
   const [configFailed, setConfigFailed] = useState(false);
-  // 品牌是非关键资源：失败时继续渲染，但显式提示并提供重试，不用默认外观冒充加载成功。
+  // 品牌是非关键资源：仅在配置成功、页面可正常渲染时提示并提供重试；
+  // 致命的配置错误优先级更高，避免两张错误卡并排挤在一起。
   const [brandFailed, setBrandFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
@@ -154,7 +155,6 @@ export function App() {
           resolved={resolved}
           onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
         >
-          {brandFailed ? <ErrorState kind="branding" onRetry={() => setReloadKey((key) => key + 1)} /> : null}
           <IamProvider client={client} navigate={navigate}>
             {configFailed ? (
               <ErrorState kind="config" onRetry={() => setReloadKey((k) => k + 1)} />
@@ -162,6 +162,7 @@ export function App() {
               <ErrorState kind="unknown-page" onRetry={() => navigate("login")} />
             ) : (
               <>
+                {brandFailed ? <ErrorState kind="branding" onRetry={() => setReloadKey((key) => key + 1)} /> : null}
                 {page === "register" ? <RegisterPage {...pageProps} /> : null}
                 {page === "forgot-password" ? <ForgotPasswordPage {...pageProps} /> : null}
                 {page === "reset-password" ? <ResetPasswordPage {...pageProps} /> : null}

@@ -26,6 +26,17 @@ test("TestConfig503ShowsExplicitUnavailableState", () => {
   assert.ok(app.includes("configFailed ? (") && app.includes(") : ("), "失败态必须替换而非叠加页面");
 });
 
+test("TestConfig503SuppressesBrandingErrorCard", () => {
+  const app = appSource();
+  const providerIndex = app.indexOf("<IamProvider");
+  const configBranchIndex = app.indexOf("configFailed ? (");
+  const brandCardIndex = app.indexOf('<ErrorState kind="branding"');
+  assert.ok(providerIndex > -1 && configBranchIndex > -1 && brandCardIndex > -1,
+    "App 必须包含配置失败分支与品牌错误卡");
+  assert.ok(configBranchIndex > providerIndex && brandCardIndex > configBranchIndex,
+    "品牌错误卡必须位于配置失败分支之后（配置成功的正常页面分支），不能与之并排渲染");
+});
+
 test("TestConfig503MessagesExistInBothLocales", () => {
   const msgs = messagesSource();
   for (const key of ["service.unavailable.title", "service.unavailable.detail", "service.unavailable.retry"]) {
