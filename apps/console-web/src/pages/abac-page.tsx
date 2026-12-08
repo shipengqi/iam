@@ -54,11 +54,11 @@ export function ABACPage() {
         {!loading ? policies.map((policy) => (
           <div className="row c5a" key={policy.id}>
             <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
-            <span className="head-actions"><PendingRegion target={policy.id}><Status value={policy.enabled ? "active" : "disabled"} />
+            <PendingRegion target={policy.id} className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
               <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
               <button className="btn ghost small" disabled={busy} onClick={() => { if (policy.enabled) setConfirm({ id: policy.id, name: policy.name, kind: "disable" }); else void toggle(policy); }}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
               <button className="btn ghost small" disabled={busy} onClick={() => setConfirm({ id: policy.id, name: policy.name, kind: "delete" })}>{t("abac.delete")}</button>
-            </PendingRegion></span>
+            </PendingRegion>
           </div>
         )) : null}
         {!loading && !policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}

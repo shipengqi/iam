@@ -225,3 +225,18 @@ test("审计列表高度受限，加载更多按游标追加", async ({ page }) 
   await expect(dataRows).toHaveCount(4);
   await expect(page.getByRole("button", { name: "加载更多" })).toHaveCount(0);
 });
+
+test("应用行的状态与三个操作保持同一行", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await mockConsole(page);
+  await gotoConsole(page, "#apps");
+  const row = page.locator(".row", { hasText: "Demo" }).last();
+  const centers: number[] = [];
+  for (const label of ["正常", "OIDC 策略", "停用", "删除"]) {
+    const box = await row.getByText(label, { exact: true }).first().boundingBox();
+    expect(box, `${label} should be visible`).not.toBeNull();
+    centers.push(box!.y + box!.height / 2);
+  }
+  // 窄屏下「删除」曾掉到状态下方，形成两行；四者必须同排。
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(2);
+});

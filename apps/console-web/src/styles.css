@@ -120,6 +120,8 @@ a { color: inherit; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .small { font-size: 11px; color: var(--iam-muted); }
 .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* 行内操作比页头更密，避免「状态 + 三个按钮」在窄屏掉到第二行。 */
+.row .head-actions { gap: 6px; }
 .hint { font-size: 12px; color: var(--iam-muted); margin: 12px 0 0; }
 /* 面板底部动作区：与列表项共用 16px 内边距，避免按钮贴住边框或上一行。 */
 .panel-foot { padding: 10px 16px 12px; border-top: 1px solid var(--iam-line); }
@@ -239,7 +241,8 @@ input::placeholder { color: var(--iam-muted); }
 .row.selected { background: var(--iam-selected); }
 .c4 { grid-template-columns: 1.5fr 0.8fr 1.3fr 1fr; }
 .c5 { grid-template-columns: 1.4fr 0.7fr 0.7fr 0.7fr 0.8fr; }
-.c5a { grid-template-columns: 1.1fr 0.6fr 1.1fr 1.5fr 0.7fr; }
+/* 末列同时承载状态与三个行操作，需留出同排展示「策略/停用/删除」的宽度。 */
+.c5a { grid-template-columns: 0.95fr 0.5fr 0.95fr 1.1fr 1.5fr; }
 .c4r { grid-template-columns: 1.2fr 0.9fr 0.6fr 0.6fr; }
 .c5d { grid-template-columns: 1.05fr 0.8fr 0.8fr 0.7fr 0.6fr; }
 .right { text-align: right; }
