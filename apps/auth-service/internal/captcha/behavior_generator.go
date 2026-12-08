@@ -2,21 +2,18 @@ package captcha
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
 	"image/draw"
-	"time"
 
 	capv2 "github.com/wenlng/go-captcha/v2"
 	"github.com/wenlng/go-captcha/v2/base/option"
 	"github.com/wenlng/go-captcha/v2/click"
 )
 
-// coordinateAnswer 是行为验证码的服务端答案：目标点坐标与允许区域。
+// coordinateAnswer 是点选验证码的服务端答案：目标点坐标与允许区域。
 type coordinateAnswer struct {
 	Points []clickPoint `json:"points"`
 }
@@ -27,17 +24,14 @@ type clickPoint struct {
 	H int `json:"h"`
 }
 
-// behaviorIssuer 是 Gate 内部的 behavior 实现：点选挑战 + 坐标答案落库。
-type behaviorIssuer struct {
+// clickIssuer 是 Gate 内部的点选行为实现：生成点选挑战 + 坐标答案落库。
+// 共享的生成资源在构造期准备一次，每次 issue 只构造 driver 并生成。
+type clickIssuer struct {
 	builder click.Builder
 	store   Store
-	ttl     time.Duration
 }
 
-func newBehaviorIssuer(store Store, ttl time.Duration) *behaviorIssuer {
-	if ttl <= 0 {
-		ttl = DefaultTTL
-	}
+func newClickIssuer(store Store) *clickIssuer {
 	builder := capv2.NewClickBuilder(
 		click.WithRangeLen(option.RangeVal{Min: 1, Max: 2}),
 	)
@@ -46,10 +40,10 @@ func newBehaviorIssuer(store Store, ttl time.Duration) *behaviorIssuer {
 		click.WithBackgrounds([]image.Image{generatedBackground()}),
 		click.WithShapes(generatedShapes()),
 	)
-	return &behaviorIssuer{builder: builder, store: store, ttl: ttl}
+	return &clickIssuer{builder: builder, store: store}
 }
 
-// generatedBackground 生成渐变噪点背景图（无需外部文件）。
+// generatedBackground 生成渐变噪点背景图（无需外部文件），300x160。
 func generatedBackground() image.Image {
 	const w, h = 300, 160
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -106,7 +100,7 @@ func abs(n int) int {
 	return n
 }
 
-func (g *behaviorIssuer) issue(ctx context.Context) (*Challenge, error) {
+func (g *clickIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, error) {
 	data, err := g.builder.MakeShape().Generate()
 	if err != nil {
 		return nil, err
@@ -131,34 +125,37 @@ func (g *behaviorIssuer) issue(ctx context.Context) (*Challenge, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := randomID()
-	if err := g.store.Save(ctx, id, string(answerJSON), g.ttl); err != nil {
+	id, err := randomID()
+	if err != nil {
+		return nil, err
+	}
+	if err := g.store.Save(ctx, id, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
-		ID: id, Mode: ModeBehavior,
+		ID: id, Mode: ModeBehavior, Behavior: BehaviorClick,
 		Image: master, Thumb: thumb,
-		Prompt: "请依次点击图片中的目标", ExpiresIn: int(g.ttl.Seconds()),
+		Width: 300, Height: 160,
+		Prompt: "请依次点击图片中的目标", ExpiresIn: int(p.ttl.Seconds()),
 	}, nil
 }
 
-// verifyCoordinateAnswer 校验坐标答案（容差 15px），只有 Gate.Check 调用。
-func verifyCoordinateAnswer(answerJSON string, x, y int) (bool, error) {
+// verifyClick 校验点选答案（容差 15px），只有 Gate.Check 调用。
+// 多目标点：用户点击第一个目标即可（本期不做多点有序）。
+func verifyClick(raw string, in Input) (bool, error) {
+	// 未提交坐标（只有 text/angle）不是点选答案。显式拒绝，避免目标点
+	// 恰好落在左上角容差内时把降级提交误判为成功。
+	if in.X == 0 && in.Y == 0 {
+		return false, nil
+	}
 	var answer coordinateAnswer
-	if err := json.Unmarshal([]byte(answerJSON), &answer); err != nil {
+	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
 		return false, err
 	}
 	if len(answer.Points) == 0 {
 		return false, errors.New("captcha: no target points")
 	}
-	// 多目标点：用户点击第一个目标即可（简化；生产可要求按顺序点击全部）
 	p := answer.Points[0]
 	const padding = 15
-	return click.Validate(x, y, p.X-p.W/2, p.Y-p.H/2, p.W, p.H, padding), nil
-}
-
-func randomID() string {
-	buf := make([]byte, 16)
-	_, _ = rand.Read(buf)
-	return hex.EncodeToString(buf)
+	return click.Validate(in.X, in.Y, p.X-p.W/2, p.Y-p.H/2, p.W, p.H, padding), nil
 }

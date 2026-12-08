@@ -282,6 +282,9 @@ deploy/ecs/deploy.sh
 ~~~sh
 ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf iam-dev-ecs \
   'cat /opt/iam-dev/config/bootstrap-admin-password'
+
+ssh -F ./.ssh/iam_ecs_dev.conf iam-dev-ecs \
+  'cat /opt/iam-dev/config/bootstrap-admin-password'  
 ~~~
 
 该账号用于上述 pages/console 测试环境。平台引导账号 `platform-admin` 的密码另存于 `/opt/iam-dev/config/platform-admin-password`（0600），只在需要平台治理能力时使用。

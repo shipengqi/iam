@@ -125,12 +125,13 @@ func (u *AuthUsecase) admitFor(ctx context.Context) (*tenantadmission.Admission,
 // LoginInput 的 captcha_* 只承载答案；请求体里的 captcha_mode 由 handler
 // 接收但绝不进入领域输入，校验方式只由已准入租户配置决定。
 type LoginInput struct {
-	Identifier string
-	Password   string
-	CaptchaID  string
-	CaptchaAns string
-	CaptchaX   int
-	CaptchaY   int
+	Identifier   string
+	Password     string
+	CaptchaID    string
+	CaptchaAns   string
+	CaptchaX     int
+	CaptchaY     int
+	CaptchaAngle int
 	// Authorization 是原授权请求条件（SSO 关闭时完成本次授权必需）。
 	// 它由服务端在 /authorize 已校验过的参数构成，不接受浏览器自造的客户端绑定。
 	Authorization *authtxn.Binding
@@ -192,6 +193,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	if cfg.Login.CaptchaAfter > 0 && status.Failures >= cfg.Login.CaptchaAfter {
 		if err := u.captchas.Check(ctx, adm, captcha.Input{
 			ID: in.CaptchaID, Text: in.CaptchaAns, X: in.CaptchaX, Y: in.CaptchaY,
+			Angle: in.CaptchaAngle,
 		}); err != nil {
 			return nil, err
 		}

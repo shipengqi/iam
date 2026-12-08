@@ -2,8 +2,13 @@ import { t } from "../i18n/index.ts";
 // 租户策略配置
 import { LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useTenantPolicy } from "../use-tenant-policy.ts";
-import { CAPTCHA_MODE_OPTIONS, previewCustomClaims } from "../tenant-policy.ts";
-import { MFA_FACTORS, type CaptchaMode, type MfaFactor, type TokenPolicyDraft } from "../tenant-config.ts";
+import {
+  CAPTCHA_BEHAVIOR_OPTIONS, CAPTCHA_DIFFICULTY_OPTIONS, CAPTCHA_MODE_OPTIONS, previewCustomClaims,
+} from "../tenant-policy.ts";
+import {
+  MFA_FACTORS, type CaptchaBehaviorType, type CaptchaImageDifficulty, type CaptchaMode,
+  type MfaFactor, type TokenPolicyDraft,
+} from "../tenant-config.ts";
 
 export function PoliciesPage() {
   const { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, updateAdvanced, reload, save } = useTenantPolicy();
@@ -71,11 +76,11 @@ export function PoliciesPage() {
           {draft ? (
             <div className="form-grid">
               <div className="full policy-group">
-                <h4>{t("policies.captchaAndMfa")}</h4>
-                <p className="full small subtle">{t("policies.allowedMfaMethodsHint")}</p>
+                <h4>{t("policies.captchaGroup")}</h4>
                 <div className="form-grid">
                   <label>
                     <span>{t("policies.captchaMode")}</span>
+                    <small className="small subtle">{t("policies.captchaModeHint")}</small>
                     <select aria-label={t("policies.captchaMode")} value={draft.auth.captchaMode}
                       onChange={(event) => updateAuth({ captchaMode: event.target.value as CaptchaMode })}>
                       {CAPTCHA_MODE_OPTIONS.map((option) => (
@@ -83,12 +88,59 @@ export function PoliciesPage() {
                       ))}
                     </select>
                   </label>
-                  <div className="policy-flags">
-                    <label><input type="checkbox" aria-label={t("policies.requireMfa")} checked={draft.auth.requireMfa}
-                      onChange={(event) => updateAuth({ requireMfa: event.target.checked })} /><span>{t("policies.requireMfa")}</span></label>
-                    <label><input type="checkbox" aria-label={t("policies.requireVerifiedEmail")} checked={draft.auth.requireVerifiedEmail}
-                      onChange={(event) => updateAuth({ requireVerifiedEmail: event.target.checked })} /><span>{t("policies.requireVerifiedEmail")}</span></label>
-                  </div>
+                  <label>
+                    <span>{t("policies.captchaAfter")}</span>
+                    <small className="small subtle">{t("policies.captchaAfterHint")}</small>
+                    <input type="number" aria-label={t("policies.captchaAfter")} min={0} max={20}
+                      value={draft.login.captchaAfter}
+                      onChange={(event) => updateLogin({ captchaAfter: numeric(event.target.value) })} />
+                  </label>
+                  <label>
+                    <span>{t("policies.captchaTtl")}</span>
+                    <small className="small subtle">{t("policies.captchaTtlHint")}</small>
+                    <input type="number" aria-label={t("policies.captchaTtl")} min={60} max={600}
+                      value={draft.auth.captchaTtlSeconds}
+                      onChange={(event) => updateAuth({ captchaTtlSeconds: numeric(event.target.value) })} />
+                  </label>
+                  {draft.auth.captchaMode === "image" ? (
+                    <div className="full policy-group">
+                      <label>
+                        <span>{t("policies.captchaImageDifficulty")}</span>
+                        <small className="small subtle">{t("policies.captchaImageDifficultyHint")}</small>
+                        <select aria-label={t("policies.captchaImageDifficulty")} value={draft.auth.captchaImageDifficulty}
+                          onChange={(event) => updateAuth({ captchaImageDifficulty: event.target.value as CaptchaImageDifficulty })}>
+                          {CAPTCHA_DIFFICULTY_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  ) : null}
+                  {draft.auth.captchaMode === "behavior" ? (
+                    <div className="full policy-group">
+                      <label>
+                        <span>{t("policies.captchaBehaviorType")}</span>
+                        <small className="small subtle">{t("policies.captchaBehaviorTypeHint")}</small>
+                        <select aria-label={t("policies.captchaBehaviorType")} value={draft.auth.captchaBehaviorType}
+                          onChange={(event) => updateAuth({ captchaBehaviorType: event.target.value as CaptchaBehaviorType })}>
+                          {CAPTCHA_BEHAVIOR_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="full policy-group">
+                <h4>{t("policies.mfaGroup")}</h4>
+                <p className="full small subtle">{t("policies.allowedMfaMethodsHint")}</p>
+                <div className="policy-flags">
+                  <label><input type="checkbox" aria-label={t("policies.requireMfa")} checked={draft.auth.requireMfa}
+                    onChange={(event) => updateAuth({ requireMfa: event.target.checked })} /><span>{t("policies.requireMfa")}</span></label>
+                  <label><input type="checkbox" aria-label={t("policies.requireVerifiedEmail")} checked={draft.auth.requireVerifiedEmail}
+                    onChange={(event) => updateAuth({ requireVerifiedEmail: event.target.checked })} /><span>{t("policies.requireVerifiedEmail")}</span></label>
                 </div>
                 <div className="full policy-flags" aria-label={t("policies.allowedMfaMethods")}>
                   {MFA_FACTORS.map((factor) => (
@@ -113,12 +165,6 @@ export function PoliciesPage() {
               <div className="full policy-group">
                 <h4>{t("policies.failureProtection")}</h4>
                 <div className="form-grid">
-                  <label>
-                    <span>{t("policies.captchaAfterHint")}</span>
-                    <input type="number" aria-label={t("policies.captchaAfter")} min={0} max={20}
-                      value={draft.login.captchaAfter}
-                      onChange={(event) => updateLogin({ captchaAfter: numeric(event.target.value) })} />
-                  </label>
                   <label>
                     <span>{t("policies.maxFailuresHint")}</span>
                     <input type="number" aria-label={t("policies.maxFailures")} min={1} max={50}

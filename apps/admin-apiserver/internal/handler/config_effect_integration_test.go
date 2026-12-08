@@ -80,6 +80,9 @@ func TestConfigEffectWrite(t *testing.T) {
 	// 1) 策略写入：必须递增 policy_version，否则 auth-service 的版本对账无法感知变更。
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.CaptchaMode = "behavior"
+	cfg.Auth.CaptchaBehaviorType = "slide"
+	cfg.Auth.CaptchaImageDifficulty = "high"
+	cfg.Auth.CaptchaTTLSeconds = 120
 	cfg.Auth.AllowRegister = false
 	cfg.Password.MinLength = 12
 	body, _ := json.Marshal(cfg)
@@ -96,6 +99,15 @@ func TestConfigEffectWrite(t *testing.T) {
 	}
 	if stored.AuthPolicy == authJSON {
 		t.Fatal("auth policy was not persisted")
+	}
+	// 新验证码字段必须随策略一起落库，供 auth-service 侧的 Gate 读取。
+	var persisted domain.TenantConfig
+	if err := json.Unmarshal([]byte(stored.AuthPolicy), &persisted.Auth); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Auth.CaptchaBehaviorType != "slide" || persisted.Auth.CaptchaImageDifficulty != "high" ||
+		persisted.Auth.CaptchaTTLSeconds != 120 {
+		t.Fatalf("persisted captcha policy = %+v", persisted.Auth)
 	}
 
 	// 2) 品牌草稿：公开端点仍应看到旧值；publish 才推进已发布列。

@@ -3,59 +3,82 @@ package captcha
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// Input 是调用方提交的验证码答案。mode 不在 Input 里：
-// 校验方式只由已准入租户配置给出，请求体自带的 captcha_mode 仅作传输，
-// 不参与决策——否则租户配 behavior 时客户端可改以 image 答案绕过。
+// Input 是调用方提交的验证码答案。mode / behavior 都不在 Input 里：
+// 校验方式只由已准入租户配置给出，请求体自带的 captcha_mode / behavior
+// 仅作传输，不参与决策——否则租户配 behavior 时客户端可改以 image 答案绕过。
 type Input struct {
-	ID   string
-	Text string
-	X    int
-	Y    int
+	ID    string
+	Text  string
+	X     int
+	Y     int
+	Angle int // rotate 答案：顺时针 0-359 度
+}
+
+// issuePolicy 是每次 Issue/Check 从权威配置读取出的内部策略快照。
+// 它不是调用方接口；成员全部来自 adm.Config()，请求体永不参与。
+type issuePolicy struct {
+	mode     Mode
+	behavior BehaviorType
+	ttl      time.Duration
+	image    imageDifficulty
 }
 
 // Gate 是验证码的唯一 module：两个操作——为已准入租户签发挑战、
-// 按该租户的权威 mode 校验并消费答案。调用方交出 *Admission，不交 mode。
-// image/behavior 差异、单次消费、存储故障分类全部隐藏在 interface 之下。
+// 按该租户的权威 mode/behavior 校验并消费答案。调用方交出 *Admission，
+// 不交 mode 或 behavior；三种行为实现都是 module 内部 adapter。
 type Gate struct {
-	store    Store
-	image    *imageIssuer
-	behavior *behaviorIssuer
+	store  Store
+	image  *imageIssuer
+	click  *clickIssuer
+	slide  *slideIssuer
+	rotate *rotateIssuer
 }
 
-// NewGate 构造 module。store 及两个 issuer 共享同一个存储 adapter。
+// NewGate 构造 module。store 与各 issuer 共享同一个存储 adapter。
 func NewGate(store Store) *Gate {
 	if store == nil {
 		return &Gate{}
 	}
 	return &Gate{
-		store:    store,
-		image:    newImageIssuer(store, DefaultTTL),
-		behavior: newBehaviorIssuer(store, DefaultTTL),
+		store:  store,
+		image:  newImageIssuer(store),
+		click:  newClickIssuer(store),
+		slide:  newSlideIssuer(store),
+		rotate: newRotateIssuer(store),
 	}
 }
 
-// Issue 为已准入租户签发挑战。mode 只取 adm 的权威配置，
+// Issue 为已准入租户签发挑战。mode/behavior 只取 adm 的权威配置，
 // 不接受调用方指定——因此不存在「先领 image 挑战再降级提交」的入口。
 func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission) (*Challenge, error) {
-	mode, err := g.authoritativeMode(adm)
+	p, err := g.policyFrom(adm)
 	if err != nil {
 		return nil, err
 	}
-	if mode == ModeBehavior {
-		return g.behavior.issue(ctx)
+	switch p.mode {
+	case ModeImage:
+		return g.image.issue(ctx, p)
 	}
-	return g.image.issue(ctx)
+	switch p.behavior {
+	case BehaviorSlide:
+		return g.slide.issue(ctx, p)
+	case BehaviorRotate:
+		return g.rotate.issue(ctx, p)
+	default:
+		return g.click.issue(ctx, p)
+	}
 }
 
-// Check 按已准入租户的权威 mode 校验并消费挑战。
+// Check 按已准入租户的权威 mode/behavior 校验并消费挑战。
 // 缺失/错误/过期/重放都是账号无关的 400；存储故障或未装配 module 是 503。
 func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, in Input) error {
-	mode, err := g.authoritativeMode(adm)
+	p, err := g.policyFrom(adm)
 	if err != nil {
 		return err
 	}
@@ -63,37 +86,60 @@ func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, in Inp
 	if in.ID == "" {
 		return invalidCaptcha()
 	}
-	if mode == ModeBehavior {
-		raw, err := g.store.VerifyWithValue(ctx, in.ID)
+	if p.mode == ModeImage {
+		ok, err := g.store.Verify(ctx, in.ID, in.Text)
 		if err != nil {
 			return storeError(err)
 		}
-		if raw == "" {
-			return invalidCaptcha()
-		}
-		ok, err := verifyCoordinateAnswer(raw, in.X, in.Y)
-		if err != nil || !ok {
+		if !ok {
 			return invalidCaptcha()
 		}
 		return nil
 	}
-	ok, err := g.store.Verify(ctx, in.ID, in.Text)
+
+	// 行为验证码：一次性取出答案原文，再按权威 behavior 解码校验。
+	// 失败答案同样消费挑战（onetime.Take 已经消费）。
+	raw, err := g.store.VerifyWithValue(ctx, in.ID)
 	if err != nil {
 		return storeError(err)
 	}
-	if !ok {
+	if raw == "" {
+		return invalidCaptcha()
+	}
+	var ok bool
+	switch p.behavior {
+	case BehaviorSlide:
+		ok, err = verifySlide(raw, in)
+	case BehaviorRotate:
+		ok, err = verifyRotate(raw, in)
+	default:
+		ok, err = verifyClick(raw, in)
+	}
+	if err != nil || !ok {
 		return invalidCaptcha()
 	}
 	return nil
 }
 
-// authoritativeMode 是 mode 的唯一读取点。adm 为 nil 属装配/调用错误，
-// fail-closed 返回 503，绝不猜测默认 mode（那是降级链的入口）。
-func (g *Gate) authoritativeMode(adm *tenantadmission.Admission) (Mode, error) {
-	if g == nil || g.store == nil || g.image == nil || g.behavior == nil || adm == nil {
-		return "", captchaUnavailable("gate not configured")
+// policyFrom 是 mode / behavior / TTL / 难度的唯一读取点。adm 为 nil 属
+// 装配/调用错误，fail-closed 返回 503，绝不猜测默认 mode（降级链入口）。
+func (g *Gate) policyFrom(adm *tenantadmission.Admission) (issuePolicy, error) {
+	if g == nil || g.store == nil || g.image == nil || g.click == nil || g.slide == nil || g.rotate == nil || adm == nil {
+		return issuePolicy{}, captchaUnavailable("gate not configured")
 	}
-	return ParseMode(adm.Config().Auth.CaptchaMode), nil
+	auth := adm.Config().Auth
+	ttl := time.Duration(auth.CaptchaTTLSeconds) * time.Second
+	// 防御性 clamp：配置写入时已校验 60-600，这里再收一次，
+	// 防止旧数据/手工改库让挑战长期有效。
+	if ttl < 60*time.Second || ttl > 600*time.Second {
+		ttl = DefaultTTL
+	}
+	return issuePolicy{
+		mode:     ParseMode(auth.CaptchaMode),
+		behavior: ParseBehaviorType(auth.CaptchaBehaviorType),
+		ttl:      ttl,
+		image:    imageDifficultyFor(auth.CaptchaImageDifficulty),
+	}, nil
 }
 
 func invalidCaptcha() error {

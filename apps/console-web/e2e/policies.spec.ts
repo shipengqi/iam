@@ -298,3 +298,44 @@ test("ABAC 条件非法 JSON 在请求前被拦截，服务端失败保留草稿
   await expect(dialog.getByLabel("策略名称")).toHaveValue("Draft kept");
   await expect(conditions).toHaveValue("{}");
 });
+
+test("切换验证码模式只显示对应参数，保存后写入并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  const mode = page.getByRole("combobox", { name: "验证码模式" });
+  const difficulty = page.getByRole("combobox", { name: "字符图片难度" });
+  const behavior = page.getByRole("combobox", { name: "行为类型" });
+  await expect(difficulty).toBeVisible();
+  await expect(behavior).toHaveCount(0);
+
+  await mode.selectOption("behavior");
+  await expect(behavior).toBeVisible();
+  await expect(difficulty).toHaveCount(0);
+  await behavior.selectOption("slide");
+  await page.getByRole("spinbutton", { name: "有效期", exact: true }).fill("120");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).auth).toMatchObject({
+    captcha_mode: "behavior", captcha_behavior_type: "slide", captcha_ttl_seconds: 120,
+  });
+  await expect(behavior).toHaveValue("slide");
+  await expect(page.getByRole("spinbutton", { name: "有效期", exact: true })).toHaveValue("120");
+});
+
+test("字符图片难度与有效期写入 auth 并回显", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#policies");
+
+  await page.getByRole("combobox", { name: "字符图片难度" }).selectOption("high");
+  await page.getByRole("spinbutton", { name: "有效期", exact: true }).fill("600");
+  await page.getByRole("button", { name: "保存策略" }).click();
+
+  await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
+  expect(bodyOf(put).auth).toMatchObject({
+    captcha_mode: "image", captcha_image_difficulty: "high", captcha_ttl_seconds: 600,
+  });
+});

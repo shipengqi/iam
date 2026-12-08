@@ -11,7 +11,7 @@ import {
   type PKCESession, type PKCEStorage,
 } from "./pkce.ts";
 import type {
-  CaptchaChallenge, CaptchaMode, ForgotPasswordInput, IAMClientOptions,
+  CaptchaAnswer, CaptchaChallenge, CaptchaMode, ForgotPasswordInput, IAMClientOptions,
   IntrospectDecision, LoginDelivery, MfaEnrollment, PublicTenantConfig,
   WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
@@ -131,7 +131,7 @@ export class IAMClient {
   login(input: {
     identifier: string;
     password: string;
-    captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
+    captcha?: CaptchaAnswer;
     /** SSO 关闭时的一次性授权绑定；必须与随后 /authorize 参数逐项一致。 */
     authorization?: Record<string, unknown>;
   }): Promise<LoginDelivery> {
@@ -145,6 +145,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        captcha_angle: input.captcha?.angle,
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
@@ -153,7 +154,7 @@ export class IAMClient {
   ssoLogin(input: {
     identifier: string;
     password: string;
-    captcha?: { id: string; mode: CaptchaMode; text?: string; x?: number; y?: number };
+    captcha?: CaptchaAnswer;
     authorization?: Record<string, unknown>;
   }): Promise<LoginDelivery> {
     // 与非 SSO login 完全一致：风控阈值命中后服务端要求 captcha，
@@ -168,6 +169,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        captcha_angle: input.captcha?.angle,
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
@@ -187,6 +189,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        captcha_angle: input.captcha?.angle,
       }),
     });
   }

@@ -63,10 +63,10 @@ func (r *CaptchaRouter) limit(scope string) gin.HandlerFunc {
 func (r *CaptchaRouter) routesOn(s *httpsurface.Surface) {
 	s.Routes(
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/captcha",
-			Tenant: httpsurface.TenantHeader,
+			Tenant:      httpsurface.TenantHeader,
 			Middlewares: []gin.HandlerFunc{r.limit("captcha")}, Handler: r.generate},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/captcha/verify",
-			Tenant: httpsurface.TenantHeader,
+			Tenant:      httpsurface.TenantHeader,
 			Middlewares: []gin.HandlerFunc{r.limit("captcha")}, Handler: r.verify},
 	)
 }
@@ -103,6 +103,8 @@ func (r *CaptchaRouter) verify(c *gin.Context) {
 		Text string `json:"text,omitempty"`
 		X    int    `json:"x,omitempty"`
 		Y    int    `json:"y,omitempty"`
+		// Angle 仅为 rotate 答案传输；校验方式由 captcha.Gate 从租户配置读取。
+		Angle int `json:"angle,omitempty"`
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -115,7 +117,7 @@ func (r *CaptchaRouter) verify(c *gin.Context) {
 		return
 	}
 	if err := r.captchas.Check(ctx, adm, captcha.Input{
-		ID: in.ID, Text: in.Text, X: in.X, Y: in.Y,
+		ID: in.ID, Text: in.Text, X: in.X, Y: in.Y, Angle: in.Angle,
 	}); err != nil {
 		response.Fail(w, err)
 		return

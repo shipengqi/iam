@@ -27,7 +27,7 @@ test.describe("响应式布局", () => {
   }
 
   test("桌面端品牌区与表单并排，移动端堆叠", async ({ page, isMobile }) => {
-    await gotoPage(page, "/");
+    await gotoPage(page, "/login");
     const brandBox = (await page.locator(".iam-brand").boundingBox())!;
     const cardBox = (await page.locator(".iam-card").boundingBox())!;
 

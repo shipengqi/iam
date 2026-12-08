@@ -20,7 +20,7 @@ test.describe("主题切换", () => {
   }
 
   test("深色模式下品牌定制仍生效", async ({ page }) => {
-    await gotoPage(page, "/", { productName: "暗夜 ID", primaryColor: "#123456" });
+    await gotoPage(page, "/login", { productName: "暗夜 ID", primaryColor: "#123456" });
     await page.getByRole("button", { name: "切换主题" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-iam-theme", "dark");
     await expect(page.locator(".iam-brand-top span")).toHaveText("暗夜 ID");
@@ -53,7 +53,7 @@ test.describe("中英文切换", () => {
   }
 
   test("英文模式下页面文案全部切换（登录页）", async ({ page }) => {
-    await gotoPage(page, "/");
+    await gotoPage(page, "/login");
     await page.getByRole("button", { name: "切换语言" }).click();
 
     await expect(page.locator(".iam-brand-title")).toContainText("Welcome back");
@@ -69,7 +69,7 @@ test.describe("中英文切换", () => {
 
   test("各页面英文标题正确", async ({ page }) => {
     const expected: Record<string, string> = {
-      "/": "Sign in",
+      "/login": "Sign in",
       "/register": "Create account",
       "/forgot-password": "Reset password",
       "/mfa": "Two-step verification",
@@ -85,30 +85,30 @@ test.describe("中英文切换", () => {
 
   test("URL lang 参数优先于 localStorage", async ({ page }) => {
     await mockBackend(page);
-    await page.goto("/?lang=en-US");
+    await page.goto("/login?lang=en-US");
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
     // 手动切回中文会写入 localStorage
     await page.getByRole("button", { name: "Switch language" }).click();
     expect(await page.evaluate(() => localStorage.getItem("iam-locale"))).toBe("zh-CN");
     // 但 URL 参数仍优先
-    await page.goto("/?lang=en-US");
+    await page.goto("/login?lang=en-US");
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
   });
 
   test("租户 locale 配置决定默认语言", async ({ page }) => {
     await mockBackend(page, { branding: { locale: ["en-US", "zh-CN"] } });
-    await page.goto("/");
+    await page.goto("/login");
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
   });
 
   test("只声明一种语言时不显示切换按钮", async ({ page }) => {
-    await gotoPage(page, "/", { locale: ["en-US"] });
+    await gotoPage(page, "/login", { locale: ["en-US"] });
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
     await expect(page.getByRole("button", { name: /切换语言|Switch language/ })).toHaveCount(0);
   });
 
   test("声明多种语言时只在声明集合内轮转", async ({ page }) => {
-    await gotoPage(page, "/", { locale: ["en-US", "zh-CN"] });
+    await gotoPage(page, "/login", { locale: ["en-US", "zh-CN"] });
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
     const switcher = page.getByRole("button", { name: /切换语言|Switch language/ });
     await expect(switcher).toHaveCount(1);

@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
@@ -97,6 +99,20 @@ func TestConfigEffectRead(t *testing.T) {
 	if cfgEnv.Data.Auth.CaptchaMode != "behavior" || cfgEnv.Data.Auth.AllowRegister ||
 		cfgEnv.Data.Password.MinLength != 12 {
 		t.Fatalf("public config projection = %+v", cfgEnv.Data)
+	}
+
+	// 1b) 新验证码字段不进公开 config（客户端从挑战得知），但必须由
+	// captcha.Gate 从真库配置生效：行为类型 slide、TTL 120 秒。
+	adm, err := admission.Admit(context.Background(), tenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(context.Background(), adm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Mode != captcha.ModeBehavior || ch.Behavior != captcha.BehaviorSlide || ch.ExpiresIn != 120 {
+		t.Fatalf("captcha challenge from stored config = %+v", ch)
 	}
 
 	// 2) 品牌投影：只包含已发布字段，草稿元数据不得泄漏。

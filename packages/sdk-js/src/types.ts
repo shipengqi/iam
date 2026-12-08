@@ -6,6 +6,9 @@ export type { Branding } from "@iam/ui";
 
 export type CaptchaMode = "image" | "behavior";
 
+/** 行为验证码子类型；缺省按 click 处理，兼容旧挑战。 */
+export type CaptchaBehaviorType = "click" | "slide" | "rotate";
+
 /** 页面与 SDK 之间传递的验证码答案；服务端按租户配置决定校验方式。 */
 export interface CaptchaAnswer {
   id: string;
@@ -13,6 +16,8 @@ export interface CaptchaAnswer {
   text?: string;
   x?: number;
   y?: number;
+  /** rotate 答案：顺时针 0-359 度。 */
+  angle?: number;
 }
 
 export interface ForgotPasswordInput {
@@ -41,10 +46,16 @@ export interface PublicTenantConfig {
 export interface CaptchaChallenge {
   id: string;
   mode: CaptchaMode;
+  behavior?: CaptchaBehaviorType;
   data?: string;
   image?: string;
   thumb?: string;
   prompt?: string;
+  /** behavior 主图画布尺寸；前端按比例换算坐标。 */
+  width?: number;
+  height?: number;
+  /** slide 拼图行；用户提交的 y 固定为它。 */
+  tile_y?: number;
   expires_in: number;
 }
 

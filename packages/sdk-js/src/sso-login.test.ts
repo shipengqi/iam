@@ -51,3 +51,23 @@ test("ssoLogin 未传 captcha 时不产生 captcha_* 字段", async () => {
     stub.restore();
   }
 });
+
+test("ssoLogin 透传 rotate 的 captcha_angle", async () => {
+  const stub = stubFetch();
+  try {
+    await newClient().ssoLogin({
+      identifier: "alice",
+      password: "pw",
+      captcha: { id: "cap-rotate", mode: "behavior", angle: 217 },
+    });
+    assert.deepEqual(JSON.parse(String(stub.calls[0].init.body)), {
+      identifier: "alice",
+      password: "pw",
+      captcha_id: "cap-rotate",
+      captcha_mode: "behavior",
+      captcha_angle: 217,
+    });
+  } finally {
+    stub.restore();
+  }
+});

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTenantPolicyModule, previewCustomClaims } from "./tenant-policy.ts";
+import { createTenantPolicyModule, previewCustomClaims, validate } from "./tenant-policy.ts";
 import { tenantConfigFixture } from "./test-fixtures/data.ts";
 import type { CaptchaMode, TenantConfig } from "./tenant-config.ts";
 import type { PolicyDraft } from "./tenant-policy.ts";
@@ -48,7 +48,8 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       requireSymbol: true, checkLeaked: true, resetTokenTtlMinutes: 15,
     },
     auth: {
-      captchaMode: "image", requireMfa: false, requireVerifiedEmail: true,
+      captchaMode: "image", captchaBehaviorType: "click", captchaImageDifficulty: "low",
+      captchaTtlSeconds: 300, requireMfa: false, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
       token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
@@ -74,7 +75,8 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0].auth, {
     sso_enabled: false, sso_session_ttl: 43200, allow_register: false,
-    captcha_mode: "behavior", require_mfa: true, require_verified_email: true,
+    captcha_mode: "behavior", captcha_behavior_type: "click", captcha_image_difficulty: "low",
+    captcha_ttl_seconds: 300, require_mfa: true, require_verified_email: true,
     allowed_mfa_methods: ["totp", "webauthn"],
     features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
     token: { access_ttl_seconds: 900, refresh_ttl_seconds: 604800 },
@@ -91,7 +93,8 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       requireSymbol: false, checkLeaked: true, resetTokenTtlMinutes: 15,
     },
     auth: {
-      captchaMode: "behavior", requireMfa: true, requireVerifiedEmail: true,
+      captchaMode: "behavior", captchaBehaviorType: "click", captchaImageDifficulty: "low",
+      captchaTtlSeconds: 300, requireMfa: true, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
       token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
@@ -367,4 +370,90 @@ test("previewCustomClaims 只对合法草稿给出 token 片段", () => {
   assert.equal(ready.kind, "ready");
   const json = ready.kind === "ready" ? ready.json : "";
   assert.deepEqual(JSON.parse(json), { custom: { department: "rd", tier: "gold" } });
+});
+
+test("验证码行为类型、难度与有效期 round-trip", async () => {
+  const base = tenantConfigFixture();
+  const original: TenantConfig = {
+    ...base,
+    auth: {
+      ...base.auth,
+      captcha_mode: "behavior",
+      captcha_behavior_type: "rotate",
+      captcha_ttl_seconds: 120,
+    },
+  };
+  const saved: TenantConfig[] = [];
+  const editor = createTenantPolicyModule({
+    load: async () => original,
+    save: async (config) => { saved.push(config); return config; },
+  });
+  const draft = await editor.load();
+  assert.equal(draft.auth.captchaBehaviorType, "rotate");
+  assert.equal(draft.auth.captchaTtlSeconds, 120);
+
+  const next = {
+    ...draft,
+    auth: {
+      ...draft.auth,
+      captchaBehaviorType: "slide" as const,
+      captchaImageDifficulty: "high" as const,
+      captchaTtlSeconds: 90,
+    },
+  };
+  await editor.save(next);
+  assert.equal(saved[0].auth.captcha_behavior_type, "slide");
+  assert.equal(saved[0].auth.captcha_image_difficulty, "high");
+  assert.equal(saved[0].auth.captcha_ttl_seconds, 90);
+});
+
+test("未知枚举归一为服务端默认，TTL 非整数按默认处理", async () => {
+  const base = tenantConfigFixture();
+  const editor = createTenantPolicyModule({
+    load: async () => ({
+      ...base,
+      auth: {
+        ...base.auth,
+        captcha_behavior_type: "drag" as never,
+        captcha_image_difficulty: "extreme" as never,
+        captcha_ttl_seconds: Number.NaN,
+      },
+    }),
+    save: async (config) => config,
+  });
+  const draft = await editor.load();
+  assert.equal(draft.auth.captchaBehaviorType, "click");
+  assert.equal(draft.auth.captchaImageDifficulty, "low");
+  assert.equal(draft.auth.captchaTtlSeconds, 300);
+});
+
+test("非法行为类型、难度与越界 TTL 在写请求之前被拒绝", async () => {
+  const base = await createTenantPolicyModule({
+    load: async () => tenantConfigFixture(),
+    save: async (config) => config,
+  }).load();
+  for (const [patch, expected] of [
+    [{ captchaBehaviorType: "drag" as never }, /行为类型/],
+    [{ captchaImageDifficulty: "extreme" as never }, /难度/],
+    [{ captchaTtlSeconds: 59 }, /验证码有效期/],
+    [{ captchaTtlSeconds: 601 }, /验证码有效期/],
+    [{ captchaTtlSeconds: 120.5 }, /验证码有效期/],
+  ] as const) {
+    const message = validate({ ...base, auth: { ...base.auth, ...patch } });
+    assert.ok(message && expected.test(message), `unexpected result for ${JSON.stringify(patch)}: ${message}`);
+  }
+});
+
+test("切换验证码模式不清空另一组参数", async () => {
+  const editor = createTenantPolicyModule({
+    load: async () => tenantConfigFixture(),
+    save: async (config) => config,
+  });
+  const base = await editor.load();
+  const behavior = { ...base, auth: { ...base.auth, captchaMode: "behavior" as const, captchaBehaviorType: "rotate" as const } };
+  const image = { ...behavior, auth: { ...behavior.auth, captchaMode: "image" as const } };
+  assert.equal(image.auth.captchaBehaviorType, "rotate");
+  const rotate = { ...image, auth: { ...image.auth, captchaMode: "behavior" as const } };
+  assert.equal(rotate.auth.captchaBehaviorType, "rotate");
+  assert.equal(rotate.auth.captchaImageDifficulty, base.auth.captchaImageDifficulty);
 });

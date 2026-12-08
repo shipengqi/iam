@@ -28,6 +28,8 @@ export interface CaptchaRef {
   text?: string;
   x?: number;
   y?: number;
+  /** rotate 答案：顺时针 0-359 度。 */
+  angle?: number;
 }
 
 /** 结果去向：module 在成功后执行，页面不再自己跳转或刷新。 */

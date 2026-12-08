@@ -27,7 +27,7 @@ test("忘记密码成功态", async ({ page }) => {
 
 test("登录失败时展示可见错误提示", async ({ page }) => {
   await mockBackend(page, { fail: ["/api/v1/auth/login"] });
-  await page.goto("/");
+  await page.goto("/login");
   await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("someone");
   await page.getByPlaceholder("输入密码").fill("wrong-password");
   await page.getByRole("button", { name: "登录", exact: true }).click();
@@ -39,7 +39,7 @@ test("登录失败时展示可见错误提示", async ({ page }) => {
 
 test("行为验证码（点选）可渲染，并展示服务端定制 prompt", async ({ page }) => {
   await mockBackend(page, { captchaMode: "behavior" });
-  await page.goto("/");
+  await page.goto("/login");
   // 中文模式显示服务端返回的 prompt（验证定制配置生效）
   await expect(page.getByText("点击圆形")).toBeVisible();
   await expect(page.getByRole("button", { name: "键盘输入" })).toBeVisible();
@@ -67,4 +67,26 @@ test("邮箱验证页可重发验证邮件", async ({ page }) => {
   await page.getByPlaceholder("邮箱地址").fill("user@example.com");
   await page.getByRole("button", { name: "重新发送验证邮件" }).click();
   await expect(page.locator(".iam-title")).toHaveText("检查你的邮箱");
+});
+
+test("行为验证码（滑动）可渲染并支持键盘输入", async ({ page }) => {
+  await mockBackend(page, { captchaMode: "behavior", captchaBehavior: "slide" });
+  await page.goto("/login");
+  await expect(page.getByText("把拼图块拖到缺口位置")).toBeVisible();
+  await page.getByRole("button", { name: "键盘输入" }).click();
+  await expect(page.getByLabel("目标 x 坐标")).toBeVisible();
+});
+
+test("行为验证码（旋转）按角度提交", async ({ page }) => {
+  await mockBackend(page, { captchaMode: "behavior", captchaBehavior: "rotate" });
+  await page.goto("/login");
+  await expect(page.getByText("拖动滑块旋转上方图片")).toBeVisible();
+  await page.getByRole("button", { name: "键盘输入" }).click();
+  await page.getByRole("spinbutton", { name: "旋转角度" }).fill("217");
+  const request = page.waitForRequest((req) => req.url().includes("/api/v1/auth/login"));
+  await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("alice");
+  await page.getByPlaceholder("输入密码").fill("pw");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  const body = JSON.parse((await request).postData() ?? "{}");
+  expect(body.captcha_angle).toBe(217);
 });

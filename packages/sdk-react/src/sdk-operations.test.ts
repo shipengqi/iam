@@ -144,3 +144,30 @@ test("client 解析函数每次操作都取最新 client", async () => {
   assert.equal(firstCalls.length, 1);
   assert.deepEqual(secondCalls, [{ method: "forgotPassword", args: [{ identifier: "alice@example.com" }] }]);
 });
+
+test("captchaOf 透传 rotate 角度，缺省时不产生 angle 字段", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  await ops.login({
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-rotate", mode: "behavior", angle: 217 },
+  });
+  const login = calls.find((call) => call.method === "login");
+  assert.deepEqual(login?.args[0], {
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-rotate", mode: "behavior", angle: 217 },
+  });
+
+  calls.length = 0;
+  await ops.login({
+    identifier: "alice",
+    password: "pw",
+    captcha: { id: "cap-click", mode: "behavior", x: 12, y: 34 },
+  });
+  const click = calls.find((call) => call.method === "login");
+  assert.deepEqual((click?.args[0] as { captcha: Record<string, unknown> }).captcha, {
+    id: "cap-click", mode: "behavior", x: 12, y: 34,
+  });
+});

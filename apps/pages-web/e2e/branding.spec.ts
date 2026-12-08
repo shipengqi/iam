@@ -37,7 +37,7 @@ test.describe("品牌定制在各页面生效", () => {
   }
 
   test("未配置品牌 favicon 时使用 console-web 的 IAM 默认图标", async ({ page }) => {
-    await gotoPage(page, "/", { faviconUrl: "" });
+    await gotoPage(page, "/login", { faviconUrl: "" });
 
     await expect(page.locator("link[rel='icon']")).toHaveAttribute("href", "/favicon.svg");
     const response = await page.request.get("/favicon.svg");
@@ -46,7 +46,7 @@ test.describe("品牌定制在各页面生效", () => {
   });
 
   test("未配置 Logo 时回退到默认产品图标", async ({ page }) => {
-    await gotoPage(page, "/", { productName: "无 Logo 租户", logoUrl: "" });
+    await gotoPage(page, "/login", { productName: "无 Logo 租户", logoUrl: "" });
     await expect(page.locator(".iam-brand-mark")).toHaveAttribute("src", "/favicon.svg");
     await expect(page.locator(".iam-brand-logo")).toHaveCount(0);
   });
@@ -55,7 +55,7 @@ test.describe("品牌定制在各页面生效", () => {
     await mockBackend(page, {
       branding: { login: { showRegister: false, showForgotPassword: false } },
     });
-    await page.goto("/");
+    await page.goto("/login");
     await expect(page.locator(".iam-brand-top span")).toBeVisible();
     await expect(page.getByRole("button", { name: "注册账号" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "忘记密码" })).toHaveCount(0);
@@ -72,7 +72,7 @@ test.describe("品牌定制在各页面生效", () => {
         login: { captcha_after: 3, max_failures: 5 },
       },
     });
-    await page.goto("/");
+    await page.goto("/login");
     await expect(page.getByRole("button", { name: "注册账号" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "忘记密码" })).toBeVisible();
   });
@@ -90,7 +90,7 @@ test.describe("品牌定制在各页面生效", () => {
         },
       },
     });
-    await page.goto("/");
+    await page.goto("/login");
     const headline = page.locator(".iam-brand-title");
     const desc = page.locator(".iam-brand-desc");
     // 用 textContent 断言换行：toHaveText 会归一化空白，看不出标语是否真的分了两行。
@@ -105,7 +105,7 @@ test.describe("品牌定制在各页面生效", () => {
   });
 
   test("未配置标语时沿用默认文案", async ({ page }) => {
-    await gotoPage(page, "/", { productName: "无标语租户" });
+    await gotoPage(page, "/login", { productName: "无标语租户" });
     await expect(page.locator(".iam-brand-top span")).toHaveText("无标语租户");
     expect(await page.locator(".iam-brand-title").textContent()).toBe("欢迎回到\n你的工作空间");
     await expect(page.locator(".iam-brand-desc")).toHaveText("一次登录，进入全部已授权应用。");

@@ -122,6 +122,8 @@ a { color: inherit; }
 .head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 /* 行内操作比页头更密，避免「状态 + 三个按钮」在窄屏掉到第二行。 */
 .row .head-actions { gap: 6px; }
+/* 状态与首个行内操作之间留呼吸空间，避免「正常编辑策略」连读。 */
+.row .head-actions > .status-label { margin-right: 8px; }
 .hint { font-size: 12px; color: var(--iam-muted); margin: 12px 0 0; }
 /* 面板底部动作区：与列表项共用 16px 内边距，避免按钮贴住边框或上一行。 */
 .panel-foot { padding: 10px 16px 12px; border-top: 1px solid var(--iam-line); }

@@ -7,6 +7,8 @@ import type { MessageKey } from "./i18n/messages.ts";
 import { MFA_FACTORS, type MfaFactor } from "./tenant-config.ts";
 import type {
   AuthPolicyDraft,
+  CaptchaBehaviorType,
+  CaptchaImageDifficulty,
   CaptchaMode,
   LoginPolicyDraft,
   PasswordPolicyDraft,
@@ -40,13 +42,30 @@ export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; labelKey:
   { value: "behavior", labelKey: "policies.captchaBehavior" },
 ];
 
+export const CAPTCHA_BEHAVIOR_OPTIONS: ReadonlyArray<{ value: CaptchaBehaviorType; labelKey: MessageKey }> = [
+  { value: "click", labelKey: "policies.captchaBehaviorClick" },
+  { value: "slide", labelKey: "policies.captchaBehaviorSlide" },
+  { value: "rotate", labelKey: "policies.captchaBehaviorRotate" },
+];
+
+export const CAPTCHA_DIFFICULTY_OPTIONS: ReadonlyArray<{ value: CaptchaImageDifficulty; labelKey: MessageKey }> = [
+  { value: "low", labelKey: "policies.captchaDifficultyLow" },
+  { value: "medium", labelKey: "policies.captchaDifficultyMedium" },
+  { value: "high", labelKey: "policies.captchaDifficultyHigh" },
+];
+
 const CAPTCHA_MODES = new Set<string>(CAPTCHA_MODE_OPTIONS.map((option) => option.value));
+const CAPTCHA_BEHAVIORS = new Set<string>(CAPTCHA_BEHAVIOR_OPTIONS.map((option) => option.value));
+const CAPTCHA_DIFFICULTIES = new Set<string>(CAPTCHA_DIFFICULTY_OPTIONS.map((option) => option.value));
 const DEFAULT_CAPTCHA_MODE: CaptchaMode = "image";
+const DEFAULT_CAPTCHA_BEHAVIOR: CaptchaBehaviorType = "click";
+const DEFAULT_CAPTCHA_DIFFICULTY: CaptchaImageDifficulty = "low";
 
 // 与服务端 domain.DefaultTenantConfig 一致。wire 边界不可信，
 // 缺字段或类型不对时一律按服务端默认值处理。
 const DEFAULTS = {
   ssoSessionTtl: 43200,
+  captchaTtlSeconds: 300,
   accessTtlSeconds: 900,
   refreshTtlSeconds: 604800,
   resetTokenTtlMinutes: 15,
@@ -68,6 +87,7 @@ export const POLICY_RANGES = {
   mfaChallengeMaxAttempts: [1, 10],
   resetTokenTtlMinutes: [5, 1440],
   ssoSessionTtl: [300, 604800],
+  captchaTtlSeconds: [60, 600],
   // 与 domain.TokenPolicy 的区间一致；refresh 下限 600 正好是 access 下限的两倍。
   accessTtlSeconds: [300, 3600],
   refreshTtlSeconds: [600, 2592000],
@@ -156,6 +176,18 @@ function captchaModeOf(auth: TenantConfig["auth"]): CaptchaMode {
   return typeof value === "string" && CAPTCHA_MODES.has(value) ? value : DEFAULT_CAPTCHA_MODE;
 }
 
+function enumOf<T extends string>(value: unknown, allowed: Set<string>, fallback: T): T {
+  return typeof value === "string" && allowed.has(value) ? (value as T) : fallback;
+}
+
+function captchaBehaviorOf(auth: TenantConfig["auth"]): CaptchaBehaviorType {
+  return enumOf(auth?.captcha_behavior_type, CAPTCHA_BEHAVIORS, DEFAULT_CAPTCHA_BEHAVIOR);
+}
+
+function captchaDifficultyOf(auth: TenantConfig["auth"]): CaptchaImageDifficulty {
+  return enumOf(auth?.captcha_image_difficulty, CAPTCHA_DIFFICULTIES, DEFAULT_CAPTCHA_DIFFICULTY);
+}
+
 /** 白名单归一：空值按服务端默认补齐，未知因子丢弃，至少保留一个。 */
 function mfaMethodsOf(auth: TenantConfig["auth"]): MfaFactor[] {
   const raw = auth?.allowed_mfa_methods;
@@ -186,6 +218,9 @@ function draftOf(config: TenantConfig): PolicyDraft {
     },
     auth: {
       captchaMode: captchaModeOf(config.auth),
+      captchaBehaviorType: captchaBehaviorOf(config.auth),
+      captchaImageDifficulty: captchaDifficultyOf(config.auth),
+      captchaTtlSeconds: intOr(auth.captcha_ttl_seconds, DEFAULTS.captchaTtlSeconds),
       requireMfa: boolOf(auth.require_mfa, false),
       requireVerifiedEmail: boolOf(auth.require_verified_email, true),
       ssoEnabled: boolOf(auth.sso_enabled, true),
@@ -224,6 +259,9 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       ...(features ? { features } : {}),
       ...(claims ? { custom_claims: claims } : {}),
       captcha_mode: draft.auth.captchaMode,
+      captcha_behavior_type: draft.auth.captchaBehaviorType,
+      captcha_image_difficulty: draft.auth.captchaImageDifficulty,
+      captcha_ttl_seconds: draft.auth.captchaTtlSeconds,
       require_mfa: draft.auth.requireMfa,
       require_verified_email: draft.auth.requireVerifiedEmail,
       sso_enabled: draft.auth.ssoEnabled,
@@ -280,6 +318,8 @@ export function validate(draft: PolicyDraft): string | null {
     return t("policies.error.maxBelowMin");
   }
   if (!CAPTCHA_MODES.has(draft.auth.captchaMode)) return t("policies.error.captchaModeUnsupported");
+  if (!CAPTCHA_BEHAVIORS.has(draft.auth.captchaBehaviorType)) return t("policies.error.captchaBehaviorUnsupported");
+  if (!CAPTCHA_DIFFICULTIES.has(draft.auth.captchaImageDifficulty)) return t("policies.error.captchaDifficultyUnsupported");
   if (!Array.isArray(draft.auth.allowedMfaMethods) || draft.auth.allowedMfaMethods.length === 0) {
     return t("policies.error.mfaMethodsEmpty");
   }
@@ -290,6 +330,7 @@ export function validate(draft: PolicyDraft): string | null {
   const checks: Array<[number, readonly [number, number], string]> = [
     [password.resetTokenTtlMinutes, POLICY_RANGES.resetTokenTtlMinutes, t("policies.error.resetTtlRange")],
     [draft.auth.ssoSessionTtl, POLICY_RANGES.ssoSessionTtl, t("policies.error.ssoTtlRange")],
+    [draft.auth.captchaTtlSeconds, POLICY_RANGES.captchaTtlSeconds, t("policies.error.captchaTtlRange")],
     [draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds, POLICY_RANGES.accessTtlSeconds, t("policies.error.accessTtlRange")],
     [draft.auth.token?.refreshTtlSeconds ?? DEFAULTS.refreshTtlSeconds, POLICY_RANGES.refreshTtlSeconds, t("policies.error.refreshTtlRange")],
     [draft.login.captchaAfter, POLICY_RANGES.captchaAfter, t("policies.error.captchaAfterRange")],

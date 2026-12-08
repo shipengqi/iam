@@ -17,6 +17,12 @@ type AuthPolicy struct {
 	ConsentRequired      bool   `json:"consent_required"`       // 跨应用首次授权/新增 scope 时展示同意页
 	PasswordGrant        bool   `json:"password_grant"`         // 是否允许 Resource Owner Password Credentials
 	CaptchaMode          string `json:"captcha_mode"`           // 验证码类型：image（字符图片）或 behavior（点选行为）
+	// CaptchaBehaviorType 仅 captcha_mode=behavior 时生效：click / slide / rotate。
+	CaptchaBehaviorType string `json:"captcha_behavior_type"`
+	// CaptchaImageDifficulty 仅 captcha_mode=image 时生效：low / medium / high。
+	CaptchaImageDifficulty string `json:"captcha_image_difficulty"`
+	// CaptchaTTLSeconds 是两种模式共用的挑战有效期（秒），默认 300，范围 60-600。
+	CaptchaTTLSeconds int `json:"captcha_ttl_seconds"`
 	// AllowedMFAMethods 是租户允许的 MFA 因子白名单；空值按 DefaultTenantConfig 补齐。
 	// 值域与 domain.OrgMFAFactor* 一致：totp / webauthn。
 	AllowedMFAMethods []string `json:"allowed_mfa_methods,omitempty"`
@@ -163,9 +169,12 @@ func DefaultTenantConfig() TenantConfig {
 		Auth: AuthPolicy{
 			SSOEnabled: true, SSOSessionTTL: 43200,
 			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, PasswordGrant: false,
-			CaptchaMode:       "image",
-			AllowedMFAMethods: []string{OrgMFAFactorTOTP, OrgMFAFactorWebAuthn},
-			Features:          map[string]bool{}, CustomClaims: map[string]string{},
+			CaptchaMode:            "image",
+			CaptchaBehaviorType:    "click",
+			CaptchaImageDifficulty: "low",
+			CaptchaTTLSeconds:      300,
+			AllowedMFAMethods:      []string{OrgMFAFactorTOTP, OrgMFAFactorWebAuthn},
+			Features:               map[string]bool{}, CustomClaims: map[string]string{},
 			Token: TokenPolicy{
 				AccessTTLSeconds:  DefaultAccessTTLSeconds,
 				RefreshTTLSeconds: DefaultRefreshTTLSeconds,
@@ -177,7 +186,7 @@ func DefaultTenantConfig() TenantConfig {
 			// 复杂度项保留为租户可选开关，默认关闭。
 			RequireUpper: false, RequireLower: false, RequireDigit: false,
 			RequireSymbol: false, CheckLeaked: true,
-			HistoryCount:          intPtr(5),
+			HistoryCount:         intPtr(5),
 			ResetTokenTTLMinutes: 15,
 		},
 		Login: LoginPolicy{
@@ -226,6 +235,15 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	}
 	if c.Auth.CaptchaMode == "" {
 		c.Auth.CaptchaMode = d.Auth.CaptchaMode
+	}
+	if c.Auth.CaptchaBehaviorType == "" {
+		c.Auth.CaptchaBehaviorType = d.Auth.CaptchaBehaviorType
+	}
+	if c.Auth.CaptchaImageDifficulty == "" {
+		c.Auth.CaptchaImageDifficulty = d.Auth.CaptchaImageDifficulty
+	}
+	if c.Auth.CaptchaTTLSeconds <= 0 {
+		c.Auth.CaptchaTTLSeconds = d.Auth.CaptchaTTLSeconds
 	}
 	if len(c.Auth.AllowedMFAMethods) == 0 {
 		c.Auth.AllowedMFAMethods = append([]string(nil), d.Auth.AllowedMFAMethods...)
@@ -358,6 +376,19 @@ func (c TenantConfig) Validate() error {
 	}
 	if c.Auth.CaptchaMode != "image" && c.Auth.CaptchaMode != "behavior" {
 		return fmt.Errorf("captcha_mode must be image or behavior")
+	}
+	switch c.Auth.CaptchaBehaviorType {
+	case "click", "slide", "rotate":
+	default:
+		return fmt.Errorf("captcha_behavior_type must be click, slide or rotate")
+	}
+	switch c.Auth.CaptchaImageDifficulty {
+	case "low", "medium", "high":
+	default:
+		return fmt.Errorf("captcha_image_difficulty must be low, medium or high")
+	}
+	if c.Auth.CaptchaTTLSeconds < 60 || c.Auth.CaptchaTTLSeconds > 600 {
+		return fmt.Errorf("captcha_ttl_seconds must be 60-600")
 	}
 	if len(c.Auth.AllowedMFAMethods) == 0 {
 		return fmt.Errorf("allowed_mfa_methods must not be empty")

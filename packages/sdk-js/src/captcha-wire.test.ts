@@ -59,3 +59,21 @@ test("forgotPassword 未传 captcha 时不产生 captcha_* 字段", async () => 
     stub.restore();
   }
 });
+
+test("rotate 答案的 captcha_angle 在三条路径中一致映射", async () => {
+  const angleCaptcha = { id: "cap-rotate", mode: "behavior" as const, angle: 217 };
+  for (const [label, run] of [
+    ["login", () => newClient().login({ identifier: "alice", password: "pw", captcha: angleCaptcha })],
+    ["ssoLogin", () => newClient().ssoLogin({ identifier: "alice", password: "pw", captcha: angleCaptcha })],
+    ["forgotPassword", () => newClient().forgotPassword({ identifier: "alice", captcha: angleCaptcha })],
+  ] as const) {
+    const stub = stubFetch();
+    try {
+      await run();
+      assert.equal(stub.calls[0].body.captcha_angle, 217, label);
+      assert.equal(stub.calls[0].body.captcha_x, undefined, label);
+    } finally {
+      stub.restore();
+    }
+  }
+});

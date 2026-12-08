@@ -62,6 +62,8 @@ export interface MockOptions {
   branding?: BrandingOverride;
   config?: typeof DEFAULT_CONFIG;
   captchaMode?: "image" | "behavior";
+  /** behavior 模式下的子类型；缺省 click，按 behavior 生成对应挑战形状。 */
+  captchaBehavior?: "click" | "slide" | "rotate";
   /** 让指定端点返回失败，用于测错误态。 */
   fail?: string[];
   /** 配置后 login 返回受限绑定挑战，mfa/enroll 返回绑定密钥。 */
@@ -89,10 +91,13 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
   });
 
   await page.route("**/api/v1/captcha**", async (route) => {
-    const challenge =
+    const behavior = options.captchaBehavior ?? "click";
+    const challenge: Record<string, unknown> =
       mode === "image"
         ? { id: "cap-1", mode: "image", data: PIXEL_PNG, expires_in: 120 }
-        : { id: "cap-2", mode: "behavior", image: PIXEL_PNG, prompt: "点击圆形", expires_in: 120 };
+        : { id: "cap-2", mode: "behavior", behavior, image: PIXEL_PNG, thumb: PIXEL_PNG, prompt: "点击圆形", expires_in: 120 };
+    if (behavior === "slide") Object.assign(challenge, { width: 300, height: 160, tile_y: 47 });
+    if (behavior === "rotate") Object.assign(challenge, { width: 220, height: 220 });
     await route.fulfill({ json: envelope(challenge) });
   });
 
@@ -145,4 +150,4 @@ export async function gotoPage(page: Page, path: string, branding?: BrandingOver
 
 // 共享页面清单：品牌、主题/i18n、响应式都按每个路径逐一断言。
 // reset-password 不传 token 时会渲染「链接无效」卡片，但品牌外壳与表单卡片的样式路径一致，仍是可覆盖的合法渲染态。
-export const PAGES = ["/", "/register", "/forgot-password", "/reset-password", "/verify-email", "/mfa", "/passkey"] as const;
+export const PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email", "/mfa", "/passkey"] as const;

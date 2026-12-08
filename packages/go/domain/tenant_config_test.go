@@ -257,3 +257,81 @@ func TestTenantConfigMethod(t *testing.T) {
 		t.Fatalf("config = %+v", c)
 	}
 }
+
+func TestCaptchaConfigDefaults(t *testing.T) {
+	c := domain.DefaultTenantConfig()
+	if c.Auth.CaptchaMode != "image" || c.Auth.CaptchaBehaviorType != "click" ||
+		c.Auth.CaptchaImageDifficulty != "low" || c.Auth.CaptchaTTLSeconds != 300 {
+		t.Fatalf("captcha defaults = %+v", c.Auth)
+	}
+	// 旧租户 JSON 缺字段：解析后必须补齐默认值，且与当前行为一致。
+	old, err := domain.ParseTenantConfig(`{"captcha_mode":"behavior"}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Auth.CaptchaBehaviorType != "click" || old.Auth.CaptchaImageDifficulty != "low" ||
+		old.Auth.CaptchaTTLSeconds != 300 {
+		t.Fatalf("old tenant backfill = %+v", old.Auth)
+	}
+	if err := old.Validate(); err != nil {
+		t.Fatalf("backfilled config must validate: %v", err)
+	}
+}
+
+func TestCaptchaConfigValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*domain.TenantConfig)
+	}{
+		{"unknown behavior type", func(c *domain.TenantConfig) { c.Auth.CaptchaBehaviorType = "drag" }},
+		{"unknown difficulty", func(c *domain.TenantConfig) { c.Auth.CaptchaImageDifficulty = "extreme" }},
+		{"ttl below 60", func(c *domain.TenantConfig) { c.Auth.CaptchaTTLSeconds = 59 }},
+		{"ttl above 600", func(c *domain.TenantConfig) { c.Auth.CaptchaTTLSeconds = 601 }},
+	} {
+		cfg := domain.DefaultTenantConfig()
+		tc.mutate(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("%s should fail validation", tc.name)
+		}
+	}
+	for _, behavior := range []string{"click", "slide", "rotate"} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Auth.CaptchaMode = "behavior"
+		cfg.Auth.CaptchaBehaviorType = behavior
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("behavior %s should pass: %v", behavior, err)
+		}
+	}
+	for _, difficulty := range []string{"low", "medium", "high"} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Auth.CaptchaImageDifficulty = difficulty
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("difficulty %s should pass: %v", difficulty, err)
+		}
+	}
+	for _, ttl := range []int{60, 600} {
+		cfg := domain.DefaultTenantConfig()
+		cfg.Auth.CaptchaTTLSeconds = ttl
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("ttl %d should pass: %v", ttl, err)
+		}
+	}
+}
+
+func TestCaptchaConfigRoundTrip(t *testing.T) {
+	c := domain.DefaultTenantConfig()
+	c.Auth.CaptchaMode = "behavior"
+	c.Auth.CaptchaBehaviorType = "rotate"
+	c.Auth.CaptchaTTLSeconds = 90
+	auth, _, _, err := c.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := domain.ParseTenantConfig(auth, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Auth.CaptchaBehaviorType != "rotate" || got.Auth.CaptchaTTLSeconds != 90 {
+		t.Fatalf("round trip = %+v", got.Auth)
+	}
+}

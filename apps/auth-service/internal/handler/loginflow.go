@@ -63,6 +63,7 @@ type passwordLoginInput struct {
 	CaptchaAns    string        `json:"captcha_answer,omitempty"`
 	CaptchaX      int           `json:"captcha_x,omitempty"`
 	CaptchaY      int           `json:"captcha_y,omitempty"`
+	CaptchaAngle  int           `json:"captcha_angle,omitempty"`
 	Authorization *authzBinding `json:"authorization,omitempty"`
 }
 
@@ -84,6 +85,7 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID:  in.CaptchaID,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+		CaptchaAngle:  in.CaptchaAngle,
 		Authorization: in.Authorization.toBinding(),
 	})
 	if err != nil {

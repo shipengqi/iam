@@ -134,6 +134,13 @@ export const zhCN = {
   "captcha.coordinate": "点选目标 · x:{x} y:{y}",
   "captcha.clickMode": "点击模式",
   "captcha.keyboardMode": "键盘输入",
+  "captcha.slidePrompt": "拖动滑块完成拼图",
+  "captcha.slideHint": "把拼图块拖到缺口位置",
+  "captcha.rotatePrompt": "旋转图片至正确方向",
+  "captcha.rotateHint": "拖动滑块旋转上方图片",
+  "captcha.angleLabel": "旋转角度",
+  "captcha.slideAlt": "滑动拼图验证码",
+  "captcha.rotateAlt": "旋转验证码",
   "captcha.refresh": "换一张",
 } as const;
 
@@ -271,5 +278,12 @@ export const enUS: Record<MessageKey, string> = {
   "captcha.coordinate": "Selected point · x:{x} y:{y}",
   "captcha.clickMode": "Click mode",
   "captcha.keyboardMode": "Keyboard input",
+  "captcha.slidePrompt": "Slide the puzzle piece into place",
+  "captcha.slideHint": "Drag the piece to the gap in the image",
+  "captcha.rotatePrompt": "Rotate the image upright",
+  "captcha.rotateHint": "Drag the slider to rotate the image above",
+  "captcha.angleLabel": "Rotation angle",
+  "captcha.slideAlt": "Slide puzzle captcha",
+  "captcha.rotateAlt": "Rotation captcha",
   "captcha.refresh": "Refresh",
 };

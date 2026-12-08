@@ -5,6 +5,12 @@
 /** 托管登录页的验证码挑战类型，与 SDK 的 CaptchaMode 取值一致。 */
 export type CaptchaMode = "image" | "behavior";
 
+/** 行为验证码子类型；与后端 domain 枚举一致。 */
+export type CaptchaBehaviorType = "click" | "slide" | "rotate";
+
+/** 字符图片难度；与后端 domain 枚举一致。 */
+export type CaptchaImageDifficulty = "low" | "medium" | "high";
+
 /** 可用于 MFA 的因子；与 domain.OrgMFAFactor* 一致。 */
 export type MfaFactor = "totp" | "webauthn";
 
@@ -21,6 +27,9 @@ export interface TenantTokenConfig {
  *  sso_enabled / sso_session_ttl / allow_register / token，其余字段只透传。 */
 export interface TenantAuthConfig {
   captcha_mode: CaptchaMode;
+  captcha_behavior_type?: CaptchaBehaviorType;
+  captcha_image_difficulty?: CaptchaImageDifficulty;
+  captcha_ttl_seconds?: number;
   require_mfa?: boolean;
   require_verified_email?: boolean;
   sso_enabled?: boolean;
@@ -86,6 +95,9 @@ export interface TokenPolicyDraft {
 /** auth 段的可编辑视图模型。 */
 export interface AuthPolicyDraft {
   captchaMode: CaptchaMode;
+  captchaBehaviorType: CaptchaBehaviorType;
+  captchaImageDifficulty: CaptchaImageDifficulty;
+  captchaTtlSeconds: number;
   requireMfa: boolean;
   requireVerifiedEmail: boolean;
   ssoEnabled: boolean;

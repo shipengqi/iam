@@ -14,6 +14,7 @@ function captchaOf(captcha?: CaptchaRef) {
     ...(captcha.text === undefined ? {} : { text: captcha.text }),
     ...(captcha.x === undefined ? {} : { x: captcha.x }),
     ...(captcha.y === undefined ? {} : { y: captcha.y }),
+    ...(captcha.angle === undefined ? {} : { angle: captcha.angle }),
   };
 }
 

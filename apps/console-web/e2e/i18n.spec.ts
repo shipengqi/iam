@@ -33,3 +33,18 @@ test("管理台语言切换覆盖整站并持久化", async ({ page }) => {
   await page.goto(`${page.url().split("#")[0]}?lang=zh-CN#overview`);
   await expect(nav.getByRole("link", { name: "概览" })).toBeVisible();
 });
+
+test("验证码行为类型与难度选项在两种语言下有对应文案", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page, "#policies");
+  const mode = page.getByRole("combobox", { name: "验证码模式" });
+
+  await expect(page.getByRole("combobox", { name: "字符图片难度" }).locator("option")).toHaveText(["低", "中", "高"]);
+  await mode.selectOption("behavior");
+  await expect(page.getByRole("combobox", { name: "行为类型" }).locator("option")).toHaveText(["点选", "滑动拼图", "旋转图片"]);
+
+  await page.getByRole("button", { name: "切换语言" }).click();
+  await expect(page.getByRole("combobox", { name: "Behavior type" }).locator("option")).toHaveText(["Click", "Slide puzzle", "Rotate image"]);
+  await page.getByRole("combobox", { name: "Captcha mode" }).selectOption("image");
+  await expect(page.getByRole("combobox", { name: "Character image difficulty" }).locator("option")).toHaveText(["Low", "Medium", "High"]);
+});

@@ -68,7 +68,7 @@ export function Panel({ title, subtitle, actions, children, className = "" }: {
 /** 状态视图只接受已命名的联合类型；文案与圆点样式由 status.ts 一处给出。 */
 export function Status({ value }: { value: StatusValue }) {
   const { tone, label } = statusPresentation(value);
-  return <span><i className={`status-dot ${tone}`} />{label}</span>;
+  return <span className="status-label"><i className={`status-dot ${tone}`} />{label}</span>;
 }
 
 /** 唯一的作用域栏：桌面是侧栏，窄屏是同构树的抽屉。 */

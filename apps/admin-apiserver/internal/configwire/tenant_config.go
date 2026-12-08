@@ -18,6 +18,11 @@ var tenantConfigFields = []Field{
 		{Name: "consent_required", Validate: boolean}, // 可选：缺省按 false（不强制同意）
 		{Name: "password_grant", Required: true, Validate: boolean},
 		{Name: "captcha_mode", Required: true, Validate: text(0)},
+		// 三个新字段都是可选：旧租户缺字段时由 domain.WithDefaults 回填
+		// click / low / 300；枚举与区间由 domain.Validate 权威判定。
+		{Name: "captcha_behavior_type", Validate: text(0)},
+		{Name: "captcha_image_difficulty", Validate: text(0)},
+		{Name: "captcha_ttl_seconds", Validate: integer},
 		{Name: "allowed_mfa_methods", Validate: textList(0, 0)},
 		{Name: "features", Validate: boolMap(0)},
 		{Name: "custom_claims", Validate: textMap(0, 0, 0)},

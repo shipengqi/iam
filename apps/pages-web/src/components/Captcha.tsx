@@ -1,7 +1,10 @@
 import { useEffect, useId, useState, type MouseEvent } from "react";
-import { IAMClient, type CaptchaChallenge, type CaptchaMode } from "@iam/sdk-js";
+import { IAMClient, type CaptchaChallenge, type CaptchaBehaviorType, type CaptchaMode } from "@iam/sdk-js";
 import { Card } from "@iam/ui/card-view";
 import { useI18n } from "../i18n";
+import { RotateCaptcha } from "./RotateCaptcha";
+import { SlideCaptcha } from "./SlideCaptcha";
+import { captchaImageSrc } from "./captcha-image";
 
 export interface CaptchaAnswer {
   id: string;
@@ -9,6 +12,7 @@ export interface CaptchaAnswer {
   text?: string;
   x?: number;
   y?: number;
+  angle?: number;
 }
 
 interface CaptchaProps {
@@ -19,15 +23,8 @@ interface CaptchaProps {
   refreshKey?: number;
 }
 
-const IMAGE_WIDTH = 300;
-const IMAGE_HEIGHT = 160;
 const TEXT_CAPTCHA_WIDTH = 120;
 const TEXT_CAPTCHA_HEIGHT = 40;
-
-function imageSrc(value?: string): string | undefined {
-  if (!value) return undefined;
-  return value.startsWith("data:") ? value : `data:image/png;base64,${value}`;
-}
 
 export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps) {
   const { locale, t } = useI18n();
@@ -66,8 +63,10 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
   function clickTarget(event: MouseEvent<HTMLImageElement>) {
     if (!challenge) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = Math.round(((event.clientX - rect.left) / rect.width) * IMAGE_WIDTH);
-    const y = Math.round(((event.clientY - rect.top) / rect.height) * IMAGE_HEIGHT);
+    const width = challenge.width || 300;
+    const height = challenge.height || 160;
+    const x = Math.round(((event.clientX - rect.left) / rect.width) * width);
+    const y = Math.round(((event.clientY - rect.top) / rect.height) * height);
     emit({ id: challenge.id, mode, x: Math.max(0, x), y: Math.max(0, y) });
   }
 
@@ -88,9 +87,6 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
   }
   if (!challenge) return <Card.Meta>{t("captcha.unavailable")}</Card.Meta>;
 
-  // 服务端 prompt 可能是租户配置的中文文案；英文界面统一用本地提示，避免中英混杂。
-  const behaviorPrompt = locale === "zh-CN" ? (challenge.prompt || t("captcha.behaviorPrompt")) : t("captcha.behaviorPrompt");
-
   if (mode === "image") {
     return (
       <Card.Stack>
@@ -103,7 +99,7 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
             onChange={(event) => emit({ id: challenge.id, mode, text: event.target.value })}
           />
           <Card.CaptchaImage
-            src={imageSrc(challenge.data)}
+            src={captchaImageSrc(challenge.data)}
             alt={t("captcha.imageAlt")}
             width={TEXT_CAPTCHA_WIDTH}
             height={TEXT_CAPTCHA_HEIGHT}
@@ -117,9 +113,20 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
     );
   }
 
+  // 行为类型只信挑战携带的 behavior；缺省按 click 兼容旧挑战。
+  const behavior: CaptchaBehaviorType = challenge.behavior ?? "click";
+  if (behavior === "slide") {
+    return <SlideCaptcha challenge={challenge} emit={emit} onRefresh={() => void load()} />;
+  }
+  if (behavior === "rotate") {
+    return <RotateCaptcha challenge={challenge} emit={emit} onRefresh={() => void load()} />;
+  }
+
+  // 中文模式沿用服务端定制 prompt；英文界面统一用本地提示，避免中英混杂。
+  const clickPrompt = locale === "zh-CN" ? (challenge.prompt || t("captcha.behaviorPrompt")) : t("captcha.behaviorPrompt");
   return (
     <Card.Stack>
-      <Card.Subtitle style={{ marginBottom: 0 }}>{behaviorPrompt}</Card.Subtitle>
+      <Card.Subtitle style={{ marginBottom: 0 }}>{clickPrompt}</Card.Subtitle>
       <Card.CaptchaFigure style={{ height: "auto", minHeight: 120 }}>
         {keyboard ? (
           <Card.Row style={{ width: "100%", padding: 8 }}>
@@ -127,7 +134,11 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
             <Card.Input type="number" placeholder="y" aria-label={t("captcha.yLabel")} onChange={(e) => setCoordinate("y", e.target.value)} />
           </Card.Row>
         ) : (
-          <img src={imageSrc(challenge.image)} alt={behaviorPrompt || t("captcha.behaviorAlt")} onClick={clickTarget} />
+          <img
+            src={captchaImageSrc(challenge.image)}
+            alt={t("captcha.behaviorAlt")}
+            onClick={clickTarget}
+          />
         )}
       </Card.CaptchaFigure>
       <Card.Meta>

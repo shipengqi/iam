@@ -14,7 +14,7 @@ test("绑定页展示可扫描二维码与恢复码，并可用首码确认", as
     },
   });
 
-  await page.goto("/");
+  await page.goto("/login");
   await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("alice@example.com");
   await page.getByPlaceholder("输入密码").fill("Str0ng!Pass");
   await page.getByRole("button", { name: "登录", exact: true }).click();
