@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 品牌编辑与已发布登录页预览
 import { useMemo, useState } from "react";
-import { sharedMessage, type ResolvedTheme } from "@iam/ui";
+import { DEFAULT_LOCALE, LOCALE_LABELS, LOCALES, sharedMessage, type Locale, type ResolvedTheme } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
 import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "../login-page-url.ts";
 import { ConfirmDialog, LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
@@ -21,14 +21,24 @@ function defaultCopy(locale: string, key: "brand.headline" | "brand.desc"): stri
 export function BrandingPage() {
   const { origins } = useConsole();
   const { draft, dirty, loading, saving, publishing, error, update, save, publish, reload } = useBranding();
-  const locales = draft?.locale?.join(", ") ?? "";
   const [previewTheme, setPreviewTheme] = useState<ResolvedTheme>("light");
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
   const [previewLocale, setPreviewLocale] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  // 预览语言跟随语言列表的首项；用户手动切换后保持，直到该语言被移除。
+  // 支持语言与默认语言是两个控件，但 wire 上仍是 locale 数组、首项为主语言。
+  const supported = useMemo(() => (draft ? brandEditor.supportedLocales(draft) : []), [draft]);
+  const primary = supported[0] ?? DEFAULT_LOCALE;
+  const writeSupported = (tags: Locale[]) => {
+    if (!draft) return;
+    update({ locale: brandEditor.setSupported(draft, tags).locale });
+  };
+  const writePrimary = (tag: Locale) => {
+    if (!draft) return;
+    update({ locale: brandEditor.setPrimary(draft, tag).locale });
+  };
+  // 预览语言跟随主语言；用户手动切换后保持，直到该语言被移除。
   const copyLocales = useMemo(() => (draft ? brandEditor.copyLocales(draft) : []), [draft]);
-  const activeLocale = previewLocale && copyLocales.includes(previewLocale) ? previewLocale : copyLocales[0] ?? "zh-CN";
+  const activeLocale = previewLocale && copyLocales.includes(previewLocale) ? previewLocale : copyLocales[0] ?? DEFAULT_LOCALE;
   // 标语是 login 的一个子字段：草稿仍由 branding-editor 组装，页面只提交新的 login。
   const writeCopy = (tag: string, patch: { headline?: string; desc?: string }) => {
     if (!draft) return;
@@ -70,7 +80,31 @@ export function BrandingPage() {
               <label><span>{t("branding.logoUrl")}</span><input value={draft.logoUrl ?? ""} placeholder="/logo.svg" onChange={(event) => update({ logoUrl: event.target.value })} /></label>
               <label><span>{t("branding.faviconUrl")}</span><input value={draft.faviconUrl ?? ""} placeholder="/favicon.ico" onChange={(event) => update({ faviconUrl: event.target.value })} /></label>
               <p className="small full">{t("branding.assetUrlHint")}</p>
-              <label className="full"><span>{t("branding.locales")}</span><input value={locales} placeholder="zh-CN, en-US" onChange={(event) => update({ locale: brandEditor.parseLocales(event.target.value) })} /></label>
+              <div className="full locale-field">
+                <div className="subtle">{t("branding.locales")}</div>
+                <p className="small">{t("branding.localesHint")}</p>
+                <div className="policy-flags">
+                  {LOCALES.map((tag) => (
+                    <label key={tag}>
+                      <input
+                        type="checkbox"
+                        checked={supported.includes(tag)}
+                        disabled={supported.length === 1 && supported.includes(tag)}
+                        onChange={(event) => writeSupported(
+                          event.target.checked ? [...supported, tag] : supported.filter((item) => item !== tag),
+                        )}
+                      />
+                      <span>{LOCALE_LABELS[tag]}</span>
+                    </label>
+                  ))}
+                </div>
+                <label className="locale-default">
+                  <span>{t("branding.defaultLocale")}</span>
+                  <select value={primary} onChange={(event) => writePrimary(event.target.value as Locale)}>
+                    {supported.map((tag) => <option key={tag} value={tag}>{LOCALE_LABELS[tag]}</option>)}
+                  </select>
+                </label>
+              </div>
               <div className="full policy-flags">
                 <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>{t("branding.showRegister")}</span></label>
                 <label><input type="checkbox" checked={draft.login?.showForgotPassword !== false} onChange={(event) => update({ login: { ...draft.login, showForgotPassword: event.target.checked } })} /><span>{t("branding.showForgot")}</span></label>

@@ -2,6 +2,7 @@ package tenantbranding_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,6 +50,19 @@ func TestConfigWireShapeSingleDeclaration(t *testing.T) {
 	}
 	if _, ok := fields["draftVersion"]; ok {
 		t.Error("published wire must not carry draft metadata")
+	}
+}
+
+// TestNormalizeKeepsLocaleOrder 固定语言列表的归一化契约：首项是主语言，
+// 顺序不能变；空白、空项与重复项必须在入库前被整理掉。
+func TestNormalizeKeepsLocaleOrder(t *testing.T) {
+	got, _, err := tenantbranding.Normalize("t1", `{"locale":[" en-US ","zh-CN","en-US","  "]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"en-US", "zh-CN"}
+	if !reflect.DeepEqual(got.Locale, want) {
+		t.Fatalf("locale = %v, want %v", got.Locale, want)
 	}
 }
 

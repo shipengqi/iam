@@ -82,10 +82,37 @@ func Normalize(tenantID string, raw string) (Config, string, error) {
 	}
 	fallback.LogoURL = stored.LogoURL
 	fallback.FaviconURL = stored.FaviconURL
-	fallback.Locale = stored.Locale
+	fallback.Locale = normalizeLocales(stored.Locale)
 	fallback.Login = normalizeLogin(stored.Login)
 	normalized, err := marshal(fallback)
 	return fallback, normalized, err
+}
+
+// normalizeLocales 让存储层的语言列表保持稳定：去空白、去空项、去重保序。
+// 形状校验属于写入契约（configwire），这里只做不会失败的整理；顺序不能变，
+// 因为首项是登录页初始语言与系统邮件语言的兜底。
+func normalizeLocales(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		key := strings.ToLower(tag)
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, tag)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // normalizeLogin 让「未配置」在 wire 上只有一种表示：空语言键、空标语与空表

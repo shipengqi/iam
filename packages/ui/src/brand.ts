@@ -1,6 +1,8 @@
 // 运行时品牌/主题的唯一模块：wire 形状、展示主题、主题模式解析与存储适配都在这里。
 // 管理端的草稿/发布是另一个领域，只消费这里的 Branding，不另立一份形状。
 
+import { DEFAULT_LOCALE, LOCALES, resolveLocale, type Locale } from "./locales.ts";
+
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 
@@ -48,10 +50,28 @@ export function brandingFromWire(wire: Branding, tenantId?: string): Branding {
   return { ...DEFAULT_BRAND, ...wire, tenantId: tenantId ?? wire.tenantId };
 }
 
-/** 租户声明的语言列表决定视图默认文案；未声明或不支持时回落简体中文。 */
-export function brandingLocale(brand: Branding = DEFAULT_BRAND): "zh-CN" | "en-US" {
-  const first = brand.locale?.[0]?.toLowerCase();
-  return first?.startsWith("en") ? "en-US" : "zh-CN";
+/**
+ * 租户声明的语言，收敛成平台支持的语言并保序去重。
+ * 不支持的标签被跳过而不是当成默认语言——声明与能力不一致时不能靠猜。
+ */
+export function declaredLocales(brand: Branding = DEFAULT_BRAND): Locale[] {
+  const declared: Locale[] = [];
+  for (const raw of brand.locale ?? []) {
+    const tag = resolveLocale(raw);
+    if (tag && !declared.includes(tag)) declared.push(tag);
+  }
+  return declared;
+}
+
+/** 切换器可轮转的语言：声明优先；未声明视为不限制，退回平台全集。 */
+export function switchableLocales(brand: Branding = DEFAULT_BRAND): Locale[] {
+  const declared = declaredLocales(brand);
+  return declared.length ? declared : [...LOCALES];
+}
+
+/** 租户声明的语言列表决定视图默认文案；首项为主语言，未声明或不支持时回落简体中文。 */
+export function brandingLocale(brand: Branding = DEFAULT_BRAND): Locale {
+  return declaredLocales(brand)[0] ?? DEFAULT_LOCALE;
 }
 
 function baseLanguage(tag: string): string {

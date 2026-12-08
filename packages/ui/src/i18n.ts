@@ -1,12 +1,13 @@
 // 两个 Web 应用共用的轻量 i18n 核心：React Context + 类型安全的 t()。
-// 边界：只负责 locale 探测/持久化/切换与文案查找；字典由宿主提供，语言列表固定 zh-CN / en-US。
+// 边界：只负责 locale 探测/持久化/切换与文案查找；字典由宿主提供，
+// 支持的语言集合由 locales.ts 单一声明，这里不重复一份。
 // 子路径导出（@iam/ui/i18n），主入口保持纯 TS，Node 测试不受影响。
 
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { DEFAULT_LOCALE, LOCALES, resolveLocale, type Locale } from "./locales.ts";
 
-export type Locale = "zh-CN" | "en-US";
-export const DEFAULT_LOCALE: Locale = "zh-CN";
-export const LOCALES: Locale[] = ["zh-CN", "en-US"];
+export type { Locale };
+export { DEFAULT_LOCALE, LOCALES };
 
 export type Translate<Key extends string = string> = (key: Key, vars?: Record<string, string | number>) => string;
 
@@ -29,18 +30,10 @@ export interface I18nProviderProps<Key extends string> {
   onLocaleChange?: (locale: Locale) => void;
 }
 
-function normalizeLocale(value: string | null | undefined): Locale | null {
-  if (!value) return null;
-  const tag = value.toLowerCase();
-  if (tag.startsWith("zh")) return "zh-CN";
-  if (tag.startsWith("en")) return "en-US";
-  return null;
-}
-
 function urlLocale(): Locale | null {
   if (typeof window === "undefined") return null;
   const params = new URLSearchParams(window.location.search);
-  return normalizeLocale(params.get("lang") || params.get("locale"));
+  return resolveLocale(params.get("lang") || params.get("locale"));
 }
 
 /** 语言选择优先级：URL 参数 > localStorage > 租户配置 > 浏览器语言 > 默认中文。 */
@@ -48,13 +41,13 @@ function detectLocale(storageKey: string, brandLocales?: string[]): Locale {
   const fromURL = urlLocale();
   if (fromURL) return fromURL;
   if (typeof window !== "undefined") {
-    const stored = normalizeLocale(window.localStorage.getItem(storageKey));
+    const stored = resolveLocale(window.localStorage.getItem(storageKey));
     if (stored) return stored;
   }
-  const fromBrand = brandLocales?.map(normalizeLocale).find((item): item is Locale => item !== null);
+  const fromBrand = brandLocales?.map(resolveLocale).find((item): item is Locale => item !== null);
   if (fromBrand) return fromBrand;
   if (typeof navigator !== "undefined") {
-    const fromBrowser = normalizeLocale(navigator.language);
+    const fromBrowser = resolveLocale(navigator.language);
     if (fromBrowser) return fromBrowser;
   }
   return DEFAULT_LOCALE;
@@ -76,7 +69,7 @@ export function I18nProvider<Key extends string>({
 
   useEffect(() => {
     if (!brandReady || urlLocale() || window.localStorage.getItem(storageKey)) return;
-    const fromBrand = brandLocales?.map(normalizeLocale).find((item): item is Locale => item !== null);
+    const fromBrand = brandLocales?.map(resolveLocale).find((item): item is Locale => item !== null);
     if (fromBrand) setLocaleState(fromBrand);
   }, [brandReady, brandLocales, storageKey]);
 

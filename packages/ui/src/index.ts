@@ -4,4 +4,5 @@
 // 主入口保持纯 TS：Node 测试与 SDK 只消费品牌/主题领域模块。
 // JSX 视图由显式子路径 @iam/ui/branding-view 提供，避免把 React 编译要求带给所有调用方。
 export * from "./brand.ts";
+export * from "./locales.ts";
 export * from "./messages.ts";

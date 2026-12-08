@@ -148,6 +148,11 @@ func TestWireErrorsShareOneShape(t *testing.T) {
 		{"empty body", func() error { _, err := ReadBody(strings.NewReader("")); return err }()},
 		{"branding unknown", func() error { _, _, err := DecodeBrandingDraft("t1", []byte(`{"surprise":1}`)); return err }()},
 		{"branding bad color", func() error { _, _, err := DecodeBrandingDraft("t1", []byte(`{"primaryColor":"red"}`)); return err }()},
+		{"branding bad locale tag", func() error { _, _, err := DecodeBrandingDraft("t1", []byte(`{"locale":["中文"]}`)); return err }()},
+		{"branding duplicate locale", func() error {
+			_, _, err := DecodeBrandingDraft("t1", []byte(`{"locale":["zh-CN","zh-cn"]}`))
+			return err
+		}()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

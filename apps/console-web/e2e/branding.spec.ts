@@ -19,7 +19,9 @@ test("品牌页加载草稿，编辑即时预览，保存后再发布", async ({
   await expect(preview.locator('[data-branding-field="logoUrl"]')).toHaveAttribute("src", "/acme.svg");
   await expect(preview).toContainText("登录");
   await expect(preview).toContainText("注册账号");
-  await expect(page.getByLabel("语言（逗号分隔）")).toHaveValue("zh-CN");
+  await expect(page.getByRole("checkbox", { name: "中文" })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "English" })).not.toBeChecked();
+  await expect(page.getByRole("combobox", { name: /默认语言/ })).toHaveValue("zh-CN");
 
   // 整宽预览默认按真实桌面两列渲染；切到移动端才按容器宽度收成单列。
   const brandBox = await preview.locator(".iam-brand").boundingBox();
@@ -75,7 +77,8 @@ test("预览覆盖全部品牌字段：链接显隐、语言与主题都随草�
   await page.getByLabel("显示忘记密码").uncheck();
   await expect(preview).not.toContainText("忘记密码");
 
-  await page.getByLabel("语言（逗号分隔）").fill("en-US");
+  await page.getByRole("checkbox", { name: "English" }).check();
+  await page.getByRole("combobox", { name: /默认语言/ }).selectOption("en-US");
   await expect(preview).toContainText("Sign in");
   await expect(preview).not.toContainText("使用手机号、邮箱或用户名继续。");
 
@@ -89,8 +92,8 @@ test("标语按语言编辑：预览随语言切换，留空回落默认文案�
   await expect(page.getByLabel("产品名称")).toHaveValue("Acme Corp");
   const preview = page.locator(".branding-preview-frame");
 
-  // 语言列表决定标语分组数量；默认只有一组，占位文案展示当前默认标语。
-  await page.getByLabel("语言（逗号分隔）").fill("zh-CN, en-US");
+  // 勾选的语言决定标语分组数量；默认只有一组，占位文案展示当前默认标语。
+  await page.getByRole("checkbox", { name: "English" }).check();
   const groups = page.locator(".copy-group");
   await expect(groups).toHaveCount(2);
   const zhHeadline = groups.nth(0).getByLabel("主标语");
@@ -115,6 +118,7 @@ test("标语按语言编辑：预览随语言切换，留空回落默认文案�
   await expect(page.locator(".notice", { hasText: "保存品牌草稿成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === BRANDING_PATH);
   expect(put?.body).toMatchObject({
+    locale: ["zh-CN", "en-US"],
     login: {
       copy: {
         "zh-CN": { headline: "星辰通行证\n一个账号通行", desc: "星辰科技统一身份入口。" },

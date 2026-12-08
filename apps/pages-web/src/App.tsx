@@ -7,6 +7,7 @@ import {
   createThemeStorage,
   DEFAULT_BRAND,
   resolveTheme,
+  switchableLocales,
   watchSystemTheme,
   type Branding,
   type ResolvedTheme,
@@ -35,6 +36,10 @@ function HostedShell({ brand, resolved, onToggleTheme, children }: {
   children: ReactNode;
 }) {
   const { locale, setLocale, t } = useI18n();
+  // 切换器只在租户声明了多种语言时出现，且只在声明集合内轮转；
+  // 未声明视为不限制，可切换平台支持的所有语言。
+  const switchable = switchableLocales(brand);
+  const nextLocale = switchable[(switchable.indexOf(locale) + 1) % switchable.length];
   return (
     <BrandingView
       brand={brand}
@@ -42,7 +47,7 @@ function HostedShell({ brand, resolved, onToggleTheme, children }: {
       locale={locale}
       t={(key) => (key in zhCN ? t(key as MessageKey) : undefined)}
       onToggleTheme={onToggleTheme}
-      onToggleLocale={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+      onToggleLocale={switchable.length > 1 ? () => setLocale(nextLocale) : undefined}
     >
       {children}
     </BrandingView>

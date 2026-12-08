@@ -289,6 +289,10 @@ input::placeholder { color: var(--iam-muted); }
 .policy-flags label { display: flex; align-items: center; gap: 6px; color: var(--iam-ink); font-size: 13px; }
 .policy-flags input { width: auto; }
 .policy-flags .hint-line { flex-basis: 100%; }
+/* 语言配置：勾选可用语言，再选主语言；顺序语义显式化，不再塞进自由文本。 */
+.locale-field { display: grid; gap: 8px; }
+.locale-field .small { margin: 0; }
+.locale-field .locale-default { max-width: 220px; }
 /* 标语按语言分组：每组左侧固定语言标签，右侧两段文案纵排，避免语言标签被当成字段名。 */
 .copy-editor { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--iam-selected); }
 .copy-editor .small { margin: 0; }

@@ -85,16 +85,28 @@ func brandURL(path string, raw json.RawMessage) error {
 	return nil
 }
 
+// localeList 校验有序语言列表：首项是主语言，因此除形状外还要拒绝重复项，
+// 否则同一语言出现两次会让「首个可用项」的读法失去意义。
 func localeList(path string, raw json.RawMessage) error {
 	if err := textList(10, 0)(path, raw); err != nil {
 		return err
 	}
 	var values []string
 	_ = json.Unmarshal(raw, &values)
-	for _, tag := range values {
-		if strings.TrimSpace(tag) == "" {
+	seen := make(map[string]struct{}, len(values))
+	for _, rawTag := range values {
+		tag := strings.TrimSpace(rawTag)
+		if tag == "" {
 			return response.Invalid(path, "locale tags must be non-empty")
 		}
+		if !localeTagPattern.MatchString(tag) {
+			return response.Invalid(path, "must be a locale tag such as zh-CN")
+		}
+		key := strings.ToLower(tag)
+		if _, duplicate := seen[key]; duplicate {
+			return response.Invalid(path, "locale tags must be unique")
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }

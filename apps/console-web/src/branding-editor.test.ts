@@ -45,8 +45,27 @@ test("dirty ignores version metadata and compares only editable fields", () => {
   assert.equal(editor.dirty(editor.update(base, { locale: ["zh-CN"] }), base), true);
 });
 
-test("parseLocales splits both comma styles", () => {
-  assert.deepEqual(editor.parseLocales("zh-CN, en-US，fr-FR"), ["zh-CN", "en-US", "fr-FR"]);
+test("支持语言与主语言是同一份 wire 数组的两种视图", () => {
+  assert.deepEqual(editor.supportedLocales(base), ["zh-CN"]);
+  assert.deepEqual(editor.supportedLocales({ ...base, locale: ["en-GB", "zh-CN", "en-US"] }), ["en-US", "zh-CN"]);
+  assert.equal(editor.primaryLocale({ ...base, locale: ["zh-CN", "en-US"] }), "zh-CN");
+});
+
+test("setSupported / setPrimary 保序且至少保留一种语言", () => {
+  const both = editor.setSupported(base, ["zh-CN", "en-US"]);
+  assert.deepEqual(both.locale, ["zh-CN", "en-US"]);
+  const enFirst = editor.setPrimary(both, "en-US");
+  assert.deepEqual(enFirst.locale, ["en-US", "zh-CN"]);
+  const onlyEn = editor.setSupported(enFirst, ["en-US"]);
+  assert.deepEqual(onlyEn.locale, ["en-US"]);
+  assert.deepEqual(editor.setSupported(onlyEn, []), onlyEn, "至少保留一种语言");
+  assert.deepEqual(editor.setPrimary(onlyEn, "zh-CN"), onlyEn, "不能把未勾选的语言设为主语言");
+  assert.equal(base.locale, undefined, "不就地修改入参");
+});
+
+test("normalize 只保留平台支持的语言标签", () => {
+  const view = editor.normalize({ ...base, locale: ["ja-JP", " en-US "] });
+  assert.deepEqual(view.locale, ["en-US"]);
 });
 
 test("copyLocales 合并已声明与已配置的语言，都没有时给一组默认", () => {

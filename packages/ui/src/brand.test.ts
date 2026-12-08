@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 // 从 brand.ts 而非 index.ts 导入：index 还导出 JSX 视图，Node 的 test runner 不解析 JSX。
 import {
-  brandingFromWire, brandingLocale, createThemeStorage, DEFAULT_BRAND, loginCopy, presentationTheme, resolveTheme, themeVars,
+  brandingFromWire, brandingLocale, createThemeStorage, declaredLocales, DEFAULT_BRAND, loginCopy,
+  presentationTheme, resolveTheme, switchableLocales, themeVars,
   type Branding, type KeyValueStorage,
 } from "./brand.ts";
 
@@ -35,6 +36,15 @@ test("brandingLocale 由租户语言列表决定，缺省回落中文", () => {
   assert.equal(brandingLocale(wire), "zh-CN");
   assert.equal(brandingLocale({ ...wire, locale: ["en-US", "zh-CN"] }), "en-US");
   assert.equal(brandingLocale({ ...wire, locale: ["fr-FR"] }), "zh-CN");
+  assert.equal(brandingLocale({ ...wire, locale: ["fr-FR", "en-GB"] }), "en-US", "跳过不支持的语言");
+});
+
+test("declaredLocales 收敛到支持集并保序去重，未声明时不限制切换器", () => {
+  assert.deepEqual(declaredLocales(wire), []);
+  assert.deepEqual(declaredLocales({ ...wire, locale: ["en-GB", "zh-CN", "en-US", "ja-JP"] }), ["en-US", "zh-CN"]);
+  assert.deepEqual(declaredLocales({ ...wire, locale: [" en-US ", "en-US"] }), ["en-US"]);
+  assert.deepEqual(switchableLocales(wire), ["zh-CN", "en-US"], "未声明视为不限制");
+  assert.deepEqual(switchableLocales({ ...wire, locale: ["en-US"] }), ["en-US"], "只声明一种语言时不提供切换");
 });
 
 test("loginCopy 按 locale 选标语：精确优先、同主语言兜底、未配置返回 undefined", () => {

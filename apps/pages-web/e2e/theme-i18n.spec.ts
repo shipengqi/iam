@@ -100,4 +100,19 @@ test.describe("中英文切换", () => {
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
   });
+
+  test("只声明一种语言时不显示切换按钮", async ({ page }) => {
+    await gotoPage(page, "/", { locale: ["en-US"] });
+    await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+    await expect(page.getByRole("button", { name: /切换语言|Switch language/ })).toHaveCount(0);
+  });
+
+  test("声明多种语言时只在声明集合内轮转", async ({ page }) => {
+    await gotoPage(page, "/", { locale: ["en-US", "zh-CN"] });
+    await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+    const switcher = page.getByRole("button", { name: /切换语言|Switch language/ });
+    await expect(switcher).toHaveCount(1);
+    await switcher.click();
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  });
 });

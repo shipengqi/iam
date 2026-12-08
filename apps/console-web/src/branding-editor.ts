@@ -3,7 +3,7 @@ import { t } from "./i18n/index.ts";
 // 组件和 hook 只看到 Branding 形状，不需要知道哪些字段可编辑、哪些是版本元数据，
 // 也不需要重复一遍后端的 URL / 色值约束。
 
-import { DEFAULT_BRAND, type LoginCopy } from "@iam/ui";
+import { declaredLocales, DEFAULT_BRAND, DEFAULT_LOCALE, LOCALES, type Locale, type LoginCopy } from "@iam/ui";
 import type { Branding } from "./data.ts";
 
 export type BrandingFields = Omit<Branding, "tenantId" | "draftVersion" | "publishedAt">;
@@ -44,6 +44,25 @@ function fieldsOf(value: Branding): BrandingFields {
   };
 }
 
+/**
+ * 表单只编辑「支持语言集合 + 主语言」两件事，wire 上仍是 locale 数组、首项为主语言。
+ * 声明为空时表单展示默认语言，与实际生效行为一致，但不写进草稿。
+ */
+function supportedLocales(current: Branding): Locale[] {
+  const declared = declaredLocales(current);
+  return declared.length ? declared : [DEFAULT_LOCALE];
+}
+
+/** 主语言永远是集合首项，与登录页初始语言、系统邮件语言的读法一致。 */
+function primaryLocale(current: Branding): Locale {
+  return supportedLocales(current)[0];
+}
+
+/** 主语言固定排首位，其余按平台顺序：同一集合只有一种写法，dirty 才不会误报。 */
+function orderLocales(tags: Locale[], primary: Locale): Locale[] {
+  return [primary, ...LOCALES.filter((tag) => tag !== primary && tags.includes(tag))];
+}
+
 export function createBrandingEditor() {
   return {
     /** 把后端 wire 补成完整可编辑形状；未知字段不进入草稿。 */
@@ -57,6 +76,9 @@ export function createBrandingEditor() {
         primaryColor: value.primaryColor || DEFAULT_BRAND.primaryColor,
         login: value.login ?? { showRegister: true, showForgotPassword: true },
       };
+      // 语言在草稿里只保留平台支持的语言，表单展示什么就保存什么，不留下无法生效的标签。
+      const declared = declaredLocales(value);
+      merged.locale = declared.length ? declared : undefined;
       return {
         tenantId: value.tenantId,
         ...fieldsOf(merged),
@@ -100,9 +122,29 @@ export function createBrandingEditor() {
       return JSON.stringify(fieldsOf(current)) !== JSON.stringify(fieldsOf(baseline));
     },
 
-    /** 表单里的逗号分隔输入统一投影为 wire 数组。 */
-    parseLocales(value: string): string[] {
-      return value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+    /** 表单上的支持语言集合；未声明时按默认语言展示，但不写进草稿。 */
+    supportedLocales(current: Branding): Locale[] {
+      return supportedLocales(current);
+    },
+
+    /** 表单上的默认语言，即 wire 数组首项。 */
+    primaryLocale(current: Branding): Locale {
+      return primaryLocale(current);
+    },
+
+    /** 勾选/取消语言：主语言若被保留则继续排首位，否则落到剩余语言的第一项。至少保留一种。 */
+    setSupported(current: Branding, tags: Locale[]): Branding {
+      const checked = LOCALES.filter((tag) => tags.includes(tag));
+      if (!checked.length) return current;
+      const preferred = primaryLocale(current);
+      return { ...current, locale: orderLocales(checked, checked.includes(preferred) ? preferred : checked[0]) };
+    },
+
+    /** 改默认语言只调整数组顺序，不改变集合，也不会动标语表。 */
+    setPrimary(current: Branding, tag: Locale): Branding {
+      const declared = supportedLocales(current);
+      if (!declared.includes(tag)) return current;
+      return { ...current, locale: orderLocales(declared, tag) };
     },
 
     /**
@@ -110,10 +152,9 @@ export function createBrandingEditor() {
      * 保留已配置但已从语言列表移除的键，避免编辑时静默丢数据。
      */
     copyLocales(current: Branding): string[] {
-      const declared = current.locale ?? [];
       const configured = Object.keys(current.login?.copy ?? {});
-      const tags = [...new Set([...declared, ...configured].map((tag) => tag.trim()).filter(Boolean))];
-      return tags.length ? tags : ["zh-CN"];
+      const tags = [...new Set([...supportedLocales(current), ...configured].map((tag) => tag.trim()).filter(Boolean))];
+      return tags.length ? tags : [DEFAULT_LOCALE];
     },
 
     /** 只改一个 locale 的一组标语，返回新的 Branding；空串保留在草稿里，由后端归一化时丢弃。 */
