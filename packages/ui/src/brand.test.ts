@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 // 从 brand.ts 而非 index.ts 导入：index 还导出 JSX 视图，Node 的 test runner 不解析 JSX。
 import {
-  brandingFromWire, brandingLocale, createThemeStorage, DEFAULT_BRAND, presentationTheme, resolveTheme, themeVars,
+  brandingFromWire, brandingLocale, createThemeStorage, DEFAULT_BRAND, loginCopy, presentationTheme, resolveTheme, themeVars,
   type Branding, type KeyValueStorage,
 } from "./brand.ts";
 
@@ -35,6 +35,24 @@ test("brandingLocale 由租户语言列表决定，缺省回落中文", () => {
   assert.equal(brandingLocale(wire), "zh-CN");
   assert.equal(brandingLocale({ ...wire, locale: ["en-US", "zh-CN"] }), "en-US");
   assert.equal(brandingLocale({ ...wire, locale: ["fr-FR"] }), "zh-CN");
+});
+
+test("loginCopy 按 locale 选标语：精确优先、同主语言兜底、未配置返回 undefined", () => {
+  const brand: Branding = {
+    ...wire,
+    login: {
+      copy: {
+        "zh-CN": { headline: "欢迎回到\n你的工作空间", desc: "一次登录。" },
+        "en-US": { headline: "Welcome back\nto your workspace" },
+      },
+    },
+  };
+  assert.deepEqual(loginCopy(brand, "zh-CN"), { headline: "欢迎回到\n你的工作空间", desc: "一次登录。" });
+  assert.deepEqual(loginCopy(brand, "en-US"), { headline: "Welcome back\nto your workspace" });
+  assert.deepEqual(loginCopy(brand, "en"), { headline: "Welcome back\nto your workspace" }, "同主语言命中");
+  assert.equal(loginCopy(brand, "ja-JP"), undefined, "未配置的语言不猜文案");
+  assert.equal(loginCopy({ ...wire, login: { showRegister: false } }, "zh-CN"), undefined);
+  assert.equal(loginCopy({ ...wire, login: { copy: { "": { headline: "orphan" } } } }, "zh-CN"), undefined);
 });
 
 test("themeVars 是纯函数，产出品牌变量而不触碰宿主根节点", () => {

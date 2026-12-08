@@ -48,3 +48,38 @@ test("dirty ignores version metadata and compares only editable fields", () => {
 test("parseLocales splits both comma styles", () => {
   assert.deepEqual(editor.parseLocales("zh-CN, en-US，fr-FR"), ["zh-CN", "en-US", "fr-FR"]);
 });
+
+test("copyLocales 合并已声明与已配置的语言，都没有时给一组默认", () => {
+  assert.deepEqual(editor.copyLocales(base), ["zh-CN"]);
+  assert.deepEqual(editor.copyLocales({ ...base, locale: ["en-US", "zh-CN"] }), ["en-US", "zh-CN"]);
+  assert.deepEqual(
+    editor.copyLocales({ ...base, locale: ["zh-CN"], login: { copy: { "ja-JP": { headline: "ようこそ" } } } }),
+    ["zh-CN", "ja-JP"],
+    "已配置但不在语言列表里的标语不能从表单消失",
+  );
+});
+
+test("setCopy 只改目标语言，其余标语与字段保持不变", () => {
+  const withCopy = editor.setCopy(base, "zh-CN", { headline: "欢迎回到\n你的工作空间" });
+  const next = editor.setCopy(withCopy, "zh-CN", { desc: "一次登录。" });
+  assert.deepEqual(next.login?.copy?.["zh-CN"], { headline: "欢迎回到\n你的工作空间", desc: "一次登录。" });
+  assert.equal(base.login, undefined, "不就地修改入参");
+  assert.equal(next.productName, base.productName);
+});
+
+test("validate 覆盖标语长度与语言键", () => {
+  const long = { headline: "长".repeat(61) };
+  assert.ok(/60/.test(editor.validate({ ...base, login: { copy: { "zh-CN": long } } }) ?? ""));
+  assert.ok(/120/.test(editor.validate({ ...base, login: { copy: { "zh-CN": { desc: "长".repeat(121) } } } }) ?? ""));
+  assert.ok(/不能为空/.test(editor.validate({ ...base, login: { copy: { " ": { headline: "x" } } } }) ?? ""));
+  assert.equal(editor.validate({ ...base, login: { copy: { "zh-CN": { headline: "欢迎回到" } } } }), null);
+});
+
+test("dirty 不受标语表键序影响", () => {
+  const zh = { headline: "欢迎回到" };
+  const en = { headline: "Welcome back" };
+  const one: Branding = { ...base, login: { copy: { "zh-CN": zh, "en-US": en } } };
+  const two: Branding = { ...base, login: { copy: { "en-US": en, "zh-CN": zh } } };
+  assert.equal(editor.dirty(one, two), false);
+  assert.equal(editor.dirty(editor.setCopy(one, "en-US", { headline: "Hi" }), one), true);
+});

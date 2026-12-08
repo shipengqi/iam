@@ -11,7 +11,11 @@ export interface BrandingOverride {
   copyright?: string;
   primaryColor?: string;
   locale?: string[];
-  login?: { showRegister?: boolean; showForgotPassword?: boolean };
+  login?: {
+    showRegister?: boolean;
+    showForgotPassword?: boolean;
+    copy?: Record<string, { headline?: string; desc?: string }>;
+  };
 }
 
 const DEFAULT_BRANDING = {

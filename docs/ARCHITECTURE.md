@@ -142,11 +142,20 @@ internal/
   "primaryColor": "#4F46E5",
   "background": { "type": "image", "url": "...", "overlay": 0.3 },
   "locale": ["zh-CN", "en-US"],
-  "login": { "showRegister": true, "showForgotPassword": true }
+  "login": {
+    "showRegister": true,
+    "showForgotPassword": true,
+    "copy": {
+      "zh-CN": { "headline": "欢迎回到\n你的工作空间", "desc": "一次登录，进入全部已授权应用。" },
+      "en-US": { "headline": "Welcome back\nto your workspace" }
+    }
+  }
 }
 ```
 
 存 `tenant_brandings(tenant_id, config_json, version, published_at)`；公开只读接口 `/api/v1/public/tenants/{tenant}/branding`，CDN 按 `tenant+version` 缓存；管理台提供表单 + 实时预览，草稿/发布分离。
+
+`login.copy` 按 locale 分组配置登录页标语，`\n` 表示换行；未命中的语言或留空的字段回落 `@iam/ui` 的内置文案，租户因此可以只覆盖其中一段。写入侧只接受 BCP 47 形状的语言键（headline ≤ 60、desc ≤ 120、≤ 10 种语言），归一化时丢弃空语言键、空字段与空表，让「未配置」在 wire 上只有一种表示。
 
 ### 4.2 渲染机制
 

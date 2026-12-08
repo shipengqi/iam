@@ -1,17 +1,22 @@
 import { t } from "../i18n/index.ts";
 // 品牌编辑与已发布登录页预览
 import { useMemo, useState } from "react";
-import { type ResolvedTheme } from "@iam/ui";
+import { sharedMessage, type ResolvedTheme } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
 import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "../login-page-url.ts";
 import { ConfirmDialog, LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useConsole } from "../store";
-import { createBrandingEditor } from "../branding-editor.ts";
+import { createBrandingEditor, DESC_MAX, HEADLINE_MAX } from "../branding-editor.ts";
 import { useBranding } from "../use-branding.ts";
 
 const brandEditor = createBrandingEditor();
 
 type PreviewDevice = "desktop" | "mobile";
+
+/** 占位文案展示默认标语；换行在输入框里没法预览，用空格代替。 */
+function defaultCopy(locale: string, key: "brand.headline" | "brand.desc"): string {
+  return sharedMessage(locale, key).replace(/\n/g, " ");
+}
 
 export function BrandingPage() {
   const { origins } = useConsole();
@@ -19,7 +24,16 @@ export function BrandingPage() {
   const locales = draft?.locale?.join(", ") ?? "";
   const [previewTheme, setPreviewTheme] = useState<ResolvedTheme>("light");
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>("desktop");
+  const [previewLocale, setPreviewLocale] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // 预览语言跟随语言列表的首项；用户手动切换后保持，直到该语言被移除。
+  const copyLocales = useMemo(() => (draft ? brandEditor.copyLocales(draft) : []), [draft]);
+  const activeLocale = previewLocale && copyLocales.includes(previewLocale) ? previewLocale : copyLocales[0] ?? "zh-CN";
+  // 标语是 login 的一个子字段：草稿仍由 branding-editor 组装，页面只提交新的 login。
+  const writeCopy = (tag: string, patch: { headline?: string; desc?: string }) => {
+    if (!draft) return;
+    update({ login: brandEditor.setCopy(draft, tag, patch).login });
+  };
   // 部署期配置在挂载前已加载完成，一次解析即可；与 OIDC 登录共用 loginBase。
   const loginPage = useMemo(() => resolveLoginPage(), []);
   const openDisabledReason = !draft?.publishedAt
@@ -61,6 +75,33 @@ export function BrandingPage() {
                 <label><input type="checkbox" checked={draft.login?.showRegister !== false} onChange={(event) => update({ login: { ...draft.login, showRegister: event.target.checked } })} /><span>{t("branding.showRegister")}</span></label>
                 <label><input type="checkbox" checked={draft.login?.showForgotPassword !== false} onChange={(event) => update({ login: { ...draft.login, showForgotPassword: event.target.checked } })} /><span>{t("branding.showForgot")}</span></label>
               </div>
+              <div className="full copy-editor">
+                <div className="subtle">{t("branding.copyTitle")}</div>
+                <p className="small">{t("branding.copyHint")}</p>
+                {copyLocales.map((tag) => (
+                  <div className="copy-group" key={tag}>
+                    <span className="copy-locale">{tag}</span>
+                    <label>
+                      <span>{t("branding.copyHeadline")}</span>
+                      <textarea
+                        rows={2} maxLength={HEADLINE_MAX}
+                        value={draft.login?.copy?.[tag]?.headline ?? ""}
+                        placeholder={defaultCopy(tag, "brand.headline")}
+                        onChange={(event) => writeCopy(tag, { headline: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>{t("branding.copyDesc")}</span>
+                      <textarea
+                        rows={2} maxLength={DESC_MAX}
+                        value={draft.login?.copy?.[tag]?.desc ?? ""}
+                        placeholder={defaultCopy(tag, "brand.desc")}
+                        onChange={(event) => writeCopy(tag, { desc: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -72,6 +113,16 @@ export function BrandingPage() {
             <p className="small">{t("branding.previewHint")}</p>
           </div>
           <div className="preview-actions">
+            {copyLocales.length > 1 ? (
+              <div className="segmented" role="group" aria-label={t("branding.previewLocale")}>
+                {copyLocales.map((tag) => (
+                  <button
+                    key={tag} type="button" className={activeLocale === tag ? "active" : ""}
+                    onClick={() => setPreviewLocale(tag)}
+                  >{tag}</button>
+                ))}
+              </div>
+            ) : null}
             <div className="segmented" role="group" aria-label={t("branding.previewLabel")}>
               <button type="button" className={previewDevice === "desktop" ? "active" : ""} onClick={() => setPreviewDevice("desktop")}>{t("branding.previewDesktop")}</button>
               <button type="button" className={previewDevice === "mobile" ? "active" : ""} onClick={() => setPreviewDevice("mobile")}>{t("branding.previewMobile")}</button>
@@ -98,6 +149,7 @@ export function BrandingPage() {
             <BrandingView
               brand={draft}
               theme={previewTheme}
+              locale={activeLocale}
               preview
               onToggleTheme={() => setPreviewTheme((current) => current === "light" ? "dark" : "light")}
             />

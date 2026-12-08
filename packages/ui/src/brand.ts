@@ -4,6 +4,21 @@
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 
+/** 登录页品牌标语：任一字段留空即回落内置文案，因此这里没有默认值。 */
+export interface LoginCopy {
+  /** 主标语；`\n` 表示换行，视图按 pre-line 渲染。 */
+  headline?: string;
+  desc?: string;
+}
+
+/** 登录页展示配置：开关与按语言配置的标语。 */
+export interface LoginSettings {
+  showRegister?: boolean;
+  showForgotPassword?: boolean;
+  /** locale 标签 → 标语；未命中的 locale 由视图回落内置文案。 */
+  copy?: Record<string, LoginCopy>;
+}
+
 /** tenant_brandings.config_json 的公开视图；sdk-js / pages-web / console-web 共用。 */
 export interface Branding {
   tenantId: string;
@@ -14,10 +29,7 @@ export interface Branding {
   copyright: string;
   primaryColor: string;
   locale?: string[];
-  login?: {
-    showRegister?: boolean;
-    showForgotPassword?: boolean;
-  };
+  login?: LoginSettings;
 }
 
 export const DEFAULT_BRAND: Branding = {
@@ -40,6 +52,27 @@ export function brandingFromWire(wire: Branding, tenantId?: string): Branding {
 export function brandingLocale(brand: Branding = DEFAULT_BRAND): "zh-CN" | "en-US" {
   const first = brand.locale?.[0]?.toLowerCase();
   return first?.startsWith("en") ? "en-US" : "zh-CN";
+}
+
+function baseLanguage(tag: string): string {
+  return tag.split("-")[0];
+}
+
+/**
+ * 取该 locale 的品牌标语：精确匹配优先，其次同主语言（en 命中 en-US），
+ * 最后返回 undefined 表示「租户没配」。默认文案属于 messages 模块，这里不补齐。
+ */
+export function loginCopy(brand: Branding = DEFAULT_BRAND, locale: string = brandingLocale(brand)): LoginCopy | undefined {
+  const copy = brand.login?.copy;
+  const wanted = locale.trim().toLowerCase();
+  if (!copy || !wanted) return undefined;
+  const entries = Object.entries(copy)
+    .map(([tag, value]) => [tag.trim().toLowerCase(), value] as const)
+    .filter(([tag]) => tag !== "");
+  const exact = entries.find(([tag]) => tag === wanted);
+  if (exact) return exact[1];
+  const language = baseLanguage(wanted);
+  return entries.find(([tag]) => baseLanguage(tag) === language)?.[1];
 }
 
 export interface PresentationTheme {

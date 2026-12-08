@@ -83,6 +83,47 @@ test("预览覆盖全部品牌字段：链接显隐、语言与主题都随草�
   await expect(preview.locator(".iam-view")).toHaveAttribute("data-iam-theme", "dark");
 });
 
+test("标语按语言编辑：预览随语言切换，留空回落默认文案，保存进草稿", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#branding");
+  await expect(page.getByLabel("产品名称")).toHaveValue("Acme Corp");
+  const preview = page.locator(".branding-preview-frame");
+
+  // 语言列表决定标语分组数量；默认只有一组，占位文案展示当前默认标语。
+  await page.getByLabel("语言（逗号分隔）").fill("zh-CN, en-US");
+  const groups = page.locator(".copy-group");
+  await expect(groups).toHaveCount(2);
+  const zhHeadline = groups.nth(0).getByLabel("主标语");
+  await expect(zhHeadline).toHaveAttribute("maxlength", "60");
+  await expect(zhHeadline).toHaveAttribute("placeholder", "欢迎回到 你的工作空间");
+  // 未填标语时预览用默认文案。
+  await expect(preview.locator(".iam-brand-title")).toHaveText("欢迎回到 你的工作空间");
+
+  await zhHeadline.fill("星辰通行证\n一个账号通行");
+  await groups.nth(0).getByLabel("副标语").fill("星辰科技统一身份入口。");
+  await expect(preview.locator(".iam-brand-title")).toHaveText("星辰通行证 一个账号通行");
+  await expect(preview.locator(".iam-brand-desc")).toHaveText("星辰科技统一身份入口。");
+
+  // 切到 en-US 预览：该语言未填，回落内置英文文案。
+  await page.getByRole("group", { name: "预览语言" }).getByRole("button", { name: "en-US" }).click();
+  await expect(preview.locator(".iam-brand-title")).toHaveText("Welcome back to your workspace");
+
+  await groups.nth(1).getByLabel("主标语").fill("Star Pass");
+  await expect(preview.locator(".iam-brand-title")).toHaveText("Star Pass");
+
+  await page.getByRole("button", { name: "保存草稿" }).click();
+  await expect(page.locator(".notice", { hasText: "保存品牌草稿成功" })).toBeVisible();
+  const put = mock.requests.find((request) => request.method === "PUT" && request.path === BRANDING_PATH);
+  expect(put?.body).toMatchObject({
+    login: {
+      copy: {
+        "zh-CN": { headline: "星辰通行证\n一个账号通行", desc: "星辰科技统一身份入口。" },
+        "en-US": { headline: "Star Pass" },
+      },
+    },
+  });
+});
+
 test("默认 favicon 指向 IAM 图标", async ({ page }) => {
   await mockConsole(page);
   await gotoConsole(page, "#branding");

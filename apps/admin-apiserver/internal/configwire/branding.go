@@ -2,6 +2,8 @@ package configwire
 
 import (
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -24,6 +26,7 @@ func brandingFields(tenantID string) []Field {
 		{Name: "login", Children: []Field{
 			{Name: "showRegister", Validate: boolean},
 			{Name: "showForgotPassword", Validate: boolean},
+			{Name: "copy", Validate: copyMap(maxCopyLocales)},
 		}},
 	}
 }
@@ -94,4 +97,53 @@ func localeList(path string, raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// 标语的长度上限与前端表单的 maxlength 保持一致，避免两端各有一套数字。
+const (
+	maxCopyLocales  = 10
+	maxHeadlineRune = 60
+	maxDescRune     = 120
+)
+
+// localeTagPattern 只接受 BCP 47 的形状（zh-CN / en / pt-BR），挡住任意字符串当键。
+var localeTagPattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
+
+// copyMap 校验按 locale 分组的标语：键是语言标签，值是只含 headline/desc 的对象。
+// 动态键无法用 Children 表达，因此整张表在这里一次校验完，路径精确到具体语言。
+func copyMap(maxLocales int) Validator {
+	return func(path string, raw json.RawMessage) error {
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &entries); err != nil || entries == nil {
+			return response.Invalid(path, "must be an object keyed by locale")
+		}
+		if len(entries) > maxLocales {
+			return response.Invalid(path, "must have at most "+strconv.Itoa(maxLocales)+" locales")
+		}
+		for tag, value := range entries {
+			entry := path + "." + tag
+			if !localeTagPattern.MatchString(tag) {
+				return response.Invalid(entry, "must be a locale tag such as zh-CN")
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(value, &fields); err != nil || fields == nil {
+				return response.Invalid(entry, "must be a JSON object")
+			}
+			for name, field := range fields {
+				switch name {
+				case "headline":
+					if err := text(maxHeadlineRune)(entry+"."+name, field); err != nil {
+						return err
+					}
+				case "desc":
+					if err := text(maxDescRune)(entry+"."+name, field); err != nil {
+						return err
+					}
+				default:
+					return response.Invalid(entry+"."+name, "unknown branding field")
+				}
+			}
+		}
+		return nil
+	}
 }

@@ -5,7 +5,7 @@
 export const sharedZhCN = {
   "theme.toggle": "切换主题", "theme.light": "浅色", "theme.dark": "深色",
   "locale.switch": "切换语言",
-  "brand.headline1": "欢迎回到", "brand.headline2": "你的工作空间",
+  "brand.headline": "欢迎回到\n你的工作空间",
   "brand.desc": "一次登录，进入全部已授权应用。", "brand.defaultTenant": "默认租户",
   "login.title": "登录", "login.subtitle": "使用手机号、邮箱或用户名继续。",
   "login.submit": "登录", "login.submitting": "正在登录…",
@@ -20,7 +20,7 @@ export type SharedMessageKey = keyof typeof sharedZhCN;
 export const sharedEnUS: Record<SharedMessageKey, string> = {
   "theme.toggle": "Toggle theme", "theme.light": "Light", "theme.dark": "Dark",
   "locale.switch": "Switch language",
-  "brand.headline1": "Welcome back", "brand.headline2": "to your workspace",
+  "brand.headline": "Welcome back\nto your workspace",
   "brand.desc": "One sign-in for all your authorized apps.", "brand.defaultTenant": "Default tenant",
   "login.title": "Sign in", "login.subtitle": "Continue with your phone, email, or username.",
   "login.submit": "Sign in", "login.submitting": "Signing in…",

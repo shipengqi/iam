@@ -87,6 +87,42 @@ func TestNormalizeKeepsExplicitFalseAndNormalizedJSON(t *testing.T) {
 	}
 }
 
+// TestNormalizeCopyDropsEmptyEntries 固定「未配置」的单一表示：空语言键、空字段
+// 与空表都从 wire 上消失，展示层只需处理一种缺失形态。
+func TestNormalizeCopyDropsEmptyEntries(t *testing.T) {
+	cfg, normalized, err := tenantbranding.Normalize("t1",
+		`{"login":{"copy":{" zh-CN ":{"headline":" 欢迎回到\n你的工作空间 ","desc":"  "},"en-US":{"headline":"","desc":""},"":{"headline":"orphan"}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Login == nil || len(cfg.Login.Copy) != 1 {
+		t.Fatalf("copy = %+v", cfg.Login)
+	}
+	got, ok := cfg.Login.Copy["zh-CN"]
+	if !ok {
+		t.Fatalf("locale key must be trimmed: %+v", cfg.Login.Copy)
+	}
+	if got.Headline != "欢迎回到\n你的工作空间" || got.Desc != "" {
+		t.Fatalf("copy value = %+v", got)
+	}
+	if !strings.Contains(normalized, `"headline":"欢迎回到\n你的工作空间"`) {
+		t.Fatalf("normalized = %s", normalized)
+	}
+}
+
+func TestNormalizeOmitsLoginWhenOnlyEmptyCopy(t *testing.T) {
+	cfg, normalized, err := tenantbranding.Normalize("t1", `{"login":{"copy":{"zh-CN":{"headline":"  "}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Login != nil {
+		t.Fatalf("empty copy must not survive normalization: %+v", cfg.Login)
+	}
+	if strings.Contains(normalized, `"login"`) {
+		t.Fatalf("normalized = %s", normalized)
+	}
+}
+
 func TestValidPrimaryColorUsesMailRule(t *testing.T) {
 	for _, tc := range []struct {
 		value string

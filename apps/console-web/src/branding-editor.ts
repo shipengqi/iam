@@ -3,12 +3,17 @@ import { t } from "./i18n/index.ts";
 // 组件和 hook 只看到 Branding 形状，不需要知道哪些字段可编辑、哪些是版本元数据，
 // 也不需要重复一遍后端的 URL / 色值约束。
 
-import { DEFAULT_BRAND } from "@iam/ui";
+import { DEFAULT_BRAND, type LoginCopy } from "@iam/ui";
 import type { Branding } from "./data.ts";
 
 export type BrandingFields = Omit<Branding, "tenantId" | "draftVersion" | "publishedAt">;
 
 const COLOR = /^#[0-9A-Fa-f]{6}$/;
+
+/** 与后端 configwire 的上限一致；表单 maxlength 直接用这两个常量。 */
+export const HEADLINE_MAX = 60;
+export const DESC_MAX = 120;
+export const COPY_LOCALES_MAX = 10;
 
 const EDITABLE_FIELDS = new Set<keyof BrandingFields>([
   "productName", "organizationName", "copyright", "primaryColor",
@@ -20,7 +25,13 @@ function safeURL(value: string | undefined): boolean {
   return value.startsWith("https://") || (value.startsWith("/") && !value.startsWith("//"));
 }
 
+/** 标语表按语言排序后再比较：键序不同不代表内容变化，不能让 dirty 误报。 */
+function stableCopy(copy: Record<string, LoginCopy>): Record<string, LoginCopy> {
+  return Object.fromEntries(Object.keys(copy).sort().map((tag) => [tag, copy[tag]]));
+}
+
 function fieldsOf(value: Branding): BrandingFields {
+  const login = value.login;
   return {
     productName: value.productName,
     organizationName: value.organizationName,
@@ -29,7 +40,7 @@ function fieldsOf(value: Branding): BrandingFields {
     ...(value.logoUrl ? { logoUrl: value.logoUrl } : {}),
     ...(value.faviconUrl ? { faviconUrl: value.faviconUrl } : {}),
     ...(value.locale?.length ? { locale: value.locale } : {}),
-    ...(value.login ? { login: value.login } : {}),
+    ...(login ? { login: { ...login, ...(login.copy ? { copy: stableCopy(login.copy) } : {}) } } : {}),
   };
 }
 
@@ -74,6 +85,13 @@ export function createBrandingEditor() {
       if (!safeURL(current.faviconUrl)) return t("branding.error.faviconUrl");
       if (current.locale && current.locale.length > 10) return t("branding.error.tooManyLocales");
       if (current.locale?.some((tag) => !tag.trim())) return t("branding.error.emptyLocale");
+      const copy = Object.entries(current.login?.copy ?? {});
+      if (copy.length > COPY_LOCALES_MAX) return t("branding.error.tooManyCopyLocales");
+      for (const [tag, entry] of copy) {
+        if (!tag.trim()) return t("branding.error.emptyCopyLocale");
+        if ((entry.headline ?? "").length > HEADLINE_MAX) return t("branding.error.headlineTooLong");
+        if ((entry.desc ?? "").length > DESC_MAX) return t("branding.error.descTooLong");
+      }
       return null;
     },
 
@@ -85,6 +103,23 @@ export function createBrandingEditor() {
     /** 表单里的逗号分隔输入统一投影为 wire 数组。 */
     parseLocales(value: string): string[] {
       return value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+    },
+
+    /**
+     * 表单要编辑哪几组标语：租户声明的语言 ∪ 已有标语的语言，都没有时给默认语言一组。
+     * 保留已配置但已从语言列表移除的键，避免编辑时静默丢数据。
+     */
+    copyLocales(current: Branding): string[] {
+      const declared = current.locale ?? [];
+      const configured = Object.keys(current.login?.copy ?? {});
+      const tags = [...new Set([...declared, ...configured].map((tag) => tag.trim()).filter(Boolean))];
+      return tags.length ? tags : ["zh-CN"];
+    },
+
+    /** 只改一个 locale 的一组标语，返回新的 Branding；空串保留在草稿里，由后端归一化时丢弃。 */
+    setCopy(current: Branding, locale: string, patch: LoginCopy): Branding {
+      const copy = { ...(current.login?.copy ?? {}), [locale]: { ...current.login?.copy?.[locale], ...patch } };
+      return { ...current, login: { ...current.login, copy } };
     },
   };
 }

@@ -76,4 +76,38 @@ test.describe("品牌定制在各页面生效", () => {
     await expect(page.getByRole("button", { name: "注册账号" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "忘记密码" })).toBeVisible();
   });
+
+  // 标语按语言取自品牌配置；没配的语言必须回到内置文案，而不是显示空白。
+  test("标语按语言渲染，未配置的语言回落默认文案", async ({ page }) => {
+    await mockBackend(page, {
+      branding: {
+        locale: ["zh-CN", "en-US"],
+        login: {
+          copy: {
+            "zh-CN": { headline: "星辰通行证\n一个账号通行", desc: "星辰科技统一身份入口。" },
+            "en-US": { headline: "Star Pass\none account, all apps" },
+          },
+        },
+      },
+    });
+    await page.goto("/");
+    const headline = page.locator(".iam-brand-title");
+    const desc = page.locator(".iam-brand-desc");
+    // 用 textContent 断言换行：toHaveText 会归一化空白，看不出标语是否真的分了两行。
+    // poll 等品牌配置到达，textContent 本身不会自动重试。
+    await expect.poll(() => headline.textContent()).toBe("星辰通行证\n一个账号通行");
+    await expect(desc).toHaveText("星辰科技统一身份入口。");
+
+    // 切到英文：标语取 en-US，副标语未配置则回落内置英文文案。
+    await page.getByRole("button", { name: "切换语言" }).click();
+    await expect.poll(() => headline.textContent()).toBe("Star Pass\none account, all apps");
+    await expect(desc).toHaveText("One sign-in for all your authorized apps.");
+  });
+
+  test("未配置标语时沿用默认文案", async ({ page }) => {
+    await gotoPage(page, "/", { productName: "无标语租户" });
+    await expect(page.locator(".iam-brand-top span")).toHaveText("无标语租户");
+    expect(await page.locator(".iam-brand-title").textContent()).toBe("欢迎回到\n你的工作空间");
+    await expect(page.locator(".iam-brand-desc")).toHaveText("一次登录，进入全部已授权应用。");
+  });
 });

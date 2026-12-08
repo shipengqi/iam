@@ -208,9 +208,44 @@ func TestDecodeBrandingDraftPreservesModuleRules(t *testing.T) {
 		`{"surprise":1}`, `{"primaryColor":"red"}`, `{"logoUrl":"javascript:alert(1)"}`,
 		`{"logoUrl":"//evil.example/x.png"}`, `{"tenantId":"t2"}`, `{"productName":42}`,
 		`{"login":{"showBanner":true}}`, `{"login":{"showRegister":"yes"}}`, `{"locale":[""]}`,
+		`{"login":{"copy":{"zh-CN":{"title":"x"}}}}`, `{"login":{"copy":{"zh CN":{"headline":"x"}}}}`,
+		`{"login":{"copy":{"zh-CN":"欢迎回到"}}}`, `{"login":{"copy":{"zh-CN":{"headline":42}}}}`,
+		`{"login":{"copy":{"zh-CN":{"headline":"` + strings.Repeat("长", maxHeadlineRune+1) + `"}}}}`,
+		`{"login":{"copy":{"zh-CN":{"desc":"` + strings.Repeat("长", maxDescRune+1) + `"}}}}`,
 	} {
 		if _, _, err := DecodeBrandingDraft("t1", []byte(body)); err == nil {
 			t.Errorf("body %s must be rejected", body)
 		}
+	}
+}
+
+// TestDecodeBrandingCopyIsLocaleKeyed 固定标语契约：语言标签做键、逐字段可选、
+// 路径精确到出错的字段，避免管理员看到笼统的「配置非法」。
+func TestDecodeBrandingCopyIsLocaleKeyed(t *testing.T) {
+	cfg, normalized, err := DecodeBrandingDraft("t1",
+		[]byte(`{"login":{"copy":{"zh-CN":{"headline":"欢迎回到\n你的工作空间","desc":"一次登录。"},"en-US":{"headline":"Welcome back"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Login == nil || len(cfg.Login.Copy) != 2 {
+		t.Fatalf("copy = %+v", cfg.Login)
+	}
+	if cfg.Login.Copy["zh-CN"].Headline != "欢迎回到\n你的工作空间" {
+		t.Fatalf("headline lost newline: %+v", cfg.Login.Copy["zh-CN"])
+	}
+	if cfg.Login.Copy["en-US"].Desc != "" {
+		t.Fatalf("missing desc must stay empty: %+v", cfg.Login.Copy["en-US"])
+	}
+	if !strings.Contains(normalized, `"copy"`) {
+		t.Fatalf("normalized = %s", normalized)
+	}
+
+	_, _, err = DecodeBrandingDraft("t1", []byte(`{"login":{"copy":{"zh-CN":{"title":"x"}}}}`))
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error must be a validation error: %v", err)
+	}
+	if details, ok := apiErr.Details.(map[string]string); !ok || details["field"] != "login.copy.zh-CN.title" {
+		t.Fatalf("error must point at the offending field: %v", apiErr.Details)
 	}
 }

@@ -78,8 +78,8 @@
 .iam-brand-favicon { width: 16px; height: 16px; border-radius: 4px; object-fit: contain; }
 .iam-brand-top { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 500; }
 .iam-brand-main { margin-top: auto; }
-.iam-brand-title { font-size: 28px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.15; margin: 0; max-width: 320px; }
-.iam-brand-desc { font-size: 15px; line-height: 1.6; color: var(--iam-muted); max-width: 260px; margin: 14px 0 0; }
+.iam-brand-title { font-size: 28px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.15; margin: 0; max-width: 320px; white-space: pre-line; }
+.iam-brand-desc { font-size: 15px; line-height: 1.6; color: var(--iam-muted); max-width: 260px; margin: 14px 0 0; white-space: pre-line; }
 .iam-brand-org { font-size: 12px; line-height: 1.5; color: var(--iam-muted); margin: 8px 0 0; }
 .iam-brand-foot { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--iam-hairline); display: flex; justify-content: space-between; gap: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--iam-muted); }
 .iam-view[data-iam-theme="dark"] .iam-brand-desc,

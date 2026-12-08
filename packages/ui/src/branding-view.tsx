@@ -4,7 +4,7 @@
 // 卡片内部只使用 card-view 语义原语；外壳类名来自 view-classes 声明，不散成裸字符串。
 
 import type { CSSProperties, FormEvent, ReactNode } from "react";
-import { brandingLocale, DEFAULT_BRAND, DEFAULT_MARK_URL, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
+import { brandingLocale, DEFAULT_BRAND, DEFAULT_MARK_URL, loginCopy, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
 import { Card } from "./card-view.tsx";
 import { sharedMessage } from "./messages.ts";
 import { VIEW_CLASS } from "./view-classes.ts";
@@ -114,6 +114,10 @@ export function BrandingView({
   const tr = (key: string) => sharedMessage(locale, key, t);
   const style = themeVars(brand) as CSSProperties;
   const tools = onToggleTheme || onToggleLocale;
+  // 租户标语逐字段回落：留空的字段仍用内置文案，允许只覆盖其中一段。
+  const copy = loginCopy(brand, locale);
+  const headline = copy?.headline?.trim() || tr("brand.headline");
+  const desc = copy?.desc?.trim() || tr("brand.desc");
 
   return (
     <div
@@ -137,8 +141,8 @@ export function BrandingView({
             ) : null}
           </div>
           <div className={VIEW_CLASS.brandMain}>
-            <h1 className={VIEW_CLASS.brandTitle}>{tr("brand.headline1")}<br />{tr("brand.headline2")}</h1>
-            <p className={VIEW_CLASS.brandDesc}>{tr("brand.desc")}</p>
+            <h1 className={VIEW_CLASS.brandTitle} data-branding-field="headline">{headline}</h1>
+            <p className={VIEW_CLASS.brandDesc} data-branding-field="desc">{desc}</p>
             <p className={VIEW_CLASS.brandOrg} data-branding-field="organizationName">{brand.organizationName}</p>
           </div>
           <div className={VIEW_CLASS.brandFoot}>

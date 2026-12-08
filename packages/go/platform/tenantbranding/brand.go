@@ -11,10 +11,18 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 )
 
-// LoginFlags 是登录页开关；指针布尔确保显式的 false 不会被 omitempty 吞掉。
+// LoginCopy 是登录页品牌标语：按 locale 分别配置。
+// 这里不补默认值——空字段由展示层回落内置文案，避免文案出现两份真相。
+type LoginCopy struct {
+	Headline string `json:"headline,omitempty"`
+	Desc     string `json:"desc,omitempty"`
+}
+
+// LoginFlags 是登录页展示配置；指针布尔确保显式的 false 不会被 omitempty 吞掉。
 type LoginFlags struct {
-	ShowRegister       *bool `json:"showRegister,omitempty"`
-	ShowForgotPassword *bool `json:"showForgotPassword,omitempty"`
+	ShowRegister       *bool                `json:"showRegister,omitempty"`
+	ShowForgotPassword *bool                `json:"showForgotPassword,omitempty"`
+	Copy               map[string]LoginCopy `json:"copy,omitempty"`
 }
 
 // Config 是品牌 wire 形状的唯一声明，管理端草稿、已发布列与公开端点共用。
@@ -75,9 +83,34 @@ func Normalize(tenantID string, raw string) (Config, string, error) {
 	fallback.LogoURL = stored.LogoURL
 	fallback.FaviconURL = stored.FaviconURL
 	fallback.Locale = stored.Locale
-	fallback.Login = stored.Login
+	fallback.Login = normalizeLogin(stored.Login)
 	normalized, err := marshal(fallback)
 	return fallback, normalized, err
+}
+
+// normalizeLogin 让「未配置」在 wire 上只有一种表示：空语言键、空标语与空表
+// 一律省略，展示层据此逐字段回落内置文案。
+func normalizeLogin(login *LoginFlags) *LoginFlags {
+	if login == nil {
+		return nil
+	}
+	normalized := &LoginFlags{ShowRegister: login.ShowRegister, ShowForgotPassword: login.ShowForgotPassword}
+	for tag, copy := range login.Copy {
+		tag = strings.TrimSpace(tag)
+		copy.Headline = strings.TrimSpace(copy.Headline)
+		copy.Desc = strings.TrimSpace(copy.Desc)
+		if tag == "" || (copy.Headline == "" && copy.Desc == "") {
+			continue
+		}
+		if normalized.Copy == nil {
+			normalized.Copy = make(map[string]LoginCopy, len(login.Copy))
+		}
+		normalized.Copy[tag] = copy
+	}
+	if normalized.Copy == nil && normalized.ShowRegister == nil && normalized.ShowForgotPassword == nil {
+		return nil
+	}
+	return normalized
 }
 
 func marshal(cfg Config) (string, error) {

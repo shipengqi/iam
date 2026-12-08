@@ -170,6 +170,33 @@ func TestPublicBrandingPublishesValidatedLoginFlags(t *testing.T) {
 	}
 }
 
+// TestPublicBrandingPublishesCopy 确认标语随已发布品牌一起下发：托管页只读这一个
+// 端点，标语若被过滤掉，租户在管理台配的文案就永远不会生效。
+func TestPublicBrandingPublishesCopy(t *testing.T) {
+	brand := tenantbranding.Default("t1")
+	brand.Login = &tenantbranding.LoginFlags{Copy: map[string]tenantbranding.LoginCopy{
+		"zh-CN": {Headline: "欢迎回到\n你的工作空间", Desc: "一次登录。"},
+	}}
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
+		tenantbranding.StaticReader{Config: brand}, defaultResolver())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/api/v1/public/tenants/t1/branding", nil))
+	var env response.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := env.Data.(map[string]any)
+	login, ok := data["login"].(map[string]any)
+	if !ok {
+		t.Fatalf("login = %v", data["login"])
+	}
+	copied, ok := login["copy"].(map[string]any)["zh-CN"].(map[string]any)
+	if !ok || copied["headline"] != "欢迎回到\n你的工作空间" || copied["desc"] != "一次登录。" {
+		t.Fatalf("copy = %v", login["copy"])
+	}
+}
+
 // TestPublicAdmissionIsRequired 说明准入是构造必需依赖：nil 在装配期 panic，
 // 不会退化成「返回默认策略」的只读路径。
 func TestPublicAdmissionIsRequired(t *testing.T) {
