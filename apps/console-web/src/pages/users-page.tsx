@@ -4,18 +4,38 @@ import { useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
+import { OrgMultiPicker } from "../org-multi-picker.tsx";
+import {
+  draftFromUser, hasEmailChanges, hasOrgChanges, hasPhoneChanges, hasProfileChanges,
+  profilePatch, validateEmail, validatePhone, validateProfileDraft,
+  type UserProfileDraft,
+} from "../user-profile.ts";
 import { useWritePending } from "../write-pending.ts";
 import { statusLabel } from "../status.ts";
 import { formatInstant } from "../audit-time.ts";
 
+type EditSection = "profile" | "phone" | "email" | "orgs";
+
+const emptyEditErrors = (): Record<EditSection, string | null> => ({
+  profile: null, phone: null, email: null, orgs: null,
+});
+
 export function UsersPage() {
-  const { data, origins, scope, setScope, connected, addUser, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified } = useConsole();
+  const { data, origins, scope, setScope, connected, addUser, saveUserProfile, updateUserPhone, updateUserEmail, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified, assignUserOrgs } = useConsole();
   const { loading, errors, retry } = useCollections(["users", "orgs"]);
   const creatingPending = useWritePending("USER_CREATE");
+  const profilePending = useWritePending("USER_UPDATE");
+  const phonePending = useWritePending("USER_PHONE_UPDATE");
+  const emailPending = useWritePending("USER_EMAIL_UPDATE");
+  const orgsPending = useWritePending("USER_ORGS_UPDATE");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState<UserProfileDraft | null>(null);
+  const [baseline, setBaseline] = useState<UserProfileDraft | null>(null);
+  const [editErrors, setEditErrors] = useState(emptyEditErrors);
   const [confirm, setConfirm] = useState<"delete" | "forceLogout" | "disable" | "resetPassword" | "verify" | null>(null);
   const [form, setForm] = useState({ name: "", username: "", password: "", email: "", orgId: "" });
   const directory = useOrgDirectory();
@@ -29,6 +49,72 @@ export function UsersPage() {
   }), [data.users, scope, search, status]);
   const selected = data.users.find((user) => user.id === selectedId) || filtered[0] || null;
   const orgName = (id: string) => directory.name(id);
+  const editedUser = data.users.find((user) => user.id === editing) ?? null;
+
+  function openEditor(user: (typeof data.users)[number]) {
+    const initial = draftFromUser(user);
+    setEditing(user.id);
+    setDraft(initial);
+    setBaseline(initial);
+    setEditErrors(emptyEditErrors());
+  }
+
+  function closeEditor() {
+    setEditing(null);
+    setDraft(null);
+    setBaseline(null);
+    setEditErrors(emptyEditErrors());
+  }
+
+  function markSaved(saved: Partial<UserProfileDraft>) {
+    if (!draft || !baseline) return;
+    setBaseline({ ...baseline, ...saved });
+    setDraft({ ...draft, ...saved });
+    setEditErrors(emptyEditErrors());
+  }
+
+  function sectionError(section: EditSection, message: string) {
+    setEditErrors({ ...editErrors, [section]: message });
+  }
+
+  async function saveProfile() {
+    if (!editing || !draft || !baseline) return;
+    const invalid = validateProfileDraft(draft);
+    if (invalid) return sectionError("profile", invalid);
+    const patch = profilePatch(baseline, draft);
+    if (!Object.keys(patch).length) return sectionError("profile", t("users.noChanges"));
+    const result = await saveUserProfile(editing, patch);
+    if (!result.ok) return sectionError("profile", result.message);
+    markSaved({ name: draft.name.trim(), avatarUrl: draft.avatarUrl.trim() });
+  }
+
+  async function savePhone() {
+    if (!editing || !draft || !baseline) return;
+    const invalid = validatePhone(draft.phone);
+    if (invalid) return sectionError("phone", invalid);
+    if (!hasPhoneChanges(baseline, draft)) return sectionError("phone", t("users.noChanges"));
+    const result = await updateUserPhone(editing, draft.phone.trim());
+    if (!result.ok) return sectionError("phone", result.message);
+    markSaved({ phone: draft.phone.trim() });
+  }
+
+  async function saveEmail() {
+    if (!editing || !draft || !baseline) return;
+    const invalid = validateEmail(draft.email);
+    if (invalid) return sectionError("email", invalid);
+    if (!hasEmailChanges(baseline, draft)) return sectionError("email", t("users.noChanges"));
+    const result = await updateUserEmail(editing, draft.email.trim());
+    if (!result.ok) return sectionError("email", result.message);
+    markSaved({ email: draft.email.trim() });
+  }
+
+  async function saveOrgs() {
+    if (!editing || !draft || !baseline) return;
+    if (!hasOrgChanges(baseline, draft)) return sectionError("orgs", t("users.noChanges"));
+    const result = await assignUserOrgs(editing, draft.orgIds);
+    if (!result.ok) return sectionError("orgs", result.message);
+    markSaved({ orgIds: [...draft.orgIds] });
+  }
 
   return (
     <>
@@ -83,7 +169,12 @@ export function UsersPage() {
       </div>
 
       {selected ? (
-        <Panel className="user-detail" title={`${selected.name} · 用户详情`} subtitle={t("users.detailHint")}>
+        <Panel
+          className="user-detail"
+          title={`${selected.name} · 用户详情`}
+          subtitle={t("users.detailHint")}
+          actions={<button className="btn" onClick={() => openEditor(selected)}>{t("users.edit")}</button>}
+        >
           <div className="panel-body two-col">
             <div className="field-stack">
               <div className="field-row"><span>{t("users.phone")}</span><span className="mono">{selected.phone || "—"}</span></div>
@@ -108,6 +199,49 @@ export function UsersPage() {
             <button className="btn danger" onClick={() => setConfirm("delete")}>{t("users.delete")}</button>
           </PendingRegion>
         </Panel>
+      ) : null}
+      {editing && draft && baseline ? (
+        <Modal
+          title={`${t("users.edit")} · ${editedUser?.name ?? editing}`}
+          onClose={closeEditor}
+          footer={<button className="btn primary" onClick={closeEditor}>{t("common.close")}</button>}
+        >
+          <p className="hint">{t("users.editHint")}</p>
+          <div className="form-grid">
+            <span className="full th">{t("users.basicInfo")}</span>
+            <label><span>{t("users.name")}</span><input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+            <label className="full"><span>{t("users.avatarUrl")}</span><input value={draft.avatarUrl} onChange={(event) => setDraft({ ...draft, avatarUrl: event.target.value })} /></label>
+            <span className="hint full">{t("users.avatarHint")}</span>
+            {editErrors.profile ? <p className="policy-error full" role="alert">{editErrors.profile}</p> : null}
+            <span className="full">
+              <PendingButton className="btn" pending={profilePending} disabled={!hasProfileChanges(baseline, draft)} onClick={() => void saveProfile()}>{t("users.saveProfile")}</PendingButton>
+            </span>
+
+            <span className="full th">{t("users.phone")}</span>
+            <label className="full"><span>{t("users.phone")}</span><input value={draft.phone} onChange={(event) => setDraft({ ...draft, phone: event.target.value })} /></label>
+            <span className="hint full">{t("users.phoneChangeWarning")}</span>
+            {editErrors.phone ? <p className="policy-error full" role="alert">{editErrors.phone}</p> : null}
+            <span className="full">
+              <PendingButton className="btn" pending={phonePending} disabled={!hasPhoneChanges(baseline, draft)} onClick={() => void savePhone()}>{t("users.savePhone")}</PendingButton>
+            </span>
+
+            <span className="full th">{t("users.email")}</span>
+            <label className="full"><span>{t("users.email")}</span><input type="email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} /></label>
+            <span className="hint full">{t("users.emailChangeWarning")}</span>
+            {editErrors.email ? <p className="policy-error full" role="alert">{editErrors.email}</p> : null}
+            <span className="full">
+              <PendingButton className="btn" pending={emailPending} disabled={!hasEmailChanges(baseline, draft)} onClick={() => void saveEmail()}>{t("users.saveEmail")}</PendingButton>
+            </span>
+
+            <span className="full th">{t("nav.orgs")}</span>
+            <span className="hint full">{t("users.orgChangeWarning")}</span>
+            <OrgMultiPicker value={draft.orgIds} onChange={(orgIds) => setDraft({ ...draft, orgIds })} />
+            {editErrors.orgs ? <p className="policy-error full" role="alert">{editErrors.orgs}</p> : null}
+            <span className="full">
+              <PendingButton className="btn" pending={orgsPending} disabled={!hasOrgChanges(baseline, draft)} onClick={() => void saveOrgs()}>{t("users.saveOrgs")}</PendingButton>
+            </span>
+          </div>
+        </Modal>
       ) : null}
       {selected && confirm ? (
         <ConfirmDialog

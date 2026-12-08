@@ -9,7 +9,7 @@ import type {
   AccountStatus, ClientStatus, WebhookStatus,
 } from "./status.ts";
 import type {
-  ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Permission, Provider, RoleBinding, Webhook,
+  ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Permission, Provider, RoleBinding, UserProfilePatch, Webhook,
 } from "./data.ts";
 import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
@@ -35,6 +35,9 @@ export interface WriteParams {
   ORG_MFA_SAVE: { id: string; policy: OrgMFAPolicy };
   ORG_DELETE: { id: string };
   USER_CREATE: { name: string; username: string; password: string; email: string; orgIds: string[] };
+  USER_UPDATE: { id: string; patch: UserProfilePatch };
+  USER_PHONE_UPDATE: { id: string; phone: string };
+  USER_EMAIL_UPDATE: { id: string; email: string };
   USER_STATUS: { id: string; status: AccountStatus };
   USER_DELETE: { id: string };
   USER_PASSWORD_RESET: { id: string; newPassword: string };

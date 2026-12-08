@@ -21,6 +21,9 @@ export interface AdminWriteActions {
   saveOrgMfaPolicy: (id: string, policy: OrgMFAPolicy) => Promise<WriteResult>;
   removeOrg: (id: string) => Promise<WriteResult>;
   addUser: (input: { name: string; username: string; password: string; email: string; orgIds: string[] }) => Promise<WriteResult>;
+  saveUserProfile: (id: string, patch: WriteParams["USER_UPDATE"]["patch"]) => Promise<WriteResult>;
+  updateUserPhone: (id: string, phone: string) => Promise<WriteResult>;
+  updateUserEmail: (id: string, email: string) => Promise<WriteResult>;
   toggleUserStatus: (id: string) => Promise<WriteResult>;
   removeUser: (id: string) => Promise<WriteResult>;
   resetPassword: (id: string) => Promise<WriteResult>;
@@ -153,6 +156,9 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     saveOrgMfaPolicy: (id, policy) => runAsync("ORG_MFA_SAVE", { id, policy }),
     removeOrg: (id) => run("ORG_DELETE", { id }),
     addUser: (input) => run("USER_CREATE", input),
+    saveUserProfile: (id, patch) => run("USER_UPDATE", { id, patch }),
+    updateUserPhone: (id, phone) => run("USER_PHONE_UPDATE", { id, phone }),
+    updateUserEmail: (id, email) => run("USER_EMAIL_UPDATE", { id, email }),
     toggleUserStatus: (id) => {
       const current = data.users.find((user) => user.id === id);
       const status = nextStatus(current?.status ?? "disabled");

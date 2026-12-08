@@ -17,7 +17,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
   return {
     createOrg: record("createOrg"), createWebhook: record("createWebhook"), loadWebhooks: record("loadWebhooks"), updateWebhook: record("updateWebhook"), deleteWebhook: record("deleteWebhook"), testWebhook: record("testWebhook"), saveOrgMFAPolicy: record("saveOrgMFAPolicy"), deleteOrg: record("deleteOrg"),
     unlockUser: record("unlockUser"), resendUserEmailVerification: record("resendUserEmailVerification"), markUserEmailVerified: record("markUserEmailVerified"),
-    createUser: record("createUser"), setUserStatus: record("setUserStatus"),
+    createUser: record("createUser"), updateUser: record("updateUser"), bindUserPhone: record("bindUserPhone"), bindUserEmail: record("bindUserEmail"), setUserStatus: record("setUserStatus"),
     deleteUser: record("deleteUser"), setUserOrgs: record("setUserOrgs"),
     resetUserPassword: record("resetUserPassword"), createRole: record("createRole"), updateRole: record("updateRole"),
     setRolePermissions: record("setRolePermissions"),

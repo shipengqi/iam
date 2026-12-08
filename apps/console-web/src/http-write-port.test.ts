@@ -26,6 +26,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     deleteOrg: record("deleteOrg"),
     unlockUser: record("unlockUser"), resendUserEmailVerification: record("resendUserEmailVerification"), markUserEmailVerified: record("markUserEmailVerified"),
     createUser: record("createUser"),
+    updateUser: record("updateUser"), bindUserPhone: record("bindUserPhone"), bindUserEmail: record("bindUserEmail"),
     setUserStatus: record("setUserStatus"),
     deleteUser: record("deleteUser"),
     setUserOrgs: record("setUserOrgs"),
@@ -219,4 +220,20 @@ test("生成契约在类型层把 localOnly 意图排除在 HTTP 端口之外", 
   // @ts-expect-error localOnly 意图不属于 LiveWriteSpec，HTTP 端口不再需要 default:throw
   const forbidden: LiveWriteSpec = { intent, label: "测试连接", params: {}, refresh: "none", localOnly: true };
   assert.equal(forbidden.intent, intent);
+});
+
+test("用户资料写意图映射到 PATCH /users/:id、/phone、/email", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+  await port.perform(ws("USER_UPDATE", { id: "u1", patch: { displayName: "新姓名", avatarUrl: "" } }));
+  await port.perform(ws("USER_PHONE_UPDATE", { id: "u1", phone: "13800000000" }));
+  await port.perform(ws("USER_EMAIL_UPDATE", { id: "u1", email: "new@example.com" }));
+  assert.deepEqual(calls, [
+    { method: "updateUser", args: ["u1", { displayName: "新姓名", avatarUrl: "" }] },
+    { method: "bindUserPhone", args: ["u1", "13800000000"] },
+    { method: "bindUserEmail", args: ["u1", "new@example.com"] },
+  ]);
+  assert.equal(ROUTES.updateUser.path, "/api/v1/users/{id}");
+  assert.equal(ROUTES.bindUserPhone.path, "/api/v1/users/{id}/phone");
+  assert.equal(ROUTES.bindUserEmail.path, "/api/v1/users/{id}/email");
 });

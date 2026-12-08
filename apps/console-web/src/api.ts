@@ -4,7 +4,7 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, Activity, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
+import type { ABACPolicy, ABACPolicyInput, Activity, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, UserProfilePatch, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
 import { RECENT_ACTIVITY_LIMIT, recentActivities } from "./recent-activity.ts";
 import { pendingItemsFromWire } from "./pending-items.ts";
@@ -154,6 +154,7 @@ function userView(raw: Json): User {
     orgIds: raw.memberships ? list(raw.memberships).map((item) => text(item.org_id)).filter(Boolean) : list(raw.orgs).map((item) => text(item.id)).filter(Boolean),
     phone: text(raw.phone),
     email: text(raw.email),
+    avatarUrl: raw.avatar_url === undefined ? undefined : text(raw.avatar_url),
     emailVerifiedAt: raw.email_verified_at === undefined ? undefined : raw.email_verified_at ? text(raw.email_verified_at) : null,
     lockedUntil: raw.locked_until === undefined ? undefined : raw.locked_until ? text(raw.locked_until) : null,
     lastLogin: raw.last_login_at ? text(raw.last_login_at).slice(0, 16).replace("T", " ") : null,
@@ -524,6 +525,30 @@ export const api = {
         ...(input.email ? { email: input.email } : {}),
         ...(input.orgIds?.length ? { org_ids: input.orgIds } : {}),
       }),
+    });
+  },
+
+  updateUser(id: string, patch: UserProfilePatch) {
+    return request<Json>(path("updateUser", { id }), {
+      method: "PATCH",
+      body: JSON.stringify({
+        ...(patch.displayName !== undefined ? { display_name: patch.displayName } : {}),
+        ...(patch.avatarUrl !== undefined ? { avatar_url: patch.avatarUrl } : {}),
+      }),
+    });
+  },
+
+  bindUserPhone(id: string, phone: string) {
+    return request<Json>(path("bindUserPhone", { id }), {
+      method: "PATCH",
+      body: JSON.stringify({ phone }),
+    });
+  },
+
+  bindUserEmail(id: string, email: string) {
+    return request<Json>(path("bindUserEmail", { id }), {
+      method: "PATCH",
+      body: JSON.stringify({ email }),
     });
   },
 

@@ -31,6 +31,8 @@ export interface User {
   orgIds: string[];
   phone: string;
   email: string;
+  /** MemberView 在 avatar_url 缺省时为空；undefined 表示服务端未提供该字段。 */
+  avatarUrl?: string;
   /** undefined means the server did not provide verification/lockout state. */
   emailVerifiedAt?: string | null;
   lockedUntil?: string | null;
@@ -41,6 +43,12 @@ export interface User {
   /** 服务端结算的活动会话数；本地未知时为 null，页面显示 —。 */
   sessions: number | null;
   roles: string[];
+}
+
+/** 管理端编辑用户资料的差量补丁；未出现的字段不提交，避免空值覆盖。 */
+export interface UserProfilePatch {
+  displayName?: string;
+  avatarUrl?: string;
 }
 
 /** 绑定的组织身份：id 是权威键，name 只用于展示。 */

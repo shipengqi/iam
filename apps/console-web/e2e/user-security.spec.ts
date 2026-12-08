@@ -65,3 +65,71 @@ test("强制下线经二次确认，删除用户必须原样输入用户名", as
  await confirm.click();
  expect(mock.requests.some((r) => r.method === "DELETE" && r.path === "/api/v1/users/u-alice")).toBe(true);
 });
+
+test("用户资料可编辑姓名与手机号，成功后列表和详情刷新", async ({ page }) => {
+ const mock = await mockConsole(page);
+ await gotoConsole(page, "#users");
+ await page.locator(".user-detail").getByRole("button", { name: "编辑用户", exact: true }).click();
+ const dialog = page.getByRole("dialog", { name: "编辑用户 · Alice" });
+
+ await dialog.getByLabel("姓名").fill("Alice Chen");
+ await dialog.getByRole("button", { name: "保存基本资料", exact: true }).click();
+ await expect.poll(() => mock.requests.some((r) => r.method === "PATCH" && r.path === "/api/v1/users/u-alice" && (r.body as Record<string, unknown>)?.display_name === "Alice Chen")).toBe(true);
+
+ await dialog.getByLabel("手机号").fill("13900000000");
+ await dialog.getByRole("button", { name: "保存手机号", exact: true }).click();
+ await expect.poll(() => mock.requests.some((r) => r.method === "PATCH" && r.path === "/api/v1/users/u-alice/phone" && (r.body as Record<string, unknown>)?.phone === "13900000000")).toBe(true);
+
+ await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+ await expect(page.locator(".row", { hasText: "Alice Chen" })).toContainText("u-alice");
+ await expect(page.locator(".user-detail")).toContainText("13900000000");
+});
+
+test("改绑邮箱清空验证状态并允许重发验证邮件", async ({ page }) => {
+ const mock = await mockConsole(page);
+ await gotoConsole(page, "#users");
+ await page.locator(".user-detail").getByRole("button", { name: "编辑用户", exact: true }).click();
+ const dialog = page.getByRole("dialog", { name: "编辑用户 · Alice" });
+ await expect(dialog).toContainText("清空邮箱验证状态");
+
+ await dialog.getByLabel("邮箱").fill("alice.new@example.com");
+ await dialog.getByRole("button", { name: "保存邮箱", exact: true }).click();
+ await expect.poll(() => mock.requests.some((r) => r.method === "PATCH" && r.path === "/api/v1/users/u-alice/email" && (r.body as Record<string, unknown>)?.email === "alice.new@example.com")).toBe(true);
+
+ await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+ await expect(page.locator(".user-detail")).toContainText("alice.new@example.com");
+ await expect(page.locator(".user-detail")).toContainText("未验证");
+ await expect(page.getByRole("button", { name: "重发验证邮件", exact: true })).toBeEnabled();
+});
+
+test("组织归属按选择顺序全量替换", async ({ page }) => {
+ const mock = await mockConsole(page);
+ await gotoConsole(page, "#users");
+ await page.locator(".user-detail").getByRole("button", { name: "编辑用户", exact: true }).click();
+ const dialog = page.getByRole("dialog", { name: "编辑用户 · Alice" });
+ await expect(dialog).toContainText("第一项为主组织");
+
+ await dialog.getByLabel("算法组").check();
+ await dialog.getByRole("button", { name: "保存组织归属", exact: true }).click();
+ await expect.poll(() => mock.requests.some((r) => r.method === "PUT" && r.path === "/api/v1/users/u-alice/orgs" && JSON.stringify((r.body as Record<string, unknown>)?.org_ids) === JSON.stringify(["o-root", "o-child"]))).toBe(true);
+
+ await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+ await expect(page.locator(".user-detail")).toContainText("研发中心 / 算法组");
+});
+
+test("用户资料编辑的客户端校验与服务端失败都不提交成功状态", async ({ page }) => {
+ const mock = await mockConsole(page, { fail: ["/api/v1/users/u-alice"] });
+ await gotoConsole(page, "#users");
+ await page.locator(".user-detail").getByRole("button", { name: "编辑用户", exact: true }).click();
+ const dialog = page.getByRole("dialog", { name: "编辑用户 · Alice" });
+
+ await dialog.getByLabel("姓名").fill("   ");
+ await dialog.getByRole("button", { name: "保存基本资料", exact: true }).click();
+ await expect(dialog.getByRole("alert")).toContainText("姓名不能为空");
+ expect(mock.requests.some((r) => r.method === "PATCH" && r.path === "/api/v1/users/u-alice")).toBe(false);
+
+ await dialog.getByLabel("姓名").fill("Alice Chen");
+ await dialog.getByRole("button", { name: "保存基本资料", exact: true }).click();
+ await expect(dialog.getByRole("alert")).toContainText("注入失败");
+ await expect(dialog.getByLabel("姓名")).toHaveValue("Alice Chen");
+});

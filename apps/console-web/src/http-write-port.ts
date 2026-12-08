@@ -12,7 +12,7 @@ import type { HttpWritePort, LiveIntent, WriteIntent, WriteParams, WriteSpec } f
  * 参数形状漂移会在此处直接编译失败，不再有第二份声明。
  */
 type AdminApiMethods = Pick<typeof api,
-  | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
+  | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "updateUser" | "bindUserPhone" | "bindUserEmail" | "setUserStatus" | "deleteUser"
   | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"
   | "createRole" | "updateRole" | "setRolePermissions"
   | "createBinding" | "deleteBinding" | "createRoleExclusion" | "deleteRoleExclusion"
@@ -55,6 +55,18 @@ const ROUTE_EXECUTORS = {
       email: input.email,
       orgIds: input.orgIds,
     });
+  },
+  updateUser: (api, params) => {
+    const input = p(params, "USER_UPDATE");
+    return api.updateUser(input.id, input.patch);
+  },
+  bindUserPhone: (api, params) => {
+    const input = p(params, "USER_PHONE_UPDATE");
+    return api.bindUserPhone(input.id, input.phone);
+  },
+  bindUserEmail: (api, params) => {
+    const input = p(params, "USER_EMAIL_UPDATE");
+    return api.bindUserEmail(input.id, input.email);
   },
   setUserStatus: (api, params) => {
     const input = p(params, "USER_STATUS");

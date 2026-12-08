@@ -214,6 +214,32 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     if (user) user.status = str(payload.status) || "suspended";
     return {};
   }
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)\/phone$/)) && method === "PATCH") {
+    const user = state.users.find((item) => item.id === match![1]);
+    if (user) user.phone = str(payload.phone);
+    return user ?? {};
+  }
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)\/email$/)) && method === "PATCH") {
+    const user = state.users.find((item) => item.id === match![1]);
+    if (user) {
+      user.email = str(payload.email);
+      user.email_verified_at = null;
+    }
+    return user ?? {};
+  }
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)\/orgs$/)) && method === "PUT") {
+    const user = state.users.find((item) => item.id === match![1]);
+    if (user) user.orgs = arr(payload.org_ids).map((orgId) => ({ id: String(orgId), status: "active" }));
+    return user?.orgs ?? [];
+  }
+  if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)$/)) && method === "PATCH") {
+    const user = state.users.find((item) => item.id === match![1]);
+    if (user) {
+      if (payload.display_name !== undefined) user.display_name = str(payload.display_name);
+      if (payload.avatar_url !== undefined) user.avatar_url = str(payload.avatar_url);
+    }
+    return user ?? {};
+  }
   if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)\/(reset-password|logout-all)$/)) && method === "POST") return {};
   if ((match = pathname.match(/^\/api\/v1\/users\/([^/]+)$/)) && method === "DELETE") {
     state.users = state.users.filter((user) => user.id !== match![1]);
