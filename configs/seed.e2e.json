@@ -135,6 +135,27 @@
       ]
     },
     {
+      "tenant": "e2efull",
+      "id": "app-e2e-full-demo-rp",
+      "client_id": "demo-rp",
+      "name": "E2E 第三方接入示例",
+      "is_builtin": false,
+      "redirect_uris": [
+        "http://127.0.0.1:4184/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "resource_audiences": [
+        "iam-userinfo"
+      ],
+      "scopes": [
+        "openid",
+        "profile"
+      ]
+    },
+    {
       "tenant": "e2epolicy",
       "id": "app-e2e-policy-console",
       "client_id": "console",

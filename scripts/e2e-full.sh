@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 全栈手动 e2e：真实 PG/Redis + auth-service + admin-apiserver + 两个前端，
-# 用真实 OIDC 登录走「管理台配置 -> 托管页生效」。不进 CI，手动运行。
+# 全栈手动 e2e：真实 PG/Redis + auth-service + admin-apiserver + 三个前端
+# （管理台 / 托管页 / 第三方接入示例），用真实 OIDC 登录走
+# 「管理台配置 -> 托管页生效」与「外部应用接入托管登录页」两条链路。不进 CI，手动运行。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # 独立数据库：不污染开发库，且每次运行都从干净种子开始。
@@ -29,7 +30,7 @@ EXPORT_ENV=(
   MQ_DRIVER=memory
   AUTH_REGION=cn-east
   PAGES_BASE_URL=http://127.0.0.1:4183
-  CORS_ALLOWED_ORIGINS=http://127.0.0.1:4182,http://127.0.0.1:4183
+  CORS_ALLOWED_ORIGINS=http://127.0.0.1:4182,http://127.0.0.1:4183,http://127.0.0.1:4184
   MFA_ENCRYPTION_KEY="$MFA_KEY"
   WEBAUTHN_RP_ID=localhost
   WEBAUTHN_RP_ORIGINS=http://127.0.0.1:4182,http://127.0.0.1:4183

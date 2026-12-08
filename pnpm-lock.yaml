@@ -52,6 +52,19 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8(@types/node@26.6.11)
 
+  apps/demo-rp:
+    dependencies:
+      '@iam/sdk-js':
+        specifier: workspace:*
+        version: link:../../packages/sdk-js
+    devDependencies:
+      typescript:
+        specifier: ^7.0.0
+        version: 7.0.2
+      vite:
+        specifier: ^7.0.0
+        version: 7.3.8(@types/node@26.6.11)
+
   apps/pages-web:
     dependencies:
       '@iam/sdk-js':

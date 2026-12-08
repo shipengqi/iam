@@ -1,0 +1,18 @@
+{
+  "name": "@iam/demo-rp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 4184",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@iam/sdk-js": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.0",
+    "vite": "^7.0.0"
+  }
+}

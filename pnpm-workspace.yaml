@@ -1,5 +1,6 @@
 packages:
   - "apps/console-web"
+  - "apps/demo-rp"
   - "apps/pages-web"
   - "packages/sdk-js"
   - "packages/sdk-react"
