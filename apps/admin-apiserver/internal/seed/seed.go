@@ -654,7 +654,10 @@ func Apply(ctx context.Context, store *db.Store, f *File) (Result, error) {
 				}
 				row.PostLogoutRedirectURIs = string(value)
 			}
-			if err := tx.WithContext(sysCtx).Create(&row).Error; err != nil {
+			// 与 GormAppRepository 一致：普通 app 的 ServiceAccountID 零值是
+			// 空串，而唯一索引 uq_apps_service_account 把空串当成有效值，
+			// 同租户第二个普通 app 会冲突。省略该列让 DB 写入 NULL。
+			if err := tx.WithContext(sysCtx).Omit("service_account_id").Create(&row).Error; err != nil {
 				return fmt.Errorf("create app %s: %w", app.ClientID, err)
 			}
 			out.Apps++

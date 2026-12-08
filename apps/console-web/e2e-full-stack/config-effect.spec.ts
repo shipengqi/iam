@@ -17,6 +17,7 @@ test("品牌发布后，真实托管登录页使用新品牌", async ({ context 
   await admin.getByRole("button", { name: "保存草稿" }).click();
   await expect(admin.locator(".notice", { hasText: "保存品牌草稿成功" })).toBeVisible();
   await admin.getByRole("button", { name: "发布", exact: true }).click();
+  await admin.getByRole("dialog", { name: "发布" }).getByRole("button", { name: "确认" }).click();
   await expect(admin.locator(".notice", { hasText: "发布品牌成功" })).toBeVisible();
 
   const guest = await context.newPage();

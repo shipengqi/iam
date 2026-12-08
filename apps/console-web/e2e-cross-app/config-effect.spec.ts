@@ -92,6 +92,7 @@ test("品牌草稿不生效，发布后托管登录页才换品牌", async ({ co
   await expect(guest.locator(".iam-brand-top span")).toHaveText("Acme Corp");
 
   await admin.getByRole("button", { name: "发布", exact: true }).click();
+  await admin.getByRole("dialog", { name: "发布" }).getByRole("button", { name: "确认" }).click();
   await expect(admin.locator(".notice", { hasText: "发布品牌成功" })).toBeVisible();
 
   await guest.reload();
@@ -114,6 +115,7 @@ test("品牌登录开关发布后控制托管页注册入口", async ({ context 
   await admin.getByLabel("显示注册入口").uncheck();
   await admin.getByRole("button", { name: "保存草稿" }).click();
   await admin.getByRole("button", { name: "发布", exact: true }).click();
+  await admin.getByRole("dialog", { name: "发布" }).getByRole("button", { name: "确认" }).click();
   await expect(admin.locator(".notice", { hasText: "发布品牌成功" })).toBeVisible();
 
   await guest.reload();
