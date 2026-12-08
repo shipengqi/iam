@@ -655,6 +655,14 @@ iam/
 - **【已实施】** 写侧绑定前检查直接持有角色冲突；运行时快照独立检查直接绑定与角色继承祖先，任一互斥对命中即拒绝该作用域的全部权限。历史脏数据或并发绕过写侧时由运行时兜底。
 - **验证**：PG/MySQL `iam_verify` 均已应用 000034，双库真库用例验证 deny 覆盖 allow 与 SoD 命中；Go 全模块测试、build/vet 与部署契约检查通过。详见 [设计评审 §6.9](reviews/2026-12-05/design-review.md)。
 
+### 15.18 高级声明的可用性修正（2026-12-08）
+
+- **问题**：§15.6 交付的「高级声明」在页面上只是两个裸 textarea，看不出用途。`features` 在仓库内没有任何消费方（`packages/sdk-js` 的 `PublicTenantConfig` 未声明该字段，登录页与 console 都不读），唯一出口是公开配置端点把它原样吐出；`custom_claims` 的真实效果发生在 token 的嵌套 `custom` 字段里，页面上完全不可见。
+- **已实施（仅 console-web）**：面板改为默认收起的「开发者选项」，标题与副标题直接说明「控制台与登录页都不读取，需自行接入」；展开后逐字段给出出口（`GET /api/v1/public/tenants/{tenant}/config` 的 `auth.features`）、生效时机（下次登录或刷新 token 才进入 token）与保留名示例。
+- **已实施（可见反馈）**：新增 `tenant-policy.previewCustomClaims`，复用保存时的同一套校验把合法草稿渲染成 `{ "custom": { ... } }` 的 token 片段；非法草稿提示「保存会被拒绝」。空串与 `{}` 都不出预览（前者不改值，后者清空）。
+- **未改动**：服务端字段、校验与 `domain.TenantConfig.Validate()` 权威不变；`features` 仍无内置消费方——本次只解决「看不出有什么用」，没有替它造用途。
+- **验证**：console 单测 157 条（新增 preview 用例）、`tsc --noEmit`、`e2e/policies.spec.ts` 15 条（含展开后再编辑的两条高级声明用例）在真实 Chrome 下全部通过。
+
 ---
 
 ## 16. 常见 IAM 议题补充

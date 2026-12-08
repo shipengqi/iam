@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTenantPolicyModule } from "./tenant-policy.ts";
+import { createTenantPolicyModule, previewCustomClaims } from "./tenant-policy.ts";
 import { tenantConfigFixture } from "./test-fixtures/data.ts";
 import type { CaptchaMode, TenantConfig } from "./tenant-config.ts";
 import type { PolicyDraft } from "./tenant-policy.ts";
@@ -306,4 +306,18 @@ test("高级 JSON 在请求前校验；未编辑字段与保留声明规则保�
   assert.equal(saved[0].auth.password_grant, false);
   assert.equal(saved[0].auth.unknown_kept, "wire");
   assert.deepEqual(confirmed.advanced.featuresJSON, JSON.stringify({ new_ui: true }, null, 2));
+});
+
+test("previewCustomClaims 只对合法草稿给出 token 片段", () => {
+  assert.deepEqual(previewCustomClaims(""), { kind: "empty" });
+  assert.deepEqual(previewCustomClaims("   "), { kind: "empty" });
+  // 空对象等价于「没有声明」，不该在预览里伪造一个空 custom。
+  assert.deepEqual(previewCustomClaims("{}"), { kind: "empty" });
+  for (const invalid of ["[1]", "null", "{\"dept\":1}", "{\"roles\":\"x\"}", "not json"]) {
+    assert.deepEqual(previewCustomClaims(invalid), { kind: "invalid" }, invalid);
+  }
+  const ready = previewCustomClaims('{"department":"rd","tier":"gold"}');
+  assert.equal(ready.kind, "ready");
+  const json = ready.kind === "ready" ? ready.json : "";
+  assert.deepEqual(JSON.parse(json), { custom: { department: "rd", tier: "gold" } });
 });

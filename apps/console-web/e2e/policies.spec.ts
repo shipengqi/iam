@@ -207,6 +207,8 @@ test("越界的 MFA 挑战有效期被客户端拦截", async ({ page }) => {
 test("高级 JSON 编辑写入 features/custom_claims，未编辑的 password_grant 原样保留", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#policies");
+  // 高级声明默认收起，先展开再编辑。
+  await page.getByText("编辑原始字段").click();
 
   const features = page.getByLabel("功能开关（JSON 对象，值为布尔）");
   const claims = page.getByLabel("自定义声明（JSON 对象，值为字符串）");
@@ -228,6 +230,7 @@ test("高级 JSON 编辑写入 features/custom_claims，未编辑的 password_gr
 test("非法高级 JSON 在请求前被拦截并保留草稿", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#policies");
+  await page.getByText("编辑原始字段").click();
 
   const claims = page.getByLabel("自定义声明（JSON 对象，值为字符串）");
   await claims.fill('{"roles": "admin"}');

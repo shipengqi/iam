@@ -116,6 +116,27 @@ function parseClaims(raw: string): Parsed<Record<string, string>> {
   return { value, error: null };
 }
 
+/**
+ * 自定义声明的 token 预览。
+ *
+ * 这个字段的真实效果发生在 token 里（且嵌在 custom 之下），页面上原本
+ * 完全不可见，所以「填了有什么用」只能靠猜。预览把结果直接摆出来：
+ * 合法则给出将来 token 中的片段，非法则明确「保存会被拒绝」。
+ */
+export type ClaimsPreview =
+  | { kind: "empty" }
+  | { kind: "invalid" }
+  | { kind: "ready"; json: string };
+
+export function previewCustomClaims(raw: string): ClaimsPreview {
+  if (!raw.trim()) return { kind: "empty" };
+  const claims = parseClaims(raw).value;
+  if (!claims) return { kind: "invalid" };
+  // {} 会被序列化成空对象，token 里不会出现 custom，按「未配置」处理。
+  if (Object.keys(claims).length === 0) return { kind: "empty" };
+  return { kind: "ready", json: JSON.stringify({ custom: claims }, null, 2) };
+}
+
 function serialized(raw: unknown): string {
   return JSON.stringify(raw ?? {}, null, 2);
 }

@@ -188,10 +188,12 @@ a { color: inherit; }
 
 .toolbar { display: flex; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--iam-line); align-items: center; flex-wrap: wrap; }
 .toolbar input[type="search"] { flex: 1; min-width: 160px; }
-input, select {
+input, select, textarea {
   padding: 6px 10px; border: 1px solid var(--iam-line); border-radius: 8px;
   background: var(--iam-surface); color: var(--iam-ink); max-width: 100%;
 }
+/* textarea 默认用等宽字体且不可调宽，与同一表单里的 input 视觉不一致。 */
+textarea { resize: vertical; font: inherit; }
 input::placeholder { color: var(--iam-muted); }
 
 .org-picker { position: relative; }
@@ -281,7 +283,7 @@ input::placeholder { color: var(--iam-muted); }
 .field-label > span { font-size: 12px; color: var(--iam-muted); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .form-grid label { display: grid; gap: 5px; font-size: 12px; color: var(--iam-muted); }
-.form-grid input, .form-grid select { width: 100%; color: var(--iam-ink); }
+.form-grid input, .form-grid select, .form-grid textarea { width: 100%; color: var(--iam-ink); }
 .form-grid .full { grid-column: 1 / -1; }
 .policy-flags { display: flex; flex-wrap: wrap; gap: 10px 20px; }
 .policy-flags label { display: flex; align-items: center; gap: 6px; color: var(--iam-ink); font-size: 13px; }
@@ -291,6 +293,22 @@ input::placeholder { color: var(--iam-muted); }
 .webhook-events label { min-width: 0; }
 .webhook-events code { color: var(--iam-muted); }
 .policy-error { color: var(--iam-red); font-size: 13px; }
+/* 高级声明：默认收起。展开后按「字段 → 说明 → token 预览」纵向排列，
+   让原本只存在于 token 里的效果在页面上可见。 */
+.advanced > summary { cursor: pointer; font-size: 13px; color: var(--iam-ink); }
+.advanced > summary:hover { color: var(--iam-muted); }
+.advanced-body { display: grid; gap: 14px; padding-top: 12px; }
+.advanced-body label { display: grid; gap: 5px; font-size: 12px; color: var(--iam-muted); }
+/* 字段名比说明高一级，避免「功能开关」和示例行糊成一片。 */
+.advanced-body label > span { font-size: 13px; color: var(--iam-ink); }
+.advanced-intro, .advanced-pending { margin: 0; }
+.advanced-pending { color: var(--iam-red); }
+.advanced-preview { display: grid; gap: 6px; }
+.advanced-preview pre {
+  margin: 0; padding: 10px 12px; overflow-x: auto;
+  border: 1px solid var(--iam-line); border-radius: 8px; background: var(--iam-canvas);
+  font-size: 12px; line-height: 1.5;
+}
 /* 策略页的分组：同一面板内按语义分块，块之间用细分隔线而非新面板。 */
 .policy-group { display: grid; gap: 10px; }
 .policy-group + .policy-group { padding-top: 16px; border-top: 1px solid var(--iam-line); }

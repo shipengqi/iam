@@ -2,12 +2,13 @@ import { t } from "../i18n/index.ts";
 // 租户策略配置
 import { LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useTenantPolicy } from "../use-tenant-policy.ts";
-import { CAPTCHA_MODE_OPTIONS } from "../tenant-policy.ts";
+import { CAPTCHA_MODE_OPTIONS, previewCustomClaims } from "../tenant-policy.ts";
 import { MFA_FACTORS, type CaptchaMode, type MfaFactor } from "../tenant-config.ts";
 
 export function PoliciesPage() {
   const { draft, loading, saving, error, updatePassword, updateAuth, updateLogin, updateAdvanced, reload, save } = useTenantPolicy();
   const numeric = (value: string) => (value === "" ? 0 : Number(value));
+  const claimsPreview = previewCustomClaims(draft?.advanced.customClaimsJSON ?? "");
 
   return (
     <>
@@ -179,28 +180,45 @@ export function PoliciesPage() {
       <Panel title={t("policies.advanced")} subtitle={t("policies.advancedHint")}>
         <div className="panel-body">
           {draft ? (
-            <div className="form-grid">
-              <label className="full">
-                <span>{t("policies.features")}</span>
-                <small className="small subtle">{t("policies.featuresHint")}</small>
-                <textarea
-                  aria-label={t("policies.features")}
-                  rows={5}
-                  value={draft.advanced.featuresJSON}
-                  onChange={(event) => updateAdvanced({ featuresJSON: event.target.value })}
-                />
-              </label>
-              <label className="full">
-                <span>{t("policies.customClaims")}</span>
-                <small className="small subtle">{t("policies.customClaimsHint")}</small>
-                <textarea
-                  aria-label={t("policies.customClaims")}
-                  rows={5}
-                  value={draft.advanced.customClaimsJSON}
-                  onChange={(event) => updateAdvanced({ customClaimsJSON: event.target.value })}
-                />
-              </label>
-            </div>
+            // 默认收起：这两个字段在界面上没有任何可见效果，
+            // 展开后先解释「谁读、何时生效」，避免变成无说明的调试框。
+            <details className="advanced">
+              <summary>{t("policies.advancedToggle")}</summary>
+              <div className="advanced-body">
+                <p className="advanced-intro small subtle">{t("policies.advancedIntro")}</p>
+                <label>
+                  <span>{t("policies.featuresTitle")}</span>
+                  <small className="small subtle">{t("policies.featuresHint")}</small>
+                  <textarea
+                    aria-label={t("policies.features")}
+                    rows={5}
+                    value={draft.advanced.featuresJSON}
+                    onChange={(event) => updateAdvanced({ featuresJSON: event.target.value })}
+                  />
+                  <small className="small subtle">{t("policies.featuresConsumer")}</small>
+                </label>
+                <label>
+                  <span>{t("policies.customClaimsTitle")}</span>
+                  <small className="small subtle">{t("policies.customClaimsHint")}</small>
+                  <textarea
+                    aria-label={t("policies.customClaims")}
+                    rows={5}
+                    value={draft.advanced.customClaimsJSON}
+                    onChange={(event) => updateAdvanced({ customClaimsJSON: event.target.value })}
+                  />
+                  <small className="small subtle">{t("policies.customClaimsEffect")}</small>
+                </label>
+                {claimsPreview.kind === "ready" ? (
+                  <div className="advanced-preview">
+                    <span className="small subtle">{t("policies.customClaimsPreview")}</span>
+                    <pre>{claimsPreview.json}</pre>
+                  </div>
+                ) : null}
+                {claimsPreview.kind === "invalid" ? (
+                  <p className="advanced-pending small subtle">{t("policies.customClaimsPending")}</p>
+                ) : null}
+              </div>
+            </details>
           ) : null}
         </div>
       </Panel>
