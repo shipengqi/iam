@@ -31,6 +31,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     setUserOrgs: record("setUserOrgs"),
     resetUserPassword: record("resetUserPassword"),
     createRole: record("createRole"),
+    updateRole: record("updateRole"),
     setRolePermissions: record("setRolePermissions"),
     createBinding: record("createBinding"),
     deleteBinding: record("deleteBinding"),
@@ -149,6 +150,19 @@ test("POLICY_SAVE 用完整配置调用租户自助配置端点", async () => {
 
   assert.deepEqual(calls.map((call) => call.method), ["saveOwnTenantConfig"]);
   assert.deepEqual(calls[0].args, [config]);
+});
+
+test("ROLE_UPDATE 原样回传 code 与 parentId，并绑定 updateRole 路由", async () => {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+  await port.perform(ws("ROLE_UPDATE", {
+    id: "r1", code: "admin", name: "新名称", description: "角色说明", parentId: "parent-1", scope: "organization",
+  }));
+  assert.deepEqual(calls.map((call) => call.method), ["updateRole"]);
+  assert.deepEqual(calls[0].args, ["r1", {
+    code: "admin", name: "新名称", description: "角色说明", parentId: "parent-1", scope: "organization",
+  }]);
+  assert.deepEqual(INTENTS.ROLE_UPDATE.routeIDs, ["updateRole"]);
 });
 
 test("ROLE_PERMISSIONS_SET 一次提交基准与目标，并把 code 解析为 ID", async () => {

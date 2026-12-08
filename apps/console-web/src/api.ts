@@ -352,7 +352,10 @@ export const api = {
       const roleBindings = bindings.filter((b) => b.roleId === roleID);
       return {
         id: roleID,
+        code: text(raw.code),
         name: text(raw.name, text(raw.code, t("roles.unnamed"))),
+        description: text(raw.description),
+        parentId: text(raw.parent_id),
         // Definition ownership does not determine permission scope; bindings do.
         scope: roleScope(text(raw.scope_type), roleBindings),
         members: new Set(roleBindings.map((b) => b.userId)).size,
@@ -574,6 +577,25 @@ export const api = {
         code: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
         name: input.name,
         // 组织身份由后续绑定表达，scope_type 只声明角色的作用范围类型。
+        scope_type: toBackendScope(input.scope),
+      }),
+    });
+  },
+
+  /**
+   * 编辑角色信息。后端 UpdateRole 是全量覆盖 code/name/description/parent_id，
+   * 因此这里要求调用方带上原始 code 与 parentId；scope 原样回传，服务端禁止变更。
+   */
+  updateRole(roleID: string, input: {
+    code: string; name: string; description: string; parentId: string; scope: RoleScope;
+  }) {
+    return request<Json>(path("updateRole", { id: roleID }), {
+      method: "PATCH",
+      body: JSON.stringify({
+        code: input.code,
+        name: input.name,
+        description: input.description,
+        parent_id: input.parentId,
         scope_type: toBackendScope(input.scope),
       }),
     });

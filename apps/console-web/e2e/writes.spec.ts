@@ -75,6 +75,27 @@ test("角色权限勾选只改草稿，保存才原子替换权限集合", async
   await expect(read).not.toBeChecked();
 });
 
+test("角色信息编辑提交完整字段并在保存后刷新展示", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#roles");
+  const info = page.locator(".role-info");
+  await expect(info).toContainText("管理员");
+
+  await info.getByRole("button", { name: "编辑" }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑角色信息" });
+  await dialog.getByLabel("角色名称").fill("高级管理员");
+  await dialog.getByLabel("描述").fill("更新后的说明");
+  await dialog.getByRole("button", { name: "保存" }).click();
+
+  await expect(dialog).toHaveCount(0);
+  const patched = mock.requests.find((request) =>
+    request.method === "PATCH" && request.path === "/api/v1/roles/r-1");
+  expect(bodyOf(patched)).toEqual({
+    code: "admin", name: "高级管理员", description: "更新后的说明", parent_id: "", scope_type: "tenant",
+  });
+  await expect(page.locator(".role-info")).toContainText("高级管理员");
+});
+
 test("SCIM Token 明文只在创建后展示一次，关闭即清空", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#integrations");

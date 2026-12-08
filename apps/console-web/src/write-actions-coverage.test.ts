@@ -37,6 +37,7 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "forceLogout", intent: "USER_FORCE_LOGOUT", invoke: (a) => a.forceLogout("u1") },
   { name: "assignUserOrgs", intent: "USER_ORGS_UPDATE", invoke: (a) => a.assignUserOrgs("u1", ["o1"]) },
   { name: "addRole", intent: "ROLE_CREATE", invoke: (a) => a.addRole("r", tenantScope) },
+  { name: "updateRole", intent: "ROLE_UPDATE", invoke: (a) => { void a.updateRole({ id: "r1", code: "admin", name: "新名称", description: "", parentId: "", scope: tenantScope }); } },
   {
     name: "setRolePermissions", intent: "ROLE_PERMISSIONS_SET",
     invoke: (a) => { void a.setRolePermissions("r1", [], ["users:read"]); },

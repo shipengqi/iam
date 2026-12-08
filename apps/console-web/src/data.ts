@@ -63,7 +63,12 @@ export interface RoleBinding {
 
 export interface Role {
   id: string;
+  /** 后端稳定标识：编辑时原样回传，不在前端改写，避免破坏授权引用。 */
+  code: string;
   name: string;
+  description: string;
+  /** 上级角色 ID；PATCH 是全量覆盖，编辑时必须带上原值。 */
+  parentId: string;
   scope: RoleScope;
   members: number;
   permissions: string[];

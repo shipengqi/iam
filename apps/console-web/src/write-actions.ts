@@ -30,6 +30,8 @@ export interface AdminWriteActions {
   markUserEmailVerified: (id: string, email: string) => Promise<WriteResult>;
   assignUserOrgs: (id: string, orgIds: string[]) => Promise<WriteResult>;
   addRole: (name: string, scope: RoleScope) => Promise<WriteResult>;
+  /** 编辑角色信息：code 与 parentId 由调用方从当前角色原样带入。 */
+  updateRole: (input: WriteParams["ROLE_UPDATE"]) => Promise<WriteResult>;
   /** 一次提交目标权限集合；current 是调用方看到的权威基准，用于计算差集。 */
   setRolePermissions: (id: string, current: string[], permissions: string[]) => Promise<WriteResult>;
   addRoleBinding: (roleId: string, binding: Omit<RoleBinding, "id" | "createdAt">) => Promise<WriteResult>;
@@ -174,6 +176,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     markUserEmailVerified: (id, email) => run("USER_EMAIL_VERIFY", { id, email }, { label: t("users.markVerified") }),
     assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
     addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),
+    updateRole: (input) => runAsync("ROLE_UPDATE", input),
     setRolePermissions: (id, current, permissions) => runAsync("ROLE_PERMISSIONS_SET", { id, current, permissions }),
     addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
     removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),

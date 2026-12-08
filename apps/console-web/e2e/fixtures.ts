@@ -84,7 +84,7 @@ export function seedState(): ConsoleMockState {
       { id: "p-read", code: "users:read", resource: "users", action: "read", description: "读取用户" },
       { id: "p-write", code: "users:write", resource: "users", action: "write", description: "写入用户" },
     ],
-    roles: [{ id: "r-1", name: "管理员", code: "admin", scope_type: "tenant" }],
+    roles: [{ id: "r-1", name: "管理员", code: "admin", description: "管理角色与成员", parent_id: "", scope_type: "tenant" }],
     bindings: [{ id: "b-1", role_id: "r-1", user_id: "u-alice", org_id: null, inherit: true, created_at: "2026-12-01T10:00:00Z" }],
     providers: [{
       key: "corp", name: "企业 IdP", type: "OIDC", status: "active",
@@ -234,10 +234,21 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
   if (method === "POST" && pathname === "/api/v1/roles") {
     const role: Row = {
       id: `r-${state.roles.length + 1}`, name: str(payload.name),
-      code: str(payload.code), scope_type: str(payload.scope_type) || "tenant",
+      code: str(payload.code), description: str(payload.description), parent_id: str(payload.parent_id),
+      scope_type: str(payload.scope_type) || "tenant",
     };
     state.roles.push(role);
     state.grants[role.id as string] = [];
+    return role;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/roles\/([^/]+)$/)) && method === "PATCH") {
+    const role = state.roles.find((item) => item.id === match![1]);
+    if (!role) return {};
+    Object.assign(role, {
+      code: str(payload.code) || str(role.code), name: str(payload.name) || str(role.name),
+      description: str(payload.description) || str(role.description),
+      parent_id: str(payload.parent_id) || str(role.parent_id),
+    });
     return role;
   }
   if ((match = pathname.match(/^\/api\/v1\/roles\/([^/]+)\/permissions\/([^/]+)$/)) && method === "DELETE") {

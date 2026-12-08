@@ -14,7 +14,7 @@ import type { HttpWritePort, LiveIntent, WriteIntent, WriteParams, WriteSpec } f
 type AdminApiMethods = Pick<typeof api,
   | "createOrg" | "saveOrgMFAPolicy" | "deleteOrg" | "createUser" | "setUserStatus" | "deleteUser"
   | "unlockUser" | "resendUserEmailVerification" | "markUserEmailVerified" | "setUserOrgs" | "resetUserPassword" | "logoutAll"
-  | "createRole" | "setRolePermissions"
+  | "createRole" | "updateRole" | "setRolePermissions"
   | "createBinding" | "deleteBinding" | "createRoleExclusion" | "deleteRoleExclusion"
   | "createGroupBinding" | "deleteGroupBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
@@ -78,6 +78,13 @@ const ROUTE_EXECUTORS = {
     return api.setUserOrgs(input.id, input.orgIds);
   },
   createRole: (api, params) => api.createRole(p(params, "ROLE_CREATE")),
+  updateRole: (api, params) => {
+    const input = p(params, "ROLE_UPDATE");
+    return api.updateRole(input.id, {
+      code: input.code, name: input.name, description: input.description,
+      parentId: input.parentId, scope: input.scope,
+    });
+  },
   setRolePermissions: (api, params, resolvePermissionID) => {
     const input = p(params, "ROLE_PERMISSIONS_SET");
     const resolve = (code: string) => resolvePermissionID?.(code) ?? code;

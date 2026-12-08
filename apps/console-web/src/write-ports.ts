@@ -44,6 +44,8 @@ export interface WriteParams {
   USER_EMAIL_VERIFY: { id: string; email: string };
   USER_ORGS_UPDATE: { id: string; orgIds: string[] };
   ROLE_CREATE: { name: string; scope: RoleScope };
+  /** code/parentId 必须原样回传：后端 UpdateRole 覆盖这两个字段且禁止变更作用域。 */
+  ROLE_UPDATE: { id: string; code: string; name: string; description: string; parentId: string; scope: RoleScope };
   /** 目标集合：current 是写入前权威基准，permissions 是期望集合。 */
   ROLE_PERMISSIONS_SET: { id: string; current: string[]; permissions: string[] };
   // 绑定的组织身份只有 binding.org 一处；租户级为 null。

@@ -22,6 +22,7 @@ var Intents = []Intent{
 	live("USER_EMAIL_VERIFY", "markUserEmailVerified", "标记邮箱已验证"),
 	live("USER_ORGS_UPDATE", "setUserOrgs", "更新组织归属"),
 	live("ROLE_CREATE", "createRole", "创建角色"),
+	live("ROLE_UPDATE", "updateRole", "编辑角色"),
 	// One target-set intent is one server-owned atomic mutation.
 	live("ROLE_PERMISSIONS_SET", "setRolePermissions", "保存角色权限"),
 	live("ROLE_BINDING_ADD", "createBinding", "添加成员"),

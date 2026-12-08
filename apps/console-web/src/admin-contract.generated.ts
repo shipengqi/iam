@@ -115,6 +115,7 @@ export const INTENTS = {
   "USER_EMAIL_VERIFY": { routeID: "markUserEmailVerified", routeIDs: ["markUserEmailVerified"], localOnly: false, label: "标记邮箱已验证", refresh: "server" },
   "USER_ORGS_UPDATE": { routeID: "setUserOrgs", routeIDs: ["setUserOrgs"], localOnly: false, label: "更新组织归属", refresh: "server" },
   "ROLE_CREATE": { routeID: "createRole", routeIDs: ["createRole"], localOnly: false, label: "创建角色", refresh: "server" },
+  "ROLE_UPDATE": { routeID: "updateRole", routeIDs: ["updateRole"], localOnly: false, label: "编辑角色", refresh: "server" },
   "ROLE_PERMISSIONS_SET": { routeID: "setRolePermissions", routeIDs: ["setRolePermissions"], localOnly: false, label: "保存角色权限", refresh: "server" },
   "ROLE_BINDING_ADD": { routeID: "createBinding", routeIDs: ["createBinding"], localOnly: false, label: "添加成员", refresh: "server" },
   "ROLE_BINDING_REMOVE": { routeID: "deleteBinding", routeIDs: ["deleteBinding"], localOnly: false, label: "移除成员", refresh: "server" },

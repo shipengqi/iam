@@ -66,7 +66,7 @@ var Routes = []Route{
 	// 角色 / 权限点 / 绑定管理（租户级）
 	route("createRole", MethodPost, "/api/v1/roles", ScopeTenant, "ROLE_CREATE"),
 	route("listRoles", MethodGet, "/api/v1/roles", ScopeTenant, ""),
-	route("updateRole", MethodPatch, "/api/v1/roles/:id", ScopeTenant, ""),
+	route("updateRole", MethodPatch, "/api/v1/roles/:id", ScopeTenant, "ROLE_UPDATE"),
 	route("deleteRole", MethodDelete, "/api/v1/roles/:id", ScopeTenant, ""),
 	route("createPermission", MethodPost, "/api/v1/permissions", ScopeTenant, "PERMISSION_CREATE"),
 	route("listPermissions", MethodGet, "/api/v1/permissions", ScopeTenant, ""),

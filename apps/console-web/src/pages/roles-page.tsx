@@ -12,14 +12,18 @@ function samePermissions(a: readonly string[], b: readonly string[]): boolean {
 }
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, notify, addRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
+  const { data, origins, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const creatingPending = useWritePending("ROLE_CREATE");
+  const editPending = useWritePending("ROLE_UPDATE");
   const bindingPending = useWritePending("ROLE_BINDING_ADD");
   // 不预设样本角色 id：列表到达后由 roles[0] 兜底，避免演示数据决定首屏选择。
   const [selectedId, setSelectedId] = useState<string>("");
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState<{ name: string; scope: RoleScope }>({ name: "", scope: tenantScope });
+  const [editing, setEditing] = useState(false);
+  const [roleDraft, setRoleDraft] = useState({ name: "", description: "" });
+  const [editError, setEditError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const [confirmBinding, setConfirmBinding] = useState<string | null>(null);
   const [member, setMember] = useState({ userId: "", orgId: "", inherit: true });
@@ -27,6 +31,25 @@ export function RolesPage() {
   const nodes = directory.flatten();
   const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
+  const reservedRole = selected?.code.toLowerCase() === "superadmin";
+  const canEditRole = !!selected?.code && !reservedRole;
+  const openEdit = () => {
+    if (!selected || !canEditRole) return;
+    setRoleDraft({ name: selected.name, description: selected.description });
+    setEditError(null);
+    setEditing(true);
+  };
+  const submitEdit = async () => {
+    if (!selected || !canEditRole || editPending) return;
+    const name = roleDraft.name.trim();
+    if (!name) { setEditError(t("roles.error.nameRequired")); return; }
+    const result = await updateRole({
+      id: selected.id, code: selected.code, name,
+      description: roleDraft.description, parentId: selected.parentId, scope: selected.scope,
+    });
+    if (!result.ok) { setEditError(result.message); return; }
+    setEditing(false);
+  };
   const confirmingBinding = selected?.bindings.find((binding) => binding.id === confirmBinding) ?? null;
   const [draftPermissions, setDraftPermissions] = useState<string[]>(selected?.permissions ?? []);
   const [saving, setSaving] = useState(false);
@@ -105,6 +128,18 @@ export function RolesPage() {
 
       {selected ? (
         <>
+          <Panel className="role-info" title={t("roles.infoTitle", { name: selected.name })} subtitle={t("roles.infoHint")}
+            actions={canEditRole
+              ? <button className="btn small" onClick={openEdit}>{t("common.edit")}</button>
+              : <span className="subtle" title={t("roles.reservedHint")}>{t("roles.reserved")}</span>}>
+            <div className="panel-body two-col">
+              <label className="field-row"><span>{t("roles.name")}</span><span>{selected.name}</span></label>
+              <label className="field-row"><span>{t("roles.code")}</span><span className="mono">{selected.code || "—"}</span></label>
+              <label className="field-row"><span>{t("roles.description")}</span><span className="subtle">{selected.description || "—"}</span></label>
+              <label className="field-row"><span>{t("common.scope")}</span><span className="subtle">{scopeLabel(selected.scope, data.orgs)} · {t("roles.scopeImmutable")}</span></label>
+            </div>
+          </Panel>
+
           <Panel className="role-permissions" title={t("roles.permissionsTitle", { name: selected.name })} subtitle={t("roles.permissionHint")}>
             <div className="panel-body">
               {data.permissions.map((permission) => (
@@ -165,6 +200,21 @@ export function RolesPage() {
               <option value="organization">{t("roles.scopeOrg")}</option>
             </select></label>
           </form>
+        </Modal>
+      ) : null}
+
+      {editing && selected && canEditRole ? (
+        <Modal title={t("roles.editInfo")} onClose={() => setEditing(false)} footer={<PendingButton className="btn primary" form="role-edit-form" pending={editPending} disabled={!roleDraft.name.trim()}>{t("common.save")}</PendingButton>}>
+          <form id="role-edit-form" className="form-grid" onSubmit={async (event) => {
+            event.preventDefault();
+            await submitEdit();
+          }}>
+            <label className="full"><span>{t("roles.name")}</span><input maxLength={255} value={roleDraft.name} onChange={(event) => setRoleDraft({ ...roleDraft, name: event.target.value })} autoFocus /></label>
+            <label className="full"><span>{t("roles.description")}</span><textarea maxLength={512} rows={3} value={roleDraft.description} onChange={(event) => setRoleDraft({ ...roleDraft, description: event.target.value })} /></label>
+            <label className="full"><span>{t("roles.code")}</span><input className="mono" value={selected.code} readOnly /></label>
+            <label className="full"><span>{t("common.scope")}</span><input value={scopeLabel(selected.scope, data.orgs)} readOnly /><span className="small subtle hint-line">{t("roles.scopeImmutable")}</span></label>
+          </form>
+          {editError ? <p className="subtle" role="alert">{editError}</p> : null}
         </Modal>
       ) : null}
 
