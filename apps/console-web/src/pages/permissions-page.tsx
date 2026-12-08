@@ -23,6 +23,7 @@ export function PermissionsPage() {
         actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("permissions.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
+      <p className="hint">{t("permissions.immutableHint")}</p>
       <Panel>
         <div className="row c5 head"><span>{t("nav.permissions")}</span><span>{t("permissions.resource")}</span><span>{t("permissions.action")}</span><span>{t("permissions.description")}</span><span className="right">{t("permissions.roleCount")}</span></div>
         {loading ? <LoadingRows columns={5} /> : null}
