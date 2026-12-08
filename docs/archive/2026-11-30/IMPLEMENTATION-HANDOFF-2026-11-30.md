@@ -27,11 +27,11 @@
 | 修改领域和安全规则 | [ADR-0001 起的决策记录](../../adr/0001-separate-account-and-organization-membership.md)，及本文件 §5 的按批次索引 |
 | 最终运行配置及真实功能验收 | [06 部署验收](06-DEPLOYMENT-ACCEPTANCE.md) |
 | 查历史实现过程 | [旧 HANDOFF](../2026-11-29/HANDOFF.md)、[11-29 原审查](../2026-11-29/ARCHITECTURE-IMPLEMENTATION-REVIEW-2026-11-29.md) |
-| 查已落地模块的设计稿 | [设计稿目录](../../design/)、[ADR 决策记录](../../adr/) |
+| 查已落地模块的设计稿 | [归档设计稿目录](../../archive/design/)、[ADR 决策记录](../../adr/) |
 
 旧 HANDOFF/AUDIT-GAPS 中的“已完成”、旧数据库版本、默认全局登出和同源登出回调等描述属于早期记录。当前目标规则以新 ADR/审查报告为准，当前行为以代码和真实执行证据为准。原历史证据保留，不改写成新一轮通过。
 
-`docs/` 分层约定：顶层只放当前在用的入口（本文件、`ARCHITECTURE.md`、`REMOTE-DEV-ENV.md`、`OIDC-C1-CONTRACT.md`）；`adr/` 为生效决策；`reviews/` 为当前轮审查与证据；`design/` 为已落地模块的设计稿（历史设计依据，不是现状）；`archive/` 为已被取代的轮次记录，只读保留。总索引见 [docs/README.md](../../README.md)。
+`docs/` 分层约定：顶层只放当前在用的入口（本文件、`ARCHITECTURE.md`、`REMOTE-DEV-ENV.md`、`OIDC-C1-CONTRACT.md`）；`adr/` 为生效决策；`reviews/` 为当前轮审查与证据；`design/` 曾为已落地模块的设计稿，2026-12-08 已清空并并入 `archive/design/`（历史设计依据，不是现状）；`archive/` 为已被取代的轮次记录，只读保留。总索引见 [docs/README.md](../../README.md)。
 
 ## 2. 首次接手检查
 

@@ -30,8 +30,7 @@ L3 同时覆盖**第三方接入**：`apps/demo-rp` 是一个独立源（4184）
 
 | 位置 | 内容 | 性质 |
 |---|---|---|
-| [design/](design/README.md) | 仍在使用的设计稿：console-web 视觉基线 | 设计依据，**不是现状** |
-| [archive/design/](archive/design/README.md) | 7 份已落地设计稿（账号恢复、准入 seam、一次性凭据、MFA、会话签发、前端数据模块等） | 只读历史；符号可能已变 |
+| [archive/design/](archive/design/README.md) | 9 份已落地设计稿（console-web 视觉基线、验证码行为类型、账号恢复、准入 seam、一次性凭据、MFA、会话签发等） | 只读历史；符号可能已变 |
 | [archive/2026-12-04/P2-REVIEW-AND-PLAN.md](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) | 2026-12-04 P2 评审与逐批实施记录，批次 0～6 全部完成 | 已完成轮次，**只读历史**；现状看 ARCHITECTURE §15.2～15.8 |
 | [archive/2026-12-04/01-HANDOFF.md](archive/2026-12-04/01-HANDOFF.md) | 第 9 轮架构深化交接：13 个会话全部实施完成（10 候选 + 11 项附带发现） | 已完成轮次，**只读历史**；现状看 ARCHITECTURE §15.10 |
 | [archive/2026-11-30/](archive/2026-11-30/README.md) | 11-30 审查轮：00 总览、01～07 专题与分批计划、B1 准备、交接文档、`evidence/` 逐批验收证据 | 已完成轮次，**只读历史** |

@@ -6,7 +6,7 @@
 >
 > **本轮实施记录见 [归档的交接文档](archive/2026-11-30/IMPLEMENTATION-HANDOFF-2026-11-30.md)**（接手步骤、批次范围、证据索引）；已验收接口契约见 [contracts/](contracts/README.md)；远端环境与命令见 [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md)。
 >
-> **关于文中的历史引用**：本文多处出现「详见 `docs/archive/2026-11-29/HANDOFF.md` §4.x」的历史实现过程引用。旧交接已归档，这些引用只用于追溯 11-28～11-29 的实现细节，不代表当前状态；文中“已完成”的验证结论同样属于历史记录。`AUDIT-GAPS.md` 同理，已归档为 [archive/2026-11-29/AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md)，且其 P0-1/P1-1 编号与当前轮 P0-01/P1-01 不兼容。模块设计稿位于 [design/](design/)。
+> **关于文中的历史引用**：本文多处出现「详见 `docs/archive/2026-11-29/HANDOFF.md` §4.x」的历史实现过程引用。旧交接已归档，这些引用只用于追溯 11-28～11-29 的实现细节，不代表当前状态；文中“已完成”的验证结论同样属于历史记录。`AUDIT-GAPS.md` 同理，已归档为 [archive/2026-11-29/AUDIT-GAPS.md](archive/2026-11-29/AUDIT-GAPS.md)，且其 P0-1/P1-1 编号与当前轮 P0-01/P1-01 不兼容。模块设计稿已全部归档至 [archive/design/](archive/design/README.md)，仅作历史依据。
 
 ---
 
