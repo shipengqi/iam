@@ -4,8 +4,7 @@ import { useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
-import { useCollectionPage } from "../use-collection-page.ts";
-import { useCollections, useConsole } from "../store";
+import { useCollections, useConsole, useConsolePage } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
 export function PermissionsPage() {
@@ -15,7 +14,7 @@ export function PermissionsPage() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
-  const permissionsPage = useCollectionPage((pageQuery) => api.loadPermissionsPage(pageQuery), { q: query, offset, limit: 50 });
+  const permissionsPage = useConsolePage((pageQuery) => api.loadPermissionsPage(pageQuery), { q: query, offset, limit: 50 });
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [form, setForm] = useState({ resource: "", action: "", description: "" });

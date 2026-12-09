@@ -151,7 +151,7 @@ func TestRefreshOperationSecondWriteFailureDoesNotConsumeOldToken(t *testing.T) 
 		t.Fatalf("prepare calls = %d, want 1", calls)
 	}
 	// 旧记录被回滚，仍可正常走 consume-first 轮换。
-	if _, _, _, _, _, _, _, err := store.Rotate(ctx, token); err != nil {
+	if _, _, err := rotateForTest(ctx, store, token); err != nil {
 		t.Fatalf("old token must remain usable after rollback: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"context"
@@ -147,7 +148,7 @@ func TestE2EndSessionWithoutHintUsesCurrentCookieSession(t *testing.T) {
 		o.Sessions = sessions
 		o.SessionIss = issuer
 	})
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestGEndSessionCookieFollowsTrustedProxyPolicy(t *testing.T) {
 				o.SessionIss = issuer
 				o.Surface = surface
 			})
-			sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+			sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}

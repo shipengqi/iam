@@ -162,33 +162,59 @@ func TestGeneratedTSMatchesCheckedInFile(t *testing.T) {
 	}
 }
 
-func TestPermissionForUsesSemanticCode(t *testing.T) {
-	for _, tc := range []struct {
-		method   Method
-		path     string
-		resource string
-		action   string
-	}{
-		{MethodGet, "/api/v1/users", "user:read", "read"},
-		{MethodPost, "/api/v1/users", "user:create", "create"},
-		{MethodDelete, "/api/v1/roles/:id", "role:delete", "delete"},
-		{MethodGet, "/api/v1/audit-logs/export", "audit-log:read", "read"},
-		{MethodPost, "/api/v1/abac-policies", "abac-policy:create", "create"},
-		{MethodGet, "/api/v1/abac-policies", "abac-policy:read", "read"},
-		// 以下坐标是历史推导结果，形态不美观但已是策略语义的一部分：
-		// 改名会让既有角色绑定失效，因此逐字冻结。
-		{MethodPatch, "/api/v1/orgs/:id/users/:membership_id/status", "membership-statu:update", "update"},
-		{MethodPatch, "/api/v1/users/:id/status", "user-statu:update", "update"},
-		{MethodPost, "/api/v1/identity-providers", "id-p:create", "create"},
-		{MethodPost, "/api/v1/users/:id/logout-all", "all-user:logout", "logout"},
+func TestPermissionForUsesDeclaredSemanticCode(t *testing.T) {
+	// 坐标从 Route 声明读取，测试不再重打一遍字面量：其中若干历史拼写
+	// （membership-statu / user-statu / id-p）已冻结为策略语义，改名会让既有
+	// 角色绑定失效；这里只验证 transport 能解析回同一个声明，不为错字背书。
+	for _, id := range []string{
+		"listUsers", "createUser", "deleteRole", "exportAuditLogs",
+		"createABACPolicy", "listABACPolicies", "setMembershipStatus",
+		"setUserStatus", "createIdP", "logoutAllUser",
 	} {
-		got, ok := PermissionFor(string(tc.method), tc.path)
-		if !ok || got.Resource != tc.resource || got.Action != tc.action {
-			t.Fatalf("%s %s: permission = %+v ok=%v, want %s/%s", tc.method, tc.path, got, ok, tc.resource, tc.action)
+		route, ok := RouteByID(id)
+		if !ok {
+			t.Fatalf("route %s is not declared", id)
+		}
+		got, ok := PermissionFor(string(route.Method), route.Path)
+		if !ok || got != route.Perm {
+			t.Fatalf("%s %s: permission = %+v ok=%v, want declared %+v", route.Method, route.Path, got, ok, route.Perm)
+		}
+		if strings.HasPrefix(got.Resource, "/") || got.Action == "" {
+			t.Fatalf("%s: unstable semantic permission coordinates: %+v", id, got)
 		}
 	}
 	if _, ok := PermissionFor(string(MethodPatch), "/api/v1/not-declared"); ok {
 		t.Fatal("undeclared route must not resolve to a permission")
+	}
+}
+
+func TestValidateAcceptsDeclaredContract(t *testing.T) {
+	if err := Validate(); err != nil {
+		t.Fatalf("declared contract is invalid: %v", err)
+	}
+}
+
+func TestValidateRejectsMalformedPermissionCoordinates(t *testing.T) {
+	original := Routes
+	defer func() { Routes = original }()
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Route)
+	}{
+		{"route template", func(r *Route) { r.Perm.Resource = "/api/v1/users" }},
+		{"whitespace", func(r *Route) { r.Perm.Resource = "user:read " }},
+		{"extra colon", func(r *Route) { r.Perm.Resource = "user:read:extra" }},
+		{"undeclared verb", func(r *Route) { r.Perm.Action = "fetch" }},
+		{"suffix drift", func(r *Route) { r.Perm.Action = "update" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			Routes = append([]Route(nil), original...)
+			tc.mutate(&Routes[0])
+			if err := Validate(); err == nil {
+				t.Fatal("malformed permission coordinate must fail validation")
+			}
+		})
 	}
 }
 

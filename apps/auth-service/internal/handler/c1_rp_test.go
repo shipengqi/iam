@@ -103,7 +103,7 @@ func c1RP(t *testing.T, confidential bool) *c1RPFixture {
 	other.TokenEndpointAuthMethod = "none"
 	other.SecretHash = ""
 	other.ResourceAudiences = []string{oidc.UserinfoAudience}
-	f.clients = &c1ClientStore{clients: map[string]*handler.Client{"rp": f.client, "other": &other}, user: domain.User{ID: "u1", TenantID: "t_1", Status: "active", DisplayName: "Real Profile", Email: "unverified@example.com", Phone: "+8613800000000"}}
+	f.clients = &c1ClientStore{clients: map[string]*handler.Client{"rp": f.client, "other": &other}, user: domain.User{ID: "u1", TenantID: "t_1", Status: "active", CredentialVersion: 1, DisplayName: "Real Profile", Email: "unverified@example.com", Phone: "+8613800000000"}}
 	f.keys = oidc.NewKeyManager(f.server.URL, oidc.NewTestGate(nil, f.clients, nil, oidc.AdminAudience), oidc.AdminAudience)
 	if _, err := f.keys.GenerateKey(""); err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func c1RP(t *testing.T, confidential bool) *c1RPFixture {
 		Issuer: f.server.URL, Admission: adm,
 		Sessions: sessions, SessionIss: sessionissue.NewStub(sessions),
 	})
-	session, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	session, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

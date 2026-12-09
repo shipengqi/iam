@@ -29,6 +29,12 @@ func (s *abacTestStore) LoadPolicies(context.Context, string) ([]rbac.Policy, er
 func (s *abacTestStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
 	return []rbac.RoleBinding{{TenantID: "t_abac", Subject: "u1", Role: "policy-manager"}}, nil
 }
+func (s *abacTestStore) LoadOrgPaths(context.Context, string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+func (s *abacTestStore) LoadRoleHierarchy(context.Context, string) (*rbac.RoleHierarchy, error) {
+	return rbac.NewRoleHierarchy(nil), nil
+}
 
 func abacRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))

@@ -5,71 +5,22 @@ package datascope
 
 import (
 	"context"
-	"sort"
-	"strings"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
-// Scope is the set of organizations a subject may act on for one action.
-// TenantWide comes only from a valid tenant-scoped binding; an empty Scope
-// is never interpreted as "all rows".
-type Scope struct {
-	TenantID   string
-	TenantWide bool
-	Orgs       map[string]bool
-	Paths      map[string]string
-}
+// Scope is the rbac module's organization scope. The judgement itself lives in
+// packages/go/rbac so the auth-service Enforcer and this admin adapter cannot
+// drift on effect, hierarchy or permission coordinates.
+type Scope = rbac.SubjectScope
 
-func (s Scope) Allows(orgID string) bool {
-	if s.TenantWide {
-		return true
-	}
-	if orgID == "" {
-		return false
-	}
-	return s.Orgs[orgID]
-}
-
-func (s Scope) Empty() bool { return !s.TenantWide && len(s.Orgs) == 0 }
-
-func (s Scope) OrgIDs() []string {
-	out := make([]string, 0, len(s.Orgs))
-	for id := range s.Orgs {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// Covers checks the complete proposed organization target, including every
-// descendant implied by inherit. A scope that only matches the root of an
-// inherited grant cannot authorize the whole subtree.
-func (s Scope) Covers(orgID string, inherit bool) bool {
-	if !s.Allows(orgID) {
-		return false
-	}
-	if !inherit || orgID == "" {
-		return true
-	}
-	base := s.Paths[orgID]
-	if base == "" {
-		return false
-	}
-	for id, path := range s.Paths {
-		if domain.IsDescendant(path, base) && !s.Allows(id) {
-			return false
-		}
-	}
-	return true
-}
-
-// Resolver reads current effective bindings, role permissions and org paths
-// from the owning repository. A suspended or ended membership source, a
-// revoked binding or an inconsistent snapshot cannot widen the result.
+// Resolver is the read adapter behind the rbac scope judgement. It assembles
+// one consistent policy view from the owning repository; all rules are owned
+// by rbac.ScopeForPolicy.
 type Resolver struct{ store *db.Store }
 
 func New(store *db.Store) *Resolver { return &Resolver{store: store} }
@@ -84,8 +35,8 @@ func (r *Resolver) ResolveContext(ctx context.Context, resource, action string) 
 	return r.Resolve(ctx, subject, resource, action)
 }
 
-// Resolve builds the scope for subject/resource/action. Role inheritance is
-// followed through the shared RoleHierarchy, the same graph the enforcer uses.
+// Resolve builds the scope for subject/resource/action. resource is the
+// semantic permission coordinate (permissions.code), never a route template.
 func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string) (Scope, error) {
 	if r == nil || r.store == nil || subject == "" || resource == "" || action == "" {
 		return Scope{}, ErrInvalidInput
@@ -98,22 +49,21 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 	if err != nil {
 		return Scope{}, err
 	}
-	var orgs []domain.Org
-	if err := q.Select("id, path").Find(&orgs).Error; err != nil {
-		return Scope{}, err
-	}
-	paths := make(map[string]string, len(orgs))
-	for _, org := range orgs {
-		paths[org.ID] = org.Path
-	}
+
 	var roles []domain.Role
 	if err := q.Select("id, code, parent_id, scope_type, org_id").Find(&roles).Error; err != nil {
 		return Scope{}, err
 	}
-	rolesByID := make(map[string]domain.Role, len(roles))
+	nodes := make([]rbac.RoleNode, 0, len(roles))
+	rolesByID := make(map[string]string, len(roles))
 	for _, role := range roles {
-		rolesByID[role.ID] = role
+		rolesByID[role.ID] = role.Code
+		nodes = append(nodes, rbac.RoleNode{
+			ID: role.ID, Code: role.Code, ParentID: role.ParentID,
+			ScopeType: role.ScopeType, OrgID: role.OrgID,
+		})
 	}
+
 	var links []domain.RolePermission
 	if err := q.Find(&links).Error; err != nil {
 		return Scope{}, err
@@ -126,71 +76,55 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 	for _, p := range perms {
 		permByID[p.ID] = p
 	}
-	var bindings []domain.RoleBinding
-	if err := membership.EffectiveBindings(q).Where("user_id = ?", subject).Find(&bindings).Error; err != nil {
+	policies := make([]rbac.Policy, 0, len(links))
+	for _, link := range links {
+		roleCode, ok := rolesByID[link.RoleID]
+		perm, ok2 := permByID[link.PermissionID]
+		if !ok || !ok2 {
+			continue
+		}
+		policies = append(policies, rbac.PolicyFromPermission(tenantID, roleCode, perm.Code, perm.Action, perm.Effect))
+	}
+
+	var rows []domain.RoleBinding
+	if err := membership.EffectiveBindings(q).Where("user_id = ?", subject).Find(&rows).Error; err != nil {
 		return Scope{}, err
 	}
-
-	granting := map[string]bool{}
-	for _, link := range links {
-		p, ok := permByID[link.PermissionID]
-		if !ok || !rbac.MatchResource(p.Resource, resource) || !rbac.MatchAction(p.Action, action) {
+	bindings := make([]rbac.RoleBinding, 0, len(rows))
+	for _, row := range rows {
+		roleCode, ok := rolesByID[row.RoleID]
+		if !ok {
 			continue
 		}
-		if role, ok := rolesByID[link.RoleID]; ok {
-			granting[role.Code] = true
-		}
-	}
-	nodes := make([]rbac.RoleNode, 0, len(roles))
-	for _, role := range roles {
-		nodes = append(nodes, rbac.RoleNode{
-			ID: role.ID, Code: role.Code, ParentID: role.ParentID,
-			ScopeType: role.ScopeType, OrgID: role.OrgID,
+		bindings = append(bindings, rbac.RoleBinding{
+			TenantID: tenantID, Subject: row.UserID, Role: roleCode,
+			OrgID: row.OrgID, Inherit: row.Inherit, ExpiresAt: row.ExpiresAt,
 		})
 	}
-	hierarchy := rbac.NewRoleHierarchy(nodes)
+	// Group-derived grants are part of the same authoritative view the
+	// Enforcer consumes. They must widen this scope identically.
+	grants, err := groupgrant.NewReader(r.store).Load(ctx, tenantID)
+	if err != nil {
+		return Scope{}, err
+	}
+	for _, grant := range grants {
+		if grant.Subject == subject {
+			bindings = append(bindings, grant)
+		}
+	}
 
-	scope := Scope{TenantID: tenantID, Orgs: map[string]bool{}, Paths: paths}
-	for _, binding := range bindings {
-		role, ok := rolesByID[binding.RoleID]
-		if !ok || !roleGrants(role, hierarchy, granting) {
-			continue
-		}
-		if role.ScopeType == domain.ScopeTenant && binding.SourceType == domain.BindingTenant &&
-			strings.TrimSpace(binding.OrgID) == "" && binding.MembershipID == nil && !binding.Inherit {
-			scope.TenantWide = true
-			continue
-		}
-		if role.ScopeType != domain.ScopeOrganization || strings.TrimSpace(binding.OrgID) == "" {
-			continue
-		}
-		scope.Orgs[binding.OrgID] = true
-		if binding.Inherit {
-			base := paths[binding.OrgID]
-			if base == "" {
-				// No authoritative path means inheritance cannot be proven.
-				continue
-			}
-			for orgID, path := range paths {
-				if orgID == binding.OrgID || domain.IsDescendant(path, base) {
-					scope.Orgs[orgID] = true
-				}
-			}
-		}
+	var orgs []domain.Org
+	if err := q.Select("id, path").Find(&orgs).Error; err != nil {
+		return Scope{}, err
 	}
-	return scope, nil
-}
+	paths := make(map[string]string, len(orgs))
+	for _, org := range orgs {
+		paths[org.ID] = org.Path
+	}
 
-// roleGrants reads the same validated graph as the enforcer: the role itself
-// or one of its compatible ancestors must carry the permission.
-func roleGrants(role domain.Role, hierarchy *rbac.RoleHierarchy, granting map[string]bool) bool {
-	if granting[role.Code] {
-		return true
+	view := rbac.PolicyView{
+		Policies: policies, Bindings: bindings, OrgPaths: paths,
+		RoleHierarchy: rbac.NewRoleHierarchy(nodes),
 	}
-	for _, ancestor := range hierarchy.Ancestors(role.Code) {
-		if granting[ancestor] {
-			return true
-		}
-	}
-	return false
+	return rbac.ScopeForPolicy(view, tenantID, subject, resource, action), nil
 }

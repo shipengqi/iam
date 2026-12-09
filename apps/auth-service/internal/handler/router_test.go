@@ -144,7 +144,7 @@ func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *ht
 
 func addUser(store *memStore, phone, password string) *domain.User {
 	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 12)
-	u := &domain.User{ID: "u1", TenantID: "t_1", Phone: phone, Username: phone, PasswordHash: string(hash), Status: "active"}
+	u := &domain.User{ID: "u1", TenantID: "t_1", Phone: phone, Username: phone, PasswordHash: string(hash), Status: "active", CredentialVersion: 1}
 	store.add(u)
 	return u
 }

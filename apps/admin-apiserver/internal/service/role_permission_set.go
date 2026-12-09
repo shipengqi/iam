@@ -26,14 +26,11 @@ func (s *RBACAdminService) SetRolePermissions(ctx context.Context, roleID string
 	if err != nil {
 		return RolePermissionsResult{}, err
 	}
-	if s.scopes == nil {
-		return RolePermissionsResult{}, scopeFailure(nil)
-	}
-	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "put"); err != nil {
+	if err := s.authorizeRoleRoute(ctx, "setRolePermissions"); err != nil {
 		return RolePermissionsResult{}, err
 	}
 	permissions, version, err := s.repo.SetRolePermissions(ctx, tid, roleID, in.CurrentPermissionIDs, in.PermissionIDs, func(txctx context.Context, grants []string) error {
-		if err := s.authorizeRoleMaintenance(txctx, RolePermResource, "put"); err != nil {
+		if err := s.authorizeRoleRoute(txctx, "setRolePermissions"); err != nil {
 			return err
 		}
 		for _, id := range grants {

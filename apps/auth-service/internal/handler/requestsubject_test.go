@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -37,7 +38,7 @@ func reqWith(tenant, user, cookie, bearer string) *http.Request {
 func newSubjectFixture(t *testing.T) (*handler.SubjectResolver, *sso.MemoryStore, *oidc.KeyManager, string) {
 	t.Helper()
 	sessions := sso.NewMemoryStore()
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func newSubjectFixture(t *testing.T) (*handler.SubjectResolver, *sso.MemoryStore
 
 func TestSubjectSessionOnlyAcceptsValidSession(t *testing.T) {
 	sessions := sso.NewMemoryStore()
-	s, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	s, _ := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	r := handler.NewSubjectResolver(sessions, nil)
 
 	sub, apiErr := r.Resolve(reqWith("t_1", "", s.ID, ""), handler.SubjectSessionOnly)
@@ -79,7 +80,7 @@ func TestSubjectSessionOnlyRejectsBearerWithoutSession(t *testing.T) {
 
 func TestSubjectSessionOnlyRejectsMissingTenant(t *testing.T) {
 	sessions := sso.NewMemoryStore()
-	s, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	s, _ := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	r := handler.NewSubjectResolver(sessions, nil)
 	if _, apiErr := r.Resolve(reqWith("", "", s.ID, ""), handler.SubjectSessionOnly); apiErr == nil {
 		t.Fatal("missing tenant must be rejected")
@@ -120,7 +121,7 @@ func TestSubjectSessionOrBearerRejectsTenantMismatch(t *testing.T) {
 
 func TestSubjectSessionOrBearerRejectsSessionUserConflict(t *testing.T) {
 	sessions := sso.NewMemoryStore()
-	s, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	s, _ := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	r := handler.NewSubjectResolver(sessions, nil)
 	// 会话用户 u1，但 X-User-ID=victim → 冲突拒绝。
 	if _, apiErr := r.Resolve(reqWith("t_1", "victim", s.ID, ""), handler.SubjectSessionOrBearer); apiErr == nil {

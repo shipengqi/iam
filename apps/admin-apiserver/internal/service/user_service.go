@@ -130,8 +130,9 @@ func NewUserService(deps UserServiceDeps) *UserService {
 // assignmentScope requires tenant-level assignment authority. Organization
 // management scope, even when it covers the target org, is not sufficient:
 // adding or replacing relationships changes the shared account's visibility.
-func (s *UserService) assignmentScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
-	scope, err := s.scopes.ResolveContext(ctx, resource, action)
+// routeID supplies the declared semantic permission coordinate.
+func (s *UserService) assignmentScope(ctx context.Context, routeID string) (datascope.Scope, error) {
+	scope, err := resolveRouteScope(ctx, s.scopes, routeID)
 	if err != nil {
 		return datascope.Scope{}, response.NewAPIError(response.CodeStateUnavailable, "authoritative assignment state is unavailable", nil)
 	}
@@ -160,7 +161,7 @@ var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
 func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.User, error) {
 	// 建号与成员分配分别授权：请求带组织时，两种权限必须同时成立。
 	if len(in.OrgIDs) > 0 {
-		if _, err := s.assignmentScope(ctx, AssignResource, "post"); err != nil {
+		if _, err := s.assignmentScope(ctx, AssignRoute); err != nil {
 			return nil, err
 		}
 	}
@@ -596,7 +597,7 @@ func (s *UserService) SetUsername(ctx context.Context, id, username string) (*do
 
 // SetOrgs 全量替换用户组织关联，只允许租户级分配权限执行。
 func (s *UserService) SetOrgs(ctx context.Context, id string, orgIDs []string) ([]domain.UserOrg, error) {
-	if _, err := s.assignmentScope(ctx, ReplaceOrgsResource, "put"); err != nil {
+	if _, err := s.assignmentScope(ctx, ReplaceOrgsRoute); err != nil {
 		return nil, err
 	}
 	return s.assignOrgs(ctx, id, orgIDs)
@@ -604,12 +605,12 @@ func (s *UserService) SetOrgs(ctx context.Context, id string, orgIDs []string) (
 
 // AddMembership 只新增一个组织关系：保留其他组织、授权与共享凭据。
 // 已存在有效关系时幂等返回；暂停关系不会被隐式恢复。
-func (s *UserService) AddMembership(ctx context.Context, resource, action, userID, orgID string) ([]domain.UserOrg, error) {
+func (s *UserService) AddMembership(ctx context.Context, userID, orgID string) ([]domain.UserOrg, error) {
 	orgID = strings.TrimSpace(orgID)
 	if orgID == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
 	}
-	scope, err := s.assignmentScope(ctx, resource, action)
+	scope, err := s.assignmentScope(ctx, AssignRoute)
 	if err != nil {
 		return nil, err
 	}

@@ -28,8 +28,7 @@ func TestD2RealDependencies(t *testing.T) {
 	members := repository.NewGormMemberRepository(store)
 	scopes := datascope.New(store)
 
-	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo)
-	rbacSvc.UseDelegation(scopes, catalog)
+	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopes, catalog)
 	deps := testsupport.UserServiceDeps(userRepo, orgRepo,
 		service.NewTenantService(repository.NewGormTenantRepository(store)), members)
 	deps.AssignmentScope = scopes
@@ -85,20 +84,28 @@ func TestD2RealDependencies(t *testing.T) {
 	join(memberB, b, domain.MembershipActive)
 	suspended := join(self, a1, domain.MembershipSuspended)
 
-	perm := func(suffix, resource, action string) domain.Permission {
-		p := domain.Permission{ID: "d2p" + suffix + tid, TenantID: tid, Code: "d2_" + suffix, Resource: resource, Action: action}
+	// Policy coordinates are permissions.code, not HTTP route templates. One
+	// row per (code, action) pair, mirroring the admin contract declarations.
+	perm := func(suffix, code, action string) domain.Permission {
+		p := domain.Permission{ID: "d2p" + suffix + tid, TenantID: tid, Code: code, Resource: code, Action: action}
 		if err := rbacRepo.CreatePermission(ctx, &p); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	pDeleg := perm("deleg", service.DelegationResource, "*")
-	pBind := perm("bind", service.BindingResource, "*")
-	pAssign := perm("assign", "/api/v1/users/:id/memberships", "*")
-	pReplace := perm("replace", "/api/v1/users/:id/orgs", "*")
-	pRole := perm("role", service.RoleResource, "*")
-	pRolePerm := perm("rperm", service.RolePermResource, "*")
-	pBiz := perm("biz", "/api/v1/analytics/overview", "*")
+	pDelegPublish := perm("delegpub", "delegation:update", "update")
+	pDelegRead := perm("delegread", "delegation:read", "read")
+	pDelegRevoke := perm("delegrevoke", "delegation:delete", "delete")
+	pBindCreate := perm("bindcreate", "binding:create", "create")
+	pBindDelete := perm("binddelete", "binding:delete", "delete")
+	pAssign := perm("assign", "membership:create", "create")
+	pReplace := perm("replace", "user-org:update", "update")
+	pRoleCreate := perm("rolecreate", "role:create", "create")
+	pRoleUpdate := perm("roleupdate", "role:update", "update")
+	pRoleDelete := perm("roledelete", "role:delete", "delete")
+	pGrant := perm("grant", "permission:create", "create")
+	pRolePerm := perm("rperm", "role-permission:update", "update")
+	pBiz := perm("biz", "biz:read", "read")
 
 	role := func(code, scopeType string, perms ...domain.Permission) domain.Role {
 		r := domain.Role{TenantID: tid, Code: code + tid, Name: code, ScopeType: scopeType}
@@ -112,10 +119,10 @@ func TestD2RealDependencies(t *testing.T) {
 		}
 		return r
 	}
-	delegateRole := role("d2delegate", domain.ScopeOrganization, pDeleg, pBind, pRole, pRolePerm, pBiz)
+	delegateRole := role("d2delegate", domain.ScopeOrganization, pDelegPublish, pDelegRead, pDelegRevoke, pBindCreate, pBindDelete, pBiz)
 	targetRole := role("d2target", domain.ScopeOrganization, pBiz)
-	tenantRole := role("d2tenant", domain.ScopeTenant, pDeleg, pBind, pAssign, pReplace, pRole, pRolePerm, pBiz)
-	hrRole := role("d2hr", domain.ScopeTenant, pAssign, pReplace, pRole, pRolePerm)
+	tenantRole := role("d2tenant", domain.ScopeTenant, pDelegPublish, pDelegRead, pDelegRevoke, pBindCreate, pBindDelete, pAssign, pReplace, pRoleCreate, pRoleUpdate, pRoleDelete, pGrant, pRolePerm, pBiz)
+	hrRole := role("d2hr", domain.ScopeTenant, pAssign, pReplace, pRoleCreate, pRoleUpdate, pRoleDelete, pGrant, pRolePerm)
 
 	bind := func(userID, roleID, orgID string, inherit bool) domain.RoleBinding {
 		b := domain.RoleBinding{TenantID: tid, UserID: userID, RoleID: roleID, OrgID: orgID, Inherit: inherit, SourceType: domain.BindingMembership}
@@ -217,24 +224,24 @@ func TestD2RealDependencies(t *testing.T) {
 	}); err == nil {
 		t.Fatal("organization delegate created an account with assigned memberships")
 	}
-	if _, err := userSvc.AddMembership(opCtx, service.AssignResource, "post", memberB, a); err == nil {
+	if _, err := userSvc.AddMembership(opCtx, memberB, a); err == nil {
 		t.Fatal("organization delegate added an out-of-scope account relationship")
 	}
-	if _, err := userSvc.AddMembership(hrCtx, service.AssignResource, "post", memberB, a); err != nil {
+	if _, err := userSvc.AddMembership(hrCtx, memberB, a); err != nil {
 		t.Fatalf("tenant-level assignment: %v", err)
 	}
 	afterAdd, err := userRepo.GetOrgs(ctx, memberB)
 	if err != nil || len(afterAdd) != 2 {
 		t.Fatalf("assignment must preserve existing B relationship: %+v, %v", afterAdd, err)
 	}
-	if _, err := userSvc.AddMembership(hrCtx, service.AssignResource, "post", memberB, a); err != nil {
+	if _, err := userSvc.AddMembership(hrCtx, memberB, a); err != nil {
 		t.Fatalf("repeat assignment must be idempotent: %v", err)
 	}
 	afterRepeat, err := userRepo.GetOrgs(ctx, memberB)
 	if err != nil || len(afterRepeat) != 2 {
 		t.Fatalf("repeat assignment duplicated a relationship: %+v, %v", afterRepeat, err)
 	}
-	if _, err := userSvc.AddMembership(hrCtx, service.AssignResource, "post", self, a1); err == nil {
+	if _, err := userSvc.AddMembership(hrCtx, self, a1); err == nil {
 		t.Fatal("assignment implicitly resumed a suspended membership")
 	}
 	if _, err := userSvc.SetOrgs(opCtx, memberB, []string{a}); err == nil {

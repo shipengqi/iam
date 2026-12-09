@@ -19,6 +19,12 @@ func (s *abacStore) LoadPolicies(context.Context, string) ([]rbac.Policy, error)
 func (s *abacStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
 	return s.bindings, nil
 }
+func (s *abacStore) LoadOrgPaths(context.Context, string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+func (s *abacStore) LoadRoleHierarchy(context.Context, string) (*rbac.RoleHierarchy, error) {
+	return rbac.NewRoleHierarchy(nil), nil
+}
 func (s *abacStore) LoadABACPolicies(context.Context, string) ([]rbac.ABACPolicy, error) {
 	return s.abac, nil
 }

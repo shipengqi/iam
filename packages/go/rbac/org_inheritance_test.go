@@ -154,6 +154,12 @@ func (s *plainStore) LoadPolicies(context.Context, string) ([]rbac.Policy, error
 func (s *plainStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
 	return s.bindings, nil
 }
+func (s *plainStore) LoadOrgPaths(context.Context, string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+func (s *plainStore) LoadRoleHierarchy(context.Context, string) (*rbac.RoleHierarchy, error) {
+	return rbac.NewRoleHierarchy(nil), nil
+}
 
 func TestNoOrgTreeStoreFailsClosed(t *testing.T) {
 	e := rbac.New(&plainStore{
@@ -190,4 +196,23 @@ func TestRoleHierarchyCycleTerminates(t *testing.T) {
 	if !checkOrg(t, e, "u_child", tOrgWest, "/api/v1/orders", "delete") {
 		t.Fatal("cycle must not prevent permission resolution")
 	}
+}
+
+type incompleteStore struct{}
+
+func (s *incompleteStore) LoadPolicies(context.Context, string) ([]rbac.Policy, error) { return nil, nil }
+func (s *incompleteStore) LoadRoleBindings(context.Context, string) ([]rbac.RoleBinding, error) {
+	return nil, nil
+}
+func (s *incompleteStore) LoadOrgPaths(context.Context, string) (map[string]string, error) {
+	return nil, nil
+}
+
+func TestNewRejectsStoreWithoutRoleHierarchy(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("missing role hierarchy capability must fail at construction")
+		}
+	}()
+	rbac.New(&incompleteStore{})
 }

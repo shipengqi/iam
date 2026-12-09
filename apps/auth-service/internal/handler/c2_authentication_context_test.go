@@ -155,8 +155,8 @@ func (f *c2Fixture) authorize(t *testing.T, cookieID, state, nonce, verifier, tx
 // passwordSession 直接建立一条「只有密码证据」的会话（模拟策略升级前的旧会话）。
 func (f *c2Fixture) passwordSession(t *testing.T) *sso.Session {
 	t.Helper()
-	ctx := authn.WithContext(context.Background(),
-		authn.NewContext("t_1", "u1", 1, time.Now().Add(-time.Hour).UTC(), authn.MethodPassword))
+	ctx := domain.WithCredentialVersion(authn.WithContext(context.Background(),
+		authn.NewContext("t_1", "u1", 1, time.Now().Add(-time.Hour).UTC(), authn.MethodPassword)), 1)
 	sess, err := f.sessions.Create(ctx, "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)

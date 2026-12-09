@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -281,65 +280,4 @@ func (o *refreshOperation) Commit(ctx context.Context, token, clientID, requestI
 		}
 	}
 	return nil, ErrRefreshConflict
-}
-
-// Rotate 是 consume-first 的旧轮换入口：它先 Take 再判定，门禁失败时旧 token
-// 已经被消费，不能作为生产路径。生产只走 Commit（prepare-then-conditional-commit）。
-// 这里保留实现仅为存量契约测试；它已不属于 RefreshStore 生产 seam。
-func (o *refreshOperation) Rotate(ctx context.Context, token string) (newToken, userID, tenantID, clientID, sessionID string, policyVersion, credentialVersion int64, err error) {
-	zero := func(e error) (string, string, string, string, string, int64, int64, error) {
-		return "", "", "", "", "", 0, 0, e
-	}
-	s := o.store
-	if s == nil || s.cred == nil {
-		return zero(o.unavailable("refresh store not configured"))
-	}
-	if token == "" {
-		return zero(fmt.Errorf("%w: token required", ErrRefreshInvalid))
-	}
-	key := refreshTokenKey(token)
-	var rec refreshRecord
-	if err := s.cred.Take(ctx, key, &rec).Resolve(refreshPolicy); err != nil {
-		return zero(err)
-	}
-	if rec.ExpiresAt.IsZero() || time.Now().After(rec.ExpiresAt) {
-		return zero(errRefreshTokenNotFound)
-	}
-	ctx = domain.WithCredentialVersion(ctx, rec.CredentialVersion)
-	ctx = withAuthorization(ctx, AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI})
-	if err := s.gate.Check(ctx, credentialgate.OperationRefresh, refreshGrantFacts(rec)); err != nil {
-		return zero(refreshGateError(err))
-	}
-	// 按 ADR-0006 只终止当前 family，绝不递增账号代际或影响其他设备。
-	if rec.Revoked {
-		return zero(fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid))
-	}
-	if rec.Used {
-		if s.revocation != nil && rec.FamilyID != "" {
-			if err := s.revocation.Revoke(ctx, ScopeForFamilyReplay(rec.TenantID, rec.UserID, rec.FamilyID)); err != nil {
-				return zero(err)
-			}
-		}
-		return zero(fmt.Errorf("%w: replay detected", ErrRefreshInvalid))
-	}
-	used := rec
-	used.Used = true
-	used.UsedAt = time.Now().UTC()
-	remaining := time.Until(rec.ExpiresAt)
-	if remaining <= 0 {
-		return zero(errRefreshTokenNotFound)
-	}
-	if err := s.cred.Issue(ctx, key, used, remaining); err != nil {
-		return zero(err)
-	}
-	newToken, err = randomToken()
-	if err != nil {
-		return zero(err)
-	}
-	// 新 token 是「撤销后重新签发」语义：issuedAt 取当前时间。
-	if err := s.Save(WithRefreshFamily(ctx, rec.FamilyID), newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID,
-		rec.PolicyVersion, time.Now().Unix(), remaining); err != nil {
-		return zero(err)
-	}
-	return newToken, rec.UserID, rec.TenantID, rec.ClientID, rec.SessionID, rec.PolicyVersion, rec.CredentialVersion, nil
 }

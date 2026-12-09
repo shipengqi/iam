@@ -10,11 +10,11 @@ import { t } from "./i18n/index.ts";
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
 import {
-  IAMClient, createPKCESession, pkceKeys, type PKCEStorage,
-  type TokenSet, type TokenSnapshot, type TokenStore,
+  IAMClient, createPKCESession, hostedLoginURL, pkceKeys, readIAMError,
+  type PKCEStorage, type TokenSet, type TokenSnapshot, type TokenStore,
 } from "@iam/sdk-js";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
-import { resolveLoginRedirect, type PageLinkResult } from "./page-links.ts";
+import type { PageLinkErrorCode, PageLinkResult } from "./page-links.ts";
 
 const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
@@ -101,9 +101,20 @@ function sdk(cfg: OIDCConfig): IAMClient {
   });
 }
 
+/** SDK 握手校验失败 → console 既有 PageLinkResult code（UI 文案映射保持不变）。 */
+function hostedLoginFailure(error: unknown): PageLinkResult {
+  const view = readIAMError(error, "VALIDATION_ERROR", "login redirect failed");
+  const detail = (view.details as { code?: unknown } | undefined)?.code;
+  const known: PageLinkErrorCode[] = [
+    "base_missing", "base_invalid", "scheme", "credentials", "placeholder", "tenant_missing",
+  ];
+  const code = known.find((candidate) => candidate === detail) ?? "base_invalid";
+  return { ok: false, code };
+}
+
 /**
  * 发起登录：共享 PKCE 模块生成并落盘，只把 challenge 交给托管登录页。
- * 地址与 query 键由 page-links.ts 拥有；api_base / issuer 不进入 URL，
+ * 握手 URL 由 SDK 的 hostedLoginURL 生成；api_base / issuer / verifier 不进入 URL，
  * 托管页从自己的部署配置解析认证地址。失败时返回 code，不跳转。
  */
 export async function login(
@@ -112,18 +123,25 @@ export async function login(
 ): Promise<PageLinkResult> {
   rememberReturnTo();
   const { state, nonce, challenge } = await pkce.begin();
-  const result = resolveLoginRedirect(config.loginBase, "/login", {
-    tenantID: config.tenant,
-    clientID: config.clientID,
-    redirectURI: config.redirectURI,
-    resource: "iam-admin",
-    state,
-    nonce,
-    challenge,
-    sessionExpired: reason === "session-expired",
-  });
-  if (result.ok) window.location.assign(result.url);
-  return result;
+  let url: string;
+  try {
+    url = hostedLoginURL({
+      loginBase: config.loginBase,
+      tenantID: config.tenant,
+      clientID: config.clientID,
+      redirectURI: config.redirectURI,
+      resource: "iam-admin",
+    }, {
+      state,
+      nonce,
+      challenge,
+      sessionExpired: reason === "session-expired",
+    });
+  } catch (error) {
+    return hostedLoginFailure(error);
+  }
+  window.location.assign(url);
+  return { ok: true, url, host: new URL(url).host };
 }
 
 /** 是否处于授权回调（URL 带 code + state）。 */

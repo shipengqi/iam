@@ -112,8 +112,7 @@ func Build(infra Infra) (*App, error) {
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	abacSvc := service.NewABACService(abacRepo, nil)
 	rbacRepo := repository.NewGormRBACRepository(store)
-	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo)
-	rbacSvc.UseDelegation(scopeResolver, repository.NewGormRoleDelegationRepository(store))
+	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopeResolver, repository.NewGormRoleDelegationRepository(store))
 	groupGrantSvc := service.NewGroupGrantService(
 		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store))
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store))

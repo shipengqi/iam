@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"github.com/iam-platform/iam/packages/go/domain"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -34,7 +35,7 @@ func scopeFixture(t *testing.T, granted []string) map[string]any {
 	// 目录里声明了两个业务权限点；用户实际拥有多少个由 PermissionsFor 决定。
 	client.PermissionPoints = []string{"orders:read", "orders:write"}
 
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

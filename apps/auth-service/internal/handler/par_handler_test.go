@@ -98,7 +98,7 @@ func parRequestURI(t *testing.T, h http.Handler, path string, q url.Values) stri
 // → 换码成功，且 request_uri 不可重放。
 func TestPARAuthorizeFlow(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestPARValidatesBeforeUserSeesLogin(t *testing.T) {
 // 换一个 client_id 使用同一个 request_uri 必须失败。
 func TestPARRejectsMismatchedClient(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
-	sess, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, _ := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	requestURI := parRequestURI(t, r, "/oauth2/par", authorizeParams())
 
 	query := url.Values{"client_id": {"other"}, "request_uri": {requestURI}}

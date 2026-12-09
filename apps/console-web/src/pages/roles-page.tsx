@@ -4,8 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
-import { useCollectionPage } from "../use-collection-page.ts";
-import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
@@ -20,7 +19,7 @@ function describeError(reason: unknown): string {
 }
 
 export function RolesPage() {
-  const { data, origins, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
+  const { data, origins, roleBindings, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const creatingPending = useWritePending("ROLE_CREATE");
   const editPending = useWritePending("ROLE_UPDATE");
@@ -30,21 +29,16 @@ export function RolesPage() {
   const [roleSearch, setRoleSearch] = useState("");
   const [roleQuery, setRoleQuery] = useState("");
   const [roleOffset, setRoleOffset] = useState(0);
-  const rolePage = useCollectionPage(
-    (query) => api.loadRolesPage(data.permissions, [], query),
+  const rolePage = useConsolePage(
+    // 角色作用域由权威绑定派生；传空数组会让组织级角色在范围栏下全部消失。
+    (query) => api.loadRolesPage(data.permissions, roleBindings, query),
     { q: roleQuery, offset: roleOffset, limit: 50 },
   );
-  const globalRolesRef = useRef(data.roles);
-  useEffect(() => {
-    if (globalRolesRef.current === data.roles) return;
-    globalRolesRef.current = data.roles;
-    void rolePage.reload();
-  }, [data.roles, rolePage.reload]);
   const roles = useMemo(() => rolePage.items.filter((role) => inScope(role.scope, scope)), [rolePage.items, scope]);
   const [permissionSearch, setPermissionSearch] = useState("");
   const [permissionQuery, setPermissionQuery] = useState("");
   const [permissionOffset, setPermissionOffset] = useState(0);
-  const permissionPage = useCollectionPage((query) => api.loadPermissionsPage(query), {
+  const permissionPage = useConsolePage((query) => api.loadPermissionsPage(query), {
     q: permissionQuery, offset: permissionOffset, limit: 50,
   });
   const [memberSearch, setMemberSearch] = useState("");
@@ -64,7 +58,7 @@ export function RolesPage() {
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
-  const memberPage = useCollectionPage(
+  const memberPage = useConsolePage(
     (query) => api.loadBindingsPage(data.users, data.orgs, { ...query, roleId: selected?.id || "" }),
     { q: memberQuery, offset: memberOffset, limit: 50 },
   );

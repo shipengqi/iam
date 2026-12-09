@@ -10,6 +10,7 @@ import {
   isCallback, oidcConfig, storageKeys,
 } from "./oidc.ts";
 
+import { HOSTED_LOGIN_KEYS, validateLoginBase } from "@iam/sdk-js";
 import { oidcFixture } from "../../../packages/sdk-js/test-support/oidc.ts";
 
 interface BrowserMock {
@@ -79,6 +80,7 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
     assert.equal(q.get("client_id"), "console");
     assert.equal(q.get("redirect_uri"), "https://console.example.com/");
     assert.equal(q.get("code_challenge_method"), "S256");
+    assert.deepEqual([...q.keys()].sort(), [...HOSTED_LOGIN_KEYS].sort());
     assert.ok(q.get("state"));
     assert.ok(q.get("nonce"));
     assert.ok(q.get("code_challenge"));
@@ -97,6 +99,7 @@ test("占位/非法 loginBase 时 login 返回 code 且不跳转", async () => {
     await withBrowser("", async (m) => {
       const result = await login("user", { ...testConfig, loginBase });
       assert.equal(result.ok, false, loginBase);
+      if (!result.ok) assert.equal(result.code, validateLoginBase(loginBase), loginBase);
       assert.equal(m.assignCalls.length, 0, loginBase);
     });
   }

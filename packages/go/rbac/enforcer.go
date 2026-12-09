@@ -188,7 +188,23 @@ func New(store PolicyStore) *Enforcer {
 }
 
 // NewWithTTL 创建带快照过期时间的 Enforcer；ttl <= 0 时不过期。
+//
+// 组织路径与角色层级不是可选能力：缺了它们，继承绑定会静默消失，调用方
+// 只会看到「没有权限」而查不出装配错误。要么提供 AuthoritativePolicyStore
+// 的整份 PolicyView，要么在 PolicyStore 上同时实现 OrgTreeStore 与
+// RoleHierarchyStore。ABAC 与互斥角色缺省表示「没有额外规则」，保持可选。
 func NewWithTTL(store PolicyStore, ttl time.Duration) *Enforcer {
+	if store == nil {
+		panic("rbac: policy store is required")
+	}
+	if _, authoritative := store.(AuthoritativePolicyStore); !authoritative {
+		if _, ok := store.(OrgTreeStore); !ok {
+			panic("rbac: policy store must provide org paths")
+		}
+		if _, ok := store.(RoleHierarchyStore); !ok {
+			panic("rbac: policy store must provide role hierarchy")
+		}
+	}
 	return &Enforcer{store: store, ttl: ttl, snapshots: map[string]*tenantSnapshot{}}
 }
 
@@ -237,19 +253,14 @@ func (e *Enforcer) loadView(ctx context.Context, tenantID string) (PolicyView, e
 	if err != nil {
 		return PolicyView{}, err
 	}
-	orgPaths := map[string]string{}
-	if ts, ok := e.store.(OrgTreeStore); ok {
-		orgPaths, err = ts.LoadOrgPaths(ctx, tenantID)
-		if err != nil {
-			return PolicyView{}, err
-		}
+	// 构造函数已保证非权威 adapter 同时实现这两个接口，缺能力不再静默退化。
+	orgPaths, err := e.store.(OrgTreeStore).LoadOrgPaths(ctx, tenantID)
+	if err != nil {
+		return PolicyView{}, err
 	}
-	var hierarchy *RoleHierarchy
-	if rs, ok := e.store.(RoleHierarchyStore); ok {
-		hierarchy, err = rs.LoadRoleHierarchy(ctx, tenantID)
-		if err != nil {
-			return PolicyView{}, err
-		}
+	hierarchy, err := e.store.(RoleHierarchyStore).LoadRoleHierarchy(ctx, tenantID)
+	if err != nil {
+		return PolicyView{}, err
 	}
 	var abacPolicies []ABACPolicy
 	if as, ok := e.store.(ABACPolicyStore); ok {

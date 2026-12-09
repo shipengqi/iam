@@ -123,7 +123,7 @@ func TestJWKSEndpoint(t *testing.T) {
 
 func TestFullOIDCFlow(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestFullOIDCFlow(t *testing.T) {
 
 func TestTokenRefresh(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO(t *testing.T) {
 		o.Sessions = sessions
 		o.SessionIss = issuer
 	})
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatalf("seed sso session: %v", err)
 	}
@@ -510,7 +510,7 @@ func TestAuthorizeFailsClosedOnAdmissionUnavailable(t *testing.T) {
 func TestSilentAuthWithSSOSession(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
 	// 先建 SSO session
-	sess, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, _ := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 
 	verifier, _ := oidc.GenerateCodeVerifier()
 	q := url.Values{"scope": {"openid profile"},
@@ -553,7 +553,7 @@ func TestSilentAuthWithoutSessionReturnsLoginRequired(t *testing.T) {
 
 func TestSSOLogoutRevokesSessions(t *testing.T) {
 	r, sessions := newSSOEnabledRouter()
-	sess, _ := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, _ := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 
 	req := httptest.NewRequest("POST", "/api/v1/sso/logout", nil)
 	req.Header.Set("X-Tenant-ID", "t_1")

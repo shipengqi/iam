@@ -21,6 +21,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -49,7 +50,7 @@ func newWebAuthnRouterWithCreds(t *testing.T, creds webauthn.CredentialStore) (*
 		t.Fatal(err)
 	}
 	sessions := sso.NewMemoryStore()
-	sess, err := sessions.Create(context.Background(), "t1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

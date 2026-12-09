@@ -12,14 +12,15 @@ import {
 import { api, isConnected, readConnection } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
-import type { ConsoleData, DataOrigins, PageKey } from "./data.ts";
+import type { ConsoleData, DataOrigins, PageKey, RoleBinding } from "./data.ts";
 import { createConsoleEffects } from "./console-effects.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
 import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
 import type { LoadedCollection, LoadErrors } from "./origins.ts";
-import { createConsoleReadModule } from "./console-read.ts";
+import { createConsoleReadModule, type ConsolePageHandle, type ConsolePageSnapshot } from "./console-read.ts";
+import type { CollectionPage, CollectionQuery } from "./api.ts";
 import { toConsoleError } from "./console-error.ts";
 import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
 import {
@@ -53,6 +54,10 @@ export interface ConsoleContextValue extends AdminWriteActions {
   errors: LoadErrors;
   /** 一次重试覆盖声明的全部集合；其它集合的错误与数据不受影响。 */
   retryCollections: (collections: readonly LoadedCollection[]) => void;
+  /** 分页读取与全局快照共用同一个生命周期与失效规则。 */
+  readPage: <T,>(load: (query: CollectionQuery) => Promise<CollectionPage<T>>, query: CollectionQuery) => ConsolePageHandle<T>;
+  /** 角色投影使用的权威绑定，来自读取模块的已加载角色快照。 */
+  roleBindings: RoleBinding[];
   notice: Notice | null;
   notify: (text: string, tone?: Notice["tone"]) => void;
   dismissNotice: () => void;
@@ -142,6 +147,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     theme: resolved, themeMode, setThemeMode,
     connected, connection, connect, disconnect,
     errors, retryCollections: (collections) => { void consoleRead.retry(collections); },
+    readPage: consoleRead.page,
+    roleBindings: data.roles.flatMap((role) => role.bindings),
     notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
@@ -178,4 +185,21 @@ export function useCollections(collections: readonly LoadedCollection[]): Collec
     errors: declaredErrors(errors, collections),
     retry: () => retryCollections(collections),
   };
+}
+
+/**
+ * 服务端分页列表的 React seam。查询、加载、错误与取消都在 console-read 模块里，
+ * 页面只持有查询条件；模块失效时所有在开的列表一起重读。
+ */
+export function useConsolePage<T>(
+  load: (query: CollectionQuery) => Promise<CollectionPage<T>>,
+  query: CollectionQuery,
+): ConsolePageSnapshot<T> & { reload: () => void } {
+  const { readPage } = useConsole();
+  const key = `${query.q ?? ""}|${query.roleId ?? ""}|${query.status ?? ""}|${query.offset ?? 0}|${query.limit ?? 50}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const handle = useMemo(() => readPage(load, query), [readPage, key]);
+  useEffect(() => () => handle.close(), [handle]);
+  const snapshot = useSyncExternalStore(handle.subscribe, handle.snapshot, handle.snapshot);
+  return { ...snapshot, reload: handle.reload };
 }

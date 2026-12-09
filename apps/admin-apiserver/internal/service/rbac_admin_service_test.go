@@ -3,21 +3,27 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
 // stubRBACRepo 只实现 CreateBinding 的引用校验路径所需方法；其余方法 panic，
 // 确保测试不会意外走到未实现分支。
 type stubRBACRepo struct {
-	roles      map[string]*domain.Role
-	created    []*domain.RoleBinding
-	bindings   []domain.RoleBinding
-	exclusions []domain.RoleExclusion
-	createErr  error
+	roles           map[string]*domain.Role
+	created         []*domain.RoleBinding
+	bindings        []domain.RoleBinding
+	rolesPage       []domain.Role
+	permissionsPage []domain.Permission
+	bindingsPage    []domain.RoleBinding
+	rolePermissions []domain.RolePermission
+	exclusions      []domain.RoleExclusion
+	createErr       error
 }
 
 func newStubRBACRepo() *stubRBACRepo { return &stubRBACRepo{roles: map[string]*domain.Role{}} }
@@ -40,8 +46,18 @@ func (r *stubRBACRepo) CreateBinding(_ context.Context, b *domain.RoleBinding) e
 
 // 其余方法不被 CreateBinding 校验路径调用。
 func (r *stubRBACRepo) CreateRole(context.Context, *domain.Role) error { panic("unexpected") }
-func (r *stubRBACRepo) ListRoles(context.Context, string, int, int) ([]domain.Role, int64, error) {
-	panic("unexpected")
+func (r *stubRBACRepo) ListRoles(_ context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
+	rows := make([]domain.Role, 0, len(r.rolesPage))
+	for _, role := range r.rolesPage {
+		if q == "" || strings.Contains(role.Code, q) || strings.Contains(role.Name, q) {
+			rows = append(rows, role)
+		}
+	}
+	total := int64(len(rows))
+	if limit >= 0 {
+		rows = stubPage(rows, offset, limit)
+	}
+	return rows, total, nil
 }
 func (r *stubRBACRepo) UpdateRole(context.Context, *domain.Role) error { panic("unexpected") }
 func (r *stubRBACRepo) DeleteRole(context.Context, string) error       { panic("unexpected") }
@@ -51,8 +67,13 @@ func (r *stubRBACRepo) CreatePermission(context.Context, *domain.Permission) err
 func (r *stubRBACRepo) GetPermission(context.Context, string) (*domain.Permission, error) {
 	panic("unexpected")
 }
-func (r *stubRBACRepo) ListPermissions(context.Context, string, int, int) ([]domain.Permission, int64, error) {
-	panic("unexpected")
+func (r *stubRBACRepo) ListPermissions(_ context.Context, _ string, offset, limit int) ([]domain.Permission, int64, error) {
+	rows := append([]domain.Permission(nil), r.permissionsPage...)
+	total := int64(len(rows))
+	if limit >= 0 {
+		rows = stubPage(rows, offset, limit)
+	}
+	return rows, total, nil
 }
 func (r *stubRBACRepo) DeletePermission(context.Context, string) error { panic("unexpected") }
 func (r *stubRBACRepo) GetBinding(context.Context, string) (*domain.RoleBinding, error) {
@@ -67,8 +88,22 @@ func (r *stubRBACRepo) ListBindings(_ context.Context, userID string) ([]domain.
 	}
 	return out, nil
 }
-func (r *stubRBACRepo) ListBindingsPage(context.Context, string, string, string, int, int) ([]domain.RoleBinding, int64, error) {
-	panic("unexpected")
+func (r *stubRBACRepo) ListBindingsPage(_ context.Context, userID, roleID, _ string, offset, limit int) ([]domain.RoleBinding, int64, error) {
+	rows := make([]domain.RoleBinding, 0, len(r.bindingsPage))
+	for _, b := range r.bindingsPage {
+		if userID != "" && b.UserID != userID {
+			continue
+		}
+		if roleID != "" && b.RoleID != roleID {
+			continue
+		}
+		rows = append(rows, b)
+	}
+	total := int64(len(rows))
+	if limit >= 0 {
+		rows = stubPage(rows, offset, limit)
+	}
+	return rows, total, nil
 }
 func (r *stubRBACRepo) DeleteBinding(context.Context, string) error { panic("unexpected") }
 func (r *stubRBACRepo) CreateRoleExclusion(_ context.Context, e *domain.RoleExclusion) error {
@@ -100,8 +135,28 @@ func (r *stubRBACRepo) GrantPermission(context.Context, string, string, string) 
 func (r *stubRBACRepo) RevokePermission(context.Context, string, string, string) error {
 	panic("unexpected")
 }
-func (r *stubRBACRepo) ListRolePermissions(context.Context, string) ([]domain.RolePermission, error) {
-	panic("unexpected")
+func (r *stubRBACRepo) ListRolePermissions(_ context.Context, roleID string) ([]domain.RolePermission, error) {
+	rows := make([]domain.RolePermission, 0, len(r.rolePermissions))
+	for _, rp := range r.rolePermissions {
+		if rp.RoleID == roleID {
+			rows = append(rows, rp)
+		}
+	}
+	return rows, nil
+}
+
+func stubPage[T any](rows []T, offset, limit int) []T {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || offset >= len(rows) {
+		return []T{}
+	}
+	end := offset + limit
+	if end > len(rows) {
+		end = len(rows)
+	}
+	return rows[offset:end]
 }
 
 func (r *stubRBACRepo) SetRolePermissions(context.Context, string, string, []string, []string, func(context.Context, []string) error) ([]string, int64, error) {
@@ -113,20 +168,22 @@ func bindingFixture(t *testing.T) (*service.RBACAdminService, *stubRBACRepo, *re
 	rbac := newStubRBACRepo()
 	users := repository.NewMemoryUserRepository()
 	orgs := repository.NewMemoryOrgRepository()
-	svc := service.NewRBACAdminService(rbac, users, orgs)
+	svc := service.NewRBACAdminService(rbac, users, orgs, testsupport.TenantWideScope{}, testsupport.NoopDelegationCatalog{})
 
 	// 当前租户 t_1：user u1 / role r1 / org o1。
 	ctx := context.Background()
 	_ = users.Create(ctx, &domain.User{ID: "u1", TenantID: "t_1", Username: "u1"})
 	_ = users.Create(ctx, &domain.User{ID: "u2", TenantID: "t_2", Username: "u2"}) // 跨租户
-	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "role1"}
-	rbac.roles["r2"] = &domain.Role{ID: "r2", TenantID: "t_2", Code: "role2"} // 跨租户
+	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "role1", ScopeType: domain.ScopeOrganization}
+	rbac.roles["r2"] = &domain.Role{ID: "r2", TenantID: "t_2", Code: "role2", ScopeType: domain.ScopeOrganization} // 跨租户
 	_ = orgs.Create(ctx, &domain.Org{ID: "o1", TenantID: "t_1", Code: "org1", Path: "/o1"})
 	_ = orgs.Create(ctx, &domain.Org{ID: "o2", TenantID: "t_2", Code: "org2", Path: "/o2"}) // 跨租户
 	return svc, rbac, users, orgs
 }
 
-func bindingCtx() context.Context { return domain.WithTenant(context.Background(), "t_1") }
+func bindingCtx() context.Context {
+	return domain.WithUser(domain.WithTenant(context.Background(), "t_1"), "operator")
+}
 
 func TestCreateBindingRejectsCrossTenantUser(t *testing.T) {
 	svc, rbac, _, _ := bindingFixture(t)
@@ -177,7 +234,7 @@ func TestCreateBindingAcceptsSameTenantRefs(t *testing.T) {
 
 func TestCreateBindingRejectsMutuallyExclusiveRole(t *testing.T) {
 	svc, rbac, _, _ := bindingFixture(t)
-	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor"}
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor", ScopeType: domain.ScopeTenant}
 	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1"}}
 	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r3", "r1"); err != nil {
 		t.Fatalf("create exclusion: %v", err)

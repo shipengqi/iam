@@ -1,11 +1,10 @@
 import { t } from "../i18n/index.ts";
 // 用户目录
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
-import { useCollectionPage } from "../use-collection-page.ts";
-import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { OrgMultiPicker } from "../org-multi-picker.tsx";
 import {
@@ -35,14 +34,7 @@ export function UsersPage() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [offset, setOffset] = useState(0);
-  const usersPage = useCollectionPage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, offset, limit: 50 });
-  // 写操作会刷新全局集合；分页列表也必须跟随否则详情与列表停留在写前快照。
-  const globalUsersRef = useRef(data.users);
-  useEffect(() => {
-    if (globalUsersRef.current === data.users) return;
-    globalUsersRef.current = data.users;
-    void usersPage.reload();
-  }, [data.users, usersPage.reload]);
+  const usersPage = useConsolePage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, offset, limit: 50 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);

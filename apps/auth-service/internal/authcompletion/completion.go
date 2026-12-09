@@ -45,8 +45,8 @@ func invalidEvidence() error {
 	return response.NewAPIError(response.CodeUnauthorized, "authentication evidence is no longer valid; reauthenticate", nil)
 }
 
-func (m *Module) account(ctx context.Context, subject authn.Context) (*domain.User, authn.AccountState, error) {
-	if subject.Validate() != nil {
+func (m *Module) account(ctx context.Context, subject authn.Context, validateEvidence bool) (*domain.User, authn.AccountState, error) {
+	if validateEvidence && subject.Validate() != nil {
 		return nil, authn.AccountState{}, invalidEvidence()
 	}
 	if tenant, ok := domain.TenantIDFromContext(ctx); ok && tenant != subject.TenantID {
@@ -62,9 +62,30 @@ func (m *Module) account(ctx context.Context, subject authn.Context) (*domain.Us
 	return user, authn.AccountState{Active: user.CanAuthenticate(), CredentialVersion: user.CredentialVersion}, nil
 }
 
+// Reuse re-checks previously established evidence against the current account
+// and policy. It shares account validity, credential generation and the
+// decision with Finish: SSO reuse cannot skip the generation check that a
+// fresh login applies, so global sign-out invalidates reused sessions too.
+func (m *Module) Reuse(ctx context.Context, subject authn.Context) (Result, error) {
+	// The caller already resolved this subject from a trusted Login Session;
+	// its evidence shape was validated when the session was established.
+	user, state, err := m.account(ctx, subject, false)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := (authn.Completion{}).AuthorizeOriginal(subject, state); err != nil {
+		return Result{}, invalidEvidence()
+	}
+	decision, err := m.authority.Decide(ctx, subject, user.MFARequired)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{User: user, Context: subject, Decision: decision}, nil
+}
+
 // AuthorizeOriginal runs before consuming a factor or confirming enrollment.
 func (m *Module) AuthorizeOriginal(ctx context.Context, subject authn.Context) error {
-	_, state, err := m.account(ctx, subject)
+	_, state, err := m.account(ctx, subject, true)
 	if err != nil {
 		return err
 	}
@@ -93,7 +114,7 @@ func (m *Module) RequireEnrollment(ctx context.Context, subject authn.Context, b
 }
 
 func (m *Module) finish(ctx context.Context, subject authn.Context, binding *authtxn.Binding, confirmed, unavailableFactor bool) (Result, error) {
-	user, state, err := m.account(ctx, subject)
+	user, state, err := m.account(ctx, subject, true)
 	if err != nil {
 		return Result{}, err
 	}

@@ -279,22 +279,10 @@ func (f *Flow) TokenTenant(ctx context.Context, grant, credential string) (strin
 		return "", ProtocolError("invalid_request", "credential is required")
 	}
 	if grant == "authorization_code" {
-		inspector, ok := f.codes.(interface {
-			Inspect(context.Context, string) (AuthRequest, string, error)
-		})
-		if !ok {
-			return "", errors.New("oidc: code inspection unavailable")
-		}
-		req, _, err := inspector.Inspect(ctx, credential)
+		req, _, err := f.codes.Inspect(ctx, credential)
 		return req.TenantID, err
 	}
-	inspector, ok := f.refresh.(interface {
-		Inspect(context.Context, string) (AuthRequest, error)
-	})
-	if !ok {
-		return "", errors.New("oidc: refresh inspection unavailable")
-	}
-	req, err := inspector.Inspect(ctx, credential)
+	req, err := f.refresh.Inspect(ctx, credential)
 	return req.TenantID, err
 }
 func (f *Flow) client(ctx context.Context, tenant, client, grant, scope, resource string, authenticate bool) (*Client, error) {

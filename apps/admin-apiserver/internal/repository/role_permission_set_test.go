@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
@@ -22,7 +23,7 @@ type setPermissionScopes struct{ management, grant bool }
 
 func (s *setPermissionScopes) ResolveContext(ctx context.Context, resource, action string) (datascope.Scope, error) {
 	allowed := s.grant
-	if resource == service.RolePermResource {
+	if resource == "role-permission:update" {
 		allowed = s.management
 	}
 	return datascope.Scope{TenantWide: allowed}, nil
@@ -46,8 +47,7 @@ func TestRolePermissionSetAtomicConflictAndReplay(t *testing.T) {
 		}
 	}
 	scopes := &setPermissionScopes{management: true, grant: true}
-	svc := service.NewRBACAdminService(repo, repository.NewGormUserRepository(db.New(gdb)), repository.NewGormOrgRepository(db.New(gdb)))
-	svc.UseDelegation(scopes, nil)
+	svc := service.NewRBACAdminService(repo, repository.NewGormUserRepository(db.New(gdb)), repository.NewGormOrgRepository(db.New(gdb)), scopes, testsupport.NoopDelegationCatalog{})
 	save := func(ctx context.Context, current, target []string) (service.RolePermissionsResult, error) {
 		return svc.SetRolePermissions(ctx, "set-role", service.RolePermissionsInput{CurrentPermissionIDs: current, PermissionIDs: target})
 	}

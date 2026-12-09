@@ -7,6 +7,7 @@ package testsupport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -230,6 +231,23 @@ func (NoopIdentityMappings) Prebind(context.Context, string, string, string, fed
 	return nil
 }
 
+// NoopDelegationCatalog is an empty catalog for tests that do not exercise
+// delegation. It never grants a role and never widens a scope.
+type NoopDelegationCatalog struct{}
+
+func (NoopDelegationCatalog) Create(context.Context, *domain.RoleDelegation) error {
+	return errors.New("testsupport: delegation catalog is empty")
+}
+func (NoopDelegationCatalog) Get(context.Context, string) (*domain.RoleDelegation, error) {
+	return nil, errors.New("testsupport: delegation catalog is empty")
+}
+func (NoopDelegationCatalog) ForUser(context.Context, string) ([]domain.RoleDelegation, error) {
+	return nil, nil
+}
+func (NoopDelegationCatalog) Revoke(context.Context, string) error {
+	return errors.New("testsupport: delegation catalog is empty")
+}
+
 // UserServiceDeps builds one complete, in-memory dependency value. Callers
 // override individual adapter fields when the test asserts that side effect.
 func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepository, policies service.TenantConfigReader,
@@ -252,7 +270,7 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc,
 		MemberSvc:    service.NewMemberService(members, TenantWideScope{}),
 		ABACSvc:      service.NewABACService(nil, nil),
-		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository()),
+		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository(), TenantWideScope{}, NoopDelegationCatalog{}),
 		GroupGrantSvc: service.NewGroupGrantService(
 			repository.NewMemoryGroupGrantRepository(), nil),
 		AppSvc:           service.NewAppService(nil),

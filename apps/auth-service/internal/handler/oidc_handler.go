@@ -832,21 +832,13 @@ func (r *OIDCRouter) takeTransaction(ctx context.Context, token string, req oidc
 }
 
 // decideSubject 按当前策略判定已复用主体的认证是否仍满足要求。
-// 账号级要求来自权威账号状态；读不到时 503，不沿用旧的较弱策略（C39）。
+// 判定与账号有效性、凭据代际都交给 authcompletion，与首次登录共用一套规则。
 func (r *OIDCRouter) decideSubject(ctx context.Context, subject authn.Context) (authn.Decision, error) {
-	user, err := r.auth.UserOrNil(ctx, subject.UserID)
+	result, err := r.auth.Completion().Reuse(ctx, subject)
 	if err != nil {
 		return authn.Decision{}, err
 	}
-	if user == nil {
-		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
-			"account is no longer available", nil)
-	}
-	if !user.CanAuthenticate() {
-		return authn.Decision{}, response.NewAPIError(response.CodeUnauthorized,
-			"account is no longer active", nil)
-	}
-	return r.auth.Decide(ctx, subject, user.MFARequired)
+	return result.Decision, nil
 }
 
 func (r *OIDCRouter) token(c *gin.Context) {

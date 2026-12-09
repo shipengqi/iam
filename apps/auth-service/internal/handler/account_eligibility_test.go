@@ -51,7 +51,7 @@ func eligibilityRouter(t *testing.T, status string, deleted bool) (*handler.OIDC
 		Issuer: "https://auth.example.com", Admission: adm,
 		Sessions: sessions, SessionIss: sessionissue.NewStub(sessions),
 	})
-	sess, err := sessions.Create(context.Background(), "t_1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

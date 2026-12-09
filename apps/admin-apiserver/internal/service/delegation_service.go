@@ -2,26 +2,24 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
-// Resource templates used by the D2 orchestration layer. Route middleware
-// checks the caller's action on the same templates; these helpers derive the
-// executable data scope for that action from authoritative bindings.
+// The data-scope judgement and the authorize middleware must use the same
+// policy coordinate. Route IDs are the single declaration of that coordinate;
+// HTTP templates are never the policy object.
 const (
-	BindingResource     = "/api/v1/role-bindings"
-	DelegationResource  = "/api/v1/role-delegations"
-	RoleResource        = "/api/v1/roles"
-	RolePermResource    = "/api/v1/roles/:id/permissions"
-	AssignResource      = "/api/v1/users/:id/memberships"
-	ReplaceOrgsResource = "/api/v1/users/:id/orgs"
+	AssignRoute      = "addMembership"
+	ReplaceOrgsRoute = "setUserOrgs"
 )
 
 // ScopeResolver derives the authoritative scope for an authenticated subject.
@@ -58,23 +56,34 @@ func scopeFailure(err error) error {
 	return response.NewAPIError(response.CodeStateUnavailable, "authoritative delegation state is unavailable", nil)
 }
 
-// UseDelegation installs the D2 authoritative checks. Production must call
-// this; a service without delegation dependencies keeps the pre-D2 behavior
-// for direct unit-test callers only.
-func (s *RBACAdminService) UseDelegation(scopes ScopeResolver, catalog DelegationCatalog) {
-	s.scopes, s.catalog = scopes, catalog
-}
-
 // resolveScope fails closed when the authoritative state cannot be read.
 func (s *RBACAdminService) resolveScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
-	if s.scopes == nil {
-		return datascope.Scope{}, scopeFailure(nil)
-	}
 	scope, err := s.scopes.ResolveContext(ctx, resource, action)
 	if err != nil {
 		return datascope.Scope{}, scopeFailure(err)
 	}
 	return scope, nil
+}
+
+// resolveRouteScope derives the scope from the permission coordinate declared
+// on one contract route. A missing declaration or resolver fails closed.
+func resolveRouteScope(ctx context.Context, resolver ScopeResolver, routeID string) (datascope.Scope, error) {
+	route, ok := admincontract.RouteByID(routeID)
+	if !ok || strings.TrimSpace(route.Perm.Resource) == "" || strings.TrimSpace(route.Perm.Action) == "" {
+		return datascope.Scope{}, scopeFailure(fmt.Errorf("no permission coordinate for route %q", routeID))
+	}
+	if resolver == nil {
+		return datascope.Scope{}, scopeFailure(nil)
+	}
+	scope, err := resolver.ResolveContext(ctx, route.Perm.Resource, route.Perm.Action)
+	if err != nil {
+		return datascope.Scope{}, scopeFailure(err)
+	}
+	return scope, nil
+}
+
+func (s *RBACAdminService) resolveRouteScope(ctx context.Context, routeID string) (datascope.Scope, error) {
+	return resolveRouteScope(ctx, s.scopes, routeID)
 }
 
 func subjectOf(ctx context.Context) (string, error) {
@@ -98,10 +107,7 @@ func (s *RBACAdminService) PublishDelegation(ctx context.Context, in DelegationI
 	if err != nil {
 		return nil, err
 	}
-	if s.catalog == nil {
-		return nil, scopeFailure(nil)
-	}
-	scope, err := s.resolveScope(ctx, DelegationResource, "post")
+	scope, err := s.resolveRouteScope(ctx, "publishDelegation")
 	if err != nil {
 		return nil, err
 	}
@@ -141,10 +147,7 @@ func (s *RBACAdminService) PublishDelegation(ctx context.Context, in DelegationI
 
 // RevokeDelegation rechecks the entry's target scope before removing it.
 func (s *RBACAdminService) RevokeDelegation(ctx context.Context, id string) error {
-	if s.catalog == nil {
-		return scopeFailure(nil)
-	}
-	scope, err := s.resolveScope(ctx, DelegationResource, "delete")
+	scope, err := s.resolveRouteScope(ctx, "revokeDelegation")
 	if err != nil {
 		return err
 	}
@@ -162,14 +165,11 @@ func (s *RBACAdminService) RevokeDelegation(ctx context.Context, id string) erro
 
 // ListDelegations only returns the caller's own entries inside the read scope.
 func (s *RBACAdminService) ListDelegations(ctx context.Context) ([]domain.RoleDelegation, error) {
-	if s.catalog == nil {
-		return nil, scopeFailure(nil)
-	}
 	subject, err := subjectOf(ctx)
 	if err != nil {
 		return nil, err
 	}
-	scope, err := s.resolveScope(ctx, DelegationResource, "get")
+	scope, err := s.resolveRouteScope(ctx, "listDelegations")
 	if err != nil {
 		return nil, err
 	}
@@ -201,9 +201,6 @@ func coversScope(scope datascope.Scope, target rbac.Scope) bool {
 // authorizeBinding applies the same action scope and paired catalog check to
 // granting and revoking, including self-targets and tenant-scoped bindings.
 func (s *RBACAdminService) authorizeBinding(ctx context.Context, action, roleID, orgID string, inherit bool) error {
-	if s.scopes == nil || s.catalog == nil {
-		return nil
-	}
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
 		return err
@@ -212,7 +209,11 @@ func (s *RBACAdminService) authorizeBinding(ctx context.Context, action, roleID,
 	if err != nil {
 		return err
 	}
-	scope, err := s.resolveScope(ctx, BindingResource, action)
+	routeID := "createBinding"
+	if action == "delete" {
+		routeID = "deleteBinding"
+	}
+	scope, err := s.resolveRouteScope(ctx, routeID)
 	if err != nil {
 		return err
 	}
@@ -247,14 +248,11 @@ func (s *RBACAdminService) authorizeBinding(ctx context.Context, action, roleID,
 	return forbidden("role is not in the caller's delegation catalog for this complete scope")
 }
 
-// authorizeRoleMaintenance keeps role definitions, inheritance and permission
-// sets on the tenant side. Business use of a role never implies the right to
-// change it.
-func (s *RBACAdminService) authorizeRoleMaintenance(ctx context.Context, resource, action string) error {
-	if s.scopes == nil {
-		return nil
-	}
-	scope, err := s.resolveScope(ctx, resource, action)
+// authorizeRoleRoute keeps role definitions, inheritance and permission sets
+// on the tenant side. Business use of a role never implies the right to change
+// it. routeID supplies the declared semantic permission coordinate.
+func (s *RBACAdminService) authorizeRoleRoute(ctx context.Context, routeID string) error {
+	scope, err := s.resolveRouteScope(ctx, routeID)
 	if err != nil {
 		return err
 	}
@@ -312,14 +310,13 @@ func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, 
 // they must hold a matching permission themselves. Revocation is always safe
 // and only needs tenant-wide maintenance scope.
 func (s *RBACAdminService) authorizePermissionGrant(ctx context.Context, permissionID string) error {
-	if s.scopes == nil {
-		return nil
-	}
 	p, err := s.repo.GetPermission(ctx, permissionID)
 	if err != nil {
 		return err
 	}
-	scope, err := s.resolveScope(ctx, p.Resource, strings.ToLower(p.Action))
+	// The enforcer projects permissions.code into the policy resource; use the
+	// same coordinate here so a grant cannot be authorized on a different one.
+	scope, err := s.resolveScope(ctx, p.Code, strings.ToLower(p.Action))
 	if err != nil {
 		return err
 	}

@@ -846,7 +846,7 @@ func (r *Router) addMembership(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	bindings, err := r.userSvc.AddMembership(ctx, c.FullPath(), "post", c.Param("id"), in.OrgID)
+	bindings, err := r.userSvc.AddMembership(ctx, c.Param("id"), in.OrgID)
 	if err != nil {
 		response.Fail(w, err)
 		return

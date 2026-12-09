@@ -26,6 +26,21 @@ func commitTestStore(t *testing.T) (*RedisRefreshStore, string, *MemoryRevocatio
 	return store, token, revocations
 }
 
+// rotateForTest 走生产唯一的 Commit seam。旧 consume-first Rotate 已删除，
+// 测试不再覆盖一条生产永不执行的路径。
+func rotateForTest(ctx context.Context, store *RedisRefreshStore, token string) (string, string, error) {
+	var userID string
+	responseValue, err := store.Commit(ctx, token, "app1", "", "", func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error) {
+		userID = facts.UserID
+		return &TokenResponse{AccessToken: "access-" + newToken, RefreshToken: newToken,
+			TokenType: "Bearer", ExpiresIn: 900, Scope: "openid"}, time.Now().Add(time.Hour), nil
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return responseValue.RefreshToken, userID, nil
+}
+
 func commitPrepare(calls *int) func(string, RefreshFacts) (*TokenResponse, time.Time, error) {
 	return func(newToken string, _ RefreshFacts) (*TokenResponse, time.Time, error) {
 		*calls++
@@ -51,7 +66,7 @@ func TestC3PrepareFailureDoesNotConsumeRefreshToken(t *testing.T) {
 		t.Fatalf("prepare calls = %d", calls)
 	}
 	// 旧 token 仍可正常轮换，未被消费。
-	if _, _, _, _, _, _, _, err := store.Rotate(ctx, token); err != nil {
+	if _, _, err := rotateForTest(ctx, store, token); err != nil {
 		t.Fatalf("old refresh token must remain valid after prepare failure: %v", err)
 	}
 }
@@ -78,7 +93,7 @@ func TestC3SameRequestRecoversSameResult(t *testing.T) {
 		t.Fatalf("expires_in must be remaining time, first=%d second=%d", first.ExpiresIn, second.ExpiresIn)
 	}
 	// 恢复出来的 refresh token 本身是已提交的当前凭据，可以继续正常轮换。
-	if _, _, _, _, _, _, _, err := store.Rotate(ctx, second.RefreshToken); err != nil {
+	if _, _, err := rotateForTest(ctx, store, second.RefreshToken); err != nil {
 		t.Fatalf("committed refresh token must be usable: %v", err)
 	}
 }

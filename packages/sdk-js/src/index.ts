@@ -33,9 +33,12 @@ export type { TokenSet } from "./oauth.ts";
 
 // 托管登录页握手契约：应用接进来的唯一入口，不再各抄一份参数拼装。
 export {
-  HOSTED_LOGIN_KEYS, HOSTED_LOGIN_PATH, hostedLoginURL,
+  HOSTED_LOGIN_KEYS, HOSTED_LOGIN_PATH, OPTIONAL_HOSTED_LOGIN_KEY,
+  hostedLoginURL, validateLoginBase,
 } from "./hosted-login.ts";
-export type { HostedLoginConfig, HostedLoginPKCE } from "./hosted-login.ts";
+export type {
+  HostedLoginConfig, HostedLoginErrorCode, HostedLoginPKCE, LoginBaseErrorCode,
+} from "./hosted-login.ts";
 
 export {
   base64url, challengeFor, createPKCE, createPKCESession, pkceKeys,

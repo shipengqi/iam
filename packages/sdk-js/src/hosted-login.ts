@@ -22,6 +22,59 @@ export const HOSTED_LOGIN_KEYS = [
   "code_challenge", "code_challenge_method",
 ] as const;
 
+/** 会话过期跳转才追加的可选键。 */
+export const OPTIONAL_HOSTED_LOGIN_KEY = "session_expired";
+
+export type LoginBaseErrorCode =
+  | "base_missing"
+  | "base_invalid"
+  | "scheme"
+  | "credentials"
+  | "placeholder";
+
+/** 全部握手校验失败原因。details.code 是调用方映射 UI 文案的稳定契约。 */
+export type HostedLoginErrorCode =
+  | LoginBaseErrorCode
+  | "tenant_missing"
+  | "client_missing"
+  | "redirect_uri_missing"
+  | "pkce_incomplete";
+
+const PRIVATE_IPV4 = /^(?:10|0)\.|^127\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./;
+
+function isPlaceholder(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return false;
+  if (PRIVATE_IPV4.test(h)) return true;
+  if (h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".test")) return true;
+  const labels = h.split(".");
+  if (labels.length >= 2 && labels[labels.length - 2] === "example") {
+    return ["com", "org", "net", "test"].includes(labels[labels.length - 1]);
+  }
+  return false;
+}
+
+/** 托管页面链接 base 的唯一校验规则；邮件链接与登录握手共用。 */
+export function validateLoginBase(base: string): LoginBaseErrorCode | null {
+  const value = base.trim();
+  if (!value) return "base_missing";
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "base_invalid";
+  }
+  if (!parsed.host) return "base_invalid";
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "scheme";
+  if (parsed.username || parsed.password) return "credentials";
+  if (isPlaceholder(parsed.hostname)) return "placeholder";
+  return null;
+}
+
+function invalidHandshake(code: HostedLoginErrorCode, message: string): IAMError {
+  return new IAMError(message, "VALIDATION_ERROR", { code });
+}
+
 export interface HostedLoginConfig {
   /** 托管登录页根地址（部署配置），例如 https://login.acme.com。 */
   loginBase: string;
@@ -37,6 +90,8 @@ export interface HostedLoginPKCE {
   state: string;
   nonce: string;
   challenge: string;
+  /** 会话过期触发的跳转才带此标记。 */
+  sessionExpired?: boolean;
 }
 
 /** 拼接登录路径：保留 loginBase 的路径前缀（反代部署在子路径下时同样成立）。 */
@@ -50,30 +105,20 @@ function loginPath(base: URL): string {
  */
 export function hostedLoginURL(config: HostedLoginConfig, pkce: HostedLoginPKCE): string {
   const rawBase = (config.loginBase || "").trim();
-  if (!rawBase) throw new IAMError("loginBase 必填", "VALIDATION_ERROR");
-
-  let base: URL;
-  try {
-    base = new URL(rawBase);
-  } catch {
-    throw new IAMError("loginBase 不是合法 URL", "VALIDATION_ERROR");
+  const invalid = validateLoginBase(rawBase);
+  if (invalid) {
+    throw invalidHandshake(invalid, `loginBase 校验失败: ${invalid}`);
   }
-  if (base.protocol !== "http:" && base.protocol !== "https:") {
-    throw new IAMError("loginBase 必须是 http(s)", "VALIDATION_ERROR");
-  }
-  if (base.username || base.password) {
-    throw new IAMError("loginBase 不得携带凭据", "VALIDATION_ERROR");
-  }
-  if (!base.host) throw new IAMError("loginBase 缺少主机名", "VALIDATION_ERROR");
+  const base = new URL(rawBase);
 
   const tenantID = (config.tenantID || "").trim();
   const clientID = (config.clientID || "").trim();
   const redirectURI = (config.redirectURI || "").trim();
-  if (!tenantID) throw new IAMError("tenantID 必填", "VALIDATION_ERROR");
-  if (!clientID) throw new IAMError("clientID 必填", "VALIDATION_ERROR");
-  if (!redirectURI) throw new IAMError("redirectURI 必填", "VALIDATION_ERROR");
+  if (!tenantID) throw invalidHandshake("tenant_missing", "tenantID 必填");
+  if (!clientID) throw invalidHandshake("client_missing", "clientID 必填");
+  if (!redirectURI) throw invalidHandshake("redirect_uri_missing", "redirectURI 必填");
   if (!pkce.state || !pkce.nonce || !pkce.challenge) {
-    throw new IAMError("PKCE state / nonce / challenge 必填", "VALIDATION_ERROR");
+    throw invalidHandshake("pkce_incomplete", "PKCE state / nonce / challenge 必填");
   }
 
   const url = new URL(base.toString());
@@ -91,6 +136,7 @@ export function hostedLoginURL(config: HostedLoginConfig, pkce: HostedLoginPKCE)
     code_challenge: pkce.challenge,
     code_challenge_method: "S256",
   });
+  if (pkce.sessionExpired) params.set(OPTIONAL_HOSTED_LOGIN_KEY, "1");
   url.search = params.toString();
   return url.toString();
 }

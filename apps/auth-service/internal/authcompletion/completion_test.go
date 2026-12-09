@@ -210,3 +210,22 @@ func TestRecordLoginOnSuccessfulCompletion(t *testing.T) {
 		t.Fatalf("recording failure must not fail authentication: %v", err)
 	}
 }
+
+func TestReuseChecksCurrentCredentialGeneration(t *testing.T) {
+	ctx := domain.WithTenant(context.Background(), "t")
+	a := &authority{user: &domain.User{ID: "u", TenantID: "t", Status: domain.AccountActive, CredentialVersion: 1}, factors: authn.Factors{Password: true}}
+	m := authcompletion.New(a, mfachallenge.NewMemoryStore())
+	// 已建立的 SSO 证据只带真实事实，不重走首次登录的证据形状校验。
+	reused := authn.Context{TenantID: "t", UserID: "u", CredentialVersion: 1, AuthTime: time.Now().Add(-time.Minute).UTC(), Methods: []string{authn.MethodPassword}}
+	result, err := m.Reuse(ctx, reused)
+	if err != nil || !result.Decision.Complete() {
+		t.Fatalf("current generation must reuse: %+v %v", result, err)
+	}
+	a.user.CredentialVersion = 2
+	if _, err := m.Reuse(ctx, reused); err == nil {
+		t.Fatal("stale generation must not be reusable after global sign-out")
+	}
+	if a.policyCalls != 1 {
+		t.Fatalf("stale evidence reached policy: %d calls", a.policyCalls)
+	}
+}

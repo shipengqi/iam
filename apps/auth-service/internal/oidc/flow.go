@@ -23,6 +23,9 @@ type CodeStore interface {
 	Save(ctx context.Context, code string, req AuthRequest, userID string, ttl time.Duration) error
 	// Consume 取回并删除授权码（一次性）。
 	Consume(ctx context.Context, code string) (AuthRequest, string, error)
+	// Inspect 在不消费的前提下读取交换前所需的协议绑定。它是 interface 的一部分，
+	// 缺了它只能在每请求上暴露 503，而不是在装配期被发现。
+	Inspect(ctx context.Context, code string) (AuthRequest, string, error)
 }
 
 // RefreshStore 存储 refresh token（轮换 + 重放检测），生产可用 Redis。
@@ -36,6 +39,8 @@ type RefreshStore interface {
 	// Commit 按验证/准备/条件提交/回取顺序完成一次刷新。
 	Commit(ctx context.Context, token, clientID, requestID, fingerprint string,
 		prepare func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error)) (*TokenResponse, error)
+	// Inspect 读取刷新前必须复验的原始授权绑定，同样属于 interface 契约。
+	Inspect(ctx context.Context, token string) (AuthRequest, error)
 }
 
 // AuthRequest 是 /authorize 的参数集合。
@@ -204,13 +209,7 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 	if code == "" || verifier == "" {
 		return nil, errors.New("oidc: code and code_verifier are required")
 	}
-	inspector, ok := f.codes.(interface {
-		Inspect(context.Context, string) (AuthRequest, string, error)
-	})
-	if !ok {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "code inspection unavailable", nil)
-	}
-	req, _, err := inspector.Inspect(ctx, code)
+	req, _, err := f.codes.Inspect(ctx, code)
 	if err != nil {
 		return nil, err
 	}
@@ -255,13 +254,7 @@ func (f *Flow) Exchange(ctx context.Context, code, verifier, clientID, redirectU
 
 // Refresh 用 refresh token 轮换获取新 token。
 func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error) {
-	inspector, ok := f.refresh.(interface {
-		Inspect(context.Context, string) (AuthRequest, error)
-	})
-	if !ok {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "refresh inspection unavailable", nil)
-	}
-	req, err := inspector.Inspect(ctx, token)
+	req, err := f.refresh.Inspect(ctx, token)
 	if err != nil {
 		// 凭证失效必须先折叠成 401，SDK 才会清本地 token 重新登录。
 		if errors.Is(err, ErrRefreshInvalid) {
@@ -356,16 +349,6 @@ func (f *Flow) issueTokens(ctx context.Context, userID, tenantID, clientID, sess
 		return nil, err
 	}
 	resp, _, err := f.signTokens(ctx, adm, userID, tenantID, clientID, sessionID, refreshToken, pv, nonce, domain.CredentialVersionFromContext(ctx), auth)
-	return resp, err
-}
-
-func (f *Flow) issueTokensWithRefresh(ctx context.Context, userID, tenantID, clientID, sessionID, refreshToken string, pv int64) (*TokenResponse, error) {
-	// 刷新路径同样先准入再取 claims，错误原样上抛，绝不降级签标准 token。
-	adm, err := f.admitForClaims(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	resp, _, err := f.signTokens(ctx, adm, userID, tenantID, clientID, sessionID, refreshToken, pv, "", domain.CredentialVersionFromContext(ctx), authorizationFromContext(ctx))
 	return resp, err
 }
 

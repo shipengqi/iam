@@ -48,6 +48,20 @@ func newRefreshStoreForTest(readSide revocationReaderForTest, writeSide platform
 		onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts), writeSide, readSide)
 }
 
+
+// rotateForTest 只走生产的 Commit seam。旧 consume-first Rotate 已删除，
+// 撤销契约测试必须打在真实判定路径上。
+func rotateForTest(ctx context.Context, refresh *oidc.RedisRefreshStore, token string) (string, error) {
+	responseValue, err := refresh.Commit(ctx, token, "app1", "", "", func(newToken string, _ oidc.RefreshFacts) (*oidc.TokenResponse, time.Time, error) {
+		return &oidc.TokenResponse{AccessToken: "access-" + newToken, RefreshToken: newToken,
+			TokenType: "Bearer", ExpiresIn: 900, Scope: "openid"}, time.Now().Add(time.Hour), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return responseValue.RefreshToken, nil
+}
+
 // TestC3RevocationMustBlockUnusedRefreshToken 是 QA 复现用例：
 // 管理面停用/改密写入 C3 user marker 后，未被重放、未过期的旧 refresh token
 // 也必须无法轮换出新 token（此前本地第二状态与 C3 互不相通而放行）。
@@ -67,7 +81,7 @@ func TestC3RevocationMustBlockUnusedRefreshToken(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "old-token"); err == nil {
+	if _, err := rotateForTest(ctx, refresh, "old-token"); err == nil {
 		t.Fatal("session-scoped revocation must block rotation of its linked refresh token")
 	}
 }
@@ -88,7 +102,7 @@ func TestScopedRevokeDoesNotAffectOtherSession(t *testing.T) {
 	if err := refresh.Save(ctx, "fresh-token", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	newToken, _, _, _, _, _, _, err := refresh.Rotate(ctx, "fresh-token")
+	newToken, err := rotateForTest(ctx, refresh, "fresh-token")
 	if err != nil {
 		t.Fatalf("independent session must remain usable: %v", err)
 	}
@@ -110,7 +124,7 @@ func TestRefreshRevocationReaderErrorIs503(t *testing.T) {
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	_, err := rotateForTest(ctx, refresh, "tok")
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("revocation lookup failure must be 503, got %T: %v", err, err)
@@ -123,7 +137,7 @@ func TestRefreshNilRevocationReaderIs503(t *testing.T) {
 	if err := refresh.Save(ctx, "tok", "u1", "t1", "app1", "s1", 0, time.Now().Unix(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err == nil {
+	if _, err := rotateForTest(ctx, refresh, "tok"); err == nil {
 		t.Fatal("missing revocation reader must fail closed")
 	}
 }
@@ -143,11 +157,11 @@ func TestRefreshReplayRevocationFailureIs503(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 首次轮换无 marker，正常成功。
-	if _, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok"); err != nil {
+	if _, err := rotateForTest(ctx, refresh, "tok"); err != nil {
 		t.Fatalf("first rotation should succeed: %v", err)
 	}
 	// 重放 used 标记 -> C3 写入失败 -> 503，绝不降级放行。
-	_, _, _, _, _, _, _, err := refresh.Rotate(ctx, "tok")
+	_, err := rotateForTest(ctx, refresh, "tok")
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != http.StatusServiceUnavailable || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("replay revocation failure must be 503, got %T: %v", err, err)

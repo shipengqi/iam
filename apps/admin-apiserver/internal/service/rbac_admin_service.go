@@ -29,12 +29,16 @@ type RBACAdminService struct {
 	catalog DelegationCatalog // D2: paired role/scope delegation catalog
 }
 
+// NewRBACAdminService requires the complete authority graph at construction.
+// A service without an authoritative scope resolver or delegation catalog must
+// not exist: every write path depends on both, and no nil branch may silently
+// turn a check into a pass.
 func NewRBACAdminService(repo repository.RBACRepository, users repository.UserRepository,
-	orgs repository.OrgRepository) *RBACAdminService {
-	if users == nil || orgs == nil {
-		panic("service: RBAC entity lookup is required")
+	orgs repository.OrgRepository, scopes ScopeResolver, catalog DelegationCatalog) *RBACAdminService {
+	if users == nil || orgs == nil || scopes == nil || catalog == nil {
+		panic("service: RBAC entity lookup and delegation authority are required")
 	}
-	return &RBACAdminService{repo: repo, users: users, orgs: orgs}
+	return &RBACAdminService{repo: repo, users: users, orgs: orgs, scopes: scopes, catalog: catalog}
 }
 
 // WithServiceAccounts 注入机器主体查询 seam；未注入时 svc_ subject 绑定被拒绝（fail-closed）。
@@ -43,29 +47,8 @@ func (s *RBACAdminService) WithServiceAccounts(apps ServiceAccountLookup) *RBACA
 	return s
 }
 
-// The read half of this module owns what an admin may observe. Today the repo
-// already answers these queries inside the tenant scope; keeping the methods
-// here means later scoping or effective-grant policy has one place to land
-// instead of being re-derived in each handler.
-func (s *RBACAdminService) ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
-	return s.repo.ListRoles(ctx, q, offset, limit)
-}
-
-func (s *RBACAdminService) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {
-	return s.repo.ListPermissions(ctx, q, offset, limit)
-}
-
-func (s *RBACAdminService) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {
-	return s.repo.ListBindings(ctx, userID)
-}
-
-func (s *RBACAdminService) ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error) {
-	return s.repo.ListBindingsPage(ctx, userID, roleID, q, offset, limit)
-}
-
-func (s *RBACAdminService) ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error) {
-	return s.repo.ListRolePermissions(ctx, roleID)
-}
+// Scoped read methods live in rbac_admin_reads.go so the same module owns
+// what an admin may observe and what an admin may change.
 
 // RoleInput 角色写端点请求体。
 type RoleInput struct {
@@ -118,7 +101,7 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 	}
 	role := &domain.Role{TenantID: tenantID, ScopeType: scope, Code: code, Name: name,
 		Description: in.Description, ParentID: in.ParentID}
-	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "post"); err != nil {
+	if err := s.authorizeRoleRoute(ctx, "createRole"); err != nil {
 		return nil, err
 	}
 	if err := s.validateParent(ctx, tenantID, role); err != nil {
@@ -156,7 +139,7 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	if role.Name == "" {
 		role.Name = role.Code
 	}
-	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "patch"); err != nil {
+	if err := s.authorizeRoleRoute(ctx, "updateRole"); err != nil {
 		return nil, err
 	}
 	if err := s.validateParent(ctx, tenantID, role); err != nil {
@@ -173,7 +156,7 @@ func (s *RBACAdminService) DeleteRole(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.authorizeRoleMaintenance(ctx, RoleResource, "delete"); err != nil {
+	if err := s.authorizeRoleRoute(ctx, "deleteRole"); err != nil {
 		return err
 	}
 	if err := s.repo.DeleteRole(ctx, id); err != nil {
@@ -393,7 +376,7 @@ func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissi
 	if err != nil {
 		return err
 	}
-	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "post"); err != nil {
+	if err := s.authorizeRoleRoute(ctx, "grantPermission"); err != nil {
 		return err
 	}
 	if err := s.authorizePermissionGrant(ctx, permissionID); err != nil {
@@ -410,7 +393,7 @@ func (s *RBACAdminService) RevokePermission(ctx context.Context, roleID, permiss
 	if err != nil {
 		return err
 	}
-	if err := s.authorizeRoleMaintenance(ctx, RolePermResource, "delete"); err != nil {
+	if err := s.authorizeRoleRoute(ctx, "revokePermission"); err != nil {
 		return err
 	}
 	if err := s.repo.RevokePermission(ctx, tenantID, roleID, permissionID); err != nil {

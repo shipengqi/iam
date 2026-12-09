@@ -7,6 +7,22 @@ import type {
 import { emptyData, emptyOrigins } from "./data.ts";
 import { toConsoleError } from "./console-error.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
+import type { CollectionPage, CollectionQuery } from "./api.ts";
+
+/** One server-paginated read. It shares the module's lifetime and invalidation. */
+export interface ConsolePageSnapshot<T> extends CollectionPage<T> {
+  loading: boolean;
+  error: string | null;
+}
+
+export interface ConsolePageHandle<T> {
+  snapshot: () => ConsolePageSnapshot<T>;
+  subscribe: (listener: () => void) => () => void;
+  reload: () => Promise<void>;
+  close: () => void;
+}
+
+type PageLoader<T> = (query: CollectionQuery) => Promise<CollectionPage<T>>;
 
 export interface ConsoleReadPort {
   loadOrgs(): Promise<Org[]>;
@@ -155,6 +171,44 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
     active?.release();
     active = null;
   };
+  // Paginated reads are collections of this same module. One invalidation
+  // fans out to every open page, so a write cannot leave a page on a stale
+  // snapshot because its host forgot to wire a refresh effect.
+  const pages = new Set<{ reload: () => void; cancel: () => void }>();
+  const page = <T,>(load: PageLoader<T>, query: CollectionQuery): ConsolePageHandle<T> => {
+    const limit = query.limit ?? 50;
+    let snapshot: ConsolePageSnapshot<T> = {
+      items: [], total: 0, offset: query.offset ?? 0, limit, loading: false, error: null,
+    };
+    let generation = 0;
+    const listeners = new Set<() => void>();
+    const publish = (next: ConsolePageSnapshot<T>) => {
+      snapshot = next;
+      for (const listener of listeners) listener();
+    };
+    const reload = async (): Promise<void> => {
+      const run = ++generation;
+      publish({ ...snapshot, loading: true, error: null });
+      try {
+        const result = await load({ ...query, limit });
+        if (run !== generation) return;
+        publish({ ...result, loading: false, error: null });
+      } catch (reason) {
+        if (run !== generation) return;
+        publish({ ...snapshot, loading: false, error: toConsoleError(reason, "COLLECTION_PAGE.LOAD_FAILED").message });
+      }
+    };
+    const cancelPage = () => { generation++; };
+    const entry = { reload: () => void reload(), cancel: cancelPage };
+    pages.add(entry);
+    void reload();
+    return {
+      snapshot: () => snapshot,
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      reload,
+      close() { pages.delete(entry); cancelPage(); listeners.clear(); },
+    };
+  };
   const start = async (requested: readonly LoadedCollection[]): Promise<void> => {
     if (!connected) return;
     // Superseding a load carries its unfinished collections into the new plan.
@@ -202,9 +256,14 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
     disconnect() {
       connected = false;
       cancel();
+      for (const entry of pages) entry.cancel();
       publish({ data: emptyData(tenantKey), origins: emptyOrigins(), errors: {}, loading: [] });
     },
     retry(collections: readonly LoadedCollection[]) { return start(collections); },
-    invalidate() { return start(READ_COLLECTIONS); },
+    invalidate() {
+      for (const entry of pages) entry.reload();
+      return start(READ_COLLECTIONS);
+    },
+    page,
   };
 }

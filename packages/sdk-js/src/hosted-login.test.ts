@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 // @ts-ignore -- Node 22 内置 runner，workspace 未装 @types/node
 import { test } from "node:test";
+import { readIAMError } from "./envelope.ts";
 import { HOSTED_LOGIN_KEYS, hostedLoginURL } from "./hosted-login.ts";
 
 const PKCE = { state: "s1", nonce: "n1", challenge: "c1" };
@@ -66,4 +67,26 @@ test("缺 tenant / client / redirect_uri 或 PKCE 参数时拒绝", () => {
     () => hostedLoginURL(config(), { state: "", nonce: "n", challenge: "c" }),
     /PKCE/,
   );
+});
+
+function validationCode(run: () => void): unknown {
+  try {
+    run();
+  } catch (error) {
+    const view = readIAMError(error, "VALIDATION_ERROR", "unexpected");
+    return (view.details as { code?: unknown } | undefined)?.code;
+  }
+  throw new Error("expected validation error");
+}
+
+test("校验失败携带稳定 code，供 console 映射 UI 文案", () => {
+  assert.equal(validationCode(() => hostedLoginURL(config({ loginBase: "  " }), PKCE)), "base_missing");
+  assert.equal(validationCode(() => hostedLoginURL(config({ loginBase: "not-a-url" }), PKCE)), "base_invalid");
+  assert.equal(validationCode(() => hostedLoginURL(config({ loginBase: "ftp://acme.com" }), PKCE)), "scheme");
+  assert.equal(validationCode(() => hostedLoginURL(config({ loginBase: "https://u:p@acme.com" }), PKCE)), "credentials");
+  assert.equal(validationCode(() => hostedLoginURL(config({ loginBase: "https://pages.example.com" }), PKCE)), "placeholder");
+  assert.equal(validationCode(() => hostedLoginURL(config({ tenantID: " " }), PKCE)), "tenant_missing");
+  assert.equal(validationCode(() => hostedLoginURL(config({ clientID: "" }), PKCE)), "client_missing");
+  assert.equal(validationCode(() => hostedLoginURL(config({ redirectURI: "" }), PKCE)), "redirect_uri_missing");
+  assert.equal(validationCode(() => hostedLoginURL(config(), { ...PKCE, state: "" })), "pkce_incomplete");
 });
