@@ -3,6 +3,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"strings"
 
@@ -25,7 +26,10 @@ type Client struct {
 	// PermissionPoints 是该应用权限点目录中的 active 权限码。
 	// 生产读者总是填充它（空目录时为空切片）；nil 只出现在不关注 scope 的
 	// 单测夹具中，此时沿用旧 Scopes 列表，避免测试基建分裂。
-	PermissionPoints                 []string
+	PermissionPoints []string
+	// VerifiedDomains 是应用已验证且仍在有效期/宽限期内的主机名。
+	// 生产读者总是填充它；nil 只出现在不校验自定义 audience 的单测夹具中。
+	VerifiedDomains                  []string
 	BackChannelLogoutURI             string
 	BackChannelLogoutSessionRequired bool
 }
@@ -73,10 +77,38 @@ func (c *Client) Check(grant, scope, resource string) error {
 			return ProtocolError("invalid_scope", "scope is not registered")
 		}
 	}
-	if resource != "" && !contains(c.ResourceAudiences, resource) {
-		return ProtocolError("invalid_target", "resource is not registered")
+	if resource != "" {
+		// 逐码点精确匹配，不做 URI/Unicode 归一化（RFC 9728 §6）。
+		if !contains(c.ResourceAudiences, resource) {
+			return ProtocolError("invalid_target", "resource is not registered")
+		}
+		if resource != UserinfoAudience && resource != AdminAudience {
+			if !validResourceURI(resource) || !contains(c.VerifiedDomains, resourceHost(resource)) {
+				return ProtocolError("invalid_target", "resource host is not verified")
+			}
+		}
 	}
 	return nil
+}
+
+// validResourceURI 是运行时 resource 参数的最低形态：绝对 https URI，
+// 无 query/fragment/userinfo/opaque，host 不是 IP 直连。
+func validResourceURI(resource string) bool {
+	u, err := url.Parse(resource)
+	if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Fragment != "" || u.RawQuery != "" ||
+		u.User != nil || u.Opaque != "" || u.Host == "" {
+		return false
+	}
+	host := u.Hostname()
+	return host != "" && net.ParseIP(host) == nil
+}
+
+func resourceHost(resource string) string {
+	u, err := url.Parse(resource)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }
 func (c *Client) Authenticate(method, secret string) error {
 	invalid := &OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}

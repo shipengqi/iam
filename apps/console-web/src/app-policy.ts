@@ -40,6 +40,18 @@ function parseList(raw: string): string[] {
   return raw.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean);
 }
 
+function validAudience(value: string): boolean {
+  if (value === "iam-userinfo") return true;
+  if (value.toLowerCase().includes("admin")) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.hostname !== "" &&
+      !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+  } catch {
+    return false;
+  }
+}
+
 function validRedirect(value: string): boolean {
   if (value.includes("*")) return false;
   try {
@@ -78,7 +90,7 @@ export function validateDraft(draft: AppPolicyDraft): string | null {
     return t("apps.error.scopeInvalid");
   }
   const audiences = parseList(draft.resourceAudiences);
-  if (audiences.some((value) => value.toLowerCase().includes("admin") || !AUDIENCE_OPTIONS.includes(value as typeof AUDIENCE_OPTIONS[number]))) {
+	if (audiences.some((value) => !validAudience(value))) {
     return t("apps.error.audienceInvalid");
   }
   return null;

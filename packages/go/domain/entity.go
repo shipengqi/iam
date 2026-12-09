@@ -157,6 +157,21 @@ type AppPermissionPoint struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// AppVerifiedDomain 是应用通过 RFC 9728 well-known 挑战验证过的域名。
+// 验证方式唯一，因此没有 method 字段；状态机由服务层推进。
+type AppVerifiedDomain struct {
+	ID         string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantID   string     `json:"tenant_id" gorm:"size:36;not null;uniqueIndex:uk_app_domain,priority:1"`
+	AppID      string     `json:"app_id" gorm:"size:36;not null;uniqueIndex:uk_app_domain,priority:2"`
+	Domain     string     `json:"domain" gorm:"size:253;not null;uniqueIndex:uk_app_domain,priority:3"`
+	Challenge  string     `json:"challenge" gorm:"size:255;not null"`
+	Status     string     `json:"status" gorm:"size:16;not null;index:idx_vd_expiry"`
+	VerifiedAt *time.Time `json:"verified_at,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty" gorm:"index:idx_vd_expiry"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
 // RoleExclusion 声明两个互斥角色；RoleAID < RoleBID，存储顺序由服务层规范化。
 type RoleExclusion struct {
 	ID        string    `json:"id" gorm:"primaryKey;size:36"`

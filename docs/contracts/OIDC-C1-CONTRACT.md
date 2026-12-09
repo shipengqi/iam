@@ -9,16 +9,22 @@ AUTH_ISSUER 配置受控的外部根地址；RP 配置完整身份域 issuer，�
 | 路径（相对身份域 issuer） | 契约 |
 |---|---|
 | /.well-known/openid-configuration | 标准顶层元数据 |
+| /.well-known/oauth-authorization-server | RFC 8414 AS Metadata，与 OIDC Discovery 共有字段同源 |
 | /oauth2/jwks | 标准 JWK Set |
+| /oauth2/par | RFC 9126 推送授权请求；默认只接受 `client_id + request_uri` 的 authorize |
 | /oauth2/authorize | code、PKCE S256、精确登记回调、原 state/nonce |
 | /oauth2/token | 标准顶层 TokenResponse / OAuth 错误 |
 | /oauth2/userinfo | Bearer Access Token、当前身份与获准声明 |
+| /oauth2/introspect | RFC 7662 顶层 `active` 响应；`client_secret_basic` 认证资源服务器 |
+| /oauth2/authorize-check | 集中策略判定；与 gRPC Authorize 共用决策器，保留 envelope 成功响应 |
 
-根 /oauth2 路径继续作为带身份域参数的旧入口；新 SDK 使用 /t/{tenantID}。Discovery 的 revoke/end_session 指向已有根路由，其完整撤销和登出语义分别属于 C3/E2。
+根 /oauth2 路径继续作为带身份域参数的入口；新 SDK 使用 /t/{tenantID}。Discovery/AS Metadata 的 revoke、end_session、introspection、PAR 端点都按当前 issuer 拼接，并有对应的 per-tenant 路由；完整撤销和登出语义分别属于 C3/E2。
 
 Access Token 有 at+jwt 类型、access 用途、client_id、scope 和资源 audience；ID Token 有 id 用途且 audience 为 RP。当前管理 RPC 的期望 audience 来自 AUTH_RESOURCE_AUDIENCE，默认 iam-admin；Userinfo 的期望目标固定为 iam-userinfo。前端参数不能修改验证器的期望目标。
 
-authorize 的单个 resource 参数只能选择客户端登记的资源。默认请求 iam-userinfo；申请 iam-admin 必须由受控配置明确允许。openid 请求的管理 Access Token 同时有 Userinfo 目标，ID Token 仍只发给对应 RP。租户/组织角色和客户端资源准入分别检查。
+authorize 的单个 resource 参数必须与客户端登记值逐码点精确相等，且 host 落在应用已验证域名下；默认 iam-userinfo，申请 iam-admin 必须由平台授权（不走域名验证）。不匹配返回 `invalid_target`。业务 audience 不再走静态白名单，且单次授权只签一个 audience。
+
+业务 scope 是 OAuth 授权面：签发时按主体实际 RBAC 权限取交集（OIDC 内建 scope 与 IAM 内建 `console:admin` 保留），业务 token 的 scope 必须覆盖请求的权限坐标，否则 `SCOPE_INSUFFICIENT`。业务 scope 只能来自应用 active 权限点目录，未注册 scope 返回 `invalid_scope`。
 
 ## 客户端登记和执行
 
@@ -27,9 +33,9 @@ authorize 的单个 resource 参数只能选择客户端登记的资源。默认
 | client_type / token_endpoint_auth_method | public / none 或 confidential / client_secret_basic |
 | secret_hash | confidential 的 bcrypt 校验值；不会返回给浏览器 |
 | redirect_uris | 完整精确匹配集合，保留已登记查询参数；不允许 wildcard、fragment、userinfo；HTTP 仅允许开发 loopback |
-| grant_types | 初期 authorization_code、refresh_token |
-| scopes | 默认 openid、profile；email/phone 必须明确登记并请求 |
-| resource_audiences | 默认仅 iam-userinfo；不按 console/superadmin 名称补管理能力 |
+| grant_types | authorization_code、refresh_token、client_credentials；client_credentials 必须 confidential + client_secret_basic |
+| scopes | 默认 openid、profile；email/phone 必须明确登记并请求；业务 scope 来自权限点目录并按 RBAC 交集签发 |
+| resource_audiences | 默认 iam-userinfo；业务 https URI 的 host 必须通过 RFC 9728 域名验证；iam-* 保留字需平台授权 |
 | status | 每次授权、兑换、刷新和资源验证读取当前状态 |
 
 两类客户端都必须提交 S256 和 43～128 字符的合法 verifier。PKCE 不替代 confidential 认证。client_secret_post、未实现的请求对象/保证/新鲜度参数以及不支持的 response_type/mode/prompt 被明确拒绝。普通交互认证事务及保证判断继续由 C2 实施。
@@ -44,7 +50,7 @@ Token 敏感响应和错误使用 no-store / no-cache；请求错误使用 OAuth
 
 Userinfo 验证 Access 用途、Userinfo audience、openid scope、当前客户端、租户、用户、代际和撤销状态，返回当前用户资料。profile/email/phone 各自控制声明；不默认返回角色/组织，也不假定联系方式已验证。
 
-JS SDK 使用标准 OAuth 解析，校验 ID Token 签名、issuer、RP audience、有效期和原 nonce；console 先比较原 state 并保存独立 nonce，再接受签发结果。托管页代理模式保留上游 state/nonce/challenge/resource，verifier 留在 RP。Go SDK 使用 client_secret_basic，可通过 AuthCodeURL/Exchange 的 nonce 参数绑定原事务；返回的 ID Token 由 Zitadel verifier 校验。
+JS SDK 使用标准 OAuth 解析，校验 ID Token 签名、issuer、RP audience、有效期和原 nonce；`authorizeURL()` 先把参数推送到 PAR，只返回 `client_id + request_uri`。浏览器 SDK 不再提供 `introspect()`：资源端鉴权由服务端用 `client_secret_basic` 调用 `/oauth2/authorize-check`。console 先比较原 state 并保存独立 nonce，再接受签发结果。托管页代理模式保留上游 state/nonce/challenge/resource，verifier 留在 RP。Go SDK 使用 client_secret_basic，可通过 AuthCodeURL/Exchange 的 nonce 参数绑定原事务；返回的 ID Token 由 Zitadel verifier 校验。
 
 旧 JWT 缺少用途/类型/受控目标时拒绝；身份域 issuer 变化和缺失原授权事实的旧 code/refresh 要重新认证。C1 不增加或补造认证保证；auth_time/amr/acr、强制 MFA、非 SSO 事务属于 C2。
 

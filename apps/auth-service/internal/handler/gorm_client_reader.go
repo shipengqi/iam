@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
+
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -60,6 +62,19 @@ func (r *GormClientReader) GetByClientID(ctx context.Context, tenantID, clientID
 	c.PermissionPoints = make([]string, 0, len(points))
 	for _, point := range points {
 		c.PermissionPoints = append(c.PermissionPoints, point.Code)
+	}
+	// 自定义 audience 的 host 必须仍能通过域名验证；suspended 或宽限期结束
+	// 后这里立即不再返回，新 token 不再签发该 audience。
+	grace := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	var domains []domain.AppVerifiedDomain
+	if err := scoped.Where("tenant_id = ? AND app_id = ? AND status IN ? AND expires_at > ?",
+		tenantID, app.ID, []string{"verified", "expired"}, grace).
+		Distinct("domain").Find(&domains).Error; err != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "client verified domains unavailable", nil)
+	}
+	c.VerifiedDomains = make([]string, 0, len(domains))
+	for _, row := range domains {
+		c.VerifiedDomains = append(c.VerifiedDomains, row.Domain)
 	}
 	return c, nil
 }

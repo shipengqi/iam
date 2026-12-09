@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -18,9 +20,20 @@ import (
 
 // AppService 管理运行时 OIDC 客户端登记。所有策略在此集中校验，避免后台
 // 保存了 C1 执行链路根本不执行的配置；写操作经仓储事务递增权威版本。
-type AppService struct{ repo repository.AppRepository }
+type AppService struct {
+	repo    repository.AppRepository
+	domains VerifiedDomainReader
+}
 
-func NewAppService(repo repository.AppRepository) *AppService { return &AppService{repo: repo} }
+// NewAppService 接收可选的域名验证读取面：生产必须注入，未注入时任何自定义
+// resource identifier 都会被拒绝，因此不存在「没配置就放行」的降级路径。
+func NewAppService(repo repository.AppRepository, domains ...VerifiedDomainReader) *AppService {
+	s := &AppService{repo: repo}
+	if len(domains) > 0 {
+		s.domains = domains[0]
+	}
+	return s
+}
 
 type AppPolicy struct {
 	Name                             string
@@ -113,6 +126,54 @@ func checkList(label string, values []string, allowed map[string]bool) error {
 	return nil
 }
 
+// validateAppResourceAudiences 决定一个 audience 能否登记到应用上。
+// iam-userinfo 是默认内部 audience；iam-* 保留字必须平台授权；业务 URI
+// 必须落在应用已验证域名的 host 下，路径可不同。
+func validateAppResourceAudiences(ctx context.Context, tenantID, appID string, values []string, domains VerifiedDomainReader) error {
+	for _, resource := range values {
+		if allowedResources[resource] {
+			continue
+		}
+		lower := strings.ToLower(resource)
+		if lower == "iam-admin" || strings.HasPrefix(lower, "iam-") || strings.Contains(lower, "admin") {
+			return response.NewAPIError(response.CodeForbidden, "management audience requires separate authorization: "+resource, nil)
+		}
+		u, err := url.Parse(resource)
+		if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Fragment != "" || u.RawQuery != "" ||
+			u.User != nil || u.Opaque != "" || u.Host == "" {
+			return invalidApp("resource must be an absolute https URI without query or fragment: " + resource)
+		}
+		host := strings.ToLower(u.Hostname())
+		if host == "" || net.ParseIP(host) != nil || strings.Contains(u.Host, "@") {
+			return invalidApp("resource host must be a verified public hostname")
+		}
+		if domains == nil {
+			return invalidApp("domain verification is not configured")
+		}
+		ok, err := domains.HasUsableHost(ctx, appID, host)
+		if err != nil {
+			return response.NewAPIError(response.CodeStateUnavailable, "domain verification state unavailable", nil)
+		}
+		if !ok {
+			return invalidApp("resource host is not verified: " + host)
+		}
+	}
+	return nil
+}
+
+type boundDomainReader struct {
+	ctx    context.Context
+	appID  string
+	reader VerifiedDomainReader
+}
+
+func (r boundDomainReader) HasUsableHost(_ context.Context, _, host string) (bool, error) {
+	if r.reader == nil {
+		return false, nil
+	}
+	return r.reader.HasUsableHost(r.ctx, r.appID, host)
+}
+
 func containsString(values []string, value string) bool {
 	for _, item := range values {
 		if item == value {
@@ -123,7 +184,7 @@ func containsString(values []string, value string) bool {
 }
 
 // ValidateAppPolicy 返回可以直接落库的策略与一次性明文 secret（public 为空）。
-func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
+func ValidateAppPolicy(in AppCreateInput, domains ...VerifiedDomainReader) (AppPolicy, error) {
 	var out AppPolicy
 	in.Name = strings.TrimSpace(in.Name)
 	in.ClientID = strings.TrimSpace(in.ClientID)
@@ -209,13 +270,11 @@ func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
 	if len(out.ResourceAudiences) == 0 {
 		out.ResourceAudiences = []string{"iam-userinfo"}
 	}
-	for _, resource := range out.ResourceAudiences {
-		lower := strings.ToLower(resource)
-		if strings.Contains(lower, "admin") {
-			return out, invalidApp("management audience requires separate authorization: " + resource)
-		}
+	var domainReader VerifiedDomainReader
+	if len(domains) > 0 {
+		domainReader = domains[0]
 	}
-	if err := checkList("resource", out.ResourceAudiences, allowedResources); err != nil {
+	if err := validateAppResourceAudiences(context.Background(), "", "", out.ResourceAudiences, domainReader); err != nil {
 		return out, err
 	}
 
@@ -235,7 +294,9 @@ func ValidateAppPolicy(in AppCreateInput) (AppPolicy, error) {
 
 // Create 返回一次性明文 secret（仅 confidential），之后只能轮换、不能读回。
 func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *domain.App, error) {
-	policy, err := ValidateAppPolicy(in)
+	// 创建时还没有 appID，因此自定义 audience 无法证明域名归属；先创建应用，
+	// 完成域名验证后再通过 Update 登记业务 resource identifier。
+	policy, err := ValidateAppPolicy(in, s.domains)
 	if err != nil {
 		return "", nil, err
 	}
@@ -369,7 +430,7 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 		Scopes:                           orList(in.Scopes, app.Scopes),
 		ResourceAudiences:                orList(in.ResourceAudiences, app.ResourceAudiences),
 		AllowedOrigins:                   orList(in.AllowedOrigins, app.AllowedOrigins),
-	})
+	}, boundDomainReader{ctx: ctx, appID: app.ID, reader: s.domains})
 	if err != nil {
 		return nil, err
 	}

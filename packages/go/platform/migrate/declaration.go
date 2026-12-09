@@ -159,6 +159,7 @@ func Declared() Declaration {
 			{Version: 34, Name: "000034_rbac_deny_and_sod"},
 			{Version: 35, Name: "000035_app_builtin"},
 			{Version: 36, Name: "000036_app_permission_points"},
+			{Version: 37, Name: "000037_app_verified_domains"},
 		},
 		Numbering: []NumberingAlias{
 			{

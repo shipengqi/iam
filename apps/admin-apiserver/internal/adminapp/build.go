@@ -8,10 +8,12 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/appdomain"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/apppermission"
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/emailverification"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
@@ -117,7 +119,9 @@ func Build(infra Infra) (*App, error) {
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store))
 	appRepo := repository.NewGormAppRepository(store)
 	rbacSvc.WithServiceAccounts(appRepo)
-	appSvc := service.NewAppService(appRepo)
+	domainRepo := repository.NewGormVerifiedDomainRepository(store)
+	domainSvc := service.NewAppDomainService(domainRepo, domainverify.NewHTTPFetcher())
+	appSvc := service.NewAppService(appRepo, domainSvc)
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
 	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
@@ -142,6 +146,7 @@ func Build(infra Infra) (*App, error) {
 		userSvc, userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store),
 		repository.NewGormSCIMUserExtRepository(store),
-	)).WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc))
+	)).WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc)).
+		WithAppDomainSelfService(appdomain.NewRouter(infra.AuthClient, appRepo, domainSvc))
 	return &App{Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router)}, nil
 }

@@ -991,3 +991,21 @@ iam/
   - 两个服务都启用 `gin.Recovery()` 中间件，使用 `gin.ReleaseMode`。
   - **服务间通信（2026-11-28 更新）**：已引入 gRPC（`packages/go/proto/auth.proto`，`AuthService.ValidateToken/GetSession/CheckUsers`）。auth-service 在 `:18090` 暴露权威校验；admin-apiserver 的 Gin 中间件经 `AUTH_GRPC_ADDR` 调用 `ValidateToken`，失败返回 401，`/api/v1/tenants*` 额外要求 `superadmin`。管理面不再直接读 auth-service 的 token/session/user 表。实现见 `apps/auth-service/internal/grpcserver/` 与 `apps/admin-apiserver/internal/auth/`，交接见 `docs/archive/2026-11-29/HANDOFF.md` §2。
   - **Gin 切换真实端到端验证**：两个服务同时启动，实测 OIDC discovery、双模式验证码、`/tenants/t_test` 与 `/tenants/t_test/config` 路径参数解析均正常。全量 build/vet/test 通过，184 个测试函数。
+
+---
+
+## 18. 2026-12-09 授权面实施记录
+
+本轮按 [可执行实施规格](reviews/2026-12-09/implementation-spec.md) 完成七批改造，核心是把「权限点归属」「OAuth 授权面」「资源受众」三件事各自收回到唯一权威源：
+
+| 批次 | 实施结果 |
+|---|---|
+| D | RBAC 快照加载从全局互斥锁改为 per-tenant 锁；判定路径仍逐次读取权威 `policy_version`，撤销即时生效（ADR-0004 不变）。 |
+| A | 管理面权限码由路由显式声明并通过 proto 字段传给 auth-service；不再从路由 id 推导，也不接受 `attrs` 注入授权坐标。 |
+| F | 新增 PAR（RFC 9126）、RFC 8414 AS Metadata；OIDC Discovery 与 AS Metadata 共用字段源，issuer 一致；`revoke`/`end_session` 有 per-tenant 路由。 |
+| B | 新增 `app_permission_points` 与应用自助端点 `PUT /api/v1/apps/:appID/permission-points`；全量替换、幂等、消失点 deprecated；注册权限点不等于授权。 |
+| C | 业务 scope 参与 `Authorize` 判定；授权码与 `client_credentials` 签发都按主体实际 RBAC 权限做交集；业务 scope 只查应用 active 权限点目录。 |
+| E | 新增 RFC 7662 `POST /oauth2/introspect`（顶层 `active` 响应、`client_secret_basic`、无效 token 200 `active:false`）；原集中判定改名 `/oauth2/authorize-check`；删除旧 `/api/v1/introspect` 与 JS SDK `introspect()`。 |
+| G | 新增 `app_verified_domains` 与 RFC 9728 well-known 挑战验证；业务 `resource_audiences` 不再走静态白名单，必须落在已验证域名下；运行时 `resource` 逐码点精确匹配，不匹配返回 `invalid_target`。 |
+
+配套约束见 [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) 与 [权限点接入契约](contracts/PERMISSION-POINT-CONTRACT.md)。迁移 000036/000037 同时提供 PostgreSQL 与 MySQL 脚本，均在迁移声明中登记。

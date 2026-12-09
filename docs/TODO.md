@@ -1,11 +1,11 @@
 # 待实现与待验收清单
 
-> 维护日期：2026-12-08
+> 维护日期：2026-12-09
 > 原则：以当前代码为准，区分具体缺口、待验收事项与候选能力；候选能力不代表开发承诺。已完成项移到 [ARCHITECTURE.md](ARCHITECTURE.md) 的实现记录或归档。
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】/「仍未实现」的条目，以及历史设计稿中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
 > **已核准的缺陷修复**（26 项，2026-12-05 全部核准排期）见 [设计评审报告](reviews/2026-12-05/design-review.md)，按其 §6 批次推进；本文件不重复收录，重复项以评审报告为准。
-> B3 的 R-08（group → role）已完成设计评审并定案，见 [B3 设计评审](reviews/2026-12-05/group-role-design-review.md)；按 B3a～B3d 顺序实施。**B3a～B3d 均已完成**（§7/§8/§9/§10；决策见 [ADR-0012](adr/0012-group-role-bindings.md)）；真库用例待 DB 环境补跑。**R-09（service account + client_credentials）已完成**，设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。B4 的 R-11/R-12 已完成（§6.4）；R-14 的 DPoP 验证器与端点接入（cnf.jkt + introspect 持有证明）已交付；PAR/device code/token exchange 按 RFC 逐项排期。**B5（R-16/R-17/R-18）全部完成**，设计与实施记录见 [B5 设计评审](reviews/2026-12-05/b5-admin-plane-design.md)；真库验证见该文档 §5。**B6（R-21～R-26）全部完成**，实施记录见 [设计评审 §6.6](reviews/2026-12-05/design-review.md)；集中式 introspect 的运行时预算已落盘至 [可用性预算](contracts/INTROSPECT-AVAILABILITY-BUDGET.md)，实测 p99 与多副本 HA 仍在下列 P1 外部验收项。**补排的 R-15（域名驱动租户发现）、R-19（语义化权限码鉴权）、R-20（deny 优先与 SoD）均已完成**，记录见 [设计评审 §6.7～§6.9](reviews/2026-12-05/design-review.md)；000033/000034 已在 PG/MySQL `iam_verify` 实跑，R-20 双库真库用例通过。
+> B3 的 R-08（group → role）已完成设计评审并定案，见 [B3 设计评审](reviews/2026-12-05/group-role-design-review.md)；按 B3a～B3d 顺序实施。**B3a～B3d 均已完成**（§7/§8/§9/§10；决策见 [ADR-0012](adr/0012-group-role-bindings.md)）；真库用例待 DB 环境补跑。**R-09（service account + client_credentials）已完成**，设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。B4 的 R-11/R-12 已完成（§6.4）；R-14 的 DPoP 验证器与端点接入（cnf.jkt + introspect / authorize-check 持有证明）已交付；PAR 已交付（2026-12-09，RFC 9126 + RFC 8414），device code/token exchange 按 RFC 逐项排期。**B5（R-16/R-17/R-18）全部完成**，设计与实施记录见 [B5 设计评审](reviews/2026-12-05/b5-admin-plane-design.md)；真库验证见该文档 §5。**B6（R-21～R-26）全部完成**，实施记录见 [设计评审 §6.6](reviews/2026-12-05/design-review.md)；集中式 introspect 的运行时预算已落盘至 [可用性预算](contracts/INTROSPECT-AVAILABILITY-BUDGET.md)，实测 p99 与多副本 HA 仍在下列 P1 外部验收项。**补排的 R-15（域名驱动租户发现）、R-19（语义化权限码鉴权）、R-20（deny 优先与 SoD）均已完成**，记录见 [设计评审 §6.7～§6.9](reviews/2026-12-05/design-review.md)；000033/000034 已在 PG/MySQL `iam_verify` 实跑，R-20 双库真库用例通过。
 
 ---
 
@@ -17,7 +17,7 @@
 
 - **邮件与消息**：真实 SMTP / broker、邮件实际到达与退信、发送配额监控与退信告警、真实 Redis 限流计数与多实例 token CAS。
 - **部署与域名**：部署域名 DNS/TLS、公网域名与 CA、K8s 集群部署、gRPC mTLS、真实 Kafka broker、MySQL 业务 profile、多副本 HA。
-- **浏览器与身份源**：完整浏览器 e2e（本机既有 14 条依赖相关失败，需换环境补跑）、真实浏览器跨域调用 introspect、真实外部 IdP/LDAP/SAML 对接与自助联邦绑定 UI。
+- **浏览器与身份源**：完整浏览器 e2e（本机既有 14 条依赖相关失败，需换环境补跑）、真实外部 IdP/LDAP/SAML 对接与自助联邦绑定 UI。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`。
 
 本地单测、内存 adapter、mock 与真库指定批次验收只能证明代码路径与已声明的边界，不证明外部系统行为。
 

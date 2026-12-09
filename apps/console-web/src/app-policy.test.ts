@@ -37,6 +37,12 @@ test("draft 保留完整策略，toPatch 只输出后端白名单字段", () => 
   assert.equal(JSON.stringify(patch).includes("client_secret"), false);
 });
 
+test("已验证域名下的 https audience 可以登记", () => {
+  const draft = { ...draftOf(app), resourceAudiences: "https://api.example.com/v1" };
+  assert.equal(validateDraft(draft), null);
+  assert.deepEqual(toPatch(draft).resource_audiences, ["https://api.example.com/v1"]);
+});
+
 test("服务端允许的字段集合在客户端提前校验", () => {
   const base = draftOf(app);
   assert.equal(validateDraft(base), null);
@@ -52,6 +58,7 @@ test("服务端允许的字段集合在客户端提前校验", () => {
     [{ grantTypes: "authorization_code\npassword" }, /授权类型/],
     [{ scopes: "openid\nadmin" }, /scope/],
     [{ resourceAudiences: "iam-admin" }, /资源受众/],
+    [{ resourceAudiences: "https://api.example.com/v1?x=1" }, /资源受众/],
   ];
   for (const [patch, expected] of cases) {
     const message = validateDraft({ ...base, ...patch });
