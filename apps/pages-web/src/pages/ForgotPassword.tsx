@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
@@ -12,34 +12,25 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
   const { submit, state, reset } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
   const [identifier, setIdentifier] = useState("");
-  const flow = useCaptchaFlow({ imageEnabled });
-  const submitting = useRef(false);
+  const flow = useCaptchaFlow({
+    imageEnabled,
+    submit,
+    buildIntent: (captcha) => ({
+      kind: "forgotPassword",
+      identifier,
+      ...(captcha ? { captcha } : {}),
+    }),
+  });
 
   useEffect(() => { reset(); }, [reset]);
 
-  async function performSubmit(answer: CaptchaAnswer | undefined) {
-    if (submitting.current) return;
-    submitting.current = true;
-    try {
-      const result = await submit({
-        kind: "forgotPassword",
-        identifier,
-        ...(answer ? { captcha: answer } : {}),
-      });
-      flow.apply(result);
-    } finally {
-      submitting.current = false;
-    }
-  }
-
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    void performSubmit(flow.answer);
+    flow.submit();
   }
 
   function handleCaptchaConfirm(answer: CaptchaAnswer) {
     flow.confirm(answer);
-    void performSubmit(answer);
   }
 
   if (state.screen === "sent") {

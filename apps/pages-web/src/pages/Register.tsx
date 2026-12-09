@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PublicTenantConfig } from "@iam/sdk-js";
@@ -25,41 +25,32 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state, reset } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
-  const flow = useCaptchaFlow({ imageEnabled });
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const submitting = useRef(false);
+  const flow = useCaptchaFlow({
+    imageEnabled,
+    submit,
+    buildIntent: (captcha) => ({
+      kind: "register",
+      phone: phone || undefined,
+      email: email || undefined,
+      displayName: displayName || undefined,
+      password,
+      ...(captcha ? { captcha } : {}),
+    }),
+  });
 
   useEffect(() => { reset(); }, [reset]);
 
-  async function performSubmit(answer: CaptchaAnswer | undefined) {
-    if (submitting.current) return;
-    submitting.current = true;
-    try {
-      const result = await submit({
-        kind: "register",
-        phone: phone || undefined,
-        email: email || undefined,
-        displayName: displayName || undefined,
-        password,
-        ...(answer ? { captcha: answer } : {}),
-      });
-      flow.apply(result);
-    } finally {
-      submitting.current = false;
-    }
-  }
-
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    void performSubmit(flow.answer);
+    flow.submit();
   }
 
   function handleCaptchaConfirm(answer: CaptchaAnswer) {
     flow.confirm(answer);
-    void performSubmit(answer);
   }
 
   if (state.screen === "done") {

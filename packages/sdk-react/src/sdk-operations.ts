@@ -4,20 +4,7 @@
 
 import type { IAMClient } from "@iam/sdk-js";
 import { normalizeLogin, normalizeVerification } from "./challenge-normalizer.ts";
-import type { AuthOperations, CaptchaRef, WebAuthnCredentialView } from "./ports.ts";
-
-function captchaOf(captcha?: CaptchaRef) {
-  if (!captcha) return undefined;
-  return {
-    id: captcha.id,
-    ...(captcha.text === undefined ? {} : { text: captcha.text }),
-    ...(captcha.x === undefined ? {} : { x: captcha.x }),
-    ...(captcha.y === undefined ? {} : { y: captcha.y }),
-    // points 是点选验证码的多目标答案；漏掉会让登录链路的点击校验必然失败。
-    ...(captcha.points === undefined ? {} : { points: captcha.points }),
-    ...(captcha.angle === undefined ? {} : { angle: captcha.angle }),
-  };
-}
+import type { AuthOperations, WebAuthnCredentialView } from "./ports.ts";
 
 /**
  * client 可直接传实例，也可传解析函数：React 绑定在 provider 生命周期内保持
@@ -31,7 +18,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
       return client.login({
         identifier: input.identifier,
         password: input.password,
-        ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
+        ...(input.captcha ? { captcha: input.captcha } : {}),
       });
     }, "login"),
     ssoLogin: (input) => normalizeLogin(() => {
@@ -39,13 +26,13 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
       return client.ssoLogin({
         identifier: input.identifier,
         password: input.password,
-        ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
+        ...(input.captcha ? { captcha: input.captcha } : {}),
       });
     }, "ssoLogin"),
     forgotPassword: async (identifier, captcha) => {
       await resolveClient().forgotPassword({
         identifier,
-        ...(captcha ? { captcha: captchaOf(captcha) } : {}),
+        ...(captcha ? { captcha: captcha } : {}),
       });
     },
     resetPassword: async (token, password) => {
@@ -57,7 +44,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
     resendEmailVerification: async (identifier, captcha) => {
       await resolveClient().resendEmailVerification({
         identifier,
-        ...(captcha ? { captcha: captchaOf(captcha) } : {}),
+        ...(captcha ? { captcha: captcha } : {}),
       });
     },
     register: async (input) => {
@@ -66,7 +53,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
         ...(input.email ? { email: input.email } : {}),
         ...(input.displayName ? { display_name: input.displayName } : {}),
         password: input.password,
-        ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
+        ...(input.captcha ? { captcha: input.captcha } : {}),
       });
     },
     // 状态机交出它持有的归一化挑战；adapter 只取 token 提交，并让归一化器

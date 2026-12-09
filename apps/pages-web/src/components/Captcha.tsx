@@ -1,20 +1,18 @@
 import { useEffect, useId, useState, type MouseEvent } from "react";
-import { IAMClient, type CaptchaChallenge, type CaptchaBehaviorType, type CaptchaKind } from "@iam/sdk-js";
+import {
+  IAMClient,
+  type CaptchaAnswer,
+  type CaptchaChallenge,
+  type CaptchaBehaviorType,
+  type CaptchaKind,
+} from "@iam/sdk-js";
 import { Card } from "@iam/ui/card-view";
 import { useI18n } from "../i18n";
 import { RotateCaptcha } from "./RotateCaptcha";
 import { SlideCaptcha } from "./SlideCaptcha";
 import { captchaImageSrc } from "./captcha-image";
 
-export interface CaptchaAnswer {
-  id: string;
-  text?: string;
-  x?: number;
-  y?: number;
-  /** 点选：按用户点击顺序排列的坐标。 */
-  points?: Array<{ x: number; y: number }>;
-  angle?: number;
-}
+export type { CaptchaAnswer };
 
 interface CaptchaProps {
   client: IAMClient;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
@@ -12,11 +12,18 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state, reset } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
-  const flow = useCaptchaFlow({ imageEnabled });
   const token = new URLSearchParams(window.location.search).get("token") || "";
   const [identifier, setIdentifier] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const submitting = useRef(false);
+  const flow = useCaptchaFlow({
+    imageEnabled,
+    submit,
+    buildIntent: (captcha) => ({
+      kind: "resendVerification",
+      identifier,
+      ...(captcha ? { captcha } : {}),
+    }),
+  });
 
   useEffect(() => {
     reset();
@@ -26,30 +33,14 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
     }
   }, [token, reset, submit]);
 
-  async function performResend(answer: CaptchaAnswer | undefined) {
-    if (submitting.current) return;
-    submitting.current = true;
-    setSubmitted(true);
-    try {
-      const result = await submit({
-        kind: "resendVerification",
-        identifier,
-        ...(answer ? { captcha: answer } : {}),
-      });
-      flow.apply(result);
-    } finally {
-      submitting.current = false;
-    }
-  }
-
   function handleResend(event: FormEvent) {
     event.preventDefault();
-    void performResend(flow.answer);
+    setSubmitted(true);
+    flow.submit();
   }
 
   function handleCaptchaConfirm(answer: CaptchaAnswer) {
     flow.confirm(answer);
-    void performResend(answer);
   }
 
   if (state.screen === "done") {

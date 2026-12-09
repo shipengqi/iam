@@ -20,11 +20,23 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
   const sessionExpired = new URLSearchParams(window.location.search).get("session_expired") === "1";
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
-  const flow = useCaptchaFlow({ imageEnabled });
+  // 租户发现结果供重提复用：行为挑战确认后 hook 会用最新闭包重建 intent，
+  // 但不能重复发现租户，故把解析结果留在 ref 里。
+  const tenantIDRef = useRef<string | undefined>(undefined);
+  const flow = useCaptchaFlow({
+    imageEnabled,
+    submit,
+    buildIntent: (captcha) => ({
+      kind: "login",
+      identifier,
+      password,
+      captcha,
+      sso: !!config?.auth.sso_enabled,
+      ...(tenantIDRef.current ? { tenantID: tenantIDRef.current } : {}),
+    }),
+  });
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | undefined>(undefined);
-  const pendingTenant = useRef<string | undefined>(undefined);
-  const submitting = useRef(false);
 
   useEffect(() => { reset(); }, [reset]);
 
@@ -52,38 +64,16 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
     }
   }
 
-  async function performSubmit(answer: CaptchaAnswer | undefined, tenantID?: string) {
-    if (submitting.current) return;
-    submitting.current = true;
-    try {
-      const result = await submit({
-        kind: "login",
-        identifier,
-        password,
-        captcha: answer,
-        sso: !!config?.auth.sso_enabled,
-        ...(tenantID ? { tenantID } : {}),
-      });
-      if (result.status === "captcha-required" && result.kinds.includes("behavior")) {
-        pendingTenant.current = tenantID;
-      }
-      flow.apply(result);
-    } finally {
-      submitting.current = false;
-    }
-  }
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const tenantID = await resolveTenant();
     if (tenantID === null) return;
-    void performSubmit(flow.answer, tenantID);
+    tenantIDRef.current = tenantID;
+    flow.submit();
   }
 
   function handleCaptchaConfirm(answer: CaptchaAnswer) {
     flow.confirm(answer);
-    void performSubmit(answer, pendingTenant.current);
-    pendingTenant.current = undefined;
   }
 
   return (

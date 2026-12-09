@@ -145,38 +145,28 @@ test("client 解析函数每次操作都取最新 client", async () => {
   assert.deepEqual(secondCalls, [{ method: "forgotPassword", args: [{ identifier: "alice@example.com" }] }]);
 });
 
-test("captchaOf 透传 rotate 角度，缺省时不产生 angle 字段", async () => {
-  const calls: Call[] = [];
-  const ops = createSdkOperations(fakeClient(calls));
-  await ops.login({
-    identifier: "alice",
-    password: "pw",
-    captcha: { id: "cap-rotate", angle: 217 },
-  });
-  const login = calls.find((call) => call.method === "login");
-  assert.deepEqual(login?.args[0], {
-    identifier: "alice",
-    password: "pw",
-    captcha: { id: "cap-rotate", angle: 217 },
-  });
-
-  calls.length = 0;
-  await ops.login({
-    identifier: "alice",
-    password: "pw",
-    captcha: { id: "cap-click", x: 12, y: 34 },
-  });
-  const click = calls.find((call) => call.method === "login");
-  assert.deepEqual((click?.args[0] as { captcha: Record<string, unknown> }).captcha, {
-    id: "cap-click", x: 12, y: 34,
-  });
-});
-
-test("captchaOf 不丢 points：点选多目标答案必须传到 sdk-js", async () => {
+// 验证码答案从 port 到 sdk-js 是零转换透传：CaptchaRef 就是 CaptchaAnswer，
+// 字段增删由编译器贯通。这里守住「adapter 不改写答案」这条跨 seam 契约。
+test("验证码答案原样透传到 sdk-js（angle / 坐标 / points 均不丢）", async () => {
   const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
   const points = [{ x: 11, y: 22 }, { x: 33, y: 44 }];
+
+  await ops.login({ identifier: "alice", password: "pw", captcha: { id: "cap-rotate", angle: 217 } });
+  let login = calls.find((call) => call.method === "login");
+  assert.deepEqual(login?.args[0], {
+    identifier: "alice", password: "pw", captcha: { id: "cap-rotate", angle: 217 },
+  });
+
+  calls.length = 0;
+  await ops.login({ identifier: "alice", password: "pw", captcha: { id: "cap-click", x: 12, y: 34 } });
+  login = calls.find((call) => call.method === "login");
+  assert.deepEqual((login?.args[0] as { captcha: Record<string, unknown> }).captcha, {
+    id: "cap-click", x: 12, y: 34,
+  });
+
+  calls.length = 0;
   await ops.login({ identifier: "alice", password: "pw", captcha: { id: "cap-multi", points } });
-  const login = calls.find((call) => call.method === "login");
+  login = calls.find((call) => call.method === "login");
   assert.deepEqual((login?.args[0] as { captcha: { points: unknown } }).captcha.points, points);
 });

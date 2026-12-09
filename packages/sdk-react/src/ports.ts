@@ -1,7 +1,11 @@
 // C4 内部 port 与共享类型。
 // 约束：本文件只有类型，不含任何运行时 import（Node 22 类型剥离后为空模块）。
 
+import type { CaptchaAnswer } from "@iam/sdk-js";
 import type { MessageKey } from "./messages.ts";
+
+/** 验证码答案与 sdk-js wire 类型是同一个定义：字段增删由编译器贯通，不存在搬运桥。 */
+export type CaptchaRef = CaptchaAnswer;
 
 /**
  * 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。
@@ -21,17 +25,6 @@ export type AuthIntent =
   | { kind: "passkeyLogin"; identifier: string }
   | { kind: "passkeyRegister" }
   | { kind: "passkeyRemove"; credentialID: string };
-
-export interface CaptchaRef {
-  id: string;
-  text?: string;
-  x?: number;
-  y?: number;
-  /** click 多点有序答案；为空时服务端兼容旧的单坐标 x/y。 */
-  points?: Array<{ x: number; y: number }>;
-  /** rotate 答案：顺时针 0-359 度。 */
-  angle?: number;
-}
 
 /** 结果去向：module 在成功后执行，页面不再自己跳转或刷新。 */
 export type Destination =
