@@ -172,10 +172,13 @@ type tenantSnapshot struct {
 
 // Enforcer 封装 Casbin，每个租户一个快照，每个租户+组织作用域一个实例。
 type Enforcer struct {
-	store     PolicyStore
-	ttl       time.Duration // 生产仍在每次判定前校验主库版本；TTL 仅控制重载
-	mu        sync.RWMutex
-	loadMu    sync.Mutex
+	store PolicyStore
+	ttl   time.Duration // 生产仍在每次判定前校验主库版本；TTL 仅控制重载
+	mu    sync.RWMutex
+	// loadLocks 是租户专属的加载锁（tenantID → *sync.Mutex）。锁的意图只是
+	// 「同一租户内串行加载/发布，防止旧 loader 覆盖新 loader」，不同租户的快照
+	// 互不相关，因此不能共用一把全局锁——那会把所有租户的判定串行化。
+	loadLocks sync.Map
 	snapshots map[string]*tenantSnapshot
 }
 
@@ -266,10 +269,19 @@ func (e *Enforcer) loadView(ctx context.Context, tenantID string) (PolicyView, e
 		ABACPolicies: abacPolicies, Exclusions: exclusions}, nil
 }
 
+// tenantLoadLock 返回该租户专属的加载锁。语义与原全局锁一致（防旧 loader
+// 覆盖新 loader），只是不再跨租户串行。
+func (e *Enforcer) tenantLoadLock(tenantID string) *sync.Mutex {
+	lock, _ := e.loadLocks.LoadOrStore(tenantID, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
 func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSnapshot, error) {
-	// Serialize loading/publication so an older loader cannot overwrite a newer one.
-	e.loadMu.Lock()
-	defer e.loadMu.Unlock()
+	// Serialize loading/publication per tenant so an older loader cannot
+	// overwrite a newer one, without serializing unrelated tenants.
+	loadLock := e.tenantLoadLock(tenantID)
+	loadLock.Lock()
+	defer loadLock.Unlock()
 	authority, authoritative := e.store.(AuthoritativePolicyStore)
 	for attempt := 0; attempt < 3; attempt++ {
 		var version int64
