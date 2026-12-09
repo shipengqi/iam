@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +36,10 @@ func NewOrgService(repo repository.OrgRepository, unit UnitOfWork) *OrgService {
 	return &OrgService{repo: repo, unit: unit}
 }
 
+// orgCodePattern 与 console-web 的 org-code.ts 保持一致：
+// 1–64 位小写字母/数字/`-`/`_`，且以字母或数字开头。
+var orgCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
 // orgDepthLimitError 是组织深度超限的唯一错误语义；创建与移动共用同一上限。
 func orgDepthLimitError() *response.APIError {
 	return response.NewAPIError(response.CodeOrgDepthLimit, "org depth limit exceeded", map[string]int{
@@ -48,6 +53,10 @@ func (s *OrgService) create(ctx context.Context, input OrgCreateInput) (*domain.
 	name := strings.TrimSpace(input.Name)
 	if code == "" || name == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "code and name are required", nil)
+	}
+	if !orgCodePattern.MatchString(code) {
+		return nil, response.NewAPIError(response.CodeValidation,
+			"org code must be 1-64 lowercase letters, digits, '-' or '_', starting with a letter or digit", nil)
 	}
 	exists, err := s.repo.ExistsByCode(ctx, code)
 	if err != nil {

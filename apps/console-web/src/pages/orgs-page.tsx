@@ -7,6 +7,7 @@ import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { MFA_FACTORS, type MfaFactor } from "../tenant-config.ts";
 import { useOrgMfaPolicy } from "../use-org-mfa-policy.ts";
+import { isValidOrgCode, suggestOrgCode } from "../org-code.ts";
 
 function OrgMfaPanel({ orgID }: { orgID: string }) {
   const { draft, loading, saving, error, errors, retry, reload, save, update, toggleFactor } = useOrgMfaPolicy(orgID);
@@ -57,11 +58,24 @@ export function OrgsPage() {
   const [confirming, setConfirming] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
+  const [codeEdited, setCodeEdited] = useState(false);
   const [parentId, setParentId] = useState("");
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
   const selected = directory.org(scope ?? "") || null;
-  const openCreate = () => { setParentId(scope ?? ""); setCreating(true); };
+  const openCreate = () => {
+    setName(""); setCode(""); setCodeEdited(false); setParentId(scope ?? ""); setCreating(true);
+  };
+  const trimmedName = name.trim();
+  const trimmedCode = code.trim();
+  const codeError = !trimmedCode
+    ? t("orgs.error.codeRequired")
+    : !isValidOrgCode(trimmedCode)
+      ? t("orgs.error.codeInvalid")
+      : nodes.some((node) => node.org.code === trimmedCode)
+        ? t("orgs.error.codeDuplicate")
+        : "";
+  const canCreate = Boolean(trimmedName && !codeError);
 
   return (
     <>
@@ -123,17 +137,26 @@ export function OrgsPage() {
         <Modal
           title={t("orgs.create")}
           onClose={() => setCreating(false)}
-          footer={<PendingButton className="btn primary" form="org-form" pending={creatingPending} disabled={!name.trim()}>{t("common.create")}</PendingButton>}
+          footer={<PendingButton className="btn primary" form="org-form" pending={creatingPending} disabled={!canCreate}>{t("common.create")}</PendingButton>}
         >
           <form id="org-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
-            if (!name.trim()) return;
-            const result = await addOrg({ name: name.trim(), code: code.trim() || name.trim(), ...(parentId ? { parentId } : {}) });
+            if (!canCreate) return;
+            const result = await addOrg({ name: trimmedName, code: trimmedCode, ...(parentId ? { parentId } : {}) });
             if (!result.ok) return;
-            setName(""); setCode(""); setParentId(""); setCreating(false);
+            setName(""); setCode(""); setCodeEdited(false); setParentId(""); setCreating(false);
           }}>
-            <label className="full"><span>{t("orgs.name")}</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={t("orgs.namePlaceholder")} autoFocus /></label>
-            <label><span>{t("orgs.code")}</span><input value={code} onChange={(event) => setCode(event.target.value)} placeholder="algorithm" /></label>
+            <label className="full"><span>{t("orgs.name")}</span><input value={name} onChange={(event) => {
+              const next = event.target.value;
+              setName(next);
+              if (!codeEdited) setCode(suggestOrgCode(next));
+            }} placeholder={t("orgs.namePlaceholder")} autoFocus /></label>
+            <label className="full"><span>{t("orgs.code")}</span><input value={code} onChange={(event) => {
+              setCodeEdited(true); setCode(event.target.value);
+            }} aria-invalid={Boolean(codeError) && (Boolean(trimmedName) || codeEdited)} placeholder="algorithm" /></label>
+            <p className="hint full">{t("orgs.codeHint")}</p>
+            <p className="hint full">{t("orgs.codeFinal", { code: trimmedCode || "—" })}</p>
+            {codeError && (Boolean(trimmedName) || codeEdited) ? <p className="policy-error full" role="alert">{codeError}</p> : null}
             <label><span>{t("orgs.parent")}</span><OrgPicker value={parentId} onChange={setParentId} nullLabel={t("orgs.noParent")} /></label>
           </form>
         </Modal>

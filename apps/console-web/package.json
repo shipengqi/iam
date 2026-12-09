@@ -17,12 +17,13 @@
     "@iam/sdk-js": "workspace:*",
     "@iam/sdk-react": "workspace:*",
     "@iam/ui": "workspace:*",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
     "@playwright/test": "^1.65.1",
+    "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
     "typescript": "^7.0.0",

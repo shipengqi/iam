@@ -1,15 +1,16 @@
 package service_test
 
 import (
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"context"
 	"fmt"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
+	"strings"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
-	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 func orgCtx() context.Context {
@@ -113,6 +114,24 @@ func TestOrgCreateDuplicateCode(t *testing.T) {
 	_, err := svc.Create(orgCtx(), service.OrgCreateInput{Name: "B", Code: "dup"})
 	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeConflict {
 		t.Fatalf("expected CONFLICT, got %v", err)
+	}
+}
+
+func TestOrgCreateValidatesCodeFormat(t *testing.T) {
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+
+	invalid := []string{"", "算法组", "RD", "rd team", "-rd", "_rd", "rd:team", strings.Repeat("a", 65)}
+	for _, code := range invalid {
+		_, err := svc.Create(orgCtx(), service.OrgCreateInput{Name: "X", Code: code})
+		if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeValidation {
+			t.Fatalf("code %q: expected VALIDATION, got %v", code, err)
+		}
+	}
+
+	for _, code := range []string{"rd", "rd-team_2", "123", strings.Repeat("a", 64)} {
+		if _, err := svc.Create(orgCtx(), service.OrgCreateInput{Name: "X", Code: code}); err != nil {
+			t.Fatalf("code %q should be accepted: %v", code, err)
+		}
 	}
 }
 

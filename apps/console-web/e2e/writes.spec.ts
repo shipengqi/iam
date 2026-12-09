@@ -148,6 +148,43 @@ test("Webhook 创建、启停与删除走真实 admin API", async ({ page }) => 
   expect(mock.requests.some((request) => request.method === "DELETE" && request.path === "/api/v1/webhooks/wh-2")).toBe(true);
 });
 
+test("新建组织：中文名生成拼音建议值，可编辑，提交值与展示一致", async ({ page }) => {
+  const mock = await mockConsole(page);
+  await gotoConsole(page, "#orgs");
+  await page.getByRole("button", { name: "新建组织" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "新建组织" });
+
+  await dialog.getByLabel("组织名称").fill("算法团队");
+  const codeInput = dialog.getByLabel("标识 code（必填）");
+  await expect(codeInput).toHaveValue("suan-fa-tuan-dui");
+  await expect(dialog).toContainText("最终提交 code：suan-fa-tuan-dui");
+
+  await codeInput.fill("algo-team");
+  await expect(dialog).toContainText("最终提交 code：algo-team");
+  await dialog.getByRole("button", { name: "创建" }).click();
+
+  await expect(dialog).toHaveCount(0);
+  const created = mock.requests.find((request) => request.method === "POST" && request.path === "/api/v1/orgs");
+  expect(bodyOf(created)).toMatchObject({ name: "算法团队", code: "algo-team" });
+});
+
+test("新建组织：重复或非法 code 提前提示并禁用创建", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page, "#orgs");
+  await page.getByRole("button", { name: "新建组织" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "新建组织" });
+  const codeInput = dialog.getByLabel("标识 code（必填）");
+
+  await dialog.getByLabel("组织名称").fill("算法组");
+  await codeInput.fill("algo");
+  await expect(dialog.getByText("标识 code 已存在，请修改")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "创建" })).toBeDisabled();
+
+  await codeInput.fill("算法组");
+  await expect(dialog.getByText("code 需为 1–64 位小写字母、数字、- 或 _，且以字母或数字开头")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "创建" })).toBeDisabled();
+});
+
 test("写失败展示服务端错误文案，且不把未提交数据显示成已保存", async ({ page }) => {
   const mock = await mockConsole(page, { fail: ["/api/v1/orgs"] });
   await gotoConsole(page, "#orgs");
