@@ -3,22 +3,26 @@ package handler
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
 
-// Introspector 是 HTTP introspect 端点所需的决策 seam。
+// Introspector 是 HTTP 端点所需的决策 seam。
 // 生产由本进程的 grpcserver.Server 实现——与 gRPC Authorize 共用同一份逻辑，
 // 避免 HTTP 与 gRPC 两条路径给出不同结论。
 type Introspector interface {
 	Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error)
 }
 
-// IntrospectInput 是资源端 SDK 的请求体。身份不传 userID——由 token 解析，不可伪造。
+// IntrospectInput 是集中式策略判定的请求体。身份不传 userID——由 token 解析，不可伪造。
 // TenantID 是调用方（资源服务器）自身的租户，配合 Basic 凭证定位调用方 client。
 type IntrospectInput struct {
 	TenantID string            `json:"tenant_id"`
@@ -34,9 +38,158 @@ type IntrospectInput struct {
 	DPoPURL    string `json:"dpop_url,omitempty"`
 }
 
-// introspect 把 token + 资源 + 动作交给同一决策器，返回 allowed / 身份 / 角色。
-// 认证/系统失败（error_code 非空）→ 401；策略拒绝 → allowed=false（200）。
-func (r *OIDCRouter) introspect(c *gin.Context) {
+// introspectionResponse 是 RFC 7662 §2.2 的顶层响应，不套平台 envelope。
+// 无效/过期/撤销/audience 不符统一返回 active:false，不泄漏判定细节。
+type introspectionResponse struct {
+	Active        bool     `json:"active"`
+	Scope         string   `json:"scope,omitempty"`
+	ClientID      string   `json:"client_id,omitempty"`
+	Subject       string   `json:"sub,omitempty"`
+	Expires       int64    `json:"exp,omitempty"`
+	IssuedAt      int64    `json:"iat,omitempty"`
+	Audience      string   `json:"aud,omitempty"`
+	Issuer        string   `json:"iss,omitempty"`
+	TokenType     string   `json:"token_type,omitempty"`
+	Permissions   []string `json:"permissions,omitempty"`
+	ActorType     string   `json:"actor_type,omitempty"`
+	TenantID      string   `json:"tid,omitempty"`
+	PolicyVersion int64    `json:"pv,omitempty"`
+	JTI           string   `json:"jti,omitempty"`
+}
+
+func writeIntrospection(w http.ResponseWriter, resp introspectionResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error": code, "error_description": description,
+	})
+}
+
+// absoluteRequestURI 把服务端收到的相对 URL 还原成 DPoP htu 所需的绝对 URI。
+func absoluteRequestURI(req *http.Request) string {
+	if req.URL.IsAbs() {
+		return req.URL.String()
+	}
+	u := *req.URL
+	u.Host = req.Host
+	if u.Scheme == "" {
+		u.Scheme = "https"
+		if req.TLS == nil && (strings.HasPrefix(req.Host, "localhost") || strings.HasPrefix(req.Host, "127.0.0.1")) {
+			u.Scheme = "http"
+		}
+	}
+	return u.String()
+}
+
+// rfcIntrospect 是 RFC 7662 introspection 端点。调用方用 client_secret_basic
+// 认证；被检查的 token 只在 form body 中传递。标准响应只有 active:true 的
+// token 元数据，资源判定请走 /oauth2/authorize-check。
+func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
+	c.Writer.Header().Set("Cache-Control", "no-store")
+	inactive := introspectionResponse{Active: false}
+	if err := c.Request.ParseForm(); err != nil {
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+	// 调用方认证先于 token 校验：401 只表示调用方未认证，不泄漏 token 状态。
+	clientID, secret, ok := c.Request.BasicAuth()
+	if !ok {
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server credentials required")
+		return
+	}
+	token := strings.TrimSpace(c.PostForm("token"))
+	if token == "" {
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+	if hint := strings.TrimSpace(c.PostForm("token_type_hint")); hint != "" && !strings.EqualFold(hint, "access_token") {
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+	// per-tenant 路由从路径取租户；根路由优先用显式 tenant_id，最后才用
+	// token 的未验签 tid 作为索引提示。提示只用于选租户查 client/密钥，
+	// 不能绕过 Basic 认证或 token 验签。
+	tenantID := r.surface.TenantID(c.Request)
+	if tenantID == "" {
+		tenantID = strings.TrimSpace(c.PostForm("tenant_id"))
+	}
+	if tenantID == "" {
+		if hinted, err := oidc.UnverifiedTenantID(token); err == nil {
+			tenantID = hinted
+		}
+	}
+	if tenantID == "" {
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "tenant is required")
+		return
+	}
+	caller, err := r.introspectAuth.Authenticate(c.Request.Context(), tenantID, clientID, secret)
+	if err != nil {
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
+		return
+	}
+	// 调用方只能 introspect 自己登记的 audience 的 token；没有登记时无权限。
+	if len(caller.ResourceAudiences) == 0 {
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+	var claims oidc.TokenClaims
+	verified := false
+	for _, audience := range caller.ResourceAudiences {
+		claims, err = r.keys.VerifyAccessToken(c.Request.Context(), token, audience)
+		if err == nil {
+			verified = true
+			break
+		}
+	}
+	if !verified || claims.TenantID != tenantID {
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+
+	// DPoP-bound token 的持有证明同样适用：缺少或证明无效一律 active:false。
+	// introspect 的 401 只保留给调用方认证失败，不把 token 级错误伪装成 401。
+	proof := strings.TrimSpace(c.GetHeader("DPoP"))
+	if claims.CNFJKT != "" {
+		if proof == "" || r.dpopVerify == nil {
+			writeIntrospection(c.Writer, inactive)
+			return
+		}
+		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, c.Request.Method, absoluteRequestURI(c.Request), token)
+		if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
+			writeIntrospection(c.Writer, inactive)
+			return
+		}
+	} else if proof != "" {
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+
+	writeIntrospection(c.Writer, introspectionResponse{
+		Active:        true,
+		Scope:         claims.Scope,
+		ClientID:      claims.ClientID,
+		Subject:       claims.Subject,
+		Expires:       claims.Expires,
+		IssuedAt:      claims.IssuedAt,
+		Audience:      claims.Audience,
+		Issuer:        claims.Issuer,
+		TokenType:     "Bearer",
+		Permissions:   scopecheck.BusinessCodes(claims.Scope),
+		ActorType:     claims.ActorType,
+		TenantID:      claims.TenantID,
+		PolicyVersion: claims.PolicyVersion,
+		JTI:           claims.JTI,
+	})
+}
+
+// authorizeCheck 是集中式策略判定端点：输入 token + 资源 + 动作，输出
+// allowed / 身份 / 角色。它与 gRPC Authorize 共用同一个决策器。
+func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 	var in IntrospectInput
 	if err := r.surface.DecodeJSON(c.Request, &in); err != nil {
 		response.Fail(c.Writer, err)
@@ -47,18 +200,18 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 			"token, resource and action are required", nil))
 		return
 	}
-	// RFC 7662：introspection 端点必须认证调用方。使用 client_secret_basic；
-	// 凭证错误一律 401，不区分「client 不存在」与「secret 错误」。
 	clientID, secret, ok := c.Request.BasicAuth()
 	if !ok {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
-			"resource server credentials required", nil))
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server credentials required")
 		return
 	}
-	caller, err := r.introspectAuth.Authenticate(c.Request.Context(), strings.TrimSpace(in.TenantID), clientID, secret)
+	tenantID := r.surface.TenantID(c.Request)
+	if tenantID == "" {
+		tenantID = strings.TrimSpace(in.TenantID)
+	}
+	caller, err := r.introspectAuth.Authenticate(c.Request.Context(), tenantID, clientID, secret)
 	if err != nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
-			"resource server authentication failed", nil))
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 		return
 	}
 	if len(caller.ResourceAudiences) > 0 && !slices.Contains(caller.ResourceAudiences, in.Resource) {
@@ -72,17 +225,16 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 	proof := strings.TrimSpace(in.DPoP)
 	if claimsErr == nil && claims.CNFJKT != "" {
 		if proof == "" || r.dpopVerify == nil {
-			response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "DPoP proof required", nil))
+			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "DPoP proof required")
 			return
 		}
 		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, in.DPoPMethod, in.DPoPURL, in.Token)
 		if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
-			response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "invalid DPoP proof", nil))
+			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "invalid DPoP proof")
 			return
 		}
 	} else if proof != "" {
-		// bearer token 却带证明：拒绝，避免调用方误以为已受 DPoP 保护。
-		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "token is not DPoP-bound", nil))
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "token is not DPoP-bound")
 		return
 	}
 	resp, err := r.introspector.Authorize(c.Request.Context(), &authpb.AuthorizeRequest{
@@ -91,12 +243,11 @@ func (r *OIDCRouter) introspect(c *gin.Context) {
 	})
 	if err != nil || resp == nil {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
-			"introspection failed", nil))
+			"authorization check failed", nil))
 		return
 	}
 	if resp.GetErrorCode() != "" {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
-			"token is not valid", map[string]any{"error_code": resp.GetErrorCode()}))
+		writeOAuthError(c.Writer, http.StatusUnauthorized, resp.GetErrorCode(), "token is not valid")
 		return
 	}
 	response.OK(c.Writer, map[string]any{

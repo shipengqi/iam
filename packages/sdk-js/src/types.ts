@@ -84,15 +84,6 @@ export interface LoginDelivery {
   expires_in?: number;
 }
 
-/** 集中鉴权决策结果（auth-service 为唯一决策点）。 */
-export interface IntrospectDecision {
-  allowed: boolean;
-  user_id: string;
-  tenant_id: string;
-  roles: string[];
-  policy_version: number;
-}
-
 export interface IAMClientOptions {
   resource?: string;
   baseURL?: string;

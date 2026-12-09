@@ -4,7 +4,7 @@
 
 export type {
   Branding, CaptchaAnswer, CaptchaBehaviorType, CaptchaChallenge, CaptchaMode, ForgotPasswordInput,
-  IAMClientOptions, IntrospectDecision, LoginDelivery, MfaEnrollment,
+  IAMClientOptions, LoginDelivery, MfaEnrollment,
   PublicTenantConfig, WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
 

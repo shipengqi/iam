@@ -40,7 +40,7 @@ type Decider interface {
 	Decide(ctx context.Context, in IntrospectInput) (Decision, error)
 }
 
-// HTTPIntrospector 调用 auth-service 的 POST /api/v1/introspect。
+// HTTPIntrospector 调用 auth-service 的 POST /oauth2/authorize-check。
 // 与 gRPC Authorize 共用同一份服务端决策逻辑，两条路径结论一致。
 type HTTPIntrospector struct {
 	endpoint string
@@ -76,7 +76,7 @@ func NewHTTPIntrospector(baseURL string, client *http.Client, opts ...Introspect
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Second}
 	}
-	i := &HTTPIntrospector{endpoint: base + "/api/v1/introspect", http: client}
+	i := &HTTPIntrospector{endpoint: base + "/oauth2/authorize-check", http: client}
 	for _, opt := range opts {
 		opt(i)
 	}
@@ -142,22 +142,37 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 			PolicyVersion int64    `json:"policy_version"`
 		} `json:"data"`
 		Error *struct {
-			Code    string         `json:"code"`
-			Message string         `json:"message"`
-			Details map[string]any `json:"details"`
+			Code            string         `json:"code"`
+			Message         string         `json:"message"`
+			Details         map[string]any `json:"details"`
+			OAuthError      string         `json:"error"`
+			OAuthDescriptor string         `json:"error_description"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return Decision{}, fmt.Errorf("sdk: decode introspect response: %w", err)
 	}
+	// 标准 OAuth 错误是顶层 error 字符串；平台 envelope 的 error 是对象。
+	// 分两次解析避免同名字段在 encoding/json 中互相冲突。
+	var oauthError struct {
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	_ = json.Unmarshal(raw, &oauthError)
 
 	// 401 = 认证失败：error_code 在 details 中携带服务端原始码（如 TOKEN_EXPIRED）。
 	// 这是可诊断的决策结果，不是传输错误；资源端按 401 拒绝即可。
 	if resp.StatusCode == http.StatusUnauthorized {
 		code := "UNAUTHORIZED"
+		if oauthError.Error != "" {
+			code = oauthError.Error
+		}
 		if wire.Error != nil {
 			if wire.Error.Code != "" {
 				code = wire.Error.Code
+			}
+			if wire.Error.OAuthError != "" {
+				code = wire.Error.OAuthError
 			}
 			if detail, ok := wire.Error.Details["error_code"].(string); ok && detail != "" {
 				code = detail

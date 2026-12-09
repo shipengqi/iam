@@ -267,8 +267,10 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/token",
 			Middlewares: []gin.HandlerFunc{r.protocolLimit("token")}, Handler: r.token},
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/revoke", Handler: r.revokeToken},
-		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/introspect",
-			Middlewares: []gin.HandlerFunc{introspectLimit}, Handler: r.introspect},
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/introspect",
+			Middlewares: []gin.HandlerFunc{introspectLimit}, Handler: r.rfcIntrospect},
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/authorize-check",
+			Middlewares: []gin.HandlerFunc{introspectLimit}, Handler: r.authorizeCheck},
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/userinfo", Handler: r.userinfo},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/consent/decision", Handler: r.consentDecision},
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/me/grants", Handler: r.listGrants},
@@ -301,7 +303,8 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		pathTenant(http.MethodPost, "/oauth2/end_session", r.endSession),
 		pathTenant(http.MethodGet, "/oauth2/userinfo", r.userinfo),
 		pathTenant(http.MethodPost, "/oauth2/userinfo", r.userinfo),
-		pathTenant(http.MethodPost, "/api/v1/introspect", r.introspect, introspectLimit),
+		pathTenant(http.MethodPost, "/oauth2/introspect", r.rfcIntrospect, introspectLimit),
+		pathTenant(http.MethodPost, "/oauth2/authorize-check", r.authorizeCheck, introspectLimit),
 	)
 }
 
@@ -464,7 +467,7 @@ func metadataMap(issuer string, oidc bool) map[string]any {
 		"pushed_authorization_request_endpoint":         issuer + "/oauth2/par",
 		"jwks_uri":                                      issuer + "/oauth2/jwks",
 		"revocation_endpoint":                           issuer + "/oauth2/revoke",
-		"introspection_endpoint":                        issuer + "/api/v1/introspect",
+		"introspection_endpoint":                        issuer + "/oauth2/introspect",
 		"response_types_supported":                      []string{"code"},
 		"response_modes_supported":                      []string{"query"},
 		"grant_types_supported":                         []string{"authorization_code", "refresh_token", "client_credentials"},

@@ -41,6 +41,19 @@ func TestNarrowKeepsOnlyGrantedBusinessCodes(t *testing.T) {
 	}
 }
 
+func TestBusinessCodesExcludesBuiltins(t *testing.T) {
+	got := scopecheck.BusinessCodes("openid profile orders:read console:admin orders:read")
+	want := []string{"orders:read", "console:admin"}
+	if len(got) != len(want) {
+		t.Fatalf("BusinessCodes = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("BusinessCodes = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestSplitCode(t *testing.T) {
 	for code, want := range map[string][2]string{
 		"orders:read":     {"orders", "read"},

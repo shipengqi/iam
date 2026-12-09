@@ -15,6 +15,7 @@ type introspectCall struct {
 	body    map[string]any
 	auth    string
 	content string
+	path    string
 }
 
 // recordingIntrospectServer 复刻 auth-service 的统一响应信封（response.OK/Fail）。
@@ -25,7 +26,7 @@ func recordingIntrospectServer(t *testing.T, calls *[]introspectCall, status int
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		*calls = append(*calls, introspectCall{body: body, auth: r.Header.Get("Authorization"), content: r.Header.Get("Content-Type")})
+		*calls = append(*calls, introspectCall{body: body, auth: r.Header.Get("Authorization"), content: r.Header.Get("Content-Type"), path: r.URL.Path})
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %s", r.Method)
 		}
@@ -71,8 +72,8 @@ func TestHTTPIntrospectorDelegatesDecision(t *testing.T) {
 		t.Fatalf("calls = %d", len(calls))
 	}
 	call := calls[0]
-	if call.auth != "Bearer jwt" || call.content != "application/json" {
-		t.Fatalf("headers = %+v", call)
+	if call.auth != "Bearer jwt" || call.content != "application/json" || call.path != "/oauth2/authorize-check" {
+		t.Fatalf("headers/path = %+v", call)
 	}
 	if call.body["token"] != "jwt" || call.body["resource"] != "/api/v1/orders/:id" || call.body["action"] != "get" || call.body["org_id"] != "org1" {
 		t.Fatalf("body = %+v", call.body)

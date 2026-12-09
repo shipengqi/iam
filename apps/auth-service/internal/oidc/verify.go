@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
@@ -176,6 +177,27 @@ func (m *KeyManager) VerifyIDToken(ctx context.Context, token, clientID string) 
 		return TokenClaims{}, errors.New("oidc: expected RP required")
 	}
 	return m.verify(ctx, token, "id", clientID)
+}
+
+// UnverifiedTenantID 只从未验签 payload 读取 tid，用作「去哪个租户的密钥环验签」
+// 与「去哪个租户认证调用方」的索引提示。篡改它只会导致验签或调用方认证失败，
+// 不会被当作已授权租户使用。
+func UnverifiedTenantID(token string) (string, error) {
+	parts := splitToken(token)
+	if len(parts) != 3 {
+		return "", errors.New("oidc: invalid token format")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", err
+	}
+	var hint struct {
+		TenantID string `json:"tid"`
+	}
+	if err := json.Unmarshal(payload, &hint); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(hint.TenantID), nil
 }
 
 func splitToken(token string) []string {

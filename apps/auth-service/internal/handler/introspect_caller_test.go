@@ -40,7 +40,7 @@ func newCallerIntrospectRouter(t *testing.T, secretHash string) *handler.OIDCRou
 
 func callerIntrospectReq(t *testing.T, r *handler.OIDCRouter, body, basicUser, basicSecret string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/introspect", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/oauth2/authorize-check", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	if basicUser != "" {
 		req.SetBasicAuth(basicUser, basicSecret)

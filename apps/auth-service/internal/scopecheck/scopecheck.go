@@ -93,6 +93,21 @@ func Narrow(scope string, grant func(string) bool) string {
 	return strings.Join(kept, " ")
 }
 
+// BusinessCodes 返回 scope 中的能力声明；OIDC 内建 scope 只是声明，不进入
+// introspect 的 permissions 字段。IAMAdminCode 是 IAM 内建能力码，保留返回。
+func BusinessCodes(scope string) []string {
+	codes := []string{}
+	seen := map[string]bool{}
+	for _, code := range strings.Fields(scope) {
+		if seen[code] || Builtins[code] {
+			continue
+		}
+		seen[code] = true
+		codes = append(codes, code)
+	}
+	return codes
+}
+
 // HasCode 报告交集结果中是否包含某个业务权限码。
 func HasCode(scope, code string) bool {
 	for _, item := range strings.Fields(scope) {

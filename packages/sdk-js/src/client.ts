@@ -12,7 +12,7 @@ import {
 } from "./pkce.ts";
 import type {
   CaptchaAnswer, CaptchaChallenge, CaptchaMode, ForgotPasswordInput, IAMClientOptions,
-  IntrospectDecision, LoginDelivery, MfaEnrollment, PublicTenantConfig,
+  LoginDelivery, MfaEnrollment, PublicTenantConfig,
   WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
 
@@ -53,37 +53,6 @@ export class IAMClient {
       url: this.baseURL + path,
       init,
       headers,
-      credentials: "include",
-    });
-  }
-
-  /**
-   * 集中鉴权：把 token + 资源模板 + 动作交给 auth-service 判定（P1-6）。
-   * 身份由服务端从 token 解析，请求体不接受 user_id——调用方无法伪造身份。
-   * 策略拒绝返回 allowed=false（不抛错），认证失败抛 IAMError（401）。
-   */
-  introspect(input: {
-    token: string;
-    resource: string;
-    action: string;
-    orgID?: string;
-    attrs?: Record<string, string>;
-  }): Promise<IntrospectDecision> {
-    if (!input.token || !input.resource || !input.action) {
-      return Promise.reject(new IAMError("token, resource and action are required", "VALIDATION_ERROR"));
-    }
-    const headers = new Headers({ "Content-Type": "application/json", Authorization: `Bearer ${input.token}` });
-    headers.set("X-Tenant-ID", this.tenantID);
-    return requestEnvelope<IntrospectDecision>({
-      url: this.baseURL + "/api/v1/introspect",
-      headers,
-      init: {
-        method: "POST",
-        body: JSON.stringify({
-          token: input.token, resource: input.resource, action: input.action,
-          org_id: input.orgID, attrs: input.attrs,
-        }),
-      },
       credentials: "include",
     });
   }
