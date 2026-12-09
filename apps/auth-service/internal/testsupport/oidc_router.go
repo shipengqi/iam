@@ -15,6 +15,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
+	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -71,6 +73,8 @@ type OIDCRouterOptions struct {
 	States         identity.StateReader
 	Recovery       handler.RecoveryService
 	GDPR           *gdpr.Service
+	// Pushed 是 PAR 存储；零值使用内存后端，与生产同一实现。
+	Pushed parstore.Store
 }
 
 // OIDCRouter builds the same complete module shape as production. Tests and
@@ -145,6 +149,10 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 	if gdprService == nil {
 		gdprService = gdpr.New(gdpr.NewMemoryStore(), sessions)
 	}
+	pushed := opts.Pushed
+	if pushed == nil {
+		pushed = parstore.New(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
+	}
 	return handler.NewOIDCRouter(handler.OIDCRouterDeps{
 		Surface: surface, Flow: flow, Keys: keys, Clients: clients,
 		Auth: auth, Issuer: issuer, Admission: adm, Limiter: limiter,
@@ -153,7 +161,7 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		Backchannel: opts.Backchannel, Introspector: introspector,
 		IntrospectAuth: introspectAuth(opts.IntrospectAuth),
 		Consents:       consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
-		States: states, Recovery: recovery, GDPR: gdprService,
+		States: states, Recovery: recovery, GDPR: gdprService, Pushed: pushed,
 	})
 }
 

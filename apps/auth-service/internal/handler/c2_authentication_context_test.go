@@ -83,11 +83,11 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
 
 	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		MFA: manager,
+		MFA:        manager,
 		MFASubject: handler.NewMFASubject(sessions),
 		Challenges: challenges,
 		SessionIss: issuer,
-		Issuer: c2Issuer,
+		Issuer:     c2Issuer,
 	})
 
 	client := &handler.Client{
@@ -138,7 +138,12 @@ func (f *c2Fixture) authorize(t *testing.T, cookieID, state, nonce, verifier, tx
 	if txn != "" {
 		q.Set("txn", txn)
 	}
-	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	query := q
+	if txn == "" {
+		// 无 txn 时参数必须经 PAR 投递；带 txn 的请求由服务端一次性事务承载。
+		query = pushAuthorize(t, f.oidc, "", q, "")
+	}
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+query.Encode(), nil)
 	if cookieID != "" {
 		req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: cookieID})
 	}

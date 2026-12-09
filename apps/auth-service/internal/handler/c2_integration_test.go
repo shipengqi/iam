@@ -109,7 +109,7 @@ func TestC2RealDependencies(t *testing.T) {
 	manager := mfa.NewManager("C2 verification", mfaStore)
 
 	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		MFA: manager,
+		MFA:        manager,
 		MFASubject: handler.NewMFASubject(sessions),
 		Challenges: challenges,
 		SessionIss: issuer,
@@ -196,7 +196,7 @@ func TestC2RealDependencies(t *testing.T) {
 		t.Fatalf("session methods = %v, want pwd + otp", sess.Methods)
 	}
 	// 授权码 → Token：必须携带真实方法与认证时间。
-	authorizeURL := realAuthorizeURL(t, tid, "c2-rp", "https://rp.example.com/cb", verifier, "st-1", "n-1")
+	authorizeURL := realAuthorizeURL(t, combined, tid, "c2-rp", "https://rp.example.com/cb", verifier, "st-1", "n-1")
 	authReq := httptest.NewRequest("GET", authorizeURL, nil)
 	authReq.Header.Set("X-Tenant-ID", tid)
 	authReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: cookie})
@@ -231,7 +231,7 @@ func TestC2RealDependencies(t *testing.T) {
 		t.Fatalf("weak session = %+v, err=%v", weakSession, err)
 	}
 	setC2Policy(t, gdb, tid, `{"require_mfa":true,"sso_enabled":true}`, 4)
-	upgradedReq := httptest.NewRequest("GET", realAuthorizeURL(t, tid, "c2-rp", "https://rp.example.com/cb", verifier, "st-2", "n-2"), nil)
+	upgradedReq := httptest.NewRequest("GET", realAuthorizeURL(t, combined, tid, "c2-rp", "https://rp.example.com/cb", verifier, "st-2", "n-2"), nil)
 	upgradedReq.Header.Set("X-Tenant-ID", tid)
 	upgradedReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: weakCookie})
 	upgradedRes := httptest.NewRecorder()
@@ -339,14 +339,14 @@ func setC2Policy(t *testing.T, gdb *gorm.DB, tid, authPolicy string, version int
 	}
 }
 
-func realAuthorizeURL(t *testing.T, tid, clientID, redirect string, verifier, state, nonce string) string {
+func realAuthorizeURL(t *testing.T, h http.Handler, tid, clientID, redirect string, verifier, state, nonce string) string {
 	t.Helper()
 	q := url.Values{
 		"tenant_id": {tid}, "client_id": {clientID}, "redirect_uri": {redirect},
 		"response_type": {"code"}, "scope": {"openid profile"}, "state": {state}, "nonce": {nonce},
 		"code_challenge": {oidc.CodeChallenge(verifier)}, "code_challenge_method": {"S256"},
 	}
-	return "/oauth2/authorize?" + q.Encode()
+	return "/oauth2/authorize?" + pushAuthorize(t, h, "", q, "").Encode()
 }
 
 func realExchange(t *testing.T, h http.Handler, tid, code, verifier string) map[string]any {

@@ -82,7 +82,8 @@ func TestAuthorizeReuseHonoursAccountEligibility(t *testing.T) {
 				"scope": {"openid profile"}, "code_challenge_method": {"S256"},
 				"code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"},
 			}
-			req := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+q.Encode(), nil)
+			query := pushAuthorize(t, r, "", q, "")
+			req := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+query.Encode(), nil)
 			req.AddCookie(&http.Cookie{Name: "iam_sso", Value: sessionID})
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)

@@ -275,6 +275,10 @@ export class IAMClient {
    * - 代理模式：当前页 URL 带 state/nonce/code_challenge（由上游 app 生成），则复用之，
    *   **不生成也不存 verifier**——verifier 留在上游 app，code 回到上游后由它换 token。
    *   这支撑「console 跳托管登录页 → 登录后授权回调回 console」的集中鉴权链路。
+   *
+   * 参数先推送到 PAR（RFC 9126），authorize 只携带 client_id + request_uri：
+   * 租户默认强制 PAR，裸参数会被 auth-service 拒绝（FAPI 2.0）。
+   * 推送与跳转同源（部署把 /oauth2 反代到 auth-service），因此不需要 CORS。
    */
   async authorizeURL(): Promise<string> {
     const external = externalPKCEParams();
@@ -287,7 +291,7 @@ export class IAMClient {
     } else {
       ({ state, nonce, challenge } = await this.pkce.begin());
     }
-    const query = new URLSearchParams({
+    const requestURI = await this.pushAuthorizationRequest({
       client_id: this.clientID,
       redirect_uri: this.redirectURI,
       response_type: "code",
@@ -299,7 +303,34 @@ export class IAMClient {
       tenant_id: this.tenantID,
       resource: external?.resource || this.resource,
     });
+    // authorize 只接受 PAR 签发的引用；参数本身不再出现在 URL 上
+    // （不进访问日志 / 浏览器历史 / Referer，也不受 URL 长度限制）。
+    const query = new URLSearchParams({
+      client_id: this.clientID,
+      request_uri: requestURI,
+    });
     return `${this.issuer}/oauth2/authorize?${query.toString()}`;
+  }
+
+  /**
+   * 把授权参数推送到 PAR 端点，返回 request_uri。
+   * 失败即抛错：授权参数不合法时不应把用户送去登录页再失败。
+   */
+  private async pushAuthorizationRequest(params: Record<string, string>): Promise<string> {
+    const response = await fetch(`${this.issuer}/oauth2/par`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      credentials: "include",
+      body: new URLSearchParams(params).toString(),
+    });
+    const body = await response.json().catch(() => null) as { request_uri?: string; error?: string } | null;
+    if (!response.ok || !body?.request_uri) {
+      throw new IAMError(
+        `PAR 被拒绝：${body?.error || response.status}`,
+        "VALIDATION_ERROR", body, response.status,
+      );
+    }
+    return body.request_uri;
   }
 
   /**

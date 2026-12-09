@@ -32,8 +32,27 @@ type AuthPolicy struct {
 	// CustomClaims 注入到 access/ID token 的自定义标量声明（值限字符串）。
 	CustomClaims map[string]string `json:"custom_claims,omitempty"`
 
+	// RequirePushedAuthorizationRequests 控制 /oauth2/authorize 是否只接受
+	// PAR 的 request_uri（RFC 9126 / FAPI 2.0）。nil 表示未配置，按默认 true
+	// 处理——指针是必须的：布尔零值无法区分「未指定」与「显式关闭」，
+	// 而缺省必须是 fail-closed 的 true。
+	RequirePushedAuthorizationRequests *bool `json:"require_pushed_authorization_requests,omitempty"`
+
 	// Token 控制签发给客户端的凭据寿命；零值表示未配置，按默认值处理。
 	Token TokenPolicy `json:"token"`
+}
+
+// PARRequired 返回生效的 PAR 强制开关；未配置时为 true（fail-closed）。
+func (p AuthPolicy) PARRequired() bool {
+	if p.RequirePushedAuthorizationRequests == nil {
+		return true
+	}
+	return *p.RequirePushedAuthorizationRequests
+}
+
+// SetPARRequired 显式写入 PAR 开关，供管理面与测试构造配置。
+func (p *AuthPolicy) SetPARRequired(required bool) {
+	p.RequirePushedAuthorizationRequests = &required
 }
 
 // TokenPolicy 是租户可配置的凭据寿命。
@@ -247,6 +266,11 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	}
 	if len(c.Auth.AllowedMFAMethods) == 0 {
 		c.Auth.AllowedMFAMethods = append([]string(nil), d.Auth.AllowedMFAMethods...)
+	}
+	// PAR 缺省为强制：nil 与显式 false 必须区分，因此这里只补 nil。
+	if c.Auth.RequirePushedAuthorizationRequests == nil {
+		required := d.Auth.PARRequired()
+		c.Auth.RequirePushedAuthorizationRequests = &required
 	}
 	if c.Auth.Token.AccessTTLSeconds <= 0 {
 		c.Auth.Token.AccessTTLSeconds = d.Auth.Token.AccessTTLSeconds

@@ -153,7 +153,23 @@ func TestE2ProductionLogout(t *testing.T) {
 			"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
 			"resource": {oidc.UserinfoAudience},
 		}
-		authorize, _ := http.NewRequest("GET", strings.TrimRight(issuer, "/")+"/t/"+tenant+"/oauth2/authorize?"+q.Encode(), nil)
+		// 授权参数必须经 PAR 投递（租户默认强制）；public client 以 client_id 认证。
+		parReq, _ := http.NewRequest("POST", strings.TrimRight(issuer, "/")+"/t/"+tenant+"/oauth2/par", strings.NewReader(q.Encode()))
+		parReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		parResp, err := browser.Do(parReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var par struct {
+			RequestURI string `json:"request_uri"`
+		}
+		_ = json.NewDecoder(parResp.Body).Decode(&par)
+		parResp.Body.Close()
+		if parResp.StatusCode != http.StatusCreated || par.RequestURI == "" {
+			t.Fatalf("%s PAR failed: status=%d", label, parResp.StatusCode)
+		}
+		query := url.Values{"client_id": {clientID}, "request_uri": {par.RequestURI}}
+		authorize, _ := http.NewRequest("GET", strings.TrimRight(issuer, "/")+"/t/"+tenant+"/oauth2/authorize?"+query.Encode(), nil)
 		authorize.AddCookie(cookie)
 		authResp, err := browser.Do(authorize)
 		if err != nil {

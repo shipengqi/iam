@@ -33,6 +33,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
+	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
@@ -133,6 +134,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	gdprService := gdpr.New(gdpr.NewGormStore(store), sessionStore)
 	one := onetime.New(onetime.NewRedisBackend(rdb), onetime.DefaultMaxAttempts)
 	transactions := authtxn.New(one)
+	// PAR 与授权事务共用同一个一次性凭据后端：原子消费、TTL 与故障分类只有一份实现。
+	pushedRequests := parstore.New(one)
 	sessionIss, err := sessionissue.NewWithTransactions(admission, sessionStore, transactions)
 	if err != nil {
 		return nil, fmt.Errorf("init session issuance: %w", err)
@@ -281,6 +284,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Consents:       consents, ConsentBase: cfg.PagesBaseURL,
 		States: stateReader, Recovery: resetSvc,
 		DPoPVerify: dpopVerifier, Terms: termsService, GDPR: gdprService,
+		Pushed: pushedRequests,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

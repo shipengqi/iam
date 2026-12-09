@@ -144,7 +144,7 @@ func TestFullOIDCFlow(t *testing.T) {
 	q.Set("code_challenge", challenge)
 
 	w := httptest.NewRecorder()
-	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil)
 	authReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
 	r.ServeHTTP(w, authReq)
 	if w.Code != http.StatusFound {
@@ -205,7 +205,7 @@ func TestTokenRefresh(t *testing.T) {
 		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 	}
 	w := httptest.NewRecorder()
-	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil)
 	authReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
 	r.ServeHTTP(w, authReq)
 	code := strings.Split(strings.Split(w.Header().Get("Location"), "code=")[1], "&")[0]
@@ -236,10 +236,11 @@ func TestTokenRefresh(t *testing.T) {
 func TestAuthorizeRejectsUnknownClient(t *testing.T) {
 	r, _, _ := newOIDCRouter()
 	q := url.Values{"tenant_id": {"t_1"}, "client_id": {"evil"}, "response_type": {"code"}}
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d", w.Code)
+	// 未知客户端在 PAR 阶段就被拒绝（client authentication failed），
+	// 不会走到 authorize——PAR 是参数进入系统的唯一入口。
+	w := pushAuthorizeRaw(t, r, "", q, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 }
 
@@ -347,7 +348,7 @@ func TestAuthorizeWithoutSessionReturnsLoginRequired(t *testing.T) {
 		"state": {"xyz"},
 	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil))
 
 	if w.Code != http.StatusFound {
 		t.Fatalf("status = %d, want 302; body = %s", w.Code, w.Body.String())
@@ -370,10 +371,14 @@ func TestAuthorizeIgnoresCredentialsInQuery(t *testing.T) {
 		"tenant_id": {"t_1"}, "client_id": {"app1"},
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "state": {"xyz"},
-		"identifier": {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	// 参数走 PAR（合法授权请求），账密仍刻意留在 authorize 的 query 上：
+	// 它们必须被忽略，不能被当成一次静默认证。
+	query := pushAuthorize(t, r, "", q, "")
+	query.Set("identifier", "13800000001")
+	query.Set("password", "Str0ng!Pass")
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+query.Encode(), nil))
 	loc := w.Header().Get("Location")
 	if w.Code != http.StatusFound || !strings.Contains(loc, "error=login_required") || strings.Contains(loc, "code=") {
 		t.Fatalf("query credentials must not authenticate: status=%d location=%q", w.Code, loc)
@@ -407,7 +412,7 @@ func TestAuthorizeWithoutSessionDeduplicatesAdmission(t *testing.T) {
 		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil))
 
 	loc := w.Header().Get("Location")
 	if w.Code != http.StatusFound || !strings.Contains(loc, "error=login_required") {
@@ -444,7 +449,7 @@ func TestAuthorizeRejectsSSOSessionWhenTenantDisabledSSO(t *testing.T) {
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
 	}
-	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -477,7 +482,7 @@ func TestAuthorizeFailsClosedOnAdmissionUnavailable(t *testing.T) {
 		"identifier": {"13800000001"}, "password": {"Str0ng!Pass"},
 	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil))
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil))
 
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
@@ -513,7 +518,7 @@ func TestSilentAuthWithSSOSession(t *testing.T) {
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"},
 	}
-	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: "iam_sso", Value: sess.ID})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -534,7 +539,7 @@ func TestSilentAuthWithoutSessionReturnsLoginRequired(t *testing.T) {
 		"redirect_uri": {"https://app.example.com/cb"}, "response_type": {"code"},
 		"code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)}, "prompt": {"none"}, "state": {"xyz"},
 	}
-	req := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusFound {
@@ -612,7 +617,7 @@ func TestAuthorizeFailsClosedOnSessionStoreFailure(t *testing.T) {
 	})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := httptest.NewRequest("GET", "/oauth2/authorize?"+authorizeQuery(verifier).Encode(), nil)
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", authorizeQuery(verifier), "").Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: "sess_1"})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -650,7 +655,7 @@ func TestAuthorizeErrNoSessionReturnsLoginRequired(t *testing.T) {
 	})
 
 	verifier, _ := oidc.GenerateCodeVerifier()
-	req := httptest.NewRequest("GET", "/oauth2/authorize?"+authorizeQuery(verifier).Encode(), nil)
+	req := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, r, "", authorizeQuery(verifier), "").Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: "sess_gone"})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

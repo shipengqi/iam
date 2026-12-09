@@ -202,7 +202,26 @@ func runC1Production(t *testing.T, confidential bool) {
 	authorize := func(resource string) (string, string) {
 		verifier, _ := oidc.GenerateCodeVerifier()
 		q := url.Values{"client_id": {"rp"}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {"openid profile email"}, "state": {state}, "nonce": {nonce}, "code_challenge": {oidc.CodeChallenge(verifier)}, "code_challenge_method": {"S256"}, "resource": {resource}}
-		req, _ := http.NewRequest("GET", issuer+"/oauth2/authorize?"+q.Encode(), nil)
+		// 参数经 PAR 投递；confidential client 用 client_secret_basic 认证。
+		parReq, _ := http.NewRequest("POST", issuer+"/oauth2/par", strings.NewReader(q.Encode()))
+		parReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if secret != "" {
+			parReq.SetBasicAuth(url.QueryEscape("rp"), url.QueryEscape(secret))
+		}
+		parResp, err := browser.Do(parReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var par struct {
+			RequestURI string `json:"request_uri"`
+		}
+		_ = json.NewDecoder(parResp.Body).Decode(&par)
+		parResp.Body.Close()
+		if parResp.StatusCode != http.StatusCreated || par.RequestURI == "" {
+			t.Fatalf("PAR failed: status=%d", parResp.StatusCode)
+		}
+		query := url.Values{"client_id": {"rp"}, "request_uri": {par.RequestURI}}
+		req, _ := http.NewRequest("GET", issuer+"/oauth2/authorize?"+query.Encode(), nil)
 		req.AddCookie(cookie)
 		resp, err := browser.Do(req)
 		if err != nil {

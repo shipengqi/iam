@@ -18,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionmgmt"
@@ -75,6 +76,7 @@ type OIDCRouter struct {
 	identity       *identity.Resolver
 	recovery       RecoveryService
 	dpopVerify     DPoPVerifier
+	pushed         parstore.Store // RFC 9126 PAR：request_uri 的唯一来源
 }
 
 // OIDCRouterDeps is the complete interface of the OIDC module. Every seam the
@@ -107,6 +109,8 @@ type OIDCRouterDeps struct {
 	DPoPVerify DPoPVerifier
 	Terms      *terms.Service
 	GDPR       *gdpr.Service // R-26：用户数据导出与删除请求唯一入口
+	// Pushed 是 PAR（RFC 9126）的 request_uri 存储；authorize 只按引用取回参数。
+	Pushed parstore.Store
 }
 
 // DPoPVerifier 是端点层对 DPoP 证明校验的最小依赖（纯校验，不写 token）。
@@ -121,7 +125,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		deps.Surface == nil || deps.Recovery == nil ||
 		deps.Auditor == nil || deps.States == nil || deps.SessionClients == nil ||
 		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil ||
-		deps.GDPR == nil {
+		deps.GDPR == nil || deps.Pushed == nil {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
@@ -140,7 +144,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
 		consents: deps.Consents, consentBase: deps.ConsentBase, dpopVerify: deps.DPoPVerify,
-		terms: termsService, gdpr: deps.GDPR,
+		terms: termsService, gdpr: deps.GDPR, pushed: deps.Pushed,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -242,10 +246,14 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 	}
 	s.Routes(
 		httpsurface.Route{Method: http.MethodGet, Path: "/.well-known/openid-configuration", Handler: r.discovery},
+		httpsurface.Route{Method: http.MethodGet, Path: "/.well-known/oauth-authorization-server", Handler: r.authorizationServerMetadata},
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/jwks", Handler: r.jwks},
 		// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/authorize",
 			Middlewares: []gin.HandlerFunc{r.protocolLimit("login")}, Handler: r.authorize},
+		// PAR 是 authorize 之前的一次参数投递，与 token 端点共用调用方限流桶。
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/par",
+			Middlewares: []gin.HandlerFunc{r.protocolLimit("token")}, Handler: r.par},
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/token",
 			Middlewares: []gin.HandlerFunc{r.protocolLimit("token")}, Handler: r.token},
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/revoke", Handler: r.revokeToken},
@@ -271,9 +279,16 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/end_session", Handler: r.endSession},
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/end_session", Handler: r.endSession},
 		pathTenant(http.MethodGet, "/.well-known/openid-configuration", r.discovery),
+		pathTenant(http.MethodGet, "/.well-known/oauth-authorization-server", r.authorizationServerMetadata),
 		pathTenant(http.MethodGet, "/oauth2/jwks", r.jwks),
 		pathTenant(http.MethodGet, "/oauth2/authorize", r.authorize, r.protocolLimit("login")),
+		pathTenant(http.MethodPost, "/oauth2/par", r.par, r.protocolLimit("token")),
 		pathTenant(http.MethodPost, "/oauth2/token", r.token, r.protocolLimit("token")),
+		// discovery 里的 revocation / end_session 用 per-tenant issuer 拼接，
+		// 因此这两个端点必须有 pathTenant 变体，否则按文档拼出的 URL 会 404。
+		pathTenant(http.MethodPost, "/oauth2/revoke", r.revokeToken),
+		pathTenant(http.MethodGet, "/oauth2/end_session", r.endSession),
+		pathTenant(http.MethodPost, "/oauth2/end_session", r.endSession),
 		pathTenant(http.MethodGet, "/oauth2/userinfo", r.userinfo),
 		pathTenant(http.MethodPost, "/oauth2/userinfo", r.userinfo),
 		pathTenant(http.MethodPost, "/api/v1/introspect", r.introspect, introspectLimit),
@@ -425,40 +440,68 @@ func (r *OIDCRouter) sessionsRevokeOthers(c *gin.Context) {
 	response.OK(w, map[string]any{"revoked": n})
 }
 
-func (r *OIDCRouter) discovery(c *gin.Context) {
-	w := c.Writer
-	issuer := r.issuer
-	if tenant := c.Param("tenantID"); tenant != "" {
-		issuer = r.keys.IssuerForTenant(tenant)
-	}
-	protocolJSON(w, 200, map[string]any{
+// metadataMap 是 OIDC Discovery 与 RFC 8414 AS Metadata 的唯一字段来源。
+// 两份文档共有字段只在这里声明一次：任何一侧单独加字段都会立刻表现为漂移，
+// 而不是让资源端读到两份互相矛盾的元数据。
+//
+// oidc 为 true 时追加 OIDC 专有字段（id_token 签名算法、claims、subject 类型、
+// end_session、backchannel logout）；RFC 8414 文档不得包含它们。
+func metadataMap(issuer string, oidc bool) map[string]any {
+	m := map[string]any{
 		"issuer":                                        issuer,
 		"authorization_endpoint":                        issuer + "/oauth2/authorize",
 		"token_endpoint":                                issuer + "/oauth2/token",
-		"revocation_endpoint":                           r.issuer + "/oauth2/revoke",
-		"end_session_endpoint":                          r.issuer + "/oauth2/end_session",
-		"backchannel_logout_supported":                  true,
-		"backchannel_logout_session_supported":          true,
-		"userinfo_endpoint":                             issuer + "/oauth2/userinfo",
-		"introspection_endpoint":                        issuer + "/api/v1/introspect",
+		"pushed_authorization_request_endpoint":         issuer + "/oauth2/par",
 		"jwks_uri":                                      issuer + "/oauth2/jwks",
+		"revocation_endpoint":                           issuer + "/oauth2/revoke",
+		"introspection_endpoint":                        issuer + "/api/v1/introspect",
 		"response_types_supported":                      []string{"code"},
 		"response_modes_supported":                      []string{"query"},
-		"subject_types_supported":                       []string{"public"},
-		"id_token_signing_alg_values_supported":         []string{"RS256"},
-		"code_challenge_methods_supported":              []string{"S256"},
 		"grant_types_supported":                         []string{"authorization_code", "refresh_token", "client_credentials"},
 		"token_endpoint_auth_methods_supported":         []string{"none", "client_secret_basic"},
 		"revocation_endpoint_auth_methods_supported":    []string{"none", "client_secret_basic"},
 		"introspection_endpoint_auth_methods_supported": []string{"client_secret_basic"},
+		"code_challenge_methods_supported":              []string{"S256"},
 		"scopes_supported":                              []string{"openid", "profile", "email", "phone"},
-		"claims_supported":                              []string{"sub", "tid", "iss", "aud", "exp", "iat", "auth_time", "acr", "amr", "email", "email_verified", "phone_number", "phone_number_verified", "actor_type"},
-		"claims_parameter_supported":                    false,
-		"request_parameter_supported":                   false,
-		"request_uri_parameter_supported":               false,
-		"prompt_values_supported":                       []string{"none", "login"},
-		"acr_values_supported":                          []string{"urn:iam:acr:mfa"},
-	})
+		"authorization_details_types_supported":         []string{},
+		"dpop_signing_alg_values_supported":             []string{"RS256", "ES256"},
+		// request_uri 只由 PAR 签发（RFC 9126）；JAR 的 request 参数仍不支持。
+		"request_parameter_supported":     false,
+		"request_uri_parameter_supported": true,
+	}
+	if !oidc {
+		return m
+	}
+	m["userinfo_endpoint"] = issuer + "/oauth2/userinfo"
+	m["end_session_endpoint"] = issuer + "/oauth2/end_session"
+	m["backchannel_logout_supported"] = true
+	m["backchannel_logout_session_supported"] = true
+	m["subject_types_supported"] = []string{"public"}
+	m["id_token_signing_alg_values_supported"] = []string{"RS256"}
+	m["claims_supported"] = []string{"sub", "tid", "iss", "aud", "exp", "iat", "auth_time", "acr", "amr", "email", "email_verified", "phone_number", "phone_number_verified", "actor_type"}
+	m["claims_parameter_supported"] = false
+	m["prompt_values_supported"] = []string{"none", "login"}
+	m["acr_values_supported"] = []string{"urn:iam:acr:mfa"}
+	return m
+}
+
+// issuerFor 返回本次请求对应的 issuer 根：per-tenant 路由用租户 issuer，
+// 根路由用部署 issuer。所有文档中的端点 URL 都必须以它为前缀。
+func (r *OIDCRouter) issuerFor(c *gin.Context) string {
+	if tenant := c.Param("tenantID"); tenant != "" {
+		return r.keys.IssuerForTenant(tenant)
+	}
+	return r.issuer
+}
+
+func (r *OIDCRouter) discovery(c *gin.Context) {
+	protocolJSON(c.Writer, 200, metadataMap(r.issuerFor(c), true))
+}
+
+// authorizationServerMetadata 提供 RFC 8414 文档：纯 OAuth 2.0 客户端不应为了
+// 发现端点而读取 OIDC 专有字段。
+func (r *OIDCRouter) authorizationServerMetadata(c *gin.Context) {
+	protocolJSON(c.Writer, 200, metadataMap(r.issuerFor(c), false))
 }
 
 func (r *OIDCRouter) jwks(c *gin.Context) {
@@ -494,12 +537,46 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	if tenantID == "" {
 		tenantID = r.surface.TenantID(req)
 	}
+	// PAR 记录自带租户：根 issuer 上的 authorize 可以只带 request_uri。
+	// 一次性消费发生在这里——request_uri 的重放不可能进入后续流程。
+	requestURI := strings.TrimSpace(q.Get("request_uri"))
+	var pushed parstore.Record
+	if requestURI != "" {
+		rec, err := r.pushed.Take(req.Context(), requestURI)
+		if err != nil {
+			if errors.Is(err, parstore.ErrInvalidRequestURI) {
+				err = oidc.ProtocolError("invalid_request", "request_uri is unknown or expired")
+			}
+			protocolFail(w, err)
+			return
+		}
+		pushed = rec
+		if tenantID == "" {
+			tenantID = rec.TenantID
+		}
+	}
 	if tenantID == "" {
 		protocolFail(w, oidc.ProtocolError("invalid_request", "tenant_id is required"))
 		return
 	}
+	// /authorize 不经过 tenantMiddleware（租户来自 query），必须在此挂载请求级
+	// memo：PAR 开关、ssoConfig / Login / Flow.Authorize 三处 Admit 与签发门禁
+	// 共用同一请求上下文，底层权威查询每请求只做一次。
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+		domain.WithTenant(req.Context(), tenantID)))
+	// PAR 开关属于租户策略，必须在读取授权参数之前确定：参数来自哪里决定了
+	// 谁能改写这次授权请求。
+	policy, err := r.ssoConfig(ctx, tenantID)
+	if err != nil {
+		protocolFail(w, err)
+		return
+	}
+	if q, err = r.authorizeParams(q, pushed, requestURI, tenantID, policy); err != nil {
+		protocolFail(w, err)
+		return
+	}
 	clientID := q.Get("client_id")
-	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
+	client, err := r.clients.GetByClientID(ctx, tenantID, clientID)
 	if err != nil || client == nil {
 		if err == nil || errors.Is(err, oidc.ErrClientNotFound) {
 			err = oidc.ProtocolError("invalid_request", "client is not registered")
@@ -543,8 +620,9 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		redirectError(oidc.ProtocolError("unsupported_response_type", "only code is supported"))
 		return
 	}
-	// R-11：解析标准 step-up 参数；request/request_uri（JAR）与 claims 参数仍不支持。
-	for _, key := range []string{"request", "request_uri", "claims"} {
+	// R-11：解析标准 step-up 参数；JAR 的 request 与 claims 参数仍不支持。
+	// request_uri 已由 PAR 通道消费，不再出现在这里。
+	for _, key := range []string{"request", "claims"} {
 		if q.Has(key) {
 			redirectError(oidc.ProtocolError("invalid_request", key+" is not supported"))
 			return
@@ -564,21 +642,11 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 		return
 	}
 
-	// /authorize 不经过 tenantMiddleware（租户来自 query），必须在此挂载请求级
-	// memo：ssoConfig / Login / Flow.Authorize 三处 Admit 与签发门禁共用同一请求
-	// 上下文，底层权威查询每请求只做一次。
-	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
-		domain.WithTenant(req.Context(), tenantID)))
 	var subject authn.Context
 	var sessionID string
 	freshAuth := false // 一次性授权事务（托管登录页刚认证）为真；复用 SSO 会话为假
 
 	// 优先尝试 SSO Session（由租户开关控制）。
-	policy, err := r.ssoConfig(ctx, tenantID)
-	if err != nil {
-		redirectError(err)
-		return
-	}
 	if policy.SSOEnabled {
 		if cookie, err := req.Cookie(sessionissue.CookieName); err == nil && cookie.Value != "" {
 			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)

@@ -317,20 +317,39 @@ test("跨模块契约：console login 的 PKCE 参数被 SDK 代理模式原样�
     await login("user", testConfig);
     jumpSearch = new URL(m.assignCalls[0]).search;
   });
-  // pages-web 收到 console 的跳转 URL：SDK 从其 location.search 读 PKCE 参数。
-  await withBrowser(jumpSearch, async () => {
-    const client = new IAMClient({
-      baseURL: "https://auth.example.com", issuer: "https://auth.example.com",
-      tenantID: "t1", clientID: "console", redirectURI: "https://console.example.com/",
+  // PAR 是参数进入 auth-service 的唯一入口：PKCE 参数应原样出现在推送表单里，
+  // authorize URL 只带 request_uri。
+  const pushed: URLSearchParams[] = [];
+  const g = globalThis as any;
+  const originalFetch = g.fetch;
+  g.fetch = async (_input: any, init?: any) => {
+    pushed.push(new URLSearchParams(String(init?.body ?? "")));
+    return new Response(
+      JSON.stringify({ request_uri: "urn:ietf:params:oauth:request_uri:par-1", expires_in: 60 }),
+      { status: 201, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  try {
+    // pages-web 收到 console 的跳转 URL：SDK 从其 location.search 读 PKCE 参数。
+    await withBrowser(jumpSearch, async () => {
+      const client = new IAMClient({
+        baseURL: "https://auth.example.com", issuer: "https://auth.example.com",
+        tenantID: "t1", clientID: "console", redirectURI: "https://console.example.com/",
+      });
+      const authorizeURL = await client.authorizeURL();
+      const q = new URL(authorizeURL).searchParams;
+      const form = pushed[0];
+      const original = new URLSearchParams(jumpSearch);
+      assert.equal(q.get("request_uri"), "urn:ietf:params:oauth:request_uri:par-1");
+      assert.equal(q.get("state"), null, "授权参数不得出现在 authorize URL 上");
+      assert.equal(form.get("state"), original.get("state"), "state must survive console→pages→authorize");
+      assert.equal(form.get("nonce"), original.get("nonce"), "nonce must survive");
+      assert.equal(form.get("code_challenge"), original.get("code_challenge"), "challenge must survive");
+      assert.equal(form.get("redirect_uri"), "https://console.example.com/", "code must return to console");
+      assert.equal(form.get("code_challenge_method"), "S256");
+      assert.equal(form.get("resource"), "iam-admin");
     });
-    const authorizeURL = await client.authorizeURL();
-    const q = new URL(authorizeURL).searchParams;
-    const original = new URLSearchParams(jumpSearch);
-    assert.equal(q.get("state"), original.get("state"), "state must survive console→pages→authorize");
-    assert.equal(q.get("nonce"), original.get("nonce"), "nonce must survive");
-    assert.equal(q.get("code_challenge"), original.get("code_challenge"), "challenge must survive");
-    assert.equal(q.get("redirect_uri"), "https://console.example.com/", "code must return to console");
-    assert.equal(q.get("code_challenge_method"), "S256");
-    assert.equal(q.get("resource"), "iam-admin");
-  });
+  } finally {
+    g.fetch = originalFetch;
+  }
 });

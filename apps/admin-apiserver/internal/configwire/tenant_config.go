@@ -26,6 +26,8 @@ var tenantConfigFields = []Field{
 		{Name: "allowed_mfa_methods", Validate: textList(0, 0)},
 		{Name: "features", Validate: boolMap(0)},
 		{Name: "custom_claims", Validate: textMap(0, 0, 0)},
+		// PAR 开关可选：缺省由 domain.WithDefaults 回填 true（fail-closed）。
+		{Name: "require_pushed_authorization_requests", Validate: boolean},
 		// 凭据寿命：两个字段都可选，缺省由 domain.WithDefaults 回填安全基线，
 		// 取值区间与 access/refresh 的关系约束由 domain.TokenPolicy.Validate 拥有。
 		{Name: "token", Children: []Field{

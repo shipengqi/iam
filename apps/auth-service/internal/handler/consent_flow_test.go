@@ -58,7 +58,7 @@ func TestAuthorizeRedirectsToConsentWhenRequired(t *testing.T) {
 	q.Set("code_challenge_method", "S256")
 	q.Set("code_challenge", oidc.CodeChallenge(verifier))
 
-	req := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+q.Encode(), nil)
+	req := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+pushAuthorize(t, r, "", q, "").Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

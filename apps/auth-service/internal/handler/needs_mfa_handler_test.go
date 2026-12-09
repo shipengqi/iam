@@ -269,7 +269,7 @@ func TestNeedsMFAEndToEnd(t *testing.T) {
 		"scope": {"openid profile"}, "code_challenge_method": {"S256"}, "code_challenge": {oidc.CodeChallenge(verifier)},
 		"prompt": {"none"}, "state": {"xyz"},
 	}
-	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+q.Encode(), nil)
+	authReq := httptest.NewRequest("GET", "/oauth2/authorize?"+pushAuthorize(t, f.oidc, "", q, "").Encode(), nil)
 	authReq.AddCookie(&http.Cookie{Name: "iam_sso", Value: cookie.Value})
 	authRes := httptest.NewRecorder()
 	f.oidc.ServeHTTP(authRes, authReq)

@@ -134,7 +134,24 @@ func (f *c1RPFixture) authorize(t *testing.T, edits url.Values) (string, string,
 	for k, v := range edits {
 		q[k] = v
 	}
-	req := httptest.NewRequest("GET", "/t/t_1/oauth2/authorize?"+q.Encode(), nil)
+	// 参数经 PAR 投递（租户默认强制）；confidential client 在 PAR 上用 Basic 认证。
+	secret := ""
+	if f.client.ClientType == "confidential" {
+		secret = "rp-secret"
+	}
+	parResp := pushAuthorizeRaw(t, f.router, "/t/t_1", q, secret)
+	if parResp.Code != http.StatusCreated {
+		// 参数在 PAR 阶段被拒绝（RFC 9126）：直接返回错误，不产生任何回跳。
+		return "", verifier, parResp
+	}
+	var par struct {
+		RequestURI string `json:"request_uri"`
+	}
+	if err := json.Unmarshal(parResp.Body.Bytes(), &par); err != nil {
+		t.Fatalf("PAR body: %v", err)
+	}
+	query := url.Values{"client_id": {q.Get("client_id")}, "request_uri": {par.RequestURI}}
+	req := httptest.NewRequest("GET", "/t/t_1/oauth2/authorize?"+query.Encode(), nil)
 	req.AddCookie(f.cookie)
 	w := httptest.NewRecorder()
 	f.router.ServeHTTP(w, req)
@@ -220,9 +237,10 @@ func TestC1IndependentZitadelRP(t *testing.T) {
 
 func TestC1PKCEAndExactRedirectMatrix(t *testing.T) {
 	f := c1RP(t, false)
+	// 未知客户端在 PAR 阶段就以 invalid_client 拒绝，不产生回跳。
 	_, _, unknown := f.authorize(t, url.Values{"client_id": {"unregistered"}})
-	if unknown.Code != 400 || unknown.Header().Get("Location") != "" {
-		t.Fatal("unknown authorize client must be a direct invalid_request")
+	if unknown.Code != http.StatusUnauthorized || unknown.Header().Get("Location") != "" {
+		t.Fatalf("unknown client must be a direct PAR rejection: %d %s", unknown.Code, unknown.Body.String())
 	}
 	for _, redirect := range f.client.RedirectURIs {
 		code, _, w := f.authorize(t, url.Values{"redirect_uri": {redirect}})
@@ -236,15 +254,29 @@ func TestC1PKCEAndExactRedirectMatrix(t *testing.T) {
 			t.Fatalf("unsafe redirect: %d %s", w.Code, w.Body.String())
 		}
 	}
-	for _, edits := range []url.Values{{"code_challenge_method": {"plain"}}, {"code_challenge_method": {""}}, {"scope": {"openid admin"}}, {"response_type": {"token"}}, {"resource": {"unregistered"}}, {"max_age": {"0"}}, {"prompt": {"login"}}, {"code_challenge": {strings.Repeat("+", 43)}}} {
+	// 授权参数本身不合法时由 PAR 直接拒绝（400 + 错误码），不经过 RP 回调——
+	// 这正是把校验前移的收益：RP 不会为一个从未成立的请求收到错误回跳。
+	for _, edits := range []url.Values{{"code_challenge_method": {"plain"}}, {"code_challenge_method": {""}}, {"scope": {"openid admin"}}, {"response_type": {"token"}}, {"resource": {"unregistered"}}, {"code_challenge": {strings.Repeat("+", 43)}}} {
 		code, _, w := f.authorize(t, edits)
-		if code != "" || w.Code != 302 {
+		if code != "" || w.Code != http.StatusBadRequest {
 			t.Fatalf("invalid request accepted: %v %d %s", edits, w.Code, w.Body.String())
 		}
-		loc, _ := url.Parse(w.Header().Get("Location"))
-		if loc.Query().Get("error") == "" || loc.Query().Get("state") != "state &/# 中文" {
-			t.Fatal("invalid error callback")
+		if w.Header().Get("Location") != "" {
+			t.Fatalf("invalid request must not redirect: %v", edits)
 		}
+		if !strings.Contains(w.Body.String(), "error") {
+			t.Fatalf("invalid request missing error code: %v %s", edits, w.Body.String())
+		}
+	}
+	// step-up 参数不在 PAR 的校验范围内：它们在 authorize 按当前事实判定，
+	// 不满足时仍以 login_required 回跳给 RP（保留原 state）。
+	code, _, w := f.authorize(t, url.Values{"prompt": {"login"}})
+	if code != "" || w.Code != http.StatusFound {
+		t.Fatalf("step-up request should redirect: %d %s", w.Code, w.Body.String())
+	}
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	if loc.Query().Get("error") == "" || loc.Query().Get("state") != "state &/# 中文" {
+		t.Fatal("invalid error callback")
 	}
 }
 

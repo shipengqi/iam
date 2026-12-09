@@ -42,6 +42,9 @@ type Discovery struct {
 	JWKSURI               string `json:"jwks_uri"`
 	UserinfoEndpoint      string `json:"userinfo_endpoint"`
 	EndSessionEndpoint    string `json:"end_session_endpoint"`
+	// PAREndpoint 是 RFC 9126 的 pushed authorization request 端点。
+	// 认证库的 discovery 结构未暴露该字段，因此单独读取 well-known 文档补齐。
+	PAREndpoint string `json:"pushed_authorization_request_endpoint"`
 }
 
 // New 创建客户端并执行 Discovery。
@@ -67,15 +70,88 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 			Issuer: doc.Issuer, AuthorizationEndpoint: doc.AuthorizationEndpoint,
 			TokenEndpoint: doc.TokenEndpoint, JWKSURI: doc.JwksURI,
 			UserinfoEndpoint: doc.UserinfoEndpoint, EndSessionEndpoint: doc.EndSessionEndpoint,
+			PAREndpoint: parEndpoint(ctx, cfg.Issuer, httpClient),
 		},
 	}, nil
+}
+
+// parEndpoint 读取 well-known 文档里的 PAR 端点。取不到时返回空串：
+// 调用方在需要 PAR 时得到明确错误，而不是被猜出来的地址静默带偏。
+func parEndpoint(ctx context.Context, issuer string, httpClient *http.Client) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var doc struct {
+		PAREndpoint string `json:"pushed_authorization_request_endpoint"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return ""
+	}
+	return doc.PAREndpoint
 }
 
 // Discovery 返回 discovery 信息。
 func (c *Client) Discovery() Discovery { return *c.discovery }
 
 // AuthCodeURL 生成授权 URL（含 PKCE challenge）。
+//
+// 这是「裸参数」形式，只适用于显式关闭了 PAR 强制的租户。租户默认强制 PAR，
+// 生产路径请用 AuthCodeURLPushed。
 func (c *Client) AuthCodeURL(state, codeChallenge string, nonce ...string) string {
+	q := c.authorizeParams(state, codeChallenge, nonce...)
+	return c.discovery.AuthorizationEndpoint + "?" + q.Encode()
+}
+
+// AuthCodeURLPushed 先向 PAR 端点推送授权参数，再用返回的 request_uri 构造
+// 授权 URL（RFC 9126）。参数因此不进入浏览器地址栏，也不受 URL 长度限制。
+func (c *Client) AuthCodeURLPushed(ctx context.Context, state, codeChallenge string, nonce ...string) (string, error) {
+	if c.discovery.PAREndpoint == "" {
+		return "", errors.New("sdk: provider does not advertise a pushed authorization request endpoint")
+	}
+	q := c.authorizeParams(state, codeChallenge, nonce...)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.discovery.PAREndpoint,
+		strings.NewReader(q.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.cfg.ClientSecret != "" {
+		// confidential client 必须认证；public client 只带 client_id。
+		req.SetBasicAuth(url.QueryEscape(c.cfg.ClientID), url.QueryEscape(c.cfg.ClientSecret))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		RequestURI string `json:"request_uri"`
+		Error      string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return "", fmt.Errorf("sdk: par response: %w", err)
+	}
+	if resp.StatusCode != http.StatusCreated || body.RequestURI == "" {
+		return "", fmt.Errorf("sdk: par rejected: %s (%d)", body.Error, resp.StatusCode)
+	}
+	ref := url.Values{}
+	ref.Set("client_id", c.cfg.ClientID)
+	ref.Set("request_uri", body.RequestURI)
+	return c.discovery.AuthorizationEndpoint + "?" + ref.Encode(), nil
+}
+
+// authorizeParams 是两种授权形式共用的参数集合。
+func (c *Client) authorizeParams(state, codeChallenge string, nonce ...string) url.Values {
 	q := url.Values{}
 	q.Set("client_id", c.cfg.ClientID)
 	q.Set("redirect_uri", c.cfg.RedirectURI)
@@ -92,7 +168,7 @@ func (c *Client) AuthCodeURL(state, codeChallenge string, nonce ...string) strin
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", "S256")
 	}
-	return c.discovery.AuthorizationEndpoint + "?" + q.Encode()
+	return q
 }
 
 // TokenResponse 是 /token 响应。

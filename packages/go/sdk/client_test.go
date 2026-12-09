@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -17,14 +18,24 @@ func newMockProvider(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		host := "http://" + r.Host
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer": host,
-			"authorization_endpoint": host + "/oauth2/authorize",
-			"token_endpoint": host + "/oauth2/token",
-			"jwks_uri": host + "/oauth2/jwks",
-			"userinfo_endpoint": host + "/oauth2/userinfo",
-			"response_types_supported": []string{"code"},
-			"subject_types_supported": []string{"public"},
+			"issuer":                                host,
+			"authorization_endpoint":                host + "/oauth2/authorize",
+			"token_endpoint":                        host + "/oauth2/token",
+			"jwks_uri":                              host + "/oauth2/jwks",
+			"userinfo_endpoint":                     host + "/oauth2/userinfo",
+			"pushed_authorization_request_endpoint": host + "/oauth2/par",
+			"response_types_supported":              []string{"code"},
+			"subject_types_supported":               []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	})
+	mux.HandleFunc("/oauth2/par", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"request_uri": "urn:ietf:params:oauth:request_uri:par-1", "expires_in": 60,
+			"received_state": r.Form.Get("state"),
 		})
 	})
 	mux.HandleFunc("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +85,36 @@ func TestAuthCodeURL(t *testing.T) {
 	}
 	if !strings.Contains(u, "code_challenge=challenge456") || !strings.Contains(u, "S256") {
 		t.Fatalf("PKCE missing: %q", u)
+	}
+}
+
+func TestAuthCodeURLPushed(t *testing.T) {
+	srv := newMockProvider(t)
+	defer srv.Close()
+
+	c, err := sdk.New(context.Background(), sdk.Config{
+		Issuer: srv.URL, ClientID: "app1", RedirectURI: "http://localhost/cb",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := c.AuthCodeURLPushed(context.Background(), "state123", "challenge456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	if q.Get("request_uri") != "urn:ietf:params:oauth:request_uri:par-1" || q.Get("client_id") != "app1" {
+		t.Fatalf("authorize url = %q", u)
+	}
+	// 授权参数不得出现在 authorize URL 上。
+	for _, key := range []string{"state", "scope", "code_challenge", "redirect_uri"} {
+		if q.Has(key) {
+			t.Fatalf("%s must not appear on the authorize URL: %q", key, u)
+		}
 	}
 }
 
