@@ -100,11 +100,13 @@ func (r *CaptchaRouter) generate(c *gin.Context) {
 }
 
 // verify 只消费一次挑战。校验种类由签发时固化的挑战记录决定，请求体不参与决策。
+// 独立校验端点不授予登录，只回答「这张挑战的答案是否正确」，因此不绑定
+// Required 的策略要求：want 为空，仍受启用状态约束。
 func (r *CaptchaRouter) verify(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	var in struct {
-		ID   string `json:"id"`
-		Text string `json:"text,omitempty"`
+		ID     string              `json:"id"`
+		Text   string              `json:"text,omitempty"`
 		X      int                 `json:"x,omitempty"`
 		Y      int                 `json:"y,omitempty"`
 		Points []captchaPointInput `json:"points,omitempty"`
@@ -121,7 +123,7 @@ func (r *CaptchaRouter) verify(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if err := r.captchas.Check(ctx, adm, captcha.Input{
+	if err := r.captchas.Check(ctx, adm, nil, captcha.Input{
 		ID: in.ID, Text: in.Text, X: in.X, Y: in.Y,
 		Points: toCaptchaPoints(in.Points), Angle: in.Angle,
 	}); err != nil {

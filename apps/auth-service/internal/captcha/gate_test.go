@@ -21,10 +21,10 @@ func TestGateImageKindConsumesOnce(t *testing.T) {
 	}
 	gate := captcha.NewGate(store)
 
-	if err := gate.Check(context.Background(), admitted("image"), captcha.Input{ID: "img1", Text: "ab3d"}); err != nil {
+	if err := gate.Check(context.Background(), admitted("image"), nil, captcha.Input{ID: "img1", Text: "ab3d"}); err != nil {
 		t.Fatalf("correct answer: %v", err)
 	}
-	err := gate.Check(context.Background(), admitted("image"), captcha.Input{ID: "img1", Text: "ab3d"})
+	err := gate.Check(context.Background(), admitted("image"), nil, captcha.Input{ID: "img1", Text: "ab3d"})
 	var apiErr *response.APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeCaptchaInvalid {
 		t.Fatalf("replay must be CAPTCHA_INVALID, got %v", err)
@@ -63,7 +63,7 @@ func TestGateImageMissingAndWrongAreAccountIndependent(t *testing.T) {
 		{},
 		{ID: "absent", Text: "ABCD"},
 	} {
-		err := gate.Check(context.Background(), admitted("image"), in)
+		err := gate.Check(context.Background(), admitted("image"), nil, in)
 		var apiErr *response.APIError
 		if !errors.As(err, &apiErr) || apiErr.Code != response.CodeCaptchaInvalid {
 			t.Fatalf("input %+v: want CAPTCHA_INVALID, got %v", in, err)
@@ -80,7 +80,7 @@ func (failingStore) Take(context.Context, string) (captcha.Kind, string, error) 
 func TestGateStoreFailureIs503(t *testing.T) {
 	gate := captcha.NewGate(failingStore{})
 	for _, mode := range []string{"image", "behavior"} {
-		err := gate.Check(context.Background(), admitted(mode), captcha.Input{ID: "x", Text: "ABCD"})
+		err := gate.Check(context.Background(), admitted(mode), nil, captcha.Input{ID: "x", Text: "ABCD"})
 		var apiErr *response.APIError
 		if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
 			t.Fatalf("%s store failure must be 503, got %v", mode, err)
@@ -109,7 +109,7 @@ func TestGateBehaviorUsesConfiguredTypeAndCoordinates(t *testing.T) {
 	if err := store.Save(context.Background(), challenge.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(context.Background(), admitted("behavior"), captcha.Input{
+	if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
 		ID: challenge.ID, X: point.X, Y: point.Y,
 	}); err != nil {
 		t.Fatalf("correct coordinate: %v", err)
@@ -118,7 +118,7 @@ func TestGateBehaviorUsesConfiguredTypeAndCoordinates(t *testing.T) {
 
 func TestGateWithoutStoreFailsClosed(t *testing.T) {
 	gate := captcha.NewGate(nil)
-	err := gate.Check(context.Background(), admitted("image"), captcha.Input{ID: "x"})
+	err := gate.Check(context.Background(), admitted("image"), nil, captcha.Input{ID: "x"})
 	var apiErr *response.APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
 		t.Fatalf("missing store must be 503, got %v", err)
@@ -131,7 +131,7 @@ func TestGateExpiredChallengeIsInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Millisecond)
-	err := captcha.NewGate(store).Check(context.Background(), admitted("image"), captcha.Input{ID: "expired", Text: "ABCD"})
+	err := captcha.NewGate(store).Check(context.Background(), admitted("image"), nil, captcha.Input{ID: "expired", Text: "ABCD"})
 	if !isValidation(err) {
 		t.Fatalf("expired challenge must be CAPTCHA_INVALID, got %v", err)
 	}

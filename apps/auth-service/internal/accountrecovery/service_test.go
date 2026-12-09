@@ -25,7 +25,7 @@ func (allowThrottle) Allow(context.Context, string, string) (bool, error) { retu
 
 type allowCaptcha struct{}
 
-func (allowCaptcha) Check(context.Context, *tenantadmission.Admission, captcha.Input) error {
+func (allowCaptcha) Require(context.Context, *tenantadmission.Admission, []captcha.Kind, captcha.Input) error {
 	return nil
 }
 

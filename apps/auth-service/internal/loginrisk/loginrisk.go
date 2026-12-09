@@ -60,7 +60,13 @@ func (s *Service) Assess(ctx context.Context, sig Signal) (Verdict, error) {
 	if sig.Threshold > 0 && sig.Failures >= sig.Threshold {
 		add("failed_attempts")
 	}
-	if s == nil || s.rdb == nil || sig.IP == "" {
+	if sig.IP == "" {
+		// 设备事实缺失时全部 Redis 规则跳过；必须可观测，否则反向代理
+		// 未透传真实 IP 会让整站风控静默失效。
+		v.Reasons = append(v.Reasons, "signal_unavailable:device")
+		return v, nil
+	}
+	if s == nil || s.rdb == nil {
 		return v, nil
 	}
 
@@ -159,7 +165,7 @@ func (Noop) Assess(_ context.Context, s Signal) (Verdict, error) {
 	}
 	return v, nil
 }
-func (Noop) RecordFailure(context.Context, string, string, string) error       { return nil }
+func (Noop) RecordFailure(context.Context, string, string, string) error         { return nil }
 func (Noop) RecordSuccess(context.Context, string, string, string, string) error { return nil }
 
 var _ Assessor = (*Service)(nil)

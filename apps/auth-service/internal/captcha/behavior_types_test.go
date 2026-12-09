@@ -95,7 +95,7 @@ func TestBehaviorTypesRejectCrossTypeDowngrade(t *testing.T) {
 					t.Fatal(err)
 				}
 				in.ID = ch.ID
-				if err := gate.Check(ctx, admittedBehavior(tc.configured), in); !isValidation(err) {
+				if err := gate.Check(ctx, admittedBehavior(tc.configured), nil, in); !isValidation(err) {
 					t.Fatalf("attempt %+v must fail, got %v", in, err)
 				}
 			}
@@ -129,17 +129,17 @@ func TestSlideVerifyCoordinates(t *testing.T) {
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); err != nil {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); err != nil {
 		t.Fatalf("correct slide position: %v", err)
 	}
 	// 一次性消费：重放失败。
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); !isValidation(err) {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); !isValidation(err) {
 		t.Fatalf("replay must fail, got %v", err)
 	}
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, X: answer.X + 40, Y: answer.Y}); !isValidation(err) {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, X: answer.X + 40, Y: answer.Y}); !isValidation(err) {
 		t.Fatalf("wrong slide position must fail, got %v", err)
 	}
 }
@@ -171,13 +171,13 @@ func TestRotateVerifyAngle(t *testing.T) {
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Angle: userAngle}); err != nil {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Angle: userAngle}); err != nil {
 		t.Fatalf("correct rotate angle %d (target %d): %v", userAngle, answer.Angle, err)
 	}
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Angle: (userAngle + 60) % 360}); !isValidation(err) {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Angle: (userAngle + 60) % 360}); !isValidation(err) {
 		t.Fatalf("wrong rotate angle must fail, got %v", err)
 	}
 }
@@ -242,7 +242,7 @@ func TestBehaviorTypeChangeInvalidatesOldAnswer(t *testing.T) {
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, admittedBehavior("rotate"), captcha.Input{ID: ch.ID, Angle: 90}); !isValidation(err) {
+	if err := gate.Check(ctx, admittedBehavior("rotate"), nil, captcha.Input{ID: ch.ID, Angle: 90}); !isValidation(err) {
 		t.Fatalf("slide answer must not verify as rotate, got %v", err)
 	}
 }
@@ -281,7 +281,7 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: points}); err != nil {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Points: points}); err != nil {
 		t.Fatalf("ordered points must pass: %v", err)
 	}
 
@@ -292,14 +292,14 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 	for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
 		reversed[i], reversed[j] = reversed[j], reversed[i]
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: reversed}); !isValidation(err) {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Points: reversed}); !isValidation(err) {
 		t.Fatalf("reversed points must fail, got %v", err)
 	}
 
 	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: points[:len(points)-1]}); !isValidation(err) {
+	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Points: points[:len(points)-1]}); !isValidation(err) {
 		t.Fatalf("missing point must fail, got %v", err)
 	}
 }

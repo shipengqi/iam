@@ -4,6 +4,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -14,8 +15,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
@@ -149,6 +150,15 @@ type LoginInput struct {
 	Authorization *authtxn.Binding
 }
 
+// loginCaptchaInput 把登录请求里的答案字段收成 Gate 的 Input。
+// 两个判定点（预凭据 / 凭据后 step-up）共用，重提的答案在 step-up 处同样被消费。
+func loginCaptchaInput(in LoginInput) captcha.Input {
+	return captcha.Input{
+		ID: in.CaptchaID, Text: in.CaptchaAns, X: in.CaptchaX, Y: in.CaptchaY,
+		Points: in.CaptchaPoints, Angle: in.CaptchaAngle,
+	}
+}
+
 // LoginResult 登录成功返回用户与真实认证事实。
 type LoginResult struct {
 	User        *domain.User
@@ -210,19 +220,10 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	if err != nil {
 		return nil, err
 	}
-	usedCaptcha := false
 	kinds := captcha.Required(captcha.EntryLogin, cfg, verdict)
-	if len(kinds) > 0 {
-		if in.CaptchaID == "" {
-			return nil, captcha.RequiredError(kinds)
-		}
-		if err := u.captchas.Check(ctx, adm, captcha.Input{
-			ID: in.CaptchaID, Text: in.CaptchaAns, X: in.CaptchaX, Y: in.CaptchaY,
-			Points: in.CaptchaPoints, Angle: in.CaptchaAngle,
-		}); err != nil {
-			return nil, err
-		}
-		usedCaptcha = true
+	usedCaptcha := len(kinds) > 0
+	if err := u.captchas.Require(ctx, adm, kinds, loginCaptchaInput(in)); err != nil {
+		return nil, err
 	}
 
 	fail := func() error {
@@ -256,15 +257,18 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}
 
 	// 凭据后 step-up：依赖账号历史的信号（新 IP + 新设备）只在密码通过后评估。
-	// 已经完成预凭据挑战的请求不再叠加第二次挑战（单请求单挑战）。
+	// 命中后必须校验并消费用户重提的答案，否则重提时预凭据判定已不成立、
+	// step-up 又命中同一种子，永远返回 CAPTCHA_REQUIRED（死循环）。
+	// 已完成预凭据挑战的请求不再叠加第二次挑战（单请求单挑战）。
 	if !usedCaptcha {
 		riskSignal.UserID = user.ID
 		verdict, err = u.risk.Assess(ctx, riskSignal)
 		if err != nil {
 			return nil, err
 		}
-		if kinds = captcha.Required(captcha.EntryLogin, cfg, verdict); len(kinds) > 0 {
-			return nil, captcha.RequiredError(kinds)
+		if err := u.captchas.Require(ctx, adm,
+			captcha.Required(captcha.EntryLogin, cfg, verdict), loginCaptchaInput(in)); err != nil {
+			return nil, err
 		}
 	}
 
@@ -319,7 +323,11 @@ func (u *AuthUsecase) RecordLoginOnComplete(ctx context.Context, userID string, 
 		return err
 	}
 	device := sso.DeviceFromContext(ctx)
-	return u.risk.RecordSuccess(ctx, tenantID(ctx), userID, device.IP, device.UserAgent)
+	// 风险事实只是给下一次登录提供辅助信号，写失败不能让本次认证失败。
+	if err := u.risk.RecordSuccess(ctx, tenantID(ctx), userID, device.IP, device.UserAgent); err != nil {
+		slog.Warn("loginrisk: record success failed", "error", err)
+	}
+	return nil
 }
 
 // UserOrNil 读取权威账号状态：账号不存在返回 (nil, nil)，无法确认返回 503。
@@ -402,7 +410,12 @@ func (u *AuthUsecase) recordFailure(ctx context.Context, key, identifier string,
 		return err
 	}
 	device := sso.DeviceFromContext(ctx)
-	return u.risk.RecordFailure(ctx, tenantID(ctx), device.IP, identifier)
+	// 辅助信号写失败只少一条证据，不能把「密码错误」变成 500，也不能让
+	// 已经推进的锁定计数被误判为失败；核心锁定计数的错误仍在上面上抛。
+	if err := u.risk.RecordFailure(ctx, tenantID(ctx), device.IP, identifier); err != nil {
+		slog.Warn("loginrisk: record failure failed", "error", err)
+	}
+	return nil
 }
 
 // policyFromLogin 把租户 LoginPolicy 转为锁定策略；未配置项回落默认基线。
@@ -488,14 +501,9 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 	if !cfg.Auth.AllowRegister {
 		return nil, response.NewAPIError(response.CodeForbidden, "registration is disabled for this tenant", nil)
 	}
-	kinds := captcha.Required(captcha.EntryRegister, cfg, loginrisk.Verdict{})
-	if len(kinds) > 0 {
-		if strings.TrimSpace(in.Captcha.ID) == "" {
-			return nil, captcha.RequiredError(kinds)
-		}
-		if err := u.captchas.Check(ctx, adm, in.Captcha); err != nil {
-			return nil, err
-		}
+	if err := u.captchas.Require(ctx, adm,
+		captcha.Required(captcha.EntryRegister, cfg, loginrisk.Verdict{}), in.Captcha); err != nil {
+		return nil, err
 	}
 	if phone != "" {
 		exists, err := u.reader.ExistsByPhone(ctx, phone)

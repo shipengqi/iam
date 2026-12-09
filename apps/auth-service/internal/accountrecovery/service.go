@@ -63,11 +63,11 @@ func (p mailerPublisher) Publish(ctx context.Context, _ string, event mq.Event) 
 	})
 }
 
-// CaptchaGate 是找回流程的验证码 seam。调用方交出已准入租户上下文，
-// 不交 mode——mode 由 Gate 从 Admission 读取，请求体字段不参与决策。
-// 实现隐藏 image/behavior 差异与单次消费；nil 属装配错误。
+// CaptchaGate 是找回流程的验证码 seam。调用方交出入口名与已准入租户上下文，
+// 实现负责算策略、把记录 kind 与策略对账、按记录分派并单次消费；
+// 请求体字段不参与种类决策。nil 属装配错误。
 type CaptchaGate interface {
-	Check(ctx context.Context, adm *tenantadmission.Admission, in captcha.Input) error
+	Require(ctx context.Context, adm *tenantadmission.Admission, kinds []captcha.Kind, in captcha.Input) error
 }
 
 // Service 编排账号恢复：发信、验证、重置、撤销。
@@ -169,14 +169,8 @@ func (s *Service) checkCaptcha(ctx context.Context, adm *tenantadmission.Admissi
 	if adm == nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "captcha gate not configured", nil)
 	}
-	kinds := captcha.Required(entry, adm.Config(), loginrisk.Verdict{})
-	if len(kinds) == 0 {
-		return nil
-	}
-	if strings.TrimSpace(in.ID) == "" {
-		return captcha.RequiredError(kinds)
-	}
-	return s.captchas.Check(ctx, adm, in)
+	return s.captchas.Require(ctx, adm,
+		captcha.Required(entry, adm.Config(), loginrisk.Verdict{}), in)
 }
 
 // uniform 抹平「账号存在与否」路径的耗时差异，防止时序枚举。

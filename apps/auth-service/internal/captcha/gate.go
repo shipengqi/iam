@@ -98,10 +98,27 @@ func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission, kind K
 	return nil, kindDisabled(kind)
 }
 
+// Require 执行一次「策略要求挑战」：没有要求则放行；有要求但未携带答案
+// 返回 CAPTCHA_REQUIRED；携带答案则按策略 kinds 校验（含种类绑定与单次消费）。
+// 登录、注册、找回等入口共用它，避免各自把「缺答案 / 答错」拆开实现而与
+// Check 的绑定语义脱节。
+func (g *Gate) Require(ctx context.Context, adm *tenantadmission.Admission, kinds []Kind, in Input) error {
+	if len(kinds) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(in.ID) == "" {
+		return RequiredError(kinds)
+	}
+	return g.Check(ctx, adm, kinds, in)
+}
+
 // Check 按挑战记录固化的 kind 校验并消费答案。
+// want 是调用方策略要求的种类（来自 Required）；非空时记录 kind 必须命中
+// want，否则 CAPTCHA_INVALID——禁止用低成本种类满足高要求入口。want 为空
+// 只用于独立的 /captcha/verify 调试端点，它不授予登录，仅受启用状态约束。
 // 缺失/错误/过期/重放/种类在 TTL 内被关闭都是 CAPTCHA_INVALID；
 // 存储故障或未装配 module 是 503。
-func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, in Input) error {
+func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, want []Kind, in Input) error {
 	p, err := g.policyFrom(adm)
 	if err != nil {
 		return err
@@ -114,7 +131,7 @@ func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, in Inp
 	if err != nil {
 		return storeError(err)
 	}
-	if kind == "" || raw == "" || !p.enabled(kind) {
+	if kind == "" || raw == "" || !p.enabled(kind) || !wantContains(want, kind) {
 		return invalidCaptcha()
 	}
 	switch kind {
@@ -161,6 +178,20 @@ func (g *Gate) policyFrom(adm *tenantadmission.Admission) (issuePolicy, error) {
 		imageEnabled:    auth.CaptchaImageEnabled,
 		behaviorEnabled: auth.CaptchaBehaviorEnabled,
 	}, nil
+}
+
+// wantContains 判定记录的 kind 是否命中策略要求。空 want 是独立校验端点的
+// 显式语义：不绑定种类，仍受 p.enabled 约束。
+func wantContains(want []Kind, kind Kind) bool {
+	if len(want) == 0 {
+		return true
+	}
+	for _, k := range want {
+		if k == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func invalidCaptcha() error {

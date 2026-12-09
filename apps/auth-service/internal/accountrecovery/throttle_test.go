@@ -245,7 +245,7 @@ type recordingGate struct {
 	err   error
 }
 
-func (g *recordingGate) Check(_ context.Context, adm *tenantadmission.Admission, _ captcha.Input) error {
+func (g *recordingGate) Require(_ context.Context, adm *tenantadmission.Admission, _ []captcha.Kind, _ captcha.Input) error {
 	g.calls++
 	g.adms = append(g.adms, adm)
 	return g.err

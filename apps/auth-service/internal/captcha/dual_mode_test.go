@@ -105,14 +105,14 @@ func TestGateKindCannotDowngrade(t *testing.T) {
 	if err := store.Save(context.Background(), ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	err = gate.Check(context.Background(), admitted("behavior"), captcha.Input{ID: ch.ID, Text: "any-text"})
+	err = gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{ID: ch.ID, Text: "any-text"})
 	if !isValidation(err) {
 		t.Fatalf("downgrade attempt must be rejected: %v", err)
 	}
 	if err := store.Save(context.Background(), ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(context.Background(), admitted("behavior"), captcha.Input{
+	if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
 		ID: ch.ID, X: p.X, Y: p.Y,
 	}); err != nil {
 		t.Fatalf("correct coordinate: %v", err)
@@ -122,7 +122,7 @@ func TestGateKindCannotDowngrade(t *testing.T) {
 	if err := store.Save(context.Background(), "img", captcha.KindImage, "AB12", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(context.Background(), admitted("image"), captcha.Input{ID: "img", X: p.X, Y: p.Y}); !isValidation(err) {
+	if err := gate.Check(context.Background(), admitted("image"), nil, captcha.Input{ID: "img", X: p.X, Y: p.Y}); !isValidation(err) {
 		t.Fatalf("image challenge must require text: %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestGateKindDisabledAfterIssue(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.CaptchaImageEnabled = false
 	adm := tenantadmission.NewAdmission(cfg, "", 1)
-	if err := gate.Check(context.Background(), adm, captcha.Input{ID: "img", Text: "AB12"}); !isValidation(err) {
+	if err := gate.Check(context.Background(), adm, nil, captcha.Input{ID: "img", Text: "AB12"}); !isValidation(err) {
 		t.Fatalf("disabled-after-issue must be invalid: %v", err)
 	}
 }
