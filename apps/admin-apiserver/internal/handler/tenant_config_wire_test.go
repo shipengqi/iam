@@ -20,7 +20,7 @@ func TestPolicyPUTRejectsOmittedAndNullProtectionFields(t *testing.T) {
 	}
 	id := created.Data.(map[string]any)["id"].(string)
 	for _, path := range []string{"/api/v1/tenants/" + id + "/config", "/api/v1/tenants/me/config"} {
-		for _, field := range []struct{ section, name string }{{"login", "captcha_after"}, {"auth", "require_verified_email"}, {"password", "require_upper"}} {
+		for _, field := range []struct{ section, name string }{{"login", "behavior_captcha_after"}, {"auth", "require_verified_email"}, {"password", "require_upper"}} {
 			for _, null := range []bool{false, true} {
 				cfg := domain.DefaultTenantConfig()
 				data, _ := json.Marshal(cfg)
@@ -39,7 +39,7 @@ func TestPolicyPUTRejectsOmittedAndNullProtectionFields(t *testing.T) {
 			}
 		}
 		cfg := domain.DefaultTenantConfig()
-		cfg.Login.CaptchaAfter = 0
+		cfg.Login.BehaviorCaptchaAfter = 0
 		cfg.Auth.RequireVerifiedEmail = false
 		data, _ := json.Marshal(cfg)
 		w = doJSON(t, r, "PUT", path, string(data), id)

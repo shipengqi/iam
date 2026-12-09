@@ -107,11 +107,11 @@ func TestConfigEffectRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(context.Background(), adm)
+	ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(context.Background(), adm, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.Mode != captcha.ModeBehavior || ch.Behavior != captcha.BehaviorSlide || ch.ExpiresIn != 120 {
+	if ch.Kind != captcha.KindBehavior || ch.Behavior != captcha.BehaviorSlide || ch.ExpiresIn != 120 {
 		t.Fatalf("captcha challenge from stored config = %+v", ch)
 	}
 

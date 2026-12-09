@@ -9,9 +9,8 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// Input 是调用方提交的验证码答案。mode / behavior 都不在 Input 里：
-// 校验方式只由已准入租户配置给出，请求体自带的 captcha_mode / behavior
-// 仅作传输，不参与决策——否则租户配 behavior 时客户端可改以 image 答案绕过。
+// Input 是调用方提交的验证码答案。它不含 kind：校验种类只来自签发时
+// 固化在挑战记录里的值，请求体自带的字段仅作答案传输，不参与决策。
 // Point 是点选验证码的一次点击坐标；Points 按用户点击顺序排列。
 type Point struct {
 	X int
@@ -28,17 +27,30 @@ type Input struct {
 }
 
 // issuePolicy 是每次 Issue/Check 从权威配置读取出的内部策略快照。
-// 它不是调用方接口；成员全部来自 adm.Config()，请求体永不参与。
+// 成员全部来自 adm.Config()，请求体永不参与。
 type issuePolicy struct {
-	mode     Mode
-	behavior BehaviorType
-	ttl      time.Duration
-	image    imageDifficulty
+	behavior        BehaviorType
+	ttl             time.Duration
+	image           imageDifficulty
+	imageEnabled    bool
+	behaviorEnabled bool
 }
 
-// Gate 是验证码的唯一 module：两个操作——为已准入租户签发挑战、
-// 按该租户的权威 mode/behavior 校验并消费答案。调用方交出 *Admission，
-// 不交 mode 或 behavior；三种行为实现都是 module 内部 adapter。
+func (p issuePolicy) enabled(k Kind) bool {
+	switch k {
+	case KindImage:
+		// 两种验证码都关闭时，高风险入口仍必须过一道人机校验（fail-closed），
+		// 此时图像挑战是唯一可用的兜底；登录类入口由 Policy 判定为不需要。
+		return p.imageEnabled || !p.behaviorEnabled
+	case KindBehavior:
+		return p.behaviorEnabled
+	}
+	return false
+}
+
+// Gate 是验证码的唯一 module：两个操作——为已准入租户签发指定种类的挑战、
+// 按挑战记录固化的种类校验并消费答案。调用方交出 *Admission 与受信任的 kind，
+// 不交答案格式；三种行为实现都是 module 内部 adapter。
 type Gate struct {
 	store  Store
 	image  *imageIssuer
@@ -61,29 +73,34 @@ func NewGate(store Store) *Gate {
 	}
 }
 
-// Issue 为已准入租户签发挑战。mode/behavior 只取 adm 的权威配置，
-// 不接受调用方指定——因此不存在「先领 image 挑战再降级提交」的入口。
-func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission) (*Challenge, error) {
+// Issue 为已准入租户签发挑战。kind 来自服务端策略；租户未启用该种类时拒绝。
+func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission, kind Kind) (*Challenge, error) {
 	p, err := g.policyFrom(adm)
 	if err != nil {
 		return nil, err
 	}
-	switch p.mode {
-	case ModeImage:
+	if !p.enabled(kind) {
+		return nil, kindDisabled(kind)
+	}
+	switch kind {
+	case KindImage:
 		return g.image.issue(ctx, p)
+	case KindBehavior:
+		switch p.behavior {
+		case BehaviorSlide:
+			return g.slide.issue(ctx, p)
+		case BehaviorRotate:
+			return g.rotate.issue(ctx, p)
+		default:
+			return g.click.issue(ctx, p)
+		}
 	}
-	switch p.behavior {
-	case BehaviorSlide:
-		return g.slide.issue(ctx, p)
-	case BehaviorRotate:
-		return g.rotate.issue(ctx, p)
-	default:
-		return g.click.issue(ctx, p)
-	}
+	return nil, kindDisabled(kind)
 }
 
-// Check 按已准入租户的权威 mode/behavior 校验并消费挑战。
-// 缺失/错误/过期/重放都是账号无关的 400；存储故障或未装配 module 是 503。
+// Check 按挑战记录固化的 kind 校验并消费答案。
+// 缺失/错误/过期/重放/种类在 TTL 内被关闭都是 CAPTCHA_INVALID；
+// 存储故障或未装配 module 是 503。
 func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, in Input) error {
 	p, err := g.policyFrom(adm)
 	if err != nil {
@@ -93,43 +110,39 @@ func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, in Inp
 	if in.ID == "" {
 		return invalidCaptcha()
 	}
-	if p.mode == ModeImage {
-		ok, err := g.store.Verify(ctx, in.ID, in.Text)
-		if err != nil {
-			return storeError(err)
+	kind, raw, err := g.store.Take(ctx, in.ID)
+	if err != nil {
+		return storeError(err)
+	}
+	if kind == "" || raw == "" || !p.enabled(kind) {
+		return invalidCaptcha()
+	}
+	switch kind {
+	case KindImage:
+		if !strings.EqualFold(raw, in.Text) {
+			return invalidCaptcha()
 		}
-		if !ok {
+		return nil
+	case KindBehavior:
+		var ok bool
+		switch p.behavior {
+		case BehaviorSlide:
+			ok, err = verifySlide(raw, in)
+		case BehaviorRotate:
+			ok, err = verifyRotate(raw, in)
+		default:
+			ok, err = verifyClick(raw, in)
+		}
+		if err != nil || !ok {
 			return invalidCaptcha()
 		}
 		return nil
 	}
-
-	// 行为验证码：一次性取出答案原文，再按权威 behavior 解码校验。
-	// 失败答案同样消费挑战（onetime.Take 已经消费）。
-	raw, err := g.store.VerifyWithValue(ctx, in.ID)
-	if err != nil {
-		return storeError(err)
-	}
-	if raw == "" {
-		return invalidCaptcha()
-	}
-	var ok bool
-	switch p.behavior {
-	case BehaviorSlide:
-		ok, err = verifySlide(raw, in)
-	case BehaviorRotate:
-		ok, err = verifyRotate(raw, in)
-	default:
-		ok, err = verifyClick(raw, in)
-	}
-	if err != nil || !ok {
-		return invalidCaptcha()
-	}
-	return nil
+	return invalidCaptcha()
 }
 
-// policyFrom 是 mode / behavior / TTL / 难度的唯一读取点。adm 为 nil 属
-// 装配/调用错误，fail-closed 返回 503，绝不猜测默认 mode（降级链入口）。
+// policyFrom 是启用状态、行为子类型、TTL 与难度的唯一读取点。adm 为 nil 属
+// 装配/调用错误，fail-closed 返回 503，绝不猜测默认配置。
 func (g *Gate) policyFrom(adm *tenantadmission.Admission) (issuePolicy, error) {
 	if g == nil || g.store == nil || g.image == nil || g.click == nil || g.slide == nil || g.rotate == nil || adm == nil {
 		return issuePolicy{}, captchaUnavailable("gate not configured")
@@ -142,13 +155,19 @@ func (g *Gate) policyFrom(adm *tenantadmission.Admission) (issuePolicy, error) {
 		ttl = DefaultTTL
 	}
 	return issuePolicy{
-		mode:     ParseMode(auth.CaptchaMode),
-		behavior: ParseBehaviorType(auth.CaptchaBehaviorType),
-		ttl:      ttl,
-		image:    imageDifficultyFor(auth.CaptchaImageDifficulty),
+		behavior:        ParseBehaviorType(auth.CaptchaBehaviorType),
+		ttl:             ttl,
+		image:           imageDifficultyFor(auth.CaptchaImageDifficulty),
+		imageEnabled:    auth.CaptchaImageEnabled,
+		behaviorEnabled: auth.CaptchaBehaviorEnabled,
 	}, nil
 }
 
 func invalidCaptcha() error {
-	return response.NewAPIError(response.CodeValidation, "invalid or expired captcha", nil)
+	return response.NewAPIError(response.CodeCaptchaInvalid, "invalid or expired captcha", nil)
+}
+
+func kindDisabled(kind Kind) error {
+	return response.NewAPIError(response.CodeCaptchaKindDisabled, "captcha kind is not enabled",
+		map[string]any{"kind": string(kind)})
 }

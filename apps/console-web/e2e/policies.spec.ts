@@ -26,8 +26,8 @@ test("策略页加载密码策略，保存时全量回传且只改 editable 字�
   await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put)).toMatchObject({
-    auth: { sso_enabled: true, sso_session_ttl: 43200, captcha_mode: "image" },
-    login: { captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2 },
+    auth: { sso_enabled: true, sso_session_ttl: 43200, captcha_image_enabled: true, captcha_behavior_enabled: true },
+    login: { behavior_captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2 },
   });
   expect(bodyOf(put).password).toEqual({
     min_length: 12, max_length: 128,
@@ -38,21 +38,30 @@ test("策略页加载密码策略，保存时全量回传且只改 editable 字�
   await expect(symbol).not.toBeChecked();
 });
 
-test("验证码模式通过下拉保存，写入 auth.captcha_mode 并回显", async ({ page }) => {
+test("两组验证码开关独立保存并回显", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#policies");
 
-  const mode = page.getByRole("combobox", { name: "验证码模式" });
-  await expect(mode).toHaveValue("image");
-  await mode.selectOption("behavior");
+  const image = page.getByRole("checkbox", { name: "启用图像验证码" });
+  const behavior = page.getByRole("checkbox", { name: "启用行为验证码" });
+  await expect(image).toBeChecked();
+  await expect(behavior).toBeChecked();
+  await image.uncheck();
   await page.getByRole("button", { name: "保存策略" }).click();
 
   await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put).auth).toMatchObject({
-    sso_enabled: true, sso_session_ttl: 43200, captcha_mode: "behavior",
+    sso_enabled: true, captcha_image_enabled: false, captcha_behavior_enabled: true,
   });
-  await expect(mode).toHaveValue("behavior");
+  await expect(image).not.toBeChecked();
+  await expect(behavior).toBeChecked();
+});
+
+test("高风险入口始终要求人机验证的说明可见", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page, "#policies");
+  await expect(page.getByText("找回密码、注册等入口始终要求人机验证")).toBeVisible();
 });
 
 test("强制 MFA 通过勾选写入 auth.require_mfa 并回显", async ({ page }) => {
@@ -67,7 +76,7 @@ test("强制 MFA 通过勾选写入 auth.require_mfa 并回显", async ({ page }
   await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put).auth).toMatchObject({
-    sso_enabled: true, sso_session_ttl: 43200, captcha_mode: "image", require_mfa: true,
+    sso_enabled: true, sso_session_ttl: 43200, captcha_image_enabled: true, captcha_behavior_enabled: true, require_mfa: true,
   });
   await expect(toggle).toBeChecked();
 });
@@ -117,7 +126,7 @@ test("失败保护四个字段写入 login 段并回显", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#policies");
 
-  const threshold = page.getByLabel("验证码阈值");
+  const threshold = page.getByLabel("失败次数阈值");
   const maxFailures = page.getByLabel("锁定阈值");
   const lockMinutes = page.getByLabel("锁定基准时长");
   const backoff = page.getByLabel("递增倍数");
@@ -135,7 +144,7 @@ test("失败保护四个字段写入 login 段并回显", async ({ page }) => {
   await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put).login).toMatchObject({
-    captcha_after: 5, max_failures: 8, lock_minutes: 30, backoff_factor: 3,
+    behavior_captcha_after: 5, max_failures: 8, lock_minutes: 30, backoff_factor: 3,
   });
   await expect(threshold).toHaveValue("5");
   await expect(backoff).toHaveValue("3");
@@ -299,18 +308,16 @@ test("ABAC 条件非法 JSON 在请求前被拦截，服务端失败保留草稿
   await expect(conditions).toHaveValue("{}");
 });
 
-test("切换验证码模式只显示对应参数，保存后写入并回显", async ({ page }) => {
+test("关闭某组验证码时隐藏该组参数，保存后仍保留并回显", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#policies");
 
-  const mode = page.getByRole("combobox", { name: "验证码模式" });
   const difficulty = page.getByRole("combobox", { name: "字符图片难度" });
   const behavior = page.getByRole("combobox", { name: "行为类型" });
   await expect(difficulty).toBeVisible();
-  await expect(behavior).toHaveCount(0);
-
-  await mode.selectOption("behavior");
   await expect(behavior).toBeVisible();
+
+  await page.getByRole("checkbox", { name: "启用图像验证码" }).uncheck();
   await expect(difficulty).toHaveCount(0);
   await behavior.selectOption("slide");
   await page.getByRole("spinbutton", { name: "有效期", exact: true }).fill("120");
@@ -319,7 +326,8 @@ test("切换验证码模式只显示对应参数，保存后写入并回显", as
   await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put).auth).toMatchObject({
-    captcha_mode: "behavior", captcha_behavior_type: "slide", captcha_ttl_seconds: 120,
+    captcha_image_enabled: false, captcha_behavior_enabled: true,
+    captcha_image_difficulty: "low", captcha_behavior_type: "slide", captcha_ttl_seconds: 120,
   });
   await expect(behavior).toHaveValue("slide");
   await expect(page.getByRole("spinbutton", { name: "有效期", exact: true })).toHaveValue("120");
@@ -336,6 +344,6 @@ test("字符图片难度与有效期写入 auth 并回显", async ({ page }) => 
   await expect(page.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
   const put = mock.requests.find((request) => request.method === "PUT" && request.path === CONFIG_PATH);
   expect(bodyOf(put).auth).toMatchObject({
-    captcha_mode: "image", captcha_image_difficulty: "high", captcha_ttl_seconds: 600,
+    captcha_image_enabled: true, captcha_image_difficulty: "high", captcha_ttl_seconds: 600,
   });
 });

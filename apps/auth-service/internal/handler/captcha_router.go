@@ -85,7 +85,13 @@ func (r *CaptchaRouter) generate(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	ch, err := r.captchas.Issue(ctx, adm)
+	rawKind := req.URL.Query().Get("kind")
+	if rawKind != string(captcha.KindImage) && rawKind != string(captcha.KindBehavior) {
+		response.Fail(w, response.NewAPIError(response.CodeValidation,
+			"kind must be image or behavior", nil))
+		return
+	}
+	ch, err := r.captchas.Issue(ctx, adm, captcha.Kind(rawKind))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -93,13 +99,11 @@ func (r *CaptchaRouter) generate(c *gin.Context) {
 	response.OK(w, ch)
 }
 
-// verify 只消费一次挑战。请求体的 mode 字段仅为兼容传输保留，
-// 校验方式由 captcha.Gate 从已准入租户配置读取，请求体不参与决策。
+// verify 只消费一次挑战。校验种类由签发时固化的挑战记录决定，请求体不参与决策。
 func (r *CaptchaRouter) verify(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	var in struct {
 		ID   string `json:"id"`
-		Mode string `json:"mode,omitempty"`
 		Text string `json:"text,omitempty"`
 		X      int                 `json:"x,omitempty"`
 		Y      int                 `json:"y,omitempty"`

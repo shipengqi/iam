@@ -124,7 +124,7 @@ func (r *PublicRouter) config(c *gin.Context) {
 		"auth": map[string]any{
 			"sso_enabled":            cfg.Auth.SSOEnabled,
 			"allow_register":         cfg.Auth.AllowRegister,
-			"captcha_mode":           cfg.Auth.CaptchaMode,
+			"captcha_image_enabled":  cfg.Auth.CaptchaImageEnabled,
 			"require_mfa":            cfg.Auth.RequireMFA,
 			"require_verified_email": cfg.Auth.RequireVerifiedEmail,
 			"features":               cfg.Auth.Features,
@@ -138,8 +138,7 @@ func (r *PublicRouter) config(c *gin.Context) {
 			"require_symbol": cfg.Password.RequireSymbol,
 		},
 		"login": map[string]any{
-			"captcha_after": cfg.Login.CaptchaAfter,
-			"max_failures":  cfg.Login.MaxFailures,
+			"max_failures": cfg.Login.MaxFailures,
 		},
 	})
 }

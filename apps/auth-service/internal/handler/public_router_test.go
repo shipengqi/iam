@@ -43,9 +43,9 @@ func publicAdmission(cfg domain.TenantConfig) tenantadmission.TenantAdmission {
 
 func TestPublicConfigEndpoint(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = "behavior"
+	cfg.Auth.CaptchaImageEnabled = true
 	cfg.Auth.Features = map[string]bool{"passkey": true}
-	cfg.Login.CaptchaAfter = 5
+	cfg.Login.BehaviorCaptchaAfter = 5
 	router := handler.NewPublicRouter(publicAdmission(cfg), defaultBrands(), defaultResolver())
 
 	w := httptest.NewRecorder()
@@ -62,8 +62,14 @@ func TestPublicConfigEndpoint(t *testing.T) {
 	auth, _ := data["auth"].(map[string]any)
 	login, _ := data["login"].(map[string]any)
 	features, _ := auth["features"].(map[string]any)
-	if auth["captcha_mode"] != "behavior" || login["captcha_after"] != float64(5) || features["passkey"] != true {
+	if auth["captcha_image_enabled"] != true || features["passkey"] != true {
 		t.Fatalf("unexpected config: %v", data)
+	}
+	if _, leaked := auth["captcha_mode"]; leaked {
+		t.Fatalf("legacy captcha_mode leaked: %v", auth)
+	}
+	if _, leaked := login["captcha_after"]; leaked {
+		t.Fatalf("risk threshold leaked into public config: %v", login)
 	}
 }
 

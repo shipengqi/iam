@@ -15,7 +15,7 @@ export interface BrandingRuntime {
   /** 租户策略里的 allow_register；缺省视为允许。 */
   allowRegister?: boolean;
   /** 只影响预览验证码占位文案，真实挑战由宿主注入。 */
-  captchaMode?: "image" | "behavior";
+  captchaKind?: "image" | "behavior";
 }
 
 /** live 模式的行为注入；视图本身不认识 SDK、不发起请求。 */
@@ -78,7 +78,7 @@ export function LoginFormView({ brand, locale = brandingLocale(brand), t, runtim
         {!readOnly && !captcha ? null : (
           captcha ?? (
             <Card.CaptchaPlaceholder>
-              {runtime?.captchaMode === "behavior" ? tr("captcha.behaviorPreview") : tr("captcha.preview")}
+              {runtime?.captchaKind === "behavior" ? tr("captcha.behaviorPreview") : tr("captcha.preview")}
             </Card.CaptchaPlaceholder>
           )
         )}

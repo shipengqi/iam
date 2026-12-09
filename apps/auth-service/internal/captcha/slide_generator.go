@@ -71,11 +71,11 @@ func (g *slideIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, string(answerJSON), p.ttl); err != nil {
+	if err := g.store.Save(ctx, id, KindBehavior, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
-		ID: id, Mode: ModeBehavior, Behavior: BehaviorSlide,
+		ID: id, Kind: KindBehavior, Behavior: BehaviorSlide,
 		Image: master, Thumb: tile,
 		TileY: block.Y, Width: slideImageWidth, Height: slideImageHeight,
 		Prompt: "拖动滑块完成拼图", ExpiresIn: int(p.ttl.Seconds()),

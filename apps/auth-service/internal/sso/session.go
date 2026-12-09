@@ -119,6 +119,10 @@ func deviceFromContext(ctx context.Context) Device {
 	return Device{}
 }
 
+// DeviceFromContext 供认证链路读取请求设备事实（IP/User-Agent）。
+// 唯一写入者仍是 handler 的 withRequestDevice，不接受请求体自报。
+func DeviceFromContext(ctx context.Context) Device { return deviceFromContext(ctx) }
+
 // AuthContext 把会话中的真实认证事实转成判定上下文。
 func (s *Session) AuthContext() authn.Context {
 	return authn.Context{

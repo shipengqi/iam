@@ -9,7 +9,7 @@ export function tenantConfigFixture(): TenantConfig {
   return {
     auth: {
       sso_enabled: true, sso_session_ttl: 43200, allow_register: true,
-      captcha_mode: "image", require_mfa: false,
+      captcha_image_enabled: false, captcha_behavior_enabled: true, require_mfa: false,
       token: { access_ttl_seconds: 900, refresh_ttl_seconds: 604800 },
     },
     password: {
@@ -18,7 +18,7 @@ export function tenantConfigFixture(): TenantConfig {
       require_symbol: true, check_leaked: true, reset_token_ttl_minutes: 15,
     },
     login: {
-      captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
+      behavior_captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
       mfa_challenge_ttl_seconds: 300, mfa_challenge_max_attempts: 5,
     },
   };

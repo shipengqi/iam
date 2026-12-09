@@ -14,7 +14,8 @@ import (
 
 func admittedPolicy(mode, behavior, difficulty string, ttl int) *tenantadmission.Admission {
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = mode
+	cfg.Auth.CaptchaImageEnabled = mode == "image"
+	cfg.Auth.CaptchaBehaviorEnabled = mode == "behavior"
 	cfg.Auth.CaptchaBehaviorType = behavior
 	cfg.Auth.CaptchaImageDifficulty = difficulty
 	cfg.Auth.CaptchaTTLSeconds = ttl
@@ -31,11 +32,11 @@ func TestBehaviorTypesIssueChallenge(t *testing.T) {
 	for _, behavior := range []string{"click", "slide", "rotate"} {
 		t.Run(behavior, func(t *testing.T) {
 			store := captcha.NewMemoryStore()
-			ch, err := captcha.NewGate(store).Issue(ctx, admittedBehavior(behavior))
+			ch, err := captcha.NewGate(store).Issue(ctx, admittedBehavior(behavior), captcha.KindBehavior)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ch.Mode != captcha.ModeBehavior || string(ch.Behavior) != behavior {
+			if ch.Kind != captcha.KindBehavior || string(ch.Behavior) != behavior {
 				t.Fatalf("challenge = %+v", ch)
 			}
 			if ch.ID == "" || ch.Image == "" || ch.Thumb == "" || ch.Prompt == "" || ch.ExpiresIn != 300 {
@@ -58,7 +59,7 @@ func TestBehaviorTypesIssueChallenge(t *testing.T) {
 					t.Fatalf("challenge leaks answer %s: %s", secret, body)
 				}
 			}
-			raw, err := store.VerifyWithValue(ctx, ch.ID)
+			_, raw, err := store.Take(ctx, ch.ID)
 			if err != nil || raw == "" {
 				t.Fatalf("answer not stored: %v", err)
 			}
@@ -81,16 +82,16 @@ func TestBehaviorTypesRejectCrossTypeDowngrade(t *testing.T) {
 		t.Run(tc.configured, func(t *testing.T) {
 			store := captcha.NewMemoryStore()
 			gate := captcha.NewGate(store)
-			ch, err := gate.Issue(ctx, admittedBehavior(tc.configured))
+			ch, err := gate.Issue(ctx, admittedBehavior(tc.configured), captcha.KindBehavior)
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := store.VerifyWithValue(ctx, ch.ID)
+			_, raw, err := store.Take(ctx, ch.ID)
 			if err != nil || raw == "" {
 				t.Fatalf("read answer: %v", err)
 			}
 			for _, in := range tc.attempts {
-				if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+				if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 					t.Fatal(err)
 				}
 				in.ID = ch.ID
@@ -107,11 +108,11 @@ func TestSlideVerifyCoordinates(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
 	adm := admittedBehavior("slide")
-	ch, err := gate.Issue(ctx, adm)
+	ch, err := gate.Issue(ctx, adm, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := store.VerifyWithValue(ctx, ch.ID)
+	_, raw, err := store.Take(ctx, ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestSlideVerifyCoordinates(t *testing.T) {
 	if ch.TileY != answer.Y {
 		t.Fatalf("tile_y = %d, answer y = %d", ch.TileY, answer.Y)
 	}
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); err != nil {
@@ -135,7 +136,7 @@ func TestSlideVerifyCoordinates(t *testing.T) {
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); !isValidation(err) {
 		t.Fatalf("replay must fail, got %v", err)
 	}
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, X: answer.X + 40, Y: answer.Y}); !isValidation(err) {
@@ -148,11 +149,11 @@ func TestRotateVerifyAngle(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
 	adm := admittedBehavior("rotate")
-	ch, err := gate.Issue(ctx, adm)
+	ch, err := gate.Issue(ctx, adm, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := store.VerifyWithValue(ctx, ch.ID)
+	_, raw, err := store.Take(ctx, ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,13 +168,13 @@ func TestRotateVerifyAngle(t *testing.T) {
 	}
 	// 顺时针 0-359：用户旋转角度 = 360 - 目标角度。
 	userAngle := (360 - answer.Angle) % 360
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Angle: userAngle}); err != nil {
 		t.Fatalf("correct rotate angle %d (target %d): %v", userAngle, answer.Angle, err)
 	}
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Angle: (userAngle + 60) % 360}); !isValidation(err) {
@@ -192,14 +193,14 @@ func TestCaptchaTTLAndImageDifficultyFromConfig(t *testing.T) {
 	} {
 		store := captcha.NewMemoryStore()
 		gate := captcha.NewGate(store)
-		ch, err := gate.Issue(ctx, admittedPolicy("image", "click", tc.difficulty, 90))
+		ch, err := gate.Issue(ctx, admittedPolicy("image", "click", tc.difficulty, 90), captcha.KindImage)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if ch.ExpiresIn != 90 {
 			t.Fatalf("expires_in = %d, want 90", ch.ExpiresIn)
 		}
-		answer, err := store.VerifyWithValue(ctx, ch.ID)
+		_, answer, err := store.Take(ctx, ch.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -208,7 +209,7 @@ func TestCaptchaTTLAndImageDifficultyFromConfig(t *testing.T) {
 		}
 	}
 	for _, behavior := range []string{"click", "slide", "rotate"} {
-		ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(ctx, admittedPolicy("behavior", behavior, "low", 120))
+		ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(ctx, admittedPolicy("behavior", behavior, "low", 120), captcha.KindBehavior)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,7 +217,7 @@ func TestCaptchaTTLAndImageDifficultyFromConfig(t *testing.T) {
 			t.Fatalf("%s expires_in = %d, want 120", behavior, ch.ExpiresIn)
 		}
 	}
-	ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(ctx, admittedPolicy("image", "click", "low", 5))
+	ch, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(ctx, admittedPolicy("image", "click", "low", 5), captcha.KindImage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,15 +231,15 @@ func TestBehaviorTypeChangeInvalidatesOldAnswer(t *testing.T) {
 	ctx := context.Background()
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
-	ch, err := gate.Issue(ctx, admittedBehavior("slide"))
+	ch, err := gate.Issue(ctx, admittedBehavior("slide"), captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := store.VerifyWithValue(ctx, ch.ID)
+	_, raw, err := store.Take(ctx, ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, admittedBehavior("rotate"), captcha.Input{ID: ch.ID, Angle: 90}); !isValidation(err) {
@@ -252,11 +253,11 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
 	adm := admittedBehavior("click")
-	ch, err := gate.Issue(ctx, adm)
+	ch, err := gate.Issue(ctx, adm, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := store.VerifyWithValue(ctx, ch.ID)
+	_, raw, err := store.Take(ctx, ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,14 +278,14 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 		points = append(points, captcha.Point{X: p.X, Y: p.Y})
 	}
 
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: points}); err != nil {
 		t.Fatalf("ordered points must pass: %v", err)
 	}
 
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	reversed := append([]captcha.Point{}, points...)
@@ -295,7 +296,7 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 		t.Fatalf("reversed points must fail, got %v", err)
 	}
 
-	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: points[:len(points)-1]}); !isValidation(err) {

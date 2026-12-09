@@ -41,7 +41,7 @@ func (d *resetDeps) forgotBody(t *testing.T, identifier string) string {
 	t.Helper()
 	d.captchaSeq++
 	id := fmt.Sprintf("cap_reset_%d", d.captchaSeq)
-	if err := d.captchas.Save(context.Background(), id, "ABCD", time.Minute); err != nil {
+	if err := d.captchas.Save(context.Background(), id, captcha.KindImage, "ABCD", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	body, err := json.Marshal(map[string]any{
@@ -72,11 +72,14 @@ func newResetRouter(t *testing.T) (http.Handler, *resetDeps) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	adm := tenantadmission.NewStubAdmission()
-	adm.SetAdmitted(tenantadmission.NewAdmission(domain.DefaultTenantConfig(), "", 0))
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.CaptchaImageEnabled = true
+	cfg.Auth.CaptchaBehaviorEnabled = false
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 0))
 	uc := testsupport.AuthUsecase(users, users, caps, lock, adm)
 
 	deps := &resetDeps{
-		users: users, cfg: &staticConfig{cfg: domain.DefaultTenantConfig()},
+		users: users, cfg: &staticConfig{cfg: cfg},
 		mailer: &mail.NoopMailer{}, revoker: &noopRevoker{}, sessions: sso.NewMemoryStore(),
 		captchas: caps,
 	}
@@ -182,7 +185,7 @@ func TestForgotPasswordCaptchaFailureIsUniform(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 			t.Fatal(err)
 		}
-		if env.Error.Code != response.CodeValidation || env.Error.Message != "invalid or expired captcha" {
+		if env.Error.Code != response.CodeCaptchaInvalid || env.Error.Message != "invalid or expired captcha" {
 			t.Fatalf("%s: unexpected error %+v", id, env.Error)
 		}
 	}

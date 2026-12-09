@@ -4,7 +4,7 @@
 // 约束：运行时依赖只有错误形状读取与失败投影（auth-failure / messages），Node 22 可直接 node --test。
 
 import { failureKeyOf } from "./auth-failure.ts";
-import { readErrorCode } from "./error-normalize.ts";
+import { readErrorCode, readErrorDetails } from "./error-normalize.ts";
 import { MESSAGE_KEYS, type MessageKey } from "./messages.ts";
 
 export { AUTH_MESSAGE_KEYS } from "./messages.ts";
@@ -214,7 +214,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           state.screen = "done";
           return okScreen("done");
         case "resendVerification":
-          await ops.resendEmailVerification(intent.identifier);
+          await ops.resendEmailVerification(intent.identifier, intent.captcha);
           state.screen = "sent";
           return okScreen("sent");
         case "register":
@@ -223,6 +223,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
             ...(intent.email ? { email: intent.email } : {}),
             ...(intent.displayName ? { displayName: intent.displayName } : {}),
             password: intent.password,
+            ...(intent.captcha ? { captcha: intent.captcha } : {}),
           });
           state.screen = "done";
           return okScreen("done");
@@ -307,6 +308,19 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
       }
     } catch (error) {
       const code = readErrorCode(error, "AUTH_FAILED");
+      // 需要人机校验是服务端指令，不是失败：不写 state.error，页面按 kinds 渲染。
+      if (code === "CAPTCHA_REQUIRED") {
+        const details = readErrorDetails(error);
+        const raw = details?.kinds;
+        const kinds = Array.isArray(raw)
+          ? raw.filter((k): k is "image" | "behavior" => k === "image" || k === "behavior")
+          : [];
+        state.error = null;
+        return {
+          status: "captcha-required",
+          kinds: kinds.length > 0 ? kinds : ["image"],
+        };
+      }
       // 邮箱验证是认证未完成：密码正确但未验证时导航到验证页，不暴露为普通失败。
       if (code === "EMAIL_VERIFICATION_REQUIRED") {
         state.error = null;

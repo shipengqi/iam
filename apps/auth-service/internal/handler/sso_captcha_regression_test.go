@@ -24,6 +24,10 @@ import (
 // 以便模拟「用户已领取验证码」而不依赖 GET /api/v1/captcha 生成的挑战。
 func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 	adm := tenantadmission.NewStubAdmission()
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.CaptchaImageEnabled = false
+	cfg.Auth.CaptchaBehaviorEnabled = true
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	users := newMemStore()
 	addUser(users, "13800000001", "Str0ng!Pass")
 	caps := captcha.NewMemoryStore()
@@ -52,8 +56,10 @@ func newSSOCaptchaRouter() (*handler.OIDCRouter, captcha.Store) {
 // DisallowUnknownFields() 会让带验证码的请求直接 400，用户永久无法登录。
 func TestSSOLoginCaptchaAfterThreeFailures(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
-	if cfg.Login.CaptchaAfter != 3 {
-		t.Fatalf("precondition: default captcha_after = %d, want 3", cfg.Login.CaptchaAfter)
+	cfg.Auth.CaptchaImageEnabled = false
+	cfg.Auth.CaptchaBehaviorEnabled = true
+	if cfg.Login.BehaviorCaptchaAfter != 3 {
+		t.Fatalf("precondition: default behavior_captcha_after = %d, want 3", cfg.Login.BehaviorCaptchaAfter)
 	}
 	r, caps := newSSOCaptchaRouter()
 	const phone = "13800000001"
@@ -78,16 +84,35 @@ func TestSSOLoginCaptchaAfterThreeFailures(t *testing.T) {
 
 	// 第 4 次：密码正确但缺 captcha，必须 fail-closed 返回 captcha required。
 	w := post(`{"identifier":"` + phone + `","password":"Str0ng!Pass"}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), response.CodeValidation) {
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), response.CodeCaptchaRequired) {
 		t.Fatalf("4th attempt without captcha: status = %d, body = %s", w.Code, w.Body.String())
 	}
 
-	// 领取一次性验证码后，第 4 次带 captcha 的 SSO 登录必须成功。
-	if err := caps.Save(context.Background(), "cap-sso-1", "A7B9", captcha.DefaultTTL); err != nil {
+	// 领取一次性行为挑战后，第 4 次带 captcha 的 SSO 登录必须成功。
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	gate := captcha.NewGate(caps)
+	ch, err := gate.Issue(context.Background(), adm.Admitted, captcha.KindBehavior)
+	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := context.Background()
+	_, raw, err := caps.Take(ctx, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := caps.Save(ctx, ch.ID, captcha.KindBehavior, raw, captcha.DefaultTTL); err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Points []struct{ X, Y int } `json:"points"`
+	}
+	if err := json.Unmarshal([]byte(raw), &answer); err != nil || len(answer.Points) == 0 {
+		t.Fatalf("decode behavior answer: %v", err)
+	}
+	points, _ := json.Marshal(answer.Points)
 	w = post(`{"identifier":"` + phone + `","password":"Str0ng!Pass",` +
-		`"captcha_id":"cap-sso-1","captcha_mode":"image","captcha_answer":"A7B9"}`)
+		`"captcha_id":"` + ch.ID + `","captcha_points":` + string(points) + `}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("4th attempt with captcha: status = %d, body = %s", w.Code, w.Body.String())
 	}

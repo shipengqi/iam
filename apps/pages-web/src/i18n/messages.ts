@@ -150,6 +150,8 @@ export const zhCN = {
   "captcha.modalClose": "关闭验证",
   "captcha.modalCancel": "取消",
   "captcha.modalConfirm": "确认验证",
+  "captcha.requiredImage": "请输入图中字符后继续。",
+  "captcha.requiredBehavior": "请完成安全验证后继续。",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
@@ -302,4 +304,6 @@ export const enUS: Record<MessageKey, string> = {
   "captcha.modalClose": "Close verification",
   "captcha.modalCancel": "Cancel",
   "captcha.modalConfirm": "Confirm verification",
+  "captcha.requiredImage": "Enter the characters shown to continue.",
+  "captcha.requiredBehavior": "Complete the security check to continue.",
 };

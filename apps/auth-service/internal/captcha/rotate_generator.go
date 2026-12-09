@@ -56,11 +56,11 @@ func (g *rotateIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, er
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, string(answerJSON), p.ttl); err != nil {
+	if err := g.store.Save(ctx, id, KindBehavior, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
-		ID: id, Mode: ModeBehavior, Behavior: BehaviorRotate,
+		ID: id, Kind: KindBehavior, Behavior: BehaviorRotate,
 		Image: master, Thumb: thumb,
 		Width: rotateImageSize, Height: rotateImageSize,
 		Prompt: "旋转图片至正确方向", ExpiresIn: int(p.ttl.Seconds()),

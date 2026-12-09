@@ -25,7 +25,7 @@ test("ssoLogin 把 captcha 映射为服务端 snake_case 字段", async () => {
     await newClient().ssoLogin({
       identifier: "alice",
       password: "pw",
-      captcha: { id: "cap-1", mode: "behavior", x: 12, y: 34 },
+      captcha: { id: "cap-1", x: 12, y: 34 },
     });
     assert.equal(stub.calls.length, 1);
     assert.equal(stub.calls[0].url, "https://auth.example.com/api/v1/sso/login");
@@ -33,7 +33,6 @@ test("ssoLogin 把 captcha 映射为服务端 snake_case 字段", async () => {
       identifier: "alice",
       password: "pw",
       captcha_id: "cap-1",
-      captcha_mode: "behavior",
       captcha_x: 12,
       captcha_y: 34,
     });
@@ -58,13 +57,12 @@ test("ssoLogin 透传 rotate 的 captcha_angle", async () => {
     await newClient().ssoLogin({
       identifier: "alice",
       password: "pw",
-      captcha: { id: "cap-rotate", mode: "behavior", angle: 217 },
+      captcha: { id: "cap-rotate", angle: 217 },
     });
     assert.deepEqual(JSON.parse(String(stub.calls[0].init.body)), {
       identifier: "alice",
       password: "pw",
       captcha_id: "cap-rotate",
-      captcha_mode: "behavior",
       captcha_angle: 217,
     });
   } finally {

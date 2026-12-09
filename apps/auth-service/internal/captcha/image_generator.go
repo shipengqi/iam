@@ -47,10 +47,10 @@ func (g *imageIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, answer, p.ttl); err != nil {
+	if err := g.store.Save(ctx, id, KindImage, answer, p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
-		ID: id, Mode: ModeImage, Data: b64s, ExpiresIn: int(p.ttl.Seconds()),
+		ID: id, Kind: KindImage, Data: b64s, ExpiresIn: int(p.ttl.Seconds()),
 	}, nil
 }

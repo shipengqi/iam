@@ -1,11 +1,11 @@
-// Package captcha 实现验证码：挑战签发、权威 mode 校验与一次性消费收在一个 module。
+// Package captcha 实现验证码：挑战签发、按记录固化的 kind 校验与一次性消费收在一个 module。
 // Store 抽象存储（生产 Redis，测试内存），生成器是 module 内部实现，不是调用方接口。
 package captcha
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
@@ -15,13 +15,18 @@ import (
 
 const DefaultTTL = 5 * time.Minute
 
+// record 是存储里的完整挑战：kind 在签发时固化，校验只能按它分派。
+type record struct {
+	Kind   Kind   `json:"kind"`
+	Answer string `json:"answer"`
+}
+
 // Store 抽象验证码存储（生产用 Redis，测试用内存）。
 type Store interface {
-	Save(ctx context.Context, id, answer string, ttl time.Duration) error
-	// Verify 校验并消费验证码（一次性）。成功返回 true。
-	Verify(ctx context.Context, id, answer string) (bool, error)
-	// VerifyWithValue 取出并消费答案原文（行为验证码需读取结构化坐标）。
-	VerifyWithValue(ctx context.Context, id string) (string, error)
+	// Save 原子写入挑战答案与种类。
+	Save(ctx context.Context, id string, kind Kind, answer string, ttl time.Duration) error
+	// Take 原子取回并消费挑战。不存在返回 ("", "", nil)，存储故障返回 503。
+	Take(ctx context.Context, id string) (Kind, string, error)
 }
 
 // captchaKey 是所有后端统一的验证码 key（不含租户，id 本身已全局唯一）。
@@ -51,47 +56,40 @@ func NewMemoryStore() Store {
 	return NewStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
-func (s *sharedStore) Save(ctx context.Context, id, answer string, ttl time.Duration) error {
+func (s *sharedStore) Save(ctx context.Context, id string, kind Kind, answer string, ttl time.Duration) error {
 	if s == nil || s.cred == nil {
 		return errors.New("captcha: store not configured")
 	}
-	if id == "" || answer == "" {
-		return errors.New("captcha: empty id/answer")
+	if id == "" || answer == "" || kind == "" {
+		return errors.New("captcha: empty id/kind/answer")
 	}
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	return s.cred.Issue(ctx, captchaKey(id), answer, ttl)
+	raw, err := json.Marshal(record{Kind: kind, Answer: answer})
+	if err != nil {
+		return err
+	}
+	return s.cred.Issue(ctx, captchaKey(id), string(raw), ttl)
 }
 
-func (s *sharedStore) Verify(ctx context.Context, id, answer string) (bool, error) {
+func (s *sharedStore) Take(ctx context.Context, id string) (Kind, string, error) {
 	if s == nil || s.cred == nil {
-		return false, captchaUnavailable("store not configured")
+		return "", "", captchaUnavailable("store not configured")
 	}
 	var stored string
 	r := s.cred.Take(ctx, captchaKey(id), &stored)
 	if err := r.Resolve(captchaPolicy); err != nil {
-		return false, err
+		return "", "", err
 	}
 	if !r.OK() {
-		return false, nil // 无验证码：由 Gate 统一映射为 400 VALIDATION
+		return "", "", nil // 无验证码：由 Gate 统一映射为 CAPTCHA_INVALID
 	}
-	return strings.EqualFold(stored, answer), nil
-}
-
-func (s *sharedStore) VerifyWithValue(ctx context.Context, id string) (string, error) {
-	if s == nil || s.cred == nil {
-		return "", captchaUnavailable("store not configured")
+	var rec record
+	if err := json.Unmarshal([]byte(stored), &rec); err != nil || rec.Kind == "" || rec.Answer == "" {
+		return "", "", invalidCaptcha()
 	}
-	var stored string
-	r := s.cred.Take(ctx, captchaKey(id), &stored)
-	if err := r.Resolve(captchaPolicy); err != nil {
-		return "", err
-	}
-	if !r.OK() {
-		return "", nil // 无验证码：由 Gate 统一映射为 400 VALIDATION
-	}
-	return stored, nil
+	return rec.Kind, rec.Answer, nil
 }
 
 // captchaUnavailable 只用于「adapter 自身未配置」这类入口守卫，不参与四态判定。

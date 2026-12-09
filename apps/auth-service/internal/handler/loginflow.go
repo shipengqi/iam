@@ -25,6 +25,24 @@ type captchaPointInput struct {
 	Y int `json:"y"`
 }
 
+// CaptchaWire 是注册/找回/重发入口共用的答案传输形状。kind 不在其中：
+// 种类只由服务端签发时的记录决定。
+type CaptchaWire struct {
+	CaptchaID     string              `json:"captcha_id,omitempty"`
+	CaptchaAns    string              `json:"captcha_answer,omitempty"`
+	CaptchaX      int                 `json:"captcha_x,omitempty"`
+	CaptchaY      int                 `json:"captcha_y,omitempty"`
+	CaptchaPoints []captchaPointInput `json:"captcha_points,omitempty"`
+	CaptchaAngle  int                 `json:"captcha_angle,omitempty"`
+}
+
+func (w CaptchaWire) Input() captcha.Input {
+	return captcha.Input{
+		ID: w.CaptchaID, Text: w.CaptchaAns, X: w.CaptchaX, Y: w.CaptchaY,
+		Points: toCaptchaPoints(w.CaptchaPoints), Angle: w.CaptchaAngle,
+	}
+}
+
 func toCaptchaPoints(in []captchaPointInput) []captcha.Point {
 	if len(in) == 0 {
 		return nil
@@ -75,9 +93,6 @@ type passwordLoginInput struct {
 	Identifier string `json:"identifier"`
 	Password   string `json:"password"`
 	CaptchaID  string `json:"captcha_id,omitempty"`
-	// CaptchaMode 只接收传输字段（DecodeJSON 拒绝未知字段）；不传给领域层，
-	// 校验方式由 captcha.Gate 从已准入租户配置读取。
-	CaptchaMode    string               `json:"captcha_mode,omitempty"`
 	CaptchaAns     string               `json:"captcha_answer,omitempty"`
 	CaptchaX       int                  `json:"captcha_x,omitempty"`
 	CaptchaY       int                  `json:"captcha_y,omitempty"`
@@ -100,6 +115,8 @@ type passwordLogin struct {
 // Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。
 // 所有 seam 由构造期注入，不存在「只认证不交付」的降级路径。
 func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Request, in passwordLoginInput) (*usecase.LoginResult, loginDelivery, error) {
+	// 设备事实只从请求读取，不信任请求体；风险评估与成功登录记录共用它。
+	ctx = withRequestDevice(ctx, req)
 	result, err := l.auth.Login(ctx, usecase.LoginInput{
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID:  in.CaptchaID,

@@ -9,7 +9,7 @@ import (
 
 func TestDefaultTenantConfig(t *testing.T) {
 	c := domain.DefaultTenantConfig()
-	if !c.Auth.SSOEnabled || c.Password.MinLength != 8 || c.Login.CaptchaAfter != 3 {
+	if !c.Auth.SSOEnabled || c.Password.MinLength != 8 || c.Login.BehaviorCaptchaAfter != 3 {
 		t.Fatalf("defaults = %+v", c)
 	}
 	if c.Login.MFAChallengeTTLSeconds != 300 || c.Login.MFAChallengeMaxAttempts != 5 {
@@ -71,11 +71,11 @@ func TestPasswordHistoryCountDistinguishesUnsetAndDisabled(t *testing.T) {
 }
 
 func TestParseTenantConfigLoginPolicy(t *testing.T) {
-	c, err := domain.ParseTenantConfig("", "", `{"captcha_after":0,"max_failures":3,"lock_minutes":30}`)
+	c, err := domain.ParseTenantConfig("", "", `{"behavior_captcha_after":0,"max_failures":3,"lock_minutes":30}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Login.CaptchaAfter != 0 || c.Login.MaxFailures != 3 || c.Login.LockMinutes != 30 {
+	if c.Login.BehaviorCaptchaAfter != 0 || c.Login.MaxFailures != 3 || c.Login.LockMinutes != 30 {
 		t.Fatalf("login policy = %+v", c.Login)
 	}
 	if c.Login.BackoffFactor != 2 {
@@ -93,7 +93,7 @@ func TestTenantConfigToJSONRoundTrip(t *testing.T) {
 	c := domain.DefaultTenantConfig()
 	c.Auth.SSOEnabled = false
 	c.Password.MinLength = 12
-	c.Login.CaptchaAfter = 0
+	c.Login.BehaviorCaptchaAfter = 0
 	a, p, l, err := c.ToJSON()
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestTenantConfigToJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Auth.SSOEnabled || got.Password.MinLength != 12 || got.Login.CaptchaAfter != 0 {
+	if got.Auth.SSOEnabled || got.Password.MinLength != 12 || got.Login.BehaviorCaptchaAfter != 0 {
 		t.Fatalf("round trip = %+v", got)
 	}
 }
@@ -119,7 +119,7 @@ func TestTenantConfigValidation(t *testing.T) {
 		t.Fatal("SSO TTL 60 should fail")
 	}
 	c = domain.DefaultTenantConfig()
-	c.Login.CaptchaAfter = -1
+	c.Login.BehaviorCaptchaAfter = -1
 	if err := c.Validate(); err == nil {
 		t.Fatal("negative captcha_after should fail")
 	}
@@ -203,8 +203,8 @@ func TestWithDefaultsNormalizesPartialWrite(t *testing.T) {
 	if normalized.Password.ResetTokenTTLMinutes != 15 || normalized.Login.MFAChallengeTTLSeconds != 300 {
 		t.Fatalf("defaults not applied: %+v", normalized)
 	}
-	if normalized.Login.CaptchaAfter != 0 {
-		t.Fatalf("captcha_after 0 is meaningful (disabled) and must not be backfilled: %d", normalized.Login.CaptchaAfter)
+	if normalized.Login.BehaviorCaptchaAfter != 0 {
+		t.Fatalf("captcha_after 0 is meaningful (disabled) and must not be backfilled: %d", normalized.Login.BehaviorCaptchaAfter)
 	}
 
 	// 幂等：归一化两次结果相同（TenantConfig 含 map，不能直接用 !=）。
@@ -260,16 +260,18 @@ func TestTenantConfigMethod(t *testing.T) {
 
 func TestCaptchaConfigDefaults(t *testing.T) {
 	c := domain.DefaultTenantConfig()
-	if c.Auth.CaptchaMode != "image" || c.Auth.CaptchaBehaviorType != "click" ||
-		c.Auth.CaptchaImageDifficulty != "low" || c.Auth.CaptchaTTLSeconds != 300 {
+	if c.Auth.CaptchaImageEnabled || !c.Auth.CaptchaBehaviorEnabled ||
+		c.Auth.CaptchaBehaviorType != "click" || c.Auth.CaptchaImageDifficulty != "low" ||
+		c.Auth.CaptchaTTLSeconds != 300 || c.Login.BehaviorCaptchaAfter != 3 {
 		t.Fatalf("captcha defaults = %+v", c.Auth)
 	}
-	// 旧租户 JSON 缺字段：解析后必须补齐默认值，且与当前行为一致。
-	old, err := domain.ParseTenantConfig(`{"captcha_mode":"behavior"}`, "", "")
+	// 旧租户 JSON 缺字段：字符串枚举与 TTL 补齐默认值；布尔 false 是明确的关闭。
+	old, err := domain.ParseTenantConfig(`{"captcha_image_enabled":true,"captcha_behavior_enabled":false}`, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.Auth.CaptchaBehaviorType != "click" || old.Auth.CaptchaImageDifficulty != "low" ||
+	if !old.Auth.CaptchaImageEnabled || old.Auth.CaptchaBehaviorEnabled ||
+		old.Auth.CaptchaBehaviorType != "click" || old.Auth.CaptchaImageDifficulty != "low" ||
 		old.Auth.CaptchaTTLSeconds != 300 {
 		t.Fatalf("old tenant backfill = %+v", old.Auth)
 	}
@@ -296,7 +298,7 @@ func TestCaptchaConfigValidation(t *testing.T) {
 	}
 	for _, behavior := range []string{"click", "slide", "rotate"} {
 		cfg := domain.DefaultTenantConfig()
-		cfg.Auth.CaptchaMode = "behavior"
+		cfg.Auth.CaptchaBehaviorEnabled = true
 		cfg.Auth.CaptchaBehaviorType = behavior
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("behavior %s should pass: %v", behavior, err)
@@ -320,7 +322,7 @@ func TestCaptchaConfigValidation(t *testing.T) {
 
 func TestCaptchaConfigRoundTrip(t *testing.T) {
 	c := domain.DefaultTenantConfig()
-	c.Auth.CaptchaMode = "behavior"
+	c.Auth.CaptchaBehaviorEnabled = true
 	c.Auth.CaptchaBehaviorType = "rotate"
 	c.Auth.CaptchaTTLSeconds = 90
 	auth, _, _, err := c.ToJSON()

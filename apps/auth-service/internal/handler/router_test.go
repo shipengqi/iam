@@ -118,10 +118,26 @@ func (s *memStore) UpdateEmailVerified(_ context.Context, _ string, userID, emai
 var errNotFound = usecase.ErrUserNotFound
 
 func newTestRouter(store *memStore, opts ...testsupport.AuthRouterOptions) *handler.Router {
+	r, _ := newTestRouterWithCaptcha(store, opts...)
+	return r
+}
+
+func newTestRouterWithCaptcha(store *memStore, opts ...testsupport.AuthRouterOptions) (*handler.Router, captcha.Store) {
 	caps := captcha.NewMemoryStore()
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(store, store, caps, lock, tenantadmission.NewStubAdmission())
-	return testsupport.AuthRouter(uc, ratelimit.NewNoop(), opts...)
+	return testsupport.AuthRouter(uc, ratelimit.NewNoop(), opts...), caps
+}
+
+// imageCaptchaFields 给高风险入口准备一份图像答案（测试基线两种验证码都关闭，
+// 服务端按 fail-closed 要求图像挑战）。
+func imageCaptchaFields(t *testing.T, caps captcha.Store) string {
+	t.Helper()
+	id := "cap-register"
+	if err := caps.Save(context.Background(), id, captcha.KindImage, "ABCD", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	return `,"captcha_id":"` + id + `","captcha_answer":"ABCD"`
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path, body, tenant string) *httptest.ResponseRecorder {
@@ -195,8 +211,10 @@ func TestLoginEndpointRequiresTenant(t *testing.T) {
 
 func TestRegisterEndpoint(t *testing.T) {
 	store := newMemStore()
-	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/register",
-		`{"phone":"13800000001","email":"a@x.com","password":"Str0ng!Pass","display_name":"张三"}`, "t_1")
+	r, caps := newTestRouterWithCaptcha(store)
+	w := doJSON(t, r, "POST", "/api/v1/auth/register",
+		`{"phone":"13800000001","email":"a@x.com","password":"Str0ng!Pass","display_name":"张三"`+
+			imageCaptchaFields(t, caps)+`}`, "t_1")
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
@@ -207,8 +225,9 @@ func TestRegisterEndpoint(t *testing.T) {
 
 func TestRegisterEndpointWeakPassword(t *testing.T) {
 	store := newMemStore()
-	w := doJSON(t, newTestRouter(store), "POST", "/api/v1/auth/register",
-		`{"phone":"13800000001","password":"123456"}`, "t_1")
+	r, caps := newTestRouterWithCaptcha(store)
+	w := doJSON(t, r, "POST", "/api/v1/auth/register",
+		`{"phone":"13800000001","password":"123456"`+imageCaptchaFields(t, caps)+`}`, "t_1")
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d", w.Code)
 	}

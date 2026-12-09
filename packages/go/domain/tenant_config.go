@@ -16,12 +16,15 @@ type AuthPolicy struct {
 	RequireVerifiedEmail bool   `json:"require_verified_email"` // 是否要求邮箱验证后才能登录与找回
 	ConsentRequired      bool   `json:"consent_required"`       // 跨应用首次授权/新增 scope 时展示同意页
 	PasswordGrant        bool   `json:"password_grant"`         // 是否允许 Resource Owner Password Credentials
-	CaptchaMode          string `json:"captcha_mode"`           // 验证码类型：image（字符图片）或 behavior（点选行为）
-	// CaptchaBehaviorType 仅 captcha_mode=behavior 时生效：click / slide / rotate。
+	// CaptchaImageEnabled 是常驻门槛：开启后每次登录都要输入字符图片验证码。
+	CaptchaImageEnabled bool `json:"captcha_image_enabled"`
+	// CaptchaBehaviorEnabled 是风险挑战：开启后命中风险规则时追加一次行为验证码。
+	CaptchaBehaviorEnabled bool `json:"captcha_behavior_enabled"`
+	// CaptchaBehaviorType 仅 CaptchaBehaviorEnabled 时生效：click / slide / rotate。
 	CaptchaBehaviorType string `json:"captcha_behavior_type"`
-	// CaptchaImageDifficulty 仅 captcha_mode=image 时生效：low / medium / high。
+	// CaptchaImageDifficulty 仅 CaptchaImageEnabled 时生效：low / medium / high。
 	CaptchaImageDifficulty string `json:"captcha_image_difficulty"`
-	// CaptchaTTLSeconds 是两种模式共用的挑战有效期（秒），默认 300，范围 60-600。
+	// CaptchaTTLSeconds 是两种验证码共用的挑战有效期（秒），默认 300，范围 60-600。
 	CaptchaTTLSeconds int `json:"captcha_ttl_seconds"`
 	// AllowedMFAMethods 是租户允许的 MFA 因子白名单；空值按 DefaultTenantConfig 补齐。
 	// 值域与 domain.OrgMFAFactor* 一致：totp / webauthn。
@@ -149,8 +152,9 @@ func (p PasswordPolicy) MaxHistory() int {
 
 // LoginPolicy 租户可配置的登录保护策略。
 type LoginPolicy struct {
-	CaptchaAfter  int `json:"captcha_after"`  // 失败几次后要求验证码；0 表示禁用
-	MaxFailures   int `json:"max_failures"`   // 失败几次后锁定
+	// BehaviorCaptchaAfter 是行为验证码的失败次数触发阈值；0 表示关闭该规则。
+	BehaviorCaptchaAfter int `json:"behavior_captcha_after"`
+	MaxFailures          int `json:"max_failures"`   // 失败几次后锁定
 	LockMinutes   int `json:"lock_minutes"`   // 锁定基准时长（分钟）
 	BackoffFactor int `json:"backoff_factor"` // 递增倍数
 
@@ -188,7 +192,8 @@ func DefaultTenantConfig() TenantConfig {
 		Auth: AuthPolicy{
 			SSOEnabled: true, SSOSessionTTL: 43200,
 			AllowRegister: true, RequireMFA: false, RequireVerifiedEmail: true, PasswordGrant: false,
-			CaptchaMode:            "image",
+			CaptchaImageEnabled:    false,
+			CaptchaBehaviorEnabled: true,
 			CaptchaBehaviorType:    "click",
 			CaptchaImageDifficulty: "low",
 			CaptchaTTLSeconds:      300,
@@ -209,7 +214,7 @@ func DefaultTenantConfig() TenantConfig {
 			ResetTokenTTLMinutes: 15,
 		},
 		Login: LoginPolicy{
-			CaptchaAfter: 3, MaxFailures: 5, LockMinutes: 15, BackoffFactor: 2,
+			BehaviorCaptchaAfter: 3, MaxFailures: 5, LockMinutes: 15, BackoffFactor: 2,
 			MFAChallengeTTLSeconds: 300, MFAChallengeMaxAttempts: 5,
 			SessionPolicy: SessionPolicyMulti, MaxSessions: 10,
 		},
@@ -252,9 +257,7 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	if c.Auth.SSOSessionTTL <= 0 {
 		c.Auth.SSOSessionTTL = d.Auth.SSOSessionTTL
 	}
-	if c.Auth.CaptchaMode == "" {
-		c.Auth.CaptchaMode = d.Auth.CaptchaMode
-	}
+	// 布尔开关不做零值回填：false 是明确的「关闭」，必填性由 admin wire 保证。
 	if c.Auth.CaptchaBehaviorType == "" {
 		c.Auth.CaptchaBehaviorType = d.Auth.CaptchaBehaviorType
 	}
@@ -290,8 +293,8 @@ func (c TenantConfig) WithDefaults() TenantConfig {
 	if c.Password.ResetTokenTTLMinutes <= 0 {
 		c.Password.ResetTokenTTLMinutes = d.Password.ResetTokenTTLMinutes
 	}
-	if c.Login.CaptchaAfter < 0 {
-		c.Login.CaptchaAfter = 0
+	if c.Login.BehaviorCaptchaAfter < 0 {
+		c.Login.BehaviorCaptchaAfter = 0
 	}
 	if c.Login.MaxFailures <= 0 {
 		c.Login.MaxFailures = d.Login.MaxFailures
@@ -354,8 +357,8 @@ func (c TenantConfig) Validate() error {
 	if c.Password.ResetTokenTTLMinutes < 5 || c.Password.ResetTokenTTLMinutes > 1440 {
 		return fmt.Errorf("reset_token_ttl_minutes must be 5-1440")
 	}
-	if c.Login.CaptchaAfter < 0 || c.Login.CaptchaAfter > 20 {
-		return fmt.Errorf("captcha_after must be 0-20")
+	if c.Login.BehaviorCaptchaAfter < 0 || c.Login.BehaviorCaptchaAfter > 20 {
+		return fmt.Errorf("behavior_captcha_after must be 0-20")
 	}
 	if c.Login.MaxFailures < 1 || c.Login.MaxFailures > 50 {
 		return fmt.Errorf("max_failures must be 1-50")
@@ -397,9 +400,6 @@ func (c TenantConfig) Validate() error {
 	// 这里只负责在归一化之后触发一次。
 	if err := c.Auth.Token.Validate(); err != nil {
 		return err
-	}
-	if c.Auth.CaptchaMode != "image" && c.Auth.CaptchaMode != "behavior" {
-		return fmt.Errorf("captcha_mode must be image or behavior")
 	}
 	switch c.Auth.CaptchaBehaviorType {
 	case "click", "slide", "rotate":

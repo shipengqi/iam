@@ -1,6 +1,6 @@
 // 登录页的行为适配：DOM、主题、文案、链接显隐全部由 @iam/ui 的 LoginFormView 提供。
 // 这里只把 useAuth / Captcha / navigate 接进共享视图，不再维护第二套登录 UI。
-// behavior 验证码不进登录表单：点提交后按需弹 modal，完成验证再自动提交凭据。
+// 图像验证码按公开配置内联渲染；行为验证码只在服务端返回 CAPTCHA_REQUIRED 时弹窗。
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { readIAMError } from "@iam/sdk-js";
@@ -9,19 +9,18 @@ import { LoginFormView } from "@iam/ui/branding-view";
 import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
+import { useCaptchaFlow } from "../components/use-captcha-flow";
 import { useI18n } from "../i18n";
 import { zhCN, type MessageKey } from "../i18n/messages";
 
 export function LoginPage({ client, brand, config, navigate, onTenantResolved }: PageProps) {
-  const mode = config?.auth.captcha_mode ?? "image";
+  const imageEnabled = config?.auth.captcha_image_enabled === true;
   const { t, locale } = useI18n();
   const { submit, state, reset } = useAuth();
   const sessionExpired = new URLSearchParams(window.location.search).get("session_expired") === "1";
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
-  const [captcha, setCaptcha] = useState<CaptchaAnswer | null>(null);
-  const [captchaKey, setCaptchaKey] = useState(0);
-  const [captchaModalOpen, setCaptchaModalOpen] = useState(false);
+  const flow = useCaptchaFlow({ imageEnabled });
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | undefined>(undefined);
   const pendingTenant = useRef<string | undefined>(undefined);
@@ -65,11 +64,10 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
         sso: !!config?.auth.sso_enabled,
         ...(tenantID ? { tenantID } : {}),
       });
-      if (result.status === "failed") {
-        // 挑战一次性消费；失败后必须换一张，否则重试必失败。
-        setCaptcha(null);
-        setCaptchaKey((key) => key + 1);
+      if (result.status === "captcha-required" && result.kinds.includes("behavior")) {
+        pendingTenant.current = tenantID;
       }
+      flow.apply(result);
     } finally {
       submitting.current = false;
     }
@@ -79,17 +77,11 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
     event.preventDefault();
     const tenantID = await resolveTenant();
     if (tenantID === null) return;
-    if (mode === "behavior" && !captcha) {
-      pendingTenant.current = tenantID;
-      setCaptchaModalOpen(true);
-      return;
-    }
-    void performSubmit(captcha ?? undefined, tenantID);
+    void performSubmit(flow.answer, tenantID);
   }
 
   function handleCaptchaConfirm(answer: CaptchaAnswer) {
-    setCaptcha(answer);
-    setCaptchaModalOpen(false);
+    flow.confirm(answer);
     void performSubmit(answer, pendingTenant.current);
     pendingTenant.current = undefined;
   }
@@ -100,7 +92,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
         brand={brand}
         locale={locale}
         t={(key) => (key in zhCN ? t(key as MessageKey) : undefined)}
-        runtime={{ allowRegister: config?.auth.allow_register !== false, captchaMode: mode }}
+        runtime={{ allowRegister: config?.auth.allow_register !== false, captchaKind: flow.showImage ? "image" : undefined }}
         form={{
           identifier,
           password,
@@ -108,21 +100,20 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
           onPasswordChange: setPassword,
           onSubmit: handleSubmit,
           busy: state.busy || discovering,
-          notice: sessionExpired ? t("login.sessionExpired") : undefined,
+          notice: flow.notice ?? (sessionExpired ? t("login.sessionExpired") : undefined),
           error: discoveryError ?? (state.error ? t(state.error.key) : undefined),
         }}
-        captcha={mode === "image" ? (
-          <Captcha client={client} mode={mode} refreshKey={captchaKey} onChange={setCaptcha} />
+        captcha={flow.showImage ? (
+          <Captcha client={client} kind="image" refreshKey={flow.refreshKey} onChange={flow.setAnswer} />
         ) : undefined}
         onNavigate={navigate}
       />
       <CaptchaModal
         client={client}
-        mode={mode}
-        open={captchaModalOpen && mode === "behavior"}
-        refreshKey={captchaKey}
+        open={flow.modalOpen}
+        refreshKey={flow.refreshKey}
         onConfirm={handleCaptchaConfirm}
-        onClose={() => setCaptchaModalOpen(false)}
+        onClose={flow.closeModal}
       />
     </>
   );

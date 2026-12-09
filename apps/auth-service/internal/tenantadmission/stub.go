@@ -55,7 +55,11 @@ func (s *StubAdmission) Admit(_ context.Context, tenantID string) (*Admission, e
 	if s.Admitted != nil {
 		return s.Admitted, nil
 	}
-	return NewAdmission(domain.DefaultTenantConfig(), "", 0), nil
+	cfg := domain.DefaultTenantConfig()
+	// 测试基线不含人机校验：需要验证码的用例显式 SetAdmitted 注入配置。
+	cfg.Auth.CaptchaImageEnabled = false
+	cfg.Auth.CaptchaBehaviorEnabled = false
+	return NewAdmission(cfg, "", 0), nil
 }
 
 // Invalidate 是桩的空实现。

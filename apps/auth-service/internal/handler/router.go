@@ -11,7 +11,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
-	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -28,7 +27,7 @@ import (
 type RecoveryService interface {
 	RequestReset(context.Context, accountrecovery.ResetRequest) error
 	RequestVerification(context.Context, string, string, string) error
-	ResendVerification(context.Context, string) error
+	ResendVerification(context.Context, accountrecovery.ResendRequest) error
 	VerifyEmail(context.Context, string) error
 	Reset(context.Context, string, string) error
 }
@@ -224,6 +223,7 @@ func (r *Router) register(c *gin.Context) {
 		Password        string   `json:"password"`
 		DisplayName     string   `json:"display_name,omitempty"`
 		TermsVersionIDs []string `json:"terms_version_ids,omitempty"`
+		CaptchaWire
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -232,6 +232,7 @@ func (r *Router) register(c *gin.Context) {
 	u, err := r.auth.Register(ctx, usecase.RegisterInput{
 		Phone: in.Phone, Email: in.Email, Password: in.Password, DisplayName: in.DisplayName,
 		TermsVersionIDs: in.TermsVersionIDs, TermsIP: c.ClientIP(), TermsUserAgent: req.UserAgent(),
+		Captcha: in.CaptchaWire.Input(),
 	})
 	if err != nil {
 		response.Fail(w, err)
@@ -291,6 +292,7 @@ func (r *Router) resendEmailVerification(c *gin.Context) {
 	ctx := req.Context()
 	var in struct {
 		Identifier string `json:"identifier"`
+		CaptchaWire
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -300,7 +302,9 @@ func (r *Router) resendEmailVerification(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "identifier is required", nil))
 		return
 	}
-	if err := r.recovery.ResendVerification(ctx, in.Identifier); err != nil {
+	if err := r.recovery.ResendVerification(ctx, accountrecovery.ResendRequest{
+		Identifier: in.Identifier, Captcha: in.CaptchaWire.Input(),
+	}); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -312,14 +316,8 @@ func (r *Router) forgotPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()
 	var in struct {
-		Identifier   string `json:"identifier"`
-		CaptchaID    string `json:"captcha_id"`
-		CaptchaMode  string `json:"captcha_mode,omitempty"`
-		CaptchaText  string `json:"captcha_answer,omitempty"`
-		CaptchaX      int                 `json:"captcha_x,omitempty"`
-		CaptchaY      int                 `json:"captcha_y,omitempty"`
-		CaptchaPoints []captchaPointInput `json:"captcha_points,omitempty"`
-		CaptchaAngle  int                 `json:"captcha_angle,omitempty"`
+		Identifier string `json:"identifier"`
+		CaptchaWire
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -330,11 +328,7 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		return
 	}
 	if err := r.recovery.RequestReset(ctx, accountrecovery.ResetRequest{
-		Identifier: in.Identifier,
-		Captcha: captcha.Input{
-			ID: in.CaptchaID, Text: in.CaptchaText, X: in.CaptchaX, Y: in.CaptchaY,
-			Points: toCaptchaPoints(in.CaptchaPoints), Angle: in.CaptchaAngle,
-		},
+		Identifier: in.Identifier, Captcha: in.CaptchaWire.Input(),
 	}); err != nil {
 		response.Fail(w, err)
 		return

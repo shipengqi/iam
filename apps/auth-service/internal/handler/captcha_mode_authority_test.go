@@ -15,15 +15,15 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// TestLoginCaptchaModeComesFromTenant 守护 C1 降级链的下半段：
-// 租户配 behavior 时，即便请求体写 captcha_mode=image 且提交的是 image 文本答案，
-// /auth/login 也必须按权威 mode 拒绝；带正确坐标则通过。
-func TestLoginCaptchaModeComesFromTenant(t *testing.T) {
+// TestLoginCaptchaKindComesFromRecord 守护降级链：挑战记录了 kind，
+// 请求体不再指定类型；文本答案不能通过行为挑战，正确坐标才能通过。
+func TestLoginCaptchaKindComesFromRecord(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = "behavior"
+	cfg.Auth.CaptchaBehaviorEnabled = true
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 
 	users := newMemStore()
@@ -35,32 +35,38 @@ func TestLoginCaptchaModeComesFromTenant(t *testing.T) {
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop())
 
 	ctx := domain.WithTenant(context.Background(), "t_1")
-	ch, err := gate.Issue(ctx, adm.Admitted)
+	ch, err := gate.Issue(ctx, adm.Admitted, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := caps.VerifyWithValue(ctx, ch.ID)
+	_, raw, err := caps.Take(ctx, ch.ID)
 	if err != nil || raw == "" {
 		t.Fatalf("read answer: %v", err)
 	}
-	// 制造 3 次失败，触发第 4 次的验证码要求。
+	if err := caps.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	// 制造 3 次失败，触发第 4 次的行为验证码要求。
 	for i := 0; i < 3; i++ {
 		postLogin(t, router, `{"identifier":"13800000001","password":"wrong"}`)
 	}
 
-	// 请求体谎称 image：必须被拒（权威 mode 是 behavior）。
 	w := postLogin(t, router, `{"identifier":"13800000001","password":"Str0ng!Pass",`+
-		`"captcha_id":"`+ch.ID+`","captcha_mode":"image","captcha_answer":"WRONG"}`)
+		`"captcha_id":"`+ch.ID+`","captcha_answer":"WRONG"}`)
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("body mode downgrade: status = %d, body = %s", w.Code, w.Body.String())
+		t.Fatalf("text answer to behavior challenge: status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), response.CodeCaptchaInvalid) {
+		t.Fatalf("want CAPTCHA_INVALID, got %s", w.Body.String())
 	}
 
-	// 挑战已被消费；签一张新的，用正确坐标 + 同样的 body mode=image 提交必须通过。
-	ch2, err := gate.Issue(ctx, adm.Admitted)
+	// 挑战已被消费；签一张新的并用正确坐标提交。
+	ch2, err := gate.Issue(ctx, adm.Admitted, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err = caps.VerifyWithValue(ctx, ch2.ID)
+	_, raw, err = caps.Take(ctx, ch2.ID)
 	if err != nil || raw == "" {
 		t.Fatalf("read second answer: %v", err)
 	}
@@ -71,13 +77,13 @@ func TestLoginCaptchaModeComesFromTenant(t *testing.T) {
 		t.Fatalf("decode second answer: %v", err)
 	}
 	p2 := answer2.Points[0]
-	if err := caps.Save(ctx, ch2.ID, raw, time.Minute); err != nil {
+	if err := caps.Save(ctx, ch2.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	w = postLogin(t, router, `{"identifier":"13800000001","password":"Str0ng!Pass",`+
-		`"captcha_id":"`+ch2.ID+`","captcha_mode":"image","captcha_x":`+itoa(p2.X)+`,"captcha_y":`+itoa(p2.Y)+`}`)
+		`"captcha_id":"`+ch2.ID+`","captcha_x":`+itoa(p2.X)+`,"captcha_y":`+itoa(p2.Y)+`}`)
 	if w.Code != http.StatusOK {
-		t.Fatalf("correct coordinates with body mode=image: status = %d, body = %s", w.Code, w.Body.String())
+		t.Fatalf("correct coordinates: status = %d, body = %s", w.Code, w.Body.String())
 	}
 }
 

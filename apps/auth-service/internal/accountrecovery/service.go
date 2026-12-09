@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -160,11 +161,20 @@ func NewService(deps Deps) *Service {
 	}
 }
 
-// checkCaptcha 守护找回验证码入口：缺失 gate 属装配错误，必须 fail-closed。
-// adm 是整个进程唯一的已准入租户事实，调用方不再传 mode。
-func (s *Service) checkCaptcha(ctx context.Context, adm *tenantadmission.Admission, in captcha.Input) error {
+// checkCaptcha 守护所有高风险入口：要不要挑战、要哪种由 captcha.Required
+// 唯一决定；高风险入口两种都关闭时兜底图像（fail-closed）。
+// adm 是整个进程唯一的已准入租户事实，调用方不解释任何开关。
+func (s *Service) checkCaptcha(ctx context.Context, adm *tenantadmission.Admission,
+	entry captcha.Entry, in captcha.Input) error {
 	if adm == nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "captcha gate not configured", nil)
+	}
+	kinds := captcha.Required(entry, adm.Config(), loginrisk.Verdict{})
+	if len(kinds) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(in.ID) == "" {
+		return captcha.RequiredError(kinds)
 	}
 	return s.captchas.Check(ctx, adm, in)
 }
@@ -184,6 +194,11 @@ func (s *Service) uniform(ctx context.Context, fn func() error) error {
 
 // ResetRequest 是找回请求的最小输入；验证码答案由前端原样透传，模式由服务端配置决定。
 type ResetRequest struct {
+	Identifier string
+	Captcha    captcha.Input
+}
+
+type ResendRequest struct {
 	Identifier string
 	Captcha    captcha.Input
 }
@@ -210,7 +225,7 @@ func (s *Service) RequestReset(ctx context.Context, req ResetRequest) error {
 			return err
 		}
 		// 验证码在账号查询前校验，模式只取租户权威配置；答案错误与账号状态无关。
-		if err := s.checkCaptcha(ctx, adm, req.Captcha); err != nil {
+		if err := s.checkCaptcha(ctx, adm, captcha.EntryPasswordReset, req.Captcha); err != nil {
 			return err
 		}
 
@@ -278,17 +293,21 @@ func (s *Service) RequestVerification(ctx context.Context, tenantID, userID, ema
 }
 
 // ResendVerification 按 identifier 重发验证邮件；响应恒定，防枚举。
-func (s *Service) ResendVerification(ctx context.Context, identifier string) error {
+func (s *Service) ResendVerification(ctx context.Context, req ResendRequest) error {
 	return s.uniform(ctx, func() error {
-		id := normalizeIdentifier(identifier)
+		id := normalizeIdentifier(req.Identifier)
 		if id == "" {
 			return response.NewAPIError(response.CodeValidation, "identifier is required", nil)
 		}
 		tenantID, _ := domain.TenantIDFromContext(ctx)
-		if _, err := s.admission.Admit(ctx, tenantID); err != nil {
+		adm, err := s.admission.Admit(ctx, tenantID)
+		if err != nil {
 			return err
 		}
 		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
+			return err
+		}
+		if err := s.checkCaptcha(ctx, adm, captcha.EntryResendVerification, req.Captcha); err != nil {
 			return err
 		}
 		user, err := s.resolveUser(ctx, id)

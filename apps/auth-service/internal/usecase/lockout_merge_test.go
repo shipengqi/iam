@@ -16,7 +16,7 @@ import (
 func noCaptchaUsecase(store *memUserStore, locks *lockout.Service) *usecase.AuthUsecase {
 	adm := tenantadmission.NewStubAdmission()
 	cfg := domain.DefaultTenantConfig()
-	cfg.Login.CaptchaAfter = 0
+	cfg.Login.BehaviorCaptchaAfter = 0
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	return testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(), locks, adm)
 }

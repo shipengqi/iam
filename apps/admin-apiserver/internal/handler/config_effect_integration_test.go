@@ -79,7 +79,7 @@ func TestConfigEffectWrite(t *testing.T) {
 
 	// 1) 策略写入：必须递增 policy_version，否则 auth-service 的版本对账无法感知变更。
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = "behavior"
+	cfg.Auth.CaptchaBehaviorEnabled = true
 	cfg.Auth.CaptchaBehaviorType = "slide"
 	cfg.Auth.CaptchaImageDifficulty = "high"
 	cfg.Auth.CaptchaTTLSeconds = 120

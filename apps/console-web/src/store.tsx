@@ -199,7 +199,7 @@ export function useConsolePage<T>(
   const key = `${query.q ?? ""}|${query.roleId ?? ""}|${query.status ?? ""}|${query.offset ?? 0}|${query.limit ?? 50}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const handle = useMemo(() => readPage(load, query), [readPage, key]);
-  useEffect(() => () => handle.close(), [handle]);
+  // 生命周期归 handle 的订阅所有：退订即取消在途读取，重新订阅即重读。
   const snapshot = useSyncExternalStore(handle.subscribe, handle.snapshot, handle.snapshot);
   return { ...snapshot, reload: handle.reload };
 }

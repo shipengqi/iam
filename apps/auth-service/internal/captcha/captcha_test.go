@@ -8,37 +8,32 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 )
 
-func TestMemoryStoreVerify(t *testing.T) {
+// Store 只负责「按 id 原子取回并消费 kind + 答案」，答案比对属于 Gate。
+func TestMemoryStoreTakeOnce(t *testing.T) {
 	s := captcha.NewMemoryStore()
 	ctx := context.Background()
-	s.Save(ctx, "c1", "Ab3D", time.Minute)
-
-	ok, err := s.Verify(ctx, "c1", "ab3d") // 大小写不敏感
-	if err != nil || !ok {
-		t.Fatalf("verify = %v, %v", ok, err)
+	if err := s.Save(ctx, "c1", captcha.KindImage, "Ab3D", time.Minute); err != nil {
+		t.Fatal(err)
 	}
-	// 一次性消费
-	ok, _ = s.Verify(ctx, "c1", "Ab3D")
-	if ok {
-		t.Fatal("captcha should be single-use")
+	kind, answer, err := s.Take(ctx, "c1")
+	if err != nil || kind != captcha.KindImage || answer != "Ab3D" {
+		t.Fatalf("take = %q/%q/%v", kind, answer, err)
+	}
+	kind, _, err = s.Take(ctx, "c1")
+	if err != nil || kind != "" {
+		t.Fatalf("captcha must be single-use: %q/%v", kind, err)
 	}
 }
 
-func TestMemoryStoreRejectsWrongAndExpired(t *testing.T) {
+func TestMemoryStoreExpires(t *testing.T) {
 	s := captcha.NewMemoryStore()
 	ctx := context.Background()
-	s.Save(ctx, "c2", "ABCD", time.Minute)
-	if ok, _ := s.Verify(ctx, "c2", "WRONG"); ok {
-		t.Fatal("wrong answer should fail")
+	if err := s.Save(ctx, "c3", captcha.KindImage, "ABCD", time.Millisecond); err != nil {
+		t.Fatal(err)
 	}
-	// 错误答案也消费掉（防暴力）
-	if ok, _ := s.Verify(ctx, "c2", "ABCD"); ok {
-		t.Fatal("captcha consumed after wrong attempt")
-	}
-
-	s.Save(ctx, "c3", "ABCD", time.Millisecond)
 	time.Sleep(5 * time.Millisecond)
-	if ok, _ := s.Verify(ctx, "c3", "ABCD"); ok {
-		t.Fatal("expired captcha should fail")
+	kind, _, err := s.Take(ctx, "c3")
+	if err != nil || kind != "" {
+		t.Fatalf("expired captcha = %q/%v", kind, err)
 	}
 }

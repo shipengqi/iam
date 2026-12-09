@@ -85,7 +85,9 @@ func (NoopRecovery) RequestReset(context.Context, accountrecovery.ResetRequest) 
 func (NoopRecovery) RequestVerification(context.Context, string, string, string) error {
 	return nil
 }
-func (NoopRecovery) ResendVerification(context.Context, string) error { return nil }
+func (NoopRecovery) ResendVerification(context.Context, accountrecovery.ResendRequest) error {
+	return nil
+}
 func (NoopRecovery) VerifyEmail(context.Context, string) error        { return nil }
 func (NoopRecovery) Reset(context.Context, string, string) error      { return nil }
 

@@ -112,9 +112,10 @@ func TestTenantConfigRequiredFieldsAreExplicit(t *testing.T) {
 	required := map[string]bool{}
 	contractPaths(tenantConfigFields, "", required)
 	want := []string{
-		"auth", "auth.allow_register", "auth.captcha_mode", "auth.password_grant",
-		"auth.require_mfa", "auth.require_verified_email", "auth.sso_enabled", "auth.sso_session_ttl",
-		"login", "login.absolute_timeout_minutes", "login.backoff_factor", "login.captcha_after",
+		"auth", "auth.allow_register", "auth.captcha_behavior_enabled", "auth.captcha_image_enabled",
+		"auth.password_grant", "auth.require_mfa", "auth.require_verified_email", "auth.sso_enabled",
+		"auth.sso_session_ttl", "login", "login.absolute_timeout_minutes", "login.backoff_factor",
+		"login.behavior_captcha_after",
 		"login.idle_timeout_minutes", "login.lock_minutes", "login.max_failures", "login.max_sessions",
 		"login.mfa_challenge_max_attempts", "login.mfa_challenge_ttl_seconds", "login.session_policy",
 		"password", "password.check_leaked", "password.max_length", "password.min_length",
@@ -174,13 +175,13 @@ func TestWireErrorsShareOneShape(t *testing.T) {
 func TestDecodeTenantConfigKeepsExplicitFalseAndZero(t *testing.T) {
 	cfg := domain.DefaultTenantConfig()
 	cfg.Auth.RequireVerifiedEmail = false
-	cfg.Login.CaptchaAfter = 0
+	cfg.Login.BehaviorCaptchaAfter = 0
 	raw, _ := json.Marshal(cfg)
 	got, err := DecodeTenantConfig(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Auth.RequireVerifiedEmail || got.Login.CaptchaAfter != 0 {
+	if got.Auth.RequireVerifiedEmail || got.Login.BehaviorCaptchaAfter != 0 {
 		t.Fatalf("explicit values lost: %+v", got)
 	}
 	for _, raw := range []string{
@@ -193,7 +194,7 @@ func TestDecodeTenantConfigKeepsExplicitFalseAndZero(t *testing.T) {
 		}
 	}
 	// 可选字段仍然可省略。
-	if _, err := DecodeTenantConfig([]byte(`{"auth":{"sso_enabled":false,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":8,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`)); err != nil {
+	if _, err := DecodeTenantConfig([]byte(`{"auth":{"sso_enabled":false,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_image_enabled":false,"captcha_behavior_enabled":true},"password":{"min_length":8,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"behavior_captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`)); err != nil {
 		t.Fatalf("omitted optional fields must be accepted: %v", err)
 	}
 }

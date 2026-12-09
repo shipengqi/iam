@@ -14,9 +14,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-func TestGateImageModeConsumesOnce(t *testing.T) {
+func TestGateImageKindConsumesOnce(t *testing.T) {
 	store := captcha.NewMemoryStore()
-	if err := store.Save(context.Background(), "img1", "Ab3D", time.Minute); err != nil {
+	if err := store.Save(context.Background(), "img1", captcha.KindImage, "Ab3D", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	gate := captcha.NewGate(store)
@@ -26,18 +26,18 @@ func TestGateImageModeConsumesOnce(t *testing.T) {
 	}
 	err := gate.Check(context.Background(), admitted("image"), captcha.Input{ID: "img1", Text: "ab3d"})
 	var apiErr *response.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeValidation {
-		t.Fatalf("replay must be 400 validation, got %v", err)
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeCaptchaInvalid {
+		t.Fatalf("replay must be CAPTCHA_INVALID, got %v", err)
 	}
 }
 
 func TestGateImageChallengeKeepsCanvasSize(t *testing.T) {
 	gate := captcha.NewGate(captcha.NewMemoryStore())
-	challenge, err := gate.Issue(context.Background(), admitted("image"))
+	challenge, err := gate.Issue(context.Background(), admitted("image"), captcha.KindImage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if challenge.Mode != captcha.ModeImage || challenge.Data == "" {
+	if challenge.Kind != captcha.KindImage || challenge.Data == "" {
 		t.Fatalf("image challenge = %+v", challenge)
 	}
 	encoded := challenge.Data
@@ -57,7 +57,7 @@ func TestGateImageChallengeKeepsCanvasSize(t *testing.T) {
 	}
 }
 
-func TestGateImageModeMissingAndWrongAreAccountIndependent(t *testing.T) {
+func TestGateImageMissingAndWrongAreAccountIndependent(t *testing.T) {
 	gate := captcha.NewGate(captcha.NewMemoryStore())
 	for _, in := range []captcha.Input{
 		{},
@@ -65,20 +65,16 @@ func TestGateImageModeMissingAndWrongAreAccountIndependent(t *testing.T) {
 	} {
 		err := gate.Check(context.Background(), admitted("image"), in)
 		var apiErr *response.APIError
-		if !errors.As(err, &apiErr) || apiErr.Code != response.CodeValidation {
-			t.Fatalf("input %+v: want 400 validation, got %v", in, err)
+		if !errors.As(err, &apiErr) || apiErr.Code != response.CodeCaptchaInvalid {
+			t.Fatalf("input %+v: want CAPTCHA_INVALID, got %v", in, err)
 		}
 	}
 }
 
 type failingStore struct{ captcha.Store }
 
-func (failingStore) Verify(context.Context, string, string) (bool, error) {
-	return false, errors.New("redis down")
-}
-
-func (failingStore) VerifyWithValue(context.Context, string) (string, error) {
-	return "", errors.New("redis down")
+func (failingStore) Take(context.Context, string) (captcha.Kind, string, error) {
+	return "", "", errors.New("redis down")
 }
 
 func TestGateStoreFailureIs503(t *testing.T) {
@@ -92,14 +88,14 @@ func TestGateStoreFailureIs503(t *testing.T) {
 	}
 }
 
-func TestGateBehaviorModeUsesConfiguredModeAndCoordinates(t *testing.T) {
+func TestGateBehaviorUsesConfiguredTypeAndCoordinates(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
-	challenge, err := gate.Issue(context.Background(), admitted("behavior"))
+	challenge, err := gate.Issue(context.Background(), admitted("behavior"), captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := store.VerifyWithValue(context.Background(), challenge.ID)
+	_, raw, err := store.Take(context.Background(), challenge.ID)
 	if err != nil || raw == "" {
 		t.Fatalf("read answer: %v", err)
 	}
@@ -110,23 +106,13 @@ func TestGateBehaviorModeUsesConfiguredModeAndCoordinates(t *testing.T) {
 		t.Fatalf("decode answer: %v", err)
 	}
 	point := answer.Points[0]
-	if err := store.Save(context.Background(), challenge.ID, raw, time.Minute); err != nil {
+	if err := store.Save(context.Background(), challenge.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(context.Background(), admitted("behavior"), captcha.Input{
 		ID: challenge.ID, X: point.X, Y: point.Y,
 	}); err != nil {
 		t.Fatalf("correct coordinate: %v", err)
-	}
-	// 二次提交被消费；带上 text 也不能把 behavior 降级成 image。
-	if err := store.Save(context.Background(), challenge.ID, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	err = gate.Check(context.Background(), admitted("behavior"), captcha.Input{
-		ID: challenge.ID, Text: "anything",
-	})
-	if !isValidation(err) {
-		t.Fatalf("wrong mode must not succeed, got %v", err)
 	}
 }
 
@@ -141,12 +127,12 @@ func TestGateWithoutStoreFailsClosed(t *testing.T) {
 
 func TestGateExpiredChallengeIsInvalid(t *testing.T) {
 	store := captcha.NewMemoryStore()
-	if err := store.Save(context.Background(), "expired", "ABCD", time.Millisecond); err != nil {
+	if err := store.Save(context.Background(), "expired", captcha.KindImage, "ABCD", time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Millisecond)
 	err := captcha.NewGate(store).Check(context.Background(), admitted("image"), captcha.Input{ID: "expired", Text: "ABCD"})
 	if !isValidation(err) {
-		t.Fatalf("expired challenge must be 400 validation, got %v", err)
+		t.Fatalf("expired challenge must be CAPTCHA_INVALID, got %v", err)
 	}
 }

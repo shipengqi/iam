@@ -70,13 +70,13 @@ test("login 把 captcha 映射为 sdk-js 的 snake_case 字段", async () => {
   await ops.login({
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-1", mode: "behavior", x: 12, y: 34 },
+    captcha: { id: "cap-1", x: 12, y: 34 },
   });
   const login = calls.find((call) => call.method === "login");
   assert.deepEqual(login?.args[0], {
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-1", mode: "behavior", x: 12, y: 34 },
+    captcha: { id: "cap-1", x: 12, y: 34 },
   });
 });
 
@@ -86,13 +86,13 @@ test("ssoLogin 把 captcha 映射为 sdk-js 的入参", async () => {
   await ops.ssoLogin({
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-9", mode: "image", text: "A7B9" },
+    captcha: { id: "cap-9", text: "A7B9" },
   });
   const sso = calls.find((call) => call.method === "ssoLogin");
   assert.deepEqual(sso?.args[0], {
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-9", mode: "image", text: "A7B9" },
+    captcha: { id: "cap-9", text: "A7B9" },
   });
 });
 
@@ -119,7 +119,7 @@ test("register 把 displayName 映射为 display_name 且省略空字段", async
 test("forgotPassword 透传 identifier 与验证码答案", async () => {
   const calls: Call[] = [];
   const ops = createSdkOperations(fakeClient(calls));
-  const captcha = { id: "cap1", mode: "image" as const, text: "ABCD" };
+  const captcha = { id: "cap1", text: "ABCD" };
   await ops.forgotPassword("alice@example.com", captcha);
   assert.deepEqual(calls.find((call) => call.method === "forgotPassword")?.args, [
     { identifier: "alice@example.com", captcha },
@@ -151,23 +151,32 @@ test("captchaOf 透传 rotate 角度，缺省时不产生 angle 字段", async (
   await ops.login({
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-rotate", mode: "behavior", angle: 217 },
+    captcha: { id: "cap-rotate", angle: 217 },
   });
   const login = calls.find((call) => call.method === "login");
   assert.deepEqual(login?.args[0], {
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-rotate", mode: "behavior", angle: 217 },
+    captcha: { id: "cap-rotate", angle: 217 },
   });
 
   calls.length = 0;
   await ops.login({
     identifier: "alice",
     password: "pw",
-    captcha: { id: "cap-click", mode: "behavior", x: 12, y: 34 },
+    captcha: { id: "cap-click", x: 12, y: 34 },
   });
   const click = calls.find((call) => call.method === "login");
   assert.deepEqual((click?.args[0] as { captcha: Record<string, unknown> }).captcha, {
-    id: "cap-click", mode: "behavior", x: 12, y: 34,
+    id: "cap-click", x: 12, y: 34,
   });
+});
+
+test("captchaOf 不丢 points：点选多目标答案必须传到 sdk-js", async () => {
+  const calls: Call[] = [];
+  const ops = createSdkOperations(fakeClient(calls));
+  const points = [{ x: 11, y: 22 }, { x: 33, y: 44 }];
+  await ops.login({ identifier: "alice", password: "pw", captcha: { id: "cap-multi", points } });
+  const login = calls.find((call) => call.method === "login");
+  assert.deepEqual((login?.args[0] as { captcha: { points: unknown } }).captcha.points, points);
 });

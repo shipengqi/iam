@@ -70,13 +70,27 @@ test("TestSsoNeedsMfaKeepsOrigin: sso 挑战 origin 为 ssoLogin", async () => {
   assert.ok(!ops.calls.some((call) => call.startsWith("login|")));
 });
 
+test("CAPTCHA_REQUIRED 是服务端指令：不落失败文案，交由页面按 kinds 弹窗", async () => {
+  const err = codeError("CAPTCHA_REQUIRED", "captcha verification required") as Error & {
+    code: string; details: unknown;
+  };
+  err.details = { kinds: ["behavior"] };
+  const ops = createMemoryOperations({ login: err });
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  const result = await tx.submit(loginIntent());
+  assert.equal(result.status, "captcha-required");
+  if (result.status !== "captcha-required") return;
+  assert.deepEqual(result.kinds, ["behavior"]);
+  assert.equal(tx.state.error, null);
+});
+
 test("TestSsoLoginPassesCaptcha: SSO 分支不再丢弃风控验证码", async () => {
   const ops = createMemoryOperations();
   const effects = createMemoryEffects();
   const tx = createAuthTransaction(ops, effects);
   const result = await tx.submit(loginIntent({
     sso: true,
-    captcha: { id: "cap-sso", mode: "image", text: "A7B9" },
+    captcha: { id: "cap-sso", text: "A7B9" },
   }));
   successful(result);
   assert.ok(

@@ -174,3 +174,47 @@ test("invalidation reloads all read collections and leaves independent drafts al
   await module.invalidate();
   for (const collection of ["orgs", "users", "permissions", "apps", "roles", "branding"]) assert.ok(calls.includes(collection));
 });
+
+interface NumberPage { items: number[]; total: number; offset: number; limit: number; }
+
+test("page handle restarts after a simulated unmount/remount and ignores the cancelled result", async () => {
+  const first = deferred<NumberPage>();
+  let calls = 0;
+  const module = createConsoleReadModule(memoryPort([]));
+  const handle = module.page<number>(async () => {
+    calls++;
+    return calls === 1 ? first.promise : { items: [2], total: 1, offset: 0, limit: 50 };
+  }, { q: "", offset: 0, limit: 50 });
+
+  assert.equal(calls, 0, "未订阅时不应产生读取");
+  const unsubscribe = handle.subscribe(() => {});
+  assert.equal(calls, 1);
+  assert.equal(handle.snapshot().loading, true);
+
+  unsubscribe(); // StrictMode 的 simulated unmount
+  const resubscribe = handle.subscribe(() => {}); // simulated remount
+  assert.equal(calls, 2, "重新订阅必须重新启动读取");
+
+  first.resolve({ items: [1], total: 1, offset: 0, limit: 50 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(handle.snapshot().loading, false);
+  assert.deepEqual(handle.snapshot().items, [2], "被取消的旧结果不能覆盖新快照");
+  resubscribe();
+});
+
+test("invalidation only reloads pages that are still subscribed", async () => {
+  let calls = 0;
+  const module = createConsoleReadModule(memoryPort([]));
+  const handle = module.page<number>(async () => {
+    calls++;
+    return { items: [calls], total: 1, offset: 0, limit: 50 };
+  }, { q: "", offset: 0, limit: 50 });
+  await module.connect("t1");
+  const unsubscribe = handle.subscribe(() => {});
+  calls = 0;
+  await module.invalidate();
+  assert.equal(calls, 1);
+  unsubscribe();
+  await module.invalidate();
+  assert.equal(calls, 1, "退订后的页面不应继续接收失效扇出");
+});

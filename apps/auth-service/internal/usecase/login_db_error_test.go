@@ -30,7 +30,7 @@ func TestLoginUserLookupFailureFailsClosedWithoutLockout(t *testing.T) {
 	locks := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	admission := tenantadmission.NewStubAdmission()
 	cfg := domain.DefaultTenantConfig()
-	cfg.Login.CaptchaAfter = 0
+	cfg.Login.BehaviorCaptchaAfter = 0
 	admission.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(), locks, admission)
 

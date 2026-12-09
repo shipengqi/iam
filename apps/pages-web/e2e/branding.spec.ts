@@ -67,9 +67,9 @@ test.describe("品牌定制在各页面生效", () => {
     await mockBackend(page, {
       branding: { login: { showRegister: true } },
       config: {
-        auth: { sso_enabled: false, allow_register: false, captcha_mode: "image" },
+        auth: { sso_enabled: false, allow_register: false, captcha_image_enabled: false, captcha_behavior_enabled: true },
         password: { min_length: 8, max_length: 128, require_upper: false, require_lower: false, require_digit: false, require_symbol: false },
-        login: { captcha_after: 3, max_failures: 5 },
+        login: { max_failures: 5 },
       },
     });
     await page.goto("/login");

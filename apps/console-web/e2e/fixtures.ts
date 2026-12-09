@@ -156,7 +156,8 @@ export function seedState(): ConsoleMockState {
     },
     tenantConfig: {
       auth: {
-        sso_enabled: true, sso_session_ttl: 43200, allow_register: true, captcha_mode: "image",
+        sso_enabled: true, sso_session_ttl: 43200, allow_register: true,
+        captcha_image_enabled: true, captcha_behavior_enabled: true,
         require_mfa: false, require_verified_email: true,
         features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
       },
@@ -166,7 +167,7 @@ export function seedState(): ConsoleMockState {
         require_symbol: true, check_leaked: true, reset_token_ttl_minutes: 15,
       },
       login: {
-        captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
+        behavior_captcha_after: 3, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
         mfa_challenge_ttl_seconds: 300, mfa_challenge_max_attempts: 5,
       },
     },

@@ -59,11 +59,13 @@ fi
 	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_STATE", state)
+	// The adapter runs --exec through bash -c. Windows paths must be slash-separated
+	// and quoted, otherwise bash eats the backslashes as escapes.
+	t.Setenv("FAKE_STATE", filepath.ToSlash(state))
 	args := []string{
 		"--root", filepath.Join(repoRoot(t), "migrations"),
 		"--dialect", "postgres", "--max", "3",
-		"--exec", "bash " + fake, "--ensure-table",
+		"--exec", "bash '" + filepath.ToSlash(fake) + "'", "--ensure-table",
 	}
 	out := captureStdout(t, func() {
 		if err := runCmd(args); err != nil {

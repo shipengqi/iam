@@ -290,7 +290,7 @@ func TestCaptchaModeComesFromTenantConfig(t *testing.T) {
 	users := newTestUsers()
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = "behavior"
+	cfg.Auth.CaptchaBehaviorEnabled = true
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	svc, _, _, _ := newTestServiceWithAdmission(users, adm)
@@ -301,8 +301,8 @@ func TestCaptchaModeComesFromTenantConfig(t *testing.T) {
 	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	if len(gate.adms) != 1 || gate.adms[0].Config().Auth.CaptchaMode != "behavior" {
-		t.Fatalf("captcha must receive the admitted context with behavior mode, got %v", gate.adms)
+	if len(gate.adms) != 1 || !gate.adms[0].Config().Auth.CaptchaBehaviorEnabled {
+		t.Fatalf("captcha must receive the admitted context with behavior enabled, got %v", gate.adms)
 	}
 }
 

@@ -17,12 +17,11 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// captchaAdmission 返回一个已准入、CaptchaMode 为给定值的桩。
-// 租户验证码模式的唯一来源是已准入配置，不存在并行的配置读取 port。
-// 返回具体类型以便用例断言 Admit 的调用次数（?mode= 不得跳过准入）。
+// captchaAdmission 返回一个已准入、按 mode 启用对应验证码种类的桩。
 func captchaAdmission(mode string) *tenantadmission.StubAdmission {
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = mode
+	cfg.Auth.CaptchaImageEnabled = mode == "image"
+	cfg.Auth.CaptchaBehaviorEnabled = mode == "behavior"
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	return adm
@@ -35,17 +34,13 @@ type countingCaptchaStore struct {
 	saves int
 }
 
-func (s *countingCaptchaStore) Save(ctx context.Context, id, answer string, ttl time.Duration) error {
+func (s *countingCaptchaStore) Save(ctx context.Context, id string, kind captcha.Kind, answer string, ttl time.Duration) error {
 	s.saves++
-	return s.inner.Save(ctx, id, answer, ttl)
+	return s.inner.Save(ctx, id, kind, answer, ttl)
 }
 
-func (s *countingCaptchaStore) Verify(ctx context.Context, id, answer string) (bool, error) {
-	return s.inner.Verify(ctx, id, answer)
-}
-
-func (s *countingCaptchaStore) VerifyWithValue(ctx context.Context, id string) (string, error) {
-	return s.inner.VerifyWithValue(ctx, id)
+func (s *countingCaptchaStore) Take(ctx context.Context, id string) (captcha.Kind, string, error) {
+	return s.inner.Take(ctx, id)
 }
 
 func newCaptchaRouter(mode string) *handler.CaptchaRouter {
@@ -62,61 +57,64 @@ func captchaReq(t *testing.T, r *handler.CaptchaRouter, method, path, body strin
 	return w
 }
 
-func TestCaptchaImageMode(t *testing.T) {
+func TestCaptchaImageKindIssued(t *testing.T) {
 	r := newCaptchaRouter("image")
-	w := captchaReq(t, r, "GET", "/api/v1/captcha", "")
+	w := captchaReq(t, r, "GET", "/api/v1/captcha?kind=image", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 	var env response.Envelope
 	_ = json.Unmarshal(w.Body.Bytes(), &env)
 	data := env.Data.(map[string]any)
-	if data["mode"] != "image" {
-		t.Fatalf("mode = %v", data["mode"])
+	if data["kind"] != "image" {
+		t.Fatalf("kind = %v", data["kind"])
 	}
 	if data["data"] == nil || !strings.HasPrefix(data["data"].(string), "data:image") {
 		t.Fatal("missing image data")
 	}
 }
 
-func TestCaptchaBehaviorMode(t *testing.T) {
+func TestCaptchaBehaviorKindIssued(t *testing.T) {
 	r := newCaptchaRouter("behavior")
-	w := captchaReq(t, r, "GET", "/api/v1/captcha", "")
+	w := captchaReq(t, r, "GET", "/api/v1/captcha?kind=behavior", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 	var env response.Envelope
 	_ = json.Unmarshal(w.Body.Bytes(), &env)
 	data := env.Data.(map[string]any)
-	if data["mode"] != "behavior" {
-		t.Fatalf("mode = %v", data["mode"])
+	if data["kind"] != "behavior" {
+		t.Fatalf("kind = %v", data["kind"])
 	}
 	if data["image"] == nil || data["thumb"] == nil || data["prompt"] == nil {
 		t.Fatalf("incomplete challenge: %v", data)
 	}
 }
 
-// TestCaptchaQueryModeCannotDowngrade 取代旧的 TestCaptchaModeOverride：
-// ?mode= 不再有覆盖语义——mode 只从已准入配置读取，客户端不能先领 image
-// 挑战再以 captcha_mode=image 提交。?mode= 出现时仍必须经过准入。
-func TestCaptchaQueryModeCannotDowngrade(t *testing.T) {
-	adm := captchaAdmission("behavior") // 租户默认 behavior
-	r := handler.NewCaptchaRouter(captcha.NewGate(captcha.NewMemoryStore()), adm, ratelimit.NewNoop())
-	w := captchaReq(t, r, "GET", "/api/v1/captcha?mode=image", "")
-	var env response.Envelope
-	_ = json.Unmarshal(w.Body.Bytes(), &env)
-	data := env.Data.(map[string]any)
-	if data["mode"] != "behavior" {
-		t.Fatalf("query param must not override tenant config: %v", data)
+// kind 是必填查询参数，且未启用的种类一律拒绝；旧的 ?mode= 不再有语义。
+func TestCaptchaKindParamIsRequiredAndHonored(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/captcha", http.StatusBadRequest},
+		{"/api/v1/captcha?mode=image", http.StatusBadRequest},
+		{"/api/v1/captcha?kind=image", http.StatusBadRequest}, // 租户只启用 behavior
+	} {
+		w := captchaReq(t, newCaptchaRouter("behavior"), "GET", tc.path, "")
+		if w.Code != tc.want {
+			t.Fatalf("%s status = %d, want %d; body = %s", tc.path, w.Code, tc.want, w.Body.String())
+		}
 	}
-	if adm.CallCount() < 1 {
-		t.Fatalf("?mode= must still pass admission, calls = %d", adm.CallCount())
+	w := captchaReq(t, newCaptchaRouter("behavior"), "GET", "/api/v1/captcha?kind=behavior", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("enabled kind status = %d, body = %s", w.Code, w.Body.String())
 	}
 }
 
 func TestCaptchaRequiresTenant(t *testing.T) {
 	r := newCaptchaRouter("image")
-	req := httptest.NewRequest("GET", "/api/v1/captcha", nil)
+	req := httptest.NewRequest("GET", "/api/v1/captcha?kind=image", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
@@ -124,32 +122,29 @@ func TestCaptchaRequiresTenant(t *testing.T) {
 	}
 }
 
-func TestCaptchaVerifyEndpointRejectsBodyModeDowngrade(t *testing.T) {
+func TestCaptchaVerifyUsesStoredKind(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	r := handler.NewCaptchaRouter(captcha.NewGate(store), captchaAdmission("behavior"), ratelimit.NewNoop())
-	// 先领取 behavior 挑战。
-	w := captchaReq(t, r, "GET", "/api/v1/captcha", "")
+	w := captchaReq(t, r, "GET", "/api/v1/captcha?kind=behavior", "")
 	var env response.Envelope
 	_ = json.Unmarshal(w.Body.Bytes(), &env)
 	id := env.Data.(map[string]any)["id"].(string)
 
-	// 请求体谎称 image 并提交文本答案，必须按 behavior 规则拒绝。
-	w = captchaReq(t, r, "POST", "/api/v1/captcha/verify",
-		`{"id":"`+id+`","mode":"image","text":"WRONG"}`)
+	// 文本答案不能通过行为挑战（校验种类只看签发时的记录）。
+	w = captchaReq(t, r, "POST", "/api/v1/captcha/verify", `{"id":"`+id+`","text":"WRONG"}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("downgrade status = %d, body = %s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), response.CodeCaptchaInvalid) {
+		t.Fatalf("want CAPTCHA_INVALID, got %s", w.Body.String())
+	}
 }
 
-// TestCaptchaGenerateFailsClosedOnAdmissionUnavailable 守护只读端点的 fail-closed：
-// 准入失败必须 503、不签发挑战、不写验证码后端，且任何 ?mode= 都不是绕过通道。
-// 三行分别覆盖「无 mode」「?mode=image」「?mode=behavior」——生产前端恒带 ?mode=，
-// 只测无 mode 的分支会把绕过路径留成死代码。
+// 准入失败必须 503/403、不签发挑战；任何 kind 参数都不是绕过通道。
 func TestCaptchaGenerateFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	for _, path := range []string{
-		"/api/v1/captcha",
-		"/api/v1/captcha?mode=image",
-		"/api/v1/captcha?mode=behavior",
+		"/api/v1/captcha?kind=image",
+		"/api/v1/captcha?kind=behavior",
 	} {
 		t.Run(path, func(t *testing.T) {
 			stub := tenantadmission.NewStubAdmission()
@@ -161,9 +156,6 @@ func TestCaptchaGenerateFailsClosedOnAdmissionUnavailable(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
 			}
-			if strings.Contains(w.Body.String(), "challenge") || strings.Contains(w.Body.String(), "data:image") {
-				t.Fatalf("denied captcha must not issue a challenge: %s", w.Body.String())
-			}
 			if stub.CallCount() != 1 {
 				t.Fatalf("admission calls = %d, want 1", stub.CallCount())
 			}
@@ -174,23 +166,21 @@ func TestCaptchaGenerateFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	}
 }
 
-// TestCaptchaGenerateDeniedByCrossRegion ?mode= 同样不能绕过跨区 403。
 func TestCaptchaGenerateDeniedByCrossRegion(t *testing.T) {
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.RegionDenial())
 	store := &countingCaptchaStore{inner: captcha.NewMemoryStore()}
 	r := handler.NewCaptchaRouter(captcha.NewGate(store), stub, ratelimit.NewNoop())
 
-	w := captchaReq(t, r, "GET", "/api/v1/captcha?mode=behavior", "")
+	w := captchaReq(t, r, "GET", "/api/v1/captcha?kind=behavior", "")
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403; body = %s", w.Code, w.Body.String())
 	}
 	if store.saves != 0 {
-		t.Fatalf("denied captcha wrote %d challenges to the store, want 0", store.saves)
+		t.Fatalf("denied captcha wrote %d challenges, want 0", store.saves)
 	}
 }
 
-// TestCaptchaAdmissionIsRequired 说明准入是构造必需依赖：nil 属装配错误，启动期 panic。
 func TestCaptchaAdmissionIsRequired(t *testing.T) {
 	defer func() {
 		if recover() == nil {
@@ -200,7 +190,6 @@ func TestCaptchaAdmissionIsRequired(t *testing.T) {
 	_ = handler.NewCaptchaRouter(captcha.NewGate(captcha.NewMemoryStore()), nil, ratelimit.NewNoop())
 }
 
-// TestCaptchaLimiterIsRequired 说明限流是构造必需依赖：贵的挑战签发不能无限流。
 func TestCaptchaLimiterIsRequired(t *testing.T) {
 	defer func() {
 		if recover() == nil {
@@ -210,9 +199,6 @@ func TestCaptchaLimiterIsRequired(t *testing.T) {
 	_ = handler.NewCaptchaRouter(captcha.NewGate(captcha.NewMemoryStore()), captchaAdmission("image"), nil)
 }
 
-// TestCaptchaEndpointHasLimiter 无需 Redis 即可证明限流中间件挂在签发端点上：
-// 用未配置 Redis 的真实 limiter（非 no-op），请求必须在准入之后被 fail-closed
-// 成 503，而不是签发挑战。若中间件未注册，这里会是 200。
 func TestCaptchaEndpointHasLimiter(t *testing.T) {
 	limiter := ratelimit.New(nil, map[string]ratelimit.Policy{
 		"captcha": {Limit: 1, Window: time.Minute},
@@ -220,7 +206,7 @@ func TestCaptchaEndpointHasLimiter(t *testing.T) {
 	store := &countingCaptchaStore{inner: captcha.NewMemoryStore()}
 	r := handler.NewCaptchaRouter(captcha.NewGate(store), captchaAdmission("image"), limiter)
 
-	w := captchaReq(t, r, "GET", "/api/v1/captcha", "")
+	w := captchaReq(t, r, "GET", "/api/v1/captcha?kind=image", "")
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503 from limiter; body = %s", w.Code, w.Body.String())
 	}

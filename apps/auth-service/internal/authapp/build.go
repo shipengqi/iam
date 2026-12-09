@@ -28,6 +28,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -95,6 +96,9 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	// 验证码 module 全进程唯一实例：签发挑战与校验答案共用同一 Store，
 	// mode 只在 Check/Issue 内部从已准入配置读取。
 	captchaGate := captcha.NewGate(captchas)
+	// 风险评估与成功登录事实共用同一个 Redis：辅助信号故障时只跳过该信号，
+	// 核心失败计数仍来自 lockout。
+	loginRisk := loginrisk.New(rdb)
 	lockBackend := lockout.NewRedisBackend(rdb)
 	lockouts := lockout.NewService(lockBackend, 24*time.Hour)
 	// MFA 挑战的 TTL 与失败上限按租户策略生效；adapter 放在装配层，
@@ -105,7 +109,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	orgPolicyReader := orgmfapolicy.NewGormReader(store)
 	authUC := usecase.New(usecase.Deps{
 		Reader: userStore, Writer: userStore, Captchas: captchaGate, Lockout: lockouts,
-		Admission: admission, Challenges: challengeStore, Factors: factorReader,
+		Risk: loginRisk, Admission: admission, Challenges: challengeStore, Factors: factorReader,
 		OrgPolicies: orgPolicyReader, LeakChecker: cfg.LeakChecker, Terms: termsService,
 	})
 

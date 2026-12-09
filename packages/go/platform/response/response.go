@@ -89,6 +89,13 @@ const (
 	// CodeEmailVerificationRequired 表示密码正确但租户要求先验证邮箱。
 	// 与 MFA 挑战同属「认证未完成」，映射 401，调用方按 code 分支处理。
 	CodeEmailVerificationRequired = "EMAIL_VERIFICATION_REQUIRED"
+	// CodeCaptchaRequired 表示本次尝试需要人机校验但请求未携带有效答案。
+	// 与 NEEDS_MFA 同属认证未完成，映射 401；details.kinds 告知前端要哪种。
+	CodeCaptchaRequired = "CAPTCHA_REQUIRED"
+	// CodeCaptchaInvalid 表示答案错误、过期、重放或种类不符。
+	CodeCaptchaInvalid = "CAPTCHA_INVALID"
+	// CodeCaptchaKindDisabled 表示签发了一个租户未启用的验证码种类。
+	CodeCaptchaKindDisabled = "CAPTCHA_KIND_DISABLED"
 )
 
 var errorStatus = map[string]int{
@@ -113,6 +120,9 @@ var errorStatus = map[string]int{
 	CodeMFAEnrollmentRequired:     http.StatusUnauthorized,
 	CodeMFARecoveryRequired:       http.StatusUnauthorized,
 	CodeEmailVerificationRequired: http.StatusUnauthorized,
+	CodeCaptchaRequired:           http.StatusUnauthorized,
+	CodeCaptchaInvalid:            http.StatusBadRequest,
+	CodeCaptchaKindDisabled:       http.StatusBadRequest,
 }
 
 func NewAPIError(code, message string, details any) *APIError {

@@ -11,10 +11,22 @@ import {
   type PKCESession, type PKCEStorage,
 } from "./pkce.ts";
 import type {
-  CaptchaAnswer, CaptchaChallenge, CaptchaMode, ForgotPasswordInput, IAMClientOptions,
-  LoginDelivery, MfaEnrollment, PublicTenantConfig,
+  CaptchaAnswer, CaptchaChallenge, CaptchaKind, ForgotPasswordInput, IAMClientOptions,
+  LoginDelivery, MfaEnrollment, PublicTenantConfig, RegisterInput, ResendVerificationInput,
   WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
+
+// 答案传输形态共用一个映射：kind 由服务端挑战记录决定，不进请求体。
+function captchaBody(captcha?: CaptchaAnswer) {
+  return {
+    captcha_id: captcha?.id,
+    captcha_answer: captcha?.text,
+    captcha_x: captcha?.x,
+    captcha_y: captcha?.y,
+    captcha_points: captcha?.points,
+    captcha_angle: captcha?.angle,
+  };
+}
 
 export class IAMClient {
   private readonly options: IAMClientOptions;
@@ -92,9 +104,8 @@ export class IAMClient {
     return data.tenant_id;
   }
 
-  getCaptcha(mode?: CaptchaMode): Promise<CaptchaChallenge> {
-    const query = mode ? `?mode=${encodeURIComponent(mode)}` : "";
-    return this.request<CaptchaChallenge>(`/api/v1/captcha${query}`);
+  getCaptcha(kind: CaptchaKind): Promise<CaptchaChallenge> {
+    return this.request<CaptchaChallenge>(`/api/v1/captcha?kind=${encodeURIComponent(kind)}`);
   }
 
   login(input: {
@@ -109,13 +120,7 @@ export class IAMClient {
       body: JSON.stringify({
         identifier: input.identifier,
         password: input.password,
-        captcha_id: input.captcha?.id,
-        captcha_mode: input.captcha?.mode,
-        captcha_answer: input.captcha?.text,
-        captcha_x: input.captcha?.x,
-        captcha_y: input.captcha?.y,
-        captcha_points: input.captcha?.points,
-        captcha_angle: input.captcha?.angle,
+        ...captchaBody(input.captcha),
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
@@ -134,20 +139,18 @@ export class IAMClient {
       body: JSON.stringify({
         identifier: input.identifier,
         password: input.password,
-        captcha_id: input.captcha?.id,
-        captcha_mode: input.captcha?.mode,
-        captcha_answer: input.captcha?.text,
-        captcha_x: input.captcha?.x,
-        captcha_y: input.captcha?.y,
-        captcha_points: input.captcha?.points,
-        captcha_angle: input.captcha?.angle,
+        ...captchaBody(input.captcha),
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
   }
 
-  register(input: { phone?: string; email?: string; password: string; display_name?: string }): Promise<{ user_id: string }> {
-    return this.request("/api/v1/auth/register", { method: "POST", body: JSON.stringify(input) });
+  register(input: RegisterInput): Promise<{ user_id: string }> {
+    const { captcha, ...rest } = input;
+    return this.request("/api/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ ...rest, ...captchaBody(captcha) }),
+    });
   }
 
   forgotPassword(input: ForgotPasswordInput): Promise<{ message: string }> {
@@ -155,13 +158,7 @@ export class IAMClient {
       method: "POST",
       body: JSON.stringify({
         identifier: input.identifier,
-        captcha_id: input.captcha?.id,
-        captcha_mode: input.captcha?.mode,
-        captcha_answer: input.captcha?.text,
-        captcha_x: input.captcha?.x,
-        captcha_y: input.captcha?.y,
-        captcha_points: input.captcha?.points,
-        captcha_angle: input.captcha?.angle,
+        ...captchaBody(input.captcha),
       }),
     });
   }
@@ -180,10 +177,11 @@ export class IAMClient {
     });
   }
 
-  resendEmailVerification(identifier: string): Promise<{ message: string }> {
+  resendEmailVerification(input: ResendVerificationInput | string): Promise<{ message: string }> {
+    const value = typeof input === "string" ? { identifier: input } : input;
     return this.request("/api/v1/auth/email-verification/resend", {
       method: "POST",
-      body: JSON.stringify({ identifier }),
+      body: JSON.stringify({ identifier: value.identifier, ...captchaBody(value.captcha) }),
     });
   }
 

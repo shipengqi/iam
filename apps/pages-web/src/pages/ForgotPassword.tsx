@@ -4,16 +4,15 @@ import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
+import { useCaptchaFlow } from "../components/use-captcha-flow";
 import { useI18n } from "../i18n";
 
 export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state, reset } = useAuth();
-  const mode = config?.auth.captcha_mode ?? "image";
+  const imageEnabled = config?.auth.captcha_image_enabled === true;
   const [identifier, setIdentifier] = useState("");
-  const [captcha, setCaptcha] = useState<CaptchaAnswer | null>(null);
-  const [captchaKey, setCaptchaKey] = useState(0);
-  const [captchaModalOpen, setCaptchaModalOpen] = useState(false);
+  const flow = useCaptchaFlow({ imageEnabled });
   const submitting = useRef(false);
 
   useEffect(() => { reset(); }, [reset]);
@@ -27,11 +26,7 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
         identifier,
         ...(answer ? { captcha: answer } : {}),
       });
-      // 挑战是一次性的；失败或消费后必须换一张，避免用户重试已用过的答案。
-      if (result.status === "failed") {
-        setCaptcha(null);
-        setCaptchaKey((key) => key + 1);
-      }
+      flow.apply(result);
     } finally {
       submitting.current = false;
     }
@@ -39,16 +34,11 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (mode === "behavior" && !captcha) {
-      setCaptchaModalOpen(true);
-      return;
-    }
-    void performSubmit(captcha ?? undefined);
+    void performSubmit(flow.answer);
   }
 
   function handleCaptchaConfirm(answer: CaptchaAnswer) {
-    setCaptcha(answer);
-    setCaptchaModalOpen(false);
+    flow.confirm(answer);
     void performSubmit(answer);
   }
 
@@ -73,9 +63,10 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
           <Card.Field>{t("common.identifier")}
             <Card.Input value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={t("forgot.identifierPlaceholder")} />
           </Card.Field>
-          {mode === "image" ? (
-            <Captcha client={client} mode={mode} refreshKey={captchaKey} onChange={setCaptcha} />
+          {flow.showImage ? (
+            <Captcha client={client} kind="image" refreshKey={flow.refreshKey} onChange={flow.setAnswer} />
           ) : null}
+          {flow.notice ? <Card.Notice>{flow.notice}</Card.Notice> : null}
           {state.error ? <Card.Error>{t(state.error.key)}</Card.Error> : null}
           <Card.Button type="submit" disabled={state.busy}>{state.busy ? t("forgot.submitting") : t("forgot.submit")}</Card.Button>
         </Card.Stack>
@@ -85,11 +76,10 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
       </Card.Form>
       <CaptchaModal
         client={client}
-        mode={mode}
-        open={captchaModalOpen && mode === "behavior"}
-        refreshKey={captchaKey}
+        open={flow.modalOpen}
+        refreshKey={flow.refreshKey}
         onConfirm={handleCaptchaConfirm}
-        onClose={() => setCaptchaModalOpen(false)}
+        onClose={flow.closeModal}
       />
     </>
   );

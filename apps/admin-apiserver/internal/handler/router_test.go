@@ -527,7 +527,7 @@ func TestTenantConfigEndpoints(t *testing.T) {
 	}
 
 	// 更新：关闭 SSO，放宽密码强度
-	update := `{"auth":{"sso_enabled":false,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":6,"max_length":128,"require_upper":false,"require_lower":true,"require_digit":true,"require_symbol":false,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"captcha_after":0,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`
+	update := `{"auth":{"sso_enabled":false,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_image_enabled":false,"captcha_behavior_enabled":true},"password":{"min_length":6,"max_length":128,"require_upper":false,"require_lower":true,"require_digit":true,"require_symbol":false,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"behavior_captcha_after":0,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`
 	w = doJSON(t, r, "PUT", "/api/v1/tenants/"+id+"/config", update, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("update config status = %d, body = %s", w.Code, w.Body.String())
@@ -559,7 +559,7 @@ func TestOwnTenantConfigEndpointsUseRequestTenant(t *testing.T) {
 		t.Fatalf("get own config status = %d, body = %s", w.Code, w.Body.String())
 	}
 
-	update := `{"auth":{"sso_enabled":true,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":12,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`
+	update := `{"auth":{"sso_enabled":true,"sso_session_ttl":43200,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_image_enabled":false,"captcha_behavior_enabled":true},"password":{"min_length":12,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"behavior_captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`
 	w = doJSON(t, r, "PUT", "/api/v1/tenants/me/config", update, id)
 	if w.Code != http.StatusOK {
 		t.Fatalf("update own config status = %d, body = %s", w.Code, w.Body.String())
@@ -585,7 +585,7 @@ func TestTenantConfigRejectsInvalid(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &created)
 	id := created.Data.(map[string]any)["id"].(string)
 
-	bad := `{"auth":{"sso_enabled":false,"sso_session_ttl":60,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_mode":"image"},"password":{"min_length":8,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`
+	bad := `{"auth":{"sso_enabled":false,"sso_session_ttl":60,"allow_register":true,"require_mfa":false,"require_verified_email":true,"password_grant":false,"captcha_image_enabled":false,"captcha_behavior_enabled":true},"password":{"min_length":8,"max_length":128,"require_upper":true,"require_lower":true,"require_digit":true,"require_symbol":true,"check_leaked":true,"reset_token_ttl_minutes":15},"login":{"behavior_captcha_after":3,"max_failures":5,"lock_minutes":15,"backoff_factor":2,"mfa_challenge_ttl_seconds":300,"mfa_challenge_max_attempts":5,"session_policy":"multi","max_sessions":10,"idle_timeout_minutes":0,"absolute_timeout_minutes":0}}`
 	w = doJSON(t, r, "PUT", "/api/v1/tenants/"+id+"/config", bad, "")
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("invalid config status = %d, body = %s", w.Code, w.Body.String())

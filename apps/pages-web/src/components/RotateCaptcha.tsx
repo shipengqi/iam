@@ -27,7 +27,7 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
     const next = Math.max(0, Math.min(359, Math.round(raw)));
     angleRef.current = next;
     setAngle(next);
-    emit({ id: challenge.id, mode: "behavior", angle: next });
+    emit({ id: challenge.id, angle: next });
   }
 
   function fromPointer(event: PointerEvent<HTMLDivElement>) {

@@ -50,14 +50,14 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
   function onPointerUp() {
     if (!dragging.current) return;
     dragging.current = false;
-    emit({ id: challenge.id, mode: "behavior", x: Math.round(xRef.current), y: tileY });
+    emit({ id: challenge.id, x: Math.round(xRef.current), y: tileY });
   }
 
   function onKeyboardX(raw: string) {
     const value = Number(raw);
     if (!Number.isFinite(value)) return;
     moveTo(value);
-    emit({ id: challenge.id, mode: "behavior", x: Math.round(xRef.current), y: tileY });
+    emit({ id: challenge.id, x: Math.round(xRef.current), y: tileY });
   }
 
   const imageWidth = width;
@@ -123,7 +123,7 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
               if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
                 event.preventDefault();
                 moveTo(xRef.current + (event.key === "ArrowRight" ? 8 : -8));
-                emit({ id: challenge.id, mode: "behavior", x: Math.round(xRef.current), y: tileY });
+                emit({ id: challenge.id, x: Math.round(xRef.current), y: tileY });
               }
             }}
           >

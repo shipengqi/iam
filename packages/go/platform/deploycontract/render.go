@@ -297,8 +297,15 @@ func ReplaceBlock(content, begin, end, body string) (string, error) {
 	return content[:start] + begin + "\n" + body + "\n" + end + "\n" + next, nil
 }
 
+// normalizeLines makes generated-block comparison independent of the checkout's
+// line-ending style; Windows worktrees with core.autocrlf=true carry CRLF.
+func normalizeLines(content string) string {
+	return strings.ReplaceAll(content, "\r\n", "\n")
+}
+
 // Block extracts a fenced block's body from content.
 func Block(content, begin, end string) (string, bool) {
+	content = normalizeLines(content)
 	start := strings.Index(content, begin)
 	if start < 0 {
 		return "", false
@@ -314,6 +321,7 @@ func Block(content, begin, end string) (string, bool) {
 // BlockWithMarker finds a named begin marker and its following end marker,
 // so multiple generated blocks in one file can be located independently.
 func BlockWithMarker(content, marker string) (string, bool) {
+	content = normalizeLines(content)
 	start := strings.Index(content, marker)
 	if start < 0 {
 		return "", false

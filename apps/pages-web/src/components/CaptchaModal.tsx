@@ -1,15 +1,12 @@
-// 行为验证码只在弹窗里出现：登录表单保持只收集凭据，挑战在用户提交后按需获取。
-// image 模式仍由调用方内联渲染，这个组件只承载 behavior 模式。
-
+// 行为验证码只在弹窗里出现：挑战由服务端要求后获取，图像验证码仍由调用方内联渲染。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CaptchaMode, IAMClient } from "@iam/sdk-js";
+import type { IAMClient } from "@iam/sdk-js";
 import { useI18n } from "../i18n";
 import { Captcha, type CaptchaAnswer } from "./Captcha";
 
 interface CaptchaModalProps {
   client: IAMClient;
-  mode: CaptchaMode;
   open: boolean;
   refreshKey?: number;
   onConfirm: (answer: CaptchaAnswer) => void;
@@ -18,7 +15,7 @@ interface CaptchaModalProps {
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function CaptchaModal({ client, mode, open, refreshKey = 0, onConfirm, onClose }: CaptchaModalProps) {
+export function CaptchaModal({ client, open, refreshKey = 0, onConfirm, onClose }: CaptchaModalProps) {
   const { t } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
@@ -94,7 +91,7 @@ export function CaptchaModal({ client, mode, open, refreshKey = 0, onConfirm, on
         <Captcha
           key={refreshKey}
           client={client}
-          mode={mode}
+          kind="behavior"
           onChange={(next) => setAnswer(next)}
         />
         <footer className="captcha-modal-actions">

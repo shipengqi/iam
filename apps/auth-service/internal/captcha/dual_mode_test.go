@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -15,47 +16,56 @@ import (
 
 func admitted(mode string) *tenantadmission.Admission {
 	cfg := domain.DefaultTenantConfig()
-	cfg.Auth.CaptchaMode = mode
+	cfg.Auth.CaptchaImageEnabled = mode == "image"
+	cfg.Auth.CaptchaBehaviorEnabled = mode == "behavior"
 	return tenantadmission.NewAdmission(cfg, "", 1)
 }
 
-func TestParseMode(t *testing.T) {
-	if captcha.ParseMode("behavior") != captcha.ModeBehavior {
-		t.Fatal("behavior mode")
-	}
-	if captcha.ParseMode("image") != captcha.ModeImage {
-		t.Fatal("image mode")
-	}
-	if captcha.ParseMode("unknown") != captcha.ModeImage {
-		t.Fatal("unknown should default to image")
+func TestParseKind(t *testing.T) {
+	if captcha.ParseKind("behavior") != captcha.KindBehavior || captcha.ParseKind("image") != captcha.KindImage ||
+		captcha.ParseKind("unknown") != captcha.KindImage {
+		t.Fatal("kind parsing")
 	}
 }
 
-// Issue 只按已准入配置的 mode 签发；调用方交不出 mode 参数。
-func TestGateIssueByAdmittedMode(t *testing.T) {
+// Issue 只签发服务端指定的 kind，且该 kind 必须在租户配置中启用。
+func TestGateIssueByKind(t *testing.T) {
 	ctx := context.Background()
-	for mode, want := range map[string]captcha.Mode{"image": captcha.ModeImage, "behavior": captcha.ModeBehavior} {
+	for kind, want := range map[captcha.Kind]captcha.Kind{
+		captcha.KindImage: captcha.KindImage, captcha.KindBehavior: captcha.KindBehavior,
+	} {
 		store := captcha.NewMemoryStore()
-		ch, err := captcha.NewGate(store).Issue(ctx, admitted(mode))
+		ch, err := captcha.NewGate(store).Issue(ctx, admitted(string(want)), kind)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ch.Mode != want || ch.ID == "" {
-			t.Fatalf("%s: challenge = %+v", mode, ch)
+		if ch.Kind != want || ch.ID == "" {
+			t.Fatalf("%s: challenge = %+v", kind, ch)
 		}
-		if want == captcha.ModeImage && ch.Data == "" {
-			t.Fatalf("%s: missing image data", mode)
+		if want == captcha.KindImage && ch.Data == "" {
+			t.Fatalf("%s: missing image data", kind)
 		}
-		if want == captcha.ModeBehavior && (ch.Image == "" || ch.Thumb == "" || ch.Prompt == "") {
-			t.Fatalf("%s: incomplete challenge: %+v", mode, ch)
+		if want == captcha.KindBehavior && (ch.Image == "" || ch.Thumb == "" || ch.Prompt == "") {
+			t.Fatalf("%s: incomplete challenge: %+v", kind, ch)
 		}
-		if answer, _ := store.VerifyWithValue(ctx, ch.ID); answer == "" {
-			t.Fatalf("%s: answer not stored", mode)
+		if got, _, _ := store.Take(ctx, ch.ID); got != kind {
+			t.Fatalf("%s: stored kind = %q", kind, got)
 		}
 	}
 }
 
-// Issue 遇到未装配/未准入时 fail-closed，不猜默认 mode 签发挑战。
+func TestGateIssueDisabledKindIsRejected(t *testing.T) {
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.CaptchaBehaviorEnabled = false
+	adm := tenantadmission.NewAdmission(cfg, "", 1)
+	_, err := captcha.NewGate(captcha.NewMemoryStore()).Issue(context.Background(), adm, captcha.KindBehavior)
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeCaptchaKindDisabled {
+		t.Fatalf("disabled kind must be rejected: %v", err)
+	}
+}
+
+// Issue 遇到未装配/未准入时 fail-closed，不猜默认配置签发挑战。
 func TestGateIssueRequiresAdmissionAndStore(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -67,7 +77,7 @@ func TestGateIssueRequiresAdmissionAndStore(t *testing.T) {
 		{"nil store", captcha.NewGate(nil), admitted("image")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := tc.gate.Issue(ctx, tc.adm)
+			_, err := tc.gate.Issue(ctx, tc.adm, captcha.KindImage)
 			var apiErr *response.APIError
 			if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
 				t.Fatalf("want 503, got %v", err)
@@ -76,20 +86,15 @@ func TestGateIssueRequiresAdmissionAndStore(t *testing.T) {
 	}
 }
 
-// 租户配 behavior 时，请求体 captcha_mode="image" 与 image 文本答案
-// 都不能把校验降级成 image。mode 只从 Admission 读。
-func TestGateBehaviorModeIgnoresDowngradeAttempt(t *testing.T) {
+// 行为挑战的答案不能降级成图像文本答案，反之亦然。
+func TestGateKindCannotDowngrade(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
-	ch, err := gate.Issue(context.Background(), admitted("behavior"))
+	ch, err := gate.Issue(context.Background(), admitted("behavior"), captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 取出正确答案坐标，存回供 Check 消费。
-	raw, err := store.VerifyWithValue(context.Background(), ch.ID)
-	if err != nil || raw == "" {
-		t.Fatalf("read answer: %v", err)
-	}
+	_, raw, _ := store.Take(context.Background(), ch.ID)
 	var answer struct {
 		Points []struct{ X, Y, W, H int } `json:"points"`
 	}
@@ -97,17 +102,14 @@ func TestGateBehaviorModeIgnoresDowngradeAttempt(t *testing.T) {
 		t.Fatalf("decode answer: %v", err)
 	}
 	p := answer.Points[0]
-	if err := store.Save(context.Background(), ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(context.Background(), ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-
-	// 即使请求体写 mode=image 且提交文本答案，权威 mode 仍是 behavior。
 	err = gate.Check(context.Background(), admitted("behavior"), captcha.Input{ID: ch.ID, Text: "any-text"})
 	if !isValidation(err) {
-		t.Fatalf("downgrade attempt must be 400 VALIDATION, got %v", err)
+		t.Fatalf("downgrade attempt must be rejected: %v", err)
 	}
-	// 行为答案正确则通过。
-	if err := store.Save(context.Background(), ch.ID, raw, time.Minute); err != nil {
+	if err := store.Save(context.Background(), ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(context.Background(), admitted("behavior"), captcha.Input{
@@ -115,9 +117,66 @@ func TestGateBehaviorModeIgnoresDowngradeAttempt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("correct coordinate: %v", err)
 	}
+
+	// 图像挑战不能提交坐标蒙混过关。
+	if err := store.Save(context.Background(), "img", captcha.KindImage, "AB12", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Check(context.Background(), admitted("image"), captcha.Input{ID: "img", X: p.X, Y: p.Y}); !isValidation(err) {
+		t.Fatalf("image challenge must require text: %v", err)
+	}
+}
+
+// 挑战签发后该 kind 被关闭：已签发的挑战也必须校验失败。
+func TestGateKindDisabledAfterIssue(t *testing.T) {
+	store := captcha.NewMemoryStore()
+	gate := captcha.NewGate(store)
+	if err := store.Save(context.Background(), "img", captcha.KindImage, "AB12", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.CaptchaImageEnabled = false
+	adm := tenantadmission.NewAdmission(cfg, "", 1)
+	if err := gate.Check(context.Background(), adm, captcha.Input{ID: "img", Text: "AB12"}); !isValidation(err) {
+		t.Fatalf("disabled-after-issue must be invalid: %v", err)
+	}
+}
+
+// Required 是入口矩阵的唯一决策点。
+func TestRequiredEntryMatrix(t *testing.T) {
+	both := domain.DefaultTenantConfig()
+	both.Auth.CaptchaImageEnabled = true
+	both.Auth.CaptchaBehaviorEnabled = true
+	if got := captcha.Required(captcha.EntryLogin, both, loginrisk.Verdict{}); len(got) != 1 || got[0] != captcha.KindImage {
+		t.Fatalf("baseline image = %v", got)
+	}
+	if got := captcha.Required(captcha.EntryLogin, both, loginrisk.Verdict{Challenge: true}); len(got) != 1 || got[0] != captcha.KindBehavior {
+		t.Fatalf("risk upgrade = %v", got)
+	}
+	for _, entry := range []captcha.Entry{
+		captcha.EntryPasswordReset, captcha.EntryRegister, captcha.EntryResendVerification, captcha.EntryRebind,
+	} {
+		got := captcha.Required(entry, domain.DefaultTenantConfig(), loginrisk.Verdict{})
+		if len(got) != 1 || got[0] != captcha.KindBehavior {
+			t.Fatalf("%s default = %v", entry, got)
+		}
+		off := domain.DefaultTenantConfig()
+		off.Auth.CaptchaBehaviorEnabled = false
+		off.Auth.CaptchaImageEnabled = false
+		got = captcha.Required(entry, off, loginrisk.Verdict{})
+		if len(got) != 1 || got[0] != captcha.KindImage {
+			t.Fatalf("%s fail-closed = %v", entry, got)
+		}
+	}
+	none := domain.DefaultTenantConfig()
+	none.Auth.CaptchaImageEnabled = false
+	none.Auth.CaptchaBehaviorEnabled = false
+	if got := captcha.Required(captcha.EntryLogin, none, loginrisk.Verdict{}); len(got) != 0 {
+		t.Fatalf("login with both off = %v", got)
+	}
 }
 
 func isValidation(err error) bool {
 	var apiErr *response.APIError
-	return errors.As(err, &apiErr) && apiErr.Code == response.CodeValidation
+	return errors.As(err, &apiErr) && apiErr.Code == response.CodeCaptchaInvalid
 }

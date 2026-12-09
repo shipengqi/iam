@@ -153,11 +153,11 @@ func (g *clickIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, string(answerJSON), p.ttl); err != nil {
+	if err := g.store.Save(ctx, id, KindBehavior, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
-		ID: id, Mode: ModeBehavior, Behavior: BehaviorClick,
+		ID: id, Kind: KindBehavior, Behavior: BehaviorClick,
 		Image: master, Thumb: thumb,
 		Width: 300, Height: 160,
 		Prompt: "请依次点击图片中的图标", ExpiresIn: int(p.ttl.Seconds()),

@@ -1,11 +1,11 @@
 // 策略深模块的接口级测试：调用方只看到 load / save，
-// wire 映射、全量配置保留、区间校验、模式/布尔归一与失败基准都在模块内。
+// wire 映射、全量配置保留、区间校验、布尔归一与失败基准都在模块内。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTenantPolicyModule, previewCustomClaims, validate } from "./tenant-policy.ts";
 import { tenantConfigFixture } from "./test-fixtures/data.ts";
-import type { CaptchaMode, TenantConfig } from "./tenant-config.ts";
+import type { TenantConfig } from "./tenant-config.ts";
 import type { PolicyDraft } from "./tenant-policy.ts";
 
 async function expectRejection(run: () => Promise<unknown>, expected: RegExp): Promise<void> {
@@ -29,7 +29,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
   const saved: TenantConfig[] = [];
   const returned: TenantConfig = {
     ...original,
-    auth: { ...original.auth, captcha_mode: "behavior", require_mfa: true },
+    auth: { ...original.auth, captcha_image_enabled: true, captcha_behavior_enabled: false, require_mfa: true },
     password: { ...original.password, min_length: 10, require_symbol: false },
   };
   const editor = createTenantPolicyModule({
@@ -48,14 +48,15 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       requireSymbol: true, checkLeaked: true, resetTokenTtlMinutes: 15,
     },
     auth: {
-      captchaMode: "image", captchaBehaviorType: "click", captchaImageDifficulty: "low",
+      captchaImageEnabled: false, captchaBehaviorEnabled: true,
+      captchaBehaviorType: "click", captchaImageDifficulty: "low",
       captchaTtlSeconds: 300, requireMfa: false, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
       token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
     },
     login: {
-      captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
+      behaviorCaptchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
       mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
     },
     advanced: {
@@ -66,8 +67,8 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
 
   const next: PolicyDraft = {
     password: { ...draft.password, minLength: 10, requireSymbol: false, resetTokenTtlMinutes: 30 },
-    auth: { ...draft.auth, captchaMode: "behavior", requireMfa: true, ssoEnabled: false, allowRegister: false },
-    login: { ...draft.login, captchaAfter: 5, maxFailures: 8, lockMinutes: 20, backoffFactor: 3, mfaChallengeTtlSeconds: 600, mfaChallengeMaxAttempts: 3 },
+    auth: { ...draft.auth, captchaImageEnabled: true, captchaBehaviorEnabled: false, requireMfa: true, ssoEnabled: false, allowRegister: false },
+    login: { ...draft.login, behaviorCaptchaAfter: 5, maxFailures: 8, lockMinutes: 20, backoffFactor: 3, mfaChallengeTtlSeconds: 600, mfaChallengeMaxAttempts: 3 },
     advanced: draft.advanced,
   };
   const confirmed = await editor.save(next);
@@ -75,14 +76,15 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
   assert.equal(saved.length, 1);
   assert.deepEqual(saved[0].auth, {
     sso_enabled: false, sso_session_ttl: 43200, allow_register: false,
-    captcha_mode: "behavior", captcha_behavior_type: "click", captcha_image_difficulty: "low",
+    captcha_image_enabled: true, captcha_behavior_enabled: false,
+    captcha_behavior_type: "click", captcha_image_difficulty: "low",
     captcha_ttl_seconds: 300, require_mfa: true, require_verified_email: true,
     allowed_mfa_methods: ["totp", "webauthn"],
     features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
     token: { access_ttl_seconds: 900, refresh_ttl_seconds: 604800 },
   });
   assert.deepEqual(saved[0].login, {
-    captcha_after: 5, max_failures: 8, lock_minutes: 20, backoff_factor: 3,
+    behavior_captcha_after: 5, max_failures: 8, lock_minutes: 20, backoff_factor: 3,
     mfa_challenge_ttl_seconds: 600, mfa_challenge_max_attempts: 3,
   });
   assert.equal(saved[0].password.reset_token_ttl_minutes, 30);
@@ -93,14 +95,15 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
       requireSymbol: false, checkLeaked: true, resetTokenTtlMinutes: 15,
     },
     auth: {
-      captchaMode: "behavior", captchaBehaviorType: "click", captchaImageDifficulty: "low",
+      captchaImageEnabled: true, captchaBehaviorEnabled: false,
+      captchaBehaviorType: "click", captchaImageDifficulty: "low",
       captchaTtlSeconds: 300, requireMfa: true, requireVerifiedEmail: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
       token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
     },
     login: {
-      captchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
+      behaviorCaptchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
       mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
     },
     advanced: {
@@ -134,8 +137,8 @@ test("非法草稿在写请求之前被拒绝", async () => {
   }
 
   const loginDrafts: Array<[Partial<PolicyDraft["login"]>, RegExp]> = [
-    [{ captchaAfter: -1 }, /验证码阈值/],
-    [{ captchaAfter: 21 }, /验证码阈值/],
+    [{ behaviorCaptchaAfter: -1 }, /失败次数阈值/],
+    [{ behaviorCaptchaAfter: 21 }, /失败次数阈值/],
     [{ maxFailures: 0 }, /锁定阈值/],
     [{ maxFailures: 51 }, /锁定阈值/],
     [{ lockMinutes: 0 }, /锁定时长/],
@@ -155,10 +158,6 @@ test("非法草稿在写请求之前被拒绝", async () => {
     );
   }
 
-  await expectRejection(
-    () => editor.save({ ...base, auth: { ...base.auth, captchaMode: "slide" as CaptchaMode } }),
-    /验证码模式/,
-  );
   await expectRejection(
     () => editor.save({ ...base, auth: { ...base.auth, ssoSessionTtl: 299 } }),
     /SSO 会话时长/,
@@ -210,19 +209,27 @@ test("凭据寿命缺字段时回填默认值；只改一项时另一项保持�
   assert.deepEqual(submitted[0].auth.token, { access_ttl_seconds: 1200, refresh_ttl_seconds: 604800 });
 });
 
-test("wire 中未知的 captcha_mode 归一为默认模式", async () => {
+test("wire 中两轴布尔缺省或类型不对时按服务端默认归一", async () => {
   const original: TenantConfig = {
     ...tenantConfigFixture(),
-    auth: { ...tenantConfigFixture().auth, captcha_mode: "slide" as CaptchaMode },
+    auth: {
+      ...tenantConfigFixture().auth,
+      captcha_image_enabled: "false" as unknown as boolean,
+      captcha_behavior_enabled: undefined as unknown as boolean,
+    },
   };
+  const wire: TenantConfig[] = [];
   const editor = createTenantPolicyModule({
     load: async () => original,
-    save: async (config) => config,
+    save: async (config) => { wire.push(config); return config; },
   });
   const draft = await editor.load();
-  assert.equal(draft.auth.captchaMode, "image");
-  const saved = await editor.save(draft);
-  assert.equal(saved.auth.captchaMode, "image");
+  // 图像默认关、行为默认开；两者互不影响，旧互斥模式不再介入。
+  assert.equal(draft.auth.captchaImageEnabled, false);
+  assert.equal(draft.auth.captchaBehaviorEnabled, true);
+  await editor.save(draft);
+  assert.equal(wire[0].auth.captcha_image_enabled, false);
+  assert.equal(wire[0].auth.captcha_behavior_enabled, true);
 });
 
 test("保存失败不替换加载基准，重试仍基于服务端原始配置", async () => {
@@ -241,12 +248,12 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
 
   const draft = await editor.load();
   draft.password.minLength = 12;
-  draft.auth.captchaMode = "behavior";
+  draft.auth.captchaImageEnabled = true;
   await expectRejection(() => editor.save(draft), /注入失败/);
   const confirmed = await editor.save(draft);
 
   assert.equal(confirmed.password.minLength, 12);
-  assert.equal(confirmed.auth.captchaMode, "behavior");
+  assert.equal(confirmed.auth.captchaImageEnabled, true);
   assert.equal(submitted.length, 2);
   assert.deepEqual(submitted[0].login, original.login);
   assert.deepEqual(submitted[1].login, original.login);
@@ -287,7 +294,7 @@ test("wire 中布尔字段缺省或类型不对时按服务端默认归一", asy
   assert.equal(explicit.auth.allowRegister, false);
 });
 
-test("wire 缺少 login 段字段时回填服务端默认值，captcha_after 0 保持为关闭", async () => {
+test("wire 缺少 login 段字段时回填服务端默认值，behavior_captcha_after 0 保持为关闭", async () => {
   const fixture = tenantConfigFixture();
   const editor = createTenantPolicyModule({
     load: async () => ({
@@ -295,7 +302,7 @@ test("wire 缺少 login 段字段时回填服务端默认值，captcha_after 0 �
       password: { ...fixture.password, reset_token_ttl_minutes: undefined as unknown as number },
       // 旧后端只返回四个锁定字段。
       login: {
-        captcha_after: 0, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
+        behavior_captcha_after: 0, max_failures: 5, lock_minutes: 15, backoff_factor: 2,
         mfa_challenge_ttl_seconds: undefined as unknown as number,
         mfa_challenge_max_attempts: undefined as unknown as number,
       },
@@ -306,7 +313,7 @@ test("wire 缺少 login 段字段时回填服务端默认值，captcha_after 0 �
   assert.equal(draft.password.resetTokenTtlMinutes, 15);
   assert.equal(draft.login.mfaChallengeTtlSeconds, 300);
   assert.equal(draft.login.mfaChallengeMaxAttempts, 5);
-  assert.equal(draft.login.captchaAfter, 0, "0 表示关闭，不能被回填成 3");
+  assert.equal(draft.login.behaviorCaptchaAfter, 0, "0 表示关闭，不能被回填成 3");
 });
 
 test("高级 JSON 在请求前校验；未编辑字段与保留声明规则保持权威", async () => {
@@ -378,7 +385,7 @@ test("验证码行为类型、难度与有效期 round-trip", async () => {
     ...base,
     auth: {
       ...base.auth,
-      captcha_mode: "behavior",
+      captcha_behavior_enabled: true,
       captcha_behavior_type: "rotate",
       captcha_ttl_seconds: 120,
     },
@@ -444,16 +451,25 @@ test("非法行为类型、难度与越界 TTL 在写请求之前被拒绝", asy
   }
 });
 
-test("切换验证码模式不清空另一组参数", async () => {
+test("独立开关不互相清空另一组参数", async () => {
+  const wire: TenantConfig[] = [];
   const editor = createTenantPolicyModule({
     load: async () => tenantConfigFixture(),
-    save: async (config) => config,
+    save: async (config) => { wire.push(config); return config; },
   });
   const base = await editor.load();
-  const behavior = { ...base, auth: { ...base.auth, captchaMode: "behavior" as const, captchaBehaviorType: "rotate" as const } };
-  const image = { ...behavior, auth: { ...behavior.auth, captchaMode: "image" as const } };
-  assert.equal(image.auth.captchaBehaviorType, "rotate");
-  const rotate = { ...image, auth: { ...image.auth, captchaMode: "behavior" as const } };
-  assert.equal(rotate.auth.captchaBehaviorType, "rotate");
-  assert.equal(rotate.auth.captchaImageDifficulty, base.auth.captchaImageDifficulty);
+  const withBehavior = { ...base, auth: { ...base.auth, captchaBehaviorEnabled: true, captchaBehaviorType: "rotate" as const } };
+  const toggleImage = { ...withBehavior, auth: { ...withBehavior.auth, captchaImageEnabled: true } };
+  await editor.save(toggleImage);
+  assert.equal(wire[0].auth.captcha_image_enabled, true);
+  assert.equal(wire[0].auth.captcha_behavior_enabled, true);
+  assert.equal(wire[0].auth.captcha_behavior_type, "rotate");
+
+  const offBoth = { ...base, auth: { ...base.auth, captchaImageEnabled: false, captchaBehaviorEnabled: false } };
+  await editor.save(offBoth);
+  // 两个开关都关时仍保留各组的参数，后台高风险入口需要图像兜底。
+  assert.equal(wire[1].auth.captcha_image_enabled, false);
+  assert.equal(wire[1].auth.captcha_behavior_enabled, false);
+  assert.equal(wire[1].auth.captcha_behavior_type, base.auth.captchaBehaviorType);
+  assert.equal(wire[1].auth.captcha_image_difficulty, base.auth.captchaImageDifficulty);
 });

@@ -10,10 +10,11 @@ function captchaOf(captcha?: CaptchaRef) {
   if (!captcha) return undefined;
   return {
     id: captcha.id,
-    mode: captcha.mode,
     ...(captcha.text === undefined ? {} : { text: captcha.text }),
     ...(captcha.x === undefined ? {} : { x: captcha.x }),
     ...(captcha.y === undefined ? {} : { y: captcha.y }),
+    // points 是点选验证码的多目标答案；漏掉会让登录链路的点击校验必然失败。
+    ...(captcha.points === undefined ? {} : { points: captcha.points }),
     ...(captcha.angle === undefined ? {} : { angle: captcha.angle }),
   };
 }
@@ -44,7 +45,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
     forgotPassword: async (identifier, captcha) => {
       await resolveClient().forgotPassword({
         identifier,
-        ...(captcha ? { captcha } : {}),
+        ...(captcha ? { captcha: captchaOf(captcha) } : {}),
       });
     },
     resetPassword: async (token, password) => {
@@ -53,8 +54,11 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
     verifyEmail: async (token) => {
       await resolveClient().verifyEmail(token);
     },
-    resendEmailVerification: async (identifier) => {
-      await resolveClient().resendEmailVerification(identifier);
+    resendEmailVerification: async (identifier, captcha) => {
+      await resolveClient().resendEmailVerification({
+        identifier,
+        ...(captcha ? { captcha: captchaOf(captcha) } : {}),
+      });
     },
     register: async (input) => {
       await resolveClient().register({
@@ -62,6 +66,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
         ...(input.email ? { email: input.email } : {}),
         ...(input.displayName ? { display_name: input.displayName } : {}),
         password: input.password,
+        ...(input.captcha ? { captcha: captchaOf(input.captcha) } : {}),
       });
     },
     // 状态机交出它持有的归一化挑战；adapter 只取 token 提交，并让归一化器

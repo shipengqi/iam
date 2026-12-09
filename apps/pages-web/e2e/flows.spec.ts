@@ -5,7 +5,7 @@ import { gotoPage, mockBackend } from "./fixtures";
 test("注册成功页显示定制品牌与成功态", async ({ page }) => {
   await mockBackend(page, { branding: { productName: "流程 ID", copyright: "© Flow" } });
   await page.goto("/register");
-  // 注册端点不校验验证码，页面也不渲染验证码：直接填业务字段提交。
+  // 没有风险信号时不要求验证码：直接填业务字段提交。
   await page.getByLabel("手机号").fill("13800000001");
   await page.getByPlaceholder("设置登录密码").fill("Str0ng!Pass");
   await page.getByRole("button", { name: "创建账号" }).click();
@@ -19,7 +19,7 @@ test("注册成功页显示定制品牌与成功态", async ({ page }) => {
 
 test("忘记密码成功态", async ({ page }) => {
   await gotoPage(page, "/forgot-password");
-  // 找回端点不校验验证码，页面只要求填写账号标识。
+  // 没有风险信号时不要求验证码，页面只要求填写账号标识。
   await page.getByPlaceholder("手机号或邮箱").fill("user@example.com");
   await page.getByRole("button", { name: "发送重置链接" }).click();
   await expect(page.locator(".iam-title")).toHaveText("检查你的邮箱");
@@ -45,7 +45,7 @@ async function signInWithBehaviorCaptcha(page: import("@playwright/test").Page) 
 }
 
 test("行为验证码（点选）在弹窗中渲染，不潜入登录表单", async ({ page }) => {
-  await mockBackend(page, { captchaMode: "behavior" });
+  await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "behavior" } });
   await page.goto("/login");
   // 表单默认态没有任何验证码挑战；挑战只在提交后按需获取。
   await expect(page.getByText("请依次点击图片中的图标")).toHaveCount(0);
@@ -63,7 +63,7 @@ test("行为验证码（点选）在弹窗中渲染，不潜入登录表单", as
 });
 
 test("关闭行为验证码弹窗后再次提交可重新弹出", async ({ page }) => {
-  await mockBackend(page, { captchaMode: "behavior" });
+  await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "behavior" } });
   await page.goto("/login");
   let dialog = await signInWithBehaviorCaptcha(page);
   await expect(dialog).toBeVisible();
@@ -97,7 +97,7 @@ test("邮箱验证页可重发验证邮件", async ({ page }) => {
 });
 
 test("行为验证码（滑动）在弹窗中渲染并支持键盘输入", async ({ page }) => {
-  await mockBackend(page, { captchaMode: "behavior", captchaBehavior: "slide" });
+  await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "behavior" }, captchaBehavior: "slide" });
   await page.goto("/login");
   const dialog = await signInWithBehaviorCaptcha(page);
   await expect(dialog.getByText("把拼图块拖到缺口位置")).toBeVisible();
@@ -106,7 +106,7 @@ test("行为验证码（滑动）在弹窗中渲染并支持键盘输入", async
 });
 
 test("行为验证码（旋转）确认后按角度提交", async ({ page }) => {
-  await mockBackend(page, { captchaMode: "behavior", captchaBehavior: "rotate" });
+  await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "behavior" }, captchaBehavior: "rotate" });
   await page.goto("/login");
   const dialog = await signInWithBehaviorCaptcha(page);
   await expect(dialog.getByText("拖动滑块旋转上方图片")).toBeVisible();
@@ -117,4 +117,50 @@ test("行为验证码（旋转）确认后按角度提交", async ({ page }) => 
   const body = JSON.parse((await request).postData() ?? "{}");
   expect(body.captcha_angle).toBe(217);
   await expect(dialog).toHaveCount(0);
+});
+
+test("图像验证码按配置常驻，答案随登录提交", async ({ page }) => {
+  await mockBackend(page, { captchaImageEnabled: true });
+  await page.goto("/login");
+  await expect(page.getByPlaceholder("输入图中字符")).toBeVisible();
+  await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("alice");
+  await page.getByPlaceholder("输入密码").fill("pw");
+  await page.getByPlaceholder("输入图中字符").fill("A1B2");
+  const request = page.waitForRequest((req) => req.url().includes("/api/v1/auth/login"));
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  const body = JSON.parse((await request).postData() ?? "{}");
+  expect(body.captcha_id).toBe("cap-1");
+  expect(body.captcha_answer).toBe("A1B2");
+});
+
+test("服务端要求图像但未常驻时补渲染并提示", async ({ page }) => {
+  await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "image" } });
+  await page.goto("/login");
+  await expect(page.getByPlaceholder("输入图中字符")).toHaveCount(0);
+  await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("alice");
+  await page.getByPlaceholder("输入密码").fill("pw");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByPlaceholder("输入图中字符")).toBeVisible();
+  await expect(page.locator(".iam-notice")).toContainText("请输入图中字符");
+});
+
+test("注册命中服务端要求时才弹行为验证码", async ({ page }) => {
+  await mockBackend(page, { requireCaptcha: { endpoint: "register", kind: "behavior" } });
+  await page.goto("/register");
+  await expect(page.getByRole("dialog", { name: "安全验证" })).toHaveCount(0);
+  await page.getByLabel("手机号").fill("13800000001");
+  await page.getByPlaceholder("设置登录密码").fill("Str0ng!Pass");
+  await page.getByRole("button", { name: "创建账号" }).click();
+  const dialog = page.getByRole("dialog", { name: "安全验证" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "键盘输入" }).click();
+  await dialog.getByLabel("目标 x 坐标").fill("30");
+  await dialog.getByLabel("目标 y 坐标").fill("40");
+  await dialog.getByRole("button", { name: "添加坐标" }).click();
+  const request = page.waitForRequest((req) => req.url().includes("/api/v1/auth/register"));
+  await dialog.getByRole("button", { name: "确认验证" }).click();
+  const body = JSON.parse((await request).postData() ?? "{}");
+  expect(body.captcha_id).toBe("cap-2");
+  expect(body.captcha_points).toEqual([{ x: 30, y: 40 }]);
+  await expect(page.locator(".iam-title")).toHaveText("账号已创建");
 });

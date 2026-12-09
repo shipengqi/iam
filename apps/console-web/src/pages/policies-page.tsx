@@ -3,10 +3,10 @@ import { t } from "../i18n/index.ts";
 import { Callout, LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useTenantPolicy } from "../use-tenant-policy.ts";
 import {
-  CAPTCHA_BEHAVIOR_OPTIONS, CAPTCHA_DIFFICULTY_OPTIONS, CAPTCHA_MODE_OPTIONS, previewCustomClaims,
+  CAPTCHA_BEHAVIOR_OPTIONS, CAPTCHA_DIFFICULTY_OPTIONS, previewCustomClaims,
 } from "../tenant-policy.ts";
 import {
-  MFA_FACTORS, type CaptchaBehaviorType, type CaptchaImageDifficulty, type CaptchaMode,
+  MFA_FACTORS, type CaptchaBehaviorType, type CaptchaImageDifficulty,
   type MfaFactor, type TokenPolicyDraft,
 } from "../tenant-config.ts";
 
@@ -77,33 +77,19 @@ export function PoliciesPage() {
             <div className="form-grid">
               <div className="full policy-group">
                 <h4>{t("policies.captchaGroup")}</h4>
+                <Callout tone="info" className="compact full">{t("policies.captchaHighRiskHint")}</Callout>
                 <div className="form-grid">
-                  <label>
-                    <span>{t("policies.captchaMode")}</span>
-                    <small className="small subtle">{t("policies.captchaModeHint")}</small>
-                    <select aria-label={t("policies.captchaMode")} value={draft.auth.captchaMode}
-                      onChange={(event) => updateAuth({ captchaMode: event.target.value as CaptchaMode })}>
-                      {CAPTCHA_MODE_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <span>{t("policies.captchaAfter")}</span>
-                    <small className="small subtle">{t("policies.captchaAfterHint")}</small>
-                    <input type="number" aria-label={t("policies.captchaAfter")} min={0} max={20}
-                      value={draft.login.captchaAfter}
-                      onChange={(event) => updateLogin({ captchaAfter: numeric(event.target.value) })} />
-                  </label>
-                  <label>
-                    <span>{t("policies.captchaTtl")}</span>
-                    <small className="small subtle">{t("policies.captchaTtlHint")}</small>
-                    <input type="number" aria-label={t("policies.captchaTtl")} min={60} max={600}
-                      value={draft.auth.captchaTtlSeconds}
-                      onChange={(event) => updateAuth({ captchaTtlSeconds: numeric(event.target.value) })} />
-                  </label>
-                  {draft.auth.captchaMode === "image" ? (
-                    <div className="full policy-group">
+                  <div className="full policy-group">
+                    <h5>{t("policies.captchaImageGroup")}</h5>
+                    <div className="policy-flags">
+                      <label>
+                        <input type="checkbox" aria-label={t("policies.captchaImageEnabled")} checked={draft.auth.captchaImageEnabled}
+                          onChange={(event) => updateAuth({ captchaImageEnabled: event.target.checked })} />
+                        <span>{t("policies.captchaImageEnabled")}</span>
+                      </label>
+                    </div>
+                    <small className="small subtle">{t("policies.captchaImageEnabledHint")}</small>
+                    {draft.auth.captchaImageEnabled ? (
                       <label>
                         <span>{t("policies.captchaImageDifficulty")}</span>
                         <small className="small subtle">{t("policies.captchaImageDifficultyHint")}</small>
@@ -114,22 +100,47 @@ export function PoliciesPage() {
                           ))}
                         </select>
                       </label>
-                    </div>
-                  ) : null}
-                  {draft.auth.captchaMode === "behavior" ? (
-                    <div className="full policy-group">
+                    ) : null}
+                  </div>
+                  <div className="full policy-group">
+                    <h5>{t("policies.captchaBehaviorGroup")}</h5>
+                    <div className="policy-flags">
                       <label>
-                        <span>{t("policies.captchaBehaviorType")}</span>
-                        <small className="small subtle">{t("policies.captchaBehaviorTypeHint")}</small>
-                        <select aria-label={t("policies.captchaBehaviorType")} value={draft.auth.captchaBehaviorType}
-                          onChange={(event) => updateAuth({ captchaBehaviorType: event.target.value as CaptchaBehaviorType })}>
-                          {CAPTCHA_BEHAVIOR_OPTIONS.map((option) => (
-                            <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-                          ))}
-                        </select>
+                        <input type="checkbox" aria-label={t("policies.captchaBehaviorEnabled")} checked={draft.auth.captchaBehaviorEnabled}
+                          onChange={(event) => updateAuth({ captchaBehaviorEnabled: event.target.checked })} />
+                        <span>{t("policies.captchaBehaviorEnabled")}</span>
                       </label>
                     </div>
-                  ) : null}
+                    <small className="small subtle">{t("policies.captchaBehaviorEnabledHint")}</small>
+                    {draft.auth.captchaBehaviorEnabled ? (
+                      <>
+                        <label>
+                          <span>{t("policies.captchaBehaviorType")}</span>
+                          <small className="small subtle">{t("policies.captchaBehaviorTypeHint")}</small>
+                          <select aria-label={t("policies.captchaBehaviorType")} value={draft.auth.captchaBehaviorType}
+                            onChange={(event) => updateAuth({ captchaBehaviorType: event.target.value as CaptchaBehaviorType })}>
+                            {CAPTCHA_BEHAVIOR_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          <span>{t("policies.behaviorCaptchaAfter")}</span>
+                          <small className="small subtle">{t("policies.behaviorCaptchaAfterHint")}</small>
+                          <input type="number" aria-label={t("policies.behaviorCaptchaAfter")} min={0} max={20}
+                            value={draft.login.behaviorCaptchaAfter}
+                            onChange={(event) => updateLogin({ behaviorCaptchaAfter: numeric(event.target.value) })} />
+                        </label>
+                      </>
+                    ) : null}
+                  </div>
+                  <label>
+                    <span>{t("policies.captchaTtl")}</span>
+                    <small className="small subtle">{t("policies.captchaTtlHint")}</small>
+                    <input type="number" aria-label={t("policies.captchaTtl")} min={60} max={600}
+                      value={draft.auth.captchaTtlSeconds}
+                      onChange={(event) => updateAuth({ captchaTtlSeconds: numeric(event.target.value) })} />
+                  </label>
                 </div>
               </div>
 

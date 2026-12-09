@@ -9,7 +9,6 @@ import type {
   AuthPolicyDraft,
   CaptchaBehaviorType,
   CaptchaImageDifficulty,
-  CaptchaMode,
   LoginPolicyDraft,
   PasswordPolicyDraft,
   TenantConfig,
@@ -37,11 +36,6 @@ export interface PolicyDraft {
 }
 
 /** 下拉的选项与文案由模块提供；只存 key，渲染时按当前语言翻译。 */
-export const CAPTCHA_MODE_OPTIONS: ReadonlyArray<{ value: CaptchaMode; labelKey: MessageKey }> = [
-  { value: "image", labelKey: "policies.captchaImage" },
-  { value: "behavior", labelKey: "policies.captchaBehavior" },
-];
-
 export const CAPTCHA_BEHAVIOR_OPTIONS: ReadonlyArray<{ value: CaptchaBehaviorType; labelKey: MessageKey }> = [
   { value: "click", labelKey: "policies.captchaBehaviorClick" },
   { value: "slide", labelKey: "policies.captchaBehaviorSlide" },
@@ -54,10 +48,8 @@ export const CAPTCHA_DIFFICULTY_OPTIONS: ReadonlyArray<{ value: CaptchaImageDiff
   { value: "high", labelKey: "policies.captchaDifficultyHigh" },
 ];
 
-const CAPTCHA_MODES = new Set<string>(CAPTCHA_MODE_OPTIONS.map((option) => option.value));
 const CAPTCHA_BEHAVIORS = new Set<string>(CAPTCHA_BEHAVIOR_OPTIONS.map((option) => option.value));
 const CAPTCHA_DIFFICULTIES = new Set<string>(CAPTCHA_DIFFICULTY_OPTIONS.map((option) => option.value));
-const DEFAULT_CAPTCHA_MODE: CaptchaMode = "image";
 const DEFAULT_CAPTCHA_BEHAVIOR: CaptchaBehaviorType = "click";
 const DEFAULT_CAPTCHA_DIFFICULTY: CaptchaImageDifficulty = "low";
 
@@ -69,7 +61,7 @@ const DEFAULTS = {
   accessTtlSeconds: 900,
   refreshTtlSeconds: 604800,
   resetTokenTtlMinutes: 15,
-  captchaAfter: 3,
+  behaviorCaptchaAfter: 3,
   maxFailures: 5,
   lockMinutes: 15,
   backoffFactor: 2,
@@ -79,7 +71,7 @@ const DEFAULTS = {
 
 /** 后端各字段的合法区间；与服务端 domain.Validate 保持一致。 */
 export const POLICY_RANGES = {
-  captchaAfter: [0, 20],
+  behaviorCaptchaAfter: [0, 20],
   maxFailures: [1, 50],
   lockMinutes: [1, 1440],
   backoffFactor: [1, 10],
@@ -170,12 +162,6 @@ function intOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
 }
 
-function captchaModeOf(auth: TenantConfig["auth"]): CaptchaMode {
-  const value = auth?.captcha_mode;
-  // 未知值归一为服务端默认，绝不把非法模式交给下拉。
-  return typeof value === "string" && CAPTCHA_MODES.has(value) ? value : DEFAULT_CAPTCHA_MODE;
-}
-
 function enumOf<T extends string>(value: unknown, allowed: Set<string>, fallback: T): T {
   return typeof value === "string" && allowed.has(value) ? (value as T) : fallback;
 }
@@ -217,7 +203,9 @@ function draftOf(config: TenantConfig): PolicyDraft {
       resetTokenTtlMinutes: intOr(policy.reset_token_ttl_minutes, DEFAULTS.resetTokenTtlMinutes),
     },
     auth: {
-      captchaMode: captchaModeOf(config.auth),
+      // false 是明确关闭，不能当作缺字段回填；缺省值取服务端默认。
+      captchaImageEnabled: boolOf(auth.captcha_image_enabled, false),
+      captchaBehaviorEnabled: boolOf(auth.captcha_behavior_enabled, true),
       captchaBehaviorType: captchaBehaviorOf(config.auth),
       captchaImageDifficulty: captchaDifficultyOf(config.auth),
       captchaTtlSeconds: intOr(auth.captcha_ttl_seconds, DEFAULTS.captchaTtlSeconds),
@@ -234,8 +222,8 @@ function draftOf(config: TenantConfig): PolicyDraft {
       },
     },
     login: {
-      // captcha_after 的 0 是有意义的「关闭」，不能被当成缺省值回填。
-      captchaAfter: Math.max(0, intOr(login.captcha_after, DEFAULTS.captchaAfter)),
+      // 0 是有意义的「关闭该规则」，不能被当成缺省值回填。
+      behaviorCaptchaAfter: Math.max(0, intOr(login.behavior_captcha_after, DEFAULTS.behaviorCaptchaAfter)),
       maxFailures: intOr(login.max_failures, DEFAULTS.maxFailures),
       lockMinutes: intOr(login.lock_minutes, DEFAULTS.lockMinutes),
       backoffFactor: intOr(login.backoff_factor, DEFAULTS.backoffFactor),
@@ -258,7 +246,8 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       ...base.auth,
       ...(features ? { features } : {}),
       ...(claims ? { custom_claims: claims } : {}),
-      captcha_mode: draft.auth.captchaMode,
+      captcha_image_enabled: draft.auth.captchaImageEnabled,
+      captcha_behavior_enabled: draft.auth.captchaBehaviorEnabled,
       captcha_behavior_type: draft.auth.captchaBehaviorType,
       captcha_image_difficulty: draft.auth.captchaImageDifficulty,
       captcha_ttl_seconds: draft.auth.captchaTtlSeconds,
@@ -288,7 +277,7 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
     },
     login: {
       ...base.login,
-      captcha_after: draft.login.captchaAfter,
+      behavior_captcha_after: draft.login.behaviorCaptchaAfter,
       max_failures: draft.login.maxFailures,
       lock_minutes: draft.login.lockMinutes,
       backoff_factor: draft.login.backoffFactor,
@@ -317,7 +306,6 @@ export function validate(draft: PolicyDraft): string | null {
   if (password.maxLength < password.minLength) {
     return t("policies.error.maxBelowMin");
   }
-  if (!CAPTCHA_MODES.has(draft.auth.captchaMode)) return t("policies.error.captchaModeUnsupported");
   if (!CAPTCHA_BEHAVIORS.has(draft.auth.captchaBehaviorType)) return t("policies.error.captchaBehaviorUnsupported");
   if (!CAPTCHA_DIFFICULTIES.has(draft.auth.captchaImageDifficulty)) return t("policies.error.captchaDifficultyUnsupported");
   if (!Array.isArray(draft.auth.allowedMfaMethods) || draft.auth.allowedMfaMethods.length === 0) {
@@ -333,7 +321,7 @@ export function validate(draft: PolicyDraft): string | null {
     [draft.auth.captchaTtlSeconds, POLICY_RANGES.captchaTtlSeconds, t("policies.error.captchaTtlRange")],
     [draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds, POLICY_RANGES.accessTtlSeconds, t("policies.error.accessTtlRange")],
     [draft.auth.token?.refreshTtlSeconds ?? DEFAULTS.refreshTtlSeconds, POLICY_RANGES.refreshTtlSeconds, t("policies.error.refreshTtlRange")],
-    [draft.login.captchaAfter, POLICY_RANGES.captchaAfter, t("policies.error.captchaAfterRange")],
+    [draft.login.behaviorCaptchaAfter, POLICY_RANGES.behaviorCaptchaAfter, t("policies.error.behaviorCaptchaAfterRange")],
     [draft.login.maxFailures, POLICY_RANGES.maxFailures, t("policies.error.maxFailuresRange")],
     [draft.login.lockMinutes, POLICY_RANGES.lockMinutes, t("policies.error.lockMinutesRange")],
     [draft.login.backoffFactor, POLICY_RANGES.backoffFactor, t("policies.error.backoffFactorRange")],

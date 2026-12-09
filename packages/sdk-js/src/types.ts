@@ -4,15 +4,15 @@ import type { PKCEStorage } from "./pkce.ts";
 
 export type { Branding } from "@iam/ui";
 
-export type CaptchaMode = "image" | "behavior";
+/** 验证码种类：服务端签发时固化，请求体不指定。 */
+export type CaptchaKind = "image" | "behavior";
 
 /** 行为验证码子类型；缺省按 click 处理，兼容旧挑战。 */
 export type CaptchaBehaviorType = "click" | "slide" | "rotate";
 
-/** 页面与 SDK 之间传递的验证码答案；服务端按租户配置决定校验方式。 */
+/** 页面与 SDK 之间传递的验证码答案；校验方式只由服务端挑战记录决定。 */
 export interface CaptchaAnswer {
   id: string;
-  mode: CaptchaMode;
   text?: string;
   x?: number;
   y?: number;
@@ -27,11 +27,24 @@ export interface ForgotPasswordInput {
   captcha?: CaptchaAnswer;
 }
 
+export interface RegisterInput {
+  phone?: string;
+  email?: string;
+  password: string;
+  display_name?: string;
+  captcha?: CaptchaAnswer;
+}
+
+export interface ResendVerificationInput {
+  identifier: string;
+  captcha?: CaptchaAnswer;
+}
+
 export interface PublicTenantConfig {
   auth: {
     sso_enabled: boolean;
     allow_register: boolean;
-    captcha_mode: CaptchaMode;
+    captcha_image_enabled: boolean;
     require_mfa?: boolean;
   };
   password: {
@@ -42,12 +55,12 @@ export interface PublicTenantConfig {
     require_digit: boolean;
     require_symbol: boolean;
   };
-  login: { captcha_after: number; max_failures: number };
+  login: { max_failures: number };
 }
 
 export interface CaptchaChallenge {
   id: string;
-  mode: CaptchaMode;
+  kind: CaptchaKind;
   behavior?: CaptchaBehaviorType;
   data?: string;
   image?: string;

@@ -31,7 +31,14 @@ const DEFAULT_BRANDING = {
 };
 
 const DEFAULT_CONFIG = {
-  auth: { sso_enabled: false, allow_register: true, captcha_mode: "image", require_mfa: false, require_verified_email: true },
+  auth: {
+    sso_enabled: false,
+    allow_register: true,
+    captcha_image_enabled: false,
+    captcha_behavior_enabled: true,
+    require_mfa: false,
+    require_verified_email: true,
+  },
   password: {
     min_length: 8,
     max_length: 128,
@@ -40,7 +47,7 @@ const DEFAULT_CONFIG = {
     require_digit: false,
     require_symbol: false,
   },
-  login: { captcha_after: 3, max_failures: 5 },
+  login: { max_failures: 5 },
 };
 
 // 1x1 透明 PNG，作为验证码图片的 data。
@@ -61,23 +68,37 @@ export interface MfaEnrollmentMock {
 export interface MockOptions {
   branding?: BrandingOverride;
   config?: typeof DEFAULT_CONFIG;
-  captchaMode?: "image" | "behavior";
-  /** behavior 模式下的子类型；缺省 click，按 behavior 生成对应挑战形状。 */
+  /** 公开配置：图像验证码常驻，首屏内联渲染。 */
+  captchaImageEnabled?: boolean;
+  /** 公开配置：行为验证码由服务端按风险触发。 */
+  captchaBehaviorEnabled?: boolean;
+  /** 行为挑战子类型；缺省 click。 */
   captchaBehavior?: "click" | "slide" | "rotate";
+  /** 模拟服务端判定：指定端点在缺少答案时返回 CAPTCHA_REQUIRED。 */
+  requireCaptcha?: { endpoint: "login" | "register" | "forgot-password" | "resend"; kind: "image" | "behavior" };
   /** 让指定端点返回失败，用于测错误态。 */
   fail?: string[];
   /** 配置后 login 返回受限绑定挑战，mfa/enroll 返回绑定密钥。 */
   mfaEnrollment?: MfaEnrollmentMock;
 }
 
+const CHALLENGE_ENDPOINT: Record<NonNullable<MockOptions["requireCaptcha"]>["endpoint"], string> = {
+  login: "/auth/login",
+  register: "/auth/register",
+  "forgot-password": "/auth/forgot-password",
+  resend: "/auth/email-verification/resend",
+};
+
 export async function mockBackend(page: Page, options: MockOptions = {}) {
   const branding = { ...DEFAULT_BRANDING, ...options.branding, login: { ...DEFAULT_BRANDING.login, ...options.branding?.login } };
-  // 页面根据 config.auth.captcha_mode 决定渲染哪种验证码，mock 必须同步该字段。
   const config = options.config ?? {
     ...DEFAULT_CONFIG,
-    auth: { ...DEFAULT_CONFIG.auth, captcha_mode: options.captchaMode ?? "image" },
+    auth: {
+      ...DEFAULT_CONFIG.auth,
+      captcha_image_enabled: options.captchaImageEnabled ?? false,
+      captcha_behavior_enabled: options.captchaBehaviorEnabled ?? true,
+    },
   };
-  const mode = options.captchaMode ?? "image";
   const fail = options.fail ?? [];
 
   await page.route("**/api/v1/public/tenants/**/branding", async (route) => {
@@ -91,11 +112,12 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
   });
 
   await page.route("**/api/v1/captcha**", async (route) => {
+    const kind = new URL(route.request().url()).searchParams.get("kind");
     const behavior = options.captchaBehavior ?? "click";
     const challenge: Record<string, unknown> =
-      mode === "image"
-        ? { id: "cap-1", mode: "image", data: PIXEL_PNG, expires_in: 120 }
-        : { id: "cap-2", mode: "behavior", behavior, image: PIXEL_PNG, thumb: PIXEL_PNG, prompt: "请依次点击图片中的图标", expires_in: 120 };
+      kind === "image"
+        ? { id: "cap-1", kind: "image", data: PIXEL_PNG, expires_in: 120 }
+        : { id: "cap-2", kind: "behavior", behavior, image: PIXEL_PNG, thumb: PIXEL_PNG, prompt: "请依次点击图片中的图标", expires_in: 120 };
     if (behavior === "slide") Object.assign(challenge, { width: 300, height: 160, tile_y: 47 });
     if (behavior === "rotate") Object.assign(challenge, { width: 220, height: 220 });
     await route.fulfill({ json: envelope(challenge) });
@@ -109,6 +131,28 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
     const url = route.request().url();
     if (fail.some((f) => url.includes(f))) {
       return route.fulfill({ status: 400, json: { success: false, error: { code: "INVALID", message: "服务端错误提示" } } });
+    }
+    const requirement = options.requireCaptcha;
+    if (requirement && url.includes(CHALLENGE_ENDPOINT[requirement.endpoint])) {
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+      if (!body.captcha_id) {
+        return route.fulfill({
+          status: 401,
+          json: {
+            success: false,
+            error: {
+              code: "CAPTCHA_REQUIRED",
+              message: "需要完成验证",
+              details: { kinds: [requirement.kind] },
+            },
+          },
+        });
+      }
     }
     if (url.includes("register")) return route.fulfill({ json: envelope({ user_id: "u-1" }) });
     if (url.includes("forgot-password")) return route.fulfill({ json: envelope(true) });

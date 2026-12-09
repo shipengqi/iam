@@ -5,16 +5,16 @@ import type { MessageKey } from "./messages.ts";
 
 /**
  * 领域意图：页面唯一需要构造的输入。sso 由页面按 config.auth.sso_enabled 声明。
- * 验证码出现在 login 与 forgotPassword：登录由风控阈值触发，找回按租户 CaptchaMode
- * 在账号查询前校验；注册端点仍不接收验证码。
+ * 验证码出现在所有未认证入口：登录由服务端风险判定驱动，高风险入口始终要求。
+ * 页面只按服务端返回的 kinds 渲染，不预判是否需要。
  */
 export type AuthIntent =
   | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean; tenantID?: string }
   | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
   | { kind: "verifyEmail"; token: string }
-  | { kind: "resendVerification"; identifier: string }
-  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string }
+  | { kind: "resendVerification"; identifier: string; captcha?: CaptchaRef }
+  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string; captcha?: CaptchaRef }
   | { kind: "mfa"; code: string }
   | { kind: "mfaEnroll" }
   | { kind: "mfaConfirm"; code: string }
@@ -24,7 +24,6 @@ export type AuthIntent =
 
 export interface CaptchaRef {
   id: string;
-  mode: "image" | "behavior";
   text?: string;
   x?: number;
   y?: number;
@@ -67,6 +66,7 @@ export interface AuthFailure {
 export type AuthResult =
   | { status: "success"; destination: Destination }
   | { status: "mfa-required"; challenge: MfaChallenge }
+  | { status: "captcha-required"; kinds: Array<"image" | "behavior"> }
   | { status: "failed"; error: AuthFailure };
 
 export interface WebAuthnCredentialView {
@@ -116,8 +116,8 @@ export interface AuthOperations {
   forgotPassword(identifier: string, captcha?: CaptchaRef): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   verifyEmail(token: string): Promise<void>;
-  resendEmailVerification(identifier: string): Promise<void>;
-  register(i: { phone?: string; email?: string; displayName?: string; password: string }): Promise<void>;
+  resendEmailVerification(identifier: string, captcha?: CaptchaRef): Promise<void>;
+  register(i: { phone?: string; email?: string; displayName?: string; password: string; captcha?: CaptchaRef }): Promise<void>;
   verifyMfa(code: string, challenge: MfaChallenge): Promise<MfaVerifyResult>;
   mfaEnroll(challengeToken: string): Promise<MfaEnrollmentView>;
   mfaConfirm(code: string, challengeToken: string): Promise<{ authorization_url?: string }>;

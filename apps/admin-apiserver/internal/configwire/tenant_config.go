@@ -17,9 +17,10 @@ var tenantConfigFields = []Field{
 		{Name: "require_verified_email", Required: true, Validate: boolean},
 		{Name: "consent_required", Validate: boolean}, // 可选：缺省按 false（不强制同意）
 		{Name: "password_grant", Required: true, Validate: boolean},
-		{Name: "captcha_mode", Required: true, Validate: text(0)},
-		// 三个新字段都是可选：旧租户缺字段时由 domain.WithDefaults 回填
-		// click / low / 300；枚举与区间由 domain.Validate 权威判定。
+		// 两个开关必须显式提交：false 是有意义的「关闭」，不能由零值回填猜出来。
+		{Name: "captcha_image_enabled", Required: true, Validate: boolean},
+		{Name: "captcha_behavior_enabled", Required: true, Validate: boolean},
+		// 枚举与区间由 domain.Validate 权威判定。
 		{Name: "captcha_behavior_type", Validate: text(0)},
 		{Name: "captcha_image_difficulty", Validate: text(0)},
 		{Name: "captcha_ttl_seconds", Validate: integer},
@@ -47,7 +48,7 @@ var tenantConfigFields = []Field{
 		{Name: "reset_token_ttl_minutes", Required: true, Validate: integer},
 	}},
 	{Name: "login", Required: true, Children: []Field{
-		{Name: "captcha_after", Required: true, Validate: integer},
+		{Name: "behavior_captcha_after", Required: true, Validate: integer},
 		{Name: "max_failures", Required: true, Validate: integer},
 		{Name: "lock_minutes", Required: true, Validate: integer},
 		{Name: "backoff_factor", Required: true, Validate: integer},

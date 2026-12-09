@@ -2,9 +2,6 @@
 // console 编辑 password、auth 的六个开关与 login 的全部字段；
 // 其余未建模字段通过索引签名原样回传保留。
 
-/** 托管登录页的验证码挑战类型，与 SDK 的 CaptchaMode 取值一致。 */
-export type CaptchaMode = "image" | "behavior";
-
 /** 行为验证码子类型；与后端 domain 枚举一致。 */
 export type CaptchaBehaviorType = "click" | "slide" | "rotate";
 
@@ -23,10 +20,11 @@ export interface TenantTokenConfig {
   [key: string]: unknown;
 }
 
-/** auth 段：本页编辑 captcha_mode / require_mfa / require_verified_email /
+/** auth 段：本页编辑两组验证码开关 / require_mfa / require_verified_email /
  *  sso_enabled / sso_session_ttl / allow_register / token，其余字段只透传。 */
 export interface TenantAuthConfig {
-  captcha_mode: CaptchaMode;
+  captcha_image_enabled: boolean;
+  captcha_behavior_enabled: boolean;
   captcha_behavior_type?: CaptchaBehaviorType;
   captcha_image_difficulty?: CaptchaImageDifficulty;
   captcha_ttl_seconds?: number;
@@ -46,7 +44,7 @@ export interface TenantAuthConfig {
 
 /** login 段：失败保护与 MFA 待完成事务策略。 */
 export interface TenantLoginConfig {
-  captcha_after: number;
+  behavior_captcha_after: number;
   max_failures: number;
   lock_minutes: number;
   backoff_factor: number;
@@ -94,7 +92,8 @@ export interface TokenPolicyDraft {
 
 /** auth 段的可编辑视图模型。 */
 export interface AuthPolicyDraft {
-  captchaMode: CaptchaMode;
+  captchaImageEnabled: boolean;
+  captchaBehaviorEnabled: boolean;
   captchaBehaviorType: CaptchaBehaviorType;
   captchaImageDifficulty: CaptchaImageDifficulty;
   captchaTtlSeconds: number;
@@ -109,7 +108,7 @@ export interface AuthPolicyDraft {
 
 /** login 段的可编辑视图模型。 */
 export interface LoginPolicyDraft {
-  captchaAfter: number;
+  behaviorCaptchaAfter: number;
   maxFailures: number;
   lockMinutes: number;
   backoffFactor: number;

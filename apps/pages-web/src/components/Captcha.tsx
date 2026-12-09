@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type MouseEvent } from "react";
-import { IAMClient, type CaptchaChallenge, type CaptchaBehaviorType, type CaptchaMode } from "@iam/sdk-js";
+import { IAMClient, type CaptchaChallenge, type CaptchaBehaviorType, type CaptchaKind } from "@iam/sdk-js";
 import { Card } from "@iam/ui/card-view";
 import { useI18n } from "../i18n";
 import { RotateCaptcha } from "./RotateCaptcha";
@@ -8,7 +8,6 @@ import { captchaImageSrc } from "./captcha-image";
 
 export interface CaptchaAnswer {
   id: string;
-  mode: CaptchaMode;
   text?: string;
   x?: number;
   y?: number;
@@ -19,7 +18,7 @@ export interface CaptchaAnswer {
 
 interface CaptchaProps {
   client: IAMClient;
-  mode: CaptchaMode;
+  kind: CaptchaKind;
   onChange?: (answer: CaptchaAnswer | null) => void;
   /** 提交失败后由页面递增，强制换一张未被消费的挑战。 */
   refreshKey?: number;
@@ -29,7 +28,7 @@ const TEXT_CAPTCHA_WIDTH = 120;
 const TEXT_CAPTCHA_HEIGHT = 40;
 const MAX_CLICK_POINTS = 6;
 
-export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps) {
+export function Captcha({ client, kind, onChange, refreshKey = 0 }: CaptchaProps) {
   const { locale, t } = useI18n();
   const inputId = useId();
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
@@ -43,7 +42,7 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
   useEffect(() => {
     setKeyboard(false);
     void load();
-  }, [client, mode, refreshKey]);
+  }, [client, kind, refreshKey]);
 
   function emit(next: CaptchaAnswer | null) {
     setAnswer(next);
@@ -57,7 +56,7 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
     setPoints([]);
     setKeyboardPoint({ x: "", y: "" });
     try {
-      const next = await client.getCaptcha(mode);
+      const next = await client.getCaptcha(kind);
       setChallenge(next);
     } catch (err) {
       setChallenge(null);
@@ -70,7 +69,7 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
   function emitPoints(next: Array<{ x: number; y: number }>) {
     if (!challenge) return;
     setPoints(next);
-    emit({ id: challenge.id, mode, points: next });
+    emit({ id: challenge.id, points: next });
   }
 
   function clickTarget(event: MouseEvent<HTMLImageElement>) {
@@ -101,7 +100,7 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
   }
   if (!challenge) return <Card.Meta>{t("captcha.unavailable")}</Card.Meta>;
 
-  if (mode === "image") {
+  if (challenge.kind === "image") {
     return (
       <Card.Stack>
         <Card.Row tone="captcha">
@@ -110,7 +109,7 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
             tone="captcha"
             placeholder={t("captcha.imagePlaceholder")}
             value={answer?.text ?? ""}
-            onChange={(event) => emit({ id: challenge.id, mode, text: event.target.value })}
+            onChange={(event) => emit({ id: challenge.id, text: event.target.value })}
           />
           <Card.CaptchaImage
             src={captchaImageSrc(challenge.data)}

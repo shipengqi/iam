@@ -171,9 +171,10 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
     active?.release();
     active = null;
   };
-  // Paginated reads are collections of this same module. One invalidation
-  // fans out to every open page, so a write cannot leave a page on a stale
-  // snapshot because its host forgot to wire a refresh effect.
+  // 服务端分页列表也是本模块的读取集合：一次失效扇出到所有在订阅的页面，
+  // 写操作不会因为宿主忘记刷新而留下旧快照。Handle 的生命周期由订阅决定：
+  // StrictMode 的 simulated unmount 会先退订再重新订阅，页面必须能重新加载，
+  // 否则第一次加载被取消后，仍订阅着的组件会永远停在 loading。
   const pages = new Set<{ reload: () => void; cancel: () => void }>();
   const page = <T,>(load: PageLoader<T>, query: CollectionQuery): ConsolePageHandle<T> => {
     const limit = query.limit ?? 50;
@@ -181,6 +182,7 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
       items: [], total: 0, offset: query.offset ?? 0, limit, loading: false, error: null,
     };
     let generation = 0;
+    let active = false;
     const listeners = new Set<() => void>();
     const publish = (next: ConsolePageSnapshot<T>) => {
       snapshot = next;
@@ -198,15 +200,31 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
         publish({ ...snapshot, loading: false, error: toConsoleError(reason, "COLLECTION_PAGE.LOAD_FAILED").message });
       }
     };
-    const cancelPage = () => { generation++; };
-    const entry = { reload: () => void reload(), cancel: cancelPage };
-    pages.add(entry);
-    void reload();
+    const open = () => {
+      if (active) return;
+      active = true;
+      pages.add(entry);
+      void reload();
+    };
+    const close = () => {
+      if (!active) return;
+      active = false;
+      pages.delete(entry);
+      generation++;
+    };
+    const entry = { reload: () => { if (active) void reload(); }, cancel: close };
     return {
       snapshot: () => snapshot,
-      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-      reload,
-      close() { pages.delete(entry); cancelPage(); listeners.clear(); },
+      subscribe(listener) {
+        listeners.add(listener);
+        if (listeners.size === 1) open();
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) close();
+        };
+      },
+      reload: () => (active ? reload() : Promise.resolve()),
+      close() { close(); listeners.clear(); },
     };
   };
   const start = async (requested: readonly LoadedCollection[]): Promise<void> => {

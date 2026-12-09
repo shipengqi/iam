@@ -106,10 +106,11 @@ func makeUser(phone, email, password, status string) *domain.User {
 	}
 }
 
-func newUsecase(store *memUserStore) *usecase.AuthUsecase {
-	return testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
+func newUsecase(store *memUserStore) (*usecase.AuthUsecase, captcha.Store) {
+	caps := captcha.NewMemoryStore()
+	return testsupport.AuthUsecase(store, store, caps,
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
-		tenantadmission.NewStubAdmission())
+		tenantadmission.NewStubAdmission()), caps
 }
 
 func authCtx() context.Context { return domain.WithTenant(context.Background(), "t_1") }
@@ -117,7 +118,7 @@ func authCtx() context.Context { return domain.WithTenant(context.Background(), 
 func TestLoginSuccessByPhone(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := newUsecase(store)
+	uc, _ := newUsecase(store)
 
 	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	if err != nil {
@@ -131,7 +132,7 @@ func TestLoginSuccessByPhone(t *testing.T) {
 func TestLoginSuccessByEmail(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := newUsecase(store)
+	uc, _ := newUsecase(store)
 	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "A@X.COM", Password: "Str0ng!Pass"})
 	if err != nil || result.User.Email != "a@x.com" {
 		t.Fatalf("login by email: %+v %v", result, err)
@@ -141,7 +142,7 @@ func TestLoginSuccessByEmail(t *testing.T) {
 func TestLoginWrongPasswordSameError(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := newUsecase(store)
+	uc, _ := newUsecase(store)
 
 	_, errExisting := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})
 	_, errMissing := uc.Login(authCtx(), usecase.LoginInput{Identifier: "99999999999", Password: "wrong"})
@@ -156,7 +157,7 @@ func TestLoginWrongPasswordSameError(t *testing.T) {
 func TestLoginSuspendedUserSameError(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "suspended"))
-	uc := newUsecase(store)
+	uc, _ := newUsecase(store)
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api := err.(*response.APIError)
 	if api.Message != "invalid identifier or password" {
@@ -167,9 +168,9 @@ func TestLoginSuspendedUserSameError(t *testing.T) {
 func TestLoginLocksAfterFailures(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	// 关闭验证码要求，专注测锁定逻辑：阈值唯一来源是已准入配置的 Login.CaptchaAfter。
+	// 关闭验证码要求，专注测锁定逻辑：阈值唯一来源是已准入配置的 Login.BehaviorCaptchaAfter。
 	cfg := domain.DefaultTenantConfig()
-	cfg.Login.CaptchaAfter = 0
+	cfg.Login.BehaviorCaptchaAfter = 0
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
@@ -199,25 +200,34 @@ func TestLoginLocksAfterFailures(t *testing.T) {
 func TestLoginCaptchasAfterFailures(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := newUsecase(store)
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.CaptchaBehaviorEnabled = true
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	ctx := authCtx()
 
 	// 前 3 次失败
 	for i := 0; i < 3; i++ {
 		uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})
 	}
-	// 第 4 次要求验证码
+	// 第 4 次要求行为验证码，且不计入失败次数。
 	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api := err.(*response.APIError)
-	if api.Code != response.CodeValidation {
-		t.Fatalf("expected 400 VALIDATION when captcha is required, got %+v", api)
+	if api.Code != response.CodeCaptchaRequired {
+		t.Fatalf("expected CAPTCHA_REQUIRED when captcha is required, got %+v", api)
+	}
+	details, ok := api.Details.(map[string]any)
+	if !ok || len(details["kinds"].([]string)) != 1 || details["kinds"].([]string)[0] != "behavior" {
+		t.Fatalf("captcha kinds = %+v", api.Details)
 	}
 }
 
 func TestLoginSuccessClearsFailures(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
-	uc := newUsecase(store)
+	uc, _ := newUsecase(store)
 	ctx := authCtx()
 
 	uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "wrong"})
@@ -238,9 +248,10 @@ func TestLoginSuccessClearsFailures(t *testing.T) {
 
 func TestRegisterSuccess(t *testing.T) {
 	store := newMemUserStore()
-	uc := newUsecase(store)
+	uc, caps := newUsecase(store)
 	u, err := uc.Register(authCtx(), usecase.RegisterInput{
 		Phone: "13800000001", Email: "A@X.com", Password: "Str0ng!Pass", DisplayName: " 张三 ",
+		Captcha: captchaForRegisterBaseline(t, caps),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,24 +266,29 @@ func TestRegisterSuccess(t *testing.T) {
 
 func TestRegisterRejectsDuplicate(t *testing.T) {
 	store := newMemUserStore()
-	uc := newUsecase(store)
-	uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
-	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	uc, caps := newUsecase(store)
+	captcha := captchaForRegisterBaseline(t, caps)
+	uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass", Captcha: captcha})
+	captcha = captchaForRegisterBaseline(t, caps)
+	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass", Captcha: captcha})
 	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeValidation {
 		t.Fatalf("expected validation error, got %v", err)
 	}
 }
 
 func TestRegisterRejectsWeakPassword(t *testing.T) {
-	uc := newUsecase(newMemUserStore())
-	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "123456"})
+	uc, caps := newUsecase(newMemUserStore())
+	_, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Phone: "13800000001", Password: "123456",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
 	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeValidation {
 		t.Fatalf("expected validation error, got %v", err)
 	}
 }
 
 func TestRegisterRequiresIdentifier(t *testing.T) {
-	uc := newUsecase(newMemUserStore())
+	uc, _ := newUsecase(newMemUserStore())
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{Password: "Str0ng!Pass"})
 	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeValidation {
 		t.Fatalf("expected validation error, got %v", err)
@@ -318,26 +334,31 @@ func TestRegisterRequiresAllActiveTermsVersions(t *testing.T) {
 		Content: "privacy", ContentHash: terms.ContentHash("privacy"),
 		EffectiveAt: time.Now().UTC().Add(-time.Hour),
 	})
+	caps := captcha.NewMemoryStore()
 	uc := usecase.New(usecase.Deps{
-		Reader: store, Writer: store, Captchas: captcha.NewGate(captcha.NewMemoryStore()),
+		Reader: store, Writer: store, Captchas: captcha.NewGate(caps),
 		Lockout:   lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		Admission: tenantadmission.NewStubAdmission(), Challenges: mfachallenge.NewMemoryStore(),
 		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: testsupport.BaselineOrgPolicy{},
 		Terms: terms.New(termStore),
 	})
-	_, err := uc.Register(authCtx(), usecase.RegisterInput{Phone: "13800000001", Password: "Str0ng!Pass"})
+	_, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Phone: "13800000001", Password: "Str0ng!Pass",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
 	if err == nil {
 		t.Fatal("registration without terms acceptance succeeded")
 	}
 	if _, err := uc.Register(authCtx(), usecase.RegisterInput{
 		Phone: "13800000002", Password: "Str0ng!Pass", TermsVersionIDs: []string{"tv_1"},
+		Captcha: captchaForRegisterBaseline(t, caps),
 	}); err != nil {
 		t.Fatalf("registration with acceptance: %v", err)
 	}
 }
 
 func TestLoginValidation(t *testing.T) {
-	uc := newUsecase(newMemUserStore())
+	uc, _ := newUsecase(newMemUserStore())
 	_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "", Password: "x"})
 	if api, ok := err.(*response.APIError); !ok || api.Code != response.CodeValidation {
 		t.Fatalf("expected validation error, got %v", err)
@@ -472,7 +493,8 @@ func TestLoginUsesAdmittedConfig(t *testing.T) {
 	store := newMemUserStore()
 	store.add(makeUser("13800000001", "a@x.com", "Str0ng!Pass", "active"))
 	cfg := domain.DefaultTenantConfig()
-	cfg.Login.CaptchaAfter = 1
+	cfg.Login.BehaviorCaptchaAfter = 1
+	cfg.Auth.CaptchaBehaviorEnabled = true
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	uc := testsupport.AuthUsecase(store, store, newCaptchaStore(), newLockService(), stub)
@@ -483,7 +505,7 @@ func TestLoginUsesAdmittedConfig(t *testing.T) {
 	}
 	_, err := uc.Login(ctx, usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
 	api, ok := err.(*response.APIError)
-	if !ok || api.Code != response.CodeValidation {
+	if !ok || api.Code != response.CodeCaptchaRequired {
 		t.Fatalf("admitted captcha policy not applied: %v", err)
 	}
 	if stub.CallCount() != 2 {

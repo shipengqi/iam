@@ -1009,3 +1009,14 @@ iam/
 | G | 新增 `app_verified_domains` 与 RFC 9728 well-known 挑战验证；业务 `resource_audiences` 不再走静态白名单，必须落在已验证域名下；运行时 `resource` 逐码点精确匹配，不匹配返回 `invalid_target`。 |
 
 配套约束见 [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) 与 [权限点接入契约](contracts/PERMISSION-POINT-CONTRACT.md)。迁移 000036/000037 同时提供 PostgreSQL 与 MySQL 脚本，均在迁移声明中登记。
+
+---
+
+## 19. 2026-12-09 验证码链路重设计
+
+本节是验证码语义的当前真相源；早期的 `captcha_mode` / `captcha_after` 描述保留在历史章节与归档文档中，不再代表现行契约。完整设计见 [验证码链路重设计](reviews/2026-12-09/captcha-chain-redesign.md)。
+
+- **配置契约**：删除互斥 `auth.captcha_mode`，改为两条独立轴 `auth.captcha_image_enabled`（默认关，开 = 每次登录都要求）与 `auth.captcha_behavior_enabled`（默认开，命中风险时要求）。`login.captcha_after` 更名为 `login.behavior_captcha_after`（0–20，默认 3，0 关闭失败次数规则）。公开配置只投影 `captcha_image_enabled`，不再暴露风控阈值。迁移 000038 映射存量字段并递增 `policy_version`。
+- **决策归属**：`captcha.Policy.Required(entry, cfg, verdict)` 是「是否挑战、挑战哪种」的唯一 owner；`loginrisk.Assess` 提供 P2 规则信号（失败次数、IP 失败率、标识符 spray、新 IP + 新设备），`loginfacts` 存最近成功登录 IP/UA 摘要。凭据后 step-up 只在密码通过后使用账号历史，避免账号枚举。
+- **挑战契约**：`GET /api/v1/captcha?kind=image|behavior`；挑战记录固化 `kind`，校验按记录分派，请求体不再携带类型。需要挑战返回 401 `CAPTCHA_REQUIRED`（带 `details.kinds`），答案错误/过期/重放返回 400 `CAPTCHA_INVALID`，签发未启用的种类返回 400 `CAPTCHA_KIND_DISABLED`。找回密码、注册、重发验证等入口始终要求人机验证，两种验证码都关闭时仍签发图像挑战。
+- **前端编排**：pages-web 不再预判类型；收到 `CAPTCHA_REQUIRED` 才补渲染图像或弹出行为验证，确认后自动重提；失败后换一张。`@iam/sdk-react` 新增 `captcha-required` 状态且不写普通失败文案，并修复点选答案 `points` 丢失。console-web 配置页拆成「图像验证码（每次登录）」与「行为验证码（风险触发）」两组开关，并明示高风险入口不可关闭。

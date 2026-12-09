@@ -340,8 +340,10 @@ func TestRegistrationRenderPreservesConflictSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A CRLF checkout must not be treated as a contract drift.
+	deployText := strings.ReplaceAll(string(deploy), "\r\n", "\n")
 	for _, want := range []string{pages, console} {
-		if !strings.Contains(string(deploy), strings.TrimSpace(want)) {
+		if !strings.Contains(deployText, strings.TrimSpace(want)) {
 			t.Error("deploy.sh registration INSERT drifted from contract rendering")
 		}
 	}

@@ -23,21 +23,21 @@ func redisClient(t *testing.T) *redis.Client {
 	return rdb
 }
 
-func TestRedisStoreVerify(t *testing.T) {
+func TestRedisStoreTakeOnce(t *testing.T) {
 	rdb := redisClient(t)
 	defer rdb.Close()
 	store := captcha.NewRedisStore(rdb)
 	ctx := context.Background()
 
 	id := "test_captcha_redis_1"
-	store.Save(ctx, id, "Ab3D", time.Minute)
-	ok, err := store.Verify(ctx, id, "ab3d")
-	if err != nil || !ok {
-		t.Fatalf("verify = %v, %v", ok, err)
+	if err := store.Save(ctx, id, captcha.KindImage, "Ab3D", time.Minute); err != nil {
+		t.Fatal(err)
 	}
-	// GETDEL 一次性
-	ok, _ = store.Verify(ctx, id, "Ab3D")
-	if ok {
+	kind, answer, err := store.Take(ctx, id)
+	if err != nil || kind != captcha.KindImage || answer != "Ab3D" {
+		t.Fatalf("take = %q/%q/%v", kind, answer, err)
+	}
+	if kind, _, _ = store.Take(ctx, id); kind != "" {
 		t.Fatal("captcha should be single-use")
 	}
 }
@@ -49,28 +49,11 @@ func TestRedisStoreExpiry(t *testing.T) {
 	ctx := context.Background()
 
 	id := "test_captcha_redis_2"
-	store.Save(ctx, id, "ABCD", 100*time.Millisecond)
+	if err := store.Save(ctx, id, captcha.KindImage, "ABCD", 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(200 * time.Millisecond)
-	ok, _ := store.Verify(ctx, id, "ABCD")
-	if ok {
+	if kind, _, _ := store.Take(ctx, id); kind != "" {
 		t.Fatal("expired captcha should fail")
-	}
-}
-
-func TestRedisStoreWrongAnswerConsumes(t *testing.T) {
-	rdb := redisClient(t)
-	defer rdb.Close()
-	store := captcha.NewRedisStore(rdb)
-	ctx := context.Background()
-
-	id := "test_captcha_redis_3"
-	store.Save(ctx, id, "ABCD", time.Minute)
-	ok, _ := store.Verify(ctx, id, "WRONG")
-	if ok {
-		t.Fatal("wrong answer should fail")
-	}
-	ok, _ = store.Verify(ctx, id, "ABCD")
-	if ok {
-		t.Fatal("wrong attempt should still consume captcha")
 	}
 }

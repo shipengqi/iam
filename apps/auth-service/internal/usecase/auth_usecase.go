@@ -12,7 +12,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -62,6 +64,7 @@ type AuthUsecase struct {
 	writer      UserWriter
 	captchas    *captcha.Gate
 	lockout     *lockout.Service
+	risk        loginrisk.Assessor
 	admission   tenantadmission.TenantAdmission
 	factors     authn.FactorReader
 	orgPolicies orgmfapolicy.Reader
@@ -77,6 +80,7 @@ type Deps struct {
 	Writer      UserWriter
 	Captchas    *captcha.Gate
 	Lockout     *lockout.Service
+	Risk        loginrisk.Assessor
 	Admission   tenantadmission.TenantAdmission
 	Challenges  mfachallenge.Store
 	Factors     authn.FactorReader
@@ -101,9 +105,15 @@ func New(deps Deps) *AuthUsecase {
 	if termsService == nil {
 		termsService = terms.New(terms.NewMemoryStore())
 	}
+	risk := deps.Risk
+	if risk == nil {
+		// 生产装配必须注入 Redis 实现；此默认值只保留失败次数规则，供不接
+		// Redis 的单元测试使用，不会引入「无证据即放行」的分支。
+		risk = loginrisk.Noop{}
+	}
 	u := &AuthUsecase{
 		reader: deps.Reader, writer: deps.Writer, captchas: deps.Captchas,
-		lockout: deps.Lockout, admission: tenantadmission.MustAdmission(deps.Admission),
+		lockout: deps.Lockout, risk: risk, admission: tenantadmission.MustAdmission(deps.Admission),
 		factors:     deps.Factors,
 		orgPolicies: deps.OrgPolicies, leakChecker: leakChecker, terms: termsService,
 	}
@@ -188,35 +198,52 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, response.NewAPIError(response.CodeAccountLocked, "sign-in failed", nil)
 	}
 
-	// 验证码要求：阈值来自已准入配置（默认 3，0 表示禁用）。
-	// 校验统一交给 captcha.Gate：mode 只从 adm 读取，请求体 captcha_mode
-	// 仅作传输不参与决策，缺失/错误/过期/重放都是同一条 400，
-	// 存储故障或未装配 module 为 503。
-	if cfg.Login.CaptchaAfter > 0 && status.Failures >= cfg.Login.CaptchaAfter {
+	// 预凭据风险评估：只使用与账号是否存在无关的信号。要不要挑战、要哪种，
+	// 只由 captcha.Required 决定；服务端返回 CAPTCHA_REQUIRED 驱动前端渲染。
+	device := sso.DeviceFromContext(ctx)
+	riskSignal := loginrisk.Signal{
+		TenantID: tenantID(ctx), Identifier: identifier,
+		IP: device.IP, UserAgent: device.UserAgent,
+		Failures: status.Failures, Threshold: cfg.Login.BehaviorCaptchaAfter,
+	}
+	verdict, err := u.risk.Assess(ctx, riskSignal)
+	if err != nil {
+		return nil, err
+	}
+	usedCaptcha := false
+	kinds := captcha.Required(captcha.EntryLogin, cfg, verdict)
+	if len(kinds) > 0 {
+		if in.CaptchaID == "" {
+			return nil, captcha.RequiredError(kinds)
+		}
 		if err := u.captchas.Check(ctx, adm, captcha.Input{
 			ID: in.CaptchaID, Text: in.CaptchaAns, X: in.CaptchaX, Y: in.CaptchaY,
 			Points: in.CaptchaPoints, Angle: in.CaptchaAngle,
 		}); err != nil {
 			return nil, err
 		}
+		usedCaptcha = true
 	}
 
+	fail := func() error {
+		return u.recordFailure(ctx, lockKey, identifier, cfg.Login)
+	}
 	if resolveErr != nil || user == nil {
 		// 始终做一次同成本的 bcrypt 比较，避免响应时间泄露账号是否存在。
 		_ = passwordhash.Default().Verify(dummyPasswordHash, in.Password)
-		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
+		if err := fail(); err != nil {
 			return nil, err
 		}
 		return nil, invalidCredentials()
 	}
 	if !user.CanAuthenticate() {
-		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
+		if err := fail(); err != nil {
 			return nil, err
 		}
 		return nil, invalidCredentials()
 	}
 	if !passwordhash.Default().Verify(user.PasswordHash, in.Password) {
-		if err := u.recordFailure(ctx, lockKey, cfg.Login); err != nil {
+		if err := fail(); err != nil {
 			return nil, err
 		}
 		return nil, invalidCredentials()
@@ -226,6 +253,19 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 存储故障原样上抛（503），不能当作「已同意」。
 	if err := u.terms.RequireAccepted(ctx, user.TenantID, user.ID); err != nil {
 		return nil, err
+	}
+
+	// 凭据后 step-up：依赖账号历史的信号（新 IP + 新设备）只在密码通过后评估。
+	// 已经完成预凭据挑战的请求不再叠加第二次挑战（单请求单挑战）。
+	if !usedCaptcha {
+		riskSignal.UserID = user.ID
+		verdict, err = u.risk.Assess(ctx, riskSignal)
+		if err != nil {
+			return nil, err
+		}
+		if kinds = captcha.Required(captcha.EntryLogin, cfg, verdict); len(kinds) > 0 {
+			return nil, captcha.RequiredError(kinds)
+		}
 	}
 
 	// 密码正确：本次认证事实只有「密码」这一条，不能据此推断 MFA 已完成。
@@ -275,7 +315,11 @@ func (u *AuthUsecase) UserByID(ctx context.Context, id string) (*domain.User, er
 // userID/auth_time 由认证完成模块从权威账号 reload 与证据时间给出；
 // 目标租户只从 ctx 读取，写入端也只按 ctx 注入的租户定位行。
 func (u *AuthUsecase) RecordLoginOnComplete(ctx context.Context, userID string, at time.Time) error {
-	return u.writer.RecordLogin(ctx, tenantID(ctx), userID, at)
+	if err := u.writer.RecordLogin(ctx, tenantID(ctx), userID, at); err != nil {
+		return err
+	}
+	device := sso.DeviceFromContext(ctx)
+	return u.risk.RecordSuccess(ctx, tenantID(ctx), userID, device.IP, device.UserAgent)
 }
 
 // UserOrNil 读取权威账号状态：账号不存在返回 (nil, nil)，无法确认返回 503。
@@ -350,11 +394,15 @@ func (u *AuthUsecase) MFAPolicyFor(ctx context.Context, tenantID, userID string)
 	return u.orgRequirement(ctx, tenantID, userID, cfg)
 }
 
-func (u *AuthUsecase) recordFailure(ctx context.Context, key string, login domain.LoginPolicy) error {
+func (u *AuthUsecase) recordFailure(ctx context.Context, key, identifier string, login domain.LoginPolicy) error {
 	// 锁定阈值/时长按租户 LoginPolicy 生效。策略是 RecordFailure 的必需值；
 	// 存储故障按 503 上抛，不能静默停止计数。
 	_, _, err := u.lockout.RecordFailure(ctx, key, policyFromLogin(login))
-	return err
+	if err != nil {
+		return err
+	}
+	device := sso.DeviceFromContext(ctx)
+	return u.risk.RecordFailure(ctx, tenantID(ctx), device.IP, identifier)
 }
 
 // policyFromLogin 把租户 LoginPolicy 转为锁定策略；未配置项回落默认基线。
@@ -419,9 +467,10 @@ type RegisterInput struct {
 	TermsVersionIDs []string
 	TermsIP         string
 	TermsUserAgent  string
+	Captcha         captcha.Input
 }
 
-// Register 注册新用户。验证码由 Handler 层先校验（发码/验码走 captcha.Store）。
+// Register 注册新用户。人机校验在存在性探测之前完成，属于不可关闭的高风险入口。
 func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.User, error) {
 	phone := strings.TrimSpace(in.Phone)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
@@ -438,6 +487,15 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 	// 区分「账号已存在」与「注册被禁用」，形成枚举 oracle。
 	if !cfg.Auth.AllowRegister {
 		return nil, response.NewAPIError(response.CodeForbidden, "registration is disabled for this tenant", nil)
+	}
+	kinds := captcha.Required(captcha.EntryRegister, cfg, loginrisk.Verdict{})
+	if len(kinds) > 0 {
+		if strings.TrimSpace(in.Captcha.ID) == "" {
+			return nil, captcha.RequiredError(kinds)
+		}
+		if err := u.captchas.Check(ctx, adm, in.Captcha); err != nil {
+			return nil, err
+		}
 	}
 	if phone != "" {
 		exists, err := u.reader.ExistsByPhone(ctx, phone)
