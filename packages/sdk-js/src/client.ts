@@ -114,6 +114,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        captcha_points: input.captcha?.points,
         captcha_angle: input.captcha?.angle,
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
@@ -138,6 +139,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        captcha_points: input.captcha?.points,
         captcha_angle: input.captcha?.angle,
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
@@ -158,6 +160,7 @@ export class IAMClient {
         captcha_answer: input.captcha?.text,
         captcha_x: input.captcha?.x,
         captcha_y: input.captcha?.y,
+        captcha_points: input.captcha?.points,
         captcha_angle: input.captcha?.angle,
       }),
     });

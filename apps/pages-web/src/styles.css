@@ -8,3 +8,138 @@ body {
   color: var(--iam-ink);
   -webkit-font-smoothing: antialiased;
 }
+
+/* 行为验证码弹窗：主题 token 复用 @iam/ui，样式只属于托管页，不进入共享视图。 */
+.captcha-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(12, 18, 28, 0.5);
+  backdrop-filter: blur(3px);
+}
+.captcha-modal {
+  width: min(440px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 24px;
+  border: 1px solid var(--iam-hairline);
+  border-radius: 18px;
+  background: var(--iam-card);
+  color: var(--iam-ink);
+  box-shadow: var(--iam-card-shadow);
+  animation: captcha-modal-in 180ms ease-out both;
+}
+@keyframes captcha-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.captcha-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.captcha-modal-title { margin: 0 0 4px; font-size: 18px; font-weight: 500; }
+.captcha-modal-desc { margin: 0; font-size: 12px; line-height: 1.5; color: var(--iam-muted); }
+.captcha-modal-close {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--iam-hairline);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--iam-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.captcha-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+.captcha-modal-actions button {
+  font: inherit;
+  font-size: 12px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.captcha-modal-secondary {
+  border: 1px solid var(--iam-hairline);
+  background: transparent;
+  color: var(--iam-muted);
+}
+.captcha-modal-primary {
+  border: 1px solid var(--iam-primary);
+  background: var(--iam-primary);
+  color: var(--iam-primary-ink);
+}
+.captcha-modal-primary:disabled { opacity: 0.5; cursor: default; }
+.captcha-modal-close:focus-visible,
+.captcha-modal-actions button:focus-visible { outline: 2px solid var(--iam-primary); outline-offset: 2px; }
+
+/* 点选序号标记：按挑战画布比例定位，避免图片缩放后错位。 */
+.captcha-click-point {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--iam-primary);
+  color: var(--iam-primary-ink);
+  font-size: 11px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+/* 滑动 / 旋转共用的底部滑块轨道，对齐 go-captcha 官方交互形态。 */
+.captcha-slider {
+  position: relative;
+  height: 34px;
+  margin: 4px 0;
+  touch-action: none;
+  cursor: pointer;
+}
+.captcha-slider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 14px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--iam-field);
+  border: 1px solid var(--iam-hairline);
+}
+.captcha-slider-handle {
+  position: absolute;
+  top: 3px;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--iam-primary);
+  color: var(--iam-primary-ink);
+  font-size: 15px;
+  line-height: 1;
+  cursor: grab;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+.captcha-slider-handle:active { cursor: grabbing; }
+.captcha-slider-handle:focus-visible { outline: 2px solid var(--iam-primary); outline-offset: 2px; }
+.captcha-rotate-disc {
+  position: relative;
+  overflow: hidden;
+  border-radius: 50%;
+  margin: 0 auto;
+  border: 1px solid var(--iam-hairline);
+}

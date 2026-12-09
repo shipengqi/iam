@@ -316,9 +316,10 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		CaptchaID    string `json:"captcha_id"`
 		CaptchaMode  string `json:"captcha_mode,omitempty"`
 		CaptchaText  string `json:"captcha_answer,omitempty"`
-		CaptchaX     int    `json:"captcha_x,omitempty"`
-		CaptchaY     int    `json:"captcha_y,omitempty"`
-		CaptchaAngle int    `json:"captcha_angle,omitempty"`
+		CaptchaX      int                 `json:"captcha_x,omitempty"`
+		CaptchaY      int                 `json:"captcha_y,omitempty"`
+		CaptchaPoints []captchaPointInput `json:"captcha_points,omitempty"`
+		CaptchaAngle  int                 `json:"captcha_angle,omitempty"`
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -332,7 +333,7 @@ func (r *Router) forgotPassword(c *gin.Context) {
 		Identifier: in.Identifier,
 		Captcha: captcha.Input{
 			ID: in.CaptchaID, Text: in.CaptchaText, X: in.CaptchaX, Y: in.CaptchaY,
-			Angle: in.CaptchaAngle,
+			Points: toCaptchaPoints(in.CaptchaPoints), Angle: in.CaptchaAngle,
 		},
 	}); err != nil {
 		response.Fail(w, err)

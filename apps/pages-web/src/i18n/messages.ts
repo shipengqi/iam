@@ -134,6 +134,9 @@ export const zhCN = {
   "captcha.coordinate": "点选目标 · x:{x} y:{y}",
   "captcha.clickMode": "点击模式",
   "captcha.keyboardMode": "键盘输入",
+  "captcha.addPoint": "添加坐标",
+  "captcha.undoPoint": "撤销一点",
+  "captcha.pointCount": "已选 {count} 个图标",
   "captcha.slidePrompt": "拖动滑块完成拼图",
   "captcha.slideHint": "把拼图块拖到缺口位置",
   "captcha.rotatePrompt": "旋转图片至正确方向",
@@ -142,6 +145,11 @@ export const zhCN = {
   "captcha.slideAlt": "滑动拼图验证码",
   "captcha.rotateAlt": "旋转验证码",
   "captcha.refresh": "换一张",
+  "captcha.modalTitle": "安全验证",
+  "captcha.modalDesc": "完成下方验证后继续",
+  "captcha.modalClose": "关闭验证",
+  "captcha.modalCancel": "取消",
+  "captcha.modalConfirm": "确认验证",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
@@ -278,6 +286,9 @@ export const enUS: Record<MessageKey, string> = {
   "captcha.coordinate": "Selected point · x:{x} y:{y}",
   "captcha.clickMode": "Click mode",
   "captcha.keyboardMode": "Keyboard input",
+  "captcha.addPoint": "Add point",
+  "captcha.undoPoint": "Undo point",
+  "captcha.pointCount": "{count} icons selected",
   "captcha.slidePrompt": "Slide the puzzle piece into place",
   "captcha.slideHint": "Drag the piece to the gap in the image",
   "captcha.rotatePrompt": "Rotate the image upright",
@@ -286,4 +297,9 @@ export const enUS: Record<MessageKey, string> = {
   "captcha.slideAlt": "Slide puzzle captcha",
   "captcha.rotateAlt": "Rotation captcha",
   "captcha.refresh": "Refresh",
+  "captcha.modalTitle": "Security check",
+  "captcha.modalDesc": "Complete the check below to continue",
+  "captcha.modalClose": "Close verification",
+  "captcha.modalCancel": "Cancel",
+  "captcha.modalConfirm": "Confirm verification",
 };

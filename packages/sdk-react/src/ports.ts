@@ -28,6 +28,8 @@ export interface CaptchaRef {
   text?: string;
   x?: number;
   y?: number;
+  /** click 多点有序答案；为空时服务端兼容旧的单坐标 x/y。 */
+  points?: Array<{ x: number; y: number }>;
   /** rotate 答案：顺时针 0-359 度。 */
   angle?: number;
 }

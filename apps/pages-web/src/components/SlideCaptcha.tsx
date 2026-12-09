@@ -11,49 +11,57 @@ interface SlideCaptchaProps {
   onRefresh: () => void;
 }
 
-/** 滑动拼图：主图作背景，缩略图从左侧拖到缺口。坐标按挑战的 width/height 换算。 */
+/** 滑动拼图：主图作背景，缩略图跟随下方滑块移动；坐标按挑战的 width/height 换算。 */
 export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) {
   const { t } = useI18n();
   const width = challenge.width || 300;
   const tileY = challenge.tile_y ?? 0;
-  const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointerX: number; originX: number } | null>(null);
-  const [tileWidth, setTileWidth] = useState(0);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const xRef = useRef(5);
   const [x, setX] = useState(5);
+  const [tileWidth, setTileWidth] = useState(0);
   const [keyboard, setKeyboard] = useState(false);
 
   const clamp = (value: number) => Math.max(0, Math.min(value, Math.max(0, width - tileWidth)));
 
+  function moveTo(value: number) {
+    const next = clamp(value);
+    xRef.current = next;
+    setX(next);
+  }
+
+  function fromPointer(event: PointerEvent<HTMLDivElement>) {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width) return;
+    moveTo(((event.clientX - rect.left) / rect.width) * width);
+  }
+
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (!tileWidth) return;
-    drag.current = { pointerX: event.clientX, originX: x };
+    dragging.current = true;
     event.currentTarget.setPointerCapture(event.pointerId);
+    fromPointer(event);
   }
 
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
-    if (!drag.current) return;
-    const rect = ref.current?.getBoundingClientRect();
-    if (!rect || !rect.width) return;
-    const scale = width / rect.width;
-    setX(clamp(drag.current.originX + (event.clientX - drag.current.pointerX) * scale));
+    if (dragging.current) fromPointer(event);
   }
 
   function onPointerUp() {
-    if (!drag.current) return;
-    drag.current = null;
-    emit({ id: challenge.id, mode: "behavior", x: Math.round(x), y: tileY });
+    if (!dragging.current) return;
+    dragging.current = false;
+    emit({ id: challenge.id, mode: "behavior", x: Math.round(xRef.current), y: tileY });
   }
 
   function onKeyboardX(raw: string) {
     const value = Number(raw);
     if (!Number.isFinite(value)) return;
-    const next = clamp(value);
-    setX(next);
-    emit({ id: challenge.id, mode: "behavior", x: Math.round(next), y: tileY });
+    moveTo(value);
+    emit({ id: challenge.id, mode: "behavior", x: Math.round(xRef.current), y: tileY });
   }
 
-  // 缩略图的自然尺寸与主图自然尺寸之比，决定它在 CSS 中的显示宽度。
   const imageWidth = width;
+  const thumbLeftPercent = width ? (x / width) * 100 : 0;
   return (
     <Card.Stack>
       <Card.Subtitle style={{ marginBottom: 0 }}>{t("captcha.slidePrompt")}</Card.Subtitle>
@@ -69,14 +77,7 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
         </Card.Row>
       ) : (
         <Card.CaptchaFigure style={{ height: "auto", minHeight: 120 }}>
-          <div
-            ref={ref}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            style={{ position: "relative", width: "100%", maxWidth: imageWidth, height: "auto", touchAction: "none" }}
-          >
+          <div style={{ position: "relative", width: "100%", maxWidth: imageWidth, height: "auto", touchAction: "none" }}>
             <img
               src={captchaImageSrc(challenge.image)}
               alt={t("captcha.slideAlt")}
@@ -91,11 +92,45 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
               src={captchaImageSrc(challenge.thumb)}
               alt=""
               aria-hidden="true"
-              style={{ position: "absolute", left: x, top: tileY, width: tileWidth || undefined, height: "auto", pointerEvents: "none" }}
+              style={{
+                position: "absolute",
+                left: `${thumbLeftPercent}%`,
+                top: tileY,
+                width: tileWidth || undefined,
+                height: "auto",
+                pointerEvents: "none",
+              }}
             />
           </div>
         </Card.CaptchaFigure>
       )}
+      {!keyboard ? (
+        <div
+          ref={trackRef}
+          className="captcha-slider"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          <span className="captcha-slider-track" />
+          <button
+            type="button"
+            className="captcha-slider-handle"
+            aria-label={t("captcha.slidePrompt")}
+            style={{ left: `${thumbLeftPercent}%` }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                event.preventDefault();
+                moveTo(xRef.current + (event.key === "ArrowRight" ? 8 : -8));
+                emit({ id: challenge.id, mode: "behavior", x: Math.round(xRef.current), y: tileY });
+              }
+            }}
+          >
+            →
+          </button>
+        </div>
+      ) : null}
       <Card.Meta>
         <span>{t("captcha.slideHint")}</span>
         <span style={{ display: "flex", gap: 8 }}>

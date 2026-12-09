@@ -33,7 +33,8 @@ type clickIssuer struct {
 
 func newClickIssuer(store Store) *clickIssuer {
 	builder := capv2.NewClickBuilder(
-		click.WithRangeLen(option.RangeVal{Min: 1, Max: 2}),
+		click.WithRangeLen(option.RangeVal{Min: 3, Max: 4}),
+		click.WithRangeVerifyLen(option.RangeVal{Min: 2, Max: 3}),
 	)
 	// 用代码生成资源，避免打包字体/图片文件（私有化部署友好）。
 	builder.SetResources(
@@ -90,6 +91,29 @@ func generatedShapes() map[string]image.Image {
 		}
 	}
 	shapes["diamond"] = diamond
+	// 三角形
+	triangle := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 40; x++ {
+			inside := y >= 4 && y <= 36 && abs(x-20) <= (36-y)*20/32
+			if inside {
+				triangle.Set(x, y, color.RGBA{R: 230, G: 170, B: 40, A: 255})
+			}
+		}
+	}
+	shapes["triangle"] = triangle
+	// 圆环
+	ring := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 40; x++ {
+			dx, dy := x-20, y-20
+			d2 := dx*dx + dy*dy
+			if d2 <= 360 && d2 >= 170 {
+				ring.Set(x, y, color.RGBA{R: 150, G: 90, B: 220, A: 255})
+			}
+		}
+	}
+	shapes["ring"] = ring
 	return shapes
 }
 
@@ -136,16 +160,17 @@ func (g *clickIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 		ID: id, Mode: ModeBehavior, Behavior: BehaviorClick,
 		Image: master, Thumb: thumb,
 		Width: 300, Height: 160,
-		Prompt: "请依次点击图片中的目标", ExpiresIn: int(p.ttl.Seconds()),
+		Prompt: "请依次点击图片中的图标", ExpiresIn: int(p.ttl.Seconds()),
 	}, nil
 }
 
 // verifyClick 校验点选答案（容差 15px），只有 Gate.Check 调用。
-// 多目标点：用户点击第一个目标即可（本期不做多点有序）。
+// 官方示例的语义：用户依次点击全部目标，坐标按点击顺序提交，逐个校验。
+// Points 为空时兼容旧的单坐标 wire（只校验第一个目标）。
 func verifyClick(raw string, in Input) (bool, error) {
 	// 未提交坐标（只有 text/angle）不是点选答案。显式拒绝，避免目标点
 	// 恰好落在左上角容差内时把降级提交误判为成功。
-	if in.X == 0 && in.Y == 0 {
+	if len(in.Points) == 0 && in.X == 0 && in.Y == 0 {
 		return false, nil
 	}
 	var answer coordinateAnswer
@@ -155,7 +180,19 @@ func verifyClick(raw string, in Input) (bool, error) {
 	if len(answer.Points) == 0 {
 		return false, errors.New("captcha: no target points")
 	}
-	p := answer.Points[0]
 	const padding = 15
+	if len(in.Points) > 0 {
+		if len(in.Points) != len(answer.Points) {
+			return false, nil
+		}
+		for i, p := range answer.Points {
+			got := in.Points[i]
+			if !click.Validate(got.X, got.Y, p.X-p.W/2, p.Y-p.H/2, p.W, p.H, padding) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	p := answer.Points[0]
 	return click.Validate(in.X, in.Y, p.X-p.W/2, p.Y-p.H/2, p.W, p.H, padding), nil
 }

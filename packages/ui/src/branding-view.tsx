@@ -74,10 +74,13 @@ export function LoginFormView({ brand, locale = brandingLocale(brand), t, runtim
             placeholder={tr("common.passwordPlaceholder")}
           />
         </Card.Field>
-        {captcha ?? (
-          <Card.CaptchaPlaceholder>
-            {runtime?.captchaMode === "behavior" ? tr("captcha.behaviorPreview") : tr("captcha.preview")}
-          </Card.CaptchaPlaceholder>
+        {/* 只读预览展示验证码占位；live 表单没有 captcha 时不占位——behavior 模式由宿主在弹窗里按需呈现。 */}
+        {!readOnly && !captcha ? null : (
+          captcha ?? (
+            <Card.CaptchaPlaceholder>
+              {runtime?.captchaMode === "behavior" ? tr("captcha.behaviorPreview") : tr("captcha.preview")}
+            </Card.CaptchaPlaceholder>
+          )
         )}
         {form?.notice ? <Card.Notice role="status">{form.notice}</Card.Notice> : null}
         {form?.error ? <Card.Error role="alert">{form.error}</Card.Error> : null}

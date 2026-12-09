@@ -101,8 +101,9 @@ func (r *CaptchaRouter) verify(c *gin.Context) {
 		ID   string `json:"id"`
 		Mode string `json:"mode,omitempty"`
 		Text string `json:"text,omitempty"`
-		X    int    `json:"x,omitempty"`
-		Y    int    `json:"y,omitempty"`
+		X      int                 `json:"x,omitempty"`
+		Y      int                 `json:"y,omitempty"`
+		Points []captchaPointInput `json:"points,omitempty"`
 		// Angle 仅为 rotate 答案传输；校验方式由 captcha.Gate 从租户配置读取。
 		Angle int `json:"angle,omitempty"`
 	}
@@ -117,7 +118,8 @@ func (r *CaptchaRouter) verify(c *gin.Context) {
 		return
 	}
 	if err := r.captchas.Check(ctx, adm, captcha.Input{
-		ID: in.ID, Text: in.Text, X: in.X, Y: in.Y, Angle: in.Angle,
+		ID: in.ID, Text: in.Text, X: in.X, Y: in.Y,
+		Points: toCaptchaPoints(in.Points), Angle: in.Angle,
 	}); err != nil {
 		response.Fail(w, err)
 		return

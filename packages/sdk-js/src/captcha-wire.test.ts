@@ -50,6 +50,28 @@ test("login / ssoLogin / forgotPassword 的 captcha 映射一致", async () => {
   }
 });
 
+test("click 多点按点击顺序映射为 captcha_points", async () => {
+  const pointsCaptcha = {
+    id: "cap-click",
+    mode: "behavior" as const,
+    points: [{ x: 12, y: 34 }, { x: 56, y: 78 }],
+  };
+  for (const [label, run] of [
+    ["login", () => newClient().login({ identifier: "alice", password: "pw", captcha: pointsCaptcha })],
+    ["ssoLogin", () => newClient().ssoLogin({ identifier: "alice", password: "pw", captcha: pointsCaptcha })],
+    ["forgotPassword", () => newClient().forgotPassword({ identifier: "alice", captcha: pointsCaptcha })],
+  ] as const) {
+    const stub = stubFetch();
+    try {
+      await run();
+      assert.deepEqual(stub.calls[0].body.captcha_points, pointsCaptcha.points, label);
+      assert.equal(stub.calls[0].body.captcha_x, undefined, label);
+    } finally {
+      stub.restore();
+    }
+  }
+});
+
 test("forgotPassword 未传 captcha 时不产生 captcha_* 字段", async () => {
   const stub = stubFetch();
   try {

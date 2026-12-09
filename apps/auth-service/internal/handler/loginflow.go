@@ -6,6 +6,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -17,6 +18,23 @@ import (
 // 两个别名让 handler 内部签名保持可读，同时只有 sessionissue/authtxn 能定义其语义。
 type sessionTicket = sessionissue.Ticket
 type authtxnBinding = authtxn.Binding
+
+// captchaPointInput 是点选验证码的一次点击；Points 按用户点击顺序排列。
+type captchaPointInput struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
+func toCaptchaPoints(in []captchaPointInput) []captcha.Point {
+	if len(in) == 0 {
+		return nil
+	}
+	points := make([]captcha.Point, 0, len(in))
+	for _, p := range in {
+		points = append(points, captcha.Point{X: p.X, Y: p.Y})
+	}
+	return points
+}
 
 // authzBinding 是请求体中的可选授权请求条件（SSO 关闭时完成本次授权必需）。
 // 它必须与服务端在 /authorize 已校验过的参数一致，浏览器无法借此改投其他客户端。
@@ -59,12 +77,13 @@ type passwordLoginInput struct {
 	CaptchaID  string `json:"captcha_id,omitempty"`
 	// CaptchaMode 只接收传输字段（DecodeJSON 拒绝未知字段）；不传给领域层，
 	// 校验方式由 captcha.Gate 从已准入租户配置读取。
-	CaptchaMode   string        `json:"captcha_mode,omitempty"`
-	CaptchaAns    string        `json:"captcha_answer,omitempty"`
-	CaptchaX      int           `json:"captcha_x,omitempty"`
-	CaptchaY      int           `json:"captcha_y,omitempty"`
-	CaptchaAngle  int           `json:"captcha_angle,omitempty"`
-	Authorization *authzBinding `json:"authorization,omitempty"`
+	CaptchaMode    string               `json:"captcha_mode,omitempty"`
+	CaptchaAns     string               `json:"captcha_answer,omitempty"`
+	CaptchaX       int                  `json:"captcha_x,omitempty"`
+	CaptchaY       int                  `json:"captcha_y,omitempty"`
+	CaptchaPoints  []captchaPointInput  `json:"captcha_points,omitempty"`
+	CaptchaAngle   int                  `json:"captcha_angle,omitempty"`
+	Authorization  *authzBinding        `json:"authorization,omitempty"`
 }
 
 // passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
@@ -85,6 +104,7 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID:  in.CaptchaID,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
+		CaptchaPoints: toCaptchaPoints(in.CaptchaPoints),
 		CaptchaAngle:  in.CaptchaAngle,
 		Authorization: in.Authorization.toBinding(),
 	})

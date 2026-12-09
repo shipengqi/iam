@@ -37,15 +37,42 @@ test("登录失败时展示可见错误提示", async ({ page }) => {
   await expect(page.locator(".iam-error")).toContainText("登录失败");
 });
 
-test("行为验证码（点选）可渲染，并展示服务端定制 prompt", async ({ page }) => {
+async function signInWithBehaviorCaptcha(page: import("@playwright/test").Page) {
+  await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("alice");
+  await page.getByPlaceholder("输入密码").fill("pw");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  return page.getByRole("dialog", { name: "安全验证" });
+}
+
+test("行为验证码（点选）在弹窗中渲染，不潜入登录表单", async ({ page }) => {
   await mockBackend(page, { captchaMode: "behavior" });
   await page.goto("/login");
+  // 表单默认态没有任何验证码挑战；挑战只在提交后按需获取。
+  await expect(page.getByText("请依次点击图片中的图标")).toHaveCount(0);
+  const dialog = await signInWithBehaviorCaptcha(page);
+  await expect(dialog).toBeVisible();
   // 中文模式显示服务端返回的 prompt（验证定制配置生效）
-  await expect(page.getByText("点击圆形")).toBeVisible();
-  await expect(page.getByRole("button", { name: "键盘输入" })).toBeVisible();
-  await page.getByRole("button", { name: "键盘输入" }).click();
-  await expect(page.getByLabel("目标 x 坐标")).toBeVisible();
-  await expect(page.getByLabel("目标 y 坐标")).toBeVisible();
+  await expect(dialog.getByText("请依次点击图片中的图标")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认验证" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "键盘输入" }).click();
+  await dialog.getByLabel("目标 x 坐标").fill("30");
+  await dialog.getByLabel("目标 y 坐标").fill("40");
+  await dialog.getByRole("button", { name: "添加坐标" }).click();
+  await expect(dialog.getByText("已选 1 个图标")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认验证" })).toBeEnabled();
+});
+
+test("关闭行为验证码弹窗后再次提交可重新弹出", async ({ page }) => {
+  await mockBackend(page, { captchaMode: "behavior" });
+  await page.goto("/login");
+  let dialog = await signInWithBehaviorCaptcha(page);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toHaveCount(0);
+  dialog = await signInWithBehaviorCaptcha(page);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
 });
 
 test("Passkey 管理态可切换", async ({ page }) => {
@@ -69,24 +96,25 @@ test("邮箱验证页可重发验证邮件", async ({ page }) => {
   await expect(page.locator(".iam-title")).toHaveText("检查你的邮箱");
 });
 
-test("行为验证码（滑动）可渲染并支持键盘输入", async ({ page }) => {
+test("行为验证码（滑动）在弹窗中渲染并支持键盘输入", async ({ page }) => {
   await mockBackend(page, { captchaMode: "behavior", captchaBehavior: "slide" });
   await page.goto("/login");
-  await expect(page.getByText("把拼图块拖到缺口位置")).toBeVisible();
-  await page.getByRole("button", { name: "键盘输入" }).click();
-  await expect(page.getByLabel("目标 x 坐标")).toBeVisible();
+  const dialog = await signInWithBehaviorCaptcha(page);
+  await expect(dialog.getByText("把拼图块拖到缺口位置")).toBeVisible();
+  await dialog.getByRole("button", { name: "键盘输入" }).click();
+  await expect(dialog.getByLabel("目标 x 坐标")).toBeVisible();
 });
 
-test("行为验证码（旋转）按角度提交", async ({ page }) => {
+test("行为验证码（旋转）确认后按角度提交", async ({ page }) => {
   await mockBackend(page, { captchaMode: "behavior", captchaBehavior: "rotate" });
   await page.goto("/login");
-  await expect(page.getByText("拖动滑块旋转上方图片")).toBeVisible();
-  await page.getByRole("button", { name: "键盘输入" }).click();
-  await page.getByRole("spinbutton", { name: "旋转角度" }).fill("217");
+  const dialog = await signInWithBehaviorCaptcha(page);
+  await expect(dialog.getByText("拖动滑块旋转上方图片")).toBeVisible();
+  await dialog.getByRole("button", { name: "键盘输入" }).click();
+  await dialog.getByRole("spinbutton", { name: "旋转角度" }).fill("217");
   const request = page.waitForRequest((req) => req.url().includes("/api/v1/auth/login"));
-  await page.getByPlaceholder("手机号 / 邮箱 / 用户名").fill("alice");
-  await page.getByPlaceholder("输入密码").fill("pw");
-  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await dialog.getByRole("button", { name: "确认验证" }).click();
   const body = JSON.parse((await request).postData() ?? "{}");
   expect(body.captcha_angle).toBe(217);
+  await expect(dialog).toHaveCount(0);
 });

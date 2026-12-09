@@ -95,7 +95,7 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
     const challenge: Record<string, unknown> =
       mode === "image"
         ? { id: "cap-1", mode: "image", data: PIXEL_PNG, expires_in: 120 }
-        : { id: "cap-2", mode: "behavior", behavior, image: PIXEL_PNG, thumb: PIXEL_PNG, prompt: "点击圆形", expires_in: 120 };
+        : { id: "cap-2", mode: "behavior", behavior, image: PIXEL_PNG, thumb: PIXEL_PNG, prompt: "请依次点击图片中的图标", expires_in: 120 };
     if (behavior === "slide") Object.assign(challenge, { width: 300, height: 160, tile_y: 47 });
     if (behavior === "rotate") Object.assign(challenge, { width: 220, height: 220 });
     await route.fulfill({ json: envelope(challenge) });

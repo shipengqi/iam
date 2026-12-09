@@ -12,6 +12,8 @@ export interface CaptchaAnswer {
   text?: string;
   x?: number;
   y?: number;
+  /** 点选：按用户点击顺序排列的坐标。 */
+  points?: Array<{ x: number; y: number }>;
   angle?: number;
 }
 
@@ -25,12 +27,15 @@ interface CaptchaProps {
 
 const TEXT_CAPTCHA_WIDTH = 120;
 const TEXT_CAPTCHA_HEIGHT = 40;
+const MAX_CLICK_POINTS = 6;
 
 export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps) {
   const { locale, t } = useI18n();
   const inputId = useId();
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
   const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
+  const [points, setPoints] = useState<Array<{ x: number; y: number }>>([]);
+  const [keyboardPoint, setKeyboardPoint] = useState({ x: "", y: "" });
   const [loading, setLoading] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
   const [error, setError] = useState("");
@@ -49,6 +54,8 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
     setLoading(true);
     setError("");
     emit(null);
+    setPoints([]);
+    setKeyboardPoint({ x: "", y: "" });
     try {
       const next = await client.getCaptcha(mode);
       setChallenge(next);
@@ -60,21 +67,28 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
     }
   }
 
-  function clickTarget(event: MouseEvent<HTMLImageElement>) {
+  function emitPoints(next: Array<{ x: number; y: number }>) {
     if (!challenge) return;
+    setPoints(next);
+    emit({ id: challenge.id, mode, points: next });
+  }
+
+  function clickTarget(event: MouseEvent<HTMLImageElement>) {
+    if (!challenge || points.length >= MAX_CLICK_POINTS) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const width = challenge.width || 300;
     const height = challenge.height || 160;
     const x = Math.round(((event.clientX - rect.left) / rect.width) * width);
     const y = Math.round(((event.clientY - rect.top) / rect.height) * height);
-    emit({ id: challenge.id, mode, x: Math.max(0, x), y: Math.max(0, y) });
+    emitPoints([...points, { x: Math.max(0, x), y: Math.max(0, y) }]);
   }
 
-  function setCoordinate(axis: "x" | "y", raw: string) {
-    if (!challenge) return;
-    const value = Number(raw);
-    const next = { id: challenge.id, mode, ...answer, [axis]: Number.isFinite(value) ? value : 0 };
-    emit(next);
+  function addKeyboardPoint() {
+    const x = Number(keyboardPoint.x);
+    const y = Number(keyboardPoint.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || points.length >= MAX_CLICK_POINTS) return;
+    emitPoints([...points, { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) }]);
+    setKeyboardPoint({ x: "", y: "" });
   }
 
   if (loading) return <Card.Meta>{t("captcha.loading")}</Card.Meta>;
@@ -124,26 +138,59 @@ export function Captcha({ client, mode, onChange, refreshKey = 0 }: CaptchaProps
 
   // 中文模式沿用服务端定制 prompt；英文界面统一用本地提示，避免中英混杂。
   const clickPrompt = locale === "zh-CN" ? (challenge.prompt || t("captcha.behaviorPrompt")) : t("captcha.behaviorPrompt");
+  const width = challenge.width || 300;
+  const height = challenge.height || 160;
   return (
     <Card.Stack>
       <Card.Subtitle style={{ marginBottom: 0 }}>{clickPrompt}</Card.Subtitle>
       <Card.CaptchaFigure style={{ height: "auto", minHeight: 120 }}>
         {keyboard ? (
           <Card.Row style={{ width: "100%", padding: 8 }}>
-            <Card.Input type="number" placeholder="x" aria-label={t("captcha.xLabel")} onChange={(e) => setCoordinate("x", e.target.value)} />
-            <Card.Input type="number" placeholder="y" aria-label={t("captcha.yLabel")} onChange={(e) => setCoordinate("y", e.target.value)} />
+            <Card.Input
+              type="number"
+              placeholder="x"
+              aria-label={t("captcha.xLabel")}
+              value={keyboardPoint.x}
+              onChange={(e) => setKeyboardPoint({ ...keyboardPoint, x: e.target.value })}
+            />
+            <Card.Input
+              type="number"
+              placeholder="y"
+              aria-label={t("captcha.yLabel")}
+              value={keyboardPoint.y}
+              onChange={(e) => setKeyboardPoint({ ...keyboardPoint, y: e.target.value })}
+            />
+            <Card.Link type="button" onClick={addKeyboardPoint}>{t("captcha.addPoint")}</Card.Link>
           </Card.Row>
         ) : (
-          <img
-            src={captchaImageSrc(challenge.image)}
-            alt={t("captcha.behaviorAlt")}
-            onClick={clickTarget}
-          />
+          <div style={{ position: "relative", width: "100%" }}>
+            <img
+              src={captchaImageSrc(challenge.image)}
+              alt={t("captcha.behaviorAlt")}
+              onClick={clickTarget}
+              style={{ display: "block", width: "100%", height: "auto", cursor: "crosshair" }}
+            />
+            {points.map((point, index) => (
+              <span
+                key={index}
+                className="captcha-click-point"
+                aria-hidden="true"
+                style={{ left: `${(point.x / width) * 100}%`, top: `${(point.y / height) * 100}%` }}
+              >
+                {index + 1}
+              </span>
+            ))}
+          </div>
         )}
       </Card.CaptchaFigure>
       <Card.Meta>
-        <span>{t("captcha.coordinate", { x: answer?.x ?? "--", y: answer?.y ?? "--" })}</span>
+        <span>{t("captcha.pointCount", { count: points.length })}</span>
         <span style={{ display: "flex", gap: 8 }}>
+          {points.length ? (
+            <Card.Link type="button" onClick={() => emitPoints(points.slice(0, -1))}>
+              {t("captcha.undoPoint")}
+            </Card.Link>
+          ) : null}
           <Card.Link type="button" onClick={() => setKeyboard(!keyboard)}>
             {keyboard ? t("captcha.clickMode") : t("captcha.keyboardMode")}
           </Card.Link>

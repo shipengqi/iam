@@ -245,3 +245,60 @@ func TestBehaviorTypeChangeInvalidatesOldAnswer(t *testing.T) {
 		t.Fatalf("slide answer must not verify as rotate, got %v", err)
 	}
 }
+
+// 官方示例的 click 语义：所有目标按点击顺序提交，逐个校验；乱序或缺项都失败。
+func TestClickVerifyOrderedPoints(t *testing.T) {
+	ctx := context.Background()
+	store := captcha.NewMemoryStore()
+	gate := captcha.NewGate(store)
+	adm := admittedBehavior("click")
+	ch, err := gate.Issue(ctx, adm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.VerifyWithValue(ctx, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Points []struct {
+			X int `json:"x"`
+			Y int `json:"y"`
+		} `json:"points"`
+	}
+	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Points) < 2 {
+		t.Fatalf("precondition: expected at least 2 click targets, got %d", len(answer.Points))
+	}
+	points := make([]captcha.Point, 0, len(answer.Points))
+	for _, p := range answer.Points {
+		points = append(points, captcha.Point{X: p.X, Y: p.Y})
+	}
+
+	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: points}); err != nil {
+		t.Fatalf("ordered points must pass: %v", err)
+	}
+
+	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	reversed := append([]captcha.Point{}, points...)
+	for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
+		reversed[i], reversed[j] = reversed[j], reversed[i]
+	}
+	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: reversed}); !isValidation(err) {
+		t.Fatalf("reversed points must fail, got %v", err)
+	}
+
+	if err := store.Save(ctx, ch.ID, raw, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Check(ctx, adm, captcha.Input{ID: ch.ID, Points: points[:len(points)-1]}); !isValidation(err) {
+		t.Fatalf("missing point must fail, got %v", err)
+	}
+}

@@ -12,12 +12,19 @@ import (
 // Input 是调用方提交的验证码答案。mode / behavior 都不在 Input 里：
 // 校验方式只由已准入租户配置给出，请求体自带的 captcha_mode / behavior
 // 仅作传输，不参与决策——否则租户配 behavior 时客户端可改以 image 答案绕过。
+// Point 是点选验证码的一次点击坐标；Points 按用户点击顺序排列。
+type Point struct {
+	X int
+	Y int
+}
+
 type Input struct {
-	ID    string
-	Text  string
-	X     int
-	Y     int
-	Angle int // rotate 答案：顺时针 0-359 度
+	ID     string
+	Text   string
+	X      int
+	Y      int
+	Points []Point // click 多点有序答案；为空时回落单坐标 X/Y
+	Angle  int     // rotate 答案：顺时针 0-359 度
 }
 
 // issuePolicy 是每次 Issue/Check 从权威配置读取出的内部策略快照。
