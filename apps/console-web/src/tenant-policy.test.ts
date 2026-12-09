@@ -473,3 +473,24 @@ test("独立开关不互相清空另一组参数", async () => {
   assert.equal(wire[1].auth.captcha_behavior_type, base.auth.captchaBehaviorType);
   assert.equal(wire[1].auth.captcha_image_difficulty, base.auth.captchaImageDifficulty);
 });
+
+test("行为关闭时隐藏的越界阈值不阻断保存，写回前归一为 0", async () => {
+  const fixture = tenantConfigFixture();
+  const original: TenantConfig = {
+    ...fixture,
+    auth: { ...fixture.auth, captcha_behavior_enabled: false },
+    login: { ...fixture.login, behavior_captcha_after: 25 },
+  };
+  const saved: TenantConfig[] = [];
+  const editor = createTenantPolicyModule({
+    load: async () => original,
+    save: async (config) => { saved.push(config); return config; },
+  });
+  const draft = await editor.load();
+  assert.equal(draft.auth.captchaBehaviorEnabled, false);
+  assert.equal(draft.login.behaviorCaptchaAfter, 25);
+
+  await editor.save(draft);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].login.behavior_captcha_after, 0);
+});

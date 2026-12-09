@@ -240,6 +240,12 @@ function draftOf(config: TenantConfig): PolicyDraft {
 function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
   const features = parseFeatures(draft.advanced?.featuresJSON ?? "").value;
   const claims = parseClaims(draft.advanced?.customClaimsJSON ?? "").value;
+  const [thresholdMin, thresholdMax] = POLICY_RANGES.behaviorCaptchaAfter;
+  const threshold = draft.login.behaviorCaptchaAfter;
+  // 行为关闭时阈值输入框不可见，存量越界值无法在界面修改；它也不参与运行，
+  // 回传前归一为 0，避免整个策略保存被服务端区间校验拒绝。
+  const usableThreshold = draft.auth.captchaBehaviorEnabled ||
+    (Number.isInteger(threshold) && threshold >= thresholdMin && threshold <= thresholdMax);
   return {
     ...base,
     auth: {
@@ -277,7 +283,7 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
     },
     login: {
       ...base.login,
-      behavior_captcha_after: draft.login.behaviorCaptchaAfter,
+      behavior_captcha_after: usableThreshold ? threshold : 0,
       max_failures: draft.login.maxFailures,
       lock_minutes: draft.login.lockMinutes,
       backoff_factor: draft.login.backoffFactor,
@@ -314,6 +320,12 @@ export function validate(draft: PolicyDraft): string | null {
   if (draft.auth.allowedMfaMethods.some((method) => !MFA_FACTORS.includes(method))) {
     return t("policies.error.mfaMethodsUnsupported");
   }
+  // 行为关闭时阈值输入框隐藏；不校验用户看不到的字段，保存时由 withDraft 归一。
+  if (draft.auth.captchaBehaviorEnabled) {
+    const invalid = inRange(draft.login.behaviorCaptchaAfter, POLICY_RANGES.behaviorCaptchaAfter,
+      t("policies.error.behaviorCaptchaAfterRange"));
+    if (invalid) return invalid;
+  }
 
   const checks: Array<[number, readonly [number, number], string]> = [
     [password.resetTokenTtlMinutes, POLICY_RANGES.resetTokenTtlMinutes, t("policies.error.resetTtlRange")],
@@ -321,7 +333,6 @@ export function validate(draft: PolicyDraft): string | null {
     [draft.auth.captchaTtlSeconds, POLICY_RANGES.captchaTtlSeconds, t("policies.error.captchaTtlRange")],
     [draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds, POLICY_RANGES.accessTtlSeconds, t("policies.error.accessTtlRange")],
     [draft.auth.token?.refreshTtlSeconds ?? DEFAULTS.refreshTtlSeconds, POLICY_RANGES.refreshTtlSeconds, t("policies.error.refreshTtlRange")],
-    [draft.login.behaviorCaptchaAfter, POLICY_RANGES.behaviorCaptchaAfter, t("policies.error.behaviorCaptchaAfterRange")],
     [draft.login.maxFailures, POLICY_RANGES.maxFailures, t("policies.error.maxFailuresRange")],
     [draft.login.lockMinutes, POLICY_RANGES.lockMinutes, t("policies.error.lockMinutesRange")],
     [draft.login.backoffFactor, POLICY_RANGES.backoffFactor, t("policies.error.backoffFactorRange")],
