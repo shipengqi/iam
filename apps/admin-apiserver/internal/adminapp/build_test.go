@@ -24,6 +24,9 @@ func (noopAuthClient) GetUserLockouts(context.Context, *authpb.GetUserLockoutsRe
 func (noopAuthClient) RevokeUserTokens(context.Context, *authpb.RevokeUserTokensRequest, ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error) {
 	return &authpb.RevokeUserTokensResponse{}, nil
 }
+func (noopAuthClient) ValidateToken(context.Context, *authpb.ValidateTokenRequest, ...grpc.CallOption) (*authpb.ValidateTokenResponse, error) {
+	return &authpb.ValidateTokenResponse{}, nil
+}
 func (noopAuthClient) ClearLockout(context.Context, *authpb.ClearLockoutRequest, ...grpc.CallOption) (*authpb.ClearLockoutResponse, error) {
 	return &authpb.ClearLockoutResponse{}, nil
 }

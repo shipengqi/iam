@@ -228,6 +228,8 @@ func (s *Server) ValidateToken(ctx context.Context, req *authpb.ValidateTokenReq
 		Valid: true, UserId: resolved.Claims.Subject, TenantId: resolved.TenantID,
 		Roles: roles, PolicyVersion: resolved.Admission.PolicyVersion(),
 		ActorType: identity.ActorTypeFor(resolved.Claims),
+		// 调用方身份只来自 token：应用自助接口用它比对 client_id。
+		ClientId: resolved.Claims.ClientID,
 	}, nil
 }
 

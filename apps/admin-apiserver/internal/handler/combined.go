@@ -1,20 +1,37 @@
 package handler
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
-// CombinedRouter 把 SCIM 供应端点与管理 API 挂在同一端口。
-// SCIM 使用独立的 Bearer Token 鉴权，不经过 admin API 的 gRPC 鉴权中间件。
+// CombinedRouter 把三个鉴权语义不同的面挂在同一端口：
+//   - /scim/v2/*：SCIM 供应端点，用 SCIM Token 鉴权；
+//   - PUT /api/v1/apps/{id}/permission-points：应用自助面，用应用自身的
+//     client_credentials token 鉴权（或租户管理员代注册）；
+//   - 其余：管理 API，走 gRPC 鉴权中间件与路由声明的 RBAC 判定。
+//
+// 三者不能共用一套中间件：SCIM Token 与应用 token 都不是租户用户会话，
+// 混进管理面中间件会让「路由未声明即拒绝」这条 fail-closed 规则失效。
 type CombinedRouter struct {
-	admin http.Handler
-	scim  http.Handler
+	admin   http.Handler
+	scim    http.Handler
+	appSelf http.Handler
 }
 
 func NewCombinedRouter(admin, scim http.Handler) *CombinedRouter {
 	return &CombinedRouter{admin: admin, scim: scim}
 }
 
+// WithAppSelfService 挂载应用自助面。未挂载时该路径返回 404，
+// 不会回落到管理面（否则会用管理面鉴权去解释应用 token）。
+func (c *CombinedRouter) WithAppSelfService(appSelf http.Handler) *CombinedRouter {
+	c.appSelf = appSelf
+	return c
+}
+
 func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if len(req.URL.Path) >= 8 && req.URL.Path[:8] == "/scim/v2" {
+	if strings.HasPrefix(req.URL.Path, "/scim/v2") {
 		if c.scim != nil {
 			c.scim.ServeHTTP(w, req)
 			return
@@ -22,5 +39,26 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
+	if isAppPermissionPointsPath(req.URL.Path) {
+		if c.appSelf != nil {
+			c.appSelf.ServeHTTP(w, req)
+			return
+		}
+		http.NotFound(w, req)
+		return
+	}
 	c.admin.ServeHTTP(w, req)
+}
+
+// isAppPermissionPointsPath 精确匹配 /api/v1/apps/{appID}/permission-points。
+// 只按前缀判断会把 /api/v1/apps 的其它子路径也导流到自助面，
+// 那会让管理面路由悄悄失去鉴权。
+func isAppPermissionPointsPath(path string) bool {
+	const prefix = "/api/v1/apps/"
+	const suffix = "/permission-points"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return false
+	}
+	appID := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	return appID != "" && !strings.Contains(appID, "/")
 }

@@ -83,7 +83,10 @@ type ValidateTokenResponse struct {
 	// TOKEN_EXPIRED / TOKEN_REVOKED / USER_DISABLED / TENANT_MISMATCH ...
 	ErrorCode string `protobuf:"bytes,6,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	// user / service；缺省按 user 处理，旧 token 语义不变。
-	ActorType     string `protobuf:"bytes,7,opt,name=actor_type,json=actorType,proto3" json:"actor_type,omitempty"`
+	ActorType string `protobuf:"bytes,7,opt,name=actor_type,json=actorType,proto3" json:"actor_type,omitempty"`
+	// client_id 是签发该 token 的 OAuth 客户端。应用自助接口靠它证明
+	// 「调用方就是这个应用」，因此必须由 auth-service 从 token 解析，不接受调用方自报。
+	ClientId      string `protobuf:"bytes,8,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -163,6 +166,13 @@ func (x *ValidateTokenResponse) GetErrorCode() string {
 func (x *ValidateTokenResponse) GetActorType() string {
 	if x != nil {
 		return x.ActorType
+	}
+	return ""
+}
+
+func (x *ValidateTokenResponse) GetClientId() string {
+	if x != nil {
+		return x.ClientId
 	}
 	return ""
 }
@@ -1060,7 +1070,7 @@ const file_auth_proto_rawDesc = "" +
 	"auth.proto\x12\viam.auth.v1\"I\n" +
 	"\x14ValidateTokenRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x14\n" +
-	"\x05token\x18\x02 \x01(\tR\x05token\"\xde\x01\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\xfb\x01\n" +
 	"\x15ValidateTokenResponse\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1b\n" +
@@ -1070,7 +1080,8 @@ const file_auth_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x06 \x01(\tR\terrorCode\x12\x1d\n" +
 	"\n" +
-	"actor_type\x18\a \x01(\tR\tactorType\"O\n" +
+	"actor_type\x18\a \x01(\tR\tactorType\x12\x1b\n" +
+	"\tclient_id\x18\b \x01(\tR\bclientId\"O\n" +
 	"\x11GetSessionRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
 	"\n" +

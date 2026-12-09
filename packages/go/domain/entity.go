@@ -136,6 +136,27 @@ type Permission struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// AppPermissionPoint 是应用自助注册的权限点。code 在应用内唯一，跨应用隔离靠
+// app_id。与 permissions 表（IAM 管理面权限点）分表，避免与 console:admin 这类
+// 管理权限混命名空间。
+//
+// 不变量：status=active 只表示「目录中已声明」，不表示任何主体已拥有该能力；
+// 授权仍只由角色绑定决定，因此注册权限点不会让应用获得新能力。
+type AppPermissionPoint struct {
+	ID           string    `json:"id" gorm:"primaryKey;size:36"`
+	TenantID     string    `json:"tenant_id" gorm:"size:36;not null;index:idx_point_app,priority:1"`
+	AppID        string    `json:"app_id" gorm:"size:36;not null;index:idx_point_app,priority:2"`
+	Code         string    `json:"code" gorm:"size:128;not null;uniqueIndex:uk_app_point,priority:3"`
+	Name         string    `json:"name" gorm:"size:255;not null"`
+	Description  string    `json:"description,omitempty" gorm:"size:512"`
+	RiskLevel    string    `json:"risk_level" gorm:"size:16;not null;default:low"`
+	Status       string    `json:"status" gorm:"size:16;not null;default:active"`
+	ManifestHash string    `json:"manifest_hash" gorm:"size:64;not null"`
+	Version      int64     `json:"version" gorm:"not null;default:1"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
 // RoleExclusion 声明两个互斥角色；RoleAID < RoleBID，存储顺序由服务层规范化。
 type RoleExclusion struct {
 	ID        string    `json:"id" gorm:"primaryKey;size:36"`

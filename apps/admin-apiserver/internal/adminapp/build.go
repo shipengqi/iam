@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/apppermission"
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
@@ -34,6 +35,9 @@ import (
 // authorization plus credential revocation and lockout clearing.
 type AuthClient interface {
 	internalauth.AuthorizeClient
+	// ValidateToken 解析 token 的权威身份（含 client_id），供应用自助面判定
+	// 「调用方就是这个应用」。
+	ValidateToken(context.Context, *authpb.ValidateTokenRequest, ...grpc.CallOption) (*authpb.ValidateTokenResponse, error)
 	emailverification.Client
 	GetUserLockouts(context.Context, *authpb.GetUserLockoutsRequest, ...grpc.CallOption) (*authpb.GetUserLockoutsResponse, error)
 	RevokeUserTokens(context.Context, *authpb.RevokeUserTokensRequest, ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error)
@@ -130,10 +134,14 @@ func Build(infra Infra) (*App, error) {
 		IdentityMappings: fedbinding.NewBindingStore(store),
 		Auth:             infra.AuthClient,
 	})
+	// 应用自助面：调用方是应用自身的 client_credentials token，与管理面
+	// 会话鉴权是两套语义，因此单独挂载而不是塞进管理面中间件。
+	appPermissionSvc := service.NewAppPermissionService(
+		repository.NewGormAppPermissionRepository(store), appRepo)
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store),
 		repository.NewGormSCIMUserExtRepository(store),
-	))
+	)).WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc))
 	return &App{Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router)}, nil
 }

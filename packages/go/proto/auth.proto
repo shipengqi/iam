@@ -41,6 +41,9 @@ message ValidateTokenResponse {
   string error_code = 6;
   // user / service；缺省按 user 处理，旧 token 语义不变。
   string actor_type = 7;
+  // client_id 是签发该 token 的 OAuth 客户端。应用自助接口靠它证明
+  // 「调用方就是这个应用」，因此必须由 auth-service 从 token 解析，不接受调用方自报。
+  string client_id = 8;
 }
 
 message GetSessionRequest {
