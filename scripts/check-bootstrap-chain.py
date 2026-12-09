@@ -225,7 +225,13 @@ def main():
             params = dict(client_id="console", redirect_uri=callback, response_type="code",
                           scope="openid profile", resource="iam-admin", state=request_state,
                           nonce=secrets.token_urlsafe(24), code_challenge=challenge, code_challenge_method="S256")
-            status, headers, _ = request(auth + "/t/t-bootstrap/oauth2/authorize?" + urllib.parse.urlencode(params))
+            # PAR is mandatory by default: push the authorization request first,
+            # then authorize with only client_id + request_uri.
+            par_status, _, par_body = request(auth + "/t/t-bootstrap/oauth2/par", params, form=True)
+            assert par_status == 201 and par_body and par_body.get("request_uri"), \
+                "PAR HTTP " + str(par_status)
+            authorize_params = dict(client_id="console", request_uri=par_body["request_uri"])
+            status, headers, _ = request(auth + "/t/t-bootstrap/oauth2/authorize?" + urllib.parse.urlencode(authorize_params))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(headers.get("Location", "")).query)
             assert status == 302 and query.get("code"), "authorization " + str(query.get("error", [status]))
             assert query.get("state") == [request_state], "state mismatch"
