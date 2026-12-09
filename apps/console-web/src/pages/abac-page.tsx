@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // ABAC 策略管理
 import { useState } from "react";
-import { ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import { Callout, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
 import { useABACPolicies } from "../use-abac-policies.ts";
 import { usePendingAction } from "../pending-action.ts";
@@ -92,9 +92,10 @@ export function ABACPage() {
             <label><span>{t("abac.action")}</span><input aria-label={t("abac.action")} value={draft.action} onChange={(event) => setDraft({ ...draft, action: event.target.value })} /></label>
             <label><span>{t("abac.priority")}</span><input type="number" aria-label={t("abac.priority")} value={draft.priority} onChange={(event) => setDraft({ ...draft, priority: event.target.value })} /></label>
             <label className="full policy-flags"><input type="checkbox" aria-label={t("abac.enabled")} checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /><span>{t("abac.enabled")}</span></label>
-            <label className="full"><span>{t("abac.conditions")}</span><small className="small subtle">{t("abac.conditionsHint")} {t("abac.emptyConditionHint")}</small>
+            <label className="full"><span>{t("abac.conditions")}</span><small className="small subtle">{t("abac.conditionsHint")}</small>
               <textarea aria-label={t("abac.conditions")} rows={8} value={draft.conditionsText} onChange={(event) => setDraft({ ...draft, conditionsText: event.target.value })} />
             </label>
+            <Callout tone="warning" className="full compact">{t("abac.emptyConditionHint")}</Callout>
             {draftError ? <p className="policy-error full" role="alert">{draftError}</p> : null}
           </div>
         </Modal>

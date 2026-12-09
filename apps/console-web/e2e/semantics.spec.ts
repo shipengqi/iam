@@ -48,6 +48,21 @@ test("卡片之间保留间距，面板内表单有内边距", async ({ page }) 
   expect(parseInt(paddingLeft, 10)).toBeGreaterThanOrEqual(12);
 });
 
+test("不可逆操作提示使用带标签的常驻提示并与列表保持间距", async ({ page }) => {
+  await mockConsole(page);
+  await gotoConsole(page, "#permissions");
+
+  const callout = page.getByRole("note").filter({ hasText: "权限点注册后不可编辑" });
+  await expect(callout).toContainText("注意");
+  const marginBottom = await callout.evaluate((el) => parseFloat(getComputedStyle(el).marginBottom));
+  expect(marginBottom).toBeGreaterThanOrEqual(16);
+
+  const panel = page.locator(".panel").filter({ has: page.locator(".row.head") });
+  const calloutBox = await callout.boundingBox();
+  const panelBox = await panel.boundingBox();
+  expect(panelBox!.y - (calloutBox!.y + calloutBox!.height)).toBeGreaterThanOrEqual(16);
+});
+
 test("退出登录位于右上角管理员菜单，连接设置弹窗不再提供退出", async ({ page }) => {
   await mockConsole(page);
   await gotoConsole(page);
@@ -228,7 +243,7 @@ test("应用行的状态与三个操作保持同一行", async ({ page }) => {
   await gotoConsole(page, "#apps");
   const row = page.locator(".row", { hasText: "Demo" }).last();
   const centers: number[] = [];
-  for (const label of ["正常", "OIDC 策略", "停用", "删除"]) {
+  for (const label of ["正常", "编辑策略", "停用", "删除"]) {
     const box = await row.getByText(label, { exact: true }).first().boundingBox();
     expect(box, `${label} should be visible`).not.toBeNull();
     centers.push(box!.y + box!.height / 2);

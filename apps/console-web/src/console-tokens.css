@@ -14,6 +14,10 @@ html[data-iam-theme="light"] body {
   --iam-green: #34c759;
   --iam-gray: #8e8e93;
   --iam-red: #d70015;
+  --iam-amber: #9a6700;
+  --iam-blue-bg: #eef5ff;
+  --iam-amber-bg: #fff8e7;
+  --iam-red-bg: #fff1f1;
   --iam-radius: 12px;
   --iam-hairline: rgba(29, 29, 31, 0.1);
 }
@@ -29,6 +33,10 @@ html[data-iam-theme="dark"] body {
   --iam-green: #30d158;
   --iam-gray: #8e8e93;
   --iam-red: #ff453a;
+  --iam-amber: #f0b429;
+  --iam-blue-bg: #122234;
+  --iam-amber-bg: #332a16;
+  --iam-red-bg: #3a1d22;
   --iam-radius: 12px;
   --iam-hairline: rgba(255, 255, 255, 0.1);
 }

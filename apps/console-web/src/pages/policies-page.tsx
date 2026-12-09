@@ -1,6 +1,6 @@
 import { t } from "../i18n/index.ts";
 // 租户策略配置
-import { LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
+import { Callout, LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useTenantPolicy } from "../use-tenant-policy.ts";
 import {
   CAPTCHA_BEHAVIOR_OPTIONS, CAPTCHA_DIFFICULTY_OPTIONS, CAPTCHA_MODE_OPTIONS, previewCustomClaims,
@@ -135,14 +135,12 @@ export function PoliciesPage() {
 
               <div className="full policy-group">
                 <h4>{t("policies.mfaGroup")}</h4>
-                <p className="full small subtle">{t("policies.allowedMfaMethodsHint")}</p>
+                <Callout tone="warning" className="compact">{t("policies.allowedMfaMethodsHint")}</Callout>
                 <div className="policy-flags">
                   <label><input type="checkbox" aria-label={t("policies.requireMfa")} checked={draft.auth.requireMfa}
                     onChange={(event) => updateAuth({ requireMfa: event.target.checked })} /><span>{t("policies.requireMfa")}</span></label>
                   <label><input type="checkbox" aria-label={t("policies.requireVerifiedEmail")} checked={draft.auth.requireVerifiedEmail}
                     onChange={(event) => updateAuth({ requireVerifiedEmail: event.target.checked })} /><span>{t("policies.requireVerifiedEmail")}</span></label>
-                </div>
-                <div className="full policy-flags" aria-label={t("policies.allowedMfaMethods")}>
                   {MFA_FACTORS.map((factor) => (
                     <label key={factor}>
                       <input

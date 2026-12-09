@@ -270,6 +270,27 @@ export function ConfirmDialog({ title, description, confirmLabel, requireText, o
   );
 }
 
+/** 常驻的行内提示：用于不可逆/有副作用的说明，和 toast 型 Notice 区分。 */
+export function Callout({ tone = "warning", children, className = "" }: {
+  tone?: "info" | "warning" | "danger";
+  children: ReactNode;
+  className?: string;
+}) {
+  const label = tone === "danger" ? t("callout.danger") : tone === "warning" ? t("callout.warning") : t("callout.info");
+  return (
+    <div className={`callout ${tone} ${className}`.trim()} role="note">
+      <span className="callout-mark" aria-hidden="true">
+        {tone === "info" ? (
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"><circle cx="8" cy="8" r="6.3" /><path d="M8 7v4" strokeLinecap="round" /><circle cx="8" cy="4.9" r="0.8" fill="currentColor" stroke="none" /></svg>
+        ) : (
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"><path d="M7 2.3 1.2 12.8h13.6L9 2.3a1.1 1.1 0 0 0-2 0Z" /><path d="M8 6v3.4" strokeLinecap="round" /><circle cx="8" cy="11.3" r="0.8" fill="currentColor" stroke="none" /></svg>
+        )}
+      </span>
+      <div><strong className="callout-label">{label}</strong>{children}</div>
+    </div>
+  );
+}
+
 export function Notice() {
   const { notice, dismissNotice } = useConsole();
   if (!notice) return null;

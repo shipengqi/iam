@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 应用注册与策略配置
 import { useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "../app-policy.ts";
@@ -97,7 +97,7 @@ export function AppsPage() {
           onClose={() => { setEditing(null); setPolicy(null); setPolicyError(null); }}
           footer={<button className="btn primary" onClick={() => void savePolicy()} disabled={policySaving}>{policySaving ? t("common.saving") : t("apps.savePolicy")}</button>}
         >
-          <p className="hint">{t("apps.policyHint")}</p>
+          <Callout tone="warning">{t("apps.policyHint")}</Callout>
           <div className="form-grid">
             <label><span>{t("apps.name")}</span><input aria-label={t("apps.name")} value={policy.name} onChange={(event) => setPolicy({ ...policy, name: event.target.value })} /></label>
             <label><span>{t("apps.clientType")}</span><input aria-label={t("apps.clientType")} value={editedApp.clientType ?? ""} readOnly /></label>

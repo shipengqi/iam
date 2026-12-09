@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 权限目录
 import { useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, RefreshHint } from "../components";
+import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
@@ -23,7 +23,7 @@ export function PermissionsPage() {
         actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("permissions.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
-      <p className="hint">{t("permissions.immutableHint")}</p>
+      <Callout tone="warning">{t("permissions.immutableHint")}</Callout>
       <Panel>
         <div className="row c5 head"><span>{t("nav.permissions")}</span><span>{t("permissions.resource")}</span><span>{t("permissions.action")}</span><span>{t("permissions.description")}</span><span className="right">{t("permissions.roleCount")}</span></div>
         {loading ? <LoadingRows columns={5} /> : null}

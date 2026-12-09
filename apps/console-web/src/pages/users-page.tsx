@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 用户目录
 import { useMemo, useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
+import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { OrgMultiPicker } from "../org-multi-picker.tsx";
@@ -219,7 +219,7 @@ export function UsersPage() {
 
             <span className="full th">{t("users.phone")}</span>
             <label className="full"><span>{t("users.phone")}</span><input value={draft.phone} onChange={(event) => setDraft({ ...draft, phone: event.target.value })} /></label>
-            <span className="hint full">{t("users.phoneChangeWarning")}</span>
+            <Callout tone="warning" className="full compact">{t("users.phoneChangeWarning")}</Callout>
             {editErrors.phone ? <p className="policy-error full" role="alert">{editErrors.phone}</p> : null}
             <span className="full">
               <PendingButton className="btn" pending={phonePending} disabled={!hasPhoneChanges(baseline, draft)} onClick={() => void savePhone()}>{t("users.savePhone")}</PendingButton>
@@ -227,15 +227,17 @@ export function UsersPage() {
 
             <span className="full th">{t("users.email")}</span>
             <label className="full"><span>{t("users.email")}</span><input type="email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} /></label>
-            <span className="hint full">{t("users.emailChangeWarning")}</span>
+            <Callout tone="warning" className="full compact">{t("users.emailChangeWarning")}</Callout>
             {editErrors.email ? <p className="policy-error full" role="alert">{editErrors.email}</p> : null}
             <span className="full">
               <PendingButton className="btn" pending={emailPending} disabled={!hasEmailChanges(baseline, draft)} onClick={() => void saveEmail()}>{t("users.saveEmail")}</PendingButton>
             </span>
 
             <span className="full th">{t("nav.orgs")}</span>
-            <span className="hint full">{t("users.orgChangeWarning")}</span>
-            <OrgMultiPicker value={draft.orgIds} onChange={(orgIds) => setDraft({ ...draft, orgIds })} />
+            <Callout tone="warning" className="full compact">{t("users.orgChangeWarning")}</Callout>
+            <div className="full">
+              <OrgMultiPicker value={draft.orgIds} onChange={(orgIds) => setDraft({ ...draft, orgIds })} />
+            </div>
             {editErrors.orgs ? <p className="policy-error full" role="alert">{editErrors.orgs}</p> : null}
             <span className="full">
               <PendingButton className="btn" pending={orgsPending} disabled={!hasOrgChanges(baseline, draft)} onClick={() => void saveOrgs()}>{t("users.saveOrgs")}</PendingButton>

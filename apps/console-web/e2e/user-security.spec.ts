@@ -109,6 +109,16 @@ test("组织归属按选择顺序全量替换", async ({ page }) => {
  const dialog = page.getByRole("dialog", { name: "编辑用户 · Alice" });
  await expect(dialog).toContainText("第一项为主组织");
 
+ // 回归：form-grid 的 input { width: 100% } 曾把 checkbox 拉宽，挤压组织名并让勾选框错位。
+ const orgLabel = dialog.locator(".org-multi-options label", { hasText: "算法组" });
+ const checkbox = await orgLabel.locator("input").boundingBox();
+ expect(checkbox).not.toBeNull();
+ expect(checkbox!.width).toBeLessThan(20);
+ const orgName = await orgLabel.locator("span").boundingBox();
+ expect(orgName).not.toBeNull();
+ expect(orgName!.height).toBeLessThan(24);
+ expect(orgName!.width).toBeGreaterThan(30);
+
  await dialog.getByLabel("算法组").check();
  await dialog.getByRole("button", { name: "保存组织归属", exact: true }).click();
  await expect.poll(() => mock.requests.some((r) => r.method === "PUT" && r.path === "/api/v1/users/u-alice/orgs" && JSON.stringify((r.body as Record<string, unknown>)?.org_ids) === JSON.stringify(["o-root", "o-child"]))).toBe(true);

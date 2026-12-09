@@ -164,7 +164,7 @@ test("写失败展示服务端错误文案，且不把未提交数据显示成�
 test("应用 OIDC 策略完整往返，客户端类型与认证方式只读", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#apps");
-  await page.getByRole("button", { name: "OIDC 策略" }).click();
+  await page.getByRole("button", { name: "编辑策略" }).click();
   const dialog = page.getByRole("dialog", { name: /OIDC 策略/ });
 
   await expect(dialog.getByLabel("客户端类型")).toHaveValue("public");
@@ -190,7 +190,7 @@ test("应用 OIDC 策略完整往返，客户端类型与认证方式只读", as
 test("应用策略中的非法 scope 在请求前被拦截并保留草稿", async ({ page }) => {
   const mock = await mockConsole(page);
   await gotoConsole(page, "#apps");
-  await page.getByRole("button", { name: "OIDC 策略" }).click();
+  await page.getByRole("button", { name: "编辑策略" }).click();
   const dialog = page.getByRole("dialog", { name: /OIDC 策略/ });
   const scopes = dialog.getByLabel("Scopes（每行一个：openid / profile / email / phone）");
   await scopes.fill("openid\nadmin");

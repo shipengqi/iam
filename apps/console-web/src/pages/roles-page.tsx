@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 角色与成员绑定
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
+import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
@@ -209,7 +209,8 @@ export function RolesPage() {
             <label className="full"><span>{t("roles.name")}</span><input maxLength={255} value={roleDraft.name} onChange={(event) => setRoleDraft({ ...roleDraft, name: event.target.value })} autoFocus /></label>
             <label className="full"><span>{t("roles.description")}</span><textarea maxLength={512} rows={3} value={roleDraft.description} onChange={(event) => setRoleDraft({ ...roleDraft, description: event.target.value })} /></label>
             <label className="full"><span>{t("roles.code")}</span><input className="mono" value={selected.code} readOnly /></label>
-            <label className="full"><span>{t("common.scope")}</span><input value={scopeLabel(selected.scope, data.orgs)} readOnly /><span className="small subtle hint-line">{t("roles.scopeImmutable")}</span></label>
+            <label className="full"><span>{t("common.scope")}</span><input value={scopeLabel(selected.scope, data.orgs)} readOnly /></label>
+            <Callout tone="warning" className="full compact">{t("roles.scopeImmutable")}</Callout>
           </form>
           {editError ? <p className="subtle" role="alert">{editError}</p> : null}
         </Modal>

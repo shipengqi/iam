@@ -125,6 +125,23 @@ a { color: inherit; }
 /* 状态与首个行内操作之间留呼吸空间，避免「正常编辑策略」连读。 */
 .row .head-actions > .status-label { margin-right: 8px; }
 .hint { font-size: 12px; color: var(--iam-muted); margin: 12px 0 0; }
+/* 常驻行内提示：与 toast .notice 区分，用图标 + 语气标签 + 左侧强调线承载后果说明。
+   默认下边距 16px，保证与下方列表/表单有呼吸空间；嵌在表单网格里时用 compact。 */
+.callout {
+  display: flex; align-items: flex-start; gap: 10px;
+  margin: 0 0 16px; padding: 10px 12px;
+  border: 1px solid var(--iam-line); border-left: 3px solid var(--iam-blue);
+  border-radius: 8px; background: var(--iam-blue-bg);
+  color: var(--iam-ink); font-size: 12px; line-height: 1.6;
+}
+.callout.warning { border-left-color: var(--iam-amber); background: var(--iam-amber-bg); }
+.callout.danger { border-left-color: var(--iam-red); background: var(--iam-red-bg); }
+.callout-mark { flex: none; color: var(--iam-blue); }
+.callout.warning .callout-mark, .callout.warning .callout-label { color: var(--iam-amber); }
+.callout.danger .callout-mark, .callout.danger .callout-label { color: var(--iam-red); }
+.callout-mark svg { display: block; width: 14px; height: 14px; }
+.callout-label { font-weight: 600; margin-right: 4px; }
+.callout.compact { margin: 0; padding: 8px 10px; }
 /* 面板底部动作区：与列表项共用 16px 内边距，避免按钮贴住边框或上一行。 */
 .panel-foot { padding: 10px 16px 12px; border-top: 1px solid var(--iam-line); }
 .link-btn { font-size: 12px; color: var(--iam-blue); background: none; border: 0; padding: 0; cursor: pointer; transition: opacity 160ms ease; }
@@ -417,7 +434,10 @@ input::placeholder { color: var(--iam-muted); }
 .org-multi-item { display: flex; align-items: center; gap: 8px; }
 .org-multi-item > span:first-child { min-width: 44px; }
 .org-multi-options { display: grid; gap: 4px; max-height: 180px; overflow-y: auto; }
-.org-multi-options label { display: flex; align-items: center; gap: 6px; }
+/* .form-grid input { width: 100% } 不能作用到 checkbox：flex 行里会把勾选框拉宽、把组织名挤成窄列。 */
+.form-grid .org-multi-options label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.form-grid .org-multi-options input[type="checkbox"] { flex: 0 0 auto; width: auto; margin: 0; }
+.form-grid .org-multi-options label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 820px) {
   .console-layout { grid-template-columns: 1fr; }
   /* 窄屏导航：隐藏原生滚动条，用两端渐隐提示还有更多条目。 */
