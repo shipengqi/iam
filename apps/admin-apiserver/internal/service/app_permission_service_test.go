@@ -152,6 +152,7 @@ func TestAppPermissionValidation(t *testing.T) {
 		{"missing manifest version", service.AppPermissionManifest{Points: []service.AppPermissionPointInput{{Code: "a:read", Name: "A"}}}},
 		{"bad code", manifest("A:read")},
 		{"wildcard", manifest("*")},
+		{"prefix wildcard", manifest("orders:*")},
 		{"whitespace", manifest("orders: read")},
 		{"duplicate", manifest("orders:read", "orders:read")},
 		{"empty name", service.AppPermissionManifest{ManifestVersion: "v1", Points: []service.AppPermissionPointInput{{Code: "a:read"}}}},

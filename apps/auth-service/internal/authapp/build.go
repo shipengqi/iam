@@ -284,7 +284,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Consents:       consents, ConsentBase: cfg.PagesBaseURL,
 		States: stateReader, Recovery: resetSvc,
 		DPoPVerify: dpopVerifier, Terms: termsService, GDPR: gdprService,
-		Pushed: pushedRequests,
+		Pushed: pushedRequests, Permissions: policySnapshots,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())

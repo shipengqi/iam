@@ -446,3 +446,61 @@ func TestAuthorizeIgnoresPermissionAttrs(t *testing.T) {
 		t.Fatalf("attrs overrode policy coords: %q/%q", checker.gotResource, checker.gotAction)
 	}
 }
+
+// TestAuthorizeScopeIsAuthorizationCeiling 证明 scope 真正参与判定：
+// 应用 token 的业务 scope 未覆盖请求的语义坐标时在策略判定之前拒绝，
+// 与 RBAC 拒绝区分为 SCOPE_INSUFFICIENT。
+func TestAuthorizeScopeIsAuthorizationCeiling(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", Scope: "openid orders:read",
+	}}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
+	checker := &fakePolicyChecker{allow: true}
+	client := newAuthorizeClient(t, verifier, states, checker)
+
+	req := authorizeReq()
+	req.PermissionResource = "orders:write"
+	req.PermissionAction = "write"
+	resp, err := client.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeScopeInsufficient {
+		t.Fatalf("out-of-scope response = %+v", resp)
+	}
+	if checker.calls != 0 {
+		t.Fatalf("scope rejection must short-circuit policy evaluation, calls = %d", checker.calls)
+	}
+
+	req.PermissionResource = "orders:read"
+	req.PermissionAction = "read"
+	resp, err = client.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.GetAllowed() || resp.GetErrorCode() != "" || checker.calls != 1 {
+		t.Fatalf("in-scope response = %+v, calls = %d", resp, checker.calls)
+	}
+}
+
+// TestAuthorizeBuiltinScopeUsesRBACOnly 保留 IAM 管理面语义：只有 OIDC
+// 内建 scope 的 token 由管理面 RBAC 判定，不会被 OAuth 授权面误拒。
+func TestAuthorizeBuiltinScopeUsesRBACOnly(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", Scope: "openid profile",
+	}}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
+	checker := &fakePolicyChecker{allow: true}
+	client := newAuthorizeClient(t, verifier, states, checker)
+
+	req := authorizeReq()
+	req.PermissionResource = "users:read"
+	req.PermissionAction = "read"
+	resp, err := client.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.GetAllowed() || checker.calls != 1 {
+		t.Fatalf("management token was rejected by scope gate: %+v calls=%d", resp, checker.calls)
+	}
+}

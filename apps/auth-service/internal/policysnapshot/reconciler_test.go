@@ -40,6 +40,9 @@ func (c *countingChecker) Evaluate(context.Context, string, string, string, stri
 func (c *countingChecker) AllRolesForSubject(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
+func (c *countingChecker) PermissionsForSubject(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
 func (c *countingChecker) Invalidate(string) { c.invalidations++ }
 func (c *countingChecker) EnsureLoaded(context.Context, string) error {
 	c.loads++

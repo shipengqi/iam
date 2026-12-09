@@ -20,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionmgmt"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -40,6 +41,12 @@ type Client = oidc.Client
 // ClientReader 供 OIDC 端点校验 client_id 与 redirect_uri。
 type ClientReader interface {
 	GetByClientID(ctx context.Context, tenantID, clientID string) (*Client, error)
+}
+
+// PermissionReader 是 OAuth 授权面的唯一来源：主体实际拥有的权限码。
+// 它与策略快照共用主库版本校验，角色撤销后下一次签发立即生效。
+type PermissionReader interface {
+	PermissionsFor(ctx context.Context, tenantID, subject string) ([]string, error)
 }
 
 // LogoutNotifier 是 E2 的 Back-Channel 通知 seam；实现负责签名、持久化与重试。
@@ -76,7 +83,8 @@ type OIDCRouter struct {
 	identity       *identity.Resolver
 	recovery       RecoveryService
 	dpopVerify     DPoPVerifier
-	pushed         parstore.Store // RFC 9126 PAR：request_uri 的唯一来源
+	pushed         parstore.Store   // RFC 9126 PAR：request_uri 的唯一来源
+	permissions    PermissionReader // scope 交集签发的权限码来源
 }
 
 // OIDCRouterDeps is the complete interface of the OIDC module. Every seam the
@@ -111,6 +119,8 @@ type OIDCRouterDeps struct {
 	GDPR       *gdpr.Service // R-26：用户数据导出与删除请求唯一入口
 	// Pushed 是 PAR（RFC 9126）的 request_uri 存储；authorize 只按引用取回参数。
 	Pushed parstore.Store
+	// Permissions 是 scope 交集签发的权威权限码来源（policysnapshot 实现）。
+	Permissions PermissionReader
 }
 
 // DPoPVerifier 是端点层对 DPoP 证明校验的最小依赖（纯校验，不写 token）。
@@ -125,7 +135,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		deps.Surface == nil || deps.Recovery == nil ||
 		deps.Auditor == nil || deps.States == nil || deps.SessionClients == nil ||
 		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil ||
-		deps.GDPR == nil || deps.Pushed == nil {
+		deps.GDPR == nil || deps.Pushed == nil || deps.Permissions == nil {
 		panic("handler: incomplete OIDC module dependencies")
 	}
 	sessions := deps.Sessions
@@ -144,7 +154,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
 		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
 		consents: deps.Consents, consentBase: deps.ConsentBase, dpopVerify: deps.DPoPVerify,
-		terms: termsService, gdpr: deps.GDPR, pushed: deps.Pushed,
+		terms: termsService, gdpr: deps.GDPR, pushed: deps.Pushed, permissions: deps.Permissions,
 	}
 	r.identity = identity.New(identity.Deps{
 		Verifier: userinfoVerifier{keys: deps.Keys},
@@ -766,6 +776,17 @@ func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseW
 	authReq.Methods = subject.Methods
 	authReq.AuthTime = subject.AuthTime
 	authReq.CredentialVersion = subject.CredentialVersion
+	// 交集签发：请求 scope 与主体实际权限码求交，OIDC 内建 scope 保留。
+	// 查询失败必须 fail-closed（503），不能退化成「没有任何权限」而签出
+	// 一个看起来正常的空 scope token。
+	granted, err := r.permissions.PermissionsFor(ctx, authReq.TenantID, subject.UserID)
+	if err != nil {
+		redirectError(err)
+		return
+	}
+	authReq.Scope = scopecheck.Narrow(authReq.Scope, func(code string) bool {
+		return sliceContains(granted, code)
+	})
 	url, err := r.flow.Authorize(ctx, authReq, subject.UserID)
 	if err != nil {
 		redirectError(err)
@@ -1003,7 +1024,27 @@ func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values, dpopJKT 
 	if dpopJKT != "" {
 		ctx = oidc.WithDPoP(ctx, dpopJKT)
 	}
-	tokens, err := r.flow.ClientCredentials(ctx, tenant, id, form.Get("scope"), resource)
+	// 机器主体的 scope 也必须落在角色权限内：否则 client_credentials
+	// 的 scope 与 RBAC 是两套并行机制，应用可以靠申请 scope 提权。
+	client, err := r.clients.GetByClientID(ctx, tenant, id)
+	if err != nil || client == nil || client.ServiceAccountID == "" {
+		protocolFail(w, oidc.ProtocolError("unauthorized_client", "client is not a service account"))
+		return
+	}
+	granted, err := r.permissions.PermissionsFor(ctx, tenant, client.ServiceAccountID)
+	if err != nil {
+		protocolFail(w, err)
+		return
+	}
+	requested := form.Get("scope")
+	scope := scopecheck.Narrow(requested, func(code string) bool {
+		return sliceContains(granted, code)
+	})
+	if scopecheck.HasBusinessScope(requested) && !scopecheck.HasBusinessScope(scope) {
+		protocolFail(w, oidc.ProtocolError("invalid_scope", "service account has none of the requested scopes"))
+		return
+	}
+	tokens, err := r.flow.ClientCredentials(ctx, tenant, id, scope, resource)
 	if err != nil {
 		protocolFail(w, err)
 		return

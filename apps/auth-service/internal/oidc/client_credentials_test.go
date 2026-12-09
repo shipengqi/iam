@@ -51,3 +51,29 @@ func TestClientCredentialsIssuesMachineTokenWithoutUserState(t *testing.T) {
 		t.Fatal("bad client secret must be denied")
 	}
 }
+
+// TestClientCheckBusinessScopeUsesDirectory 证明 apps.scopes 不再是业务 scope
+// 的签发依据：目录未声明的权限码必须 fail-closed，内建 scope 仍走注册白名单。
+func TestClientCheckBusinessScopeUsesDirectory(t *testing.T) {
+	c := &oidc.Client{
+		TenantID: "t1", ClientID: "app", Status: "active", ClientType: "public",
+		TokenEndpointAuthMethod: "none", GrantTypes: []string{"authorization_code"},
+		// apps.scopes 里还留着 orders:read，但目录里没有——不能据此签发。
+		Scopes:           []string{"openid", "profile", "orders:read"},
+		PermissionPoints: []string{},
+	}
+	if err := c.Check("authorization_code", "orders:read", ""); err == nil {
+		t.Fatal("business scope outside permission point directory must be rejected")
+	}
+	if err := c.Check("authorization_code", "openid profile", ""); err != nil {
+		t.Fatalf("registered builtin scopes must be accepted: %v", err)
+	}
+	c.PermissionPoints = []string{"orders:read"}
+	if err := c.Check("authorization_code", "openid orders:read", ""); err != nil {
+		t.Fatalf("directory-declared scope must be accepted: %v", err)
+	}
+	c.Scopes = []string{"openid"}
+	if err := c.Check("authorization_code", "profile", ""); err == nil {
+		t.Fatal("unregistered builtin scope must still be rejected")
+	}
+}

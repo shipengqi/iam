@@ -48,6 +48,14 @@ func (f *fakeChecker) Evaluate(ctx context.Context, _, _, _, _, _ string, _ map[
 	return rbac.Decision{Allowed: f.allow, Version: 7}, nil
 }
 
+func (f *fakeChecker) PermissionsForSubject(ctx context.Context, _, _ string) ([]string, error) {
+	f.record(ctx)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []string{"orders:read"}, nil
+}
+
 func (f *fakeChecker) AllRolesForSubject(ctx context.Context, _, _ string) ([]string, error) {
 	f.roleCall++
 	f.record(ctx)

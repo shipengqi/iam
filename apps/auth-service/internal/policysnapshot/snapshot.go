@@ -30,6 +30,9 @@ type Checker interface {
 	// AllRolesForSubject 按 userID 返回全部角色（含组织级绑定），不经过 Casbin
 	// 组织作用域——ValidateToken 的角色来源必须是它。
 	AllRolesForSubject(ctx context.Context, tenantID, subject string) ([]string, error)
+	// PermissionsForSubject 返回主体经角色获得的 allow 权限码，供 OAuth
+	// 授权面（scope 交集签发）使用。
+	PermissionsForSubject(ctx context.Context, tenantID, subject string) ([]string, error)
 	Invalidate(tenantID string)
 	EnsureLoaded(ctx context.Context, tenantID string) error
 	LoadedTenants() []string
@@ -98,6 +101,23 @@ func (s *Snapshot) RolesFor(ctx context.Context, tenantID, subject string) ([]st
 		return nil, unavailable()
 	}
 	return roles, nil
+}
+
+// PermissionsFor 返回主体的权限码全集。查询失败返回精确 503，绝不降级成
+// 空集合——空集合是合法的「没有任何权限」，与存储/快照不可用严格区分。
+func (s *Snapshot) PermissionsFor(ctx context.Context, tenantID, subject string) ([]string, error) {
+	if s == nil || s.checker == nil || tenantID == "" || subject == "" {
+		return nil, unavailable()
+	}
+	bound, err := bindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, unavailable()
+	}
+	codes, err := s.checker.PermissionsForSubject(bound, tenantID, subject)
+	if err != nil {
+		return nil, unavailable()
+	}
+	return codes, nil
 }
 
 // Invalidate 供 MQ policy.changed 消费者调用，清指定租户的策略快照。

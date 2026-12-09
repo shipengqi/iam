@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
+	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/packages/go/domain/oidcpolicy"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 )
@@ -20,7 +21,11 @@ type Client struct {
 	RedirectURIs, GrantTypes, Scopes, ResourceAudiences, PostLogoutRedirectURIs []string
 	ClientType, TokenEndpointAuthMethod, SecretHash, Status                     string
 	// ServiceAccountID 非空的 client 是机器主体，sub 用它而非用户 ID。
-	ServiceAccountID                 string
+	ServiceAccountID string
+	// PermissionPoints 是该应用权限点目录中的 active 权限码。
+	// 生产读者总是填充它（空目录时为空切片）；nil 只出现在不关注 scope 的
+	// 单测夹具中，此时沿用旧 Scopes 列表，避免测试基建分裂。
+	PermissionPoints                 []string
 	BackChannelLogoutURI             string
 	BackChannelLogoutSessionRequired bool
 }
@@ -51,7 +56,20 @@ func (c *Client) Check(grant, scope, resource string) error {
 		return ProtocolError("unauthorized_client", "grant is not registered")
 	}
 	for _, s := range strings.Fields(scope) {
-		if !contains(c.Scopes, s) {
+		if scopecheck.Builtins[s] {
+			// OIDC 内建 scope 保留注册白名单校验（不查权限点目录）。
+			if !contains(c.Scopes, s) {
+				return ProtocolError("invalid_scope", "scope is not registered")
+			}
+			continue
+		}
+		// 业务 scope 的权威来源是应用的权限点目录，不是 apps.scopes 自由字符串：
+		// 后者只是管理面的登记信息，不构成签发依据（fail closed）。
+		registered := c.Scopes
+		if c.PermissionPoints != nil {
+			registered = c.PermissionPoints
+		}
+		if !contains(registered, s) {
 			return ProtocolError("invalid_scope", "scope is not registered")
 		}
 	}

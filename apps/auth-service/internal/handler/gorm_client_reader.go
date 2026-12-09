@@ -49,6 +49,18 @@ func (r *GormClientReader) GetByClientID(ctx context.Context, tenantID, clientID
 	if len(c.RedirectURIs) > 0 {
 		c.RedirectURI = c.RedirectURIs[0]
 	}
+	// 业务 scope 只从应用自助注册的 active 权限点目录派生。
+	// 这里必须显式填充空切片：nil 在 Client.Check 中保留给单测夹具，
+	// 生产路径不允许因为目录为空而回退到 apps.scopes 的自由字符串。
+	var points []domain.AppPermissionPoint
+	if err := scoped.Where("tenant_id = ? AND app_id = ? AND status = ?", tenantID, app.ID, "active").
+		Find(&points).Error; err != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "client permission points unavailable", nil)
+	}
+	c.PermissionPoints = make([]string, 0, len(points))
+	for _, point := range points {
+		c.PermissionPoints = append(c.PermissionPoints, point.Code)
+	}
 	return c, nil
 }
 

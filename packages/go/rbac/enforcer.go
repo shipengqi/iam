@@ -4,6 +4,7 @@ package rbac
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -477,6 +478,47 @@ func rolesFromSnapshot(snap *tenantSnapshot, tenantID, subject string) []string 
 		out = append(out, b.Role)
 	}
 	return out
+}
+
+// PermissionsForSubject 返回 subject 在租户内经直接角色与角色继承获得的
+// allow 权限码全集，不经过组织作用域过滤。
+//
+// 用途是 OAuth 授权面：token 的 scope 必须能被主体实际拥有的权限码覆盖。
+// 它与 Check/CheckInOrg 共用同一份策略快照与主库版本校验，因此撤销角色后
+// 下一次签发立即使用新权限，不会在 TTL 窗口内继续签出旧 scope。
+func (e *Enforcer) PermissionsForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
+	snap, err := e.getSnapshot(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	roles := map[string]bool{}
+	for _, role := range rolesFromSnapshot(snap, tenantID, subject) {
+		roles[role] = true
+		for _, ancestor := range snap.roleHierarchy.Ancestors(role) {
+			roles[ancestor] = true
+		}
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, policy := range snap.policies {
+		if policy.TenantID != tenantID && policy.TenantID != "" {
+			continue
+		}
+		if !roles[policy.Role] || seen[policy.Code] {
+			continue
+		}
+		if NormalizeEffect(policy.Effect) != "allow" {
+			continue
+		}
+		code := strings.TrimSpace(policy.Code)
+		if code == "" {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // RolesForSubject 返回 subject 在租户级作用域的直接角色（供 SDK/前端使用）。

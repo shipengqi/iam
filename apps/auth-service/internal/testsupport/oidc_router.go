@@ -75,6 +75,8 @@ type OIDCRouterOptions struct {
 	GDPR           *gdpr.Service
 	// Pushed 是 PAR 存储；零值使用内存后端，与生产同一实现。
 	Pushed parstore.Store
+	// Permissions 是 scope 交集签发的权限来源；测试默认放行其请求的权限码。
+	Permissions handler.PermissionReader
 }
 
 // OIDCRouter builds the same complete module shape as production. Tests and
@@ -153,8 +155,13 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 	if pushed == nil {
 		pushed = parstore.New(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 	}
+	permissions := opts.Permissions
+	if permissions == nil {
+		permissions = PermissivePermissions{}
+	}
 	return handler.NewOIDCRouter(handler.OIDCRouterDeps{
-		Surface: surface, Flow: flow, Keys: keys, Clients: clients,
+		Permissions: permissions,
+		Surface:     surface, Flow: flow, Keys: keys, Clients: clients,
 		Auth: auth, Issuer: issuer, Admission: adm, Limiter: limiter,
 		Auditor: auditor, Sessions: sessions, SessionIss: sessionIss,
 		Revocation: revocation, SessionClients: sessionClients,
@@ -163,6 +170,14 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		Consents:       consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
 		States: states, Recovery: recovery, GDPR: gdprService, Pushed: pushed,
 	})
+}
+
+// PermissivePermissions 是测试 adapter：按请求原样授予权限码，
+// 让不关注 scope 的用例继续验证自己那条语义；关注交集签发的用例显式注入。
+type PermissivePermissions struct{}
+
+func (PermissivePermissions) PermissionsFor(_ context.Context, _ string, _ string) ([]string, error) {
+	return []string{"*"}, nil
 }
 
 // introspectAuth 默认允许测试客户端匿名调用；显式注入则完全交给调用方的策略。

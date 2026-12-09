@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -41,6 +42,9 @@ const (
 	CodeTenantNotFound       = tenantadmission.CodeTenantNotFound
 	CodeSessionNotFound      = "SESSION_NOT_FOUND"
 	CodeValidation           = "VALIDATION_ERROR"
+	// CodeScopeInsufficient 是 OAuth 授权面拒绝，与 RBAC 的策略拒绝区分：
+	// 前者表示 token 的 scope 从未覆盖该语义坐标，后者表示主体角色不允许。
+	CodeScopeInsufficient = "SCOPE_INSUFFICIENT"
 )
 
 // CodeSuperAdminRole is a legacy business label, never platform authority.
@@ -426,6 +430,17 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	}
 	if semantic := strings.TrimSpace(req.GetPermissionAction()); semantic != "" {
 		action = semantic
+	}
+	// OAuth 授权面：应用签发的 token 带业务 scope，请求的语义坐标必须被
+	// scope 覆盖。IAM 管理面 token 只带 OIDC 内建 scope，授权面由管理面
+	// RBAC 表达（见 scopecheck.HasBusinessScope 的注释），不在此重复判定。
+	if scopecheck.HasBusinessScope(resolved.Claims.Scope) &&
+		!scopecheck.Covers(resolved.Claims.Scope, resource, action) {
+		return &authpb.AuthorizeResponse{
+			Allowed: false, UserId: resolved.Claims.Subject, TenantId: tenantID,
+			IdentityTenantId: tenantID, ErrorCode: CodeScopeInsufficient,
+			ActorType: identity.ActorTypeFor(resolved.Claims),
+		}, nil
 	}
 	decision, err := s.policies.Evaluate(ctx, tenantID, resolved.Claims.Subject,
 		req.GetOrgId(), resource, action, attrs)
