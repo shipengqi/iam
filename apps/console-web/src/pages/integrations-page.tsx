@@ -1,7 +1,8 @@
 import { t } from "../i18n/index.ts";
 // SCIM / Webhook 集成
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import { ListHint, ListToolbar } from "../list-controls.tsx";
 import type { Webhook } from "../data.ts";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
@@ -54,6 +55,20 @@ export function IntegrationsPage() {
   const [confirmWebhook, setConfirmWebhook] = useState<Webhook | null>(null);
   const [webhookFormError, setWebhookFormError] = useState<string | null>(null);
   const [webhookForm, setWebhookForm] = useState({ url: "", secret: "", events: ["user.changed"] as string[] });
+  const [tokenSearch, setTokenSearch] = useState("");
+  const [webhookSearch, setWebhookSearch] = useState("");
+  const tokenQuery = tokenSearch.trim().toLocaleLowerCase();
+  const webhookQuery = webhookSearch.trim().toLocaleLowerCase();
+  const filteredTokens = useMemo(() => {
+    if (!tokenQuery) return data.scimTokens;
+    return data.scimTokens.filter((token) => [token.name, token.prefix, token.lastUsed]
+      .some((value) => value.toLocaleLowerCase().includes(tokenQuery)));
+  }, [data.scimTokens, tokenQuery]);
+  const filteredWebhooks = useMemo(() => {
+    if (!webhookQuery) return data.webhooks;
+    return data.webhooks.filter((hook) => [hook.url, hook.events.join(", "), hook.status]
+      .some((value) => value.toLocaleLowerCase().includes(webhookQuery)));
+  }, [data.webhooks, webhookQuery]);
   const confirmingToken = data.scimTokens.find((token) => token.id === confirmToken) ?? null;
 
   function openWebhookForm() {
@@ -101,41 +116,63 @@ export function IntegrationsPage() {
       <div className="two-col">
         <Panel title="SCIM Token" subtitle={t("integrations.scimDesc")}
           actions={<><RefreshHint visible={loading} /><OriginBadge origin={origins.scimTokens} /><button className="btn primary" onClick={() => setAddingToken(true)}>{t("integrations.createToken")}</button></>}>
+          <ListToolbar query={tokenSearch} onQuery={setTokenSearch} placeholder={t("integrations.searchPlaceholder")} />
+          {tokenQuery && !loading ? (
+            <ListHint>{t("list.loaded", { start: filteredTokens.length ? 1 : 0, end: filteredTokens.length, total: data.scimTokens.length })}</ListHint>
+          ) : null}
           <div className="row c4 head"><span>{t("common.name")}</span><span>{t("identity.prefix")}</span><span>{t("integrations.lastUsed")}</span><span>{t("permissions.action")}</span></div>
           {loading ? <LoadingRows columns={4} /> : null}
-          {!loading ? data.scimTokens.map((token) => (
-            <div className="row c4" key={token.id}>
-              <span>{token.name}</span><span className="mono small">{token.prefix}</span><span className="mono small">{token.lastUsed || "—"}</span>
-              <button className="btn ghost small" onClick={() => setConfirmToken(token.id)}>{t("integrations.revoke")}</button>
+          {!loading && filteredTokens.length ? (
+            <div className="list-scroll">
+              {filteredTokens.map((token) => (
+                <div className="row c4" key={token.id}>
+                  <span>{token.name}</span><span className="mono small">{token.prefix}</span><span className="mono small">{token.lastUsed || "—"}</span>
+                  <button className="btn ghost small" onClick={() => setConfirmToken(token.id)}>{t("integrations.revoke")}</button>
+                </div>
+              ))}
             </div>
-          )) : null}
+          ) : null}
           {!loading && !data.scimTokens.length ? <EmptyState title={t("integrations.noTokens")} description={t("integrations.tokenDesc")} /> : null}
+          {!loading && data.scimTokens.length && !filteredTokens.length ? (
+            <EmptyState title={t("list.noMatch")} description={t("list.noMatchDesc")} />
+          ) : null}
         </Panel>
         <Panel title={t("integrations.webhook")} subtitle={t("integrations.hmacHint")}
           actions={<><RefreshHint visible={loading} /><OriginBadge origin={origins.webhooks} /><button className="btn primary" onClick={openWebhookForm}>{t("integrations.addWebhook")}</button></>}>
+          <ListToolbar query={webhookSearch} onQuery={setWebhookSearch} placeholder={t("integrations.searchPlaceholder")} />
+          {webhookQuery && !loading ? (
+            <ListHint>{t("list.loaded", { start: filteredWebhooks.length ? 1 : 0, end: filteredWebhooks.length, total: data.webhooks.length })}</ListHint>
+          ) : null}
           <div className="row c4 head"><span>{t("integrations.webhookUrl")}</span><span>{t("audit.event")}</span><span>{t("common.status")}</span><span>{t("permissions.action")}</span></div>
           {loading ? <LoadingRows columns={4} /> : null}
-          {!loading ? data.webhooks.map((item) => (
-            <div className="row c4" key={item.id}>
-              <span className="mono small">{item.url}</span>
-              <span className="small">{item.events.length ? item.events.join(", ") : "—"}</span>
-              <span><Status value={item.status} /></span>
-              <span>
-                <PendingRegion target={item.id} className="head-actions">
-                  <button
-                    className="btn ghost small"
-                    disabled={!canTestWebhook(item)}
-                    title={canTestWebhook(item) ? t("integrations.webhookTestHint") : t("integrations.webhookTestNeedsSubscription")}
-                    onClick={() => void testWebhook(item.id)}
-                  >{t("integrations.webhookTest")}</button>
-                  <button className="btn ghost small" onClick={() => void toggleWebhook(item.id)}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
-                  <button className="btn ghost small" onClick={() => setConfirmWebhook(item)}>{t("common.delete")}</button>
-                </PendingRegion>
-              </span>
+          {!loading && filteredWebhooks.length ? (
+            <div className="list-scroll">
+              {filteredWebhooks.map((item) => (
+                <div className="row c4" key={item.id}>
+                  <span className="mono small">{item.url}</span>
+                  <span className="small">{item.events.length ? item.events.join(", ") : "—"}</span>
+                  <span><Status value={item.status} /></span>
+                  <span>
+                    <PendingRegion target={item.id} className="head-actions">
+                      <button
+                        className="btn ghost small"
+                        disabled={!canTestWebhook(item)}
+                        title={canTestWebhook(item) ? t("integrations.webhookTestHint") : t("integrations.webhookTestNeedsSubscription")}
+                        onClick={() => void testWebhook(item.id)}
+                      >{t("integrations.webhookTest")}</button>
+                      <button className="btn ghost small" onClick={() => void toggleWebhook(item.id)}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
+                      <button className="btn ghost small" onClick={() => setConfirmWebhook(item)}>{t("common.delete")}</button>
+                    </PendingRegion>
+                  </span>
+                </div>
+              ))}
             </div>
-          )) : null}
+          ) : null}
           {!loading && !data.webhooks.length ? (
             <EmptyState title={t("integrations.noWebhooks")} description={t("integrations.webhookDesc")} />
+          ) : null}
+          {!loading && data.webhooks.length && !filteredWebhooks.length ? (
+            <EmptyState title={t("list.noMatch")} description={t("list.noMatchDesc")} />
           ) : null}
         </Panel>
       </div>

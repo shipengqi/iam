@@ -479,7 +479,12 @@ func (r *Router) listOrgs(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	list, err := r.orgSvc.List(ctx, offset, limit)
+	q, err := parseSearch(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	list, err := r.orgSvc.List(ctx, q, offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -617,7 +622,12 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", offset, limit)
+	q, err := parseSearch(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", q, c.Query("status"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -873,7 +883,12 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), offset, limit)
+	q, err := parseSearch(req)
+	if err != nil {
+		response.Fail(w, err)
+		return
+	}
+	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), q, c.Query("status"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -47,11 +48,17 @@ func (r *MemoryABACPolicyStore) GetByID(_ context.Context, id string) (*domain.A
 	return &clone, nil
 }
 
-func (r *MemoryABACPolicyStore) List(_ context.Context, offset, limit int) ([]domain.ABACPolicy, error) {
+func (r *MemoryABACPolicyStore) List(_ context.Context, q string, offset, limit int) ([]domain.ABACPolicy, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	needle := strings.ToLower(strings.TrimSpace(q))
 	out := make([]domain.ABACPolicy, 0, len(r.policies))
 	for _, policy := range r.policies {
+		if needle != "" && !strings.Contains(strings.ToLower(policy.Name), needle) &&
+			!strings.Contains(strings.ToLower(policy.Resource), needle) &&
+			!strings.Contains(strings.ToLower(policy.Action), needle) {
+			continue
+		}
 		out = append(out, *policy)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -70,10 +77,22 @@ func (r *MemoryABACPolicyStore) List(_ context.Context, offset, limit int) ([]do
 	return out[offset:end], nil
 }
 
-func (r *MemoryABACPolicyStore) Count(context.Context) (int, error) {
+func (r *MemoryABACPolicyStore) Count(_ context.Context, q string) (int, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return len(r.policies), nil
+	needle := strings.ToLower(strings.TrimSpace(q))
+	if needle == "" {
+		return len(r.policies), nil
+	}
+	count := 0
+	for _, policy := range r.policies {
+		if strings.Contains(strings.ToLower(policy.Name), needle) ||
+			strings.Contains(strings.ToLower(policy.Resource), needle) ||
+			strings.Contains(strings.ToLower(policy.Action), needle) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (r *MemoryABACPolicyStore) Update(_ context.Context, policy *domain.ABACPolicy) error {

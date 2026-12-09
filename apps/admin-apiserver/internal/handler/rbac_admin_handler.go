@@ -61,12 +61,17 @@ func (r *Router) listRoles(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	roles, total, err := r.rbacAdminSvc.ListRoles(ctx, offset, limit)
+	q, err := parseSearch(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.OK(c.Writer, map[string]any{"items": roles, "total": total})
+	roles, total, err := r.rbacAdminSvc.ListRoles(ctx, q, offset, limit)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"items": roles, "total": total, "offset": offset, "limit": limit})
 }
 
 func (r *Router) updateRole(c *gin.Context) {
@@ -129,12 +134,17 @@ func (r *Router) listPermissions(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	list, total, err := r.rbacAdminSvc.ListPermissions(ctx, offset, limit)
+	q, err := parseSearch(c.Request)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.OK(c.Writer, map[string]any{"items": list, "total": total})
+	list, total, err := r.rbacAdminSvc.ListPermissions(ctx, q, offset, limit)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"items": list, "total": total, "offset": offset, "limit": limit})
 }
 
 func (r *Router) deletePermission(c *gin.Context) {
@@ -174,12 +184,22 @@ func (r *Router) listBindings(c *gin.Context) {
 		return
 	}
 	ctx, _ := r.tenantContext(c.Request)
-	list, err := r.rbacAdminSvc.ListBindings(ctx, c.Query("user_id"))
+	offset, limit, err := parsePage(c.Request, service.PageDefaultABAC, service.PageMax)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.OK(c.Writer, map[string]any{"items": list})
+	q, err := parseSearch(c.Request)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	list, total, err := r.rbacAdminSvc.ListBindingsPage(ctx, c.Query("user_id"), c.Query("role_id"), q, offset, limit)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"items": list, "total": total, "offset": offset, "limit": limit})
 }
 
 func (r *Router) deleteBinding(c *gin.Context) {

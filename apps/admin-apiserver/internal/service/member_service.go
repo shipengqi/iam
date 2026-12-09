@@ -64,7 +64,7 @@ func NewMemberService(repo repository.MemberRepository, resolver ScopeResolver) 
 	return &MemberService{repo: repo, resolver: resolver, read: newMemberRead(repo, resolver)}
 }
 
-func (s *MemberService) List(ctx context.Context, resource, action, orgID string, offset, limit int) (*MemberPage, error) {
+func (s *MemberService) List(ctx context.Context, resource, action, orgID, q, status string, offset, limit int) (*MemberPage, error) {
 	scopes, err := s.read.scopes(ctx, resource, action)
 	if err != nil {
 		return nil, err
@@ -73,11 +73,11 @@ func (s *MemberService) List(ctx context.Context, resource, action, orgID string
 	if err != nil {
 		return nil, err
 	}
-	users, err := s.repo.ListScoped(ctx, scopes.members, strings.TrimSpace(orgID), page.Offset, page.Limit)
+	users, err := s.repo.ListScoped(ctx, scopes.members, strings.TrimSpace(orgID), q, status, page.Offset, page.Limit)
 	if err != nil {
 		return nil, mapMemberError(err)
 	}
-	total, err := s.repo.CountScoped(ctx, scopes.members, strings.TrimSpace(orgID))
+	total, err := s.repo.CountScoped(ctx, scopes.members, strings.TrimSpace(orgID), q, status)
 	if err != nil {
 		return nil, mapMemberError(err)
 	}
@@ -93,7 +93,7 @@ func (s *MemberService) Export(ctx context.Context, resource, action, orgID stri
 	if err != nil {
 		return nil, err
 	}
-	users, err := s.repo.ListScoped(ctx, scopes.members, strings.TrimSpace(orgID), 0, PageMax)
+	users, err := s.repo.ListScoped(ctx, scopes.members, strings.TrimSpace(orgID), "", "", 0, PageMax)
 	if err != nil {
 		return nil, mapMemberError(err)
 	}

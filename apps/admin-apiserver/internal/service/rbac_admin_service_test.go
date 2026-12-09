@@ -40,7 +40,7 @@ func (r *stubRBACRepo) CreateBinding(_ context.Context, b *domain.RoleBinding) e
 
 // 其余方法不被 CreateBinding 校验路径调用。
 func (r *stubRBACRepo) CreateRole(context.Context, *domain.Role) error { panic("unexpected") }
-func (r *stubRBACRepo) ListRoles(context.Context, int, int) ([]domain.Role, int64, error) {
+func (r *stubRBACRepo) ListRoles(context.Context, string, int, int) ([]domain.Role, int64, error) {
 	panic("unexpected")
 }
 func (r *stubRBACRepo) UpdateRole(context.Context, *domain.Role) error { panic("unexpected") }
@@ -51,7 +51,7 @@ func (r *stubRBACRepo) CreatePermission(context.Context, *domain.Permission) err
 func (r *stubRBACRepo) GetPermission(context.Context, string) (*domain.Permission, error) {
 	panic("unexpected")
 }
-func (r *stubRBACRepo) ListPermissions(context.Context, int, int) ([]domain.Permission, int64, error) {
+func (r *stubRBACRepo) ListPermissions(context.Context, string, int, int) ([]domain.Permission, int64, error) {
 	panic("unexpected")
 }
 func (r *stubRBACRepo) DeletePermission(context.Context, string) error { panic("unexpected") }
@@ -66,6 +66,9 @@ func (r *stubRBACRepo) ListBindings(_ context.Context, userID string) ([]domain.
 		}
 	}
 	return out, nil
+}
+func (r *stubRBACRepo) ListBindingsPage(context.Context, string, string, string, int, int) ([]domain.RoleBinding, int64, error) {
+	panic("unexpected")
 }
 func (r *stubRBACRepo) DeleteBinding(context.Context, string) error { panic("unexpected") }
 func (r *stubRBACRepo) CreateRoleExclusion(_ context.Context, e *domain.RoleExclusion) error {

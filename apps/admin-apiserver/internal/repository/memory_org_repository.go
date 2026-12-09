@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository/orgpath"
@@ -66,11 +67,16 @@ func (r *MemoryOrgRepository) GetByPath(ctx context.Context, path string) (*doma
 	return nil, ErrNotFound
 }
 
-func (r *MemoryOrgRepository) ListByTenant(ctx context.Context, offset, limit int) ([]domain.Org, error) {
+func (r *MemoryOrgRepository) ListByTenant(ctx context.Context, q string, offset, limit int) ([]domain.Org, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	needle := strings.ToLower(strings.TrimSpace(q))
 	list := make([]domain.Org, 0, len(r.orgs))
 	for _, o := range r.orgs {
+		if needle != "" && !strings.Contains(strings.ToLower(o.Name), needle) &&
+			!strings.Contains(strings.ToLower(o.Code), needle) {
+			continue
+		}
 		list = append(list, *o)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })

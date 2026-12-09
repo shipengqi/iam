@@ -1,7 +1,10 @@
 import { t } from "../i18n/index.ts";
 // 用户目录
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
+import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
+import { api } from "../api.ts";
+import { useCollectionPage } from "../use-collection-page.ts";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { OrgMultiPicker } from "../org-multi-picker.tsx";
@@ -29,7 +32,17 @@ export function UsersPage() {
   const emailPending = useWritePending("USER_EMAIL_UPDATE");
   const orgsPending = useWritePending("USER_ORGS_UPDATE");
   const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
+  const [offset, setOffset] = useState(0);
+  const usersPage = useCollectionPage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, offset, limit: 50 });
+  // 写操作会刷新全局集合；分页列表也必须跟随否则详情与列表停留在写前快照。
+  const globalUsersRef = useRef(data.users);
+  useEffect(() => {
+    if (globalUsersRef.current === data.users) return;
+    globalUsersRef.current = data.users;
+    void usersPage.reload();
+  }, [data.users, usersPage.reload]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -41,13 +54,8 @@ export function UsersPage() {
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
 
-  const filtered = useMemo(() => data.users.filter((user) => {
-    const inScope = !scope || user.orgIds.includes(scope);
-    const matchesSearch = !search || user.name.includes(search) || user.username.includes(search) || user.email.includes(search);
-    const matchesStatus = status === "all" || user.status === status;
-    return inScope && matchesSearch && matchesStatus;
-  }), [data.users, scope, search, status]);
-  const selected = data.users.find((user) => user.id === selectedId) || filtered[0] || null;
+  const filtered = useMemo(() => usersPage.items.filter((user) => !scope || user.orgIds.includes(scope)), [usersPage.items, scope]);
+  const selected = usersPage.items.find((user) => user.id === selectedId) || filtered[0] || null;
   const orgName = (id: string) => directory.name(id);
   const editedUser = data.users.find((user) => user.id === editing) ?? null;
 
@@ -128,23 +136,25 @@ export function UsersPage() {
       <div className="split">
         <ScopeRail title={t("common.scope")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
-          <div className="toolbar">
-            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("users.searchPlaceholder")} aria-label={t("users.searchAria")} />
+          <ListToolbar query={search} onQuery={setSearch} placeholder={t("users.searchPlaceholder")}>
             <div className="segmented" role="group" aria-label={t("users.statusFilter")}>
               {[
                 ["all", t("common.all")],
                 ["active", statusLabel("active")],
                 ["disabled", statusLabel("disabled")],
               ].map(([value, label]) => (
-                <button key={value} className={status === value ? "active" : ""} onClick={() => setStatus(value)}>{label}</button>
+                <button key={value} className={status === value ? "active" : ""} onClick={() => { setStatus(value); setOffset(0); }}>{label}</button>
               ))}
             </div>
-          </div>
+            <button className="btn" onClick={() => { setQuery(search.trim()); setOffset(0); }}>{t("audit.filter")}</button>
+          </ListToolbar>
           <p className="hint main-hint">{t("users.scopeHint")}</p>
-          {loading ? <LoadingRows columns={4} /> : null}
-          {!loading && filtered.length ? (
+          {usersPage.loading ? <LoadingRows columns={4} /> : null}
+          {usersPage.error ? <ListHint role="alert">{usersPage.error}</ListHint> : null}
+          {!usersPage.loading && !usersPage.error && filtered.length ? (
             <>
               <div className="row c4 head"><span>{t("users.name")}</span><span>{t("common.status")}</span><span>{t("nav.orgs")}</span><span className="right">{t("users.lastLogin")}</span></div>
+              <div className="list-scroll">
               {filtered.map((user) => (
                 <div
                   key={user.id}
@@ -160,9 +170,11 @@ export function UsersPage() {
                   <span className="mono small right">{user.lastLogin ?? "—"}</span>
                 </div>
               ))}
+              </div>
+              <ListFooter total={usersPage.total} offset={usersPage.offset} limit={usersPage.limit} busy={usersPage.loading} onPage={setOffset} />
             </>
           ) : null}
-          {!loading && !filtered.length ? (
+          {!loading && !usersPage.loading && !usersPage.error && !filtered.length ? (
             <EmptyState title={t("users.noMatch")} description={t("users.noMatchDesc")} />
           ) : null}
         </div>

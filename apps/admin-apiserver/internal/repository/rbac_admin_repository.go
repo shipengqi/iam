@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"time"
 
@@ -20,18 +21,19 @@ type RBACRepository interface {
 	// Roles
 	CreateRole(ctx context.Context, role *domain.Role) error
 	GetRole(ctx context.Context, id string) (*domain.Role, error)
-	ListRoles(ctx context.Context, offset, limit int) ([]domain.Role, int64, error)
+	ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error)
 	UpdateRole(ctx context.Context, role *domain.Role) error
 	DeleteRole(ctx context.Context, id string) error
 	// Permissions
 	CreatePermission(ctx context.Context, p *domain.Permission) error
 	GetPermission(ctx context.Context, id string) (*domain.Permission, error)
-	ListPermissions(ctx context.Context, offset, limit int) ([]domain.Permission, int64, error)
+	ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error)
 	DeletePermission(ctx context.Context, id string) error
 	// Bindings
 	CreateBinding(ctx context.Context, b *domain.RoleBinding) error
 	GetBinding(ctx context.Context, id string) (*domain.RoleBinding, error)
 	ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error)
+	ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error)
 	DeleteBinding(ctx context.Context, id string) error
 	// Role-Permission
 	GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error
@@ -107,20 +109,32 @@ func (r *GormRBACRepository) GetRole(ctx context.Context, id string) (*domain.Ro
 	return &role, nil
 }
 
-func (r *GormRBACRepository) ListRoles(ctx context.Context, offset, limit int) ([]domain.Role, int64, error) {
+func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	query := s.Model(&domain.Role{})
+	if q != "" {
+		query = query.Where("code LIKE ? OR name LIKE ? OR description LIKE ?", likePattern(q), likePattern(q), likePattern(q))
+	}
 	var total int64
-	if err := s.Model(&domain.Role{}).Count(&total).Error; err != nil {
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var roles []domain.Role
-	if err := s.Order("created_at DESC").Offset(offset).Limit(limit).Find(&roles).Error; err != nil {
+	if err := query.Order("created_at DESC").Offset(offset).Limit(limit).Find(&roles).Error; err != nil {
 		return nil, 0, err
 	}
 	return roles, total, nil
+}
+
+// likePattern 把用户关键词收口为字面量 LIKE 模式：% 与 _ 只作为普通字符匹配。
+func likePattern(q string) string {
+	q = strings.ReplaceAll(q, `\`, `\\`)
+	q = strings.ReplaceAll(q, "%", `\%`)
+	q = strings.ReplaceAll(q, "_", `\_`)
+	return "%" + q + "%"
 }
 
 func (r *GormRBACRepository) UpdateRole(ctx context.Context, role *domain.Role) error {
@@ -199,17 +213,22 @@ func (r *GormRBACRepository) GetPermission(ctx context.Context, id string) (*dom
 	return &p, nil
 }
 
-func (r *GormRBACRepository) ListPermissions(ctx context.Context, offset, limit int) ([]domain.Permission, int64, error) {
+func (r *GormRBACRepository) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	query := s.Model(&domain.Permission{})
+	if q != "" {
+		query = query.Where("code LIKE ? OR resource LIKE ? OR action LIKE ? OR description LIKE ?",
+			likePattern(q), likePattern(q), likePattern(q), likePattern(q))
+	}
 	var total int64
-	if err := s.Model(&domain.Permission{}).Count(&total).Error; err != nil {
+	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var list []domain.Permission
-	if err := s.Order("created_at DESC").Offset(offset).Limit(limit).Find(&list).Error; err != nil {
+	if err := query.Order("created_at DESC").Offset(offset).Limit(limit).Find(&list).Error; err != nil {
 		return nil, 0, err
 	}
 	return list, total, nil
@@ -309,14 +328,45 @@ func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([
 		return nil, err
 	}
 	var out []domain.RoleBinding
-	q := membership.EffectiveBindings(s).Order("created_at DESC")
+	query := membership.EffectiveBindings(s).Order("created_at DESC")
 	if userID != "" {
-		q = q.Where("user_id = ?", userID)
+		query = query.Where("user_id = ?", userID)
 	}
-	if err := q.Find(&out).Error; err != nil {
+	if err := query.Find(&out).Error; err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (r *GormRBACRepository) ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	// 分页视图才需要用户/角色名搜索；join 只作用于读查询，不改变有效授权的判据。
+	query := membership.EffectiveBindings(s).
+		Joins("JOIN users u ON u.id = role_bindings.user_id AND u.tenant_id = role_bindings.tenant_id").
+		Joins("JOIN roles rb ON rb.id = role_bindings.role_id AND rb.tenant_id = role_bindings.tenant_id")
+	if userID != "" {
+		query = query.Where("role_bindings.user_id = ?", userID)
+	}
+	if roleID != "" {
+		query = query.Where("role_bindings.role_id = ?", roleID)
+	}
+	if q != "" {
+		like := likePattern(q)
+		query = query.Where("u.display_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR rb.name LIKE ? OR rb.code LIKE ?",
+			like, like, like, like, like)
+	}
+	var total int64
+	if err := query.Distinct("role_bindings.id").Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var out []domain.RoleBinding
+	if err := query.Distinct("role_bindings.*").Order("role_bindings.created_at DESC").Offset(offset).Limit(limit).Find(&out).Error; err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
 }
 
 func (r *GormRBACRepository) DeleteBinding(ctx context.Context, id string) error {

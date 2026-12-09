@@ -11,7 +11,7 @@ test("组织作用域只显示直接归属成员，切换页面后清空作用�
   // 作用域提示的文字左边应与搜索框、列表列对齐，而不是贴住 split 左侧边框。
   const hintTextLeft = await page.locator(".split-main .main-hint").evaluate((el) =>
     el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
-  const searchLeft = (await page.getByRole("searchbox", { name: "搜索用户" }).boundingBox())!.x;
+  const searchLeft = (await page.getByRole("searchbox", { name: "搜索姓名或邮箱" }).boundingBox())!.x;
   expect(Math.abs(hintTextLeft - searchLeft)).toBeLessThanOrEqual(1);
 
   const rail = page.locator(".scope-rail");

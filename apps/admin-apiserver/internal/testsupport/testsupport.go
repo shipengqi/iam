@@ -7,6 +7,7 @@ package testsupport
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,28 +56,51 @@ func NewMemberStore(users repository.UserRepository) *MemberStore {
 	return &MemberStore{users: users, rows: map[string][]domain.UserOrg{}}
 }
 
-func (m *MemberStore) ListScoped(ctx context.Context, _ datascope.Scope, orgID string, offset, limit int) ([]domain.User, error) {
-	users, err := m.users.List(ctx, offset, limit)
+func (m *MemberStore) ListScoped(ctx context.Context, _ datascope.Scope, orgID, q, status string, offset, limit int) ([]domain.User, error) {
+	users, err := m.users.List(ctx, 0, 1<<20)
 	if err != nil {
 		return nil, err
 	}
-	if orgID == "" {
-		return users, nil
-	}
 	out := make([]domain.User, 0, len(users))
+	needle := strings.ToLower(strings.TrimSpace(q))
 	for _, u := range users {
-		for _, row := range m.memberships(u.ID) {
-			if row.OrgID == orgID {
-				out = append(out, u)
-				break
+		if orgID != "" {
+			matched := false
+			for _, row := range m.memberships(u.ID) {
+				if row.OrgID == orgID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
 			}
 		}
+		if status == "active" && u.Status != "active" {
+			continue
+		}
+		if (status == "suspended" || status == "disabled") && u.Status == "active" {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(u.DisplayName), needle) &&
+			!strings.Contains(strings.ToLower(u.Username), needle) &&
+			!strings.Contains(strings.ToLower(u.Email), needle) {
+			continue
+		}
+		out = append(out, u)
 	}
-	return out, nil
+	if offset >= len(out) {
+		return []domain.User{}, nil
+	}
+	end := offset + limit
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[offset:end], nil
 }
 
-func (m *MemberStore) CountScoped(ctx context.Context, scope datascope.Scope, orgID string) (int64, error) {
-	users, err := m.ListScoped(ctx, scope, orgID, 0, 1<<20)
+func (m *MemberStore) CountScoped(ctx context.Context, scope datascope.Scope, orgID, q, status string) (int64, error) {
+	users, err := m.ListScoped(ctx, scope, orgID, q, status, 0, 1<<20)
 	return int64(len(users)), err
 }
 

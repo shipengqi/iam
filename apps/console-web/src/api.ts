@@ -53,6 +53,22 @@ export interface Connection {
   base: string;
 }
 
+/** 所有管理面列表共用的查询入参；q 统一由后端解析，前端不做跨页猜测。 */
+export interface CollectionQuery {
+  q?: string;
+  offset?: number;
+  limit?: number;
+  roleId?: string;
+  status?: string;
+}
+
+export interface CollectionPage<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
 // 连接配置只来自部署的同源 /config.json（本地开发可用 VITE_* 兜底）。
 // 页面不再读写租户 / API 地址，避免普通用户提供错误地址或冒用租户头。
 export function readConnection(): Connection {
@@ -227,6 +243,39 @@ function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: 
   };
 }
 
+/** 角色行 + role-permissions 全量 ID 的唯一装配点；分页与全量读取共用。 */
+async function rolesFromWire(rawRoles: Json[], permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]> {
+  const roles = rawRoles.map((raw): Role => {
+    const roleID = text(raw.id);
+    const roleBindings = bindings.filter((b) => b.roleId === roleID);
+    return {
+      id: roleID,
+      code: text(raw.code),
+      name: text(raw.name, text(raw.code, t("roles.unnamed"))),
+      description: text(raw.description),
+      parentId: text(raw.parent_id),
+      // Definition ownership does not determine permission scope; bindings do.
+      scope: roleScope(text(raw.scope_type), roleBindings),
+      members: new Set(roleBindings.map((b) => b.userId)).size,
+      permissions: [], // 由 role-permissions 端点填充
+      permissionIds: [], // 由 role-permissions 端点填充，是全量写入依据
+      bindings: roleBindings,
+    };
+  });
+  const codeByID = new Map(permissions.map((p) => [p.id, p.code]));
+  // 每个角色的权限点来自 GET /roles/:id/permissions（返回 permission_id）。
+  // 读取失败必须向上抛，让加载模块把它归属到 roles 集合并保留上一次数据；
+  // 这里吞掉会同时产生「live」来源和空权限的假完成状态。
+  await Promise.all(roles.map(async (role) => {
+    const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: role.id }));
+    role.permissionIds = (rp.items || []).map((item) => text(item.permission_id)).filter(Boolean);
+    role.permissions = role.permissionIds
+      .map((id) => codeByID.get(id))
+      .filter((code): code is string => !!code);
+  }));
+  return roles;
+}
+
 function stringList(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.filter((item): item is string => typeof item === "string");
   if (typeof raw !== "string" || !raw.trim()) return [];
@@ -311,14 +360,30 @@ export const api = {
   resendUserEmailVerification(id: string): Promise<unknown> { return request(path("resendUserEmailVerification", { id }), { method: "POST" }); },
   markUserEmailVerified(id: string, email: string): Promise<unknown> { return request(path("markUserEmailVerified", { id }), { method: "POST", body: JSON.stringify({ email }) }); },
 
-  async loadOrgs(): Promise<Org[]> {
-    const data = await request<Json[] | { items?: Json[] }>(path("listOrgs", {}, { offset: 0, limit: 200 }));
+  async loadOrgs(query: CollectionQuery = {}): Promise<Org[]> {
+    const data = await request<Json[] | { items?: Json[] }>(path("listOrgs", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
+    }));
     return (Array.isArray(data) ? data : data.items || []).map(orgView);
   },
 
-  async loadUsers(): Promise<User[]> {
-    const data = await request<Json[] | { items?: Json[] }>(path("listUsers", {}, { offset: 0, limit: 200 }));
+  async loadUsers(query: CollectionQuery = {}): Promise<User[]> {
+    const data = await request<Json[] | { items?: Json[] }>(path("listUsers", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
+    }));
     return (Array.isArray(data) ? data : data.items || []).map(userView);
+  },
+
+  async loadUsersPage(query: CollectionQuery = {}): Promise<CollectionPage<User>> {
+    const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listUsers", {}, {
+      q: query.q, status: query.status, offset: query.offset ?? 0, limit: query.limit ?? 50,
+    }));
+    return {
+      items: (data.items || []).map(userView),
+      total: Number(data.total || 0),
+      offset: Number(data.offset ?? query.offset ?? 0),
+      limit: Number(data.limit ?? query.limit ?? 50),
+    };
   },
 
   async loadProviders(): Promise<Provider[]> {
@@ -334,47 +399,71 @@ export const api = {
   // RBAC 三集合：登录后从后端加载数据，写操作使用服务端 ID
   // 打真库 404。Role.permissions 对外保持 code 语义（与 UI 勾选一致），
   // 由 permission_id 列表经 permissions 映射反查得到。
-  async loadPermissions(): Promise<Permission[]> {
-    const data = await request<Json[] | { items?: Json[] }>(path("listPermissions", {}, { offset: 0, limit: 200 }));
+  async loadPermissions(query: CollectionQuery = {}): Promise<Permission[]> {
+    const data = await request<Json[] | { items?: Json[] }>(path("listPermissions", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
+    }));
     return (Array.isArray(data) ? data : data.items || []).map(permissionView);
   },
 
+  async loadPermissionsPage(query: CollectionQuery = {}): Promise<CollectionPage<Permission>> {
+    const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listPermissions", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
+    }));
+    return {
+      items: (data.items || []).map(permissionView),
+      total: Number(data.total || 0),
+      offset: Number(data.offset ?? query.offset ?? 0),
+      limit: Number(data.limit ?? query.limit ?? 50),
+    };
+  },
+
   async loadBindings(users: User[], orgs: Org[]): Promise<RoleBinding[]> {
-    const data = await request<{ items?: Json[] }>(path("listBindings"));
+    const data = await request<{ items?: Json[] }>(path("listBindings", {}, { offset: 0, limit: 200 }));
     const userName = (id: string) => users.find((u) => u.id === id)?.name || "";
     const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || "";
     return (data.items || []).map((raw) => bindingView(raw, userName, orgName));
   },
 
-  async loadRoles(permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]> {
-    const data = await request<Json[] | { items?: Json[] }>(path("listRoles", {}, { offset: 0, limit: 200 }));
-    const roles = (Array.isArray(data) ? data : data.items || []).map((raw): Role => {
-      const roleID = text(raw.id);
-      const roleBindings = bindings.filter((b) => b.roleId === roleID);
-      return {
-        id: roleID,
-        code: text(raw.code),
-        name: text(raw.name, text(raw.code, t("roles.unnamed"))),
-        description: text(raw.description),
-        parentId: text(raw.parent_id),
-        // Definition ownership does not determine permission scope; bindings do.
-        scope: roleScope(text(raw.scope_type), roleBindings),
-        members: new Set(roleBindings.map((b) => b.userId)).size,
-        permissions: [], // 由 role-permissions 端点填充
-        bindings: roleBindings,
-      };
-    });
-    const codeByID = new Map(permissions.map((p) => [p.id, p.code]));
-    // 每个角色的权限点来自 GET /roles/:id/permissions（返回 permission_id）。
-    // 读取失败必须向上抛，让加载模块把它归属到 roles 集合并保留上一次数据；
-    // 这里吞掉会同时产生「live」来源和空权限的假完成状态。
-    await Promise.all(roles.map(async (role) => {
-      const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: role.id }));
-      role.permissions = (rp.items || [])
-        .map((item) => codeByID.get(text(item.permission_id)))
-        .filter((code): code is string => !!code);
+  async loadBindingsPage(users: User[], orgs: Org[], query: CollectionQuery = {}): Promise<CollectionPage<RoleBinding>> {
+    const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listBindings", {}, {
+      q: query.q, role_id: query.roleId, offset: query.offset ?? 0, limit: query.limit ?? 50,
     }));
-    return roles;
+    const userName = (id: string) => users.find((u) => u.id === id)?.name || "";
+    const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || "";
+    return {
+      items: (data.items || []).map((raw) => bindingView(raw, userName, orgName)),
+      total: Number(data.total || 0),
+      offset: Number(data.offset ?? query.offset ?? 0),
+      limit: Number(data.limit ?? query.limit ?? 50),
+    };
+  },
+
+  async loadRoles(permissions: Permission[], bindings: RoleBinding[], query: CollectionQuery = {}): Promise<Role[]> {
+    const data = await request<Json[] | { items?: Json[] }>(path("listRoles", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
+    }));
+    return rolesFromWire(Array.isArray(data) ? data : data.items || [], permissions, bindings);
+  },
+
+  /** 角色目录分页读取；total 来自服务端，不把一页长度误当总数。 */
+  async loadRolesPage(permissions: Permission[], bindings: RoleBinding[], query: CollectionQuery = {}): Promise<CollectionPage<Role>> {
+    const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listRoles", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
+    }));
+    const items = await rolesFromWire(data.items || [], permissions, bindings);
+    return {
+      items,
+      total: Number(data.total ?? items.length),
+      offset: Number(data.offset ?? query.offset ?? 0),
+      limit: Number(data.limit ?? query.limit ?? 50),
+    };
+  },
+
+  /** 角色权限写入依据：不受权限目录分页影响的全量 ID 集合。 */
+  async loadRolePermissionIDs(roleID: string): Promise<string[]> {
+    const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: roleID }));
+    return (rp.items || []).map((item) => text(item.permission_id)).filter(Boolean);
   },
 
   // 租户自助配置：目标租户由 X-Tenant-ID 决定，URL 不含可伪造的租户 ID。
@@ -776,9 +865,23 @@ export const api = {
     return request<Json>(path("deleteApp", { id }), { method: "DELETE" });
   },
 
-  async loadABACPolicies(): Promise<ABACPolicy[]> {
-    const raw = await request<{ items?: Json[] }>(path("listABACPolicies"));
+  async loadABACPolicies(query: CollectionQuery = {}): Promise<ABACPolicy[]> {
+    const raw = await request<{ items?: Json[] }>(path("listABACPolicies", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
+    }));
     return Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [];
+  },
+
+  async loadABACPoliciesPage(query: CollectionQuery = {}): Promise<CollectionPage<ABACPolicy>> {
+    const raw = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listABACPolicies", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
+    }));
+    return {
+      items: Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [],
+      total: Number(raw?.total || 0),
+      offset: Number(raw?.offset ?? query.offset ?? 0),
+      limit: Number(raw?.limit ?? query.limit ?? 50),
+    };
   },
 
   createABACPolicy(input: ABACPolicyInput): Promise<ABACPolicy> {

@@ -2,6 +2,7 @@ import { t } from "../i18n/index.ts";
 // 审计日志：事件列表只读真实 AuditEvent；analytics 摘要单独呈现，绝不合成事件。
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingRows, PageHead, Panel, PendingButton, RefreshHint, Status } from "../components";
+import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
 import { describeConsoleError, toConsoleError, type ConsoleError } from "../console-error.ts";
 import { saveFile } from "../download.ts";
@@ -117,7 +118,7 @@ export function AuditPage() {
           </div>
         ) : null}
       </Panel>
-      <div className="toolbar" style={{ border: "1px solid var(--iam-line)", borderRadius: "var(--iam-radius)", background: "var(--iam-surface)", margin: "12px 0" }}>
+      <ListToolbar query={actor} onQuery={setActor} placeholder={t("audit.actor")}>
         <select value={eventType} onChange={(event) => setEventType(event.target.value as AuditEventType | "all")} aria-label={t("audit.eventType")}>
           <option value="all">{t("audit.allEvents")}</option>
           {AUDIT_FILTER_CODES.map((code) => <option value={code} key={code}>{t(auditEventKey(code))}</option>)}
@@ -125,9 +126,8 @@ export function AuditPage() {
         <select value={range} onChange={(event) => setRange(event.target.value as AuditRange)} aria-label={t("audit.timeRange")}>
           <option value="all">{t("audit.allTime")}</option><option value="today">{t("audit.today")}</option><option value="older">{t("audit.older")}</option>
         </select>
-        <input type="search" value={actor} onChange={(event) => setActor(event.target.value)} placeholder={t("audit.actor")} aria-label={t("audit.actor")} />
         <button className="btn" onClick={() => setApplied({ actor: actor.trim(), eventType, range })}>{t("audit.filter")}</button>
-      </div>
+      </ListToolbar>
       <Panel>
         {eventsError ? (
           <ErrorState
@@ -136,7 +136,7 @@ export function AuditPage() {
           />
         ) : (
           <>
-            <div className="audit-list-scroll" role="region" aria-label={t("audit.listAria")}>
+            <div className="list-scroll audit-list-scroll" role="region" aria-label={t("audit.listAria")}>
               <div className="row c5d head">{auditHeaders().map((label) => <span key={label}>{label}</span>)}</div>
               {eventsLoading ? <LoadingRows columns={5} /> : null}
               {!eventsLoading ? filtered.map((event) => (
@@ -157,8 +157,9 @@ export function AuditPage() {
                 />
               ) : null}
             </div>
-            <div className="audit-list-foot">
-              <span className="subtle">{t("audit.loadedCount", { count: filtered.length })}</span>
+            <div className="list-footer">
+              <span className="subtle small">{t("audit.loadedCount", { count: filtered.length })}</span>
+              <ListHint>{t("audit.listHint")}</ListHint>
               {nextCursor !== null ? (
                 <button className="btn" onClick={loadMore} disabled={moreLoading || eventsLoading}>
                   {moreLoading ? t("audit.loadingMore") : t("audit.loadMore")}

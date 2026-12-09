@@ -1,7 +1,11 @@
 import { t } from "../i18n/index.ts";
 // 组织目录与组织级 MFA 策略
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
+import { ListHint, ListToolbar } from "../list-controls.tsx";
+import { api } from "../api.ts";
+import { createOrgDirectory } from "../org-directory.ts";
+import type { Org } from "../data.ts";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
@@ -60,9 +64,25 @@ export function OrgsPage() {
   const [code, setCode] = useState("");
   const [codeEdited, setCodeEdited] = useState(false);
   const [parentId, setParentId] = useState("");
+  const [orgSearch, setOrgSearch] = useState("");
+  const [orgQuery, setOrgQuery] = useState("");
+  const [orgResults, setOrgResults] = useState<Org[] | null>(null);
+  const [orgSearching, setOrgSearching] = useState(false);
   const directory = useOrgDirectory();
-  const nodes = directory.flatten();
-  const selected = directory.org(scope ?? "") || null;
+  const allNodes = useMemo(() => directory.flatten(), [directory]);
+  useEffect(() => {
+    if (!orgQuery) { setOrgResults(null); setOrgSearching(false); return; }
+    let live = true;
+    setOrgSearching(true);
+    api.loadOrgs({ q: orgQuery, offset: 0, limit: 200 }).then((orgs) => {
+      if (live) setOrgResults(orgs);
+    }).catch(() => { if (live) setOrgResults([]); }).finally(() => { if (live) setOrgSearching(false); });
+    return () => { live = false; };
+  }, [orgQuery]);
+  const searchDirectory = useMemo(() => orgResults ? createOrgDirectory(orgResults) : null, [orgResults]);
+  const activeDirectory = searchDirectory ?? directory;
+  const nodes = searchDirectory ? searchDirectory.flatten() : allNodes;
+  const selected = activeDirectory.org(scope ?? "") || null;
   const openCreate = () => {
     setName(""); setCode(""); setCodeEdited(false); setParentId(scope ?? ""); setCreating(true);
   };
@@ -72,7 +92,7 @@ export function OrgsPage() {
     ? t("orgs.error.codeRequired")
     : !isValidOrgCode(trimmedCode)
       ? t("orgs.error.codeInvalid")
-      : nodes.some((node) => node.org.code === trimmedCode)
+      : allNodes.some((node) => node.org.code === trimmedCode)
         ? t("orgs.error.codeDuplicate")
         : "";
   const canCreate = Boolean(trimmedName && !codeError);
@@ -86,6 +106,16 @@ export function OrgsPage() {
         actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={openCreate}>{t("orgs.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
+      <ListToolbar
+        query={orgSearch}
+        onQuery={(value) => { setOrgSearch(value); if (!value.trim()) setOrgQuery(""); }}
+        placeholder={t("orgs.searchPlaceholder")}
+      >
+        <button className="btn" onClick={() => setOrgQuery(orgSearch.trim())}>{t("audit.filter")}</button>
+      </ListToolbar>
+      {orgQuery ? (
+        <ListHint>{orgSearching ? t("common.loading") : t("list.loaded", { start: nodes.length ? 1 : 0, end: nodes.length, total: allNodes.length })}</ListHint>
+      ) : null}
       <div className="split wide">
         <ScopeRail title={t("nav.orgs")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
@@ -96,7 +126,7 @@ export function OrgsPage() {
                 <div>
                   <h2>{selected.name}</h2>
                   <p className="subtle">{t("orgs.pathSummary", {
-                    path: directory.ancestors(selected.id).map((org) => org.name).join(" / ") || "—",
+                    path: activeDirectory.ancestors(selected.id).map((org) => org.name).join(" / ") || "—",
                     children: directory.children(selected.id).length,
                     members: selected.memberCount,
                   })}</p>

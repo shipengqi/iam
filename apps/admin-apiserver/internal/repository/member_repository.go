@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -15,8 +16,8 @@ import (
 // scope. The scope is a required argument: forgetting it fails closed instead
 // of falling back to a whole-tenant query.
 type MemberRepository interface {
-	ListScoped(ctx context.Context, scope datascope.Scope, orgID string, offset, limit int) ([]domain.User, error)
-	CountScoped(ctx context.Context, scope datascope.Scope, orgID string) (int64, error)
+	ListScoped(ctx context.Context, scope datascope.Scope, orgID, q, status string, offset, limit int) ([]domain.User, error)
+	CountScoped(ctx context.Context, scope datascope.Scope, orgID, q, status string) (int64, error)
 	GetScoped(ctx context.Context, scope datascope.Scope, userID string) (*domain.User, error)
 	MembershipsForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]domain.UserOrg, error)
 	RolesForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]string, error)
@@ -33,7 +34,7 @@ func NewGormMemberRepository(store *db.Store) *GormMemberRepository {
 	return &GormMemberRepository{store: store, members: membership.New(store)}
 }
 
-func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, orgID string) (*gorm.DB, error) {
+func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, orgID, search, status string) (*gorm.DB, error) {
 	if orgID != "" && !scope.Allows(orgID) {
 		return nil, ErrNotFound
 	}
@@ -41,25 +42,35 @@ func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, or
 	if err != nil {
 		return nil, err
 	}
-	q, err := store.Query(ctx, spec)
+	query, err := store.Query(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
 	// A tenant-wide listing with no org filter sees every account, including
 	// one without a membership. Any other shape filters through the membership
 	// relation and therefore needs the join here; the predicate owns the rest.
-	if scope.TenantWide && orgID == "" {
-		return q, nil
+	if !scope.TenantWide || orgID != "" {
+		query = query.Joins("JOIN user_orgs m ON m.user_id = users.id AND m.tenant_id = users.tenant_id")
+		query, err = datascope.ScopePredicate(query, scope, "m.org_id", "m")
+		if err != nil {
+			return nil, mapNoRows(err)
+		}
+		if orgID != "" {
+			query = query.Where("m.org_id = ?", orgID)
+		}
 	}
-	q = q.Joins("JOIN user_orgs m ON m.user_id = users.id AND m.tenant_id = users.tenant_id")
-	q, err = datascope.ScopePredicate(q, scope, "m.org_id", "m")
-	if err != nil {
-		return nil, mapNoRows(err)
+	switch status {
+	case "active":
+		query = query.Where("users.account_status = ?", "active")
+	case "suspended", "disabled":
+		query = query.Where("users.account_status = ?", "suspended")
 	}
-	if orgID != "" {
-		q = q.Where("m.org_id = ?", orgID)
+	if search = strings.TrimSpace(search); search != "" {
+		like := likePattern(search)
+		query = query.Where("users.display_name LIKE ? OR users.username LIKE ? OR users.email LIKE ? OR users.phone LIKE ? OR users.id LIKE ?",
+			like, like, like, like, like)
 	}
-	return q, nil
+	return query, nil
 }
 
 // mapNoRows translates the shared predicate's sentinel into this repository's
@@ -72,23 +83,23 @@ func mapNoRows(err error) error {
 	return err
 }
 
-func (r *GormMemberRepository) ListScoped(ctx context.Context, scope datascope.Scope, orgID string, offset, limit int) ([]domain.User, error) {
-	q, err := memberQuery(ctx, r.store, scope, orgID)
+func (r *GormMemberRepository) ListScoped(ctx context.Context, scope datascope.Scope, orgID, q, status string, offset, limit int) ([]domain.User, error) {
+	query, err := memberQuery(ctx, r.store, scope, orgID, q, status)
 	if err != nil {
 		return nil, err
 	}
 	var list []domain.User
-	err = q.Distinct("users.*").Order("users.created_at DESC, users.id").Offset(offset).Limit(limit).Find(&list).Error
+	err = query.Distinct("users.*").Order("users.created_at DESC, users.id").Offset(offset).Limit(limit).Find(&list).Error
 	return list, err
 }
 
-func (r *GormMemberRepository) CountScoped(ctx context.Context, scope datascope.Scope, orgID string) (int64, error) {
-	q, err := memberQuery(ctx, r.store, scope, orgID)
+func (r *GormMemberRepository) CountScoped(ctx context.Context, scope datascope.Scope, orgID, q, status string) (int64, error) {
+	query, err := memberQuery(ctx, r.store, scope, orgID, q, status)
 	if err != nil {
 		return 0, err
 	}
 	var total int64
-	err = q.Distinct("users.id").Model(&domain.User{}).Count(&total).Error
+	err = query.Distinct("users.id").Model(&domain.User{}).Count(&total).Error
 	return total, err
 }
 

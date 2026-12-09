@@ -199,12 +199,12 @@ func (s *OrgService) Get(ctx context.Context, id string) (*domain.Org, error) {
 	return org, err
 }
 
-func (s *OrgService) List(ctx context.Context, offset, limit int) ([]domain.Org, error) {
+func (s *OrgService) List(ctx context.Context, q string, offset, limit int) ([]domain.Org, error) {
 	page, err := NormalizePagination(offset, limit, PageMax)
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListByTenant(ctx, page.Offset, page.Limit)
+	return s.repo.ListByTenant(ctx, q, page.Offset, page.Limit)
 }
 
 // Descendants 返回组织子树，用于权限继承展开。

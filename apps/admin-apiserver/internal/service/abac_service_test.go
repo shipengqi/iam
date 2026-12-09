@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -105,11 +106,41 @@ func TestABACUpdatePreservesIdentityAndNotifies(t *testing.T) {
 
 func TestABACListRejectsOutOfRangePage(t *testing.T) {
 	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
-	if _, _, err := svc.List(abacCtx(), 0, 201); err == nil {
+	if _, _, err := svc.List(abacCtx(), "", 0, 201); err == nil {
 		t.Fatal("limit > 200 must be rejected")
 	}
-	if _, _, err := svc.List(abacCtx(), -1, 20); err == nil {
+	if _, _, err := svc.List(abacCtx(), "", -1, 20); err == nil {
 		t.Fatal("negative offset must be rejected")
+	}
+}
+
+func TestABACListFiltersBySearchAndPaginates(t *testing.T) {
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+	_, err := svc.Create(abacCtx(), service.ABACPolicyInput{Effect: "allow", Resource: "/orders", Action: "get", Name: "owner-get"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Create(abacCtx(), service.ABACPolicyInput{Effect: "allow", Resource: "/products", Action: "list", Name: "public-list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items, total, err := svc.List(abacCtx(), "owner", 0, 10)
+	if err != nil || total != 1 || len(items) != 1 || items[0].Name != "owner-get" {
+		t.Fatalf("search = owner: total=%d items=%+v err=%v", total, items, err)
+	}
+	first, total, err := svc.List(abacCtx(), "", 0, 1)
+	if err != nil || total != 2 || len(first) != 1 {
+		t.Fatalf("page 1: total=%d items=%+v err=%v", total, first, err)
+	}
+	second, total, err := svc.List(abacCtx(), "", 1, 1)
+	if err != nil || total != 2 || len(second) != 1 {
+		t.Fatalf("page 2: total=%d items=%+v err=%v", total, second, err)
+	}
+	names := []string{first[0].Name, second[0].Name}
+	sort.Strings(names)
+	if names[0] != "owner-get" || names[1] != "public-list" {
+		t.Fatalf("paged names = %v, want both policies exactly once", names)
 	}
 }
 
@@ -134,7 +165,7 @@ func TestABACCreateRejectsInvalidConditionsBeforePersist(t *testing.T) {
 			t.Fatalf("conditions %v must fail validation, got %v", conditions, err)
 		}
 	}
-	if total, err := repo.Count(abacCtx()); err != nil || total != 0 {
+	if total, err := repo.Count(abacCtx(), ""); err != nil || total != 0 {
 		t.Fatalf("invalid conditions persisted: total=%d err=%v", total, err)
 	}
 }

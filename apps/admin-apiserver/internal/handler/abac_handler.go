@@ -67,7 +67,12 @@ func (r *Router) listABACPolicies(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	policies, total, err := r.abacSvc.List(ctx, offset, limit)
+	q, err := parseSearch(c.Request)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	policies, total, err := r.abacSvc.List(ctx, q, offset, limit)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

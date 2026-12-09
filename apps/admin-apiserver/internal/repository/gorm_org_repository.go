@@ -69,10 +69,14 @@ func (r *GormOrgRepository) GetByPath(ctx context.Context, path string) (*domain
 	return &o, err
 }
 
-func (r *GormOrgRepository) ListByTenant(ctx context.Context, offset, limit int) ([]domain.Org, error) {
+func (r *GormOrgRepository) ListByTenant(ctx context.Context, q string, offset, limit int) ([]domain.Org, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if q = strings.TrimSpace(q); q != "" {
+		like := likePattern(q)
+		s = s.Where("name LIKE ? OR code LIKE ?", like, like)
 	}
 	var list []domain.Org
 	err = s.Order("path ASC").Offset(offset).Limit(limit).Find(&list).Error

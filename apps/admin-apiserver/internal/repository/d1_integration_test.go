@@ -147,7 +147,7 @@ func TestD1RealDependencies(t *testing.T) {
 		}
 		return false
 	}
-	exactPage, err := svc.List(exactCtx, "/api/v1/users", "get", "", 0, 100)
+	exactPage, err := svc.List(exactCtx, "/api/v1/users", "get", "", "", "", 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,11 +158,11 @@ func TestD1RealDependencies(t *testing.T) {
 	if exactPage.Total != int64(len(exactPage.Items)) || exactPage.Total != 6 {
 		t.Fatalf("exact total = %d, items = %d", exactPage.Total, len(exactPage.Items))
 	}
-	inheritPage, err := svc.List(inheritCtx, "/api/v1/users", "get", "", 0, 100)
+	inheritPage, err := svc.List(inheritCtx, "/api/v1/users", "get", "", "", "", 0, 100)
 	if err != nil || !contains(inheritPage.Items, uA1) || inheritPage.Total != 7 {
 		t.Fatalf("inherit page = %+v, err = %v", inheritPage, err)
 	}
-	if _, err := svc.List(exactCtx, "/api/v1/users", "get", b, 0, 100); err == nil {
+	if _, err := svc.List(exactCtx, "/api/v1/users", "get", b, "", "", 0, 100); err == nil {
 		t.Fatal("out-of-scope org selector was accepted")
 	}
 	exported, err := svc.Export(exactCtx, "/api/v1/users/export", "get", "")

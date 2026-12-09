@@ -1,7 +1,8 @@
 import { t } from "../i18n/index.ts";
 // 身份来源与外部主体预绑定
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
@@ -15,6 +16,13 @@ export function IdentityPage() {
   const [confirm, setConfirm] = useState<"delete" | "disable" | "prebind" | null>(null);
   const [form, setForm] = useState({ key: "", name: "", type: "OIDC", callback: "" });
   const [mappingForm, setMappingForm] = useState({ userId: "", providerKey: "corp", subject: "", email: "" });
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLocaleLowerCase();
+  const filteredProviders = useMemo(() => {
+    if (!query) return data.providers;
+    return data.providers.filter((provider) => [provider.name, provider.type, provider.key]
+      .some((value) => value.toLocaleLowerCase().includes(query)));
+  }, [data.providers, query]);
   const selected = data.providers.find((provider) => provider.key === selectedKey) || data.providers[0] || null;
 
   return (
@@ -31,16 +39,25 @@ export function IdentityPage() {
       />
       <CollectionErrors errors={errors} retry={retry} />
       <Panel>
+        <ListToolbar query={search} onQuery={setSearch} placeholder={t("identity.searchPlaceholder")} />
+        {query && !loading ? (
+          <ListHint>{t("list.loaded", { start: filteredProviders.length ? 1 : 0, end: filteredProviders.length, total: data.providers.length })}</ListHint>
+        ) : null}
         {loading ? <LoadingRows columns={5} /> : null}
         {!loading ? <>
           <div className="row c5 head"><span>{t("common.name")}</span><span>{t("common.type")}</span><span>{t("common.status")}</span><span>{t("apps.callbackUrl")}</span><span>{t("integrations.lastUsed")}</span></div>
-          {data.providers.map((provider) => (
-            <PendingRegion key={provider.key} target={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
-              <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} /></span>
-              <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed || "—"}</span>
-            </PendingRegion>
-          ))}
+          {filteredProviders.length ? (
+            <div className="list-scroll">
+              {filteredProviders.map((provider) => (
+                <PendingRegion key={provider.key} target={provider.key} className={`row c5 clickable ${selected?.key === provider.key ? "selected" : ""}`} onClick={() => setSelectedKey(provider.key)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedKey(provider.key); }}>
+                  <span>{provider.name}</span><span>{provider.type}</span><span><Status value={provider.status} /></span>
+                  <span className="small">{provider.callback || "—"}</span><span className="mono small">{provider.lastUsed || "—"}</span>
+                </PendingRegion>
+              ))}
+            </div>
+          ) : null}
           {!data.providers.length ? <EmptyState title={t("identity.empty")} description={t("identity.emptyDesc")} /> : null}
+          {data.providers.length && !filteredProviders.length ? <EmptyState title={t("list.noMatch")} description={t("list.noMatchDesc")} /> : null}
         </> : null}
       </Panel>
 

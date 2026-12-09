@@ -41,6 +41,26 @@ func TestMemoryOrgListDescendants(t *testing.T) {
 	}
 }
 
+func TestMemoryOrgListFiltersBySearch(t *testing.T) {
+	r := repository.NewMemoryOrgRepository()
+	ctx := context.Background()
+	seedOrg(t, r, "root", "研发中心", "/root")
+	seedOrg(t, r, "child", "算法组", "/root/child")
+	seedOrg(t, r, "other", "市场部", "/other")
+
+	list, err := r.ListByTenant(ctx, "算法", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != "child" {
+		t.Fatalf("search result = %+v, want only child", list)
+	}
+	list, err = r.ListByTenant(ctx, "市场", 0, 10)
+	if err != nil || len(list) != 1 || list[0].ID != "other" {
+		t.Fatalf("second search = %+v, want only other; err=%v", list, err)
+	}
+}
+
 func TestMemoryOrgRewritePathsOnMove(t *testing.T) {
 	r := repository.NewMemoryOrgRepository()
 	ctx := context.Background()

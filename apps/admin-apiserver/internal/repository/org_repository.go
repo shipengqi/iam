@@ -12,7 +12,7 @@ type OrgRepository interface {
 	Create(ctx context.Context, org *domain.Org) error
 	GetByID(ctx context.Context, id string) (*domain.Org, error)
 	GetByPath(ctx context.Context, path string) (*domain.Org, error)
-	ListByTenant(ctx context.Context, offset, limit int) ([]domain.Org, error)
+	ListByTenant(ctx context.Context, q string, offset, limit int) ([]domain.Org, error)
 	// ListDescendants 返回指定路径下的所有后代（含自身可选），用于权限继承展开。
 	ListDescendants(ctx context.Context, path string) ([]domain.Org, error)
 	// CountUsers 统计组织下的直接用户数，用于删除约束检查。

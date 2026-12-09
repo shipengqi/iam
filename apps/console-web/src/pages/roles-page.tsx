@@ -2,13 +2,21 @@ import { t } from "../i18n/index.ts";
 // 角色与成员绑定
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
+import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
+import { api } from "../api.ts";
+import { useCollectionPage } from "../use-collection-page.ts";
 import { useCollections, useConsole, useOrgDirectory } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
 
 function samePermissions(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((code) => b.includes(code));
+  return a.length === b.length && a.every((id) => b.includes(id));
+}
+
+function describeError(reason: unknown): string {
+  if (reason && typeof reason === "object" && "message" in reason) return String((reason as { message: unknown }).message);
+  return String(reason || t("common.requestFailed"));
 }
 
 export function RolesPage() {
@@ -17,8 +25,31 @@ export function RolesPage() {
   const creatingPending = useWritePending("ROLE_CREATE");
   const editPending = useWritePending("ROLE_UPDATE");
   const bindingPending = useWritePending("ROLE_BINDING_ADD");
-  // 不预设样本角色 id：列表到达后由 roles[0] 兜底，避免演示数据决定首屏选择。
+  // 不预设样本角色 id：列表到达后由 items[0] 兜底，避免演示数据决定首屏选择。
   const [selectedId, setSelectedId] = useState<string>("");
+  const [roleSearch, setRoleSearch] = useState("");
+  const [roleQuery, setRoleQuery] = useState("");
+  const [roleOffset, setRoleOffset] = useState(0);
+  const rolePage = useCollectionPage(
+    (query) => api.loadRolesPage(data.permissions, [], query),
+    { q: roleQuery, offset: roleOffset, limit: 50 },
+  );
+  const globalRolesRef = useRef(data.roles);
+  useEffect(() => {
+    if (globalRolesRef.current === data.roles) return;
+    globalRolesRef.current = data.roles;
+    void rolePage.reload();
+  }, [data.roles, rolePage.reload]);
+  const roles = useMemo(() => rolePage.items.filter((role) => inScope(role.scope, scope)), [rolePage.items, scope]);
+  const [permissionSearch, setPermissionSearch] = useState("");
+  const [permissionQuery, setPermissionQuery] = useState("");
+  const [permissionOffset, setPermissionOffset] = useState(0);
+  const permissionPage = useCollectionPage((query) => api.loadPermissionsPage(query), {
+    q: permissionQuery, offset: permissionOffset, limit: 50,
+  });
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberQuery, setMemberQuery] = useState("");
+  const [memberOffset, setMemberOffset] = useState(0);
   const [creating, setCreating] = useState(false);
   const [newRole, setNewRole] = useState<{ name: string; scope: RoleScope }>({ name: "", scope: tenantScope });
   const [editing, setEditing] = useState(false);
@@ -27,10 +58,25 @@ export function RolesPage() {
   const [addingMember, setAddingMember] = useState(false);
   const [confirmBinding, setConfirmBinding] = useState<string | null>(null);
   const [member, setMember] = useState({ userId: "", orgId: "", inherit: true });
+  const [userSearch, setUserSearch] = useState("");
+  const [userOptions, setUserOptions] = useState<{ id: string; name: string }[]>([]);
+  const [userSearching, setUserSearching] = useState(false);
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
-  const roles = useMemo(() => data.roles.filter((role) => inScope(role.scope, scope)), [data.roles, scope]);
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
+  const memberPage = useCollectionPage(
+    (query) => api.loadBindingsPage(data.users, data.orgs, { ...query, roleId: selected?.id || "" }),
+    { q: memberQuery, offset: memberOffset, limit: 50 },
+  );
+  useEffect(() => {
+    if (!addingMember) return;
+    let live = true;
+    setUserSearching(true);
+    api.loadUsersPage({ q: userSearch, offset: 0, limit: 50 }).then((page) => {
+      if (live) setUserOptions(page.items.map((user) => ({ id: user.id, name: user.name })));
+    }).catch(() => { if (live) setUserOptions([]); }).finally(() => { if (live) setUserSearching(false); });
+    return () => { live = false; };
+  }, [addingMember, userSearch]);
   const reservedRole = selected?.code.toLowerCase() === "superadmin";
   const canEditRole = !!selected?.code && !reservedRole;
   const openEdit = () => {
@@ -50,8 +96,9 @@ export function RolesPage() {
     if (!result.ok) { setEditError(result.message); return; }
     setEditing(false);
   };
-  const confirmingBinding = selected?.bindings.find((binding) => binding.id === confirmBinding) ?? null;
-  const [draftPermissions, setDraftPermissions] = useState<string[]>(selected?.permissions ?? []);
+  const confirmingBinding = memberPage.items.find((binding) => binding.id === confirmBinding) ?? null;
+  const [serverPermissionIds, setServerPermissionIds] = useState<string[]>([]);
+  const [draftPermissions, setDraftPermissions] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const draftRef = useRef(draftPermissions);
@@ -60,29 +107,30 @@ export function RolesPage() {
   const heldRoleRef = useRef<string | null>(null);
   const acknowledgedRef = useRef<{ roleId: string; permissions: string[] } | null>(null);
   useEffect(() => {
-    const ack = acknowledgedRef.current;
-    // 成功后服务端基准追上目标才释放草稿；失败保留到用户重试或切换角色。
-    if (ack && ack.roleId === selected?.id && samePermissions(ack.permissions, selected?.permissions ?? [])) {
-      acknowledgedRef.current = null;
-      heldRoleRef.current = null;
-    }
-    if (heldRoleRef.current === selected?.id && selected?.id) {
-      setDraftPermissions(draftRef.current);
-    } else {
-      heldRoleRef.current = null;
-      setDraftPermissions(selected?.permissions ?? []);
-    }
-  }, [selected?.id, selected?.permissions]);
+    if (!selected?.id) { setServerPermissionIds([]); setDraftPermissions([]); return; }
+    let live = true;
+    api.loadRolePermissionIDs(selected.id).then((ids) => {
+      if (!live) return;
+      const ack = acknowledgedRef.current;
+      if (ack && ack.roleId === selected.id && samePermissions(ack.permissions, ids)) {
+        acknowledgedRef.current = null;
+        heldRoleRef.current = null;
+      }
+      setServerPermissionIds(ids);
+      setDraftPermissions(heldRoleRef.current === selected.id && selected.id ? draftRef.current : ids);
+    }).catch(() => { if (live) setSaveError(describeError("角色权限读取失败")); });
+    return () => { live = false; };
+  }, [selected?.id]);
 
   // 勾选只改本地草稿；服务端变更统一由一次「保存权限」提交。
-  const togglePermission = (code: string) => {
-    setDraftPermissions((current) => current.includes(code)
-      ? current.filter((item) => item !== code)
-      : [...current, code]);
+  const togglePermission = (id: string) => {
+    setDraftPermissions((current) => current.includes(id)
+      ? current.filter((item) => item !== id)
+      : [...current, id]);
   };
   const savePermissions = async () => {
     if (!selected || saving || loading) return;
-    if (samePermissions(draftPermissions, selected.permissions)) {
+    if (samePermissions(draftPermissions, serverPermissionIds)) {
       notify(t("roles.noPermissionChange"), "info");
       return;
     }
@@ -92,8 +140,12 @@ export function RolesPage() {
     setSaveError(null);
     setSaving(true);
     try {
-      const result = await setRolePermissions(selected.id, selected.permissions, target);
-      if (result.ok) acknowledgedRef.current = { roleId: selected.id, permissions: target };
+      const result = await setRolePermissions(selected.id, serverPermissionIds, target);
+      if (result.ok) {
+        acknowledgedRef.current = { roleId: selected.id, permissions: target };
+        setServerPermissionIds(target);
+        await rolePage.reload();
+      }
       if (!result.ok) setSaveError(result.message);
     } finally {
       setSaving(false);
@@ -112,17 +164,24 @@ export function RolesPage() {
       <div className="split">
         <ScopeRail title={t("common.scope")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
-          {loading ? <LoadingRows columns={4} /> : null}
-          {!loading && roles.length ? (
+          <ListToolbar query={roleSearch} onQuery={setRoleSearch} placeholder={t("list.search")}>
+            <button className="btn" onClick={() => { setRoleQuery(roleSearch.trim()); setRoleOffset(0); }}>{t("audit.filter")}</button>
+          </ListToolbar>
+          {rolePage.loading ? <LoadingRows columns={4} /> : null}
+          {rolePage.error ? <ListHint role="alert">{rolePage.error}</ListHint> : null}
+          {!rolePage.loading && !rolePage.error && roles.length ? (
             <>
               <div className="row c4r head"><span>{t("nav.roles")}</span><span>{t("common.scope")}</span><span>{t("orgs.members")}</span><span>{t("nav.permissions")}</span></div>
-              {roles.map((role) => (
-                <div key={role.id} className={`row c4r clickable ${selected?.id === role.id ? "selected" : ""}`} onClick={() => setSelectedId(role.id)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedId(role.id); }}>
-                  <span>{role.name}</span><span className="subtle">{scopeLabel(role.scope, data.orgs)}</span><span className="mono">{role.members}</span><span className="mono">{role.permissions.length || "—"}</span>
-                </div>
-              ))}
+              <div className="list-scroll">
+                {roles.map((role) => (
+                  <div key={role.id} className={`row c4r clickable ${selected?.id === role.id ? "selected" : ""}`} onClick={() => setSelectedId(role.id)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedId(role.id); }}>
+                    <span>{role.name}</span><span className="subtle">{scopeLabel(role.scope, data.orgs)}</span><span className="mono">{role.members}</span><span className="mono">{role.permissions.length || "—"}</span>
+                  </div>
+                ))}
+              </div>
+              <ListFooter total={rolePage.total} offset={rolePage.offset} limit={rolePage.limit} busy={rolePage.loading} onPage={setRoleOffset} />
             </>
-          ) : <EmptyState title={t("roles.noMatch")} description={t("roles.emptyDesc")} />}
+          ) : !loading && !rolePage.loading ? <EmptyState title={t("roles.noMatch")} description={t("roles.emptyDesc")} /> : null}
         </div>
       </div>
 
@@ -141,25 +200,38 @@ export function RolesPage() {
           </Panel>
 
           <Panel className="role-permissions" title={t("roles.permissionsTitle", { name: selected.name })} subtitle={t("roles.permissionHint")}>
-            <div className="panel-body">
-              {data.permissions.map((permission) => (
+            <ListToolbar query={permissionSearch} onQuery={setPermissionSearch} placeholder={t("list.search")}>
+              <button className="btn" onClick={() => { setPermissionQuery(permissionSearch.trim()); setPermissionOffset(0); }}>{t("audit.filter")}</button>
+            </ListToolbar>
+            <div className="panel-body list-scroll">
+              {permissionPage.loading ? <ListHint>{t("common.loading")}</ListHint> : null}
+              {permissionPage.error ? <ListHint role="alert">{permissionPage.error}</ListHint> : null}
+              {!permissionPage.loading && !permissionPage.error && !permissionPage.items.length ? <ListHint>{t("roles.noMatch")}</ListHint> : null}
+              {permissionPage.items.map((permission) => (
                 <label className="field-row" key={permission.id} style={{ cursor: "pointer" }}>
                   <span className="mono">{permission.code}</span>
-                  <input type="checkbox" checked={draftPermissions.includes(permission.code)} onChange={() => togglePermission(permission.code)} aria-label={permission.code} />
+                  <input type="checkbox" checked={draftPermissions.includes(permission.id)} onChange={() => togglePermission(permission.id)} aria-label={permission.code} />
                 </label>
               ))}
             </div>
+            <ListFooter total={permissionPage.total} offset={permissionPage.offset} limit={permissionPage.limit} busy={permissionPage.loading} onPage={setPermissionOffset} />
             <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
+              <ListHint>{t("list.selectedCount", { count: draftPermissions.length })}</ListHint>
               <PendingButton className="btn primary" onClick={savePermissions} pending={saving} busyLabel={t("common.saving")} disabled={loading}>{t("roles.savePermissions")}</PendingButton>
               {saveError ? <p className="subtle" role="alert">{saveError}</p> : null}
             </div>
           </Panel>
 
           <Panel className="role-members" title={t("roles.membersTitle", { name: selected.name })} subtitle={t("roles.memberScopeHint")}
-            actions={<button className="btn primary" onClick={() => setAddingMember(true)}>{t("roles.addMember")}</button>}>
-            <div className="panel-body">
-              <div className="row c5 head" style={{ borderTop: "1px solid var(--iam-line)" }}><span>{t("orgs.members")}</span><span>{t("nav.orgs")}</span><span>{t("common.inherit")}</span><span>{t("roles.boundAt")}</span><span>{t("permissions.action")}</span></div>
-              {selected.bindings.map((binding) => (
+            actions={<button className="btn primary" onClick={() => { setUserSearch(""); setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(true); }}>{t("roles.addMember")}</button>}>
+            <ListToolbar query={memberSearch} onQuery={setMemberSearch} placeholder={t("list.search")}>
+              <button className="btn" onClick={() => { setMemberQuery(memberSearch.trim()); setMemberOffset(0); }}>{t("audit.filter")}</button>
+            </ListToolbar>
+            <div className="list-scroll">
+              <div className="row c5 head"><span>{t("orgs.members")}</span><span>{t("nav.orgs")}</span><span>{t("common.inherit")}</span><span>{t("roles.boundAt")}</span><span>{t("permissions.action")}</span></div>
+              {memberPage.loading ? <ListHint>{t("common.loading")}</ListHint> : null}
+              {memberPage.error ? <ListHint role="alert">{memberPage.error}</ListHint> : null}
+              {!memberPage.loading && !memberPage.error && memberPage.items.map((binding) => (
                 <div className="row c5" key={binding.id}>
                   <span>{binding.userName}</span><span className="subtle">{binding.org ? directory.name(binding.org.id) : t("roles.scopeTenant")}</span>
                   <span>{binding.inherit ? <span className="pill">{t("roles.inherit")}</span> : <span className="subtle">{t("roles.scopeOrgOnly")}</span>}</span>
@@ -167,8 +239,9 @@ export function RolesPage() {
                   <PendingRegion target={binding.id}><button className="btn ghost small" onClick={() => setConfirmBinding(binding.id)}>{t("common.remove")}</button></PendingRegion>
                 </div>
               ))}
-              {!selected.bindings.length ? <EmptyState title={t("roles.noMembers")} description={t("roles.membersHint")} /> : null}
+              {!memberPage.loading && !memberPage.error && !memberPage.items.length ? <EmptyState title={t("roles.noMembers")} description={t("roles.membersHint")} /> : null}
             </div>
+            <ListFooter total={memberPage.total} offset={memberPage.offset} limit={memberPage.limit} busy={memberPage.loading} onPage={setMemberOffset} />
           </Panel>
         </>
       ) : null}
@@ -178,7 +251,11 @@ export function RolesPage() {
           title={t("common.remove")}
           description={t("roles.confirmRemoveBinding", { name: confirmingBinding.userName, role: selected.name })}
           onClose={() => setConfirmBinding(null)}
-          onConfirm={() => removeRoleBinding(selected.id, confirmingBinding.id)}
+          onConfirm={async () => {
+            const result = await removeRoleBinding(selected.id, confirmingBinding.id);
+            await memberPage.reload();
+            return result;
+          }}
         />
       ) : null}
 
@@ -220,7 +297,7 @@ export function RolesPage() {
         <Modal title={t("roles.addRoleMember")} onClose={() => setAddingMember(false)} footer={<PendingButton className="btn primary" form="binding-form" pending={bindingPending} disabled={!member.userId}>{t("common.add")}</PendingButton>}>
           <form id="binding-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
-            const user = data.users.find((item) => item.id === member.userId);
+            const user = userOptions.find((item) => item.id === member.userId);
             if (!user) return;
             const result = await addRoleBinding(selected.id, {
               userId: user.id, userName: user.name,
@@ -229,11 +306,13 @@ export function RolesPage() {
             });
             if (!result.ok) return;
             setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(false);
+            await memberPage.reload();
           }}>
-            <label className="full"><span>{t("nav.users")}</span><select value={member.userId} onChange={(event) => setMember({ ...member, userId: event.target.value })}>
+            <label className="full"><span>{t("nav.users")}</span><input type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder={t("list.search")} aria-label={t("nav.users")} /></label>
+            <label className="full"><span>{t("roles.selectUser")}</span><select value={member.userId} onChange={(event) => setMember({ ...member, userId: event.target.value })}>
               <option value="">{t("roles.selectUser")}</option>
-              {data.users.map((user) => <option key={user.id} value={user.id}>{user.name} · {user.id}</option>)}
-            </select></label>
+              {userOptions.map((user) => <option key={user.id} value={user.id}>{user.name} · {user.id}</option>)}
+            </select>{userSearching ? <span className="small subtle">{t("common.loading")}</span> : null}</label>
             <label className="full"><span>{t("nav.orgs")}</span><OrgPicker
               value={member.orgId}
               onChange={(orgId) => setMember({ ...member, orgId, inherit: orgId ? member.inherit : false })}

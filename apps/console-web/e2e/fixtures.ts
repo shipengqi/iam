@@ -28,6 +28,8 @@ export interface ConsoleMockState {
 export interface RecordedRequest {
   method: string;
   path: string;
+  /** 原始 query string（含 ?），便于断言搜索/分页参数确实下推到服务端夹具。 */
+  query?: string;
   body?: unknown;
 }
 
@@ -55,6 +57,22 @@ function str(value: unknown): string {
 }
 function arr(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+function searchTerm(params?: URLSearchParams): string {
+  return (params?.get("q") ?? "").trim().toLocaleLowerCase();
+}
+function matchesQuery(row: Row, q: string, fields: readonly string[]): boolean {
+  if (!q) return true;
+  return fields.some((field) => str(row[field]).toLocaleLowerCase().includes(q));
+}
+function pageParams(params?: URLSearchParams): { offset: number; limit: number } {
+  const offset = Math.max(0, Number(params?.get("offset") ?? 0) || 0);
+  const limit = Math.min(200, Math.max(1, Number(params?.get("limit") ?? 200) || 200));
+  return { offset, limit };
+}
+function page(rows: Row[], params?: URLSearchParams): Row {
+  const { offset, limit } = pageParams(params);
+  return { items: rows.slice(offset, offset + limit), total: rows.length, offset, limit };
 }
 
 /** 公开 brand wire 不含草稿版本/发布时间；发布时只投影已发布字段。 */
@@ -170,7 +188,10 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
   const payload = obj(body);
   let match: RegExpMatchArray | null;
 
-  if (method === "GET" && pathname === "/api/v1/orgs") return state.orgs;
+  if (method === "GET" && pathname === "/api/v1/orgs") {
+    const q = searchTerm(params);
+    return state.orgs.filter((org) => matchesQuery(org, q, ["name", "code"]));
+  }
   if (method === "POST" && pathname === "/api/v1/orgs") {
     const id = `o-${state.orgs.length + 1}`;
     const org: Row = {
@@ -197,7 +218,16 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
       return user;
     }
   }
-  if (method === "GET" && pathname === "/api/v1/users") return state.users;
+  if (method === "GET" && pathname === "/api/v1/users") {
+    const q = searchTerm(params);
+    const status = str(params?.get("status"));
+    let users = state.users.filter((user) => matchesQuery(user, q, ["username", "display_name", "email"]));
+    if (status === "active") users = users.filter((user) => str(user.status) === "active");
+    if (status === "suspended" || status === "disabled") {
+      users = users.filter((user) => str(user.status) === "suspended");
+    }
+    return page(users, params);
+  }
   if (method === "POST" && pathname === "/api/v1/users") {
     const id = `u-${state.users.length + 1}`;
     const orgIds = arr(payload.org_ids).map(String);
@@ -246,7 +276,10 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     return {};
   }
 
-  if (method === "GET" && pathname === "/api/v1/permissions") return state.permissions;
+  if (method === "GET" && pathname === "/api/v1/permissions") {
+    const q = searchTerm(params);
+    return page(state.permissions.filter((permission) => matchesQuery(permission, q, ["code", "resource", "action", "description"])), params);
+  }
   if (method === "POST" && pathname === "/api/v1/permissions") {
     const permission: Row = {
       id: `p-${state.permissions.length + 1}`, code: str(payload.code),
@@ -256,7 +289,10 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     return permission;
   }
 
-  if (method === "GET" && pathname === "/api/v1/roles") return state.roles;
+  if (method === "GET" && pathname === "/api/v1/roles") {
+    const q = searchTerm(params);
+    return page(state.roles.filter((role) => matchesQuery(role, q, ["name", "code", "description"])), params);
+  }
   if (method === "POST" && pathname === "/api/v1/roles") {
     const role: Row = {
       id: `r-${state.roles.length + 1}`, name: str(payload.name),
@@ -302,7 +338,24 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
       return {};
     }
   }
-  if (method === "GET" && pathname === "/api/v1/role-bindings") return { items: state.bindings };
+  if (method === "GET" && pathname === "/api/v1/role-bindings") {
+    const q = searchTerm(params);
+    const roleID = str(params?.get("role_id"));
+    const bindings = state.bindings
+      .filter((binding) => !roleID || str(binding.role_id) === roleID)
+      .map((binding) => {
+        const user = state.users.find((item) => item.id === binding.user_id) ?? {};
+        const role = state.roles.find((item) => item.id === binding.role_id) ?? {};
+        return {
+          ...binding,
+          user_name: str(user.display_name) || str(user.username),
+          role_name: str(role.name),
+          role_code: str(role.code),
+        };
+      })
+      .filter((binding) => matchesQuery(binding, q, ["user_name", "user_id", "role_name", "role_code", "role_id"]));
+    return page(bindings, params);
+  }
 
   if (method === "GET" && pathname === "/api/v1/identity-providers") return { providers: state.providers };
   if (method === "POST" && pathname === "/api/v1/identity-providers") return {};
@@ -379,7 +432,10 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
   }
 
   if (pathname === "/api/v1/abac-policies") {
-    if (method === "GET") return { items: state.abacPolicies, total: state.abacPolicies.length };
+    if (method === "GET") {
+      const q = searchTerm(params);
+      return page(state.abacPolicies.filter((policy) => matchesQuery(policy, q, ["name", "resource", "action", "effect"])), params);
+    }
     if (method === "POST") {
       const policy: Row = {
         id: `abac-${state.abacPolicies.length + 1}`,
@@ -518,7 +574,11 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
     if (raw) {
       try { body = JSON.parse(raw); } catch { body = raw; }
     }
-    requests.push({ method: request.method(), path: pathname, ...(body === undefined ? {} : { body }) });
+    requests.push({
+      method: request.method(), path: pathname,
+      ...(url.search ? { query: url.search } : {}),
+      ...(body === undefined ? {} : { body }),
+    });
 
     if (failures.has(pathname)) {
       return route.fulfill({

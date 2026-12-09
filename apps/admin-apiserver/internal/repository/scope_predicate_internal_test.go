@@ -37,12 +37,14 @@ func selectSQL(q *gorm.DB) string {
 func TestMemberQueryUsesOnePredicate(t *testing.T) {
 	ctx := domain.WithTenant(context.Background(), "t_pred")
 	cases := []struct {
-		name  string
-		scope datascope.Scope
-		orgID string
-		want  []string
-		avoid []string
-		err   error
+		name   string
+		scope  datascope.Scope
+		orgID  string
+		search string
+		status string
+		want   []string
+		avoid  []string
+		err    error
 	}{
 		{
 			name:  "tenant wide without org filter sees all accounts",
@@ -66,12 +68,19 @@ func TestMemberQueryUsesOnePredicate(t *testing.T) {
 			orgID: "org_a",
 			want:  []string{"m.ended_at IS NULL", "m.org_id = "},
 		},
+		{
+			name:   "search and disabled status narrow the same predicate",
+			scope:  datascope.Scope{TenantWide: true},
+			search: " alice ",
+			status: "disabled",
+			want:   []string{"users.display_name LIKE", "users.account_status ="},
+		},
 		{name: "empty scope", scope: datascope.Scope{}, err: ErrNotFound},
 		{name: "org outside scope", scope: datascope.Scope{Orgs: map[string]bool{"org_a": true}}, orgID: "org_b", err: ErrNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			q, err := memberQuery(ctx, dryStore(t), tc.scope, tc.orgID)
+			q, err := memberQuery(ctx, dryStore(t), tc.scope, tc.orgID, tc.search, tc.status)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("err = %v, want %v", err, tc.err)
 			}

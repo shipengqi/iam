@@ -107,7 +107,7 @@ func TestMySQLRepositoryCRUD(t *testing.T) {
 	if err != nil || children != 1 {
 		t.Fatalf("org count children: %d, %v", children, err)
 	}
-	orgs, err := orgRepo.ListByTenant(tenantCtx, 0, 10)
+	orgs, err := orgRepo.ListByTenant(tenantCtx, "", 0, 10)
 	if err != nil || len(orgs) != 2 {
 		t.Fatalf("org list: %d, %v", len(orgs), err)
 	}

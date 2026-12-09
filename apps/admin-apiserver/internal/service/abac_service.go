@@ -105,16 +105,16 @@ func (s *ABACService) Get(ctx context.Context, id string) (*domain.ABACPolicy, e
 }
 
 // List 返回当前页策略与总数；分页规则复用统一校验（默认 50、上限 200）。
-func (s *ABACService) List(ctx context.Context, offset, limit int) ([]domain.ABACPolicy, int, error) {
+func (s *ABACService) List(ctx context.Context, q string, offset, limit int) ([]domain.ABACPolicy, int, error) {
 	page, err := NormalizePagination(offset, limit, PageMax)
 	if err != nil {
 		return nil, 0, err
 	}
-	policies, err := s.repo.List(ctx, page.Offset, page.Limit)
+	policies, err := s.repo.List(ctx, q, page.Offset, page.Limit)
 	if err != nil {
 		return nil, 0, err
 	}
-	total, err := s.repo.Count(ctx)
+	total, err := s.repo.Count(ctx, q)
 	if err != nil {
 		return nil, 0, err
 	}

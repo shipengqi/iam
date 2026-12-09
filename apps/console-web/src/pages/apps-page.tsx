@@ -1,7 +1,8 @@
 import { t } from "../i18n/index.ts";
 // 应用注册与策略配置
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "../app-policy.ts";
@@ -17,6 +18,14 @@ export function AppsPage() {
   const [policyError, setPolicyError] = useState<string | null>(null);
   const [policySaving, setPolicySaving] = useState(false);
   const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" as "public" | "confidential" });
+  const [search, setSearch] = useState("");
+
+  const query = search.trim().toLocaleLowerCase();
+  const filteredApps = useMemo(() => {
+    if (!query) return data.apps;
+    return data.apps.filter((app) => [app.name, app.protocol, app.clientId, app.callback]
+      .some((value) => value.toLocaleLowerCase().includes(query)));
+  }, [data.apps, query]);
 
   const editedApp = data.apps.find((app) => app.id === editing) ?? null;
 
@@ -45,17 +54,28 @@ export function AppsPage() {
       />
       <CollectionErrors errors={errors} retry={retry} />
       <Panel>
+        <ListToolbar query={search} onQuery={setSearch} placeholder={t("apps.searchPlaceholder")} />
+        {query && !loading ? (
+          <ListHint>{t("list.loaded", { start: filteredApps.length ? 1 : 0, end: filteredApps.length, total: data.apps.length })}</ListHint>
+        ) : null}
         <div className="row c5a head"><span>{t("nav.apps")}</span><span>{t("apps.protocol")}</span><span>Client ID</span><span>{t("apps.callbackUrl")}</span><span>{t("common.status")}</span></div>
         {loading ? <LoadingRows columns={5} /> : null}
-        {!loading ? data.apps.map((app) => (
-          <div className="row c5a" key={app.id}>
-            <span className="with-pill">{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
-            <span className="small">{app.callback}</span>
-            <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
+        {!loading && filteredApps.length ? (
+          <div className="list-scroll">
+            {filteredApps.map((app) => (
+              <div className="row c5a" key={app.id}>
+                <span className="with-pill">{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
+                <span className="small">{app.callback}</span>
+                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
+              </div>
+            ))}
           </div>
-        )) : null}
+        ) : null}
         {!loading && !data.apps.length ? (
           <EmptyState title={t("apps.empty")} description={t("apps.emptyDesc")} action={<button className="btn primary" onClick={() => setCreating(true)}>{t("apps.create")}</button>} />
+        ) : null}
+        {!loading && data.apps.length && !filteredApps.length ? (
+          <EmptyState title={t("list.noMatch")} description={t("list.noMatchDesc")} />
         ) : null}
       </Panel>
       <p className="hint">{t("apps.createHint")}</p>

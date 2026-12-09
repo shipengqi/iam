@@ -17,8 +17,8 @@ import (
 type ABACPolicyRepository interface {
 	Create(ctx context.Context, policy *domain.ABACPolicy) error
 	GetByID(ctx context.Context, id string) (*domain.ABACPolicy, error)
-	List(ctx context.Context, offset, limit int) ([]domain.ABACPolicy, error)
-	Count(ctx context.Context) (int, error)
+	List(ctx context.Context, q string, offset, limit int) ([]domain.ABACPolicy, error)
+	Count(ctx context.Context, q string) (int, error)
 	Update(ctx context.Context, policy *domain.ABACPolicy) error
 	Delete(ctx context.Context, id string) error
 }
@@ -73,23 +73,31 @@ func (r *GormABACPolicyStore) GetByID(ctx context.Context, id string) (*domain.A
 	return &policy, nil
 }
 
-func (r *GormABACPolicyStore) List(ctx context.Context, offset, limit int) ([]domain.ABACPolicy, error) {
+func (r *GormABACPolicyStore) List(ctx context.Context, q string, offset, limit int) ([]domain.ABACPolicy, error) {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
+	query := scoped.Model(&domain.ABACPolicy{})
+	if q != "" {
+		query = query.Where("name LIKE ? OR resource LIKE ? OR action LIKE ?", likePattern(q), likePattern(q), likePattern(q))
+	}
 	var policies []domain.ABACPolicy
-	err = scoped.Order("priority DESC, id").Offset(offset).Limit(limit).Find(&policies).Error
+	err = query.Order("priority DESC, id").Offset(offset).Limit(limit).Find(&policies).Error
 	return policies, err
 }
 
-func (r *GormABACPolicyStore) Count(ctx context.Context) (int, error) {
+func (r *GormABACPolicyStore) Count(ctx context.Context, q string) (int, error) {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return 0, err
 	}
+	query := scoped.Model(&domain.ABACPolicy{})
+	if q != "" {
+		query = query.Where("name LIKE ? OR resource LIKE ? OR action LIKE ?", likePattern(q), likePattern(q), likePattern(q))
+	}
 	var count int64
-	err = scoped.Model(&domain.ABACPolicy{}).Count(&count).Error
+	err = query.Count(&count).Error
 	return int(count), err
 }
 

@@ -47,16 +47,20 @@ func (s *RBACAdminService) WithServiceAccounts(apps ServiceAccountLookup) *RBACA
 // already answers these queries inside the tenant scope; keeping the methods
 // here means later scoping or effective-grant policy has one place to land
 // instead of being re-derived in each handler.
-func (s *RBACAdminService) ListRoles(ctx context.Context, offset, limit int) ([]domain.Role, int64, error) {
-	return s.repo.ListRoles(ctx, offset, limit)
+func (s *RBACAdminService) ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
+	return s.repo.ListRoles(ctx, q, offset, limit)
 }
 
-func (s *RBACAdminService) ListPermissions(ctx context.Context, offset, limit int) ([]domain.Permission, int64, error) {
-	return s.repo.ListPermissions(ctx, offset, limit)
+func (s *RBACAdminService) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {
+	return s.repo.ListPermissions(ctx, q, offset, limit)
 }
 
 func (s *RBACAdminService) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {
 	return s.repo.ListBindings(ctx, userID)
+}
+
+func (s *RBACAdminService) ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error) {
+	return s.repo.ListBindingsPage(ctx, userID, roleID, q, offset, limit)
 }
 
 func (s *RBACAdminService) ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error) {

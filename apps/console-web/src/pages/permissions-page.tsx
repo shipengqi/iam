@@ -2,6 +2,9 @@ import { t } from "../i18n/index.ts";
 // 权限目录
 import { useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, RefreshHint } from "../components";
+import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
+import { api } from "../api.ts";
+import { useCollectionPage } from "../use-collection-page.ts";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
@@ -9,6 +12,10 @@ export function PermissionsPage() {
   const { data, origins, addPermission, removePermission, notify } = useConsole();
   const { loading, errors, retry } = useCollections(["permissions"]);
   const creatingPending = useWritePending("PERMISSION_CREATE");
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const permissionsPage = useCollectionPage((pageQuery) => api.loadPermissionsPage(pageQuery), { q: query, offset, limit: 50 });
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [form, setForm] = useState({ resource: "", action: "", description: "" });
@@ -25,16 +32,23 @@ export function PermissionsPage() {
       <CollectionErrors errors={errors} retry={retry} />
       <Callout tone="warning">{t("permissions.immutableHint")}</Callout>
       <Panel>
+        <ListToolbar query={search} onQuery={setSearch} placeholder={t("list.search")}>
+          <button className="btn" onClick={() => { setQuery(search.trim()); setOffset(0); }}>{t("audit.filter")}</button>
+        </ListToolbar>
         <div className="row c5 head"><span>{t("nav.permissions")}</span><span>{t("permissions.resource")}</span><span>{t("permissions.action")}</span><span>{t("permissions.description")}</span><span className="right">{t("permissions.roleCount")}</span></div>
-        {loading ? <LoadingRows columns={5} /> : null}
-        {!loading ? data.permissions.map((permission) => (
-          <div className="row c5" key={permission.id}>
-            <span className="mono">{permission.code}</span><span>{permission.resource}</span><span>{permission.action}</span>
-            <span className="subtle">{permission.description}</span>
-            <span className="right"><span className="mono">{permission.roleCount}</span> <button className="btn ghost small" onClick={() => setConfirm(permission.id)} aria-label={t("permissions.deleteLabel", { code: permission.code })}>{t("common.delete")}</button></span>
-          </div>
-        )) : null}
-        {!loading && !data.permissions.length ? <EmptyState title={t("permissions.empty")} description={t("permissions.emptyDesc")} /> : null}
+        <div className="list-scroll">
+          {permissionsPage.loading ? <LoadingRows columns={5} /> : null}
+          {permissionsPage.error ? <ListHint>{permissionsPage.error}</ListHint> : null}
+          {!permissionsPage.loading && !permissionsPage.error ? permissionsPage.items.map((permission) => (
+            <div className="row c5" key={permission.id}>
+              <span className="mono">{permission.code}</span><span>{permission.resource}</span><span>{permission.action}</span>
+              <span className="subtle">{permission.description}</span>
+              <span className="right"><span className="mono">{permission.roleCount}</span> <button className="btn ghost small" onClick={() => setConfirm(permission.id)} aria-label={t("permissions.deleteLabel", { code: permission.code })}>{t("common.delete")}</button></span>
+            </div>
+          )) : null}
+        </div>
+        <ListFooter total={permissionsPage.total} offset={permissionsPage.offset} limit={permissionsPage.limit} busy={permissionsPage.loading} onPage={setOffset} />
+        {!loading && !permissionsPage.loading && !permissionsPage.error && !permissionsPage.items.length ? <EmptyState title={t("permissions.empty")} description={t("permissions.emptyDesc")} /> : null}
       </Panel>
       <p className="hint">{t("roles.bindingHint")}</p>
       {confirming ? (

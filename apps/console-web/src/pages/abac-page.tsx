@@ -2,12 +2,16 @@ import { t } from "../i18n/index.ts";
 // ABAC 策略管理
 import { useState } from "react";
 import { Callout, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
+import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
 import { useABACPolicies } from "../use-abac-policies.ts";
 import { usePendingAction } from "../pending-action.ts";
 
 export function ABACPage() {
-  const { policies, loading, error, reload, create, save, remove } = useABACPolicies();
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const { policies, total, loading, error, reload, create, save, remove } = useABACPolicies(`${query}|${offset}`);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
   const [draft, setDraft] = useState<ABACDraft | null>(null);
@@ -49,20 +53,26 @@ export function ABACPage() {
         </>}
       />
       <Panel>
+        <ListToolbar query={search} onQuery={setSearch} placeholder={t("list.search")}>
+          <button className="btn" onClick={() => { setQuery(search.trim()); setOffset(0); }}>{t("audit.filter")}</button>
+        </ListToolbar>
         <div className="row c5a head"><span>{t("abac.effect")}</span><span>{t("abac.resource")}</span><span>{t("abac.action")}</span><span>{t("abac.priority")}</span><span>{t("common.status")}</span></div>
-        {loading ? <LoadingRows columns={5} /> : null}
-        {!loading ? policies.map((policy) => (
-          <div className="row c5a" key={policy.id}>
-            <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
-            <PendingRegion target={policy.id} className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
-              <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
-              <button className="btn ghost small" disabled={busy} onClick={() => { if (policy.enabled) setConfirm({ id: policy.id, name: policy.name, kind: "disable" }); else void toggle(policy); }}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
-              <button className="btn ghost small" disabled={busy} onClick={() => setConfirm({ id: policy.id, name: policy.name, kind: "delete" })}>{t("abac.delete")}</button>
-            </PendingRegion>
-          </div>
-        )) : null}
+        <div className="list-scroll">
+          {loading ? <LoadingRows columns={5} /> : null}
+          {!loading ? policies.map((policy) => (
+            <div className="row c5a" key={policy.id}>
+              <span>{policy.name} · {policy.effect}</span><span className="small">{policy.resource}</span><span className="small">{policy.action}</span><span>{policy.priority}</span>
+              <PendingRegion target={policy.id} className="head-actions"><Status value={policy.enabled ? "active" : "disabled"} />
+                <button className="btn ghost small" onClick={() => { setEditing(policy.id); setDraft(abacDraftOf(policy)); setDraftError(null); }}>{t("common.edit")}</button>
+                <button className="btn ghost small" disabled={busy} onClick={() => { if (policy.enabled) setConfirm({ id: policy.id, name: policy.name, kind: "disable" }); else void toggle(policy); }}>{policy.enabled ? t("abac.disable") : t("abac.enable")}</button>
+                <button className="btn ghost small" disabled={busy} onClick={() => setConfirm({ id: policy.id, name: policy.name, kind: "delete" })}>{t("abac.delete")}</button>
+              </PendingRegion>
+            </div>
+          )) : null}
+        </div>
+        <ListFooter total={total} offset={offset} limit={50} busy={loading} onPage={setOffset} />
         {!loading && !policies.length ? <EmptyState title={t("abac.empty")} description={t("abac.emptyDesc")} action={<button className="btn primary" onClick={() => setDraft(abacDraftOf())}>{t("abac.create")}</button>} /> : null}
-        {error ? <p className="policy-error" role="alert">{error}</p> : null}
+        {error ? <ListHint role="alert">{error}</ListHint> : null}
       </Panel>
 
       {confirm ? (
