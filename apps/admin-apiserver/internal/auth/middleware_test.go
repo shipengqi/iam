@@ -11,7 +11,6 @@ import (
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -274,8 +273,8 @@ func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
 	if v.gotReq.GetResource() != "/api/v1/orgs" || v.gotReq.GetAction() != "get" || v.gotReq.GetOrgId() != "" {
 		t.Fatalf("Authorize RPC params = %+v", v.gotReq)
 	}
-	if v.gotReq.GetAttrs()[admincontract.PermissionResourceAttr] != "org:read" ||
-		v.gotReq.GetAttrs()[admincontract.PermissionActionAttr] != "read" {
-		t.Fatalf("Authorize RPC attrs = %v", v.gotReq.GetAttrs())
+	if v.gotReq.GetPermissionResource() != "org:read" || v.gotReq.GetPermissionAction() != "read" {
+		t.Fatalf("Authorize RPC permission = %q/%q",
+			v.gotReq.GetPermissionResource(), v.gotReq.GetPermissionAction())
 	}
 }

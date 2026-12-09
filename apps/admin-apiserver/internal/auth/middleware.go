@@ -74,18 +74,17 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), m.timeout)
 		defer cancel()
-		attrs := flattenAttrs(requestAttributes(c))
-		for key, value := range permission.Attrs() {
-			attrs[key] = value
-		}
-		// transport path 保留给平台授权分支；策略对象由 attrs 中的语义权限码承载。
+		// transport path 保留给平台授权分支；策略对象由显式语义权限坐标承载，
+		// 不再借道 attrs（attrs 只放 ABAC 属性）。
 		resp, err := m.client.Authorize(ctx, &authpb.AuthorizeRequest{
-			Token:    token,
-			TenantId: requestTargetTenant(c),
-			Resource: c.FullPath(),
-			Action:   strings.ToLower(c.Request.Method),
-			OrgId:    requestOrgID(c),
-			Attrs:    attrs,
+			Token:              token,
+			TenantId:           requestTargetTenant(c),
+			Resource:           c.FullPath(),
+			Action:             strings.ToLower(c.Request.Method),
+			OrgId:              requestOrgID(c),
+			Attrs:              flattenAttrs(requestAttributes(c)),
+			PermissionResource: permission.Resource,
+			PermissionAction:   permission.Action,
 		})
 		if err != nil {
 			// 传输/上游故障不是凭据失效：503 可重试，避免 SDK 401 刷新风暴。

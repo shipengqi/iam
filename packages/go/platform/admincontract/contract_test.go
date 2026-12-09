@@ -175,17 +175,36 @@ func TestPermissionForUsesSemanticCode(t *testing.T) {
 		{MethodGet, "/api/v1/audit-logs/export", "audit-log:read", "read"},
 		{MethodPost, "/api/v1/abac-policies", "abac-policy:create", "create"},
 		{MethodGet, "/api/v1/abac-policies", "abac-policy:read", "read"},
+		// 以下坐标是历史推导结果，形态不美观但已是策略语义的一部分：
+		// 改名会让既有角色绑定失效，因此逐字冻结。
+		{MethodPatch, "/api/v1/orgs/:id/users/:membership_id/status", "membership-statu:update", "update"},
+		{MethodPatch, "/api/v1/users/:id/status", "user-statu:update", "update"},
+		{MethodPost, "/api/v1/identity-providers", "id-p:create", "create"},
+		{MethodPost, "/api/v1/users/:id/logout-all", "all-user:logout", "logout"},
 	} {
 		got, ok := PermissionFor(string(tc.method), tc.path)
 		if !ok || got.Resource != tc.resource || got.Action != tc.action {
 			t.Fatalf("%s %s: permission = %+v ok=%v, want %s/%s", tc.method, tc.path, got, ok, tc.resource, tc.action)
 		}
-		attrs := got.Attrs()
-		if attrs[PermissionResourceAttr] != tc.resource || attrs[PermissionActionAttr] != tc.action {
-			t.Fatalf("attrs = %v", attrs)
-		}
 	}
 	if _, ok := PermissionFor(string(MethodPatch), "/api/v1/not-declared"); ok {
 		t.Fatal("undeclared route must not resolve to a permission")
+	}
+}
+
+// TestPermissionIsIndependentOfRouteID 证明权限坐标是显式声明，不是 ID 派生：
+// 复制一条 route 只改 ID，权限坐标必须原样保留。
+func TestPermissionIsIndependentOfRouteID(t *testing.T) {
+	original, ok := RouteByID("setMembershipStatus")
+	if !ok {
+		t.Fatal("route setMembershipStatus not declared")
+	}
+	renamed := original
+	renamed.ID = "setMembershipStateV2"
+	if renamed.Permission() != original.Permission() {
+		t.Fatalf("renaming route changed permission: %+v != %+v", renamed.Permission(), original.Permission())
+	}
+	if original.Permission().Resource == "" || original.Permission().Action == "" {
+		t.Fatal("permission coordinates must be declared explicitly")
 	}
 }

@@ -120,7 +120,12 @@ message AuthorizeRequest {
   // 请求上下文属性（request.path / env.remote_ip / resource.owner_id / headers.xxx）。
   // user.id / tenant.id / org.id / request.resource / request.action 由 auth-service
   // 强制注入，调用方同名 key 会被覆盖，无法伪造。
+  // attrs 只承载 ABAC 属性，不再承载授权主键。
   map<string, string> attrs = 6;
+  // 语义权限坐标（权限码 resource + 动作）。缺省时回退到 resource/action
+  // 两个 transport 字段，兼容只做传输转发的调用方。
+  string permission_resource = 7;
+  string permission_action = 8;
 }
 
 message AuthorizeResponse {

@@ -8,7 +8,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -410,19 +409,40 @@ func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
 	}
 }
 
-func TestAuthorizeUsesSemanticPermissionAttrs(t *testing.T) {
+func TestAuthorizeUsesSemanticPermissionFields(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true}
 	client := newAuthorizeClient(t, verifier, states, checker)
 
 	req := authorizeReq()
-	req.Attrs[admincontract.PermissionResourceAttr] = "org:read"
-	req.Attrs[admincontract.PermissionActionAttr] = "read"
+	req.PermissionResource = "org:read"
+	req.PermissionAction = "read"
 	if _, err := client.Authorize(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
 	if checker.gotResource != "org:read" || checker.gotAction != "read" {
 		t.Fatalf("policy coords = %q/%q, want org:read/read", checker.gotResource, checker.gotAction)
+	}
+}
+
+// TestAuthorizeIgnoresPermissionAttrs 证明 attrs 无法覆盖授权主键：
+// 语义坐标只读显式字段，旧 key 一律忽略。
+func TestAuthorizeIgnoresPermissionAttrs(t *testing.T) {
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	states := &fakeStates{active: map[string]bool{"u1": true}}
+	checker := &fakePolicyChecker{allow: true}
+	client := newAuthorizeClient(t, verifier, states, checker)
+
+	req := authorizeReq()
+	req.PermissionResource = "org:read"
+	req.PermissionAction = "read"
+	req.Attrs["iam.permission.resource"] = "*"
+	req.Attrs["iam.permission.action"] = "*"
+	if _, err := client.Authorize(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if checker.gotResource != "org:read" || checker.gotAction != "read" {
+		t.Fatalf("attrs overrode policy coords: %q/%q", checker.gotResource, checker.gotAction)
 	}
 }

@@ -414,14 +414,15 @@ func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*
 	for key, value := range req.GetAttrs() {
 		attrs[key] = value
 	}
-	// R-19：策略对象是语义权限码，transport path 只用于平台授权分支。
-	// 调用方显式声明语义坐标时优先；缺失时保留旧行为，避免 proto 线格式变更。
+	// 策略对象是语义权限码，transport path 只用于平台授权分支。
+	// 语义坐标走显式字段；attrs 只承载 ABAC 属性，其中的同名旧 key 一律忽略，
+	// 否则调用方可以用属性覆盖授权主键。
 	resource := req.GetResource()
 	action := strings.ToLower(req.GetAction())
-	if code := strings.TrimSpace(req.GetAttrs()[admincontract.PermissionResourceAttr]); code != "" {
+	if code := strings.TrimSpace(req.GetPermissionResource()); code != "" {
 		resource = code
 	}
-	if semantic := strings.TrimSpace(req.GetAttrs()[admincontract.PermissionActionAttr]); semantic != "" {
+	if semantic := strings.TrimSpace(req.GetPermissionAction()); semantic != "" {
 		action = semantic
 	}
 	decision, err := s.policies.Evaluate(ctx, tenantID, resolved.Claims.Subject,
