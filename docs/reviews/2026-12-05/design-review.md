@@ -3,7 +3,7 @@
 > 评审日期：2026-12-05
 > 范围：`docs/ARCHITECTURE.md`（930 行）、11 份 ADR、`GLOSSARY.md`、`docs/TODO.md`，以及 `apps/auth-service`、`apps/admin-apiserver`、`packages/go/{rbac,domain,platform}`、`migrations/postgres` 的实际实现。
 > 结论口径：**以代码为准**。文档声称但代码未实现的，一律记为缺口，不因文档「已定稿」而视为已落地。
-> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）。修复按 §6 批次推进；**B1～B6 与补排的 R-15、R-19、R-20 均已完成**，逐项记录见 §6.1～§6.9。R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 TODO 排期。
+> 状态：本报告 26 项**全部已核准排期**（用户 2026-12-05 确认，P2 能力型项目亦排期）且已全部完成；**B1～B6 与补排的 R-15、R-19、R-20 均已完成**，逐项记录见 §6.1～§6.9。R-14 的 PAR / device code / token exchange 属独立 RFC，不在这 26 项内，仍按 [TODO.md](../../TODO.md) 排期；因此本报告暂留 `reviews/`，不随已完成批次归档。
 > 证据复核：每条已回读源码确认行号；复核中修正了初评的两处判断，见 §5。
 
 ---
@@ -274,7 +274,7 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 **建议**：不改变 ADR-0004，但补一份可用性预算文档（目标 p99 延迟、auth-service 故障时业务侧的降级语义、连接池与超时配置、HA 拓扑）。这是「把已知权衡写清楚」，不属于缺陷修复。
 
-**已落盘（2026-12-05）**：[INTROSPECT-AVAILABILITY-BUDGET.md](../contracts/INTROSPECT-AVAILABILITY-BUDGET.md) 明确延迟/可用性目标、fail-closed 语义、生产 transport 配置、有界重试与 HA 约束；多副本 HA 与实测 p99 仍留在 TODO P1，不在本轮宣称完成。
+**已落盘（2026-12-05）**：预算数据已并入 [ARCHITECTURE §18.1](../../ARCHITECTURE.md)，明确延迟/可用性目标、fail-closed 语义、生产 transport 配置、有界重试与 HA 约束；多副本 HA 与实测 p99 仍留在 TODO P1-B，不在本轮宣称完成。
 
 ---
 
@@ -308,7 +308,7 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 `R-08`（group → role）、`R-09`（service account + client_credentials）
 
-> R-08 已单独完成设计评审并定案：采用独立 `group_role_bindings` + 快照展开，不改 `role_bindings` 不变式，且不把组做成 Casbin 主体链；三个前置缺陷（SCIM 写不递增 `policy_version`、`RemoveMembers` 跨组、嵌套组无环检测）须在 B3a 先修。详见 [group-role-design-review.md](group-role-design-review.md)。**R-08 的 B3a～B3d 已全部完成**（含 ADR-0012）；R-09（service account + client_credentials）已完成，设计见 [service-account-design.md](service-account-design.md)。
+> R-08 已单独完成设计评审并定案：采用独立 `group_role_bindings` + 快照展开，不改 `role_bindings` 不变式，且不把组做成 Casbin 主体链；三个前置缺陷（SCIM 写不递增 `policy_version`、`RemoveMembers` 跨组、嵌套组无环检测）须在 B3a 先修。详见 [group-role-design-review.md](../../archive/2026-12-05/group-role-design-review.md)。**R-08 的 B3a～B3d 已全部完成**（含 ADR-0012）；R-09（service account + client_credentials）已完成，设计见 [service-account-design.md](../../archive/2026-12-05/service-account-design.md)。
 
 ### 批次 B4 — OIDC 符合性
 
@@ -318,7 +318,7 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 `R-16`（先降级文档，再实现四项基础策略）、`R-17`（审计查询 + 导出 + verify）、`R-18`（webhook CRUD）
 
-> 三项均已实施并验证。设计定案与实施记录见 [b5-admin-plane-design.md](b5-admin-plane-design.md)。
+> 三项均已实施并验证。设计定案与实施记录见 [b5-admin-plane-design.md](../../archive/2026-12-05/b5-admin-plane-design.md)。
 > R-16 只落地 `multi` + 上限 + 闲置/绝对超时；`latest_only`/`one_per_device`/指纹仍为远期。
 > R-17 的哈希链与检查点校验下沉到 `platform/auditchain` 作为唯一实现。
 > R-18 的测试投递经 outbox 返回 202，不伪装成投递成功。
@@ -475,8 +475,8 @@ ADR-0004 决定不做本地 JWKS 验签，意味着**每个业务请求都同步
 
 ### 集中式 introspect 可用性预算 ✅ 已落盘
 
-- 新增 [INTROSPECT-AVAILABILITY-BUDGET.md](../contracts/INTROSPECT-AVAILABILITY-BUDGET.md)：端到端 p99 ≤ 100 ms、auth introspect 月度可用性 ≥ 99.95%、客户端硬超时 2 s、生产 transport 参数、最多 1 次有界重试、3 副本跨 2 AZ 拓扑与故障演练清单。
-- 明确不改变 ADR-0004：SDK 不本地验签、不缓存 allow；决策不可得即 503。HA 与实测 p99 仍是 TODO P1 的外部验收项，本轮只交付预算文档。
+- 新增集中式判定接口运行时预算（已并入 [ARCHITECTURE §18.1](../../ARCHITECTURE.md)）：端到端 p99 ≤ 100 ms、auth 判定月度可用性 ≥ 99.95%、客户端硬超时 2 s、生产 transport 参数、最多 1 次有界重试、3 副本跨 2 AZ 拓扑与故障演练清单。
+- 明确不改变 ADR-0004：SDK 不本地验签、不缓存 allow；决策不可得即 503。HA 与实测 p99 仍是 TODO P1-B 的外部验收项，本轮只交付预算并已并入 ARCHITECTURE §18.1。
 
 ## 6.7 R-15 域名驱动租户发现（2026-12-06，已完成）
 

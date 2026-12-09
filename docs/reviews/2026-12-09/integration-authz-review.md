@@ -284,7 +284,7 @@ func (e *Enforcer) tenantLoadLock(tenantID string) *sync.Mutex {
 
 `LoadVersion` 是主库主键查询，本身不贵；真正的成本是持锁往返。加 200ms 级进程内缓存可让同租户并发判定共享一次版本读取。
 
-代价：撤销延迟上限从「即时」变为「200ms」。**这需要在 ADR-0004 中显式记录为有意的预算**，与已有的 `INTROSPECT-AVAILABILITY-BUDGET.md` 同一思路。若要求严格即时，跳过此条，只做改法一。
+代价：撤销延迟上限从「即时」变为「200ms」。**这需要在 ADR-0004 中显式记录为有意的预算**，与 [ARCHITECTURE §18.1](../../ARCHITECTURE.md) 的集中式判定预算同一思路。若要求严格即时，跳过此条，只做改法一。
 
 > 注意：MQ `policy.changed` → `Invalidate(tenantID)` 的推送失效路径已存在，版本校验是双保险。改法二不会削弱推送路径的即时性，只影响「推送丢失」这个兜底场景的延迟上限。
 

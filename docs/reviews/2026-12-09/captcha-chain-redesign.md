@@ -3,7 +3,7 @@
 > 日期：2026-12-09
 > 范围：验证码配置语义、签发/校验链路、风险评估模块、前端与管理台适配
 > 非目标：外部风控厂商接入（留 adapter）、设备指纹采集、ML 风险模型、验证码难度开放
-> 关联：[ARCHITECTURE §16.5](../../ARCHITECTURE.md)、[验证码行为类型设计（已归档）](../archive/design/captcha-behavior-types-design.md)、[C2 认证契约](../contracts/C2-AUTH-CONTRACT.md)
+> 关联：[ARCHITECTURE §16.5](../../ARCHITECTURE.md)、[验证码行为类型设计（已归档）](../../archive/design/captcha-behavior-types-design.md)、[C2 认证契约](../../contracts/C2-AUTH-CONTRACT.md)
 
 ---
 

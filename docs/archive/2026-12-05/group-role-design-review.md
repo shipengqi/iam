@@ -1,8 +1,10 @@
 # B3 设计评审：Group → Role 授权（R-08）
 
+> **归档（2026-12-09）**：B3a～B3d 已完成，以下内容只读；真库用例仍待 DB 环境补跑，当前待办见 [TODO.md](../../TODO.md)，现行设计见 [ARCHITECTURE.md](../../ARCHITECTURE.md)。
+>
 > 评审日期：2026-12-05
 > 范围：`role_bindings` / `scim_groups` 数据模型、`policysnapshot.GormSource`、`rbac.Enforcer`、SCIM Group 写路径、`admincontract` 写意图、[ADR-0004](../../adr/0004-authoritative-permission-revocation.md)。
-> 口径：以代码为准；本文先做设计评审与定案，再按 §6 分阶段实现（进度见 §7/§8）。对应总报告 [design-review.md](design-review.md) §3 R-08。
+> 口径：以代码为准；本文先做设计评审与定案，再按 §6 分阶段实现（进度见 §7/§8）。对应总报告 [design-review.md](../../reviews/2026-12-05/design-review.md) §3 R-08。
 
 ## 1. 结论（先定方案）
 

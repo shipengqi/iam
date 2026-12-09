@@ -2,7 +2,7 @@
 
 这些文件记录的是**代码里已经实现、并在真实依赖下验收过**的接口事实，用于接入方（RP、SDK、管理端、运维）照着实现，不是需求或设计草案。
 
-判断“现在是什么样”以代码和测试为准；判断“应该是什么样”见 [ARCHITECTURE.md](../ARCHITECTURE.md) 与 [ADR](../adr/0001-separate-account-and-organization-membership.md)。每份契约的原始验收证据在 [archive/2026-11-30/evidence/](../archive/2026-11-30/evidence/)。
+判断“现在是什么样”以代码和测试为准；判断“应该是什么样”见 [ARCHITECTURE.md](../ARCHITECTURE.md) 与 [ADR](../adr/0001-separate-account-and-organization-membership.md)。各契约的验收证据见下表；2026-11-30 批次证据在 [archive/2026-11-30/evidence/](../archive/2026-11-30/evidence/)。
 
 | 契约 | 覆盖范围 | 验收证据 |
 |---|---|---|
@@ -17,6 +17,7 @@
 | [F1-EVENT-DELIVERY-CONTRACT.md](F1-EVENT-DELIVERY-CONTRACT.md) | F1：outbox/relay、publisher confirm、退避与死信、审计先持久后交付凭据 | [F1](../archive/2026-11-30/evidence/F1-verification.md) |
 | [F2-DELIVERY-RECEIPT-CONTRACT.md](F2-DELIVERY-RECEIPT-CONTRACT.md) | F2：消费收据同事务、审计链头与序号、通知/Webhook 独立投递记录、签名检查点 | [F2](../archive/2026-11-30/evidence/F2-verification.md) |
 | [G-DEPLOYMENT-CONTRACT.md](G-DEPLOYMENT-CONTRACT.md) | G：外部 HTTPS profile、host-only Secure Cookie、受控代理、CORS/WebAuthn、Kafka TLS/SASL、Chart 与前端发布接线 | [G](../archive/2026-11-30/evidence/G-verification.md) |
+| [PERMISSION-POINT-CONTRACT.md](PERMISSION-POINT-CONTRACT.md) | 应用自助注册权限点、scope 参与判定、RFC 9728 域名验证与自定义 audience 开放 | [ADR-0013](../adr/0013-resource-owned-permissions-and-audience-verification.md)、[ARCHITECTURE §18](../ARCHITECTURE.md#18-2026-12-09-授权面实施记录)；双库真库验收见 [TODO P1-B](../TODO.md) |
 
 ## 边界
 

@@ -1,6 +1,8 @@
 # R-09 机器身份设计定案（2026-12-05）
 
-> 对应总报告 [design-review.md](design-review.md) §3 R-09。本文是设计真相源；实现记录追加在 §6。
+> **归档（2026-12-09）**：R-09 已完成，以下内容只读；当前待办见 [TODO.md](../../TODO.md)，现行设计见 [ARCHITECTURE.md](../../ARCHITECTURE.md)。
+>
+> 对应总报告 [design-review.md](../../reviews/2026-12-05/design-review.md) §3 R-09。本文是当时的设计真相源；实现记录追加在 §6。
 
 ## 1. 决策
 

@@ -286,7 +286,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 - 缓存 key：`iam:{tenant}:perm:{sub}:{dom}:{obj}:{act}`，带 policy version。
 - **组 → 角色授权（2026-12-05 B3 已落地后端）**：SCIM Group 可通过 `group_role_bindings` 授予租户级角色。`packages/go/platform/groupgrant` 在策略快照加载时把组成员（含嵌套组）展开成 user subject 的标准绑定，`rbac.Enforcer` 与 `role_bindings` 的 tenant/membership 不变式不变；组绑定、组成员与组删除均在同一 `uow.Change` 中递增 `policy_version`。B3 只支持 tenant scope，org-scoped 组绑定另立 ADR（[ADR-0012](adr/0012-group-role-bindings.md)）；console-web 无组管理 UI。
 - **OIDC step-up（2026-12-05 B4 已落地）**：`/oauth2/authorize` 支持 `prompt=login` / `max_age` / `acr_values=urn:iam:acr:mfa` / `login_hint` / `id_token_hint`；`acr` claim 只由真实认证方法推导，JAR 与 response_mode 变体仍不支持并在 discovery 显式声明。
-- **机器身份（2026-12-05 B3 R-09 已落地）**：登记 `client_credentials` 的 confidential app 即 service account，`apps.service_account_id`（`svc_` 前缀）是机器 subject，不建 users 行、不进 SCIM。`client_secret_basic` 取 access token（无 refresh/ID token），token `actor_type=service`；机器跳过用户凭据/状态检查，但保留租户准入、client 策略与撤销。角色经 `role_bindings.user_id = svc_` 租户级绑定授予，`ValidateToken`/introspect 返回 `actor_type` 与机器 `user_id`。设计见 [service-account-design.md](reviews/2026-12-05/service-account-design.md)。
+- **机器身份（2026-12-05 B3 R-09 已落地）**：登记 `client_credentials` 的 confidential app 即 service account，`apps.service_account_id`（`svc_` 前缀）是机器 subject，不建 users 行、不进 SCIM。`client_secret_basic` 取 access token（无 refresh/ID token），token `actor_type=service`；机器跳过用户凭据/状态检查，但保留租户准入、client 策略与撤销。角色经 `role_bindings.user_id = svc_` 租户级绑定授予，`ValidateToken`/introspect 返回 `actor_type` 与机器 `user_id`。设计见 [service-account-design.md](archive/2026-12-05/service-account-design.md)。
 
 > **现有实现及已确认变更（2026-11-30）**：当前 `packages/go/rbac` 的 Casbin model 是 3 参数（`sub, obj, act`）+ 每组织一个 enforcer 实例；组织继承在 check-time 按物化路径过滤，成员有效性、业务数据范围及委派约束仍需补齐。历史实现以普通角色 code `superadmin` 判断平台身份，该权限来源将按 ADR-0002 改为独立平台管理模型。平台级租户列表能够跨租户，但用户、组织等后续管理请求尚未正确区分身份所属域与目标租户，不能认定跨租户管理链路已完成；见专题 02 的 P0-05、N15。逐元组权限缓存键未实现，`dom` 表示和缓存键仍属于设计意图与现状的差距。
 
@@ -545,6 +545,8 @@ iam/
 
 完成 [P2 评审](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) §3 的批次 3，对应 TODO 的 1.4，仍为本地自动化验证。
 
+> **历史注记（2026-12-09）**：本节及 §15.9 的 `Auth.CaptchaMode` / `captcha_mode` / `?mode=` 语义已被 §19 的双轴配置取代，以下仅作历史记录。
+
 - **服务端**：新增 `captcha.Gate` 作为 image/behavior 的统一校验 seam，隐藏单次消费、坐标校验与存储故障分类。`RequestReset` 在 admit 与三级限流之后、账号查询之前调用它，验证码模式只取租户 `Auth.CaptchaMode`，请求体里的 `captcha_mode` 不参与决策。缺失/错误/过期/重放是账号无关的 400，存储异常或未装配 gate 是 503。
 - **防枚举**：验证码检查仍位于恢复模块的 `uniform` 骨架内；正确与错误答案的公开响应、错误码/文案对存在与不存在账号一致，服务端测试断言失败路径不会写令牌或发信。
 - **客户端**：sdk-js `forgotPassword` 接收 `{identifier, captcha?}`；sdk-react 的 `AuthIntent`/`AuthOperations` 透传同一答案；pages-web 找回页按 `config.auth.captcha_mode` 渲染验证码，提交失败后递增刷新键换一张未被消费的挑战。
@@ -606,11 +608,13 @@ iam/
 
 候选能力「原 P2 2.1」关闭；从 TODO 候选移出。已完成项均为本地自动化验证，未部署。
 
+> **历史注记（2026-12-09）**：本节描述的旧 `POST /api/v1/introspect` 与 JS SDK `introspect()` 已删除；现行资源端判定接口为 `POST /oauth2/authorize-check`，RFC 7662 token 元数据端点为 `POST /oauth2/introspect`。运行时预算见 §18.1。
+
 - **Interface**：`sdk.Decider`（`Decide(ctx, IntrospectInput) (Decision, error)`）是资源端中间件唯一依赖的决策 seam；`HTTPIntrospector`（HTTP）与 `Authorizer`（gRPC 薄适配）都实现它，调用方跨同一接口。中间件 `Require` 只取 Bearer、委托决策、注入 `Decision` 到 context，`DecisionFromContext` 取回；不本地验签、不缓存策略，避免权限收回分叉（ADR-0004）。
-- **Wire**：`HTTPIntrospector` 调 `POST /api/v1/introspect`，请求体只有 token/resource/action/org_id/attrs，无 user_id；身份从响应解析。服务端 200 `allowed` 是正常决策，401 携带 `details.error_code`（如 TOKEN_EXPIRED）映射为 `Decision.ErrorCode`，503/传输失败返回 error。
+- **Wire**：`HTTPIntrospector` 调 `POST /oauth2/authorize-check`（旧 `/api/v1/introspect` 已删除），请求体只有 token/resource/action/org_id/attrs，无 user_id；身份从响应解析。服务端 200 `allowed` 是正常决策，401 携带 `details.error_code`（如 TOKEN_EXPIRED）映射为 `Decision.ErrorCode`，503/传输失败返回 error。
 - **Fail-closed**：`Require` 把缺 Bearer/认证失败→401（带 `WWW-Authenticate`）、策略拒绝→403、决策不可得→503，且绝不调用 next。资源模板默认取 Go 1.22 `r.Pattern`（`GET /r/{id}` → `/r/:id`），不从 URL 猜；ABAC 环境属性由 `DefaultAttrs` 给 `request.path` / `env.remote_ip`。
 - **验证口径**：`go test ./packages/go/sdk/...` 全绿、`go vet` 干净；跨模块集成测试 `apps/auth-service/internal/handler/sdk_introspect_integration_test.go` 用真实 introspect handler + 真实决策器覆盖允许/403/503 三条路径。
-- **可用性预算**：[INTROSPECT-AVAILABILITY-BUDGET.md](contracts/INTROSPECT-AVAILABILITY-BUDGET.md) 给出 p99 ≤ 100 ms、月度可用性 ≥ 99.95%、2 s 硬超时、生产 transport/连接池、有界重试与 HA 拓扑；多副本 HA 与实测仍为 TODO P1。
+- **可用性预算**：见 §18.1；p99 ≤ 100 ms、月度可用性 ≥ 99.95%、2 s 硬超时、生产 transport/连接池、有界重试与 HA 拓扑。多副本 HA 与实测仍为 TODO P1-B。
 - **明确不做**：本地 JWKS 验签不在 SDK 范围（策略快照分叉、即时收回冲突）；设备页、配额与审批流等候选仍按 TODO 逐项等需求输入。密码历史与 Argon2id 已在 B6 落地，见 §16.3。
 
 ### 15.12 原「待核实」4 项关闭（2026-12-05）
@@ -621,7 +625,7 @@ iam/
 - **P2 2.4 成员/数据范围/委派/平台管理**：`membership` 的事务内范围复核、`ActiveMembership`/`EffectiveBindings`，`platformauth` 的独立平台授权（不读角色 code）均在。D1 证据（成员范围、字段投影、可信目标）与 D2 证据（受控目录、grant/revoke、建号与分配分离）均有 PG/MySQL 各两次 PASS。
 - **P2 2.5 联邦身份绑定**：`BindingStore` 覆盖 JIT 默认关闭、邮箱不隐式合并、state/nonce 指纹、双向确认与管理预置；C4 证据覆盖 C05/C47/C48/C49，含首轮失败原始日志与真库复跑。
 - **P2 2.6 静默认证/受限流程**：`prompt=none` 路由、SSO 会话判定与 needs_mfa 受限流程在 handler 测试覆盖，sdk-react `AuthTransaction` 三态含 needs_mfa 分支；ADR-0008/0009 已标注协议与前端衔接落地。
-- **剩余边界**：真实浏览器跨域与 e2e、真实外部 IdP/LDAP/SAML、MySQL 业务 profile、真实 Kafka broker、公网域名/CA、K8s、gRPC mTLS、多副本 HA 均为外部环境验收，不是代码缺口，统一留在 TODO P1。
+- **剩余边界**：真实浏览器跨域 e2e 复跑、真实外部 IdP/LDAP/SAML、MySQL 业务 profile、真实 Kafka broker、公网域名/CA、K8s、gRPC mTLS、多副本 HA 均为外部环境验收，统一留在 TODO P1-B；14 条 e2e 失败修复与自助联邦绑定 UI 属代码缺口，见 TODO P1-A。
 
 ### 15.13 会话/设备管理（2026-12-05）
 
@@ -900,7 +904,7 @@ iam/
   | 邮件 | wneessen/go-mail | 1514 | MIT | 活跃维护 |
   | RBAC | apache/casbin | 20515 | Apache-2.0 | 行业标准 |
   | CLI | spf13/cobra | — | Apache-2.0 | Go CLI 事实标准 |
-  - **双模式验证码**：租户 `AuthPolicy.CaptchaMode`（image/behavior）配置默认模式，前端 `?mode=` 可覆盖。`GET /api/v1/captcha` 返回 Challenge JSON，`POST /api/v1/captcha/verify` 校验（图形验字符 / 行为验点击坐标容差 15px）。
+  - **双模式验证码（历史）**：租户 `AuthPolicy.CaptchaMode`（image/behavior）配置默认模式，前端 `?mode=` 可覆盖；该语义已被 §19 取代。`GET /api/v1/captcha` 返回 Challenge JSON，`POST /api/v1/captcha/verify` 校验（图形验字符 / 行为验点击坐标容差 15px）。
 
 - **模块 8 组织树权限继承完善（2026-11-28）**：
   - `packages/go/rbac/enforcer.go`：新增 `CheckInOrg` / `RolesForSubjectInOrg`，策略快照按「租户 + 组织作用域」缓存；`Check` 保留原租户级语义。
@@ -1009,6 +1013,71 @@ iam/
 | G | 新增 `app_verified_domains` 与 RFC 9728 well-known 挑战验证；业务 `resource_audiences` 不再走静态白名单，必须落在已验证域名下；运行时 `resource` 逐码点精确匹配，不匹配返回 `invalid_target`。 |
 
 配套约束见 [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) 与 [权限点接入契约](contracts/PERMISSION-POINT-CONTRACT.md)。迁移 000036/000037 同时提供 PostgreSQL 与 MySQL 脚本，均在迁移声明中登记。
+
+### 18.1 集中式判定接口的运行时预算（2026-12-09）
+
+> 本预算适用于资源端集中判定调用 `POST /oauth2/authorize-check`（旧称 introspect）；RFC 7662 token 元数据端点是独立的 `POST /oauth2/introspect`。以下为设计预算，不是实测验收；实际 p99、多副本 HA 与故障演练仍属 [TODO.md](TODO.md) P1-B 外部验收项。
+
+**不变量**
+
+1. 决策权唯一在 auth-service：SDK 不做本地策略计算、不缓存 allow、不本地验签，权限收回必须即时生效（ADR-0004）。
+2. 三种结果严格分开：`allowed=true/false` 是正常决策（200）；401 是 token/调用方认证失败（带 `details.error_code`）；503/传输失败/超时是“无法取得可信结论”。
+3. fail-closed：决策不可得时资源端返回 503，绝不调用 `next`，不把 401/403 当网络故障重试，也不把网络故障降级为 allow。
+4. 调用方必须认证：资源服务端使用 `client_secret_basic`，凭证经 `WithResourceServerCredentials(tenantID, clientID, secret)` 注入；被检查 token 只放请求体。
+
+**延迟预算**（单可用区正常路径；跨可用区另加网络预算）
+
+| 阶段 | p99 | p999 | 说明 |
+|---|---:|---:|---|
+| SDK 本地准备（Bearer 提取、资源模板、JSON 编码） | 1 ms | 3 ms | `Require` 不做策略计算 |
+| TCP + TLS 握手（命中连接池时不发生） | 20 ms | 100 ms | 生产必须提供带连接池的 `http.Client` |
+| auth-service 端点决策（含限流、调用方认证、策略判定） | 50 ms | 200 ms | 不含排队；排队算可用性失败 |
+| 响应读取与反序列化 | 3 ms | 10 ms | 响应体上限 1 MiB |
+| **端到端 p99（连接复用）** | **≤ 100 ms** | **≤ 500 ms** | 业务请求的总增量 |
+| 客户端硬超时 | **2 s** | **2 s** | `HTTPIntrospector` 默认值；超时即 503 |
+
+容量按 `并发连接数 ≈ 峰值 RPS × p99 延迟（秒）` 估算；例如 2,000 RPS × 0.05 s ≈ 100 个并发决策，按 60% 利用率规划至少 167 个可用连接，再按副本数分摊。
+
+**可用性预算**
+
+| 指标 | 目标 |
+|---|---:|
+| auth-service 判定接口月度可用性 | ≥ 99.95% |
+| 单业务受保护端点可用性上限 | = auth 可用性 × 业务自身可用性；auth 99.95% 时上限为 99.95% |
+| 允许的可用性失败 | 传输错误、5xx、客户端超时、限流 429；401/403 不计入 |
+| 故障下行为 | `Require` 立即返回 503；业务侧可 bulkhead/熔断，但不能放行 |
+
+`RATE_LIMIT_TOKEN` 默认 60，是 auth-service 的保护阀，不是资源端重试额度；资源端重试必须有界，否则一次 auth 抖动会放大成限流雪崩。
+
+**连接池与超时**
+
+- `NewHTTPIntrospector(baseURL, nil, opts...)` 回退是 `&http.Client{Timeout: 2s}`，有硬超时但没有生产级连接池；生产必须显式提供 transport。
+- 参考参数：`MaxIdleConns=200`、`MaxIdleConnsPerHost=100`、`MaxConnsPerHost=200`、`IdleConnTimeout=90s`、`TLSHandshakeTimeout=500ms`、`ResponseHeaderTimeout=800ms`、`ForceAttemptHTTP2=true`，总 `Timeout=2s`。
+- `Context` 取消必须沿入站请求传递；`MaxConnsPerHost` 随峰值 RPS 调整；证书轮换走 `TLSClientConfig`，禁止 `InsecureSkipVerify`；调用方凭证走 Basic Auth，不写入 URL 或日志。
+
+**重试与熔断**
+
+- SDK 当前不自动重试。资源端如需重试，只允许在整体 2 s 截止时间内对“传输错误或 503”重试最多 1 次，使用 20–50 ms 抖动；不得重试 401、403、`VALIDATION_ERROR` 或业务 4xx。
+- token 过期造成的 401 先走 Normal OAuth 刷新，再重新发起业务请求；不能把 401 当 auth 不可用。
+- 熔断器只用于快速失败：打开后直接 503，不允许本地放行；恢复前先发一次低 QPS 探针。
+
+**HA 拓扑（投产前约束）**
+
+1. auth-service 至少 3 副本，跨至少 2 可用区；无状态 HTTP，不要求会话粘滞。
+2. PostgreSQL、Redis、MQ 按 HA 部署；Redis 参与限流、撤销与 DPoP replay，Redis 不可用会让判定 503，不能视为可降级依赖。
+3. 负载均衡使用最小连接/least-request；健康检查使用 gRPC `health.Check`，HTTP 合成探针尚未实现。
+4. 每个副本启动时预热策略快照并订阅 policy hint；就绪前完成预热，避免打到空快照副本。
+5. 滚动发布设置 `maxUnavailable=0` 与 PodDisruptionBudget，至少保留一个已完成预热的副本在线。
+6. 容量按延迟预算公式计算，并保留一个副本作为 N+1 故障余量。
+
+**验收清单（待外部执行）**
+
+- 正常负载压测：记录 p50/p99/p999、错误率与连接池复用率，验证端到端 p99 ≤ 100 ms。
+- 故障演练：逐个杀死 auth 副本、断开 Redis、注入延迟，确认资源端只返回 503，且没有一次请求被放行。
+- 超时演练：注入 2 s 以上延迟，确认客户端超时后 `Require` 返回 503 且入站 context 被取消。
+- 重试放大：在 auth 限流边界注入 503，确认资源端总重试不超过 1 次。
+- 证书与凭证轮换：CA/mTLS/client secret 轮换期间不出现 fail-open，也不因缓存旧决策放行已撤销权限。
+- HA 验收：跨可用区关闭一个 auth 副本后，受保护端点可用性仍满足本预算。
 
 ---
 

@@ -7,8 +7,8 @@
 | 位置 | 作用 | 什么时候读 |
 |---|---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 设计真相源：服务边界、RBAC/ABAC 模型、存储分层、安全基线 | 判断“应该是什么样” |
-| [contracts/](contracts/README.md) | C1～G 已验收的服务端接口契约（OIDC、认证、撤销、联邦、数据范围、委派、管理端、登出、事件交付、部署接线） | 改协议、接入 RP/SDK、改管理端行为 |
-| [adr/](adr/0001-separate-account-and-organization-membership.md) | ADR-0001～0012 生效决策 | 改领域或安全规则前必读 |
+| [contracts/](contracts/README.md) | C1～G 已验收契约及权限点/域名验证接入契约（OIDC、认证、撤销、联邦、数据范围、委派、管理端、登出、事件交付、部署接线、应用权限点） | 改协议、接入 RP/SDK、改管理端行为 |
+| [adr/](adr/0001-separate-account-and-organization-membership.md) | ADR-0001～0013 生效决策 | 改领域或安全规则前必读 |
 | [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md) | 远端 ECS 开发环境与常驻容器测试环境：连接、工具链、服务、部署、实测记录 | 连接、部署或恢复环境 |
 | [TODO.md](TODO.md) | 待实现事项清单：按优先级列出未做项、来源与验收口径 | 规划下一轮工作前 |
 
@@ -30,6 +30,8 @@ L3 同时覆盖**第三方接入**：`apps/demo-rp` 是一个独立源（4184）
 
 | 位置 | 内容 | 性质 |
 |---|---|---|
+| [archive/2026-12-06/](archive/2026-12-06/) | 初始化与认证授权链路复审：默认种子、ECS 部署顺序、OIDC 授权码/Refresh、SSO 关闭、MFA 首登与退出 | 已完成轮次，**只读历史**；环境操作看 [REMOTE-DEV-ENV.md](REMOTE-DEV-ENV.md) |
+| [archive/2026-12-05/](archive/2026-12-05/) | B3 group→role、R-09 service account、B5 管理面三项专题的设计与实施记录 | 已完成轮次，**只读历史**；现状看 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [TODO.md](TODO.md) |
 | [archive/design/](archive/design/README.md) | 9 份已落地设计稿（console-web 视觉基线、验证码行为类型、账号恢复、准入 seam、一次性凭据、MFA、会话签发等） | 只读历史；符号可能已变 |
 | [archive/2026-12-04/P2-REVIEW-AND-PLAN.md](archive/2026-12-04/P2-REVIEW-AND-PLAN.md) | 2026-12-04 P2 评审与逐批实施记录，批次 0～6 全部完成 | 已完成轮次，**只读历史**；现状看 ARCHITECTURE §15.2～15.8 |
 | [archive/2026-12-04/01-HANDOFF.md](archive/2026-12-04/01-HANDOFF.md) | 第 9 轮架构深化交接：13 个会话全部实施完成（10 候选 + 11 项附带发现） | 已完成轮次，**只读历史**；现状看 ARCHITECTURE §15.10 |
@@ -44,7 +46,7 @@ L3 同时覆盖**第三方接入**：`apps/demo-rp` 是一个独立源（4184）
 
 ## 维护约定
 
-- 顶层只放“现在要照它做事”的文件；新增一批文档时先建 `reviews/<日期>/`，不要平铺到顶层。2026-12-04 的 P2 评审轮与第 9 轮架构深化均已完成，归档在 `archive/2026-12-04/`。
+- 顶层只放“现在要照它做事”的文件；新增一批文档时先建 `reviews/<日期>/`，不要平铺到顶层。2026-12-04 的 P2 评审轮、第 9 轮架构深化，以及 2026-12-05/06 的已完成专题均已归档；`design-review.md` 因 R-14 尚未收口暂留 `reviews/2026-12-05/`。
 - 一轮结束、被下一轮取代或已全部验收后，整轮移入 `archive/<日期>/`（用 `git mv`，保留历史），并在文件头加横幅，写明结局与取代者。
 - 已验收且后续仍要照着实现的接口契约移入 `contracts/`，不随轮次归档。
 - 归档不删除证据。原始失败日志、复现源码、验收清单是缺陷可追溯的前提，不因“过时”而丢弃。

@@ -6,6 +6,8 @@
 
 11-30 轮的实施过程与逐批验收记录已归档，见[实施交接](archive/2026-11-30/IMPLEMENTATION-HANDOFF-2026-11-30.md)与[07 分批计划](archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)（该轮 A1～G 已全部验收）。本文记录环境及实际验证基线；常驻容器测试环境的使用方式见下文 2026-12-02 一节。
 
+> **阅读顺序（2026-12-09）**：第 1～3 节保留 2026-11-30 建环境时的原始基线与失败记录，不代表当前状态；当前可用环境以「2026-12-02 常驻容器测试环境」及后续 ECS 部署记录为准。迁移数量、启动失败结论不要直接引用旧段落。
+
 ## 1. 连接与目录
 
 本机已配置专用 SSH 密钥和配置文件。连接命令：
@@ -84,7 +86,7 @@ Compose 使用独立命名卷 iam-dev_pgdata、iam-dev_redisdata、iam-dev_rabbi
 /opt/iam-dev/bin/iam-dev migrate
 ~~~
 
-迁移入口通过 PostgreSQL 容器内的客户端执行当前仓库 SQL，记录 schema_migrations。每份 SQL 与对应版本记录在同一事务中应用，已经应用的版本会跳过。此入口只迁移开发库 iam；后续新增迁移时，需另外更新验证库，不能假设旧快照自动跟随。仓库现有 24 份 PostgreSQL 与 25 份 MySQL up 迁移；MySQL 迁移已在独立验证库验证，但尚未接入当前业务 profile。
+迁移入口通过 PostgreSQL 容器内的客户端执行当前仓库 SQL，记录 schema_migrations。每份 SQL 与对应版本记录在同一事务中应用，已经应用的版本会跳过。此入口只迁移开发库 iam；后续新增迁移时，需另外更新验证库，不能假设旧快照自动跟随。截至 2026-12-09，仓库现有 **37 份 PostgreSQL 与 38 份 MySQL up 迁移**（PostgreSQL 无独立 000013）；MySQL 迁移已在独立验证库验证，但尚未接入当前业务 profile。
 
 ## 4. 常用操作
 
@@ -293,7 +295,7 @@ ssh -F ./.ssh/iam_ecs_dev.conf iam-dev-ecs \
 `admin@bootstrap.local` 占位邮箱；ECS 已有引导账号和开发种子的同一占位地址也已清除。
 默认邮箱验证策略仍开启；首次设置使用用户名和原密码登录，配置真实邮件服务后再绑定并验证邮箱。
 
-初始化与登录授权复审见 [2026-12-06 复审](reviews/2026-12-06/bootstrap-auth-chain-review.md)。
+初始化与登录授权复审见 [2026-12-06 复审](archive/2026-12-06/bootstrap-auth-chain-review.md)。
 部署现默认运行独立数据库的完整链路检查，包含默认种子初始化、授权、刷新、权限失效、
 SSO 关闭、MFA 首登与退出；失败时部署命令返回非零。浏览器复验使用
 pnpm --filter @iam/console-web test:e2e:ecs，不替换实际 API 或运行配置。
