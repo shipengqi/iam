@@ -65,6 +65,11 @@ func TestPublicConfigEndpoint(t *testing.T) {
 	if auth["captcha_image_enabled"] != true || features["passkey"] != true {
 		t.Fatalf("unexpected config: %v", data)
 	}
+	// 行为开关必须投影：高风险入口按它决定首屏挑战类型，缺字段会让双开配置
+	// 首屏渲染图像、服务端却恒要行为，提交后收到 CAPTCHA_INVALID 而卡死。
+	if auth["captcha_behavior_enabled"] != cfg.Auth.CaptchaBehaviorEnabled {
+		t.Fatalf("behavior flag not projected: %v", auth)
+	}
 	if _, leaked := auth["captcha_mode"]; leaked {
 		t.Fatalf("legacy captcha_mode leaked: %v", auth)
 	}

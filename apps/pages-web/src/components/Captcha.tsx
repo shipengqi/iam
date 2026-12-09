@@ -56,9 +56,11 @@ export function Captcha({ client, kind, onChange, refreshKey = 0 }: CaptchaProps
     try {
       const next = await client.getCaptcha(kind);
       setChallenge(next);
-    } catch (err) {
+    } catch {
+      // 服务端 message 永不进 UI（error-code.ts 不变量）：统一本地化兜底，
+      // 避免英文原文、内部错误码或未认证端点泄露账号存在性。
       setChallenge(null);
-      setError(err instanceof Error ? err.message : t("captcha.loadFailed"));
+      setError(t("captcha.loadFailed"));
     } finally {
       setLoading(false);
     }

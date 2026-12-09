@@ -164,3 +164,22 @@ test("注册命中服务端要求时才弹行为验证码", async ({ page }) => 
   expect(body.captcha_points).toEqual([{ x: 30, y: 40 }]);
   await expect(page.locator(".iam-title")).toHaveText("账号已创建");
 });
+
+test("高风险入口双开验证码时首屏不渲染图像，避免行为挑战被当作图像答案", async ({ page }) => {
+  // 图像与行为都开：服务端对注册入口恒要求 behavior。若首屏渲染图像，
+  // 用户填的图像答案会被行为校验判为 CAPTCHA_INVALID 而无法推进。
+  await mockBackend(page, { captchaImageEnabled: true, captchaBehaviorEnabled: true });
+  await page.goto("/register");
+  await expect(page.getByPlaceholder("输入图中字符")).toHaveCount(0);
+});
+
+test("验证码加载失败只显示本地化文案，不泄露服务端英文原文", async ({ page }) => {
+  await mockBackend(page, {
+    captchaImageEnabled: true,
+    failCaptchaMessage: "INTERNAL captcha backend unavailable on node-7",
+  });
+  await page.goto("/login");
+  await expect(page.locator(".iam-error")).toContainText("验证码加载失败");
+  await expect(page.locator(".iam-error")).not.toContainText("node-7");
+  await expect(page.locator(".iam-error")).not.toContainText("INTERNAL");
+});

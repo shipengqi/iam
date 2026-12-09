@@ -17,6 +17,8 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   const [submitted, setSubmitted] = useState(false);
   const flow = useCaptchaFlow({
     imageEnabled,
+    behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
+    highRisk: true,
     submit,
     buildIntent: (captcha) => ({
       kind: "resendVerification",

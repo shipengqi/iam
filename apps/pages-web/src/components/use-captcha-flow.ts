@@ -10,6 +10,14 @@ import type { CaptchaAnswer } from "./Captcha";
 export interface CaptchaFlowOptions {
   /** 公开配置里的图像验证码常驻开关。 */
   imageEnabled: boolean;
+  /** 公开配置里的行为验证码开关。 */
+  behaviorEnabled: boolean;
+  /**
+   * 高风险入口（注册/找回/重发）：服务端按配置恒要求一种挑战，与风险信号无关。
+   * 行为开时首屏不渲染图像——否则用户填了图像答案、服务端却按行为校验，
+   * 得到 CAPTCHA_INVALID 而非 CAPTCHA_REQUIRED，前端只换图不弹窗而卡死。
+   */
+  highRisk?: boolean;
   /** 来自 useAuth().submit：唯一的认证提交入口。 */
   submit: (intent: AuthIntent) => Promise<AuthResult>;
   /** 页面把当前表单字段与验证码答案组装成 intent；重提时用新答案再调用一次。 */
@@ -31,7 +39,9 @@ export interface CaptchaFlow {
 }
 
 /** 单请求单挑战：页面不预判风险，只在服务端要求时纠正渲染。 */
-export function useCaptchaFlow({ imageEnabled, submit, buildIntent }: CaptchaFlowOptions): CaptchaFlow {
+export function useCaptchaFlow({
+  imageEnabled, behaviorEnabled, highRisk = false, submit, buildIntent,
+}: CaptchaFlowOptions): CaptchaFlow {
   const { t } = useI18n();
   const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -74,9 +84,16 @@ export function useCaptchaFlow({ imageEnabled, submit, buildIntent }: CaptchaFlo
     }
   }
 
+  // 高风险入口的首屏挑战类型由配置确定（服务端恒定要求，非风险预判）：
+  // 行为开 → 等服务端要求后弹行为弹窗；行为关 → 首屏渲染图像（服务端恒要图像）。
+  // 登录入口维持原语义：图像常驻，行为只在风险命中后按 401 弹窗。
+  const showImage = highRisk
+    ? (behaviorEnabled ? imageRequired : true)
+    : (imageEnabled || imageRequired);
+
   return {
     answer: answer ?? undefined,
-    showImage: imageEnabled || imageRequired,
+    showImage,
     refreshKey,
     modalOpen,
     notice,

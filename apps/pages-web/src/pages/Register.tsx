@@ -31,6 +31,8 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
   const [password, setPassword] = useState("");
   const flow = useCaptchaFlow({
     imageEnabled,
+    behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
+    highRisk: true,
     submit,
     buildIntent: (captcha) => ({
       kind: "register",

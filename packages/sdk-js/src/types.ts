@@ -45,6 +45,7 @@ export interface PublicTenantConfig {
     sso_enabled: boolean;
     allow_register: boolean;
     captcha_image_enabled: boolean;
+    captcha_behavior_enabled: boolean;
     require_mfa?: boolean;
   };
   password: {

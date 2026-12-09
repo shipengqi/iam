@@ -122,12 +122,13 @@ func (r *PublicRouter) config(c *gin.Context) {
 	cfg := adm.Config()
 	response.OK(c.Writer, map[string]any{
 		"auth": map[string]any{
-			"sso_enabled":            cfg.Auth.SSOEnabled,
-			"allow_register":         cfg.Auth.AllowRegister,
-			"captcha_image_enabled":  cfg.Auth.CaptchaImageEnabled,
-			"require_mfa":            cfg.Auth.RequireMFA,
-			"require_verified_email": cfg.Auth.RequireVerifiedEmail,
-			"features":               cfg.Auth.Features,
+			"sso_enabled":              cfg.Auth.SSOEnabled,
+			"allow_register":           cfg.Auth.AllowRegister,
+			"captcha_image_enabled":    cfg.Auth.CaptchaImageEnabled,
+			"captcha_behavior_enabled": cfg.Auth.CaptchaBehaviorEnabled,
+			"require_mfa":              cfg.Auth.RequireMFA,
+			"require_verified_email":   cfg.Auth.RequireVerifiedEmail,
+			"features":                 cfg.Auth.Features,
 		},
 		"password": map[string]any{
 			"min_length":     cfg.Password.MinLength,

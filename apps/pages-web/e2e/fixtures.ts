@@ -78,6 +78,8 @@ export interface MockOptions {
   requireCaptcha?: { endpoint: "login" | "register" | "forgot-password" | "resend"; kind: "image" | "behavior" };
   /** 让指定端点返回失败，用于测错误态。 */
   fail?: string[];
+  /** 让验证码签发端点返回服务端原文错误，用于验证 UI 不泄露服务端 message。 */
+  failCaptchaMessage?: string;
   /** 配置后 login 返回受限绑定挑战，mfa/enroll 返回绑定密钥。 */
   mfaEnrollment?: MfaEnrollmentMock;
 }
@@ -112,6 +114,12 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
   });
 
   await page.route("**/api/v1/captcha**", async (route) => {
+    if (options.failCaptchaMessage) {
+      return route.fulfill({
+        status: 400,
+        json: { success: false, error: { code: "CAPTCHA_ERROR", message: options.failCaptchaMessage } },
+      });
+    }
     const kind = new URL(route.request().url()).searchParams.get("kind");
     const behavior = options.captchaBehavior ?? "click";
     const challenge: Record<string, unknown> =

@@ -14,6 +14,8 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
   const [identifier, setIdentifier] = useState("");
   const flow = useCaptchaFlow({
     imageEnabled,
+    behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
+    highRisk: true,
     submit,
     buildIntent: (captcha) => ({
       kind: "forgotPassword",

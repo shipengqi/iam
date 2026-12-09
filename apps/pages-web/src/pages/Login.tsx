@@ -25,6 +25,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
   const tenantIDRef = useRef<string | undefined>(undefined);
   const flow = useCaptchaFlow({
     imageEnabled,
+    behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
     submit,
     buildIntent: (captcha) => ({
       kind: "login",
