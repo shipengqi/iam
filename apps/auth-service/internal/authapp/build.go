@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+
+	"github.com/gin-gonic/gin"
 	"net"
 	"net/http"
 	"time"
@@ -261,7 +263,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 
 	// 唯一的 HTTP surface：租户准入与 Cookie 安全策略只在这里装配一次，
 	// 所有端点模块共享同一份请求级策略。
-	surface := httpsurface.New(httpsurface.Deps{Admission: admission, SecureCookie: cfg.CookieSecure})
+	// 设备事实在请求入口注入一次：所有端点的 handler 及其下游 completion
+	// 读到同一份 IP/UA，避免各入口各自注入、部分路径在 completion 内部读到零值。
+	surface := httpsurface.New(httpsurface.Deps{
+		Admission: admission, SecureCookie: cfg.CookieSecure,
+		Before: []gin.HandlerFunc{handler.DeviceMiddleware()},
+	})
 	authRouter := handler.NewRouter(handler.RouterDeps{
 		Surface: surface, Auth: authUC, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,

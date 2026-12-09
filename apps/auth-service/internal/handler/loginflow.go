@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
@@ -90,15 +91,15 @@ func (b *authzBinding) toBinding() *authtxn.Binding {
 // passwordLoginInput 是两个账密入口共用的请求体形状。字段增删只发生在这里，
 // handler 只负责解码与写响应。
 type passwordLoginInput struct {
-	Identifier string `json:"identifier"`
-	Password   string `json:"password"`
-	CaptchaID  string `json:"captcha_id,omitempty"`
-	CaptchaAns     string               `json:"captcha_answer,omitempty"`
-	CaptchaX       int                  `json:"captcha_x,omitempty"`
-	CaptchaY       int                  `json:"captcha_y,omitempty"`
-	CaptchaPoints  []captchaPointInput  `json:"captcha_points,omitempty"`
-	CaptchaAngle   int                  `json:"captcha_angle,omitempty"`
-	Authorization  *authzBinding        `json:"authorization,omitempty"`
+	Identifier    string              `json:"identifier"`
+	Password      string              `json:"password"`
+	CaptchaID     string              `json:"captcha_id,omitempty"`
+	CaptchaAns    string              `json:"captcha_answer,omitempty"`
+	CaptchaX      int                 `json:"captcha_x,omitempty"`
+	CaptchaY      int                 `json:"captcha_y,omitempty"`
+	CaptchaPoints []captchaPointInput `json:"captcha_points,omitempty"`
+	CaptchaAngle  int                 `json:"captcha_angle,omitempty"`
+	Authorization *authzBinding       `json:"authorization,omitempty"`
 }
 
 // passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
@@ -156,6 +157,19 @@ type loginDelivery struct {
 	UserID       string
 	Done         sessionissue.Completion
 	AuthorizeURL string
+}
+
+// DeviceMiddleware 是所有端点共用的设备事实注入点。它在 surface 的路由链最
+// 前面执行，让 handler、usecase 与 authcompletion 在一次请求内读到同一份
+// IP/UA——尤其是 RecordLoginOnComplete 必须在 completion 内部就拿到设备，
+// 而不是等到交付会话时才注入。
+// IP 用与限流/审计相同的 clientIP，不信任任何请求体字段或代理头。
+func DeviceMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx := withRequestDevice(c.Request.Context(), c.Request)
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
 }
 
 // withRequestDevice 把请求的 IP/UA 作为设备事实放进 ctx，供会话存储记录。

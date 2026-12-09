@@ -124,8 +124,9 @@ func (s *Service) RecordFailure(ctx context.Context, tenantID, ip, identifier st
 }
 
 // RecordSuccess 记录最近一次成功登录的 IP 与 UA 摘要。不存明文 UA。
+// 设备事实缺失时不写：空 IP 成员会污染历史，让下一次真实登录误判为新设备。
 func (s *Service) RecordSuccess(ctx context.Context, tenantID, userID, ip, userAgent string) error {
-	if s == nil || s.rdb == nil || userID == "" {
+	if s == nil || s.rdb == nil || userID == "" || ip == "" {
 		return nil
 	}
 	key := factsKey(tenantID, userID)

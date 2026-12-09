@@ -3,6 +3,9 @@ package loginrisk
 import (
 	"context"
 	"testing"
+
+	"github.com/alicebob/miniredis"
+	"github.com/redis/go-redis/v9"
 )
 
 // 核心失败次数规则不依赖任何外部适配器，Noop 下也必须成立。
@@ -67,5 +70,42 @@ func TestAssessWithoutRedisSkipsAuxiliary(t *testing.T) {
 	}
 	if !v.Challenge || len(v.Reasons) != 1 || v.Reasons[0] != "failed_attempts" {
 		t.Fatalf("verdict = %+v", v)
+	}
+}
+
+// 设备事实缺失时不写 loginfacts：空 IP 成员会污染历史，让下一次真实登录
+// 误判为「新 IP + 新设备」，触发不必要的 step-up。
+func TestRecordSuccessSkipsMissingDevice(t *testing.T) {
+	srv, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	defer rdb.Close()
+	svc := New(rdb)
+	ctx := context.Background()
+
+	if err := svc.RecordSuccess(ctx, "t1", "u1", "", "ua"); err != nil {
+		t.Fatal(err)
+	}
+	known, err := svc.knownDevices(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(known) != 0 {
+		t.Fatalf("empty device must not be recorded, got %v", known)
+	}
+
+	// 有设备时正常写入，历史可用于下一次风险判断。
+	if err := svc.RecordSuccess(ctx, "t1", "u1", "198.51.100.7", "ua"); err != nil {
+		t.Fatal(err)
+	}
+	known, err = svc.knownDevices(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(known) != 1 {
+		t.Fatalf("device fact not recorded, got %v", known)
 	}
 }

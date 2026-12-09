@@ -50,6 +50,10 @@ type Deps struct {
 	Admission tenantadmission.TenantAdmission
 	// SecureCookie 是部署级 HTTPS 判定；未注入时只信任 r.TLS。
 	SecureCookie func(*http.Request) bool
+	// Before 是全部端点共用的前置中间件（如把请求设备事实放进 ctx），
+	// 在租户解析之前执行，让每个 handler 及其下游 completion 读到同一份事实。
+	// surface 不解释它的语义，只保证它先于一切端点自己的中间件与处理器。
+	Before []gin.HandlerFunc
 }
 
 // Surface 是 HTTP 模块本身。
@@ -57,10 +61,11 @@ type Surface struct {
 	engine       *gin.Engine
 	admission    tenantadmission.TenantAdmission
 	secureCookie func(*http.Request) bool
+	before       []gin.HandlerFunc
 }
 
 func New(deps Deps) *Surface {
-	s := &Surface{engine: gin.New(), admission: deps.Admission, secureCookie: deps.SecureCookie}
+	s := &Surface{engine: gin.New(), admission: deps.Admission, secureCookie: deps.SecureCookie, before: deps.Before}
 	// 默认不信任任何代理头：X-Forwarded-For 可伪造，不能让它决定限流身份与审计 IP。
 	if err := s.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
 		panic("httpsurface: configure trusted proxies: " + err.Error())
@@ -84,7 +89,8 @@ func (s *Surface) SetSecureCookiePolicy(fn func(*http.Request) bool) {
 // gin 会在构造期 panic，不会静默丢弃后注册的路径。
 func (s *Surface) Routes(routes ...Route) {
 	for _, route := range routes {
-		chain := make([]gin.HandlerFunc, 0, len(route.Middlewares)+2)
+		chain := make([]gin.HandlerFunc, 0, len(s.before)+len(route.Middlewares)+2)
+		chain = append(chain, s.before...)
 		if route.Tenant != TenantNone {
 			chain = append(chain, s.tenantMiddleware(route))
 		}
