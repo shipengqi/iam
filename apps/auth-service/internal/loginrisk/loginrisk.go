@@ -39,8 +39,10 @@ type Verdict struct {
 }
 
 // Assessor 是唯一 seam。生产实现基于 Redis，测试可用纯规则实现。
+// Assess 不返回 error：核心信号（失败次数）由调用方从权威锁读取并已单独
+// fail-closed；这里的 Redis 规则都是辅助证据，读取失败记录为 signal_unavailable。
 type Assessor interface {
-	Assess(ctx context.Context, s Signal) (Verdict, error)
+	Assess(ctx context.Context, s Signal) Verdict
 	RecordFailure(ctx context.Context, tenantID, ip, identifier string) error
 	RecordSuccess(ctx context.Context, tenantID, userID, ip, userAgent string) error
 }
@@ -51,7 +53,7 @@ func New(rdb *redis.Client) *Service { return &Service{rdb: rdb} }
 
 // Assess 依次评估各规则。辅助信号读取失败时记 signal_unavailable:<name>
 // 并继续——它们只是「少了一条证据」，不是「没有风险」。
-func (s *Service) Assess(ctx context.Context, sig Signal) (Verdict, error) {
+func (s *Service) Assess(ctx context.Context, sig Signal) Verdict {
 	v := Verdict{}
 	add := func(reason string) {
 		v.Challenge = true
@@ -64,10 +66,10 @@ func (s *Service) Assess(ctx context.Context, sig Signal) (Verdict, error) {
 		// 设备事实缺失时全部 Redis 规则跳过；必须可观测，否则反向代理
 		// 未透传真实 IP 会让整站风控静默失效。
 		v.Reasons = append(v.Reasons, "signal_unavailable:device")
-		return v, nil
+		return v
 	}
 	if s == nil || s.rdb == nil {
-		return v, nil
+		return v
 	}
 
 	ipFailures, err := s.rdb.Get(ctx, ipFailureKey(sig.TenantID, sig.IP)).Int()
@@ -103,7 +105,7 @@ func (s *Service) Assess(ctx context.Context, sig Signal) (Verdict, error) {
 			}
 		}
 	}
-	return v, nil
+	return v
 }
 
 // RecordFailure 累加失败信号。成功登录不清零：窗口自然过期，攻击者无法
@@ -158,13 +160,13 @@ func factsKey(tenantID, userID string) string {
 // Noop 用于不接 Redis 的测试装配：只保留核心失败次数规则。
 type Noop struct{}
 
-func (Noop) Assess(_ context.Context, s Signal) (Verdict, error) {
+func (Noop) Assess(_ context.Context, s Signal) Verdict {
 	v := Verdict{}
 	if s.Threshold > 0 && s.Failures >= s.Threshold {
 		v.Challenge = true
 		v.Reasons = append(v.Reasons, "failed_attempts")
 	}
-	return v, nil
+	return v
 }
 func (Noop) RecordFailure(context.Context, string, string, string) error         { return nil }
 func (Noop) RecordSuccess(context.Context, string, string, string, string) error { return nil }

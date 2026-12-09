@@ -21,11 +21,11 @@ import (
 // 预凭据阶段一律无挑战，确保第一次登录能走到 step-up。
 type postCredentialRisk struct{ failRecord bool }
 
-func (r postCredentialRisk) Assess(_ context.Context, s loginrisk.Signal) (loginrisk.Verdict, error) {
+func (r postCredentialRisk) Assess(_ context.Context, s loginrisk.Signal) loginrisk.Verdict {
 	if s.UserID != "" {
-		return loginrisk.Verdict{Challenge: true, Reasons: []string{"new_ip_and_device"}}, nil
+		return loginrisk.Verdict{Challenge: true, Reasons: []string{"new_ip_and_device"}}
 	}
-	return loginrisk.Verdict{}, nil
+	return loginrisk.Verdict{}
 }
 
 func (r postCredentialRisk) RecordFailure(context.Context, string, string, string) error {

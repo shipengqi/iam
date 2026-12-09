@@ -28,6 +28,12 @@ func newScriptedThrottle() *scriptedThrottle {
 	}
 }
 
+type requiredCaptcha struct{}
+
+func (requiredCaptcha) Require(context.Context, *tenantadmission.Admission, []captcha.Kind, captcha.Input) error {
+	return captcha.RequiredError([]captcha.Kind{captcha.KindBehavior})
+}
+
 func (f *scriptedThrottle) Allow(_ context.Context, scope, identity string) (bool, error) {
 	key := scope + ":" + identity
 	f.calls[key]++
@@ -101,6 +107,34 @@ func TestRecoveryThrottleFailureIsFailClosed(t *testing.T) {
 	}
 	if counting.saves != 0 || mailer.Count() != 0 {
 		t.Fatalf("failed limiter must not issue token or send mail")
+	}
+}
+
+func TestCaptchaRequiredDoesNotConsumeRecoveryThrottle(t *testing.T) {
+	users := newTestUsers()
+	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
+	svc, _, _, _ := newTestService(users)
+	throttle := newScriptedThrottle()
+	svc.throttle = throttle
+	svc.captchas = requiredCaptcha{}
+	ctx := domain.WithTenant(context.Background(), "t1")
+
+	for name, run := range map[string]func() error{
+		"reset": func() error { return svc.RequestReset(ctx, resetReq("alice@example.com")) },
+		"resend": func() error {
+			return svc.ResendVerification(ctx, ResendRequest{Identifier: "alice@example.com"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := run()
+			var apiErr *response.APIError
+			if !errors.As(err, &apiErr) || apiErr.Code != response.CodeCaptchaRequired {
+				t.Fatalf("expected CAPTCHA_REQUIRED, got %v", err)
+			}
+			if len(throttle.calls) != 0 {
+				t.Fatalf("captcha gate must run before throttle, calls=%v", throttle.calls)
+			}
+		})
 	}
 }
 

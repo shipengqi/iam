@@ -215,11 +215,13 @@ func (s *Service) RequestReset(ctx context.Context, req ResetRequest) error {
 		if err != nil {
 			return err
 		}
-		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
+		// 验证码先于恢复限流：要求验证码或答错不应消耗「找回」额度，
+		// 否则首提必然浪费一次、答错一次即 429。验证码签发/校验端点自带限流。
+		// 模式只取租户权威配置，答案错误与账号状态无关。
+		if err := s.checkCaptcha(ctx, adm, captcha.EntryPasswordReset, req.Captcha); err != nil {
 			return err
 		}
-		// 验证码在账号查询前校验，模式只取租户权威配置；答案错误与账号状态无关。
-		if err := s.checkCaptcha(ctx, adm, captcha.EntryPasswordReset, req.Captcha); err != nil {
+		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
 			return err
 		}
 
@@ -298,10 +300,10 @@ func (s *Service) ResendVerification(ctx context.Context, req ResendRequest) err
 		if err != nil {
 			return err
 		}
-		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
+		if err := s.checkCaptcha(ctx, adm, captcha.EntryResendVerification, req.Captcha); err != nil {
 			return err
 		}
-		if err := s.checkCaptcha(ctx, adm, captcha.EntryResendVerification, req.Captcha); err != nil {
+		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
 			return err
 		}
 		user, err := s.resolveUser(ctx, id)

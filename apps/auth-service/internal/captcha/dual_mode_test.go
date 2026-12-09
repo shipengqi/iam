@@ -21,13 +21,6 @@ func admitted(mode string) *tenantadmission.Admission {
 	return tenantadmission.NewAdmission(cfg, "", 1)
 }
 
-func TestParseKind(t *testing.T) {
-	if captcha.ParseKind("behavior") != captcha.KindBehavior || captcha.ParseKind("image") != captcha.KindImage ||
-		captcha.ParseKind("unknown") != captcha.KindImage {
-		t.Fatal("kind parsing")
-	}
-}
-
 // Issue 只签发服务端指定的 kind，且该 kind 必须在租户配置中启用。
 func TestGateIssueByKind(t *testing.T) {
 	ctx := context.Background()

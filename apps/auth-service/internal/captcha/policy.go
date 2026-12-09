@@ -11,7 +11,6 @@ type Entry string
 
 const (
 	EntryLogin              Entry = "login"
-	EntrySSOLogin           Entry = "sso_login"
 	EntryPasswordReset      Entry = "password_reset"
 	EntryRegister           Entry = "register"
 	EntryResendVerification Entry = "resend_verification"
@@ -37,7 +36,7 @@ func Required(entry Entry, cfg domain.TenantConfig, v loginrisk.Verdict) []Kind 
 		}
 		return []Kind{KindImage}
 	}
-	if entry == EntryLogin || entry == EntrySSOLogin {
+	if entry == EntryLogin {
 		if v.Challenge && auth.CaptchaBehaviorEnabled {
 			return []Kind{KindBehavior}
 		}

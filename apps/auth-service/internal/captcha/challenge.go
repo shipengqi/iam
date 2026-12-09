@@ -9,24 +9,6 @@ const (
 	KindBehavior Kind = "behavior" // 行为验证码（点选 / 滑动 / 旋转）
 )
 
-func ParseKind(s string) Kind {
-	if Kind(s) == KindBehavior {
-		return KindBehavior
-	}
-	return KindImage
-}
-
-// Mode / ParseMode 保留为 Kind 的别名，供仍在用旧术语的内部实现过渡使用；
-// 权威名称与 wire 字段都是 Kind。
-type Mode = Kind
-
-const (
-	ModeImage    = KindImage
-	ModeBehavior = KindBehavior
-)
-
-func ParseMode(s string) Mode { return ParseKind(s) }
-
 // BehaviorType 是行为验证码的子类型，只由租户配置选择。
 // 零值/未知值归一为 click。
 type BehaviorType string
@@ -67,12 +49,4 @@ type Challenge struct {
 	Height    int          `json:"height,omitempty"`
 	Prompt    string       `json:"prompt,omitempty"`
 	ExpiresIn int          `json:"expires_in"`
-}
-
-// Answer 是校验时提交的答案（契约镜像；实际入口是 Input）。
-type Answer struct {
-	Text  string `json:"text,omitempty"`
-	X     int    `json:"x,omitempty"`
-	Y     int    `json:"y,omitempty"`
-	Angle int    `json:"angle,omitempty"`
 }

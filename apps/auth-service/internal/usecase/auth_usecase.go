@@ -227,10 +227,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		IP: device.IP, UserAgent: device.UserAgent,
 		Failures: riskStatus.Failures, Threshold: cfg.Login.BehaviorCaptchaAfter,
 	}
-	verdict, err := u.risk.Assess(ctx, riskSignal)
-	if err != nil {
-		return nil, err
-	}
+	verdict := u.risk.Assess(ctx, riskSignal)
 	kinds := captcha.Required(captcha.EntryLogin, cfg, verdict)
 	usedCaptcha := len(kinds) > 0
 	if err := u.captchas.Require(ctx, adm, kinds, loginCaptchaInput(in)); err != nil {
@@ -283,10 +280,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// 已完成预凭据挑战的请求不再叠加第二次挑战（单请求单挑战）。
 	if !usedCaptcha {
 		riskSignal.UserID = user.ID
-		verdict, err = u.risk.Assess(ctx, riskSignal)
-		if err != nil {
-			return nil, err
-		}
+		verdict = u.risk.Assess(ctx, riskSignal)
 		if err := u.captchas.Require(ctx, adm,
 			captcha.Required(captcha.EntryLogin, cfg, verdict), loginCaptchaInput(in)); err != nil {
 			return nil, err
