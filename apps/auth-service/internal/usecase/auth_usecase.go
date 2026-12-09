@@ -208,13 +208,24 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, response.NewAPIError(response.CodeAccountLocked, "sign-in failed", nil)
 	}
 
+	// 验证码失败次数信号必须只看归一化 identifier，不能复用上面的 lockKey：
+	// lockKey 在解析到用户时按 userID 归并（手机/邮箱/用户名共享），解析不到
+	// 时按 identifier 计。攻击者对同一账号换标识形式各失败几次，存在时累计
+	// 触发验证码、不存在时不触发，形成账号存在性 oracle。
+	// riskKey 对存在与不存在的标识都用同一把 IdentifierKey，响应一致。
+	riskKey := lockout.IdentifierKey(tenantID(ctx), identifier)
+	riskStatus, err := u.lockout.Check(ctx, riskKey)
+	if err != nil {
+		return nil, err
+	}
+
 	// 预凭据风险评估：只使用与账号是否存在无关的信号。要不要挑战、要哪种，
 	// 只由 captcha.Required 决定；服务端返回 CAPTCHA_REQUIRED 驱动前端渲染。
 	device := sso.DeviceFromContext(ctx)
 	riskSignal := loginrisk.Signal{
 		TenantID: tenantID(ctx), Identifier: identifier,
 		IP: device.IP, UserAgent: device.UserAgent,
-		Failures: status.Failures, Threshold: cfg.Login.BehaviorCaptchaAfter,
+		Failures: riskStatus.Failures, Threshold: cfg.Login.BehaviorCaptchaAfter,
 	}
 	verdict, err := u.risk.Assess(ctx, riskSignal)
 	if err != nil {
@@ -227,7 +238,17 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	}
 
 	fail := func() error {
-		return u.recordFailure(ctx, lockKey, identifier, cfg.Login)
+		// 账号锁（userID 归并）与验证码失败信号（identifier 归一）各记一次；
+		// 解析不到用户时两者是同一把 key，只能记一次，否则一次失败被算两次、
+		// 提前触发账号锁定，反而暴露「账号不存在」。
+		if err := u.recordFailure(ctx, lockKey, identifier, cfg.Login); err != nil {
+			return err
+		}
+		if lockKey != riskKey {
+			_, _, err := u.lockout.RecordFailure(ctx, riskKey, policyFromLogin(cfg.Login))
+			return err
+		}
+		return nil
 	}
 	if resolveErr != nil || user == nil {
 		// 始终做一次同成本的 bcrypt 比较，避免响应时间泄露账号是否存在。
@@ -286,6 +307,11 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	// Completion reloaded the authoritative account without upgrading evidence.
 	user, subject = result.User, result.Context
 	if err := u.lockout.Clear(ctx, lockKey); err != nil {
+		return nil, err
+	}
+	// 验证码失败信号的 identifier 锁也一并清零，避免成功登录后残留计数
+	// 让下一次登录误触发验证码。
+	if err := u.lockout.Clear(ctx, riskKey); err != nil {
 		return nil, err
 	}
 	return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),

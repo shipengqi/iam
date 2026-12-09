@@ -120,3 +120,46 @@ func TestRiskRecordFailureDoesNotChangeAuthOutcome(t *testing.T) {
 		t.Fatalf("risk write failure must not turn bad password into 500, got %v", err)
 	}
 }
+
+// 账号存在性 oracle：同一邮箱的大小写变体必须共享验证码失败计数，
+// 无论账号是否存在。否则真实账号（userID 归并）与不存在标识（identifier 独立）
+// 在换拼写时触发验证码的时机不同，攻击者据此判断账号是否存在。
+func TestCaptchaFailuresIndependentOfAccountExistence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		withUser bool
+	}{
+		{"existing account", true},
+		{"unknown account", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemUserStore()
+			if tc.withUser {
+				store.add(makeUser("13800000001", "alice@example.com", "Str0ng!Pass", "active"))
+			}
+			caps := captcha.NewMemoryStore()
+			adm := tenantadmission.NewStubAdmission()
+			cfg := domain.DefaultTenantConfig()
+			cfg.Auth.CaptchaBehaviorEnabled = true
+			adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+			// 用真实 risk 的 failed_attempts 规则（无需 Redis）：只看 Signal.Failures，
+			// 才能验证预凭据验证码信号对账号存在性的一致性。
+			uc := newRiskUsecase(store, caps, adm, loginrisk.New(nil))
+			ctx := authCtx()
+
+			// 用大小写变体交替失败 3 次：IdentifierKey 已 ToLower，应共享计数。
+			variants := []string{"Alice@Example.com", "alice@example.com", "ALICE@EXAMPLE.COM"}
+			for _, id := range variants {
+				_, _ = uc.Login(ctx, usecase.LoginInput{Identifier: id, Password: "wrong"})
+			}
+			// 第 4 次用另一种拼写提交正确密码，必须要求验证码（两种账号状态一致）。
+			_, err := uc.Login(ctx, usecase.LoginInput{
+				Identifier: "aLiCe@ExAmPlE.cOm", Password: "Str0ng!Pass",
+			})
+			api, ok := err.(*response.APIError)
+			if !ok || api.Code != response.CodeCaptchaRequired {
+				t.Fatalf("expected CAPTCHA_REQUIRED regardless of account existence, got %v", err)
+			}
+		})
+	}
+}
