@@ -24,7 +24,7 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 		OIDC:    oidcRouter,
 		Captcha: newCaptchaRouter("image"),
 		Public: handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
-			tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
+			brandResolverFor(tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")}),
 			tenantresolver.New(tenantresolver.StaticStore{})),
 		WebAuthn:   wa,
 		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface}),

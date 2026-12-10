@@ -45,6 +45,8 @@ var Intents = []Intent{
 	live("APP_CREATE", "createApp", "注册应用"),
 	live("APP_TOGGLE", "updateApp", "更新应用"),
 	live("APP_DELETE", "deleteApp", "删除应用"),
+	live("APP_BRANDING_SAVE", "saveAppBrandingDraft", "保存应用品牌"),
+	live("APP_BRANDING_PUBLISH", "publishAppBranding", "发布应用品牌"),
 	live("POLICY_SAVE", "updateOwnTenantConfig", "保存策略"),
 	live("ABAC_CREATE", "createABACPolicy", "创建 ABAC 策略"),
 	live("ABAC_SAVE", "updateABACPolicy", "保存 ABAC 策略"),

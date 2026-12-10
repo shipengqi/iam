@@ -8,15 +8,15 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
+	"github.com/iam-platform/iam/packages/go/platform/brandresolve"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
 // PublicRouter 提供托管页面启动时需要读取的公开只读端点。
 // 这些端点不返回任何用户数据，仅返回租户白标与策略。
 type PublicRouter struct {
 	surface  *httpsurface.Surface
-	brands   tenantbranding.Reader
+	brands   brandresolve.Resolver
 	resolver *tenantresolver.Service
 }
 
@@ -24,7 +24,7 @@ type PublicRouter struct {
 // 生产装配由 Build 统一构造 Surface 并通过 Mount 挂入本模块的端点声明。
 // admission 与 brands 都是必需依赖：nil 属装配错误，启动期 panic；
 // 策略或品牌读不到就 503，不返回默认事实冒充成功。
-func NewPublicRouter(admission tenantadmission.TenantAdmission, brands tenantbranding.Reader,
+func NewPublicRouter(admission tenantadmission.TenantAdmission, brands brandresolve.Resolver,
 	resolver *tenantresolver.Service) *PublicRouter {
 	tenantadmission.MustAdmission(admission)
 	if brands == nil {
@@ -101,7 +101,9 @@ func (r *PublicRouter) discover(c *gin.Context) {
 
 func (r *PublicRouter) branding(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
-	brand, err := r.brands.Published(c.Request.Context(), tenantID)
+	// client_id 只是查询键；品牌内容一律来自数据库，URL 中任何品牌字段都不采信。
+	clientID := strings.TrimSpace(c.Query("client_id"))
+	brand, err := r.brands.Resolve(c.Request.Context(), tenantID, clientID)
 	if err != nil {
 		// DB 故障或已发布配置损坏不能被当成「租户没配品牌」。
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,

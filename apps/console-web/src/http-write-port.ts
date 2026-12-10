@@ -19,7 +19,7 @@ type AdminApiMethods = Pick<typeof api,
   | "createGroupBinding" | "deleteGroupBinding" | "createPermission" | "deletePermission"
   | "createIdP" | "updateProvider" | "deleteProvider" | "createScimToken"
   | "revokeScimToken" | "createIdentityMapping" | "createApp" | "updateApp" | "deleteApp"
-  | "saveOwnTenantConfig" | "saveBranding" | "publishBranding"
+  | "saveOwnTenantConfig" | "saveBranding" | "publishBranding" | "saveAppBrandingDraft" | "publishAppBranding"
   | "createABACPolicy" | "saveABACPolicy" | "deleteABACPolicy"
   | "createWebhook" | "loadWebhooks" | "updateWebhook" | "deleteWebhook" | "testWebhook"
 >;
@@ -164,6 +164,11 @@ const ROUTE_EXECUTORS = {
   deleteABACPolicy: (api, params) => api.deleteABACPolicy(p(params, "ABAC_DELETE").id),
   saveBrandingDraft: (api, params) => api.saveBranding(p(params, "BRANDING_SAVE").config),
   publishBranding: (api) => api.publishBranding(),
+  saveAppBrandingDraft: (api, params) => {
+    const { id, overlay } = p(params, "APP_BRANDING_SAVE");
+    return api.saveAppBrandingDraft(id, overlay);
+  },
+  publishAppBranding: (api, params) => api.publishAppBranding(p(params, "APP_BRANDING_PUBLISH").id),
   createWebhook: (api, params) => {
     const input = p(params, "WEBHOOK_CREATE");
     return api.createWebhook({

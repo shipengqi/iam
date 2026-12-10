@@ -9,7 +9,7 @@ import type {
   AccountStatus, ClientStatus, WebhookStatus,
 } from "./status.ts";
 import type {
-  ABACPolicyInput, AppItem, AppPolicyPatch, Branding, Permission, Provider, RoleBinding, UserProfilePatch, Webhook,
+  ABACPolicyInput, AppBrandingOverlay, AppItem, AppPolicyPatch, Branding, Permission, Provider, RoleBinding, UserProfilePatch, Webhook,
 } from "./data.ts";
 import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
@@ -76,6 +76,8 @@ export interface WriteParams {
   APP_TOGGLE: { id: string; status?: ClientStatus; patch?: AppPolicyPatch };
   APP_DELETE: { id: string };
   BRANDING_SAVE: { config: Branding };
+  APP_BRANDING_SAVE: { id: string; overlay: AppBrandingOverlay };
+  APP_BRANDING_PUBLISH: { id: string };
   BRANDING_PUBLISH: Record<string, never>;
   POLICY_SAVE: { config: TenantConfig };
   ABAC_CREATE: { input: ABACPolicyInput };

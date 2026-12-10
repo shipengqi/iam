@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
@@ -75,6 +76,7 @@ func TestConfigEffectWrite(t *testing.T) {
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
 	deps.TenantSvc = service.NewTenantService(repository.NewGormTenantRepository(store))
 	deps.BrandingSvc = service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
+	deps.AppBrandingSvc = service.NewAppBrandingService(repository.NewGormAppBrandingRepository(store), repository.NewGormAppBrandingRepository(store), tenantbranding.NewGormReader(store), uow.New(store))
 	router := handler.NewRouter(deps)
 
 	// 1) 策略写入：必须递增 policy_version，否则 auth-service 的版本对账无法感知变更。

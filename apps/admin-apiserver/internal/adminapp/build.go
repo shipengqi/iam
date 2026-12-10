@@ -28,6 +28,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -128,12 +129,16 @@ func Build(infra Infra) (*App, error) {
 	auditSvc := service.NewAuditService(repository.NewGormAuditRepository(store), store)
 	webhookSvc := service.NewWebhookService(repository.NewGormWebhookRepository(store), store)
 	brandingSvc := service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
+	appBrandingRepo := repository.NewGormAppBrandingRepository(store)
+	appBrandingSvc := service.NewAppBrandingService(
+		appBrandingRepo, appBrandingRepo, tenantbranding.NewGormReader(store), uow.New(store))
 
 	adminRouter := handler.NewRouter(handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc, MemberSvc: memberSvc,
 		ABACSvc: abacSvc, ABACChecker: internalauth.NewContextChecker(),
 		RBACAdminSvc: rbacSvc, GroupGrantSvc: groupGrantSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc, PendingSvc: pendingSvc,
-		AuditSvc: auditSvc, WebhookSvc: webhookSvc, BrandingSvc: brandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
+		AuditSvc: auditSvc, WebhookSvc: webhookSvc, BrandingSvc: brandingSvc,
+		AppBrandingSvc: appBrandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
 		IdentityMappings: fedbinding.NewBindingStore(store),
 		Auth:             infra.AuthClient,
 	})

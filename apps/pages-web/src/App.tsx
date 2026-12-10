@@ -100,7 +100,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void Promise.allSettled([client.getBranding(), client.getTenantConfig()]).then(([branding, tenantConfig]) => {
+    void Promise.allSettled([client.getBranding(options.clientID), client.getTenantConfig()]).then(([branding, tenantConfig]) => {
       if (!active) return;
       if (branding.status === "fulfilled") {
         setBrand(brandingFromWire(branding.value, options.tenantID));
@@ -117,7 +117,7 @@ export function App() {
       }
     });
     return () => { active = false; };
-  }, [client, options.tenantID, reloadKey]);
+  }, [client, options.tenantID, options.clientID, reloadKey]);
 
   useEffect(() => {
     themeStore.write(themeMode);

@@ -131,6 +131,11 @@ var Routes = []Route{
 	route("updateApp", MethodPatch, "/api/v1/apps/:id", ScopeTenant, "APP_TOGGLE", "app:update", "update"),
 	route("deleteApp", MethodDelete, "/api/v1/apps/:id", ScopeTenant, "APP_DELETE", "app:delete", "delete"),
 	route("rotateAppSecret", MethodPost, "/api/v1/apps/:id/secret", ScopeTenant, "", "app-secret:update", "update"),
+	route("getAppBranding", MethodGet, "/api/v1/apps/:id/branding", ScopeTenant, "", "app:read", "read"),
+	route("saveAppBrandingDraft", MethodPut, "/api/v1/apps/:id/branding", ScopeTenant,
+		"APP_BRANDING_SAVE", "app:update", "update"),
+	route("publishAppBranding", MethodPost, "/api/v1/apps/:id/branding/publish", ScopeTenant,
+		"APP_BRANDING_PUBLISH", "app:update", "update"),
 
 	// ABAC 策略管理（租户级）
 	route("createABACPolicy", MethodPost, "/api/v1/abac-policies", ScopeTenant, "ABAC_CREATE",

@@ -18,6 +18,7 @@
 | [F2-DELIVERY-RECEIPT-CONTRACT.md](F2-DELIVERY-RECEIPT-CONTRACT.md) | F2：消费收据同事务、审计链头与序号、通知/Webhook 独立投递记录、签名检查点 | [F2](../archive/2026-11-30/evidence/F2-verification.md) |
 | [G-DEPLOYMENT-CONTRACT.md](G-DEPLOYMENT-CONTRACT.md) | G：外部 HTTPS profile、host-only Secure Cookie、受控代理、CORS/WebAuthn、Kafka TLS/SASL、Chart 与前端发布接线 | [G](../archive/2026-11-30/evidence/G-verification.md) |
 | [PERMISSION-POINT-CONTRACT.md](PERMISSION-POINT-CONTRACT.md) | 应用自助注册权限点、scope 参与判定、RFC 9728 域名验证与自定义 audience 开放 | [ADR-0013](../adr/0013-resource-owned-permissions-and-audience-verification.md)、[ARCHITECTURE §18](../ARCHITECTURE.md#18-2026-12-09-授权面实施记录)；双库真库验收见 [TODO P1-B](../TODO.md) |
+| [APP-BRANDING-CONTRACT.md](APP-BRANDING-CONTRACT.md) | 公开品牌端点的 `client_id`、三条应用品牌管理端点、字段级回落与草稿/发布语义、错误与资产 URL 规则 | [ADR-0014](../adr/0014-app-level-branding-overlay.md)、[ARCHITECTURE §20](../ARCHITECTURE.md#20-应用级品牌覆盖-2026-12-10)；测试见文末“验收锚点” |
 
 ## 边界
 

@@ -5,6 +5,8 @@ import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Moda
 import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
+import { AppBrandingModal } from "../app-branding-modal.tsx";
+import type { AppItem } from "../data.ts";
 import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "../app-policy.ts";
 
 export function AppsPage() {
@@ -16,6 +18,7 @@ export function AppsPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [policy, setPolicy] = useState<AppPolicyDraft | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
+  const [brandingApp, setBrandingApp] = useState<AppItem | null>(null);
   const [policySaving, setPolicySaving] = useState(false);
   const [form, setForm] = useState({ name: "", protocol: "OIDC", clientId: "", callback: "", clientType: "public" as "public" | "confidential" });
   const [search, setSearch] = useState("");
@@ -66,7 +69,7 @@ export function AppsPage() {
               <div className="row c5a" key={app.id}>
                 <span className="with-pill">{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
                 <span className="small">{app.callback}</span>
-                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
+                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => setBrandingApp(app)}>{t("appBranding.edit")}</button><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
               </div>
             ))}
           </div>
@@ -111,7 +114,14 @@ export function AppsPage() {
         </Modal>
       ) : null}
 
-      {editedApp && policy ? (
+      {brandingApp ? (
+    <AppBrandingModal
+      app={brandingApp}
+      onClose={() => setBrandingApp(null)}
+    />
+  ) : null}
+
+  {editedApp && policy ? (
         <Modal
           title={`${t("apps.policy")} · ${editedApp.name}`}
           onClose={() => { setEditing(null); setPolicy(null); setPolicyError(null); }}

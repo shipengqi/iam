@@ -13,6 +13,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/appbranding"
+	"github.com/iam-platform/iam/packages/go/platform/brandresolve"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
@@ -20,6 +22,22 @@ import (
 // defaultBrands 是无数据库装配下的已发布品牌读取桩；与生产 reader 跨同一 seam。
 func defaultBrands() tenantbranding.Reader {
 	return tenantbranding.StaticReader{Config: tenantbranding.Default("t1")}
+}
+
+type noAppOverlay struct{}
+
+func (noAppOverlay) PublishedByClientID(context.Context, string, string) (appbranding.Overlay, bool, error) {
+	return appbranding.Overlay{}, false, nil
+}
+
+// brandResolverFor 用无覆盖的 app source 包装租户 reader，复用同一 seam；
+// 无数据库测试不需要构造真实 Gorm 来源。
+func brandResolverFor(reader tenantbranding.Reader) brandresolve.Resolver {
+	resolver, err := brandresolve.New(reader, noAppOverlay{})
+	if err != nil {
+		panic(err)
+	}
+	return resolver
 }
 
 func defaultResolver() *tenantresolver.Service {
@@ -46,7 +64,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 	cfg.Auth.CaptchaImageEnabled = true
 	cfg.Auth.Features = map[string]bool{"passkey": true}
 	cfg.Login.BehaviorCaptchaAfter = 5
-	router := handler.NewPublicRouter(publicAdmission(cfg), defaultBrands(), defaultResolver())
+	router := handler.NewPublicRouter(publicAdmission(cfg), brandResolverFor(defaultBrands()), defaultResolver())
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/config", nil)
@@ -83,7 +101,7 @@ func TestPublicConfigEndpoint(t *testing.T) {
 func TestPublicConfigFailsClosedOnAdmissionUnavailable(t *testing.T) {
 	stub := tenantadmission.NewStubAdmission()
 	stub.SetErr(tenantadmission.UnavailableDenial())
-	router := handler.NewPublicRouter(stub, defaultBrands(), defaultResolver())
+	router := handler.NewPublicRouter(stub, brandResolverFor(defaultBrands()), defaultResolver())
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/config", nil)
@@ -100,7 +118,7 @@ func TestPublicConfigFailsClosedOnAdmissionUnavailable(t *testing.T) {
 }
 
 func TestPublicBrandingFallback(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), brandResolverFor(defaultBrands()), defaultResolver())
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/tenants/t1/branding", nil)
 	router.ServeHTTP(w, req)
@@ -120,7 +138,7 @@ func TestPublicBrandingFallback(t *testing.T) {
 // TestPublicBrandingDefaultsComeFromModule 是漂移测试：公开端点不再自带字面量，
 // 默认值必须与 tenantbranding（进而 mail.DefaultBrand）逐字段一致。
 func TestPublicBrandingDefaultsComeFromModule(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), brandResolverFor(defaultBrands()), defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -147,7 +165,7 @@ func TestPublicBrandingDefaultsComeFromModule(t *testing.T) {
 // TestPublicBrandingFailsClosedOnReadError 守护「DB 故障不等于没配品牌」：
 // 读不到已发布品牌就 503，且响应体不携带任何默认品牌字段。
 func TestPublicBrandingFailsClosedOnReadError(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), failingBrandReader{}, defaultResolver())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), brandResolverFor(failingBrandReader{}), defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -166,7 +184,7 @@ func TestPublicBrandingPublishesValidatedLoginFlags(t *testing.T) {
 	brand := tenantbranding.Default("t1")
 	brand.Login = &tenantbranding.LoginFlags{ShowRegister: &no, ShowForgotPassword: &yes}
 	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
-		tenantbranding.StaticReader{Config: brand}, defaultResolver())
+		brandResolverFor(tenantbranding.StaticReader{Config: brand}), defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -189,7 +207,7 @@ func TestPublicBrandingPublishesCopy(t *testing.T) {
 		"zh-CN": {Headline: "欢迎回到\n你的工作空间", Desc: "一次登录。"},
 	}}
 	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(),
-		tenantbranding.StaticReader{Config: brand}, defaultResolver())
+		brandResolverFor(tenantbranding.StaticReader{Config: brand}), defaultResolver())
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 		"/api/v1/public/tenants/t1/branding", nil))
@@ -220,7 +238,7 @@ func TestPublicAdmissionIsRequired(t *testing.T) {
 }
 
 func TestPublicTenantDiscoveryEndpoint(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), brandResolverFor(defaultBrands()), defaultResolver())
 
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
@@ -239,7 +257,7 @@ func TestPublicTenantDiscoveryEndpoint(t *testing.T) {
 }
 
 func TestPublicTenantDiscoveryFailsClosed(t *testing.T) {
-	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), defaultBrands(), defaultResolver())
+	router := handler.NewPublicRouter(tenantadmission.NewStubAdmission(), brandResolverFor(defaultBrands()), defaultResolver())
 	for _, tc := range []struct {
 		name string
 		path string

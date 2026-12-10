@@ -1089,3 +1089,17 @@ iam/
 - **决策归属**：`captcha.Policy.Required(entry, cfg, verdict)` 是「是否挑战、挑战哪种」的唯一 owner；`loginrisk.Assess` 提供 P2 规则信号（失败次数、IP 失败率、标识符 spray、新 IP + 新设备），`loginfacts` 存最近成功登录 IP/UA 摘要。凭据后 step-up 只在密码通过后使用账号历史，避免账号枚举。
 - **挑战契约**：`GET /api/v1/captcha?kind=image|behavior`；挑战记录固化 `kind`，校验按记录分派，请求体不再携带类型。需要挑战返回 401 `CAPTCHA_REQUIRED`（带 `details.kinds`），答案错误/过期/重放返回 400 `CAPTCHA_INVALID`，签发未启用的种类返回 400 `CAPTCHA_KIND_DISABLED`。找回密码、注册、重发验证等入口始终要求人机验证，两种验证码都关闭时仍签发图像挑战。
 - **前端编排**：pages-web 不再预判类型；收到 `CAPTCHA_REQUIRED` 才补渲染图像或弹出行为验证，确认后自动重提；失败后换一张。`@iam/sdk-react` 新增 `captcha-required` 状态且不写普通失败文案，并修复点选答案 `points` 丢失。console-web 配置页拆成「图像验证码（每次登录）」与「行为验证码（风险触发）」两组开关，并明示高风险入口不可关闭。
+
+---
+
+## 20. 应用级品牌覆盖 2026-12-10
+
+应用可以按应用维度覆盖登录页外观，但租户品牌仍是不可分割的事实主体。完整契约见 [APP-BRANDING-CONTRACT.md](contracts/APP-BRANDING-CONTRACT.md)，决策理由见 [ADR-0014](adr/0014-app-level-branding-overlay.md)。
+
+- **数据**：迁移 000039 建 `app_brandings`，`(tenant_id, app_id)` 唯一；草稿与已发布内容分列存放。草稿可反复编辑且不影响公开端点；发布才改变外观，发布 `{}` 即撤销应用覆盖、完全回落租户。
+- **字段边界**：应用只允许覆盖 `productName` / `logoUrl` / `faviconUrl` / `primaryColor` / `login.copy[locale].headline|desc`。租户事实（`tenantId`、`organizationName`、`copyright`、`locale`）与策略入口（`showRegister`、`showForgotPassword`）永远取租户值，写方向出现即 400。
+- **规则归属**：`packages/go/platform/appbranding` 拥有覆盖字段的严格解码与规范化；`packages/go/platform/brandresolve` 是字段级回落的唯一 owner。公开端点、管理端预览与控制台编辑预览共用它；管理端 `resolved` 是草稿预览，公开端点只读已发布内容。
+- **公开端点**：路径与响应形状不变，仅新增可选 `client_id` 查询键。未知/停用应用或无已发布覆盖均回落租户品牌；读取失败返回 503，不降级为默认品牌；身份的权威拒绝仍在 `/oauth2/authorize`。
+- **管理端**：三条 tenant-scope 路由 `GET/PUT /api/v1/apps/:id/branding`、`POST /api/v1/apps/:id/branding/publish`，使用既有 `app:read` / `app:update`，不新增 seed 权限；归属校验与跨租户隐藏统一走 `db.QueryTenant`。
+- **授权边界**：发布不递增 `tenants.policy_version`，不触发 `branding.changed`、不通知 CDN——外观变化不是授权变化。Logo/Favicon 只允许同源路径或合规 HTTPS 公网主机，命中已验证域名时控制台显示标记，但 v1 不强制域名已验证。
+- **前端**：sdk-js / pages-web 透传 `client_id`；控制台只渲染 `resolved`，写路径复用 `write-actions` / `http-write-port`；登录页与预览共用 `@iam/ui/branding-view`，不新增第二套 DOM。

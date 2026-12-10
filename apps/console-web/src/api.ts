@@ -4,7 +4,7 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, Activity, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, UserProfilePatch, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
+import type { ABACPolicy, ABACPolicyInput, Activity, AppBrandingOverlay, AppBrandingView, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, UserProfilePatch, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
 import { RECENT_ACTIVITY_LIMIT, recentActivities } from "./recent-activity.ts";
 import { pendingItemsFromWire } from "./pending-items.ts";
@@ -494,6 +494,21 @@ export const api = {
 
   publishBranding(): Promise<Branding> {
     return request<Branding>(path("publishBranding"), { method: "POST" });
+  },
+
+  // 应用品牌：路径由契约生成；client_id 不参与管理端 URL，品牌归属由应用 ID 决定。
+  loadAppBranding(id: string): Promise<AppBrandingView> {
+    return request<AppBrandingView>(path("getAppBranding", { id }));
+  },
+
+  saveAppBrandingDraft(id: string, overlay: AppBrandingOverlay): Promise<AppBrandingView> {
+    return request<AppBrandingView>(path("saveAppBrandingDraft", { id }), {
+      method: "PUT", body: JSON.stringify(overlay),
+    });
+  },
+
+  publishAppBranding(id: string): Promise<AppBrandingView> {
+    return request<AppBrandingView>(path("publishAppBranding", { id }), { method: "POST" });
   },
 
   // Webhook 订阅管理（租户级）。secret 只在创建/轮换时提交，读取接口不返回明文。

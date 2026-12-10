@@ -1,6 +1,6 @@
 // console-web 领域模型与空状态。真实后端返回字段由 api.ts 映射成这些视图模型。
 
-import type { Branding as BrandingWire } from "@iam/ui";
+import type { Branding as BrandingWire, LoginCopy } from "@iam/ui";
 import type { RoleScope } from "./scope.ts";
 import { DEFAULT_BRAND } from "@iam/ui";
 import type {
@@ -192,6 +192,24 @@ export interface AppPolicyPatch {
 export interface Branding extends BrandingWire {
   draftVersion: number;
   publishedAt: string;
+}
+
+/** 应用品牌覆盖的 wire 形状：只包含能覆盖的字段，空串等价于未设置。 */
+export interface AppBrandingOverlay {
+  productName?: string;
+  logoUrl?: string;
+  faviconUrl?: string;
+  primaryColor?: string;
+  login?: { copy?: Record<string, LoginCopy> };
+}
+
+/** 应用品牌管理视图：overlay 是当前编辑内容，resolved 是服务端算好的完整预览。 */
+export interface AppBrandingView {
+  overlay: AppBrandingOverlay;
+  draftVersion: number;
+  publishedAt: string;
+  resolved: BrandingWire;
+  verifiedDomains?: string[];
 }
 
 /** 审计事件类型的稳定 code：过滤与展示共用；文案只在渲染期由 i18n 派生。 */

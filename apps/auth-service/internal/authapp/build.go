@@ -47,6 +47,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
+	"github.com/iam-platform/iam/packages/go/platform/brandresolve"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
@@ -305,7 +306,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 
 	captchaRouter := handler.NewCaptchaRouter(captchaGate, admission, limiter)
-	publicRouter := handler.NewPublicRouter(admission, brandReader,
+	// 邮件渲染只用租户品牌；公开登录页走 resolver，在服务端叠加应用覆盖。
+	brandResolver, err := brandresolve.New(brandReader, handler.NewAppBrandSource(store))
+	if err != nil {
+		return nil, fmt.Errorf("configure brand resolver: %w", err)
+	}
+	publicRouter := handler.NewPublicRouter(admission, brandResolver,
 		tenantresolver.New(tenantresolver.NewGormStore(store)))
 
 	var webAuthnRouter *handler.WebAuthnRouter

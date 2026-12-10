@@ -39,6 +39,7 @@ type Router struct {
 	memberSvc        *service.MemberService
 	appSvc           *service.AppService
 	brandingSvc      *service.BrandingService
+	appBrandingSvc   *service.AppBrandingService
 }
 
 // identityMappingWriter 由平台 federation.BindingStore 实现；
@@ -68,6 +69,7 @@ type RouterDeps struct {
 	AuditSvc         *service.AuditService
 	WebhookSvc       *service.WebhookService
 	BrandingSvc      *service.BrandingService
+	AppBrandingSvc   *service.AppBrandingService
 	IdPSvc           *service.IdPService
 	SCIMTokenSvc     *service.SCIMTokenService
 	IdentityMappings identityMappingWriter
@@ -78,7 +80,7 @@ type RouterDeps struct {
 func NewRouter(deps RouterDeps) *Router {
 	if deps.TenantSvc == nil || deps.OrgSvc == nil || deps.UserSvc == nil ||
 		deps.MemberSvc == nil || deps.ABACSvc == nil || deps.RBACAdminSvc == nil ||
-		deps.GroupGrantSvc == nil || deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.PendingSvc == nil || deps.BrandingSvc == nil ||
+		deps.GroupGrantSvc == nil || deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.PendingSvc == nil || deps.BrandingSvc == nil || deps.AppBrandingSvc == nil ||
 		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil {
 		panic("handler: incomplete admin router dependencies")
 	}
@@ -97,6 +99,7 @@ func NewRouter(deps RouterDeps) *Router {
 		auditSvc:         deps.AuditSvc,
 		webhookSvc:       deps.WebhookSvc,
 		brandingSvc:      deps.BrandingSvc,
+		appBrandingSvc:   deps.AppBrandingSvc,
 		idpSvc:           deps.IdPSvc,
 		scimTokenSvc:     deps.SCIMTokenSvc,
 		identityMappings: deps.IdentityMappings,
@@ -237,6 +240,9 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"updateApp":                   r.updateApp,
 		"deleteApp":                   r.deleteApp,
 		"rotateAppSecret":             r.rotateAppSecret,
+		"getAppBranding":              r.getAppBranding,
+		"saveAppBrandingDraft":        r.saveAppBrandingDraft,
+		"publishAppBranding":          r.publishAppBranding,
 		"createABACPolicy":            r.createABACPolicy,
 		"listABACPolicies":            r.listABACPolicies,
 		"getABACPolicy":               r.getABACPolicy,

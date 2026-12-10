@@ -246,6 +246,22 @@ type TenantBranding struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+// AppBranding 是应用级登录页品牌 overlay：只存应用要覆盖的字段，
+// 缺省字段在服务端与租户已发布品牌逐字段合并。ConfigJSON/Version/PublishedAt
+// 描述已发布版本；DraftJSON/DraftVersion 仅供管理端，公开端点不可见。
+type AppBranding struct {
+	ID           string     `json:"id" gorm:"primaryKey;size:36"`
+	TenantID     string     `json:"tenant_id" gorm:"size:36;uniqueIndex:uk_app_branding,priority:1"`
+	AppID        string     `json:"app_id" gorm:"size:36;uniqueIndex:uk_app_branding,priority:2"`
+	ConfigJSON   string     `json:"config_json" gorm:"type:jsonb"`
+	Version      int        `json:"version" gorm:"default:1"`
+	PublishedAt  *time.Time `json:"published_at"`
+	DraftJSON    string     `json:"draft_json" gorm:"type:jsonb"`
+	DraftVersion int        `json:"draft_version" gorm:"default:0"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
 // WebAuthnCredential 是已注册的 Passkey/安全密钥。
 // Data 保存 go-webauthn Credential 的 JSON（含公钥、attestation 与认证器标志），
 // CredentialID 单独列便于断言时按凭据 ID 检索与租户内唯一约束。

@@ -5,7 +5,7 @@ import { t } from "./i18n/index.ts";
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
-  ABACPolicyInput, AppItem, AppPolicyPatch, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
+  ABACPolicyInput, AppBrandingOverlay, AppItem, AppPolicyPatch, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import { nextStatus } from "./status.ts";
 import type {
@@ -62,6 +62,8 @@ export interface AdminWriteActions {
   saveApp: (id: string, patch: AppPolicyPatch) => Promise<WriteResult>;
   removeApp: (id: string) => Promise<WriteResult>;
   updateBranding: (config: Branding) => Promise<WriteResult>;
+  saveAppBranding: (id: string, overlay: AppBrandingOverlay) => Promise<WriteResult>;
+  publishAppBranding: (id: string) => Promise<WriteResult>;
   publishBranding: () => Promise<WriteResult>;
   savePolicies: (config: TenantConfig) => Promise<WriteResult>;
   createABAC: (input: ABACPolicyInput) => Promise<WriteResult>;
@@ -236,6 +238,8 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     saveApp: (id, patch) => runAsync("APP_TOGGLE", { id, patch }),
     removeApp: (id) => run("APP_DELETE", { id }),
     updateBranding: (config) => runAsync("BRANDING_SAVE", { config }),
+    saveAppBranding: (id, overlay) => runAsync("APP_BRANDING_SAVE", { id, overlay }),
+    publishAppBranding: (id) => runAsync("APP_BRANDING_PUBLISH", { id }),
     publishBranding: () => runAsync("BRANDING_PUBLISH", {}),
     savePolicies: (config) => runAsync("POLICY_SAVE", { config }),
     createABAC: (input) => runAsync("ABAC_CREATE", { input }),

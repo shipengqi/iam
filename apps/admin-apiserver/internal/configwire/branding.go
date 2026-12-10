@@ -2,7 +2,6 @@ package configwire
 
 import (
 	"encoding/json"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -99,7 +98,7 @@ func localeList(path string, raw json.RawMessage) error {
 		if tag == "" {
 			return response.Invalid(path, "locale tags must be non-empty")
 		}
-		if !localeTagPattern.MatchString(tag) {
+		if !tenantbranding.ValidLocaleTag(tag) {
 			return response.Invalid(path, "must be a locale tag such as zh-CN")
 		}
 		key := strings.ToLower(tag)
@@ -111,15 +110,12 @@ func localeList(path string, raw json.RawMessage) error {
 	return nil
 }
 
-// 标语的长度上限与前端表单的 maxlength 保持一致，避免两端各有一套数字。
+// 长度与语言标签规则由 tenantbranding 独占声明；这里只保留契约内部的短名。
 const (
-	maxCopyLocales  = 10
-	maxHeadlineRune = 60
-	maxDescRune     = 120
+	maxCopyLocales  = tenantbranding.MaxCopyLocales
+	maxHeadlineRune = tenantbranding.MaxHeadlineRune
+	maxDescRune     = tenantbranding.MaxDescRune
 )
-
-// localeTagPattern 只接受 BCP 47 的形状（zh-CN / en / pt-BR），挡住任意字符串当键。
-var localeTagPattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
 
 // copyMap 校验按 locale 分组的标语：键是语言标签，值是只含 headline/desc 的对象。
 // 动态键无法用 Children 表达，因此整张表在这里一次校验完，路径精确到具体语言。
@@ -134,7 +130,7 @@ func copyMap(maxLocales int) Validator {
 		}
 		for tag, value := range entries {
 			entry := path + "." + tag
-			if !localeTagPattern.MatchString(tag) {
+			if !tenantbranding.ValidLocaleTag(tag) {
 				return response.Invalid(entry, "must be a locale tag such as zh-CN")
 			}
 			var fields map[string]json.RawMessage

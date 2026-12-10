@@ -6,10 +6,25 @@ package tenantbranding
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 )
+
+// 标语的语言数量与长度上限只有一份声明：管理端写入契约与应用覆盖层共用，
+// 避免两端各自维护数字后产生形状分叉。
+const (
+	MaxCopyLocales  = 10
+	MaxHeadlineRune = 60
+	MaxDescRune     = 120
+)
+
+// localeTagPattern 只接受 BCP 47 的形状（zh-CN / en / pt-BR），挡住任意字符串当键。
+var localeTagPattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
+
+// ValidLocaleTag 是登录页标语语言标签的唯一形状判定。
+func ValidLocaleTag(tag string) bool { return localeTagPattern.MatchString(tag) }
 
 // LoginCopy 是登录页品牌标语：按 locale 分别配置。
 // 这里不补默认值——空字段由展示层回落内置文案，避免文案出现两份真相。

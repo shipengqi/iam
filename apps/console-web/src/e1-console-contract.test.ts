@@ -37,6 +37,7 @@ function fakeApi(calls: Call[]): AdminHttpApi {
     saveOwnTenantConfig: record("saveOwnTenantConfig"),
     saveBranding: record("saveBranding"),
     publishBranding: record("publishBranding"),
+    saveAppBrandingDraft: record("saveAppBrandingDraft"), publishAppBranding: record("publishAppBranding"),
     createABACPolicy: record("createABACPolicy"),
     saveABACPolicy: record("saveABACPolicy"),
     deleteABACPolicy: record("deleteABACPolicy"),

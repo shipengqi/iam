@@ -161,6 +161,7 @@ func Declared() Declaration {
 			{Version: 36, Name: "000036_app_permission_points"},
 			{Version: 37, Name: "000037_app_verified_domains"},
 			{Version: 38, Name: "000038_captcha_axes"},
+			{Version: 39, Name: "000039_app_brandings"},
 		},
 		Numbering: []NumberingAlias{
 			{

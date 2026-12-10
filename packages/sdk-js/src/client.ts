@@ -69,8 +69,16 @@ export class IAMClient {
     });
   }
 
-  getBranding(): Promise<Branding> {
-    return this.request<Branding>(`/api/v1/public/tenants/${encodeURIComponent(this.tenantID)}/branding`);
+  /**
+   * 读取已合并的品牌。client_id 只作为查询键交给服务端，前端不合并任何内容；
+   * 留空时行为与租户品牌端点完全一致。
+   */
+  getBranding(clientID?: string): Promise<Branding> {
+    const id = (clientID ?? "").trim();
+    const query = id ? `?client_id=${encodeURIComponent(id)}` : "";
+    return this.request<Branding>(
+      `/api/v1/public/tenants/${encodeURIComponent(this.tenantID)}/branding${query}`,
+    );
   }
 
   getTenantConfig(): Promise<PublicTenantConfig> {

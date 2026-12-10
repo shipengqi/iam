@@ -79,6 +79,8 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
     }),
   },
   { name: "publishBranding", intent: "BRANDING_PUBLISH", invoke: (a) => a.publishBranding() },
+  { name: "saveAppBranding", intent: "APP_BRANDING_SAVE", invoke: (a) => { void a.saveAppBranding("a1", { productName: "Acme" }); } },
+  { name: "publishAppBranding", intent: "APP_BRANDING_PUBLISH", invoke: (a) => { void a.publishAppBranding("a1"); } },
   { name: "savePolicies", intent: "POLICY_SAVE", invoke: (a) => { void a.savePolicies(tenantConfigFixture()); } },
 ];
 

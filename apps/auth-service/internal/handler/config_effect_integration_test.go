@@ -66,7 +66,7 @@ func TestConfigEffectRead(t *testing.T) {
 		tenantadmission.NewGormTenantSource(store), "cn-east", 30*time.Second)
 	brands := tenantbranding.NewGormReader(store)
 	resolver := tenantresolver.New(tenantresolver.StaticStore{Entries: map[string]tenantresolver.TenantRef{}})
-	router := handler.NewPublicRouter(admission, brands, resolver)
+	router := handler.NewPublicRouter(admission, brandResolverFor(brands), resolver)
 
 	get := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -185,7 +185,7 @@ func TestConfigEffectRead(t *testing.T) {
 	}
 	crossRegion := tenantadmission.NewService(
 		tenantadmission.NewGormTenantSource(store), "cn-north", 30*time.Second)
-	crossRouter := handler.NewPublicRouter(crossRegion, brands, resolver)
+	crossRouter := handler.NewPublicRouter(crossRegion, brandResolverFor(brands), resolver)
 	w = httptest.NewRecorder()
 	crossRouter.ServeHTTP(w, httptest.NewRequest(http.MethodGet, configPath, nil))
 	if w.Code != http.StatusForbidden {
