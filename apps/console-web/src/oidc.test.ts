@@ -224,6 +224,25 @@ test("validateSession 接受仍有效的本地凭据", async () => {
   });
 });
 
+test("validateSession 读完 userinfo 响应体，避免浏览器连接悬挂", async () => {
+  await withBrowser("", async (m) => {
+    m.ls.set(storageKeys.access, "at");
+    const prevFetch = globalThis.fetch;
+    let consumed = false;
+    (globalThis as any).fetch = async () => ({
+      status: 200,
+      body: new Uint8Array([1]),
+      arrayBuffer: async () => { consumed = true; return new ArrayBuffer(0); },
+    });
+    try {
+      assert.equal(await validateSession(testConfig), true);
+      assert.equal(consumed, true, "userinfo body 必须被消费，否则 networkidle 永不收敛");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
 test("validateSession 只在明确拒绝时清会话，服务不可用时不冒充退出", async () => {
   for (const status of [401, 403]) {
     await withBrowser("", async (m) => {

@@ -240,6 +240,16 @@ export async function validateSession(config: OIDCConfig = oidcConfig()): Promis
   } catch {
     return true;
   }
+  // 必须读完响应体：未消费的 body 会让 Chromium 保持该请求未完成，
+  // networkidle 永不收敛（浏览器自动化会超时），连接也一直被占用。
+  // body 读取失败不改变基于状态码的会话判定。
+  if (response.body) {
+    try {
+      await response.arrayBuffer();
+    } catch {
+      // 忽略：状态码仍是唯一的会话判定依据。
+    }
+  }
   if (response.status === 401 || response.status === 403) {
     clearLocalSession();
     return false;

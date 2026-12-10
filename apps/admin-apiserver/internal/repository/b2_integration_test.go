@@ -174,3 +174,49 @@ func TestBindingReadsUseTheEffectiveAuthority(t *testing.T) {
 		t.Fatalf("missing binding returned %v", err)
 	}
 }
+
+// TestListBindingsPageWithJoins 覆盖管理台「权限」列表使用的分页读：
+// 查询同时 JOIN users/roles 并按名称搜索。租户条件必须限定到 role_bindings，
+// Count 必须显式绑定 Model，否则 GORM 分别报 ambiguous column 和 Table not set。
+func TestListBindingsPageWithJoins(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	store := db.New(gdb)
+	repo := repository.NewGormRBACRepository(store)
+	org := domain.Org{ID: "A" + tid, TenantID: tid, Code: "A", Name: "A", Path: "/A"}
+	if err := gdb.Create(&org).Error; err != nil {
+		t.Fatal(err)
+	}
+	m := domain.UserOrg{ID: membership.NewID(), TenantID: tid, UserID: uid, OrgID: org.ID, Status: domain.MembershipActive}
+	if err := gdb.Create(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	role := domain.Role{TenantID: tid, Code: "reader", Name: "Reader", ScopeType: domain.ScopeOrganization}
+	if err := repo.CreateRole(ctx, &role); err != nil {
+		t.Fatal(err)
+	}
+	b := domain.RoleBinding{TenantID: tid, UserID: uid, RoleID: role.ID, OrgID: org.ID}
+	if err := repo.CreateBinding(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, total, err := repo.ListBindingsPage(ctx, "", "", "", 0, 20)
+	if err != nil {
+		t.Fatalf("paged list with joins: %v", err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].ID != b.ID {
+		t.Fatalf("paged list total=%d rows=%d want binding %s", total, len(rows), b.ID)
+	}
+
+	// 搜索条件走 JOIN 后的 users.display_name；同样必须不触发歧义列错误。
+	var user domain.User
+	if err := gdb.Where("id = ?", uid).First(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err = repo.ListBindingsPage(ctx, "", "", user.DisplayName, 0, 20)
+	if err != nil {
+		t.Fatalf("paged list with join search: %v", err)
+	}
+	if total != 1 || len(rows) != 1 {
+		t.Fatalf("join search total=%d rows=%d", total, len(rows))
+	}
+}

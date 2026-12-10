@@ -3,8 +3,8 @@ package repository
 import (
 	"context"
 	"errors"
-	"strings"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -339,12 +339,19 @@ func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([
 }
 
 func (r *GormRBACRepository) ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error) {
-	s, err := r.scoped(ctx)
+	// 分页视图才需要用户/角色名搜索；join 只作用于读查询，不改变有效授权的判据。
+	// 查询带 JOIN 时租户条件必须限定表名，否则 `tenant_id` 在 users/roles/
+	// role_bindings 之间产生歧义；Count 的目的地是 int64，也必须显式绑定
+	// Model，否则 GORM 无法推断表。两者都用仓库既有的 TenantOf + Model 口径。
+	spec, err := db.TenantOf(ctx, "role_bindings")
 	if err != nil {
 		return nil, 0, err
 	}
-	// 分页视图才需要用户/角色名搜索；join 只作用于读查询，不改变有效授权的判据。
-	query := membership.EffectiveBindings(s).
+	joined, err := r.store.Query(ctx, spec)
+	if err != nil {
+		return nil, 0, err
+	}
+	query := membership.EffectiveBindings(joined.Model(&domain.RoleBinding{})).
 		Joins("JOIN users u ON u.id = role_bindings.user_id AND u.tenant_id = role_bindings.tenant_id").
 		Joins("JOIN roles rb ON rb.id = role_bindings.role_id AND rb.tenant_id = role_bindings.tenant_id")
 	if userID != "" {
