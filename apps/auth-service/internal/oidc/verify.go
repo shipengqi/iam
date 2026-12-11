@@ -147,10 +147,19 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	if claims.Subject == "" || len(claims.Audiences) == 0 {
 		return TokenClaims{}, errors.New("oidc: missing required claims")
 	}
+	// 机器主体的 subject 是 service account，不是 users 表中的账号：必须把
+	// actor_type 与 grant 一起带给门禁，否则门禁会按用户代际去查 users 并判
+	// 定已撤销，使全部 client_credentials token 验签失败。此处与 SignWithContext
+	// 使用同一份推导，签发与验签不能对同一事实给出相反结论。
+	grant := "authorization_code"
+	if claims.ActorType == credentialgate.ActorService {
+		grant = "client_credentials"
+	}
 	if err := m.gate.Check(ctx, credentialgate.OperationVerify, credentialgate.Facts{
 		TenantID: claims.TenantID, UserID: claims.Subject, ClientID: claims.ClientID,
 		SessionID: claims.SessionID, FamilyID: claims.FamilyID, JTI: claims.JTI,
-		Scope: claims.Scope, Audience: claims.Audience, Grant: "authorization_code",
+		Scope: claims.Scope, Audience: claims.Audience, Grant: grant,
+		ActorType:         claims.ActorType,
 		CredentialVersion: claims.CredentialVersion, IssuedAt: claims.IssuedAt,
 	}); err != nil {
 		if errors.Is(err, credentialgate.ErrStateUnavailable) {

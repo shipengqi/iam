@@ -483,6 +483,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 |---|---|---|
 | 租户、组织、用户与成员生命周期 | 已验收 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[E1](contracts/E1-ADMIN-CLIENT-CONTRACT.md) |
 | OIDC/OAuth2 核心（授权码 + PKCE、Refresh 轮换、Userinfo、JWKS） | 已验收 | [C1](contracts/OIDC-C1-CONTRACT.md)、[C2](contracts/C2-AUTH-CONTRACT.md) |
+| 机器身份（`client_credentials` service account）的签发与验签 | 已实现，真实 PG/Redis 验收待 | §6、[C1](contracts/OIDC-C1-CONTRACT.md) |
 | SSO、静默认证、单点登出与 Back-Channel | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md) |
 | 持久凭据代际与撤销范围（account/session/family/token） | 已验收 | [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md) |
 | MFA（TOTP/Passkey/恢复码）与受限恢复 | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、§16.3.1 |
