@@ -1,6 +1,6 @@
 # D1 数据范围与成员视图契约
 
-批次：D1（专题 02 / P0-02、P0-03、N13、N14、N15 的指定边界）。规则来源：[ADR-0001](../adr/0001-separate-account-and-organization-membership.md)、[ADR-0004](../adr/0004-authoritative-permission-revocation.md)、[专题 02](../archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。本文件描述服务端可验证契约，不表示 D2 委派、E/G 完整 UI 或真实浏览器已验收。
+批次：D1（P0-02、P0-03、N13、N14、N15 的指定边界）。规则来源：[ADR-0001](../adr/0001-separate-account-and-organization-membership.md)、[ADR-0004](../adr/0004-authoritative-permission-revocation.md)。本文件描述服务端可验证契约，不表示 D2 委派、E/G 完整 UI 或真实浏览器已验收。
 
 ## 1. 权威数据范围
 

@@ -3,8 +3,7 @@
 本文件记录 C3 已落地的服务端接口事实，供 SDK/前端在 E1 接入。
 规则来源见 [ADR-0005](../adr/0005-persistent-credential-generation.md)、
 [ADR-0006](../adr/0006-explicit-revocation-scopes.md)、
-[ADR-0007](../adr/0007-refresh-commit-and-result-recovery.md) 与
-[专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。它不是对整个 IAM 的验收声明。
+[ADR-0007](../adr/0007-refresh-commit-and-result-recovery.md)。它不是对整个 IAM 的验收声明。
 
 ## 1. 撤销范围（唯一判定为目标，不再由 UserID 推断）
 

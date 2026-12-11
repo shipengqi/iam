@@ -1,7 +1,7 @@
 # E1 管理提交与运行时客户端契约（服务端/前端已实现）
 
 本文件记录 E1 已落地的接口事实，供后续批次与接入方使用；它不是完整 IAM 验收声明。
-问题归属见 [专题 04](../archive/2026-11-30/04-OIDC-ADMIN-LINKS.md)，规则来源见 [ADR-0001](../adr/0001-separate-account-and-organization-membership.md)、
+规则来源见 [ADR-0001](../adr/0001-separate-account-and-organization-membership.md)、
 [ADR-0004](../adr/0004-authoritative-permission-revocation.md)、[ADR-0006](../adr/0006-explicit-revocation-scopes.md)、
 [ADR-0007](../adr/0007-refresh-commit-and-result-recovery.md)、[ADR-0010](../adr/0010-explicit-federated-identity-linking.md)。
 

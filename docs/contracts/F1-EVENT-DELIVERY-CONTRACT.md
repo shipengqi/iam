@@ -1,6 +1,6 @@
 # F1：持久事件交付与审计接线契约
 
-本文件记录 F1 批次的服务端契约与边界。规则来源：[ADR-0011](../adr/0011-transactional-events-and-authoritative-policy.md)、[专题 05](../archive/2026-11-30/05-AUDIT-MQ-CONSISTENCY.md)、[07 实施计划](../archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)。真实验收结果见 [F1 证据](../archive/2026-11-30/evidence/F1-verification.md)。
+本文件记录 F1 批次的服务端契约与边界。规则来源：[ADR-0011](../adr/0011-transactional-events-and-authoritative-policy.md)。真实验收已于 2026-12-01 完成。
 
 ## 1. 事件事实的提交
 

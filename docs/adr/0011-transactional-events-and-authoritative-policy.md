@@ -19,4 +19,4 @@ decision_source: delegated-industry-defaults
 
 哈希链能验证记录一致性；若声称检测拥有数据库写权限者的重写，需独立保护的签名链头/外部检查点。外部 SMTP 等不支持幂等时可能出现交付结果未知或重复，不将本地投递记录包装为绝对一次发送保证。
 
-代价是 outbox、收据、链头及版本查询的维护成本，换取可恢复的事件链路和已确认即时权限收回。具体实现、队列拓扑及故障验收见 [专题 05](../archive/2026-11-30/05-AUDIT-MQ-CONSISTENCY.md)。
+代价是 outbox、收据、链头及版本查询的维护成本，换取可恢复的事件链路和已确认即时权限收回。具体实现见 [F1](../contracts/F1-EVENT-DELIVERY-CONTRACT.md) 与 [F2](../contracts/F2-DELIVERY-RECEIPT-CONTRACT.md) 契约；真实 broker 与 HA 验收属 [TODO](../TODO.md) P1-B。

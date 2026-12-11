@@ -1,8 +1,7 @@
 # C4 外部身份绑定契约（服务端已实现）
 
 本文件记录 C4 已落地的服务端事实，供管理端/前端在 E1 接入。
-规则来源：[ADR-0010](../adr/0010-explicit-federated-identity-linking.md) 与
-[专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。它不是对整个 IAM 的验收声明。
+规则来源：[ADR-0010](../adr/0010-explicit-federated-identity-linking.md)。它不是对整个 IAM 的验收声明。
 
 ## 1. 绑定键与来源命名空间
 

@@ -1,10 +1,9 @@
 # C2 认证契约（服务端已实现）
 
 C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时的一次性授权事务。
-本文件记录**服务端已落地的接口事实**，供 SDK/前端在 E1 接入；它不是设计意图，
+本文件记录**服务端已落地的接口事实**，供 SDK/前端接入；它不是设计意图，
 也不是对其他批次的验收声明。规则来源见 [ADR-0008](../adr/0008-unified-authentication-context.md)、
-[ADR-0009](../adr/0009-mfa-authenticator-and-recovery-lifecycle.md) 与
-[专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。
+[ADR-0009](../adr/0009-mfa-authenticator-and-recovery-lifecycle.md)。
 
 ## 1. 认证事实模型
 

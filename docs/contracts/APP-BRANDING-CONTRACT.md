@@ -92,7 +92,7 @@ GET /api/v1/public/tenants/:tenant/branding?client_id=<optional>
 1. 同源相对路径：`/assets/logo.svg`（以 `//` 开头的协议相对 URL 不允许）；
 2. HTTPS 绝对 URL：主机名走 `domainverify.ValidDomain`（ASCII 小写公网主机名），且**禁止** IP 直连、端口、userinfo、`data:`、本机/回环/私网/云元数据主机。
 
-命中应用已验证域名（verified 且未 suspended）时，控制台显示“域名已验证”。v1 只做标记，**不强制**图片必须来自已验证域名；是否收紧见设计评审的待确认项。
+命中应用已验证域名（verified 且未 suspended）时，控制台显示“域名已验证”。v1 只做标记，**不强制**图片必须来自已验证域名；是否收紧见待确认项。
 
 ## 6. 前端接线
 

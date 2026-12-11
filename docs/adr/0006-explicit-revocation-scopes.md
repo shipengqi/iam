@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-30
+decision_source: user-confirmed-2026-11-30
 ---
 
 # 明确账号、会话、轮换链及单个 Token 的撤销范围
@@ -15,10 +16,10 @@ date: 2026-11-30
 - 单个 Token 撤销只作用于明确且获准的目标，不因同时传入主体 UserID 扩大为账号级作废。
 - 会话及 family 使用独立标识，相同账号、相同客户端、IP 或 User-Agent 不作为范围合并依据。缺失可信当前会话标识不自动退化为全局下线。
 
-## 实施影响
+## 后果
 
 作废接口需明确目标，主体信息用于归属和权限判断；现有“UserID 非空即全局撤销”的隐含范围需改造。会话、授权码、Access/Refresh 及 family 的关联和作废状态必须覆盖相关凭据寿命，不能只依赖索引枚举或短时标记。
 
 SSO Cookie 的自然到期与主动会话退出分别处理，关联应用凭据可有不同剩余寿命；主动退出后相关凭据的实际使用应失效。权威状态不可确认时返回 503，作用范围和原认证代际均不能被新请求覆盖。
 
-范围及刷新恢复规则已确认，实现与远端验收仍待完成。刷新提交、并发及响应丢失重试见 [ADR-0007](0007-refresh-commit-and-result-recovery.md) 和 [专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)。
+范围及刷新恢复规则见 [C3 契约](../contracts/C3-REVOCATION-REFRESH-CONTRACT.md)。刷新提交、并发及响应丢失重试见 [ADR-0007](0007-refresh-commit-and-result-recovery.md)。

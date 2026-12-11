@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-30
+decision_source: user-confirmed-2026-11-30
 ---
 
 # 使用持久凭据代际作废全局认证
@@ -15,10 +16,10 @@ date: 2026-11-30
 - 代际不匹配时拒绝旧认证或后续签发；无法确认权威状态时返回 503，不把状态缺失当作未撤销。
 - credential_version 与资料乐观锁、角色/组织策略版本分别管理。组织成员暂停/移出、角色撤销及姓名头像修改不因此全局作废登录；组织权限按 ADR-0004 收回。
 
-## 取舍及实施影响
+## 取舍与后果
 
 将 marker TTL 延长到所有凭据最长寿命以上，改动较小，但仍依赖临时状态保留、配置变化和签发时间比较。持久代际需要迁移账号状态并贯穿各认证入口，能明确覆盖长期撤销和原认证派生凭据的有效性。
 
 验证密码等认证证据与读取代际需使用一致的身份事实，避免旧密码验证后发生改密，再读取新版本为旧认证签发。服务恢复、索引清理和并发签发均须验证；Redis marker 可作为加速或清理辅助，不再是全局撤销的唯一依据。
 
-会话、单个 Token、Refresh family、刷新恢复及统一认证上下文已确认，见 [ADR-0006](0006-explicit-revocation-scopes.md)、[ADR-0007](0007-refresh-commit-and-result-recovery.md)、[ADR-0008](0008-unified-authentication-context.md)。版本号不能代替认证方法与当前策略检查；MFA 组合和生命周期已确认，见 [ADR-0009](0009-mfa-authenticator-and-recovery-lifecycle.md)。问题和验收见 [专题 03](../archive/2026-11-30/03-AUTHENTICATION-CREDENTIAL-LIFECYCLE.md)，业务实现仍待完成。
+会话、单个 Token、Refresh family、刷新恢复及统一认证上下文已确认，见 [ADR-0006](0006-explicit-revocation-scopes.md)、[ADR-0007](0007-refresh-commit-and-result-recovery.md)、[ADR-0008](0008-unified-authentication-context.md)。版本号不能代替认证方法与当前策略检查；MFA 组合和生命周期已确认，见 [ADR-0009](0009-mfa-authenticator-and-recovery-lifecycle.md)。问题和验收见 [C2](../contracts/C2-AUTH-CONTRACT.md) 与 [C3](../contracts/C3-REVOCATION-REFRESH-CONTRACT.md) 契约。

@@ -1,6 +1,6 @@
 # D2 委派与成员分配契约
 
-批次：D2（专题 02 / ADR-0001～0004）。规则来源：[ADR-0001](../adr/0001-separate-account-and-organization-membership.md)、[ADR-0002](../adr/0002-independent-platform-administration.md)、[ADR-0003](../adr/0003-controlled-role-delegation.md)、[ADR-0004](../adr/0004-authoritative-permission-revocation.md)、[专题 02](../archive/2026-11-30/02-AUTHORIZATION-DATA-SCOPE.md)。本文件描述服务端可验证契约，不表示完整 IAM、真实浏览器或 E/G 前端已验收。D1 的权威数据范围与成员视图保持有效。
+批次：D2（ADR-0001～0004）。规则来源：[ADR-0001](../adr/0001-separate-account-and-organization-membership.md)、[ADR-0002](../adr/0002-independent-platform-administration.md)、[ADR-0003](../adr/0003-controlled-role-delegation.md)、[ADR-0004](../adr/0004-authoritative-permission-revocation.md)。本文件描述服务端可验证契约，不表示完整 IAM、真实浏览器或 E/G 前端已验收。D1 的权威数据范围与成员视图保持有效。
 
 ## 1. 受控目录发布
 

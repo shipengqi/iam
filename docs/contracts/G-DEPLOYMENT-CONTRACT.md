@@ -1,6 +1,6 @@
 # G：外部 profile 与部署接线契约
 
-本批关闭的是「源码正确但真实入口读不到配置」这一类 G 缺口，不重新定义 A～F 的业务规则。实现提交 `d1fbe6e`，生产用例竞态修正 `42e3f19`。适用资料为 [06 部署验收](../archive/2026-11-30/06-DEPLOYMENT-ACCEPTANCE.md) 与 [07 实施计划](../archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)。
+本批关闭的是「源码正确但真实入口读不到配置」这一类 G 缺口，不重新定义 A～F 的业务规则。实现提交 `d1fbe6e`，生产用例竞态修正 `42e3f19`；验收于 2026-12-01 完成。
 
 ## 1. 配置就是接口
 
@@ -41,4 +41,4 @@
 
 ## 5. 本批边界
 
-ECS 验收使用自签名证书的 `localhost:8443/8444` 与回环基础服务，**不是**真实公网域名/CA/云负载均衡验收；2026-12-02 另建了常驻容器测试环境（sslip.io + 自签证书，见 [REMOTE-DEV-ENV](../REMOTE-DEV-ENV.md)，登录用户名 `admin`、租户 `t-bootstrap`、密码读取方式同文），仍不是正式域名/CA 或 ICP 备案验收。gRPC 仍为回环明文，未验 mTLS。Kafka 无真实 broker，MySQL 业务 profile 未接线；真实外部 IdP、短信/邮件、多节点 HA、K8s 集群内 Ingress/证书都未在本批宣称完成。C1/E1/E2/F1/F2 的正式进程矩阵在本批通过外部 HTTPS 入口复跑，只证明这台 ECS 上这些指定用例通过，不等于完整 IAM 功能矩阵已无穷尽覆盖。
+ECS 验收使用自签名证书的 `localhost:8443/8444` 与回环基础服务，**不是**真实公网域名/CA/云负载均衡验收；2026-12-02 另建了常驻容器测试环境（sslip.io + 自签证书，见 [remote-dev-env](../runbooks/remote-dev-env.md)，登录用户名 `admin`、租户 `t-bootstrap`、密码读取方式同文），仍不是正式域名/CA 或 ICP 备案验收。gRPC 仍为回环明文，未验 mTLS。Kafka 无真实 broker，MySQL 业务 profile 未接线；真实外部 IdP、短信/邮件、多节点 HA、K8s 集群内 Ingress/证书都未在本批宣称完成。C1/E1/E2/F1/F2 的正式进程矩阵在本批通过外部 HTTPS 入口复跑，只证明这台 ECS 上这些指定用例通过，不等于完整 IAM 功能矩阵已无穷尽覆盖。

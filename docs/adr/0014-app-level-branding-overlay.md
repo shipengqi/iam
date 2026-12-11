@@ -1,12 +1,12 @@
 ---
 status: accepted
 date: 2026-12-10
-decision_source: app-branding-spec-2026-12-09
+decision_source: architecture-review-2026-12-09
 ---
 
 # 应用级品牌覆盖：字段级回落，不动授权事实
 
-多应用共用租户登录页时，租户品牌无法满足每个应用的呈现需求。朴素做法是复制一份完整品牌配置给应用，但这会让租户事实与策略入口出现多个权威源，且每次租户改文案都要同步所有应用。本决策采用**稀疏覆盖 + 字段级回落**：应用只保存允许变化的外观字段，其余一律跟随租户。设计评审见 [app-branding-spec.md](../reviews/2026-12-09/app-branding-spec.md)。
+多应用共用租户登录页时，租户品牌无法满足每个应用的呈现需求。朴素做法是复制一份完整品牌配置给应用，但这会让租户事实与策略入口出现多个权威源，且每次租户改文案都要同步所有应用。本决策采用**稀疏覆盖 + 字段级回落**：应用只保存允许变化的外观字段，其余一律跟随租户。实现契约见 [APP-BRANDING-CONTRACT.md](../contracts/APP-BRANDING-CONTRACT.md)。
 
 - **数据模型**：新建 `app_brandings`，以 `(tenant_id, app_id)` 唯一，分别保存草稿 `draft_json`/`draft_version` 与已发布 `config_json`/`version`/`published_at`。草稿可编辑但不公开，发布才改变公开读取结果；发布 `{}` 是撤销覆盖的合法语义。
 - **白名单是唯一入口**：应用只能覆盖 `productName`、`logoUrl`、`faviconUrl`、`primaryColor` 与 `login.copy[locale].headline/desc`。`tenantId`、`organizationName`、`copyright`、`locale` 属租户事实；`login.showRegister` / `showForgotPassword` 属登录策略入口；写方向出现即 `400`，读方向永不取应用值。

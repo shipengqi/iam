@@ -1,8 +1,7 @@
 # E2 登出与 Back-Channel 契约（服务端已实现）
 
 本文件记录 E2 已落地的服务端事实，供 RP/SDK 接入。规则来源见
-[ADR-0006](../adr/0006-explicit-revocation-scopes.md)、
-[专题 04 §9.3](../archive/2026-11-30/04-OIDC-ADMIN-LINKS.md) 与
+[ADR-0006](../adr/0006-explicit-revocation-scopes.md) 与
 [C3 契约](C3-REVOCATION-REFRESH-CONTRACT.md)。它不是整个 IAM 的验收声明。
 
 ## 1. RP-Initiated Logout：`GET|POST /oauth2/end_session`

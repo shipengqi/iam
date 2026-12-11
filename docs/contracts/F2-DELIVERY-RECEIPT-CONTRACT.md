@@ -1,6 +1,6 @@
 # F2：消费收据、审计链与独立投递契约
 
-本文件记录 F2 批次的服务端契约与保证边界。规则来源：[ADR-0011](../adr/0011-transactional-events-and-authoritative-policy.md)、[专题 05](../archive/2026-11-30/05-AUDIT-MQ-CONSISTENCY.md)、[07 实施计划](../archive/2026-11-30/07-IMPLEMENTATION-PLAN.md)。真实验收结果见 [F2 证据](../archive/2026-11-30/evidence/F2-verification.md)。
+本文件记录 F2 批次的服务端契约与保证边界。规则来源：[ADR-0011](../adr/0011-transactional-events-and-authoritative-policy.md)。真实验收已于 2026-12-01 完成。
 
 ## 1. 消费收据
 

@@ -11,7 +11,7 @@ GO_PKGS = github.com/iam-platform/iam/apps/auth-service/... \
 E2E_DB_DSN ?= postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable
 E2E_REDIS_ADDR ?= localhost:6379
 
-.PHONY: dev build test test-migrate test-e2e test-e2e-config test-e2e-cross-app test-e2e-full tidy lint gen-contract gen-deploy-contract check-deploy-contract
+.PHONY: dev build test test-migrate test-e2e test-e2e-config test-e2e-cross-app test-e2e-full tidy lint check-docs gen-contract gen-deploy-contract check-deploy-contract
 
 # Regenerate the checked-in console-web client contract from the Go declaration.
 gen-contract:
@@ -77,3 +77,7 @@ tidy:
 lint:
 	go vet $(GO_PKGS)
 	pnpm -r typecheck
+
+# Verify docs links and reject stale references (archive, old paths, §15.x).
+check-docs:
+	node scripts/check-docs.mjs
