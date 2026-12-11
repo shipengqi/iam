@@ -6,7 +6,6 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"gorm.io/gorm"
 )
 
 // FactorReader 读取用户在权威存储中当前可用的因子。
@@ -32,14 +31,17 @@ func (r *GormFactorReader) Factors(ctx context.Context, tenantID, userID string)
 	if err != nil {
 		return Factors{}, err
 	}
+	// scoped 是 Query 产出的 clone=2 模板：每次链式调用各自 clone Statement，
+	// 租户条件随克隆带过去。绝不能再套 Session{NewDB: true}——那会新建空
+	// Statement，把 tenant_id 条件整条丢掉（跨租户读取）。
 	var user domain.User
-	if err := scoped.Session(&gorm.Session{NewDB: true}).
+	if err := scoped.
 		Select("id", "password_hash", "status").
 		First(&user, "id = ?", userID).Error; err != nil {
 		return Factors{}, err
 	}
 	var kinds []string
-	if err := scoped.Session(&gorm.Session{NewDB: true}).
+	if err := scoped.
 		Model(&domain.Authenticator{}).
 		Where("user_id = ? AND status = ? AND revoked_at IS NULL", userID, domain.AuthenticatorActive).
 		Pluck("kind", &kinds).Error; err != nil {

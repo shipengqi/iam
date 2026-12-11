@@ -12,7 +12,6 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"gorm.io/gorm"
 )
 
 // Policy 是聚合后的组织级 MFA 要求。AllowedFactors 永不为空；
@@ -49,14 +48,21 @@ func (r *GormReader) ForUser(ctx context.Context, tenantID, userID string) (Poli
 	if err != nil {
 		return Policy{}, err
 	}
-	scoped, err := db.QueryTenant(bound, r.store)
+	// JOIN 后 orgs 与 user_orgs 都有 tenant_id：表限定必须由 TenantOf 从结构上
+	// 生成，否则 "tenant_id = ?" 会歧义。返回句柄已是 clone=2 模板，
+	// 调用方不能再套 Session{NewDB: true}，否则条件被整条丢弃。
+	spec, err := db.TenantOf(bound, "orgs")
+	if err != nil {
+		return Policy{}, err
+	}
+	scoped, err := r.store.Query(bound, spec)
 	if err != nil {
 		return Policy{}, err
 	}
 	var rows []struct {
 		MFAPolicy string `gorm:"column:mfa_policy"`
 	}
-	err = scoped.Session(&gorm.Session{NewDB: true}).
+	err = scoped.
 		Table("orgs").
 		Select("orgs.mfa_policy").
 		Joins("JOIN user_orgs ON user_orgs.org_id = orgs.id AND user_orgs.tenant_id = orgs.tenant_id").
