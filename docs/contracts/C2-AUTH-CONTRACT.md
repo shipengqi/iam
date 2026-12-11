@@ -98,3 +98,26 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 - MFA 完成严格保持“判定 → MarkVerified → 交付 → Clear”；交付失败后的已验证重试不重新消费 TOTP/恢复码。会话 step-up 也必须判定完成才签发，且不清理登录事务。
 - ADR-0009 保持本地密码 + TOTP/安全密钥，或本次 UV Passkey。单独联邦身份、仅 UP Passkey 及联邦身份 + TOTP 不满足 MFA；需要改用本地密码认证或 UV Passkey时返回 401 `UNAUTHORIZED`，details 含 `reauthentication_required=true` 与实际可用的 `password` / `webauthn`，不发出无法完成的 OTP token。没有可用本地方法时返回 403 `FORBIDDEN`，要求身份管理员处理。
 - 联邦回调的重新认证 details 保留经 state 校验的 `return_to`；未完成时不写 Cookie、不跳转到业务地址。LDAP 直接认证遵循相同完成规则；SSO 关闭的联邦入口仍在外部认证前拒绝。
+
+## 7. 会话标识与设备管理
+
+一个 SSO 会话有两个标识，接口层只能见到公开的那一个：
+
+| 标识 | 值 | 出现位置 |
+|---|---|---|
+| 会话口令 | `iam_sso` Cookie 的值（32 字节随机） | 只在 `Set-Cookie` 与请求携带的 Cookie 里 |
+| 会话句柄 | 独立生成的 16 字节不透明值 | Token 的 `sid`、设备列表 `id`、撤销范围、Back-Channel logout token 的 `sid`、gRPC `GetSession.session_id` |
+
+- 句柄不能换取会话，口令不能当句柄用；两者不可互换。会话口令不进 Token claims、
+  不进设备列表响应、不进 Redis（Redis 只保存口令的 SHA-256 摘要与句柄映射）。
+- `GET /api/v1/sso/sessions`：身份只来自可信 SSO 会话，`id` 是句柄，`current`
+  标记本次请求所用会话。响应中不出现任何会话口令。
+- `DELETE /api/v1/sso/sessions/:sessionID`：路径参数是句柄；不属于当前主体的会话
+  返回 404，把口令当句柄提交同样 404。
+- `POST /api/v1/sso/sessions/revoke-others`：保留本次请求所用会话，其余按句柄撤销。
+- 撤销按 `TargetSession` 展开：`sid` 标记 + 会话删除。因 `sid` 是句柄，
+  撤销标记与会话删除、Back-Channel 通知使用同一个值。
+- gRPC `GetSession` 按句柄查询；资源端从 Token 的 `sid` 得到它，不持有会话口令。
+- 升级说明：本次改动前签发的 Token 其 `sid` 是会话口令，且旧会话记录不含句柄，
+  因此部署后旧会话读不到（等价于一次性全部失效，需重新登录）；Access Token
+  最长存活一个签发周期。会话状态在 Redis，不涉及数据迁移。

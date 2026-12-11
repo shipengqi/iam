@@ -38,11 +38,31 @@ func (s *versionedStore) Get(ctx context.Context, tid, id string) (*Session, err
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checker.Check(ctx, tid, session.UserID, session.CredentialVersion); err != nil {
-		if errors.Is(err, credentialstate.ErrInvalid) {
-			return nil, ErrNoSession
-		}
+	if err := s.check(ctx, tid, session); err != nil {
 		return nil, err
 	}
 	return session, nil
+}
+
+// GetByHandle 与 Get 走同一条代际校验：按句柄读到的会话同样是「活会话」，
+// 凭据代际失效后不能再被列表/撤销路径当成有效主体。
+func (s *versionedStore) GetByHandle(ctx context.Context, tid, handle string) (*Session, error) {
+	session, err := s.Store.GetByHandle(ctx, tid, handle)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.check(ctx, tid, session); err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+func (s *versionedStore) check(ctx context.Context, tid string, session *Session) error {
+	if err := s.checker.Check(ctx, tid, session.UserID, session.CredentialVersion); err != nil {
+		if errors.Is(err, credentialstate.ErrInvalid) {
+			return ErrNoSession
+		}
+		return err
+	}
+	return nil
 }

@@ -36,9 +36,16 @@ func (f *fakeRevocations) RevokeJTI(_ context.Context, _ string, _ time.Duration
 	return f.jtiErr
 }
 
-type fakeSessions struct{ err error }
+type fakeSessions struct {
+	err       error
+	lastByHand string
+}
 
-func (f *fakeSessions) Delete(_ context.Context, _, _ string) error { return nil }
+func (f *fakeSessions) DeleteByHandle(_ context.Context, _, handle string) error {
+	f.lastByHand = handle
+	return nil
+}
+
 func (f *fakeSessions) DeleteUserSessions(_ context.Context, _, _ string) error { return f.err }
 
 func TestRedisSinkCriticalFailureIsUnavailable(t *testing.T) {

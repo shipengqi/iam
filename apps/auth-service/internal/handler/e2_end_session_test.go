@@ -1,10 +1,10 @@
 package handler_test
 
 import (
-	"github.com/iam-platform/iam/packages/go/domain"
+	"context"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
-	"context"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -161,10 +161,11 @@ func TestE2EndSessionWithoutHintUsesCurrentCookieSession(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	if len(rev.scopes) != 1 || rev.scopes[0].Target != platformcred.TargetSession || rev.scopes[0].SessionID != sess.ID {
+	// 撤销范围与 Back-Channel 的 sid 都是公开句柄：Cookie 口令不进 token、不进通知。
+	if len(rev.scopes) != 1 || rev.scopes[0].Target != platformcred.TargetSession || rev.scopes[0].SessionID != sess.Handle {
 		t.Fatalf("revocation scopes = %+v", rev.scopes)
 	}
-	if notifier.calls != 1 || notifier.sid != sess.ID {
+	if notifier.calls != 1 || notifier.sid != sess.Handle {
 		t.Fatalf("notifier = %+v", notifier)
 	}
 	cleared := false

@@ -34,6 +34,9 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 	var claims oidc.TokenClaims
 	var client *oidc.Client
 	var err error
+	// cookieSessionHandle 是本次请求 Cookie 指向的会话句柄，用于判断「要不要清这个
+	// 浏览器的 Cookie」。必须在撤销前解析：撤销后会话已删除，再查只能得到不存在。
+	cookieSessionHandle := ""
 	if hint != "" {
 		// 解析未验签的客户端提示只是为了选择验证入口；任何值都不能成为授权事实。
 		candidate := firstNonEmpty(clientID, clientHint, hintClientID(hint))
@@ -86,8 +89,18 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session state unavailable", nil))
 			return
 		}
-		claims = oidc.TokenClaims{TenantID: tenantID, Subject: session.UserID, SessionID: session.ID,
+		claims = oidc.TokenClaims{TenantID: tenantID, Subject: session.UserID, SessionID: session.Handle,
 			CredentialVersion: session.CredentialVersion}
+		cookieSessionHandle = session.Handle
+	}
+
+	// 有 id_token_hint 时身份域来自已验证 token，Cookie 是否属于同一会话要单独判定。
+	if hint != "" {
+		if cookie, cookieErr := req.Cookie(sessionissue.CookieName); cookieErr == nil && cookie.Value != "" {
+			if sess, sErr := r.sessions.Get(ctx, claims.TenantID, cookie.Value); sErr == nil && sess != nil {
+				cookieSessionHandle = sess.Handle
+			}
+		}
 	}
 
 	if redirect != "" {
@@ -113,8 +126,8 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 		return
 	}
 	// RP-Initiated Logout 只关闭同一个会话：本地撤销成功后才通知 RP，
-	// 并且只在该 Cookie 确实属于被撤销会话时才清除它。
-	if err := flow.Execute(ctx, w, req, scope, client, clearCookieOnlyIfMatches); err != nil {
+	// 并且只在该 Cookie 确实指向被撤销会话时才清除它。
+	if err := flow.Execute(ctx, w, req, scope, client, clearCookieOnlyIfMatches, cookieSessionHandle); err != nil {
 		response.Fail(w, err)
 		return
 	}

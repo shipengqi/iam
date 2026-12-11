@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -80,11 +81,32 @@ func (r *OIDCRouter) consentDecision(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	sessionID := ""
-	if cookie, err := c.Request.Cookie(sessionissue.CookieName); err == nil {
-		sessionID = cookie.Value
+	// 会话句柄从 Cookie 对应的会话解析：sid 会随 token 发给 RP，不能是 Cookie 口令。
+	sessionHandle, apiErr := r.sessionHandleForCookie(c.Request, authReq.TenantID)
+	if apiErr != nil {
+		response.Fail(c.Writer, apiErr)
+		return
 	}
-	r.completeAuthorization(c.Request.Context(), c.Writer, c.Request, authReq, txn.Subject, sessionID, redirectError)
+	r.completeAuthorization(c.Request.Context(), c.Writer, c.Request, authReq, txn.Subject, sessionHandle, redirectError)
+}
+
+// sessionHandleForCookie 把请求携带的 iam_sso Cookie 解析成公开会话句柄。
+// 没有 Cookie 视为「本次授权不绑定会话」（空句柄）；存储故障必须 503，
+// 否则会静默签出没有 sid 的 token，登出时无法按会话撤销。
+func (r *OIDCRouter) sessionHandleForCookie(req *http.Request, tenantID string) (string, *response.APIError) {
+	cookie, err := req.Cookie(sessionissue.CookieName)
+	if err != nil || cookie.Value == "" {
+		return "", nil
+	}
+	sess, err := r.sessions.Get(req.Context(), tenantID, cookie.Value)
+	if errors.Is(err, sso.ErrNoSession) {
+		return "", nil
+	}
+	if err != nil {
+		return "", response.NewAPIError(response.CodeStateUnavailable,
+			"SSO session store is temporarily unavailable", nil)
+	}
+	return sess.Handle, nil
 }
 
 // resolveSelf 从 Bearer token 解析当前用户，供「已授权应用」自助端点使用。

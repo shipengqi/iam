@@ -80,12 +80,12 @@ type fakeSessions struct {
 	getCalls int
 }
 
-func (f *fakeSessions) Get(_ context.Context, tenantID, sessionID string) (*sso.Session, error) {
+func (f *fakeSessions) GetByHandle(_ context.Context, tenantID, handle string) (*sso.Session, error) {
 	f.getCalls++
 	if f.err != nil {
 		return nil, f.err
 	}
-	return f.sessions[tenantID+":"+sessionID], nil
+	return f.sessions[tenantID+":"+handle], nil
 }
 
 // newClient 装配一个内存 gRPC 服务。admission 是构造必需依赖，测试用 StubAdmission 注入。
@@ -333,7 +333,7 @@ func (failingRevocationStore) RevokeFamily(context.Context, string, string, time
 
 func TestGetSessionAndCheckUsers(t *testing.T) {
 	sessions := &fakeSessions{sessions: map[string]*sso.Session{
-		"t1:s1": {ID: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
+		"t1:s1": {Handle: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
 	}}
 	states := &fakeStates{active: map[string]bool{"u1": true, "u2": false}}
 	client := newClient(t, fakeVerifier{}, sessions, states, admittedStub(1))
@@ -402,7 +402,7 @@ func TestGetSessionRejectsDeniedTenants(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessions := &fakeSessions{sessions: map[string]*sso.Session{
-				"t1:s1": {ID: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
+				"t1:s1": {Handle: "s1", TenantID: "t1", UserID: "u1", ExpiresAt: time.Now().Add(time.Hour)},
 			}}
 			states := &fakeStates{active: map[string]bool{"u1": true}}
 			stub := tenantadmission.NewStubAdmission()

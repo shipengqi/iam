@@ -15,7 +15,11 @@
 
 - 撤销目标来自已验证 ID Token 的 `sid`（会话）或 `jti`（单 Token），继续沿用
   C3 的 `TargetSession`/`TargetToken`；没有可信目标返回 400，不回退为全局下线。
-- 只清除与本次被撤销 `sid` 相同的 SSO Cookie；其他浏览器/设备的 Cookie 不受影响。
+- `sid` 是会话的公开句柄，不是 `iam_sso` Cookie 的值（见 [C2 §7](C2-AUTH-CONTRACT.md)）：
+  ID Token、logout token 与设备列表的会话 id 同源，RP 只能把它当会话标识，
+  不能当凭证使用。
+- 只清除与本次被撤销会话相同的 SSO Cookie；其他浏览器/设备的 Cookie 不受影响。
+  判定在撤销前完成（Cookie → 会话句柄），撤销后会话已删除无法再判定。
 - 没有 `id_token_hint` 时要求 `client_id`、可信 `X-Tenant-ID` 与当前会话；会话存储故障返回 503，不降级为无认证登出。
 - Discovery 新增 `backchannel_logout_supported=true`、`backchannel_logout_session_supported=true`。
 

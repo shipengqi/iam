@@ -16,9 +16,11 @@ func loginSubject(generation int64) authn.Context {
 		Verified(authn.MethodTOTP, time.Now().UTC(), false)
 }
 
+// sessionWasCreated 只看该用户在租户下是否真的多了会话：会话口令是随机值，
+// 断言不能依赖任何固定格式的 ID。
 func sessionWasCreated(f *completionFixture) bool {
-	_, err := f.sessions.Get(context.Background(), "t_1", "sess_1")
-	return err == nil
+	sessions, err := f.sessions.ListByUser(context.Background(), "t_1", "u1")
+	return err == nil && len(sessions) > 0
 }
 
 // 密码重置/全局下线在挑战签发后推进代际：旧证据必须被拒绝，不能创建会话。

@@ -175,7 +175,7 @@ func (r *FederationRouter) linkPrincipal(c *gin.Context) (federation.LinkPrincip
 	}
 	ctx := subject.Session.AuthContext()
 	return federation.LinkPrincipal{
-		UserID: subject.UserID, SessionID: subject.SessionID,
+		UserID: subject.UserID, SessionID: subject.SessionHandle,
 		CredentialVersion: subject.Session.CredentialVersion,
 		AuthTime:          ctx.AuthTime, Methods: ctx.Methods,
 	}, nil

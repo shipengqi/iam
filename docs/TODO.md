@@ -37,6 +37,7 @@
 
 - **浏览器 e2e 14 条失败**：需修复 `branding`、`flows`、`mfa-enroll`、`i18n` 等既有失败并取得全绿记录；不是单纯换环境补跑。
 - **授权面全链路 e2e**：`demo-rp` 的授权码全链路需在真实依赖下跑通并留存记录（全局验收清单）。
+- **SSO 会话句柄改造的真实 Redis 复验**：`sso.Store` 契约 S14～S16（句柄/口令不可互换、跨租户按句柄删除）已在 MemoryStore 与 miniredis 下通过；`TEST_REDIS_ADDR` 指向真实 Redis 的契约用例与单点登出 e2e 尚未重跑，需在真实 Redis 上确认键布局（`iam:sso:*`、`iam:sso-handle:*`、`iam:sso-user:*`）与 TTL 行为。
 
 ---
 

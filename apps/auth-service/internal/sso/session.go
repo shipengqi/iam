@@ -31,10 +31,24 @@ var (
 //
 // Methods/AuthTime 为空表示无法证明保证（本批次之前建立的旧会话）：
 // 保守按「只有未知单因子」处理，绝不补填当前用户的因子状态。
+//
+// 一个会话有两个标识，不能互相代替：
+//   - Handle 是公开不透明句柄：设备列表、审计、token 的 sid claim、撤销范围都用它，
+//     拿到它无法换取会话；
+//   - ID 是 iam_sso Cookie 的明文口令：只出现在 Create 返回值与请求解析的瞬间，
+//     不落 Redis（Redis 只保存 TokenDigest）、不进 claims、不进任何列表。
 type Session struct {
-	ID                string
-	TenantID          string
-	UserID            string
+	// Handle 是会话的公开标识，允许离开 HttpOnly Cookie 边界。
+	Handle string `json:"handle"`
+
+	// ID 是会话口令（Cookie 值），绝不持久化、绝不出现在响应里。
+	ID string `json:"-"`
+
+	// TokenDigest 是 ID 的摘要，Redis 以它为会话键并按 Cookie 反查。
+	TokenDigest string `json:"token_digest,omitempty"`
+
+	TenantID          string `json:"tenant_id"`
+	UserID            string `json:"user_id"`
 	CredentialVersion int64
 	Methods           []string  `json:"methods,omitempty"`
 	AuthTime          time.Time `json:"auth_time,omitempty"`
@@ -136,9 +150,12 @@ func (s *Session) AuthContext() authn.Context {
 // contracttest.RunStoreContract 对任意 adapter 跑同一组共享契约用例。
 //
 // 统一语义：
-//   - Get 在租户错配、会话不存在或已过期时返回 ErrNoSession；
+//   - Get/GetByHandle 在租户错配、会话不存在或已过期时返回 ErrNoSession；
+//   - Get/Touch/Delete 的第二个标识是会话口令（Cookie 值），只有持有它的
+//     调用方才能用；GetByHandle/DeleteByHandle 的第二个标识是公开句柄；
+//   - ListByUser 返回的会话只有公开句柄，ID 恒为空——列表永远不携带口令；
 //   - Touch 只滑动已存在且未过期的会话有效期，缺失/过期一律 ErrNoSession；
-//   - Delete 与 DeleteUserSessions 幂等，且严格限定 tenantID（+ userID）范围。
+//   - Delete/DeleteByHandle/DeleteUserSessions 幂等，且严格限定 tenantID（+ userID）范围。
 //
 // 能力边界（不进入跨 adapter 断言）：
 //   - Redis 维护独立的用户索引，其 TTL 为会话 TTL + 1h，Touch 同步延长，
@@ -148,13 +165,19 @@ func (s *Session) AuthContext() authn.Context {
 //     两者都保证：会话存活期内（含 Touch 后）批量撤销覆盖全部会话。
 type Store interface {
 	Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error)
-	Get(ctx context.Context, tenantID, sessionID string) (*Session, error)
-	Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error
-	Delete(ctx context.Context, tenantID, sessionID string) error
+	Get(ctx context.Context, tenantID, sessionToken string) (*Session, error)
+	// GetByHandle 按公开句柄读取会话，供设备列表与按句柄撤销使用。
+	// 返回的会话不含明文口令（Session.ID 为空）。
+	GetByHandle(ctx context.Context, tenantID, handle string) (*Session, error)
+	Touch(ctx context.Context, tenantID, sessionToken string, ttl time.Duration) error
+	Delete(ctx context.Context, tenantID, sessionToken string) error
+	// DeleteByHandle 按公开句柄删除会话，语义与 Delete 一致（幂等、限租户）。
+	DeleteByHandle(ctx context.Context, tenantID, handle string) error
 	// DeleteUserSessions 删除用户在租户下的所有会话（单点登出/改密/停用）。
 	DeleteUserSessions(ctx context.Context, tenantID, userID string) error
 	// ListByUser 列出用户在租户下仍未过期的会话，按创建时间倒序。
-	// 只用于展示与选择撤销对象；返回的会话不能代替 Get 做授权判定。
+	// 只用于展示与选择撤销对象；返回的会话不能代替 Get 做授权判定，
+	// 且 ID 恒为空——展示列表不得成为口令泄漏面。
 	ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error)
 }
 
@@ -167,15 +190,30 @@ func NewRedisStore(rdb *redis.Client) *RedisStore {
 	return &RedisStore{rdb: rdb}
 }
 
-// ssoKey 以摘要为键：sessionID 就是 iam_sso Cookie 的值，明文入 key 会让
-// Redis 快照直接等价于一批可冒用的会话。
-func ssoKey(tenantID, sessionID string) string {
-	return fmt.Sprintf("iam:sso:%s:%s", tenantID, onetime.Digest(sessionID))
+// sessionKey 以口令摘要为键：明文口令入 key 会让 Redis 快照直接等价于
+// 一批可冒用的会话。摘要不可逆，快照本身不再是凭证。
+func sessionKey(tenantID, tokenDigest string) string {
+	return fmt.Sprintf("iam:sso:%s:%s", tenantID, tokenDigest)
 }
 
-// userIndexKey 记录用户的所有 session ID，便于批量撤销（Set 结构）。
+// handleKey 把公开句柄映射到口令摘要，只在设备列表与按句柄撤销时使用，
+// 让管理面不必接触口令也能定位会话。
+func handleKey(tenantID, handle string) string {
+	return fmt.Sprintf("iam:sso-handle:%s:%s", tenantID, handle)
+}
+
+// userIndexKey 记录用户的所有会话句柄，便于批量撤销（Set 结构）。
 func userIndexKey(tenantID, userID string) string {
 	return fmt.Sprintf("iam:sso-user:%s:%s", tenantID, userID)
+}
+
+// newSecret 生成 n 字节随机值并做 URL 安全编码。
+func newSecret(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 // authFacts 从 context 取出签发边界写入的认证事实。
@@ -190,13 +228,20 @@ func authFacts(ctx context.Context) (methods []string, authTime time.Time, userV
 }
 
 func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	token, err := newSecret(32)
+	if err != nil {
 		return nil, err
 	}
-	id := base64.RawURLEncoding.EncodeToString(buf)
+	// 句柄是公开值，长度不必等同于口令；16 字节足以在租户内唯一且不泄漏任何口令信息。
+	handle, err := newSecret(16)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
-	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	sess := &Session{
+		ID: token, Handle: handle, TokenDigest: onetime.Digest(token),
+		TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl),
+	}
 	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
 	sess.Methods, sess.AuthTime, sess.UserVerified = authFacts(ctx)
 	device := deviceFromContext(ctx)
@@ -213,8 +258,9 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 	// 并发上限在同一事务内执行：新会话入索引后，按创建时间升序淘汰超出上限的最旧会话。
 	// 若列表读取失败则整个签发失败（fail-closed），不会静默跳过上限。
 	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, ssoKey(tenantID, id), raw, ttl)
-	pipe.SAdd(ctx, userIndexKey(tenantID, userID), id)
+	pipe.Set(ctx, sessionKey(tenantID, sess.TokenDigest), raw, ttl)
+	pipe.Set(ctx, handleKey(tenantID, handle), sess.TokenDigest, ttl+time.Hour)
+	pipe.SAdd(ctx, userIndexKey(tenantID, userID), handle)
 	pipe.Expire(ctx, userIndexKey(tenantID, userID), ttl+time.Hour)
 	if policy.MaxSessions > 0 {
 		stale, err := s.oldestSessions(ctx, tenantID, userID, policy.MaxSessions)
@@ -222,8 +268,9 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 			return nil, err
 		}
 		for _, old := range stale {
-			pipe.Del(ctx, ssoKey(tenantID, old.ID))
-			pipe.SRem(ctx, userIndexKey(tenantID, userID), old.ID)
+			pipe.Del(ctx, sessionKey(tenantID, old.TokenDigest))
+			pipe.Del(ctx, handleKey(tenantID, old.Handle))
+			pipe.SRem(ctx, userIndexKey(tenantID, userID), old.Handle)
 		}
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
@@ -248,8 +295,9 @@ func (s *RedisStore) oldestSessions(ctx context.Context, tenantID, userID string
 	return all[:excess], nil
 }
 
-func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Session, error) {
-	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+func (s *RedisStore) Get(ctx context.Context, tenantID, sessionToken string) (*Session, error) {
+	digest := onetime.Digest(sessionToken)
+	raw, err := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Result()
 	if err == redis.Nil {
 		return nil, ErrNoSession
 	}
@@ -257,12 +305,45 @@ func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Sess
 		return nil, err
 	}
 	var session Session
-	if json.Unmarshal([]byte(raw), &session) != nil || session.TenantID != tenantID || session.ID != sessionID {
+	if json.Unmarshal([]byte(raw), &session) != nil || session.TenantID != tenantID || session.TokenDigest != digest {
 		return nil, ErrNoSession
 	}
 	if session.expiredByPolicy(time.Now()) {
 		// 策略性失效同样要清掉键与索引，避免 ListByUser 永远看到失效条目。
-		_ = s.Delete(ctx, tenantID, sessionID)
+		_ = s.Delete(ctx, tenantID, sessionToken)
+		return nil, ErrNoSession
+	}
+	// 口令只回填给持有它的调用方；它从未出现在 Redis 里。
+	session.ID = sessionToken
+	return &session, nil
+}
+
+// GetByHandle 走 句柄 → 口令摘要 → 会话 的两跳读取。热路径（Cookie 校验）仍然
+// 是一跳，句柄间接层只服务设备列表与按句柄撤销。
+func (s *RedisStore) GetByHandle(ctx context.Context, tenantID, handle string) (*Session, error) {
+	if handle == "" {
+		return nil, ErrNoSession
+	}
+	digest, err := s.rdb.Get(ctx, handleKey(tenantID, handle)).Result()
+	if err == redis.Nil {
+		return nil, ErrNoSession
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Result()
+	if err == redis.Nil {
+		return nil, ErrNoSession
+	}
+	if err != nil {
+		return nil, err
+	}
+	var session Session
+	if json.Unmarshal([]byte(raw), &session) != nil || session.TenantID != tenantID || session.Handle != handle {
+		return nil, ErrNoSession
+	}
+	if session.expiredByPolicy(time.Now()) {
+		_ = s.DeleteByHandle(ctx, tenantID, handle)
 		return nil, ErrNoSession
 	}
 	return &session, nil
@@ -270,14 +351,14 @@ func (s *RedisStore) Get(ctx context.Context, tenantID, sessionID string) (*Sess
 
 func (s *RedisStore) ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error) {
 	key := userIndexKey(tenantID, userID)
-	ids, err := s.rdb.SMembers(ctx, key).Result()
+	handles, err := s.rdb.SMembers(ctx, key).Result()
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	out := make([]Session, 0, len(ids))
-	for _, id := range ids {
-		sess, err := s.Get(ctx, tenantID, id)
+	out := make([]Session, 0, len(handles))
+	for _, handle := range handles {
+		sess, err := s.GetByHandle(ctx, tenantID, handle)
 		if errors.Is(err, ErrNoSession) {
 			// 索引残留的过期/错配条目不展示，也不在这里清理——清理属写路径。
 			continue
@@ -294,10 +375,11 @@ func (s *RedisStore) ListByUser(ctx context.Context, tenantID, userID string) ([
 	return out, nil
 }
 
-func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
-	// 滑动续期必须同步延长用户索引，否则会话仍在而枚举索引已消失，
+func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionToken string, ttl time.Duration) error {
+	// 滑动续期必须同步延长用户索引与句柄映射，否则会话仍在而枚举索引已消失，
 	// 批量撤销会因查不到索引而漏掉它（N05）。
-	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Bytes()
+	digest := onetime.Digest(sessionToken)
+	raw, err := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Bytes()
 	if err == redis.Nil {
 		return ErrNoSession
 	}
@@ -305,12 +387,12 @@ func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl 
 		return err
 	}
 	var session Session
-	if json.Unmarshal(raw, &session) != nil || session.UserID == "" || session.ID != sessionID {
+	if json.Unmarshal(raw, &session) != nil || session.UserID == "" || session.TokenDigest != digest {
 		return ErrNoSession
 	}
 	now := time.Now().UTC()
 	if session.expiredByPolicy(now) {
-		_ = s.Delete(ctx, tenantID, sessionID)
+		_ = s.Delete(ctx, tenantID, sessionToken)
 		return ErrNoSession
 	}
 	// 把活跃时点固化回会话，并按新的到期时间写入；TTL 与 JSON 的 ExpiresAt 必须一致。
@@ -321,24 +403,53 @@ func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionID string, ttl 
 		return err
 	}
 	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, ssoKey(tenantID, sessionID), refreshed, ttl)
+	pipe.Set(ctx, sessionKey(tenantID, digest), refreshed, ttl)
+	pipe.Expire(ctx, handleKey(tenantID, session.Handle), ttl+time.Hour)
 	pipe.Expire(ctx, userIndexKey(tenantID, session.UserID), ttl+time.Hour)
 	_, err = pipe.Exec(ctx)
 	return err
 }
 
-func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionID string) error {
-	raw, err := s.rdb.Get(ctx, ssoKey(tenantID, sessionID)).Result()
+func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionToken string) error {
+	digest := onetime.Digest(sessionToken)
+	raw, err := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Result()
 	if err != nil && err != redis.Nil {
 		return err
 	}
-	pipe := s.rdb.TxPipeline()
-	pipe.Del(ctx, ssoKey(tenantID, sessionID))
 	var session Session
 	_ = json.Unmarshal([]byte(raw), &session)
-	userID := session.UserID
-	if userID != "" {
-		pipe.SRem(ctx, userIndexKey(tenantID, userID), sessionID)
+	pipe := s.rdb.TxPipeline()
+	pipe.Del(ctx, sessionKey(tenantID, digest))
+	if session.Handle != "" {
+		pipe.Del(ctx, handleKey(tenantID, session.Handle))
+		if session.UserID != "" {
+			pipe.SRem(ctx, userIndexKey(tenantID, session.UserID), session.Handle)
+		}
+	}
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (s *RedisStore) DeleteByHandle(ctx context.Context, tenantID, handle string) error {
+	if handle == "" {
+		return nil
+	}
+	digest, err := s.rdb.Get(ctx, handleKey(tenantID, handle)).Result()
+	if err == redis.Nil {
+		// 幂等：句柄已不存在视为删除成功。
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	raw, _ := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Result()
+	var session Session
+	_ = json.Unmarshal([]byte(raw), &session)
+	pipe := s.rdb.TxPipeline()
+	pipe.Del(ctx, sessionKey(tenantID, digest))
+	pipe.Del(ctx, handleKey(tenantID, handle))
+	if session.UserID != "" {
+		pipe.SRem(ctx, userIndexKey(tenantID, session.UserID), handle)
 	}
 	_, err = pipe.Exec(ctx)
 	return err
@@ -346,13 +457,26 @@ func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionID string) err
 
 func (s *RedisStore) DeleteUserSessions(ctx context.Context, tenantID, userID string) error {
 	key := userIndexKey(tenantID, userID)
-	ids, err := s.rdb.SMembers(ctx, key).Result()
+	handles, err := s.rdb.SMembers(ctx, key).Result()
 	if err != nil {
 		return err
 	}
 	pipe := s.rdb.TxPipeline()
-	for _, id := range ids {
-		pipe.Del(ctx, ssoKey(tenantID, id))
+	if len(handles) > 0 {
+		keys := make([]string, 0, len(handles))
+		for _, handle := range handles {
+			keys = append(keys, handleKey(tenantID, handle))
+		}
+		digests, err := s.rdb.MGet(ctx, keys...).Result()
+		if err != nil {
+			return err
+		}
+		for i, handle := range handles {
+			if digest, ok := digests[i].(string); ok && digest != "" {
+				pipe.Del(ctx, sessionKey(tenantID, digest))
+			}
+			pipe.Del(ctx, handleKey(tenantID, handle))
+		}
 	}
 	pipe.Del(ctx, key)
 	_, err = pipe.Exec(ctx)
@@ -362,20 +486,35 @@ func (s *RedisStore) DeleteUserSessions(ctx context.Context, tenantID, userID st
 // MemoryStore 进程内实现，仅供测试。
 type MemoryStore struct {
 	mu       sync.Mutex
-	sessions map[string]*Session
-	byUser   map[string]map[string]bool
+	sessions map[string]*Session        // key: sessionKey(tenant, 口令摘要)
+	handles  map[string]string          // key: handleKey(tenant, 句柄) → 会话键
+	byUser   map[string]map[string]bool // key: tenant:user → 句柄集合
 }
 
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{sessions: map[string]*Session{}, byUser: map[string]map[string]bool{}}
+	return &MemoryStore{
+		sessions: map[string]*Session{},
+		handles:  map[string]string{},
+		byUser:   map[string]map[string]bool{},
+	}
 }
 
 func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error) {
+	token, err := newSecret(32)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := newSecret(16)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id := fmt.Sprintf("sess_%d", len(s.sessions)+1)
 	now := time.Now().UTC()
-	sess := &Session{ID: id, TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	sess := &Session{
+		ID: token, Handle: handle, TokenDigest: onetime.Digest(token),
+		TenantID: tenantID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(ttl),
+	}
 	sess.CredentialVersion = domain.CredentialVersionFromContext(ctx)
 	sess.Methods, sess.AuthTime, sess.UserVerified = authFacts(ctx)
 	device := deviceFromContext(ctx)
@@ -392,37 +531,75 @@ func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl t
 	// 与 RedisStore 同一语义：新会话入列后按创建时间淘汰最旧会话。
 	if policy.MaxSessions > 0 {
 		all := make([]Session, 0, len(s.byUser[key]))
-		for oldID := range s.byUser[key] {
-			if old, ok := s.sessions[ssoKey(tenantID, oldID)]; ok && !old.expiredByPolicy(now) {
+		for oldHandle := range s.byUser[key] {
+			if old := s.lookupLocked(tenantID, oldHandle); old != nil && !old.expiredByPolicy(now) {
 				all = append(all, *old)
 			}
 		}
 		sort.SliceStable(all, func(i, j int) bool { return all[i].CreatedAt.Before(all[j].CreatedAt) })
 		for i := 0; i < len(all)+1-policy.MaxSessions && i < len(all); i++ {
-			delete(s.sessions, ssoKey(tenantID, all[i].ID))
-			delete(s.byUser[key], all[i].ID)
+			s.removeLocked(tenantID, all[i].Handle)
 		}
 	}
-	s.sessions[ssoKey(tenantID, id)] = sess
-	s.byUser[key][id] = true
+	s.sessions[sessionKey(tenantID, sess.TokenDigest)] = sess
+	s.handles[handleKey(tenantID, handle)] = sessionKey(tenantID, sess.TokenDigest)
+	s.byUser[key][handle] = true
 	return sess, nil
 }
 
-func (s *MemoryStore) Get(ctx context.Context, tenantID, sessionID string) (*Session, error) {
+// lookupLocked 按公开句柄取会话（调用方已持锁）。
+func (s *MemoryStore) lookupLocked(tenantID, handle string) *Session {
+	skey, ok := s.handles[handleKey(tenantID, handle)]
+	if !ok {
+		return nil
+	}
+	return s.sessions[skey]
+}
+
+// removeLocked 删除一个会话及其句柄映射与用户索引项（调用方已持锁）。
+func (s *MemoryStore) removeLocked(tenantID, handle string) {
+	hk := handleKey(tenantID, handle)
+	skey, ok := s.handles[hk]
+	if !ok {
+		return
+	}
+	sess := s.sessions[skey]
+	delete(s.sessions, skey)
+	delete(s.handles, hk)
+	if sess != nil {
+		delete(s.byUser[tenantID+":"+sess.UserID], handle)
+	}
+}
+
+func (s *MemoryStore) Get(ctx context.Context, tenantID, sessionToken string) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess, ok := s.sessions[ssoKey(tenantID, sessionID)]
+	sess, ok := s.sessions[sessionKey(tenantID, onetime.Digest(sessionToken))]
 	if !ok || sess.expiredByPolicy(time.Now()) {
 		return nil, ErrNoSession
 	}
 	clone := *sess
+	clone.ID = sessionToken
 	return &clone, nil
 }
 
-func (s *MemoryStore) Touch(ctx context.Context, tenantID, sessionID string, ttl time.Duration) error {
+func (s *MemoryStore) GetByHandle(ctx context.Context, tenantID, handle string) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess, ok := s.sessions[ssoKey(tenantID, sessionID)]
+	sess := s.lookupLocked(tenantID, handle)
+	if sess == nil || sess.expiredByPolicy(time.Now()) {
+		return nil, ErrNoSession
+	}
+	clone := *sess
+	// 句柄路径永远拿不到明文口令。
+	clone.ID = ""
+	return &clone, nil
+}
+
+func (s *MemoryStore) Touch(ctx context.Context, tenantID, sessionToken string, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionKey(tenantID, onetime.Digest(sessionToken))]
 	if !ok || sess.expiredByPolicy(time.Now()) {
 		// 与 RedisStore 一致：缺失或已过期的会话不能被续期/复活。
 		return ErrNoSession
@@ -433,13 +610,21 @@ func (s *MemoryStore) Touch(ctx context.Context, tenantID, sessionID string, ttl
 	return nil
 }
 
-func (s *MemoryStore) Delete(ctx context.Context, tenantID, sessionID string) error {
+func (s *MemoryStore) Delete(ctx context.Context, tenantID, sessionToken string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess, ok := s.sessions[ssoKey(tenantID, sessionID)]; ok {
-		delete(s.byUser[tenantID+":"+sess.UserID], sessionID)
+	skey := sessionKey(tenantID, onetime.Digest(sessionToken))
+	if sess, ok := s.sessions[skey]; ok {
+		s.removeLocked(tenantID, sess.Handle)
 	}
-	delete(s.sessions, ssoKey(tenantID, sessionID))
+	delete(s.sessions, skey)
+	return nil
+}
+
+func (s *MemoryStore) DeleteByHandle(ctx context.Context, tenantID, handle string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.removeLocked(tenantID, handle)
 	return nil
 }
 
@@ -447,8 +632,8 @@ func (s *MemoryStore) DeleteUserSessions(ctx context.Context, tenantID, userID s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := tenantID + ":" + userID
-	for id := range s.byUser[key] {
-		delete(s.sessions, ssoKey(tenantID, id))
+	for handle := range s.byUser[key] {
+		s.removeLocked(tenantID, handle)
 	}
 	delete(s.byUser, key)
 	return nil
@@ -459,12 +644,14 @@ func (s *MemoryStore) ListByUser(ctx context.Context, tenantID, userID string) (
 	defer s.mu.Unlock()
 	now := time.Now()
 	out := make([]Session, 0, len(s.byUser[tenantID+":"+userID]))
-	for id := range s.byUser[tenantID+":"+userID] {
-		sess, ok := s.sessions[ssoKey(tenantID, id)]
-		if !ok || sess.expiredByPolicy(now) || sess.UserID != userID {
+	for handle := range s.byUser[tenantID+":"+userID] {
+		sess := s.lookupLocked(tenantID, handle)
+		if sess == nil || sess.expiredByPolicy(now) || sess.UserID != userID {
 			continue
 		}
-		out = append(out, *sess)
+		clone := *sess
+		clone.ID = "" // 列表不携带口令
+		out = append(out, clone)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil

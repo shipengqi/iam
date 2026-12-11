@@ -23,6 +23,9 @@ import (
 var ErrNotFound = errors.New("sessionmgmt: session not found")
 
 // View 是设备列表的展示视图：只有可读字段，不含可用于授权的事实。
+//
+// ID 是会话的公开句柄（sso.Session.Handle），不是 iam_sso Cookie 的值。
+// 列表响应会穿过浏览器 JS 与代理日志，因此这里绝不出现口令。
 type View struct {
 	ID          string `json:"id"`
 	IP          string `json:"ip,omitempty"`
@@ -53,9 +56,10 @@ func New(deps Deps) (*Service, error) {
 	return &Service{sessions: deps.Sessions, revocations: deps.Revocations}, nil
 }
 
-// List 返回用户在租户下仍存活的会话展示列表。currentID 由入口从可信会话
-// Cookie 取得，仅用于标记当前设备；不属于该用户的会话不会出现。
-func (s *Service) List(ctx context.Context, tenantID, userID, currentID string) ([]View, error) {
+// List 返回用户在租户下仍存活的会话展示列表。currentHandle 由入口从可信会话
+// 解析得到（会话句柄，不是 Cookie 值），仅用于标记当前设备；不属于该用户的
+// 会话不会出现。
+func (s *Service) List(ctx context.Context, tenantID, userID, currentHandle string) ([]View, error) {
 	if tenantID == "" || userID == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "tenant and user are required", nil)
 	}
@@ -66,10 +70,10 @@ func (s *Service) List(ctx context.Context, tenantID, userID, currentID string) 
 	views := make([]View, 0, len(sessions))
 	for _, sess := range sessions {
 		v := View{
-			ID: sess.ID, IP: sess.IP, UserAgent: sess.UserAgent,
+			ID: sess.Handle, IP: sess.IP, UserAgent: sess.UserAgent,
 			CreatedAt:   sess.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 			ExpiresAt:   sess.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
-			Current:     sess.ID == currentID,
+			Current:     sess.Handle == currentHandle,
 			MethodCount: len(sess.Methods),
 		}
 		if !sess.AuthTime.IsZero() {
@@ -81,9 +85,10 @@ func (s *Service) List(ctx context.Context, tenantID, userID, currentID string) 
 }
 
 // Revoke 撤销一个指定会话。撤销对象必须属于 tenantID/userID，
-// 不能因为知道别人的 session ID 就跨用户撤销。
-func (s *Service) Revoke(ctx context.Context, tenantID, userID, sessionID string) error {
-	sess, err := s.sessions.Get(ctx, tenantID, sessionID)
+// 不能因为知道别人的 session handle 就跨用户撤销。
+// handle 是公开句柄：即便它出现在日志或响应里，也无法用来冒充该会话。
+func (s *Service) Revoke(ctx context.Context, tenantID, userID, handle string) error {
+	sess, err := s.sessions.GetByHandle(ctx, tenantID, handle)
 	if errors.Is(err, sso.ErrNoSession) {
 		return ErrNotFound
 	}
@@ -93,13 +98,13 @@ func (s *Service) Revoke(ctx context.Context, tenantID, userID, sessionID string
 	if sess.UserID != userID {
 		return ErrNotFound
 	}
-	return s.revokeSession(ctx, tenantID, userID, sessionID)
+	return s.revokeSession(ctx, tenantID, userID, sess.Handle)
 }
 
-// RevokeOthers 撤销当前会话之外的所有会话；currentID 必须仍有效且属于该用户，
-// 否则拒绝（不能靠伪造当前会话 ID 撤销全部设备）。
-func (s *Service) RevokeOthers(ctx context.Context, tenantID, userID, currentID string) (int, error) {
-	current, err := s.sessions.Get(ctx, tenantID, currentID)
+// RevokeOthers 撤销当前会话之外的所有会话；currentHandle 必须仍有效且属于该用户，
+// 否则拒绝（不能靠伪造当前会话句柄撤销全部设备）。
+func (s *Service) RevokeOthers(ctx context.Context, tenantID, userID, currentHandle string) (int, error) {
+	current, err := s.sessions.GetByHandle(ctx, tenantID, currentHandle)
 	if errors.Is(err, sso.ErrNoSession) {
 		return 0, ErrNotFound
 	}
@@ -115,10 +120,10 @@ func (s *Service) RevokeOthers(ctx context.Context, tenantID, userID, currentID 
 	}
 	count := 0
 	for _, sess := range sessions {
-		if sess.ID == currentID {
+		if sess.Handle == currentHandle {
 			continue
 		}
-		if err := s.revokeSession(ctx, tenantID, userID, sess.ID); err != nil {
+		if err := s.revokeSession(ctx, tenantID, userID, sess.Handle); err != nil {
 			return count, err
 		}
 		count++
@@ -126,9 +131,11 @@ func (s *Service) RevokeOthers(ctx context.Context, tenantID, userID, currentID 
 	return count, nil
 }
 
-func (s *Service) revokeSession(ctx context.Context, tenantID, userID, sessionID string) error {
+// revokeSession 的 handle 同时是撤销范围里的 sid：claims 的 sid、Back-Channel
+// 的 logout token 与这里必须是同一个公开句柄，否则撤销标记落不到 token 上。
+func (s *Service) revokeSession(ctx context.Context, tenantID, userID, handle string) error {
 	err := s.revocations.Revoke(ctx, platformcred.Scope{
-		TenantID: tenantID, UserID: userID, SessionID: sessionID,
+		TenantID: tenantID, UserID: userID, SessionID: handle,
 		Target: platformcred.TargetSession, Reason: platformcred.ReasonLogout,
 	})
 	if err == nil {

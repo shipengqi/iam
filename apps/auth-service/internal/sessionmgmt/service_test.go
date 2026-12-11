@@ -48,7 +48,7 @@ func TestListMarksCurrentAndScopes(t *testing.T) {
 	sessions.Create(ctx, "t1", "u2", time.Hour)
 	sessions.Create(ctx, "t2", "u1", time.Hour)
 
-	views, err := svc.List(ctx, "t1", "u1", s1.ID)
+	views, err := svc.List(ctx, "t1", "u1", s1.Handle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +59,13 @@ func TestListMarksCurrentAndScopes(t *testing.T) {
 	for _, v := range views {
 		if v.Current {
 			current++
-			if v.ID != s1.ID || v.IP != "1.2.3.4" || v.UserAgent != "agent-a" {
+			if v.ID != s1.Handle || v.IP != "1.2.3.4" || v.UserAgent != "agent-a" {
 				t.Fatalf("current view = %+v", v)
 			}
+		}
+		// 列表 id 必须是公开句柄：Cookie 口令不能出现在这里。
+		if v.ID == s1.ID {
+			t.Fatalf("view leaked session token: %+v", v)
 		}
 		if v.ID == "" || v.ExpiresAt == "" {
 			t.Fatalf("incomplete view = %+v", v)
@@ -77,10 +81,10 @@ func TestRevokeScopesToSession(t *testing.T) {
 	svc, sessions, rev := newService(t)
 	ctx := context.Background()
 	sess, _ := sessions.Create(ctx, "t1", "u1", time.Hour)
-	if err := svc.Revoke(ctx, "t1", "u1", sess.ID); err != nil {
+	if err := svc.Revoke(ctx, "t1", "u1", sess.Handle); err != nil {
 		t.Fatal(err)
 	}
-	if len(rev.scopes) != 1 || rev.scopes[0].Target != platformcred.TargetSession || rev.scopes[0].SessionID != sess.ID || rev.scopes[0].UserID != "u1" {
+	if len(rev.scopes) != 1 || rev.scopes[0].Target != platformcred.TargetSession || rev.scopes[0].SessionID != sess.Handle || rev.scopes[0].UserID != "u1" {
 		t.Fatalf("scopes = %+v", rev.scopes)
 	}
 }
@@ -92,10 +96,10 @@ func TestRevokeRejectsForeignSession(t *testing.T) {
 	foreign, _ := sessions.Create(ctx, "t1", "u2", time.Hour)
 	otherTenant, _ := sessions.Create(ctx, "t2", "u1", time.Hour)
 
-	if err := svc.Revoke(ctx, "t1", "u1", foreign.ID); !errors.Is(err, sessionmgmt.ErrNotFound) {
+	if err := svc.Revoke(ctx, "t1", "u1", foreign.Handle); !errors.Is(err, sessionmgmt.ErrNotFound) {
 		t.Fatalf("revoke foreign = %v", err)
 	}
-	if err := svc.Revoke(ctx, "t1", "u1", otherTenant.ID); !errors.Is(err, sessionmgmt.ErrNotFound) {
+	if err := svc.Revoke(ctx, "t1", "u1", otherTenant.Handle); !errors.Is(err, sessionmgmt.ErrNotFound) {
 		t.Fatalf("revoke cross-tenant = %v", err)
 	}
 	if err := svc.Revoke(ctx, "t1", "u1", "never-existed"); !errors.Is(err, sessionmgmt.ErrNotFound) {
@@ -115,7 +119,7 @@ func TestRevokeOthersKeepsCurrent(t *testing.T) {
 	other2, _ := sessions.Create(ctx, "t1", "u1", time.Hour)
 	sessions.Create(ctx, "t1", "u2", time.Hour)
 
-	n, err := svc.RevokeOthers(ctx, "t1", "u1", current.ID)
+	n, err := svc.RevokeOthers(ctx, "t1", "u1", current.Handle)
 	if err != nil || n != 2 {
 		t.Fatalf("revoke others = %d / %v", n, err)
 	}
@@ -126,7 +130,7 @@ func TestRevokeOthersKeepsCurrent(t *testing.T) {
 	for _, s := range rev.scopes {
 		revoked[s.SessionID] = true
 	}
-	if !revoked[other1.ID] || !revoked[other2.ID] {
+	if !revoked[other1.Handle] || !revoked[other2.Handle] {
 		t.Fatalf("wrong revocations = %+v", revoked)
 	}
 	if _, err := sessions.Get(ctx, "t1", current.ID); err != nil {
@@ -142,7 +146,7 @@ func TestRevokeOthersRequiresValidCurrent(t *testing.T) {
 	if _, err := svc.RevokeOthers(ctx, "t1", "u1", "never-existed"); !errors.Is(err, sessionmgmt.ErrNotFound) {
 		t.Fatalf("invalid current = %v", err)
 	}
-	if _, err := svc.RevokeOthers(ctx, "t1", "u1", foreign.ID); !errors.Is(err, sessionmgmt.ErrNotFound) {
+	if _, err := svc.RevokeOthers(ctx, "t1", "u1", foreign.Handle); !errors.Is(err, sessionmgmt.ErrNotFound) {
 		t.Fatalf("foreign current = %v", err)
 	}
 	if len(rev.scopes) != 0 {
@@ -159,10 +163,31 @@ func TestRevocationFailureIsFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess, _ := sessions.Create(context.Background(), "t1", "u1", time.Hour)
-	err = svc.Revoke(context.Background(), "t1", "u1", sess.ID)
+	err = svc.Revoke(context.Background(), "t1", "u1", sess.Handle)
 	var api *response.APIError
 	if !errors.As(err, &api) || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("revocation failure = %v, want 503 STATE_UNAVAILABLE", err)
+	}
+}
+
+// TestRevokeRejectsCookieTokenAsHandle 撤销端点只接受公开句柄：把 iam_sso Cookie
+// 的值当 id 提交必须 404。否则设备列表泄漏一次口令，就等于全部设备可被撤销。
+func TestRevokeRejectsCookieTokenAsHandle(t *testing.T) {
+	svc, sessions, rev := newService(t)
+	ctx := context.Background()
+	sess, _ := sessions.Create(ctx, "t1", "u1", time.Hour)
+
+	if err := svc.Revoke(ctx, "t1", "u1", sess.ID); !errors.Is(err, sessionmgmt.ErrNotFound) {
+		t.Fatalf("token as handle = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.RevokeOthers(ctx, "t1", "u1", sess.ID); !errors.Is(err, sessionmgmt.ErrNotFound) {
+		t.Fatalf("token as current handle = %v, want ErrNotFound", err)
+	}
+	if len(rev.scopes) != 0 {
+		t.Fatalf("must not revoke anything: %+v", rev.scopes)
+	}
+	if _, err := sessions.Get(ctx, "t1", sess.ID); err != nil {
+		t.Fatalf("session must survive: %v", err)
 	}
 }
 

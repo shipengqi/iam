@@ -46,8 +46,9 @@ func newSubjectFixture(t *testing.T) (*handler.SubjectResolver, *sso.MemoryStore
 	if _, err := km.GenerateKey(""); err != nil {
 		t.Fatal(err)
 	}
+	// sid 是公开句柄，与签发链路一致；Cookie 口令从不进 token。
 	token, err := km.Sign(oidc.TokenClaims{Audience: oidc.UserinfoAudience,
-		Subject: "u1", TenantID: "t_1", SessionID: sess.ID, IssuedAt: time.Now().Unix(),
+		Subject: "u1", TenantID: "t_1", SessionID: sess.Handle, IssuedAt: time.Now().Unix(),
 	}, 15*time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +67,14 @@ func TestSubjectSessionOnlyAcceptsValidSession(t *testing.T) {
 	}
 	if sub.TenantID != "t_1" || sub.UserID != "u1" || sub.Trust != handler.TrustSession {
 		t.Fatalf("subject = %+v", sub)
+	}
+	// 主体携带的会话标识必须是公开句柄：它会被写进 token 的 sid 与撤销范围，
+	// 若这里是 Cookie 口令，等于把 HttpOnly 会话口令发给 RP。
+	if sub.SessionHandle != s.Handle {
+		t.Fatalf("SessionHandle = %q, want public handle %q", sub.SessionHandle, s.Handle)
+	}
+	if sub.SessionHandle == s.ID {
+		t.Fatal("subject leaked the iam_sso cookie value as session id")
 	}
 }
 

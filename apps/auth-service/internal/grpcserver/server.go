@@ -55,9 +55,10 @@ type TokenVerifier interface {
 	VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error)
 }
 
-// SessionStore 只需 Get 能力，由 sso.RedisStore 实现。
+// SessionStore 只需按公开句柄读取会话，由 sso.RedisStore 实现。
+// 资源端只持有 token 的 sid（公开句柄），不持有 iam_sso Cookie 的口令。
 type SessionStore interface {
-	Get(ctx context.Context, tenantID, sessionID string) (*sso.Session, error)
+	GetByHandle(ctx context.Context, tenantID, handle string) (*sso.Session, error)
 }
 
 // StateReader 提供权威状态：用户是否启用、实时角色。
@@ -265,7 +266,9 @@ func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) 
 		slog.Warn("grpc get session: admission denied", "reason", code, "tenant", req.GetTenantId())
 		return &authpb.GetSessionResponse{Active: false, ErrorCode: code}, nil
 	}
-	sess, err := s.sessions.Get(ctx, req.GetTenantId(), req.GetSessionId())
+	// session_id 是 token 的 sid，也就是会话的公开句柄——不是 iam_sso Cookie 的口令。
+	// 资源端只持有 token，因此这里只能按句柄查；句柄泄漏也无法换取会话。
+	sess, err := s.sessions.GetByHandle(ctx, req.GetTenantId(), req.GetSessionId())
 	if err != nil {
 		// 查询故障不是「会话不存在」：必须带 STATE_UNAVAILABLE，调用方才不会误刷新/重登。
 		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeStateUnavailable}, nil

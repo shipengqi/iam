@@ -170,17 +170,12 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 	r.logoutModule = newLogout(
 		deps.Revocation,
 		func(ctx context.Context, scope platformcred.Scope, fallback *oidc.Client) {
+			// scope.SessionID 是公开句柄：Back-Channel 的 sid 必须与 ID Token 的
+			// sid 同源，RP 才能把登出通知对到自己的会话上。
 			r.notifySessionLogout(ctx, scope.TenantID, scope.UserID, scope.SessionID, fallback)
 		},
 		func(w http.ResponseWriter, req *http.Request) {
 			sessionissue.Clear(w, r.surface.CookieSecure(req))
-		},
-		func(req *http.Request) string {
-			cookie, err := req.Cookie(sessionissue.CookieName)
-			if err != nil {
-				return ""
-			}
-			return cookie.Value
 		},
 	)
 	r.routesOn(deps.Surface)
@@ -363,13 +358,13 @@ func (r *OIDCRouter) ssoLogout(c *gin.Context) {
 	flow := r.logout()
 	scope, err := flow.Resolve(logoutEvidence{
 		TenantID: subject.TenantID, UserID: subject.UserID,
-		SessionID: subject.SessionID, JTI: subject.JTI, Trust: subject.Trust,
+		SessionID: subject.SessionHandle, JTI: subject.JTI, Trust: subject.Trust,
 	})
 	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	if err := flow.Execute(req.Context(), w, req, scope, nil, clearCookieAlways); err != nil {
+	if err := flow.Execute(req.Context(), w, req, scope, nil, clearCookieAlways, ""); err != nil {
 		response.Fail(w, err)
 		return
 	}
@@ -393,7 +388,8 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 }
 
 // sessionsList 列出当前用户的会话/设备。身份只从可信 SSO 会话解析——
-// 请求体/header 中的 user_id 一律不接受；currentID 来自同一会话。
+// 请求体/header 中的 user_id 一律不接受；当前设备由同一会话的公开句柄标记。
+// 响应里的 id 是句柄而不是 iam_sso Cookie 的值：列表会穿过浏览器 JS 与代理日志。
 func (r *OIDCRouter) sessionsList(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
@@ -401,7 +397,7 @@ func (r *OIDCRouter) sessionsList(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	views, err := r.sessionMgmt.List(req.Context(), subject.TenantID, subject.UserID, subject.SessionID)
+	views, err := r.sessionMgmt.List(req.Context(), subject.TenantID, subject.UserID, subject.SessionHandle)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -410,6 +406,7 @@ func (r *OIDCRouter) sessionsList(c *gin.Context) {
 }
 
 // sessionRevoke 撤销一个指定设备：目标必须属于当前可信主体，不能撤销他人会话。
+// :sessionID 是设备列表返回的公开句柄，不是会话口令。
 func (r *OIDCRouter) sessionRevoke(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
@@ -441,7 +438,7 @@ func (r *OIDCRouter) sessionsRevokeOthers(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	n, err := r.sessionMgmt.RevokeOthers(req.Context(), subject.TenantID, subject.UserID, subject.SessionID)
+	n, err := r.sessionMgmt.RevokeOthers(req.Context(), subject.TenantID, subject.UserID, subject.SessionHandle)
 	if err != nil {
 		if errors.Is(err, sessionmgmt.ErrNotFound) {
 			response.Fail(w, response.NewAPIError(response.CodeNotFound, "current session not found", nil))
@@ -656,7 +653,7 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	}
 
 	var subject authn.Context
-	var sessionID string
+	var sessionHandle string
 	freshAuth := false // 一次性授权事务（托管登录页刚认证）为真；复用 SSO 会话为假
 
 	// 优先尝试 SSO Session（由租户开关控制）。
@@ -666,8 +663,9 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			switch {
 			case err == nil && sess != nil:
 				// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
+				// 传给 token 的是公开句柄：sid 会出现在签发给 RP 的 token 里。
 				subject = sess.AuthContext()
-				sessionID = cookie.Value
+				sessionHandle = sess.Handle
 				// 滑动续期：只延长有效期，不改变原认证时间（C36）。
 				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
 			case err == nil || errors.Is(err, sso.ErrNoSession):
@@ -768,14 +766,15 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			return
 		}
 	}
-	r.completeAuthorization(ctx, w, req, authReq, subject, sessionID, redirectError)
+	r.completeAuthorization(ctx, w, req, authReq, subject, sessionHandle, redirectError)
 }
 
 // completeAuthorization 是 authorize 与同意决策端点共用的最后一步：
 // 把真实认证事实固化进授权码，再重定向回 RP。
+// sessionHandle 是公开会话句柄：它进 token 的 sid 与 RP 绑定索引，绝不能是 Cookie 口令。
 func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	authReq oidc.AuthRequest, subject authn.Context, sessionID string, redirectError func(error)) {
-	authReq.SessionID = sessionID // 让 token 继承会话 ID，登出时可按 sid 撤销
+	authReq oidc.AuthRequest, subject authn.Context, sessionHandle string, redirectError func(error)) {
+	authReq.SessionID = sessionHandle // 让 token 继承会话句柄，登出时可按 sid 撤销
 	authReq.Methods = subject.Methods
 	authReq.AuthTime = subject.AuthTime
 	authReq.CredentialVersion = subject.CredentialVersion
@@ -795,8 +794,8 @@ func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseW
 		redirectError(err)
 		return
 	}
-	if sessionID != "" {
-		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), authReq.TenantID, sessionID, authReq.ClientID); err != nil {
+	if sessionHandle != "" {
+		if err := r.sessionClients.BindClient(context.WithoutCancel(ctx), authReq.TenantID, sessionHandle, authReq.ClientID); err != nil {
 			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", authReq.TenantID)
 		}
 	}

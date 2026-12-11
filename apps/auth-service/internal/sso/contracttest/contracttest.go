@@ -245,8 +245,12 @@ func RunStoreContract(t *testing.T, factory func(t *testing.T) sso.Store) {
 		if err != nil {
 			t.Fatalf("ListByUser: %v", err)
 		}
-		if len(list) != 1 || list[0].ID != s2.ID {
+		if len(list) != 1 || list[0].Handle != s2.Handle {
 			t.Fatalf("list = %+v, want only s2", list)
+		}
+		// 列表是展示面：即便调用方拿到整条记录，也绝不能带走会话口令。
+		if list[0].ID != "" {
+			t.Fatalf("ListByUser leaked session token: %q", list[0].ID)
 		}
 		if list[0].IP != "198.51.100.4" || list[0].UserAgent != "other-agent" {
 			t.Fatalf("device facts = %+v", list[0])
@@ -367,6 +371,91 @@ func RunStoreContract(t *testing.T, factory func(t *testing.T) sso.Store) {
 		time.Sleep(25 * time.Millisecond)
 		if _, err := store.Get(ctx, tenant, sess.ID); !errors.Is(err, sso.ErrNoSession) {
 			t.Fatalf("absolute-expired session still readable after Touch: %v", err)
+		}
+	})
+
+	// S14 守护 AUTH-05 的核心不变量：句柄是公开标识，口令是秘密，两者不可互换。
+	t.Run("S14_HandleAndTokenAreNotInterchangeable", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		ctx := context.Background()
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		sess, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if sess.Handle == "" || sess.ID == "" || sess.Handle == sess.ID {
+			t.Fatalf("handle/token must be distinct and non-empty: %+v", sess)
+		}
+		// 句柄能查会话，但拿不到口令。
+		byHandle, err := store.GetByHandle(ctx, tenant, sess.Handle)
+		if err != nil {
+			t.Fatalf("GetByHandle: %v", err)
+		}
+		if byHandle.Handle != sess.Handle || byHandle.UserID != user {
+			t.Fatalf("GetByHandle = %+v", byHandle)
+		}
+		if byHandle.ID != "" {
+			t.Fatalf("GetByHandle leaked session token: %q", byHandle.ID)
+		}
+		// 口令不能当句柄用：撤销端点若接受 Cookie 值，AUTH-05 就还没修完。
+		if _, err := store.GetByHandle(ctx, tenant, sess.ID); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("token accepted as handle: %v", err)
+		}
+		// 句柄也不能当口令用：否则句柄泄漏等于会话被冒用。
+		if _, err := store.Get(ctx, tenant, sess.Handle); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("handle accepted as token: %v", err)
+		}
+	})
+
+	t.Run("S15_HandleLookupIsTenantScoped", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		otherTenant, _ := ids(t)
+		ctx := context.Background()
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		sess, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if _, err := store.GetByHandle(ctx, otherTenant, sess.Handle); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("cross-tenant GetByHandle = %v, want ErrNoSession", err)
+		}
+		if err := store.DeleteByHandle(ctx, otherTenant, sess.Handle); err != nil {
+			t.Fatalf("cross-tenant DeleteByHandle: %v", err)
+		}
+		if _, err := store.Get(ctx, tenant, sess.ID); err != nil {
+			t.Fatalf("cross-tenant delete must not touch the session: %v", err)
+		}
+	})
+
+	t.Run("S16_DeleteByHandleRemovesTokenAndIndex", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		ctx := context.Background()
+		t.Cleanup(func() { _ = store.DeleteUserSessions(ctx, tenant, user) })
+
+		sess, err := store.Create(ctx, tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if err := store.DeleteByHandle(ctx, tenant, sess.Handle); err != nil {
+			t.Fatalf("DeleteByHandle: %v", err)
+		}
+		if _, err := store.GetByHandle(ctx, tenant, sess.Handle); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("session still readable by handle: %v", err)
+		}
+		if _, err := store.Get(ctx, tenant, sess.ID); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("session still readable by token: %v", err)
+		}
+		if list, err := store.ListByUser(ctx, tenant, user); err != nil || len(list) != 0 {
+			t.Fatalf("deleted session still listed: %+v / %v", list, err)
+		}
+		// 幂等：重复删除不报错。
+		if err := store.DeleteByHandle(ctx, tenant, sess.Handle); err != nil {
+			t.Fatalf("second DeleteByHandle: %v", err)
 		}
 	})
 }

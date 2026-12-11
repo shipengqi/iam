@@ -50,7 +50,7 @@ func TestLogoutResolveScope(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			flow := newLogout(nil, nil, nil, nil)
+			flow := newLogout(nil, nil, nil)
 			scope, err := flow.Resolve(tc.evidence)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Resolve error = %v, wantErr %v", err, tc.wantErr)
@@ -70,31 +70,36 @@ func TestLogoutResolveScope(t *testing.T) {
 
 // TestLogoutExecuteOrderingAndCookiePolicy 守护 Revoke → 条件 Notify → 条件 Clear
 // 的固定顺序；本地撤销失败时后面的副作用一步都不发生。
+// cookieHandle 是请求 Cookie 指向的会话句柄：只有它与被撤销会话相同才清 Cookie。
 func TestLogoutExecuteOrderingAndCookiePolicy(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		target     platformcred.Target
-		policy     cookiePolicy
-		cookieID   string
-		revErr     error
-		wantSteps  []string
-		wantStatus int
+		name         string
+		target       platformcred.Target
+		policy       cookiePolicy
+		cookieHandle string
+		revErr       error
+		wantSteps    []string
+		wantStatus   int
 	}{
 		{
 			name: "session always clears", target: platformcred.TargetSession, policy: clearCookieAlways,
-			cookieID: "other", wantSteps: []string{"revoke", "notify", "clear"}, wantStatus: http.StatusOK,
+			cookieHandle: "other", wantSteps: []string{"revoke", "notify", "clear"}, wantStatus: http.StatusOK,
 		},
 		{
 			name: "session matching cookie", target: platformcred.TargetSession, policy: clearCookieOnlyIfMatches,
-			cookieID: "s1", wantSteps: []string{"revoke", "notify", "clear"}, wantStatus: http.StatusOK,
+			cookieHandle: "s1", wantSteps: []string{"revoke", "notify", "clear"}, wantStatus: http.StatusOK,
 		},
 		{
 			name: "session other cookie stays", target: platformcred.TargetSession, policy: clearCookieOnlyIfMatches,
-			cookieID: "s2", wantSteps: []string{"revoke", "notify"}, wantStatus: http.StatusOK,
+			cookieHandle: "s2", wantSteps: []string{"revoke", "notify"}, wantStatus: http.StatusOK,
+		},
+		{
+			name: "missing cookie stays", target: platformcred.TargetSession, policy: clearCookieOnlyIfMatches,
+			cookieHandle: "", wantSteps: []string{"revoke", "notify"}, wantStatus: http.StatusOK,
 		},
 		{
 			name: "token never notifies", target: platformcred.TargetToken, policy: clearCookieAlways,
-			cookieID: "s1", wantSteps: []string{"revoke", "clear"}, wantStatus: http.StatusOK,
+			cookieHandle: "s1", wantSteps: []string{"revoke", "clear"}, wantStatus: http.StatusOK,
 		},
 		{
 			name: "revocation failure stops everything", target: platformcred.TargetSession, policy: clearCookieAlways,
@@ -108,7 +113,6 @@ func TestLogoutExecuteOrderingAndCookiePolicy(t *testing.T) {
 			flow := newLogout(rev,
 				func(context.Context, platformcred.Scope, *oidc.Client) { *steps = append(*steps, "notify") },
 				func(http.ResponseWriter, *http.Request) { *steps = append(*steps, "clear") },
-				func(*http.Request) string { return tc.cookieID },
 			)
 			scope := platformcred.Scope{TenantID: "t1", UserID: "u1", SessionID: "s1", Target: tc.target}
 			if tc.target == platformcred.TargetToken {
@@ -116,7 +120,7 @@ func TestLogoutExecuteOrderingAndCookiePolicy(t *testing.T) {
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/sso/logout", nil)
 			w := httptest.NewRecorder()
-			err := flow.Execute(context.Background(), w, req, scope, nil, tc.policy)
+			err := flow.Execute(context.Background(), w, req, scope, nil, tc.policy, tc.cookieHandle)
 			if err != nil {
 				response.Fail(w, err)
 			}
@@ -144,7 +148,6 @@ func TestLogoutRevokeAllIsExplicit(t *testing.T) {
 	flow := newLogout(rev,
 		func(context.Context, platformcred.Scope, *oidc.Client) { steps = append(steps, "notify") },
 		func(http.ResponseWriter, *http.Request) { steps = append(steps, "clear") },
-		nil,
 	)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sso/logout-all", nil)
 	if err := flow.RevokeAll(context.Background(), httptest.NewRecorder(), req, "t1", "u1"); err != nil {

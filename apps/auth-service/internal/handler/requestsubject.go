@@ -30,9 +30,11 @@ type Subject struct {
 	Session *sso.Session
 	// 以下三项是可信撤销目标：来自已验证会话或已验签 Token，
 	// 不能由请求体/Header 中的自由字段填充。
-	SessionID string
-	FamilyID  string
-	JTI       string
+	// SessionHandle 是会话的公开句柄（不是 iam_sso Cookie 的值）：它会被写进
+	// token 的 sid 与撤销范围，因此必须是可公开的值。
+	SessionHandle string
+	FamilyID      string
+	JTI           string
 }
 
 // SubjectPolicy 声明端点接受哪种信任级别。它取代了散落在各 handler 里的
@@ -94,7 +96,7 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 			return nil, sessionErr
 		}
 		return &Subject{TenantID: tenantID, UserID: sessionUser, Trust: TrustSession,
-			Session: session, SessionID: session.ID}, nil
+			Session: session, SessionHandle: session.Handle}, nil
 	}
 
 	// Bearer adapter：验签并检查 claims.tid 与 header 一致。
@@ -147,10 +149,10 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	}
 	target := Subject{TenantID: tenantID, UserID: userID, Trust: trust, Session: session}
 	if session != nil {
-		target.SessionID = session.ID
+		target.SessionHandle = session.Handle
 	}
 	if hasBearer {
-		target.SessionID, target.FamilyID, target.JTI = claims.SessionID, claims.FamilyID, claims.JTI
+		target.SessionHandle, target.FamilyID, target.JTI = claims.SessionID, claims.FamilyID, claims.JTI
 	}
 	return &target, nil
 }

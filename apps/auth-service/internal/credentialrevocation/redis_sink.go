@@ -20,8 +20,10 @@ type revocationsPort interface {
 }
 
 // sessionsPort 是 sso.Store 的会话删除子集。
+// scope.SessionID 是公开会话句柄，因此按句柄删除；口令路径的 Delete 只服务
+// 持有 Cookie 的调用方，不进撤销范围。
 type sessionsPort interface {
-	Delete(ctx context.Context, tenantID, sessionID string) error
+	DeleteByHandle(ctx context.Context, tenantID, handle string) error
 	DeleteUserSessions(ctx context.Context, tenantID, userID string) error
 }
 
@@ -70,7 +72,7 @@ func (s *RedisSink) DeleteSession(ctx context.Context, scope platformcred.Scope)
 	if s == nil || s.sessions == nil || scope.TenantID == "" || scope.SessionID == "" {
 		return errors.New("credentialrevocation: session store not configured")
 	}
-	return s.sessions.Delete(ctx, scope.TenantID, scope.SessionID)
+	return s.sessions.DeleteByHandle(ctx, scope.TenantID, scope.SessionID)
 }
 
 func (s *RedisSink) RevokeSession(ctx context.Context, scope platformcred.Scope, ttl time.Duration) error {

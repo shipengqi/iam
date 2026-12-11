@@ -35,16 +35,14 @@ type logout struct {
 	revocation platformcred.SubjectRevocation
 	notify     func(context.Context, platformcred.Scope, *oidc.Client)
 	clear      func(http.ResponseWriter, *http.Request)
-	cookieID   func(*http.Request) string
 }
 
 func newLogout(
 	revocation platformcred.SubjectRevocation,
 	notify func(context.Context, platformcred.Scope, *oidc.Client),
 	clear func(http.ResponseWriter, *http.Request),
-	cookieID func(*http.Request) string,
 ) *logout {
-	return &logout{revocation: revocation, notify: notify, clear: clear, cookieID: cookieID}
+	return &logout{revocation: revocation, notify: notify, clear: clear}
 }
 
 // Resolve 把可信证据映射到撤销范围。
@@ -69,8 +67,12 @@ func (l *logout) Resolve(evidence logoutEvidence) (platformcred.Scope, error) {
 }
 
 // Execute 执行一个已解析的范围：Revoke → 条件 Notify → 条件 Clear。
+//
+// cookieSessionHandle 是本次请求携带的 iam_sso Cookie 所指向的会话句柄（无 Cookie
+// 或无法解析时为空）。它必须由入口在撤销前解析：撤销之后会话已删除，再查只能得到
+// 「不存在」，会让「只清除被关闭会话的 Cookie」永远判否。
 func (l *logout) Execute(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	scope platformcred.Scope, fallback *oidc.Client, policy cookiePolicy) error {
+	scope platformcred.Scope, fallback *oidc.Client, policy cookiePolicy, cookieSessionHandle string) error {
 	// 本地权威撤销先完成；不可确认时返回 503，绝不继续通知或清 Cookie。
 	if err := l.revocation.Revoke(ctx, scope); err != nil {
 		return err
@@ -78,17 +80,19 @@ func (l *logout) Execute(ctx context.Context, w http.ResponseWriter, req *http.R
 	if scope.Target == platformcred.TargetSession && l.notify != nil {
 		l.notify(ctx, scope, fallback)
 	}
-	if l.clear != nil && l.shouldClear(req, scope, policy) {
+	if l.clear != nil && shouldClear(scope, policy, cookieSessionHandle) {
 		l.clear(w, req)
 	}
 	return nil
 }
 
-func (l *logout) shouldClear(req *http.Request, scope platformcred.Scope, policy cookiePolicy) bool {
+// shouldClear 判定本次是否清除浏览器 Cookie。句柄是公开值：这里比较的是
+// 「Cookie 指向的会话」与「被撤销的会话」是不是同一个，而不是比较口令。
+func shouldClear(scope platformcred.Scope, policy cookiePolicy, cookieSessionHandle string) bool {
 	if policy == clearCookieAlways {
 		return true
 	}
-	return scope.SessionID != "" && l.cookieID != nil && l.cookieID(req) == scope.SessionID
+	return cookieSessionHandle != "" && cookieSessionHandle == scope.SessionID
 }
 
 // RevokeAll 是显式的账号级下线：只有调用它才会递增账号凭据代际。
@@ -98,5 +102,5 @@ func (l *logout) RevokeAll(ctx context.Context, w http.ResponseWriter, req *http
 	return l.Execute(ctx, w, req, platformcred.Scope{
 		TenantID: tenantID, UserID: userID,
 		Target: platformcred.TargetAccount, Reason: platformcred.ReasonLogoutAll,
-	}, nil, clearCookieAlways)
+	}, nil, clearCookieAlways, "")
 }

@@ -87,8 +87,9 @@ func TestSSOLogoutInvalidatesAccessTokenWithoutUserHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	// token 的 sid 是公开句柄（与签发链路一致），不是 Cookie 口令。
 	old, _ := km.Sign(oidc.TokenClaims{
-		Subject: "u1", TenantID: "t_1", SessionID: sess.ID, IssuedAt: now.Unix(),
+		Subject: "u1", TenantID: "t_1", SessionID: sess.Handle, IssuedAt: now.Unix(),
 	}, 15*time.Minute)
 
 	req := httptest.NewRequest("POST", "/api/v1/sso/logout", nil)

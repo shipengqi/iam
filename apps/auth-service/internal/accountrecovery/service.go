@@ -462,7 +462,8 @@ func (s *Service) cleanupResetSessions(ctx context.Context, tenantID string, use
 		if session.CredentialVersion >= user.CredentialVersion {
 			continue
 		}
-		if err := s.sessions.Delete(ctx, tenantID, session.ID); err != nil {
+		// 列表只给出公开句柄：清理按句柄删除，永远不需要（也拿不到）会话口令。
+		if err := s.sessions.DeleteByHandle(ctx, tenantID, session.Handle); err != nil {
 			slog.Warn("recovery session cleanup failed", "tenant", tenantID, "user", user.ID, "error", err)
 		}
 	}
