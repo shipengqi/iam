@@ -82,7 +82,8 @@ func TestLoginStepUpConsumesResubmittedCaptcha(t *testing.T) {
 	// 预置一张图像挑战（纯文本答案，排除行为验证码角度语义干扰）。
 	const challengeID = "stepup-cap"
 	const answerText = "AB12"
-	if err := caps.Save(ctx, challengeID, captcha.KindImage, answerText, time.Minute); err != nil {
+	scope := captcha.Scope{TenantID: "t_1", Kind: captcha.KindImage}
+	if err := caps.Save(ctx, challengeID, scope, answerText, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 

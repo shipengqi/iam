@@ -1,7 +1,6 @@
 package usecase_test
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -42,11 +41,13 @@ func captchaForRegisterBaseline(t *testing.T, caps captcha.Store) captcha.Input 
 // 高风险入口不可关闭，因此这些用例必须显式携带答案。
 func captchaForRegister(t *testing.T, caps captcha.Store, cfg domain.TenantConfig) captcha.Input {
 	t.Helper()
-	ctx := context.Background()
+	// 挑战绑定签发租户：这里必须与用例实际调用的租户上下文一致（authCtx）。
+	ctx := authCtx()
 	if !cfg.Auth.CaptchaBehaviorEnabled {
 		// 高风险入口两种都关时兜底图像；这里绕过 Issue 的启用检查直接放一张。
 		id := "test-image-captcha"
-		if err := caps.Save(ctx, id, captcha.KindImage, "ABCD", time.Minute); err != nil {
+		scope := captcha.Scope{TenantID: "t_1", Kind: captcha.KindImage}
+		if err := caps.Save(ctx, id, scope, "ABCD", time.Minute); err != nil {
 			t.Fatal(err)
 		}
 		return captcha.Input{ID: id, Text: "ABCD"}
@@ -56,11 +57,11 @@ func captchaForRegister(t *testing.T, caps captcha.Store, cfg domain.TenantConfi
 	if err != nil {
 		t.Fatal(err)
 	}
-	storedKind, answer, err := caps.Take(ctx, ch.ID)
+	scope, answer, err := caps.Take(ctx, ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := caps.Save(ctx, ch.ID, storedKind, answer, time.Minute); err != nil {
+	if err := caps.Save(ctx, ch.ID, scope, answer, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	var parsed struct {

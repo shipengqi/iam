@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -36,6 +37,7 @@ type issuePolicy struct {
 	behaviorEnabled bool
 }
 
+// enabled 报告该种类在本次策略快照下是否可用。
 func (p issuePolicy) enabled(k Kind) bool {
 	switch k {
 	case KindImage:
@@ -48,8 +50,25 @@ func (p issuePolicy) enabled(k Kind) bool {
 	return false
 }
 
+// accepts 判定一张已签发的挑战能否用于本次校验，四项缺一不可：
+// 签发租户等于本次请求租户、种类仍启用、种类命中策略要求、行为子类型与
+// 当前策略一致。任何一项不符都是 CAPTCHA_INVALID——不降级、也不按目标租户的
+// 当前配置把旧挑战「改判」成别的子类型。
+func (p issuePolicy) accepts(scope Scope, tenantID string, want []Kind) bool {
+	if scope.Kind == "" || scope.TenantID != tenantID {
+		return false
+	}
+	if !p.enabled(scope.Kind) || !wantContains(want, scope.Kind) {
+		return false
+	}
+	if scope.Kind == KindBehavior {
+		return scope.Behavior == p.behavior
+	}
+	return scope.Behavior == ""
+}
+
 // Gate 是验证码的唯一 module：两个操作——为已准入租户签发指定种类的挑战、
-// 按挑战记录固化的种类校验并消费答案。调用方交出 *Admission 与受信任的 kind，
+// 按挑战记录固化的绑定校验并消费答案。调用方交出 *Admission 与受信任的 kind，
 // 不交答案格式；三种行为实现都是 module 内部 adapter。
 type Gate struct {
 	store  Store
@@ -74,6 +93,7 @@ func NewGate(store Store) *Gate {
 }
 
 // Issue 为已准入租户签发挑战。kind 来自服务端策略；租户未启用该种类时拒绝。
+// 签发时把租户与行为子类型一起固化进记录，校验期只做比对。
 func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission, kind Kind) (*Challenge, error) {
 	p, err := g.policyFrom(adm)
 	if err != nil {
@@ -82,17 +102,18 @@ func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission, kind K
 	if !p.enabled(kind) {
 		return nil, kindDisabled(kind)
 	}
+	tenant := tenantOf(ctx)
 	switch kind {
 	case KindImage:
-		return g.image.issue(ctx, p)
+		return g.image.issue(ctx, p, tenant)
 	case KindBehavior:
 		switch p.behavior {
 		case BehaviorSlide:
-			return g.slide.issue(ctx, p)
+			return g.slide.issue(ctx, p, tenant)
 		case BehaviorRotate:
-			return g.rotate.issue(ctx, p)
+			return g.rotate.issue(ctx, p, tenant)
 		default:
-			return g.click.issue(ctx, p)
+			return g.click.issue(ctx, p, tenant)
 		}
 	}
 	return nil, kindDisabled(kind)
@@ -112,12 +133,13 @@ func (g *Gate) Require(ctx context.Context, adm *tenantadmission.Admission, kind
 	return g.Check(ctx, adm, kinds, in)
 }
 
-// Check 按挑战记录固化的 kind 校验并消费答案。
+// Check 按挑战记录固化的绑定校验并消费答案。
 // want 是调用方策略要求的种类（来自 Required）；非空时记录 kind 必须命中
 // want，否则 CAPTCHA_INVALID——禁止用低成本种类满足高要求入口。want 为空
 // 只用于独立的 /captcha/verify 调试端点，它不授予登录，仅受启用状态约束。
-// 缺失/错误/过期/重放/种类在 TTL 内被关闭都是 CAPTCHA_INVALID；
-// 存储故障或未装配 module 是 503。
+// 记录必须属于本次请求的租户，且行为子类型与签发时一致（按记录分派，
+// 不按当前配置改判）。缺失/错误/过期/重放/跨租户/跨子类型/种类在 TTL 内被关闭
+// 都是 CAPTCHA_INVALID；存储故障或未装配 module 是 503。
 func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, want []Kind, in Input) error {
 	p, err := g.policyFrom(adm)
 	if err != nil {
@@ -127,14 +149,14 @@ func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, want [
 	if in.ID == "" {
 		return invalidCaptcha()
 	}
-	kind, raw, err := g.store.Take(ctx, in.ID)
+	scope, raw, err := g.store.Take(ctx, in.ID)
 	if err != nil {
 		return storeError(err)
 	}
-	if kind == "" || raw == "" || !p.enabled(kind) || !wantContains(want, kind) {
+	if !p.accepts(scope, tenantOf(ctx), want) {
 		return invalidCaptcha()
 	}
-	switch kind {
+	switch scope.Kind {
 	case KindImage:
 		if !strings.EqualFold(raw, in.Text) {
 			return invalidCaptcha()
@@ -142,7 +164,7 @@ func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, want [
 		return nil
 	case KindBehavior:
 		var ok bool
-		switch p.behavior {
+		switch scope.Behavior {
 		case BehaviorSlide:
 			ok, err = verifySlide(raw, in)
 		case BehaviorRotate:
@@ -192,6 +214,15 @@ func wantContains(want []Kind, kind Kind) bool {
 		}
 	}
 	return false
+}
+
+// tenantOf 读取本次请求的租户事实（httpsurface 中间件是唯一注入点）。
+// 签发与校验都用它，因此绑定比较是「同一条通道的前后一致」，不需要第二个来源。
+// 无租户上下文（测试、内部调用）两侧都为空，不构成跨租户；只要任一侧带租户，
+// 两侧就必须严格相等。
+func tenantOf(ctx context.Context) string {
+	tid, _ := domain.TenantIDFromContext(ctx)
+	return tid
 }
 
 func invalidCaptcha() error {

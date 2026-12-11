@@ -1,4 +1,5 @@
-// Package captcha 实现验证码：挑战签发、按记录固化的 kind 校验与一次性消费收在一个 module。
+// Package captcha 实现验证码：挑战签发、按记录固化的绑定（种类 + 行为子类型 +
+// 签发租户）校验与一次性消费收在一个 module。
 // Store 抽象存储（生产 Redis，测试内存），生成器是 module 内部实现，不是调用方接口。
 package captcha
 
@@ -15,18 +16,48 @@ import (
 
 const DefaultTTL = 5 * time.Minute
 
-// record 是存储里的完整挑战：kind 在签发时固化，校验只能按它分派。
+// Scope 是挑战签发时固化的绑定：种类、行为子类型与签发租户。
+//
+// 它是「这张挑战是什么、属于谁」的唯一事实来源。校验期只做比对，
+// 绝不用请求体或目标租户的当前配置去重新解释它——否则会出现两类降级：
+// 跨租户重放（A 租户的低难度挑战在 B 租户兑现）与跨子类型重放
+// （click 答案被当作 rotate 答案校验，反之亦然）。
+type Scope struct {
+	TenantID string       `json:"tenant_id,omitempty"`
+	Kind     Kind         `json:"kind"`
+	Behavior BehaviorType `json:"behavior,omitempty"` // 仅 KindBehavior 有意义
+}
+
+// validate 保证绑定自洽：行为挑战必须带子类型，图像挑战不得带子类型。
+// 这里不补默认值——缺子类型的记录在校验期只能被拒绝，补默认值等于制造降级。
+func (s Scope) validate() error {
+	switch s.Kind {
+	case KindImage:
+		if s.Behavior != "" {
+			return errors.New("captcha: image scope must not carry behavior subtype")
+		}
+		return nil
+	case KindBehavior:
+		if s.Behavior == "" {
+			return errors.New("captcha: behavior scope requires subtype")
+		}
+		return nil
+	}
+	return errors.New("captcha: unknown kind")
+}
+
+// record 是存储里的完整挑战：scope 在签发时固化，校验只能按它分派。
 type record struct {
-	Kind   Kind   `json:"kind"`
+	Scope
 	Answer string `json:"answer"`
 }
 
 // Store 抽象验证码存储（生产用 Redis，测试用内存）。
 type Store interface {
-	// Save 原子写入挑战答案与种类。
-	Save(ctx context.Context, id string, kind Kind, answer string, ttl time.Duration) error
-	// Take 原子取回并消费挑战。不存在返回 ("", "", nil)，存储故障返回 503。
-	Take(ctx context.Context, id string) (Kind, string, error)
+	// Save 原子写入挑战答案与签发时固化的绑定（种类 / 行为子类型 / 租户）。
+	Save(ctx context.Context, id string, scope Scope, answer string, ttl time.Duration) error
+	// Take 原子取回并消费挑战。不存在返回 (Scope{}, "", nil)，存储故障返回 503。
+	Take(ctx context.Context, id string) (Scope, string, error)
 }
 
 // captchaKey 是所有后端统一的验证码 key（不含租户，id 本身已全局唯一）。
@@ -56,40 +87,43 @@ func NewMemoryStore() Store {
 	return NewStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 }
 
-func (s *sharedStore) Save(ctx context.Context, id string, kind Kind, answer string, ttl time.Duration) error {
+func (s *sharedStore) Save(ctx context.Context, id string, scope Scope, answer string, ttl time.Duration) error {
 	if s == nil || s.cred == nil {
 		return errors.New("captcha: store not configured")
 	}
-	if id == "" || answer == "" || kind == "" {
+	if id == "" || answer == "" || scope.Kind == "" {
 		return errors.New("captcha: empty id/kind/answer")
+	}
+	if err := scope.validate(); err != nil {
+		return err
 	}
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	raw, err := json.Marshal(record{Kind: kind, Answer: answer})
+	raw, err := json.Marshal(record{Scope: scope, Answer: answer})
 	if err != nil {
 		return err
 	}
 	return s.cred.Issue(ctx, captchaKey(id), string(raw), ttl)
 }
 
-func (s *sharedStore) Take(ctx context.Context, id string) (Kind, string, error) {
+func (s *sharedStore) Take(ctx context.Context, id string) (Scope, string, error) {
 	if s == nil || s.cred == nil {
-		return "", "", captchaUnavailable("store not configured")
+		return Scope{}, "", captchaUnavailable("store not configured")
 	}
 	var stored string
 	r := s.cred.Take(ctx, captchaKey(id), &stored)
 	if err := r.Resolve(captchaPolicy); err != nil {
-		return "", "", err
+		return Scope{}, "", err
 	}
 	if !r.OK() {
-		return "", "", nil // 无验证码：由 Gate 统一映射为 CAPTCHA_INVALID
+		return Scope{}, "", nil // 无验证码：由 Gate 统一映射为 CAPTCHA_INVALID
 	}
 	var rec record
 	if err := json.Unmarshal([]byte(stored), &rec); err != nil || rec.Kind == "" || rec.Answer == "" {
-		return "", "", invalidCaptcha()
+		return Scope{}, "", invalidCaptcha()
 	}
-	return rec.Kind, rec.Answer, nil
+	return rec.Scope, rec.Answer, nil
 }
 
 // captchaUnavailable 只用于「adapter 自身未配置」这类入口守卫，不参与四态判定。

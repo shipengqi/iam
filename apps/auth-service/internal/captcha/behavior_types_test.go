@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -91,9 +90,7 @@ func TestBehaviorTypesRejectCrossTypeDowngrade(t *testing.T) {
 				t.Fatalf("read answer: %v", err)
 			}
 			for _, in := range tc.attempts {
-				if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-					t.Fatal(err)
-				}
+				rearm(t, store, ch.ID, behaviorScope("", captcha.BehaviorType(tc.configured)), raw)
 				in.ID = ch.ID
 				if err := gate.Check(ctx, admittedBehavior(tc.configured), nil, in); !isValidation(err) {
 					t.Fatalf("attempt %+v must fail, got %v", in, err)
@@ -126,9 +123,7 @@ func TestSlideVerifyCoordinates(t *testing.T) {
 	if ch.TileY != answer.Y {
 		t.Fatalf("tile_y = %d, answer y = %d", ch.TileY, answer.Y)
 	}
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, slideScope(""), raw)
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); err != nil {
 		t.Fatalf("correct slide position: %v", err)
 	}
@@ -136,9 +131,7 @@ func TestSlideVerifyCoordinates(t *testing.T) {
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, X: answer.X, Y: answer.Y}); !isValidation(err) {
 		t.Fatalf("replay must fail, got %v", err)
 	}
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, slideScope(""), raw)
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, X: answer.X + 40, Y: answer.Y}); !isValidation(err) {
 		t.Fatalf("wrong slide position must fail, got %v", err)
 	}
@@ -168,15 +161,11 @@ func TestRotateVerifyAngle(t *testing.T) {
 	}
 	// 顺时针 0-359：用户旋转角度 = 360 - 目标角度。
 	userAngle := (360 - answer.Angle) % 360
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, rotateScope(""), raw)
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Angle: userAngle}); err != nil {
 		t.Fatalf("correct rotate angle %d (target %d): %v", userAngle, answer.Angle, err)
 	}
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, rotateScope(""), raw)
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Angle: (userAngle + 60) % 360}); !isValidation(err) {
 		t.Fatalf("wrong rotate angle must fail, got %v", err)
 	}
@@ -239,9 +228,7 @@ func TestBehaviorTypeChangeInvalidatesOldAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, slideScope(""), raw)
 	if err := gate.Check(ctx, admittedBehavior("rotate"), nil, captcha.Input{ID: ch.ID, Angle: 90}); !isValidation(err) {
 		t.Fatalf("slide answer must not verify as rotate, got %v", err)
 	}
@@ -278,16 +265,12 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 		points = append(points, captcha.Point{X: p.X, Y: p.Y})
 	}
 
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, clickScope(""), raw)
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Points: points}); err != nil {
 		t.Fatalf("ordered points must pass: %v", err)
 	}
 
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, clickScope(""), raw)
 	reversed := append([]captcha.Point{}, points...)
 	for i, j := 0, len(reversed)-1; i < j; i, j = i+1, j-1 {
 		reversed[i], reversed[j] = reversed[j], reversed[i]
@@ -296,9 +279,7 @@ func TestClickVerifyOrderedPoints(t *testing.T) {
 		t.Fatalf("reversed points must fail, got %v", err)
 	}
 
-	if err := store.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, clickScope(""), raw)
 	if err := gate.Check(ctx, adm, nil, captcha.Input{ID: ch.ID, Points: points[:len(points)-1]}); !isValidation(err) {
 		t.Fatalf("missing point must fail, got %v", err)
 	}

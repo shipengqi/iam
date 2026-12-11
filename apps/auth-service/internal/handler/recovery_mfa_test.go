@@ -41,7 +41,9 @@ func (d *resetDeps) forgotBody(t *testing.T, identifier string) string {
 	t.Helper()
 	d.captchaSeq++
 	id := fmt.Sprintf("cap_reset_%d", d.captchaSeq)
-	if err := d.captchas.Save(context.Background(), id, captcha.KindImage, "ABCD", time.Minute); err != nil {
+	// 挑战绑定签发租户：与请求头里的租户保持一致（doJSON 的 tenant 参数）。
+	scope := captcha.Scope{TenantID: "t_1", Kind: captcha.KindImage}
+	if err := d.captchas.Save(context.Background(), id, scope, "ABCD", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	body, err := json.Marshal(map[string]any{

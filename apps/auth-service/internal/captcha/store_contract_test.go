@@ -11,35 +11,53 @@ import (
 )
 
 // 本文件测的是 adapter 的四态领域映射，而不是裸 Credential：
-// NotFound → 空结果,nil；Consumed → 返回固化的 kind 与答案；
+// NotFound → 空结果,nil；Consumed → 返回固化的 scope 与答案；
 // Conflict/Unavailable → 503。
 func TestStoreTakeFourStateMapping(t *testing.T) {
 	ctx := context.Background()
 	mem := NewStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
 
-	kind, answer, err := mem.Take(ctx, "absent")
-	if kind != "" || answer != "" || err != nil {
-		t.Fatalf("absent captcha = %q/%q/%v", kind, answer, err)
+	scope, answer, err := mem.Take(ctx, "absent")
+	if scope != (Scope{}) || answer != "" || err != nil {
+		t.Fatalf("absent captcha = %+v/%q/%v", scope, answer, err)
 	}
 
-	if err := mem.Save(ctx, "id1", KindImage, "abcd", time.Minute); err != nil {
+	imageScope := Scope{TenantID: "t_1", Kind: KindImage}
+	if err := mem.Save(ctx, "id1", imageScope, "abcd", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	kind, answer, err = mem.Take(ctx, "id1")
-	if kind != KindImage || answer != "abcd" || err != nil {
-		t.Fatalf("take = %q/%q/%v", kind, answer, err)
+	scope, answer, err = mem.Take(ctx, "id1")
+	if scope != imageScope || answer != "abcd" || err != nil {
+		t.Fatalf("take = %+v/%q/%v", scope, answer, err)
 	}
 	// 一次性消费，重放回到 NotFound。
-	if kind, _, _ = mem.Take(ctx, "id1"); kind != "" {
+	if scope, _, _ = mem.Take(ctx, "id1"); scope != (Scope{}) {
 		t.Fatal("captcha replay must return not-found")
 	}
 
-	if err := mem.Save(ctx, "id2", KindBehavior, `{"x":1}`, time.Minute); err != nil {
+	behaviorScope := Scope{TenantID: "t_2", Kind: KindBehavior, Behavior: BehaviorSlide}
+	if err := mem.Save(ctx, "id2", behaviorScope, `{"x":1}`, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	kind, answer, err = mem.Take(ctx, "id2")
-	if kind != KindBehavior || answer != `{"x":1}` || err != nil {
-		t.Fatalf("kind must survive round trip: %q/%q/%v", kind, answer, err)
+	scope, answer, err = mem.Take(ctx, "id2")
+	if scope != behaviorScope || answer != `{"x":1}` || err != nil {
+		t.Fatalf("scope must survive round trip: %+v/%q/%v", scope, answer, err)
+	}
+}
+
+// 绑定必须自洽才能落库：缺子类型的行为挑战、带子类型的图像挑战都是
+// 写入口的程序员错误，必须在 Save 期就暴露，而不是等到校验期静默拒绝。
+func TestStoreSaveRejectsIncoherentScope(t *testing.T) {
+	ctx := context.Background()
+	mem := NewStore(onetime.New(onetime.NewMemoryBackend(), onetime.DefaultMaxAttempts))
+	for name, scope := range map[string]Scope{
+		"behavior without subtype": {Kind: KindBehavior},
+		"image with subtype":       {Kind: KindImage, Behavior: BehaviorSlide},
+		"unknown kind":             {Kind: Kind("video")},
+	} {
+		if err := mem.Save(ctx, "id", scope, "answer", time.Minute); err == nil {
+			t.Fatalf("%s: Save must reject %+v", name, scope)
+		}
 	}
 }
 
@@ -50,9 +68,9 @@ func TestStoreTakeSystemErrorsAre503(t *testing.T) {
 		"unavailable": NewStore(onetime.New(onetime.NewConflictBackend(0, errors.New("redis down")), onetime.DefaultMaxAttempts)),
 	}
 	for name, store := range stores {
-		kind, answer, err := store.Take(ctx, "id")
-		if kind != "" || answer != "" {
-			t.Fatalf("%s Take = %q/%q", name, kind, answer)
+		scope, answer, err := store.Take(ctx, "id")
+		if scope != (Scope{}) || answer != "" {
+			t.Fatalf("%s Take = %+v/%q", name, scope, answer)
 		}
 		contracttest.AssertStateUnavailable(t, err)
 	}

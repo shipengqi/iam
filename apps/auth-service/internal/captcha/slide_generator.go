@@ -27,6 +27,10 @@ type slideAnswer struct {
 	Height int `json:"height"`
 }
 
+// valid 报告答案是否自证完整。宽高缺失意味着这条记录不是滑动拼图答案
+// （零值解包），必须判负：slide.Validate 在目标与提交都为 0,0 时返回 true。
+func (a slideAnswer) valid() bool { return a.Width > 0 && a.Height > 0 }
+
 // slideIssuer 是 Gate 内部的滑动拼图实现。共享资源在构造期准备一次。
 type slideIssuer struct {
 	builder slide.Builder
@@ -47,7 +51,7 @@ func newSlideIssuer(store Store) *slideIssuer {
 	return &slideIssuer{builder: builder, store: store}
 }
 
-func (g *slideIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, error) {
+func (g *slideIssuer) issue(ctx context.Context, p issuePolicy, tenantID string) (*Challenge, error) {
 	data, err := g.builder.Make().Generate()
 	if err != nil {
 		return nil, err
@@ -71,7 +75,8 @@ func (g *slideIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, KindBehavior, string(answerJSON), p.ttl); err != nil {
+	scope := Scope{TenantID: tenantID, Kind: KindBehavior, Behavior: BehaviorSlide}
+	if err := g.store.Save(ctx, id, scope, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
@@ -83,10 +88,17 @@ func (g *slideIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 }
 
 // verifySlide 校验滑动拼图答案：x 是拼图块最终左边缘，y 固定在 tile_y。
+// 答案不自证完整（宽高缺失）或提交为负坐标都直接判负，不进入容差判定。
 func verifySlide(raw string, in Input) (bool, error) {
-	var a slideAnswer
-	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+	a, err := decodeAnswer[slideAnswer](raw)
+	if err != nil {
 		return false, err
+	}
+	if !a.valid() {
+		return false, nil
+	}
+	if in.X < 0 || in.Y < 0 {
+		return false, nil
 	}
 	return slide.Validate(in.X, in.Y, a.X, a.Y, slidePadding), nil
 }

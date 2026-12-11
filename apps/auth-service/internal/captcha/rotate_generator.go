@@ -18,8 +18,10 @@ const (
 )
 
 // rotateAnswer 是旋转验证码的服务端答案：目标旋转角度（顺时针）。
+// 用指针区分「没有 angle 字段」与「angle 恰好是 0 度」：前者是别的子类型的
+// 载荷，零值解包后会让 rotate.Validate(355, 0, 10) 通过。
 type rotateAnswer struct {
-	Angle int `json:"angle"`
+	Angle *int `json:"angle"`
 }
 
 // rotateIssuer 是 Gate 内部的旋转实现。资源在构造期准备一次。
@@ -34,7 +36,7 @@ func newRotateIssuer(store Store) *rotateIssuer {
 	return &rotateIssuer{builder: builder, store: store}
 }
 
-func (g *rotateIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, error) {
+func (g *rotateIssuer) issue(ctx context.Context, p issuePolicy, tenantID string) (*Challenge, error) {
 	data, err := g.builder.Make().Generate()
 	if err != nil {
 		return nil, err
@@ -48,7 +50,7 @@ func (g *rotateIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, er
 	if err != nil {
 		return nil, err
 	}
-	answerJSON, err := json.Marshal(rotateAnswer{Angle: block.Angle})
+	answerJSON, err := json.Marshal(rotateAnswer{Angle: &block.Angle})
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +58,8 @@ func (g *rotateIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, er
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, KindBehavior, string(answerJSON), p.ttl); err != nil {
+	scope := Scope{TenantID: tenantID, Kind: KindBehavior, Behavior: BehaviorRotate}
+	if err := g.store.Save(ctx, id, scope, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
@@ -69,15 +72,19 @@ func (g *rotateIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, er
 
 // verifyRotate 校验旋转答案。前端提交「用户旋转了多少度」（顺时针 0-359），
 // 服务端存目标角度 dAngle，库语义为 userAngle + dAngle ≈ 360。
+// 答案缺 angle 字段（别的子类型的载荷）直接判负，不把零值当 0 度目标。
 func verifyRotate(raw string, in Input) (bool, error) {
-	var a rotateAnswer
-	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+	a, err := decodeAnswer[rotateAnswer](raw)
+	if err != nil {
 		return false, err
+	}
+	if a.Angle == nil || *a.Angle < 0 || *a.Angle > 359 {
+		return false, nil
 	}
 	if in.Angle < 0 || in.Angle > 359 {
 		return false, nil
 	}
-	return rotate.Validate(in.Angle, a.Angle, rotatePadding), nil
+	return rotate.Validate(in.Angle, *a.Angle, rotatePadding), nil
 }
 
 // generatedRotateBackground 生成带明确方向（箭头 + 钟面刻度）的背景图。

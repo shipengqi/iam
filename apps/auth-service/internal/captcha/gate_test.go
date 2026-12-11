@@ -16,7 +16,7 @@ import (
 
 func TestGateImageKindConsumesOnce(t *testing.T) {
 	store := captcha.NewMemoryStore()
-	if err := store.Save(context.Background(), "img1", captcha.KindImage, "Ab3D", time.Minute); err != nil {
+	if err := store.Save(context.Background(), "img1", captcha.Scope{Kind: captcha.KindImage}, "Ab3D", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	gate := captcha.NewGate(store)
@@ -73,8 +73,8 @@ func TestGateImageMissingAndWrongAreAccountIndependent(t *testing.T) {
 
 type failingStore struct{ captcha.Store }
 
-func (failingStore) Take(context.Context, string) (captcha.Kind, string, error) {
-	return "", "", errors.New("redis down")
+func (failingStore) Take(context.Context, string) (captcha.Scope, string, error) {
+	return captcha.Scope{}, "", errors.New("redis down")
 }
 
 func TestGateStoreFailureIs503(t *testing.T) {
@@ -106,9 +106,7 @@ func TestGateBehaviorUsesConfiguredTypeAndCoordinates(t *testing.T) {
 		t.Fatalf("decode answer: %v", err)
 	}
 	point := answer.Points[0]
-	if err := store.Save(context.Background(), challenge.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, challenge.ID, clickScope(""), raw)
 	if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
 		ID: challenge.ID, X: point.X, Y: point.Y,
 	}); err != nil {
@@ -127,7 +125,7 @@ func TestGateWithoutStoreFailsClosed(t *testing.T) {
 
 func TestGateExpiredChallengeIsInvalid(t *testing.T) {
 	store := captcha.NewMemoryStore()
-	if err := store.Save(context.Background(), "expired", captcha.KindImage, "ABCD", time.Millisecond); err != nil {
+	if err := store.Save(context.Background(), "expired", captcha.Scope{Kind: captcha.KindImage}, "ABCD", time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Millisecond)

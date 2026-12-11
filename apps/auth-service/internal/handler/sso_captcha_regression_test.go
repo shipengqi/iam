@@ -89,19 +89,20 @@ func TestSSOLoginCaptchaAfterThreeFailures(t *testing.T) {
 	}
 
 	// 领取一次性行为挑战后，第 4 次带 captcha 的 SSO 登录必须成功。
+	// 挑战绑定签发租户：Issue 必须用与登录请求相同的租户上下文（X-Tenant-ID）。
 	adm := tenantadmission.NewStubAdmission()
 	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
 	gate := captcha.NewGate(caps)
-	ch, err := gate.Issue(context.Background(), adm.Admitted, captcha.KindBehavior)
+	ctx := domain.WithTenant(context.Background(), "t_1")
+	ch, err := gate.Issue(ctx, adm.Admitted, captcha.KindBehavior)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	_, raw, err := caps.Take(ctx, ch.ID)
+	scope, raw, err := caps.Take(ctx, ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := caps.Save(ctx, ch.ID, captcha.KindBehavior, raw, captcha.DefaultTTL); err != nil {
+	if err := caps.Save(ctx, ch.ID, scope, raw, captcha.DefaultTTL); err != nil {
 		t.Fatal(err)
 	}
 	var answer struct {

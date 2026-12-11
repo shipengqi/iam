@@ -130,11 +130,12 @@ func newTestRouterWithCaptcha(store *memStore, opts ...testsupport.AuthRouterOpt
 }
 
 // imageCaptchaFields 给高风险入口准备一份图像答案（测试基线两种验证码都关闭，
-// 服务端按 fail-closed 要求图像挑战）。
+// 服务端按 fail-closed 要求图像挑战）。挑战绑定签发租户，因此与请求头一致。
 func imageCaptchaFields(t *testing.T, caps captcha.Store) string {
 	t.Helper()
 	id := "cap-register"
-	if err := caps.Save(context.Background(), id, captcha.KindImage, "ABCD", time.Minute); err != nil {
+	scope := captcha.Scope{TenantID: "t_1", Kind: captcha.KindImage}
+	if err := caps.Save(context.Background(), id, scope, "ABCD", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	return `,"captcha_id":"` + id + `","captcha_answer":"ABCD"`

@@ -39,11 +39,11 @@ func TestLoginCaptchaKindComesFromRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err := caps.Take(ctx, ch.ID)
+	scope, raw, err := caps.Take(ctx, ch.ID)
 	if err != nil || raw == "" {
 		t.Fatalf("read answer: %v", err)
 	}
-	if err := caps.Save(ctx, ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
+	if err := caps.Save(ctx, ch.ID, scope, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +66,7 @@ func TestLoginCaptchaKindComesFromRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, raw, err = caps.Take(ctx, ch2.ID)
+	scope, raw, err = caps.Take(ctx, ch2.ID)
 	if err != nil || raw == "" {
 		t.Fatalf("read second answer: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestLoginCaptchaKindComesFromRecord(t *testing.T) {
 		t.Fatalf("decode second answer: %v", err)
 	}
 	p2 := answer2.Points[0]
-	if err := caps.Save(ctx, ch2.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
+	if err := caps.Save(ctx, ch2.ID, scope, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	w = postLogin(t, router, `{"identifier":"13800000001","password":"Str0ng!Pass",`+

@@ -29,7 +29,7 @@ func newImageIssuer(store Store) *imageIssuer { return &imageIssuer{store: store
 
 // issue 生成字符图片验证码，答案存入 Store。画布固定 120x40，
 // 字号/噪点/干扰线由 issuePolicy 中的难度决定。
-func (g *imageIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, error) {
+func (g *imageIssuer) issue(ctx context.Context, p issuePolicy, tenantID string) (*Challenge, error) {
 	const (
 		width  = 120
 		height = 40
@@ -47,7 +47,7 @@ func (g *imageIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, KindImage, answer, p.ttl); err != nil {
+	if err := g.store.Save(ctx, id, Scope{TenantID: tenantID, Kind: KindImage}, answer, p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{

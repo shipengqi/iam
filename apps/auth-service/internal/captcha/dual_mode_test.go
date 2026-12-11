@@ -41,8 +41,8 @@ func TestGateIssueByKind(t *testing.T) {
 		if want == captcha.KindBehavior && (ch.Image == "" || ch.Thumb == "" || ch.Prompt == "") {
 			t.Fatalf("%s: incomplete challenge: %+v", kind, ch)
 		}
-		if got, _, _ := store.Take(ctx, ch.ID); got != kind {
-			t.Fatalf("%s: stored kind = %q", kind, got)
+		if got, _, _ := store.Take(ctx, ch.ID); got.Kind != kind {
+			t.Fatalf("%s: stored kind = %q", kind, got.Kind)
 		}
 	}
 }
@@ -95,16 +95,12 @@ func TestGateKindCannotDowngrade(t *testing.T) {
 		t.Fatalf("decode answer: %v", err)
 	}
 	p := answer.Points[0]
-	if err := store.Save(context.Background(), ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, clickScope(""), raw)
 	err = gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{ID: ch.ID, Text: "any-text"})
 	if !isValidation(err) {
 		t.Fatalf("downgrade attempt must be rejected: %v", err)
 	}
-	if err := store.Save(context.Background(), ch.ID, captcha.KindBehavior, raw, time.Minute); err != nil {
-		t.Fatal(err)
-	}
+	rearm(t, store, ch.ID, clickScope(""), raw)
 	if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
 		ID: ch.ID, X: p.X, Y: p.Y,
 	}); err != nil {
@@ -112,7 +108,7 @@ func TestGateKindCannotDowngrade(t *testing.T) {
 	}
 
 	// 图像挑战不能提交坐标蒙混过关。
-	if err := store.Save(context.Background(), "img", captcha.KindImage, "AB12", time.Minute); err != nil {
+	if err := store.Save(context.Background(), "img", imageScope(""), "AB12", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(context.Background(), admitted("image"), nil, captcha.Input{ID: "img", X: p.X, Y: p.Y}); !isValidation(err) {
@@ -124,7 +120,7 @@ func TestGateKindCannotDowngrade(t *testing.T) {
 func TestGateKindDisabledAfterIssue(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
-	if err := store.Save(context.Background(), "img", captcha.KindImage, "AB12", time.Minute); err != nil {
+	if err := store.Save(context.Background(), "img", imageScope(""), "AB12", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	cfg := domain.DefaultTenantConfig()

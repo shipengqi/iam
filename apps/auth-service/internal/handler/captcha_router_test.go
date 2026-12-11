@@ -34,12 +34,12 @@ type countingCaptchaStore struct {
 	saves int
 }
 
-func (s *countingCaptchaStore) Save(ctx context.Context, id string, kind captcha.Kind, answer string, ttl time.Duration) error {
+func (s *countingCaptchaStore) Save(ctx context.Context, id string, scope captcha.Scope, answer string, ttl time.Duration) error {
 	s.saves++
-	return s.inner.Save(ctx, id, kind, answer, ttl)
+	return s.inner.Save(ctx, id, scope, answer, ttl)
 }
 
-func (s *countingCaptchaStore) Take(ctx context.Context, id string) (captcha.Kind, string, error) {
+func (s *countingCaptchaStore) Take(ctx context.Context, id string) (captcha.Scope, string, error) {
 	return s.inner.Take(ctx, id)
 }
 

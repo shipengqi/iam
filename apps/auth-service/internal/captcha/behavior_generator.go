@@ -3,7 +3,6 @@ package captcha
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -22,6 +21,20 @@ type clickPoint struct {
 	Y int `json:"y"`
 	W int `json:"w"`
 	H int `json:"h"`
+}
+
+// valid 报告答案是否自证完整：至少一个目标点，且每个点都有正的允许区域。
+// 缺区域（w/h 为零）的点无法定义命中范围，只能判负。
+func (a coordinateAnswer) valid() bool {
+	if len(a.Points) == 0 {
+		return false
+	}
+	for _, p := range a.Points {
+		if p.W <= 0 || p.H <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // clickIssuer 是 Gate 内部的点选行为实现：生成点选挑战 + 坐标答案落库。
@@ -124,7 +137,7 @@ func abs(n int) int {
 	return n
 }
 
-func (g *clickIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, error) {
+func (g *clickIssuer) issue(ctx context.Context, p issuePolicy, tenantID string) (*Challenge, error) {
 	data, err := g.builder.MakeShape().Generate()
 	if err != nil {
 		return nil, err
@@ -153,7 +166,8 @@ func (g *clickIssuer) issue(ctx context.Context, p issuePolicy) (*Challenge, err
 	if err != nil {
 		return nil, err
 	}
-	if err := g.store.Save(ctx, id, KindBehavior, string(answerJSON), p.ttl); err != nil {
+	scope := Scope{TenantID: tenantID, Kind: KindBehavior, Behavior: BehaviorClick}
+	if err := g.store.Save(ctx, id, scope, string(answerJSON), p.ttl); err != nil {
 		return nil, err
 	}
 	return &Challenge{
@@ -173,12 +187,12 @@ func verifyClick(raw string, in Input) (bool, error) {
 	if len(in.Points) == 0 && in.X == 0 && in.Y == 0 {
 		return false, nil
 	}
-	var answer coordinateAnswer
-	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+	answer, err := decodeAnswer[coordinateAnswer](raw)
+	if err != nil {
 		return false, err
 	}
-	if len(answer.Points) == 0 {
-		return false, errors.New("captcha: no target points")
+	if !answer.valid() {
+		return false, nil
 	}
 	const padding = 15
 	if len(in.Points) > 0 {

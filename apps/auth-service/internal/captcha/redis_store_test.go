@@ -30,14 +30,15 @@ func TestRedisStoreTakeOnce(t *testing.T) {
 	ctx := context.Background()
 
 	id := "test_captcha_redis_1"
-	if err := store.Save(ctx, id, captcha.KindImage, "Ab3D", time.Minute); err != nil {
+	scope := captcha.Scope{TenantID: "t_test", Kind: captcha.KindImage}
+	if err := store.Save(ctx, id, scope, "Ab3D", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	kind, answer, err := store.Take(ctx, id)
-	if err != nil || kind != captcha.KindImage || answer != "Ab3D" {
-		t.Fatalf("take = %q/%q/%v", kind, answer, err)
+	got, answer, err := store.Take(ctx, id)
+	if err != nil || got != scope || answer != "Ab3D" {
+		t.Fatalf("take = %+v/%q/%v", got, answer, err)
 	}
-	if kind, _, _ = store.Take(ctx, id); kind != "" {
+	if got, _, _ = store.Take(ctx, id); got != (captcha.Scope{}) {
 		t.Fatal("captcha should be single-use")
 	}
 }
@@ -49,11 +50,11 @@ func TestRedisStoreExpiry(t *testing.T) {
 	ctx := context.Background()
 
 	id := "test_captcha_redis_2"
-	if err := store.Save(ctx, id, captcha.KindImage, "ABCD", 100*time.Millisecond); err != nil {
+	if err := store.Save(ctx, id, captcha.Scope{Kind: captcha.KindImage}, "ABCD", 100*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if kind, _, _ := store.Take(ctx, id); kind != "" {
+	if got, _, _ := store.Take(ctx, id); got != (captcha.Scope{}) {
 		t.Fatal("expired captcha should fail")
 	}
 }

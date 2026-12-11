@@ -31,24 +31,24 @@ func TestGateCheckBindsRecordKindToWant(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		stored captcha.Kind
+		scope  captcha.Scope
 		want   []captcha.Kind
 		answer captcha.Input
 	}{
 		{
-			name:   "image record cannot satisfy behavior requirement",
-			stored: captcha.KindImage, want: []captcha.Kind{captcha.KindBehavior},
+			name:  "image record cannot satisfy behavior requirement",
+			scope: imageScope(""), want: []captcha.Kind{captcha.KindBehavior},
 			answer: captcha.Input{Text: "AB12"},
 		},
 		{
-			name:   "behavior record cannot satisfy image requirement",
-			stored: captcha.KindBehavior, want: []captcha.Kind{captcha.KindImage},
+			name:  "behavior record cannot satisfy image requirement",
+			scope: clickScope(""), want: []captcha.Kind{captcha.KindImage},
 			answer: captcha.Input{Text: "AB12"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := captcha.NewMemoryStore()
-			if err := store.Save(ctx, "cap", tc.stored, "AB12", time.Minute); err != nil {
+			if err := store.Save(ctx, "cap", tc.scope, "AB12", time.Minute); err != nil {
 				t.Fatal(err)
 			}
 			gate := captcha.NewGate(store)
@@ -58,7 +58,7 @@ func TestGateCheckBindsRecordKindToWant(t *testing.T) {
 				t.Fatalf("mismatched kind must be CAPTCHA_INVALID, got %v", err)
 			}
 			// 挑战已被消费，改用正确种类也不能再验一次。
-			if err := gate.Check(ctx, both, []captcha.Kind{tc.stored}, in); codeOf(err) != string(response.CodeCaptchaInvalid) {
+			if err := gate.Check(ctx, both, []captcha.Kind{tc.scope.Kind}, in); codeOf(err) != string(response.CodeCaptchaInvalid) {
 				t.Fatalf("replay after rejected kind must fail, got %v", err)
 			}
 		})
@@ -70,14 +70,14 @@ func TestGateCheckAcceptsMatchingKind(t *testing.T) {
 	ctx := context.Background()
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
-	if err := store.Save(ctx, "cap", captcha.KindImage, "AB12", time.Minute); err != nil {
+	if err := store.Save(ctx, "cap", imageScope(""), "AB12", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, admitted("image"), []captcha.Kind{captcha.KindImage},
 		captcha.Input{ID: "cap", Text: "AB12"}); err != nil {
 		t.Fatalf("matching kind: %v", err)
 	}
-	if err := store.Save(ctx, "cap2", captcha.KindImage, "AB12", time.Minute); err != nil {
+	if err := store.Save(ctx, "cap2", imageScope(""), "AB12", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Check(ctx, admitted("image"), nil,
@@ -93,7 +93,7 @@ func TestGateRequireMissingAnswerVsInvalid(t *testing.T) {
 	store := captcha.NewMemoryStore()
 	gate := captcha.NewGate(store)
 	want := []captcha.Kind{captcha.KindImage}
-	if err := store.Save(ctx, "cap", captcha.KindImage, "AB12", time.Minute); err != nil {
+	if err := store.Save(ctx, "cap", imageScope(""), "AB12", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Require(ctx, admitted("image"), want, captcha.Input{}); codeOf(err) != string(response.CodeCaptchaRequired) {
