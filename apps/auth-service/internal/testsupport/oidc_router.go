@@ -181,9 +181,11 @@ func (PermissivePermissions) PermissionsFor(_ context.Context, _ string, _ strin
 }
 
 // introspectAuth 默认允许测试客户端匿名调用；显式注入则完全交给调用方的策略。
+// 默认调用方没有登记 resource_audiences，因此 authorize-check 对任何 resource
+// 都失败关闭——需要判定范围的用例必须显式声明自己的调用方。
 func introspectAuth(injected handler.IntrospectAuthenticator) handler.IntrospectAuthenticator {
 	if injected != nil {
 		return injected
 	}
-	return handler.AllowAllIntrospectAuthenticator{}
+	return handler.StaticIntrospectAuthenticator{}
 }

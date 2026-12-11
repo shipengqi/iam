@@ -679,6 +679,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 2. 三种结果严格分开：`allowed=true/false` 是正常决策（200）；401 是 token/调用方认证失败（带 `details.error_code`）；503/传输失败/超时是“无法取得可信结论”。
 3. fail-closed：决策不可得时资源端返回 503，绝不调用 `next`，不把 401/403 当网络故障重试，也不把网络故障降级为 allow。
 4. 调用方必须认证：资源服务端使用 `client_secret_basic`，凭证经 `WithResourceServerCredentials(tenantID, clientID, secret)` 注入；被检查 token 只放请求体。
+5. 判定作用域只有调用方租户：调用方只能判定自己登记 `resource_audiences` 内的 `resource`（未登记即无范围），被检查 token 的 `tid` 必须等于调用方租户，`Authorize` 请求显式带 `tenant_id` 把判定钉在该租户。任一条不满足返回 403，且不回传 `user_id`/`roles`/`policy_version`——判定作用域不能由请求体或 token 自行声明。
 
 **延迟预算**（单可用区正常路径；跨可用区另加网络预算）
 

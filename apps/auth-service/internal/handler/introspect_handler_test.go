@@ -31,18 +31,23 @@ func (f *fakeIntrospector) Authorize(_ context.Context, req *authpb.AuthorizeReq
 	return f.resp, nil
 }
 
+// testCallerAudiences 是测试调用方登记的判定范围，覆盖本文件用到的 resource。
+// 调用方没有登记范围时端点失败关闭（见 introspect_tenant_scope_test.go）。
+var testCallerAudiences = []string{"/api/v1/orders/:id", "/r", oidc.UserinfoAudience}
+
 func newIntrospectRouter(i handler.Introspector) *handler.OIDCRouter {
 	gin.SetMode(gin.TestMode)
 	return testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Keys:   oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Issuer: "iss", Introspector: i,
+		IntrospectAuth: handler.StaticIntrospectAuthenticator{ResourceAudiences: testCallerAudiences},
 	})
 }
 
 func introspectReq(r *handler.OIDCRouter, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/oauth2/authorize-check", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
-	// 测试路由显式注入 AllowAllIntrospectAuthenticator；仍需携带 Basic 头走认证入口。
+	// 测试路由显式注入 StaticIntrospectAuthenticator；仍需携带 Basic 头走认证入口。
 	req.SetBasicAuth("resource-server", "test-secret")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -57,12 +62,16 @@ func TestIntrospectDelegatesToAuthorizer(t *testing.T) {
 	}}
 	r := newIntrospectRouter(fake)
 
-	w := introspectReq(r, `{"token":"jwt","resource":"/api/v1/orders/:id","action":"GET","org_id":"org1","attrs":{"request.path":"/api/v1/orders/42"}}`)
+	w := introspectReq(r, `{"tenant_id":"t1","token":"jwt","resource":"/api/v1/orders/:id","action":"GET","org_id":"org1","attrs":{"request.path":"/api/v1/orders/42"}}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 	if fake.req == nil || fake.req.GetToken() != "jwt" || fake.req.GetResource() != "/api/v1/orders/:id" || fake.req.GetAction() != "get" {
 		t.Fatalf("authorize req = %+v", fake.req)
+	}
+	// 调用方租户必须钉进决策请求：判定作用域不能由 token 或请求体自行决定。
+	if fake.req.GetTenantId() != "t1" {
+		t.Fatalf("authorize tenant = %q, want t1", fake.req.GetTenantId())
 	}
 	if fake.req.GetOrgId() != "org1" || fake.req.GetAttrs()["request.path"] != "/api/v1/orders/42" {
 		t.Fatalf("org/attrs = %+v", fake.req)
@@ -86,7 +95,7 @@ func TestIntrospectValidation(t *testing.T) {
 func TestIntrospectAuthFailureIs401(t *testing.T) {
 	fake := &fakeIntrospector{resp: &authpb.AuthorizeResponse{ErrorCode: "TOKEN_EXPIRED"}}
 	r := newIntrospectRouter(fake)
-	w := introspectReq(r, `{"token":"expired","resource":"/r","action":"get"}`)
+	w := introspectReq(r, `{"tenant_id":"t1","token":"expired","resource":"/r","action":"get"}`)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
@@ -96,7 +105,7 @@ func TestIntrospectAuthFailureIs401(t *testing.T) {
 func TestIntrospectPolicyDenyIs200(t *testing.T) {
 	fake := &fakeIntrospector{resp: &authpb.AuthorizeResponse{Allowed: false}}
 	r := newIntrospectRouter(fake)
-	w := introspectReq(r, `{"token":"jwt","resource":"/r","action":"get"}`)
+	w := introspectReq(r, `{"tenant_id":"t1","token":"jwt","resource":"/r","action":"get"}`)
 	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"allowed":false`)) {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
@@ -131,10 +140,11 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Keys:   oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Issuer: "iss", Introspector: server,
+		IntrospectAuth: handler.StaticIntrospectAuthenticator{ResourceAudiences: testCallerAudiences},
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/oauth2/authorize-check",
-		bytes.NewBufferString(`{"token":"jwt","resource":"/api/v1/orders/:id","action":"get"}`))
+		bytes.NewBufferString(`{"tenant_id":"t1","token":"jwt","resource":"/api/v1/orders/:id","action":"get"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.SetBasicAuth("resource-server", "test-secret")
 	w := httptest.NewRecorder()
@@ -222,6 +232,7 @@ func TestIntrospectRejectsDPoPBoundTokenWithoutProof(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Keys: keys, Issuer: "https://auth.example.com", Introspector: fake,
+		IntrospectAuth: handler.StaticIntrospectAuthenticator{ResourceAudiences: []string{oidc.UserinfoAudience}},
 	})
 	body := `{"tenant_id":"t1","token":"` + token + `","resource":"iam-userinfo","action":"GET"}`
 	w := introspectReq(r, body)

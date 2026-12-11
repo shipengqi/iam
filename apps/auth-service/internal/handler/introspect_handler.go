@@ -189,6 +189,14 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 
 // authorizeCheck 是集中式策略判定端点：输入 token + 资源 + 动作，输出
 // allowed / 身份 / 角色。它与 gRPC Authorize 共用同一个决策器。
+//
+// 调用方租户是这次判定的唯一作用域，三条约束缺一不可：
+//  1. 调用方只能判定自己登记 resource_audiences 内的 resource，未登记即无范围；
+//  2. 被判定 token 的租户必须等于调用方租户；
+//  3. 决策器必须按该租户判定，回传的租户事实也必须落在该租户内。
+//
+// 缺任一条，A 租户的资源服务器都能拿 B 租户的 token 取到 B 的 user_id、
+// roles 与 policy_version。
 func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 	var in IntrospectInput
 	if err := r.surface.DecodeJSON(c.Request, &in); err != nil {
@@ -214,7 +222,9 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 		return
 	}
-	if len(caller.ResourceAudiences) > 0 && !slices.Contains(caller.ResourceAudiences, in.Resource) {
+	// 调用方只能判定自己登记 resource_audiences 内的 resource；没有登记就是没有
+	// 判定范围，与 rfcIntrospect 同一条规则。不能把「未登记」读成「全都能查」。
+	if len(caller.ResourceAudiences) == 0 || !slices.Contains(caller.ResourceAudiences, in.Resource) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
 			"resource not in caller's introspection scope", nil))
 		return
@@ -237,8 +247,16 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "token is not DPoP-bound")
 		return
 	}
+	// token 的租户必须就是调用方租户。验签成功时在这里直接拒绝，不让跨租户
+	// token 走到决策器；验签失败时 claims 不可信，由下面的 TenantId 钉死让
+	// 决策器用同一个租户再判一次（identity.Resolve 会给出 TENANT_MISMATCH）。
+	if claimsErr == nil && claims.TenantID != tenantID {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
+			"token does not belong to caller's tenant", nil))
+		return
+	}
 	resp, err := r.introspector.Authorize(c.Request.Context(), &authpb.AuthorizeRequest{
-		Token: in.Token, Resource: in.Resource, Action: strings.ToLower(in.Action),
+		Token: in.Token, TenantId: tenantID, Resource: in.Resource, Action: strings.ToLower(in.Action),
 		OrgId: in.OrgID, Attrs: in.Attrs,
 	})
 	if err != nil || resp == nil {
@@ -248,6 +266,15 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 	}
 	if resp.GetErrorCode() != "" {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, resp.GetErrorCode(), "token is not valid")
+		return
+	}
+	// 决策器回传的租户事实也必须落在调用方租户内：TenantId 是判定作用域，
+	// IdentityTenantId 是身份所属域。任一越界都说明这次结论属于另一个租户，
+	// user_id / roles / policy_version 不能回传。
+	tenant, identityTenant := resp.GetTenantId(), resp.GetIdentityTenantId()
+	if (tenant != "" && tenant != tenantID) || (identityTenant != "" && identityTenant != tenantID) {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
+			"authorization result is outside caller's tenant", nil))
 		return
 	}
 	response.OK(c.Writer, map[string]any{

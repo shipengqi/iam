@@ -58,11 +58,18 @@ func (a *ClientIntrospectAuthenticator) Authenticate(ctx context.Context, tenant
 	}, nil
 }
 
-// AllowAllIntrospectAuthenticator 仅供测试显式注入：它不是生产降级路径。
-type AllowAllIntrospectAuthenticator struct{}
+// StaticIntrospectAuthenticator 仅供测试显式注入：它接受任意凭证，按构造时
+// 声明的登记范围作答。它不是生产降级路径，也不把「未登记」放宽成「全都能查」——
+// 零值等于没有判定范围，与生产同一语义。
+type StaticIntrospectAuthenticator struct {
+	ResourceAudiences []string
+}
 
-var _ IntrospectAuthenticator = (*AllowAllIntrospectAuthenticator)(nil)
+var _ IntrospectAuthenticator = StaticIntrospectAuthenticator{}
 
-func (AllowAllIntrospectAuthenticator) Authenticate(_ context.Context, tenantID, clientID, _ string) (IntrospectCaller, error) {
-	return IntrospectCaller{TenantID: tenantID, ClientID: clientID}, nil
+func (a StaticIntrospectAuthenticator) Authenticate(_ context.Context, tenantID, clientID, _ string) (IntrospectCaller, error) {
+	return IntrospectCaller{
+		TenantID: tenantID, ClientID: clientID,
+		ResourceAudiences: append([]string(nil), a.ResourceAudiences...),
+	}, nil
 }

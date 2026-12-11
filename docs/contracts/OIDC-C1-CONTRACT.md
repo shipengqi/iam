@@ -16,7 +16,7 @@ AUTH_ISSUER 配置受控的外部根地址；RP 配置完整身份域 issuer，�
 | /oauth2/token | 标准顶层 TokenResponse / OAuth 错误 |
 | /oauth2/userinfo | Bearer Access Token、当前身份与获准声明 |
 | /oauth2/introspect | RFC 7662 顶层 `active` 响应；`client_secret_basic` 认证资源服务器 |
-| /oauth2/authorize-check | 集中策略判定；与 gRPC Authorize 共用决策器，保留 envelope 成功响应 |
+| /oauth2/authorize-check | 集中策略判定；与 gRPC Authorize 共用决策器，保留 envelope 成功响应。调用方只能判定自己登记 `resource_audiences` 内的 `resource`，被检查 token 必须属于调用方租户；越界返回 403，不回传身份事实 |
 
 根 /oauth2 路径继续作为带身份域参数的入口；新 SDK 使用 /t/{tenantID}。Discovery/AS Metadata 的 revoke、end_session、introspection、PAR 端点都按当前 issuer 拼接，并有对应的 per-tenant 路由；完整撤销和登出语义分别属于 C3/E2。
 
