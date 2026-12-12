@@ -99,6 +99,13 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 			Session: session, SessionHandle: session.Handle}, nil
 	}
 
+	// 登出策略允许「Cookie 缺失/失效 → 退到 Bearer」，但「存储不可用」不是
+	// 「没有会话」：此时无法确认 Cookie 会话是否仍然有效，任何撤销路径都必须
+	// fail-closed，不能借 Bearer 继续执行一次目标不确定的登出。
+	if sessionErr != nil && sessionErr.Code == response.CodeStateUnavailable {
+		return nil, sessionErr
+	}
+
 	// Bearer adapter：验签并检查 claims.tid 与 header 一致。
 	var claims oidc.TokenClaims
 	hasBearer := false
@@ -127,14 +134,23 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 	}
 
 	userID := sessionUser
+	if sessionUser != "" && headerUser != "" && headerUser != sessionUser {
+		return nil, response.NewAPIError(response.CodeForbidden, "logout identity mismatch", nil)
+	}
+	// Cookie 与 Bearer 同时存在时，两个凭证必须指向同一主体：否则既不能用
+	// Cookie 会话吞掉 Bearer 的撤销目标，也不能让 Bearer 改写 Cookie 会话的范围。
+	if session != nil && hasBearer {
+		if claims.Subject != "" && claims.Subject != sessionUser ||
+			claims.TenantID != "" && claims.TenantID != tenantID {
+			return nil, response.NewAPIError(response.CodeForbidden,
+				"session and bearer identity conflict", nil)
+		}
+	}
 	if userID == "" && headerUser != "" {
 		if !hasBearer || claims.Subject != headerUser || (claims.TenantID != "" && claims.TenantID != tenantID) {
 			return nil, response.NewAPIError(response.CodeForbidden, "logout identity is not verified", nil)
 		}
 		userID = headerUser
-	}
-	if sessionUser != "" && headerUser != "" && headerUser != sessionUser {
-		return nil, response.NewAPIError(response.CodeForbidden, "logout identity mismatch", nil)
 	}
 	if userID == "" && hasBearer && claims.TenantID == tenantID {
 		userID = claims.Subject
@@ -148,10 +164,12 @@ func (r *SubjectResolver) Resolve(req *http.Request, policy SubjectPolicy) (*Sub
 		trust = TrustSession
 	}
 	target := Subject{TenantID: tenantID, UserID: userID, Trust: trust, Session: session}
+	// Cookie 会话是权威登出目标：Bearer 只能在该请求没有会话时提供目标，
+	// 绝不能覆盖会话句柄——否则 claims.sid 会把登出范围从本浏览器会话
+	// 挪到 token 所属的任意会话，而真正的 Cookie 会话保持有效。
 	if session != nil {
 		target.SessionHandle = session.Handle
-	}
-	if hasBearer {
+	} else if hasBearer {
 		target.SessionHandle, target.FamilyID, target.JTI = claims.SessionID, claims.FamilyID, claims.JTI
 	}
 	return &target, nil
@@ -168,11 +186,22 @@ func (r *SubjectResolver) resolveSession(ctx context.Context, tenantID string, r
 		return nil, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
 	}
 	sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
-	if errors.Is(err, sso.ErrNoSession) || sess == nil {
+	// 顺序即语义：ErrNoSession 是「这个会话不存在/已失效」，其余错误是
+	// 「无法读取会话状态」。先判 ErrNoSession 会把 Redis/DB 故障说成 401，
+	// 让调用方以为是自己没登录，而不是基础设施不可用（fail-closed 503）。
+	if errors.Is(err, sso.ErrNoSession) {
 		return nil, response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
 	}
 	if err != nil {
-		return nil, response.Internal(err)
+		apiErr := response.NewAPIError(response.CodeStateUnavailable,
+			"SSO session state is temporarily unavailable", nil)
+		apiErr.Cause = err
+		return nil, apiErr
+	}
+	if sess == nil {
+		// 契约保证缺失会话返回 ErrNoSession；adapter 若返回 (nil, nil)，
+		// 同样不能当作有效会话继续。
+		return nil, response.NewAPIError(response.CodeUnauthorized, "SSO session invalid", nil)
 	}
 	return sess, nil
 }
