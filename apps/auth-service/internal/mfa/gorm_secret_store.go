@@ -124,11 +124,9 @@ func (s *GormSecretStore) Save(ctx context.Context, tid, uid, secret string, cod
 	}
 	return s.transaction(ctx, tid, uid, func(tx *gorm.DB, user *domain.User) error {
 		now := s.now().UTC()
-		var active int64
-		if err := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Where("user_id = ? AND kind = 'totp' AND status = 'active' AND revoked_at IS NULL", uid).Count(&active).Error; err != nil {
-			return err
-		}
-		if err := s.revoke(tx, ctx, tid, uid, now); err != nil {
+		// 重绑期间保留旧 active TOTP 与恢复码：用户放弃确认时仍能继续登录。
+		// 只替换上一次未完成的 pending，确认成功后才撤销旧 active。
+		if err := s.revokeTOTP(tx, ctx, tid, uid, now, domain.AuthenticatorPending, ""); err != nil {
 			return err
 		}
 		a := domain.Authenticator{ID: id, TenantID: tid, UserID: uid, Kind: "totp", Status: domain.AuthenticatorPending, SecretCiphertext: ciphertext, CreatedAt: now}
@@ -138,11 +136,7 @@ func (s *GormSecretStore) Save(ctx context.Context, tid, uid, secret string, cod
 		if err := s.createBatch(tx, ctx, tid, uid, id, codes, now); err != nil {
 			return err
 		}
-		values := map[string]any{"version": gorm.Expr("version + 1")}
-		if active > 0 {
-			values["credential_version"] = gorm.Expr("credential_version + 1")
-		}
-		return securityQuery(tx, ctx, tid).Model(&domain.User{}).Where("id = ?", uid).Updates(values).Error
+		return securityQuery(tx, ctx, tid).Model(&domain.User{}).Where("id = ?", uid).Updates(map[string]any{"version": gorm.Expr("version + 1")}).Error
 	})
 }
 func (s *GormSecretStore) createBatch(tx *gorm.DB, ctx context.Context, tid, uid, id string, codes []string, now time.Time) error {
@@ -222,14 +216,20 @@ func (s *GormSecretStore) VerifyTOTP(ctx context.Context, tid, uid, code string,
 		if err != nil {
 			return err
 		}
-		step, valid := matchingStep(code, secret, s.now())
+		now := s.now().UTC()
+		step, valid := matchingStep(code, secret, now)
 		if !valid || a.LastUsedStep != nil && step <= *a.LastUsedStep {
 			return nil
 		}
 		values := map[string]any{"last_used_step": step}
 		if confirm {
+			// 先撤销旧 active，再激活 pending：唯一索引要求任一时刻只有一条 active。
+			// 两步与代际递增在同一事务内，失败会整体回滚，旧凭据不会被半途删除。
+			if err := s.revokeTOTP(tx, ctx, tid, uid, now, domain.AuthenticatorActive, a.ID); err != nil {
+				return err
+			}
 			values["status"] = domain.AuthenticatorActive
-			values["confirmed_at"] = s.now().UTC()
+			values["confirmed_at"] = now
 		}
 		if err := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Where("id = ?", a.ID).Updates(values).Error; err != nil {
 			return err
@@ -272,6 +272,26 @@ func (s *GormSecretStore) ConsumeRecoveryCode(ctx context.Context, tid, uid, cod
 	})
 	return ok, err
 }
+
+// revokeTOTP 撤销指定状态的 TOTP 及其恢复批次；keepID 非空时保留该认证器。
+// 重绑流程用它分别处理 pending 替换和确认后的旧 active 撤销。
+func (s *GormSecretStore) revokeTOTP(tx *gorm.DB, ctx context.Context, tid, uid string, now time.Time, status, keepID string) error {
+	batches := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Select("id").
+		Where("user_id = ? AND kind = 'totp' AND status = ? AND revoked_at IS NULL", uid, status)
+	auths := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).
+		Where("user_id = ? AND kind = 'totp' AND status = ? AND revoked_at IS NULL", uid, status)
+	if keepID != "" {
+		batches = batches.Where("id <> ?", keepID)
+		auths = auths.Where("id <> ?", keepID)
+	}
+	if err := securityQuery(tx, ctx, tid).Model(&domain.RecoveryBatch{}).
+		Where("user_id = ? AND revoked_at IS NULL AND authenticator_id IN (?)", uid, batches).
+		Update("revoked_at", now).Error; err != nil {
+		return err
+	}
+	return auths.Updates(map[string]any{"status": domain.AuthenticatorRevoked, "revoked_at": now, "secret_ciphertext": ""}).Error
+}
+
 func (s *GormSecretStore) revoke(tx *gorm.DB, ctx context.Context, tid, uid string, now time.Time) error {
 	if err := securityQuery(tx, ctx, tid).Model(&domain.RecoveryBatch{}).Where("user_id = ? AND revoked_at IS NULL AND authenticator_id IN (SELECT id FROM authenticators WHERE tenant_id = ? AND user_id = ? AND kind = 'totp')", uid, tid, uid).Update("revoked_at", now).Error; err != nil {
 		return err

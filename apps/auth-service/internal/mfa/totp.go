@@ -33,6 +33,8 @@ type Manager struct {
 
 // SecretStore 保存长期认证器和恢复批次。生产使用加密数据库，内存仅供测试。
 type SecretStore interface {
+	// Save 写入新的 pending 认证器；已有 active TOTP 与恢复码保持不变，
+	// 直到 Confirm 成功后才在同一事务内撤销旧凭据并递增凭据代际。
 	Save(ctx context.Context, tenantID, userID, secret string, recoveryCodes []string) error
 	Get(ctx context.Context, tenantID, userID string) (secret string, err error)
 	// ConsumeRecoveryCode 消费一个恢复码（一次性），返回是否成功。

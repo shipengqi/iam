@@ -67,9 +67,11 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
     原 `auth_time` 不变。
   - 恢复码成功只进入受限恢复，不能升级会话为 MFA。
 - `POST /api/v1/auth/mfa/enroll`：请求体 `{mfa_token?}`。可接受受限事务；
-  绑定本身不终结事务、不产生凭据。
+  绑定本身不终结事务、不产生凭据。已有 active TOTP 时只替换 pending，
+  不撤销旧 TOTP/恢复码、不递增凭据代际；放弃重绑后旧因子仍可用。
 - `POST /api/v1/auth/mfa/confirm`：请求体 `{code, mfa_token?}`。有 token 时终结
-  受限事务；无 token 时要求 SSO 会话，确认后重签会话（代际已递增）。
+  受限事务；无 token 时要求 SSO 会话，确认后在同一事务内撤销旧 active 并重签会话
+  （代际只递增一次）。
 
  `mfa_token` 是单一字段名：受限绑定、恢复、验证续试共用它，`purpose` 决定允许动作。
 验证码错误时 400 的 `details.mfa_token` 是重签后的新 token，必须替换旧值。

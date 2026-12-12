@@ -88,4 +88,36 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	if user.CredentialVersion != 2 || !user.MFARequired || !user.MFAEnabled {
 		t.Fatal("confirmation did not commit factor and generation together")
 	}
+
+	// AUTH-07：已登录用户重绑 TOTP 时，enroll 不能提前递增代际，
+	// 否则同一会话在随后的 confirm 会被判为旧证据，重绑永久卡死。
+	upgraded := iamSSOCookie(t, result)
+	result = doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/enroll", "{}", tid, upgraded.Value)
+	if result.Code != http.StatusOK {
+		t.Fatalf("re-enroll status=%d body=%s", result.Code, result.Body.String())
+	}
+	if err := gdb.First(&user, "id = ?", uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if user.CredentialVersion != 2 {
+		t.Fatalf("re-enroll changed credential_version to %d before confirmation", user.CredentialVersion)
+	}
+	body = struct {
+		Data mfa.Enrollment `json:"data"`
+	}{}
+	if err := json.Unmarshal(result.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	code, _ = totp.GenerateCode(body.Data.Secret, time.Now())
+	payload, _ = json.Marshal(map[string]string{"code": code})
+	result = doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/confirm", string(payload), tid, upgraded.Value)
+	if result.Code != http.StatusOK {
+		t.Fatalf("re-enroll confirmation with the same session status=%d body=%s", result.Code, result.Body.String())
+	}
+	if err := gdb.First(&user, "id = ?", uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if user.CredentialVersion != 3 {
+		t.Fatalf("re-enroll confirmation credential_version = %d, want 3", user.CredentialVersion)
+	}
 }
