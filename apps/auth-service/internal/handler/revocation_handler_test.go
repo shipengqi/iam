@@ -35,6 +35,7 @@ func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 	now := time.Now()
 	token, err := km.Sign(oidc.TokenClaims{
 		Subject: "u1", TenantID: "t_1", SessionID: "s1", IssuedAt: now.Unix(),
+		ClientID: "app1", Audience: oidc.UserinfoAudience,
 	}, 15*time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,8 @@ func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 		t.Fatalf("token should be valid before revoke: %v", err)
 	}
 
-	form := url.Values{"token": {token}}
+	// 调用方必须标识自己：app1 是 public client，用 client_id 认证。
+	form := url.Values{"token": {token}, "client_id": {"app1"}}
 	req := httptest.NewRequest("POST", "/oauth2/revoke", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
@@ -65,6 +67,7 @@ func TestOAuth2RevokeEndpointInvalidatesToken(t *testing.T) {
 	// 重新登录签发的 token 不受此前撤销影响。
 	fresh, _ := km.Sign(oidc.TokenClaims{
 		Subject: "u1", TenantID: "t_1", SessionID: "s1", IssuedAt: now.Add(time.Second).Unix(),
+		ClientID: "app1", Audience: oidc.UserinfoAudience,
 	}, 15*time.Minute)
 	if _, err := km.VerifyToken(ctx, fresh); err != nil {
 		t.Fatalf("fresh token should be valid: %v", err)

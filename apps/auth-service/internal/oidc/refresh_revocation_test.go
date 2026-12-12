@@ -189,3 +189,61 @@ func TestFlowRefreshPreserves503(t *testing.T) {
 	}
 	t.Fatal("Flow.Refresh must fail closed when revocation lookup fails")
 }
+
+// TestExplicitRevokeBlocksRotationAndIsIdempotent 覆盖 RFC 7009 单 Token 撤销：
+// 撤销后该 refresh token 不能再轮换出任何新凭据，重复撤销不改变结果，
+// 且不会连带撤销其他 token（范围不扩大到 family/账号）。
+func TestExplicitRevokeBlocksRotationAndIsIdempotent(t *testing.T) {
+	ctx := flowTestContext("t1", "app1")
+	refresh := oidc.NewMemoryRefreshStore()
+	if err := refresh.Save(ctx, "rt-revoke", "u1", "t1", "app1", "s1", 1, time.Now().Unix(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh.Save(ctx, "rt-sibling", "u1", "t1", "app1", "s1", 1, time.Now().Unix(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := refresh.Revoke(ctx, "rt-revoke")
+	if err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if !changed {
+		t.Fatal("first revoke must report a state change")
+	}
+	if _, err := rotateForTest(ctx, refresh, "rt-revoke"); !errors.Is(err, oidc.ErrRefreshInvalid) {
+		t.Fatalf("rotation after explicit revoke err = %v, want ErrRefreshInvalid", err)
+	}
+
+	// 幂等：第二次撤销既不报错，也不再声称刚撤销。
+	changed, err = refresh.Revoke(ctx, "rt-revoke")
+	if err != nil {
+		t.Fatalf("second revoke: %v", err)
+	}
+	if changed {
+		t.Fatal("second revoke must not report a state change")
+	}
+
+	// 单 Token 范围：同会话的其他 refresh token 仍然可用。
+	if _, err := rotateForTest(ctx, refresh, "rt-sibling"); err != nil {
+		t.Fatalf("sibling refresh token must remain usable: %v", err)
+	}
+}
+
+// TestExplicitRevokeSurvivesMissingRecord 覆盖「撤销一个已过期/不存在的 token」：
+// 端点仍然成功（幂等），并写入短 TTL 标记防止旧 token 被重建后使用。
+func TestExplicitRevokeSurvivesMissingRecord(t *testing.T) {
+	ctx := flowTestContext("t1", "app1")
+	refresh := oidc.NewMemoryRefreshStore()
+
+	changed, err := refresh.Revoke(ctx, "never-issued")
+	if err != nil {
+		t.Fatalf("revoke missing token: %v", err)
+	}
+	if !changed {
+		t.Fatal("revoking a missing token must write the marker and report a change")
+	}
+	changed, err = refresh.Revoke(ctx, "never-issued")
+	if err != nil || changed {
+		t.Fatalf("repeat revoke = (%v, %v), want (false, nil)", changed, err)
+	}
+}

@@ -195,14 +195,25 @@ func (s *RedisRefreshStore) Commit(ctx context.Context, token, clientID, request
 
 // Revoke 显式撤销单个 token：标记为 Revoked 而不是 Used，避免后续重试
 // 被误判为轮换链重放并扩大到整个 family。
-func (s *RedisRefreshStore) Revoke(ctx context.Context, token string) error {
+//
+// 返回 true 表示本次调用新撤销了它。已撤销的 token 不重写记录，也不把结果
+// 说成「刚撤销」，因此撤销端点对重复请求是幂等的。存储不可用是错误而不是
+// 「不存在」——否则 503 会被伪装成「已撤销」。
+func (s *RedisRefreshStore) Revoke(ctx context.Context, token string) (bool, error) {
 	if s == nil || s.cred == nil || token == "" {
-		return errors.New("oidc: refresh store not configured or empty token")
+		return false, errors.New("oidc: refresh store not configured or empty token")
 	}
 	existing, err := s.inspectRecord(ctx, token)
-	if err != nil {
+	switch {
+	case err == nil:
+		if existing.Revoked {
+			return false, nil
+		}
+	case errors.Is(err, errRefreshTokenNotFound):
 		// 凭证已不存在时，写入短 TTL 的显式撤销标记，防止旧 token 被重建后使用。
 		existing = refreshRecord{ExpiresAt: time.Now().Add(DefaultRefreshTTL)}
+	default:
+		return false, err
 	}
 	existing.Revoked = true
 	existing.Used = false
@@ -210,7 +221,10 @@ func (s *RedisRefreshStore) Revoke(ctx context.Context, token string) error {
 	if ttl <= 0 {
 		ttl = DefaultRefreshTTL
 	}
-	return s.cred.Issue(ctx, refreshTokenKey(token), existing, ttl)
+	if err := s.cred.Issue(ctx, refreshTokenKey(token), existing, ttl); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 var (

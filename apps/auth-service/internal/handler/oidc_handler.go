@@ -1048,28 +1048,173 @@ func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values, dpopJKT 
 	protocolJSON(w, 200, tokens)
 }
 
-// revokeToken 实现 RFC 7009 风格的即时撤销：撤销 jti 本体及该会话/用户此前签发的 token。
+// revokeToken 实现 RFC 7009 撤销端点。判定顺序固定为「调用方认证 → token 归属 →
+// 撤销」，前两步任何一步不满足都不撤销：
+//   - 调用方必须按 discovery 声明的方式认证（confidential 用 client_secret_basic，
+//     public 用 client_id），失败统一 401 invalid_client，不区分「不存在」与
+//     「secret 错误」；
+//   - token 的租户与 client_id 必须属于该调用方，否则按 RFC 7009 §2.2 返回
+//     200 {"revoked": false}，不把端点变成 token 存在性探针；
+//   - access token 与 refresh token 都必须支持；token_type_hint 只影响尝试顺序。
+//
 // 已失效的 token 同样返回成功（幂等），避免泄露 token 状态。
 func (r *OIDCRouter) revokeToken(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	if err := req.ParseForm(); err != nil {
-		response.OK(w, map[string]any{"revoked": false})
+		protocolFail(w, oidc.ProtocolError("invalid_request", "malformed request body"))
 		return
 	}
-	claims, err := r.keys.VerifyToken(req.Context(), req.Form.Get("token"))
+	token := strings.TrimSpace(req.PostForm.Get("token"))
+	tenantID, err := r.revokeTenant(c, token)
 	if err != nil {
-		response.OK(w, map[string]any{"revoked": false})
+		protocolFail(w, err)
 		return
 	}
-	// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
-	if err := r.revocation.Revoke(req.Context(), platformcred.Scope{
-		TenantID: claims.TenantID, UserID: claims.Subject,
-		JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
-	}); err != nil {
-		response.Fail(w, err)
+	if tenantID == "" {
+		// 没有身份域就无法定位调用方 client，按「调用方未认证」拒绝。
+		protocolFail(w, &oidc.OAuthError{Code: "invalid_client", Description: "tenant is required", Status: 401})
 		return
 	}
-	response.OK(w, map[string]any{"revoked": true})
+	client, err := r.revokeCaller(req, tenantID)
+	if err != nil {
+		protocolFail(w, err)
+		return
+	}
+	revoked := false
+	if token != "" {
+		if strings.EqualFold(strings.TrimSpace(req.PostForm.Get("token_type_hint")), "refresh_token") {
+			revoked, err = r.revokeRefreshToken(req.Context(), tenantID, client, token)
+			if !revoked && err == nil {
+				revoked, err = r.revokeAccessToken(req.Context(), tenantID, client, token)
+			}
+		} else {
+			revoked, err = r.revokeAccessToken(req.Context(), tenantID, client, token)
+			if !revoked && err == nil {
+				revoked, err = r.revokeRefreshToken(req.Context(), tenantID, client, token)
+			}
+		}
+		if err != nil {
+			protocolFail(w, err)
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	response.OK(w, map[string]any{"revoked": revoked})
+}
+
+// revokeTenant 定位调用方所属身份域：路径租户 → 请求头租户 → 显式 tenant_id →
+// token 自身的绑定。access token 的 tid 是未验签提示，它只决定去哪个租户查
+// client 与密钥环，认证与验签仍必须通过；refresh token 是不透明凭证，租户只能
+// 从存储里的原始授权绑定读出（与 /oauth2/token 解析 refresh 的租户同一条路）。
+func (r *OIDCRouter) revokeTenant(c *gin.Context, token string) (string, error) {
+	if tenant := strings.TrimSpace(c.Param("tenantID")); tenant != "" {
+		return tenant, nil
+	}
+	if tenant := strings.TrimSpace(r.surface.TenantID(c.Request)); tenant != "" {
+		return tenant, nil
+	}
+	if tenant := strings.TrimSpace(c.PostForm("tenant_id")); tenant != "" {
+		return tenant, nil
+	}
+	if token == "" {
+		return "", nil
+	}
+	if hinted, err := oidc.UnverifiedTenantID(token); err == nil && hinted != "" {
+		return hinted, nil
+	}
+	grant, err := r.flow.InspectRefreshToken(c.Request.Context(), token)
+	switch {
+	case err == nil:
+		return grant.TenantID, nil
+	case errors.Is(err, oidc.ErrRefreshInvalid):
+		return "", nil
+	default:
+		// 凭证存储不可用时不能把它读成「租户不存在」，否则 503 会被伪装成 401。
+		return "", err
+	}
+}
+
+// revokeCaller 认证撤销端点的调用方。client 不存在、租户不符、类型/认证方式不匹配
+// 与 secret 错误返回同一个 401，调用方无法据此判断 client_id 是否真实存在。
+func (r *OIDCRouter) revokeCaller(req *http.Request, tenantID string) (*oidc.Client, error) {
+	invalid := &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}
+	if req.PostForm.Has("client_secret") || req.PostForm.Has("assertion") {
+		return nil, oidc.ProtocolError("invalid_request", "only client_secret_basic is supported")
+	}
+	clientID, method, secret := strings.TrimSpace(req.PostForm.Get("client_id")), "none", ""
+	if req.Header.Get("Authorization") != "" {
+		id, password, ok := req.BasicAuth()
+		if !ok {
+			return nil, invalid
+		}
+		var err error
+		if id, err = url.QueryUnescape(id); err != nil {
+			return nil, invalid
+		}
+		if secret, err = url.QueryUnescape(password); err != nil {
+			return nil, invalid
+		}
+		if clientID != "" && clientID != id {
+			return nil, oidc.ProtocolError("invalid_request", "conflicting client_id")
+		}
+		clientID, method = id, "client_secret_basic"
+	}
+	if clientID == "" {
+		return nil, invalid
+	}
+	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
+	if err != nil || client == nil || client.TenantID != tenantID || client.ClientID != clientID {
+		return nil, invalid
+	}
+	if err := client.Authenticate(method, secret); err != nil {
+		return nil, invalid
+	}
+	return client, nil
+}
+
+// revokeAccessToken 只撤销调用方自己的 access token：验签必须通过调用方已登记的
+// audience，且 claims 的租户与 client_id 与调用方一致。别人的 token 不撤销，
+// 返回 revoked:false；只有权威状态不可用时才上抛 503，不把它伪装成「没这个 token」。
+func (r *OIDCRouter) revokeAccessToken(ctx context.Context, tenantID string, client *oidc.Client, token string) (bool, error) {
+	for _, audience := range client.ResourceAudiences {
+		claims, err := r.keys.VerifyAccessToken(ctx, token, audience)
+		if err != nil {
+			if errors.Is(err, oidc.ErrRevocationUnavailable) {
+				return false, response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+			}
+			continue
+		}
+		if claims.TenantID != tenantID || claims.ClientID != client.ClientID {
+			return false, nil
+		}
+		// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
+		if err := r.revocation.Revoke(ctx, platformcred.Scope{
+			TenantID: claims.TenantID, UserID: claims.Subject,
+			JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
+		}); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// revokeRefreshToken 只撤销调用方自己的 refresh token。归属校验用的是存储里的
+// 原始授权绑定，不是请求声明；未知/过期 token 与「别人的 token」同样返回
+// revoked:false，存储不可用则保持 503。
+func (r *OIDCRouter) revokeRefreshToken(ctx context.Context, tenantID string, client *oidc.Client, token string) (bool, error) {
+	grant, err := r.flow.InspectRefreshToken(ctx, token)
+	if err != nil {
+		if errors.Is(err, oidc.ErrRefreshInvalid) {
+			return false, nil
+		}
+		return false, err
+	}
+	if grant.TenantID != tenantID || grant.ClientID != client.ClientID {
+		return false, nil
+	}
+	return r.flow.RevokeRefreshToken(ctx, token)
 }
 
 // userinfoVerifier 把 userinfo 的 audience 策略绑定进 identity 的验签端口。

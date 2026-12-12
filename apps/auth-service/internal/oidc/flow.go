@@ -35,7 +35,8 @@ type RefreshStore interface {
 	Save(ctx context.Context, token, userID, tenantID, clientID, sessionID string,
 		policyVersion int64, issuedAt int64, ttl time.Duration) error
 	// Revoke 撤销单个 token（显式单 Token 范围，不触发 family 重放）。
-	Revoke(ctx context.Context, token string) error
+	// 返回 true 表示本次调用新撤销了它；已撤销的 token 返回 false, nil。
+	Revoke(ctx context.Context, token string) (bool, error)
 	// Commit 按验证/准备/条件提交/回取顺序完成一次刷新。
 	Commit(ctx context.Context, token, clientID, requestID, fingerprint string,
 		prepare func(newToken string, facts RefreshFacts) (*TokenResponse, time.Time, error)) (*TokenResponse, error)
@@ -315,6 +316,27 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 		return nil, fmt.Errorf("oidc: refresh failed: %w", err)
 	}
 	return tokens, nil
+}
+
+// InspectRefreshToken 返回 refresh token 的原始授权绑定（租户与 client 归属），
+// 供 RFC 7009 撤销端点做归属校验。未知/过期 token 返回 ErrRefreshInvalid；
+// 存储不可用返回精确 *APIError，调用方必须把它与「token 不属于我」区分开。
+// 已撤销但未过期的 token 仍会返回绑定：撤销端点要靠它判断归属，才谈得上幂等。
+func (f *Flow) InspectRefreshToken(ctx context.Context, token string) (AuthRequest, error) {
+	if token == "" {
+		return AuthRequest{}, errRefreshTokenNotFound
+	}
+	return f.refresh.Inspect(ctx, token)
+}
+
+// RevokeRefreshToken 撤销单个 refresh token：只写该 token 的 Revoked 标记，
+// 不消费、不轮换、不扩大到 family，因此撤销后重试仍然幂等。
+// 返回 true 表示本次调用新撤销了它，已撤销的 token 返回 false。
+func (f *Flow) RevokeRefreshToken(ctx context.Context, token string) (bool, error) {
+	if token == "" {
+		return false, errRefreshTokenNotFound
+	}
+	return f.refresh.Revoke(ctx, token)
 }
 
 // TokenResponse 是 /token 端点响应。
