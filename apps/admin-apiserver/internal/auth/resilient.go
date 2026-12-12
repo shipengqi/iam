@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -90,21 +91,24 @@ func (i *ResilientInterceptor) currentTime() time.Time {
 	return i.now()
 }
 
-func (i *ResilientInterceptor) before() error {
+// before decides whether the RPC may proceed. probing reports that this call
+// is the single half-open probe: the caller must settle the breaker exactly
+// once, whatever the outcome, or the state machine deadlocks in half-open.
+func (i *ResilientInterceptor) before() (probing bool, err error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	now := i.currentTime()
 	switch i.state {
 	case breakerOpen:
 		if now.Before(i.openedAt.Add(i.cfg.Cooldown)) {
-			return status.Error(codes.Unavailable, "auth-service circuit breaker open")
+			return false, status.Error(codes.Unavailable, "auth-service circuit breaker open")
 		}
 		i.state = breakerHalfOpen
-		return nil
+		return true, nil
 	case breakerHalfOpen:
-		return status.Error(codes.Unavailable, "auth-service circuit breaker probing")
+		return false, status.Error(codes.Unavailable, "auth-service circuit breaker probing")
 	default:
-		return nil
+		return false, nil
 	}
 }
 
@@ -138,22 +142,68 @@ func retryable(err error) bool {
 	return code == codes.Unavailable || code == codes.ResourceExhausted
 }
 
+// breakerFailure reports whether an error is evidence that auth-service is
+// unavailable. DeadlineExceeded counts: a probe that times out proves the
+// dependency is not healthy and must reopen the breaker.
+func breakerFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded:
+		return true
+	}
+	return false
+}
+
+// probeFailure reports whether an inconclusive probe should reopen the breaker.
+// A canceled probe carries no health signal, but leaving the breaker half-open
+// would reject every later RPC forever, so fail closed back to open.
+func probeFailure(err error) bool {
+	if breakerFailure(err) {
+		return true
+	}
+	return errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled
+}
+
+// settleProbe closes or reopens the breaker once the probe finishes. An
+// application-level gRPC error (e.g. InvalidArgument, NotFound, Internal)
+// proves auth-service answered, so it closes the breaker; transport, timeout
+// and cancellation errors reopen it.
+func (i *ResilientInterceptor) settleProbe(err error) {
+	if probeFailure(err) {
+		i.onFailure()
+		return
+	}
+	i.onSuccess()
+}
+
 func (i *ResilientInterceptor) intercept(ctx context.Context, method string, req, reply any,
-	cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-	if err := i.before(); err != nil {
+	cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) (retErr error) {
+	probing, err := i.before()
+	if err != nil {
 		return err
 	}
+	if probing {
+		// Every probe outcome must move the breaker out of half-open.
+		defer func() { i.settleProbe(retErr) }()
+	}
 	for attempt := 1; ; attempt++ {
-		err := invoker(ctx, method, req, reply, cc, opts...)
-		if err == nil {
-			i.onSuccess()
+		callErr := invoker(ctx, method, req, reply, cc, opts...)
+		if callErr == nil {
+			if !probing {
+				i.onSuccess()
+			}
 			return nil
 		}
-		if !retryable(err) || attempt >= i.cfg.MaxAttempts {
-			if retryable(err) {
+		if !retryable(callErr) || attempt >= i.cfg.MaxAttempts {
+			if !probing && breakerFailure(callErr) {
 				i.onFailure()
 			}
-			return err
+			return callErr
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr

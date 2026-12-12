@@ -114,3 +114,141 @@ func TestInterceptorRespectsCanceledContext(t *testing.T) {
 		t.Fatalf("err = %v, calls = %d", err, calls)
 	}
 }
+
+// TestInterceptorProbeApplicationErrorClosesBreaker covers the former
+// deadlock: the half-open probe returns a non-retryable application error,
+// which proves auth-service is reachable and must close the breaker.
+func TestInterceptorProbeApplicationErrorClosesBreaker(t *testing.T) {
+	cfg := DefaultResilienceConfig()
+	cfg.FailureThreshold = 1
+	cfg.Cooldown = time.Minute
+	now := time.Now()
+	calls := 0
+	interceptor := NewResilientInterceptor(cfg,
+		WithInterceptorClock(func() time.Time { return now }),
+		WithInterceptorSleep(func(context.Context, time.Duration) error { return nil }))
+	invoke := func(err error) error {
+		return interceptor(context.Background(), "/rpc", nil, nil, nil,
+			invokerCalls(func(int) error { return err }, &calls))
+	}
+
+	// Trip the breaker with a transport failure.
+	if got := status.Code(invoke(status.Error(codes.Unavailable, "down"))); got != codes.Unavailable {
+		t.Fatalf("open call code = %v", got)
+	}
+	// The probe reaches auth-service and is rejected at the application layer.
+	now = now.Add(2 * time.Minute)
+	if got := status.Code(invoke(status.Error(codes.InvalidArgument, "bad"))); got != codes.InvalidArgument {
+		t.Fatalf("probe code = %v", got)
+	}
+	before := calls
+	if err := invoke(nil); err != nil {
+		t.Fatalf("post-probe call err = %v", err)
+	}
+	if calls != before+1 {
+		t.Fatalf("breaker stayed half-open after application-level probe: calls = %d", calls-before)
+	}
+}
+
+// TestInterceptorProbeDeadlineExceededReopensBreaker covers a timed-out probe:
+// it must settle back to open, then recover once the dependency is healthy.
+func TestInterceptorProbeDeadlineExceededReopensBreaker(t *testing.T) {
+	cfg := DefaultResilienceConfig()
+	cfg.FailureThreshold = 1
+	cfg.Cooldown = time.Minute
+	now := time.Now()
+	calls := 0
+	interceptor := NewResilientInterceptor(cfg,
+		WithInterceptorClock(func() time.Time { return now }),
+		WithInterceptorSleep(func(context.Context, time.Duration) error { return nil }))
+	invoke := func(err error) error {
+		return interceptor(context.Background(), "/rpc", nil, nil, nil,
+			invokerCalls(func(int) error { return err }, &calls))
+	}
+
+	_ = invoke(status.Error(codes.Unavailable, "down"))
+	now = now.Add(2 * time.Minute)
+	if got := status.Code(invoke(status.Error(codes.DeadlineExceeded, "slow"))); got != codes.DeadlineExceeded {
+		t.Fatalf("probe code = %v", got)
+	}
+	// A timed-out probe must reopen the breaker instead of pinning half-open.
+	probeCalls := calls
+	if got := status.Code(invoke(nil)); got != codes.Unavailable {
+		t.Fatalf("breaker not reopened: code = %v", got)
+	}
+	if calls != probeCalls {
+		t.Fatalf("reopened breaker invoked the RPC: calls = %d", calls-probeCalls)
+	}
+	// After another cooldown a successful probe closes the breaker again.
+	now = now.Add(2 * time.Minute)
+	if err := invoke(nil); err != nil {
+		t.Fatalf("recovery probe err = %v", err)
+	}
+	before := calls
+	if err := invoke(nil); err != nil {
+		t.Fatalf("post-recovery call err = %v", err)
+	}
+	if calls != before+1 {
+		t.Fatalf("breaker did not close after recovery probe: calls = %d", calls-before)
+	}
+}
+
+// TestInterceptorProbeSettlesAfterCancellation covers a probe that exits on a
+// canceled context/sleeper: it must still leave half-open.
+func TestInterceptorProbeSettlesAfterCancellation(t *testing.T) {
+	cfg := DefaultResilienceConfig()
+	cfg.FailureThreshold = 1
+	cfg.Cooldown = time.Minute
+	now := time.Now()
+	calls := 0
+	var sleepErr error
+	interceptor := NewResilientInterceptor(cfg,
+		WithInterceptorClock(func() time.Time { return now }),
+		WithInterceptorSleep(func(context.Context, time.Duration) error { return sleepErr }))
+	invoke := func(err error) error {
+		return interceptor(context.Background(), "/rpc", nil, nil, nil,
+			invokerCalls(func(int) error { return err }, &calls))
+	}
+
+	_ = invoke(status.Error(codes.Unavailable, "down"))
+	now = now.Add(2 * time.Minute)
+	sleepErr = context.Canceled
+	if err := invoke(status.Error(codes.Unavailable, "down")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe err = %v", err)
+	}
+	// A canceled probe still has to leave half-open; otherwise every later RPC
+	// fails until the process restarts.
+	if got := status.Code(invoke(nil)); got != codes.Unavailable {
+		t.Fatalf("breaker not reopened after canceled probe: code = %v", got)
+	}
+}
+
+// TestInterceptorCountsDeadlineExceededAsFailure covers the closed-state path:
+// repeated deadline timeouts must trip the breaker.
+func TestInterceptorCountsDeadlineExceededAsFailure(t *testing.T) {
+	cfg := DefaultResilienceConfig()
+	cfg.FailureThreshold = 2
+	cfg.Cooldown = time.Minute
+	now := time.Now()
+	calls := 0
+	interceptor := NewResilientInterceptor(cfg,
+		WithInterceptorClock(func() time.Time { return now }),
+		WithInterceptorSleep(func(context.Context, time.Duration) error { return nil }))
+	invoke := func(err error) error {
+		return interceptor(context.Background(), "/rpc", nil, nil, nil,
+			invokerCalls(func(int) error { return err }, &calls))
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := invoke(context.DeadlineExceeded); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("call %d err = %v", i, err)
+		}
+	}
+	blocked := calls
+	if got := status.Code(invoke(nil)); got != codes.Unavailable {
+		t.Fatalf("deadlines did not open the breaker: code = %v", got)
+	}
+	if calls != blocked {
+		t.Fatalf("open breaker invoked the RPC: calls = %d", calls-blocked)
+	}
+}
