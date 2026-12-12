@@ -104,6 +104,21 @@ func serviceAccountSubject(isService bool) string {
 	return newID("svc")
 }
 
+// resolveServiceAccountID 在保存策略时决定机器 subject 的归属：
+//   - 退出 client_credentials：清空，旧 svc_ subject 立即失效；
+//   - 保持 client_credentials 且已有 subject：沿用，避免普通字段编辑
+//     （name/scopes/status）把已有 RBAC 绑定全部变成孤儿；
+//   - 新进入 client_credentials：生成新的 svc_ subject。
+func resolveServiceAccountID(existing string, grantTypes []string) string {
+	if !IsServiceAccount(grantTypes) {
+		return ""
+	}
+	if existing != "" {
+		return existing
+	}
+	return serviceAccountSubject(true)
+}
+
 func invalidApp(message string) error {
 	return response.NewAPIError(response.CodeValidation, message, nil)
 }
@@ -320,7 +335,7 @@ func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *do
 	app := &domain.App{
 		ID:                               newID("app"),
 		TenantID:                         tenantID,
-		ServiceAccountID:                 serviceAccountSubject(IsServiceAccount(policy.GrantTypes)),
+		ServiceAccountID:                 resolveServiceAccountID("", policy.GrantTypes),
 		ClientID:                         policy.ClientID,
 		Name:                             policy.Name,
 		ClientType:                       policy.ClientType,
@@ -449,8 +464,9 @@ func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (
 	}
 	app.Name, app.ClientType, app.TokenEndpointAuthMethod = policy.Name, policy.ClientType, policy.TokenEndpointAuthMethod
 	app.Status, app.SecretHash, app.UpdatedAt = policy.Status, policy.SecretHash, time.Now().UTC()
-	// 机器身份随 grant 切换生成或清空；旧 svc_ subject 立即失效（绑定仍需管理员撤销）。
-	app.ServiceAccountID = serviceAccountSubject(IsServiceAccount(policy.GrantTypes))
+	// 机器身份随 grant 切换生成或清空；保持机器身份时沿用既有 svc_ subject，
+	// 否则每次改 name/scopes/status 都会让已有 RBAC 绑定变成孤儿。
+	app.ServiceAccountID = resolveServiceAccountID(app.ServiceAccountID, policy.GrantTypes)
 	app.BackChannelLogoutURI = policy.BackChannelLogoutURI
 	app.BackChannelLogoutSessionRequired = policy.BackChannelLogoutSessionRequired
 	if app.RedirectURIs, err = marshalList(policy.RedirectURIs); err != nil {
