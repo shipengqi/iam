@@ -182,6 +182,11 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 	}
 	p := &domain.Permission{TenantID: tenantID, Code: code, Resource: resource,
 		Action: action, Effect: effect, Description: in.Description}
+	// 权限点定义是租户级事实：能新增权限点就能造出任意能力坐标，因此与角色
+	// 维护同一道租户级闸门，而不是只看 permission:create 这一个动作。
+	if err := s.authorizeRoleRoute(ctx, "createPermission"); err != nil {
+		return nil, err
+	}
 	if err := s.repo.CreatePermission(ctx, p); err != nil {
 		return nil, err
 	}
@@ -189,6 +194,10 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 }
 
 func (s *RBACAdminService) DeletePermission(ctx context.Context, id string) error {
+	// 删除权限点会静默削弱所有引用它的角色的能力，同样要求租户级维护范围。
+	if err := s.authorizeRoleRoute(ctx, "deletePermission"); err != nil {
+		return err
+	}
 	if err := s.repo.DeletePermission(ctx, id); err != nil {
 		return err
 	}
@@ -204,6 +213,11 @@ func (s *RBACAdminService) CreateRoleExclusion(ctx context.Context, roleA, roleB
 	rule, err := sod.Normalize(roleA, roleB)
 	if err != nil {
 		return nil, errValidation("role exclusions must contain two distinct roles")
+	}
+	// 互斥规则是租户级策略：发布或撤销一条规则会改变每个持有这两个角色的
+	// 主体的有效权限，因此要求租户级维护范围。
+	if err := s.authorizeRoleRoute(ctx, "createRoleExclusion"); err != nil {
+		return nil, err
 	}
 	for _, roleID := range []string{rule.RoleA, rule.RoleB} {
 		role, err := s.repo.GetRole(ctx, roleID)
@@ -239,6 +253,10 @@ func (s *RBACAdminService) ListRoleExclusions(ctx context.Context) ([]domain.Rol
 }
 
 func (s *RBACAdminService) DeleteRoleExclusion(ctx context.Context, id string) error {
+	// 撤销互斥规则会放开一条 SoD 约束，必须与发布同一道租户级闸门。
+	if err := s.authorizeRoleRoute(ctx, "deleteRoleExclusion"); err != nil {
+		return err
+	}
 	return s.repo.DeleteRoleExclusion(ctx, id)
 }
 
@@ -379,7 +397,7 @@ func (s *RBACAdminService) GrantPermission(ctx context.Context, roleID, permissi
 	if err := s.authorizeRoleRoute(ctx, "grantPermission"); err != nil {
 		return err
 	}
-	if err := s.authorizePermissionGrant(ctx, permissionID); err != nil {
+	if err := s.authorizePermissionGrant(ctx, roleID, permissionID); err != nil {
 		return err
 	}
 	if err := s.repo.GrantPermission(ctx, tenantID, roleID, permissionID); err != nil {
@@ -394,6 +412,9 @@ func (s *RBACAdminService) RevokePermission(ctx context.Context, roleID, permiss
 		return err
 	}
 	if err := s.authorizeRoleRoute(ctx, "revokePermission"); err != nil {
+		return err
+	}
+	if err := s.authorizePermissionRevoke(ctx, roleID, permissionID); err != nil {
 		return err
 	}
 	if err := s.repo.RevokePermission(ctx, tenantID, roleID, permissionID); err != nil {

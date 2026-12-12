@@ -115,7 +115,7 @@ func Build(infra Infra) (*App, error) {
 	rbacRepo := repository.NewGormRBACRepository(store)
 	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopeResolver, repository.NewGormRoleDelegationRepository(store))
 	groupGrantSvc := service.NewGroupGrantService(
-		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store))
+		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store), scopeResolver)
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store))
 	appRepo := repository.NewGormAppRepository(store)
 	rbacSvc.WithServiceAccounts(appRepo)
@@ -123,7 +123,7 @@ func Build(infra Infra) (*App, error) {
 	domainSvc := service.NewAppDomainService(domainRepo, domainverify.NewHTTPFetcher())
 	appSvc := service.NewAppService(appRepo, domainSvc)
 	idpSvc := service.NewIdPService(repository.NewGormIdentityProviderRepository(store))
-	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc)
+	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc, scopeResolver)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
 	pendingSvc := service.NewPendingService(repository.NewGormPendingRepository(store))
 	auditSvc := service.NewAuditService(repository.NewGormAuditRepository(store), store)

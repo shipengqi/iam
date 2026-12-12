@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -24,7 +25,7 @@ func TestGroupGrantRoutesCreateListEffectiveRevoke(t *testing.T) {
 	repo.Seed(domain.SCIMGroup{ID: "g1", TenantID: "t1", DisplayName: "Readers"},
 		domain.Role{ID: "r1", TenantID: "t1", Code: "reader", ScopeType: domain.ScopeTenant})
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
-	deps.GroupGrantSvc = service.NewGroupGrantService(repo, groupGrantEffectiveStub{})
+	deps.GroupGrantSvc = service.NewGroupGrantService(repo, groupGrantEffectiveStub{}, testsupport.TenantWideScope{})
 	router := handler.NewRouter(deps)
 
 	created := doJSON(t, router, http.MethodPost, "/api/v1/group-bindings",

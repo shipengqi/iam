@@ -24,6 +24,10 @@ type GroupGrantRepository interface {
 	List(ctx context.Context, groupID string) ([]domain.GroupRoleBinding, error)
 	// ListGroups 供绑定选择器和有效授权查询使用；只返回未删除的组。
 	ListGroups(ctx context.Context, offset, limit int) ([]domain.SCIMGroup, error)
+	// EffectiveRolePermissions 返回角色（含继承链上每一级）携带的权限行。
+	// 组绑定把角色授予组内每个成员，因此写路径必须据此校验调用方自身是否
+	// 持有同样的权限（权限超集）；只看直接权限会漏掉继承来的能力。
+	EffectiveRolePermissions(ctx context.Context, roleID string) ([]domain.Permission, error)
 }
 
 type GormGroupGrantRepository struct{ store *db.Store }
@@ -138,6 +142,56 @@ func (r *GormGroupGrantRepository) ListGroups(ctx context.Context, offset, limit
 	return out, nil
 }
 
+// EffectiveRolePermissions 沿 parent_id 链收集权限。逐级查询而不是递归 CTE：
+// 链长由 validateParent 限制在同一范围内，且这里必须对环保持安全。
+func (r *GormGroupGrantRepository) EffectiveRolePermissions(ctx context.Context, roleID string) ([]domain.Permission, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []domain.Permission{}
+	seen := map[string]bool{}
+	for current := strings.TrimSpace(roleID); current != "" && !seen[current]; {
+		seen[current] = true
+		var role domain.Role
+		if err := s.Where("id = ? AND deleted_at IS NULL", current).First(&role).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				// 未知或已删除的角色不携带权限；引用校验在写事务里给出 404。
+				return out, nil
+			}
+			return nil, err
+		}
+		direct, err := r.directRolePermissions(s, role.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, direct...)
+		current = role.ParentID
+	}
+	return out, nil
+}
+
+// directRolePermissions 读角色 → 权限的关联行。两次查询而不是一次 JOIN：
+// 租户过滤由 QueryTenant 作用在主表上，JOIN 的 ON 条件里再写一遍容易漏。
+func (r *GormGroupGrantRepository) directRolePermissions(s *gorm.DB, roleID string) ([]domain.Permission, error) {
+	var links []domain.RolePermission
+	if err := s.Where("role_id = ?", roleID).Find(&links).Error; err != nil {
+		return nil, err
+	}
+	if len(links) == 0 {
+		return []domain.Permission{}, nil
+	}
+	ids := make([]string, 0, len(links))
+	for _, link := range links {
+		ids = append(ids, link.PermissionID)
+	}
+	var out []domain.Permission
+	if err := s.Where("id IN ?", ids).Find(&out).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func notFoundOrErr(err error, entity string) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return response.NewAPIError(response.CodeNotFound, entity+" not found", nil)
@@ -148,22 +202,47 @@ func notFoundOrErr(err error, entity string) error {
 // MemoryGroupGrantRepository 是 handler/service 单测用的内存实现；写入不做
 // uow（由测试夹具决定是否模拟版本），但保持与 Gorm 实现相同的校验语义。
 type MemoryGroupGrantRepository struct {
-	bindings map[string]domain.GroupRoleBinding
-	groups   map[string]domain.SCIMGroup
-	roles    map[string]domain.Role
+	bindings    map[string]domain.GroupRoleBinding
+	groups      map[string]domain.SCIMGroup
+	roles       map[string]domain.Role
+	permissions map[string][]domain.Permission
 }
 
 func NewMemoryGroupGrantRepository() *MemoryGroupGrantRepository {
 	return &MemoryGroupGrantRepository{
-		bindings: map[string]domain.GroupRoleBinding{},
-		groups:   map[string]domain.SCIMGroup{},
-		roles:    map[string]domain.Role{},
+		bindings:    map[string]domain.GroupRoleBinding{},
+		groups:      map[string]domain.SCIMGroup{},
+		roles:       map[string]domain.Role{},
+		permissions: map[string][]domain.Permission{},
 	}
 }
 
 func (r *MemoryGroupGrantRepository) Seed(group domain.SCIMGroup, role domain.Role) {
 	r.groups[group.ID] = group
 	r.roles[role.ID] = role
+}
+
+// SeedRolePermissions 声明角色携带的权限，供权限超集校验的用例使用。
+func (r *MemoryGroupGrantRepository) SeedRolePermissions(roleID string, permissions ...domain.Permission) {
+	r.permissions[roleID] = permissions
+}
+
+// SeedRole 只登记角色（不配组），供继承链用例使用。
+func (r *MemoryGroupGrantRepository) SeedRole(role domain.Role) { r.roles[role.ID] = role }
+
+func (r *MemoryGroupGrantRepository) EffectiveRolePermissions(_ context.Context, roleID string) ([]domain.Permission, error) {
+	out := []domain.Permission{}
+	seen := map[string]bool{}
+	for current := roleID; current != "" && !seen[current]; {
+		seen[current] = true
+		role, ok := r.roles[current]
+		if !ok {
+			break
+		}
+		out = append(out, r.permissions[current]...)
+		current = role.ParentID
+	}
+	return out, nil
 }
 
 func (r *MemoryGroupGrantRepository) Create(_ context.Context, binding *domain.GroupRoleBinding) error {

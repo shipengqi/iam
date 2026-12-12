@@ -26,19 +26,46 @@ type UserDirectory interface {
 }
 
 // SCIMTokenService 负责一次性 Token 的生成、哈希、主体校验与仓储调用。
+//
+// SCIM 数据面按设计不做 RBAC 判定：Bearer Token 本身就是权威，`/scim/v2/Users/*`
+// 的读写删直接作用于租户内任意账号。因此签发口是唯一需要闸门的地方——它必须
+// 证明调用方持有租户级范围，否则一个只在本组织内持有 scim-token:create 的
+// 运维账号就能铸造出租户级供给凭据，绕过 /api/v1/users/:id/* 的账号闸门。
 type SCIMTokenService struct {
-	repo  repository.SCIMTokenRepository
-	users UserDirectory
+	repo   repository.SCIMTokenRepository
+	users  UserDirectory
+	scopes ScopeResolver
 }
 
-func NewSCIMTokenService(repo repository.SCIMTokenRepository, users UserDirectory) *SCIMTokenService {
-	return &SCIMTokenService{repo: repo, users: users}
+func NewSCIMTokenService(repo repository.SCIMTokenRepository, users UserDirectory, scopes ScopeResolver) *SCIMTokenService {
+	// 缺少权威范围时不能降级成「放行」：Token 是租户级供给凭据。
+	if scopes == nil {
+		panic("service: SCIM token scope resolver is required")
+	}
+	return &SCIMTokenService{repo: repo, users: users, scopes: scopes}
+}
+
+// mintAuthority 要求租户级签发范围。范围不可判定返回 503（"无法判断"不等于
+// "允许"），组织级范围返回 403。
+func (s *SCIMTokenService) mintAuthority(ctx context.Context) error {
+	scope, err := resolveRouteScope(ctx, s.scopes, "createSCIMToken")
+	if err != nil {
+		return err
+	}
+	if !scope.TenantWide {
+		return forbidden("minting a SCIM token requires tenant-level authority")
+	}
+	return nil
 }
 
 // Create 返回落库记录与仅此一次可见的明文 Token。
 func (s *SCIMTokenService) Create(ctx context.Context, in SCIMTokenCreateInput) (*domain.SCIMToken, string, error) {
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
+		return nil, "", err
+	}
+	// 闸门先于主体查询：越权调用无法据响应判断某个 user_id 是否存在。
+	if err := s.mintAuthority(ctx); err != nil {
 		return nil, "", err
 	}
 	name := strings.TrimSpace(in.Name)

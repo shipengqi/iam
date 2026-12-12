@@ -159,7 +159,7 @@ func stubPage[T any](rows []T, offset, limit int) []T {
 	return rows[offset:end]
 }
 
-func (r *stubRBACRepo) SetRolePermissions(context.Context, string, string, []string, []string, func(context.Context, []string) error) ([]string, int64, error) {
+func (r *stubRBACRepo) SetRolePermissions(context.Context, string, string, []string, []string, func(context.Context, []string, []string) error) ([]string, int64, error) {
 	panic("unexpected")
 }
 

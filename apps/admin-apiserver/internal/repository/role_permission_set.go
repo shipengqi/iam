@@ -32,8 +32,10 @@ func permissionIDs(ids []string) ([]string, error) {
 
 // SetRolePermissions owns the authoritative difference, optimistic conflict,
 // tenant references and one data/version/outbox commit. The authorization seam
-// runs inside that transaction before any change, including no-op retries.
-func (r *GormRBACRepository) SetRolePermissions(ctx context.Context, tenantID, roleID string, current, target []string, authorize func(context.Context, []string) error) ([]string, int64, error) {
+// runs inside that transaction before any change, including no-op retries, and
+// sees both halves of the difference: adding a permission and removing one are
+// different authorities (removing a deny row widens capability).
+func (r *GormRBACRepository) SetRolePermissions(ctx context.Context, tenantID, roleID string, current, target []string, authorize func(context.Context, []string, []string) error) ([]string, int64, error) {
 	if _, err := tenantForDeclared(ctx, tenantID); err != nil {
 		return nil, 0, err
 	}
@@ -85,7 +87,7 @@ func (r *GormRBACRepository) SetRolePermissions(ctx context.Context, tenantID, r
 				revokes = append(revokes, id)
 			}
 		}
-		if err := authorize(txctx, grants); err != nil {
+		if err := authorize(txctx, grants, revokes); err != nil {
 			return false, nil, err
 		}
 		if len(target) > 0 {

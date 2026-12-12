@@ -12,6 +12,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -84,11 +85,15 @@ func (f fakeDirectory) Get(_ context.Context, id string) (*domain.User, error) {
 func tokenCtx() context.Context { return domain.WithTenant(context.Background(), "t_scim") }
 
 func newTokenService() (*service.SCIMTokenService, *memTokenRepo) {
+	return newTokenServiceWithScopes(testsupport.TenantWideScope{})
+}
+
+func newTokenServiceWithScopes(scopes service.ScopeResolver) (*service.SCIMTokenService, *memTokenRepo) {
 	repo := newMemTokenRepo()
 	users := fakeDirectory{users: map[string]*domain.User{
 		"u_scim": {ID: "u_scim", TenantID: "t_scim", Status: "active"},
 	}}
-	return service.NewSCIMTokenService(repo, users), repo
+	return service.NewSCIMTokenService(repo, users, scopes), repo
 }
 
 func TestSCIMTokenCreateHashesPlaintext(t *testing.T) {
@@ -142,5 +147,52 @@ func TestSCIMTokenCreateRequiresKnownSubject(t *testing.T) {
 	_, _, err = svc.Create(tokenCtx(), service.SCIMTokenCreateInput{UserID: "u_unknown"})
 	if !errors.Is(err, repository.ErrNotFound) {
 		t.Fatalf("unknown subject must surface not found, got %v", err)
+	}
+}
+
+// ADMIN-05 item 4: the token is a tenant-wide provisioning credential, so the
+// mint must prove tenant-level authority. An operator holding scim-token:create
+// only through an organization-scoped role must not obtain one.
+func TestSCIMTokenCreateRequiresTenantWideScope(t *testing.T) {
+	svc, repo := newTokenServiceWithScopes(&grantScopes{orgs: map[string]map[string]bool{
+		"scim-token:create": {"org_a": true},
+	}})
+
+	_, _, err := svc.Create(tokenCtx(), service.SCIMTokenCreateInput{UserID: "u_scim"})
+	assertForbidden(t, err)
+	if tokens, _ := repo.List(tokenCtx()); len(tokens) != 0 {
+		t.Fatalf("rejected mint must not persist a token: %+v", tokens)
+	}
+
+	// 闸门先于主体查询：越权调用无法据响应判断 user_id 是否存在。
+	_, _, err = svc.Create(tokenCtx(), service.SCIMTokenCreateInput{UserID: "u_unknown"})
+	assertForbidden(t, err)
+}
+
+func TestSCIMTokenCreateFailsClosedWhenScopeUnavailable(t *testing.T) {
+	svc, repo := newTokenServiceWithScopes(&grantScopes{err: errors.New("policy store unavailable")})
+
+	_, _, err := svc.Create(tokenCtx(), service.SCIMTokenCreateInput{UserID: "u_scim"})
+	assertStateUnavailable(t, err)
+	if tokens, _ := repo.List(tokenCtx()); len(tokens) != 0 {
+		t.Fatalf("rejected mint must not persist a token: %+v", tokens)
+	}
+}
+
+// The gate must ask the coordinate the contract declares for the mint route, so
+// it cannot drift from the authorize middleware.
+func TestSCIMTokenCreateAsksDeclaredRouteCoordinate(t *testing.T) {
+	scopes := &grantScopes{tenantWide: map[string]bool{"scim-token:create": true}}
+	svc, _ := newTokenServiceWithScopes(scopes)
+
+	record, token, err := svc.Create(tokenCtx(), service.SCIMTokenCreateInput{UserID: "u_scim"})
+	if err != nil {
+		t.Fatalf("tenant-wide mint must be accepted: %v", err)
+	}
+	if record.ID == "" || token == "" {
+		t.Fatalf("tenant-wide mint returned no credential: %+v", record)
+	}
+	if len(scopes.calls) == 0 || scopes.calls[0] != (scopeCall{"scim-token:create", "create"}) {
+		t.Fatalf("gate asked %v, want first call %v", scopes.calls, scopeCall{"scim-token:create", "create"})
 	}
 }

@@ -272,14 +272,14 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 		ABACSvc:      service.NewABACService(nil, nil),
 		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository(), TenantWideScope{}, NoopDelegationCatalog{}),
 		GroupGrantSvc: service.NewGroupGrantService(
-			repository.NewMemoryGroupGrantRepository(), nil),
+			repository.NewMemoryGroupGrantRepository(), nil, TenantWideScope{}),
 		AppSvc:           service.NewAppService(nil),
 		AnalyticsSvc:     service.NewAnalyticsService(nil),
 		PendingSvc:       service.NewPendingService(nil),
 		BrandingSvc:      service.NewBrandingService(nil, NoopUOW{}),
 		AppBrandingSvc:   service.NewAppBrandingService(nil, nil, nil, NoopUOW{}),
 		IdPSvc:           service.NewIdPService(nil),
-		SCIMTokenSvc:     service.NewSCIMTokenService(nil, userSvc),
+		SCIMTokenSvc:     service.NewSCIMTokenService(nil, userSvc, TenantWideScope{}),
 		IdentityMappings: NoopIdentityMappings{},
 	}
 }

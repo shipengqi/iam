@@ -318,21 +318,46 @@ func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, 
 }
 
 // authorizePermissionGrant caps the permission set a role maintainer may add:
-// they must hold a matching permission themselves. Revocation is always safe
-// and only needs tenant-wide maintenance scope.
-func (s *RBACAdminService) authorizePermissionGrant(ctx context.Context, permissionID string) error {
+// they must hold a matching permission themselves, and when the target role is
+// tenant-scoped they must hold it tenant-wide.
+//
+// The second half matters because a tenant-scope role is inherited by every
+// organization: an operator who holds P only inside Org A could otherwise
+// attach P to a tenant-scope role and hand P to the whole tenant. The
+// coordinate is the permission row's own code/action — the same one the
+// enforcer projects — so a grant cannot be authorized on a different one.
+func (s *RBACAdminService) authorizePermissionGrant(ctx context.Context, roleID, permissionID string) error {
+	role, err := s.repo.GetRole(ctx, roleID)
+	if err != nil {
+		return err
+	}
 	p, err := s.repo.GetPermission(ctx, permissionID)
 	if err != nil {
 		return err
 	}
-	// The enforcer projects permissions.code into the policy resource; use the
-	// same coordinate here so a grant cannot be authorized on a different one.
-	scope, err := s.resolveScope(ctx, p.Code, strings.ToLower(p.Action))
+	scope, err := s.resolveScope(ctx, p.Code, rbac.ActionForPermissionCode(p.Code, p.Action))
 	if err != nil {
 		return err
 	}
-	if scope.Empty() && !scope.TenantWide {
+	if scope.Empty() {
 		return forbidden("cannot grant a permission the operator does not hold")
 	}
+	if role.ScopeType == domain.ScopeTenant && !scope.TenantWide {
+		return forbidden("granting a permission on a tenant-scope role requires tenant-wide authority")
+	}
 	return nil
+}
+
+// authorizePermissionRevoke only gates deny rows. Removing an allow row takes
+// capability away and is always safe; removing a deny row puts an explicitly
+// forbidden capability back, so it needs exactly the authority a grant needs.
+func (s *RBACAdminService) authorizePermissionRevoke(ctx context.Context, roleID, permissionID string) error {
+	p, err := s.repo.GetPermission(ctx, permissionID)
+	if err != nil {
+		return err
+	}
+	if rbac.NormalizeEffect(p.Effect) != "deny" {
+		return nil
+	}
+	return s.authorizePermissionGrant(ctx, roleID, permissionID)
 }

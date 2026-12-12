@@ -178,7 +178,7 @@ func TestRolePermissionSetRejectsCrossTenantReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewGormRBACRepository(db.New(gdb))
-	authorize := func(context.Context, []string) error { return nil }
+	authorize := func(context.Context, []string, []string) error { return nil }
 	_, _, err := repo.SetRolePermissions(ctx, tid, "foreign-role", []string{}, []string{}, authorize)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("foreign role: %v", err)

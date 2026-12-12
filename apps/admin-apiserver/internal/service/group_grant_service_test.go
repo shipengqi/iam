@@ -5,10 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	iamrbac "github.com/iam-platform/iam/packages/go/rbac"
 )
 
@@ -21,16 +24,99 @@ func (f fakeEffective) LoadForGroup(context.Context, string, string) ([]iamrbac.
 	return f.bindings, f.err
 }
 
-func TestGroupGrantServiceValidationAndLifecycle(t *testing.T) {
-	ctx := domain.WithTenant(context.Background(), "t1")
+// grantScopes answers each permission coordinate independently so a test can
+// model an operator who holds some coordinates tenant-wide and others only
+// inside one organization (or not at all).
+//
+// Coordinates are keyed by the permission code the contract declares as the
+// resource (e.g. "group-binding:create"), because that is the object the
+// authorize middleware resolves. The action is only recorded, not matched.
+type grantScopes struct {
+	tenantWide map[string]bool
+	orgs       map[string]map[string]bool
+	err        error
+	calls      []scopeCall
+}
+
+type scopeCall struct{ resource, action string }
+
+func (s *grantScopes) ResolveContext(_ context.Context, resource, action string) (datascope.Scope, error) {
+	s.calls = append(s.calls, scopeCall{resource, action})
+	if s.err != nil {
+		return datascope.Scope{}, s.err
+	}
+	if s.tenantWide[resource] {
+		return datascope.Scope{TenantID: "t1", TenantWide: true, Orgs: map[string]bool{}}, nil
+	}
+	if orgs := s.orgs[resource]; len(orgs) > 0 {
+		return datascope.Scope{TenantID: "t1", Orgs: orgs}, nil
+	}
+	return datascope.Scope{TenantID: "t1", Orgs: map[string]bool{}}, nil
+}
+
+func (s *grantScopes) Resolve(ctx context.Context, _, resource, action string) (datascope.Scope, error) {
+	return s.ResolveContext(ctx, resource, action)
+}
+
+// orgScopedGroupManager holds every group-binding coordinate only inside one
+// organization: exactly the caller ADMIN-05 item 1 escalated from.
+func orgScopedGroupManager() *grantScopes {
+	return &grantScopes{orgs: map[string]map[string]bool{
+		"group-binding:create":       {"org_a": true},
+		"group-binding:delete":       {"org_a": true},
+		"group-binding:read":         {"org_a": true},
+		"group-effective-grant:read": {"org_a": true},
+		"group:read":                 {"org_a": true},
+	}}
+}
+
+func tenantWideGroupManager(permissions ...string) *grantScopes {
+	wide := map[string]bool{
+		"group-binding:create":       true,
+		"group-binding:delete":       true,
+		"group-binding:read":         true,
+		"group-effective-grant:read": true,
+		"group:read":                 true,
+	}
+	for _, key := range permissions {
+		wide[key] = true
+	}
+	return &grantScopes{tenantWide: wide}
+}
+
+// grantFixture seeds one tenant-scope role carrying user:read and one reserved
+// superadmin role, then builds the service with the supplied authority.
+func grantFixture(t *testing.T, scopes service.ScopeResolver) (*service.GroupGrantService, *repository.MemoryGroupGrantRepository) {
+	t.Helper()
 	repo := repository.NewMemoryGroupGrantRepository()
 	repo.Seed(domain.SCIMGroup{ID: "g1", TenantID: "t1", DisplayName: "Readers"},
 		domain.Role{ID: "r1", TenantID: "t1", Code: "reader", ScopeType: domain.ScopeTenant})
 	repo.Seed(domain.SCIMGroup{ID: "g2", TenantID: "t1", DisplayName: "Admins"},
 		domain.Role{ID: "super", TenantID: "t1", Code: "superadmin", ScopeType: domain.ScopeTenant})
+	repo.SeedRolePermissions("r1", domain.Permission{
+		ID: "p1", TenantID: "t1", Code: "user:read", Resource: "user", Action: "read", Effect: "allow",
+	})
 	svc := service.NewGroupGrantService(repo, fakeEffective{bindings: []iamrbac.RoleBinding{
 		{TenantID: "t1", Subject: "u1", Role: "reader"},
-	}})
+	}}, scopes)
+	return svc, repo
+}
+
+func assertStateUnavailable(t *testing.T, err error) {
+	t.Helper()
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable || apiErr.HTTPStatus != 503 {
+		t.Fatalf("want 503 STATE_UNAVAILABLE, got %v", err)
+	}
+}
+
+func grantCtx() context.Context {
+	return domain.WithTenant(domain.WithUser(context.Background(), "u_operator"), "t1")
+}
+
+func TestGroupGrantServiceValidationAndLifecycle(t *testing.T) {
+	ctx := grantCtx()
+	svc, _ := grantFixture(t, tenantWideGroupManager("user:read"))
 
 	if _, err := svc.Create(ctx, service.GroupBindingInput{GroupID: " ", RoleID: "r1"}); err == nil {
 		t.Fatal("empty group must be rejected")
@@ -67,12 +153,123 @@ func TestGroupGrantServiceValidationAndLifecycle(t *testing.T) {
 
 func TestGroupGrantServiceTenantAndReaderFailClosed(t *testing.T) {
 	repo := repository.NewMemoryGroupGrantRepository()
-	svc := service.NewGroupGrantService(repo, nil)
+	svc := service.NewGroupGrantService(repo, nil, testsupport.TenantWideScope{})
 	if _, err := svc.Create(context.Background(), service.GroupBindingInput{GroupID: "g1", RoleID: "r1"}); !errors.Is(err, db.ErrTenantContextMissing) {
 		t.Fatalf("create without tenant = %v", err)
 	}
 	ctx := domain.WithTenant(context.Background(), "t1")
 	if _, err := svc.EffectiveGrants(ctx, "g1"); err == nil {
 		t.Fatal("effective grants without reader must fail closed")
+	}
+}
+
+// ADMIN-05 item 1: an operator who holds group-binding authority only inside
+// one organization must not be able to bind a tenant-scope role to a group.
+// The binding is inherited by every member of the group, including members
+// outside that organization.
+func TestGroupGrantWritesRequireTenantWideScope(t *testing.T) {
+	ctx := grantCtx()
+	svc, repo := grantFixture(t, orgScopedGroupManager())
+
+	_, err := svc.Create(ctx, service.GroupBindingInput{GroupID: "g1", RoleID: "r1"})
+	assertForbidden(t, err)
+	if list, listErr := repo.List(ctx, "g1"); listErr != nil || len(list) != 0 {
+		t.Fatalf("rejected create must not persist: %+v / %v", list, listErr)
+	}
+
+	// 撤销同样是租户级写：组织级调用方不能靠猜 id 解除别人的绑定。
+	assertForbidden(t, svc.Revoke(ctx, "b_unknown"))
+
+	// 读侧不报错，但看不到任何租户级行。
+	if list, listErr := svc.List(ctx, "g1"); listErr != nil || len(list) != 0 {
+		t.Fatalf("org-scoped list = %+v / %v", list, listErr)
+	}
+	if groups, listErr := svc.ListGroups(ctx, 0, 10); listErr != nil || len(groups) != 0 {
+		t.Fatalf("org-scoped groups = %+v / %v", groups, listErr)
+	}
+	if grants, listErr := svc.EffectiveGrants(ctx, "g1"); listErr != nil || len(grants) != 0 {
+		t.Fatalf("org-scoped effective grants = %+v / %v", grants, listErr)
+	}
+}
+
+// An unresolvable scope is "cannot decide", not "allowed": the write is refused
+// and nothing is persisted.
+func TestGroupGrantWritesFailClosedWhenScopeUnavailable(t *testing.T) {
+	ctx := grantCtx()
+	scopes := tenantWideGroupManager("user:read")
+	scopes.err = errors.New("policy store unavailable")
+	svc, repo := grantFixture(t, scopes)
+
+	_, err := svc.Create(ctx, service.GroupBindingInput{GroupID: "g1", RoleID: "r1"})
+	assertStateUnavailable(t, err)
+	if list, listErr := repo.List(ctx, "g1"); listErr != nil || len(list) != 0 {
+		t.Fatalf("rejected create must not persist: %+v / %v", list, listErr)
+	}
+}
+
+// A tenant-wide group manager still has to hold the permissions the role
+// confers: group-binding:create alone must not let it hand out user:read (or
+// anything stronger) to every member of a group.
+func TestGroupGrantRequiresCallerPermissionSuperset(t *testing.T) {
+	ctx := grantCtx()
+
+	svc, repo := grantFixture(t, tenantWideGroupManager()) // 不持有 user:read
+	_, err := svc.Create(ctx, service.GroupBindingInput{GroupID: "g1", RoleID: "r1"})
+	assertForbidden(t, err)
+	if list, listErr := repo.List(ctx, "g1"); listErr != nil || len(list) != 0 {
+		t.Fatalf("rejected create must not persist: %+v / %v", list, listErr)
+	}
+
+	// 只在某个组织内持有该权限，同样不足以挂到租户级组绑定上。
+	partial := tenantWideGroupManager()
+	partial.orgs = map[string]map[string]bool{"user:read": {"org_a": true}}
+	svc, _ = grantFixture(t, partial)
+	_, err = svc.Create(ctx, service.GroupBindingInput{GroupID: "g1", RoleID: "r1"})
+	assertForbidden(t, err)
+
+	// 持有该权限的租户级管理员可以绑定。
+	svc, _ = grantFixture(t, tenantWideGroupManager("user:read"))
+	if _, err := svc.Create(ctx, service.GroupBindingInput{GroupID: "g1", RoleID: "r1"}); err != nil {
+		t.Fatalf("tenant-wide superset must be accepted: %v", err)
+	}
+}
+
+// deny 权限只削减能力，不构成提权，因此不要求调用方持有。
+func TestGroupGrantSkipsDenyPermissionsInSupersetCheck(t *testing.T) {
+	repo := repository.NewMemoryGroupGrantRepository()
+	repo.Seed(domain.SCIMGroup{ID: "g1", TenantID: "t1", DisplayName: "Readers"},
+		domain.Role{ID: "r1", TenantID: "t1", Code: "reader", ScopeType: domain.ScopeTenant})
+	repo.SeedRolePermissions("r1", domain.Permission{
+		ID: "p1", TenantID: "t1", Code: "audit:read", Resource: "audit", Action: "read", Effect: "deny",
+	})
+	svc := service.NewGroupGrantService(repo, nil, tenantWideGroupManager())
+	if _, err := svc.Create(grantCtx(), service.GroupBindingInput{GroupID: "g1", RoleID: "r1"}); err != nil {
+		t.Fatalf("deny-only role must be bindable: %v", err)
+	}
+}
+
+// 继承链上的权限同样是「角色携带的权限」：绑定子角色等于把父角色的能力
+// 一并授予组成员，超集校验必须沿 parent_id 走完。
+func TestGroupGrantSupersetFollowsRoleInheritance(t *testing.T) {
+	repo := repository.NewMemoryGroupGrantRepository()
+	repo.Seed(domain.SCIMGroup{ID: "g1", TenantID: "t1", DisplayName: "Readers"},
+		domain.Role{ID: "r_child", TenantID: "t1", Code: "reader", ScopeType: domain.ScopeTenant, ParentID: "r_parent"})
+	repo.SeedRole(domain.Role{ID: "r_parent", TenantID: "t1", Code: "tenant-admin", ScopeType: domain.ScopeTenant})
+	repo.SeedRolePermissions("r_child", domain.Permission{
+		ID: "p_read", TenantID: "t1", Code: "user:read", Resource: "user", Action: "read", Effect: "allow",
+	})
+	repo.SeedRolePermissions("r_parent", domain.Permission{
+		ID: "p_delete", TenantID: "t1", Code: "user:delete", Resource: "user", Action: "delete", Effect: "allow",
+	})
+
+	// 只持有直接权限 user:read：继承来的 user:delete 仍应拦住这次绑定。
+	svc := service.NewGroupGrantService(repo, nil, tenantWideGroupManager("user:read"))
+	_, err := svc.Create(grantCtx(), service.GroupBindingInput{GroupID: "g1", RoleID: "r_child"})
+	assertForbidden(t, err)
+
+	// 两级的权限都持有才放行。
+	svc = service.NewGroupGrantService(repo, nil, tenantWideGroupManager("user:read", "user:delete"))
+	if _, err := svc.Create(grantCtx(), service.GroupBindingInput{GroupID: "g1", RoleID: "r_child"}); err != nil {
+		t.Fatalf("full superset must be accepted: %v", err)
 	}
 }

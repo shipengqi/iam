@@ -29,12 +29,17 @@ func (s *RBACAdminService) SetRolePermissions(ctx context.Context, roleID string
 	if err := s.authorizeRoleRoute(ctx, "setRolePermissions"); err != nil {
 		return RolePermissionsResult{}, err
 	}
-	permissions, version, err := s.repo.SetRolePermissions(ctx, tid, roleID, in.CurrentPermissionIDs, in.PermissionIDs, func(txctx context.Context, grants []string) error {
+	permissions, version, err := s.repo.SetRolePermissions(ctx, tid, roleID, in.CurrentPermissionIDs, in.PermissionIDs, func(txctx context.Context, grants, revokes []string) error {
 		if err := s.authorizeRoleRoute(txctx, "setRolePermissions"); err != nil {
 			return err
 		}
 		for _, id := range grants {
-			if err := s.authorizePermissionGrant(txctx, id); err != nil {
+			if err := s.authorizePermissionGrant(txctx, roleID, id); err != nil {
+				return err
+			}
+		}
+		for _, id := range revokes {
+			if err := s.authorizePermissionRevoke(txctx, roleID, id); err != nil {
 				return err
 			}
 		}
