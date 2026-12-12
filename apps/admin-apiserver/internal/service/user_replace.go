@@ -98,6 +98,8 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 				}
 				if u.Email != email {
 					u.Email = email
+					// 新地址尚未验证：不继承旧邮箱的验证时间，否则改绑后可绕过找回校验。
+					u.EmailVerifiedAt = nil
 					changed = true
 				}
 			}
@@ -122,6 +124,8 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 				}
 				if u.Phone != phone {
 					u.Phone = phone
+					// 新号码尚未验证：不继承旧号码的验证时间。
+					u.PhoneVerifiedAt = nil
 					changed = true
 				}
 			}

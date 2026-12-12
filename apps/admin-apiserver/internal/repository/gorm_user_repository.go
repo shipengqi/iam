@@ -177,6 +177,36 @@ func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset
 	return list, err
 }
 
+// userUpdateColumns 是成功 CAS 后写入的全部可变列。验证时间也属于账号资料：
+// 遗漏它们会让「管理员确认邮箱」看起来成功、回读却是 null，也会让改绑后的
+// 新邮箱/手机号继续继承旧的已验证状态。
+func userUpdateColumns(u *domain.User, credentialVersion int64) map[string]any {
+	return map[string]any{
+		"username":           u.Username,
+		"phone":              u.Phone,
+		"email":              u.Email,
+		"password_hash":      u.PasswordHash,
+		"display_name":       u.DisplayName,
+		"avatar_url":         u.AvatarURL,
+		"title":              u.Title,
+		"user_type":          u.UserType,
+		"preferred_language": u.PreferredLanguage,
+		"locale":             u.Locale,
+		"timezone":           u.Timezone,
+		"status":             u.Status,
+		"mfa_enabled":        u.MFAEnabled,
+		"mfa_required":       u.MFARequired,
+		"email_verified_at":  u.EmailVerifiedAt,
+		"phone_verified_at":  u.PhoneVerifiedAt,
+		"credential_version": credentialVersion,
+		"failed_count":       u.FailedCount,
+		"locked_until":       u.LockedUntil,
+		// last_login_at 只由认证链路写入；admin 资料编辑不得把它覆盖成旧值。
+		"updated_at": u.UpdatedAt,
+		"version":    gorm.Expr("version + 1"),
+	}
+}
+
 // Update 只写本仓储拥有的可变列，并对 id/tenant_id/软删做显式限定。
 //
 // 字段级 Updates(map) 取代整体 Save，消除两类丢更新——
@@ -213,28 +243,7 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 			credentialVersion, _ = credentialgeneration.Next(old, *u)
 			res := tx.Model(&domain.User{}).
 				Where("id = ? AND deleted_at IS NULL AND version = ?", u.ID, u.Version).
-				Updates(map[string]any{
-					"username":           u.Username,
-					"phone":              u.Phone,
-					"email":              u.Email,
-					"password_hash":      u.PasswordHash,
-					"display_name":       u.DisplayName,
-					"avatar_url":         u.AvatarURL,
-					"title":              u.Title,
-					"user_type":          u.UserType,
-					"preferred_language": u.PreferredLanguage,
-					"locale":             u.Locale,
-					"timezone":           u.Timezone,
-					"status":             u.Status,
-					"mfa_enabled":        u.MFAEnabled,
-					"mfa_required":       u.MFARequired,
-					"credential_version": credentialVersion,
-					"failed_count":       u.FailedCount,
-					"locked_until":       u.LockedUntil,
-					// last_login_at 只由认证链路写入；admin 资料编辑不得把它覆盖成旧值。
-					"updated_at":         u.UpdatedAt,
-					"version":            gorm.Expr("version + 1"),
-				})
+				Updates(userUpdateColumns(u, credentialVersion))
 			if res.Error != nil {
 				return res.Error
 			}

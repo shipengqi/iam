@@ -280,6 +280,61 @@ func TestUserBindEmailClearsVerifiedState(t *testing.T) {
 	}
 }
 
+func TestUserBindPhoneClearsVerifiedState(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass"})
+	now := time.Now()
+	u.PhoneVerifiedAt = &now
+	if err := ur.Update(userCtx(), u); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.BindPhone(userCtx(), u.ID, "13900000009")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PhoneVerifiedAt != nil {
+		t.Fatal("new phone must not inherit verified state")
+	}
+	stored, _ := ur.GetByID(userCtx(), u.ID)
+	if stored.PhoneVerifiedAt != nil {
+		t.Fatal("cleared phone verification must be persisted")
+	}
+}
+
+func TestUserClearIdentifiersClearsVerifiedState(t *testing.T) {
+	svc, ur, _ := newUserService()
+	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass"})
+	now := time.Now()
+	u.EmailVerifiedAt = &now
+	u.PhoneVerifiedAt = &now
+	if err := ur.Update(userCtx(), u); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.ClearEmail(userCtx(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClearPhone(userCtx(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := ur.GetByID(userCtx(), u.ID)
+	if stored.Email != "" || stored.Phone != "" {
+		t.Fatalf("identifiers not cleared: %+v", stored)
+	}
+	if stored.EmailVerifiedAt != nil || stored.PhoneVerifiedAt != nil {
+		t.Fatal("cleared identifiers must not keep verification timestamps")
+	}
+
+	// 标识已经清空时再次清除仍是幂等 no-op。
+	if _, err := svc.ClearEmail(userCtx(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ClearPhone(userCtx(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUserDelete(t *testing.T) {
 	pub := &capturingPublisher{}
 	svc, ur, _ := newUserService(withPublisher(pub))

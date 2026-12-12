@@ -508,6 +508,8 @@ func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.
 				return false, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
 			}
 			u.Phone = phone
+			// 新号码尚未验证：清空验证时间，避免改绑后直接继承已验证状态。
+			u.PhoneVerifiedAt = nil
 			return false, nil
 		},
 	})
@@ -546,10 +548,11 @@ func (s *UserService) ClearPhone(ctx context.Context, id string) (*domain.User, 
 		Revoke: ReasonPhoneChanged,
 		Event:  "phone_changed",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if u.Phone == "" {
+			if u.Phone == "" && u.PhoneVerifiedAt == nil {
 				return true, nil
 			}
 			u.Phone = ""
+			u.PhoneVerifiedAt = nil
 			return false, nil
 		},
 	})

@@ -113,6 +113,64 @@ func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 	}
 }
 
+func TestReplaceClearsVerificationWhenIdentifierChanges(t *testing.T) {
+	svc, repo, _, _ := newReplaceService(t, &recordingTx{})
+	stored, err := repo.GetByID(userCtx(), "u_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	stored.EmailVerifiedAt = &now
+	stored.PhoneVerifiedAt = &now
+	if err := repo.Update(userCtx(), stored); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+		Email: strPtr("next@example.com"),
+		Phone: strPtr("13800000009"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EmailVerifiedAt != nil || got.PhoneVerifiedAt != nil {
+		t.Fatalf("changed identifiers inherited verification: %+v", got)
+	}
+	reloaded, err := repo.GetByID(userCtx(), "u_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.EmailVerifiedAt != nil || reloaded.PhoneVerifiedAt != nil {
+		t.Fatal("cleared verification must be persisted")
+	}
+}
+
+func TestReplaceKeepsVerificationWhenIdentifierUnchanged(t *testing.T) {
+	svc, repo, _, _ := newReplaceService(t, &recordingTx{})
+	stored, err := repo.GetByID(userCtx(), "u_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	stored.EmailVerifiedAt = &now
+	stored.PhoneVerifiedAt = &now
+	if err := repo.Update(userCtx(), stored); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+		Email: strPtr("old@example.com"),
+		Phone: strPtr("13800000001"),
+		Title: strPtr("Lead"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EmailVerifiedAt == nil || got.PhoneVerifiedAt == nil {
+		t.Fatal("unchanged identifiers must keep their verification timestamps")
+	}
+}
+
 func TestReplaceDependentRowFailurePropagates(t *testing.T) {
 	svc, repo, _, publisher := newReplaceService(t, &recordingTx{})
 	failure := errors.New("extension row unavailable")

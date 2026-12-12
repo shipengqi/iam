@@ -74,6 +74,45 @@ func TestB1AccountDataAndGenerationCommitTogether(t *testing.T) {
 	}
 }
 
+func TestB1UserUpdatePersistsVerificationTimestamps(t *testing.T) {
+	gdb, ctx, _, uid := dbtest.New(t)
+	repo := repository.NewGormUserRepository(db.New(gdb))
+	u, err := repo.GetByID(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := time.Now().UTC().Truncate(time.Microsecond)
+	u.EmailVerifiedAt = &verified
+	u.PhoneVerifiedAt = &verified
+	if err := repo.Update(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetByID(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EmailVerifiedAt == nil || !got.EmailVerifiedAt.Equal(verified) {
+		t.Fatalf("email_verified_at not persisted: %v", got.EmailVerifiedAt)
+	}
+	if got.PhoneVerifiedAt == nil || !got.PhoneVerifiedAt.Equal(verified) {
+		t.Fatalf("phone_verified_at not persisted: %v", got.PhoneVerifiedAt)
+	}
+
+	// 改绑时清空必须同样落库，否则新标识会继承旧的已验证状态。
+	got.EmailVerifiedAt = nil
+	got.PhoneVerifiedAt = nil
+	if err := repo.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := repo.GetByID(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.EmailVerifiedAt != nil || cleared.PhoneVerifiedAt != nil {
+		t.Fatalf("cleared verification not persisted: %v / %v", cleared.EmailVerifiedAt, cleared.PhoneVerifiedAt)
+	}
+}
+
 func TestB1BindingWriterUsesCurrentMemberLifecycle(t *testing.T) {
 	gdb, ctx, tid, uid := dbtest.New(t)
 	database := db.New(gdb)
