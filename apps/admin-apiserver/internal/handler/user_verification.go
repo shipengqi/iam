@@ -30,5 +30,5 @@ func (r *Router) markUserEmailVerified(c *gin.Context) {
 	}
 	// The confirmation writes through the same User Account module but the
 	// response is the authoritative member projection, like every other read.
-	r.writeMember(c.Writer, c.Request.Context(), "/api/v1/users/:id", "get", c.Param("id"))
+	r.writeMember(c.Writer, c.Request.Context(), "getUser", c.Param("id"))
 }

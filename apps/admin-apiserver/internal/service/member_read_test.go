@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 type memberReadPortStub struct {
@@ -201,7 +203,7 @@ func TestLastLoginOnlyInTenantWideView(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			port := &memberReadPortStub{memberships: map[string][]domain.UserOrg{}}
 			read := newMemberRead(port, lastLoginResolver{scope: tc.scope})
-			scopes, err := read.scopes(context.Background(), "/api/v1/users", "get")
+			scopes, err := read.scopes(context.Background(), "getUser")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -214,5 +216,126 @@ func TestLastLoginOnlyInTenantWideView(t *testing.T) {
 				t.Fatalf("last_login_at present = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// recordingResolver records the semantic coordinates the read module asks for.
+// It must receive permissions.code / action values, never HTTP templates.
+type recordingResolver struct {
+	scope, roleScope         datascope.Scope
+	resource, action         string
+	roleResource, roleAction string
+}
+
+func (r *recordingResolver) ResolveContext(_ context.Context, resource, action string) (datascope.Scope, error) {
+	r.resource, r.action = resource, action
+	return r.scope, nil
+}
+
+func (r *recordingResolver) Resolve(_ context.Context, _ string, resource, action string) (datascope.Scope, error) {
+	r.roleResource, r.roleAction = resource, action
+	return r.roleScope, nil
+}
+
+// memberRepoStub is a structural MemberRepository. Only TransitionMembership
+// captures state; the read methods return empty pages.
+type memberRepoStub struct {
+	transitionScope datascope.Scope
+}
+
+func (s *memberRepoStub) ListScoped(context.Context, datascope.Scope, string, string, string, int, int) ([]domain.User, error) {
+	return []domain.User{}, nil
+}
+
+func (s *memberRepoStub) CountScoped(context.Context, datascope.Scope, string, string, string) (int64, error) {
+	return 0, nil
+}
+
+func (s *memberRepoStub) GetScoped(context.Context, datascope.Scope, string) (*domain.User, error) {
+	return &domain.User{ID: "u1"}, nil
+}
+
+func (s *memberRepoStub) MembershipsForUsers(context.Context, datascope.Scope, []string) (map[string][]domain.UserOrg, error) {
+	return map[string][]domain.UserOrg{}, nil
+}
+
+func (s *memberRepoStub) RolesForUsers(context.Context, datascope.Scope, []string) (map[string][]string, error) {
+	return map[string][]string{}, nil
+}
+
+func (s *memberRepoStub) TransitionMembership(_ context.Context, scope datascope.Scope, _, _ string) error {
+	s.transitionScope = scope
+	return nil
+}
+
+func (s *memberRepoStub) AddMembership(context.Context, datascope.Scope, string, string) error {
+	return nil
+}
+
+func memberCtx() context.Context {
+	return domain.WithUser(domain.WithTenant(context.Background(), "t1"), "u1")
+}
+
+// TestMemberReadResolvesSemanticPermissionCoordinates proves a route ID is
+// translated to the contract's semantic policy coordinate (ADMIN-03), not the
+// HTTP template or verb that used to be passed here.
+func TestMemberReadResolvesSemanticPermissionCoordinates(t *testing.T) {
+	resolver := &recordingResolver{
+		scope:     datascope.Scope{TenantID: "t1", TenantWide: true},
+		roleScope: scopeOf("A"),
+	}
+	read := newMemberRead(&memberReadPortStub{}, resolver)
+	if _, err := read.scopes(memberCtx(), "getUser"); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.resource != "user:read" || resolver.action != "read" {
+		t.Fatalf("member coordinate = %q/%q, want user:read/read", resolver.resource, resolver.action)
+	}
+	if resolver.roleResource != "binding:read" || resolver.roleAction != "read" {
+		t.Fatalf("role coordinate = %q/%q, want binding:read/read", resolver.roleResource, resolver.roleAction)
+	}
+}
+
+// TestMemberReadFailsClosedOnUndeclaredRoute proves an HTTP template or an
+// unknown route ID can never become a policy object.
+func TestMemberReadFailsClosedOnUndeclaredRoute(t *testing.T) {
+	read := newMemberRead(&memberReadPortStub{}, &recordingResolver{})
+	_, err := read.scopes(context.Background(), "/api/v1/users")
+	if err == nil {
+		t.Fatal("undeclared route must fail closed")
+	}
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
+		t.Fatalf("err = %v, want %s", err, response.CodeStateUnavailable)
+	}
+}
+
+// TestMemberServiceListUsesRouteCoordinate covers an org-scoped route: the
+// declared coordinate is org-user:read/read.
+func TestMemberServiceListUsesRouteCoordinate(t *testing.T) {
+	resolver := &recordingResolver{scope: datascope.Scope{TenantID: "t1", TenantWide: true}}
+	svc := NewMemberService(&memberRepoStub{}, resolver)
+	if _, err := svc.List(memberCtx(), "listOrgUsers", "", "", "", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.resource != "org-user:read" || resolver.action != "read" {
+		t.Fatalf("list coordinate = %q/%q, want org-user:read/read", resolver.resource, resolver.action)
+	}
+}
+
+// TestSetMembershipStatusUsesRouteCoordinate proves the write side also uses the
+// declared semantic coordinate and hands that scope to the repository.
+func TestSetMembershipStatusUsesRouteCoordinate(t *testing.T) {
+	resolver := &recordingResolver{scope: scopeOf("A")}
+	repo := &memberRepoStub{}
+	svc := NewMemberService(repo, resolver)
+	if err := svc.SetMembershipStatus(memberCtx(), "setMembershipStatus", "m1", domain.MembershipSuspended); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.resource != "membership-statu:update" || resolver.action != "update" {
+		t.Fatalf("transition coordinate = %q/%q, want membership-statu:update/update", resolver.resource, resolver.action)
+	}
+	if !repo.transitionScope.Allows("A") {
+		t.Fatalf("repository got empty transition scope: %+v", repo.transitionScope)
 	}
 }

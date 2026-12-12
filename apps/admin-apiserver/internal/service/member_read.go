@@ -36,15 +36,25 @@ func newMemberRead(repo memberReadPort, resolver ScopeResolver) *memberRead {
 }
 
 // scopes derives member visibility and role-query permission from the same
-// subject. Either scope being unavailable fails closed before any row read.
-func (r *memberRead) scopes(ctx context.Context, resource, action string) (memberScopes, error) {
-	members, err := r.resolver.ResolveContext(ctx, resource, action)
+// subject. Both coordinates come from the contract route declaration, never
+// from an HTTP template or verb. Either scope being unavailable fails closed
+// before any row read.
+func (r *memberRead) scopes(ctx context.Context, routeID string) (memberScopes, error) {
+	perm, err := routePermission(routeID)
+	if err != nil {
+		return memberScopes{}, scopeError(err)
+	}
+	members, err := r.resolver.ResolveContext(ctx, perm.Resource, perm.Action)
 	if err != nil {
 		return memberScopes{}, scopeError(err)
 	}
 	scopes := memberScopes{members: members}
 	if subject, ok := domain.UserIDFromContext(ctx); ok {
-		roles, err := r.resolver.Resolve(ctx, subject, "/api/v1/role-bindings", "get")
+		rolePerm, err := routePermission("listBindings")
+		if err != nil {
+			return memberScopes{}, scopeError(err)
+		}
+		roles, err := r.resolver.Resolve(ctx, subject, rolePerm.Resource, rolePerm.Action)
 		if err != nil {
 			return memberScopes{}, scopeError(err)
 		}

@@ -613,7 +613,7 @@ func (r *Router) getUser(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	r.writeMember(w, ctx, c.FullPath(), "get", c.Param("id"))
+	r.writeMember(w, ctx, "getUser", c.Param("id"))
 }
 
 func (r *Router) listUsers(c *gin.Context) {
@@ -633,7 +633,7 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", "", q, c.Query("status"), offset, limit)
+	page, err := r.memberSvc.List(ctx, "listUsers", "", q, c.Query("status"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -648,7 +648,7 @@ func (r *Router) exportUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", "")
+	items, err := r.memberSvc.Export(ctx, "exportUsers", "")
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -894,7 +894,7 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	page, err := r.memberSvc.List(ctx, c.FullPath(), "get", c.Param("id"), q, c.Query("status"), offset, limit)
+	page, err := r.memberSvc.List(ctx, "listOrgUsers", c.Param("id"), q, c.Query("status"), offset, limit)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -909,7 +909,7 @@ func (r *Router) exportOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	items, err := r.memberSvc.Export(ctx, c.FullPath(), "get", c.Param("id"))
+	items, err := r.memberSvc.Export(ctx, "exportOrgUsers", c.Param("id"))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -931,7 +931,7 @@ func (r *Router) setMembershipStatus(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if err := r.memberSvc.SetMembershipStatus(ctx, c.FullPath(), "patch", c.Param("membership_id"), in.Status); err != nil {
+	if err := r.memberSvc.SetMembershipStatus(ctx, "setMembershipStatus", c.Param("membership_id"), in.Status); err != nil {
 		response.Fail(w, err)
 		return
 	}

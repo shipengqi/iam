@@ -64,8 +64,8 @@ func NewMemberService(repo repository.MemberRepository, resolver ScopeResolver) 
 	return &MemberService{repo: repo, resolver: resolver, read: newMemberRead(repo, resolver)}
 }
 
-func (s *MemberService) List(ctx context.Context, resource, action, orgID, q, status string, offset, limit int) (*MemberPage, error) {
-	scopes, err := s.read.scopes(ctx, resource, action)
+func (s *MemberService) List(ctx context.Context, routeID, orgID, q, status string, offset, limit int) (*MemberPage, error) {
+	scopes, err := s.read.scopes(ctx, routeID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,8 +88,8 @@ func (s *MemberService) List(ctx context.Context, resource, action, orgID, q, st
 	return &MemberPage{Items: views, Total: total, Offset: page.Offset, Limit: page.Limit}, nil
 }
 
-func (s *MemberService) Export(ctx context.Context, resource, action, orgID string) ([]MemberView, error) {
-	scopes, err := s.read.scopes(ctx, resource, action)
+func (s *MemberService) Export(ctx context.Context, routeID, orgID string) ([]MemberView, error) {
+	scopes, err := s.read.scopes(ctx, routeID)
 	if err != nil {
 		return nil, err
 	}
@@ -100,8 +100,8 @@ func (s *MemberService) Export(ctx context.Context, resource, action, orgID stri
 	return s.read.project(ctx, scopes, users)
 }
 
-func (s *MemberService) Get(ctx context.Context, resource, action, userID string) (*MemberView, error) {
-	scopes, err := s.read.scopes(ctx, resource, action)
+func (s *MemberService) Get(ctx context.Context, routeID, userID string) (*MemberView, error) {
+	scopes, err := s.read.scopes(ctx, routeID)
 	if err != nil {
 		return nil, err
 	}
@@ -119,8 +119,12 @@ func (s *MemberService) Get(ctx context.Context, resource, action, userID string
 // SetMembershipStatus rechecks the member's organization inside the same
 // transaction as the transition. Suspending keeps the member queryable; ending
 // terminates only this membership lifecycle and revokes its grants.
-func (s *MemberService) SetMembershipStatus(ctx context.Context, resource, action, membershipID, status string) error {
-	scope, err := s.resolver.ResolveContext(ctx, resource, action)
+func (s *MemberService) SetMembershipStatus(ctx context.Context, routeID, membershipID, status string) error {
+	perm, err := routePermission(routeID)
+	if err != nil {
+		return scopeError(err)
+	}
+	scope, err := s.resolver.ResolveContext(ctx, perm.Resource, perm.Action)
 	if err != nil {
 		return scopeError(err)
 	}

@@ -73,12 +73,13 @@ func TestD1RealDependencies(t *testing.T) {
 	suspendedMember := join(uSuspended, a, domain.MembershipSuspended)
 	join(uA1, a1, domain.MembershipActive)
 
-	permUsers := domain.Permission{ID: "p_users" + tid, TenantID: tid, Code: "d1_users_list", Resource: "/api/v1/users", Action: "*"}
-	permUsersSub := domain.Permission{ID: "p_users_sub" + tid, TenantID: tid, Code: "d1_users_sub", Resource: "/api/v1/users/*", Action: "*"}
-	permOrgUsers := domain.Permission{ID: "p_org_users" + tid, TenantID: tid, Code: "d1_org_users_list", Resource: "/api/v1/orgs/:id/users", Action: "*"}
-	permOrgUsersSub := domain.Permission{ID: "p_org_users_sub" + tid, TenantID: tid, Code: "d1_org_users_sub", Resource: "/api/v1/orgs/:id/users/*", Action: "*"}
-	permBindings := domain.Permission{ID: "p_bind" + tid, TenantID: tid, Code: "d1_bindings_get", Resource: "/api/v1/role-bindings", Action: "get"}
-	for _, p := range []domain.Permission{permUsers, permUsersSub, permOrgUsers, permOrgUsersSub, permBindings} {
+	// Permission resources are semantic policy coordinates (permissions.code),
+	// not HTTP templates. They mirror the admincontract route declarations.
+	permUserRead := domain.Permission{ID: "p_users" + tid, TenantID: tid, Code: "user:read", Action: "read"}
+	permOrgUserRead := domain.Permission{ID: "p_org_users" + tid, TenantID: tid, Code: "org-user:read", Action: "read"}
+	permMembershipUpdate := domain.Permission{ID: "p_membership_update" + tid, TenantID: tid, Code: "membership-statu:update", Action: "update"}
+	permBindings := domain.Permission{ID: "p_bind" + tid, TenantID: tid, Code: "binding:read", Action: "read"}
+	for _, p := range []domain.Permission{permUserRead, permOrgUserRead, permMembershipUpdate, permBindings} {
 		if err := rbacRepo.CreatePermission(ctx, &p); err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +96,7 @@ func TestD1RealDependencies(t *testing.T) {
 	rRoleRead := role("d1_role_read", domain.ScopeOrganization)
 	rTenant := role("d1_tenant", domain.ScopeTenant)
 	for _, id := range []string{rExact.ID, rInherit.ID, rTenant.ID} {
-		for _, p := range []domain.Permission{permUsers, permUsersSub, permOrgUsers, permOrgUsersSub} {
+		for _, p := range []domain.Permission{permUserRead, permOrgUserRead, permMembershipUpdate} {
 			if err := rbacRepo.GrantPermission(ctx, tid, id, p.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -130,11 +131,11 @@ func TestD1RealDependencies(t *testing.T) {
 	roleReadCtx := domain.WithUser(ctx, opRoleRead)
 	tenantCtx := domain.WithUser(ctx, opTenant)
 
-	exact, err := resolver.ResolveContext(exactCtx, "/api/v1/users", "get")
+	exact, err := resolver.ResolveContext(exactCtx, "user:read", "read")
 	if err != nil || exact.Empty() || !exact.Allows(a) || exact.Allows(a1) || exact.Allows(b) {
 		t.Fatalf("exact scope = %+v, err = %v", exact, err)
 	}
-	inherited, err := resolver.ResolveContext(inheritCtx, "/api/v1/users", "get")
+	inherited, err := resolver.ResolveContext(inheritCtx, "user:read", "read")
 	if err != nil || !inherited.Allows(a) || !inherited.Allows(a1) || inherited.Allows(b) {
 		t.Fatalf("inherited scope = %+v, err = %v", inherited, err)
 	}
@@ -147,7 +148,7 @@ func TestD1RealDependencies(t *testing.T) {
 		}
 		return false
 	}
-	exactPage, err := svc.List(exactCtx, "/api/v1/users", "get", "", "", "", 0, 100)
+	exactPage, err := svc.List(exactCtx, "listUsers", "", "", "", 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,19 +159,19 @@ func TestD1RealDependencies(t *testing.T) {
 	if exactPage.Total != int64(len(exactPage.Items)) || exactPage.Total != 6 {
 		t.Fatalf("exact total = %d, items = %d", exactPage.Total, len(exactPage.Items))
 	}
-	inheritPage, err := svc.List(inheritCtx, "/api/v1/users", "get", "", "", "", 0, 100)
+	inheritPage, err := svc.List(inheritCtx, "listUsers", "", "", "", 0, 100)
 	if err != nil || !contains(inheritPage.Items, uA1) || inheritPage.Total != 7 {
 		t.Fatalf("inherit page = %+v, err = %v", inheritPage, err)
 	}
-	if _, err := svc.List(exactCtx, "/api/v1/users", "get", b, "", "", 0, 100); err == nil {
+	if _, err := svc.List(exactCtx, "listUsers", b, "", "", 0, 100); err == nil {
 		t.Fatal("out-of-scope org selector was accepted")
 	}
-	exported, err := svc.Export(exactCtx, "/api/v1/users/export", "get", "")
+	exported, err := svc.Export(exactCtx, "exportUsers", "")
 	if err != nil || len(exported) != 6 || contains(exported, uB) {
 		t.Fatalf("export = %+v, err = %v", exported, err)
 	}
 
-	view, err := svc.Get(exactCtx, "/api/v1/users/:id", "get", uAB)
+	view, err := svc.Get(exactCtx, "getUser", uAB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,39 +190,39 @@ func TestD1RealDependencies(t *testing.T) {
 			t.Fatalf("member view leaked %s: %s", leaked, raw)
 		}
 	}
-	roleView, err := svc.Get(roleReadCtx, "/api/v1/users/:id", "get", uAB)
+	roleView, err := svc.Get(roleReadCtx, "getUser", uAB)
 	if err != nil || len(roleView.Roles) == 0 {
 		t.Fatalf("role query view = %+v, err = %v", roleView, err)
 	}
 
-	if _, err := svc.Get(exactCtx, "/api/v1/users/:id", "get", uB); err == nil {
+	if _, err := svc.Get(exactCtx, "getUser", uB); err == nil {
 		t.Fatal("out-of-scope member was readable")
 	}
-	if _, err := svc.Get(exactCtx, "/api/v1/users/:id", "get", uSuspended); err != nil {
+	if _, err := svc.Get(exactCtx, "getUser", uSuspended); err != nil {
 		t.Fatalf("suspended member must remain manageable: %v", err)
 	}
 
 	// A target tenant that differs from the identity domain yields no scope.
 	otherCtx := domain.WithUser(domain.WithTenant(context.Background(), tid+"other"), opExact)
-	other, err := resolver.ResolveContext(otherCtx, "/api/v1/users", "get")
+	other, err := resolver.ResolveContext(otherCtx, "user:read", "read")
 	if err != nil || !other.Empty() {
 		t.Fatalf("source/target tenant separation failed: %+v, err = %v", other, err)
 	}
 
 	// The scope is rechecked inside the writing transaction.
-	if err := svc.SetMembershipStatus(exactCtx, "/api/v1/orgs/:id/users/:membership_id/status", "patch", primaryB.ID, domain.MembershipSuspended); err == nil {
+	if err := svc.SetMembershipStatus(exactCtx, "setMembershipStatus", primaryB.ID, domain.MembershipSuspended); err == nil {
 		t.Fatal("out-of-scope membership transition succeeded")
 	}
-	if err := svc.SetMembershipStatus(exactCtx, "/api/v1/orgs/:id/users/:membership_id/status", "patch", suspendedMember.ID, domain.MembershipActive); err != nil {
+	if err := svc.SetMembershipStatus(exactCtx, "setMembershipStatus", suspendedMember.ID, domain.MembershipActive); err != nil {
 		t.Fatalf("in-scope membership restore failed: %v", err)
 	}
-	if err := svc.SetMembershipStatus(exactCtx, "/api/v1/orgs/:id/users/:membership_id/status", "patch", suspendedMember.ID, domain.MembershipEnded); err != nil {
+	if err := svc.SetMembershipStatus(exactCtx, "setMembershipStatus", suspendedMember.ID, domain.MembershipEnded); err != nil {
 		t.Fatalf("in-scope membership end failed: %v", err)
 	}
-	if _, err := svc.Get(exactCtx, "/api/v1/users/:id", "get", uSuspended); err == nil {
+	if _, err := svc.Get(exactCtx, "getUser", uSuspended); err == nil {
 		t.Fatal("ended membership must leave the member view")
 	}
-	if _, err := svc.Get(tenantCtx, "/api/v1/users/:id", "get", uB); err != nil {
+	if _, err := svc.Get(tenantCtx, "getUser", uB); err != nil {
 		t.Fatalf("tenant admin should read all scoped users: %v", err)
 	}
 }

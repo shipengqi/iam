@@ -65,17 +65,28 @@ func (s *RBACAdminService) resolveScope(ctx context.Context, resource, action st
 	return scope, nil
 }
 
+// routePermission resolves the semantic permission coordinate declared on one
+// contract route. A missing route or declaration fails closed: callers must
+// never substitute an HTTP template or verb for the policy object.
+func routePermission(routeID string) (admincontract.Permission, error) {
+	route, ok := admincontract.RouteByID(routeID)
+	if !ok || strings.TrimSpace(route.Perm.Resource) == "" || strings.TrimSpace(route.Perm.Action) == "" {
+		return admincontract.Permission{}, fmt.Errorf("no permission coordinate for route %q", routeID)
+	}
+	return route.Perm, nil
+}
+
 // resolveRouteScope derives the scope from the permission coordinate declared
 // on one contract route. A missing declaration or resolver fails closed.
 func resolveRouteScope(ctx context.Context, resolver ScopeResolver, routeID string) (datascope.Scope, error) {
-	route, ok := admincontract.RouteByID(routeID)
-	if !ok || strings.TrimSpace(route.Perm.Resource) == "" || strings.TrimSpace(route.Perm.Action) == "" {
-		return datascope.Scope{}, scopeFailure(fmt.Errorf("no permission coordinate for route %q", routeID))
+	perm, err := routePermission(routeID)
+	if err != nil {
+		return datascope.Scope{}, scopeFailure(err)
 	}
 	if resolver == nil {
 		return datascope.Scope{}, scopeFailure(nil)
 	}
-	scope, err := resolver.ResolveContext(ctx, route.Perm.Resource, route.Perm.Action)
+	scope, err := resolver.ResolveContext(ctx, perm.Resource, perm.Action)
 	if err != nil {
 		return datascope.Scope{}, scopeFailure(err)
 	}
