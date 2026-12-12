@@ -127,6 +127,47 @@ func NewUserService(deps UserServiceDeps) *UserService {
 	}
 }
 
+// 共享账号写入口使用的语义权限坐标（admincontract 路由 ID）。它与 authorize
+// 中间件读取的是同一份声明：HTTP 模板只是传输，改路由不得移动权限坐标。
+const (
+	routeUpdateUser         = "updateUser"
+	routeSetUserStatus      = "setUserStatus"
+	routeUnlockUser         = "unlockUser"
+	routeDeleteUser         = "deleteUser"
+	routeChangeUserPassword = "changeUserPassword"
+	routeResetUserPassword  = "resetUserPassword"
+	routeBindUserPhone      = "bindUserPhone"
+	routeBindUserEmail      = "bindUserEmail"
+	routeLogoutAllUser      = "logoutAllUser"
+	routeResendEmailVerify  = "resendUserEmailVerification"
+	routeMarkEmailVerified  = "markUserEmailVerified"
+	routeGetUserOrgs        = "getUserOrgs"
+)
+
+// accountAuthority is the single gate for writes that change an existing
+// shared User Account. The account is a tenant-level object: its credentials,
+// status and lifecycle are inherited by every organization the account
+// belongs to, so organization management scope — even over an organization
+// the target is a member of — cannot authorize them. Without this gate any
+// branch administrator could reset the password, rebind the identifiers,
+// suspend, force-logout or delete an account that also holds authority
+// elsewhere in the tenant.
+//
+// The judgement uses the declared semantic coordinate of routeID, never the
+// HTTP template, so it cannot drift from the authorize middleware. The check
+// runs before the target is loaded: an unauthorized caller learns nothing
+// about whether the id exists.
+func (s *UserService) accountAuthority(ctx context.Context, routeID string) error {
+	scope, err := resolveRouteScope(ctx, s.scopes, routeID)
+	if err != nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "authoritative account scope is unavailable", nil)
+	}
+	if !scope.TenantWide {
+		return forbidden("shared account management requires tenant-level authority")
+	}
+	return nil
+}
+
 // assignmentScope requires tenant-level assignment authority. Organization
 // management scope, even when it covers the target org, is not sufficient:
 // adding or replacing relationships changes the shared account's visibility.
@@ -145,6 +186,9 @@ func (s *UserService) assignmentScope(ctx context.Context, routeID string) (data
 // LogoutAll 是管理员显式账号级下线：只由 Target=account 决定范围，
 // 不因为传入 userID 就把它包装成会话/单 Token 撤销。
 func (s *UserService) LogoutAll(ctx context.Context, id string) error {
+	if err := s.accountAuthority(ctx, routeLogoutAllUser); err != nil {
+		return err
+	}
 	u, err := s.repo.GetByID(ctx, id)
 	if errors.Is(err, repository.ErrNotFound) {
 		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
@@ -330,6 +374,9 @@ func (s *UserService) ListByOrg(ctx context.Context, orgID string, offset, limit
 
 // Update 更新用户基础字段（不含凭据与状态）。
 func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput) (*domain.User, error) {
+	if err := s.accountAuthority(ctx, routeUpdateUser); err != nil {
+		return nil, err
+	}
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.update",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
@@ -366,6 +413,7 @@ func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput)
 // Touch 仅推进用户版本与更新时间。供 SCIM PATCH 修改 externalId 等扩展属性
 // 时使用：这类变更不经过 Update/Bind* 等写方法，但必须推进 users.version，
 // 才能让 SCIM 的 If-Match 与管理端写路径看到同一条 ETag。
+// 权威只来自 SCIM 供给通道，管理面不得调用。
 func (s *UserService) Touch(ctx context.Context, id string) (*domain.User, error) {
 	return s.account.Apply(ctx, id, AccountChange{Action: "user.touch"})
 }
@@ -374,6 +422,9 @@ func (s *UserService) Touch(ctx context.Context, id string) (*domain.User, error
 func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain.User, error) {
 	if status != domain.AccountActive && status != domain.AccountSuspended {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid status", nil)
+	}
+	if err := s.accountAuthority(ctx, routeSetUserStatus); err != nil {
+		return nil, err
 	}
 	change := AccountChange{
 		Action: "user.activated",
@@ -392,6 +443,9 @@ func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain
 
 // Unlock 清除失败计数与锁定时间（管理员解锁）。
 func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, error) {
+	if err := s.accountAuthority(ctx, routeUnlockUser); err != nil {
+		return nil, err
+	}
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.unlocked",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
@@ -413,11 +467,17 @@ func (s *UserService) Unlock(ctx context.Context, id string) (*domain.User, erro
 
 // Delete 软删除用户并发布事件。
 func (s *UserService) Delete(ctx context.Context, id string) error {
+	if err := s.accountAuthority(ctx, routeDeleteUser); err != nil {
+		return err
+	}
 	return s.account.Remove(ctx, id)
 }
 
 // ChangePassword 修改密码：校验旧密码、强度策略，成功后发布事件（强制下线）。
 func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPassword string) error {
+	if err := s.accountAuthority(ctx, routeChangeUserPassword); err != nil {
+		return err
+	}
 	var previousHash, tenantID, userID string
 	var historyCount int
 	_, err := s.account.Apply(ctx, id, AccountChange{
@@ -452,7 +512,11 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 }
 
 // ResetPassword 是管理通道（SCIM/管理员）改密，不校验旧密码。
+// 管理面调用必须先取得租户级权威：改密等同于接管该共享账号。
 func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string) error {
+	if err := s.accountAuthority(ctx, routeResetUserPassword); err != nil {
+		return err
+	}
 	var previousHash, tenantID, userID string
 	var historyCount int
 	_, err := s.account.Apply(ctx, id, AccountChange{
@@ -496,6 +560,9 @@ func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.
 	if !phoneRe.MatchString(phone) {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid phone format", nil)
 	}
+	if err := s.accountAuthority(ctx, routeBindUserPhone); err != nil {
+		return nil, err
+	}
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.phone_changed",
 		Revoke: ReasonPhoneChanged,
@@ -520,6 +587,9 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 	if _, err := mail.ParseAddress(email); err != nil {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid email format", nil)
 	}
+	if err := s.accountAuthority(ctx, routeBindUserEmail); err != nil {
+		return nil, err
+	}
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.email_changed",
 		Revoke: ReasonEmailChanged,
@@ -542,6 +612,8 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 
 // ClearPhone / ClearEmail 供 SCIM PUT/PATCH 的 remove 语义使用：
 // 清空登录标识同样经过规范化、唯一性与撤销，不允许调用方直接写库。
+// 权威来自 SCIM 供给通道的租户级 Bearer Token（见 scim.Router.authenticate），
+// 不是 RBAC 主体；管理面 HTTP 端点不得调用本方法，否则会绕过 accountAuthority。
 func (s *UserService) ClearPhone(ctx context.Context, id string) (*domain.User, error) {
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.phone_changed",
@@ -575,6 +647,7 @@ func (s *UserService) ClearEmail(ctx context.Context, id string) (*domain.User, 
 }
 
 // SetUsername 供 SCIM 改 userName：补齐 trim、非空与唯一性校验。
+// 与 ClearPhone 相同，权威只来自 SCIM 供给通道，管理面不得调用。
 func (s *UserService) SetUsername(ctx context.Context, id, username string) (*domain.User, error) {
 	username = strings.TrimSpace(username)
 	if username == "" {
@@ -633,8 +706,12 @@ func (s *UserService) AddMembership(ctx context.Context, userID, orgID string) (
 	return s.repo.GetOrgs(ctx, userID)
 }
 
-// GetUserOrgs 返回用户的组织关联。
+// GetUserOrgs 返回用户的组织关联。账号的组织关系是跨组织可见性事实：
+// 组织级管理员不能借它枚举其他组织的关系，因此与写入口使用同一道租户级闸门。
 func (s *UserService) GetUserOrgs(ctx context.Context, id string) ([]domain.UserOrg, error) {
+	if err := s.accountAuthority(ctx, routeGetUserOrgs); err != nil {
+		return nil, err
+	}
 	if _, err := s.repo.GetByID(ctx, id); err != nil {
 		return nil, mapNotFound(err, "user not found")
 	}

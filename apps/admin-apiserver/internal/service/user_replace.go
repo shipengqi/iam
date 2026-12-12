@@ -39,6 +39,11 @@ type UserReplaceInput struct {
 
 // Replace commits one compound account edit through the UserAccount seam:
 // one load, one revocation decision, one version bump, one Audit Event.
+//
+// 权威边界：本方法是 SCIM 供给通道（PUT/PATCH）的入口，其权威是租户级 SCIM
+// Bearer Token，由 scim.Router.authenticate 对权威 Token 存储校验后建立；该
+// Token 按设计覆盖整个租户，因此这里不推导 datascope。管理面 HTTP 端点必须走
+// Update/Bind*/SetStatus 等带 accountAuthority 闸门的方法，不得调用本方法。
 func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInput) (*domain.User, error) {
 	var passwordChanged, emailChanged, phoneChanged, statusSuspended bool
 	var previousHash, tenantID, userID string
@@ -202,6 +207,7 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 }
 
 // DeleteWith commits dependent-row cleanup with the account soft delete.
+// 与 Replace 相同，只由 SCIM 供给通道调用；管理面删除走 Delete（带闸门）。
 func (s *UserService) DeleteWith(ctx context.Context, id string, withinTx func(context.Context) error) error {
 	return s.account.RemoveWith(ctx, id, withinTx)
 }
