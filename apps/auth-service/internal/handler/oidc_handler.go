@@ -1018,13 +1018,35 @@ func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values, dpopJKT 
 	if dpopJKT != "" {
 		ctx = oidc.WithDPoP(ctx, dpopJKT)
 	}
-	// 机器主体的 scope 也必须落在角色权限内：否则 client_credentials
-	// 的 scope 与 RBAC 是两套并行机制，应用可以靠申请 scope 提权。
+	// 调用方认证必须先于任何服务账户/权限查询：否则未认证请求也能靠
+	// 「client 不存在 / 非服务账户 / RBAC 不含某 scope」的响应差异枚举
+	// client_id 与权限集。不存在、类型不符、secret 错误统一同一个 401，
+	// 只有认证通过之后才允许暴露 ServiceAccountID 与 RBAC 的判定结果。
+	invalidClient := &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}
 	client, err := r.clients.GetByClientID(ctx, tenant, id)
-	if err != nil || client == nil || client.ServiceAccountID == "" {
+	if err != nil {
+		if errors.Is(err, oidc.ErrClientNotFound) {
+			protocolFail(w, invalidClient)
+			return
+		}
+		// 基础设施故障必须保持 fail-closed 503，不能伪装成认证失败。
+		protocolFail(w, err)
+		return
+	}
+	if client == nil {
+		protocolFail(w, invalidClient)
+		return
+	}
+	if err := client.Authenticate("client_secret_basic", secret); err != nil {
+		protocolFail(w, invalidClient)
+		return
+	}
+	if client.ServiceAccountID == "" {
 		protocolFail(w, oidc.ProtocolError("unauthorized_client", "client is not a service account"))
 		return
 	}
+	// 机器主体的 scope 也必须落在角色权限内：否则 client_credentials
+	// 的 scope 与 RBAC 是两套并行机制，应用可以靠申请 scope 提权。
 	granted, err := r.permissions.PermissionsFor(ctx, tenant, client.ServiceAccountID)
 	if err != nil {
 		protocolFail(w, err)
