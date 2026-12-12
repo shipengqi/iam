@@ -342,15 +342,16 @@
 - **Impact**: Full tenant takeover by any branch org administrator via password reset, email/phone rebind, suspend, logout-all, or delete.
 - **Fix**: Enforce `datascope.Scope` in `UserService` (requiring `scope.TenantWide` for shared-account credential/lifecycle writes, or verifying target user membership inside the caller's scope).
 
-### [ADMIN-05] Privilege Escalation via `GroupGrantService` & Unchecked RBAC Permission/Exclusion Mutations
-- **Files**: `apps/admin-apiserver/internal/service/group_grant_service.go:47-105`, `repository/group_grant_repository.go:44-111`, `service/rbac_admin_service.go:168-243`, `service/delegation_service.go:312-327`
+### [ADMIN-05] Privilege Escalation via `GroupGrantService`, Unchecked RBAC Permission/Exclusion Mutations, and SCIM Token Minting
+- **Files**: `apps/admin-apiserver/internal/service/group_grant_service.go:47-105`, `repository/group_grant_repository.go:44-111`, `service/rbac_admin_service.go:168-243`, `service/delegation_service.go:312-327`, `service/scim_token_service.go:39-78`, `handler/federation_config.go:161-182`, `scim/router.go:81-110`
 - **Category**: Security (Privilege Escalation)
 - **Mechanism**:
   1. `GroupGrantService.Create`/`Revoke`/`List` perform no `datascope`, no caller-capability check, and no SoD check while binding **tenant-scoped roles** to SCIM groups.
   2. `CreatePermission`, `DeletePermission`, `CreateRoleExclusion`, and `DeleteRoleExclusion` omit `s.authorizeRoleRoute(...)` (tenant-wide guard).
   3. `authorizePermissionGrant` (`delegation_service.go:323`) checks `if scope.Empty() && !scope.TenantWide`, allowing an operator holding an **org-only** permission `P` to attach `P` onto a **tenant-scoped role**.
-- **Impact**: Direct escalation from org-scoped / limited admin to full tenant admin and SoD bypass.
-- **Fix**: Enforce `scope.TenantWide` + caller permission superset + SoD in `GroupGrantService`; add `authorizeRoleRoute` to permission/exclusion mutations; require `scope.TenantWide` in `authorizePermissionGrant` whenever target role is `ScopeTenant` (and guard removal of `deny` permissions).
+  4. `SCIMTokenService.Create` performs no `datascope` check: `POST /api/v1/scim-tokens` is authorized only as `(scim-token, create)` in the `X-Org-ID`-selected org, yet the token it mints is a **tenant-wide provisioning credential** (`scim_tokens` has no org column; `scim.Router.authenticate` binds only tenant + optional user, and `Replace`/`DeleteWith`/`Touch`/`ClearPhone`/`ClearEmail`/`SetUsername` intentionally bypass the `accountAuthority` gate because that token is tenant-wide). An operator who holds `scim-token:create` through an **org-scoped** role can therefore mint a token and then use `/scim/v2/Users/*` to modify or delete any account in the tenant — the same outcome ADMIN-04 closed for `/api/v1/users/:id/*`.
+- **Impact**: Direct escalation from org-scoped / limited admin to full tenant admin and SoD bypass; item 4 is a complete substitute path for the ADMIN-04 takeover primitive.
+- **Fix**: Enforce `scope.TenantWide` + caller permission superset + SoD in `GroupGrantService`; add `authorizeRoleRoute` to permission/exclusion mutations; require `scope.TenantWide` in `authorizePermissionGrant` whenever target role is `ScopeTenant` (and guard removal of `deny` permissions). For item 4, require `scope.TenantWide` (resolved from the `createSCIMToken` route coordinate, mirroring `UserService.accountAuthority`) before minting a token: inject a `ScopeResolver` into `SCIMTokenService` and reject org-scoped callers with 403, 503 when the scope cannot be decided. Note the SCIM data plane stays RBAC-free by design — the token's authority is established at mint time, so the mint endpoint is the only place that needs the gate. Add tests for both the org-scoped 403 and the tenant-wide 201.
 
 ### [ADMIN-06] Service Account Role Bindings Broken in `CreateBinding` (500) and Invisible in `ListBindingsPage`
 - **Files**: `apps/admin-apiserver/internal/repository/rbac_admin_repository.go:289-292, 354-356`, `service/rbac_admin_service.go:309-328`
