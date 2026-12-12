@@ -4,6 +4,7 @@ package grpcserver
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -270,10 +271,17 @@ func (s *Server) GetSession(ctx context.Context, req *authpb.GetSessionRequest) 
 	// 资源端只持有 token，因此这里只能按句柄查；句柄泄漏也无法换取会话。
 	sess, err := s.sessions.GetByHandle(ctx, req.GetTenantId(), req.GetSessionId())
 	if err != nil {
+		// 「会话不存在 / 已过期 / 凭据代际失效」是查询正常完成的结果，
+		// 不是基础设施故障：必须先按 ErrNoSession 分流，否则每个失效会话都会被
+		// 报成 STATE_UNAVAILABLE，调用方会把普通登出当成 Redis/DB 故障。
+		if errors.Is(err, sso.ErrNoSession) {
+			return &authpb.GetSessionResponse{Active: false}, nil
+		}
 		// 查询故障不是「会话不存在」：必须带 STATE_UNAVAILABLE，调用方才不会误刷新/重登。
 		return &authpb.GetSessionResponse{Active: false, ErrorCode: CodeStateUnavailable}, nil
 	}
 	if sess == nil {
+		// 存储实现返回 (nil, nil) 时同样按「无此会话」处理，与 ErrNoSession 等价。
 		return &authpb.GetSessionResponse{Active: false}, nil
 	}
 	if s.states != nil {
