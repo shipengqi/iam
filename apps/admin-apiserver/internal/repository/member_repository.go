@@ -59,11 +59,13 @@ func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, or
 			query = query.Where("m.org_id = ?", orgID)
 		}
 	}
+	// users.status is the account lifecycle column (domain.User.Status); the
+	// API still accepts "disabled" as a synonym for the suspended state.
 	switch status {
 	case "active":
-		query = query.Where("users.account_status = ?", "active")
+		query = query.Where("users.status = ?", "active")
 	case "suspended", "disabled":
-		query = query.Where("users.account_status = ?", "suspended")
+		query = query.Where("users.status = ?", "suspended")
 	}
 	if search = strings.TrimSpace(search); search != "" {
 		like := likePattern(search)

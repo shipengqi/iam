@@ -73,7 +73,7 @@ func TestMemberQueryUsesOnePredicate(t *testing.T) {
 			scope:  datascope.Scope{TenantWide: true},
 			search: " alice ",
 			status: "disabled",
-			want:   []string{"users.display_name LIKE", "users.account_status ="},
+			want:   []string{"users.display_name LIKE", "users.status ="},
 		},
 		{name: "empty scope", scope: datascope.Scope{}, err: ErrNotFound},
 		{name: "org outside scope", scope: datascope.Scope{Orgs: map[string]bool{"org_a": true}}, orgID: "org_b", err: ErrNotFound},
