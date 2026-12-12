@@ -49,6 +49,15 @@ func (a *recordingAdapter) Authenticate(_ context.Context, _ *domain.IdentityPro
 	return &domain.FederatedIdentity{Subject: "external-1"}, nil
 }
 
+// callbackPath 是每个 purpose 对应的权威回调路径，测试与实现共用同一张表，
+// 避免断言里再写一遍「登录和绑定用同一个 /callback」的旧假设。
+func callbackPath(purpose Purpose) string {
+	if purpose == PurposeLink {
+		return "/link/callback"
+	}
+	return "/callback"
+}
+
 // TestResolvedProviderPurposeStateMachine 是 provider × purpose 的状态机表测试：
 // 每个适配器策略都只在一个地方声明回调 URL，每个 purpose 只能消费自己的 state。
 func TestResolvedProviderPurposeStateMachine(t *testing.T) {
@@ -80,11 +89,11 @@ func TestResolvedProviderPurposeStateMachine(t *testing.T) {
 				if begin.FormFields["state"] == "" || adapter.beginCalls != 1 {
 					t.Fatalf("begin result = %+v, calls = %d", begin, adapter.beginCalls)
 				}
-				wantURL := "http://localhost:18080/api/v1/federation/idp/callback"
+				wantURL := "http://localhost:18080/api/v1/federation/idp" + callbackPath(purpose)
 				if tc.stateful {
 					wantURL += "?state=" + url.QueryEscape(adapter.beginStateString)
 				}
-				if adapter.beginURL != wantURL || resolved.CallbackURL(adapter.beginStateString) != wantURL {
+				if adapter.beginURL != wantURL || resolved.CallbackURL(purpose, adapter.beginStateString) != wantURL {
 					t.Fatalf("callback URL = %q, want %q", adapter.beginURL, wantURL)
 				}
 				if adapter.beginState.Purpose != string(purpose) || adapter.beginState.ProviderKey != "idp" ||
@@ -107,7 +116,7 @@ func TestResolvedProviderPurposeStateMachine(t *testing.T) {
 				if stateData.Purpose != string(purpose) || adapter.authCalls != 1 {
 					t.Fatalf("wrong state consumed: %+v, calls = %d", stateData, adapter.authCalls)
 				}
-				wantAuthURL := "http://localhost:18080/api/v1/federation/idp/callback"
+				wantAuthURL := "http://localhost:18080/api/v1/federation/idp" + callbackPath(purpose)
 				if tc.stateful {
 					wantAuthURL += "?state=" + url.QueryEscape(adapter.beginStateString)
 				}
@@ -115,6 +124,50 @@ func TestResolvedProviderPurposeStateMachine(t *testing.T) {
 					t.Fatalf("auth callback URL = %q, want %q", adapter.authURL, wantAuthURL)
 				}
 			})
+		}
+	}
+}
+
+// TestAUTH08LinkPurposeUsesLinkCallbackPath 是 AUTH-08 的回归测试：
+// 自助绑定必须以 /link/callback 作为外部回跳地址，登录仍是 /callback。
+// 两者共用 /callback 时，IdP 会把绑定回调打到登录路由，Authenticate 因
+// purpose 不匹配返回 ErrStateInvalid，绑定永远无法完成。
+func TestAUTH08LinkPurposeUsesLinkCallbackPath(t *testing.T) {
+	ctx := context.Background()
+	principal := LinkPrincipal{UserID: "u_local", CredentialVersion: 3, AuthTime: time.Now().UTC(), Methods: []string{"pwd"}}
+	for _, stateful := range []bool{false, true} {
+		adapter := &recordingAdapter{stateful: stateful}
+		svc := newTestService(t, map[string]*domain.IdentityProvider{
+			"idp": {Key: "idp", Type: "fake", Config: `{}`, Status: "active"},
+		})
+		svc.adapters["fake"] = adapter
+
+		// 登录入口保持 /callback，不能被绑定的修复带偏。
+		if _, err := svc.Begin(ctx, "t_test", "idp", "/"); err != nil {
+			t.Fatalf("Begin: %v", err)
+		}
+		loginBase := "http://localhost:18080/api/v1/federation/idp/callback"
+		if !strings.HasPrefix(adapter.beginURL, loginBase) {
+			t.Fatalf("login callback URL = %q, want prefix %q", adapter.beginURL, loginBase)
+		}
+
+		begin, err := svc.BeginLink(ctx, "t_test", "idp", "/settings", principal)
+		if err != nil {
+			t.Fatalf("BeginLink: %v", err)
+		}
+		linkBase := "http://localhost:18080/api/v1/federation/idp/link/callback"
+		if !strings.HasPrefix(adapter.beginURL, linkBase) {
+			t.Fatalf("link callback URL = %q, want prefix %q", adapter.beginURL, linkBase)
+		}
+
+		// 回调侧传给适配器的 redirect_uri 必须与发起侧一致，否则 OIDC 换 token 失败。
+		state := begin.FormFields["state"]
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/idp/link/callback?state="+state, nil)
+		if _, _, err := svc.LinkCallback(ctx, "t_test", "idp", state, req); err == nil {
+			t.Fatal("LinkCallback without a binding store must fail")
+		}
+		if !strings.HasPrefix(adapter.authURL, linkBase) {
+			t.Fatalf("auth callback URL = %q, want prefix %q", adapter.authURL, linkBase)
 		}
 	}
 }

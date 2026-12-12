@@ -24,13 +24,12 @@ const (
 // 信封与回调 URL 都归它所有。五个联邦入口只声明 purpose 并交付结果，
 // 不再各自重述「查 provider → 选 adapter → 解析配置 → 拼回调 URL → 写 state」。
 type ResolvedProvider struct {
-	service      *Service
-	ticket       sessionissue.Ticket
-	key          string
-	provider     *domain.IdentityProvider
-	adapter      Provider
-	cfg          domain.IdPConfig
-	callbackBase string
+	service  *Service
+	ticket   sessionissue.Ticket
+	key      string
+	provider *domain.IdentityProvider
+	adapter  Provider
+	cfg      domain.IdPConfig
 }
 
 // resolve 把准入放在所有 provider 读取与 state 操作之前（ADR-0004）：
@@ -55,16 +54,29 @@ func (s *Service) resolve(ctx context.Context, tenantID, key string) (sessioniss
 	if err != nil {
 		return sessionissue.Ticket{}, nil, err
 	}
-	base := s.issuer + "/api/v1/federation/" + url.PathEscape(key) + "/callback"
 	return ticket, &ResolvedProvider{
 		service: s, ticket: ticket, key: key, provider: provider,
-		adapter: adapter, cfg: cfg, callbackBase: base,
+		adapter: adapter, cfg: cfg,
 	}, nil
 }
 
+// callbackBase 按 purpose 选择回调路径。登录与绑定是两个独立的 HTTP 入口
+// （/callback 与 /link/callback），外部 IdP 的回跳地址必须与 state 信封的
+// purpose 一致；否则回调会落在登录路由上，被 Authenticate 以
+// ErrStateInvalid 拒绝（AUTH-08）。
+func (p *ResolvedProvider) callbackBase(purpose Purpose) string {
+	path := "/callback"
+	if purpose == PurposeLink {
+		path = "/link/callback"
+	}
+	return p.service.issuer + "/api/v1/federation/" + url.PathEscape(p.key) + path
+}
+
 // CallbackURL 委托给适配器：CAS 的 ?state= quirk 只存在于适配器中。
-func (p *ResolvedProvider) CallbackURL(state string) string {
-	return p.adapter.CallbackURL(p.callbackBase, state)
+// Begin 与 Authenticate 必须用同一个 purpose 生成，OIDC 等协议的
+// redirect_uri 才能在发起与换取令牌两处保持一致。
+func (p *ResolvedProvider) CallbackURL(purpose Purpose, state string) string {
+	return p.adapter.CallbackURL(p.callbackBase(purpose), state)
 }
 
 // Begin 生成 purpose 对应的 state 信封，调用适配器发起外部认证，
@@ -82,7 +94,7 @@ func (p *ResolvedProvider) Begin(ctx context.Context, tenantID string, purpose P
 	if purpose == PurposeLink {
 		stateData.LinkPrincipal = principal
 	}
-	result, err := p.adapter.Begin(ctx, p.provider, p.cfg, p.CallbackURL(state), state, &stateData)
+	result, err := p.adapter.Begin(ctx, p.provider, p.cfg, p.CallbackURL(purpose, state), state, &stateData)
 	if err != nil {
 		return BeginResult{}, err
 	}
@@ -110,7 +122,7 @@ func (p *ResolvedProvider) Authenticate(ctx context.Context, tenantID, state str
 			return StateData{}, nil, err
 		}
 	}
-	identity, err := p.adapter.Authenticate(ctx, p.provider, p.cfg, p.CallbackURL(state), req, stateData)
+	identity, err := p.adapter.Authenticate(ctx, p.provider, p.cfg, p.CallbackURL(purpose, state), req, stateData)
 	if err != nil {
 		return StateData{}, nil, err
 	}

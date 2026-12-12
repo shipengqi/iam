@@ -113,6 +113,23 @@ func TestFederationRouterRejectsInvalidState(t *testing.T) {
 	}
 }
 
+// TestFederationLinkCallbackRouteRegistered 守护 AUTH-08 的另一半：
+// BeginLink 生成的回跳地址 /link/callback 必须是真实注册的路由，
+// 否则修好 URL 也只是把失败从「state 无效」换成「404」。
+func TestFederationLinkCallbackRouteRegistered(t *testing.T) {
+	router := newFederationTestRouter(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/cas/link/callback?state=bad", nil)
+	req.Header.Set("X-Tenant-ID", "t_test")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code == http.StatusNotFound {
+		t.Fatalf("/link/callback is not registered: status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid link state must be 400, got status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestFederationRouterListsProviderNames(t *testing.T) {
 	router := newFederationTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/providers", nil)
