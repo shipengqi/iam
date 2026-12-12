@@ -57,7 +57,18 @@ type KeyManager struct {
 	gate             credentialgate.Gate
 	store            KeyStore
 	ensureMu         sync.Mutex // 串行化懒创建，避免同租户并发生成多把 key
+	// reloadedAt 记录「因未知 kid 回库重载」的时间，避免未认证 token 用随机
+	// kid 把每次验签都变成一次 DB 查询。键由请求内容决定，所以有容量上限。
+	reloadedAt map[string]time.Time
 }
+
+const (
+	// reloadCooldown 是同一 (tenant, kid) 组合触发回库重载的最小间隔。
+	// 新实例遇到另一副本刚生成的租户 key 时最多延迟这么久才认，属于可接受代价。
+	reloadCooldown = 30 * time.Second
+	// reloadCacheMax 限制重载记录的容量；超出时整体丢弃，保证内存有界。
+	reloadCacheMax = 2048
+)
 
 // NewKeyManager builds the keyring around one credential gate. The gate owns
 // generation, client policy and revocation; there is no constructor that turns
@@ -98,51 +109,75 @@ func (m *KeyManager) ring(tenantID string) *tenantRing {
 	return r
 }
 
-// GenerateKey 为租户生成新密钥并设为当前签名密钥（保留旧密钥供历史 token 验签）。
-func (m *KeyManager) GenerateKey(tenantID string) (kid string, err error) {
+// keyMaterial 是一把已生成但**尚未发布**到任何租户环的密钥材料。
+// 它与租户解耦，正是为了让「先落库、后进内存」成为可能：落库失败的材料
+// 可以被直接丢弃，绝不会被签发路径选中。
+type keyMaterial struct {
+	kid  string
+	priv jwk.Key
+	raw  *rsa.PrivateKey
+	pub  jwk.Key
+}
+
+func newKeyMaterial() (*keyMaterial, error) {
 	raw, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	priv, err := jwk.Import(raw)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	// kid 全局唯一（verify 按 kid 定位），时间戳加随机后缀避免并发/跨租户碰撞。
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
-		return "", err
+		return nil, err
 	}
-	kid = fmt.Sprintf("k_%d_%s", time.Now().UnixMilli(), hex.EncodeToString(suffix))
+	kid := fmt.Sprintf("k_%d_%s", time.Now().UnixMilli(), hex.EncodeToString(suffix))
 	if err := priv.Set(jwk.KeyIDKey, kid); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := priv.Set(jwk.AlgorithmKey, jwa.RS256().String()); err != nil {
-		return "", err
+		return nil, err
 	}
 	pub, err := jwk.PublicKeyOf(priv)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := pub.Set(jwk.KeyIDKey, kid); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := pub.Set(jwk.AlgorithmKey, jwa.RS256().String()); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := pub.Set(jwk.KeyUsageKey, "sig"); err != nil {
+		return nil, err
+	}
+	return &keyMaterial{kid: kid, priv: priv, raw: raw, pub: pub}, nil
+}
+
+// publish 把材料挂进租户环并设为当前签名密钥（保留旧密钥供历史 token 验签）。
+// 调用方必须持有 m.mu 写锁。
+func (m *KeyManager) publish(tenantID string, mat *keyMaterial) {
+	r := m.ring(tenantID)
+	r.private[mat.kid] = mat.priv
+	r.rawPriv[mat.kid] = mat.raw
+	r.rawPub[mat.kid] = &mat.raw.PublicKey
+	_ = r.public.AddKey(mat.pub)
+	r.current = mat.kid
+}
+
+// GenerateKey 为租户生成新密钥并设为当前签名密钥（保留旧密钥供历史 token 验签）。
+// 它只改内存：需要跨实例共享的调用方必须走 EnsureTenantKey。
+func (m *KeyManager) GenerateKey(tenantID string) (string, error) {
+	mat, err := newKeyMaterial()
+	if err != nil {
 		return "", err
 	}
-
 	m.mu.Lock()
-	r := m.ring(tenantID)
-	r.private[kid] = priv
-	r.rawPriv[kid] = raw
-	r.rawPub[kid] = &raw.PublicKey
-	_ = r.public.AddKey(pub)
-	r.current = kid
+	m.publish(tenantID, mat)
 	m.mu.Unlock()
-	return kid, nil
+	return mat.kid, nil
 }
 
 // KeyRecord 是持久化层的密钥记录（不依赖 GORM/DB，便于测试注入）。
@@ -160,6 +195,13 @@ type KeyRecord struct {
 // ImportKeys 从持久化记录恢复各租户的密钥环，并把每租户 status=active 的 key
 // 设为当前签名密钥。多实例启动时都调用它，即可共享 DB 中的 active keys。
 func (m *KeyManager) ImportKeys(records []KeyRecord) error {
+	return m.importRecords(records, true)
+}
+
+// importRecords 把持久化记录装入内存环。requireActive 为 true 时（启动/签发路径）
+// 要求至少有一条 active，否则无法签名；为 false 时（验签/JWKS 重载）只要求能验签
+// 历史 token，允许该租户的 key 已全部 retired。
+func (m *KeyManager) importRecords(records []KeyRecord, requireActive bool) error {
 	if len(records) == 0 {
 		return fmt.Errorf("oidc: no key records to import")
 	}
@@ -204,7 +246,7 @@ func (m *KeyManager) ImportKeys(records []KeyRecord) error {
 			active[rec.TenantID] = rec.Kid
 		}
 	}
-	if len(active) == 0 {
+	if requireActive && len(active) == 0 {
 		return fmt.Errorf("oidc: no active key in imported records")
 	}
 	m.mu.Lock()
@@ -213,6 +255,29 @@ func (m *KeyManager) ImportKeys(records []KeyRecord) error {
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// loadTenant 从持久化层把某租户的全部密钥装入内存环，报告是否载入了记录。
+// 它**只读不写**：验签与 JWKS 缺 key 时借它跟上其他副本，绝不能借它造 key，
+// 否则公开端点就能让任意租户 ID 触发密钥生成。
+func (m *KeyManager) loadTenant(ctx context.Context, tenantID string) (bool, error) {
+	if m.store == nil {
+		return false, nil
+	}
+	records, err := m.store.LoadTenant(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	if len(records) == 0 {
+		return false, nil
+	}
+	for i := range records {
+		records[i].TenantID = tenantID
+	}
+	if err := m.importRecords(records, false); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ExportKey 导出指定租户 key 的 PEM（供持久化）。返回明文私钥，调用方负责加密存储。
@@ -229,6 +294,15 @@ func (m *KeyManager) ExportKey(tenantID, kid string) (KeyRecord, error) {
 	if !ok {
 		return KeyRecord{}, fmt.Errorf("oidc: key %s not found", kid)
 	}
+	status := "retired"
+	if kid == current {
+		status = "active"
+	}
+	return keyRecordFromRaw(tenantID, kid, raw, status, 1)
+}
+
+// keyRecordFromRaw 把原始私钥导出为可持久化的记录（PEM 明文，加密由调用方完成）。
+func keyRecordFromRaw(tenantID, kid string, raw *rsa.PrivateKey, status string, version int64) (KeyRecord, error) {
 	privDER, err := x509.MarshalPKCS8PrivateKey(raw)
 	if err != nil {
 		return KeyRecord{}, err
@@ -237,12 +311,8 @@ func (m *KeyManager) ExportKey(tenantID, kid string) (KeyRecord, error) {
 	if err != nil {
 		return KeyRecord{}, err
 	}
-	status := "retired"
-	if kid == current {
-		status = "active"
-	}
 	return KeyRecord{
-		Kid: kid, TenantID: tenantID, Status: status, Version: 1,
+		Kid: kid, TenantID: tenantID, Status: status, Version: version,
 		PrivatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})),
 		PublicPEM:  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})),
 	}, nil
@@ -281,6 +351,26 @@ func (m *KeyManager) GetKey(kid string) (*rsa.PublicKey, bool) {
 
 // JWKS 返回指定租户的标准 JSON Web Key Set（只含该租户的公钥）。
 func (m *KeyManager) JWKS(tenantID string) ([]byte, error) {
+	return m.JWKSWithContext(context.Background(), tenantID)
+}
+
+// JWKSWithContext 在内存环里没有该租户公钥时回库重载一次：多副本部署下，
+// 新租户的 key 是另一台实例生成的，本实例的 JWKS 必须能跟上，否则资源端
+// 拿到 issuer 却取不到公钥。重载仍为空则报错——JWKS 不能凭空造 key。
+func (m *KeyManager) JWKSWithContext(ctx context.Context, tenantID string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if data, err := m.jwks(tenantID); err == nil {
+		return data, nil
+	}
+	if _, err := m.loadTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	return m.jwks(tenantID)
+}
+
+func (m *KeyManager) jwks(tenantID string) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	r, ok := m.rings[tenantID]
@@ -292,6 +382,11 @@ func (m *KeyManager) JWKS(tenantID string) ([]byte, error) {
 
 // EnsureTenantKey 保证租户已有 active key：内存中没有时先查库载入，
 // 库里也没有则生成并持久化。签发/验签路径共用它，新租户无需重启即可签发。
+//
+// 顺序固定为「生成材料 → 落库 → 发布到内存环」。若先发布再落库，Save 失败
+// （多副本竞争唯一索引、DB 故障）时这把只存在于本进程的 key 会继续被签发，
+// 其他副本既验不过也取不到它，形成签名密钥裂脑；现在失败的材料从未进环，
+// 竞争失败的一方回库重载胜出者的 key 继续工作。
 func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error {
 	if m.HasActiveKey(tenantID) {
 		return nil
@@ -307,22 +402,19 @@ func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error
 		_, err := m.GenerateKey(tenantID)
 		return err
 	}
-	records, err := m.store.LoadTenant(ctx, tenantID)
+	loaded, err := m.loadTenant(ctx, tenantID)
 	if err != nil {
 		return err
 	}
-	if len(records) > 0 {
-		// 只导入该租户记录；ImportKeys 要求至少一条 active。
-		for i := range records {
-			records[i].TenantID = tenantID
-		}
-		return m.ImportKeys(records)
+	if loaded && m.HasActiveKey(tenantID) {
+		return nil
 	}
-	kid, err := m.GenerateKey(tenantID)
+	// 库里只有 retired key 时仍需生成新的 active，不能无签名密钥启动签发。
+	mat, err := newKeyMaterial()
 	if err != nil {
 		return err
 	}
-	rec, err := m.ExportKey(tenantID, kid)
+	rec, err := keyRecordFromRaw(tenantID, mat.kid, mat.raw, "active", 1)
 	if err != nil {
 		return err
 	}
@@ -331,9 +423,18 @@ func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error
 		return fmt.Errorf("oidc: encrypt private key: %w", err)
 	}
 	if err := m.store.Save(ctx, rec, enc); err != nil {
-		return fmt.Errorf("oidc: persist generated key %s (another instance may have won the active-key race; restart to reload the shared key): %w", kid, err)
+		// 竞争失败的一方通常是另一个副本已经写入 active key：重载共享它即可，
+		// 不必让实例重启。重载也拿不到 active 时 fail-fast，且本进程没有
+		// 留下任何未持久化的签名密钥。
+		if ok, loadErr := m.loadTenant(ctx, tenantID); loadErr == nil && ok && m.HasActiveKey(tenantID) {
+			return nil
+		}
+		return fmt.Errorf("oidc: persist generated key %s (another instance may have won the active-key race; restart to reload the shared key): %w", mat.kid, err)
 	}
-	return m.store.RetireOthers(ctx, tenantID, kid)
+	m.mu.Lock()
+	m.publish(tenantID, mat)
+	m.mu.Unlock()
+	return m.store.RetireOthers(ctx, tenantID, mat.kid)
 }
 
 // TokenClaims 是签发的 ID/Access Token 中的标准 claims。
@@ -532,6 +633,35 @@ func (m *KeyManager) HasTenantKey(tenantID, kid string) bool {
 	}
 	_, found := r.rawPub[kid]
 	return found
+}
+
+// reloadForUnknownKid 在验签遇到内存里没有的 kid 时回库重载该租户。
+// 另一副本懒创建的新租户 key 只有回库才看得见；但 kid 与 tid 都来自未认证
+// token，所以同一 (tenant, kid) 组合在 reloadCooldown 内只查一次库，
+// 避免随机 kid 把验签放大成 DB 压力。
+func (m *KeyManager) reloadForUnknownKid(ctx context.Context, tenantID, kid string) error {
+	if m.store == nil {
+		return nil
+	}
+	cacheKey := tenantID + "\x00" + kid
+	now := time.Now()
+	m.mu.Lock()
+	if m.reloadedAt == nil {
+		m.reloadedAt = map[string]time.Time{}
+	}
+	if at, ok := m.reloadedAt[cacheKey]; ok && now.Sub(at) < reloadCooldown {
+		m.mu.Unlock()
+		return nil
+	}
+	if len(m.reloadedAt) >= reloadCacheMax {
+		// 键由请求方决定，必须有界：满了整体丢弃，代价只是多查一次库。
+		m.reloadedAt = map[string]time.Time{}
+	}
+	m.reloadedAt[cacheKey] = now
+	m.mu.Unlock()
+
+	_, err := m.loadTenant(ctx, tenantID)
+	return err
 }
 
 func (m *KeyManager) IssuerForTenant(tenant string) string {

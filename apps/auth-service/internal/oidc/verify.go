@@ -63,6 +63,13 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	if err := json.Unmarshal(pb, &hint); err != nil {
 		return TokenClaims{}, err
 	}
+	// 内存环里没有该 kid 时回库重载一次：多副本部署下新租户的 key 由另一台
+	// 实例生成，不重载就会把合法的 token 判成未知 kid。重载仍缺失才拒绝。
+	if !m.HasTenantKey(hint.TenantID, header.Kid) {
+		if err := m.reloadForUnknownKid(ctx, hint.TenantID, header.Kid); err != nil {
+			return TokenClaims{}, err
+		}
+	}
 	if !m.HasTenantKey(hint.TenantID, header.Kid) {
 		return TokenClaims{}, errors.New("oidc: unknown kid for tenant")
 	}

@@ -167,9 +167,16 @@ func EnsureActiveKey(ctx context.Context, m *KeyManager, store KeyStore, tenantI
 			return 0, fmt.Errorf("jwks: import persisted keys: %w", err)
 		}
 	}
-	ids := tenantIDs
-	if len(ids) == 0 {
-		ids = []string{""}
+	// 系统环（空串）永远要准备：根 issuer 的 GET /oauth2/jwks 与平台级 token
+	// 都走它。只按 knownTenants 初始化会让传入租户列表时漏掉 ""，根 JWKS 500。
+	ids := []string{""}
+	seen := map[string]bool{"": true}
+	for _, tenantID := range tenantIDs {
+		if seen[tenantID] {
+			continue
+		}
+		seen[tenantID] = true
+		ids = append(ids, tenantID)
 	}
 	generated := 0
 	for _, tenantID := range ids {

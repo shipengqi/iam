@@ -518,7 +518,7 @@ func (r *OIDCRouter) jwks(c *gin.Context) {
 	w := c.Writer
 	// 按租户返回公钥集：discovery 的 issuer 是 per-tenant 的，JWKS 也必须
 	// 随租户隔离，否则资源端按 issuer 取 JWKS 会跨租户接受 token。
-	data, err := r.keys.JWKS(c.Param("tenantID"))
+	data, err := r.keys.JWKSWithContext(c.Request.Context(), c.Param("tenantID"))
 	if err != nil {
 		response.Fail(w, err)
 		return
