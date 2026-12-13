@@ -663,7 +663,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 | A | 管理面权限码由路由显式声明并通过 proto 字段传给 auth-service；不再从路由 id 推导，也不接受 `attrs` 注入授权坐标。 |
 | F | 新增 PAR（RFC 9126）、RFC 8414 AS Metadata；OIDC Discovery 与 AS Metadata 共用字段源，issuer 一致；`revoke`/`end_session` 有 per-tenant 路由。 |
 | B | 新增 `app_permission_points` 与应用自助端点 `PUT /api/v1/apps/:appID/permission-points`；全量替换、幂等、消失点 deprecated；注册权限点不等于授权。 |
-| C | 业务 scope 参与 `Authorize` 判定；授权码与 `client_credentials` 签发都按主体实际 RBAC 权限做交集；业务 scope 只查应用 active 权限点目录。 |
+| C | 业务 scope 参与 `Authorize` 判定；授权码与 `client_credentials` 签发都按主体实际 RBAC 权限做交集；`deny` 策略按同一 resource/action 匹配扣除权限码，租户作用域 SoD 命中时不签发业务权限码；业务 scope 只查应用 active 权限点目录。 |
 | E | 新增 RFC 7662 `POST /oauth2/introspect`（顶层 `active` 响应、`client_secret_basic`、无效 token 200 `active:false`）；原集中判定改名 `/oauth2/authorize-check`；删除旧 `/api/v1/introspect` 与 JS SDK `introspect()`。 |
 | G | 新增 `app_verified_domains` 与 RFC 9728 well-known 挑战验证；业务 `resource_audiences` 不再走静态白名单，必须落在已验证域名下；运行时 `resource` 逐码点精确匹配，不匹配返回 `invalid_target`。 |
 

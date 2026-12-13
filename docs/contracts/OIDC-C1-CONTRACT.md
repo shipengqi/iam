@@ -26,6 +26,8 @@ authorize 的单个 resource 参数必须与客户端登记值逐码点精确相
 
 业务 scope 是 OAuth 授权面：签发时按主体实际 RBAC 权限取交集（OIDC 内建 scope 与 IAM 内建 `console:admin` 保留），业务 token 的 scope 必须覆盖请求的权限坐标，否则 `SCOPE_INSUFFICIENT`。业务 scope 只能来自应用 active 权限点目录，未注册 scope 返回 `invalid_scope`。
 
+「主体实际 RBAC 权限」与 `Authorize` 判定同源，不允许出现「判定拒绝但 scope 已签出」：生效角色上的 `deny` 策略按与判定相同的 resource/action 匹配扣除对应权限码（全通配 `deny` 扣除全部业务权限码）；租户作用域命中互斥角色时不签发任何业务权限码。组织作用域内的互斥仍由该作用域的判定拒绝，不提升为全局拒绝。
+
 ## 客户端登记和执行
 
 | 字段 | 当前规则 |

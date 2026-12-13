@@ -492,15 +492,28 @@ func rolesFromSnapshot(snap *tenantSnapshot, tenantID, subject string) []string 
 }
 
 // PermissionsForSubject 返回 subject 在租户内经直接角色与角色继承获得的
-// allow 权限码全集，不经过组织作用域过滤。
+// 权限码全集，不经过组织作用域过滤。
 //
 // 用途是 OAuth 授权面：token 的 scope 必须能被主体实际拥有的权限码覆盖。
 // 它与 Check/CheckInOrg 共用同一份策略快照与主库版本校验，因此撤销角色后
 // 下一次签发立即使用新权限，不会在 TTL 窗口内继续签出旧 scope。
+//
+// 结果必须与判定面同源，否则「判定拒绝、scope 仍签出」就是一条绕过路径：
+//   - 租户作用域命中互斥角色（SoD）时没有任何权限可签发；
+//   - 生效角色上的 deny 策略按与 Check 相同的坐标匹配从结果中扣除，
+//     即 keyMatch2 resource 匹配加动作通配；通配 deny（如 console:admin）
+//     会扣除全部权限码。
+//
+// SoD 按租户作用域判定，与 Check(tenant, subject, ...) 一致：ARCHITECTURE
+// 规定互斥命中只拒绝「该作用域」的全部权限，组织作用域内的冲突仍由
+// CheckInOrg 在该作用域内拒绝，不会被提升为全局拒绝。
 func (e *Enforcer) PermissionsForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
 	snap, err := e.getSnapshot(ctx, tenantID)
 	if err != nil {
 		return nil, err
+	}
+	if sodDenied(snap, tenantID, subject, "") {
+		return []string{}, nil
 	}
 	roles := map[string]bool{}
 	for _, role := range rolesFromSnapshot(snap, tenantID, subject) {
@@ -509,20 +522,32 @@ func (e *Enforcer) PermissionsForSubject(ctx context.Context, tenantID, subject 
 			roles[ancestor] = true
 		}
 	}
-	seen := map[string]bool{}
-	out := []string{}
+	// allow 与 deny 的生效范围完全相同（只来自 subject 实际持有的角色），
+	// 差别只在效果；分开收集才能在同一坐标系里做减法。
+	allows := make([]Policy, 0, len(snap.policies))
+	denies := make([]Policy, 0, len(snap.policies))
 	for _, policy := range snap.policies {
-		if policy.TenantID != tenantID && policy.TenantID != "" {
+		if !inTenant(policy.TenantID, tenantID) || !roles[policy.Role] {
 			continue
 		}
-		if !roles[policy.Role] || seen[policy.Code] {
+		// deny 只按坐标生效，不要求声明权限码：缺 Code 的 deny 行在判定面
+		// 仍然会拒绝，这里不能因为它没有 scope 取值就跳过扣除。
+		if NormalizeEffect(policy.Effect) == "deny" {
+			denies = append(denies, policy)
 			continue
 		}
-		if NormalizeEffect(policy.Effect) != "allow" {
+		if strings.TrimSpace(policy.Code) == "" {
 			continue
 		}
+		allows = append(allows, policy)
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(allows))
+	for _, policy := range allows {
 		code := strings.TrimSpace(policy.Code)
-		if code == "" {
+		// 同一权限码可由多条 allow 行授予；只要有一条坐标没被 deny 覆盖，
+		// 该权限码就仍然真实存在，与 Check 对该坐标的结论一致。
+		if seen[code] || deniedByAnyPolicy(denies, policy) {
 			continue
 		}
 		seen[code] = true
@@ -530,6 +555,18 @@ func (e *Enforcer) PermissionsForSubject(ctx context.Context, tenantID, subject 
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// deniedByAnyPolicy 判断某条 allow 策略的权限坐标是否被任一 deny 策略覆盖。
+// 与 Check 的 Casbin 模型共用 MatchResource/MatchAction：resource 走
+// keyMatch2，动作相等或 deny 声明 "*" 即覆盖。
+func deniedByAnyPolicy(denies []Policy, allow Policy) bool {
+	for _, deny := range denies {
+		if MatchResource(deny.Resource, allow.Resource) && MatchAction(deny.Action, allow.Action) {
+			return true
+		}
+	}
+	return false
 }
 
 // RolesForSubject 返回 subject 在租户级作用域的直接角色（供 SDK/前端使用）。
