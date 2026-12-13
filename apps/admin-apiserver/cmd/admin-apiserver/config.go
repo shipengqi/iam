@@ -7,6 +7,7 @@ import (
 
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/packages/go/platform/configenv"
+	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
 
 // Config is the complete startup contract of admin-apiserver. The process
@@ -38,6 +39,10 @@ func LoadConfig() (Config, error) {
 	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
 	cfg.SeedFile = os.Getenv("IAM_SEED_FILE")
 	cfg.MQDriver = configenv.String("MQ_DRIVER", configenv.DefaultMQDriver)
+	// IdP / Webhook 凭据经 secret 包加密落库；缺少密钥时不写明文，启动即失败。
+	if err := secret.Configure(configenv.String("APP_ENV", "prod")); err != nil {
+		return Config{}, fmt.Errorf("admin config: %w", err)
+	}
 
 	cfg.AuthGRPCTarget = configenv.String("AUTH_GRPC_TARGET", configenv.DefaultGRPCTarget)
 	cfg.AuthGRPCTLSCertFile = os.Getenv("ADMIN_AUTH_GRPC_TLS_CERT_FILE")

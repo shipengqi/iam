@@ -20,7 +20,7 @@ func TestIdentityProviderRepositoryIntegration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_PG_DSN not set")
 	}
-	t.Setenv("IDP_ENCRYPTION_KEY", "idp-repository-integration-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	driver := os.Getenv("TEST_DB_DRIVER")
 	if driver == "" {
 		driver = "postgres"

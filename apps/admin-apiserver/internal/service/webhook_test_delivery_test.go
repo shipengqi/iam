@@ -90,7 +90,7 @@ func activeWebhookRepo(secretCiphertext string) *fakeWebhookRepo {
 // TestWebhookTestPublishesReferenceWithoutSecret 是 ADMIN-11 的回归用例：
 // outbox/MQ 载荷只能引用订阅 ID，不得携带明文密钥、密文或 URL。
 func TestWebhookTestPublishesReferenceWithoutSecret(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	const plaintext = "wh-signing-plaintext"
 	encrypted, err := secret.Encrypt(plaintext)
 	if err != nil {
@@ -144,7 +144,7 @@ func TestWebhookTestPublishesReferenceWithoutSecret(t *testing.T) {
 // TestWebhookTestDoesNotDecryptSecret 证明管理端不再解密密钥：
 // 即使库里的密文已损坏（密钥轮换），测试投递仍应只写引用。
 func TestWebhookTestDoesNotDecryptSecret(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	pub := &recordingWebhookPublisher{}
 	svc := newWebhookService(activeWebhookRepo("enc:v1:not-a-valid-ciphertext"), pub)
 

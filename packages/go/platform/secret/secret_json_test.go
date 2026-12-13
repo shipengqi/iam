@@ -8,7 +8,7 @@ import (
 
 // JSONB 列形态：密文以 JSON 字符串字面量写入，读出时 Decrypt 必须能直接还原。
 func TestEncryptJSONRoundTrip(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "jsonb-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", testKey('j'))
 	plaintext := `{"oidc":{"client_secret":"s3cr3t"}}`
 
 	stored, err := EncryptJSON(plaintext)

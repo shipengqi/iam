@@ -496,6 +496,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 权限点归属、audience 域名验证与授权面 | 已实现，双库/HA 待验收 | [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md)、[权限点契约](contracts/PERMISSION-POINT-CONTRACT.md)、§18 |
 | 验证码双轴与登录风控 | 已实现，真实 Redis 限流待验收 | §19 |
 | 应用级品牌覆盖 | 已实现 | [ADR-0014](adr/0014-app-level-branding-overlay.md)、[品牌契约](contracts/APP-BRANDING-CONTRACT.md)、§20 |
+| 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 托管页与管理台前端 | 已实现，浏览器 e2e 仍有既存失败 | [TODO P1-A](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/platform/configenv"
+	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
 
 // Config is everything the worker process reads from its environment. main
@@ -53,6 +54,10 @@ func LoadConfig() (Config, error) {
 	cfg.DBDriver = configenv.String("DB_DRIVER", configenv.DefaultDBDriver)
 	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
 	cfg.MQDriver = configenv.String("MQ_DRIVER", configenv.DefaultMQDriver)
+	// Webhook 签名密钥在投递时经 secret 包解密；缺少密钥时不写明文，启动即失败。
+	if err := secret.Configure(configenv.String("APP_ENV", "prod")); err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
 
 	cfg.SMTPHost = os.Getenv("SMTP_HOST")
 	cfg.SMTPPort, err = configenv.PositiveInt("SMTP_PORT", configenv.DefaultSMTPPort)

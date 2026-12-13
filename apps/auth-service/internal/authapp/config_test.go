@@ -8,10 +8,14 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 )
 
+// testIDPKey 是 32 个 'x' 的标准 base64，形状与生产 IDP_ENCRYPTION_KEY 一致。
+const testIDPKey = "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg="
+
 // TestLoadConfigOwnsCredentialPolicy 用 typed Config 断言替代源码文本扫描：
 // 生产装配只能从 Config 读取 audience，不能在别处私设降级策略。
 func TestLoadConfigOwnsCredentialPolicy(t *testing.T) {
 	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
 	cfg, err := LoadConfig("test")
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +40,24 @@ func TestLoadConfigRejectsBadMFASecretBeforeInfrastructure(t *testing.T) {
 	}
 }
 
+// OIDC 私钥与 IdP 凭据都经 secret 包加密落库；生产缺密钥必须启动失败，
+// 不允许退回明文（INFRA-01）。
+func TestLoadConfigRejectsMissingEncryptionKeyOutsideDev(t *testing.T) {
+	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("IDP_ENCRYPTION_KEY", "")
+	t.Setenv("APP_ENV", "prod")
+	if _, err := LoadConfig("test"); err == nil || !strings.Contains(err.Error(), "IDP_ENCRYPTION_KEY") {
+		t.Fatalf("expected IDP key validation error, got %v", err)
+	}
+	t.Setenv("APP_ENV", "dev")
+	if _, err := LoadConfig("test"); err != nil {
+		t.Fatalf("dev must allow plaintext config: %v", err)
+	}
+}
+
 func TestLoadConfigRejectsBadRedisURL(t *testing.T) {
 	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
 	t.Setenv("REDIS_URL", "://bad")
 	if _, err := LoadConfig("test"); err == nil || !strings.Contains(err.Error(), "REDIS_URL") {
 		t.Fatalf("expected REDIS_URL validation error, got %v", err)

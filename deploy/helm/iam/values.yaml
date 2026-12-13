@@ -96,9 +96,10 @@ secrets:
   hibpAPIKey: "REPLACE_WITH_HIBP_API_KEY"
   smtpUser: ""
   smtpPassword: ""
-  # MFA_ENCRYPTION_KEY: 32 random bytes in standard base64; no plaintext fallback
-  mfaEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
-  idpEncryptionKey: "REPLACE_WITH_BASE64_32_BYTES"
+  # MFA_ENCRYPTION_KEY: 32 random bytes in standard base64; startup fails without it outside APP_ENV=dev/test
+  mfaEncryptionKey: ""
+  # IDP_ENCRYPTION_KEY: 32 random bytes in standard base64; startup fails without it outside APP_ENV=dev/test
+  idpEncryptionKey: ""
   aliyunAccessKeyID: ""
   aliyunAccessKeySecret: ""
   aliyunSMSRegionID: "cn-hangzhou"

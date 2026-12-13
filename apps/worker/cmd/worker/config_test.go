@@ -8,7 +8,11 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/configenv"
 )
 
+// testIDPKey 是 32 个 'x' 的标准 base64，形状与生产 IDP_ENCRYPTION_KEY 一致。
+const testIDPKey = "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg="
+
 func TestWorkerLoadConfigUsesSharedDefaults(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -22,6 +26,7 @@ func TestWorkerLoadConfigUsesSharedDefaults(t *testing.T) {
 }
 
 func TestWorkerLoadConfigRejectsSilentlySwallowedValues(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
 	t.Setenv("SMTP_PORT", "abc")
 	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "SMTP_PORT") {
 		t.Fatalf("bad SMTP_PORT must fail at startup, got %v", err)
@@ -35,5 +40,18 @@ func TestWorkerLoadConfigRejectsSilentlySwallowedValues(t *testing.T) {
 	t.Setenv("AUDIT_CHECKPOINT_KEY", "not-base64")
 	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_KEY") {
 		t.Fatalf("bad checkpoint key must fail at startup, got %v", err)
+	}
+}
+
+// Webhook 签名密钥在投递时经 secret 包解密；生产缺密钥必须启动失败（INFRA-01）。
+func TestWorkerLoadConfigRejectsMissingEncryptionKeyOutsideDev(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", "")
+	t.Setenv("APP_ENV", "prod")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "IDP_ENCRYPTION_KEY") {
+		t.Fatalf("expected IDP key validation error, got %v", err)
+	}
+	t.Setenv("APP_ENV", "dev")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatalf("dev must allow plaintext config: %v", err)
 	}
 }

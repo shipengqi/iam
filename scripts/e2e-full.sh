@@ -24,7 +24,11 @@ docker exec -i iam-postgres psql -U iam -d postgres -v ON_ERROR_STOP=1 \
   --ensure-table --skip-label 'skip applied migration' >/dev/null)
 
 MFA_KEY="$(printf '01234567890123456789012345678901' | base64 | tr -d '\n')"
+# 配置字段加密密钥（OIDC 私钥 / IdP 与 webhook 凭据）。本地 e2e 用固定值，
+# 生产必须换成随机 32 字节；两者都必须是标准 base64 的 32 字节。
+IDP_KEY="$(printf 'abcdefghijklmnopqrstuvwxyz012345' | base64 | tr -d '\n')"
 EXPORT_ENV=(
+  APP_ENV=dev
   DB_DSN="$E2E_DB_DSN"
   REDIS_ADDR=localhost:6379
   MQ_DRIVER=memory
@@ -32,6 +36,7 @@ EXPORT_ENV=(
   PAGES_BASE_URL=http://127.0.0.1:4183
   CORS_ALLOWED_ORIGINS=http://127.0.0.1:4182,http://127.0.0.1:4183,http://127.0.0.1:4184
   MFA_ENCRYPTION_KEY="$MFA_KEY"
+  IDP_ENCRYPTION_KEY="$IDP_KEY"
   WEBAUTHN_RP_ID=localhost
   WEBAUTHN_RP_ORIGINS=http://127.0.0.1:4182,http://127.0.0.1:4183
 )

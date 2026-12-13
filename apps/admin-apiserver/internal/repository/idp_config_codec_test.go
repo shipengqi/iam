@@ -10,7 +10,7 @@ import (
 
 // 22P02 回归：加密后的配置必须以 JSON 字符串字面量落库，否则 jsonb 列直接拒绝写入。
 func TestEncodeIdPConfigStoresValidJSONCiphertext(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "idp-codec-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	plain := `{"oidc":{"issuer":"https://idp.example.com","client_secret":"topsecret"}}`
 
 	stored, err := encodeIdPConfig(plain)
@@ -60,7 +60,7 @@ func TestEncodeIdPConfigRejectsNonJSON(t *testing.T) {
 
 // 存量明文（未加密的历史行）仍需可读。
 func TestDecodeIdPConfigReadsPlaintextObject(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "idp-codec-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	plain := `{"oidc":{"client_id":"cid"}}`
 	got, err := decodeIdPConfig(plain)
 	if err != nil || got != plain {

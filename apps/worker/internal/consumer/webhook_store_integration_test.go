@@ -17,7 +17,7 @@ import (
 // 租户隔离、只解析启用中的订阅、密钥在读取时解密、删除后返回 gone 哨兵。
 func TestGormWebhookStoreSubscription(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
-	t.Setenv("IDP_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 
 	encrypted, err := secret.Encrypt("db-signing-secret")
 	if err != nil {

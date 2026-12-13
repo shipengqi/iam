@@ -282,7 +282,10 @@ export async function readRuntimeConfig<T extends object>(
 
 // ReplaceBlock replaces a fenced generated block in content. It fails when a
 // marker is missing so a renamed template can never be silently skipped.
+// Content is normalized to LF first: a CRLF checkout would otherwise leave the
+// "\r" of the line after the end marker behind and inject a blank line.
 func ReplaceBlock(content, begin, end, body string) (string, error) {
+	content = normalizeLines(content)
 	start := strings.Index(content, begin)
 	if start < 0 {
 		return "", fmt.Errorf("deploycontract: begin marker %q not found", begin)

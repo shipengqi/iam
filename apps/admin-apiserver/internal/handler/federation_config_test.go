@@ -208,7 +208,7 @@ func nestedSecret(t *testing.T, config, provider string) string {
 }
 
 func TestIdPCreateEncryptsAtRestAndMasksResponse(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "federation-config-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	router, idps, _ := newFederationConfigRouter(t)
 
 	w := federationRequest(router, http.MethodPost, "/api/v1/identity-providers",
@@ -243,7 +243,7 @@ func TestIdPCreateEncryptsAtRestAndMasksResponse(t *testing.T) {
 }
 
 func TestIdPListReturnsMaskedConfigOnly(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "federation-config-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	router, _, _ := newFederationConfigRouter(t)
 	w := federationRequest(router, http.MethodPost, "/api/v1/identity-providers",
 		`{"key":"corp","type":"oidc","name":"Corp IdP","config":`+oidcTestConfig+`}`)
@@ -269,7 +269,7 @@ func TestIdPListReturnsMaskedConfigOnly(t *testing.T) {
 }
 
 func TestIdPUpdateWithMaskedConfigKeepsStoredSecret(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "federation-config-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	router, idps, _ := newFederationConfigRouter(t)
 	w := federationRequest(router, http.MethodPost, "/api/v1/identity-providers",
 		`{"key":"corp","type":"oidc","name":"Corp IdP","config":`+oidcTestConfig+`}`)

@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/pagelinks"
 	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
+	"github.com/iam-platform/iam/packages/go/platform/secret"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -77,6 +78,12 @@ func LoadConfig(version string) (Config, error) {
 	mfaKey, err := base64.StdEncoding.DecodeString(os.Getenv("MFA_ENCRYPTION_KEY"))
 	if err != nil || len(mfaKey) != 32 {
 		return Config{}, errors.New("auth config: MFA_ENCRYPTION_KEY must encode 32 bytes")
+	}
+	appEnv := configenv.String("APP_ENV", "prod")
+	// OIDC 签名私钥、IdP/webhook 密钥都经 secret 包加密落库；密钥缺失时绝不
+	// 明文存储，因此把校验提前到启动期，与 MFA 密钥同等对待。
+	if err := secret.Configure(appEnv); err != nil {
+		return Config{}, fmt.Errorf("auth config: %w", err)
 	}
 
 	addr := configenv.String("AUTH_ADDR", ":8080")

@@ -3,10 +3,12 @@ package handler_test
 import (
 	"net/http"
 	"testing"
+
+	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
 
 func TestChineseSocialProviderConfigValidation(t *testing.T) {
-	t.Setenv("IDP_ENCRYPTION_KEY", "cn-provider-config-key")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	router, idps, _ := newFederationConfigRouter(t)
 
 	cases := []struct {

@@ -299,3 +299,23 @@ ssh -F ./.ssh/iam_ecs_dev.conf iam-dev-ecs \
 部署现默认运行独立数据库的完整链路检查，包含默认种子初始化、授权、刷新、权限失效、
 SSO 关闭、MFA 首登与退出；失败时部署命令返回非零。浏览器复验使用
 pnpm --filter @iam/console-web test:e2e:ecs，不替换实际 API 或运行配置。
+
+## 配置字段加密密钥（2026-12-13 起为启动前置条件）
+
+`auth-service`、`admin-apiserver`、`worker` 启动时校验 `IDP_ENCRYPTION_KEY`：`APP_ENV` 不是
+`dev`/`test` 时缺失即退出，不再把 OIDC 签名私钥、IdP 与 Webhook 凭据写进库里的明文。
+本环境按 prod 标签运行，因此 `runtime.env` 必须补充该键：
+
+~~~sh
+# 生成 32 字节随机密钥（标准 Base64），只写入 0600 的 runtime.env，不回显
+openssl rand -base64 32 > /opt/iam-dev/config/idp-encryption-key
+chmod 600 /opt/iam-dev/config/idp-encryption-key
+printf 'IDP_ENCRYPTION_KEY=%s\n' "$(cat /opt/iam-dev/config/idp-encryption-key)" \
+  >> /opt/iam-dev/config/runtime.env
+~~~
+
+密钥一旦写入不可更换（换键等于让既有密文不可解）。本地开发可用 `APP_ENV=dev` 省略该键，
+或使用 `secret.DevKeyBase64` 的固定值；两者都不能进入生产环境。
+
+若某个历史部署曾把任意口令当密钥使用（旧实现用 SHA-256 兜底），切换到合法 32 字节密钥后，
+用旧口令加密的密文不可解，需在管理台重新保存这些 IdP 提供方与 Webhook 签名密钥。

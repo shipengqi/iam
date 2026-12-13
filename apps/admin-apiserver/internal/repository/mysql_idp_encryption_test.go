@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
 
 // 临时验证用例：确认 IdP 加密配置在真实 MySQL 的 JSON 列上可写、可读、可解密。
@@ -17,7 +18,7 @@ func TestMySQLIdPEncryptedConfigRoundTrip(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_MYSQL_DSN not set")
 	}
-	t.Setenv("IDP_ENCRYPTION_KEY", "mysql-verification-key-32bytes!!")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	gdb, err := db.Open("mysql", dsn)
 	if err != nil {
 		t.Fatal(err)

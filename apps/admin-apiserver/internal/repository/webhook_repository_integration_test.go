@@ -19,7 +19,7 @@ func TestWebhookRepositoryIntegration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_PG_DSN not set")
 	}
-	t.Setenv("IDP_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	driver := os.Getenv("TEST_DB_DRIVER")
 	if driver == "" {
 		driver = "postgres"
