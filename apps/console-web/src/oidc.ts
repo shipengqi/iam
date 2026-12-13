@@ -10,7 +10,8 @@ import { t } from "./i18n/index.ts";
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
 import {
-  IAMClient, createPKCESession, hostedLoginURL, pkceKeys, readIAMError,
+  IAMClient, IAMError, createPKCESession, hostedLoginURL, pkceKeys, readIAMError,
+  authorizationCallbackFailure, readAuthorizationCallback,
   type PKCEStorage, type TokenSet, type TokenSnapshot, type TokenStore,
 } from "@iam/sdk-js";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
@@ -151,22 +152,46 @@ export async function login(
   return { ok: true, url, host: new URL(url).host };
 }
 
-/** 是否处于授权回调（URL 带 code + state）。 */
+/** 是否处于授权回调：成功与失败都是终态，两者都不能退回重新登录。 */
 export function isCallback(): boolean {
-  const q = new URLSearchParams(window.location.search);
-  return !!q.get("code") && !!q.get("state");
+  return readAuthorizationCallback(window.location.search).kind !== "none";
 }
 
 /**
+ * 回调失败时的用户文案：只按 OAuth 标准错误标识分类，服务端描述不进界面
+ * （可能含上游细节），机器信息保留在错误的 code / details 里。
+ */
+const CALLBACK_ERROR_KEYS: Record<string, string> = {
+  access_denied: "error.authorizationDenied",
+  login_required: "error.authorizationDenied",
+  consent_required: "error.authorizationDenied",
+  server_error: "error.authorizationUnavailable",
+  temporarily_unavailable: "error.authorizationUnavailable",
+};
+
+/**
  * 完成回调：校验 state 防 CSRF → 用本域 verifier 换 token → 存入 localStorage。
- * 返回是否成功；失败时清理 URL 参数并抛错（由调用方呈现）。
+ * `?error=` 是授权服务的终态答复（用户拒绝、上游不可用等）：先清 URL 与一次性
+ * PKCE 槽位，再把错误抛给界面。若把它当成「没有回调」，App 会立刻再发一次登录，
+ * 带着同样的失败结果回到这里，形成无限跳转。
  */
 export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<TokenSet> {
-  const q = new URLSearchParams(window.location.search);
-  const code = q.get("code") || "";
-  const state = q.get("state") || "";
+  const outcome = readAuthorizationCallback(window.location.search);
+  if (outcome.kind === "error") {
+    const failure = authorizationCallbackFailure(outcome);
+    pkce.clear();
+    clearCallbackURL();
+    throw new IAMError(
+      t(CALLBACK_ERROR_KEYS[outcome.error] ?? "error.authorizationFailed"),
+      failure.code, failure.details,
+    );
+  }
+  if (outcome.kind !== "code") {
+    clearCallbackURL();
+    throw new Error(t("error.stateMismatch"));
+  }
   // state 校验 + verifier/nonce 取回与清理由 PKCE 模块收口：一次性，绝不重放。
-  const consumed = code ? pkce.take(state) : null;
+  const consumed = pkce.take(outcome.state);
   if (!consumed) {
     clearCallbackURL();
     throw new Error(t("error.stateMismatch"));
@@ -174,7 +199,7 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   clearCallbackURL();
 
   const tokens = await sdk(config).exchangeCode({
-    code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
+    code: outcome.code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
   });
   // 与刷新链路共用同一写入逻辑（轮换写回的一致性收在一处）。
   if (!tokens.refresh_token) {
@@ -310,6 +335,10 @@ function clearCallbackURL(): void {
     const url = new URL(window.location.href);
     url.searchParams.delete("code");
     url.searchParams.delete("state");
+    // 失败终态的痕迹同样必须清掉：留在地址栏会让刷新/分享的链接看起来仍是错误回调。
+    url.searchParams.delete("error");
+    url.searchParams.delete("error_description");
+    url.searchParams.delete("error_uri");
     window.history.replaceState({}, "", url.toString());
   } catch { /* 忽略 */ }
 }

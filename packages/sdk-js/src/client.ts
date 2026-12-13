@@ -3,6 +3,9 @@
 // 本文件只做 adapter：注入租户头、Cookie 凭据与存储。
 
 import type { Branding } from "@iam/ui";
+import {
+  authorizationCallbackFailure, readAuthorizationCallback,
+} from "./callback.ts";
 import { IAMError, requestEnvelope } from "./envelope.ts";
 import { hostedLoginURL as buildHostedLoginURL, type HostedLoginConfig } from "./hosted-login.ts";
 import { requestOAuth, verifyIDToken, type TokenSet } from "./oauth.ts";
@@ -333,23 +336,24 @@ export class IAMClient {
 
   /**
    * 完成托管登录回调：校验 state → 用本域 verifier 换 token。
-   * state 不匹配或 PKCE 会话已被消费时抛 IAMError(INVALID_GRANT)，
-   * 调用方应重新发起登录，绝不重试同一个 code。
+   * `?error=` 是终态而非「没有回调」：授权请求已结束，必须先清掉一次性 PKCE 槽位
+   * 再上抛错误，绝不重试同一个 code，也不留旧 verifier 给下一次登录。
+   * state 不匹配或 PKCE 会话已被消费时抛 IAMError(INVALID_GRANT)。
    */
   async completeHostedLogin(search?: string): Promise<TokenSet> {
-    const params = new URLSearchParams(
-      search ?? (typeof window === "undefined" ? "" : window.location.search),
-    );
-    const code = params.get("code") || "";
-    const state = params.get("state") || "";
-    if (!code) throw new IAMError("授权回调缺少 code", "VALIDATION_ERROR");
+    const outcome = readAuthorizationCallback(search);
+    if (outcome.kind === "error") {
+      this.pkce.clear();
+      throw authorizationCallbackFailure(outcome);
+    }
+    if (outcome.kind !== "code") throw new IAMError("授权回调缺少 code", "VALIDATION_ERROR");
     // state 校验 + verifier/nonce 取回由 PKCE 会话收口：一次性，绝不重放。
-    const consumed = this.pkce.take(state);
+    const consumed = this.pkce.take(outcome.state);
     if (!consumed) {
       throw new IAMError("授权回调 state 不匹配或会话已过期", "INVALID_GRANT");
     }
     return this.exchangeCode({
-      code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
+      code: outcome.code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
     });
   }
 

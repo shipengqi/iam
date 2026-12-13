@@ -40,6 +40,14 @@ export type {
   HostedLoginConfig, HostedLoginErrorCode, HostedLoginPKCE, LoginBaseErrorCode,
 } from "./hosted-login.ts";
 
+// 授权回调终态：成功 / 失败 / 非回调三态的唯一判定，失败也必须是终态。
+export {
+  authorizationCallbackFailure, readAuthorizationCallback,
+} from "./callback.ts";
+export type {
+  AuthorizationCallback, AuthorizationCallbackError, AuthorizationCallbackSuccess,
+} from "./callback.ts";
+
 export {
   base64url, challengeFor, createPKCE, createPKCESession, pkceKeys,
 } from "./pkce.ts";

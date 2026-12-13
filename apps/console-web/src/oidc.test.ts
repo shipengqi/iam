@@ -320,14 +320,69 @@ test("logout 在认证服务不可用时仍完成本地退出", async () => {
   });
 });
 
-test("isCallback 仅在 code+state 齐备时为真；oidcConfig 有合理默认", async () => {
+test("isCallback 覆盖成功与失败两种终态；oidcConfig 有合理默认", async () => {
   await withBrowser("?code=abc", async () => {
     assert.equal(isCallback(), false, "state missing");
+  });
+  await withBrowser("?error=access_denied", async () => {
+    assert.equal(isCallback(), true, "失败回调也是终态，不能再当成「没登录」去跳登录页");
   });
   await withBrowser("?code=abc&state=s", async () => {
     assert.equal(isCallback(), true);
     assert.equal(oidcConfig().loginBase, "http://localhost:5173");
     assert.equal(oidcConfig().clientID, "console");
+  });
+});
+
+test("?error= 回调是终态：不换 token、清 PKCE 与地址栏，并抛出语义化错误", async () => {
+  const cases = [
+    ["access_denied", "ACCESS_DENIED"],
+    ["server_error", "SERVER_ERROR"],
+  ] as const;
+  for (const [oauthError, expectedCode] of cases) {
+    await withBrowser(`?error=${oauthError}&error_description=denied&state=real_state`, async (m) => {
+      m.ss.set(storageKeys.state, "real_state");
+      m.ss.set(storageKeys.verifier, "verifier");
+      m.ss.set(storageKeys.nonce, "nonce");
+      m.ls.set(storageKeys.access, "at_from_old_session");
+      const prevFetch = globalThis.fetch;
+      let fetched = false;
+      (globalThis as any).fetch = async () => { fetched = true; throw new Error("must not exchange"); };
+      try {
+        await (assert as any).rejects(
+          () => completeLogin(testConfig),
+          (error: any) => error.code === expectedCode
+            && typeof error.message === "string" && error.message.length > 0,
+        );
+        assert.equal(fetched, false, "失败回调不得发起 token 请求");
+        assert.equal(m.assignCalls.length, 0, "失败回调不得再发起登录跳转，否则形成无限跳转");
+        for (const key of [storageKeys.verifier, storageKeys.state, storageKeys.nonce]) {
+          assert.equal(m.ss.get(key), undefined, `${key} 必须清除，避免下次登录带旧值`);
+        }
+        assert.ok(m.replaceCalls.length >= 1, "地址栏必须清掉失败痕迹");
+        assert.ok(!/error=/.test(m.replaceCalls[m.replaceCalls.length - 1]), "error 参数不得留在地址栏");
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    });
+  }
+});
+
+test("?error= 与 code 同时出现仍判失败，绝不用 code 换 token", async () => {
+  await withBrowser("?error=access_denied&code=abc&state=real_state", async (m) => {
+    m.ss.set(storageKeys.state, "real_state");
+    m.ss.set(storageKeys.verifier, "verifier");
+    m.ss.set(storageKeys.nonce, "nonce");
+    const prevFetch = globalThis.fetch;
+    let fetched = false;
+    (globalThis as any).fetch = async () => { fetched = true; throw new Error("must not exchange"); };
+    try {
+      await (assert as any).rejects(() => completeLogin(testConfig), /./);
+      assert.equal(fetched, false);
+      assert.equal(m.ss.get(storageKeys.verifier), undefined);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });
 

@@ -4,6 +4,7 @@ import type { PageLinkErrorCode, PageLinkResult } from "./page-links.ts";
 export type ConsoleLoginReason = "user" | "session-expired";
 
 export interface ConsoleSessionPort {
+  /** 是否处于授权回调：成功与失败（`?error=`）都是终态，失败时由 completeLogin 抛错。 */
   isCallback(): boolean;
   isAuthenticated(): boolean;
   completeLogin(): Promise<unknown>;
