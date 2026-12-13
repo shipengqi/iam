@@ -1,6 +1,8 @@
 // C4 核心：框架无关的认证提交状态机。
 // 不变量：validate 在 module 内且失败零 IO；needs_mfa 挑战由 module 持有；
-// PKCE 授权跳转只在一处；busy 在 finally 清；IAMError.code 原样保留。
+// PKCE 授权跳转只在一处；busy 在发 IO 前落、finally 清；IAMError.code 原样保留。
+// 状态是冻结快照 + subscribe 同步通知：绑定层（React useSyncExternalStore）靠引用比较重渲染。
+// 在途提交拒绝重入，重入调用返回 { status: "ignored" } 且不改写 state。
 // 约束：运行时依赖只有错误形状读取与失败投影（auth-failure / messages），Node 22 可直接 node --test。
 
 import { failureKeyOf } from "./auth-failure.ts";
@@ -115,7 +117,9 @@ function okScreen(screen: Exclude<SuccessScreen, null>): AuthResult {
 
 /** 生产与测试共用的状态机工厂。 */
 export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects): AuthTransaction {
-  const state: AuthState = {
+  // 对外快照不可变：任何写入都换新对象并通知订阅者，绑定层靠引用比较重渲染。
+  // 就地改写字段会让 React 看不到 busy=true，页面按钮在整个请求期间都不可禁用。
+  let state: AuthState = {
     busy: false,
     error: null,
     challenge: null,
@@ -124,13 +128,39 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     authorizationURL: null,
     enrollment: null,
   };
+  const listeners = new Set<() => void>();
+
+  /**
+   * 唯一写入口。浅比较无变化时不换快照、不通知：
+   * reset() 在页面挂载时幂等执行，绝不能因为「写了一遍同值」触发渲染循环。
+   */
+  function patch(next: Partial<AuthState>): void {
+    let changed = false;
+    for (const key of Object.keys(next) as Array<keyof AuthState>) {
+      if (!Object.is(state[key], next[key])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    state = { ...state, ...next };
+    // 复制一份再遍历：监听器内退订不得影响本轮通知。
+    for (const listener of [...listeners]) listener();
+  }
+
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
 
   /**
    * 失败投影：写入 state.error 后返回结果对象。
    * 页面只渲染 state.error，因此每个失败分支都必须经过这里，不能只返回 failed 结果。
    */
   function failed(error: AuthFailure): AuthResult {
-    state.error = error;
+    patch({ error });
     return { status: "failed", error };
   }
 
@@ -144,7 +174,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     // SSO 关闭时 login/confirm 已返回与授权事务绑定的 URL；必须沿用，
     // 否则本地重新生成 PKCE 会与服务端一次性事务参数不一致。
     const url = state.authorizationURL ?? await ops.authorizeURL();
-    state.authorizationURL = null;
+    patch({ authorizationURL: null });
     effects.assign(url);
     return { status: "success", destination: { type: "authorize" } };
   }
@@ -152,7 +182,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
   /** 提交路径使用：失败由 submit 的 catch 归一成当前意图的失败文案。 */
   async function loadCredentials(): Promise<void> {
     const result = await ops.webAuthnCredentials();
-    state.credentials = result.credentials ?? [];
+    patch({ credentials: result.credentials ?? [] });
   }
 
   /**
@@ -162,27 +192,31 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
   async function refreshCredentials(): Promise<void> {
     try {
       await loadCredentials();
-      state.error = null;
+      patch({ error: null });
     } catch (error) {
-      state.error = {
-        code: readErrorCode(error, "CREDENTIAL_REFRESH_FAILED"),
-        key: MESSAGE_KEYS.credentialRefreshFailed,
-      };
+      patch({
+        error: {
+          code: readErrorCode(error, "CREDENTIAL_REFRESH_FAILED"),
+          key: MESSAGE_KEYS.credentialRefreshFailed,
+        },
+      });
     }
   }
 
   async function submit(intent: AuthIntent): Promise<AuthResult> {
-    state.busy = true;
-    state.error = null;
+    // 在途提交拥有状态机：重入直接丢弃，既不排队也不写错误态，
+    // 否则第二次调用会把第一次的 busy / error 覆盖成误报。
+    if (state.busy) return { status: "ignored" };
+    const invalid = validate(intent);
+    if (invalid) {
+      return failed({
+        code: invalid.code,
+        key: invalid.key,
+      });
+    }
+    // 先落 busy 再发 IO：页面据此禁用按钮、显示提交中，而不是等请求回来才知道。
+    patch({ busy: true, error: null });
     try {
-      const invalid = validate(intent);
-      if (invalid) {
-        return failed({
-          code: invalid.code,
-          key: invalid.key,
-        });
-      }
-
       switch (intent.kind) {
         case "login": {
           const outcome: LoginOutcome = intent.sso
@@ -198,9 +232,9 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
                 ...(intent.tenantID ? { tenantID: intent.tenantID } : {}),
               });
-          if (outcome.authorizationURL) state.authorizationURL = outcome.authorizationURL;
+          if (outcome.authorizationURL) patch({ authorizationURL: outcome.authorizationURL });
           if (outcome.challenge) {
-            state.challenge = outcome.challenge;
+            patch({ challenge: outcome.challenge });
             effects.navigate("mfa");
             return { status: "mfa-required", challenge: outcome.challenge };
           }
@@ -208,19 +242,19 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
         }
         case "forgotPassword":
           await ops.forgotPassword(intent.identifier, intent.captcha);
-          state.screen = "sent";
+          patch({ screen: "sent" });
           return okScreen("sent");
         case "resetPassword":
           await ops.resetPassword(intent.token, intent.password);
-          state.screen = "done";
+          patch({ screen: "done" });
           return okScreen("done");
         case "verifyEmail":
           await ops.verifyEmail(intent.token);
-          state.screen = "done";
+          patch({ screen: "done" });
           return okScreen("done");
         case "resendVerification":
           await ops.resendEmailVerification(intent.identifier, intent.captcha);
-          state.screen = "sent";
+          patch({ screen: "sent" });
           return okScreen("sent");
         case "register":
           await ops.register({
@@ -230,7 +264,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
             password: intent.password,
             ...(intent.captcha ? { captcha: intent.captcha } : {}),
           });
-          state.screen = "done";
+          patch({ screen: "done" });
           return okScreen("done");
         case "mfa": {
           // 页面不读 challenge；归一化后的挑战由 module 持有并原样交给 adapter。
@@ -243,19 +277,18 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           }
           const result = await ops.verifyMfa(intent.code, current);
           if (result.ok) {
-            state.challenge = null;
+            patch({ challenge: null });
             return await authorize();
           }
           if (result.challenge) {
             // 服务端重签：purpose=enroll 表示恢复码/首登绑定已进入受限重绑，
             // 清掉旧绑定视图并保持在 mfa 屏；purpose=login 只换 token 续试。
-            state.challenge = result.challenge;
-            if (result.challenge.purpose === "enroll") {
-              state.enrollment = null;
-              effects.navigate("mfa");
-            }
+            patch(result.challenge.purpose === "enroll"
+              ? { challenge: result.challenge, enrollment: null }
+              : { challenge: result.challenge });
+            if (result.challenge.purpose === "enroll") effects.navigate("mfa");
           } else {
-            state.challenge = null; // 次数用尽：要求重新输密码。
+            patch({ challenge: null }); // 次数用尽：要求重新输密码。
           }
           return failed({
             code: "MFA_FAILED",
@@ -270,8 +303,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
               key: MESSAGE_KEYS.mfaChallengeMissing,
             });
           }
-          state.enrollment = await ops.mfaEnroll(token);
-          state.screen = "enroll";
+          patch({ enrollment: await ops.mfaEnroll(token), screen: "enroll" });
           return okScreen("enroll");
         }
         case "mfaConfirm": {
@@ -283,9 +315,9 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
             });
           }
           const delivered = await ops.mfaConfirm(intent.code, token);
-          if (delivered.authorization_url) state.authorizationURL = delivered.authorization_url;
-          state.enrollment = null;
-          state.challenge = null;
+          patch(delivered.authorization_url
+            ? { authorizationURL: delivered.authorization_url, enrollment: null, challenge: null }
+            : { enrollment: null, challenge: null });
           return await authorize();
         }
         case "passkeyLogin": {
@@ -320,7 +352,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
         const kinds = Array.isArray(raw)
           ? raw.filter((k): k is "image" | "behavior" => k === "image" || k === "behavior")
           : [];
-        state.error = null;
+        patch({ error: null });
         return {
           status: "captcha-required",
           kinds: kinds.length > 0 ? kinds : ["image"],
@@ -328,7 +360,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
       }
       // 邮箱验证是认证未完成：密码正确但未验证时导航到验证页，不暴露为普通失败。
       if (code === "EMAIL_VERIFICATION_REQUIRED") {
-        state.error = null;
+        patch({ error: null });
         effects.navigate("verify-email");
         return { status: "success", destination: { type: "screen", screen: "sent" } };
       }
@@ -338,25 +370,28 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
       };
       return failed(errorResult);
     } finally {
-      state.busy = false;
+      patch({ busy: false });
     }
   }
 
   function reset(): void {
-    state.busy = false;
-    state.error = null;
-    state.challenge = null;
-    state.screen = null;
-    state.authorizationURL = null;
-    state.enrollment = null;
+    patch({
+      busy: false,
+      error: null,
+      challenge: null,
+      screen: null,
+      authorizationURL: null,
+      enrollment: null,
+    });
   }
 
   return {
     submit,
-    // 只读快照引用：调用方拿到的是同一个对象，React 绑定在 submit 后 bump 触发重渲染。
+    // 只读快照：每次写入都换新对象，绑定层靠引用比较判定是否重渲染。
     get state(): AuthState {
       return state;
     },
+    subscribe,
     refreshCredentials,
     reset,
   };

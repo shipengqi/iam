@@ -1,17 +1,16 @@
 // React 绑定：ARCHITECTURE.md:305 定稿 API —— <IamProvider> / useAuth()。
-// 绑定层不含任何提交状态机逻辑；它只把深模块的 submit 包一层重渲染通知。
+// 绑定层不含任何提交状态机逻辑：busy / error 何时可见由深模块的 subscribe 决定，
+// 这里只用 useSyncExternalStore 把不可变快照接进 React 渲染。
 
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { IAMClient } from "@iam/sdk-js";
 import { createAuthTransaction } from "./auth-transaction.ts";
 import { createBrowserEffects } from "./browser-effects.ts";
 import { createSdkOperations } from "./sdk-operations.ts";
-import type { AuthIntent, AuthResult, AuthTransaction } from "./ports.ts";
+import type { AuthTransaction } from "./ports.ts";
 
 interface IamContextValue {
   tx: AuthTransaction;
-  tick: number;
-  bump: () => void;
 }
 
 const IamContext = createContext<IamContextValue | null>(null);
@@ -44,45 +43,33 @@ export function IamProvider({ client, navigate, children }: IamProviderProps): R
     txRef.current = tx;
   }
 
-  const [tick, setTick] = useState(0);
-  const bump = useCallback(() => setTick((value) => value + 1), []);
-  const value = useMemo<IamContextValue>(
-    () => ({ tx, tick, bump }),
-    [tx, tick, bump],
-  );
-
+  const value = useMemo<IamContextValue>(() => ({ tx }), [tx]);
   return <IamContext.Provider value={value}>{children}</IamContext.Provider>;
 }
 
-/** 暴露 submit / state / refreshCredentials / reset，函数引用稳定，state 快照随 tick 更新。 */
+/**
+ * 暴露 submit / state / refreshCredentials / reset。
+ * state 来自 useSyncExternalStore：module 每次写状态换新快照就重渲染，
+ * 因此提交一开始（busy=true）页面立刻能看到，不必等 promise 落地。
+ * 四个方法直接取自状态机，引用在 provider 生命周期内稳定：页面把 submit 放进
+ * useEffect 依赖（如邮箱验证自动提交）不会因状态更新反复触发。
+ */
 export function useAuth(): AuthTransaction {
   const context = useContext(IamContext);
   if (!context) throw new Error("useAuth 必须在 IamProvider 内使用");
-  const { tx, bump, tick } = context;
+  const { tx } = context;
 
-  const submit = useCallback(async (intent: AuthIntent): Promise<AuthResult> => {
-    const result = await tx.submit(intent);
-    bump();
-    return result;
-  }, [tx, bump]);
-
-  const refreshCredentials = useCallback(async (): Promise<void> => {
-    try {
-      // 状态机已把失败写成可见错误态；这里只保证视图一定刷新且不产生 unhandled rejection。
-      await tx.refreshCredentials();
-    } finally {
-      bump();
-    }
-  }, [tx, bump]);
-
-  const reset = useCallback((): void => {
-    tx.reset();
-    bump();
-  }, [tx, bump]);
+  const getSnapshot = useMemo(() => () => tx.state, [tx]);
+  const state = useSyncExternalStore(tx.subscribe, getSnapshot, getSnapshot);
 
   return useMemo<AuthTransaction>(
-    () => ({ submit, state: tx.state, refreshCredentials, reset }),
-    // tick 参与依赖：提交后重渲染，页面读到最新的 state 快照。
-    [submit, refreshCredentials, reset, tx, tick],
+    () => ({
+      submit: tx.submit,
+      state,
+      subscribe: tx.subscribe,
+      refreshCredentials: tx.refreshCredentials,
+      reset: tx.reset,
+    }),
+    [tx, state],
   );
 }

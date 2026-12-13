@@ -60,7 +60,12 @@ export type AuthResult =
   | { status: "success"; destination: Destination }
   | { status: "mfa-required"; challenge: MfaChallenge }
   | { status: "captcha-required"; kinds: Array<"image" | "behavior"> }
-  | { status: "failed"; error: AuthFailure };
+  | { status: "failed"; error: AuthFailure }
+  /**
+   * 已有提交在途：本次调用被丢弃，未触碰 IO，也未改写 state。
+   * 只在 UI 防抖失效（连点、回车+点击并发）时出现，调用方无需处理。
+   */
+  | { status: "ignored" };
 
 export interface WebAuthnCredentialView {
   credential_id: string;
@@ -77,6 +82,10 @@ export interface MfaEnrollmentView {
   recovery_codes?: string[];
 }
 
+/**
+ * 对内可见状态。快照不可变：module 每次写入都换新对象并通过 subscribe 通知，
+ * 绑定层（React）用引用比较判定是否重渲染，因此调用方不得就地改写字段。
+ */
 export interface AuthState {
   busy: boolean;
   error: AuthFailure | null;
@@ -138,6 +147,11 @@ export interface AuthEffects {
 export interface AuthTransaction {
   submit(intent: AuthIntent): Promise<AuthResult>;
   readonly state: AuthState;
+  /**
+   * 订阅状态变更：module 在每次快照替换后同步通知（无实际变化不通知），
+   * 返回退订函数。React 绑定用它接 useSyncExternalStore，其他宿主可自带监听。
+   */
+  subscribe(listener: () => void): () => void;
   refreshCredentials(): Promise<void>;
   reset(): void;
 }

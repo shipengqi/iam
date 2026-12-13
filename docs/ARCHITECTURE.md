@@ -429,7 +429,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 包 | 能力 |
 |---|---|
 | `@iam/sdk-js` | OIDC PKCE、Token 存储/刷新、`prompt=none` 静默登录、租户发现 |
-| `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫；`AuthTransaction` 提交事务深模块（`submit(intent)` 三态，含 needs_mfa 分支；协议见 [C2 契约](contracts/C2-AUTH-CONTRACT.md)） |
+| `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫；`AuthTransaction` 提交事务深模块（`submit(intent)` 结果态：`success` / `mfa-required` / `captcha-required` / `failed` / `ignored`（在途重入丢弃）；状态是不可变快照，经 `subscribe` 同步通知，React 用 `useSyncExternalStore` 订阅；协议见 [C2 契约](contracts/C2-AUTH-CONTRACT.md)） |
 | `@iam/ui` | 自研品牌视图（`BrandingView` / `LoginFormView` / `Card`）与主题变量，托管页与管理台预览共用 |
 | `iam-sdk-go` | 集中鉴权 gRPC/HTTP 客户端、标准 net/http 资源端中间件、tenant/org context |
 | `iamctl` | 租户初始化、client 注册、品牌配置 pull/push、migrate、secret rotate |
