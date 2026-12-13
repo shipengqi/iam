@@ -195,6 +195,9 @@ migration:
     repository: iam/migrate
     tag: dev
   backoffLimit: 3
+  # 迁移以 pre-install/pre-upgrade hook 运行，此时 chart 自建的 ServiceAccount 还不存在。
+  # 留空即使用命名空间自带的 default SA（迁移不需要 API 权限）；集群禁止 default SA 时在此指定已存在的 SA。
+  serviceAccountName: ""
   mysql:
     host: mysql
     port: "3306"

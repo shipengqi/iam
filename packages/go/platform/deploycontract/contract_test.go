@@ -164,6 +164,50 @@ func TestNoSilentEnvFallbackMarkers(t *testing.T) {
 	}
 }
 
+// Helm hook resources run before the release's own manifests are created, so a
+// hook may only reference other hooks or cluster-provided defaults. Release-scoped
+// helpers (iam.secretName / iam.serviceAccountName / iam.envFrom) resolve to
+// objects that do not exist yet, which breaks fresh installs.
+func TestHelmHookTemplatesUseHookScopedReferences(t *testing.T) {
+	root, err := deploycontract.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "deploy", "helm", "iam", "templates")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseScoped := []string{
+		`include "iam.secretName"`,
+		`include "iam.serviceAccountName"`,
+		`include "iam.envFrom"`,
+	}
+	hooks := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, "helm.sh/hook:") {
+			continue
+		}
+		hooks++
+		for _, ref := range releaseScoped {
+			if strings.Contains(text, ref) {
+				t.Errorf("deploy/helm/iam/templates/%s runs as a Helm hook but references release-scoped %s; use the hook-scoped helper instead", entry.Name(), ref)
+			}
+		}
+	}
+	if hooks == 0 {
+		t.Fatal("no Helm hook templates found; the pre-install scoping guard inspected nothing")
+	}
+}
+
 func TestArtifactKeySetParity(t *testing.T) {
 	root, err := deploycontract.RepoRoot()
 	if err != nil {

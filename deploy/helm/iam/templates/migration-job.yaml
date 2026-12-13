@@ -1,3 +1,8 @@
+{{- /*
+迁移必须先于新版本 Pod 启动，因此保持 pre-install/pre-upgrade（不能用 post-*）。
+hook 阶段只有本模板与权重更低的 migration-secret.yaml 存在，所以 Job 不引用
+release 级的 Secret/ServiceAccount，见 iam.migrationSecretName / iam.migrationServiceAccountName。
+*/ -}}
 {{- if .Values.migration.enabled }}
 apiVersion: batch/v1
 kind: Job
@@ -19,7 +24,7 @@ spec:
         {{- include "iam.componentSelectorLabels" (dict "root" . "component" "migration") | nindent 8 }}
     spec:
       restartPolicy: OnFailure
-      serviceAccountName: {{ include "iam.serviceAccountName" . }}
+      serviceAccountName: {{ include "iam.migrationServiceAccountName" . }}
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -34,7 +39,7 @@ spec:
             - name: DB_DSN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "iam.secretName" . }}
+                  name: {{ include "iam.migrationSecretName" . }}
                   key: DB_DSN
             - name: MYSQL_HOST
               value: {{ .Values.migration.mysql.host | quote }}
@@ -47,6 +52,6 @@ spec:
             - name: MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "iam.secretName" . }}
+                  name: {{ include "iam.migrationSecretName" . }}
                   key: MYSQL_PASSWORD
 {{- end }}

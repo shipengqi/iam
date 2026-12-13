@@ -46,6 +46,34 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/*
+迁移 Job 运行在 pre-install/pre-upgrade 阶段，此时 release 自身的资源还没创建。
+它只读一份由 hook 渲染的窄 Secret（仅 DB 凭据），不引用 chart 自建的完整 Secret；
+secrets.create=false 时 existingSecret 由部署方预先创建，直接复用。
+*/}}
+{{- define "iam.migrationSecretName" -}}
+{{- if .Values.secrets.create -}}
+{{- printf "%s-migration-secret" (include "iam.fullname" .) -}}
+{{- else -}}
+{{- required "secrets.existingSecret is required when secrets.create=false" .Values.secrets.existingSecret -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+迁移 Job 不访问 Kubernetes API，不需要 RBAC。chart 自建的 ServiceAccount 在 hook
+阶段尚不存在，因此默认落到命名空间自带的 default SA；serviceAccount.create=false
+时该 SA 由部署方预先创建，可以安全引用。需要专有 SA 时用 migration.serviceAccountName 指定。
+*/}}
+{{- define "iam.migrationServiceAccountName" -}}
+{{- if .Values.migration.serviceAccountName -}}
+{{- .Values.migration.serviceAccountName -}}
+{{- else if .Values.serviceAccount.create -}}
+default
+{{- else -}}
+{{- include "iam.serviceAccountName" . -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "iam.image" -}}
 {{- $tag := default .Chart.AppVersion .image.tag -}}
 {{- if .global.imageRegistry -}}

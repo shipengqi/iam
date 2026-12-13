@@ -39,6 +39,7 @@
 
 - `deploy/docker/migrate.sh` 接受 `MIGRATIONS_DIR`，容器内仍默认 `/migrations`，原生执行可指向仓库目录。
 - Kafka 写入与读取共用带 TLS/SASL 的 Dialer；`NewKafkaQueue` 不再静默使用默认明文连接。
+- Helm 迁移 Job 保持 `pre-install,pre-upgrade`（迁移必须先于新版本 Pod），但只引用 hook 阶段存在的对象：DB 凭据来自权重更低的 hook Secret（`<fullname>-migration-secret`，成功后删除），`secrets.create=false` 时直接用 `existingSecret`；ServiceAccount 落到命名空间 `default`（可用 `migration.serviceAccountName` 覆盖）。hook 模板不得引用 `iam.secretName` / `iam.serviceAccountName` / `iam.envFrom`，由 `deploycontract` 测试守护。
 
 ## 5. 本批边界
 

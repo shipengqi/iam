@@ -22,3 +22,4 @@ IAM {{ .Chart.AppVersion }} 已安装到命名空间 {{ .Release.Namespace }}。
   - secrets.mfaEncryptionKey 与 secrets.idpEncryptionKey 必须是 32 字节标准 base64 随机值
     （或设置 secrets.create=false 并指向 existingSecret）；服务启动时校验，缺失即退出。
   - 迁移任务默认关闭；首次部署请先设置 migration.enabled=true 并确认 DB_DSN。
+    开启后迁移作为 pre-install/pre-upgrade Job 先于业务 Pod 执行，可重复执行（幂等）。
