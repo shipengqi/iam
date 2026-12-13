@@ -48,11 +48,31 @@ func (r *GormSCIMTokenRepository) GetByHash(ctx context.Context, hash string) (*
 		return nil, err
 	}
 	var token domain.SCIMToken
-	err = handle.Where("token_hash = ? AND revoked_at IS NULL", hash).First(&token).Error
+	err = scimTokenAuthQuery(handle, hash).First(&token).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound
 	}
 	return &token, err
+}
+
+// scimTokenAuthQuery 是「这条 Token 现在仍是有效凭据」的唯一谓词：
+// 未撤销、所属租户 active 且未软删除、绑定用户（若有）active 且未软删除。
+//
+// SCIM 的租户上下文完全来自 Token 本身，认证与准入必须落在同一次查询里：
+// 只按 token_hash 命中就放行，会让停用/删除的租户以及被停用用户的 Token
+// 继续拥有完整的 SCIM 读写删除权限。绑定用户以 LEFT JOIN 参与，未绑定时
+// 该分支恒真；绑定到不存在或跨租户用户时谓词不成立，即 fail-closed。
+// 投影固定为 scim_tokens.*：三张表都有 id/created_at 等同名列，SELECT *
+// 会让 tenants/users 的值覆盖 Token 自身字段。
+func scimTokenAuthQuery(handle *gorm.DB, hash string) *gorm.DB {
+	return handle.
+		Select("scim_tokens.*").
+		Table("scim_tokens").
+		Joins("JOIN tenants ON tenants.id = scim_tokens.tenant_id").
+		Joins("LEFT JOIN users ON users.id = scim_tokens.user_id AND users.tenant_id = scim_tokens.tenant_id").
+		Where("scim_tokens.token_hash = ? AND scim_tokens.revoked_at IS NULL", hash).
+		Where("tenants.status = ? AND tenants.deleted_at IS NULL", domain.AccountActive).
+		Where("(scim_tokens.user_id IS NULL OR scim_tokens.user_id = '' OR (users.status = ? AND users.deleted_at IS NULL))", domain.AccountActive)
 }
 
 func (r *GormSCIMTokenRepository) List(ctx context.Context) ([]domain.SCIMToken, error) {

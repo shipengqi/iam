@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"gorm.io/gorm/clause"
 )
 
 // 端到端：真实 Postgres + SCIM HTTP 路由，覆盖用户/组供应生命周期。
@@ -34,19 +35,36 @@ func TestE2ESCIMWithRealDatabase(t *testing.T) {
 	token := "e2e-scim-token-value"
 	sum := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(sum[:])
+	// SCIM 认证同时做租户准入（ADMIN-09），夹具必须自己拥有一个活跃租户，
+	// 不能依赖同库其它用例遗留的 t_test。
+	const tenantID = "t_scim_e2e"
 	cleanup := func() {
-		_ = gdb.Exec(`DELETE FROM scim_group_members WHERE group_id IN (SELECT id FROM scim_groups WHERE external_id = ? OR id LIKE 'g_e2e_%')`, "e2e-ext-group").Error
-		_ = gdb.Exec(`DELETE FROM scim_groups WHERE external_id = ? OR id LIKE 'g_e2e_%'`, "e2e-ext-group").Error
+		_ = gdb.Exec(`DELETE FROM scim_group_members WHERE group_id IN (SELECT id FROM scim_groups WHERE tenant_id = ? OR external_id = ? OR id LIKE 'g_e2e_%')`, tenantID, "e2e-ext-group").Error
+		_ = gdb.Exec(`DELETE FROM scim_groups WHERE tenant_id = ? OR external_id = ? OR id LIKE 'g_e2e_%'`, tenantID, "e2e-ext-group").Error
 		_ = gdb.Exec(`DELETE FROM scim_user_ext WHERE user_id IN (SELECT id FROM users WHERE email = ? AND tenant_id = ?)`,
-			"e2e-scim-user@example.com", "t_test").Error
-		_ = gdb.Exec(`DELETE FROM scim_tokens WHERE id = 'scimt_e2e'`).Error
+			"e2e-scim-user@example.com", tenantID).Error
+		_ = gdb.Exec(`DELETE FROM scim_tokens WHERE tenant_id = ?`, tenantID).Error
 		_ = gdb.Exec(`DELETE FROM audit_logs WHERE target LIKE '%e2e-scim-user@example.com%'`).Error
-		_ = gdb.Exec(`DELETE FROM users WHERE email = 'e2e-scim-user@example.com' AND tenant_id = 't_test'`).Error
+		_ = gdb.Exec(`DELETE FROM users WHERE email = ? AND tenant_id = ?`, "e2e-scim-user@example.com", tenantID).Error
+		_ = gdb.Exec(`DELETE FROM tenants WHERE id = ?`, tenantID).Error
 	}
 	cleanup()
 	defer cleanup()
+	now := time.Now().UTC()
+	// 共享 E2E 库里可能残留同名租户；夹具负责把它恢复成活跃状态，
+	// 否则本轮认证会因准入判定被拒，掩盖真正的回归。
+	if err := gdb.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.Assignments(map[string]any{"status": domain.AccountActive, "deleted_at": nil}),
+	}).Create(&domain.Tenant{
+		ID: tenantID, Code: "scim-e2e", Name: "SCIM E2E", Status: domain.AccountActive,
+		AuthPolicy: "{}", PasswordPolicy: "{}", LoginPolicy: "{}", PolicyVersion: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("create tenant: %v", err)
+	}
 	if err := gdb.Exec(`INSERT INTO scim_tokens (id,tenant_id,name,prefix,token_hash,created_at) VALUES (?,?,?,?,?,?)`,
-		"scimt_e2e", "t_test", "e2e", "e2e", hash, time.Now().UTC()).Error; err != nil {
+		"scimt_e2e", tenantID, "e2e", "e2e", hash, now).Error; err != nil {
 		t.Fatal(err)
 	}
 
