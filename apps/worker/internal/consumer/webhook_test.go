@@ -14,6 +14,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
 
+// 这些用例投递到本地 httptest 服务器（环回地址），而生产默认客户端会拒绝
+// 非公网目标，所以显式注入 srv.Client()。出网目标校验本身由 webhook_egress_test.go
+// 覆盖，不在这里重复。
 func TestWebhookDeliverySignature(t *testing.T) {
 	var received mq.Event
 	var sig, timestamp, eventType, tenant, delivery, eventID string
@@ -32,7 +35,7 @@ func TestWebhookDeliverySignature(t *testing.T) {
 
 	sub := consumer.WebhookSubscription{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "secret", Events: []string{"*"}}
 	event := mq.Event{ID: "evt_1", Type: "audit.logged", TenantID: "t_1", Payload: json.RawMessage(`{"x":1}`)}
-	if err := consumer.NewDeliverer(nil, 1, 0).Deliver(context.Background(), sub, event); err != nil {
+	if err := consumer.NewDeliverer(srv.Client(), 1, 0).Deliver(context.Background(), sub, event); err != nil {
 		t.Fatal(err)
 	}
 	if received.ID != "evt_1" || eventType != "audit.logged" || tenant != "t_1" ||
@@ -58,7 +61,7 @@ func TestWebhookRetryOnFailure(t *testing.T) {
 	defer srv.Close()
 
 	sub := consumer.WebhookSubscription{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"}}
-	err := consumer.NewDeliverer(nil, 3, 0).Deliver(context.Background(), sub, mq.Event{Type: "audit.logged"})
+	err := consumer.NewDeliverer(srv.Client(), 3, 0).Deliver(context.Background(), sub, mq.Event{Type: "audit.logged"})
 	if err != nil || calls.Load() != 3 {
 		t.Fatalf("err=%v calls=%d", err, calls.Load())
 	}
@@ -73,7 +76,7 @@ func TestWebhookRetryExhausted(t *testing.T) {
 	defer srv.Close()
 
 	sub := consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"*"}}
-	err := consumer.NewDeliverer(nil, 2, 0).Deliver(context.Background(), sub, mq.Event{Type: "audit.logged"})
+	err := consumer.NewDeliverer(srv.Client(), 2, 0).Deliver(context.Background(), sub, mq.Event{Type: "audit.logged"})
 	if err == nil || calls.Load() != 2 {
 		t.Fatalf("err=%v calls=%d", err, calls.Load())
 	}
@@ -85,7 +88,7 @@ func TestWebhookEventFilter(t *testing.T) {
 	defer srv.Close()
 
 	sub := consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"user.*"}}
-	deliverer := consumer.NewDeliverer(nil, 1, 0)
+	deliverer := consumer.NewDeliverer(srv.Client(), 1, 0)
 	ctx := context.Background()
 	if err := deliverer.Deliver(ctx, sub, mq.Event{Type: "audit.logged"}); err != nil || calls.Load() != 0 {
 		t.Fatalf("filtered event should not be delivered: %v %d", err, calls.Load())
@@ -103,7 +106,7 @@ func TestWebhookCancelStopsRetry(t *testing.T) {
 	sub := consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"*"}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()
-	err := consumer.NewDeliverer(nil, 3, time.Second).Deliver(ctx, sub, mq.Event{Type: "audit.logged"})
+	err := consumer.NewDeliverer(srv.Client(), 3, time.Second).Deliver(ctx, sub, mq.Event{Type: "audit.logged"})
 	if err == nil {
 		t.Fatal("cancelled retry should return error")
 	}

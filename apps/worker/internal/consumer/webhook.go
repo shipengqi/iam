@@ -135,8 +135,10 @@ type Deliverer struct {
 }
 
 func NewDeliverer(client HTTPDoer, attempts int, backoff time.Duration) *Deliverer {
+	// nil 不是「用默认客户端」而是「用投递专用客户端」：http.DefaultClient
+	// 没有超时、跟随 10 次重定向、拨号期不校验目标地址，不能出现在生产路径上。
 	if client == nil {
-		client = http.DefaultClient
+		client = NewWebhookClient()
 	}
 	if attempts <= 0 {
 		attempts = 3
@@ -205,7 +207,8 @@ func (d *Deliverer) post(ctx context.Context, sub WebhookSubscription, event mq.
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	// 只读到上限为止：接收方回吐大响应不能变成 worker 的内存与连接占用。
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, webhookMaxResponseBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}

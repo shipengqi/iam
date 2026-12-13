@@ -145,7 +145,7 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 	d := &consumer.Dispatcher{
 		Audit:      consumer.NewGormAuditSink(store),
 		Webhooks:   webhooks,
-		Deliverer:  consumer.NewDeliverer(nil, 1, 0),
+		Deliverer:  consumer.NewDeliverer(okServer.Client(), 1, 0),
 		Deliveries: deliveries,
 	}
 	audit := notify.AuditEvent{

@@ -80,7 +80,7 @@ func TestDispatchAuditAndFanoutWebhook(t *testing.T) {
 	}}}
 	d := &consumer.Dispatcher{
 		Audit: audit, Webhooks: store,
-		Deliverer: consumer.NewDeliverer(nil, 1, 0),
+		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
 	}
 	event := mq.Event{
 		Type: mq.EventAuditLogged, TenantID: "t_1", Payload: payload(t, notify.AuditEvent{
@@ -228,7 +228,7 @@ func TestDispatchWebhookDelivery(t *testing.T) {
 	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{
 		{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "from-db-secret", Events: []string{"*"}},
 	}}
-	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
 	delivery := consumer.WebhookDelivery{
 		WebhookID: "wh_1",
 		Event:     mq.Event{ID: "whtest_1", Type: "webhook.deliver", TenantID: "t_1"},
@@ -263,7 +263,7 @@ func TestDispatchWebhookIgnoresInlineSubscription(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeWebhookStore{}
-	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
 	inline := json.RawMessage(`{"webhook":{"id":"wh_1","tenant_id":"t_1","url":"` + srv.URL + `","secret":"attacker-secret","events":["*"]},"event":{"type":"webhook.deliver","tenant_id":"t_1"}}`)
 	err := d.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: inline})
 	if err == nil {
@@ -284,7 +284,7 @@ func TestDispatchWebhookGoneSubscriptionIsAcknowledged(t *testing.T) {
 	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{
 		{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"}},
 	}}
-	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
 	delivery := consumer.WebhookDelivery{
 		WebhookID: "wh_missing",
 		Event:     mq.Event{Type: "webhook.deliver", TenantID: "t_1"},
@@ -304,12 +304,12 @@ func TestDispatchWebhookRequiresTenantAndStore(t *testing.T) {
 		WebhookID: "wh_1", Event: mq.Event{Type: "webhook.deliver", TenantID: "t_1"},
 	}
 	withStore := &consumer.Dispatcher{
-		Webhooks: &fakeWebhookStore{}, Deliverer: consumer.NewDeliverer(nil, 1, 0),
+		Webhooks: &fakeWebhookStore{}, Deliverer: consumer.NewDeliverer(&http.Client{}, 1, 0),
 	}
 	if err := withStore.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, Payload: payload(t, delivery)}); err == nil {
 		t.Fatal("missing tenant must fail")
 	}
-	withoutStore := &consumer.Dispatcher{Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	withoutStore := &consumer.Dispatcher{Deliverer: consumer.NewDeliverer(&http.Client{}, 1, 0)}
 	if err := withoutStore.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, delivery)}); err == nil {
 		t.Fatal("missing webhook store must fail")
 	}

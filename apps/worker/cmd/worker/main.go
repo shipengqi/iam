@@ -94,7 +94,7 @@ func main() {
 		Mailer:     mailer,
 		SMS:        smsSender,
 		Webhooks:   consumer.NewGormWebhookStore(store),
-		Deliverer:  consumer.NewDeliverer(nil, cfg.WebhookAttempts, cfg.WebhookBackoff),
+		Deliverer:  consumer.NewDeliverer(consumer.NewWebhookClient(), cfg.WebhookAttempts, cfg.WebhookBackoff),
 		Deliveries: consumer.NewDeliveryStore(store),
 	}
 
