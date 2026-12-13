@@ -35,6 +35,31 @@ const (
 // （503/state unavailable），不能当作「未泄露」。
 var ErrUnavailable = errors.New("password leak source unavailable")
 
+// rangePath 是 HIBP Pwned Passwords 的 k-anonymity 端点。该 API 只有
+// `/range/{5-hex}`，没有版本前缀；拼上 `/v3` 会让每个请求都 404。
+const rangePath = "/range/"
+
+// maxDrainBytes 限制「命中后顺手读完 body 以复用连接」的读取量，
+// 避免被异常大的响应拖住或耗尽内存。
+const maxDrainBytes = 64 << 10
+
+// maxBodyBytes 是单次 range 响应的读取上限。HIBP 的最大桶约 2MB，
+// 留足余量；一旦读满上限说明响应被截断，必须报 ErrUnavailable，
+// 否则会漏掉后面的命中行而静默判为「未泄露」。
+const maxBodyBytes = 8 << 20
+
+// countingReader 记录已读字节数，用于判断响应是否被上限截断。
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
 // ModeOffline 只查内置离线字典；ModeHIBP 先查离线字典，再查 HIBP。
 const (
 	ModeOffline = "offline"
@@ -126,7 +151,7 @@ func (c *checker) Check(ctx context.Context, password string) (bool, error) {
 	}
 	full := domain.SHA1Hex(password)
 	reqURL := *c.base
-	reqURL.Path = strings.TrimSuffix(reqURL.Path, "/") + "/v3/range/" + full[:5]
+	reqURL.Path = strings.TrimSuffix(reqURL.Path, "/") + rangePath + full[:5]
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL.String(), nil)
 	if err != nil {
 		return false, fmt.Errorf("%w: build request: %v", ErrUnavailable, err)
@@ -141,23 +166,29 @@ func (c *checker) Check(ctx context.Context, password string) (bool, error) {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return false, nil
+		// 端点存在时不会返回 404；404 说明路径或基地址配错，绝不能
+		// 当成「未泄露」放行，否则泄露检测整体静默失效。
+		return false, fmt.Errorf("%w: status %d from %s (base %s)", ErrUnavailable, resp.StatusCode, reqURL.Path, c.base.Redacted())
 	default:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 		return false, fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
 	}
 	suffix := strings.ToUpper(full[5:])
-	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 1<<20))
+	body := &countingReader{r: io.LimitReader(resp.Body, maxBodyBytes)}
+	scanner := bufio.NewScanner(body)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		got, _, ok := strings.Cut(line, ":")
 		if ok && strings.EqualFold(got, suffix) {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
 			return true, nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return false, fmt.Errorf("%w: read response: %v", ErrUnavailable, err)
+	}
+	if body.n >= maxBodyBytes {
+		return false, fmt.Errorf("%w: response exceeded %d bytes", ErrUnavailable, maxBodyBytes)
 	}
 	return false, nil
 }
