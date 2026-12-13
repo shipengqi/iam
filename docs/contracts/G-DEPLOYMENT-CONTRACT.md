@@ -11,7 +11,7 @@
 | `RABBITMQ_URL` / `KAFKA_BROKERS` | `packages/go/platform/mq/open.go` | 样例中的旧 `MQ_URL` 已移除；Kafka 新增 `KAFKA_TLS`、`KAFKA_SASL_MECHANISM`、`KAFKA_USERNAME`、`KAFKA_PASSWORD`，非法机制或缺凭据启动失败 |
 | `REDIS_URL` | `apps/auth-service/cmd/auth-service/main.go` | 优先于 `REDIS_ADDR`；`rediss://` 由 go-redis 启用 TLS 并解析用户名/密码/DB |
 | `COOKIE_SECURE` / `TRUSTED_PROXIES` | `packages/go/platform/httpmiddleware/transport.go` | `auto` 按直连 TLS 或受控代理判定；显式 `true/false` 为部署级开关；`TRUSTED_PROXIES` 只匹配直接对端 IP/CIDR |
-| `CORS_ALLOWED_ORIGINS` | `httpmiddleware.CORS` | 精确白名单，空值不发送任何跨域头；Chart 现在显式注入 |
+| `CORS_ALLOWED_ORIGINS` | `httpmiddleware.CORS` | 精确白名单，空值不发送任何跨域头；Chart 现在显式注入。只有精确命中才回显 `Origin` 并下发 `Access-Control-Allow-Credentials: true`；配置 `*` 只得到无凭据的 `Access-Control-Allow-Origin: *`。启用 CORS 时无论是否命中都追加 `Vary: Origin` |
 | `PAGES_BASE_URL`、`WEBAUTHN_RP_ID`、`WEBAUTHN_RP_ORIGINS`、`RATE_LIMIT_*`、`AUTH_RESOURCE_AUDIENCE`、`POLICY_RECONCILE_SECONDS` | auth-service main / webauthn config | Chart 与 profile 均显式注入，不用构建期默认值代替。`PAGES_BASE_URL` 同时是 console `loginBase` 的唯一来源（Helm 由同一 `pagesBaseURL` 注入），占位/非法地址按 `platform/pagelinks` 契约 fail-closed |
 | `MFA_ENCRYPTION_KEY`、`IDP_ENCRYPTION_KEY` | auth-service / platform secret | Chart Secret 必须提供；占位值不可用于生产 |
 | `PASSWORD_LEAK_MODE` / `HIBP_API_KEY` / `HIBP_BASE_URL` / `PASSWORD_LEAK_TIMEOUT_MS` | `packages/go/platform/passwordleak.FromEnv` | `offline`（默认）只用内置离线字典；`hibp` 必须有 API Key，只发 SHA-1 前 5 位，远端故障/超时返回 503，不静默降级为未泄露 |
