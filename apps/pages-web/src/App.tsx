@@ -24,7 +24,7 @@ import { PasskeyPage } from "./pages/Passkey";
 import { I18nProvider, useI18n } from "./i18n";
 import { zhCN, type MessageKey } from "./i18n/messages";
 import type { PageKey } from "./types";
-import { loadPagesRuntimeConfig, resolvePagesOptions, type PagesRuntimeConfig } from "./runtime-config";
+import { resolvePagesOptions, type PagesRuntimeConfig } from "./runtime-config";
 import { ErrorBoundary, ErrorState } from "./error-state.tsx";
 import { resolvePage } from "./page-route.ts";
 
@@ -59,18 +59,11 @@ function currentPage(): PageKey | null {
   return resolvePage(window.location.pathname, window.location.search);
 }
 
-export function App() {
+/** 运行配置由 bootstrap 先落定再注入：App 不再自读配置，首帧就有正确的认证地址。 */
+export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
   const themeStore = useMemo(() => createThemeStorage("iam-theme"), []);
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
-  const [runtime, setRuntime] = useState<PagesRuntimeConfig>({});
   const [discoveredTenantID, setDiscoveredTenantID] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    void loadPagesRuntimeConfig().then((config) => {
-      if (active) setRuntime(config);
-    });
-    return () => { active = false; };
-  }, []);
   // 认证地址只从部署配置读；query 只提供 OIDC 握手参数。
   const options = useMemo(
     () => resolvePagesOptions(params, runtime, window.location.origin, discoveredTenantID ?? undefined),

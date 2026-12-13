@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
+import { createOneShotGate } from "../one-shot";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
 import { useCaptchaFlow } from "../components/use-captcha-flow";
@@ -15,6 +16,8 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   const token = new URLSearchParams(window.location.search).get("token") || "";
   const [identifier, setIdentifier] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  // 一次性 token 的提交闸门：StrictMode 重跑 effect 或 submit 换引用时不再重复提交。
+  const gate = useRef(createOneShotGate());
   const flow = useCaptchaFlow({
     imageEnabled,
     behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
@@ -28,11 +31,17 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   });
 
   useEffect(() => {
-    reset();
-    if (token) {
-      setSubmitted(true);
-      void submit({ kind: "verifyEmail", token });
+    // 没有 token（手工打开页面）只需清掉上一页残留的提交态，交给重发表单。
+    if (!token) {
+      reset();
+      return;
     }
+    // StrictMode 会重跑 effect，而 reset() 会把在途提交的 busy 清掉，一次性 token
+    // 因此会被提交两次、第二次的「已消费」错误盖住成功态。闸门按 token 只放行一次。
+    if (!gate.current.claim(token)) return;
+    reset();
+    setSubmitted(true);
+    void submit({ kind: "verifyEmail", token });
   }, [token, reset, submit]);
 
   function handleResend(event: FormEvent) {
