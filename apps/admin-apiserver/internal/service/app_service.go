@@ -242,7 +242,7 @@ func ValidateAppPolicy(in AppCreateInput, domains ...VerifiedDomainReader) (AppP
 	}
 	out.BackChannelLogoutURI = strings.TrimSpace(in.BackChannelLogoutURI)
 	if len(out.BackChannelLogoutURI) > 2048 || (out.BackChannelLogoutURI != "" && !oidcpolicy.ValidRedirect(oidcpolicy.BackChannel, out.BackChannelLogoutURI)) {
-		return out, invalidApp("back_channel_logout_uri must be an exact https or loopback URI without wildcard or fragment")
+		return out, invalidApp("back_channel_logout_uri must be an exact https URI on a public host without wildcard or fragment")
 	}
 	out.BackChannelLogoutSessionRequired = in.BackChannelLogoutSessionRequired
 

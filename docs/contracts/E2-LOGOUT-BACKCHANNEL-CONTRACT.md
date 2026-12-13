@@ -29,10 +29,10 @@
 
 | 字段 | 类型 | 规则 |
 |---|---|---|
-| `back_channel_logout_uri` | string | 完整精确 URI；仅 https 或本地回环 http，禁止通配符、userinfo 与 fragment；空串表示取消登记。 |
+| `back_channel_logout_uri` | string | 完整精确 URI；仅 https 且主机不得是 loopback/私有/链路本地/组播/未指定地址，禁止通配符、userinfo 与 fragment（含空 fragment 的尾部 `#`）；空串表示取消登记。 |
 | `back_channel_logout_session_required` | bool | true 时没有可信 `sid` 就不发通知；PATCH 用显式指针语义，可关闭。 |
 
-字段由 `AppService` 与协议执行共用同一校验；迁移 `000021_backchannel_logout`
+字段由 `AppService` 在登记/更新时按 `oidcpolicy` 校验；执行路径读取已登记值投递，不重新解释规则。迁移 `000021_backchannel_logout`
 同时增加 PostgreSQL / MySQL 列。auth-service 的 `GormClientReader` 读取同一策略。
 
 ## 3. 通知生成、签名与重试
