@@ -155,11 +155,15 @@ func (s *Session) AuthContext() authn.Context {
 //     调用方才能用；GetByHandle/DeleteByHandle 的第二个标识是公开句柄；
 //   - ListByUser 返回的会话只有公开句柄，ID 恒为空——列表永远不携带口令；
 //   - Touch 只滑动已存在且未过期的会话有效期，缺失/过期一律 ErrNoSession；
+//   - Create 在 MaxSessions>0 时先淘汰既有会话里超出上限的部分再写入，刚签发的
+//     会话永不参与淘汰；牺牲者按到期时刻升序挑选（TTL 相同的会话即创建顺序），
+//     因此「新会话 TTL 更短」不会让本次登录拿到一个当场失效的 Cookie；
 //   - Delete/DeleteByHandle/DeleteUserSessions 幂等，且严格限定 tenantID（+ userID）范围。
 //
 // 能力边界（不进入跨 adapter 断言）：
-//   - Redis 维护独立的用户索引，其 TTL 为会话 TTL + 1h，Touch 同步延长，
-//     保证会话存续期间批量撤销能枚举到它；
+//   - Redis 维护独立的用户索引（ZSET，member=句柄、score=到期时刻毫秒），其 TTL
+//     为会话 TTL + 1h，Touch 同步刷新；读写路径用 ZREMRANGEBYSCORE 裁掉过期成员，
+//     索引规模与「仍存活的会话」同尺度，保证会话存续期间批量撤销能枚举到它；
 //   - MemoryStore 无独立索引 TTL，过期由 Get/Touch 按 ExpiresAt 判定，
 //     byUser 索引在 Delete/DeleteUserSessions 时清理。
 //     两者都保证：会话存活期内（含 Touch 后）批量撤销覆盖全部会话。
@@ -182,6 +186,16 @@ type Store interface {
 }
 
 // RedisStore 用 Redis 存储 SSO Session。
+//
+// 键布局（三者同租户、同生命周期，缺一不可）：
+//
+//	iam:sso:{tenant}:{digest}          会话 JSON，TTL = 会话 TTL
+//	iam:sso-handle:{tenant}:{handle}   句柄 → 口令摘要，TTL = 会话 TTL + 1h
+//	iam:sso-user:{tenant}:{user}       用户索引 ZSET，member = 句柄，score = 到期毫秒
+//
+// 用户索引必须是 ZSET 而不是 Set：score 携带到期时刻，读写路径都能用
+// ZREMRANGEBYSCORE 一次裁掉已过期成员，索引规模因此与「仍存活的会话」同尺度，
+// 不会随 Touch 不断延长 TTL 而堆成只增不减的僵尸集合并让每次读取逐条 GET（AUTH-18）。
 type RedisStore struct {
 	rdb *redis.Client
 }
@@ -193,19 +207,43 @@ func NewRedisStore(rdb *redis.Client) *RedisStore {
 // sessionKey 以口令摘要为键：明文口令入 key 会让 Redis 快照直接等价于
 // 一批可冒用的会话。摘要不可逆，快照本身不再是凭证。
 func sessionKey(tenantID, tokenDigest string) string {
-	return fmt.Sprintf("iam:sso:%s:%s", tenantID, tokenDigest)
+	return sessionKeyPrefix(tenantID) + tokenDigest
+}
+
+// sessionKeyPrefix 是会话键的租户前缀。脚本内淘汰旧会话时要按摘要拼接键，
+// 前缀仍由这里定义，命名规则只有一份。
+func sessionKeyPrefix(tenantID string) string {
+	return "iam:sso:" + tenantID + ":"
 }
 
 // handleKey 把公开句柄映射到口令摘要，只在设备列表与按句柄撤销时使用，
 // 让管理面不必接触口令也能定位会话。
 func handleKey(tenantID, handle string) string {
-	return fmt.Sprintf("iam:sso-handle:%s:%s", tenantID, handle)
+	return handleKeyPrefix(tenantID) + handle
 }
 
-// userIndexKey 记录用户的所有会话句柄，便于批量撤销（Set 结构）。
+// handleKeyPrefix 是句柄映射键的租户前缀，理由同 sessionKeyPrefix。
+func handleKeyPrefix(tenantID string) string {
+	return "iam:sso-handle:" + tenantID + ":"
+}
+
+// userIndexKey 记录用户的所有会话句柄，便于批量撤销（ZSET：score 为到期毫秒）。
 func userIndexKey(tenantID, userID string) string {
 	return fmt.Sprintf("iam:sso-user:%s:%s", tenantID, userID)
 }
+
+// handleKeys 把一组句柄展开成句柄映射键，供批量 MGET。
+func handleKeys(tenantID string, handles []string) []string {
+	keys := make([]string, 0, len(handles))
+	for _, handle := range handles {
+		keys = append(keys, handleKey(tenantID, handle))
+	}
+	return keys
+}
+
+// expiryScore 把会话到期时刻写成索引分数。用毫秒整数而不是浮点秒，
+// ZREMRANGEBYSCORE 才能用同一个刻度精确裁掉「已经过期」的成员。
+func expiryScore(t time.Time) float64 { return float64(t.UnixMilli()) }
 
 // newSecret 生成 n 字节随机值并做 URL 安全编码。
 func newSecret(n int) (string, error) {
@@ -226,6 +264,50 @@ func authFacts(ctx context.Context) (methods []string, authTime time.Time, userV
 	}
 	return append([]string(nil), c.Methods...), c.AuthTime, c.UserVerified
 }
+
+// createScript 把「裁掉过期索引成员 → 为并发上限腾位置 → 写入会话」合成一次
+// 原子操作。拆成多条命令时，并发登录会各自读到「还有空位」而一起越过
+// MaxSessions（AUTH-18 的 TOCTOU）；放脚本里，上限判定与写入之间没有窗口。
+//
+// 淘汰在写入新会话之前进行：只从既有会话里按到期时刻升序淘汰，
+// 刚签发的会话永不参与淘汰——否则「新会话 TTL 比旧会话短」时用户会拿到
+// 一个当场失效的 Cookie。
+//
+// ARGV：1 会话 JSON，2 口令摘要，3 公开句柄，4 会话 TTL(ms)，5 索引 TTL(ms)，
+// 6 MaxSessions（0 = 不限），7 当前毫秒，8 到期毫秒，9 会话键前缀，10 句柄键前缀。
+// 数字一律以字符串传入再 tonumber，避免 Lua 数值经驱动格式化后丢精度。
+var createScript = redis.NewScript(`
+local sessionKey, handleKey, indexKey = KEYS[1], KEYS[2], KEYS[3]
+local payload, digest, handle = ARGV[1], ARGV[2], ARGV[3]
+local sessionTtlMs, indexTtlMs = ARGV[4], ARGV[5]
+local maxSessions = tonumber(ARGV[6])
+local nowMs, expiryMs = ARGV[7], ARGV[8]
+local sessionPrefix, handlePrefix = ARGV[9], ARGV[10]
+
+redis.call('ZREMRANGEBYSCORE', indexKey, '-inf', nowMs)
+
+if maxSessions > 0 then
+  while redis.call('ZCARD', indexKey) >= maxSessions do
+    local popped = redis.call('ZPOPMIN', indexKey)
+    if #popped == 0 then
+      break
+    end
+    local victimHandle = popped[1]
+    local victimKey = handlePrefix .. victimHandle
+    local victimDigest = redis.call('GET', victimKey)
+    if victimDigest then
+      redis.call('DEL', sessionPrefix .. victimDigest)
+    end
+    redis.call('DEL', victimKey)
+  end
+end
+
+redis.call('SET', sessionKey, payload, 'PX', sessionTtlMs)
+redis.call('SET', handleKey, digest, 'PX', indexTtlMs)
+redis.call('ZADD', indexKey, expiryMs, handle)
+redis.call('PEXPIRE', indexKey, indexTtlMs)
+return 1
+`)
 
 func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*Session, error) {
 	token, err := newSecret(32)
@@ -255,44 +337,24 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 	if err != nil {
 		return nil, err
 	}
-	// 并发上限在同一事务内执行：新会话入索引后，按创建时间升序淘汰超出上限的最旧会话。
-	// 若列表读取失败则整个签发失败（fail-closed），不会静默跳过上限。
-	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, sessionKey(tenantID, sess.TokenDigest), raw, ttl)
-	pipe.Set(ctx, handleKey(tenantID, handle), sess.TokenDigest, ttl+time.Hour)
-	pipe.SAdd(ctx, userIndexKey(tenantID, userID), handle)
-	pipe.Expire(ctx, userIndexKey(tenantID, userID), ttl+time.Hour)
-	if policy.MaxSessions > 0 {
-		stale, err := s.oldestSessions(ctx, tenantID, userID, policy.MaxSessions)
-		if err != nil {
-			return nil, err
-		}
-		for _, old := range stale {
-			pipe.Del(ctx, sessionKey(tenantID, old.TokenDigest))
-			pipe.Del(ctx, handleKey(tenantID, old.Handle))
-			pipe.SRem(ctx, userIndexKey(tenantID, userID), old.Handle)
-		}
+	// 非正 TTL 退化成最短存活期而不是「永久会话」：脚本里的 PX 0 会写入立即过期的键，
+	// 与 MemoryStore 的 ExpiresAt=now 语义一致，都不会留下一个永不过期的会话。
+	sessionTTL := ttl.Milliseconds()
+	if sessionTTL <= 0 {
+		sessionTTL = 1
 	}
-	if _, err := pipe.Exec(ctx); err != nil {
+	indexTTL := ttl + time.Hour
+	// 列表读取/淘汰任一失败都让签发整体失败（fail-closed），不会静默跳过上限。
+	if err := createScript.Run(ctx, s.rdb,
+		[]string{sessionKey(tenantID, sess.TokenDigest), handleKey(tenantID, handle), userIndexKey(tenantID, userID)},
+		string(raw), sess.TokenDigest, handle,
+		sessionTTL, indexTTL.Milliseconds(), policy.MaxSessions,
+		now.UnixMilli(), sess.ExpiresAt.UnixMilli(),
+		sessionKeyPrefix(tenantID), handleKeyPrefix(tenantID),
+	).Err(); err != nil {
 		return nil, err
 	}
 	return sess, nil
-}
-
-// oldestSessions 返回按创建时间升序排列、需要被淘汰的最旧会话。
-// limit 为允许保留的会话总数；新会话尚未提交，因此调用方传 maxSessions，
-// 返回的是「加上新会话后」仍超出的部分。
-func (s *RedisStore) oldestSessions(ctx context.Context, tenantID, userID string, keep int) ([]Session, error) {
-	all, err := s.ListByUser(ctx, tenantID, userID)
-	if err != nil {
-		return nil, err
-	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].CreatedAt.Before(all[j].CreatedAt) })
-	excess := len(all) + 1 - keep
-	if excess <= 0 {
-		return nil, nil
-	}
-	return all[:excess], nil
 }
 
 func (s *RedisStore) Get(ctx context.Context, tenantID, sessionToken string) (*Session, error) {
@@ -349,27 +411,74 @@ func (s *RedisStore) GetByHandle(ctx context.Context, tenantID, handle string) (
 	return &session, nil
 }
 
+// listScript 先裁掉已过期成员再返回剩余句柄：索引不会留下只增不减的僵尸项，
+// 而列出用户的会话也只需这一次往返，不再为每个句柄各发一次读命令。
+var listScript = redis.NewScript(`
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+return redis.call('ZRANGE', KEYS[1], '0', '-1')
+`)
+
 func (s *RedisStore) ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error) {
 	key := userIndexKey(tenantID, userID)
-	handles, err := s.rdb.SMembers(ctx, key).Result()
+	now := time.Now().UTC()
+	handles, err := listScript.Run(ctx, s.rdb, []string{key}, now.UnixMilli()).StringSlice()
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	out := make([]Session, 0, len(handles))
-	for _, handle := range handles {
-		sess, err := s.GetByHandle(ctx, tenantID, handle)
-		if errors.Is(err, ErrNoSession) {
-			// 索引残留的过期/错配条目不展示，也不在这里清理——清理属写路径。
+	if len(handles) == 0 {
+		return nil, nil
+	}
+	// 两跳批量读取：句柄 → 摘要，摘要 → 会话 JSON。往返次数与会话数无关。
+	digests, err := s.rdb.MGet(ctx, handleKeys(tenantID, handles)...).Result()
+	if err != nil {
+		return nil, err
+	}
+	sessionKeys := make([]string, 0, len(handles))
+	owners := make([]string, 0, len(handles))
+	stale := make([]interface{}, 0)
+	for i, value := range digests {
+		digest, ok := value.(string)
+		if !ok || digest == "" {
+			// 句柄映射已随 TTL 消失而索引项还在。
+			stale = append(stale, handles[i])
 			continue
 		}
-		if err != nil {
+		sessionKeys = append(sessionKeys, sessionKey(tenantID, digest))
+		owners = append(owners, handles[i])
+	}
+	var raws []interface{}
+	if len(sessionKeys) > 0 {
+		if raws, err = s.rdb.MGet(ctx, sessionKeys...).Result(); err != nil {
 			return nil, err
 		}
-		if sess.UserID != userID || !sess.ExpiresAt.After(now) {
+	}
+	out := make([]Session, 0, len(raws))
+	for i, value := range raws {
+		payload, ok := value.(string)
+		if !ok || payload == "" {
+			stale = append(stale, owners[i])
 			continue
 		}
-		out = append(out, *sess)
+		var sess Session
+		if json.Unmarshal([]byte(payload), &sess) != nil {
+			stale = append(stale, owners[i])
+			continue
+		}
+		// 索引残留的过期/错配条目一律摘掉：它们既不该展示，也不该再被批量撤销扫到。
+		if sess.TenantID != tenantID || sess.UserID != userID || sess.Handle != owners[i] {
+			stale = append(stale, owners[i])
+			continue
+		}
+		if sess.expiredByPolicy(now) {
+			stale = append(stale, owners[i])
+			continue
+		}
+		sess.ID = "" // 列表永远不携带口令
+		out = append(out, sess)
+	}
+	// 这次读取已经扫到这些成员，就让索引自我修复，不必等 TTL 到期才消失。
+	if len(stale) > 0 {
+		_ = s.rdb.ZRem(ctx, key, stale...).Err()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
@@ -402,10 +511,15 @@ func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionToken string, t
 	if err != nil {
 		return err
 	}
+	// 索引分数随到期时刻一起前移，否则 ZREMRANGEBYSCORE 会把续期后的会话当过期裁掉。
+	indexTTL := ttl + time.Hour
 	pipe := s.rdb.TxPipeline()
 	pipe.Set(ctx, sessionKey(tenantID, digest), refreshed, ttl)
-	pipe.Expire(ctx, handleKey(tenantID, session.Handle), ttl+time.Hour)
-	pipe.Expire(ctx, userIndexKey(tenantID, session.UserID), ttl+time.Hour)
+	pipe.Expire(ctx, handleKey(tenantID, session.Handle), indexTTL)
+	pipe.ZAdd(ctx, userIndexKey(tenantID, session.UserID), redis.Z{
+		Score: expiryScore(session.ExpiresAt), Member: session.Handle,
+	})
+	pipe.Expire(ctx, userIndexKey(tenantID, session.UserID), indexTTL)
 	_, err = pipe.Exec(ctx)
 	return err
 }
@@ -423,7 +537,7 @@ func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionToken string) 
 	if session.Handle != "" {
 		pipe.Del(ctx, handleKey(tenantID, session.Handle))
 		if session.UserID != "" {
-			pipe.SRem(ctx, userIndexKey(tenantID, session.UserID), session.Handle)
+			pipe.ZRem(ctx, userIndexKey(tenantID, session.UserID), session.Handle)
 		}
 	}
 	_, err = pipe.Exec(ctx)
@@ -449,38 +563,38 @@ func (s *RedisStore) DeleteByHandle(ctx context.Context, tenantID, handle string
 	pipe.Del(ctx, sessionKey(tenantID, digest))
 	pipe.Del(ctx, handleKey(tenantID, handle))
 	if session.UserID != "" {
-		pipe.SRem(ctx, userIndexKey(tenantID, session.UserID), handle)
+		pipe.ZRem(ctx, userIndexKey(tenantID, session.UserID), handle)
 	}
 	_, err = pipe.Exec(ctx)
 	return err
 }
 
+// deleteUserScript 一次性摘掉用户索引指向的全部会话：会话键、句柄映射与索引本身。
+// 逐条读删会让中途失败变成「撤销了一半」，脚本要么全撤要么不动；
+// 单用户会话数受 MaxSessions 约束，脚本规模有界。
+//
+// ARGV：1 会话键前缀，2 句柄键前缀。
+var deleteUserScript = redis.NewScript(`
+local indexKey = KEYS[1]
+local sessionPrefix, handlePrefix = ARGV[1], ARGV[2]
+local handles = redis.call('ZRANGE', indexKey, '0', '-1')
+for i = 1, #handles do
+  local victimKey = handlePrefix .. handles[i]
+  local digest = redis.call('GET', victimKey)
+  if digest then
+    redis.call('DEL', sessionPrefix .. digest)
+  end
+  redis.call('DEL', victimKey)
+end
+redis.call('DEL', indexKey)
+return #handles
+`)
+
 func (s *RedisStore) DeleteUserSessions(ctx context.Context, tenantID, userID string) error {
-	key := userIndexKey(tenantID, userID)
-	handles, err := s.rdb.SMembers(ctx, key).Result()
-	if err != nil {
-		return err
-	}
-	pipe := s.rdb.TxPipeline()
-	if len(handles) > 0 {
-		keys := make([]string, 0, len(handles))
-		for _, handle := range handles {
-			keys = append(keys, handleKey(tenantID, handle))
-		}
-		digests, err := s.rdb.MGet(ctx, keys...).Result()
-		if err != nil {
-			return err
-		}
-		for i, handle := range handles {
-			if digest, ok := digests[i].(string); ok && digest != "" {
-				pipe.Del(ctx, sessionKey(tenantID, digest))
-			}
-			pipe.Del(ctx, handleKey(tenantID, handle))
-		}
-	}
-	pipe.Del(ctx, key)
-	_, err = pipe.Exec(ctx)
-	return err
+	return deleteUserScript.Run(ctx, s.rdb,
+		[]string{userIndexKey(tenantID, userID)},
+		sessionKeyPrefix(tenantID), handleKeyPrefix(tenantID),
+	).Err()
 }
 
 // MemoryStore 进程内实现，仅供测试。

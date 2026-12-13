@@ -37,7 +37,7 @@ func TestRedisStoreNeverPersistsSessionToken(t *testing.T) {
 	assertNoPlaintext(t, rdb, sess.ID)
 
 	// 用户索引与设备列表只认公开句柄。
-	members, err := rdb.SMembers(ctx, "iam:sso-user:t1:u1").Result()
+	members, err := rdb.ZRange(ctx, "iam:sso-user:t1:u1", 0, -1).Result()
 	if err != nil {
 		t.Fatalf("read user index: %v", err)
 	}
@@ -130,6 +130,16 @@ func assertNoPlaintext(t *testing.T, rdb *redis.Client, token string) {
 			for _, member := range members {
 				if strings.Contains(member, token) {
 					t.Fatalf("redis set %s leaks session token: %s", key, member)
+				}
+			}
+		case "zset":
+			members, err := rdb.ZRange(ctx, key, 0, -1).Result()
+			if err != nil {
+				t.Fatalf("read zset %s: %v", key, err)
+			}
+			for _, member := range members {
+				if strings.Contains(member, token) {
+					t.Fatalf("redis zset %s leaks session token: %s", key, member)
 				}
 			}
 		}
