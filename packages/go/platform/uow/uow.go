@@ -173,9 +173,13 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 			return err
 		}
 		now := time.Now().UTC()
-		// Durable fact: the ID is minted here once, before the envelope is
+		// Durable facts: every ID is minted here, before any envelope is
 		// built, so a replay of the operation cannot produce a new identity.
-		id, err := mq.NewID()
+		// A policy change commits two rows in this transaction: the policy
+		// hint that makes replicas reload authorization, and an audit fact
+		// that the worker projects into audit_logs. They carry distinct IDs
+		// because each outbox row is one delivered event.
+		auditID, err := mq.NewID()
 		if err != nil {
 			return err
 		}
@@ -186,10 +190,7 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		if err != nil {
 			return err
 		}
-		eventType, topic := mq.EventDomainChanged, "audit"
-		if policy {
-			eventType, topic = mq.EventPolicyChanged, "policy"
-		}
+		auditType, auditPayload := mq.EventDomainChanged, payload
 		if req.Audit != nil {
 			if policy {
 				return errors.New("uow: native audit fact cannot replace a policy change")
@@ -204,29 +205,27 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 			if key != "" {
 				details["operation_id"] = key
 			}
-			payload, err = json.Marshal(auditchain.AuditEvent{
-				ID: id, TenantID: tid, ActorID: actor, Action: req.Action,
+			auditPayload, err = json.Marshal(auditchain.AuditEvent{
+				ID: auditID, TenantID: tid, ActorID: actor, Action: req.Action,
 				Resource: req.Audit.Resource, Outcome: req.Audit.Outcome,
 				OccurredAt: now, Details: details,
 			})
 			if err != nil {
 				return err
 			}
-			eventType = mq.EventAuditLogged
+			auditType = mq.EventAuditLogged
 		}
-		envelope, err := mq.NewEvent(mq.EventSpec{
-			ID: id, Type: eventType, TenantID: tid, Payload: payload,
-			OccurredAt: now, Durable: true,
-		})
-		if err != nil {
+		if err := appendFact(q, auditID, tid, "audit", auditType, auditPayload, now); err != nil {
 			return err
 		}
-		event, err := json.Marshal(envelope)
-		if err != nil {
-			return err
-		}
-		if err := q.Create(&Outbox{ID: id, TenantID: tid, Topic: topic, EventJSON: string(event), CreatedAt: now, AvailableAt: now}).Error; err != nil {
-			return err
+		if policy {
+			hintID, err := mq.NewID()
+			if err != nil {
+				return err
+			}
+			if err := appendFact(q, hintID, tid, "policy", mq.EventPolicyChanged, payload, now); err != nil {
+				return err
+			}
 		}
 		if key != "" {
 			if err := q.Create(&Operation{ID: key, TenantID: tid, IdentityTenantID: identity, ActorID: actor, Action: req.Action, InputHash: hash, ResultJSON: string(value), PolicyVersion: version, CreatedAt: now}).Error; err != nil {
@@ -240,6 +239,24 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// appendFact builds one durable envelope and appends its outbox row inside the
+// caller's transaction. Topic and event type are supplied by the caller so a
+// policy change can commit both its policy hint and its audit fact atomically.
+func appendFact(q *gorm.DB, id, tenantID, topic, eventType string, payload json.RawMessage, at time.Time) error {
+	envelope, err := mq.NewEvent(mq.EventSpec{
+		ID: id, Type: eventType, TenantID: tenantID, Payload: payload,
+		OccurredAt: at, Durable: true,
+	})
+	if err != nil {
+		return err
+	}
+	event, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	return q.Create(&Outbox{ID: id, TenantID: tenantID, Topic: topic, EventJSON: string(event), CreatedAt: at, AvailableAt: at}).Error
 }
 
 // Change is for single durable mutations without a recoverable response. A

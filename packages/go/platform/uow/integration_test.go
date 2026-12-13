@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 )
@@ -129,8 +130,9 @@ func TestB3ConcurrentOperationRecovery(t *testing.T) {
 	}
 	var n int64
 	gdb.Model(&uow.Outbox{}).Where("tenant_id = ?", tid).Count(&n)
-	if n != 1 {
-		t.Fatal("duplicate durable event")
+	// A policy change commits its policy hint and its audit fact, both once.
+	if n != 2 {
+		t.Fatalf("durable events = %d, want policy hint + audit fact", n)
 	}
 	req.Input = json.RawMessage("{\"number\":9007199254740992, \"target\":\"user\"}")
 	if r, err := unit.Execute(ctx, req, fn); err != nil || !r.Replayed {
@@ -245,4 +247,104 @@ func TestNativeAuditCannotSilentlyReplacePolicyHint(t *testing.T) {
 			t.Fatalf("partial %s commit: %d/%v", table, n, err)
 		}
 	}
+}
+
+// TestPolicyChangeAlsoCommitsAuditFact covers CORE-10: the worker only consumes
+// the audit topic, so a policy-changing transaction must commit an audit fact
+// alongside its policy hint or the mutation never reaches audit_logs.
+func TestPolicyChangeAlsoCommitsAuditFact(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	ctx = domain.WithUser(ctx, uid)
+	store := db.New(gdb)
+	unit := uow.New(store)
+	if err := unit.Change(ctx, "rbac.grant", []string{"role_1"}, func(txctx context.Context) error {
+		q, err := db.QueryTenant(txctx, store)
+		if err != nil {
+			return err
+		}
+		return q.Model(&domain.User{}).Where("id = ?", uid).Update("display_name", "policy change").Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows := outboxRows(t, gdb, tid)
+	if len(rows) != 2 {
+		t.Fatalf("outbox rows = %d, want policy hint + audit fact", len(rows))
+	}
+	byTopic := make(map[string]uow.Outbox, len(rows))
+	for _, row := range rows {
+		byTopic[row.Topic] = row
+	}
+	hint, ok := byTopic["policy"]
+	if !ok {
+		t.Fatalf("missing policy hint: %+v", rows)
+	}
+	audit, ok := byTopic["audit"]
+	if !ok {
+		t.Fatalf("policy change left no audit fact: %+v", rows)
+	}
+	if hint.ID == audit.ID {
+		t.Fatal("policy hint and audit fact share one event ID")
+	}
+	hintEnvelope, auditEnvelope := envelopeOf(t, hint), envelopeOf(t, audit)
+	if hintEnvelope.Type != mq.EventPolicyChanged {
+		t.Fatalf("policy hint type = %q", hintEnvelope.Type)
+	}
+	if auditEnvelope.Type != mq.EventDomainChanged {
+		t.Fatalf("audit fact type = %q", auditEnvelope.Type)
+	}
+	change, err := mq.DecodeDomainChange(auditEnvelope.Payload, auditEnvelope.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Action != "rbac.grant" || !change.Reload || change.ActorID != uid {
+		t.Fatalf("audit fact = %+v", change)
+	}
+	if len(change.Affected) != 1 || change.Affected[0] != "role_1" || change.TenantID != tid {
+		t.Fatalf("audit fact target = %+v", change)
+	}
+}
+
+// TestNonPolicyRecordCommitsOneAuditFact guards the other side: mutations that
+// were already durable audit facts must not gain a second copy.
+func TestNonPolicyRecordCommitsOneAuditFact(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	ctx = domain.WithUser(ctx, uid)
+	store := db.New(gdb)
+	if err := uow.New(store).Record(ctx, "user.lookup", []string{uid}, func(txctx context.Context) error {
+		q, err := db.QueryTenant(txctx, store)
+		if err != nil {
+			return err
+		}
+		return q.Model(&domain.User{}).Where("id = ?", uid).Update("display_name", "recorded").Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows := outboxRows(t, gdb, tid)
+	if len(rows) != 1 || rows[0].Topic != "audit" {
+		t.Fatalf("outbox rows = %+v, want one audit fact", rows)
+	}
+	if envelope := envelopeOf(t, rows[0]); envelope.Type != mq.EventDomainChanged {
+		t.Fatalf("audit fact type = %q", envelope.Type)
+	}
+}
+
+func outboxRows(t *testing.T, gdb *gorm.DB, tenantID string) []uow.Outbox {
+	t.Helper()
+	var rows []uow.Outbox
+	if err := gdb.Where("tenant_id = ?", tenantID).Order("topic").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func envelopeOf(t *testing.T, row uow.Outbox) mq.Event {
+	t.Helper()
+	var envelope mq.Event
+	if err := json.Unmarshal([]byte(row.EventJSON), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.ID != row.ID || envelope.TenantID != row.TenantID {
+		t.Fatalf("envelope identity = %+v, row = %+v", envelope, row)
+	}
+	return envelope
 }

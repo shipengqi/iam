@@ -126,6 +126,40 @@ func TestDispatchDomainChangeAsAudit(t *testing.T) {
 	}
 }
 
+// TestDispatchPolicyChangeAuditFact proves the worker projects the audit fact
+// that CORE-10 adds to policy-changing UoW transactions: reload=true events on
+// the audit topic still produce exactly one audit row.
+func TestDispatchPolicyChangeAuditFact(t *testing.T) {
+	encoded, err := mq.EncodeDomainChange(mq.DomainChange{
+		Action: "rbac.grant", ActorID: "u_admin", IdentityTenantID: "t_1",
+		OperationID: "op_grant", Affected: []string{"role_1"}, Version: 12,
+		Reload: true, TenantID: "t_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := &fakeAuditSink{}
+	d := &consumer.Dispatcher{Audit: audit}
+	event := mq.Event{
+		ID: "evt_policy_audit", Type: mq.EventDomainChanged, TenantID: "t_1",
+		Payload: encoded, OccurredAt: time.Now().UTC(),
+	}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if audit.Count() != 1 {
+		t.Fatalf("audit count = %d", audit.Count())
+	}
+	got := audit.events[0]
+	if got.ID != "evt_policy_audit" || got.Action != "rbac.grant" || got.ActorID != "u_admin" ||
+		got.Resource != "role_1" || got.TenantID != "t_1" {
+		t.Fatalf("audit = %+v", got)
+	}
+	if got.Details["policy_version"] != int64(12) {
+		t.Fatalf("policy_version = %v", got.Details["policy_version"])
+	}
+}
+
 func TestDispatchDomainChangeDetailsFromCodecAndLegacy(t *testing.T) {
 	encoded, err := mq.EncodeDomainChange(mq.DomainChange{
 		Action: "user.create", ActorID: "u_admin", IdentityTenantID: "t_1",
