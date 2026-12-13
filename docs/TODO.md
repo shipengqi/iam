@@ -33,6 +33,14 @@
 - **管理端会话代撤销**：未实现；需新增 session 级 gRPC RPC（当前 proto 只有 `GetSession`）、管理端路由与 console 页面；自助侧不在本项范围。
 - **自助会话/设备页面**：未实现；需前端入口，后端自助 API 不在本项范围。
 
+### 联邦出网加固（ADMIN-10 剩余面）
+
+写入期校验已在 `admin-apiserver/internal/service/idp_url.go` 落地：scheme 只接受 `https`/`ldaps`、禁 userinfo、禁 IP 字面量与内网/元数据主机，支付宝证书只接受内联内容。以下仍未覆盖：
+
+- **连接期目标校验**：静态校验看不到域名解析结果，`https://evil.example.com` 仍可解析到 `10.0.0.5`。需在 auth-service 的 OIDC 发现/换码、CAS 票据校验、微信/支付宝 API 调用与 LDAP 拨号上加 dial-time 公网 IP 校验，做法参照 `domainverify.HTTPFetcher` 的「解析与连接绑定同一 IP」。落地前必须先定内网目录策略：LDAP 走公网主机名不现实，需要显式 allowlist 或按 provider 类型的例外，否则该协议不可用。
+- **SAML 元数据内嵌端点**：`saml.metadata_xml` 里的 SSO/SLO 地址不经过 URL 字段校验，需在解析元数据后对端点做同一套 scheme/主机校验。
+- **验收口径**：上述两项都要有「解析到内网地址时必须拒绝」的自动化用例，不能只靠人工配置检查。
+
 ### 测试
 
 - **浏览器 e2e 14 条失败**：需修复 `branding`、`flows`、`mfa-enroll`、`i18n` 等既有失败并取得全绿记录；不是单纯换环境补跑。

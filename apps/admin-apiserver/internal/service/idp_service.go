@@ -256,6 +256,10 @@ func validateProvider(provider *domain.IdentityProvider) *response.APIError {
 	if err != nil {
 		return response.NewAPIError(response.CodeValidation, "invalid provider config", nil)
 	}
+	// 所有会出网的地址在写入时就收紧，不依赖 auth-service 端的运行时兜底。
+	if apiErr := validateIdPProviderURLs(provider.Type, cfg); apiErr != nil {
+		return apiErr
+	}
 	switch provider.Type {
 	case "oidc":
 		if cfg.OIDC == nil || cfg.OIDC.Issuer == "" || cfg.OIDC.ClientID == "" {
@@ -289,8 +293,8 @@ func validateProvider(provider *domain.IdentityProvider) *response.APIError {
 		if cfg.Alipay == nil || cfg.Alipay.AppID == "" || cfg.Alipay.PrivateKey == "" {
 			return response.NewAPIError(response.CodeValidation, "alipay app_id and private_key are required", nil)
 		}
-		if cfg.Alipay.AlipayPublicKey == "" && cfg.Alipay.AlipayPublicCertPath == "" {
-			return response.NewAPIError(response.CodeValidation, "alipay public key or public cert path is required", nil)
+		if apiErr := validateAlipayCertificates(cfg.Alipay); apiErr != nil {
+			return apiErr
 		}
 	}
 	return nil

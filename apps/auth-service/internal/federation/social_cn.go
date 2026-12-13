@@ -213,6 +213,11 @@ func alipayClient(cfg *domain.AlipayIdPConfig) (*alipay.Client, error) {
 	if cfg == nil || cfg.AppID == "" || cfg.PrivateKey == "" {
 		return nil, errors.New("federation: alipay app_id and private_key are required")
 	}
+	// 证书只接受内容：路径字段会让租户配置变成任意文件读取入口，这里一律拒绝，
+	// 与 admin-apiserver 的写入校验形成两道独立防线（ADMIN-10）。
+	if cfg.AppCertPath != "" || cfg.AlipayPublicCertPath != "" || cfg.AlipayRootCertPath != "" {
+		return nil, errors.New("federation: alipay certificate paths are not supported; submit certificate content")
+	}
 	opts := make([]alipay.OptionFunc, 0, 3)
 	if cfg.Gateway != "" {
 		if cfg.Sandbox {
@@ -230,18 +235,18 @@ func alipayClient(cfg *domain.AlipayIdPConfig) (*alipay.Client, error) {
 			return nil, err
 		}
 	}
-	if cfg.AppCertPath != "" {
-		if err := client.LoadAppCertPublicKeyFromFile(cfg.AppCertPath); err != nil {
+	if cfg.AppCert != "" {
+		if err := client.LoadAppCertPublicKey(cfg.AppCert); err != nil {
 			return nil, err
 		}
 	}
-	if cfg.AlipayPublicCertPath != "" {
-		if err := client.LoadAliPayPublicCertFromFile(cfg.AlipayPublicCertPath); err != nil {
+	if cfg.AlipayPublicCert != "" {
+		if err := client.LoadAlipayCertPublicKey(cfg.AlipayPublicCert); err != nil {
 			return nil, err
 		}
 	}
-	if cfg.AlipayRootCertPath != "" {
-		if err := client.LoadAliPayRootCertFromFile(cfg.AlipayRootCertPath); err != nil {
+	if cfg.AlipayRootCert != "" {
+		if err := client.LoadAliPayRootCert(cfg.AlipayRootCert); err != nil {
 			return nil, err
 		}
 	}

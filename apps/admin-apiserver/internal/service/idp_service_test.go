@@ -194,10 +194,10 @@ func TestIdPUpdateDeepMergesSensitiveKeys(t *testing.T) {
 		incoming string
 		want     string
 	}{
-		{"issuer-only keeps secret", `{"oidc":{"issuer":"https://new","client_id":"cid"}}`, "topsecret"},
-		{"mask keeps secret", `{"oidc":{"issuer":"https://new","client_id":"cid","client_secret":"••••"}}`, "topsecret"},
-		{"empty secret means unchanged", `{"oidc":{"issuer":"https://new","client_id":"cid","client_secret":""}}`, "topsecret"},
-		{"fresh secret overwrites", `{"oidc":{"issuer":"https://new","client_id":"cid","client_secret":"rotated"}}`, "rotated"},
+		{"issuer-only keeps secret", `{"oidc":{"issuer":"https://new.example.com","client_id":"cid"}}`, "topsecret"},
+		{"mask keeps secret", `{"oidc":{"issuer":"https://new.example.com","client_id":"cid","client_secret":"••••"}}`, "topsecret"},
+		{"empty secret means unchanged", `{"oidc":{"issuer":"https://new.example.com","client_id":"cid","client_secret":""}}`, "topsecret"},
+		{"fresh secret overwrites", `{"oidc":{"issuer":"https://new.example.com","client_id":"cid","client_secret":"rotated"}}`, "rotated"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,7 +213,7 @@ func TestIdPUpdateDeepMergesSensitiveKeys(t *testing.T) {
 			if got := configValue(t, stored.Config, "oidc", "client_secret"); got != tc.want {
 				t.Fatalf("client_secret = %q, want %q; config: %s", got, tc.want, stored.Config)
 			}
-			if got := configValue(t, stored.Config, "oidc", "issuer"); got != "https://new" {
+			if got := configValue(t, stored.Config, "oidc", "issuer"); got != "https://new.example.com" {
 				t.Fatalf("non-sensitive field not updated: %s", stored.Config)
 			}
 		})
@@ -224,11 +224,11 @@ func TestIdPUpdateDeepMergesNonSensitiveAndNestedProviders(t *testing.T) {
 	// 非敏感键的空串是显式清空；敏感键的空串由上面的用例覆盖为「未修改」。
 	repo := newMemIDPRepo()
 	svc := service.NewIdPService(repo)
-	seed := `{"oidc":{"issuer":"https://old","client_id":"cid","client_secret":"topsecret","scopes":["openid"]}}`
+	seed := `{"oidc":{"issuer":"https://old.example.com","client_id":"cid","client_secret":"topsecret","scopes":["openid"]}}`
 	if _, err := svc.Create(idpCtx(), service.IdPCreateInput{Key: "corp", Type: "oidc", Config: json.RawMessage(seed)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Update(idpCtx(), "corp", service.IdPUpdateInput{Config: json.RawMessage(`{"oidc":{"issuer":"https://new","scopes":[]}}`)}); err != nil {
+	if err := svc.Update(idpCtx(), "corp", service.IdPUpdateInput{Config: json.RawMessage(`{"oidc":{"issuer":"https://new.example.com","scopes":[]}}`)}); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := repo.Get(idpCtx(), "corp")
@@ -246,7 +246,7 @@ func TestIdPUpdateDeepMergesNonSensitiveAndNestedProviders(t *testing.T) {
 	if cfg.OIDC.ClientID != "cid" || cfg.OIDC.ClientSecret != "topsecret" {
 		t.Fatalf("missing keys must survive merge: %s", stored.Config)
 	}
-	if cfg.OIDC.Issuer != "https://new" || cfg.OIDC.Scopes == nil || len(cfg.OIDC.Scopes) != 0 {
+	if cfg.OIDC.Issuer != "https://new.example.com" || cfg.OIDC.Scopes == nil || len(cfg.OIDC.Scopes) != 0 {
 		t.Fatalf("non-sensitive fields must follow incoming, including explicit clear: %s", stored.Config)
 	}
 
@@ -257,7 +257,7 @@ func TestIdPUpdateDeepMergesNonSensitiveAndNestedProviders(t *testing.T) {
 		{"gh", "github", `{"github":{"client_id":"cid","client_secret":"ghsecret"}}`, `{"github":{"client_id":"cid2"}}`, "github", "client_secret", "ghsecret"},
 		{"wx", "wechat_mp", `{"wechat_mp":{"app_id":"wx","app_secret":"wxsecret"}}`, `{"wechat_mp":{"app_id":"wx2"}}`, "wechat_mp", "app_secret", "wxsecret"},
 		{"ali", "alipay", `{"alipay":{"app_id":"ali","private_key":"pk","alipay_public_key":"pub"}}`, `{"alipay":{"app_id":"ali2"}}`, "alipay", "private_key", "pk"},
-		{"dir", "ldap", `{"ldap":{"url":"ldap://old","base_dn":"dc=x","bind_password":"bp"}}`, `{"ldap":{"url":"ldap://new"}}`, "ldap", "bind_password", "bp"},
+		{"dir", "ldap", `{"ldap":{"url":"ldaps://old.example.com","base_dn":"dc=x","bind_password":"bp"}}`, `{"ldap":{"url":"ldaps://new.example.com"}}`, "ldap", "bind_password", "bp"},
 		{"saml", "saml", `{"saml":{"metadata_xml":"<xml/>","private_key":"sk"}}`, `{"saml":{"metadata_xml":"<xml2/>"}}`, "saml", "private_key", "sk"},
 	}
 	for _, p := range providers {

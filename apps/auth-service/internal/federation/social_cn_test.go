@@ -8,15 +8,18 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -370,5 +373,68 @@ func TestAlipayRejectsInvalidSignature(t *testing.T) {
 	}
 	if resolver.ident != nil {
 		t.Fatal("identity must not be resolved when signature verification fails")
+	}
+}
+
+// testCertificatePEM 生成一张自签证书，用于验证支付宝证书按「内容」而不是「路径」加载。
+func testCertificatePEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "alipay-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// 证书路径字段一律拒绝：租户配置不能让 auth-service 读服务器上的任意文件（ADMIN-10）。
+func TestAlipayClientRejectsCertificatePaths(t *testing.T) {
+	appPriv, aliPub := testAlipayKeyPair(t)
+	cases := []struct {
+		name   string
+		mutate func(*domain.AlipayIdPConfig)
+	}{
+		{"app cert path", func(c *domain.AlipayIdPConfig) { c.AppCertPath = "/etc/ssl/app.crt" }},
+		{"alipay public cert path", func(c *domain.AlipayIdPConfig) { c.AlipayPublicCertPath = "/etc/passwd" }},
+		{"alipay root cert traversal", func(c *domain.AlipayIdPConfig) { c.AlipayRootCertPath = "../../etc/passwd" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &domain.AlipayIdPConfig{AppID: "ali_app", PrivateKey: appPriv, AlipayPublicKey: aliPub}
+			tc.mutate(cfg)
+			_, err := alipayClient(cfg)
+			if err == nil || !strings.Contains(err.Error(), "certificate paths are not supported") {
+				t.Fatalf("certificate path must be rejected, got %v", err)
+			}
+		})
+	}
+}
+
+// 内联证书内容必须真的被 SDK 解析：合法 PEM 通过，非法内容报错，而不是被静默忽略。
+func TestAlipayClientLoadsCertificateContent(t *testing.T) {
+	appPriv, aliPub := testAlipayKeyPair(t)
+	certPEM := testCertificatePEM(t)
+
+	cfg := &domain.AlipayIdPConfig{
+		AppID: "ali_app", PrivateKey: appPriv, AlipayPublicKey: aliPub,
+		AppCert: certPEM, AlipayPublicCert: certPEM, AlipayRootCert: certPEM,
+	}
+	if _, err := alipayClient(cfg); err != nil {
+		t.Fatalf("inline certificate content must be accepted: %v", err)
+	}
+
+	broken := *cfg
+	broken.AppCert = "-----BEGIN CERTIFICATE-----\nnot-base64\n-----END CERTIFICATE-----"
+	if _, err := alipayClient(&broken); err == nil {
+		t.Fatal("malformed certificate content must surface an error")
 	}
 }

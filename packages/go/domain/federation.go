@@ -81,16 +81,25 @@ type WeChatWebIdPConfig struct {
 	APIBaseURL string `json:"api_base_url,omitempty"`
 }
 
-// AlipayIdPConfig 是支付宝网站登录配置。私钥/支付宝公钥均为 PEM 文本，
-// 证书路径可选，配置整体仍由 IDP_ENCRYPTION_KEY 加密存储。
+// AlipayIdPConfig 是支付宝网站登录配置。私钥/公钥/证书一律是 PEM 文本，
+// 配置整体由 IDP_ENCRYPTION_KEY 加密存储。
+//
+// 证书只接受内容，不接受服务器文件路径：路径字段曾让租户配置变成任意文件读取
+// 入口（ADMIN-10），因此下面三个 *Path 字段只保留用于识别并拒绝旧配置。
 type AlipayIdPConfig struct {
-	AppID                string `json:"app_id"`
-	PrivateKey           string `json:"private_key"`
-	AlipayPublicKey      string `json:"alipay_public_key,omitempty"`
-	Scope                string `json:"scope,omitempty"`
-	Sandbox              bool   `json:"sandbox,omitempty"`
-	AuthURL              string `json:"auth_url,omitempty"`
-	Gateway              string `json:"gateway,omitempty"`
+	AppID           string `json:"app_id"`
+	PrivateKey      string `json:"private_key"`
+	AlipayPublicKey string `json:"alipay_public_key,omitempty"`
+	// AppCert / AlipayPublicCert / AlipayRootCert 是证书 PEM 内容（含 BEGIN/END 行）。
+	AppCert          string `json:"app_cert,omitempty"`
+	AlipayPublicCert string `json:"alipay_public_cert,omitempty"`
+	AlipayRootCert   string `json:"alipay_root_cert,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+	Sandbox          bool   `json:"sandbox,omitempty"`
+	AuthURL          string `json:"auth_url,omitempty"`
+	Gateway          string `json:"gateway,omitempty"`
+
+	// Deprecated: 服务端文件路径不再被读取，提交即校验失败；改用上面的内容字段。
 	AppCertPath          string `json:"app_cert_path,omitempty"`
 	AlipayPublicCertPath string `json:"alipay_public_cert_path,omitempty"`
 	AlipayRootCertPath   string `json:"alipay_root_cert_path,omitempty"`
