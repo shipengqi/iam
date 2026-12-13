@@ -138,11 +138,15 @@ const ROUTE_EXECUTORS = {
   revokeSCIMToken: (api, params) => api.revokeScimToken(p(params, "SCIM_TOKEN_REVOKE").id),
   createApp: (api, params) => {
     const input = p(params, "APP_CREATE");
+    const clientType = input.clientType ?? "public";
     return api.createApp({
       name: input.name,
       clientID: input.clientId,
-      clientType: input.clientType ?? "public",
-      tokenEndpointAuthMethod: input.tokenEndpointAuthMethod ?? "none",
+      clientType,
+      // 后端要求 client_type 与 token_endpoint_auth_method 严格配对：
+      // confidential 只接受 client_secret_basic，public 只接受 none。
+      // 省略时必须按 clientType 推导，否则 confidential 应用创建必被服务端拒绝。
+      tokenEndpointAuthMethod: input.tokenEndpointAuthMethod ?? (clientType === "confidential" ? "client_secret_basic" : "none"),
       redirectURIs: input.redirectURIs?.length ? input.redirectURIs : [input.callback],
       ...(input.status ? { status: clientStatusToWire(input.status) } : {}),
     });

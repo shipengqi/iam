@@ -49,6 +49,18 @@ function ws(intent: WriteSpec["intent"], params: unknown): WriteSpec {
   return { intent, label: intent, params, refresh: "server", localOnly: false } as unknown as WriteSpec;
 }
 
+/** 跑一次 APP_CREATE，取回 adapter 交给 admin API 的创建负载。 */
+async function appCreatePayload(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const calls: Call[] = [];
+  const port = createHttpWritePort(fakeApi(calls));
+  await port.perform(ws("APP_CREATE", {
+    name: "rp", protocol: "OIDC", clientId: "rp-1", callback: "https://rp.example.com/cb", status: "active",
+    ...input,
+  }));
+  assert.equal(calls[0].method, "createApp");
+  return calls[0].args[0] as Record<string, unknown>;
+}
+
 test("TestE1StatusVocabularyAdapter: 界面 disabled 映射为后端 suspended", async () => {
   const calls: Call[] = [];
   const port = createHttpWritePort(fakeApi(calls));
@@ -72,4 +84,25 @@ test("TestE1AppActionsUseHttpPort: 应用写意图调用真实 CRUD", async () =
   });
   assert.deepEqual(calls[1].args, ["app1", { status: "disabled" }]);
   assert.deepEqual(calls[2].args, ["app1"]);
+});
+
+test("TestE1AppCreateConfidentialAuthMethod: confidential 应用默认提交 client_secret_basic", async () => {
+  // 服务端校验要求 client_type 与 token_endpoint_auth_method 配对：
+  // confidential 配 none 会被 ValidateAppPolicy 直接拒绝。
+  const payload = await appCreatePayload({ clientType: "confidential", clientId: "rp-billing" });
+  assert.deepEqual(payload, {
+    name: "rp", clientID: "rp-billing", clientType: "confidential",
+    tokenEndpointAuthMethod: "client_secret_basic",
+    redirectURIs: ["https://rp.example.com/cb"], status: "active",
+  });
+});
+
+test("TestE1AppCreatePublicAuthMethod: public 与省略 clientType 都提交 none", async () => {
+  const explicitPublic = await appCreatePayload({ clientType: "public" });
+  assert.equal(explicitPublic.clientType, "public");
+  assert.equal(explicitPublic.tokenEndpointAuthMethod, "none");
+
+  const omitted = await appCreatePayload({});
+  assert.equal(omitted.clientType, "public");
+  assert.equal(omitted.tokenEndpointAuthMethod, "none");
 });
