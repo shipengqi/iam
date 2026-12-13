@@ -22,11 +22,12 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- include "iam.podSecurityContext" . | nindent 6 }}
+      {{- include "iam.webPodSecurityContext" . | nindent 6 }}
       containers:
         - name: console
           image: {{ include "iam.image" (dict "image" .Values.console.image "global" .Values.global "Chart" .Chart) }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.console.image.pullPolicy }}
+          {{- include "iam.containerSecurityContext" . | nindent 10 }}
           env:
             - name: AUTH_UPSTREAM
               value: {{ printf "http://%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.port | quote }}
@@ -46,7 +47,8 @@ spec:
               value: {{ .Values.config.pagesClientID | quote }}
           ports:
             - name: http
-              containerPort: 80
+              containerPort: 8080
+          {{- include "iam.webVolumeMounts" . | nindent 10 }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -61,4 +63,5 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.console.resources | nindent 12 }}
+      {{- include "iam.webVolumes" . | nindent 6 }}
 {{- end }}

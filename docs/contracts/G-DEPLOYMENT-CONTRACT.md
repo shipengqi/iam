@@ -30,6 +30,7 @@
 ## 3. 静态前端运行配置
 
 - `deploy/docker/Dockerfile.pages` / `Dockerfile.console` 在容器启动时用 `envsubst` 从环境变量生成 `/config.json` 与 Nginx 配置；同一份构建产物可部署到不同域名。
+- 两个前端镜像基于 `nginx/nginx-unprivileged`，以 UID/GID `101` 非 root 运行，容器内监听 `8080`。Helm 下容器根文件系统只读，`/etc/nginx/conf.d`、`/usr/share/nginx/config`、`/tmp` 由 emptyDir 提供写权限；Service 端口仍是 `80`，`targetPort` 按命名端口 `http` 解析到 `8080`，ECS 边缘代理同指 `8080`。
 - pages 前端优先使用 URL 查询参数，其次同源 `/config.json`，最后才是原默认值；控制台在 React 挂载前加载一次运行配置。
 - Nginx 模板把 `/api`、`/oauth2`、`/.well-known` 代理到真实服务：pages 只到 auth；console 的 `/api` 到 admin、`/oauth2` 到 auth。Chart 增加 console Deployment/Service/Ingress host，pages/console 容器注入外部上游与 scheme。
 - `/config.json` 只含非敏感外部 URL/租户/client 配置，响应 `Cache-Control: no-store`。

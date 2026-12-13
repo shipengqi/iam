@@ -55,6 +55,7 @@
 
 - **邮件与消息**：真实 SMTP / broker、邮件实际到达、SPF/DKIM/DMARC、真实 Redis 限流计数与多实例 token CAS；退信处理、发送配额监控、退信告警的代码缺口见 P1-A。
 - **部署与域名**：部署域名 DNS/TLS、公网域名与 CA、K8s 集群部署、gRPC mTLS、真实 Kafka broker、MySQL 业务 profile、多副本 HA。
+- **前端镜像非 root 冒烟**：`Dockerfile.pages` / `Dockerfile.console` 已换成 `nginx/nginx-unprivileged`（UID 101、监听 8080），需重新构建镜像确认容器以 101 启动、`:8080/healthz` 与 `/config.json` 可访问，并在真实集群确认 Helm `pages`/`console` 在只读根文件系统 + emptyDir 下不重启。
 - **浏览器与身份源**：真实外部 IdP/LDAP/SAML 对接、完整浏览器全链路 e2e 的真实依赖复跑。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`；14 条 e2e 失败修复与自助联邦绑定 UI 见 P1-A。
 - **授权面真库/全链路**：000036/000037 在 PG/MySQL 双库实跑、demo-rp 全链路 e2e 仍未见完成记录（全局验收清单）。
 

@@ -58,7 +58,7 @@ http {
     }
 
     location / {
-      proxy_pass http://pages:80;
+      proxy_pass http://pages:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
     }
@@ -113,7 +113,7 @@ http {
     }
 
     location / {
-      proxy_pass http://console:80;
+      proxy_pass http://console:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
     }
