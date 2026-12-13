@@ -19,7 +19,17 @@ func sodDenied(snap *tenantSnapshot, tenantID, subject, orgID string) bool {
 			roles[ancestor] = true
 		}
 	}
-	for _, exclusion := range snap.exclusions {
+	return exclusionHit(snap.exclusions, tenantID, roles)
+}
+
+// exclusionHit 判断一组已生效的角色是否同时命中任一互斥对。
+// 作用域由调用方给定：SoD 只拒绝命中它的那个作用域，不会被提升为全局拒绝。
+// 判定面与数据范围共用这一条规则，避免「CheckInOrg 拒绝、数据范围仍然展开」。
+func exclusionHit(exclusions []RoleExclusion, tenantID string, roles map[string]bool) bool {
+	if len(exclusions) == 0 || len(roles) == 0 {
+		return false
+	}
+	for _, exclusion := range exclusions {
 		if exclusion.TenantID != "" && exclusion.TenantID != tenantID {
 			continue
 		}

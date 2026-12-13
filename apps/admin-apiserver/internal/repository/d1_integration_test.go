@@ -225,4 +225,56 @@ func TestD1RealDependencies(t *testing.T) {
 	if _, err := svc.Get(tenantCtx, "getUser", uB); err != nil {
 		t.Fatalf("tenant admin should read all scoped users: %v", err)
 	}
+
+	// CORE-09：互斥角色必须在数据范围里生效。datascope 此前从不读取
+	// role_exclusions，判定已经拒绝的主体仍然拿到完整组织范围。
+	auditRole := role("d1_audit", domain.ScopeOrganization)
+	if err := rbacRepo.GrantPermission(ctx, tid, auditRole.ID, permUserRead.ID); err != nil {
+		t.Fatal(err)
+	}
+	roleA, roleB := rExact.ID, auditRole.ID
+	if roleA > roleB {
+		roleA, roleB = roleB, roleA
+	}
+	if err := rbacRepo.CreateRoleExclusion(ctx, &domain.RoleExclusion{TenantID: tid, RoleAID: roleA, RoleBID: roleB}); err != nil {
+		t.Fatal(err)
+	}
+	opSoD := newUser("d1opSoD")
+	join(opSoD, a, domain.MembershipActive)
+	for _, b := range []domain.RoleBinding{
+		{TenantID: tid, UserID: opSoD, RoleID: rExact.ID, OrgID: a, SourceType: domain.BindingMembership},
+		{TenantID: tid, UserID: opSoD, RoleID: auditRole.ID, OrgID: a, SourceType: domain.BindingMembership},
+	} {
+		if err := rbacRepo.CreateBinding(ctx, &b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sodScope, err := resolver.ResolveContext(domain.WithUser(ctx, opSoD), "user:read", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sodScope.Empty() {
+		t.Fatalf("mutually exclusive roles in one organization must yield no scope: %+v", sodScope)
+	}
+
+	// 互斥对不落在同一组织时不触发：两个组织各自保留授权，SoD 不被提升为
+	// 全局拒绝。
+	opSplit := newUser("d1opSplit")
+	join(opSplit, a, domain.MembershipActive)
+	join(opSplit, b, domain.MembershipActive)
+	for _, b := range []domain.RoleBinding{
+		{TenantID: tid, UserID: opSplit, RoleID: rExact.ID, OrgID: a, SourceType: domain.BindingMembership},
+		{TenantID: tid, UserID: opSplit, RoleID: auditRole.ID, OrgID: b, SourceType: domain.BindingMembership},
+	} {
+		if err := rbacRepo.CreateBinding(ctx, &b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	splitScope, err := resolver.ResolveContext(domain.WithUser(ctx, opSplit), "user:read", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !splitScope.Allows(a) || !splitScope.Allows(b) {
+		t.Fatalf("exclusive roles bound to different organizations must not cancel each other: %+v", splitScope)
+	}
 }

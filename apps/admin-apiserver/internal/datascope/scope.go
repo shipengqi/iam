@@ -5,6 +5,7 @@ package datascope
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -122,9 +123,30 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 		paths[org.ID] = org.Path
 	}
 
+	// 互斥角色与判定面同源：SoD 只在命中的作用域内拒绝，但数据范围必须
+	// 知道规则存在，否则「CheckInOrg 拒绝、范围仍然展开」就是一条越权读路径。
+	var exclusionRows []domain.RoleExclusion
+	if err := q.Find(&exclusionRows).Error; err != nil {
+		return Scope{}, err
+	}
+	exclusions := make([]rbac.RoleExclusion, 0, len(exclusionRows))
+	for _, row := range exclusionRows {
+		a, okA := rolesByID[row.RoleAID]
+		b, okB := rolesByID[row.RoleBID]
+		if !okA || !okB {
+			// 角色缺失是可信数据损坏：静默丢掉规则会让 SoD 失效。
+			return Scope{}, fmt.Errorf("datascope: role exclusion %s references missing role", row.ID)
+		}
+		if a > b {
+			a, b = b, a
+		}
+		exclusions = append(exclusions, rbac.RoleExclusion{TenantID: tenantID, RoleA: a, RoleB: b})
+	}
+
 	view := rbac.PolicyView{
 		Policies: policies, Bindings: bindings, OrgPaths: paths,
 		RoleHierarchy: rbac.NewRoleHierarchy(nodes),
+		Exclusions:    exclusions,
 	}
 	return rbac.ScopeForPolicy(view, tenantID, subject, resource, action), nil
 }
