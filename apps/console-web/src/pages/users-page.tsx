@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
+import type { User } from "../data.ts";
+import { itemInPage } from "../page-read.ts";
 import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { OrgMultiPicker } from "../org-multi-picker.tsx";
@@ -23,7 +25,7 @@ const emptyEditErrors = (): Record<EditSection, string | null> => ({
 });
 
 export function UsersPage() {
-  const { data, origins, scope, setScope, connected, addUser, saveUserProfile, updateUserPhone, updateUserEmail, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified, assignUserOrgs } = useConsole();
+  const { origins, scope, setScope, connected, addUser, saveUserProfile, updateUserPhone, updateUserEmail, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified, assignUserOrgs } = useConsole();
   const { loading, errors, retry } = useCollections(["users", "orgs"]);
   const creatingPending = useWritePending("USER_CREATE");
   const profilePending = useWritePending("USER_UPDATE");
@@ -49,9 +51,10 @@ export function UsersPage() {
   const filtered = useMemo(() => usersPage.items.filter((user) => !scope || user.orgIds.includes(scope)), [usersPage.items, scope]);
   const selected = usersPage.items.find((user) => user.id === selectedId) || filtered[0] || null;
   const orgName = (id: string) => directory.name(id);
-  const editedUser = data.users.find((user) => user.id === editing) ?? null;
+  // 详情/确认引用的用户只能来自当前页；全局 users 只保留前若干条，越界条目查不到。
+  const editedUser = itemInPage(usersPage, editing);
 
-  function openEditor(user: (typeof data.users)[number]) {
+  function openEditor(user: User) {
     const initial = draftFromUser(user);
     setEditing(user.id);
     setDraft(initial);
@@ -199,7 +202,7 @@ export function UsersPage() {
             <button className="btn" onClick={() => setConfirm("forceLogout")}>{t("users.forceLogout")}</button>
             <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => void resendUserEmailVerification(selected.id)}>{t("users.resendVerification")}</button>
             <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => setConfirm("verify")}>{t("users.markVerified")}</button>
-            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else void toggleUserStatus(selected.id); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
+            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else void toggleUserStatus(selected.id, selected.status); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
             <button className="btn danger" onClick={() => setConfirm("delete")}>{t("users.delete")}</button>
           </PendingRegion>
         </Panel>
@@ -266,7 +269,7 @@ export function UsersPage() {
           onConfirm={() => {
             if (confirm === "delete") return removeUser(selected.id).then((result) => { if (result.ok) setSelectedId(null); });
             if (confirm === "forceLogout") return forceLogout(selected.id);
-            if (confirm === "disable") return toggleUserStatus(selected.id);
+            if (confirm === "disable") return toggleUserStatus(selected.id, selected.status);
             if (confirm === "resetPassword") return resetPassword(selected.id);
             if (confirm === "verify" && selected.email) return markUserEmailVerified(selected.id, selected.email);
             return undefined;

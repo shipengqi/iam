@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emptyPage, pageQueryKey, sameReferences } from "./page-read.ts";
+import { emptyPage, itemInPage, pageQueryKey, sameReferences } from "./page-read.ts";
 
 test("pageQueryKey ignores field order and treats missing fields as empty", () => {
   assert.equal(pageQueryKey({ q: "admin", offset: 0 }), pageQueryKey({ offset: 0, q: "admin" }));
@@ -51,3 +51,19 @@ test("emptyPage keeps pagination inputs and reports nothing to show", () => {
   assert.equal(defaults.offset, 0);
   assert.equal(defaults.limit, 50);
 });
+
+test("itemInPage resolves only what this page holds", () => {
+  // FE-08 的回归点：详情/确认框只认当前页条目，第 201 条之后在全局快照里查不到。
+  const page = { items: [{ id: "u1" }, { id: "u2" }] };
+  assert.deepEqual(itemInPage(page, "u2"), { id: "u2" });
+  assert.equal(itemInPage(page, "u201"), null, "越界条目不回落到别处");
+  assert.equal(itemInPage(page, null), null);
+  assert.equal(itemInPage({ items: [] }, "u1"), null);
+});
+
+test("itemInPage keeps the item identity of the page snapshot", () => {
+  // 引用必须来自这一页，调用方才能直接把对象带进草稿/确认框。
+  const target = { id: "p1", code: "users:read" };
+  assert.equal(itemInPage({ items: [target] }, "p1"), target);
+});
+

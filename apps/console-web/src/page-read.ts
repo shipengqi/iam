@@ -33,3 +33,16 @@ export function sameReferences(previous: readonly unknown[], next: readonly unkn
 export function emptyPage<T>(query: CollectionQuery): CollectionPage<T> {
   return { items: [], total: 0, offset: query.offset ?? 0, limit: query.limit ?? 50 };
 }
+
+/**
+ * 在当前页里按 id 取条目。详情/确认框引用的对象必须来自这一页，
+ * 不能回落到被服务端上限截断的全局集合：第 201 条之后的条目在全局快照里根本不存在，
+ * 回落只会拿到「查无此项」再退回默认值。不在本页即不存在。
+ */
+export function itemInPage<T extends { id: string }>(
+  page: { items: readonly T[] },
+  id: string | null,
+): T | null {
+  if (id === null) return null;
+  return page.items.find((item) => item.id === id) ?? null;
+}

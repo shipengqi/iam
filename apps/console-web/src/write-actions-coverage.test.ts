@@ -31,7 +31,7 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "saveUserProfile", intent: "USER_UPDATE", invoke: (a) => a.saveUserProfile("u1", { displayName: "新姓名" }) },
   { name: "updateUserPhone", intent: "USER_PHONE_UPDATE", invoke: (a) => a.updateUserPhone("u1", "13800000000") },
   { name: "updateUserEmail", intent: "USER_EMAIL_UPDATE", invoke: (a) => a.updateUserEmail("u1", "new@example.com") },
-  { name: "toggleUserStatus", intent: "USER_STATUS", invoke: (a) => a.toggleUserStatus("u1") },
+  { name: "toggleUserStatus", intent: "USER_STATUS", invoke: (a) => a.toggleUserStatus("u1", "disabled") },
   { name: "removeUser", intent: "USER_DELETE", invoke: (a) => a.removeUser("u1") },
   { name: "unlockUser", intent: "USER_UNLOCK", invoke: (a) => a.unlockUser("u1") },
   { name: "resendUserEmailVerification", intent: "USER_EMAIL_RESEND", invoke: (a) => a.resendUserEmailVerification("u1") },

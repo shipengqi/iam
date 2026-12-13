@@ -4,11 +4,12 @@ import { useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
+import { itemInPage } from "../page-read.ts";
 import { useCollections, useConsole, useConsolePage } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
 export function PermissionsPage() {
-  const { data, origins, addPermission, removePermission, notify } = useConsole();
+  const { origins, addPermission, removePermission, notify } = useConsole();
   const { loading, errors, retry } = useCollections(["permissions"]);
   const creatingPending = useWritePending("PERMISSION_CREATE");
   const [search, setSearch] = useState("");
@@ -18,7 +19,8 @@ export function PermissionsPage() {
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [form, setForm] = useState({ resource: "", action: "", description: "" });
-  const confirming = data.permissions.find((permission) => permission.id === confirm) ?? null;
+  // 删除确认只认当前页的条目；权限目录按页读取，全局快照截断后 200 条之外的条目会查空。
+  const confirming = itemInPage(permissionsPage, confirm);
 
   return (
     <>

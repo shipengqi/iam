@@ -7,7 +7,7 @@ import { INTENTS } from "./admin-contract.generated.ts";
 import type {
   ABACPolicyInput, AppBrandingOverlay, AppItem, AppPolicyPatch, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
-import { nextStatus } from "./status.ts";
+import { nextStatus, type AccountStatus } from "./status.ts";
 import type {
   AdminWriteModule, OneTimeCredential, WriteIntent, WriteParams, WriteResult, WriteSpec,
 } from "./write-ports.ts";
@@ -24,7 +24,11 @@ export interface AdminWriteActions {
   saveUserProfile: (id: string, patch: WriteParams["USER_UPDATE"]["patch"]) => Promise<WriteResult>;
   updateUserPhone: (id: string, phone: string) => Promise<WriteResult>;
   updateUserEmail: (id: string, email: string) => Promise<WriteResult>;
-  toggleUserStatus: (id: string) => Promise<WriteResult>;
+  /**
+   * 切换账号状态。current 必须由调用方从它当前展示的那一行带入：
+   * 用户列表按页读取，全局快照只保留前若干条，不能作为状态真值。
+   */
+  toggleUserStatus: (id: string, current: AccountStatus) => Promise<WriteResult>;
   removeUser: (id: string) => Promise<WriteResult>;
   resetPassword: (id: string) => Promise<WriteResult>;
   forceLogout: (id: string) => Promise<WriteResult>;
@@ -119,7 +123,10 @@ function generateResetPassword(): string {
 
 export interface AdminActionDeps {
   write: AdminWriteModule;
-  /** 只读快照：仅用于把当前状态（如账号/应用状态）折算成交付给 spec 的参数。 */
+  /**
+   * 只读快照：仅用于把仍未分页的集合（Webhook、应用状态）折算成交付给 spec 的参数。
+   * 分页集合（用户、权限）的当前状态必须由页面按行带入，不能回落到这里。
+   */
   data: ConsoleData;
 }
 
@@ -161,9 +168,8 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     saveUserProfile: (id, patch) => run("USER_UPDATE", { id, patch }),
     updateUserPhone: (id, phone) => run("USER_PHONE_UPDATE", { id, phone }),
     updateUserEmail: (id, email) => run("USER_EMAIL_UPDATE", { id, email }),
-    toggleUserStatus: (id) => {
-      const current = data.users.find((user) => user.id === id);
-      const status = nextStatus(current?.status ?? "disabled");
+    toggleUserStatus: (id, current) => {
+      const status = nextStatus(current);
       return run("USER_STATUS", { id, status }, { label: status === "active" ? t("users.enableAccount") : t("users.disableAccount") });
     },
     removeUser: (id) => run("USER_DELETE", { id }),
