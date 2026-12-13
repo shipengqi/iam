@@ -3,8 +3,10 @@ package consumer_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -36,10 +38,26 @@ func (s *fakeAuditSink) Count() int { s.mu.Lock(); defer s.mu.Unlock(); return l
 type fakeWebhookStore struct {
 	subs []consumer.WebhookSubscription
 	err  error
+	// lookups records every Subscription resolution so tests can prove the
+	// delivery path resolved the subscription instead of trusting the payload.
+	lookups []string
 }
 
 func (s *fakeWebhookStore) ActiveSubscriptions(context.Context, string) ([]consumer.WebhookSubscription, error) {
 	return s.subs, s.err
+}
+
+func (s *fakeWebhookStore) Subscription(_ context.Context, tenantID, id string) (consumer.WebhookSubscription, error) {
+	s.lookups = append(s.lookups, tenantID+"/"+id)
+	if s.err != nil {
+		return consumer.WebhookSubscription{}, s.err
+	}
+	for _, sub := range s.subs {
+		if sub.ID == id && sub.TenantID == tenantID {
+			return sub, nil
+		}
+	}
+	return consumer.WebhookSubscription{}, consumer.ErrWebhookSubscriptionGone
 }
 
 func payload(t *testing.T, v any) json.RawMessage {
@@ -192,20 +210,108 @@ func TestDispatchSMSNotification(t *testing.T) {
 	}
 }
 
+// TestDispatchWebhookDelivery 覆盖显式测试投递：载荷只带订阅 ID，
+// worker 从订阅存储取 URL 与密钥后签名投递。
 func TestDispatchWebhookDelivery(t *testing.T) {
 	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	var sig, timestamp, tenant string
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		body, _ = io.ReadAll(r.Body)
+		sig = r.Header.Get("X-IAM-Signature")
+		timestamp = r.Header.Get("X-IAM-Timestamp")
+		tenant = r.Header.Get("X-IAM-Tenant")
+	}))
 	defer srv.Close()
-	d := &consumer.Dispatcher{Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+
+	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{
+		{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "from-db-secret", Events: []string{"*"}},
+	}}
+	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(nil, 1, 0)}
 	delivery := consumer.WebhookDelivery{
-		Webhook: consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"*"}},
-		Event:   mq.Event{Type: "user.changed", TenantID: "t_1"},
+		WebhookID: "wh_1",
+		Event:     mq.Event{ID: "whtest_1", Type: "webhook.deliver", TenantID: "t_1"},
 	}
-	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, Payload: payload(t, delivery)}); err != nil {
+	envelope := mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, delivery)}
+	if err := d.Handle(context.Background(), envelope); err != nil {
 		t.Fatal(err)
 	}
 	if hits != 1 {
 		t.Fatalf("hits = %d", hits)
+	}
+	if len(store.lookups) != 1 || store.lookups[0] != "t_1/wh_1" {
+		t.Fatalf("subscription lookups = %v", store.lookups)
+	}
+	if tenant != "t_1" {
+		t.Fatalf("X-IAM-Tenant = %q", tenant)
+	}
+	// 签名用的是数据库里的密钥，而不是载荷里的任何东西。
+	if want := "sha256=" + consumer.SignWebhook("from-db-secret", timestamp, body); sig != want {
+		t.Fatalf("signature = %s, want %s", sig, want)
+	}
+	if strings.Contains(string(body), "from-db-secret") {
+		t.Fatalf("delivered body leaked the signing secret: %s", body)
+	}
+}
+
+// TestDispatchWebhookIgnoresInlineSubscription 证明消费端不再接受载荷自带的
+// 订阅配置：即使有人往 MQ 里塞了明文密钥，也不会被用来签名。
+func TestDispatchWebhookIgnoresInlineSubscription(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
+	defer srv.Close()
+
+	store := &fakeWebhookStore{}
+	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	inline := json.RawMessage(`{"webhook":{"id":"wh_1","tenant_id":"t_1","url":"` + srv.URL + `","secret":"attacker-secret","events":["*"]},"event":{"type":"webhook.deliver","tenant_id":"t_1"}}`)
+	err := d.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: inline})
+	if err == nil {
+		t.Fatal("payload without webhook_id must fail closed")
+	}
+	if hits != 0 {
+		t.Fatalf("inline subscription must never be delivered to, hits=%d", hits)
+	}
+}
+
+// TestDispatchWebhookGoneSubscriptionIsAcknowledged 覆盖订阅在入队后被删除/停用：
+// 没有目标可投递，事件应 ack 而不是无限重试。
+func TestDispatchWebhookGoneSubscriptionIsAcknowledged(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
+	defer srv.Close()
+
+	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{
+		{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"}},
+	}}
+	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	delivery := consumer.WebhookDelivery{
+		WebhookID: "wh_missing",
+		Event:     mq.Event{Type: "webhook.deliver", TenantID: "t_1"},
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, delivery)}); err != nil {
+		t.Fatalf("gone subscription should be acknowledged: %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("hits = %d", hits)
+	}
+}
+
+// TestDispatchWebhookRequiresTenantAndStore 保证解析失败是硬错误，
+// 不会退化成「按空租户查库」或「跳过」。
+func TestDispatchWebhookRequiresTenantAndStore(t *testing.T) {
+	delivery := consumer.WebhookDelivery{
+		WebhookID: "wh_1", Event: mq.Event{Type: "webhook.deliver", TenantID: "t_1"},
+	}
+	withStore := &consumer.Dispatcher{
+		Webhooks: &fakeWebhookStore{}, Deliverer: consumer.NewDeliverer(nil, 1, 0),
+	}
+	if err := withStore.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, Payload: payload(t, delivery)}); err == nil {
+		t.Fatal("missing tenant must fail")
+	}
+	withoutStore := &consumer.Dispatcher{Deliverer: consumer.NewDeliverer(nil, 1, 0)}
+	if err := withoutStore.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, delivery)}); err == nil {
+		t.Fatal("missing webhook store must fail")
 	}
 }
 

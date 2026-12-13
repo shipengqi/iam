@@ -36,14 +36,53 @@ type WebhookView struct {
 	CreatedAt string   `json:"created_at"`
 }
 
-// WebhookService 拥有 webhook 的领域规则：SSRF 防护、事件白名单、密钥加密与测试投递。
-type WebhookService struct {
-	repo   *repository.GormWebhookRepository
-	writer *outbox.Writer
+// webhookStore 是 WebhookService 需要的最小仓储面。
+// 真实实现是 GORM 仓储；测试用内存实现替换，无需数据库。
+type webhookStore interface {
+	Create(ctx context.Context, hook *domain.Webhook) error
+	Get(ctx context.Context, id string) (*domain.Webhook, error)
+	List(ctx context.Context) ([]domain.Webhook, error)
+	Update(ctx context.Context, hook *domain.Webhook) error
+	UpdateSecret(ctx context.Context, id, secret string) error
+	Delete(ctx context.Context, id string) error
+	DeliveryRecords(ctx context.Context, id string, limit int) ([]repository.DeliveryRecord, error)
 }
 
+// webhookPublisher 是 outbox 的最小发布面：只把事件持久化进 outbox，
+// 不直接触达 broker，也不决定投递成功与否。
+type webhookPublisher interface {
+	Publish(ctx context.Context, topic string, event mq.Event) error
+}
+
+// WebhookService 拥有 webhook 的领域规则：SSRF 防护、事件白名单、密钥加密与测试投递。
+type WebhookService struct {
+	repo   webhookStore
+	writer webhookPublisher
+}
+
+// NewWebhookService 用真实仓储与 outbox writer 装配服务。
+// 依赖缺失时保留 nil seam，由各方法按错误码 fail closed。
 func NewWebhookService(repo *repository.GormWebhookRepository, store *db.Store) *WebhookService {
-	return &WebhookService{repo: repo, writer: outbox.NewWriter(store)}
+	svc := &WebhookService{}
+	if repo != nil {
+		svc.repo = repo
+	}
+	if store != nil {
+		svc.writer = outbox.NewWriter(store)
+	}
+	return svc
+}
+
+func newWebhookService(repo webhookStore, publisher webhookPublisher) *WebhookService {
+	return &WebhookService{repo: repo, writer: publisher}
+}
+
+// webhookTestDelivery 是 mq.EventWebhook 的投递载荷，与 worker 侧
+// consumer.WebhookDelivery 同形。它只引用订阅 ID：签名密钥由 worker 在投递时
+// 从 webhooks 表解密，明文密钥不允许写进 outbox_events 或 MQ。
+type webhookTestDelivery struct {
+	WebhookID string   `json:"webhook_id"`
+	Event     mq.Event `json:"event"`
 }
 
 // allowedEventTypes 是订阅事件的白名单。未知事件不能订阅，避免拼出永远不触发的订阅。
@@ -276,12 +315,9 @@ func (s *WebhookService) Test(ctx context.Context, id string) (string, error) {
 	if !wantsEvent(events, mq.EventWebhook) {
 		return "", response.NewAPIError(response.CodeValidation, "subscription does not include webhook.deliver", nil)
 	}
-	// worker 的显式投递载荷是 {webhook, event}；测试也必须构造同一形状，
+	// worker 的显式投递载荷是 {webhook_id, event}；测试也必须构造同一形状，
 	// 否则消费端解出的订阅为空，测试事件会被静默丢弃。
-	signingSecret, err := secret.Decrypt(hook.Secret)
-	if err != nil {
-		return "", response.NewAPIError(response.CodeStateUnavailable, "webhook secret is unavailable", nil)
-	}
+	// 密钥不参与构造：worker 在投递时按 ID 读取并解密，明文密钥不出服务边界。
 	eventID := NewID("whtest")
 	testPayload, _ := json.Marshal(map[string]any{
 		"webhook_id": id, "test": true, "message": "webhook delivery test",
@@ -293,13 +329,7 @@ func (s *WebhookService) Test(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	delivery, err := json.Marshal(map[string]any{
-		"webhook": map[string]any{
-			"id": hook.ID, "tenant_id": tenantID, "url": hook.URL,
-			"secret": signingSecret, "events": events,
-		},
-		"event": event,
-	})
+	delivery, err := json.Marshal(webhookTestDelivery{WebhookID: hook.ID, Event: event})
 	if err != nil {
 		return "", response.NewAPIError(response.CodeInternal, "webhook test payload is invalid", nil)
 	}

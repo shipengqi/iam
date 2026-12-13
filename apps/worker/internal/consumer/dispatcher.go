@@ -92,20 +92,26 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		if err := json.Unmarshal(event.Payload, &delivery); err != nil {
 			return fmt.Errorf("consumer: decode webhook delivery: %w", err)
 		}
-		if event.TenantID == "" {
-			event.TenantID = delivery.Webhook.TenantID
-		}
 		if d.Deliverer == nil {
 			return fmt.Errorf("consumer: webhook deliverer not configured")
 		}
-		if !delivery.Webhook.Wants(delivery.Event.Type) {
+		// 载荷只携带订阅 ID：签名密钥在投递时从 webhooks 表解密。
+		// 引用已失效的订阅没有目标可投递，ack 而不是无限重试。
+		sub, err := d.webhookSubscription(ctx, event.TenantID, delivery.WebhookID)
+		if err != nil {
+			if errors.Is(err, ErrWebhookSubscriptionGone) {
+				return nil
+			}
+			return err
+		}
+		if !sub.Wants(delivery.Event.Type) {
 			return nil
 		}
 		if d.Deliveries == nil {
-			return d.Deliverer.Deliver(ctx, delivery.Webhook, delivery.Event)
+			return d.Deliverer.Deliver(ctx, sub, delivery.Event)
 		}
-		return d.deliver(ctx, event, []DeliveryTarget{webhookTarget(delivery.Webhook)}, func(target DeliveryTarget) (string, error) {
-			return "", d.Deliverer.DeliverOnce(ctx, delivery.Webhook, delivery.Event)
+		return d.deliver(ctx, event, []DeliveryTarget{webhookTarget(sub)}, func(target DeliveryTarget) (string, error) {
+			return "", d.Deliverer.DeliverOnce(ctx, sub, delivery.Event)
 		})
 
 	default:
@@ -133,6 +139,21 @@ func auditFromDomainChange(event mq.Event) (notify.AuditEvent, error) {
 		Action: change.Action, Resource: strings.Join(change.Affected, ","),
 		Outcome: change.Outcome, OccurredAt: event.OccurredAt, Details: details,
 	}, nil
+}
+
+// webhookSubscription 解析显式投递引用的订阅。租户来自已提交事件的信封，
+// 不接受载荷自报的身份；密钥在这里解密，因此它从不进入 outbox 与 MQ。
+func (d *Dispatcher) webhookSubscription(ctx context.Context, tenantID, id string) (WebhookSubscription, error) {
+	if d.Webhooks == nil {
+		return WebhookSubscription{}, fmt.Errorf("consumer: webhook store not configured")
+	}
+	if tenantID == "" {
+		return WebhookSubscription{}, fmt.Errorf("consumer: webhook tenant required")
+	}
+	if id == "" {
+		return WebhookSubscription{}, fmt.Errorf("consumer: webhook id required")
+	}
+	return d.Webhooks.Subscription(ctx, tenantID, id)
 }
 
 // fanoutWebhooks 按租户订阅把事件投递给 Webhook；未配置 WebhookStore 时跳过。

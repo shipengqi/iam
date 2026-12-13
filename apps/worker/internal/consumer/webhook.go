@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
+	"gorm.io/gorm"
 )
 
 // WebhookSubscription 订阅配置（来自 webhooks 表）。
@@ -30,9 +32,16 @@ type WebhookSubscription struct {
 	Events   []string `json:"events"`
 }
 
+// ErrWebhookSubscriptionGone 表示显式投递引用的订阅已被删除或停用。
+// 这类事件没有可投递的目标，消费端 ack 而不重试。
+var ErrWebhookSubscriptionGone = errors.New("consumer: webhook subscription is not active")
+
 // WebhookStore 读取启用中的 Webhook 订阅。
 type WebhookStore interface {
 	ActiveSubscriptions(ctx context.Context, tenantID string) ([]WebhookSubscription, error)
+	// Subscription 按租户 + ID 读取单个启用中的订阅，并在读取时解密签名密钥。
+	// 显式投递只携带订阅 ID，密钥从不经过 outbox 或 MQ。
+	Subscription(ctx context.Context, tenantID, id string) (WebhookSubscription, error)
 }
 
 // GormWebhookStore 从 webhooks 表读取订阅，强制租户作用域。
@@ -56,29 +65,61 @@ func (s *GormWebhookStore) ActiveSubscriptions(ctx context.Context, tenantID str
 	}
 	out := make([]WebhookSubscription, 0, len(rows))
 	for _, row := range rows {
-		var events []string
-		if err := json.Unmarshal([]byte(row.Events), &events); err != nil {
-			return nil, fmt.Errorf("consumer: webhook %s events: %w", row.ID, err)
-		}
-		// 管理端写入时 secret 经 platform/secret 加密；这里按需解密。
 		// 解密失败（密钥轮换/损坏）不能让整批订阅失败，否则一个坏行会阻断该租户全部 Webhook。
-		signingSecret, err := secret.Decrypt(row.Secret)
+		sub, err := subscriptionFromRow(row)
 		if err != nil {
 			continue
 		}
-		out = append(out, WebhookSubscription{
-			ID: row.ID, TenantID: row.TenantID, URL: row.URL, Secret: signingSecret, Events: events,
-		})
+		out = append(out, sub)
 	}
 	return out, nil
+}
+
+// Subscription 解析显式投递引用的单个订阅。删除或停用的订阅返回
+// ErrWebhookSubscriptionGone，调用方据此 ack 而不是无限重试。
+func (s *GormWebhookStore) Subscription(ctx context.Context, tenantID, id string) (WebhookSubscription, error) {
+	if tenantID == "" || id == "" {
+		return WebhookSubscription{}, fmt.Errorf("consumer: webhook tenant and id are required")
+	}
+	scoped, err := db.QueryTenant(domain.WithTenant(ctx, tenantID), s.store)
+	if err != nil {
+		return WebhookSubscription{}, err
+	}
+	var row domain.Webhook
+	err = scoped.Where("id = ? AND status = ?", id, "active").First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return WebhookSubscription{}, ErrWebhookSubscriptionGone
+	}
+	if err != nil {
+		return WebhookSubscription{}, err
+	}
+	return subscriptionFromRow(row)
+}
+
+// subscriptionFromRow 把一行加密配置转成可投递订阅。坏密钥是硬错误：
+// 绝不能用空密钥或密文本身去签名。
+func subscriptionFromRow(row domain.Webhook) (WebhookSubscription, error) {
+	var events []string
+	if err := json.Unmarshal([]byte(row.Events), &events); err != nil {
+		return WebhookSubscription{}, fmt.Errorf("consumer: webhook %s events: %w", row.ID, err)
+	}
+	signingSecret, err := secret.Decrypt(row.Secret)
+	if err != nil {
+		return WebhookSubscription{}, fmt.Errorf("consumer: webhook %s secret: %w", row.ID, err)
+	}
+	return WebhookSubscription{
+		ID: row.ID, TenantID: row.TenantID, URL: row.URL, Secret: signingSecret, Events: events,
+	}, nil
 }
 
 var _ WebhookStore = (*GormWebhookStore)(nil)
 
 // WebhookDelivery 显式投递载荷（mq.EventWebhook）。
+// 只携带订阅引用与待投递事件：URL 与签名密钥由 worker 在投递时从
+// webhooks 表读取，明文密钥不允许出现在 outbox_events 或 MQ 中。
 type WebhookDelivery struct {
-	Webhook WebhookSubscription `json:"webhook"`
-	Event   mq.Event            `json:"event"`
+	WebhookID string   `json:"webhook_id"`
+	Event     mq.Event `json:"event"`
 }
 
 // HTTPDoer 便于测试注入；*http.Client 天然满足。
