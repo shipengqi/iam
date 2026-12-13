@@ -2,7 +2,9 @@ package policysnapshot_test
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -147,5 +149,59 @@ func TestGormVersionSourceReadsPolicyVersion(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no tenant with positive policy_version")
+	}
+}
+
+// TestGormVersionSourceDistinguishesGoneTenant 真库验证版本源不再把软删除/
+// 不存在的租户折叠成 version=0：那会让对账陷入重载失败的死循环（AUTH-14）。
+func TestGormVersionSourceDistinguishesGoneTenant(t *testing.T) {
+	dsn := os.Getenv("TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("TEST_PG_DSN not set")
+	}
+	driver := os.Getenv("TEST_DB_DRIVER")
+	if driver == "" {
+		driver = "postgres"
+	}
+	gdb, err := db.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	tenantID := "t-auth14-" + stamp
+	tenant := domain.Tenant{
+		ID: tenantID, Code: "auth14-" + stamp, Name: "AUTH-14", Status: "active", PolicyVersion: 3,
+		AuthPolicy: "{}", PasswordPolicy: "{}", LoginPolicy: "{}",
+	}
+	if err := gdb.Create(&tenant).Error; err != nil {
+		t.Fatalf("create tenant fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = gdb.Unscoped().Delete(&domain.Tenant{}, "id = ?", tenantID).Error })
+
+	source := policysnapshot.NewGormVersionSource(db.New(gdb))
+	ctx := domain.WithSystemCall(context.Background())
+
+	v, err := source.LoadVersion(ctx, tenantID)
+	if err != nil || v != 3 {
+		t.Fatalf("live tenant version = %d / %v, want 3", v, err)
+	}
+
+	// 软删除：deleted_at 置位，行仍存在，但已没有可对账的策略。
+	if err := gdb.Delete(&domain.Tenant{}, "id = ?", tenantID).Error; err != nil {
+		t.Fatalf("soft delete tenant: %v", err)
+	}
+	if _, err := source.LoadVersion(ctx, tenantID); !errors.Is(err, policysnapshot.ErrTenantGone) {
+		t.Fatalf("soft-deleted tenant error = %v, want ErrTenantGone", err)
+	}
+
+	// 完全不存在的租户同样给 ErrTenantGone，而不是 0。
+	if _, err := source.LoadVersion(ctx, tenantID+"-missing"); !errors.Is(err, policysnapshot.ErrTenantGone) {
+		t.Fatalf("missing tenant error = %v, want ErrTenantGone", err)
 	}
 }
