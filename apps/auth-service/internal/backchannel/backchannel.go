@@ -85,8 +85,10 @@ func eventJTI(tenantID, clientID, sessionID, subject string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ARGV: 1=score 2=status JSON 3=作业 JSON 4=状态键保留秒数。
+// 状态键必须带 TTL：它只用于去重与查询，事件本身在有序集合里。
 var enqueueScript = redis.NewScript(`
-if redis.call('SET', KEYS[2], ARGV[2], 'NX') then
+if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'EX', ARGV[4]) then
   redis.call('ZADD', KEYS[1], ARGV[1], ARGV[3])
   return 1
 end
@@ -110,14 +112,18 @@ end
 return due
 `)
 
+// ARGV: 1=claim 返回的成员（用于从 active 摘除）2=结果 3=下次时间 4=带最新
+// 尝试次数的成员 5=死信修剪水位。回写必须用 ARGV[4] 而不是 ARGV[1]：ARGV[1]
+// 是入队时 Attempts=0 的原始 JSON，写回它会让重试永远停留在第一次。
 var finishScript = redis.NewScript(`
 redis.call('ZREM', KEYS[2], ARGV[1])
 if ARGV[2] == 'delivered' then
   return 1
 elseif ARGV[2] == 'failed' then
-  redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1])
+  redis.call('ZADD', KEYS[3], ARGV[3], ARGV[4])
+  redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', ARGV[5])
 else
-  redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
+  redis.call('ZADD', KEYS[1], ARGV[3], ARGV[4])
 end
 return 1
 `)
@@ -156,7 +162,8 @@ func (n *Notifier) NotifySessionLogout(ctx context.Context, tenantID, userID, se
 		}
 		status, _ := json.Marshal(Status{Status: "pending", UpdatedAt: now})
 		if err := enqueueScript.Run(ctx, n.rdb, []string{pendingKey, statusKey + jti},
-			strconv.FormatInt(now, 10), string(status), string(raw)).Err(); err != nil && firstErr == nil {
+			strconv.FormatInt(now, 10), string(status), string(raw),
+			strconv.FormatInt(int64(retention/time.Second), 10)).Err(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("enqueue logout token: %w", err)
 		}
 	}
@@ -218,8 +225,7 @@ func (n *Notifier) dispatchDue(ctx context.Context) {
 func (n *Notifier) deliver(ctx context.Context, raw string) {
 	var job Job
 	if err := json.Unmarshal([]byte(raw), &job); err != nil {
-		_, _ = finishScript.Run(ctx, n.rdb, []string{pendingKey, activeKey, deadKey}, raw, "failed",
-			strconv.FormatInt(time.Now().Unix(), 10)).Result()
+		n.finish(ctx, raw, raw, "failed", time.Now().Unix())
 		return
 	}
 	form := url.Values{"logout_token": {job.Token}}
@@ -248,8 +254,20 @@ func (n *Notifier) deliver(ctx context.Context, raw string) {
 	pipeline := n.rdb.TxPipeline()
 	pipeline.Set(ctx, statusKey+job.JTI, string(state), retention)
 	_, _ = pipeline.Exec(ctx)
-	_, _ = finishScript.Run(ctx, n.rdb, []string{pendingKey, activeKey, deadKey}, raw, status,
-		strconv.FormatInt(next, 10)).Result()
+	updated, err := json.Marshal(job)
+	if err != nil {
+		// 无法序列化就退回原始成员：宁可重试计数不前进，也不能丢掉事件。
+		updated = []byte(raw)
+	}
+	n.finish(ctx, raw, string(updated), status, next)
+}
+
+// finish 把 claim 得到的成员从 active 摘除，并把携带最新尝试次数的成员写回
+// pending 或 dead。死信同时按时间水位修剪，避免永久增长的失败集合。
+func (n *Notifier) finish(ctx context.Context, claimed, updated, status string, score int64) {
+	cutoff := time.Now().Unix() - int64(retention/time.Second)
+	_, _ = finishScript.Run(ctx, n.rdb, []string{pendingKey, activeKey, deadKey},
+		claimed, status, strconv.FormatInt(score, 10), updated, strconv.FormatInt(cutoff, 10)).Result()
 }
 
 func readAndClose(resp *http.Response) ([]byte, error) {
