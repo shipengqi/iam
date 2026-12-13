@@ -23,6 +23,8 @@ export interface ConsoleMockState {
   branding: Row;
   /** 已发布品牌快照：草稿写入不得改动它，只有 publish 才推进。 */
   publishedBranding: Row;
+  /** 组织级 MFA 策略按组织各存一份：切换组织必须读到各自的值。 */
+  orgMfaPolicies: Record<string, Row>;
 }
 
 export interface RecordedRequest {
@@ -182,6 +184,7 @@ export function seedState(): ConsoleMockState {
       copyright: "© 2026 Acme", primaryColor: "#FFE3D6", logoUrl: "/acme.svg",
       locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true },
     },
+    orgMfaPolicies: {},
   };
 }
 
@@ -201,6 +204,20 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     };
     state.orgs.push(org);
     return org;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/orgs\/([^/]+)\/mfa-policy$/))) {
+    const orgID = match[1];
+    if (method === "GET") {
+      // 每个组织各自一份策略；未登记过的组织按「不强制、允许全部因子」起步。
+      return state.orgMfaPolicies[orgID] ?? { require_mfa: false, allowed_factors: ["totp", "webauthn"] };
+    }
+    if (method === "PUT") {
+      state.orgMfaPolicies[orgID] = {
+        require_mfa: payload.require_mfa === true,
+        allowed_factors: arr(payload.allowed_factors).map(String),
+      };
+      return state.orgMfaPolicies[orgID];
+    }
   }
   if ((match = pathname.match(/^\/api\/v1\/orgs\/([^/]+)$/)) && method === "DELETE") {
     state.orgs = state.orgs.filter((org) => org.id !== match![1]);

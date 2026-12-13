@@ -4,6 +4,7 @@
 import { useCallback, useRef } from "react";
 import { t } from "./i18n/index.ts";
 import { api, type OrgMFAPolicy } from "./api.ts";
+import type { DataOrigin } from "./data.ts";
 import { MFA_FACTORS, type MfaFactor } from "./tenant-config.ts";
 import { useConsole } from "./store.tsx";
 import type { WriteResult } from "./write-ports.ts";
@@ -22,6 +23,8 @@ function normalize(raw: OrgMFAPolicy): OrgMFAPolicy {
 
 export interface OrgMfaView {
   draft: OrgMFAPolicy | null;
+  /** 只有真正读到当前组织的策略才是 live；其余状态不允许保存。 */
+  origin: DataOrigin;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -63,6 +66,7 @@ export function useOrgMfaPolicy(orgID: string | null): OrgMfaView {
 
   return {
     draft: view.draft,
+    origin: view.origin,
     loading: view.loading,
     saving: view.saving,
     error: view.error,

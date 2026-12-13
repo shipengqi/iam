@@ -1,7 +1,7 @@
 import { t } from "../i18n/index.ts";
 // 组织目录与组织级 MFA 策略
 import { useEffect, useMemo, useState } from "react";
-import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
+import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
 import { createOrgDirectory } from "../org-directory.ts";
@@ -14,11 +14,13 @@ import { useOrgMfaPolicy } from "../use-org-mfa-policy.ts";
 import { isValidOrgCode, suggestOrgCode } from "../org-code.ts";
 
 function OrgMfaPanel({ orgID }: { orgID: string }) {
-  const { draft, loading, saving, error, errors, retry, reload, save, update, toggleFactor } = useOrgMfaPolicy(orgID);
+  const { draft, origin, loading, saving, error, errors, retry, reload, save, update, toggleFactor } = useOrgMfaPolicy(orgID);
+  // 没读到当前组织的策略时不给保存：基准可能属于上一个组织或已经过期。
+  const canSave = origin === "live";
 
   return (
     <Panel title={t("orgs.mfaTitle")} subtitle={t("orgs.mfaHint")}
-      actions={<button className="btn small" onClick={() => void reload()} disabled={loading || saving}>{t("common.reload")}</button>}>
+      actions={<><OriginBadge origin={origin} /><button className="btn small" onClick={() => void reload()} disabled={loading || saving}>{t("common.reload")}</button></>}>
       <div className="panel-body">
         {loading ? <p className="small">{t("common.loading")}</p> : null}
         <CollectionErrors errors={errors} retry={retry} />
@@ -43,7 +45,7 @@ function OrgMfaPanel({ orgID }: { orgID: string }) {
             </div>
             <p className="full small subtle">{t("orgs.mfaScopeHint")}</p>
             <div className="full">
-              <PendingButton className="btn primary small" pending={saving} busyLabel={t("common.saving")} disabled={loading} onClick={() => void save()}>
+              <PendingButton className="btn primary small" pending={saving} busyLabel={t("common.saving")} disabled={loading || !canSave} onClick={() => void save()}>
                 {t("orgs.mfaSave")}
               </PendingButton>
             </div>
@@ -141,7 +143,8 @@ export function OrgsPage() {
                 <div className="card"><div className="subtle">{t("orgs.roleBindings")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.bindingCount}</div></div>
               </div>
               <div style={{ marginTop: 14 }}>
-                <OrgMfaPanel orgID={selected.id} />
+                {/* 每个组织一个独立面板实例：切换组织即重挂载，不沿用上一个组织的草稿与基准。 */}
+                <OrgMfaPanel key={selected.id} orgID={selected.id} />
               </div>
               <p className="hint">{t("orgs.inheritHint")}</p>
             </div>

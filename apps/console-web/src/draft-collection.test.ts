@@ -1,5 +1,6 @@
 // C8 契约：草稿集合深 module 拥有基准 / 草稿 / 写意图的完整生命周期，
 // 来源与错误按集合归属、错误语义分流、失败只报一次、草稿与基准保持。
+// FE-07 契约：集合换对象（如切换组织）时，旧对象的基准与草稿不得沿用到新对象。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -153,4 +154,92 @@ test("late superseded draft load cannot clear the current loading state", async 
   assert.equal(module.snapshot().loading, false);
   assert.equal(module.snapshot().draft?.value, "new");
   assert.deepEqual(loading, [true, true, false]);
+});
+
+type MfaDraft = { requireMfa: boolean; factors: string[] };
+
+/** 组织级 MFA 草稿：identity 是当前选中的组织，读 / 写都按它结算。 */
+function orgMfaSpec(control: { org: string; fail: boolean; writes: MfaDraft[] }): DraftSpec<MfaDraft, MfaDraft> {
+  return {
+    collection: "orgMfa",
+    identity: () => control.org,
+    load: async () => {
+      if (control.fail) throw new IAMError("组织策略读取失败", "STATE_UNAVAILABLE");
+      // 每个组织都从「未强制、允许 TOTP」起步；差异只来自本地草稿。
+      return { requireMfa: false, factors: ["totp"] };
+    },
+    project: (server) => ({ ...server }),
+    patch: (draft, change) => ({ ...draft, ...(change as Partial<MfaDraft>) }),
+    write: async (draft) => { control.writes.push(draft); return ok(draft); },
+  };
+}
+
+test("切换组织后装载失败，上一组织的草稿与基准不残留，保存被拒绝", async () => {
+  const control = { org: "org-a", fail: false, writes: [] as MfaDraft[] };
+  const module = createDraftCollection(orgMfaSpec(control));
+  await module.load();
+  module.update({ requireMfa: true });
+  assert.equal(module.snapshot().dirty, true, "A 下确实有一份未保存草稿");
+
+  control.org = "org-b";
+  control.fail = true; // B 的策略读不出来
+  await module.load();
+
+  const snapshot = module.snapshot();
+  assert.equal(snapshot.draft, null, "不能把 A 的草稿当成 B 的草稿");
+  assert.equal(snapshot.baseline, null);
+  assert.equal(snapshot.dirty, false);
+  assert.equal(snapshot.origin, "unavailable", "没读到 B 的策略就不是 live");
+  assert.equal(await module.save(), false);
+  assert.deepEqual(control.writes, [], "A 的策略一次都没写出去");
+});
+
+test("组织已切换但还没重新装载时，写意图不落到新组织", async () => {
+  const control = { org: "org-a", fail: false, writes: [] as MfaDraft[] };
+  const module = createDraftCollection(orgMfaSpec(control));
+  await module.load();
+  module.update({ requireMfa: true });
+
+  // 组件已切到 B，effect 还没触发重新装载：快照里仍是 A 的草稿。
+  control.org = "org-b";
+  assert.deepEqual(module.snapshot().draft, { requireMfa: true, factors: ["totp"] });
+  assert.equal(await module.save(), false, "写意图必须绑定装载时的组织");
+  assert.deepEqual(control.writes, []);
+});
+
+test("同一组织重新装载失败仍保留上一次草稿与基准，重试成功后回到服务端值", async () => {
+  const control = { org: "org-a", fail: false, writes: [] as MfaDraft[] };
+  const module = createDraftCollection(orgMfaSpec(control));
+  await module.load();
+  module.update({ requireMfa: true });
+
+  control.fail = true;
+  await module.load();
+  assert.deepEqual(module.snapshot().draft, { requireMfa: true, factors: ["totp"] }, "同一组织下保留草稿便于重试");
+  assert.equal(module.snapshot().origin, "unavailable");
+  assert.equal(module.snapshot().dirty, true);
+
+  control.fail = false;
+  await module.load();
+  assert.equal(module.snapshot().origin, "live");
+  assert.deepEqual(module.snapshot().draft, { requireMfa: false, factors: ["totp"] }, "重试后回到服务端基准");
+  assert.equal(module.snapshot().dirty, false);
+});
+
+test("切换组织后旧组织的迟到装载结果不覆盖新组织", async () => {
+  const control = { org: "org-a", fail: false, writes: [] as MfaDraft[] };
+  const pending: ((value: MfaDraft) => void)[] = [];
+  const module = createDraftCollection<MfaDraft, MfaDraft>({
+    ...orgMfaSpec(control),
+    load: () => new Promise<MfaDraft>((resolve) => pending.push(resolve)),
+  });
+
+  const forA = module.load();
+  control.org = "org-b";
+  const forB = module.load();
+  pending[0]({ requireMfa: true, factors: ["totp"] }); await forA;
+  assert.equal(module.snapshot().draft, null, "换对象后旧装载作废，草稿保持空");
+  pending[1]({ requireMfa: false, factors: ["webauthn"] }); await forB;
+  assert.deepEqual(module.snapshot().draft, { requireMfa: false, factors: ["webauthn"] });
+  assert.equal(module.snapshot().origin, "live");
 });

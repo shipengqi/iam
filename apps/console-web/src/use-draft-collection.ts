@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 // React adapter：把 draft-collection module 接到组件。
 // spec 的函数身份每次渲染都变，用 ref 固定到 module 上；module 本身只构造一次，
-// 因此任意 notice / 全量重载都不会冲掉用户正在编辑的草稿。
+// 因此任意 notice / 全量重载都不会冲掉用户正在编辑的草稿；
+// 只有 reloadKey 换对象时才由 module 丢弃上一对象的基准与草稿（见 spec.identity）。
 
 import {
   createDraftCollection, type DraftCollection, type DraftSnapshot, type DraftSpec,
@@ -18,7 +19,8 @@ export interface DraftView<TDraft> extends DraftSnapshot<TDraft> {
 
 /**
  * @param spec 领域 adapter；函数体每次渲染都可以是新的，内部只取最新值。
- * @param reloadKey 变化时重新装载基准（如组织 MFA 策略的 orgID）。
+ * @param reloadKey 集合所属对象（如组织 MFA 策略的 orgID）；变化时重新装载，
+ *   且 module 会把上一对象的基准与草稿当作不属于当前对象而丢弃。
  */
 export function useDraftCollection<TDraft, TServer>(
   spec: DraftSpec<TDraft, TServer>,
@@ -27,9 +29,13 @@ export function useDraftCollection<TDraft, TServer>(
   const releaseLoading = useRef<(() => void) | null>(null);
   const specRef = useRef(spec);
   specRef.current = spec;
+  // 身份同步到 module：装载时判定对象是否已换，写意图按同一身份校验。
+  const identityRef = useRef<string | null>(reloadKey ?? null);
+  identityRef.current = reloadKey ?? null;
 
   const module = useMemo<DraftCollection<TDraft>>(() => createDraftCollection<TDraft, TServer>({
     collection: specRef.current.collection,
+    identity: () => identityRef.current,
     load: () => specRef.current.load(),
     project: (server) => specRef.current.project(server),
     patch: (draft, change) => specRef.current.patch(draft, change),
