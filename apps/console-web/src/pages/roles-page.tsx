@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
+import { emptyPage } from "../page-read.ts";
+import type { RoleBinding } from "../data.ts";
 import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
@@ -33,6 +35,8 @@ export function RolesPage() {
     // 角色作用域由权威绑定派生；传空数组会让组织级角色在范围栏下全部消失。
     (query) => api.loadRolesPage(data.permissions, roleBindings, query),
     { q: roleQuery, offset: roleOffset, limit: 50 },
+    // 权限计数与作用域都是对参考数据的投影：参考数据到达或更新后必须重读。
+    [data.permissions, roleBindings],
   );
   const roles = useMemo(() => rolePage.items.filter((role) => inScope(role.scope, scope)), [rolePage.items, scope]);
   const [permissionSearch, setPermissionSearch] = useState("");
@@ -58,9 +62,21 @@ export function RolesPage() {
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
+  const selectRole = (roleId: string) => {
+    // 显式选中：即使点的就是首屏兜底角色，也要把它记成用户的选择。
+    setSelectedId(roleId);
+    // 换角色即换一页成员列表：上一角色的分页位置对新角色没有意义。
+    setMemberOffset(0);
+  };
   const memberPage = useConsolePage(
-    (query) => api.loadBindingsPage(data.users, data.orgs, { ...query, roleId: selected?.id || "" }),
-    { q: memberQuery, offset: memberOffset, limit: 50 },
+    // 当前角色属于查询条件：切换角色就是换一页，不能由 load 闭包保留旧选择。
+    // 未选中角色时成员面板不渲染，也就不必发请求。
+    (query) => query.roleId
+      ? api.loadBindingsPage(data.users, data.orgs, query)
+      : Promise.resolve(emptyPage<RoleBinding>(query)),
+    { q: memberQuery, roleId: selected?.id || "", offset: memberOffset, limit: 50 },
+    // 成员名与组织名由参考数据解析，到达后重读一次即可显示真实名称。
+    [data.users, data.orgs],
   );
   useEffect(() => {
     if (!addingMember) return;
@@ -168,7 +184,7 @@ export function RolesPage() {
               <div className="row c4r head"><span>{t("nav.roles")}</span><span>{t("common.scope")}</span><span>{t("orgs.members")}</span><span>{t("nav.permissions")}</span></div>
               <div className="list-scroll">
                 {roles.map((role) => (
-                  <div key={role.id} className={`row c4r clickable ${selected?.id === role.id ? "selected" : ""}`} onClick={() => setSelectedId(role.id)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") setSelectedId(role.id); }}>
+                  <div key={role.id} className={`row c4r clickable ${selected?.id === role.id ? "selected" : ""}`} onClick={() => selectRole(role.id)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") selectRole(role.id); }}>
                     <span>{role.name}</span><span className="subtle">{scopeLabel(role.scope, data.orgs)}</span><span className="mono">{role.members}</span><span className="mono">{role.permissions.length || "—"}</span>
                   </div>
                 ))}

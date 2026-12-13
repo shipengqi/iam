@@ -218,3 +218,42 @@ test("invalidation only reloads pages that are still subscribed", async () => {
   await module.invalidate();
   assert.equal(calls, 1, "退订后的页面不应继续接收失效扇出");
 });
+
+test("reload takes the projection supplied with it and keeps it for later fan-outs", async () => {
+  // FE-02 的回归点：同一查询下参考数据变了，重读必须用新投影，
+  // 而不是句柄创建时闭包捕获的旧数组。
+  const calls: string[] = [];
+  const module = createConsoleReadModule(memoryPort([]));
+  const projection = (tag: string, permissions: readonly string[]) => async () => {
+    calls.push(`${tag}:${permissions.join(",")}`);
+    return { items: [`${tag}:${permissions.length}`], total: 1, offset: 0, limit: 50 };
+  };
+  const handle = module.page<string>(projection("stale", []), { q: "", offset: 0, limit: 50 });
+  const unsubscribe = handle.subscribe(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls, ["stale:"]);
+  assert.deepEqual(handle.snapshot().items, ["stale:0"]);
+
+  await handle.reload(projection("fresh", ["read", "write"]));
+  assert.deepEqual(calls, ["stale:", "fresh:read,write"]);
+  assert.deepEqual(handle.snapshot().items, ["fresh:2"]);
+  assert.equal(handle.snapshot().loading, false);
+
+  await module.invalidate();
+  assert.deepEqual(calls, ["stale:", "fresh:read,write", "fresh:read,write"], "失效扇出必须沿用最近一次投影");
+  assert.deepEqual(handle.snapshot().items, ["fresh:2"]);
+  unsubscribe();
+});
+
+test("a page read receives its query as given, with the limit normalized", async () => {
+  const seen: unknown[] = [];
+  const module = createConsoleReadModule(memoryPort([]));
+  const handle = module.page<string>(async (query) => {
+    seen.push(query);
+    return { items: [], total: 0, offset: query.offset ?? 0, limit: query.limit ?? 50 };
+  }, { q: "adm", roleId: "role-1", offset: 50 });
+  const unsubscribe = handle.subscribe(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(seen, [{ q: "adm", roleId: "role-1", offset: 50, limit: 50 }], "角色必须是查询的一部分");
+  unsubscribe();
+});

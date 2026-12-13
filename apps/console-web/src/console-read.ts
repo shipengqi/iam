@@ -8,6 +8,7 @@ import { emptyData, emptyOrigins } from "./data.ts";
 import { toConsoleError } from "./console-error.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
 import type { CollectionPage, CollectionQuery } from "./api.ts";
+import type { PageLoader } from "./page-read.ts";
 
 /** One server-paginated read. It shares the module's lifetime and invalidation. */
 export interface ConsolePageSnapshot<T> extends CollectionPage<T> {
@@ -18,11 +19,13 @@ export interface ConsolePageSnapshot<T> extends CollectionPage<T> {
 export interface ConsolePageHandle<T> {
   snapshot: () => ConsolePageSnapshot<T>;
   subscribe: (listener: () => void) => () => void;
-  reload: () => Promise<void>;
+  /**
+   * 重读这一页。带上实现时替换本句柄的投影，后续失效扇出也用它：
+   * 同一查询下参考数据变了，重读必须用新的投影，而不是句柄创建时的旧闭包。
+   */
+  reload: (load?: PageLoader<T>) => Promise<void>;
   close: () => void;
 }
-
-type PageLoader<T> = (query: CollectionQuery) => Promise<CollectionPage<T>>;
 
 export interface ConsoleReadPort {
   loadOrgs(): Promise<Org[]>;
@@ -178,6 +181,8 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
   const pages = new Set<{ reload: () => void; cancel: () => void }>();
   const page = <T,>(load: PageLoader<T>, query: CollectionQuery): ConsolePageHandle<T> => {
     const limit = query.limit ?? 50;
+    // 投影可以被替换而不换句柄：句柄身份只由查询决定。
+    let projection = load;
     let snapshot: ConsolePageSnapshot<T> = {
       items: [], total: 0, offset: query.offset ?? 0, limit, loading: false, error: null,
     };
@@ -188,11 +193,11 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
       snapshot = next;
       for (const listener of listeners) listener();
     };
-    const reload = async (): Promise<void> => {
+    const readOnce = async (): Promise<void> => {
       const run = ++generation;
       publish({ ...snapshot, loading: true, error: null });
       try {
-        const result = await load({ ...query, limit });
+        const result = await projection({ ...query, limit });
         if (run !== generation) return;
         publish({ ...result, loading: false, error: null });
       } catch (reason) {
@@ -204,7 +209,7 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
       if (active) return;
       active = true;
       pages.add(entry);
-      void reload();
+      void readOnce();
     };
     const close = () => {
       if (!active) return;
@@ -212,7 +217,7 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
       pages.delete(entry);
       generation++;
     };
-    const entry = { reload: () => { if (active) void reload(); }, cancel: close };
+    const entry = { reload: () => { if (active) void readOnce(); }, cancel: close };
     return {
       snapshot: () => snapshot,
       subscribe(listener) {
@@ -223,7 +228,10 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
           if (listeners.size === 0) close();
         };
       },
-      reload: () => (active ? reload() : Promise.resolve()),
+      reload: (next?: PageLoader<T>) => {
+        if (next) projection = next;
+        return active ? readOnce() : Promise.resolve();
+      },
       close() { close(); listeners.clear(); },
     };
   };

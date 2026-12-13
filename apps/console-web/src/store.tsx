@@ -3,7 +3,7 @@ import { t } from "./i18n/index.ts";
 // 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort 完成。
 // 本文件只做装配，并如实记录每个集合的数据来源（live / unavailable）。
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import {
   applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
@@ -21,6 +21,7 @@ import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
 import type { LoadedCollection, LoadErrors } from "./origins.ts";
 import { createConsoleReadModule, type ConsolePageHandle, type ConsolePageSnapshot } from "./console-read.ts";
 import type { CollectionPage, CollectionQuery } from "./api.ts";
+import { pageQueryKey, sameReferences } from "./page-read.ts";
 import { toConsoleError } from "./console-error.ts";
 import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
 import {
@@ -111,6 +112,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     setNotice({ text, tone, code: "CONSOLE_NOTICE" });
   }, []);
   const closeCredential = useCallback(() => setCredential(null), []);
+  // 投影使用的权威绑定：只随角色快照变化，不随页面切换 / 提示条抖动，
+  // 否则分页读取的参考关系每次 render 都是新数组，会反复重读。
+  const roleBindings = useMemo(() => data.roles.flatMap((role) => role.bindings), [data.roles]);
 
   // 深模块装配：HttpWritePort 是唯一执行入口；登录状态由 api seam 回答。
   const write = useMemo(
@@ -148,11 +152,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     connected, connection, connect, disconnect,
     errors, retryCollections: (collections) => { void consoleRead.retry(collections); },
     readPage: consoleRead.page,
-    roleBindings: data.roles.flatMap((role) => role.bindings),
+    roleBindings,
     notice, notify, dismissNotice: () => setNotice(null),
     credential, closeCredential,
     ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, errors, consoleRead, notice, notify, credential, closeCredential, write]);
+  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, errors, consoleRead, roleBindings, notice, notify, credential, closeCredential, write]);
 
   return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
 }
@@ -190,16 +194,32 @@ export function useCollections(collections: readonly LoadedCollection[]): Collec
 /**
  * 服务端分页列表的 React seam。查询、加载、错误与取消都在 console-read 模块里，
  * 页面只持有查询条件；模块失效时所有在开的列表一起重读。
+ *
+ * 两条不变量由这里保证，页面不需要自己处理：
+ * - 只有 `query` 决定「这是哪一页」。页面选择（当前角色等）必须进 query，
+ *   否则切换选择不会换页。
+ * - `load` 每次 render 都是最新的；参考数据（`references`）变化时用它重读，
+ *   句柄与快照保留，列表不会闪成空白。
  */
 export function useConsolePage<T>(
   load: (query: CollectionQuery) => Promise<CollectionPage<T>>,
   query: CollectionQuery,
+  /** 这一页投影所依赖的参考数据（用户、组织、权限、绑定等）；变化即重读。 */
+  references: readonly unknown[] = [],
 ): ConsolePageSnapshot<T> & { reload: () => void } {
   const { readPage } = useConsole();
-  const key = `${query.q ?? ""}|${query.roleId ?? ""}|${query.status ?? ""}|${query.offset ?? 0}|${query.limit ?? 50}`;
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const key = pageQueryKey(query);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const handle = useMemo(() => readPage(load, query), [readPage, key]);
+  const handle = useMemo(() => readPage((next) => loadRef.current(next), query), [readPage, key]);
   // 生命周期归 handle 的订阅所有：退订即取消在途读取，重新订阅即重读。
   const snapshot = useSyncExternalStore(handle.subscribe, handle.snapshot, handle.snapshot);
+  const previousReferences = useRef(references);
+  useEffect(() => {
+    if (sameReferences(previousReferences.current, references)) return;
+    previousReferences.current = references;
+    void handle.reload(loadRef.current);
+  }, [handle, references]);
   return { ...snapshot, reload: handle.reload };
 }
