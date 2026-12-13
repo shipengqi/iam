@@ -60,7 +60,12 @@ func (s *GormStore) Export(ctx context.Context, tenantID, userID string) (Export
 	if err := q.Where("user_id = ?", userID).Find(&out.Identities).Error; err != nil {
 		return out, err
 	}
-	if err := q.Where("user_id = ? AND member_type = ?", userID, "User").
+	// SCIM 组关系是 (tenant_id, group_id, member_id, member_type) 桥表，
+	// 没有 user_id 列，也没有 GroupMembershipView 对应的表名：必须显式指定
+	// scim_group_members 并按 member_id 过滤，否则查询会命中不存在的视图表。
+	if err := q.Table("scim_group_members").
+		Select("group_id, member_type, created_at").
+		Where("member_id = ? AND member_type = ?", userID, "User").
 		Find(&out.GroupMemberships).Error; err != nil {
 		return out, err
 	}
