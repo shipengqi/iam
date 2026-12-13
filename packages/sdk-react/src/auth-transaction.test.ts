@@ -331,3 +331,71 @@ test("TestEmailVerificationRequiredNavigates: 登录被拦时导航验证页且�
   assert.deepEqual(effects.assigns, []);
   assert.equal(tx.state.error, null);
 });
+
+// FE-01 回归：页面只渲染 state.error，所有 failed(...) 分支都必须写入该状态。
+test("TestValidationFailureWritesStateError: 输入校验失败必须落 state.error", async () => {
+  const ops = createMemoryOperations();
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  const result = await tx.submit(loginIntent({ identifier: "   " }));
+  assert.equal(result.status, "failed");
+  if (result.status !== "failed") return;
+  assert.deepEqual(tx.state.error, result.error, "返回结果与 state.error 必须是同一份失败投影");
+  assert.equal(result.error.code, "VALIDATION_CREDENTIALS_REQUIRED");
+  assert.equal(result.error.key, "login.credentialsRequired");
+  assert.equal(tx.state.error?.code, "VALIDATION_CREDENTIALS_REQUIRED");
+  assert.equal(tx.state.error?.key, "login.credentialsRequired");
+  assert.equal(ops.calls.length, 0);
+});
+
+test("TestMfaRejectionWritesStateError: 验证码错误必须落 state.error 且不跳转", async () => {
+  const ops = createMemoryOperations({ login: needsMfa });
+  ops.setNext("verifyMfa", { ok: false, challenge: needsMfa.challenge });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  await tx.submit(loginIntent());
+  const result = await tx.submit({ kind: "mfa", code: "000000" });
+  assert.equal(result.status, "failed");
+  assert.equal(tx.state.error?.code, "MFA_FAILED");
+  assert.equal(tx.state.error?.key, "mfa.failed");
+  assert.equal(tx.state.challenge?.token, "challenge_1", "挑战保留以便重试");
+  assert.deepEqual(effects.assigns, []);
+});
+
+test("TestMfaThrownErrorWritesStateError: 验证码接口异常时落归一化错误码", async () => {
+  const ops = createMemoryOperations({ login: needsMfa });
+  ops.setNext("verifyMfa", codeError("MFA_ATTEMPTS_EXCEEDED", "次数用尽"));
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  await tx.submit(loginIntent());
+  const result = await tx.submit({ kind: "mfa", code: "000000" });
+  assert.equal(result.status, "failed");
+  assert.equal(tx.state.error?.code, "MFA_ATTEMPTS_EXCEEDED");
+  assert.equal(tx.state.error?.key, "mfa.failed");
+  assert.equal(tx.state.busy, false);
+});
+
+test("TestMissingChallengeWritesStateError: 缺挑战的受限动作必须落 state.error", async () => {
+  const cases: AuthIntent[] = [
+    { kind: "mfa", code: "123456" },
+    { kind: "mfaEnroll" },
+    { kind: "mfaConfirm", code: "123456" },
+  ];
+  for (const intent of cases) {
+    const ops = createMemoryOperations();
+    const tx = createAuthTransaction(ops, createMemoryEffects());
+    const result = await tx.submit(intent);
+    assert.equal(result.status, "failed", intent.kind);
+    assert.equal(tx.state.error?.code, "VALIDATION_CHALLENGE_MISSING", intent.kind);
+    assert.equal(tx.state.error?.key, "mfa.challengeMissing", intent.kind);
+    assert.equal(ops.calls.length, 0, `${intent.kind} 缺挑战时不应产生 IO`);
+  }
+});
+
+test("TestSubmitClearsPreviousErrorOnSuccess: 重新提交成功后清掉旧错误", async () => {
+  const ops = createMemoryOperations();
+  const tx = createAuthTransaction(ops, createMemoryEffects());
+  await tx.submit(loginIntent({ password: "" }));
+  assert.ok(tx.state.error !== null, "先失败一次写入错误态");
+  const result = await tx.submit(loginIntent());
+  successful(result);
+  assert.equal(tx.state.error, null, "成功后旧错误不得残留");
+});

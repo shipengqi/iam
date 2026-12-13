@@ -109,10 +109,6 @@ function validate(intent: AuthIntent): ValidationFailure | null {
   }
 }
 
-function failed(error: AuthFailure): AuthResult {
-  return { status: "failed", error };
-}
-
 function okScreen(screen: Exclude<SuccessScreen, null>): AuthResult {
   return { status: "success", destination: { type: "screen", screen } };
 }
@@ -128,6 +124,15 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
     authorizationURL: null,
     enrollment: null,
   };
+
+  /**
+   * 失败投影：写入 state.error 后返回结果对象。
+   * 页面只渲染 state.error，因此每个失败分支都必须经过这里，不能只返回 failed 结果。
+   */
+  function failed(error: AuthFailure): AuthResult {
+    state.error = error;
+    return { status: "failed", error };
+  }
 
   /** 受限绑定/确认必须在服务端签发的挑战上执行，不能凭页面输入猜 token。 */
   function challengeToken(): string | null {
@@ -331,7 +336,6 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
         code,
         key: failureKeyOf(code, intent.kind),
       };
-      state.error = errorResult;
       return failed(errorResult);
     } finally {
       state.busy = false;
