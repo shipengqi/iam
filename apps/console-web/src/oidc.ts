@@ -20,6 +20,13 @@ const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
 const IDTOKEN_KEY = "iam_console_id_token";
 const EXPIRES_KEY = "iam_console_expires_at";
+/**
+ * 未完成的刷新关联 ID（SDK TokenSession 的 refreshRequestID）。
+ * 刷新请求发出前落盘、轮换成功后清除：响应在网络中丢失时，重试必须复用同一
+ * request_id 才能取回服务端已提交结果；换新 ID 搭配已消费的 refresh token 会
+ * 被重放检测判定，整条 token family 被撤销，用户被迫重新登录。
+ */
+const REFRESH_REQUEST_KEY = "iam_console_refresh_request_id";
 /** 重新登录前的所在页；回调成功后一次消费，避免把用户丢回 overview。 */
 const RETURN_TO_KEY = "iam_console_return_to";
 /** console 自己的键空间：同源的 pages-web / 其他 RP 不会覆盖本域授权状态。 */
@@ -197,6 +204,8 @@ export function tokenStore(): TokenStore {
           refreshToken,
           idToken: localStorage.getItem(IDTOKEN_KEY) || undefined,
           expiresAt: Number(localStorage.getItem(EXPIRES_KEY) || 0),
+          // 未完成刷新的 ID 必须原样还给 SDK，否则重试会带新 ID 打已消费的 token。
+          refreshRequestID: localStorage.getItem(REFRESH_REQUEST_KEY) || undefined,
         };
       } catch { return null; }
     },
@@ -205,6 +214,13 @@ export function tokenStore(): TokenStore {
       localStorage.setItem(REFRESH_KEY, snapshot.refreshToken);
       if (snapshot.idToken) localStorage.setItem(IDTOKEN_KEY, snapshot.idToken);
       localStorage.setItem(EXPIRES_KEY, String(snapshot.expiresAt));
+      // 无 ID 表示本次刷新已落地，必须删键：残留旧 ID 会让下一次轮换带着过期
+      // 关联 ID 请求，服务端按指纹回取不到结果，等同于丢失去了幂等保护。
+      if (snapshot.refreshRequestID) {
+        localStorage.setItem(REFRESH_REQUEST_KEY, snapshot.refreshRequestID);
+      } else {
+        localStorage.removeItem(REFRESH_REQUEST_KEY);
+      }
     },
     clear(): void { clearLocalSession(); },
   };
@@ -283,7 +299,7 @@ export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
 
 /** 仅清本地会话（测试/内部使用）。 */
 export function clearLocalSession(): void {
-  [ACCESS_KEY, REFRESH_KEY, IDTOKEN_KEY, EXPIRES_KEY].forEach((key) => {
+  [ACCESS_KEY, REFRESH_KEY, IDTOKEN_KEY, EXPIRES_KEY, REFRESH_REQUEST_KEY].forEach((key) => {
     try { localStorage.removeItem(key); } catch { /* 忽略 */ }
   });
   try { pkce.clear(); } catch { /* 忽略 */ }
@@ -304,6 +320,7 @@ export const storageKeys = {
   refresh: REFRESH_KEY,
   idToken: IDTOKEN_KEY,
   expires: EXPIRES_KEY,
+  refreshRequestID: REFRESH_REQUEST_KEY,
   returnTo: RETURN_TO_KEY,
   verifier: KEYS.verifier,
   state: KEYS.state,

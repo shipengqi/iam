@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { webcrypto } from "node:crypto";
 import {
   login, completeLogin, accessToken, isAuthenticated, logout, validateSession,
-  isCallback, oidcConfig, storageKeys,
+  isCallback, oidcConfig, storageKeys, tokenStore, clearLocalSession,
 } from "./oidc.ts";
 
 import { HOSTED_LOGIN_KEYS, validateLoginBase } from "@iam/sdk-js";
@@ -328,6 +328,84 @@ test("isCallback 仅在 code+state 齐备时为真；oidcConfig 有合理默认"
     assert.equal(isCallback(), true);
     assert.equal(oidcConfig().loginBase, "http://localhost:5173");
     assert.equal(oidcConfig().clientID, "console");
+  });
+});
+
+test("tokenStore 保留未完成刷新的 request_id，刷新落地后清除", async () => {
+  await withBrowser("", async (m) => {
+    const store = tokenStore();
+    store.write({
+      accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000,
+      refreshRequestID: "req-1",
+    });
+    // 请求已发出、响应未回：ID 必须落在本地，进程/标签页重载后重试才有机会复用。
+    assert.equal(m.ls.get(storageKeys.refreshRequestID), "req-1");
+    assert.equal(store.read()?.refreshRequestID, "req-1", "重试前必须读回同一个 ID");
+
+    // 轮换成功：SDK 写回不带 ID，残留键必须删除——否则下一次轮换会带着过期 ID。
+    store.write({ accessToken: "at2", refreshToken: "rt2", expiresAt: Date.now() + 900_000 });
+    assert.equal(m.ls.get(storageKeys.refreshRequestID), undefined);
+    assert.equal(store.read()?.refreshRequestID, undefined);
+    assert.equal(store.read()?.refreshToken, "rt2");
+
+    // 退出/失效清理不能只清 token 而留下 ID。
+    store.write({ accessToken: "at3", refreshToken: "rt3", expiresAt: 1, refreshRequestID: "req-2" });
+    clearLocalSession();
+    assert.equal(m.ls.get(storageKeys.refreshRequestID), undefined);
+    assert.equal(store.read(), null);
+  });
+});
+
+test("刷新响应丢失后重试沿用同一 request_id（console 存储适配 + SDK 单飞）", async () => {
+  // @ts-ignore -- workspace 依赖，node ESM 可解析
+  const { IAMClient, TokenSession } = await import("@iam/sdk-js");
+  await withBrowser("", async (m) => {
+    tokenStore().write({
+      accessToken: "at_old", refreshToken: "rt_old",
+      expiresAt: Date.now() - 1_000, // 已临期，直接触发刷新
+    });
+    const bodies: URLSearchParams[] = [];
+    const prevFetch = globalThis.fetch;
+    let attempt = 0;
+    (globalThis as any).fetch = async (url: string, init: any) => {
+      assert.ok(String(url).endsWith("/oauth2/token"), `unexpected url ${url}`);
+      bodies.push(new URLSearchParams(String(init.body)));
+      attempt++;
+      // 第一次：服务端可能已提交轮换，但响应在网络中丢失。
+      if (attempt === 1) throw new Error("network lost");
+      return {
+        ok: true, status: 200,
+        json: async () => ({ access_token: "at_new", refresh_token: "rt_new", expires_in: 900 }),
+      };
+    };
+    try {
+      const client = new IAMClient({
+        baseURL: "https://auth.example.com", issuer: "https://auth.example.com",
+        tenantID: "t1", clientID: "console", redirectURI: "https://console.example.com/",
+      });
+      const session = new TokenSession(client, tokenStore());
+      await (assert as any).rejects(
+        () => session.accessToken(),
+        (e: any) => e.code === "STATE_UNAVAILABLE",
+        "网络故障不得被判成凭证失效",
+      );
+      // 网络故障后本地会话与未完成 ID 都保留，用户不会被踢下线。
+      assert.equal(m.ls.get(storageKeys.refresh), "rt_old", "不得在服务不可用时丢弃 refresh token");
+
+      const pending = m.ls.get(storageKeys.refreshRequestID);
+      assert.ok(pending, "发起刷新前必须持久化 request_id");
+
+      const next = await session.accessToken();
+      assert.equal(next, "at_new");
+      assert.equal(bodies.length, 2, "同一会话只发起两次：失败一次 + 重试一次");
+      assert.equal(bodies[0].get("request_id"), pending);
+      assert.equal(bodies[1].get("request_id"), pending, "重试必须复用原 request_id");
+      assert.equal(bodies[1].get("refresh_token"), "rt_old", "重试仍用未被轮换的旧 refresh token");
+      assert.equal(m.ls.get(storageKeys.refreshRequestID), undefined, "轮换成功后清除 request_id");
+      assert.equal(m.ls.get(storageKeys.refresh), "rt_new");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });
 
