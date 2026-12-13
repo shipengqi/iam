@@ -209,7 +209,12 @@ func (c Condition) match(attrs map[string]any) (bool, error) {
 	if !exists {
 		return false, nil
 	}
-	expected := resolveValue(c.Value, attrs)
+	expected, ok := resolveValue(c.Value, attrs)
+	if !ok {
+		// 占位符引用的属性缺失时失败关闭：不能把缺失降级为空串，
+		// 否则空属性与空期望会判等放行。
+		return false, nil
+	}
 	return compare(actual, expected, strings.ToLower(c.Op))
 }
 
@@ -244,31 +249,42 @@ func lookupAttr(attrs map[string]any, path string) (any, bool) {
 }
 
 // resolveValue 把 ${path} 占位符替换成运行时属性，支持比较 resource.owner_id 与 user.id。
-func resolveValue(raw any, attrs map[string]any) any {
+// 返回值 ok=false 表示占位符（或嵌套占位符）引用的属性不存在；调用方必须失败关闭，
+// 不得将缺失属性当作空串参与比较。
+func resolveValue(raw any, attrs map[string]any) (any, bool) {
 	switch value := raw.(type) {
 	case string:
 		if strings.HasPrefix(value, "${") && strings.HasSuffix(value, "}") {
 			path := strings.TrimSuffix(strings.TrimPrefix(value, "${"), "}")
-			if resolved, ok := lookupAttr(attrs, path); ok {
-				return resolved
+			resolved, ok := lookupAttr(attrs, path)
+			if !ok || resolved == nil {
+				return nil, false
 			}
-			return ""
+			return resolved, true
 		}
-		return value
+		return value, true
 	case []any:
 		out := make([]any, 0, len(value))
 		for _, item := range value {
-			out = append(out, resolveValue(item, attrs))
+			resolved, ok := resolveValue(item, attrs)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, resolved)
 		}
-		return out
+		return out, true
 	case map[string]any:
 		out := make(map[string]any, len(value))
 		for key, item := range value {
-			out[key] = resolveValue(item, attrs)
+			resolved, ok := resolveValue(item, attrs)
+			if !ok {
+				return nil, false
+			}
+			out[key] = resolved
 		}
-		return out
+		return out, true
 	default:
-		return raw
+		return raw, true
 	}
 }
 
@@ -336,6 +352,13 @@ func compare(actual, expected any, op string) (bool, error) {
 func valuesEqual(a, b any) bool {
 	if reflect.DeepEqual(a, b) {
 		return true
+	}
+	// 两个字符串必须严格按字符串比较，不能解析成 float64：
+	// 否则 "00123" 与 "123"、以及超过 2^53 的不同数字字符串 ID 会被误判相等。
+	if _, ok := a.(string); ok {
+		if _, ok := b.(string); ok {
+			return false
+		}
 	}
 	if na, ok := toFloat(a); ok {
 		if nb, ok := toFloat(b); ok {

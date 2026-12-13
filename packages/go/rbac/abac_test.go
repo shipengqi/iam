@@ -122,6 +122,109 @@ func TestABACConditionOperators(t *testing.T) {
 	}
 }
 
+func TestABACMissingPlaceholderFailsClosed(t *testing.T) {
+	cases := []struct {
+		name  string
+		cond  map[string]any
+		attrs map[string]any
+	}{
+		{
+			name:  "missing placeholder vs empty attribute",
+			cond:  map[string]any{"attr": "resource.account_id", "op": "eq", "value": "${user.missing}"},
+			attrs: map[string]any{"resource": map[string]any{"account_id": ""}},
+		},
+		{
+			name: "missing placeholder in nested all",
+			cond: map[string]any{"all": []any{
+				map[string]any{"attr": "user.department", "op": "eq", "value": "sales"},
+				map[string]any{"attr": "resource.account_id", "op": "eq", "value": "${resource.missing}"},
+			}},
+			attrs: map[string]any{
+				"user":     map[string]any{"department": "sales"},
+				"resource": map[string]any{"account_id": ""},
+			},
+		},
+		{
+			name:  "missing placeholder on ne must not allow",
+			cond:  map[string]any{"attr": "resource.account_id", "op": "ne", "value": "${user.missing}"},
+			attrs: map[string]any{"resource": map[string]any{"account_id": ""}},
+		},
+		{
+			name:  "missing placeholder inside in list",
+			cond:  map[string]any{"attr": "resource.account_id", "op": "in", "value": []any{"a", "${user.missing}"}},
+			attrs: map[string]any{"resource": map[string]any{"account_id": ""}},
+		},
+		{
+			name:  "placeholder resolving to nil is missing",
+			cond:  map[string]any{"attr": "resource.account_id", "op": "eq", "value": "${user.account_id}"},
+			attrs: map[string]any{"user": map[string]any{"account_id": nil}, "resource": map[string]any{"account_id": ""}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			enforcer := rbac.New(&abacStore{abac: []rbac.ABACPolicy{{
+				ID: "p", TenantID: "t1", Effect: "allow", Resource: "*", Action: "*",
+				Conditions: tc.cond, Enabled: true,
+			}}})
+			allowed, err := enforcer.CheckWithAttributes(context.Background(), "t1", "u1", "", "/api/v1/x", "get", tc.attrs)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if allowed {
+				t.Fatal("missing placeholder must fail closed")
+			}
+		})
+	}
+}
+
+func TestABACNumericStringsCompareStrictly(t *testing.T) {
+	accountAttrs := func(id string) map[string]any {
+		return map[string]any{"user": map[string]any{"account_id": id}}
+	}
+	cases := []struct {
+		name  string
+		cond  map[string]any
+		attrs map[string]any
+		want  bool
+	}{
+		{"leading zeros eq is not equal", map[string]any{"attr": "user.account_id", "op": "eq", "value": "123"}, accountAttrs("00123"), false},
+		{"leading zeros ne is not equal", map[string]any{"attr": "user.account_id", "op": "ne", "value": "123"}, accountAttrs("00123"), true},
+		{"equal strings match", map[string]any{"attr": "user.account_id", "op": "eq", "value": "123"}, accountAttrs("123"), true},
+		{"distinct large ids beyond 2^53", map[string]any{"attr": "user.account_id", "op": "eq", "value": "9007199254740993"}, accountAttrs("9007199254740992"), false},
+		{"equal large ids beyond 2^53", map[string]any{"attr": "user.account_id", "op": "eq", "value": "9007199254740993"}, accountAttrs("9007199254740993"), true},
+		{"in list is strict", map[string]any{"attr": "user.account_id", "op": "in", "value": []any{"123", "456"}}, accountAttrs("00123"), false},
+		{"in list matches exact string", map[string]any{"attr": "user.account_id", "op": "in", "value": []any{"123", "456"}}, accountAttrs("123"), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			enforcer := rbac.New(&abacStore{abac: []rbac.ABACPolicy{{
+				ID: "p", TenantID: "t1", Effect: "allow", Resource: "*", Action: "*",
+				Conditions: tc.cond, Enabled: true,
+			}}})
+			allowed, err := enforcer.CheckWithAttributes(context.Background(), "t1", "u1", "", "/api/v1/x", "get", tc.attrs)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if allowed != tc.want {
+				t.Fatalf("allowed = %v, want %v", allowed, tc.want)
+			}
+		})
+	}
+}
+
+func TestABACNumericTypesStillCompareByValue(t *testing.T) {
+	enforcer := rbac.New(&abacStore{abac: []rbac.ABACPolicy{{
+		ID: "p", TenantID: "t1", Effect: "allow", Resource: "*", Action: "*",
+		Conditions: map[string]any{"attr": "user.level", "op": "eq", "value": float64(3)},
+		Enabled:    true,
+	}}})
+	allowed, err := enforcer.CheckWithAttributes(context.Background(), "t1", "u1", "", "/api/v1/x", "get",
+		map[string]any{"user": map[string]any{"level": 3}})
+	if err != nil || !allowed {
+		t.Fatalf("numeric equality should still work: allowed = %v, err = %v", allowed, err)
+	}
+}
+
 func TestABACActionAndResourceScope(t *testing.T) {
 	ctx := context.Background()
 	enforcer := rbac.New(&abacStore{abac: []rbac.ABACPolicy{{
