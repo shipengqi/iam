@@ -391,11 +391,14 @@ func (f *Flow) signTokens(ctx context.Context, adm *tenantadmission.Admission, u
 	}
 	accessTTL := adm.Config().Auth.Token.AccessTTL()
 	accessExpiry := time.Now().Add(accessTTL)
+	// jkt 同时决定 cnf 与 token_type：DPoP-bound token 必须以 "DPoP" 交付，
+	// 否则客户端会按 Bearer 使用，资源端再也收不到持有证明。
+	jkt := DPoPJKTFromContext(ctx)
 	access, err := f.keys.SignWithContext(ctx, TokenClaims{
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: adm.CustomClaims(), CredentialVersion: cv,
 		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
-		CNFJKT: DPoPJKTFromContext(ctx),
+		CNFJKT: jkt,
 	}, accessTTL)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -412,9 +415,18 @@ func (f *Flow) signTokens(ctx context.Context, adm *tenantadmission.Admission, u
 		}
 	}
 	return &TokenResponse{
-		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(accessTTL.Seconds()),
+		AccessToken: access, TokenType: TokenTypeFor(jkt), ExpiresIn: int(accessTTL.Seconds()),
 		RefreshToken: refreshToken, IDToken: idToken, Scope: authorization.Scope,
 	}, accessExpiry, nil
+}
+
+// tokenTypeFor 是 token_type 的唯一判定口径：有 cnf.jkt 就是 DPoP，
+// 没有才是 Bearer。签发与 introspect 回读都必须用它，避免两处各写一份。
+func TokenTypeFor(jkt string) string {
+	if jkt != "" {
+		return "DPoP"
+	}
+	return "Bearer"
 }
 
 func randomToken() (string, error) {

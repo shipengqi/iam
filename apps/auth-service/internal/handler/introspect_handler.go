@@ -70,22 +70,6 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 	})
 }
 
-// absoluteRequestURI 把服务端收到的相对 URL 还原成 DPoP htu 所需的绝对 URI。
-func absoluteRequestURI(req *http.Request) string {
-	if req.URL.IsAbs() {
-		return req.URL.String()
-	}
-	u := *req.URL
-	u.Host = req.Host
-	if u.Scheme == "" {
-		u.Scheme = "https"
-		if req.TLS == nil && (strings.HasPrefix(req.Host, "localhost") || strings.HasPrefix(req.Host, "127.0.0.1")) {
-			u.Scheme = "http"
-		}
-	}
-	return u.String()
-}
-
 // rfcIntrospect 是 RFC 7662 introspection 端点。调用方用 client_secret_basic
 // 认证；被检查的 token 只在 form body 中传递。标准响应只有 active:true 的
 // token 元数据，资源判定请走 /oauth2/authorize-check。
@@ -153,13 +137,20 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 
 	// DPoP-bound token 的持有证明同样适用：缺少或证明无效一律 active:false。
 	// introspect 的 401 只保留给调用方认证失败，不把 token 级错误伪装成 401。
+	//
+	// htu 不能拿本端点 URI 比对：持有证明是资源服务器在自己的资源请求上收到的，
+	// 它的 htu/htm 指向资源服务器那一跳。因此由调用方用 dpop_method/dpop_url
+	// 回传它实际校验过的方法与绝对 URL；缺任一项即无法绑定，按 fail-closed
+	// 判为 inactive，不用「introspect 自己」这种必然对不上的目标降级通过。
 	proof := strings.TrimSpace(c.GetHeader("DPoP"))
 	if claims.CNFJKT != "" {
-		if proof == "" || r.dpopVerify == nil {
+		method := strings.TrimSpace(c.PostForm("dpop_method"))
+		uri := strings.TrimSpace(c.PostForm("dpop_url"))
+		if proof == "" || r.dpopVerify == nil || method == "" || uri == "" {
 			writeIntrospection(c.Writer, inactive)
 			return
 		}
-		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, c.Request.Method, absoluteRequestURI(c.Request), token)
+		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, method, uri, token)
 		if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
 			writeIntrospection(c.Writer, inactive)
 			return
@@ -178,7 +169,7 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 		IssuedAt:      claims.IssuedAt,
 		Audience:      claims.Audience,
 		Issuer:        claims.Issuer,
-		TokenType:     "Bearer",
+		TokenType:     oidc.TokenTypeFor(claims.CNFJKT),
 		Permissions:   scopecheck.BusinessCodes(claims.Scope),
 		ActorType:     claims.ActorType,
 		TenantID:      claims.TenantID,

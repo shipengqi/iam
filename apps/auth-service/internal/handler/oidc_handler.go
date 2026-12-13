@@ -862,13 +862,15 @@ func (r *OIDCRouter) token(c *gin.Context) {
 	}
 	// DPoP：请求头存在即必须校验通过；校验器未装配时拒绝（fail-closed）。
 	// jkt 通过 ctx 绑定到 token 的 cnf，资源端后续必须出示持有证明。
+	// htu 必须按本次请求的 issuer 根比对：per-tenant 端点签出的证明 htu 是
+	// /t/:tenantID/oauth2/token，用部署 issuer 比对会让所有租户路径恒失败。
 	dpopJKT := ""
 	if proof := strings.TrimSpace(req.Header.Get("DPoP")); proof != "" {
 		if r.dpopVerify == nil {
 			protocolFail(w, oidc.ProtocolError("invalid_request", "DPoP is not available"))
 			return
 		}
-		p, err := r.dpopVerify.Verify(req.Context(), proof, http.MethodPost, r.issuer+"/oauth2/token", "")
+		p, err := r.dpopVerify.Verify(req.Context(), proof, http.MethodPost, r.issuerFor(c)+"/oauth2/token", "")
 		if err != nil {
 			protocolFail(w, oidc.ProtocolError("invalid_dpop_proof", "DPoP proof verification failed"))
 			return
@@ -1250,14 +1252,16 @@ func (v userinfoVerifier) VerifyToken(ctx context.Context, token string) (oidc.T
 	return v.keys.VerifyAccessToken(ctx, token, oidc.UserinfoAudience)
 }
 
+// userinfo 接受 Bearer 与 DPoP 两种认证方案，但 token 的 cnf.jkt 决定是否
+// 必须出示持有证明：DPoP-bound token 按 Bearer 使用、或不带证明，一律 401。
 func (r *OIDCRouter) userinfo(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	authHeader := req.Header.Get("Authorization")
-	if !strings.HasPrefix(authHeader, "Bearer ") {
+	scheme, token, ok := strings.Cut(strings.TrimSpace(req.Header.Get("Authorization")), " ")
+	token = strings.TrimSpace(token)
+	if !ok || token == "" || !(strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "DPoP")) {
 		protocolBearerError(w, "invalid_token", 401)
 		return
 	}
-	token := strings.TrimPrefix(authHeader, "Bearer ")
 	resolved, reason, _ := r.identity.Resolve(req.Context(), token, c.Param("tenantID"))
 	if reason != "" {
 		if reason == identity.ReasonStateUnavailable {
@@ -1267,6 +1271,10 @@ func (r *OIDCRouter) userinfo(c *gin.Context) {
 		// revoked / expired / invalid / mismatch / missing 在 userinfo 协议里
 		// 都是同一个 bearer 拒绝，不再各自解析错误文本。
 		protocolBearerError(w, "invalid_token", 401)
+		return
+	}
+	if code := r.dpopProofError(c, resolved.Claims, token); code != "" {
+		protocolDPoPError(w, code, 401)
 		return
 	}
 	r.writeUserinfo(c, resolved)

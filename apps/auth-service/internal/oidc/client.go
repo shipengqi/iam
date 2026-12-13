@@ -260,17 +260,18 @@ func (f *Flow) ClientCredentials(ctx context.Context, tenantID, clientID, scope,
 		return nil, err
 	}
 	accessTTL := adm.Config().Auth.Token.AccessTTL()
+	jkt := DPoPJKTFromContext(ctx)
 	access, err := f.keys.SignWithContext(ctx, TokenClaims{
 		Subject: subject, ActorType: credentialgate.ActorService,
 		Audience: resource, Audiences: []string{resource}, ClientID: clientID,
 		Scope: scope, Purpose: "access", TenantID: tenantID,
-		PolicyVersion: adm.PolicyVersion(), CNFJKT: DPoPJKTFromContext(ctx),
+		PolicyVersion: adm.PolicyVersion(), CNFJKT: jkt,
 	}, accessTTL)
 	if err != nil {
 		return nil, err
 	}
 	return &TokenResponse{
-		AccessToken: access, TokenType: "Bearer", ExpiresIn: int(accessTTL.Seconds()), Scope: scope,
+		AccessToken: access, TokenType: TokenTypeFor(jkt), ExpiresIn: int(accessTTL.Seconds()), Scope: scope,
 	}, nil
 }
 

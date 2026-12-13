@@ -82,6 +82,11 @@ func (v *Verifier) Verify(ctx context.Context, raw, method, uri, accessToken str
 	if !strings.EqualFold(header.Typ, "dpop+jwt") || len(header.JWK) == 0 {
 		return Proof{}, ErrInvalidProof
 	}
+	// RFC 9449 §4.3：jwk 头必须是公钥。带任何私钥成员（d/p/q/dp/dq/qi）的证明
+	// 一律拒绝，避免客户端把私钥材料写进可被日志与代理记录的头部。
+	if hasPrivateMembers(header.JWK) {
+		return Proof{}, ErrInvalidProof
+	}
 	key, err := jwk.ParseKey(mustJSON(header.JWK))
 	if err != nil {
 		return Proof{}, ErrInvalidProof
@@ -172,7 +177,23 @@ func mustJSON(v any) []byte {
 	return data
 }
 
+// privateJWKMembers 是 JWK 中仅属于私钥的成员名（RFC 7517 §4、RFC 7518 §6）。
+var privateJWKMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k"}
+
+// hasPrivateMembers 判断 jwk 头是否携带私钥或对称密钥材料。
+func hasPrivateMembers(raw map[string]any) bool {
+	for _, name := range privateJWKMembers {
+		if _, ok := raw[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // Thumbprint 计算 RFC 7638 JWK thumbprint（EC/RSA 必需成员，按字典序序列化）。
+//
+// 只接受公钥：私钥（或其对称密钥）没有 RFC 7638 缩略图，传进来即报错，
+// 保证「签进 cnf 的 jkt」一定来自可公开的密钥材料。
 func Thumbprint(key jwk.Key) (string, error) {
 	var raw crypto.PublicKey
 	if err := jwk.Export(key, &raw); err != nil {
@@ -183,17 +204,10 @@ func Thumbprint(key jwk.Key) (string, error) {
 	switch p := raw.(type) {
 	case *ecdsa.PublicKey:
 		canonical, err = ecCanonical(p)
-	case *ecdsa.PrivateKey:
-		canonical, err = ecCanonical(&p.PublicKey)
 	case *rsa.PublicKey:
 		canonical, err = rsaCanonical(p)
-	case *rsa.PrivateKey:
-		canonical, err = rsaCanonical(&p.PublicKey)
 	default:
 		return "", errors.New("dpop: unsupported key type")
-	}
-	if err != nil {
-		return "", err
 	}
 	if err != nil {
 		return "", err
@@ -214,16 +228,23 @@ func bigEndian(e int) []byte {
 	return out
 }
 
+// ecCanonical 按 RFC 7638 序列化 P-256 公钥。
+//
+// 坐标必须定长：big.Int.Bytes() 会丢掉前导零字节，约 1/256 的 X 或 Y 因此变成
+// 31 字节，算出的 jkt 与按 RFC 7518 定长编码的客户端不一致（客户端按 32 字节
+// 编码并签名）。这里用 FillBytes 强制 32 字节，保证双方缩略图同源。
 func ecCanonical(p *ecdsa.PublicKey) ([]byte, error) {
 	if p.Curve != elliptic.P256() {
 		return nil, errors.New("dpop: unsupported EC curve")
 	}
+	x := p.X.FillBytes(make([]byte, 32))
+	y := p.Y.FillBytes(make([]byte, 32))
 	return json.Marshal(struct {
 		Crv string `json:"crv"`
 		Kty string `json:"kty"`
 		X   string `json:"x"`
 		Y   string `json:"y"`
-	}{"P-256", "EC", base64.RawURLEncoding.EncodeToString(p.X.Bytes()), base64.RawURLEncoding.EncodeToString(p.Y.Bytes())})
+	}{"P-256", "EC", base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y)})
 }
 
 func rsaCanonical(p *rsa.PublicKey) ([]byte, error) {

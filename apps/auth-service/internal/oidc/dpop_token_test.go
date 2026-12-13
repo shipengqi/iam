@@ -27,6 +27,10 @@ func TestDPoPJKTBindsToAccessToken(t *testing.T) {
 	if claims.CNFJKT != jkt {
 		t.Fatalf("cnf jkt = %q, want %q", claims.CNFJKT, jkt)
 	}
+	// RFC 9449 §5：绑定 token 必须以 DPoP 交付，客户端才会附带持有证明。
+	if tokens.TokenType != "DPoP" {
+		t.Fatalf("token_type = %q, want DPoP", tokens.TokenType)
+	}
 
 	// 不带 DPoP 上下文签发的 token 必须没有 cnf，保持 bearer 语义。
 	ctx2 := oidc.WithClientAuthentication(context.Background(), "t1", "sa", "client_secret_basic", "sa.secret")
@@ -40,5 +44,8 @@ func TestDPoPJKTBindsToAccessToken(t *testing.T) {
 	}
 	if claims2.CNFJKT != "" {
 		t.Fatalf("bearer token must not have cnf, got %q", claims2.CNFJKT)
+	}
+	if tokens2.TokenType != "Bearer" {
+		t.Fatalf("token_type = %q, want Bearer", tokens2.TokenType)
 	}
 }

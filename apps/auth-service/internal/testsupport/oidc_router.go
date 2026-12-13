@@ -77,6 +77,8 @@ type OIDCRouterOptions struct {
 	Pushed parstore.Store
 	// Permissions 是 scope 交集签发的权限来源；测试默认放行其请求的权限码。
 	Permissions handler.PermissionReader
+	// DPoPVerify 注入 DPoP 证明校验器；零值表示不接受 DPoP 请求头。
+	DPoPVerify handler.DPoPVerifier
 }
 
 // OIDCRouter builds the same complete module shape as production. Tests and
@@ -169,6 +171,7 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		IntrospectAuth: introspectAuth(opts.IntrospectAuth),
 		Consents:       consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
 		States: states, Recovery: recovery, GDPR: gdprService, Pushed: pushed,
+		DPoPVerify: opts.DPoPVerify,
 	})
 }
 

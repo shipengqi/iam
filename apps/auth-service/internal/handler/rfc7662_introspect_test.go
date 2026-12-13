@@ -36,6 +36,12 @@ type rfcIntrospectionPayload struct {
 
 func newRFCIntrospectRouter(t *testing.T, callerAudiences []string) (*handler.OIDCRouter, *oidc.KeyManager) {
 	t.Helper()
+	return newRFCIntrospectRouterWith(t, callerAudiences, nil)
+}
+
+// newRFCIntrospectRouterWith 允许注入 DPoP 校验替身；nil 表示不接受证明。
+func newRFCIntrospectRouterWith(t *testing.T, callerAudiences []string, dpopVerify handler.DPoPVerifier) (*handler.OIDCRouter, *oidc.KeyManager) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	issuer := "https://auth.example.com"
 	keys := oidc.NewKeyManager(issuer, oidc.NewTestGate(nil, nil, nil, ""))
@@ -54,6 +60,7 @@ func newRFCIntrospectRouter(t *testing.T, callerAudiences []string) (*handler.OI
 	router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Keys: keys, Issuer: issuer, Introspector: allowIntrospector{},
 		Clients: clients, IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
+		DPoPVerify: dpopVerify,
 	})
 	return router, keys
 }
