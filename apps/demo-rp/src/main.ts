@@ -6,6 +6,7 @@
 
 import { IAMClient, readIAMError } from "@iam/sdk-js";
 import { CALLBACK_PATH, loadRuntimeConfig, type DemoRuntimeConfig } from "./runtime-config.ts";
+import { renderError, renderSignedIn, renderSignedOut } from "./view.ts";
 
 const TOKEN_KEY = "demo_rp_access_token";
 
@@ -41,22 +42,10 @@ function client(config: DemoRuntimeConfig): IAMClient {
   });
 }
 
-function render(root: HTMLElement, html: string): void {
-  root.innerHTML = html;
-}
-
-function renderError(root: HTMLElement, message: string): void {
-  render(root, `
-    <section data-testid="failed">
-      <h1>接入示例</h1>
-      <p data-testid="error">${message}</p>
-      <button data-testid="retry" type="button">重新登录</button>
-    </section>
-  `);
-  root.querySelector<HTMLButtonElement>("[data-testid='retry']")?.addEventListener("click", () => {
-    clearToken();
-    window.location.replace("/");
-  });
+/** 回到未登录态：清掉本域 token 后重新加载，让页面从干净状态出发。 */
+function leave(): void {
+  clearToken();
+  window.location.replace("/");
 }
 
 /** 用 access token 调 userinfo：身份只来自 IAM 签发的 token，不读 URL 里的任何 user_id。 */
@@ -68,40 +57,6 @@ async function fetchSubject(config: DemoRuntimeConfig, accessToken: string): Pro
   if (!response.ok) throw new Error(`userinfo 返回 ${response.status}`);
   const body = await response.json() as { sub?: string; email?: string };
   return body.sub || body.email || "";
-}
-
-function renderSignedIn(root: HTMLElement, subject: string, config: DemoRuntimeConfig): void {
-  render(root, `
-    <section data-testid="signed-in">
-      <h1>已登录</h1>
-      <p>这个页面是独立的示例应用，身份由 IAM 托管登录页签发。</p>
-      <p>subject：<code data-testid="subject">${subject}</code></p>
-      <p>租户：<code>${config.tenantID}</code> · client：<code>${config.clientID}</code></p>
-      <button data-testid="sign-out" type="button">退出</button>
-    </section>
-  `);
-  root.querySelector<HTMLButtonElement>("[data-testid='sign-out']")?.addEventListener("click", () => {
-    clearToken();
-    window.location.replace("/");
-  });
-}
-
-function renderSignedOut(root: HTMLElement, config: DemoRuntimeConfig): void {
-  render(root, `
-    <section data-testid="signed-out">
-      <h1>接入示例</h1>
-      <p>点下面的按钮，会跳到 IAM 托管的登录页完成认证，再带授权码回到本应用。</p>
-      <button data-testid="sign-in" type="button">用 IAM 登录</button>
-    </section>
-  `);
-  root.querySelector<HTMLButtonElement>("[data-testid='sign-in']")?.addEventListener("click", async () => {
-    try {
-      // 唯一的接入点：SDK 生成 PKCE 并拼好托管登录页握手 URL。
-      window.location.assign(await client(config).hostedLoginURL());
-    } catch (error) {
-      renderError(root, readIAMError(error, "VALIDATION_ERROR", "无法发起登录").message);
-    }
-  });
 }
 
 async function main(): Promise<void> {
@@ -118,21 +73,32 @@ async function main(): Promise<void> {
       return;
     } catch (error) {
       clearToken();
-      renderError(root, readIAMError(error, "INVALID_GRANT", "登录未完成").message);
+      renderError(root, readIAMError(error, "INVALID_GRANT", "登录未完成").message, leave);
       return;
     }
   }
 
+  // 唯一的接入点：SDK 生成 PKCE 并拼好托管登录页握手 URL。
+  const signIn = async (): Promise<void> => {
+    try {
+      window.location.assign(await client(config).hostedLoginURL());
+    } catch (error) {
+      renderError(root, readIAMError(error, "VALIDATION_ERROR", "无法发起登录").message, leave);
+    }
+  };
+
   const accessToken = token();
   if (!accessToken) {
-    renderSignedOut(root, config);
+    renderSignedOut(root, signIn);
     return;
   }
   try {
-    renderSignedIn(root, await fetchSubject(config, accessToken), config);
+    const subject = await fetchSubject(config, accessToken);
+    renderSignedIn(root, { subject, tenantID: config.tenantID, clientID: config.clientID }, leave);
   } catch {
+    // 持有的 token 已失效：回到未登录态，用户可以重新发起登录。
     clearToken();
-    renderSignedOut(root, config);
+    renderSignedOut(root, signIn);
   }
 }
 
