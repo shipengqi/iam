@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	aliyunAction          = "SendSms"
-	aliyunVersion         = "2017-05-25"
-	aliyunDefaultEndpoint = "https://dysmsapi.aliyuncs.com"
+	aliyunAction           = "SendSms"
+	aliyunVersion          = "2017-05-25"
+	aliyunSignatureVersion = "1.0"
+	aliyunSignatureMethod  = "HMAC-SHA1"
+	aliyunDefaultEndpoint  = "https://dysmsapi.aliyuncs.com"
+	aliyunResponseMaxBytes = 1 << 20
 )
 
 // AliyunConfig 阿里云短信客户端配置。Endpoint 留空使用公网地址，测试可指向 httptest 服务。
@@ -58,6 +61,7 @@ func NewAliyunSender(cfg AliyunConfig) (*AliyunSender, error) {
 }
 
 // Send 发送短信；阿里云返回 Code != OK 时视为失败。
+// 参数以签名后的 POST 表单体提交，避免手机号与验证码出现在 URL 中。
 func (s *AliyunSender) Send(ctx context.Context, msg Message) error {
 	if msg.SignName == "" {
 		msg.SignName = s.cfg.SignName
@@ -80,6 +84,8 @@ func (s *AliyunSender) Send(ctx context.Context, msg Message) error {
 	if _, err := rand.Read(nonceBytes); err != nil {
 		return err
 	}
+	// AccessKeyId 是阿里云 RPC 的必填公共参数，缺失会被拒绝为 InvalidAccessKeyId.NotFound。
+	params["AccessKeyId"] = s.cfg.AccessKeyID
 	params["Action"] = aliyunAction
 	params["Version"] = aliyunVersion
 	params["Format"] = "JSON"
@@ -87,23 +93,25 @@ func (s *AliyunSender) Send(ctx context.Context, msg Message) error {
 	params["PhoneNumbers"] = msg.Phone
 	params["SignName"] = msg.SignName
 	params["TemplateCode"] = msg.TemplateCode
-	params["SignatureMethod"] = "HMAC-SHA1"
-	params["SignatureVersion"] = "1.1"
+	params["SignatureMethod"] = aliyunSignatureMethod
+	params["SignatureVersion"] = aliyunSignatureVersion
 	params["SignatureNonce"] = hex.EncodeToString(nonceBytes)
 	params["Timestamp"] = time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	params["Signature"] = SignParams(s.cfg.AccessKeySecret, params)
+	params["Signature"] = SignParamsForMethod(http.MethodPost, s.cfg.AccessKeySecret, params)
 
-	requestURL := strings.TrimSuffix(s.cfg.Endpoint, "/") + "/?" + encodeParams(params)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	formBody := encodeParams(params)
+	requestURL := strings.TrimSuffix(s.cfg.Endpoint, "/") + "/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, strings.NewReader(formBody))
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, aliyunResponseMaxBytes))
 	if err != nil {
 		return err
 	}
@@ -125,8 +133,15 @@ func (s *AliyunSender) Send(ctx context.Context, msg Message) error {
 	return nil
 }
 
-// SignParams 按阿里云 RPC 签名 v1.1 计算 Signature；params 中已有的 Signature 会被忽略。
+// SignParams 按阿里云 RPC 签名 v1.0 计算 GET 请求的 Signature；params 中已有的 Signature 会被忽略。
 func SignParams(secret string, params map[string]string) string {
+	return SignParamsForMethod(http.MethodGet, secret, params)
+}
+
+// SignParamsForMethod 按阿里云 RPC 签名 v1.0 计算 Signature。
+// StringToSign 为 METHOD&percentEncode("/")&percentEncode(规范化查询串)，
+// 因此 HTTP 方法必须与真实发送方法一致；params 中已有的 Signature 会被忽略。
+func SignParamsForMethod(method, secret string, params map[string]string) string {
 	copied := make(map[string]string, len(params))
 	for k, v := range params {
 		if k != "Signature" {
@@ -143,13 +158,13 @@ func SignParams(secret string, params map[string]string) string {
 		parts = append(parts, percentEncode(k)+"="+percentEncode(copied[k]))
 	}
 	canonicalized := strings.Join(parts, "&")
-	stringToSign := "GET&" + percentEncode("/") + "&" + percentEncode(canonicalized)
+	stringToSign := strings.ToUpper(method) + "&" + percentEncode("/") + "&" + percentEncode(canonicalized)
 	mac := hmac.New(sha1.New, []byte(secret+"&"))
 	mac.Write([]byte(stringToSign))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// encodeParams 生成 URL 查询串；与签名规范一致地对空格、星号、波浪号编码。
+// encodeParams 生成表单体；与签名规范一致地对空格、星号、波浪号编码。
 func encodeParams(params map[string]string) string {
 	values := url.Values{}
 	for k, v := range params {
