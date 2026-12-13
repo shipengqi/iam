@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -146,16 +147,63 @@ func TestCASFederationRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSafeReturnURL 覆盖 AUTH-15：只做 "/" 前缀判断会让 "/\evil.com" 通过，
+// 而浏览器会把反斜杠当分隔符，最终跳到 https://evil.com。
 func TestSafeReturnURL(t *testing.T) {
 	svc := newTestService(t, nil)
-	for _, raw := range []string{"/dashboard", "http://localhost:18080/app?x=1"} {
-		if _, err := svc.safeReturnURL(raw); err != nil {
-			t.Fatalf("%s should be allowed: %v", raw, err)
+	allowed := []struct{ raw, want string }{
+		{"", "/"},
+		{"/", "/"},
+		{"/dashboard", "/dashboard"},
+		{"/dashboard?tab=mfa", "/dashboard?tab=mfa"},
+		{"/dashboard?tab=mfa#section", "/dashboard?tab=mfa"},
+		{"  /dashboard  ", "/dashboard"},
+		{"/a%20b", "/a%20b"},
+		{"http://localhost:18080/app?x=1", "/app?x=1"},
+		{"http://localhost:18080", "/"},
+	}
+	for _, tc := range allowed {
+		got, err := svc.safeReturnURL(tc.raw)
+		if err != nil {
+			t.Fatalf("%q should be allowed: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%q normalized to %q, want %q", tc.raw, got, tc.want)
 		}
 	}
-	for _, raw := range []string{"//evil.example.com", "https://evil.example.com", "javascript:alert(1)"} {
-		if _, err := svc.safeReturnURL(raw); err == nil {
-			t.Fatalf("%s should be rejected", raw)
+
+	rejected := []string{
+		// 协议相对与绝对外站
+		"//evil.example.com",
+		"///evil.example.com",
+		"https://evil.example.com",
+		"https://localhost:18080.evil.example.com/",
+		// scheme 不符（测试 issuer 是 http）
+		"https://localhost:18080/dashboard",
+		// userinfo 伪装同源
+		"http://localhost:18080@evil.example.com/",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		// AUTH-15 本体：反斜杠与百分号编码绕过
+		`/\evil.example.com`,
+		`/\/evil.example.com`,
+		`\\evil.example.com`,
+		"/%5Cevil.example.com",
+		"/%2F%2Fevil.example.com",
+		// 同源绝对 URL 里的同类编码绕过
+		"http://localhost:18080/%5Cevil.example.com",
+		"http://localhost:18080//evil.example.com",
+		// 控制字符（写 Location 时会被截断/丢弃）
+		"/dashboard\r\nSet-Cookie: x=1",
+		"/dash\tboard",
+		"/dash\x00board",
+		// 不是绝对路径
+		"dashboard",
+		"?return_to=%2Fdashboard",
+	}
+	for _, raw := range rejected {
+		if _, err := svc.safeReturnURL(raw); !errors.Is(err, ErrReturnURLInvalid) {
+			t.Fatalf("%q: err=%v, want ErrReturnURLInvalid", raw, err)
 		}
 	}
 }

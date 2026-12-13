@@ -20,6 +20,8 @@ import (
 var (
 	ErrProviderNotFound = errors.New("federation: identity provider not found")
 	ErrStateInvalid     = errors.New("federation: state invalid or expired")
+	// ErrReturnURLInvalid 表示 return_to 不是站内回跳地址：调用方参数错误，映射为 400。
+	ErrReturnURLInvalid = errors.New("federation: return_to must be a same-origin path")
 	ErrIdentityNotFound = fedbinding.ErrIdentityNotFound
 	ErrLinkConflict     = fedbinding.ErrLinkConflict
 	ErrLastLoginMethod  = fedbinding.ErrLastLoginMethod

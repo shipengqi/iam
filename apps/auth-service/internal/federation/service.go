@@ -85,29 +85,70 @@ func (s *Service) List(ctx context.Context, tenantID string) ([]ProviderInfo, er
 }
 
 // safeReturnURL 防止开放重定向：只接受站内相对路径或与 AUTH_ISSUER 同源的绝对 URL。
+//
+// 前缀判断不足以防住形如 "/\evil.com" 的输入：浏览器把反斜杠当作路径分隔符，
+// 在 http.Redirect 之后会被解析成 "//evil.com"，最终跳到 https://evil.com。
+// 因此相对路径一律走三重判定——原始串拒绝反斜杠与控制字符，url.Parse 后必须
+// 没有 Scheme/Host，解码后的 Path 必须仍以单个 "/" 开头——最后按解析结果
+// 重新拼 RequestURI，不把原始串直接透传给 Location。
+//
+// 校验失败一律返回 ErrReturnURLInvalid，由 handler 映射为 400：这是调用方
+// 参数错误，不能被 fail-closed 兜底成 503。
 func (s *Service) safeReturnURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "/", nil
 	}
-	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
-		return raw, nil
+	if hasUnsafeURLChars(raw) {
+		return "", ErrReturnURLInvalid
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", errors.New("federation: invalid return_to")
+		return "", ErrReturnURLInvalid
+	}
+	if u.Scheme == "" && u.Host == "" {
+		if !isSameOriginPath(u) {
+			return "", ErrReturnURLInvalid
+		}
+		return u.RequestURI(), nil
 	}
 	base, err := url.Parse(s.issuer)
 	if err != nil {
 		return "", err
 	}
 	if u.Scheme != base.Scheme || u.Host != base.Host {
-		return "", errors.New("federation: return_to must be same-origin")
+		return "", ErrReturnURLInvalid
 	}
 	if u.Path == "" {
 		u.Path = "/"
 	}
+	// 同源绝对 URL 的 Path 也要过同一道判定："/%5Cevil" 这类编码在中间层
+	// 被解码后同样会变成逃出当前源的 "//evil"。
+	if !isSameOriginPath(u) {
+		return "", ErrReturnURLInvalid
+	}
 	return u.RequestURI(), nil
+}
+
+// hasUnsafeURLChars 拒绝反斜杠与控制字符：前者会被浏览器归一成路径分隔符，
+// 后者（含 CR/LF/TAB）在写 Location 头时会被静默丢弃或造成截断。
+func hasUnsafeURLChars(raw string) bool {
+	for _, r := range raw {
+		if r == '\\' || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// isSameOriginPath 校验解码后的 Path 不会逃出当前源：
+// u.Path 是百分号解码后的结果，因此 "/%2F%2Fhost" 与 "/%5Chost" 这类
+// 在中间层被再次解码的写法也会在这里被拦下。
+func isSameOriginPath(u *url.URL) bool {
+	if u.Opaque != "" || strings.ContainsRune(u.Path, '\\') {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//")
 }
 
 func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (BeginResult, error) {

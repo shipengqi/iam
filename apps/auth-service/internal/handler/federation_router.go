@@ -79,6 +79,8 @@ func federationError(err error) *response.APIError {
 		return response.NewAPIError(response.CodeNotFound, "identity provider or identity not found", nil)
 	case errors.Is(err, federation.ErrStateInvalid):
 		return response.NewAPIError(response.CodeValidation, "invalid or expired federation state", nil)
+	case errors.Is(err, federation.ErrReturnURLInvalid):
+		return response.NewAPIError(response.CodeValidation, "return_to must be a same-origin path", nil)
 	case errors.Is(err, federation.ErrLinkConflict):
 		return response.NewAPIError(response.CodeConflict, "identity is bound to another account", nil)
 	case errors.Is(err, federation.ErrLastLoginMethod):

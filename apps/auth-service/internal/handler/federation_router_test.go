@@ -130,6 +130,25 @@ func TestFederationLinkCallbackRouteRegistered(t *testing.T) {
 	}
 }
 
+// TestFederationRouterRejectsUnsafeReturnTo 守护 AUTH-15 的端到端出口：
+// "/\evil.com" 必须被拒为 400，既不能 302 到外站，也不能折成 503。
+func TestFederationRouterRejectsUnsafeReturnTo(t *testing.T) {
+	router := newFederationTestRouter(t)
+	for _, returnTo := range []string{`/\evil.example.com`, `//evil.example.com`, "https://evil.example.com/"} {
+		req := httptest.NewRequest(http.MethodGet,
+			"/api/v1/federation/cas/login?return_to="+url.QueryEscape(returnTo), nil)
+		req.Header.Set("X-Tenant-ID", "t_test")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%q: status=%d body=%s", returnTo, w.Code, w.Body.String())
+		}
+		if location := w.Header().Get("Location"); location != "" {
+			t.Fatalf("%q: must not redirect, got Location=%s", returnTo, location)
+		}
+	}
+}
+
 func TestFederationRouterListsProviderNames(t *testing.T) {
 	router := newFederationTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/providers", nil)
