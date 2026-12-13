@@ -63,14 +63,6 @@ func invalidMFAChallenge() error {
 	return response.NewAPIError(response.CodeInvalidMFAChallenge, "invalid or expired MFA challenge", nil)
 }
 
-// completion 返回 MFA 完成状态机；五个入口共用同一实例，装配仍由现有字段提供。
-func (r *Router) completion() *mfaComplete {
-	if r.completionModule == nil {
-		r.completionModule = newMFAComplete(r.auth, r.mfa, r.challenges, r.sessionIss, r.surface, r.issuer)
-	}
-	return r.completionModule
-}
-
 // failComplete 把完成路径的错误交给 HTTP surface；成功路径由模块自己渲染。
 func (r *Router) failComplete(w http.ResponseWriter, err error) bool {
 	if err == nil {
@@ -124,7 +116,7 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	r.failComplete(w, r.completion().ReissueStepUp(ctx, w, req,
+	r.failComplete(w, r.completionModule.ReissueStepUp(ctx, w, req,
 		subject.TenantID, subject.UserID, sess.AuthContext(), code, map[string]any{"verified": true}))
 }
 
@@ -153,7 +145,7 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
-	complete := r.completion()
+	complete := r.completionModule
 	// 因子使用之前先确认原认证代际仍有效：旧事务不能借新的账号状态复活。
 	if err := complete.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
 		r.failComplete(w, err)
@@ -268,7 +260,7 @@ func (r *Router) restrictedChallenge(ctx context.Context, token string) (mfachal
 	if err != nil {
 		return mfachallenge.Challenge{}, err
 	}
-	return challenge, r.completion().AllowEnrollment(challenge)
+	return challenge, r.completionModule.AllowEnrollment(challenge)
 }
 
 // confirmMfa 确认待确认认证器（首码校验）。
@@ -307,7 +299,7 @@ func (r *Router) confirmMfa(c *gin.Context) {
 			return
 		}
 		ctx := domain.WithTenant(req.Context(), ticket.TenantID())
-		r.failComplete(w, r.completion().ConfirmEnrollment(ctx, w, req, ticket, challenge, in.MFAToken, code))
+		r.failComplete(w, r.completionModule.ConfirmEnrollment(ctx, w, req, ticket, challenge, in.MFAToken, code))
 		return
 	}
 
@@ -322,6 +314,6 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	r.failComplete(w, r.completion().ConfirmSession(ctx, w, req, subject.TenantID, subject.UserID,
+	r.failComplete(w, r.completionModule.ConfirmSession(ctx, w, req, subject.TenantID, subject.UserID,
 		sess.AuthContext(), code, map[string]any{"confirmed": true}))
 }
