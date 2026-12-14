@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -28,6 +29,7 @@ func TestServiceAccountBindingRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewGormRBACRepository(db.New(gdb))
+	tenantWide := datascope.Scope{TenantWide: true}
 	role := domain.Role{TenantID: tid, Code: "billing-reader", Name: "Billing Reader", ScopeType: domain.ScopeTenant}
 	if err := repo.CreateRole(ctx, &role); err != nil {
 		t.Fatal(err)
@@ -44,23 +46,23 @@ func TestServiceAccountBindingRoundTrip(t *testing.T) {
 		t.Fatalf("service account has no member lifecycle, got membership_id=%v", *b.MembershipID)
 	}
 
-	rows, total, err := repo.ListBindingsPage(ctx, "", "", "", 0, 20)
+	rows, total, err := repo.ListBindingsPage(ctx, "", "", "", tenantWide, 0, 20)
 	if err != nil {
 		t.Fatalf("paged list must tolerate svc_ subjects: %v", err)
 	}
 	if total != 1 || len(rows) != 1 || rows[0].ID != b.ID {
 		t.Fatalf("service account binding invisible: total=%d rows=%d", total, len(rows))
 	}
-	rows, total, err = repo.ListBindingsPage(ctx, svc, "", "", 0, 20)
+	rows, total, err = repo.ListBindingsPage(ctx, svc, "", "", tenantWide, 0, 20)
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("filter by svc subject: total=%d rows=%d err=%v", total, len(rows), err)
 	}
 	// 关键词搜索必须命中 app 名称，否则按名字找不到这条授权。
-	rows, total, err = repo.ListBindingsPage(ctx, "", "", "Billing Worker", 0, 20)
+	rows, total, err = repo.ListBindingsPage(ctx, "", "", "Billing Worker", tenantWide, 0, 20)
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("search by service account name: total=%d rows=%d err=%v", total, len(rows), err)
 	}
-	if _, _, err := repo.ListBindingsPage(ctx, "", "", "no-such-subject", 0, 20); err != nil {
+	if _, _, err := repo.ListBindingsPage(ctx, "", "", "no-such-subject", tenantWide, 0, 20); err != nil {
 		t.Fatalf("non-matching search: %v", err)
 	}
 

@@ -91,7 +91,7 @@ func (r *GormIdentityProviderRepository) List(ctx context.Context) ([]domain.Ide
 		return nil, err
 	}
 	var providers []domain.IdentityProvider
-	if err := scoped.Order("created_at").Find(&providers).Error; err != nil {
+	if err := scoped.Order("created_at").Limit(ListCap).Find(&providers).Error; err != nil {
 		return nil, err
 	}
 	for i := range providers {

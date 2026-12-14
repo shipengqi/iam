@@ -108,6 +108,47 @@ func TestScopedBindingPageHidesTenantAndOtherOrgGrants(t *testing.T) {
 	}
 }
 
+// 组织范围与调用方的分页窗口必须原样交给仓储：筛选发生在 SQL，
+// 服务层不再用 limit=-1 拉全租户再筛（ADMIN-23）。
+func TestScopedReadsPushScopeAndPageWindowIntoRepository(t *testing.T) {
+	repo := newStubRBACRepo()
+	repo.rolesPage = []domain.Role{{ID: "r1", TenantID: "t_1", ScopeType: domain.ScopeOrganization, OrgID: "o1"}}
+	repo.bindingsPage = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1"}}
+	svc := scopedReadService(repo)
+
+	if _, _, err := svc.ListRoles(scopedReadCtx(), "", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if repo.rolesScope.TenantWide {
+		t.Fatal("scoped role list must pass the caller's organization scope")
+	}
+	if orgs := repo.rolesScope.OrgIDs(); len(orgs) != 1 || orgs[0] != "o1" {
+		t.Fatalf("role list scope orgs = %v, want [o1]", orgs)
+	}
+	if repo.rolesPageLimit != 10 {
+		t.Fatalf("role list must keep the requested page window, got limit=%d", repo.rolesPageLimit)
+	}
+
+	if _, _, err := svc.ListBindingsPage(scopedReadCtx(), "", "", "", 0, 5); err != nil {
+		t.Fatal(err)
+	}
+	if repo.bindingsPageScope.TenantWide {
+		t.Fatal("scoped binding list must pass the caller's organization scope")
+	}
+	if repo.bindingsPageLimit != 5 {
+		t.Fatalf("binding list must keep the requested page window, got limit=%d", repo.bindingsPageLimit)
+	}
+
+	wide := service.NewRBACAdminService(repo, repository.NewMemoryUserRepository(),
+		repository.NewMemoryOrgRepository(), testsupport.TenantWideScope{}, testsupport.NoopDelegationCatalog{})
+	if _, _, err := wide.ListRoles(domain.WithTenant(context.Background(), "t_1"), "", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !repo.rolesScope.TenantWide {
+		t.Fatal("tenant-wide caller must read without an organization filter")
+	}
+}
+
 func TestScopedRolePermissionsRequireVisibleRole(t *testing.T) {
 	repo := newStubRBACRepo()
 	repo.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "outside", ScopeType: domain.ScopeOrganization, OrgID: "o2"}

@@ -6,6 +6,7 @@ package datascope
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -18,6 +19,59 @@ import (
 // packages/go/rbac so the auth-service Enforcer and this admin adapter cannot
 // drift on effect, hierarchy or permission coordinates.
 type Scope = rbac.SubjectScope
+
+// VisibleOrgIDs projects the observable organization set onto the two shapes a
+// SQL predicate needs. orgs is every organization where a row is visible;
+// inheritOrgs keeps only those whose whole subtree is visible, because an
+// inheriting grant acts on the subtree and is therefore observable only when
+// the caller can see all of it (the same rule as Scope.Covers(org, true)).
+//
+// A tenant-wide scope returns (nil, nil): callers must not add an organization
+// restriction in that case. A scope without any organization returns two empty
+// slices, which callers must treat as "no row can match" rather than as
+// "no filter".
+func VisibleOrgIDs(scope Scope) (orgs, inheritOrgs []string) {
+	if scope.TenantWide {
+		return nil, nil
+	}
+	orgs = scope.OrgIDs()
+	inheritOrgs = make([]string, 0, len(orgs))
+	if len(orgs) == 0 {
+		return orgs, inheritOrgs
+	}
+
+	// 一次前缀回溯算出「子树不完整」的组织：任何不在范围内的组织都会让它
+	// 的所有祖先失去完整子树。这与逐个调用 Covers(org, true) 等价，
+	// 但复杂度是 O(n·depth) 而不是 O(n²)。
+	byPath := make(map[string]string, len(scope.Paths))
+	for id, path := range scope.Paths {
+		byPath[strings.TrimSuffix(path, "/")] = id
+	}
+	incomplete := make(map[string]bool)
+	for id, path := range scope.Paths {
+		if scope.Allows(id) {
+			continue
+		}
+		for node := strings.TrimSuffix(path, "/"); node != ""; {
+			if ancestor, ok := byPath[node]; ok && scope.Allows(ancestor) {
+				incomplete[ancestor] = true
+			}
+			idx := strings.LastIndex(node, "/")
+			if idx < 1 {
+				break
+			}
+			node = node[:idx]
+		}
+	}
+	for _, orgID := range orgs {
+		// 缺路径就无法证明子树范围，按不可观测处理（Covers 同规则）。
+		if scope.Paths[orgID] == "" || incomplete[orgID] {
+			continue
+		}
+		inheritOrgs = append(inheritOrgs, orgID)
+	}
+	return orgs, inheritOrgs
+}
 
 // Resolver is the read adapter behind the rbac scope judgement. It assembles
 // one consistent policy view from the owning repository; all rules are owned

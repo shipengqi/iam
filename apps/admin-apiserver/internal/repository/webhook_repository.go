@@ -82,7 +82,7 @@ func (r *GormWebhookRepository) List(ctx context.Context) ([]domain.Webhook, err
 		return nil, err
 	}
 	var rows []domain.Webhook
-	if err := s.Order("created_at DESC").Find(&rows).Error; err != nil {
+	if err := s.Order("created_at DESC").Limit(ListCap).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil

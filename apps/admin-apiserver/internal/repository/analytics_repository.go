@@ -84,17 +84,13 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, days int) (*doma
 	overview.Users.Total, overview.Users.Active, overview.Users.MFAEnabled = total, active, mfa
 	overview.Identity.SCIMTokensActive = tokens
 
-	s, err := r.scoped(ctx)
+	passkeyUsers, err := r.passkeyUserCount(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var passkeyUsers []string
-	if err := s.Model(&domain.WebAuthnCredential{}).Distinct().Pluck("user_id", &passkeyUsers).Error; err != nil {
-		return nil, err
-	}
-	overview.Users.PasskeyUsers = int64(len(passkeyUsers))
+	overview.Users.PasskeyUsers = passkeyUsers
 
-	s, err = r.scoped(ctx)
+	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +167,20 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, days int) (*doma
 		overview.TopActions = overview.TopActions[:10]
 	}
 	return overview, nil
+}
+
+// passkeyUserCount 在 SQL 里完成去重计数。Pluck 会把每个 passkey 的 user_id
+// 读进 Go 内存再取 len，凭据数量随租户规模线性增长（ADMIN-23）。
+func (r *GormAnalyticsRepository) passkeyUserCount(ctx context.Context) (int64, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var users int64
+	if err := s.Model(&domain.WebAuthnCredential{}).Distinct("user_id").Count(&users).Error; err != nil {
+		return 0, err
+	}
+	return users, nil
 }
 
 func auditOutcome(metadata string) string {

@@ -124,7 +124,7 @@ func (r *GormGroupGrantRepository) List(ctx context.Context, groupID string) ([]
 		q = q.Where("group_id = ?", groupID)
 	}
 	var out []domain.GroupRoleBinding
-	if err := q.Order("created_at DESC").Find(&out).Error; err != nil {
+	if err := q.Order("created_at DESC").Limit(ListCap).Find(&out).Error; err != nil {
 		return nil, err
 	}
 	return out, nil

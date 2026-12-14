@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"gorm.io/driver/postgres"
@@ -120,10 +121,11 @@ func TestListBindingsPageKeepsServiceAccountBindings(t *testing.T) {
 	gdb := dryGorm(t)
 	repo := NewGormRBACRepository(db.New(gdb))
 	ctx := domain.WithTenant(context.Background(), "t_bindings")
+	tenantWide := datascope.Scope{TenantWide: true}
 
 	listSQL := func(t *testing.T, search string) string {
 		t.Helper()
-		query, err := repo.bindingsPageQuery(ctx, "", "", search)
+		query, err := repo.bindingsPageQuery(ctx, "", "", search, tenantWide)
 		if err != nil {
 			t.Fatalf("build bindings page query: %v", err)
 		}
@@ -152,7 +154,7 @@ func TestListBindingsPageKeepsServiceAccountBindings(t *testing.T) {
 
 	// Count 与 Find 必须各自构造：复用同一句柄会让分页读继承计数的投影。
 	var total int64
-	countQuery, err := repo.bindingsPageQuery(ctx, "", "", "")
+	countQuery, err := repo.bindingsPageQuery(ctx, "", "", "", tenantWide)
 	if err != nil {
 		t.Fatalf("build count query: %v", err)
 	}

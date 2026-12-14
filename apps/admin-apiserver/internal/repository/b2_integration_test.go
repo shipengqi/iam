@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"errors"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -128,7 +129,7 @@ func TestBindingReadsUseTheEffectiveAuthority(t *testing.T) {
 
 	assertVisible := func(want bool, phase string) {
 		t.Helper()
-		list, err := repo.ListBindings(ctx, uid)
+		list, err := repo.ListBindings(ctx, uid, datascope.Scope{TenantWide: true})
 		if err != nil {
 			t.Fatalf("%s: list: %v", phase, err)
 		}
@@ -199,7 +200,7 @@ func TestListBindingsPageWithJoins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rows, total, err := repo.ListBindingsPage(ctx, "", "", "", 0, 20)
+	rows, total, err := repo.ListBindingsPage(ctx, "", "", "", datascope.Scope{TenantWide: true}, 0, 20)
 	if err != nil {
 		t.Fatalf("paged list with joins: %v", err)
 	}
@@ -212,7 +213,7 @@ func TestListBindingsPageWithJoins(t *testing.T) {
 	if err := gdb.Where("id = ?", uid).First(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	rows, total, err = repo.ListBindingsPage(ctx, "", "", user.DisplayName, 0, 20)
+	rows, total, err = repo.ListBindingsPage(ctx, "", "", user.DisplayName, datascope.Scope{TenantWide: true}, 0, 20)
 	if err != nil {
 		t.Fatalf("paged list with join search: %v", err)
 	}

@@ -12,29 +12,16 @@ import (
 // The read half of RBACAdminService is the single place that turns a caller's
 // organization scope into observable rows. Previously these methods were
 // pure pass-throughs: every write was scope-checked, while list/read handlers
-// exposed the whole tenant. Tenant-wide callers keep the repository's native
-// pagination; organization-scoped callers are filtered here before paging so
-// `total` describes only what the caller may actually see.
+// exposed the whole tenant. The resolved scope is now pushed down into the
+// repository, so COUNT and LIMIT describe only what the caller may actually
+// see instead of scanning the tenant and filtering in memory.
 
 func (s *RBACAdminService) ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
 	scope, err := s.resolveRouteScope(ctx, "listRoles")
 	if err != nil {
 		return nil, 0, err
 	}
-	if scope.TenantWide {
-		return s.repo.ListRoles(ctx, q, offset, limit)
-	}
-	all, _, err := s.repo.ListRoles(ctx, q, 0, -1)
-	if err != nil {
-		return nil, 0, err
-	}
-	visible := make([]domain.Role, 0, len(all))
-	for _, role := range all {
-		if roleVisibleToScope(role.ScopeType, role.OrgID, scope) {
-			visible = append(visible, role)
-		}
-	}
-	return pageOf(visible, offset, limit), int64(len(visible)), nil
+	return s.repo.ListRoles(ctx, q, scope, offset, limit)
 }
 
 func (s *RBACAdminService) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {
@@ -55,20 +42,7 @@ func (s *RBACAdminService) ListBindings(ctx context.Context, userID string) ([]d
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.repo.ListBindings(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if scope.TenantWide {
-		return all, nil
-	}
-	visible := make([]domain.RoleBinding, 0, len(all))
-	for _, binding := range all {
-		if bindingVisibleToScope(binding, scope) {
-			visible = append(visible, binding)
-		}
-	}
-	return visible, nil
+	return s.repo.ListBindings(ctx, userID, scope)
 }
 
 func (s *RBACAdminService) ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error) {
@@ -76,20 +50,7 @@ func (s *RBACAdminService) ListBindingsPage(ctx context.Context, userID, roleID,
 	if err != nil {
 		return nil, 0, err
 	}
-	if scope.TenantWide {
-		return s.repo.ListBindingsPage(ctx, userID, roleID, q, offset, limit)
-	}
-	all, _, err := s.repo.ListBindingsPage(ctx, userID, roleID, q, 0, -1)
-	if err != nil {
-		return nil, 0, err
-	}
-	visible := make([]domain.RoleBinding, 0, len(all))
-	for _, binding := range all {
-		if bindingVisibleToScope(binding, scope) {
-			visible = append(visible, binding)
-		}
-	}
-	return pageOf(visible, offset, limit), int64(len(visible)), nil
+	return s.repo.ListBindingsPage(ctx, userID, roleID, q, scope, offset, limit)
 }
 
 func (s *RBACAdminService) ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error) {
@@ -111,6 +72,9 @@ func (s *RBACAdminService) ListRolePermissions(ctx context.Context, roleID strin
 	return s.repo.ListRolePermissions(ctx, roleID)
 }
 
+// roleVisibleToScope is the single-row rule behind ListRolePermissions: a role
+// definition is observable when it is not tenant-scoped and its organization is
+// inside the caller's scope. Collection reads express the same rule in SQL.
 func roleVisibleToScope(scopeType, orgID string, scope datascope.Scope) bool {
 	if scope.TenantWide {
 		return true
@@ -119,24 +83,4 @@ func roleVisibleToScope(scopeType, orgID string, scope datascope.Scope) bool {
 		return false
 	}
 	return scope.Covers(orgID, false)
-}
-
-func bindingVisibleToScope(binding domain.RoleBinding, scope datascope.Scope) bool {
-	return scope.Covers(binding.OrgID, binding.Inherit)
-}
-
-// pageOf applies the handler's offset/limit after scoping. An empty result is
-// always a non-nil slice so JSON responses carry [] instead of null.
-func pageOf[T any](rows []T, offset, limit int) []T {
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 || offset >= len(rows) {
-		return []T{}
-	}
-	end := offset + limit
-	if end > len(rows) {
-		end = len(rows)
-	}
-	return rows[offset:end]
 }

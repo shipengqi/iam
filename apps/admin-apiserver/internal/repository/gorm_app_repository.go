@@ -100,7 +100,7 @@ func (r *GormAppRepository) List(ctx context.Context) ([]domain.App, error) {
 		return nil, err
 	}
 	var list []domain.App
-	if err := s.Order("created_at DESC").Find(&list).Error; err != nil {
+	if err := s.Order("created_at DESC").Limit(ListCap).Find(&list).Error; err != nil {
 		return nil, err
 	}
 	return list, nil

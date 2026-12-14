@@ -81,7 +81,7 @@ func (r *GormSCIMTokenRepository) List(ctx context.Context) ([]domain.SCIMToken,
 		return nil, err
 	}
 	var tokens []domain.SCIMToken
-	err = scoped.Where("revoked_at IS NULL").Find(&tokens).Error
+	err = scoped.Where("revoked_at IS NULL").Limit(ListCap).Find(&tokens).Error
 	return tokens, err
 }
 

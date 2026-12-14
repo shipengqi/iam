@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -304,7 +305,7 @@ func (s *RBACAdminService) enforceSOD(ctx context.Context, tenantID, userID, rol
 		}
 		rules = append(rules, rule)
 	}
-	bindings, err := s.repo.ListBindings(ctx, userID)
+	bindings, err := s.repo.ListBindings(ctx, userID, datascope.Scope{TenantWide: true})
 	if err != nil {
 		return err
 	}

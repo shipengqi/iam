@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
@@ -13,17 +14,23 @@ import (
 )
 
 // stubRBACRepo 只实现 CreateBinding 的引用校验路径所需方法；其余方法 panic，
-// 确保测试不会意外走到未实现分支。
+// 确保测试不会意外走到未实现分支。集合读会记录下推的组织范围，
+// 并按仓储契约在返回前应用同一套可见性规则。
 type stubRBACRepo struct {
-	roles           map[string]*domain.Role
-	created         []*domain.RoleBinding
-	bindings        []domain.RoleBinding
-	rolesPage       []domain.Role
-	permissionsPage []domain.Permission
-	bindingsPage    []domain.RoleBinding
-	rolePermissions []domain.RolePermission
-	exclusions      []domain.RoleExclusion
-	createErr       error
+	roles             map[string]*domain.Role
+	created           []*domain.RoleBinding
+	bindings          []domain.RoleBinding
+	rolesPage         []domain.Role
+	permissionsPage   []domain.Permission
+	bindingsPage      []domain.RoleBinding
+	rolePermissions   []domain.RolePermission
+	exclusions        []domain.RoleExclusion
+	createErr         error
+	rolesScope        datascope.Scope
+	rolesPageLimit    int
+	bindingsScope     datascope.Scope
+	bindingsPageScope datascope.Scope
+	bindingsPageLimit int
 }
 
 func newStubRBACRepo() *stubRBACRepo { return &stubRBACRepo{roles: map[string]*domain.Role{}} }
@@ -46,18 +53,23 @@ func (r *stubRBACRepo) CreateBinding(_ context.Context, b *domain.RoleBinding) e
 
 // 其余方法不被 CreateBinding 校验路径调用。
 func (r *stubRBACRepo) CreateRole(context.Context, *domain.Role) error { panic("unexpected") }
-func (r *stubRBACRepo) ListRoles(_ context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
+func (r *stubRBACRepo) ListRoles(_ context.Context, q string, scope datascope.Scope, offset, limit int) ([]domain.Role, int64, error) {
+	r.rolesScope = scope
+	r.rolesPageLimit = limit
 	rows := make([]domain.Role, 0, len(r.rolesPage))
 	for _, role := range r.rolesPage {
-		if q == "" || strings.Contains(role.Code, q) || strings.Contains(role.Name, q) {
-			rows = append(rows, role)
+		if q != "" && !strings.Contains(role.Code, q) && !strings.Contains(role.Name, q) {
+			continue
 		}
+		// 与 GORM 仓储一致：组织范围在返回前生效，租户级角色与范围外
+		// 组织的角色不进结果集。
+		if !scope.TenantWide && (role.ScopeType != domain.ScopeOrganization || !scope.Allows(role.OrgID)) {
+			continue
+		}
+		rows = append(rows, role)
 	}
 	total := int64(len(rows))
-	if limit >= 0 {
-		rows = stubPage(rows, offset, limit)
-	}
-	return rows, total, nil
+	return stubPage(rows, offset, limit), total, nil
 }
 func (r *stubRBACRepo) UpdateRole(context.Context, *domain.Role) error { panic("unexpected") }
 func (r *stubRBACRepo) DeleteRole(context.Context, string) error       { panic("unexpected") }
@@ -79,16 +91,23 @@ func (r *stubRBACRepo) DeletePermission(context.Context, string) error { panic("
 func (r *stubRBACRepo) GetBinding(context.Context, string) (*domain.RoleBinding, error) {
 	panic("unexpected")
 }
-func (r *stubRBACRepo) ListBindings(_ context.Context, userID string) ([]domain.RoleBinding, error) {
+func (r *stubRBACRepo) ListBindings(_ context.Context, userID string, scope datascope.Scope) ([]domain.RoleBinding, error) {
+	r.bindingsScope = scope
 	out := make([]domain.RoleBinding, 0, len(r.bindings))
 	for _, b := range r.bindings {
-		if b.UserID == userID {
-			out = append(out, b)
+		if userID != "" && b.UserID != userID {
+			continue
 		}
+		if !scope.TenantWide && !scope.Covers(b.OrgID, b.Inherit) {
+			continue
+		}
+		out = append(out, b)
 	}
 	return out, nil
 }
-func (r *stubRBACRepo) ListBindingsPage(_ context.Context, userID, roleID, _ string, offset, limit int) ([]domain.RoleBinding, int64, error) {
+func (r *stubRBACRepo) ListBindingsPage(_ context.Context, userID, roleID, _ string, scope datascope.Scope, offset, limit int) ([]domain.RoleBinding, int64, error) {
+	r.bindingsPageScope = scope
+	r.bindingsPageLimit = limit
 	rows := make([]domain.RoleBinding, 0, len(r.bindingsPage))
 	for _, b := range r.bindingsPage {
 		if userID != "" && b.UserID != userID {
@@ -97,13 +116,13 @@ func (r *stubRBACRepo) ListBindingsPage(_ context.Context, userID, roleID, _ str
 		if roleID != "" && b.RoleID != roleID {
 			continue
 		}
+		if !scope.TenantWide && !scope.Covers(b.OrgID, b.Inherit) {
+			continue
+		}
 		rows = append(rows, b)
 	}
 	total := int64(len(rows))
-	if limit >= 0 {
-		rows = stubPage(rows, offset, limit)
-	}
-	return rows, total, nil
+	return stubPage(rows, offset, limit), total, nil
 }
 func (r *stubRBACRepo) DeleteBinding(context.Context, string) error { panic("unexpected") }
 func (r *stubRBACRepo) CreateRoleExclusion(_ context.Context, e *domain.RoleExclusion) error {

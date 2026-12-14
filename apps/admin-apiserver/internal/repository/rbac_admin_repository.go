@@ -8,20 +8,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/membership"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 // RBACRepository 提供角色 / 权限点 / 绑定 / 角色-权限关联的租户级 CRUD。
 // 所有写操作经 tenantForDeclared 守卫，防止跨租户篡改。
+// 集合读把调用方的组织数据范围下推到 SQL，而不是先取全租户再在内存里筛。
 type RBACRepository interface {
 	// Roles
 	CreateRole(ctx context.Context, role *domain.Role) error
 	GetRole(ctx context.Context, id string) (*domain.Role, error)
-	ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error)
+	ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int) ([]domain.Role, int64, error)
 	UpdateRole(ctx context.Context, role *domain.Role) error
 	DeleteRole(ctx context.Context, id string) error
 	// Permissions
@@ -32,8 +35,8 @@ type RBACRepository interface {
 	// Bindings
 	CreateBinding(ctx context.Context, b *domain.RoleBinding) error
 	GetBinding(ctx context.Context, id string) (*domain.RoleBinding, error)
-	ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error)
-	ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error)
+	ListBindings(ctx context.Context, userID string, scope datascope.Scope) ([]domain.RoleBinding, error)
+	ListBindingsPage(ctx context.Context, userID, roleID, q string, scope datascope.Scope, offset, limit int) ([]domain.RoleBinding, int64, error)
 	DeleteBinding(ctx context.Context, id string) error
 	// Role-Permission
 	GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error
@@ -109,24 +112,54 @@ func (r *GormRBACRepository) GetRole(ctx context.Context, id string) (*domain.Ro
 	return &role, nil
 }
 
-func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
-	s, err := r.scoped(ctx)
+// orgReadScopeEmpty 表示调用方没有任何可观测组织：调用方必须直接得到空结果，
+// 不能把空集合下推成「没有组织谓词」的全租户查询。
+func orgReadScopeEmpty(scope datascope.Scope) bool {
+	return !scope.TenantWide && len(scope.Orgs) == 0
+}
+
+func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int) ([]domain.Role, int64, error) {
+	if orgReadScopeEmpty(scope) {
+		return []domain.Role{}, 0, nil
+	}
+	// Count 与 Find 各自构造语句：复用同一个句柄会让分页读继承计数的 SQL
+	// （与 ListBindingsPage 同一理由）。谓词只由 rolesQuery 产生。
+	countQuery, err := r.rolesQuery(ctx, q, scope)
 	if err != nil {
 		return nil, 0, err
+	}
+	var total int64
+	if err := countQuery.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	listQuery, err := r.rolesQuery(ctx, q, scope)
+	if err != nil {
+		return nil, 0, err
+	}
+	var roles []domain.Role
+	if err := listQuery.Order("created_at DESC").Offset(offset).Limit(boundedLimit(limit)).Find(&roles).Error; err != nil {
+		return nil, 0, err
+	}
+	return roles, total, nil
+}
+
+// rolesQuery 是角色分页读的唯一谓词来源。
+// 组织范围下推：租户级角色与范围外组织的角色在 SQL 侧就被排除，
+// 分页与 total 因此只统计调用方真正可观测的角色（ADMIN-23）。
+func (r *GormRBACRepository) rolesQuery(ctx context.Context, q string, scope datascope.Scope) (*gorm.DB, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
 	}
 	query := s.Model(&domain.Role{})
 	if q != "" {
 		query = query.Where("code LIKE ? OR name LIKE ? OR description LIKE ?", likePattern(q), likePattern(q), likePattern(q))
 	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+	if !scope.TenantWide {
+		orgs, _ := datascope.VisibleOrgIDs(scope)
+		query = query.Where("scope_type = ? AND org_id IN ?", domain.ScopeOrganization, orgs)
 	}
-	var roles []domain.Role
-	if err := query.Order("created_at DESC").Offset(offset).Limit(limit).Find(&roles).Error; err != nil {
-		return nil, 0, err
-	}
-	return roles, total, nil
+	return query, nil
 }
 
 // likePattern 把用户关键词收口为字面量 LIKE 模式：% 与 _ 只作为普通字符匹配。
@@ -228,7 +261,7 @@ func (r *GormRBACRepository) ListPermissions(ctx context.Context, q string, offs
 		return nil, 0, err
 	}
 	var list []domain.Permission
-	if err := query.Order("created_at DESC").Offset(offset).Limit(limit).Find(&list).Error; err != nil {
+	if err := query.Order("created_at DESC").Offset(offset).Limit(boundedLimit(limit)).Find(&list).Error; err != nil {
 		return nil, 0, err
 	}
 	return list, total, nil
@@ -353,15 +386,27 @@ func (r *GormRBACRepository) GetBinding(ctx context.Context, id string) (*domain
 	return &b, nil
 }
 
-func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([]domain.RoleBinding, error) {
+// ListBindings 返回单个主体的全部有效授权，供写侧 SoD 检查使用。
+//
+// 它必须看到该主体的每一条授权（截断会静默放过互斥角色冲突），因此这里不设
+// 行数上限；代价是必须给出 subject——空 subject 会退化成全租户扫描，直接拒绝。
+// 管理台的分页读走 ListBindingsPage。
+func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string, scope datascope.Scope) ([]domain.RoleBinding, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "binding subject is required", nil)
+	}
+	if orgReadScopeEmpty(scope) {
+		return []domain.RoleBinding{}, nil
+	}
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []domain.RoleBinding
-	query := membership.EffectiveBindings(s).Order("created_at DESC")
-	if userID != "" {
-		query = query.Where("user_id = ?", userID)
+	query := membership.EffectiveBindings(s).Where("user_id = ?", userID).Order("created_at DESC")
+	if !scope.TenantWide {
+		query = bindingScopePredicate(query, scope)
 	}
 	if err := query.Find(&out).Error; err != nil {
 		return nil, err
@@ -369,11 +414,26 @@ func (r *GormRBACRepository) ListBindings(ctx context.Context, userID string) ([
 	return out, nil
 }
 
-func (r *GormRBACRepository) ListBindingsPage(ctx context.Context, userID, roleID, q string, offset, limit int) ([]domain.RoleBinding, int64, error) {
+// bindingScopePredicate 把组织数据范围下推成 SQL 谓词。
+// 普通绑定只看命中的组织；继承型绑定的作用面覆盖整棵子树，只有子树全部
+// 在范围内才可观测——这就是 rbac.SubjectScope.Covers(org, true)，
+// 由 datascope.VisibleOrgIDs 投影成两套组织集合。
+func bindingScopePredicate(q *gorm.DB, scope datascope.Scope) *gorm.DB {
+	orgs, inheritOrgs := datascope.VisibleOrgIDs(scope)
+	return q.Where(
+		"(role_bindings.inherit = ? AND role_bindings.org_id IN ?) OR (role_bindings.inherit = ? AND role_bindings.org_id IN ?)",
+		false, orgs, true, inheritOrgs,
+	)
+}
+
+func (r *GormRBACRepository) ListBindingsPage(ctx context.Context, userID, roleID, q string, scope datascope.Scope, offset, limit int) ([]domain.RoleBinding, int64, error) {
+	if orgReadScopeEmpty(scope) {
+		return []domain.RoleBinding{}, 0, nil
+	}
 	// Count 与 Find 各自构造语句：GORM 的 Count 会改写共享 Statement 的 Selects，
 	// 复用同一个句柄会让分页读继承计数的投影。两条语句的谓词与 join 由
 	// bindingsPageQuery 统一产生，不会各自漂移。
-	countQuery, err := r.bindingsPageQuery(ctx, userID, roleID, q)
+	countQuery, err := r.bindingsPageQuery(ctx, userID, roleID, q, scope)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -381,12 +441,12 @@ func (r *GormRBACRepository) ListBindingsPage(ctx context.Context, userID, roleI
 	if err := countQuery.Distinct("role_bindings.id").Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	listQuery, err := r.bindingsPageQuery(ctx, userID, roleID, q)
+	listQuery, err := r.bindingsPageQuery(ctx, userID, roleID, q, scope)
 	if err != nil {
 		return nil, 0, err
 	}
 	var out []domain.RoleBinding
-	if err := listQuery.Distinct("role_bindings.*").Order("role_bindings.created_at DESC").Offset(offset).Limit(limit).Find(&out).Error; err != nil {
+	if err := listQuery.Distinct("role_bindings.*").Order("role_bindings.created_at DESC").Offset(offset).Limit(boundedLimit(limit)).Find(&out).Error; err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
@@ -394,7 +454,7 @@ func (r *GormRBACRepository) ListBindingsPage(ctx context.Context, userID, roleI
 
 // bindingsPageQuery 是分页读的唯一谓词来源。join 只作用于读查询，不改变有效
 // 授权的判据：主体集合仍由 EffectiveBindings 决定，join 只补名称用于展示与搜索。
-func (r *GormRBACRepository) bindingsPageQuery(ctx context.Context, userID, roleID, q string) (*gorm.DB, error) {
+func (r *GormRBACRepository) bindingsPageQuery(ctx context.Context, userID, roleID, q string, scope datascope.Scope) (*gorm.DB, error) {
 	// 查询带 JOIN 时租户条件必须限定表名，否则 `tenant_id` 在 users/apps/roles/
 	// role_bindings 之间产生歧义；Count 的目的地是 int64，也必须显式绑定
 	// Model，否则 GORM 无法推断表。两者都用仓库既有的 TenantOf + Model 口径。
@@ -424,6 +484,10 @@ func (r *GormRBACRepository) bindingsPageQuery(ctx context.Context, userID, role
 		like := likePattern(q)
 		query = query.Where("u.display_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR a.name LIKE ? OR rb.name LIKE ? OR rb.code LIKE ?",
 			like, like, like, like, like, like)
+	}
+	// 组织范围同样下推：COUNT 与分页读看到的是同一批可观测绑定。
+	if !scope.TenantWide {
+		query = bindingScopePredicate(query, scope)
 	}
 	return query, nil
 }
@@ -476,7 +540,7 @@ func (r *GormRBACRepository) ListRolePermissions(ctx context.Context, roleID str
 		return nil, err
 	}
 	var out []domain.RolePermission
-	if err := s.Where("role_id = ?", roleID).Find(&out).Error; err != nil {
+	if err := s.Where("role_id = ?", roleID).Limit(ListCap).Find(&out).Error; err != nil {
 		return nil, err
 	}
 	return out, nil
