@@ -108,7 +108,15 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		sub, err := d.webhookSubscription(ctx, event.TenantID, delivery.WebhookID)
 		if err != nil {
 			if errors.Is(err, ErrWebhookSubscriptionGone) {
-				return nil
+				if d.Deliveries == nil {
+					return nil
+				}
+				// Settle any delivery records left pending by the previous
+				// configuration as cancelled. With no current target every
+				// open record for this event is an orphan.
+				return d.deliver(ctx, event, nil, func(DeliveryTarget) (string, error) {
+					return "", nil
+				})
 			}
 			return err
 		}
@@ -261,7 +269,14 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 	for _, record := range due {
 		target, ok := byKey[record.TargetKey]
 		if !ok {
-			return fmt.Errorf("consumer: delivery record %s has no active target", record.ID)
+			// The subscription or target disappeared while this record was
+			// pending. Mark it terminal and keep delivering sibling targets
+			// instead of failing the whole event forever.
+			orphanErr := fmt.Errorf("consumer: delivery target for record %s is no longer active", record.ID)
+			if markErr := d.Deliveries.Mark(ctx, record, DeliveryCancelled, orphanErr); markErr != nil {
+				return markErr
+			}
+			continue
 		}
 		status, err := send(target)
 		if status == "" {

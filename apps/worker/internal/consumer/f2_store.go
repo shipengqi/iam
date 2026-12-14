@@ -31,7 +31,17 @@ const (
 	// DeliveryUnknown means an external system may have accepted the request
 	// but its result could not be confirmed (for example an SMTP timeout).
 	DeliveryUnknown = "unknown"
+	// DeliveryCancelled is terminal: the target (for example a disabled,
+	// deleted or reconfigured webhook) no longer exists for this event.
+	DeliveryCancelled = "cancelled"
+	// DeliveryAbandoned is terminal: the retry budget is exhausted.
+	DeliveryAbandoned = "abandoned"
 )
+
+// retryableDeliveryStatuses are the only statuses Plan may return and Mark may
+// retry. Terminal statuses must neither block siblings nor keep an event
+// unacknowledged forever.
+var retryableDeliveryStatuses = []string{DeliveryPending, DeliveryFailed, DeliveryUnknown}
 
 // ErrCheckpointSignerMissing 是 auditchain.ErrCheckpointSignerMissing 的别名，
 // 错误语义与检查点实现一起收口在 platform/auditchain。

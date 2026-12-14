@@ -223,6 +223,114 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 	}
 }
 
+func TestF2DeliveryPlanTenantScopeAttemptCapAndOrphan(t *testing.T) {
+	gdb, ctx, tenant, _ := dbtest.New(t)
+	store := db.New(gdb)
+	deliveries := consumer.NewDeliveryStore(store)
+	deliveries.MaxAttempts = 2
+	now := time.Now().UTC()
+
+	target := consumer.NewDeliveryTarget("webhook", "wh_active|https://example.test/x")
+	orphanTarget := consumer.NewDeliveryTarget("webhook", "wh_old|https://example.test/x")
+	event := mq.Event{
+		ID: "f2_scope_" + tenant, Type: mq.EventAuditLogged, TenantID: tenant,
+		Payload: json.RawMessage(`{}`), OccurredAt: now,
+	}
+	otherTenant := "other_" + tenant
+	for _, row := range []consumer.DeliveryRecord{
+		{
+			ID: "0_other_" + tenant, TenantID: otherTenant, EventID: event.ID,
+			Kind: "webhook", TargetKey: target.TargetKey, Target: "wh_other",
+			Status: consumer.DeliveryPending, NextAttemptAt: now.Add(-time.Minute),
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "orphan_" + tenant, TenantID: tenant, EventID: event.ID,
+			Kind: "webhook", TargetKey: orphanTarget.TargetKey, Target: "wh_old",
+			Status: consumer.DeliveryFailed, Attempts: 1, NextAttemptAt: now.Add(-time.Minute),
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "active_" + tenant, TenantID: tenant, EventID: event.ID,
+			Kind: "webhook", TargetKey: target.TargetKey, Target: "wh_active",
+			Status: consumer.DeliveryPending, NextAttemptAt: now.Add(-time.Minute),
+			CreatedAt: now, UpdatedAt: now,
+		},
+	} {
+		row := row
+		if err := gdb.Create(&row).Error; err != nil {
+			t.Fatal("create delivery fixture:", err)
+		}
+	}
+
+	due, err := deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+	if err != nil {
+		t.Fatal("plan:", err)
+	}
+	if len(due) != 1 || due[0].ID != "active_"+tenant || due[0].TenantID != tenant {
+		t.Fatalf("due = %+v, want only tenant-scoped active target", due)
+	}
+	records, err := deliveries.Records(ctx, tenant, event.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		if record.Target == "wh_old" && record.Status != consumer.DeliveryCancelled {
+			t.Fatalf("orphan status = %s, want cancelled", record.Status)
+		}
+	}
+	var other consumer.DeliveryRecord
+	if err := gdb.First(&other, "id = ?", "0_other_"+tenant).Error; err != nil {
+		t.Fatal(err)
+	}
+	if other.Status != consumer.DeliveryPending {
+		t.Fatalf("other tenant record was mutated: %+v", other)
+	}
+
+	// First failed attempt stays retryable (attempts=1 < MaxAttempts=2).
+	if err := deliveries.Mark(ctx, due[0], consumer.DeliveryFailed, errors.New("first failure")); err != nil {
+		t.Fatal("mark first failure:", err)
+	}
+	if err := gdb.Exec("UPDATE delivery_records SET next_attempt_at = ? WHERE id = ?",
+		now.Add(-time.Second), due[0].ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	due, err = deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+	if err != nil || len(due) != 1 {
+		t.Fatalf("retry due = %+v, err = %v", due, err)
+	}
+	// Second failure reaches the cap and becomes terminal.
+	if err := deliveries.Mark(ctx, due[0], consumer.DeliveryFailed, errors.New("second failure")); err != nil {
+		t.Fatal("mark second failure:", err)
+	}
+	records, err = deliveries.Records(ctx, tenant, event.ID)
+	if err != nil || len(records) != 2 {
+		t.Fatalf("records = %+v, err = %v", records, err)
+	}
+	for _, record := range records {
+		status := consumer.DeliveryCancelled
+		if record.ID == due[0].ID {
+			status = consumer.DeliveryAbandoned
+		}
+		if record.Status != status {
+			t.Fatalf("record %s status = %s, want %s", record.ID, record.Status, status)
+		}
+	}
+	pending, err := deliveries.Pending(ctx, tenant, event.ID)
+	if err != nil || pending != 0 {
+		t.Fatalf("pending = %d, err = %v, want 0", pending, err)
+	}
+	// Terminal rows are neither due nor pending on later redelivery.
+	if err := gdb.Exec("UPDATE delivery_records SET next_attempt_at = ? WHERE tenant_id = ?",
+		now.Add(-time.Second), tenant).Error; err != nil {
+		t.Fatal(err)
+	}
+	due, err = deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+	if err != nil || len(due) != 0 {
+		t.Fatalf("terminal records became due: %+v, err = %v", due, err)
+	}
+}
+
 func TestF2CheckpointDetectsRewrite(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	store := db.New(gdb)

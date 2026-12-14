@@ -116,6 +116,119 @@ func (s *fakeDeliverySink) Pending(context.Context, string, string) (int64, erro
 	return s.pending, nil
 }
 
+type recordedMark struct {
+	record consumer.DeliveryRecord
+	status string
+	err    error
+}
+
+type recordingDeliverySink struct {
+	due     []consumer.DeliveryRecord
+	plans   [][]consumer.DeliveryTarget
+	marks   []recordedMark
+	pending int64
+}
+
+func (s *recordingDeliverySink) Plan(_ context.Context, _ mq.Event, targets []consumer.DeliveryTarget) ([]consumer.DeliveryRecord, error) {
+	s.plans = append(s.plans, append([]consumer.DeliveryTarget(nil), targets...))
+	return s.due, nil
+}
+
+func (s *recordingDeliverySink) Mark(_ context.Context, record consumer.DeliveryRecord, status string, err error) error {
+	s.marks = append(s.marks, recordedMark{record: record, status: status, err: err})
+	return nil
+}
+
+func (s *recordingDeliverySink) Pending(context.Context, string, string) (int64, error) {
+	return s.pending, nil
+}
+
+// TestDispatchDeliveryCancelsOrphanAndDeliversSiblings 覆盖 CORE-12：
+// 失效目标的孤儿记录必须标记为终态并继续投递其他 Webhook，而不是中断整批。
+func TestDispatchDeliveryCancelsOrphanAndDeliversSiblings(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	sub := consumer.WebhookSubscription{
+		ID: "wh_active", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"audit.*"},
+	}
+	activeKey := consumer.NewDeliveryTarget("webhook", sub.ID+"|"+sub.URL).TargetKey
+	deliveries := &recordingDeliverySink{due: []consumer.DeliveryRecord{
+		{
+			ID: "rec_orphan", TenantID: "t_1", EventID: "evt_orphan",
+			Kind: "webhook", TargetKey: "stale-target-key", Target: "wh_disabled",
+			Status: consumer.DeliveryFailed, Attempts: 1,
+		},
+		{
+			ID: "rec_active", TenantID: "t_1", EventID: "evt_orphan",
+			Kind: "webhook", TargetKey: activeKey, Target: sub.ID,
+			Status: consumer.DeliveryPending,
+		},
+	}}
+	d := &consumer.Dispatcher{
+		Webhooks:   &fakeWebhookStore{subs: []consumer.WebhookSubscription{sub}},
+		Deliverer:  consumer.NewDeliverer(srv.Client(), 1, 0),
+		Deliveries: deliveries,
+	}
+	event := mq.Event{
+		ID: "evt_orphan", Type: mq.EventAuditLogged, TenantID: "t_1",
+		Payload: payload(t, notify.AuditEvent{
+			ID: "evt_orphan", TenantID: "t_1", Action: "login", Outcome: "success",
+		}),
+	}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatalf("orphan target must not fail the event: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("active sibling webhook hits = %d, want 1", hits)
+	}
+	if len(deliveries.marks) != 2 {
+		t.Fatalf("marks = %+v, want 2", deliveries.marks)
+	}
+	if deliveries.marks[0].record.ID != "rec_orphan" || deliveries.marks[0].status != consumer.DeliveryCancelled {
+		t.Fatalf("orphan mark = %+v, want cancelled", deliveries.marks[0])
+	}
+	if deliveries.marks[1].record.ID != "rec_active" || deliveries.marks[1].status != consumer.DeliverySucceeded {
+		t.Fatalf("active mark = %+v, want succeeded", deliveries.marks[1])
+	}
+}
+
+// TestDispatchExplicitWebhookGoneCancelsPending 覆盖显式投递的订阅在入队后被
+// 停用/删除时，遗留 pending 记录被标记终态并确认事件，而不是永久挂着。
+func TestDispatchExplicitWebhookGoneCancelsPending(t *testing.T) {
+	deliveries := &recordingDeliverySink{due: []consumer.DeliveryRecord{{
+		ID: "rec_pending", TenantID: "t_1", EventID: "evt_explicit_gone",
+		Kind: "webhook", TargetKey: "old-key", Target: "wh_gone",
+		Status: consumer.DeliveryPending, Attempts: 1,
+	}}}
+	d := &consumer.Dispatcher{
+		Webhooks:   &fakeWebhookStore{},
+		Deliverer:  consumer.NewDeliverer(&http.Client{}, 1, 0),
+		Deliveries: deliveries,
+	}
+	delivery := consumer.WebhookDelivery{
+		WebhookID: "wh_gone",
+		Event:     mq.Event{ID: "inner_1", Type: "webhook.deliver", TenantID: "t_1"},
+	}
+	event := mq.Event{
+		ID: "evt_explicit_gone", Type: mq.EventWebhook, TenantID: "t_1",
+		Payload: payload(t, delivery),
+	}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatalf("gone subscription must be acknowledged: %v", err)
+	}
+	if len(deliveries.marks) != 1 || deliveries.marks[0].status != consumer.DeliveryCancelled {
+		t.Fatalf("marks = %+v, want one cancelled record", deliveries.marks)
+	}
+	if len(deliveries.plans) != 1 || len(deliveries.plans[0]) != 0 {
+		t.Fatalf("remaining webhook targets = %+v, want none", deliveries.plans)
+	}
+}
+
 func payload(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(v)

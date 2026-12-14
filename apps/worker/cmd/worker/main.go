@@ -89,13 +89,15 @@ func main() {
 		logger.Warn("AUDIT_CHECKPOINT_KEY not set; signed checkpoints are disabled")
 	}
 
+	deliveries := consumer.NewDeliveryStore(store)
+	deliveries.MaxAttempts = cfg.WebhookAttempts
 	dispatcher := &consumer.Dispatcher{
 		Audit:      consumer.NewGormAuditSink(store),
 		Mailer:     mailer,
 		SMS:        smsSender,
 		Webhooks:   consumer.NewGormWebhookStore(store),
 		Deliverer:  consumer.NewDeliverer(consumer.NewWebhookClient(), cfg.WebhookAttempts, cfg.WebhookBackoff),
-		Deliveries: consumer.NewDeliveryStore(store),
+		Deliveries: deliveries,
 	}
 
 	queue, err := mq.Open(cfg.MQDriver)
