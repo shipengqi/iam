@@ -32,6 +32,8 @@ type Client struct {
 	cfg       Config
 	http      *http.Client
 	discovery *Discovery
+	// keySet 复用同一份 JWKS 缓存，避免每次校验都重新拉取签名密钥。
+	keySet standardo.KeySet
 }
 
 // Discovery 是 OIDC discovery 文档的子集。
@@ -72,6 +74,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 			UserinfoEndpoint: doc.UserinfoEndpoint, EndSessionEndpoint: doc.EndSessionEndpoint,
 			PAREndpoint: parEndpoint(ctx, cfg.Issuer, httpClient),
 		},
+		keySet: rp.NewRemoteKeySet(httpClient, doc.JwksURI),
 	}, nil
 }
 
@@ -295,6 +298,6 @@ func (c *Client) verifiedIDToken(ctx context.Context, token string, nonce ...str
 		}
 		options = append(options, rp.WithNonce(func(context.Context) string { return nonce[0] }))
 	}
-	verifier := rp.NewIDTokenVerifier(c.cfg.Issuer, c.cfg.ClientID, rp.NewRemoteKeySet(c.http, c.discovery.JWKSURI), options...)
+	verifier := rp.NewIDTokenVerifier(c.cfg.Issuer, c.cfg.ClientID, c.keySet, options...)
 	return rp.VerifyIDToken[*standardo.IDTokenClaims](ctx, token, verifier)
 }
