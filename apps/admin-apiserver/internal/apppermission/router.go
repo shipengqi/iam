@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -128,8 +129,13 @@ func (r *Router) setPermissionPoints(c *gin.Context) {
 		}
 	}
 
+	c.Request.Body = httpmiddleware.LimitBody(c.Request.Body)
 	var manifest service.AppPermissionManifest
 	if err := c.ShouldBindJSON(&manifest); err != nil {
+		if httpmiddleware.IsBodyTooLarge(err) {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "request body too large", nil))
+			return
+		}
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "invalid manifest body", nil))
 		return
 	}

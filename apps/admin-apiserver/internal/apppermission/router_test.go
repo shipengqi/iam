@@ -12,6 +12,8 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
@@ -195,6 +197,23 @@ func TestInvalidManifestReturns422(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body=%s status=%d response=%s", body, w.Code, w.Body.String())
 		}
+	}
+}
+
+// 应用自助注册面也必须拒绝超限请求体，并返回明确的 400 校验错误（ADMIN-12）。
+func TestOversizedManifestRejected(t *testing.T) {
+	f := newFixture()
+	body := `{"manifest_version":"v1","points":[{"code":"a:read","name":"` + strings.Repeat("x", httpmiddleware.MaxJSONBodyBytes) + `"}]}`
+	w := f.request("app1", "app-token", body)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var envelope response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Error.Code != response.CodeValidation || envelope.Error.Message != "request body too large" {
+		t.Fatalf("error = %+v", envelope.Error)
 	}
 }
 

@@ -295,9 +295,12 @@ func tenantMiddleware(r *Router) gin.HandlerFunc {
 }
 
 func decodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(httpmiddleware.LimitBody(r.Body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		if httpmiddleware.IsBodyTooLarge(err) {
+			return response.Invalid("body", "request body too large")
+		}
 		return response.Invalid("body", err.Error())
 	}
 	return nil

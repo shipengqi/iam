@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -52,7 +53,11 @@ func apiError(c *gin.Context, err error) {
 }
 
 func decode(c *gin.Context, dst any) bool {
-	if err := json.NewDecoder(c.Request.Body).Decode(dst); err != nil {
+	if err := json.NewDecoder(httpmiddleware.LimitBody(c.Request.Body)).Decode(dst); err != nil {
+		if httpmiddleware.IsBodyTooLarge(err) {
+			scimError(c, http.StatusBadRequest, "invalidSyntax", "request body too large")
+			return false
+		}
 		scimError(c, http.StatusBadRequest, "invalidSyntax", "invalid JSON body")
 		return false
 	}

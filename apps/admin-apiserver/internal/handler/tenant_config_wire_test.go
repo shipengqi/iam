@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -82,6 +85,46 @@ func TestAdminWireFailuresShareErrorEnvelope(t *testing.T) {
 			details, ok := envelope.Error.Details.(map[string]any)
 			if !ok || details["field"] == nil || details["reason"] == nil || len(details) != 2 {
 				t.Fatalf("details = %#v, want exactly {field, reason}", envelope.Error.Details)
+			}
+		})
+	}
+}
+
+// 全量策略、品牌草稿与通用 JSON 三条路径都必须拒绝超过 1 MiB 的请求体，
+// 并且沿用管理面同一种 400 错误形状（ADMIN-12）。
+func TestAdminWireRejectsOversizedBody(t *testing.T) {
+	// 经生产同款 CombinedRouter 进入，覆盖全局中间件与解码入口各一次上限包装。
+	r := handler.NewCombinedRouter(newTestRouter(), nil)
+	oversized := `{"pad":"` + strings.Repeat("x", httpmiddleware.MaxJSONBodyBytes) + `"}`
+	for _, tc := range []struct {
+		name string
+		call func(string) *httptest.ResponseRecorder
+	}{
+		{"policy", func(body string) *httptest.ResponseRecorder {
+			return doJSON(t, r, "PUT", "/api/v1/tenants/me/config", body, "t-test")
+		}},
+		{"branding", func(body string) *httptest.ResponseRecorder {
+			return brandingRequest(handler.NewCombinedRouter(brandingRouter(), nil), http.MethodPut, "/api/v1/tenants/me/branding", body, true)
+		}},
+		{"generic", func(body string) *httptest.ResponseRecorder {
+			return doJSON(t, r, "POST", "/api/v1/tenants", body, "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := tc.call(oversized)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+			}
+			var envelope response.ErrorEnvelope
+			if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if envelope.Error.Code != response.CodeValidation || envelope.Error.Message != "invalid request" {
+				t.Fatalf("error = %+v", envelope.Error)
+			}
+			details, ok := envelope.Error.Details.(map[string]any)
+			if !ok || details["field"] != "body" || details["reason"] != "request body too large" {
+				t.Fatalf("details = %#v, want body/request body too large", envelope.Error.Details)
 			}
 		})
 	}

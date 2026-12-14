@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
@@ -169,6 +170,28 @@ func TestWireErrorsShareOneShape(t *testing.T) {
 				t.Fatalf("details = %#v, want exactly {field, reason}", apiErr.Details)
 			}
 		})
+	}
+}
+
+// ReadBody 是策略与品牌两条 wire 路径的共同入口，必须自己实施 1 MiB 上限，
+// 不能因为调用方忘了套中间件就把整个请求读进内存（ADMIN-12）。
+func TestReadBodyEnforcesLimit(t *testing.T) {
+	raw, err := ReadBody(strings.NewReader(strings.Repeat("a", httpmiddleware.MaxJSONBodyBytes)))
+	if err != nil {
+		t.Fatalf("body at limit must be accepted: %v", err)
+	}
+	if len(raw) != httpmiddleware.MaxJSONBodyBytes {
+		t.Fatalf("read %d bytes, want %d", len(raw), httpmiddleware.MaxJSONBodyBytes)
+	}
+
+	_, err = ReadBody(strings.NewReader(strings.Repeat("a", httpmiddleware.MaxJSONBodyBytes+1)))
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("err = %v, want *response.APIError", err)
+	}
+	details, ok := apiErr.Details.(map[string]string)
+	if apiErr.Code != response.CodeValidation || !ok || details["field"] != "body" || details["reason"] != "request body too large" {
+		t.Fatalf("error = %+v details=%#v", apiErr, apiErr.Details)
 	}
 }
 

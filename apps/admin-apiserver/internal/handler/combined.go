@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 	"strings"
+
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 )
 
 // CombinedRouter 把三个鉴权语义不同的面挂在同一端口：
@@ -39,6 +41,9 @@ func (c *CombinedRouter) WithAppSelfService(appSelf http.Handler) *CombinedRoute
 }
 
 func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// 所有挂载面共用的请求体上限（1 MiB）：管理面、SCIM、应用自助面都在这里
+	// 统一收口。各解码入口还会各自检查并映射成 400，这一层兜住直接读 body 的路径。
+	req.Body = httpmiddleware.LimitBody(req.Body)
 	if strings.HasPrefix(req.URL.Path, "/scim/v2") {
 		if c.scim != nil {
 			c.scim.ServeHTTP(w, req)

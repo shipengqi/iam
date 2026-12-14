@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -30,8 +31,11 @@ type Validator func(path string, value json.RawMessage) error
 
 // ReadBody 把请求字节交给契约解码器。空体与读失败也走统一错误形状。
 func ReadBody(r io.Reader) ([]byte, error) {
-	raw, err := io.ReadAll(r)
+	raw, err := io.ReadAll(httpmiddleware.LimitBody(io.NopCloser(r)))
 	if err != nil {
+		if httpmiddleware.IsBodyTooLarge(err) {
+			return nil, response.Invalid("body", "request body too large")
+		}
 		return nil, response.Invalid("body", "cannot read request body")
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
