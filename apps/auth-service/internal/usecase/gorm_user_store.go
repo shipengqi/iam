@@ -32,6 +32,28 @@ func (s *GormUserStore) GetByID(ctx context.Context, id string) (*domain.User, e
 	return &u, err
 }
 
+// GetByIDs 一次取回多个用户，供锁状态批量读使用：按用户逐个 GetByID 会让
+// 一次管理面读退化成 N 次往返。租户由 ctx 注入，查不到或属于其他租户的 id
+// 不出现在返回 map 中，由调用方按 fail-closed 处理。
+func (s *GormUserStore) GetByIDs(ctx context.Context, ids []string) (map[string]*domain.User, error) {
+	out := make(map[string]*domain.User, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	scoped, err := db.QueryTenant(ctx, s.store)
+	if err != nil {
+		return nil, err
+	}
+	var users []domain.User
+	if err := scoped.Where("id IN ?", ids).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	for i := range users {
+		out[users[i].ID] = &users[i]
+	}
+	return out, nil
+}
+
 func (s *GormUserStore) getBy(ctx context.Context, field, value string) (*domain.User, error) {
 	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil {

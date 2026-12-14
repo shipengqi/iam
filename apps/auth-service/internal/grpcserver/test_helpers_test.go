@@ -40,12 +40,14 @@ func (testPolicy) Invalidate(string)                                         {}
 
 type testLockouts struct{}
 
-func (testLockouts) Check(context.Context, string) (lockout.Status, error) { return lockout.Status{}, nil }
-func (testLockouts) Clear(context.Context, string) error                   { return nil }
+func (testLockouts) CheckMany(context.Context, []string) (map[string]lockout.Status, error) {
+	return map[string]lockout.Status{}, nil
+}
+func (testLockouts) Clear(context.Context, string) error { return nil }
 
 type testLockoutUsers struct{}
 
-func (testLockoutUsers) GetByID(context.Context, string) (*domain.User, error) {
+func (testLockoutUsers) GetByIDs(context.Context, []string) (map[string]*domain.User, error) {
 	return nil, errTestStub
 }
 

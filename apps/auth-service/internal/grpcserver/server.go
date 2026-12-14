@@ -87,15 +87,16 @@ type PolicyChecker interface {
 }
 
 // LockoutStore 是管理员侧读/清锁状态的完整接口，由 lockout.Service 实现。
-// 读能力是构造期必需依赖，不再在请求里做可选能力发现。
+// 读能力是构造期必需依赖，不再在请求里做可选能力发现。批量读是唯一入口：
+// 逐个 Check 会让一次 RPC 产生 4N 次 Redis 往返。
 type LockoutStore interface {
-	Check(ctx context.Context, key string) (lockout.Status, error)
+	CheckMany(ctx context.Context, keys []string) (map[string]lockout.Status, error)
 	Clear(ctx context.Context, key string) error
 }
 
-// LockoutUserReader 提供用户的全部标识，用于解锁时清掉 identifier key。
+// LockoutUserReader 批量提供用户的全部标识，用于读锁与解锁时展开 identifier key。
 type LockoutUserReader interface {
-	GetByID(ctx context.Context, id string) (*domain.User, error)
+	GetByIDs(ctx context.Context, ids []string) (map[string]*domain.User, error)
 }
 
 // Server 实现 authpb.AuthServiceServer。

@@ -71,6 +71,15 @@ func (s *memStore) GetByID(ctx context.Context, v string) (*domain.User, error) 
 	}
 	return nil, errNotFound
 }
+func (s *memStore) GetByIDs(ctx context.Context, ids []string) (map[string]*domain.User, error) {
+	out := make(map[string]*domain.User, len(ids))
+	for _, id := range ids {
+		if u, ok := s.byID[id]; ok {
+			out[id] = u
+		}
+	}
+	return out, nil
+}
 func (s *memStore) ExistsByPhone(ctx context.Context, v string) (bool, error) {
 	_, ok := s.byPhone[v]
 	return ok, nil

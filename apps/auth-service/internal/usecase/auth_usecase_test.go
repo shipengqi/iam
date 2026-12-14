@@ -410,6 +410,11 @@ func (s *countingLockStore) Load(ctx context.Context, key string) (lockout.State
 	return s.inner.Load(ctx, key)
 }
 
+func (s *countingLockStore) LoadMany(ctx context.Context, keys []string) ([]lockout.State, time.Time, error) {
+	s.gets++
+	return s.inner.LoadMany(ctx, keys)
+}
+
 func (s *countingLockStore) CompareAndSwap(ctx context.Context, key, expectedToken string, next lockout.State, expiresAt time.Time) (bool, error) {
 	s.gets++
 	return s.inner.CompareAndSwap(ctx, key, expectedToken, next, expiresAt)
@@ -589,6 +594,10 @@ type selectiveFailureBackend struct {
 
 func (b selectiveFailureBackend) Load(ctx context.Context, key string) (lockout.State, time.Time, error) {
 	return b.inner.Load(ctx, key)
+}
+
+func (b selectiveFailureBackend) LoadMany(ctx context.Context, keys []string) ([]lockout.State, time.Time, error) {
+	return b.inner.LoadMany(ctx, keys)
 }
 
 func (b selectiveFailureBackend) CompareAndSwap(ctx context.Context, key, token string, next lockout.State, expiresAt time.Time) (bool, error) {

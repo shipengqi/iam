@@ -2,6 +2,7 @@ package lockout
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +156,73 @@ func TestSharedCASRejectsStaleToken(t *testing.T) {
 			stale := State{Failures: 9, Token: "stale"}
 			if ok, err := backend.CompareAndSwap(ctx, "stale", first.Token, stale, base.Add(time.Hour)); err != nil || ok {
 				t.Fatalf("stale token must not resurrect state: ok=%v err=%v", ok, err)
+			}
+		})
+	}
+}
+
+// TestSharedLoadManyAcrossChunkBoundary：批量读必须按 keys 顺序返回状态，
+// 跨过 loadBatchSize 的分片边界也不能错位或漏读。两条 adapter 行为一致。
+func TestSharedLoadManyAcrossChunkBoundary(t *testing.T) {
+	base := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	for _, bc := range contractBackends {
+		t.Run(bc.name, func(t *testing.T) {
+			backend, _ := bc.build(t, base)
+			ctx := context.Background()
+			total := loadBatchSize + 3
+			keys := make([]string, total)
+			for i := range keys {
+				keys[i] = fmt.Sprintf("many-%d", i)
+			}
+			for i, key := range keys {
+				st := State{Failures: i + 1, Token: fmt.Sprintf("tok-%d", i)}
+				if ok, err := backend.CompareAndSwap(ctx, key, "", st, base.Add(time.Hour)); err != nil || !ok {
+					t.Fatalf("seed %s: ok=%v err=%v", key, ok, err)
+				}
+			}
+			states, now, err := backend.LoadMany(ctx, keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !now.Equal(base) {
+				t.Fatalf("batch time = %v, want %v", now, base)
+			}
+			if len(states) != total {
+				t.Fatalf("states = %d, want %d", len(states), total)
+			}
+			for i, st := range states {
+				if st.Failures != i+1 || st.Token != fmt.Sprintf("tok-%d", i) {
+					t.Fatalf("state %d = %+v, want failures=%d", i, st, i+1)
+				}
+			}
+		})
+	}
+}
+
+// TestSharedLoadManyKeepsAbsentKeysZero：批量读里不存在的 key 必须是零状态，
+// 不能因为前一个 key 的状态而串位。
+func TestSharedLoadManyKeepsAbsentKeysZero(t *testing.T) {
+	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	for _, bc := range contractBackends {
+		t.Run(bc.name, func(t *testing.T) {
+			backend, _ := bc.build(t, base)
+			ctx := context.Background()
+			seeded := State{Failures: 2, Token: "seeded"}
+			if ok, err := backend.CompareAndSwap(ctx, "present", "", seeded, base.Add(time.Hour)); err != nil || !ok {
+				t.Fatalf("seed: ok=%v err=%v", ok, err)
+			}
+			states, _, err := backend.LoadMany(ctx, []string{"absent", "present", "absent"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(states) != 3 {
+				t.Fatalf("states = %d, want 3", len(states))
+			}
+			if states[0].Token != "" || states[0].Failures != 0 || states[2].Token != "" {
+				t.Fatalf("absent keys leaked state: %+v", states)
+			}
+			if states[1].Token != "seeded" || states[1].Failures != 2 {
+				t.Fatalf("present key lost state: %+v", states[1])
 			}
 		})
 	}

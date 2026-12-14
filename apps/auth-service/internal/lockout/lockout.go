@@ -51,6 +51,9 @@ type State struct {
 type Backend interface {
 	// Load 返回当前状态与后端权威时间（生产为 Redis TIME）。
 	Load(ctx context.Context, key string) (State, time.Time, error)
+	// LoadMany 一次读回多个 key 的状态，返回与 keys 等长的切片和单一权威时间。
+	// 管理面批量读必须走这里：逐 key 调 Load 会退化成 N 次往返。
+	LoadMany(ctx context.Context, keys []string) ([]State, time.Time, error)
 	// CompareAndSwap 仅在 token 仍匹配时写入 next，false 表示并发冲突需重试。
 	// expiresAt 由 Service 按后端权威时间算出，adapter 只负责落盘。
 	CompareAndSwap(ctx context.Context, key, expectedToken string, next State, expiresAt time.Time) (bool, error)
@@ -189,6 +192,36 @@ func (s *Service) Check(ctx context.Context, key string) (Status, error) {
 	return Status{}, unavailable(ErrContention)
 }
 
+// CheckMany 批量检查多个 key 的锁定状态，只做一次后端往返。
+// 已到期的锁仍复用 Check 的单键原子归零：批量读只负责取状态，
+// 归零是写路径，且到期锁相对罕见，不值得为它批量提交 CAS。
+func (s *Service) CheckMany(ctx context.Context, keys []string) (map[string]Status, error) {
+	out := make(map[string]Status, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	states, now, err := s.backend.LoadMany(ctx, keys)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	for i, key := range keys {
+		if _, done := out[key]; done {
+			continue
+		}
+		st := states[i]
+		if st.LockedUntil.IsZero() || now.Before(st.LockedUntil) {
+			out[key] = statusOf(st, now)
+			continue
+		}
+		status, err := s.Check(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = status
+	}
+	return out, nil
+}
+
 // RecordFailure 按给定策略记一次失败，返回累计失败数与锁定到期时间。
 // 达到阈值后按唯一退避规则计算锁定时长；策略是必需参数，不做隐式覆盖。
 func (s *Service) RecordFailure(ctx context.Context, key string, policy Policy) (int, *time.Time, error) {
@@ -269,6 +302,24 @@ func (b *MemoryBackend) Load(ctx context.Context, key string) (State, time.Time,
 		return State{}, now, nil
 	}
 	return entry.state, now, nil
+}
+
+func (b *MemoryBackend) LoadMany(ctx context.Context, keys []string) ([]State, time.Time, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.current()
+	states := make([]State, len(keys))
+	for i, key := range keys {
+		entry, ok := b.values[key]
+		if ok && !now.Before(entry.expiresAt) {
+			delete(b.values, key)
+			ok = false
+		}
+		if ok {
+			states[i] = entry.state
+		}
+	}
+	return states, now, nil
 }
 
 func (b *MemoryBackend) CompareAndSwap(ctx context.Context, key, expectedToken string, next State, expiresAt time.Time) (bool, error) {

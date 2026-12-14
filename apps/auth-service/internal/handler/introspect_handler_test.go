@@ -207,8 +207,8 @@ func (introspectPlatform) Authorize(context.Context, string, string, string, str
 
 type introspectLockouts struct{}
 
-func (introspectLockouts) Check(context.Context, string) (lockout.Status, error) {
-	return lockout.Status{}, nil
+func (introspectLockouts) CheckMany(context.Context, []string) (map[string]lockout.Status, error) {
+	return map[string]lockout.Status{}, nil
 }
 func (introspectLockouts) Clear(context.Context, string) error { return nil }
 

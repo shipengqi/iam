@@ -184,6 +184,9 @@ type failingBackend struct{ err error }
 func (b failingBackend) Load(context.Context, string) (lockout.State, time.Time, error) {
 	return lockout.State{}, time.Time{}, b.err
 }
+func (b failingBackend) LoadMany(context.Context, []string) ([]lockout.State, time.Time, error) {
+	return nil, time.Time{}, b.err
+}
 func (b failingBackend) CompareAndSwap(context.Context, string, string, lockout.State, time.Time) (bool, error) {
 	return false, b.err
 }
@@ -198,6 +201,7 @@ func TestBackendErrorsAreNotSwallowed(t *testing.T) {
 		call func() error
 	}{
 		{"check", func() error { _, err := svc.Check(ctx, "k"); return err }},
+		{"check many", func() error { _, err := svc.CheckMany(ctx, []string{"k"}); return err }},
 		{"record", func() error { _, _, err := svc.RecordFailure(ctx, "k", lockout.DefaultPolicy()); return err }},
 		{"clear", func() error { return svc.Clear(ctx, "k") }},
 	}

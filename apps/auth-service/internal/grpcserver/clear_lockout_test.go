@@ -25,8 +25,8 @@ func (c *recordingClearer) Clear(_ context.Context, key string) error {
 	return c.err
 }
 
-func (c *recordingClearer) Check(context.Context, string) (lockout.Status, error) {
-	return lockout.Status{}, nil
+func (c *recordingClearer) CheckMany(context.Context, []string) (map[string]lockout.Status, error) {
+	return map[string]lockout.Status{}, nil
 }
 
 type staticLockoutUsers struct {
@@ -34,8 +34,17 @@ type staticLockoutUsers struct {
 	err  error
 }
 
-func (s *staticLockoutUsers) GetByID(context.Context, string) (*domain.User, error) {
-	return s.user, s.err
+func (s *staticLockoutUsers) GetByIDs(_ context.Context, ids []string) (map[string]*domain.User, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make(map[string]*domain.User, len(ids))
+	for _, id := range ids {
+		if s.user != nil && id == s.user.ID {
+			out[id] = s.user
+		}
+	}
+	return out, nil
 }
 
 func TestClearLockoutRemovesUserAndAllIdentifierKeys(t *testing.T) {
