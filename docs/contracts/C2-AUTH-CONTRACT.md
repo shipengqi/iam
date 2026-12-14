@@ -100,6 +100,7 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 ## 6. 统一认证完成模块
 
 - 密码、Passkey、MFA 和联邦入口通过 `authcompletion` 复读权威账号，检查主体/身份域、账号状态及原始凭据代际，再按当前策略与真实因子可用性决定是否完成。普通完成不替换原代际；只有已确认新认证器的路径允许显式代际转换。
+- Passkey 凭据集变更（`POST /api/v1/webauthn/register/finish`、`DELETE /api/v1/webauthn/credentials/:id`）会递增账号凭据代际，响应同时下发轮换后的 `iam_sso` Cookie：调用方沿用原会话的 `methods` / `auth_time` / `uv`，只把代际换成变更后的权威值，旧口令随即作废。断言签名计数器未前进（`cloneWarning`）时返回 403 `FORBIDDEN`，不写回计数器，该 Passkey 需本人用其它方式登录后删除。
 - 本地密码未达到要求时仍使用既有 `NEEDS_MFA` / `MFA_ENROLLMENT_REQUIRED` / `MFA_RECOVERY_REQUIRED` 信封，并保留原授权绑定。验证器发现因子已不可用时，在复核账号/策略后进入受限绑定。
 - MFA 完成严格保持“判定 → MarkVerified → 交付 → Clear”；交付失败后的已验证重试不重新消费 TOTP/恢复码。会话 step-up 也必须判定完成才签发，且不清理登录事务。
 - ADR-0009 保持本地密码 + TOTP/安全密钥，或本次 UV Passkey。单独联邦身份、仅 UP Passkey 及联邦身份 + TOTP 不满足 MFA；需要改用本地密码认证或 UV Passkey时返回 401 `UNAUTHORIZED`，details 含 `reauthentication_required=true` 与实际可用的 `password` / `webauthn`，不发出无法完成的 OTP token。没有可用本地方法时返回 403 `FORBIDDEN`，要求身份管理员处理。

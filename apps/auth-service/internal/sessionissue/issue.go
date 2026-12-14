@@ -21,6 +21,7 @@ package sessionissue
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -221,6 +222,16 @@ func (i *Issuer) Complete(ctx context.Context, ticket Ticket, subject authn.Cont
 // secure 由部署级 HTTPS 策略决定（直连 TLS 或受控代理的 X-Forwarded-Proto）——这是本模块唯一无法自行得知的事实，
 // 显式传入而不是让各调用方自己拼 Cookie。
 func (i *Issuer) Issue(ctx context.Context, ticket Ticket, subject authn.Context, secure bool) (Issued, error) {
+	// 新证据必须自证完整：主体、身份域、代际与方法缺一不可。
+	if err := subject.Validate(); err != nil {
+		return Issued{}, response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
+	}
+	return i.issue(ctx, ticket, subject, secure)
+}
+
+// issue 是签发的实现。调用方必须已经确认主体可信：要么来自受控验证链路的新证据，
+// 要么来自 Renew 的原会话事实 + 变更后的权威代际。
+func (i *Issuer) issue(ctx context.Context, ticket Ticket, subject authn.Context, secure bool) (Issued, error) {
 	if !ticket.admitted {
 		return Issued{}, response.NewAPIError(response.CodeInternal,
 			"sessionissue: ticket was not admitted", nil)
@@ -229,9 +240,6 @@ func (i *Issuer) Issue(ctx context.Context, ticket Ticket, subject authn.Context
 		// 租户明确关闭 SSO：绝不建立可跨应用复用的长期会话。
 		return Issued{}, response.NewAPIError(response.CodeForbidden,
 			"SSO is disabled for this tenant", nil)
-	}
-	if err := subject.Validate(); err != nil {
-		return Issued{}, response.NewAPIError(response.CodeUnauthorized, "reauthentication required", nil)
 	}
 	if subject.TenantID != ticket.tenantID {
 		return Issued{}, response.NewAPIError(response.CodeForbidden,
@@ -251,6 +259,54 @@ func (i *Issuer) Issue(ctx context.Context, ticket Ticket, subject authn.Context
 			"SSO session store temporarily unavailable", nil)
 	}
 	return Issued{Session: session, cookie: sessionCookie(session.ID, ticket.ttl, secure)}, nil
+}
+
+// Renew 在账号凭据代际变化后重签调用方自己的会话。
+//
+// 它与 Issue 的区别只有一点，但必须显式保留：这里不验证「本次认证证据」，
+// 因为调用方没有做一次新的认证。注册/删除 Passkey 只改变了账号的凭据集与代际，
+// 原会话的方法、认证时间与 UV 仍然成立——沿用它们、只把代际换成变更后的权威值，
+// 与「已确认认证器绑定」那条显式代际转换同类：都是把本次变更计入当前证据，
+// 而不是把旧认证读成一次新认证（ADR-0005）。
+//
+// 代际取值由调用方从权威账号读出（变更事务提交后的值），本模块不做第二次推断。
+// 旧会话在新会话签发成功后立即作废：同一次认证不应留下两个可用的口令。
+func (i *Issuer) Renew(ctx context.Context, ticket Ticket, base *sso.Session, credentialVersion int64, secure bool) (Completion, error) {
+	if !ticket.admitted {
+		return Completion{}, response.NewAPIError(response.CodeInternal,
+			"sessionissue: ticket was not admitted", nil)
+	}
+	if !ticket.ssoEnabled {
+		return Completion{}, response.NewAPIError(response.CodeForbidden,
+			"SSO is disabled for this tenant", nil)
+	}
+	// 没有原会话就没有可续的事实：调用方必须先完成一次真实认证。
+	if base == nil || base.ID == "" || base.UserID == "" {
+		return Completion{}, response.NewAPIError(response.CodeUnauthorized,
+			"reauthentication required", nil)
+	}
+	if base.TenantID != ticket.tenantID {
+		return Completion{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context belongs to another identity domain", nil)
+	}
+	if credentialVersion <= 0 {
+		return Completion{}, response.NewAPIError(response.CodeUnauthorized,
+			"reauthentication required", nil)
+	}
+	subject := base.AuthContext()
+	subject.CredentialVersion = credentialVersion
+	issued, err := i.issue(ctx, ticket, subject, secure)
+	if err != nil {
+		return Completion{}, err
+	}
+	// 旧口令代表的已是过期代际，留着只是同一次认证的第二个入口。
+	// 清理失败不撤销刚签发的会话：用户不该为一次收尾失败重新登录，
+	// 而旧会话的代际已失效，换不出任何 Token。
+	if err := i.sessions.Delete(ctx, ticket.tenantID, base.ID); err != nil {
+		slog.Warn("sessionissue: retire previous session failed",
+			"tenant", ticket.tenantID, "error", err)
+	}
+	return Completion{Session: &issued}, nil
 }
 
 // Clear 清除会话 Cookie（登出用）。与签发共用同一份属性定义，

@@ -97,7 +97,7 @@ func TestE2EWebAuthnWithRealInfrastructure(t *testing.T) {
 		t.Fatalf("BeginRegistration: %v", err)
 	}
 	creation := options.(protocol.PublicKeyCredentialCreationOptions)
-	if err := manager.FinishRegistration(ctx, "t_test", userID, sessionID, va.registrationResponse(creation.Challenge.String())); err != nil {
+	if _, err := manager.FinishRegistration(ctx, "t_test", userID, sessionID, va.registrationResponse(creation.Challenge.String())); err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
 	before, err := credStore.List(ctx, "t_test", userID)

@@ -227,7 +227,7 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	creation := options.(protocol.PublicKeyCredentialCreationOptions)
-	if err := manager.FinishRegistration(ctx, "t1", "u1", regSessionID,
+	if _, err := manager.FinishRegistration(ctx, "t1", "u1", regSessionID,
 		va.registrationResponse(creation.Challenge.String())); err != nil {
 		t.Fatal(err)
 	}

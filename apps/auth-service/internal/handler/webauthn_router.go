@@ -106,14 +106,38 @@ func (r *WebAuthnRouter) routesOn(s *httpsurface.Surface) {
 	)
 }
 
-// currentUser 要求已登录 SSO Session：注册与管理凭据都必须在已认证态下操作。
+// currentSubject 要求已登录 SSO Session：注册与管理凭据都必须在已认证态下操作。
 // 解析委托给认证域统一的 SubjectResolver，信任级别为 SessionOnly。
-func (r *WebAuthnRouter) currentUser(req *http.Request) (string, string, *response.APIError) {
-	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
-	if apiErr != nil {
-		return "", "", apiErr
+//
+// 返回整个 Subject 而不只是两个 ID：凭据集变更后要重签「这一个」会话，
+// 重签需要原会话的认证事实与口令，只拿 ID 是拼不回来的。
+func (r *WebAuthnRouter) currentSubject(req *http.Request) (*Subject, *response.APIError) {
+	return r.subject.Resolve(req, SubjectSessionOnly)
+}
+
+// renewSession 把凭据变更后的会话重新交付给调用方。
+//
+// 注册/删除 Passkey 会递增账号凭据代际，而会话记录的是签发时的代际：
+// 不重签的话，调用方下一次请求就会被代际校验判成失效——等于用一次
+// 安全设置操作把自己踢下线（AUTH-25）。这里沿用原会话的认证事实，
+// 只把代际换成变更后的权威值，并轮换会话口令。
+func (r *WebAuthnRouter) renewSession(req *http.Request, subject *Subject, credentialVersion int64) (sessionissue.Completion, error) {
+	ctx := withRequestDevice(req.Context(), req)
+	ticket, err := r.sessionIss.Admit(ctx, subject.TenantID)
+	if err != nil {
+		return sessionissue.Completion{}, err
 	}
-	return subject.TenantID, subject.UserID, nil
+	return r.sessionIss.Renew(ctx, ticket, subject.Session, credentialVersion, r.surface.CookieSecure(req))
+}
+
+// writeRenewal 下发轮换后的 Cookie 与响应体。message 保留调用方原有语义字段。
+func writeRenewal(w http.ResponseWriter, done sessionissue.Completion, message string) {
+	done.Write(w)
+	data := map[string]any{"message": message}
+	if done.Session != nil {
+		data["expires_at"] = done.Session.Session.ExpiresAt
+	}
+	response.OK(w, data)
 }
 
 func waError(err error) *response.APIError {
@@ -128,6 +152,11 @@ func waError(err error) *response.APIError {
 		return response.NewAPIError(response.CodeConflict, "credential already registered", nil)
 	case errors.Is(err, waweb.ErrCredentialUnknown), errors.Is(err, waweb.ErrNotFound):
 		return response.NewAPIError(response.CodeNotFound, "credential or user not found", nil)
+	case errors.Is(err, waweb.ErrCloneWarning):
+		// 断言签名合法，但同一私钥可能已被复制。这把 Passkey 必须由本人
+		// 用其它方式登录后删除，不能靠再试一次绕过。
+		return response.NewAPIError(response.CodeForbidden,
+			"this passkey reported a possible cloned authenticator and cannot be used; remove it from security settings", nil)
 	}
 	// 存储/DB 等基础设施故障已是精确 *APIError 的，原样透传（保留 503/403 语义）。
 	var apiErr *response.APIError
@@ -156,12 +185,12 @@ func loginBeginError(err error) *response.APIError {
 
 func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 	req := c.Request
-	tenantID, userID, apiErr := r.currentUser(req)
+	subject, apiErr := r.currentSubject(req)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	options, sessionID, err := r.manager.BeginRegistration(req.Context(), tenantID, userID)
+	options, sessionID, err := r.manager.BeginRegistration(req.Context(), subject.TenantID, subject.UserID)
 	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
@@ -171,7 +200,7 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 
 func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 	req := c.Request
-	tenantID, userID, apiErr := r.currentUser(req)
+	subject, apiErr := r.currentSubject(req)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
 		return
@@ -188,11 +217,19 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "session_id and credential are required", nil))
 		return
 	}
-	if err := r.manager.FinishRegistration(req.Context(), tenantID, userID, in.SessionID, in.Credential); err != nil {
+	version, err := r.manager.FinishRegistration(req.Context(), subject.TenantID, subject.UserID, in.SessionID, in.Credential)
+	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
 	}
-	response.OK(c.Writer, map[string]string{"message": "credential registered"})
+	// 凭据已落库、代际已递增：必须把调用方会话换到新代际，否则它下一次
+	// 请求就会被判为旧代际。
+	done, err := r.renewSession(req, subject, version)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	writeRenewal(c.Writer, done, "credential registered")
 }
 
 func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
@@ -271,12 +308,12 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 }
 
 func (r *WebAuthnRouter) listCredentials(c *gin.Context) {
-	tenantID, userID, apiErr := r.currentUser(c.Request)
+	subject, apiErr := r.currentSubject(c.Request)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	creds, err := r.manager.ListCredentials(c.Request.Context(), tenantID, userID)
+	creds, err := r.manager.ListCredentials(c.Request.Context(), subject.TenantID, subject.UserID)
 	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
@@ -285,7 +322,8 @@ func (r *WebAuthnRouter) listCredentials(c *gin.Context) {
 }
 
 func (r *WebAuthnRouter) deleteCredential(c *gin.Context) {
-	tenantID, userID, apiErr := r.currentUser(c.Request)
+	req := c.Request
+	subject, apiErr := r.currentSubject(req)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
 		return
@@ -295,9 +333,16 @@ func (r *WebAuthnRouter) deleteCredential(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "invalid credential id", nil))
 		return
 	}
-	if err := r.manager.DeleteCredential(c.Request.Context(), tenantID, userID, id); err != nil {
+	version, err := r.manager.DeleteCredential(req.Context(), subject.TenantID, subject.UserID, id)
+	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
 	}
-	response.OK(c.Writer, map[string]string{"message": "credential deleted"})
+	// 撤销同样递增代际：调用方必须继续以新代际持有会话。
+	done, err := r.renewSession(req, subject, version)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	writeRenewal(c.Writer, done, "credential deleted")
 }

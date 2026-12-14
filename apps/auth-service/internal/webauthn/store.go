@@ -21,6 +21,9 @@ var (
 	ErrCredentialExists  = errors.New("webauthn: credential already registered")
 	ErrCredentialUnknown = errors.New("webauthn: unknown credential")
 	ErrNotFound          = errors.New("webauthn: not found")
+	// ErrCloneWarning 表示断言里的签名计数器没有前进：同一凭据私钥可能已存在
+	// 两份并在并行使用。签名本身是合法的，所以协议层不会报错；拒绝是 RP 的决定。
+	ErrCloneWarning = errors.New("webauthn: authenticator reported a possible cloned credential")
 )
 
 const DefaultSessionTTL = 5 * time.Minute

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -105,37 +106,40 @@ func (m *Manager) BeginRegistration(ctx context.Context, tenantID, userID string
 }
 
 // FinishRegistration 校验 attestation 并持久化凭据。response 为浏览器返回的完整 PublicKeyCredential JSON。
-func (m *Manager) FinishRegistration(ctx context.Context, tenantID, userID, sessionID string, response json.RawMessage) error {
+//
+// 返回提交后的凭据代际：注册会递增账号代际（与凭据在同一事务提交），调用方
+// 必须用它重签自己的会话，否则这次变更会立刻把调用方自己判为旧代际（AUTH-25）。
+func (m *Manager) FinishRegistration(ctx context.Context, tenantID, userID, sessionID string, response json.RawMessage) (int64, error) {
 	session, err := m.sessions.Take(ctx, tenantID, CeremonyRegistration, sessionID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !bytes.Equal(session.UserID, []byte(userID)) {
-		return ErrSessionInvalid
+		return 0, ErrSessionInvalid
 	}
 	u, err := m.loadUser(ctx, tenantID, userID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	cred, err := m.wa.CreateCredential(u, session, parsed)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	exists, err := m.creds.Exists(ctx, tenantID, cred.ID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if exists {
-		return ErrCredentialExists
+		return 0, ErrCredentialExists
 	}
 	if err := m.creds.Save(ctx, tenantID, userID, cred); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return m.credentialVersion(ctx, tenantID, userID)
 }
 
 // BeginLogin 按用户标识生成断言选项。
@@ -197,10 +201,31 @@ func (m *Manager) FinishLoginWithEvidence(ctx context.Context, tenantID, session
 	if err != nil {
 		return nil, false, err
 	}
+	// 签名计数器没有前进：签名本身合法，但同一私钥可能已被复制到第二台设备。
+	// 接受这次断言等于让两个持有者都能通过校验，因此 fail-closed，并且不写回
+	// 计数器——保留原值才能让后续每一次断言继续触发同一个判定，直到用户
+	// 用其它方式登录并删除这把 Passkey。
+	if cred.Authenticator.CloneWarning {
+		slog.Warn("webauthn: assertion rejected, authenticator signature counter did not advance",
+			"tenant", tenantID, "user", userID)
+		return nil, false, ErrCloneWarning
+	}
 	if err := m.creds.Update(ctx, tenantID, userID, cred); err != nil {
 		return nil, false, err
 	}
 	return u.user, cred.Flags.UserVerified, nil
+}
+
+// credentialVersion 读取变更后的权威凭据代际。
+//
+// 代际由存储层在与凭据同一事务里递增，Manager 不自造新值：只读回权威事实，
+// 让「凭据集已变」与「会话该换哪个代际」永远来自同一处。
+func (m *Manager) credentialVersion(ctx context.Context, tenantID, userID string) (int64, error) {
+	u, err := m.users.GetByID(ctx, tenantID, userID)
+	if err != nil {
+		return 0, err
+	}
+	return u.CredentialVersion, nil
 }
 
 // ListCredentials 返回可展示的凭据摘要（不暴露公钥与 attestation 私钥材料）。
@@ -224,6 +249,11 @@ func (m *Manager) ListCredentials(ctx context.Context, tenantID, userID string) 
 	return out, nil
 }
 
-func (m *Manager) DeleteCredential(ctx context.Context, tenantID, userID string, credentialID []byte) error {
-	return m.creds.Delete(ctx, tenantID, userID, credentialID)
+// DeleteCredential 删除（撤销）一把 Passkey，并返回提交后的凭据代际。
+// 与注册同理：撤销同样递增账号代际，调用方需要用它重签自己的会话。
+func (m *Manager) DeleteCredential(ctx context.Context, tenantID, userID string, credentialID []byte) (int64, error) {
+	if err := m.creds.Delete(ctx, tenantID, userID, credentialID); err != nil {
+		return 0, err
+	}
+	return m.credentialVersion(ctx, tenantID, userID)
 }

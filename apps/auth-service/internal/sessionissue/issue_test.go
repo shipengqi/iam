@@ -289,3 +289,81 @@ func TestIssuedCookieIsCopy(t *testing.T) {
 		t.Fatalf("mutating the copy changed the real cookie: %+v", cookies[0])
 	}
 }
+
+// TestRenewKeepsFactsAndRotatesToken 守护「凭据代际变化后重签会话」的语义：
+// 沿用原会话的认证事实，只替换代际；新口令可用，旧口令立即作废。
+func TestRenewKeepsFactsAndRotatesToken(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ctx := context.Background()
+	base := testSubject("t_1", "u1")
+	issued, err := issuer.Issue(ctx, mustAdmit(t, issuer), base, true)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+
+	done, err := issuer.Renew(ctx, mustAdmit(t, issuer), issued.Session, 7, true)
+	if err != nil {
+		t.Fatalf("Renew: %v", err)
+	}
+	if done.Session == nil {
+		t.Fatal("renewal must deliver a reusable session")
+	}
+	renewed := done.Session.Session
+	if renewed.CredentialVersion != 7 {
+		t.Fatalf("generation = %d, want 7", renewed.CredentialVersion)
+	}
+	if renewed.UserID != "u1" || renewed.TenantID != "t_1" {
+		t.Fatalf("subject drifted: %+v", renewed)
+	}
+	if !renewed.AuthTime.Equal(base.AuthTime) || len(renewed.Methods) != 1 || renewed.Methods[0] != authn.MethodPassword {
+		t.Fatalf("original authentication facts were not preserved: %+v", renewed)
+	}
+	if renewed.ID == issued.Session.ID {
+		t.Fatal("renewal must rotate the session token")
+	}
+	if _, err := store.Get(ctx, "t_1", issued.Session.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("previous session must be retired, got %v", err)
+	}
+	if _, err := store.Get(ctx, "t_1", renewed.ID); err != nil {
+		t.Fatalf("renewed session must be usable: %v", err)
+	}
+}
+
+// TestRenewRejectsUntrustedInputs 守护 fail-closed：没有原会话、跨身份域、
+// 或代际不可用时都不得签发，并且不会留下新会话。
+func TestRenewRejectsUntrustedInputs(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ctx := context.Background()
+	ticket := mustAdmit(t, issuer)
+
+	cases := []struct {
+		name    string
+		base    *sso.Session
+		version int64
+		want    string
+	}{
+		{"missing session", nil, 2, response.CodeUnauthorized},
+		{"token-less session", &sso.Session{TenantID: "t_1", UserID: "u1"}, 2, response.CodeUnauthorized},
+		{"other identity domain", &sso.Session{ID: "x", TenantID: "t_2", UserID: "u1"}, 2, response.CodeForbidden},
+		{"unknown generation", &sso.Session{ID: "x", TenantID: "t_1", UserID: "u1"}, 0, response.CodeUnauthorized},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := issuer.Renew(ctx, ticket, tc.base, tc.version, true); apiCode(t, err) != tc.want {
+				t.Fatalf("code = %v, want %s", err, tc.want)
+			}
+			if store.creates != 0 {
+				t.Fatalf("creates = %d, want 0", store.creates)
+			}
+		})
+	}
+}
+
+func mustAdmit(t *testing.T, issuer *sessionissue.Issuer) sessionissue.Ticket {
+	t.Helper()
+	ticket, err := issuer.Admit(context.Background(), "t_1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	return ticket
+}

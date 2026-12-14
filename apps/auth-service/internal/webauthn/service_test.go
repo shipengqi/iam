@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -199,7 +200,7 @@ func TestWebAuthnRegistrationAndLoginRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected options type %T", options)
 	}
-	if err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse(creation.Challenge.String())); err != nil {
+	if _, err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse(creation.Challenge.String())); err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
 	if users.mfa["u1"] {
@@ -256,7 +257,7 @@ func TestWebAuthnSessionSingleUseAndTenantIsolation(t *testing.T) {
 		t.Fatalf("unexpected options type %T", options)
 	}
 	va := newVirtualAuthenticator(t)
-	if err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse("wrong-challenge")); err == nil {
+	if _, err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse("wrong-challenge")); err == nil {
 		t.Fatal("registration with wrong challenge must fail")
 	}
 }
@@ -266,5 +267,133 @@ func TestWebAuthnDisabledUserCannotAuthenticate(t *testing.T) {
 	users.users["u1"].Status = "disabled"
 	if _, _, err := m.BeginLogin(context.Background(), "t1", "alice"); err != ErrUserDisabled {
 		t.Fatalf("expected ErrUserDisabled, got %v", err)
+	}
+}
+
+// bumpingCreds 让内存存储也遵守生产存储的不变式：凭据集变更与账号代际递增
+// 在同一次提交里完成（GormCredentialStore 在事务内直接 UPDATE users）。
+// 内存实现不碰用户表，这里显式补齐，否则「变更后返回新代际」永远看不到真实变化。
+type bumpingCreds struct {
+	*MemoryCredentialStore
+	users *fakeUsers
+}
+
+func (c *bumpingCreds) Save(ctx context.Context, tenantID, userID string, cred *lib.Credential) error {
+	if err := c.MemoryCredentialStore.Save(ctx, tenantID, userID, cred); err != nil {
+		return err
+	}
+	c.users.users[userID].CredentialVersion++
+	return nil
+}
+
+func (c *bumpingCreds) Delete(ctx context.Context, tenantID, userID string, credentialID []byte) error {
+	if err := c.MemoryCredentialStore.Delete(ctx, tenantID, userID, credentialID); err != nil {
+		return err
+	}
+	c.users.users[userID].CredentialVersion++
+	return nil
+}
+
+// newBumpingManager 装配一个「凭据变更会递增代际」的 manager。
+func newBumpingManager(t *testing.T) (*Manager, *bumpingCreds, *fakeUsers) {
+	t.Helper()
+	users := newFakeUsers()
+	users.users["u1"].CredentialVersion = 1
+	creds := &bumpingCreds{MemoryCredentialStore: &MemoryCredentialStore{}, users: users}
+	m, err := NewManager(Config{
+		RPID: "localhost", RPDisplayName: "IAM", RPOrigins: []string{"http://localhost:5173"},
+	}, users, creds, NewMemorySessionStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	return m, creds, users
+}
+
+// loginOnce 走完整的 begin/finish 断言，返回认证结果。
+func loginOnce(t *testing.T, m *Manager, va *virtualAuthenticator) (*domain.User, error) {
+	t.Helper()
+	ctx := context.Background()
+	options, sessionID, err := m.BeginLogin(ctx, "t1", "alice")
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	assertion, ok := options.(protocol.PublicKeyCredentialRequestOptions)
+	if !ok {
+		t.Fatalf("unexpected options type %T", options)
+	}
+	return m.FinishLogin(ctx, "t1", sessionID, va.assertionResponse(assertion.Challenge.String(), "u1"))
+}
+
+// TestWebAuthnCredentialChangesReportNewGeneration 守护 AUTH-25 的一半：
+// 注册与删除都会递增账号凭据代际，Manager 必须把提交后的权威值交回调用方，
+// 否则调用方无法把自己的会话换到新代际。
+func TestWebAuthnCredentialChangesReportNewGeneration(t *testing.T) {
+	m, creds, _ := newBumpingManager(t)
+	ctx := context.Background()
+	va := newVirtualAuthenticator(t)
+
+	options, sessionID, err := m.BeginRegistration(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatalf("BeginRegistration: %v", err)
+	}
+	creation := options.(protocol.PublicKeyCredentialCreationOptions)
+	version, err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse(creation.Challenge.String()))
+	if err != nil {
+		t.Fatalf("FinishRegistration: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("registration generation = %d, want 2", version)
+	}
+
+	version, err = m.DeleteCredential(ctx, "t1", "u1", va.credential)
+	if err != nil {
+		t.Fatalf("DeleteCredential: %v", err)
+	}
+	if version != 3 {
+		t.Fatalf("deletion generation = %d, want 3", version)
+	}
+	if stored, err := creds.List(ctx, "t1", "u1"); err != nil || len(stored) != 0 {
+		t.Fatalf("credential not removed: %d %v", len(stored), err)
+	}
+}
+
+// TestWebAuthnLoginRejectsClonedAuthenticator 守护 AUTH-25 的另一半：
+// 断言里的签名计数器没有前进时，签名仍然合法，但同一私钥可能已被复制。
+// 必须拒绝，并且不写回计数器——否则下一此断言会以「计数器前进」通过。
+func TestWebAuthnLoginRejectsClonedAuthenticator(t *testing.T) {
+	m, creds, _, _ := newTestManager(t)
+	ctx := context.Background()
+	va := newVirtualAuthenticator(t)
+
+	options, sessionID, err := m.BeginRegistration(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatalf("BeginRegistration: %v", err)
+	}
+	creation := options.(protocol.PublicKeyCredentialCreationOptions)
+	if _, err := m.FinishRegistration(ctx, "t1", "u1", sessionID, va.registrationResponse(creation.Challenge.String())); err != nil {
+		t.Fatalf("FinishRegistration: %v", err)
+	}
+
+	// 第一次断言把计数器推到 3。
+	va.counter = 3
+	if _, err := loginOnce(t, m, va); err != nil {
+		t.Fatalf("first login: %v", err)
+	}
+	stored, err := creds.List(ctx, "t1", "u1")
+	if err != nil || len(stored) != 1 || stored[0].Authenticator.SignCount != 3 {
+		t.Fatalf("counter not persisted: %+v err=%v", stored, err)
+	}
+
+	// 第二台设备用同一个私钥、更小的计数器签名：这正是克隆告警的定义。
+	va.counter = 2
+	if _, err := loginOnce(t, m, va); !errors.Is(err, ErrCloneWarning) {
+		t.Fatalf("cloned assertion error = %v, want ErrCloneWarning", err)
+	}
+	stored, err = creds.List(ctx, "t1", "u1")
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("credential disappeared: %+v err=%v", stored, err)
+	}
+	if stored[0].Authenticator.SignCount != 3 {
+		t.Fatalf("rejected assertion must not rewrite the counter: %d", stored[0].Authenticator.SignCount)
 	}
 }
