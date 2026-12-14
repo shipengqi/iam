@@ -7,6 +7,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
@@ -27,7 +28,7 @@ func TestCombinedRouterRouteTable(t *testing.T) {
 			brandResolverFor(tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")}),
 			tenantresolver.New(tenantresolver.StaticStore{})),
 		WebAuthn:   wa,
-		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface}),
+		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface, Limiter: ratelimit.NewNoop()}),
 	})
 
 	cases := []struct {

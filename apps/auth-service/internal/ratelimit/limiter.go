@@ -19,6 +19,14 @@ type Policy struct {
 	Window time.Duration // 窗口长度
 }
 
+// ScopeMFAStepUp 是 step-up 动态码的 per-user 尝试额度 scope。
+//
+// 它与路由级 IP 限流互补而不是重复：IP 限流挡不住「已持有密码会话的攻击者
+// 换 IP、换会话继续猜 6 位码」，这里的 identity 是 tenantID:userID，同一账号
+// 在所有实例、所有会话间共享同一份额度。额度在验证之前扣减，因此它限制的是
+// 「尝试次数」而不是「失败次数」——耗尽后正确码也会被拒绝，直到窗口自然翻篇。
+const ScopeMFAStepUp = "mfa_stepup"
+
 // DefaultPolicies 是敏感端点的默认策略（可被环境变量覆盖）。
 var DefaultPolicies = map[string]Policy{
 	"login":               {Limit: 10, Window: time.Minute},
@@ -30,6 +38,7 @@ var DefaultPolicies = map[string]Policy{
 	"recovery_identifier": {Limit: 3, Window: 15 * time.Minute},
 	"recovery_tenant":     {Limit: 60, Window: 15 * time.Minute},
 	"email_verify":        {Limit: 10, Window: 15 * time.Minute},
+	ScopeMFAStepUp:        {Limit: 10, Window: 15 * time.Minute},
 }
 
 // incrWindow 原子完成「INCR + 首次 PEXPIRE」。Lua 保证计数与 TTL 不会被并发请求交叉改写，

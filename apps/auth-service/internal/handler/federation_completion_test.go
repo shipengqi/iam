@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -77,7 +78,7 @@ func TestFederationCompletionBeforeCookiesAndRedirects(t *testing.T) {
 			}
 			state := callback.Query().Get("state")
 			surface := httpsurface.New(httpsurface.Deps{Admission: admission})
-			router := handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface, Service: service, Subjects: handler.NewSubjectResolver(sessions, nil)})
+			router := handler.NewFederationRouter(handler.FederationRouterDeps{Surface: surface, Service: service, Subjects: handler.NewSubjectResolver(sessions, nil), Limiter: ratelimit.NewNoop()})
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/cas/callback?ticket=ST-1&format=json&state="+url.QueryEscape(state), nil)
 			req.Header.Set("X-Tenant-ID", "t")
 			w := httptest.NewRecorder()

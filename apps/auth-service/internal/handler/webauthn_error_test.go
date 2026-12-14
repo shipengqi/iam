@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -61,7 +62,8 @@ func newWebAuthnRouterWithCreds(t *testing.T, creds webauthn.CredentialStore) (*
 		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission()).Completion(),
-		Issuer: "https://auth.example.com",
+		Issuer:  "https://auth.example.com",
+		Limiter: ratelimit.NewNoop(),
 	}), sess
 }
 

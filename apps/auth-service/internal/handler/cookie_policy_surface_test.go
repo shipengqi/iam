@@ -28,6 +28,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -238,7 +239,8 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 		Completion: testsupport.AuthUsecase(waAuthUsers, waAuthUsers, captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission()).Completion(),
-		Issuer: "https://auth.example.com",
+		Issuer:  "https://auth.example.com",
+		Limiter: ratelimit.NewNoop(),
 	})
 	waRouter.Mount(surface)
 
@@ -252,6 +254,7 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 		Surface: surface, Service: fedSvc,
 		Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(),
 			oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))),
+		Limiter: ratelimit.NewNoop(),
 	})
 	fedRouter.Mount(surface)
 

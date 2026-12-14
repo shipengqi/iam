@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -17,26 +18,35 @@ type FederationRouter struct {
 	surface  *httpsurface.Surface
 	service  *federation.Service
 	subjects *SubjectResolver
+	limiter  *ratelimit.Limiter
 }
 
 // FederationRouterDeps is the complete interface of the federation module.
 // The subject resolver is required: binding endpoints must never fall back to
-// an unauthenticated identity.
+// an unauthenticated identity. The limiter is required too: LDAP 密码登录是
+// 一个可被离线字典攻击的入口，装配期缺少限流器不能静默退化为「不限流」。
 type FederationRouterDeps struct {
 	Surface  *httpsurface.Surface
 	Service  *federation.Service
 	Subjects *SubjectResolver
+	Limiter  *ratelimit.Limiter
 }
 
 // NewFederationRouter constructs the whole module in one call.
 func NewFederationRouter(deps FederationRouterDeps) *FederationRouter {
-	if deps.Surface == nil {
-		panic("handler: federation HTTP surface is required")
+	if deps.Surface == nil || deps.Limiter == nil {
+		panic("handler: incomplete federation module dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
-	r := &FederationRouter{surface: deps.Surface, service: deps.Service, subjects: deps.Subjects}
+	r := &FederationRouter{surface: deps.Surface, service: deps.Service,
+		subjects: deps.Subjects, limiter: deps.Limiter}
 	r.routesOn(deps.Surface)
 	return r
+}
+
+// limit 返回指定 scope 的限流中间件；限流器在构造期捕获，请求期只读。
+func (r *FederationRouter) limit(scope string) gin.HandlerFunc {
+	return r.limiter.Middleware(scope)
 }
 
 func (r *FederationRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -61,7 +71,10 @@ func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
 	s.Routes(
 		tenantRoute(http.MethodGet, "/api/v1/federation/providers", r.list),
 		tenantRoute(http.MethodGet, "/api/v1/federation/:key/login", r.begin),
-		tenantRoute(http.MethodPost, "/api/v1/federation/:key/login", r.passwordLogin),
+		// LDAP 密码登录接受用户名/密码并直接验凭据，必须与本地登录同一条限流策略。
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/federation/:key/login",
+			Tenant:      httpsurface.TenantHeader,
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.passwordLogin},
 		tenantRoute(http.MethodGet, "/api/v1/federation/:key/callback", r.callback),
 		tenantRoute(http.MethodPost, "/api/v1/federation/:key/link/begin", r.linkBegin),
 		tenantRoute(http.MethodGet, "/api/v1/federation/:key/link/callback", r.linkCallback),

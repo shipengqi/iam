@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -115,9 +116,34 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
+	// 动态码校验之前先扣 per-user 额度：路由级 IP 限流挡不住换 IP 猜码，
+	// 而这里按账号计数，跨实例、跨会话共享同一份额度。
+	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	ctx := domain.WithTenant(req.Context(), subject.TenantID)
 	r.failComplete(w, r.completionModule.ReissueStepUp(ctx, w, req,
 		subject.TenantID, subject.UserID, sess.AuthContext(), code, map[string]any{"verified": true}))
+}
+
+// stepUpBudget 扣一次 step-up 动态码的 per-user 尝试额度。
+//
+// 额度耗尽返回 429 而不是 401/400：它描述的是「尝试过于频繁」，与凭据是否正确
+// 无关；把它折成凭据错误会让客户端继续猜，也掩盖了真实的限流原因。
+// 限流器故障 fail-closed 503 —— 无法确认额度时不能放行无上限的猜码。
+func (r *Router) stepUpBudget(ctx context.Context, tenantID, userID string) error {
+	identity := tenantID + ":" + userID
+	allowed, err := r.limiter.Allow(ctx, ratelimit.ScopeMFAStepUp, identity)
+	if err != nil {
+		return response.NewAPIError(response.CodeStateUnavailable,
+			"rate limiter unavailable", map[string]any{"scope": ratelimit.ScopeMFAStepUp})
+	}
+	if !allowed {
+		return response.NewAPIError(response.CodeTooManyRequests,
+			"too many verification attempts", map[string]any{"scope": ratelimit.ScopeMFAStepUp})
+	}
+	return nil
 }
 
 // verifyMfaTransaction 是登录阶段待完成事务路径。

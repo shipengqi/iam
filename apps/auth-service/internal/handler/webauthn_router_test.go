@@ -6,6 +6,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"net/http"
@@ -62,7 +63,7 @@ func newWebAuthnTestRouter(t *testing.T) (*handler.WebAuthnRouter, *sso.MemorySt
 	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
 		SessionIss: sessionissue.NewStub(sessions), Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
-		Completion: uc.Completion()}), sessions, sess
+		Completion: uc.Completion(), Limiter: ratelimit.NewNoop()}), sessions, sess
 }
 
 func decodeEnvelope(t *testing.T, body []byte) map[string]json.RawMessage {

@@ -12,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
@@ -29,11 +30,14 @@ type WebAuthnRouter struct {
 	// Passkey 只提交可信证据；完成流程由共同 module 拥有。
 	completion *authcompletion.Module
 	issuer     string
+	limiter    *ratelimit.Limiter
 }
 
 // WebAuthnRouterDeps is the complete interface of the Passkey module. The
 // authentication judge and challenge store are required: without them a
-// Passkey assertion would bypass the current assurance policy.
+// Passkey assertion would bypass the current assurance policy. The limiter is
+// required for the same reason: 断言入口必须与密码登录同一条限流策略，
+// 装配期缺它就等于对外提供一个不限速的凭据校验接口。
 type WebAuthnRouterDeps struct {
 	Surface    *httpsurface.Surface
 	Manager    *waweb.Manager
@@ -42,22 +46,29 @@ type WebAuthnRouterDeps struct {
 	Keys       tokenVerifier
 	Completion *authcompletion.Module
 	Issuer     string
+	Limiter    *ratelimit.Limiter
 }
 
 // NewWebAuthnRouter constructs the whole Passkey module in one call.
 func NewWebAuthnRouter(deps WebAuthnRouterDeps) *WebAuthnRouter {
 	if deps.Surface == nil || deps.Manager == nil || deps.Sessions == nil ||
-		deps.SessionIss == nil || deps.Keys == nil || deps.Completion == nil {
+		deps.SessionIss == nil || deps.Keys == nil || deps.Completion == nil ||
+		deps.Limiter == nil {
 		panic("handler: incomplete WebAuthn router dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
 		surface: deps.Surface, manager: deps.Manager, sessions: deps.Sessions,
 		sessionIss: deps.SessionIss, subject: NewSubjectResolver(deps.Sessions, deps.Keys),
-		completion: deps.Completion, issuer: deps.Issuer,
+		completion: deps.Completion, issuer: deps.Issuer, limiter: deps.Limiter,
 	}
 	r.routesOn(deps.Surface)
 	return r
+}
+
+// limit 返回指定 scope 的限流中间件；限流器在构造期捕获，请求期只读。
+func (r *WebAuthnRouter) limit(scope string) gin.HandlerFunc {
+	return r.limiter.Middleware(scope)
 }
 
 func (r *WebAuthnRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -80,10 +91,14 @@ func (r *WebAuthnRouter) routesOn(s *httpsurface.Surface) {
 			Tenant: httpsurface.TenantHeader, Handler: r.registerBegin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/register/finish",
 			Tenant: httpsurface.TenantHeader, Handler: r.registerFinish},
+		// Passkey 登录的两个阶段都限流：begin 会触达用户存储，finish 会做签名校验，
+		// 两者都是可被批量调用的凭据校验面。
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/login/begin",
-			Tenant: httpsurface.TenantHeader, Handler: r.loginBegin},
+			Tenant:      httpsurface.TenantHeader,
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.loginBegin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/login/finish",
-			Tenant: httpsurface.TenantHeader, Handler: r.loginFinish},
+			Tenant:      httpsurface.TenantHeader,
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.loginFinish},
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/webauthn/credentials",
 			Tenant: httpsurface.TenantHeader, Handler: r.listCredentials},
 		httpsurface.Route{Method: http.MethodDelete, Path: "/api/v1/webauthn/credentials/:id",
@@ -122,6 +137,21 @@ func waError(err error) *response.APIError {
 	// 未知错误 fail-closed 503：它不是「协议验证失败」（400），文案固定不回传底层细节。
 	return response.NewAPIError(response.CodeStateUnavailable,
 		"WebAuthn verification temporarily unavailable", nil)
+}
+
+// loginBeginError 把「认证起点」的失败折叠成同一个响应。
+//
+// BeginLogin 会先按标识查用户、再检查账号状态与凭据数量：未知用户（404）、
+// 已禁用账号（403）、无可用凭据（404）若各返回不同状态与文案，这个公开端点
+// 就是一个账号枚举接口。三者统一成同一个 404。基础设施故障仍按 waError 上抛
+// 503 —— 存储读不出来不能被折叠成「没有这个人」。
+func loginBeginError(err error) *response.APIError {
+	switch {
+	case errors.Is(err, waweb.ErrNotFound), errors.Is(err, waweb.ErrUserDisabled),
+		errors.Is(err, waweb.ErrCredentialUnknown):
+		return response.NewAPIError(response.CodeNotFound, "credential or user not found", nil)
+	}
+	return waError(err)
 }
 
 func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
@@ -188,7 +218,7 @@ func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
 	}
 	options, sessionID, err := r.manager.BeginLogin(req.Context(), tenantID, in.Identifier)
 	if err != nil {
-		response.Fail(c.Writer, waError(err))
+		response.Fail(c.Writer, loginBeginError(err))
 		return
 	}
 	response.OK(c.Writer, map[string]any{"session_id": sessionID, "options": options})

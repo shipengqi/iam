@@ -324,7 +324,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 			webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 				Surface: surface, Manager: manager, Sessions: sessionStore,
 				SessionIss: sessionIss, Keys: keys, Completion: authUC.Completion(),
-				Issuer: cfg.Issuer,
+				Issuer: cfg.Issuer, Limiter: limiter,
 			})
 		}
 	} else {
@@ -348,7 +348,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion())
 		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{
 			Surface: surface, Service: fedService,
-			Subjects: handler.NewSubjectResolver(sessionStore, keys),
+			Subjects: handler.NewSubjectResolver(sessionStore, keys), Limiter: limiter,
 		})
 	}
 

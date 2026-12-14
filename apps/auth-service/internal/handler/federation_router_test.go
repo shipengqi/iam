@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -62,7 +63,7 @@ func newFederationTestRouter(t *testing.T) http.Handler {
 		federation.NewMemoryStateStore(), fakeFederationResolver{}, sessionissue.NewStub(sso.NewMemoryStore()),
 		"http://localhost:18080", samlProvider, completiontest.ForUser(&domain.User{ID: "u_federated", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
 	)
-	router := handler.NewFederationRouter(handler.FederationRouterDeps{Surface: httpsurface.New(httpsurface.Deps{}), Service: service, Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(), nil)})
+	router := handler.NewFederationRouter(handler.FederationRouterDeps{Surface: httpsurface.New(httpsurface.Deps{}), Service: service, Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(), nil), Limiter: ratelimit.NewNoop()})
 	combined := handler.NewCombinedRouter(handler.CombinedRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Federation: router,
 	})
@@ -197,6 +198,7 @@ func newFederationRouterWithProviders(t *testing.T, providers federation.Provide
 		Federation: handler.NewFederationRouter(handler.FederationRouterDeps{
 			Surface: httpsurface.New(httpsurface.Deps{}), Service: service,
 			Subjects: handler.NewSubjectResolver(sso.NewMemoryStore(), nil),
+			Limiter:  ratelimit.NewNoop(),
 		}),
 	})
 	return combined
