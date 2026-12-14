@@ -369,12 +369,19 @@ func sortResources(resources []any, sortBy, sortOrder string) ([]any, error) {
 	if key == "" {
 		return resources, nil
 	}
+	// 排序键只提取一次：比较器在 N 个资源上会被调用 O(N log N) 次，
+	// 重复构造完整 filterValues 是 ADMIN-13 的显式热点。
+	keys := make([]string, len(resources))
+	ids := make([]string, len(resources))
+	for i, resource := range resources {
+		values := filterValues(resource)
+		keys[i] = firstCandidate(values[key])
+		ids[i] = firstCandidate(values["id"])
+	}
 	sort.SliceStable(resources, func(i, j int) bool {
-		a := firstCandidate(filterValues(resources[i])[key])
-		b := firstCandidate(filterValues(resources[j])[key])
-		cmp := compareSCIMValues(a, b)
+		cmp := compareSCIMValues(keys[i], keys[j])
 		if cmp == 0 {
-			cmp = strings.Compare(firstCandidate(filterValues(resources[i])["id"]), firstCandidate(filterValues(resources[j])["id"]))
+			cmp = strings.Compare(ids[i], ids[j])
 		}
 		if order == "desc" {
 			return cmp > 0

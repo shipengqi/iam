@@ -14,6 +14,8 @@ type UserRepository interface {
 	// input 描述完整意图（不含密码哈希），用于同次操作收据的幂等回取。
 	CreateWithOrgs(ctx context.Context, u *domain.User, bindings []domain.UserOrg, input json.RawMessage) (*domain.User, error)
 	GetByID(ctx context.Context, id string) (*domain.User, error)
+	// ListByIDs 批量读取用户展示字段，按 IN 顺序不保证，调用方按 ID 建索引。
+	ListByIDs(ctx context.Context, ids []string) ([]domain.User, error)
 	GetByPhone(ctx context.Context, phone string) (*domain.User, error)
 	GetByEmail(ctx context.Context, email string) (*domain.User, error)
 	GetByUsername(ctx context.Context, username string) (*domain.User, error)

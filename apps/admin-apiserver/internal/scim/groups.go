@@ -12,7 +12,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
-func (r *Router) groupResource(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) scimGroup {
+func (r *Router) groupResource(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember, displays map[string]string) scimGroup {
 	resource := scimGroup{
 		Schemas: []string{groupSchema}, ID: group.ID, DisplayName: group.DisplayName,
 		Meta: newMeta("Group", group.ID, group.CreatedAt, group.UpdatedAt, group.Version),
@@ -22,21 +22,48 @@ func (r *Router) groupResource(ctx context.Context, group *domain.SCIMGroup, mem
 	}
 	resource.Members = make([]memberItem, 0, len(members))
 	for _, m := range members {
-		item := memberItem{Value: m.MemberID, Type: m.MemberType}
+		item := memberItem{Value: m.MemberID, Type: m.MemberType, Display: displays[m.MemberID]}
 		if m.MemberType == "Group" {
 			item.Ref = "/scim/v2/Groups/" + m.MemberID
-			if child, err := r.groups.GetByID(ctx, m.MemberID); err == nil {
-				item.Display = child.DisplayName
-			}
 		} else {
 			item.Ref = "/scim/v2/Users/" + m.MemberID
-			if user, err := r.userRepo.GetByID(ctx, m.MemberID); err == nil {
-				item.Display = user.DisplayName
-			}
 		}
 		resource.Members = append(resource.Members, item)
 	}
 	return resource
+}
+
+// memberDisplays 按成员类型批量解析展示名，避免列表接口 N 次 GetByID。
+func (r *Router) memberDisplays(ctx context.Context, members []domain.SCIMGroupMember) map[string]string {
+	out := make(map[string]string, len(members))
+	groupIDs := make([]string, 0)
+	userIDs := make([]string, 0)
+	for _, m := range members {
+		if m.MemberType == "Group" {
+			groupIDs = append(groupIDs, m.MemberID)
+		} else {
+			userIDs = append(userIDs, m.MemberID)
+		}
+	}
+	if len(groupIDs) > 0 {
+		if q := r.groups.ListByIDs(ctx, groupIDs); q != nil {
+			var groups []*domain.SCIMGroup
+			if err := q.Find(&groups).Error; err == nil {
+				for _, group := range groups {
+					out[group.ID] = group.DisplayName
+				}
+			}
+		}
+	}
+	if len(userIDs) > 0 {
+		users, err := r.userRepo.ListByIDs(ctx, userIDs)
+		if err == nil {
+			for i := range users {
+				out[users[i].ID] = users[i].DisplayName
+			}
+		}
+	}
+	return out
 }
 
 // normalizeMembers 校验成员引用并把 $ref/type 归一化为仓储所需的 (memberID, memberType)。
@@ -103,13 +130,24 @@ func (s *groupSource) All(ctx context.Context) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		groupIDs := make([]string, 0, len(rows))
+		for i := range rows {
+			groupIDs = append(groupIDs, rows[i].ID)
+		}
+		allMembers, err := s.router.groups.ListMembersForGroups(ctx, groupIDs)
+		if err != nil {
+			return nil, err
+		}
+		membersByGroup := make(map[string][]domain.SCIMGroupMember, len(rows))
+		all := make([]domain.SCIMGroupMember, 0, len(allMembers))
+		for _, m := range allMembers {
+			membersByGroup[m.GroupID] = append(membersByGroup[m.GroupID], m)
+			all = append(all, m)
+		}
+		displays := s.router.memberDisplays(ctx, all)
 		for i := range rows {
 			group := &rows[i]
-			members, err := s.router.groups.ListMembers(ctx, group.ID)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, s.router.groupResource(ctx, group, members))
+			out = append(out, s.router.groupResource(ctx, group, membersByGroup[group.ID], displays))
 		}
 		if len(rows) < scanBatch {
 			break
@@ -170,7 +208,7 @@ func (r *Router) createGroup(c *gin.Context) {
 		return
 	}
 	c.Header("Location", "/scim/v2/Groups/"+group.ID)
-	writeResource(c, http.StatusCreated, r.groupResource(c.Request.Context(), group, members), group.Version)
+	writeResource(c, http.StatusCreated, r.groupResource(c.Request.Context(), group, members, r.memberDisplays(c.Request.Context(), members)), group.Version)
 }
 
 func (r *Router) getGroup(c *gin.Context) {
@@ -188,7 +226,7 @@ func (r *Router) getGroup(c *gin.Context) {
 		notModified(c, group.Version)
 		return
 	}
-	writeResource(c, http.StatusOK, r.groupResource(c.Request.Context(), group, members), group.Version)
+	writeResource(c, http.StatusOK, r.groupResource(c.Request.Context(), group, members, r.memberDisplays(c.Request.Context(), members)), group.Version)
 }
 
 func (r *Router) putGroup(c *gin.Context) {

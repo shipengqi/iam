@@ -29,6 +29,8 @@ func versionConflictError() error {
 type SCIMGroupRepository interface {
 	Create(ctx context.Context, group *domain.SCIMGroup) error
 	GetByID(ctx context.Context, id string) (*domain.SCIMGroup, error)
+	// ListByIDs 批量读取展示字段；返回 *gorm.DB 由调用方在 repository 包内消费。
+	ListByIDs(ctx context.Context, ids []string) *gorm.DB
 	GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMGroup, error)
 	List(ctx context.Context, offset, limit int) ([]domain.SCIMGroup, error)
 	Count(ctx context.Context) (int, error)
@@ -36,6 +38,8 @@ type SCIMGroupRepository interface {
 	Update(ctx context.Context, group *domain.SCIMGroup) error
 	Delete(ctx context.Context, id string) error
 	ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error)
+	// ListMembersForGroups 批量读取多个组的直接成员，返回按 group_id 排序的扁平行。
+	ListMembersForGroups(ctx context.Context, groupIDs []string) ([]domain.SCIMGroupMember, error)
 	// ListGroupsForMember 反查用户直接所属的 SCIM Group（用于 User.groups，只读）。
 	ListGroupsForMember(ctx context.Context, memberID string) ([]domain.SCIMGroup, error)
 	ReplaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error
@@ -81,6 +85,15 @@ func (r *GormSCIMGroupRepository) Create(ctx context.Context, group *domain.SCIM
 	now := time.Now().UTC()
 	group.CreatedAt, group.UpdatedAt = now, now
 	return scoped.Create(group).Error
+}
+
+// ListByIDs 为批量展示名查询构造租户限定句柄；调用方只消费投影列。
+func (r *GormSCIMGroupRepository) ListByIDs(ctx context.Context, ids []string) *gorm.DB {
+	scoped, err := r.scoped(ctx)
+	if err != nil || len(ids) == 0 {
+		return nil
+	}
+	return scoped.Model(&domain.SCIMGroup{}).Select("id, display_name").Where("deleted_at IS NULL AND id IN ?", ids)
 }
 
 func (r *GormSCIMGroupRepository) GetByID(ctx context.Context, id string) (*domain.SCIMGroup, error) {
@@ -190,12 +203,29 @@ func (r *GormSCIMGroupRepository) Delete(ctx context.Context, id string) error {
 }
 
 func (r *GormSCIMGroupRepository) ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error) {
+	members, err := r.ListMembersForGroups(ctx, []string{groupID})
+	if err != nil || len(members) == 0 || members[0].GroupID != groupID {
+		return members, err
+	}
+	end := 1
+	for end < len(members) && members[end].GroupID == groupID {
+		end++
+	}
+	return members[:end], nil
+}
+
+// ListMembersForGroups 批量读取多个组的直接成员，返回按 group_id/member_type/member_id
+// 排序的扁平行；调用方按 GroupID 分段消费。
+func (r *GormSCIMGroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []string) ([]domain.SCIMGroupMember, error) {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var members []domain.SCIMGroupMember
-	err = scoped.Where("group_id = ?", groupID).Order("member_type, member_id").Find(&members).Error
+	if len(groupIDs) == 0 {
+		return members, nil
+	}
+	err = scoped.Model(&domain.SCIMGroupMember{}).Select("tenant_id, group_id, member_id, member_type").Where("group_id IN ?", groupIDs).Order("group_id, member_type, member_id").Find(&members).Error
 	return members, err
 }
 

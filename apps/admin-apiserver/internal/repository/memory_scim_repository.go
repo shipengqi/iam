@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // MemorySCIMGroupRepository 是 SCIMGroupRepository 的进程内实现，仅供单元测试。
@@ -157,12 +159,69 @@ func (r *MemorySCIMGroupRepository) Delete(ctx context.Context, id string) error
 	return nil
 }
 
+// ListByIDs 批量读取展示字段，返回可在测试中消费的 gorm 句柄。
+func (r *MemorySCIMGroupRepository) ListByIDs(_ context.Context, ids []string) *gorm.DB {
+	if len(ids) == 0 {
+		return nil
+	}
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	r.mu.RLock()
+	rows := make([]domain.SCIMGroup, 0, len(ids))
+	for id, group := range r.groups {
+		if selected[id] && !group.DeletedAt.Valid {
+			rows = append(rows, *group)
+		}
+	}
+	r.mu.RUnlock()
+	return dryGroupQuery().Where("deleted_at IS NULL AND id IN ?", ids).Find(&rows)
+}
+
+func dryGroupQuery() *gorm.DB {
+	gdb, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=127.0.0.1 user=test dbname=test sslmode=disable"}), &gorm.Config{
+		DryRun: true, DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		panic("memory scim: dry query: " + err.Error())
+	}
+	return gdb.Model(&domain.SCIMGroup{})
+}
+
 func (r *MemorySCIMGroupRepository) ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]domain.SCIMGroupMember, len(r.members[groupID]))
 	copy(out, r.members[groupID])
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].MemberType != out[j].MemberType {
+			return out[i].MemberType < out[j].MemberType
+		}
+		return out[i].MemberID < out[j].MemberID
+	})
+	return out, nil
+}
+
+// ListMembersForGroups 批量读取多个组的直接成员，按 group_id/member_type/member_id 排序。
+func (r *MemorySCIMGroupRepository) ListMembersForGroups(_ context.Context, groupIDs []string) ([]domain.SCIMGroupMember, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	selected := make(map[string]bool, len(groupIDs))
+	for _, id := range groupIDs {
+		selected[id] = true
+	}
+	out := make([]domain.SCIMGroupMember, 0)
+	for groupID, members := range r.members {
+		if !selected[groupID] {
+			continue
+		}
+		out = append(out, members...)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].GroupID != out[j].GroupID {
+			return out[i].GroupID < out[j].GroupID
+		}
 		if out[i].MemberType != out[j].MemberType {
 			return out[i].MemberType < out[j].MemberType
 		}

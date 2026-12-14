@@ -185,6 +185,28 @@ func TestListBeyondOldScanCapReturnsRealTotal(t *testing.T) {
 
 // TestListTotalIgnoresDeclaredMaxResults 锁定 filter.maxResults=200 的语义：
 // 它只约束单页 count，不截断 totalResults（全集匹配数）。
+func TestListProjectsOnlyRequestedPage(t *testing.T) {
+	resources := make([]any, 0, 100)
+	for i := 0; i < 100; i++ {
+		resources = append(resources, testUser(fmt.Sprintf("u%03d", i), fmt.Sprintf("user%03d", i), "Bulk", true))
+	}
+	var projected int
+	lister := &queryLister{source: &sliceSource{resources: resources}, projectCount: &projected}
+	page, err := lister.List(context.Background(), Criteria{StartIndex: 31, Count: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected != 5 {
+		t.Fatalf("projected %d resources, want only the 5-page slice", projected)
+	}
+	if page.TotalResults != len(resources) {
+		t.Fatalf("totalResults = %d, want %d", page.TotalResults, len(resources))
+	}
+	if ids := resourceIDs(t, page.Resources); !reflect.DeepEqual(ids, []string{"u030", "u031", "u032", "u033", "u034"}) {
+		t.Fatalf("ids = %v, want the requested page", ids)
+	}
+}
+
 func TestListTotalIgnoresDeclaredMaxResults(t *testing.T) {
 	const matches = 250
 	resources := make([]any, 0, matches)

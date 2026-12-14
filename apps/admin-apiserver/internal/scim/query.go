@@ -49,7 +49,8 @@ type InvalidCriteria struct {
 func (e *InvalidCriteria) Error() string { return e.Message }
 
 type queryLister struct {
-	source Source
+	source       Source
+	projectCount *int
 }
 
 // NewLister 用给定数据源构造查询 module。
@@ -85,8 +86,14 @@ func (l *queryLister) List(ctx context.Context, criteria Criteria) (Page, error)
 	if err != nil {
 		return Page{}, invalidCriteria(err.Error())
 	}
-	projected := make([]any, 0, len(sorted))
-	for _, resource := range sorted {
+	// 先切片再投影：请求一页只需要裁剪这一页的属性，不能为全集做 N 次 JSON
+	// 序列化与 map 构造（ADMIN-13）。
+	pageResources := slicePage(sorted, criteria.StartIndex, criteria.Count)
+	projected := make([]any, 0, len(pageResources))
+	for _, resource := range pageResources {
+		if l.projectCount != nil {
+			*l.projectCount++
+		}
 		item, err := projectResource(resource, criteria.Attributes, criteria.ExcludedAttributes)
 		if err != nil {
 			return Page{}, invalidCriteria(err.Error())
@@ -94,7 +101,7 @@ func (l *queryLister) List(ctx context.Context, criteria Criteria) (Page, error)
 		projected = append(projected, item)
 	}
 	return Page{
-		Resources:    slicePage(projected, criteria.StartIndex, criteria.Count),
+		Resources:    projected,
 		TotalResults: len(matched),
 		StartIndex:   criteria.StartIndex,
 		ItemsPerPage: criteria.Count,

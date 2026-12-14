@@ -20,7 +20,7 @@ func TestExpandNestedAndInactiveUsers(t *testing.T) {
 	}, []string{"u1", "u2"})
 	got, err := (groupgrant.Expander{}).Expand(context.Background(), "t1", graph, []groupgrant.Binding{
 		{TenantID: "t1", GroupID: "g1", RoleCode: "reader"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestExpandBlocksDirectAndIndirectCycles(t *testing.T) {
 	}, []string{"u1"})
 	got, err := (groupgrant.Expander{}).Expand(context.Background(), "t1", graph, []groupgrant.Binding{
 		{TenantID: "t1", GroupID: "g1", RoleCode: "reader"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("cycles must be skipped, not fail: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestExpandDepthLimitFailsClosed(t *testing.T) {
 	members = append(members, member("g"+string(rune('a'+11)), "u1", "User"))
 	_, err := (groupgrant.Expander{}).Expand(context.Background(), "t1",
 		groupgrant.NewGraph(members, []string{"u1"}),
-		[]groupgrant.Binding{{TenantID: "t1", GroupID: "ga", RoleCode: "reader"}})
+		[]groupgrant.Binding{{TenantID: "t1", GroupID: "ga", RoleCode: "reader"}}, "")
 	if !errors.Is(err, groupgrant.ErrDepthExceeded) {
 		t.Fatalf("depth error = %v, want ErrDepthExceeded", err)
 	}
@@ -81,7 +81,7 @@ func TestExpandDedupAndFilter(t *testing.T) {
 			{TenantID: "t1", GroupID: "g1", RoleCode: "writer"},
 			{TenantID: "t1", GroupID: "g1", RoleCode: "gone", ExpiresAt: &expired},
 			{TenantID: "t2", GroupID: "g1", RoleCode: "other"},
-		})
+		}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,5 +90,21 @@ func TestExpandDedupAndFilter(t *testing.T) {
 	}
 	if got[0].Role != "reader" || got[1].Role != "writer" {
 		t.Fatalf("roles = %s/%s", got[0].Role, got[1].Role)
+	}
+}
+
+func TestExpandOnlyRequestedSubject(t *testing.T) {
+	graph := groupgrant.NewGraph([]groupgrant.Member{
+		member("g1", "u1", "User"), member("g1", "g2", "Group"),
+		member("g2", "u2", "User"),
+	}, []string{"u1", "u2"})
+	got, err := (groupgrant.Expander{}).Expand(context.Background(), "t1", graph, []groupgrant.Binding{
+		{TenantID: "t1", GroupID: "g1", RoleCode: "reader"},
+	}, "u2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Subject != "u2" {
+		t.Fatalf("bindings = %+v, want only u2", got)
 	}
 }

@@ -71,7 +71,8 @@ type grantKey struct {
 
 // Expand 把组绑定展开为 user subject 绑定。组绑定恒为 tenant 级：OrgID 为空、
 // Inherit 为 false。跨租户输入、过期绑定、停用/删除用户均不产出。
-func (e Expander) Expand(_ context.Context, tenantID string, graph Graph, bindings []Binding) ([]rbac.RoleBinding, error) {
+// subject 非空时只展开该用户，供按请求主体收窄查询后的授权视图。
+func (e Expander) Expand(_ context.Context, tenantID string, graph Graph, bindings []Binding, subject string) ([]rbac.RoleBinding, error) {
 	now := time.Now().UTC()
 	if e.Now != nil {
 		now = e.Now().UTC()
@@ -99,6 +100,9 @@ func (e Expander) Expand(_ context.Context, tenantID string, graph Graph, bindin
 				}
 				switch member.MemberType {
 				case "User":
+					if subject != "" && member.MemberID != subject {
+						continue
+					}
 					if !graph.activeUsers[member.MemberID] {
 						continue
 					}

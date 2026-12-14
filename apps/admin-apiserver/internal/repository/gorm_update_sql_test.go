@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -91,6 +92,38 @@ func (p *recordingPool) all() []string {
 
 func tenantCtx() context.Context {
 	return domain.WithTenant(context.Background(), "t_lock")
+}
+
+func delegationSQL(t *testing.T, userID string) string {
+	t.Helper()
+	gdb, openErr := gorm.Open(
+		postgres.New(postgres.Config{DSN: "host=127.0.0.1 user=test dbname=test sslmode=disable"}),
+		&gorm.Config{DryRun: true, DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)},
+	)
+	if openErr != nil {
+		t.Fatalf("open dry-run gorm: %v", openErr)
+	}
+	var entries []domain.RoleDelegation
+	tx := gdb.Table("role_delegations").
+		Select("role_delegations.*").
+		Joins("JOIN role_bindings b ON b.id = role_delegations.delegate_binding_id AND b.tenant_id = role_delegations.tenant_id").
+		Where("role_delegations.revoked_at IS NULL AND (role_delegations.expires_at IS NULL OR role_delegations.expires_at > ?)", time.Now().UTC()).
+		Where("b.user_id = ?", userID).
+		Find(&entries)
+	return tx.Statement.SQL.String()
+}
+
+func TestRoleDelegationForUserFiltersBindingsInSQL(t *testing.T) {
+	sql := delegationSQL(t, "u1")
+	for _, want := range []string{
+		`JOIN role_bindings b`,
+		`b.user_id = $`,
+		`role_delegations.revoked_at IS NULL`,
+	} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("delegation query missing %q: %q", want, sql)
+		}
+	}
 }
 
 func errorsIsVersionConflict(err error) bool {

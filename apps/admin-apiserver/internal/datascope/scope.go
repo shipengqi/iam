@@ -104,15 +104,11 @@ func (r *Resolver) Resolve(ctx context.Context, subject, resource, action string
 	}
 	// Group-derived grants are part of the same authoritative view the
 	// Enforcer consumes. They must widen this scope identically.
-	grants, err := groupgrant.NewReader(r.store).Load(ctx, tenantID)
+	grants, err := groupgrant.NewReader(r.store).LoadForSubject(ctx, tenantID, subject)
 	if err != nil {
 		return Scope{}, err
 	}
-	for _, grant := range grants {
-		if grant.Subject == subject {
-			bindings = append(bindings, grant)
-		}
-	}
+	bindings = append(bindings, grants...)
 
 	var orgs []domain.Org
 	if err := q.Select("id, path").Find(&orgs).Error; err != nil {

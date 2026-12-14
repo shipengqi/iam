@@ -125,6 +125,20 @@ func (r *GormUserRepository) GetByID(ctx context.Context, id string) (*domain.Us
 	return &u, err
 }
 
+// ListByIDs 批量返回指定用户的展示字段；租户限定复用统一 scoped seam。
+func (r *GormUserRepository) ListByIDs(ctx context.Context, ids []string) ([]domain.User, error) {
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var users []domain.User
+	if len(ids) == 0 {
+		return users, nil
+	}
+	err = s.Select("id, display_name").Where("id IN ?", ids).Find(&users).Error
+	return users, err
+}
+
 func (r *GormUserRepository) getByField(ctx context.Context, field, value string) (*domain.User, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {

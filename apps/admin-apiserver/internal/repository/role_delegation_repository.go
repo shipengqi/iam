@@ -24,10 +24,19 @@ func NewGormRoleDelegationRepository(store *db.Store) *GormRoleDelegationReposit
 
 var ErrDelegationScope = errors.New("delegation: invalid source, role or complete scope")
 
-func delegationFacts(q *gorm.DB, tid string, e domain.RoleDelegation) (domain.RoleBinding, map[string]string, error) {
-	fresh := func() *gorm.DB {
-		return q.Session(&gorm.Session{NewDB: true, Context: q.Statement.Context}).Where("tenant_id = ?", tid)
-	}
+type delegationFactsQuery struct {
+	q     *gorm.DB
+	tid   string
+	paths map[string]string
+}
+
+func (f *delegationFactsQuery) fresh() *gorm.DB {
+	return f.q.Session(&gorm.Session{NewDB: true, Context: f.q.Statement.Context}).Where("tenant_id = ?", f.tid)
+}
+
+// Check 验证委托源绑定、角色与目标 scope，并按需加载目标组织路径。
+func (f *delegationFactsQuery) Check(e domain.RoleDelegation) (domain.RoleBinding, map[string]string, error) {
+	fresh := f.fresh
 	var b domain.RoleBinding
 	if err := membership.EffectiveBindings(fresh()).First(&b, "id = ?", e.DelegateBindingID).Error; err != nil {
 		return b, nil, err
@@ -39,11 +48,16 @@ func delegationFacts(q *gorm.DB, tid string, e domain.RoleDelegation) (domain.Ro
 	if e.ScopeType != role.ScopeType || (role.OrgID != "" && role.OrgID != e.OrgID) {
 		return b, nil, ErrDelegationScope
 	}
-	var orgs []domain.Org
-	if err := fresh().Where("status = 'active'").Find(&orgs).Error; err != nil {
-		return b, nil, err
+	if f.paths == nil {
+		f.paths = map[string]string{}
 	}
-	paths := map[string]string{}
+	paths := f.paths
+	var orgs []domain.Org
+	if _, loaded := paths[e.OrgID]; !loaded {
+		if err := fresh().Where("status = 'active' AND id = ?", e.OrgID).Find(&orgs).Error; err != nil {
+			return b, nil, err
+		}
+	}
 	for _, o := range orgs {
 		paths[o.ID] = o.Path
 	}
@@ -56,8 +70,8 @@ func delegationFacts(q *gorm.DB, tid string, e domain.RoleDelegation) (domain.Ro
 	if b.SourceType == domain.BindingMembership {
 		sourceScope = domain.ScopeOrganization
 	}
-	source := rbac.Scope{TenantID: tid, Type: sourceScope, OrgID: b.OrgID, Inherit: b.Inherit}
-	target := rbac.Scope{TenantID: tid, Type: e.ScopeType, OrgID: e.OrgID, Inherit: e.Inherit}
+	source := rbac.Scope{TenantID: f.tid, Type: sourceScope, OrgID: b.OrgID, Inherit: b.Inherit}
+	target := rbac.Scope{TenantID: f.tid, Type: e.ScopeType, OrgID: e.OrgID, Inherit: e.Inherit}
 	if !source.Contains(target, paths) {
 		return b, nil, ErrDelegationScope
 	}
@@ -71,7 +85,7 @@ func (r *GormRoleDelegationRepository) Create(ctx context.Context, e *domain.Rol
 			return err
 		}
 		return r.store.Transaction(ctx, func(tx *gorm.DB) error {
-			if _, _, err := delegationFacts(tx, tid, *e); err != nil {
+			if _, _, err := (&delegationFactsQuery{q: tx, tid: tid}).Check(*e); err != nil {
 				return err
 			}
 			e.ID = uuid.NewString()
@@ -103,21 +117,24 @@ func (r *GormRoleDelegationRepository) ForUser(ctx context.Context, userID strin
 	if err != nil {
 		return nil, err
 	}
+	// 一次 join 锁定目标用户的有效委托；不再全租户扫描后逐条回查 binding。
 	var entries []domain.RoleDelegation
-	if err := q.Where("revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", time.Now().UTC()).Find(&entries).Error; err != nil {
+	err = q.Table("role_delegations").
+		Select("role_delegations.*").
+		Joins("JOIN role_bindings b ON b.id = role_delegations.delegate_binding_id AND b.tenant_id = role_delegations.tenant_id").
+		Where("role_delegations.revoked_at IS NULL AND (role_delegations.expires_at IS NULL OR role_delegations.expires_at > ?)", time.Now().UTC()).
+		Where("b.user_id = ?", userID).
+		Find(&entries).Error
+	if err != nil {
 		return nil, err
 	}
-	out := []domain.RoleDelegation{}
+	out := make([]domain.RoleDelegation, 0, len(entries))
+	facts := &delegationFactsQuery{q: q, tid: tid, paths: map[string]string{}}
 	for _, e := range entries {
-		b, _, err := delegationFacts(q, tid, e)
-		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrDelegationScope) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if b.UserID == userID {
+		if _, _, err := facts.Check(e); err == nil {
 			out = append(out, e)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, ErrDelegationScope) {
+			return nil, err
 		}
 	}
 	return out, nil

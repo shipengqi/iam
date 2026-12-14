@@ -100,6 +100,19 @@ func (r *MemoryUserRepository) GetByID(ctx context.Context, id string) (*domain.
 	return &clone, nil
 }
 
+// ListByIDs 批量读取指定用户，跳过已软删记录。
+func (r *MemoryUserRepository) ListByIDs(_ context.Context, ids []string) ([]domain.User, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.User, 0, len(ids))
+	for _, id := range ids {
+		if u, ok := r.users[id]; ok && !u.DeletedAt.Valid {
+			out = append(out, *u)
+		}
+	}
+	return out, nil
+}
+
 func (r *MemoryUserRepository) getByIndex(index map[string]string, value string) (*domain.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
