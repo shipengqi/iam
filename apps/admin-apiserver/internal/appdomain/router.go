@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +19,11 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
+)
+
+const (
+	maxConcurrentVerifications = 8
+	verificationTimeout        = 10 * time.Second
 )
 
 // Authorizer 验签解析身份，并在管理员代操作时做管理面权限判定。
@@ -37,13 +43,24 @@ type Router struct {
 	auth    Authorizer
 	apps    AppReader
 	domains *service.AppDomainService
+
+	bgCtx  context.Context
+	cancel context.CancelFunc
+	slots  chan struct{}
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
 }
 
 func NewRouter(auth Authorizer, apps AppReader, domains *service.AppDomainService) *Router {
 	if auth == nil || apps == nil || domains == nil {
 		panic("appdomain: incomplete dependencies")
 	}
-	r := &Router{engine: gin.New(), auth: auth, apps: apps, domains: domains}
+	bgCtx, cancel := context.WithCancel(context.Background())
+	r := &Router{
+		engine: gin.New(), auth: auth, apps: apps, domains: domains,
+		bgCtx: bgCtx, cancel: cancel, slots: make(chan struct{}, maxConcurrentVerifications),
+	}
 	r.engine.Use(gin.Recovery())
 	r.engine.POST("/api/v1/apps/:appID/domains/:domain/verify", r.startVerification)
 	r.engine.GET("/api/v1/apps/:appID/domains/:domain/verify-status", r.verificationStatus)
@@ -51,6 +68,63 @@ func NewRouter(auth Authorizer, apps AppReader, domains *service.AppDomainServic
 }
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.engine.ServeHTTP(w, req) }
+
+// Shutdown 取消后台验证并等待已启动任务退出；与 HTTP server 的优雅关闭共用超时。
+func (r *Router) Shutdown(ctx context.Context) error {
+	r.mu.Lock()
+	if !r.closed {
+		r.closed = true
+		r.cancel()
+	}
+	r.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// acquireSlot 非阻塞占用一个后台验证名额；满载或已关闭时拒绝而不是堆积 goroutine。
+func (r *Router) acquireSlot() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false
+	}
+	select {
+	case r.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Router) releaseSlot() { <-r.slots }
+
+func (r *Router) launchVerification(appID, name, tenantID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer r.releaseSlot()
+		bgCtx, cancel := context.WithTimeout(domain.WithTenant(r.bgCtx, tenantID), verificationTimeout)
+		defer cancel()
+		if _, err := r.domains.Complete(bgCtx, appID, name); err != nil {
+			_ = err
+		}
+	}()
+	return true
+}
 
 // authorizeCaller 返回已绑定租户与用户的 context；service actor 只能是目标应用自身。
 func (r *Router) authorizeCaller(c *gin.Context, appID string) (context.Context, context.CancelFunc, string, bool) {
@@ -126,19 +200,22 @@ func (r *Router) startVerification(c *gin.Context) {
 		return
 	}
 	defer cancel()
+	if !r.acquireSlot() {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "domain verification is busy", nil))
+		return
+	}
 	result, err := r.domains.Start(ctx, appID, name)
 	if err != nil {
+		r.releaseSlot()
 		response.Fail(c.Writer, err)
 		return
 	}
 	// 202 后由 IAM 主动拉取；后台任务不继承请求 timeout，也不把失败伪装成成功。
-	bgCtx, cancel := context.WithTimeout(domain.WithTenant(context.WithoutCancel(ctx), tenantOf(ctx)), 10*time.Second)
-	go func() {
-		defer cancel()
-		if _, err := r.domains.Complete(bgCtx, appID, name); err != nil {
-			_ = err
-		}
-	}()
+	if !r.launchVerification(appID, name, tenantOf(ctx)) {
+		r.releaseSlot()
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "domain verification is busy", nil))
+		return
+	}
 	c.JSON(http.StatusAccepted, result)
 }
 

@@ -95,6 +95,13 @@ func NewHTTPFetcher() *HTTPFetcher {
 
 func newHTTPFetcher(lookup lookupFunc, dial dialFunc) *HTTPFetcher {
 	transport := &http.Transport{
+		// 目标由租户配置的任意域名决定，不复用空闲连接以免长期占用 TLS 连接。
+		DisableKeepAlives:     true,
+		MaxIdleConns:          1,
+		MaxIdleConnsPerHost:   1,
+		IdleConnTimeout:       5 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 5 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil || port != "443" || net.ParseIP(host) != nil {

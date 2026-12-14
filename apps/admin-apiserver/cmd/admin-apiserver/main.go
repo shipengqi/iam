@@ -154,8 +154,13 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
+	srvErr := srv.Shutdown(ctx)
+	appErr := app.Shutdown(ctx)
+	if appErr != nil {
+		logger.Error("background shutdown failed", "error", appErr)
+	}
+	if srvErr != nil {
+		logger.Error("graceful shutdown failed", "error", srvErr)
 		os.Exit(1)
 	}
 	logger.Info("admin-apiserver stopped")

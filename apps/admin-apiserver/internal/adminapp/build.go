@@ -67,7 +67,16 @@ type Infra struct {
 // App is the runnable admin surface. The caller owns the HTTP server and
 // shuts it down; this module owns only the graph behind Handler.
 type App struct {
-	Handler http.Handler
+	Handler  http.Handler
+	shutdown func(context.Context) error
+}
+
+// Shutdown 取消并等待模块内的后台任务，与 HTTP server 优雅关闭配合使用。
+func (a *App) Shutdown(ctx context.Context) error {
+	if a == nil || a.shutdown == nil {
+		return nil
+	}
+	return a.shutdown(ctx)
 }
 
 // Build constructs, wires and validates the whole admin graph. There is no
@@ -146,11 +155,15 @@ func Build(infra Infra) (*App, error) {
 	// 会话鉴权是两套语义，因此单独挂载而不是塞进管理面中间件。
 	appPermissionSvc := service.NewAppPermissionService(
 		repository.NewGormAppPermissionRepository(store), appRepo)
+	appDomainRouter := appdomain.NewRouter(infra.AuthClient, appRepo, domainSvc)
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store),
 		repository.NewGormSCIMUserExtRepository(store),
 	)).WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc)).
-		WithAppDomainSelfService(appdomain.NewRouter(infra.AuthClient, appRepo, domainSvc))
-	return &App{Handler: httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router)}, nil
+		WithAppDomainSelfService(appDomainRouter)
+	return &App{
+		Handler:  httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
+		shutdown: appDomainRouter.Shutdown,
+	}, nil
 }

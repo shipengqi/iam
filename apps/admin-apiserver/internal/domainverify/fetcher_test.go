@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"testing"
+	"time"
 )
 
 func TestValidDomainRejectsIPPortAndUnicode(t *testing.T) {
@@ -57,6 +59,29 @@ func TestValidateChallengeUsesExactResourceAndChallenge(t *testing.T) {
 	doc.Resource = "https://api.example.com"
 	if err := ValidateChallenge(doc, "api.example.com", "wrong"); !errors.Is(err, ErrInvalidDoc) {
 		t.Fatalf("challenge mismatch must fail: %v", err)
+	}
+}
+
+func TestHTTPFetcherDisablesIdleConnectionReuse(t *testing.T) {
+	fetcher := NewHTTPFetcher()
+	transport, ok := fetcher.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T, want *http.Transport", fetcher.client.Transport)
+	}
+	if !transport.DisableKeepAlives {
+		t.Fatal("domain verify transport must not keep idle connections")
+	}
+	if transport.MaxIdleConns > 1 || transport.MaxIdleConnsPerHost > 1 {
+		t.Fatalf("idle connection caps = %d/%d, want <= 1", transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
+	}
+	if transport.IdleConnTimeout <= 0 || transport.IdleConnTimeout > 5*time.Second {
+		t.Fatalf("IdleConnTimeout = %v, want (0, 5s]", transport.IdleConnTimeout)
+	}
+	if transport.TLSHandshakeTimeout <= 0 || transport.TLSHandshakeTimeout > 5*time.Second {
+		t.Fatalf("TLSHandshakeTimeout = %v, want (0, 5s]", transport.TLSHandshakeTimeout)
+	}
+	if transport.ResponseHeaderTimeout <= 0 || transport.ResponseHeaderTimeout > 5*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want (0, 5s]", transport.ResponseHeaderTimeout)
 	}
 }
 

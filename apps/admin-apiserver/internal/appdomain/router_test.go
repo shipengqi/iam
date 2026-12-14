@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +45,7 @@ func (s *stubApps) GetByID(_ context.Context, id string) (*domain.App, error) {
 }
 
 type memoryRepo struct {
+	mu   sync.Mutex
 	rows map[string]domain.AppVerifiedDomain
 }
 
@@ -50,6 +54,8 @@ func newMemoryRepo() *memoryRepo {
 }
 func key(appID, name string) string { return appID + "|" + name }
 func (m *memoryRepo) Get(_ context.Context, appID, name string) (*domain.AppVerifiedDomain, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	row, ok := m.rows[key(appID, name)]
 	if !ok {
 		return nil, repository.ErrNotFound
@@ -57,6 +63,8 @@ func (m *memoryRepo) Get(_ context.Context, appID, name string) (*domain.AppVeri
 	return &row, nil
 }
 func (m *memoryRepo) Save(_ context.Context, row domain.AppVerifiedDomain) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.rows[key(row.AppID, row.Domain)] = row
 	return nil
 }
@@ -80,6 +88,10 @@ type fixture struct {
 }
 
 func newFixture() *fixture {
+	return newFixtureWithFetcher(failingFetcher{})
+}
+
+func newFixtureWithFetcher(fetcher domainverify.Fetcher) *fixture {
 	gin.SetMode(gin.TestMode)
 	auth := &stubAuth{validated: &authpb.ValidateTokenResponse{
 		Valid: true, UserId: "u1", TenantId: "t1", ActorType: "service", ClientId: "app-client",
@@ -87,7 +99,7 @@ func newFixture() *fixture {
 	apps := &stubApps{apps: map[string]*domain.App{
 		"app1": {ID: "app1", TenantID: "t1", ClientID: "app-client"},
 	}}
-	svc := service.NewAppDomainService(newMemoryRepo(), failingFetcher{})
+	svc := service.NewAppDomainService(newMemoryRepo(), fetcher)
 	return &fixture{router: appdomain.NewRouter(auth, apps, svc), auth: auth}
 }
 
@@ -148,5 +160,142 @@ func TestDomainVerifyRequiresTokenAndTenant(t *testing.T) {
 	f.router.ServeHTTP(w, req)
 	if w.Code == http.StatusOK {
 		t.Fatal("missing tenant must not return 200")
+	}
+}
+
+type gateFetcher struct {
+	started   chan struct{}
+	release   chan struct{}
+	waitCtx   bool
+	active    atomic.Int32
+	maxActive atomic.Int32
+	calls     atomic.Int32
+	canceled  atomic.Bool
+}
+
+func (f *gateFetcher) Fetch(ctx context.Context, _ string) (domainverify.Document, error) {
+	active := f.active.Add(1)
+	for {
+		max := f.maxActive.Load()
+		if active <= max || f.maxActive.CompareAndSwap(max, active) {
+			break
+		}
+	}
+	defer f.active.Add(-1)
+	f.calls.Add(1)
+	if f.started != nil {
+		f.started <- struct{}{}
+	}
+	if f.waitCtx {
+		<-ctx.Done()
+		f.canceled.Store(true)
+		return domainverify.Document{}, ctx.Err()
+	}
+	if f.release != nil {
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			f.canceled.Store(true)
+			return domainverify.Document{}, ctx.Err()
+		}
+	}
+	return domainverify.Document{}, errors.New("no metadata in gate")
+}
+
+func TestDomainVerifyBoundsConcurrentBackgroundVerifications(t *testing.T) {
+	const (
+		limit = 8
+		total = 24
+	)
+	fetcher := &gateFetcher{
+		started: make(chan struct{}, total),
+		release: make(chan struct{}),
+	}
+	f := newFixtureWithFetcher(fetcher)
+
+	var wg sync.WaitGroup
+	codes := make(chan int, total)
+	for i := 0; i < total; i++ {
+		name := fmt.Sprintf("api%d.example.com", i)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := f.request(http.MethodPost, "/api/v1/apps/app1/domains/"+name+"/verify", "token")
+			codes <- w.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+
+	accepted, busy := 0, 0
+	for code := range codes {
+		switch code {
+		case http.StatusAccepted:
+			accepted++
+		case http.StatusServiceUnavailable:
+			busy++
+		default:
+			t.Fatalf("unexpected status = %d", code)
+		}
+	}
+	if accepted != limit || busy != total-limit {
+		t.Fatalf("accepted = %d, busy = %d, want %d/%d", accepted, busy, limit, total-limit)
+	}
+	for i := 0; i < accepted; i++ {
+		select {
+		case <-fetcher.started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("background verification %d did not start", i)
+		}
+	}
+	if got := fetcher.maxActive.Load(); got > limit {
+		t.Fatalf("max concurrent verifications = %d, want <= %d", got, limit)
+	}
+	if got := fetcher.active.Load(); got != limit {
+		t.Fatalf("active verifications = %d, want %d", got, limit)
+	}
+
+	close(fetcher.release)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := f.router.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown = %v", err)
+	}
+	if got := fetcher.calls.Load(); got != limit {
+		t.Fatalf("fetch calls = %d, want %d", got, limit)
+	}
+}
+
+func TestDomainVerifyShutdownCancelsAndStopsBackgroundWork(t *testing.T) {
+	fetcher := &gateFetcher{started: make(chan struct{}, 1), waitCtx: true}
+	f := newFixtureWithFetcher(fetcher)
+	path := "/api/v1/apps/app1/domains/api.example.com/verify"
+
+	w := f.request(http.MethodPost, path, "token")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("verify status = %d, body = %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-fetcher.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background verification did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := f.router.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown = %v", err)
+	}
+	if !fetcher.canceled.Load() {
+		t.Fatal("shutdown did not cancel the background verification context")
+	}
+
+	before := fetcher.calls.Load()
+	w = f.request(http.MethodPost, path, "token")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("verify after shutdown status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if got := fetcher.calls.Load(); got != before {
+		t.Fatalf("fetch calls after shutdown = %d, want %d", got, before)
 	}
 }
