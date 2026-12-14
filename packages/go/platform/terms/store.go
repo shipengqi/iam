@@ -27,6 +27,11 @@ func (s *GormStore) scoped(ctx context.Context, tenantID string) (context.Contex
 	return db.BindTenant(ctx, tenantID)
 }
 
+// Active 只返回每个 kind 的最新生效版本。发布新版本不会删除旧版本，
+// 因此「已生效」不等于「当前生效」：旧版本必须继续留在库里，但不能再
+// 出现在强制同意集合中。排序与去重规则：effective_at 最大者优先，
+// 同 effective_at 时 created_at 最新者优先，仍相同则以 id 兜底，
+// 保证每个 kind 恰好返回一行。
 func (s *GormStore) Active(ctx context.Context, tenantID string, now time.Time) ([]domain.TermsVersion, error) {
 	bound, err := s.scoped(ctx, tenantID)
 	if err != nil {
@@ -37,7 +42,20 @@ func (s *GormStore) Active(ctx context.Context, tenantID string, now time.Time) 
 		return nil, err
 	}
 	var rows []domain.TermsVersion
-	if err := q.Where("effective_at <= ?", now).Find(&rows).Error; err != nil {
+	// 用 NOT EXISTS 而不是窗口函数：PostgreSQL/MySQL 都能把它压到
+	// (tenant_id, kind, effective_at DESC) 索引上，也不依赖 MySQL 8。
+	if err := q.Where("effective_at <= ?", now).
+		Where(`NOT EXISTS (
+			SELECT 1 FROM terms_versions AS newer
+			WHERE newer.tenant_id = terms_versions.tenant_id
+			  AND newer.kind = terms_versions.kind
+			  AND newer.effective_at <= ?
+			  AND (newer.effective_at > terms_versions.effective_at
+			    OR (newer.effective_at = terms_versions.effective_at AND newer.created_at > terms_versions.created_at)
+			    OR (newer.effective_at = terms_versions.effective_at AND newer.created_at = terms_versions.created_at AND newer.id > terms_versions.id))
+		)`, now).
+		Order("kind ASC, effective_at DESC, created_at DESC, id DESC").
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil

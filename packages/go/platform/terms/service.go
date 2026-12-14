@@ -23,6 +23,8 @@ func ContentHash(content string) string {
 }
 
 // Store 是条款版本与接受记录的持久化 seam。
+// Active 必须返回每个 kind 当前生效的那一版（每个 kind 至多一条）：
+// 历史版本可以保留在库里，但不能再进入强制同意集合。
 type Store interface {
 	Active(ctx context.Context, tenantID string, now time.Time) ([]domain.TermsVersion, error)
 	Accepted(ctx context.Context, tenantID, userID string) ([]string, error)
@@ -167,9 +169,9 @@ func ValidateContent(version domain.TermsVersion) error {
 
 // MemoryStore 是本地/测试 seam，不持久化。
 type MemoryStore struct {
-	mu        sync.Mutex
-	versions  map[string][]domain.TermsVersion
-	accepted  map[string][]string
+	mu       sync.Mutex
+	versions map[string][]domain.TermsVersion
+	accepted map[string][]string
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -188,16 +190,43 @@ func (m *MemoryStore) AddVersions(tenantID string, versions ...domain.TermsVersi
 	}
 }
 
+// Active 与 GormStore 保持同一语义：每个 kind 只给最新生效版本。
+// 排序规则同样是 effective_at > created_at > id，保证本地 seam 不会掩盖
+// 生产环境的去重行为。
 func (m *MemoryStore) Active(_ context.Context, tenantID string, now time.Time) ([]domain.TermsVersion, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := []domain.TermsVersion{}
+	latest := map[string]domain.TermsVersion{}
 	for _, v := range m.versions[tenantID] {
-		if !v.EffectiveAt.After(now) {
-			out = append(out, v)
+		if v.EffectiveAt.After(now) {
+			continue
+		}
+		current, ok := latest[v.Kind]
+		if !ok || newerVersion(v, current) {
+			latest[v.Kind] = v
 		}
 	}
+	kinds := make([]string, 0, len(latest))
+	for kind := range latest {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	out := make([]domain.TermsVersion, 0, len(kinds))
+	for _, kind := range kinds {
+		out = append(out, latest[kind])
+	}
 	return out, nil
+}
+
+// newerVersion 判断 a 是否应当取代 b 成为同一 kind 的当前生效版本。
+func newerVersion(a, b domain.TermsVersion) bool {
+	if !a.EffectiveAt.Equal(b.EffectiveAt) {
+		return a.EffectiveAt.After(b.EffectiveAt)
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.After(b.CreatedAt)
+	}
+	return a.ID > b.ID
 }
 
 func (m *MemoryStore) Accepted(_ context.Context, tenantID, userID string) ([]string, error) {
