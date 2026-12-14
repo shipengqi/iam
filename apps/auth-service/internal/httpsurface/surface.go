@@ -155,11 +155,21 @@ func (s *Surface) TenantContext(req *http.Request) (context.Context, string) {
 	return domain.WithTenant(req.Context(), tenant), tenant
 }
 
-// DecodeJSON 是唯一 JSON 解码入口：未知字段一律拒绝，错误统一映射 400。
+// DecodeJSON 是唯一 JSON 解码入口：未知字段一律拒绝、请求体有上限，
+// 错误统一映射 400。
+//
+// 上限必须在这里而不是在中间件里：中间件只能限制 Content-Length 或
+// 包一层 reader，端点一旦直接读 c.Request.Body（联邦 LDAP 登录就是这样）
+// 就绕过去了。解码入口是每条 JSON 请求都必经的一处。
 func (s *Surface) DecodeJSON(req *http.Request, dst any) error {
-	dec := json.NewDecoder(req.Body)
+	dec := json.NewDecoder(httpmiddleware.LimitBody(req.Body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		// 超限与语法错误分开报：前者说明客户端在发不该发的东西，
+		// 后者说明请求格式不对。两者都是 400，code 不变。
+		if httpmiddleware.IsBodyTooLarge(err) {
+			return response.NewAPIError(response.CodeValidation, "request body too large", nil)
+		}
 		return response.NewAPIError(response.CodeValidation, "invalid JSON body", nil)
 	}
 	return nil

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	alipay "github.com/smartwalle/alipay/v3"
@@ -23,8 +22,6 @@ const (
 	alipayAuthURL        = "https://openauth.alipay.com/oauth2/publicAppAuthorize.htm"
 	alipaySandboxAuthURL = "https://openauth.alipaydev.com/oauth2/publicAppAuthorize.htm"
 )
-
-var socialHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // WeChatMPProvider 是微信公众号网页授权登录（snsapi_userinfo）。
 type WeChatMPProvider struct{ plainCallback }
@@ -126,12 +123,12 @@ func weChatGetJSON(ctx context.Context, rawURL string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := socialHTTPClient.Do(req)
+	resp, err := federationHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderBodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +215,10 @@ func alipayClient(cfg *domain.AlipayIdPConfig) (*alipay.Client, error) {
 	if cfg.AppCertPath != "" || cfg.AlipayPublicCertPath != "" || cfg.AlipayRootCertPath != "" {
 		return nil, errors.New("federation: alipay certificate paths are not supported; submit certificate content")
 	}
-	opts := make([]alipay.OptionFunc, 0, 3)
+	opts := make([]alipay.OptionFunc, 0, 4)
+	// 支付宝 SDK 未注入客户端时退化为 http.DefaultClient（无超时）：
+	// 必须显式给它一个带超时的客户端，否则网关不响应会挂住请求。
+	opts = append(opts, alipay.WithHTTPClient(federationHTTPClient))
 	if cfg.Gateway != "" {
 		if cfg.Sandbox {
 			opts = append(opts, alipay.WithSandboxGateway(cfg.Gateway))

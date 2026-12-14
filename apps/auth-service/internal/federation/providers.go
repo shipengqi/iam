@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,10 +27,27 @@ import (
 	caslib "github.com/go-cas/cas"
 	ldap "github.com/go-ldap/ldap/v3"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 	sdk "github.com/iam-platform/iam/packages/go/sdk"
 	"golang.org/x/oauth2"
 	oauthgithub "golang.org/x/oauth2/github"
 )
+
+// 外部 IdP 调用的统一预算：上游不响应时，没有上限的 http.DefaultClient
+// 会把 auth-service 的请求 goroutine 永久挂住（AUTH-20）。
+const (
+	federationHTTPTimeout = 10 * time.Second
+	maxProviderBodyBytes  = 1 << 20
+)
+
+// ldapTimeout 是 LDAP 建连与每次操作的超时。它是变量只为让测试能压到毫秒级，
+// 生产装配不改写它。
+var ldapTimeout = 10 * time.Second
+
+// federationHTTPClient 是全部外部 IdP（CAS、GitHub、微信、支付宝）共用的
+// 出站客户端：一个超时预算、一处可替换，不再散落 http.DefaultClient。
+var federationHTTPClient = &http.Client{Timeout: federationHTTPTimeout}
 
 // BeginResult 是开始一次联邦认证需要的客户端动作。
 type BeginResult struct {
@@ -101,11 +119,43 @@ func groupsClaim(claims map[string]any, key string) []string {
 }
 
 // OIDCProvider 支持标准 OIDC 社交 IdP（Google、企业微信、Keycloak 等）。
-type OIDCProvider struct{ plainCallback }
+type OIDCProvider struct {
+	plainCallback
+	discovery *oidcDiscoveryCache
+}
 
-func (OIDCProvider) Type() string { return "oidc" }
+// newOIDCProvider 构造持有 discovery 缓存的适配器。装配层只构造一个，
+// 让同一份 IdP 配置在 TTL 内复用同一次 discovery。
+func newOIDCProvider() *OIDCProvider {
+	return &OIDCProvider{discovery: newOIDCDiscoveryCache(oidcDiscoveryTTL)}
+}
 
-func (p OIDCProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL, state string, stateData *StateData) (BeginResult, error) {
+// sharedOIDCDiscovery 是零值 OIDCProvider（测试直接构造）使用的进程级缓存：
+// 行为与装配层一致，避免测试路径悄悄绕过缓存、掩盖真实开销。
+var sharedOIDCDiscovery = newOIDCDiscoveryCache(oidcDiscoveryTTL)
+
+func (p *OIDCProvider) cache() *oidcDiscoveryCache {
+	if p != nil && p.discovery != nil {
+		return p.discovery
+	}
+	return sharedOIDCDiscovery
+}
+
+// client 是 OIDC discovery 的唯一入口：Begin 与 Authenticate 都经它取客户端，
+// 因此一次登录不再各打一遍 well-known。
+func (p *OIDCProvider) client(ctx context.Context, cfg domain.IdPConfig, callbackURL string) (*sdk.Client, error) {
+	if cfg.OIDC == nil {
+		return nil, errors.New("federation: oidc config missing")
+	}
+	return p.cache().client(ctx, sdk.Config{
+		Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
+		ClientSecret: cfg.OIDC.ClientSecret, RedirectURI: callbackURL,
+	})
+}
+
+func (p *OIDCProvider) Type() string { return "oidc" }
+
+func (p *OIDCProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL, state string, stateData *StateData) (BeginResult, error) {
 	if cfg.OIDC == nil || cfg.OIDC.Issuer == "" {
 		return BeginResult{}, errors.New("federation: oidc issuer is required")
 	}
@@ -113,10 +163,7 @@ func (p OIDCProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg
 	sum := sha256.Sum256([]byte(verifier))
 	stateData.CodeVerifier = verifier
 	stateData.Nonce = randomToken(16)
-	client, err := sdk.New(ctx, sdk.Config{
-		Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
-		ClientSecret: cfg.OIDC.ClientSecret, RedirectURI: callbackURL,
-	})
+	client, err := p.client(ctx, cfg, callbackURL)
 	if err != nil {
 		return BeginResult{}, err
 	}
@@ -135,18 +182,12 @@ func (p OIDCProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg
 	return BeginResult{RedirectURL: authURL}, nil
 }
 
-func (p OIDCProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL string, req *http.Request, stateData StateData) (*domain.FederatedIdentity, error) {
+func (p *OIDCProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvider, cfg domain.IdPConfig, callbackURL string, req *http.Request, stateData StateData) (*domain.FederatedIdentity, error) {
 	code := req.URL.Query().Get("code")
 	if code == "" {
 		return nil, errors.New("federation: missing authorization code")
 	}
-	if cfg.OIDC == nil {
-		return nil, errors.New("federation: oidc config missing")
-	}
-	client, err := sdk.New(ctx, sdk.Config{
-		Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
-		ClientSecret: cfg.OIDC.ClientSecret, RedirectURI: callbackURL,
-	})
+	client, err := p.client(ctx, cfg, callbackURL)
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +262,9 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 	if code == "" {
 		return nil, errors.New("federation: missing authorization code")
 	}
+	// oauth2 从 context 取 HTTP 客户端：不注入就会用 http.DefaultClient
+	// （无超时），换码与后续 API 调用都可能永久阻塞。
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, federationHTTPClient)
 	token, err := oauthCfg.Exchange(ctx, code)
 	if err != nil {
 		return nil, err
@@ -240,7 +284,7 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 			return nil, fmt.Errorf("federation: github api status %d", resp.StatusCode)
 		}
 		var data map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxProviderBodyBytes)).Decode(&data); err != nil {
 			return nil, err
 		}
 		return data, nil
@@ -255,19 +299,7 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 	}
 	email := fmt.Sprint(profile["email"])
 	if email == "" || email == "<nil>" {
-		emails, err := client.Get(strings.TrimSuffix(base, "/") + "/user/emails")
-		if err == nil {
-			defer emails.Body.Close()
-			var list []map[string]any
-			if json.NewDecoder(emails.Body).Decode(&list) == nil {
-				for _, item := range list {
-					if primary, ok := item["primary"].(bool); ok && primary {
-						email = fmt.Sprint(item["email"])
-						break
-					}
-				}
-			}
-		}
+		email = p.primaryEmail(ctx, client, strings.TrimSuffix(base, "/")+"/user/emails")
 	}
 	claims := map[string]any{
 		"sub": subject, "login": profile["login"], "email": email,
@@ -280,6 +312,36 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 		DisplayName: claim(claims, cfg.Mapping.DisplayName, "name", "login"),
 		Groups:      groupsClaim(claims, cfg.Mapping.Groups), Claims: stringMap(claims),
 	}, nil
+}
+
+// primaryEmail 读取 /user/emails 里标记为 primary 的邮箱。
+//
+// 失败一律返回空串而不是错误：邮箱只是可选属性，不该让整次登录失败。
+// 但状态码必须检查——旧实现把任意响应体当邮箱列表解，上游 5xx 错误页
+// 只要恰好是 JSON 数组，就会被写进用户档案。
+func (p GitHubProvider) primaryEmail(ctx context.Context, client *http.Client, endpoint string) string {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var list []map[string]any
+	if json.NewDecoder(io.LimitReader(resp.Body, maxProviderBodyBytes)).Decode(&list) != nil {
+		return ""
+	}
+	for _, item := range list {
+		if primary, ok := item["primary"].(bool); ok && primary {
+			return fmt.Sprint(item["email"])
+		}
+	}
+	return ""
 }
 
 // CASProvider 是 CAS 2.0 客户端（票据校验由 go-cas/cas 完成）。
@@ -328,12 +390,12 @@ func (p CASProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvide
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := federationHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderBodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +424,40 @@ func (p CASProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvide
 	}, nil
 }
 
+// dialLDAP 建连并让建连过程响应 ctx 取消。
+//
+// ldap.DialURL 不接收 context，只能由调用方在建连完成前放弃，并把迟到的连接
+// 关掉——否则取消一次慢建连就泄漏一个连接。dialer 自身的超时保证建连 goroutine
+// 一定会返回，不会无限堆积。
+func dialLDAP(ctx context.Context, addr string) (*ldap.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		conn *ldap.Conn
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		conn, err := ldap.DialURL(addr, ldap.DialWithDialer(&net.Dialer{Timeout: ldapTimeout}))
+		done <- result{conn: conn, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		go func() {
+			if r := <-done; r.conn != nil {
+				_ = r.conn.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	case r := <-done:
+		if r.err != nil {
+			return nil, r.err
+		}
+		return r.conn, nil
+	}
+}
+
 // LDAPProvider 通过 Bind 验证账号密码，再读取属性生成联邦身份。
 type LDAPProvider struct{ plainCallback }
 
@@ -379,17 +475,26 @@ func (p LDAPProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvid
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-		return nil, err
+	// LDAP 是唯一在适配器里直接读 body 的协议，因此绕过了
+	// httpsurface.DecodeJSON；请求体上限必须在这里独立生效，并且与那个入口
+	// 一致地把「超限」和「格式非法」都归到 400，而不是让调用方看到 503。
+	if err := json.NewDecoder(httpmiddleware.LimitBody(req.Body)).Decode(&in); err != nil {
+		if httpmiddleware.IsBodyTooLarge(err) {
+			return nil, response.NewAPIError(response.CodeValidation, "request body too large", nil)
+		}
+		return nil, response.NewAPIError(response.CodeValidation, "invalid JSON body", nil)
 	}
 	if in.Username == "" || in.Password == "" {
 		return nil, errors.New("federation: username and password are required")
 	}
-	conn, err := ldap.DialURL(cfg.LDAP.URL)
+	conn, err := dialLDAP(ctx, cfg.LDAP.URL)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	// DialURL 不接收 context，建连之后的 Bind/Search 只能靠连接级超时兜底：
+	// 没有它，一个接受连接却不回包的 LDAP 会让请求线程永久阻塞。
+	conn.SetTimeout(ldapTimeout)
 	if cfg.LDAP.BindDN != "" {
 		if err := conn.Bind(cfg.LDAP.BindDN, cfg.LDAP.BindPassword); err != nil {
 			return nil, err

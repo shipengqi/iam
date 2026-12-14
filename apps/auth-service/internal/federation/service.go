@@ -36,7 +36,7 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 		panic("federation: session issuer is required")
 	}
 	adapters := map[string]Provider{
-		"oidc":       OIDCProvider{},
+		"oidc":       newOIDCProvider(),
 		"github":     GitHubProvider{},
 		"cas":        CASProvider{},
 		"ldap":       LDAPProvider{},

@@ -5,9 +5,11 @@ import (
 	stdgin "github.com/gin-gonic/gin"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -92,6 +94,65 @@ func TestSurfacePolicies(t *testing.T) {
 				if len(cookies) != 1 || cookies[0].Secure != tc.wantSecure {
 					t.Fatalf("cookies = %+v, want Secure=%v", cookies, tc.wantSecure)
 				}
+			}
+		})
+	}
+}
+
+// TestDecodeJSONEnforcesBodyLimit 守护唯一解码入口的请求体上限（AUTH-20）：
+// 超限必须是 400 的确定拒绝，而不是先把整个 body 读进内存再交给解码器。
+// 上限只在这里实施，所以这张表也是「所有 JSON 端点都有上限」的证据。
+func TestDecodeJSONEnforcesBodyLimit(t *testing.T) {
+	newSurface := func() *httpsurface.Surface {
+		s := httpsurface.New(httpsurface.Deps{})
+		s.Routes(httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/decode",
+			Tenant: httpsurface.TenantHeader, Handler: func(c *stdgin.Context) {
+				var in struct {
+					Name string `json:"name"`
+				}
+				if err := s.DecodeJSON(c.Request, &in); err != nil {
+					response.Fail(c.Writer, err)
+					return
+				}
+				c.String(http.StatusOK, in.Name)
+			}})
+		return s
+	}
+
+	oversized := `{"name":"` + strings.Repeat("x", httpmiddleware.MaxJSONBodyBytes) + `"}`
+	cases := []struct {
+		name        string
+		body        string
+		wantStatus  int
+		wantMessage string
+	}{
+		{name: "within limit", body: `{"name":"ok"}`, wantStatus: http.StatusOK},
+		{name: "exactly at limit", body: `{"name":"` + strings.Repeat("y", httpmiddleware.MaxJSONBodyBytes-12) + `"}`,
+			wantStatus: http.StatusOK},
+		{name: "over limit", body: oversized,
+			wantStatus: http.StatusBadRequest, wantMessage: "request body too large"},
+		{name: "unknown field still rejected", body: `{"nope":1}`,
+			wantStatus: http.StatusBadRequest, wantMessage: "invalid JSON body"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/decode", strings.NewReader(tc.body))
+			req.Header.Set("X-Tenant-ID", "t1")
+			w := httptest.NewRecorder()
+			newSurface().ServeHTTP(w, req)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if tc.wantMessage == "" {
+				return
+			}
+			var env response.ErrorEnvelope
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+				t.Fatal(err)
+			}
+			if env.Error.Message != tc.wantMessage {
+				t.Fatalf("message = %q, want %q", env.Error.Message, tc.wantMessage)
 			}
 		})
 	}

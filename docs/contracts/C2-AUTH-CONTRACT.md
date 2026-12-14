@@ -59,6 +59,10 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 只有 Passkey 的用户不会收到 `totp`。浏览器自行声明 `mfa_verified`/`amr` 等字段会被
 严格 JSON 解析拒绝（400），不产生认证事实。
 
+所有 JSON 端点共用同一个请求体上限（1 MiB）：超限返回 `400 VALIDATION_ERROR`，
+`message` 为 `request body too large`；上限内但格式非法的请求仍返回
+`invalid JSON body`。两者都不产生认证事实。
+
 ## 3. MFA 端点
 
 - `POST /api/v1/auth/mfa/verify`：请求体 `{code, mfa_token?}`。
