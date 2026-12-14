@@ -225,8 +225,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 
 	queue := infra.Queue
 	subCtx, subCancel := context.WithCancel(context.Background())
-	app.closers = append(app.closers, subCancel)
-	reconciler.Start(subCtx)
+	// 关闭顺序：先取消，再等待对账循环真正退出，避免关闭后仍有后台写入。
+	app.closers = append(app.closers, subCancel, reconciler.Start(subCtx))
 	instanceID := cfg.InstanceID
 	if instanceID == "" {
 		var suffix [8]byte
@@ -300,10 +300,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())
+	// 先取消，再等待派发协程收尾：Stop 会中断在途投递并把作业留给租约重投。
 	app.closers = append(app.closers, bcCancel)
 	if err := bcNotifier.Run(bcCtx); err != nil {
 		return nil, fmt.Errorf("start back-channel dispatcher: %w", err)
 	}
+	app.closers = append(app.closers, bcNotifier.Stop)
 
 	captchaRouter := handler.NewCaptchaRouter(captchaGate, admission, limiter)
 	// 邮件渲染只用租户品牌；公开登录页走 resolver，在服务端叠加应用覆盖。

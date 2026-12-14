@@ -3,8 +3,12 @@ package backchannel
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,5 +219,166 @@ func TestEnqueueDedupesAndSetsRetention(t *testing.T) {
 	jti := eventJTI(client.TenantID, client.ClientID, "sid_enq", "u_enq")
 	if ttl := mr.TTL(statusKey + jti); ttl <= 0 || ttl > retention {
 		t.Fatalf("status key ttl = %v, want (0, %v]", ttl, retention)
+	}
+}
+
+// TestDispatchClaimsBoundedBatch 是 AUTH-29 的租约回归：认领后每个作业都被
+// Lease（30s）锁住，而投递是串行的、单次最多 5s。批量上限因此必须满足
+// claimBatch × 5s < Lease，否则租约在整轮投递完成前到期，同一作业会被
+// 另一个副本认领并重复投递。
+func TestDispatchClaimsBoundedBatch(t *testing.T) {
+	n, rdb, _ := newTestNotifier(t)
+	ctx := context.Background()
+
+	var served int32
+	rp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
+			t.Errorf("content-type = %q, want application/x-www-form-urlencoded", ct)
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
+		if token := r.PostForm.Get("logout_token"); token == "" {
+			t.Error("logout_token missing from request body")
+		}
+		atomic.AddInt32(&served, 1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(rp.Close)
+
+	const total = 12
+	for i := 0; i < total; i++ {
+		raw := mustJobJSON(t, Job{JTI: fmt.Sprintf("j_batch_%02d", i), URI: rp.URL,
+			Token: "logout-token", Status: "pending", NextAt: time.Now().Unix()})
+		if err := rdb.ZAdd(ctx, pendingKey, redis.Z{Score: float64(time.Now().Unix()), Member: raw}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n.dispatchDue(ctx)
+	if got := atomic.LoadInt32(&served); got != claimBatch {
+		t.Fatalf("delivered %d jobs in one round, want %d", got, claimBatch)
+	}
+	pending, active, failed, err := n.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending != total-claimBatch || active != 0 || failed != 0 {
+		t.Fatalf("queue pending=%d active=%d failed=%d, want %d/0/0", pending, active, failed, total-claimBatch)
+	}
+
+	// 剩余作业在下一轮继续派发，批量上限不阻塞整体排空。
+	n.dispatchDue(ctx)
+	if got := atomic.LoadInt32(&served); got != 2*claimBatch {
+		t.Fatalf("delivered %d jobs after two rounds, want %d", got, 2*claimBatch)
+	}
+	if pending, active, _, err = n.Stats(ctx); err != nil {
+		t.Fatal(err)
+	} else if pending != total-2*claimBatch || active != 0 {
+		t.Fatalf("after second round pending=%d active=%d, want %d/0", pending, active, total-2*claimBatch)
+	}
+}
+
+// TestDeliverAbortsOnContextCancellation 覆盖 AUTH-29 的关闭路径：
+// 请求必须绑定调用方 ctx，关闭时立即中断在途投递，而不是等满 client 超时；
+// 被中断的作业不算一次失败尝试，留在 active 中让租约重投。
+func TestDeliverAbortsOnContextCancellation(t *testing.T) {
+	n, rdb, _ := newTestNotifier(t)
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	rp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(func() {
+		close(release)
+		rp.Close()
+	})
+	raw := mustJobJSON(t, Job{JTI: "j_cancel", TenantID: "t1", ClientID: "c1", URI: rp.URL,
+		Subject: "u1", Token: "logout-token", Status: "pending", NextAt: time.Now().Unix()})
+
+	if err := rdb.ZAdd(context.Background(), activeKey, redis.Z{Score: float64(time.Now().Unix()), Member: raw}).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+		}
+		cancel()
+	}()
+
+	begin := time.Now()
+	n.deliver(ctx, raw)
+	elapsed := time.Since(begin)
+	if elapsed > 2*time.Second {
+		t.Fatalf("deliver blocked %v after cancellation, want immediate return", elapsed)
+	}
+
+	// 中断的投递既不能记为成功，也不能消耗重试预算。
+	if _, err := n.Status(context.Background(), "j_cancel"); !errors.Is(err, redis.Nil) {
+		t.Fatalf("status after cancelled delivery = %v, want no status key", err)
+	}
+	pending, active, failed, err := n.Stats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 || active != 1 || failed != 0 {
+		t.Fatalf("queue pending=%d active=%d failed=%d, want 0/1/0 (still leased)", pending, active, failed)
+	}
+}
+
+// TestStopInterruptsInFlightDelivery 覆盖 AUTH-29 的关闭注册：
+// Stop 必须取消派发 ctx 并等待协程退出，在途 HTTP 请求随之中断，而不是
+// 阻塞到 client 超时才允许进程关闭。
+func TestStopInterruptsInFlightDelivery(t *testing.T) {
+	n, rdb, _ := newTestNotifier(t)
+	ctx := context.Background()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	rp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(func() {
+		close(release)
+		rp.Close()
+	})
+
+	raw := mustJobJSON(t, Job{JTI: "j_stop", TenantID: "t1", ClientID: "c1", URI: rp.URL,
+		Subject: "u1", Token: "logout-token", Status: "pending", NextAt: time.Now().Unix()})
+	if err := rdb.ZAdd(ctx, pendingKey, redis.Z{Score: float64(time.Now().Unix()), Member: raw}).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := n.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("dispatcher never attempted delivery")
+	}
+
+	begin := time.Now()
+	n.Stop()
+	if elapsed := time.Since(begin); elapsed > 2*time.Second {
+		t.Fatalf("Stop waited %v for an in-flight delivery, want prompt cancellation", elapsed)
+	}
+	if pending, active, _, err := n.Stats(ctx); err != nil {
+		t.Fatal(err)
+	} else if pending != 0 || active != 1 {
+		t.Fatalf("after Stop pending=%d active=%d, want 0/1 (job left for lease re-claim)", pending, active)
 	}
 }

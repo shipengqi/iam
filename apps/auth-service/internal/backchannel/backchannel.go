@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,12 @@ const (
 	deadKey    = "iam:bc:dead"
 	statusKey  = "iam:bc:job:"
 	retention  = 8 * 24 * time.Hour
+
+	// claimBatch 限制单轮认领的作业数。认领后每个作业都被租约锁定 Lease
+	// （默认 30s），而单个投递最多占用 5s；串行投递必须满足
+	// claimBatch × 投递超时 < Lease，否则租约先到期，同一作业会被另一个
+	// 副本重复投递（AUTH-29）。
+	claimBatch = 5
 )
 
 // Job 是投递到 RP 的最小持久化事实，不包含凭据以外的敏感资料。
@@ -213,11 +220,15 @@ func (n *Notifier) Stop() {
 func (n *Notifier) dispatchDue(ctx context.Context) {
 	now := time.Now().Unix()
 	items, err := claimScript.Run(ctx, n.rdb, []string{pendingKey, activeKey},
-		strconv.FormatInt(now, 10), "20", strconv.FormatInt(int64(n.Lease/time.Second), 10)).StringSlice()
+		strconv.FormatInt(now, 10), strconv.Itoa(claimBatch), strconv.FormatInt(int64(n.Lease/time.Second), 10)).StringSlice()
 	if err != nil || len(items) == 0 {
 		return
 	}
 	for _, item := range items {
+		// 关闭中的取消应立即停止本轮剩余投递，而不是逐个等满 5s 超时。
+		if ctx.Err() != nil {
+			return
+		}
 		n.deliver(ctx, item)
 	}
 }
@@ -228,12 +239,28 @@ func (n *Notifier) deliver(ctx context.Context, raw string) {
 		n.finish(ctx, raw, raw, "failed", time.Now().Unix())
 		return
 	}
+	if ctx.Err() != nil {
+		// 关闭导致的取消不是投递失败：不消耗重试预算，也不摘除认领，
+		// 作业留在 active 中等租约到期后由下一轮重新认领。
+		return
+	}
 	form := url.Values{"logout_token": {job.Token}}
-	resp, err := n.client.PostForm(job.URI, form)
-	status, detail := "delivered", ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, job.URI, strings.NewReader(form.Encode()))
 	if err != nil {
+		// 无法构造的 URI 是永久失败，直接进死信。
+		n.finish(ctx, raw, raw, "failed", time.Now().Unix())
+		return
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := n.client.Do(req)
+	status, detail := "delivered", ""
+	switch {
+	case ctx.Err() != nil:
+		// 请求被关闭信号中断，结果未知：交给租约重投，不算一次尝试。
+		return
+	case err != nil:
 		status, detail = "retrying", err.Error()
-	} else {
+	default:
 		_, _ = readAndClose(resp)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			status, detail = "retrying", "rp status "+resp.Status
