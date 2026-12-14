@@ -17,7 +17,7 @@ import (
 type AppBrandingRepository interface {
 	Get(ctx context.Context, tenantID, appID string) (*domain.AppBranding, error)
 	SaveDraft(ctx context.Context, tenantID, appID, config string) error
-	Publish(ctx context.Context, tenantID, appID, config string, version int, at time.Time) error
+	Publish(ctx context.Context, tenantID, appID, config string, expectedVersion, version int, at time.Time) error
 }
 
 type GormAppBrandingRepository struct{ store *db.Store }
@@ -95,16 +95,17 @@ func (r *GormAppBrandingRepository) SaveDraft(ctx context.Context, tenantID, app
 	}).Create(&row).Error
 }
 
-// Publish 把草稿提升为已发布配置；只接受已存在的行。
+// Publish 把草稿提升为已发布配置；只接受已存在的行，且只在期望代次仍成立时
+// 写入：并发发布已经把代次推进时返回 ErrVersionConflict，调用方重读后重试。
 func (r *GormAppBrandingRepository) Publish(
-	ctx context.Context, tenantID, appID, config string, version int, at time.Time,
+	ctx context.Context, tenantID, appID, config string, expectedVersion, version int, at time.Time,
 ) error {
 	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
 	result := scoped.Model(&domain.AppBranding{}).
-		Where(&domain.AppBranding{TenantID: tenantID, AppID: appID}).
+		Where("tenant_id = ? AND app_id = ? AND version = ?", tenantID, appID, expectedVersion).
 		Updates(map[string]any{
 			"config_json":  config,
 			"version":      version,
@@ -114,7 +115,15 @@ func (r *GormAppBrandingRepository) Publish(
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return ErrNotFound
+		var count int64
+		if err := scoped.Model(&domain.AppBranding{}).Where("app_id = ?", appID).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+		return ErrVersionConflict
 	}
 	return nil
 }

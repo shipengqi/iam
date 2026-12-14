@@ -62,8 +62,8 @@ func (m *memoryRepo) Current(_ context.Context, appID string) (string, int64, er
 	}
 	return hash, version, nil
 }
-func (m *memoryRepo) Apply(_ context.Context, appID, hash string, version int64,
-	points []domain.AppPermissionPoint, _ repository.AuditFact) error {
+func (m *memoryRepo) Apply(_ context.Context, in repository.AppPermissionApply) error {
+	appID, hash, version, points := in.AppID, in.ManifestHash, in.Version, in.Points
 	existing := map[string]int{}
 	for i, row := range m.rows[appID] {
 		existing[row.Code] = i

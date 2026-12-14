@@ -228,11 +228,19 @@ func (r *MemoryUserRepository) Update(ctx context.Context, u *domain.User) error
 }
 
 func (r *MemoryUserRepository) Delete(ctx context.Context, id string) error {
+	return r.DeleteVersion(ctx, id, 0)
+}
+
+// DeleteVersion 与 GORM 实现同语义：版本不匹配时不写入并返回冲突。
+func (r *MemoryUserRepository) DeleteVersion(ctx context.Context, id string, expectedVersion int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	u, ok := r.users[id]
-	if !ok {
+	if !ok || u.DeletedAt.Valid {
 		return ErrNotFound
+	}
+	if expectedVersion > 0 && u.Version != expectedVersion {
+		return ErrVersionConflict
 	}
 	now := time.Now()
 	clone := *u

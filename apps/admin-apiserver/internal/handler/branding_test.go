@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -26,7 +27,10 @@ func (f *testBrandingRepo) SaveDraft(_ context.Context, tenantID, config string)
 	f.row.DraftVersion++
 	return nil
 }
-func (f *testBrandingRepo) Publish(_ context.Context, tenantID, config string, version int, at time.Time) error {
+func (f *testBrandingRepo) Publish(_ context.Context, tenantID, config string, expectedVersion, version int, at time.Time) error {
+	if expectedVersion != f.row.Version {
+		return repository.ErrVersionConflict
+	}
 	f.row.TenantID, f.row.ConfigJSON, f.row.Version = tenantID, config, version
 	f.row.PublishedAt = &at
 	return nil

@@ -38,12 +38,15 @@ type WebhookView struct {
 
 // webhookStore 是 WebhookService 需要的最小仓储面。
 // 真实实现是 GORM 仓储；测试用内存实现替换，无需数据库。
+//
+// Update 是订阅的唯一写入口：URL/事件/状态与轮换后的密钥必须由同一条语句
+// 落地，拆成两次写会在第二次失败时留下「新配置 + 旧签名密钥」的组合
+// （ADMIN-19）。hook.Secret 为空表示保持存储中的现有密钥。
 type webhookStore interface {
 	Create(ctx context.Context, hook *domain.Webhook) error
 	Get(ctx context.Context, id string) (*domain.Webhook, error)
 	List(ctx context.Context) ([]domain.Webhook, error)
 	Update(ctx context.Context, hook *domain.Webhook) error
-	UpdateSecret(ctx context.Context, id, secret string) error
 	Delete(ctx context.Context, id string) error
 	DeliveryRecords(ctx context.Context, id string, limit int) ([]repository.DeliveryRecord, error)
 }
@@ -263,19 +266,17 @@ func (s *WebhookService) Update(ctx context.Context, id string, in WebhookInput)
 		return WebhookView{}, response.NewAPIError(response.CodeValidation, "invalid webhook status", nil)
 	}
 	hook.URL, hook.Events, hook.Status = u, eventsJSON, status
-	if err := s.repo.Update(ctx, hook); err != nil {
-		return WebhookView{}, notFoundOrError(err)
-	}
 	// 新 secret 显式提供时才轮换；空字符串表示「保持原密钥」。
+	// 加密放在写入之前，配置与密钥因此只有「都没写」和「一起写」两种结果。
 	if strings.TrimSpace(in.Secret) != "" {
 		encrypted, err := secret.Encrypt(in.Secret)
 		if err != nil {
 			return WebhookView{}, response.NewAPIError(response.CodeStateUnavailable, "secret encryption is unavailable", nil)
 		}
-		if err := s.repo.UpdateSecret(ctx, id, encrypted); err != nil {
-			return WebhookView{}, err
-		}
 		hook.Secret = encrypted
+	}
+	if err := s.repo.Update(ctx, hook); err != nil {
+		return WebhookView{}, notFoundOrError(err)
 	}
 	return s.toView(hook)
 }

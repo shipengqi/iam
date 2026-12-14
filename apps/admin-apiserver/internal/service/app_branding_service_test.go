@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -15,6 +16,10 @@ import (
 
 type fakeAppBrandingRepo struct {
 	row domain.AppBranding
+	// raceOnce 让第一次发布模拟「另一名管理员先发布了」：代次被推进后返回冲突。
+	raceOnce bool
+	// always 让每次发布都返回冲突，用于验证冲突不可消解时的错误码。
+	always bool
 }
 
 func (f *fakeAppBrandingRepo) Get(_ context.Context, tenantID, appID string) (*domain.AppBranding, error) {
@@ -27,7 +32,17 @@ func (f *fakeAppBrandingRepo) SaveDraft(_ context.Context, _, _, config string) 
 	f.row.DraftVersion++
 	return nil
 }
-func (f *fakeAppBrandingRepo) Publish(_ context.Context, _, _, config string, version int, at time.Time) error {
+func (f *fakeAppBrandingRepo) Publish(_ context.Context, _, _, config string, expectedVersion, version int, at time.Time) error {
+	if f.always || f.raceOnce {
+		f.raceOnce = false
+		// 并发的另一次发布已经提交：存储代次推进，本次期望代次因此过期。
+		f.row.Version = expectedVersion + 1
+		f.row.PublishedAt = &at
+		return repository.ErrVersionConflict
+	}
+	if expectedVersion != f.row.Version {
+		return repository.ErrVersionConflict
+	}
 	f.row.ConfigJSON = config
 	f.row.Version = version
 	f.row.PublishedAt = &at
@@ -147,5 +162,41 @@ func TestAppBrandingRecorderFailureAbortsWrite(t *testing.T) {
 	_, err := svc.SaveDraft(context.Background(), "t1", "app1", []byte(`{"productName":"Acme"}`))
 	if err == nil || repo.row.DraftJSON != "" {
 		t.Fatalf("failed audit must abort write: err=%v row=%+v", err, repo.row)
+	}
+}
+
+// TestAppBrandingPublishRetriesAfterConcurrentPublish 守护 ADMIN-19：
+// 应用品牌发布同样以期望代次做 CAS，冲突后重读再发布。
+func TestAppBrandingPublishRetriesAfterConcurrentPublish(t *testing.T) {
+	svc, repo, _ := newAppBrandingService(true)
+	if _, err := svc.SaveDraft(context.Background(), "t1", "app1", []byte(`{"productName":"并发"}`)); err != nil {
+		t.Fatal(err)
+	}
+	repo.raceOnce = true
+
+	if _, err := svc.Publish(context.Background(), "t1", "app1"); err != nil {
+		t.Fatal(err)
+	}
+	if repo.row.Version != 3 {
+		t.Fatalf("published version = %d, want 3 after retry", repo.row.Version)
+	}
+	if !strings.Contains(repo.row.ConfigJSON, "并发") {
+		t.Fatalf("stored overlay = %s", repo.row.ConfigJSON)
+	}
+}
+
+// TestAppBrandingPublishSurfacesUnresolvedConflict 守护 ADMIN-19：
+// 冲突不可消解时返回 409，不能假装发布成功。
+func TestAppBrandingPublishSurfacesUnresolvedConflict(t *testing.T) {
+	svc, repo, _ := newAppBrandingService(true)
+	if _, err := svc.SaveDraft(context.Background(), "t1", "app1", []byte(`{"productName":"冲突"}`)); err != nil {
+		t.Fatal(err)
+	}
+	repo.always = true
+
+	_, err := svc.Publish(context.Background(), "t1", "app1")
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeConflict {
+		t.Fatalf("err = %v, want conflict", err)
 	}
 }

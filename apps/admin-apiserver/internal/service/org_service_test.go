@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
 func orgCtx() context.Context {
@@ -238,5 +240,101 @@ func TestOrgDescendants(t *testing.T) {
 	}
 	if len(list) != 3 { // 自身 + 2 子节点
 		t.Fatalf("descendants = %d, want 3", len(list))
+	}
+}
+
+// orgTxMark 标记「回调运行在事务内」：组织的读、计数与删除必须都看到它。
+type orgTxMark struct{}
+
+// markingUnitOfWork 只做标记与记录，不提供数据库事务；生产适配器是 uow.Store。
+type markingUnitOfWork struct {
+	action  string
+	calls   int
+	ranFn   bool
+	inTxVal json.RawMessage
+}
+
+func (u *markingUnitOfWork) Execute(ctx context.Context, req uow.Request,
+	fn func(context.Context) (json.RawMessage, error)) (uow.Result, error) {
+	u.calls++
+	u.action = req.Action
+	value, err := fn(context.WithValue(ctx, orgTxMark{}, true))
+	u.ranFn = true
+	u.inTxVal = value
+	return uow.Result{Value: value}, err
+}
+
+// probingOrgRepo 记录每次读/写是否带事务标记：任何一次在事务外就是两次提交。
+type probingOrgRepo struct {
+	repository.OrgRepository
+	unmarkedCalls []string
+}
+
+func (p *probingOrgRepo) probe(ctx context.Context, op string) {
+	if ctx.Value(orgTxMark{}) == nil {
+		p.unmarkedCalls = append(p.unmarkedCalls, op)
+	}
+}
+
+func (p *probingOrgRepo) GetByID(ctx context.Context, id string) (*domain.Org, error) {
+	p.probe(ctx, "GetByID")
+	return p.OrgRepository.GetByID(ctx, id)
+}
+
+func (p *probingOrgRepo) CountChildren(ctx context.Context, path string) (int64, error) {
+	p.probe(ctx, "CountChildren")
+	return p.OrgRepository.CountChildren(ctx, path)
+}
+
+func (p *probingOrgRepo) CountUsers(ctx context.Context, id string) (int64, error) {
+	p.probe(ctx, "CountUsers")
+	return p.OrgRepository.CountUsers(ctx, id)
+}
+
+func (p *probingOrgRepo) Delete(ctx context.Context, id string) error {
+	p.probe(ctx, "Delete")
+	return p.OrgRepository.Delete(ctx, id)
+}
+
+// TestOrgDeleteRunsCountsAndDeleteInOneTransaction 守护 ADMIN-19：
+// 「无子组织、无成员」的判定与删除必须同事务，否则并发建子节点仍会删成功。
+func TestOrgDeleteRunsCountsAndDeleteInOneTransaction(t *testing.T) {
+	base := repository.NewMemoryOrgRepository()
+	repo := &probingOrgRepo{OrgRepository: base}
+	unit := &markingUnitOfWork{}
+	svc := service.NewOrgService(repo, unit)
+	ctx := orgCtx()
+
+	hq, err := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"}); err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := svc.Create(ctx, service.OrgCreateInput{Name: "空部门", Code: "empty"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 也走同一个 UoW，计数从删除这一步重新开始。
+	unit.calls, unit.action, unit.ranFn = 0, "", false
+	if err := svc.Delete(ctx, leaf.ID); err != nil {
+		t.Fatal(err)
+	}
+	if unit.calls != 1 || unit.action != "org.delete" || !unit.ranFn {
+		t.Fatalf("unit of work = %+v, want one org.delete callback", unit)
+	}
+	if len(repo.unmarkedCalls) != 0 {
+		t.Fatalf("org delete touched storage outside the transaction: %v", repo.unmarkedCalls)
+	}
+
+	// 约束失败也必须在事务回调里判定，而不是先读后写两次提交。
+	repo.unmarkedCalls = nil
+	if err := svc.Delete(ctx, hq.ID); err == nil {
+		t.Fatal("delete of a parent org must fail")
+	}
+	if len(repo.unmarkedCalls) != 0 {
+		t.Fatalf("org delete checks ran outside the transaction: %v", repo.unmarkedCalls)
 	}
 }

@@ -151,6 +151,14 @@ func (a *UserAccount) Remove(ctx context.Context, id string) error {
 // RemoveWith also commits dependent-row cleanup with the soft delete. A
 // failed cleanup no longer leaves an orphan row behind a successful delete.
 func (a *UserAccount) RemoveWith(ctx context.Context, id string, withinTx func(context.Context) error) error {
+	return a.RemoveWithVersion(ctx, id, 0, withinTx)
+}
+
+// RemoveWithVersion 把条件删除（If-Match）的期望版本带进删除事务。
+// expectedVersion 为 0 表示无条件删除；否则删除语句只在版本未变时命中，
+// 冲突由仓储返回，调用方不能把「读到的版本」当成已提交的前提（ADMIN-19）。
+func (a *UserAccount) RemoveWithVersion(ctx context.Context, id string, expectedVersion int64,
+	withinTx func(context.Context) error) error {
 	u, err := a.repo.GetByID(ctx, id)
 	if errors.Is(err, repository.ErrNotFound) {
 		return response.NewAPIError(response.CodeNotFound, "user not found", nil)
@@ -162,7 +170,7 @@ func (a *UserAccount) RemoveWith(ctx context.Context, id string, withinTx func(c
 		return err
 	}
 	commit := func(txctx context.Context) error {
-		if err := a.repo.Delete(uow.WithAction(txctx, "user.delete"), id); err != nil {
+		if err := a.delete(txctx, id, expectedVersion); err != nil {
 			return err
 		}
 		if withinTx != nil {
@@ -171,10 +179,28 @@ func (a *UserAccount) RemoveWith(ctx context.Context, id string, withinTx func(c
 		return nil
 	}
 	if err := a.commit(ctx, commit); err != nil {
-		return err
+		return versionAwareError(err)
 	}
 	a.publish(ctx, u, "deleted")
 	return nil
+}
+
+func (a *UserAccount) delete(ctx context.Context, id string, expectedVersion int64) error {
+	if expectedVersion > 0 {
+		return a.repo.DeleteVersion(uow.WithAction(ctx, "user.delete"), id, expectedVersion)
+	}
+	return a.repo.Delete(uow.WithAction(ctx, "user.delete"), id)
+}
+
+// versionAwareError 把仓储的版本冲突映射为 409：资源仍在，但已不是调用方
+// 看到的那个版本，重试前必须重读；其余错误原样上抛。
+func versionAwareError(err error) error {
+	if errors.Is(err, repository.ErrVersionConflict) {
+		apiErr := response.NewAPIError(response.CodeConflict, "resource version conflict", nil)
+		apiErr.Cause = err
+		return apiErr
+	}
+	return err
 }
 
 // Revoke is the single declaration point for account-scope invalidation.

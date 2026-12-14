@@ -342,6 +342,31 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	return created, nil
 }
 
+// CreateWith 把建号与一个依赖写（SCIM 供给的 ext 行）放进同一个事务。
+//
+// 分开提交时，ext 写失败会留下「账号已存在、供给元数据缺失」的半成品，
+// 重放还会因为唯一性冲突永远补不上（ADMIN-19）。事务由 UserAccount 的
+// TransactionRunner 提供，仓储内部的 UoW 以 savepoint 汇入同一事务。
+func (s *UserService) CreateWith(ctx context.Context, in UserCreateInput,
+	withinTx func(context.Context, *domain.User) error) (*domain.User, error) {
+	var created *domain.User
+	err := s.account.tx.Within(ctx, func(txctx context.Context) error {
+		u, err := s.Create(txctx, in)
+		if err != nil {
+			return err
+		}
+		created = u
+		if withinTx == nil {
+			return nil
+		}
+		return withinTx(txctx, u)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
 // Get / List 用户查询。
 func (s *UserService) Get(ctx context.Context, id string) (*domain.User, error) {
 	if strings.TrimSpace(id) == "" {

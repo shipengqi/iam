@@ -159,7 +159,22 @@ func (s *OrgService) move(ctx context.Context, id, newParentID string) (*domain.
 }
 
 // Delete 删除组织，约束：不能有子组织，也不能有直接用户。
+//
+// 计数与删除在同一个事务内提交：分开执行时，计数通过之后并发创建的子组织或
+// 成员仍会让删除落地，留下「删掉的组织其实非空」的历史（ADMIN-19）。
 func (s *OrgService) Delete(ctx context.Context, id string) error {
+	_, err := s.unit.Execute(ctx,
+		uow.Request{Action: "org.delete", Affected: []string{id}, Policy: true},
+		func(ctx context.Context) (json.RawMessage, error) {
+			if err := s.delete(ctx, id); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		})
+	return err
+}
+
+func (s *OrgService) delete(ctx context.Context, id string) error {
 	org, err := s.repo.GetByID(ctx, id)
 	if err == repository.ErrNotFound {
 		return response.NewAPIError(response.CodeNotFound, "org not found", nil)

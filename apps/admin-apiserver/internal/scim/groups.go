@@ -421,7 +421,10 @@ func (r *Router) deleteGroup(c *gin.Context) {
 	if !checkIfMatch(c, group.Version) {
 		return
 	}
-	if err := r.groups.Delete(c.Request.Context(), id); err != nil {
+	// If-Match 存在时版本判定必须与删除同事务，否则校验后、删除前的并发
+	// 成员变更会被静默覆盖（ADMIN-19）。
+	expected := ifMatchExpectation(c, group.Version)
+	if err := r.groups.DeleteVersion(c.Request.Context(), id, expected); err != nil {
 		apiError(c, err)
 		return
 	}

@@ -54,6 +54,28 @@ func withReporter(r service.EventReporter) userServiceOption {
 	return func(deps *service.UserServiceDeps) { deps.Reporter = r }
 }
 
+// txMarkKey 标记「回调运行在事务内」：依赖写必须看到它，否则就是两次提交。
+type txMarkKey struct{}
+
+type recordingTransaction struct {
+	commits   int
+	rollbacks int
+}
+
+func (r *recordingTransaction) Within(ctx context.Context, fn func(context.Context) error) error {
+	// 生产适配器是 db.Store.Within；这里只标记 ctx 并记录提交/回滚次数。
+	if err := fn(context.WithValue(ctx, txMarkKey{}, true)); err != nil {
+		r.rollbacks++
+		return err
+	}
+	r.commits++
+	return nil
+}
+
+func withTransaction(tx service.TransactionRunner) userServiceOption {
+	return func(deps *service.UserServiceDeps) { deps.Transaction = tx }
+}
+
 func newUserService(opts ...userServiceOption) (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	ur := repository.NewMemoryUserRepository()
 	or := repository.NewMemoryOrgRepository()
@@ -151,6 +173,93 @@ func TestUserCreateRejectsMissingOrg(t *testing.T) {
 	})
 	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeNotFound {
 		t.Fatalf("expected NOT_FOUND, got %v", err)
+	}
+}
+
+// TestUserCreateWithRunsDependentWriteInsideTransaction 守护 ADMIN-19：
+// SCIM 建号与 ext 行必须共享一次提交，依赖写看到的 ctx 必须带事务标记。
+func TestUserCreateWithRunsDependentWriteInsideTransaction(t *testing.T) {
+	tx := &recordingTransaction{}
+	svc, repo, _ := newUserService(withTransaction(tx))
+
+	var insideTx bool
+	created, err := svc.CreateWith(userCtx(), service.UserCreateInput{
+		Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass",
+	}, func(ctx context.Context, u *domain.User) error {
+		_, insideTx = ctx.Value(txMarkKey{}).(bool)
+		if u == nil || u.ID == "" {
+			t.Fatal("dependent write must receive the created account")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !insideTx {
+		t.Fatal("dependent write ran outside the account transaction")
+	}
+	if tx.commits != 1 || tx.rollbacks != 0 {
+		t.Fatalf("transaction = %+v, want one commit", tx)
+	}
+	if stored, err := repo.GetByID(userCtx(), created.ID); err != nil || stored.ID == "" {
+		t.Fatalf("account not committed: %v", err)
+	}
+}
+
+// TestUserCreateWithFailsWholeCreateOnDependentWriteError 守护 ADMIN-19：
+// 依赖写失败必须让整次建号失败，而不是留下「账号在、供给属性缺」的半成品。
+func TestUserCreateWithFailsWholeCreateOnDependentWriteError(t *testing.T) {
+	boom := errors.New("scim ext write failed")
+	tx := &recordingTransaction{}
+	svc, _, _ := newUserService(withTransaction(tx))
+
+	_, err := svc.CreateWith(userCtx(), service.UserCreateInput{
+		Phone: "13800000002", Password: "Str0ng!Pass",
+	}, func(context.Context, *domain.User) error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want dependent-write error", err)
+	}
+	if tx.rollbacks != 1 || tx.commits != 0 {
+		t.Fatalf("transaction = %+v, want one rollback", tx)
+	}
+}
+
+// TestUserDeleteWithVersionRejectsStaleVersion 守护 ADMIN-19：
+// If-Match 的版本判定必须与删除同事务，过期版本不能删除成功。
+func TestUserDeleteWithVersionRejectsStaleVersion(t *testing.T) {
+	svc, repo, _ := newUserService()
+	u, err := svc.Create(userCtx(), service.UserCreateInput{
+		Phone: "13800000003", Password: "Str0ng!Pass",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := u.Version
+
+	// 一次管理面更新把版本推进到 stale+1。
+	if _, err := svc.Update(userCtx(), u.ID, service.UserUpdateInput{DisplayName: strPtr("新名字")}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = svc.DeleteWithVersion(userCtx(), u.ID, stale, nil)
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != response.CodeConflict {
+		t.Fatalf("stale delete err = %v, want conflict", err)
+	}
+	if !errors.Is(err, repository.ErrVersionConflict) {
+		t.Fatalf("conflict must keep the version sentinel: %v", err)
+	}
+	if _, err := repo.GetByID(userCtx(), u.ID); err != nil {
+		t.Fatalf("stale delete must not remove the account: %v", err)
+	}
+
+	// 读到最新版本后条件删除才能成功。
+	current, err := svc.Get(userCtx(), u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteWithVersion(userCtx(), u.ID, current.Version, nil); err != nil {
+		t.Fatalf("current-version delete failed: %v", err)
 	}
 }
 

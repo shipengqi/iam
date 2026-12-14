@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
@@ -38,8 +39,8 @@ func (m *memoryPointRepo) Current(_ context.Context, appID string) (string, int6
 	return hash, version, nil
 }
 
-func (m *memoryPointRepo) Apply(_ context.Context, appID, hash string, version int64,
-	points []domain.AppPermissionPoint, audit repository.AuditFact) error {
+func (m *memoryPointRepo) Apply(_ context.Context, in repository.AppPermissionApply) error {
+	appID, hash, version, points := in.AppID, in.ManifestHash, in.Version, in.Points
 	existing := map[string]int{}
 	for i, row := range m.rows[appID] {
 		existing[row.Code] = i
@@ -69,7 +70,7 @@ func (m *memoryPointRepo) Apply(_ context.Context, appID, hash string, version i
 			m.rows[appID][i].ManifestHash = hash
 		}
 	}
-	m.audit = append(m.audit, audit)
+	m.audit = append(m.audit, in.Audit)
 	return nil
 }
 
@@ -221,4 +222,90 @@ func sameSet(value any, want ...string) bool {
 	sort.Strings(got)
 	sort.Strings(expected)
 	return strings.Join(got, ",") == strings.Join(expected, ",")
+}
+
+// racingPointRepo 模拟并发提交：第一次 Apply 前另一份清单先占住当前代次，
+// 于是本次写入拿到版本冲突，服务必须重读现状后重试（ADMIN-19）。
+type racingPointRepo struct {
+	*memoryPointRepo
+	seeded  bool
+	raceOnce bool
+	always   bool
+	applies  int
+}
+
+func (r *racingPointRepo) Apply(ctx context.Context, in repository.AppPermissionApply) error {
+	r.applies++
+	if r.always || !r.raceOnce {
+		r.raceOnce = true
+		if !r.seeded {
+			r.seeded = true
+			// 另一份清单已以 version 1 落地，把旧的 active 点置为 deprecated。
+			now := time.Now().UTC()
+			for i := range r.rows[in.AppID] {
+				r.rows[in.AppID][i].Status = service.AppPermissionStatusDeprecated
+				r.rows[in.AppID][i].Version = 1
+			}
+			r.rows[in.AppID] = append(r.rows[in.AppID], domain.AppPermissionPoint{
+				ID: "race", Code: "billing:read", Name: "billing:read", RiskLevel: "low",
+				Status: service.AppPermissionStatusActive, ManifestHash: "concurrent",
+				Version: 1, CreatedAt: now, UpdatedAt: now,
+			})
+		}
+		return repository.ErrVersionConflict
+	}
+	return r.memoryPointRepo.Apply(ctx, in)
+}
+
+// TestAppPermissionApplyRetriesAfterVersionConflict 守护 ADMIN-19：
+// 写入必须核对事务内的当前代次；冲突后按新代次重算，而不是把两次提交
+// 算成同一个版本号。
+func TestAppPermissionApplyRetriesAfterVersionConflict(t *testing.T) {
+	base := newMemoryPointRepo()
+	repo := &racingPointRepo{memoryPointRepo: base}
+	svc := service.NewAppPermissionService(repo, nil)
+
+	result, err := svc.Apply(context.Background(), "app1", manifest("orders:read"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Version != 2 {
+		t.Fatalf("version = %d, want 2 after retry", result.Version)
+	}
+	if repo.applies != 2 {
+		t.Fatalf("apply attempts = %d, want 2", repo.applies)
+	}
+	// 重读后必须看到并发提交的权限点，并把它记为 deprecated（removed）。
+	if !contains(result.Deprecated, "billing:read") || !contains(result.Active, "orders:read") {
+		t.Fatalf("result = %+v", result)
+	}
+	last := base.audit[len(base.audit)-1]
+	if !sameSet(last.Details["removed"], "billing:read") {
+		t.Fatalf("audit diff = %+v", last.Details)
+	}
+	if last.Details["version"] != int64(2) {
+		t.Fatalf("audit version = %v, want 2", last.Details["version"])
+	}
+}
+
+// TestAppPermissionApplySurfacesUnresolvedConflict 守护 ADMIN-19：
+// 冲突持续存在时必须返回 409，不能假装落地成功。
+func TestAppPermissionApplySurfacesUnresolvedConflict(t *testing.T) {
+	repo := &racingPointRepo{memoryPointRepo: newMemoryPointRepo(), always: true}
+	svc := service.NewAppPermissionService(repo, nil)
+
+	_, err := svc.Apply(context.Background(), "app1", manifest("orders:read"))
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != response.CodeConflict {
+		t.Fatalf("err = %v, want conflict", err)
+	}
+	if repo.applies != 3 {
+		t.Fatalf("apply attempts = %d, want 3", repo.applies)
+	}
+	// 只有模拟的并发提交那一行，本次清单任何一条都不得落地。
+	for _, row := range repo.rows["app1"] {
+		if row.Version > 1 || row.Code == "orders:read" {
+			t.Fatalf("unresolved conflict wrote our manifest: %+v", repo.rows["app1"])
+		}
+	}
 }

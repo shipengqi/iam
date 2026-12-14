@@ -142,6 +142,7 @@ func (r *Router) createUser(c *gin.Context) {
 		return
 	}
 	externalID := externalPtr(in.ExternalID)
+	var ext *domain.SCIMUserExt
 	if externalID != nil {
 		if _, err := r.userExts.GetByExternalID(c.Request.Context(), *externalID); err == nil {
 			scimError(c, http.StatusConflict, "uniqueness", "externalId already exists")
@@ -168,18 +169,17 @@ func (r *Router) createUser(c *gin.Context) {
 	if displayName == "" && in.Name != nil {
 		displayName = strings.TrimSpace(in.Name.Formatted)
 	}
-	user, err := r.users.Create(c.Request.Context(), service.UserCreateInput{
+	user, err := r.users.CreateWith(c.Request.Context(), service.UserCreateInput{
 		Username: username, Email: email, Phone: phone,
 		Password: password, DisplayName: displayName,
 		AvatarURL: in.ProfileURL, Title: in.Title, UserType: in.UserType,
 		PreferredLanguage: in.PreferredLanguage, Locale: in.Locale, Timezone: in.Timezone,
+	}, func(ctx context.Context, created *domain.User) error {
+		// ext 行与账号同事务提交：分开写会留下「账号在、供给属性缺」的半成品。
+		ext = &domain.SCIMUserExt{TenantID: created.TenantID, UserID: created.ID, ExternalID: externalID}
+		return r.userExts.Save(ctx, ext)
 	})
 	if err != nil {
-		apiError(c, err)
-		return
-	}
-	ext := &domain.SCIMUserExt{TenantID: user.TenantID, UserID: user.ID, ExternalID: externalID}
-	if err := r.userExts.Save(c.Request.Context(), ext); err != nil {
 		apiError(c, err)
 		return
 	}
@@ -529,8 +529,15 @@ func (r *Router) deleteUser(c *gin.Context) {
 	if !checkIfMatch(c, u.Version) {
 		return
 	}
-	if err := r.users.DeleteWith(c.Request.Context(), id, func(ctx context.Context) error {
-		return r.userExts.Delete(ctx, id)
+	// If-Match 存在时把读到的版本带进删除事务：判定与写入之间被并发写入
+	// 推进版本时删除不命中，返回冲突而不是删掉调用方没看到的那一代（ADMIN-19）。
+	expected := ifMatchExpectation(c, u.Version)
+	if err := r.users.DeleteWithVersion(c.Request.Context(), id, expected, func(ctx context.Context) error {
+		// ext 行可能从未创建（管理面建的账号没有供给属性），缺行不是删除失败。
+		if err := r.userExts.Delete(ctx, id); err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return err
+		}
+		return nil
 	}); err != nil {
 		apiError(c, err)
 		return

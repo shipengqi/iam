@@ -37,6 +37,9 @@ type SCIMGroupRepository interface {
 	// Update 更新资源并递增 version，调用方应先用 GetByID 做 If-Match 校验。
 	Update(ctx context.Context, group *domain.SCIMGroup) error
 	Delete(ctx context.Context, id string) error
+	// DeleteVersion 把 If-Match 的版本判定放进删除事务：expectedVersion 为 0
+	// 表示请求无条件，保持无条件删除；版本已变时返回 ErrVersionConflict。
+	DeleteVersion(ctx context.Context, id string, expectedVersion int64) error
 	ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error)
 	// ListMembersForGroups 批量读取多个组的直接成员，返回按 group_id 排序的扁平行。
 	ListMembersForGroups(ctx context.Context, groupIDs []string) ([]domain.SCIMGroupMember, error)
@@ -178,17 +181,40 @@ func (r *GormSCIMGroupRepository) Update(ctx context.Context, group *domain.SCIM
 }
 
 func (r *GormSCIMGroupRepository) Delete(ctx context.Context, id string) error {
+	return r.deleteVersion(ctx, id, 0)
+}
+
+// DeleteVersion 只在版本仍等于 expectedVersion 时删除。判定与写入在同一条
+// UPDATE 内完成，因此读到的版本被并发更新推进后，删除不会命中（ADMIN-19）。
+func (r *GormSCIMGroupRepository) DeleteVersion(ctx context.Context, id string, expectedVersion int64) error {
+	if expectedVersion <= 0 {
+		return r.Delete(ctx, id)
+	}
+	return r.deleteVersion(ctx, id, expectedVersion)
+}
+
+func (r *GormSCIMGroupRepository) deleteVersion(ctx context.Context, id string, expectedVersion int64) error {
 	return uow.New(r.store).Change(ctx, "scim.groups.delete", []string{id}, func(ctx context.Context) error {
 		scoped, err := r.scoped(ctx)
 		if err != nil {
 			return err
 		}
 		now := time.Now().UTC()
-		err = scoped.Model(&domain.SCIMGroup{}).Where("id = ?", id).Updates(map[string]any{
+		update := scoped.Model(&domain.SCIMGroup{}).Where("id = ?", id)
+		if expectedVersion > 0 {
+			update = update.Where("version = ?", expectedVersion)
+		}
+		res := update.Updates(map[string]any{
 			"deleted_at": now, "updated_at": now, "version": gorm.Expr("version + 1"),
-		}).Error
-		if err != nil {
-			return err
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			if _, err := r.GetByID(ctx, id); errors.Is(err, ErrNotFound) {
+				return ErrNotFound
+			}
+			return versionConflictError()
 		}
 		// 删除组时清理该组自身持有的成员与在其他组中的成员引用，避免悬空引用。
 		// 组来源绑定必须一并软撤销，否则组重建后旧授权会意外复活。

@@ -134,11 +134,19 @@ func (r *MemorySCIMGroupRepository) Update(ctx context.Context, group *domain.SC
 }
 
 func (r *MemorySCIMGroupRepository) Delete(ctx context.Context, id string) error {
+	return r.DeleteVersion(ctx, id, 0)
+}
+
+// DeleteVersion 与 GORM 实现同语义：版本仍是读到的那个才删除。
+func (r *MemorySCIMGroupRepository) DeleteVersion(ctx context.Context, id string, expectedVersion int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	group, ok := r.groups[id]
 	if !ok || group.DeletedAt.Valid {
 		return ErrNotFound
+	}
+	if expectedVersion > 0 && group.Version != expectedVersion {
+		return versionConflictError()
 	}
 	now := time.Now().UTC()
 	clone := *group

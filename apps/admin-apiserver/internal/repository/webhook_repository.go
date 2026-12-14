@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -87,14 +88,21 @@ func (r *GormWebhookRepository) List(ctx context.Context) ([]domain.Webhook, err
 	return rows, nil
 }
 
+// Update 用一条语句写入 URL/事件/状态与（可选）密钥。
+// 密钥为空表示保持原值：轮换与状态更新因此不会出现「配置已改、密钥没改」
+// 的中间态，也不需要第二条 UPDATE（ADMIN-19）。
 func (r *GormWebhookRepository) Update(ctx context.Context, hook *domain.Webhook) error {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return err
 	}
-	res := s.Model(&domain.Webhook{}).Where("id = ?", hook.ID).Updates(map[string]any{
+	updates := map[string]any{
 		"url": hook.URL, "events": hook.Events, "status": hook.Status,
-	})
+	}
+	if strings.TrimSpace(hook.Secret) != "" {
+		updates["secret"] = hook.Secret
+	}
+	res := s.Model(&domain.Webhook{}).Where("id = ?", hook.ID).Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -102,15 +110,6 @@ func (r *GormWebhookRepository) Update(ctx context.Context, hook *domain.Webhook
 		return ErrNotFound
 	}
 	return nil
-}
-
-// UpdateSecret 单独更新 secret，避免列表/状态更新意外覆盖密钥。
-func (r *GormWebhookRepository) UpdateSecret(ctx context.Context, id, secret string) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	return s.Model(&domain.Webhook{}).Where("id = ?", id).Update("secret", secret).Error
 }
 
 func (r *GormWebhookRepository) Delete(ctx context.Context, id string) error {

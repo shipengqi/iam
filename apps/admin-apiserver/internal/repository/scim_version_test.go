@@ -50,6 +50,49 @@ func TestMemorySCIMGroupUpdateRejectsStaleWrite(t *testing.T) {
 	}
 }
 
+// TestMemorySCIMGroupDeleteVersionRejectsStaleDelete 守护 ADMIN-19：
+// 条件删除只在读到的版本仍成立时命中，否则返回冲突且不删除。
+func TestMemorySCIMGroupDeleteVersionRejectsStaleDelete(t *testing.T) {
+	ctx := tenantCtx()
+	repo := repository.NewMemorySCIMGroupRepository()
+	group := &domain.SCIMGroup{ID: "g_del", TenantID: "t_lock", DisplayName: "base"}
+	if err := repo.Create(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+
+	stale, err := repo.GetByID(ctx, "g_del")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := repo.GetByID(ctx, "g_del")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 另一名管理员先用读到的版本更新成功，代次因此推进。
+	fresh.DisplayName = "winner"
+	if err := repo.Update(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.DeleteVersion(ctx, "g_del", stale.Version); !errors.Is(err, repository.ErrVersionConflict) {
+		t.Fatalf("stale delete err = %v, want version conflict", err)
+	}
+	if _, err := repo.GetByID(ctx, "g_del"); err != nil {
+		t.Fatalf("stale delete must not remove the group: %v", err)
+	}
+
+	current, err := repo.GetByID(ctx, "g_del")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteVersion(ctx, "g_del", current.Version); err != nil {
+		t.Fatalf("current-version delete failed: %v", err)
+	}
+	if _, err := repo.GetByID(ctx, "g_del"); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("group still readable after delete: %v", err)
+	}
+}
+
 func TestMemorySCIMUserExtSaveUpsertsAttributes(t *testing.T) {
 	ctx := tenantCtx()
 	repo := repository.NewMemorySCIMUserExtRepository()

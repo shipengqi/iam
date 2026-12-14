@@ -21,8 +21,20 @@ type AppPermissionRepository interface {
 	// Current 返回当前生效清单的 hash 与代次；没有权限点时 hash 为空、version 为 0。
 	Current(ctx context.Context, appID string) (hash string, version int64, err error)
 	// Apply 落地一次全量替换，并写审计事件（manifest_hash + 增删集合）。
-	Apply(ctx context.Context, appID, hash string, version int64, points []domain.AppPermissionPoint,
-		audit AuditFact) error
+	// 代次核对在写入事务内完成：ExpectedVersion 已过期时返回 ErrVersionConflict，
+	// 调用方必须重读现状再决定，不能把按旧目录算出的结果写进存储。
+	Apply(ctx context.Context, in AppPermissionApply) error
+}
+
+// AppPermissionApply 是一次全量替换的落库请求。两个代次字段必须相邻命名，
+// 避免把「读到的代次」和「要写入的代次」写反。
+type AppPermissionApply struct {
+	AppID           string
+	ManifestHash    string
+	ExpectedVersion int64
+	Version         int64
+	Points          []domain.AppPermissionPoint
+	Audit           AuditFact
 }
 
 // AuditFact 是仓储写审计事件时需要的最小事实集。
@@ -71,20 +83,29 @@ func (r *GormAppPermissionRepository) Current(ctx context.Context, appID string)
 //
 // 权限点目录不是授权策略本身（授权仍只由角色绑定决定），因此不递增
 // policy_version，只写一条原生审计事实：审计是这里唯一需要对外留痕的副作用。
-func (r *GormAppPermissionRepository) Apply(ctx context.Context, appID, hash string, version int64,
-	points []domain.AppPermissionPoint, audit AuditFact) error {
+// 读取当前代次也在这里：uow 已锁住租户权威行，事务内读到的版本在提交前不会
+// 被其他写入改变，因此「按哪一代算出的清单」与「落到哪一代」始终一致。
+func (r *GormAppPermissionRepository) Apply(ctx context.Context, in AppPermissionApply) error {
 	now := time.Now().UTC()
 	_, err := uow.New(r.store).Execute(ctx, uow.Request{
-		Action:   audit.Action,
-		Affected: []string{appID},
+		Action:   in.Audit.Action,
+		Affected: []string{in.AppID},
 		Audit: &uow.AuditFact{
-			Resource: audit.Resource, Outcome: "success", Details: audit.Details,
+			Resource: in.Audit.Resource, Outcome: "success", Details: in.Audit.Details,
 		},
 	}, func(txctx context.Context) (json.RawMessage, error) {
 		s, err := r.scoped(txctx)
 		if err != nil {
 			return nil, err
 		}
+		var current domain.AppPermissionPoint
+		if err := s.Where("app_id = ?", in.AppID).Order("version DESC").Limit(1).Find(&current).Error; err != nil {
+			return nil, err
+		}
+		if current.Version != in.ExpectedVersion {
+			return nil, ErrVersionConflict
+		}
+		appID, hash, version, points := in.AppID, in.ManifestHash, in.Version, in.Points
 		if len(points) > 0 {
 			rows := make([]domain.AppPermissionPoint, 0, len(points))
 			for _, point := range points {

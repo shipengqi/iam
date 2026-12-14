@@ -23,6 +23,10 @@ type UserRepository interface {
 	ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error)
 	Update(ctx context.Context, u *domain.User) error
 	Delete(ctx context.Context, id string) error // 软删除
+	// DeleteVersion 只在存储版本仍等于 expectedVersion 时软删除。
+	// 版本已被其他写入推进时返回 ErrVersionConflict，调用方必须重读：
+	// 条件删除（If-Match）的判定与写入因此发生在同一事务内。
+	DeleteVersion(ctx context.Context, id string, expectedVersion int64) error
 	ExistsByPhone(ctx context.Context, phone string) (bool, error)
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
 	ExistsByUsername(ctx context.Context, username string) (bool, error)

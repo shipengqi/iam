@@ -34,6 +34,10 @@ func apiError(c *gin.Context, err error) {
 		scimError(c, http.StatusNotFound, "noTarget", "resource not found")
 	case errors.Is(err, repository.ErrDuplicateCode):
 		scimError(c, http.StatusConflict, "uniqueness", "resource already exists")
+	case errors.Is(err, repository.ErrVersionConflict):
+		// 版本 CAS 未命中必须与 If-Match 预检同语义（RFC 7644 §3.14 的 412），
+		// 不能报成唯一性冲突：调用方需要区分「重读后重试」与「值重复」。
+		scimError(c, http.StatusPreconditionFailed, "invalidVers", "resource version conflict")
 	case errors.As(err, &apiErr):
 		scimType := ""
 		switch apiErr.Code {
@@ -102,6 +106,17 @@ func checkIfMatch(c *gin.Context, current int64) bool {
 	}
 	scimError(c, http.StatusPreconditionFailed, "invalidVers", "resource version mismatch")
 	return false
+}
+
+// ifMatchExpectation 把 If-Match 头翻译成写事务要核对的版本：
+// 空头与 `*` 都不指定具体版本，返回 0（无条件写）；其余返回读到的版本，
+// 让删除在同一事务里对这代做 CAS，而不是只在 handler 里比一下就忘掉。
+func ifMatchExpectation(c *gin.Context, current int64) int64 {
+	header := strings.TrimSpace(c.GetHeader("If-Match"))
+	if header == "" || header == "*" {
+		return 0
+	}
+	return current
 }
 
 // checkIfNoneMatch 实现单资源条件 GET；命中时返回 304（RFC 7644 §3.4.2）。

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -74,10 +75,19 @@ func NewAppPermissionService(repo repository.AppPermissionRepository, apps repos
 	return &AppPermissionService{repo: repo, apps: apps, now: func() time.Time { return time.Now().UTC() }}
 }
 
+// appPermissionApplyAttempts 是版本冲突后的重读重试上限。冲突只会来自同一
+// 应用的并发提交，重读一次通常就能落到新的当前代次；超过上限说明调用方
+// 的清单无法稳定落地，必须让客户端重试而不是假装成功。
+const appPermissionApplyAttempts = 3
+
 // Apply 落地一次全量替换。
 //
 // 幂等：清单哈希与当前代次一致时直接返回现状，不递增 version、不写审计——
 // 应用重复提交同一份清单不应产生一条「变更」事实。
+//
+// 并发：读取当前目录与写入在同一写事务内核对代次（仓储返回
+// ErrVersionConflict 时重读重试），因此「按哪一份目录算出增删集合」与
+// 「最终写进哪一代」永远一致（ADMIN-19）。
 func (s *AppPermissionService) Apply(ctx context.Context, appID string, in AppPermissionManifest) (*AppPermissionManifestResult, error) {
 	if s == nil || s.repo == nil {
 		return nil, response.NewAPIError(response.CodeStateUnavailable, "app permission repository not configured", nil)
@@ -90,6 +100,19 @@ func (s *AppPermissionService) Apply(ctx context.Context, appID string, in AppPe
 	if err != nil {
 		return nil, response.NewAPIError(response.CodeInternal, "manifest encoding failed", nil)
 	}
+	for attempt := 0; attempt < appPermissionApplyAttempts; attempt++ {
+		result, err := s.applyOnce(ctx, appID, in, points, rejected, hash)
+		if errors.Is(err, repository.ErrVersionConflict) {
+			continue
+		}
+		return result, err
+	}
+	return nil, response.NewAPIError(response.CodeConflict, "permission manifest changed concurrently; retry", nil)
+}
+
+// applyOnce 是一次「读取当前代次 → 计算增删 → CAS 写入」的完整尝试。
+func (s *AppPermissionService) applyOnce(ctx context.Context, appID string, in AppPermissionManifest,
+	points []AppPermissionPointInput, rejected []string, hash string) (*AppPermissionManifestResult, error) {
 	currentHash, currentVersion, err := s.repo.Current(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -134,7 +157,14 @@ func (s *AppPermissionService) Apply(ctx context.Context, appID string, in AppPe
 			"rejected":         rejected,
 		},
 	}
-	if err := s.repo.Apply(ctx, appID, hash, version, rows, audit); err != nil {
+	if err := s.repo.Apply(ctx, repository.AppPermissionApply{
+		AppID:           appID,
+		ManifestHash:    hash,
+		ExpectedVersion: currentVersion,
+		Version:         version,
+		Points:          rows,
+		Audit:           audit,
+	}); err != nil {
 		return nil, err
 	}
 	result, err := s.snapshot(ctx, appID)

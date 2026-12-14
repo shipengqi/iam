@@ -211,3 +211,10 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 func (s *UserService) DeleteWith(ctx context.Context, id string, withinTx func(context.Context) error) error {
 	return s.account.RemoveWith(ctx, id, withinTx)
 }
+
+// DeleteWithVersion 把 SCIM 的 If-Match 版本要求带进删除事务：
+// expectedVersion 为 0 表示请求没有条件头，保持无条件删除语义。
+func (s *UserService) DeleteWithVersion(ctx context.Context, id string, expectedVersion int64,
+	withinTx func(context.Context) error) error {
+	return s.account.RemoveWithVersion(ctx, id, expectedVersion, withinTx)
+}

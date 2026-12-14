@@ -18,6 +18,10 @@ import (
 type fakeWebhookRepo struct {
 	hooks map[string]*domain.Webhook
 	err   error
+	// updateCalls 记录订阅写入口的调用次数：配置与密钥必须一次写入。
+	updateCalls int
+	// failUpdate 只让 Update 失败，用于验证失败时没有半写入。
+	failUpdate error
 }
 
 func (r *fakeWebhookRepo) Create(_ context.Context, hook *domain.Webhook) error {
@@ -48,9 +52,18 @@ func (r *fakeWebhookRepo) List(context.Context) ([]domain.Webhook, error) {
 	return out, r.err
 }
 
-func (r *fakeWebhookRepo) Update(context.Context, *domain.Webhook) error { return r.err }
-
-func (r *fakeWebhookRepo) UpdateSecret(context.Context, string, string) error { return r.err }
+func (r *fakeWebhookRepo) Update(_ context.Context, hook *domain.Webhook) error {
+	r.updateCalls++
+	if r.failUpdate != nil {
+		return r.failUpdate
+	}
+	if r.err != nil {
+		return r.err
+	}
+	copied := *hook
+	r.hooks[hook.ID] = &copied
+	return nil
+}
 
 func (r *fakeWebhookRepo) Delete(context.Context, string) error { return r.err }
 
@@ -211,5 +224,55 @@ func TestWebhookTestUnknownSubscription(t *testing.T) {
 	svc := newWebhookService(&fakeWebhookRepo{hooks: map[string]*domain.Webhook{}}, &recordingWebhookPublisher{})
 	if _, err := svc.Test(domain.WithTenant(context.Background(), "t_1"), "wh_missing"); !isServiceCode(err, response.CodeNotFound) {
 		t.Fatalf("Test on missing subscription: %v", err)
+	}
+}
+
+// TestWebhookUpdateWritesConfigAndSecretInOneStatement 守护 ADMIN-19：
+// URL/事件/状态与轮换后的密钥必须由同一次仓储写入落地。
+func TestWebhookUpdateWritesConfigAndSecretInOneStatement(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
+	repo := activeWebhookRepo("enc:v1:old-ciphertext")
+	svc := newWebhookService(repo, &recordingWebhookPublisher{})
+	ctx := domain.WithTenant(context.Background(), "t_1")
+
+	view, err := svc.Update(ctx, "wh_1", WebhookInput{
+		URL: "https://hooks.example.com/v2", Events: []string{"user.changed"}, Secret: "rotated-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.updateCalls != 1 {
+		t.Fatalf("update calls = %d, want a single atomic write", repo.updateCalls)
+	}
+	stored := repo.hooks["wh_1"]
+	if stored.URL != "https://hooks.example.com/v2" {
+		t.Fatalf("stored url = %q", stored.URL)
+	}
+	if stored.Secret == "enc:v1:old-ciphertext" || !strings.HasPrefix(stored.Secret, secret.Prefix) {
+		t.Fatalf("secret was not rotated in the same write: %q", stored.Secret)
+	}
+	if !view.HasSecret {
+		t.Fatalf("view = %+v, want has_secret", view)
+	}
+}
+
+// TestWebhookUpdateFailureLeavesNoPartialWrite 守护 ADMIN-19：
+// 写入失败时不能只改掉配置而留下旧密钥，也不能只换密钥而配置没变。
+func TestWebhookUpdateFailureLeavesNoPartialWrite(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
+	repo := activeWebhookRepo("enc:v1:old-ciphertext")
+	repo.failUpdate = errors.New("db unavailable")
+	svc := newWebhookService(repo, &recordingWebhookPublisher{})
+	ctx := domain.WithTenant(context.Background(), "t_1")
+
+	_, err := svc.Update(ctx, "wh_1", WebhookInput{
+		URL: "https://hooks.example.com/v2", Secret: "rotated-secret",
+	})
+	if err == nil {
+		t.Fatal("failed write must not be reported as success")
+	}
+	stored := repo.hooks["wh_1"]
+	if stored.URL != "https://hooks.example.com/iam" || stored.Secret != "enc:v1:old-ciphertext" {
+		t.Fatalf("failed write left a partial change: %+v", stored)
 	}
 }

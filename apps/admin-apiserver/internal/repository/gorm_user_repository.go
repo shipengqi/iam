@@ -290,17 +290,42 @@ func (r *GormUserRepository) Update(ctx context.Context, u *domain.User) error {
 }
 
 func (r *GormUserRepository) Delete(ctx context.Context, id string) error {
+	return r.deleteWhere(ctx, id, 0)
+}
+
+// DeleteVersion 把条件删除（If-Match）的版本判定放进同一条 UPDATE：
+// 读到与写入之间被其他写入推进版本时，更新不命中，返回 ErrVersionConflict。
+func (r *GormUserRepository) DeleteVersion(ctx context.Context, id string, expectedVersion int64) error {
+	if expectedVersion <= 0 {
+		return r.Delete(ctx, id)
+	}
+	return r.deleteWhere(ctx, id, expectedVersion)
+}
+
+func (r *GormUserRepository) deleteWhere(ctx context.Context, id string, expectedVersion int64) error {
 	return uow.New(r.store).Record(ctx, userAction(ctx, "user.delete"), []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
 		}
-		res := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", id).Updates(map[string]any{"deleted_at": time.Now().UTC(), "credential_version": gorm.Expr("credential_version + 1"), "version": gorm.Expr("version + 1")})
+		q := s.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", id)
+		if expectedVersion > 0 {
+			q = q.Where("version = ?", expectedVersion)
+		}
+		res := q.Updates(map[string]any{"deleted_at": time.Now().UTC(), "credential_version": gorm.Expr("credential_version + 1"), "version": gorm.Expr("version + 1")})
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			return ErrNotFound
+			// 区分「已不存在」与「版本过期」：前者是 404，后者是可重读的冲突。
+			var current domain.User
+			if err := s.Where("id = ? AND deleted_at IS NULL", id).First(&current).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrNotFound
+				}
+				return err
+			}
+			return ErrVersionConflict
 		}
 		return nil
 

@@ -18,7 +18,9 @@ import (
 type BrandingRepository interface {
 	Get(ctx context.Context, tenantID string) (*domain.TenantBranding, error)
 	SaveDraft(ctx context.Context, tenantID, config string) error
-	Publish(ctx context.Context, tenantID, config string, version int, at time.Time) error
+	// Publish 把草稿提升为已发布版本。expectedVersion 是调用方读到的当前
+	// 已发布代次；事务内已变化时返回 ErrVersionConflict，调用方必须重读。
+	Publish(ctx context.Context, tenantID, config string, expectedVersion, version int, at time.Time) error
 }
 
 type GormBrandingRepository struct{ store *db.Store }
@@ -69,14 +71,16 @@ func (r *GormBrandingRepository) SaveDraft(ctx context.Context, tenantID, config
 	}).Create(&row).Error
 }
 
-// Publish 把草稿提升为已发布配置。仅接受已存在的行，避免凭空造出发布记录。
-func (r *GormBrandingRepository) Publish(ctx context.Context, tenantID, config string, version int, at time.Time) error {
+// Publish 把草稿提升为已发布配置。仅接受已存在的行，避免凭空造出发布记录；
+// WHERE 带期望代次，读到的行在写入前被其他发布改过时整条更新不命中，
+// 由调用方重读后重试，而不是把旧代次算出的版本号覆盖上去（ADMIN-19）。
+func (r *GormBrandingRepository) Publish(ctx context.Context, tenantID, config string, expectedVersion, version int, at time.Time) error {
 	scoped, err := db.QueryTenant(ctx, r.store)
 	if err != nil {
 		return err
 	}
 	result := scoped.Model(&domain.TenantBranding{}).
-		Where(&domain.TenantBranding{TenantID: tenantID}).
+		Where("tenant_id = ? AND version = ?", tenantID, expectedVersion).
 		Updates(map[string]any{
 			"config_json":  config,
 			"version":      version,
@@ -86,7 +90,16 @@ func (r *GormBrandingRepository) Publish(ctx context.Context, tenantID, config s
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return ErrNotFound
+		// 区分「行不存在」与「代次已变」：前者是调用方读错了租户，后者可重试。
+		var count int64
+		if err := scoped.Model(&domain.TenantBranding{}).Where("tenant_id = ?", tenantID).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+		return ErrVersionConflict
 	}
 	return nil
 }

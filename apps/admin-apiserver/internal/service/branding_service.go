@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -88,9 +89,30 @@ func (s *BrandingService) SaveDraft(ctx context.Context, tenantID string, raw []
 	return &view, nil
 }
 
+// brandingPublishAttempts 是发布代次冲突后的重读重试上限。
+const brandingPublishAttempts = 3
+
 // Publish 把当前草稿提升为已发布版本。首次发布保留 version=1，此后每次 +1；
 // 草稿版本不重置，保留编辑历史。品牌不改变授权，故不递增 policy_version。
+//
+// 版本号在写事务外计算，因此必须在事务内核对期望代次：并发发布先行时
+// 仓储返回 ErrVersionConflict，这里重读草稿与代次后重试，绝不把两次发布
+// 算成同一个版本号（ADMIN-19）。
 func (s *BrandingService) Publish(ctx context.Context, tenantID string) (*tenantbranding.View, error) {
+	if s.recorder == nil {
+		return nil, fmt.Errorf("branding: recorder is not configured")
+	}
+	for attempt := 0; attempt < brandingPublishAttempts; attempt++ {
+		view, err := s.publishOnce(ctx, tenantID)
+		if errors.Is(err, repository.ErrVersionConflict) {
+			continue
+		}
+		return view, err
+	}
+	return nil, response.NewAPIError(response.CodeConflict, "branding was published concurrently; retry", nil)
+}
+
+func (s *BrandingService) publishOnce(ctx context.Context, tenantID string) (*tenantbranding.View, error) {
 	row, err := s.repo.Get(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -110,11 +132,8 @@ func (s *BrandingService) Publish(ctx context.Context, tenantID string) (*tenant
 		version++
 	}
 	now := time.Now().UTC()
-	if s.recorder == nil {
-		return nil, fmt.Errorf("branding: recorder is not configured")
-	}
 	err = s.recorder.Record(ctx, "branding.publish", []string{tenantID}, func(tx context.Context) error {
-		return s.repo.Publish(tx, tenantID, config, version, now)
+		return s.repo.Publish(tx, tenantID, config, row.Version, version, now)
 	})
 	if err != nil {
 		return nil, err
