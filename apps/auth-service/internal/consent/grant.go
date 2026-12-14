@@ -28,8 +28,12 @@ type Grant struct {
 type Store interface {
 	Active(ctx context.Context, tenantID, userID, clientID string) (*Grant, error)
 	ListActive(ctx context.Context, tenantID, userID string) ([]Grant, error)
-	// Save upserts one active grant; revoked records are never rewritten.
-	Save(ctx context.Context, grant Grant) error
+	// GrantActive records consent atomically: it merges the requested scopes into
+	// the single active grant of (tenant, user, client), creating it when absent,
+	// and bumps the version. The read-merge-write is one serialized step, so
+	// concurrent submissions neither collide on the active-grant index nor lose
+	// each other's incremental scopes. Revoked records are never rewritten.
+	GrantActive(ctx context.Context, tenantID, userID, clientID, scopes string) error
 	// Revoke marks the active grant revoked. Idempotent.
 	Revoke(ctx context.Context, tenantID, userID, clientID string) error
 }
@@ -82,27 +86,13 @@ func Satisfied(grant *Grant, requestedScopes string) bool {
 
 // Grant records consent. Re-granting with a larger scope set updates the active
 // record (incremental consent); the previous state stays in the audit trail
-// through version increments in the store.
+// through version increments. The store owns the atomic read-merge-write, so
+// this call is safe against concurrent submissions for the same subject.
 func (s *Service) Grant(ctx context.Context, tenantID, userID, clientID, scopes string) error {
 	if tenantID == "" || userID == "" || clientID == "" || strings.TrimSpace(scopes) == "" {
 		return fmt.Errorf("consent: grant requires tenant, user, client and scopes")
 	}
-	current, err := s.store.Active(ctx, tenantID, userID, clientID)
-	if err != nil && !errors.Is(err, ErrNoGrant) {
-		return err
-	}
-	version := int64(1)
-	id := fmt.Sprintf("g_%d", time.Now().UnixNano())
-	if current != nil {
-		// 复用 active 记录主键：唯一索引 (tenant,user,client) 保证每主体只有一条 active。
-		id, version = current.ID, current.Version+1
-		scopes = unionScopes(current.Scopes, scopes)
-	}
-	return s.store.Save(ctx, Grant{
-		ID: id, TenantID: tenantID,
-		UserID: userID, ClientID: clientID, Scopes: scopes,
-		GrantedAt: time.Now().UTC(), Version: version,
-	})
+	return s.store.GrantActive(ctx, tenantID, userID, clientID, scopes)
 }
 
 // Revoke withdraws consent. Idempotent; the gate sees the result on next check.
@@ -111,6 +101,16 @@ func (s *Service) Revoke(ctx context.Context, tenantID, userID, clientID string)
 		return fmt.Errorf("consent: revoke requires tenant, user and client")
 	}
 	return s.store.Revoke(ctx, tenantID, userID, clientID)
+}
+
+// grantedScopes folds a consent request into the current grant state. A first
+// grant starts at version 1; re-granting unions scopes so incremental consent
+// never drops an earlier authorization, and bumps the version.
+func grantedScopes(current *Grant, requested string) (scopes string, version int64) {
+	if current == nil {
+		return unionScopes("", requested), 1
+	}
+	return unionScopes(current.Scopes, requested), current.Version + 1
 }
 
 func unionScopes(a, b string) string {

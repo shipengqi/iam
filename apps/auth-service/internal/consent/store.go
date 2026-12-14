@@ -2,6 +2,8 @@ package consent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -54,13 +56,20 @@ func rowToGrant(row grantRow) Grant {
 	}
 }
 
-func (g *GormStore) Active(ctx context.Context, tenantID, userID, clientID string) (*Grant, error) {
-	q, err := g.query(ctx, "grant-active")
-	if err != nil {
-		return nil, err
+// newGrantID 生成授权记录主键。并发提交可能落在同一纳秒上，时间戳主键会让
+// 一次正常授权撞主键变成 500，因此改用 128 位随机值（列宽 64，前缀 g_）。
+func newGrantID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("consent: generate grant id: %w", err)
 	}
+	return "g_" + hex.EncodeToString(b), nil
+}
+
+// firstActive 读回一条 active 授权；没有 active 记录返回 ErrNoGrant。
+func firstActive(q *gorm.DB, userID, clientID string) (*Grant, error) {
 	var row grantRow
-	err = q.Where("tenant_id = ? AND user_id = ? AND client_id = ? AND revoked_at IS NULL", tenantID, userID, clientID).First(&row).Error
+	err := q.Where("user_id = ? AND client_id = ? AND revoked_at IS NULL", userID, clientID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNoGrant
 	}
@@ -69,6 +78,14 @@ func (g *GormStore) Active(ctx context.Context, tenantID, userID, clientID strin
 	}
 	grant := rowToGrant(row)
 	return &grant, nil
+}
+
+func (g *GormStore) Active(ctx context.Context, tenantID, userID, clientID string) (*Grant, error) {
+	q, err := g.query(ctx, "grant-active")
+	if err != nil {
+		return nil, err
+	}
+	return firstActive(q.Where("tenant_id = ?", tenantID), userID, clientID)
 }
 
 func (g *GormStore) ListActive(ctx context.Context, tenantID, userID string) ([]Grant, error) {
@@ -88,24 +105,56 @@ func (g *GormStore) ListActive(ctx context.Context, tenantID, userID string) ([]
 	return out, nil
 }
 
-func (g *GormStore) Save(ctx context.Context, grant Grant) error {
-	q, err := g.query(ctx, "grant-save")
+// lockSubject 用 FOR UPDATE 锁住主体行，把同一 (tenant, user) 的授权写入串行化。
+// 唯一索引只保证「每个主体最多一条 active」，拦不住两个并发事务同时读到「无
+// active」后各自插入；锁主体行后先到的事务提交、后到的事务重新读到已存在的授权
+// 并在其上合并。主体不存在说明这次授权没有可归属的用户，fail-closed 而不是留下
+// 一条指向不存在用户的同意记录。
+func lockSubject(q *gorm.DB, tenantID, userID string) error {
+	var subject domain.User
+	err := q.Clauses(clause.Locking{Strength: "UPDATE"}).
+		First(&subject, "tenant_id = ? AND id = ?", tenantID, userID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("consent: subject %s/%s not found", tenantID, userID)
+	}
 	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	row := grantRow{
-		ID: grant.ID, TenantID: grant.TenantID, UserID: grant.UserID, ClientID: grant.ClientID,
-		Scopes: grant.Scopes, GrantedAt: grant.GrantedAt, RevokedAt: nil, Version: grant.Version,
-		CreatedAt: now, UpdatedAt: now,
-	}
-	if err := q.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"scopes", "version", "updated_at"}),
-	}).Create(&row).Error; err != nil {
-		return fmt.Errorf("consent: save grant: %w", err)
+		return fmt.Errorf("consent: lock subject: %w", err)
 	}
 	return nil
+}
+
+func (g *GormStore) GrantActive(ctx context.Context, tenantID, userID, clientID, scopes string) error {
+	return g.store.WithinSystem(ctx, "consent grant", func(_ context.Context, q *gorm.DB) error {
+		if err := lockSubject(q, tenantID, userID); err != nil {
+			return err
+		}
+		current, err := firstActive(q.Where("tenant_id = ?", tenantID), userID, clientID)
+		if err != nil && !errors.Is(err, ErrNoGrant) {
+			return err
+		}
+		merged, version := grantedScopes(current, scopes)
+		now := time.Now().UTC()
+		if current == nil {
+			id, err := newGrantID()
+			if err != nil {
+				return err
+			}
+			row := grantRow{
+				ID: id, TenantID: tenantID, UserID: userID, ClientID: clientID,
+				Scopes: merged, GrantedAt: now, Version: version, CreatedAt: now, UpdatedAt: now,
+			}
+			if err := q.Create(&row).Error; err != nil {
+				return fmt.Errorf("consent: create grant: %w", err)
+			}
+			return nil
+		}
+		// 复用 active 记录主键：唯一索引 (tenant,user,client) 保证每主体只有一条 active。
+		if err := q.Model(&grantRow{}).Where("tenant_id = ? AND id = ?", tenantID, current.ID).
+			Updates(map[string]any{"scopes": merged, "version": version, "updated_at": now}).Error; err != nil {
+			return fmt.Errorf("consent: update grant: %w", err)
+		}
+		return nil
+	})
 }
 
 func (g *GormStore) Revoke(ctx context.Context, tenantID, userID, clientID string) error {
@@ -154,17 +203,25 @@ func (m *MemoryStore) ListActive(_ context.Context, tenantID, userID string) ([]
 	return out, nil
 }
 
-func (m *MemoryStore) Save(_ context.Context, grant Grant) error {
+func (m *MemoryStore) GrantActive(_ context.Context, tenantID, userID, clientID, scopes string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range m.grants {
-		if m.grants[i].TenantID == grant.TenantID && m.grants[i].UserID == grant.UserID &&
-			m.grants[i].ClientID == grant.ClientID && m.grants[i].RevokedAt == nil {
-			m.grants[i] = grant
+		g := &m.grants[i]
+		if g.TenantID == tenantID && g.UserID == userID && g.ClientID == clientID && g.RevokedAt == nil {
+			g.Scopes, g.Version = grantedScopes(g, scopes)
 			return nil
 		}
 	}
-	m.grants = append(m.grants, grant)
+	id, err := newGrantID()
+	if err != nil {
+		return err
+	}
+	merged, version := grantedScopes(nil, scopes)
+	m.grants = append(m.grants, Grant{
+		ID: id, TenantID: tenantID, UserID: userID, ClientID: clientID,
+		Scopes: merged, GrantedAt: time.Now().UTC(), Version: version,
+	})
 	return nil
 }
 
