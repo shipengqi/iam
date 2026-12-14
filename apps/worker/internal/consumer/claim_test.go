@@ -117,3 +117,39 @@ func TestClaimEventNewDuplicateConflictAndFallback(t *testing.T) {
 		t.Fatalf("fallback replay created a new receipt: %d", len(store.receipts))
 	}
 }
+
+// TestClaimDeliveryEnvelopeMustNotMutateDerivedID 固定 CORE-11 的不变量：
+// 无 ID 信封的审计收据与投递计划必须使用同一份原始信封指纹；把推导出的 ID
+// 回写进信封会让计划侧判冲突并隔离收据。
+func TestClaimDeliveryEnvelopeMustNotMutateDerivedID(t *testing.T) {
+	ctx := context.Background()
+	store := &fakeClaimStore{receipts: map[string]consumer.ConsumerReceipt{}}
+	noID := mq.Event{
+		Type: mq.EventAuditLogged, TenantID: "t_1",
+		Payload:    json.RawMessage(`{"action":"login"}`),
+		OccurredAt: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
+	}
+	audited, err := consumer.ClaimEvent(ctx, store, consumer.Claim{
+		Envelope: noID, Topic: "audit", Status: consumer.ReceiptAudited,
+	})
+	if err != nil || audited.State != consumer.ClaimNew {
+		t.Fatalf("audit claim = %+v, err = %v", audited, err)
+	}
+	planned, err := consumer.ClaimEvent(ctx, store, consumer.Claim{
+		Envelope: noID, Topic: mq.EventAuditLogged, Status: consumer.ReceiptDelivering,
+	})
+	if err != nil || planned.State != consumer.ClaimDuplicate || planned.EventID != audited.EventID {
+		t.Fatalf("delivery claim = %+v, err = %v", planned, err)
+	}
+	if store.conflicts != 0 {
+		t.Fatalf("untouched envelope must not conflict, conflicts = %d", store.conflicts)
+	}
+	mutated := noID
+	mutated.ID = audited.EventID
+	conflicted, err := consumer.ClaimEvent(ctx, store, consumer.Claim{
+		Envelope: mutated, Topic: mq.EventAuditLogged, Status: consumer.ReceiptDelivering,
+	})
+	if err != nil || conflicted.State != consumer.ClaimConflict {
+		t.Fatalf("mutated envelope claim = %+v, err = %v", conflicted, err)
+	}
+}

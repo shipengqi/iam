@@ -60,6 +60,62 @@ func (s *fakeWebhookStore) Subscription(_ context.Context, tenantID, id string) 
 	return consumer.WebhookSubscription{}, consumer.ErrWebhookSubscriptionGone
 }
 
+type claimAuditSink struct {
+	store consumer.ClaimStore
+}
+
+func (s *claimAuditSink) SaveAudit(ctx context.Context, _ notify.AuditEvent, envelope mq.Event) error {
+	result, err := consumer.ClaimEvent(ctx, s.store, consumer.Claim{
+		Envelope: envelope, Topic: "audit", Status: consumer.ReceiptAudited,
+	})
+	if err != nil {
+		return err
+	}
+	if result.State == consumer.ClaimConflict {
+		return consumer.ErrReceiptConflict
+	}
+	return nil
+}
+
+type fakeDeliverySink struct {
+	store   consumer.ClaimStore
+	events  []mq.Event
+	marked  int
+	pending int64
+}
+
+func (s *fakeDeliverySink) Plan(ctx context.Context, event mq.Event, targets []consumer.DeliveryTarget) ([]consumer.DeliveryRecord, error) {
+	s.events = append(s.events, event)
+	result, err := consumer.ClaimEvent(ctx, s.store, consumer.Claim{
+		Envelope: event, Topic: event.Type, Status: consumer.ReceiptDelivering,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.State == consumer.ClaimConflict {
+		return nil, consumer.ErrReceiptConflict
+	}
+	due := make([]consumer.DeliveryRecord, 0, len(targets))
+	for _, target := range targets {
+		due = append(due, consumer.DeliveryRecord{
+			ID:       "rec_" + result.EventID + "_" + target.TargetKey,
+			TenantID: event.TenantID, EventID: result.EventID,
+			Kind: target.Kind, TargetKey: target.TargetKey, Target: target.Target,
+			Status: consumer.DeliveryPending,
+		})
+	}
+	return due, nil
+}
+
+func (s *fakeDeliverySink) Mark(context.Context, consumer.DeliveryRecord, string, error) error {
+	s.marked++
+	return nil
+}
+
+func (s *fakeDeliverySink) Pending(context.Context, string, string) (int64, error) {
+	return s.pending, nil
+}
+
 func payload(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -95,6 +151,57 @@ func TestDispatchAuditAndFanoutWebhook(t *testing.T) {
 	}
 	if hits != 1 {
 		t.Fatalf("webhook hits = %d", hits)
+	}
+}
+
+// TestDispatchAuditWithoutIDKeepsDeliveryReceiptIdentity 覆盖 CORE-11：
+// 无 ID 的审计事件先落审计收据，再进投递计划。推导 ID 只用于查询，
+// 不能回写进指纹输入，否则共享收据会被判冲突并丢弃 Webhook。
+func TestDispatchAuditWithoutIDKeepsDeliveryReceiptIdentity(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	claims := &fakeClaimStore{receipts: map[string]consumer.ConsumerReceipt{}}
+	deliveries := &fakeDeliverySink{store: claims}
+	webhooks := &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
+		ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"audit.*"},
+	}}}
+	d := &consumer.Dispatcher{
+		Audit:      &claimAuditSink{store: claims},
+		Webhooks:   webhooks,
+		Deliverer:  consumer.NewDeliverer(srv.Client(), 1, 0),
+		Deliveries: deliveries,
+	}
+	event := mq.Event{
+		Type: mq.EventAuditLogged, TenantID: "t_1",
+		Payload: payload(t, notify.AuditEvent{
+			ID: "a_1", Action: "login", Outcome: "success",
+		}),
+		OccurredAt: time.Now().UTC(),
+	}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 || deliveries.marked != 1 {
+		t.Fatalf("webhook hits=%d marked=%d", hits, deliveries.marked)
+	}
+	if claims.conflicts != 0 {
+		t.Fatalf("receipt conflicts = %d", claims.conflicts)
+	}
+	if len(deliveries.events) != 1 || deliveries.events[0].ID != "" {
+		t.Fatalf("delivery plan envelope = %+v, ID must stay empty for fallback fingerprint", deliveries.events)
+	}
+	if len(claims.receipts) != 1 {
+		t.Fatalf("receipts = %d, want one shared audit/delivery receipt", len(claims.receipts))
+	}
+	for _, receipt := range claims.receipts {
+		if receipt.Status == consumer.ReceiptConflict {
+			t.Fatalf("receipt = %+v", receipt)
+		}
 	}
 }
 

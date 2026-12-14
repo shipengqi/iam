@@ -26,6 +26,8 @@ func NewDeliveryStore(store *db.Store) *DeliveryStore {
 	return &DeliveryStore{store: store, RetryBase: time.Second, RetryMax: 10 * time.Minute}
 }
 
+var _ DeliverySink = (*DeliveryStore)(nil)
+
 // Plan records the event receipt and any new targets in one transaction, then
 // returns the targets currently due. Existing succeeded rows are excluded.
 func (s *DeliveryStore) Plan(ctx context.Context, event mq.Event, targets []DeliveryTarget) ([]DeliveryRecord, error) {

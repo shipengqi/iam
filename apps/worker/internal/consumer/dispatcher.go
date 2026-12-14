@@ -15,6 +15,14 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/sms"
 )
 
+// DeliverySink 是持久化投递台账的窄接口。生产装配使用 *DeliveryStore，
+// 单测可以用内存 fake 验证回执身份与计划顺序。
+type DeliverySink interface {
+	Plan(ctx context.Context, event mq.Event, targets []DeliveryTarget) ([]DeliveryRecord, error)
+	Mark(ctx context.Context, record DeliveryRecord, status string, deliveryErr error) error
+	Pending(ctx context.Context, tenantID, eventID string) (int64, error)
+}
+
 // Dispatcher 按事件类型分发到审计、通知与 Webhook 处理器。
 type Dispatcher struct {
 	Audit     AuditSink
@@ -24,7 +32,7 @@ type Dispatcher struct {
 	Deliverer *Deliverer
 	// Deliveries is optional for unit tests. Production wiring always provides
 	// it so every external target has an independent, durable delivery record.
-	Deliveries *DeliveryStore
+	Deliveries DeliverySink
 }
 
 // Topics 是 worker 订阅的主题。
@@ -226,12 +234,13 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 		byKey[target.TargetKey] = target
 	}
 	// One ID fallback for every consumer: hand-built events without an ID
-	// still reach the same receipt as the claim module.
+	// still reach the same receipt as the claim module. Keep the envelope
+	// untouched for Plan: writing the derived ID back would change its
+	// fingerprint and turn the shared audit receipt into a conflict.
 	eventID, err := ClaimID(event)
 	if err != nil {
 		return err
 	}
-	event.ID = eventID
 	due, err := d.Deliveries.Plan(ctx, event, targets)
 	if err != nil {
 		if errors.Is(err, ErrReceiptConflict) {
@@ -240,7 +249,7 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 		return err
 	}
 	if len(due) == 0 {
-		pending, err := d.Deliveries.Pending(ctx, event.TenantID, event.ID)
+		pending, err := d.Deliveries.Pending(ctx, event.TenantID, eventID)
 		if err != nil {
 			return err
 		}
