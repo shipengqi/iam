@@ -25,6 +25,11 @@ const (
 	rabbitDeadQueue = "iam:dead"
 )
 
+// defaultPrefetch bounds unacknowledged deliveries per consumer channel.
+// Without basic.qos the broker pushes the entire queue to every consumer at
+// once, so a crash redelivers far more work than the handler can absorb.
+const defaultPrefetch = 20
+
 // RabbitChannel is the minimal *amqp.Channel surface used by the adapter.
 type RabbitChannel interface {
 	ExchangeDeclare(name, kind string, durable, autoDelete, internal, noWait bool, args amqp.Table) error
@@ -32,6 +37,7 @@ type RabbitChannel interface {
 	QueueDeclare(name string, durable, autoDelete, exclusive, noWait bool, args amqp.Table) (amqp.Queue, error)
 	QueueBind(name, key, exchange string, noWait bool, args amqp.Table) error
 	Consume(queue, consumer string, autoAck, exclusive, noLocal, noWait bool, args amqp.Table) (<-chan amqp.Delivery, error)
+	Qos(prefetchCount, prefetchSize int, global bool) error
 	Ack(tag uint64, multiple bool) error
 	Nack(tag uint64, multiple, requeue bool) error
 	Close() error
@@ -60,6 +66,9 @@ type consumerChannelOpener func() (RabbitChannel, error)
 // assertion a signature drift compiles fine and silently disables publisher
 // confirms at runtime, which is exactly how CORE-01 went unnoticed.
 var _ confirmChannel = (*amqp.Channel)(nil)
+
+// The adapter also depends on basic.qos being available on the real channel.
+var _ RabbitChannel = (*amqp.Channel)(nil)
 
 // HintSubscriber is implemented by adapters that can give every live consumer
 // its own transient queue. Policy invalidation hints must not be competing
@@ -114,6 +123,12 @@ type RabbitMQQueue struct {
 	confirmTimeout time.Duration
 	retryDelays    []time.Duration
 	exchangeReady  bool
+	prefetch       int
+
+	// reconnectDelays is the bounded wait schedule applied when a consumer
+	// channel is lost. Unacked messages stay with the broker, so waiting is
+	// harmless; reconnecting in a tight loop against a restarting broker is not.
+	reconnectDelays []time.Duration
 
 	// publishMu serializes confirmed publishes so that exactly one
 	// confirmation is outstanding at a time and the notification received
@@ -150,6 +165,11 @@ func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
 			q.SetConfirmTimeout(timeout)
 		}
 	}
+	if raw := os.Getenv("MQ_PREFETCH_COUNT"); raw != "" {
+		if count, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+			q.SetPrefetchCount(count)
+		}
+	}
 	if err := q.ensureExchange(); err != nil {
 		_ = q.Close()
 		return nil, err
@@ -160,9 +180,11 @@ func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
 func NewRabbitMQQueueWithChannel(ch RabbitChannel, conn io.Closer) *RabbitMQQueue {
 	q := &RabbitMQQueue{
 		ch: ch, conn: conn, confirmTimeout: 5 * time.Second,
-		retryDelays: append([]time.Duration(nil), DefaultRetryDelays...),
-		confirms:    make(chan amqp.Confirmation, 256),
-		returns:     make(chan amqp.Return, 64),
+		retryDelays:     append([]time.Duration(nil), DefaultRetryDelays...),
+		confirms:        make(chan amqp.Confirmation, 256),
+		returns:         make(chan amqp.Return, 64),
+		prefetch:        defaultPrefetch,
+		reconnectDelays: defaultReconnectDelays(),
 	}
 	cc, ok := ch.(confirmChannel)
 	if !ok {
@@ -198,6 +220,40 @@ func (q *RabbitMQQueue) SetConfirmTimeout(timeout time.Duration) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.confirmTimeout = timeout
+}
+
+// SetPrefetchCount bounds unacknowledged deliveries per consumer channel.
+// Call before Subscribe. Non-positive values are ignored so a mistyped
+// environment variable cannot disable flow control.
+func (q *RabbitMQQueue) SetPrefetchCount(count int) {
+	if count <= 0 {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.prefetch = count
+}
+
+func (q *RabbitMQQueue) prefetchCount() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.prefetch <= 0 {
+		return defaultPrefetch
+	}
+	return q.prefetch
+}
+
+func (q *RabbitMQQueue) isClosing() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.closing
+}
+
+// hasConsumerOpener reports whether lost consumer channels can be replaced.
+func (q *RabbitMQQueue) hasConsumerOpener() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.openConsumer != nil
 }
 
 func (q *RabbitMQQueue) confirmWait() time.Duration {
@@ -331,38 +387,23 @@ func sameEvent(ret amqp.Return, msg amqp.Publishing) bool {
 	return msg.MessageId == "" || ret.MessageId == msg.MessageId
 }
 
+// consumerSpec names one delivery stream. Work consumers acknowledge only
+// after a successful disposition and retry through the backoff queues; hint
+// consumers only need the newest invalidation hint and drop failures.
+type consumerSpec struct {
+	topic    string
+	group    string
+	instance string
+	hint     bool
+	retry    bool
+	handler  Handler
+}
+
 func (q *RabbitMQQueue) Subscribe(ctx context.Context, topic, group string, handler Handler) error {
 	if topic == "" || group == "" {
 		return fmt.Errorf("mq: rabbitmq topic/group required")
 	}
-	if err := q.ensureExchange(); err != nil {
-		return err
-	}
-	ch, err := q.consumerChannel()
-	if err != nil {
-		return err
-	}
-	q.declareRetryQueues(ch, topic)
-	queueName := "iam:" + topic + ":" + group
-	// Work queues are declared without broker-side DLX arguments: RabbitMQ
-	// cannot change those arguments on an existing queue, and a failed
-	// redeclaration closes the channel. Retry/DLQ routing is driven explicitly
-	// by the adapter, so this topology stays compatible with older queues.
-	if _, err := ch.QueueDeclare(queueName, true, false, false, false, nil); err != nil {
-		q.releaseConsumerChannel(ch)
-		return fmt.Errorf("mq: declare queue %s: %w", queueName, err)
-	}
-	if err := ch.QueueBind(queueName, topic, rabbitExchange, false, nil); err != nil {
-		q.releaseConsumerChannel(ch)
-		return fmt.Errorf("mq: bind queue %s: %w", queueName, err)
-	}
-	deliveries, err := ch.Consume(queueName, "", false, false, false, false, nil)
-	if err != nil {
-		q.releaseConsumerChannel(ch)
-		return fmt.Errorf("mq: consume %s: %w", queueName, err)
-	}
-	go q.consume(ctx, ch, deliveries, topic, handler, true)
-	return nil
+	return q.consumeQueue(ctx, consumerSpec{topic: topic, group: group, handler: handler, retry: true})
 }
 
 // SubscribeHint gives each live auth instance its own exclusive, auto-delete
@@ -371,6 +412,13 @@ func (q *RabbitMQQueue) SubscribeHint(ctx context.Context, topic, instance strin
 	if topic == "" || instance == "" {
 		return fmt.Errorf("mq: rabbitmq hint topic/instance required")
 	}
+	return q.consumeQueue(ctx, consumerSpec{topic: topic, instance: instance, hint: true, handler: handler})
+}
+
+// consumeQueue establishes the first subscription synchronously so topology
+// failures reach the caller, then hands the delivery stream to a supervisor
+// that replaces the channel when the broker closes it.
+func (q *RabbitMQQueue) consumeQueue(ctx context.Context, spec consumerSpec) error {
 	if err := q.ensureExchange(); err != nil {
 		return err
 	}
@@ -378,22 +426,132 @@ func (q *RabbitMQQueue) SubscribeHint(ctx context.Context, topic, instance strin
 	if err != nil {
 		return err
 	}
-	queueName := "iam:" + topic + ":hint:" + instance
-	if _, err := ch.QueueDeclare(queueName, false, true, true, false, nil); err != nil {
-		q.releaseConsumerChannel(ch)
-		return fmt.Errorf("mq: declare hint queue %s: %w", queueName, err)
-	}
-	if err := ch.QueueBind(queueName, topic, rabbitExchange, false, nil); err != nil {
-		q.releaseConsumerChannel(ch)
-		return fmt.Errorf("mq: bind hint queue %s: %w", queueName, err)
-	}
-	deliveries, err := ch.Consume(queueName, "hint-"+instance, false, false, false, false, nil)
+	deliveries, err := q.startConsumer(ch, spec)
 	if err != nil {
 		q.releaseConsumerChannel(ch)
-		return fmt.Errorf("mq: consume hint queue %s: %w", queueName, err)
+		return err
 	}
-	go q.consume(ctx, ch, deliveries, topic, handler, false)
+	go q.supervise(ctx, ch, deliveries, spec)
 	return nil
+}
+
+// supervise drains one consumer channel and, when it closes, opens a
+// replacement. A closed channel (connection drop, broker restart, consumer
+// cancel) otherwise ends the subscription silently: the work queue keeps
+// receiving messages that nobody consumes until the process is restarted.
+func (q *RabbitMQQueue) supervise(ctx context.Context, ch RabbitChannel, deliveries <-chan amqp.Delivery, spec consumerSpec) {
+	for {
+		q.consume(ctx, ch, deliveries, spec.topic, spec.handler, spec.retry)
+		if ctx.Err() != nil || q.isClosing() || !q.hasConsumerOpener() {
+			// Injected channels (tests, embedding) cannot be replaced.
+			return
+		}
+		q.releaseConsumerChannel(ch)
+		next, nextDeliveries, ok := q.reconnect(ctx, spec)
+		if !ok {
+			return
+		}
+		ch, deliveries = next, nextDeliveries
+	}
+}
+
+// reconnect retries opening a consumer channel until one is usable, the queue
+// closes, or the caller cancels.
+func (q *RabbitMQQueue) reconnect(ctx context.Context, spec consumerSpec) (RabbitChannel, <-chan amqp.Delivery, bool) {
+	for attempt := 1; ; attempt++ {
+		if !sleepCtx(ctx, q.reconnectDelay(attempt)) {
+			return nil, nil, false
+		}
+		if q.isClosing() {
+			return nil, nil, false
+		}
+		ch, err := q.consumerChannel()
+		if err != nil {
+			continue
+		}
+		deliveries, err := q.startConsumer(ch, spec)
+		if err != nil {
+			q.releaseConsumerChannel(ch)
+			continue
+		}
+		return ch, deliveries, true
+	}
+}
+
+func (q *RabbitMQQueue) reconnectDelay(attempt int) time.Duration {
+	q.mu.Lock()
+	delays := q.reconnectDelays
+	q.mu.Unlock()
+	if len(delays) == 0 {
+		return time.Second
+	}
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt > len(delays) {
+		attempt = len(delays)
+	}
+	if delay := delays[attempt-1]; delay > 0 {
+		return delay
+	}
+	return 0
+}
+
+// defaultReconnectDelays is bounded backoff for a lost consumer channel.
+func defaultReconnectDelays() []time.Duration {
+	return []time.Duration{
+		500 * time.Millisecond, time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second,
+	}
+}
+
+// startConsumer declares the topology on ch and starts a delivery stream. It
+// runs again on every reconnect so a replacement channel is bound exactly like
+// the original one.
+func (q *RabbitMQQueue) startConsumer(ch RabbitChannel, spec consumerSpec) (<-chan amqp.Delivery, error) {
+	// Per-channel prefetch: each delivery stream gets its own flow control and
+	// the confirm-mode publisher channel is never touched.
+	if err := ch.Qos(q.prefetchCount(), 0, false); err != nil {
+		return nil, fmt.Errorf("mq: set consumer prefetch: %w", err)
+	}
+	if spec.hint {
+		return q.startHintConsumer(ch, spec)
+	}
+	return q.startWorkConsumer(ch, spec)
+}
+
+func (q *RabbitMQQueue) startWorkConsumer(ch RabbitChannel, spec consumerSpec) (<-chan amqp.Delivery, error) {
+	q.declareRetryQueues(ch, spec.topic)
+	queueName := "iam:" + spec.topic + ":" + spec.group
+	// Work queues are declared without broker-side DLX arguments: RabbitMQ
+	// cannot change those arguments on an existing queue, and a failed
+	// redeclaration closes the channel. Retry/DLQ routing is driven explicitly
+	// by the adapter, so this topology stays compatible with older queues.
+	if _, err := ch.QueueDeclare(queueName, true, false, false, false, nil); err != nil {
+		return nil, fmt.Errorf("mq: declare queue %s: %w", queueName, err)
+	}
+	if err := ch.QueueBind(queueName, spec.topic, rabbitExchange, false, nil); err != nil {
+		return nil, fmt.Errorf("mq: bind queue %s: %w", queueName, err)
+	}
+	deliveries, err := ch.Consume(queueName, "", false, false, false, false, nil)
+	if err != nil {
+		return nil, fmt.Errorf("mq: consume %s: %w", queueName, err)
+	}
+	return deliveries, nil
+}
+
+func (q *RabbitMQQueue) startHintConsumer(ch RabbitChannel, spec consumerSpec) (<-chan amqp.Delivery, error) {
+	queueName := "iam:" + spec.topic + ":hint:" + spec.instance
+	if _, err := ch.QueueDeclare(queueName, false, true, true, false, nil); err != nil {
+		return nil, fmt.Errorf("mq: declare hint queue %s: %w", queueName, err)
+	}
+	if err := ch.QueueBind(queueName, spec.topic, rabbitExchange, false, nil); err != nil {
+		return nil, fmt.Errorf("mq: bind hint queue %s: %w", queueName, err)
+	}
+	deliveries, err := ch.Consume(queueName, "hint-"+spec.instance, false, false, false, false, nil)
+	if err != nil {
+		return nil, fmt.Errorf("mq: consume hint queue %s: %w", queueName, err)
+	}
+	return deliveries, nil
 }
 
 // consumerChannel returns a channel dedicated to one delivery stream. When the
@@ -477,36 +635,53 @@ func (q *RabbitMQQueue) consume(ctx context.Context, ch RabbitChannel, deliverie
 			if !ok {
 				return
 			}
-			var event Event
-			if err := json.Unmarshal(delivery.Body, &event); err != nil {
-				if retry {
-					q.toDeadLetter(ctx, ch, delivery, "invalid envelope", err.Error())
-					_ = ch.Ack(delivery.DeliveryTag, false)
-				} else {
-					_ = ch.Nack(delivery.DeliveryTag, false, false)
-				}
-				continue
-			}
-			if err := handler(ctx, event); err != nil {
-				if retry {
-					q.dispose(ctx, ch, delivery, topic, "handler failed", err.Error())
-					_ = ch.Ack(delivery.DeliveryTag, false)
-				} else {
-					_ = ch.Nack(delivery.DeliveryTag, false, false)
-				}
-				continue
-			}
-			_ = ch.Ack(delivery.DeliveryTag, false)
+			q.handleDelivery(ctx, ch, delivery, topic, handler, retry)
 		}
 	}
 }
 
+// handleDelivery settles exactly one delivery. It acknowledges only once the
+// message is known to be safe: handled, copied to the next retry queue, or
+// copied to the dead-letter queue. When that copy cannot be written the
+// delivery is requeued, because the broker still holds the only remaining one.
+func (q *RabbitMQQueue) handleDelivery(ctx context.Context, ch RabbitChannel, delivery amqp.Delivery, topic string, handler Handler, retry bool) {
+	var event Event
+	if err := json.Unmarshal(delivery.Body, &event); err != nil {
+		if !retry {
+			_ = ch.Nack(delivery.DeliveryTag, false, false)
+			return
+		}
+		settleDelivery(ch, delivery, q.toDeadLetter(ctx, ch, delivery, "invalid envelope", err.Error()))
+		return
+	}
+	if err := handler(ctx, event); err != nil {
+		if !retry {
+			_ = ch.Nack(delivery.DeliveryTag, false, false)
+			return
+		}
+		settleDelivery(ch, delivery, q.dispose(ctx, ch, delivery, topic, "handler failed", err.Error()))
+		return
+	}
+	_ = ch.Ack(delivery.DeliveryTag, false)
+}
+
+// settleDelivery acks a delivery whose disposition succeeded and requeues it
+// when no durable copy was written. Requeue is deliberate: an unavailable DLQ
+// delays the poison message instead of dropping it.
+func settleDelivery(ch RabbitChannel, delivery amqp.Delivery, disposition error) {
+	if disposition == nil {
+		_ = ch.Ack(delivery.DeliveryTag, false)
+		return
+	}
+	_ = ch.Nack(delivery.DeliveryTag, false, true)
+}
+
 // dispose routes a failed message to the next bounded retry queue or the DLQ.
-// The original delivery is acknowledged only after the copy is accepted;
-// there is no unbounded immediate requeue. Republishing happens on the
-// consumer channel: the publisher channel is in confirm mode and every write
-// to it must stay serialized and paired with a confirmation.
-func (q *RabbitMQQueue) dispose(ctx context.Context, ch RabbitChannel, delivery amqp.Delivery, topic, reason, detail string) {
+// The returned error means neither copy was accepted, so the caller must not
+// acknowledge the original delivery. Republishing happens on the consumer
+// channel: the publisher channel is in confirm mode and every write to it must
+// stay serialized and paired with a confirmation.
+func (q *RabbitMQQueue) dispose(ctx context.Context, ch RabbitChannel, delivery amqp.Delivery, topic, reason, detail string) error {
 	attempt := retryAttempt(delivery.Headers) + 1
 	q.mu.Lock()
 	delays := append([]time.Duration(nil), q.retryDelays...)
@@ -527,14 +702,16 @@ func (q *RabbitMQQueue) dispose(ctx context.Context, ch RabbitChannel, delivery 
 	if attempt <= max {
 		key := retryQueueName(topic, attempt-1, delays[attempt-1])
 		if err := ch.PublishWithContext(ctx, "", key, false, false, publishing); err == nil {
-			return
+			return nil
 		}
 	}
-	q.toDeadLetter(ctx, ch, delivery, reason, detail)
+	return q.toDeadLetter(ctx, ch, delivery, reason, detail)
 }
 
 // toDeadLetter isolates a poison message or an exhausted retry immediately.
-func (q *RabbitMQQueue) toDeadLetter(ctx context.Context, ch RabbitChannel, delivery amqp.Delivery, reason, detail string) {
+// The error is returned so the caller can tell an isolated message from one
+// that would be lost by acknowledging it.
+func (q *RabbitMQQueue) toDeadLetter(ctx context.Context, ch RabbitChannel, delivery amqp.Delivery, reason, detail string) error {
 	headers := amqp.Table{}
 	for k, v := range delivery.Headers {
 		headers[k] = v
@@ -546,7 +723,10 @@ func (q *RabbitMQQueue) toDeadLetter(ctx context.Context, ch RabbitChannel, deli
 		ContentType: delivery.ContentType, MessageId: delivery.MessageId,
 		Timestamp: delivery.Timestamp, Body: delivery.Body,
 	}
-	_ = ch.PublishWithContext(ctx, rabbitDLX, "dead", false, false, publishing)
+	if err := ch.PublishWithContext(ctx, rabbitDLX, "dead", false, false, publishing); err != nil {
+		return fmt.Errorf("mq: dead-letter event %s: %w", delivery.MessageId, err)
+	}
+	return nil
 }
 
 func retryAttempt(headers amqp.Table) int {
@@ -561,6 +741,25 @@ func retryAttempt(headers amqp.Table) int {
 		return int(v)
 	default:
 		return 0
+	}
+}
+
+// sleepCtx waits for d unless the caller cancels first. A non-positive d only
+// re-checks ctx. Adapters share it for reconnects and dead-letter retries.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if err := ctx.Err(); err != nil {
+		return false
+	}
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

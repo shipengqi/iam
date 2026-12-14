@@ -20,8 +20,8 @@
 ## 3. 工作队列、提示队列与失败处置
 
 - RabbitMQ 生产者在发布时声明 `iam.events`、`iam.dlx` 与 `iam:dead`，不依赖消费者先行创建 exchange（M09）。
-- 工作队列 `iam:<topic>:<group>` 为持久队列。消费失败按 `MQ_RETRY_DELAYS_MS` 定义的退避阶梯由适配器显式投递到 `iam:<topic>:retry:<n>`；该重试队列带 DLX，TTL 到期后回到原主题。无效消息或重试耗尽由适配器显式投递到 `iam:dead`，原投递被 ACK，避免无声 NACK 丢弃（N06）。工作队列本身不依赖不可原地修改的 broker DLX 参数，因而兼容旧队列。
-- Kafka 适配器在单个 partition 内停止拉取下一条，直到当前消息成功或隔离到 `<topic>.dlq` 后才提交当前 offset；后一条消息的成功不会越过前一条失败消息提交（N07）。当前环境没有 Kafka 服务器，验证通过注入 writer/reader 的适配器级测试完成，不冒充真实 Kafka 部署验收。
+- 工作队列 `iam:<topic>:<group>` 为持久队列。消费失败按 `MQ_RETRY_DELAYS_MS` 定义的退避阶梯由适配器显式投递到 `iam:<topic>:retry:<n>`；该重试队列带 DLX，TTL 到期后回到原主题。无效消息或重试耗尽由适配器显式投递到 `iam:dead`。只有重试队列或死信副本被 broker 接受后才 ACK 原投递；两种写入都失败时原投递按 requeue 退回 broker，宁可重复也不静默丢弃（N06）。消费者通道设置 `basic.qos` 预取上限（`MQ_PREFETCH_COUNT`，默认 20），通道被 broker 关闭时按有界退避重开通道并重绑同一队列，订阅不会静默停摆。工作队列本身不依赖不可原地修改的 broker DLX 参数，因而兼容旧队列。DLQ 失败处置、预取与重连由适配器级测试覆盖；`RABBITMQ_URL` 未设置时不冒充真实 broker 验收。
+- Kafka 适配器在单个 partition 内停止拉取下一条，直到当前消息成功或隔离到 `<topic>.dlq` 后才提交当前 offset；后一条消息的成功不会越过前一条失败消息提交（N07）。死信写入失败时按退避重试，副本被接受前不推进 offset。当前环境没有 Kafka 服务器，验证由注入 writer/reader 的适配器级测试完成，不冒充真实 Kafka 部署验收。
 - auth 实例的策略失效提示使用 `SubscribeHint`：RabbitMQ 下每个在线实例拥有独立 exclusive/auto-delete 队列 `iam:policy:hint:<instance>`，直接绑定到 `policy` 路由键；其他驱动退化为普通订阅。提示丢失不改变权威判定，下一次主库版本检查仍会重载。
 
 ## 4. 审计落库与边界
@@ -35,6 +35,7 @@
 |---|---|---|
 | `MQ_DRIVER` | memory | rabbitmq 时启用 confirm/DLX/重试拓扑 |
 | `MQ_RETRY_DELAYS_MS` | 1000,5000,30000,120000,600000 | RabbitMQ 重试队列 TTL / Kafka 退避阶梯 |
+| `MQ_PREFETCH_COUNT` | 20 | RabbitMQ 消费者通道 `basic.qos` 预取上限 |
 | `MQ_PUBLISH_CONFIRM_TIMEOUT` | 代码内 5s | 生产确认等待上限（通过代码配置） |
 | `WORKER_RELAY_OWNER` | 随机 | relay 抢占租约 owner |
 | `RELAY_POLL_MS` | 200 | 轮询间隔 |

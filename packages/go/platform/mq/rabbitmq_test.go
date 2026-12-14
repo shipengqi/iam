@@ -19,8 +19,12 @@ type fakeRabbitChannel struct {
 
 	published       []amqp.Publishing
 	routingKeys     []string
+	attempts        []string // "exchange|key" for every publish attempt, failed or not
 	acks            []uint64
 	nacks           []uint64
+	nackRequeue     []bool
+	qosCalls        int
+	prefetch        int
 	declared        string
 	bound           string
 	exchange        string
@@ -37,6 +41,10 @@ type fakeRabbitChannel struct {
 	returnMessage bool
 	manualConfirm bool
 	declareErr    error
+	qosErr        error
+	// publishErr lets a test fail specific republishes (retry queue, DLX) so
+	// the adapter's failure disposition can be observed.
+	publishErr func(exchange, key string, msg amqp.Publishing) error
 
 	confirmMode        bool
 	notifyPublishCalls int
@@ -85,6 +93,16 @@ func (f *fakeRabbitChannel) NotifyReturn(r chan amqp.Return) chan amqp.Return {
 }
 
 func (f *fakeRabbitChannel) PublishWithContext(_ context.Context, exchange, key string, mandatory, _ bool, msg amqp.Publishing) error {
+	f.mu.Lock()
+	f.attempts = append(f.attempts, exchange+"|"+key)
+	fail := f.publishErr
+	f.mu.Unlock()
+	if fail != nil {
+		if err := fail(exchange, key, msg); err != nil {
+			return err
+		}
+	}
+
 	f.mu.Lock()
 	f.published = append(f.published, msg)
 	f.routingKeys = append(f.routingKeys, key)
@@ -143,6 +161,14 @@ func (f *fakeRabbitChannel) Consume(queue, _ string, _, _, _, _ bool, _ amqp.Tab
 	return f.deliveries, nil
 }
 
+func (f *fakeRabbitChannel) Qos(prefetchCount, _ int, _ bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.qosCalls++
+	f.prefetch = prefetchCount
+	return f.qosErr
+}
+
 func (f *fakeRabbitChannel) Ack(tag uint64, _ bool) error {
 	f.mu.Lock()
 	f.acks = append(f.acks, tag)
@@ -150,9 +176,10 @@ func (f *fakeRabbitChannel) Ack(tag uint64, _ bool) error {
 	return nil
 }
 
-func (f *fakeRabbitChannel) Nack(tag uint64, _, _ bool) error {
+func (f *fakeRabbitChannel) Nack(tag uint64, _, requeue bool) error {
 	f.mu.Lock()
 	f.nacks = append(f.nacks, tag)
+	f.nackRequeue = append(f.nackRequeue, requeue)
 	f.mu.Unlock()
 	return nil
 }
@@ -186,6 +213,24 @@ func (f *fakeRabbitChannel) registrations() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.notifyPublishCalls, f.notifyReturnCalls
+}
+
+func (f *fakeRabbitChannel) settleState() ([]uint64, []bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]uint64(nil), f.acks...), append([]bool(nil), f.nackRequeue...)
+}
+
+func (f *fakeRabbitChannel) qosState() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.qosCalls, f.prefetch
+}
+
+func (f *fakeRabbitChannel) publishAttempts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.attempts...)
 }
 
 // pushConfirm delivers a confirmation as the broker would, after the publish
@@ -554,5 +599,250 @@ func TestRabbitMQInjectedChannelSharedByConsumers(t *testing.T) {
 	}
 	if _, _, _, _, closes := ch.snapshot(); closes != 1 {
 		t.Fatalf("injected channel closed %d times; want 1", closes)
+	}
+}
+
+// waitSettlement waits until the channel recorded one ack or nack, then
+// returns both so a test can assert which disposition was chosen.
+func waitSettlement(t *testing.T, ch *fakeRabbitChannel) ([]uint64, []bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		acks, nackRequeue := ch.settleState()
+		if len(acks)+len(nackRequeue) > 0 {
+			return acks, nackRequeue
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("delivery was neither acked nor nacked")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// CORE-13 regression: a dead-letter write that the broker rejects leaves no
+// durable copy, so the delivery must be requeued rather than acked away.
+func TestRabbitMQFailedInvalidEnvelopeDeadLetterRequeues(t *testing.T) {
+	ch := newFakeRabbitChannel()
+	q := NewRabbitMQQueueWithChannel(ch, nil)
+	ch.set(func(f *fakeRabbitChannel) {
+		f.publishErr = func(string, string, amqp.Publishing) error { return errors.New("dlx unavailable") }
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := q.Subscribe(ctx, "audit", "worker", noopHandler); err != nil {
+		t.Fatal(err)
+	}
+
+	ch.deliveries <- amqp.Delivery{DeliveryTag: 7, Body: []byte("{")}
+	acks, nackRequeue := waitSettlement(t, ch)
+	if len(acks) != 0 {
+		t.Fatalf("acks = %v; an unisolated message must not be acknowledged", acks)
+	}
+	if len(nackRequeue) != 1 || !nackRequeue[0] {
+		t.Fatalf("nackRequeue = %v; want one requeue", nackRequeue)
+	}
+	if attempts := ch.publishAttempts(); len(attempts) != 1 || attempts[0] != rabbitDLX+"|dead" {
+		t.Fatalf("publish attempts = %v; want one DLQ attempt", attempts)
+	}
+}
+
+// CORE-13 regression: the same holds after retry exhaustion — a failed retry
+// republish and a failed dead-letter write must not be followed by an ack.
+func TestRabbitMQFailedRetryAndDeadLetterRequeues(t *testing.T) {
+	ch := newFakeRabbitChannel()
+	q := NewRabbitMQQueueWithChannel(ch, nil)
+	q.SetRetryDelays(0)
+	ch.set(func(f *fakeRabbitChannel) {
+		f.publishErr = func(string, string, amqp.Publishing) error { return errors.New("broker unavailable") }
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := q.Subscribe(ctx, "audit", "worker", func(context.Context, Event) error {
+		return errors.New("handler failed")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(Event{ID: "evt_fail", Type: "audit.logged"})
+	ch.deliveries <- amqp.Delivery{DeliveryTag: 9, Body: body}
+	acks, nackRequeue := waitSettlement(t, ch)
+	if len(acks) != 0 {
+		t.Fatalf("acks = %v; an unisolated message must not be acknowledged", acks)
+	}
+	if len(nackRequeue) != 1 || !nackRequeue[0] {
+		t.Fatalf("nackRequeue = %v; want one requeue", nackRequeue)
+	}
+	if attempts := ch.publishAttempts(); len(attempts) != 2 {
+		t.Fatalf("publish attempts = %v; want retry queue then DLQ", attempts)
+	}
+}
+
+// When the retry queue republish fails but the dead-letter copy is accepted,
+// the delivery is isolated and can safely be acknowledged.
+func TestRabbitMQRetryPublishFallsBackToDeadLetterAndAcks(t *testing.T) {
+	ch := newFakeRabbitChannel()
+	q := NewRabbitMQQueueWithChannel(ch, nil)
+	q.SetRetryDelays(0)
+	ch.set(func(f *fakeRabbitChannel) {
+		f.publishErr = func(exchange, _ string, _ amqp.Publishing) error {
+			if exchange == "" {
+				return errors.New("retry queue unavailable")
+			}
+			return nil
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := q.Subscribe(ctx, "audit", "worker", func(context.Context, Event) error {
+		return errors.New("handler failed")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(Event{ID: "evt_fail", Type: "audit.logged"})
+	ch.deliveries <- amqp.Delivery{DeliveryTag: 11, Body: body}
+	acks, nackRequeue := waitSettlement(t, ch)
+	if len(acks) != 1 || acks[0] != 11 {
+		t.Fatalf("acks = %v; an isolated message must be acknowledged", acks)
+	}
+	if len(nackRequeue) != 0 {
+		t.Fatalf("nackRequeue = %v; want no requeue", nackRequeue)
+	}
+}
+
+// Consumer channels apply basic.qos so flow control bounds in-flight work.
+func TestRabbitMQSetsConsumerPrefetch(t *testing.T) {
+	ch := newFakeRabbitChannel()
+	q := NewRabbitMQQueueWithChannel(ch, nil)
+	q.SetPrefetchCount(3)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := q.Subscribe(ctx, "audit", "worker", noopHandler); err != nil {
+		t.Fatal(err)
+	}
+	calls, prefetch := ch.qosState()
+	if calls != 1 || prefetch != 3 {
+		t.Fatalf("qos calls = %d, prefetch = %d; want 1 call with prefetch 3", calls, prefetch)
+	}
+
+	// An unset prefetch still applies a positive default instead of unlimited.
+	defaultCh := newFakeRabbitChannel()
+	defaultQ := NewRabbitMQQueueWithChannel(defaultCh, nil)
+	if err := defaultQ.Subscribe(ctx, "audit", "worker", noopHandler); err != nil {
+		t.Fatal(err)
+	}
+	calls, prefetch = defaultCh.qosState()
+	if calls != 1 || prefetch != defaultPrefetch || prefetch <= 0 {
+		t.Fatalf("default qos calls = %d, prefetch = %d", calls, prefetch)
+	}
+}
+
+// A subscription whose channel cannot be configured must fail and release the
+// channel instead of consuming without flow control.
+func TestRabbitMQSubscribeReleasesChannelOnQosFailure(t *testing.T) {
+	q := NewRabbitMQQueueWithChannel(newFakeRabbitChannel(), nil)
+	consumer := newFakeRabbitChannel()
+	consumer.set(func(f *fakeRabbitChannel) { f.qosErr = errors.New("qos rejected") })
+	q.openConsumer = func() (RabbitChannel, error) { return consumer, nil }
+
+	if err := q.Subscribe(context.Background(), "audit", "worker", noopHandler); err == nil {
+		t.Fatal("qos failure must surface")
+	}
+	if _, _, _, _, closes := consumer.snapshot(); closes != 1 {
+		t.Fatalf("failed consumer channel closed %d times; want 1", closes)
+	}
+}
+
+// CORE-13 regression: a broker-side channel close ends the delivery stream.
+// The adapter must open a replacement channel and keep consuming the same
+// queue instead of silently going dark until the process restarts.
+func TestRabbitMQReconnectsAfterConsumerChannelClose(t *testing.T) {
+	pub := newFakeRabbitChannel()
+	q := NewRabbitMQQueueWithChannel(pub, nil)
+	q.reconnectDelays = []time.Duration{0}
+
+	var mu sync.Mutex
+	var opened []*fakeRabbitChannel
+	q.openConsumer = func() (RabbitChannel, error) {
+		ch := newFakeRabbitChannel()
+		mu.Lock()
+		opened = append(opened, ch)
+		mu.Unlock()
+		return ch, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handled := make(chan string, 4)
+	if err := q.Subscribe(ctx, "audit", "worker", func(_ context.Context, ev Event) error {
+		handled <- ev.ID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	first := firstOpened(t, &mu, &opened)
+	body, _ := json.Marshal(Event{ID: "before", Type: "audit.logged"})
+	first.deliveries <- amqp.Delivery{DeliveryTag: 1, Body: body}
+	select {
+	case id := <-handled:
+		if id != "before" {
+			t.Fatalf("handled = %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first consumer did not handle the message")
+	}
+
+	// The connection drops: the broker closes the delivery stream.
+	close(first.deliveries)
+
+	second := waitForChannel(t, &mu, &opened, 2)
+	body, _ = json.Marshal(Event{ID: "after", Type: "audit.logged"})
+	second.deliveries <- amqp.Delivery{DeliveryTag: 2, Body: body}
+	select {
+	case id := <-handled:
+		if id != "after" {
+			t.Fatalf("handled after reconnect = %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnected consumer did not resume delivering")
+	}
+
+	if _, _, decl, bound, _, _ := second.counts(); decl != "iam:audit:worker" || bound != "iam:audit:worker|audit" {
+		t.Fatalf("reconnected declared=%q bound=%q", decl, bound)
+	}
+	if _, _, _, _, closes := first.snapshot(); closes != 1 {
+		t.Fatalf("dead consumer channel closed %d times; want 1", closes)
+	}
+}
+
+func firstOpened(t *testing.T, mu *sync.Mutex, opened *[]*fakeRabbitChannel) *fakeRabbitChannel {
+	t.Helper()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*opened) == 0 {
+		t.Fatal("no consumer channel opened")
+	}
+	return (*opened)[0]
+}
+
+func waitForChannel(t *testing.T, mu *sync.Mutex, opened *[]*fakeRabbitChannel, want int) *fakeRabbitChannel {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		count := len(*opened)
+		var ch *fakeRabbitChannel
+		if count >= want {
+			ch = (*opened)[want-1]
+		}
+		mu.Unlock()
+		if ch != nil {
+			return ch
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("consumer channels opened = %d; want %d", count, want)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/plain"
 	"github.com/segmentio/kafka-go/sasl/scram"
@@ -28,6 +29,14 @@ type KafkaReader interface {
 	Close() error
 }
 
+// dlqRetryBase and dlqRetryMax bound the wait between dead-letter write
+// attempts. They stay short enough that a transient writer outage only pauses
+// the partition, and long enough not to spin while the broker is down.
+const (
+	dlqRetryBase = 100 * time.Millisecond
+	dlqRetryMax  = 30 * time.Second
+)
+
 // KafkaQueue maps event topics to Kafka topics and group to consumer group.
 // A failed message blocks its partition until it succeeds or is isolated in
 // the DLQ topic; no later offset can be committed past it.
@@ -38,6 +47,11 @@ type KafkaQueue struct {
 	readers   []KafkaReader
 	closing   bool
 	retry     []time.Duration
+
+	// dlqBase/dlqMax bound the backoff used while retrying a failed
+	// dead-letter write.
+	dlqBase time.Duration
+	dlqMax  time.Duration
 }
 
 func NewKafkaQueue(brokers []string) (*KafkaQueue, error) {
@@ -98,7 +112,11 @@ func kafkaDialerFromEnv() (*kafka.Dialer, error) {
 }
 
 func NewKafkaQueueWithClients(writer KafkaWriter, newReader func(topic, group string) KafkaReader) *KafkaQueue {
-	return &KafkaQueue{writer: writer, newReader: newReader, retry: append([]time.Duration(nil), DefaultRetryDelays...)}
+	return &KafkaQueue{
+		writer: writer, newReader: newReader,
+		retry:   append([]time.Duration(nil), DefaultRetryDelays...),
+		dlqBase: dlqRetryBase, dlqMax: dlqRetryMax,
+	}
 }
 
 func (q *KafkaQueue) SetRetryDelays(delays ...time.Duration) {
@@ -155,15 +173,19 @@ func (q *KafkaQueue) consume(ctx context.Context, reader KafkaReader, topic stri
 		}
 		var event Event
 		if err := json.Unmarshal(msg.Value, &event); err != nil {
-			_ = q.toDeadLetter(ctx, topic, msg, "invalid envelope", err.Error())
+			// The dead-letter copy must exist before the offset moves: a later
+			// commit also commits this message, so a dropped DLQ write would
+			// lose it permanently.
+			if err := q.deadLetterWithRetry(ctx, topic, msg, "invalid envelope", err.Error()); err != nil {
+				return // cancelled; the offset stays uncommitted
+			}
 			_ = reader.CommitMessages(ctx, msg)
 			continue
 		}
 		if err := q.handleWithRetry(ctx, topic, msg, event, handler); err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			continue // context cancelled before disposition; leave offset uncommitted
+			// Nothing was isolated, so the offset must not advance. Only a
+			// cancelled context gets here; the partition resumes on restart.
+			return
 		}
 		// Only this message is committed, and only after it is handled or isolated.
 		_ = reader.CommitMessages(ctx, msg)
@@ -180,7 +202,7 @@ func (q *KafkaQueue) handleWithRetry(ctx context.Context, topic string, msg kafk
 			return nil
 		}
 		if attempt >= len(delays) {
-			return q.toDeadLetter(ctx, topic, msg, "handler failed", err.Error())
+			return q.deadLetterWithRetry(ctx, topic, msg, "handler failed", err.Error())
 		}
 		delay := delays[attempt]
 		if delay <= 0 {
@@ -190,6 +212,27 @@ func (q *KafkaQueue) handleWithRetry(ctx context.Context, topic string, msg kafk
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(delay):
+		}
+	}
+}
+
+// deadLetterWithRetry writes msg to the DLQ, retrying with bounded backoff
+// until the copy is accepted or the caller cancels. Kafka group offsets are
+// cumulative within a partition, so a message that was neither handled nor
+// isolated must keep blocking FetchMessage instead of being skipped.
+func (q *KafkaQueue) deadLetterWithRetry(ctx context.Context, topic string, msg kafka.Message, reason, detail string) error {
+	q.mu.Lock()
+	base, max := q.dlqBase, q.dlqMax
+	q.mu.Unlock()
+	if base <= 0 {
+		base = dlqRetryBase
+	}
+	for attempt := 1; ; attempt++ {
+		if err := q.toDeadLetter(ctx, topic, msg, reason, detail); err == nil {
+			return nil
+		}
+		if !sleepCtx(ctx, retrypolicy.Backoff(base, attempt, max)) {
+			return ctx.Err()
 		}
 	}
 }

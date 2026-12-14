@@ -247,6 +247,7 @@ var EnvKeys = []EnvKey{
 	{Name: "GDPR_PURGE_INTERVAL_MS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "3600000", Note: "fixed-rate hard-delete sweep for due deletion requests"},
 	{Name: "GDPR_PURGE_BATCH", Kind: KindInternal, Consumers: []string{"worker"}, Default: "100"},
 	{Name: "MQ_RETRY_DELAYS_MS", Kind: KindInternal, Consumers: []string{"worker", "admin"}, Default: ""},
+	{Name: "MQ_PREFETCH_COUNT", Kind: KindInternal, Consumers: []string{"worker", "admin"}, Default: ""},
 	{Name: "MQ_PUBLISH_CONFIRM_TIMEOUT", Kind: KindInternal, Consumers: []string{"worker", "admin"}, Default: ""},
 
 	// Auth-only internal keys.
