@@ -187,6 +187,16 @@ func TestAliyunSenderValidation(t *testing.T) {
 	}
 }
 
+func TestDiscardSender(t *testing.T) {
+	var sender sms.Sender = sms.DiscardSender{}
+	if err := sender.Send(context.Background(), sms.Message{Phone: "1", SignName: "S", TemplateCode: "T"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.Send(context.Background(), sms.Message{}); err == nil {
+		t.Fatal("discard sender should still validate")
+	}
+}
+
 func TestNoopSender(t *testing.T) {
 	sender := &sms.NoopSender{}
 	if err := sender.Send(context.Background(), sms.Message{Phone: "1", SignName: "S", TemplateCode: "T"}); err != nil {

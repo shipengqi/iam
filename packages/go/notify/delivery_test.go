@@ -148,6 +148,7 @@ func TestDeliveryRoutingTable(t *testing.T) {
 func TestNotifierDirectUsesDeliveryClassification(t *testing.T) {
 	providerErr := errors.New("smtp down")
 	notifier := notify.NewNotifier(&stubMailer{err: providerErr}, nil)
+	notifier.SetRecordSent(true)
 	err := notifier.Send(context.Background(), notify.Notification{
 		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 	})

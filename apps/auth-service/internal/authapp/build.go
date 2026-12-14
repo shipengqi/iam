@@ -181,7 +181,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	limiter := ratelimit.New(rdb, limits)
 
 	auditor := notify.NewAuditor(outbox.NewWriter(store))
-	var mailer mail.Mailer = &mail.NoopMailer{}
+	var mailer mail.Mailer = mail.DiscardMailer{}
 	if cfg.SMTPHost != "" {
 		sm, err := mail.NewSMTPMailer(mail.Config{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort,

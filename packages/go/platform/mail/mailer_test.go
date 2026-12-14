@@ -7,6 +7,13 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 )
 
+func TestDiscardMailer(t *testing.T) {
+	var m mail.Mailer = mail.DiscardMailer{}
+	if err := m.Send(context.Background(), mail.Message{To: []string{"a@example.com"}, Subject: "Test", Body: "secret-otp"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNoopMailer(t *testing.T) {
 	m := &mail.NoopMailer{}
 	ctx := context.Background()

@@ -3,6 +3,7 @@
 package cache
 
 import (
+	"container/list"
 	"context"
 	"sync"
 	"time"
@@ -84,10 +85,15 @@ func (c *RedisOnly) Del(ctx context.Context, keys ...string) error {
 	return c.redis.Del(ctx, keys...).Err()
 }
 
-// memoryL1 简单的并发安全 L1 实现，带过期时间。
+const defaultMemoryL1MaxEntries = 4096
+
+// memoryL1 容量有界的并发安全 L1 实现，按访问顺序淘汰并惰性清理过期项。
 type memoryL1 struct {
 	mu    sync.RWMutex
 	items map[string]memoryItem
+	elems map[string]*list.Element
+	order *list.List // front = 最近访问；元素值为 key
+	max   int
 }
 
 type memoryItem struct {
@@ -96,38 +102,81 @@ type memoryItem struct {
 }
 
 func NewMemoryL1() L1 {
-	return &memoryL1{items: make(map[string]memoryItem)}
+	return NewMemoryL1WithLimit(defaultMemoryL1MaxEntries)
+}
+
+// NewMemoryL1WithLimit 构造最多保留 max 个未过期条目的 L1；max <= 0 使用默认值。
+func NewMemoryL1WithLimit(max int) L1 {
+	if max <= 0 {
+		max = defaultMemoryL1MaxEntries
+	}
+	return &memoryL1{
+		items: make(map[string]memoryItem),
+		elems: make(map[string]*list.Element),
+		order: list.New(),
+		max:   max,
+	}
+}
+
+func (c *memoryL1) removeElemLocked(elem *list.Element) {
+	key := elem.Value.(string)
+	c.order.Remove(elem)
+	delete(c.elems, key)
+	delete(c.items, key)
 }
 
 func (c *memoryL1) Get(key string) (string, bool) {
-	c.mu.RLock()
-	item, ok := c.items[key]
-	c.mu.RUnlock()
-	if !ok || time.Now().After(item.expiresAt) {
-		if ok {
-			c.mu.Lock()
-			delete(c.items, key)
-			c.mu.Unlock()
-		}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.elems[key]
+	if !ok {
 		return "", false
 	}
+	item, ok := c.items[key]
+	if !ok || !now.Before(item.expiresAt) {
+		// 过期项在写锁内重新确认后删除，避免删掉并发写入的新值。
+		c.removeElemLocked(elem)
+		return "", false
+	}
+	c.order.MoveToFront(elem)
 	return item.value, true
 }
 
 func (c *memoryL1) Set(key, value string, ttl time.Duration) {
+	now := time.Now()
+	expiresAt := now.Add(ttl)
 	c.mu.Lock()
-	c.items[key] = memoryItem{value: value, expiresAt: time.Now().Add(ttl)}
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if elem, ok := c.elems[key]; ok {
+		c.items[key] = memoryItem{value: value, expiresAt: expiresAt}
+		c.order.MoveToFront(elem)
+		return
+	}
+	for len(c.elems) >= c.max {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		c.removeElemLocked(back)
+	}
+	elem := c.order.PushFront(key)
+	c.elems[key] = elem
+	c.items[key] = memoryItem{value: value, expiresAt: expiresAt}
 }
 
 func (c *memoryL1) Delete(key string) {
 	c.mu.Lock()
-	delete(c.items, key)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if elem, ok := c.elems[key]; ok {
+		c.removeElemLocked(elem)
+	}
 }
 
 func (c *memoryL1) Clear() {
 	c.mu.Lock()
 	c.items = make(map[string]memoryItem)
+	c.elems = make(map[string]*list.Element)
+	c.order.Init()
 	c.mu.Unlock()
 }

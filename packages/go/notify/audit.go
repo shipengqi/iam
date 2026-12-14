@@ -23,15 +23,37 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, event mq.Event) error
 }
 
+const defaultAuditBufferLimit = 256
+
 // Auditor 记录审计事件，经交付 seam 异步投递（不阻塞业务主流程）。
 type Auditor struct {
 	queue Publisher
 	mu    sync.Mutex
-	buf   []AuditEvent // 投递失败时的内存缓冲（生产应落库）
+	buf   []AuditEvent // 投递失败时的有界内存缓冲（生产应落库）
+	max   int
 }
 
 func NewAuditor(queue Publisher) *Auditor {
-	return &Auditor{queue: queue}
+	return NewAuditorWithBufferLimit(queue, defaultAuditBufferLimit)
+}
+
+// NewAuditorWithBufferLimit 构造失败缓冲上限为 max 的 Auditor；max <= 0 使用默认值。
+func NewAuditorWithBufferLimit(queue Publisher, max int) *Auditor {
+	if max <= 0 {
+		max = defaultAuditBufferLimit
+	}
+	return &Auditor{queue: queue, max: max}
+}
+
+// appendLocked 在锁内按上限追加事件；超出上限时淘汰最旧的事件以保留最近事实。
+func (a *Auditor) appendLocked(events ...AuditEvent) {
+	for _, event := range events {
+		if len(a.buf) >= a.max {
+			copy(a.buf, a.buf[1:])
+			a.buf = a.buf[:len(a.buf)-1]
+		}
+		a.buf = append(a.buf, event)
+	}
 }
 
 // Record 记录审计事件。队列未配置时仅丢弃（开发环境）。
@@ -61,9 +83,9 @@ func (a *Auditor) Record(ctx context.Context, event AuditEvent) error {
 		return err
 	}
 	if err := a.queue.Publish(ctx, "audit", wrapped); err != nil {
-		// 投递失败缓冲，由后台 Flush 重试
+		// 投递失败缓冲，由后台 Flush 重试；缓冲有界，避免长期故障时内存无界增长。
 		a.mu.Lock()
-		a.buf = append(a.buf, event)
+		a.appendLocked(event)
 		a.mu.Unlock()
 		return err
 	}
@@ -103,7 +125,7 @@ func (a *Auditor) Flush(ctx context.Context) int {
 		}
 	}
 	a.mu.Lock()
-	a.buf = append(remaining, a.buf...)
+	a.appendLocked(remaining...)
 	a.mu.Unlock()
 	return sent
 }

@@ -72,7 +72,13 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	return m.client.DialAndSendWithContext(ctx, message)
 }
 
-// NoopMailer 不发送邮件，仅供测试/开发环境。
+// DiscardMailer 不发送也不保留任何邮件，用于生产/开发环境的无 SMTP 回退。
+type DiscardMailer struct{}
+
+func (DiscardMailer) Send(context.Context, Message) error { return nil }
+
+// NoopMailer 不发送邮件，记录调用以便测试断言；仅用于测试，生产回退请用
+// DiscardMailer，避免邮件正文与验证码等敏感内容常驻内存。
 type NoopMailer struct {
 	mu       sync.Mutex
 	Messages []Message
@@ -93,5 +99,6 @@ func (n *NoopMailer) Count() int {
 
 var (
 	_ Mailer = (*SMTPMailer)(nil)
+	_ Mailer = DiscardMailer{}
 	_ Mailer = (*NoopMailer)(nil)
 )

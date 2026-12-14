@@ -121,7 +121,8 @@ type Deps struct {
 // NewService constructs the whole module in one call. Publisher selects the
 // delivery topology: MQ publisher in production, synchronous mailer adapter
 // in tests/dev. An absent publisher selects the explicit mailer adapter; an
-// absent mailer is an explicit NoopMailer, never a nil that fails at request time.
+// absent mailer is an explicit DiscardMailer (never retaining content or a nil
+// that fails at request time).
 func NewService(deps Deps) *Service {
 	if deps.Users == nil || deps.Writer == nil || deps.Store == nil || deps.Throttle == nil ||
 		deps.Captchas == nil || deps.Admission == nil || deps.Completion == nil || deps.Sessions == nil ||
@@ -131,7 +132,7 @@ func NewService(deps Deps) *Service {
 	}
 	mailer := deps.Mailer
 	if mailer == nil {
-		mailer = &mail.NoopMailer{}
+		mailer = mail.DiscardMailer{}
 	}
 	publisher := deps.Publisher
 	if publisher == nil {

@@ -44,7 +44,7 @@ func main() {
 	defer sqlDB.Close()
 	store := db.New(gdb)
 
-	var mailer mail.Mailer = &mail.NoopMailer{}
+	var mailer mail.Mailer = mail.DiscardMailer{}
 	if cfg.SMTPHost != "" {
 		smtpMailer, err := mail.NewSMTPMailer(mail.Config{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUser,
@@ -58,7 +58,7 @@ func main() {
 		mailer = smtpMailer
 	}
 
-	var smsSender sms.Sender = &sms.NoopSender{}
+	var smsSender sms.Sender = sms.DiscardSender{}
 	if cfg.SMSAccessKeyID != "" {
 		aliyunSender, err := sms.NewAliyunSender(sms.AliyunConfig{
 			AccessKeyID:         cfg.SMSAccessKeyID,
@@ -74,7 +74,7 @@ func main() {
 		}
 		smsSender = aliyunSender
 	} else {
-		logger.Warn("ALIYUN_SMS_ACCESS_KEY_ID not set, SMS uses NoopSender")
+		logger.Warn("ALIYUN_SMS_ACCESS_KEY_ID not set, SMS uses DiscardSender")
 	}
 
 	var chain *auditchain.Chain
