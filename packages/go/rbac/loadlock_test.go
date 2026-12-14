@@ -12,8 +12,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
-// parallelStore 是带并发观测点的权威存储：LoadVersion 期间计数在途请求，
-// 用于断言加载锁的粒度（跨租户并行、同租户串行）。
+// parallelStore 是带并发观测点的权威存储：LoadVersion / LoadSnapshot 期间
+// 分别计数在途请求，用于断言版本探测不被租户加载锁串行化、而快照重载仍然
+// 同租户串行。
 type parallelStore struct {
 	*memStore
 	delay       time.Duration
@@ -23,6 +24,12 @@ type parallelStore struct {
 	overlaps    atomic.Int64
 	version     atomic.Int64
 	versionErr  atomic.Value // error
+
+	snapshotLoads    atomic.Int64
+	snapshotInflight atomic.Int64
+	snapshotMax      atomic.Int64
+	snapshotTenant   sync.Map // tenantID → *atomic.Int64
+	snapshotOverlaps atomic.Int64
 }
 
 func (s *parallelStore) LoadVersion(ctx context.Context, tenantID string) (int64, error) {
@@ -50,6 +57,25 @@ func (s *parallelStore) LoadVersion(ctx context.Context, tenantID string) (int64
 }
 
 func (s *parallelStore) LoadSnapshot(ctx context.Context, tenantID string) (rbac.PolicyView, error) {
+	s.snapshotLoads.Add(1)
+	cur := s.snapshotInflight.Add(1)
+	for {
+		max := s.snapshotMax.Load()
+		if cur <= max || s.snapshotMax.CompareAndSwap(max, cur) {
+			break
+		}
+	}
+	counter, _ := s.snapshotTenant.LoadOrStore(tenantID, new(atomic.Int64))
+	tenantInflight := counter.(*atomic.Int64)
+	if tenantInflight.Add(1) > 1 {
+		s.snapshotOverlaps.Add(1)
+	}
+	if s.delay > 0 {
+		time.Sleep(s.delay)
+	}
+	tenantInflight.Add(-1)
+	s.snapshotInflight.Add(-1)
+
 	policies, err := s.memStore.LoadPolicies(ctx, tenantID)
 	if err != nil {
 		return rbac.PolicyView{}, err
@@ -87,14 +113,53 @@ func TestLoadLocksArePerTenant(t *testing.T) {
 	if got := store.maxInflight.Load(); got < 2 {
 		t.Fatalf("max concurrent LoadVersion = %d, want > 1 (loads are still globally serialized)", got)
 	}
-	if got := store.overlaps.Load(); got != 0 {
-		t.Fatalf("same-tenant loads overlapped %d times, want serialized", got)
+	if got := store.snapshotOverlaps.Load(); got != 0 {
+		t.Fatalf("same-tenant snapshot reloads overlapped %d times, want serialized", got)
 	}
 }
 
-// TestLoadLockSerializesSameTenant 证明单租户内加载仍然串行——
+// TestCacheHitChecksRunConcurrently 是 CORE-07 的回归：权威版本探测是每次判定
+// 都要做的读取，它不能落在租户加载锁里，否则同一租户的并发判定退化到
+// 1/DB_RTT。快照已命中时，并发判定必须能同时在途。
+func TestCacheHitChecksRunConcurrently(t *testing.T) {
+	ctx := context.Background()
+	store := &parallelStore{memStore: newStore(), delay: 10 * time.Millisecond}
+	e := rbac.New(store)
+
+	if _, err := e.Check(ctx, "t_1", "u1", "/api/v1/users", "get"); err != nil {
+		t.Fatalf("warmup check: %v", err)
+	}
+	store.inflight.Store(0)
+	store.maxInflight.Store(0)
+	store.snapshotLoads.Store(0)
+
+	const workers = 50
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := e.Check(ctx, "t_1", "u1", "/api/v1/users", "get"); err != nil {
+				t.Errorf("check: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := store.maxInflight.Load(); got < 2 {
+		t.Fatalf("max concurrent LoadVersion on cache hit = %d, want > 1 (version probe is still serialized by the tenant load lock)", got)
+	}
+	if got := store.overlaps.Load(); got == 0 {
+		t.Fatal("same-tenant version probes never overlapped, want concurrent probing")
+	}
+	if got := store.snapshotLoads.Load(); got != 0 {
+		t.Fatalf("snapshot reloads on warm cache = %d, want 0", got)
+	}
+}
+
+// TestSnapshotReloadSerializesSameTenant 证明单租户内重载仍然串行——
 // 这是「旧 loader 不覆盖新 loader」的前提。
-func TestLoadLockSerializesSameTenant(t *testing.T) {
+func TestSnapshotReloadSerializesSameTenant(t *testing.T) {
 	ctx := context.Background()
 	store := &parallelStore{memStore: newStore(), delay: 5 * time.Millisecond}
 	e := rbac.New(store)
@@ -111,8 +176,8 @@ func TestLoadLockSerializesSameTenant(t *testing.T) {
 	}
 	wg.Wait()
 
-	if got := store.overlaps.Load(); got != 0 {
-		t.Fatalf("same-tenant concurrent loads = %d, want 0", got)
+	if got := store.snapshotOverlaps.Load(); got != 0 {
+		t.Fatalf("same-tenant concurrent snapshot loads = %d, want 0", got)
 	}
 }
 

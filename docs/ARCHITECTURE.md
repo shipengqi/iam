@@ -660,7 +660,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 
 | 批次 | 实施结果 |
 |---|---|
-| D | RBAC 快照加载从全局互斥锁改为 per-tenant 锁；判定路径仍逐次读取权威 `policy_version`，撤销即时生效（ADR-0004 不变）。 |
+| D | RBAC 快照按租户串行重载（每租户一把加载锁），权威 `policy_version` 读取与快照命中都在锁外完成，因此同一租户的并发判定不互相排队；判定仍逐次校验版本，撤销即时生效（ADR-0004 不变）。租户快照与组织作用域 Casbin 实例都有上限，未知组织 ID 归一为租户作用域，缓存不随外部输入增长。 |
 | A | 管理面权限码由路由显式声明并通过 proto 字段传给 auth-service；不再从路由 id 推导，也不接受 `attrs` 注入授权坐标。 |
 | F | 新增 PAR（RFC 9126）、RFC 8414 AS Metadata；OIDC Discovery 与 AS Metadata 共用字段源，issuer 一致；`revoke`/`end_session` 有 per-tenant 路由。 |
 | B | 新增 `app_permission_points` 与应用自助端点 `PUT /api/v1/apps/:appID/permission-points`；全量替换、幂等、消失点 deprecated；注册权限点不等于授权。 |
