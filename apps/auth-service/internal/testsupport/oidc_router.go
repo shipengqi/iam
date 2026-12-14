@@ -67,6 +67,9 @@ type OIDCRouterOptions struct {
 	SessionIss     *sessionissue.Issuer
 	Revocation     platformcred.SubjectRevocation
 	SessionClients sso.ClientIndex
+	// Consents 是 OAuth 同意记录；零值使用内存存储。用例需要断言
+	// 「拒绝的请求没有写入 grant」时必须显式注入同一个实例。
+	Consents       *consent.Service
 	Backchannel    handler.LogoutNotifier
 	Introspector   handler.Introspector
 	IntrospectAuth handler.IntrospectAuthenticator
@@ -161,6 +164,10 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 	if permissions == nil {
 		permissions = PermissivePermissions{}
 	}
+	consents := opts.Consents
+	if consents == nil {
+		consents = consent.New(&consent.MemoryStore{})
+	}
 	return handler.NewOIDCRouter(handler.OIDCRouterDeps{
 		Permissions: permissions,
 		Surface:     surface, Flow: flow, Keys: keys, Clients: clients,
@@ -169,7 +176,7 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		Revocation: revocation, SessionClients: sessionClients,
 		Backchannel: opts.Backchannel, Introspector: introspector,
 		IntrospectAuth: introspectAuth(opts.IntrospectAuth),
-		Consents:       consent.New(&consent.MemoryStore{}), ConsentBase: "http://localhost:8080/pages",
+		Consents:       consents, ConsentBase: "http://localhost:8080/pages",
 		States: states, Recovery: recovery, GDPR: gdprService, Pushed: pushed,
 		DPoPVerify: opts.DPoPVerify,
 	})

@@ -1,16 +1,22 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -37,7 +43,24 @@ func (r *OIDCRouter) consentDecision(c *gin.Context) {
 	// Take 是原子的：同一 token 不能用于两次授权。
 	txn, err := r.sessionIss.Transactions().Take(c.Request.Context(), in.Token)
 	if err != nil {
+		// 事务缺失/过期/已消费是「这次授权不再有效」，属于认证失败（401）；
+		// 直接上抛会让 response.Fail 把它折叠成 500，调用方无法区分故障与失效。
+		if errors.Is(err, authtxn.ErrInvalidTransaction) {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
+				"authorization transaction is invalid or expired", nil))
+			return
+		}
 		response.Fail(c.Writer, err)
+		return
+	}
+	// 租户事实来自事务绑定而不是请求（本端点不挂 tenantMiddleware），因此准入
+	// 必须在这里显式完成：写 grant 是持久副作用，不能等到 Flow.Authorize 才
+	// 发现租户已停用/删除，否则一次被拒绝的授权会留下永久同意记录。
+	// 请求级 memo 让随后的会话读取、Grant 与 Flow.Authorize 共用同一次权威查询。
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+		domain.WithTenant(c.Request.Context(), txn.Subject.TenantID)))
+	if _, err := r.surface.Admit(ctx, txn.Subject.TenantID); err != nil {
+		response.Fail(c.Writer, err) // 403 停用/跨区、404 不存在、503 无法确认，均不降级
 		return
 	}
 	authReq := oidc.AuthRequest{
@@ -76,35 +99,45 @@ func (r *OIDCRouter) consentDecision(c *gin.Context) {
 			return
 		}
 	}
-	if err := r.consents.Grant(c.Request.Context(), txn.Subject.TenantID, txn.Subject.UserID,
-		authReq.ClientID, authReq.Scope); err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
 	// 会话句柄从 Cookie 对应的会话解析：sid 会随 token 发给 RP，不能是 Cookie 口令。
-	sessionHandle, apiErr := r.sessionHandleForCookie(c.Request, authReq.TenantID)
+	// 解析先于写 grant：Cookie 不属于本次事务主体时直接拒绝，不留任何副作用。
+	sessionHandle, apiErr := r.sessionHandleForCookie(ctx, c.Request, txn.Subject)
 	if apiErr != nil {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	r.completeAuthorization(c.Request.Context(), c.Writer, c.Request, authReq, txn.Subject, sessionHandle, redirectError)
+	if err := r.consents.Grant(ctx, txn.Subject.TenantID, txn.Subject.UserID,
+		authReq.ClientID, authReq.Scope); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	r.completeAuthorization(ctx, c.Writer, c.Request, authReq, txn.Subject, sessionHandle, redirectError)
 }
 
 // sessionHandleForCookie 把请求携带的 iam_sso Cookie 解析成公开会话句柄。
 // 没有 Cookie 视为「本次授权不绑定会话」（空句柄）；存储故障必须 503，
 // 否则会静默签出没有 sid 的 token，登出时无法按会话撤销。
-func (r *OIDCRouter) sessionHandleForCookie(req *http.Request, tenantID string) (string, *response.APIError) {
+//
+// Cookie 对应的会话必须与本次事务的主体同租户同用户：否则会把别人的会话句柄
+// 写进本次 token，让该 token 的撤销/登出跟着另一个用户的会话走。主体不一致
+// 说明浏览器里的登录态已被替换，按「未认证」拒绝，不能退化成「无会话」。
+func (r *OIDCRouter) sessionHandleForCookie(ctx context.Context, req *http.Request,
+	subject authn.Context) (string, *response.APIError) {
 	cookie, err := req.Cookie(sessionissue.CookieName)
 	if err != nil || cookie.Value == "" {
 		return "", nil
 	}
-	sess, err := r.sessions.Get(req.Context(), tenantID, cookie.Value)
+	sess, err := r.sessions.Get(ctx, subject.TenantID, cookie.Value)
 	if errors.Is(err, sso.ErrNoSession) {
 		return "", nil
 	}
 	if err != nil {
 		return "", response.NewAPIError(response.CodeStateUnavailable,
 			"SSO session store is temporarily unavailable", nil)
+	}
+	if sess == nil || sess.TenantID != subject.TenantID || sess.UserID != subject.UserID {
+		return "", response.NewAPIError(response.CodeUnauthorized,
+			"SSO session does not belong to this authorization", nil)
 	}
 	return sess.Handle, nil
 }
