@@ -80,6 +80,23 @@ func TestProductionWiringWarmupColdLoadAndReload(t *testing.T) {
 	// 清理函数按 LIFO 执行：先删夹具再关库，避免 "database is closed"。
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
+	// 空库也能跑：A1_TENANT_ID 指向的租户不存在时自建，测试结束后删除；
+	// 已存在的种子租户保持原样，不删除真实数据。
+	var tenantCount int64
+	if err := gdb.Model(&domain.Tenant{}).Where("id = ?", tenantID).Count(&tenantCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if tenantCount == 0 {
+		tenant := domain.Tenant{
+			ID: tenantID, Code: tenantID, Name: "A1 production fixture",
+			Status: domain.AccountActive, AuthPolicy: "{}", PasswordPolicy: "{}", LoginPolicy: "{}",
+		}
+		if err := gdb.Create(&tenant).Error; err != nil {
+			t.Fatalf("A1 tenant fixture: %v", err)
+		}
+		t.Cleanup(func() { _ = gdb.Exec("DELETE FROM tenants WHERE id = ?", tenantID).Error })
+	}
+
 	stamp := fmt.Sprintf("%d", time.Now().UnixNano())
 	viewerID := "u-a1-" + stamp
 	bindingID := "rb-a1-" + stamp

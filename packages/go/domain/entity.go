@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -246,6 +247,21 @@ type TenantBranding struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+// BeforeCreate / BeforeUpdate 把未配置的品牌 JSON 规范为 {}：jsonb/JSON 列
+// 不接受空串，而领域上「空」与「无覆盖」同义。
+func (b *TenantBranding) BeforeCreate(*gorm.DB) error {
+	b.normalizeJSON()
+	return nil
+}
+func (b *TenantBranding) BeforeUpdate(*gorm.DB) error {
+	b.normalizeJSON()
+	return nil
+}
+func (b *TenantBranding) normalizeJSON() {
+	b.ConfigJSON = normalizeJSONValue(b.ConfigJSON, "{}")
+	b.DraftJSON = normalizeJSONValue(b.DraftJSON, "{}")
+}
+
 // AppBranding 是应用级登录页品牌 overlay：只存应用要覆盖的字段，
 // 缺省字段在服务端与租户已发布品牌逐字段合并。ConfigJSON/Version/PublishedAt
 // 描述已发布版本；DraftJSON/DraftVersion 仅供管理端，公开端点不可见。
@@ -260,6 +276,28 @@ type AppBranding struct {
 	DraftVersion int        `json:"draft_version" gorm:"default:0"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+func (b *AppBranding) BeforeCreate(*gorm.DB) error {
+	b.normalizeJSON()
+	return nil
+}
+func (b *AppBranding) BeforeUpdate(*gorm.DB) error {
+	b.normalizeJSON()
+	return nil
+}
+func (b *AppBranding) normalizeJSON() {
+	b.ConfigJSON = normalizeJSONValue(b.ConfigJSON, "{}")
+	b.DraftJSON = normalizeJSONValue(b.DraftJSON, "{}")
+}
+
+// normalizeJSONValue 把空字符串映射为合法 JSON 默认值；非空值原样保留，
+// 让数据库继续拒绝真正损坏的 JSON。
+func normalizeJSONValue(value, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
 }
 
 // WebAuthnCredential 是已注册的 Passkey/安全密钥。

@@ -42,7 +42,9 @@ JOIN (
 -- A partially applied re-run must never advance a head that a committed
 -- transaction already moved (ADR-0011: event + head in one transaction).
 -- Keep the same preserve-existing policy as PostgreSQL's ON CONFLICT DO NOTHING.
-ON DUPLICATE KEY UPDATE tenant_id = tenant_id;
+-- Qualify the target column: both sides of the JOIN expose tenant_id, and an
+-- unqualified assignment fails with ERROR 1052 on MySQL 8.4.
+ON DUPLICATE KEY UPDATE sequence = audit_chain_heads.sequence;
 
 CREATE TABLE IF NOT EXISTS consumer_receipts (
     event_id VARCHAR(64) NOT NULL PRIMARY KEY,

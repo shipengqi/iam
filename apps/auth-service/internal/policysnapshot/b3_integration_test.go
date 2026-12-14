@@ -26,7 +26,7 @@ func b3Policy(t *testing.T) (*gorm.DB, context.Context, string, string, *db.Stor
 		&domain.Org{ID: "A", TenantID: tid, Code: "A", Name: "A", Path: "/A", Status: "active"},
 		&domain.Org{ID: "B", TenantID: tid, Code: "B", Name: "B", Path: "/B", Status: "active"},
 		&domain.Role{ID: "reader", TenantID: tid, Code: "reader", Name: "Reader", ScopeType: domain.ScopeOrganization},
-		&domain.Permission{ID: "read", TenantID: tid, Code: "read", Resource: "/resource", Action: "get"},
+		&domain.Permission{ID: "read", TenantID: tid, Code: "/resource", Resource: "/resource", Action: "get"},
 		&domain.RolePermission{TenantID: tid, RoleID: "reader", PermissionID: "read"},
 		&domain.UserOrg{ID: "memberA", TenantID: tid, UserID: uid, OrgID: "A", Status: domain.MembershipActive},
 		&domain.UserOrg{ID: "memberB", TenantID: tid, UserID: uid, OrgID: "B", Status: domain.MembershipActive},

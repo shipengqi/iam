@@ -58,9 +58,11 @@ func TestStaticReader(t *testing.T) {
 // 缺行回落；已发布 JSON 损坏则报错，不能伪装成「没有覆盖」。
 func TestPublishedUsesOnlyPublishedOverlay(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
-	appID := "app_branding_reader_" + tenant
+	appID := "app_" + tenant
 	if err := gdb.WithContext(ctx).Create(&domain.App{
 		ID: appID, TenantID: tenant, ClientID: appID, Name: "fixture", Status: "active",
+		RedirectURIs: "[]", GrantTypes: "[]", Scopes: "[]", ResourceAudiences: "[]",
+		PostLogoutRedirectURIs: "[]", AllowedOrigins: "[]",
 	}).Error; err != nil {
 		t.Fatalf("create app fixture: %v", err)
 	}

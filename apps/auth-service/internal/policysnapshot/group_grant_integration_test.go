@@ -20,7 +20,7 @@ func TestGroupGrantSourceIsolation(t *testing.T) {
 	store := db.New(gdb)
 	for _, row := range []any{
 		&domain.Role{ID: "reader", TenantID: tid, Code: "reader", Name: "Reader", ScopeType: domain.ScopeTenant},
-		&domain.Permission{ID: "read", TenantID: tid, Code: "read", Resource: "/resource", Action: "get"},
+		&domain.Permission{ID: "read", TenantID: tid, Code: "/resource", Resource: "/resource", Action: "get"},
 		&domain.RolePermission{TenantID: tid, RoleID: "reader", PermissionID: "read"},
 		&domain.RoleBinding{ID: "direct", TenantID: tid, UserID: uid, RoleID: "reader", SourceType: domain.BindingTenant},
 	} {
@@ -81,7 +81,7 @@ func TestGroupGrantReadPathAndImmediateRevocation(t *testing.T) {
 	group := "g_" + tid
 	for _, row := range []any{
 		&domain.Role{ID: "reader", TenantID: tid, Code: "reader", Name: "Reader", ScopeType: domain.ScopeTenant},
-		&domain.Permission{ID: "read", TenantID: tid, Code: "read", Resource: "/resource", Action: "get"},
+		&domain.Permission{ID: "read", TenantID: tid, Code: "/resource", Resource: "/resource", Action: "get"},
 		&domain.RolePermission{TenantID: tid, RoleID: "reader", PermissionID: "read"},
 		&domain.SCIMGroup{TenantID: tid, ID: group, DisplayName: "Readers", Version: 1},
 		&domain.SCIMGroupMember{TenantID: tid, GroupID: group, MemberID: uid, MemberType: "User"},

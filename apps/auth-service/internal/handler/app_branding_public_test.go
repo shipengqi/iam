@@ -97,10 +97,12 @@ func TestAppBrandSourceRespectsClientStatus(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	activeID, inactiveID := "app_active_"+tenant, "app_inactive_"+tenant
 	for _, app := range []domain.App{
-		{ID: activeID, TenantID: tenant, ClientID: "client-active-" + tenant, Name: "active", Status: "active"},
-		{ID: inactiveID, TenantID: tenant, ClientID: "client-inactive-" + tenant, Name: "inactive", Status: "inactive"},
+		{ID: activeID, TenantID: tenant, ClientID: "client-active-" + tenant, Name: "active", Status: "active",
+			RedirectURIs: "[]", GrantTypes: "[]", Scopes: "[]", ResourceAudiences: "[]", PostLogoutRedirectURIs: "[]", AllowedOrigins: "[]"},
+		{ID: inactiveID, TenantID: tenant, ClientID: "client-inactive-" + tenant, Name: "inactive", Status: "inactive",
+			RedirectURIs: "[]", GrantTypes: "[]", Scopes: "[]", ResourceAudiences: "[]", PostLogoutRedirectURIs: "[]", AllowedOrigins: "[]"},
 	} {
-		if err := gdb.WithContext(ctx).Create(&app).Error; err != nil {
+		if err := gdb.WithContext(ctx).Omit("service_account_id").Create(&app).Error; err != nil {
 			t.Fatalf("create app fixture: %v", err)
 		}
 	}

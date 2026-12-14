@@ -23,6 +23,8 @@ func TestServiceAccountBindingRoundTrip(t *testing.T) {
 		ID: tid + "-svc", TenantID: tid, ClientID: "billing-worker", Name: "Billing Worker",
 		ClientType: "confidential", TokenEndpointAuthMethod: "client_secret_basic",
 		GrantTypes: `["client_credentials"]`, Status: domain.AccountActive,
+		RedirectURIs: "[]", Scopes: "[]", ResourceAudiences: "[]",
+		PostLogoutRedirectURIs: "[]", AllowedOrigins: "[]",
 		ServiceAccountID: svc,
 	}
 	if err := gdb.Create(&app).Error; err != nil {

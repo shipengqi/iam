@@ -77,7 +77,7 @@ func TestD1RealDependencies(t *testing.T) {
 	// not HTTP templates. They mirror the admincontract route declarations.
 	permUserRead := domain.Permission{ID: "p_users" + tid, TenantID: tid, Code: "user:read", Action: "read"}
 	permOrgUserRead := domain.Permission{ID: "p_org_users" + tid, TenantID: tid, Code: "org-user:read", Action: "read"}
-	permMembershipUpdate := domain.Permission{ID: "p_membership_update" + tid, TenantID: tid, Code: "membership-statu:update", Action: "update"}
+	permMembershipUpdate := domain.Permission{ID: "p_mu" + tid, TenantID: tid, Code: "membership-statu:update", Action: "update"}
 	permBindings := domain.Permission{ID: "p_bind" + tid, TenantID: tid, Code: "binding:read", Action: "read"}
 	for _, p := range []domain.Permission{permUserRead, permOrgUserRead, permMembershipUpdate, permBindings} {
 		if err := rbacRepo.CreatePermission(ctx, &p); err != nil {

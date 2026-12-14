@@ -105,7 +105,9 @@ func TestRolePermissionSetAtomicConflictAndReplay(t *testing.T) {
 		t.Fatalf("replay: %+v %v", again, err)
 	}
 	_, _, e, receipts = state()
-	if e != events+1 || receipts != 1 {
+	// One policy change commits two durable outbox facts: the policy hint and
+	// the audit fact. The replay must add neither.
+	if e != events+2 || receipts != 1 {
 		t.Fatal("replay duplicated durable facts")
 	}
 	_, err = save(opctx, []string{"b"}, []string{})

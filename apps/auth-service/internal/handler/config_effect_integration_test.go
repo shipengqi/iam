@@ -77,7 +77,8 @@ func TestConfigEffectRead(t *testing.T) {
 	configPath := "/api/v1/public/tenants/" + tenantID + "/config"
 	brandPath := "/api/v1/public/tenants/" + tenantID + "/branding"
 
-	// 1) 策略投影：管理端写入的 captcha_mode / allow_register / min_length 必须可见。
+	// 1) 策略投影：管理端写入的 allow_register / min_length 必须可见。
+	// 验证码双轴字段不进公开 config，客户端从挑战响应得知。
 	w := get(configPath)
 	if w.Code != http.StatusOK {
 		t.Fatalf("public config: %d %s", w.Code, w.Body.String())
@@ -85,8 +86,7 @@ func TestConfigEffectRead(t *testing.T) {
 	var cfgEnv struct {
 		Data struct {
 			Auth struct {
-				CaptchaMode   string `json:"captcha_mode"`
-				AllowRegister bool   `json:"allow_register"`
+				AllowRegister bool `json:"allow_register"`
 			} `json:"auth"`
 			Password struct {
 				MinLength int `json:"min_length"`
@@ -96,8 +96,7 @@ func TestConfigEffectRead(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &cfgEnv); err != nil {
 		t.Fatal(err)
 	}
-	if cfgEnv.Data.Auth.CaptchaMode != "behavior" || cfgEnv.Data.Auth.AllowRegister ||
-		cfgEnv.Data.Password.MinLength != 12 {
+	if cfgEnv.Data.Auth.AllowRegister || cfgEnv.Data.Password.MinLength != 12 {
 		t.Fatalf("public config projection = %+v", cfgEnv.Data)
 	}
 

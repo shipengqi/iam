@@ -103,9 +103,12 @@ func TestC3RealDependencies(t *testing.T) {
 	})
 
 	type device struct {
-		sessionID   string
-		accessToken string
-		refresh     string
+		// sessionID is the HttpOnly cookie secret; handle is the public ID
+		// embedded in tokens and used for revocation.
+		sessionID     string
+		sessionHandle string
+		accessToken   string
+		refresh       string
 	}
 	newDevice := func(label string, cv int64) device {
 		t.Helper()
@@ -120,7 +123,7 @@ func TestC3RealDependencies(t *testing.T) {
 		req := oidc.AuthRequest{
 			ClientID: "c3-rp", RedirectURI: "https://rp.example.com/cb", ResponseType: "code",
 			Scope: "openid profile", Resource: oidc.UserinfoAudience, State: label, Nonce: label,
-			TenantID: tid, SessionID: sess.ID, CredentialVersion: cv,
+			TenantID: tid, SessionID: sess.Handle, CredentialVersion: cv,
 			CodeChallenge: oidc.CodeChallenge(verifier), CodeChallengeMethod: "S256",
 		}
 		callback, err := flow.Authorize(domain.WithCredentialVersion(ctx, cv), req, uid)
@@ -135,7 +138,7 @@ func TestC3RealDependencies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return device{sessionID: sess.ID, accessToken: tokens.AccessToken, refresh: tokens.RefreshToken}
+		return device{sessionID: sess.ID, sessionHandle: sess.Handle, accessToken: tokens.AccessToken, refresh: tokens.RefreshToken}
 	}
 	tokenValid := func(access string) bool {
 		_, err := keys.VerifyAccessToken(ctx, access, oidc.UserinfoAudience)
@@ -205,7 +208,7 @@ func TestC3RealDependencies(t *testing.T) {
 	oldReq := oidc.AuthRequest{
 		ClientID: "c3-rp", RedirectURI: "https://rp.example.com/cb", ResponseType: "code",
 		Scope: "openid profile", Resource: oidc.UserinfoAudience, State: "pending",
-		TenantID: tid, SessionID: phone.sessionID, CredentialVersion: 1,
+		TenantID: tid, SessionID: phone.sessionHandle, CredentialVersion: 1,
 		CodeChallenge: oidc.CodeChallenge(pendingVerifier), CodeChallengeMethod: "S256",
 	}
 	callback, err := flow.Authorize(domain.WithCredentialVersion(ctx, 1), oldReq, uid)

@@ -53,8 +53,21 @@ func (f *delegationFactsQuery) Check(e domain.RoleDelegation) (domain.RoleBindin
 	}
 	paths := f.paths
 	var orgs []domain.Org
-	if _, loaded := paths[e.OrgID]; !loaded {
-		if err := fresh().Where("status = 'active' AND id = ?", e.OrgID).Find(&orgs).Error; err != nil {
+	// Descendant inheritance needs both the source and target paths. Loading
+	// only the target made every child-org delegation fail its own containment
+	// check, because Scope.Allows looks up s.OrgID separately.
+	ids := []string{e.OrgID}
+	if b.OrgID != "" && b.OrgID != e.OrgID {
+		ids = append(ids, b.OrgID)
+	}
+	missing := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := paths[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		if err := fresh().Where("status = 'active' AND id IN ?", missing).Find(&orgs).Error; err != nil {
 			return b, nil, err
 		}
 	}
@@ -113,7 +126,13 @@ func (r *GormRoleDelegationRepository) ForUser(ctx context.Context, userID strin
 	if err != nil {
 		return nil, err
 	}
-	q, err := db.QueryTenant(ctx, r.store)
+	// JOIN 查询必须把租户谓词限定到 role_delegations，否则 role_bindings
+	// 同样有 tenant_id，PostgreSQL 会报 ambiguous column。
+	spec, err := db.TenantOf(ctx, "role_delegations")
+	if err != nil {
+		return nil, err
+	}
+	q, err := r.store.Query(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
