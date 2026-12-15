@@ -58,7 +58,7 @@ func TestRecoveryThrottlesIdentifierAndTenantIndependently(t *testing.T) {
 		denyKey   string
 		wantScope string
 	}{
-		{"identifier", ScopeIdentifier + ":alice@example.com", ScopeIdentifier},
+		{"identifier", ScopeIdentifier + ":t1:alice@example.com", ScopeIdentifier},
 		{"tenant", ScopeTenant + ":t1", ScopeTenant},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,6 +90,36 @@ func TestRecoveryThrottlesIdentifierAndTenantIndependently(t *testing.T) {
 	}
 }
 
+func TestRecoveryThrottleIsScopedPerTenant(t *testing.T) {
+	users := newTestUsers()
+	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
+	svc, _, _, _ := newTestService(users)
+	svc.minWait = 0
+	throttle := newScriptedThrottle()
+	throttle.deny[ScopeIdentifier+":t1:alice@example.com"] = true
+	svc.throttle = throttle
+
+	err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com"))
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeTooManyRequests {
+		t.Fatalf("tenant t1 expected 429, got %v", err)
+	}
+	if err := svc.RequestReset(domain.WithTenant(context.Background(), "t2"), resetReq("alice@example.com")); err != nil {
+		t.Fatalf("tenant t2 must not be throttled by t1 quota: %v", err)
+	}
+	if throttle.calls[ScopeIdentifier+":t2:alice@example.com"] != 1 {
+		t.Fatalf("tenant t2 identifier key not counted: %v", throttle.calls)
+	}
+
+	throttle.deny[ScopeIdentifier+":t3:alice@example.com"] = true
+	if err := svc.ResendVerification(domain.WithTenant(context.Background(), "t3"), ResendRequest{Identifier: "alice@example.com"}); !errors.As(err, &apiErr) || apiErr.Code != response.CodeTooManyRequests {
+		t.Fatalf("resend t3 expected 429, got %v", err)
+	}
+	if err := svc.ResendVerification(domain.WithTenant(context.Background(), "t4"), ResendRequest{Identifier: "alice@example.com"}); err != nil {
+		t.Fatalf("resend t4 must not be throttled by t3 quota: %v", err)
+	}
+}
+
 func TestRecoveryThrottleFailureIsFailClosed(t *testing.T) {
 	users := newTestUsers()
 	users.add(activeUser("u1", "alice@example.com", "Old!Pass123"))
@@ -97,7 +127,7 @@ func TestRecoveryThrottleFailureIsFailClosed(t *testing.T) {
 	counting := &saveCountingStore{Store: store}
 	svc.store = counting
 	throttle := newScriptedThrottle()
-	throttle.fail[ScopeIdentifier+":alice@example.com"] = true
+	throttle.fail[ScopeIdentifier+":t1:alice@example.com"] = true
 	svc.throttle = throttle
 
 	err := svc.RequestReset(domain.WithTenant(context.Background(), "t1"), resetReq("alice@example.com"))

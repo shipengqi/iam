@@ -49,7 +49,7 @@ func decoyUserID(tenantID, identifier string) string {
 // 且错误与账号是否存在无关，公开响应不会泄露账号状态。
 func (s *Service) throttleRequest(ctx context.Context, tenantID, identifier string) error {
 	for _, check := range []struct{ scope, identity string }{
-		{ScopeIdentifier, identifier},
+		{ScopeIdentifier, tenantID + ":" + identifier},
 		{ScopeTenant, tenantID},
 	} {
 		allowed, err := s.throttle.Allow(ctx, check.scope, check.identity)
