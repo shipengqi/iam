@@ -68,6 +68,8 @@ export class TokenSession {
   private readonly onExpired?: () => void;
   /** 并发刷新的单飞 promise；null 表示当前无刷新在进行。 */
   private inFlight: Promise<TokenSnapshot> | null = null;
+  /** 会话代际：每次 expire() 递增；刷新在异步边界前后比对，防止复活已登出会话。 */
+  private generation = 0;
 
   constructor(client: IAMClient, store: TokenStore, options: TokenSessionOptions = {}) {
     this.client = client;
@@ -93,12 +95,16 @@ export class TokenSession {
   /** 强制刷新（401 后调用）。并发调用共享同一次轮换。 */
   refresh(): Promise<TokenSnapshot> {
     if (this.inFlight) return this.inFlight;
-    const task = this.doRefresh().finally(() => { this.inFlight = null; });
+    const task = this.doRefresh().finally(() => {
+      // expire() 会丢弃旧 inFlight；只有仍是当前任务时才清空，避免误清后续刷新。
+      if (this.inFlight === task) this.inFlight = null;
+    });
     this.inFlight = task;
     return task;
   }
 
   private async doRefresh(): Promise<TokenSnapshot> {
+    const generation = this.generation;
     let current = this.store.read();
     if (!current?.refreshToken) {
       this.expire();
@@ -117,8 +123,13 @@ export class TokenSession {
     } catch (err) {
       // 503 / 网络故障：保留本地 token 与 request_id，不触发重登——稍后重试仍可恢复。
       // 凭证失效（含 OAuth invalid_grant 映射后的 UNAUTHORIZED 与 401 变体）才清本地。
-      if (isCredentialFailure(readIAMError(err, "AUTH_FAILED", ""))) this.expire();
+      // 刷新期间已被登出（代际变化）则不再重复 expire/onExpired。
+      if (this.generation === generation && isCredentialFailure(readIAMError(err, "AUTH_FAILED", ""))) this.expire();
       throw err;
+    }
+    if (this.generation !== generation) {
+      // 刷新在途时会话被 expire（登出 / 失效）：丢弃轮换结果，不写回，避免复活已登出会话。
+      throw new IAMError("session invalidated during refresh", "UNAUTHORIZED");
     }
     const next = mergeTokenSet(current, tokens, Date.now());
     next.refreshRequestID = undefined;
@@ -152,9 +163,8 @@ export class TokenSession {
       // 401 家族由 error-code module 判定：已登记 code 看语义，未知 code 看 status。
       // 不再要求 code 恰好等于 UNAUTHORIZED——服务端 401 带变体也能刷新重试。
       if (!isAuthenticationFailure(readIAMError(err, "AUTH_FAILED", ""))) throw err;
-      // 强制刷新后重试一次；若刷新失败（凭证失效），refresh() 已清会话并触发 onExpired。
-      const refreshed = await this.refresh();
-      return doRequest(refreshed.accessToken);
+      // 若并发请求已轮换出新 token 则直接复用，避免错峰 401 触发二次轮换。
+      return doRequest(await this.recoverFromUnauthorized(token));
     }
   }
 
@@ -176,13 +186,31 @@ export class TokenSession {
       return await doRequest(token);
     } catch (err) {
       if (!isAuthenticationFailure(readIAMError(err, "AUTH_FAILED", ""))) throw err;
-      const refreshed = await this.refresh();
-      return doRequest(refreshed.accessToken);
+      return doRequest(await this.recoverFromUnauthorized(token));
     }
+  }
+
+  /**
+   * 401 后的恢复：先比对 store 当前 token 与本次失败请求使用的 token。
+   * 若已被其他并发请求刷新过，直接复用当前 token 重试；否则才强制刷新。
+   * 会话已被清除时不触发刷新，直接按未认证失败。
+   */
+  private async recoverFromUnauthorized(usedToken: string): Promise<string> {
+    const current = this.store.read();
+    if (!current) throw new IAMError("not authenticated", "UNAUTHORIZED");
+    if (current.accessToken && current.accessToken !== usedToken) {
+      const token = await this.accessToken();
+      if (!token) throw new IAMError("not authenticated", "UNAUTHORIZED");
+      return token;
+    }
+    return (await this.refresh()).accessToken;
   }
 
   /** 清本地会话并通知 app 跳登录。 */
   expire(): void {
+    this.generation++;
+    // 旧刷新任务已失效，不再让后续调用复用；其 finally 不会误清新 inFlight。
+    this.inFlight = null;
     this.store.clear();
     this.onExpired?.();
   }
