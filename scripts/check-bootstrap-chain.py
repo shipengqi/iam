@@ -82,7 +82,7 @@ def main():
             command += ["-p", "127.0.0.1::" + str(port)]
         for mount in mounts:
             command += ["-v", mount]
-        command += ["--user", "0:0", "--env-file", str(environment), image]
+        command += ["--env-file", str(environment), image]
         containers.append(name)
         run(command)
         if ports:
@@ -160,7 +160,7 @@ def main():
         values.update(REDIS_ADDR=redis + ":6379", REDIS_URL="", MQ_DRIVER="memory",
                       AUTH_ADDR=":8080", AUTH_GRPC_LISTEN_ADDR=":18090", COOKIE_SECURE="false",
                       AUTH_ISSUER="http://localhost:8080", PAGES_BASE_URL="http://localhost:5173",
-                      SMTP_HOST="", MAIL_REQUIRED="false", IAM_SEED_FILE="/etc/iam/seed.json")
+                      SMTP_HOST="", MAIL_REQUIRED="false")
         values.update(RATE_LIMIT_LOGIN="100", RATE_LIMIT_TOKEN="100")
         seed = json.loads((repo / "configs/seed.example.json").read_text())
         user = next(user for user in seed["users"] if user["id"] == "u-bootstrap-admin")
@@ -174,7 +174,7 @@ def main():
         os.chmod(str(seed_path), 0o600)
         mounts = [str(seed_path) + ":/etc/iam/seed.json:ro"]
         auth_name = tag + "_auth"
-        auth = start(auth_name, source["Config"]["Image"], env_file("auth.env", values), [8080], mounts)
+        auth = start(auth_name, source["Config"]["Image"], env_file("auth.env", values), [8080])
         check("auth starts before tenant initialization", lambda: wait(auth + "/healthz"))
         values.update(ADMIN_ADDR=":8081", AUTH_GRPC_TARGET=auth_name + ":18090")
         admin_name = tag + "_admin"
@@ -185,7 +185,8 @@ def main():
             initializer = tag + "_initialize"
             containers.append(initializer)
             command = ["docker", "run", "--rm", "--name", initializer, "--user", "0:0", "--network", args.network,
-                       "--env-file", str(admin_env), "-v", mounts[0], admin_image, "--initialize-only"]
+                       "--env-file", str(admin_env), "-v", mounts[0],
+                       "-e", "IAM_SEED_FILE=/etc/iam/seed.json", admin_image, "--initialize-only"]
             run(command)
             # Reapplying a seed must not rotate the password or recreate grants.
             before = run(pg + [database, "-At"], "SELECT password_hash FROM users WHERE id='u-bootstrap-admin';")
@@ -195,8 +196,8 @@ def main():
             after = run(pg + [database, "-At"], "SELECT password_hash FROM users WHERE id='u-bootstrap-admin';")
             assert before and before == after, "repeated initialization reset the password"
         check("standalone initialization and repeat preserve admin credentials", initialize)
-        admin = start(admin_name, admin_image, admin_env, [8081], mounts)
-        if not check("admin initializes shipped seed", lambda: wait(admin + "/healthz")):
+        admin = start(admin_name, admin_image, admin_env, [8081])
+        if not check("admin starts after standalone initialization", lambda: wait(admin + "/healthz")):
             return 1
         tenant_headers, state = {"X-Tenant-ID": "t-bootstrap"}, {}
 

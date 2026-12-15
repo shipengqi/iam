@@ -29,10 +29,12 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- include "iam.podSecurityContext" . | nindent 6 }}
       containers:
         - name: migrate
           image: {{ include "iam.image" (dict "image" .Values.migration.image "global" .Values.global "Chart" .Chart) }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.migration.image.pullPolicy }}
+          {{- include "iam.containerSecurityContext" . | nindent 10 }}
           env:
             - name: DB_DRIVER
               value: {{ .Values.config.dbDriver | quote }}

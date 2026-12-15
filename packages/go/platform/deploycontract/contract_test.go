@@ -541,3 +541,111 @@ func TestPrivateEnvExcludedFromSyncAndBuild(t *testing.T) {
 		}
 	}
 }
+
+// Every runtime image must switch to a non-root USER in its final stage;
+// otherwise containers run as root when the orchestrator does not override it.
+func TestDockerfilesRunAsNonRoot(t *testing.T) {
+	root := rootPath(t)
+	userLine := regexp.MustCompile(`(?m)^\s*USER\s+(\S+)\s*$`)
+	for _, rel := range []string{
+		"deploy/docker/Dockerfile.auth",
+		"deploy/docker/Dockerfile.admin",
+		"deploy/docker/Dockerfile.worker",
+		"deploy/docker/Dockerfile.migrate",
+		"deploy/docker/Dockerfile.pages",
+		"deploy/docker/Dockerfile.console",
+	} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stages := strings.Split(string(data), "\nFROM ")
+		final := stages[len(stages)-1]
+		m := userLine.FindStringSubmatch(final)
+		if len(m) != 2 {
+			t.Errorf("%s final stage has no USER; containers would run as root", rel)
+			continue
+		}
+		user := m[1]
+		if user == "root" || user == "0" || strings.HasPrefix(user, "0:") {
+			t.Errorf("%s final stage runs as root USER %s", rel, user)
+		}
+	}
+}
+
+// ECS runtime services inherit the image's non-root user and never receive the
+// root-only seed file. Only the one-shot --initialize-only container reads it.
+func TestECSServicesRunAsNonRootAndSeedOnlyInInitializer(t *testing.T) {
+	root := rootPath(t)
+	composeData, err := os.ReadFile(filepath.Join(root, "deploy", "ecs", "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := string(composeData)
+	if regexp.MustCompile(`(?m)^\s*user:\s*["']?(?:0:0|0|root)["']?\s*$`).MatchString(compose) {
+		t.Error("deploy/ecs/docker-compose.yml overrides a service to run as root")
+	}
+	for _, forbidden := range []string{"IAM_SEED_FILE", "seed.dev.json"} {
+		if strings.Contains(compose, forbidden) {
+			t.Errorf("deploy/ecs/docker-compose.yml must not wire %s into runtime services", forbidden)
+		}
+	}
+
+	deployData, err := os.ReadFile(filepath.Join(root, "deploy", "ecs", "deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy := string(deployData)
+	for _, want := range []string{
+		`--initialize-only`,
+		`-v "$SEED_FILE:/etc/iam/seed.dev.json:ro"`,
+		`-e IAM_SEED_FILE=/etc/iam/seed.dev.json`,
+	} {
+		if !strings.Contains(deploy, want) {
+			t.Errorf("deploy/ecs/deploy.sh one-shot initializer must pass %q", want)
+		}
+	}
+	for _, line := range strings.Split(deploycontract.RenderEnv(deploycontract.TargetECSRuntime, ""), "\n") {
+		if strings.HasPrefix(line, "IAM_SEED_FILE=") {
+			t.Error("ECS runtime env must not inject IAM_SEED_FILE into long-running services")
+		}
+	}
+	if !strings.Contains(deploycontract.RenderECSBlacklist(), "IAM_SEED_FILE") {
+		t.Error("ECS runtime env blacklist must strip inherited IAM_SEED_FILE")
+	}
+}
+
+// Helm Deployments and the migration Job must carry non-root pod and container
+// security contexts (read-only root filesystem, no privilege escalation, drop ALL).
+func TestHelmWorkloadsHaveSecurityContexts(t *testing.T) {
+	root := rootPath(t)
+	dir := filepath.Join(root, "deploy", "helm", "iam", "templates")
+	for _, name := range []string{
+		"auth-deployment.yaml",
+		"admin-deployment.yaml",
+		"worker-deployment.yaml",
+		"pages-deployment.yaml",
+		"console-deployment.yaml",
+		"migration-job.yaml",
+	} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, `include "iam.podSecurityContext"`) &&
+			!strings.Contains(text, `include "iam.webPodSecurityContext"`) {
+			t.Errorf("deploy/helm/iam/templates/%s lacks a non-root pod securityContext", name)
+		}
+		if !strings.Contains(text, `include "iam.containerSecurityContext"`) {
+			t.Errorf("deploy/helm/iam/templates/%s lacks the hardened container securityContext", name)
+		}
+	}
+	migration, err := os.ReadFile(filepath.Join(dir, "migration-job.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(migration), `include "iam.podSecurityContext"`) {
+		t.Error("migration Job must use the non-root Go pod securityContext")
+	}
+}

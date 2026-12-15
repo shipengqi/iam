@@ -239,7 +239,6 @@ AUTH_ISSUER=$PAGES_URL
 COOKIE_SECURE=true
 CORS_ALLOWED_ORIGINS=$PAGES_URL,$CONSOLE_URL
 HIBP_BASE_URL=
-IAM_SEED_FILE=/etc/iam/seed.dev.json
 PAGES_BASE_URL=$PAGES_URL
 PASSWORD_HASH_ALGORITHM=
 PASSWORD_HASH_ARGON2_MEMORY_KIB=
@@ -318,7 +317,12 @@ export IAM_ECS_SEED_FILE="$SEED_FILE"
 export IAM_ECS_NETWORK="$NETWORK"
 export IAM_ECS_HTTPS_PORT="$HTTPS_PORT"
 docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" build admin-apiserver
-docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" run --rm --no-deps admin-apiserver --initialize-only < /dev/null
+# 一次性初始化容器临时以 root 读取宿主机 0600 种子文件；常驻服务均以镜像内非 root 用户运行。
+docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" run --rm --no-deps \
+  --user 0:0 \
+  -v "$SEED_FILE:/etc/iam/seed.dev.json:ro" \
+  -e IAM_SEED_FILE=/etc/iam/seed.dev.json \
+  admin-apiserver --initialize-only < /dev/null
 
 docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 -U iam -d iam <<SQL
 -- BEGIN deploycontract-generated registration

@@ -15,14 +15,8 @@ services:
       dockerfile: deploy/docker/Dockerfile.auth
     image: iam-test-auth:local
     container_name: iam-test-auth
-    # 种子文件含随机管理员密码，由 root 读取；容器内不落盘、不写日志。
-    user: "0:0"
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
-    environment:
-      IAM_SEED_FILE: /etc/iam/seed.dev.json
-    volumes:
-      - ${IAM_ECS_SEED_FILE:-/opt/iam-dev/config/seed.dev.json}:/etc/iam/seed.dev.json:ro
     networks: [iam-dev]
     logging: *default-logging
 
@@ -32,14 +26,8 @@ services:
       dockerfile: deploy/docker/Dockerfile.admin
     image: iam-test-admin:local
     container_name: iam-test-admin
-    # 管理端同样读取种子文件以补全引导数据；凭据由 root 读取，不落日志。
-    user: "0:0"
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
-    environment:
-      IAM_SEED_FILE: /etc/iam/seed.dev.json
-    volumes:
-      - ${IAM_ECS_SEED_FILE:-/opt/iam-dev/config/seed.dev.json}:/etc/iam/seed.dev.json:ro
     networks: [iam-dev]
     logging: *default-logging
 

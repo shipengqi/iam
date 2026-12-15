@@ -42,6 +42,7 @@
 - Kafka 写入与读取共用带 TLS/SASL 的 Dialer；`NewKafkaQueue` 不再静默使用默认明文连接。
 - Helm 迁移 Job 保持 `pre-install,pre-upgrade`（迁移必须先于新版本 Pod），但只引用 hook 阶段存在的对象：DB 凭据来自权重更低的 hook Secret（`<fullname>-migration-secret`，成功后删除），`secrets.create=false` 时直接用 `existingSecret`；ServiceAccount 落到命名空间 `default`（可用 `migration.serviceAccountName` 覆盖）。hook 模板不得引用 `iam.secretName` / `iam.serviceAccountName` / `iam.envFrom`，由 `deploycontract` 测试守护。
 - 私有环境文件与凭据不进入版本库、ECS 源码同步和 Docker 构建上下文：`.gitignore` 与 `.dockerignore` 忽略 `.env`、`.env.*`、`*.env` 及 `deploy/ecs/test-env.env*`（仅保留 `*.example` 模板），`deploy/ecs/deploy.sh` 的 `tar` 使用同一组排除项。服务器地址与 SSH 配置只存在于本机忽略的 `deploy/ecs/test-env.env`；部署脚本不再内嵌个人路径或 IP 默认值，缺少 `IAM_ECS_PAGES_HOST` / `IAM_ECS_CONSOLE_HOST` 时直接退出。由 `deploycontract` 测试守护。
+- 运行时容器一律非 root：`Dockerfile.auth` / `admin` / `worker` / `migrate` 以镜像内 `iam` 用户运行，`pages` / `console` 以 UID `101` 运行；ECS Compose 不再覆盖 `user: "0:0"`，也不把 `seed.dev.json` 挂进常驻服务。`deploy.sh` 仅在一次性 `--initialize-only` 容器中临时以 root 读取 0600 种子文件并显式注入 `IAM_SEED_FILE`；运行期 `runtime.env` 由部署契约黑名单清除该键。Helm 迁移 Job 与各 Deployment 一样注入非 root pod/container securityContext（`runAsNonRoot`、只读根文件系统、禁止提权、drop ALL）。由 `deploycontract` 测试守护。
 
 ## 5. 本批边界
 

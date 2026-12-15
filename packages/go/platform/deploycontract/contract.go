@@ -236,8 +236,9 @@ var EnvKeys = []EnvKey{
 	{Name: "AUDIT_CHECKPOINT_KEY", Kind: KindBackend, Consumers: []string{"worker"}, Secret: true, Default: "", Note: "test/local checkpoint key; not injected by standard deployment artifacts"},
 	{Name: "AUDIT_CHECKPOINT_FILE", Kind: KindBackend, Consumers: []string{"worker"}, Default: "", Note: "test/local checkpoint file"},
 
-	// ECS-only wiring.
-	{Name: "IAM_SEED_FILE", Kind: KindBackend, Consumers: []string{"auth", "admin"}, Targets: []Target{TargetECSRuntime}, Default: "/etc/iam/seed.dev.json", ECSTemplate: "/etc/iam/seed.dev.json"},
+	// ECS-only wiring. Runtime services never mount the seed; only the one-shot
+	// `admin-apiserver --initialize-only` container receives IAM_SEED_FILE via -e.
+	{Name: "IAM_SEED_FILE", Kind: KindBackend, Consumers: []string{"admin"}, Targets: []Target{TargetECSRuntime}, Default: "/etc/iam/seed.dev.json", ECSTemplate: "/etc/iam/seed.dev.json", ECSClear: true, Note: "ECS runtime clears it; only the one-shot --initialize-only container receives it via explicit -e"},
 
 	// Database pool tuning keys (db.Open defaults; no deployment artifact injects them).
 	{Name: "DB_MAX_OPEN_CONNS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "25"},
