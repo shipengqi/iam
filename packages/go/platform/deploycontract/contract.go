@@ -239,6 +239,12 @@ var EnvKeys = []EnvKey{
 	// ECS-only wiring.
 	{Name: "IAM_SEED_FILE", Kind: KindBackend, Consumers: []string{"auth", "admin"}, Targets: []Target{TargetECSRuntime}, Default: "/etc/iam/seed.dev.json", ECSTemplate: "/etc/iam/seed.dev.json"},
 
+	// Database pool tuning keys (db.Open defaults; no deployment artifact injects them).
+	{Name: "DB_MAX_OPEN_CONNS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "25"},
+	{Name: "DB_MAX_IDLE_CONNS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "10"},
+	{Name: "DB_CONN_MAX_LIFETIME_SECONDS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "1800"},
+	{Name: "DB_CONN_MAX_IDLE_TIME_SECONDS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "300"},
+
 	// Worker-only internal keys (no deployment artifact injects them).
 	{Name: "WORKER_RELAY_OWNER", Kind: KindInternal, Consumers: []string{"worker"}, Default: ""},
 	{Name: "RELAY_POLL_MS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "200"},
