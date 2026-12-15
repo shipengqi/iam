@@ -28,6 +28,23 @@ const EXPIRES_KEY = "iam_console_expires_at";
  * 被重放检测判定，整条 token family 被撤销，用户被迫重新登录。
  */
 const REFRESH_REQUEST_KEY = "iam_console_refresh_request_id";
+/**
+ * 特权会话凭据只存 sessionStorage（标签页级、关闭即清，不跨标签/重启持久化），
+ * 避免 iam-admin token 以长期凭据形态留在 localStorage 被 XSS 或后续读取复用。
+ * 若将来接入 BFF，可在此替换为 HttpOnly Cookie 会话。
+ */
+const TOKEN_KEYS = [ACCESS_KEY, REFRESH_KEY, IDTOKEN_KEY, EXPIRES_KEY, REFRESH_REQUEST_KEY] as const;
+
+/** 清理旧版本留在 localStorage 的持久化 token，避免降级后仍被读取或长期残留。 */
+function purgeLegacyLocalTokens(): void {
+  for (const key of TOKEN_KEYS) {
+    try { localStorage.removeItem(key); } catch { /* 存储不可用时忽略 */ }
+  }
+}
+
+function tokenStorage(): Storage {
+  return sessionStorage;
+}
 /** 重新登录前的所在页；回调成功后一次消费，避免把用户丢回 overview。 */
 const RETURN_TO_KEY = "iam_console_return_to";
 /** console 自己的键空间：同源的 pages-web / 其他 RP 不会覆盖本域授权状态。 */
@@ -170,7 +187,7 @@ const CALLBACK_ERROR_KEYS: Record<string, string> = {
 };
 
 /**
- * 完成回调：校验 state 防 CSRF → 用本域 verifier 换 token → 存入 localStorage。
+ * 完成回调：校验 state 防 CSRF → 用本域 verifier 换 token → 存入 sessionStorage。
  * `?error=` 是授权服务的终态答复（用户拒绝、上游不可用等）：先清 URL 与一次性
  * PKCE 槽位，再把错误抛给界面。若把它当成「没有回调」，App 会立刻再发一次登录，
  * 带着同样的失败结果回到这里，形成无限跳转。
@@ -216,35 +233,39 @@ export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<
   return tokens;
 }
 
-/** SDK TokenSession 的存储适配：读写 console 自己的 localStorage keys。 */
+/** SDK TokenSession 的存储适配：读写 console 自己的 sessionStorage keys。 */
 export function tokenStore(): TokenStore {
   return {
     read(): TokenSnapshot | null {
+      purgeLegacyLocalTokens();
       try {
-        const accessToken = localStorage.getItem(ACCESS_KEY) || "";
-        const refreshToken = localStorage.getItem(REFRESH_KEY) || "";
+        const storage = tokenStorage();
+        const accessToken = storage.getItem(ACCESS_KEY) || "";
+        const refreshToken = storage.getItem(REFRESH_KEY) || "";
         if (!accessToken || !refreshToken) return null; // 缺 refresh token 无法参与轮换
         return {
           accessToken,
           refreshToken,
-          idToken: localStorage.getItem(IDTOKEN_KEY) || undefined,
-          expiresAt: Number(localStorage.getItem(EXPIRES_KEY) || 0),
+          idToken: storage.getItem(IDTOKEN_KEY) || undefined,
+          expiresAt: Number(storage.getItem(EXPIRES_KEY) || 0),
           // 未完成刷新的 ID 必须原样还给 SDK，否则重试会带新 ID 打已消费的 token。
-          refreshRequestID: localStorage.getItem(REFRESH_REQUEST_KEY) || undefined,
+          refreshRequestID: storage.getItem(REFRESH_REQUEST_KEY) || undefined,
         };
       } catch { return null; }
     },
     write(snapshot: TokenSnapshot): void {
-      localStorage.setItem(ACCESS_KEY, snapshot.accessToken);
-      localStorage.setItem(REFRESH_KEY, snapshot.refreshToken);
-      if (snapshot.idToken) localStorage.setItem(IDTOKEN_KEY, snapshot.idToken);
-      localStorage.setItem(EXPIRES_KEY, String(snapshot.expiresAt));
+      purgeLegacyLocalTokens();
+      const storage = tokenStorage();
+      storage.setItem(ACCESS_KEY, snapshot.accessToken);
+      storage.setItem(REFRESH_KEY, snapshot.refreshToken);
+      if (snapshot.idToken) storage.setItem(IDTOKEN_KEY, snapshot.idToken);
+      storage.setItem(EXPIRES_KEY, String(snapshot.expiresAt));
       // 无 ID 表示本次刷新已落地，必须删键：残留旧 ID 会让下一次轮换带着过期
       // 关联 ID 请求，服务端按指纹回取不到结果，等同于丢失去了幂等保护。
       if (snapshot.refreshRequestID) {
-        localStorage.setItem(REFRESH_REQUEST_KEY, snapshot.refreshRequestID);
+        storage.setItem(REFRESH_REQUEST_KEY, snapshot.refreshRequestID);
       } else {
-        localStorage.removeItem(REFRESH_REQUEST_KEY);
+        storage.removeItem(REFRESH_REQUEST_KEY);
       }
     },
     clear(): void { clearLocalSession(); },
@@ -253,7 +274,8 @@ export function tokenStore(): TokenStore {
 
 /** 当前 access token（未登录返回空串）。 */
 export function accessToken(): string {
-  try { return localStorage.getItem(ACCESS_KEY) || ""; } catch { return ""; }
+  purgeLegacyLocalTokens();
+  try { return tokenStorage().getItem(ACCESS_KEY) || ""; } catch { return ""; }
 }
 
 /** 是否已登录（有 access token）。 */
@@ -304,7 +326,8 @@ export async function validateSession(config: OIDCConfig = oidcConfig()): Promis
  * 本地会话都必须清掉，用户必须落到登录页，而不是停在原始错误响应上。
  */
 export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
-  const idToken = localStorage.getItem(IDTOKEN_KEY) || "";
+  let idToken = "";
+  try { idToken = tokenStorage().getItem(IDTOKEN_KEY) || ""; } catch { /* 存储不可用时仍完成本地退出 */ }
   clearLocalSession();
   const target = config.redirectURI || `${window.location.origin}/`;
   const query = new URLSearchParams({
@@ -324,9 +347,10 @@ export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
 
 /** 仅清本地会话（测试/内部使用）。 */
 export function clearLocalSession(): void {
-  [ACCESS_KEY, REFRESH_KEY, IDTOKEN_KEY, EXPIRES_KEY, REFRESH_REQUEST_KEY].forEach((key) => {
-    try { localStorage.removeItem(key); } catch { /* 忽略 */ }
-  });
+  for (const key of TOKEN_KEYS) {
+    try { tokenStorage().removeItem(key); } catch { /* 忽略 */ }
+  }
+  purgeLegacyLocalTokens();
   try { pkce.clear(); } catch { /* 忽略 */ }
 }
 

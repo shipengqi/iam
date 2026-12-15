@@ -147,6 +147,7 @@ test("completeLogin 校验 state：不匹配则拒绝且不换 token", async () 
       await (assert as any).rejects(() => completeLogin(testConfig), /state 不匹配/);
       assert.equal(fetched, false, "must not exchange code when state mismatches");
       assert.equal(m.ls.get(storageKeys.access), undefined);
+      assert.equal(m.ss.get(storageKeys.access), undefined);
     } finally {
       globalThis.fetch = prevFetch;
     }
@@ -167,7 +168,10 @@ test("completeLogin 用本域 verifier 换 token，存会话并清理一次性�
       assert.equal(tokens.access_token, "at123");
       assert.equal(accessToken(), "at123");
       assert.equal(isAuthenticated(), true);
-      assert.equal(m.ls.get(storageKeys.idToken), fixture.idToken);
+      assert.equal(m.ss.get(storageKeys.idToken), fixture.idToken);
+      for (const key of [storageKeys.access, storageKeys.refresh, storageKeys.idToken, storageKeys.expires]) {
+        assert.equal(m.ls.get(key), undefined, `token 不得写入 localStorage: ${key}`);
+      }
       assert.ok(new URLSearchParams(String(fixture.calls[0].init?.body)).get("code_verifier") === "my_verifier");
       assert.equal(m.ss.get(storageKeys.verifier), undefined, "verifier single-use");
       assert.equal(m.ss.get(storageKeys.state), undefined, "state single-use");
@@ -205,7 +209,7 @@ test("console 与 SDK 直接模式键空间隔离；verifier 单次消费", asyn
 
 test("validateSession 接受仍有效的本地凭据", async () => {
   await withBrowser("", async (m) => {
-    m.ls.set(storageKeys.access, "at");
+    m.ss.set(storageKeys.access, "at");
     const prevFetch = globalThis.fetch;
     let called = "";
     (globalThis as any).fetch = async (url: string, init: any) => {
@@ -226,7 +230,7 @@ test("validateSession 接受仍有效的本地凭据", async () => {
 
 test("validateSession 读完 userinfo 响应体，避免浏览器连接悬挂", async () => {
   await withBrowser("", async (m) => {
-    m.ls.set(storageKeys.access, "at");
+    m.ss.set(storageKeys.access, "at");
     const prevFetch = globalThis.fetch;
     let consumed = false;
     (globalThis as any).fetch = async () => ({
@@ -246,7 +250,7 @@ test("validateSession 读完 userinfo 响应体，避免浏览器连接悬挂", 
 test("validateSession 只在明确拒绝时清会话，服务不可用时不冒充退出", async () => {
   for (const status of [401, 403]) {
     await withBrowser("", async (m) => {
-      m.ls.set(storageKeys.access, "at");
+      m.ss.set(storageKeys.access, "at");
       const prevFetch = globalThis.fetch;
       (globalThis as any).fetch = async () => ({ status });
       try {
@@ -259,7 +263,7 @@ test("validateSession 只在明确拒绝时清会话，服务不可用时不冒�
   }
   for (const outcome of [{ status: 503 }, new Error("network down")]) {
     await withBrowser("", async (m) => {
-      m.ls.set(storageKeys.access, "at");
+      m.ss.set(storageKeys.access, "at");
       const prevFetch = globalThis.fetch;
       (globalThis as any).fetch = async () => {
         if (outcome instanceof Error) throw outcome;
@@ -278,8 +282,8 @@ test("validateSession 只在明确拒绝时清会话，服务不可用时不冒�
 test("logout 清本地 token；end_session 拒绝旧 hint 也不停在错误页", async () => {
   for (const status of [302, 401]) {
     await withBrowser("", async (m) => {
-      m.ls.set(storageKeys.access, "at");
-      m.ls.set(storageKeys.idToken, "idt");
+      m.ss.set(storageKeys.access, "at");
+      m.ss.set(storageKeys.idToken, "idt");
       const prevFetch = globalThis.fetch;
       let endpoint = "";
       (globalThis as any).fetch = async (url: string, init: any) => {
@@ -344,7 +348,7 @@ test("?error= 回调是终态：不换 token、清 PKCE 与地址栏，并抛出
       m.ss.set(storageKeys.state, "real_state");
       m.ss.set(storageKeys.verifier, "verifier");
       m.ss.set(storageKeys.nonce, "nonce");
-      m.ls.set(storageKeys.access, "at_from_old_session");
+      m.ss.set(storageKeys.access, "at_from_old_session");
       const prevFetch = globalThis.fetch;
       let fetched = false;
       (globalThis as any).fetch = async () => { fetched = true; throw new Error("must not exchange"); };
@@ -393,20 +397,20 @@ test("tokenStore 保留未完成刷新的 request_id，刷新落地后清除", a
       accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000,
       refreshRequestID: "req-1",
     });
-    // 请求已发出、响应未回：ID 必须落在本地，进程/标签页重载后重试才有机会复用。
-    assert.equal(m.ls.get(storageKeys.refreshRequestID), "req-1");
+    // 请求已发出、响应未回：ID 必须落在本地，标签页重载后重试才有机会复用。
+    assert.equal(m.ss.get(storageKeys.refreshRequestID), "req-1");
     assert.equal(store.read()?.refreshRequestID, "req-1", "重试前必须读回同一个 ID");
 
     // 轮换成功：SDK 写回不带 ID，残留键必须删除——否则下一次轮换会带着过期 ID。
     store.write({ accessToken: "at2", refreshToken: "rt2", expiresAt: Date.now() + 900_000 });
-    assert.equal(m.ls.get(storageKeys.refreshRequestID), undefined);
+    assert.equal(m.ss.get(storageKeys.refreshRequestID), undefined);
     assert.equal(store.read()?.refreshRequestID, undefined);
     assert.equal(store.read()?.refreshToken, "rt2");
 
     // 退出/失效清理不能只清 token 而留下 ID。
     store.write({ accessToken: "at3", refreshToken: "rt3", expiresAt: 1, refreshRequestID: "req-2" });
     clearLocalSession();
-    assert.equal(m.ls.get(storageKeys.refreshRequestID), undefined);
+    assert.equal(m.ss.get(storageKeys.refreshRequestID), undefined);
     assert.equal(store.read(), null);
   });
 });
@@ -445,9 +449,9 @@ test("刷新响应丢失后重试沿用同一 request_id（console 存储适配 
         "网络故障不得被判成凭证失效",
       );
       // 网络故障后本地会话与未完成 ID 都保留，用户不会被踢下线。
-      assert.equal(m.ls.get(storageKeys.refresh), "rt_old", "不得在服务不可用时丢弃 refresh token");
+      assert.equal(m.ss.get(storageKeys.refresh), "rt_old", "不得在服务不可用时丢弃 refresh token");
 
-      const pending = m.ls.get(storageKeys.refreshRequestID);
+      const pending = m.ss.get(storageKeys.refreshRequestID);
       assert.ok(pending, "发起刷新前必须持久化 request_id");
 
       const next = await session.accessToken();
@@ -456,11 +460,101 @@ test("刷新响应丢失后重试沿用同一 request_id（console 存储适配 
       assert.equal(bodies[0].get("request_id"), pending);
       assert.equal(bodies[1].get("request_id"), pending, "重试必须复用原 request_id");
       assert.equal(bodies[1].get("refresh_token"), "rt_old", "重试仍用未被轮换的旧 refresh token");
-      assert.equal(m.ls.get(storageKeys.refreshRequestID), undefined, "轮换成功后清除 request_id");
-      assert.equal(m.ls.get(storageKeys.refresh), "rt_new");
+      assert.equal(m.ss.get(storageKeys.refreshRequestID), undefined, "轮换成功后清除 request_id");
+      assert.equal(m.ss.get(storageKeys.refresh), "rt_new");
+      assert.equal(m.ls.get(storageKeys.refresh), undefined, "refresh token 不得落入 localStorage");
     } finally {
       globalThis.fetch = prevFetch;
     }
+  });
+});
+
+test("tokenStore 只读写 sessionStorage，绝不把 token 写入 localStorage", async () => {
+  await withBrowser("", async (m) => {
+    const store = tokenStore();
+    store.write({
+      accessToken: "at", refreshToken: "rt", idToken: "idt",
+      expiresAt: Date.now() + 600_000, refreshRequestID: "req-1",
+    });
+    assert.equal(m.ss.get(storageKeys.access), "at");
+    assert.equal(m.ss.get(storageKeys.refresh), "rt");
+    assert.equal(m.ss.get(storageKeys.idToken), "idt");
+    assert.ok(Number(m.ss.get(storageKeys.expires)) > Date.now(), "expires_at 写入 sessionStorage");
+    assert.equal(m.ss.get(storageKeys.refreshRequestID), "req-1");
+    assert.equal(m.ls.size, 0, "localStorage 不得出现任何 token 键");
+    assert.equal(store.read()?.accessToken, "at");
+    assert.equal(store.read()?.refreshRequestID, "req-1");
+
+    clearLocalSession();
+    assert.equal(m.ss.size, 0, "退出必须清空 sessionStorage 中的 token 与刷新状态");
+    assert.equal(m.ls.size, 0);
+    assert.equal(store.read(), null);
+  });
+});
+
+test("旧版本残留在 localStorage 的 token 不被信任且会被清理", async () => {
+  await withBrowser("", async (m) => {
+    m.ls.set(storageKeys.access, "legacy-at");
+    m.ls.set(storageKeys.refresh, "legacy-rt");
+    m.ls.set(storageKeys.idToken, "legacy-idt");
+    m.ls.set(storageKeys.expires, String(Date.now() + 600_000));
+    m.ls.set(storageKeys.refreshRequestID, "legacy-req");
+
+    assert.equal(accessToken(), "", "遗留 localStorage token 不得再被当作有效会话");
+    assert.equal(isAuthenticated(), false);
+    assert.equal(tokenStore().read(), null, "遗留持久化 token 不得被 SDK 读取");
+    for (const key of [
+      storageKeys.access, storageKeys.refresh, storageKeys.idToken,
+      storageKeys.expires, storageKeys.refreshRequestID,
+    ]) {
+      assert.equal(m.ls.get(key), undefined, `遗留 localStorage 键必须清理: ${key}`);
+    }
+  });
+});
+
+test("completeLogin 清理遗留 localStorage token，并把新会话写入 sessionStorage", async () => {
+  await withBrowser("?code=abc&state=real_state", async (m) => {
+    m.ss.set(storageKeys.state, "real_state");
+    m.ss.set(storageKeys.verifier, "my_verifier");
+    m.ss.set(storageKeys.nonce, "original_nonce");
+    m.ls.set(storageKeys.access, "legacy-at");
+    m.ls.set(storageKeys.refresh, "legacy-rt");
+    const prevFetch = globalThis.fetch;
+    const fixture = await oidcFixture("https://auth.example.com/t/t1", "console", "original_nonce");
+    fixture.tokens.access_token = "at-new";
+    globalThis.fetch = fixture.fetcher;
+    try {
+      await completeLogin(testConfig);
+      assert.equal(m.ss.get(storageKeys.access), "at-new");
+      assert.ok(m.ss.get(storageKeys.refresh));
+      assert.equal(m.ls.get(storageKeys.access), undefined, "登录后不得保留遗留持久化 token");
+      assert.equal(m.ls.get(storageKeys.refresh), undefined);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+});
+
+test("logout 从 sessionStorage 读取 id_token 并同时清理遗留 localStorage token", async () => {
+  await withBrowser("", async (m) => {
+    m.ss.set(storageKeys.access, "at");
+    m.ss.set(storageKeys.idToken, "idt-session");
+    m.ls.set(storageKeys.access, "legacy-at");
+    m.ls.set(storageKeys.idToken, "legacy-idt");
+    const prevFetch = globalThis.fetch;
+    let endpoint = "";
+    (globalThis as any).fetch = async (url: string) => {
+      endpoint = String(url);
+      return { status: 302 };
+    };
+    try {
+      await logout(testConfig);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+    assert.equal(new URL(endpoint).searchParams.get("id_token_hint"), "idt-session");
+    assert.equal(m.ss.size, 0);
+    assert.equal(m.ls.size, 0);
   });
 });
 

@@ -24,7 +24,7 @@ export interface TokenSnapshot {
   refreshRequestID?: string;
 }
 
-/** app 注入的存储适配：console 用 localStorage，其他 app 可用内存/安全存储。 */
+/** app 注入的存储适配：console 用 sessionStorage，其他 app 可用内存/安全存储。 */
 export interface TokenStore {
   read(): TokenSnapshot | null;
   /** 写回新 token（含轮换后的 refresh token）；实现必须保证写入成功才返回。 */

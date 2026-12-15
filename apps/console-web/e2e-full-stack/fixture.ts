@@ -28,7 +28,7 @@ export function decodeJWTPayload(token: string): Record<string, unknown> {
 /** console 持有的 access token 声明：为空说明管理台是「假登录」，断言必须失败。 */
 export async function consoleTokenClaims(page: Page): Promise<Record<string, unknown>> {
   const token = await page.evaluate(() => {
-    try { return localStorage.getItem("iam_console_access_token") || ""; } catch { return ""; }
+    try { return sessionStorage.getItem("iam_console_access_token") || ""; } catch { return ""; }
   });
   expect(token, "console 必须持有真实签发的 access token").not.toBe("");
   return decodeJWTPayload(token);

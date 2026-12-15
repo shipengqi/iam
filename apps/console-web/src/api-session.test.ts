@@ -69,8 +69,9 @@ test("401 → 刷新 → 重试成功：loadUsers 拿到真实数据且新 token
       assert.ok(calls.some((u) => u.includes("/oauth2/token")), "must refresh on 401");
       const usersCalls = calls.filter((u) => u.includes("/api/v1/users"));
       assert.equal(usersCalls.length, 2, "original + one retry");
-      assert.equal(localStorage.getItem(storageKeys.access), "at_new", "rotated token persisted");
-      assert.equal(localStorage.getItem(storageKeys.refresh), "rt_new");
+      assert.equal(sessionStorage.getItem(storageKeys.access), "at_new", "rotated token persisted");
+      assert.equal(sessionStorage.getItem(storageKeys.refresh), "rt_new");
+      assert.equal(localStorage.getItem(storageKeys.access), null, "token 不得落入 localStorage");
     } finally {
       globalThis.fetch = original;
     }
@@ -254,7 +255,8 @@ test("exportAuditLogs: 导出走原始响应通道，401 后刷新重试并保�
       assert.equal(query.get("actor_like"), "alice");
       assert.equal(query.get("from"), "2026-12-06T00:00:00.000Z");
       assert.equal(tenantHeader, readConnection().tenant, "导出与列表同一租户头");
-      assert.equal(localStorage.getItem(storageKeys.access), "at_new", "rotated token persisted");
+      assert.equal(sessionStorage.getItem(storageKeys.access), "at_new", "rotated token persisted");
+      assert.equal(localStorage.getItem(storageKeys.access), null, "token 不得落入 localStorage");
     } finally {
       globalThis.fetch = original;
     }

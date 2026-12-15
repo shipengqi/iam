@@ -553,10 +553,11 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
     localStorage.clear();
     sessionStorage.clear();
     if (signedIn) {
-      localStorage.setItem("iam_console_access_token", "e2e-access-token");
-      localStorage.setItem("iam_console_refresh_token", "e2e-refresh-token");
+      // 会话凭据只存 sessionStorage（FE-09）：标签页级、关闭即清，不落 localStorage。
+      sessionStorage.setItem("iam_console_access_token", "e2e-access-token");
+      sessionStorage.setItem("iam_console_refresh_token", "e2e-refresh-token");
       // 长过期时间：避免 TokenSession 主动刷新，测试中不应出现 token 端点请求。
-      localStorage.setItem("iam_console_expires_at", String(Date.now() + 3_600_000));
+      sessionStorage.setItem("iam_console_expires_at", String(Date.now() + 3_600_000));
     }
   }, { authenticated });
 
