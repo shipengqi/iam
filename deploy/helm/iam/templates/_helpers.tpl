@@ -74,6 +74,56 @@ default
 {{- end -}}
 {{- end -}}
 
+{{- define "iam.grpcTLSSecretName" -}}
+{{- if .Values.grpcTLS.existingSecret -}}
+{{- .Values.grpcTLS.existingSecret -}}
+{{- else -}}
+{{- printf "%s-grpc-tls" (include "iam.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* auth/admin 的 gRPC TLS 证书卷；固定挂载到 /etc/iam/grpc-tls。 */}}
+{{- define "iam.grpcTLSVolumeMount" -}}
+{{- if .Values.grpcTLS.enabled }}
+volumeMounts:
+  - name: grpc-tls
+    mountPath: /etc/iam/grpc-tls
+    readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "iam.grpcTLSVolumes" -}}
+{{- if .Values.grpcTLS.enabled }}
+volumes:
+  - name: grpc-tls
+    secret:
+      secretName: {{ include "iam.grpcTLSSecretName" . }}
+      defaultMode: 0440
+{{- end }}
+{{- end -}}
+
+{{/*
+生产硬性校验：prod 必须启用 gRPC TLS、Ingress 必须配置 TLS、DB DSN 不得明文；
+管理端 Ingress 只要开启就必须有来源白名单。在 configmap 渲染前执行，保证失败早于产物。
+*/}}
+{{- define "iam.validate" -}}
+{{- if eq .Values.config.appEnv "prod" -}}
+{{- if not .Values.grpcTLS.enabled -}}
+{{- fail "grpcTLS.enabled must be true when config.appEnv is prod" -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (empty .Values.ingress.tls) -}}
+{{- fail "ingress.tls must not be empty when config.appEnv is prod and ingress.enabled is true" -}}
+{{- end -}}
+{{- if contains "sslmode=disable" (.Values.secrets.dbDSN | default "") -}}
+{{- fail "secrets.dbDSN must not use sslmode=disable when config.appEnv is prod" -}}
+{{- end -}}
+{{- end -}}
+{{- $admin := .Values.ingress.admin | default dict -}}
+{{- if and .Values.ingress.enabled $admin.enabled (empty $admin.allowedCIDRs) -}}
+{{- fail "ingress.admin.allowedCIDRs must not be empty when ingress.admin.enabled is true" -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "iam.image" -}}
 {{- $tag := default .Chart.AppVersion .image.tag -}}
 {{- if .global.imageRegistry -}}

@@ -31,18 +31,6 @@ spec:
                 port:
                   number: {{ .Values.auth.service.port }}
     {{- end }}
-    {{- if and .Values.admin.enabled .Values.ingress.hosts.admin }}
-    - host: {{ .Values.ingress.hosts.admin | quote }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "iam.fullname" . }}-admin
-                port:
-                  number: {{ .Values.admin.service.port }}
-    {{- end }}
     {{- if and .Values.pages.enabled .Values.ingress.hosts.pages }}
     - host: {{ .Values.ingress.hosts.pages | quote }}
       http:

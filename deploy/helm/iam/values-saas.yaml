@@ -15,12 +15,17 @@ config:
   authAddr: ":18080"
   adminAddr: ":18081"
   mqDriver: rabbitmq
-  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
 
 secrets:
+  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
   aliyunSMSRegionID: "cn-hangzhou"
   aliyunSMSSignName: "CHANGE_ME"
   aliyunSMSTemplateCode: "SMS_CHANGE_ME"
+
+grpcTLS:
+  enabled: true
+  # 预先创建含 tls.crt / tls.key / ca.crt 的 Secret；也可改用 certPEM/keyPEM/caPEM 由 Chart 渲染。
+  existingSecret: "iam-grpc-tls"
 
 ingress:
   enabled: true
@@ -29,3 +34,12 @@ ingress:
     admin: admin.example.com
     pages: pages.example.com
     console: console.example.com
+  tls:
+    - secretName: iam-tls
+      hosts:
+        - auth.example.com
+        - pages.example.com
+        - console.example.com
+  admin:
+    enabled: false
+    allowedCIDRs: []

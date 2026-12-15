@@ -1,0 +1,34 @@
+{{- $admin := .Values.ingress.admin | default dict }}
+{{- if and .Values.ingress.enabled $admin.enabled .Values.admin.enabled .Values.ingress.hosts.admin }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "iam.fullname" . }}-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admin
+  annotations:
+    {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+    {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" (join "," $admin.allowedCIDRs) }}
+    {{- toYaml $annotations | nindent 4 }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.hosts.admin | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "iam.fullname" . }}-admin
+                port:
+                  number: {{ .Values.admin.service.port }}
+{{- end }}

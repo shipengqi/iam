@@ -1,3 +1,4 @@
+{{- include "iam.validate" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,10 +9,10 @@ metadata:
 data:
 # BEGIN deploycontract-generated
   ADMIN_ADDR: {{ .Values.config.adminAddr | quote }}
-  ADMIN_AUTH_GRPC_TLS_CA_FILE: {{ .Values.config.adminAuthGRPSTLSCAFile | quote }}
-  ADMIN_AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.adminAuthGRPSTLSCertFile | quote }}
-  ADMIN_AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.adminAuthGRPSTLSKeyFile | quote }}
-  ADMIN_AUTH_GRPC_TLS_SERVER_NAME: {{ .Values.config.adminAuthGRPCTLServerName | quote }}
+  ADMIN_AUTH_GRPC_TLS_CA_FILE: {{ ternary "/etc/iam/grpc-tls/ca.crt" "" .Values.grpcTLS.enabled | quote }}
+  ADMIN_AUTH_GRPC_TLS_CERT_FILE: {{ ternary "/etc/iam/grpc-tls/tls.crt" "" .Values.grpcTLS.enabled | quote }}
+  ADMIN_AUTH_GRPC_TLS_KEY_FILE: {{ ternary "/etc/iam/grpc-tls/tls.key" "" .Values.grpcTLS.enabled | quote }}
+  ADMIN_AUTH_GRPC_TLS_SERVER_NAME: {{ ternary (default (printf "%s-auth" (include "iam.fullname" .)) .Values.config.adminAuthGRPCTLServerName) "" .Values.grpcTLS.enabled | quote }}
   ADMIN_INSTANCE_ID: {{ .Values.config.adminInstanceID | quote }}
   APP_ENV: {{ .Values.config.appEnv | quote }}
   AUTH_ADDR: {{ .Values.config.authAddr | quote }}
@@ -23,9 +24,9 @@ data:
   AUTH_GRPC_RETRY_BACKOFF_MS: {{ .Values.config.authGRPCRetryBackoffMS | quote }}
   AUTH_GRPC_RETRY_MAX: {{ .Values.config.authGRPCRetryMax | quote }}
   AUTH_GRPC_TARGET: {{ printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote }}
-  AUTH_GRPC_TLS_CERT_FILE: {{ .Values.config.authGRPSTLSCertFile | quote }}
-  AUTH_GRPC_TLS_CLIENT_CA_FILE: {{ .Values.config.authGRPSTLSClientCAFile | quote }}
-  AUTH_GRPC_TLS_KEY_FILE: {{ .Values.config.authGRPSTLSKeyFile | quote }}
+  AUTH_GRPC_TLS_CERT_FILE: {{ ternary "/etc/iam/grpc-tls/tls.crt" "" .Values.grpcTLS.enabled | quote }}
+  AUTH_GRPC_TLS_CLIENT_CA_FILE: {{ ternary "/etc/iam/grpc-tls/ca.crt" "" .Values.grpcTLS.enabled | quote }}
+  AUTH_GRPC_TLS_KEY_FILE: {{ ternary "/etc/iam/grpc-tls/tls.key" "" .Values.grpcTLS.enabled | quote }}
   AUTH_ISSUER: {{ .Values.config.authIssuer | quote }}
   AUTH_REGION: {{ .Values.config.authRegion | quote }}
   AUTH_RESOURCE_AUDIENCE: {{ .Values.config.resourceAudience | quote }}
@@ -51,11 +52,9 @@ data:
   PASSWORD_LEAK_TIMEOUT_MS: {{ .Values.config.passwordLeakTimeoutMS | quote }}
   POLICY_CACHE_TTL_SECONDS: {{ .Values.config.policyCacheTTLSeconds | quote }}
   POLICY_RECONCILE_SECONDS: {{ .Values.config.policyReconcileSeconds | quote }}
-  RABBITMQ_URL: {{ .Values.config.rabbitmqURL | quote }}
   RATE_LIMIT_LOGIN: {{ .Values.config.rateLimitLogin | quote }}
   RATE_LIMIT_TOKEN: {{ .Values.config.rateLimitToken | quote }}
   REDIS_ADDR: {{ .Values.config.redisAddr | quote }}
-  REDIS_URL: {{ default "" .Values.config.redisURL | quote }}
   SMTP_FROM: {{ .Values.config.smtpFrom | quote }}
   SMTP_FROM_NAME: {{ .Values.config.smtpFromName | quote }}
   SMTP_HOST: {{ .Values.config.smtpHost | quote }}

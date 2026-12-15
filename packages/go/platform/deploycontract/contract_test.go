@@ -649,3 +649,161 @@ func TestHelmWorkloadsHaveSecurityContexts(t *testing.T) {
 		t.Error("migration Job must use the non-root Go pod securityContext")
 	}
 }
+
+// Helm must keep credential-bearing broker/Redis URLs in Secret, default prod
+// DB connections to TLS, enable gRPC mTLS in prod profiles, reject insecure
+// prod ingress rendering, and never expose admin without a source allowlist.
+func TestHelmSensitiveConfigAndProdHardening(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	for _, name := range []string{"RABBITMQ_URL", "REDIS_URL"} {
+		key, ok := deploycontract.ByName(name)
+		if !ok {
+			t.Fatalf("%s missing from deployment contract", name)
+		}
+		if !deploycontract.HasTarget(key, deploycontract.TargetHelmSecret) {
+			t.Errorf("%s must target Helm Secret", name)
+		}
+		if deploycontract.HasTarget(key, deploycontract.TargetHelmConfigMap) {
+			t.Errorf("%s must not be injected through the Helm ConfigMap", name)
+		}
+	}
+	configMap := deploycontract.RenderConfigMapYAML()
+	for _, forbidden := range []string{"RABBITMQ_URL:", "REDIS_URL:"} {
+		if strings.Contains(configMap, forbidden) {
+			t.Errorf("rendered ConfigMap must not contain %s", forbidden)
+		}
+	}
+	secret := read("deploy/helm/iam/templates/secret.yaml")
+	for _, want := range []string{"RABBITMQ_URL:", "REDIS_URL:"} {
+		if !strings.Contains(secret, want) {
+			t.Errorf("secret.yaml must inject %s", want)
+		}
+	}
+
+	dsn, ok := deploycontract.ByName("DB_DSN")
+	if !ok {
+		t.Fatal("DB_DSN missing from deployment contract")
+	}
+	for _, value := range []string{dsn.Default, dsn.HelmDefault, dsn.ProfileOverrides["saas"]} {
+		if !strings.Contains(value, "sslmode=require") {
+			t.Errorf("DB_DSN default %q must require TLS (sslmode=require)", value)
+		}
+		if strings.Contains(value, "sslmode=disable") {
+			t.Errorf("DB_DSN default %q must not disable TLS", value)
+		}
+	}
+	for _, rel := range []string{
+		"deploy/helm/iam/values.yaml",
+		"deploy/helm/iam/values-saas.yaml",
+		"deploy/helm/iam/values-private.yaml",
+		"configs/private.env.example",
+		"configs/saas.env.example",
+	} {
+		if strings.Contains(read(rel), "sslmode=disable") {
+			t.Errorf("%s must not ship a sslmode=disable default", rel)
+		}
+	}
+
+	for _, rel := range []string{
+		"deploy/helm/iam/values.yaml",
+		"deploy/helm/iam/values-saas.yaml",
+		"deploy/helm/iam/values-private.yaml",
+	} {
+		content := read(rel)
+		configIdx := strings.Index(content, "config:")
+		secretsIdx := strings.Index(content, "secrets:")
+		mqIdx := strings.Index(content, "rabbitmqURL:")
+		if configIdx < 0 || secretsIdx < 0 || mqIdx < 0 {
+			t.Fatalf("%s must declare config, secrets and rabbitmqURL", rel)
+		}
+		if mqIdx < secretsIdx || (configIdx < mqIdx && mqIdx < secretsIdx) {
+			t.Errorf("%s must place rabbitmqURL under secrets, not config", rel)
+		}
+	}
+
+	helpers := read("deploy/helm/iam/templates/_helpers.tpl")
+	for _, want := range []string{
+		`define "iam.validate"`,
+		`fail "grpcTLS.enabled must be true when config.appEnv is prod"`,
+		`fail "ingress.tls must not be empty when config.appEnv is prod and ingress.enabled is true"`,
+		`contains "sslmode=disable"`,
+		`ingress.admin.allowedCIDRs`,
+		`define "iam.grpcTLSSecretName"`,
+	} {
+		if !strings.Contains(helpers, want) {
+			t.Errorf("_helpers.tpl must guard %q", want)
+		}
+	}
+	if !strings.Contains(read("deploy/helm/iam/templates/configmap.yaml"), `include "iam.validate"`) {
+		t.Error("configmap.yaml must execute iam.validate before rendering")
+	}
+
+	for _, name := range []string{"auth-deployment.yaml", "admin-deployment.yaml"} {
+		text := read("deploy/helm/iam/templates/" + name)
+		for _, want := range []string{`include "iam.grpcTLSVolumeMount"`, `include "iam.grpcTLSVolumes"`} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s must mount the gRPC TLS secret (%s)", name, want)
+			}
+		}
+	}
+	grpcSecret := read("deploy/helm/iam/templates/grpc-tls-secret.yaml")
+	for _, want := range []string{"tls.crt:", "tls.key:", "ca.crt:", "grpcTLS.existingSecret"} {
+		if !strings.Contains(grpcSecret, want) {
+			t.Errorf("grpc-tls-secret.yaml must render %s", want)
+		}
+	}
+	configMapTemplate := read("deploy/helm/iam/templates/configmap.yaml")
+	for _, want := range []string{
+		`ternary "/etc/iam/grpc-tls/tls.crt" "" .Values.grpcTLS.enabled`,
+		`ternary "/etc/iam/grpc-tls/tls.key" "" .Values.grpcTLS.enabled`,
+		`ternary "/etc/iam/grpc-tls/ca.crt" "" .Values.grpcTLS.enabled`,
+	} {
+		if !strings.Contains(configMapTemplate, want) {
+			t.Errorf("configmap.yaml must switch gRPC TLS paths by grpcTLS.enabled (%s)", want)
+		}
+	}
+	for _, rel := range []string{"deploy/helm/iam/values-saas.yaml", "deploy/helm/iam/values-private.yaml"} {
+		content := read(rel)
+		if !regexp.MustCompile(`(?m)^grpcTLS:\s*$`).MatchString(content) ||
+			!regexp.MustCompile(`(?m)^\s+enabled:\s*true\s*$`).MatchString(content) {
+			t.Errorf("%s must enable gRPC TLS", rel)
+		}
+		if regexp.MustCompile(`(?m)^\s*tls:\s*\[\]\s*$`).MatchString(content) {
+			t.Errorf("%s must not render ingress with empty tls", rel)
+		}
+		if !regexp.MustCompile(`(?m)^\s+tls:\s*$`).MatchString(content) ||
+			!strings.Contains(content, "secretName:") {
+			t.Errorf("%s must configure ingress TLS", rel)
+		}
+	}
+
+	ingress := read("deploy/helm/iam/templates/ingress.yaml")
+	if strings.Contains(ingress, "hosts.admin") || strings.Contains(ingress, "-admin") {
+		t.Error("public ingress.yaml must not expose admin-apiserver")
+	}
+	adminIngress := read("deploy/helm/iam/templates/admin-ingress.yaml")
+	for _, want := range []string{
+		"ingress.admin",
+		"whitelist-source-range",
+		`join "," $admin.allowedCIDRs`,
+		"hosts.admin",
+		"-admin",
+	} {
+		if !strings.Contains(adminIngress, want) {
+			t.Errorf("admin-ingress.yaml must restrict admin exposure (%s)", want)
+		}
+	}
+	values := read("deploy/helm/iam/values.yaml")
+	if !regexp.MustCompile(`(?ms)^ingress:.*?^\s+admin:\s*\n\s+enabled:\s*false\s*\n\s+allowedCIDRs:\s*\[\]`).MatchString(values) {
+		t.Error("values.yaml must keep admin ingress disabled by default with an explicit allowlist field")
+	}
+}

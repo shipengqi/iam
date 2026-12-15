@@ -14,7 +14,15 @@ config:
   webauthnRPID: "auth.corp.com"
   webauthnRPOrigins: "https://auth.corp.com"
   mqDriver: rabbitmq
+
+secrets:
   rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
+  dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=require"
+
+grpcTLS:
+  enabled: true
+  # 预先创建含 tls.crt / tls.key / ca.crt 的 Secret；也可改用 certPEM/keyPEM/caPEM 由 Chart 渲染。
+  existingSecret: "iam-grpc-tls"
 
 ingress:
   enabled: true
@@ -23,6 +31,12 @@ ingress:
     admin: admin.corp.com
     pages: pages.corp.com
     console: console.corp.com
-
-secrets:
-  dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"
+  tls:
+    - secretName: iam-tls
+      hosts:
+        - auth.corp.com
+        - pages.corp.com
+        - console.corp.com
+  admin:
+    enabled: false
+    allowedCIDRs: []

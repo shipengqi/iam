@@ -29,6 +29,7 @@ spec:
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.admin.image.pullPolicy }}
           {{- include "iam.envFrom" . | nindent 10 }}
           {{- include "iam.containerSecurityContext" . | nindent 10 }}
+          {{- include "iam.grpcTLSVolumeMount" . | nindent 10 }}
           ports:
             - name: http
               containerPort: 18081
@@ -44,6 +45,7 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.admin.resources | nindent 12 }}
+      {{- include "iam.grpcTLSVolumes" . | nindent 6 }}
       {{- with .Values.admin.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

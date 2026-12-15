@@ -21,11 +21,7 @@ config:
   adminInstanceID: "iam-admin"
   dbDriver: "postgres"
   redisAddr: "redis:6379"
-  # REDIS_URL: rediss:// takes precedence over REDIS_ADDR; ECS clears it
-  redisURL: ""
   mqDriver: "rabbitmq"
-  # RABBITMQ_URL: replaces the retired MQ_URL
-  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
   kafkaBrokers: ""
   kafkaTLS: "false"
   kafkaSASLMechanism: ""
@@ -91,7 +87,11 @@ config:
 secrets:
   create: true
   existingSecret: ""
-  dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=disable"
+  dbDSN: "postgres://iam:CHANGE_ME@postgres:5432/iam?sslmode=require"
+  # REDIS_URL: rediss:// takes precedence over REDIS_ADDR; ECS clears it; Helm stores it in Secret because it may embed credentials
+  redisURL: ""
+  # RABBITMQ_URL: replaces the retired MQ_URL; Helm stores it in Secret because it embeds broker credentials
+  rabbitmqURL: "amqp://guest:guest@rabbitmq:5672/"
   kafkaUsername: ""
   kafkaPassword: ""
   hibpAPIKey: "REPLACE_WITH_HIBP_API_KEY"
@@ -109,6 +109,17 @@ secrets:
   aliyunSMSTemplateCode: ""
   mysqlPassword: ""
 # END deploycontract-generated
+# gRPC 双向 TLS：auth-service 提供 tls.crt/tls.key 并校验客户端 CA；
+# admin-apiserver 用同一组证书作客户端证书并校验 auth 服务端。
+# 生产 profile（config.appEnv=prod）必须 enabled=true；证书由 Chart 从 PEM 渲染 Secret，
+# 或通过 existingSecret 引用预先创建、含 tls.crt / tls.key / ca.crt 的 Secret。
+grpcTLS:
+  enabled: true
+  existingSecret: ""
+  certPEM: ""
+  keyPEM: ""
+  caPEM: ""
+
 auth:
   enabled: true
   replicas: 1
@@ -182,6 +193,10 @@ ingress:
     console: console.example.com
   # 生产必须提供外部证书；空 tls 表示未启用外部 HTTPS，不能用于生产 profile。
   tls: []
+  # 管理端不随公共 Ingress 暴露；需要外部访问时必须显式开启并配置来源白名单。
+  admin:
+    enabled: false
+    allowedCIDRs: []
 
 hpa:
   enabled: false

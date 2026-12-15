@@ -1,4 +1,5 @@
 {{- if .Values.console.enabled }}
+{{- $adminIngress := .Values.ingress.admin | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -42,7 +43,11 @@ spec:
             - name: CONSOLE_AUTH_BASE
               value: {{ .Values.config.authIssuer | quote }}
             - name: CONSOLE_ADMIN_BASE
+              {{- if and .Values.ingress.enabled $adminIngress.enabled .Values.ingress.hosts.admin }}
               value: {{ printf "%s://%s" .Values.config.externalScheme .Values.ingress.hosts.admin | quote }}
+              {{- else }}
+              value: ""
+              {{- end }}
             - name: CONSOLE_TENANT
               value: {{ .Values.config.pagesTenantID | quote }}
             - name: CONSOLE_CLIENT_ID
