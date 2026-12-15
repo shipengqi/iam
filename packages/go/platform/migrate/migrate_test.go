@@ -266,6 +266,11 @@ func TestBackfillConflictParity(t *testing.T) {
 	if strings.Contains(myClause, "VALUES(") || !strings.Contains(myClause, "ON DUPLICATE KEY UPDATE") {
 		t.Fatalf("mysql clause advances the head: %q", myClause)
 	}
+	// The backfill SELECT exposes tenant_id too; an unqualified no-op assignment
+	// fails with ERROR 1052 on MySQL 8.4. Self-assign the qualified target column.
+	if !strings.Contains(myClause, "audit_chain_heads.sequence") {
+		t.Fatalf("mysql clause must self-assign the qualified target column: %q", myClause)
+	}
 	if _, err := ConflictSQL(MySQL, AdvanceOverwrite); err == nil {
 		t.Fatal("advance-overwrite must be rejected by the contract")
 	}

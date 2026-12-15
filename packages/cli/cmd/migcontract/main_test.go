@@ -158,7 +158,7 @@ func TestCLIContractCommands(t *testing.T) {
 			t.Errorf("render: %v", err)
 		}
 	})
-	if strings.TrimSpace(out) != "ON DUPLICATE KEY UPDATE tenant_id = tenant_id" {
+	if strings.TrimSpace(out) != "ON DUPLICATE KEY UPDATE sequence = audit_chain_heads.sequence" {
 		t.Fatalf("rendered conflict = %q", out)
 	}
 	out = captureStdout(t, func() {

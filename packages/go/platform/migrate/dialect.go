@@ -93,8 +93,11 @@ func ConflictSQL(dialect Dialect, policy ConflictPolicy) (string, error) {
 		return "ON CONFLICT (tenant_id) DO NOTHING", nil
 	case MySQL:
 		// A no-op duplicate-key update preserves the stored head instead of
-		// replacing it with VALUES(sequence)/VALUES(head_hash).
-		return "ON DUPLICATE KEY UPDATE tenant_id = tenant_id", nil
+		// replacing it with VALUES(sequence)/VALUES(head_hash). The assignment
+		// must be qualified with the target table: the backfill SELECT also
+		// exposes tenant_id, so an unqualified self-assignment is ambiguous on
+		// MySQL 8.4 (ERROR 1052).
+		return "ON DUPLICATE KEY UPDATE sequence = audit_chain_heads.sequence", nil
 	default:
 		return "", fmt.Errorf("unsupported dialect %q", dialect)
 	}
