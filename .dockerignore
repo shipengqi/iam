@@ -8,3 +8,11 @@ node_modules
 **/*.test
 docs
 *.md
+# 本地私有环境文件与凭据绝不进入构建上下文
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.env
+deploy/ecs/test-env.env
+deploy/ecs/test-env.env.*

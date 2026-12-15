@@ -1,6 +1,6 @@
 # IAM 远端开发环境
 
-准备日期：2026-11-30。目标机器：47.114.47.216。
+准备日期：2026-11-30。目标机器：<ECS_PUBLIC_IP>（实际地址见本机 `deploy/ecs/test-env.env`，该文件不入库）。
 
 基础服务、工具链、源码同步和下列构建检查已经完成。**IAM 的完整功能验收尚未通过**：原始 auth-service 在已初始化租户的数据库上仍因策略预热缺少租户上下文而退出。本次准备没有修复业务代码；后续 A1 已修复并验证该启动断点，本文保留准备阶段的原始记录与基线。
 
@@ -13,7 +13,7 @@
 本机已配置专用 SSH 密钥和配置文件。连接命令：
 
 ~~~sh
-ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes iam-dev-ecs
+ssh -F $HOME/.ssh/iam_ecs_dev.conf -o BatchMode=yes iam-dev-ecs
 ~~~
 
 该别名使用目标 IP 和 root 用户。本次准备只通过此 SSH 配置执行，没有使用本机阿里云 CLI 或 Workbench 云账号，也没有调整安全组。
@@ -132,7 +132,7 @@ docker compose --env-file /opt/iam-dev/config/services.env \
 需要浏览器访问时，从本机建立隧道，不需要开放新的公网端口：
 
 ~~~sh
-ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
+ssh -F $HOME/.ssh/iam_ecs_dev.conf -o BatchMode=yes \
   -N -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 \
   -L 5173:127.0.0.1:5173 -L 5174:127.0.0.1:5174 iam-dev-ecs
 ~~~
@@ -235,13 +235,13 @@ G 指定外部 profile 已验收。41 个变更文件与 `d1fbe6e` SHA-256 一�
 
 | 用途 | 地址 |
 |---|---|
-| 登录页 / pages | https://iam.47.114.47.216.sslip.io/ |
-| 管理控制台 | https://console.47.114.47.216.sslip.io/ |
-| OIDC Discovery | https://iam.47.114.47.216.sslip.io/.well-known/openid-configuration |
+| 登录页 / pages | https://iam.<ECS_PUBLIC_IP>.sslip.io/ |
+| 管理控制台 | https://console.<ECS_PUBLIC_IP>.sslip.io/ |
+| OIDC Discovery | https://iam.<ECS_PUBLIC_IP>.sslip.io/.well-known/openid-configuration |
 
 `sslip.io` 是免费公共 DNS：域名中内嵌的 IP 会被解析回该 IP，因此不需要自有 DNS；它不是我们控制的正式域名，证书为 ECS 上生成的自签证书，浏览器须忽略告警。该地址用于测试，**不等同于公网域名/CA 或 ICP 备案验收**；长期正式公网服务应换自有域名并完成备案，或使用境外节点。
 
-公网验证（2026-12-02 08:54–09:00 GMT+8）：TCP 443 可达；pages/console 200；`/config.json` 的 issuer 为 `https://iam.47.114.47.216.sslip.io`；Discovery issuer 一致；未登录访问 `/api/v1/apps` 返回 401。
+公网验证（2026-12-02 08:54–09:00 GMT+8）：TCP 443 可达；pages/console 200；`/config.json` 的 issuer 为 `https://iam.<ECS_PUBLIC_IP>.sslip.io`；Discovery issuer 一致；未登录访问 `/api/v1/apps` 返回 401。
 
 ### 从本机部署最新代码
 
@@ -282,7 +282,7 @@ deploy/ecs/deploy.sh
 从本机读取密码（不要把密码写入文档、Git 或日志）：
 
 ~~~sh
-ssh -F /Users/C5406922/.ssh/iam_ecs_dev.conf iam-dev-ecs \
+ssh -F $HOME/.ssh/iam_ecs_dev.conf iam-dev-ecs \
   'cat /opt/iam-dev/config/bootstrap-admin-password'
 
 ssh -F ./.ssh/iam_ecs_dev.conf iam-dev-ecs \

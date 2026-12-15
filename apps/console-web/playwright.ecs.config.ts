@@ -2,6 +2,11 @@ import { defineConfig } from "@playwright/test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const baseURL = process.env.ECS_CONSOLE_URL;
+if (!baseURL) {
+  throw new Error("ECS_CONSOLE_URL is required, e.g. https://console.<ECS_PUBLIC_IP>.sslip.io");
+}
+
 export default defineConfig({
   testDir: "./e2e-ecs",
   outputDir: join(tmpdir(), "iam-ecs-browser-" + process.pid),
@@ -10,7 +15,7 @@ export default defineConfig({
   timeout: 60_000,
   reporter: "list",
   use: {
-    baseURL: process.env.ECS_CONSOLE_URL || "https://console.47.114.47.216.sslip.io",
+    baseURL,
     channel: "chrome",
     headless: true,
     locale: "zh-CN",

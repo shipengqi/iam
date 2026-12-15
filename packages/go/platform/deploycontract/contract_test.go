@@ -493,3 +493,51 @@ func TestTrustedProxiesConfiguredForDeployments(t *testing.T) {
 		t.Error("deploy.sh must derive the proxy network CIDR from the Docker network for TRUSTED_PROXIES")
 	}
 }
+
+func TestPrivateEnvExcludedFromSyncAndBuild(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	requireLines := func(rel, content string, want ...string) {
+		t.Helper()
+		lines := map[string]struct{}{}
+		for _, line := range strings.Split(content, "\n") {
+			lines[strings.TrimSpace(line)] = struct{}{}
+		}
+		for _, w := range want {
+			if _, ok := lines[w]; !ok {
+				t.Errorf("%s must contain %q", rel, w)
+			}
+		}
+	}
+	requireLines(".gitignore", read(".gitignore"), ".env", ".env.*", "deploy/ecs/test-env.env")
+	requireLines(".dockerignore", read(".dockerignore"), ".env", ".env.*", "deploy/ecs/test-env.env")
+	requireLines("deploy/ecs/deploy.sh", read("deploy/ecs/deploy.sh"),
+		"--exclude '.env' \\",
+		"--exclude '.env.*' \\",
+		"--exclude 'deploy/ecs/test-env.env' \\",
+	)
+
+	// Server addresses and personal home paths belong in the ignored
+	// deploy/ecs/test-env.env, never in tracked deployment defaults.
+	personalPath := regexp.MustCompile(`/Users/[A-Za-z0-9._-]+/`)
+	ipv4 := regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	for _, rel := range []string{"deploy/ecs/deploy.sh", "deploy/ecs/test-env.env.example"} {
+		content := read(rel)
+		if personalPath.MatchString(content) {
+			t.Errorf("%s hardcodes a personal home path; use $HOME or config", rel)
+		}
+		for _, ip := range ipv4.FindAllString(content, -1) {
+			if ip == "127.0.0.1" || ip == "0.0.0.0" {
+				continue // loopback/bind literals are not server addresses
+			}
+			t.Errorf("%s hardcodes server IPv4 %s; keep server addresses in local test-env.env", rel, ip)
+		}
+	}
+}

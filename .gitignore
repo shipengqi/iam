@@ -38,8 +38,13 @@ playwright-report/
 blob-report/
 .playwright/
 
-# env file
+# env file（本地私有环境文件不入库，仅提交 *.example 模板）
 .env
+.env.*
+*.env
+!.env.example
+!configs/.env.local.example
+deploy/ecs/test-env.env
 
 # 本地 WorkBuddy 工作记录（不入库）
 .workbuddy/

@@ -84,15 +84,15 @@ if [ -n "$SERVICES_INPUT" ]; then
   IAM_ECS_SERVICES_CSV="$(IFS=,; echo "${SELECTED_SERVICES[*]}")"
 fi
 
-SSH_CONFIG="${IAM_ECS_SSH_CONFIG:-/Users/C5406922/.ssh/iam_ecs_dev.conf}"
+SSH_CONFIG="${IAM_ECS_SSH_CONFIG:-$HOME/.ssh/iam_ecs_dev.conf}"
 SSH_ALIAS="${IAM_ECS_SSH_ALIAS:-${IAM_ECS_ALIAS:-iam-dev-ecs}}"
 REMOTE_REPO="${IAM_ECS_REMOTE_REPO:-/opt/iam-dev/repo}"
 REMOTE_DEPLOY="${IAM_ECS_REMOTE_DEPLOY:-/opt/iam-dev/ecs-test}"
 CONFIG_ROOT="${IAM_ECS_CONFIG_ROOT:-/opt/iam-dev/config}"
 SEED_FILE="${IAM_ECS_SEED_FILE:-$CONFIG_ROOT/seed.dev.json}"
 DEV_BIN="${IAM_ECS_DEV_BIN:-/opt/iam-dev/bin/iam-dev}"
-PAGES_HOST="${IAM_ECS_PAGES_HOST:-iam.47.114.47.216.sslip.io}"
-CONSOLE_HOST="${IAM_ECS_CONSOLE_HOST:-console.47.114.47.216.sslip.io}"
+PAGES_HOST="${IAM_ECS_PAGES_HOST:-}"
+CONSOLE_HOST="${IAM_ECS_CONSOLE_HOST:-}"
 HTTPS_PORT="${IAM_ECS_HTTPS_PORT:-443}"
 NETWORK="${IAM_ECS_NETWORK:-iam-dev_default}"
 DB_HOST="${IAM_ECS_DB_HOST:-iam-dev-postgres-1}"
@@ -103,6 +103,12 @@ PAGES_CLIENT_ID="${IAM_ECS_PAGES_CLIENT_ID:-pages-web}"
 CONSOLE_CLIENT_ID="${IAM_ECS_CONSOLE_CLIENT_ID:-console}"
 MIGRATE="${IAM_ECS_MIGRATE:-1}"
 VERIFY_BOOTSTRAP="${IAM_ECS_VERIFY_BOOTSTRAP:-1}"
+
+if [ -z "$PAGES_HOST" ] || [ -z "$CONSOLE_HOST" ]; then
+  echo "IAM_ECS_PAGES_HOST 与 IAM_ECS_CONSOLE_HOST 必须设置（deploy/ecs/test-env.env 或环境变量）" >&2
+  usage >&2
+  exit 2
+fi
 
 # One URL helper for the local CLI output and the values passed to the remote
 # shell; the remote heredoc intentionally does not redefine it.
@@ -130,7 +136,11 @@ COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude 'node_modules' \
   --exclude 'dist' \
   --exclude '.ignore' \
+  --exclude '.env' \
+  --exclude '.env.*' \
+  --exclude '*.env' \
   --exclude 'deploy/ecs/test-env.env' \
+  --exclude 'deploy/ecs/test-env.env.*' \
   . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
   "set -e; rm -rf '$REMOTE_STAGE'; mkdir -p '$REMOTE_STAGE' '$REMOTE_REPO'; tar -xzf - -C '$REMOTE_STAGE'; find '$REMOTE_REPO' -depth \( -type f -o -type l \) -delete; cp -a '$REMOTE_STAGE/.' '$REMOTE_REPO/'; rm -rf '$REMOTE_STAGE'"
 

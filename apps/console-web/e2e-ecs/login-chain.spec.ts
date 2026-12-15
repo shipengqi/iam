@@ -1,11 +1,13 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 function adminPassword(): string {
   if (process.env.ECS_ADMIN_PASSWORD) return process.env.ECS_ADMIN_PASSWORD;
   try {
     return execFileSync("ssh", [
-      "-F", process.env.IAM_ECS_SSH_CONFIG || "/Users/C5406922/.ssh/iam_ecs_dev.conf",
+      "-F", process.env.IAM_ECS_SSH_CONFIG || join(homedir(), ".ssh", "iam_ecs_dev.conf"),
       "-o", "BatchMode=yes", process.env.IAM_ECS_SSH_ALIAS || "iam-dev-ecs",
       "cat /opt/iam-dev/config/bootstrap-admin-password",
     ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
