@@ -47,6 +47,7 @@ type KafkaQueue struct {
 	readers   []KafkaReader
 	closing   bool
 	retry     []time.Duration
+	wg        sync.WaitGroup
 
 	// dlqBase/dlqMax bound the backoff used while retrying a failed
 	// dead-letter write.
@@ -152,10 +153,18 @@ func (q *KafkaQueue) Subscribe(ctx context.Context, topic, group string, handler
 		return fmt.Errorf("mq: kafka queue closed")
 	}
 	q.readers = append(q.readers, reader)
+	q.wg.Add(1)
 	q.mu.Unlock()
-	go q.consume(ctx, reader, topic, handler)
+	go func() {
+		defer q.wg.Done()
+		q.consume(ctx, reader, topic, handler)
+	}()
 	return nil
 }
+
+// Wait blocks until every consumer goroutine has exited after its context is
+// cancelled.
+func (q *KafkaQueue) Wait() { q.wg.Wait() }
 
 func (q *KafkaQueue) consume(ctx context.Context, reader KafkaReader, topic string, handler Handler) {
 	for {
@@ -274,4 +283,7 @@ func (q *KafkaQueue) Close() error {
 	return nil
 }
 
-var _ Queue = (*KafkaQueue)(nil)
+var (
+	_ Queue   = (*KafkaQueue)(nil)
+	_ Drainer = (*KafkaQueue)(nil)
+)

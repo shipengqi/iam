@@ -144,6 +144,7 @@ type RabbitMQQueue struct {
 	// in which case consumers share ch.
 	openConsumer consumerChannelOpener
 	consumers    []RabbitChannel
+	wg           sync.WaitGroup
 }
 
 func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
@@ -431,9 +432,17 @@ func (q *RabbitMQQueue) consumeQueue(ctx context.Context, spec consumerSpec) err
 		q.releaseConsumerChannel(ch)
 		return err
 	}
-	go q.supervise(ctx, ch, deliveries, spec)
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		q.supervise(ctx, ch, deliveries, spec)
+	}()
 	return nil
 }
+
+// Wait blocks until every consumer supervisor has exited after its context is
+// cancelled or the queue is closed.
+func (q *RabbitMQQueue) Wait() { q.wg.Wait() }
 
 // supervise drains one consumer channel and, when it closes, opens a
 // replacement. A closed channel (connection drop, broker restart, consumer
@@ -793,4 +802,7 @@ func (q *RabbitMQQueue) Close() error {
 	return nil
 }
 
-var _ Queue = (*RabbitMQQueue)(nil)
+var (
+	_ Queue   = (*RabbitMQQueue)(nil)
+	_ Drainer = (*RabbitMQQueue)(nil)
+)

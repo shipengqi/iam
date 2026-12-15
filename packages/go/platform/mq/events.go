@@ -128,3 +128,10 @@ type Queue interface {
 	Subscribe(ctx context.Context, topic, group string, handler Handler) error
 	Close() error
 }
+
+// Drainer 由内部启动消费者 goroutine 的适配器实现。调用方取消订阅 context
+// 后调用 Wait，会阻塞到所有消费者 goroutine 返回，从而保证正在执行的
+// handler 在导出状态或关闭数据库之前完成。
+type Drainer interface {
+	Wait()
+}

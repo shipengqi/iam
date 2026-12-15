@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -23,25 +24,48 @@ import (
 
 var version = "dev"
 
+const checkpointExportTimeout = 5 * time.Second
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
+	if err := run(ctx, logger); err != nil {
+		logger.Error("iam worker exited with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// run loads configuration and runs the worker. Cleanup is owned by
+// runWithConfig so no error path exits before deferred closes execute.
+func run(ctx context.Context, logger *slog.Logger) error {
 	cfg, err := LoadConfig()
 	if err != nil {
-		logger.Error("invalid worker configuration", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("invalid worker configuration: %w", err)
 	}
+	return runWithConfig(ctx, cfg, logger)
+}
+
+func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	gdb, err := db.Open(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
-		logger.Error("open database failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open database: %w", err)
 	}
-	sqlDB, _ := gdb.DB()
-	defer sqlDB.Close()
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return fmt.Errorf("get sql db: %w", err)
+	}
+	// runWorkerLifecycle closes the database last once it takes ownership.
+	// Setup failures before that must still release the pool.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			_ = sqlDB.Close()
+		}
+	}()
 	store := db.New(gdb)
 
 	var mailer mail.Mailer = mail.DiscardMailer{}
@@ -52,8 +76,7 @@ func main() {
 			FromName: "IAM", UseTLS: cfg.SMTPUseTLS,
 		})
 		if err != nil {
-			logger.Error("create smtp mailer failed", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("create smtp mailer: %w", err)
 		}
 		mailer = smtpMailer
 	}
@@ -69,8 +92,7 @@ func main() {
 			DefaultTemplateCode: cfg.SMSTemplateCode,
 		})
 		if err != nil {
-			logger.Error("create aliyun sms sender failed", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("create aliyun sms sender: %w", err)
 		}
 		smsSender = aliyunSender
 	} else {
@@ -81,12 +103,18 @@ func main() {
 	if len(cfg.AuditCheckpointKey) > 0 {
 		signer, err := auditchain.NewHMACCheckpointSigner(cfg.AuditCheckpointKey)
 		if err != nil {
-			logger.Error("create audit checkpoint signer failed", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("create audit checkpoint signer: %w", err)
 		}
 		chain = auditchain.New(store, signer)
 	} else {
 		logger.Warn("AUDIT_CHECKPOINT_KEY not set; signed checkpoints are disabled")
+	}
+
+	// R-26：到期账号硬删是平台级定时任务，不占用 MQ 事件语义；Purger 通过
+	// 显式 system reason 查询 deletion_requests，并按租户逐条清理。
+	purger, err := gdpr.NewPurger(gdpr.NewGormStore(store), cfg.GDPRPurgeInterval, cfg.GDPRPurgeBatch)
+	if err != nil {
+		return fmt.Errorf("create GDPR purger: %w", err)
 	}
 
 	deliveries := consumer.NewDeliveryStore(store)
@@ -102,10 +130,8 @@ func main() {
 
 	queue, err := mq.Open(cfg.MQDriver)
 	if err != nil {
-		logger.Error("open queue failed", "driver", cfg.MQDriver, "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open queue (driver %s): %w", cfg.MQDriver, err)
 	}
-	defer queue.Close()
 
 	// F1: committed outbox rows are delivered by this relay, not by business
 	// services blocking on the broker. Leases make multiple workers safe.
@@ -114,71 +140,59 @@ func main() {
 	relay.Batch = cfg.RelayBatch
 	relay.MaxAttempts = cfg.RelayMaxAttempts
 	relay.Log = logger
-	go func() {
-		if err := relay.Run(ctx); err != nil {
-			logger.Error("outbox relay stopped", "error", err)
-		}
-	}()
 
-	// R-26：到期账号硬删是平台级定时任务，不占用 MQ 事件语义；Purger 通过
-	// 显式 system reason 查询 deletion_requests，并按租户逐条清理。
-	purger, err := gdpr.NewPurger(gdpr.NewGormStore(store), cfg.GDPRPurgeInterval, cfg.GDPRPurgeBatch)
-	if err != nil {
-		logger.Error("create GDPR purger failed", "error", err)
-		os.Exit(1)
+	handedOff = true
+	return runWorkerLifecycle(ctx, queue, sqlDB, logger, func(run *workerRun) error {
+		run.Go("outbox relay", relay.Run)
+		run.Go("gdpr purger", func(ctx context.Context) error {
+			return purger.Run(ctx, func(count int, err error) {
+				if err != nil {
+					logger.Error("gdpr purge failed", "error", err)
+					return
+				}
+				if count > 0 {
+					logger.Info("gdpr purge completed", "users", count)
+				}
+			})
+		})
+		for _, topic := range consumer.Topics {
+			topic := topic
+			if err := queue.Subscribe(run.Context(), topic, "iam-worker", func(ctx context.Context, event mq.Event) error {
+				if err := dispatcher.Handle(ctx, event); err != nil {
+					logger.Error("handle event failed", "topic", topic, "type", event.Type, "error", err)
+					return err // RabbitMQ NACK / Kafka 不提交 offset，等待重投
+				}
+				return nil
+			}); err != nil {
+				return fmt.Errorf("subscribe topic %s: %w", topic, err)
+			}
+		}
+		logger.Info("iam worker started", "version", version, "db_driver", cfg.DBDriver, "mq_driver", cfg.MQDriver, "topics", consumer.Topics)
+		return nil
+	}, checkpointExporter(chain, cfg.AuditCheckpointFile, logger))
+}
+
+// checkpointExporter exports signed audit checkpoints after the worker has
+// drained. The signing key is never written to this file.
+func checkpointExporter(chain *auditchain.Chain, file string, logger *slog.Logger) func(context.Context) error {
+	if chain == nil || file == "" {
+		return nil
 	}
-	go func() {
-		if err := purger.Run(ctx, func(count int, err error) {
-			if err != nil {
-				logger.Error("gdpr purge failed", "error", err)
-				return
-			}
-			if count > 0 {
-				logger.Info("gdpr purge completed", "users", count)
-			}
-		}); err != nil {
-			logger.Error("gdpr purger stopped", "error", err)
-		}
-	}()
-
-	for _, topic := range consumer.Topics {
-		topic := topic
-		if err := queue.Subscribe(ctx, topic, "iam-worker", func(ctx context.Context, event mq.Event) error {
-			if err := dispatcher.Handle(ctx, event); err != nil {
-				logger.Error("handle event failed", "topic", topic, "type", event.Type, "error", err)
-				return err // RabbitMQ NACK / Kafka 不提交 offset，等待重投
-			}
-			return nil
-		}); err != nil {
-			logger.Error("subscribe failed", "topic", topic, "error", err)
-			os.Exit(1)
-		}
-	}
-
-	logger.Info("iam worker started", "version", version, "db_driver", cfg.DBDriver, "mq_driver", cfg.MQDriver, "topics", consumer.Topics)
-	<-ctx.Done()
-	logger.Info("iam worker stopped")
-
-	// Export checkpoints after shutdown so the verified tip exists outside the
-	// audited database. The signing key is never written to this file.
-	checkpointFile := cfg.AuditCheckpointFile
-	if chain != nil && checkpointFile != "" {
-		exportCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return func(ctx context.Context) error {
+		exportCtx, cancel := context.WithTimeout(ctx, checkpointExportTimeout)
 		defer cancel()
 		checkpoints, err := chain.ExportAll(exportCtx)
 		if err != nil {
-			logger.Error("audit checkpoint export failed", "error", err)
-			return
+			return fmt.Errorf("export audit checkpoints: %w", err)
 		}
 		body, err := json.MarshalIndent(checkpoints, "", "  ")
 		if err != nil {
-			logger.Error("encode audit checkpoint failed", "error", err)
-			return
+			return fmt.Errorf("encode audit checkpoint: %w", err)
 		}
-		if err := os.WriteFile(checkpointFile, append(body, '\n'), 0600); err != nil {
-			logger.Error("write audit checkpoint failed", "error", err)
-			return
+		if err := os.WriteFile(file, append(body, '\n'), 0600); err != nil {
+			return fmt.Errorf("write audit checkpoint: %w", err)
 		}
-		logger.Info("audit checkpoints exported", "file", checkpointFile, "tenants", len(checkpoints))
+		logger.Info("audit checkpoints exported", "file", file, "tenants", len(checkpoints))
+		return nil
 	}
 }

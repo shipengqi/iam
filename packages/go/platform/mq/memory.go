@@ -14,6 +14,7 @@ type MemoryQueue struct {
 	subs   map[string][]*memorySubscription
 	closed bool
 	buffer int
+	wg     sync.WaitGroup
 }
 
 type memorySubscription struct {
@@ -69,9 +70,17 @@ func (q *MemoryQueue) Subscribe(ctx context.Context, topic, group string, handle
 	sub := &memorySubscription{events: make(chan Event, q.buffer), done: make(chan struct{})}
 	key := topic + "\x00" + group
 	q.subs[key] = append(q.subs[key], sub)
-	go q.consume(ctx, key, sub, handler)
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		q.consume(ctx, key, sub, handler)
+	}()
 	return nil
 }
+
+// Wait blocks until every subscription goroutine has exited after its context
+// is cancelled or the queue is closed.
+func (q *MemoryQueue) Wait() { q.wg.Wait() }
 
 func (q *MemoryQueue) consume(ctx context.Context, key string, sub *memorySubscription, handler Handler) {
 	cleanup := func() {
@@ -119,4 +128,7 @@ func (q *MemoryQueue) Close() error {
 	return nil
 }
 
-var _ Queue = (*MemoryQueue)(nil)
+var (
+	_ Queue   = (*MemoryQueue)(nil)
+	_ Drainer = (*MemoryQueue)(nil)
+)
