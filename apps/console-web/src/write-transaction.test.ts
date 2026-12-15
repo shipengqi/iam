@@ -74,8 +74,27 @@ test("role permission conflict reloads the baseline without claiming success", a
   assert.equal(result.ok, false);
   assert.equal(result.code, "CONFLICT");
   assert.equal(effects.invalidations, 1);
+  assert.deepEqual(effects.invalidatedCollections, [["roles"]]);
   assert.equal(effects.notices[0].tone, "error");
   assert.equal(result.value, null);
+});
+
+test("successful writes invalidate only the collections affected by the intent", async () => {
+  const appCreate: WriteSpec = {
+    intent: "APP_CREATE", label: "注册应用", params: {} as never,
+    refresh: "server", localOnly: false,
+  };
+  const { effects, write } = harness();
+  await write.execute(appCreate);
+  assert.deepEqual(effects.invalidatedCollections, [["apps"]]);
+
+  const bindingAdd: WriteSpec = {
+    intent: "ROLE_BINDING_ADD", label: "添加成员", params: {} as never,
+    refresh: "server", localOnly: false,
+  };
+  const second = harness();
+  await second.write.execute(bindingAdd);
+  assert.deepEqual(second.effects.invalidatedCollections, [["roles", "users"]]);
 });
 
 test("server failure preserves the error code and does not refresh or expose credentials", async () => {

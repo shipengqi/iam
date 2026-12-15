@@ -36,7 +36,7 @@ export function UsersPage() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [offset, setOffset] = useState(0);
-  const usersPage = useConsolePage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, offset, limit: 50 });
+  const usersPage = useConsolePage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, offset, limit: 50 }, [], "users");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);

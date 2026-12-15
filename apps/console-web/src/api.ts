@@ -243,11 +243,12 @@ function bindingView(raw: Json, userName: (id: string) => string, orgName: (id: 
   };
 }
 
-/** 角色行 + role-permissions 全量 ID 的唯一装配点；分页与全量读取共用。 */
-async function rolesFromWire(rawRoles: Json[], permissions: Permission[], bindings: RoleBinding[]): Promise<Role[]> {
+/** 角色行 + 内嵌 permission_ids 的唯一装配点；分页与全量读取共用。 */
+function rolesFromWire(rawRoles: Json[], permissions: Permission[], bindings: RoleBinding[]): Role[] {
   const roles = rawRoles.map((raw): Role => {
     const roleID = text(raw.id);
     const roleBindings = bindings.filter((b) => b.roleId === roleID);
+    const permissionIds = stringList(raw.permission_ids).filter((id) => id.length > 0);
     return {
       id: roleID,
       code: text(raw.code),
@@ -257,22 +258,17 @@ async function rolesFromWire(rawRoles: Json[], permissions: Permission[], bindin
       // Definition ownership does not determine permission scope; bindings do.
       scope: roleScope(text(raw.scope_type), roleBindings),
       members: new Set(roleBindings.map((b) => b.userId)).size,
-      permissions: [], // 由 role-permissions 端点填充
-      permissionIds: [], // 由 role-permissions 端点填充，是全量写入依据
+      permissions: [], // 由 permissionIds 经 permissions 目录映射为 code
+      permissionIds, // listRoles 内嵌的全量 ID，不再逐角色请求
       bindings: roleBindings,
     };
   });
   const codeByID = new Map(permissions.map((p) => [p.id, p.code]));
-  // 每个角色的权限点来自 GET /roles/:id/permissions（返回 permission_id）。
-  // 读取失败必须向上抛，让加载模块把它归属到 roles 集合并保留上一次数据；
-  // 这里吞掉会同时产生「live」来源和空权限的假完成状态。
-  await Promise.all(roles.map(async (role) => {
-    const rp = await request<{ items?: Json[] }>(path("listRolePermissions", { id: role.id }));
-    role.permissionIds = (rp.items || []).map((item) => text(item.permission_id)).filter(Boolean);
+  for (const role of roles) {
     role.permissions = role.permissionIds
       .map((id) => codeByID.get(id))
       .filter((code): code is string => !!code);
-  }));
+  }
   return roles;
 }
 
@@ -451,7 +447,7 @@ export const api = {
     const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listRoles", {}, {
       q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
     }));
-    const items = await rolesFromWire(data.items || [], permissions, bindings);
+    const items = rolesFromWire(data.items || [], permissions, bindings);
     return {
       items,
       total: Number(data.total ?? items.length),

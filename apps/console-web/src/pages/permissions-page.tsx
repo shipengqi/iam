@@ -15,7 +15,7 @@ export function PermissionsPage() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
-  const permissionsPage = useConsolePage((pageQuery) => api.loadPermissionsPage(pageQuery), { q: query, offset, limit: 50 });
+  const permissionsPage = useConsolePage((pageQuery) => api.loadPermissionsPage(pageQuery), { q: query, offset, limit: 50 }, [], "permissions");
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [form, setForm] = useState({ resource: "", action: "", description: "" });

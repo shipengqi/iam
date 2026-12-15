@@ -15,11 +15,6 @@ function samePermissions(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id) => b.includes(id));
 }
 
-function describeError(reason: unknown): string {
-  if (reason && typeof reason === "object" && "message" in reason) return String((reason as { message: unknown }).message);
-  return String(reason || t("common.requestFailed"));
-}
-
 export function RolesPage() {
   const { data, origins, roleBindings, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
@@ -37,6 +32,7 @@ export function RolesPage() {
     { q: roleQuery, offset: roleOffset, limit: 50 },
     // 权限计数与作用域都是对参考数据的投影：参考数据到达或更新后必须重读。
     [data.permissions, roleBindings],
+    "roles",
   );
   const roles = useMemo(() => rolePage.items.filter((role) => inScope(role.scope, scope)), [rolePage.items, scope]);
   const [permissionSearch, setPermissionSearch] = useState("");
@@ -44,7 +40,7 @@ export function RolesPage() {
   const [permissionOffset, setPermissionOffset] = useState(0);
   const permissionPage = useConsolePage((query) => api.loadPermissionsPage(query), {
     q: permissionQuery, offset: permissionOffset, limit: 50,
-  });
+  }, [], "permissions");
   const [memberSearch, setMemberSearch] = useState("");
   const [memberQuery, setMemberQuery] = useState("");
   const [memberOffset, setMemberOffset] = useState(0);
@@ -77,6 +73,7 @@ export function RolesPage() {
     { q: memberQuery, roleId: selected?.id || "", offset: memberOffset, limit: 50 },
     // 成员名与组织名由参考数据解析，到达后重读一次即可显示真实名称。
     [data.users, data.orgs],
+    "roles",
   );
   useEffect(() => {
     if (!addingMember) return;
@@ -118,19 +115,16 @@ export function RolesPage() {
   const acknowledgedRef = useRef<{ roleId: string; permissions: string[] } | null>(null);
   useEffect(() => {
     if (!selected?.id) { setServerPermissionIds([]); setDraftPermissions([]); return; }
-    let live = true;
-    api.loadRolePermissionIDs(selected.id).then((ids) => {
-      if (!live) return;
-      const ack = acknowledgedRef.current;
-      if (ack && ack.roleId === selected.id && samePermissions(ack.permissions, ids)) {
-        acknowledgedRef.current = null;
-        heldRoleRef.current = null;
-      }
-      setServerPermissionIds(ids);
-      setDraftPermissions(heldRoleRef.current === selected.id && selected.id ? draftRef.current : ids);
-    }).catch(() => { if (live) setSaveError(describeError("角色权限读取失败")); });
-    return () => { live = false; };
-  }, [selected?.id]);
+    // listRoles 已内嵌全量 permission_ids，选中角色不再单独发起权限请求。
+    const ids = selected.permissionIds;
+    const ack = acknowledgedRef.current;
+    if (ack && ack.roleId === selected.id && samePermissions(ack.permissions, ids)) {
+      acknowledgedRef.current = null;
+      heldRoleRef.current = null;
+    }
+    setServerPermissionIds(ids);
+    setDraftPermissions(heldRoleRef.current === selected.id && selected.id ? draftRef.current : ids);
+  }, [selected?.id, selected?.permissionIds]);
 
   // 勾选只改本地草稿；服务端变更统一由一次「保存权限」提交。
   const togglePermission = (id: string) => {

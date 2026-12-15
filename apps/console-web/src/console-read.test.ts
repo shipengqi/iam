@@ -175,6 +175,49 @@ test("invalidation reloads all read collections and leaves independent drafts al
   for (const collection of ["orgs", "users", "permissions", "apps", "roles", "branding"]) assert.ok(calls.includes(collection));
 });
 
+test("scoped invalidation reloads only affected collections and keeps the rest", async () => {
+  const calls: string[] = [];
+  const module = createConsoleReadModule(memoryPort(calls));
+  await module.connect("t1");
+  const previousRoles = module.snapshot().data.roles;
+  calls.length = 0;
+  await module.invalidate(["users"]);
+  assert.ok(calls.includes("users"));
+  for (const collection of [
+    "orgs", "permissions", "providers", "scimTokens", "webhooks", "apps", "branding",
+    "audit", "activities", "pending", "bindings", "roles",
+  ]) {
+    assert.ok(!calls.includes(collection), `unrelated collection ${collection} must not reload`);
+  }
+  assert.strictEqual(module.snapshot().data.roles, previousRoles);
+  assert.equal(module.snapshot().origins.users, "live");
+});
+
+test("scoped invalidation only reloads pages whose collection is affected", async () => {
+  const module = createConsoleReadModule(memoryPort([]));
+  let userCalls = 0;
+  let roleCalls = 0;
+  const users = module.page<number>(async () => {
+    userCalls++;
+    return { items: [userCalls], total: 1, offset: 0, limit: 50 };
+  }, { q: "", offset: 0, limit: 50 }, "users");
+  const roles = module.page<number>(async () => {
+    roleCalls++;
+    return { items: [roleCalls], total: 1, offset: 0, limit: 50 };
+  }, { q: "", offset: 0, limit: 50 }, "roles");
+  await module.connect("t1");
+  const offUsers = users.subscribe(() => {});
+  const offRoles = roles.subscribe(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(userCalls, 1);
+  assert.equal(roleCalls, 1);
+  await module.invalidate(["users"]);
+  assert.equal(userCalls, 2);
+  assert.equal(roleCalls, 1, "unaffected role page must not reload");
+  offUsers();
+  offRoles();
+});
+
 interface NumberPage { items: number[]; total: number; offset: number; limit: number; }
 
 test("page handle restarts after a simulated unmount/remount and ignores the cancelled result", async () => {

@@ -17,20 +17,22 @@ import (
 // 确保测试不会意外走到未实现分支。集合读会记录下推的组织范围，
 // 并按仓储契约在返回前应用同一套可见性规则。
 type stubRBACRepo struct {
-	roles             map[string]*domain.Role
-	created           []*domain.RoleBinding
-	bindings          []domain.RoleBinding
-	rolesPage         []domain.Role
-	permissionsPage   []domain.Permission
-	bindingsPage      []domain.RoleBinding
-	rolePermissions   []domain.RolePermission
-	exclusions        []domain.RoleExclusion
-	createErr         error
-	rolesScope        datascope.Scope
-	rolesPageLimit    int
-	bindingsScope     datascope.Scope
-	bindingsPageScope datascope.Scope
-	bindingsPageLimit int
+	roles                     map[string]*domain.Role
+	created                   []*domain.RoleBinding
+	bindings                  []domain.RoleBinding
+	rolesPage                 []domain.Role
+	permissionsPage           []domain.Permission
+	bindingsPage              []domain.RoleBinding
+	rolePermissions           []domain.RolePermission
+	exclusions                []domain.RoleExclusion
+	createErr                 error
+	rolesScope                datascope.Scope
+	rolesPageLimit            int
+	bindingsScope             datascope.Scope
+	bindingsPageScope         datascope.Scope
+	bindingsPageLimit         int
+	rolePermissionBatchCalls  int
+	rolePermissionSingleCalls int
 }
 
 func newStubRBACRepo() *stubRBACRepo { return &stubRBACRepo{roles: map[string]*domain.Role{}} }
@@ -155,6 +157,7 @@ func (r *stubRBACRepo) RevokePermission(context.Context, string, string, string)
 	panic("unexpected")
 }
 func (r *stubRBACRepo) ListRolePermissions(_ context.Context, roleID string) ([]domain.RolePermission, error) {
+	r.rolePermissionSingleCalls++
 	rows := make([]domain.RolePermission, 0, len(r.rolePermissions))
 	for _, rp := range r.rolePermissions {
 		if rp.RoleID == roleID {
@@ -162,6 +165,21 @@ func (r *stubRBACRepo) ListRolePermissions(_ context.Context, roleID string) ([]
 		}
 	}
 	return rows, nil
+}
+
+func (r *stubRBACRepo) ListRolePermissionIDsByRoles(_ context.Context, roleIDs []string) (map[string][]string, error) {
+	r.rolePermissionBatchCalls++
+	want := make(map[string]bool, len(roleIDs))
+	for _, id := range roleIDs {
+		want[id] = true
+	}
+	out := make(map[string][]string, len(roleIDs))
+	for _, rp := range r.rolePermissions {
+		if want[rp.RoleID] {
+			out[rp.RoleID] = append(out[rp.RoleID], rp.PermissionID)
+		}
+	}
+	return out, nil
 }
 
 func stubPage[T any](rows []T, offset, limit int) []T {

@@ -78,6 +78,77 @@ test("401 → 刷新 → 重试成功：loadUsers 拿到真实数据且新 token
   });
 });
 
+test("loadRoles: listRoles 内嵌 permission_ids，不再逐角色发起权限请求", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const calls: string[] = [];
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string) => {
+      calls.push(String(url));
+      return {
+        ok: true, status: 200, json: async () => ({
+          success: true, data: {
+            items: [
+              { id: "r1", code: "admin", name: "Admin", scope_type: "tenant", permission_ids: ["p1", "p2"] },
+              { id: "r2", code: "viewer", name: "Viewer", scope_type: "organization", permission_ids: [] },
+            ],
+            total: 2, offset: 0, limit: 200,
+          },
+        }),
+      };
+    };
+    try {
+      const roles = await api.loadRoles(
+        [
+          { id: "p1", code: "users:read", resource: "users", action: "read", description: "", roleCount: 0 },
+          { id: "p2", code: "users:write", resource: "users", action: "write", description: "", roleCount: 0 },
+        ],
+        [],
+      );
+      assert.equal(calls.length, 1, "只有一次 listRoles 请求，不得按角色扇出");
+      assert.ok(!calls.some((url) => /\/roles\/[^/]+\/permissions/.test(url)));
+      assert.deepEqual(roles[0].permissionIds, ["p1", "p2"]);
+      assert.deepEqual(roles[0].permissions, ["users:read", "users:write"]);
+      assert.deepEqual(roles[1].permissionIds, []);
+      assert.deepEqual(roles[1].permissions, []);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("loadRolesPage: 分页角色同样使用内嵌 permission_ids", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    const calls: string[] = [];
+    const original = globalThis.fetch;
+    (globalThis as any).fetch = async (url: string) => {
+      calls.push(String(url));
+      return {
+        ok: true, status: 200, json: async () => ({
+          success: true, data: {
+            items: [{ id: "r1", code: "admin", name: "Admin", scope_type: "tenant", permission_ids: ["p1"] }],
+            total: 1, offset: 0, limit: 50,
+          },
+        }),
+      };
+    };
+    try {
+      const page = await api.loadRolesPage(
+        [{ id: "p1", code: "users:read", resource: "users", action: "read", description: "", roleCount: 0 }],
+        [],
+        { offset: 0, limit: 50 },
+      );
+      assert.equal(calls.length, 1);
+      assert.ok(!calls.some((url) => /\/roles\/[^/]+\/permissions/.test(url)));
+      assert.deepEqual(page.items[0].permissionIds, ["p1"]);
+      assert.deepEqual(page.items[0].permissions, ["users:read"]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
 test("无需刷新时直接带 token 请求，一次成功", async () => {
   await withBrowser(async () => {
     tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });

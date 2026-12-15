@@ -75,3 +75,4 @@
 - 当前已是目标时返回成功且不递增策略版本；否则基准不匹配返回 409 `CONFLICT`。撤销、授予、一次策略版本递增及 outbox 同事务提交，任一步失败整体回滚。
 - 返回 `permission_ids` 和 `policy_version`。`Idempotency-Key` 沿用操作者/身份域/租户/动作/规范输入的持久回执；回取前仍检查当前维护权限。
 - 控制台只提交一次请求，冲突时刷新服务端基准并保留草稿。旧的单项 POST/DELETE 端点继续可用。
+- `GET /api/v1/roles` 的每个角色项内嵌 `permission_ids`（当前角色全量权限 ID，无权限时为 `[]`），控制台列表不再逐角色请求 `GET /roles/:id/permissions`；单项读取端点保留。

@@ -56,7 +56,7 @@ export interface ConsoleContextValue extends AdminWriteActions {
   /** 一次重试覆盖声明的全部集合；其它集合的错误与数据不受影响。 */
   retryCollections: (collections: readonly LoadedCollection[]) => void;
   /** 分页读取与全局快照共用同一个生命周期与失效规则。 */
-  readPage: <T,>(load: (query: CollectionQuery) => Promise<CollectionPage<T>>, query: CollectionQuery) => ConsolePageHandle<T>;
+  readPage: <T,>(load: (query: CollectionQuery) => Promise<CollectionPage<T>>, query: CollectionQuery, collection?: LoadedCollection) => ConsolePageHandle<T>;
   /** 角色投影使用的权威绑定，来自读取模块的已加载角色快照。 */
   roleBindings: RoleBinding[];
   notice: Notice | null;
@@ -120,7 +120,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const write = useMemo(
     () => createAdminWriteModule({
       isConnected,
-      effects: createConsoleEffects(() => { void consoleRead.invalidate(); }, setNotice, setCredential),
+      effects: createConsoleEffects((collections) => { void consoleRead.invalidate(collections); }, setNotice, setCredential),
       http: createHttpWritePort(api, (code) => {
         // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；
         // 把 UI 勾选的 code 解析成 id 提交。映射为空则原样透传。
@@ -206,13 +206,15 @@ export function useConsolePage<T>(
   query: CollectionQuery,
   /** 这一页投影所依赖的参考数据（用户、组织、权限、绑定等）；变化即重读。 */
   references: readonly unknown[] = [],
+  /** 这一页所属的读取集合；按意图失效时只有命中的页面才重读。 */
+  collection?: LoadedCollection,
 ): ConsolePageSnapshot<T> & { reload: () => void } {
   const { readPage } = useConsole();
   const loadRef = useRef(load);
   loadRef.current = load;
   const key = pageQueryKey(query);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const handle = useMemo(() => readPage((next) => loadRef.current(next), query), [readPage, key]);
+  const handle = useMemo(() => readPage((next) => loadRef.current(next), query, collection), [readPage, key, collection]);
   // 生命周期归 handle 的订阅所有：退订即取消在途读取，重新订阅即重读。
   const snapshot = useSyncExternalStore(handle.subscribe, handle.snapshot, handle.snapshot);
   const previousReferences = useRef(references);

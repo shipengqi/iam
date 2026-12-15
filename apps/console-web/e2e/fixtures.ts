@@ -309,7 +309,10 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
 
   if (method === "GET" && pathname === "/api/v1/roles") {
     const q = searchTerm(params);
-    return page(state.roles.filter((role) => matchesQuery(role, q, ["name", "code", "description"])), params);
+    const roles = state.roles
+      .filter((role) => matchesQuery(role, q, ["name", "code", "description"]))
+      .map((role) => ({ ...role, permission_ids: state.grants[str(role.id)] ?? [] }));
+    return page(roles, params);
   }
   if (method === "POST" && pathname === "/api/v1/roles") {
     const role: Row = {

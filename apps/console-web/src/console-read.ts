@@ -178,8 +178,8 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
   // 写操作不会因为宿主忘记刷新而留下旧快照。Handle 的生命周期由订阅决定：
   // StrictMode 的 simulated unmount 会先退订再重新订阅，页面必须能重新加载，
   // 否则第一次加载被取消后，仍订阅着的组件会永远停在 loading。
-  const pages = new Set<{ reload: () => void; cancel: () => void }>();
-  const page = <T,>(load: PageLoader<T>, query: CollectionQuery): ConsolePageHandle<T> => {
+  const pages = new Set<{ collection?: LoadedCollection; reload: () => void; cancel: () => void }>();
+  const page = <T,>(load: PageLoader<T>, query: CollectionQuery, collection?: LoadedCollection): ConsolePageHandle<T> => {
     const limit = query.limit ?? 50;
     // 投影可以被替换而不换句柄：句柄身份只由查询决定。
     let projection = load;
@@ -217,7 +217,7 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
       pages.delete(entry);
       generation++;
     };
-    const entry = { reload: () => { if (active) void readOnce(); }, cancel: close };
+    const entry = { collection, reload: () => { if (active) void readOnce(); }, cancel: close };
     return {
       snapshot: () => snapshot,
       subscribe(listener) {
@@ -286,9 +286,15 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
       publish({ data: emptyData(tenantKey), origins: emptyOrigins(), errors: {}, loading: [] });
     },
     retry(collections: readonly LoadedCollection[]) { return start(collections); },
-    invalidate() {
-      for (const entry of pages) entry.reload();
-      return start(READ_COLLECTIONS);
+    invalidate(collections?: readonly LoadedCollection[]) {
+      const requested = collections
+        ? READ_COLLECTIONS.filter((collection) => collections.includes(collection))
+        : READ_COLLECTIONS;
+      const scope = collections ? new Set(collections) : null;
+      for (const entry of pages) {
+        if (!scope || !entry.collection || scope.has(entry.collection)) entry.reload();
+      }
+      return start(requested);
     },
     page,
   };

@@ -108,17 +108,21 @@ type UserOrg struct {
 // Role ownership and permission scope are independent. Empty OrgID allows a
 // shared organization role definition; it does not grant tenant authority.
 type Role struct {
-	ScopeType   string         `json:"scope_type" gorm:"size:20;default:organization"`
-	ID          string         `json:"id" gorm:"primaryKey;size:36"`
-	TenantID    string         `json:"tenant_id" gorm:"size:36;index:idx_roles_tenant"`
-	OrgID       string         `json:"org_id" gorm:"size:36"`
-	Code        string         `json:"code" gorm:"size:64;uniqueIndex:idx_roles_code,priority:2"`
-	Name        string         `json:"name" gorm:"size:255"`
-	Description string         `json:"description" gorm:"size:512"`
-	ParentID    string         `json:"parent_id" gorm:"size:36"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
+	ScopeType   string `json:"scope_type" gorm:"size:20;default:organization"`
+	ID          string `json:"id" gorm:"primaryKey;size:36"`
+	TenantID    string `json:"tenant_id" gorm:"size:36;index:idx_roles_tenant"`
+	OrgID       string `json:"org_id" gorm:"size:36"`
+	Code        string `json:"code" gorm:"size:64;uniqueIndex:idx_roles_code,priority:2"`
+	Name        string `json:"name" gorm:"size:255"`
+	Description string `json:"description" gorm:"size:512"`
+	ParentID    string `json:"parent_id" gorm:"size:36"`
+	// PermissionIDs is a read-only projection populated by batch list reads.
+	// It is never persisted on the roles table and is serialized by the
+	// listRoles response DTO, not by unrelated role endpoints.
+	PermissionIDs []string       `json:"-" gorm:"-"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	DeletedAt     gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 }
 
 // PermissionCodeConsoleAdmin 是租户内控制台的全通配权限码。

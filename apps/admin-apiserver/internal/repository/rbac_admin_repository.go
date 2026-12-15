@@ -546,6 +546,31 @@ func (r *GormRBACRepository) ListRolePermissions(ctx context.Context, roleID str
 	return out, nil
 }
 
+// ListRolePermissionIDsByRoles batches the permission-ID read for a page of
+// roles into one query so listing roles does not issue one request per role.
+func (r *GormRBACRepository) ListRolePermissionIDsByRoles(ctx context.Context, roleIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(roleIDs))
+	if len(roleIDs) == 0 {
+		return out, nil
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []domain.RolePermission
+	limit := len(roleIDs) * ListCap
+	if err := s.Where("role_id IN ?", roleIDs).
+		Order("role_id, permission_id").
+		Limit(limit).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.RoleID] = append(out[row.RoleID], row.PermissionID)
+	}
+	return out, nil
+}
+
 // --- Role exclusions (SoD) ---
 
 func (r *GormRBACRepository) CreateRoleExclusion(ctx context.Context, e *domain.RoleExclusion) error {

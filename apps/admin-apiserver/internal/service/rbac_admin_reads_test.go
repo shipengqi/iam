@@ -163,3 +163,45 @@ func TestScopedRolePermissionsRequireVisibleRole(t *testing.T) {
 		t.Fatalf("role-permission rows leaked outside read scope: %+v", got)
 	}
 }
+
+func TestListRolesEmbedsPermissionIDsWithOneBatchRead(t *testing.T) {
+	repo := newStubRBACRepo()
+	repo.rolesPage = []domain.Role{
+		{ID: "r1", TenantID: "t_1", Code: "admin", ScopeType: domain.ScopeOrganization, OrgID: "o1"},
+		{ID: "r2", TenantID: "t_1", Code: "viewer", ScopeType: domain.ScopeOrganization, OrgID: "o1"},
+		{ID: "r3", TenantID: "t_1", Code: "empty", ScopeType: domain.ScopeOrganization, OrgID: "o1"},
+	}
+	repo.rolePermissions = []domain.RolePermission{
+		{TenantID: "t_1", RoleID: "r1", PermissionID: "p1"},
+		{TenantID: "t_1", RoleID: "r1", PermissionID: "p2"},
+		{TenantID: "t_1", RoleID: "r2", PermissionID: "p2"},
+	}
+	svc := scopedReadService(repo)
+
+	roles, total, err := svc.ListRoles(scopedReadCtx(), "", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 || len(roles) != 3 {
+		t.Fatalf("roles = %+v total=%d, want 3", roles, total)
+	}
+	if repo.rolePermissionBatchCalls != 1 {
+		t.Fatalf("batch permission read calls = %d, want 1", repo.rolePermissionBatchCalls)
+	}
+	if repo.rolePermissionSingleCalls != 0 {
+		t.Fatalf("per-role permission read calls = %d, want 0", repo.rolePermissionSingleCalls)
+	}
+	got := map[string][]string{}
+	for _, role := range roles {
+		got[role.ID] = role.PermissionIDs
+	}
+	if len(got["r1"]) != 2 || got["r1"][0] != "p1" || got["r1"][1] != "p2" {
+		t.Fatalf("r1 permission ids = %v, want [p1 p2]", got["r1"])
+	}
+	if len(got["r2"]) != 1 || got["r2"][0] != "p2" {
+		t.Fatalf("r2 permission ids = %v, want [p2]", got["r2"])
+	}
+	if got["r3"] == nil || len(got["r3"]) != 0 {
+		t.Fatalf("r3 permission ids = %#v, want empty non-nil slice", got["r3"])
+	}
+}

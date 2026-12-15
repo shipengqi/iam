@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -71,7 +72,23 @@ func (r *Router) listRoles(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.OK(c.Writer, map[string]any{"items": roles, "total": total, "offset": offset, "limit": limit})
+	items := make([]roleListItem, 0, len(roles))
+	for _, role := range roles {
+		ids := role.PermissionIDs
+		if ids == nil {
+			ids = []string{}
+		}
+		items = append(items, roleListItem{Role: role, PermissionIDs: ids})
+	}
+	response.OK(c.Writer, map[string]any{"items": items, "total": total, "offset": offset, "limit": limit})
+}
+
+// roleListItem keeps the role fields unchanged while always exposing the
+// embedded permission-ID set so the console can render role rows without an
+// N+1 fan-out to GET /roles/:id/permissions.
+type roleListItem struct {
+	domain.Role
+	PermissionIDs []string `json:"permission_ids"`
 }
 
 func (r *Router) updateRole(c *gin.Context) {

@@ -81,7 +81,7 @@ export interface Role {
   members: number;
   /** UI 展示用的权限码；写入 Always 使用下面完整的服务端 ID 集合。 */
   permissions: string[];
-  /** listRolePermissions 返回的全量权限 ID，不受权限目录分页影响。 */
+  /** listRoles 内嵌的全量权限 ID，不受权限目录分页影响。 */
   permissionIds: string[];
   bindings: RoleBinding[];
 }

@@ -14,6 +14,7 @@ import type {
 } from "./write-ports.ts";
 import { beginWrite, endWrite } from "./write-pending.ts";
 import { describeConsoleError, toConsoleError } from "./console-error.ts";
+import { invalidatedCollections } from "./write-invalidation.ts";
 
 export type {
   AdminWriteModule,
@@ -49,7 +50,7 @@ export function createAdminWriteModule({ isConnected: connected, effects, http }
         throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + t("common.featureUnavailableSuffix")) };
       }
       const value = await http.perform(spec);
-      if (spec.refresh === "server") effects.invalidate();
+      if (spec.refresh === "server") effects.invalidate(invalidatedCollections(spec.intent));
       const credential = spec.onCredential ? spec.onCredential(value) : null;
       const message = spec.label + t("audit.success");
       const code = spec.intent + ".OK";
@@ -59,7 +60,9 @@ export function createAdminWriteModule({ isConnected: connected, effects, http }
     } catch (error) {
       const code = codeOf(error, spec.intent);
       const message = messageOf(error);
-      if (spec.intent === "ROLE_PERMISSIONS_SET" && code === "CONFLICT") effects.invalidate();
+      if (spec.intent === "ROLE_PERMISSIONS_SET" && code === "CONFLICT") {
+        effects.invalidate(invalidatedCollections(spec.intent));
+      }
       effects.notify({ text: `${spec.label}失败：${message}`, tone: "error", code });
       return { ok: false, code, message, value: null, credential: null };
     } finally {

@@ -21,7 +21,52 @@ func (s *RBACAdminService) ListRoles(ctx context.Context, q string, offset, limi
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.repo.ListRoles(ctx, q, scope, offset, limit)
+	roles, total, err := s.repo.ListRoles(ctx, q, scope, offset, limit)
+	if err != nil || len(roles) == 0 {
+		return roles, total, err
+	}
+	byRole, err := s.rolePermissionIDs(ctx, roles)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range roles {
+		ids := byRole[roles[i].ID]
+		if ids == nil {
+			ids = []string{}
+		}
+		roles[i].PermissionIDs = ids
+	}
+	return roles, total, nil
+}
+
+// rolePermissionBatchRepository is implemented by repositories that can read
+// role-permission links for a whole page in one query. The optional assertion
+// keeps narrower test repositories working while production uses the batch.
+type rolePermissionBatchRepository interface {
+	ListRolePermissionIDsByRoles(ctx context.Context, roleIDs []string) (map[string][]string, error)
+}
+
+func (s *RBACAdminService) rolePermissionIDs(ctx context.Context, roles []domain.Role) (map[string][]string, error) {
+	roleIDs := make([]string, 0, len(roles))
+	for i := range roles {
+		roleIDs = append(roleIDs, roles[i].ID)
+	}
+	if batch, ok := s.repo.(rolePermissionBatchRepository); ok {
+		return batch.ListRolePermissionIDsByRoles(ctx, roleIDs)
+	}
+	out := make(map[string][]string, len(roleIDs))
+	for _, roleID := range roleIDs {
+		rows, err := s.repo.ListRolePermissions(ctx, roleID)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.PermissionID)
+		}
+		out[roleID] = ids
+	}
+	return out, nil
 }
 
 func (s *RBACAdminService) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {

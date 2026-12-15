@@ -14,6 +14,7 @@ import type {
 import type { RoleScope } from "./scope.ts";
 import type { TenantConfig } from "./tenant-config.ts";
 import type { OrgMFAPolicy } from "./api.ts";
+import type { LoadedCollection } from "./origins.ts";
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -121,7 +122,8 @@ export type WriteResult =
 /** 内部 port：副作用。生产 adapter = ConsoleEffects；测试 adapter = MemoryEffects。 */
 export interface WriteEffects {
   notify(n: Notice): void;
-  invalidate(): void;
+  /** 只失效受本次写意图影响的集合；省略时保持全量失效的兼容行为。 */
+  invalidate(collections?: readonly LoadedCollection[]): void;
   revealCredential(c: OneTimeCredential): void;
 }
 
