@@ -256,6 +256,9 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, invalidCredentials()
 	}
 	if !user.CanAuthenticate() {
+		// 停用/挂起/已删除账号与「账号不存在」走同成本 bcrypt 校验，
+		// 避免响应耗时区分账号状态。
+		_ = passwordhash.Default().Verify(dummyPasswordHash, in.Password)
 		if err := fail(); err != nil {
 			return nil, err
 		}

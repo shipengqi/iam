@@ -18,6 +18,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/terms"
+	"gorm.io/gorm"
 )
 
 // --- 内存 UserReader/Writer 桩 ---
@@ -162,6 +163,59 @@ func TestLoginSuspendedUserSameError(t *testing.T) {
 	api := err.(*response.APIError)
 	if api.Message != "invalid identifier or password" {
 		t.Fatalf("suspended user error leaked: %s", api.Message)
+	}
+}
+
+// TestLoginDisabledAccountRunsPasswordHash 守护 AUTH-22：停用/挂起/已删除账号
+// 必须与「账号不存在」走同成本密码校验，不能因提前短路形成耗时 oracle。
+func TestLoginDisabledAccountRunsPasswordHash(t *testing.T) {
+	probeHash, err := passwordhash.Default().Hash("iam-timing-probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseline time.Duration
+	for i := 0; i < 2; i++ {
+		start := time.Now()
+		_ = passwordhash.Default().Verify(probeHash, "wrong")
+		if d := time.Since(start); baseline == 0 || d < baseline {
+			baseline = d
+		}
+	}
+	if baseline <= 0 {
+		t.Fatal("password hash probe produced no measurable work")
+	}
+
+	deletedAt := gorm.DeletedAt{Time: time.Now(), Valid: true}
+	cases := []struct {
+		name  string
+		build func() *domain.User
+	}{
+		{"suspended", func() *domain.User {
+			return makeUser("13800000001", "a@x.com", "Str0ng!Pass", domain.AccountSuspended)
+		}},
+		{"deleted", func() *domain.User {
+			u := makeUser("13800000001", "a@x.com", "Str0ng!Pass", domain.AccountActive)
+			u.DeletedAt = deletedAt
+			return u
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemUserStore()
+			store.add(tc.build())
+			uc, _ := newUsecase(store)
+			start := time.Now()
+			_, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"})
+			elapsed := time.Since(start)
+			api, ok := err.(*response.APIError)
+			if !ok || api.Code != response.CodeValidation || api.Message != "invalid identifier or password" {
+				t.Fatalf("disabled account login = %v, want invalid credentials", err)
+			}
+			// 允许调度抖动，但耗时必须达到同成本哈希校验的显著比例。
+			if elapsed < baseline/2 {
+				t.Fatalf("login took %v; expected at least half of a password hash verify (%v)", elapsed, baseline)
+			}
+		})
 	}
 }
 
