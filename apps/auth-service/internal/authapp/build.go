@@ -385,7 +385,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	authpb.RegisterAuthServiceServer(grpcSrv, authImpl)
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
+	// 空服务名与业务服务名指向不同状态条目；管理面按 "iam.auth.v1.AuthService"
+	// 探活，只登记 "" 会让它的健康检查永远拿到 NOT_FOUND。
 	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+	healthSrv.SetServingStatus(authpb.AuthService_ServiceDesc.ServiceName, healthpb.HealthCheckResponse_SERVING)
 	app.grpcSrv, app.health = grpcSrv, healthSrv
 	ok = true
 	return app, nil
