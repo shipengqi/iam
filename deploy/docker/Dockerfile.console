@@ -22,6 +22,7 @@ ENV AUTH_UPSTREAM=http://auth-service:8080 \
     CONSOLE_ADMIN_BASE=https://admin.example.com \
     CONSOLE_TENANT=t-bootstrap \
     CONSOLE_CLIENT_ID=console
+ENV TRUSTED_PROXIES=""
 COPY deploy/docker/nginx-console.conf /etc/nginx/templates/default.conf.template
 COPY deploy/docker/config-console.json.template /etc/nginx/templates/config-console.json.template
 COPY --from=builder /src/apps/console-web/dist /usr/share/nginx/html
@@ -30,4 +31,4 @@ RUN mkdir -p /usr/share/nginx/config /etc/nginx/conf.d \
     && chown -R 101:101 /etc/nginx/conf.d /usr/share/nginx/config
 USER 101
 EXPOSE 8080
-CMD ["/bin/sh", "-c", "envsubst '${AUTH_UPSTREAM} ${ADMIN_UPSTREAM} ${EXTERNAL_SCHEME}' < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf && envsubst '${CONSOLE_LOGIN_BASE} ${CONSOLE_AUTH_BASE} ${CONSOLE_ADMIN_BASE} ${CONSOLE_TENANT} ${CONSOLE_CLIENT_ID}' < /etc/nginx/templates/config-console.json.template > /usr/share/nginx/config/config.json && exec nginx -g 'daemon off;'"]
+CMD ["/bin/sh", "-c", "envsubst '${AUTH_UPSTREAM} ${ADMIN_UPSTREAM} ${EXTERNAL_SCHEME}' < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf && envsubst '${CONSOLE_LOGIN_BASE} ${CONSOLE_AUTH_BASE} ${CONSOLE_ADMIN_BASE} ${CONSOLE_TENANT} ${CONSOLE_CLIENT_ID}' < /etc/nginx/templates/config-console.json.template > /usr/share/nginx/config/config.json && : > /usr/share/nginx/config/realip.conf && for cidr in $(echo $TRUSTED_PROXIES | tr ',' ' '); do printf 'set_real_ip_from %s;\\n' $cidr >> /usr/share/nginx/config/realip.conf; done && exec nginx -g 'daemon off;'"]

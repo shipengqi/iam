@@ -6,7 +6,9 @@ config:
   consoleOrigin: "https://console.example.com"
   pagesBaseURL: "http://localhost:5173"
   cookieSecure: "true"
-  trustedProxies: ""
+  # 会转发 X-Forwarded-For 的代理网段（Ingress controller 与 pages/console Pod）；
+  # 按集群实际 Pod CIDR 修改，留空会让 Gin 把 ClientIP 退化成代理 IP。
+  trustedProxies: "10.244.0.0/16"
   corsAllowedOrigins: "https://console.example.com,https://pages.example.com"
   webauthnRPID: "auth.example.com"
   webauthnRPOrigins: "https://auth.example.com"

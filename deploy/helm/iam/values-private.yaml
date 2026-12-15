@@ -7,7 +7,9 @@ config:
   pagesBaseURL: "https://pages.corp.com"
   # Cookie 始终 host-only；跨域登录走 OIDC 授权重定向，不共享父域 Cookie。
   cookieSecure: "true"
-  trustedProxies: ""
+  # 会转发 X-Forwarded-For 的代理网段（Ingress controller 与 pages/console Pod）；
+  # 按集群实际 Pod CIDR 修改，留空会让 Gin 把 ClientIP 退化成代理 IP。
+  trustedProxies: "10.244.0.0/16"
   corsAllowedOrigins: "https://console.corp.com,https://pages.corp.com"
   webauthnRPID: "auth.corp.com"
   webauthnRPOrigins: "https://auth.corp.com"

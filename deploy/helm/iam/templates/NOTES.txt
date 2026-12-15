@@ -21,5 +21,8 @@ IAM {{ .Chart.AppVersion }} 已安装到命名空间 {{ .Release.Namespace }}。
   - 默认 MQ_DRIVER={{ .Values.config.mqDriver }}，跨进程部署请确认 broker 地址。
   - secrets.mfaEncryptionKey 与 secrets.idpEncryptionKey 必须是 32 字节标准 base64 随机值
     （或设置 secrets.create=false 并指向 existingSecret）；服务启动时校验，缺失即退出。
+  - config.trustedProxies 必须覆盖所有转发 X-Forwarded-For 的代理网段（Ingress controller
+    与 pages/console Pod，默认 10.244.0.0/16 需按集群 Pod CIDR 调整）；留空会让限流与审计
+    IP 全部落到代理 IP。
   - 迁移任务默认关闭；首次部署请先设置 migration.enabled=true 并确认 DB_DSN。
     开启后迁移作为 pre-install/pre-upgrade Job 先于业务 Pod 执行，可重复执行（幂等）。

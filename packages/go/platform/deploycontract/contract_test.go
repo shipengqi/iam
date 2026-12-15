@@ -401,3 +401,95 @@ func rootPath(t *testing.T) string {
 	}
 	return root
 }
+
+// Edge nginx and the frontend proxies must never append client-supplied
+// X-Forwarded-For values. The edge overwrites with the direct peer; frontend
+// containers resolve the real client through TRUSTED_PROXIES via realip and
+// then overwrite again before forwarding to auth/admin.
+func TestNginxOverwritesForwardedFor(t *testing.T) {
+	root := rootPath(t)
+	nginxFiles := []string{
+		"deploy/ecs/nginx.conf.template",
+		"deploy/docker/nginx-pages.conf",
+		"deploy/docker/nginx-console.conf",
+	}
+	for _, rel := range nginxFiles {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if strings.Contains(text, "$proxy_add_x_forwarded_for") {
+			t.Errorf("%s still appends client-supplied X-Forwarded-For", rel)
+		}
+		if !strings.Contains(text, "proxy_set_header X-Forwarded-For $remote_addr;") {
+			t.Errorf("%s must overwrite X-Forwarded-For with $remote_addr", rel)
+		}
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "proxy_set_header X-Forwarded-For") &&
+				!strings.Contains(line, "$remote_addr") {
+				t.Errorf("%s forwards non-overwritten X-Forwarded-For line: %s", rel, strings.TrimSpace(line))
+			}
+		}
+	}
+	for _, rel := range nginxFiles[1:] {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"real_ip_header X-Forwarded-For;",
+			"real_ip_recursive on;",
+			"include /usr/share/nginx/config/realip.conf;",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s missing %q for trusted-upstream realip", rel, want)
+			}
+		}
+	}
+}
+
+// Every deployed topology must configure TRUSTED_PROXIES with the proxy CIDR:
+// otherwise Gin ignores X-Forwarded-For and all clients collapse to one proxy
+// IP (global rate-limit bucket and wrong audit/ABAC IPs).
+func TestTrustedProxiesConfiguredForDeployments(t *testing.T) {
+	root := rootPath(t)
+	for _, rel := range []string{
+		"deploy/helm/iam/values.yaml",
+		"deploy/helm/iam/values-saas.yaml",
+		"deploy/helm/iam/values-private.yaml",
+	} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		re := regexp.MustCompile(`(?m)^\s*trustedProxies:\s*"([^"]*)"`)
+		m := re.FindStringSubmatch(string(data))
+		if len(m) != 2 || strings.TrimSpace(m[1]) == "" {
+			t.Errorf("%s must set a non-empty config.trustedProxies CIDR", rel)
+		}
+	}
+	for _, target := range []deploycontract.Target{deploycontract.TargetECSRuntime, deploycontract.TargetECSFrontend} {
+		found := false
+		for _, line := range strings.Split(deploycontract.RenderEnv(target, ""), "\n") {
+			if !strings.HasPrefix(line, "TRUSTED_PROXIES=") {
+				continue
+			}
+			found = true
+			if strings.TrimSpace(strings.TrimPrefix(line, "TRUSTED_PROXIES=")) == "" {
+				t.Errorf("%s renders empty TRUSTED_PROXIES", target)
+			}
+		}
+		if !found {
+			t.Errorf("%s does not render TRUSTED_PROXIES", target)
+		}
+	}
+	deploy, err := os.ReadFile(filepath.Join(root, "deploy/ecs/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(deploy), `docker network inspect "$NETWORK"`) {
+		t.Error("deploy.sh must derive the proxy network CIDR from the Docker network for TRUSTED_PROXIES")
+	}
+}

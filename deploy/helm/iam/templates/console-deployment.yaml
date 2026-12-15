@@ -35,6 +35,8 @@ spec:
               value: {{ printf "http://%s-admin:%v" (include "iam.fullname" .) .Values.admin.service.port | quote }}
             - name: EXTERNAL_SCHEME
               value: {{ .Values.config.externalScheme | quote }}
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.config.trustedProxies | quote }}
             - name: CONSOLE_LOGIN_BASE
               value: {{ .Values.config.pagesBaseURL | quote }}
             - name: CONSOLE_AUTH_BASE

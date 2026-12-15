@@ -31,21 +31,21 @@ http {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location /oauth2/ {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location /.well-known/ {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     # SDK issuer 带 /t/<tenant>；租户前缀下的认证端点同样必须到 auth-service，
@@ -54,13 +54,14 @@ http {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location / {
       proxy_pass http://pages:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
   }
 
@@ -87,21 +88,21 @@ http {
       proxy_pass http://admin-apiserver:8081;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location /oauth2/ {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location /.well-known/ {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     # 管理台也会在 issuer 后拼 /t/<tenant>；同样转发到 auth-service。
@@ -109,13 +110,14 @@ http {
       proxy_pass http://auth-service:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location / {
       proxy_pass http://console:8080;
       proxy_set_header Host $host;
       proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Forwarded-For $remote_addr;
     }
   }
 }

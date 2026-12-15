@@ -65,7 +65,8 @@ config:
   passwordHashArgon2Threads: "4"
   # COOKIE_SECURE: true/false force a policy; auto uses TLS or trusted proxy, never a silent fallback
   cookieSecure: "true"
-  trustedProxies: ""
+  # TRUSTED_PROXIES: comma-separated IP/CIDR of every reverse proxy hop (Ingress controller and pages/console pods); adjust to the cluster Pod CIDR. Empty makes Gin ignore X-Forwarded-For and collapse ClientIP to the direct proxy IP
+  trustedProxies: "10.244.0.0/16"
   corsAllowedOrigins: ""
   corsAllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
   corsAllowHeaders: "Authorization,Content-Type,X-Tenant-ID,X-Org-ID,X-Resource-Owner,Idempotency-Key"

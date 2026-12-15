@@ -33,6 +33,8 @@ spec:
               value: {{ printf "http://%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.port | quote }}
             - name: EXTERNAL_SCHEME
               value: {{ .Values.config.externalScheme | quote }}
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.config.trustedProxies | quote }}
             - name: PAGES_TENANT_ID
               value: {{ .Values.config.pagesTenantID | quote }}
             - name: PAGES_ISSUER

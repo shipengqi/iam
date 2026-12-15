@@ -10,7 +10,7 @@
 |---|---|---|
 | `RABBITMQ_URL` / `KAFKA_BROKERS` | `packages/go/platform/mq/open.go` | 样例中的旧 `MQ_URL` 已移除；Kafka 新增 `KAFKA_TLS`、`KAFKA_SASL_MECHANISM`、`KAFKA_USERNAME`、`KAFKA_PASSWORD`，非法机制或缺凭据启动失败 |
 | `REDIS_URL` | `apps/auth-service/cmd/auth-service/main.go` | 优先于 `REDIS_ADDR`；`rediss://` 由 go-redis 启用 TLS 并解析用户名/密码/DB |
-| `COOKIE_SECURE` / `TRUSTED_PROXIES` | `packages/go/platform/httpmiddleware/transport.go` | `auto` 按直连 TLS 或受控代理判定；显式 `true/false` 为部署级开关；`TRUSTED_PROXIES` 只匹配直接对端 IP/CIDR |
+| `COOKIE_SECURE` / `TRUSTED_PROXIES` | `packages/go/platform/httpmiddleware/transport.go` | `auto` 按直连 TLS 或受控代理判定；显式 `true/false` 为部署级开关；`TRUSTED_PROXIES` 只匹配直接对端 IP/CIDR，必须覆盖所有转发 `X-Forwarded-For` 的代理网段（ECS 由部署脚本读取代理 Docker 网络 IPv4 网段注入；Helm 默认 `10.244.0.0/16`，需按集群 Pod CIDR 调整）；留空时 Gin 忽略 `X-Forwarded-For`，ClientIP 退化为直接对端代理 IP |
 | `CORS_ALLOWED_ORIGINS` | `httpmiddleware.CORS` | 精确白名单，空值不发送任何跨域头；Chart 现在显式注入。只有精确命中才回显 `Origin` 并下发 `Access-Control-Allow-Credentials: true`；配置 `*` 只得到无凭据的 `Access-Control-Allow-Origin: *`。启用 CORS 时无论是否命中都追加 `Vary: Origin` |
 | `PAGES_BASE_URL`、`WEBAUTHN_RP_ID`、`WEBAUTHN_RP_ORIGINS`、`RATE_LIMIT_*`、`AUTH_RESOURCE_AUDIENCE`、`POLICY_RECONCILE_SECONDS` | auth-service main / webauthn config | Chart 与 profile 均显式注入，不用构建期默认值代替。`PAGES_BASE_URL` 同时是 console `loginBase` 的唯一来源（Helm 由同一 `pagesBaseURL` 注入），占位/非法地址按 `platform/pagelinks` 契约 fail-closed |
 | `MFA_ENCRYPTION_KEY`、`IDP_ENCRYPTION_KEY` | `authapp.LoadConfig`、`admin-apiserver` / `worker` 的 `LoadConfig`（`secret.Configure`） | 必须是标准 Base64 编码的 32 字节；`APP_ENV` 不是 `dev`/`test` 时缺一即启动失败，绝不退回明文。占位值（`REPLACE_WITH_*` / `CHANGE_ME*`）、非 32 字节、本地开发固定密钥在非 dev/test 环境一律拒绝；任意字符串不再经 SHA-256 兜底当密钥（用旧口令加密的历史密文需在换成合法密钥后重存）。Chart Secret 用 `required` 强制提供，`values.yaml` 默认空串 |
@@ -23,6 +23,7 @@
 ## 2. 代理与 Cookie 的信任边界
 
 - `Secure` 判定只由部署策略给出：直连 TLS 为 true；代理终止 TLS 时，只有 `RemoteAddr` 命中 `TRUSTED_PROXIES` 才读 `X-Forwarded-Proto`，且只取最后一值（受控代理应覆盖而非追加该头）。客户端自带的 `X-Forwarded-For` 不参与信任判定。
+- 边缘代理（ECS `deploy/ecs/nginx.conf.template`）与前端容器 nginx（`nginx-pages.conf` / `nginx-console.conf`）都用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖该头，禁止 `$proxy_add_x_forwarded_for` 追加客户端自带值。前端容器位于边缘/Ingress 之后时，通过 `real_ip_header X-Forwarded-For` + `real_ip_recursive on` 只信任 `TRUSTED_PROXIES` 声明的直接上游来还原真实客户端地址，再覆盖转发给 auth/admin；后端 Gin 只在直接对端命中 `TRUSTED_PROXIES` 时读取该头，因此多跳链路保留真实客户端 IP 且客户端无法伪造。限流、审计与 ABAC 的客户端 IP 都依赖这一配置，留空会把所有用户折叠到代理 IP。
 - 配置值非法（如 `COOKIE_SECURE=yes`、非法 CIDR）在 auth 启动期退出，不降级为不安全 Cookie。
 - 五个交付点（账密、登录期 MFA、Passkey、联邦、补充认证）与两个清除点共用注入的同一判定；未注入时仍按 `r.TLS != nil`，旧单测语义不变。
 - 生产使用 `COOKIE_SECURE=true` 的显式 HTTPS 策略；`TRUSTED_PROXIES` 路径由单元测试与真实代理头用例覆盖。
@@ -30,7 +31,7 @@
 ## 3. 静态前端运行配置
 
 - `deploy/docker/Dockerfile.pages` / `Dockerfile.console` 在容器启动时用 `envsubst` 从环境变量生成 `/config.json` 与 Nginx 配置；同一份构建产物可部署到不同域名。
-- 两个前端镜像基于 `nginx/nginx-unprivileged`，以 UID/GID `101` 非 root 运行，容器内监听 `8080`。Helm 下容器根文件系统只读，`/etc/nginx/conf.d`、`/usr/share/nginx/config`、`/tmp` 由 emptyDir 提供写权限；Service 端口仍是 `80`，`targetPort` 按命名端口 `http` 解析到 `8080`，ECS 边缘代理同指 `8080`。
+- 两个前端镜像基于 `nginx/nginx-unprivileged`，以 UID/GID `101` 非 root 运行，容器内监听 `8080`；启动时按 `TRUSTED_PROXIES` 生成 `/usr/share/nginx/config/realip.conf` 供 nginx 的 realip 模块引用。Helm 下容器根文件系统只读，`/etc/nginx/conf.d`、`/usr/share/nginx/config`、`/tmp` 由 emptyDir 提供写权限；Service 端口仍是 `80`，`targetPort` 按命名端口 `http` 解析到 `8080`，ECS 边缘代理同指 `8080`。
 - pages 前端优先使用 URL 查询参数，其次同源 `/config.json`，最后才是原默认值；控制台在 React 挂载前加载一次运行配置。
 - Nginx 模板把 `/api`、`/oauth2`、`/.well-known` 代理到真实服务：pages 只到 auth；console 的 `/api` 到 admin、`/oauth2` 到 auth。Chart 增加 console Deployment/Service/Ingress host，pages/console 容器注入外部上游与 scheme。
 - `/config.json` 只含非敏感外部 URL/租户/client 配置，响应 `Cache-Control: no-store`。

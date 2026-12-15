@@ -196,6 +196,15 @@ CONSOLE_URL="$IAM_ECS_CONSOLE_URL"
 if [ "$PARTIAL" != "1" ]; then
 mkdir -p "$REMOTE_DEPLOY/certs"
 
+# 边缘代理与业务容器位于同一个 Docker 网络。TRUSTED_PROXIES 使用该网络的
+# IPv4 网段，Gin 才会信任代理覆盖后的 X-Forwarded-For，同时拒绝客户端伪造头；
+# 留空会让所有请求的 ClientIP 退化成代理容器 IP，触发全局限流与错误审计 IP。
+PROXY_SUBNET="$(docker network inspect "$NETWORK" --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\// {print; exit}')"
+if [ -z "$PROXY_SUBNET" ]; then
+  echo "cannot determine IPv4 subnet for Docker network $NETWORK" >&2
+  exit 1
+fi
+
 # 容器内通过可配置的基础设施容器名访问已有服务；凭据沿用远端 0600 配置。
 tmp_env="$(mktemp)"
 # BEGIN deploycontract-generated blacklist
@@ -230,7 +239,7 @@ PASSWORD_HASH_BCRYPT_COST=
 PASSWORD_LEAK_MODE=
 PASSWORD_LEAK_TIMEOUT_MS=
 REDIS_ADDR=$REDIS_HOST:6379
-TRUSTED_PROXIES=
+TRUSTED_PROXIES=$PROXY_SUBNET
 WEBAUTHN_RP_ID=$PAGES_HOST
 WEBAUTHN_RP_ORIGINS=$PAGES_URL
 # END deploycontract-generated runtime.env
@@ -252,6 +261,7 @@ EXTERNAL_SCHEME=https
 PAGES_CLIENT_ID=$PAGES_CLIENT_ID
 PAGES_ISSUER=$PAGES_URL
 PAGES_TENANT_ID=$TENANT
+TRUSTED_PROXIES=$PROXY_SUBNET
 # END deploycontract-generated frontend.env
 EOF
 chmod 600 "$REMOTE_DEPLOY/frontend.env"
