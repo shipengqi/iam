@@ -35,6 +35,8 @@
 - pages 前端优先使用 URL 查询参数，其次同源 `/config.json`，最后才是原默认值；控制台在 React 挂载前加载一次运行配置。
 - Nginx 模板把 `/api`、`/oauth2`、`/.well-known` 代理到真实服务：pages 只到 auth；console 的 `/api` 到 admin、`/oauth2` 到 auth。Chart 增加 console Deployment/Service/Ingress host，pages/console 容器注入外部上游与 scheme。
 - `/config.json` 只含非敏感外部 URL/租户/client 配置，响应 `Cache-Control: no-store`。
+- 三份 nginx（ECS 边缘 `deploy/ecs/nginx.conf.template`、`nginx-pages.conf`、`nginx-console.conf`）统一输出浏览器安全基线：`Strict-Transport-Security`（`max-age=31536000`，不含 `includeSubDomains`）、`Content-Security-Policy`（`script-src 'self'`、`frame-ancestors 'none'`、`object-src 'none'`、`connect-src 'self' https:`，允许品牌 Logo 的外链 `https:` 图片与 `data:` 验证码图片）、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy`，并关闭 `server_tokens`。带自有 `add_header` 的 location（`/config.json`）重复整组基线，避免 nginx 覆盖继承。请求体上限 `client_max_body_size 2m` 与后端 1 MiB JSON 上限同量级，代理连接/读写超时分别为 5s/60s/60s。前端容器的每次 `proxy_pass` 都补 `proxy_set_header Host $host`，保留公网 Host 供 issuer/redirect/cookie 使用。
+- ECS 边缘入口额外完成 TLS 与会话硬化（只启用 TLS 1.2/1.3、前向保密套件、`ssl_prefer_server_ciphers on`、共享会话缓存、`ssl_session_tickets off`），并用 `listen 443 ssl default_server` + `return 444` 的默认 server 拒绝未知 Host（仅 `/healthz` 返回 200 供容器健康检查），避免落到任一真实站点。由 `deploycontract` 测试守护。
 
 ## 4. 其他接线修复
 

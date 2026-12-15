@@ -59,6 +59,7 @@
 - **前端镜像非 root 冒烟**：`Dockerfile.pages` / `Dockerfile.console` 已换成 `nginx/nginx-unprivileged`（UID 101、监听 8080），需重新构建镜像确认容器以 101 启动、`:8080/healthz` 与 `/config.json` 可访问，并在真实集群确认 Helm `pages`/`console` 在只读根文件系统 + emptyDir 下不重启。
 - **运行时非 root 与迁移 Job 冒烟**：ECS 常驻服务已移除 `user: "0:0"` 与种子挂载（镜像内 `iam` 用户运行），`Dockerfile.migrate` 改为 `iam` 用户，Helm 迁移 Job 已补非 root/只读根/降权 securityContext；需在真实 ECS 重建确认一次性 `--initialize-only` 仍能读取 0600 种子且运行期容器 UID 非 0，并在真实集群确认迁移 Job 在只读根下成功执行。
 - **Helm 安全默认与 gRPC mTLS 集群验收**：Chart 已将 `RABBITMQ_URL` / `REDIS_URL` 移入 Secret、DB DSN 默认 `sslmode=require`、prod 强制启用 gRPC mTLS（证书挂载 `/etc/iam/grpc-tls`）并在 `appEnv=prod` 时拒绝空 Ingress TLS；管理端 Ingress 默认关闭且开启时必须配置来源白名单。需在真实集群渲染并部署验证：gRPC 证书 Secret 挂载后 auth/admin 互认成功、Ingress TLS 与 admin 白名单按预期生效、DB 使用 TLS 连接。
+- **入口安全头与 CSP 验收**：三份 nginx 已统一输出 HSTS/CSP/XFO/nosniff/Referrer-Policy/Permissions-Policy，并限制请求体、代理超时与 `Host` 转发；ECS 额外启用 TLS 套件/会话硬化与未知 Host `444` 默认 server。需在真实 ECS/Helm 入口用浏览器与 `curl -I` 确认：安全头实际到达、未知 Host 被断开、托管登录/控制台/品牌外链 Logo 不被 CSP 拦截、既有 e2e 不因 CSP 或 2 MiB 体积上限失败。
 - **浏览器与身份源**：真实外部 IdP/LDAP/SAML 对接、完整浏览器全链路 e2e 的真实依赖复跑。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`；14 条 e2e 失败修复与自助联邦绑定 UI 见 P1-A。
 - **授权面真库/全链路**：000036/000037 在 PG/MySQL 双库实跑、demo-rp 全链路 e2e 仍未见完成记录（全局验收清单）。
 

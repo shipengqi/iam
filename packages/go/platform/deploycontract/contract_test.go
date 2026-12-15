@@ -450,6 +450,139 @@ func TestNginxOverwritesForwardedFor(t *testing.T) {
 	}
 }
 
+var nginxSecurityHeaders = []string{
+	"Strict-Transport-Security",
+	"Content-Security-Policy",
+	"X-Frame-Options",
+	"X-Content-Type-Options",
+	"Referrer-Policy",
+	"Permissions-Policy",
+}
+
+// nginxEnclosingBlock returns the brace-matched location block around line at.
+// nginx drops the inherited add_header set as soon as a child defines its own
+// add_header, so the caller uses this to prove that every location which adds
+// a header repeats the security baseline.
+func nginxEnclosingBlock(lines []string, at int) string {
+	locationLine := regexp.MustCompile(`^\s*location\b`)
+	start := -1
+	for i := at; i >= 0; i-- {
+		if locationLine.MatchString(lines[i]) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	depth := 0
+	for i := start; i < len(lines); i++ {
+		depth += strings.Count(lines[i], "{")
+		depth -= strings.Count(lines[i], "}")
+		if depth == 0 && i > start {
+			return strings.Join(lines[start:i+1], "\n")
+		}
+	}
+	return strings.Join(lines[start:], "\n")
+}
+
+func isSecurityHeader(line string) bool {
+	for _, name := range nginxSecurityHeaders {
+		if strings.Contains(line, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Edge nginx terminates TLS and the frontend images terminate plain HTTP behind
+// an ingress. All three must emit the browser security baseline, bound request
+// bodies and proxy timeouts, forward the original Host, and (edge only) harden
+// TLS and refuse unknown virtual hosts instead of serving a default site.
+func TestNginxSecurityHardening(t *testing.T) {
+	root := rootPath(t)
+	// Edge nginx terminates TLS itself; the container configs do not.
+	for _, tc := range []struct {
+		rel  string
+		edge bool
+	}{
+		{"deploy/ecs/nginx.conf.template", true},
+		{"deploy/docker/nginx-pages.conf", false},
+		{"deploy/docker/nginx-console.conf", false},
+	} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tc.rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"server_tokens off;",
+			"client_max_body_size 2m;",
+			"proxy_connect_timeout 5s;",
+			"proxy_send_timeout 60s;",
+			"proxy_read_timeout 60s;",
+			`Strict-Transport-Security "max-age=31536000" always;`,
+			`X-Frame-Options "DENY" always;`,
+			`X-Content-Type-Options "nosniff" always;`,
+			`Referrer-Policy "strict-origin-when-cross-origin" always;`,
+			`Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=()" always;`,
+			"default-src 'self'",
+			"script-src 'self'",
+			"object-src 'none'",
+			"frame-ancestors 'none'",
+			"base-uri 'self'",
+			"connect-src 'self' https:",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s missing security directive %q", tc.rel, want)
+			}
+		}
+
+		// Every proxy_pass hop must preserve the external Host so OIDC issuer,
+		// redirect_uri and cookie host stay the public origin.
+		if got, want := strings.Count(text, "proxy_pass "), strings.Count(text, "proxy_set_header Host $host;"); got != want {
+			t.Errorf("%s has %d proxy_pass but %d Host forwards", tc.rel, got, want)
+		}
+
+		// A location that adds any header must repeat the whole baseline, since
+		// defining one add_header discards the inherited set.
+		lines := strings.Split(text, "\n")
+		for i, line := range lines {
+			if !strings.Contains(line, "add_header") || isSecurityHeader(line) {
+				continue
+			}
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			block := nginxEnclosingBlock(lines, i)
+			for _, name := range nginxSecurityHeaders {
+				if !strings.Contains(block, name) {
+					t.Errorf("%s location adding %q drops inherited %s",
+						tc.rel, strings.TrimSpace(line), name)
+				}
+			}
+		}
+
+		if !tc.edge {
+			continue
+		}
+		for _, want := range []string{
+			"listen 443 ssl default_server;",
+			"return 444;",
+			"ssl_protocols TLSv1.2 TLSv1.3;",
+			"ssl_ciphers 'ECDHE-",
+			"ssl_prefer_server_ciphers on;",
+			"ssl_session_cache shared:SSL:",
+			"ssl_session_timeout 1d;",
+			"ssl_session_tickets off;",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s missing TLS/catch-all hardening %q", tc.rel, want)
+			}
+		}
+	}
+}
+
 // Every deployed topology must configure TRUSTED_PROXIES with the proxy CIDR:
 // otherwise Gin ignores X-Forwarded-For and all clients collapse to one proxy
 // IP (global rate-limit bucket and wrong audit/ABAC IPs).
