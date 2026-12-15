@@ -72,10 +72,22 @@ func (r *OIDCRouter) par(c *gin.Context) {
 		CodeChallengeMethod: form.Get("code_challenge_method"),
 		Resource:            form.Get("resource"), TenantID: tenantID,
 	}
+	if !client.AllowsRedirect(authReq.RedirectURI) {
+		protocolFail(w, oidc.ProtocolError("invalid_request", "redirect_uri is not registered"))
+		return
+	}
+	if authReq.Resource == "" {
+		authReq.Resource = oidc.UserinfoAudience
+		form.Set("resource", authReq.Resource)
+	}
 	// 授权参数在这里完成全部校验，authorize 阶段不再重复判断：
 	// 注册范围、grant、audience、PKCE 格式任何一项不合法都提前失败。
 	if err := client.Check("authorization_code", authReq.Scope, authReq.Resource); err != nil {
 		protocolFail(w, err)
+		return
+	}
+	if !sliceContains(strings.Fields(authReq.Scope), "openid") {
+		protocolFail(w, oidc.ProtocolError("invalid_scope", "openid scope is required"))
 		return
 	}
 	if err := authReq.Validate(); err != nil {

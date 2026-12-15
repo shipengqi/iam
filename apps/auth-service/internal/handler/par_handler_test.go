@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -214,5 +216,81 @@ func TestPARTenantScopedEndpoint(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("cross-tenant status = %d, want 400; body = %s", w.Code, w.Body.String())
+	}
+}
+
+// TestPARRejectsUnregisteredRedirect 证明 PAR 与 authorize 一样校验
+// redirect_uri 的登记与安全形态，未登记的调用方不会拿到 request_uri。
+func TestPARRejectsUnregisteredRedirect(t *testing.T) {
+	r, _, _ := newOIDCRouter()
+	for _, redirect := range []string{
+		"https://evil.example.com/cb",
+		"https://app.example.com/cb#fragment",
+		"",
+	} {
+		q := authorizeParams()
+		q.Set("redirect_uri", redirect)
+		w := pushPAR(t, r, "/oauth2/par", q)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "redirect_uri") {
+			t.Fatalf("redirect_uri %q: status = %d body = %s", redirect, w.Code, w.Body.String())
+		}
+		if w.Header().Get("Location") != "" {
+			t.Fatalf("PAR failure must not redirect: %q", w.Header().Get("Location"))
+		}
+	}
+}
+
+// TestPARRequiresOpenIDScope 证明 PAR 阶段拒绝缺少 openid 的 scope，
+// 与 authorize 的强制 openid 校验保持一致。
+func TestPARRequiresOpenIDScope(t *testing.T) {
+	r, _, _ := newOIDCRouter()
+	q := authorizeParams()
+	q.Set("scope", "profile")
+	w := pushPAR(t, r, "/oauth2/par", q)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_scope") ||
+		!strings.Contains(w.Body.String(), "openid") {
+		t.Fatalf("missing openid: status = %d body = %s", w.Code, w.Body.String())
+	}
+}
+
+// capturingPARStore 记录最后一次推送的完整参数，用于断言 PAR 规范化结果。
+type capturingPARStore struct {
+	last parstore.Record
+}
+
+func (s *capturingPARStore) Push(_ context.Context, rec parstore.Record) (string, error) {
+	s.last = rec
+	return parstore.RequestURIPrefix + "captured", nil
+}
+
+func (s *capturingPARStore) Take(context.Context, string) (parstore.Record, error) {
+	return parstore.Record{}, parstore.ErrInvalidRequestURI
+}
+
+// TestPARDefaultsEmptyResourceToUserinfo 证明未带 resource 时按默认
+// iam-userinfo 校验并保存，authorize 阶段不会拿到空 resource。
+func TestPARDefaultsEmptyResourceToUserinfo(t *testing.T) {
+	store := &capturingPARStore{}
+	r, _, _ := newOIDCRouter(func(opts *testsupport.OIDCRouterOptions) { opts.Pushed = store })
+	q := authorizeParams()
+	q.Del("resource")
+	if w := pushPAR(t, r, "/oauth2/par", q); w.Code != http.StatusCreated {
+		t.Fatalf("PAR status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if got := store.last.Params.Get("resource"); got != oidc.UserinfoAudience {
+		t.Fatalf("stored resource = %q, want %q", got, oidc.UserinfoAudience)
+	}
+}
+
+// TestPARDefaultResourceMustBeRegistered 证明默认 resource 同样走客户端登记
+// 校验：未登记 iam-userinfo 的客户端不能靠省略参数绕过。
+func TestPARDefaultResourceMustBeRegistered(t *testing.T) {
+	r, client, _ := newOIDCRouter()
+	client.ResourceAudiences = []string{oidc.AdminAudience}
+	q := authorizeParams()
+	q.Del("resource")
+	w := pushPAR(t, r, "/oauth2/par", q)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_target") {
+		t.Fatalf("default resource: status = %d body = %s", w.Code, w.Body.String())
 	}
 }
