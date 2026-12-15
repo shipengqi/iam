@@ -45,6 +45,9 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 		"alipay":     AlipayProvider{},
 	}
 	if samlProvider != nil {
+		// SP 基址必须来自本部署 issuer：租户未显式配置 base_url 时不再回落到
+		// localhost，否则元数据与 ACS 会发布成开发机地址（AUTH-32）。
+		samlProvider.issuer = strings.TrimSuffix(issuer, "/")
 		adapters["saml"] = samlProvider
 	}
 	service := &Service{

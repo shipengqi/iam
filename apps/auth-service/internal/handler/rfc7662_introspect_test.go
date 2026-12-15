@@ -214,3 +214,69 @@ func TestLegacyIntrospectPathRemoved(t *testing.T) {
 		t.Fatalf("legacy path status = %d, want 404", w.Code)
 	}
 }
+
+// signRFCIntrospectTokenWithAudiences 签发携带指定 audience 列表的 access token。
+func signRFCIntrospectTokenWithAudiences(t *testing.T, keys *oidc.KeyManager, claims oidc.TokenClaims, audiences []string) string {
+	t.Helper()
+	if claims.Subject == "" {
+		claims.Subject = "u1"
+	}
+	if claims.TenantID == "" {
+		claims.TenantID = "t1"
+	}
+	claims.Audience = audiences[0]
+	claims.Audiences = audiences
+	claims.Purpose = "access"
+	token, err := keys.SignWithContext(context.Background(), claims, time.Hour)
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+	return token
+}
+
+// TestRFC7662IntrospectMatchesAnyRegisteredAudience 调用方登记多个 audience 时，
+// token 命中任意一个即 active；验签只做一次，audience 归属按交集判定。
+func TestRFC7662IntrospectMatchesAnyRegisteredAudience(t *testing.T) {
+	router, keys := newRFCIntrospectRouter(t, []string{
+		"https://a.example/api", "https://b.example/api", "https://c.example/api",
+	})
+	token := signRFCIntrospectTokenWithAudiences(t, keys, oidc.TokenClaims{ClientID: "orders-app"},
+		[]string{"https://c.example/api"})
+	w := rfcIntrospectRequest(t, router, "/oauth2/introspect", token, "t1", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	payload := decodeRFCIntrospection(t, w)
+	if !payload.Active || payload.Audience != "https://c.example/api" {
+		t.Fatalf("registered audience must be active: %+v", payload)
+	}
+}
+
+// TestRFC7662IntrospectRejectsUnregisteredAudience token 自带多个 audience，
+// 但一个都不在调用方登记范围内时必须 inactive。
+func TestRFC7662IntrospectRejectsUnregisteredAudience(t *testing.T) {
+	router, keys := newRFCIntrospectRouter(t, []string{"https://a.example/api"})
+	token := signRFCIntrospectTokenWithAudiences(t, keys, oidc.TokenClaims{},
+		[]string{"https://b.example/api", "https://c.example/api"})
+	w := rfcIntrospectRequest(t, router, "/oauth2/introspect", token, "t1", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if payload := decodeRFCIntrospection(t, w); payload.Active {
+		t.Fatalf("unregistered audiences must be inactive: %+v", payload)
+	}
+}
+
+// TestRFC7662IntrospectRejectsCrossTenantToken 验签成功但 token 租户与调用方
+// 租户不一致时也必须 inactive，不能因 audience 命中而泄漏跨租户身份。
+func TestRFC7662IntrospectRejectsCrossTenantToken(t *testing.T) {
+	router, keys := newRFCIntrospectRouter(t, []string{oidc.UserinfoAudience})
+	token := signRFCIntrospectToken(t, keys, oidc.TokenClaims{TenantID: "t2"})
+	w := rfcIntrospectRequest(t, router, "/oauth2/introspect", token, "t1", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if payload := decodeRFCIntrospection(t, w); payload.Active {
+		t.Fatalf("cross-tenant token must be inactive: %+v", payload)
+	}
+}

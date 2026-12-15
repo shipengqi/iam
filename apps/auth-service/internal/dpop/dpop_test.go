@@ -9,8 +9,10 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -246,4 +248,47 @@ func TestNewVerifierRequiresReplayChecker(t *testing.T) {
 	if _, err := NewVerifier(nil); err == nil {
 		t.Fatal("missing replay checker must fail closed")
 	}
+}
+
+// TestVerifyStillChecksSignatureAfterSingleParse：合并两次 jwt.Parse 之后，
+// 签名仍必须校验；换 payload 或换签名 key 都不能通过。
+func TestVerifyStillChecksSignatureAfterSingleParse(t *testing.T) {
+	const uri = "https://api.example.com/oauth2/token"
+	v, _ := NewVerifier(&memoryReplay{seen: map[string]bool{}})
+
+	t.Run("tampered payload", func(t *testing.T) {
+		key := ecPair(t)
+		proof := signProof(t, key, jwa.ES256(), baseClaims("POST", uri, "jti-payload"), "dpop+jwt")
+		parts := strings.Split(proof, ".")
+		if len(parts) != 3 {
+			t.Fatalf("proof parts = %d", len(parts))
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var claims map[string]any
+		if err := json.Unmarshal(payload, &claims); err != nil {
+			t.Fatal(err)
+		}
+		claims["jti"] = "jti-tampered"
+		mutated, err := json.Marshal(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts[1] = base64.RawURLEncoding.EncodeToString(mutated)
+		if _, err := v.Verify(context.Background(), strings.Join(parts, "."), "POST", uri, ""); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("tampered payload err = %v, want ErrInvalidProof", err)
+		}
+	})
+
+	t.Run("signature from another key", func(t *testing.T) {
+		headerKey := ecPair(t)
+		signer := ecPair(t)
+		proof := signProofWith(t, signer.sign, headerKey.pub, jwa.ES256(),
+			baseClaims("POST", uri, "jti-signer"), "dpop+jwt")
+		if _, err := v.Verify(context.Background(), proof, "POST", uri, ""); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("foreign signature err = %v, want ErrInvalidProof", err)
+		}
+	})
 }

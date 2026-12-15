@@ -100,10 +100,10 @@ func (v *Verifier) Verify(ctx context.Context, raw, method, uri, accessToken str
 	default:
 		return Proof{}, ErrInvalidProof
 	}
-	if _, err := jwt.Parse([]byte(raw), jwt.WithKey(alg, key), jwt.WithValidate(false)); err != nil {
-		return Proof{}, ErrInvalidProof
-	}
-	tok, err := jwt.Parse([]byte(raw), jwt.WithVerify(false), jwt.WithValidate(false))
+	// 验签与读取 claims 只解析一次：jwt.Parse 带 WithKey 时既验证签名又返回
+	// 已解析的 token，再解析一次（WithVerify(false)）只是把同一份 JWT 重复
+	// 解码，没有任何额外保证。
+	tok, err := jwt.Parse([]byte(raw), jwt.WithKey(alg, key), jwt.WithValidate(false))
 	if err != nil {
 		return Proof{}, ErrInvalidProof
 	}

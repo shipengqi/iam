@@ -279,6 +279,7 @@ func TestAlipayFederationRoundTrip(t *testing.T) {
 				signer = wrongAliPriv
 			}
 			_, _ = w.Write([]byte(alipaySignedResponse(t, signer, "ali_app", "alipay_user_info_share_response", map[string]any{
+				"code": "10000", "msg": "Success",
 				"user_id": "2088-1", "nick_name": "支付宝用户", "mobile": "13800138000",
 			})))
 		default:
@@ -326,6 +327,58 @@ func TestAlipayFederationRoundTrip(t *testing.T) {
 	}
 	if resolver.ident.Claims["union_id"] != "union-ali" {
 		t.Fatalf("unexpected claims: %+v", resolver.ident.Claims)
+	}
+}
+
+// TestAlipayRejectsUserInfoBusinessFailure 守护 AUTH-32：alipay.user.info.share 的
+// 业务失败（令牌失效、权限不足）同样以 HTTP 200 返回，只能靠响应体 code 判定。
+// 旧实现只检查传输错误，会把空档案当成成功身份交付。
+func TestAlipayRejectsUserInfoBusinessFailure(t *testing.T) {
+	appPriv, aliPub := testAlipayKeyPair(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Form.Get("method") == "alipay.system.oauth.token" {
+			_, _ = w.Write([]byte(alipaySignedResponse(t, appPriv, "ali_app", "alipay_system_oauth_token_response", map[string]any{
+				"user_id": "2088-3", "access_token": "ali-token",
+			})))
+			return
+		}
+		_, _ = w.Write([]byte(alipaySignedResponse(t, appPriv, "ali_app", "alipay_user_info_share_response", map[string]any{
+			"code": "20001", "msg": "invalid auth token",
+		})))
+	}))
+	defer server.Close()
+
+	resolver := &recordingResolver{}
+	svc := newSocialTestService(t, map[string]*domain.IdentityProvider{
+		"ali": {
+			Key: "ali", Type: "alipay", Status: "active",
+			Config: socialConfig(t, domain.IdPConfig{
+				Alipay: &domain.AlipayIdPConfig{
+					AppID: "ali_app", PrivateKey: appPriv, AlipayPublicKey: aliPub,
+					Sandbox: true, Gateway: server.URL,
+				},
+			}),
+		},
+	}, resolver)
+
+	result, err := svc.Begin(context.Background(), "t_test", "ali", "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(result.RedirectURL)
+	state := u.Query().Get("state")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/federation/ali/callback?auth_code=x&state="+state, nil)
+	_, _, _, err = svc.Callback(context.Background(), "t_test", "ali", state, req, false)
+	if err == nil || !strings.Contains(err.Error(), "alipay userinfo error") {
+		t.Fatalf("business failure = %v, want an alipay userinfo error", err)
+	}
+	if resolver.ident != nil {
+		t.Fatal("identity must not be resolved when userinfo reports a business failure")
 	}
 }
 

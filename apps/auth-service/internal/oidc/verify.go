@@ -188,6 +188,13 @@ func (m *KeyManager) VerifyAccessToken(ctx context.Context, token, audience stri
 	}
 	return m.verify(ctx, token, "access", audience)
 }
+
+// VerifyAccessTokenAnyAudience 验签一次并返回 claims，不做 audience 过滤。
+// 调用方必须自行确认 claims.Audiences 与自己登记的 audience 有交集：
+// 逐个 audience 重复调用 VerifyAccessToken 会把同一份 RSA 验签重做 N 次。
+func (m *KeyManager) VerifyAccessTokenAnyAudience(ctx context.Context, token string) (TokenClaims, error) {
+	return m.verify(ctx, token, "access", "")
+}
 func (m *KeyManager) VerifyIDToken(ctx context.Context, token, clientID string) (TokenClaims, error) {
 	if clientID == "" {
 		return TokenClaims{}, errors.New("oidc: expected RP required")

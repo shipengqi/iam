@@ -159,7 +159,7 @@ func TestGitHubEmailLookupRequiresOKStatus(t *testing.T) {
 }
 
 // TestGitHubEmailLookupReadsPrimaryAddress 证明上限与状态码检查没有顺手
-// 把正常路径也关掉：200 的响应仍然取到 primary 邮箱。
+// 把正常路径也关掉：200 的响应仍然取到 primary 且已验证的邮箱。
 func TestGitHubEmailLookupReadsPrimaryAddress(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,8 +171,8 @@ func TestGitHubEmailLookupReadsPrimaryAddress(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "login": "octocat"})
 		case "/user/emails":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"email": "secondary@example.com", "primary": false},
-				{"email": "primary@example.com", "primary": true},
+				{"email": "secondary@example.com", "primary": false, "verified": true},
+				{"email": "primary@example.com", "primary": true, "verified": true},
 			})
 		default:
 			http.NotFound(w, r)
@@ -182,6 +182,32 @@ func TestGitHubEmailLookupReadsPrimaryAddress(t *testing.T) {
 
 	if got := authenticateGitHub(t, server.URL).Email; got != "primary@example.com" {
 		t.Fatalf("email = %q, want the primary address", got)
+	}
+}
+
+// TestGitHubEmailLookupRejectsUnverifiedPrimary 守护 AUTH-32：primary 但未验证的
+// 邮箱不能进入身份档案——按邮箱链接或建号会把它当作已验证事实。
+func TestGitHubEmailLookupRejectsUnverifiedPrimary(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "gh-token", "token_type": "bearer"})
+		case "/user":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 8, "login": "octocat"})
+		case "/user/emails":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"email": "unverified@example.com", "primary": true, "verified": false},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	if got := authenticateGitHub(t, server.URL).Email; got != "" {
+		t.Fatalf("email = %q, want empty: an unverified primary address must not be used", got)
 	}
 }
 

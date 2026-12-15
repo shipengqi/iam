@@ -6,9 +6,11 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -193,4 +195,172 @@ func TestRefreshOperationSameOperationLeaseIsNotTreatedAsAcquired(t *testing.T) 
 	if calls != 0 {
 		t.Fatalf("in-progress request must not sign a second branch, calls = %d", calls)
 	}
+}
+
+// countingHook 只记录客户端实际发出的命令名，用来断言脚本走 EVALSHA
+// 而不是每次轮换都把整段 Lua 源码重传给 Redis。
+type countingHook struct {
+	mu    sync.Mutex
+	names []string
+}
+
+func (h *countingHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *countingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		h.add(cmd.Name())
+		return next(ctx, cmd)
+	}
+}
+
+func (h *countingHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			h.add(cmd.Name())
+		}
+		return next(ctx, cmds)
+	}
+}
+
+func (h *countingHook) add(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.names = append(h.names, name)
+}
+
+func (h *countingHook) count(name string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	total := 0
+	for _, got := range h.names {
+		if got == name {
+			total++
+		}
+	}
+	return total
+}
+
+func (h *countingHook) reset() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.names = nil
+}
+
+func (h *countingHook) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.names...)
+}
+
+// newMiniredisCommitBackend 跑真实 Lua（miniredis 支持 EVAL/EVALSHA/SCRIPT），
+// 不需要外部 Redis；生产脚本的缓存行为由计数 hook 观察。
+func newMiniredisCommitBackend(t *testing.T) (*redisCommitBackend, *redis.Client, *countingHook) {
+	t.Helper()
+	server, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	hook := &countingHook{}
+	rdb.AddHook(hook)
+	t.Cleanup(func() {
+		_ = rdb.Close()
+		server.Close()
+	})
+	return NewRedisCommitBackend(rdb), rdb, hook
+}
+
+func seedRedisRefreshRecord(t *testing.T, rdb *redis.Client, token string) {
+	t.Helper()
+	rec := refreshRecord{UserID: "u1", TenantID: "t1", ClientID: "app1", FamilyID: "fam",
+		ExpiresAt: time.Now().Add(time.Hour), CredentialVersion: 1}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rdb.Set(context.Background(), refreshTokenKey(token), raw, time.Hour).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func redisCommitTestInput(binding refreshBinding) refreshCommitInput {
+	return refreshCommitInput{
+		NewToken: binding.Token + "-next",
+		Used: refreshRecord{UserID: "u1", TenantID: "t1", FamilyID: "fam", Used: true},
+		Next: refreshRecord{UserID: "u1", TenantID: "t1", ClientID: "app1", FamilyID: "fam",
+			ExpiresAt: time.Now().Add(time.Hour), CredentialVersion: 1},
+		Result: refreshResult{
+			RequestID: binding.RequestID, Fingerprint: binding.Fingerprint,
+			OldTokenDigest: binding.digest(), NewToken: binding.Token + "-next",
+			CommittedAt: time.Now().UTC(), Facts: RefreshFacts{UserID: "u1", TenantID: "t1"},
+		},
+		OldTTL: time.Hour, ResultTTL: ResultRecoveryWindow,
+	}
+}
+
+// TestRedisCommitFallsBackToEval 脚本未缓存时必须仍能提交：
+// NewScript 的 EVALSHA 失败后由 go-redis 回退到 EVAL。
+func TestRedisCommitFallsBackToEval(t *testing.T) {
+	state, rdb, hook := newMiniredisCommitBackend(t)
+	ctx := context.Background()
+	binding := refreshBinding{Token: "fallback-token", ClientID: "app1", RequestID: "req-1", Fingerprint: "fp-1"}
+	seedRedisRefreshRecord(t, rdb, binding.Token)
+	hook.reset()
+
+	outcome, err := state.Commit(ctx, binding, redisCommitTestInput(binding))
+	if err != nil || outcome != commitOK {
+		t.Fatalf("commit = %v, %v; want OK", outcome, err)
+	}
+	if got := hook.count("evalsha"); got != 1 {
+		t.Fatalf("EVALSHA attempts = %d, want 1 (%v)", got, hook.snapshot())
+	}
+	if got := hook.count("eval"); got != 1 {
+		t.Fatalf("EVAL fallbacks = %d, want 1 (%v)", got, hook.snapshot())
+	}
+}
+
+// TestRedisCommitUsesEvalShaWhenCached 脚本加载后，提交与释放都只发 EVALSHA，
+// 不再每次重传 Lua 源码。
+func TestRedisCommitUsesEvalShaWhenCached(t *testing.T) {
+	state, rdb, hook := newMiniredisCommitBackend(t)
+	ctx := context.Background()
+	if err := commitScript.Load(ctx, rdb).Err(); err != nil {
+		t.Fatalf("load commit script: %v", err)
+	}
+	if err := releaseInflightScript.Load(ctx, rdb).Err(); err != nil {
+		t.Fatalf("load release script: %v", err)
+	}
+	binding := refreshBinding{Token: "cached-token", ClientID: "app1", RequestID: "req-1", Fingerprint: "fp-1"}
+	seedRedisRefreshRecord(t, rdb, binding.Token)
+	hook.reset()
+
+	outcome, err := state.Commit(ctx, binding, redisCommitTestInput(binding))
+	if err != nil || outcome != commitOK {
+		t.Fatalf("commit = %v, %v; want OK", outcome, err)
+	}
+	if err := state.Release(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	if got := hook.count("eval"); got != 0 {
+		t.Fatalf("cached script must not resend source, EVAL = %d (%v)", got, hook.snapshot())
+	}
+	if got := hook.count("evalsha"); got != 2 {
+		t.Fatalf("commit and release must both use EVALSHA, got %d (%v)", got, hook.snapshot())
+	}
+}
+
+// TestRefreshCommitStateContractMiniredis 在没有外部 Redis 的环境里也用真实 Lua
+// 跑一次提交状态契约，覆盖抢占/结果/条件提交。
+func TestRefreshCommitStateContractMiniredis(t *testing.T) {
+	state, rdb, _ := newMiniredisCommitBackend(t)
+	prepareOld := func(ctx context.Context, binding refreshBinding, rec refreshRecord) {
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rdb.Set(ctx, refreshTokenKey(binding.Token), raw, time.Hour).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testCommitStateContract(t, state, prepareOld, nil)
 }

@@ -210,12 +210,16 @@ func containsFactor(factors []string, want string) bool {
 
 // failChallengeConsume 把消费失败映射为精确错误：
 // ErrInvalidChallenge → 401 统一文案；*APIError 原样透传；未知错误 fail-closed 503。
+//
+// 用 errors.As 而非类型断言：被 %w 包装过的 *APIError 必须保留它自己的状态码，
+// 否则一次「限流/冲突」的精确语义会在传输层退化成通用的 503。
 func (r *Router) failChallengeConsume(w http.ResponseWriter, err error) {
 	if errors.Is(err, mfachallenge.ErrInvalidChallenge) {
 		response.Fail(w, invalidMFAChallenge())
 		return
 	}
-	if api, ok := err.(*response.APIError); ok {
+	var api *response.APIError
+	if errors.As(err, &api) {
 		response.Fail(w, api)
 		return
 	}
@@ -264,10 +268,27 @@ func (r *Router) enrollMfa(c *gin.Context) {
 }
 
 // enrollmentSubject 解析「谁在绑定认证器」：受限事务优先，其次已登录会话。
+//
+// 受限事务与 verify/confirm 走同一套前置校验：租户准入 → 事务归属比对 →
+// 原认证代际仍然有效。绑定虽然不交付任何凭据，但它会改写账号的认证器状态，
+// 因此旧事务不能借新的账号状态继续绑定，header 伪造也不能越权定位他人用户。
 func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, string, error) {
 	if mfaToken != "" {
+		ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
+		if err != nil {
+			return "", "", err // 400/403/503 原样上抛，fail-closed。
+		}
 		challenge, err := r.restrictedChallenge(req.Context(), mfaToken)
 		if err != nil {
+			return "", "", err
+		}
+		// 挑战绑定的是服务端写入的租户；header 伪造不得越权定位他人用户。
+		if challenge.TenantID != ticket.TenantID() {
+			return "", "", invalidMFAChallenge()
+		}
+		// 绑定会改写账号状态：因子绑定之前先确认原认证代际仍有效。
+		ctx := domain.WithTenant(req.Context(), ticket.TenantID())
+		if err := r.completionModule.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
 			return "", "", err
 		}
 		return challenge.TenantID, challenge.UserID, nil

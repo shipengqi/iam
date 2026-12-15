@@ -330,6 +330,113 @@ func TestRegisterRejectsDuplicate(t *testing.T) {
 	}
 }
 
+// TestRegisterEmailUsernameDoesNotCollide 守护 AUTH-30：邮箱注册用完整邮箱作
+// username。旧实现取 @ 前本地部分，alice@a.com 与 alice@b.com 会撞上
+// idx_users_tenant_username，注册以 500 收场。
+func TestRegisterEmailUsernameDoesNotCollide(t *testing.T) {
+	store := newMemUserStore()
+	uc, caps := newUsecase(store)
+
+	first, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Email: "alice@a.com", Password: "Str0ng!Pass",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
+	if err != nil {
+		t.Fatalf("first registration: %v", err)
+	}
+	if first.Username != "alice@a.com" {
+		t.Fatalf("username = %q, want the full normalized email", first.Username)
+	}
+
+	second, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Email: "alice@b.com", Password: "Str0ng!Pass",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
+	if err != nil {
+		t.Fatalf("same local part on another domain must register: %v", err)
+	}
+	if second.Username == first.Username {
+		t.Fatalf("usernames collided: %q", second.Username)
+	}
+}
+
+// TestRegisterEmailUsernameFitsColumn 守护列宽：username 是 VARCHAR(64)，
+// 超长邮箱必须在列宽内截断，而不是把写入交给数据库报 500。
+func TestRegisterEmailUsernameFitsColumn(t *testing.T) {
+	store := newMemUserStore()
+	uc, caps := newUsecase(store)
+	long := strings.Repeat("a", 60) + "@example.com"
+
+	user, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Email: long, Password: "Str0ng!Pass",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
+	if err != nil {
+		t.Fatalf("long email registration: %v", err)
+	}
+	if got := len([]rune(user.Username)); got > 64 {
+		t.Fatalf("username length = %d runes, want <= 64 (column width)", got)
+	}
+}
+
+// TestRegisterEmailUsernameTakenGetsSuffix：username 已被占用时必须换名而不是
+// 撞唯一索引。冲突是内部键事实，不能对外产生一条可区分的响应。
+func TestRegisterEmailUsernameTakenGetsSuffix(t *testing.T) {
+	store := newMemUserStore()
+	store.add(&domain.User{ID: "u_taken", TenantID: "t_1", Username: "alice@a.com", Status: "active"})
+	uc, caps := newUsecase(store)
+
+	user, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Email: "alice@a.com", Password: "Str0ng!Pass",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
+	if err != nil {
+		t.Fatalf("registration with taken username: %v", err)
+	}
+	if user.Username == "alice@a.com" {
+		t.Fatalf("username = %q, want a suffixed alternative", user.Username)
+	}
+	if !strings.HasPrefix(user.Username, "alice@a.com") {
+		t.Fatalf("username = %q, want the email prefix preserved", user.Username)
+	}
+}
+
+// TestRegisterUsernameLookupFailureFailsClosed：探测用户名时存储不可用必须
+// 上抛，不能当成「未占用」——那会把冲突推迟到写入，变成 500。
+func TestRegisterUsernameLookupFailureFailsClosed(t *testing.T) {
+	store := &failingUsernameStore{memUserStore: newMemUserStore()}
+	caps := captcha.NewMemoryStore()
+	uc := testsupport.AuthUsecase(store, store, caps,
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		tenantadmission.NewStubAdmission())
+
+	_, err := uc.Register(authCtx(), usecase.RegisterInput{
+		Email: "alice@a.com", Password: "Str0ng!Pass",
+		Captcha: captchaForRegisterBaseline(t, caps),
+	})
+	if err == nil || !strings.Contains(err.Error(), "username lookup unavailable") {
+		t.Fatalf("username lookup failure = %v, want the store error", err)
+	}
+	if store.created != 0 {
+		t.Fatalf("user was created despite the failed lookup: %d", store.created)
+	}
+}
+
+// failingUsernameStore 让用户名探测失败，其余能力沿用内存桩。
+type failingUsernameStore struct {
+	*memUserStore
+	created int
+}
+
+func (s *failingUsernameStore) GetByUsername(context.Context, string) (*domain.User, error) {
+	return nil, errors.New("username lookup unavailable")
+}
+
+func (s *failingUsernameStore) Create(ctx context.Context, u *domain.User) error {
+	s.created++
+	return s.memUserStore.Create(ctx, u)
+}
+
 func TestRegisterRejectsWeakPassword(t *testing.T) {
 	uc, caps := newUsecase(newMemUserStore())
 	_, err := uc.Register(authCtx(), usecase.RegisterInput{

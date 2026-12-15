@@ -27,6 +27,15 @@ func TestShutdownToleratesPartiallyBuiltApp(t *testing.T) {
 	}
 }
 
+// AUTH-35 的剩余缺口：服务器与健康检查都有 nil 守卫，但 logger 没有。
+// Build 在装配 logger 之前失败时，Shutdown 会在收尾日志上 panic。
+func TestShutdownToleratesAppWithoutLogger(t *testing.T) {
+	app := &App{}
+	if err := app.Shutdown(); err != nil {
+		t.Fatalf("Shutdown on App without logger: %v", err)
+	}
+}
+
 // 关闭时必须在停止 gRPC 之前把空服务名和业务服务名都置为 NOT_SERVING：
 // 只改 "" 会让按 "iam.auth.v1.AuthService" 探活的管理面继续看到 SERVING。
 func TestShutdownMarksBothHealthServicesNotServing(t *testing.T) {

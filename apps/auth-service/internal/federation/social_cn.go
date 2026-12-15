@@ -310,6 +310,11 @@ func (p AlipayProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 	if err != nil {
 		return nil, err
 	}
+	// 业务失败（令牌失效、权限不足等）同样以 HTTP 200 返回，只能靠响应体判定：
+	// 不检查就会把空档案当成成功身份交付（AUTH-32）。
+	if info.IsFailure() {
+		return nil, fmt.Errorf("federation: alipay userinfo error: %s", info.Error.Msg)
+	}
 	subject := token.UserId
 	if subject == "" {
 		subject = info.UserId

@@ -70,6 +70,17 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 	})
 }
 
+// audienceInScope 报告 token 的任一 audience 是否落在调用方登记的范围内。
+// 调用方登记多个 audience 时只需一次交集判定，不需要为每个 audience 重做验签。
+func audienceInScope(registered, tokenAudiences []string) bool {
+	for _, audience := range tokenAudiences {
+		if slices.Contains(registered, audience) {
+			return true
+		}
+	}
+	return false
+}
+
 // rfcIntrospect 是 RFC 7662 introspection 端点。调用方用 client_secret_basic
 // 认证；被检查的 token 只在 form body 中传递。标准响应只有 active:true 的
 // token 元数据，资源判定请走 /oauth2/authorize-check。
@@ -121,16 +132,10 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 		writeIntrospection(c.Writer, inactive)
 		return
 	}
-	var claims oidc.TokenClaims
-	verified := false
-	for _, audience := range caller.ResourceAudiences {
-		claims, err = r.keys.VerifyAccessToken(c.Request.Context(), token, audience)
-		if err == nil {
-			verified = true
-			break
-		}
-	}
-	if !verified || claims.TenantID != tenantID {
+	// 验签只做一次：调用方登记多个 audience 时逐个重试会把同一份 RSA 验签
+	// 重复 N 次，而 audience 归属在已验签的 claims 上判定结论完全相同。
+	claims, err := r.keys.VerifyAccessTokenAnyAudience(c.Request.Context(), token)
+	if err != nil || !audienceInScope(caller.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID {
 		writeIntrospection(c.Writer, inactive)
 		return
 	}

@@ -314,11 +314,13 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 	}, nil
 }
 
-// primaryEmail 读取 /user/emails 里标记为 primary 的邮箱。
+// primaryEmail 读取 /user/emails 里标记为 primary 且已验证的邮箱。
 //
 // 失败一律返回空串而不是错误：邮箱只是可选属性，不该让整次登录失败。
 // 但状态码必须检查——旧实现把任意响应体当邮箱列表解，上游 5xx 错误页
 // 只要恰好是 JSON 数组，就会被写进用户档案。
+// verified 同样必须检查：未验证邮箱的归属未经验证，按邮箱链接/建号会把它
+// 当作已验证事实（AUTH-32）。
 func (p GitHubProvider) primaryEmail(ctx context.Context, client *http.Client, endpoint string) string {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -337,9 +339,15 @@ func (p GitHubProvider) primaryEmail(ctx context.Context, client *http.Client, e
 		return ""
 	}
 	for _, item := range list {
-		if primary, ok := item["primary"].(bool); ok && primary {
-			return fmt.Sprint(item["email"])
+		primary, ok := item["primary"].(bool)
+		if !ok || !primary {
+			continue
 		}
+		verified, ok := item["verified"].(bool)
+		if !ok || !verified {
+			continue
+		}
+		return fmt.Sprint(item["email"])
 	}
 	return ""
 }
@@ -548,6 +556,10 @@ type SAMLProvider struct {
 	plainCallback
 	key  *rsa.PrivateKey
 	cert *x509.Certificate
+	// issuer 是本部署的对外基址，由 NewService 注入。SP 的 EntityID/ACS/SLO
+	// 必须落在真实部署地址上：旧实现在配置缺 base_url 时回落到
+	// http://localhost:18080，会把元数据与 ACS 地址发布成只在开发机可达。
+	issuer string
 }
 
 // LoadSAMLKeyPair 从 PEM 文件加载 SP 签名密钥；生产应配置以避免重启后元数据变化。
@@ -612,14 +624,20 @@ func NewSAMLProvider(key *rsa.PrivateKey, cert *x509.Certificate) (*SAMLProvider
 
 func (p *SAMLProvider) Type() string { return "saml" }
 
-func samlBaseURL(cfg *domain.SAMLIdPConfig) string {
+// samlBaseURL 解析 SP 基址：租户显式配置的 base_url 优先，否则用本部署 issuer。
+// 两者都缺失时返回错误而不是回落到 localhost——发布一个只在开发机可达的
+// ACS 地址会让 IdP 把断言投递到错误位置（AUTH-32）。
+func (p *SAMLProvider) samlBaseURL(cfg *domain.SAMLIdPConfig) (string, error) {
 	if cfg != nil && cfg.BaseURL != "" {
-		return strings.TrimSuffix(cfg.BaseURL, "/")
+		return strings.TrimSuffix(cfg.BaseURL, "/"), nil
 	}
-	return "http://localhost:18080"
+	if base := strings.TrimSuffix(p.issuer, "/"); base != "" {
+		return base, nil
+	}
+	return "", errors.New("federation: saml base_url or issuer is required")
 }
 
-func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg domain.IdPConfig, issuer string) (*saml.ServiceProvider, error) {
+func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg domain.IdPConfig) (*saml.ServiceProvider, error) {
 	if cfg.SAML == nil || cfg.SAML.MetadataXML == "" {
 		return nil, errors.New("federation: saml metadata_xml is required")
 	}
@@ -627,7 +645,10 @@ func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg do
 	if err != nil {
 		return nil, err
 	}
-	base := strings.TrimSuffix(issuer, "/")
+	base, err := p.samlBaseURL(cfg.SAML)
+	if err != nil {
+		return nil, err
+	}
 	metadataURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/metadata", base, provider.Key))
 	if err != nil {
 		return nil, err
@@ -650,7 +671,7 @@ func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg do
 }
 
 func (p *SAMLProvider) Begin(ctx context.Context, provider *domain.IdentityProvider, cfg domain.IdPConfig, _ string, state string, stateData *StateData) (BeginResult, error) {
-	sp, err := p.serviceProvider(provider, cfg, samlBaseURL(cfg.SAML))
+	sp, err := p.serviceProvider(provider, cfg)
 	if err != nil {
 		return BeginResult{}, err
 	}
@@ -668,7 +689,7 @@ func (p *SAMLProvider) Begin(ctx context.Context, provider *domain.IdentityProvi
 }
 
 func (p *SAMLProvider) Authenticate(ctx context.Context, provider *domain.IdentityProvider, cfg domain.IdPConfig, _ string, req *http.Request, stateData StateData) (*domain.FederatedIdentity, error) {
-	sp, err := p.serviceProvider(provider, cfg, samlBaseURL(cfg.SAML))
+	sp, err := p.serviceProvider(provider, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -712,7 +733,7 @@ func (p *SAMLProvider) Authenticate(ctx context.Context, provider *domain.Identi
 
 // MetadataXML 返回 Provider 的 SP 元数据。
 func (p *SAMLProvider) MetadataXML(provider *domain.IdentityProvider, cfg domain.IdPConfig) ([]byte, error) {
-	sp, err := p.serviceProvider(provider, cfg, samlBaseURL(cfg.SAML))
+	sp, err := p.serviceProvider(provider, cfg)
 	if err != nil {
 		return nil, err
 	}

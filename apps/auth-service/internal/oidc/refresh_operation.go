@@ -162,8 +162,12 @@ func (o *refreshOperation) commitInput(ctx context.Context, binding refreshBindi
 	if prepared == nil {
 		return empty, nil, time.Time{}, o.unavailable("refresh token preparation failed")
 	}
+	// 提交用 PX 写 TTL，单位是毫秒：0 < remaining < 1ms 会被截断成 PX 0，
+	// Redis 直接拒绝并让本次轮换变成 503。不足一个毫秒的剩余寿命与已过期
+	// 在语义上无法区分（记录写入即过期），因此按「不存在/已过期」拒绝，
+	// 而不是把一次正常的临期轮换报成服务不可用。
 	remaining := time.Until(rec.ExpiresAt)
-	if remaining <= 0 {
+	if remaining < time.Millisecond {
 		return empty, nil, time.Time{}, errRefreshTokenNotFound
 	}
 	used := rec

@@ -244,6 +244,80 @@ func TestSAMLMetadata(t *testing.T) {
 	}
 }
 
+// TestSAMLMetadataUsesServiceIssuer 守护 AUTH-32：租户未配置 base_url 时，SP 基址
+// 必须来自本部署 issuer，而不是回落到 http://localhost:18080——后者会把元数据
+// 与 ACS 发布成只有开发机可达的地址。
+func TestSAMLMetadataUsesServiceIssuer(t *testing.T) {
+	cfg, _ := json.Marshal(domain.IdPConfig{
+		SAML: &domain.SAMLIdPConfig{MetadataXML: testSAMLMetadataXML(t)},
+	})
+	samlProvider, err := NewSAMLProvider(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(
+		&fakeProviderStore{providers: map[string]*domain.IdentityProvider{
+			"saml": {Key: "saml", Type: "saml", Name: "Company IdP", Config: string(cfg), Status: "active"},
+		}}, NewMemoryStateStore(),
+		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}},
+		sessionissue.NewStub(sso.NewMemoryStore()), "https://auth.example.com", samlProvider,
+		completiontest.ForUser(&domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
+	)
+
+	data, err := svc.Metadata(context.Background(), "t_test", "saml")
+	if err != nil {
+		t.Fatalf("Metadata: %v", err)
+	}
+	if !strings.Contains(string(data), "https://auth.example.com/saml/saml/acs") {
+		t.Fatalf("metadata must use the service issuer: %s", data)
+	}
+	if strings.Contains(string(data), "localhost") {
+		t.Fatalf("metadata must not fall back to localhost: %s", data)
+	}
+}
+
+// TestSAMLRequiresBaseURLOrIssuer：base_url 与 issuer 都缺失时必须报错，
+// 不能凭空发布一个 localhost 的 SP 地址。
+func TestSAMLRequiresBaseURLOrIssuer(t *testing.T) {
+	cfg, _ := json.Marshal(domain.IdPConfig{
+		SAML: &domain.SAMLIdPConfig{MetadataXML: testSAMLMetadataXML(t)},
+	})
+	samlProvider, err := NewSAMLProvider(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(
+		&fakeProviderStore{providers: map[string]*domain.IdentityProvider{
+			"saml": {Key: "saml", Type: "saml", Name: "Company IdP", Config: string(cfg), Status: "active"},
+		}}, NewMemoryStateStore(),
+		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}},
+		sessionissue.NewStub(sso.NewMemoryStore()), "", samlProvider,
+		completiontest.ForUser(&domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
+	)
+
+	if _, err := svc.Metadata(context.Background(), "t_test", "saml"); err == nil {
+		t.Fatal("missing base_url and issuer must not produce SP metadata")
+	}
+}
+
+func testSAMLMetadataXML(t *testing.T) string {
+	t.Helper()
+	metadata := saml.EntityDescriptor{
+		EntityID: "https://idp.example.com",
+		IDPSSODescriptors: []saml.IDPSSODescriptor{{
+			SSODescriptor: saml.SSODescriptor{ProtocolSupportEnumeration: "urn:oasis:names:tc:SAML:2.0:protocol"},
+			SingleSignOnServices: []saml.Endpoint{{
+				Binding: saml.HTTPRedirectBinding, Location: "https://idp.example.com/sso",
+			}},
+		}},
+	}
+	raw, err := xml.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestUnsupportedAndMissingProviders(t *testing.T) {
 	svc := newTestService(t, nil)
 	if _, err := svc.Begin(context.Background(), "t_test", "missing", "/"); err != ErrProviderNotFound {

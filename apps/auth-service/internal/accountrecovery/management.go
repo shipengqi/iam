@@ -2,8 +2,10 @@ package accountrecovery
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -23,6 +25,12 @@ func (s *Service) SendVerification(ctx context.Context, userID, actorID string) 
 	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
+		// 「账号不存在」是管理面要明确回答的事实（404）；仓储的其它失败仍按
+		// 状态不可用处理。旧实现一律折成 503，既让管理员拿不到正确语义，
+		// 也让下面的 user == nil 分支永远不可达。
+		if errors.Is(err, usecase.ErrUserNotFound) {
+			return response.NewAPIError(response.CodeNotFound, "user not found", nil)
+		}
 		return response.NewAPIError(response.CodeStateUnavailable, "verification account is unavailable", nil)
 	}
 	if user == nil || user.TenantID != tenantID {

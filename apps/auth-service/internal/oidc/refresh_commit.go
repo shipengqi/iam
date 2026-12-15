@@ -279,6 +279,33 @@ var _ refreshCommitState = (*memoryCommitBackend)(nil)
 
 // ---------- Redis 实现（生产，多副本共享） ----------
 
+// releaseInflightSource 只删除属于本请求的 inflight，避免清掉另一个请求的并发标记。
+const releaseInflightSource = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`
+
+// commitSource 是条件提交的唯一原子实现。
+// 0=提交成功 1=旧 token 不存在 2=已消费 3=并发 4=同次结果已存在 5=数据损坏
+const commitSource = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 1 end
+local ok, rec = pcall(cjson.decode, raw)
+if not ok then return 5 end
+if rec.used == true or rec.revoked == true then return 2 end
+if redis.call('EXISTS', KEYS[3]) == 1 then return 4 end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
+redis.call('SET', KEYS[3], ARGV[5], 'PX', ARGV[6])
+if redis.call('GET', KEYS[4]) == ARGV[7] then redis.call('DEL', KEYS[4]) end
+return 0`
+
+// 两个脚本都走 NewScript：脚本只随进程加载一次，之后是 EVALSHA，
+// 不必每次轮换都把整段 Lua 源码传给 Redis。
+var (
+	releaseInflightScript = redis.NewScript(releaseInflightSource)
+	commitScript          = redis.NewScript(commitSource)
+)
+
 type redisCommitBackend struct{ rdb *redis.Client }
 
 func NewRedisCommitBackend(rdb *redis.Client) *redisCommitBackend {
@@ -322,9 +349,7 @@ func (b *redisCommitBackend) Release(ctx context.Context, binding refreshBinding
 		return err
 	}
 	// 只删除属于本请求的 inflight，避免清掉另一个请求的并发标记。
-	return b.rdb.Eval(ctx, `
-if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
-return 0`, []string{refreshInflightKey(binding)}, binding.RequestID).Err()
+	return releaseInflightScript.Run(ctx, b.rdb, []string{refreshInflightKey(binding)}, binding.RequestID).Err()
 }
 
 func (b *redisCommitBackend) Result(ctx context.Context, binding refreshBinding) (refreshResult, bool, error) {
@@ -366,18 +391,7 @@ func (b *redisCommitBackend) Commit(ctx context.Context, binding refreshBinding,
 		return commitConflict, err
 	}
 	// 0=提交成功 1=旧 token 不存在 2=已消费 3=并发 4=同次结果已存在 5=数据损坏
-	outcome, err := b.rdb.Eval(ctx, `
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 1 end
-local ok, rec = pcall(cjson.decode, raw)
-if not ok then return 5 end
-if rec.used == true or rec.revoked == true then return 2 end
-if redis.call('EXISTS', KEYS[3]) == 1 then return 4 end
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
-redis.call('SET', KEYS[3], ARGV[5], 'PX', ARGV[6])
-if redis.call('GET', KEYS[4]) == ARGV[7] then redis.call('DEL', KEYS[4]) end
-return 0`,
+	outcome, err := commitScript.Run(ctx, b.rdb,
 		[]string{refreshTokenKey(binding.Token), refreshTokenKey(input.NewToken), refreshResultKey(binding), refreshInflightKey(binding)},
 		string(usedBytes), input.OldTTL.Milliseconds(), string(nextBytes), input.OldTTL.Milliseconds(),
 		string(resultBytes), input.ResultTTL.Milliseconds(), binding.RequestID).Int64()

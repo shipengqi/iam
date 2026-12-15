@@ -78,6 +78,15 @@ func (a *App) Run() error {
 	return a.Shutdown()
 }
 
+// log 返回可用的 logger。部分构建的 App（Build 中途失败）可能还没拿到
+// logger，Shutdown 必须能安全走完，而不是在收尾日志上 panic。
+func (a *App) log() *slog.Logger {
+	if a.logger != nil {
+		return a.logger
+	}
+	return slog.Default()
+}
+
 // Shutdown stops accepting work, drains both servers and cancels background
 // workers. It is safe to call after a failed Build with a partially built App.
 func (a *App) Shutdown() error {
@@ -131,10 +140,10 @@ func (a *App) Shutdown() error {
 
 	err := errors.Join(httpErr, grpcErr)
 	if err != nil {
-		a.logger.Error("graceful shutdown failed", "error", err)
+		a.log().Error("graceful shutdown failed", "error", err)
 	}
 	a.Close()
-	a.logger.Info("auth-service stopped")
+	a.log().Info("auth-service stopped")
 	return err
 }
 

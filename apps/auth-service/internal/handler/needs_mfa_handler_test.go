@@ -70,6 +70,7 @@ type needsMFAFixture struct {
 	factors    *authn.MemoryFactorReader
 	adm        *tenantadmission.StubAdmission
 	manager    *mfa.Manager
+	users      *memStore
 	secret     string
 }
 
@@ -131,7 +132,7 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	f := &needsMFAFixture{
 		router: router, uc: uc, oidc: oidcRouter, sessions: sessions,
 		challenges: challenges, issuer: issuer, adm: adm, manager: manager,
-		factors: factors,
+		factors: factors, users: users,
 	}
 	if enroll {
 		enrollment, err := manager.Enroll(context.Background(), "t_1", "u1", "u1")
@@ -471,5 +472,155 @@ func TestMFAWithoutTokenOrSessionStillRejected(t *testing.T) {
 	w := f.verifyStepUp(t, "", "123456")
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// restrictedEnrollToken 断言 401 MFA_ENROLLMENT_REQUIRED 信封并返回受限绑定 token。
+func restrictedEnrollToken(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Code != response.CodeMFAEnrollmentRequired {
+		t.Fatalf("code = %q, want %q; body=%s", env.Error.Code, response.CodeMFAEnrollmentRequired, w.Body.String())
+	}
+	details, _ := env.Error.Details.(map[string]any)
+	token, _ := details["mfa_token"].(string)
+	if token == "" {
+		t.Fatalf("mfa_token missing: %s", w.Body.String())
+	}
+	return token
+}
+
+// enrollWithToken 用受限事务 token 走绑定端点。
+func (f *needsMFAFixture) enrollWithToken(t *testing.T, tenant, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doJSON(t, f.router, "POST", "/api/v1/auth/mfa/enroll",
+		fmt.Sprintf(`{"mfa_token":%q}`, token), tenant)
+}
+
+// TestRestrictedEnrollRejectsCrossTenantToken 覆盖 AUTH-33：受限绑定必须先做租户准入
+// 并比对事务归属。伪造 X-Tenant-ID 不得借他人事务绑定认证器。
+func TestRestrictedEnrollRejectsCrossTenantToken(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, false)
+	token := restrictedEnrollToken(t, f.login(t, "t_1"))
+
+	w := f.enrollWithToken(t, "t_2", token)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("cross-tenant enroll status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeInvalidMFAChallenge {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeInvalidMFAChallenge)
+	}
+	if strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("cross-tenant enroll must not disclose a secret: %s", w.Body.String())
+	}
+}
+
+// TestRestrictedEnrollRequiresTenantAdmission 覆盖 AUTH-33：受限绑定先过 Admit。
+// 没有租户事实时不得凭 token 绑定，也不得回落成默认租户。
+func TestRestrictedEnrollRequiresTenantAdmission(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, false)
+	token := restrictedEnrollToken(t, f.login(t, "t_1"))
+
+	w := f.enrollWithToken(t, "", token)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("tenantless enroll status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeTenantMissing {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeTenantMissing)
+	}
+	if strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("tenantless enroll must not disclose a secret: %s", w.Body.String())
+	}
+}
+
+// TestRestrictedEnrollRejectsStaleEvidence 覆盖 AUTH-33：绑定会改写账号状态，
+// 因此事务签发后推进的凭据代际必须让旧事务失效，而不是继续绑定。
+func TestRestrictedEnrollRejectsStaleEvidence(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, false)
+	token := restrictedEnrollToken(t, f.login(t, "t_1"))
+	// 密码重置/全局下线在事务签发后推进代际。
+	f.users.byID["u1"].CredentialVersion = 2
+
+	w := f.enrollWithToken(t, "t_1", token)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("stale enroll status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeUnauthorized {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeUnauthorized)
+	}
+	if strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("stale evidence must not disclose a secret: %s", w.Body.String())
+	}
+}
+
+// TestRestrictedEnrollAdmissionFailureFailsClosed 覆盖 AUTH-33：准入不可用时
+// 受限绑定必须 fail-closed 上抛原错误，不得降级为「默认放行」。
+func TestRestrictedEnrollAdmissionFailureFailsClosed(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, false)
+	token := restrictedEnrollToken(t, f.login(t, "t_1"))
+	f.adm.SetErr(response.NewAPIError(response.CodeStateUnavailable, "admission unavailable", nil))
+
+	w := f.enrollWithToken(t, "t_1", token)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("admission failure status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeStateUnavailable)
+	}
+	if strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("admission failure must not disclose a secret: %s", w.Body.String())
+	}
+}
+
+// TestNeedsMFAWrappedChallengeErrorKeepsPreciseStatus 覆盖 AUTH-33：
+// 被 %w 包装过的 *APIError 必须保留自己的状态码，不得退化成通用 503。
+func TestNeedsMFAWrappedChallengeErrorKeepsPreciseStatus(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	throttled := response.NewAPIError(response.CodeTooManyRequests, "challenge store throttled", nil)
+	f.rebuildRouter(&failingChallengeStore{err: fmt.Errorf("mfachallenge: consume: %w", throttled)})
+
+	w := f.verify(t, "t_1", token, "000000")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeTooManyRequests {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeTooManyRequests)
+	}
+}
+
+// TestNeedsMFAWrappedInvalidChallengeStaysUniform 守护包装不改变统一文案：
+// 包装过的 ErrInvalidChallenge 仍是 401 INVALID_MFA_CHALLENGE。
+func TestNeedsMFAWrappedInvalidChallengeStaysUniform(t *testing.T) {
+	f := newNeedsMFAFixture(t, true, true)
+	token := needMFAtoken(t, f.login(t, "t_1"))
+	f.rebuildRouter(&failingChallengeStore{
+		err: fmt.Errorf("mfachallenge: consume: %w", mfachallenge.ErrInvalidChallenge),
+	})
+
+	w := f.verify(t, "t_1", token, "000000")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var env response.ErrorEnvelope
+	_ = json.Unmarshal(w.Body.Bytes(), &env)
+	if env.Error.Code != response.CodeInvalidMFAChallenge {
+		t.Fatalf("code = %q, want %q", env.Error.Code, response.CodeInvalidMFAChallenge)
 	}
 }

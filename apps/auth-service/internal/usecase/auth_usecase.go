@@ -3,6 +3,8 @@ package usecase
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"strings"
@@ -561,9 +563,9 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 	if err != nil {
 		return nil, err
 	}
-	username := phone
-	if username == "" {
-		username = strings.Split(email, "@")[0]
+	username, err := u.registrationUsername(ctx, phone, email)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	user := &domain.User{
@@ -589,4 +591,76 @@ func (u *AuthUsecase) Register(ctx context.Context, in RegisterInput) (*domain.U
 func tenantID(ctx context.Context) string {
 	tid, _ := domain.TenantIDFromContext(ctx)
 	return tid
+}
+
+const (
+	// maxUsernameRunes 与 users.username 列宽（VARCHAR(64)）一致，按字符计。
+	maxUsernameRunes = 64
+	// usernameAttempts 限制冲突后的重试次数：用户名冲突不是可无限重试的条件。
+	usernameAttempts = 5
+)
+
+// registrationUsername 生成本次注册使用的 username，并保证租户内唯一。
+//
+// 邮箱注册用完整规范化邮箱作 username：旧实现只取 @ 前的本地部分，
+// alice@a.com 与 alice@b.com 会撞上 idx_users_tenant_username，注册以 500 收场。
+// 已被占用时追加随机后缀而不是报错：注册对「标识是否已存在」已经有统一的
+// 枚举防护，不能因为一个内部键冲突再开一条可区分的响应。
+func (u *AuthUsecase) registrationUsername(ctx context.Context, phone, email string) (string, error) {
+	base := phone
+	if base == "" {
+		base = email
+	}
+	candidate := truncateUsername(base, "")
+	for attempt := 0; attempt < usernameAttempts; attempt++ {
+		taken, err := u.usernameTaken(ctx, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !taken {
+			return candidate, nil
+		}
+		suffix, err := randomUsernameSuffix()
+		if err != nil {
+			return "", err
+		}
+		candidate = truncateUsername(base, suffix)
+	}
+	return "", response.NewAPIError(response.CodeStateUnavailable,
+		"unable to allocate a unique username", nil)
+}
+
+// usernameTaken 只有「确实存在」才返回 true。读取失败原样上抛：
+// 不能把存储不可用当成「未占用」，那会把冲突推迟到写入时变成 500。
+func (u *AuthUsecase) usernameTaken(ctx context.Context, candidate string) (bool, error) {
+	_, err := u.reader.GetByUsername(ctx, candidate)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrUserNotFound):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// truncateUsername 在列宽内保留 base，并留出 suffix 的位置。
+func truncateUsername(base, suffix string) string {
+	runes := []rune(base)
+	limit := maxUsernameRunes - len(suffix)
+	if limit < 0 {
+		limit = 0
+	}
+	if len(runes) > limit {
+		runes = runes[:limit]
+	}
+	return string(runes) + suffix
+}
+
+func randomUsernameSuffix() (string, error) {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "_" + hex.EncodeToString(buf), nil
 }
