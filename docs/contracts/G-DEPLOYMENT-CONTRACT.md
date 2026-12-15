@@ -41,6 +41,7 @@
 ## 4. 其他接线修复
 
 - `deploy/docker/migrate.sh` 接受 `MIGRATIONS_DIR`，容器内仍默认 `/migrations`，原生执行可指向仓库目录。
+- 迁移运行器（`migcontract run` → `migrate.Run`）全程持有一条数据库会话级 advisory lock（PostgreSQL `pg_try_advisory_lock(0x69616d5f6d696772)` / MySQL `GET_LOCK('iam:migrations', 0)`，`--lock-wait` 默认 2 分钟），在锁内创建 `schema_migrations` 并对每个版本重新检查 `Applied()` 后才应用，不再预先缓存迁移台账；并发的第二个运行器等待锁后跳过已应用版本。MySQL 客户端必须带 `--unbuffered`（`migrate.sh` 与 `scripts/verify-*-migrations.sh` 已带），否则锁会话读不到回复会超时报错。
 - Kafka 写入与读取共用带 TLS/SASL 的 Dialer；`NewKafkaQueue` 不再静默使用默认明文连接。
 - Helm 迁移 Job 保持 `pre-install,pre-upgrade`（迁移必须先于新版本 Pod），但只引用 hook 阶段存在的对象：DB 凭据来自权重更低的 hook Secret（`<fullname>-migration-secret`，成功后删除），`secrets.create=false` 时直接用 `existingSecret`；ServiceAccount 落到命名空间 `default`（可用 `migration.serviceAccountName` 覆盖）。hook 模板不得引用 `iam.secretName` / `iam.serviceAccountName` / `iam.envFrom`，由 `deploycontract` 测试守护。
 - 私有环境文件与凭据不进入版本库、ECS 源码同步和 Docker 构建上下文：`.gitignore` 与 `.dockerignore` 忽略 `.env`、`.env.*`、`*.env` 及 `deploy/ecs/test-env.env*`（仅保留 `*.example` 模板），`deploy/ecs/deploy.sh` 的 `tar` 使用同一组排除项。服务器地址与 SSH 配置只存在于本机忽略的 `deploy/ecs/test-env.env`；部署脚本不再内嵌个人路径或 IP 默认值，缺少 `IAM_ECS_PAGES_HOST` / `IAM_ECS_CONSOLE_HOST` 时直接退出。由 `deploycontract` 测试守护。

@@ -5,6 +5,42 @@ import (
 	"strings"
 )
 
+// advisoryLockID is the PostgreSQL advisory-lock key: the int64 spelling of
+// "iam_migr". MySQL has no numeric advisory locks, so it takes the same single
+// lock by name. Both dialects therefore exclude each other on one key.
+const (
+	advisoryLockID   int64  = 0x69616d5f6d696772
+	advisoryLockName string = "iam:migrations"
+)
+
+// LockStatement is the non-blocking attempt to take the migration advisory
+// lock, paired with the result that means this session owns it. Callers poll it
+// because both dialects bind the lock to the session that took it: a fresh
+// client per statement could never hold it.
+func LockStatement(dialect Dialect) (statement, held string, err error) {
+	switch dialect {
+	case Postgres:
+		return fmt.Sprintf("SELECT pg_try_advisory_lock(%d);", advisoryLockID), "t", nil
+	case MySQL:
+		return fmt.Sprintf("SELECT GET_LOCK('%s', 0);", advisoryLockName), "1", nil
+	default:
+		return "", "", fmt.Errorf("unsupported dialect %q", dialect)
+	}
+}
+
+// UnlockStatement releases LockStatement on the session that took it. Closing
+// that session releases the lock too; this makes the normal path explicit.
+func UnlockStatement(dialect Dialect) (string, error) {
+	switch dialect {
+	case Postgres:
+		return fmt.Sprintf("SELECT pg_advisory_unlock(%d);", advisoryLockID), nil
+	case MySQL:
+		return fmt.Sprintf("SELECT RELEASE_LOCK('%s');", advisoryLockName), nil
+	default:
+		return "", fmt.Errorf("unsupported dialect %q", dialect)
+	}
+}
+
 // GuardQuery is the idempotency guard shared by every adapter. Applied returns
 // true only when the recorded count is one.
 func GuardQuery(version Version) string {
