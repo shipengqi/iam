@@ -81,7 +81,7 @@ func (s *ABACService) Update(ctx context.Context, id string, in ABACPolicyInput)
 	}
 	policy, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "policy not found")
 	}
 	policy.Name = strings.TrimSpace(in.Name)
 	policy.Effect = in.Effect
@@ -101,7 +101,11 @@ func (s *ABACService) Update(ctx context.Context, id string, in ABACPolicyInput)
 }
 
 func (s *ABACService) Get(ctx context.Context, id string) (*domain.ABACPolicy, error) {
-	return s.repo.GetByID(ctx, id)
+	policy, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, mapNotFound(err, "policy not found")
+	}
+	return policy, nil
 }
 
 // List 返回当前页策略与总数；分页规则复用统一校验（默认 50、上限 200）。
@@ -124,10 +128,10 @@ func (s *ABACService) List(ctx context.Context, q string, offset, limit int) ([]
 func (s *ABACService) Delete(ctx context.Context, id string) error {
 	policy, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return err
+		return mapNotFound(err, "policy not found")
 	}
 	if err := s.repo.Delete(ctx, policy.ID); err != nil {
-		return err
+		return mapNotFound(err, "policy not found")
 	}
 	s.changed(policy.TenantID, policy.ID)
 	return nil

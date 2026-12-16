@@ -195,20 +195,48 @@ func (r *GormRBACRepository) DeleteRole(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		// 软删（roles 有 deleted_at），同时清理该角色的绑定与权限关联。
+		// 软删（roles 有 deleted_at），同时清理所有指向该角色的引用，避免留下
+		// 悬空绑定/委托/互斥规则或失效的父子角色指针。
 		now := time.Now().UTC()
 		return s.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Model(&domain.Role{}).Where("id = ?", id).
-				Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&domain.RoleBinding{}).Where("role_id = ? AND revoked_at IS NULL", id).Update("revoked_at", now).Error; err != nil {
-				return err
-			}
-			return tx.Where("role_id = ?", id).Delete(&domain.RolePermission{}).Error
+			return deleteRoleWithReferences(tx, id, now)
 		})
 
 	})
+}
+
+// deleteRoleWithReferences 在同一事务内软删角色并收口四类引用：
+// 用户绑定与组绑定撤销、角色委托撤销、互斥规则删除、子角色解除父指针，
+// 最后删除角色-权限关联。子角色保留但不再指向已删除父角色，否则后续
+// 更新子角色时会因父角色不可见而失败。
+func deleteRoleWithReferences(tx *gorm.DB, id string, now time.Time) error {
+	if err := tx.Model(&domain.Role{}).Where("id = ?", id).
+		Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&domain.RoleBinding{}).Where("role_id = ? AND revoked_at IS NULL", id).
+		Update("revoked_at", now).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&domain.GroupRoleBinding{}).Where("role_id = ? AND revoked_at IS NULL", id).
+		Update("revoked_at", now).Error; err != nil {
+		return err
+	}
+	// 委托既可能以该角色为目标，也可能以该角色的绑定为来源；两者都要失效。
+	if err := tx.Model(&domain.RoleDelegation{}).
+		Where("revoked_at IS NULL AND (role_id = ? OR delegate_binding_id IN (SELECT id FROM role_bindings WHERE role_id = ?))", id, id).
+		Update("revoked_at", now).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("role_a_id = ? OR role_b_id = ?", id, id).
+		Delete(&domain.RoleExclusion{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&domain.Role{}).Where("parent_id = ?", id).
+		Updates(map[string]any{"parent_id": "", "updated_at": now}).Error; err != nil {
+		return err
+	}
+	return tx.Where("role_id = ?", id).Delete(&domain.RolePermission{}).Error
 }
 
 // --- Permissions ---

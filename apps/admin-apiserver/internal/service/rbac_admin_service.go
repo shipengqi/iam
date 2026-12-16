@@ -121,7 +121,7 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	}
 	role, err := s.repo.GetRole(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "role not found")
 	}
 	if role.TenantID != tenantID {
 		return nil, repository.ErrTenantMismatch
@@ -155,7 +155,7 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 func (s *RBACAdminService) DeleteRole(ctx context.Context, id string) error {
 	_, err := s.repo.GetRole(ctx, id)
 	if err != nil {
-		return err
+		return mapNotFound(err, "role not found")
 	}
 	if err := s.authorizeRoleRoute(ctx, "deleteRole"); err != nil {
 		return err
@@ -223,7 +223,7 @@ func (s *RBACAdminService) CreateRoleExclusion(ctx context.Context, roleA, roleB
 	for _, roleID := range []string{rule.RoleA, rule.RoleB} {
 		role, err := s.repo.GetRole(ctx, roleID)
 		if err != nil {
-			return nil, err
+			return nil, mapNotFound(err, "role not found")
 		}
 		if role.TenantID != tenantID {
 			return nil, repository.ErrTenantMismatch
@@ -258,7 +258,7 @@ func (s *RBACAdminService) DeleteRoleExclusion(ctx context.Context, id string) e
 	if err := s.authorizeRoleRoute(ctx, "deleteRoleExclusion"); err != nil {
 		return err
 	}
-	return s.repo.DeleteRoleExclusion(ctx, id)
+	return mapNotFound(s.repo.DeleteRoleExclusion(ctx, id), "role exclusion not found")
 }
 
 func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (*domain.RoleBinding, error) {
@@ -335,19 +335,19 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 		}
 		app, err := s.apps.GetByServiceAccountID(ctx, in.UserID)
 		if err != nil {
-			return err
+			return mapNotFound(err, "service account not found")
 		}
 		grants, err := unmarshalList(app.GrantTypes)
 		if err != nil {
 			return err
 		}
 		if app.TenantID != tenantID || !IsServiceAccount(grants) {
-			return repository.ErrNotFound
+			return mapNotFound(repository.ErrNotFound, "service account not found")
 		}
 	} else {
 		u, err := s.users.GetByID(ctx, in.UserID)
 		if err != nil {
-			return err
+			return mapNotFound(err, "user not found")
 		}
 		if u.TenantID != tenantID {
 			return repository.ErrTenantMismatch
@@ -356,7 +356,7 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 	if strings.TrimSpace(in.OrgID) != "" {
 		o, err := s.orgs.GetByID(ctx, in.OrgID)
 		if err != nil {
-			return err
+			return mapNotFound(err, "org not found")
 		}
 		if o.TenantID != tenantID {
 			return repository.ErrTenantMismatch
@@ -365,7 +365,7 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 	// role 查询走同一 RBACRepository（scoped），跨租户 ID 返回 not found。
 	role, err := s.repo.GetRole(ctx, in.RoleID)
 	if err != nil {
-		return err
+		return mapNotFound(err, "role not found")
 	}
 	if role.TenantID != tenantID {
 		return repository.ErrTenantMismatch
@@ -379,13 +379,13 @@ func (s *RBACAdminService) validateBindingRefs(ctx context.Context, tenantID str
 func (s *RBACAdminService) DeleteBinding(ctx context.Context, id string) error {
 	b, err := s.repo.GetBinding(ctx, id)
 	if err != nil {
-		return err
+		return mapNotFound(err, "binding not found")
 	}
 	if err := s.authorizeBinding(ctx, "delete", b.RoleID, b.OrgID, b.Inherit); err != nil {
 		return err
 	}
 	if err := s.repo.DeleteBinding(ctx, id); err != nil {
-		return err
+		return mapNotFound(err, "binding not found")
 	}
 	return nil
 }

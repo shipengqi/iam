@@ -131,14 +131,14 @@ func (s *RBACAdminService) PublishDelegation(ctx context.Context, in DelegationI
 	}
 	binding, err := s.repo.GetBinding(ctx, in.DelegateBindingID)
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "binding not found")
 	}
 	if binding.TenantID != tenantID || binding.UserID != subject {
 		return nil, forbidden("delegate source belongs to another subject")
 	}
 	role, err := s.repo.GetRole(ctx, in.RoleID)
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "role not found")
 	}
 	if role.TenantID != tenantID || strings.EqualFold(role.Code, "superadmin") {
 		return nil, forbidden("delegation role is not delegable")
@@ -151,7 +151,7 @@ func (s *RBACAdminService) PublishDelegation(ctx context.Context, in DelegationI
 		if err == repository.ErrDelegationScope || strings.Contains(err.Error(), "delegation:") {
 			return nil, errValidation("delegation source does not contain the complete target scope")
 		}
-		return nil, err
+		return nil, mapNotFound(err, "delegation reference not found")
 	}
 	return e, nil
 }
@@ -164,7 +164,7 @@ func (s *RBACAdminService) RevokeDelegation(ctx context.Context, id string) erro
 	}
 	e, err := s.catalog.Get(ctx, id)
 	if err != nil {
-		return err
+		return mapNotFound(err, "delegation not found")
 	}
 	if !scope.TenantWide && !coversScope(scope, rbac.Scope{
 		TenantID: e.TenantID, Type: e.ScopeType, OrgID: e.OrgID, Inherit: e.Inherit,
@@ -230,7 +230,7 @@ func (s *RBACAdminService) authorizeBinding(ctx context.Context, action, roleID,
 	}
 	role, err := s.repo.GetRole(ctx, roleID)
 	if err != nil {
-		return err
+		return mapNotFound(err, "role not found")
 	}
 	if role.TenantID != tenantID {
 		return repository.ErrTenantMismatch
@@ -288,7 +288,7 @@ func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, 
 	for current := role.ParentID; current != "" && !seen[current]; {
 		parent, err := s.repo.GetRole(ctx, current)
 		if err != nil {
-			return err
+			return mapNotFound(err, "parent role not found")
 		}
 		if parent.TenantID != tenantID {
 			return repository.ErrTenantMismatch
@@ -329,11 +329,11 @@ func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, 
 func (s *RBACAdminService) authorizePermissionGrant(ctx context.Context, roleID, permissionID string) error {
 	role, err := s.repo.GetRole(ctx, roleID)
 	if err != nil {
-		return err
+		return mapNotFound(err, "role not found")
 	}
 	p, err := s.repo.GetPermission(ctx, permissionID)
 	if err != nil {
-		return err
+		return mapNotFound(err, "permission not found")
 	}
 	scope, err := s.resolveScope(ctx, p.Code, rbac.ActionForPermissionCode(p.Code, p.Action))
 	if err != nil {
@@ -354,7 +354,7 @@ func (s *RBACAdminService) authorizePermissionGrant(ctx context.Context, roleID,
 func (s *RBACAdminService) authorizePermissionRevoke(ctx context.Context, roleID, permissionID string) error {
 	p, err := s.repo.GetPermission(ctx, permissionID)
 	if err != nil {
-		return err
+		return mapNotFound(err, "permission not found")
 	}
 	if rbac.NormalizeEffect(p.Effect) != "deny" {
 		return nil

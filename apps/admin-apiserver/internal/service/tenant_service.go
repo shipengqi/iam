@@ -116,10 +116,10 @@ func (s *TenantService) Get(ctx context.Context, id string) (*domain.Tenant, err
 		return nil, response.NewAPIError(response.CodeValidation, "id is required", nil)
 	}
 	t, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "tenant not found", nil)
+	if err != nil {
+		return nil, mapNotFound(err, "tenant not found")
 	}
-	return t, err
+	return t, nil
 }
 
 func (s *TenantService) List(ctx context.Context, offset, limit int) ([]domain.Tenant, error) {
@@ -135,11 +135,8 @@ func (s *TenantService) List(ctx context.Context, offset, limit int) ([]domain.T
 // 不重述版本规则。name/domain 等非策略列的变化不递增。
 func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdateInput) (*domain.Tenant, error) {
 	t, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "tenant not found", nil)
-	}
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "tenant not found")
 	}
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
@@ -188,16 +185,15 @@ func (s *TenantService) Update(ctx context.Context, id string, input TenantUpdat
 	return t, nil
 }
 
-func (s *TenantService) Delete(ctx context.Context, id string) error { return s.repo.Delete(ctx, id) }
+func (s *TenantService) Delete(ctx context.Context, id string) error {
+	return mapNotFound(s.repo.Delete(ctx, id), "tenant not found")
+}
 
 // GetConfig 返回租户的可配置策略（SSO 开关、密码强度、登录保护）。
 func (s *TenantService) GetConfig(ctx context.Context, id string) (*domain.TenantConfig, error) {
 	t, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "tenant not found", nil)
-	}
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "tenant not found")
 	}
 	cfg, err := t.Config()
 	if err != nil {
@@ -222,11 +218,8 @@ func (s *TenantService) UpdateConfig(ctx context.Context, id string, cfg domain.
 		})
 	}
 	t, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "tenant not found", nil)
-	}
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "tenant not found")
 	}
 	authJSON, pwJSON, loginJSON, err := cfg.ToJSON()
 	if err != nil {

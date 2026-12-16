@@ -178,7 +178,7 @@ func (s *IdPService) Create(ctx context.Context, in IdPCreateInput) (*domain.Ide
 func (s *IdPService) Get(ctx context.Context, key string) (*domain.IdentityProvider, error) {
 	provider, err := s.repo.Get(ctx, key)
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "provider not found")
 	}
 	return maskedProvider(provider)
 }
@@ -206,7 +206,7 @@ func (s *IdPService) Update(ctx context.Context, key string, in IdPUpdateInput) 
 	if len(in.Config) > 0 {
 		existing, err := s.repo.Get(ctx, key)
 		if err != nil {
-			return err
+			return mapNotFound(err, "provider not found")
 		}
 		merged, err := mergeIdPConfig(string(in.Config), existing.Config)
 		if err != nil {
@@ -224,11 +224,11 @@ func (s *IdPService) Update(ctx context.Context, key string, in IdPUpdateInput) 
 	if in.Status != "" && in.Status != "active" && in.Status != "disabled" {
 		return response.NewAPIError(response.CodeValidation, "invalid status", nil)
 	}
-	return s.repo.Update(ctx, key, in.Name, config, in.Status)
+	return mapNotFound(s.repo.Update(ctx, key, in.Name, config, in.Status), "provider not found")
 }
 
 func (s *IdPService) Delete(ctx context.Context, key string) error {
-	return s.repo.Delete(ctx, key)
+	return mapNotFound(s.repo.Delete(ctx, key), "provider not found")
 }
 
 // maskedProvider 返回配置已掩码的副本，避免敏感值随响应回吐。

@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 type memoryDomainRepo struct {
@@ -199,5 +200,27 @@ func TestAppDomainFetchFailureLeavesPending(t *testing.T) {
 	row, _ := repo.Get(domainContext(), "app1", "api.example.com")
 	if row.Status != DomainPending {
 		t.Fatalf("status after fetch failure = %q", row.Status)
+	}
+}
+
+func TestAppDomainMissingVerificationMapsToNotFound(t *testing.T) {
+	svc, _ := newDomainService(t, newMemoryDomainRepo(), fakeFetcher{})
+	for name, call := range map[string]func() error{
+		"Status": func() error {
+			_, err := svc.Status(domainContext(), "app1", "api.example.com")
+			return err
+		},
+		"Complete": func() error {
+			_, err := svc.Complete(domainContext(), "app1", "api.example.com")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := call()
+			var apiErr *response.APIError
+			if !errors.As(err, &apiErr) || apiErr.Code != response.CodeNotFound || apiErr.HTTPStatus != 404 {
+				t.Fatalf("err = %v, want NOT_FOUND (404)", err)
+			}
+		})
 	}
 }

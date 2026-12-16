@@ -26,8 +26,10 @@ import (
 // mapNotFound 只把仓储的 NotFound 映射为 404；数据库故障等其他错误必须原样上抛，
 // 否则会被当作「查无此人」继续写入组织绑定或返回空结果。
 func mapNotFound(err error, message string) error {
-	if errors.Is(err, repository.ErrNotFound) {
-		return response.NewAPIError(response.CodeNotFound, message, nil)
+	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
+		apiErr := response.NewAPIError(response.CodeNotFound, message, nil)
+		apiErr.Cause = err
+		return apiErr
 	}
 	return err
 }
@@ -36,15 +38,15 @@ func mapNotFound(err error, message string) error {
 // write intents. The module owns a UserAccount write module and the
 // authoritative assignment scope; neither is optional at construction.
 type UserService struct {
-	lockoutReader UserLockoutReader
-	verification  EmailVerificationRequester
-	repo          repository.UserRepository
-	orgRepo       repository.OrgRepository
-	policies      TenantConfigReader
-	account       *UserAccount
-	scopes        ScopeResolver
-	members       repository.MemberRepository
-	leakChecker   domain.PasswordLeakChecker
+	lockoutReader   UserLockoutReader
+	verification    EmailVerificationRequester
+	repo            repository.UserRepository
+	orgRepo         repository.OrgRepository
+	policies        TenantConfigReader
+	account         *UserAccount
+	scopes          ScopeResolver
+	members         repository.MemberRepository
+	leakChecker     domain.PasswordLeakChecker
 	passwordHistory *passwordhistory.Service
 }
 
@@ -118,7 +120,7 @@ func NewUserService(deps UserServiceDeps) *UserService {
 		lockoutReader: deps.LockoutReader, verification: deps.Verification,
 		scopes: deps.AssignmentScope, members: deps.Members,
 		// nil 是显式的「仅离线字典」测试/本地 seam；生产装配注入 HIBP checker。
-		leakChecker: defaultLeakChecker(deps.LeakChecker),
+		leakChecker:     defaultLeakChecker(deps.LeakChecker),
 		passwordHistory: defaultPasswordHistory(deps.PasswordHistory),
 		account: NewUserAccount(UserAccountDeps{
 			Repo: deps.Repo, Revocation: deps.Revocation, Publisher: deps.Publisher,
@@ -596,7 +598,11 @@ func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.
 			if u.Phone == phone {
 				return true, nil
 			}
-			if exists, _ := s.repo.ExistsByPhone(ctx, phone); exists {
+			exists, err := s.repo.ExistsByPhone(ctx, phone)
+			if err != nil {
+				return false, err
+			}
+			if exists {
 				return false, response.NewAPIError(response.CodeConflict, "phone already exists", nil)
 			}
 			u.Phone = phone
@@ -623,7 +629,11 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 			if u.Email == email {
 				return true, nil
 			}
-			if exists, _ := s.repo.ExistsByEmail(ctx, email); exists {
+			exists, err := s.repo.ExistsByEmail(ctx, email)
+			if err != nil {
+				return false, err
+			}
+			if exists {
 				return false, response.NewAPIError(response.CodeConflict, "email already exists", nil)
 			}
 			u.Email = email

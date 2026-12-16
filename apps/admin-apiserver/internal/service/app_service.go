@@ -311,6 +311,13 @@ func ValidateAppPolicy(in AppCreateInput, domains ...VerifiedDomainReader) (AppP
 func (s *AppService) Create(ctx context.Context, in AppCreateInput) (string, *domain.App, error) {
 	// 创建时还没有 appID，因此自定义 audience 无法证明域名归属；先创建应用，
 	// 完成域名验证后再通过 Update 登记业务 resource identifier。
+	// 这里必须直接返回 400，不能带着空 appID 与无租户上下文去查域名状态，
+	// 否则仓储会以 ErrTenantContextMissing 失败并退化成 503。
+	for _, resource := range in.ResourceAudiences {
+		if !allowedResources[resource] {
+			return "", nil, invalidApp("resource_audiences requires a verified domain and can only be added after app creation: " + resource)
+		}
+	}
 	policy, err := ValidateAppPolicy(in, s.domains)
 	if err != nil {
 		return "", nil, err
@@ -399,10 +406,10 @@ func (s *AppService) List(ctx context.Context) ([]domain.App, error) {
 
 func (s *AppService) Get(ctx context.Context, id string) (*domain.App, error) {
 	app, err := s.repo.GetByID(ctx, id)
-	if errors.Is(err, repository.ErrNotFound) {
-		return nil, response.NewAPIError(response.CodeNotFound, "app not found", nil)
+	if err != nil {
+		return nil, mapNotFound(err, "app not found")
 	}
-	return app, err
+	return app, nil
 }
 
 // 内置客户端由部署/种子登记，是控制台与托管页的自举依赖。管理端不能
@@ -426,7 +433,7 @@ func CheckBuiltinStatus(app *domain.App, status string) error {
 func (s *AppService) Update(ctx context.Context, id string, in AppUpdateInput) (*domain.App, error) {
 	app, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, mapNotFound(err, "app not found")
 	}
 	if err := CheckBuiltinStatus(app, in.Status); err != nil {
 		return nil, err
@@ -499,19 +506,19 @@ func (s *AppService) Delete(ctx context.Context, id string) error {
 	}
 	app, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return err
+		return mapNotFound(err, "app not found")
 	}
 	if err := CheckBuiltinDelete(app); err != nil {
 		return err
 	}
-	return s.repo.Delete(ctx, id)
+	return mapNotFound(s.repo.Delete(ctx, id), "app not found")
 }
 
 // RotateSecret 返回新的明文 secret；public 客户端没有 secret，显式拒绝。
 func (s *AppService) RotateSecret(ctx context.Context, id string) (string, error) {
 	app, err := s.repo.GetByID(ctx, id)
 	if err != nil {
-		return "", err
+		return "", mapNotFound(err, "app not found")
 	}
 	if app.ClientType != "confidential" {
 		return "", invalidApp("public client has no secret to rotate")

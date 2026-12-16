@@ -108,7 +108,7 @@ func (s *AppDomainService) Complete(ctx context.Context, appID, name string) (Do
 	}
 	row, err := s.repo.Get(ctx, appID, name)
 	if err != nil {
-		return DomainVerificationResult{}, err
+		return DomainVerificationResult{}, mapNotFound(err, "domain verification not found")
 	}
 	now := s.now()
 	due := row.ExpiresAt != nil && !now.Before(*row.ExpiresAt)
@@ -150,7 +150,7 @@ func (s *AppDomainService) Status(ctx context.Context, appID, name string) (Doma
 	}
 	row, err := s.repo.Get(ctx, appID, name)
 	if err != nil {
-		return DomainVerificationResult{}, err
+		return DomainVerificationResult{}, mapNotFound(err, "domain verification not found")
 	}
 	now := s.now()
 	changed := false
