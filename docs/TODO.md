@@ -1,6 +1,6 @@
 # 待实现与待验收清单
 
-> 维护日期：2026-12-11
+> 维护日期：2026-12-16
 > 原则：只列未完成、待验收、候选与明确不做；已完成项从本文件移除，事实写回 [ARCHITECTURE.md](ARCHITECTURE.md) §15、契约或 ADR。候选能力不代表开发承诺。
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】的条目、[contracts](contracts/README.md) 未覆盖的外部验收范围，以及当前评审中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
@@ -33,7 +33,7 @@
 - **管理端会话代撤销**：未实现；需新增 session 级 gRPC RPC（当前 proto 只有 `GetSession`）、管理端路由与 console 页面；自助侧不在本项范围。
 - **自助会话/设备页面**：未实现；需前端入口，后端自助 API 不在本项范围。
 
-### 联邦出网加固（ADMIN-10 剩余面）
+### 联邦出网加固剩余面
 
 写入期校验已在 `admin-apiserver/internal/service/idp_url.go` 落地：scheme 只接受 `https`/`ldaps`、禁 userinfo、禁 IP 字面量与内网/元数据主机，支付宝证书只接受内联内容。以下仍未覆盖：
 

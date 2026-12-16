@@ -1,6 +1,6 @@
 # docs 目录索引
 
-本目录按“文档回答什么问题”分层，不按日期。每份文档该写什么、状态该记在哪，见 [../AGENTS.md](../AGENTS.md)。维护日期：2026-12-11。
+本目录按“文档回答什么问题”分层，不按日期。每份文档该写什么、状态该记在哪，见 [../AGENTS.md](../AGENTS.md)。维护日期：2026-12-16。
 
 ## 读什么
 
@@ -13,7 +13,6 @@
 | [runbooks/remote-dev-env.md](runbooks/remote-dev-env.md) | 远端 ECS 环境怎么连、工具链、服务、部署与实测记录 | 连接、部署或恢复环境 |
 | [runbooks/email-delivery-acceptance.md](runbooks/email-delivery-acceptance.md) | 邮件链路怎么算验收通过：SPF/DKIM/DMARC、注册/找回、退信与配额告警 | 验收邮件链路时 |
 | [GLOSSARY.md](../GLOSSARY.md) | 领域术语：租户、组织、成员、凭据代际、权威状态等 | 看到不熟悉的领域词时 |
-| [reviews/2026-12-10/](reviews/2026-12-10/full-code-review.md) | 当前轮全量代码评审：缺陷与修复批次；是时点证据，不是现状 | 执行修复批次前 |
 | [../AGENTS.md](../AGENTS.md) | 仓库目录、代码依赖、文档分层、状态与记录规则 | 开工前 |
 
 ## 配置生效 e2e 分层

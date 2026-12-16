@@ -1,7 +1,7 @@
 # 仓库与文档架构（Agent 操作手册）
 
 > 本文件是 agent 进入仓库的**唯一入口**。它回答四件事：代码在哪、依赖朝哪走、规则写在哪、状态只能记在哪。
-> 最后核对：2026-12-11。仓库结构或文档分层发生变化时，先改本文件，再改实现。
+> 最后核对：2026-12-16。仓库结构或文档分层发生变化时，先改本文件，再改实现。
 
 ## 1. 开工前固定阅读顺序
 
@@ -125,7 +125,7 @@ rg "C3|refresh_commit|credential_version" apps packages docs/contracts
 | [docs/contracts/](docs/contracts/README.md) | 已经对外承诺什么接口事实 | 已实现并验收的服务端事实 | 接口实现并验收后 | 未来计划、未实现草案 |
 | [docs/TODO.md](docs/TODO.md) | 还差什么、哪些是候选/不做 | 缺口账本 | 发现缺口、完成或放弃时 | 已完成项的历史、重复状态 |
 | [docs/runbooks/](docs/runbooks/remote-dev-env.md) | 这一项怎么操作/怎么算验收通过 | 可执行流程 | 环境或验收步骤变化时 | 长期状态结论 |
-| [docs/reviews/](docs/reviews/2026-12-10/full-code-review.md) | 某一轮发现了什么 | 时点证据，不可回改 | 新的一轮开始时新建目录 | 被当作现状引用 |
+| `docs/reviews/` | 某一轮发现了什么 | 时点证据，不可回改 | 新的一轮开始时新建目录 | 被当作现状引用 |
 | [GLOSSARY.md](GLOSSARY.md) | 领域词是什么意思 | 术语定义 | 术语新增或含义变化时 | 实现状态、方案论证 |
 
 一句话记法：
