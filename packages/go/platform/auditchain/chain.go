@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -95,11 +96,24 @@ func checkpointID(tenantID string, sequence int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// within 在可重复读事务内执行链校验/导出：链头与逐批扫描必须看到同一个
+// 一致快照，否则并发写入提交后会出现「链头已前进、行还没扫到」的假失配。
 func (c *Chain) within(ctx context.Context, reason string, fn func(*gorm.DB) error) error {
 	if c == nil || c.store == nil {
 		return errors.New("auditchain: store is not configured")
 	}
-	return c.store.WithinSystem(ctx, reason, func(_ context.Context, q *gorm.DB) error { return fn(q) })
+	sysCtx := domain.WithSystemCall(ctx)
+	spec, err := db.System(reason)
+	if err != nil {
+		return err
+	}
+	return c.store.Within(sysCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txctx context.Context) error {
+		q, err := c.store.Query(txctx, spec)
+		if err != nil {
+			return err
+		}
+		return fn(q)
+	})
 }
 
 // ExportCheckpoint 在重验整条链后签出当前链尾。
@@ -112,11 +126,9 @@ func (c *Chain) ExportCheckpoint(ctx context.Context, tenantID string) (Checkpoi
 		return saved, ErrCheckpointSignerMissing
 	}
 	err := c.within(ctx, "audit checkpoint export", func(q *gorm.DB) error {
-		var head Head
-		if err := q.First(&head, "tenant_id = ?", tenantID).Error; err != nil {
-			return err
-		}
-		if _, err := verifyChainInTx(q, tenantID, -1); err != nil {
+		// 只签名 verifyChainInTx 实际核对过的链头，避免快照外读到更靠后的头。
+		_, head, err := verifyChainInTx(q, tenantID, -1)
+		if err != nil {
 			return err
 		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
@@ -173,11 +185,7 @@ func (c *Chain) Verify(ctx context.Context, tenantID string) (Head, error) {
 	}
 	err := c.within(ctx, "audit chain verification", func(q *gorm.DB) error {
 		var err error
-		head, err = chainHeadInTx(q, tenantID)
-		if err != nil {
-			return err
-		}
-		_, err = verifyChainInTx(q, tenantID, -1)
+		_, head, err = verifyChainInTx(q, tenantID, -1)
 		return err
 	})
 	return head, err
@@ -203,7 +211,7 @@ func (c *Chain) VerifyCheckpoint(ctx context.Context, tenantID string) (Checkpoi
 		if head.Sequence < cp.Sequence {
 			return errors.New("auditchain: chain head is behind checkpoint")
 		}
-		hash, err := verifyChainInTx(q, tenantID, cp.Sequence)
+		hash, _, err := verifyChainInTx(q, tenantID, cp.Sequence)
 		if err != nil {
 			return err
 		}
@@ -224,8 +232,8 @@ func chainHeadInTx(q *gorm.DB, tenantID string) (Head, error) {
 const auditVerifyBatch = 1000
 
 // verifyChainInTx 按序列分批遍历，避免大租户一次物化全部行。
-// upTo < 0 表示与当前链尾比对；否则只校验检查点前缀。
-func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
+// upTo < 0 表示与当前链尾比对并返回该链头；否则只校验检查点前缀。
+func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, Head, error) {
 	var expected int64
 	prev := ""
 	codec := Codec{}
@@ -237,15 +245,15 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 		}
 		var rows []domain.AuditLog
 		if err := query.Order("sequence").Limit(auditVerifyBatch).Find(&rows).Error; err != nil {
-			return "", err
+			return "", Head{}, err
 		}
 		for _, row := range rows {
 			if row.Sequence <= 0 || row.Sequence != expected+1 {
-				return "", fmt.Errorf("auditchain: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
+				return "", Head{}, fmt.Errorf("auditchain: non-linear audit sequence at %d (expected %d)", row.Sequence, expected+1)
 			}
 			hash, err := codec.VerifyRow(prev, row)
 			if err != nil {
-				return "", fmt.Errorf("auditchain: audit hash mismatch at sequence %d: %w", row.Sequence, err)
+				return "", Head{}, fmt.Errorf("auditchain: audit hash mismatch at sequence %d: %w", row.Sequence, err)
 			}
 			prev = hash
 			expected = row.Sequence
@@ -256,16 +264,16 @@ func verifyChainInTx(q *gorm.DB, tenantID string, upTo int64) (string, error) {
 	}
 	if upTo >= 0 {
 		if expected != upTo {
-			return "", fmt.Errorf("auditchain: chain has %d rows, checkpoint expects %d", expected, upTo)
+			return "", Head{}, fmt.Errorf("auditchain: chain has %d rows, checkpoint expects %d", expected, upTo)
 		}
-		return prev, nil
+		return prev, Head{}, nil
 	}
 	head, err := chainHeadInTx(q, tenantID)
 	if err != nil {
-		return "", err
+		return "", Head{}, err
 	}
 	if expected != head.Sequence || prev != head.HeadHash {
-		return "", errors.New("auditchain: verified chain does not match stored head")
+		return "", Head{}, errors.New("auditchain: verified chain does not match stored head")
 	}
-	return prev, nil
+	return prev, head, nil
 }

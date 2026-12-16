@@ -8,10 +8,12 @@ package auditchain
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"strings"
 	"time"
 
@@ -88,24 +90,29 @@ func (c Codec) Decode(row domain.AuditLog) (AuditEvent, error) {
 	}, nil
 }
 
-// Hash 计算链节点：前序哈希 + 事件关键字段 + 业务 details 的规范 JSON。
+// Hash 计算链节点：前序哈希 + 事件关键字段（含 IP/UserAgent）+ 业务 details
+// 的规范 JSON，使用带版本域分隔与长度前缀的结构化编码，避免字段边界碰撞。
 func (c Codec) Hash(prev string, event AuditEvent) string {
-	return hashNode(prev, event, canonicalDetails(event.Details))
+	return hashNodeV2(prev, event, canonicalDetails(event.Details))
 }
 
-// HashLegacy 显式编码 pre-F2 的历史规则：缺失的 details 被当作 JSON null。
-// 仅 VerifyRow 在兼容历史行时调用，不可用于新行。
+// HashLegacy 显式编码 pre-F2 的历史规则：字段以 "|" 直接拼接且不含 IP/UA，
+// 缺失的 details 被当作 JSON null。仅 VerifyRow 在兼容历史行时调用，不可用于新行。
 func (c Codec) HashLegacy(prev string, event AuditEvent) string {
-	return hashNode(prev, event, nil)
+	return hashNodeV1(prev, event, nil)
 }
 
-// VerifyRow 重算一行审计的链节点，先用当前规范，再对无 details 的行用历史规则。
+// VerifyRow 重算一行审计的链节点：先按当前 v2 规范，再兼容旧 v1 规则
+// （规范 {} 详情与 pre-F2 的 null 详情）。历史行无法事后补算 IP/UA。
 func (c Codec) VerifyRow(prev string, row domain.AuditLog) (string, error) {
 	event, err := c.Decode(row)
 	if err != nil {
 		return "", err
 	}
 	if hash := c.Hash(prev, event); hash == row.Hash {
+		return hash, nil
+	}
+	if hash := hashNodeV1(prev, event, canonicalDetails(event.Details)); hash == row.Hash {
 		return hash, nil
 	}
 	if len(event.Details) == 0 {
@@ -123,7 +130,35 @@ func canonicalDetails(details map[string]any) map[string]any {
 	return details
 }
 
-func hashNode(prev string, event AuditEvent, details map[string]any) string {
+const chainHashV2Domain = "iam.audit.chain.v2"
+
+func hashNodeV2(prev string, event AuditEvent, details map[string]any) string {
+	encoded, _ := json.Marshal(details)
+	h := sha256.New()
+	writeHashField(h, chainHashV2Domain)
+	writeHashField(h, prev)
+	writeHashField(h, event.ID)
+	writeHashField(h, event.TenantID)
+	writeHashField(h, event.ActorID)
+	writeHashField(h, event.Action)
+	writeHashField(h, event.Resource)
+	writeHashField(h, event.Outcome)
+	writeHashField(h, event.IP)
+	writeHashField(h, event.UserAgent)
+	writeHashField(h, event.OccurredAt.UTC().Format("2006-01-02T15:04:05.000000000Z"))
+	writeHashField(h, string(encoded))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeHashField(h hash.Hash, value string) {
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(value)))
+	_, _ = h.Write(length[:])
+	_, _ = h.Write([]byte(value))
+}
+
+// hashNodeV1 是历史规则（未转义 "|" 拼接、不含 IP/UA），只用于验证旧行。
+func hashNodeV1(prev string, event AuditEvent, details map[string]any) string {
 	encoded, _ := json.Marshal(details)
 	payload := strings.Join([]string{
 		prev, event.ID, event.TenantID, event.ActorID, event.Action,

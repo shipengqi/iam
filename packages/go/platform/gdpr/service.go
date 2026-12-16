@@ -216,11 +216,13 @@ func redactIP(value string) string {
 	if v4 := ip.To4(); v4 != nil {
 		return fmt.Sprintf("%d.%d.%d.0", v4[0], v4[1], v4[2])
 	}
-	parts := strings.Split(ip.String(), ":")
-	if len(parts) > 4 {
-		return strings.Join(parts[:4], ":") + "::"
+	// IPv6 统一保留 /64 网络前缀并清零主机位，压缩写法（如 2001:db8::1）
+	// 也必须真正脱敏，不能按字符串分段猜前缀。
+	masked := ip.Mask(net.CIDRMask(64, 128))
+	if masked == nil {
+		return ""
 	}
-	return ip.String()
+	return masked.String()
 }
 
 func fingerprint(value string) string {

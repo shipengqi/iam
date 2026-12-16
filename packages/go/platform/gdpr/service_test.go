@@ -62,6 +62,30 @@ func TestExportJSONRedactsAndOmitsCredentials(t *testing.T) {
 	}
 }
 
+// CORE-26 回归：压缩 IPv6 审计地址在导出视图中也必须脱敏，不能泄露主机位。
+func TestExportRedactsCompressedIPv6AuditAddress(t *testing.T) {
+	now := time.Now().UTC()
+	store := gdpr.NewMemoryStore()
+	store.SetExport("t1", "u1", gdpr.ExportData{
+		User: domain.User{ID: "u1", TenantID: "t1", Email: "user@example.com"},
+		Audit: []gdpr.AuditView{{
+			ID: "evt_6", Action: "login", Outcome: "success",
+			IP: "2001:db8::1", UserAgent: "ua", OccurredAt: now,
+		}},
+	})
+	svc := gdpr.NewWithConfig(store, &revoker{}, 48*time.Hour, func() time.Time { return now })
+	body, _, err := svc.Export(context.Background(), "t1", "u1", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte("2001:db8::1")) {
+		t.Fatalf("compressed IPv6 host bits leaked: %s", body)
+	}
+	if !bytes.Contains(body, []byte(`"2001:db8::"`)) {
+		t.Fatalf("IPv6 /64 prefix missing: %s", body)
+	}
+}
+
 func TestExportCSVAndUnsupportedFormat(t *testing.T) {
 	now := time.Now().UTC()
 	svc, _, _ := testService(t, now)

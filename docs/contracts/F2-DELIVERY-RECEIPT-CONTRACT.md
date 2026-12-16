@@ -14,8 +14,8 @@
 
 - 每个租户有独立 `audit_chain_heads`：`sequence` 单调，`head_hash` 是最后一条规范链节点。锁定链头、分配 `sequence`、写审计行、更新链头、写收据在同一事务中完成。
 - `audit_logs(tenant_id, sequence)` 唯一；同一租户并发不同事件产生 1..N 的线性序列，并发重复事件不产生第二行或第二个序号。
-- `AuditHash` 的输入为前序 hash、事件 ID/租户/操作者/动作/目标/结果/时间/规范化详情。旧行的空详情以 JSON `null` 验证，F2 起统一为 `{}`，验证器兼容两者。
-- `AuditChain.Verify` 从序列 1 重算并核对链头；分叉、缺号、改写内容或链头漂移都会失败。
+- `AuditHash` 的输入为前序 hash、事件 ID/租户/操作者/动作/目标/结果/IP/UserAgent/时间/规范化详情。新行使用带版本域分隔与长度前缀的结构化哈希；历史行兼容旧拼接规则（含空详情 JSON `null` 与 F2 起统一为 `{}` 两种），验证器按 v2 → v1 `{}` → v1 `null` 依次尝试。
+- `AuditChain.Verify`、`ExportCheckpoint` 与 `VerifyCheckpoint` 在可重复读事务内读取一致快照；`ExportCheckpoint` 只签名校验实际核对过的链头。`Verify` 从序列 1 重算并核对链头；分叉、缺号、改写内容或链头漂移都会失败。
 - `AuditChain.ExportCheckpoint` 在验证链后签名当前链头，写入 `audit_checkpoints` 并可由 worker 在关闭时导出为独立 JSON 文件。签名内容是租户、序号、链头和微秒精度时间；同一链头重复导出只生成新的有效签名，不视为冲突。
 - 签名默认使用 `AUDIT_CHECKPOINT_KEY`（标准 Base64，至少 16 字节，生产建议 32 字节）的 HMAC-SHA256。**密钥必须存放在数据库之外的受限配置中**。哈希链只证明给定链头下的一致性；只有密钥未被数据库写入者取得时，检查点才能发现历史重写。
 

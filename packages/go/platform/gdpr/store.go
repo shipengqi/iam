@@ -220,8 +220,8 @@ func (s *GormStore) Purge(ctx context.Context, request domain.DeletionRequest) e
 		return err
 	}
 	return q.Transaction(func(tx *gorm.DB) error {
-		var current domain.DeletionRequest
-		if err := tx.Where("id = ?", request.ID).First(&current).Error; err != nil {
+		current, err := lockDeletionRequest(tx, request.TenantID, request.ID)
+		if err != nil {
 			return err
 		}
 		if current.Status != "pending" {
@@ -258,7 +258,7 @@ func (s *GormStore) Purge(ctx context.Context, request domain.DeletionRequest) e
 		}
 		completed := time.Now().UTC()
 		res := tx.Model(&domain.DeletionRequest{}).
-			Where("id = ? AND status = ?", request.ID, "pending").
+			Where("id = ? AND tenant_id = ? AND status = ?", request.ID, request.TenantID, "pending").
 			Updates(map[string]any{"status": "purged", "completed_at": completed})
 		if res.Error != nil {
 			return res.Error
@@ -268,6 +268,19 @@ func (s *GormStore) Purge(ctx context.Context, request domain.DeletionRequest) e
 		}
 		return nil
 	})
+}
+
+// lockDeletionRequest 对请求行加 FOR UPDATE SKIP LOCKED：并发清理器不会同时
+// 处理同一请求；抢不到锁的实例直接按已处理跳过。
+func lockDeletionRequest(tx *gorm.DB, tenantID, requestID string) (domain.DeletionRequest, error) {
+	var current domain.DeletionRequest
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+		Where("id = ? AND tenant_id = ?", requestID, tenantID).
+		First(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return current, ErrAlreadyPurged
+	}
+	return current, err
 }
 
 // auditOutcome 只取元数据里的结果标签，不导出可能含业务细节的完整 metadata。
