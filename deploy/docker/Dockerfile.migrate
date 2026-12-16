@@ -36,7 +36,7 @@ RUN sed -i "s#https://dl-cdn.alpinelinux.org#$APK_MIRROR#g" /etc/apk/repositorie
 COPY migrations /migrations
 COPY --from=builder /out/migcontract /usr/local/bin/migcontract
 COPY deploy/docker/migrate.sh /usr/local/bin/migrate.sh
-RUN chmod +x /usr/local/bin/migrate.sh
+RUN sed -i 's/\r$//' /usr/local/bin/migrate.sh && chmod +x /usr/local/bin/migrate.sh
 USER iam
 HEALTHCHECK NONE
 ENTRYPOINT ["/usr/local/bin/migrate.sh"]

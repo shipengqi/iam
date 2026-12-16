@@ -695,12 +695,14 @@ func TestDockerfilesRunAsNonRoot(t *testing.T) {
 		}
 		stages := strings.Split(string(data), "\nFROM ")
 		final := stages[len(stages)-1]
-		m := userLine.FindStringSubmatch(final)
-		if len(m) != 2 {
+		// Docker builds use the last USER in a stage as the runtime user; an
+		// earlier USER root may be needed for chown before dropping privileges.
+		matches := userLine.FindAllStringSubmatch(final, -1)
+		if len(matches) == 0 {
 			t.Errorf("%s final stage has no USER; containers would run as root", rel)
 			continue
 		}
-		user := m[1]
+		user := matches[len(matches)-1][1]
 		if user == "root" || user == "0" || strings.HasPrefix(user, "0:") {
 			t.Errorf("%s final stage runs as root USER %s", rel, user)
 		}

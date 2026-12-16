@@ -377,14 +377,14 @@ docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 \
 -- BEGIN deploycontract-generated registration
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris, is_builtin)
 VALUES (:'tenant' || '-pages-web', :'tenant', :'pages_client_id', 'IAM 测试登录页',
-        '["' || :'pages_url' || '/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
-        '["openid","profile"]', '["iam-userinfo"]', '["' || :'pages_url' || '/"]', 'true')
+        ('["' || :'pages_url' || '/"]')::jsonb, '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
+        '["openid","profile"]', '["iam-userinfo"]', ('["' || :'pages_url' || '/"]')::jsonb, 'true')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
   name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, is_builtin=EXCLUDED.is_builtin, status='active', updated_at=now();
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris, is_builtin)
 VALUES (:'tenant' || '-console', :'tenant', :'console_client_id', 'IAM 管理控制台',
-        '["' || :'console_url' || '/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
-        '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["' || :'console_url' || '/"]', 'true')
+        ('["' || :'console_url' || '/"]')::jsonb, '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
+        '["openid","profile"]', '["iam-userinfo","iam-admin"]', ('["' || :'console_url' || '/"]')::jsonb, 'true')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
   redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, is_builtin=EXCLUDED.is_builtin, status='active', updated_at=now();
 -- END deploycontract-generated registration

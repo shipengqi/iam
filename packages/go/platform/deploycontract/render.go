@@ -201,7 +201,7 @@ func RenderInsert(key string) (string, error) {
 	// Values that come from deployment configuration are passed as psql
 	// variables (:'name' quotes them as SQL literals) so quotes or backslashes
 	// in URLs/IDs can never break or inject into the generated SQL.
-	redirect := fmt.Sprintf(`'["' || :'%s' || '%s"]'`, psqlVar(c.BaseURLVar), c.RedirectPath)
+	redirect := fmt.Sprintf(`('["' || :'%s' || '%s"]')::jsonb`, psqlVar(c.BaseURLVar), c.RedirectPath)
 	values := []string{
 		fmt.Sprintf(":'tenant' || '%s'", c.IDSuffix),
 		":'tenant'",
