@@ -18,6 +18,11 @@ func TestWebhookURLSSRFProtection(t *testing.T) {
 		"http://example.com/hook", "https://localhost/hook", "https://127.0.0.1/hook",
 		"https://10.0.0.1/hook", "https://192.168.1.1/hook", "https://user:pw@example.com/hook",
 		"not-a-url", "",
+		// ADMIN-17：未指定、CGNAT、基准测试、保留段、组播、NAT64 与 4-in-6 映射。
+		"https://0.0.0.0/hook", "https://100.64.0.1/hook", "https://192.0.0.8/hook",
+		"https://198.18.0.1/hook", "https://240.0.0.1/hook", "https://224.0.0.1/hook",
+		"https://[::]/hook", "https://[::1]/hook", "https://[64:ff9b::10.0.0.5]/hook",
+		"https://[::ffff:10.0.0.5]/hook", "https://LOCALHOST./hook",
 	}
 	for _, raw := range bad {
 		_, err := svc.Create(ctx, service.WebhookInput{URL: raw, Events: []string{"*"}, Secret: "s"})
@@ -30,7 +35,8 @@ func TestWebhookURLSSRFProtection(t *testing.T) {
 func TestWebhookEventsWhitelist(t *testing.T) {
 	svc := service.NewWebhookService(nil, nil)
 	ctx := domain.WithTenant(context.Background(), "t_wh")
-	base := service.WebhookInput{URL: "https://hooks.example.com/iam", Secret: "s"}
+	// 公网 IP 字面量不触发 DNS，事件白名单校验保持确定性。
+	base := service.WebhookInput{URL: "https://93.184.216.34/iam", Secret: "s"}
 
 	for _, events := range [][]string{nil, {}, {"unknown.event"}, {"audit.*", "bogus"}} {
 		in := base
@@ -52,7 +58,7 @@ func TestWebhookFailClosedWithoutRepo(t *testing.T) {
 		t.Fatalf("List without repo: %v", err)
 	}
 	// secret 为空必须拒绝，不能创建出无法签名的订阅。
-	_, err := svc.Create(ctx, service.WebhookInput{URL: "https://hooks.example.com", Events: []string{"*"}})
+	_, err := svc.Create(ctx, service.WebhookInput{URL: "https://93.184.216.34", Events: []string{"*"}})
 	if !isCode(err, response.CodeValidation) || !strings.Contains(err.Error(), "secret") {
 		t.Fatalf("Create without secret: %v", err)
 	}

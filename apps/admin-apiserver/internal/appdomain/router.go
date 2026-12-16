@@ -159,21 +159,14 @@ func (r *Router) authorizeCaller(c *gin.Context, appID string) (context.Context,
 		response.Fail(c.Writer, response.NewAPIError(code, "token is not valid", nil))
 		return nil, nil, "", false
 	}
-	app, err := r.apps.GetByID(ctx, appID)
 	if identity.GetActorType() == "service" {
+		app, err := r.apps.GetByID(ctx, appID)
 		if err != nil || app == nil || app.ClientID == "" || app.ClientID != identity.GetClientId() {
 			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, "caller is not the target application", nil))
 			return nil, nil, "", false
 		}
 	} else {
-		if err != nil && !errors.Is(err, repository.ErrNotFound) {
-			response.Fail(c.Writer, err)
-			return nil, nil, "", false
-		}
-		if app == nil {
-			response.Fail(c.Writer, response.NewAPIError(response.CodeNotFound, "app not found", nil))
-			return nil, nil, "", false
-		}
+		// 先判定权限再查询应用：无权限调用方不能通过 404/403 差异枚举应用是否存在。
 		decision, err := r.auth.Authorize(ctx, &authpb.AuthorizeRequest{
 			Token: token, TenantId: tenantID, Resource: "/api/v1/apps/:id",
 			Action: "update", PermissionResource: "app:update", PermissionAction: "update",
@@ -182,8 +175,22 @@ func (r *Router) authorizeCaller(c *gin.Context, appID string) (context.Context,
 			response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "authorization unavailable", nil))
 			return nil, nil, "", false
 		}
+		if decision != nil && decision.GetErrorCode() == response.CodeStateUnavailable {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "authorization unavailable",
+				map[string]any{"error_code": decision.GetErrorCode()}))
+			return nil, nil, "", false
+		}
 		if decision == nil || !decision.GetAllowed() || decision.GetErrorCode() != "" {
 			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, "permission denied", nil))
+			return nil, nil, "", false
+		}
+		app, err := r.apps.GetByID(ctx, appID)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			response.Fail(c.Writer, err)
+			return nil, nil, "", false
+		}
+		if app == nil {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeNotFound, "app not found", nil))
 			return nil, nil, "", false
 		}
 	}

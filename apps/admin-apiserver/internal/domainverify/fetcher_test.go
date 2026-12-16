@@ -35,6 +35,9 @@ func TestPublicIPRejectsPrivateAndMetadata(t *testing.T) {
 	for _, address := range []string{
 		"10.1.2.3", "172.16.0.1", "192.168.1.1", "127.0.0.1",
 		"169.254.169.254", "::1", "fe80::1", "fd00:ec2::254", "224.0.0.1",
+		// ADMIN-17：补齐 CGNAT、0/8、协议分配、基准测试、保留段与 NAT64/4-in-6。
+		"0.0.0.0", "100.64.0.1", "192.0.0.8", "198.18.0.1", "240.0.0.1",
+		"64:ff9b::10.0.0.5", "::ffff:10.0.0.5",
 	} {
 		if publicIP(net.ParseIP(address)) {
 			t.Fatalf("publicIP(%s) = true, want false", address)
@@ -103,6 +106,26 @@ func TestFetcherBlocksPrivateDNSAndDialsResolvedIP(t *testing.T) {
 	}
 	if dialed != "" {
 		t.Fatalf("private address was dialed: %s", dialed)
+	}
+
+	// ADMIN-17：解析到保留段同样必须整体拒绝，且不能发起拨号。
+	for _, blocked := range []string{"100.64.0.1", "198.18.0.1", "64:ff9b::10.0.0.5", "::ffff:10.0.0.5"} {
+		dialed = ""
+		fetcher = newHTTPFetcher(
+			func(context.Context, string) ([]net.IPAddr, error) {
+				return []net.IPAddr{{IP: net.ParseIP(blocked)}}, nil
+			},
+			func(_ context.Context, _, addr string) (net.Conn, error) {
+				dialed = addr
+				return nil, errors.New("unexpected dial")
+			},
+		)
+		if _, err := fetcher.Fetch(context.Background(), "api.example.com"); !errors.Is(err, ErrBlockedTarget) {
+			t.Fatalf("%s: error = %v, want ErrBlockedTarget", blocked, err)
+		}
+		if dialed != "" {
+			t.Fatalf("%s: blocked address was dialed: %s", blocked, dialed)
+		}
 	}
 
 	fetcher = newHTTPFetcher(

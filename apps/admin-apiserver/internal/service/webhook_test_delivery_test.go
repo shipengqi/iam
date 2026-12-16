@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 
@@ -227,12 +228,18 @@ func TestWebhookTestUnknownSubscription(t *testing.T) {
 	}
 }
 
+// publicWebhookLookup 让内部单测里的域名解析保持确定性，不访问真实 DNS。
+func publicWebhookLookup(context.Context, string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+}
+
 // TestWebhookUpdateWritesConfigAndSecretInOneStatement 守护 ADMIN-19：
 // URL/事件/状态与轮换后的密钥必须由同一次仓储写入落地。
 func TestWebhookUpdateWritesConfigAndSecretInOneStatement(t *testing.T) {
 	t.Setenv("IDP_ENCRYPTION_KEY", secret.DevKeyBase64)
 	repo := activeWebhookRepo("enc:v1:old-ciphertext")
 	svc := newWebhookService(repo, &recordingWebhookPublisher{})
+	svc.lookup = publicWebhookLookup
 	ctx := domain.WithTenant(context.Background(), "t_1")
 
 	view, err := svc.Update(ctx, "wh_1", WebhookInput{
@@ -263,6 +270,7 @@ func TestWebhookUpdateFailureLeavesNoPartialWrite(t *testing.T) {
 	repo := activeWebhookRepo("enc:v1:old-ciphertext")
 	repo.failUpdate = errors.New("db unavailable")
 	svc := newWebhookService(repo, &recordingWebhookPublisher{})
+	svc.lookup = publicWebhookLookup
 	ctx := domain.WithTenant(context.Background(), "t_1")
 
 	_, err := svc.Update(ctx, "wh_1", WebhookInput{

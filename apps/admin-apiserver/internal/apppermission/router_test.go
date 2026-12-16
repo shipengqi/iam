@@ -19,8 +19,9 @@ import (
 )
 
 type stubAuth struct {
-	validated *authpb.ValidateTokenResponse
-	allowed   bool
+	validated         *authpb.ValidateTokenResponse
+	allowed           bool
+	decisionErrorCode string
 }
 
 func (s *stubAuth) ValidateToken(context.Context, *authpb.ValidateTokenRequest, ...grpc.CallOption) (*authpb.ValidateTokenResponse, error) {
@@ -28,14 +29,16 @@ func (s *stubAuth) ValidateToken(context.Context, *authpb.ValidateTokenRequest, 
 }
 
 func (s *stubAuth) Authorize(context.Context, *authpb.AuthorizeRequest, ...grpc.CallOption) (*authpb.AuthorizeResponse, error) {
-	return &authpb.AuthorizeResponse{Allowed: s.allowed}, nil
+	return &authpb.AuthorizeResponse{Allowed: s.allowed, ErrorCode: s.decisionErrorCode}, nil
 }
 
 type stubApps struct {
-	apps map[string]*domain.App
+	apps  map[string]*domain.App
+	calls int
 }
 
 func (s *stubApps) GetByID(_ context.Context, id string) (*domain.App, error) {
+	s.calls++
 	app, ok := s.apps[id]
 	if !ok {
 		return nil, repository.ErrNotFound
@@ -93,6 +96,7 @@ func (m *memoryRepo) Apply(_ context.Context, in repository.AppPermissionApply) 
 type fixture struct {
 	router *apppermission.Router
 	auth   *stubAuth
+	apps   *stubApps
 	repo   *memoryRepo
 }
 
@@ -107,7 +111,7 @@ func newFixture() *fixture {
 	repo := newMemoryRepo()
 	return &fixture{
 		router: apppermission.NewRouter(auth, apps, service.NewAppPermissionService(repo, nil)),
-		auth:   auth, repo: repo,
+		auth:   auth, apps: apps, repo: repo,
 	}
 }
 
@@ -182,6 +186,47 @@ func TestUnknownAppIs404ForAdmin(t *testing.T) {
 	w := f.request("does-not-exist", "user-token", goodManifest)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", w.Code)
+	}
+}
+
+// ADMIN-18：无 app:update 的调用方必须先在授权阶段被拒绝，不能通过 404/403
+// 差异判断应用是否存在，也不应触发应用查询。
+func TestDeniedAdminCannotProbeAppExistence(t *testing.T) {
+	f := newFixture()
+	f.auth.validated.ActorType = "user"
+	f.auth.validated.ClientId = "console"
+	f.auth.allowed = false
+	for _, id := range []string{"app1", "does-not-exist"} {
+		w := f.request(id, "user-token", goodManifest)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s: status = %d, want 403", id, w.Code)
+		}
+	}
+	if f.apps.calls != 0 {
+		t.Fatalf("app lookup calls = %d, want 0 before authorization", f.apps.calls)
+	}
+}
+
+// ADMIN-18：授权判定返回 STATE_UNAVAILABLE 必须映射为 503，不能误报为 403。
+func TestAuthorizationStateUnavailableReturns503(t *testing.T) {
+	f := newFixture()
+	f.auth.validated.ActorType = "user"
+	f.auth.validated.ClientId = "console"
+	f.auth.allowed = false
+	f.auth.decisionErrorCode = response.CodeStateUnavailable
+	w := f.request("does-not-exist", "user-token", goodManifest)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	var envelope response.ErrorEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Error.Code != response.CodeStateUnavailable {
+		t.Fatalf("error code = %q, want %q", envelope.Error.Code, response.CodeStateUnavailable)
+	}
+	if f.apps.calls != 0 {
+		t.Fatalf("app lookup calls = %d, want 0 when authorization state is unavailable", f.apps.calls)
 	}
 }
 

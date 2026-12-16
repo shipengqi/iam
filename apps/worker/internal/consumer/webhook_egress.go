@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/netip"
 	"time"
+
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 )
 
 // Webhook 是租户配置的出网目标：URL 由管理端写入，worker 在投递时主动连接。
@@ -35,42 +37,9 @@ const (
 // CGNAT、保留段或云元数据），投递必须在建立连接前失败。
 var ErrWebhookTargetBlocked = errors.New("consumer: webhook target is not a public address")
 
-// nonPublicWebhookPrefixes 覆盖 netip 内置判定之外的保留段。内置的
-// IsLoopback/IsPrivate/IsLinkLocal*/IsMulticast 先跑，这里补齐容易被漏掉的段：
-// CGNAT、文档/基准/保留实验段，以及会绕过 IPv4 判定的 IPv6 转换前缀。
-var nonPublicWebhookPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),       // 本网络
-	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT（RFC 6598）
-	netip.MustParsePrefix("192.0.0.0/24"),    // IETF 协议分配
-	netip.MustParsePrefix("192.0.2.0/24"),    // 文档段 TEST-NET-1
-	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 中继
-	netip.MustParsePrefix("198.18.0.0/15"),   // 基准测试段
-	netip.MustParsePrefix("198.51.100.0/24"), // 文档段 TEST-NET-2
-	netip.MustParsePrefix("203.0.113.0/24"),  // 文档段 TEST-NET-3
-	netip.MustParsePrefix("240.0.0.0/4"),     // 保留 + 广播
-	netip.MustParsePrefix("::/128"),          // 未指定
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64，可映射回 IPv4 内网
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // 本地 NAT64
-	netip.MustParsePrefix("100::/64"),        // 丢弃专用段
-	netip.MustParsePrefix("2001::/32"),       // Teredo
-	netip.MustParsePrefix("2001:db8::/32"),   // 文档段
-	netip.MustParsePrefix("2002::/16"),       // 6to4，可内嵌 IPv4 内网
-}
-
-// isPublicWebhookAddr 判定一个已解析地址是否可作为 Webhook 目标。
-// 4-in-6（::ffff:10.0.0.5）先 Unmap，否则 IPv4 规则会被 IPv6 前缀绕过。
+// isPublicWebhookAddr 复用统一的出网地址规则（netguard）：只允许公网单播地址。
 func isPublicWebhookAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
-		return false
-	}
-	for _, prefix := range nonPublicWebhookPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
+	return netguard.IsPublicAddr(addr)
 }
 
 type webhookLookupFunc func(ctx context.Context, host string) ([]net.IPAddr, error)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
@@ -61,6 +63,8 @@ type webhookPublisher interface {
 type WebhookService struct {
 	repo   webhookStore
 	writer webhookPublisher
+	// lookup 是写入期 DNS 解析 seam；生产使用系统解析器，测试注入确定性结果。
+	lookup func(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
 // NewWebhookService 用真实仓储与 outbox writer 装配服务。
@@ -95,9 +99,11 @@ var allowedEventTypes = map[string]bool{
 	mq.EventWebhook: true,
 }
 
-// validateURL 拒绝非 https、环回、私有网段与无主机名地址（SSRF 防护）。
+// validateWebhookURL 拒绝非 https、环回、私有/保留网段与无主机名地址（SSRF 防护）。
+// 主机名会在写入期解析并校验全部地址，避免把明显指向内网的域名存进配置；
+// 真正出网时 worker 的拨号期校验仍是权威边界（DNS rebinding）。
 // 测试投递走同一校验，不能成为绕过入口。
-func validateWebhookURL(raw string) (string, error) {
+func (s *WebhookService) validateWebhookURL(ctx context.Context, raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return "", response.NewAPIError(response.CodeValidation, "webhook url must be https with a host", nil)
@@ -105,13 +111,33 @@ func validateWebhookURL(raw string) (string, error) {
 	if u.User != nil {
 		return "", response.NewAPIError(response.CodeValidation, "webhook url must not contain credentials", nil)
 	}
-	host := u.Hostname()
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return "", response.NewAPIError(response.CodeValidation, "webhook url must be https with a host", nil)
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
+	}
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+		if !netguard.IsPublicAddr(addr) {
 			return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
 		}
-	} else if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
-		return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
+		return u.String(), nil
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	lookup := net.DefaultResolver.LookupIPAddr
+	if s != nil && s.lookup != nil {
+		lookup = s.lookup
+	}
+	addresses, err := lookup(lookupCtx, host)
+	if err != nil || len(addresses) == 0 {
+		return "", response.NewAPIError(response.CodeValidation, "webhook url host cannot be resolved", nil)
+	}
+	for _, address := range addresses {
+		if !netguard.IsPublicIP(address.IP) {
+			return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
+		}
 	}
 	return u.String(), nil
 }
@@ -172,7 +198,7 @@ func (s *WebhookService) Create(ctx context.Context, in WebhookInput) (WebhookVi
 		return WebhookView{}, err
 	}
 	// 输入校验先于依赖检查：请求非法时返回 400，与部署是否完整无关。
-	u, err := validateWebhookURL(in.URL)
+	u, err := s.validateWebhookURL(ctx, in.URL)
 	if err != nil {
 		return WebhookView{}, err
 	}
@@ -244,7 +270,7 @@ func (s *WebhookService) Update(ctx context.Context, id string, in WebhookInput)
 	// 局部更新：只提供 status 时保留原 URL/events（管理台启停开关）。
 	u := hook.URL
 	if strings.TrimSpace(in.URL) != "" {
-		u, err = validateWebhookURL(in.URL)
+		u, err = s.validateWebhookURL(ctx, in.URL)
 		if err != nil {
 			return WebhookView{}, err
 		}

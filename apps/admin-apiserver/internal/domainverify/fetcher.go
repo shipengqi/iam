@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 )
 
 const (
@@ -70,12 +72,9 @@ func ValidDomain(domain string) bool {
 	return true
 }
 
+// publicIP 复用统一的出网地址规则（netguard）：只允许公网单播地址。
 func publicIP(ip net.IP) bool {
-	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
-		return false
-	}
-	return ip.To4() != nil || ip.To16() != nil
+	return netguard.IsPublicIP(ip)
 }
 
 type lookupFunc func(ctx context.Context, host string) ([]net.IPAddr, error)

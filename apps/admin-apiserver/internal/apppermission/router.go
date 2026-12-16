@@ -96,25 +96,19 @@ func (r *Router) setPermissionPoints(c *gin.Context) {
 	}
 	ctx = domain.WithUser(ctx, identity.GetUserId())
 
-	app, err := r.apps.GetByID(ctx, appID)
-	serviceActor := identity.GetActorType() == "service"
-	if serviceActor {
+	var app *domain.App
+	if identity.GetActorType() == "service" {
 		// 应用只能改自己的目录：client_id 不匹配一律 403，且不透露应用是否存在。
+		var err error
+		app, err = r.apps.GetByID(ctx, appID)
 		if err != nil || app == nil || app.ClientID == "" || app.ClientID != identity.GetClientId() {
 			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
 				"caller is not the target application", nil))
 			return
 		}
 	} else {
-		if err != nil && !errors.Is(err, repository.ErrNotFound) {
-			response.Fail(c.Writer, err)
-			return
-		}
-		if app == nil {
-			response.Fail(c.Writer, response.NewAPIError(response.CodeNotFound, "app not found", nil))
-			return
-		}
 		// 管理面代注册：复用管理面既有权限点，不新造一套判定。
+		// 先判定权限再查询应用：无权限调用方不能通过 404/403 差异枚举应用是否存在。
 		decision, err := r.auth.Authorize(ctx, &authpb.AuthorizeRequest{
 			Token: token, TenantId: tenantID, Resource: "/api/v1/apps/:id",
 			Action: "update", PermissionResource: "app:update", PermissionAction: "update",
@@ -123,8 +117,22 @@ func (r *Router) setPermissionPoints(c *gin.Context) {
 			response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "authorization unavailable", nil))
 			return
 		}
+		if decision != nil && decision.GetErrorCode() == response.CodeStateUnavailable {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "authorization unavailable",
+				map[string]any{"error_code": decision.GetErrorCode()}))
+			return
+		}
 		if decision == nil || !decision.GetAllowed() || decision.GetErrorCode() != "" {
 			response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, "permission denied", nil))
+			return
+		}
+		app, err = r.apps.GetByID(ctx, appID)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			response.Fail(c.Writer, err)
+			return
+		}
+		if app == nil {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeNotFound, "app not found", nil))
 			return
 		}
 	}

@@ -23,20 +23,25 @@ import (
 )
 
 type stubAuth struct {
-	validated *authpb.ValidateTokenResponse
-	allowed   bool
+	validated         *authpb.ValidateTokenResponse
+	allowed           bool
+	decisionErrorCode string
 }
 
 func (s *stubAuth) ValidateToken(context.Context, *authpb.ValidateTokenRequest, ...grpc.CallOption) (*authpb.ValidateTokenResponse, error) {
 	return s.validated, nil
 }
 func (s *stubAuth) Authorize(context.Context, *authpb.AuthorizeRequest, ...grpc.CallOption) (*authpb.AuthorizeResponse, error) {
-	return &authpb.AuthorizeResponse{Allowed: s.allowed}, nil
+	return &authpb.AuthorizeResponse{Allowed: s.allowed, ErrorCode: s.decisionErrorCode}, nil
 }
 
-type stubApps struct{ apps map[string]*domain.App }
+type stubApps struct {
+	apps  map[string]*domain.App
+	calls int
+}
 
 func (s *stubApps) GetByID(_ context.Context, id string) (*domain.App, error) {
+	s.calls++
 	app, ok := s.apps[id]
 	if !ok {
 		return nil, repository.ErrNotFound
@@ -85,6 +90,7 @@ func (failingFetcher) Fetch(context.Context, string) (domainverify.Document, err
 type fixture struct {
 	router *appdomain.Router
 	auth   *stubAuth
+	apps   *stubApps
 }
 
 func newFixture() *fixture {
@@ -100,7 +106,7 @@ func newFixtureWithFetcher(fetcher domainverify.Fetcher) *fixture {
 		"app1": {ID: "app1", TenantID: "t1", ClientID: "app-client"},
 	}}
 	svc := service.NewAppDomainService(newMemoryRepo(), fetcher)
-	return &fixture{router: appdomain.NewRouter(auth, apps, svc), auth: auth}
+	return &fixture{router: appdomain.NewRouter(auth, apps, svc), auth: auth, apps: apps}
 }
 
 func (f *fixture) request(method, path, token string) *httptest.ResponseRecorder {
@@ -160,6 +166,46 @@ func TestDomainVerifyRequiresTokenAndTenant(t *testing.T) {
 	f.router.ServeHTTP(w, req)
 	if w.Code == http.StatusOK {
 		t.Fatal("missing tenant must not return 200")
+	}
+}
+
+// ADMIN-18：无 app:update 的管理员必须先在授权阶段被拒绝，不能通过 404/403
+// 差异枚举应用是否存在，也不应触发应用查询。
+func TestDomainVerifyDeniedAdminCannotProbeAppExistence(t *testing.T) {
+	f := newFixture()
+	f.auth.validated.ActorType = "user"
+	f.auth.validated.ClientId = "console"
+	f.auth.allowed = false
+	for _, appID := range []string{"app1", "does-not-exist"} {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			path := "/api/v1/apps/" + appID + "/domains/api.example.com/verify"
+			if method == http.MethodGet {
+				path += "-status"
+			}
+			w := f.request(method, path, "user-token")
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("%s %s: status = %d, want 403", method, appID, w.Code)
+			}
+		}
+	}
+	if f.apps.calls != 0 {
+		t.Fatalf("app lookup calls = %d, want 0 before authorization", f.apps.calls)
+	}
+}
+
+// ADMIN-18：授权判定返回 STATE_UNAVAILABLE 必须映射为 503，不能误报为 403。
+func TestDomainVerifyAuthorizationStateUnavailableReturns503(t *testing.T) {
+	f := newFixture()
+	f.auth.validated.ActorType = "user"
+	f.auth.validated.ClientId = "console"
+	f.auth.allowed = false
+	f.auth.decisionErrorCode = "STATE_UNAVAILABLE"
+	w := f.request(http.MethodPost, "/api/v1/apps/does-not-exist/domains/api.example.com/verify", "user-token")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body = %s", w.Code, w.Body.String())
+	}
+	if f.apps.calls != 0 {
+		t.Fatalf("app lookup calls = %d, want 0 when authorization state is unavailable", f.apps.calls)
 	}
 }
 
