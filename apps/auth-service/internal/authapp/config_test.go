@@ -106,3 +106,18 @@ func TestRedisOptionsFromEnv(t *testing.T) {
 		t.Fatal("invalid REDIS_URL must fail at startup")
 	}
 }
+
+func TestLoadConfigRejectsPartialSAMLKeyPair(t *testing.T) {
+	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
+	t.Setenv("SAML_SP_CERT_FILE", "/etc/iam/saml.crt")
+	t.Setenv("SAML_SP_KEY_FILE", "")
+	if _, err := LoadConfig("test"); err == nil || !strings.Contains(err.Error(), "SAML_SP_CERT_FILE") {
+		t.Fatalf("expected partial SAML config error, got %v", err)
+	}
+	t.Setenv("SAML_SP_CERT_FILE", "")
+	t.Setenv("SAML_SP_KEY_FILE", "/etc/iam/saml.key")
+	if _, err := LoadConfig("test"); err == nil || !strings.Contains(err.Error(), "SAML_SP_KEY_FILE") {
+		t.Fatalf("expected partial SAML config error, got %v", err)
+	}
+}

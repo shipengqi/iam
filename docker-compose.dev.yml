@@ -3,30 +3,26 @@
 services:
   postgres:
     image: pgvector/pgvector:pg18
-    environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: Aa123456
-      POSTGRES_DB: iam
 
   mysql:
-    image: mysql:latest
+    image: mysql:8
 
   redis:
-    image: redis:latest
+    image: redis:7-alpine
 
   rabbitmq:
-    image: rabbitmq:latest
+    image: rabbitmq:3-management-alpine
 
   kafka:
-    image: apache/kafka:latest
+    image: apache/kafka:3.9.0
     container_name: iam-kafka
     profiles: ["kafka"]
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
 
   mongodb:
     image: mongodb/mongodb-community-server:9.0-ubi9-slim
     container_name: iam-mongodb
     profiles: ["mongodb"]
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"

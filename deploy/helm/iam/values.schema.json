@@ -13,44 +13,179 @@
     },
     "config": {
       "type": "object",
-      "required": ["dbDriver", "mqDriver", "authIssuer"],
+      "required": ["dbDriver", "mqDriver", "authIssuer", "pagesBaseURL", "pagesClientID", "consoleClientID"],
       "properties": {
         "dbDriver": { "type": "string", "enum": ["postgres", "postgresql", "mysql"] },
         "mqDriver": { "type": "string", "enum": ["memory", "rabbitmq", "kafka"] },
-        "authIssuer": { "type": "string", "minLength": 1 }
+        "appEnv": { "type": "string", "enum": ["prod", "dev", "test"] },
+        "deployMode": { "type": "string", "enum": ["private", "saas"] },
+        "authIssuer": { "type": "string", "minLength": 1, "pattern": "^https?://" },
+        "pagesBaseURL": { "type": "string", "minLength": 1, "pattern": "^https?://" },
+        "authAddr": { "type": "string", "pattern": "^:[0-9]+$" },
+        "adminAddr": { "type": "string", "pattern": "^:[0-9]+$" },
+        "authGRPCListenAddr": { "type": "string", "pattern": "^:[0-9]+$" },
+        "workerHealthAddr": { "type": "string", "pattern": "^:[0-9]+$" },
+        "pagesClientID": { "type": "string", "minLength": 1 },
+        "consoleClientID": { "type": "string", "minLength": 1 },
+        "trustedProxies": { "type": "string", "minLength": 1 }
       }
     },
     "secrets": {
       "type": "object",
       "properties": {
         "create": { "type": "boolean" },
-        "existingSecret": { "type": "string" }
+        "existingSecret": { "type": "string" },
+        "dbDSN": {
+          "type": "string",
+          "minLength": 1,
+          "not": { "pattern": "sslmode=disable|CHANGE_ME|REPLACE_WITH_" }
+        },
+        "mfaEncryptionKey": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9+/]{43}=$"
+        },
+        "idpEncryptionKey": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9+/]{43}=$"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "create": { "const": false } }, "required": ["create"] },
+          "then": { "required": ["existingSecret"], "properties": { "existingSecret": { "minLength": 1 } } }
+        }
+      ]
+    },
+    "grpcTLS": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "existingSecret": { "type": "string" },
+        "certPEM": { "type": "string" },
+        "keyPEM": { "type": "string" },
+        "caPEM": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "then": {
+            "anyOf": [
+              { "properties": { "existingSecret": { "minLength": 1 } }, "required": ["existingSecret"] },
+              {
+                "properties": {
+                  "certPEM": { "minLength": 1 },
+                  "keyPEM": { "minLength": 1 },
+                  "caPEM": { "minLength": 1 }
+                },
+                "required": ["certPEM", "keyPEM", "caPEM"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hosts": {
+          "type": "object",
+          "properties": {
+            "auth": { "type": "string" },
+            "admin": { "type": "string" },
+            "pages": { "type": "string" },
+            "console": { "type": "string" }
+          }
+        },
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["secretName", "hosts"],
+            "properties": {
+              "secretName": { "type": "string", "minLength": 1 },
+              "hosts": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
+        "admin": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "allowedCIDRs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          },
+          "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "then": { "properties": { "allowedCIDRs": { "minItems": 1 } } }
+        }
+      },
+      "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+      "then": { "properties": { "tls": { "minItems": 1 } }, "required": ["tls"] }
+    },
+    "hpa": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minReplicas": { "type": "integer", "minimum": 1 },
+        "maxReplicas": { "type": "integer", "minimum": 1 },
+        "cpuAverageUtilization": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "pdb": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minAvailable": { "type": ["integer", "string"], "minimum": 0 }
       }
     },
     "auth": {
       "type": "object",
       "required": ["image"],
-      "properties": { "image": { "$ref": "#/definitions/image" } }
+      "properties": {
+        "image": { "$ref": "#/definitions/image" },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
     },
     "admin": {
       "type": "object",
       "required": ["image"],
-      "properties": { "image": { "$ref": "#/definitions/image" } }
+      "properties": {
+        "image": { "$ref": "#/definitions/image" },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
     },
     "worker": {
       "type": "object",
       "required": ["image"],
-      "properties": { "image": { "$ref": "#/definitions/image" } }
+      "properties": {
+        "image": { "$ref": "#/definitions/image" },
+        "resources": { "$ref": "#/definitions/resources" },
+        "auditCheckpoint": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "mountPath": { "type": "string", "pattern": "^/" },
+            "file": { "type": "string", "pattern": "^/" },
+            "existingClaim": { "type": "string" },
+            "sizeLimit": { "type": "string", "pattern": "^[0-9]+(Ki|Mi|Gi|Ti|K|M|G|T)$" }
+          }
+        }
+      }
     },
     "pages": {
       "type": "object",
       "required": ["image"],
-      "properties": { "image": { "$ref": "#/definitions/image" } }
+      "properties": {
+        "image": { "$ref": "#/definitions/image" },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
     },
     "console": {
       "type": "object",
       "required": ["image"],
-      "properties": { "image": { "$ref": "#/definitions/image" } }
+      "properties": {
+        "image": { "$ref": "#/definitions/image" },
+        "resources": { "$ref": "#/definitions/resources" }
+      }
     }
   },
   "definitions": {
@@ -61,6 +196,20 @@
         "repository": { "type": "string", "minLength": 1 },
         "tag": { "type": "string", "minLength": 1 }
       }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["requests", "limits"],
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "$ref": "#/definitions/resourceList" },
+        "limits": { "$ref": "#/definitions/resourceList" }
+      }
+    },
+    "resourceList": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "type": "string", "pattern": "^[0-9]+(m|Ki|Mi|Gi|K|M|G)?$" }
     }
   }
 }

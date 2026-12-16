@@ -7,11 +7,11 @@ services:
       POSTGRES_PASSWORD: iam_dev
       POSTGRES_DB: iam
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U iam"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-iam} -d $${POSTGRES_DB:-iam}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -24,15 +24,20 @@ services:
       MYSQL_ROOT_PASSWORD: iam_dev
       MYSQL_DATABASE: iam
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - mysqldata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
     container_name: iam-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -44,8 +49,13 @@ services:
     container_name: iam-rabbitmq
     profiles: ["rabbitmq"]
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
 volumes:
   pgdata:

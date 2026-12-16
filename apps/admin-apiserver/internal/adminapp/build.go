@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/appdomain"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/apppermission"
@@ -72,11 +75,26 @@ type Infra struct {
 type App struct {
 	Handler  http.Handler
 	shutdown func(context.Context) error
+	ready    atomic.Bool
+}
+
+// Ready 报告管理面是否已完成装配并可接收流量。
+func (a *App) Ready() bool { return a != nil && a.ready.Load() }
+
+// MarkNotReady 在开始排空前立即摘掉 readiness，让 /readyz 返回 503。
+func (a *App) MarkNotReady() {
+	if a != nil {
+		a.ready.Store(false)
+	}
 }
 
 // Shutdown 取消并等待模块内的后台任务，与 HTTP server 优雅关闭配合使用。
 func (a *App) Shutdown(ctx context.Context) error {
-	if a == nil || a.shutdown == nil {
+	if a == nil {
+		return nil
+	}
+	a.ready.Store(false)
+	if a.shutdown == nil {
 		return nil
 	}
 	return a.shutdown(ctx)
@@ -86,6 +104,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 // partially composed handler to start by accident: a missing repository or
 // auth client is an error here, not a 503 on the first request.
 func Build(infra Infra) (*App, error) {
+	// gin.New 在首次构造 router 时读取模式；必须在任何 router 创建前设置。
+	gin.SetMode(gin.ReleaseMode)
 	if infra.Store == nil {
 		return nil, errors.New("adminapp: store is required")
 	}
@@ -163,14 +183,15 @@ func Build(infra Infra) (*App, error) {
 	appPermissionSvc := service.NewAppPermissionService(
 		repository.NewGormAppPermissionRepository(store), appRepo)
 	appDomainRouter := appdomain.NewRouter(infra.AuthClient, appRepo, domainSvc)
+	app := &App{shutdown: appDomainRouter.Shutdown}
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store),
 		repository.NewGormSCIMUserExtRepository(store),
 	)).WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc)).
-		WithAppDomainSelfService(appDomainRouter)
-	return &App{
-		Handler:  httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router),
-		shutdown: appDomainRouter.Shutdown,
-	}, nil
+		WithAppDomainSelfService(appDomainRouter).
+		WithHealth(app.Ready)
+	app.Handler = httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router)
+	app.ready.Store(true)
+	return app, nil
 }

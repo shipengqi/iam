@@ -28,24 +28,12 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	consoleJSON, err := deploycontract.RenderClientJSON("console")
-	if err != nil {
-		fail(err)
-	}
-	pagesJSON, err := deploycontract.RenderClientJSON("pages")
-	if err != nil {
-		fail(err)
-	}
 
 	block := func(begin, end, body string) func(string) (string, error) {
 		return func(content string) (string, error) {
 			return deploycontract.ReplaceBlock(content, begin, end, body)
 		}
 	}
-	full := func(body string) func(string) (string, error) {
-		return func(string) (string, error) { return body, nil }
-	}
-
 	edits := []edit{
 		{"deploy/ecs/deploy.sh", block(deploycontract.BeginMarker+" runtime.env", deploycontract.EndNamed("runtime.env"), deploycontract.RenderEnv(deploycontract.TargetECSRuntime, ""))},
 		{"deploy/ecs/deploy.sh", block(deploycontract.BeginMarker+" frontend.env", deploycontract.EndNamed("frontend.env"), deploycontract.RenderEnv(deploycontract.TargetECSFrontend, ""))},
@@ -55,8 +43,6 @@ func main() {
 		{"deploy/helm/iam/values.yaml", block(deploycontract.BeginMarker, deploycontract.EndMarker, deploycontract.RenderHelmValues())},
 		{"configs/private.env.example", block(deploycontract.BeginMarker, deploycontract.EndMarker, deploycontract.RenderEnv(deploycontract.TargetEnvPrivate, "private"))},
 		{"configs/saas.env.example", block(deploycontract.BeginMarker, deploycontract.EndMarker, deploycontract.RenderEnv(deploycontract.TargetEnvSaaS, "saas"))},
-		{"deploy/docker/config-console.json.template", full(consoleJSON)},
-		{"deploy/docker/config-pages.json.template", full(pagesJSON)},
 		{"apps/console-web/src/runtime-config.ts", block(deploycontract.TSBegin, deploycontract.TSEnd, bodyOf(deploycontract.RenderFrontendRuntimeTS(), deploycontract.TSBegin, deploycontract.TSEnd))},
 		{"apps/pages-web/src/runtime-config.ts", block(deploycontract.TSBegin, deploycontract.TSEnd, bodyOf(deploycontract.RenderFrontendRuntimeTS(), deploycontract.TSBegin, deploycontract.TSEnd))},
 	}

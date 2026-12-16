@@ -123,6 +123,11 @@ func LoadConfig(version string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("auth config: %w", err)
 	}
+	samlCertFile := os.Getenv("SAML_SP_CERT_FILE")
+	samlKeyFile := os.Getenv("SAML_SP_KEY_FILE")
+	if (samlCertFile == "") != (samlKeyFile == "") {
+		return Config{}, errors.New("auth config: SAML_SP_CERT_FILE and SAML_SP_KEY_FILE must be set together")
+	}
 	pagesBaseURL := strings.TrimSpace(os.Getenv("PAGES_BASE_URL"))
 	// 邮件链路必需时，发信主机与重置链接根地址缺一不可；不再静默降级到
 	// NoopMailer 或 localhost，避免生产环境发出不可达的重置链接。
@@ -152,8 +157,8 @@ func LoadConfig(version string) (Config, error) {
 		GRPCClientCAFile: os.Getenv("AUTH_GRPC_TLS_CLIENT_CA_FILE"),
 
 		MFASecretKey: mfaKey,
-		SAMLCertFile: os.Getenv("SAML_SP_CERT_FILE"),
-		SAMLKeyFile:  os.Getenv("SAML_SP_KEY_FILE"),
+		SAMLCertFile: samlCertFile,
+		SAMLKeyFile:  samlKeyFile,
 		RedisOptions: redisOptions,
 		MQDriver:     configenv.String("MQ_DRIVER", configenv.DefaultMQDriver),
 		PolicyTTL:    policyTTL,

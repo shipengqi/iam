@@ -80,6 +80,9 @@ type Infra struct {
 // module receives its dependencies through one constructor value, so the
 // interface states what production actually requires.
 func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
+	// gin.New 在首次构造 router 时读取模式；必须在任何 router 创建前设置，
+	// 否则首个 gin.New 会在 debug 模式实例化并输出调试日志。
+	gin.SetMode(gin.ReleaseMode)
 	logger := slog.Default()
 	app := &App{logger: logger, version: cfg.Version, addr: cfg.Addr, grpcAddr: cfg.GRPCAddr}
 	ok := false
@@ -181,18 +184,9 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	limiter := ratelimit.New(rdb, limits)
 
 	auditor := notify.NewAuditor(outbox.NewWriter(store))
-	var mailer mail.Mailer = mail.DiscardMailer{}
-	if cfg.SMTPHost != "" {
-		sm, err := mail.NewSMTPMailer(mail.Config{
-			Host: cfg.SMTPHost, Port: cfg.SMTPPort,
-			Username: cfg.SMTPUser, Password: cfg.SMTPPassword,
-			From: cfg.SMTPFrom, FromName: cfg.SMTPFromName, UseTLS: cfg.SMTPUseTLS,
-		})
-		if err != nil {
-			logger.Warn("configure mailer failed", "error", err)
-		} else {
-			mailer = sm
-		}
+	mailer, err := newMailer(cfg)
+	if err != nil {
+		return nil, err
 	}
 	// 邮件与公开端点共用同一个已发布品牌读取点；草稿由管理端另行发布。
 	brandReader := tenantbranding.NewGormReader(store)
@@ -270,6 +264,12 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Admission: admission, SecureCookie: cfg.CookieSecure,
 		Before: []gin.HandlerFunc{handler.DeviceMiddleware()},
 	})
+	surface.Routes(
+		httpsurface.Route{Method: http.MethodGet, Path: "/healthz", Tenant: httpsurface.TenantNone,
+			Handler: gin.WrapF(httpmiddleware.HealthHandler())},
+		httpsurface.Route{Method: http.MethodGet, Path: "/readyz", Tenant: httpsurface.TenantNone,
+			Handler: gin.WrapF(httpmiddleware.ReadinessHandler(app.Ready))},
+	)
 	authRouter := handler.NewRouter(handler.RouterDeps{
 		Surface: surface, Auth: authUC, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,
@@ -336,7 +336,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	var fedRouter *handler.FederationRouter
 	var samlKey *rsa.PrivateKey
 	var samlCert *x509.Certificate
-	if cfg.SAMLCertFile != "" && cfg.SAMLKeyFile != "" {
+	if (cfg.SAMLCertFile == "") != (cfg.SAMLKeyFile == "") {
+		return nil, fmt.Errorf("configure SAML SP: SAML_SP_CERT_FILE and SAML_SP_KEY_FILE must be set together")
+	}
+	if cfg.SAMLCertFile != "" {
 		samlKey, samlCert, err = federation.LoadSAMLKeyPair(cfg.SAMLCertFile, cfg.SAMLKeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("load SAML SP key pair: %w", err)
@@ -391,7 +394,25 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	healthSrv.SetServingStatus(authpb.AuthService_ServiceDesc.ServiceName, healthpb.HealthCheckResponse_SERVING)
 	app.grpcSrv, app.health = grpcSrv, healthSrv
 	ok = true
+	app.ready.Store(true)
 	return app, nil
+}
+
+// newMailer 构造生产邮件发送器。SMTP_HOST 为空时才退回 DiscardMailer；
+// 一旦配置了 SMTP 但客户端参数非法，启动必须失败，不能静默降级为丢弃邮件。
+func newMailer(cfg Config) (mail.Mailer, error) {
+	if cfg.SMTPHost == "" {
+		return mail.DiscardMailer{}, nil
+	}
+	sm, err := mail.NewSMTPMailer(mail.Config{
+		Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+		Username: cfg.SMTPUser, Password: cfg.SMTPPassword,
+		From: cfg.SMTPFrom, FromName: cfg.SMTPFromName, UseTLS: cfg.SMTPUseTLS,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configure mailer: %w", err)
+	}
+	return sm, nil
 }
 
 // admissionChallengePolicy 把已准入的租户配置投影成 MFA 挑战策略。

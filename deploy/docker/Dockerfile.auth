@@ -1,18 +1,31 @@
-ARG GO_IMAGE=golang:1.27-alpine
+ARG GO_IMAGE=golang:1.27.3-alpine
 ARG RUNTIME_IMAGE=alpine:3.20
 ARG GOPROXY=https://goproxy.cn,direct
 FROM ${GO_IMAGE} AS builder
 ARG GOPROXY
+ARG VERSION=dev
 ENV GOPROXY=${GOPROXY}
 
 WORKDIR /src
 COPY go.work go.work.sum ./
+COPY apps/admin-apiserver/go.mod apps/admin-apiserver/go.sum ./apps/admin-apiserver/
+COPY apps/auth-service/go.mod apps/auth-service/go.sum ./apps/auth-service/
+COPY apps/worker/go.mod apps/worker/go.sum ./apps/worker/
+COPY examples/sdk-authorize/go.mod examples/sdk-authorize/go.sum ./examples/sdk-authorize/
+COPY packages/cli/go.mod packages/cli/go.sum ./packages/cli/
+COPY packages/go/domain/go.mod packages/go/domain/go.sum ./packages/go/domain/
+COPY packages/go/notify/go.mod ./packages/go/notify/
+COPY packages/go/platform/go.mod packages/go/platform/go.sum ./packages/go/platform/
+COPY packages/go/proto/go.mod packages/go/proto/go.sum ./packages/go/proto/
+COPY packages/go/rbac/go.mod packages/go/rbac/go.sum ./packages/go/rbac/
+COPY packages/go/sdk/go.mod packages/go/sdk/go.sum ./packages/go/sdk/
+RUN cd apps/auth-service && go mod download
 COPY apps ./apps
 COPY packages ./packages
 COPY examples ./examples
 
 WORKDIR /src/apps/auth-service
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/auth-service ./cmd/auth-service
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/auth-service ./cmd/auth-service
 
 FROM ${RUNTIME_IMAGE}
 ARG RUNTIME_IMAGE
@@ -22,5 +35,6 @@ RUN sed -i "s#https://dl-cdn.alpinelinux.org#$APK_MIRROR#g" /etc/apk/repositorie
     && addgroup -S iam && adduser -S iam -G iam
 COPY --from=builder /out/auth-service /usr/local/bin/auth-service
 USER iam
-EXPOSE 18080 18090
+EXPOSE 8080 18090
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 CMD sh -c 'port="${AUTH_ADDR:-:8080}"; port="${port##*:}"; wget -q -O /dev/null "http://127.0.0.1:${port}/healthz" || exit 1'
 ENTRYPOINT ["/usr/local/bin/auth-service"]

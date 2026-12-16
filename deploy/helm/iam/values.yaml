@@ -30,7 +30,6 @@ config:
   authIssuer: "https://auth.example.com"
   authRegion: ""
   authGRPCListenAddr: ":18090"
-  authGRPCTarget: "localhost:18090"
   authGRPSTLSCertFile: ""
   authGRPSTLSKeyFile: ""
   authGRPSTLSClientCAFile: ""
@@ -67,7 +66,7 @@ config:
   corsAllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
   corsAllowHeaders: "Authorization,Content-Type,X-Tenant-ID,X-Org-ID,X-Resource-Owner,Idempotency-Key"
   # PAGES_BASE_URL: single deployment-wide hosted-page base; placeholder hosts fail closed in pagelinks
-  pagesBaseURL: "http://localhost:5173"
+  pagesBaseURL: "https://pages.example.com"
   webauthnRPID: "auth.example.com"
   webauthnRPOrigins: "https://auth.example.com"
   smtpHost: ""
@@ -79,9 +78,11 @@ config:
   smtpTLS: "false"
   webhookAttempts: "3"
   webhookBackoffMS: "200"
+  workerHealthAddr: ":8082"
   externalScheme: "https"
   pagesTenantID: "t-bootstrap"
-  pagesClientID: "console"
+  pagesClientID: "pages-web"
+  consoleClientID: "console"
 
 # 敏感配置：create=true 时由 Chart 创建 Secret；也可设 create=false + existingSecret。
 secrets:
@@ -126,7 +127,13 @@ auth:
   image:
     repository: iam/auth-service
     tag: dev
-  resources: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -141,7 +148,13 @@ admin:
   image:
     repository: iam/admin-apiserver
     tag: dev
-  resources: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -155,10 +168,23 @@ worker:
   image:
     repository: iam/worker
     tag: dev
-  resources: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # worker 根文件系统只读；审计检查点导出需要可写路径时开启并挂载卷。
+  auditCheckpoint:
+    enabled: false
+    mountPath: /var/lib/iam
+    file: /var/lib/iam/audit-checkpoint.json
+    existingClaim: ""
+    sizeLimit: 64Mi
 
 pages:
   enabled: true
@@ -166,7 +192,16 @@ pages:
   image:
     repository: iam/pages-web
     tag: dev
-  resources: {}
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   service:
     type: ClusterIP
     port: 80
@@ -177,7 +212,16 @@ console:
   image:
     repository: iam/console-web
     tag: dev
-  resources: {}
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   service:
     type: ClusterIP
     port: 80
@@ -203,6 +247,11 @@ hpa:
   minReplicas: 2
   maxReplicas: 10
   cpuAverageUtilization: 70
+
+# 多副本或启用 HPA 的组件创建 PodDisruptionBudget，避免节点维护时全部副本同时下线。
+pdb:
+  enabled: true
+  minAvailable: 1
 
 # 默认关闭：迁移会修改数据库结构，请确认后再开启。
 migration:

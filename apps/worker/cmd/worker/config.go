@@ -13,15 +13,17 @@ import (
 // Config is everything the worker process reads from its environment. main
 // only opens infrastructure and runs it; parsing and validation live here.
 type Config struct {
-	DBDriver string
-	DBDSN    string
-	MQDriver string
+	DBDriver   string
+	DBDSN      string
+	MQDriver   string
+	HealthAddr string
 
 	SMTPHost     string
 	SMTPPort     int
 	SMTPUser     string
 	SMTPPassword string
 	SMTPFrom     string
+	SMTPFromName string
 	SMTPUseTLS   bool
 
 	SMSAccessKeyID     string
@@ -54,6 +56,7 @@ func LoadConfig() (Config, error) {
 	cfg.DBDriver = configenv.String("DB_DRIVER", configenv.DefaultDBDriver)
 	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
 	cfg.MQDriver = configenv.String("MQ_DRIVER", configenv.DefaultMQDriver)
+	cfg.HealthAddr = configenv.String("WORKER_HEALTH_ADDR", ":8082")
 	// Webhook 签名密钥在投递时经 secret 包解密；缺少密钥时不写明文，启动即失败。
 	if err := secret.Configure(configenv.String("APP_ENV", "prod")); err != nil {
 		return Config{}, fmt.Errorf("worker config: %w", err)
@@ -67,6 +70,7 @@ func LoadConfig() (Config, error) {
 	cfg.SMTPUser = os.Getenv("SMTP_USER")
 	cfg.SMTPPassword = os.Getenv("SMTP_PASSWORD")
 	cfg.SMTPFrom = configenv.String("SMTP_FROM", configenv.DefaultSMTPFrom)
+	cfg.SMTPFromName = configenv.String("SMTP_FROM_NAME", "IAM")
 	cfg.SMTPUseTLS, err = configenv.Bool("SMTP_TLS", false)
 	if err != nil {
 		return Config{}, fmt.Errorf("worker config: %w", err)

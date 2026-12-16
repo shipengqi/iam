@@ -84,6 +84,7 @@ func NewRouter(deps RouterDeps) *Router {
 		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil {
 		panic("handler: incomplete admin router dependencies")
 	}
+	gin.SetMode(gin.ReleaseMode)
 	r := &Router{
 		engine:           gin.New(),
 		tenantSvc:        deps.TenantSvc,

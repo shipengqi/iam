@@ -18,6 +18,7 @@ spec:
         {{- include "iam.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 8 }}
     spec:
       serviceAccountName: {{ include "iam.serviceAccountName" . }}
+      automountServiceAccountToken: false
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -29,8 +30,48 @@ spec:
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.worker.image.pullPolicy }}
           {{- include "iam.envFrom" . | nindent 10 }}
           {{- include "iam.containerSecurityContext" . | nindent 10 }}
+          {{- if .Values.worker.auditCheckpoint.enabled }}
+          env:
+            - name: AUDIT_CHECKPOINT_FILE
+              value: {{ .Values.worker.auditCheckpoint.file | quote }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ include "iam.listenPort" (dict "addr" .Values.config.workerHealthAddr "default" 8082) }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          {{- if .Values.worker.auditCheckpoint.enabled }}
+          volumeMounts:
+            - name: audit-checkpoint
+              mountPath: {{ .Values.worker.auditCheckpoint.mountPath | quote }}
+          {{- end }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
+      {{- if .Values.worker.auditCheckpoint.enabled }}
+      volumes:
+        - name: audit-checkpoint
+          {{- if .Values.worker.auditCheckpoint.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.worker.auditCheckpoint.existingClaim | quote }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.worker.auditCheckpoint.sizeLimit | quote }}
+          {{- end }}
+      {{- end }}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -42,5 +83,8 @@ spec:
       {{- with .Values.worker.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
+      {{- else }}
+      affinity:
+        {{- include "iam.antiAffinity" (dict "root" . "component" "worker") | nindent 8 }}
       {{- end }}
 {{- end }}

@@ -20,6 +20,7 @@ type CombinedRouter struct {
 	scim      http.Handler
 	appSelf   http.Handler
 	appDomain http.Handler
+	ready     func() bool
 }
 
 func NewCombinedRouter(admin, scim http.Handler) *CombinedRouter {
@@ -40,7 +41,21 @@ func (c *CombinedRouter) WithAppSelfService(appSelf http.Handler) *CombinedRoute
 	return c
 }
 
+// WithHealth 注入 readiness 判定；/healthz 与 /readyz 不经过鉴权与租户中间件。
+func (c *CombinedRouter) WithHealth(ready func() bool) *CombinedRouter {
+	c.ready = ready
+	return c
+}
+
 func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	switch req.URL.Path {
+	case "/healthz":
+		httpmiddleware.HealthHandler()(w, req)
+		return
+	case "/readyz":
+		httpmiddleware.ReadinessHandler(c.ready)(w, req)
+		return
+	}
 	// 所有挂载面共用的请求体上限（1 MiB）：管理面、SCIM、应用自助面都在这里
 	// 统一收口。各解码入口还会各自检查并映射成 400，这一层兜住直接读 body 的路径。
 	req.Body = httpmiddleware.LimitBody(req.Body)

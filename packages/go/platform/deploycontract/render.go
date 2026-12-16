@@ -107,7 +107,7 @@ func RenderECSBlacklist() string {
 	for _, k := range forTarget(TargetECSRuntime) {
 		names = append(names, k.Name)
 	}
-	return "grep -v -E '^(" + strings.Join(names, "|") + ")=' \\\n  \"$CONFIG_ROOT/runtime.env\" > \"$tmp_env\""
+	return "grep -v -E '^(" + strings.Join(names, "|") + ")=' \\\n  \"$CONFIG_ROOT/runtime.env\" > \"$tmp_env\" || true"
 }
 
 // RenderConfigMapYAML renders the ConfigMap data block.
@@ -198,19 +198,22 @@ func RenderInsert(key string) (string, error) {
 	}
 	scopes, _ := json.Marshal(c.Scopes)
 	audiences, _ := json.Marshal(c.Audiences)
-	redirect := fmt.Sprintf(`["$%s%s"]`, c.BaseURLVar, c.RedirectPath)
+	// Values that come from deployment configuration are passed as psql
+	// variables (:'name' quotes them as SQL literals) so quotes or backslashes
+	// in URLs/IDs can never break or inject into the generated SQL.
+	redirect := fmt.Sprintf(`'["' || :'%s' || '%s"]'`, psqlVar(c.BaseURLVar), c.RedirectPath)
 	values := []string{
-		fmt.Sprintf("'$TENANT%s'", c.IDSuffix),
-		"'$TENANT'",
-		fmt.Sprintf("'$%s'", c.ClientIDVar),
+		fmt.Sprintf(":'tenant' || '%s'", c.IDSuffix),
+		":'tenant'",
+		fmt.Sprintf(":'%s'", psqlVar(c.ClientIDVar)),
 		fmt.Sprintf("'%s'", c.Name),
-		fmt.Sprintf("'%s'", redirect),
+		redirect,
 		`'["authorization_code","refresh_token"]'`,
 		"'[]'",
 		"'active'", "'public'", "'none'",
 		fmt.Sprintf("'%s'", string(scopes)),
 		fmt.Sprintf("'%s'", string(audiences)),
-		fmt.Sprintf("'%s'", redirect),
+		redirect,
 		fmt.Sprintf("'%t'", c.Builtin),
 	}
 	var b strings.Builder
@@ -230,6 +233,8 @@ func RenderInsert(key string) (string, error) {
 	fmt.Fprintf(&b, "ON CONFLICT (tenant_id, client_id) DO UPDATE SET\n  %s;\n", strings.Join(updates, ", "))
 	return b.String(), nil
 }
+
+func psqlVar(envVar string) string { return strings.ToLower(envVar) }
 
 // RenderRegistrations renders every inline client registration INSERT.
 func RenderRegistrations() (string, error) {
@@ -338,12 +343,26 @@ func BlockWithMarker(content, marker string) (string, bool) {
 }
 
 var (
-	reYAMLKey   = regexp.MustCompile(`(?m)^  ([A-Z][A-Z0-9_]*):`)
-	reEnvKey    = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)=`)
-	reEnvName   = regexp.MustCompile(`(?m)^\s*- name: ([A-Z][A-Z0-9_]*)\s*$`)
-	reDockerENV = regexp.MustCompile(`(?m)\bENV\s+([A-Z][A-Z0-9_]*)=`)
-	reEnvsubst  = regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)\}`)
+	reYAMLKey  = regexp.MustCompile(`(?m)^  ([A-Z][A-Z0-9_]*):`)
+	reEnvKey   = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)=`)
+	reEnvName  = regexp.MustCompile(`(?m)^\s*- name: ([A-Z][A-Z0-9_]*)\s*$`)
+	reENVLine  = regexp.MustCompile(`(?m)^ENV\s+(.+)$`)
+	reENVKey   = regexp.MustCompile(`([A-Z][A-Z0-9_]*)=`)
+	reEnvsubst = regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)\}`)
 )
+
+// dockerENVKeys extracts every KEY declared in Dockerfile ENV instructions,
+// including multi-line continuations with several KEY=value pairs per line.
+func dockerENVKeys(content string) map[string]struct{} {
+	out := map[string]struct{}{}
+	joined := strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\\\n", " ")
+	for _, m := range reENVLine.FindAllStringSubmatch(joined, -1) {
+		for _, k := range reENVKey.FindAllStringSubmatch(m[1], -1) {
+			out[k[1]] = struct{}{}
+		}
+	}
+	return out
+}
 
 func namesFrom(re *regexp.Regexp, content string) map[string]struct{} {
 	out := map[string]struct{}{}
@@ -426,7 +445,7 @@ func ValidateArtifacts(root string) []Violation {
 		"deploy/docker/Dockerfile.console": TargetDockerConsole,
 	} {
 		data := read(rel)
-		found := namesFrom(reDockerENV, data)
+		found := dockerENVKeys(data)
 		// Only envsubst argument lists are runtime env injection; ARG
 		// placeholders used by FROM are build-time and belong to the Dockerfile.
 		for _, m := range regexp.MustCompile(`envsubst '([^']*)'`).FindAllStringSubmatch(data, -1) {

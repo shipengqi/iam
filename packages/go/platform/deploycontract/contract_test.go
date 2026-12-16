@@ -1,6 +1,7 @@
 package deploycontract_test
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -938,5 +939,338 @@ func TestHelmSensitiveConfigAndProdHardening(t *testing.T) {
 	values := read("deploy/helm/iam/values.yaml")
 	if !regexp.MustCompile(`(?ms)^ingress:.*?^\s+admin:\s*\n\s+enabled:\s*false\s*\n\s+allowedCIDRs:\s*\[\]`).MatchString(values) {
 		t.Error("values.yaml must keep admin ingress disabled by default with an explicit allowlist field")
+	}
+}
+
+// INFRA-11: ports, client ids, SaaS hosted-page URL and unused Helm keys must
+// stay aligned across Dockerfiles, Go defaults and Helm templates/values.
+func TestDeploymentWiringAligned(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if !strings.Contains(read("deploy/docker/Dockerfile.auth"), "EXPOSE 8080 18090") {
+		t.Error("Dockerfile.auth EXPOSE must match the Go default AUTH_ADDR=:8080 and gRPC :18090")
+	}
+	if !strings.Contains(read("deploy/docker/Dockerfile.admin"), "EXPOSE 8081") {
+		t.Error("Dockerfile.admin EXPOSE must match the Go default ADMIN_ADDR=:8081")
+	}
+	for _, rel := range []string{
+		"deploy/helm/iam/templates/auth-deployment.yaml",
+		"deploy/helm/iam/templates/admin-deployment.yaml",
+		"deploy/helm/iam/templates/worker-deployment.yaml",
+	} {
+		text := read(rel)
+		if !strings.Contains(text, `include "iam.listenPort"`) {
+			t.Errorf("%s must derive containerPort from configured listen addr", rel)
+		}
+		for _, hardcoded := range []string{"containerPort: 18080", "containerPort: 18081", "containerPort: 8082"} {
+			if strings.Contains(text, hardcoded) {
+				t.Errorf("%s still hardcodes %s", rel, hardcoded)
+			}
+		}
+	}
+	saas := read("deploy/helm/iam/values-saas.yaml")
+	if strings.Contains(saas, "localhost:5173") {
+		t.Error("values-saas.yaml must not leave pagesBaseURL on localhost")
+	}
+	if !strings.Contains(saas, `pagesBaseURL: "https://pages.example.com"`) {
+		t.Error("values-saas.yaml must set a public https pagesBaseURL")
+	}
+	pagesClient, _ := deploycontract.ByName("PAGES_CLIENT_ID")
+	consoleClient, _ := deploycontract.ByName("CONSOLE_CLIENT_ID")
+	if pagesClient.Default == consoleClient.Default {
+		t.Errorf("PAGES_CLIENT_ID and CONSOLE_CLIENT_ID share default %q", pagesClient.Default)
+	}
+	if pagesClient.Default != "pages-web" {
+		t.Errorf("PAGES_CLIENT_ID default = %q, want pages-web", pagesClient.Default)
+	}
+	if !strings.Contains(read("deploy/helm/iam/templates/pages-deployment.yaml"), ".Values.config.pagesClientID") {
+		t.Error("pages-deployment must use pagesClientID")
+	}
+	consoleDeployment := read("deploy/helm/iam/templates/console-deployment.yaml")
+	if !strings.Contains(consoleDeployment, ".Values.config.consoleClientID") {
+		t.Error("console-deployment must use consoleClientID")
+	}
+	if strings.Contains(consoleDeployment, ".Values.config.pagesClientID") {
+		t.Error("console-deployment must not share pagesClientID")
+	}
+	if !regexp.MustCompile(`(?m)- name: CONSOLE_ADMIN_BASE\s*\n\s*value: ""`).MatchString(consoleDeployment) {
+		t.Error("console-deployment must set CONSOLE_ADMIN_BASE empty for the same-origin nginx proxy")
+	}
+	values := read("deploy/helm/iam/values.yaml")
+	for _, forbidden := range []string{"authGRPCTarget:", "consoleOrigin:"} {
+		if strings.Contains(values, forbidden) {
+			t.Errorf("values.yaml still declares unused key %s", forbidden)
+		}
+	}
+	for _, rel := range []string{"deploy/helm/iam/values-saas.yaml", "deploy/helm/iam/values-private.yaml"} {
+		if strings.Contains(read(rel), "consoleOrigin:") {
+			t.Errorf("%s still declares unused consoleOrigin", rel)
+		}
+	}
+	smtpFromName, _ := deploycontract.ByName("SMTP_FROM_NAME")
+	hasWorker := false
+	for _, c := range smtpFromName.Consumers {
+		if c == "worker" {
+			hasWorker = true
+		}
+	}
+	if !hasWorker {
+		t.Error("SMTP_FROM_NAME must declare worker as a consumer")
+	}
+	if !strings.Contains(read("apps/worker/cmd/worker/config.go"), "SMTP_FROM_NAME") {
+		t.Error("worker config must read SMTP_FROM_NAME")
+	}
+}
+
+// INFRA-12: Helm workloads must have default resources, HPA-safe replicas,
+// PDB/anti-affinity/preStop, real HTTP probes and no mounted SA tokens.
+func TestHelmReliabilityDefaults(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	values := read("deploy/helm/iam/values.yaml")
+	if got := strings.Count(values, "requests:\n      cpu:"); got < 5 {
+		t.Errorf("values.yaml defines default resource requests for %d components, want 5", got)
+	}
+	if !strings.Contains(values, "pdb:\n  enabled: true\n  minAvailable: 1") {
+		t.Error("values.yaml must enable PDB defaults")
+	}
+	if !strings.Contains(values, "auditCheckpoint:") {
+		t.Error("values.yaml must expose worker.auditCheckpoint volume option")
+	}
+	helpers := read("deploy/helm/iam/templates/_helpers.tpl")
+	for _, want := range []string{`define "iam.listenPort"`, `define "iam.antiAffinity"`, "podAntiAffinity"} {
+		if !strings.Contains(helpers, want) {
+			t.Errorf("_helpers.tpl missing %q", want)
+		}
+	}
+	for _, rel := range []string{
+		"deploy/helm/iam/templates/auth-deployment.yaml",
+		"deploy/helm/iam/templates/admin-deployment.yaml",
+		"deploy/helm/iam/templates/pages-deployment.yaml",
+	} {
+		text := read(rel)
+		if !strings.Contains(text, "{{- if not .Values.hpa.enabled }}") {
+			t.Errorf("%s must omit spec.replicas when HPA is enabled", rel)
+		}
+	}
+	for _, rel := range []string{
+		"deploy/helm/iam/templates/auth-deployment.yaml",
+		"deploy/helm/iam/templates/admin-deployment.yaml",
+		"deploy/helm/iam/templates/worker-deployment.yaml",
+		"deploy/helm/iam/templates/pages-deployment.yaml",
+		"deploy/helm/iam/templates/console-deployment.yaml",
+	} {
+		text := read(rel)
+		for _, want := range []string{
+			"automountServiceAccountToken: false",
+			"preStop:",
+			"/readyz",
+			"/healthz",
+			`include "iam.antiAffinity"`,
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s missing %q", rel, want)
+			}
+		}
+	}
+	pdb := read("deploy/helm/iam/templates/poddisruption-budget.yaml")
+	for _, want := range []string{"PodDisruptionBudget", "minAvailable", "iam.componentSelectorLabels"} {
+		if !strings.Contains(pdb, want) {
+			t.Errorf("poddisruption-budget.yaml missing %q", want)
+		}
+	}
+	if !strings.Contains(read("deploy/helm/iam/templates/serviceaccount.yaml"), "automountServiceAccountToken: false") {
+		t.Error("ServiceAccount must disable automountServiceAccountToken")
+	}
+	if !strings.Contains(read("deploy/helm/iam/templates/worker-deployment.yaml"), "AUDIT_CHECKPOINT_FILE") {
+		t.Error("worker deployment must support AUDIT_CHECKPOINT_FILE with a writable volume")
+	}
+	for _, rel := range []string{
+		"apps/auth-service/internal/authapp/build.go",
+		"apps/admin-apiserver/internal/handler/combined.go",
+	} {
+		text := read(rel)
+		for _, want := range []string{"/healthz", "/readyz"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s missing %s endpoint", rel, want)
+			}
+		}
+	}
+}
+
+// INFRA-14: deploy.sh must avoid destructive global prune, unsafe interpolation,
+// unguarded grep, unmanaged host binaries, expired certs and shallow smoke tests.
+func TestECSOperationalSafety(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	deploy := read("deploy/ecs/deploy.sh")
+	for _, forbidden := range []string{"docker system prune", "IAM_ECS_DEV_BIN", `"$DEV_BIN"`, "psql -v ON_ERROR_STOP=1 -U iam -d iam"} {
+		if strings.Contains(deploy, forbidden) {
+			t.Errorf("deploy.sh still contains unsafe pattern %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		"shell_quote",
+		"json.dumps",
+		"-checkend 2592000",
+		`-v tenant="$TENANT"`,
+		`-U "$DB_USER" -d "$DB_NAME"`,
+		"--profile migrate",
+		"/.well-known/openid-configuration",
+	} {
+		if !strings.Contains(deploy, want) {
+			t.Errorf("deploy.sh missing %q", want)
+		}
+	}
+	if !strings.Contains(deploycontract.RenderECSBlacklist(), "|| true") {
+		t.Error("ECS runtime env blacklist must guard grep -v under set -euo pipefail")
+	}
+	compose := read("deploy/ecs/docker-compose.yml")
+	for _, service := range []string{"auth-service", "admin-apiserver", "worker", "pages", "console"} {
+		re := regexp.MustCompile(`(?ms)^  ` + regexp.QuoteMeta(service) + `:\n.*?^    healthcheck:`)
+		if !re.MatchString(compose) {
+			t.Errorf("deploy/ecs/docker-compose.yml service %s lacks healthcheck", service)
+		}
+	}
+	if strings.Contains(compose, "nginx:alpine") {
+		t.Error("ECS proxy image must be pinned, not nginx:alpine")
+	}
+	if !strings.Contains(compose, "condition: service_healthy") || !strings.Contains(compose, "migrate:") {
+		t.Error("ECS compose must wait for healthy services and provide a migrate service")
+	}
+}
+
+// INFRA-15: local compose must not expose infra ports publicly, must align
+// credentials and must pin tags/healthchecks.
+func TestLocalComposeHardening(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	compose := read("docker-compose.yml")
+	dev := read("docker-compose.dev.yml")
+	for _, file := range []struct{ name, text string }{{"docker-compose.yml", compose}, {"docker-compose.dev.yml", dev}} {
+		if strings.Contains(file.text, ":latest") {
+			t.Errorf("%s still uses a :latest tag", file.name)
+		}
+	}
+	for _, port := range []string{"5432", "3306", "6379", "5672", "15672"} {
+		if strings.Contains(compose, `- "`+port+":"+port+`"`) {
+			t.Errorf("docker-compose.yml binds %s to 0.0.0.0", port)
+		}
+	}
+	if !strings.Contains(compose, `pg_isready -U $${POSTGRES_USER:-iam}`) {
+		t.Error("postgres healthcheck must use the container's POSTGRES_USER")
+	}
+	if !strings.Contains(compose, "mysqladmin ping") || !strings.Contains(compose, "rabbitmq-diagnostics") {
+		t.Error("mysql/rabbitmq healthchecks are missing")
+	}
+	if strings.Contains(dev, "POSTGRES_USER: admin") {
+		t.Error("docker-compose.dev.yml drifts postgres credentials from the base compose")
+	}
+	if !strings.Contains(read("Makefile"), "postgres://iam:iam_dev@localhost:5432/iam") {
+		t.Error("Makefile E2E DSN must match aligned dev credentials")
+	}
+}
+
+// INFRA-16/18: Dockerfiles must cache manifests, pin images, expose healthchecks,
+// inject binary version, keep templates out of nginx's auto-envsubst directory and
+// render JSON with jq; Helm schema/NOTES cover the new packaging surface.
+func TestDockerAndChartPackaging(t *testing.T) {
+	root := rootPath(t)
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	for _, rel := range []string{
+		"deploy/docker/Dockerfile.auth",
+		"deploy/docker/Dockerfile.admin",
+		"deploy/docker/Dockerfile.worker",
+		"deploy/docker/Dockerfile.migrate",
+		"deploy/docker/Dockerfile.pages",
+		"deploy/docker/Dockerfile.console",
+	} {
+		text := read(rel)
+		if !strings.Contains(text, "HEALTHCHECK") {
+			t.Errorf("%s lacks HEALTHCHECK", rel)
+		}
+		if strings.Contains(text, ":latest") {
+			t.Errorf("%s uses a :latest image tag", rel)
+		}
+		if strings.Contains(text, "/etc/nginx/templates/") {
+			t.Errorf("%s must not copy templates into /etc/nginx/templates", rel)
+		}
+	}
+	for _, rel := range []string{
+		"deploy/docker/Dockerfile.auth",
+		"deploy/docker/Dockerfile.admin",
+		"deploy/docker/Dockerfile.worker",
+	} {
+		text := read(rel)
+		if !strings.Contains(text, "ARG VERSION=dev") || !strings.Contains(text, "-X main.version=${VERSION}") {
+			t.Errorf("%s must inject main.version via -ldflags", rel)
+		}
+		if strings.Contains(text, "COPY apps ./apps\n") && strings.Index(text, "COPY apps ./apps") < strings.Index(text, "go mod download") {
+			t.Errorf("%s copies source before dependency download", rel)
+		}
+	}
+	for _, rel := range []string{"deploy/docker/Dockerfile.pages", "deploy/docker/Dockerfile.console"} {
+		text := read(rel)
+		if strings.Index(text, "COPY apps ./apps") < strings.Index(text, "pnpm install") {
+			t.Errorf("%s copies source before pnpm install", rel)
+		}
+		if !strings.Contains(text, "jq -n") {
+			t.Errorf("%s must render config.json with jq", rel)
+		}
+	}
+	notes := read("deploy/helm/iam/templates/NOTES.txt")
+	if !strings.Contains(notes, "console-web") {
+		t.Error("NOTES.txt omits console")
+	}
+	var schema map[string]any
+	if err := json.Unmarshal([]byte(read("deploy/helm/iam/values.schema.json")), &schema); err != nil {
+		t.Fatalf("values.schema.json is not valid JSON: %v", err)
+	}
+	props, _ := schema["properties"].(map[string]any)
+	for _, key := range []string{"secrets", "grpcTLS", "ingress", "auth", "worker"} {
+		if _, ok := props[key]; !ok {
+			t.Errorf("values.schema.json missing properties.%s", key)
+		}
+	}
+	schemaText := read("deploy/helm/iam/values.schema.json")
+	for _, want := range []string{"CHANGE_ME", "sslmode=disable", `"grpcTLS"`, `"resources"`, `"existingSecret"`} {
+		if !strings.Contains(schemaText, want) {
+			t.Errorf("values.schema.json must validate %s", want)
+		}
 	}
 }

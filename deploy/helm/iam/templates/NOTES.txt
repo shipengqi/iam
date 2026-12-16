@@ -13,6 +13,9 @@ IAM {{ .Chart.AppVersion }} 已安装到命名空间 {{ .Release.Namespace }}。
 {{- if .Values.pages.enabled }}
   - pages-web: {{ include "iam.fullname" . }}-pages (HTTP {{ .Values.pages.service.port }})
 {{- end }}
+{{- if .Values.console.enabled }}
+  - console-web: {{ include "iam.fullname" . }}-console (HTTP {{ .Values.console.service.port }})
+{{- end }}
 
 查看入口：
   kubectl -n {{ .Release.Namespace }} get ingress {{ include "iam.fullname" . }}

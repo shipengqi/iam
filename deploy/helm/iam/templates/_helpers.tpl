@@ -124,6 +124,28 @@ volumes:
 {{- end -}}
 {{- end -}}
 
+{{/* 从监听地址 host:port 解析端口，让 containerPort 跟随配置而不是硬编码。 */}}
+{{- define "iam.listenPort" -}}
+{{- $addr := .addr | default "" -}}
+{{- $port := $addr -}}
+{{- if contains ":" $addr -}}
+{{- $port = last (splitList ":" $addr) -}}
+{{- end -}}
+{{- default (printf "%v" .default) $port -}}
+{{- end -}}
+
+{{/* 默认软反亲和：同组件副本尽量分散到不同节点；用户显式配置 affinity 时以用户为准。 */}}
+{{- define "iam.antiAffinity" -}}
+podAntiAffinity:
+  preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      podAffinityTerm:
+        labelSelector:
+          matchLabels:
+{{ include "iam.componentSelectorLabels" (dict "root" .root "component" .component) | indent 12 }}
+        topologyKey: kubernetes.io/hostname
+{{- end -}}
+
 {{- define "iam.image" -}}
 {{- $tag := default .Chart.AppVersion .image.tag -}}
 {{- if .global.imageRegistry -}}

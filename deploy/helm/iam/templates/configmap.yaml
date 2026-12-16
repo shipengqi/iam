@@ -65,4 +65,5 @@ data:
   WEBAUTHN_RP_ORIGINS: {{ .Values.config.webauthnRPOrigins | quote }}
   WEBHOOK_ATTEMPTS: {{ .Values.config.webhookAttempts | quote }}
   WEBHOOK_BACKOFF_MS: {{ .Values.config.webhookBackoffMS | quote }}
+  WORKER_HEALTH_ADDR: {{ .Values.config.workerHealthAddr | quote }}
 # END deploycontract-generated

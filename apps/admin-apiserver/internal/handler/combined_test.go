@@ -122,3 +122,25 @@ func TestCombinedRouterFailsClosedWithoutSelfService(t *testing.T) {
 		t.Fatalf("status = %d, want 404 (must not fall back to admin auth)", w.Code)
 	}
 }
+
+func TestCombinedRouterHealthEndpointsBypassAuth(t *testing.T) {
+	ready := false
+	router := handler.NewCombinedRouter(namedHandler("admin"), namedHandler("scim")).
+		WithHealth(func() bool { return ready })
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("/healthz status = %d, want 200", w.Code)
+	}
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz before ready status = %d, want 503", w.Code)
+	}
+	ready = true
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("/readyz status = %d, want 200", w.Code)
+	}
+}

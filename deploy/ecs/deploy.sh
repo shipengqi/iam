@@ -90,12 +90,13 @@ REMOTE_REPO="${IAM_ECS_REMOTE_REPO:-/opt/iam-dev/repo}"
 REMOTE_DEPLOY="${IAM_ECS_REMOTE_DEPLOY:-/opt/iam-dev/ecs-test}"
 CONFIG_ROOT="${IAM_ECS_CONFIG_ROOT:-/opt/iam-dev/config}"
 SEED_FILE="${IAM_ECS_SEED_FILE:-$CONFIG_ROOT/seed.dev.json}"
-DEV_BIN="${IAM_ECS_DEV_BIN:-/opt/iam-dev/bin/iam-dev}"
 PAGES_HOST="${IAM_ECS_PAGES_HOST:-}"
 CONSOLE_HOST="${IAM_ECS_CONSOLE_HOST:-}"
 HTTPS_PORT="${IAM_ECS_HTTPS_PORT:-443}"
 NETWORK="${IAM_ECS_NETWORK:-iam-dev_default}"
 DB_HOST="${IAM_ECS_DB_HOST:-iam-dev-postgres-1}"
+DB_USER="${IAM_ECS_DB_USER:-iam}"
+DB_NAME="${IAM_ECS_DB_NAME:-iam}"
 REDIS_HOST="${IAM_ECS_REDIS_HOST:-iam-dev-redis-1}"
 RABBITMQ_HOST="${IAM_ECS_RABBITMQ_HOST:-iam-dev-rabbitmq-1}"
 TENANT="${IAM_ECS_TENANT:-t-bootstrap}"
@@ -109,6 +110,41 @@ if [ -z "$PAGES_HOST" ] || [ -z "$CONSOLE_HOST" ]; then
   usage >&2
   exit 2
 fi
+
+# 部署脚本会把配置写进 env/SQL/JSON 与远端 shell 命令；入口值先做字符集校验，
+# 再在具体边界做转义，避免引号或换行破坏生成物。
+validate_host() {
+  case "$1" in
+    ""|*[!A-Za-z0-9.-]*) echo "非法主机名：$1" >&2; exit 2 ;;
+  esac
+}
+validate_ident() {
+  case "$1" in
+    ""|*[!A-Za-z0-9._-]*) echo "非法标识：$1" >&2; exit 2 ;;
+  esac
+}
+validate_port() {
+  case "$1" in
+    ""|*[!0-9]*) echo "非法端口：$1" >&2; exit 2 ;;
+  esac
+}
+validate_host "$PAGES_HOST"
+validate_host "$CONSOLE_HOST"
+validate_port "$HTTPS_PORT"
+validate_ident "$TENANT"
+validate_ident "$PAGES_CLIENT_ID"
+validate_ident "$CONSOLE_CLIENT_ID"
+validate_ident "$DB_USER"
+validate_ident "$DB_NAME"
+validate_ident "$NETWORK"
+validate_ident "$DB_HOST"
+validate_ident "$REDIS_HOST"
+validate_ident "$RABBITMQ_HOST"
+
+# 将值安全地嵌入 ssh 远端命令的 env 参数。
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\''/g")"
+}
 
 # One URL helper for the local CLI output and the values passed to the remote
 # shell; the remote heredoc intentionally does not redefine it.
@@ -142,7 +178,7 @@ COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT" \
   --exclude 'deploy/ecs/test-env.env' \
   --exclude 'deploy/ecs/test-env.env.*' \
   . | ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
-  "set -e; rm -rf '$REMOTE_STAGE'; mkdir -p '$REMOTE_STAGE' '$REMOTE_REPO'; tar -xzf - -C '$REMOTE_STAGE'; find '$REMOTE_REPO' -depth \( -type f -o -type l \) -delete; cp -a '$REMOTE_STAGE/.' '$REMOTE_REPO/'; rm -rf '$REMOTE_STAGE'"
+  "set -e; rm -rf $(shell_quote "$REMOTE_STAGE"); mkdir -p $(shell_quote "$REMOTE_STAGE") $(shell_quote "$REMOTE_REPO"); tar -xzf - -C $(shell_quote "$REMOTE_STAGE"); find $(shell_quote "$REMOTE_REPO") -depth \( -type f -o -type l \) -delete; cp -a $(shell_quote "$REMOTE_STAGE")/. $(shell_quote "$REMOTE_REPO")/; rm -rf $(shell_quote "$REMOTE_STAGE")"
 
 if [ "$IAM_ECS_PARTIAL" = "1" ]; then
   echo "[2/3] building and starting selected services: $IAM_ECS_SERVICES_CSV"
@@ -151,45 +187,42 @@ else
 fi
 ssh -F "$SSH_CONFIG" -o BatchMode=yes "$SSH_ALIAS" \
   "env \
-  IAM_ECS_PARTIAL='$IAM_ECS_PARTIAL' \
-  IAM_ECS_SERVICES_CSV='$IAM_ECS_SERVICES_CSV' \
-  IAM_ECS_REMOTE_REPO='$REMOTE_REPO' \
-  IAM_ECS_REMOTE_DEPLOY='$REMOTE_DEPLOY' \
-  IAM_ECS_CONFIG_ROOT='$CONFIG_ROOT' \
-  IAM_ECS_SEED_FILE='$SEED_FILE' \
-  IAM_ECS_DEV_BIN='$DEV_BIN' \
-  IAM_ECS_PAGES_HOST='$PAGES_HOST' \
-  IAM_ECS_CONSOLE_HOST='$CONSOLE_HOST' \
-  IAM_ECS_HTTPS_PORT='$HTTPS_PORT' \
-  IAM_ECS_NETWORK='$NETWORK' \
-  IAM_ECS_DB_HOST='$DB_HOST' \
-  IAM_ECS_REDIS_HOST='$REDIS_HOST' \
-  IAM_ECS_RABBITMQ_HOST='$RABBITMQ_HOST' \
-  IAM_ECS_TENANT='$TENANT' \
-  IAM_ECS_PAGES_CLIENT_ID='$PAGES_CLIENT_ID' \
-  IAM_ECS_CONSOLE_CLIENT_ID='$CONSOLE_CLIENT_ID' \
-  IAM_ECS_MIGRATE='$MIGRATE' \
-  IAM_ECS_PAGES_URL='$PAGES_URL' \
-  IAM_ECS_CONSOLE_URL='$CONSOLE_URL' \
+  IAM_ECS_PARTIAL=$(shell_quote "$IAM_ECS_PARTIAL") \
+  IAM_ECS_SERVICES_CSV=$(shell_quote "$IAM_ECS_SERVICES_CSV") \
+  IAM_ECS_REMOTE_REPO=$(shell_quote "$REMOTE_REPO") \
+  IAM_ECS_REMOTE_DEPLOY=$(shell_quote "$REMOTE_DEPLOY") \
+  IAM_ECS_CONFIG_ROOT=$(shell_quote "$CONFIG_ROOT") \
+  IAM_ECS_SEED_FILE=$(shell_quote "$SEED_FILE") \
+  IAM_ECS_PAGES_HOST=$(shell_quote "$PAGES_HOST") \
+  IAM_ECS_CONSOLE_HOST=$(shell_quote "$CONSOLE_HOST") \
+  IAM_ECS_HTTPS_PORT=$(shell_quote "$HTTPS_PORT") \
+  IAM_ECS_NETWORK=$(shell_quote "$NETWORK") \
+  IAM_ECS_DB_HOST=$(shell_quote "$DB_HOST") \
+  IAM_ECS_DB_USER=$(shell_quote "$DB_USER") \
+  IAM_ECS_DB_NAME=$(shell_quote "$DB_NAME") \
+  IAM_ECS_REDIS_HOST=$(shell_quote "$REDIS_HOST") \
+  IAM_ECS_RABBITMQ_HOST=$(shell_quote "$RABBITMQ_HOST") \
+  IAM_ECS_TENANT=$(shell_quote "$TENANT") \
+  IAM_ECS_PAGES_CLIENT_ID=$(shell_quote "$PAGES_CLIENT_ID") \
+  IAM_ECS_CONSOLE_CLIENT_ID=$(shell_quote "$CONSOLE_CLIENT_ID") \
+  IAM_ECS_MIGRATE=$(shell_quote "$MIGRATE") \
+  IAM_ECS_PAGES_URL=$(shell_quote "$PAGES_URL") \
+  IAM_ECS_CONSOLE_URL=$(shell_quote "$CONSOLE_URL") \
   bash -s" <<'REMOTE'
 set -euo pipefail
 umask 077
-
-# 构建前回收未使用的 Docker 数据与构建缓存，避免磁盘写满导致 PostgreSQL 无法完成恢复。
-# 不传 --volumes：数据卷属于业务数据，不由部署脚本回收。
-echo "[deploy] pruning unused Docker data"
-docker system prune -f
 
 REMOTE_REPO="$IAM_ECS_REMOTE_REPO"
 REMOTE_DEPLOY="$IAM_ECS_REMOTE_DEPLOY"
 CONFIG_ROOT="$IAM_ECS_CONFIG_ROOT"
 SEED_FILE="$IAM_ECS_SEED_FILE"
-DEV_BIN="$IAM_ECS_DEV_BIN"
 PAGES_HOST="$IAM_ECS_PAGES_HOST"
 CONSOLE_HOST="$IAM_ECS_CONSOLE_HOST"
 HTTPS_PORT="$IAM_ECS_HTTPS_PORT"
 NETWORK="$IAM_ECS_NETWORK"
 DB_HOST="$IAM_ECS_DB_HOST"
+DB_USER="$IAM_ECS_DB_USER"
+DB_NAME="$IAM_ECS_DB_NAME"
 REDIS_HOST="$IAM_ECS_REDIS_HOST"
 RABBITMQ_HOST="$IAM_ECS_RABBITMQ_HOST"
 TENANT="$IAM_ECS_TENANT"
@@ -201,6 +234,7 @@ SERVICES_CSV="$IAM_ECS_SERVICES_CSV"
 # Computed locally by external_url() and passed over SSH; no second definition.
 PAGES_URL="$IAM_ECS_PAGES_URL"
 CONSOLE_URL="$IAM_ECS_CONSOLE_URL"
+COMPOSE_FILE="$REMOTE_REPO/deploy/ecs/docker-compose.yml"
 
 # 部分发布不重写配置、不登记 OAuth 客户端、不执行迁移。
 if [ "$PARTIAL" != "1" ]; then
@@ -219,7 +253,7 @@ fi
 tmp_env="$(mktemp)"
 # BEGIN deploycontract-generated blacklist
 grep -v -E '^(ADMIN_ADDR|AUTH_ADDR|AUTH_GRPC_LISTEN_ADDR|AUTH_GRPC_TARGET|AUTH_ISSUER|COOKIE_SECURE|CORS_ALLOWED_ORIGINS|HIBP_BASE_URL|IAM_SEED_FILE|PAGES_BASE_URL|PASSWORD_HASH_ALGORITHM|PASSWORD_HASH_ARGON2_MEMORY_KIB|PASSWORD_HASH_ARGON2_THREADS|PASSWORD_HASH_ARGON2_TIME|PASSWORD_HASH_BCRYPT_COST|PASSWORD_LEAK_MODE|PASSWORD_LEAK_TIMEOUT_MS|REDIS_ADDR|REDIS_URL|TRUSTED_PROXIES|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS)=' \
-  "$CONFIG_ROOT/runtime.env" > "$tmp_env"
+  "$CONFIG_ROOT/runtime.env" > "$tmp_env" || true
 # END deploycontract-generated blacklist
 sed -i \
   -e "s#127\.0\.0\.1:5432#$DB_HOST:5432#g" \
@@ -275,12 +309,17 @@ TRUSTED_PROXIES=$PROXY_SUBNET
 EOF
 chmod 600 "$REMOTE_DEPLOY/frontend.env"
 
-cat > "$REMOTE_DEPLOY/pages.json" <<EOF
-{"tenantID":"$TENANT","issuer":"$PAGES_URL","clientID":"$PAGES_CLIENT_ID"}
-EOF
-cat > "$REMOTE_DEPLOY/console.json" <<EOF
-{"loginBase":"$PAGES_URL","authBase":"$PAGES_URL","adminBase":"","tenant":"$TENANT","clientID":"$CONSOLE_CLIENT_ID"}
-EOF
+# JSON 用 Python 的 json.dumps 生成，避免配置值里的引号/反斜杠破坏结构。
+python3 - "$TENANT" "$PAGES_URL" "$PAGES_CLIENT_ID" > "$REMOTE_DEPLOY/pages.json" <<'PY'
+import json, sys
+tenant, url, client = sys.argv[1], sys.argv[2], sys.argv[3]
+print(json.dumps({"tenantID": tenant, "issuer": url, "clientID": client}))
+PY
+python3 - "$TENANT" "$PAGES_URL" "$CONSOLE_CLIENT_ID" > "$REMOTE_DEPLOY/console.json" <<'PY'
+import json, sys
+tenant, url, client = sys.argv[1], sys.argv[2], sys.argv[3]
+print(json.dumps({"loginBase": url, "authBase": url, "adminBase": "", "tenant": tenant, "clientID": client}))
+PY
 chmod 644 "$REMOTE_DEPLOY/pages.json" "$REMOTE_DEPLOY/console.json"
 
 sed -e "s#__PAGES_HOST__#$PAGES_HOST#g" -e "s#__CONSOLE_HOST__#$CONSOLE_HOST#g" \
@@ -290,6 +329,9 @@ chmod 644 "$REMOTE_DEPLOY/nginx.conf"
 # 证书缺失或域名变化时重新签发，保证 SAN 与当前 issuer 匹配。
 needs_cert=0
 if [ ! -s "$REMOTE_DEPLOY/certs/cert.pem" ] || [ ! -s "$REMOTE_DEPLOY/certs/key.pem" ]; then
+  needs_cert=1
+elif ! openssl x509 -in "$REMOTE_DEPLOY/certs/cert.pem" -noout -checkend 2592000 >/dev/null; then
+  # 30 天内到期就重签，避免部署后证书在无人操作时过期。
   needs_cert=1
 elif ! openssl x509 -in "$REMOTE_DEPLOY/certs/cert.pem" -noout -text | grep -qF "$PAGES_HOST"; then
   needs_cert=1
@@ -309,33 +351,40 @@ chmod 644 "$REMOTE_DEPLOY/certs/cert.pem"
 # 幂等登记测试环境回调；不改动其他客户端。
 # Schema and tenant must exist before any client registration. The initializer
 # exits before connecting to auth-service, so first deployment has no cycle.
-if [ "$MIGRATE" = "1" ]; then
-  "$DEV_BIN" migrate
-fi
 export IAM_ECS_DEPLOY="$REMOTE_DEPLOY"
 export IAM_ECS_SEED_FILE="$SEED_FILE"
 export IAM_ECS_NETWORK="$NETWORK"
 export IAM_ECS_HTTPS_PORT="$HTTPS_PORT"
-docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" build admin-apiserver
+if [ "$MIGRATE" = "1" ]; then
+  docker compose -f "$COMPOSE_FILE" --profile migrate build migrate
+  docker compose -f "$COMPOSE_FILE" --profile migrate run --rm --no-deps migrate < /dev/null
+fi
+docker compose -f "$COMPOSE_FILE" build admin-apiserver
 # 一次性初始化容器临时以 root 读取宿主机 0600 种子文件；常驻服务均以镜像内非 root 用户运行。
-docker compose -f "$REMOTE_REPO/deploy/ecs/docker-compose.yml" run --rm --no-deps \
+docker compose -f "$COMPOSE_FILE" run --rm --no-deps \
   --user 0:0 \
   -v "$SEED_FILE:/etc/iam/seed.dev.json:ro" \
   -e IAM_SEED_FILE=/etc/iam/seed.dev.json \
   admin-apiserver --initialize-only < /dev/null
 
-docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 -U iam -d iam <<SQL
+docker exec -i "$DB_HOST" psql -v ON_ERROR_STOP=1 \
+  -v tenant="$TENANT" \
+  -v pages_url="$PAGES_URL" \
+  -v pages_client_id="$PAGES_CLIENT_ID" \
+  -v console_url="$CONSOLE_URL" \
+  -v console_client_id="$CONSOLE_CLIENT_ID" \
+  -U "$DB_USER" -d "$DB_NAME" <<SQL
 -- BEGIN deploycontract-generated registration
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris, is_builtin)
-VALUES ('$TENANT-pages-web', '$TENANT', '$PAGES_CLIENT_ID', 'IAM 测试登录页',
-        '["$PAGES_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
-        '["openid","profile"]', '["iam-userinfo"]', '["$PAGES_URL/"]', 'true')
+VALUES (:'tenant' || '-pages-web', :'tenant', :'pages_client_id', 'IAM 测试登录页',
+        '["' || :'pages_url' || '/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
+        '["openid","profile"]', '["iam-userinfo"]', '["' || :'pages_url' || '/"]', 'true')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
   name=EXCLUDED.name, redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, is_builtin=EXCLUDED.is_builtin, status='active', updated_at=now();
 INSERT INTO apps (id, tenant_id, client_id, name, redirect_uris, grant_types, allowed_origins, status, client_type, token_endpoint_auth_method, scopes, resource_audiences, post_logout_redirect_uris, is_builtin)
-VALUES ('$TENANT-console', '$TENANT', '$CONSOLE_CLIENT_ID', 'IAM 管理控制台',
-        '["$CONSOLE_URL/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
-        '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["$CONSOLE_URL/"]', 'true')
+VALUES (:'tenant' || '-console', :'tenant', :'console_client_id', 'IAM 管理控制台',
+        '["' || :'console_url' || '/"]', '["authorization_code","refresh_token"]', '[]', 'active', 'public', 'none',
+        '["openid","profile"]', '["iam-userinfo","iam-admin"]', '["' || :'console_url' || '/"]', 'true')
 ON CONFLICT (tenant_id, client_id) DO UPDATE SET
   redirect_uris=EXCLUDED.redirect_uris, grant_types=EXCLUDED.grant_types, client_type=EXCLUDED.client_type, token_endpoint_auth_method=EXCLUDED.token_endpoint_auth_method, scopes=EXCLUDED.scopes, resource_audiences=EXCLUDED.resource_audiences, post_logout_redirect_uris=EXCLUDED.post_logout_redirect_uris, is_builtin=EXCLUDED.is_builtin, status='active', updated_at=now();
 -- END deploycontract-generated registration
@@ -343,11 +392,6 @@ SQL
 
 fi
 
-export IAM_ECS_DEPLOY="$REMOTE_DEPLOY"
-export IAM_ECS_SEED_FILE="$SEED_FILE"
-export IAM_ECS_NETWORK="$NETWORK"
-export IAM_ECS_HTTPS_PORT="$HTTPS_PORT"
-COMPOSE_FILE="$REMOTE_REPO/deploy/ecs/docker-compose.yml"
 if [ "$PARTIAL" = "1" ]; then
   IFS=',' read -r -a TARGET_SERVICES <<< "$SERVICES_CSV"
   echo "partial build: ${TARGET_SERVICES[*]}"
@@ -378,6 +422,9 @@ for host in "$PAGES_HOST" "$CONSOLE_HOST"; do
   echo "https://$host:$HTTPS_PORT/healthz -> $code"
   [ "$code" = "200" ]
 done
+discovery="$(curl -k -s -o /dev/null -w '%{http_code}' --resolve "$PAGES_HOST:$HTTPS_PORT:127.0.0.1" --max-time 10 "https://$PAGES_HOST:$HTTPS_PORT/.well-known/openid-configuration")"
+echo "https://$PAGES_HOST:$HTTPS_PORT/.well-known/openid-configuration -> $discovery"
+[ "$discovery" = "200" ]
 if [ "$VERIFY_BOOTSTRAP" = "1" ]; then
   python3 "$REMOTE_REPO/scripts/check-bootstrap-chain.py" --repo "$REMOTE_REPO" --postgres "$DB_HOST" --network "$NETWORK" --go-tests
 fi

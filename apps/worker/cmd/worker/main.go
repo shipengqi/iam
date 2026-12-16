@@ -5,10 +5,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
+	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
@@ -27,6 +32,14 @@ var version = "dev"
 const checkpointExportTimeout = 5 * time.Second
 
 func main() {
+	if err := mainRun(); err != nil {
+		os.Exit(1)
+	}
+}
+
+// mainRun keeps deferred signal cleanup inside a function that returns before
+// main decides the process exit code.
+func mainRun() error {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
@@ -35,8 +48,9 @@ func main() {
 
 	if err := run(ctx, logger); err != nil {
 		logger.Error("iam worker exited with error", "error", err)
-		os.Exit(1)
+		return err
 	}
+	return nil
 }
 
 // run loads configuration and runs the worker. Cleanup is owned by
@@ -73,7 +87,7 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		smtpMailer, err := mail.NewSMTPMailer(mail.Config{
 			Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUser,
 			Password: cfg.SMTPPassword, From: cfg.SMTPFrom,
-			FromName: "IAM", UseTLS: cfg.SMTPUseTLS,
+			FromName: cfg.SMTPFromName, UseTLS: cfg.SMTPUseTLS,
 		})
 		if err != nil {
 			return fmt.Errorf("create smtp mailer: %w", err)
@@ -141,6 +155,36 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	relay.MaxAttempts = cfg.RelayMaxAttempts
 	relay.Log = logger
 
+	ready := &atomic.Bool{}
+	healthLn, err := net.Listen("tcp", cfg.HealthAddr)
+	if err != nil {
+		return fmt.Errorf("listen health %s: %w", cfg.HealthAddr, err)
+	}
+	healthMux := http.NewServeMux()
+	healthMux.HandleFunc("/healthz", httpmiddleware.HealthHandler())
+	healthMux.HandleFunc("/readyz", httpmiddleware.ReadinessHandler(ready.Load))
+	healthSrv := &http.Server{Handler: healthMux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := healthSrv.Serve(healthLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("health server failed", "error", err)
+		}
+	}()
+	healthDone := make(chan struct{})
+	defer close(healthDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			ready.Store(false)
+		case <-healthDone:
+		}
+	}()
+	defer func() {
+		ready.Store(false)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = healthSrv.Shutdown(shutdownCtx)
+	}()
+
 	handedOff = true
 	return runWorkerLifecycle(ctx, queue, sqlDB, logger, func(run *workerRun) error {
 		run.Go("outbox relay", relay.Run)
@@ -167,7 +211,8 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 				return fmt.Errorf("subscribe topic %s: %w", topic, err)
 			}
 		}
-		logger.Info("iam worker started", "version", version, "db_driver", cfg.DBDriver, "mq_driver", cfg.MQDriver, "topics", consumer.Topics)
+		ready.Store(true)
+		logger.Info("iam worker started", "version", version, "db_driver", cfg.DBDriver, "mq_driver", cfg.MQDriver, "topics", consumer.Topics, "health_addr", cfg.HealthAddr)
 		return nil
 	}, checkpointExporter(chain, cfg.AuditCheckpointFile, logger))
 }

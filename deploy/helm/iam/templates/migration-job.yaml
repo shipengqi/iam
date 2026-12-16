@@ -25,6 +25,7 @@ spec:
     spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ include "iam.migrationServiceAccountName" . }}
+      automountServiceAccountToken: false
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

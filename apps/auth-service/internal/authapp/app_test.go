@@ -108,3 +108,24 @@ func TestShutdownFallsBackToStopWhenDrainBlocks(t *testing.T) {
 		t.Fatalf("Shutdown took %v; forced stop did not bound the drain", elapsed)
 	}
 }
+
+func TestReadyReflectsBuildAndShutdown(t *testing.T) {
+	app := &App{logger: discardLogger()}
+	if app.Ready() {
+		t.Fatal("zero-value App must not report ready")
+	}
+	app.ready.Store(true)
+	if !app.Ready() {
+		t.Fatal("App with ready flag must report ready")
+	}
+	if err := app.Shutdown(); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if app.Ready() {
+		t.Fatal("Shutdown must mark App not ready")
+	}
+	var nilApp *App
+	if nilApp.Ready() {
+		t.Fatal("nil App must not report ready")
+	}
+}

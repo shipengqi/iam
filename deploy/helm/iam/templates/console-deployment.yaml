@@ -1,5 +1,4 @@
 {{- if .Values.console.enabled }}
-{{- $adminIngress := .Values.ingress.admin | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,6 +18,7 @@ spec:
         {{- include "iam.componentSelectorLabels" (dict "root" . "component" "console") | nindent 8 }}
     spec:
       serviceAccountName: {{ include "iam.serviceAccountName" . }}
+      automountServiceAccountToken: false
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -42,23 +42,21 @@ spec:
               value: {{ .Values.config.pagesBaseURL | quote }}
             - name: CONSOLE_AUTH_BASE
               value: {{ .Values.config.authIssuer | quote }}
+            # 控制台容器内 nginx 已将 /api 同源代理到 admin-apiserver，
+            # 浏览器不需要跨域直连管理端，因此 adminBase 始终为空。
             - name: CONSOLE_ADMIN_BASE
-              {{- if and .Values.ingress.enabled $adminIngress.enabled .Values.ingress.hosts.admin }}
-              value: {{ printf "%s://%s" .Values.config.externalScheme .Values.ingress.hosts.admin | quote }}
-              {{- else }}
               value: ""
-              {{- end }}
             - name: CONSOLE_TENANT
               value: {{ .Values.config.pagesTenantID | quote }}
             - name: CONSOLE_CLIENT_ID
-              value: {{ .Values.config.pagesClientID | quote }}
+              value: {{ .Values.config.consoleClientID | quote }}
           ports:
             - name: http
               containerPort: 8080
           {{- include "iam.webVolumeMounts" . | nindent 10 }}
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10
@@ -68,7 +66,26 @@ spec:
               port: http
             initialDelaySeconds: 10
             periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
           resources:
             {{- toYaml .Values.console.resources | nindent 12 }}
       {{- include "iam.webVolumes" . | nindent 6 }}
+      {{- with .Values.console.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.console.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.console.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- else }}
+      affinity:
+        {{- include "iam.antiAffinity" (dict "root" . "component" "console") | nindent 8 }}
+      {{- end }}
 {{- end }}

@@ -23,6 +23,17 @@ func TestWorkerLoadConfigUsesSharedDefaults(t *testing.T) {
 	if cfg.SMTPPort != configenv.DefaultSMTPPort || cfg.WebhookBackoff != 200*time.Millisecond {
 		t.Fatalf("numeric defaults drifted: port=%d backoff=%v", cfg.SMTPPort, cfg.WebhookBackoff)
 	}
+	if cfg.SMTPFromName != "IAM" || cfg.HealthAddr != ":8082" {
+		t.Fatalf("worker defaults drifted: from_name=%q health=%q", cfg.SMTPFromName, cfg.HealthAddr)
+	}
+	t.Setenv("SMTP_FROM_NAME", "Custom Mail")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SMTPFromName != "Custom Mail" {
+		t.Fatalf("SMTP_FROM_NAME not wired into worker config: %q", cfg.SMTPFromName)
+	}
 }
 
 func TestWorkerLoadConfigRejectsSilentlySwallowedValues(t *testing.T) {

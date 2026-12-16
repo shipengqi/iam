@@ -3,7 +3,6 @@ config:
   deployMode: private
   appEnv: prod
   authIssuer: "https://auth.corp.com"
-  consoleOrigin: "https://console.corp.com"
   pagesBaseURL: "https://pages.corp.com"
   # Cookie 始终 host-only；跨域登录走 OIDC 授权重定向，不共享父域 Cookie。
   cookieSecure: "true"

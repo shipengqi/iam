@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,8 +39,12 @@ type App struct {
 	grpcSrv      *grpc.Server
 	grpcListener net.Listener
 	health       *health.Server
+	ready        atomic.Bool
 	closers      []func()
 }
+
+// Ready 报告实例是否已完成装配/预热并可接收流量。关闭开始时置为 false。
+func (a *App) Ready() bool { return a != nil && a.ready.Load() }
 
 // Run serves until a termination signal or a server failure, then shuts down
 // gracefully. A server failure is returned to the caller.
@@ -65,6 +70,7 @@ func (a *App) Run() error {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(quit)
 	select {
 	case sig := <-quit:
 		a.logger.Info("shutting down", "signal", sig.String())
@@ -90,6 +96,7 @@ func (a *App) log() *slog.Logger {
 // Shutdown stops accepting work, drains both servers and cancels background
 // workers. It is safe to call after a failed Build with a partially built App.
 func (a *App) Shutdown() error {
+	a.ready.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 

@@ -8,6 +8,12 @@ x-logging: &default-logging
     max-size: "20m"
     max-file: "3"
 
+x-backend-healthcheck: &backend-healthcheck
+  interval: 10s
+  timeout: 3s
+  retries: 5
+  start_period: 10s
+
 services:
   auth-service:
     build:
@@ -18,6 +24,9 @@ services:
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
     networks: [iam-dev]
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
     logging: *default-logging
 
   admin-apiserver:
@@ -29,6 +38,9 @@ services:
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
     networks: [iam-dev]
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/healthz || exit 1"]
     logging: *default-logging
 
   worker:
@@ -40,6 +52,9 @@ services:
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
     networks: [iam-dev]
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8082/healthz || exit 1"]
     logging: *default-logging
 
   pages:
@@ -51,6 +66,9 @@ services:
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/frontend.env
     networks: [iam-dev]
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
     logging: *default-logging
 
   console:
@@ -62,17 +80,35 @@ services:
     restart: unless-stopped
     env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/frontend.env
     networks: [iam-dev]
+    healthcheck:
+      <<: *backend-healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+    logging: *default-logging
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.migrate
+    image: iam-test-migrate:local
+    container_name: iam-test-migrate
+    profiles: ["migrate"]
+    env_file: ${IAM_ECS_DEPLOY:-/opt/iam-dev/ecs-test}/runtime.env
+    networks: [iam-dev]
     logging: *default-logging
 
   proxy:
-    image: nginx:alpine
+    image: nginx:1.27.4-alpine
     container_name: iam-test-proxy
     restart: unless-stopped
     depends_on:
-      - auth-service
-      - admin-apiserver
-      - pages
-      - console
+      auth-service:
+        condition: service_healthy
+      admin-apiserver:
+        condition: service_healthy
+      pages:
+        condition: service_healthy
+      console:
+        condition: service_healthy
     ports:
       - "${IAM_ECS_HTTPS_PORT:-443}:443"
     volumes:

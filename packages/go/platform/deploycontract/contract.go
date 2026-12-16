@@ -174,7 +174,7 @@ var EnvKeys = []EnvKey{
 	{Name: "AUTH_ISSUER", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "https://auth.example.com", HelmValue: "authIssuer", ECSTemplate: "$PAGES_URL", ProfileOverrides: map[string]string{"private": "https://auth.corp.com", "saas": "https://auth.example.com"}},
 	{Name: "AUTH_REGION", Kind: KindBackend, Consumers: []string{"auth", "bootstrap"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS}, Default: "cn-east", HelmValue: "authRegion", HelmDefault: "", HelmDefaultSet: true},
 	{Name: "AUTH_GRPC_LISTEN_ADDR", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: ":18090", HelmValue: "authGRPCListenAddr", ECSTemplate: ":18090"},
-	{Name: "AUTH_GRPC_TARGET", Kind: KindBackend, Consumers: []string{"admin"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "localhost:18090", HelmValue: "authGRPCTarget", HelmExpr: `printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote`, ECSTemplate: "auth-service:18090"},
+	{Name: "AUTH_GRPC_TARGET", Kind: KindBackend, Consumers: []string{"admin"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "localhost:18090", HelmExpr: `printf "%s-auth:%v" (include "iam.fullname" .) .Values.auth.service.grpcPort | quote`, ECSTemplate: "auth-service:18090"},
 	{Name: "AUTH_GRPC_TLS_CERT_FILE", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "", HelmValue: "authGRPSTLSCertFile", HelmExpr: `ternary "/etc/iam/grpc-tls/tls.crt" "" .Values.grpcTLS.enabled | quote`},
 	{Name: "AUTH_GRPC_TLS_KEY_FILE", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "", HelmValue: "authGRPSTLSKeyFile", HelmExpr: `ternary "/etc/iam/grpc-tls/tls.key" "" .Values.grpcTLS.enabled | quote`},
 	{Name: "AUTH_GRPC_TLS_CLIENT_CA_FILE", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "", HelmValue: "authGRPSTLSClientCAFile", HelmExpr: `ternary "/etc/iam/grpc-tls/ca.crt" "" .Values.grpcTLS.enabled | quote`},
@@ -206,10 +206,10 @@ var EnvKeys = []EnvKey{
 	{Name: "PASSWORD_HASH_ARGON2_THREADS", Kind: KindBackend, Consumers: []string{"auth", "admin", "bootstrap"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "4", HelmValue: "passwordHashArgon2Threads"},
 	{Name: "COOKIE_SECURE", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "auto", HelmValue: "cookieSecure", HelmDefault: "true", HelmDefaultSet: true, ECSTemplate: "true", ProfileOverrides: map[string]string{"private": "auto", "saas": "auto"}, Note: "true/false force a policy; auto uses TLS or trusted proxy, never a silent fallback"},
 	{Name: "TRUSTED_PROXIES", Kind: KindBackend, Consumers: []string{"auth", "admin", "pages", "console"}, Targets: []Target{TargetHelmConfigMap, TargetHelmFrontend, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime, TargetECSFrontend, TargetDockerPages, TargetDockerConsole}, Default: "10.244.0.0/16", HelmValue: "trustedProxies", ECSTemplate: "$PROXY_SUBNET", Note: "comma-separated IP/CIDR of every reverse proxy hop (Ingress controller and pages/console pods); adjust to the cluster Pod CIDR. Empty makes Gin ignore X-Forwarded-For and collapse ClientIP to the direct proxy IP"},
-	{Name: "CORS_ALLOWED_ORIGINS", Kind: KindBackend, Consumers: []string{"auth", "admin"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "", HelmValue: "corsAllowedOrigins", ECSTemplate: "$PAGES_URL,$CONSOLE_URL", ProfileOverrides: map[string]string{"private": "https://console.corp.com,https://pages.corp.com", "saas": "http://localhost:5174,https://console.example.com"}},
+	{Name: "CORS_ALLOWED_ORIGINS", Kind: KindBackend, Consumers: []string{"auth", "admin"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "", HelmValue: "corsAllowedOrigins", ECSTemplate: "$PAGES_URL,$CONSOLE_URL", ProfileOverrides: map[string]string{"private": "https://console.corp.com,https://pages.corp.com", "saas": "https://console.example.com,https://pages.example.com"}},
 	{Name: "CORS_ALLOW_METHODS", Kind: KindBackend, Consumers: []string{"auth", "admin"}, Targets: []Target{TargetHelmConfigMap}, Default: "GET,POST,PUT,PATCH,DELETE,OPTIONS", HelmValue: "corsAllowMethods"},
 	{Name: "CORS_ALLOW_HEADERS", Kind: KindBackend, Consumers: []string{"auth", "admin"}, Targets: []Target{TargetHelmConfigMap}, Default: "Authorization,Content-Type,X-Tenant-ID,X-Org-ID,X-Resource-Owner,Idempotency-Key", HelmValue: "corsAllowHeaders"},
-	{Name: "PAGES_BASE_URL", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "http://localhost:5173", HelmValue: "pagesBaseURL", ECSTemplate: "$PAGES_URL", ProfileOverrides: map[string]string{"private": "https://pages.corp.com", "saas": "http://localhost:5173"}, Note: "single deployment-wide hosted-page base; placeholder hosts fail closed in pagelinks"},
+	{Name: "PAGES_BASE_URL", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "http://localhost:5173", HelmValue: "pagesBaseURL", HelmDefault: "https://pages.example.com", HelmDefaultSet: true, ECSTemplate: "$PAGES_URL", ProfileOverrides: map[string]string{"private": "https://pages.corp.com", "saas": "https://pages.example.com"}, Note: "single deployment-wide hosted-page base; placeholder hosts fail closed in pagelinks"},
 	{Name: "WEBAUTHN_RP_ID", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "auth.example.com", HelmValue: "webauthnRPID", ECSTemplate: "$PAGES_HOST", ProfileOverrides: map[string]string{"private": "auth.corp.com"}},
 	{Name: "WEBAUTHN_RP_ORIGINS", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap, TargetEnvPrivate, TargetEnvSaaS, TargetECSRuntime}, Default: "https://auth.example.com", HelmValue: "webauthnRPOrigins", ECSTemplate: "$PAGES_URL", ProfileOverrides: map[string]string{"private": "https://auth.corp.com"}},
 
@@ -217,7 +217,7 @@ var EnvKeys = []EnvKey{
 	{Name: "SMTP_HOST", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "", HelmValue: "smtpHost"},
 	{Name: "SMTP_PORT", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "587", HelmValue: "smtpPort"},
 	{Name: "SMTP_FROM", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "no-reply@iam.local", HelmValue: "smtpFrom"},
-	{Name: "SMTP_FROM_NAME", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "IAM", HelmValue: "smtpFromName"},
+	{Name: "SMTP_FROM_NAME", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "IAM", HelmValue: "smtpFromName"},
 	{Name: "MAIL_REQUIRED", Kind: KindBackend, Consumers: []string{"auth"}, Targets: []Target{TargetHelmConfigMap}, Default: "false", HelmValue: "mailRequired", Note: "true requires SMTP_HOST and PAGES_BASE_URL at startup; never silently degrades to NoopMailer"},
 	{Name: "SMTP_TLS", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Targets: []Target{TargetHelmConfigMap}, Default: "false", HelmValue: "smtpTLS"},
 	{Name: "SMTP_USER", Kind: KindBackend, Consumers: []string{"auth", "worker"}, Secret: true, Targets: []Target{TargetHelmSecret}, Default: "", HelmValue: "smtpUser"},
@@ -246,7 +246,8 @@ var EnvKeys = []EnvKey{
 	{Name: "DB_CONN_MAX_LIFETIME_SECONDS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "1800"},
 	{Name: "DB_CONN_MAX_IDLE_TIME_SECONDS", Kind: KindInternal, Consumers: []string{"auth", "admin", "worker", "bootstrap"}, Default: "300"},
 
-	// Worker-only internal keys (no deployment artifact injects them).
+	// Worker-only keys.
+	{Name: "WORKER_HEALTH_ADDR", Kind: KindBackend, Consumers: []string{"worker"}, Targets: []Target{TargetHelmConfigMap}, Default: ":8082", HelmValue: "workerHealthAddr"},
 	{Name: "WORKER_RELAY_OWNER", Kind: KindInternal, Consumers: []string{"worker"}, Default: ""},
 	{Name: "RELAY_POLL_MS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "200"},
 	{Name: "RELAY_BATCH", Kind: KindInternal, Consumers: []string{"worker"}, Default: "32"},
@@ -265,8 +266,9 @@ var EnvKeys = []EnvKey{
 	{Name: "BACKCHANNEL_RETRY_BASE_MS", Kind: KindInternal, Consumers: []string{"auth"}, Default: "1000"},
 	{Name: "TENANT_ADMISSION_CACHE_TTL_SECONDS", Kind: KindInternal, Consumers: []string{"auth"}, Default: "30"},
 
-	// CLI-only key.
+	// CLI-only keys.
 	{Name: "IAM_TOKEN", Kind: KindInternal, Consumers: []string{"iamctl"}, Default: "", Note: "CLI token; never injected by deployment artifacts"},
+	{Name: "IAM_USER_PASSWORD", Kind: KindInternal, Consumers: []string{"iamctl"}, Default: "", Note: "CLI password fallback; never injected by deployment artifacts"},
 
 	// Frontend runtime keys (nginx templates + /config.json).
 	{Name: "AUTH_UPSTREAM", Kind: KindFrontend, Consumers: []string{"pages", "console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerPages, TargetDockerConsole}, Default: "http://auth-service:8080", ECSTemplate: "http://auth-service:8080"},
@@ -274,12 +276,12 @@ var EnvKeys = []EnvKey{
 	{Name: "EXTERNAL_SCHEME", Kind: KindFrontend, Consumers: []string{"pages", "console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerPages, TargetDockerConsole}, Default: "https", HelmValue: "externalScheme", ECSTemplate: "https"},
 	{Name: "PAGES_TENANT_ID", Kind: KindFrontend, Consumers: []string{"pages"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerPages}, Default: "t-bootstrap", HelmValue: "pagesTenantID", ECSTemplate: "$TENANT"},
 	{Name: "PAGES_ISSUER", Kind: KindFrontend, Consumers: []string{"pages"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerPages}, Default: "https://auth.example.com", ECSTemplate: "$PAGES_URL"},
-	{Name: "PAGES_CLIENT_ID", Kind: KindFrontend, Consumers: []string{"pages"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerPages}, Default: "console", HelmValue: "pagesClientID", ECSTemplate: "$PAGES_CLIENT_ID"},
+	{Name: "PAGES_CLIENT_ID", Kind: KindFrontend, Consumers: []string{"pages"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerPages}, Default: "pages-web", HelmValue: "pagesClientID", ECSTemplate: "$PAGES_CLIENT_ID"},
 	{Name: "CONSOLE_LOGIN_BASE", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "https://pages.example.com", ECSTemplate: "$PAGES_URL"},
 	{Name: "CONSOLE_AUTH_BASE", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "https://auth.example.com", ECSTemplate: "$PAGES_URL"},
-	{Name: "CONSOLE_ADMIN_BASE", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "https://admin.example.com", ECSTemplate: ""},
+	{Name: "CONSOLE_ADMIN_BASE", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "", ECSTemplate: ""},
 	{Name: "CONSOLE_TENANT", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "t-bootstrap", ECSTemplate: "$TENANT"},
-	{Name: "CONSOLE_CLIENT_ID", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "console", ECSTemplate: "$CONSOLE_CLIENT_ID"},
+	{Name: "CONSOLE_CLIENT_ID", Kind: KindFrontend, Consumers: []string{"console"}, Targets: []Target{TargetECSFrontend, TargetHelmFrontend, TargetDockerConsole}, Default: "console", HelmValue: "consoleClientID", ECSTemplate: "$CONSOLE_CLIENT_ID"},
 
 	// Vite build-time keys.
 	{Name: "VITE_IAM_TENANT", Kind: KindBuild, Consumers: []string{"console"}, Targets: []Target{TargetEnvLocal}, Default: "t-bootstrap"},

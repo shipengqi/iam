@@ -500,7 +500,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 托管页与管理台前端 | 已实现，浏览器 e2e 仍有既存失败 | [TODO P1-A](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
-| Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [TODO P1-B](TODO.md) |
+| Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
 
 M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边界”汇总，不按开发批次罗列。§18～§20 是三次关键改造的现行事实（授权面、验证码、应用品牌），不是历史日志。
 

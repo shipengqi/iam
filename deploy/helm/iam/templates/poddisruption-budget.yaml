@@ -1,0 +1,24 @@
+{{- if .Values.pdb.enabled }}
+{{- range $component := list "auth" "admin" "worker" "pages" "console" }}
+{{- $cfg := index $.Values $component }}
+{{- if $cfg.enabled }}
+{{- $hpaScaled := and $.Values.hpa.enabled (has $component (list "auth" "admin" "pages")) }}
+{{- if or $hpaScaled (gt (int $cfg.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "iam.fullname" $ }}-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "iam.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  minAvailable: {{ $.Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "iam.componentSelectorLabels" (dict "root" $ "component" $component) | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

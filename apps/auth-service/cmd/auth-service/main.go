@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 
@@ -17,19 +18,28 @@ var version = "dev"
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
+	if err := run(logger); err != nil {
+		logger.Error("auth-service exited with error", "error", err)
+		os.Exit(1)
+	}
+}
 
+// run owns every resource acquired during startup so all defers execute before
+// main decides the process exit code.
+func run(logger *slog.Logger) error {
 	cfg, err := authapp.LoadConfig(version)
 	if err != nil {
-		logger.Error("load config failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("load config: %w", err)
 	}
 
 	gdb, err := db.Open(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
-		logger.Error("open database failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open database: %w", err)
 	}
-	sqlDB, _ := gdb.DB()
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return fmt.Errorf("get sql db: %w", err)
+	}
 	defer sqlDB.Close()
 
 	rdb := redis.NewClient(cfg.RedisOptions)
@@ -37,8 +47,7 @@ func main() {
 
 	queue, err := mq.Open(cfg.MQDriver)
 	if err != nil {
-		logger.Error("open queue failed", "driver", cfg.MQDriver, "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open queue (driver %s): %w", cfg.MQDriver, err)
 	}
 	defer queue.Close()
 
@@ -46,10 +55,7 @@ func main() {
 		Store: db.New(gdb), SQLDB: sqlDB, Redis: rdb, Queue: queue,
 	})
 	if err != nil {
-		logger.Error("build auth-service failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("build auth-service: %w", err)
 	}
-	if err := app.Run(); err != nil {
-		os.Exit(1)
-	}
+	return app.Run()
 }

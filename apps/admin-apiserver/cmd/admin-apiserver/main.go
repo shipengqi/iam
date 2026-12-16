@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,33 +27,38 @@ import (
 var version = "dev"
 
 func main() {
-	initializeOnly := flag.Bool("initialize-only", false, "apply IAM_SEED_FILE transactionally and exit without starting servers")
-	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
+	if err := run(logger); err != nil {
+		logger.Error("admin-apiserver exited with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// run owns all startup resources so deferred cleanup always executes before
+// main decides the process exit code.
+func run(logger *slog.Logger) error {
+	initializeOnly := flag.Bool("initialize-only", false, "apply IAM_SEED_FILE transactionally and exit without starting servers")
+	flag.Parse()
 
 	cfg, err := LoadConfig()
 	if err != nil {
-		logger.Error("invalid admin configuration", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("invalid admin configuration: %w", err)
 	}
 
 	gdb, err := db.Open(cfg.DBDriver, cfg.DBDSN)
 	if err != nil {
-		logger.Error("open database failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open database: %w", err)
 	}
 	sqlDB, err := gdb.DB()
 	if err != nil {
-		logger.Error("get sql db failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("get sql db: %w", err)
 	}
 	defer sqlDB.Close()
 
 	store := db.New(gdb)
 	if *initializeOnly && cfg.SeedFile == "" {
-		logger.Error("initialize-only requires IAM_SEED_FILE")
-		os.Exit(1)
+		return errors.New("initialize-only requires IAM_SEED_FILE")
 	}
 
 	// 启动期种子（可选）：设置 IAM_SEED_FILE 时幂等创建 superadmin / 租户 / 角色等。
@@ -60,13 +66,11 @@ func main() {
 	if cfg.SeedFile != "" {
 		seedFile, err := seed.LoadFromFile(cfg.SeedFile)
 		if err != nil {
-			logger.Error("load seed file failed", "path", cfg.SeedFile, "error", err)
-			os.Exit(1)
+			return fmt.Errorf("load seed file %q: %w", cfg.SeedFile, err)
 		}
 		result, err := seed.Apply(context.Background(), store, seedFile)
 		if err != nil {
-			logger.Error("apply seed failed", "path", cfg.SeedFile, "error", err)
-			os.Exit(1)
+			return fmt.Errorf("apply seed %q: %w", cfg.SeedFile, err)
 		}
 		logger.Info("seed applied", "path", cfg.SeedFile, "tenants", result.Tenants,
 			"orgs", result.Orgs, "roles", result.Roles, "users", result.Users,
@@ -75,7 +79,7 @@ func main() {
 			"role_permissions", result.RolePermissions)
 	}
 	if *initializeOnly {
-		return
+		return nil
 	}
 
 	// 管理面通过 gRPC 调用 auth-service 做权威鉴权，不直接读 token/session/user 表。
@@ -85,8 +89,7 @@ func main() {
 		cfg.AuthGRPCTLSCertFile, cfg.AuthGRPCTLSKeyFile,
 		cfg.AuthGRPCTLSCAFile, cfg.AuthGRPCTLSServerName)
 	if err != nil {
-		logger.Error("configure grpc credentials failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("configure grpc credentials: %w", err)
 	}
 	// 长连接空闲时发送 HTTP/2 ping，避免 LB/NAT 静默回收后首次请求 502。
 	// 服务端在 authapp.Build 中配置了匹配的 enforcement policy。
@@ -97,8 +100,7 @@ func main() {
 		}),
 		grpc.WithChainUnaryInterceptor(internalauth.NewResilientInterceptor(cfg.Resilience)))
 	if err != nil {
-		logger.Error("connect auth-service failed", "error", err, "addr", authAddr)
-		os.Exit(1)
+		return fmt.Errorf("connect auth-service %q: %w", authAddr, err)
 	}
 	defer authConn.Close()
 	if cfg.AuthGRPCHealthCheck {
@@ -113,15 +115,13 @@ func main() {
 
 	queue, err := mq.Open(cfg.MQDriver)
 	if err != nil {
-		logger.Error("open queue failed", "driver", cfg.MQDriver, "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open queue (driver %s): %w", cfg.MQDriver, err)
 	}
 	defer queue.Close()
 
 	leakChecker, err := passwordleak.FromEnv()
 	if err != nil {
-		logger.Error("invalid password leak configuration", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("invalid password leak configuration: %w", err)
 	}
 
 	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
@@ -130,8 +130,7 @@ func main() {
 		AuditCheckpointKey: cfg.AuditCheckpointKey,
 	})
 	if err != nil {
-		logger.Error("build admin graph failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("build admin graph: %w", err)
 	}
 
 	srv := &http.Server{
@@ -143,18 +142,33 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	srvErrCh := make(chan error, 1)
 	go func() {
 		logger.Info("admin-apiserver started", "version", version, "addr", cfg.Addr, "auth_grpc", authAddr, "db_driver", cfg.DBDriver)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("server failed", "error", err)
-			os.Exit(1)
+			srvErrCh <- err
+			return
 		}
+		srvErrCh <- nil
 	}()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	defer signal.Stop(quit)
+	select {
+	case sig := <-quit:
+		logger.Info("shutting down", "signal", sig.String())
+	case err := <-srvErrCh:
+		if err != nil {
+			logger.Error("server failed", "error", err)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = app.Shutdown(ctx)
+			return fmt.Errorf("http server: %w", err)
+		}
+	}
 
+	app.MarkNotReady()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	srvErr := srv.Shutdown(ctx)
@@ -164,7 +178,8 @@ func main() {
 	}
 	if srvErr != nil {
 		logger.Error("graceful shutdown failed", "error", srvErr)
-		os.Exit(1)
+		return fmt.Errorf("graceful shutdown: %w", srvErr)
 	}
 	logger.Info("admin-apiserver stopped")
+	return nil
 }

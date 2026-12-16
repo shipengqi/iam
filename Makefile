@@ -8,7 +8,7 @@ GO_PKGS = github.com/iam-platform/iam/apps/auth-service/... \
           github.com/iam-platform/iam/packages/go/notify/... \
           github.com/iam-platform/iam/packages/go/sdk/...
 
-E2E_DB_DSN ?= postgres://admin:Aa123456@localhost:5432/iam?sslmode=disable
+E2E_DB_DSN ?= postgres://iam:iam_dev@localhost:5432/iam?sslmode=disable
 E2E_REDIS_ADDR ?= localhost:6379
 
 .PHONY: dev build test test-migrate test-e2e test-e2e-config test-e2e-cross-app test-e2e-full tidy lint check-docs gen-contract gen-deploy-contract check-deploy-contract
