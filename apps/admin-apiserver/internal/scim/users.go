@@ -322,11 +322,19 @@ func (r *Router) putUser(c *gin.Context) {
 	if in.Password != "" {
 		replace.Password = &in.Password
 	}
-	if _, err := r.users.Replace(c.Request.Context(), id, replace); err != nil {
+	updated, err := r.users.Replace(c.Request.Context(), id, replace)
+	if err != nil {
 		apiError(c, err)
 		return
 	}
-	r.getUser(c)
+	// PUT/PATCH 直接渲染写入后的资源，不复用 getX：GET 语义会消费
+	// If-None-Match 并返回 304，写请求必须返回 200 与新版本。
+	resource, err := r.userResource(c.Request.Context(), updated, ext)
+	if err != nil {
+		apiError(c, err)
+		return
+	}
+	writeResource(c, http.StatusOK, resource, userVersion(updated))
 }
 
 func (r *Router) patchUser(c *gin.Context) {
@@ -372,11 +380,24 @@ func (r *Router) patchUser(c *gin.Context) {
 		replace.WithinTx = func(ctx context.Context) error { return r.userExts.Save(ctx, ext) }
 	}
 	// 一个 PATCH 只提交一次：Core 字段、扩展行、版本与审计在同一事务内完成。
-	if _, err := r.users.Replace(c.Request.Context(), id, replace); err != nil {
+	updated, err := r.users.Replace(c.Request.Context(), id, replace)
+	if err != nil {
 		apiError(c, err)
 		return
 	}
-	r.getUser(c)
+	if ext == nil {
+		ext, err = r.loadUserExt(c.Request.Context(), id)
+		if err != nil {
+			apiError(c, err)
+			return
+		}
+	}
+	resource, err := r.userResource(c.Request.Context(), updated, ext)
+	if err != nil {
+		apiError(c, err)
+		return
+	}
+	writeResource(c, http.StatusOK, resource, userVersion(updated))
 }
 
 func validPatchOp(op string) bool {

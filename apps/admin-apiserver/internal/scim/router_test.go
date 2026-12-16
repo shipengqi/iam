@@ -20,7 +20,10 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 )
 
-type fakeTokenRepo struct{ token domain.SCIMToken }
+type fakeTokenRepo struct {
+	token      domain.SCIMToken
+	touchCalls int
+}
 
 func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
 	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
@@ -45,9 +48,15 @@ func (f *fakeTokenRepo) List(ctx context.Context) ([]domain.SCIMToken, error) {
 }
 
 func (f *fakeTokenRepo) Revoke(ctx context.Context, id string) error { return nil }
-func (f *fakeTokenRepo) Touch(ctx context.Context, id string) error  { return nil }
 
-func newSCIMRouter(t *testing.T) (*scim.Router, string) {
+func (f *fakeTokenRepo) Touch(ctx context.Context, id string) error {
+	f.touchCalls++
+	now := time.Now().UTC()
+	f.token.LastUsedAt = &now
+	return nil
+}
+
+func newSCIMRouterWithTokens(t *testing.T) (*scim.Router, string, *fakeTokenRepo) {
 	t.Helper()
 	userRepo := repository.NewMemoryUserRepository()
 	orgRepo := repository.NewMemoryOrgRepository()
@@ -61,7 +70,55 @@ func newSCIMRouter(t *testing.T) (*scim.Router, string) {
 		newUserSvcForTest(userRepo, orgRepo), userRepo, tokens,
 		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository(),
 	)
-	return router, plain
+	return router, plain, tokens
+}
+
+func newSCIMRouter(t *testing.T) (*scim.Router, string) {
+	router, token, _ := newSCIMRouterWithTokens(t)
+	return router, token
+}
+
+// ADMIN-27：鉴权命中后不应每个请求都同步写 last_used_at，
+// 仅在从未使用或距上次刷新超过阈值时才 Touch。
+func TestSCIMTokenTouchThrottled(t *testing.T) {
+	router, token, tokens := newSCIMRouterWithTokens(t)
+
+	recent := time.Now().UTC().Add(-5 * time.Second)
+	tokens.token.LastUsedAt = &recent
+	w := request(router, http.MethodGet, "/scim/v2/ServiceProviderConfig", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if tokens.touchCalls != 0 {
+		t.Fatalf("recent LastUsedAt must skip Touch, calls=%d", tokens.touchCalls)
+	}
+
+	stale := time.Now().UTC().Add(-10 * time.Minute)
+	tokens.token.LastUsedAt = &stale
+	w = request(router, http.MethodGet, "/scim/v2/ServiceProviderConfig", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if tokens.touchCalls != 1 {
+		t.Fatalf("stale LastUsedAt must trigger Touch once, calls=%d", tokens.touchCalls)
+	}
+	// 紧接着的请求看到已刷新为当前时间的 LastUsedAt，必须被节流。
+	w = request(router, http.MethodGet, "/scim/v2/ServiceProviderConfig", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if tokens.touchCalls != 1 {
+		t.Fatalf("second request must be throttled, calls=%d", tokens.touchCalls)
+	}
+
+	tokens.token.LastUsedAt = nil
+	w = request(router, http.MethodGet, "/scim/v2/ServiceProviderConfig", token, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if tokens.touchCalls != 2 {
+		t.Fatalf("nil LastUsedAt must trigger Touch, calls=%d", tokens.touchCalls)
+	}
 }
 
 func request(router http.Handler, method, path, token, body string) *httptest.ResponseRecorder {

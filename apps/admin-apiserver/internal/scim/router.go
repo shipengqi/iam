@@ -25,6 +25,10 @@ const (
 	patchSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 )
 
+// scimTokenTouchInterval 限制 last_used_at 的写频：SCIM 每个请求都要鉴权，
+// 若每次同步 UPDATE 会把读路径放大成写路径；只有超过该间隔才刷新。
+const scimTokenTouchInterval = time.Minute
+
 type Router struct {
 	engine      *gin.Engine
 	users       *service.UserService
@@ -104,7 +108,10 @@ func (r *Router) authenticate() gin.HandlerFunc {
 			ctx = domain.WithUser(ctx, *record.UserID)
 		}
 		c.Request = c.Request.WithContext(ctx)
-		_ = r.tokens.Touch(ctx, record.ID)
+		now := time.Now().UTC()
+		if record.LastUsedAt == nil || now.Sub(*record.LastUsedAt) >= scimTokenTouchInterval {
+			_ = r.tokens.Touch(ctx, record.ID)
+		}
 		c.Next()
 	}
 }

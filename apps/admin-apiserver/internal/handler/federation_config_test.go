@@ -349,6 +349,10 @@ func TestSCIMTokenEndpoints(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), created.Data.ID) {
 		t.Fatalf("list: status=%d body=%s", w.Code, w.Body.String())
 	}
+	// ADMIN-27：Token 哈希不得通过 JSON 响应泄露。
+	if listBody := w.Body.String(); strings.Contains(listBody, stored.TokenHash) || strings.Contains(listBody, "token_hash") {
+		t.Fatalf("list leaked token hash: %s", listBody)
+	}
 	w = federationRequest(router, http.MethodDelete, "/api/v1/scim-tokens/"+created.Data.ID, "")
 	if w.Code != http.StatusOK || tokens.tokens[created.Data.ID].RevokedAt == nil {
 		t.Fatalf("revoke failed: status=%d", w.Code)

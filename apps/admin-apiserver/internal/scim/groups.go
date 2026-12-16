@@ -268,7 +268,7 @@ func (r *Router) putGroup(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	r.getGroup(c)
+	r.writeGroupResource(c, group)
 }
 
 func (r *Router) patchGroup(c *gin.Context) {
@@ -376,7 +376,19 @@ func (r *Router) patchGroup(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	r.getGroup(c)
+	r.writeGroupResource(c, group)
+}
+
+// writeGroupResource 直接输出写入后的组资源（200），不经过 getGroup，
+// 避免 PUT/PATCH 响应被 If-None-Match 判成 304。
+func (r *Router) writeGroupResource(c *gin.Context, group *domain.SCIMGroup) {
+	members, err := r.groups.ListMembers(c.Request.Context(), group.ID)
+	if err != nil {
+		apiError(c, err)
+		return
+	}
+	resource := r.groupResource(c.Request.Context(), group, members, r.memberDisplays(c.Request.Context(), members))
+	writeResource(c, http.StatusOK, resource, group.Version)
 }
 
 // filterValueInBrackets 从 members[value eq "..."] 形式的 path 中提取成员 ID。

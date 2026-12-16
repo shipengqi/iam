@@ -345,7 +345,7 @@ type SCIMToken struct {
 	Name       string     `json:"name" gorm:"size:255"`
 	UserID     *string    `json:"user_id,omitempty" gorm:"size:36;index:idx_scim_token_user"`
 	Prefix     string     `json:"prefix" gorm:"size:32"`
-	TokenHash  string     `json:"token_hash" gorm:"size:64;uniqueIndex"`
+	TokenHash  string     `json:"-" gorm:"size:64;uniqueIndex"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`

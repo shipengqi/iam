@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"flag"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
+	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
@@ -53,9 +55,28 @@ func run() error {
 		return fmt.Errorf("database connection failed")
 	}
 	gdb.Logger = logger.Default.LogMode(logger.Silent)
-	sqlDB, _ := gdb.DB()
+	sqlDB, err := openSQLDB(gdb)
+	if err != nil {
+		return err
+	}
 	defer sqlDB.Close()
 	return platformauth.New(db.New(gdb)).Initialize(domain.WithSystemCall(context.Background()), platformauth.Bootstrap{TenantID: *tid, TenantCode: *code, UserID: *uid, Username: *username, PasswordHash: string(hash), Region: *region})
+}
+
+// openSQLDB 把 gorm 句柄解包成可关闭的 *sql.DB；解包失败必须显式报错，
+// 不能在 nil 句柄上 defer Close 导致后续 panic 或掩盖连接问题。
+func openSQLDB(gdb *gorm.DB) (*sql.DB, error) {
+	if gdb == nil {
+		return nil, fmt.Errorf("database connection failed")
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return nil, fmt.Errorf("database connection failed: %w", err)
+	}
+	if sqlDB == nil {
+		return nil, fmt.Errorf("database connection failed")
+	}
+	return sqlDB, nil
 }
 func main() {
 	if err := run(); err != nil {
