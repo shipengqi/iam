@@ -25,15 +25,20 @@ type UnitOfWork interface {
 }
 
 type OrgService struct {
-	repo repository.OrgRepository
-	unit UnitOfWork
+	repo   repository.OrgRepository
+	unit   UnitOfWork
+	scopes ScopeResolver
 }
 
-func NewOrgService(repo repository.OrgRepository, unit UnitOfWork) *OrgService {
+func NewOrgService(repo repository.OrgRepository, unit UnitOfWork, scopes ScopeResolver) *OrgService {
 	if unit == nil {
 		panic("service: organization unit of work is required")
 	}
-	return &OrgService{repo: repo, unit: unit}
+	// 缺少权威范围时不能降级成「放行」：Move 的目标位置校验依赖它。
+	if scopes == nil {
+		panic("service: organization scope resolver is required")
+	}
+	return &OrgService{repo: repo, unit: unit, scopes: scopes}
 }
 
 // orgCodePattern 与 console-web 的 org-code.ts 保持一致：
@@ -140,7 +145,12 @@ func (s *OrgService) move(ctx context.Context, id, newParentID string) (*domain.
 	}
 
 	newPath := orgpath.Reparent(org.Path, newParentPath, org.ID)
-	if orgpath.Depth(newPath) > repository.MaxOrgDepth {
+	height, err := s.subtreeHeight(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	// 深度上限约束整棵子树：只检查被移动节点自身会把后代推到 MaxOrgDepth 之外。
+	if orgpath.Depth(newPath)+height > repository.MaxOrgDepth {
 		return nil, orgDepthLimitError()
 	}
 
@@ -156,6 +166,45 @@ func (s *OrgService) move(ctx context.Context, id, newParentID string) (*domain.
 		return nil, err
 	}
 	return org, nil
+}
+
+// subtreeHeight 返回组织自身子树的最大相对深度（叶子为 0）。
+func (s *OrgService) subtreeHeight(ctx context.Context, org *domain.Org) (int, error) {
+	descendants, err := s.repo.ListDescendants(ctx, org.Path)
+	if err != nil {
+		return 0, err
+	}
+	base := orgpath.Depth(org.Path)
+	height := 0
+	for i := range descendants {
+		if d := orgpath.Depth(descendants[i].Path) - base; d > height {
+			height = d
+		}
+	}
+	return height, nil
+}
+
+// authorizeMove 校验 Move 目标位置的管理范围（ADMIN-16）。
+//
+// 授权中间件只按路径里的来源组织（:id）判定 org:update，目标位置从未被校验：
+// 组织级管理员可以借此把组织移到范围之外的父节点下，或移到根节点脱离组织范围。
+// 因此移动到根节点要求租户级范围；移动到新父节点要求调用方在目标父节点上同样
+// 持有该权限坐标。校验先于目标父节点存在性查询，避免把范围外组织当成存在性探针。
+func (s *OrgService) authorizeMove(ctx context.Context, newParentID string) error {
+	scope, err := resolveRouteScope(ctx, s.scopes, "moveOrg")
+	if err != nil {
+		return err
+	}
+	if newParentID == "" {
+		if !scope.TenantWide {
+			return forbidden("moving an org to the tenant root requires tenant-level authority")
+		}
+		return nil
+	}
+	if !scope.Allows(newParentID) {
+		return forbidden("destination org is outside authorized scope")
+	}
+	return nil
 }
 
 // Delete 删除组织，约束：不能有子组织，也不能有直接用户。
@@ -303,6 +352,10 @@ func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.
 }
 
 func (s *OrgService) Move(ctx context.Context, id, newParentID string) (*domain.Org, error) {
+	// 目标位置授权必须先于事务与任何读：范围外目标一律 403，不泄露是否存在。
+	if err := s.authorizeMove(ctx, newParentID); err != nil {
+		return nil, err
+	}
 	input, err := json.Marshal([]string{id, newParentID})
 	if err != nil {
 		return nil, err

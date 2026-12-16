@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -21,7 +22,7 @@ func orgCtx() context.Context {
 
 func TestOrgCreateRootAndChild(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 
 	root, err := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -42,7 +43,7 @@ func TestOrgCreateRootAndChild(t *testing.T) {
 }
 
 func TestOrgCreateEnforcesDepthLimit(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 
 	parent, err := svc.Create(ctx, service.OrgCreateInput{Name: "根", Code: "root"})
@@ -66,7 +67,7 @@ func TestOrgCreateEnforcesDepthLimit(t *testing.T) {
 }
 
 func TestOrgMoveEnforcesDepthLimit(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 
 	deep, err := svc.Create(ctx, service.OrgCreateInput{Name: "主根", Code: "main-root"})
@@ -101,7 +102,7 @@ func assertDepthLimitDetails(t *testing.T, apiErr *response.APIError) {
 }
 
 func TestOrgCreateMissingParent(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	_, err := svc.Create(orgCtx(), service.OrgCreateInput{ParentID: "missing", Name: "X", Code: "x"})
 	if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeNotFound {
 		t.Fatalf("expected NOT_FOUND, got %v", err)
@@ -109,7 +110,7 @@ func TestOrgCreateMissingParent(t *testing.T) {
 }
 
 func TestOrgCreateDuplicateCode(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	if _, err := svc.Create(orgCtx(), service.OrgCreateInput{Name: "A", Code: "dup"}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestOrgCreateDuplicateCode(t *testing.T) {
 }
 
 func TestOrgCreateValidatesCodeFormat(t *testing.T) {
-	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repository.NewMemoryOrgRepository(), testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 
 	invalid := []string{"", "算法组", "RD", "rd team", "-rd", "_rd", "rd:team", strings.Repeat("a", 65)}
 	for _, code := range invalid {
@@ -139,7 +140,7 @@ func TestOrgCreateValidatesCodeFormat(t *testing.T) {
 
 func TestOrgMoveRewritesDescendants(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -166,7 +167,7 @@ func TestOrgMoveRewritesDescendants(t *testing.T) {
 
 func TestOrgMoveUnderDescendantRejected(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -184,7 +185,7 @@ func TestOrgMoveUnderDescendantRejected(t *testing.T) {
 
 func TestOrgMoveToRoot(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
 	rd, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})
@@ -200,7 +201,7 @@ func TestOrgMoveToRoot(t *testing.T) {
 
 func TestOrgDeleteConstraints(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
 	svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})
@@ -227,7 +228,7 @@ func TestOrgDeleteConstraints(t *testing.T) {
 
 func TestOrgDescendants(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
-	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{})
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 	hq, _ := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
 	svc.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})
@@ -302,7 +303,7 @@ func TestOrgDeleteRunsCountsAndDeleteInOneTransaction(t *testing.T) {
 	base := repository.NewMemoryOrgRepository()
 	repo := &probingOrgRepo{OrgRepository: base}
 	unit := &markingUnitOfWork{}
-	svc := service.NewOrgService(repo, unit)
+	svc := service.NewOrgService(repo, unit, testsupport.TenantWideScope{})
 	ctx := orgCtx()
 
 	hq, err := svc.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
@@ -336,5 +337,114 @@ func TestOrgDeleteRunsCountsAndDeleteInOneTransaction(t *testing.T) {
 	}
 	if len(repo.unmarkedCalls) != 0 {
 		t.Fatalf("org delete checks ran outside the transaction: %v", repo.unmarkedCalls)
+	}
+}
+
+// fixedScope 是 ScopeResolver 的静态替身：按测试给定的范围回答，不读策略表。
+type fixedScope struct{ scope datascope.Scope }
+
+func (f fixedScope) ResolveContext(context.Context, string, string) (datascope.Scope, error) {
+	return f.scope, nil
+}
+
+func (f fixedScope) Resolve(context.Context, string, string, string) (datascope.Scope, error) {
+	return f.scope, nil
+}
+
+// ADMIN-16: Move 的深度上限必须约束整棵子树，而不是只看被移动节点自身。
+func TestOrgMoveChecksSubtreeDepth(t *testing.T) {
+	repo := repository.NewMemoryOrgRepository()
+	svc := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
+	ctx := orgCtx()
+
+	// r1 -> a -> b -> c：a 的子树高度为 2。
+	r1, _ := svc.Create(ctx, service.OrgCreateInput{Name: "根1", Code: "r1"})
+	a, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: r1.ID, Name: "A", Code: "a"})
+	b, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: a.ID, Name: "B", Code: "b"})
+	c, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: b.ID, Name: "C", Code: "c"})
+
+	// r2 -> x1 -> x2 -> x3：x2 深度 2，x3 深度 3。
+	r2, _ := svc.Create(ctx, service.OrgCreateInput{Name: "根2", Code: "r2"})
+	x1, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: r2.ID, Name: "X1", Code: "x1"})
+	x2, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: x1.ID, Name: "X2", Code: "x2"})
+	x3, _ := svc.Create(ctx, service.OrgCreateInput{ParentID: x2.ID, Name: "X3", Code: "x3"})
+
+	// a（高度 2）移到 x3（深度 3）下：新深度 4，最深后代 4+2=6 > MaxOrgDepth。
+	_, err := svc.Move(ctx, a.ID, x3.ID)
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != response.CodeOrgDepthLimit {
+		t.Fatalf("expected ORG_DEPTH_LIMIT, got %v", err)
+	}
+	assertDepthLimitDetails(t, apiErr)
+	// 拒绝后树保持原样，不能只改写一部分 path。
+	gotA, _ := svc.Get(ctx, a.ID)
+	if gotA.Path != r1.Path+"/"+a.ID {
+		t.Fatalf("rejected move mutated org path: %q", gotA.Path)
+	}
+	gotC, _ := svc.Get(ctx, c.ID)
+	if gotC.Path != a.Path+"/"+b.ID+"/"+c.ID {
+		t.Fatalf("rejected move mutated descendant path: %q", gotC.Path)
+	}
+
+	// a 移到 x2（深度 2）下：新深度 3，最深后代 3+2=5 == MaxOrgDepth，允许。
+	moved, err := svc.Move(ctx, a.ID, x2.ID)
+	if err != nil {
+		t.Fatalf("move at exact depth limit should succeed: %v", err)
+	}
+	if moved.Path != x2.Path+"/"+a.ID {
+		t.Fatalf("moved path = %q", moved.Path)
+	}
+	gotC, _ = svc.Get(ctx, c.ID)
+	if gotC.Path != moved.Path+"/"+b.ID+"/"+c.ID {
+		t.Fatalf("descendant path after move = %q", gotC.Path)
+	}
+}
+
+// ADMIN-16: Move 还必须校验目标位置的管理范围，而不只校验来源组织。
+func TestOrgMoveAuthorizesDestinationParent(t *testing.T) {
+	repo := repository.NewMemoryOrgRepository()
+	wide := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
+	ctx := orgCtx()
+
+	hq, _ := wide.Create(ctx, service.OrgCreateInput{Name: "总部", Code: "hq"})
+	rd, _ := wide.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "研发", Code: "rd"})
+	rd2, _ := wide.Create(ctx, service.OrgCreateInput{ParentID: hq.ID, Name: "平台", Code: "platform"})
+	other, _ := wide.Create(ctx, service.OrgCreateInput{Name: "其他", Code: "other"})
+
+	scoped := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, fixedScope{scope: datascope.Scope{
+		TenantID: "t_1",
+		Orgs:     map[string]bool{hq.ID: true, rd.ID: true, rd2.ID: true},
+	}})
+
+	// 目标父节点在范围外：403；不存在的范围外 ID 同样 403，不能当作存在性探针。
+	for _, parentID := range []string{other.ID, "org_not_exist"} {
+		_, err := scoped.Move(ctx, rd2.ID, parentID)
+		if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
+			t.Fatalf("move to %q: expected FORBIDDEN, got %v", parentID, err)
+		}
+	}
+	// 移动到根节点是租户级动作，组织级管理员不能借此把组织移出范围。
+	if _, err := scoped.Move(ctx, rd2.ID, ""); err == nil {
+		t.Fatal("org-scoped move to tenant root should be forbidden")
+	} else if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
+		t.Fatalf("move to root: expected FORBIDDEN, got %v", err)
+	}
+	// 被拒绝的移动不能改动组织树。
+	got, _ := wide.Get(ctx, rd2.ID)
+	if got.Path != hq.Path+"/"+rd2.ID {
+		t.Fatalf("forbidden move mutated org path: %q", got.Path)
+	}
+
+	// 目标父节点在授权范围内：允许移动。
+	moved, err := scoped.Move(ctx, rd2.ID, rd.ID)
+	if err != nil {
+		t.Fatalf("move within authorized scope failed: %v", err)
+	}
+	if moved.Path != rd.Path+"/"+rd2.ID {
+		t.Fatalf("moved path = %q", moved.Path)
+	}
+	// 租户级调用方仍可移动到根节点。
+	if moved, err = wide.Move(ctx, rd2.ID, ""); err != nil || moved.Path != "/"+rd2.ID {
+		t.Fatalf("tenant-wide move to root failed: %+v, %v", moved, err)
 	}
 }

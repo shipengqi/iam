@@ -44,7 +44,7 @@ func TestVerificationRoutesAuthorizeTargetAndAuditActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	authorizer := &verificationAuthorizer{}
-	deps := fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}), svc, orgs, repo)
+	deps := fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{}), svc, orgs, repo)
 	deps.Auth = authorizer
 	router := handler.NewRouter(deps)
 	body, _ := json.Marshal(map[string]string{"email": user.Email})
@@ -94,7 +94,7 @@ func TestVerificationResponseUsesTheMemberReadProjection(t *testing.T) {
 	until := time.Now().Add(time.Hour).UTC()
 	reader := &suppliedLockouts{until: &until}
 	svc := newUserSvcForTest(repo, orgs, func(deps *service.UserServiceDeps) { deps.LockoutReader = reader })
-	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}), svc, orgs, repo))
+	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{}), svc, orgs, repo))
 	user, err := svc.Create(domain.WithTenant(context.Background(), "t_1"), service.UserCreateInput{
 		Email: "alice@example.com", Password: "Str0ng!Pass",
 	})

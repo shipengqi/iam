@@ -37,7 +37,7 @@ func TestManagementReadsExposeAuthoritativeLockoutsAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}), svc, orgs, repo))
+	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{}), svc, orgs, repo))
 	for _, path := range []string{"/api/v1/users", "/api/v1/users/" + user.ID} {
 		w := doJSON(t, router, "GET", path, "", "t_1")
 		if w.Code != http.StatusOK {

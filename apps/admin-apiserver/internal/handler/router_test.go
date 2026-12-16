@@ -149,7 +149,7 @@ func fullRouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService
 		tenantSvc = service.NewTenantService(newMemTenantRepo())
 	}
 	if orgSvc == nil {
-		orgSvc = service.NewOrgService(orgRepo, testsupport.NoopUnitOfWork{})
+		orgSvc = service.NewOrgService(orgRepo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	}
 	if userSvc == nil {
 		userSvc = newUserSvcForTest(userRepo, orgRepo)

@@ -83,16 +83,38 @@ func (r *GormOrgRepository) ListByTenant(ctx context.Context, q string, offset, 
 	return list, err
 }
 
+// escapeOrgLike 把 LIKE 通配符按字面量转义。
+// 组织 path 由 `org_...` 形式的 ID 拼成，`_` 不转义会被当作单字符通配符，
+// 子树前缀查询会命中兄弟路径（ADMIN-16）。
+func escapeOrgLike(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
+
+// orgSubtreePrefix 返回组织子树的 LIKE 前缀模式：字面量前缀 + 单层分隔符 + 任意后缀。
+func orgSubtreePrefix(path string) string {
+	return escapeOrgLike(strings.TrimSuffix(path, "/")) + "/%"
+}
+
+// orgDescendantWhere 只匹配后代、不含自身，保持 CountChildren 的既有语义。
+func orgDescendantWhere(q *gorm.DB, path string) *gorm.DB {
+	return q.Where(`path LIKE ? ESCAPE '\'`, orgSubtreePrefix(path))
+}
+
+// orgSubtreeWhere 是组织子树前缀查询的唯一谓词，显式声明 ESCAPE '\'，
+// 避免依赖数据库默认转义字符（PostgreSQL / MySQL 默认值不同）。
+func orgSubtreeWhere(q *gorm.DB, path string) *gorm.DB {
+	return q.Where(`path = ? OR path LIKE ? ESCAPE '\'`, path, orgSubtreePrefix(path))
+}
+
 func (r *GormOrgRepository) ListDescendants(ctx context.Context, path string) ([]domain.Org, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
-	prefix := strings.TrimSuffix(path, "/") + "/%"
 	var list []domain.Org
 	// path 前缀用参数绑定，用户可控的 path 不参与 SQL 拼接。
 	// 与内存仓储保持一致：结果包含传入路径自身及其后代。
-	err = s.Where("path = ? OR path LIKE ?", path, prefix).Order("path ASC").Find(&list).Error
+	err = orgSubtreeWhere(s, path).Order("path ASC").Find(&list).Error
 	return list, err
 }
 
@@ -111,9 +133,8 @@ func (r *GormOrgRepository) CountChildren(ctx context.Context, path string) (int
 	if err != nil {
 		return 0, err
 	}
-	prefix := strings.TrimSuffix(path, "/") + "/%"
 	var count int64
-	err = s.Model(&domain.Org{}).Where("path LIKE ?", prefix).Count(&count).Error
+	err = orgDescendantWhere(s.Model(&domain.Org{}), path).Count(&count).Error
 	return count, err
 }
 
@@ -172,8 +193,7 @@ func (r *GormOrgRepository) RewritePaths(ctx context.Context, oldPrefix, newPref
 		if s.Dialector.Name() == "postgres" {
 			expr = fmt.Sprintf("CONCAT(CAST(? AS TEXT), SUBSTRING(path FROM %d))", len(oldPrefix)+1)
 		}
-		if err := s.Model(&domain.Org{}).
-			Where("path = ? OR path LIKE ?", oldPrefix, strings.TrimSuffix(oldPrefix, "/")+"/%").
+		if err := orgSubtreeWhere(s.Model(&domain.Org{}), oldPrefix).
 			Update("path", gorm.Expr(expr, newPrefix)).Error; err != nil {
 			return err
 		}

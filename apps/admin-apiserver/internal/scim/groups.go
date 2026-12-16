@@ -292,7 +292,8 @@ func (r *Router) patchGroup(c *gin.Context) {
 			scimError(c, http.StatusBadRequest, "invalidValue", "unsupported patch op: "+op.Op)
 			return
 		}
-		path := strings.ToLower(strings.TrimSpace(op.Path))
+		rawPath := strings.TrimSpace(op.Path)
+		path := strings.ToLower(rawPath)
 		remove := strings.EqualFold(op.Op, "remove")
 		switch {
 		case path == "displayname":
@@ -330,7 +331,8 @@ func (r *Router) patchGroup(c *gin.Context) {
 		case path == "members" || path == "members.value" || strings.HasPrefix(path, "members["):
 			targetID := ""
 			if strings.HasPrefix(path, "members[") {
-				targetID = filterValueInBrackets(path)
+				// 过滤值必须从原始大小写的 path 提取，不能先整体小写（ADMIN-15）。
+				targetID = filterValueInBrackets(rawPath)
 				if targetID == "" {
 					scimError(c, http.StatusBadRequest, "invalidPath", "member filter requires value eq")
 					return
@@ -377,12 +379,16 @@ func (r *Router) patchGroup(c *gin.Context) {
 	r.getGroup(c)
 }
 
+// filterValueInBrackets 从 members[value eq "..."] 形式的 path 中提取成员 ID。
+// 关键字匹配大小写不敏感，但返回值保留 path 中的原始大小写：成员 ID 区分大小写，
+// 调用方若先整体小写 path，含大写字母的成员将永远匹配不上（ADMIN-15）。
 func filterValueInBrackets(path string) string {
-	start := strings.Index(path, "value eq ")
+	const key = "value eq "
+	start := strings.Index(strings.ToLower(path), key)
 	if start < 0 {
 		return ""
 	}
-	value := strings.TrimSpace(path[start+len("value eq "):])
+	value := strings.TrimSpace(path[start+len(key):])
 	value = strings.Trim(value, `"']`)
 	return strings.TrimSpace(value)
 }

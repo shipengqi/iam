@@ -125,7 +125,7 @@ func Build(infra Infra) (*App, error) {
 	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopeResolver, repository.NewGormRoleDelegationRepository(store))
 	groupGrantSvc := service.NewGroupGrantService(
 		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store), scopeResolver)
-	orgSvc := service.NewOrgService(orgRepo, uow.New(store))
+	orgSvc := service.NewOrgService(orgRepo, uow.New(store), scopeResolver)
 	appRepo := repository.NewGormAppRepository(store)
 	rbacSvc.WithServiceAccounts(appRepo)
 	domainRepo := repository.NewGormVerifiedDomainRepository(store)
