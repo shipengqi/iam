@@ -35,6 +35,8 @@ func (s *GRPCSink) RevokeUser(ctx context.Context, scope platformcred.Scope, _ t
 	if s == nil || s.client == nil {
 		return platformcred.ErrUnavailable
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	resp, err := s.client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{
 		TenantId: scope.TenantID, UserId: scope.UserID,
 	})

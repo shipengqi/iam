@@ -5,6 +5,7 @@ package lockout
 import (
 	"context"
 	"fmt"
+	"time"
 
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -26,6 +27,8 @@ func (c *GRPCClearer) Clear(ctx context.Context, tenantID, userID string) error 
 	if c == nil || c.client == nil {
 		return fmt.Errorf("grpc clear lockout: client unavailable")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	resp, err := c.client.ClearLockout(ctx, &authpb.ClearLockoutRequest{
 		TenantId: tenantID, UserId: userID,
 	})

@@ -153,7 +153,7 @@ func (r *GormRBACRepository) rolesQuery(ctx context.Context, q string, scope dat
 	}
 	query := s.Model(&domain.Role{})
 	if q != "" {
-		query = query.Where("code LIKE ? OR name LIKE ? OR description LIKE ?", likePattern(q), likePattern(q), likePattern(q))
+		query = query.Where(`code LIKE ? ESCAPE '\' OR name LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\'`, likePattern(q), likePattern(q), likePattern(q))
 	}
 	if !scope.TenantWide {
 		orgs, _ := datascope.VisibleOrgIDs(scope)
@@ -281,7 +281,7 @@ func (r *GormRBACRepository) ListPermissions(ctx context.Context, q string, offs
 	}
 	query := s.Model(&domain.Permission{})
 	if q != "" {
-		query = query.Where("code LIKE ? OR resource LIKE ? OR action LIKE ? OR description LIKE ?",
+		query = query.Where(`code LIKE ? ESCAPE '\' OR resource LIKE ? ESCAPE '\' OR action LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\'`,
 			likePattern(q), likePattern(q), likePattern(q), likePattern(q))
 	}
 	var total int64
@@ -510,7 +510,7 @@ func (r *GormRBACRepository) bindingsPageQuery(ctx context.Context, userID, role
 	}
 	if q != "" {
 		like := likePattern(q)
-		query = query.Where("u.display_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR a.name LIKE ? OR rb.name LIKE ? OR rb.code LIKE ?",
+		query = query.Where(`u.display_name LIKE ? ESCAPE '\' OR u.username LIKE ? ESCAPE '\' OR u.email LIKE ? ESCAPE '\' OR a.name LIKE ? ESCAPE '\' OR rb.name LIKE ? ESCAPE '\' OR rb.code LIKE ? ESCAPE '\'`,
 			like, like, like, like, like, like)
 	}
 	// 组织范围同样下推：COUNT 与分页读看到的是同一批可观测绑定。

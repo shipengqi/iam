@@ -80,7 +80,7 @@ func (r *GormABACPolicyStore) List(ctx context.Context, q string, offset, limit 
 	}
 	query := scoped.Model(&domain.ABACPolicy{})
 	if q != "" {
-		query = query.Where("name LIKE ? OR resource LIKE ? OR action LIKE ?", likePattern(q), likePattern(q), likePattern(q))
+		query = query.Where(`name LIKE ? ESCAPE '\' OR resource LIKE ? ESCAPE '\' OR action LIKE ? ESCAPE '\'`, likePattern(q), likePattern(q), likePattern(q))
 	}
 	var policies []domain.ABACPolicy
 	err = query.Order("priority DESC, id").Offset(offset).Limit(limit).Find(&policies).Error
@@ -94,7 +94,7 @@ func (r *GormABACPolicyStore) Count(ctx context.Context, q string) (int, error) 
 	}
 	query := scoped.Model(&domain.ABACPolicy{})
 	if q != "" {
-		query = query.Where("name LIKE ? OR resource LIKE ? OR action LIKE ?", likePattern(q), likePattern(q), likePattern(q))
+		query = query.Where(`name LIKE ? ESCAPE '\' OR resource LIKE ? ESCAPE '\' OR action LIKE ? ESCAPE '\'`, likePattern(q), likePattern(q), likePattern(q))
 	}
 	var count int64
 	err = query.Count(&count).Error

@@ -13,14 +13,16 @@ import (
 )
 
 type fakeClient struct {
-	resp *authpb.RevokeUserTokensResponse
-	err  error
-	last *authpb.RevokeUserTokensRequest
+	resp    *authpb.RevokeUserTokensResponse
+	err     error
+	last    *authpb.RevokeUserTokensRequest
+	lastCtx context.Context
 }
 
-func (f *fakeClient) RevokeUserTokens(_ context.Context, in *authpb.RevokeUserTokensRequest,
+func (f *fakeClient) RevokeUserTokens(ctx context.Context, in *authpb.RevokeUserTokensRequest,
 	_ ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error) {
 	f.last = in
+	f.lastCtx = ctx
 	return f.resp, f.err
 }
 
@@ -73,5 +75,20 @@ func TestGRPCSinkThroughModuleIsFailClosed(t *testing.T) {
 	api, ok := err.(*response.APIError)
 	if !ok || api.HTTPStatus != 503 || api.Code != response.CodeStateUnavailable {
 		t.Fatalf("module must map to 503 API error, got %T: %v", err, err)
+	}
+}
+
+// ADMIN-26: 跨服务撤销必须带单次超时，避免对端卡死拖住管理面请求。
+func TestGRPCSinkRevokeUserAppliesPerCallTimeout(t *testing.T) {
+	fake := &fakeClient{resp: &authpb.RevokeUserTokensResponse{Revoked: true}}
+	if err := NewGRPCSink(fake).RevokeUser(context.Background(), testScope(), time.Hour); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	deadline, ok := fake.lastCtx.Deadline()
+	if !ok {
+		t.Fatal("revoke call must carry a deadline")
+	}
+	if remaining := time.Until(deadline); remaining <= 4*time.Second || remaining > 5*time.Second {
+		t.Fatalf("deadline remaining = %v, want within (4s, 5s]", remaining)
 	}
 }

@@ -69,7 +69,7 @@ func memberQuery(ctx context.Context, store *db.Store, scope datascope.Scope, or
 	}
 	if search = strings.TrimSpace(search); search != "" {
 		like := likePattern(search)
-		query = query.Where("users.display_name LIKE ? OR users.username LIKE ? OR users.email LIKE ? OR users.phone LIKE ? OR users.id LIKE ?",
+		query = query.Where(`users.display_name LIKE ? ESCAPE '\' OR users.username LIKE ? ESCAPE '\' OR users.email LIKE ? ESCAPE '\' OR users.phone LIKE ? ESCAPE '\' OR users.id LIKE ? ESCAPE '\'`,
 			like, like, like, like, like)
 	}
 	return query, nil

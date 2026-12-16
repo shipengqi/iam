@@ -76,7 +76,7 @@ func (r *GormOrgRepository) ListByTenant(ctx context.Context, q string, offset, 
 	}
 	if q = strings.TrimSpace(q); q != "" {
 		like := likePattern(q)
-		s = s.Where("name LIKE ? OR code LIKE ?", like, like)
+		s = s.Where(`name LIKE ? ESCAPE '\' OR code LIKE ? ESCAPE '\'`, like, like)
 	}
 	var list []domain.Org
 	err = s.Order("path ASC").Offset(offset).Limit(limit).Find(&list).Error
