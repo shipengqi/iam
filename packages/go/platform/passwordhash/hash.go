@@ -88,28 +88,43 @@ func DefaultConfig() Config {
 	}
 }
 
+// Argon2 参数的合法范围。上限用于约束启动配置与校验存量哈希时的资源消耗，
+// 避免畸形哈希触发内存分配或 CPU 拒绝服务。
+const (
+	minArgon2MemoryKiB = 8 * 1024
+	maxArgon2MemoryKiB = 1024 * 1024 // 1 GiB
+	minArgon2Time      = 1
+	maxArgon2Time      = 64
+	minArgon2Threads   = 1
+	maxArgon2Threads   = 255
+	minArgon2KeyLength = 16
+	maxArgon2KeyLength = 128
+	minArgon2SaltLen   = 8
+	maxArgon2SaltLen   = 64
+)
+
 // FromEnv 读取部署配置。非法值在启动期报错，不做静默回落。
 func FromEnv() (Config, error) {
 	cfg := DefaultConfig()
 	if raw := strings.TrimSpace(os.Getenv(EnvAlgorithm)); raw != "" {
 		cfg.Algorithm = strings.ToLower(raw)
 	}
-	parsed, err := envInt(EnvBcryptCost, cfg.BcryptCost)
+	parsed, err := envIntRange(EnvBcryptCost, cfg.BcryptCost, bcrypt.MinCost, bcrypt.MaxCost)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.BcryptCost = parsed
-	memory, err := envInt(EnvArgon2MemoryKiB, int(cfg.Argon2.MemoryKiB))
+	memory, err := envIntRange(EnvArgon2MemoryKiB, int(cfg.Argon2.MemoryKiB), minArgon2MemoryKiB, maxArgon2MemoryKiB)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.Argon2.MemoryKiB = uint32(memory)
-	timeCost, err := envInt(EnvArgon2Time, int(cfg.Argon2.Time))
+	timeCost, err := envIntRange(EnvArgon2Time, int(cfg.Argon2.Time), minArgon2Time, maxArgon2Time)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.Argon2.Time = uint32(timeCost)
-	threads, err := envInt(EnvArgon2Threads, int(cfg.Argon2.Threads))
+	threads, err := envIntRange(EnvArgon2Threads, int(cfg.Argon2.Threads), minArgon2Threads, maxArgon2Threads)
 	if err != nil {
 		return Config{}, err
 	}
@@ -127,6 +142,30 @@ func envInt(name string, fallback int) (int, error) {
 		return 0, fmt.Errorf("passwordhash: invalid %s: %w", name, err)
 	}
 	return value, nil
+}
+
+// envIntRange 在类型转换前校验有符号范围，防止负值或超界值回绕成巨大的无符号参数。
+func envIntRange(name string, fallback, min, max int) (int, error) {
+	value, err := envInt(name, fallback)
+	if err != nil {
+		return 0, err
+	}
+	if value < min || value > max {
+		return 0, fmt.Errorf("passwordhash: %s=%d out of range [%d,%d]", name, value, min, max)
+	}
+	return value, nil
+}
+
+// validateArgon2Params 统一校验配置与解析出的哈希参数，含上下界与盐长度。
+func validateArgon2Params(p Argon2Params, saltLen int) error {
+	if p.MemoryKiB < minArgon2MemoryKiB || p.MemoryKiB > maxArgon2MemoryKiB ||
+		p.Time < minArgon2Time || p.Time > maxArgon2Time ||
+		p.Threads < minArgon2Threads || p.Threads > maxArgon2Threads ||
+		p.KeyLength < minArgon2KeyLength || p.KeyLength > maxArgon2KeyLength ||
+		saltLen < minArgon2SaltLen || saltLen > maxArgon2SaltLen {
+		return fmt.Errorf("passwordhash: invalid argon2id parameters: %+v salt_len=%d", p, saltLen)
+	}
+	return nil
 }
 
 // Hasher 提供密码哈希与校验。零值不可用，必须通过 New 或 NewWithConfig 构造。
@@ -174,9 +213,8 @@ func NewWithConfig(cfg Config) (*Hasher, error) {
 	if cfg.Argon2.SaltLength == 0 {
 		cfg.Argon2.SaltLength = defaults.Argon2.SaltLength
 	}
-	if cfg.Argon2.MemoryKiB < 8*1024 || cfg.Argon2.Time < 1 || cfg.Argon2.Threads < 1 ||
-		cfg.Argon2.Threads > 255 || cfg.Argon2.KeyLength < 16 || cfg.Argon2.SaltLength < 8 {
-		return nil, fmt.Errorf("passwordhash: invalid argon2id parameters: %+v", cfg.Argon2)
+	if err := validateArgon2Params(cfg.Argon2, cfg.Argon2.SaltLength); err != nil {
+		return nil, err
 	}
 	switch cfg.Algorithm {
 	case AlgorithmBcrypt, AlgorithmArgon2id:
@@ -366,6 +404,10 @@ func parseArgon2Hash(hash string) (argon2Fields, error) {
 		case "t":
 			out.params.Time = uint32(n)
 		case "p":
+			// p 必须完整落在 uint8 范围内；先截断再校验会把 p=257 变成 1。
+			if n > maxArgon2Threads {
+				return out, fmt.Errorf("passwordhash: unsafe argon2id hash parameters: p=%d", n)
+			}
 			out.params.Threads = uint8(n)
 		case "l":
 			out.params.KeyLength = uint32(n)
@@ -381,9 +423,11 @@ func parseArgon2Hash(hash string) (argon2Fields, error) {
 	if out.key, err = enc.DecodeString(parts[2]); err != nil {
 		return out, fmt.Errorf("passwordhash: invalid argon2id key: %w", err)
 	}
-	if out.params.MemoryKiB < 8*1024 || out.params.Time < 1 || out.params.Threads < 1 ||
-		out.params.KeyLength < 16 || len(out.salt) < 8 || len(out.key) != int(out.params.KeyLength) {
-		return out, fmt.Errorf("passwordhash: unsafe argon2id hash parameters")
+	if err := validateArgon2Params(out.params, len(out.salt)); err != nil {
+		return out, err
+	}
+	if len(out.key) != int(out.params.KeyLength) {
+		return out, fmt.Errorf("passwordhash: argon2id key length mismatch")
 	}
 	return out, nil
 }

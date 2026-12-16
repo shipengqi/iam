@@ -35,6 +35,7 @@ func TestEncodeIdPConfigStoresValidJSONCiphertext(t *testing.T) {
 }
 
 func TestEncodeIdPConfigKeepsPlainJSONWithoutKey(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	t.Setenv("IDP_ENCRYPTION_KEY", "")
 	plain := `{"oidc":{"client_id":"cid","client_secret":"topsecret"}}`
 
@@ -52,6 +53,7 @@ func TestEncodeIdPConfigKeepsPlainJSONWithoutKey(t *testing.T) {
 }
 
 func TestEncodeIdPConfigRejectsNonJSON(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	t.Setenv("IDP_ENCRYPTION_KEY", "")
 	if _, err := encodeIdPConfig("not-json"); err == nil {
 		t.Fatal("non-JSON config must be rejected before hitting jsonb")

@@ -30,6 +30,7 @@ func TestEncryptJSONRoundTrip(t *testing.T) {
 }
 
 func TestEncryptJSONPassthroughWithoutKey(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	t.Setenv("IDP_ENCRYPTION_KEY", "")
 	plaintext := `{"oidc":{"client_secret":"s3cr3t"}}`
 	stored, err := EncryptJSON(plaintext)

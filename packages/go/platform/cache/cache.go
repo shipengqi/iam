@@ -19,36 +19,91 @@ type L1 interface {
 	Clear()
 }
 
+// defaultL1TTL 是 Redis 未设置过期或 TTL 较长时 L1 回填的默认上限。
+const defaultL1TTL = 30 * time.Second
+
+// redisOps 是 Layered 需要的最小 Redis 命令面，便于单测注入确定性实现。
+type redisOps interface {
+	Get(ctx context.Context, key string) (string, error)
+	PTTL(ctx context.Context, key string) (time.Duration, error)
+	Set(ctx context.Context, key, value string, ttl time.Duration) error
+	Del(ctx context.Context, keys ...string) error
+}
+
+type redisClientOps struct{ client *redis.Client }
+
+func (o redisClientOps) Get(ctx context.Context, key string) (string, error) {
+	return o.client.Get(ctx, key).Result()
+}
+
+func (o redisClientOps) PTTL(ctx context.Context, key string) (time.Duration, error) {
+	return o.client.PTTL(ctx, key).Result()
+}
+
+func (o redisClientOps) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	return o.client.Set(ctx, key, value, ttl).Err()
+}
+
+func (o redisClientOps) Del(ctx context.Context, keys ...string) error {
+	return o.client.Del(ctx, keys...).Err()
+}
+
 // Layered 组合 L1 与 Redis。
 type Layered struct {
 	l1    L1
-	redis *redis.Client
+	redis redisOps
 }
 
 func NewLayered(l1 L1, rdb *redis.Client) *Layered {
-	return &Layered{l1: l1, redis: rdb}
+	return &Layered{l1: l1, redis: redisClientOps{client: rdb}}
 }
 
-// Get 先读 L1，未命中读 Redis 并回填 L1。
+// Get 先读 L1，未命中读 Redis 并回填 L1。回填 TTL 取 Redis 剩余 PTTL 与默认
+// 上限的较小值，避免 L1 在 Redis 已过期后继续返回旧值。
 func (c *Layered) Get(ctx context.Context, key string) (string, error) {
 	if v, ok := c.l1.Get(key); ok {
 		return v, nil
 	}
-	v, err := c.redis.Get(ctx, key).Result()
+	v, err := c.redis.Get(ctx, key)
 	if err == redis.Nil {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	c.l1.Set(key, v, 30*time.Second)
+	pttl, err := c.redis.PTTL(ctx, key)
+	if err != nil {
+		return v, nil
+	}
+	if ttl := l1BackfillTTL(pttl); ttl > 0 {
+		c.l1.Set(key, v, ttl)
+	}
 	return v, nil
 }
 
-// Set 同时写两级缓存。
+// l1BackfillTTL 把 Redis PTTL 换算为 L1 TTL：无过期（-1ms）用默认上限；
+// 键已消失（-2ms）或其他非正值不回填；有剩余 TTL 时取剩余值与默认上限的较小值。
+func l1BackfillTTL(pttl time.Duration) time.Duration {
+	if pttl <= 0 {
+		if pttl == -time.Millisecond {
+			return defaultL1TTL
+		}
+		return 0
+	}
+	if pttl < defaultL1TTL {
+		return pttl
+	}
+	return defaultL1TTL
+}
+
+// Set 同时写两级缓存：先写 Redis，成功后再更新 L1，避免 Redis 写失败时
+// L1 留下未持久化的值。
 func (c *Layered) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	if err := c.redis.Set(ctx, key, value, ttl); err != nil {
+		return err
+	}
 	c.l1.Set(key, value, ttl)
-	return c.redis.Set(ctx, key, value, ttl).Err()
+	return nil
 }
 
 // Invalidate 删除两级缓存，由 MQ 失效事件触发。
@@ -59,7 +114,7 @@ func (c *Layered) Invalidate(ctx context.Context, keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	return c.redis.Del(ctx, keys...).Err()
+	return c.redis.Del(ctx, keys...)
 }
 
 // RedisOnly 用于有状态热数据（Session、验证码、限流），绕过 L1。

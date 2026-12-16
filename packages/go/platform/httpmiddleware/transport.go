@@ -73,6 +73,7 @@ func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("httpmiddleware: invalid TRUSTED_PROXIES entry %q: %w", item, err)
 		}
+		addr = addr.Unmap()
 		trusted = append(trusted, netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	return trusted, nil
@@ -128,6 +129,9 @@ func (p SecureCookiePolicy) Secure(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
+	// 双栈监听下 net.SplitHostPort 可能保留 ::ffff:10.0.0.1 形态；
+	// 不 Unmap 会让 IPv4 CIDR 的 Contains 恒为 false。
+	ip = ip.Unmap()
 	trusted := false
 	for _, prefix := range p.trusted {
 		if prefix.Contains(ip) {
@@ -138,11 +142,21 @@ func (p SecureCookiePolicy) Secure(r *http.Request) bool {
 	if !trusted {
 		return false
 	}
-	proto := r.Header.Get("X-Forwarded-Proto")
-	if comma := strings.LastIndex(proto, ","); comma >= 0 {
-		proto = proto[comma+1:]
+	return strings.EqualFold(lastForwardedProto(r.Header.Values("X-Forwarded-Proto")), "https")
+}
+
+// lastForwardedProto 取所有 X-Forwarded-Proto 头行中最后一个非空值。
+// 客户端可以伪造前置头行，但受信代理写入的值在链尾，不能只读第一条。
+func lastForwardedProto(values []string) string {
+	proto := ""
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				proto = trimmed
+			}
+		}
 	}
-	return strings.EqualFold(strings.TrimSpace(proto), "https")
+	return proto
 }
 
 // SecureFromRequest is the default policy used when no deployment policy has

@@ -2,6 +2,7 @@ package secret
 
 import (
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -29,9 +30,49 @@ func TestRoundTripAndPassthrough(t *testing.T) {
 	if err != nil || plain != `{"legacy":true}` {
 		t.Fatalf("legacy plaintext must pass through: %v", err)
 	}
-	again, err := Encrypt(ciphertext)
+	again, err := EncryptIfNeeded(ciphertext)
 	if err != nil || again != ciphertext {
 		t.Fatalf("already encrypted value must be idempotent: %v", err)
+	}
+}
+
+func TestEncryptEncryptsPlaintextStartingWithPrefix(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", testKey('a'))
+	plaintext := Prefix + "looks-like-ciphertext-but-is-plaintext"
+	ciphertext, err := Encrypt(plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ciphertext == plaintext {
+		t.Fatal("Encrypt treated plaintext with ciphertext prefix as already encrypted")
+	}
+	if !strings.HasPrefix(ciphertext, Prefix) {
+		t.Fatalf("ciphertext missing prefix: %q", ciphertext)
+	}
+	decrypted, err := Decrypt(ciphertext)
+	if err != nil || decrypted != plaintext {
+		t.Fatalf("roundtrip with prefixed plaintext failed: %q %v", decrypted, err)
+	}
+}
+
+func TestEncryptFailsClosedWithoutKeyOutsideLocalEnv(t *testing.T) {
+	for _, appEnv := range []string{"prod", "staging", ""} {
+		t.Run("APP_ENV="+appEnv, func(t *testing.T) {
+			t.Setenv("APP_ENV", appEnv)
+			t.Setenv("IDP_ENCRYPTION_KEY", "")
+			if _, err := Encrypt("plaintext"); !errors.Is(err, ErrEncryptionUnavailable) {
+				t.Fatalf("Encrypt error = %v, want ErrEncryptionUnavailable", err)
+			}
+			if _, err := EncryptIfNeeded("plaintext"); !errors.Is(err, ErrEncryptionUnavailable) {
+				t.Fatalf("EncryptIfNeeded error = %v, want ErrEncryptionUnavailable", err)
+			}
+			if _, err := EncryptIfNeeded(Prefix + "ciphertext"); !errors.Is(err, ErrEncryptionUnavailable) {
+				t.Fatalf("EncryptIfNeeded(prefixed) error = %v, want ErrEncryptionUnavailable", err)
+			}
+			if _, err := EncryptJSON(`{"secret":"x"}`); !errors.Is(err, ErrEncryptionUnavailable) {
+				t.Fatalf("EncryptJSON error = %v, want ErrEncryptionUnavailable", err)
+			}
+		})
 	}
 }
 
@@ -105,11 +146,16 @@ func TestConfigureGatesPlaintextByAppEnv(t *testing.T) {
 	}
 }
 
-// dev 明文路径：密钥为空时保持原样，且不产生密文。
+// dev 明文路径：本地环境密钥为空时保持原样，且不产生密文。
 func TestDisabledEncryption(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
 	t.Setenv("IDP_ENCRYPTION_KEY", "")
 	value, err := Encrypt("plaintext")
 	if err != nil || value != "plaintext" {
 		t.Fatalf("disabled encryption: %s %v", value, err)
+	}
+	value, err = EncryptIfNeeded("plaintext")
+	if err != nil || value != "plaintext" {
+		t.Fatalf("disabled EncryptIfNeeded: %s %v", value, err)
 	}
 }

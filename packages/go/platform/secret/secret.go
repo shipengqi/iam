@@ -26,6 +26,9 @@ const DevKeyBase64 = "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="
 
 var ErrInvalidCiphertext = errors.New("secret: invalid ciphertext")
 
+// ErrEncryptionUnavailable 表示当前环境要求加密但未配置可用密钥。
+var ErrEncryptionUnavailable = errors.New("secret: encryption key is not configured")
+
 // Configure 校验进程级加密密钥，由每个服务的启动配置加载入口调用。
 //
 // appEnv 取 APP_ENV：dev/test 允许不配置密钥（明文落库，仅本地开发），
@@ -92,12 +95,15 @@ func Enabled() bool {
 	return strings.TrimSpace(os.Getenv(KeyEnvVar)) != ""
 }
 
-// Encrypt 加密明文并返回带版本前缀的 base64url 字符串。已加密内容原样返回。
-// 未配置密钥时保持明文：这只在 dev/test 下成立，生产进程由 Configure 在启动期
-// 拒绝缺少密钥的配置，因此不可达。
+// Encrypt 加密明文并返回带版本前缀的 base64url 字符串。
+// 明文即使以 enc:v1: 开头也会被当作普通明文加密，保证 Decrypt 可无损还原。
+// 未配置密钥时只在 dev/test 环境保持明文；其余环境 fail closed 返回错误。
 func Encrypt(plaintext string) (string, error) {
-	if !Enabled() || strings.HasPrefix(plaintext, Prefix) {
-		return plaintext, nil
+	if !Enabled() {
+		if IsLocalEnv(os.Getenv("APP_ENV")) {
+			return plaintext, nil
+		}
+		return "", ErrEncryptionUnavailable
 	}
 	k, err := key()
 	if err != nil {
@@ -117,6 +123,24 @@ func Encrypt(plaintext string) (string, error) {
 	}
 	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
 	return Prefix + base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// EncryptIfNeeded 对已带密文前缀的值保持幂等，其余值按 Encrypt 加密。
+// 需要加密但未配置密钥时同样 fail closed，不返回未加密内容。
+func EncryptIfNeeded(plaintext string) (string, error) {
+	if strings.HasPrefix(plaintext, Prefix) {
+		if !Enabled() {
+			if IsLocalEnv(os.Getenv("APP_ENV")) {
+				return plaintext, nil
+			}
+			return "", ErrEncryptionUnavailable
+		}
+		if _, err := key(); err != nil {
+			return "", err
+		}
+		return plaintext, nil
+	}
+	return Encrypt(plaintext)
 }
 
 // EncryptJSON 是 Encrypt 的 JSONB 列版本：密文以 JSON 字符串字面量（"enc:v1:..."）

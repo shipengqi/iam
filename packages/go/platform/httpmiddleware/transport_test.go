@@ -26,6 +26,8 @@ func TestSecureCookiePolicyTrustedProxy(t *testing.T) {
 	}{
 		{"trusted proxy https", "127.0.0.1:443", "https", false, true},
 		{"trusted CIDR https", "10.1.2.3:443", "https", false, true},
+		{"ipv4-mapped ipv6 trusted CIDR https", "[::ffff:10.1.2.3]:443", "https", false, true},
+		{"ipv4-mapped ipv6 trusted ip https", "[::ffff:127.0.0.1]:443", "https", false, true},
 		{"trusted proxy http", "127.0.0.1:8080", "http", false, false},
 		{"missing forwarded proto", "127.0.0.1:443", "", false, false},
 		{"untrusted peer cannot assert https", "192.0.2.1:443", "https", false, false},
@@ -41,6 +43,38 @@ func TestSecureCookiePolicyTrustedProxy(t *testing.T) {
 			}
 			if tt.tls {
 				r.TLS = &tls.ConnectionState{}
+			}
+			if got := policy.Secure(r); got != tt.want {
+				t.Fatalf("Secure() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSecureCookiePolicyUsesLastForwardedProtoValue(t *testing.T) {
+	t.Setenv("COOKIE_SECURE", "auto")
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+	policy, err := httpmiddleware.SecureCookiePolicyFromEnv()
+	if err != nil {
+		t.Fatalf("policy from env: %v", err)
+	}
+	tests := []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{"proxy last line overrides client https", []string{"https", "http"}, false},
+		{"proxy last line https wins", []string{"http", "https"}, true},
+		{"comma chain uses last token", []string{"https, http"}, false},
+		{"last line comma chain uses last token", []string{"https", "http, https"}, true},
+		{"last empty line keeps previous non-empty", []string{"https", " "}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = "10.1.2.3:443"
+			for _, value := range tt.values {
+				r.Header.Add("X-Forwarded-Proto", value)
 			}
 			if got := policy.Secure(r); got != tt.want {
 				t.Fatalf("Secure() = %v, want %v", got, tt.want)

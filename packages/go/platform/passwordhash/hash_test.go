@@ -1,6 +1,8 @@
 package passwordhash
 
 import (
+	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -203,5 +205,103 @@ func TestNewWithConfigRejectsUnsupportedAlgorithm(t *testing.T) {
 	cfg.Algorithm = "scrypt"
 	if _, err := NewWithConfig(cfg); err == nil {
 		t.Fatal("unsupported algorithm accepted")
+	}
+}
+
+func TestFromEnvRejectsOutOfRangeIntegers(t *testing.T) {
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, name := range []string{EnvAlgorithm, EnvBcryptCost, EnvArgon2MemoryKiB, EnvArgon2Time, EnvArgon2Threads} {
+			t.Setenv(name, "")
+		}
+	}
+	cases := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{"negative bcrypt cost", EnvBcryptCost, "-1"},
+		{"bcrypt cost above max", EnvBcryptCost, "32"},
+		{"negative argon2 memory", EnvArgon2MemoryKiB, "-1"},
+		{"argon2 memory overflows uint32", EnvArgon2MemoryKiB, "4294967296"},
+		{"argon2 memory above max", EnvArgon2MemoryKiB, "1048577"},
+		{"negative argon2 time", EnvArgon2Time, "-1"},
+		{"argon2 time above max", EnvArgon2Time, "65"},
+		{"negative argon2 threads", EnvArgon2Threads, "-1"},
+		{"argon2 threads truncates to zero", EnvArgon2Threads, "256"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tc.key, tc.value)
+			if _, err := FromEnv(); err == nil {
+				t.Fatalf("FromEnv accepted %s=%s", tc.key, tc.value)
+			}
+		})
+	}
+
+	t.Run("accepts upper bounds", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv(EnvBcryptCost, "31")
+		t.Setenv(EnvArgon2MemoryKiB, fmt.Sprintf("%d", maxArgon2MemoryKiB))
+		t.Setenv(EnvArgon2Time, fmt.Sprintf("%d", maxArgon2Time))
+		t.Setenv(EnvArgon2Threads, fmt.Sprintf("%d", maxArgon2Threads))
+		cfg, err := FromEnv()
+		if err != nil {
+			t.Fatalf("FromEnv rejected valid upper bounds: %v", err)
+		}
+		if cfg.Argon2.MemoryKiB != maxArgon2MemoryKiB || cfg.Argon2.Time != maxArgon2Time || cfg.Argon2.Threads != maxArgon2Threads {
+			t.Fatalf("unexpected config: %+v", cfg)
+		}
+	})
+}
+
+func TestNewWithConfigRejectsArgon2UpperBounds(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"memory too large", func(c *Config) { c.Argon2.MemoryKiB = maxArgon2MemoryKiB + 1 }},
+		{"time too large", func(c *Config) { c.Argon2.Time = maxArgon2Time + 1 }},
+		{"key length too large", func(c *Config) { c.Argon2.KeyLength = maxArgon2KeyLength + 1 }},
+		{"salt length too large", func(c *Config) { c.Argon2.SaltLength = maxArgon2SaltLen + 1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Algorithm = AlgorithmArgon2id
+			tc.mutate(&cfg)
+			if _, err := NewWithConfig(cfg); err == nil {
+				t.Fatal("out-of-range argon2id config accepted")
+			}
+		})
+	}
+}
+
+func TestParseArgon2HashRejectsUnsafeUpperBounds(t *testing.T) {
+	salt := base64.RawStdEncoding.EncodeToString(make([]byte, 16))
+	key := base64.RawStdEncoding.EncodeToString(make([]byte, 32))
+	hashes := map[string]string{
+		"memory above max": fmt.Sprintf("%sm=%d,t=1,p=1,l=32$%s$%s", Argon2Prefix, maxArgon2MemoryKiB+1, salt, key),
+		"time above max":   fmt.Sprintf("%sm=8192,t=%d,p=1,l=32$%s$%s", Argon2Prefix, maxArgon2Time+1, salt, key),
+		// p=257 曾被 uint8 截断为 1 而通过校验。
+		"threads truncation":   fmt.Sprintf("%sm=8192,t=1,p=257,l=32$%s$%s", Argon2Prefix, salt, key),
+		"key length above max": fmt.Sprintf("%sm=8192,t=1,p=1,l=%d$%s$%s", Argon2Prefix, maxArgon2KeyLength+1, salt, key),
+		"salt too long": fmt.Sprintf("%sm=8192,t=1,p=1,l=32$%s$%s",
+			Argon2Prefix, base64.RawStdEncoding.EncodeToString(make([]byte, maxArgon2SaltLen+1)), key),
+	}
+	h := argon2TestHasher(t)
+	for name, hash := range hashes {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseArgon2Hash(hash); err == nil {
+				t.Fatalf("parseArgon2Hash accepted unsafe hash: %q", hash)
+			}
+			if IsValid(hash) {
+				t.Fatalf("IsValid accepted unsafe hash: %q", hash)
+			}
+			if h.Verify(hash, "secret") {
+				t.Fatalf("Verify accepted unsafe hash: %q", hash)
+			}
+		})
 	}
 }
