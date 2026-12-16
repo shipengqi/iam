@@ -125,7 +125,10 @@ func main() {
 	}
 
 	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
-	app, err := adminapp.Build(adminapp.Infra{Store: store, AuthClient: authClient, Queue: queue, LeakChecker: leakChecker})
+	app, err := adminapp.Build(adminapp.Infra{
+		Store: store, AuthClient: authClient, Queue: queue, LeakChecker: leakChecker,
+		AuditCheckpointKey: cfg.AuditCheckpointKey,
+	})
 	if err != nil {
 		logger.Error("build admin graph failed", "error", err)
 		os.Exit(1)

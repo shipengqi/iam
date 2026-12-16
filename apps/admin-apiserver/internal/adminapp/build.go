@@ -6,6 +6,7 @@ package adminapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/appdomain"
@@ -62,6 +63,8 @@ type Infra struct {
 	AuthClient  AuthClient
 	Queue       mq.Queue
 	LeakChecker domain.PasswordLeakChecker
+	// AuditCheckpointKey 是启动期已校验的解码密钥；空表示关闭签名检查点。
+	AuditCheckpointKey []byte
 }
 
 // App is the runnable admin surface. The caller owns the HTTP server and
@@ -135,7 +138,11 @@ func Build(infra Infra) (*App, error) {
 	tokenSvc := service.NewSCIMTokenService(tokenRepo, userSvc, scopeResolver)
 	analyticsSvc := service.NewAnalyticsService(repository.NewGormAnalyticsRepository(store))
 	pendingSvc := service.NewPendingService(repository.NewGormPendingRepository(store))
-	auditSvc := service.NewAuditService(repository.NewGormAuditRepository(store), store)
+	auditSvc, err := service.NewAuditService(
+		repository.NewGormAuditRepository(store), store, infra.AuditCheckpointKey)
+	if err != nil {
+		return nil, fmt.Errorf("adminapp: audit checkpoint key: %w", err)
+	}
 	webhookSvc := service.NewWebhookService(repository.NewGormWebhookRepository(store), store)
 	brandingSvc := service.NewBrandingService(repository.NewGormBrandingRepository(store), uow.New(store))
 	appBrandingRepo := repository.NewGormAppBrandingRepository(store)

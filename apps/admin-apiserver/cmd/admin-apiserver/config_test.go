@@ -38,6 +38,40 @@ func TestAdminLoadConfigRejectsMalformedResilienceValues(t *testing.T) {
 	}
 }
 
+// AUDIT_CHECKPOINT_KEY 一旦配置就必须可解码且满足最小长度；畸形值启动失败，
+// 不能静默退化成「未配置检查点校验器」（ADMIN-28）。
+func TestAdminLoadConfigValidatesAuditCheckpointKey(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
+
+	t.Setenv("AUDIT_CHECKPOINT_KEY", "not-base64")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_KEY") {
+		t.Fatalf("malformed base64 key must fail at startup, got %v", err)
+	}
+
+	t.Setenv("AUDIT_CHECKPOINT_KEY", "c2hvcnQ=") // "short": 5 bytes, below 16-byte minimum
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_KEY") {
+		t.Fatalf("short checkpoint key must fail at startup, got %v", err)
+	}
+
+	t.Setenv("AUDIT_CHECKPOINT_KEY", testIDPKey)
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("valid checkpoint key must load: %v", err)
+	}
+	if len(cfg.AuditCheckpointKey) < 16 {
+		t.Fatalf("decoded checkpoint key too short: %d bytes", len(cfg.AuditCheckpointKey))
+	}
+
+	t.Setenv("AUDIT_CHECKPOINT_KEY", "")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("empty checkpoint key must load: %v", err)
+	}
+	if len(cfg.AuditCheckpointKey) != 0 {
+		t.Fatalf("empty checkpoint key must stay disabled, got %d bytes", len(cfg.AuditCheckpointKey))
+	}
+}
+
 // IdP 与 Webhook 凭据经 secret 包加密落库；生产缺密钥必须启动失败（INFRA-01）。
 func TestAdminLoadConfigRejectsMissingEncryptionKeyOutsideDev(t *testing.T) {
 	t.Setenv("IDP_ENCRYPTION_KEY", "")

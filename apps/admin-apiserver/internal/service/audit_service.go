@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
-	"os"
 	"strings"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
@@ -31,21 +29,21 @@ type AuditService struct {
 	chain *auditchain.Chain
 }
 
-// NewAuditService 构造审计服务。校验器为可选：未配置签名密钥时 verify 返回 503，
+// NewAuditService 构造审计服务。校验器为可选：checkpointKey 为空时 verify 返回 503，
 // 不退化成「只校验哈希链就算通过」（检查点签名是这个系统防 DBA 篡改的关键）。
-func NewAuditService(repo *repository.GormAuditRepository, store *db.Store) *AuditService {
+// 密钥已在启动配置阶段校验；这里再做一次长度校验，保证构造期 fail-closed。
+func NewAuditService(repo *repository.GormAuditRepository, store *db.Store, checkpointKey []byte) (*AuditService, error) {
 	s := &AuditService{repo: repo}
-	if store != nil {
-		if raw := strings.TrimSpace(os.Getenv("AUDIT_CHECKPOINT_KEY")); raw != "" {
-			key, err := base64.StdEncoding.DecodeString(raw)
-			if err == nil {
-				if signer, err := auditchain.NewHMACCheckpointSigner(key); err == nil {
-					s.chain = auditchain.New(store, signer)
-				}
-			}
+	if len(checkpointKey) > 0 {
+		signer, err := auditchain.NewHMACCheckpointSigner(checkpointKey)
+		if err != nil {
+			return nil, err
+		}
+		if store != nil {
+			s.chain = auditchain.New(store, signer)
 		}
 	}
-	return s
+	return s, nil
 }
 
 func (s *AuditService) requireTenant(ctx context.Context) (string, error) {

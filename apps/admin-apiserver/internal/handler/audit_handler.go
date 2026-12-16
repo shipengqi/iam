@@ -10,29 +10,52 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-func auditFilterFrom(c *gin.Context) repository.AuditFilter {
+// auditFilterFrom 解析审计查询参数。空值表示不限制；任何非法值显式返回 400，
+// 不再静默回退默认值或忽略过滤条件（ADMIN-28）。
+func auditFilterFrom(c *gin.Context) (repository.AuditFilter, error) {
 	q := c.Request.URL.Query()
-	cursor, _ := strconv.ParseInt(q.Get("cursor"), 10, 64)
-	limit, _ := strconv.Atoi(q.Get("limit"))
 	f := repository.AuditFilter{
 		Actor:     strings.TrimSpace(q.Get("actor")),
 		ActorLike: strings.TrimSpace(q.Get("actor_like")),
 		Action:    strings.TrimSpace(q.Get("action")),
 		Target:    strings.TrimSpace(q.Get("target")),
-		Cursor:    cursor,
-		Limit:     limit,
+	}
+	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
+		cursor, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || cursor < 0 {
+			return repository.AuditFilter{}, invalidAuditQuery("cursor", "cursor must be a non-negative integer")
+		}
+		f.Cursor = cursor
+	}
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > repository.AuditListLimitMax {
+			return repository.AuditFilter{}, invalidAuditQuery("limit",
+				"limit must be an integer between 1 and "+strconv.Itoa(repository.AuditListLimitMax))
+		}
+		f.Limit = limit
 	}
 	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
-		if t, err := time.Parse(time.RFC3339, raw); err == nil {
-			f.From = t
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return repository.AuditFilter{}, invalidAuditQuery("from", "from must be an RFC3339 timestamp")
 		}
+		f.From = t
 	}
 	if raw := strings.TrimSpace(q.Get("to")); raw != "" {
-		if t, err := time.Parse(time.RFC3339, raw); err == nil {
-			f.To = t
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return repository.AuditFilter{}, invalidAuditQuery("to", "to must be an RFC3339 timestamp")
 		}
+		f.To = t
 	}
-	return f
+	return f, nil
+}
+
+func invalidAuditQuery(field, message string) error {
+	return response.NewAPIError(response.CodeValidation, "invalid audit query", map[string]string{
+		field: message,
+	})
 }
 
 func (r *Router) listAuditLogs(c *gin.Context) {
@@ -45,7 +68,12 @@ func (r *Router) listAuditLogs(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "audit service not configured", nil))
 		return
 	}
-	rows, err := r.auditSvc.List(ctx, auditFilterFrom(c))
+	filter, err := auditFilterFrom(c)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	rows, err := r.auditSvc.List(ctx, filter)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -69,7 +97,12 @@ func (r *Router) exportAuditLogs(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "audit service not configured", nil))
 		return
 	}
-	csv, err := r.auditSvc.ExportCSV(ctx, auditFilterFrom(c))
+	filter, err := auditFilterFrom(c)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	csv, err := r.auditSvc.ExportCSV(ctx, filter)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

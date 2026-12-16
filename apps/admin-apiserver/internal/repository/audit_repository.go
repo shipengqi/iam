@@ -63,6 +63,9 @@ func applyAuditFilter(q *gorm.DB, f AuditFilter) *gorm.DB {
 	return q
 }
 
+// AuditListLimitMax 是审计列表单页的硬上限，handler 与仓储共用同一阈值。
+const AuditListLimitMax = 500
+
 // List 按 id 游标分页，按 id 降序返回（最新在前）。cursor 为空表示从头开始。
 func (r *GormAuditRepository) List(ctx context.Context, f AuditFilter) ([]domain.AuditLog, error) {
 	s, err := r.scoped(ctx)
@@ -74,7 +77,7 @@ func (r *GormAuditRepository) List(ctx context.Context, f AuditFilter) ([]domain
 		q = q.Where("id < ?", f.Cursor)
 	}
 	limit := f.Limit
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > AuditListLimitMax {
 		limit = 100
 	}
 	var rows []domain.AuditLog
@@ -122,7 +125,12 @@ func AuditCSV(rows []domain.AuditLog) string {
 	return b.String()
 }
 
+// csvCell 渲染单个 CSV 单元格。先中和可触发表格公式的前导字符（ADMIN-24），
+// 再按 CSV 规则加引号，确保攻击者可控字段不会在导出后被执行。
 func csvCell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		s = "'" + s
+	}
 	if !strings.ContainsAny(s, ",\"\n\r") {
 		return s
 	}
