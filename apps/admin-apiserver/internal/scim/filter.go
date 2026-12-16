@@ -14,6 +14,13 @@ import (
 // 标准 filter 支持的比较符；not 是一元逻辑运算符，gt/lt 等比较符未实现。
 var supportedOps = map[string]bool{"eq": true, "ne": true, "co": true, "sw": true, "ew": true, "pr": true}
 
+const (
+	// maxFilterLength 限制 filter 原始字节数，避免超大输入消耗解析与匹配资源。
+	maxFilterLength = 4 << 10
+	// maxFilterDepth 限制括号与 not 的嵌套层数，避免递归解析栈溢出。
+	maxFilterDepth = 32
+)
+
 type filterToken struct {
 	kind string // word / quoted / lparen / rparen
 	text string
@@ -82,6 +89,9 @@ func parseFilter(input string) (*filterNode, error) {
 	if input == "" {
 		return nil, nil
 	}
+	if len(input) > maxFilterLength {
+		return nil, fmt.Errorf("filter exceeds maximum length of %d bytes", maxFilterLength)
+	}
 	tokens, err := tokenizeFilter(input)
 	if err != nil {
 		return nil, err
@@ -100,7 +110,19 @@ func parseFilter(input string) (*filterNode, error) {
 type filterParser struct {
 	tokens []filterToken
 	pos    int
+	depth  int
 }
+
+// enter 在进入一层括号或 not 前递增嵌套深度；超过上限立即拒绝。
+func (p *filterParser) enter() error {
+	p.depth++
+	if p.depth > maxFilterDepth {
+		return fmt.Errorf("filter nesting exceeds maximum depth of %d", maxFilterDepth)
+	}
+	return nil
+}
+
+func (p *filterParser) leave() { p.depth-- }
 
 func (p *filterParser) peek() (filterToken, bool) {
 	if p.pos >= len(p.tokens) {
@@ -159,7 +181,11 @@ func (p *filterParser) parseTerm() (*filterNode, error) {
 	}
 	if tok.kind == "word" && strings.EqualFold(tok.text, "not") {
 		p.pos++
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
 		child, err := p.parseTerm()
+		p.leave()
 		if err != nil {
 			return nil, err
 		}
@@ -167,7 +193,11 @@ func (p *filterParser) parseTerm() (*filterNode, error) {
 	}
 	if tok.kind == "lparen" {
 		p.pos++
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
 		node, err := p.parseOr()
+		p.leave()
 		if err != nil {
 			return nil, err
 		}

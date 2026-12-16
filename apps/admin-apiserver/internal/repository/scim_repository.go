@@ -43,6 +43,8 @@ type SCIMGroupRepository interface {
 	ListMembers(ctx context.Context, groupID string) ([]domain.SCIMGroupMember, error)
 	// ListMembersForGroups 批量读取多个组的直接成员，返回按 group_id 排序的扁平行。
 	ListMembersForGroups(ctx context.Context, groupIDs []string) ([]domain.SCIMGroupMember, error)
+	// ListGroupEdges 用单条查询读取租户内全部 Group→Group 成员边，供嵌套组环检测使用。
+	ListGroupEdges(ctx context.Context) ([]domain.SCIMGroupMember, error)
 	// ListGroupsForMember 反查用户直接所属的 SCIM Group（用于 User.groups，只读）。
 	ListGroupsForMember(ctx context.Context, memberID string) ([]domain.SCIMGroup, error)
 	ReplaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error
@@ -255,6 +257,21 @@ func (r *GormSCIMGroupRepository) ListMembersForGroups(ctx context.Context, grou
 	return members, err
 }
 
+// ListGroupEdges 只取 member_type = 'Group' 的成员行：嵌套组环检测需要全部
+// 组间边，逐组查询会退化为 N+1 扫描（ADMIN-25）。
+func (r *GormSCIMGroupRepository) ListGroupEdges(ctx context.Context) ([]domain.SCIMGroupMember, error) {
+	scoped, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var members []domain.SCIMGroupMember
+	err = scoped.Model(&domain.SCIMGroupMember{}).
+		Select("tenant_id, group_id, member_id, member_type").
+		Where("member_type = ?", "Group").
+		Find(&members).Error
+	return members, err
+}
+
 // ListGroupsForMember 的 JOIN 租户限定由 TenantOf 生成，调用方不再手写表名条件。
 func (r *GormSCIMGroupRepository) ListGroupsForMember(ctx context.Context, memberID string) ([]domain.SCIMGroup, error) {
 	spec, err := db.TenantOf(ctx, "scim_groups")
@@ -365,16 +382,7 @@ func (r *GormSCIMGroupRepository) ApplyMemberChanges(ctx context.Context, groupI
 		return errors.New("scim: group is required")
 	}
 	return uow.New(r.store).Change(ctx, "scim.groups.patch", []string{groupID}, func(ctx context.Context) error {
-		added := make([]domain.SCIMGroupMember, 0)
-		for _, change := range changes {
-			switch change.Kind {
-			case domain.MemberChangeAdd, domain.MemberChangeReplace:
-				added = append(added, change.Members...)
-			}
-		}
-		if err := validateNoCycle(ctx, r, groupID, added); err != nil {
-			return err
-		}
+		touchesGroup := false
 		for _, change := range changes {
 			switch change.Kind {
 			case domain.MemberChangeRemove:
@@ -385,10 +393,23 @@ func (r *GormSCIMGroupRepository) ApplyMemberChanges(ctx context.Context, groupI
 				if err := r.AddMembers(ctx, groupID, change.Members); err != nil {
 					return err
 				}
+				if hasGroupMember(change.Members) {
+					touchesGroup = true
+				}
 			case domain.MemberChangeReplace:
 				if err := r.ReplaceMembers(ctx, groupID, change.Members); err != nil {
 					return err
 				}
+				if hasGroupMember(change.Members) {
+					touchesGroup = true
+				}
+			}
+		}
+		// 先落删除/替换（以及同批新增），再校验环：检测看到的是本次 PATCH 后的
+		// 最终成员集合，不会因已移除的旧边被误判，且只需一条 Group 边查询。
+		if touchesGroup {
+			if err := validateGraphNoCycle(ctx, r, groupID, nil); err != nil {
+				return err
 			}
 		}
 		// 成员变更同样递增 SCIM version，ETag 必须反映真实状态。

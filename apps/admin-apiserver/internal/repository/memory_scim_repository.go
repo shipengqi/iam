@@ -238,6 +238,33 @@ func (r *MemorySCIMGroupRepository) ListMembersForGroups(_ context.Context, grou
 	return out, nil
 }
 
+// ListGroupEdges 返回进程内全部 Group→Group 边，与 GORM 实现保持同一查询语义。
+func (r *MemorySCIMGroupRepository) ListGroupEdges(_ context.Context) ([]domain.SCIMGroupMember, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.SCIMGroupMember, 0)
+	for groupID, members := range r.members {
+		if group, ok := r.groups[groupID]; !ok || group.DeletedAt.Valid {
+			continue
+		}
+		for _, m := range members {
+			if m.MemberType != "Group" {
+				continue
+			}
+			row := m
+			row.GroupID = groupID
+			out = append(out, row)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].GroupID != out[j].GroupID {
+			return out[i].GroupID < out[j].GroupID
+		}
+		return out[i].MemberID < out[j].MemberID
+	})
+	return out, nil
+}
+
 func (r *MemorySCIMGroupRepository) ListGroupsForMember(_ context.Context, memberID string) ([]domain.SCIMGroup, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -348,33 +375,50 @@ func (r *MemorySCIMGroupRepository) ApplyMemberChanges(ctx context.Context, grou
 	if group == nil {
 		return errors.New("scim: group is required")
 	}
-	added := make([]domain.SCIMGroupMember, 0)
-	for _, change := range changes {
-		switch change.Kind {
-		case domain.MemberChangeAdd, domain.MemberChangeReplace:
-			added = append(added, change.Members...)
-		}
-	}
-	if err := validateNoCycle(ctx, r, groupID, added); err != nil {
-		return err
-	}
+	// 内存 adapter 没有真实事务：保存变更前成员快照，任一失败按事务回滚语义恢复。
+	r.mu.RLock()
+	original := append([]domain.SCIMGroupMember(nil), r.members[groupID]...)
+	r.mu.RUnlock()
+	rollback := func() { _ = r.ReplaceMembers(ctx, groupID, original) }
+
+	touchesGroup := false
 	for _, change := range changes {
 		switch change.Kind {
 		case domain.MemberChangeRemove:
 			if err := r.RemoveMembers(ctx, groupID, change.TargetID); err != nil {
+				rollback()
 				return err
 			}
 		case domain.MemberChangeAdd:
 			if err := r.AddMembers(ctx, groupID, change.Members); err != nil {
+				rollback()
 				return err
+			}
+			if hasGroupMember(change.Members) {
+				touchesGroup = true
 			}
 		case domain.MemberChangeReplace:
 			if err := r.ReplaceMembers(ctx, groupID, change.Members); err != nil {
+				rollback()
 				return err
+			}
+			if hasGroupMember(change.Members) {
+				touchesGroup = true
 			}
 		}
 	}
-	return r.Update(ctx, group)
+	// 变更全部落地后再校验环：检测看到的是 PATCH 后的最终成员集合（ADMIN-25）。
+	if touchesGroup {
+		if err := validateGraphNoCycle(ctx, r, groupID, nil); err != nil {
+			rollback()
+			return err
+		}
+	}
+	if err := r.Update(ctx, group); err != nil {
+		rollback()
+		return err
+	}
+	return nil
 }
 
 // MemorySCIMUserExtRepository 是 SCIMUserExtRepository 的进程内实现，仅供单元测试。
