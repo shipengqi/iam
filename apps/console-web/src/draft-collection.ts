@@ -31,6 +31,8 @@ export interface DraftSpec<TDraft, TServer> {
   /** 唯一的保存写意图；module 交出当前服务端基准，便于全量回传保留未编辑字段。
    * operation 是列表型集合的命令载体（如 ABAC 的 create/save/remove），草稿型集合忽略它。 */
   write(draft: TDraft, server: TServer, operation?: unknown): Promise<WriteResult>;
+  /** Only commands that do not depend on a read baseline (e.g. create). */
+  initialForSave?(operation: unknown): { draft: TDraft; server: TServer } | null;
   /** 可选的发布写意图（品牌草稿）；只有声明了才暴露 publish。 */
   publish?(draft: TDraft, server: TServer): Promise<WriteResult>;
   /** 发布前置条件；返回文案时只内联，不发写意图。 */
@@ -182,17 +184,19 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
     },
 
     async save(operation) {
-      if (!draft || !server || saving) return false;
+      if (saving) return false;
+      const initial = draft !== null && server !== null ? { draft, server } : spec.initialForSave?.(operation);
+      if (!initial) return false;
       // 写意图绑定装载时的对象：对象已切换时，旧草稿不得写进新对象。
       if (currentIdentity() !== dataIdentity) return false;
-      const invalid = spec.validate?.(draft) ?? null;
+      const invalid = spec.validate?.(initial.draft) ?? null;
       if (invalid) {
         validationError = invalid;
         publishChange();
         return false;
       }
-      const submitted = draft;
-      const at = server;
+      const submitted = initial.draft;
+      const at = initial.server;
       saving = true;
       validationError = null;
       publishChange();

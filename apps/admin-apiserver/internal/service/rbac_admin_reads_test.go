@@ -58,7 +58,7 @@ func TestScopedRoleListHidesTenantAndOtherOrgRoles(t *testing.T) {
 	}
 	svc := scopedReadService(repo)
 
-	roles, total, err := svc.ListRoles(scopedReadCtx(), "", 0, 10)
+	roles, total, err := svc.ListRoles(scopedReadCtx(), "", 0, 10, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestScopedRoleListHidesTenantAndOtherOrgRoles(t *testing.T) {
 	wide := service.NewRBACAdminService(repo, repository.NewMemoryUserRepository(),
 		repository.NewMemoryOrgRepository(), testsupport.TenantWideScope{}, testsupport.NoopDelegationCatalog{})
 	ctx := domain.WithTenant(context.Background(), "t_1")
-	roles, total, err = wide.ListRoles(ctx, "", 0, 10)
+	roles, total, err = wide.ListRoles(ctx, "", 0, 10, "")
 	if err != nil || total != 3 || len(roles) != 3 {
 		t.Fatalf("tenant-wide roles = %+v total=%d err=%v", roles, total, err)
 	}
@@ -116,7 +116,7 @@ func TestScopedReadsPushScopeAndPageWindowIntoRepository(t *testing.T) {
 	repo.bindingsPage = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1"}}
 	svc := scopedReadService(repo)
 
-	if _, _, err := svc.ListRoles(scopedReadCtx(), "", 0, 10); err != nil {
+	if _, _, err := svc.ListRoles(scopedReadCtx(), "", 0, 10, ""); err != nil {
 		t.Fatal(err)
 	}
 	if repo.rolesScope.TenantWide {
@@ -141,7 +141,7 @@ func TestScopedReadsPushScopeAndPageWindowIntoRepository(t *testing.T) {
 
 	wide := service.NewRBACAdminService(repo, repository.NewMemoryUserRepository(),
 		repository.NewMemoryOrgRepository(), testsupport.TenantWideScope{}, testsupport.NoopDelegationCatalog{})
-	if _, _, err := wide.ListRoles(domain.WithTenant(context.Background(), "t_1"), "", 0, 10); err != nil {
+	if _, _, err := wide.ListRoles(domain.WithTenant(context.Background(), "t_1"), "", 0, 10, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !repo.rolesScope.TenantWide {
@@ -178,7 +178,7 @@ func TestListRolesEmbedsPermissionIDsWithOneBatchRead(t *testing.T) {
 	}
 	svc := scopedReadService(repo)
 
-	roles, total, err := svc.ListRoles(scopedReadCtx(), "", 0, 10)
+	roles, total, err := svc.ListRoles(scopedReadCtx(), "", 0, 10, "")
 	if err != nil {
 		t.Fatal(err)
 	}

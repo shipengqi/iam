@@ -16,12 +16,12 @@ import (
 // repository, so COUNT and LIMIT describe only what the caller may actually
 // see instead of scanning the tenant and filtering in memory.
 
-func (s *RBACAdminService) ListRoles(ctx context.Context, q string, offset, limit int) ([]domain.Role, int64, error) {
+func (s *RBACAdminService) ListRoles(ctx context.Context, q string, offset, limit int, orgID string) ([]domain.Role, int64, error) {
 	scope, err := s.resolveRouteScope(ctx, "listRoles")
 	if err != nil {
 		return nil, 0, err
 	}
-	roles, total, err := s.repo.ListRoles(ctx, q, scope, offset, limit)
+	roles, total, err := s.repo.ListRoles(ctx, q, scope, offset, limit, strings.TrimSpace(orgID))
 	if err != nil || len(roles) == 0 {
 		return roles, total, err
 	}

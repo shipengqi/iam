@@ -104,16 +104,20 @@ export const ACTION_META: IntentMetaMap = Object.fromEntries(
  * 生成一次性重置密码：服务器密码策略要求大小写字母 + 数字 + 符号（至少 8 位）。
  * 用 Web Crypto 取值，保证每个类别至少出现一次后再洗牌，避免随机失败。
  */
-function generateResetPassword(): string {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  const chars = ["A", "a", "7", "!"];
-  for (let i = chars.length; i < bytes.length; i++) {
-    chars.push(alphabet[bytes[i] % alphabet.length]);
-  }
+export function generateResetPassword(): string {
+  const classes = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%^&*"];
+  const alphabet = classes.join("");
+  // Rejection sampling avoids modulo bias; every draw uses fresh entropy.
+  const randomIndex = (size: number): number => {
+    const byte = new Uint8Array(1);
+    const ceiling = 256 - 256 % size;
+    do { globalThis.crypto.getRandomValues(byte); } while (byte[0] >= ceiling);
+    return byte[0] % size;
+  };
+  const chars = classes.map((group) => group[randomIndex(group.length)]);
+  while (chars.length < 16) chars.push(alphabet[randomIndex(alphabet.length)]);
   for (let i = chars.length - 1; i > 0; i--) {
-    const j = bytes[i] % (i + 1);
+    const j = randomIndex(i + 1);
     const tmp = chars[i];
     chars[i] = chars[j];
     chars[j] = tmp;
@@ -136,7 +140,8 @@ interface SpecOverrides {
   onCredential?: (value: unknown) => OneTimeCredential | null;
 }
 
-export function createAdminActions({ write, data }: AdminActionDeps): AdminWriteActions {
+export function createAdminActions(deps: AdminActionDeps): AdminWriteActions {
+  const { write } = deps;
   function runAsync<K extends WriteIntent>(
     intent: K,
     params: WriteParams[K],
@@ -221,7 +226,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
     removeScimToken: (id) => run("SCIM_TOKEN_REVOKE", { id }),
     addWebhook: (input) => run("WEBHOOK_CREATE", input),
     toggleWebhook: (id) => {
-      const hook = data.webhooks.find((item) => item.id === id);
+      const hook = deps.data.webhooks.find((item) => item.id === id);
       const status = nextStatus(hook?.status ?? "disabled");
       return run("WEBHOOK_TOGGLE", { id, status });
     },
@@ -237,7 +242,7 @@ export function createAdminActions({ write, data }: AdminActionDeps): AdminWrite
       },
     }),
     toggleApp: (id) => {
-      const app = data.apps.find((item) => item.id === id);
+      const app = deps.data.apps.find((item) => item.id === id);
       const status = nextStatus(app?.status ?? "disabled");
       return run("APP_TOGGLE", { id, status });
     },

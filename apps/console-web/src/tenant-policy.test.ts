@@ -8,6 +8,20 @@ import { tenantConfigFixture } from "./test-fixtures/data.ts";
 import type { TenantConfig } from "./tenant-config.ts";
 import type { PolicyDraft } from "./tenant-policy.ts";
 
+test("FE-23: clearing advanced JSON clears old server maps", async () => {
+  const base = tenantConfigFixture();
+  const editor = createTenantPolicyModule({
+    load: async () => ({ ...base, auth: { ...base.auth, features: { old: true }, custom_claims: { old: "value" } } }),
+    save: async (config) => {
+      assert.deepEqual(config.auth.features, {});
+      assert.deepEqual(config.auth.custom_claims, {});
+      return config;
+    },
+  });
+  const draft = await editor.load();
+  await editor.save({ ...draft, advanced: { featuresJSON: "", customClaimsJSON: "  " } });
+});
+
 async function expectRejection(run: () => Promise<unknown>, expected: RegExp): Promise<void> {
   let rejected: unknown;
   try {

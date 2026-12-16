@@ -11,7 +11,7 @@ export function ABACPage() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
-  const { policies, total, loading, error, reload, create, save, remove } = useABACPolicies(`${query}|${offset}`);
+  const { policies, total, loading, error, reload, create, save, remove } = useABACPolicies({ q: query, offset });
   const [editing, setEditing] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
   const [draft, setDraft] = useState<ABACDraft | null>(null);

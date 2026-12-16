@@ -24,7 +24,7 @@ type RBACRepository interface {
 	// Roles
 	CreateRole(ctx context.Context, role *domain.Role) error
 	GetRole(ctx context.Context, id string) (*domain.Role, error)
-	ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int) ([]domain.Role, int64, error)
+	ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int, orgID string) ([]domain.Role, int64, error)
 	UpdateRole(ctx context.Context, role *domain.Role) error
 	DeleteRole(ctx context.Context, id string) error
 	// Permissions
@@ -118,13 +118,13 @@ func orgReadScopeEmpty(scope datascope.Scope) bool {
 	return !scope.TenantWide && len(scope.Orgs) == 0
 }
 
-func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int) ([]domain.Role, int64, error) {
+func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int, orgID string) ([]domain.Role, int64, error) {
 	if orgReadScopeEmpty(scope) {
 		return []domain.Role{}, 0, nil
 	}
 	// Count 与 Find 各自构造语句：复用同一个句柄会让分页读继承计数的 SQL
 	// （与 ListBindingsPage 同一理由）。谓词只由 rolesQuery 产生。
-	countQuery, err := r.rolesQuery(ctx, q, scope)
+	countQuery, err := r.rolesQuery(ctx, q, scope, orgID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -132,7 +132,7 @@ func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, scope data
 	if err := countQuery.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	listQuery, err := r.rolesQuery(ctx, q, scope)
+	listQuery, err := r.rolesQuery(ctx, q, scope, orgID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -146,12 +146,20 @@ func (r *GormRBACRepository) ListRoles(ctx context.Context, q string, scope data
 // rolesQuery 是角色分页读的唯一谓词来源。
 // 组织范围下推：租户级角色与范围外组织的角色在 SQL 侧就被排除，
 // 分页与 total 因此只统计调用方真正可观测的角色（ADMIN-23）。
-func (r *GormRBACRepository) rolesQuery(ctx context.Context, q string, scope datascope.Scope) (*gorm.DB, error) {
+func (r *GormRBACRepository) rolesQuery(ctx context.Context, q string, scope datascope.Scope, orgID string) (*gorm.DB, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
 	query := s.Model(&domain.Role{})
+	if orgID != "" {
+		bindings, err := r.bindingsPageQuery(ctx, "", "", "", scope)
+		if err != nil {
+			return nil, err
+		}
+		query = query.Where("scope_type = ? AND id IN (?)", domain.ScopeOrganization,
+			bindings.Select("role_bindings.role_id").Where("role_bindings.org_id = ?", orgID))
+	}
 	if q != "" {
 		query = query.Where(`code LIKE ? ESCAPE '\' OR name LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\'`, likePattern(q), likePattern(q), likePattern(q))
 	}

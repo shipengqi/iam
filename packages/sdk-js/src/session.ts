@@ -119,7 +119,7 @@ export class TokenSession {
     }
     let tokens: TokenSet;
     try {
-      tokens = await this.client.refreshToken(current.refreshToken, requestID);
+      tokens = await this.client.refreshToken(current.refreshToken, requestID, current.idToken);
     } catch (err) {
       // 503 / 网络故障：保留本地 token 与 request_id，不触发重登——稍后重试仍可恢复。
       // 凭证失效（含 OAuth invalid_grant 映射后的 UNAUTHORIZED 与 401 变体）才清本地。
@@ -208,10 +208,15 @@ export class TokenSession {
 
   /** 清本地会话并通知 app 跳登录。 */
   expire(): void {
+    this.invalidate();
+    this.store.clear();
+    this.onExpired?.();
+  }
+
+  /** Retire in-flight work without clearing a newly installed session. */
+  invalidate(): void {
     this.generation++;
     // 旧刷新任务已失效，不再让后续调用复用；其 finally 不会误清新 inFlight。
     this.inFlight = null;
-    this.store.clear();
-    this.onExpired?.();
   }
 }

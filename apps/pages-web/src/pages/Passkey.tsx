@@ -10,6 +10,8 @@ export function PasskeyPage({ navigate }: PageProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [identifier, setIdentifier] = useState("");
 
+  useEffect(() => { reset(); }, [reset]);
+
   useEffect(() => {
     if (mode === "register") void refreshCredentials();
   }, [mode, refreshCredentials]);

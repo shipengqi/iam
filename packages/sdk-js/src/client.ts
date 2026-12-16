@@ -41,6 +41,7 @@ export class IAMClient {
   private readonly resource: string;
   private readonly loginBase: string;
   private readonly pkce: PKCESession;
+  private subject: string | null = null;
 
   constructor(options: IAMClientOptions) {
     this.options = options;
@@ -358,7 +359,7 @@ export class IAMClient {
   }
 
   /** 用 refresh token 轮换新 token（RFC 6749 refresh_token grant）。 */
-  async refreshToken(refreshToken: string, requestID?: string): Promise<TokenSet> {
+  async refreshToken(refreshToken: string, requestID?: string, previousIDToken?: string): Promise<TokenSet> {
     if (!refreshToken) {
       return Promise.reject(new IAMError("refresh token is required", "VALIDATION_ERROR"));
     }
@@ -374,7 +375,21 @@ export class IAMClient {
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
       init: { method: "POST", body: body.toString() },
     });
-    if (tokens.id_token) await verifyIDToken(tokens.id_token, this.issuer, this.clientID);
+    if (tokens.id_token) {
+      const claims = await verifyIDToken(tokens.id_token, this.issuer, this.clientID);
+      if (this.subject !== null && claims.sub !== this.subject) throw new IAMError("ID Token subject changed", "INVALID_ID_TOKEN");
+      if (previousIDToken) {
+        // The original ID token may be expired now; its signature was checked
+        // when stored. Only read its subject for continuity with the new token.
+        let previous: { sub?: unknown };
+        try {
+          const payload = previousIDToken.split(".")[1];
+          previous = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))));
+        } catch { throw new IAMError("Invalid previous ID Token", "INVALID_ID_TOKEN"); }
+        if (!previous || typeof previous.sub !== "string" || claims.sub !== previous.sub) throw new IAMError("ID Token subject changed", "INVALID_ID_TOKEN");
+      }
+      this.subject = claims.sub as string;
+    }
     return tokens;
   }
 
@@ -408,7 +423,8 @@ export class IAMClient {
     });
     const nonce = input.nonce ?? this.pkce.takeNonce() ?? "";
     if (!tokens.id_token || !nonce) throw new IAMError("Missing ID Token or authorization nonce", "INVALID_ID_TOKEN");
-    await verifyIDToken(tokens.id_token, this.issuer, input.clientID || this.clientID, nonce);
+    const claims = await verifyIDToken(tokens.id_token, this.issuer, input.clientID || this.clientID, nonce);
+    this.subject = claims.sub as string;
     return tokens;
   }
 }

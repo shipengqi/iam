@@ -33,7 +33,7 @@ func TestLikeSearchClausesDeclareEscape(t *testing.T) {
 			return err
 		}},
 		{"roles", 3, func(store *db.Store) error {
-			_, _, err := NewGormRBACRepository(store).ListRoles(ctx, keyword, tenantWide, 0, 20)
+			_, _, err := NewGormRBACRepository(store).ListRoles(ctx, keyword, tenantWide, 0, 20, "")
 			return err
 		}},
 		{"permissions", 4, func(store *db.Store) error {

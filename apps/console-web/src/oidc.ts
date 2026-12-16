@@ -15,6 +15,7 @@ import {
   type PKCEStorage, type TokenSet, type TokenSnapshot, type TokenStore,
 } from "@iam/sdk-js";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
+import { resetTokenSession } from "./api.ts";
 import type { PageLinkErrorCode, PageLinkResult } from "./page-links.ts";
 
 const ACCESS_KEY = "iam_console_access_token";
@@ -193,6 +194,7 @@ const CALLBACK_ERROR_KEYS: Record<string, string> = {
  * 带着同样的失败结果回到这里，形成无限跳转。
  */
 export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<TokenSet> {
+  resetTokenSession();
   const outcome = readAuthorizationCallback(window.location.search);
   if (outcome.kind === "error") {
     const failure = authorizationCallbackFailure(outcome);
@@ -326,6 +328,7 @@ export async function validateSession(config: OIDCConfig = oidcConfig()): Promis
  * 本地会话都必须清掉，用户必须落到登录页，而不是停在原始错误响应上。
  */
 export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
+  resetTokenSession();
   let idToken = "";
   try { idToken = tokenStorage().getItem(IDTOKEN_KEY) || ""; } catch { /* 存储不可用时仍完成本地退出 */ }
   clearLocalSession();

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
@@ -12,7 +12,8 @@ export function MfaPage({ navigate }: PageProps) {
   // 仅控制输入框形态：恢复码仍需原样提交，因子判定与恢复分支由服务端权威给出。
   const [recovery, setRecovery] = useState(false);
   const enrollmentRequired = state.challenge?.purpose === "enroll";
-  const enrollment = enrollmentViewOf(state.enrollment);
+  const enrollment = useMemo(() => enrollmentViewOf(state.enrollment), [state.enrollment]);
+  useEffect(() => { setCode(""); }, [recovery, enrollmentRequired]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();

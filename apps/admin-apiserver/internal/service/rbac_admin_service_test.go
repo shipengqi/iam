@@ -55,7 +55,7 @@ func (r *stubRBACRepo) CreateBinding(_ context.Context, b *domain.RoleBinding) e
 
 // 其余方法不被 CreateBinding 校验路径调用。
 func (r *stubRBACRepo) CreateRole(context.Context, *domain.Role) error { panic("unexpected") }
-func (r *stubRBACRepo) ListRoles(_ context.Context, q string, scope datascope.Scope, offset, limit int) ([]domain.Role, int64, error) {
+func (r *stubRBACRepo) ListRoles(_ context.Context, q string, scope datascope.Scope, offset, limit int, orgID string) ([]domain.Role, int64, error) {
 	r.rolesScope = scope
 	r.rolesPageLimit = limit
 	rows := make([]domain.Role, 0, len(r.rolesPage))

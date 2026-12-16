@@ -3,15 +3,17 @@ import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
 import { useI18n } from "../i18n";
+import { stripOneTimeToken } from "../page-navigation.ts";
 
 export function ResetPasswordPage({ navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state, reset } = useAuth();
-  const token = new URLSearchParams(window.location.search).get("token") || "";
+  const [token] = useState(() => new URLSearchParams(window.location.search).get("token") || "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
 
   useEffect(() => { reset(); }, [reset]);
+  useEffect(stripOneTimeToken, []);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();

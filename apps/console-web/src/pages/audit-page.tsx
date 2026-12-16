@@ -1,6 +1,6 @@
 import { t } from "../i18n/index.ts";
 // 审计日志：事件列表只读真实 AuditEvent；analytics 摘要单独呈现，绝不合成事件。
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState, ErrorState, LoadingRows, PageHead, Panel, PendingButton, RefreshHint, Status } from "../components";
 import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
@@ -34,6 +34,8 @@ export function AuditPage() {
   const [applied, setApplied] = useState<AuditFilter>({ actor: "", eventType: "all", range: "all" });
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<ConsoleError | null>(null);
+  const generationRef = useRef(0);
+  const morePending = useRef(false);
 
   // actor 模糊匹配与 UTC 时间范围下推到服务端；事件类别依赖 auditTypeFromAction 的
   // 分类规则，后端没有等价谓词，仍在已加载行上做客户端筛选。
@@ -43,41 +45,50 @@ export function AuditPage() {
   }), [applied]);
 
   useEffect(() => {
-    let cancelled = false;
+    const generation = ++generationRef.current;
+    morePending.current = false;
+    setMoreLoading(false);
     setEventsLoading(true);
     setEventsError(null);
     setEvents([]);
     setNextCursor(null);
     api.loadAuditEvents({ ...query, limit: AUDIT_PAGE_SIZE }).then((page) => {
-      if (!cancelled) {
+      if (generation === generationRef.current) {
         setEvents(page.items);
         setNextCursor(page.nextCursor);
       }
     }).catch((reason: unknown) => {
-      if (!cancelled) {
+      if (generation === generationRef.current) {
         // 失败时清空内容但保留可见错误态；不能用空列表冒充「没有审计事件」。
         setEvents([]);
         setNextCursor(null);
         setEventsError(toConsoleError(reason, "AUDIT_EVENTS.LOAD_FAILED"));
       }
-    }).finally(() => { if (!cancelled) setEventsLoading(false); });
-    return () => { cancelled = true; };
+    }).finally(() => { if (generation === generationRef.current) setEventsLoading(false); });
+    return () => { generationRef.current++; };
   }, [query, reloadKey]);
 
   const filtered = useMemo(() => filterAuditEvents(events, applied), [events, applied]);
   const summary = data.overview;
 
   async function loadMore() {
-    if (nextCursor === null || moreLoading || eventsLoading) return;
+    if (nextCursor === null || morePending.current || eventsLoading) return;
+    const generation = generationRef.current;
+    morePending.current = true;
     setMoreLoading(true);
     try {
       const page = await api.loadAuditEvents({ ...query, cursor: nextCursor, limit: AUDIT_PAGE_SIZE });
+      if (generation !== generationRef.current) return;
       setEvents((previous) => [...previous, ...page.items]);
       setNextCursor(page.nextCursor);
     } catch (reason: unknown) {
+      if (generation !== generationRef.current) return;
       setEventsError(toConsoleError(reason, "AUDIT_EVENTS.LOAD_FAILED"));
     } finally {
-      setMoreLoading(false);
+      if (generation === generationRef.current) {
+        morePending.current = false;
+        setMoreLoading(false);
+      }
     }
   }
 

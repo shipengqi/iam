@@ -42,10 +42,6 @@ export interface ConsoleContextValue extends AdminWriteActions {
   setPage: (page: PageKey) => void;
   scope: string | null;
   setScope: (scope: string | null) => void;
-  /** 当前实际呈现的主题；模式为 system 时随系统偏好变化。 */
-  theme: ResolvedTheme;
-  themeMode: ThemeMode;
-  setThemeMode: (mode: ThemeMode) => void;
   connected: boolean;
   connection: Connection;
   /** 触发 OIDC 登录（跳托管登录页）；成功后回调换 token 并刷新状态。 */
@@ -59,14 +55,24 @@ export interface ConsoleContextValue extends AdminWriteActions {
   readPage: <T,>(load: (query: CollectionQuery) => Promise<CollectionPage<T>>, query: CollectionQuery, collection?: LoadedCollection) => ConsolePageHandle<T>;
   /** 角色投影使用的权威绑定，来自读取模块的已加载角色快照。 */
   roleBindings: RoleBinding[];
-  notice: Notice | null;
   notify: (text: string, tone?: Notice["tone"]) => void;
+}
+
+export interface ConsoleUIValue {
+  theme: ResolvedTheme;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+  notice: Notice | null;
   dismissNotice: () => void;
   credential: OneTimeCredential | null;
   closeCredential: () => void;
 }
 
-const ConsoleContext = createContext<ConsoleContextValue | null>(null);
+type ConsoleDataValue = Pick<ConsoleContextValue, "data" | "origins" | "errors" | "roleBindings" | "page" | "setPage" | "scope" | "setScope" | "connected" | "connection">;
+type ConsoleActionsValue = Omit<ConsoleContextValue, keyof ConsoleDataValue>;
+const ConsoleDataContext = createContext<ConsoleDataValue | null>(null);
+const ConsoleActionsContext = createContext<ConsoleActionsValue | null>(null);
+const ConsoleUIContext = createContext<ConsoleUIValue | null>(null);
 
 function errorMessage(error: unknown): string {
   return toConsoleError(error).message;
@@ -134,7 +140,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const connect = useCallback(async () => {
     // 登录完全委托 pages-web：连接配置来自部署配置，页面不保存任何连接信息。
     try {
-      await oidcLogin();
+      const result = await oidcLogin();
+      if (!result.ok) notify(t("error.loginRedirectFailed"), "error");
     } catch (err) {
       notify(`登录跳转失败：${errorMessage(err)}`, "error");
     }
@@ -146,25 +153,48 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     void oidcLogout();
   }, [consoleRead]);
 
-  const value = useMemo<ConsoleContextValue>(() => ({
-    data, origins, page, setPage, scope, setScope,
-    theme: resolved, themeMode, setThemeMode,
-    connected, connection, connect, disconnect,
-    errors, retryCollections: (collections) => { void consoleRead.retry(collections); },
+  const actions = useMemo<ConsoleActionsValue>(() => ({
+    connect, disconnect, notify,
+    retryCollections: (collections) => { void consoleRead.retry(collections); },
     readPage: consoleRead.page,
-    roleBindings,
-    notice, notify, dismissNotice: () => setNotice(null),
+    ...createAdminActions({ write, get data() { return consoleRead.snapshot().data; } }),
+  }), [connect, disconnect, notify, consoleRead, write]);
+  const value = useMemo<ConsoleDataValue>(() => ({
+    data, origins, page, setPage, scope, setScope,
+    connected, connection, errors, roleBindings,
+  }), [data, origins, page, scope, connected, connection, errors, roleBindings]);
+  const dismissNotice = useCallback(() => setNotice(null), []);
+  const ui = useMemo<ConsoleUIValue>(() => ({
+    theme: resolved, themeMode, setThemeMode, notice, dismissNotice,
     credential, closeCredential,
-    ...createAdminActions({ write, data }),
-  }), [data, origins, page, scope, resolved, themeMode, connected, connection, connect, disconnect, errors, consoleRead, roleBindings, notice, notify, credential, closeCredential, write]);
+  }), [resolved, themeMode, notice, dismissNotice, credential, closeCredential]);
 
-  return <ConsoleContext.Provider value={value}>{children}</ConsoleContext.Provider>;
+  return (
+    <ConsoleActionsContext.Provider value={actions}>
+      <ConsoleDataContext.Provider value={value}>
+        <ConsoleUIContext.Provider value={ui}>{children}</ConsoleUIContext.Provider>
+      </ConsoleDataContext.Provider>
+    </ConsoleActionsContext.Provider>
+  );
 }
 
 export function useConsole(): ConsoleContextValue {
-  const context = useContext(ConsoleContext);
-  if (!context) throw new Error(t("error.useConsoleOutsideProvider"));
-  return context;
+  const data = useContext(ConsoleDataContext);
+  const actions = useConsoleActions();
+  if (!data) throw new Error(t("error.useConsoleOutsideProvider"));
+  return useMemo(() => ({ ...data, ...actions }), [data, actions]);
+}
+
+export function useConsoleActions(): ConsoleActionsValue {
+  const actions = useContext(ConsoleActionsContext);
+  if (!actions) throw new Error(t("error.useConsoleOutsideProvider"));
+  return actions;
+}
+
+export function useConsoleUI(): ConsoleUIValue {
+  const ui = useContext(ConsoleUIContext);
+  if (!ui) throw new Error(t("error.useConsoleOutsideProvider"));
+  return ui;
 }
 
 /** 组织目录的唯一装配点：同一份 orgs 只构造一次，所有页面共用同一棵树。 */

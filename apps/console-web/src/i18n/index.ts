@@ -6,12 +6,13 @@ import {
   I18nProvider as SharedProvider,
   useI18n as useSharedI18n,
   type Locale,
+  detectLocale,
 } from "@iam/ui/i18n";
 import { enUS, zhCN, type MessageKey } from "./messages.ts";
 
 const dictionaries = { "zh-CN": zhCN, "en-US": enUS } as Record<Locale, Record<string, string>>;
 
-let currentLocale: Locale = "zh-CN";
+let currentLocale: Locale = typeof window === "undefined" ? "zh-CN" : detectLocale("iam-console-locale");
 
 /** 领域层翻译入口；共享视图文案（login / brand 等命名空间的 key）回落到 @iam/ui 的同一份字典。 */
 export const t = (key: string, vars?: Record<string, string | number>): string => {

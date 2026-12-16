@@ -19,6 +19,31 @@ func readCtx() context.Context {
 	return domain.WithTenant(context.Background(), "t_admin23")
 }
 
+func TestFE21RoleSelectionFiltersCountAndPageByEffectiveBinding(t *testing.T) {
+	gdb := dryGorm(t)
+	repo := NewGormRBACRepository(db.New(gdb))
+	stmts := captureStatements(t, gdb, func() {
+		if _, _, err := repo.ListRoles(readCtx(), "needle", datascope.Scope{TenantWide: true}, 50, 20, "selected_org"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	outer := 0
+	for _, stmt := range stmts {
+		sql := stmt.SQL.String()
+		// DryRun also invokes callbacks while rendering the nested subquery.
+		if strings.HasPrefix(sql, "SELECT role_bindings.role_id") {
+			continue
+		}
+		outer++
+		if !strings.Contains(sql, "role_bindings.org_id =") || !strings.Contains(sql, "role_bindings.revoked_at IS NULL") || !holdsVar(stmt.Vars, "selected_org") {
+			t.Fatalf("selected organization and effective bindings must constrain both reads: %s %v", sql, stmt.Vars)
+		}
+	}
+	if outer != 2 {
+		t.Fatalf("want count and page, got %d", outer)
+	}
+}
+
 // captureStatements 记录一次调用下发的语句（SQL 与 Vars），
 // 让断言同时覆盖「谓词进了 SQL」和「绑定的是什么值」。
 func captureStatements(t *testing.T, gdb *gorm.DB, run func()) []*gorm.Statement {
@@ -125,7 +150,7 @@ func TestBoundedLimitNeverCancelsSQLLimit(t *testing.T) {
 	gdb := dryGorm(t)
 	repo := NewGormRBACRepository(db.New(gdb))
 	stmts := captureStatements(t, gdb, func() {
-		if _, _, err := repo.ListRoles(readCtx(), "", datascope.Scope{TenantWide: true}, 0, -1); err != nil {
+		if _, _, err := repo.ListRoles(readCtx(), "", datascope.Scope{TenantWide: true}, 0, -1, ""); err != nil {
 			t.Fatalf("list roles: %v", err)
 		}
 	})
@@ -144,7 +169,7 @@ func TestRoleListPushesOrgScopeIntoSQL(t *testing.T) {
 	repo := NewGormRBACRepository(db.New(gdb))
 
 	stmts := captureStatements(t, gdb, func() {
-		if _, _, err := repo.ListRoles(readCtx(), "", datascope.Scope{TenantWide: true}, 0, 20); err != nil {
+		if _, _, err := repo.ListRoles(readCtx(), "", datascope.Scope{TenantWide: true}, 0, 20, ""); err != nil {
 			t.Fatalf("tenant-wide list: %v", err)
 		}
 	})
@@ -162,7 +187,7 @@ func TestRoleListPushesOrgScopeIntoSQL(t *testing.T) {
 			Orgs:  map[string]bool{"o1": true},
 			Paths: map[string]string{"o1": "/o1"},
 		}
-		if _, _, err := repo.ListRoles(readCtx(), "", scope, 0, 20); err != nil {
+		if _, _, err := repo.ListRoles(readCtx(), "", scope, 0, 20, ""); err != nil {
 			t.Fatalf("scoped list: %v", err)
 		}
 	})
@@ -181,7 +206,7 @@ func TestRoleListPushesOrgScopeIntoSQL(t *testing.T) {
 
 	// 空范围是「看不到任何行」，必须短路成空结果而不是无谓词的全表扫描。
 	stmts = captureStatements(t, gdb, func() {
-		roles, total, err := repo.ListRoles(readCtx(), "", datascope.Scope{}, 0, 20)
+		roles, total, err := repo.ListRoles(readCtx(), "", datascope.Scope{}, 0, 20, "")
 		if err != nil || total != 0 || len(roles) != 0 {
 			t.Fatalf("empty scope roles=%v total=%d err=%v", roles, total, err)
 		}

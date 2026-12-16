@@ -7,7 +7,7 @@
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/pages/__tests__/*.test.ts",
+    "test": "TSX_TSCONFIG_PATH=../../tsconfig.base.json node --import tsx --test src/pages/__tests__/*.test.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

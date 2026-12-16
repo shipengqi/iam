@@ -37,11 +37,11 @@ function urlLocale(): Locale | null {
 }
 
 /** 语言选择优先级：URL 参数 > localStorage > 租户配置 > 浏览器语言 > 默认中文。 */
-function detectLocale(storageKey: string, brandLocales?: string[]): Locale {
+export function detectLocale(storageKey: string, brandLocales?: string[]): Locale {
   const fromURL = urlLocale();
   if (fromURL) return fromURL;
   if (typeof window !== "undefined") {
-    const stored = resolveLocale(window.localStorage.getItem(storageKey));
+    const stored = resolveLocale(readLocaleStorage(storageKey));
     if (stored) return stored;
   }
   const fromBrand = brandLocales?.map(resolveLocale).find((item): item is Locale => item !== null);
@@ -53,6 +53,11 @@ function detectLocale(storageKey: string, brandLocales?: string[]): Locale {
   return DEFAULT_LOCALE;
 }
 
+function readLocaleStorage(key: string): string | null {
+  try { return typeof window === "undefined" ? null : window.localStorage.getItem(key); }
+  catch { return null; }
+}
+
 // Context 内部统一用 string key；泛型只在使用侧提供编译期约束。
 const I18nContext = createContext<I18nValue | null>(null);
 
@@ -60,6 +65,8 @@ export function I18nProvider<Key extends string>({
   children, dictionaries, brandLocales, documentTitleKey, storageKey = "iam-locale", onLocaleChange,
 }: I18nProviderProps<Key>) {
   const [locale, setLocaleState] = useState<Locale>(() => detectLocale(storageKey, brandLocales));
+  // Domain translations must agree with children on the very first render.
+  onLocaleChange?.(locale);
   const [brandReady, setBrandReady] = useState(false);
 
   // 品牌配置异步到达后，若用户尚未手动选择/URL 未指定语言，则采用租户声明的默认语言。
@@ -68,7 +75,7 @@ export function I18nProvider<Key extends string>({
   }, [brandLocales]);
 
   useEffect(() => {
-    if (!brandReady || urlLocale() || window.localStorage.getItem(storageKey)) return;
+    if (!brandReady || urlLocale() || readLocaleStorage(storageKey)) return;
     const fromBrand = brandLocales?.map(resolveLocale).find((item): item is Locale => item !== null);
     if (fromBrand) setLocaleState(fromBrand);
   }, [brandReady, brandLocales, storageKey]);
@@ -87,7 +94,8 @@ export function I18nProvider<Key extends string>({
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
     onLocaleChange?.(next);
-    if (typeof window !== "undefined") window.localStorage.setItem(storageKey, next);
+    try { if (typeof window !== "undefined") window.localStorage.setItem(storageKey, next); }
+    catch { /* Privacy mode must not disable in-memory language switching. */ }
   }, [storageKey, onLocaleChange]);
 
   const t = useCallback<Translate>(

@@ -14,7 +14,7 @@ export function IdentityPage() {
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);
   const [confirm, setConfirm] = useState<"delete" | "disable" | "prebind" | null>(null);
-  const [form, setForm] = useState({ key: "", name: "", type: "OIDC", callback: "" });
+  const [form, setForm] = useState({ key: "", name: "", type: "oidc", callback: "" });
   const [mappingForm, setMappingForm] = useState({ userId: "", providerKey: "corp", subject: "", email: "" });
   const [search, setSearch] = useState("");
   const query = search.trim().toLocaleLowerCase();
@@ -118,12 +118,12 @@ export function IdentityPage() {
             const result = await addProvider({ key: form.key.trim(), name: form.name.trim(), type: form.type, callback: form.callback.trim() });
             if (!result.ok) return;
             setSelectedKey(form.key.trim());
-            setForm({ key: "", name: "", type: "OIDC", callback: "" }); setCreating(false);
+            setForm({ key: "", name: "", type: "oidc", callback: "" }); setCreating(false);
           }}>
             <label><span>Key</span><input value={form.key} onChange={(event) => setForm({ ...form, key: event.target.value })} placeholder="corp_sso" /></label>
             <label><span>{t("common.name")}</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
             <label><span>{t("common.type")}</span><select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>
-              {["OIDC", "SAML", "CAS", "LDAP", t("identity.wechat"), t("identity.alipay"), "GitHub"].map((type) => <option key={type}>{type}</option>)}
+              {["oidc", "saml", "cas", "ldap", "wechat", "alipay", "github"].map((type) => <option value={type} key={type}>{type === "wechat" || type === "alipay" ? t(`identity.${type}`) : type.toUpperCase()}</option>)}
             </select></label>
             <label><span>{t("apps.callbackUrl")}</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
           </form>

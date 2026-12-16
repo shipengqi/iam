@@ -3,7 +3,7 @@
 // 图像验证码按公开配置内联渲染；行为验证码只在服务端返回 CAPTCHA_REQUIRED 时弹窗。
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { readIAMError } from "@iam/sdk-js";
+import { readIAMError, type PublicTenantConfig } from "@iam/sdk-js";
 import { useAuth } from "@iam/sdk-react";
 import { LoginFormView } from "@iam/ui/branding-view";
 import type { PageProps } from "../types";
@@ -23,6 +23,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
   // 租户发现结果供重提复用：行为挑战确认后 hook 会用最新闭包重建 intent，
   // 但不能重复发现租户，故把解析结果留在 ref 里。
   const tenantIDRef = useRef<string | undefined>(undefined);
+  const tenantConfigRef = useRef<PublicTenantConfig | null>(null);
   const flow = useCaptchaFlow({
     imageEnabled,
     behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
@@ -32,7 +33,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
       identifier,
       password,
       captcha,
-      sso: !!config?.auth.sso_enabled,
+      sso: !!(tenantConfigRef.current ?? config)?.auth.sso_enabled,
       ...(tenantIDRef.current ? { tenantID: tenantIDRef.current } : {}),
     }),
   });
@@ -48,6 +49,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
     setDiscoveryError(undefined);
     try {
       const tenantID = await client.discoverTenant(identifier);
+      tenantConfigRef.current = await client.forTenant(tenantID).getTenantConfig();
       onTenantResolved(tenantID);
       return tenantID;
     } catch (error) {
@@ -67,6 +69,8 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (discovering || state.busy) return;
+    tenantConfigRef.current = null;
     const tenantID = await resolveTenant();
     if (tenantID === null) return;
     tenantIDRef.current = tenantID;

@@ -16,24 +16,34 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
   const { t } = useI18n();
   const size = challenge.width || 220;
   const trackRef = useRef<HTMLDivElement>(null);
+  const masterRef = useRef<HTMLImageElement>(null);
+  const thumbRef = useRef<HTMLImageElement>(null);
   const dragging = useRef(false);
   const angleRef = useRef(0);
   const [angle, setAngle] = useState(0);
   const [thumbWidth, setThumbWidth] = useState(0);
   const [keyboard, setKeyboard] = useState(false);
 
-  function setAngleValue(raw: number) {
+  function measureThumb() {
+    const master = masterRef.current;
+    const thumb = thumbRef.current;
+    if (master?.naturalWidth && thumb?.naturalWidth) {
+      setThumbWidth(thumb.naturalWidth / master.naturalWidth * 100);
+    }
+  }
+
+  function setAngleValue(raw: number, publish = true) {
     if (!Number.isFinite(raw)) return;
     const next = Math.max(0, Math.min(359, Math.round(raw)));
     angleRef.current = next;
     setAngle(next);
-    emit({ id: challenge.id, angle: next });
+    if (publish) emit({ id: challenge.id, angle: next });
   }
 
   function fromPointer(event: PointerEvent<HTMLDivElement>) {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || !rect.width) return;
-    setAngleValue(((event.clientX - rect.left) / rect.width) * 359);
+    setAngleValue(((event.clientX - rect.left) / rect.width) * 359, false);
   }
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -47,7 +57,9 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
   }
 
   function onPointerUp() {
+    if (!dragging.current) return;
     dragging.current = false;
+    emit({ id: challenge.id, angle: angleRef.current });
   }
 
   return (
@@ -59,11 +71,14 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
           style={{ width: `min(${size}px, 100%)`, aspectRatio: "1 / 1" }}
         >
           <img
+            ref={masterRef}
+            onLoad={measureThumb}
             src={captchaImageSrc(challenge.image)}
             alt={t("captcha.rotateAlt")}
             style={{ display: "block", width: "100%", height: "100%", objectFit: "cover" }}
           />
           <img
+            ref={thumbRef}
             src={captchaImageSrc(challenge.thumb)}
             alt=""
             aria-hidden="true"
@@ -71,17 +86,13 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
               position: "absolute",
               left: "50%",
               top: "50%",
-              width: thumbWidth || "65%",
+              width: thumbWidth ? `${thumbWidth}%` : "65%",
               height: "auto",
               transform: `translate(-50%, -50%) rotate(${angle}deg)`,
               transformOrigin: "center",
               pointerEvents: "none",
             }}
-            onLoad={(e) => {
-              const master = e.currentTarget.previousElementSibling as HTMLImageElement | null;
-              if (!master || !master.naturalWidth || !e.currentTarget.naturalWidth) return;
-              setThumbWidth((master.clientWidth * e.currentTarget.naturalWidth) / master.naturalWidth);
-            }}
+            onLoad={measureThumb}
           />
         </div>
       </Card.CaptchaFigure>
@@ -102,7 +113,7 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+          onPointerCancel={() => { dragging.current = false; }}
         >
           <span className="captcha-slider-track" />
           <button

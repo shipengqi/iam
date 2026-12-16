@@ -41,6 +41,7 @@ export function useDraftCollection<TDraft, TServer>(
     patch: (draft, change) => specRef.current.patch(draft, change),
     validate: (draft) => specRef.current.validate?.(draft) ?? null,
     write: (draft, server, operation) => specRef.current.write(draft, server, operation),
+    initialForSave: (operation) => specRef.current.initialForSave?.(operation) ?? null,
     publish: specRef.current.publish
       ? (draft, server) => specRef.current.publish!(draft, server)
       : undefined,

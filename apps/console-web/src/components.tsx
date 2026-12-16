@@ -1,7 +1,7 @@
 import { t } from "./i18n/index.ts";
 // 共享展示组件：Apple 风格外壳、状态、弹窗与作用域栏。
 
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
 import type { DataOrigin } from "./data";
 import type { OrgNode } from "./org-directory.ts";
@@ -13,7 +13,11 @@ import { originLabel, type LoadedCollection } from "./origins.ts";
 import { statusPresentation, type StatusValue } from "./status.ts";
 import { usePendingAction } from "./pending-action.ts";
 import { useAnyWritePending, useWritePending } from "./write-pending.ts";
-import { useConsole } from "./store";
+import { useConsole, useConsoleUI } from "./store";
+import { createModalStack } from "./modal-stack.ts";
+
+const modalStack = createModalStack();
+const ModalDepth = createContext(0);
 
 export function OriginBadge({ origin }: { origin: DataOrigin }) {
   const label = originLabel(origin);
@@ -208,17 +212,21 @@ export function Modal({ title, children, onClose, footer }: {
   onClose: () => void;
   footer?: ReactNode;
 }) {
+  const depth = useContext(ModalDepth);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const remove = modalStack.add(depth, () => closeRef.current());
+    const onKey = (event: KeyboardEvent) => modalStack.escape(event);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => { remove(); window.removeEventListener("keydown", onKey); };
+  }, [depth]);
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">{title}</div>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body"><ModalDepth.Provider value={depth + 1}>{children}</ModalDepth.Provider></div>
         <div className="modal-foot">
           <button className="btn" onClick={onClose}>{t("common.cancel")}</button>
           {footer}
@@ -292,7 +300,7 @@ export function Callout({ tone = "warning", children, className = "" }: {
 }
 
 export function Notice() {
-  const { notice, dismissNotice } = useConsole();
+  const { notice, dismissNotice } = useConsoleUI();
   if (!notice) return null;
   return (
     <div className={`notice ${notice.tone}`} role="status" aria-live="polite">
@@ -305,17 +313,20 @@ export function Notice() {
 
 /** 一次性明文凭据：复制后关闭即清空内存，绝不在本地视图里伪造明文。 */
 export function OneTimeCredentialModal() {
-  const { credential, closeCredential } = useConsole();
+  const { credential, closeCredential } = useConsoleUI();
   const [copied, setCopied] = useState(false);
+  const currentCredential = useRef(credential);
+  currentCredential.current = credential;
 
   useEffect(() => { setCopied(false); }, [credential]);
   if (!credential) return null;
 
-  const copy = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(credential.value);
-    }
-    setCopied(true);
+  const copy = async () => {
+    setCopied(false);
+    try {
+      await navigator.clipboard.writeText(credential.value);
+      if (currentCredential.current === credential) setCopied(true);
+    } catch { /* Keep the plaintext selectable when clipboard access is denied. */ }
   };
 
   return (

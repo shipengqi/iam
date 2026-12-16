@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 // @ts-ignore
 import { test } from "node:test";
+import { clearIDTokenCache } from "../../../packages/sdk-js/src/oauth.ts";
+
 // @ts-ignore
 import { webcrypto } from "node:crypto";
 import {
@@ -24,6 +26,7 @@ interface BrowserMock {
 
 /** 模拟浏览器window/localStorage/sessionStorage/crypto；search 控制回调 URL。 */
 function withBrowser(search: string, fn: (m: BrowserMock) => Promise<void>): Promise<void> {
+  clearIDTokenCache();
   const g = globalThis as any;
   const prev = {
     window: g.window, localStorage: g.localStorage, sessionStorage: g.sessionStorage,

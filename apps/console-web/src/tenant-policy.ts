@@ -250,8 +250,8 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
     ...base,
     auth: {
       ...base.auth,
-      ...(features ? { features } : {}),
-      ...(claims ? { custom_claims: claims } : {}),
+      features: features ?? {},
+      custom_claims: claims ?? {},
       captcha_image_enabled: draft.auth.captchaImageEnabled,
       captcha_behavior_enabled: draft.auth.captchaBehaviorEnabled,
       captcha_behavior_type: draft.auth.captchaBehaviorType,

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import {
   IAMClient,
   type CaptchaAnswer,
@@ -36,10 +36,12 @@ export function Captcha({ client, kind, onChange, refreshKey = 0 }: CaptchaProps
   const [loading, setLoading] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
   const [error, setError] = useState("");
+  const generation = useRef(0);
 
   useEffect(() => {
     setKeyboard(false);
     void load();
+    return () => { generation.current++; };
   }, [client, kind, refreshKey]);
 
   function emit(next: CaptchaAnswer | null) {
@@ -48,21 +50,25 @@ export function Captcha({ client, kind, onChange, refreshKey = 0 }: CaptchaProps
   }
 
   async function load() {
+    const run = ++generation.current;
     setLoading(true);
+    setChallenge(null);
     setError("");
     emit(null);
     setPoints([]);
     setKeyboardPoint({ x: "", y: "" });
     try {
       const next = await client.getCaptcha(kind);
+      if (run !== generation.current) return;
       setChallenge(next);
     } catch {
+      if (run !== generation.current) return;
       // 服务端 message 永不进 UI（error-code.ts 不变量）：统一本地化兜底，
       // 避免英文原文、内部错误码或未认证端点泄露账号存在性。
       setChallenge(null);
       setError(t("captcha.loadFailed"));
     } finally {
-      setLoading(false);
+      if (run === generation.current) setLoading(false);
     }
   }
 
@@ -129,10 +135,10 @@ export function Captcha({ client, kind, onChange, refreshKey = 0 }: CaptchaProps
   // 行为类型只信挑战携带的 behavior；缺省按 click 兼容旧挑战。
   const behavior: CaptchaBehaviorType = challenge.behavior ?? "click";
   if (behavior === "slide") {
-    return <SlideCaptcha challenge={challenge} emit={emit} onRefresh={() => void load()} />;
+    return <SlideCaptcha key={challenge.id} challenge={challenge} emit={emit} onRefresh={() => void load()} />;
   }
   if (behavior === "rotate") {
-    return <RotateCaptcha challenge={challenge} emit={emit} onRefresh={() => void load()} />;
+    return <RotateCaptcha key={challenge.id} challenge={challenge} emit={emit} onRefresh={() => void load()} />;
   }
 
   // 中文模式沿用服务端定制 prompt；英文界面统一用本地提示，避免中英混杂。

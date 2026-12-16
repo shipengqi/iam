@@ -1,6 +1,6 @@
 import { t } from "../i18n/index.ts";
 // 角色与成员绑定
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
@@ -9,7 +9,7 @@ import type { RoleBinding } from "../data.ts";
 import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
-import { inScope, scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
+import { scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
 
 function samePermissions(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id) => b.includes(id));
@@ -29,12 +29,13 @@ export function RolesPage() {
   const rolePage = useConsolePage(
     // 角色作用域由权威绑定派生；传空数组会让组织级角色在范围栏下全部消失。
     (query) => api.loadRolesPage(data.permissions, roleBindings, query),
-    { q: roleQuery, offset: roleOffset, limit: 50 },
+    { q: roleQuery, orgId: scope ?? undefined, offset: roleOffset, limit: 50 },
     // 权限计数与作用域都是对参考数据的投影：参考数据到达或更新后必须重读。
     [data.permissions, roleBindings],
     "roles",
   );
-  const roles = useMemo(() => rolePage.items.filter((role) => inScope(role.scope, scope)), [rolePage.items, scope]);
+  const roles = rolePage.items;
+  useEffect(() => { setRoleOffset(0); }, [scope]);
   const [permissionSearch, setPermissionSearch] = useState("");
   const [permissionQuery, setPermissionQuery] = useState("");
   const [permissionOffset, setPermissionOffset] = useState(0);
@@ -79,10 +80,12 @@ export function RolesPage() {
     if (!addingMember) return;
     let live = true;
     setUserSearching(true);
-    api.loadUsersPage({ q: userSearch, offset: 0, limit: 50 }).then((page) => {
-      if (live) setUserOptions(page.items.map((user) => ({ id: user.id, name: user.name })));
-    }).catch(() => { if (live) setUserOptions([]); }).finally(() => { if (live) setUserSearching(false); });
-    return () => { live = false; };
+    const timer = setTimeout(() => {
+      void api.loadUsersPage({ q: userSearch, offset: 0, limit: 50 }).then((page) => {
+        if (live) setUserOptions(page.items.map((user) => ({ id: user.id, name: user.name })));
+      }).catch(() => { if (live) setUserOptions([]); }).finally(() => { if (live) setUserSearching(false); });
+    }, 275);
+    return () => { live = false; clearTimeout(timer); };
   }, [addingMember, userSearch]);
   const reservedRole = selected?.code.toLowerCase() === "superadmin";
   const canEditRole = !!selected?.code && !reservedRole;

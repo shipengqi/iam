@@ -67,7 +67,7 @@ func (r *Router) listRoles(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	roles, total, err := r.rbacAdminSvc.ListRoles(ctx, q, offset, limit)
+	roles, total, err := r.rbacAdminSvc.ListRoles(ctx, q, offset, limit, c.Query("org_id"))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

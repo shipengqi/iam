@@ -27,6 +27,7 @@ import type { PageKey } from "./types";
 import { resolvePagesOptions, type PagesRuntimeConfig } from "./runtime-config";
 import { ErrorBoundary, ErrorState } from "./error-state.tsx";
 import { resolvePage } from "./page-route.ts";
+import { pageNavigationURL } from "./page-navigation.ts";
 
 /** 把 pages-web 的 i18n / 主题适配到共享视图。App 在 I18nProvider 之外，故单独一层适配器。 */
 function HostedShell({ brand, resolved, onToggleTheme, children }: {
@@ -134,8 +135,7 @@ export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
   }
 
   function navigate(next: PageKey) {
-    const url = new URL(window.location.href);
-    url.pathname = "/" + next;
+    const url = pageNavigationURL(window.location.href, next);
     window.history.pushState({}, "", url);
     setPage(next);
   }

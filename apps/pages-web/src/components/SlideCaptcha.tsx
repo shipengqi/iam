@@ -17,11 +17,21 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
   const width = challenge.width || 300;
   const tileY = challenge.tile_y ?? 0;
   const trackRef = useRef<HTMLDivElement>(null);
+  const masterRef = useRef<HTMLImageElement>(null);
+  const thumbRef = useRef<HTMLImageElement>(null);
   const dragging = useRef(false);
   const xRef = useRef(5);
   const [x, setX] = useState(5);
   const [tileWidth, setTileWidth] = useState(0);
   const [keyboard, setKeyboard] = useState(false);
+
+  function measureTile() {
+    const master = masterRef.current;
+    const thumb = thumbRef.current;
+    if (master?.naturalWidth && thumb?.naturalWidth) {
+      setTileWidth(width * thumb.naturalWidth / master.naturalWidth);
+    }
+  }
 
   const clamp = (value: number) => Math.max(0, Math.min(value, Math.max(0, width - tileWidth)));
 
@@ -79,24 +89,23 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
         <Card.CaptchaFigure style={{ height: "auto", minHeight: 120 }}>
           <div style={{ position: "relative", width: "100%", maxWidth: imageWidth, height: "auto", touchAction: "none" }}>
             <img
+              ref={masterRef}
               src={captchaImageSrc(challenge.image)}
               alt={t("captcha.slideAlt")}
               style={{ display: "block", width: "100%", height: "auto" }}
-              onLoad={(e) => {
-                const thumb = e.currentTarget.nextElementSibling as HTMLImageElement | null;
-                if (!thumb || !e.currentTarget.naturalWidth) return;
-                setTileWidth((width * thumb.naturalWidth) / e.currentTarget.naturalWidth);
-              }}
+              onLoad={measureTile}
             />
             <img
+              ref={thumbRef}
+              onLoad={measureTile}
               src={captchaImageSrc(challenge.thumb)}
               alt=""
               aria-hidden="true"
               style={{
                 position: "absolute",
                 left: `${thumbLeftPercent}%`,
-                top: tileY,
-                width: tileWidth || undefined,
+                top: `${tileY / (challenge.height || 160) * 100}%`,
+                width: tileWidth ? `${tileWidth / width * 100}%` : undefined,
                 height: "auto",
                 pointerEvents: "none",
               }}
@@ -111,7 +120,7 @@ export function SlideCaptcha({ challenge, emit, onRefresh }: SlideCaptchaProps) 
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+          onPointerCancel={() => { dragging.current = false; }}
         >
           <span className="captcha-slider-track" />
           <button

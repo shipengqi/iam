@@ -43,6 +43,7 @@
 
 ### 测试
 
+- **部署环境键一致性单测**：`make test` 的 `platform/deploycontract.TestEnvKeyParity` 因 CLI 读取未声明的 `IAM_USER_PASSWORD` 失败；需按 CLI 配置边界对齐声明或扫描规则，验收以该测试及 `make test` 全绿为准。
 - **浏览器 e2e 14 条失败**：需修复 `branding`、`flows`、`mfa-enroll`、`i18n` 等既有失败并取得全绿记录；不是单纯换环境补跑。
 - **授权面全链路 e2e**：`demo-rp` 的授权码全链路需在真实依赖下跑通并留存记录（全局验收清单）。
 - **SSO 会话单点登出 e2e**：`sso.Store` 契约 S01～S16（含句柄/口令不可互换、跨租户按句柄删除、MaxSessions 淘汰）已在 MemoryStore、miniredis 与真实 Redis 7（`TEST_REDIS_ADDR`）下通过，键布局 `iam:sso:*`、`iam:sso-handle:*`、`iam:sso-user:*`（用户索引为 ZSET，score=到期毫秒）随之在真实 Redis 上确认；登录→单点登出→其他设备会话失效的全链路 e2e 仍未重跑。

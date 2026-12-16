@@ -8,6 +8,9 @@
     "typecheck": "pnpm -r typecheck"
   },
   "devDependencies": {
+    "@types/react-test-renderer": "^19.3.1",
+    "react-test-renderer": "^19.3.1",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.0",
     "vite": "^7.0.0"
   },

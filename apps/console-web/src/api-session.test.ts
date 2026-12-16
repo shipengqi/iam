@@ -6,8 +6,9 @@ import { test } from "node:test";
 // @ts-ignore
 import { webcrypto } from "node:crypto";
 import { api, readConnection, resetTokenSession } from "./api.ts";
-import { storageKeys, tokenStore } from "./oidc.ts";
+import { storageKeys, tokenStore, logout } from "./oidc.ts";
 import { loadConsoleRuntimeConfig } from "./runtime-config.ts";
+import { TokenSession } from "@iam/sdk-js";
 
 function withBrowser(fn: () => Promise<void>): Promise<void> {
   const g = globalThis as any;
@@ -36,6 +37,68 @@ function withBrowser(fn: () => Promise<void>): Promise<void> {
     resetTokenSession();
   });
 }
+
+test("FE-21/30: pagination sends org selection and binding joins index reference rows once", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 3600_000 });
+    const urls: URL[] = [];
+    globalThis.fetch = async input => {
+      urls.push(new URL(String(input), "https://console.example.com"));
+      return new Response(JSON.stringify({ success: true, data: { items: [{ id: "b", user_id: "u", org_id: "o" }, { id: "missing", user_id: "missing", org_id: "missing" }], total: 123, offset: 50, limit: 50 } }));
+    };
+    const users = await api.loadUsersPage({ orgId: "o", offset: 50 });
+    assert.equal(urls[0].pathname, "/api/v1/orgs/o/users"); assert.equal(users.total, 123);
+    await api.loadRolesPage([], [], { orgId: "o", offset: 50 });
+    assert.equal(urls[1].searchParams.get("org_id"), "o");
+    let userReads = 0, orgReads = 0;
+    const references = [{ id: "u", get name() { userReads++; return "User"; } }] as any;
+    const organizations = [{ id: "o", get name() { orgReads++; return "Org"; } }] as any;
+    const bindings = await api.loadBindingsPage(references, organizations);
+    assert.equal(bindings.items[0].userName, "User"); assert.equal(bindings.items[1].userName, "missing");
+    assert.equal(bindings.items[0].org?.name, "Org"); assert.equal(bindings.items[1].org?.name, "missing");
+    assert.deepEqual([userReads, orgReads], [1, 1]);
+    await api.loadBindings(references, organizations);
+    assert.deepEqual([userReads, orgReads], [2, 2]);
+  });
+});
+
+test("FE-26: logout retires the API session so a late refresh cannot restore credentials", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "old", refreshToken: "rt", expiresAt: 1 });
+    let resolve!: (response: Response) => void;
+    let began!: () => void;
+    const started = new Promise<void>(yes => { began = yes; });
+    globalThis.fetch = async input => {
+      if (String(input).endsWith("/oauth2/token")) {
+        began(); return new Promise<Response>(yes => { resolve = yes; });
+      }
+      return new Response("{}");
+    };
+    const pending = api.loadUsers().then(() => null, error => error);
+    await started;
+    await logout();
+    resolve(new Response(JSON.stringify({ access_token: "late", refresh_token: "late-rt", expires_in: 900, token_type: "Bearer" })));
+    assert.equal((await pending)?.code, "UNAUTHORIZED");
+    assert.equal(tokenStore().read(), null);
+  });
+});
+
+test("FE-26: repeated expiry notifications start only one login redirect", async (ctx) => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "old", refreshToken: "rt", expiresAt: 1 });
+    const spy = ctx.mock.method(TokenSession.prototype, "expire");
+    let assigned!: () => void;
+    const redirected = new Promise<void>(yes => { assigned = yes; });
+    let redirects = 0;
+    (globalThis as any).window.location.assign = () => { redirects++; assigned(); };
+    globalThis.fetch = async () => new Response(JSON.stringify({ access_token: "new", expires_in: 900, token_type: "Bearer" }));
+    await assert.rejects(() => api.loadUsers());
+    await redirected;
+    const session = spy.mock.calls[0].this as TokenSession;
+    session.expire();
+    assert.equal(redirects, 1);
+  });
+});
 
 test("401 → 刷新 → 重试成功：loadUsers 拿到真实数据且新 token 写回", async () => {
   await withBrowser(async () => {

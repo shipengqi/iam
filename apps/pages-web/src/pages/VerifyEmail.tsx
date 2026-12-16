@@ -7,13 +7,15 @@ import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
 import { useCaptchaFlow } from "../components/use-captcha-flow";
 import { useI18n } from "../i18n";
+import { stripOneTimeToken } from "../page-navigation.ts";
 
 /** 邮箱验证页：从链接读取 token 自动验证；失败时可输入邮箱重发。 */
 export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
   const { submit, state, reset } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
-  const token = new URLSearchParams(window.location.search).get("token") || "";
+  const [token] = useState(() => new URLSearchParams(window.location.search).get("token") || "");
+  useEffect(stripOneTimeToken, []);
   const [identifier, setIdentifier] = useState("");
   const [submitted, setSubmitted] = useState(false);
   // 一次性 token 的提交闸门：StrictMode 重跑 effect 或 submit 换引用时不再重复提交。

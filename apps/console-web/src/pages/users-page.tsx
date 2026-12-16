@@ -1,6 +1,6 @@
 import { t } from "../i18n/index.ts";
 // 用户目录
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
@@ -36,7 +36,8 @@ export function UsersPage() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [offset, setOffset] = useState(0);
-  const usersPage = useConsolePage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, offset, limit: 50 }, [], "users");
+  const usersPage = useConsolePage((pageQuery) => api.loadUsersPage(pageQuery), { q: query, status, orgId: scope ?? undefined, offset, limit: 50 }, [], "users");
+  useEffect(() => { setOffset(0); }, [scope]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -48,7 +49,7 @@ export function UsersPage() {
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
 
-  const filtered = useMemo(() => usersPage.items.filter((user) => !scope || user.orgIds.includes(scope)), [usersPage.items, scope]);
+  const filtered = usersPage.items;
   const selected = usersPage.items.find((user) => user.id === selectedId) || filtered[0] || null;
   const orgName = (id: string) => directory.name(id);
   // 详情/确认引用的用户只能来自当前页；全局 users 只保留前若干条，越界条目查不到。

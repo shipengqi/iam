@@ -60,6 +60,7 @@ export interface CollectionQuery {
   limit?: number;
   roleId?: string;
   status?: string;
+  orgId?: string;
 }
 
 export interface CollectionPage<T> {
@@ -87,9 +88,12 @@ export function isConnected(): boolean {
 // token 会话：刷新算法/单飞/401 重试都在 SDK TokenSession；
 // app 只注入存储适配（oidc tokenStore）与「凭证失效 → 跳登录」回调。
 let session: TokenSession | null = null;
+let redirectingExpired = false;
 /** 重置 token 会话单例（测试隔离 / 重新登录后清 in-flight 状态）。 */
 export function resetTokenSession(): void {
+  session?.invalidate();
   session = null;
+  redirectingExpired = false;
 }
 
 function tokenSession(): TokenSession {
@@ -106,11 +110,13 @@ function tokenSession(): TokenSession {
       // 凭证彻底失效：清本地会话（TokenSession.expire 已清）后跳托管登录页。
       // 标记原因让托管登录页说明「会话已过期」，并保留当前页供回调后恢复。
       onExpired: () => {
+        if (redirectingExpired) return;
+        redirectingExpired = true;
         // 后台刷新失效：跳转失败时不制造 unhandled rejection，也不猜备用地址。
         // 主登录路径（enterConsole / 重新登录按钮）负责把 code 渲染成显式错误态。
         void login("session-expired", cfg).then((result) => {
           if (!result.ok) console.error("login redirect refused", result.code);
-        });
+        }).catch(() => { console.error("login redirect failed"); });
       },
     });
   }
@@ -371,7 +377,7 @@ export const api = {
   },
 
   async loadUsersPage(query: CollectionQuery = {}): Promise<CollectionPage<User>> {
-    const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listUsers", {}, {
+    const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path(query.orgId ? "listOrgUsers" : "listUsers", query.orgId ? { id: query.orgId } : {}, {
       q: query.q, status: query.status, offset: query.offset ?? 0, limit: query.limit ?? 50,
     }));
     return {
@@ -416,8 +422,10 @@ export const api = {
 
   async loadBindings(users: User[], orgs: Org[]): Promise<RoleBinding[]> {
     const data = await request<{ items?: Json[] }>(path("listBindings", {}, { offset: 0, limit: 200 }));
-    const userName = (id: string) => users.find((u) => u.id === id)?.name || "";
-    const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || "";
+    const usersByID = new Map(users.map((user) => [user.id, user.name]));
+    const orgsByID = new Map(orgs.map((org) => [org.id, org.name]));
+    const userName = (id: string) => usersByID.get(id) || "";
+    const orgName = (id: string) => orgsByID.get(id) || "";
     return (data.items || []).map((raw) => bindingView(raw, userName, orgName));
   },
 
@@ -425,8 +433,10 @@ export const api = {
     const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listBindings", {}, {
       q: query.q, role_id: query.roleId, offset: query.offset ?? 0, limit: query.limit ?? 50,
     }));
-    const userName = (id: string) => users.find((u) => u.id === id)?.name || "";
-    const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || "";
+    const usersByID = new Map(users.map((user) => [user.id, user.name]));
+    const orgsByID = new Map(orgs.map((org) => [org.id, org.name]));
+    const userName = (id: string) => usersByID.get(id) || "";
+    const orgName = (id: string) => orgsByID.get(id) || "";
     return {
       items: (data.items || []).map((raw) => bindingView(raw, userName, orgName)),
       total: Number(data.total || 0),
@@ -445,7 +455,7 @@ export const api = {
   /** 角色目录分页读取；total 来自服务端，不把一页长度误当总数。 */
   async loadRolesPage(permissions: Permission[], bindings: RoleBinding[], query: CollectionQuery = {}): Promise<CollectionPage<Role>> {
     const data = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listRoles", {}, {
-      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
+      q: query.q, org_id: query.orgId, offset: query.offset ?? 0, limit: query.limit ?? 50,
     }));
     const items = rolesFromWire(data.items || [], permissions, bindings);
     return {

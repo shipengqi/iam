@@ -1,13 +1,14 @@
 import { t, useI18n } from "./i18n/index.ts";
 // IAM 管理台外壳：顶栏 + 导航 + 页面容器。
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { DEFAULT_MARK_URL, type ThemeMode } from "@iam/ui";
 import * as session from "./oidc.ts";
 import { enterConsole, LoginRedirectError } from "./console-session.ts";
 import { LOGIN_PAGE_ERROR_KEYS } from "./login-page-url.ts";
 import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
-import { ConsoleProvider, useConsole } from "./store";
+import { ConsoleProvider, useConsole, useConsoleUI } from "./store";
+import type { MessageKey } from "./i18n/messages.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import type { PageKey } from "./data";
 import { ABACPage } from "./pages/abac-page.tsx";
@@ -24,7 +25,7 @@ import { OverviewPage } from "./pages/overview-page.tsx";
 import { UsersPage } from "./pages/users-page.tsx";
 
 // 翻译必须发生在渲染期：模块加载时取一次 t() 会让语言切换后导航仍是旧语言。
-const NAV: { key: PageKey; labelKey: string }[] = [
+const NAV: { key: PageKey; labelKey: MessageKey }[] = [
   { key: "overview", labelKey: "nav.overview" },
   { key: "orgs", labelKey: "nav.orgs" },
   { key: "users", labelKey: "nav.users" },
@@ -69,7 +70,7 @@ function ThemeIcon({ mode }: { mode: ThemeMode }) {
   return <svg {...glyph}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" /></svg>;
 }
 
-function Page() {
+const Page = memo(function Page() {
   const { page } = useConsole();
   switch (page) {
     case "overview": return <OverviewPage />;
@@ -85,11 +86,12 @@ function Page() {
     case "abac": return <ABACPage />;
     case "audit": return <AuditPage />;
   }
-}
+});
 
 function ConsoleShell() {
-  const { page, setPage, data, themeMode, setThemeMode, disconnect, setScope } = useConsole();
-  const { locale, setLocale } = useI18n();
+  const { page, setPage, data, disconnect, setScope } = useConsole();
+  const { themeMode, setThemeMode } = useConsoleUI();
+  const { locale, setLocale, t } = useI18n();
   const [connecting, setConnecting] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -216,6 +218,7 @@ function ConsoleShell() {
 }
 
 export function App() {
+  const { t } = useI18n();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showFallback, setShowFallback] = useState(false);
@@ -229,7 +232,7 @@ export function App() {
     }).catch((reason: unknown) => {
       if (!active) return;
       setError(reason instanceof LoginRedirectError
-        ? t(LOGIN_PAGE_ERROR_KEYS[reason.code])
+        ? t(LOGIN_PAGE_ERROR_KEYS[reason.code] as MessageKey)
         : reason instanceof Error ? reason.message : t("error.consoleLoginFailed"));
     });
     return () => { active = false; };
@@ -245,7 +248,7 @@ export function App() {
   const retryLogin = () => {
     setError(null);
     void session.login().then((result) => {
-      if (!result.ok) setError(t(LOGIN_PAGE_ERROR_KEYS[result.code]));
+      if (!result.ok) setError(t(LOGIN_PAGE_ERROR_KEYS[result.code] as MessageKey));
     }).catch((reason: unknown) => {
       setError(reason instanceof Error ? reason.message : t("error.loginRedirectFailed"));
     });
