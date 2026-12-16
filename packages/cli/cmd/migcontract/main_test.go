@@ -170,3 +170,25 @@ func TestCLIContractCommands(t *testing.T) {
 		t.Fatalf("rendered conflict = %q", out)
 	}
 }
+
+func TestCLIPlanSkipsBlankAppliedLines(t *testing.T) {
+	dir := t.TempDir()
+	applied := filepath.Join(dir, "applied.txt")
+	if err := os.WriteFile(applied, []byte("\n000001\n  \n\t\n000002\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(repoRoot(t), "migrations")
+	out := captureStdout(t, func() {
+		if err := planCmd([]string{
+			"--root", root, "--dialect", "postgres", "--max", "3", "--applied", applied,
+		}); err != nil {
+			t.Errorf("plan: %v", err)
+		}
+	})
+	if strings.Count(out, "skip ") != 2 {
+		t.Fatalf("skip count wrong: %q", out)
+	}
+	if strings.Count(out, "apply ") != 1 {
+		t.Fatalf("apply count wrong: %q", out)
+	}
+}

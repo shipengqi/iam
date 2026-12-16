@@ -96,7 +96,11 @@ func planCmd(args []string) error {
 		defer file.Close()
 		scanner := bufio.NewScanner(file)
 		for scanner.Scan() {
-			version, err := migrate.ParseVersion(strings.TrimSpace(scanner.Text()) + "_x")
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			version, err := migrate.ParseVersion(line + "_x")
 			if err != nil {
 				return err
 			}

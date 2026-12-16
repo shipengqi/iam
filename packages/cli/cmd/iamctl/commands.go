@@ -1,6 +1,14 @@
 package main
 
 import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+
 	"github.com/spf13/cobra"
 )
 
@@ -32,7 +40,7 @@ func tenantCmd() *cobra.Command {
 			Short: "Get a tenant",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return apiCall("GET", "/api/v1/tenants/"+args[0], nil)
+				return apiCall("GET", "/api/v1/tenants/"+url.PathEscape(args[0]), nil)
 			},
 		},
 		&cobra.Command{
@@ -40,7 +48,7 @@ func tenantCmd() *cobra.Command {
 			Short: "Get tenant config (SSO/password/login policies)",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return apiCall("GET", "/api/v1/tenants/"+args[0]+"/config", nil)
+				return apiCall("GET", "/api/v1/tenants/"+url.PathEscape(args[0])+"/config", nil)
 			},
 		},
 		&cobra.Command{
@@ -48,7 +56,7 @@ func tenantCmd() *cobra.Command {
 			Short: "Delete a tenant",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return apiCall("DELETE", "/api/v1/tenants/"+args[0], nil)
+				return apiCall("DELETE", "/api/v1/tenants/"+url.PathEscape(args[0]), nil)
 			},
 		},
 	)
@@ -78,7 +86,7 @@ func orgCmd() *cobra.Command {
 		Short: "Move an organization",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return apiCall("PATCH", "/api/v1/orgs/"+args[0]+"/move", map[string]string{"parent_id": newParent})
+			return apiCall("PATCH", "/api/v1/orgs/"+url.PathEscape(args[0])+"/move", map[string]string{"parent_id": newParent})
 		},
 	}
 	move.Flags().StringVar(&newParent, "parent", "", "new parent org ID (empty for root)")
@@ -96,7 +104,7 @@ func orgCmd() *cobra.Command {
 			Short: "List organization descendants",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return apiCall("GET", "/api/v1/orgs/"+args[0]+"/descendants", nil)
+				return apiCall("GET", "/api/v1/orgs/"+url.PathEscape(args[0])+"/descendants", nil)
 			},
 		},
 	)
@@ -105,11 +113,16 @@ func orgCmd() *cobra.Command {
 
 func userCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "user", Short: "Manage users"}
-	var phone, email, password, displayName, status string
+	var phone, email, displayName, status string
+	var passwordStdin bool
 	create := &cobra.Command{
 		Use:   "create",
 		Short: "Create a user",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			password, err := resolveUserPassword(cmd, passwordStdin)
+			if err != nil {
+				return err
+			}
 			return apiCall("POST", "/api/v1/users", map[string]string{
 				"phone": phone, "email": email, "password": password, "display_name": displayName,
 			})
@@ -117,16 +130,15 @@ func userCmd() *cobra.Command {
 	}
 	create.Flags().StringVar(&phone, "phone", "", "phone number")
 	create.Flags().StringVar(&email, "email", "", "email")
-	create.Flags().StringVar(&password, "password", "", "password (required)")
+	create.Flags().BoolVar(&passwordStdin, "password-stdin", false, "read password from stdin")
 	create.Flags().StringVar(&displayName, "name", "", "display name")
-	_ = create.MarkFlagRequired("password")
 
 	setStatus := &cobra.Command{
 		Use:   "status <id>",
 		Short: "Set user status (active/suspended)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return apiCall("PATCH", "/api/v1/users/"+args[0]+"/status", map[string]string{"status": status})
+			return apiCall("PATCH", "/api/v1/users/"+url.PathEscape(args[0])+"/status", map[string]string{"status": status})
 		},
 	}
 	setStatus.Flags().StringVar(&status, "value", "active", "status value")
@@ -144,7 +156,7 @@ func userCmd() *cobra.Command {
 			Short: "Get a user",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return apiCall("GET", "/api/v1/users/"+args[0], nil)
+				return apiCall("GET", "/api/v1/users/"+url.PathEscape(args[0]), nil)
 			},
 		},
 		&cobra.Command{
@@ -152,9 +164,57 @@ func userCmd() *cobra.Command {
 			Short: "Delete a user",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return apiCall("DELETE", "/api/v1/users/"+args[0], nil)
+				return apiCall("DELETE", "/api/v1/users/"+url.PathEscape(args[0]), nil)
 			},
 		},
 	)
 	return cmd
+}
+
+// passwordEnv is the environment variable carrying the new user's password.
+// Command-line flags are avoided because argv is visible to other processes.
+const passwordEnv = "IAM_USER_PASSWORD"
+
+// resolveUserPassword resolves a password without accepting it as a CLI flag:
+// explicit --password-stdin first, then IAM_USER_PASSWORD, then an interactive
+// terminal prompt. Non-interactive stdin without --password-stdin is an error
+// so scripts fail loudly instead of hanging.
+func resolveUserPassword(cmd *cobra.Command, fromStdin bool) (string, error) {
+	if fromStdin {
+		password, err := readPasswordLine(cmd.InOrStdin())
+		if err != nil {
+			return "", err
+		}
+		if password == "" {
+			return "", errors.New("password read from stdin is empty")
+		}
+		return password, nil
+	}
+	if password := os.Getenv(passwordEnv); password != "" {
+		return password, nil
+	}
+	if in, ok := cmd.InOrStdin().(*os.File); ok {
+		if info, err := in.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			fmt.Fprint(cmd.ErrOrStderr(), "Password: ")
+			password, err := readPasswordLine(in)
+			if err != nil {
+				return "", err
+			}
+			if password == "" {
+				return "", errors.New("password is empty")
+			}
+			return password, nil
+		}
+	}
+	return "", fmt.Errorf("password required: pass --password-stdin or set %s", passwordEnv)
+}
+
+// readPasswordLine reads one line from r, stripping only the trailing line
+// ending so leading/trailing spaces remain part of the password.
+func readPasswordLine(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }
