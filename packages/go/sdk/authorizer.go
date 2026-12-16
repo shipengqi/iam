@@ -201,8 +201,19 @@ func authorizerCredentials(cfg AuthorizerConfig) (credentials.TransportCredentia
 	if (cfg.CertFile == "") != (cfg.KeyFile == "") {
 		return nil, fmt.Errorf("sdk: cert and key must be provided together")
 	}
-	pool := x509.NewCertPool()
+	tlsCfg, err := authorizerTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return credentials.NewTLS(tlsCfg), nil
+}
+
+// authorizerTLSConfig 构造 mTLS 客户端配置。未配置 CACertFile 时保持
+// RootCAs 为 nil，让 crypto/tls 使用系统根证书；空 CertPool 会拒绝所有服务端证书。
+func authorizerTLSConfig(cfg AuthorizerConfig) (*tls.Config, error) {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.ServerName}
 	if cfg.CACertFile != "" {
+		pool := x509.NewCertPool()
 		pem, err := os.ReadFile(cfg.CACertFile)
 		if err != nil {
 			return nil, fmt.Errorf("sdk: read CA cert: %w", err)
@@ -210,8 +221,8 @@ func authorizerCredentials(cfg AuthorizerConfig) (credentials.TransportCredentia
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, fmt.Errorf("sdk: invalid CA cert PEM")
 		}
+		tlsCfg.RootCAs = pool
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: cfg.ServerName}
 	if cfg.CertFile != "" {
 		pair, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
 		if err != nil {
@@ -219,5 +230,5 @@ func authorizerCredentials(cfg AuthorizerConfig) (credentials.TransportCredentia
 		}
 		tlsCfg.Certificates = []tls.Certificate{pair}
 	}
-	return credentials.NewTLS(tlsCfg), nil
+	return tlsCfg, nil
 }

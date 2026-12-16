@@ -45,6 +45,11 @@ func Require(decider Decider, action string, resource ResourceFunc, attrs AttrsF
 				http.Error(w, "no handler", http.StatusInternalServerError)
 				return
 			}
+			if decider == nil {
+				// 未配置决策器时 fail-closed，避免 nil 接口调用 panic。
+				http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			token, ok := bearerToken(r)
 			if !ok {
 				w.Header().Set("WWW-Authenticate", "Bearer")
@@ -69,9 +74,17 @@ func Require(decider Decider, action string, resource ResourceFunc, attrs AttrsF
 			if attrs != nil {
 				extra = attrs(r)
 			}
-			decision, err := decider.Decide(r.Context(), IntrospectInput{
+			input := IntrospectInput{
 				Token: token, Resource: res, Action: act, Attrs: extra,
-			})
+			}
+			if proof := r.Header.Get("DPoP"); proof != "" {
+				// DPoP-bound token 的持有证明与被保护请求的目标一起交给决策器，
+				// 由 auth-service 按 htm/htu 校验；中间件不自行验签。
+				input.DPoP = proof
+				input.DPoPMethod = r.Method
+				input.DPoPURL = requestAbsoluteURL(r)
+			}
+			decision, err := decider.Decide(r.Context(), input)
 			if err != nil {
 				// 决策不可得时 fail-closed：不降级、不放行。
 				http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
@@ -99,16 +112,45 @@ func PatternResource(r *http.Request) string {
 	if pattern == "" {
 		return ""
 	}
-	// 形如 "[METHOD ][HOST]/PATH"，URL 段总是以 / 开头。
-	for _, field := range strings.Fields(pattern) {
-		if strings.HasPrefix(field, "/") {
-			pattern = field
-			break
+	// 形如 "[METHOD ][HOST]/PATH"：先去掉可选的 METHOD，再截掉 HOST，
+	// 保留以 / 开头的路径模板。
+	fields := strings.Fields(pattern)
+	if len(fields) == 0 {
+		return ""
+	}
+	pattern = fields[0]
+	if len(fields) > 1 && !strings.Contains(pattern, "/") {
+		pattern = fields[1]
+	}
+	if !strings.HasPrefix(pattern, "/") {
+		idx := strings.IndexByte(pattern, '/')
+		if idx < 0 {
+			return ""
 		}
+		pattern = pattern[idx:]
 	}
 	pattern = strings.TrimSuffix(pattern, "{$}")
 	replacer := strings.NewReplacer("{", ":", "}", "")
 	return replacer.Replace(pattern)
+}
+
+// requestAbsoluteURL 把服务端收到的请求还原成绝对 URL，供 DPoP htu 比对。
+func requestAbsoluteURL(r *http.Request) string {
+	if r.URL.IsAbs() {
+		return r.URL.String()
+	}
+	u := *r.URL
+	u.Host = r.Host
+	if u.Scheme == "" {
+		u.Scheme = "https"
+		if r.TLS == nil && (strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1")) {
+			u.Scheme = "http"
+		}
+	}
+	if u.Host == "" {
+		return r.URL.RequestURI()
+	}
+	return u.String()
 }
 
 // DefaultAttrs 派生服务端不覆盖的环境属性：request.path 与 remote IP。

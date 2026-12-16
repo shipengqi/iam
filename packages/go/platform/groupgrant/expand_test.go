@@ -108,3 +108,40 @@ func TestExpandOnlyRequestedSubject(t *testing.T) {
 		t.Fatalf("bindings = %+v, want only u2", got)
 	}
 }
+
+// CORE-25 回归：菱形 DAG 的深度判定必须与输入边顺序无关，按最短路径层数计算。
+// 旧 DFS 先走长路径会把共享节点标记成深层，进而误报 ErrDepthExceeded。
+func TestExpandDiamondDAGDepthIsOrderIndependent(t *testing.T) {
+	base := []groupgrant.Member{
+		member("g0", "s1", "Group"),
+		member("s1", "target", "Group"),
+		member("target", "c1", "Group"),
+		member("c1", "c2", "Group"),
+		member("c2", "c3", "Group"),
+		member("c3", "u1", "User"),
+		member("g0", "l1", "Group"),
+		member("l1", "l2", "Group"),
+		member("l2", "l3", "Group"),
+		member("l3", "l4", "Group"),
+		member("l4", "l5", "Group"),
+		member("l5", "l6", "Group"),
+		member("l6", "target", "Group"),
+	}
+	reversed := make([]groupgrant.Member, len(base))
+	for i := range base {
+		reversed[len(base)-1-i] = base[i]
+	}
+	for name, members := range map[string][]groupgrant.Member{"forward": base, "reverse": reversed} {
+		t.Run(name, func(t *testing.T) {
+			got, err := (groupgrant.Expander{}).Expand(context.Background(), "t1",
+				groupgrant.NewGraph(members, []string{"u1"}),
+				[]groupgrant.Binding{{TenantID: "t1", GroupID: "g0", RoleCode: "reader"}}, "")
+			if err != nil {
+				t.Fatalf("diamond must not fail depth check: %v", err)
+			}
+			if len(got) != 1 || got[0].Subject != "u1" {
+				t.Fatalf("bindings = %+v, want u1", got)
+			}
+		})
+	}
+}

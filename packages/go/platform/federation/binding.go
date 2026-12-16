@@ -260,7 +260,11 @@ func NewBindingStore(store *db.Store) *BindingStore {
 }
 
 func (b *BindingStore) scoped(ctx context.Context, tenantID string) (*gorm.DB, error) {
-	return db.QueryTenant(domain.WithTenant(ctx, tenantID), b.store)
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return db.QueryTenant(bound, b.store)
 }
 
 // Resolve 按稳定来源解析用户。未绑定时只有在显式开启 JIT 且邮箱不属于任何既有账号
@@ -272,7 +276,11 @@ func (b *BindingStore) Resolve(ctx context.Context, tenantID string, src Source,
 	if err := src.Validate(); err != nil {
 		return nil, err
 	}
-	scoped, err := b.scoped(ctx, tenantID)
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	scoped, err := b.scoped(bound, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -295,25 +303,25 @@ func (b *BindingStore) Resolve(ctx context.Context, tenantID string, src Source,
 	if !cfg.JITProvisioning {
 		return nil, ErrIdentityNotFound
 	}
-	if ident != nil && ident.Email != "" {
-		// 邮箱已被任何账号占用都不建号：声明是否验证都不能把资料相似
-		// 变成账号接管，且数据库唯一索引冲突不应作为隐式合并的证据。
-		var existing domain.User
-		err := scoped.Where("lower(email) = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&existing).Error
-		if err == nil {
-			// 邮箱相同不构成合并授权；即使该邮箱来自已验证声明也不得接管账号。
-			return nil, ErrEmailInUse
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-	}
 	var created *domain.User
-	txCtx := domain.WithTenant(ctx, tenantID)
-	err = b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
+	err = b.store.Within(bound, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
 		tx, err := b.scoped(txCtx, tenantID)
 		if err != nil {
 			return err
+		}
+		if ident != nil && ident.Email != "" {
+			// 邮箱已被任何账号占用都不建号：声明是否验证都不能把资料相似
+			// 变成账号接管，且数据库唯一索引冲突不应作为隐式合并的证据。
+			// 检查必须与建号处于同一事务，避免并发预置绕过占用判定。
+			var existing domain.User
+			err := tx.Where("lower(email) = ? AND deleted_at IS NULL", strings.ToLower(ident.Email)).First(&existing).Error
+			if err == nil {
+				// 邮箱相同不构成合并授权；即使该邮箱来自已验证声明也不得接管账号。
+				return ErrEmailInUse
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
 		}
 		user, err := createUser(tx, tenantID, src, ident)
 		if err != nil {
@@ -355,6 +363,14 @@ func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.Federate
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
+	user := newJITUser(tenantID, src, ident, secret, time.Now().UTC())
+	if err := tx.Create(user).Error; err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+func newJITUser(tenantID string, src Source, ident *domain.FederatedIdentity, secret []byte, now time.Time) *domain.User {
 	// A generated secret that the user never receives is not a local login factor.
 	// JIT provisions only the external binding; local credentials need enrollment
 	// or an explicitly authorized account recovery operation.
@@ -378,11 +394,10 @@ func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.Federate
 		username = "user"
 	}
 	username = fmt.Sprintf("%s-%s", username, base64.RawURLEncoding.EncodeToString(secret[:4]))
-	now := time.Now().UTC()
 	user := &domain.User{
 		ID:       "u_" + base64.RawURLEncoding.EncodeToString(secret[:12]),
 		TenantID: tenantID, Username: username,
-		Status: domain.AccountActive, CreatedAt: now, UpdatedAt: now,
+		Status: domain.AccountActive, CredentialVersion: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	if ident != nil {
 		user.Email = strings.ToLower(ident.Email)
@@ -398,10 +413,7 @@ func createUser(tx *gorm.DB, tenantID string, src Source, ident *domain.Federate
 	if user.DisplayName == "" {
 		user.DisplayName = username
 	}
-	if err := tx.Create(user).Error; err != nil {
-		return nil, err
-	}
-	return user, nil
+	return user
 }
 
 func newIdentity(tenantID, userID string, src Source, metadata string) (*domain.Identity, error) {
@@ -459,7 +471,10 @@ func (b *BindingStore) Bind(ctx context.Context, tenantID, userID string, src So
 		return err
 	}
 	ev.Method = MethodSelfService
-	txCtx := domain.WithTenant(ctx, tenantID)
+	txCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
 	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
 		tx, err := b.scoped(txCtx, tenantID)
 		if err != nil {
@@ -522,7 +537,10 @@ func (b *BindingStore) Prebind(ctx context.Context, tenantID, actorID, userID st
 	if err := src.Validate(); err != nil {
 		return err
 	}
-	txCtx := domain.WithTenant(ctx, tenantID)
+	txCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
 	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
 		tx, err := b.scoped(txCtx, tenantID)
 		if err != nil {
@@ -573,7 +591,10 @@ func (b *BindingStore) Unbind(ctx context.Context, tenantID, userID, providerKey
 	if err := RequireRecentAuth(ev); err != nil {
 		return err
 	}
-	txCtx := domain.WithTenant(ctx, tenantID)
+	txCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
 	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
 		tx, err := b.scoped(txCtx, tenantID)
 		if err != nil {

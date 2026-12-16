@@ -116,7 +116,7 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 	if i.clientID != "" {
 		// 调用方凭证占据 Authorization；被检查的 token 只在 body 中传递，
 		// 避免把「调用方身份」和「被检查对象」混在同一个 header。
-		req.SetBasicAuth(i.clientID, i.secret)
+		req.SetBasicAuth(url.QueryEscape(i.clientID), url.QueryEscape(i.secret))
 	} else {
 		req.Header.Set("Authorization", "Bearer "+in.Token)
 	}

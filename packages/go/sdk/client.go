@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -78,6 +79,19 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}, nil
 }
 
+// maxResponseBytes 限制 SDK 读取的响应体大小，防止恶意/异常服务端耗尽内存。
+const maxResponseBytes = 1 << 20
+
+func decodeJSONLimited(body io.Reader, out any) error {
+	return json.NewDecoder(io.LimitReader(body, maxResponseBytes)).Decode(out)
+}
+
+// drainAndClose 读完（有界）并关闭响应体，让连接可复用；错误响应同样适用。
+func drainAndClose(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxResponseBytes))
+	_ = body.Close()
+}
+
 // parEndpoint 读取 well-known 文档里的 PAR 端点。取不到时返回空串：
 // 调用方在需要 PAR 时得到明确错误，而不是被猜出来的地址静默带偏。
 func parEndpoint(ctx context.Context, issuer string, httpClient *http.Client) string {
@@ -90,14 +104,14 @@ func parEndpoint(ctx context.Context, issuer string, httpClient *http.Client) st
 	if err != nil {
 		return ""
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
 	var doc struct {
 		PAREndpoint string `json:"pushed_authorization_request_endpoint"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := decodeJSONLimited(resp.Body, &doc); err != nil {
 		return ""
 	}
 	return doc.PAREndpoint
@@ -136,12 +150,12 @@ func (c *Client) AuthCodeURLPushed(ctx context.Context, state, codeChallenge str
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	var body struct {
 		RequestURI string `json:"request_uri"`
 		Error      string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := decodeJSONLimited(resp.Body, &body); err != nil {
 		return "", fmt.Errorf("sdk: par response: %w", err)
 	}
 	if resp.StatusCode != http.StatusCreated || body.RequestURI == "" {
@@ -227,12 +241,12 @@ func (c *Client) Userinfo(ctx context.Context, accessToken string, subject ...st
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("sdk: userinfo failed (%d)", resp.StatusCode)
 	}
 	var claims map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil {
+	if err := decodeJSONLimited(resp.Body, &claims); err != nil {
 		return nil, err
 	}
 	if len(subject) > 0 && (subject[0] == "" || claims["sub"] != subject[0]) {
@@ -273,10 +287,10 @@ func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenRespo
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
 	var tokens TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
+	if err := decodeJSONLimited(resp.Body, &tokens); err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {

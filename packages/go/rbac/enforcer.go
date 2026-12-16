@@ -163,7 +163,7 @@ type tenantSnapshot struct {
 	bindings      []RoleBinding
 	orgPaths      map[string]string
 	roleHierarchy *RoleHierarchy
-	abacPolicies  []ABACPolicy
+	abacPolicies  []compiledABACPolicy
 	exclusions    []RoleExclusion
 	loadedAt      time.Time
 	version       int64
@@ -339,6 +339,7 @@ func (e *Enforcer) Check(ctx context.Context, tenantID, subject, resource, actio
 //
 // 兄弟组织、后代组织上的绑定不会向上生效。
 func (e *Enforcer) CheckInOrg(ctx context.Context, tenantID, subject, orgID, resource, action string) (bool, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
 	if tenantID == "" || subject == "" || resource == "" || action == "" {
 		return false, fmt.Errorf("rbac: tenant/subject/resource/action required")
 	}
@@ -447,7 +448,10 @@ func (e *Enforcer) getSnapshot(ctx context.Context, tenantID string) (*tenantSna
 				continue
 			}
 		}
-		snap = newTenantSnapshot(view)
+		snap, err = newTenantSnapshot(view)
+		if err != nil {
+			return nil, err
+		}
 		e.publish(tenantID, snap)
 		return snap, nil
 	}
@@ -475,20 +479,33 @@ func (e *Enforcer) cachedSnapshot(ctx context.Context, tenantID string, authorit
 	return snap, nil
 }
 
-func newTenantSnapshot(view PolicyView) *tenantSnapshot {
+func newTenantSnapshot(view PolicyView) (*tenantSnapshot, error) {
 	hierarchy := view.RoleHierarchy
 	if hierarchy == nil {
 		hierarchy = NewRoleHierarchy(nil)
 	}
+	// ABAC 条件树在快照加载时一次性解码并校验，判定热路径不再重复
+	// JSON 往返；非法条件让整份快照加载失败（fail-closed）。
+	abacPolicies := make([]compiledABACPolicy, 0, len(view.ABACPolicies))
+	for _, policy := range view.ABACPolicies {
+		if !policy.Enabled {
+			continue
+		}
+		compiled, err := compileABACPolicy(policy)
+		if err != nil {
+			return nil, err
+		}
+		abacPolicies = append(abacPolicies, compiled)
+	}
 	snap := &tenantSnapshot{policies: view.Policies, bindings: view.Bindings, orgPaths: view.OrgPaths,
-		roleHierarchy: hierarchy, abacPolicies: view.ABACPolicies, exclusions: view.Exclusions,
+		roleHierarchy: hierarchy, abacPolicies: abacPolicies, exclusions: view.Exclusions,
 		version: view.Version, loadedAt: time.Now(), enforcers: map[string]*casbin.Enforcer{}}
 	for _, binding := range view.Bindings {
 		if binding.ExpiresAt != nil && (snap.validUntil.IsZero() || binding.ExpiresAt.Before(snap.validUntil)) {
 			snap.validUntil = *binding.ExpiresAt
 		}
 	}
-	return snap
+	return snap, nil
 }
 
 // publish 发布租户快照，并在超过上限时淘汰最久未用的租户快照。

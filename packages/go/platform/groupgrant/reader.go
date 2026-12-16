@@ -8,6 +8,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/rbac"
+	"gorm.io/gorm"
 )
 
 // Reader 是 groupgrant 的存储 adapter：只读当前有效的组绑定与组成员，
@@ -84,9 +85,8 @@ func (r *Reader) load(ctx context.Context, tenantID, groupID, subject string) ([
 	if groupID != "" {
 		query = query.Where("group_role_bindings.group_id = ?", groupID)
 	}
-	if subject != "" {
-		query = query.Where("EXISTS (SELECT 1 FROM scim_group_members m WHERE m.tenant_id = group_role_bindings.tenant_id AND m.group_id = group_role_bindings.group_id AND m.member_type = ? AND m.member_id = ?)", "User", subject)
-	}
+	// subject 收窄在展开阶段完成：嵌套组成员不一定是绑定组的直接成员，
+	// 用直接成员 EXISTS 过滤会把经子组继承的授权漏掉。
 	err = query.Find(&rows).Error
 	if err != nil {
 		return nil, err
@@ -100,13 +100,7 @@ func (r *Reader) load(ctx context.Context, tenantID, groupID, subject string) ([
 		return nil, err
 	}
 	var members []Member
-	memberQ := memberQuery.Table("scim_group_members").
-		Select("tenant_id, group_id, member_id, member_type").
-		Where("member_type = ?", "User")
-	if subject != "" {
-		memberQ = memberQ.Where("member_id = ?", subject)
-	}
-	if err := memberQ.Find(&members).Error; err != nil {
+	if err := buildMemberQuery(memberQuery, subject).Find(&members).Error; err != nil {
 		return nil, err
 	}
 	activeUsers := []string{}
@@ -132,6 +126,19 @@ func (r *Reader) load(ctx context.Context, tenantID, groupID, subject string) ([
 		})
 	}
 	return r.expand.Expand(ctx, tenantID, NewGraph(members, activeUsers), bindings, subject)
+}
+
+// buildMemberQuery 读取组成员边（User 与嵌套 Group），并过滤掉已软删组
+// 自身作为容器的成员行：软删的嵌套组不能继续向下展开用户。
+func buildMemberQuery(query *gorm.DB, subject string) *gorm.DB {
+	query = query.Table("scim_group_members").
+		Select("scim_group_members.tenant_id, scim_group_members.group_id, scim_group_members.member_id, scim_group_members.member_type").
+		Joins("JOIN scim_groups ON scim_groups.id = scim_group_members.group_id AND scim_groups.tenant_id = scim_group_members.tenant_id AND scim_groups.deleted_at IS NULL")
+	if subject != "" {
+		// 保留全部 Group 边用于遍历嵌套组，只把 User 行收窄到目标主体。
+		query = query.Where("scim_group_members.member_type <> ? OR scim_group_members.member_id = ?", "User", subject)
+	}
+	return query
 }
 
 var _ interface {

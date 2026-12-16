@@ -52,6 +52,32 @@ type Condition struct {
 	Extra map[string]any `json:"-"`
 }
 
+// compiledABACPolicy 是快照内已解码并校验过的 ABAC 策略，避免每次判定重复
+// Marshal/Unmarshal 条件树。
+type compiledABACPolicy struct {
+	policy ABACPolicy
+	cond   Condition
+	empty  bool
+}
+
+func compileABACPolicy(policy ABACPolicy) (compiledABACPolicy, error) {
+	if len(policy.Conditions) == 0 {
+		return compiledABACPolicy{policy: policy, empty: true}, nil
+	}
+	cond, err := decodeCondition(policy.Conditions)
+	if err != nil {
+		return compiledABACPolicy{}, fmt.Errorf("rbac: invalid ABAC conditions on %s: %w", policy.ID, err)
+	}
+	return compiledABACPolicy{policy: policy, cond: cond, empty: cond.empty()}, nil
+}
+
+func (p compiledABACPolicy) matches(attrs map[string]any) (bool, error) {
+	if p.empty {
+		return true, nil // 无条件 = 对该资源/动作全量生效
+	}
+	return p.cond.match(attrs)
+}
+
 func decodeCondition(raw map[string]any) (Condition, error) {
 	if raw == nil {
 		return Condition{}, nil
@@ -85,6 +111,7 @@ func (e *Enforcer) CheckWithAttributes(ctx context.Context, tenantID, subject, o
 }
 
 func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
 	en, err := e.enforcerForSnapshot(snap, tenantID, orgID)
 	if err != nil {
 		return false, err
@@ -111,9 +138,10 @@ func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, or
 	resolved["request.resource"] = resource
 	resolved["request.action"] = strings.ToLower(action)
 
-	policies := make([]ABACPolicy, 0, len(snap.abacPolicies))
-	for _, policy := range snap.abacPolicies {
-		if !policy.Enabled || policy.TenantID != "" && policy.TenantID != tenantID {
+	policies := make([]compiledABACPolicy, 0, len(snap.abacPolicies))
+	for _, compiled := range snap.abacPolicies {
+		policy := compiled.policy
+		if policy.TenantID != "" && policy.TenantID != tenantID {
 			continue
 		}
 		if policy.Action != "*" && !strings.EqualFold(policy.Action, action) {
@@ -122,21 +150,21 @@ func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, or
 		if policy.Resource != "*" && !util.KeyMatch2(resource, policy.Resource) {
 			continue
 		}
-		policies = append(policies, policy)
+		policies = append(policies, compiled)
 	}
 	// 高优先级先评估；同优先级按 ID 稳定排序。
 	sort.SliceStable(policies, func(i, j int) bool {
-		if policies[i].Priority != policies[j].Priority {
-			return policies[i].Priority > policies[j].Priority
+		if policies[i].policy.Priority != policies[j].policy.Priority {
+			return policies[i].policy.Priority > policies[j].policy.Priority
 		}
-		return policies[i].ID < policies[j].ID
+		return policies[i].policy.ID < policies[j].policy.ID
 	})
 
 	for _, policy := range policies {
-		if !strings.EqualFold(policy.Effect, "deny") {
+		if !strings.EqualFold(policy.policy.Effect, "deny") {
 			continue
 		}
-		matched, err := policyMatches(policy, resolved)
+		matched, err := policy.matches(resolved)
 		if err != nil {
 			return false, err
 		}
@@ -148,10 +176,10 @@ func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, or
 		return true, nil
 	}
 	for _, policy := range policies {
-		if !strings.EqualFold(policy.Effect, "allow") {
+		if !strings.EqualFold(policy.policy.Effect, "allow") {
 			continue
 		}
-		matched, err := policyMatches(policy, resolved)
+		matched, err := policy.matches(resolved)
 		if err != nil {
 			return false, err
 		}
@@ -160,20 +188,6 @@ func (e *Enforcer) checkWithSnapshot(snap *tenantSnapshot, tenantID, subject, or
 		}
 	}
 	return false, nil
-}
-
-func policyMatches(policy ABACPolicy, attrs map[string]any) (bool, error) {
-	if len(policy.Conditions) == 0 {
-		return true, nil // 无条件 = 对该资源/动作全量生效
-	}
-	cond, err := decodeCondition(policy.Conditions)
-	if err != nil {
-		return false, fmt.Errorf("rbac: invalid ABAC conditions on %s: %w", policy.ID, err)
-	}
-	if cond.empty() {
-		return true, nil
-	}
-	return cond.match(attrs)
 }
 
 func (c Condition) match(attrs map[string]any) (bool, error) {
@@ -273,6 +287,16 @@ func resolveValue(raw any, attrs map[string]any) (any, bool) {
 			out = append(out, resolved)
 		}
 		return out, true
+	case []string:
+		out := make([]any, 0, len(value))
+		for _, item := range value {
+			resolved, ok := resolveValue(item, attrs)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, resolved)
+		}
+		return out, true
 	case map[string]any:
 		out := make(map[string]any, len(value))
 		for key, item := range value {
@@ -285,6 +309,22 @@ func resolveValue(raw any, attrs map[string]any) (any, bool) {
 		return out, true
 	default:
 		return raw, true
+	}
+}
+
+// asAnySlice 接受 JSON 解码得到的 []any 与 Go 调用方直接传入的 []string。
+func asAnySlice(value any) ([]any, bool) {
+	switch v := value.(type) {
+	case []any:
+		return v, true
+	case []string:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = item
+		}
+		return out, true
+	default:
+		return nil, false
 	}
 }
 
@@ -312,7 +352,7 @@ func compare(actual, expected any, op string) (bool, error) {
 			return cmp <= 0, nil
 		}
 	case "in", "not_in":
-		items, ok := expected.([]any)
+		items, ok := asAnySlice(expected)
 		if !ok {
 			return false, fmt.Errorf("rbac: ABAC %s expects an array value", op)
 		}
@@ -331,14 +371,16 @@ func compare(actual, expected any, op string) (bool, error) {
 		switch value := actual.(type) {
 		case string:
 			return strings.Contains(value, fmt.Sprint(expected)), nil
-		case []any:
-			for _, item := range value {
+		default:
+			items, ok := asAnySlice(value)
+			if !ok {
+				return false, nil
+			}
+			for _, item := range items {
 				if valuesEqual(item, expected) {
 					return true, nil
 				}
 			}
-			return false, nil
-		default:
 			return false, nil
 		}
 	case "starts_with":
@@ -418,6 +460,8 @@ func isEmpty(value any) bool {
 	case string:
 		return strings.TrimSpace(v) == ""
 	case []any:
+		return len(v) == 0
+	case []string:
 		return len(v) == 0
 	case map[string]any:
 		return len(v) == 0
@@ -502,7 +546,7 @@ func ValidateCondition(raw map[string]any) error {
 		return fmt.Errorf("rbac: ABAC condition missing value")
 	}
 	if strings.EqualFold(op, "in") || strings.EqualFold(op, "not_in") {
-		if _, ok := value.([]any); !ok {
+		if _, ok := asAnySlice(value); !ok {
 			return fmt.Errorf("rbac: ABAC %s expects an array value", op)
 		}
 	}

@@ -49,6 +49,14 @@ func NewGraph(members []Member, activeUserIDs []string) Graph {
 	for _, m := range members {
 		edges[m.GroupID] = append(edges[m.GroupID], m)
 	}
+	for groupID := range edges {
+		sort.SliceStable(edges[groupID], func(i, j int) bool {
+			if edges[groupID][i].MemberType != edges[groupID][j].MemberType {
+				return edges[groupID][i].MemberType < edges[groupID][j].MemberType
+			}
+			return edges[groupID][i].MemberID < edges[groupID][j].MemberID
+		})
+	}
 	active := make(map[string]bool, len(activeUserIDs))
 	for _, id := range activeUserIDs {
 		active[id] = true
@@ -87,13 +95,13 @@ func (e Expander) Expand(_ context.Context, tenantID string, graph Graph, bindin
 			continue
 		}
 		visited := map[string]bool{binding.GroupID: true}
-		stack := []struct {
+		queue := []struct {
 			id    string
 			depth int
 		}{{binding.GroupID, 0}}
-		for len(stack) > 0 {
-			current := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
+		for len(queue) > 0 {
+			current := queue[0]
+			queue = queue[1:]
 			for _, member := range graph.edges[current.id] {
 				if member.TenantID != tenantID {
 					continue
@@ -123,7 +131,7 @@ func (e Expander) Expand(_ context.Context, tenantID string, graph Graph, bindin
 						return nil, ErrDepthExceeded
 					}
 					visited[member.MemberID] = true
-					stack = append(stack, struct {
+					queue = append(queue, struct {
 						id    string
 						depth int
 					}{member.MemberID, current.depth + 1})
