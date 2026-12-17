@@ -1,4 +1,4 @@
-// 应用登录页外观编辑：只有这一份预览实现，复用 @iam/ui/branding-view。
+// 应用品牌编辑：只有这一份预览实现，复用 @iam/ui/branding-view。
 // 合并后的完整配置由服务端返回，组件不自行叠加租户与应用设置。
 
 import { useEffect, useMemo, useState } from "react";
