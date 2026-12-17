@@ -453,8 +453,8 @@ input::placeholder { color: var(--iam-muted); }
     position: static; height: auto; display: flex; gap: 2px; overflow-x: auto;
     border-right: 0; border-bottom: 1px solid var(--iam-line); padding: 8px;
     scrollbar-width: none; -ms-overflow-style: none;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, transparent 10px, #000 32px, #000 calc(100% - 32px), transparent calc(100% - 10px), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, transparent 10px, #000 32px, #000 calc(100% - 32px), transparent calc(100% - 10px), transparent 100%);
   }
   .console-nav::-webkit-scrollbar { display: none; }
   .console-nav a { flex: 0 0 auto; margin: 0; }
