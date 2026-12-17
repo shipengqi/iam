@@ -37,5 +37,5 @@ test("策略页切换验证码模式后，真实托管登录页切换形态", as
   const guest = await context.newPage();
   await openHostedLogin(guest, "t-e2e-policy");
   await expect(guest.getByText("请依次点击图片中的目标")).toBeVisible();
-  await expect(guest.getByRole("button", { name: "键盘输入" })).toBeVisible();
+  await expect(guest.getByText("已选 0 个图标")).toBeVisible();
 });

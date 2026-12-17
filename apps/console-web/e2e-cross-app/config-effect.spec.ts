@@ -28,7 +28,7 @@ test("策略页切换验证码模式后，托管登录页渲染对应形态", as
 
   await guest.reload();
   await expect(guest.getByText("点击圆形")).toBeVisible();
-  await expect(guest.getByRole("button", { name: "键盘输入" })).toBeVisible();
+  await expect(guest.getByText("已选 0 个图标")).toBeVisible();
 });
 
 test("策略页关闭自助注册后，托管登录页注册入口消失", async ({ context }) => {

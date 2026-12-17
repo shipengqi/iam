@@ -21,7 +21,8 @@ body {
   backdrop-filter: blur(3px);
 }
 .captcha-modal {
-  width: min(440px, 100%);
+  /* 弹窗内容宽 = 行为验证码画布 300px（300 + 24×2 padding + 2×1 边框），避免图片两侧留白。 */
+  width: min(350px, 100%);
   max-height: calc(100vh - 40px);
   overflow: auto;
   padding: 24px;

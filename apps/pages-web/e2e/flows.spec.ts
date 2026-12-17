@@ -54,10 +54,9 @@ test("行为验证码（点选）在弹窗中渲染，不潜入登录表单", as
   // 中文模式显示服务端返回的 prompt（验证定制配置生效）
   await expect(dialog.getByText("请依次点击图片中的图标")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认验证" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "键盘输入" }).click();
-  await dialog.getByLabel("目标 x 坐标").fill("30");
-  await dialog.getByLabel("目标 y 坐标").fill("40");
-  await dialog.getByRole("button", { name: "添加坐标" }).click();
+  const image = dialog.getByAltText("点选验证码");
+  const box = (await image.boundingBox())!;
+  await image.click({ position: { x: box.width / 2, y: box.height / 2 } });
   await expect(dialog.getByText("已选 1 个图标")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认验证" })).toBeEnabled();
 });
@@ -96,26 +95,37 @@ test("邮箱验证页可重发验证邮件", async ({ page }) => {
   await expect(page.locator(".iam-title")).toHaveText("检查你的邮箱");
 });
 
-test("行为验证码（滑动）在弹窗中渲染并支持键盘输入", async ({ page }) => {
+test("行为验证码（滑动）在弹窗中渲染并可拖动滑块", async ({ page }) => {
   await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "behavior" }, captchaBehavior: "slide" });
   await page.goto("/login");
   const dialog = await signInWithBehaviorCaptcha(page);
-  await expect(dialog.getByText("把拼图块拖到缺口位置")).toBeVisible();
-  await dialog.getByRole("button", { name: "键盘输入" }).click();
-  await expect(dialog.getByLabel("目标 x 坐标")).toBeVisible();
+  await expect(dialog.getByAltText("滑动拼图验证码")).toBeVisible();
+  const handle = dialog.getByRole("button", { name: "拖动滑块完成拼图" });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2);
+  await page.mouse.up();
+  await expect(dialog.getByRole("button", { name: "确认验证" })).toBeEnabled();
 });
 
 test("行为验证码（旋转）确认后按角度提交", async ({ page }) => {
   await mockBackend(page, { requireCaptcha: { endpoint: "login", kind: "behavior" }, captchaBehavior: "rotate" });
   await page.goto("/login");
   const dialog = await signInWithBehaviorCaptcha(page);
-  await expect(dialog.getByText("拖动滑块旋转上方图片")).toBeVisible();
-  await dialog.getByRole("button", { name: "键盘输入" }).click();
-  await dialog.getByRole("spinbutton", { name: "旋转角度" }).fill("217");
+  await expect(dialog.getByAltText("旋转验证码")).toBeVisible();
+  const slider = dialog.locator(".captcha-slider");
+  const box = (await slider.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + (217 / 359) * box.width, y);
+  await page.mouse.up();
   const request = page.waitForRequest((req) => req.url().includes("/api/v1/auth/login"));
   await dialog.getByRole("button", { name: "确认验证" }).click();
   const body = JSON.parse((await request).postData() ?? "{}");
-  expect(body.captcha_angle).toBe(217);
+  expect(body.captcha_angle).toBeGreaterThanOrEqual(215);
+  expect(body.captcha_angle).toBeLessThanOrEqual(219);
   await expect(dialog).toHaveCount(0);
 });
 
@@ -153,15 +163,19 @@ test("注册命中服务端要求时才弹行为验证码", async ({ page }) => 
   await page.getByRole("button", { name: "创建账号" }).click();
   const dialog = page.getByRole("dialog", { name: "安全验证" });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "键盘输入" }).click();
-  await dialog.getByLabel("目标 x 坐标").fill("30");
-  await dialog.getByLabel("目标 y 坐标").fill("40");
-  await dialog.getByRole("button", { name: "添加坐标" }).click();
+  const image = dialog.getByAltText("点选验证码");
+  const box = (await image.boundingBox())!;
+  await image.click({ position: { x: box.width / 4, y: box.height / 4 } });
   const request = page.waitForRequest((req) => req.url().includes("/api/v1/auth/register"));
   await dialog.getByRole("button", { name: "确认验证" }).click();
   const body = JSON.parse((await request).postData() ?? "{}");
   expect(body.captcha_id).toBe("cap-2");
-  expect(body.captcha_points).toEqual([{ x: 30, y: 40 }]);
+  // 点击位置换算到挑战坐标：300×160 画布上约 (75, 40)，允许亚像素取整误差。
+  expect(body.captcha_points).toHaveLength(1);
+  expect(body.captcha_points[0].x).toBeGreaterThanOrEqual(72);
+  expect(body.captcha_points[0].x).toBeLessThanOrEqual(78);
+  expect(body.captcha_points[0].y).toBeGreaterThanOrEqual(37);
+  expect(body.captcha_points[0].y).toBeLessThanOrEqual(43);
   await expect(page.locator(".iam-title")).toHaveText("账号已创建");
 });
 

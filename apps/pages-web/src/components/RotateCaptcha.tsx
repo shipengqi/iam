@@ -22,7 +22,6 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
   const angleRef = useRef(0);
   const [angle, setAngle] = useState(0);
   const [thumbWidth, setThumbWidth] = useState(0);
-  const [keyboard, setKeyboard] = useState(false);
 
   function measureThumb() {
     const master = masterRef.current;
@@ -96,50 +95,33 @@ export function RotateCaptcha({ challenge, emit, onRefresh }: RotateCaptchaProps
           />
         </div>
       </Card.CaptchaFigure>
-      {keyboard ? (
-        <Card.Row style={{ padding: 8 }}>
-          <Card.Input
-            type="number"
-            aria-label={t("captcha.angleLabel")}
-            value={String(angle)}
-            onChange={(e) => setAngleValue(Number(e.target.value))}
-          />
-          <span aria-live="polite">{angle}°</span>
-        </Card.Row>
-      ) : (
-        <div
-          ref={trackRef}
-          className="captcha-slider"
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={() => { dragging.current = false; }}
+      <div
+        ref={trackRef}
+        className="captcha-slider"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={() => { dragging.current = false; }}
+      >
+        <span className="captcha-slider-track" />
+        <button
+          type="button"
+          className="captcha-slider-handle"
+          aria-label={t("captcha.angleLabel")}
+          style={{ left: `${(angle / 359) * 100}%` }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+              event.preventDefault();
+              setAngleValue(angleRef.current + (event.key === "ArrowRight" ? 5 : -5));
+            }
+          }}
         >
-          <span className="captcha-slider-track" />
-          <button
-            type="button"
-            className="captcha-slider-handle"
-            aria-label={t("captcha.angleLabel")}
-            style={{ left: `${(angle / 359) * 100}%` }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-                event.preventDefault();
-                setAngleValue(angleRef.current + (event.key === "ArrowRight" ? 5 : -5));
-              }
-            }}
-          >
-            →
-          </button>
-        </div>
-      )}
+          →
+        </button>
+      </div>
       <Card.Meta>
         <span>{t("captcha.rotateHint")}</span>
-        <span style={{ display: "flex", gap: 8 }}>
-          <Card.Link type="button" onClick={() => setKeyboard(!keyboard)}>
-            {keyboard ? t("captcha.clickMode") : t("captcha.keyboardMode")}
-          </Card.Link>
-          <Card.Link type="button" onClick={onRefresh}>{t("captcha.refresh")}</Card.Link>
-        </span>
+        <Card.Link type="button" onClick={onRefresh}>{t("captcha.refresh")}</Card.Link>
       </Card.Meta>
     </Card.Stack>
   );
