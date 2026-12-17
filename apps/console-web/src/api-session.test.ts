@@ -233,7 +233,7 @@ test("无需刷新时直接带 token 请求，一次成功", async () => {
   });
 });
 
-test("loadAuditEvents: 保留原始 action，accepted 按成功展示", async () => {
+test("loadAuditEvents: 保留原始 action，accepted / committed 按成功展示", async () => {
   await withBrowser(async () => {
     tokenStore().write({ accessToken: "at_fresh", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
     const original = globalThis.fetch;
@@ -253,6 +253,11 @@ test("loadAuditEvents: 保留原始 action，accepted 按成功展示", async ()
                 action: "account.verification_no_channel", actor_id: "",
                 ip: "", metadata: '{"outcome":"failure"}',
               },
+              {
+                event_id: "a3", created_at: "2026-12-17T13:18:00.000Z",
+                action: "branding.publish", actor_id: "u-bootstrap-admin",
+                ip: "127.0.0.1", metadata: '{"outcome":"committed"}',
+              },
             ],
           },
         }),
@@ -260,13 +265,15 @@ test("loadAuditEvents: 保留原始 action，accepted 按成功展示", async ()
     };
     try {
       const page = await api.loadAuditEvents();
-      assert.equal(page.items.length, 2);
+      assert.equal(page.items.length, 3);
       assert.equal(page.nextCursor, null);
       assert.equal(page.items[0].event, "account");
       assert.equal(page.items[0].action, "account.verification_requested");
       assert.equal(page.items[0].result, "success", "accepted 是请求已受理，不是失败");
       assert.equal(page.items[1].event, "account");
       assert.equal(page.items[1].result, "failure");
+      assert.equal(page.items[2].event, "branding");
+      assert.equal(page.items[2].result, "success", "committed 是事务已提交，不是失败");
     } finally {
       globalThis.fetch = original;
     }

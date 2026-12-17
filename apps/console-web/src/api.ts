@@ -12,10 +12,11 @@ import { attachmentFilename } from "./download.ts";
 import type { AuditResult } from "./status.ts";
 
 // 审计行的 outcome 存在 metadata JSON 里；失败/未知一律按 failure 展示，
-// 不把缺失结果美化为 success。accepted 是「请求已受理」（如验证邮件已接收），按成功展示。
+// 不把缺失结果美化为 success。accepted 是「请求已受理」（如验证邮件已接收），
+// committed 是「事务已提交」（uow 领域变更事实的默认 outcome），两者都按成功展示。
 function auditResultFromOutcome(outcome: string): AuditResult {
   const code = outcome.toLowerCase();
-  if (code === "success" || code === "accepted") return "success";
+  if (code === "success" || code === "accepted" || code === "committed") return "success";
   return "failure";
 }
 function auditResultFromWire(raw: Json): AuditResult {
