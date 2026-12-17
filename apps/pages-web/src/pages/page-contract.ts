@@ -19,7 +19,7 @@ type MfaIntent = Extract<AuthIntent, { kind: "mfa" }>;
 
 /** 导出即被 typecheck 强制求值：任一条契约漂移都是编译错误。 */
 export type PageContractChecks = [
-  Assert<IsNever<Exclude<PageKey, HostedPageKey>>>,
+  Assert<IsNever<Exclude<PageKey, HostedPageKey | "error">>>,
   Assert<IsNever<Exclude<HostedPageKey, PageKey>>>,
   // 恢复码不进入 intent：因子由服务端判定，受限重绑由 MFA_RECOVERY_REQUIRED 驱动。
   Assert<HasKey<MfaIntent, "recovery"> extends true ? false : true>,

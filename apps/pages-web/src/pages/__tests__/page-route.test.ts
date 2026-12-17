@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { resolvePage } from "../../page-route.ts";
 
 test("路径优先于 query", () => {
+  assert.equal(resolvePage("/error", "?error=rate_limited"), "error");
   assert.equal(resolvePage("/mfa", "?page=login"), "mfa");
   assert.equal(resolvePage("forgot-password", ""), "forgot-password");
 });

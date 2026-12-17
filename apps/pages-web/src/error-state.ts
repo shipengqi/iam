@@ -3,7 +3,13 @@
 
 import type { MessageKey } from "./i18n/messages.ts";
 
-export type ErrorKind = "config" | "branding" | "unknown-page" | "unexpected";
+export type ErrorKind = "config" | "branding" | "unknown-page" | "unexpected" | "rate-limited" | "navigation-unavailable" | "navigation-invalid";
+
+// Only controlled codes select copy; no server descriptions or return URLs are rendered.
+export function navigationErrorKind(search: string): ErrorKind {
+  const code = new URLSearchParams(search).get("error");
+  return code === "rate_limited" ? "rate-limited" : code === "service_unavailable" ? "navigation-unavailable" : "navigation-invalid";
+}
 
 export const ERROR_STATE_KEYS = {
   configTitle: "service.unavailable.title",
@@ -28,6 +34,12 @@ export interface ErrorStateText {
 
 export function errorStateText(kind: ErrorKind, t: (key: MessageKey) => string): ErrorStateText {
   switch (kind) {
+    case "rate-limited":
+      return { title: t("navigation.rateLimited.title"), detail: t("navigation.rateLimited.detail") };
+    case "navigation-unavailable":
+      return { title: t("navigation.unavailable.title"), detail: t("navigation.unavailable.detail") };
+    case "navigation-invalid":
+      return { title: t("navigation.invalid.title"), detail: t("navigation.invalid.detail") };
     case "config":
       return {
         title: t(ERROR_STATE_KEYS.configTitle),

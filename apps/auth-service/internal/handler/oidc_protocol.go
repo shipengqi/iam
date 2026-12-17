@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -20,8 +21,8 @@ func protocolJSON(w http.ResponseWriter, status int, data any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
 }
-func protocolFail(w http.ResponseWriter, err error) {
-	status, code, description := 400, "invalid_grant", "credential is invalid"
+func protocolFailure(err error) (status int, code, description string) {
+	status, code, description = 400, "invalid_grant", "credential is invalid"
 	var oauth *oidc.OAuthError
 	var api *response.APIError
 	switch {
@@ -37,6 +38,11 @@ func protocolFail(w http.ResponseWriter, err error) {
 		code, description = "invalid_client", "client is unavailable"
 		status = 401
 	}
+	return status, code, description
+}
+
+func protocolFail(w http.ResponseWriter, err error) {
+	status, code, description := protocolFailure(err)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	if status == 401 {
@@ -44,6 +50,13 @@ func protocolFail(w http.ResponseWriter, err error) {
 	}
 	protocolJSON(w, status, map[string]string{"error": code, "error_description": description})
 }
+
+// authorizeFailure preserves OAuth JSON while navigating browsers to hosted UI.
+func authorizeFailure(c *gin.Context, err error) {
+	status, code, _ := protocolFailure(err)
+	httpsurface.NavigationFailure(c, status, code, status == 429, func() { protocolFail(c.Writer, err) })
+}
+
 func protocolBearerError(w http.ResponseWriter, code string, status int) {
 	w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer error=%q", code))
 	protocolJSON(w, status, map[string]string{"error": code})
@@ -107,14 +120,21 @@ func sliceContains(values []string, value string) bool {
 
 func (r *OIDCRouter) protocolLimit(scope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		fail := func(err error) {
+			if strings.HasSuffix(c.FullPath(), "/oauth2/authorize") {
+				authorizeFailure(c, err)
+			} else {
+				protocolFail(c.Writer, err)
+			}
+		}
 		allowed, err := r.limiter.Allow(c.Request.Context(), scope, c.ClientIP())
 		if err != nil {
-			protocolFail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "rate limiter unavailable", nil))
+			fail(response.NewAPIError(response.CodeStateUnavailable, "rate limiter unavailable", nil))
 			c.Abort()
 			return
 		}
 		if !allowed {
-			protocolFail(c.Writer, &oidc.OAuthError{Code: "temporarily_unavailable", Description: "rate limit exceeded", Status: 429})
+			fail(&oidc.OAuthError{Code: "temporarily_unavailable", Description: "rate limit exceeded", Status: 429})
 			c.Abort()
 			return
 		}

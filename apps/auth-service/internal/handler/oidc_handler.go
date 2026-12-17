@@ -246,7 +246,7 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		return httpsurface.Route{
 			Method: method, Path: "/t/:tenantID" + path,
 			Tenant: httpsurface.TenantPathParam, TenantParam: "tenantID",
-			Middlewares: middlewares, Handler: handler,
+			Middlewares: middlewares, Handler: handler, BrowserNavigation: path == "/oauth2/authorize" || path == "/oauth2/end_session",
 		}
 	}
 	s.Routes(
@@ -255,7 +255,7 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/jwks", Handler: r.jwks},
 		// authorize 与 ssoLogin 都承载账密/会话认证，共用登录限流桶。
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/authorize",
-			Middlewares: []gin.HandlerFunc{r.protocolLimit("login")}, Handler: r.authorize},
+			Middlewares: []gin.HandlerFunc{r.protocolLimit("login")}, Handler: r.authorize, BrowserNavigation: true},
 		// PAR 是 authorize 之前的一次参数投递，与 token 端点共用调用方限流桶。
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/par",
 			Middlewares: []gin.HandlerFunc{r.protocolLimit("token")}, Handler: r.par},
@@ -283,8 +283,8 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/sso/sessions", Handler: r.sessionsList},
 		httpsurface.Route{Method: http.MethodDelete, Path: "/api/v1/sso/sessions/:sessionID", Handler: r.sessionRevoke},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/sso/sessions/revoke-others", Handler: r.sessionsRevokeOthers},
-		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/end_session", Handler: r.endSession},
-		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/end_session", Handler: r.endSession},
+		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/end_session", Handler: r.endSession, BrowserNavigation: true},
+		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/end_session", Handler: r.endSession, BrowserNavigation: true},
 		pathTenant(http.MethodGet, "/.well-known/openid-configuration", r.discovery),
 		pathTenant(http.MethodGet, "/.well-known/oauth-authorization-server", r.authorizationServerMetadata),
 		pathTenant(http.MethodGet, "/oauth2/jwks", r.jwks),
@@ -536,10 +536,13 @@ func (r *OIDCRouter) jwks(c *gin.Context) {
 //     登录必须由托管登录页走 /api/v1/sso/login 建立会话后再回到 authorize。
 func (r *OIDCRouter) authorize(c *gin.Context) {
 	w, req := c.Writer, c.Request
+	// Local failures use the browser surface; validated callback redirects below
+	// remain unchanged. Token and other protocol endpoints still use JSON.
+	protocolFail := func(_ http.ResponseWriter, err error) { authorizeFailure(c, err) }
 	q := req.URL.Query()
 	for key, values := range q {
 		if len(values) != 1 {
-			protocolFail(w, oidc.ProtocolError("invalid_request", "duplicate "+key))
+			authorizeFailure(c, oidc.ProtocolError("invalid_request", "duplicate "+key))
 			return
 		}
 	}

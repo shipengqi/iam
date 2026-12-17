@@ -47,6 +47,111 @@ func newRedisLimiter(t *testing.T, policies map[string]ratelimit.Policy) *rateli
 	return ratelimit.New(rdb, policies)
 }
 
+func TestAuthorizeBrowserRateLimitPage(t *testing.T) {
+	for _, path := range []string{"/oauth2/authorize", "/t/t_1/oauth2/authorize"} {
+		t.Run(path, func(t *testing.T) {
+			limiter := newRedisLimiter(t, map[string]ratelimit.Policy{"login": {Limit: 1, Window: time.Minute}})
+			r, _, _ := newOIDCRouter(func(opts *testsupport.OIDCRouterOptions) { opts.Limiter = limiter })
+			request := func(accept string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path+"?redirect_uri=https%3A%2F%2Fevil.example%2Fcb", nil)
+				req.Header.Set("Accept", accept)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				return w
+			}
+			request("text/html")
+			w := request("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+			if w.Code != 429 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+				t.Fatalf("status=%d headers=%v body=%s", w.Code, w.Header(), w.Body.String())
+			}
+			for _, text := range []string{"请求过于频繁", "稍后重试", `href=""`, "temporarily_unavailable"} {
+				if !strings.Contains(w.Body.String(), text) {
+					t.Fatalf("missing %q: %s", text, w.Body.String())
+				}
+			}
+			if w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "evil.example") || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unsafe browser response: headers=%v body=%s", w.Header(), w.Body.String())
+			}
+			for _, accept := range []string{"application/json", "", "text/html;q=0,application/json"} {
+				w = request(accept)
+				var data map[string]string
+				if w.Code != 429 || json.Unmarshal(w.Body.Bytes(), &data) != nil || data["error"] != "temporarily_unavailable" {
+					t.Fatalf("JSON contract changed for %q: %d %s", accept, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAuthorizeBrowserLocalFailurePage(t *testing.T) {
+	for _, unavailable := range []bool{false, true} {
+		r, _, _ := newOIDCRouter(func(opts *testsupport.OIDCRouterOptions) {
+			if unavailable {
+				opts.Limiter = ratelimit.New(nil, nil)
+			}
+		})
+		req := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?client_id=%3Cscript%3Ealert(1)%3C%2Fscript%3E", nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		want := 400
+		if unavailable {
+			want = 503
+		}
+		if w.Code != want || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || w.Header().Get("Content-Language") != "en" {
+			t.Fatalf("status=%d headers=%v body=%s", w.Code, w.Header(), w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "<script>") || w.Header().Get("Content-Security-Policy") == "" {
+			t.Fatalf("unsafe page: %s", w.Body.String())
+		}
+	}
+}
+
+func TestAuthorizeRateLimitRedirectsToPagesWeb(t *testing.T) {
+	limiter := newRedisLimiter(t, map[string]ratelimit.Policy{"login": {Limit: 1, Window: time.Minute}})
+	r, _, _ := newOIDCRouter(func(opts *testsupport.OIDCRouterOptions) {
+		opts.Limiter = limiter
+		opts.Surface = httpsurface.New(httpsurface.Deps{Admission: opts.Admission, PagesBaseURL: "https://login.company.com"})
+	})
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest("GET", "/t/t_1/oauth2/authorize?request_uri=secret&redirect_uri=https://evil.example", nil)
+		req.Header.Set("Accept", "text/html")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if i == 1 && (w.Code != 303 || w.Header().Get("Location") != "https://login.company.com/error?error=rate_limited&tenant_id=t_1") {
+			t.Fatalf("redirect: %d %v", w.Code, w.Header())
+		}
+	}
+}
+
+func TestLogoutNavigationErrorPage(t *testing.T) {
+	r, _, _ := newOIDCRouter()
+	for _, method := range []string{"GET", "POST"} {
+		req := httptest.NewRequest(method, "/oauth2/end_session?id_token_hint=bad&client_id=app1&post_logout_redirect_uri=https://evil.example", nil)
+		req.Header.Set("Accept", "text/html")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != 401 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "evil.example") {
+			t.Fatalf("logout: %d %v %s", w.Code, w.Header(), w.Body.String())
+		}
+	}
+}
+
+func TestTokenRateLimitRemainsJSONForBrowserAccept(t *testing.T) {
+	limiter := newRedisLimiter(t, map[string]ratelimit.Policy{"token": {Limit: 1, Window: time.Minute}})
+	r, _, _ := newOIDCRouter(func(opts *testsupport.OIDCRouterOptions) { opts.Limiter = limiter })
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/oauth2/token", nil)
+		req.Header.Set("Accept", "text/html")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if i == 1 && (w.Code != 429 || w.Header().Get("Content-Type") != "application/json") {
+			t.Fatalf("token contract changed: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
 func assertErrorCode(t *testing.T, w *httptest.ResponseRecorder, want string) {
 	t.Helper()
 	var env response.ErrorEnvelope

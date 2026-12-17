@@ -70,6 +70,26 @@ func newFederationTestRouter(t *testing.T) http.Handler {
 	return combined
 }
 
+func TestFederationNavigationFailuresAreReadable(t *testing.T) {
+	router := newFederationTestRouter(t)
+	for _, tc := range []struct{ method, path, tenant string }{
+		{"GET", "/api/v1/federation/cas/callback?state=bad", "t_test"},
+		{"GET", "/api/v1/federation/cas/link/callback?state=bad", "t_test"},
+		{"GET", "/api/v1/federation/unknown/login", "t_test"},
+		{"GET", "/api/v1/federation/cas/callback", ""},
+		{"POST", "/saml/cas/acs", "t_test"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("X-Tenant-ID", tc.tenant)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code < 400 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || strings.Contains(w.Body.String(), `"success":false`) {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestFederationRouterRequiresTenant(t *testing.T) {
 	router := newFederationTestRouter(t)
 	w := httptest.NewRecorder()

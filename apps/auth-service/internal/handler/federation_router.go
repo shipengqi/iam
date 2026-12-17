@@ -66,7 +66,7 @@ func (r *FederationRouter) routes() { r.routesOn(r.surface) }
 func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
 	tenantRoute := func(method, path string, handler gin.HandlerFunc) httpsurface.Route {
 		return httpsurface.Route{Method: method, Path: path,
-			Tenant: httpsurface.TenantHeader, Handler: handler}
+			Tenant: httpsurface.TenantHeader, Handler: handler, BrowserNavigation: strings.HasSuffix(path, "/callback") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/acs")}
 	}
 	s.Routes(
 		tenantRoute(http.MethodGet, "/api/v1/federation/providers", r.list),
@@ -117,7 +117,7 @@ func (r *FederationRouter) list(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
 	providers, err := r.service.List(c.Request.Context(), tenantID)
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	response.OK(c.Writer, map[string]any{"providers": providers})
@@ -127,7 +127,7 @@ func (r *FederationRouter) begin(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
 	result, err := r.service.Begin(c.Request.Context(), tenantID, c.Param("key"), c.Query("return_to"))
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	if result.RedirectURL != "" {
@@ -150,7 +150,7 @@ func (r *FederationRouter) finish(c *gin.Context, key, state string) {
 	user, issued, returnURL, err := r.service.Callback(c.Request.Context(), tenantID, key, state, c.Request,
 		r.surface.CookieSecure(c.Request))
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	issued.Write(c.Writer)
@@ -166,7 +166,7 @@ func (r *FederationRouter) passwordLogin(c *gin.Context) {
 	user, issued, err := r.service.PasswordLogin(c.Request.Context(), tenantID, c.Param("key"), c.Request,
 		r.surface.CookieSecure(c.Request))
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	issued.Write(c.Writer)
@@ -200,12 +200,12 @@ func (r *FederationRouter) linkBegin(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
 	principal, apiErr := r.linkPrincipal(c)
 	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
+		httpsurface.Fail(c, apiErr)
 		return
 	}
 	result, err := r.service.BeginLink(c.Request.Context(), tenantID, c.Param("key"), c.Query("return_to"), principal)
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	if result.RedirectURL != "" {
@@ -219,7 +219,7 @@ func (r *FederationRouter) linkCallback(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
 	user, returnURL, err := r.service.LinkCallback(c.Request.Context(), tenantID, c.Param("key"), c.Query("state"), c.Request)
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	// 绑定不是登录：此处不写会话 Cookie，只返回绑定结果。
@@ -230,11 +230,11 @@ func (r *FederationRouter) unlink(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
 	principal, apiErr := r.linkPrincipal(c)
 	if apiErr != nil {
-		response.Fail(c.Writer, apiErr)
+		httpsurface.Fail(c, apiErr)
 		return
 	}
 	if err := r.service.Unlink(c.Request.Context(), tenantID, c.Param("key"), principal); err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	response.OK(c.Writer, map[string]string{"message": "identity unlinked"})
@@ -244,7 +244,7 @@ func (r *FederationRouter) metadata(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
 	data, err := r.service.Metadata(c.Request.Context(), tenantID, c.Param("key"))
 	if err != nil {
-		response.Fail(c.Writer, federationError(err))
+		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	c.Writer.Header().Set("Content-Type", "application/samlmetadata+xml")

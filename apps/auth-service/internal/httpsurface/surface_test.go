@@ -13,6 +13,43 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
+func TestNavigationErrorsUseConfiguredHostedPage(t *testing.T) {
+	s := httpsurface.New(httpsurface.Deps{PagesBaseURL: "https://login.company.com/pages?discard=1#old"})
+	s.Routes(httpsurface.Route{Method: http.MethodGet, Path: "/t/:tenantID/oauth2/authorize", Tenant: httpsurface.TenantPathParam, TenantParam: "tenantID", BrowserNavigation: true, Handler: func(c *stdgin.Context) { t.Fatal("conflicting tenant must not reach handler") }})
+	for _, accept := range []string{"text/html", "application/json"} {
+		req := httptest.NewRequest("GET", "/t/t1/oauth2/authorize?tenant_id=evil&redirect_uri=https://evil.example&state=secret", nil)
+		req.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if accept == "text/html" {
+			if w.Code != 303 || w.Header().Get("Location") != "https://login.company.com/pages/error?error=invalid_request&tenant_id=t1" {
+				t.Fatalf("unsafe redirect: %d %v", w.Code, w.Header())
+			}
+		} else if w.Code != 400 || !strings.Contains(w.Body.String(), response.CodeValidation) {
+			t.Fatalf("JSON contract changed: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestNavigationErrorPostAndExplicitJSON(t *testing.T) {
+	s := httpsurface.New(httpsurface.Deps{PagesBaseURL: "https://login.company.com"})
+	s.Routes(httpsurface.Route{Method: http.MethodPost, Path: "/acs", BrowserNavigation: true, Handler: func(c *stdgin.Context) {
+		httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "secret internal detail", nil))
+	}})
+	for _, path := range []string{"/acs", "/acs?format=json"} {
+		req := httptest.NewRequest("POST", path, nil)
+		req.Header.Set("Accept", "text/html")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if path == "/acs" && (w.Code != 303 || w.Header().Get("Location") != "https://login.company.com/error?error=invalid_request") {
+			t.Fatalf("ACS response: %d %v", w.Code, w.Header())
+		}
+		if path != "/acs" && (w.Code != 400 || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json")) {
+			t.Fatalf("JSON override: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
 // TestSurfacePolicies 是 HTTP surface 上的一张表驱动测试：
 // 租户缺失、错前缀（未注册路径）与 Cookie 策略都通过同一个 seam 验证。
 func TestSurfacePolicies(t *testing.T) {

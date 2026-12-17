@@ -4,7 +4,7 @@
 import type { PageKey } from "./types.ts";
 
 export const PAGE_KEYS: readonly PageKey[] = [
-  "login", "register", "forgot-password", "reset-password", "verify-email", "mfa", "passkey",
+  "login", "register", "forgot-password", "reset-password", "verify-email", "mfa", "passkey", "error",
 ];
 
 export function resolvePage(pathname: string, search: string): PageKey | null {

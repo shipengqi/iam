@@ -5,6 +5,13 @@ import { sharedEnUS, sharedZhCN } from "@iam/ui";
 export const zhCN = {
   ...sharedZhCN,
   "app.title": "IAM 通用页面",
+  "navigation.rateLimited.title": "请求过于频繁",
+  "navigation.rateLimited.detail": "登录请求过于频繁，请稍后返回应用重新发起登录。",
+  "navigation.unavailable.title": "服务暂时不可用",
+  "navigation.unavailable.detail": "暂时无法完成操作，请稍后返回应用重试。",
+  "navigation.invalid.title": "无法完成请求",
+  "navigation.invalid.detail": "请求无效、已过期或无法完成，请返回应用重新发起操作。",
+
 
   "service.unavailable.title": "服务暂不可用",
   "service.unavailable.detail": "安全策略暂时无法加载，请稍后重试。",
@@ -159,6 +166,13 @@ export type MessageKey = keyof typeof zhCN;
 export const enUS: Record<MessageKey, string> = {
   ...sharedEnUS,
   "app.title": "IAM Hosted Pages",
+  "navigation.rateLimited.title": "Too many requests",
+  "navigation.rateLimited.detail": "Sign-in requests are too frequent. Wait, then return to your application and start sign-in again.",
+  "navigation.unavailable.title": "Service temporarily unavailable",
+  "navigation.unavailable.detail": "We cannot complete this operation. Return to your application and try again later.",
+  "navigation.invalid.title": "Unable to complete request",
+  "navigation.invalid.detail": "This request is invalid, expired or cannot be completed. Return to your application and start again.",
+
 
   "service.unavailable.title": "Service temporarily unavailable",
   "service.unavailable.detail": "Security policies could not be loaded. Please try again.",

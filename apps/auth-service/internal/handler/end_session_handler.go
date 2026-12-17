@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -41,52 +42,52 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 		// 解析未验签的客户端提示只是为了选择验证入口；任何值都不能成为授权事实。
 		candidate := firstNonEmpty(clientID, clientHint, hintClientID(hint))
 		if candidate == "" {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "client_id or client_hint is required", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "client_id or client_hint is required", nil))
 			return
 		}
 		if (clientID != "" && clientID != candidate) || (clientHint != "" && clientHint != candidate) {
-			response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "conflicting client hint", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeUnauthorized, "conflicting client hint", nil))
 			return
 		}
 		claims, err = r.keys.VerifyIDToken(ctx, hint, candidate)
 		if err != nil || claims.Subject == "" || claims.TenantID == "" {
-			response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "invalid id_token_hint", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeUnauthorized, "invalid id_token_hint", nil))
 			return
 		}
 		client, err = r.logoutClient(ctx, claims.TenantID, candidate)
 		if err != nil {
-			response.Fail(w, err)
+			httpsurface.Fail(c, err)
 			return
 		}
 	} else {
 		// 标准允许无 hint，但此时 client_id 是必需参数，且必须有当前可信会话。
 		if clientID == "" || clientHint != "" {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "client_id and a current session are required", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "client_id and a current session are required", nil))
 			return
 		}
 		cookie, cookieErr := req.Cookie(sessionissue.CookieName)
 		if cookieErr != nil || cookie.Value == "" {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "id_token_hint or current SSO session is required", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "id_token_hint or current SSO session is required", nil))
 			return
 		}
 		// 先解析客户端以得到可信身份域，再按该域读取会话。
 		tenantID := r.surface.TenantID(req)
 		if tenantID == "" {
-			response.Fail(w, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID is required without id_token_hint", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeTenantMissing, "X-Tenant-ID is required without id_token_hint", nil))
 			return
 		}
 		client, err = r.logoutClient(ctx, tenantID, clientID)
 		if err != nil {
-			response.Fail(w, err)
+			httpsurface.Fail(c, err)
 			return
 		}
 		session, sErr := r.sessions.Get(ctx, tenantID, cookie.Value)
 		if errors.Is(sErr, sso.ErrNoSession) || sErr == nil && session == nil {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "current SSO session is no longer valid", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "current SSO session is no longer valid", nil))
 			return
 		}
 		if sErr != nil {
-			response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "session state unavailable", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeStateUnavailable, "session state unavailable", nil))
 			return
 		}
 		claims = oidc.TokenClaims{TenantID: tenantID, Subject: session.UserID, SessionID: session.Handle,
@@ -105,12 +106,12 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 
 	if redirect != "" {
 		if client == nil || !exactLogoutRedirect(client, redirect) {
-			response.Fail(w, response.NewAPIError(response.CodeValidation,
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation,
 				"post_logout_redirect_uri must exactly match a registered client URI", nil))
 			return
 		}
 		if u, parseErr := url.Parse(redirect); parseErr != nil || u.Fragment != "" {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "invalid post_logout_redirect_uri", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "invalid post_logout_redirect_uri", nil))
 			return
 		}
 	}
@@ -122,19 +123,19 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 		Trust: TrustSession,
 	})
 	if err != nil {
-		response.Fail(w, err)
+		httpsurface.Fail(c, err)
 		return
 	}
 	// RP-Initiated Logout 只关闭同一个会话：本地撤销成功后才通知 RP，
 	// 并且只在该 Cookie 确实指向被撤销会话时才清除它。
 	if err := flow.Execute(ctx, w, req, scope, client, clearCookieOnlyIfMatches, cookieSessionHandle); err != nil {
-		response.Fail(w, err)
+		httpsurface.Fail(c, err)
 		return
 	}
 	if redirect != "" {
 		target, err := appendLogoutState(redirect, state)
 		if err != nil {
-			response.Fail(w, response.NewAPIError(response.CodeValidation, "invalid post_logout_redirect_uri", nil))
+			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "invalid post_logout_redirect_uri", nil))
 			return
 		}
 		http.Redirect(w, req, target, http.StatusFound)

@@ -2,7 +2,7 @@ import type { PublicTenantConfig } from "@iam/sdk-js";
 import type { Branding } from "@iam/ui";
 import type { IAMClient } from "@iam/sdk-js";
 
-export type PageKey = "login" | "register" | "forgot-password" | "reset-password" | "verify-email" | "mfa" | "passkey";
+export type PageKey = "login" | "register" | "forgot-password" | "reset-password" | "verify-email" | "mfa" | "passkey" | "error";
 
 export interface PageProps {
   client: IAMClient;

@@ -30,5 +30,5 @@ type PageModules = {
 export type PagesAreThinAdapters = Assert<PageModules extends Record<HostedPageKey, HostedPage> ? true : false>;
 
 test("TestHostedPageKeysMatchRouter", () => {
-  assert.deepEqual([...HOSTED_PAGE_KEYS], [...PAGE_KEYS]);
+  assert.deepEqual([...HOSTED_PAGE_KEYS, "error"], [...PAGE_KEYS]);
 });

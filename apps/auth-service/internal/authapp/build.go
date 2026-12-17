@@ -46,8 +46,8 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/notify"
-	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/brandresolve"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
@@ -261,7 +261,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	// 设备事实在请求入口注入一次：所有端点的 handler 及其下游 completion
 	// 读到同一份 IP/UA，避免各入口各自注入、部分路径在 completion 内部读到零值。
 	surface := httpsurface.New(httpsurface.Deps{
-		Admission: admission, SecureCookie: cfg.CookieSecure,
+		Admission: admission, SecureCookie: cfg.CookieSecure, PagesBaseURL: cfg.PagesBaseURL,
 		Before: []gin.HandlerFunc{handler.DeviceMiddleware()},
 	})
 	surface.Routes(

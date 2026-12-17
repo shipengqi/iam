@@ -162,6 +162,7 @@ internal/
 - `pages-web` 启动时/切换租户时拉取品牌配置 → 写入 CSS 变量（`--brand-primary` 等）→ `@iam/ui` 视图在 `.iam-view` / `.iam-theme-root` 作用域内消费（不写 `:root`，与管理台 token 隔离）。
 - 布局固定但响应式：`grid` + 断点（`sm/md/lg`），移动端单列、桌面端左右分栏。
 - 页面类型：`login` `register` `forgot-password` `reset-password` `mfa` `consent` `logout` `error`。
+- 浏览器授权、联邦登录/回调、SAML ACS 与登出导航的本地错误，由公共 HTTP surface 安全跳转至部署配置 `PAGES_BASE_URL` 下的 `/error`，主错误页在 `pages-web` 复用品牌、主题与多语言；只传受控错误分类和租户，不传原始描述、凭据或请求回跳 URL。错误页不以安全策略加载成功为渲染前提，也不自动刷新/重放一次性回调，提示返回应用重新发起。未配置合法托管地址时 Go 仅提供最小自包含 HTML 兜底。已校验的 RP 回调保留协议错误与原 state；JSON 调用方及显式 `format=json` 保留原格式/状态，Token/PAR 等普通 API 不参与 HTML 协商。
 - `copyright` 固定渲染在页面底部，文案由租户配置，支持多语言；布局位置不可定制。
 - 新增字段（如企业统一社会信用代码）走**平台版本升级**，不由租户配置——避免把简单定制变成配置系统负担。
 
@@ -498,6 +499,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 应用级品牌覆盖 | 已实现 | [ADR-0014](adr/0014-app-level-branding-overlay.md)、[品牌契约](contracts/APP-BRANDING-CONTRACT.md)、§20 |
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
+| 浏览器认证导航通用错误页（授权/联邦/SAML/登出） | 已实现，外部验收待 | §4.2；公共 HTTP 层及 pages-web 错误态回归 |
 | 托管页与管理台前端 | 已实现，浏览器 e2e 仍有既存失败 | [TODO P1-A](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
 | Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
@@ -745,6 +747,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 - **配置契约**：删除互斥 `auth.captcha_mode`，改为两条独立轴 `auth.captcha_image_enabled`（默认关，开 = 每次登录都要求）与 `auth.captcha_behavior_enabled`（默认开，命中风险时要求）。`login.captcha_after` 更名为 `login.behavior_captcha_after`（0–20，默认 3，0 关闭失败次数规则）。公开配置只投影 `captcha_image_enabled`，不再暴露风控阈值。迁移 000038 映射存量字段并递增 `policy_version`。
 - **决策归属**：`captcha.Policy.Required(entry, cfg, verdict)` 是「是否挑战、挑战哪种」的唯一 owner；`loginrisk.Assess` 提供 P2 规则信号（失败次数、IP 失败率、标识符 spray、新 IP + 新设备），`loginfacts` 存最近成功登录 IP/UA 摘要。凭据后 step-up 只在密码通过后使用账号历史，避免账号枚举。
 - **挑战契约**：`GET /api/v1/captcha?kind=image|behavior`；挑战记录固化 `kind` + 行为子类型 + 签发租户（`captcha.Scope`），校验只按记录分派并与请求租户比对，请求体与租户当前配置都不参与「这张挑战是什么、属于谁」的判定；答案按子类型严格解码，未知字段或零值答案一律判负。需要挑战返回 401 `CAPTCHA_REQUIRED`（带 `details.kinds`），答案错误/过期/重放/跨租户/跨子类型返回 400 `CAPTCHA_INVALID`，签发未启用的种类返回 400 `CAPTCHA_KIND_DISABLED`。找回密码、注册、重发验证等入口始终要求人机验证，两种验证码都关闭时仍签发图像挑战。
+- **滑动素材**：滑动拼图使用 `go-captcha-assets` 的 `imagesv2` 背景与 `tiles` 配套 overlay/shadow/mask，资源内嵌进 auth-service 二进制并在进程内只解码一次，不依赖运行时文件或外网；加载失败拒绝签发，不回退自绘占位图。保持 300×160 画布、水平拖动、挑战字段与答案校验语义。
 - **前端编排**：pages-web 不再预判类型；收到 `CAPTCHA_REQUIRED` 才补渲染图像或弹出行为验证，确认后自动重提；失败后换一张。`@iam/sdk-react` 新增 `captcha-required` 状态且不写普通失败文案，并修复点选答案 `points` 丢失。console-web 配置页拆成「图像验证码（每次登录）」与「行为验证码（风险触发）」两组开关，并明示高风险入口不可关闭。
 
 ---

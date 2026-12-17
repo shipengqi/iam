@@ -26,6 +26,7 @@ import { zhCN, type MessageKey } from "./i18n/messages";
 import type { PageKey } from "./types";
 import { resolvePagesOptions, type PagesRuntimeConfig } from "./runtime-config";
 import { ErrorBoundary, ErrorState } from "./error-state.tsx";
+import { navigationErrorKind } from "./error-state.ts";
 import { resolvePage } from "./page-route.ts";
 import { pageNavigationURL } from "./page-navigation.ts";
 
@@ -154,7 +155,9 @@ export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
           onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
         >
           <IamProvider client={client} navigate={navigate}>
-            {configFailed ? (
+            {page === "error" ? (
+              <ErrorState kind={navigationErrorKind(window.location.search)} />
+            ) : configFailed ? (
               <ErrorState kind="config" onRetry={() => setReloadKey((k) => k + 1)} />
             ) : page === null ? (
               <ErrorState kind="unknown-page" onRetry={() => navigate("login")} />

@@ -42,6 +42,8 @@ type Route struct {
 	// Middlewares 是端点级的策略中间件（限流等），按声明顺序执行。
 	Middlewares []gin.HandlerFunc
 	Handler     gin.HandlerFunc
+	// BrowserNavigation explicitly opts into HTML errors, including tenant failures.
+	BrowserNavigation bool
 }
 
 // Deps 是 Surface 的构造期 interface。
@@ -53,7 +55,8 @@ type Deps struct {
 	// Before 是全部端点共用的前置中间件（如把请求设备事实放进 ctx），
 	// 在租户解析之前执行，让每个 handler 及其下游 completion 读到同一份事实。
 	// surface 不解释它的语义，只保证它先于一切端点自己的中间件与处理器。
-	Before []gin.HandlerFunc
+	Before       []gin.HandlerFunc
+	PagesBaseURL string
 }
 
 // Surface 是 HTTP 模块本身。
@@ -62,10 +65,11 @@ type Surface struct {
 	admission    tenantadmission.TenantAdmission
 	secureCookie func(*http.Request) bool
 	before       []gin.HandlerFunc
+	pagesBaseURL string
 }
 
 func New(deps Deps) *Surface {
-	s := &Surface{engine: gin.New(), admission: deps.Admission, secureCookie: deps.SecureCookie, before: deps.Before}
+	s := &Surface{engine: gin.New(), admission: deps.Admission, secureCookie: deps.SecureCookie, before: deps.Before, pagesBaseURL: deps.PagesBaseURL}
 	// 默认不信任任何代理头：X-Forwarded-For 可伪造，不能让它决定限流身份与审计 IP。
 	if err := s.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
 		panic("httpsurface: configure trusted proxies: " + err.Error())
@@ -90,6 +94,13 @@ func (s *Surface) SetSecureCookiePolicy(fn func(*http.Request) bool) {
 func (s *Surface) Routes(routes ...Route) {
 	for _, route := range routes {
 		chain := make([]gin.HandlerFunc, 0, len(s.before)+len(route.Middlewares)+2)
+		if route.BrowserNavigation {
+			chain = append(chain, func(c *gin.Context) {
+				c.Set("iam.browser-navigation", true)
+				c.Set("iam.pages-base", s.pagesBaseURL)
+				c.Next()
+			})
+		}
 		chain = append(chain, s.before...)
 		if route.Tenant != TenantNone {
 			chain = append(chain, s.tenantMiddleware(route))
@@ -105,7 +116,7 @@ func (s *Surface) tenantMiddleware(route Route) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenant, apiErr := s.tenant(c, route)
 		if apiErr != nil {
-			response.Fail(c.Writer, apiErr)
+			Fail(c, apiErr)
 			c.Abort()
 			return
 		}
