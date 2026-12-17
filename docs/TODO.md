@@ -1,6 +1,6 @@
 # 待实现与待验收清单
 
-> 维护日期：2026-12-16
+> 维护日期：2026-12-17
 > 原则：只列未完成、待验收、候选与明确不做；已完成项从本文件移除，事实写回 [ARCHITECTURE.md](ARCHITECTURE.md) §15、契约或 ADR。候选能力不代表开发承诺。
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】的条目、[contracts](contracts/README.md) 未覆盖的外部验收范围，以及当前评审中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
@@ -33,6 +33,14 @@
 - **管理端会话代撤销**：未实现；需新增 session 级 gRPC RPC（当前 proto 只有 `GetSession`）、管理端路由与 console 页面；自助侧不在本项范围。
 - **自助会话/设备页面**：未实现；需前端入口，后端自助 API 不在本项范围。
 
+### 组织 MFA 策略风险（2026-12-17 审计）
+
+来源：2026-12-17 组织 MFA 策略链路审计（`orgs-page.tsx` / `admin-contract` / `org_service.go` / `orgmfapolicy` / `auth_usecase.go` / `mfa.go` / `webauthn_router.go`）。主链路已打通，以下未闭环：
+
+- **WebAuthn 注册不受 `allowed_factors` 门禁**：TOTP 自助绑定会先查 `MFAPolicyFor` 并在因子被禁时拒绝，但 `/api/v1/webauthn/register/begin|finish` 不查组织策略；策略只禁 Passkey 时用户仍能注册凭据，只在认证判定时被过滤。验收：明确产品语义；若禁止绑定，register begin/finish 在策略不允许时拒绝并补 handler 回归测试，否则在契约中写明“可注册、判定时过滤”。
+- **多组织因子交集为空只在认证时 fail-closed**：成员所属组织分别只允许 TOTP / WebAuthn 时，管理端两端都可保存成功且无冲突提示，用户登录/认证复用才返回 503。验收：确定是否在写入或列表提示冲突；若维持现状，需在契约记录聚合语义并补成员命中冲突时的回归用例。
+- **缺真实全链路验收**：浏览器 `e2e/org-mfa.spec.ts` 为 mock，真 PG 用例只验证读取隔离，管理端 GET/PUT 与 service 层无策略测试。验收：补“控制台保存 → 落库 → auth 读到 → 登录要求 MFA”的真库/浏览器链路用例。
+
 ### 联邦出网加固剩余面
 
 写入期校验已在 `admin-apiserver/internal/service/idp_url.go` 落地：scheme 只接受 `https`/`ldaps`、禁 userinfo、禁 IP 字面量与内网/元数据主机，支付宝证书只接受内联内容。以下仍未覆盖：
@@ -40,6 +48,20 @@
 - **连接期目标校验**：静态校验看不到域名解析结果，`https://evil.example.com` 仍可解析到 `10.0.0.5`。需在 auth-service 的 OIDC 发现/换码、CAS 票据校验、微信/支付宝 API 调用与 LDAP 拨号上加 dial-time 公网 IP 校验，做法参照 `domainverify.HTTPFetcher` 的「解析与连接绑定同一 IP」。落地前必须先定内网目录策略：LDAP 走公网主机名不现实，需要显式 allowlist 或按 provider 类型的例外，否则该协议不可用。
 - **SAML 元数据内嵌端点**：`saml.metadata_xml` 里的 SSO/SLO 地址不经过 URL 字段校验，需在解析元数据后对端点做同一套 scheme/主机校验。
 - **验收口径**：上述两项都要有「解析到内网地址时必须拒绝」的自动化用例，不能只靠人工配置检查。
+
+### 数据范围与组织级权限边界（2026-12-17 审计，待实现）
+
+来源：2026-12-17 数据范围审计（用户页 + 全管理面），对照 [D1 契约](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2 契约](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)。背景：控制台请求只带 `X-Tenant-ID`，没有 `X-Org-ID` 作用域协商；但中间件接受携带 `X-Org-ID` 选自己获准组织，而多数租户级资源的 service **未校验 `TenantWide`**，组织角色只要有权限码即可通过路由鉴权并读写全租户共享配置。同时组织页与成员视图存在越出数据范围的读取。按以下顺序处理：
+
+1. **路由资源维度声明与统一强制**（结构性风险，优先）：
+   - 在 `admincontract` 为路由声明资源维度（`TenantOnly` / `OrgScoped`），中间件/统一入口据此强制 `TenantWide` 或把已解析的范围传给 service，禁止每个 service 各自记得检查。
+   - 租户级资源（应用、应用权限/域名、IdP/身份来源、Webhook、SCIM、品牌、租户策略、ABAC、审计、概览等）要求 `TenantWide`，组织级绑定即使有权限码也不能凭 `X-Org-ID` 生效；组织级资源（成员、组织内角色绑定/委派、组织 MFA）才接受组织范围与继承子树。
+   - 现状仅用户账号操作、SCIM Token、组绑定、部分角色/权限写入显式校验了 `TenantWide`。
+   - 验收：组织级角色携带 `X-Org-ID` 调用每条租户级路由返回 403（逐路由表驱动测试）；组织级路由在获准组织/子树内通过、范围外 403/404。
+2. **`OrgService.List` / `Descendants` 未按数据范围过滤**：`listOrgs` 直接 `ListByTenant` 返回全租户组织树；`Descendants` 返回整个子树。组织级管理员带 `X-Org-ID` 通过鉴权后即可读到全租户组织。验收：按 `ScopeResolver` 过滤（含 `inherit` 子树），范围外组织/子树不返回；补 handler 与服务层回归测试。
+3. **已结束成员关系泄漏**：`GormMemberRepository.MembershipsForUsers` 缺 `user_orgs.ended_at IS NULL`，`memberRead.project` 也不校验成员是否已结束。用户因其他在范围内组织被列出时，`Memberships` 与 `PrimaryOrgID` 会带入已结束关系，违反 D1“已结束成员不出现”。验收：补 `ended_at IS NULL` 过滤与集成测试（仅已结束关系不得出现、主组织回退正确）。
+4. **认证安全字段返回口径待定**：`MemberView` 对组织级范围也无条件返回 `locked_until` / `email_verified_at`，与 D1 仅 `TenantWide` 返回敏感字段及 ADR-0001 不一致。需先定规则：收紧为仅 `TenantWide`，或修订契约明确组织管理员可见并说明理由；实现与契约同步。
+5. **控制台作用域协商（可用性，非泄漏）**：`console-web` 不发送 `X-Org-ID`，组织级管理员在 `listUsers`、`listOrgs` 等无组织路径参数的路由上会被中间件直接 403。若目标支持组织管理员使用控制台，需补作用域协商（且必须在第 1、2 项修复之后）；否则明确控制台仅面向租户级管理员并在文档写明。未做按钮级权限管理：前端不自行计算权限，服务端 403 兜底（2026-12-17 用户确认）。
 
 ### 测试
 
