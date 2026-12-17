@@ -2,6 +2,7 @@ package captcha
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -49,6 +50,22 @@ func (p issuePolicy) enabled(k Kind) bool {
 	}
 	return false
 }
+
+// kindMismatch 判定「挑战记录有效、属于本请求租户，但种类不在本次策略要求内」。
+// 这是 Require 唯一需要让客户端切换挑战种类的失败原因：记录缺失/过期/重放/
+// 跨租户仍按无效处理，不向客户端透露记录是否存在。
+func (p issuePolicy) kindMismatch(scope Scope, tenantID string, want []Kind) bool {
+	if scope.Kind == "" || scope.TenantID != tenantID || len(want) == 0 {
+		return false
+	}
+	return !wantContains(want, scope.Kind)
+}
+
+// errKindMismatch 是 Check/Require 共用的内部哨兵：挑战本身有效，但种类不是
+// 本次策略要求的。Check 仍映射为 CAPTCHA_INVALID（种类绑定不可降级）；
+// Require 映射为 CAPTCHA_REQUIRED(kinds)，告知客户端切换挑战种类而不是
+// 把「种类不对」误报成答案错误（例如图像验证码常驻时风险命中要求行为验证码）。
+var errKindMismatch = errors.New("captcha: challenge kind does not satisfy policy")
 
 // accepts 判定一张已签发的挑战能否用于本次校验，四项缺一不可：
 // 签发租户等于本次请求租户、种类仍启用、种类命中策略要求、行为子类型与
@@ -120,9 +137,12 @@ func (g *Gate) Issue(ctx context.Context, adm *tenantadmission.Admission, kind K
 }
 
 // Require 执行一次「策略要求挑战」：没有要求则放行；有要求但未携带答案
-// 返回 CAPTCHA_REQUIRED；携带答案则按策略 kinds 校验（含种类绑定与单次消费）。
-// 登录、注册、找回等入口共用它，避免各自把「缺答案 / 答错」拆开实现而与
-// Check 的绑定语义脱节。
+// 返回 CAPTCHA_REQUIRED；携带答案但挑战种类不是本次策略要求的（例如风险
+// 命中要求行为验证码、客户端仍提交图像挑战），挑战被消费并返回
+// CAPTCHA_REQUIRED(kinds)，让客户端切换到正确种类重试而不是把种类不符误报
+// 成答案错误；其余情况按策略 kinds 校验（含种类绑定与单次消费）。
+// 登录、注册、找回等入口共用它，避免各自把「缺答案 / 答错 / 换种类」拆开实现
+// 而与 Check 的绑定语义脱节。
 func (g *Gate) Require(ctx context.Context, adm *tenantadmission.Admission, kinds []Kind, in Input) error {
 	if len(kinds) == 0 {
 		return nil
@@ -130,7 +150,11 @@ func (g *Gate) Require(ctx context.Context, adm *tenantadmission.Admission, kind
 	if strings.TrimSpace(in.ID) == "" {
 		return RequiredError(kinds)
 	}
-	return g.Check(ctx, adm, kinds, in)
+	err := g.check(ctx, adm, kinds, in)
+	if errors.Is(err, errKindMismatch) {
+		return RequiredError(kinds)
+	}
+	return err
 }
 
 // Check 按挑战记录固化的绑定校验并消费答案。
@@ -141,6 +165,16 @@ func (g *Gate) Require(ctx context.Context, adm *tenantadmission.Admission, kind
 // 不按当前配置改判）。缺失/错误/过期/重放/跨租户/跨子类型/种类在 TTL 内被关闭
 // 都是 CAPTCHA_INVALID；存储故障或未装配 module 是 503。
 func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, want []Kind, in Input) error {
+	err := g.check(ctx, adm, want, in)
+	if errors.Is(err, errKindMismatch) {
+		return invalidCaptcha()
+	}
+	return err
+}
+
+// check 是 Check 与 Require 共用的校验实现。唯一区别：记录种类不在 want 内时
+// 返回 errKindMismatch 哨兵，由调用方决定对外语义。
+func (g *Gate) check(ctx context.Context, adm *tenantadmission.Admission, want []Kind, in Input) error {
 	p, err := g.policyFrom(adm)
 	if err != nil {
 		return err
@@ -152,6 +186,9 @@ func (g *Gate) Check(ctx context.Context, adm *tenantadmission.Admission, want [
 	scope, raw, err := g.store.Take(ctx, in.ID)
 	if err != nil {
 		return storeError(err)
+	}
+	if p.kindMismatch(scope, tenantOf(ctx), want) {
+		return errKindMismatch
 	}
 	if !p.accepts(scope, tenantOf(ctx), want) {
 		return invalidCaptcha()
