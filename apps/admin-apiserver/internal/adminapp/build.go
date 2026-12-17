@@ -140,6 +140,7 @@ func Build(infra Infra) (*App, error) {
 		Transaction:     storeTransaction{store: store},
 		LeakChecker:     infra.LeakChecker,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),
+		Recorder:        uow.New(store),
 	})
 
 	abacRepo := repository.NewGormABACPolicyStore(store)

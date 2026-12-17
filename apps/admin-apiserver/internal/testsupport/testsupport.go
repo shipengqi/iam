@@ -259,6 +259,7 @@ func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepos
 		Publisher:  NoopPublisher{}, Reporter: NoopReporter{},
 		AssignmentScope: TenantWideScope{}, Members: members,
 		LockoutClearer: NoopClearer{}, Transaction: NoopTransaction{},
+		Recorder: NoopUOW{},
 	}
 }
 

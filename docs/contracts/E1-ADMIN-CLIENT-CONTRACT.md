@@ -21,7 +21,8 @@
 
 - `POST /api/v1/users/:id/logout-all`：唯一范围判定为 `Target=account`，先递增权威
   `credential_version` 再写撤销标记；不因为携带 UserID 就退化成单会话/单 Token 撤销。
-  关键步骤失败返回 503，不返回伪成功。控制台“强制下线”已接此端点，不再是 localOnly。
+  关键步骤失败返回 503，不返回伪成功。撤销成功后写 `user.logout_all` 审计事实；审计写入
+  失败同样返回 503。控制台“强制下线”已接此端点，不再是 localOnly。
 
 ## 3. 运行时客户端登记（P2-01）
 

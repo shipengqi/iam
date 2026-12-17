@@ -48,6 +48,7 @@ type UserService struct {
 	members         repository.MemberRepository
 	leakChecker     domain.PasswordLeakChecker
 	passwordHistory *passwordhistory.Service
+	recorder        AuditRecorder
 }
 
 // UserServiceDeps is the complete construction interface. A missing adapter
@@ -67,6 +68,13 @@ type UserServiceDeps struct {
 	Transaction     TransactionRunner
 	LeakChecker     domain.PasswordLeakChecker
 	PasswordHistory *passwordhistory.Service
+	Recorder        AuditRecorder
+}
+
+// AuditRecorder 写入管理动作的审计事实；生产由 uow.Store 满足，单测用同接口替身。
+// 与 BrandingService 的 recorder 同形：审计与写入各自独立提交，失败直接上抛。
+type AuditRecorder interface {
+	Record(ctx context.Context, action string, affected []string, fn func(context.Context) error) error
 }
 
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
@@ -112,13 +120,14 @@ func defaultPasswordHistory(service *passwordhistory.Service) *passwordhistory.S
 func NewUserService(deps UserServiceDeps) *UserService {
 	if deps.Repo == nil || deps.OrgRepo == nil || deps.Policies == nil ||
 		deps.LockoutReader == nil || deps.Verification == nil ||
-		deps.AssignmentScope == nil || deps.Members == nil {
+		deps.AssignmentScope == nil || deps.Members == nil || deps.Recorder == nil {
 		panic("service: incomplete UserService dependencies")
 	}
 	return &UserService{
 		repo: deps.Repo, orgRepo: deps.OrgRepo, policies: deps.Policies,
 		lockoutReader: deps.LockoutReader, verification: deps.Verification,
 		scopes: deps.AssignmentScope, members: deps.Members,
+		recorder: deps.Recorder,
 		// nil 是显式的「仅离线字典」测试/本地 seam；生产装配注入 HIBP checker。
 		leakChecker:     defaultLeakChecker(deps.LeakChecker),
 		passwordHistory: defaultPasswordHistory(deps.PasswordHistory),
@@ -187,6 +196,8 @@ func (s *UserService) assignmentScope(ctx context.Context, routeID string) (data
 
 // LogoutAll 是管理员显式账号级下线：只由 Target=account 决定范围，
 // 不因为传入 userID 就把它包装成会话/单 Token 撤销。
+// 撤销在 auth-service 权威提交后记录审计事实；审计写入失败返回 503，
+// 不把未留痕的敏感操作当作完整成功。
 func (s *UserService) LogoutAll(ctx context.Context, id string) error {
 	if err := s.accountAuthority(ctx, routeLogoutAllUser); err != nil {
 		return err
@@ -198,7 +209,15 @@ func (s *UserService) LogoutAll(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.account.Revoke(ctx, u, platformcred.ReasonLogoutAll)
+	if err := s.account.Revoke(ctx, u, platformcred.ReasonLogoutAll); err != nil {
+		return err
+	}
+	if err := s.recorder.Record(ctx, "user.logout_all", []string{u.ID}, func(context.Context) error { return nil }); err != nil {
+		apiErr := response.NewAPIError(response.CodeStateUnavailable, "logout_all audit record failed", nil)
+		apiErr.Cause = err
+		return apiErr
+	}
+	return nil
 }
 
 var phoneRe = regexp.MustCompile(`^\+?[0-9]{7,20}$`)
