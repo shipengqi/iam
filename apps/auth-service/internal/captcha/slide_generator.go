@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
-	"image/color"
+	"sync"
 
+	"github.com/wenlng/go-captcha-assets/resources/imagesv2"
+	"github.com/wenlng/go-captcha-assets/resources/tiles"
 	"github.com/wenlng/go-captcha/v2/base/option"
 	"github.com/wenlng/go-captcha/v2/slide"
 )
@@ -31,13 +34,50 @@ type slideAnswer struct {
 // （零值解包），必须判负：slide.Validate 在目标与提交都为 0,0 时返回 true。
 func (a slideAnswer) valid() bool { return a.Width > 0 && a.Height > 0 }
 
+type slideResources struct {
+	backgrounds []image.Image
+	graphs      []*slide.GraphImage
+}
+
+// 官方素材由依赖包内嵌进二进制；只解码一次，不读取文件或访问网络。
+var loadSlideResources = sync.OnceValues(func() (*slideResources, error) {
+	backgrounds, err := imagesv2.GetImages()
+	if err != nil {
+		return nil, fmt.Errorf("load slide backgrounds: %w", err)
+	}
+	tileImages, err := tiles.GetTiles()
+	if err != nil {
+		return nil, fmt.Errorf("load slide tiles: %w", err)
+	}
+	if len(backgrounds) == 0 || len(tileImages) == 0 {
+		return nil, fmt.Errorf("empty slide resources")
+	}
+	graphs := make([]*slide.GraphImage, 0, len(tileImages))
+	for _, tile := range tileImages {
+		if tile == nil || tile.OverlayImage == nil || tile.ShadowImage == nil || tile.MaskImage == nil {
+			return nil, fmt.Errorf("incomplete slide tile resources")
+		}
+		graphs = append(graphs, &slide.GraphImage{
+			OverlayImage: tile.OverlayImage,
+			ShadowImage:  tile.ShadowImage,
+			MaskImage:    tile.MaskImage,
+		})
+	}
+	return &slideResources{backgrounds: backgrounds, graphs: graphs}, nil
+})
+
 // slideIssuer 是 Gate 内部的滑动拼图实现。共享资源在构造期准备一次。
 type slideIssuer struct {
 	builder slide.Builder
 	store   Store
+	initErr error
 }
 
 func newSlideIssuer(store Store) *slideIssuer {
+	resources, err := loadSlideResources()
+	if err != nil {
+		return &slideIssuer{store: store, initErr: err}
+	}
 	builder := slide.NewBuilder(
 		slide.WithImageSize(option.Size{Width: slideImageWidth, Height: slideImageHeight}),
 		// 固定从左侧起拖、关闭垂直随机：前端只需水平拖动。
@@ -45,13 +85,17 @@ func newSlideIssuer(store Store) *slideIssuer {
 		slide.WithEnableGraphVerticalRandom(false),
 	)
 	builder.SetResources(
-		slide.WithBackgrounds([]image.Image{generatedSlideBackground()}),
-		slide.WithGraphImages([]*slide.GraphImage{generatedSlideGraph()}),
+		slide.WithBackgrounds(resources.backgrounds),
+		slide.WithGraphImages(resources.graphs),
 	)
 	return &slideIssuer{builder: builder, store: store}
 }
 
 func (g *slideIssuer) issue(ctx context.Context, p issuePolicy, tenantID string) (*Challenge, error) {
+	// 素材加载失败不回退到自绘占位图，也不签发无法完成的挑战。
+	if g.initErr != nil {
+		return nil, g.initErr
+	}
 	data, err := g.builder.Make().Generate()
 	if err != nil {
 		return nil, err
@@ -101,67 +145,6 @@ func verifySlide(raw string, in Input) (bool, error) {
 		return false, nil
 	}
 	return slide.Validate(in.X, in.Y, a.X, a.Y, slidePadding), nil
-}
-
-// generatedSlideBackground 生成 300x160 的斜纹背景，拼图缺口有明显纹理可辨。
-func generatedSlideBackground() image.Image {
-	img := image.NewRGBA(image.Rect(0, 0, slideImageWidth, slideImageHeight))
-	for y := 0; y < slideImageHeight; y++ {
-		for x := 0; x < slideImageWidth; x++ {
-			stripe := (x/14 + y/14) % 2
-			c := color.RGBA{R: 200, G: 214, B: 232, A: 255}
-			if stripe == 0 {
-				c = color.RGBA{R: 232, G: 238, B: 246, A: 255}
-			}
-			img.Set(x, y, c)
-		}
-	}
-	return img
-}
-
-// generatedSlideGraph 用代码画圆角方块：overlay 彩色、shadow 黑色半透明偏移、
-// mask 白色图形 + 透明背景。避免打包外部图片资源。
-func generatedSlideGraph() *slide.GraphImage {
-	const size = 100
-	rounded := func(c color.RGBA, dx, dy int) *image.RGBA {
-		img := image.NewRGBA(image.Rect(0, 0, size, size))
-		const r = 18
-		for y := 0; y < size; y++ {
-			for x := 0; x < size; x++ {
-				px, py := x-dx, y-dy
-				if px < 0 || py < 0 || px >= size || py >= size {
-					continue
-				}
-				// 圆角判定：四个角的圆心区域外不绘制。
-				inCorner := false
-				switch {
-				case px < r && py < r:
-					inCorner = (px-r)*(px-r)+(py-r)*(py-r) <= r*r
-				case px >= size-r && py < r:
-					inCorner = (px-(size-r-1))*(px-(size-r-1))+(py-r)*(py-r) <= r*r
-				case px < r && py >= size-r:
-					inCorner = (px-r)*(px-r)+(py-(size-r-1))*(py-(size-r-1)) <= r*r
-				case px >= size-r && py >= size-r:
-					inCorner = (px-(size-r-1))*(px-(size-r-1))+(py-(size-r-1))*(py-(size-r-1)) <= r*r
-				default:
-					inCorner = true
-				}
-				if inCorner {
-					img.Set(x, y, c)
-				}
-			}
-		}
-		return img
-	}
-	overlay := rounded(color.RGBA{R: 255, G: 255, B: 255, A: 230}, 0, 0)
-	// overlay 中央加一条深色斜线，让拼图块方向可辨。
-	for i := 20; i < 80; i++ {
-		overlay.Set(i, i, color.RGBA{R: 52, G: 84, B: 132, A: 230})
-		overlay.Set(i+1, i, color.RGBA{R: 52, G: 84, B: 132, A: 230})
-	}
-	shadow := rounded(color.RGBA{R: 0, G: 0, B: 0, A: 90}, -4, 4)
-	mask := rounded(color.RGBA{R: 255, G: 255, B: 255, A: 255}, 0, 0)
-	return &slide.GraphImage{OverlayImage: overlay, ShadowImage: shadow, MaskImage: mask}
 }
 
 // randomID 为行为验证码生成全局唯一挑战 ID（与 image 库自己的 ID 空间隔离）。

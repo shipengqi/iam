@@ -1,10 +1,68 @@
 package captcha
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"image/png"
+	"testing"
+	"time"
+)
 
 // 答案解码是 AUTH-01 的根因所在，这里直接测三个 verify 函数的判定边界：
 // 未知字段即类型不符；每种答案必须自证完整；零值答案一律判负。
 // 这些用例都不依赖存储与生成器，可以精确锁定「零解」路径。
+
+func TestSlideEmbeddedResources(t *testing.T) {
+	resources, err := loadSlideResources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources.backgrounds) != 16 || len(resources.graphs) < 2 {
+		t.Fatalf("official resources: backgrounds=%d graphs=%d", len(resources.backgrounds), len(resources.graphs))
+	}
+	again, err := loadSlideResources()
+	if err != nil || again != resources {
+		t.Fatal("resources must be decoded once and shared")
+	}
+	issuer := newSlideIssuer(NewMemoryStore())
+	ch, err := issuer.issue(context.Background(), issuePolicy{ttl: time.Minute}, "preview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(ch.Thumb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var transparent, textured int
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			r, g, b, a := img.At(x, y).RGBA()
+			if a == 0 {
+				transparent++
+			} else if r != g || g != b {
+				textured++
+			}
+		}
+	}
+	if transparent == 0 || textured == 0 {
+		t.Fatalf("tile must have transparent contour and background texture: transparent=%d textured=%d", transparent, textured)
+	}
+}
+
+func TestSlideResourceFailureDoesNotIssue(t *testing.T) {
+	want := errors.New("embedded resource decode failed")
+	issuer := &slideIssuer{store: NewMemoryStore(), initErr: want}
+	ch, err := issuer.issue(context.Background(), issuePolicy{ttl: time.Minute}, "preview")
+	if ch != nil || !errors.Is(err, want) {
+		t.Fatalf("resource failure must not issue a placeholder challenge: %v/%v", ch, err)
+	}
+}
 
 func TestVerifySlideRejectsZeroValueAnswers(t *testing.T) {
 	// slide.Validate(0, 0, 0, 0, 12) == true：目标与提交都为 0,0 时容差判定通过。
