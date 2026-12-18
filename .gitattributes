@@ -1,0 +1,6 @@
+# 仓库真相源统一使用 LF 行尾。
+# Windows 上若 core.autocrlf=true，checkout 会把 LF 转成 CRLF，导致依赖 \n 的
+# 部署契约校验（contract_test.go 正则、gendeploycontract 生成块比对）假失败。
+# 强制所有文本文件以 LF checkout/提交，保持本机与 CI 行为一致。
+# 二进制文件由 git 的 text=auto 自动识别，不受影响。
+* text=auto eol=lf
