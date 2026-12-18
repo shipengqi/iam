@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/sdk"
 )
 
@@ -20,8 +21,8 @@ func TestSDKIntrospectAgainstRealHandler(t *testing.T) {
 		decider := grpcserver.NewServer(grpcserver.ServerDeps{
 			Verifier: &introspectVerifier{subject: "u_real", tenant: "t1"},
 			States:   &introspectStates{}, Sessions: sso.NewMemoryStore(),
-			Admission: tenantadmission.NewStubAdmission(),
-			Credentials: introspectBumper{}, Policies: &introspectPolicy{allow: allow, roles: []string{"viewer"}},
+			Admission:  tenantadmission.NewStubAdmission(),
+			Revocation: platformcred.New(platformcred.NewMemorySink(), nil, 0), Policies: &introspectPolicy{allow: allow, roles: []string{"viewer"}},
 			Platform: introspectPlatform{}, Lockouts: introspectLockouts{},
 			LockoutUsers: newMemStore(), Recovery: introspectSender{},
 		})

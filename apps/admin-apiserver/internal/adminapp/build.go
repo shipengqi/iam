@@ -25,7 +25,6 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
@@ -130,9 +129,8 @@ func Build(infra Infra) (*App, error) {
 		Repo: userRepo, OrgRepo: orgRepo, Policies: tenantSvc,
 		LockoutReader: adminlockout.NewGRPCReader(infra.AuthClient),
 		Verification:  emailverification.New(infra.AuthClient),
-		Revocation: credentialrevocation.New(
-			admincred.NewGRPCSink(infra.AuthClient), nil, credentialrevocation.DefaultRevocationTTL),
-		Publisher:       service.NewUserEventPublisher(infra.Queue),
+		Revocation:    admincred.NewAccountRevoker(infra.AuthClient),
+		Publisher:     service.NewUserEventPublisher(infra.Queue),
 		Reporter:        service.SlogEventReporter{},
 		AssignmentScope: scopeResolver,
 		Members:         memberRepo,

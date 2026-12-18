@@ -252,7 +252,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	stateReader := grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store))
 	authImpl := grpcserver.NewServer(grpcserver.ServerDeps{
 		Verifier: keys, Sessions: sessionStore, States: stateReader,
-		Admission: admission, Revocations: revocations, Credentials: credentialStates,
+		Admission: admission, Revocation: credRevocation,
 		Policies: policySnapshots, Platform: platformauth.New(store),
 		Lockouts: lockouts, LockoutUsers: userStore, Recovery: resetSvc,
 	})

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/iam-platform/iam/packages/go/platform/admincontract"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 
@@ -105,14 +106,13 @@ type Server struct {
 	verifier     TokenVerifier
 	sessions     SessionStore
 	states       StateReader
-	revocations  oidc.RevocationStore
+	revocation   platformcred.SubjectRevocation
 	admission    tenantadmission.TenantAdmission
 	identity     *identity.Resolver
 	lockouts     LockoutStore
 	lockoutUsers LockoutUserReader
 	policies     PolicyChecker
 	platform     PlatformChecker
-	credentials  credentialstate.Bumper
 	recovery     EmailVerificationSender
 }
 
@@ -126,8 +126,7 @@ type ServerDeps struct {
 	Sessions     SessionStore
 	States       StateReader
 	Admission    tenantadmission.TenantAdmission
-	Revocations  oidc.RevocationStore
-	Credentials  credentialstate.Bumper
+	Revocation   platformcred.SubjectRevocation
 	Policies     PolicyChecker
 	Platform     PlatformChecker
 	Lockouts     LockoutStore
@@ -136,17 +135,17 @@ type ServerDeps struct {
 }
 
 // NewServer constructs the whole module in one call. A caller cannot
-// forget the credential bumper and leave global sign-out half-applied.
+// omit the authoritative revocation module and leave global sign-out half-applied.
 func NewServer(deps ServerDeps) *Server {
-	if deps.Sessions == nil || deps.Credentials == nil || deps.Policies == nil || deps.Platform == nil ||
+	if deps.Sessions == nil || deps.Revocation == nil || deps.Policies == nil || deps.Platform == nil ||
 		deps.Lockouts == nil || deps.LockoutUsers == nil || deps.Recovery == nil {
 		panic("grpcserver: incomplete authoritative module dependencies")
 	}
 	s := &Server{
 		verifier: deps.Verifier, sessions: deps.Sessions, states: deps.States,
-		admission:   tenantadmission.MustAdmission(deps.Admission),
-		revocations: deps.Revocations, credentials: deps.Credentials,
-		policies: deps.Policies, platform: deps.Platform,
+		admission:  tenantadmission.MustAdmission(deps.Admission),
+		revocation: deps.Revocation,
+		policies:   deps.Policies, platform: deps.Platform,
 		lockouts: deps.Lockouts, lockoutUsers: deps.LockoutUsers, recovery: deps.Recovery,
 	}
 	s.identity = identity.New(identity.Deps{
@@ -336,19 +335,23 @@ func (s *Server) CheckUsers(ctx context.Context, req *authpb.CheckUsersRequest) 
 	return &authpb.CheckUsersResponse{Active: result}, nil
 }
 
-// RevokeUserTokens 立即撤销用户在租户下的全部 access token。
-// 撤销失败（含未配置存储）返回 codes.Unavailable，不再返回 Revoked:false,nil 伪成功。
+// RevokeUserTokens 委托权威撤销模块执行账号级全局下线（代际递增 → 撤销标记 → 会话清理）。
+// 账号不存在返回 codes.NotFound（ADR-0005），权威状态故障返回 codes.Unavailable。
 func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTokensRequest) (*authpb.RevokeUserTokensResponse, error) {
 	if req == nil || req.GetTenantId() == "" || req.GetUserId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id and user_id are required")
 	}
-	// 全局下线必须先递增身份所属域的权威代际，再写加速标记。
-	if err := s.credentials.Bump(ctx, req.GetTenantId(), req.GetUserId()); err != nil {
-		slog.Error("grpc credential bump failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
-		return nil, status.Error(codes.Unavailable, "bump credential version failed")
-	}
-	if err := s.revocations.RevokeUser(ctx, req.GetTenantId(), req.GetUserId(), oidc.DefaultRevocationTTL); err != nil {
-		slog.Error("grpc revoke tokens failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
+	err := s.revocation.Revoke(ctx, platformcred.Scope{
+		TenantID: req.GetTenantId(),
+		UserID:   req.GetUserId(),
+		Target:   platformcred.TargetAccount,
+		Reason:   platformcred.ReasonLogoutAll,
+	})
+	if err != nil {
+		if errors.Is(err, credentialstate.ErrAccountNotFound) {
+			return nil, status.Error(codes.NotFound, "account not found")
+		}
+		slog.Error("grpc revoke user tokens failed", "error", err, "tenant", req.GetTenantId(), "user", req.GetUserId())
 		return nil, status.Error(codes.Unavailable, "revoke user tokens failed")
 	}
 	return &authpb.RevokeUserTokensResponse{Revoked: true}, nil

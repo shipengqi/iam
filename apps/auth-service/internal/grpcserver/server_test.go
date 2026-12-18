@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
@@ -101,10 +103,18 @@ func newClientWithBumper(t *testing.T, verifier grpcserver.TokenVerifier, sessio
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	deps := grpcserver.ServerDeps{Verifier: verifier, Sessions: sessions, States: states, Admission: admission, Credentials: bumper}
+	var revStore oidc.RevocationStore
 	if len(revocations) > 0 {
-		deps.Revocations = revocations[0]
+		revStore = revocations[0]
+	} else {
+		revStore = oidc.NewMemoryRevocationStore()
 	}
+	var sessionCleaner *sso.MemoryStore
+	if mem, ok := sessions.(*sso.MemoryStore); ok {
+		sessionCleaner = mem
+	}
+	rev := platformcred.New(authcred.NewRedisSink(revStore, sessionCleaner, bumper), nil, oidc.DefaultRevocationTTL)
+	deps := grpcserver.ServerDeps{Verifier: verifier, Sessions: sessions, States: states, Admission: admission, Revocation: rev}
 	server := newTestServer(deps)
 	authpb.RegisterAuthServiceServer(srv, server)
 	go func() { _ = srv.Serve(listener) }()
@@ -272,26 +282,37 @@ func TestValidateTokenMapsRevokedError(t *testing.T) {
 	}
 }
 
-type stubBumper struct{ calls []string }
+type stubBumper struct {
+	calls []string
+	err   error
+}
 
 func (s *stubBumper) Bump(_ context.Context, tenantID, userID string) error {
 	s.calls = append(s.calls, tenantID+":"+userID)
-	return nil
+	return s.err
 }
 
 func TestRevokeUserTokens(t *testing.T) {
 	store := oidc.NewMemoryRevocationStore()
 	bumper := &stubBumper{}
-	client := newClientWithBumper(t, fakeVerifier{}, nil, nil, admittedStub(1), bumper, store)
+	sessions := sso.NewMemoryStore()
 	ctx := context.Background()
+	if _, err := sessions.Create(ctx, "t1", "u1", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	client := newClientWithBumper(t, fakeVerifier{}, sessions, nil, admittedStub(1), bumper, store)
 
 	resp, err := client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "u1"})
 	if err != nil || !resp.GetRevoked() {
 		t.Fatalf("revoke response = %+v, err = %v", resp, err)
 	}
-	// 跨服务全局下线必须先递增权威代际，再写加速标记。
+	// 跨服务全局下线经权威撤销模块：先递增权威代际、再写用户标记，并清理用户会话。
 	if !reflect.DeepEqual(bumper.calls, []string{"t1:u1"}) {
 		t.Fatalf("credential generation bumps = %v", bumper.calls)
+	}
+	remaining, err := sessions.ListByUser(ctx, "t1", "u1")
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("remaining sessions after global sign-out = %+v, err = %v, want 0", remaining, err)
 	}
 	marker, err := store.IsRevoked(ctx, oidc.TokenClaims{TenantID: "t1", Subject: "u1"})
 	if err != nil || marker {
@@ -301,6 +322,17 @@ func TestRevokeUserTokens(t *testing.T) {
 	_, err = client.RevokeUserTokens(ctx, &authpb.RevokeUserTokensRequest{TenantId: "t1"})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("missing user id should be InvalidArgument, got %v", err)
+	}
+}
+
+// TestRevokeUserTokensMissingAccountReturnsNotFound 守护 ADR-0005：
+// 账号不存在是确定性业务结果（codes.NotFound），不误报为 codes.Unavailable。
+func TestRevokeUserTokensMissingAccountReturnsNotFound(t *testing.T) {
+	bumper := &stubBumper{err: credentialstate.ErrAccountNotFound}
+	client := newClientWithBumper(t, fakeVerifier{}, nil, nil, admittedStub(1), bumper, oidc.NewMemoryRevocationStore())
+	_, err := client.RevokeUserTokens(context.Background(), &authpb.RevokeUserTokensRequest{TenantId: "t1", UserId: "missing"})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("missing account code = %v, want NotFound (%v)", status.Code(err), err)
 	}
 }
 

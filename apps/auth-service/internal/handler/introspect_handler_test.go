@@ -16,6 +16,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/rbac"
@@ -130,8 +131,8 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 	verifier := &introspectVerifier{subject: "u_real", tenant: "t1"}
 	server := grpcserver.NewServer(grpcserver.ServerDeps{
 		Verifier: verifier, States: &introspectStates{}, Sessions: sso.NewMemoryStore(),
-		Admission:   tenantadmission.NewStubAdmission(),
-		Credentials: introspectBumper{}, Policies: &introspectPolicy{allow: true, roles: []string{"viewer"}},
+		Admission:  tenantadmission.NewStubAdmission(),
+		Revocation: platformcred.New(platformcred.NewMemorySink(), nil, 0), Policies: &introspectPolicy{allow: true, roles: []string{"viewer"}},
 		Platform: introspectPlatform{}, Lockouts: introspectLockouts{},
 		LockoutUsers: newMemStore(), Recovery: introspectSender{},
 	})

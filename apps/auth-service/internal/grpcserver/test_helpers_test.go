@@ -9,6 +9,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -17,10 +18,6 @@ var errTestStub = errors.New("grpcserver test: stub not configured")
 
 // These adapters fill the seams a focused protocol test does not exercise.
 // They are explicit fail-closed implementations, not missing dependencies.
-type testBumper struct{}
-
-func (testBumper) Bump(context.Context, string, string) error { return nil }
-
 type testPlatform struct{}
 
 func (testPlatform) Authorize(context.Context, string, string, string, string) (platformauth.Authority, error) {
@@ -61,7 +58,8 @@ func (testVerificationSender) SendVerification(context.Context, string, string) 
 func newTestServer(overrides grpcserver.ServerDeps) *grpcserver.Server {
 	deps := grpcserver.ServerDeps{
 		Admission: tenantadmission.NewStubAdmission(), Sessions: sso.NewMemoryStore(),
-		Credentials: testBumper{}, Policies: testPolicy{}, Platform: testPlatform{},
+		Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), 0),
+		Policies:   testPolicy{}, Platform: testPlatform{},
 		Lockouts: testLockouts{}, LockoutUsers: testLockoutUsers{},
 		Recovery: testVerificationSender{},
 	}
@@ -77,11 +75,8 @@ func newTestServer(overrides grpcserver.ServerDeps) *grpcserver.Server {
 	if overrides.Admission != nil {
 		deps.Admission = overrides.Admission
 	}
-	if overrides.Revocations != nil {
-		deps.Revocations = overrides.Revocations
-	}
-	if overrides.Credentials != nil {
-		deps.Credentials = overrides.Credentials
+	if overrides.Revocation != nil {
+		deps.Revocation = overrides.Revocation
 	}
 	if overrides.Policies != nil {
 		deps.Policies = overrides.Policies
