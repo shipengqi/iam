@@ -9,11 +9,10 @@ import {
   applyTheme, createThemeStorage, resolveTheme, watchSystemTheme,
   type ResolvedTheme, type ThemeMode,
 } from "@iam/ui";
-import { api, isConnected, readConnection } from "./api.ts";
+import { api, isConnected, readConnection, request } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import type { ConsoleData, DataOrigins, PageKey, RoleBinding } from "./data.ts";
-import { createConsoleEffects } from "./console-effects.ts";
 import { createHttpWritePort } from "./http-write-port.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { Notice, OneTimeCredential } from "./write-ports.ts";
@@ -122,17 +121,16 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   // 否则分页读取的参考关系每次 render 都是新数组，会反复重读。
   const roleBindings = useMemo(() => data.roles.flatMap((role) => role.bindings), [data.roles]);
 
-  // 深模块装配：HttpWritePort 是唯一执行入口；登录状态由 api seam 回答。
+  // 深模块装配：HttpWritePort 直接绑定唯一 request 传输 seam；登录状态由 api seam 回答。
   const write = useMemo(
     () => createAdminWriteModule({
       isConnected,
-      effects: createConsoleEffects((collections) => { void consoleRead.invalidate(collections); }, setNotice, setCredential),
-      http: createHttpWritePort(api, (code) => {
-        // live 模式 permissions 已加载为后端实体（id 为 UUID、code 为业务码）；
-        // 把 UI 勾选的 code 解析成 id 提交。映射为空则原样透传。
-        const match = consoleRead.snapshot().data.permissions.find((p) => p.code === code || p.id === code);
-        return match?.id;
-      }),
+      effects: {
+        notify: setNotice,
+        invalidate: (collections) => { void consoleRead.invalidate(collections); },
+        revealCredential: setCredential,
+      },
+      http: createHttpWritePort(request),
     }),
     [consoleRead],
   );
@@ -157,7 +155,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     connect, disconnect, notify,
     retryCollections: (collections) => { void consoleRead.retry(collections); },
     readPage: consoleRead.page,
-    ...createAdminActions({ write, get data() { return consoleRead.snapshot().data; } }),
+    ...createAdminActions({ write }),
   }), [connect, disconnect, notify, consoleRead, write]);
   const value = useMemo<ConsoleDataValue>(() => ({
     data, origins, page, setPage, scope, setScope,

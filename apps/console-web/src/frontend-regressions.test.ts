@@ -184,7 +184,12 @@ test("FE-27: clipboard rejection never reports copied", async (ctx) => {
   Object.defineProperty(g, "navigator", { configurable: true, value: { clipboard: { writeText: async () => { throw new Error("denied"); } } } });
   ctx.after(() => { if (navigator) Object.defineProperty(g, "navigator", navigator); });
   tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 3600_000 });
-  ctx.mock.method(api, "createScimToken", async () => ({ token: "secret" }));
+  g.fetch = async (url: string | URL, init?: RequestInit) => {
+    if (String(url).endsWith("/api/v1/scim-tokens") && init?.method === "POST") {
+      return new Response(JSON.stringify({ success: true, data: { token: "secret" } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ success: true, data: { items: [], providers: [], tokens: [] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
   let actions!: ReturnType<typeof useConsoleActions>;
   function Probe() { actions = useConsoleActions(); return h(OneTimeCredentialModal); }
   const view = await mount(h(Probe), ctx);

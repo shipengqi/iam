@@ -11,7 +11,7 @@ import { ACTION_META } from "./write-actions.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
 import { createRecordingHttpPort } from "./memory-write-ports.ts";
 import { tenantScope } from "./scope.ts";
-import { fixtureData, tenantConfigFixture } from "./test-fixtures/data.ts";
+import { tenantConfigFixture } from "./test-fixtures/data.ts";
 import type { AdminWriteActions } from "./write-actions.ts";
 import type { WriteIntent } from "./write-ports.ts";
 
@@ -62,11 +62,11 @@ const CASES: Array<{ name: keyof AdminWriteActions; intent: WriteIntent; invoke:
   { name: "addScimToken", intent: "SCIM_TOKEN_CREATE", invoke: (a) => a.addScimToken("hr") },
   { name: "removeScimToken", intent: "SCIM_TOKEN_REVOKE", invoke: (a) => a.removeScimToken("t1") },
   { name: "addWebhook", intent: "WEBHOOK_CREATE", invoke: (a) => a.addWebhook({ name: "w", url: "https://x", events: [] } as never) },
-  { name: "toggleWebhook", intent: "WEBHOOK_TOGGLE", invoke: (a) => a.toggleWebhook("w1") },
+  { name: "toggleWebhook", intent: "WEBHOOK_TOGGLE", invoke: (a) => a.toggleWebhook("w1", "active") },
   { name: "removeWebhook", intent: "WEBHOOK_DELETE", invoke: (a) => a.removeWebhook("w1") },
   { name: "testWebhook", intent: "WEBHOOK_TEST", invoke: (a) => a.testWebhook("w1") },
   { name: "addApp", intent: "APP_CREATE", invoke: (a) => a.addApp({ name: "app", callback: "https://x" } as never) },
-  { name: "toggleApp", intent: "APP_TOGGLE", invoke: (a) => a.toggleApp("a1") },
+  { name: "toggleApp", intent: "APP_TOGGLE", invoke: (a) => a.toggleApp("a1", "active") },
   { name: "removeApp", intent: "APP_DELETE", invoke: (a) => a.removeApp("a1") },
   { name: "createABAC", intent: "ABAC_CREATE", invoke: (a) => { void a.createABAC(abacInput()); } },
   { name: "saveABAC", intent: "ABAC_SAVE", invoke: (a) => { void a.saveABAC("abac1", abacInput()); } },
@@ -93,7 +93,7 @@ test("TestAllActionsRouteToCorrectPort: 所有 action 的 intent 与 localOnly �
     const effects = createMemoryEffects();
     const http = createRecordingHttpPort();
     const write = createAdminWriteModule({ isConnected: () => true, effects, http });
-    const actions = createAdminActions({ write, data: fixtureData() });
+    const actions = createAdminActions({ write });
 
     tc.invoke(actions);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -109,7 +109,7 @@ test("saveApp 复用 APP_TOGGLE 更新意图并透传策略 patch", async () => 
   const effects = createMemoryEffects();
   const http = createRecordingHttpPort();
   const write = createAdminWriteModule({ isConnected: () => true, effects, http });
-  const actions = createAdminActions({ write, data: fixtureData() });
+  const actions = createAdminActions({ write });
 
   const result = await actions.saveApp("app-1", { scopes: ["openid", "email"] });
 

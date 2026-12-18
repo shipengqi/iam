@@ -69,7 +69,7 @@ export function AppsPage() {
               <div className="row c5a" key={app.id}>
                 <span className="with-pill">{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
                 <span className="small">{app.callback}</span>
-                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => setBrandingApp(app)}>{t("appBranding.edit")}</button><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
+                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => setBrandingApp(app)}>{t("appBranding.edit")}</button><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id, app.status); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
               </div>
             ))}
           </div>
@@ -88,7 +88,7 @@ export function AppsPage() {
           title={confirm.kind === "delete" ? `${t("common.delete")} · ${confirm.name}` : `${t("common.disable")} · ${confirm.name}`}
           description={confirm.kind === "delete" ? t("apps.confirmDelete", { name: confirm.name }) : t("apps.confirmDisable", { name: confirm.name })}
           onClose={() => setConfirm(null)}
-          onConfirm={() => (confirm.kind === "delete" ? removeApp(confirm.id) : toggleApp(confirm.id))}
+          onConfirm={() => (confirm.kind === "delete" ? removeApp(confirm.id) : toggleApp(confirm.id, "active"))}
         />
       ) : null}
 

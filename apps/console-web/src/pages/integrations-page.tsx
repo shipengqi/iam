@@ -160,7 +160,7 @@ export function IntegrationsPage() {
                         title={canTestWebhook(item) ? t("integrations.webhookTestHint") : t("integrations.webhookTestNeedsSubscription")}
                         onClick={() => void testWebhook(item.id)}
                       >{t("integrations.webhookTest")}</button>
-                      <button className="btn ghost small" onClick={() => void toggleWebhook(item.id)}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
+                      <button className="btn ghost small" onClick={() => void toggleWebhook(item.id, item.status)}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
                       <button className="btn ghost small" onClick={() => setConfirmWebhook(item)}>{t("common.delete")}</button>
                     </PendingRegion>
                   </span>

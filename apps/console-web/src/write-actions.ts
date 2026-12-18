@@ -5,7 +5,7 @@ import { t } from "./i18n/index.ts";
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
-  ABACPolicyInput, AppBrandingOverlay, AppItem, AppPolicyPatch, Branding, ConsoleData, Permission, Provider, RoleBinding, Webhook,
+  ABACPolicyInput, AppBrandingOverlay, AppItem, AppPolicyPatch, Branding, Permission, Provider, RoleBinding, Webhook,
 } from "./data.ts";
 import { nextStatus, type AccountStatus } from "./status.ts";
 import type {
@@ -58,11 +58,11 @@ export interface AdminWriteActions {
   addScimToken: (name: string) => Promise<WriteResult>;
   removeScimToken: (id: string) => Promise<WriteResult>;
   addWebhook: (input: Omit<Webhook, "id">) => Promise<WriteResult>;
-  toggleWebhook: (id: string) => Promise<WriteResult>;
+  toggleWebhook: (id: string, current: AccountStatus) => Promise<WriteResult>;
   removeWebhook: (id: string) => Promise<WriteResult>;
   testWebhook: (id: string) => Promise<WriteResult>;
   addApp: (input: Omit<AppItem, "id">) => Promise<WriteResult>;
-  toggleApp: (id: string) => Promise<WriteResult>;
+  toggleApp: (id: string, current: AccountStatus) => Promise<WriteResult>;
   saveApp: (id: string, patch: AppPolicyPatch) => Promise<WriteResult>;
   removeApp: (id: string) => Promise<WriteResult>;
   updateBranding: (config: Branding) => Promise<WriteResult>;
@@ -127,11 +127,6 @@ export function generateResetPassword(): string {
 
 export interface AdminActionDeps {
   write: AdminWriteModule;
-  /**
-   * 只读快照：仅用于把仍未分页的集合（Webhook、应用状态）折算成交付给 spec 的参数。
-   * 分页集合（用户、权限）的当前状态必须由页面按行带入，不能回落到这里。
-   */
-  data: ConsoleData;
 }
 
 interface SpecOverrides {
@@ -140,9 +135,8 @@ interface SpecOverrides {
   onCredential?: (value: unknown) => OneTimeCredential | null;
 }
 
-export function createAdminActions(deps: AdminActionDeps): AdminWriteActions {
-  const { write } = deps;
-  function runAsync<K extends WriteIntent>(
+export function createAdminActions({ write }: AdminActionDeps): AdminWriteActions {
+  function run<K extends WriteIntent>(
     intent: K,
     params: WriteParams[K],
     overrides: SpecOverrides = {},
@@ -160,14 +154,9 @@ export function createAdminActions(deps: AdminActionDeps): AdminWriteActions {
     return write.execute(spec);
   }
 
-  /** 与 runAsync 一样返回 Promise；页面可选择 await，忽略返回值也不会产生未处理拒绝。 */
-  function run<K extends WriteIntent>(intent: K, params: WriteParams[K], overrides: SpecOverrides = {}): Promise<WriteResult> {
-    return runAsync(intent, params, overrides);
-  }
-
   return {
     addOrg: (input) => run("ORG_CREATE", input),
-    saveOrgMfaPolicy: (id, policy) => runAsync("ORG_MFA_SAVE", { id, policy }),
+    saveOrgMfaPolicy: (id, policy) => run("ORG_MFA_SAVE", { id, policy }),
     removeOrg: (id) => run("ORG_DELETE", { id }),
     addUser: (input) => run("USER_CREATE", input),
     saveUserProfile: (id, patch) => run("USER_UPDATE", { id, patch }),
@@ -195,8 +184,8 @@ export function createAdminActions(deps: AdminActionDeps): AdminWriteActions {
     markUserEmailVerified: (id, email) => run("USER_EMAIL_VERIFY", { id, email }, { label: t("users.markVerified") }),
     assignUserOrgs: (id, orgIds) => run("USER_ORGS_UPDATE", { id, orgIds }),
     addRole: (name, scope) => run("ROLE_CREATE", { name, scope }),
-    updateRole: (input) => runAsync("ROLE_UPDATE", input),
-    setRolePermissions: (id, current, permissions) => runAsync("ROLE_PERMISSIONS_SET", { id, current, permissions }),
+    updateRole: (input) => run("ROLE_UPDATE", input),
+    setRolePermissions: (id, current, permissions) => run("ROLE_PERMISSIONS_SET", { id, current, permissions }),
     addRoleBinding: (roleId, binding) => run("ROLE_BINDING_ADD", { roleId, binding }),
     removeRoleBinding: (roleId, bindingId) => run("ROLE_BINDING_REMOVE", { roleId, bindingId }),
     addRoleExclusion: (roleAId, roleBId) => run("ROLE_EXCLUSION_CREATE", { roleAId, roleBId }),
@@ -225,11 +214,7 @@ export function createAdminActions(deps: AdminActionDeps): AdminWriteActions {
     }),
     removeScimToken: (id) => run("SCIM_TOKEN_REVOKE", { id }),
     addWebhook: (input) => run("WEBHOOK_CREATE", input),
-    toggleWebhook: (id) => {
-      const hook = deps.data.webhooks.find((item) => item.id === id);
-      const status = nextStatus(hook?.status ?? "disabled");
-      return run("WEBHOOK_TOGGLE", { id, status });
-    },
+    toggleWebhook: (id, current) => run("WEBHOOK_TOGGLE", { id, status: nextStatus(current) }),
     removeWebhook: (id) => run("WEBHOOK_DELETE", { id }),
     testWebhook: (id) => run("WEBHOOK_TEST", { id }),
     addApp: (input) => run("APP_CREATE", input, {
@@ -241,20 +226,16 @@ export function createAdminActions(deps: AdminActionDeps): AdminWriteActions {
         return { label: t("apps.clientSecret"), value: plain, hint: t("apps.secretHint") };
       },
     }),
-    toggleApp: (id) => {
-      const app = deps.data.apps.find((item) => item.id === id);
-      const status = nextStatus(app?.status ?? "disabled");
-      return run("APP_TOGGLE", { id, status });
-    },
-    saveApp: (id, patch) => runAsync("APP_TOGGLE", { id, patch }),
+    toggleApp: (id, current) => run("APP_TOGGLE", { id, status: nextStatus(current) }),
+    saveApp: (id, patch) => run("APP_TOGGLE", { id, patch }),
     removeApp: (id) => run("APP_DELETE", { id }),
-    updateBranding: (config) => runAsync("BRANDING_SAVE", { config }),
-    saveAppBranding: (id, overlay) => runAsync("APP_BRANDING_SAVE", { id, overlay }),
-    publishAppBranding: (id) => runAsync("APP_BRANDING_PUBLISH", { id }),
-    publishBranding: () => runAsync("BRANDING_PUBLISH", {}),
-    savePolicies: (config) => runAsync("POLICY_SAVE", { config }),
-    createABAC: (input) => runAsync("ABAC_CREATE", { input }),
-    saveABAC: (id, input) => runAsync("ABAC_SAVE", { id, input }),
-    removeABAC: (id) => runAsync("ABAC_DELETE", { id }),
+    updateBranding: (config) => run("BRANDING_SAVE", { config }),
+    saveAppBranding: (id, overlay) => run("APP_BRANDING_SAVE", { id, overlay }),
+    publishAppBranding: (id) => run("APP_BRANDING_PUBLISH", { id }),
+    publishBranding: () => run("BRANDING_PUBLISH", {}),
+    savePolicies: (config) => run("POLICY_SAVE", { config }),
+    createABAC: (input) => run("ABAC_CREATE", { input }),
+    saveABAC: (id, input) => run("ABAC_SAVE", { id, input }),
+    removeABAC: (id) => run("ABAC_DELETE", { id }),
   };
 }

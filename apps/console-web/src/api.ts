@@ -4,7 +4,7 @@ import { t } from "./i18n/index.ts";
 // 未登录时必须先完成认证。
 
 import { IAMClient, TokenSession } from "@iam/sdk-js";
-import type { ABACPolicy, ABACPolicyInput, Activity, AppBrandingOverlay, AppBrandingView, AppItem, AppPolicyPatch, AuditEvent, Branding, Org, User, UserProfilePatch, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
+import type { ABACPolicy, Activity, AppBrandingView, AppItem, AuditEvent, Branding, Org, User, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
 import { RECENT_ACTIVITY_LIMIT, recentActivities } from "./recent-activity.ts";
 import { pendingItemsFromWire } from "./pending-items.ts";
@@ -34,7 +34,7 @@ function auditResultFromWire(raw: Json): AuditResult {
 import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { path } from "./admin-contract.generated.ts";
-import { roleScope, toBackendScope, type RoleScope } from "./scope.ts";
+import { roleScope } from "./scope.ts";
 import type { MfaFactor, TenantConfig } from "./tenant-config.ts";
 import {
   accountStatusFromWire, clientStatusFromWire, organizationStatusFromWire, providerStatusFromWire, webhookStatusFromWire,
@@ -126,7 +126,7 @@ function tokenSession(): TokenSession {
 
 // 管理面 adapter：Bearer Token + X-Tenant-ID；401 自动刷新重试一次由
 // TokenSession 收口，Envelope 解析与错误语义由共享 module 提供。
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const conn = readConnection();
   const headers = new Headers(init?.headers);
   headers.set("X-Tenant-ID", conn.tenant);
@@ -359,10 +359,6 @@ async function fetchAuditEvents(query: AuditEventsQuery = {}): Promise<AuditEven
 }
 
 export const api = {
-  unlockUser(id: string): Promise<unknown> { return request(path("unlockUser", { id }), { method: "POST" }); },
-  resendUserEmailVerification(id: string): Promise<unknown> { return request(path("resendUserEmailVerification", { id }), { method: "POST" }); },
-  markUserEmailVerified(id: string, email: string): Promise<unknown> { return request(path("markUserEmailVerified", { id }), { method: "POST", body: JSON.stringify({ email }) }); },
-
   async loadOrgs(query: CollectionQuery = {}): Promise<Org[]> {
     const data = await request<Json[] | { items?: Json[] }>(path("listOrgs", {}, {
       q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
@@ -478,29 +474,9 @@ export const api = {
     return request<TenantConfig>(path("getOwnTenantConfig"));
   },
 
-  saveOwnTenantConfig(config: TenantConfig): Promise<TenantConfig> {
-    return request<TenantConfig>(path("updateOwnTenantConfig"), {
-      method: "PUT",
-      body: JSON.stringify(config),
-    });
-  },
-
   // 品牌草稿与已发布配置由 admin API 提供；公开登录页仍读 auth-service 的 published 视图。
   loadBranding(): Promise<Branding> {
     return request<Branding>(path("getOwnBranding"));
-  },
-
-  saveBranding(config: Branding): Promise<Branding> {
-    // 管理端元数据不进入 wire：后端只接受 packages/ui 的品牌字段。
-    const { draftVersion: _draftVersion, publishedAt: _publishedAt, ...wire } = config;
-    return request<Branding>(path("saveBrandingDraft"), {
-      method: "PUT",
-      body: JSON.stringify(wire),
-    });
-  },
-
-  publishBranding(): Promise<Branding> {
-    return request<Branding>(path("publishBranding"), { method: "POST" });
   },
 
   // 应用品牌：路径由契约生成；client_id 不参与管理端 URL，品牌归属由应用 ID 决定。
@@ -508,19 +484,8 @@ export const api = {
     return request<AppBrandingView>(path("getAppBranding", { id }));
   },
 
-  saveAppBrandingDraft(id: string, overlay: AppBrandingOverlay): Promise<AppBrandingView> {
-    return request<AppBrandingView>(path("saveAppBrandingDraft", { id }), {
-      method: "PUT", body: JSON.stringify(overlay),
-    });
-  },
-
-  publishAppBranding(id: string): Promise<AppBrandingView> {
-    return request<AppBrandingView>(path("publishAppBranding", { id }), { method: "POST" });
-  },
-
-  // Webhook 订阅管理（租户级）。secret 只在创建/轮换时提交，读取接口不返回明文。
-  createWebhook(input: { url: string; events: string[]; secret: string; status?: string }) {
-    return request<Json>(path("createWebhook"), { method: "POST", body: JSON.stringify(input) });
+  loadOrgMFAPolicy(id: string): Promise<OrgMFAPolicy> {
+    return request<OrgMFAPolicy>(path("getOrgMFAPolicy", { id }));
   },
 
   async loadWebhooks(): Promise<Webhook[]> {
@@ -528,16 +493,32 @@ export const api = {
     return (data.items || []).map(webhookView);
   },
 
-  updateWebhook(id: string, input: { url?: string; events?: string[]; secret?: string; status?: string }) {
-    return request<Json>(path("updateWebhook", { id }), { method: "PUT", body: JSON.stringify(input) });
+  listRoleExclusions() {
+    return request<{ items?: Json[] }>(path("listRoleExclusions"));
   },
 
-  deleteWebhook(id: string) {
-    return request<Json>(path("deleteWebhook", { id }), { method: "DELETE" });
+  async loadApps(): Promise<AppItem[]> {
+    const raw = await request<Json[]>(path("listApps"));
+    return (Array.isArray(raw) ? raw : []).map(appView);
   },
 
-  testWebhook(id: string) {
-    return request<Json>(path("testWebhook", { id }), { method: "POST" });
+  async loadABACPolicies(query: CollectionQuery = {}): Promise<ABACPolicy[]> {
+    const raw = await request<{ items?: Json[] }>(path("listABACPolicies", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
+    }));
+    return Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [];
+  },
+
+  async loadABACPoliciesPage(query: CollectionQuery = {}): Promise<CollectionPage<ABACPolicy>> {
+    const raw = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listABACPolicies", {}, {
+      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
+    }));
+    return {
+      items: Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [],
+      total: Number(raw?.total || 0),
+      offset: Number(raw?.offset ?? query.offset ?? 0),
+      limit: Number(raw?.limit ?? query.limit ?? 50),
+    };
   },
 
   // 审计事件列表来自真实后端行；主体/IP/instant 都是服务端事实，
@@ -590,335 +571,5 @@ export const api = {
       trends: list(data.trends).map((item) => ({ date: text(item.date), events: Number(item.events || 0) })),
       topActions: list(data.top_actions).map((item) => ({ action: text(item.action), count: Number(item.count || 0) })),
     };
-  },
-
-  createOrg(input: { name: string; code: string; parentId?: string }) {
-    return request<Json>(path("createOrg"), {
-      method: "POST",
-      body: JSON.stringify({
-        name: input.name,
-        code: input.code,
-        ...(input.parentId ? { parent_id: input.parentId } : {}),
-      }),
-    });
-  },
-
-  moveOrg(id: string, parentId: string | null) {
-    return request<Json>(path("moveOrg", { id }), {
-      method: "PATCH",
-      body: JSON.stringify({ parent_id: parentId }),
-    });
-  },
-
-  loadOrgMFAPolicy(id: string): Promise<OrgMFAPolicy> {
-    return request<OrgMFAPolicy>(path("getOrgMFAPolicy", { id }));
-  },
-
-  saveOrgMFAPolicy(id: string, policy: OrgMFAPolicy): Promise<OrgMFAPolicy> {
-    return request<OrgMFAPolicy>(path("updateOrgMFAPolicy", { id }), {
-      method: "PUT",
-      body: JSON.stringify(policy),
-    });
-  },
-
-  deleteOrg(id: string) {
-    return request<null>(path("deleteOrg", { id }), { method: "DELETE" });
-  },
-
-  createUser(input: { username: string; password: string; displayName: string; email?: string; orgIds?: string[] }) {
-    return request<Json>(path("createUser"), {
-      method: "POST",
-      body: JSON.stringify({
-        username: input.username,
-        password: input.password,
-        display_name: input.displayName,
-        ...(input.email ? { email: input.email } : {}),
-        ...(input.orgIds?.length ? { org_ids: input.orgIds } : {}),
-      }),
-    });
-  },
-
-  updateUser(id: string, patch: UserProfilePatch) {
-    return request<Json>(path("updateUser", { id }), {
-      method: "PATCH",
-      body: JSON.stringify({
-        ...(patch.displayName !== undefined ? { display_name: patch.displayName } : {}),
-        ...(patch.avatarUrl !== undefined ? { avatar_url: patch.avatarUrl } : {}),
-      }),
-    });
-  },
-
-  bindUserPhone(id: string, phone: string) {
-    return request<Json>(path("bindUserPhone", { id }), {
-      method: "PATCH",
-      body: JSON.stringify({ phone }),
-    });
-  },
-
-  bindUserEmail(id: string, email: string) {
-    return request<Json>(path("bindUserEmail", { id }), {
-      method: "PATCH",
-      body: JSON.stringify({ email }),
-    });
-  },
-
-  setUserStatus(id: string, status: "active" | "suspended") {
-    return request<Json>(path("setUserStatus", { id }), {
-      method: "PATCH",
-      body: JSON.stringify({ status }),
-    });
-  },
-
-  logoutAll(id: string) {
-    return request<Json>(path("logoutAllUser", { id }), { method: "POST" });
-  },
-
-  // 管理端重置：不验旧密码，与自助改密 /password 是两条独立端点。
-  resetUserPassword(id: string, newPassword: string) {
-    return request<Json>(path("resetUserPassword", { id }), {
-      method: "POST",
-      body: JSON.stringify({ new_password: newPassword }),
-    });
-  },
-
-  setUserOrgs(id: string, orgIds: string[]) {
-    return request<Json>(path("setUserOrgs", { id }), {
-      method: "PUT",
-      body: JSON.stringify({ org_ids: orgIds }),
-    });
-  },
-
-  deleteUser(id: string) {
-    return request<null>(path("deleteUser", { id }), { method: "DELETE" });
-  },
-
-  updateProvider(key: string, input: { name?: string; config?: Json; status?: "active" | "disabled" }) {
-    return request<Json>(path("updateIdP", { key }), {
-      method: "PUT",
-      body: JSON.stringify(input),
-    });
-  },
-
-  deleteProvider(key: string) {
-    return request<Json>(path("deleteIdP", { key }), { method: "DELETE" });
-  },
-
-  // 角色 / 权限点 / 绑定：服务端拥有策略版本递增与租户校验，客户端只映射参数。
-  createRole(input: { name: string; scope: RoleScope }) {
-    return request<Json>(path("createRole"), {
-      method: "POST",
-      body: JSON.stringify({
-        // 后端 RoleInput 必填 code；console 表单只收集名称与范围，据此生成稳定 code。
-        code: input.name.trim().toLowerCase().replace(/\s+/g, "-"),
-        name: input.name,
-        // 组织身份由后续绑定表达，scope_type 只声明角色的作用范围类型。
-        scope_type: toBackendScope(input.scope),
-      }),
-    });
-  },
-
-  /**
-   * 编辑角色信息。后端 UpdateRole 是全量覆盖 code/name/description/parent_id，
-   * 因此这里要求调用方带上原始 code 与 parentId；scope 原样回传，服务端禁止变更。
-   */
-  updateRole(roleID: string, input: {
-    code: string; name: string; description: string; parentId: string; scope: RoleScope;
-  }) {
-    return request<Json>(path("updateRole", { id: roleID }), {
-      method: "PATCH",
-      body: JSON.stringify({
-        code: input.code,
-        name: input.name,
-        description: input.description,
-        parent_id: input.parentId,
-        scope_type: toBackendScope(input.scope),
-      }),
-    });
-  },
-
-  setRolePermissions(roleID: string, currentPermissionIDs: string[], permissionIDs: string[]) {
-    return request<Json>(path("setRolePermissions", { id: roleID }), {
-      method: "PUT",
-      body: JSON.stringify({ current_permission_ids: currentPermissionIDs, permission_ids: permissionIDs }),
-    });
-  },
-
-  // Legacy single-permission endpoints remain available to direct callers.
-  grantPermission(roleID: string, permissionID: string) {
-    return request<null>(path("grantPermission", { id: roleID }), {
-      method: "POST",
-      body: JSON.stringify({ permission_id: permissionID }),
-    });
-  },
-
-  revokePermission(roleID: string, permissionID: string) {
-    return request<null>(path("revokePermission", { id: roleID, permission_id: permissionID }), {
-      method: "DELETE",
-    });
-  },
-
-  createBinding(input: { roleId: string; userId: string; orgId?: string; inherit: boolean }) {
-    return request<Json>(path("createBinding"), {
-      method: "POST",
-      body: JSON.stringify({
-        role_id: input.roleId,
-        user_id: input.userId,
-        ...(input.orgId ? { org_id: input.orgId } : {}),
-        inherit: input.inherit,
-      }),
-    });
-  },
-
-  deleteBinding(id: string) {
-    return request<null>(path("deleteBinding", { id }), { method: "DELETE" });
-  },
-
-  createRoleExclusion(input: { roleAId: string; roleBId: string }) {
-    return request<Json>(path("createRoleExclusion"), {
-      method: "POST",
-      body: JSON.stringify({ role_a_id: input.roleAId, role_b_id: input.roleBId }),
-    });
-  },
-
-  listRoleExclusions() {
-    return request<{ items?: Json[] }>(path("listRoleExclusions"));
-  },
-
-  deleteRoleExclusion(id: string) {
-    return request<null>(path("deleteRoleExclusion", { id }), { method: "DELETE" });
-  },
-
-  createGroupBinding(input: { groupId: string; roleId: string }) {
-    return request<Json>(path("createGroupBinding"), {
-      method: "POST",
-      body: JSON.stringify({ group_id: input.groupId, role_id: input.roleId }),
-    });
-  },
-
-  deleteGroupBinding(id: string) {
-    return request<null>(path("deleteGroupBinding", { id }), { method: "DELETE" });
-  },
-
-  createPermission(input: { code: string; resource: string; action: string; effect?: "allow" | "deny"; description: string }) {
-    return request<Json>(path("createPermission"), {
-      method: "POST",
-      body: JSON.stringify({
-        code: input.code,
-        resource: input.resource,
-        action: input.action,
-        ...(input.effect ? { effect: input.effect } : {}),
-        description: input.description,
-      }),
-    });
-  },
-
-  deletePermission(id: string) {
-    return request<null>(path("deletePermission", { id }), { method: "DELETE" });
-  },
-
-  createIdP(input: { key: string; name: string; type: string; callback: string }) {
-    return request<Json>(path("createIdP"), {
-      method: "POST",
-      body: JSON.stringify({
-        key: input.key,
-        name: input.name,
-        type: input.type,
-        config: { callback_url: input.callback },
-      }),
-    });
-  },
-
-  createScimToken(name: string): Promise<{ token: string }> {
-    return request<{ token: string }>(path("createSCIMToken"), {
-      method: "POST",
-      body: JSON.stringify({ name }),
-    });
-  },
-
-  revokeScimToken(id: string) {
-    return request<Json>(path("revokeSCIMToken", { id }), { method: "DELETE" });
-  },
-
-  createIdentityMapping(input: {
-    userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean;
-  }) {
-    return request<Json>(path("createIdentityMapping"), {
-      method: "POST",
-      body: JSON.stringify({
-        user_id: input.userId,
-        provider_key: input.providerKey,
-        subject: input.subject,
-        ...(input.email ? { email: input.email } : {}),
-        ...(input.emailVerified === undefined ? {} : { email_verified: input.emailVerified }),
-      }),
-    });
-  },
-
-  async loadApps(): Promise<AppItem[]> {
-    const raw = await request<Json[]>(path("listApps"));
-    return (Array.isArray(raw) ? raw : []).map(appView);
-  },
-
-  createApp(input: {
-    name: string; clientID: string; clientType?: string; tokenEndpointAuthMethod?: string;
-    redirectURIs: string[]; status?: "active" | "disabled";
-  }): Promise<{ app: Json; client_secret?: string }> {
-    return request<{ app: Json; client_secret?: string }>(path("createApp"), {
-      method: "POST",
-      body: JSON.stringify({
-        name: input.name,
-        client_id: input.clientID,
-        ...(input.clientType ? { client_type: input.clientType } : {}),
-        ...(input.tokenEndpointAuthMethod ? { token_endpoint_auth_method: input.tokenEndpointAuthMethod } : {}),
-        redirect_uris: input.redirectURIs,
-        ...(input.status ? { status: input.status } : {}),
-      }),
-    });
-  },
-
-  updateApp(id: string, patch: AppPolicyPatch & { status?: "active" | "disabled" }): Promise<Json> {
-    return request<Json>(path("updateApp", { id }), {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
-  },
-
-  deleteApp(id: string) {
-    return request<Json>(path("deleteApp", { id }), { method: "DELETE" });
-  },
-
-  async loadABACPolicies(query: CollectionQuery = {}): Promise<ABACPolicy[]> {
-    const raw = await request<{ items?: Json[] }>(path("listABACPolicies", {}, {
-      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 200,
-    }));
-    return Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [];
-  },
-
-  async loadABACPoliciesPage(query: CollectionQuery = {}): Promise<CollectionPage<ABACPolicy>> {
-    const raw = await request<{ items?: Json[]; total?: number; offset?: number; limit?: number }>(path("listABACPolicies", {}, {
-      q: query.q, offset: query.offset ?? 0, limit: query.limit ?? 50,
-    }));
-    return {
-      items: Array.isArray(raw?.items) ? raw.items as unknown as ABACPolicy[] : [],
-      total: Number(raw?.total || 0),
-      offset: Number(raw?.offset ?? query.offset ?? 0),
-      limit: Number(raw?.limit ?? query.limit ?? 50),
-    };
-  },
-
-  createABACPolicy(input: ABACPolicyInput): Promise<ABACPolicy> {
-    return request<ABACPolicy>(path("createABACPolicy"), {
-      method: "POST", body: JSON.stringify(input),
-    });
-  },
-
-  saveABACPolicy(id: string, input: ABACPolicyInput): Promise<ABACPolicy> {
-    return request<ABACPolicy>(path("updateABACPolicy", { id }), {
-      method: "PUT", body: JSON.stringify(input),
-    });
-  },
-
-  deleteABACPolicy(id: string) {
-    return request<Json>(path("deleteABACPolicy", { id }), { method: "DELETE" });
   },
 };
