@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
@@ -9,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // orgScope is a read-only ScopeResolver: the caller may observe o1 and no
@@ -81,12 +83,10 @@ func TestScopedPermissionListRequiresTenantWideRead(t *testing.T) {
 	repo.permissionsPage = []domain.Permission{{ID: "p1", TenantID: "t_1", Code: "user:read"}}
 	svc := scopedReadService(repo)
 
-	list, total, err := svc.ListPermissions(scopedReadCtx(), "", 0, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if total != 0 || len(list) != 0 {
-		t.Fatalf("org-scoped caller saw permission definitions: %+v total=%d", list, total)
+	_, _, err := svc.ListPermissions(scopedReadCtx(), "", 0, 10)
+	var apiErr *response.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
+		t.Fatalf("org-scoped ListPermissions err = %v, want 403 FORBIDDEN", err)
 	}
 }
 

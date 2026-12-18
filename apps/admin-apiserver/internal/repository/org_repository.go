@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository/orgpath"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -13,8 +14,12 @@ type OrgRepository interface {
 	GetByID(ctx context.Context, id string) (*domain.Org, error)
 	GetByPath(ctx context.Context, path string) (*domain.Org, error)
 	ListByTenant(ctx context.Context, q string, offset, limit int) ([]domain.Org, error)
-	// ListDescendants 返回指定路径下的所有后代（含自身可选），用于权限继承展开。
+	// ListScoped 按权威组织数据范围在分页前过滤租户组织列表；空范围返回空集，不解释为全租户。
+	ListScoped(ctx context.Context, scope datascope.Scope, q string, offset, limit int) ([]domain.Org, error)
+	// ListDescendants 返回指定路径下的所有后代（含自身可选），用于树高校验与权限继承展开。
 	ListDescendants(ctx context.Context, path string) ([]domain.Org, error)
+	// ListDescendantsScoped 返回落入权威组织数据范围内的子树节点。
+	ListDescendantsScoped(ctx context.Context, scope datascope.Scope, path string) ([]domain.Org, error)
 	// CountUsers 统计组织下的直接用户数，用于删除约束检查。
 	CountUsers(ctx context.Context, orgID string) (int64, error)
 	// CountChildren 统计直接子节点数。

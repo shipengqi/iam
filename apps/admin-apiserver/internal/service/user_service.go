@@ -169,14 +169,8 @@ const (
 // runs before the target is loaded: an unauthorized caller learns nothing
 // about whether the id exists.
 func (s *UserService) accountAuthority(ctx context.Context, routeID string) error {
-	scope, err := resolveRouteScope(ctx, s.scopes, routeID)
-	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "authoritative account scope is unavailable", nil)
-	}
-	if !scope.TenantWide {
-		return forbidden("shared account management requires tenant-level authority")
-	}
-	return nil
+	return datascope.NewGate(s.scopes).RequireTenantWide(ctx, routeID,
+		"shared account management requires tenant-level authority")
 }
 
 // assignmentScope requires tenant-level assignment authority. Organization
@@ -184,9 +178,9 @@ func (s *UserService) accountAuthority(ctx context.Context, routeID string) erro
 // adding or replacing relationships changes the shared account's visibility.
 // routeID supplies the declared semantic permission coordinate.
 func (s *UserService) assignmentScope(ctx context.Context, routeID string) (datascope.Scope, error) {
-	scope, err := resolveRouteScope(ctx, s.scopes, routeID)
+	scope, err := datascope.NewGate(s.scopes).ResolveRoute(ctx, routeID)
 	if err != nil {
-		return datascope.Scope{}, response.NewAPIError(response.CodeStateUnavailable, "authoritative assignment state is unavailable", nil)
+		return datascope.Scope{}, err
 	}
 	if !scope.TenantWide {
 		return datascope.Scope{}, forbidden("member assignment requires tenant-level authority")

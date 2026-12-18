@@ -49,19 +49,11 @@
 - **SAML 元数据内嵌端点**：`saml.metadata_xml` 里的 SSO/SLO 地址不经过 URL 字段校验，需在解析元数据后对端点做同一套 scheme/主机校验。
 - **验收口径**：上述两项都要有「解析到内网地址时必须拒绝」的自动化用例，不能只靠人工配置检查。
 
-### 数据范围与组织级权限边界（2026-12-17 审计，待实现）
+### 数据范围与组织级权限边界
 
-来源：2026-12-17 数据范围审计（用户页 + 全管理面），对照 [D1 契约](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2 契约](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)。背景：控制台请求只带 `X-Tenant-ID`，没有 `X-Org-ID` 作用域协商；但中间件接受携带 `X-Org-ID` 选自己获准组织，而多数租户级资源的 service **未校验 `TenantWide`**，组织角色只要有权限码即可通过路由鉴权并读写全租户共享配置。同时组织页与成员视图存在越出数据范围的读取。按以下顺序处理：
+来源：2026-12-17 数据范围审计，对照 [D1 契约](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2 契约](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)。
 
-1. **路由资源维度声明与统一强制**（结构性风险，优先）：
-   - 在 `admincontract` 为路由声明资源维度（`TenantOnly` / `OrgScoped`），中间件/统一入口据此强制 `TenantWide` 或把已解析的范围传给 service，禁止每个 service 各自记得检查。
-   - 租户级资源（应用、应用权限/域名、IdP/身份来源、Webhook、SCIM、品牌、租户策略、ABAC、审计、概览等）要求 `TenantWide`，组织级绑定即使有权限码也不能凭 `X-Org-ID` 生效；组织级资源（成员、组织内角色绑定/委派、组织 MFA）才接受组织范围与继承子树。
-   - 现状仅用户账号操作、SCIM Token、组绑定、部分角色/权限写入显式校验了 `TenantWide`。
-   - 验收：组织级角色携带 `X-Org-ID` 调用每条租户级路由返回 403（逐路由表驱动测试）；组织级路由在获准组织/子树内通过、范围外 403/404。
-2. **`OrgService.List` / `Descendants` 未按数据范围过滤**：`listOrgs` 直接 `ListByTenant` 返回全租户组织树；`Descendants` 返回整个子树。组织级管理员带 `X-Org-ID` 通过鉴权后即可读到全租户组织。验收：按 `ScopeResolver` 过滤（含 `inherit` 子树），范围外组织/子树不返回；补 handler 与服务层回归测试。
-3. **已结束成员关系泄漏**：`GormMemberRepository.MembershipsForUsers` 缺 `user_orgs.ended_at IS NULL`，`memberRead.project` 也不校验成员是否已结束。用户因其他在范围内组织被列出时，`Memberships` 与 `PrimaryOrgID` 会带入已结束关系，违反 D1“已结束成员不出现”。验收：补 `ended_at IS NULL` 过滤与集成测试（仅已结束关系不得出现、主组织回退正确）。
-4. **认证安全字段返回口径待定**：`MemberView` 对组织级范围也无条件返回 `locked_until` / `email_verified_at`，与 D1 仅 `TenantWide` 返回敏感字段及 ADR-0001 不一致。需先定规则：收紧为仅 `TenantWide`，或修订契约明确组织管理员可见并说明理由；实现与契约同步。
-5. **控制台作用域协商（可用性，非泄漏）**：`console-web` 不发送 `X-Org-ID`，组织级管理员在 `listUsers`、`listOrgs` 等无组织路径参数的路由上会被中间件直接 403。若目标支持组织管理员使用控制台，需补作用域协商（且必须在第 1、2 项修复之后）；否则明确控制台仅面向租户级管理员并在文档写明。未做按钮级权限管理：前端不自行计算权限，服务端 403 兜底（2026-12-17 用户确认）。
+- **控制台作用域协商（可用性，非泄漏）**：`console-web` 不发送 `X-Org-ID`，组织级管理员在 `listUsers`、`listOrgs` 等无组织路径参数的路由上会被中间件直接 403。若目标支持组织管理员使用控制台，需补作用域协商；否则明确控制台仅面向租户级管理员并在文档写明。未做按钮级权限管理：前端不自行计算权限，服务端 403 兜底（2026-12-17 用户确认）。真库范围与并发撤权复跑见 P1-B。
 
 ### 测试
 
@@ -85,6 +77,7 @@
 - **入口安全头与 CSP 验收**：三份 nginx 已统一输出 HSTS/CSP/XFO/nosniff/Referrer-Policy/Permissions-Policy，并限制请求体、代理超时与 `Host` 转发；ECS 额外启用 TLS 套件/会话硬化与未知 Host `444` 默认 server。需在真实 ECS/Helm 入口用浏览器与 `curl -I` 确认：安全头实际到达、未知 Host 被断开、托管登录/控制台/品牌外链 Logo 不被 CSP 拦截、既有 e2e 不因 CSP 或 2 MiB 体积上限失败。
 - **浏览器与身份源**：真实外部 IdP/LDAP/SAML 对接、完整浏览器全链路 e2e 的真实依赖复跑。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`；14 条 e2e 失败修复与自助联邦绑定 UI 见 P1-A。
 - **授权面真库/全链路**：000036/000037 在 PG/MySQL 双库实跑、demo-rp 全链路 e2e 仍未见完成记录（全局验收清单）。
+- **数据范围与组织树权限边界真库验收**：在真实 PostgreSQL / MySQL（设置 `B1_DB_DSN` / `B1_DB_DRIVER`）下实跑 `TestDataScopeEnforcementRealDB` 与 `TestD1RealDependencies`，验证组织列表/子树 SQL 分页前过滤、已结束成员关系（`ended_at IS NULL`）隔离以及事务内撤权绕过请求级策略快照（[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)）。
 
 本地单测、内存 adapter、mock 与真库指定批次验收只能证明代码路径与已声明的边界，不证明外部系统行为。
 

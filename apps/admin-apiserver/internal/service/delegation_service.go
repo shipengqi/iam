@@ -2,13 +2,11 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
-	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/rbac"
@@ -24,10 +22,7 @@ const (
 
 // ScopeResolver derives the authoritative scope for an authenticated subject.
 // *datascope.Resolver is the production implementation.
-type ScopeResolver interface {
-	ResolveContext(ctx context.Context, resource, action string) (datascope.Scope, error)
-	Resolve(ctx context.Context, subject, resource, action string) (datascope.Scope, error)
-}
+type ScopeResolver = datascope.ScopeResolver
 
 // DelegationCatalog is the B2 role/scope paired catalog. Storage invariants
 // (effective source binding, complete scope containment) live in the repository.
@@ -53,44 +48,18 @@ func forbidden(msg string) error {
 }
 
 func scopeFailure(err error) error {
-	return response.NewAPIError(response.CodeStateUnavailable, "authoritative delegation state is unavailable", nil)
+	return datascope.MapError(err)
 }
 
 // resolveScope fails closed when the authoritative state cannot be read.
 func (s *RBACAdminService) resolveScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
-	scope, err := s.scopes.ResolveContext(ctx, resource, action)
-	if err != nil {
-		return datascope.Scope{}, scopeFailure(err)
-	}
-	return scope, nil
-}
-
-// routePermission resolves the semantic permission coordinate declared on one
-// contract route. A missing route or declaration fails closed: callers must
-// never substitute an HTTP template or verb for the policy object.
-func routePermission(routeID string) (admincontract.Permission, error) {
-	route, ok := admincontract.RouteByID(routeID)
-	if !ok || strings.TrimSpace(route.Perm.Resource) == "" || strings.TrimSpace(route.Perm.Action) == "" {
-		return admincontract.Permission{}, fmt.Errorf("no permission coordinate for route %q", routeID)
-	}
-	return route.Perm, nil
+	return datascope.NewGate(s.scopes).ResolvePermission(ctx, resource, action)
 }
 
 // resolveRouteScope derives the scope from the permission coordinate declared
-// on one contract route. A missing declaration or resolver fails closed.
+// on one contract route via the shared datascope.Gate.
 func resolveRouteScope(ctx context.Context, resolver ScopeResolver, routeID string) (datascope.Scope, error) {
-	perm, err := routePermission(routeID)
-	if err != nil {
-		return datascope.Scope{}, scopeFailure(err)
-	}
-	if resolver == nil {
-		return datascope.Scope{}, scopeFailure(nil)
-	}
-	scope, err := resolver.ResolveContext(ctx, perm.Resource, perm.Action)
-	if err != nil {
-		return datascope.Scope{}, scopeFailure(err)
-	}
-	return scope, nil
+	return datascope.NewGate(resolver).ResolveRoute(ctx, routeID)
 }
 
 func (s *RBACAdminService) resolveRouteScope(ctx context.Context, routeID string) (datascope.Scope, error) {

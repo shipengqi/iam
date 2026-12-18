@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -305,8 +306,8 @@ func TestMemberReadFailsClosedOnUndeclaredRoute(t *testing.T) {
 		t.Fatal("undeclared route must fail closed")
 	}
 	var apiErr *response.APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeStateUnavailable {
-		t.Fatalf("err = %v, want %s", err, response.CodeStateUnavailable)
+	if !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
+		t.Fatalf("err = %v, want %s", err, response.CodeForbidden)
 	}
 }
 
@@ -320,6 +321,80 @@ func TestMemberServiceListUsesRouteCoordinate(t *testing.T) {
 	}
 	if resolver.resource != "org-user:read" || resolver.action != "read" {
 		t.Fatalf("list coordinate = %q/%q, want org-user:read/read", resolver.resource, resolver.action)
+	}
+}
+
+func TestMemberReadExcludesEndedMembershipsAndHidesSecurityFieldsForOrgScope(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	endedAt := now.Add(-time.Hour)
+	u := domain.User{
+		ID: "u1", TenantID: "t1", Username: "alice", DisplayName: "Alice",
+		Email: "alice@example.com", Status: domain.AccountActive,
+		EmailVerifiedAt: &now, LastLoginAt: &now,
+	}
+	port := &memberReadPortStub{
+		memberships: map[string][]domain.UserOrg{
+			"u1": {
+				{ID: "m_ended", UserID: "u1", OrgID: "A", Status: domain.MembershipEnded, EndedAt: &endedAt, IsPrimary: true},
+				{ID: "m_active", UserID: "u1", OrgID: "A", Status: domain.MembershipActive, IsPrimary: false},
+			},
+		},
+	}
+
+	read := newMemberRead(port, &recordingResolver{})
+	views, err := read.project(memberCtx(), memberScopes{members: scopeOf("A")}, []domain.User{u})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 {
+		t.Fatalf("views = %d, want 1", len(views))
+	}
+	if len(views[0].Memberships) != 1 || views[0].Memberships[0].Status != domain.MembershipActive {
+		t.Fatalf("ended membership leaked: %+v", views[0].Memberships)
+	}
+	if views[0].PrimaryOrgID != "" {
+		t.Fatalf("ended primary membership leaked PrimaryOrgID = %q", views[0].PrimaryOrgID)
+	}
+	if views[0].EmailVerifiedAt != nil || views[0].LastLoginAt != nil {
+		t.Fatalf("org-scoped view populated security fields: %+v", views[0])
+	}
+	raw, err := json.Marshal(views[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"locked_until", "email_verified_at", "last_login_at"} {
+		if _, ok := m[key]; ok {
+			t.Fatalf("org-scoped JSON leaked %q: %s", key, string(raw))
+		}
+	}
+
+	// TenantWide view emits security fields including explicit null when unset.
+	unverified := u
+	unverified.EmailVerifiedAt = nil
+	wideViews, err := read.project(memberCtx(), memberScopes{members: datascope.Scope{TenantID: "t1", TenantWide: true}}, []domain.User{unverified})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawWide, err := json.Marshal(wideViews[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mw map[string]any
+	if err := json.Unmarshal(rawWide, &mw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mw["email_verified_at"]; !ok {
+		t.Fatalf("tenant-wide JSON omitted email_verified_at: %s", string(rawWide))
+	}
+	if _, ok := mw["locked_until"]; !ok {
+		t.Fatalf("tenant-wide JSON omitted locked_until: %s", string(rawWide))
+	}
+	if mw["last_login_at"] == nil {
+		t.Fatalf("tenant-wide JSON omitted last_login_at: %s", string(rawWide))
 	}
 }
 

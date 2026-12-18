@@ -126,6 +126,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		ctxReq = domain.WithTenant(ctxReq, resp.GetTenantId())
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())
 		ctxReq = domain.WithIdentityTenant(ctxReq, resp.GetIdentityTenantId())
+		ctxReq = domain.WithPlatformAuthority(ctxReq, resp.GetPlatformAuthority())
 		c.Request = c.Request.WithContext(ctxReq)
 		c.Set(CtxUserID, resp.GetUserId())
 		c.Set(CtxToken, token)

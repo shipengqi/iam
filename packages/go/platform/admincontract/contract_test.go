@@ -31,7 +31,14 @@ func TestRoutesWellFormed(t *testing.T) {
 			t.Errorf("%s: unsupported method %q", route.ID, route.Method)
 		}
 		switch route.Scope {
-		case ScopePlatform, ScopeTenant:
+		case ScopePlatform:
+			if route.DataScope != DataScopePlatform {
+				t.Errorf("%s: platform route data scope = %q, want %q", route.ID, route.DataScope, DataScopePlatform)
+			}
+		case ScopeTenant:
+			if route.DataScope != DataScopeTenantOnly && route.DataScope != DataScopeOrgScoped {
+				t.Errorf("%s: tenant route data scope = %q, want tenant_only or org_scoped", route.ID, route.DataScope)
+			}
 		default:
 			t.Errorf("%s: unsupported scope %q", route.ID, route.Scope)
 		}
@@ -207,6 +214,10 @@ func TestValidateRejectsMalformedPermissionCoordinates(t *testing.T) {
 		{"extra colon", func(r *Route) { r.Perm.Resource = "user:read:extra" }},
 		{"undeclared verb", func(r *Route) { r.Perm.Action = "fetch" }},
 		{"suffix drift", func(r *Route) { r.Perm.Action = "update" }},
+		{"missing data scope", func(r *Route) { r.DataScope = "" }},
+		{"unknown data scope", func(r *Route) { r.DataScope = DataScope("custom") }},
+		{"platform route with tenant data scope", func(r *Route) { r.Scope = ScopePlatform; r.DataScope = DataScopeTenantOnly }},
+		{"tenant route with platform data scope", func(r *Route) { r.Scope = ScopeTenant; r.DataScope = DataScopePlatform }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			Routes = append([]Route(nil), original...)
@@ -232,5 +243,22 @@ func TestPermissionIsIndependentOfRouteID(t *testing.T) {
 	}
 	if original.Permission().Resource == "" || original.Permission().Action == "" {
 		t.Fatal("permission coordinates must be declared explicitly")
+	}
+}
+
+func TestRouteForAndDataScopeCounts(t *testing.T) {
+	counts := map[DataScope]int{}
+	for _, route := range Routes {
+		counts[route.DataScope]++
+		got, ok := RouteFor(string(route.Method), route.Path)
+		if !ok || got.ID != route.ID || got.DataScope != route.DataScope {
+			t.Fatalf("RouteFor(%s, %s) = %+v ok=%v, want %+v", route.Method, route.Path, got, ok, route)
+		}
+	}
+	if counts[DataScopePlatform] != 7 || counts[DataScopeOrgScoped] != 19 || counts[DataScopeTenantOnly] != 73 {
+		t.Fatalf("data scope counts = %+v, want platform=7 org_scoped=19 tenant_only=73", counts)
+	}
+	if _, ok := RouteFor(string(MethodGet), "/api/v1/not-declared"); ok {
+		t.Fatal("undeclared route must fail closed")
 	}
 }

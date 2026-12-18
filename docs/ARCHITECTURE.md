@@ -491,7 +491,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 外部身份绑定（OIDC/SAML/CAS/LDAP/社交），JIT 默认关闭 | 已实现，真实外部 IdP 待验收 | [C4](contracts/C4-FEDERATED-BINDING-CONTRACT.md) |
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |
 | 独立平台管理域与跨租户目标 | 已实现，外部部署待验收 | [ADR-0002](adr/0002-independent-platform-administration.md) |
-| 数据范围与成员视图 | 已验收 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md) |
+| 数据范围与成员视图 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)（新增全路由维度强制与组织过滤待真库复跑） |
 | 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md) |
 | PAR（RFC 9126）、AS Metadata、RFC 7662 introspect | 已实现，外部验收待 | §18、[ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) |
 | 权限点归属、audience 域名验证与授权面 | 已实现，双库/HA 待验收 | [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md)、[权限点契约](contracts/PERMISSION-POINT-CONTRACT.md)、§18 |

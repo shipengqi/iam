@@ -70,28 +70,11 @@ type GroupEffectiveGrant struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
-// writeAuthority 要求租户级管理范围。组织级管理员即使持有 group-binding
-// 写权限，也不能改动租户级对象：否则任一分支管理员都能把自己管辖组的角色
-// 提升为租户级角色。
-func (s *GroupGrantService) writeAuthority(ctx context.Context, routeID string) error {
-	scope, err := resolveRouteScope(ctx, s.scopes, routeID)
-	if err != nil {
-		return err
-	}
-	if !scope.TenantWide {
-		return forbidden("group role bindings are tenant-level objects and require tenant-level authority")
-	}
-	return nil
-}
-
-// readAuthority 返回调用方是否可以观察租户级组绑定。不可判定一律 503，
-// 组织级范围返回 false（调用方得到空集合，而不是别人的绑定）。
-func (s *GroupGrantService) readAuthority(ctx context.Context, routeID string) (bool, error) {
-	scope, err := resolveRouteScope(ctx, s.scopes, routeID)
-	if err != nil {
-		return false, err
-	}
-	return scope.TenantWide, nil
+// tenantAuthority 要求租户级管理范围。组绑定与组目录均为租户级共享对象（ADR-0012/0015），
+// 组织级范围一律返回 403，状态不可判定返回 503。
+func (s *GroupGrantService) tenantAuthority(ctx context.Context, routeID string) error {
+	return datascope.NewGate(s.scopes).RequireTenantWide(ctx, routeID,
+		"group role bindings are tenant-level objects and require tenant-level authority")
 }
 
 // authorizeRoleGrant 是权限超集校验：调用方必须自己持有角色携带的每条
@@ -104,11 +87,12 @@ func (s *GroupGrantService) authorizeRoleGrant(ctx context.Context, roleID strin
 	if err != nil {
 		return err
 	}
+	gate := datascope.NewGate(s.scopes)
 	for _, permission := range permissions {
 		if iamrbac.NormalizeEffect(permission.Effect) == "deny" {
 			continue
 		}
-		scope, err := s.resolveScope(ctx, permission.Code, iamrbac.ActionForPermissionCode(permission.Code, permission.Action))
+		scope, err := gate.ResolvePermission(ctx, permission.Code, iamrbac.ActionForPermissionCode(permission.Code, permission.Action))
 		if err != nil {
 			return err
 		}
@@ -117,14 +101,6 @@ func (s *GroupGrantService) authorizeRoleGrant(ctx context.Context, roleID strin
 		}
 	}
 	return nil
-}
-
-func (s *GroupGrantService) resolveScope(ctx context.Context, resource, action string) (datascope.Scope, error) {
-	scope, err := s.scopes.ResolveContext(ctx, resource, action)
-	if err != nil {
-		return datascope.Scope{}, scopeFailure(err)
-	}
-	return scope, nil
 }
 
 func (s *GroupGrantService) Create(ctx context.Context, in GroupBindingInput) (*domain.GroupRoleBinding, error) {
@@ -140,7 +116,7 @@ func (s *GroupGrantService) Create(ctx context.Context, in GroupBindingInput) (*
 		return nil, errValidation("expires_at must be in the future")
 	}
 	// 闸门在读取任何目标之前收敛：越权调用无法据响应判断组或角色是否存在。
-	if err := s.writeAuthority(ctx, routeCreateGroupBinding); err != nil {
+	if err := s.tenantAuthority(ctx, routeCreateGroupBinding); err != nil {
 		return nil, err
 	}
 	if err := s.authorizeRoleGrant(ctx, roleID); err != nil {
@@ -159,30 +135,22 @@ func (s *GroupGrantService) Revoke(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errValidation("binding id is required")
 	}
-	if err := s.writeAuthority(ctx, routeDeleteGroupBinding); err != nil {
+	if err := s.tenantAuthority(ctx, routeDeleteGroupBinding); err != nil {
 		return err
 	}
 	return s.repo.Revoke(ctx, id)
 }
 
 func (s *GroupGrantService) List(ctx context.Context, groupID string) ([]domain.GroupRoleBinding, error) {
-	visible, err := s.readAuthority(ctx, routeListGroupBindings)
-	if err != nil {
+	if err := s.tenantAuthority(ctx, routeListGroupBindings); err != nil {
 		return nil, err
-	}
-	if !visible {
-		return []domain.GroupRoleBinding{}, nil
 	}
 	return s.repo.List(ctx, strings.TrimSpace(groupID))
 }
 
 func (s *GroupGrantService) ListGroups(ctx context.Context, offset, limit int) ([]domain.SCIMGroup, error) {
-	visible, err := s.readAuthority(ctx, routeListGroupsForGrant)
-	if err != nil {
+	if err := s.tenantAuthority(ctx, routeListGroupsForGrant); err != nil {
 		return nil, err
-	}
-	if !visible {
-		return []domain.SCIMGroup{}, nil
 	}
 	return s.repo.ListGroups(ctx, offset, limit)
 }
@@ -197,12 +165,8 @@ func (s *GroupGrantService) EffectiveGrants(ctx context.Context, groupID string)
 	if groupID == "" {
 		return nil, errValidation("group_id is required")
 	}
-	visible, err := s.readAuthority(ctx, routeListGroupGrants)
-	if err != nil {
+	if err := s.tenantAuthority(ctx, routeListGroupGrants); err != nil {
 		return nil, err
-	}
-	if !visible {
-		return []GroupEffectiveGrant{}, nil
 	}
 	if s.effective == nil {
 		return nil, response.NewAPIError(response.CodeInternal, "group grant reader not configured", nil)

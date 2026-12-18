@@ -177,6 +177,7 @@ func Build(infra Infra) (*App, error) {
 		AuditSvc: auditSvc, WebhookSvc: webhookSvc, BrandingSvc: brandingSvc,
 		AppBrandingSvc: appBrandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,
 		IdentityMappings: fedbinding.NewBindingStore(store),
+		Scopes:           scopeResolver,
 		Auth:             infra.AuthClient,
 	})
 	// 应用自助面：调用方是应用自身的 client_credentials token，与管理面

@@ -31,6 +31,20 @@ const (
 	ScopeTenant   Scope = "tenant"
 )
 
+// DataScope declares the authoritative organization data-scope requirement of a
+// management route. Every route must declare one explicitly; an empty or
+// unknown value fails validation at init time and fails closed at request time.
+type DataScope string
+
+const (
+	// DataScopePlatform is served under independent platform authority (ADR-0002).
+	DataScopePlatform DataScope = "platform"
+	// DataScopeTenantOnly requires tenant-wide authority; org-scoped callers are rejected with 403.
+	DataScopeTenantOnly DataScope = "tenant_only"
+	// DataScopeOrgScoped allows organization-scoped callers within their authorized scope.
+	DataScopeOrgScoped DataScope = "org_scoped"
+)
+
 // Refresh declares what a successful live write invalidates on the client.
 type Refresh string
 
@@ -54,28 +68,39 @@ type Permission struct {
 // identifier: renaming a route ID must never move the policy object. The field
 // is not named Permission because the accessor of that name would collide.
 type Route struct {
-	ID     string
-	Method Method
-	Path   string
-	Scope  Scope
-	Intent string
-	Perm   Permission
+	ID        string
+	Method    Method
+	Path      string
+	Scope     Scope
+	DataScope DataScope
+	Intent    string
+	Perm      Permission
 }
 
 // Permission returns the declared semantic permission coordinates for the
 // route. HTTP method/path stay transport concerns.
 func (r Route) Permission() Permission { return r.Perm }
 
-// PermissionFor resolves the declared semantic permission by transport route.
-// Missing declarations fail closed: callers must not invent a policy object.
-func PermissionFor(method, fullPath string) (Permission, bool) {
+// RouteFor resolves the declared route descriptor by transport method and gin
+// FullPath. Missing declarations fail closed.
+func RouteFor(method, fullPath string) (Route, bool) {
 	want := strings.ToUpper(strings.TrimSpace(method))
 	for _, route := range Routes {
 		if route.Path == fullPath && string(route.Method) == want {
-			return route.Permission(), true
+			return route, true
 		}
 	}
-	return Permission{}, false
+	return Route{}, false
+}
+
+// PermissionFor resolves the declared semantic permission by transport route.
+// Missing declarations fail closed: callers must not invent a policy object.
+func PermissionFor(method, fullPath string) (Permission, bool) {
+	route, ok := RouteFor(method, fullPath)
+	if !ok {
+		return Permission{}, false
+	}
+	return route.Permission(), true
 }
 
 // Intent describes one console write intent. RouteID is the primary route and

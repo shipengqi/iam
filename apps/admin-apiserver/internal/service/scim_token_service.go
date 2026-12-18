@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -45,17 +46,10 @@ func NewSCIMTokenService(repo repository.SCIMTokenRepository, users UserDirector
 	return &SCIMTokenService{repo: repo, users: users, scopes: scopes}
 }
 
-// mintAuthority 要求租户级签发范围。范围不可判定返回 503（"无法判断"不等于
-// "允许"），组织级范围返回 403。
-func (s *SCIMTokenService) mintAuthority(ctx context.Context) error {
-	scope, err := resolveRouteScope(ctx, s.scopes, "createSCIMToken")
-	if err != nil {
-		return err
-	}
-	if !scope.TenantWide {
-		return forbidden("minting a SCIM token requires tenant-level authority")
-	}
-	return nil
+// tokenAuthority 要求租户级范围。范围不可判定返回 503，组织级范围返回 403。
+func (s *SCIMTokenService) tokenAuthority(ctx context.Context, routeID string) error {
+	return datascope.NewGate(s.scopes).RequireTenantWide(ctx, routeID,
+		"managing SCIM tokens requires tenant-level authority")
 }
 
 // Create 返回落库记录与仅此一次可见的明文 Token。
@@ -65,7 +59,7 @@ func (s *SCIMTokenService) Create(ctx context.Context, in SCIMTokenCreateInput) 
 		return nil, "", err
 	}
 	// 闸门先于主体查询：越权调用无法据响应判断某个 user_id 是否存在。
-	if err := s.mintAuthority(ctx); err != nil {
+	if err := s.tokenAuthority(ctx, "createSCIMToken"); err != nil {
 		return nil, "", err
 	}
 	name := strings.TrimSpace(in.Name)
@@ -97,9 +91,15 @@ func (s *SCIMTokenService) Create(ctx context.Context, in SCIMTokenCreateInput) 
 }
 
 func (s *SCIMTokenService) List(ctx context.Context) ([]domain.SCIMToken, error) {
+	if err := s.tokenAuthority(ctx, "listSCIMTokens"); err != nil {
+		return nil, err
+	}
 	return s.repo.List(ctx)
 }
 
 func (s *SCIMTokenService) Revoke(ctx context.Context, id string) error {
+	if err := s.tokenAuthority(ctx, "revokeSCIMToken"); err != nil {
+		return err
+	}
 	return s.repo.Revoke(ctx, id)
 }

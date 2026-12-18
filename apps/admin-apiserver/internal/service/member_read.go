@@ -5,6 +5,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 )
 
 // memberReadPort is the SQL-side seam of the Organization Membership read
@@ -40,23 +41,20 @@ func newMemberRead(repo memberReadPort, resolver ScopeResolver) *memberRead {
 // from an HTTP template or verb. Either scope being unavailable fails closed
 // before any row read.
 func (r *memberRead) scopes(ctx context.Context, routeID string) (memberScopes, error) {
-	perm, err := routePermission(routeID)
+	gate := datascope.NewGate(r.resolver)
+	members, err := gate.ResolveRoute(ctx, routeID)
 	if err != nil {
-		return memberScopes{}, scopeError(err)
-	}
-	members, err := r.resolver.ResolveContext(ctx, perm.Resource, perm.Action)
-	if err != nil {
-		return memberScopes{}, scopeError(err)
+		return memberScopes{}, err
 	}
 	scopes := memberScopes{members: members}
 	if subject, ok := domain.UserIDFromContext(ctx); ok {
-		rolePerm, err := routePermission("listBindings")
-		if err != nil {
-			return memberScopes{}, scopeError(err)
+		roleRoute, ok := admincontract.RouteByID("listBindings")
+		if !ok {
+			return memberScopes{}, datascope.MapError(datascope.ErrRouteNotDeclared)
 		}
-		roles, err := r.resolver.Resolve(ctx, subject, rolePerm.Resource, rolePerm.Action)
+		roles, err := gate.ResolveSubjectPermission(ctx, subject, roleRoute.Perm.Resource, roleRoute.Perm.Action)
 		if err != nil {
-			return memberScopes{}, scopeError(err)
+			return memberScopes{}, err
 		}
 		scopes.roles = roles
 		scopes.canReadRoles = !roles.Empty()
@@ -88,6 +86,9 @@ func (r *memberRead) project(ctx context.Context, scopes memberScopes, users []d
 		orgs := make([]MemberOrgView, 0)
 		primary := ""
 		for _, m := range memberships[u.ID] {
+			if m.Status == domain.MembershipEnded || m.EndedAt != nil {
+				continue
+			}
 			if !scopes.members.Allows(m.OrgID) {
 				continue
 			}
@@ -100,13 +101,15 @@ func (r *memberRead) project(ctx context.Context, scopes memberScopes, users []d
 			})
 		}
 		view := MemberView{
-			ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, EmailVerifiedAt: u.EmailVerifiedAt,
+			ID: u.ID, Username: u.Username, DisplayName: u.DisplayName,
 			AvatarURL: u.AvatarURL, Phone: u.Phone, Email: u.Email,
 			AccountStatus: u.Status, PrimaryOrgID: primary, Memberships: orgs,
+			tenantWide: scopes.members.TenantWide,
 		}
-		// 最近登录是账号级认证安全信息：只有租户级管理视图可见，
-		// 组织级成员查询不返回（D1 契约）。
+		// 账号认证安全信息（验证状态、锁定状态、最近登录）只在租户级管理视图返回；
+		// 组织级成员查询按 ADR-0001 / ADR-0015 / D1 契约省略。
 		if scopes.members.TenantWide {
+			view.EmailVerifiedAt = u.EmailVerifiedAt
 			view.LastLoginAt = u.LastLoginAt
 		}
 		if scopes.canReadRoles {

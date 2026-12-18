@@ -7,7 +7,7 @@
 | 位置 | 回答的问题 | 什么时候读 |
 |---|---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 系统应该是什么样、为什么这样分工；§15 是唯一交付状态看板 | 判断“应该是什么样” |
-| [adr/](adr/0001-separate-account-and-organization-membership.md) | 为什么必须这样、否掉了什么；ADR-0001～0014 | 改领域或安全规则前 |
+| [adr/](adr/0001-separate-account-and-organization-membership.md) | 为什么必须这样、否掉了什么；ADR-0001～0015 | 改领域或安全规则前 |
 | [contracts/](contracts/README.md) | 已经实现并验收的接口事实：OIDC、认证、撤销、联邦、数据范围、委派、管理端、登出、事件、部署、权限点、品牌 | 改协议、接入 RP/SDK、改管理端行为 |
 | [TODO.md](TODO.md) | 还差什么：代码缺口、外部验收、候选能力、明确不做 | 规划下一轮工作前 |
 | [runbooks/remote-dev-env.md](runbooks/remote-dev-env.md) | 远端 ECS 环境怎么连、工具链、服务、部署与实测记录 | 连接、部署或恢复环境 |

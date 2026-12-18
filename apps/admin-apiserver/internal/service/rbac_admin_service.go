@@ -246,6 +246,9 @@ func (s *RBACAdminService) CreateRoleExclusion(ctx context.Context, roleA, roleB
 }
 
 func (s *RBACAdminService) ListRoleExclusions(ctx context.Context) ([]domain.RoleExclusion, error) {
+	if err := s.authorizeRoleRoute(ctx, "listRoleExclusions"); err != nil {
+		return nil, err
+	}
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
 		return nil, err

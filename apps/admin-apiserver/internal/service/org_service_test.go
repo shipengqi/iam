@@ -400,8 +400,9 @@ func TestOrgMoveChecksSubtreeDepth(t *testing.T) {
 	}
 }
 
-// ADMIN-16: Move 还必须校验目标位置的管理范围，而不只校验来源组织。
-func TestOrgMoveAuthorizesDestinationParent(t *testing.T) {
+// ADR-0015: 组织树结构写操作（Create / Move / Delete）统一要求租户级权限（TenantWide），
+// 组织级管理员即使覆盖来源与目标父节点也不能改动组织树结构。
+func TestOrgTreeMutationsRequireTenantWideAuthority(t *testing.T) {
 	repo := repository.NewMemoryOrgRepository()
 	wide := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	ctx := orgCtx()
@@ -416,35 +417,107 @@ func TestOrgMoveAuthorizesDestinationParent(t *testing.T) {
 		Orgs:     map[string]bool{hq.ID: true, rd.ID: true, rd2.ID: true},
 	}})
 
-	// 目标父节点在范围外：403；不存在的范围外 ID 同样 403，不能当作存在性探针。
-	for _, parentID := range []string{other.ID, "org_not_exist"} {
-		_, err := scoped.Move(ctx, rd2.ID, parentID)
-		if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
+	// Create（含根组织与范围内子组织）拒绝组织级调用方。
+	for _, parentID := range []string{"", hq.ID, other.ID} {
+		if _, err := scoped.Create(ctx, service.OrgCreateInput{ParentID: parentID, Name: "新建", Code: "sub-" + parentID}); err == nil {
+			t.Fatalf("org-scoped create under %q should be forbidden", parentID)
+		} else if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
+			t.Fatalf("create under %q: expected FORBIDDEN, got %v", parentID, err)
+		}
+	}
+	// Move（无论目标在范围内、范围外还是根节点）均拒绝组织级调用方。
+	for _, parentID := range []string{rd.ID, other.ID, "org_not_exist", ""} {
+		if _, err := scoped.Move(ctx, rd2.ID, parentID); err == nil {
+			t.Fatalf("org-scoped move to %q should be forbidden", parentID)
+		} else if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
 			t.Fatalf("move to %q: expected FORBIDDEN, got %v", parentID, err)
 		}
 	}
-	// 移动到根节点是租户级动作，组织级管理员不能借此把组织移出范围。
-	if _, err := scoped.Move(ctx, rd2.ID, ""); err == nil {
-		t.Fatal("org-scoped move to tenant root should be forbidden")
+	// Delete 拒绝组织级调用方。
+	if err := scoped.Delete(ctx, rd2.ID); err == nil {
+		t.Fatal("org-scoped delete should be forbidden")
 	} else if apiErr, ok := err.(*response.APIError); !ok || apiErr.Code != response.CodeForbidden {
-		t.Fatalf("move to root: expected FORBIDDEN, got %v", err)
+		t.Fatalf("delete: expected FORBIDDEN, got %v", err)
 	}
-	// 被拒绝的移动不能改动组织树。
+	// 被拒绝的写操作不能改动组织树。
 	got, _ := wide.Get(ctx, rd2.ID)
 	if got.Path != hq.Path+"/"+rd2.ID {
 		t.Fatalf("forbidden move mutated org path: %q", got.Path)
 	}
 
-	// 目标父节点在授权范围内：允许移动。
-	moved, err := scoped.Move(ctx, rd2.ID, rd.ID)
-	if err != nil {
-		t.Fatalf("move within authorized scope failed: %v", err)
+	// 租户级调用方可执行移动与删除。
+	moved, err := wide.Move(ctx, rd2.ID, rd.ID)
+	if err != nil || moved.Path != rd.Path+"/"+rd2.ID {
+		t.Fatalf("tenant-wide move failed: %+v, %v", moved, err)
 	}
-	if moved.Path != rd.Path+"/"+rd2.ID {
-		t.Fatalf("moved path = %q", moved.Path)
-	}
-	// 租户级调用方仍可移动到根节点。
 	if moved, err = wide.Move(ctx, rd2.ID, ""); err != nil || moved.Path != "/"+rd2.ID {
 		t.Fatalf("tenant-wide move to root failed: %+v, %v", moved, err)
+	}
+}
+
+func TestOrgListAndDescendantsFilterByScopeBeforePagination(t *testing.T) {
+	repo := repository.NewMemoryOrgRepository()
+	wide := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
+	ctx := orgCtx()
+
+	a, _ := wide.Create(ctx, service.OrgCreateInput{Name: "A", Code: "a"})
+	a1, _ := wide.Create(ctx, service.OrgCreateInput{ParentID: a.ID, Name: "A1", Code: "a1"})
+	a2, _ := wide.Create(ctx, service.OrgCreateInput{ParentID: a.ID, Name: "A2", Code: "a2"})
+	b, _ := wide.Create(ctx, service.OrgCreateInput{Name: "B", Code: "b"})
+
+	// 仅获准查看 a 与 a1（不包含 a2 与 b）。
+	scoped := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, fixedScope{scope: datascope.Scope{
+		TenantID: "t_1",
+		Orgs:     map[string]bool{a.ID: true, a1.ID: true},
+	}})
+
+	// List 分页前过滤：limit=2 应拿到全部 2 个获准组织，不泄露 b 或 a2。
+	got, err := scoped.List(ctx, "", 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != a.ID || got[1].ID != a1.ID {
+		t.Fatalf("scoped list = %+v, want [%s, %s]", got, a.ID, a1.ID)
+	}
+	page2, err := scoped.List(ctx, "", 1, 2)
+	if err != nil || len(page2) != 1 || page2[0].ID != a1.ID {
+		t.Fatalf("scoped list page2 = %+v, %v, want [%s]", page2, err, a1.ID)
+	}
+
+	// Descendants 只返回获准节点，不泄露被排除的 a2。
+	desc, err := scoped.Descendants(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(desc) != 2 || desc[0].ID != a.ID || desc[1].ID != a1.ID {
+		t.Fatalf("scoped descendants = %+v, want [%s, %s]", desc, a.ID, a1.ID)
+	}
+
+	// inherit=false 仅持有 a 时，Descendants 不得泄露任何子节点。
+	onlyA := service.NewOrgService(repo, testsupport.NoopUnitOfWork{}, fixedScope{scope: datascope.Scope{
+		TenantID: "t_1",
+		Orgs:     map[string]bool{a.ID: true},
+	}})
+	desc, err = onlyA.Descendants(ctx, a.ID)
+	if err != nil || len(desc) != 1 || desc[0].ID != a.ID {
+		t.Fatalf("non-inheriting descendants = %+v, %v, want only [%s]", desc, err, a.ID)
+	}
+
+	// 范围外 org 的 Get / Descendants / MFA Policy 一律 403。
+	if _, err := scoped.Get(ctx, b.ID); err == nil {
+		t.Fatal("out-of-scope Get should fail")
+	}
+	if _, err := scoped.Descendants(ctx, b.ID); err == nil {
+		t.Fatal("out-of-scope Descendants should fail")
+	}
+	if _, err := scoped.GetMFAPolicy(ctx, a2.ID); err == nil {
+		t.Fatal("out-of-scope GetMFAPolicy should fail")
+	}
+	if _, err := scoped.UpdateMFAPolicy(ctx, a2.ID, domain.OrgMFAPolicy{RequireMFA: true}); err == nil {
+		t.Fatal("out-of-scope UpdateMFAPolicy should fail")
+	}
+	// 范围内 org 的 MFA Policy 可读写。
+	if _, err := scoped.UpdateMFAPolicy(ctx, a1.ID, domain.OrgMFAPolicy{RequireMFA: true, AllowedFactors: []string{"totp"}}); err != nil {
+		t.Fatalf("in-scope UpdateMFAPolicy failed: %v", err)
 	}
 }

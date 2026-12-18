@@ -7,6 +7,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"gorm.io/gorm"
@@ -70,8 +71,19 @@ func (r *GormOrgRepository) GetByPath(ctx context.Context, path string) (*domain
 }
 
 func (r *GormOrgRepository) ListByTenant(ctx context.Context, q string, offset, limit int) ([]domain.Org, error) {
+	return r.ListScoped(ctx, datascope.Scope{TenantWide: true}, q, offset, limit)
+}
+
+func (r *GormOrgRepository) ListScoped(ctx context.Context, scope datascope.Scope, q string, offset, limit int) ([]domain.Org, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
+		return nil, err
+	}
+	s, err = datascope.ScopePredicate(s, scope, "orgs.id", "")
+	if err != nil {
+		if errors.Is(err, datascope.ErrNoRows) {
+			return []domain.Org{}, nil
+		}
 		return nil, err
 	}
 	if q = strings.TrimSpace(q); q != "" {
@@ -107,13 +119,24 @@ func orgSubtreeWhere(q *gorm.DB, path string) *gorm.DB {
 }
 
 func (r *GormOrgRepository) ListDescendants(ctx context.Context, path string) ([]domain.Org, error) {
+	return r.ListDescendantsScoped(ctx, datascope.Scope{TenantWide: true}, path)
+}
+
+func (r *GormOrgRepository) ListDescendantsScoped(ctx context.Context, scope datascope.Scope, path string) ([]domain.Org, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
 		return nil, err
 	}
+	s, err = datascope.ScopePredicate(s, scope, "orgs.id", "")
+	if err != nil {
+		if errors.Is(err, datascope.ErrNoRows) {
+			return []domain.Org{}, nil
+		}
+		return nil, err
+	}
 	var list []domain.Org
 	// path 前缀用参数绑定，用户可控的 path 不参与 SQL 拼接。
-	// 与内存仓储保持一致：结果包含传入路径自身及其后代。
+	// 与内存仓储保持一致：结果包含传入路径自身及其获准后代。
 	err = orgSubtreeWhere(s, path).Order("path ASC").Find(&list).Error
 	return list, err
 }

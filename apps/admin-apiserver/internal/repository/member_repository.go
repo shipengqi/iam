@@ -176,7 +176,8 @@ func (r *GormMemberRepository) MembershipsForUsers(ctx context.Context, scope da
 		Select("user_orgs.*, users.primary_membership_id AS primary_membership_id").
 		Joins("JOIN users ON users.id = user_orgs.user_id AND users.tenant_id = user_orgs.tenant_id").
 		Where("user_orgs.user_id IN ?", userIDs)
-	q, err = datascope.ScopePredicate(q, scope, "user_orgs.org_id", "")
+	// Ended memberships must never appear in MemberView or PrimaryOrgID (D1 §3).
+	q, err = datascope.ScopePredicate(q, scope, "user_orgs.org_id", "user_orgs")
 	if err != nil {
 		if errors.Is(err, datascope.ErrNoRows) {
 			return out, nil

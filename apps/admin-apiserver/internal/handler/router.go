@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/configwire"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/admincontract"
@@ -40,6 +41,7 @@ type Router struct {
 	appSvc           *service.AppService
 	brandingSvc      *service.BrandingService
 	appBrandingSvc   *service.AppBrandingService
+	gate             *datascope.Gate
 }
 
 // identityMappingWriter 由平台 federation.BindingStore 实现；
@@ -73,6 +75,7 @@ type RouterDeps struct {
 	IdPSvc           *service.IdPService
 	SCIMTokenSvc     *service.SCIMTokenService
 	IdentityMappings identityMappingWriter
+	Scopes           datascope.ScopeResolver
 	Auth             adminauth.AuthorizeClient
 	ABACChecker      adminauth.AttributeChecker
 }
@@ -81,7 +84,7 @@ func NewRouter(deps RouterDeps) *Router {
 	if deps.TenantSvc == nil || deps.OrgSvc == nil || deps.UserSvc == nil ||
 		deps.MemberSvc == nil || deps.ABACSvc == nil || deps.RBACAdminSvc == nil ||
 		deps.GroupGrantSvc == nil || deps.AppSvc == nil || deps.AnalyticsSvc == nil || deps.PendingSvc == nil || deps.BrandingSvc == nil || deps.AppBrandingSvc == nil ||
-		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil {
+		deps.IdPSvc == nil || deps.SCIMTokenSvc == nil || deps.IdentityMappings == nil || deps.Scopes == nil {
 		panic("handler: incomplete admin router dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -104,6 +107,7 @@ func NewRouter(deps RouterDeps) *Router {
 		idpSvc:           deps.IdPSvc,
 		scimTokenSvc:     deps.SCIMTokenSvc,
 		identityMappings: deps.IdentityMappings,
+		gate:             datascope.NewGate(deps.Scopes),
 	}
 	if err := r.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
 		panic("handler: configure trusted proxies: " + err.Error())
@@ -144,7 +148,7 @@ func (r *Router) register() {
 	// The declared contract owns method/path/scope; handlers are the only
 	// router-local knowledge, keyed by the same stable route ID.
 	handlers := r.handlers()
-	scoped := r.engine.Group("", tenantMiddleware(r))
+	scoped := r.engine.Group("", tenantMiddleware(r), scopeMiddleware(r))
 	for _, route := range admincontract.Routes {
 		handler, ok := handlers[route.ID]
 		if !ok {
@@ -286,6 +290,28 @@ func tenantMiddleware(r *Router) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx, err := r.tenantContext(c.Request)
 		if err != nil {
+			response.Fail(c.Writer, err)
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
+}
+
+// scopeMiddleware 是所有租户管理路由的必经数据范围 seam（ADR-0015）：
+// 挂接请求级策略视图复用、读取 admincontract 声明的数据范围维度、强制 TenantOnly
+// 路由具备租户级权威范围，并对缺声明或不可读状态 fail-closed。
+func scopeMiddleware(r *Router) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx := datascope.WithRequestMemo(c.Request.Context())
+		route, ok := admincontract.RouteFor(c.Request.Method, c.FullPath())
+		if !ok {
+			response.Fail(c.Writer, datascope.MapError(datascope.ErrRouteNotDeclared))
+			c.Abort()
+			return
+		}
+		if _, err := r.gate.EnforceRoute(ctx, route); err != nil {
 			response.Fail(c.Writer, err)
 			c.Abort()
 			return

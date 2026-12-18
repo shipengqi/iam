@@ -180,15 +180,21 @@ func TestGroupGrantWritesRequireTenantWideScope(t *testing.T) {
 	// 撤销同样是租户级写：组织级调用方不能靠猜 id 解除别人的绑定。
 	assertForbidden(t, svc.Revoke(ctx, "b_unknown"))
 
-	// 读侧不报错，但看不到任何租户级行。
-	if list, listErr := svc.List(ctx, "g1"); listErr != nil || len(list) != 0 {
-		t.Fatalf("org-scoped list = %+v / %v", list, listErr)
+	// ADR-0015：组绑定与组目录均为 TenantOnly，组织级调用方统一返回 403。
+	if _, listErr := svc.List(ctx, "g1"); listErr == nil {
+		t.Fatal("org-scoped list must be forbidden")
+	} else {
+		assertForbidden(t, listErr)
 	}
-	if groups, listErr := svc.ListGroups(ctx, 0, 10); listErr != nil || len(groups) != 0 {
-		t.Fatalf("org-scoped groups = %+v / %v", groups, listErr)
+	if _, listErr := svc.ListGroups(ctx, 0, 10); listErr == nil {
+		t.Fatal("org-scoped groups list must be forbidden")
+	} else {
+		assertForbidden(t, listErr)
 	}
-	if grants, listErr := svc.EffectiveGrants(ctx, "g1"); listErr != nil || len(grants) != 0 {
-		t.Fatalf("org-scoped effective grants = %+v / %v", grants, listErr)
+	if _, listErr := svc.EffectiveGrants(ctx, "g1"); listErr == nil {
+		t.Fatal("org-scoped effective grants must be forbidden")
+	} else {
+		assertForbidden(t, listErr)
 	}
 }
 

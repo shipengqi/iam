@@ -7,11 +7,12 @@ import "context"
 type contextKey string
 
 const (
-	keyTenantID       contextKey = "tenant_id"
-	keyUserID         contextKey = "user_id"
-	keyOrgID          contextKey = "org_id"
-	keySystem         contextKey = "system_call"
-	keyIdentityTenant contextKey = "identity_tenant_id"
+	keyTenantID          contextKey = "tenant_id"
+	keyUserID            contextKey = "user_id"
+	keyOrgID             contextKey = "org_id"
+	keySystem            contextKey = "system_call"
+	keyIdentityTenant    contextKey = "identity_tenant_id"
+	keyPlatformAuthority contextKey = "platform_authority"
 )
 
 // WithTenant 将租户 ID 注入上下文。所有租户级数据访问都必须经由它。
@@ -62,4 +63,16 @@ func WithIdentityTenant(ctx context.Context, tenantID string) context.Context {
 func IdentityTenantIDFromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(keyIdentityTenant).(string)
 	return v, ok && v != ""
+}
+
+// WithPlatformAuthority records that auth-service authoritatively verified an
+// independent platform grant for this request's target tenant and route.
+// Only trusted authentication middleware may set it; never from request headers.
+func WithPlatformAuthority(ctx context.Context, granted bool) context.Context {
+	return context.WithValue(ctx, keyPlatformAuthority, granted)
+}
+
+func HasPlatformAuthority(ctx context.Context) bool {
+	v, _ := ctx.Value(keyPlatformAuthority).(bool)
+	return v
 }

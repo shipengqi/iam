@@ -17,27 +17,32 @@ func (r *Router) writeMember(w http.ResponseWriter, ctx context.Context, routeID
 		response.Fail(w, err)
 		return
 	}
-	locks, err := r.userSvc.LockoutStates(ctx, []string{view.ID})
-	if err != nil {
-		response.Fail(w, err)
-		return
+	// 锁定状态属于租户级认证安全事实：仅 TenantWide 视图查询并返回（ADR-0001 / ADR-0015 / D1 §3）。
+	if view.IsTenantWide() {
+		locks, err := r.userSvc.LockoutStates(ctx, []string{view.ID})
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		view.LockedUntil = locks[view.ID]
 	}
-	view.LockedUntil = locks[view.ID]
 	response.OK(w, view)
 }
 
 func (r *Router) writeMemberPage(w http.ResponseWriter, ctx context.Context, page *service.MemberPage) {
-	ids := make([]string, len(page.Items))
-	for i := range page.Items {
-		ids[i] = page.Items[i].ID
-	}
-	locks, err := r.userSvc.LockoutStates(ctx, ids)
-	if err != nil {
-		response.Fail(w, err)
-		return
-	}
-	for i := range page.Items {
-		page.Items[i].LockedUntil = locks[page.Items[i].ID]
+	if page.TenantWide {
+		ids := make([]string, len(page.Items))
+		for i := range page.Items {
+			ids[i] = page.Items[i].ID
+		}
+		locks, err := r.userSvc.LockoutStates(ctx, ids)
+		if err != nil {
+			response.Fail(w, err)
+			return
+		}
+		for i := range page.Items {
+			page.Items[i].LockedUntil = locks[page.Items[i].ID]
+		}
 	}
 	response.OK(w, page)
 }

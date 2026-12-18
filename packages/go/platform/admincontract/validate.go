@@ -51,7 +51,16 @@ func Validate() error {
 			return fmt.Errorf("route %s: unsupported method %q", route.ID, route.Method)
 		}
 		switch route.Scope {
-		case ScopePlatform, ScopeTenant:
+		case ScopePlatform:
+			if route.DataScope != DataScopePlatform {
+				return fmt.Errorf("route %s: platform route must declare DataScopePlatform, got %q", route.ID, route.DataScope)
+			}
+		case ScopeTenant:
+			switch route.DataScope {
+			case DataScopeTenantOnly, DataScopeOrgScoped:
+			default:
+				return fmt.Errorf("route %s: tenant route must declare DataScopeTenantOnly or DataScopeOrgScoped, got %q", route.ID, route.DataScope)
+			}
 		default:
 			return fmt.Errorf("route %s: unsupported scope %q", route.ID, route.Scope)
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository/orgpath"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -184,27 +185,34 @@ func (s *OrgService) subtreeHeight(ctx context.Context, org *domain.Org) (int, e
 	return height, nil
 }
 
-// authorizeMove 校验 Move 目标位置的管理范围（ADMIN-16）。
-//
-// 授权中间件只按路径里的来源组织（:id）判定 org:update，目标位置从未被校验：
-// 组织级管理员可以借此把组织移到范围之外的父节点下，或移到根节点脱离组织范围。
-// 因此移动到根节点要求租户级范围；移动到新父节点要求调用方在目标父节点上同样
-// 持有该权限坐标。校验先于目标父节点存在性查询，避免把范围外组织当成存在性探针。
-func (s *OrgService) authorizeMove(ctx context.Context, newParentID string) error {
-	scope, err := resolveRouteScope(ctx, s.scopes, "moveOrg")
+// authorizeTreeMutation 校验组织树结构写操作的租户级权限（ADR-0015）。
+// 组织创建、移动与删除会改变跨组织继承范围，一律要求 TenantWide；
+// 校验先于任何目标读与事务开启，避免范围外组织成为存在性探针。
+func (s *OrgService) authorizeTreeMutation(ctx context.Context, routeID string) error {
+	return datascope.NewGate(s.scopes).RequireTenantWide(ctx, routeID,
+		"organization tree mutations require tenant-level authority")
+}
+
+func (s *OrgService) authorizeOrgRead(ctx context.Context, routeID, orgID string) (datascope.Scope, error) {
+	scope, err := datascope.NewGate(s.scopes).ResolveRoute(ctx, routeID)
 	if err != nil {
-		return err
+		return datascope.Scope{}, err
 	}
-	if newParentID == "" {
-		if !scope.TenantWide {
-			return forbidden("moving an org to the tenant root requires tenant-level authority")
-		}
-		return nil
+	if !scope.Allows(orgID) {
+		return datascope.Scope{}, forbidden("organization is outside authorized scope")
 	}
-	if !scope.Allows(newParentID) {
-		return forbidden("destination org is outside authorized scope")
+	return scope, nil
+}
+
+func (s *OrgService) loadOrg(ctx context.Context, id string) (*domain.Org, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "id is required", nil)
 	}
-	return nil
+	org, err := s.repo.GetByID(ctx, id)
+	if err == repository.ErrNotFound {
+		return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
+	}
+	return org, err
 }
 
 // Delete 删除组织，约束：不能有子组织，也不能有直接用户。
@@ -212,6 +220,9 @@ func (s *OrgService) authorizeMove(ctx context.Context, newParentID string) erro
 // 计数与删除在同一个事务内提交：分开执行时，计数通过之后并发创建的子组织或
 // 成员仍会让删除落地，留下「删掉的组织其实非空」的历史（ADMIN-19）。
 func (s *OrgService) Delete(ctx context.Context, id string) error {
+	if err := s.authorizeTreeMutation(ctx, "deleteOrg"); err != nil {
+		return err
+	}
 	_, err := s.unit.Execute(ctx,
 		uow.Request{Action: "org.delete", Affected: []string{id}, Policy: true},
 		func(ctx context.Context) (json.RawMessage, error) {
@@ -256,11 +267,10 @@ func (s *OrgService) Get(ctx context.Context, id string) (*domain.Org, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "id is required", nil)
 	}
-	org, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
+	if _, err := s.authorizeOrgRead(ctx, "getOrg", id); err != nil {
+		return nil, err
 	}
-	return org, err
+	return s.loadOrg(ctx, id)
 }
 
 func (s *OrgService) List(ctx context.Context, q string, offset, limit int) ([]domain.Org, error) {
@@ -268,24 +278,38 @@ func (s *OrgService) List(ctx context.Context, q string, offset, limit int) ([]d
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListByTenant(ctx, q, page.Offset, page.Limit)
-}
-
-// Descendants 返回组织子树，用于权限继承展开。
-func (s *OrgService) Descendants(ctx context.Context, id string) ([]domain.Org, error) {
-	org, err := s.repo.GetByID(ctx, id)
-	if err == repository.ErrNotFound {
-		return nil, response.NewAPIError(response.CodeNotFound, "org not found", nil)
-	}
+	scope, err := datascope.NewGate(s.scopes).ResolveRoute(ctx, "listOrgs")
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListDescendants(ctx, org.Path)
+	return s.repo.ListScoped(ctx, scope, q, page.Offset, page.Limit)
+}
+
+// Descendants 返回获准组织数据范围内的组织子树。
+func (s *OrgService) Descendants(ctx context.Context, id string) ([]domain.Org, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "id is required", nil)
+	}
+	scope, err := s.authorizeOrgRead(ctx, "descendantsOrg", id)
+	if err != nil {
+		return nil, err
+	}
+	org, err := s.loadOrg(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListDescendantsScoped(ctx, scope, org.Path)
 }
 
 // GetMFAPolicy 读取组织级 MFA 加强策略。空列按默认基线返回。
 func (s *OrgService) GetMFAPolicy(ctx context.Context, id string) (domain.OrgMFAPolicy, error) {
-	org, err := s.Get(ctx, id)
+	if strings.TrimSpace(id) == "" {
+		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeValidation, "id is required", nil)
+	}
+	if _, err := s.authorizeOrgRead(ctx, "getOrgMFAPolicy", id); err != nil {
+		return domain.OrgMFAPolicy{}, err
+	}
+	org, err := s.loadOrg(ctx, id)
 	if err != nil {
 		return domain.OrgMFAPolicy{}, err
 	}
@@ -299,11 +323,17 @@ func (s *OrgService) GetMFAPolicy(ctx context.Context, id string) (domain.OrgMFA
 // UpdateMFAPolicy 全量替换组织级 MFA 策略；只加强、不继承父组织。
 // 校验失败时原组织保持不变。
 func (s *OrgService) UpdateMFAPolicy(ctx context.Context, id string, input domain.OrgMFAPolicy) (domain.OrgMFAPolicy, error) {
+	if strings.TrimSpace(id) == "" {
+		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeValidation, "id is required", nil)
+	}
+	if _, err := s.authorizeOrgRead(ctx, "updateOrgMFAPolicy", id); err != nil {
+		return domain.OrgMFAPolicy{}, err
+	}
 	policy := input.WithDefaults()
 	if err := policy.Validate(); err != nil {
 		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeValidation, err.Error(), nil)
 	}
-	org, err := s.Get(ctx, id)
+	org, err := s.loadOrg(ctx, id)
 	if err != nil {
 		return domain.OrgMFAPolicy{}, err
 	}
@@ -327,6 +357,9 @@ type OrgCreateInput struct {
 }
 
 func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.Org, error) {
+	if err := s.authorizeTreeMutation(ctx, "createOrg"); err != nil {
+		return nil, err
+	}
 	fingerprint, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -352,8 +385,7 @@ func (s *OrgService) Create(ctx context.Context, input OrgCreateInput) (*domain.
 }
 
 func (s *OrgService) Move(ctx context.Context, id, newParentID string) (*domain.Org, error) {
-	// 目标位置授权必须先于事务与任何读：范围外目标一律 403，不泄露是否存在。
-	if err := s.authorizeMove(ctx, newParentID); err != nil {
+	if err := s.authorizeTreeMutation(ctx, "moveOrg"); err != nil {
 		return nil, err
 	}
 	input, err := json.Marshal([]string{id, newParentID})

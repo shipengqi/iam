@@ -15,6 +15,15 @@ type transactionContext struct {
 	tenantID string
 }
 
+// InTransaction reports whether ctx is currently executing inside a Store.Within
+// transaction. Callers that memoize read-only policy views per HTTP request
+// must bypass the memo when InTransaction(ctx) is true so in-transaction
+// rechecks always observe authoritative transactional state.
+func InTransaction(ctx context.Context) bool {
+	_, ok := ctx.Value(transactionKey{}).(*transactionContext)
+	return ok
+}
+
 // Within keeps all Query calls on this Store in one transaction. Tenant guards
 // still apply. The callback context must not escape the callback. Nested calls
 // use a savepoint; errors cannot leave a partially committed inner operation.

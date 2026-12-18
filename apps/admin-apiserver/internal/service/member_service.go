@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -16,10 +17,12 @@ import (
 
 // MemberView is an explicit projection for organization member queries.
 // Adding a field to domain.User must never silently widen this view.
+// Authentication security fields (locked_until, email_verified_at,
+// last_login_at) are only emitted when the view was projected under a
+// TenantWide scope (ADR-0001 / ADR-0015 / D1 §3).
 type MemberView struct {
-	LockedUntil     *time.Time      `json:"locked_until"`
-	EmailVerifiedAt *time.Time      `json:"email_verified_at"`
-	// LastLoginAt 只在租户级管理视图返回：组织级成员查询按 D1 契约不暴露认证安全信息。
+	LockedUntil     *time.Time      `json:"locked_until,omitempty"`
+	EmailVerifiedAt *time.Time      `json:"email_verified_at,omitempty"`
 	LastLoginAt     *time.Time      `json:"last_login_at,omitempty"`
 	ID              string          `json:"id"`
 	Username        string          `json:"username"`
@@ -31,6 +34,54 @@ type MemberView struct {
 	PrimaryOrgID    string          `json:"primary_org_id,omitempty"`
 	Memberships     []MemberOrgView `json:"memberships"`
 	Roles           []string        `json:"roles,omitempty"`
+	tenantWide      bool
+}
+
+// IsTenantWide reports whether this projection was authorized for tenant-wide
+// account security visibility.
+func (v MemberView) IsTenantWide() bool { return v.tenantWide }
+
+func (v MemberView) MarshalJSON() ([]byte, error) {
+	if v.tenantWide {
+		type tenantWideView struct {
+			LockedUntil     *time.Time      `json:"locked_until"`
+			EmailVerifiedAt *time.Time      `json:"email_verified_at"`
+			LastLoginAt     *time.Time      `json:"last_login_at,omitempty"`
+			ID              string          `json:"id"`
+			Username        string          `json:"username"`
+			DisplayName     string          `json:"display_name"`
+			AvatarURL       string          `json:"avatar_url,omitempty"`
+			Phone           string          `json:"phone"`
+			Email           string          `json:"email"`
+			AccountStatus   string          `json:"account_status"`
+			PrimaryOrgID    string          `json:"primary_org_id,omitempty"`
+			Memberships     []MemberOrgView `json:"memberships"`
+			Roles           []string        `json:"roles,omitempty"`
+		}
+		return json.Marshal(tenantWideView{
+			LockedUntil: v.LockedUntil, EmailVerifiedAt: v.EmailVerifiedAt, LastLoginAt: v.LastLoginAt,
+			ID: v.ID, Username: v.Username, DisplayName: v.DisplayName, AvatarURL: v.AvatarURL,
+			Phone: v.Phone, Email: v.Email, AccountStatus: v.AccountStatus,
+			PrimaryOrgID: v.PrimaryOrgID, Memberships: v.Memberships, Roles: v.Roles,
+		})
+	}
+	type orgScopedView struct {
+		ID            string          `json:"id"`
+		Username      string          `json:"username"`
+		DisplayName   string          `json:"display_name"`
+		AvatarURL     string          `json:"avatar_url,omitempty"`
+		Phone         string          `json:"phone"`
+		Email         string          `json:"email"`
+		AccountStatus string          `json:"account_status"`
+		PrimaryOrgID  string          `json:"primary_org_id,omitempty"`
+		Memberships   []MemberOrgView `json:"memberships"`
+		Roles         []string        `json:"roles,omitempty"`
+	}
+	return json.Marshal(orgScopedView{
+		ID: v.ID, Username: v.Username, DisplayName: v.DisplayName, AvatarURL: v.AvatarURL,
+		Phone: v.Phone, Email: v.Email, AccountStatus: v.AccountStatus,
+		PrimaryOrgID: v.PrimaryOrgID, Memberships: v.Memberships, Roles: v.Roles,
+	})
 }
 
 type MemberOrgView struct {
@@ -42,10 +93,11 @@ type MemberOrgView struct {
 }
 
 type MemberPage struct {
-	Items  []MemberView `json:"items"`
-	Total  int64        `json:"total"`
-	Offset int          `json:"offset"`
-	Limit  int          `json:"limit"`
+	Items      []MemberView `json:"items"`
+	Total      int64        `json:"total"`
+	Offset     int          `json:"offset"`
+	Limit      int          `json:"limit"`
+	TenantWide bool         `json:"-"`
 }
 
 // MemberService composes authoritative policy scope with repository reads.
@@ -85,7 +137,10 @@ func (s *MemberService) List(ctx context.Context, routeID, orgID, q, status stri
 	if err != nil {
 		return nil, err
 	}
-	return &MemberPage{Items: views, Total: total, Offset: page.Offset, Limit: page.Limit}, nil
+	return &MemberPage{
+		Items: views, Total: total, Offset: page.Offset, Limit: page.Limit,
+		TenantWide: scopes.members.TenantWide,
+	}, nil
 }
 
 func (s *MemberService) Export(ctx context.Context, routeID, orgID string) ([]MemberView, error) {
@@ -120,13 +175,9 @@ func (s *MemberService) Get(ctx context.Context, routeID, userID string) (*Membe
 // transaction as the transition. Suspending keeps the member queryable; ending
 // terminates only this membership lifecycle and revokes its grants.
 func (s *MemberService) SetMembershipStatus(ctx context.Context, routeID, membershipID, status string) error {
-	perm, err := routePermission(routeID)
+	scope, err := datascope.NewGate(s.resolver).ResolveRoute(ctx, routeID)
 	if err != nil {
-		return scopeError(err)
-	}
-	scope, err := s.resolver.ResolveContext(ctx, perm.Resource, perm.Action)
-	if err != nil {
-		return scopeError(err)
+		return err
 	}
 	if status != domain.MembershipActive && status != domain.MembershipSuspended && status != domain.MembershipEnded {
 		return response.NewAPIError(response.CodeValidation, "invalid membership status", nil)
@@ -149,11 +200,4 @@ func mapMemberError(err error) error {
 		return response.NewAPIError(response.CodeNotFound, "member not found", nil)
 	}
 	return err
-}
-
-func scopeError(err error) error {
-	if errors.Is(err, datascope.ErrSubjectMissing) || errors.Is(err, datascope.ErrInvalidInput) {
-		return response.NewAPIError(response.CodeForbidden, "authenticated subject is missing", nil)
-	}
-	return response.NewAPIError(response.CodeStateUnavailable, "authoritative policy state is unavailable", nil)
 }

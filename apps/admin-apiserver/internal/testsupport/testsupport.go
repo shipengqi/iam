@@ -109,10 +109,21 @@ func (m *MemberStore) GetScoped(ctx context.Context, _ datascope.Scope, userID s
 	return m.users.GetByID(ctx, userID)
 }
 
-func (m *MemberStore) MembershipsForUsers(_ context.Context, _ datascope.Scope, userIDs []string) (map[string][]domain.UserOrg, error) {
+func (m *MemberStore) MembershipsForUsers(_ context.Context, scope datascope.Scope, userIDs []string) (map[string][]domain.UserOrg, error) {
 	out := make(map[string][]domain.UserOrg, len(userIDs))
+	if scope.Empty() {
+		return out, nil
+	}
 	for _, id := range userIDs {
-		out[id] = m.memberships(id)
+		for _, row := range m.memberships(id) {
+			if row.EndedAt != nil || row.Status == domain.MembershipEnded {
+				continue
+			}
+			if !scope.Allows(row.OrgID) {
+				continue
+			}
+			out[id] = append(out[id], row)
+		}
 	}
 	return out, nil
 }
@@ -282,5 +293,6 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 		IdPSvc:           service.NewIdPService(nil),
 		SCIMTokenSvc:     service.NewSCIMTokenService(nil, userSvc, TenantWideScope{}),
 		IdentityMappings: NoopIdentityMappings{},
+		Scopes:           TenantWideScope{},
 	}
 }

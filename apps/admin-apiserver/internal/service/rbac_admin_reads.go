@@ -70,14 +70,10 @@ func (s *RBACAdminService) rolePermissionIDs(ctx context.Context, roles []domain
 }
 
 func (s *RBACAdminService) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {
-	scope, err := s.resolveRouteScope(ctx, "listPermissions")
-	if err != nil {
+	// Permission definitions are tenant-wide shared objects (ADR-0015):
+	// organization-scoped callers are refused with 403 rather than an empty list.
+	if err := s.authorizeRoleRoute(ctx, "listPermissions"); err != nil {
 		return nil, 0, err
-	}
-	// Permission definitions have no organization column; without tenant-wide
-	// read authority there is no row that can be honestly returned.
-	if !scope.TenantWide {
-		return []domain.Permission{}, 0, nil
 	}
 	return s.repo.ListPermissions(ctx, q, offset, limit)
 }
