@@ -63,6 +63,7 @@ func TestE2ESocialCNProvidersWithRealInfrastructure(t *testing.T) {
 		switch r.Form.Get("method") {
 		case "alipay.system.oauth.token":
 			_, _ = w.Write([]byte(alipaySignedResponse(t, appPriv, "e2e_ali_app", "alipay_system_oauth_token_response", map[string]any{
+				"code": "10000", "msg": "Success",
 				"user_id": "e2e-ali-user", "access_token": "e2e-ali-token", "expires_in": 3600,
 			})))
 		case "alipay.user.info.share":
@@ -71,6 +72,7 @@ func TestE2ESocialCNProvidersWithRealInfrastructure(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(alipaySignedResponse(t, appPriv, "e2e_ali_app", "alipay_user_info_share_response", map[string]any{
+				"code": "10000", "msg": "Success",
 				"user_id": "e2e-ali-user", "nick_name": "支付宝E2E", "user_name": "e2e-alipay@example.com",
 			})))
 		default:

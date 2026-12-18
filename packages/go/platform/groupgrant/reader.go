@@ -95,7 +95,13 @@ func (r *Reader) load(ctx context.Context, tenantID, groupID, subject string) ([
 		return []rbac.RoleBinding{}, nil
 	}
 
-	memberQuery, err := db.QueryTenant(ctx, r.store)
+	// buildMemberQuery 会 JOIN scim_groups，两表都有 tenant_id；必须用带表限定
+	// 的租户 spec，否则 QueryTenant 注入的裸 tenant_id = ? 在真库上报列歧义。
+	memberSpec, err := db.TenantOf(ctx, "scim_group_members")
+	if err != nil {
+		return nil, err
+	}
+	memberQuery, err := r.store.Query(ctx, memberSpec)
 	if err != nil {
 		return nil, err
 	}
