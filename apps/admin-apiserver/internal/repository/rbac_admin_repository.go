@@ -76,7 +76,7 @@ func (r *GormRBACRepository) CreateRole(ctx context.Context, role *domain.Role) 
 	if role.ID == "" {
 		role.ID = uuid.NewString()
 	}
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.CreateRole", []string{role.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role.create", []string{role.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -182,7 +182,7 @@ func (r *GormRBACRepository) UpdateRole(ctx context.Context, role *domain.Role) 
 	if _, err := tenantForDeclared(ctx, role.TenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.UpdateRole", []string{role.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role.update", []string{role.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -198,7 +198,7 @@ func (r *GormRBACRepository) UpdateRole(ctx context.Context, role *domain.Role) 
 }
 
 func (r *GormRBACRepository) DeleteRole(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.DeleteRole", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role.delete", []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -256,7 +256,7 @@ func (r *GormRBACRepository) CreatePermission(ctx context.Context, p *domain.Per
 	if p.ID == "" {
 		p.ID = uuid.NewString()
 	}
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.CreatePermission", []string{p.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "permission.create", []string{p.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -304,7 +304,7 @@ func (r *GormRBACRepository) ListPermissions(ctx context.Context, q string, offs
 }
 
 func (r *GormRBACRepository) DeletePermission(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.DeletePermission", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "permission.delete", []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -328,7 +328,7 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 	if b.ID == "" {
 		b.ID = uuid.NewString()
 	}
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.CreateBinding", []string{b.ID, b.UserID, b.RoleID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_binding.create", []string{b.ID, b.UserID, b.RoleID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -529,7 +529,7 @@ func (r *GormRBACRepository) bindingsPageQuery(ctx context.Context, userID, role
 }
 
 func (r *GormRBACRepository) DeleteBinding(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.DeleteBinding", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_binding.delete", []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -545,7 +545,7 @@ func (r *GormRBACRepository) GrantPermission(ctx context.Context, tenantID, role
 	if _, err := tenantForDeclared(ctx, tenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.GrantPermission", []string{roleID, permissionID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_permission.grant", []string{roleID, permissionID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -560,7 +560,7 @@ func (r *GormRBACRepository) RevokePermission(ctx context.Context, tenantID, rol
 	if _, err := tenantForDeclared(ctx, tenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.RevokePermission", []string{roleID, permissionID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_permission.revoke", []string{roleID, permissionID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -617,7 +617,7 @@ func (r *GormRBACRepository) CreateRoleExclusion(ctx context.Context, e *domain.
 		e.ID = uuid.NewString()
 	}
 	e.CreatedAt = time.Now().UTC()
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.CreateRoleExclusion", []string{e.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_exclusion.create", []string{e.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -639,7 +639,7 @@ func (r *GormRBACRepository) ListRoleExclusions(ctx context.Context, tenantID st
 }
 
 func (r *GormRBACRepository) DeleteRoleExclusion(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "rbac_admin_repository.DeleteRoleExclusion", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_exclusion.delete", []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err

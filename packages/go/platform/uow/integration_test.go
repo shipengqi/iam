@@ -328,6 +328,53 @@ func TestNonPolicyRecordCommitsOneAuditFact(t *testing.T) {
 	}
 }
 
+// TestNestedUoWCoalescesVersionAndOutboxRealDB verifies against a real SQL
+// database that an enclosing business UoW (e.g. OrgService.Move) coalesces
+// nested repository Change calls into a single policy_version bump and one
+// audit+policy outbox pair carrying the outer domain action.
+func TestNestedUoWCoalescesVersionAndOutboxRealDB(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	ctx = domain.WithUser(ctx, uid)
+	store := db.New(gdb)
+	unit := uow.New(store)
+	var before domain.Tenant
+	if err := gdb.First(&before, "id = ?", tid).Error; err != nil {
+		t.Fatal(err)
+	}
+	res, err := unit.Execute(ctx, uow.Request{Action: "org.move", Affected: []string{"org_1"}, Policy: true}, func(txctx context.Context) (json.RawMessage, error) {
+		if err := unit.Change(txctx, "org.rewrite_paths", []string{"/a", "/b"}, func(context.Context) error { return nil }); err != nil {
+			return nil, err
+		}
+		if err := unit.Change(txctx, "org.update", []string{"org_1"}, func(context.Context) error { return nil }); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"moved":true}`), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after domain.Tenant
+	if err := gdb.First(&after, "id = ?", tid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.PolicyVersion != before.PolicyVersion+1 || res.Version != after.PolicyVersion {
+		t.Fatalf("policy_version = %d (result %d), want %d", after.PolicyVersion, res.Version, before.PolicyVersion+1)
+	}
+	rows := outboxRows(t, gdb, tid)
+	if len(rows) != 2 {
+		t.Fatalf("outbox rows = %d, want 2 (1 audit + 1 policy)", len(rows))
+	}
+	for _, row := range rows {
+		change, err := mq.DecodeDomainChange(envelopeOf(t, row).Payload, tid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if change.Action != "org.move" {
+			t.Fatalf("outbox action = %q, want org.move", change.Action)
+		}
+	}
+}
+
 func outboxRows(t *testing.T, gdb *gorm.DB, tenantID string) []uow.Outbox {
 	t.Helper()
 	var rows []uow.Outbox

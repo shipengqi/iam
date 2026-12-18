@@ -26,10 +26,6 @@ type AppBrandingView struct {
 	VerifiedDomains []string              `json:"verifiedDomains"`
 }
 
-type appBrandingRecorder interface {
-	Record(ctx context.Context, action string, affected []string, fn func(context.Context) error) error
-}
-
 // verifiedDomainSource 只提供控制台标记用的已验证主机名；
 // 该标记失败不影响品牌读写与预览，因此不进入必需依赖。
 type verifiedDomainSource interface {
@@ -61,14 +57,14 @@ type AppBrandingService struct {
 	repo     repository.AppBrandingRepository
 	apps     appOwner
 	brands   tenantbranding.Reader
-	recorder appBrandingRecorder
+	recorder AuditRecorder
 }
 
 func NewAppBrandingService(
 	repo repository.AppBrandingRepository,
 	apps appOwner,
 	brands tenantbranding.Reader,
-	recorder appBrandingRecorder,
+	recorder AuditRecorder,
 ) *AppBrandingService {
 	return &AppBrandingService{repo: repo, apps: apps, brands: brands, recorder: recorder}
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 )
 
@@ -29,11 +30,13 @@ func (r *GormSCIMTokenRepository) Create(ctx context.Context, token *domain.SCIM
 	if _, err := tenantForDeclared(ctx, token.TenantID); err != nil {
 		return err
 	}
-	scoped, err := db.QueryTenant(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	return scoped.Create(token).Error
+	return uow.New(r.store).Record(ctx, "scim_token.create", []string{token.ID}, func(txctx context.Context) error {
+		scoped, err := db.QueryTenant(txctx, r.store)
+		if err != nil {
+			return err
+		}
+		return scoped.Create(token).Error
+	})
 }
 
 // GetByHash：此时租户尚未从 Token 解析出来，必须跨租户按哈希查找，
@@ -86,12 +89,14 @@ func (r *GormSCIMTokenRepository) List(ctx context.Context) ([]domain.SCIMToken,
 }
 
 func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, id string) error {
-	scoped, err := db.QueryTenant(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	return scoped.Model(&domain.SCIMToken{}).Where("id = ?", id).
-		Update("revoked_at", time.Now().UTC()).Error
+	return uow.New(r.store).Record(ctx, "scim_token.revoke", []string{id}, func(txctx context.Context) error {
+		scoped, err := db.QueryTenant(txctx, r.store)
+		if err != nil {
+			return err
+		}
+		return scoped.Model(&domain.SCIMToken{}).Where("id = ?", id).
+			Update("revoked_at", time.Now().UTC()).Error
+	})
 }
 
 func (r *GormSCIMTokenRepository) Touch(ctx context.Context, id string) error {

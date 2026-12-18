@@ -21,15 +21,10 @@ import (
 // 额外负责「写方向」的严格校验与版本推进。
 type BrandingService struct {
 	repo     repository.BrandingRepository
-	recorder brandingRecorder
+	recorder AuditRecorder
 }
 
-// brandingRecorder 由 uow.Store 满足；单测用同接口的记录器替身。
-type brandingRecorder interface {
-	Record(ctx context.Context, action string, affected []string, fn func(context.Context) error) error
-}
-
-func NewBrandingService(repo repository.BrandingRepository, recorder brandingRecorder) *BrandingService {
+func NewBrandingService(repo repository.BrandingRepository, recorder AuditRecorder) *BrandingService {
 	return &BrandingService{repo: repo, recorder: recorder}
 }
 

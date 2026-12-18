@@ -19,7 +19,19 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrOperationConflict = errors.New("uow: operation ID reused with different input")
+var (
+	ErrOperationConflict          = errors.New("uow: operation ID reused with different input")
+	ErrNestedOperationUnsupported = errors.New("uow: nested execution cannot declare operation ID or native audit")
+)
+
+type activeUowKey struct{}
+
+type activeUow struct {
+	store          *db.Store
+	tenantID       string
+	policy         *bool
+	hasNativeAudit bool
+}
 
 // AuditFact selects the existing audit.logged schema for a non-policy mutation.
 // Identity, event ID and time are always supplied by the transaction module.
@@ -99,6 +111,49 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 	if req.Audit != nil && (req.Audit.Resource == "" || req.Audit.Outcome == "") {
 		return result, errors.New("uow: native audit resource and outcome required")
 	}
+	// When an outer uow.Execute already owns the tenant lock, version bump and
+	// durable audit fact for this business operation, nested repository Change/
+	// Record calls join that enclosing UoW via a savepoint: they propagate
+	// Policy:true upward only upon success and never emit duplicate policy_version
+	// bumps or inner persistence-named outbox rows.
+	if outer, ok := ctx.Value(activeUowKey{}).(*activeUow); ok {
+		if outer.store != s.db || outer.tenantID != tid {
+			return result, db.ErrTenantMismatch
+		}
+		if req.OperationID != "" || req.Audit != nil {
+			return result, ErrNestedOperationUnsupported
+		}
+		if req.Policy && outer.hasNativeAudit {
+			return result, errors.New("uow: native audit fact cannot replace a policy change")
+		}
+		var value json.RawMessage
+		policy := req.Policy
+		err := s.db.Within(ctx, nil, func(txctx context.Context) error {
+			txctx = context.WithValue(txctx, policyKey{}, &policy)
+			var fnErr error
+			value, fnErr = fn(txctx)
+			if fnErr != nil {
+				return fnErr
+			}
+			if policy && outer.hasNativeAudit {
+				return errors.New("uow: native audit fact cannot replace a policy change")
+			}
+			return nil
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		if policy {
+			*outer.policy = true
+		}
+		if len(value) == 0 {
+			value = json.RawMessage("null")
+		}
+		if !json.Valid(value) {
+			return Result{}, errors.New("uow: invalid operation result")
+		}
+		return Result{Value: value}, nil
+	}
 	actor, _ := domain.UserIDFromContext(ctx)
 	identity, _ := domain.IdentityTenantIDFromContext(ctx)
 	if identity == "" {
@@ -153,6 +208,12 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		}
 		policy := req.Policy
 		txctx = context.WithValue(txctx, policyKey{}, &policy)
+		txctx = context.WithValue(txctx, activeUowKey{}, &activeUow{
+			store:          s.db,
+			tenantID:       tid,
+			policy:         &policy,
+			hasNativeAudit: req.Audit != nil,
+		})
 		value, err := fn(txctx)
 		if err != nil {
 			return err

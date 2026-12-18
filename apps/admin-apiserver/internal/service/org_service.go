@@ -18,13 +18,7 @@ import (
 )
 
 // OrgService 处理组织树业务逻辑。
-// UnitOfWork 是组织写的审计事务 seam；生产由 uow.Store 满足，
-// 纯内存测试由同包的 adapter 满足。两种调用方跨同一个接口。
-type UnitOfWork interface {
-	Execute(ctx context.Context, req uow.Request,
-		fn func(context.Context) (json.RawMessage, error)) (uow.Result, error)
-}
-
+// UnitOfWork 在 commit.go 中声明，生产由 *uow.Store 满足。
 type OrgService struct {
 	repo   repository.OrgRepository
 	unit   UnitOfWork
@@ -321,7 +315,7 @@ func (s *OrgService) GetMFAPolicy(ctx context.Context, id string) (domain.OrgMFA
 }
 
 // UpdateMFAPolicy 全量替换组织级 MFA 策略；只加强、不继承父组织。
-// 校验失败时原组织保持不变。
+// 校验失败时原组织保持不变；写库、策略版本与领域审计事实在同一 UoW 内提交。
 func (s *OrgService) UpdateMFAPolicy(ctx context.Context, id string, input domain.OrgMFAPolicy) (domain.OrgMFAPolicy, error) {
 	if strings.TrimSpace(id) == "" {
 		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeValidation, "id is required", nil)
@@ -333,17 +327,25 @@ func (s *OrgService) UpdateMFAPolicy(ctx context.Context, id string, input domai
 	if err := policy.Validate(); err != nil {
 		return domain.OrgMFAPolicy{}, response.NewAPIError(response.CodeValidation, err.Error(), nil)
 	}
-	org, err := s.loadOrg(ctx, id)
-	if err != nil {
-		return domain.OrgMFAPolicy{}, err
-	}
 	raw, err := policy.ToJSON()
 	if err != nil {
 		return domain.OrgMFAPolicy{}, err
 	}
-	org.MFAPolicy = raw
-	org.UpdatedAt = time.Now().UTC()
-	if err := s.repo.Update(ctx, org); err != nil {
+	_, err = s.unit.Execute(ctx,
+		uow.Request{Action: "org.mfa_policy.update", Affected: []string{id}, Policy: true},
+		func(txctx context.Context) (json.RawMessage, error) {
+			org, err := s.loadOrg(txctx, id)
+			if err != nil {
+				return nil, err
+			}
+			org.MFAPolicy = raw
+			org.UpdatedAt = time.Now().UTC()
+			if err := s.repo.Update(txctx, org); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		})
+	if err != nil {
 		return domain.OrgMFAPolicy{}, err
 	}
 	return policy, nil
@@ -392,7 +394,7 @@ func (s *OrgService) Move(ctx context.Context, id, newParentID string) (*domain.
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.unit.Execute(ctx, uow.Request{Action: "org.move", OperationID: uow.OperationID(ctx), Input: input, Policy: true}, func(ctx context.Context) (json.RawMessage, error) {
+	result, err := s.unit.Execute(ctx, uow.Request{Action: "org.move", Affected: []string{id}, OperationID: uow.OperationID(ctx), Input: input, Policy: true}, func(ctx context.Context) (json.RawMessage, error) {
 		org, err := s.move(ctx, id, newParentID)
 		if err != nil {
 			return nil, err

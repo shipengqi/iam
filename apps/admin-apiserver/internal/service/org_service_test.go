@@ -521,3 +521,28 @@ func TestOrgListAndDescendantsFilterByScopeBeforePagination(t *testing.T) {
 		t.Fatalf("in-scope UpdateMFAPolicy failed: %v", err)
 	}
 }
+
+func TestOrgUpdateMFAPolicyRunsInsideUnitOfWork(t *testing.T) {
+	base := repository.NewMemoryOrgRepository()
+	repo := &probingOrgRepo{OrgRepository: base}
+	unit := &markingUnitOfWork{}
+	svc := service.NewOrgService(repo, unit, testsupport.TenantWideScope{})
+	ctx := orgCtx()
+
+	org, err := svc.Create(ctx, service.OrgCreateInput{Name: "研发", Code: "rd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit.calls, unit.action, unit.ranFn = 0, "", false
+	repo.unmarkedCalls = nil
+
+	if _, err := svc.UpdateMFAPolicy(ctx, org.ID, domain.OrgMFAPolicy{RequireMFA: true, AllowedFactors: []string{"totp"}}); err != nil {
+		t.Fatal(err)
+	}
+	if unit.calls != 1 || unit.action != "org.mfa_policy.update" || !unit.ranFn {
+		t.Fatalf("unit of work = %+v, want one org.mfa_policy.update callback", unit)
+	}
+	if len(repo.unmarkedCalls) != 0 {
+		t.Fatalf("UpdateMFAPolicy touched storage outside transaction: %v", repo.unmarkedCalls)
+	}
+}

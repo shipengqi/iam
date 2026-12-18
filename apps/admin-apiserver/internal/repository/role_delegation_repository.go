@@ -92,7 +92,7 @@ func (f *delegationFactsQuery) Check(e domain.RoleDelegation) (domain.RoleBindin
 }
 
 func (r *GormRoleDelegationRepository) Create(ctx context.Context, e *domain.RoleDelegation) error {
-	return uow.New(r.store).Change(ctx, "role_delegation_repository.Create", []string{e.RoleID, e.DelegateBindingID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_delegation.create", []string{e.RoleID, e.DelegateBindingID}, func(ctx context.Context) error {
 		tid, err := tenantForDeclared(ctx, e.TenantID)
 		if err != nil {
 			return err
@@ -159,7 +159,7 @@ func (r *GormRoleDelegationRepository) ForUser(ctx context.Context, userID strin
 	return out, nil
 }
 func (r *GormRoleDelegationRepository) Revoke(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "role_delegation_repository.Revoke", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "role_delegation.revoke", []string{id}, func(ctx context.Context) error {
 		q, err := db.QueryTenant(ctx, r.store)
 		if err != nil {
 			return err

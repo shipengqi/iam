@@ -8,6 +8,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 )
 
@@ -51,14 +52,16 @@ func (r *GormWebhookRepository) scoped(ctx context.Context) (*gorm.DB, error) {
 }
 
 func (r *GormWebhookRepository) Create(ctx context.Context, hook *domain.Webhook) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
 	if hook.CreatedAt.IsZero() {
 		hook.CreatedAt = time.Now().UTC()
 	}
-	return duplicateError(s.Create(hook).Error)
+	return uow.New(r.store).Record(ctx, "webhook.create", []string{hook.ID}, func(txctx context.Context) error {
+		s, err := r.scoped(txctx)
+		if err != nil {
+			return err
+		}
+		return duplicateError(s.Create(hook).Error)
+	})
 }
 
 func (r *GormWebhookRepository) Get(ctx context.Context, id string) (*domain.Webhook, error) {
@@ -92,39 +95,43 @@ func (r *GormWebhookRepository) List(ctx context.Context) ([]domain.Webhook, err
 // 密钥为空表示保持原值：轮换与状态更新因此不会出现「配置已改、密钥没改」
 // 的中间态，也不需要第二条 UPDATE（ADMIN-19）。
 func (r *GormWebhookRepository) Update(ctx context.Context, hook *domain.Webhook) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
 	updates := map[string]any{
 		"url": hook.URL, "events": hook.Events, "status": hook.Status,
 	}
 	if strings.TrimSpace(hook.Secret) != "" {
 		updates["secret"] = hook.Secret
 	}
-	res := s.Model(&domain.Webhook{}).Where("id = ?", hook.ID).Updates(updates)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return uow.New(r.store).Record(ctx, "webhook.update", []string{hook.ID}, func(txctx context.Context) error {
+		s, err := r.scoped(txctx)
+		if err != nil {
+			return err
+		}
+		res := s.Model(&domain.Webhook{}).Where("id = ?", hook.ID).Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (r *GormWebhookRepository) Delete(ctx context.Context, id string) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	res := s.Where("id = ?", id).Delete(&domain.Webhook{})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return uow.New(r.store).Record(ctx, "webhook.delete", []string{id}, func(txctx context.Context) error {
+		s, err := r.scoped(txctx)
+		if err != nil {
+			return err
+		}
+		res := s.Where("id = ?", id).Delete(&domain.Webhook{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // DeliveryRecords 返回指定 webhook（target_key）的投递记录，按时间倒序。

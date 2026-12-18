@@ -49,7 +49,10 @@ func TestIdentityProviderRepositoryIntegration(t *testing.T) {
 			t.Fatalf("create tenant: %v", err)
 		}
 	}
-	cleanup := func() { _ = gdb.Exec(`DELETE FROM identity_providers WHERE tenant_id = 't_idp'`).Error }
+	cleanup := func() {
+		_ = gdb.Exec(`DELETE FROM outbox_events WHERE tenant_id = 't_idp'`).Error
+		_ = gdb.Exec(`DELETE FROM identity_providers WHERE tenant_id = 't_idp'`).Error
+	}
 	cleanup()
 	defer cleanup()
 

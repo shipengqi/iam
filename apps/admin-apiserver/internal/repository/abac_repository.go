@@ -48,7 +48,7 @@ func (r *GormABACPolicyStore) Create(ctx context.Context, policy *domain.ABACPol
 	if _, err := tenantForDeclared(ctx, policy.TenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "abac_repository.Create", []string{policy.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "abac_policy.create", []string{policy.ID}, func(ctx context.Context) error {
 		scoped, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -105,7 +105,7 @@ func (r *GormABACPolicyStore) Update(ctx context.Context, policy *domain.ABACPol
 	if _, err := tenantForDeclared(ctx, policy.TenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "abac_repository.Update", []string{policy.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "abac_policy.update", []string{policy.ID}, func(ctx context.Context) error {
 		scoped, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -121,7 +121,7 @@ func (r *GormABACPolicyStore) Update(ctx context.Context, policy *domain.ABACPol
 }
 
 func (r *GormABACPolicyStore) Delete(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "abac_repository.Delete", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "abac_policy.delete", []string{id}, func(ctx context.Context) error {
 		scoped, err := r.scoped(ctx)
 		if err != nil {
 			return err

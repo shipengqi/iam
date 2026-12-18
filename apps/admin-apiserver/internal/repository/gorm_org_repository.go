@@ -31,7 +31,7 @@ func (r *GormOrgRepository) Create(ctx context.Context, org *domain.Org) error {
 	if _, err := tenantForDeclared(ctx, org.TenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "gorm_org_repository.Create", []string{org.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "org.create", []string{org.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -168,7 +168,7 @@ func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
 	if _, err := tenantForDeclared(ctx, org.TenantID); err != nil {
 		return err
 	}
-	return uow.New(r.store).Change(ctx, "gorm_org_repository.Update", []string{org.ID}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "org.update", []string{org.ID}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -205,7 +205,7 @@ func (r *GormOrgRepository) Update(ctx context.Context, org *domain.Org) error {
 }
 
 func (r *GormOrgRepository) RewritePaths(ctx context.Context, oldPrefix, newPrefix string) error {
-	return uow.New(r.store).Change(ctx, "gorm_org_repository.RewritePaths", []string{oldPrefix, newPrefix}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "org.rewrite_paths", []string{oldPrefix, newPrefix}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
@@ -226,7 +226,7 @@ func (r *GormOrgRepository) RewritePaths(ctx context.Context, oldPrefix, newPref
 }
 
 func (r *GormOrgRepository) Delete(ctx context.Context, id string) error {
-	return uow.New(r.store).Change(ctx, "gorm_org_repository.Delete", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "org.delete", []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err

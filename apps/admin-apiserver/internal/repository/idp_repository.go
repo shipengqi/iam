@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 )
 
@@ -52,18 +53,20 @@ func (r *GormIdentityProviderRepository) Create(ctx context.Context, provider *d
 	if _, err := tenantForDeclared(ctx, provider.TenantID); err != nil {
 		return err
 	}
-	scoped, err := db.QueryTenant(ctx, r.store)
-	if err != nil {
-		return err
-	}
 	stored, err := encodeIdPConfig(provider.Config)
 	if err != nil {
 		return err
 	}
 	record := *provider
 	record.Config = stored
-	// 只改落库副本，调用方手中的 provider.Config 保持明文。
-	return scoped.Create(&record).Error
+	// 只改落库副本，调用方手中的 provider.Config 保持明文；配置与审计同事务提交（ADR-0010/0011）。
+	return uow.New(r.store).Record(ctx, "idp.create", []string{provider.Key}, func(txctx context.Context) error {
+		scoped, err := db.QueryTenant(txctx, r.store)
+		if err != nil {
+			return err
+		}
+		return scoped.Create(&record).Error
+	})
 }
 
 func (r *GormIdentityProviderRepository) Get(ctx context.Context, key string) (*domain.IdentityProvider, error) {
@@ -103,10 +106,6 @@ func (r *GormIdentityProviderRepository) List(ctx context.Context) ([]domain.Ide
 }
 
 func (r *GormIdentityProviderRepository) Update(ctx context.Context, key, name, config, status string) error {
-	scoped, err := db.QueryTenant(ctx, r.store)
-	if err != nil {
-		return err
-	}
 	updates := map[string]any{"updated_at": time.Now().UTC()}
 	if name != "" {
 		updates["name"] = name
@@ -121,15 +120,23 @@ func (r *GormIdentityProviderRepository) Update(ctx context.Context, key, name, 
 	if status != "" {
 		updates["status"] = status
 	}
-	return scoped.Model(&domain.IdentityProvider{}).Where(&domain.IdentityProvider{Key: key}).Updates(updates).Error
+	return uow.New(r.store).Record(ctx, "idp.update", []string{key}, func(txctx context.Context) error {
+		scoped, err := db.QueryTenant(txctx, r.store)
+		if err != nil {
+			return err
+		}
+		return scoped.Model(&domain.IdentityProvider{}).Where(&domain.IdentityProvider{Key: key}).Updates(updates).Error
+	})
 }
 
 func (r *GormIdentityProviderRepository) Delete(ctx context.Context, key string) error {
-	scoped, err := db.QueryTenant(ctx, r.store)
-	if err != nil {
-		return err
-	}
-	return scoped.Where(&domain.IdentityProvider{Key: key}).Delete(&domain.IdentityProvider{}).Error
+	return uow.New(r.store).Record(ctx, "idp.delete", []string{key}, func(txctx context.Context) error {
+		scoped, err := db.QueryTenant(txctx, r.store)
+		if err != nil {
+			return err
+		}
+		return scoped.Where(&domain.IdentityProvider{Key: key}).Delete(&domain.IdentityProvider{}).Error
+	})
 }
 
 var _ IdentityProviderRepository = (*GormIdentityProviderRepository)(nil)

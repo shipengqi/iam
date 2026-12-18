@@ -71,12 +71,6 @@ type UserServiceDeps struct {
 	Recorder        AuditRecorder
 }
 
-// AuditRecorder 写入管理动作的审计事实；生产由 uow.Store 满足，单测用同接口替身。
-// 与 BrandingService 的 recorder 同形：审计与写入各自独立提交，失败直接上抛。
-type AuditRecorder interface {
-	Record(ctx context.Context, action string, affected []string, fn func(context.Context) error) error
-}
-
 // LockoutClearer 清除 auth-service 持有的真实失败计数（Redis）。
 // admin 侧 users.failed_count / locked_until 只是展示字段，不清这里就不算解锁。
 type LockoutClearer interface {

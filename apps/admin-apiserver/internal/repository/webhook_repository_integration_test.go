@@ -36,6 +36,7 @@ func TestWebhookRepositoryIntegration(t *testing.T) {
 
 	const tenantID = "t_webhook_repo_int"
 	clean := func() {
+		_ = gdb.Exec("DELETE FROM outbox_events WHERE tenant_id = ?", tenantID).Error
 		_ = gdb.Exec("DELETE FROM delivery_records WHERE tenant_id = ?", tenantID).Error
 		_ = gdb.Exec("DELETE FROM webhooks WHERE tenant_id = ?", tenantID).Error
 		_ = gdb.Exec("DELETE FROM tenants WHERE id = ?", tenantID).Error

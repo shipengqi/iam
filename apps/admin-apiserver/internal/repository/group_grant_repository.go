@@ -56,7 +56,7 @@ func (r *GormGroupGrantRepository) Create(ctx context.Context, binding *domain.G
 	if groupID == "" || roleID == "" {
 		return response.NewAPIError(response.CodeValidation, "group_id and role_id are required", nil)
 	}
-	return uow.New(r.store).Change(ctx, "group_grant_repository.Create",
+	return uow.New(r.store).Change(ctx, "group_binding.create",
 		[]string{binding.ID, groupID, roleID}, func(ctx context.Context) error {
 			s, err := r.scoped(ctx)
 			if err != nil {
@@ -96,7 +96,7 @@ func (r *GormGroupGrantRepository) Revoke(ctx context.Context, id string) error 
 	if strings.TrimSpace(id) == "" {
 		return response.NewAPIError(response.CodeValidation, "binding id is required", nil)
 	}
-	return uow.New(r.store).Change(ctx, "group_grant_repository.Revoke", []string{id}, func(ctx context.Context) error {
+	return uow.New(r.store).Change(ctx, "group_binding.revoke", []string{id}, func(ctx context.Context) error {
 		s, err := r.scoped(ctx)
 		if err != nil {
 			return err
