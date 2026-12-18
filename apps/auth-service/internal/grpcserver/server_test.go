@@ -261,7 +261,7 @@ func TestValidateTokenRejectsDisabledUserAndMismatch(t *testing.T) {
 }
 
 func TestValidateTokenMapsExpiredError(t *testing.T) {
-	client := newClient(t, fakeVerifier{err: errors.New("oidc: token expired")}, nil, nil, admittedStub(1))
+	client := newClient(t, fakeVerifier{err: oidc.ErrTokenExpired}, nil, nil, admittedStub(1))
 	resp, err := client.ValidateToken(context.Background(), &authpb.ValidateTokenRequest{TenantId: "t1", Token: "jwt"})
 	if err != nil {
 		t.Fatal(err)

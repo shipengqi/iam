@@ -2,7 +2,6 @@ package identity_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
@@ -59,8 +58,12 @@ func TestResolveReasons(t *testing.T) {
 			wantReason: identity.ReasonTokenRevoked,
 		},
 		{
-			name: "expired", verifyErr: errors.New("oidc: token expired"),
+			name: "expired", verifyErr: oidc.ErrTokenExpired,
 			wantReason: identity.ReasonTokenExpired,
+		},
+		{
+			name: "account disabled at credential gate", verifyErr: oidc.ErrAccountDisabled,
+			wantReason: identity.ReasonUserDisabled,
 		},
 		{
 			name: "revocation unavailable", verifyErr: oidc.ErrRevocationUnavailable,

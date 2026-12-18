@@ -7,6 +7,7 @@ package credentialgate
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 )
@@ -14,6 +15,8 @@ import (
 var (
 	// ErrDenied means the context is no longer usable (401 business result).
 	ErrDenied = errors.New("credential gate: authentication context denied")
+	// ErrAccountDisabled means the account itself is suspended/disabled (wraps ErrDenied).
+	ErrAccountDisabled = errors.New("credential gate: account disabled")
 	// ErrStateUnavailable means the authoritative state could not be confirmed
 	// and callers must fail closed with 503.
 	ErrStateUnavailable = errors.New("credential gate: authoritative state unavailable")
@@ -180,6 +183,8 @@ func (g *Guard) Check(ctx context.Context, op Operation, facts Facts) error {
 	if g.checker != nil && facts.ActorType != ActorService {
 		if err := g.checker.Check(ctx, facts.TenantID, facts.UserID, facts.CredentialVersion); err != nil {
 			switch {
+			case errors.Is(err, credentialstate.ErrAccountDisabled):
+				return fmt.Errorf("%w: %w", ErrAccountDisabled, ErrDenied)
 			case errors.Is(err, credentialstate.ErrInvalid),
 				errors.Is(err, credentialstate.ErrAccountNotFound),
 				errors.Is(err, ErrDenied):

@@ -886,38 +886,12 @@ func (r *OIDCRouter) token(c *gin.Context) {
 		r.clientCredentials(c, form, dpopJKT)
 		return
 	}
-	clientID, method, secret := form.Get("client_id"), "none", ""
-	if form.Has("client_secret") {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "client_secret_post is not supported"))
+	creds, credErr := parseFormClientAuth(req, form, clientAuthOptions{})
+	if credErr != nil {
+		protocolFail(w, credErr)
 		return
 	}
-	if req.Header.Get("Authorization") != "" {
-		id, password, ok := req.BasicAuth()
-		if !ok {
-			protocolFail(w, &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401})
-			return
-		}
-		var err error
-		id, err = url.QueryUnescape(id)
-		if err != nil {
-			protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
-			return
-		}
-		secret, err = url.QueryUnescape(password)
-		if err != nil {
-			protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
-			return
-		}
-		if clientID != "" && clientID != id {
-			protocolFail(w, oidc.ProtocolError("invalid_request", "conflicting client_id"))
-			return
-		}
-		clientID, method = id, "client_secret_basic"
-	}
-	if clientID == "" {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "client_id is required"))
-		return
-	}
+	clientID, method, secret := creds.ClientID, creds.Method, creds.Secret
 	credential := form.Get("code")
 	if grantType == "refresh_token" {
 		credential = form.Get("refresh_token")
@@ -981,30 +955,14 @@ func (r *OIDCRouter) token(c *gin.Context) {
 // 凭证强制 client_secret_basic。所有失败都不区分 client 不存在与 secret 错误。
 func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values, dpopJKT string) {
 	w, req := c.Writer, c.Request
-	if form.Has("client_secret") || form.Has("assertion") {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "only client_secret_basic is supported"))
+	creds, credErr := parseFormClientAuth(req, form, clientAuthOptions{
+		confidentialOnly: true, rejectAssertion: true,
+	})
+	if credErr != nil {
+		protocolFail(w, credErr)
 		return
 	}
-	id, secret, ok := req.BasicAuth()
-	if !ok {
-		protocolFail(w, &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401})
-		return
-	}
-	var err error
-	id, err = url.QueryUnescape(id)
-	if err != nil {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
-		return
-	}
-	secret, err = url.QueryUnescape(secret)
-	if err != nil {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid client encoding"))
-		return
-	}
-	if form.Has("client_id") && form.Get("client_id") != id {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "conflicting client_id"))
-		return
-	}
+	id, secret := creds.ClientID, creds.Secret
 	tenant := c.Param("tenantID")
 	if tenant == "" {
 		tenant = r.surface.TenantID(req)
@@ -1166,30 +1124,13 @@ func (r *OIDCRouter) revokeTenant(c *gin.Context, token string) (string, error) 
 // 与 secret 错误返回同一个 401，调用方无法据此判断 client_id 是否真实存在。
 func (r *OIDCRouter) revokeCaller(req *http.Request, tenantID string) (*oidc.Client, error) {
 	invalid := &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}
-	if req.PostForm.Has("client_secret") || req.PostForm.Has("assertion") {
-		return nil, oidc.ProtocolError("invalid_request", "only client_secret_basic is supported")
+	creds, err := parseFormClientAuth(req, req.PostForm, clientAuthOptions{
+		rejectAssertion: true, missingClientAsUnauthorized: true, badEncodingAsUnauthorized: true,
+	})
+	if err != nil {
+		return nil, err
 	}
-	clientID, method, secret := strings.TrimSpace(req.PostForm.Get("client_id")), "none", ""
-	if req.Header.Get("Authorization") != "" {
-		id, password, ok := req.BasicAuth()
-		if !ok {
-			return nil, invalid
-		}
-		var err error
-		if id, err = url.QueryUnescape(id); err != nil {
-			return nil, invalid
-		}
-		if secret, err = url.QueryUnescape(password); err != nil {
-			return nil, invalid
-		}
-		if clientID != "" && clientID != id {
-			return nil, oidc.ProtocolError("invalid_request", "conflicting client_id")
-		}
-		clientID, method = id, "client_secret_basic"
-	}
-	if clientID == "" {
-		return nil, invalid
-	}
+	clientID, method, secret := creds.ClientID, creds.Method, creds.Secret
 	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
 	if err != nil || client == nil || client.TenantID != tenantID || client.ClientID != clientID {
 		return nil, invalid

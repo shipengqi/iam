@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,18 +91,9 @@ func requestAbsoluteURI(req *http.Request) string {
 // 没有 cnf 的 token 带了证明同样拒绝。DPoP-bound token 绝不能被当作 Bearer 使用，
 // 否则「绑定」只是签发侧的一句话，资源端拿不到任何持有者证据。
 func (r *OIDCRouter) dpopProofError(c *gin.Context, claims oidc.TokenClaims, token string) string {
-	proof := strings.TrimSpace(c.Request.Header.Get("DPoP"))
-	if claims.CNFJKT == "" {
-		if proof != "" {
-			return "invalid_dpop_proof"
-		}
-		return ""
-	}
-	if proof == "" || r.dpopVerify == nil {
-		return "invalid_dpop_proof"
-	}
-	p, err := r.dpopVerify.Verify(c.Request.Context(), proof, c.Request.Method, requestAbsoluteURI(c.Request), token)
-	if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
+	err := verifyDPoPBinding(c.Request.Context(), r.dpopVerify, claims.CNFJKT,
+		c.Request.Header.Get("DPoP"), c.Request.Method, requestAbsoluteURI(c.Request), token)
+	if err != nil {
 		return "invalid_dpop_proof"
 	}
 	return ""

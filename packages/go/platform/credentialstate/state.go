@@ -5,6 +5,7 @@ package credentialstate
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/authoritative"
@@ -15,6 +16,8 @@ import (
 var (
 	// ErrInvalid 表示代际不匹配或用户账号不可认证（业务结果，需重新认证）。
 	ErrInvalid = errors.New("credential generation invalid: reauthentication required")
+	// ErrAccountDisabled 表示用户账号已被停用或挂起（与 ErrInvalid 同时可被 errors.Is 识别）。
+	ErrAccountDisabled = errors.New("credential state: user account disabled")
 	// ErrAccountNotFound 表示用户账号在身份所属域不存在（业务结果，不是权威状态不可用）。
 	ErrAccountNotFound = errors.New("credential state: user account not found")
 )
@@ -58,7 +61,10 @@ func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error
 	if err != nil {
 		return authoritative.Unavailable(scope, "load_user", err)
 	}
-	if !user.CanAuthenticate() || user.CredentialVersion != version {
+	if !user.CanAuthenticate() {
+		return fmt.Errorf("%w: %w", ErrAccountDisabled, ErrInvalid)
+	}
+	if user.CredentialVersion != version {
 		return ErrInvalid
 	}
 	return nil

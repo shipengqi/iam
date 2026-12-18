@@ -111,33 +111,11 @@ func (r *OIDCRouter) par(c *gin.Context) {
 // public 客户端按 client_id 认证（method=none），与 token 端点一致：
 // 不接受 client_secret_post，避免 secret 落进表单日志。
 func parClientAuthentication(req *http.Request, form url.Values) (clientID, method, secret string, err error) {
-	if form.Has("client_secret") || form.Has("assertion") {
-		return "", "", "", oidc.ProtocolError("invalid_request", "only client_secret_basic is supported")
-	}
-	clientID, method = form.Get("client_id"), "none"
-	if req.Header.Get("Authorization") == "" {
-		if clientID == "" {
-			return "", "", "", oidc.ProtocolError("invalid_request", "client_id is required")
-		}
-		return clientID, method, "", nil
-	}
-	id, password, ok := req.BasicAuth()
-	if !ok {
-		return "", "", "", &oidc.OAuthError{Code: "invalid_client",
-			Description: "client authentication failed", Status: http.StatusUnauthorized}
-	}
-	id, err = url.QueryUnescape(id)
+	creds, err := parseFormClientAuth(req, form, clientAuthOptions{rejectAssertion: true})
 	if err != nil {
-		return "", "", "", oidc.ProtocolError("invalid_request", "invalid client encoding")
+		return "", "", "", err
 	}
-	secret, err = url.QueryUnescape(password)
-	if err != nil {
-		return "", "", "", oidc.ProtocolError("invalid_request", "invalid client encoding")
-	}
-	if clientID != "" && clientID != id {
-		return "", "", "", oidc.ProtocolError("invalid_request", "conflicting client_id")
-	}
-	return id, "client_secret_basic", secret, nil
+	return creds.ClientID, creds.Method, creds.Secret, nil
 }
 
 // authorizeParams 决定这次 authorize 的参数来源。

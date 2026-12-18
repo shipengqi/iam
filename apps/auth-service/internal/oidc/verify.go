@@ -149,7 +149,7 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	// Purpose and audience were checked above against the verifier's controlled policy.
 
 	if claims.Expires <= time.Now().Unix() || claims.IssuedAt <= 0 || claims.IssuedAt > time.Now().Unix()+30 {
-		return TokenClaims{}, errors.New("oidc: token expired")
+		return TokenClaims{}, ErrTokenExpired
 	}
 	if claims.Subject == "" || len(claims.Audiences) == 0 {
 		return TokenClaims{}, errors.New("oidc: missing required claims")
@@ -171,6 +171,9 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	}); err != nil {
 		if errors.Is(err, credentialgate.ErrStateUnavailable) {
 			return TokenClaims{}, ErrRevocationUnavailable
+		}
+		if errors.Is(err, credentialgate.ErrAccountDisabled) {
+			return TokenClaims{}, fmt.Errorf("%w: %w", ErrAccountDisabled, ErrTokenRevoked)
 		}
 		return TokenClaims{}, ErrTokenRevoked
 	}

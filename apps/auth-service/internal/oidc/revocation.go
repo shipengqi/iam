@@ -18,6 +18,10 @@ import (
 const DefaultRevocationTTL = domain.MaxTokenRefreshTTL + 24*time.Hour
 
 var (
+	// ErrTokenExpired 表示 token 已超过有效期或签发时间异常。
+	ErrTokenExpired = errors.New("oidc: token expired")
+	// ErrAccountDisabled 表示主体账号已停用（同时可按 ErrTokenRevoked 识别）。
+	ErrAccountDisabled = errors.New("oidc: account disabled")
 	// ErrTokenRevoked 表示 token 已被显式撤销（登出/改密/停用）。
 	ErrTokenRevoked = errors.New("oidc: token revoked")
 	// ErrRevocationUnavailable 表示撤销状态查询失败；此时必须 fail closed。

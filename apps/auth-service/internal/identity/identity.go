@@ -163,15 +163,16 @@ func (r *Resolver) Resolve(ctx context.Context, token, requestedTenant string) (
 	return partial, "", nil
 }
 
-// reasonForVerifyError 是验签错误到原因码的唯一分类入口。
-// 保留对纯文本 "expired" 的识别：oidc 验签层的过期错误是无哨兵的普通 error。
+// reasonForVerifyError 是验签错误到原因码的唯一分类入口（全哨兵匹配，不嗅探文本）。
 func reasonForVerifyError(err error) string {
 	switch {
+	case errors.Is(err, oidc.ErrAccountDisabled):
+		return ReasonUserDisabled
 	case errors.Is(err, oidc.ErrTokenRevoked):
 		return ReasonTokenRevoked
 	case errors.Is(err, oidc.ErrRevocationUnavailable):
 		return ReasonStateUnavailable
-	case strings.Contains(strings.ToLower(err.Error()), "expired"):
+	case errors.Is(err, oidc.ErrTokenExpired):
 		return ReasonTokenExpired
 	default:
 		return ReasonTokenInvalid

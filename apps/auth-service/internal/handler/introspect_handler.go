@@ -2,15 +2,16 @@ package handler
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
@@ -92,8 +93,9 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 		return
 	}
 	// 调用方认证先于 token 校验：401 只表示调用方未认证，不泄漏 token 状态。
-	clientID, secret, ok := c.Request.BasicAuth()
-	if !ok {
+	// 按 RFC 6749 §2.3.1 对 Basic 凭据做 URL 解码，与 SDK/token/PAR 保持一致。
+	clientID, secret, ok, decodeErr := parseBasicClientAuth(c.Request)
+	if !ok || decodeErr != nil {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server credentials required")
 		return
 	}
@@ -122,7 +124,8 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "tenant is required")
 		return
 	}
-	caller, err := r.introspectAuth.Authenticate(c.Request.Context(), tenantID, clientID, secret)
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(c.Request.Context()))
+	caller, err := r.introspectAuth.Authenticate(ctx, tenantID, clientID, secret)
 	if err != nil {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 		return
@@ -134,33 +137,16 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 	}
 	// 验签只做一次：调用方登记多个 audience 时逐个重试会把同一份 RSA 验签
 	// 重复 N 次，而 audience 归属在已验签的 claims 上判定结论完全相同。
-	claims, err := r.keys.VerifyAccessTokenAnyAudience(c.Request.Context(), token)
+	claims, err := r.keys.VerifyAccessTokenAnyAudience(ctx, token)
 	if err != nil || !audienceInScope(caller.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID {
 		writeIntrospection(c.Writer, inactive)
 		return
 	}
 
-	// DPoP-bound token 的持有证明同样适用：缺少或证明无效一律 active:false。
-	// introspect 的 401 只保留给调用方认证失败，不把 token 级错误伪装成 401。
-	//
-	// htu 不能拿本端点 URI 比对：持有证明是资源服务器在自己的资源请求上收到的，
-	// 它的 htu/htm 指向资源服务器那一跳。因此由调用方用 dpop_method/dpop_url
-	// 回传它实际校验过的方法与绝对 URL；缺任一项即无法绑定，按 fail-closed
-	// 判为 inactive，不用「introspect 自己」这种必然对不上的目标降级通过。
-	proof := strings.TrimSpace(c.GetHeader("DPoP"))
-	if claims.CNFJKT != "" {
-		method := strings.TrimSpace(c.PostForm("dpop_method"))
-		uri := strings.TrimSpace(c.PostForm("dpop_url"))
-		if proof == "" || r.dpopVerify == nil || method == "" || uri == "" {
-			writeIntrospection(c.Writer, inactive)
-			return
-		}
-		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, method, uri, token)
-		if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
-			writeIntrospection(c.Writer, inactive)
-			return
-		}
-	} else if proof != "" {
+	// DPoP-bound token 的持有证明复用统一的 verifyDPoPBinding；introspect 按
+	// RFC 7662 把所有 token/证明失败映射为 200 active:false。
+	if err := verifyDPoPBinding(ctx, r.dpopVerify, claims.CNFJKT, c.GetHeader("DPoP"),
+		c.PostForm("dpop_method"), c.PostForm("dpop_url"), token); err != nil {
 		writeIntrospection(c.Writer, inactive)
 		return
 	}
@@ -204,8 +190,8 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 			"token, resource and action are required", nil))
 		return
 	}
-	clientID, secret, ok := c.Request.BasicAuth()
-	if !ok {
+	clientID, secret, ok, decodeErr := parseBasicClientAuth(c.Request)
+	if !ok || decodeErr != nil {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server credentials required")
 		return
 	}
@@ -213,7 +199,11 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 	if tenantID == "" {
 		tenantID = strings.TrimSpace(in.TenantID)
 	}
-	caller, err := r.introspectAuth.Authenticate(c.Request.Context(), tenantID, clientID, secret)
+	// 请求级 memo：本端点会依次调用 VerifyAccessToken（DPoP/租户校验）与
+	// Authorize（策略判定），同一请求内复用 credentialgate 与 tenantadmission
+	// 结果，不跨请求缓存（ADR-0004/0005）。
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(c.Request.Context()))
+	caller, err := r.introspectAuth.Authenticate(ctx, tenantID, clientID, secret)
 	if err != nil {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 		return
@@ -225,22 +215,15 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 			"resource not in caller's introspection scope", nil))
 		return
 	}
-	// DPoP 持有证明：token 的 cnf.jkt 是唯一权威，证明存在与否都先解析 token。
-	// DPoP-bound token 缺证明、证明无效或 jkt 不匹配一律 401，不能降级成 bearer。
-	claims, claimsErr := r.keys.VerifyAccessToken(c.Request.Context(), in.Token, in.Resource)
-	proof := strings.TrimSpace(in.DPoP)
-	if claimsErr == nil && claims.CNFJKT != "" {
-		if proof == "" || r.dpopVerify == nil {
-			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "DPoP proof required")
+	// DPoP 持有证明复用统一的 verifyDPoPBinding，保留本端点 401 invalid_dpop_proof 语义。
+	claims, claimsErr := r.keys.VerifyAccessToken(ctx, in.Token, in.Resource)
+	if claimsErr == nil {
+		if dpopErr := verifyDPoPBinding(ctx, r.dpopVerify, claims.CNFJKT, in.DPoP, in.DPoPMethod, in.DPoPURL, in.Token); dpopErr != nil {
+			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", dpopErr.Error())
 			return
 		}
-		p, err := r.dpopVerify.Verify(c.Request.Context(), proof, in.DPoPMethod, in.DPoPURL, in.Token)
-		if err != nil || subtle.ConstantTimeCompare([]byte(claims.CNFJKT), []byte(p.JKT)) != 1 {
-			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "invalid DPoP proof")
-			return
-		}
-	} else if proof != "" {
-		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", "token is not DPoP-bound")
+	} else if strings.TrimSpace(in.DPoP) != "" {
+		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", errDPoPUnexpectedProof.Error())
 		return
 	}
 	// token 的租户必须就是调用方租户。验签成功时在这里直接拒绝，不让跨租户
@@ -251,7 +234,7 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 			"token does not belong to caller's tenant", nil))
 		return
 	}
-	resp, err := r.introspector.Authorize(c.Request.Context(), &authpb.AuthorizeRequest{
+	resp, err := r.introspector.Authorize(ctx, &authpb.AuthorizeRequest{
 		Token: in.Token, TenantId: tenantID, Resource: in.Resource, Action: strings.ToLower(in.Action),
 		OrgId: in.OrgID, Attrs: in.Attrs,
 	})
