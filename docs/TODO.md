@@ -35,9 +35,8 @@
 
 ### 组织 MFA 策略风险（2026-12-17 审计）
 
-来源：2026-12-17 组织 MFA 策略链路审计（`orgs-page.tsx` / `admin-contract` / `org_service.go` / `orgmfapolicy` / `auth_usecase.go` / `mfa.go` / `webauthn_router.go`）。主链路已打通，以下未闭环：
+来源：2026-12-17 组织 MFA 策略链路审计（`orgs-page.tsx` / `admin-contract` / `org_service.go` / `orgmfapolicy` / `auth_usecase.go` / `mfa.go` / `webauthn_router.go`）。主链路与因子绑定门禁已打通，以下未闭环：
 
-- **WebAuthn 注册不受 `allowed_factors` 门禁**：TOTP 自助绑定会先查 `MFAPolicyFor` 并在因子被禁时拒绝，但 `/api/v1/webauthn/register/begin|finish` 不查组织策略；策略只禁 Passkey 时用户仍能注册凭据，只在认证判定时被过滤。验收：明确产品语义；若禁止绑定，register begin/finish 在策略不允许时拒绝并补 handler 回归测试，否则在契约中写明“可注册、判定时过滤”。
 - **多组织因子交集为空只在认证时 fail-closed**：成员所属组织分别只允许 TOTP / WebAuthn 时，管理端两端都可保存成功且无冲突提示，用户登录/认证复用才返回 503。验收：确定是否在写入或列表提示冲突；若维持现状，需在契约记录聚合语义并补成员命中冲突时的回归用例。
 - **缺真实全链路验收**：浏览器 `e2e/org-mfa.spec.ts` 为 mock，真 PG 用例只验证读取隔离，管理端 GET/PUT 与 service 层无策略测试。验收：补“控制台保存 → 落库 → auth 读到 → 登录要求 MFA”的真库/浏览器链路用例。
 

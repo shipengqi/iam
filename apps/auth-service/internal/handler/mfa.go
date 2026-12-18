@@ -122,9 +122,13 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 		response.Fail(w, err)
 		return
 	}
-	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	r.failComplete(w, r.completionModule.ReissueStepUp(ctx, w, req,
-		subject.TenantID, subject.UserID, sess.AuthContext(), code, map[string]any{"verified": true}))
+	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
+	reissued, err := r.completionModule.ReissueStepUp(ctx,
+		subject.TenantID, subject.UserID, sess.AuthContext(), code, r.surface.CookieSecure(req))
+	if r.failComplete(w, err) {
+		return
+	}
+	writeReissuedSession(w, reissued, map[string]any{"verified": true})
 }
 
 // stepUpBudget 扣一次 step-up 动态码的 per-user 尝试额度。
@@ -170,7 +174,8 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		response.Fail(w, invalidMFAChallenge())
 		return
 	}
-	ctx := domain.WithTenant(req.Context(), tenantID)
+	ctx := withRequestDevice(domain.WithTenant(req.Context(), tenantID), req)
+	secure := r.surface.CookieSecure(req)
 	complete := r.completionModule
 	// 因子使用之前先确认原认证代际仍有效：旧事务不能借新的账号状态复活。
 	if err := complete.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
@@ -180,12 +185,16 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 
 	// 受限绑定事务由 ConfirmEnrollment 独占；其余事务先取得证据再交付。
 	if !challenge.Verified && challenge.PurposeOrDefault() == mfachallenge.PurposeEnroll {
-		r.failComplete(w, complete.ConfirmEnrollment(ctx, w, req, ticket, challenge, mfaToken, code))
+		delivery, err := complete.ConfirmEnrollment(ctx, ticket, challenge, mfaToken, code, secure)
+		if r.failComplete(w, err) {
+			return
+		}
+		writeLoginDelivery(w, delivery, map[string]any{"verified": true})
 		return
 	}
 	subject, decision, err := complete.Evidence(ctx, challenge, code)
 	if errors.Is(err, mfa.ErrInvalidCode) {
-		r.failComplete(w, complete.Retry(ctx, w, challenge, err))
+		r.failComplete(w, complete.Retry(ctx, challenge, err))
 		return
 	}
 	if err != nil {
@@ -196,16 +205,20 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		r.failComplete(w, complete.RequireEnrollment(ctx, subject, challenge.Binding))
 		return
 	}
-	r.failComplete(w, complete.Complete(ctx, w, req, ticket, challenge, mfaToken, subject))
+	delivery, err := complete.Complete(ctx, ticket, challenge, mfaToken, subject, secure)
+	if r.failComplete(w, err) {
+		return
+	}
+	writeLoginDelivery(w, delivery, map[string]any{"verified": true})
 }
 
-func containsFactor(factors []string, want string) bool {
-	for _, f := range factors {
-		if f == want {
-			return true
-		}
+func writeReissuedSession(w http.ResponseWriter, reissued reissuedSession, extra map[string]any) {
+	reissued.Issued.Write(w)
+	data := map[string]any{"assurance": reissued.Assurance, "expires_at": reissued.Issued.Session.ExpiresAt}
+	for k, v := range extra {
+		data[k] = v
 	}
-	return false
+	response.OK(w, data)
 }
 
 // failChallengeConsume 把消费失败映射为精确错误：
@@ -247,16 +260,9 @@ func (r *Router) enrollMfa(c *gin.Context) {
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
-	// 自助绑定也受策略约束：策略禁止的因子不能绑定，否则用户会得到一个
-	// 永远无法通过判定的认证器。策略读不到就 503，不猜「允许」。
-	policy, policyErr := r.auth.MFAPolicyFor(ctx, tenantID, userID)
-	if policyErr != nil {
-		response.Fail(w, policyErr)
-		return
-	}
-	if !containsFactor(policy.AllowedFactors, domain.OrgMFAFactorTOTP) {
-		response.Fail(w, response.NewAPIError(response.CodeValidation,
-			"TOTP is not allowed by MFA policy", nil))
+	// 自助绑定由统一 authcompletion 校验因子策略（与 WebAuthn 注册共用同一 seam）。
+	if err := r.auth.Completion().CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err != nil {
+		response.Fail(w, err)
 		return
 	}
 	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
@@ -345,8 +351,12 @@ func (r *Router) confirmMfa(c *gin.Context) {
 			response.Fail(w, invalidMFAChallenge())
 			return
 		}
-		ctx := domain.WithTenant(req.Context(), ticket.TenantID())
-		r.failComplete(w, r.completionModule.ConfirmEnrollment(ctx, w, req, ticket, challenge, in.MFAToken, code))
+		ctx := withRequestDevice(domain.WithTenant(req.Context(), ticket.TenantID()), req)
+		delivery, err := r.completionModule.ConfirmEnrollment(ctx, ticket, challenge, in.MFAToken, code, r.surface.CookieSecure(req))
+		if r.failComplete(w, err) {
+			return
+		}
+		writeLoginDelivery(w, delivery, map[string]any{"verified": true})
 		return
 	}
 
@@ -360,7 +370,11 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
-	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	r.failComplete(w, r.completionModule.ConfirmSession(ctx, w, req, subject.TenantID, subject.UserID,
-		sess.AuthContext(), code, map[string]any{"confirmed": true}))
+	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
+	reissued, err := r.completionModule.ConfirmSession(ctx, subject.TenantID, subject.UserID,
+		sess.AuthContext(), code, r.surface.CookieSecure(req))
+	if r.failComplete(w, err) {
+		return
+	}
+	writeReissuedSession(w, reissued, map[string]any{"confirmed": true})
 }

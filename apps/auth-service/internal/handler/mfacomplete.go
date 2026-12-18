@@ -3,47 +3,48 @@ package handler
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
-	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// mfaAuth 是完成路径读取权威账号状态与当前策略的最小接口。
-type mfaAuth = authcompletion.Authority
-
 // mfaConfirmer 确认待确认认证器；确认会递增凭据代际。
 type mfaConfirmer interface {
 	Confirm(ctx context.Context, tenantID, userID, code string) error
 }
 
-// mfaComplete 是 MFA 完成的唯一状态机。
+// reissuedSession is the domain result of upgrading or confirming an existing
+// Login Session; HTTP handlers serialize the cookie and JSON response.
+type reissuedSession struct {
+	Issued    sessionissue.Issued
+	Assurance string
+}
+
+// mfaComplete 是 MFA 完成的唯一状态机（无 HTTP 依赖）。
 //
-// 它拥有「权威 reload → 当前策略 Decide → 固化验证事实 → 交付 → 作废事务」
+// 它拥有「权威 reload → 当前策略 Decide → 固化验证事实 → 登录审计 → 交付 → 作废事务」
 // 的顺序，也拥有受限事务的准入门槛。step-up 重签走独立的 ReissueSession：
 // 只 Decide → Issue，绝不 MarkVerified/Clear，也不能清掉正在进行的登录事务。
 type mfaComplete struct {
 	factors    MFAVerifier
 	challenges mfachallenge.Store
 	issuer     *sessionissue.Issuer
-	surface    *httpsurface.Surface
 	issuerURL  string
 	now        func() time.Time
-	// completion 拥有原始证据有效性、代际裁定与显式转换；调用方不再覆盖代际。
+	// completion 是与其它认证入口共享的唯一 authcompletion.Module。
 	completion *authcompletion.Module
 }
 
-func newMFAComplete(auth mfaAuth, factors MFAVerifier, challenges mfachallenge.Store,
-	issuer *sessionissue.Issuer, surface *httpsurface.Surface, issuerURL string) *mfaComplete {
+func newMFAComplete(completion *authcompletion.Module, factors MFAVerifier, challenges mfachallenge.Store,
+	issuer *sessionissue.Issuer, issuerURL string) *mfaComplete {
 	return &mfaComplete{
-		completion: authcompletion.New(auth, challenges), factors: factors, challenges: challenges,
-		issuer: issuer, surface: surface, issuerURL: issuerURL,
+		completion: completion, factors: factors, challenges: challenges,
+		issuer: issuer, issuerURL: issuerURL,
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -90,15 +91,15 @@ func (c *mfaComplete) RequireEnrollment(ctx context.Context, subject authn.Conte
 	return c.completion.RequireEnrollment(ctx, subject, binding)
 }
 
-// Complete 按当前策略判定并交付登录结果。
+// Complete 按当前策略判定、落持久登录审计并交付登录结果。
 // 原证据代际在交付前再次确认；只有交付成功才 Clear 事务。
-func (c *mfaComplete) Complete(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	ticket sessionTicket, challenge mfachallenge.Challenge, token string, subject authn.Context) error {
-	return c.finish(ctx, w, req, ticket, challenge, token, subject, false)
+func (c *mfaComplete) Complete(ctx context.Context, ticket sessionTicket, challenge mfachallenge.Challenge,
+	token string, subject authn.Context, secure bool) (loginDelivery, error) {
+	return c.finish(ctx, ticket, challenge, token, subject, false, secure)
 }
 
-func (c *mfaComplete) finish(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	ticket sessionTicket, challenge mfachallenge.Challenge, token string, subject authn.Context, confirmed bool) error {
+func (c *mfaComplete) finish(ctx context.Context, ticket sessionTicket, challenge mfachallenge.Challenge,
+	token string, subject authn.Context, confirmed, secure bool) (loginDelivery, error) {
 	var completed authcompletion.Result
 	var err error
 	if confirmed {
@@ -107,62 +108,62 @@ func (c *mfaComplete) finish(ctx context.Context, w http.ResponseWriter, req *ht
 		completed, err = c.completion.Finish(ctx, subject, challenge.Binding)
 	}
 	if err != nil {
-		return err
+		return loginDelivery{}, err
 	}
 	subject = completed.Context
-	// 先固化「已完成验证」：签发失败时同一事务的重试只做签发，不重复消费因子。
+	// 先固化「已完成验证」：审计或签发失败时同一事务的重试只做交付，不重复消费因子。
 	verified := challenge
 	verified.Methods = subject.Methods
 	verified.AuthTime = subject.AuthTime
 	verified.UserVerified = subject.UserVerified
 	verified.CredentialVersion = subject.CredentialVersion
 	if err := c.challenges.MarkVerified(ctx, token, verified); err != nil {
-		return err
+		return loginDelivery{}, err
 	}
-	delivery, err := deliverLogin(withRequestDevice(ctx, req), c.issuer, ticket.TenantID(), subject,
-		challenge.Binding, c.issuerURL, c.surface.CookieSecure(req))
+	if err := c.completion.AuditLogin(ctx, subject); err != nil {
+		return loginDelivery{}, err
+	}
+	delivery, err := deliverLogin(ctx, c.issuer, ticket.TenantID(), subject,
+		challenge.Binding, c.issuerURL, secure)
 	if err != nil {
-		return err
+		return loginDelivery{}, err
 	}
 	// 凭据已交付：作废事务，使验证事实不能继续重放。
 	_ = c.challenges.Clear(ctx, token)
-	writeLoginDelivery(w, delivery, map[string]any{"verified": true})
-	return nil
+	return delivery, nil
 }
 
 // ConfirmEnrollment 确认待确认认证器并完成受限事务。
 // 确认先于权威 reload：新的凭据代际必须进入本次签发证据。
-func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	ticket sessionTicket, challenge mfachallenge.Challenge, token, code string) error {
+func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, ticket sessionTicket, challenge mfachallenge.Challenge,
+	token, code string, secure bool) (loginDelivery, error) {
 	if err := c.AllowEnrollment(challenge); err != nil {
-		return err
+		return loginDelivery{}, err
 	}
 	// 确认也会消费因子输入：原证据必须在确认前有效。
 	if err := c.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
-		return err
+		return loginDelivery{}, err
 	}
 	confirmer, ok := c.factors.(mfaConfirmer)
 	if !ok {
-		return response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
+		return loginDelivery{}, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
 	}
 	if err := confirmer.Confirm(ctx, challenge.TenantID, challenge.UserID, code); err != nil {
 		if errors.Is(err, mfa.ErrInvalidCode) {
-			return c.Retry(ctx, w, challenge, err)
+			return loginDelivery{}, c.Retry(ctx, challenge, err)
 		}
-		return mfaError(err)
+		return loginDelivery{}, mfaError(err)
 	}
 	// 确认成功后代际变化是本次完成内部拥有的唯一显式转换。
 	subject := challenge.AuthContext().
 		Without(authn.MethodRecoveryCode).
 		Verified(authn.MethodTOTP, c.now(), false)
-	return c.finish(ctx, w, req, ticket, challenge, token, subject, true)
+	return c.finish(ctx, ticket, challenge, token, subject, true, secure)
 }
 
-// Retry 在验证码错误时重签带已用次数的新 token；达到上限必须重新输密码。
-//
-// 上限取自事务载荷（AttemptsLimit），与 Reissue 内部判定同源：旧令牌没有
-// 载荷快照时两边都回落到默认策略，因此这里的预检不会与 Reissue 冲突。
-func (c *mfaComplete) Retry(ctx context.Context, w http.ResponseWriter, challenge mfachallenge.Challenge, cause error) error {
+// Retry 在验证码错误时重签带已用次数的新 token，并返回附带重试凭据的错误；
+// 达到上限返回 invalidMFAChallenge 要求重新输密码。
+func (c *mfaComplete) Retry(ctx context.Context, challenge mfachallenge.Challenge, cause error) error {
 	limit := challenge.AttemptsLimit()
 	if challenge.Attempts+1 >= limit {
 		return invalidMFAChallenge()
@@ -181,47 +182,44 @@ func (c *mfaComplete) Retry(ctx context.Context, w http.ResponseWriter, challeng
 			"attempts_left": issued.AttemptsLeft,
 		}
 	}
-	response.Fail(w, fail)
-	return nil
+	return fail
 }
 
 // ReissueStepUp 是既有会话补充认证的唯一入口：验证成功后仅重签会话。
 // 恢复码不能升级会话，只能进入受限恢复重新绑定。
-func (c *mfaComplete) ReissueStepUp(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	tenantID, userID string, base authn.Context, code string, extra map[string]any) error {
+func (c *mfaComplete) ReissueStepUp(ctx context.Context, tenantID, userID string,
+	base authn.Context, code string, secure bool) (reissuedSession, error) {
 	if err := c.ValidateOriginal(ctx, base); err != nil {
-		return err
+		return reissuedSession{}, err
 	}
 	method, err := c.factors.VerifyFactor(ctx, tenantID, userID, code)
 	if err != nil {
-		return mfaError(err)
+		return reissuedSession{}, mfaError(err)
 	}
-	return c.ReissueSession(ctx, w, req, tenantID, userID,
-		base.Verified(method, c.now(), false), extra, false)
+	return c.ReissueSession(ctx, tenantID, userID, base.Verified(method, c.now(), false), false, secure)
 }
 
 // ConfirmSession 确认会话路径的待确认认证器，再用新代际重签会话。
-func (c *mfaComplete) ConfirmSession(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	tenantID, userID string, base authn.Context, code string, extra map[string]any) error {
+func (c *mfaComplete) ConfirmSession(ctx context.Context, tenantID, userID string,
+	base authn.Context, code string, secure bool) (reissuedSession, error) {
 	if err := c.ValidateOriginal(ctx, base); err != nil {
-		return err
+		return reissuedSession{}, err
 	}
 	confirmer, ok := c.factors.(mfaConfirmer)
 	if !ok {
-		return response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
+		return reissuedSession{}, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
 	}
 	if err := confirmer.Confirm(ctx, tenantID, userID, code); err != nil {
-		return mfaError(err)
+		return reissuedSession{}, mfaError(err)
 	}
-	return c.ReissueSession(ctx, w, req, tenantID, userID,
-		base.Verified(authn.MethodTOTP, c.now(), false), extra, true)
+	return c.ReissueSession(ctx, tenantID, userID, base.Verified(authn.MethodTOTP, c.now(), false), true, secure)
 }
 
 // ReissueSession 用新的认证事实重签既有会话。
 // 它只做 Decide → Issue：不做 MarkVerified/Clear，也不触碰登录事务。
 // transition 只由 ConfirmSession 传入，表示已确认认证器带来的显式代际转换。
-func (c *mfaComplete) ReissueSession(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	tenantID, userID string, upgraded authn.Context, extra map[string]any, transition bool) error {
+func (c *mfaComplete) ReissueSession(ctx context.Context, tenantID, userID string,
+	upgraded authn.Context, transition, secure bool) (reissuedSession, error) {
 	var completed authcompletion.Result
 	var err error
 	if transition {
@@ -230,23 +228,16 @@ func (c *mfaComplete) ReissueSession(ctx context.Context, w http.ResponseWriter,
 		completed, err = c.completion.Finish(ctx, upgraded, nil)
 	}
 	if err != nil {
-		return err
+		return reissuedSession{}, err
 	}
 	upgraded = completed.Context
-	decision := completed.Decision
-	ticket, err := c.issuer.Admit(req.Context(), tenantID)
+	ticket, err := c.issuer.Admit(ctx, tenantID)
 	if err != nil {
-		return err
+		return reissuedSession{}, err
 	}
-	issued, err := c.issuer.Issue(withRequestDevice(ctx, req), ticket, upgraded, c.surface.CookieSecure(req))
+	issued, err := c.issuer.Issue(ctx, ticket, upgraded, secure)
 	if err != nil {
-		return err
+		return reissuedSession{}, err
 	}
-	issued.Write(w)
-	data := map[string]any{"assurance": decision.Assurance, "expires_at": issued.Session.ExpiresAt}
-	for k, v := range extra {
-		data[k] = v
-	}
-	response.OK(w, data)
-	return nil
+	return reissuedSession{Issued: issued, Assurance: completed.Decision.Assurance}, nil
 }

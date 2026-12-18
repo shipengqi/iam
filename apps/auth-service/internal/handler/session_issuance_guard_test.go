@@ -111,9 +111,9 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 		}
 		text := string(src)
 		rel := filepath.ToSlash(path)
-		// federation/service.go 把 Issued 返回给 handler 写，属合法跨层分工；
-		// 其 Write 由 federation_router.go 单独守护（见下）。
-		if strings.Contains(rel, "federation/service.go") {
+		// federation/service.go 与 handler/mfacomplete.go 把交付产物返回给 HTTP handler 写，
+		// 属合法跨层分工；其 Write 分别由 federation_router.go 与 mfa.go 单独守护（见下）。
+		if strings.Contains(rel, "federation/service.go") || strings.Contains(rel, "handler/mfacomplete.go") {
 			return nil
 		}
 		// mfacomplete 是完成路径的深模块：签发器字段叫 issuer，仍须被同一守卫覆盖。
@@ -140,8 +140,8 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk internal/: %v", err)
 	}
-	if len(checked) < 4 {
-		t.Fatalf("只检查到 %d 个登录交付入口，期望至少 4（router/oidc/mfa/webauthn）", len(checked))
+	if len(checked) < 3 {
+		t.Fatalf("只检查到 %d 个登录交付入口，期望至少 3（router/oidc/webauthn）", len(checked))
 	}
 	// 账密入口只许穿过统一模块，不再各自重述认证→审计→交付顺序。
 	for _, name := range []string{"router.go", "oidc_handler.go"} {
@@ -160,6 +160,17 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 	}
 	if !strings.Contains(string(routerSrc), "issued.Write(") {
 		offenders = append(offenders, "federation_router.go: 联邦登录回调未下发会话 Cookie")
+	}
+	// mfacomplete.go 的交付产物跨层返回给 mfa.go：必须覆盖 loginDelivery 与 reissuedSession。
+	mfaSrc, err := os.ReadFile("mfa.go")
+	if err != nil {
+		t.Fatalf("read mfa.go: %v", err)
+	}
+	if !strings.Contains(string(mfaSrc), "writeLoginDelivery(") {
+		offenders = append(offenders, "mfa.go: MFA 事务完成未下发登录交付结果")
+	}
+	if !strings.Contains(string(mfaSrc), "reissued.Issued.Write(") {
+		offenders = append(offenders, "mfa.go: MFA 会话重签未下发会话 Cookie")
 	}
 	if len(offenders) > 0 {
 		t.Fatalf("会话签发后必须下发 Cookie:\n  %s", strings.Join(offenders, "\n  "))

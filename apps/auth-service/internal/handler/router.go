@@ -99,10 +99,11 @@ func NewRouter(deps RouterDeps) *Router {
 		recovery: deps.Recovery, mfa: deps.MFA, mfaSubject: deps.MFASubject,
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
-	// 完成状态机在构造期装配一次：首个 MFA 请求不再写 Router 字段，
-	// 并发首访与其它请求之间没有共享写。
-	r.completionModule = newMFAComplete(deps.Auth, deps.MFA, deps.Challenges,
-		deps.SessionIss, deps.Surface, deps.Issuer)
+	// 复用 AuthUsecase 持有的唯一 authcompletion.Module 并注入持久审计，
+	// 不再构造第二份完成模块；状态机不持有 surface，Mount 时无需重建。
+	deps.Auth.Completion().WithAuditor(deps.Auditor)
+	r.completionModule = newMFAComplete(deps.Auth.Completion(), deps.MFA, deps.Challenges,
+		deps.SessionIss, deps.Issuer)
 	r.routesOn(deps.Surface)
 	return r
 }
@@ -112,14 +113,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.surface
 
 // Mount 把同一组端点声明挂到组合 surface 的 route table 上。装配层构造的 Surface
 // 与构造期传入的是同一实例时，构造已完成注册，这里直接返回，避免 gin 重复注册 panic。
-// 换成另一个 surface 时，完成状态机随之重建：它唯一的装配期依赖就是 surface
-// （cookie 策略），不能继续读取旧实例的判定。
 func (r *Router) Mount(s *httpsurface.Surface) {
 	if s == nil || s == r.surface {
 		return
 	}
 	r.surface = s
-	r.completionModule = newMFAComplete(r.auth, r.mfa, r.challenges, r.sessionIss, s, r.issuer)
 	r.routesOn(s)
 }
 

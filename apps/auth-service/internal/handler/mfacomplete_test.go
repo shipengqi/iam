@@ -9,14 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
-	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -41,6 +42,10 @@ func (a *completionAuth) Decide(_ context.Context, subject authn.Context, _ bool
 	a.decideCalls++
 	a.decided = append(a.decided, subject)
 	return a.decision, nil
+}
+
+func (a *completionAuth) AllowedFactors(context.Context, string, string) ([]string, error) {
+	return []string{domain.OrgMFAFactorTOTP, domain.OrgMFAFactorWebAuthn}, nil
 }
 
 func (a *completionAuth) RecordLoginOnComplete(context.Context, string, time.Time) error { return nil }
@@ -101,6 +106,8 @@ func (s *recordingStore) Reissue(ctx context.Context, c mfachallenge.Challenge) 
 
 type completionFixture struct {
 	complete   *mfaComplete
+	completion *authcompletion.Module
+	audit      *auditPublisher
 	steps      *[]string
 	auth       *completionAuth
 	factors    *completionFactors
@@ -108,7 +115,6 @@ type completionFixture struct {
 	issuer     *sessionissue.Issuer
 	sessions   *sso.MemoryStore
 	ticket     sessionTicket
-	request    *http.Request
 	writer     *httptest.ResponseRecorder
 }
 
@@ -131,14 +137,13 @@ func newCompletionFixture(t *testing.T) *completionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	complete := newMFAComplete(auth, factors, store, issuer,
-		httpsurface.New(httpsurface.Deps{}), "https://auth.example.com")
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mfa/verify", nil)
-	req.Header.Set("X-Tenant-ID", "t_1")
+	pub := &auditPublisher{}
+	mod := authcompletion.New(auth, store).WithAuditor(notify.NewAuditor(pub))
+	complete := newMFAComplete(mod, factors, store, issuer, "https://auth.example.com")
 	return &completionFixture{
-		complete: complete, steps: &steps, auth: auth, factors: factors,
+		complete: complete, completion: mod, audit: pub, steps: &steps, auth: auth, factors: factors,
 		challenges: store, issuer: issuer, sessions: sessions, ticket: ticket,
-		request: req, writer: httptest.NewRecorder(),
+		writer: httptest.NewRecorder(),
 	}
 }
 
@@ -157,52 +162,71 @@ func (f *completionFixture) challenge(t *testing.T, purpose string) (mfachalleng
 }
 
 // TestMFACompleteOrdering 覆盖一次因子验证成功后的固定顺序：
-// 权威 reload → Decide → MarkVerified → deliver → Clear；失败时不得交付。
+// 权威 reload → Decide → MarkVerified → AuditLogin → deliver → Clear；失败时不得交付。
 func TestMFACompleteOrdering(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		decision   authn.Decision
 		markErr    error
+		auditErr   error
 		wantStatus int
 		wantSteps  []string
+		wantAudits int
 	}{
 		{
-			name:       "complete marks before delivery then clears",
+			name:       "complete marks and audits before delivery then clears",
 			decision:   authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
 			wantStatus: http.StatusOK,
 			wantSteps:  []string{"mark", "clear"},
+			wantAudits: 1,
 		},
 		{
-			name:       "policy not complete never marks or clears",
+			name:       "policy not complete never marks, audits or clears",
 			decision:   authn.Decision{State: authn.StateNeedsEnrollment},
 			wantStatus: http.StatusUnauthorized,
 			wantSteps:  []string{},
+			wantAudits: 0,
 		},
 		{
-			name:       "mark failure stops before delivery and clear",
+			name:       "mark failure stops before audit, delivery and clear",
 			decision:   authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
 			markErr:    response.NewAPIError(response.CodeStateUnavailable, "store down", nil),
 			wantStatus: http.StatusServiceUnavailable,
 			wantSteps:  []string{"mark"},
+			wantAudits: 0,
+		},
+		{
+			name:       "audit failure stops before delivery and preserves verified challenge for retry",
+			decision:   authn.Decision{State: authn.StateCompleted, Assurance: authn.AssuranceMulti},
+			auditErr:   errors.New("outbox down"),
+			wantStatus: http.StatusServiceUnavailable,
+			wantSteps:  []string{"mark"},
+			wantAudits: 0,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCompletionFixture(t)
 			f.auth.decision = tc.decision
 			f.challenges.(*recordingStore).markErr = tc.markErr
+			f.audit.err = tc.auditErr
 			_, token := f.challenge(t, mfachallenge.PurposeLogin)
 			subject := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword).
 				Verified(authn.MethodTOTP, time.Now().UTC(), false)
-			err := f.complete.Complete(context.Background(), f.writer, f.request,
-				f.ticket, mfachallenge.Challenge{TenantID: "t_1", UserID: "u1"}, token, subject)
+			delivery, err := f.complete.Complete(context.Background(), f.ticket,
+				mfachallenge.Challenge{TenantID: "t_1", UserID: "u1"}, token, subject, false)
 			if err != nil {
 				response.Fail(f.writer, err)
+			} else {
+				writeLoginDelivery(f.writer, delivery, map[string]any{"verified": true})
 			}
 			if f.writer.Code != tc.wantStatus {
 				t.Fatalf("status=%d body=%s", f.writer.Code, f.writer.Body.String())
 			}
 			if !reflect.DeepEqual(*f.steps, tc.wantSteps) {
 				t.Fatalf("steps=%v, want %v", *f.steps, tc.wantSteps)
+			}
+			if len(f.audit.events) != tc.wantAudits {
+				t.Fatalf("audit events = %d, want %d", len(f.audit.events), tc.wantAudits)
 			}
 			if f.auth.userCalls == 0 || f.auth.decideCalls == 0 {
 				t.Fatalf("authoritative reload/decide missing: %+v", f.auth)
@@ -236,7 +260,6 @@ func TestMFACompletionPaths(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		purpose     string
-		forceErr    error
 		wantStatus  int
 		wantSteps   []string
 		wantVerify  int
@@ -265,25 +288,26 @@ func TestMFACompletionPaths(t *testing.T) {
 				if err := f.complete.AllowEnrollment(c); err == nil {
 					t.Fatal("login challenge must not allow enrollment")
 				}
-			case "enrollment confirm completes transaction":
-				err := f.complete.ConfirmEnrollment(ctx, f.writer, f.request, f.ticket, c, token, "123456")
-				if err != nil {
-					response.Fail(f.writer, err)
-				}
-			case "step-up reissue never marks or clears":
-				base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
-				err := f.complete.ReissueStepUp(ctx, f.writer, f.request, "t_1", "u1", base, "123456",
-					map[string]any{"verified": true})
-				if err != nil {
-					response.Fail(f.writer, err)
-				}
-			}
-			if tc.name == "restricted confirm rejects login challenge" {
 				// 直接调用以断言 ConfirmEnrollment 自身也执行门槛，而不是依赖 handler。
-				if err := f.complete.ConfirmEnrollment(ctx, f.writer, f.request, f.ticket, c, token, "123456"); err == nil {
+				if _, err := f.complete.ConfirmEnrollment(ctx, f.ticket, c, token, "123456", false); err == nil {
 					t.Fatal("ConfirmEnrollment must enforce enrollment gating itself")
 				} else {
 					response.Fail(f.writer, err)
+				}
+			case "enrollment confirm completes transaction":
+				delivery, err := f.complete.ConfirmEnrollment(ctx, f.ticket, c, token, "123456", false)
+				if err != nil {
+					response.Fail(f.writer, err)
+				} else {
+					writeLoginDelivery(f.writer, delivery, map[string]any{"verified": true})
+				}
+			case "step-up reissue never marks or clears":
+				base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
+				reissued, err := f.complete.ReissueStepUp(ctx, "t_1", "u1", base, "123456", false)
+				if err != nil {
+					response.Fail(f.writer, err)
+				} else {
+					writeReissuedSession(f.writer, reissued, map[string]any{"verified": true})
 				}
 			}
 			if f.writer.Code != tc.wantStatus {
@@ -296,8 +320,8 @@ func TestMFACompletionPaths(t *testing.T) {
 				t.Fatalf("factor calls = %d confirm calls = %d", f.factors.verifyCalls, f.factors.confirmCalls)
 			}
 			cookie := false
-			for _, c := range f.writer.Result().Cookies() {
-				if c.Name == "iam_sso" && c.Value != "" {
+			for _, ck := range f.writer.Result().Cookies() {
+				if ck.Name == "iam_sso" && ck.Value != "" {
 					cookie = true
 				}
 			}
@@ -312,7 +336,7 @@ func TestMFAEnrollmentConfirmationFailureDoesNotConsume(t *testing.T) {
 	f := newCompletionFixture(t)
 	c, token := f.challenge(t, mfachallenge.PurposeEnroll)
 	f.factors.confirmErr = mfa.ErrInvalidCode
-	err := f.complete.ConfirmEnrollment(context.Background(), f.writer, f.request, f.ticket, c, token, "000000")
+	_, err := f.complete.ConfirmEnrollment(context.Background(), f.ticket, c, token, "000000", false)
 	if err != nil {
 		response.Fail(f.writer, err)
 	}
@@ -347,7 +371,7 @@ func TestMFASessionReissueCannotDeliverIncompletePolicyDecision(t *testing.T) {
 	f := newCompletionFixture(t)
 	f.auth.decision = authn.Decision{State: authn.StateNeedsEnrollment}
 	base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
-	err := f.complete.ReissueSession(context.Background(), f.writer, f.request, "t_1", "u1", base, nil, false)
+	_, err := f.complete.ReissueSession(context.Background(), "t_1", "u1", base, false, false)
 	if err != nil {
 		response.Fail(f.writer, err)
 	}

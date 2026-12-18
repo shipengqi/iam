@@ -1,23 +1,34 @@
-// Package authcompletion owns account validity, current policy and incomplete
-// authentication transitions for every trusted authentication adapter.
+// Package authcompletion owns account validity, current policy, factor
+// enrollment policy, durable login audit, and incomplete authentication
+// transitions for every trusted authentication adapter.
 package authcompletion
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 type Authority interface {
 	UserByID(context.Context, string) (*domain.User, error)
 	Decide(context.Context, authn.Context, bool) (authn.Decision, error)
+	// AllowedFactors returns the effective allowed MFA factors for this user
+	// under current tenant and organization policies. Read errors and empty
+	// multi-org intersections fail closed with 503.
+	AllowedFactors(ctx context.Context, tenantID, userID string) ([]string, error)
 	// RecordLoginOnComplete 在认证判定完成后记录本次登录时间。
 	// 它是展示/审计事实，不参与授权判定：写入失败只告警，不使已完成的认证失败。
 	RecordLoginOnComplete(context.Context, string, time.Time) error
@@ -32,6 +43,8 @@ type Result struct {
 type Module struct {
 	authority  Authority
 	challenges mfachallenge.Store
+	mu         sync.RWMutex
+	auditor    *notify.Auditor
 }
 
 func New(authority Authority, challenges mfachallenge.Store) *Module {
@@ -39,6 +52,22 @@ func New(authority Authority, challenges mfachallenge.Store) *Module {
 		panic("authcompletion: authority and challenges are required")
 	}
 	return &Module{authority: authority, challenges: challenges}
+}
+
+// WithAuditor attaches the durable login auditor shared across every
+// authentication entry point (password, MFA, WebAuthn, federation).
+func (m *Module) WithAuditor(auditor *notify.Auditor) *Module {
+	m.mu.Lock()
+	m.auditor = auditor
+	m.mu.Unlock()
+	return m
+}
+
+func (m *Module) currentAuditor() *notify.Auditor {
+	m.mu.RLock()
+	a := m.auditor
+	m.mu.RUnlock()
+	return a
 }
 
 func invalidEvidence() error {
@@ -60,6 +89,57 @@ func (m *Module) account(ctx context.Context, subject authn.Context, validateEvi
 		return nil, authn.AccountState{}, invalidEvidence()
 	}
 	return user, authn.AccountState{Active: user.CanAuthenticate(), CredentialVersion: user.CredentialVersion}, nil
+}
+
+// CheckFactorAllowed enforces the effective tenant + organization MFA policy
+// before enrolling or registering an authenticator (TOTP or WebAuthn).
+// Unreadable policy state fails closed (503); disallowed factor returns 400.
+func (m *Module) CheckFactorAllowed(ctx context.Context, tenantID, userID, factor string) error {
+	allowed, err := m.authority.AllowedFactors(ctx, tenantID, userID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(allowed, factor) {
+		return response.NewAPIError(response.CodeValidation,
+			fmt.Sprintf("%s is not allowed by MFA policy", strings.ToUpper(factor)), nil)
+	}
+	return nil
+}
+
+// AuditLogin persists the durable login success Audit Event before credential
+// delivery (F1 §1). Persistence failure fails closed (503) so credentials are
+// never issued without a durable audit record.
+func (m *Module) AuditLogin(ctx context.Context, subject authn.Context) error {
+	auditor := m.currentAuditor()
+	if auditor == nil {
+		return nil
+	}
+	tenantID := subject.TenantID
+	if tenantID == "" {
+		tenantID, _ = domain.TenantIDFromContext(ctx)
+	}
+	if tenantID == "" {
+		return response.NewAPIError(response.CodeTenantMissing, "tenant context required for audit", nil)
+	}
+	eventID, err := mq.NewID()
+	if err != nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "audit event ID unavailable", nil)
+	}
+	device := sso.DeviceFromContext(ctx)
+	details := map[string]any{}
+	if len(subject.Methods) > 0 {
+		details["methods"] = append([]string(nil), subject.Methods...)
+	}
+	event := notify.AuditEvent{
+		ID: eventID, TenantID: tenantID, ActorID: subject.UserID, Action: "login",
+		Resource: subject.UserID, Outcome: "success",
+		IP: device.IP, UserAgent: device.UserAgent, Details: details,
+	}
+	if err := auditor.Record(ctx, event); err != nil {
+		slog.Warn("login audit persistence failed", "tenant", tenantID, "outcome", "success", "error", err)
+		return response.NewAPIError(response.CodeStateUnavailable, "audit event could not be persisted", nil)
+	}
+	return nil
 }
 
 // Reuse re-checks previously established evidence against the current account
@@ -145,7 +225,7 @@ func (m *Module) finish(ctx context.Context, subject authn.Context, binding *aut
 			}
 			return Result{}, response.NewAPIError(code, message, map[string]any{"reauthentication_required": true, "available_factors": available})
 		}
-		return Result{}, pending.Begin(ctx, m.challenges, subject, binding, decision)
+		return Result{}, beginPending(ctx, m.challenges, subject, binding, decision)
 	}
 	// 认证已判定完成：记录最近登录。auth_time 是本次证据的权威时刻，
 	// 补充因子不改写它；写失败仅告警，不能撤销一次已成立的认证。

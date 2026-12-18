@@ -14,14 +14,25 @@ import (
 )
 
 type Authority struct {
-	Read         func(context.Context, string) (*domain.User, error)
-	Admission    tenantadmission.TenantAdmission
-	Factors      authn.Factors
-	RecordLogin  func(context.Context, string, time.Time) error
+	Read             func(context.Context, string) (*domain.User, error)
+	Admission        tenantadmission.TenantAdmission
+	Factors          authn.Factors
+	RecordLogin      func(context.Context, string, time.Time) error
+	AllowedFactorsFn func(context.Context, string, string) ([]string, error)
 }
 
 func (a Authority) UserByID(ctx context.Context, id string) (*domain.User, error) {
 	return a.Read(ctx, id)
+}
+func (a Authority) AllowedFactors(ctx context.Context, tenantID, userID string) ([]string, error) {
+	if a.AllowedFactorsFn != nil {
+		return a.AllowedFactorsFn(ctx, tenantID, userID)
+	}
+	admitted, err := a.Admission.Admit(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string(nil), admitted.Config().Auth.AllowedMFAMethods...), nil
 }
 func (a Authority) RecordLoginOnComplete(ctx context.Context, id string, at time.Time) error {
 	if a.RecordLogin != nil {

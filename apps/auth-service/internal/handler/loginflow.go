@@ -144,11 +144,17 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 			map[string]any{"identifier": result.User.Email},
 		)
 	}
-	// actor 只取权威主体，不采用请求自报身份。
-	if err := recordLoginAudit(ctx, l.auditor, result.User.ID, "", "success", req, nil); err != nil {
+	// actor 只取权威主体，经统一的 authcompletion 审计 seam 落盘（F1 §1 fail-closed）。
+	// 未装配 completion 审计器的孤立单测回落到流程持有的 auditor。
+	if l.auth.Completion() != nil && l.auditor != nil {
+		l.auth.Completion().WithAuditor(l.auditor)
+		if err := l.auth.Completion().AuditLogin(ctx, result.Context); err != nil {
+			return nil, loginDelivery{}, err
+		}
+	} else if err := recordLoginAudit(ctx, l.auditor, result.User.ID, "", "success", req, nil); err != nil {
 		return nil, loginDelivery{}, err
 	}
-	delivery, err := deliverLogin(withRequestDevice(ctx, req), l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
+	delivery, err := deliverLogin(ctx, l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
 	return result, delivery, err
 }
 

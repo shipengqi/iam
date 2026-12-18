@@ -28,7 +28,7 @@ func TestMFACompletionRejectsStaleEvidence(t *testing.T) {
 	f := newCompletionFixture(t)
 	c, token := f.challenge(t, mfachallenge.PurposeLogin)
 	f.auth.user.CredentialVersion = 2
-	err := f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, loginSubject(1))
+	_, err := f.complete.Complete(context.Background(), f.ticket, c, token, loginSubject(1), false)
 	if err != nil {
 		response.Fail(f.writer, err)
 	}
@@ -53,7 +53,7 @@ func TestMFACompletionRejectsGenerationChangedDuringFactorUse(t *testing.T) {
 	if err != nil || !decision.Complete() {
 		t.Fatalf("evidence = %+v %+v %v", evidence, decision, err)
 	}
-	err = f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, evidence)
+	_, err = f.complete.Complete(context.Background(), f.ticket, c, token, evidence, false)
 	if err != nil {
 		response.Fail(f.writer, err)
 	}
@@ -66,7 +66,7 @@ func TestMFACompletionUnavailableAccountFailsClosed(t *testing.T) {
 	f := newCompletionFixture(t)
 	c, token := f.challenge(t, mfachallenge.PurposeLogin)
 	f.auth.userErr = response.NewAPIError(response.CodeStateUnavailable, "account state unknown", nil)
-	err := f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, loginSubject(1))
+	_, err := f.complete.Complete(context.Background(), f.ticket, c, token, loginSubject(1), false)
 	if err != nil {
 		response.Fail(f.writer, err)
 	}
@@ -80,10 +80,11 @@ func TestMFAEnrollmentConfirmationOwnsGenerationTransition(t *testing.T) {
 	f := newCompletionFixture(t)
 	c, token := f.challenge(t, mfachallenge.PurposeEnroll)
 	f.factors.onConfirm = func() { f.auth.user.CredentialVersion = 2 }
-	err := f.complete.ConfirmEnrollment(context.Background(), f.writer, f.request, f.ticket, c, token, "123456")
+	delivery, err := f.complete.ConfirmEnrollment(context.Background(), f.ticket, c, token, "123456", false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeLoginDelivery(f.writer, delivery, map[string]any{"verified": true})
 	if f.writer.Code != http.StatusOK || !sessionWasCreated(f) {
 		t.Fatalf("confirmed enrollment status=%d session=%v body=%s", f.writer.Code, sessionWasCreated(f), f.writer.Body.String())
 	}
@@ -98,7 +99,7 @@ func TestMFAOrdinaryCompletionKeepsOriginalGeneration(t *testing.T) {
 	f.auth.user.CredentialVersion = 3
 	subject := authn.NewContext("t_1", "u1", 3, time.Now().UTC(), authn.MethodPassword).
 		Verified(authn.MethodTOTP, time.Now().UTC(), false)
-	if err := f.complete.Complete(context.Background(), f.writer, f.request, f.ticket, c, token, subject); err != nil {
+	if _, err := f.complete.Complete(context.Background(), f.ticket, c, token, subject, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.auth.decided) != 1 || f.auth.decided[0].CredentialVersion != 3 {

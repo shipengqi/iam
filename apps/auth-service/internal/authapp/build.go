@@ -184,6 +184,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	limiter := ratelimit.New(rdb, limits)
 
 	auditor := notify.NewAuditor(outbox.NewWriter(store))
+	authUC.Completion().WithAuditor(auditor)
 	mailer, err := newMailer(cfg)
 	if err != nil {
 		return nil, err

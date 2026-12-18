@@ -183,6 +183,9 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 		return nil, sessionissue.Issued{}, "", withContinuation(err, stateData.ReturnURL)
 	}
 	user = completed.User
+	if err := s.completion.AuditLogin(domain.WithTenant(ctx, tenantID), completed.Context); err != nil {
+		return nil, sessionissue.Issued{}, "", err
+	}
 	issued, err := s.sessionIss.Issue(ctx, ticket, completed.Context, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
@@ -210,6 +213,9 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 		return nil, sessionissue.Issued{}, err
 	}
 	user = completed.User
+	if err := s.completion.AuditLogin(domain.WithTenant(ctx, tenantID), completed.Context); err != nil {
+		return nil, sessionissue.Issued{}, err
+	}
 	issued, err := s.sessionIss.Issue(ctx, ticket, completed.Context, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err

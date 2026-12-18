@@ -114,8 +114,8 @@ func TestNewRouterInitializesCompletionAtConstruction(t *testing.T) {
 	if router.completionModule == nil {
 		t.Fatal("completionModule must be built by NewRouter, not on first MFA request")
 	}
-	if router.completionModule.surface != surface {
-		t.Fatal("completion module must bind the construction surface")
+	if router.completionModule.completion != router.auth.Completion() {
+		t.Fatal("completion module must share AuthUsecase's single authcompletion.Module")
 	}
 	if router.completionModule.factors == nil || router.completionModule.issuer == nil ||
 		router.completionModule.challenges == nil || router.completionModule.completion == nil {
@@ -143,30 +143,25 @@ func TestRouterCompletionIsReadOnlyAfterConstruction(t *testing.T) {
 	}
 }
 
-// TestMountRebindsCompletionSurface 断言换 surface 挂载时完成状态机随之重建：
-// 它只依赖 surface 的 cookie 策略，不能继续读取旧实例的判定。
-func TestMountRebindsCompletionSurface(t *testing.T) {
+// TestMountKeepsHTTPDecoupledCompletionModule 断言 mfaComplete 与 surface 解耦后，
+// 换 surface 挂载只需更新 router.surface，不再重建完成状态机。
+func TestMountKeepsHTTPDecoupledCompletionModule(t *testing.T) {
 	first := httpsurface.New(httpsurface.Deps{})
 	second := httpsurface.New(httpsurface.Deps{})
 	router := NewRouter(routerTestDeps(first))
 	before := router.completionModule
 
 	router.Mount(second)
-	if router.completionModule == before {
-		t.Fatal("mounting a different surface must rebuild the completion module")
+	if router.surface != second {
+		t.Fatal("router must bind the mounted surface")
 	}
-	if router.completionModule.surface != second {
-		t.Fatal("completion module must bind the mounted surface")
-	}
-	if router.completionModule.factors != before.factors ||
-		router.completionModule.issuer != before.issuer ||
-		router.completionModule.challenges != before.challenges {
-		t.Fatal("rebuild must keep every non-surface seam")
+	if router.completionModule != before {
+		t.Fatal("HTTP-decoupled completion module should not be rebuilt on Mount")
 	}
 
 	// 同实例重复挂载是空操作（否则 gin 会因重复注册 panic）。
 	router.Mount(second)
-	if router.completionModule.surface != second {
+	if router.surface != second {
 		t.Fatal("repeated mount of the same surface must stay idempotent")
 	}
 }

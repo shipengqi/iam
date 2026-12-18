@@ -1,4 +1,4 @@
-package pending_test
+package authcompletion
 
 import (
 	"context"
@@ -10,22 +10,20 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/pending"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-type recordingStore struct {
+type recordingChallengeStore struct {
 	challenge mfachallenge.Challenge
 	calls     int
 	err       error
-	// expiresIn 模拟签发时实际生效的 TTL；0 表示使用默认值。
 	expiresIn int
 }
 
-func (s *recordingStore) Issue(context.Context, string, string) (string, error) {
+func (s *recordingChallengeStore) Issue(context.Context, string, string) (string, error) {
 	return "ignored", nil
 }
-func (s *recordingStore) IssueTransaction(_ context.Context, c mfachallenge.Challenge) (mfachallenge.Issued, error) {
+func (s *recordingChallengeStore) IssueTransaction(_ context.Context, c mfachallenge.Challenge) (mfachallenge.Issued, error) {
 	s.calls++
 	s.challenge = c
 	if s.err != nil {
@@ -37,21 +35,21 @@ func (s *recordingStore) IssueTransaction(_ context.Context, c mfachallenge.Chal
 	}
 	return mfachallenge.Issued{Token: "pending-token", ExpiresIn: expires}, nil
 }
-func (s *recordingStore) Reissue(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
+func (s *recordingChallengeStore) Reissue(context.Context, mfachallenge.Challenge) (mfachallenge.Issued, error) {
 	return mfachallenge.Issued{}, errors.New("not used")
 }
-func (s *recordingStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
+func (s *recordingChallengeStore) Consume(context.Context, string) (mfachallenge.Challenge, error) {
 	return mfachallenge.Challenge{}, mfachallenge.ErrInvalidChallenge
 }
-func (s *recordingStore) Inspect(context.Context, string) (mfachallenge.Challenge, error) {
+func (s *recordingChallengeStore) Inspect(context.Context, string) (mfachallenge.Challenge, error) {
 	return mfachallenge.Challenge{}, mfachallenge.ErrInvalidChallenge
 }
-func (s *recordingStore) MarkVerified(context.Context, string, mfachallenge.Challenge) error {
+func (s *recordingChallengeStore) MarkVerified(context.Context, string, mfachallenge.Challenge) error {
 	return nil
 }
-func (s *recordingStore) Clear(context.Context, string) error { return nil }
+func (s *recordingChallengeStore) Clear(context.Context, string) error { return nil }
 
-func TestBeginMapsFourAuthnStates(t *testing.T) {
+func TestBeginPendingMapsFourAuthnStates(t *testing.T) {
 	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	binding := &authtxn.Binding{ClientID: "app1"}
 	subject := authn.Context{
@@ -93,8 +91,8 @@ func TestBeginMapsFourAuthnStates(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &recordingStore{}
-			err := pending.Begin(context.Background(), store, subject, binding, tc.decision)
+			store := &recordingChallengeStore{}
+			err := beginPending(context.Background(), store, subject, binding, tc.decision)
 			apiErr, ok := err.(*response.APIError)
 			if !ok {
 				t.Fatalf("error type = %T, want *APIError (%v)", err, err)
@@ -119,7 +117,7 @@ func TestBeginMapsFourAuthnStates(t *testing.T) {
 				t.Fatalf("purpose = %v, want %s", details["purpose"], tc.wantPurpose)
 			}
 			factors, ok := details["available_factors"].([]string)
-			if !ok || !equal(factors, tc.wantFactors) {
+			if !ok || !slicesEqual(factors, tc.wantFactors) {
 				t.Fatalf("factors = %v, want %v", details["available_factors"], tc.wantFactors)
 			}
 			c := store.challenge
@@ -132,20 +130,18 @@ func TestBeginMapsFourAuthnStates(t *testing.T) {
 	}
 }
 
-func TestBeginPropagatesStoreFailure(t *testing.T) {
-	store := &recordingStore{err: errors.New("store down")}
-	err := pending.Begin(context.Background(), store, authn.NewContext("t1", "u1", 7, time.Now(), authn.MethodPassword),
+func TestBeginPendingPropagatesStoreFailure(t *testing.T) {
+	store := &recordingChallengeStore{err: errors.New("store down")}
+	err := beginPending(context.Background(), store, authn.NewContext("t1", "u1", 7, time.Now(), authn.MethodPassword),
 		nil, authn.Decision{State: authn.StateNeedsFactor})
 	if err == nil || err.Error() != "store down" {
 		t.Fatalf("store error = %v, want propagated", err)
 	}
 }
 
-// expires_in 必须取自签发结果，而不是模块里的常量：租户配置的 TTL
-// 只能由 store 解析，pending 不该再读一次策略。
-func TestBeginUsesIssuedExpiresIn(t *testing.T) {
-	store := &recordingStore{expiresIn: 120}
-	err := pending.Begin(context.Background(), store, authn.NewContext("t1", "u1", 7, time.Now(), authn.MethodPassword),
+func TestBeginPendingUsesIssuedExpiresIn(t *testing.T) {
+	store := &recordingChallengeStore{expiresIn: 120}
+	err := beginPending(context.Background(), store, authn.NewContext("t1", "u1", 7, time.Now(), authn.MethodPassword),
 		nil, authn.Decision{State: authn.StateNeedsFactor})
 	apiErr, ok := err.(*response.APIError)
 	if !ok {
@@ -160,7 +156,7 @@ func TestBeginUsesIssuedExpiresIn(t *testing.T) {
 	}
 }
 
-func equal(a, b []string) bool {
+func slicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}

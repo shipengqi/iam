@@ -2,6 +2,7 @@ package authcompletion_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -11,7 +12,10 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -28,6 +32,15 @@ type authority struct {
 }
 
 func (a *authority) UserByID(context.Context, string) (*domain.User, error) { return a.user, a.readErr }
+func (a *authority) AllowedFactors(context.Context, string, string) ([]string, error) {
+	if a.policyErr != nil {
+		return nil, a.policyErr
+	}
+	if len(a.allowed) > 0 {
+		return a.allowed, nil
+	}
+	return []string{domain.OrgMFAFactorTOTP, domain.OrgMFAFactorWebAuthn}, nil
+}
 func (a *authority) Decide(_ context.Context, c authn.Context, required bool) (authn.Decision, error) {
 	a.policyCalls++
 	if a.policyErr != nil {
@@ -228,4 +241,58 @@ func TestReuseChecksCurrentCredentialGeneration(t *testing.T) {
 	if a.policyCalls != 1 {
 		t.Fatalf("stale evidence reached policy: %d calls", a.policyCalls)
 	}
+}
+
+type fakeAuditPublisher struct {
+	events []mq.Event
+	err    error
+}
+
+func (p *fakeAuditPublisher) Publish(_ context.Context, topic string, event mq.Event) error {
+	if p.err != nil {
+		return p.err
+	}
+	if topic != "audit" {
+		return errors.New("unexpected topic")
+	}
+	p.events = append(p.events, event)
+	return nil
+}
+
+func TestCheckFactorAllowedEnforcesPolicyAndFailsClosed(t *testing.T) {
+	ctx := domain.WithTenant(context.Background(), "t")
+	a := &authority{allowed: []string{domain.OrgMFAFactorTOTP}}
+	m := authcompletion.New(a, mfachallenge.NewMemoryStore())
+
+	if err := m.CheckFactorAllowed(ctx, "t", "u", domain.OrgMFAFactorTOTP); err != nil {
+		t.Fatalf("allowed factor rejected: %v", err)
+	}
+	assertCode(t, m.CheckFactorAllowed(ctx, "t", "u", domain.OrgMFAFactorWebAuthn), response.CodeValidation)
+
+	a.policyErr = response.NewAPIError(response.CodeStateUnavailable, "org conflict", nil)
+	assertCode(t, m.CheckFactorAllowed(ctx, "t", "u", domain.OrgMFAFactorTOTP), response.CodeStateUnavailable)
+}
+
+func TestAuditLoginRecordsTrustedEvidenceAndFailsClosed(t *testing.T) {
+	pub := &fakeAuditPublisher{}
+	m := authcompletion.New(&authority{}, mfachallenge.NewMemoryStore()).WithAuditor(notify.NewAuditor(pub))
+	ctx := sso.WithDevice(domain.WithTenant(context.Background(), "t1"), sso.Device{IP: "203.0.113.5", UserAgent: "test-ua"})
+	subject := authn.NewContext("t1", "u1", 2, time.Now().UTC(), authn.MethodWebAuthn)
+
+	if err := m.AuditLogin(ctx, subject); err != nil {
+		t.Fatalf("AuditLogin failed: %v", err)
+	}
+	if len(pub.events) != 1 || pub.events[0].Type != mq.EventAuditLogged || pub.events[0].TenantID != "t1" {
+		t.Fatalf("events = %+v", pub.events)
+	}
+	var ev notify.AuditEvent
+	if err := json.Unmarshal(pub.events[0].Payload, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.ActorID != "u1" || ev.Action != "login" || ev.Outcome != "success" || ev.IP != "203.0.113.5" || ev.UserAgent != "test-ua" {
+		t.Fatalf("audit event = %+v", ev)
+	}
+
+	pub.err = errors.New("outbox down")
+	assertCode(t, m.AuditLogin(ctx, subject), response.CodeStateUnavailable)
 }

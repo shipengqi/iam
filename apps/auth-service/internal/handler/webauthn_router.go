@@ -190,7 +190,12 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	options, sessionID, err := r.manager.BeginRegistration(req.Context(), subject.TenantID, subject.UserID)
+	ctx := domain.WithTenant(req.Context(), subject.TenantID)
+	if err := r.completion.CheckFactorAllowed(ctx, subject.TenantID, subject.UserID, domain.OrgMFAFactorWebAuthn); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	options, sessionID, err := r.manager.BeginRegistration(ctx, subject.TenantID, subject.UserID)
 	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
@@ -217,7 +222,12 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "session_id and credential are required", nil))
 		return
 	}
-	version, err := r.manager.FinishRegistration(req.Context(), subject.TenantID, subject.UserID, in.SessionID, in.Credential)
+	ctx := domain.WithTenant(req.Context(), subject.TenantID)
+	if err := r.completion.CheckFactorAllowed(ctx, subject.TenantID, subject.UserID, domain.OrgMFAFactorWebAuthn); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	version, err := r.manager.FinishRegistration(ctx, subject.TenantID, subject.UserID, in.SessionID, in.Credential)
 	if err != nil {
 		response.Fail(c.Writer, waError(err))
 		return
@@ -299,7 +309,12 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		return
 	}
 	subject = completed.Context
-	delivery, err := deliverLogin(withRequestDevice(ctx, req), r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
+	deliveryCtx := withRequestDevice(ctx, req)
+	if err := r.completion.AuditLogin(deliveryCtx, subject); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	delivery, err := deliverLogin(deliveryCtx, r.sessionIss, tenantID, subject, in.Authorization.toBinding(), r.issuer, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

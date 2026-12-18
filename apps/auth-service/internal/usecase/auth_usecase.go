@@ -427,6 +427,16 @@ func (u *AuthUsecase) MFAPolicyFor(ctx context.Context, tenantID, userID string)
 	return u.orgRequirement(ctx, tenantID, userID, cfg)
 }
 
+// AllowedFactors implements authcompletion.Authority so every authenticator
+// enrollment surface (TOTP and WebAuthn) enforces the same tenant+org policy.
+func (u *AuthUsecase) AllowedFactors(ctx context.Context, tenantID, userID string) ([]string, error) {
+	policy, err := u.MFAPolicyFor(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return policy.AllowedFactors, nil
+}
+
 func (u *AuthUsecase) recordFailure(ctx context.Context, key, identifier string, login domain.LoginPolicy) error {
 	// 锁定阈值/时长按租户 LoginPolicy 生效。策略是 RecordFailure 的必需值；
 	// 存储故障按 503 上抛，不能静默停止计数。
