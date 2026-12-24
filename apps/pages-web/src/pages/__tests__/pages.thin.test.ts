@@ -6,6 +6,8 @@ import { PAGE_KEYS } from "../../page-route.ts";
 import { HOSTED_PAGE_KEYS, type HostedPage, type HostedPageKey } from "../page-contract.ts";
 
 // 仅类型导入：Node runner 不解析 .tsx，类型检查由 tsc 完成。
+import type { AccountPage } from "../Account.tsx";
+import type { ConsentPage } from "../Consent.tsx";
 import type { ForgotPasswordPage } from "../ForgotPassword.tsx";
 import type { LoginPage } from "../Login.tsx";
 import type { MfaPage } from "../Mfa.tsx";
@@ -24,6 +26,8 @@ type PageModules = {
   "verify-email": typeof VerifyEmailPage;
   mfa: typeof MfaPage;
   passkey: typeof PasskeyPage;
+  consent: typeof ConsentPage;
+  account: typeof AccountPage;
 };
 
 /** 七个入口都只接受 PageProps 并返回视图；多一个必需参数或改成状态机对象即编译失败。 */

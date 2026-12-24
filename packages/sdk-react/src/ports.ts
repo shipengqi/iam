@@ -13,12 +13,12 @@ export type CaptchaRef = CaptchaAnswer;
  * 页面只按服务端返回的 kinds 渲染，不预判是否需要。
  */
 export type AuthIntent =
-  | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean; tenantID?: string }
+  | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean; tenantID?: string; termsVersionIDs?: string[] }
   | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
   | { kind: "verifyEmail"; token: string }
   | { kind: "resendVerification"; identifier: string; captcha?: CaptchaRef }
-  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string; captcha?: CaptchaRef }
+  | { kind: "register"; phone?: string; email?: string; displayName?: string; password: string; termsVersionIDs?: string[]; captcha?: CaptchaRef }
   | { kind: "mfa"; code: string }
   | { kind: "mfaEnroll" }
   | { kind: "mfaConfirm"; code: string }
@@ -115,13 +115,13 @@ export type PasskeyCeremony = "create" | "get";
 
 /** 内部 port：领域操作。生产 adapter = SdkAuthOperations；测试 adapter = MemoryAuthOperations。 */
 export interface AuthOperations {
-  login(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string }): Promise<LoginOutcome>;
-  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string }): Promise<LoginOutcome>;
+  login(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string; termsVersionIDs?: string[] }): Promise<LoginOutcome>;
+  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string; termsVersionIDs?: string[] }): Promise<LoginOutcome>;
   forgotPassword(identifier: string, captcha?: CaptchaRef): Promise<void>;
   resetPassword(token: string, password: string): Promise<void>;
   verifyEmail(token: string): Promise<void>;
   resendEmailVerification(identifier: string, captcha?: CaptchaRef): Promise<void>;
-  register(i: { phone?: string; email?: string; displayName?: string; password: string; captcha?: CaptchaRef }): Promise<void>;
+  register(i: { phone?: string; email?: string; displayName?: string; password: string; termsVersionIDs?: string[]; captcha?: CaptchaRef }): Promise<void>;
   verifyMfa(code: string, challenge: MfaChallenge): Promise<MfaVerifyResult>;
   mfaEnroll(challengeToken: string): Promise<MfaEnrollmentView>;
   mfaConfirm(code: string, challengeToken: string): Promise<{ authorization_url?: string }>;

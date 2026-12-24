@@ -225,12 +225,14 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
                 password: intent.password,
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
                 ...(intent.tenantID ? { tenantID: intent.tenantID } : {}),
+                ...(intent.termsVersionIDs?.length ? { termsVersionIDs: intent.termsVersionIDs } : {}),
               })
             : await ops.login({
                 identifier: intent.identifier,
                 password: intent.password,
                 ...(intent.captcha ? { captcha: intent.captcha } : {}),
                 ...(intent.tenantID ? { tenantID: intent.tenantID } : {}),
+                ...(intent.termsVersionIDs?.length ? { termsVersionIDs: intent.termsVersionIDs } : {}),
               });
           if (outcome.authorizationURL) patch({ authorizationURL: outcome.authorizationURL });
           if (outcome.challenge) {
@@ -262,6 +264,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
             ...(intent.email ? { email: intent.email } : {}),
             ...(intent.displayName ? { displayName: intent.displayName } : {}),
             password: intent.password,
+            ...(intent.termsVersionIDs?.length ? { termsVersionIDs: intent.termsVersionIDs } : {}),
             ...(intent.captcha ? { captcha: intent.captcha } : {}),
           });
           patch({ screen: "done" });

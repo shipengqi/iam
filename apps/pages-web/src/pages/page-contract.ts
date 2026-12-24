@@ -6,7 +6,7 @@ import type { AuthFailure, AuthIntent, AuthResult } from "@iam/sdk-react";
 import type { PageKey, PageProps } from "../types.ts";
 
 export const HOSTED_PAGE_KEYS = [
-  "login", "register", "forgot-password", "reset-password", "verify-email", "mfa", "passkey",
+  "login", "register", "forgot-password", "reset-password", "verify-email", "mfa", "passkey", "consent", "account",
 ] as const satisfies readonly PageKey[];
 
 export type HostedPageKey = (typeof HOSTED_PAGE_KEYS)[number];

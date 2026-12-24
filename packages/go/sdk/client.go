@@ -21,11 +21,14 @@ import (
 // Config SDK 配置。
 type Config struct {
 	Resource     string
+	Scope        string // 缺省为 "openid profile"
 	Issuer       string // 如 https://auth.example.com
 	ClientID     string
 	ClientSecret string
 	RedirectURI  string
 	HTTPClient   *http.Client
+	// DPoP 可选：配置后 Exchange / Refresh / ClientCredentials 自动附加 DPoP 头绑定密钥。
+	DPoP *DPoPSigner
 }
 
 // Client IAM OIDC 客户端。
@@ -47,7 +50,8 @@ type Discovery struct {
 	EndSessionEndpoint    string `json:"end_session_endpoint"`
 	// PAREndpoint 是 RFC 9126 的 pushed authorization request 端点。
 	// 认证库的 discovery 结构未暴露该字段，因此单独读取 well-known 文档补齐。
-	PAREndpoint string `json:"pushed_authorization_request_endpoint"`
+	PAREndpoint        string `json:"pushed_authorization_request_endpoint"`
+	RevocationEndpoint string `json:"revocation_endpoint"`
 }
 
 // New 创建客户端并执行 Discovery。
@@ -67,13 +71,14 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if doc.Issuer != cfg.Issuer {
 		return nil, errors.New("sdk: discovery issuer mismatch")
 	}
+	parURL, revokeURL := extraDiscoveryEndpoints(ctx, cfg.Issuer, httpClient)
 	return &Client{
 		cfg: cfg, http: httpClient,
 		discovery: &Discovery{
 			Issuer: doc.Issuer, AuthorizationEndpoint: doc.AuthorizationEndpoint,
 			TokenEndpoint: doc.TokenEndpoint, JWKSURI: doc.JwksURI,
 			UserinfoEndpoint: doc.UserinfoEndpoint, EndSessionEndpoint: doc.EndSessionEndpoint,
-			PAREndpoint: parEndpoint(ctx, cfg.Issuer, httpClient),
+			PAREndpoint: parURL, RevocationEndpoint: revokeURL,
 		},
 		keySet: rp.NewRemoteKeySet(httpClient, doc.JwksURI),
 	}, nil
@@ -92,29 +97,29 @@ func drainAndClose(body io.ReadCloser) {
 	_ = body.Close()
 }
 
-// parEndpoint 读取 well-known 文档里的 PAR 端点。取不到时返回空串：
-// 调用方在需要 PAR 时得到明确错误，而不是被猜出来的地址静默带偏。
-func parEndpoint(ctx context.Context, issuer string, httpClient *http.Client) string {
+// extraDiscoveryEndpoints 读取 well-known 文档里的 PAR 与撤销端点。取不到时返回空串。
+func extraDiscoveryEndpoints(ctx context.Context, issuer string, httpClient *http.Client) (string, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", nil)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return "", ""
 	}
 	var doc struct {
-		PAREndpoint string `json:"pushed_authorization_request_endpoint"`
+		PAREndpoint        string `json:"pushed_authorization_request_endpoint"`
+		RevocationEndpoint string `json:"revocation_endpoint"`
 	}
 	if err := decodeJSONLimited(resp.Body, &doc); err != nil {
-		return ""
+		return "", ""
 	}
-	return doc.PAREndpoint
+	return doc.PAREndpoint, doc.RevocationEndpoint
 }
 
 // Discovery 返回 discovery 信息。
@@ -172,8 +177,12 @@ func (c *Client) authorizeParams(state, codeChallenge string, nonce ...string) u
 	q := url.Values{}
 	q.Set("client_id", c.cfg.ClientID)
 	q.Set("redirect_uri", c.cfg.RedirectURI)
+	scope := strings.TrimSpace(c.cfg.Scope)
+	if scope == "" {
+		scope = "openid profile"
+	}
 	q.Set("response_type", "code")
-	q.Set("scope", "openid profile")
+	q.Set("scope", scope)
 	q.Set("state", state)
 	if len(nonce) > 0 {
 		q.Set("nonce", nonce[0])
@@ -281,12 +290,15 @@ func (c *Client) Userinfo(ctx context.Context, accessToken string, subject ...st
 	return claims, nil
 }
 
-// Refresh 用 Refresh Token 轮换获取新 Token。
-func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenResponse, error) {
+// Refresh 用 Refresh Token 轮换获取新 Token；可选传入 requestID 以支持 C3 幂等重试。
+func (c *Client) Refresh(ctx context.Context, refreshToken string, requestID ...string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
 	form.Set("client_id", c.cfg.ClientID)
+	if len(requestID) > 0 && strings.TrimSpace(requestID[0]) != "" {
+		form.Set("request_id", strings.TrimSpace(requestID[0]))
+	}
 	tokens, err := c.requestToken(ctx, form)
 	if err != nil {
 		return nil, err
@@ -299,6 +311,61 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (*TokenRespon
 	return tokens, nil
 }
 
+// ClientCredentials 使用 RFC 6749 client_credentials 换取机器主体访问令牌。
+func (c *Client) ClientCredentials(ctx context.Context, scope string, resource ...string) (*TokenResponse, error) {
+	if c.cfg.ClientSecret == "" {
+		return nil, errors.New("sdk: client_secret is required for client_credentials")
+	}
+	form := url.Values{}
+	form.Set("grant_type", "client_credentials")
+	if strings.TrimSpace(scope) != "" {
+		form.Set("scope", strings.TrimSpace(scope))
+	} else if strings.TrimSpace(c.cfg.Scope) != "" {
+		form.Set("scope", strings.TrimSpace(c.cfg.Scope))
+	}
+	res := c.cfg.Resource
+	if len(resource) > 0 && strings.TrimSpace(resource[0]) != "" {
+		res = strings.TrimSpace(resource[0])
+	}
+	if res != "" {
+		form.Set("resource", res)
+	}
+	return c.requestToken(ctx, form)
+}
+
+// Revoke 按 RFC 7009 向 revocation_endpoint 撤销 access_token 或 refresh_token。
+func (c *Client) Revoke(ctx context.Context, token string, tokenTypeHint ...string) error {
+	endpoint := c.discovery.RevocationEndpoint
+	if endpoint == "" {
+		endpoint = strings.TrimRight(c.cfg.Issuer, "/") + "/oauth2/revoke"
+	}
+	form := url.Values{}
+	form.Set("token", token)
+	if len(tokenTypeHint) > 0 && strings.TrimSpace(tokenTypeHint[0]) != "" {
+		form.Set("token_type_hint", strings.TrimSpace(tokenTypeHint[0]))
+	}
+	if c.cfg.ClientSecret == "" {
+		form.Set("client_id", c.cfg.ClientID)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.cfg.ClientSecret != "" {
+		req.SetBasicAuth(url.QueryEscape(c.cfg.ClientID), url.QueryEscape(c.cfg.ClientSecret))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer drainAndClose(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("sdk: revoke failed (%d)", resp.StatusCode)
+	}
+	return nil
+}
+
 func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.discovery.TokenEndpoint,
 		strings.NewReader(form.Encode()))
@@ -308,6 +375,13 @@ func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenRespo
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if c.cfg.ClientSecret != "" {
 		req.SetBasicAuth(url.QueryEscape(c.cfg.ClientID), url.QueryEscape(c.cfg.ClientSecret))
+	}
+	if c.cfg.DPoP != nil {
+		proof, err := c.cfg.DPoP.Proof(http.MethodPost, c.discovery.TokenEndpoint, "")
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("DPoP", proof)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -14,6 +14,8 @@ import {
   type ThemeMode,
 } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
+import { AccountPage } from "./pages/Account";
+import { ConsentPage } from "./pages/Consent";
 import { LoginPage } from "./pages/Login";
 import { RegisterPage } from "./pages/Register";
 import { ForgotPasswordPage } from "./pages/ForgotPassword";
@@ -180,6 +182,8 @@ export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
                 {page === "verify-email" ? <VerifyEmailPage {...pageProps} /> : null}
                 {page === "mfa" ? <MfaPage {...pageProps} /> : null}
                 {page === "passkey" ? <PasskeyPage {...pageProps} /> : null}
+                {page === "consent" ? <ConsentPage {...pageProps} /> : null}
+                {page === "account" ? <AccountPage {...pageProps} /> : null}
                 {page === "login" ? <LoginPage {...pageProps} /> : null}
               </>
             )}

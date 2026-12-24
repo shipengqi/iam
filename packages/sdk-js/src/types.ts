@@ -32,6 +32,7 @@ export interface RegisterInput {
   email?: string;
   password: string;
   display_name?: string;
+  terms_version_ids?: string[];
   captcha?: CaptchaAnswer;
 }
 
@@ -102,6 +103,8 @@ export interface LoginDelivery {
 
 export interface IAMClientOptions {
   resource?: string;
+  /** 自定义授权 scope，缺省为 "openid profile"。 */
+  scope?: string;
   baseURL?: string;
   tenantID: string;
   clientID?: string;
@@ -114,6 +117,61 @@ export interface IAMClientOptions {
   loginBase?: string;
   /** PKCE 存储命名空间；同源多应用必须各用不同 owner。 */
   pkceOwner?: string;
-  /** 直接模式的存储适配；默认浏览器 sessionStorage。 */
+  /** 直接模式的存储适配；默认浏览器 sessionStorage（Node 环境自动降级为内存存储）。 */
   pkceStorage?: PKCEStorage;
+}
+
+export interface ConsentScopeView {
+  code: string;
+  name?: string;
+  description?: string;
+  risk_level?: string;
+}
+
+export interface ConsentChallengeView {
+  txn: string;
+  client_id: string;
+  client_name?: string;
+  resource?: string;
+  scopes: ConsentScopeView[];
+  approved?: string[];
+}
+
+export interface OAuthGrantView {
+  id: string;
+  client_id: string;
+  client_name?: string;
+  resource?: string;
+  scopes: string[];
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ActiveTermView {
+  id: string;
+  slug: string;
+  title: string;
+  version: string;
+  content: string;
+  required: boolean;
+}
+
+export interface FederationProviderView {
+  key: string;
+  name: string;
+  type: string;
+}
+
+export interface MfaStatusView {
+  totp_enabled: boolean;
+  totp_pending: boolean;
+  recovery_codes_remaining: number;
+  mfa_required: boolean;
+}
+
+export interface DeletionRequestView {
+  id?: string;
+  status: string;
+  requested_at?: string;
+  purge_after?: string;
 }

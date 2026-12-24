@@ -20,6 +20,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
         identifier: input.identifier,
         password: input.password,
         ...(input.captcha ? { captcha: input.captcha } : {}),
+        ...(input.termsVersionIDs?.length ? { termsVersionIDs: input.termsVersionIDs } : {}),
         ...(authorization ? { authorization } : {}),
       });
     }, "login"),
@@ -30,6 +31,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
         identifier: input.identifier,
         password: input.password,
         ...(input.captcha ? { captcha: input.captcha } : {}),
+        ...(input.termsVersionIDs?.length ? { termsVersionIDs: input.termsVersionIDs } : {}),
         ...(authorization ? { authorization } : {}),
       });
     }, "ssoLogin"),
@@ -57,6 +59,7 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
         ...(input.email ? { email: input.email } : {}),
         ...(input.displayName ? { display_name: input.displayName } : {}),
         password: input.password,
+        ...(input.termsVersionIDs?.length ? { terms_version_ids: input.termsVersionIDs } : {}),
         ...(input.captcha ? { captcha: input.captcha } : {}),
       });
     },

@@ -14,9 +14,10 @@ import {
   type PKCESession, type PKCEStorage,
 } from "./pkce.ts";
 import type {
-  CaptchaAnswer, CaptchaChallenge, CaptchaKind, ForgotPasswordInput, IAMClientOptions,
-  LoginDelivery, MfaEnrollment, PublicTenantConfig, RegisterInput, ResendVerificationInput,
-  WebAuthnCeremony, WebAuthnCredentialInfo,
+  ActiveTermView, CaptchaAnswer, CaptchaChallenge, CaptchaKind, ConsentChallengeView,
+  DeletionRequestView, FederationProviderView, ForgotPasswordInput, IAMClientOptions,
+  LoginDelivery, MfaEnrollment, MfaStatusView, OAuthGrantView, PublicTenantConfig,
+  RegisterInput, ResendVerificationInput, WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
 
 // 答案传输形态共用一个映射：kind 由服务端挑战记录决定，不进请求体。
@@ -39,6 +40,7 @@ export class IAMClient {
   private readonly redirectURI: string;
   private readonly issuer: string;
   private readonly resource: string;
+  private readonly scope: string;
   private readonly loginBase: string;
   private readonly pkce: PKCESession;
   private subject: string | null = null;
@@ -48,15 +50,17 @@ export class IAMClient {
     this.baseURL = (options.baseURL || "").replace(/\/$/, "");
     this.tenantID = options.tenantID;
     this.clientID = options.clientID || "console";
-    this.redirectURI = options.redirectURI || window.location.origin + "/";
-    const baseIssuer = (options.issuer || this.baseURL || window.location.origin).replace(/\/$/, "");
+    const defaultOrigin = typeof window !== "undefined" && window.location ? window.location.origin : "";
+    this.redirectURI = options.redirectURI || (defaultOrigin ? defaultOrigin + "/" : "");
+    const baseIssuer = (options.issuer || this.baseURL || defaultOrigin).replace(/\/$/, "");
     const domain = "/t/" + encodeURIComponent(this.tenantID);
     this.issuer = baseIssuer.endsWith(domain) ? baseIssuer : baseIssuer + domain;
     this.resource = options.resource || "iam-userinfo";
+    this.scope = (options.scope || "openid profile").trim() || "openid profile";
     this.loginBase = (options.loginBase || "").replace(/\/$/, "");
     this.pkce = createPKCESession(
       pkceKeys(options.pkceOwner || "sdk-js"),
-      options.pkceStorage || browserSessionStorage(),
+      options.pkceStorage || defaultPKCEStorage(),
     );
   }
 
@@ -124,6 +128,7 @@ export class IAMClient {
     identifier: string;
     password: string;
     captcha?: CaptchaAnswer;
+    termsVersionIDs?: string[];
     /** SSO 关闭时的一次性授权绑定；必须与随后 /authorize 参数逐项一致。 */
     authorization?: Record<string, unknown>;
   }): Promise<LoginDelivery> {
@@ -133,6 +138,7 @@ export class IAMClient {
         identifier: input.identifier,
         password: input.password,
         ...captchaBody(input.captcha),
+        ...(input.termsVersionIDs?.length ? { terms_version_ids: input.termsVersionIDs } : {}),
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
@@ -142,6 +148,7 @@ export class IAMClient {
     identifier: string;
     password: string;
     captcha?: CaptchaAnswer;
+    termsVersionIDs?: string[];
     authorization?: Record<string, unknown>;
   }): Promise<LoginDelivery> {
     // 与非 SSO login 完全一致：风控阈值命中后服务端要求 captcha，
@@ -152,6 +159,7 @@ export class IAMClient {
         identifier: input.identifier,
         password: input.password,
         ...captchaBody(input.captcha),
+        ...(input.termsVersionIDs?.length ? { terms_version_ids: input.termsVersionIDs } : {}),
         ...(input.authorization ? { authorization: input.authorization } : {}),
       }),
     });
@@ -260,13 +268,150 @@ export class IAMClient {
       client_id: this.clientID,
       redirect_uri: this.redirectURI,
       response_type: "code",
-      scope: "openid profile",
+      scope: this.scope,
       state: external.state,
       nonce: external.nonce,
       code_challenge: external.challenge,
       code_challenge_method: "S256",
       resource: external.resource || this.resource,
     };
+  }
+
+  /**
+   * 生成 OIDC RP-Initiated Logout（/oauth2/end_session）跳转 URL。
+   */
+  endSessionURL(input?: {
+    idTokenHint?: string;
+    postLogoutRedirectURI?: string;
+    state?: string;
+  }): string {
+    const query = new URLSearchParams({ client_id: this.clientID });
+    if (input?.idTokenHint) query.set("id_token_hint", input.idTokenHint);
+    if (input?.postLogoutRedirectURI) query.set("post_logout_redirect_uri", input.postLogoutRedirectURI);
+    if (input?.state) query.set("state", input.state);
+    return `${this.issuer}/oauth2/end_session?${query.toString()}`;
+  }
+
+  /** 退出当前 SSO 会话。 */
+  logout(allDevices = false): Promise<{ message: string }> {
+    return this.request(allDevices ? "/api/v1/sso/logout-all" : "/api/v1/sso/logout", {
+      method: "POST",
+    });
+  }
+
+  /** 按 RFC 7009 向 /oauth2/revoke 撤销 access_token 或 refresh_token。 */
+  async revoke(token: string, tokenTypeHint?: "access_token" | "refresh_token"): Promise<void> {
+    if (!token) {
+      throw new IAMError("token is required", "VALIDATION_ERROR");
+    }
+    const body = new URLSearchParams({
+      token,
+      client_id: this.clientID,
+    });
+    if (tokenTypeHint) body.set("token_type_hint", tokenTypeHint);
+    await requestOAuth({
+      url: `${this.issuer}/oauth2/revoke`,
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Tenant-ID": this.tenantID },
+      init: { method: "POST", body: body.toString() },
+    });
+  }
+
+  // --- 自助密码、MFA 管理、授权同意、条款、联邦与 GDPR 端点 ---
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ changed: boolean }> {
+    return this.request("/api/v1/auth/password/change", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    });
+  }
+
+  getMfaStatus(): Promise<MfaStatusView> {
+    return this.request<MfaStatusView>("/api/v1/auth/mfa/status");
+  }
+
+  disableMfa(code: string): Promise<{ disabled: boolean }> {
+    return this.request("/api/v1/auth/mfa/disable", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+  }
+
+  regenerateRecoveryCodes(code: string): Promise<{ recovery_codes: string[] }> {
+    return this.request("/api/v1/auth/mfa/recovery-codes/regenerate", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+  }
+
+  getConsentChallenge(txn: string): Promise<ConsentChallengeView> {
+    return this.request<ConsentChallengeView>(`/api/v1/consent/challenge?txn=${encodeURIComponent(txn)}`);
+  }
+
+  submitConsent(input: {
+    txn: string;
+    decision: "approve" | "deny";
+    approved_scopes?: string[];
+  }): Promise<{ redirect_url: string }> {
+    return this.request("/api/v1/consent/decision", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  listGrants(): Promise<{ grants: OAuthGrantView[] }> {
+    return this.request<{ grants: OAuthGrantView[] }>("/api/v1/me/grants");
+  }
+
+  revokeGrant(grantID: string): Promise<{ revoked: boolean }> {
+    return this.request(`/api/v1/me/grants/${encodeURIComponent(grantID)}`, {
+      method: "DELETE",
+    });
+  }
+
+  getActiveTerms(): Promise<{ terms: ActiveTermView[] }> {
+    return this.request<{ terms: ActiveTermView[] }>("/api/v1/terms/active");
+  }
+
+  acceptTerms(versionIDs: string[]): Promise<{ accepted: number }> {
+    return this.request("/api/v1/terms/accept", {
+      method: "POST",
+      body: JSON.stringify({ version_ids: versionIDs }),
+    });
+  }
+
+  listFederationProviders(): Promise<{ providers: FederationProviderView[] }> {
+    return this.request<{ providers: FederationProviderView[] }>("/api/v1/federation/providers");
+  }
+
+  federationLoginURL(key: string, returnTo?: string): string {
+    const query = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
+    return `${this.issuer}/api/v1/federation/${encodeURIComponent(key)}/login${query}`;
+  }
+
+  ldapLogin(key: string, username: string, password: string): Promise<{ user_id: string; expires_at?: string }> {
+    return this.request(`/api/v1/federation/${encodeURIComponent(key)}/login`, {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+  }
+
+  exportMyData(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>("/api/v1/me/export");
+  }
+
+  getDeletionStatus(): Promise<DeletionRequestView> {
+    return this.request<DeletionRequestView>("/api/v1/me/deletion-request");
+  }
+
+  requestAccountDeletion(reason?: string): Promise<DeletionRequestView> {
+    return this.request<DeletionRequestView>("/api/v1/me/deletion-request", {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  }
+
+  cancelAccountDeletion(): Promise<{ cancelled: boolean }> {
+    return this.request("/api/v1/me/deletion-request", { method: "DELETE" });
   }
 
   webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialInfo[] }> {
@@ -306,7 +451,7 @@ export class IAMClient {
       client_id: this.clientID,
       redirect_uri: this.redirectURI,
       response_type: "code",
-      scope: "openid profile",
+      scope: this.scope,
       state,
       nonce,
       code_challenge: challenge,
@@ -468,21 +613,30 @@ export class IAMClient {
   }
 }
 
-/** 若当前 URL 带外部 PKCE 参数（托管登录页代理授权），返回之；否则 null。 */
+/** 若当前 URL 带外部 PKCE 参数（托管登录页代理授权），返回之；Node 环境无 window 时返回 null。 */
 function externalPKCEParams(): { state: string; nonce: string; challenge: string; resource: string } | null {
+  if (typeof window === "undefined" || !window.location) return null;
   const q = new URLSearchParams(window.location.search);
   const state = q.get("state") || "";
   const nonce = q.get("nonce") || "";
   const challenge = q.get("code_challenge") || "";
   // 三个参数必须齐全才进入代理模式，避免半截参数破坏授权流程。
-  return state && nonce && challenge ? { state, nonce, challenge, resource:q.get("resource") || "iam-userinfo" } : null;
+  return state && nonce && challenge ? { state, nonce, challenge, resource: q.get("resource") || "iam-userinfo" } : null;
 }
 
-/** SDK 直接模式的存储适配宿主：sessionStorage 由应用环境提供。 */
-function browserSessionStorage(): PKCEStorage {
+/** 默认 PKCE 存储适配：浏览器使用 sessionStorage；Node/无 DOM 环境自动退回内存 Map。 */
+function defaultPKCEStorage(): PKCEStorage {
+  if (typeof sessionStorage !== "undefined") {
+    return {
+      get: (key) => sessionStorage.getItem(key),
+      set: (key, value) => sessionStorage.setItem(key, value),
+      remove: (key) => sessionStorage.removeItem(key),
+    };
+  }
+  const mem = new Map<string, string>();
   return {
-    get: (key) => sessionStorage.getItem(key),
-    set: (key, value) => sessionStorage.setItem(key, value),
-    remove: (key) => sessionStorage.removeItem(key),
+    get: (key) => mem.get(key) ?? null,
+    set: (key, value) => { mem.set(key, value); },
+    remove: (key) => { mem.delete(key); },
   };
 }

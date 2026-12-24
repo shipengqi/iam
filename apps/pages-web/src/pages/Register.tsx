@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
-import type { PublicTenantConfig } from "@iam/sdk-js";
+import type { ActiveTermView, PublicTenantConfig } from "@iam/sdk-js";
 import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
@@ -29,6 +29,8 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [activeTerms, setActiveTerms] = useState<ActiveTermView[]>([]);
+  const [acceptedTerms, setAcceptedTerms] = useState<string[]>([]);
   const flow = useCaptchaFlow({
     imageEnabled,
     behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
@@ -40,11 +42,20 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
       email: email || undefined,
       displayName: displayName || undefined,
       password,
+      ...(acceptedTerms.length > 0 ? { termsVersionIDs: acceptedTerms } : {}),
       ...(captcha ? { captcha } : {}),
     }),
   });
 
   useEffect(() => { reset(); }, [reset]);
+
+  useEffect(() => {
+    let active = true;
+    void client.getActiveTerms()
+      .then((res) => { if (active) setActiveTerms(res.terms ?? []); })
+      .catch(() => { /* 无条款时静默跳过 */ });
+    return () => { active = false; };
+  }, [client]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -88,6 +99,20 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
           <Card.Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("register.passwordPlaceholder")} />
         </Card.Field>
         <Card.Meter value={strength * 100} label={t("register.strength", { pct: Math.round(strength * 100) })} />
+        {activeTerms.length > 0 ? (
+          <div style={{ display: "grid", gap: 6 }}>
+            {activeTerms.map((term) => (
+              <label key={term.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms.includes(term.id)}
+                  onChange={() => setAcceptedTerms((prev) => (prev.includes(term.id) ? prev.filter((id) => id !== term.id) : [...prev, term.id]))}
+                />
+                <span>同意《{term.title} ({term.version})》</span>
+              </label>
+            ))}
+          </div>
+        ) : null}
         {flow.showImage ? (
           <Captcha client={client} kind="image" refreshKey={flow.refreshKey} onChange={flow.setAnswer} />
         ) : null}
