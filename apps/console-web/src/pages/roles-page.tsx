@@ -16,11 +16,21 @@ function samePermissions(a: readonly string[], b: readonly string[]): boolean {
 }
 
 export function RolesPage() {
-  const { data, origins, roleBindings, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding } = useConsole();
+  const { data, origins, roleBindings, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding, addRoleExclusion, removeRoleExclusion, addGroupBinding, removeGroupBinding } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const creatingPending = useWritePending("ROLE_CREATE");
   const editPending = useWritePending("ROLE_UPDATE");
   const bindingPending = useWritePending("ROLE_BINDING_ADD");
+  const [confirmDeleteRole, setConfirmDeleteRole] = useState(false);
+  const [exclusions, setExclusions] = useState<Array<{ id: string; role_a_id: string; role_b_id: string }>>([]);
+  const [exclRoleA, setExclRoleA] = useState("");
+  const [exclRoleB, setExclRoleB] = useState("");
+  const [groups, setGroups] = useState<Array<{ id: string; display_name: string }>>([]);
+  const [groupBindings, setGroupBindings] = useState<Array<{ id: string; group_id: string; role_id: string }>>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState("");
+  const [delegations, setDelegations] = useState<Array<{ id: string; delegate_binding_id?: string; role_id: string; org_id?: string; inherit?: boolean }>>([]);
+  const [delegationDraft, setDelegationDraft] = useState({ delegateBindingId: "", roleId: "", orgId: "", inherit: false });
+  const [govReloadKey, setGovReloadKey] = useState(0);
   // 不预设样本角色 id：列表到达后由 items[0] 兜底，避免演示数据决定首屏选择。
   const [selectedId, setSelectedId] = useState<string>("");
   const [roleSearch, setRoleSearch] = useState("");
@@ -36,6 +46,28 @@ export function RolesPage() {
   );
   const roles = rolePage.items;
   useEffect(() => { setRoleOffset(0); }, [scope]);
+  useEffect(() => {
+    let live = true;
+    void Promise.allSettled([
+      api.listRoleExclusions(),
+      api.listGroups(),
+      api.listGroupBindings(),
+      api.listDelegations(),
+    ]).then(([exRes, gRes, gbRes, dRes]) => {
+      if (!live) return;
+      if (exRes.status === "fulfilled") {
+        setExclusions((exRes.value.items ?? []).map((item) => ({
+          id: String(item.id ?? ""),
+          role_a_id: String(item.role_a_id ?? ""),
+          role_b_id: String(item.role_b_id ?? ""),
+        })));
+      }
+      if (gRes.status === "fulfilled") setGroups(gRes.value.items ?? []);
+      if (gbRes.status === "fulfilled") setGroupBindings(gbRes.value.items ?? []);
+      if (dRes.status === "fulfilled") setDelegations(dRes.value.items ?? []);
+    });
+    return () => { live = false; };
+  }, [govReloadKey]);
   const [permissionSearch, setPermissionSearch] = useState("");
   const [permissionQuery, setPermissionQuery] = useState("");
   const [permissionOffset, setPermissionOffset] = useState(0);
@@ -196,7 +228,7 @@ export function RolesPage() {
         <>
           <Panel className="role-info" title={t("roles.infoTitle", { name: selected.name })} subtitle={t("roles.infoHint")}
             actions={canEditRole
-              ? <button className="btn small" onClick={openEdit}>{t("common.edit")}</button>
+              ? <div className="head-actions"><button className="btn small" onClick={openEdit}>{t("common.edit")}</button><button className="btn small danger" onClick={() => setConfirmDeleteRole(true)}>{t("common.delete")}</button></div>
               : <span className="subtle" title={t("roles.reservedHint")}>{t("roles.reserved")}</span>}>
             <div className="panel-body two-col">
               <label className="field-row"><span>{t("roles.name")}</span><span>{selected.name}</span></label>
@@ -250,7 +282,139 @@ export function RolesPage() {
             </div>
             <ListFooter total={memberPage.total} offset={memberPage.offset} limit={memberPage.limit} busy={memberPage.loading} onPage={setMemberOffset} />
           </Panel>
+
+          {/* SCIM 组 → 角色绑定 */}
+          <Panel title={`SCIM 组授权 · ${selected.name}`} subtitle="将同步的 SCIM 组绑定到当前角色，组成员自动生效">
+            <div className="panel-body">
+              <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+                <select value={selectedGroupId} onChange={(e) => setSelectedGroupId(e.target.value)}>
+                  <option value="">选择 SCIM 组…</option>
+                  {groups.map((g) => <option key={g.id} value={g.id}>{g.display_name || g.id}</option>)}
+                </select>
+                <button className="btn primary small" disabled={!selectedGroupId} onClick={async () => {
+                  const res = await addGroupBinding(selectedGroupId, selected.id);
+                  if (res.ok) { setSelectedGroupId(""); setGovReloadKey((k) => k + 1); }
+                }}>绑定组</button>
+              </div>
+              {groupBindings.filter((gb) => gb.role_id === selected.id).map((gb) => {
+                const grp = groups.find((g) => g.id === gb.group_id);
+                return (
+                  <div className="field-row" key={gb.id}>
+                    <span>{grp?.display_name || gb.group_id}</span>
+                    <button className="btn ghost small" onClick={async () => {
+                      const res = await removeGroupBinding(gb.id);
+                      if (res.ok) setGovReloadKey((k) => k + 1);
+                    }}>{t("common.remove")}</button>
+                  </div>
+                );
+              })}
+              {groupBindings.filter((gb) => gb.role_id === selected.id).length === 0 ? <p className="subtle small">暂无绑定的 SCIM 组。</p> : null}
+            </div>
+          </Panel>
         </>
+      ) : null}
+
+      {/* SoD 互斥角色规则 */}
+      <Panel title="互斥角色规则 (SoD)" subtitle="禁止同一用户同时持有互斥对中的两个角色">
+        <div className="panel-body">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            <select value={exclRoleA} onChange={(e) => setExclRoleA(e.target.value)}>
+              <option value="">选择角色 A…</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+            <select value={exclRoleB} onChange={(e) => setExclRoleB(e.target.value)}>
+              <option value="">选择角色 B…</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+            <button className="btn primary small" disabled={!exclRoleA || !exclRoleB || exclRoleA === exclRoleB} onClick={async () => {
+              const res = await addRoleExclusion(exclRoleA, exclRoleB);
+              if (res.ok) { setExclRoleA(""); setExclRoleB(""); setGovReloadKey((k) => k + 1); }
+            }}>添加互斥</button>
+          </div>
+          {exclusions.map((ex) => {
+            const nameOf = (id: string) => roles.find((r) => r.id === id)?.name || id;
+            return (
+              <div className="field-row" key={ex.id}>
+                <span>{nameOf(ex.role_a_id)} ⇄ {nameOf(ex.role_b_id)}</span>
+                <button className="btn ghost small" onClick={async () => {
+                  const res = await removeRoleExclusion(ex.id);
+                  if (res.ok) setGovReloadKey((k) => k + 1);
+                }}>{t("common.delete")}</button>
+              </div>
+            );
+          })}
+          {exclusions.length === 0 ? <p className="subtle small">暂无互斥角色规则。</p> : null}
+        </div>
+      </Panel>
+
+      {/* 受控角色委派目录 (D2) */}
+      <Panel title="受控角色委派目录 (D2)" subtitle="允许指定绑定持有者在受控组织范围内对外授予目标角色">
+        <div className="panel-body">
+          <div className="form-grid" style={{ marginBottom: 10 }}>
+            <label><span>委托来源绑定 ID</span><input value={delegationDraft.delegateBindingId} onChange={(e) => setDelegationDraft({ ...delegationDraft, delegateBindingId: e.target.value })} placeholder="binding_id" /></label>
+            <label><span>可授予目标角色</span><select value={delegationDraft.roleId} onChange={(e) => setDelegationDraft({ ...delegationDraft, roleId: e.target.value })}>
+              <option value="">选择角色…</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select></label>
+            <label><span>委派组织范围</span><OrgPicker value={delegationDraft.orgId} onChange={(orgId) => setDelegationDraft({ ...delegationDraft, orgId })} nullLabel="全租户" /></label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="checkbox" checked={delegationDraft.inherit} onChange={(e) => setDelegationDraft({ ...delegationDraft, inherit: e.target.checked })} /><span>包含子组织</span></label>
+          </div>
+          <button className="btn primary small" disabled={!delegationDraft.delegateBindingId.trim() || !delegationDraft.roleId} onClick={async () => {
+            try {
+              await api.publishDelegation({
+                delegate_binding_id: delegationDraft.delegateBindingId.trim(),
+                role_id: delegationDraft.roleId,
+                ...(delegationDraft.orgId ? { org_id: delegationDraft.orgId } : {}),
+                inherit: delegationDraft.inherit,
+              });
+              notify("已发布受控角色委派", "info");
+              setDelegationDraft({ delegateBindingId: "", roleId: "", orgId: "", inherit: false });
+              setGovReloadKey((k) => k + 1);
+            } catch (err) {
+              notify(err instanceof Error ? err.message : "发布委派失败", "error");
+            }
+          }}>发布委派</button>
+          <div style={{ marginTop: 10 }}>
+            {delegations.map((d) => (
+              <div className="field-row" key={d.id}>
+                <span className="small">{roles.find((r) => r.id === d.role_id)?.name || d.role_id} · {d.org_id ? directory.name(d.org_id) : "全租户"}{d.inherit ? " (含子组织)" : ""}</span>
+                <button className="btn ghost small" onClick={async () => {
+                  try {
+                    await api.revokeDelegation(d.id);
+                    notify("已撤销委派", "info");
+                    setGovReloadKey((k) => k + 1);
+                  } catch (err) {
+                    notify(err instanceof Error ? err.message : "撤销委派失败", "error");
+                  }
+                }}>{t("common.remove")}</button>
+              </div>
+            ))}
+            {delegations.length === 0 ? <p className="subtle small">暂无受控委派条目。</p> : null}
+          </div>
+        </div>
+      </Panel>
+
+      {selected && confirmDeleteRole ? (
+        <ConfirmDialog
+          title={`${t("common.delete")} · ${selected.name}`}
+          description={`删除角色「${selected.name}」后将同时撤销指向该角色的绑定与互斥规则，确认删除？`}
+          requireText={selected.name}
+          onClose={() => setConfirmDeleteRole(false)}
+          onConfirm={async () => {
+            try {
+              await api.deleteRole(selected.id);
+              notify("角色已删除", "info");
+              setSelectedId("");
+              await rolePage.reload();
+              retry();
+              return { ok: true };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "删除角色失败";
+              notify(msg, "error");
+              return { ok: false, message: msg };
+            }
+          }}
+        />
       ) : null}
 
       {selected && confirmingBinding ? (

@@ -30,6 +30,8 @@ export interface TenantAuthConfig {
   captcha_ttl_seconds?: number;
   require_mfa?: boolean;
   require_verified_email?: boolean;
+  consent_required?: boolean;
+  require_pushed_authorization_requests?: boolean;
   sso_enabled?: boolean;
   sso_session_ttl?: number;
   allow_register?: boolean;
@@ -50,6 +52,9 @@ export interface TenantLoginConfig {
   backoff_factor: number;
   mfa_challenge_ttl_seconds: number;
   mfa_challenge_max_attempts: number;
+  max_sessions?: number;
+  idle_timeout_minutes?: number;
+  absolute_timeout_minutes?: number;
   [key: string]: unknown;
 }
 
@@ -69,6 +74,7 @@ export interface TenantPasswordConfig {
   require_digit: boolean;
   require_symbol: boolean;
   check_leaked: boolean;
+  history_count?: number;
   reset_token_ttl_minutes: number;
 }
 
@@ -81,6 +87,7 @@ export interface PasswordPolicyDraft {
   requireDigit: boolean;
   requireSymbol: boolean;
   checkLeaked: boolean;
+  historyCount?: number;
   resetTokenTtlMinutes: number;
 }
 
@@ -99,6 +106,8 @@ export interface AuthPolicyDraft {
   captchaTtlSeconds: number;
   requireMfa: boolean;
   requireVerifiedEmail: boolean;
+  consentRequired?: boolean;
+  requirePar?: boolean;
   ssoEnabled: boolean;
   ssoSessionTtl: number;
   allowRegister: boolean;
@@ -114,4 +123,7 @@ export interface LoginPolicyDraft {
   backoffFactor: number;
   mfaChallengeTtlSeconds: number;
   mfaChallengeMaxAttempts: number;
+  maxSessions?: number;
+  idleTimeoutMinutes?: number;
+  absoluteTimeoutMinutes?: number;
 }

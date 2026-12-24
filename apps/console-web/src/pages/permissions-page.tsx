@@ -18,7 +18,7 @@ export function PermissionsPage() {
   const permissionsPage = useConsolePage((pageQuery) => api.loadPermissionsPage(pageQuery), { q: query, offset, limit: 50 }, [], "permissions");
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
-  const [form, setForm] = useState({ resource: "", action: "", description: "" });
+  const [form, setForm] = useState({ resource: "", action: "", effect: "allow" as "allow" | "deny", description: "" });
   // 删除确认只认当前页的条目；权限目录按页读取，全局快照截断后 200 条之外的条目会查空。
   const confirming = itemInPage(permissionsPage, confirm);
 
@@ -42,7 +42,7 @@ export function PermissionsPage() {
           {permissionsPage.error ? <ListHint>{permissionsPage.error}</ListHint> : null}
           {!permissionsPage.loading && !permissionsPage.error ? permissionsPage.items.map((permission) => (
             <div className="row c5" key={permission.id}>
-              <span className="mono">{permission.code}</span><span>{permission.resource}</span><span>{permission.action}</span>
+              <span className="mono">{permission.code}{permission.effect === "deny" ? <span className="pill" style={{ marginLeft: 6 }}>deny</span> : null}</span><span>{permission.resource}</span><span>{permission.action}</span>
               <span className="subtle">{permission.description}</span>
               <span className="right"><span className="mono">{permission.roleCount}</span> <button className="btn ghost small" onClick={() => setConfirm(permission.id)} aria-label={t("permissions.deleteLabel", { code: permission.code })}>{t("common.delete")}</button></span>
             </div>
@@ -68,14 +68,19 @@ export function PermissionsPage() {
             const result = await addPermission({
               code: `${form.resource.trim()}:${form.action.trim()}`,
               resource: form.resource.trim(), action: form.action.trim(),
+              effect: form.effect,
               description: form.description.trim() || "—",
             });
             if (!result.ok) return;
-            setForm({ resource: "", action: "", description: "" }); setCreating(false);
+            setForm({ resource: "", action: "", effect: "allow", description: "" }); setCreating(false);
             notify(t("permissions.submitted"), "info");
           }}>
             <label><span>{t("permissions.resource")}</span><input value={form.resource} onChange={(event) => setForm({ ...form, resource: event.target.value })} placeholder="users" autoFocus /></label>
             <label><span>{t("permissions.action")}</span><input value={form.action} onChange={(event) => setForm({ ...form, action: event.target.value })} placeholder="read" /></label>
+            <label className="full"><span>策略效果 (Effect)</span><select value={form.effect} onChange={(event) => setForm({ ...form, effect: event.target.value as "allow" | "deny" })}>
+              <option value="allow">allow（允许）</option>
+              <option value="deny">deny（显式拒绝）</option>
+            </select></label>
             <label className="full"><span>{t("permissions.description")}</span><input value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
           </form>
         </Modal>

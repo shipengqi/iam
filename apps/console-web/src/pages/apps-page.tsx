@@ -5,16 +5,18 @@ import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Moda
 import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
+import { api } from "../api.ts";
 import { AppBrandingModal } from "../app-branding-modal.tsx";
 import type { AppItem } from "../data.ts";
 import { draftOf as appDraftOf, toPatch as appPolicyPatch, validateDraft as validateAppPolicy, type AppPolicyDraft } from "../app-policy.ts";
 
 export function AppsPage() {
-  const { data, origins, addApp, toggleApp, removeApp, saveApp } = useConsole();
+  const { data, origins, addApp, toggleApp, removeApp, saveApp, notify } = useConsole();
   const { loading, errors, retry } = useCollections(["apps"]);
   const creatingPending = useWritePending("APP_CREATE");
   const [creating, setCreating] = useState(false);
-  const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
+  const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" | "rotate" } | null>(null);
+  const [rotatedSecret, setRotatedSecret] = useState<{ clientId: string; secret: string } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [policy, setPolicy] = useState<AppPolicyDraft | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
@@ -69,7 +71,7 @@ export function AppsPage() {
               <div className="row c5a" key={app.id}>
                 <span className="with-pill">{app.name}{app.builtin ? <span className="pill" title={t("apps.builtinHint")}>{t("apps.builtin")}</span> : null}</span><span>{app.protocol}</span><span className="mono small">{app.clientId}</span>
                 <span className="small">{app.callback}</span>
-                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => setBrandingApp(app)}>{t("appBranding.edit")}</button><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button><button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id, app.status); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
+                <PendingRegion target={app.id} className="head-actions"><Status value={app.status} /><button className="btn ghost small" onClick={() => setBrandingApp(app)}>{t("appBranding.edit")}</button><button className="btn ghost small" onClick={() => { setEditing(app.id); setPolicy(appDraftOf(app)); setPolicyError(null); }}>{t("apps.editPolicy")}</button>{app.clientType === "confidential" ? <button className="btn ghost small" onClick={() => setConfirm({ id: app.id, name: app.name, kind: "rotate" })}>轮换 Secret</button> : null}<button className="btn ghost small" disabled={app.builtin && app.status === "active"} title={app.builtin && app.status === "active" ? t("apps.builtinHint") : undefined} onClick={() => { if (app.status === "active") setConfirm({ id: app.id, name: app.name, kind: "disable" }); else void toggleApp(app.id, app.status); }}>{app.status === "active" ? t("common.disable") : t("common.enable")}</button><button className="btn ghost small" disabled={app.builtin} title={app.builtin ? t("apps.builtinHint") : undefined} onClick={() => setConfirm({ id: app.id, name: app.name, kind: "delete" })}>{t("common.delete")}</button></PendingRegion>
               </div>
             ))}
           </div>
@@ -85,11 +87,32 @@ export function AppsPage() {
 
       {confirm ? (
         <ConfirmDialog
-          title={confirm.kind === "delete" ? `${t("common.delete")} · ${confirm.name}` : `${t("common.disable")} · ${confirm.name}`}
-          description={confirm.kind === "delete" ? t("apps.confirmDelete", { name: confirm.name }) : t("apps.confirmDisable", { name: confirm.name })}
+          title={confirm.kind === "delete" ? `${t("common.delete")} · ${confirm.name}` : confirm.kind === "rotate" ? `轮换 Secret · ${confirm.name}` : `${t("common.disable")} · ${confirm.name}`}
+          description={confirm.kind === "delete" ? t("apps.confirmDelete", { name: confirm.name }) : confirm.kind === "rotate" ? `轮换 ${confirm.name} 的 Client Secret 后旧密钥将立即失效，确认继续？` : t("apps.confirmDisable", { name: confirm.name })}
           onClose={() => setConfirm(null)}
-          onConfirm={() => (confirm.kind === "delete" ? removeApp(confirm.id) : toggleApp(confirm.id, "active"))}
+          onConfirm={async () => {
+            if (confirm.kind === "delete") return removeApp(confirm.id);
+            if (confirm.kind === "rotate") {
+              try {
+                const res = await api.rotateAppSecret(confirm.id);
+                setRotatedSecret({ clientId: res.client_id, secret: res.client_secret });
+                notify("Client Secret 已轮换，请立即保存新密钥。", "info");
+                return { ok: true };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : "轮换失败";
+                notify(msg, "error");
+                return { ok: false, message: msg };
+              }
+            }
+            return toggleApp(confirm.id, "active");
+          }}
         />
+      ) : null}
+      {rotatedSecret ? (
+        <Modal title={`新 Client Secret · ${rotatedSecret.clientId}`} onClose={() => setRotatedSecret(null)} footer={<button className="btn primary" onClick={() => setRotatedSecret(null)}>{t("common.close")}</button>}>
+          <Callout tone="warning">该密钥仅展示一次，关闭弹窗后无法再次查看。</Callout>
+          <pre className="mono small" style={{ marginTop: 10, padding: 10, borderRadius: 6, background: "var(--iam-surface-muted, #f8fafc)", overflowX: "auto" }}>{rotatedSecret.secret}</pre>
+        </Modal>
       ) : null}
 
       {creating ? (

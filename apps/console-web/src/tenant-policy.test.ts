@@ -59,12 +59,13 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     password: {
       minLength: 8, maxLength: 128,
       requireUpper: true, requireLower: true, requireDigit: true,
-      requireSymbol: true, checkLeaked: true, resetTokenTtlMinutes: 15,
+      requireSymbol: true, checkLeaked: true, historyCount: 5, resetTokenTtlMinutes: 15,
     },
     auth: {
       captchaImageEnabled: false, captchaBehaviorEnabled: true,
       captchaBehaviorType: "click", captchaImageDifficulty: "low",
       captchaTtlSeconds: 300, requireMfa: false, requireVerifiedEmail: true,
+      consentRequired: false, requirePar: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
       token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
@@ -72,6 +73,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     login: {
       behaviorCaptchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
       mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
+      maxSessions: 0, idleTimeoutMinutes: 0, absoluteTimeoutMinutes: 0,
     },
     advanced: {
       featuresJSON: JSON.stringify({ passkey: true }, null, 2),
@@ -80,9 +82,9 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
   });
 
   const next: PolicyDraft = {
-    password: { ...draft.password, minLength: 10, requireSymbol: false, resetTokenTtlMinutes: 30 },
-    auth: { ...draft.auth, captchaImageEnabled: true, captchaBehaviorEnabled: false, requireMfa: true, ssoEnabled: false, allowRegister: false },
-    login: { ...draft.login, behaviorCaptchaAfter: 5, maxFailures: 8, lockMinutes: 20, backoffFactor: 3, mfaChallengeTtlSeconds: 600, mfaChallengeMaxAttempts: 3 },
+    password: { ...draft.password, minLength: 10, requireSymbol: false, historyCount: 8, resetTokenTtlMinutes: 30 },
+    auth: { ...draft.auth, captchaImageEnabled: true, captchaBehaviorEnabled: false, requireMfa: true, consentRequired: true, requirePar: false, ssoEnabled: false, allowRegister: false },
+    login: { ...draft.login, behaviorCaptchaAfter: 5, maxFailures: 8, lockMinutes: 20, backoffFactor: 3, mfaChallengeTtlSeconds: 600, mfaChallengeMaxAttempts: 3, maxSessions: 5, idleTimeoutMinutes: 60, absoluteTimeoutMinutes: 720 },
     advanced: draft.advanced,
   };
   const confirmed = await editor.save(next);
@@ -93,6 +95,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     captcha_image_enabled: true, captcha_behavior_enabled: false,
     captcha_behavior_type: "click", captcha_image_difficulty: "low",
     captcha_ttl_seconds: 300, require_mfa: true, require_verified_email: true,
+    consent_required: true, require_pushed_authorization_requests: false,
     allowed_mfa_methods: ["totp", "webauthn"],
     features: { passkey: true }, custom_claims: { tier: "gold" }, password_grant: false,
     token: { access_ttl_seconds: 900, refresh_ttl_seconds: 604800 },
@@ -100,18 +103,21 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
   assert.deepEqual(saved[0].login, {
     behavior_captcha_after: 5, max_failures: 8, lock_minutes: 20, backoff_factor: 3,
     mfa_challenge_ttl_seconds: 600, mfa_challenge_max_attempts: 3,
+    max_sessions: 5, idle_timeout_minutes: 60, absolute_timeout_minutes: 720,
   });
+  assert.equal(saved[0].password.history_count, 8);
   assert.equal(saved[0].password.reset_token_ttl_minutes, 30);
   assert.deepEqual(confirmed, {
     password: {
       minLength: 10, maxLength: 128,
       requireUpper: true, requireLower: true, requireDigit: true,
-      requireSymbol: false, checkLeaked: true, resetTokenTtlMinutes: 15,
+      requireSymbol: false, checkLeaked: true, historyCount: 5, resetTokenTtlMinutes: 15,
     },
     auth: {
       captchaImageEnabled: true, captchaBehaviorEnabled: false,
       captchaBehaviorType: "click", captchaImageDifficulty: "low",
       captchaTtlSeconds: 300, requireMfa: true, requireVerifiedEmail: true,
+      consentRequired: false, requirePar: true,
       ssoEnabled: true, ssoSessionTtl: 43200, allowRegister: true,
       allowedMfaMethods: ["totp", "webauthn"],
       token: { accessTtlSeconds: 900, refreshTtlSeconds: 604800 },
@@ -119,6 +125,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     login: {
       behaviorCaptchaAfter: 3, maxFailures: 5, lockMinutes: 15, backoffFactor: 2,
       mfaChallengeTtlSeconds: 300, mfaChallengeMaxAttempts: 5,
+      maxSessions: 0, idleTimeoutMinutes: 0, absoluteTimeoutMinutes: 0,
     },
     advanced: {
       featuresJSON: JSON.stringify({ passkey: true }, null, 2),
@@ -269,8 +276,9 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
   assert.equal(confirmed.password.minLength, 12);
   assert.equal(confirmed.auth.captchaImageEnabled, true);
   assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted[0].login, original.login);
-  assert.deepEqual(submitted[1].login, original.login);
+  const expectedLogin = { ...original.login, max_sessions: 0, idle_timeout_minutes: 0, absolute_timeout_minutes: 0 };
+  assert.deepEqual(submitted[0].login, expectedLogin);
+  assert.deepEqual(submitted[1].login, expectedLogin);
 });
 
 test("wire 中布尔字段缺省或类型不对时按服务端默认归一", async () => {

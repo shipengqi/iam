@@ -57,10 +57,13 @@ function OrgMfaPanel({ orgID }: { orgID: string }) {
 }
 
 export function OrgsPage() {
-  const { origins, scope, setScope, addOrg, removeOrg } = useConsole();
+  const { origins, scope, setScope, addOrg, removeOrg, notify } = useConsole();
   const { loading, errors, retry } = useCollections(["orgs"]);
   const creatingPending = useWritePending("ORG_CREATE");
   const [creating, setCreating] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [moveParentId, setMoveParentId] = useState("");
+  const [moveBusy, setMoveBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -134,7 +137,7 @@ export function OrgsPage() {
                   })}</p>
                 </div>
                 <div className="head-actions">
-                  <span className="subtle">{t("orgs.edit")}</span>
+                  <button className="btn small" onClick={() => { setMoveParentId(selected.parentId ?? ""); setMoving(true); }}>移动组织</button>
                   <PendingRegion target={selected.id}><button className="btn small danger" onClick={() => setConfirming(true)}>{t("common.delete")}</button></PendingRegion>
                 </div>
               </div>
@@ -157,6 +160,30 @@ export function OrgsPage() {
           )}
         </div>
       </div>
+      {selected && moving ? (
+        <Modal
+          title={`移动组织 · ${selected.name}`}
+          onClose={() => setMoving(false)}
+          footer={<PendingButton className="btn primary" form="org-move-form" pending={moveBusy}>{t("common.save")}</PendingButton>}
+        >
+          <form id="org-move-form" className="form-grid" onSubmit={async (event) => {
+            event.preventDefault();
+            setMoveBusy(true);
+            try {
+              await api.moveOrg(selected.id, moveParentId || null);
+              notify("组织已移动", "info");
+              setMoving(false);
+              retry();
+            } catch (err) {
+              notify(err instanceof Error ? err.message : "移动组织失败", "error");
+            } finally {
+              setMoveBusy(false);
+            }
+          }}>
+            <label className="full"><span>目标上级组织</span><OrgPicker value={moveParentId} onChange={setMoveParentId} nullLabel={t("orgs.noParent")} /></label>
+          </form>
+        </Modal>
+      ) : null}
       {selected && confirming ? (
         <ConfirmDialog
           title={`${t("common.delete")} · ${selected.name}`}

@@ -61,11 +61,17 @@ export function PoliciesPage() {
                 <label><input type="checkbox" aria-label={t("policies.checkWeak")} checked={draft.password.checkLeaked}
                   onChange={(event) => updatePassword({ checkLeaked: event.target.checked })} /><span>{t("policies.checkWeak")}</span></label>
               </div>
-              <label className="full">
+              <label>
                 <span>{t("policies.resetTokenTtlHint")}</span>
                 <input type="number" aria-label={t("policies.resetTokenTtl")} min={5} max={1440}
                   value={draft.password.resetTokenTtlMinutes}
                   onChange={(event) => updatePassword({ resetTokenTtlMinutes: numeric(event.target.value) })} />
+              </label>
+              <label>
+                <span>历史密码不可重用条数（0 表示关闭，0–24）</span>
+                <input type="number" aria-label="History Count" min={0} max={24}
+                  value={draft.password.historyCount ?? 5}
+                  onChange={(event) => updatePassword({ historyCount: numeric(event.target.value) })} />
               </label>
             </div>
           ) : null}
@@ -220,17 +226,39 @@ export function PoliciesPage() {
         <div className="panel-body">
           {draft ? (
             <div className="form-grid">
-              <label className="full">
+              <label>
                 <span>{t("policies.ssoSessionTtlHint")}</span>
                 <input type="number" aria-label={t("policies.ssoSessionTtl")} min={300} max={604800}
                   value={draft.auth.ssoSessionTtl}
                   onChange={(event) => updateAuth({ ssoSessionTtl: numeric(event.target.value) })} />
+              </label>
+              <label>
+                <span>最大并发会话数（0 表示不限，0–100）</span>
+                <input type="number" aria-label="Max Sessions" min={0} max={100}
+                  value={draft.login.maxSessions ?? 0}
+                  onChange={(event) => updateLogin({ maxSessions: numeric(event.target.value) })} />
+              </label>
+              <label>
+                <span>会话空闲超时（分钟，0 表示不限）</span>
+                <input type="number" aria-label="Idle Timeout Minutes" min={0} max={10080}
+                  value={draft.login.idleTimeoutMinutes ?? 0}
+                  onChange={(event) => updateLogin({ idleTimeoutMinutes: numeric(event.target.value) })} />
+              </label>
+              <label>
+                <span>会话绝对超时（分钟，0 表示不限）</span>
+                <input type="number" aria-label="Absolute Timeout Minutes" min={0} max={43200}
+                  value={draft.login.absoluteTimeoutMinutes ?? 0}
+                  onChange={(event) => updateLogin({ absoluteTimeoutMinutes: numeric(event.target.value) })} />
               </label>
               <div className="full policy-flags">
                 <label><input type="checkbox" aria-label={t("policies.ssoEnabled")} checked={draft.auth.ssoEnabled}
                   onChange={(event) => updateAuth({ ssoEnabled: event.target.checked })} /><span>{t("policies.ssoEnabled")}</span></label>
                 <label><input type="checkbox" aria-label={t("policies.allowRegister")} checked={draft.auth.allowRegister}
                   onChange={(event) => updateAuth({ allowRegister: event.target.checked })} /><span>{t("policies.allowRegister")}</span></label>
+                <label><input type="checkbox" aria-label="Consent Required" checked={draft.auth.consentRequired ?? false}
+                  onChange={(event) => updateAuth({ consentRequired: event.target.checked })} /><span>跨应用授权需展示同意页 (consent_required)</span></label>
+                <label><input type="checkbox" aria-label="Require PAR" checked={draft.auth.requirePar ?? true}
+                  onChange={(event) => updateAuth({ requirePar: event.target.checked })} /><span>强制推送授权请求 PAR (FAPI 2.0)</span></label>
               </div>
               <p className="full small subtle">{t("policies.passwordGrantReserved")}</p>
             </div>

@@ -3,6 +3,7 @@ import { t } from "../i18n/index.ts";
 import { useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { ListHint, ListToolbar } from "../list-controls.tsx";
+import { api } from "../api.ts";
 import type { Webhook } from "../data.ts";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
@@ -13,6 +14,7 @@ const WEBHOOK_EVENTS = [
   { value: "user.changed", label: "integrations.webhookEventUser" },
   { value: "policy.changed", label: "integrations.webhookEventPolicy" },
   { value: "branding.changed", label: "integrations.webhookEventBranding" },
+  { value: "domain.changed", label: "integrations.webhookEventPolicy" },
   { value: "jwks.rotated", label: "integrations.webhookEventJwks" },
   { value: "audit.logged", label: "integrations.webhookEventAudit" },
   { value: "notification.send", label: "integrations.webhookEventNotification" },
@@ -44,7 +46,7 @@ function validateWebhookForm(url: string, events: string[], secret: string): str
 }
 
 export function IntegrationsPage() {
-  const { data, origins, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, testWebhook } = useConsole();
+  const { data, origins, notify, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, testWebhook } = useConsole();
   const { loading, errors, retry } = useCollections(["scimTokens", "webhooks"]);
   const addingPending = useWritePending("SCIM_TOKEN_CREATE");
   const creatingWebhookPending = useWritePending("WEBHOOK_CREATE");
@@ -52,6 +54,12 @@ export function IntegrationsPage() {
   const [confirmToken, setConfirmToken] = useState<string | null>(null);
   const [tokenName, setTokenName] = useState("");
   const [creatingWebhook, setCreatingWebhook] = useState(false);
+  const [editingWebhook, setEditingWebhook] = useState<Webhook | null>(null);
+  const [editWebhookForm, setEditWebhookForm] = useState({ url: "", secret: "", events: [] as string[] });
+  const [editWebhookBusy, setEditWebhookBusy] = useState(false);
+  const [deliveriesHook, setDeliveriesHook] = useState<Webhook | null>(null);
+  const [deliveries, setDeliveries] = useState<Array<{ id: string; event_id: string; status: string; attempts: number; last_error?: string; created_at: string }>>([]);
+  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [confirmWebhook, setConfirmWebhook] = useState<Webhook | null>(null);
   const [webhookFormError, setWebhookFormError] = useState<string | null>(null);
   const [webhookForm, setWebhookForm] = useState({ url: "", secret: "", events: ["user.changed"] as string[] });
@@ -156,6 +164,25 @@ export function IntegrationsPage() {
                     <PendingRegion target={item.id} className="head-actions">
                       <button
                         className="btn ghost small"
+                        onClick={() => {
+                          setDeliveriesHook(item);
+                          setDeliveriesLoading(true);
+                          setDeliveries([]);
+                          void api.listWebhookDeliveries(item.id)
+                            .then((res) => setDeliveries(res.items ?? []))
+                            .catch((err) => notify(err instanceof Error ? err.message : "加载投递记录失败", "error"))
+                            .finally(() => setDeliveriesLoading(false));
+                        }}
+                      >投递记录</button>
+                      <button
+                        className="btn ghost small"
+                        onClick={() => {
+                          setEditingWebhook(item);
+                          setEditWebhookForm({ url: item.url, secret: "", events: [...item.events] });
+                        }}
+                      >{t("common.edit")}</button>
+                      <button
+                        className="btn ghost small"
                         disabled={!canTestWebhook(item)}
                         title={canTestWebhook(item) ? t("integrations.webhookTestHint") : t("integrations.webhookTestNeedsSubscription")}
                         onClick={() => void testWebhook(item.id)}
@@ -186,6 +213,50 @@ export function IntegrationsPage() {
           onClose={() => setConfirmToken(null)}
           onConfirm={() => removeScimToken(confirmingToken.id)}
         />
+      ) : null}
+
+      {deliveriesHook ? (
+        <Modal title={`Webhook 投递记录 · ${deliveriesHook.url}`} onClose={() => setDeliveriesHook(null)} footer={<button className="btn primary" onClick={() => setDeliveriesHook(null)}>{t("common.close")}</button>}>
+          {deliveriesLoading ? <p className="small">{t("common.loading")}</p> : null}
+          {!deliveriesLoading && deliveries.length === 0 ? <p className="subtle small">暂无投递记录。</p> : null}
+          {!deliveriesLoading && deliveries.length > 0 ? (
+            <div className="list-scroll" style={{ maxHeight: 320 }}>
+              {deliveries.map((d) => (
+                <div className="field-row" key={d.id}>
+                  <span className="mono small">{d.event_id}</span>
+                  <span className="small">{d.status} (尝试 {d.attempts} 次){d.last_error ? ` · ${d.last_error}` : ""}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </Modal>
+      ) : null}
+
+      {editingWebhook ? (
+        <Modal title={`编辑 Webhook · ${editingWebhook.url}`} onClose={() => setEditingWebhook(null)} footer={<PendingButton className="btn primary" form="webhook-edit-form" pending={editWebhookBusy}>{t("common.save")}</PendingButton>}>
+          <form id="webhook-edit-form" className="form-grid" onSubmit={async (event) => {
+            event.preventDefault();
+            setEditWebhookBusy(true);
+            try {
+              await api.updateWebhookFull(editingWebhook.id, {
+                url: editWebhookForm.url.trim(),
+                events: editWebhookForm.events,
+                ...(editWebhookForm.secret.trim() ? { secret: editWebhookForm.secret.trim() } : {}),
+              });
+              notify("Webhook 配置已更新", "info");
+              setEditingWebhook(null);
+              retry();
+            } catch (err) {
+              notify(err instanceof Error ? err.message : "更新 Webhook 失败", "error");
+            } finally {
+              setEditWebhookBusy(false);
+            }
+          }}>
+            <label className="full"><span>{t("integrations.webhookUrl")}</span><input value={editWebhookForm.url} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, url: e.target.value })} /></label>
+            <label className="full"><span>新签名密钥（留空则保持原密钥）</span><input type="password" value={editWebhookForm.secret} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, secret: e.target.value })} /></label>
+            <label className="full"><span>事件（逗号分隔，如 user.changed, audit.*）</span><input value={editWebhookForm.events.join(", ")} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, events: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} /></label>
+          </form>
+        </Modal>
       ) : null}
 
       {confirmWebhook ? (

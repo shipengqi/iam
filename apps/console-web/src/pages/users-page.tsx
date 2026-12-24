@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Callout, CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail, Status } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
+import { saveFile } from "../download.ts";
 import type { User } from "../data.ts";
 import { itemInPage } from "../page-read.ts";
 import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
@@ -25,13 +26,16 @@ const emptyEditErrors = (): Record<EditSection, string | null> => ({
 });
 
 export function UsersPage() {
-  const { origins, scope, setScope, connected, addUser, saveUserProfile, updateUserPhone, updateUserEmail, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified, assignUserOrgs } = useConsole();
+  const { origins, scope, setScope, connected, notify, addUser, saveUserProfile, updateUserPhone, updateUserEmail, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified, assignUserOrgs } = useConsole();
   const { loading, errors, retry } = useCollections(["users", "orgs"]);
   const creatingPending = useWritePending("USER_CREATE");
   const profilePending = useWritePending("USER_UPDATE");
   const phonePending = useWritePending("USER_PHONE_UPDATE");
   const emailPending = useWritePending("USER_EMAIL_UPDATE");
   const orgsPending = useWritePending("USER_ORGS_UPDATE");
+  const [exportingUsers, setExportingUsers] = useState(false);
+  const [memberships, setMemberships] = useState<Array<{ id: string; org_id: string; status: string }>>([]);
+  const [membershipBusy, setMembershipBusy] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -52,6 +56,46 @@ export function UsersPage() {
   const filtered = usersPage.items;
   const selected = usersPage.items.find((user) => user.id === selectedId) || filtered[0] || null;
   const orgName = (id: string) => directory.name(id);
+  useEffect(() => {
+    if (!selected) { setMemberships([]); return; }
+    let live = true;
+    void api.getUserMemberships(selected.id)
+      .then((res) => {
+        if (!live) return;
+        const list = Array.isArray(res) ? res : (res.items ?? []);
+        setMemberships(list);
+      })
+      .catch(() => { if (live) setMemberships([]); });
+    return () => { live = false; };
+  }, [selected?.id]);
+
+  async function exportUsersCsv() {
+    if (exportingUsers) return;
+    setExportingUsers(true);
+    try {
+      const file = await api.exportUsers({ q: query, status, orgId: scope ?? undefined });
+      saveFile(file.filename, file.blob);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "导出用户失败", "error");
+    } finally {
+      setExportingUsers(false);
+    }
+  }
+
+  async function toggleMembership(m: { id: string; org_id: string; status: string }) {
+    if (!selected || membershipBusy) return;
+    const nextStatus = m.status === "suspended" ? "active" : "suspended";
+    setMembershipBusy(m.id);
+    try {
+      await api.setMembershipStatus(m.org_id, m.id, nextStatus);
+      setMemberships((prev) => prev.map((item) => (item.id === m.id ? { ...item, status: nextStatus } : item)));
+      notify(nextStatus === "suspended" ? "已暂停该组织成员关系" : "已恢复该组织成员关系", "info");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "更新成员状态失败", "error");
+    } finally {
+      setMembershipBusy(null);
+    }
+  }
   // 详情/确认引用的用户只能来自当前页；全局 users 只保留前若干条，越界条目查不到。
   const editedUser = itemInPage(usersPage, editing);
 
@@ -126,7 +170,7 @@ export function UsersPage() {
         title={t("nav.users")}
         subtitle={t("users.desc")}
         origin={origins.users}
-        actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("users.create")}</button></>}
+        actions={<><RefreshHint visible={loading} /><PendingButton className="btn" pending={exportingUsers} busyLabel="导出中…" onClick={() => void exportUsersCsv()}>导出 CSV</PendingButton><button className="btn primary" onClick={() => setCreating(true)}>{t("users.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
       <div className="split">
@@ -197,6 +241,23 @@ export function UsersPage() {
               <div className="field-row"><span>MFA</span><span>{selected.mfa == null ? "—" : selected.mfa ? <><i className="status-dot ok" />{t("common.enabled")}</> : t("users.mfaDisabled")}</span></div>
             </div>
           </div>
+          {memberships.length > 0 ? (
+            <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
+              <div className="subtle small" style={{ marginBottom: 6 }}>组织成员关系状态</div>
+              {memberships.map((m) => (
+                <div className="field-row" key={m.id}>
+                  <span>{orgName(m.org_id)} <span className="pill">{m.status}</span></span>
+                  <button
+                    className="btn ghost small"
+                    disabled={membershipBusy === m.id}
+                    onClick={() => void toggleMembership(m)}
+                  >
+                    {m.status === "suspended" ? "恢复成员" : "暂停成员"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <PendingRegion target={selected.id} className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn" disabled={!selected.lockedUntil} onClick={() => void unlockUser(selected.id)}>{t("users.unlock")}</button>
             <button className="btn" onClick={() => setConfirm("resetPassword")}>{t("users.resetPassword")}</button>

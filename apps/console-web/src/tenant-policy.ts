@@ -67,6 +67,10 @@ const DEFAULTS = {
   backoffFactor: 2,
   mfaChallengeTtlSeconds: 300,
   mfaChallengeMaxAttempts: 5,
+  historyCount: 5,
+  maxSessions: 0,
+  idleTimeoutMinutes: 0,
+  absoluteTimeoutMinutes: 0,
 } as const;
 
 /** 后端各字段的合法区间；与服务端 domain.Validate 保持一致。 */
@@ -78,6 +82,10 @@ export const POLICY_RANGES = {
   mfaChallengeTtlSeconds: [60, 1800],
   mfaChallengeMaxAttempts: [1, 10],
   resetTokenTtlMinutes: [5, 1440],
+  historyCount: [0, 24],
+  maxSessions: [0, 100],
+  idleTimeoutMinutes: [0, 10080],
+  absoluteTimeoutMinutes: [0, 43200],
   ssoSessionTtl: [300, 604800],
   captchaTtlSeconds: [60, 600],
   // 与 domain.TokenPolicy 的区间一致；refresh 下限 600 正好是 access 下限的两倍。
@@ -200,6 +208,7 @@ function draftOf(config: TenantConfig): PolicyDraft {
       requireDigit: policy.require_digit,
       requireSymbol: policy.require_symbol,
       checkLeaked: policy.check_leaked,
+      historyCount: intOr(policy.history_count, DEFAULTS.historyCount),
       resetTokenTtlMinutes: intOr(policy.reset_token_ttl_minutes, DEFAULTS.resetTokenTtlMinutes),
     },
     auth: {
@@ -211,6 +220,8 @@ function draftOf(config: TenantConfig): PolicyDraft {
       captchaTtlSeconds: intOr(auth.captcha_ttl_seconds, DEFAULTS.captchaTtlSeconds),
       requireMfa: boolOf(auth.require_mfa, false),
       requireVerifiedEmail: boolOf(auth.require_verified_email, true),
+      consentRequired: boolOf(auth.consent_required, false),
+      requirePar: boolOf(auth.require_pushed_authorization_requests, true),
       ssoEnabled: boolOf(auth.sso_enabled, true),
       ssoSessionTtl: intOr(auth.sso_session_ttl, DEFAULTS.ssoSessionTtl),
       allowRegister: boolOf(auth.allow_register, true),
@@ -229,6 +240,9 @@ function draftOf(config: TenantConfig): PolicyDraft {
       backoffFactor: intOr(login.backoff_factor, DEFAULTS.backoffFactor),
       mfaChallengeTtlSeconds: intOr(login.mfa_challenge_ttl_seconds, DEFAULTS.mfaChallengeTtlSeconds),
       mfaChallengeMaxAttempts: intOr(login.mfa_challenge_max_attempts, DEFAULTS.mfaChallengeMaxAttempts),
+      maxSessions: Math.max(0, intOr(login.max_sessions, DEFAULTS.maxSessions)),
+      idleTimeoutMinutes: Math.max(0, intOr(login.idle_timeout_minutes, DEFAULTS.idleTimeoutMinutes)),
+      absoluteTimeoutMinutes: Math.max(0, intOr(login.absolute_timeout_minutes, DEFAULTS.absoluteTimeoutMinutes)),
     },
     advanced: {
       featuresJSON: serialized(auth.features),
@@ -259,6 +273,8 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       captcha_ttl_seconds: draft.auth.captchaTtlSeconds,
       require_mfa: draft.auth.requireMfa,
       require_verified_email: draft.auth.requireVerifiedEmail,
+      consent_required: draft.auth.consentRequired ?? false,
+      require_pushed_authorization_requests: draft.auth.requirePar ?? true,
       sso_enabled: draft.auth.ssoEnabled,
       sso_session_ttl: draft.auth.ssoSessionTtl,
       allow_register: draft.auth.allowRegister,
@@ -279,6 +295,7 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       require_digit: draft.password.requireDigit,
       require_symbol: draft.password.requireSymbol,
       check_leaked: draft.password.checkLeaked,
+      history_count: draft.password.historyCount ?? DEFAULTS.historyCount,
       reset_token_ttl_minutes: draft.password.resetTokenTtlMinutes,
     },
     login: {
@@ -289,6 +306,9 @@ function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
       backoff_factor: draft.login.backoffFactor,
       mfa_challenge_ttl_seconds: draft.login.mfaChallengeTtlSeconds,
       mfa_challenge_max_attempts: draft.login.mfaChallengeMaxAttempts,
+      max_sessions: draft.login.maxSessions ?? DEFAULTS.maxSessions,
+      idle_timeout_minutes: draft.login.idleTimeoutMinutes ?? DEFAULTS.idleTimeoutMinutes,
+      absolute_timeout_minutes: draft.login.absoluteTimeoutMinutes ?? DEFAULTS.absoluteTimeoutMinutes,
     },
   };
 }
@@ -329,6 +349,7 @@ export function validate(draft: PolicyDraft): string | null {
 
   const checks: Array<[number, readonly [number, number], string]> = [
     [password.resetTokenTtlMinutes, POLICY_RANGES.resetTokenTtlMinutes, t("policies.error.resetTtlRange")],
+    [password.historyCount ?? DEFAULTS.historyCount, POLICY_RANGES.historyCount, "history_count must be 0-24"],
     [draft.auth.ssoSessionTtl, POLICY_RANGES.ssoSessionTtl, t("policies.error.ssoTtlRange")],
     [draft.auth.captchaTtlSeconds, POLICY_RANGES.captchaTtlSeconds, t("policies.error.captchaTtlRange")],
     [draft.auth.token?.accessTtlSeconds ?? DEFAULTS.accessTtlSeconds, POLICY_RANGES.accessTtlSeconds, t("policies.error.accessTtlRange")],
@@ -338,6 +359,9 @@ export function validate(draft: PolicyDraft): string | null {
     [draft.login.backoffFactor, POLICY_RANGES.backoffFactor, t("policies.error.backoffFactorRange")],
     [draft.login.mfaChallengeTtlSeconds, POLICY_RANGES.mfaChallengeTtlSeconds, t("policies.error.mfaTtlRange")],
     [draft.login.mfaChallengeMaxAttempts, POLICY_RANGES.mfaChallengeMaxAttempts, t("policies.error.mfaAttemptsRange")],
+    [draft.login.maxSessions ?? DEFAULTS.maxSessions, POLICY_RANGES.maxSessions, "max_sessions must be 0-100"],
+    [draft.login.idleTimeoutMinutes ?? DEFAULTS.idleTimeoutMinutes, POLICY_RANGES.idleTimeoutMinutes, "idle_timeout_minutes must be 0-10080"],
+    [draft.login.absoluteTimeoutMinutes ?? DEFAULTS.absoluteTimeoutMinutes, POLICY_RANGES.absoluteTimeoutMinutes, "absolute_timeout_minutes must be 0-43200"],
   ];
   for (const [value, range, message] of checks) {
     const invalid = inRange(value, range, message);

@@ -34,6 +34,9 @@ export function AuditPage() {
   const [applied, setApplied] = useState<AuditFilter>({ actor: "", eventType: "all", range: "all" });
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<ConsoleError | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<{ valid: boolean; sequence: number; head_hash: string; checkpoint?: boolean; reason?: string } | null>(null);
+  const [verifyError, setVerifyError] = useState<ConsoleError | null>(null);
   const generationRef = useRef(0);
   const morePending = useRef(false);
 
@@ -108,10 +111,35 @@ export function AuditPage() {
     }
   }
 
+  async function verifyChain() {
+    if (verifying) return;
+    setVerifying(true);
+    setVerifyError(null);
+    try {
+      setVerifyResult(await api.verifyAuditChain());
+    } catch (reason: unknown) {
+      setVerifyResult(null);
+      setVerifyError(toConsoleError(reason, "AUDIT_VERIFY.FAILED"));
+    } finally {
+      setVerifying(false);
+    }
+  }
+
   return (
     <>
-      <PageHead title={t("nav.audit")} subtitle={t("audit.desc")} origin={origins.audit} actions={<><RefreshHint visible={summaryLoading} /><PendingButton className="btn" onClick={() => void exportCsv()} pending={exporting} busyLabel={t("audit.exporting")}>{t("audit.export")}</PendingButton></>} />
+      <PageHead title={t("nav.audit")} subtitle={t("audit.desc")} origin={origins.audit} actions={<><RefreshHint visible={summaryLoading} /><PendingButton className="btn" onClick={() => void verifyChain()} pending={verifying} busyLabel="校验中…">校验审计链</PendingButton><PendingButton className="btn" onClick={() => void exportCsv()} pending={exporting} busyLabel={t("audit.exporting")}>{t("audit.export")}</PendingButton></>} />
       {exportError ? <p className="policy-error" role="alert">{describeConsoleError(exportError)}</p> : null}
+      {verifyError ? <p className="policy-error" role="alert">{describeConsoleError(verifyError)}</p> : null}
+      {verifyResult ? (
+        <Panel title={verifyResult.valid ? "审计链完整性校验通过" : "审计链校验发现异常"}>
+          <div className="panel-body">
+            <div className="field-row"><span>状态</span><span>{verifyResult.valid ? "有效 (Valid)" : `无效：${verifyResult.reason || "链校验失败"}`}</span></div>
+            <div className="field-row"><span>链尾序列号</span><span className="mono">{verifyResult.sequence}</span></div>
+            <div className="field-row"><span>链尾哈希</span><span className="mono small">{verifyResult.head_hash || "—"}</span></div>
+            <div className="field-row"><span>检查点签名</span><span>{verifyResult.checkpoint ? "已验证" : "尚无检查点"}</span></div>
+          </div>
+        </Panel>
+      ) : null}
       <Panel title={t("audit.summary")}>
         <div className="metrics">
           <div className="metric"><span>{t("audit.summaryTotal")}</span><b className="mono">{summary ? summary.auditTotal : "—"}</b></div>
