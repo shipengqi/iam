@@ -21,6 +21,10 @@ func (allowIntrospector) Authorize(_ context.Context, _ *authpb.AuthorizeRequest
 	return &authpb.AuthorizeResponse{Allowed: true, UserId: "u1", TenantId: "t1"}, nil
 }
 
+func (allowIntrospector) AuthorizeClaims(_ context.Context, _ *authpb.AuthorizeRequest, _ oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
+	return &authpb.AuthorizeResponse{Allowed: true, UserId: "u1", TenantId: "t1"}, nil
+}
+
 func newCallerIntrospectRouter(t *testing.T, secretHash string) *handler.OIDCRouter {
 	t.Helper()
 	gin.SetMode(gin.TestMode)

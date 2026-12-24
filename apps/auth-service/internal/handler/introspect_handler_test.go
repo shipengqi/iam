@@ -23,12 +23,23 @@ import (
 )
 
 type fakeIntrospector struct {
-	resp *authpb.AuthorizeResponse
-	req  *authpb.AuthorizeRequest
+	resp            *authpb.AuthorizeResponse
+	req             *authpb.AuthorizeRequest
+	claimsCalls     int
+	authorizeCalls  int
+	lastTokenClaims oidc.TokenClaims
 }
 
 func (f *fakeIntrospector) Authorize(_ context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
+	f.authorizeCalls++
 	f.req = req
+	return f.resp, nil
+}
+
+func (f *fakeIntrospector) AuthorizeClaims(_ context.Context, req *authpb.AuthorizeRequest, claims oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
+	f.claimsCalls++
+	f.req = req
+	f.lastTokenClaims = claims
 	return f.resp, nil
 }
 
@@ -299,5 +310,34 @@ func TestAuthorizeCheckWithRealKeyManagerAndCustomAudience(t *testing.T) {
 	wOutside := introspectReq(r, `{"tenant_id":"t1","token":"`+orderToken+`","audience":"https://billing.example.com","resource":"/api/v1/orders/:id","action":"GET"}`)
 	if wOutside.Code != http.StatusForbidden {
 		t.Fatalf("unregistered audience status = %d, want 403: %s", wOutside.Code, wOutside.Body.String())
+	}
+}
+
+// TestAuthorizeCheckUsesSinglePassAuthorizeClaims 证明合法 token 只验签一次：
+// handler 完成受控 audience 验签后直接把已验签 claims 交给 AuthorizeClaims，不再走 Authorize 二次验签。
+func TestAuthorizeCheckUsesSinglePassAuthorizeClaims(t *testing.T) {
+	keys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
+	aud := "https://orders.example.com"
+	tok, err := keys.SignWithContext(context.Background(), oidc.TokenClaims{
+		Subject: "u_single", TenantID: "t1", Audience: aud,
+		Audiences: []string{aud}, Scope: "openid orders:read", Purpose: "access",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeIntrospector{resp: &authpb.AuthorizeResponse{Allowed: true, UserId: "u_single", TenantId: "t1"}}
+	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Keys: keys, Issuer: "https://auth.example.com", Introspector: fake,
+		IntrospectAuth: handler.StaticIntrospectAuthenticator{ResourceAudiences: []string{aud}},
+	})
+	w := introspectReq(r, `{"tenant_id":"t1","token":"`+tok+`","audience":"`+aud+`","resource":"/orders","action":"get"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	if fake.claimsCalls != 1 || fake.authorizeCalls != 0 {
+		t.Fatalf("claimsCalls=%d authorizeCalls=%d, want 1/0 (single-pass verify)", fake.claimsCalls, fake.authorizeCalls)
+	}
+	if fake.lastTokenClaims.Subject != "u_single" || fake.lastTokenClaims.TenantID != "t1" {
+		t.Fatalf("passed claims = %+v", fake.lastTokenClaims)
 	}
 }

@@ -26,8 +26,8 @@ type IntrospectAuthenticator interface {
 	Authenticate(ctx context.Context, tenantID, clientID, secret string) (IntrospectCaller, error)
 }
 
-// ClientIntrospectAuthenticator 用注册表中的 confidential client 校验调用方。
-// 复用 token 端点的同一份 Authenticate：不新开一套凭证语义。
+// ClientIntrospectAuthenticator 用注册表中的 confidential client 校验调用方，
+// 委托给唯一的 oidc.ClientAuthenticator，不再维护平行查找与反枚举分支。
 type ClientIntrospectAuthenticator struct {
 	Clients ClientReader
 }
@@ -39,12 +39,15 @@ func NewClientIntrospectAuthenticator(clients ClientReader) *ClientIntrospectAut
 }
 
 func (a *ClientIntrospectAuthenticator) Authenticate(ctx context.Context, tenantID, clientID, secret string) (IntrospectCaller, error) {
-	if a == nil || a.Clients == nil || tenantID == "" || clientID == "" || secret == "" {
+	if a == nil || a.Clients == nil {
 		return IntrospectCaller{}, ErrIntrospectCallerDenied
 	}
-	client, err := a.Clients.GetByClientID(ctx, tenantID, clientID)
+	client, err := oidc.NewClientAuthenticator(a.Clients).Authenticate(
+		ctx, tenantID, clientID, "client_secret_basic", secret,
+		oidc.ClientAuthPolicy{ConfidentialOnly: true},
+	)
 	if err != nil {
-		if errors.Is(err, oidc.ErrClientNotFound) {
+		if errors.Is(err, oidc.ErrClientAuthFailed) {
 			return IntrospectCaller{}, ErrIntrospectCallerDenied
 		}
 		var apiErr *response.APIError
@@ -52,17 +55,6 @@ func (a *ClientIntrospectAuthenticator) Authenticate(ctx context.Context, tenant
 			return IntrospectCaller{}, apiErr
 		}
 		return IntrospectCaller{}, response.NewAPIError(response.CodeStateUnavailable, "client store unavailable", nil)
-	}
-	if client == nil {
-		return IntrospectCaller{}, ErrIntrospectCallerDenied
-	}
-	// public client / none 认证方法不能作为 introspect 调用方：
-	// RFC 7662 要求对调用方做认证，否则任何持有 token 者可枚举权限面。
-	if client.ClientType != "confidential" || client.TokenEndpointAuthMethod != "client_secret_basic" {
-		return IntrospectCaller{}, ErrIntrospectCallerDenied
-	}
-	if err := client.Authenticate("client_secret_basic", secret); err != nil {
-		return IntrospectCaller{}, ErrIntrospectCallerDenied
 	}
 	slog.Info("introspect caller authenticated", "tenant_id", tenantID, "client_id", clientID)
 	return IntrospectCaller{

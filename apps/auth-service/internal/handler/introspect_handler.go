@@ -19,15 +19,10 @@ import (
 
 // Introspector 是 HTTP 端点所需的决策 seam。
 // 生产由本进程的 grpcserver.Server 实现——与 gRPC Authorize 共用同一份逻辑，
-// 避免 HTTP 与 gRPC 两条路径给出不同结论。
+// 且 AuthorizeClaims 直接消费已按受控 audience 完成的单次验签结果，不再重复 RSA 验签。
 type Introspector interface {
 	Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error)
-}
-
-// audienceIntrospector 允许判定器使用调用方已校验的 OAuth audience 验签，
-// 避免把第三方资源服务器的自定义 audience token 误用 AUTH_RESOURCE_AUDIENCE 验签。
-type audienceIntrospector interface {
-	AuthorizeForAudience(ctx context.Context, req *authpb.AuthorizeRequest, audience string) (*authpb.AuthorizeResponse, error)
+	AuthorizeClaims(ctx context.Context, req *authpb.AuthorizeRequest, claims oidc.TokenClaims) (*authpb.AuthorizeResponse, error)
 }
 
 // IntrospectInput 是集中式策略判定的请求体。身份不传 userID——由 token 解析，不可伪造。
@@ -285,8 +280,9 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 		PermissionAction:   strings.TrimSpace(in.PermissionAction),
 	}
 	var resp *authpb.AuthorizeResponse
-	if scoped, ok := r.introspector.(audienceIntrospector); ok {
-		resp, err = scoped.AuthorizeForAudience(ctx, authReq, audience)
+	if claimsErr == nil {
+		// 单次验签：直接把已按受控 audience 验签的 claims 交给判定器，不再做第二次 RSA 验签。
+		resp, err = r.introspector.AuthorizeClaims(ctx, authReq, claims)
 	} else {
 		resp, err = r.introspector.Authorize(ctx, authReq)
 	}

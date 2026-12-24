@@ -61,6 +61,7 @@ type OIDCRouter struct {
 	flow           *oidc.Flow
 	keys           *oidc.KeyManager
 	clients        ClientReader
+	clientAuth     *oidc.ClientAuthenticator
 	auth           *usecase.AuthUsecase
 	issuer         string
 	sessions       sso.Store // 会话存储：SSO 会话与静默认证的唯一来源
@@ -146,7 +147,8 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 	r := &OIDCRouter{
 		surface: deps.Surface,
 		flow:    deps.Flow, keys: deps.Keys, clients: deps.Clients,
-		auth: deps.Auth, issuer: deps.Issuer,
+		clientAuth: oidc.NewClientAuthenticator(deps.Clients),
+		auth:       deps.Auth, issuer: deps.Issuer,
 		admission: tenantadmission.MustAdmission(deps.Admission),
 		limiter:   deps.Limiter, auditor: deps.Auditor,
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
@@ -646,16 +648,8 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			protocolFail(w, err)
 		}
 	}
-	if err := client.Check("authorization_code", authReq.Scope, authReq.Resource); err != nil {
+	if err := oidc.ValidateAuthorizationRequest(client, &authReq); err != nil {
 		redirectError(err)
-		return
-	}
-	if !sliceContains(strings.Fields(authReq.Scope), "openid") {
-		redirectError(oidc.ProtocolError("invalid_scope", "openid scope is required"))
-		return
-	}
-	if authReq.ResponseType != "code" {
-		redirectError(oidc.ProtocolError("unsupported_response_type", "only code is supported"))
 		return
 	}
 	// R-11：解析标准 step-up 参数；JAR 的 request 与 claims 参数仍不支持。
@@ -673,10 +667,6 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	stepUp, err := ParseStepUp(q)
 	if err != nil {
 		redirectError(oidc.ProtocolError("invalid_request", "unsupported prompt/max_age/acr_values"))
-		return
-	}
-	if err := authReq.Validate(); err != nil {
-		redirectError(oidc.ProtocolError("invalid_request", err.Error()))
 		return
 	}
 
@@ -1018,27 +1008,12 @@ func (r *OIDCRouter) clientCredentials(c *gin.Context, form url.Values, dpopJKT 
 	if dpopJKT != "" {
 		ctx = oidc.WithDPoP(ctx, dpopJKT)
 	}
-	// 调用方认证必须先于任何服务账户/权限查询：否则未认证请求也能靠
-	// 「client 不存在 / 非服务账户 / RBAC 不含某 scope」的响应差异枚举
-	// client_id 与权限集。不存在、类型不符、secret 错误统一同一个 401，
-	// 只有认证通过之后才允许暴露 ServiceAccountID 与 RBAC 的判定结果。
-	invalidClient := &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}
-	client, err := r.clients.GetByClientID(ctx, tenant, id)
+	// 调用方认证委托给统一的 oidc.ClientAuthenticator，先于服务账户/权限查询完成，
+	// 防止靠「client 不存在 / 非服务账户 / RBAC 不含某 scope」响应差异枚举客户端。
+	client, err := r.clientAuth.Authenticate(ctx, tenant, id, "client_secret_basic", secret,
+		oidc.ClientAuthPolicy{ConfidentialOnly: true})
 	if err != nil {
-		if errors.Is(err, oidc.ErrClientNotFound) {
-			protocolFail(w, invalidClient)
-			return
-		}
-		// 基础设施故障必须保持 fail-closed 503，不能伪装成认证失败。
 		protocolFail(w, err)
-		return
-	}
-	if client == nil {
-		protocolFail(w, invalidClient)
-		return
-	}
-	if err := client.Authenticate("client_secret_basic", secret); err != nil {
-		protocolFail(w, invalidClient)
 		return
 	}
 	if client.ServiceAccountID == "" {
@@ -1157,58 +1132,41 @@ func (r *OIDCRouter) revokeTenant(c *gin.Context, token string) (string, error) 
 	}
 }
 
-// revokeCaller 认证撤销端点的调用方。client 不存在、租户不符、类型/认证方式不匹配
-// 与 secret 错误返回同一个 401，调用方无法据此判断 client_id 是否真实存在。
+// revokeCaller 委托给统一的 oidc.ClientAuthenticator 认证撤销端点调用方。
 func (r *OIDCRouter) revokeCaller(req *http.Request, tenantID string) (*oidc.Client, error) {
-	invalid := &oidc.OAuthError{Code: "invalid_client", Description: "client authentication failed", Status: 401}
 	creds, err := parseFormClientAuth(req, req.PostForm, clientAuthOptions{
 		rejectAssertion: true, missingClientAsUnauthorized: true, badEncodingAsUnauthorized: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	clientID, method, secret := creds.ClientID, creds.Method, creds.Secret
-	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
-	if err != nil {
-		if !errors.Is(err, oidc.ErrClientNotFound) {
-			return nil, err
-		}
-		return nil, invalid
-	}
-	if client == nil || client.TenantID != tenantID || client.ClientID != clientID {
-		return nil, invalid
-	}
-	if err := client.Authenticate(method, secret); err != nil {
-		return nil, invalid
-	}
-	return client, nil
+	return r.clientAuth.Authenticate(req.Context(), tenantID, creds.ClientID, creds.Method, creds.Secret, oidc.ClientAuthPolicy{})
 }
 
-// revokeAccessToken 只撤销调用方自己的 access token：验签必须通过调用方已登记的
-// audience，且 claims 的租户与 client_id 与调用方一致。别人的 token 不撤销，
-// 返回 revoked:false；只有权威状态不可用时才上抛 503，不把它伪装成「没这个 token」。
+// revokeAccessToken 只撤销调用方自己的 access token：单次 RSA 验签后校验
+// audience 落在调用方已登记范围且租户/client_id 一致，消除按 audience 数量的 O(N) 验签循环。
 func (r *OIDCRouter) revokeAccessToken(ctx context.Context, tenantID string, client *oidc.Client, token string) (bool, error) {
-	for _, audience := range client.ResourceAudiences {
-		claims, err := r.keys.VerifyAccessToken(ctx, token, audience)
-		if err != nil {
-			if errors.Is(err, oidc.ErrRevocationUnavailable) {
-				return false, response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
-			}
-			continue
-		}
-		if claims.TenantID != tenantID || claims.ClientID != client.ClientID {
-			return false, nil
-		}
-		// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
-		if err := r.revocation.Revoke(ctx, platformcred.Scope{
-			TenantID: claims.TenantID, UserID: claims.Subject,
-			JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
-		}); err != nil {
-			return false, err
-		}
-		return true, nil
+	if len(client.ResourceAudiences) == 0 {
+		return false, nil
 	}
-	return false, nil
+	claims, err := r.keys.VerifyAccessTokenAnyAudience(ctx, token)
+	if err != nil {
+		if errors.Is(err, oidc.ErrRevocationUnavailable) {
+			return false, response.NewAPIError(response.CodeStateUnavailable, "credential state unavailable", nil)
+		}
+		return false, nil
+	}
+	if !audienceInScope(client.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID || claims.ClientID != client.ClientID {
+		return false, nil
+	}
+	// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。
+	if err := r.revocation.Revoke(ctx, platformcred.Scope{
+		TenantID: claims.TenantID, UserID: claims.Subject,
+		JTI: claims.JTI, Target: platformcred.TargetToken, Reason: platformcred.ReasonLogout,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // revokeRefreshToken 只撤销调用方自己的 refresh token。归属校验用的是存储里的

@@ -106,7 +106,16 @@ func (r *Resolver) Resolve(ctx context.Context, token, requestedTenant string) (
 	}
 	claims, err := r.verifier.VerifyToken(ctx, token)
 	if err != nil {
-		return Resolved{}, reasonForVerifyError(err), err
+		return Resolved{}, ReasonForVerifyError(err), err
+	}
+	return r.ResolveClaims(ctx, claims, requestedTenant)
+}
+
+// ResolveClaims 在已完成验签的 TokenClaims 上执行租户绑定、准入与账号启用检查。
+// 供 HTTP /oauth2/authorize-check 复用同一次验签结果，消除重复 RSA 验签与临时 Resolver 分配。
+func (r *Resolver) ResolveClaims(ctx context.Context, claims oidc.TokenClaims, requestedTenant string) (Resolved, string, error) {
+	if r == nil {
+		return Resolved{}, ReasonStateUnavailable, nil
 	}
 
 	identityTenant := claims.TenantID
@@ -163,8 +172,8 @@ func (r *Resolver) Resolve(ctx context.Context, token, requestedTenant string) (
 	return partial, "", nil
 }
 
-// reasonForVerifyError 是验签错误到原因码的唯一分类入口（全哨兵匹配，不嗅探文本）。
-func reasonForVerifyError(err error) string {
+// ReasonForVerifyError 是验签错误到原因码的唯一分类入口（全哨兵匹配，不嗅探文本）。
+func ReasonForVerifyError(err error) string {
 	switch {
 	case errors.Is(err, oidc.ErrAccountDisabled):
 		return ReasonUserDisabled

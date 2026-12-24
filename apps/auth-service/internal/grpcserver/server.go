@@ -362,42 +362,24 @@ func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTok
 // 鉴权拒绝（策略不放行）返回 allowed=false 且 error_code 为空；认证/系统失败
 // 返回 error_code 供调用方区分。
 func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
-	return s.authorizeWithResolver(ctx, req, s.identity)
+	return s.authorizeResolved(ctx, req, func(ctx context.Context, token, targetTenant string) (identity.Resolved, string, error) {
+		return s.identity.Resolve(ctx, token, targetTenant)
+	})
 }
 
-// AuthorizeForAudience 在显式受控的 OAuth audience 上执行同一份权威判定，
-// 供 HTTP /oauth2/authorize-check 在验证调用方 resource_audiences 后使用。
-// audience 必须由服务端从已认证调用方的登记范围选出，绝不能来自未认证输入。
-func (s *Server) AuthorizeForAudience(ctx context.Context, req *authpb.AuthorizeRequest, audience string) (*authpb.AuthorizeResponse, error) {
-	audience = strings.TrimSpace(audience)
-	if audience == "" {
-		return s.authorizeWithResolver(ctx, req, s.identity)
-	}
-	if av, ok := s.verifier.(interface {
-		VerifyAccessToken(ctx context.Context, token, audience string) (oidc.TokenClaims, error)
-	}); ok {
-		resolver := identity.New(identity.Deps{
-			Verifier:  pinnedAudienceVerifier{verifier: av, audience: audience},
-			States:    s.states,
-			Admission: s.admission,
-		})
-		return s.authorizeWithResolver(ctx, req, resolver)
-	}
-	return s.authorizeWithResolver(ctx, req, s.identity)
+// AuthorizeClaims 在调用方已按受控 audience 完成单次验签的 claims 上执行同一份权威判定，
+// 消除 /oauth2/authorize-check 的二次 RSA 验签与每请求 Resolver 分配。
+func (s *Server) AuthorizeClaims(ctx context.Context, req *authpb.AuthorizeRequest, claims oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
+	return s.authorizeResolved(ctx, req, func(ctx context.Context, _, targetTenant string) (identity.Resolved, string, error) {
+		return s.identity.ResolveClaims(ctx, claims, targetTenant)
+	})
 }
 
-type pinnedAudienceVerifier struct {
-	verifier interface {
-		VerifyAccessToken(ctx context.Context, token, audience string) (oidc.TokenClaims, error)
-	}
-	audience string
-}
-
-func (v pinnedAudienceVerifier) VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error) {
-	return v.verifier.VerifyAccessToken(ctx, token, v.audience)
-}
-
-func (s *Server) authorizeWithResolver(ctx context.Context, req *authpb.AuthorizeRequest, resolver *identity.Resolver) (*authpb.AuthorizeResponse, error) {
+func (s *Server) authorizeResolved(
+	ctx context.Context,
+	req *authpb.AuthorizeRequest,
+	resolve func(ctx context.Context, token, targetTenant string) (identity.Resolved, string, error),
+) (*authpb.AuthorizeResponse, error) {
 	deny := func(code string) (*authpb.AuthorizeResponse, error) {
 		return &authpb.AuthorizeResponse{Allowed: false, ErrorCode: code}, nil
 	}
@@ -408,7 +390,7 @@ func (s *Server) authorizeWithResolver(ctx context.Context, req *authpb.Authoriz
 		return deny(CodeValidation)
 	}
 
-	resolved, reason, cause := resolver.Resolve(ctx, req.GetToken(), req.GetTenantId())
+	resolved, reason, cause := resolve(ctx, req.GetToken(), req.GetTenantId())
 	// 目标租户与身份所属域不同且已完成租户绑定时，identity 返回 ReasonTenantMismatch，
 	// 但事实是完整的。只有平台授权路径可以带着这个事实继续；绑定失败的 mismatch
 	// 与其余路径一律按拒绝处理，不能带着未绑定的 context 调平台 checker。

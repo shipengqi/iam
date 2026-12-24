@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,24 +52,8 @@ func (r *OIDCRouter) par(c *gin.Context) {
 		protocolFail(w, err)
 		return
 	}
-	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
+	client, err := r.clientAuth.Authenticate(req.Context(), tenantID, clientID, method, secret, oidc.ClientAuthPolicy{})
 	if err != nil {
-		if !errors.Is(err, oidc.ErrClientNotFound) {
-			protocolFail(w, err)
-			return
-		}
-		// 未知客户端与密码错误返回同一个错误：PAR 不提供客户端枚举面。
-		protocolFail(w, &oidc.OAuthError{Code: "invalid_client",
-			Description: "client authentication failed", Status: http.StatusUnauthorized})
-		return
-	}
-	if client == nil {
-		protocolFail(w, &oidc.OAuthError{Code: "invalid_client",
-			Description: "client authentication failed", Status: http.StatusUnauthorized})
-		return
-	}
-	// 调用方认证与 authorize 完全同源：PAR 不是匿名投递箱。
-	if err := client.Authenticate(method, secret); err != nil {
 		protocolFail(w, err)
 		return
 	}
@@ -86,24 +69,11 @@ func (r *OIDCRouter) par(c *gin.Context) {
 		protocolFail(w, oidc.ProtocolError("invalid_request", "redirect_uri is not registered"))
 		return
 	}
-	if authReq.Resource == "" {
-		authReq.Resource = oidc.UserinfoAudience
-		form.Set("resource", authReq.Resource)
-	}
-	// 授权参数在这里完成全部校验，authorize 阶段不再重复判断：
-	// 注册范围、grant、audience、PKCE 格式任何一项不合法都提前失败。
-	if err := client.Check("authorization_code", authReq.Scope, authReq.Resource); err != nil {
+	if err := oidc.ValidateAuthorizationRequest(client, &authReq); err != nil {
 		protocolFail(w, err)
 		return
 	}
-	if !sliceContains(strings.Fields(authReq.Scope), "openid") {
-		protocolFail(w, oidc.ProtocolError("invalid_scope", "openid scope is required"))
-		return
-	}
-	if err := authReq.Validate(); err != nil {
-		protocolFail(w, oidc.ProtocolError("invalid_request", err.Error()))
-		return
-	}
+	form.Set("resource", authReq.Resource)
 	requestURI, err := r.pushed.Push(req.Context(), parstore.Record{
 		TenantID: tenantID, ClientID: clientID, Params: form,
 	})

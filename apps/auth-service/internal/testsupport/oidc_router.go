@@ -51,6 +51,10 @@ func (DenyIntrospector) Authorize(context.Context, *authpb.AuthorizeRequest) (*a
 	return &authpb.AuthorizeResponse{Allowed: false}, nil
 }
 
+func (DenyIntrospector) AuthorizeClaims(context.Context, *authpb.AuthorizeRequest, oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
+	return &authpb.AuthorizeResponse{Allowed: false}, nil
+}
+
 // OIDCRouterOptions overrides the baseline in-memory adapters for a focused
 // test. Every field left zero keeps the baseline value.
 type OIDCRouterOptions struct {
