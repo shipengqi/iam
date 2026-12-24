@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -140,8 +141,15 @@ func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, ticket sessionTicke
 	if err := c.AllowEnrollment(challenge); err != nil {
 		return loginDelivery{}, err
 	}
-	// 确认也会消费因子输入：原证据必须在确认前有效。
+	// 上一轮确认已成功固化但审计/签发失败而重试时，直接走交付，不重复消费 TOTP 时间步。
+	if challenge.Verified {
+		return c.finish(ctx, ticket, challenge, token, challenge.AuthContext(), true, secure)
+	}
+	// 确认也会消费因子输入：原证据与组织因子策略必须在确认前有效。
 	if err := c.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
+		return loginDelivery{}, err
+	}
+	if err := c.completion.CheckFactorAllowed(ctx, challenge.TenantID, challenge.UserID, domain.OrgMFAFactorTOTP); err != nil {
 		return loginDelivery{}, err
 	}
 	confirmer, ok := c.factors.(mfaConfirmer)
@@ -203,6 +211,9 @@ func (c *mfaComplete) ReissueStepUp(ctx context.Context, tenantID, userID string
 func (c *mfaComplete) ConfirmSession(ctx context.Context, tenantID, userID string,
 	base authn.Context, code string, secure bool) (reissuedSession, error) {
 	if err := c.ValidateOriginal(ctx, base); err != nil {
+		return reissuedSession{}, err
+	}
+	if err := c.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err != nil {
 		return reissuedSession{}, err
 	}
 	confirmer, ok := c.factors.(mfaConfirmer)

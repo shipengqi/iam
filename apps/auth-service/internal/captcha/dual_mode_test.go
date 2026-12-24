@@ -94,15 +94,28 @@ func TestGateKindCannotDowngrade(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &answer); err != nil || len(answer.Points) == 0 {
 		t.Fatalf("decode answer: %v", err)
 	}
+	points := make([]captcha.Point, 0, len(answer.Points))
+	for _, pt := range answer.Points {
+		points = append(points, captcha.Point{X: pt.X, Y: pt.Y})
+	}
 	p := answer.Points[0]
 	rearm(t, store, ch.ID, clickScope(""), raw)
 	err = gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{ID: ch.ID, Text: "any-text"})
 	if !isValidation(err) {
 		t.Fatalf("downgrade attempt must be rejected: %v", err)
 	}
+	// 多目标点选只传单个 (X, Y) 必须被拒绝，不能绕过剩余目标点。
+	if len(points) > 1 {
+		rearm(t, store, ch.ID, clickScope(""), raw)
+		if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
+			ID: ch.ID, X: p.X, Y: p.Y,
+		}); !isValidation(err) {
+			t.Fatalf("single-point submission for multi-point click challenge must be rejected: %v", err)
+		}
+	}
 	rearm(t, store, ch.ID, clickScope(""), raw)
 	if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
-		ID: ch.ID, X: p.X, Y: p.Y,
+		ID: ch.ID, Points: points,
 	}); err != nil {
 		t.Fatalf("correct coordinate: %v", err)
 	}

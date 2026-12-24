@@ -306,26 +306,41 @@ func (p AlipayProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 	if token.IsFailure() {
 		return nil, fmt.Errorf("federation: alipay token error: %s", token.Error.Msg)
 	}
-	info, err := client.UserInfoShare(ctx, alipay.UserInfoShare{AuthToken: token.AccessToken})
-	if err != nil {
-		return nil, err
-	}
-	// 业务失败（令牌失效、权限不足等）同样以 HTTP 200 返回，只能靠响应体判定：
-	// 不检查就会把空档案当成成功身份交付（AUTH-32）。
-	if info.IsFailure() {
-		return nil, fmt.Errorf("federation: alipay userinfo error: %s", info.Error.Msg)
+	var info *alipay.UserInfoShareRsp
+	// scope=auth_base 仅授权静默获取 user_id/open_id，支付宝不允许调 UserInfoShare。
+	if !strings.EqualFold(strings.TrimSpace(cfg.Alipay.Scope), "auth_base") {
+		info, err = client.UserInfoShare(ctx, alipay.UserInfoShare{AuthToken: token.AccessToken})
+		if err != nil {
+			return nil, err
+		}
+		// 业务失败（令牌失效、权限不足等）同样以 HTTP 200 返回，只能靠响应体判定：
+		// 不检查就会把空档案当成成功身份交付（AUTH-32）。
+		if info.IsFailure() {
+			return nil, fmt.Errorf("federation: alipay userinfo error: %s", info.Error.Msg)
+		}
 	}
 	subject := token.UserId
-	if subject == "" {
+	if subject == "" && info != nil {
 		subject = info.UserId
 	}
 	if subject == "" {
-		return nil, errors.New("federation: alipay response has no user_id")
+		subject = token.OpenId
+	}
+	if subject == "" {
+		return nil, errors.New("federation: alipay response has no user_id or open_id")
 	}
 	claims := map[string]any{
-		"sub": subject, "user_id": subject, "union_id": token.UnionId,
-		"open_id": token.OpenId, "nick_name": info.NickName,
-		"user_name": info.Username, "mobile": info.Mobile, "avatar": info.Avatar,
+		"sub": subject, "user_id": token.UserId, "union_id": token.UnionId,
+		"open_id": token.OpenId,
+	}
+	if info != nil {
+		if claims["user_id"] == "" {
+			claims["user_id"] = info.UserId
+		}
+		claims["nick_name"] = info.NickName
+		claims["user_name"] = info.Username
+		claims["mobile"] = info.Mobile
+		claims["avatar"] = info.Avatar
 	}
 	return &domain.FederatedIdentity{
 		Subject:     claim(claims, cfg.Mapping.Subject, "sub"),

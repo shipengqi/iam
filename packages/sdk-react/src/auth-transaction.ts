@@ -283,12 +283,14 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
             return await authorize();
           }
           if (result.challenge) {
-            // 服务端重签：purpose=enroll 表示恢复码/首登绑定已进入受限重绑，
-            // 清掉旧绑定视图并保持在 mfa 屏；purpose=login 只换 token 续试。
-            patch(result.challenge.purpose === "enroll"
-              ? { challenge: result.challenge, enrollment: null }
-              : { challenge: result.challenge });
-            if (result.challenge.purpose === "enroll") effects.navigate("mfa");
+            // 服务端重签：purpose=enroll 表示有效恢复码/首登绑定已进入受限重绑，
+            // 清掉旧绑定视图与错误横幅并导航到 mfa 屏；purpose=login 表示验证码输错，换 token 续试。
+            if (result.challenge.purpose === "enroll") {
+              patch({ challenge: result.challenge, enrollment: null, error: null });
+              effects.navigate("mfa");
+              return { status: "mfa-required", challenge: result.challenge };
+            }
+            patch({ challenge: result.challenge });
           } else {
             patch({ challenge: null }); // 次数用尽：要求重新输密码。
           }

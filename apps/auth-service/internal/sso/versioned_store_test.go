@@ -38,6 +38,17 @@ func TestVersionedStoreAppliesGenerationCheckToHandleLookup(t *testing.T) {
 	if _, err := stale.Get(context.Background(), "t1", sess.ID); !errors.Is(err, sso.ErrNoSession) {
 		t.Fatalf("stale generation Get = %v, want ErrNoSession", err)
 	}
+	listed, err := stale.ListByUser(context.Background(), "t1", "u1")
+	if err != nil {
+		t.Fatalf("stale ListByUser: %v", err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("stale ListByUser returned %d sessions, want 0", len(listed))
+	}
+	activeListed, err := valid.ListByUser(context.Background(), "t1", "u1")
+	if err != nil || len(activeListed) != 1 {
+		t.Fatalf("valid ListByUser = (%d, %v), want (1, nil)", len(activeListed), err)
+	}
 
 	// 存储故障不是「会话不存在」：必须原样上抛，让入口映射成 503。
 	down := sso.NewVersionedStore(base, staleChecker{err: errors.New("db down")})

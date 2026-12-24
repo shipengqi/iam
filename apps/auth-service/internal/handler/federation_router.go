@@ -2,7 +2,9 @@ package handler
 
 import (
 	"errors"
+	"html"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -149,11 +151,43 @@ func (r *FederationRouter) begin(c *gin.Context) {
 		httpsurface.Fail(c, federationError(err))
 		return
 	}
+	writeBeginResult(c, result)
+}
+
+func writeBeginResult(c *gin.Context, result federation.BeginResult) {
 	if result.RedirectURL != "" && strings.TrimSpace(c.Query("format")) != "json" {
+		if strings.EqualFold(result.Method, http.MethodPost) {
+			writeFederationPostForm(c.Writer, result)
+			return
+		}
 		http.Redirect(c.Writer, c.Request, result.RedirectURL, http.StatusFound)
 		return
 	}
 	response.OK(c.Writer, result)
+}
+
+func writeFederationPostForm(w http.ResponseWriter, result federation.BeginResult) {
+	keys := make([]string, 0, len(result.FormFields))
+	for k := range result.FormFields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(`<!DOCTYPE html><html><body onload="document.forms[0].submit()"><form method="POST" action="`)
+	b.WriteString(html.EscapeString(result.RedirectURL))
+	b.WriteString(`">`)
+	for _, k := range keys {
+		b.WriteString(`<input type="hidden" name="`)
+		b.WriteString(html.EscapeString(k))
+		b.WriteString(`" value="`)
+		b.WriteString(html.EscapeString(result.FormFields[k]))
+		b.WriteString(`">`)
+	}
+	b.WriteString(`<noscript><button type="submit">Continue</button></noscript></form></body></html>`)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(b.String()))
 }
 
 func (r *FederationRouter) callback(c *gin.Context) {
@@ -260,11 +294,7 @@ func (r *FederationRouter) linkBegin(c *gin.Context) {
 		httpsurface.Fail(c, federationError(err))
 		return
 	}
-	if result.RedirectURL != "" && strings.TrimSpace(c.Query("format")) != "json" {
-		http.Redirect(c.Writer, c.Request, result.RedirectURL, http.StatusFound)
-		return
-	}
-	response.OK(c.Writer, result)
+	writeBeginResult(c, result)
 }
 
 func (r *FederationRouter) linkCallback(c *gin.Context) {

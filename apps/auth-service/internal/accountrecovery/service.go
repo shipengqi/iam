@@ -226,7 +226,7 @@ func (s *Service) RequestReset(ctx context.Context, req ResetRequest) error {
 			return err
 		}
 
-		user, err := s.resolveUser(ctx, id)
+		user, err := s.resolveUser(ctx, strings.TrimSpace(req.Identifier))
 		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
 			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
 		}
@@ -307,7 +307,7 @@ func (s *Service) ResendVerification(ctx context.Context, req ResendRequest) err
 		if err := s.throttleRequest(ctx, tenantID, id); err != nil {
 			return err
 		}
-		user, err := s.resolveUser(ctx, id)
+		user, err := s.resolveUser(ctx, strings.TrimSpace(req.Identifier))
 		if err != nil && !errors.Is(err, usecase.ErrUserNotFound) {
 			return response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
 		}
@@ -597,6 +597,11 @@ func (s *Service) resolveUser(ctx context.Context, identifier string) (*domain.U
 		user, err = s.users.GetByPhone(ctx, identifier)
 	default:
 		user, err = s.users.GetByUsername(ctx, identifier)
+		if errors.Is(err, usecase.ErrUserNotFound) {
+			if lowered := strings.ToLower(identifier); lowered != identifier {
+				user, err = s.users.GetByUsername(ctx, lowered)
+			}
+		}
 	}
 	return user, err
 }

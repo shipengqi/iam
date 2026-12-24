@@ -161,8 +161,14 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		States:   deps.States, Admission: deps.Admission,
 	})
 	// 会话管理深模块由已装配的会话存储与撤销 seam 构造；失败即 fail-closed，
-	// 不把不完整模块放进生产路由。
-	mgmt, err := sessionmgmt.New(sessionmgmt.Deps{Sessions: sessions, Revocations: deps.Revocation})
+	// 不把不完整模块放进生产路由。自助撤销单会话/其它设备成功后补发 Back-Channel Logout。
+	mgmt, err := sessionmgmt.New(sessionmgmt.Deps{
+		Sessions:    sessions,
+		Revocations: deps.Revocation,
+		OnRevoked: func(ctx context.Context, tenantID, userID, handle string) {
+			r.notifySessionLogout(ctx, tenantID, userID, handle, nil)
+		},
+	})
 	if err != nil {
 		panic("handler: session management module: " + err.Error())
 	}
@@ -380,9 +386,27 @@ func (r *OIDCRouter) ssoLogoutAll(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
+	// 在撤销删除会话索引前先读取待通知的会话句柄；读取失败不阻塞权威下线。
+	var handles []string
+	if r.sessions != nil {
+		if active, err := r.sessions.ListByUser(req.Context(), subject.TenantID, subject.UserID); err == nil {
+			for _, sess := range active {
+				if sess.Handle != "" {
+					handles = append(handles, sess.Handle)
+				}
+			}
+		}
+	}
+	if subject.SessionHandle != "" && !sliceContains(handles, subject.SessionHandle) {
+		handles = append(handles, subject.SessionHandle)
+	}
 	if err := r.logout().RevokeAll(req.Context(), w, req, subject.TenantID, subject.UserID); err != nil {
 		response.Fail(w, err)
 		return
+	}
+	// 本地权威撤销完成后，为各会话补发 Back-Channel Logout 通知。
+	for _, handle := range handles {
+		r.notifySessionLogout(req.Context(), subject.TenantID, subject.UserID, handle, nil)
 	}
 	response.OK(w, map[string]string{"message": "logged out everywhere"})
 }
@@ -1142,7 +1166,13 @@ func (r *OIDCRouter) revokeCaller(req *http.Request, tenantID string) (*oidc.Cli
 	}
 	clientID, method, secret := creds.ClientID, creds.Method, creds.Secret
 	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
-	if err != nil || client == nil || client.TenantID != tenantID || client.ClientID != clientID {
+	if err != nil {
+		if !errors.Is(err, oidc.ErrClientNotFound) {
+			return nil, err
+		}
+		return nil, invalid
+	}
+	if client == nil || client.TenantID != tenantID || client.ClientID != clientID {
 		return nil, invalid
 	}
 	if err := client.Authenticate(method, secret); err != nil {

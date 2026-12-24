@@ -93,9 +93,13 @@ func TestLoginSwitchesFromImageToBehaviorCaptcha(t *testing.T) {
 	if err := caps.Save(ctx, ch.ID, scope, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	p := answer.Points[0]
+	pts := make([]captcha.Point, 0, len(answer.Points))
+	for _, pt := range answer.Points {
+		pts = append(pts, captcha.Point{X: pt.X, Y: pt.Y})
+	}
+	ptsJSON, _ := json.Marshal(pts)
 	w = postLogin(t, router, `{"identifier":"13800000001","password":"Str0ng!Pass",`+
-		`"captcha_id":"`+ch.ID+`","captcha_x":`+itoa(p.X)+`,"captcha_y":`+itoa(p.Y)+`}`)
+		`"captcha_id":"`+ch.ID+`","captcha_points":`+string(ptsJSON)+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("behavior challenge completes login: status = %d, body = %s", w.Code, w.Body.String())
 	}

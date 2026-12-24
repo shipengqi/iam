@@ -109,7 +109,7 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 		return nil, err
 	}
 	if err := s.repo.CreateRole(ctx, role); err != nil {
-		return nil, err
+		return nil, mapConflict(err, "role code already exists")
 	}
 	return role, nil
 }
@@ -148,7 +148,7 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 		return nil, err
 	}
 	if err := s.repo.UpdateRole(ctx, role); err != nil {
-		return nil, err
+		return nil, mapConflict(err, "role code already exists")
 	}
 	return role, nil
 }
@@ -190,7 +190,7 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 		return nil, err
 	}
 	if err := s.repo.CreatePermission(ctx, p); err != nil {
-		return nil, err
+		return nil, mapConflict(err, "permission code already exists")
 	}
 	return p, nil
 }
@@ -284,23 +284,23 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if strings.TrimSpace(in.UserID) == "" || strings.TrimSpace(in.RoleID) == "" {
 		return nil, errValidation("user_id and role_id are required")
 	}
-	// 绑定引用的 user / role / org 必须属于当前租户。仓储的 CreateBinding 只校验
-	// binding 自身的 TenantID（由 ctx 填入，恒等通过），不会校验被引实体；缺少这层
-	// 校验就能把跨租户 userID/roleID/orgID 绑进本租户，形成越权或脏数据。
-	// 用带租户上下文的 scoped 查询取回实体：跨租户 ID 查不到即返回 ErrNotFound。
-	if err := s.validateBindingRefs(ctx, tenantID, in); err != nil {
+	// 先执行调用方路由与目标作用域鉴权，避免无权限/越界调用方借 404/409 枚举租户内用户、组织或 SoD 规则。
+	if err := s.preAuthorizeBindingScope(ctx, tenantID, in.OrgID, in.Inherit); err != nil {
 		return nil, err
 	}
-	if err := s.enforceSOD(ctx, tenantID, in.UserID, in.RoleID); err != nil {
+	if err := s.validateBindingRefs(ctx, tenantID, in); err != nil {
 		return nil, err
 	}
 	if err := s.authorizeBinding(ctx, "post", in.RoleID, in.OrgID, in.Inherit); err != nil {
 		return nil, err
 	}
+	if err := s.enforceSOD(ctx, tenantID, in.UserID, in.RoleID); err != nil {
+		return nil, err
+	}
 	b := &domain.RoleBinding{TenantID: tenantID, UserID: in.UserID, RoleID: in.RoleID,
 		OrgID: in.OrgID, Inherit: in.Inherit}
 	if err := s.repo.CreateBinding(ctx, b); err != nil {
-		return nil, err
+		return nil, mapConflict(err, "role binding already exists")
 	}
 	return b, nil
 }

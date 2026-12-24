@@ -84,7 +84,7 @@ export function ScopeRail({ title, nodes, selected, onSelect }: {
 }) {
   const tree = useOrgTree(nodes, selected);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const total = nodes.reduce((sum, node) => sum + node.org.memberCount, 0);
+  const total = nodes.reduce((sum, node) => sum + (node.org.memberCount ?? 0), 0);
   const selectedName = nodes.find((node) => node.org.id === selected)?.org.name ?? t("common.all");
 
   useEffect(() => {

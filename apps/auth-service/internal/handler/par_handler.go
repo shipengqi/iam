@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,8 +54,17 @@ func (r *OIDCRouter) par(c *gin.Context) {
 		return
 	}
 	client, err := r.clients.GetByClientID(req.Context(), tenantID, clientID)
-	if err != nil || client == nil {
+	if err != nil {
+		if !errors.Is(err, oidc.ErrClientNotFound) {
+			protocolFail(w, err)
+			return
+		}
 		// 未知客户端与密码错误返回同一个错误：PAR 不提供客户端枚举面。
+		protocolFail(w, &oidc.OAuthError{Code: "invalid_client",
+			Description: "client authentication failed", Status: http.StatusUnauthorized})
+		return
+	}
+	if client == nil {
 		protocolFail(w, &oidc.OAuthError{Code: "invalid_client",
 			Description: "client authentication failed", Status: http.StatusUnauthorized})
 		return

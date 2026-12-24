@@ -18,8 +18,8 @@ export interface Org {
   parentId: string | null;
   /** 服务端物化路径。UI 不解析、不展示它；层级由 org-directory 按 parentId 解释。 */
   path: string;
-  memberCount: number;
-  bindingCount: number;
+  memberCount: number | null;
+  bindingCount: number | null;
   status: OrganizationStatus;
 }
 

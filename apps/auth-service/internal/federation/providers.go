@@ -93,6 +93,14 @@ func claim(claims map[string]any, mapping string, fallbacks ...string) string {
 		if !ok || v == nil {
 			continue
 		}
+		if list, ok := v.([]string); ok {
+			for _, item := range list {
+				if s := strings.TrimSpace(item); s != "" {
+					return s
+				}
+			}
+			continue
+		}
 		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
 			return s
 		}
@@ -220,6 +228,10 @@ func stringMap(claims map[string]any) map[string]string {
 	out := make(map[string]string, len(claims))
 	for key, value := range claims {
 		if value == nil {
+			continue
+		}
+		if list, ok := value.([]string); ok {
+			out[key] = strings.Join(list, ",")
 			continue
 		}
 		out[key] = fmt.Sprint(value)
@@ -378,12 +390,16 @@ func (p CASProvider) Begin(ctx context.Context, _ *domain.IdentityProvider, cfg 
 	if cfg.CAS == nil || cfg.CAS.BaseURL == "" {
 		return BeginResult{}, errors.New("federation: cas base_url is required")
 	}
+	serviceURL := callbackURL
+	if explicit := strings.TrimSpace(cfg.CAS.ServiceURL); explicit != "" {
+		serviceURL = p.CallbackURL(explicit, state)
+	}
 	u, err := url.Parse(strings.TrimSuffix(cfg.CAS.BaseURL, "/") + "/login")
 	if err != nil {
 		return BeginResult{}, err
 	}
 	q := u.Query()
-	q.Set("service", callbackURL)
+	q.Set("service", serviceURL)
 	q.Set("state", state)
 	u.RawQuery = q.Encode()
 	return BeginResult{RedirectURL: u.String()}, nil
@@ -397,12 +413,16 @@ func (p CASProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvide
 	if ticket == "" {
 		return nil, errors.New("federation: missing CAS ticket")
 	}
+	serviceURL := callbackURL
+	if explicit := strings.TrimSpace(cfg.CAS.ServiceURL); explicit != "" {
+		serviceURL = p.CallbackURL(explicit, req.URL.Query().Get("state"))
+	}
 	u, err := url.Parse(strings.TrimSuffix(cfg.CAS.BaseURL, "/") + "/serviceValidate")
 	if err != nil {
 		return nil, err
 	}
 	q := u.Query()
-	q.Set("service", callbackURL)
+	q.Set("service", serviceURL)
 	q.Set("ticket", ticket)
 	u.RawQuery = q.Encode()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -430,12 +450,14 @@ func (p CASProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvide
 	}
 	claims := map[string]any{"sub": result.User}
 	for key, values := range result.Attributes {
-		if len(values) > 0 {
+		if len(values) == 1 {
 			claims[key] = values[0]
+		} else if len(values) > 1 {
+			claims[key] = values
 		}
 	}
 	return &domain.FederatedIdentity{
-		Subject:     result.User,
+		Subject:     claim(claims, cfg.Mapping.Subject, "sub"),
 		Email:       claim(claims, cfg.Mapping.Email, "email"),
 		Phone:       claim(claims, cfg.Mapping.Phone, "phone"),
 		DisplayName: claim(claims, cfg.Mapping.DisplayName, "displayName"),
@@ -504,7 +526,7 @@ func (p LDAPProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvid
 		return nil, response.NewAPIError(response.CodeValidation, "invalid JSON body", nil)
 	}
 	if in.Username == "" || in.Password == "" {
-		return nil, errors.New("federation: username and password are required")
+		return nil, response.NewAPIError(response.CodeValidation, "username and password are required", nil)
 	}
 	conn, err := dialLDAP(ctx, cfg.LDAP.URL)
 	if err != nil {
@@ -524,42 +546,99 @@ func (p LDAPProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvid
 		filter = "(uid=%s)"
 	}
 	filter = strings.ReplaceAll(filter, "%s", ldap.EscapeFilter(in.Username))
+	// 默认拉取常见目录属性（含 Active Directory 的 sAMAccountName），并叠加配置的自定义属性名。
+	attrs := ldapSearchAttrs(cfg)
 	search, err := conn.Search(ldap.NewSearchRequest(
 		cfg.LDAP.BaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-		filter, []string{"dn", "uid", "cn", "mail", "telephoneNumber", "memberOf"}, nil,
+		filter, attrs, nil,
 	))
 	if err != nil {
 		return nil, err
 	}
 	if len(search.Entries) != 1 {
-		return nil, errors.New("federation: ldap user not found or ambiguous")
+		return nil, response.NewAPIError(response.CodeUnauthorized, "invalid ldap credentials", nil)
 	}
 	entry := search.Entries[0]
 	if err := conn.Bind(entry.DN, in.Password); err != nil {
-		return nil, errors.New("federation: invalid ldap credentials")
+		if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+			return nil, response.NewAPIError(response.CodeUnauthorized, "invalid ldap credentials", nil)
+		}
+		return nil, err
 	}
 	attr := func(names ...string) string {
 		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
 			if value := entry.GetAttributeValue(name); value != "" {
 				return value
 			}
 		}
 		return ""
 	}
-	subject := attr("uid", "sAMAccountName", "cn")
+	claims := map[string]any{}
+	for _, a := range entry.Attributes {
+		if len(a.Values) == 1 {
+			claims[a.Name] = a.Values[0]
+		} else if len(a.Values) > 1 {
+			claims[a.Name] = a.Values
+		}
+	}
+	subject := attr(cfg.Mapping.Subject, "uid", "sAMAccountName", "cn")
 	if subject == "" {
 		subject = in.Username
 	}
-	claims := map[string]any{
-		"sub": subject, "email": attr("mail"), "phone": attr("telephoneNumber"),
-		"name": attr("cn"), "groups": entry.GetAttributeValues("memberOf"),
+	email := attr(cfg.LDAP.EmailAttr, cfg.Mapping.Email, "mail")
+	phone := attr(cfg.LDAP.PhoneAttr, cfg.Mapping.Phone, "telephoneNumber")
+	displayName := attr(cfg.LDAP.NameAttr, cfg.Mapping.DisplayName, "cn")
+	claims["sub"] = subject
+	if email != "" {
+		claims["email"] = email
+	}
+	if phone != "" {
+		claims["phone"] = phone
+	}
+	if displayName != "" {
+		claims["name"] = displayName
+	}
+	if groups := entry.GetAttributeValues("memberOf"); len(groups) > 0 {
+		claims["groups"] = groups
 	}
 	return &domain.FederatedIdentity{
-		Subject: subject, Email: claim(claims, cfg.Mapping.Email, "email"),
+		Subject:     subject,
+		Email:       claim(claims, cfg.Mapping.Email, "email"),
 		Phone:       claim(claims, cfg.Mapping.Phone, "phone"),
 		DisplayName: claim(claims, cfg.Mapping.DisplayName, "name"),
 		Groups:      groupsClaim(claims, cfg.Mapping.Groups), Claims: stringMap(claims),
 	}, nil
+}
+
+func ldapSearchAttrs(cfg domain.IdPConfig) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, 12)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	for _, name := range []string{"dn", "uid", "sAMAccountName", "cn", "mail", "telephoneNumber", "memberOf"} {
+		add(name)
+	}
+	if cfg.LDAP != nil {
+		add(cfg.LDAP.EmailAttr)
+		add(cfg.LDAP.PhoneAttr)
+		add(cfg.LDAP.NameAttr)
+	}
+	add(cfg.Mapping.Subject)
+	add(cfg.Mapping.Email)
+	add(cfg.Mapping.Phone)
+	add(cfg.Mapping.DisplayName)
+	add(cfg.Mapping.Groups)
+	return out
 }
 
 // SAMLProvider 是 SAML 2.0 Service Provider（支持 Redirect 绑定发起与 POST ACS 响应）。
@@ -680,13 +759,20 @@ func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg do
 	if err != nil {
 		return nil, err
 	}
-	return &saml.ServiceProvider{
+	sp := &saml.ServiceProvider{
 		EntityID: prefix + "/saml/" + url.PathEscape(provider.Key),
 		Key:      p.key, Certificate: p.cert,
 		MetadataURL: *metadataURL, AcsURL: *acsURL, SloURL: *sloURL,
 		IDPMetadata:                metadata,
 		AllowInsecureSOAPEndpoints: cfg.SAML.AllowInsecureSOAPEndpoints,
-	}, nil
+	}
+	if format := strings.TrimSpace(cfg.SAML.NameIDFormat); format != "" {
+		sp.AuthnNameIDFormat = saml.NameIDFormat(format)
+	}
+	if cfg.SAML.SignatureVerification {
+		sp.RejectSHA1Signatures = true
+	}
+	return sp, nil
 }
 
 func (p *SAMLProvider) Begin(ctx context.Context, provider *domain.IdentityProvider, cfg domain.IdPConfig, _ string, state string, stateData *StateData) (BeginResult, error) {
@@ -694,17 +780,39 @@ func (p *SAMLProvider) Begin(ctx context.Context, provider *domain.IdentityProvi
 	if err != nil {
 		return BeginResult{}, err
 	}
-	authReq, err := sp.MakeAuthenticationRequest(sp.GetSSOBindingLocation(saml.HTTPRedirectBinding),
-		saml.HTTPRedirectBinding, saml.HTTPPostBinding)
-	if err != nil {
-		return BeginResult{}, err
+	if redirectLoc := sp.GetSSOBindingLocation(saml.HTTPRedirectBinding); redirectLoc != "" {
+		authReq, err := sp.MakeAuthenticationRequest(redirectLoc, saml.HTTPRedirectBinding, saml.HTTPPostBinding)
+		if err != nil {
+			return BeginResult{}, err
+		}
+		stateData.RequestID = authReq.ID
+		u, err := authReq.Redirect(state, sp)
+		if err != nil {
+			return BeginResult{}, err
+		}
+		return BeginResult{RedirectURL: u.String()}, nil
 	}
-	stateData.RequestID = authReq.ID
-	u, err := authReq.Redirect(state, sp)
-	if err != nil {
-		return BeginResult{}, err
+	if postLoc := sp.GetSSOBindingLocation(saml.HTTPPostBinding); postLoc != "" {
+		authReq, err := sp.MakeAuthenticationRequest(postLoc, saml.HTTPPostBinding, saml.HTTPPostBinding)
+		if err != nil {
+			return BeginResult{}, err
+		}
+		stateData.RequestID = authReq.ID
+		xmlBytes, err := xml.Marshal(authReq)
+		if err != nil {
+			return BeginResult{}, err
+		}
+		encoded := base64.StdEncoding.EncodeToString(xmlBytes)
+		return BeginResult{
+			RedirectURL: postLoc,
+			Method:      http.MethodPost,
+			FormFields: map[string]string{
+				"SAMLRequest": encoded,
+				"RelayState":  state,
+			},
+		}, nil
 	}
-	return BeginResult{RedirectURL: u.String()}, nil
+	return BeginResult{}, errors.New("federation: saml IdP metadata has no supported SSO binding")
 }
 
 func (p *SAMLProvider) Authenticate(ctx context.Context, provider *domain.IdentityProvider, cfg domain.IdPConfig, _ string, req *http.Request, stateData StateData) (*domain.FederatedIdentity, error) {
@@ -715,6 +823,9 @@ func (p *SAMLProvider) Authenticate(ctx context.Context, provider *domain.Identi
 	assertion, err := sp.ParseResponse(req, []string{stateData.RequestID})
 	if err != nil {
 		return nil, err
+	}
+	if cfg.SAML != nil && cfg.SAML.WantAssertionsSigned && assertion.Signature == nil {
+		return nil, errors.New("federation: saml assertion signature is required")
 	}
 	subject := ""
 	if assertion.Subject != nil && assertion.Subject.NameID != nil {
@@ -727,11 +838,12 @@ func (p *SAMLProvider) Authenticate(ctx context.Context, provider *domain.Identi
 			for _, value := range attribute.Values {
 				values = append(values, value.Value)
 			}
-			if len(values) > 0 {
+			if len(values) == 1 {
 				claims[attribute.Name] = values[0]
-				if len(values) > 1 {
-					claims[attribute.Name+"_list"] = values
-				}
+			} else if len(values) > 1 {
+				// 保留多值属性本身，避免 groupsClaim(claims, "groups") 截断为单个元素。
+				claims[attribute.Name] = values
+				claims[attribute.Name+"_list"] = values
 			}
 		}
 	}

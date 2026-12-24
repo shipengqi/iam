@@ -105,10 +105,13 @@ func TestGateBehaviorUsesConfiguredTypeAndCoordinates(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &answer); err != nil || len(answer.Points) == 0 {
 		t.Fatalf("decode answer: %v", err)
 	}
-	point := answer.Points[0]
+	points := make([]captcha.Point, 0, len(answer.Points))
+	for _, pt := range answer.Points {
+		points = append(points, captcha.Point{X: pt.X, Y: pt.Y})
+	}
 	rearm(t, store, challenge.ID, clickScope(""), raw)
 	if err := gate.Check(context.Background(), admitted("behavior"), nil, captcha.Input{
-		ID: challenge.ID, X: point.X, Y: point.Y,
+		ID: challenge.ID, Points: points,
 	}); err != nil {
 		t.Fatalf("correct coordinate: %v", err)
 	}

@@ -95,7 +95,7 @@ func (r *GormRBACRepository) CreateRole(ctx context.Context, role *domain.Role) 
 		}
 		now := time.Now().UTC()
 		role.CreatedAt, role.UpdatedAt = now, now
-		return s.Create(role).Error
+		return duplicateError(s.Create(role).Error)
 
 	})
 }
@@ -188,11 +188,11 @@ func (r *GormRBACRepository) UpdateRole(ctx context.Context, role *domain.Role) 
 			return err
 		}
 		role.UpdatedAt = time.Now().UTC()
-		return s.Model(&domain.Role{}).Where("id = ? AND tenant_id = ?", role.ID, role.TenantID).
+		return duplicateError(s.Model(&domain.Role{}).Where("id = ? AND tenant_id = ?", role.ID, role.TenantID).
 			Updates(map[string]any{
 				"code": role.Code, "name": role.Name, "description": role.Description,
 				"parent_id": role.ParentID, "updated_at": role.UpdatedAt,
-			}).Error
+			}).Error)
 
 	})
 }
@@ -265,7 +265,7 @@ func (r *GormRBACRepository) CreatePermission(ctx context.Context, p *domain.Per
 			p.ID = uuid.NewString()
 		}
 		p.CreatedAt = time.Now().UTC()
-		return s.Create(p).Error
+		return duplicateError(s.Create(p).Error)
 
 	})
 }
@@ -369,7 +369,7 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 				b.MembershipID = nil
 			}
 			b.RevokedAt = nil
-			return tx.Create(b).Error
+			return duplicateError(tx.Create(b).Error)
 		})
 
 	})

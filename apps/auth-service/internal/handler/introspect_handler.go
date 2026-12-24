@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -81,6 +82,14 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 	})
 }
 
+func isStateUnavailableError(err error) bool {
+	if errors.Is(err, oidc.ErrRevocationUnavailable) {
+		return true
+	}
+	var apiErr *response.APIError
+	return errors.As(err, &apiErr) && apiErr.HTTPStatus >= 500
+}
+
 // audienceInScope 报告 token 的任一 audience 是否落在调用方登记的范围内。
 // 调用方登记多个 audience 时只需一次交集判定，不需要为每个 audience 重做验签。
 func audienceInScope(registered, tokenAudiences []string) bool {
@@ -137,7 +146,11 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(c.Request.Context()))
 	caller, err := r.introspectAuth.Authenticate(ctx, tenantID, clientID, secret)
 	if err != nil {
-		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
+		if errors.Is(err, ErrIntrospectCallerDenied) {
+			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
+			return
+		}
+		writeOAuthError(c.Writer, http.StatusServiceUnavailable, "temporarily_unavailable", "authoritative state unavailable")
 		return
 	}
 	// 调用方只能 introspect 自己登记的 audience 的 token；没有登记时无权限。
@@ -148,7 +161,15 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 	// 验签只做一次：调用方登记多个 audience 时逐个重试会把同一份 RSA 验签
 	// 重复 N 次，而 audience 归属在已验签的 claims 上判定结论完全相同。
 	claims, err := r.keys.VerifyAccessTokenAnyAudience(ctx, token)
-	if err != nil || !audienceInScope(caller.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID {
+	if err != nil {
+		if isStateUnavailableError(err) {
+			writeOAuthError(c.Writer, http.StatusServiceUnavailable, "temporarily_unavailable", "authoritative state unavailable")
+			return
+		}
+		writeIntrospection(c.Writer, inactive)
+		return
+	}
+	if !audienceInScope(caller.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID {
 		writeIntrospection(c.Writer, inactive)
 		return
 	}
@@ -215,7 +236,11 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(c.Request.Context()))
 	caller, err := r.introspectAuth.Authenticate(ctx, tenantID, clientID, secret)
 	if err != nil {
-		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
+		if errors.Is(err, ErrIntrospectCallerDenied) {
+			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
+			return
+		}
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "client store unavailable", nil))
 		return
 	}
 	// 调用方只能判定自己登记 resource_audiences 内的 audience；没有登记就是没有

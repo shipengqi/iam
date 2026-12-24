@@ -94,21 +94,28 @@ func (c *oidcDiscoveryCache) client(ctx context.Context, cfg sdk.Config) (*sdk.C
 		return client, nil
 	}
 	// 同一个 IdP 的并发首次登录只应触发一次 discovery：其余请求等这一次的
-	// 结果，而不是各打一遍 well-known。discovery 是网络调用，不能持锁进行，
-	// 否则慢 IdP 会把所有租户的登录串行化。
-	value, err, _ := c.group.Do(key, func() (any, error) {
+	// 结果，而不是各打一遍 well-known。discovery 使用脱离单个请求取消信号的
+	// 有界上下文，避免首个调用方断开连接把同组等待的其它请求一并 cancel。
+	ch := c.group.DoChan(key, func() (any, error) {
 		if client, ok := c.get(key); ok {
 			return client, nil
 		}
-		client, err := c.newClient(ctx, cfg)
+		discCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), federationHTTPTimeout)
+		defer cancel()
+		client, err := c.newClient(discCtx, cfg)
 		if err != nil {
 			return nil, err
 		}
 		c.put(key, client)
 		return client, nil
 	})
-	if err != nil {
-		return nil, err
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*sdk.Client), nil
 	}
-	return value.(*sdk.Client), nil
 }

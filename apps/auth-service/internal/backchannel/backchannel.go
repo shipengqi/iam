@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -78,11 +79,20 @@ func New(rdb *redis.Client, signer *oidc.KeyManager) *Notifier {
 	}
 	return &Notifier{
 		rdb: rdb, signer: signer,
-		client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}},
+		// 拨号期 SSRF 防护：禁止代理、禁止重定向，且只允许连接可路由公网单播地址。
+		client:    netguard.NewPublicHTTPClient(5 * time.Second),
 		BaseDelay: time.Second, MaxRetry: 5, Poll: 250 * time.Millisecond, Lease: 30 * time.Second,
 	}
+}
+
+// SetHTTPClient 允许测试在本地 httptest.Server 上注入客户端；生产构造始终走 netguard 公网校验。
+func (n *Notifier) SetHTTPClient(client *http.Client) {
+	if client == nil {
+		return
+	}
+	n.mu.Lock()
+	n.client = client
+	n.mu.Unlock()
 }
 
 // jti 只由稳定事实派生：同一会话对同一客户端的重复登出不会生成新事件，

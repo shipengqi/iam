@@ -77,6 +77,7 @@ func TestE2BackchannelRealRedis(t *testing.T) {
 		BackChannelLogoutURI: rp.URL + "/backchannel", BackChannelLogoutSessionRequired: true,
 	}
 	n := backchannel.New(rdb, keys)
+	n.SetHTTPClient(rp.Client())
 	n.BaseDelay = 50 * time.Millisecond
 	n.Poll = 20 * time.Millisecond
 	n.MaxRetry = 3

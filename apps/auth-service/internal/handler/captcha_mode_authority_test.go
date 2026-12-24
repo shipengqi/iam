@@ -76,12 +76,16 @@ func TestLoginCaptchaKindComesFromRecord(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &answer2); err != nil || len(answer2.Points) == 0 {
 		t.Fatalf("decode second answer: %v", err)
 	}
-	p2 := answer2.Points[0]
+	pts := make([]captcha.Point, 0, len(answer2.Points))
+	for _, pt := range answer2.Points {
+		pts = append(pts, captcha.Point{X: pt.X, Y: pt.Y})
+	}
+	ptsJSON, _ := json.Marshal(pts)
 	if err := caps.Save(ctx, ch2.ID, scope, raw, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	w = postLogin(t, router, `{"identifier":"13800000001","password":"Str0ng!Pass",`+
-		`"captcha_id":"`+ch2.ID+`","captcha_x":`+itoa(p2.X)+`,"captcha_y":`+itoa(p2.Y)+`}`)
+		`"captcha_id":"`+ch2.ID+`","captcha_points":`+string(ptsJSON)+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("correct coordinates: status = %d, body = %s", w.Code, w.Body.String())
 	}

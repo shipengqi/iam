@@ -34,6 +34,15 @@ func mapNotFound(err error, message string) error {
 	return err
 }
 
+func mapConflict(err error, message string) error {
+	if errors.Is(err, repository.ErrDuplicateCode) {
+		apiErr := response.NewAPIError(response.CodeConflict, message, nil)
+		apiErr.Cause = err
+		return apiErr
+	}
+	return err
+}
+
 // UserService handles the shared User Account and Organization Membership
 // write intents. The module owns a UserAccount write module and the
 // authoritative assignment scope; neither is optional at construction.

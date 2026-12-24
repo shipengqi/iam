@@ -130,7 +130,7 @@ export function OrgsPage() {
                   <p className="subtle">{t("orgs.pathSummary", {
                     path: activeDirectory.ancestors(selected.id).map((org) => org.name).join(" / ") || "—",
                     children: directory.children(selected.id).length,
-                    members: selected.memberCount,
+                    members: selected.memberCount ?? "—",
                   })}</p>
                 </div>
                 <div className="head-actions">
@@ -139,8 +139,8 @@ export function OrgsPage() {
                 </div>
               </div>
               <div className="two-col" style={{ borderTop: "1px solid var(--iam-selected)", paddingTop: 14 }}>
-                <div className="card"><div className="subtle">{t("orgs.members")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.memberCount}</div></div>
-                <div className="card"><div className="subtle">{t("orgs.roleBindings")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.bindingCount}</div></div>
+                <div className="card"><div className="subtle">{t("orgs.members")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.memberCount ?? "—"}</div></div>
+                <div className="card"><div className="subtle">{t("orgs.roleBindings")}</div><div className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{selected.bindingCount ?? "—"}</div></div>
               </div>
               <div style={{ marginTop: 14 }}>
                 {/* 每个组织一个独立面板实例：切换组织即重挂载，不沿用上一个组织的草稿与基准。 */}
@@ -160,7 +160,7 @@ export function OrgsPage() {
       {selected && confirming ? (
         <ConfirmDialog
           title={`${t("common.delete")} · ${selected.name}`}
-          description={t("orgs.confirmDelete", { name: selected.name, members: selected.memberCount, bindings: selected.bindingCount })}
+          description={t("orgs.confirmDelete", { name: selected.name, members: selected.memberCount ?? "—", bindings: selected.bindingCount ?? "—" })}
           requireText={selected.name}
           onClose={() => setConfirming(false)}
           onConfirm={() => removeOrg(selected.id).then((result) => { if (result.ok) setScope(null); })}

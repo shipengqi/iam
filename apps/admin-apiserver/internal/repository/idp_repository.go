@@ -65,7 +65,10 @@ func (r *GormIdentityProviderRepository) Create(ctx context.Context, provider *d
 		if err != nil {
 			return err
 		}
-		return scoped.Create(&record).Error
+		if err := scoped.Create(&record).Error; err != nil {
+			return duplicateError(err)
+		}
+		return nil
 	})
 }
 
@@ -125,7 +128,14 @@ func (r *GormIdentityProviderRepository) Update(ctx context.Context, key, name, 
 		if err != nil {
 			return err
 		}
-		return scoped.Model(&domain.IdentityProvider{}).Where(&domain.IdentityProvider{Key: key}).Updates(updates).Error
+		res := scoped.Model(&domain.IdentityProvider{}).Where(&domain.IdentityProvider{Key: key}).Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
 	})
 }
 
@@ -135,7 +145,14 @@ func (r *GormIdentityProviderRepository) Delete(ctx context.Context, key string)
 		if err != nil {
 			return err
 		}
-		return scoped.Where(&domain.IdentityProvider{Key: key}).Delete(&domain.IdentityProvider{}).Error
+		res := scoped.Where(&domain.IdentityProvider{Key: key}).Delete(&domain.IdentityProvider{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
 	})
 }
 

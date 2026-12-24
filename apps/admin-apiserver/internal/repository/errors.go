@@ -30,7 +30,7 @@ func duplicateError(err error) error {
 		return ErrDuplicateCode
 	}
 	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "duplicate key") || strings.Contains(msg, "duplicate entry") {
+	if strings.Contains(msg, "duplicate key") || strings.Contains(msg, "duplicate entry") || strings.Contains(msg, "unique constraint failed") {
 		return ErrDuplicateCode
 	}
 	return err

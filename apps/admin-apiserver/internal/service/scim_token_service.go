@@ -101,5 +101,5 @@ func (s *SCIMTokenService) Revoke(ctx context.Context, id string) error {
 	if err := s.tokenAuthority(ctx, "revokeSCIMToken"); err != nil {
 		return err
 	}
-	return s.repo.Revoke(ctx, id)
+	return mapNotFound(s.repo.Revoke(ctx, id), "scim token not found")
 }

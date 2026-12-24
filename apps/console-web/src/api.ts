@@ -154,6 +154,10 @@ function list(value: unknown): Json[] {
   return Array.isArray(value) ? value.filter((item): item is Json => !!item && typeof item === "object") : [];
 }
 
+function optionalCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function orgView(raw: Json): Org {
   return {
     id: text(raw.id),
@@ -161,8 +165,8 @@ function orgView(raw: Json): Org {
     code: text(raw.code),
     parentId: raw.parent_id == null ? null : text(raw.parent_id),
     path: text(raw.path),
-    memberCount: 0,
-    bindingCount: 0,
+    memberCount: optionalCount(raw.member_count),
+    bindingCount: optionalCount(raw.binding_count),
     status: organizationStatusFromWire(raw.status),
   };
 }

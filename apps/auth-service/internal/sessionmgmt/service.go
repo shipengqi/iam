@@ -41,19 +41,22 @@ type View struct {
 type Service struct {
 	sessions    sso.Store
 	revocations platformcred.SubjectRevocation
+	onRevoked   func(ctx context.Context, tenantID, userID, handle string)
 }
 
 // Deps 是构造依赖：sessions 与 revocations 必需，缺失在构造期失败。
+// OnRevoked 为可选通知回调（如触发 Back-Channel Logout），仅在本地权威撤销成功后调用。
 type Deps struct {
 	Sessions    sso.Store
 	Revocations platformcred.SubjectRevocation
+	OnRevoked   func(ctx context.Context, tenantID, userID, handle string)
 }
 
 func New(deps Deps) (*Service, error) {
 	if deps.Sessions == nil || deps.Revocations == nil {
 		return nil, errors.New("sessionmgmt: sessions and revocations are required")
 	}
-	return &Service{sessions: deps.Sessions, revocations: deps.Revocations}, nil
+	return &Service{sessions: deps.Sessions, revocations: deps.Revocations, onRevoked: deps.OnRevoked}, nil
 }
 
 // List 返回用户在租户下仍存活的会话展示列表。currentHandle 由入口从可信会话
@@ -139,6 +142,9 @@ func (s *Service) revokeSession(ctx context.Context, tenantID, userID, handle st
 		Target: platformcred.TargetSession, Reason: platformcred.ReasonLogout,
 	})
 	if err == nil {
+		if s.onRevoked != nil {
+			s.onRevoked(ctx, tenantID, userID, handle)
+		}
 		return nil
 	}
 	// 生产 seam 契约保证 503；这里再把未知错误折叠成同一形状，

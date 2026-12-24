@@ -22,6 +22,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -505,7 +506,11 @@ func (b *BindingStore) activeLink(ctx context.Context, tenantID string, src Sour
 
 func (b *BindingStore) activeUser(ctx context.Context, scoped *gorm.DB, tenantID, userID string) (*domain.User, error) {
 	var user domain.User
-	err := scoped.Where("id = ? AND tenant_id = ? AND deleted_at IS NULL AND status = ?", userID, tenantID, domain.AccountActive).First(&user).Error
+	// 在写事务中锁定用户行，串行化同一账号的并发 Bind / Prebind / Unbind，
+	// 防止并发解绑绕过最后一种登录方式保护或同来源写入双 active 行。
+	err := scoped.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND tenant_id = ? AND deleted_at IS NULL AND status = ?", userID, tenantID, domain.AccountActive).
+		First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrAccountNotActive
 	}
@@ -616,6 +621,14 @@ func (b *BindingStore) Prebind(ctx context.Context, tenantID, actorID, userID st
 				return nil
 			}
 			return ErrLinkConflict
+		}
+		// 管理员为同一用户在相同 (provider, source_namespace) 预置新外部主体时，
+		// 先撤销该用户在此来源下的旧有效绑定，确保每来源至多一条 active 行。
+		if err := tx.Model(&domain.Identity{}).
+			Where("user_id = ? AND provider = ? AND source_namespace = ? AND status = ?",
+				userID, src.ProviderKey, src.Namespace, IdentityActive).
+			Update("status", IdentityRevoked).Error; err != nil {
+			return err
 		}
 		metadata, err := encodeMetadata(src, ident, Evidence{
 			CredentialVersion: user.CredentialVersion, ActorID: actorID, Method: MethodAdminPrebind,

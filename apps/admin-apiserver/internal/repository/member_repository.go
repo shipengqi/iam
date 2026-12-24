@@ -221,13 +221,13 @@ func (r *GormMemberRepository) RolesForUsers(ctx context.Context, scope datascop
 		Select("role_bindings.user_id AS user_id, roles.code AS code").
 		Joins("JOIN roles ON roles.id = role_bindings.role_id AND roles.tenant_id = role_bindings.tenant_id").
 		Where("role_bindings.user_id IN ?", userIDs)
-	// EffectiveBindings already constrains the active membership source.
-	q, err = datascope.ScopePredicate(q, scope, "role_bindings.org_id", "")
-	if err != nil {
-		if errors.Is(err, datascope.ErrNoRows) {
+	// 与 ListBindings 共用同一继承作用域谓词：普通绑定看命中组织，继承绑定仅在整棵子树
+	// 均落入调用方可见范围时才可观测，避免把覆盖范围外子树的继承角色泄漏给下级管理员。
+	if !scope.TenantWide {
+		if orgReadScopeEmpty(scope) {
 			return out, nil
 		}
-		return nil, err
+		q = bindingScopePredicate(q, scope)
 	}
 	if err := q.Group("role_bindings.user_id, roles.code").
 		Order("role_bindings.user_id, roles.code").Scan(&rows).Error; err != nil {

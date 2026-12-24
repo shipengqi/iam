@@ -33,6 +33,9 @@ func newTestNotifier(t *testing.T) (*Notifier, *redis.Client, *miniredis.Minired
 		t.Fatal(err)
 	}
 	n := New(rdb, keys)
+	n.SetHTTPClient(&http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}})
 	n.BaseDelay = 2 * time.Second
 	n.Poll = 10 * time.Millisecond
 	n.MaxRetry = 3
@@ -333,6 +336,49 @@ func TestDeliverAbortsOnContextCancellation(t *testing.T) {
 	}
 	if pending != 0 || active != 1 || failed != 0 {
 		t.Fatalf("queue pending=%d active=%d failed=%d, want 0/1/0 (still leased)", pending, active, failed)
+	}
+}
+
+func TestBackchannelBlocksPrivateSSRFTargets(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		_ = rdb.Close()
+		mr.Close()
+	})
+	keys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
+	if _, err := keys.GenerateKey(""); err != nil {
+		t.Fatal(err)
+	}
+	// 默认生产构造器必须拒绝环回/私有地址，不向本地监听端口发出任何请求。
+	n := New(rdb, keys)
+	n.MaxRetry = 1
+	var hit int32
+	rp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hit, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(rp.Close)
+
+	ctx := context.Background()
+	raw := mustJobJSON(t, Job{JTI: "j_ssrf", TenantID: "t1", ClientID: "c1", URI: rp.URL,
+		Subject: "u1", Token: "logout-token", Status: "pending", NextAt: time.Now().Unix()})
+	if err := rdb.ZAdd(ctx, pendingKey, redis.Z{Score: float64(time.Now().Unix()), Member: raw}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	deliverOnce(t, n, rdb, raw)
+	if atomic.LoadInt32(&hit) != 0 {
+		t.Fatalf("SSRF guard failed: loopback RP received %d requests", hit)
+	}
+	st, err := n.Status(ctx, "j_ssrf")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.Status != "failed" {
+		t.Fatalf("status = %+v, want failed", st)
 	}
 }
 

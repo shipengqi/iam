@@ -28,3 +28,15 @@ func TestNoopMailer(t *testing.T) {
 		t.Fatalf("message = %+v", m.Messages[0])
 	}
 }
+
+func TestNewSMTPMailerAllowsUnauthenticatedRelay(t *testing.T) {
+	m, err := mail.NewSMTPMailer(mail.Config{
+		Host:   "127.0.0.1",
+		Port:   1025,
+		From:   "noreply@example.com",
+		UseTLS: false,
+	})
+	if err != nil || m == nil {
+		t.Fatalf("NewSMTPMailer without credentials failed: (%v, %v)", m, err)
+	}
+}

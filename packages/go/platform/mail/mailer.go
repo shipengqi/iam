@@ -42,10 +42,15 @@ type SMTPMailer struct {
 func NewSMTPMailer(cfg Config) (*SMTPMailer, error) {
 	opts := []mail.Option{
 		mail.WithPort(cfg.Port),
-		mail.WithSMTPAuth(mail.SMTPAuthPlain),
-		mail.WithUsername(cfg.Username),
-		mail.WithPassword(cfg.Password),
 		mail.WithTimeout(10 * time.Second),
+	}
+	// 仅在配置了认证凭据时启用 SMTP AUTH，兼容企业内网免认证 SMTP 中继与 Mailpit。
+	if cfg.Username != "" || cfg.Password != "" {
+		opts = append(opts,
+			mail.WithSMTPAuth(mail.SMTPAuthPlain),
+			mail.WithUsername(cfg.Username),
+			mail.WithPassword(cfg.Password),
+		)
 	}
 	if cfg.UseTLS {
 		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSMandatory))

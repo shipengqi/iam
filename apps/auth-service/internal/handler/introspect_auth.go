@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // ErrIntrospectCallerDenied 表示 introspect 调用方凭证无效或越权。
@@ -40,7 +43,17 @@ func (a *ClientIntrospectAuthenticator) Authenticate(ctx context.Context, tenant
 		return IntrospectCaller{}, ErrIntrospectCallerDenied
 	}
 	client, err := a.Clients.GetByClientID(ctx, tenantID, clientID)
-	if err != nil || client == nil {
+	if err != nil {
+		if errors.Is(err, oidc.ErrClientNotFound) {
+			return IntrospectCaller{}, ErrIntrospectCallerDenied
+		}
+		var apiErr *response.APIError
+		if errors.As(err, &apiErr) {
+			return IntrospectCaller{}, apiErr
+		}
+		return IntrospectCaller{}, response.NewAPIError(response.CodeStateUnavailable, "client store unavailable", nil)
+	}
+	if client == nil {
 		return IntrospectCaller{}, ErrIntrospectCallerDenied
 	}
 	// public client / none 认证方法不能作为 introspect 调用方：

@@ -57,6 +57,25 @@ func (s *versionedStore) GetByHandle(ctx context.Context, tid, handle string) (*
 	return session, nil
 }
 
+// ListByUser 过滤掉凭据代际已失效的旧会话，确保改密/全局下线后设备列表不再展示已失效会话。
+func (s *versionedStore) ListByUser(ctx context.Context, tid, uid string) ([]Session, error) {
+	sessions, err := s.Store.ListByUser(ctx, tid, uid)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Session, 0, len(sessions))
+	for i := range sessions {
+		if err := s.check(ctx, tid, &sessions[i]); err != nil {
+			if errors.Is(err, ErrNoSession) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, sessions[i])
+	}
+	return out, nil
+}
+
 func (s *versionedStore) check(ctx context.Context, tid string, session *Session) error {
 	if err := s.checker.Check(ctx, tid, session.UserID, session.CredentialVersion); err != nil {
 		if errors.Is(err, credentialstate.ErrInvalid) {

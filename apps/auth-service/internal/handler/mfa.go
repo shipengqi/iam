@@ -183,8 +183,8 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 		return
 	}
 
-	// 受限绑定事务由 ConfirmEnrollment 独占；其余事务先取得证据再交付。
-	if !challenge.Verified && challenge.PurposeOrDefault() == mfachallenge.PurposeEnroll {
+	// 受限绑定事务由 ConfirmEnrollment 独占（含已确认但待交付的重试）；其余事务先取得证据再交付。
+	if challenge.PurposeOrDefault() == mfachallenge.PurposeEnroll {
 		delivery, err := complete.ConfirmEnrollment(ctx, ticket, challenge, mfaToken, code, secure)
 		if r.failComplete(w, err) {
 			return
@@ -368,6 +368,11 @@ func (r *Router) confirmMfa(c *gin.Context) {
 	sess := subject.Session
 	if sess == nil {
 		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
+		return
+	}
+	// 会话路径确认首码同样按账号扣减限流额度，防止换 IP 暴力猜码。
+	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
+		response.Fail(w, err)
 		return
 	}
 	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)

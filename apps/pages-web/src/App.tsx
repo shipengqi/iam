@@ -107,8 +107,18 @@ export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
         setConfig(tenantConfig.value);
         setConfigFailed(false);
       } else {
-        // 503（地域/租户状态不可用、后端故障）必须显式告知，不能静默按空配置渲染。
-        setConfigFailed(true);
+        // 无显式 tenant_id 且尚未通过邮箱发现租户时，默认兜底租户可能并不存在（404/TENANT_NOT_FOUND）；
+        // 此时不应阻断登录页渲染，让用户通过输入邮箱触发域名租户发现。503 服务故障仍显式告知不可用。
+        const err = tenantConfig.reason as { status?: number; code?: string } | undefined;
+        const missingFallbackTenant = !explicitTenantID && !discoveredTenantID &&
+          (err?.status === 404 || err?.code === "NOT_FOUND" || err?.code === "TENANT_NOT_FOUND" || err?.code === "TENANT_MISSING");
+        if (missingFallbackTenant) {
+          setConfig(null);
+          setConfigFailed(false);
+        } else {
+          // 503（地域/租户状态不可用、后端故障）必须显式告知，不能静默按空配置渲染。
+          setConfigFailed(true);
+        }
       }
     });
     return () => { active = false; };

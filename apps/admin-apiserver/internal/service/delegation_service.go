@@ -178,6 +178,29 @@ func coversScope(scope datascope.Scope, target rbac.Scope) bool {
 	return scope.Covers(target.OrgID, target.Inherit)
 }
 
+// preAuthorizeBindingScope 在查询任何被引用实体之前先校验调用方的路由与目标作用域权限，
+// 防止无权限或跨组织调用方通过 404/409 枚举租户内的用户、角色或组织。
+func (s *RBACAdminService) preAuthorizeBindingScope(ctx context.Context, tenantID, orgID string, inherit bool) error {
+	if _, err := subjectOf(ctx); err != nil {
+		return err
+	}
+	scope, err := s.resolveRouteScope(ctx, "createBinding")
+	if err != nil {
+		return err
+	}
+	if scope.TenantWide {
+		return nil
+	}
+	if strings.TrimSpace(orgID) == "" {
+		return forbidden("binding target exceeds authorized scope")
+	}
+	target := rbac.Scope{TenantID: tenantID, Type: domain.ScopeOrganization, OrgID: orgID, Inherit: inherit}
+	if !target.Valid() || !coversScope(scope, target) {
+		return forbidden("binding target exceeds authorized scope")
+	}
+	return nil
+}
+
 // authorizeBinding applies the same action scope and paired catalog check to
 // granting and revoking, including self-targets and tenant-scoped bindings.
 func (s *RBACAdminService) authorizeBinding(ctx context.Context, action, roleID, orgID string, inherit bool) error {

@@ -94,8 +94,15 @@ func (r *GormSCIMTokenRepository) Revoke(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		return scoped.Model(&domain.SCIMToken{}).Where("id = ?", id).
-			Update("revoked_at", time.Now().UTC()).Error
+		res := scoped.Model(&domain.SCIMToken{}).Where("id = ? AND revoked_at IS NULL", id).
+			Update("revoked_at", time.Now().UTC())
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
 	})
 }
 

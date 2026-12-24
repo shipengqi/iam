@@ -51,9 +51,10 @@ test("TestRecoveryCodeEntersRestrictedRebind", async () => {
   const tx = createAuthTransaction(ops, effects);
   await tx.submit({ kind: "login", identifier: "alice", password: "pw", sso: false });
 
-  // 恢复码（9 位）与 TOTP 走同一个 code 字段，分支由服务端返回的受限挑战决定。
+  // 恢复码（9 位）与 TOTP 走同一个 code 字段，有效恢复码进入受限重绑，不应渲染错误横幅。
   const result = await tx.submit({ kind: "mfa", code: "AAAA-BBBB" });
-  assert.equal(result.status, "failed", "受限重绑尚未完成，绝不交付凭据");
+  assert.equal(result.status, "mfa-required", "有效恢复码应平滑进入受限重绑，既不报错也不交付凭据");
+  assert.equal(tx.state.error, null, "有效恢复码不应展示红色错误横幅");
   assert.equal(tx.state.challenge?.purpose, "enroll");
   assert.equal(tx.state.challenge?.token, "challenge_recovery");
   assert.equal(tx.state.enrollment, null, "进入新一轮重绑必须清掉旧绑定视图");
@@ -79,7 +80,7 @@ test("TestMfaConfirmReplacesChallengeTokenOnRetryAndSucceeds", async () => {
     login: async () => ({
       challenge: { token: "enroll-1", origin: "login", purpose: "enroll", availableFactors: ["totp"] },
     }),
-    mfaConfirm: async (code, token) => {
+    mfaConfirm: async (code: string, token: string) => {
       seenTokens.push(token);
       if (code !== "654321") {
         throw { code: "MFA_INVALID_CODE", details: { mfa_token: "enroll-2" } };

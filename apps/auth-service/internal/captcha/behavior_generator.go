@@ -207,6 +207,10 @@ func verifyClick(raw string, in Input) (bool, error) {
 		}
 		return true, nil
 	}
+	// 多目标点选绝不能只传单个 (x, y) 绕过剩余目标点。
+	if len(answer.Points) != 1 {
+		return false, nil
+	}
 	p := answer.Points[0]
 	return click.Validate(in.X, in.Y, p.X-p.W/2, p.Y-p.H/2, p.W, p.H, padding), nil
 }
