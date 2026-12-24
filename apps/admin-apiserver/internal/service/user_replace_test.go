@@ -45,12 +45,11 @@ func newReasonCapture() *reasonCapture {
 
 type recordingTx struct {
 	calls []string
-	fail  bool
 }
 
-func (t *recordingTx) Within(_ context.Context, fn func(context.Context) error) error {
+func (t *recordingTx) Within(ctx context.Context, fn func(context.Context) error) error {
 	t.calls = append(t.calls, "begin")
-	if err := fn(context.Background()); err != nil {
+	if err := fn(ctx); err != nil {
 		t.calls = append(t.calls, "rollback")
 		return err
 	}
@@ -58,7 +57,7 @@ func (t *recordingTx) Within(_ context.Context, fn func(context.Context) error) 
 	return nil
 }
 
-func newReplaceService(t *testing.T, tx ...service.TransactionRunner) (*service.UserService, *countingRepo, *reasonCapture, *capturingPublisher) {
+func newSCIMProvisioner(t *testing.T, tx ...service.TransactionRunner) (*service.SCIMProvisioner, *countingRepo, *reasonCapture, *capturingPublisher) {
 	t.Helper()
 	repo := &countingRepo{MemoryUserRepository: repository.NewMemoryUserRepository()}
 	u := &domain.User{
@@ -76,16 +75,18 @@ func newReplaceService(t *testing.T, tx ...service.TransactionRunner) (*service.
 	if len(tx) > 0 && tx[0] != nil {
 		deps.Transaction = tx[0]
 	}
-	return service.NewUserService(deps), repo, reasons, publisher
+	userSvc := service.NewUserService(deps)
+	prov := userSvc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
+	return prov, repo, reasons, publisher
 }
 
 func strPtr(s string) *string { return &s }
 
 func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 	tx := &recordingTx{}
-	svc, repo, reasons, publisher := newReplaceService(t, tx)
+	prov, repo, reasons, publisher := newSCIMProvisioner(t, tx)
 
-	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+	got, err := prov.ReplaceUser(userCtx(), "u_1", service.UserReplaceInput{
 		Username: strPtr("new"), Email: strPtr("new@example.com"),
 		Phone: strPtr("13800000002"), Status: strPtr(domain.AccountSuspended),
 		DisplayName: strPtr("新名字"),
@@ -102,19 +103,19 @@ func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 	if len(reasons.reasons) != 1 || reasons.reasons[0] != service.ReasonEmailChanged {
 		t.Fatalf("revocation reasons = %v, want one email_changed", reasons.reasons)
 	}
-	if got.Version != 2 {
-		t.Fatalf("version = %d, want one bump to 2", got.Version)
+	if got.User.Version != 2 {
+		t.Fatalf("version = %d, want one bump to 2", got.User.Version)
 	}
 	if want := []string{"begin", "commit"}; !reflect.DeepEqual(tx.calls, want) {
 		t.Fatalf("transaction calls = %v, want %v", tx.calls, want)
 	}
-	if got.Username != "new" || got.DisplayName != "新名字" || got.Status != domain.AccountSuspended {
-		t.Fatalf("compound change not fully applied: %+v", got)
+	if got.User.Username != "new" || got.User.DisplayName != "新名字" || got.User.Status != domain.AccountSuspended {
+		t.Fatalf("compound change not fully applied: %+v", got.User)
 	}
 }
 
 func TestReplaceClearsVerificationWhenIdentifierChanges(t *testing.T) {
-	svc, repo, _, _ := newReplaceService(t, &recordingTx{})
+	prov, repo, _, _ := newSCIMProvisioner(t, &recordingTx{})
 	stored, err := repo.GetByID(userCtx(), "u_1")
 	if err != nil {
 		t.Fatal(err)
@@ -126,15 +127,15 @@ func TestReplaceClearsVerificationWhenIdentifierChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+	got, err := prov.ReplaceUser(userCtx(), "u_1", service.UserReplaceInput{
 		Email: strPtr("next@example.com"),
 		Phone: strPtr("13800000009"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.EmailVerifiedAt != nil || got.PhoneVerifiedAt != nil {
-		t.Fatalf("changed identifiers inherited verification: %+v", got)
+	if got.User.EmailVerifiedAt != nil || got.User.PhoneVerifiedAt != nil {
+		t.Fatalf("changed identifiers inherited verification: %+v", got.User)
 	}
 	reloaded, err := repo.GetByID(userCtx(), "u_1")
 	if err != nil {
@@ -146,7 +147,7 @@ func TestReplaceClearsVerificationWhenIdentifierChanges(t *testing.T) {
 }
 
 func TestReplaceKeepsVerificationWhenIdentifierUnchanged(t *testing.T) {
-	svc, repo, _, _ := newReplaceService(t, &recordingTx{})
+	prov, repo, _, _ := newSCIMProvisioner(t, &recordingTx{})
 	stored, err := repo.GetByID(userCtx(), "u_1")
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +159,7 @@ func TestReplaceKeepsVerificationWhenIdentifierUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+	got, err := prov.ReplaceUser(userCtx(), "u_1", service.UserReplaceInput{
 		Email: strPtr("old@example.com"),
 		Phone: strPtr("13800000001"),
 		Title: strPtr("Lead"),
@@ -166,15 +167,15 @@ func TestReplaceKeepsVerificationWhenIdentifierUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.EmailVerifiedAt == nil || got.PhoneVerifiedAt == nil {
+	if got.User.EmailVerifiedAt == nil || got.User.PhoneVerifiedAt == nil {
 		t.Fatal("unchanged identifiers must keep their verification timestamps")
 	}
 }
 
 func TestReplaceDependentRowFailurePropagates(t *testing.T) {
-	svc, repo, _, publisher := newReplaceService(t, &recordingTx{})
+	prov, repo, _, publisher := newSCIMProvisioner(t, &recordingTx{})
 	failure := errors.New("extension row unavailable")
-	_, err := svc.Replace(userCtx(), "u_1", service.UserReplaceInput{
+	_, err := prov.ReplaceUser(userCtx(), "u_1", service.UserReplaceInput{
 		DisplayName: strPtr("changed"),
 		WithinTx:    func(context.Context) error { return failure },
 	})
@@ -187,15 +188,13 @@ func TestReplaceDependentRowFailurePropagates(t *testing.T) {
 	if repo.writes != 1 {
 		t.Fatalf("writes = %d, want the account write to have been attempted", repo.writes)
 	}
-	// The in-memory repository has no rollback; production rolls the account
-	// write back through db.Store.Within, which this module delegates to.
 }
 
-func TestDeleteWithCommitsCleanupWithAccount(t *testing.T) {
+func TestDeleteUserWithCommitsCleanupWithAccount(t *testing.T) {
 	tx := &recordingTx{}
-	svc, repo, _, publisher := newReplaceService(t, tx)
+	prov, repo, _, publisher := newSCIMProvisioner(t, tx)
 	calls := []string{}
-	if err := svc.DeleteWith(userCtx(), "u_1", func(context.Context) error {
+	if err := prov.DeleteUserWith(userCtx(), "u_1", 0, func(context.Context) error {
 		calls = append(calls, "cleanup")
 		return nil
 	}); err != nil {

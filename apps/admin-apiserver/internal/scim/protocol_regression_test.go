@@ -95,7 +95,8 @@ func TestSCIMCreateInactiveAndUsernameOnlyAndPatchRemoveAndGroupClear(t *testing
 	tokens := &protocolTokenRepo{token: domain.SCIMToken{
 		ID: "st_1", TenantID: "t_scim", TokenHash: hex.EncodeToString(sum[:]),
 	}}
-	router := NewRouter(userSvc, userRepo, tokens, groupRepo, repository.NewMemorySCIMUserExtRepository())
+	prov := userSvc.SCIMProvisioner(groupRepo, repository.NewMemorySCIMUserExtRepository())
+	router := NewRouter(prov, tokens)
 
 	doReq := func(method, path, body, ifMatch string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
@@ -133,8 +134,8 @@ func TestSCIMCreateInactiveAndUsernameOnlyAndPatchRemoveAndGroupClear(t *testing
 		t.Fatalf("patch remove displayName: status=%d body=%s", wPatch.Code, wPatch.Body.String())
 	}
 
-	// 3) Replace 事务内校验 ExpectedVersion：版本不符返回 ErrVersionConflict → 412
-	if _, err := userSvc.Replace(ctx, created.ID, service.UserReplaceInput{Force: true, ExpectedVersion: 1}); err != repository.ErrVersionConflict {
+	// 3) ReplaceUser 事务内校验 ExpectedVersion：版本不符返回 ErrVersionConflict → 412
+	if _, err := prov.ReplaceUser(ctx, created.ID, service.UserReplaceInput{Force: true, ExpectedVersion: 1}); err != repository.ErrVersionConflict {
 		t.Fatalf("stale ExpectedVersion err = %v, want ErrVersionConflict", err)
 	}
 
@@ -154,6 +155,10 @@ func TestSCIMCreateInactiveAndUsernameOnlyAndPatchRemoveAndGroupClear(t *testing
 	}
 	var g2 scimGroup
 	_ = json.Unmarshal(wG2.Body.Bytes(), &g2)
+	// 内存 SCIM 仓储不再使用 DryRun Postgres 句柄，嵌套组成员必须返回真实展示名。
+	if len(g2.Members) != 1 || g2.Members[0].Display != "Eng" {
+		t.Fatalf("nested group member display = %+v, want Display=Eng", g2.Members)
+	}
 
 	// 嵌套环：给 g1 加入 g2（g2 -> g1 -> g2）必须返回 400 invalidValue，而非 500
 	wCycle := doReq(http.MethodPatch, "/scim/v2/Groups/"+g1.ID,

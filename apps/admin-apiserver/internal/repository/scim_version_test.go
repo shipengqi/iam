@@ -22,7 +22,7 @@ func TestMemorySCIMGroupUpdateRejectsStaleWrite(t *testing.T) {
 	ctx := tenantCtx()
 	repo := repository.NewMemorySCIMGroupRepository()
 	group := &domain.SCIMGroup{ID: "g1", TenantID: "t_lock", DisplayName: "base"}
-	if err := repo.Create(ctx, group); err != nil {
+	if err := repo.CreateWithMembers(ctx, group, nil); err != nil {
 		t.Fatal(err)
 	}
 	stale, err := repo.GetByID(ctx, "g1")
@@ -34,11 +34,11 @@ func TestMemorySCIMGroupUpdateRejectsStaleWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh.DisplayName = "winner"
-	if err := repo.Update(ctx, fresh); err != nil {
+	if err := repo.UpdateWithMembers(ctx, fresh, nil); err != nil {
 		t.Fatalf("first writer must succeed: %v", err)
 	}
 	stale.DisplayName = "loser"
-	if err := repo.Update(ctx, stale); !errors.Is(err, repository.ErrVersionConflict) {
+	if err := repo.UpdateWithMembers(ctx, stale, nil); !errors.Is(err, repository.ErrVersionConflict) {
 		t.Fatalf("stale writer must be rejected with version conflict, got %v", err)
 	}
 	stored, err := repo.GetByID(ctx, "g1")
@@ -56,7 +56,7 @@ func TestMemorySCIMGroupDeleteVersionRejectsStaleDelete(t *testing.T) {
 	ctx := tenantCtx()
 	repo := repository.NewMemorySCIMGroupRepository()
 	group := &domain.SCIMGroup{ID: "g_del", TenantID: "t_lock", DisplayName: "base"}
-	if err := repo.Create(ctx, group); err != nil {
+	if err := repo.CreateWithMembers(ctx, group, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -70,7 +70,7 @@ func TestMemorySCIMGroupDeleteVersionRejectsStaleDelete(t *testing.T) {
 	}
 	// 另一名管理员先用读到的版本更新成功，代次因此推进。
 	fresh.DisplayName = "winner"
-	if err := repo.Update(ctx, fresh); err != nil {
+	if err := repo.UpdateWithMembers(ctx, fresh, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -128,7 +128,7 @@ func TestMemorySCIMGroupConcurrentWritersOnlyOneWins(t *testing.T) {
 	ctx := tenantCtx()
 	repo := repository.NewMemorySCIMGroupRepository()
 	group := &domain.SCIMGroup{ID: "g_race", TenantID: "t_lock", DisplayName: "base"}
-	if err := repo.Create(ctx, group); err != nil {
+	if err := repo.CreateWithMembers(ctx, group, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -150,7 +150,7 @@ func TestMemorySCIMGroupConcurrentWritersOnlyOneWins(t *testing.T) {
 			read.DisplayName = fmt.Sprintf("writer-%d", i)
 			ready.Done()
 			<-start // 所有写者都已持有同一个旧版本后才放行
-			results[i] = repo.Update(ctx, read)
+			results[i] = repo.UpdateWithMembers(ctx, read, nil)
 		}(i)
 	}
 	ready.Wait()
@@ -221,7 +221,7 @@ func TestGormSCIMGroupConcurrentUpdateIntegration(t *testing.T) {
 	ctx := domain.WithTenant(context.Background(), tenantID)
 	repo := repository.NewGormSCIMGroupRepository(db.New(gdb))
 	group := &domain.SCIMGroup{ID: groupID, TenantID: tenantID, DisplayName: "base"}
-	if err := repo.Create(ctx, group); err != nil {
+	if err := repo.CreateWithMembers(ctx, group, nil); err != nil {
 		t.Fatalf("create group: %v", err)
 	}
 	t.Cleanup(func() {
@@ -247,7 +247,7 @@ func TestGormSCIMGroupConcurrentUpdateIntegration(t *testing.T) {
 		go func(i int, w *domain.SCIMGroup) {
 			defer wg.Done()
 			<-start
-			results[i] = repo.Update(ctx, w)
+			results[i] = repo.UpdateWithMembers(ctx, w, nil)
 		}(i, w)
 	}
 	close(start)

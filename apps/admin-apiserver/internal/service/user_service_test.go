@@ -176,46 +176,57 @@ func TestUserCreateRejectsMissingOrg(t *testing.T) {
 	}
 }
 
-// TestUserCreateWithRunsDependentWriteInsideTransaction 守护 ADMIN-19：
+type failingExtRepo struct {
+	*repository.MemorySCIMUserExtRepository
+	saveErr  error
+	insideTx bool
+}
+
+func (r *failingExtRepo) Save(ctx context.Context, ext *domain.SCIMUserExt) error {
+	_, r.insideTx = ctx.Value(txMarkKey{}).(bool)
+	if r.saveErr != nil {
+		return r.saveErr
+	}
+	return r.MemorySCIMUserExtRepository.Save(ctx, ext)
+}
+
+// TestSCIMCreateUserRunsExtWriteInsideTransaction 守护 ADMIN-19：
 // SCIM 建号与 ext 行必须共享一次提交，依赖写看到的 ctx 必须带事务标记。
-func TestUserCreateWithRunsDependentWriteInsideTransaction(t *testing.T) {
+func TestSCIMCreateUserRunsExtWriteInsideTransaction(t *testing.T) {
 	tx := &recordingTransaction{}
 	svc, repo, _ := newUserService(withTransaction(tx))
+	exts := &failingExtRepo{MemorySCIMUserExtRepository: repository.NewMemorySCIMUserExtRepository()}
+	prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), exts)
 
-	var insideTx bool
-	created, err := svc.CreateWith(userCtx(), service.UserCreateInput{
+	created, err := prov.CreateUser(userCtx(), service.UserCreateInput{
 		Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass",
-	}, func(ctx context.Context, u *domain.User) error {
-		_, insideTx = ctx.Value(txMarkKey{}).(bool)
-		if u == nil || u.ID == "" {
-			t.Fatal("dependent write must receive the created account")
-		}
-		return nil
-	})
+	}, strPtr("ext-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !insideTx {
-		t.Fatal("dependent write ran outside the account transaction")
+	if !exts.insideTx {
+		t.Fatal("dependent ext write ran outside the account transaction")
 	}
 	if tx.commits != 1 || tx.rollbacks != 0 {
 		t.Fatalf("transaction = %+v, want one commit", tx)
 	}
-	if stored, err := repo.GetByID(userCtx(), created.ID); err != nil || stored.ID == "" {
+	if stored, err := repo.GetByID(userCtx(), created.User.ID); err != nil || stored.ID == "" {
 		t.Fatalf("account not committed: %v", err)
 	}
 }
 
-// TestUserCreateWithFailsWholeCreateOnDependentWriteError 守护 ADMIN-19：
+// TestSCIMCreateUserFailsWholeCreateOnExtWriteError 守护 ADMIN-19：
 // 依赖写失败必须让整次建号失败，而不是留下「账号在、供给属性缺」的半成品。
-func TestUserCreateWithFailsWholeCreateOnDependentWriteError(t *testing.T) {
+func TestSCIMCreateUserFailsWholeCreateOnExtWriteError(t *testing.T) {
 	boom := errors.New("scim ext write failed")
 	tx := &recordingTransaction{}
 	svc, _, _ := newUserService(withTransaction(tx))
+	exts := &failingExtRepo{MemorySCIMUserExtRepository: repository.NewMemorySCIMUserExtRepository(), saveErr: boom}
+	prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), exts)
 
-	_, err := svc.CreateWith(userCtx(), service.UserCreateInput{
+	_, err := prov.CreateUser(userCtx(), service.UserCreateInput{
 		Phone: "13800000002", Password: "Str0ng!Pass",
-	}, func(context.Context, *domain.User) error { return boom })
+	}, nil)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want dependent-write error", err)
 	}
@@ -224,10 +235,11 @@ func TestUserCreateWithFailsWholeCreateOnDependentWriteError(t *testing.T) {
 	}
 }
 
-// TestUserDeleteWithVersionRejectsStaleVersion 守护 ADMIN-19：
+// TestSCIMDeleteUserRejectsStaleVersion 守护 ADMIN-19：
 // If-Match 的版本判定必须与删除同事务，过期版本不能删除成功。
-func TestUserDeleteWithVersionRejectsStaleVersion(t *testing.T) {
+func TestSCIMDeleteUserRejectsStaleVersion(t *testing.T) {
 	svc, repo, _ := newUserService()
+	prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
 	u, err := svc.Create(userCtx(), service.UserCreateInput{
 		Phone: "13800000003", Password: "Str0ng!Pass",
 	})
@@ -241,7 +253,7 @@ func TestUserDeleteWithVersionRejectsStaleVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = svc.DeleteWithVersion(userCtx(), u.ID, stale, nil)
+	err = prov.DeleteUser(userCtx(), u.ID, stale)
 	apiErr, ok := err.(*response.APIError)
 	if !ok || apiErr.Code != response.CodeConflict {
 		t.Fatalf("stale delete err = %v, want conflict", err)
@@ -258,7 +270,7 @@ func TestUserDeleteWithVersionRejectsStaleVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteWithVersion(userCtx(), u.ID, current.Version, nil); err != nil {
+	if err := prov.DeleteUser(userCtx(), u.ID, current.Version); err != nil {
 		t.Fatalf("current-version delete failed: %v", err)
 	}
 }
@@ -411,8 +423,9 @@ func TestUserBindPhoneClearsVerifiedState(t *testing.T) {
 	}
 }
 
-func TestUserClearIdentifiersClearsVerifiedState(t *testing.T) {
+func TestSCIMClearIdentifiersClearsVerifiedState(t *testing.T) {
 	svc, ur, _ := newUserService()
+	prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Email: "a@x.com", Password: "Str0ng!Pass"})
 	now := time.Now()
 	u.EmailVerifiedAt = &now
@@ -421,10 +434,8 @@ func TestUserClearIdentifiersClearsVerifiedState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := svc.ClearEmail(userCtx(), u.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ClearPhone(userCtx(), u.ID); err != nil {
+	empty := ""
+	if _, err := prov.ReplaceUser(userCtx(), u.ID, service.UserReplaceInput{Email: &empty, Phone: &empty}); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := ur.GetByID(userCtx(), u.ID)
@@ -436,10 +447,7 @@ func TestUserClearIdentifiersClearsVerifiedState(t *testing.T) {
 	}
 
 	// 标识已经清空时再次清除仍是幂等 no-op。
-	if _, err := svc.ClearEmail(userCtx(), u.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ClearPhone(userCtx(), u.ID); err != nil {
+	if _, err := prov.ReplaceUser(userCtx(), u.ID, service.UserReplaceInput{Email: &empty, Phone: &empty}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -31,23 +31,23 @@ const scimTokenTouchInterval = time.Minute
 
 type Router struct {
 	engine      *gin.Engine
-	users       *service.UserService
-	userRepo    repository.UserRepository
+	provisioner *service.SCIMProvisioner
 	tokens      repository.SCIMTokenRepository
-	groups      repository.SCIMGroupRepository
-	userExts    repository.SCIMUserExtRepository
 	userLister  Lister
 	groupLister Lister
 }
 
-func NewRouter(users *service.UserService, userRepo repository.UserRepository, tokens repository.SCIMTokenRepository, groups repository.SCIMGroupRepository, userExts repository.SCIMUserExtRepository) *Router {
+func NewRouter(provisioner *service.SCIMProvisioner, tokens repository.SCIMTokenRepository) *Router {
+	if provisioner == nil || tokens == nil {
+		panic("scim: provisioner and token repository are required")
+	}
 	gin.SetMode(gin.ReleaseMode)
-	r := &Router{engine: gin.New(), users: users, userRepo: userRepo, tokens: tokens, groups: groups, userExts: userExts}
+	r := &Router{engine: gin.New(), provisioner: provisioner, tokens: tokens}
 	if err := r.engine.SetTrustedProxies(httpmiddleware.MustTrustedProxiesFromEnv()); err != nil {
 		panic("scim: configure trusted proxies: " + err.Error())
 	}
-	r.userLister = NewLister(&userSource{router: r})
-	r.groupLister = NewLister(&groupSource{router: r})
+	r.userLister = NewLister(&userSource{provisioner: provisioner})
+	r.groupLister = NewLister(&groupSource{provisioner: provisioner})
 	r.engine.Use(gin.Recovery(), r.authenticate())
 	r.routes()
 	return r

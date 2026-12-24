@@ -28,8 +28,10 @@ func TestAdminWriteAdvancesSCIMETag(t *testing.T) {
 		ID: "t1", TenantID: "t_test", Name: "test",
 		TokenHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now().UTC(),
 	}}
-	router := scim.NewRouter(userSvc, userRepo, tokens,
-		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
+	router := scim.NewRouter(
+		userSvc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository()),
+		tokens,
+	)
 
 	user := createSCIMUser(t, router, plain, "version-user", "ext-version-user")
 	w := request(router, http.MethodGet, "/scim/v2/Users/"+user.ID, plain, "")

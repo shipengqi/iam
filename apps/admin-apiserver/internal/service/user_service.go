@@ -227,6 +227,10 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 			return nil, err
 		}
 	}
+	return s.createAccount(ctx, in)
+}
+
+func (s *UserService) createAccount(ctx context.Context, in UserCreateInput) (*domain.User, error) {
 	phone := strings.TrimSpace(in.Phone)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	username := strings.TrimSpace(in.Username)
@@ -364,31 +368,6 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	return created, nil
 }
 
-// CreateWith 把建号与一个依赖写（SCIM 供给的 ext 行）放进同一个事务。
-//
-// 分开提交时，ext 写失败会留下「账号已存在、供给元数据缺失」的半成品，
-// 重放还会因为唯一性冲突永远补不上（ADMIN-19）。事务由 UserAccount 的
-// TransactionRunner 提供，仓储内部的 UoW 以 savepoint 汇入同一事务。
-func (s *UserService) CreateWith(ctx context.Context, in UserCreateInput,
-	withinTx func(context.Context, *domain.User) error) (*domain.User, error) {
-	var created *domain.User
-	err := s.account.tx.Within(ctx, func(txctx context.Context) error {
-		u, err := s.Create(txctx, in)
-		if err != nil {
-			return err
-		}
-		created = u
-		if withinTx == nil {
-			return nil
-		}
-		return withinTx(txctx, u)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return created, nil
-}
-
 // Get / List 用户查询。
 func (s *UserService) Get(ctx context.Context, id string) (*domain.User, error) {
 	if strings.TrimSpace(id) == "" {
@@ -455,14 +434,6 @@ func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput)
 			return false, nil
 		},
 	})
-}
-
-// Touch 仅推进用户版本与更新时间。供 SCIM PATCH 修改 externalId 等扩展属性
-// 时使用：这类变更不经过 Update/Bind* 等写方法，但必须推进 users.version，
-// 才能让 SCIM 的 If-Match 与管理端写路径看到同一条 ETag。
-// 权威只来自 SCIM 供给通道，管理面不得调用。
-func (s *UserService) Touch(ctx context.Context, id string) (*domain.User, error) {
-	return s.account.Apply(ctx, id, AccountChange{Action: "user.touch"})
 }
 
 // SetStatus 启用/停用用户；停用时发布事件使各实例撤销其会话。
@@ -660,67 +631,6 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 			// 新邮箱尚未验证：必须清空验证时间，否则改绑后可直接接管找回链路。
 			// 这与 accountrecovery.recoverableEmail 的唯一判据保持一致。
 			u.EmailVerifiedAt = nil
-			return false, nil
-		},
-	})
-}
-
-// ClearPhone / ClearEmail 供 SCIM PUT/PATCH 的 remove 语义使用：
-// 清空登录标识同样经过规范化、唯一性与撤销，不允许调用方直接写库。
-// 权威来自 SCIM 供给通道的租户级 Bearer Token（见 scim.Router.authenticate），
-// 不是 RBAC 主体；管理面 HTTP 端点不得调用本方法，否则会绕过 accountAuthority。
-func (s *UserService) ClearPhone(ctx context.Context, id string) (*domain.User, error) {
-	return s.account.Apply(ctx, id, AccountChange{
-		Action: "user.phone_changed",
-		Revoke: ReasonPhoneChanged,
-		Event:  "phone_changed",
-		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if u.Phone == "" && u.PhoneVerifiedAt == nil {
-				return true, nil
-			}
-			u.Phone = ""
-			u.PhoneVerifiedAt = nil
-			return false, nil
-		},
-	})
-}
-
-func (s *UserService) ClearEmail(ctx context.Context, id string) (*domain.User, error) {
-	return s.account.Apply(ctx, id, AccountChange{
-		Action: "user.email_changed",
-		Revoke: ReasonEmailChanged,
-		Event:  "email_changed",
-		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if u.Email == "" && u.EmailVerifiedAt == nil {
-				return true, nil
-			}
-			u.Email = ""
-			u.EmailVerifiedAt = nil
-			return false, nil
-		},
-	})
-}
-
-// SetUsername 供 SCIM 改 userName：补齐 trim、非空与唯一性校验。
-// 与 ClearPhone 相同，权威只来自 SCIM 供给通道，管理面不得调用。
-func (s *UserService) SetUsername(ctx context.Context, id, username string) (*domain.User, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return nil, response.NewAPIError(response.CodeValidation, "username cannot be empty", nil)
-	}
-	return s.account.Apply(ctx, id, AccountChange{
-		Action: "user.username_changed",
-		Event:  "username_changed",
-		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
-			if u.Username == username {
-				return true, nil
-			}
-			if exists, err := s.repo.ExistsByUsername(ctx, username); err != nil {
-				return false, err
-			} else if exists {
-				return false, response.NewAPIError(response.CodeConflict, "username already exists", nil)
-			}
-			u.Username = username
 			return false, nil
 		},
 	})

@@ -110,7 +110,7 @@ func TestGroupGrantWritesBumpPolicyVersionOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := groups.Delete(ctx, group.ID); err != nil {
+	if err := groups.DeleteVersion(ctx, group.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	assertVersion(6)

@@ -14,20 +14,16 @@ func TestSCIMRemoveMembersIsScopedToGroup(t *testing.T) {
 	groups := repository.NewMemorySCIMGroupRepository()
 	first := &domain.SCIMGroup{ID: "g_scope_a", TenantID: "t_scim_scope", DisplayName: "a", Version: 1}
 	second := &domain.SCIMGroup{ID: "g_scope_b", TenantID: "t_scim_scope", DisplayName: "b", Version: 1}
-	if err := groups.Create(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if err := groups.Create(ctx, second); err != nil {
-		t.Fatal(err)
-	}
 	member := []domain.SCIMGroupMember{{TenantID: "t_scim_scope", MemberID: "u_scope", MemberType: "User"}}
-	if err := groups.AddMembers(ctx, first.ID, member); err != nil {
+	if err := groups.CreateWithMembers(ctx, first, member); err != nil {
 		t.Fatal(err)
 	}
-	if err := groups.AddMembers(ctx, second.ID, member); err != nil {
+	if err := groups.CreateWithMembers(ctx, second, member); err != nil {
 		t.Fatal(err)
 	}
-	if err := groups.RemoveMembers(ctx, first.ID, "u_scope"); err != nil {
+	if err := groups.ApplyMemberChanges(ctx, first.ID, []domain.MemberChange{
+		{Kind: domain.MemberChangeRemove, TargetID: "u_scope"},
+	}, first); err != nil {
 		t.Fatal(err)
 	}
 	inFirst, err := groups.ListMembers(ctx, first.ID)
@@ -46,14 +42,10 @@ func TestSCIMNestedGroupCycleRejected(t *testing.T) {
 	groups := repository.NewMemorySCIMGroupRepository()
 	first := &domain.SCIMGroup{ID: "g_cycle_a", TenantID: "t_scim_cycle", DisplayName: "a", Version: 1}
 	second := &domain.SCIMGroup{ID: "g_cycle_b", TenantID: "t_scim_cycle", DisplayName: "b", Version: 1}
-	if err := groups.Create(ctx, first); err != nil {
+	if err := groups.CreateWithMembers(ctx, second, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := groups.Create(ctx, second); err != nil {
-		t.Fatal(err)
-	}
-	// 存储原语先写入 A → B，再尝试通过生产写入口追加 B → A。
-	if err := groups.AddMembers(ctx, first.ID, []domain.SCIMGroupMember{
+	if err := groups.CreateWithMembers(ctx, first, []domain.SCIMGroupMember{
 		{TenantID: "t_scim_cycle", MemberID: second.ID, MemberType: "Group"},
 	}); err != nil {
 		t.Fatal(err)
@@ -73,5 +65,32 @@ func TestSCIMNestedGroupCycleRejected(t *testing.T) {
 	}}}
 	if err := groups.ApplyMemberChanges(ctx, second.ID, self, second); err == nil {
 		t.Fatal("self-referencing group must be rejected")
+	}
+}
+
+// ListByIDs 与 ListGroupsForMembers 必须返回真实展示名与成员映射（不再借 DryRun 丢空名）。
+func TestMemorySCIMGroupBatchReadsReturnRealDisplayNames(t *testing.T) {
+	ctx := domain.WithTenant(context.Background(), "t_scim_batch")
+	groups := repository.NewMemorySCIMGroupRepository()
+	g1 := &domain.SCIMGroup{ID: "g1", TenantID: "t_scim_batch", DisplayName: "Platform Eng", Version: 1}
+	g2 := &domain.SCIMGroup{ID: "g2", TenantID: "t_scim_batch", DisplayName: "Security", Version: 1}
+	if err := groups.CreateWithMembers(ctx, g1, []domain.SCIMGroupMember{
+		{TenantID: "t_scim_batch", MemberID: "u1", MemberType: "User"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := groups.CreateWithMembers(ctx, g2, []domain.SCIMGroupMember{
+		{TenantID: "t_scim_batch", MemberID: "u1", MemberType: "User"},
+		{TenantID: "t_scim_batch", MemberID: "g1", MemberType: "Group"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := groups.ListByIDs(ctx, []string{"g1", "g2"})
+	if err != nil || len(listed) != 2 || listed[0].DisplayName != "Platform Eng" || listed[1].DisplayName != "Security" {
+		t.Fatalf("ListByIDs = %+v, err=%v", listed, err)
+	}
+	byMember, err := groups.ListGroupsForMembers(ctx, []string{"u1"})
+	if err != nil || len(byMember["u1"]) != 2 {
+		t.Fatalf("ListGroupsForMembers = %+v, err=%v", byMember, err)
 	}
 }

@@ -29,9 +29,10 @@ func newSCIMRouterWithUsers(t *testing.T, users ...*domain.User) (*scim.Router, 
 		ID: "t1", TenantID: "t_test", Name: "test",
 		TokenHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now().UTC(),
 	}}
+	userSvc := newUserSvcForTest(userRepo, orgRepo)
 	router := scim.NewRouter(
-		newUserSvcForTest(userRepo, orgRepo), userRepo, tokens,
-		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository(),
+		userSvc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository()),
+		tokens,
 	)
 	return router, plain
 }

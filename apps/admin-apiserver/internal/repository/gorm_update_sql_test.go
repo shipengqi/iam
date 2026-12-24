@@ -162,31 +162,4 @@ func assertSetClause(t *testing.T, query string, must, mustNot []string) {
 
 // Security mutation behavior is verified against both migrated databases in
 // b3_integration_test.go rather than a SQL-shape recording pool.
-
-// SCIM Group 的版本必须由 SQL 原子递增（version + 1），并以读到的版本做 CAS。
-// 改回 `group.Version++` + 绝对写会同时破坏这两个断言。
-func TestGormSCIMGroupUpdateUsesAtomicVersionCAS(t *testing.T) {
-	store, pool := newRecordingStore(t, 1)
-	repo := repository.NewGormSCIMGroupRepository(store)
-	// 回读在替身池下失败是预期；此处只关心写语句的形状。
-	_ = repo.Update(tenantCtx(), &domain.SCIMGroup{ID: "g1", TenantID: "t_lock", DisplayName: "n", Version: 3})
-	queries := pool.updates()
-	if len(queries) != 1 {
-		t.Fatalf("expected exactly one UPDATE, got %v", queries)
-	}
-	q := queries[0]
-	assertSetClause(t, q, []string{"version + 1"}, []string{`"id"`, `"tenant_id"`, `"created_at"`})
-	if !strings.Contains(q, `version = $`) {
-		t.Fatalf("UPDATE must CAS on version: %q", q)
-	}
-}
-
-// CAS 未命中必须返回 409 语义（ErrVersionConflict），不能静默成功。
-func TestGormSCIMGroupUpdateReportsVersionConflict(t *testing.T) {
-	store, _ := newRecordingStore(t, 0)
-	repo := repository.NewGormSCIMGroupRepository(store)
-	err := repo.Update(tenantCtx(), &domain.SCIMGroup{ID: "g1", TenantID: "t_lock", DisplayName: "n", Version: 3})
-	if !errorsIsVersionConflict(err) {
-		t.Fatalf("expected ErrVersionConflict, got %v", err)
-	}
-}
+// SCIM Group atomic CAS SQL shape is verified in scim_group_update_sql_test.go.

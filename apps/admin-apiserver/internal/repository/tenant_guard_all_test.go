@@ -61,8 +61,8 @@ func TestAllTenantGuardsRejectForeignTenant(t *testing.T) {
 		store, _ := newRecordingStore(t, 1)
 		r := repository.NewGormSCIMGroupRepository(store)
 		g := &domain.SCIMGroup{ID: "g1", TenantID: foreign}
-		check("scim_group.create", r.Create(ctx, g))
-		check("scim_group.update", r.Update(ctx, &domain.SCIMGroup{ID: "g1", TenantID: foreign}))
+		check("scim_group.create", r.CreateWithMembers(ctx, g, nil))
+		check("scim_group.update", r.UpdateWithMembers(ctx, &domain.SCIMGroup{ID: "g1", TenantID: foreign}, nil))
 	}
 	{
 		store, _ := newRecordingStore(t, 1)

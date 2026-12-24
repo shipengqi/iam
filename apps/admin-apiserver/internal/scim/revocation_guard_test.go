@@ -31,8 +31,8 @@ func TestSCIMPatchPhoneTriggersCredentialRevocation(t *testing.T) {
 		TokenHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now().UTC(),
 	}}
 	router := scim.NewRouter(
-		userSvc, userRepo, tokens,
-		repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository(),
+		userSvc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository()),
+		tokens,
 	)
 
 	created := request(router, http.MethodPost, "/scim/v2/Users", plain, `{

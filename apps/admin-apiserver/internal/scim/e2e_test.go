@@ -72,9 +72,10 @@ func TestE2ESCIMWithRealDatabase(t *testing.T) {
 	userRepo := repository.NewGormUserRepository(store)
 	orgRepo := repository.NewGormOrgRepository(store)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
+	userSvc := newUserSvcForTest(userRepo, orgRepo)
 	router := scim.NewRouter(
-		newUserSvcForTest(userRepo, orgRepo), userRepo, tokenRepo,
-		repository.NewGormSCIMGroupRepository(store), repository.NewGormSCIMUserExtRepository(store),
+		userSvc.SCIMProvisioner(repository.NewGormSCIMGroupRepository(store), repository.NewGormSCIMUserExtRepository(store)),
+		tokenRepo,
 	)
 
 	w := request(router, http.MethodGet, "/scim/v2/ServiceProviderConfig", token, "")

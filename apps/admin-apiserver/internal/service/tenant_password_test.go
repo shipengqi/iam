@@ -30,6 +30,7 @@ func TestManagementPasswordWritesUseCurrentTenantPolicy(t *testing.T) {
 			policies := &changingTenantConfigs{cfg: domain.DefaultTenantConfig()}
 			deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), policies, testsupport.NewMemberStore(repo))
 			svc := service.NewUserService(deps)
+			prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
 			u, err := svc.Create(userCtx(), service.UserCreateInput{Email: "old@example.com", Password: "OldStr0ng!Password"})
 			if err != nil {
 				t.Fatal(err)
@@ -45,7 +46,7 @@ func TestManagementPasswordWritesUseCurrentTenantPolicy(t *testing.T) {
 				case "reset":
 					return svc.ResetPassword(userCtx(), u.ID, password)
 				default:
-					_, err := svc.Replace(userCtx(), u.ID, service.UserReplaceInput{Password: &password})
+					_, err := prov.ReplaceUser(userCtx(), u.ID, service.UserReplaceInput{Password: &password})
 					return err
 				}
 			}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/admincontract"
@@ -247,19 +248,20 @@ func TestAccountWritesRejectBeforeTargetLookup(t *testing.T) {
 	}
 }
 
-// SCIM provisioning keeps its own authority: the tenant-level Bearer token, not
-// an RBAC subject. Replace/DeleteWith must therefore stay usable without a
-// resolvable RBAC scope, otherwise provisioning breaks.
+// SCIM provisioning keeps its own authority (SCIMProvisioner): the tenant-level
+// Bearer token, not an RBAC subject. SCIMProvisioner must stay usable without a
+// resolvable RBAC scope, while UserService stays strictly RBAC-gated.
 func TestProvisioningWritesDoNotDependOnRBACScope(t *testing.T) {
 	resolver := orgScopedResolver("org_a")
 	svc, ur, _ := newUserService(withScopeResolver(resolver))
 	seed := seedAccount(t, svc)
+	prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
 
 	displayName := "SCIM 同步"
-	if _, err := svc.Replace(accountCtx(), seed.ID, service.UserReplaceInput{DisplayName: &displayName}); err != nil {
+	if _, err := prov.ReplaceUser(accountCtx(), seed.ID, service.UserReplaceInput{DisplayName: &displayName}); err != nil {
 		t.Fatalf("SCIM replace must not be gated by RBAC scope: %v", err)
 	}
-	if err := svc.DeleteWith(accountCtx(), seed.ID, nil); err != nil {
+	if err := prov.DeleteUser(accountCtx(), seed.ID, 0); err != nil {
 		t.Fatalf("SCIM delete must not be gated by RBAC scope: %v", err)
 	}
 	if _, err := ur.GetByID(accountCtx(), seed.ID); err == nil {

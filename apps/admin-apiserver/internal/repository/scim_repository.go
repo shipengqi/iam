@@ -26,17 +26,13 @@ func versionConflictError() error {
 }
 
 // SCIMGroupRepository 保存标准 SCIM Group 资源与成员关系，全部操作在租户上下文内。
+// 写路径只暴露 UoW 保护的事务性意图方法，杜绝绕过策略版本与 outbox 的裸写原语。
 type SCIMGroupRepository interface {
-	Create(ctx context.Context, group *domain.SCIMGroup) error
 	GetByID(ctx context.Context, id string) (*domain.SCIMGroup, error)
-	// ListByIDs 批量读取展示字段；返回 *gorm.DB 由调用方在 repository 包内消费。
-	ListByIDs(ctx context.Context, ids []string) *gorm.DB
+	// ListByIDs 批量读取组展示信息（按 id 列表，返回纯 Go 切片，不泄漏 ORM 句柄）。
+	ListByIDs(ctx context.Context, ids []string) ([]domain.SCIMGroup, error)
 	GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMGroup, error)
 	List(ctx context.Context, offset, limit int) ([]domain.SCIMGroup, error)
-	Count(ctx context.Context) (int, error)
-	// Update 更新资源并递增 version，调用方应先用 GetByID 做 If-Match 校验。
-	Update(ctx context.Context, group *domain.SCIMGroup) error
-	Delete(ctx context.Context, id string) error
 	// DeleteVersion 把 If-Match 的版本判定放进删除事务：expectedVersion 为 0
 	// 表示请求无条件，保持无条件删除；版本已变时返回 ErrVersionConflict。
 	DeleteVersion(ctx context.Context, id string, expectedVersion int64) error
@@ -45,14 +41,12 @@ type SCIMGroupRepository interface {
 	ListMembersForGroups(ctx context.Context, groupIDs []string) ([]domain.SCIMGroupMember, error)
 	// ListGroupEdges 用单条查询读取租户内全部 Group→Group 成员边，供嵌套组环检测使用。
 	ListGroupEdges(ctx context.Context) ([]domain.SCIMGroupMember, error)
-	// ListGroupsForMember 反查用户直接所属的 SCIM Group（用于 User.groups，只读）。
+	// ListGroupsForMember 反查单个用户直接所属的 SCIM Group（用于 User.groups，只读）。
 	ListGroupsForMember(ctx context.Context, memberID string) ([]domain.SCIMGroup, error)
-	ReplaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error
-	AddMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error
-	// RemoveMembers 只删除指定组内的成员，不得跨组扩散。
-	RemoveMembers(ctx context.Context, groupID, memberID string) error
-	// Delete / CreateWithMembers / UpdateWithMembers / ApplyMemberChanges 是生产写入口：
-	// 数据变更、策略版本递增与 outbox 在同一次事务提交；其余单方法只作存储原语。
+	// ListGroupsForMembers 批量反查多个用户直接所属的 SCIM Group，消除列表 N+1。
+	ListGroupsForMembers(ctx context.Context, memberIDs []string) (map[string][]domain.SCIMGroup, error)
+	// CreateWithMembers / UpdateWithMembers / ApplyMemberChanges 是唯一的组写入口：
+	// externalId 唯一性、环检测、数据变更、策略版本递增与 outbox 在同一次 uow 事务提交。
 	CreateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error
 	UpdateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error
 	ApplyMemberChanges(ctx context.Context, groupID string, changes []domain.MemberChange, group *domain.SCIMGroup) error
@@ -61,6 +55,7 @@ type SCIMGroupRepository interface {
 // SCIMUserExtRepository 保存 SCIM 用户专属元数据，身份字段仍以 users 表为准。
 type SCIMUserExtRepository interface {
 	GetByUserID(ctx context.Context, userID string) (*domain.SCIMUserExt, error)
+	ListByUserIDs(ctx context.Context, userIDs []string) (map[string]domain.SCIMUserExt, error)
 	GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMUserExt, error)
 	Save(ctx context.Context, ext *domain.SCIMUserExt) error
 	Delete(ctx context.Context, userID string) error
@@ -76,7 +71,7 @@ func (r *GormSCIMGroupRepository) scoped(ctx context.Context) (*gorm.DB, error) 
 	return db.QueryTenant(ctx, r.store)
 }
 
-func (r *GormSCIMGroupRepository) Create(ctx context.Context, group *domain.SCIMGroup) error {
+func (r *GormSCIMGroupRepository) create(ctx context.Context, group *domain.SCIMGroup) error {
 	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
 		return err
 	}
@@ -92,13 +87,21 @@ func (r *GormSCIMGroupRepository) Create(ctx context.Context, group *domain.SCIM
 	return scoped.Create(group).Error
 }
 
-// ListByIDs 为批量展示名查询构造租户限定句柄；调用方只消费投影列。
-func (r *GormSCIMGroupRepository) ListByIDs(ctx context.Context, ids []string) *gorm.DB {
-	scoped, err := r.scoped(ctx)
-	if err != nil || len(ids) == 0 {
-		return nil
+// ListByIDs 批量读取组展示字段，返回纯 Go 切片。
+func (r *GormSCIMGroupRepository) ListByIDs(ctx context.Context, ids []string) ([]domain.SCIMGroup, error) {
+	if len(ids) == 0 {
+		return []domain.SCIMGroup{}, nil
 	}
-	return scoped.Model(&domain.SCIMGroup{}).Select("id, display_name").Where("deleted_at IS NULL AND id IN ?", ids)
+	scoped, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var groups []domain.SCIMGroup
+	err = scoped.Model(&domain.SCIMGroup{}).
+		Select("id, tenant_id, display_name").
+		Where("deleted_at IS NULL AND id IN ?", ids).
+		Find(&groups).Error
+	return groups, err
 }
 
 func (r *GormSCIMGroupRepository) GetByID(ctx context.Context, id string) (*domain.SCIMGroup, error) {
@@ -137,20 +140,10 @@ func (r *GormSCIMGroupRepository) List(ctx context.Context, offset, limit int) (
 	return groups, err
 }
 
-func (r *GormSCIMGroupRepository) Count(ctx context.Context) (int, error) {
-	scoped, err := r.scoped(ctx)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	err = scoped.Model(&domain.SCIMGroup{}).Where("deleted_at IS NULL").Count(&total).Error
-	return int(total), err
-}
-
-// Update 以调用方读到的 version 做 CAS，并用 gorm.Expr 原子递增，
+// update 以调用方读到的 version 做 CAS，并用 gorm.Expr 原子递增，
 // 两步都在同一条 UPDATE 内完成——不再「读出来 +1 再绝对写」，并发写不会互相覆盖版本。
 // 版本不匹配返回 409（ErrVersionConflict），与 If-Match 语义一致。
-func (r *GormSCIMGroupRepository) Update(ctx context.Context, group *domain.SCIMGroup) error {
+func (r *GormSCIMGroupRepository) update(ctx context.Context, group *domain.SCIMGroup) error {
 	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
 		return err
 	}
@@ -182,15 +175,10 @@ func (r *GormSCIMGroupRepository) Update(ctx context.Context, group *domain.SCIM
 	return scoped.Where("id = ? AND deleted_at IS NULL", group.ID).First(group).Error
 }
 
-func (r *GormSCIMGroupRepository) Delete(ctx context.Context, id string) error {
-	return r.deleteVersion(ctx, id, 0)
-}
-
-// DeleteVersion 只在版本仍等于 expectedVersion 时删除。判定与写入在同一条
-// UPDATE 内完成，因此读到的版本被并发更新推进后，删除不会命中（ADMIN-19）。
+// DeleteVersion 只在版本仍等于 expectedVersion 时删除（expectedVersion <= 0 表示无条件删除）。
 func (r *GormSCIMGroupRepository) DeleteVersion(ctx context.Context, id string, expectedVersion int64) error {
-	if expectedVersion <= 0 {
-		return r.Delete(ctx, id)
+	if expectedVersion < 0 {
+		expectedVersion = 0
 	}
 	return r.deleteVersion(ctx, id, expectedVersion)
 }
@@ -290,7 +278,41 @@ func (r *GormSCIMGroupRepository) ListGroupsForMember(ctx context.Context, membe
 	return groups, err
 }
 
-func (r *GormSCIMGroupRepository) ReplaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error {
+// ListGroupsForMembers 批量反查多个用户直接所属的 SCIM Group，消除列表 N+1。
+func (r *GormSCIMGroupRepository) ListGroupsForMembers(ctx context.Context, memberIDs []string) (map[string][]domain.SCIMGroup, error) {
+	out := make(map[string][]domain.SCIMGroup, len(memberIDs))
+	if len(memberIDs) == 0 {
+		return out, nil
+	}
+	spec, err := db.TenantOf(ctx, "scim_groups")
+	if err != nil || spec.TenantID() == "" {
+		return out, err
+	}
+	scoped, err := r.store.Query(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	type memberGroupRow struct {
+		MemberID string
+		domain.SCIMGroup
+	}
+	var rows []memberGroupRow
+	err = scoped.Model(&domain.SCIMGroup{}).
+		Select("m.member_id AS member_id, scim_groups.*").
+		Joins("JOIN scim_group_members m ON m.group_id = scim_groups.id AND m.tenant_id = scim_groups.tenant_id").
+		Where("m.member_id IN ? AND m.member_type = ?", memberIDs, "User").
+		Order("m.member_id, scim_groups.id").
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.MemberID] = append(out[row.MemberID], row.SCIMGroup)
+	}
+	return out, nil
+}
+
+func (r *GormSCIMGroupRepository) replaceMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -318,7 +340,7 @@ func (r *GormSCIMGroupRepository) ReplaceMembers(ctx context.Context, groupID st
 	})
 }
 
-func (r *GormSCIMGroupRepository) AddMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error {
+func (r *GormSCIMGroupRepository) addMembers(ctx context.Context, groupID string, members []domain.SCIMGroupMember) error {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -336,7 +358,7 @@ func (r *GormSCIMGroupRepository) AddMembers(ctx context.Context, groupID string
 	return scoped.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
 }
 
-func (r *GormSCIMGroupRepository) RemoveMembers(ctx context.Context, groupID, memberID string) error {
+func (r *GormSCIMGroupRepository) removeMembers(ctx context.Context, groupID, memberID string) error {
 	scoped, err := r.scoped(ctx)
 	if err != nil {
 		return err
@@ -344,21 +366,44 @@ func (r *GormSCIMGroupRepository) RemoveMembers(ctx context.Context, groupID, me
 	return scoped.Where("group_id = ? AND member_id = ?", groupID, memberID).Delete(&domain.SCIMGroupMember{}).Error
 }
 
-// CreateWithMembers / UpdateWithMembers / ApplyMemberChanges 是 SCIM Group 的生产写入口。
-// 每个方法只打开一次 uow：数据、policy_version 与 outbox 同事务提交；
+func (r *GormSCIMGroupRepository) ensureExternalIDUnique(ctx context.Context, group *domain.SCIMGroup) error {
+	if group.ExternalID == nil || *group.ExternalID == "" {
+		return nil
+	}
+	other, err := r.GetByExternalID(ctx, *group.ExternalID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if other.ID != group.ID {
+		return response.NewAPIError(response.CodeConflict, "externalId already exists", nil)
+	}
+	return nil
+}
+
+// CreateWithMembers / UpdateWithMembers / ApplyMemberChanges 是 SCIM Group 的唯一写入口。
+// 每个方法只打开一次 uow：externalId 唯一性、环检测、数据、policy_version 与 outbox 同事务提交；
 // 版本 CAS 失败时整批回滚，不留下部分成员变更或策略版本跳号。
 func (r *GormSCIMGroupRepository) CreateWithMembers(ctx context.Context, group *domain.SCIMGroup, members []domain.SCIMGroupMember) error {
 	if group == nil {
 		return errors.New("scim: group is required")
 	}
+	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
+		return err
+	}
 	return uow.New(r.store).Change(ctx, "scim.groups.create", []string{group.ID}, func(ctx context.Context) error {
+		if err := r.ensureExternalIDUnique(ctx, group); err != nil {
+			return err
+		}
 		if err := validateNoCycle(ctx, r, group.ID, members); err != nil {
 			return err
 		}
-		if err := r.Create(ctx, group); err != nil {
+		if err := r.create(ctx, group); err != nil {
 			return err
 		}
-		return r.ReplaceMembers(ctx, group.ID, members)
+		return r.replaceMembers(ctx, group.ID, members)
 	})
 }
 
@@ -366,14 +411,20 @@ func (r *GormSCIMGroupRepository) UpdateWithMembers(ctx context.Context, group *
 	if group == nil {
 		return errors.New("scim: group is required")
 	}
+	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
+		return err
+	}
 	return uow.New(r.store).Change(ctx, "scim.groups.update", []string{group.ID}, func(ctx context.Context) error {
+		if err := r.ensureExternalIDUnique(ctx, group); err != nil {
+			return err
+		}
 		if err := validateNoCycle(ctx, r, group.ID, members); err != nil {
 			return err
 		}
-		if err := r.Update(ctx, group); err != nil {
+		if err := r.update(ctx, group); err != nil {
 			return err
 		}
-		return r.ReplaceMembers(ctx, group.ID, members)
+		return r.replaceMembers(ctx, group.ID, members)
 	})
 }
 
@@ -381,23 +432,29 @@ func (r *GormSCIMGroupRepository) ApplyMemberChanges(ctx context.Context, groupI
 	if group == nil {
 		return errors.New("scim: group is required")
 	}
+	if _, err := tenantForDeclared(ctx, group.TenantID); err != nil {
+		return err
+	}
 	return uow.New(r.store).Change(ctx, "scim.groups.patch", []string{groupID}, func(ctx context.Context) error {
+		if err := r.ensureExternalIDUnique(ctx, group); err != nil {
+			return err
+		}
 		touchesGroup := false
 		for _, change := range changes {
 			switch change.Kind {
 			case domain.MemberChangeRemove:
-				if err := r.RemoveMembers(ctx, groupID, change.TargetID); err != nil {
+				if err := r.removeMembers(ctx, groupID, change.TargetID); err != nil {
 					return err
 				}
 			case domain.MemberChangeAdd:
-				if err := r.AddMembers(ctx, groupID, change.Members); err != nil {
+				if err := r.addMembers(ctx, groupID, change.Members); err != nil {
 					return err
 				}
 				if hasGroupMember(change.Members) {
 					touchesGroup = true
 				}
 			case domain.MemberChangeReplace:
-				if err := r.ReplaceMembers(ctx, groupID, change.Members); err != nil {
+				if err := r.replaceMembers(ctx, groupID, change.Members); err != nil {
 					return err
 				}
 				if hasGroupMember(change.Members) {
@@ -413,7 +470,7 @@ func (r *GormSCIMGroupRepository) ApplyMemberChanges(ctx context.Context, groupI
 			}
 		}
 		// 成员变更同样递增 SCIM version，ETag 必须反映真实状态。
-		return r.Update(ctx, group)
+		return r.update(ctx, group)
 	})
 }
 
@@ -434,6 +491,25 @@ func (r *GormSCIMUserExtRepository) GetByUserID(ctx context.Context, userID stri
 		return nil, ErrNotFound
 	}
 	return &ext, err
+}
+
+func (r *GormSCIMUserExtRepository) ListByUserIDs(ctx context.Context, userIDs []string) (map[string]domain.SCIMUserExt, error) {
+	out := make(map[string]domain.SCIMUserExt, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	scoped, err := db.QueryTenant(ctx, r.store)
+	if err != nil {
+		return nil, err
+	}
+	var rows []domain.SCIMUserExt
+	if err := scoped.Where("user_id IN ? AND deleted_at IS NULL", userIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.UserID] = row
+	}
+	return out, nil
 }
 
 func (r *GormSCIMUserExtRepository) GetByExternalID(ctx context.Context, externalID string) (*domain.SCIMUserExt, error) {

@@ -211,11 +211,12 @@ func Build(infra Infra) (*App, error) {
 		}
 		return appDomainRouter.Shutdown(ctx)
 	}}
-	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
-		userSvc, userRepo, tokenRepo,
+	scimProvisioner := userSvc.SCIMProvisioner(
 		repository.NewGormSCIMGroupRepository(store),
 		repository.NewGormSCIMUserExtRepository(store),
-	)).WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc)).
+	)
+	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(scimProvisioner, tokenRepo)).
+		WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc)).
 		WithAppDomainSelfService(appDomainRouter).
 		WithHealth(app.Ready)
 	app.Handler = httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router)

@@ -109,7 +109,7 @@ func newSCIMFixture(t *testing.T) *scimFixture {
 	}}
 
 	return &scimFixture{
-		router: scim.NewRouter(userSvc, users, tokens, groups, exts),
+		router: scim.NewRouter(userSvc.SCIMProvisioner(groups, exts), tokens),
 		token:  plain, users: users, groups: groups, exts: exts, txn: txn,
 	}
 }
