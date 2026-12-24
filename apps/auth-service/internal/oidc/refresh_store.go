@@ -28,7 +28,9 @@ type refreshRecord struct {
 	SessionID         string    `json:"session_id"`
 	FamilyID          string    `json:"family_id"`
 	Methods           []string  `json:"methods,omitempty"`
+	UserVerified      bool      `json:"user_verified,omitempty"`
 	AuthTime          time.Time `json:"auth_time,omitempty"`
+	CNFJKT            string    `json:"cnf_jkt,omitempty"`
 	PolicyVersion     int64     `json:"policy_version"`
 	CredentialVersion int64     `json:"credential_version"`
 	IssuedAt          int64     `json:"issued_at"`
@@ -178,7 +180,8 @@ func (s *RedisRefreshStore) Save(ctx context.Context, token, userID, tenantID, c
 	auth := authorizationFromContext(ctx)
 	rec := refreshRecord{
 		Scope: auth.Scope, Resource: auth.Resource, RedirectURI: auth.RedirectURI,
-		Methods: append([]string(nil), auth.Methods...), AuthTime: auth.AuthTime,
+		Methods: append([]string(nil), auth.Methods...), UserVerified: auth.UserVerified, AuthTime: auth.AuthTime,
+		CNFJKT:            DPoPJKTFromContext(ctx),
 		CredentialVersion: domain.CredentialVersionFromContext(ctx),
 		UserID:            userID, TenantID: tenantID, ClientID: clientID,
 		SessionID: sessionID, FamilyID: familyID, PolicyVersion: policyVersion,
@@ -250,5 +253,9 @@ func (s *RedisRefreshStore) Inspect(ctx context.Context, token string) (AuthRequ
 	if err != nil {
 		return AuthRequest{}, err
 	}
-	return AuthRequest{TenantID: rec.TenantID, ClientID: rec.ClientID, Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI}, nil
+	return AuthRequest{
+		TenantID: rec.TenantID, ClientID: rec.ClientID, Scope: rec.Scope,
+		Resource: rec.Resource, RedirectURI: rec.RedirectURI,
+		UserVerified: rec.UserVerified, CNFJKT: rec.CNFJKT,
+	}, nil
 }

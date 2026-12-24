@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
@@ -60,7 +61,23 @@ func redisKey(tenantID string, p Purpose, tokenHash string) string {
 }
 
 func latestKey(tenantID string, p Purpose, userID string) string {
+	// 邮箱验证令牌的载荷格式为 "userID\x00email"，latest 键只按 userID 追踪，
+	// 这样用户改绑邮箱后重发验证链接仍会撤销该用户的上一枚旧链接。
+	if idx := strings.IndexByte(userID, '\x00'); idx >= 0 {
+		userID = userID[:idx]
+	}
 	return fmt.Sprintf("iam:account-recovery:latest:%s:%s:%s", tenantID, p, userID)
+}
+
+func encodeEmailVerifySubject(userID, email string) string {
+	return userID + "\x00" + strings.ToLower(strings.TrimSpace(email))
+}
+
+func decodeEmailVerifySubject(raw string) (userID, email string) {
+	if id, mail, ok := strings.Cut(raw, "\x00"); ok {
+		return id, mail
+	}
+	return raw, ""
 }
 
 // RedisStore 持有 onetime.Credential：原子性/过期/重试全在 module 内，

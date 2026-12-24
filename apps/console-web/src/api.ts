@@ -188,18 +188,38 @@ function userView(raw: Json): User {
   };
 }
 
+function parseProviderConfig(raw: unknown): Json {
+  if (raw && typeof raw === "object") return raw as Json;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed as Json;
+    } catch { /* 配置 JSON 损坏时退回空对象，不中断列表渲染 */ }
+  }
+  return {};
+}
+
 function providerView(raw: Json): Provider {
-  const config = raw.config && typeof raw.config === "object" ? (raw.config as Json) : {};
+  const config = parseProviderConfig(raw.config);
+  const typeKey = text(raw.type).toLowerCase();
+  const nested = config[typeKey] && typeof config[typeKey] === "object" ? (config[typeKey] as Json) : {};
+  const clientId = text(nested.client_id) || text(nested.app_id) || text(nested.bind_dn) || text(config.client_id, "—");
+  const issuer = text(nested.issuer) || text(nested.entity_id) || text(nested.base_url) || text(nested.url) || text(nested.api_url) || text(config.issuer, "—");
+  const callback = text(nested.base_url) || text(nested.service_url) || text(config.callback_url) || text(config.redirect_uri);
+  const mapping = config.mapping && typeof config.mapping === "object"
+    ? Object.entries(config.mapping as Json).filter(([, v]) => typeof v === "string" && v).map(([k, v]) => `${k}→${String(v)}`).join(", ")
+    : "";
   return {
     key: text(raw.key),
     name: text(raw.name, text(raw.key)),
     type: text(raw.type).toUpperCase(),
     status: providerStatusFromWire(raw.status),
-    callback: text(config.callback_url) || text(config.redirect_uri),
+    callback,
     lastUsed: "—",
-    clientId: text(config.client_id, "—"),
-    issuer: text(config.issuer, "—"),
-    claims: "—",
+    clientId,
+    issuer,
+    claims: mapping || "—",
+    rawConfig: config,
   };
 }
 

@@ -71,6 +71,25 @@ func NewWithTransactions(admission tenantadmission.TenantAdmission, sessions sso
 // 消费点仍只有授权端点一处：签发方只负责写入。
 func (i *Issuer) Transactions() authtxn.Store { return i.transactions }
 
+// HasActiveSession 检查指定公开句柄对应的 SSO 会话是否仍有效且属于 userID。
+// 存储读取故障返回 503，绝不伪装成「有效」或「不存在」。
+func (i *Issuer) HasActiveSession(ctx context.Context, tenantID, userID, handle string) (bool, error) {
+	if i == nil || i.sessions == nil {
+		return false, response.NewAPIError(response.CodeStateUnavailable, "SSO session store is not configured", nil)
+	}
+	if handle == "" || userID == "" {
+		return false, nil
+	}
+	sess, err := i.sessions.GetByHandle(ctx, tenantID, handle)
+	if err != nil {
+		if errors.Is(err, sso.ErrNoSession) {
+			return false, nil
+		}
+		return false, response.NewAPIError(response.CodeStateUnavailable, "SSO session store is temporarily unavailable", nil)
+	}
+	return sess != nil && sess.UserID == userID, nil
+}
+
 // Ticket 是「该租户已准入」的凭据，附带本次交付应使用的策略事实。
 // 字段私有：包外只能通过 Admit 获得，因而无法绕过准入直接签发。
 type Ticket struct {
@@ -197,6 +216,15 @@ func (i *Issuer) Complete(ctx context.Context, ticket Ticket, subject authn.Cont
 		issued, err := i.Issue(ctx, ticket, subject, secure)
 		if err != nil {
 			return Completion{}, err
+		}
+		// SSO 开启时若调用方同时提交了授权请求绑定（例如 prompt=login 重认证），
+		// 同步签发一次性授权事务，供 /oauth2/authorize 确认为本次新鲜认证。
+		if bind != nil && !bind.Empty() && i.transactions != nil {
+			token, err := i.transactions.Issue(ctx, authtxn.Transaction{Subject: subject, Binding: *bind})
+			if err != nil {
+				return Completion{}, err
+			}
+			return Completion{Session: &issued, Transaction: token}, nil
 		}
 		return Completion{Session: &issued}, nil
 	}

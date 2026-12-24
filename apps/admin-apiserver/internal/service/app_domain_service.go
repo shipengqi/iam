@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -74,11 +75,26 @@ func (s *AppDomainService) Start(ctx context.Context, appID, name string) (Domai
 	if !domainverify.ValidDomain(name) {
 		return DomainVerificationResult{}, domainError("domain must be a public lowercase HTTPS hostname")
 	}
+	now := s.now()
+	// 若已存在未过期的 pending 挑战，幂等复用原挑战值，避免调用方按首次响应
+	// 发布元数据后再次 POST /verify 时被覆盖成新随机串而永远校验失败。
+	if existing, err := s.repo.Get(ctx, appID, name); err == nil && existing != nil &&
+		existing.Status == DomainPending && existing.Challenge != "" &&
+		existing.ExpiresAt != nil && now.Before(*existing.ExpiresAt) {
+		remaining := int64(existing.ExpiresAt.Sub(now) / time.Second)
+		if remaining < 1 {
+			remaining = 1
+		}
+		return DomainVerificationResult{
+			Status: DomainPending, Challenge: existing.Challenge, ExpiresIn: remaining,
+		}, nil
+	} else if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return DomainVerificationResult{}, err
+	}
 	challenge, err := s.challenge()
 	if err != nil {
 		return DomainVerificationResult{}, response.NewAPIError(response.CodeStateUnavailable, "challenge generation failed", nil)
 	}
-	now := s.now()
 	expires := now.Add(domainChallengeTTL)
 	row := domain.AppVerifiedDomain{
 		ID: newID("vd"), TenantID: tenantFromContext(ctx), AppID: appID, Domain: name,

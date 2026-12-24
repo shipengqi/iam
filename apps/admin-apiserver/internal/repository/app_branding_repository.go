@@ -89,7 +89,7 @@ func (r *GormAppBrandingRepository) SaveDraft(ctx context.Context, tenantID, app
 	return scoped.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "app_id"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"draft_json":    clause.Column{Table: "excluded", Name: "draft_json"},
+			"draft_json":    config,
 			"draft_version": gorm.Expr("? + 1", clause.Column{Table: "app_brandings", Name: "draft_version"}),
 		}),
 	}).Create(&row).Error

@@ -277,7 +277,9 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           }
           const result = await ops.verifyMfa(intent.code, current);
           if (result.ok) {
-            patch({ challenge: null });
+            patch(result.authorizationURL
+              ? { authorizationURL: result.authorizationURL, challenge: null }
+              : { challenge: null });
             return await authorize();
           }
           if (result.challenge) {
@@ -307,6 +309,7 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           return okScreen("enroll");
         }
         case "mfaConfirm": {
+          const current = state.challenge;
           const token = challengeToken();
           if (!token) {
             return failed({
@@ -314,16 +317,33 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
               key: MESSAGE_KEYS.mfaChallengeMissing,
             });
           }
-          const delivered = await ops.mfaConfirm(intent.code, token);
-          patch(delivered.authorization_url
-            ? { authorizationURL: delivered.authorization_url, enrollment: null, challenge: null }
-            : { enrollment: null, challenge: null });
-          return await authorize();
+          try {
+            const delivered = await ops.mfaConfirm(intent.code, token);
+            patch(delivered.authorization_url
+              ? { authorizationURL: delivered.authorization_url, enrollment: null, challenge: null }
+              : { enrollment: null, challenge: null });
+            return await authorize();
+          } catch (confirmErr) {
+            // confirmMfa 消费原 mfa_token，验证码错误时服务端在 details.mfa_token 重签新令牌；
+            // 必须同步替换 state.challenge.token，否则输错一次后后续重试永远报 INVALID_MFA_CHALLENGE。
+            const confirmCode = readErrorCode(confirmErr, "");
+            const details = readErrorDetails(confirmErr);
+            const nextToken = details && typeof details.mfa_token === "string" ? details.mfa_token : "";
+            if (nextToken && current) {
+              patch({ challenge: { ...current, token: nextToken } });
+            } else if (confirmCode === "INVALID_MFA_CHALLENGE") {
+              patch({ challenge: null, enrollment: null });
+            }
+            throw confirmErr;
+          }
         }
         case "passkeyLogin": {
           const ceremony = await ops.webAuthnLoginBegin(intent.identifier.trim());
           const credential = await ops.passkey(ceremony.options, "get");
-          await ops.webAuthnLoginFinish(ceremony.session_id, credential);
+          const delivered = await ops.webAuthnLoginFinish(ceremony.session_id, credential);
+          if (delivered?.authorization_url) {
+            patch({ authorizationURL: delivered.authorization_url });
+          }
           return await authorize();
         }
         case "passkeyRegister": {
@@ -358,9 +378,9 @@ export function createAuthTransaction(ops: AuthOperations, effects: AuthEffects)
           kinds: kinds.length > 0 ? kinds : ["image"],
         };
       }
-      // 邮箱验证是认证未完成：密码正确但未验证时导航到验证页，不暴露为普通失败。
+      // 邮箱验证是认证未完成：密码正确但未验证时导航到验证页并切到 sent 屏，不暴露为普通失败。
       if (code === "EMAIL_VERIFICATION_REQUIRED") {
-        patch({ error: null });
+        patch({ error: null, screen: "sent" });
         effects.navigate("verify-email");
         return { status: "success", destination: { type: "screen", screen: "sent" } };
       }

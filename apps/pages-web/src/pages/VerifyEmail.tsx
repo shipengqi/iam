@@ -33,9 +33,10 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   });
 
   useEffect(() => {
-    // 没有 token（手工打开页面）只需清掉上一页残留的提交态，交给重发表单。
+    // 登录页因 EMAIL_VERIFICATION_REQUIRED 跳入时已发信并置 screen="sent"，保留已发送提示态；
+    // 其余手工打开页面才清掉上一页残留的提交态，交给重发表单。
     if (!token) {
-      reset();
+      if (state.screen !== "sent") reset();
       return;
     }
     // StrictMode 会重跑 effect，而 reset() 会把在途提交的 busy 清掉，一次性 token

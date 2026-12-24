@@ -50,8 +50,8 @@ export interface AdminWriteActions {
   setRoleDataScope: (roleId: string, scope: string) => Promise<WriteResult>;
   addPermission: (input: Omit<Permission, "id" | "roleCount">) => Promise<WriteResult>;
   removePermission: (id: string) => Promise<WriteResult>;
-  addProvider: (input: Pick<Provider, "key" | "name" | "type" | "callback">) => Promise<WriteResult>;
-  saveProvider: (key: string, patch: Partial<Provider>) => Promise<WriteResult>;
+  addProvider: (input: Pick<Provider, "key" | "name" | "type" | "callback"> & { config?: Record<string, unknown> }) => Promise<WriteResult>;
+  saveProvider: (key: string, patch: Partial<Provider> & { config?: Record<string, unknown> }) => Promise<WriteResult>;
   removeProvider: (key: string) => Promise<WriteResult>;
   testProvider: (key: string) => Promise<WriteResult>;
   prebindIdentity: (input: { userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean }) => Promise<WriteResult>;

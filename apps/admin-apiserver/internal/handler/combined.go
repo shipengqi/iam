@@ -92,7 +92,7 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // isAppDomainPath 精确匹配域名验证的两个端点，避免把管理面的应用子路径误导流。
 func isAppDomainPath(path string) bool {
 	const prefix = "/api/v1/apps/"
-	for _, suffix := range []string{"/verify", "/verify-status"} {
+	for _, suffix := range []string{"/verify", "/verify/confirm", "/verify-status"} {
 		if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
 			continue
 		}

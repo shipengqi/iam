@@ -156,6 +156,22 @@ func TestBeginPendingUsesIssuedExpiresIn(t *testing.T) {
 	}
 }
 
+func TestBeginPendingFiltersBindableFactorsByPolicy(t *testing.T) {
+	store := &recordingChallengeStore{expiresIn: 300}
+	err := beginPending(context.Background(), store,
+		authn.NewContext("t1", "u1", 7, time.Now(), authn.MethodPassword),
+		nil, authn.Decision{State: authn.StateNeedsEnrollment}, authn.FactorWebAuthn)
+	apiErr, ok := err.(*response.APIError)
+	if !ok {
+		t.Fatalf("error type = %T", err)
+	}
+	details := apiErr.Details.(map[string]any)
+	factors, _ := details["available_factors"].([]string)
+	if !slicesEqual(factors, []string{authn.FactorWebAuthn}) {
+		t.Fatalf("bindable available_factors = %v, want [webauthn]", factors)
+	}
+}
+
 func slicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

@@ -104,6 +104,7 @@ type LinkPrincipal struct {
 	CredentialVersion int64     `json:"credential_version"`
 	AuthTime          time.Time `json:"auth_time"`
 	Methods           []string  `json:"methods,omitempty"`
+	UserVerified      bool      `json:"user_verified,omitempty"`
 }
 
 type StateStore interface {

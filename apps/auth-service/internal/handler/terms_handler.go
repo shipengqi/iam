@@ -23,8 +23,9 @@ func (r *OIDCRouter) termsAccept(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
+	ip := c.ClientIP()
 	if err := r.terms.Accept(req.Context(), subject.TenantID, subject.UserID,
-		in.VersionIDs, clientIP(req), req.UserAgent()); err != nil {
+		in.VersionIDs, ip, req.UserAgent()); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
@@ -36,7 +37,7 @@ func (r *OIDCRouter) termsAccept(c *gin.Context) {
 	event := notify.AuditEvent{
 		ID: eventID, TenantID: subject.TenantID, ActorID: subject.UserID,
 		Action: "terms.accepted", Resource: subject.UserID, Outcome: "success",
-		IP: clientIP(req), UserAgent: req.UserAgent(),
+		IP: ip, UserAgent: req.UserAgent(),
 		Details: map[string]any{"version_ids": in.VersionIDs},
 	}
 	if err := r.auditor.Record(req.Context(), event); err != nil {

@@ -581,3 +581,56 @@ func TestDispatchRejectsBadPayloadAndUnknownType(t *testing.T) {
 		t.Fatal("sms provider missing should fail")
 	}
 }
+
+// 回归：多目标 Webhook 扇出中，若目标 A 到期并成功、目标 B 仍处于退避等待期（Pending > 0），
+// Handle 必须返回错误避免 MQ 提前 ACK 永久丢失目标 B；当所有目标均已达终态（Pending == 0），
+// 即使本轮有目标耗尽重试转为 abandoned，Handle 也必须返回 nil 干净 ACK。
+func TestDispatchKeepsUnackedWhileSiblingPendingAndAcksWhenAllTerminal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	subA := consumer.WebhookSubscription{ID: "wh_a", URL: srv.URL + "/ok", Secret: "s", Events: []string{"*"}}
+	subB := consumer.WebhookSubscription{ID: "wh_b", URL: srv.URL + "/fail", Secret: "s", Events: []string{"*"}}
+	targetA := consumer.NewDeliveryTarget("webhook", subA.ID+"|"+subA.URL)
+	targetB := consumer.NewDeliveryTarget("webhook", subB.ID+"|"+subB.URL)
+
+	// 场景 1：仅目标 A 到期并成功，但目标 B 仍有 pending=1 → 必须返回 error，不提前 ACK。
+	sinkWaiting := &recordingDeliverySink{
+		due:     []consumer.DeliveryRecord{{ID: "dr_a", TargetKey: targetA.TargetKey, Target: subA.ID, Status: consumer.DeliveryPending}},
+		pending: 1,
+	}
+	dWaiting := &consumer.Dispatcher{
+		Audit:      &fakeAuditSink{},
+		Webhooks:   &fakeWebhookStore{subs: []consumer.WebhookSubscription{subA, subB}},
+		Deliverer:  consumer.NewDeliverer(srv.Client(), 1, 0),
+		Deliveries: sinkWaiting,
+	}
+	ev := mq.Event{
+		ID: "evt_multi", Type: mq.EventAuditLogged, TenantID: "t_1",
+		Payload: payload(t, notify.AuditEvent{ID: "aud_1", TenantID: "t_1", Action: "login", Outcome: "success"}),
+	}
+	if err := dWaiting.Handle(context.Background(), ev); err == nil {
+		t.Fatal("expected error while sibling target is still pending retry, got nil (premature ACK)")
+	}
+
+	// 场景 2：目标 B 失败并在 Mark 内达到重试上限转为终态（Pending == 0）→ 返回 nil，不再多余重投。
+	sinkTerminal := &recordingDeliverySink{
+		due:     []consumer.DeliveryRecord{{ID: "dr_b", TargetKey: targetB.TargetKey, Target: subB.ID, Status: consumer.DeliveryFailed}},
+		pending: 0,
+	}
+	dTerminal := &consumer.Dispatcher{
+		Audit:      &fakeAuditSink{},
+		Webhooks:   &fakeWebhookStore{subs: []consumer.WebhookSubscription{subA, subB}},
+		Deliverer:  consumer.NewDeliverer(srv.Client(), 1, 0),
+		Deliveries: sinkTerminal,
+	}
+	if err := dTerminal.Handle(context.Background(), ev); err != nil {
+		t.Fatalf("expected nil ACK when all targets reached terminal state, got %v", err)
+	}
+}

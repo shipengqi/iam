@@ -344,16 +344,16 @@ func (r *GormRBACRepository) CreateBinding(ctx context.Context, b *domain.RoleBi
 			}
 			if role.ScopeType == domain.ScopeTenant {
 				if b.OrgID != "" || b.Inherit {
-					return errors.New("binding: tenant role requires an independent tenant grant")
+					return response.NewAPIError(response.CodeValidation, "binding: tenant role requires an independent tenant grant", nil)
 				}
 				b.SourceType = domain.BindingTenant
 			} else if role.ScopeType == domain.ScopeOrganization {
 				if b.OrgID == "" || (role.OrgID != "" && role.OrgID != b.OrgID) {
-					return errors.New("binding: organization role requires its member scope")
+					return response.NewAPIError(response.CodeValidation, "binding: organization role requires its member scope", nil)
 				}
 				b.SourceType = domain.BindingMembership
 			} else {
-				return errors.New("binding: unknown role scope")
+				return response.NewAPIError(response.CodeValidation, "binding: unknown role scope", nil)
 			}
 			if err := lockBindingSubject(tx, b); err != nil {
 				return err

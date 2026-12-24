@@ -136,8 +136,32 @@ func (r *Router) listUsers(c *gin.Context) {
 	writeList(c, page.Resources, page.TotalResults, page.StartIndex, page.ItemsPerPage)
 }
 
+// displayNameFromSCIM 按 displayName → name.formatted → givenName+familyName 顺序派生展示名。
+func displayNameFromSCIM(displayName string, n *name) string {
+	if s := strings.TrimSpace(displayName); s != "" {
+		return s
+	}
+	if n == nil {
+		return ""
+	}
+	if s := strings.TrimSpace(n.Formatted); s != "" {
+		return s
+	}
+	parts := make([]string, 0, 2)
+	if g := strings.TrimSpace(n.GivenName); g != "" {
+		parts = append(parts, g)
+	}
+	if f := strings.TrimSpace(n.FamilyName); f != "" {
+		parts = append(parts, f)
+	}
+	return strings.Join(parts, " ")
+}
+
 func (r *Router) createUser(c *gin.Context) {
-	var in scimUser
+	var in struct {
+		scimUser
+		Active *bool `json:"active"`
+	}
 	if !decode(c, &in) {
 		return
 	}
@@ -165,15 +189,17 @@ func (r *Router) createUser(c *gin.Context) {
 	if username == "" {
 		username = phone
 	}
-	displayName := strings.TrimSpace(in.DisplayName)
-	if displayName == "" && in.Name != nil {
-		displayName = strings.TrimSpace(in.Name.Formatted)
+	displayName := displayNameFromSCIM(in.DisplayName, in.Name)
+	status := domain.AccountActive
+	if in.Active != nil && !*in.Active {
+		status = domain.AccountSuspended
 	}
 	user, err := r.users.CreateWith(c.Request.Context(), service.UserCreateInput{
 		Username: username, Email: email, Phone: phone,
 		Password: password, DisplayName: displayName,
 		AvatarURL: in.ProfileURL, Title: in.Title, UserType: in.UserType,
 		PreferredLanguage: in.PreferredLanguage, Locale: in.Locale, Timezone: in.Timezone,
+		Status: status, AllowUsernameOnly: true,
 	}, func(ctx context.Context, created *domain.User) error {
 		// ext 行与账号同事务提交：分开写会留下「账号在、供给属性缺」的半成品。
 		ext = &domain.SCIMUserExt{TenantID: created.TenantID, UserID: created.ID, ExternalID: externalID}
@@ -296,10 +322,7 @@ func (r *Router) putUser(c *gin.Context) {
 		scimError(c, http.StatusBadRequest, "invalidValue", "userName is required")
 		return
 	}
-	displayName := strings.TrimSpace(in.DisplayName)
-	if displayName == "" && in.Name != nil {
-		displayName = strings.TrimSpace(in.Name.Formatted)
-	}
+	displayName := displayNameFromSCIM(in.DisplayName, in.Name)
 	// PUT 为整体替换：缺失的可空 Core 属性按空值清空。
 	avatarURL, title, userType := in.ProfileURL, in.Title, in.UserType
 	language, locale, timezone := in.PreferredLanguage, in.Locale, in.Timezone
@@ -313,7 +336,7 @@ func (r *Router) putUser(c *gin.Context) {
 		Username: &username, Email: &email, Phone: &phone,
 		DisplayName: &displayName, AvatarURL: &avatarURL, Title: &title, UserType: &userType,
 		PreferredLanguage: &language, Locale: &locale, Timezone: &timezone,
-		Status: &status, Force: true,
+		Status: &status, Force: true, ExpectedVersion: ifMatchExpectation(c, existing.Version),
 		WithinTx: func(ctx context.Context) error {
 			ext.ExternalID = externalID
 			return r.userExts.Save(ctx, ext)
@@ -351,7 +374,10 @@ func (r *Router) patchUser(c *gin.Context) {
 	if !decode(c, &in) {
 		return
 	}
-	replace := service.UserReplaceInput{Force: true}
+	replace := service.UserReplaceInput{
+		Force:           true,
+		ExpectedVersion: ifMatchExpectation(c, existing.Version),
+	}
 	var ext *domain.SCIMUserExt
 	var extChanged bool
 	for _, op := range in.Operations {
@@ -433,6 +459,11 @@ func (r *Router) applyUserPatch(c *gin.Context, id string, replace *service.User
 		// SCIM 供应接口为管理通道，改密不校验旧密码。
 		replace.Password = &password
 	case "displayname", "nickname", "name.formatted", "name.familyname", "name.givenname":
+		if remove {
+			empty := ""
+			replace.DisplayName = &empty
+			return true
+		}
 		text, ok := op.Value.(string)
 		if !ok {
 			scimError(c, http.StatusBadRequest, "invalidValue", path+" must be a string")

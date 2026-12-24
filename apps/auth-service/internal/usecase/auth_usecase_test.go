@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
@@ -101,8 +102,13 @@ func (s *memUserStore) RecordLogin(ctx context.Context, tenantID, userID string,
 
 func makeUser(phone, email, password, status string) *domain.User {
 	hash, _ := passwordhash.Default().Hash(password)
+	var verifiedAt *time.Time
+	if email != "" {
+		now := time.Now().UTC()
+		verifiedAt = &now
+	}
 	return &domain.User{
-		ID: "u1", TenantID: "t_1", Phone: phone, Email: email,
+		ID: "u1", TenantID: "t_1", Phone: phone, Email: email, EmailVerifiedAt: verifiedAt,
 		Username: phone, PasswordHash: hash, Status: status, CredentialVersion: 1,
 	}
 }
@@ -485,6 +491,23 @@ func TestTermsAcceptanceBlocksLoginUntilAccepted(t *testing.T) {
 	if _, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "13800000001", Password: "Str0ng!Pass"}); err != nil {
 		t.Fatalf("login after acceptance: %v", err)
 	}
+
+	// 回归：条款更新发布 v2 后，未登录用户无需已有 SSO 会话，可在 Login 时显式携带
+	// terms_version_ids 完成同意并解锁登录；且非密码入口（Passkey/联邦）在未同意前同样被拒。
+	termStore.AddVersions("t_1", domain.TermsVersion{
+		ID: "tv_2", TenantID: "t_1", Kind: domain.TermsKindTerms, Version: "2.0",
+		Content: "terms v2", ContentHash: terms.ContentHash("terms v2"),
+		EffectiveAt: time.Now().UTC().Add(-time.Minute),
+	})
+	if _, err := uc.Completion().Finish(authCtx(),
+		authn.NewContext("t_1", user.ID, user.CredentialVersion, time.Now().UTC(), authn.MethodWebAuthn), nil); err == nil {
+		t.Fatal("passkey/federated completion must be blocked when updated terms are not accepted")
+	}
+	if _, err := uc.Login(authCtx(), usecase.LoginInput{
+		Identifier: "13800000001", Password: "Str0ng!Pass", TermsVersionIDs: []string{"tv_2"},
+	}); err != nil {
+		t.Fatalf("login with explicit terms_version_ids must succeed: %v", err)
+	}
 }
 
 func TestRegisterRequiresAllActiveTermsVersions(t *testing.T) {
@@ -846,5 +869,33 @@ func TestLoginRecordsLastLogin(t *testing.T) {
 	stored := store.byID[u.ID]
 	if stored.LastLoginAt == nil || !stored.LastLoginAt.Equal(result.Context.AuthTime) {
 		t.Fatalf("last_login_at = %v, want auth_time %v", stored.LastLoginAt, result.Context.AuthTime)
+	}
+}
+
+// 回归：RequireVerifiedEmail 开启时，未验证邮箱不得进入 MFA 挑战、不得写 last_login_at、不得清锁。
+func TestLoginUnverifiedEmailShortCircuitsBeforeMFAAndStateWrites(t *testing.T) {
+	store := newMemUserStore()
+	u := makeUser("13800000089", "unverified@x.com", "Str0ng!Pass", domain.AccountActive)
+	u.EmailVerifiedAt = nil
+	u.MFARequired = true
+	store.add(u)
+
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.RequireVerifiedEmail = true
+	cfg.Auth.RequireMFA = true
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	uc := testsupport.AuthUsecase(store, store, captcha.NewMemoryStore(),
+		lockout.NewService(selectiveFailureBackend{inner: lockout.NewMemoryBackend(), failClear: true}, lockout.DefaultRetention),
+		adm)
+	result, err := uc.Login(authCtx(), usecase.LoginInput{Identifier: "unverified@x.com", Password: "Str0ng!Pass"})
+	if err != nil {
+		t.Fatalf("expected NeedsEmailVerification result before MFA/clear, got err %v", err)
+	}
+	if result == nil || !result.NeedsEmailVerification {
+		t.Fatalf("expected NeedsEmailVerification=true, got %+v", result)
+	}
+	if store.loginCalls != 0 {
+		t.Fatalf("blocked unverified login must not record last_login_at, calls=%d", store.loginCalls)
 	}
 }

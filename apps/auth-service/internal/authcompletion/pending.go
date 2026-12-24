@@ -15,7 +15,7 @@ import (
 //
 // decision.State == StateCompleted is a caller bug and fails closed with 500.
 func beginPending(ctx context.Context, challenges mfachallenge.Store, subject authn.Context,
-	binding *authtxn.Binding, decision authn.Decision) error {
+	binding *authtxn.Binding, decision authn.Decision, allowed ...string) error {
 	spec, ok := pendingMapping[decision.State]
 	if !ok || challenges == nil {
 		return response.NewAPIError(response.CodeInternal,
@@ -38,7 +38,7 @@ func beginPending(ctx context.Context, challenges mfachallenge.Store, subject au
 		"mfa_token":         issued.Token,
 		"expires_in":        issued.ExpiresIn,
 		"purpose":           spec.purpose,
-		"available_factors": spec.factors(decision),
+		"available_factors": spec.factors(decision, allowed),
 	})
 }
 
@@ -46,14 +46,25 @@ type pendingSpec struct {
 	purpose string
 	code    string
 	message string
-	factors func(authn.Decision) []string
+	factors func(authn.Decision, []string) []string
 }
 
-func bindableFactors(authn.Decision) []string {
+func bindableFactors(_ authn.Decision, allowed []string) []string {
+	if len(allowed) > 0 {
+		out := make([]string, 0, len(allowed))
+		for _, factor := range allowed {
+			if factor == authn.FactorTOTP || factor == authn.FactorWebAuthn {
+				out = append(out, factor)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
 	return []string{authn.FactorTOTP, authn.FactorWebAuthn}
 }
 
-func availableFactors(d authn.Decision) []string {
+func availableFactors(d authn.Decision, _ []string) []string {
 	return append([]string(nil), d.Available...)
 }
 

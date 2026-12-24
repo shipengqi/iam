@@ -22,6 +22,7 @@ const acrMFA = "urn:iam:acr:mfa"
 // StepUpRequest 是从 /authorize 参数解析出的认证保证要求，不含身份声明。
 // login_hint / id_token_hint 只在登录页预填，不参与主体判定（避免伪造）。
 type StepUpRequest struct {
+	PromptNone  bool
 	PromptLogin bool
 	MaxAge      *int64
 	RequireMFA  bool
@@ -29,18 +30,22 @@ type StepUpRequest struct {
 	IDTokenHint string
 }
 
-// ParseStepUp 解析并校验参数；未知 prompt/acr 与非法 max_age 直接拒绝。
+// ParseStepUp 解析并校验参数；未知 prompt/acr、非法 max_age 或将 prompt=none 与其他值混用直接拒绝。
 func ParseStepUp(q url.Values) (StepUpRequest, error) {
 	var out StepUpRequest
 	for _, p := range strings.Fields(q.Get("prompt")) {
 		switch p {
-		case "none", "login":
-			if p == "login" {
-				out.PromptLogin = true
-			}
+		case "none":
+			out.PromptNone = true
+		case "login":
+			out.PromptLogin = true
 		default:
 			return out, ErrStepUpUnsupported
 		}
+	}
+	// OIDC Core §3.1.2.1：prompt 含 none 时不得与其他 prompt 值组合。
+	if out.PromptNone && out.PromptLogin {
+		return out, ErrStepUpUnsupported
 	}
 	if raw := strings.TrimSpace(q.Get("max_age")); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
@@ -74,7 +79,7 @@ func (r StepUpRequest) Satisfied(ctx authn.Context, fresh bool, now time.Time) b
 			return false
 		}
 	}
-	if r.RequireMFA && !(ctx.Has(authn.MethodTOTP) || ctx.Has(authn.MethodWebAuthn)) {
+	if r.RequireMFA && !authn.SatisfiesMultiFactor(ctx) {
 		return false
 	}
 	return true

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -142,13 +143,22 @@ func (m *Manager) FinishRegistration(ctx context.Context, tenantID, userID, sess
 	return m.credentialVersion(ctx, tenantID, userID)
 }
 
-// BeginLogin 按用户标识生成断言选项。
+// BeginLogin 按用户标识生成断言选项。邮箱标识自动去空白并小写化，与账密登录口径一致。
 func (m *Manager) BeginLogin(ctx context.Context, tenantID, identifier string) (any, string, error) {
+	identifier = strings.TrimSpace(identifier)
+	if strings.Contains(identifier, "@") {
+		identifier = strings.ToLower(identifier)
+	}
 	u, err := m.users.FindByIdentifier(ctx, tenantID, identifier)
 	if err != nil {
 		return nil, "", err
 	}
-	waUser, err := m.loadUser(ctx, tenantID, u.ID)
+	return m.BeginLoginForUser(ctx, tenantID, u.ID)
+}
+
+// BeginLoginForUser 按权威 userID 生成断言选项，供受限 MFA 事务（密码+安全密钥）使用。
+func (m *Manager) BeginLoginForUser(ctx context.Context, tenantID, userID string) (any, string, error) {
+	waUser, err := m.loadUser(ctx, tenantID, userID)
 	if err != nil {
 		return nil, "", err
 	}

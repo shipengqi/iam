@@ -153,11 +153,14 @@ const ROUTE_EXECUTORS = {
   deletePermission: (transport, params) => send(transport, "deletePermission", { id: p(params, "PERMISSION_DELETE").id }),
   createIdP: (transport, params) => {
     const input = p(params, "IDP_CREATE");
+    const config = input.config && Object.keys(input.config).length > 0
+      ? input.config
+      : { callback_url: input.callback };
     return send(transport, "createIdP", {}, {
       key: input.key,
       name: input.name,
       type: input.type,
-      config: { callback_url: input.callback },
+      config,
     });
   },
   updateIdP: (transport, params) => {
@@ -165,6 +168,7 @@ const ROUTE_EXECUTORS = {
     return send(transport, "updateIdP", { key }, {
       ...(patch.name ? { name: patch.name } : {}),
       ...(patch.status ? { status: patch.status } : {}),
+      ...(patch.config ? { config: patch.config } : {}),
     });
   },
   deleteIdP: (transport, params) => send(transport, "deleteIdP", { key: p(params, "IDP_DELETE").key }),

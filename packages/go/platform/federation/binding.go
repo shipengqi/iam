@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
@@ -120,10 +121,14 @@ func Namespace(providerType string, cfg domain.IdPConfig) (string, error) {
 		}
 		return "oidc:" + strings.TrimRight(strings.TrimSpace(cfg.OIDC.Issuer), "/"), nil
 	case "saml":
-		if cfg.SAML == nil || strings.TrimSpace(cfg.SAML.EntityID) == "" {
+		if cfg.SAML == nil {
 			return "", ErrSourceInvalid
 		}
-		return "saml:" + strings.TrimSpace(cfg.SAML.EntityID), nil
+		entityID, err := resolveSAMLEntityID(cfg.SAML)
+		if err != nil {
+			return "", err
+		}
+		return "saml:" + entityID, nil
 	case "ldap":
 		if cfg.LDAP == nil || strings.TrimSpace(cfg.LDAP.URL) == "" || strings.TrimSpace(cfg.LDAP.BaseDN) == "" {
 			return "", ErrSourceInvalid
@@ -323,8 +328,24 @@ func (b *BindingStore) Resolve(ctx context.Context, tenantID string, src Source,
 				return err
 			}
 		}
+		if ident != nil && strings.TrimSpace(ident.Phone) != "" {
+			var existing domain.User
+			err := tx.Where("phone = ? AND deleted_at IS NULL", strings.TrimSpace(ident.Phone)).First(&existing).Error
+			if err == nil {
+				return ErrLinkConflict
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		user, err := createUser(tx, tenantID, src, ident)
 		if err != nil {
+			if isDuplicate(err) {
+				if ident != nil && ident.Email != "" {
+					return ErrEmailInUse
+				}
+				return ErrLinkConflict
+			}
 			return err
 		}
 		metadata, err := encodeMetadata(src, ident, Evidence{CredentialVersion: user.CredentialVersion, Method: MethodJIT})
@@ -348,6 +369,38 @@ func (b *BindingStore) Resolve(ctx context.Context, tenantID string, src Source,
 		return nil, err
 	}
 	return created, nil
+}
+
+// resolveSAMLEntityID 从 SAML 配置解析权威 IdP EntityID：
+// metadata_xml 中存在 EntityDescriptor.entityID 时以元数据为准，若同时显式
+// 配置了 entity_id 且两者不相等则拒绝（防止替换元数据冒用旧命名空间）。
+func resolveSAMLEntityID(cfg *domain.SAMLIdPConfig) (string, error) {
+	explicit := strings.TrimSpace(cfg.EntityID)
+	metaID := parseSAMLMetadataEntityID(cfg.MetadataXML)
+	if metaID != "" {
+		if explicit != "" && explicit != metaID {
+			return "", ErrSourceInvalid
+		}
+		return metaID, nil
+	}
+	if explicit == "" {
+		return "", ErrSourceInvalid
+	}
+	return explicit, nil
+}
+
+func parseSAMLMetadataEntityID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var doc struct {
+		EntityID string `xml:"entityID,attr"`
+	}
+	if err := xml.Unmarshal([]byte(raw), &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.EntityID)
 }
 
 func isDuplicate(err error) bool {
@@ -392,6 +445,10 @@ func newJITUser(tenantID string, src Source, ident *domain.FederatedIdentity, se
 	}
 	if username == "" {
 		username = "user"
+	}
+	// users.username 列上限为 VARCHAR(64)；后缀 "-" + 6 字符 base64 共 7 字节，前缀截断至 57 字节。
+	if len(username) > 57 {
+		username = username[:57]
 	}
 	username = fmt.Sprintf("%s-%s", username, base64.RawURLEncoding.EncodeToString(secret[:4]))
 	user := &domain.User{

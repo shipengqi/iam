@@ -469,29 +469,72 @@ func projectResource(resource any, attributes, excluded []string) (any, error) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	always := map[string]bool{"schemas": true, "id": true, "externalId": true, "meta": true}
+	always := map[string]bool{"schemas": true, "id": true, "externalid": true, "meta": true}
 	if len(attributes) > 0 {
 		filtered := map[string]any{}
 		for key, value := range obj {
-			if always[key] {
+			lowerKey := strings.ToLower(key)
+			if always[lowerKey] {
 				filtered[key] = value
 				continue
 			}
 			for _, attrSpec := range attributes {
-				parts := strings.SplitN(strings.ToLower(attrSpec), ".", 2)
-				if parts[0] != strings.ToLower(key) {
+				parts := strings.SplitN(strings.ToLower(strings.TrimSpace(attrSpec)), ".", 2)
+				if parts[0] != lowerKey {
 					continue
 				}
 				if len(parts) == 1 {
 					filtered[key] = value
-				} else if child, ok := value.(map[string]any); ok {
-					if sub, found := child[parts[1]]; found {
+					continue
+				}
+				subSpec := parts[1]
+				switch typed := value.(type) {
+				case map[string]any:
+					for subKey, subVal := range typed {
+						if strings.ToLower(subKey) != subSpec {
+							continue
+						}
 						kept, _ := filtered[key].(map[string]any)
 						if kept == nil {
 							kept = map[string]any{}
 						}
-						kept[parts[1]] = sub
+						kept[subKey] = subVal
 						filtered[key] = kept
+					}
+				case []any:
+					existing, _ := filtered[key].([]any)
+					if len(existing) != len(typed) {
+						existing = make([]any, len(typed))
+					}
+					matchedAny := false
+					for i, item := range typed {
+						m, ok := item.(map[string]any)
+						if !ok {
+							continue
+						}
+						for subKey, subVal := range m {
+							if strings.ToLower(subKey) != subSpec {
+								continue
+							}
+							kept, _ := existing[i].(map[string]any)
+							if kept == nil {
+								kept = map[string]any{}
+							}
+							kept[subKey] = subVal
+							existing[i] = kept
+							matchedAny = true
+						}
+					}
+					if matchedAny {
+						out := make([]any, 0, len(existing))
+						for _, item := range existing {
+							if item != nil {
+								out = append(out, item)
+							}
+						}
+						if len(out) > 0 {
+							filtered[key] = out
+						}
 					}
 				}
 			}
@@ -499,11 +542,26 @@ func projectResource(resource any, attributes, excluded []string) (any, error) {
 		obj = filtered
 	}
 	for _, spec := range excluded {
-		key := strings.ToLower(strings.SplitN(spec, ".", 2)[0])
-		if always[key] {
+		parts := strings.SplitN(strings.ToLower(strings.TrimSpace(spec)), ".", 2)
+		if parts[0] == "" || always[parts[0]] {
 			continue
 		}
-		delete(obj, key)
+		for key, value := range obj {
+			if strings.ToLower(key) != parts[0] {
+				continue
+			}
+			if len(parts) == 1 {
+				delete(obj, key)
+				continue
+			}
+			if child, ok := value.(map[string]any); ok {
+				for subKey := range child {
+					if strings.ToLower(subKey) == parts[1] {
+						delete(child, subKey)
+					}
+				}
+			}
+		}
 	}
 	return obj, nil
 }

@@ -63,6 +63,7 @@ func NewRouter(auth Authorizer, apps AppReader, domains *service.AppDomainServic
 	}
 	r.engine.Use(gin.Recovery())
 	r.engine.POST("/api/v1/apps/:appID/domains/:domain/verify", r.startVerification)
+	r.engine.POST("/api/v1/apps/:appID/domains/:domain/verify/confirm", r.confirmVerification)
 	r.engine.GET("/api/v1/apps/:appID/domains/:domain/verify-status", r.verificationStatus)
 	return r
 }
@@ -224,6 +225,29 @@ func (r *Router) startVerification(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, result)
+}
+
+func (r *Router) confirmVerification(c *gin.Context) {
+	appID := strings.TrimSpace(c.Param("appID"))
+	name := strings.TrimSpace(c.Param("domain"))
+	ctx, cancel, _, ok := r.authorizeCaller(c, appID)
+	if !ok {
+		return
+	}
+	defer cancel()
+	if !r.acquireSlot() {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "domain verification is busy", nil))
+		return
+	}
+	defer r.releaseSlot()
+	verifyCtx, verifyCancel := context.WithTimeout(ctx, verificationTimeout)
+	defer verifyCancel()
+	result, err := r.domains.Complete(verifyCtx, appID, name)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (r *Router) verificationStatus(c *gin.Context) {

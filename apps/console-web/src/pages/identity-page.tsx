@@ -6,6 +6,49 @@ import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
+const IDP_TYPES = ["oidc", "saml", "cas", "ldap", "wechat_mp", "wechat_web", "alipay", "github"] as const;
+
+type NewProviderForm = {
+  key: string;
+  name: string;
+  type: string;
+  callback: string;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  metadataXml: string;
+  baseDn: string;
+  alipayPublicKey: string;
+};
+
+const EMPTY_PROVIDER_FORM: NewProviderForm = {
+  key: "", name: "", type: "oidc", callback: "",
+  issuer: "", clientId: "", clientSecret: "", metadataXml: "", baseDn: "", alipayPublicKey: "",
+};
+
+function buildIdPConfig(form: NewProviderForm): Record<string, unknown> {
+  switch (form.type) {
+    case "oidc":
+      return { oidc: { issuer: form.issuer.trim(), client_id: form.clientId.trim(), ...(form.clientSecret ? { client_secret: form.clientSecret } : {}) } };
+    case "github":
+      return { github: { client_id: form.clientId.trim(), ...(form.clientSecret ? { client_secret: form.clientSecret } : {}), ...(form.issuer.trim() ? { api_url: form.issuer.trim() } : {}) } };
+    case "saml":
+      return { saml: { metadata_xml: form.metadataXml.trim(), ...(form.issuer.trim() ? { entity_id: form.issuer.trim() } : {}), ...(form.callback.trim() ? { base_url: form.callback.trim() } : {}) } };
+    case "cas":
+      return { cas: { base_url: form.issuer.trim(), ...(form.callback.trim() ? { service_url: form.callback.trim() } : {}) } };
+    case "ldap":
+      return { ldap: { url: form.issuer.trim(), base_dn: form.baseDn.trim(), ...(form.clientId.trim() ? { bind_dn: form.clientId.trim() } : {}), ...(form.clientSecret ? { bind_password: form.clientSecret } : {}) } };
+    case "wechat_mp":
+      return { wechat_mp: { app_id: form.clientId.trim(), app_secret: form.clientSecret } };
+    case "wechat_web":
+      return { wechat_web: { app_id: form.clientId.trim(), app_secret: form.clientSecret } };
+    case "alipay":
+      return { alipay: { app_id: form.clientId.trim(), private_key: form.clientSecret, alipay_public_key: form.alipayPublicKey.trim() } };
+    default:
+      return { callback_url: form.callback.trim() };
+  }
+}
+
 export function IdentityPage() {
   const { data, origins, addProvider, saveProvider, removeProvider, prebindIdentity } = useConsole();
   const { loading, errors, retry } = useCollections(["providers", "scimTokens"]);
@@ -14,7 +57,9 @@ export function IdentityPage() {
   const [creating, setCreating] = useState(false);
   const [mapping, setMapping] = useState(false);
   const [confirm, setConfirm] = useState<"delete" | "disable" | "prebind" | null>(null);
-  const [form, setForm] = useState({ key: "", name: "", type: "oidc", callback: "" });
+  const [form, setForm] = useState<NewProviderForm>(EMPTY_PROVIDER_FORM);
+  const [editDraft, setEditDraft] = useState<{ key: string; name: string; configJson: string }>({ key: "", name: "", configJson: "" });
+  const [editError, setEditError] = useState<string | null>(null);
   const [mappingForm, setMappingForm] = useState({ userId: "", providerKey: "corp", subject: "", email: "" });
   const [search, setSearch] = useState("");
   const query = search.trim().toLocaleLowerCase();
@@ -24,6 +69,13 @@ export function IdentityPage() {
       .some((value) => value.toLocaleLowerCase().includes(query)));
   }, [data.providers, query]);
   const selected = data.providers.find((provider) => provider.key === selectedKey) || data.providers[0] || null;
+  const activeDraft = selected && editDraft.key === selected.key
+    ? editDraft
+    : {
+      key: selected?.key ?? "",
+      name: selected?.name ?? "",
+      configJson: selected?.rawConfig ? JSON.stringify(selected.rawConfig, null, 2) : "{}",
+    };
 
   return (
     <>
@@ -65,15 +117,41 @@ export function IdentityPage() {
         <Panel title={t("integrations.configTitle", { name: selected.name })} subtitle={t("identity.configHint")}
           actions={<PendingRegion target={selected.key} className="head-actions">
             <button className="btn" disabled title={t("common.unavailable")}>{t("integrations.testUnavailable")}</button>
-            <button className="btn primary" onClick={() => void saveProvider(selected.key, { name: selected.name })}>{t("integrations.saveConfig")}</button>
+            <button className="btn primary" onClick={() => {
+              setEditError(null);
+              let parsedConfig: Record<string, unknown> | undefined;
+              if (activeDraft.configJson.trim()) {
+                try {
+                  const parsed = JSON.parse(activeDraft.configJson);
+                  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                    setEditError("Config must be a JSON object");
+                    return;
+                  }
+                  parsedConfig = parsed as Record<string, unknown>;
+                } catch {
+                  setEditError("Invalid JSON");
+                  return;
+                }
+              }
+              void saveProvider(selected.key, {
+                name: activeDraft.name.trim() || selected.name,
+                ...(parsedConfig ? { config: parsedConfig } : {}),
+              });
+            }}>{t("integrations.saveConfig")}</button>
           </PendingRegion>}>
           <div className="panel-body">
-            <div className="field-row"><span>Client ID</span><span className="mono">{selected.clientId || "—"}</span></div>
+            <div className="field-row"><span>{t("common.name")}</span><input value={activeDraft.name} onChange={(event) => setEditDraft({ ...activeDraft, key: selected.key, name: event.target.value })} /></div>
+            <div className="field-row"><span>Client ID / App ID</span><span className="mono">{selected.clientId || "—"}</span></div>
             <div className="field-row"><span>Client Secret</span><span className="mono">••••••••••••</span></div>
-            <div className="field-row"><span>Issuer</span><span className="small">{selected.issuer || "—"}</span></div>
+            <div className="field-row"><span>Issuer / Endpoint</span><span className="small">{selected.issuer || "—"}</span></div>
             <div className="field-row"><span>{t("identity.claimMapping")}</span><span className="subtle">{selected.claims || "—"}</span></div>
             <div className="field-row"><span>{t("common.status")}</span><button className="btn small" onClick={() => { if (selected.status === "active") setConfirm("disable"); else saveProvider(selected.key, { status: "active" }); }}>{selected.status === "active" ? t("common.disable") : t("common.enable")}</button></div>
             <div className="field-row"><span>{t("apps.callbackUrl")}</span><span className="small">{selected.callback || "—"}</span></div>
+            <label className="full" style={{ display: "grid", gap: 6, marginTop: 10 }}>
+              <span className="small subtle">Config JSON</span>
+              <textarea className="mono small" rows={6} value={activeDraft.configJson} onChange={(event) => setEditDraft({ ...activeDraft, key: selected.key, configJson: event.target.value })} />
+            </label>
+            {editError ? <p className="subtle" role="alert">{editError}</p> : null}
           </div>
           <div className="panel-body" style={{ borderTop: "1px solid var(--iam-line)" }}>
             <button className="btn danger" onClick={() => setConfirm("delete")}>{t("identity.delete")}</button>
@@ -115,17 +193,45 @@ export function IdentityPage() {
           <form id="provider-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!form.key.trim() || !form.name.trim()) return;
-            const result = await addProvider({ key: form.key.trim(), name: form.name.trim(), type: form.type, callback: form.callback.trim() });
+            const result = await addProvider({
+              key: form.key.trim(), name: form.name.trim(), type: form.type,
+              callback: form.callback.trim(), config: buildIdPConfig(form),
+            });
             if (!result.ok) return;
             setSelectedKey(form.key.trim());
-            setForm({ key: "", name: "", type: "oidc", callback: "" }); setCreating(false);
+            setForm(EMPTY_PROVIDER_FORM); setCreating(false);
           }}>
             <label><span>Key</span><input value={form.key} onChange={(event) => setForm({ ...form, key: event.target.value })} placeholder="corp_sso" /></label>
             <label><span>{t("common.name")}</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
             <label><span>{t("common.type")}</span><select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>
-              {["oidc", "saml", "cas", "ldap", "wechat", "alipay", "github"].map((type) => <option value={type} key={type}>{type === "wechat" || type === "alipay" ? t(`identity.${type}`) : type.toUpperCase()}</option>)}
+              {IDP_TYPES.map((type) => <option value={type} key={type}>
+                {type === "wechat_mp" ? `${t("identity.wechat")} (MP)`
+                  : type === "wechat_web" ? `${t("identity.wechat")} (Web)`
+                  : type === "alipay" ? t("identity.alipay")
+                  : type.toUpperCase()}
+              </option>)}
             </select></label>
-            <label><span>{t("apps.callbackUrl")}</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
+            {(form.type === "oidc" || form.type === "cas" || form.type === "ldap" || form.type === "github" || form.type === "saml") ? (
+              <label><span>{form.type === "ldap" ? "LDAPS URL" : form.type === "cas" ? "CAS Base URL" : form.type === "saml" ? "Entity ID" : form.type === "github" ? "API URL" : "Issuer"}</span><input value={form.issuer} onChange={(event) => setForm({ ...form, issuer: event.target.value })} placeholder={form.type === "ldap" ? "ldaps://ldap.example.com:636" : "https://idp.example.com"} /></label>
+            ) : null}
+            {form.type === "ldap" ? (
+              <label><span>Base DN</span><input value={form.baseDn} onChange={(event) => setForm({ ...form, baseDn: event.target.value })} placeholder="dc=example,dc=com" /></label>
+            ) : null}
+            {(form.type === "oidc" || form.type === "github" || form.type === "wechat_mp" || form.type === "wechat_web" || form.type === "alipay" || form.type === "ldap") ? (
+              <label><span>{form.type === "ldap" ? "Bind DN" : (form.type === "wechat_mp" || form.type === "wechat_web" || form.type === "alipay") ? "App ID" : "Client ID"}</span><input value={form.clientId} onChange={(event) => setForm({ ...form, clientId: event.target.value })} /></label>
+            ) : null}
+            {(form.type === "oidc" || form.type === "github" || form.type === "wechat_mp" || form.type === "wechat_web" || form.type === "alipay" || form.type === "ldap") ? (
+              <label><span>{form.type === "ldap" ? "Bind Password" : form.type === "alipay" ? "Private Key" : "Client / App Secret"}</span><input type="password" value={form.clientSecret} onChange={(event) => setForm({ ...form, clientSecret: event.target.value })} /></label>
+            ) : null}
+            {form.type === "alipay" ? (
+              <label className="full"><span>Alipay Public Key</span><textarea rows={3} value={form.alipayPublicKey} onChange={(event) => setForm({ ...form, alipayPublicKey: event.target.value })} /></label>
+            ) : null}
+            {form.type === "saml" ? (
+              <label className="full"><span>Metadata XML</span><textarea rows={4} value={form.metadataXml} onChange={(event) => setForm({ ...form, metadataXml: event.target.value })} /></label>
+            ) : null}
+            {(form.type === "saml" || form.type === "cas") ? (
+              <label><span>{t("apps.callbackUrl")}</span><input value={form.callback} onChange={(event) => setForm({ ...form, callback: event.target.value })} /></label>
+            ) : null}
           </form>
         </Modal>
       ) : null}

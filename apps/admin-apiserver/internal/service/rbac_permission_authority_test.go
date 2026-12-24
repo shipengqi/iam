@@ -15,6 +15,7 @@ import (
 type permissionAuthorityRepo struct {
 	*stubRBACRepo
 	permissions map[string]*domain.Permission
+	rolePerms   map[string][]domain.RolePermission
 	created     []*domain.Permission
 	deleted     []string
 	granted     []string
@@ -22,7 +23,30 @@ type permissionAuthorityRepo struct {
 }
 
 func newPermissionAuthorityRepo() *permissionAuthorityRepo {
-	return &permissionAuthorityRepo{stubRBACRepo: newStubRBACRepo(), permissions: map[string]*domain.Permission{}}
+	return &permissionAuthorityRepo{
+		stubRBACRepo: newStubRBACRepo(),
+		permissions:  map[string]*domain.Permission{},
+		rolePerms:    map[string][]domain.RolePermission{},
+	}
+}
+
+func (r *permissionAuthorityRepo) CreateRole(_ context.Context, role *domain.Role) error {
+	if role.ID == "" {
+		role.ID = "r_" + role.Code
+	}
+	clone := *role
+	r.roles[role.ID] = &clone
+	return nil
+}
+
+func (r *permissionAuthorityRepo) UpdateRole(_ context.Context, role *domain.Role) error {
+	clone := *role
+	r.roles[role.ID] = &clone
+	return nil
+}
+
+func (r *permissionAuthorityRepo) ListRolePermissions(_ context.Context, roleID string) ([]domain.RolePermission, error) {
+	return append([]domain.RolePermission(nil), r.rolePerms[roleID]...), nil
 }
 
 func (r *permissionAuthorityRepo) CreatePermission(_ context.Context, p *domain.Permission) error {
@@ -182,5 +206,71 @@ func TestRevokeDenyPermissionRequiresHoldingIt(t *testing.T) {
 	scopes.tenantWide["audit:read"] = true
 	if err := svc.RevokePermission(ctx, "r_tenant", "p_deny"); err != nil {
 		t.Fatalf("deny revoke with tenant-wide authority: %v", err)
+	}
+}
+
+func TestDeleteDenyPermissionRequiresHoldingIt(t *testing.T) {
+	ctx := grantCtx()
+	scopes := &grantScopes{tenantWide: map[string]bool{"permission:delete": true}}
+	svc, repo := permissionFixture(t, scopes)
+
+	// 删除 allow 权限点只需租户级 permission:delete。
+	if err := svc.DeletePermission(ctx, "p_read"); err != nil {
+		t.Fatalf("delete allow permission: %v", err)
+	}
+	// 删除 deny 权限点会向所有引用角色放开对应能力，未持有时必须拒绝。
+	assertForbidden(t, svc.DeletePermission(ctx, "p_deny"))
+	if len(repo.deleted) != 1 || repo.deleted[0] != "p_read" {
+		t.Fatalf("deleted = %+v", repo.deleted)
+	}
+
+	// 仅在单个组织内持有也不够：权限点定义是租户级。
+	scopes.orgs = map[string]map[string]bool{"audit:read": {"org_a": true}}
+	assertForbidden(t, svc.DeletePermission(ctx, "p_deny"))
+
+	// 租户级持有该能力后允许删除。
+	scopes.tenantWide["audit:read"] = true
+	if err := svc.DeletePermission(ctx, "p_deny"); err != nil {
+		t.Fatalf("delete deny permission with tenant-wide authority: %v", err)
+	}
+}
+
+func TestRoleInheritanceEnforcesPermissionSupersetAndDenyDetach(t *testing.T) {
+	ctx := grantCtx()
+	scopes := &grantScopes{tenantWide: map[string]bool{
+		"role:create": true,
+		"role:update": true,
+	}}
+	svc, repo := permissionFixture(t, scopes)
+	repo.permissions["p_app"] = &domain.Permission{ID: "p_app", TenantID: "t1", Code: "app:create", Resource: "app", Action: "create", Effect: "allow"}
+	repo.roles["r_parent"] = &domain.Role{ID: "r_parent", TenantID: "t1", Code: "app-admin", ScopeType: domain.ScopeTenant}
+	repo.rolePerms["r_parent"] = []domain.RolePermission{{RoleID: "r_parent", PermissionID: "p_app"}}
+	repo.roles["r_deny_parent"] = &domain.Role{ID: "r_deny_parent", TenantID: "t1", Code: "audit-denied", ScopeType: domain.ScopeTenant}
+	repo.rolePerms["r_deny_parent"] = []domain.RolePermission{{RoleID: "r_deny_parent", PermissionID: "p_deny"}}
+	repo.roles["r_child_denied"] = &domain.Role{ID: "r_child_denied", TenantID: "t1", Code: "child-denied", ScopeType: domain.ScopeTenant, ParentID: "r_deny_parent"}
+
+	// CreateRole / UpdateRole 继承高权限父角色：操作者未持有 app:create 必须拒绝。
+	_, err := svc.CreateRole(ctx, service.RoleInput{Code: "escalated", ScopeType: domain.ScopeTenant, ParentID: "r_parent"})
+	assertForbidden(t, err)
+	_, err = svc.UpdateRole(ctx, "r_tenant", service.RoleInput{Code: "tenant-reader", ScopeType: domain.ScopeTenant, ParentID: "r_parent"})
+	assertForbidden(t, err)
+
+	// 仅组织内持有 app:create 仍不可挂到租户级子角色。
+	scopes.orgs = map[string]map[string]bool{"app:create": {"org_a": true}}
+	_, err = svc.CreateRole(ctx, service.RoleInput{Code: "escalated", ScopeType: domain.ScopeTenant, ParentID: "r_parent"})
+	assertForbidden(t, err)
+
+	// 租户级持有 app:create 后允许继承。
+	scopes.tenantWide["app:create"] = true
+	if _, err := svc.CreateRole(ctx, service.RoleInput{Code: "delegated-app", ScopeType: domain.ScopeTenant, ParentID: "r_parent"}); err != nil {
+		t.Fatalf("create child role with superset authority: %v", err)
+	}
+
+	// UpdateRole 解除携带 deny 规则的父角色：未持有 audit:read 必须拒绝。
+	_, err = svc.UpdateRole(ctx, "r_child_denied", service.RoleInput{Code: "child-denied", ScopeType: domain.ScopeTenant, ParentID: ""})
+	assertForbidden(t, err)
+	scopes.tenantWide["audit:read"] = true
+	if _, err := svc.UpdateRole(ctx, "r_child_denied", service.RoleInput{Code: "child-denied", ScopeType: domain.ScopeTenant, ParentID: ""}); err != nil {
+		t.Fatalf("detach deny parent with authority: %v", err)
 	}
 }

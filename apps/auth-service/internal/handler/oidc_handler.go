@@ -659,18 +659,35 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 	var sessionHandle string
 	freshAuth := false // 一次性授权事务（托管登录页刚认证）为真；复用 SSO 会话为假
 
-	// 优先尝试 SSO Session（由租户开关控制）。
+	// 优先消费一次性授权事务（SSO 关闭时的唯一路径，也是 SSO 开启下 prompt=login 重认证的
+	// 显式新鲜认证凭据）；若同时存在属于同一主体的 SSO 会话，则关联其公开句柄供登出撤销。
+	if txnToken := strings.TrimSpace(q.Get("txn")); txnToken != "" {
+		txnSubject, apiErr := r.takeTransaction(ctx, txnToken, authReq)
+		if apiErr != nil {
+			protocolFail(w, apiErr)
+			return
+		}
+		subject = txnSubject
+		freshAuth = true
+	}
+
+	// 读取 SSO Session（由租户开关控制）：无事务时作为认证主体来源，有事务时仅关联同主体句柄。
 	if policy.SSOEnabled {
 		if cookie, err := req.Cookie(sessionissue.CookieName); err == nil && cookie.Value != "" {
 			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
 			switch {
 			case err == nil && sess != nil:
-				// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
-				// 传给 token 的是公开句柄：sid 会出现在签发给 RP 的 token 里。
-				subject = sess.AuthContext()
-				sessionHandle = sess.Handle
-				// 滑动续期：只延长有效期，不改变原认证时间（C36）。
-				_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
+				if subject.UserID == "" {
+					// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
+					// 传给 token 的是公开句柄：sid 会出现在签发给 RP 的 token 里。
+					subject = sess.AuthContext()
+					sessionHandle = sess.Handle
+					// 滑动续期：只延长有效期，不改变原认证时间（C36）。
+					_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
+				} else if sess.UserID == subject.UserID {
+					sessionHandle = sess.Handle
+					_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
+				}
 			case err == nil || errors.Is(err, sso.ErrNoSession):
 				// 确实没有会话：正常走「无会话」分支，未登录统一 login_required 回跳。
 			default:
@@ -680,19 +697,6 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 					"SSO session store is temporarily unavailable", nil))
 				return
 			}
-		}
-	}
-
-	// 没有可复用会话时接受一次性授权事务：这是 SSO 关闭时完成本次授权的唯一路径。
-	if subject.UserID == "" {
-		if txnToken := strings.TrimSpace(q.Get("txn")); txnToken != "" {
-			txnSubject, apiErr := r.takeTransaction(ctx, txnToken, authReq)
-			if apiErr != nil {
-				protocolFail(w, apiErr)
-				return
-			}
-			subject = txnSubject
-			freshAuth = true
 		}
 	}
 
@@ -742,6 +746,11 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			return
 		}
 		if !consent.Satisfied(active, authReq.Scope) {
+			// OIDC Core §3.1.2.6：prompt=none 不得展示交互式同意页，必须直接回跳 consent_required。
+			if stepUp.PromptNone {
+				redirectError(oidc.ProtocolError("consent_required", "end-user consent is required"))
+				return
+			}
 			if r.sessionIss.Transactions() == nil {
 				redirectError(response.NewAPIError(response.CodeStateUnavailable,
 					"authorization transaction store is not configured", nil))
@@ -779,6 +788,7 @@ func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseW
 	authReq oidc.AuthRequest, subject authn.Context, sessionHandle string, redirectError func(error)) {
 	authReq.SessionID = sessionHandle // 让 token 继承会话句柄，登出时可按 sid 撤销
 	authReq.Methods = subject.Methods
+	authReq.UserVerified = subject.UserVerified
 	authReq.AuthTime = subject.AuthTime
 	authReq.CredentialVersion = subject.CredentialVersion
 	// 交集签发：请求 scope 与主体实际权限码求交，OIDC 内建 scope 保留。

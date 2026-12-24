@@ -21,13 +21,16 @@ import (
 )
 
 // IntrospectInput 是一次集中鉴权判定所需的全部输入。
-// Token 由调用方从请求 Bearer 头透传；身份字段一律由服务端解析。
+// Token 由调用方从请求 Authorization 头透传；身份字段一律由服务端解析。
 type IntrospectInput struct {
-	Token    string
-	Resource string            // 路由模板，如 /api/v1/orders/:id
-	Action   string            // 小写 HTTP method
-	OrgID    string            // 可选组织作用域
-	Attrs    map[string]string // 可选 ABAC 属性；内置属性由服务端覆盖
+	Token              string
+	Audience           string            // 可选 OAuth 受众（如 https://orders.example.com）；空时沿用 introspector 默认配置或 Resource
+	Resource           string            // 路由模板，如 /api/v1/orders/:id
+	Action             string            // 小写 HTTP method
+	OrgID              string            // 可选组织作用域
+	Attrs              map[string]string // 可选 ABAC 属性；内置属性由服务端覆盖
+	PermissionResource string            // 可选语义权限码（如 orders:read）
+	PermissionAction   string            // 可选语义动作（如 read）
 	// DPoP 是资源端为 DPoP-bound token 转发的持有证明；Method/URL 是被保护请求的原始值。
 	DPoP       string
 	DPoPMethod string
@@ -50,6 +53,9 @@ type HTTPIntrospector struct {
 	tenantID string
 	clientID string
 	secret   string
+	// audience 是本资源服务器登记的 OAuth 受众（如 https://orders.example.com）；
+	// 缺省时由请求入参或 Resource 字段决定。
+	audience string
 }
 
 // IntrospectOption 配置 introspect 客户端；未配置凭证的客户端只能连允许匿名的测试服务端。
@@ -59,6 +65,13 @@ type IntrospectOption func(*HTTPIntrospector)
 func WithResourceServerCredentials(tenantID, clientID, secret string) IntrospectOption {
 	return func(i *HTTPIntrospector) {
 		i.tenantID, i.clientID, i.secret = tenantID, clientID, secret
+	}
+}
+
+// WithResourceAudience 设置本资源服务器的默认 OAuth 受众，与路由模板 Resource 分离。
+func WithResourceAudience(audience string) IntrospectOption {
+	return func(i *HTTPIntrospector) {
+		i.audience = strings.TrimSpace(audience)
 	}
 }
 
@@ -94,17 +107,26 @@ func (i *HTTPIntrospector) Decide(ctx context.Context, in IntrospectInput) (Deci
 		return Decision{ErrorCode: "VALIDATION_ERROR"}, nil
 	}
 
+	audience := strings.TrimSpace(in.Audience)
+	if audience == "" {
+		audience = i.audience
+	}
 	body, err := json.Marshal(struct {
-		TenantID   string            `json:"tenant_id,omitempty"`
-		Token      string            `json:"token"`
-		Resource   string            `json:"resource"`
-		Action     string            `json:"action"`
-		OrgID      string            `json:"org_id,omitempty"`
-		Attrs      map[string]string `json:"attrs,omitempty"`
-		DPoP       string            `json:"dpop,omitempty"`
-		DPoPMethod string            `json:"dpop_method,omitempty"`
-		DPoPURL    string            `json:"dpop_url,omitempty"`
-	}{i.tenantID, in.Token, in.Resource, strings.ToLower(in.Action), in.OrgID, in.Attrs, in.DPoP, in.DPoPMethod, in.DPoPURL})
+		TenantID           string            `json:"tenant_id,omitempty"`
+		Token              string            `json:"token"`
+		Audience           string            `json:"audience,omitempty"`
+		Resource           string            `json:"resource"`
+		Action             string            `json:"action"`
+		OrgID              string            `json:"org_id,omitempty"`
+		Attrs              map[string]string `json:"attrs,omitempty"`
+		PermissionResource string            `json:"permission_resource,omitempty"`
+		PermissionAction   string            `json:"permission_action,omitempty"`
+		DPoP               string            `json:"dpop,omitempty"`
+		DPoPMethod         string            `json:"dpop_method,omitempty"`
+		DPoPURL            string            `json:"dpop_url,omitempty"`
+	}{i.tenantID, in.Token, audience, in.Resource, strings.ToLower(in.Action), in.OrgID, in.Attrs,
+		strings.TrimSpace(in.PermissionResource), strings.TrimSpace(in.PermissionAction),
+		in.DPoP, in.DPoPMethod, in.DPoPURL})
 	if err != nil {
 		return Decision{}, fmt.Errorf("sdk: encode introspect request: %w", err)
 	}

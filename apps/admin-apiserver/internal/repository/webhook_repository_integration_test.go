@@ -93,17 +93,26 @@ func TestWebhookRepositoryIntegration(t *testing.T) {
 		t.Fatalf("List = %+v, %v", rows, err)
 	}
 
-	// 投递记录：同 tenant + 同 target_key 可见。
-	record := repository.DeliveryRecord{
-		ID: "del_int_1", TenantID: tenantID, EventID: "evt_int_1", Kind: "webhook",
-		TargetKey: hook.ID, Target: hook.URL, Status: "failed", Attempts: 2,
-		NextAttempt: now, LastError: "timeout", CreatedAt: now, UpdatedAt: now,
+	// 投递记录：与 worker 一致——target 存 hookID，target_key 存摘要；同时验证
+	// 成功记录的 NULL last_error 不会触发扫描错误。
+	timeoutErr := "timeout"
+	recordsSeed := []repository.DeliveryRecord{
+		{
+			ID: "del_int_1", TenantID: tenantID, EventID: "evt_int_1", Kind: "webhook",
+			TargetKey: "sha256_of_webhook_id_url", Target: hook.ID, Status: "failed", Attempts: 2,
+			NextAttempt: now, LastError: &timeoutErr, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "del_int_2", TenantID: tenantID, EventID: "evt_int_2", Kind: "webhook",
+			TargetKey: "sha256_of_webhook_id_url", Target: hook.ID, Status: "succeeded", Attempts: 1,
+			NextAttempt: now, LastError: nil, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+		},
 	}
-	if err := gdb.Create(&record).Error; err != nil {
+	if err := gdb.Create(&recordsSeed).Error; err != nil {
 		t.Fatalf("delivery record: %v", err)
 	}
 	records, err := repo.DeliveryRecords(ctx, hook.ID, 10)
-	if err != nil || len(records) != 1 || records[0].LastError != "timeout" {
+	if err != nil || len(records) != 2 || records[0].LastError != nil || records[1].LastError == nil || *records[1].LastError != "timeout" {
 		t.Fatalf("DeliveryRecords = %+v, %v", records, err)
 	}
 

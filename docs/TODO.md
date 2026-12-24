@@ -1,6 +1,6 @@
 # 待实现与待验收清单
 
-> 维护日期：2026-12-17
+> 维护日期：2026-12-23
 > 原则：只列未完成、待验收、候选与明确不做；已完成项从本文件移除，事实写回 [ARCHITECTURE.md](ARCHITECTURE.md) §15、契约或 ADR。候选能力不代表开发承诺。
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】的条目、[contracts](contracts/README.md) 未覆盖的外部验收范围，以及当前评审中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
@@ -53,6 +53,21 @@
 来源：2026-12-17 数据范围审计，对照 [D1 契约](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2 契约](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)。
 
 - **控制台作用域协商（可用性，非泄漏）**：`console-web` 不发送 `X-Org-ID`，组织级管理员在 `listUsers`、`listOrgs` 等无组织路径参数的路由上会被中间件直接 403。若目标支持组织管理员使用控制台，需补作用域协商；否则明确控制台仅面向租户级管理员并在文档写明。未做按钮级权限管理：前端不自行计算权限，服务端 403 兜底（2026-12-17 用户确认）。真库范围与并发撤权复跑见 P1-B。
+
+### 2026-12-23 全面代码审查缺陷与缺口（按修复顺序分批）
+
+来源：2026-12-23 全栈功能与安全审查（覆盖 `auth-service`、`admin-apiserver`、`worker`、`packages/go/*`、`migrations/`、前端与 JS/React/Go SDK）；每完成一项即从本节删除。批次 1（安全与权限边界）、批次 2（核心认证与协议链路）及批次 3 主要项（Webhook 投递查询/通配/多目标 ACK、RabbitMQ 重连、品牌 MySQL 兼容、SCIM 2.0 缺陷、前端与 SDK 关键 Bug）均已修复并补充回归测试，以下为剩余项：
+
+#### 批次 3 剩余杂项
+
+- **联邦适配器与 Auth 剩余杂项缺陷**：LDAP 错密码 503 与漏 `sAMAccountName`/自定义映射、SAML/CAS 多值 `groups` 截断、SAML HTTP-POST SSO 循环、支付宝 `open_id`/`auth_base`、Back-Channel Logout dial-time SSRF 防护、`par`/`revoke`/`introspect`/`authorize-check` DB 故障转 503、`mfa/confirm` 重试幂等与因子前置校验、`sso.versionedStore.ListByUser` 代际过滤、自助撤销会话补发 Back-Channel、`accountrecovery` 大小写用户名、点选验证码单点绕过、联邦 `Prebind` 撤销旧绑定/并发锁/singleflight 上下文隔离、`MemberRepository.RolesForUsers` 继承范围泄漏、`CreateBinding` 先鉴权再查存在性与 SoD、重复键 409 映射、`IdP`/`SCIMToken` 删除不存在资源返回 404、`SMTPMailer` 免认证中继支持。
+- **前端剩余小项**：有效恢复码进入重绑页的红色错误横幅（`auth-transaction.ts`）、`OrgsPage` 删除确认框成员/绑定数占位展示（`api.ts`/`orgs-page.tsx`）、无 `tenant_id` 且 `t-bootstrap` 不存在时阻断邮箱域名租户发现（`pages-web/src/App.tsx`）。
+
+#### 待补功能缺口（2026-12-23 审查）
+
+- **认证与账号生命周期**：用户自助改密端点、自助 TOTP 状态/关闭/恢复码重生成端点、登录透明密码哈希升级（消费 `LoginResult.NeedsRehash`）、密码重置清除账号锁定、JWKS 签名密钥轮换/应急吊销/过期旧钥清理、`logout-all` 补发 Back-Channel Logout、`mfa/confirm` 会话路径按用户限流。
+- **托管页与 SDK**：`pages-web` `/consent` 授权同意页与 `/api/v1/me/grants` 管理、服务条款展示与同意交互、外部 IdP / LDAP 登录入口、GDPR 自助导出/注销 UI、`@iam/sdk-js` 登出/撤销/自定义 `scope`/Node 兼容、`packages/go/sdk` 自定义 `scope`/`request_id`/`Revoke`/`ClientCredentials`/DPoP 客户端。
+- **管理台与后台治理**：`console-web` 补齐已有后端契约 UI（应用 Secret 轮换、角色删除、组织移动、SoD 互斥角色、SCIM 组→角色绑定、受控角色委派 D2、权限 `allow`/`deny` 效果、组织成员状态暂停/恢复、用户 CSV 导出、审计链校验、Webhook 投递记录与完整编辑、6 项缺失租户策略字段）；接线 `AppDomainService.ApplyLifecycle` 跨租户定时复验、Worker 定时导出审计签名检查点、`delivery_records` 后台重试扫描器、服务账号应用删除/转换时清理孤儿 `role_bindings`、SCIM 发现端点 `ListResponse` 与单项路由及单资源 `attributes`/`excludedAttributes`、`AppPermissionService.Apply` 按 `active+deprecated` 限流、`GormTenantRepository.Create` 纳入 UoW 审计、SAML `/slo` 路由与 OIDC 仅 ID Token 支持、联邦映射查询/管理端解绑接口及死配置字段（`CAS.ServiceURL`、`SAML.*`、`LDAP.*Attr`）落地。
 
 ### 测试
 

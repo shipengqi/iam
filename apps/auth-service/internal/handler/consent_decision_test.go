@@ -235,3 +235,96 @@ func TestConsentDecisionAdmissionRunsOncePerRequest(t *testing.T) {
 		t.Fatalf("tenant admission calls = %d, want 1 (request memo must collapse them)", calls)
 	}
 }
+
+// 回归（OIDC Core §3.1.2.6）：租户开启 consent_required 且用户未同意时，
+// prompt=none 必须回跳 error=consent_required，不得跳转交互式 /consent 页面。
+func TestAuthorizePromptNoneReturnsConsentRequired(t *testing.T) {
+	f := newConsentFixture(t)
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.ConsentRequired = true
+	cfg.Auth.SetPARRequired(false)
+	f.adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+
+	sess := f.createSession(t, "t_1", "u1")
+	verifier, _ := oidc.GenerateCodeVerifier()
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"}, "redirect_uri": {"https://app.example.com/cb"},
+		"response_type": {"code"}, "scope": {"openid profile"}, "state": {"st-none"},
+		"code_challenge": {oidc.CodeChallenge(verifier)}, "code_challenge_method": {"S256"},
+		"prompt": {"none"},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+q.Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.Host != "app.example.com" || loc.Query().Get("error") != "consent_required" || loc.Query().Get("state") != "st-none" {
+		t.Fatalf("prompt=none without consent location = %q, want consent_required callback", w.Header().Get("Location"))
+	}
+}
+
+// 回归：SSOEnabled=true 时，已有 SSO Cookie 的用户完成重认证并携带一次性 txn 后，
+// /oauth2/authorize?prompt=login 必须优先消费 txn 判为 freshAuth 并签发 code。
+func TestAuthorizePromptLoginSucceedsWithFreshTxnUnderSSO(t *testing.T) {
+	f := newConsentFixture(t)
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.ConsentRequired = false
+	cfg.Auth.SSOEnabled = true
+	cfg.Auth.SetPARRequired(false)
+	f.adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+
+	sess := f.createSession(t, "t_1", "u1")
+	verifier, _ := oidc.GenerateCodeVerifier()
+	challenge := oidc.CodeChallenge(verifier)
+	binding := authtxn.Binding{
+		ClientID: "app1", RedirectURI: "https://app.example.com/cb", ResponseType: "code",
+		Scope: "openid profile", State: "st-login",
+		CodeChallenge: challenge, CodeChallengeMethod: "S256",
+		Resource: oidc.UserinfoAudience,
+	}
+	// 1) 仅有旧 SSO Cookie、无 txn 时，prompt=login 拒绝并返回 login_required。
+	q := url.Values{
+		"tenant_id": {"t_1"}, "client_id": {"app1"}, "redirect_uri": {"https://app.example.com/cb"},
+		"response_type": {"code"}, "scope": {"openid profile"}, "state": {"st-login"},
+		"code_challenge": {challenge}, "code_challenge_method": {"S256"},
+		"prompt": {"login"},
+	}
+	reqOld := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+q.Encode(), nil)
+	reqOld.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	wOld := httptest.NewRecorder()
+	f.router.ServeHTTP(wOld, reqOld)
+	if loc := wOld.Header().Get("Location"); !strings.Contains(loc, "error=login_required") {
+		t.Fatalf("prompt=login with stale SSO cookie location = %q, want login_required", loc)
+	}
+
+	// 2) 重认证时 sessionissue.Complete 同时交付 SSO Cookie 与一次性 txn，再次访问 prompt=login 成功签码。
+	txnToken, err := f.txns.Issue(context.Background(), authtxn.Transaction{
+		Subject: authn.Context{
+			TenantID: "t_1", UserID: "u1", Methods: []string{"pwd"},
+			AuthTime: time.Now().UTC(), CredentialVersion: 1,
+		},
+		Binding: binding,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Set("txn", txnToken)
+	reqFresh := httptest.NewRequest(http.MethodGet, "/oauth2/authorize?"+q.Encode(), nil)
+	reqFresh.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	wFresh := httptest.NewRecorder()
+	f.router.ServeHTTP(wFresh, reqFresh)
+	if wFresh.Code != http.StatusFound {
+		t.Fatalf("prompt=login with fresh txn status = %d body = %s", wFresh.Code, wFresh.Body.String())
+	}
+	loc, _ := url.Parse(wFresh.Header().Get("Location"))
+	if loc.Query().Get("code") == "" || loc.Query().Get("state") != "st-login" {
+		t.Fatalf("prompt=login with fresh txn location = %q, want code callback", wFresh.Header().Get("Location"))
+	}
+}

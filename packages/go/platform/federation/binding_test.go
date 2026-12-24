@@ -3,6 +3,7 @@ package federation
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 )
@@ -77,5 +78,35 @@ func TestRecentAuthWindow(t *testing.T) {
 	}
 	if len(Fingerprint("")) != 0 || len(Fingerprint("x")) != 64 {
 		t.Fatal("fingerprint must be sha256 of non-empty input")
+	}
+}
+
+func TestSAMLNamespaceUsesMetadataEntityIDAndRejectsDrift(t *testing.T) {
+	xmlMeta := `<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp-a.example.com/saml"></EntityDescriptor>`
+	// 省略 entity_id 时应从 metadata_xml 解析命名空间，不再报 ErrSourceInvalid。
+	ns, err := Namespace("saml", domain.IdPConfig{SAML: &domain.SAMLIdPConfig{MetadataXML: xmlMeta}})
+	if err != nil || ns != "saml:https://idp-a.example.com/saml" {
+		t.Fatalf("saml namespace from metadata = %q / %v", ns, err)
+	}
+	// entity_id 与 metadata.EntityID 一致时放行。
+	ns, err = Namespace("saml", domain.IdPConfig{SAML: &domain.SAMLIdPConfig{
+		EntityID: "https://idp-a.example.com/saml", MetadataXML: xmlMeta,
+	}})
+	if err != nil || ns != "saml:https://idp-a.example.com/saml" {
+		t.Fatalf("matching saml namespace = %q / %v", ns, err)
+	}
+	// 替换 metadata_xml 但保留旧 entity_id 时必须拒绝（防止冒用旧命名空间）。
+	if _, err := Namespace("saml", domain.IdPConfig{SAML: &domain.SAMLIdPConfig{
+		EntityID: "https://idp-old.example.com/saml", MetadataXML: xmlMeta,
+	}}); err != ErrSourceInvalid {
+		t.Fatalf("drifted saml entity_id err = %v, want ErrSourceInvalid", err)
+	}
+}
+
+func TestNewJITUserTruncatesLongUsernameToColumnWidth(t *testing.T) {
+	longEmail := strings.Repeat("a", 64) + "@example.com"
+	u := newJITUser("t1", Source{Subject: "sub1"}, &domain.FederatedIdentity{Email: longEmail}, make([]byte, 32), time.Now().UTC())
+	if len(u.Username) > 64 {
+		t.Fatalf("jit username len = %d (> 64): %q", len(u.Username), u.Username)
 	}
 }

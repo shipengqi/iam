@@ -144,3 +144,44 @@ func TestAuthorizerImplementsDecider(t *testing.T) {
 		t.Fatalf("decision = %+v / %v", d, err)
 	}
 }
+
+func TestRequireAcceptsDPoPAuthorizationSchemeAndRejectsMissingProof(t *testing.T) {
+	rec := &stubDecider{decision: sdk.Decision{Allowed: true, UserID: "u_dpop", TenantID: "t1"}}
+	h := sdk.Require(rec, "get", func(*http.Request) string { return "/api/v1/orders/:id" }, nil)(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
+	)
+
+	// 1) Authorization: DPoP 缺少 DPoP 证明头 → 401，不调决策器。
+	reqMissing := httptest.NewRequest(http.MethodGet, "https://orders.example.com/api/v1/orders/42", nil)
+	reqMissing.Header.Set("Authorization", "DPoP dpop-access-token")
+	wMissing := httptest.NewRecorder()
+	h.ServeHTTP(wMissing, reqMissing)
+	if wMissing.Code != http.StatusUnauthorized {
+		t.Fatalf("DPoP scheme without proof status = %d, want 401", wMissing.Code)
+	}
+	if rec.calls != 0 {
+		t.Fatal("decider must not run when DPoP proof header is missing")
+	}
+
+	// 2) Authorization: DPoP + DPoP 证明头 → 转发 token 与证明到决策器并放行。
+	reqValid := httptest.NewRequest(http.MethodGet, "https://orders.example.com/api/v1/orders/42", nil)
+	reqValid.Header.Set("Authorization", "DPoP dpop-access-token")
+	reqValid.Header.Set("DPoP", "signed-dpop-proof")
+	wValid := httptest.NewRecorder()
+	h.ServeHTTP(wValid, reqValid)
+	if wValid.Code != http.StatusOK {
+		t.Fatalf("DPoP scheme with proof status = %d, want 200", wValid.Code)
+	}
+	if rec.input.Token != "dpop-access-token" || rec.input.DPoP != "signed-dpop-proof" || rec.input.DPoPMethod != http.MethodGet {
+		t.Fatalf("forwarded input = %+v", rec.input)
+	}
+}
+
+func TestGRPCAuthorizerDecideFailsClosedOnDPoP(t *testing.T) {
+	authz := sdk.NewAuthorizerFromClient(okAuthRPC{}, 0)
+	if _, err := authz.Decide(context.Background(), sdk.IntrospectInput{
+		Token: "jwt", Resource: "/r", Action: "get", DPoP: "proof",
+	}); err == nil {
+		t.Fatal("gRPC Authorizer.Decide must fail closed when DPoP proof is present")
+	}
+}

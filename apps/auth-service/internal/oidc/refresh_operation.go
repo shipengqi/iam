@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"time"
@@ -117,6 +118,14 @@ func (o *refreshOperation) candidate(ctx context.Context, binding refreshBinding
 	if rec.Revoked {
 		return nil, false, fmt.Errorf("%w: explicitly revoked", ErrRefreshInvalid)
 	}
+	// RFC 9449 §5：纵深防御，即便绕过 Flow 直接调 Commit，DPoP 绑定的 refresh
+	// token 也必须携带匹配原公钥的证明。
+	if rec.CNFJKT != "" {
+		dpopJKT := DPoPJKTFromContext(ctx)
+		if dpopJKT == "" || subtle.ConstantTimeCompare([]byte(rec.CNFJKT), []byte(dpopJKT)) != 1 {
+			return nil, false, ProtocolError("invalid_dpop_proof", "DPoP proof does not match bound refresh token key")
+		}
+	}
 	// 必须携带原授权绑定的 scope/resource/grant：门禁在 Audience 为空时会回落到
 	// 部署级受众（AUTH_RESOURCE_AUDIENCE），而业务应用注册的受众是 iam-userinfo，
 	// 缺失这些事实会让每次 refresh 被误判为 invalid_target 并直接 401。
@@ -153,7 +162,7 @@ func (o *refreshOperation) commitInput(ctx context.Context, binding refreshBindi
 		SessionID: rec.SessionID, FamilyID: rec.FamilyID,
 		PolicyVersion: rec.PolicyVersion, CredentialVersion: rec.CredentialVersion,
 		Auth: AuthRequest{Scope: rec.Scope, Resource: rec.Resource, RedirectURI: rec.RedirectURI,
-			Methods: rec.Methods, AuthTime: rec.AuthTime},
+			Methods: rec.Methods, UserVerified: rec.UserVerified, AuthTime: rec.AuthTime, CNFJKT: rec.CNFJKT},
 	}
 	prepared, accessExpiry, err := prepare(newToken, facts)
 	if err != nil {

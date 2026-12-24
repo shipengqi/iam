@@ -286,12 +286,28 @@ func (r *Router) patchGroup(c *gin.Context) {
 		return
 	}
 	// 一次 PATCH 的所有成员操作合并为一批，在单个 uow 内提交。
-	changes := make([]domain.MemberChange, 0, len(in.Operations))
+	// RFC 7644 §3.5.2：支持无 path 的对象值操作，将其展开为逐属性操作。
+	ops := make([]patchOperation, 0, len(in.Operations))
 	for _, op := range in.Operations {
 		if !validPatchOp(op.Op) {
 			scimError(c, http.StatusBadRequest, "invalidValue", "unsupported patch op: "+op.Op)
 			return
 		}
+		if strings.TrimSpace(op.Path) == "" {
+			fields, ok := op.Value.(map[string]any)
+			if !ok {
+				scimError(c, http.StatusBadRequest, "invalidSyntax", "path-less patch requires an object value")
+				return
+			}
+			for key, value := range fields {
+				ops = append(ops, patchOperation{Op: op.Op, Path: key, Value: value})
+			}
+			continue
+		}
+		ops = append(ops, op)
+	}
+	changes := make([]domain.MemberChange, 0, len(ops))
+	for _, op := range ops {
 		rawPath := strings.TrimSpace(op.Path)
 		path := strings.ToLower(rawPath)
 		remove := strings.EqualFold(op.Op, "remove")
@@ -341,6 +357,11 @@ func (r *Router) patchGroup(c *gin.Context) {
 			if targetID != "" && remove {
 				// 按 value 过滤的 remove 不需要 value 字段，也不能跨组删除。
 				changes = append(changes, domain.MemberChange{Kind: domain.MemberChangeRemove, TargetID: targetID})
+				continue
+			}
+			// RFC 7644 §3.5.2.2：{"op":"remove","path":"members"}（无 value）清空该组全部成员。
+			if remove && targetID == "" && op.Value == nil {
+				changes = append(changes, domain.MemberChange{Kind: domain.MemberChangeReplace, Members: nil})
 				continue
 			}
 			raw, ok := parseMemberItems(op.Value)

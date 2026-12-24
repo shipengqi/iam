@@ -34,7 +34,7 @@ export function AppsPage() {
 
   async function savePolicy() {
     if (!editedApp || !policy || policySaving) return;
-    const invalid = validateAppPolicy(policy);
+    const invalid = validateAppPolicy(policy, { allowAdminAudience: editedApp.builtin });
     if (invalid) { setPolicyError(invalid); return; }
     setPolicySaving(true);
     setPolicyError(null);

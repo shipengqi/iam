@@ -197,7 +197,7 @@ export class IAMClient {
     });
   }
 
-  verifyMfa(code: string, mfaToken?: string): Promise<{ verified: boolean }> {
+  verifyMfa(code: string, mfaToken?: string): Promise<{ verified: boolean; authorization_url?: string }> {
     return this.request("/api/v1/auth/mfa/verify", {
       method: "POST",
       body: JSON.stringify({ code, ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
@@ -234,10 +234,39 @@ export class IAMClient {
     });
   }
 
-  webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<{ user_id: string }> {
+  webAuthnLoginFinish(
+    sessionID: string,
+    credential: unknown,
+    authorization?: Record<string, unknown>,
+  ): Promise<{ user_id: string; authorization_url?: string }> {
     return this.request("/api/v1/webauthn/login/finish", {
-      method: "POST", body: JSON.stringify({ session_id: sessionID, credential }),
+      method: "POST",
+      body: JSON.stringify({
+        session_id: sessionID,
+        credential,
+        ...(authorization ? { authorization } : {}),
+      }),
     });
+  }
+
+  /**
+   * 从托管登录页当前 URL 的上游 PKCE 握手参数派生一次性授权绑定。
+   * SSO 关闭或 prompt=login 重认证时随 login/webauthn 提交给服务端，使服务端能签发一次性 txn。
+   */
+  authorizationBinding(): Record<string, string> | undefined {
+    const external = externalPKCEParams();
+    if (!external || !this.clientID || !this.redirectURI) return undefined;
+    return {
+      client_id: this.clientID,
+      redirect_uri: this.redirectURI,
+      response_type: "code",
+      scope: "openid profile",
+      state: external.state,
+      nonce: external.nonce,
+      code_challenge: external.challenge,
+      code_challenge_method: "S256",
+      resource: external.resource || this.resource,
+    };
   }
 
   webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialInfo[] }> {
@@ -299,17 +328,27 @@ export class IAMClient {
    * 失败即抛错：授权参数不合法时不应把用户送去登录页再失败。
    */
   private async pushAuthorizationRequest(params: Record<string, string>): Promise<string> {
-    const response = await fetch(`${this.issuer}/oauth2/par`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      credentials: "include",
-      body: new URLSearchParams(params).toString(),
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${this.issuer}/oauth2/par`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        credentials: "include",
+        body: new URLSearchParams(params).toString(),
+      });
+    } catch (cause) {
+      throw new IAMError("PAR 请求失败：认证服务不可达", "STATE_UNAVAILABLE", cause);
+    }
     const body = await response.json().catch(() => null) as { request_uri?: string; error?: string } | null;
     if (!response.ok || !body?.request_uri) {
+      const code = response.status === 429
+        ? "TOO_MANY_REQUESTS"
+        : response.status >= 500
+          ? "STATE_UNAVAILABLE"
+          : "VALIDATION_ERROR";
       throw new IAMError(
         `PAR 被拒绝：${body?.error || response.status}`,
-        "VALIDATION_ERROR", body, response.status,
+        code, body, response.status,
       );
     }
     return body.request_uri;

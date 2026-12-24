@@ -49,7 +49,7 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 			httpsurface.Fail(c, response.NewAPIError(response.CodeUnauthorized, "conflicting client hint", nil))
 			return
 		}
-		claims, err = r.keys.VerifyIDToken(ctx, hint, candidate)
+		claims, err = r.keys.VerifyIDTokenHint(ctx, hint, candidate)
 		if err != nil || claims.Subject == "" || claims.TenantID == "" {
 			httpsurface.Fail(c, response.NewAPIError(response.CodeUnauthorized, "invalid id_token_hint", nil))
 			return

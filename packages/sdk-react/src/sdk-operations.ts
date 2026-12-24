@@ -15,18 +15,22 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
   return {
     login: (input) => normalizeLogin(() => {
       const client = input.tenantID ? resolveClient().forTenant(input.tenantID) : resolveClient();
+      const authorization = client.authorizationBinding?.();
       return client.login({
         identifier: input.identifier,
         password: input.password,
         ...(input.captcha ? { captcha: input.captcha } : {}),
+        ...(authorization ? { authorization } : {}),
       });
     }, "login"),
     ssoLogin: (input) => normalizeLogin(() => {
       const client = input.tenantID ? resolveClient().forTenant(input.tenantID) : resolveClient();
+      const authorization = client.authorizationBinding?.();
       return client.ssoLogin({
         identifier: input.identifier,
         password: input.password,
         ...(input.captcha ? { captcha: input.captcha } : {}),
+        ...(authorization ? { authorization } : {}),
       });
     }, "ssoLogin"),
     forgotPassword: async (identifier, captcha) => {
@@ -80,7 +84,10 @@ export function createSdkOperations(client: IAMClient | (() => IAMClient)): Auth
       return { session_id: ceremony.session_id, options: ceremony.options as Record<string, unknown> };
     },
     webAuthnLoginFinish: async (sessionID, credential) => {
-      await resolveClient().webAuthnLoginFinish(sessionID, credential);
+      const client = resolveClient();
+      const authorization = client.authorizationBinding?.();
+      const delivered = await client.webAuthnLoginFinish(sessionID, credential, authorization);
+      return delivered?.authorization_url ? { authorization_url: delivered.authorization_url } : {};
     },
     webAuthnRegisterBegin: async () => {
       const ceremony = await resolveClient().webAuthnRegisterBegin();

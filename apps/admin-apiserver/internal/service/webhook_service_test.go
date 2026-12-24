@@ -38,12 +38,23 @@ func TestWebhookEventsWhitelist(t *testing.T) {
 	// 公网 IP 字面量不触发 DNS，事件白名单校验保持确定性。
 	base := service.WebhookInput{URL: "https://93.184.216.34/iam", Secret: "s"}
 
-	for _, events := range [][]string{nil, {}, {"unknown.event"}, {"audit.*", "bogus"}} {
+	for _, events := range [][]string{nil, {}, {"unknown.event"}, {"audit.*", "bogus"}, {"bogus.*"}} {
 		in := base
 		in.Events = events
 		_, err := svc.Create(ctx, in)
 		if !isCode(err, response.CodeValidation) {
 			t.Errorf("events %v: got %v, want VALIDATION_ERROR", events, err)
+		}
+	}
+
+	// 前缀通配（audit.* / user.* / domain.*）与 domain.changed 必须通过事件白名单校验
+	// （未注入 repo 时推进到 STATE_UNAVAILABLE，而非 VALIDATION_ERROR）。
+	for _, validEvents := range [][]string{{"audit.*"}, {"user.*"}, {"domain.*"}, {"domain.changed"}} {
+		in := base
+		in.Events = validEvents
+		_, err := svc.Create(ctx, in)
+		if !isCode(err, response.CodeStateUnavailable) {
+			t.Errorf("valid events %v: got %v, want STATE_UNAVAILABLE (past validation)", validEvents, err)
 		}
 	}
 }

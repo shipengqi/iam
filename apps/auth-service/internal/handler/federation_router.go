@@ -64,9 +64,17 @@ func (r *FederationRouter) Mount(s *httpsurface.Surface) {
 func (r *FederationRouter) routes() { r.routesOn(r.surface) }
 
 func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
+	isBrowserNav := func(path string) bool {
+		return strings.HasSuffix(path, "/callback") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/acs")
+	}
 	tenantRoute := func(method, path string, handler gin.HandlerFunc) httpsurface.Route {
 		return httpsurface.Route{Method: method, Path: path,
-			Tenant: httpsurface.TenantHeader, Handler: handler, BrowserNavigation: strings.HasSuffix(path, "/callback") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/acs")}
+			Tenant: httpsurface.TenantHeader, Handler: handler, BrowserNavigation: isBrowserNav(path)}
+	}
+	pathTenantRoute := func(method, path string, handler gin.HandlerFunc, middlewares ...gin.HandlerFunc) httpsurface.Route {
+		return httpsurface.Route{Method: method, Path: "/t/:tenantID" + path,
+			Tenant: httpsurface.TenantPathParam, TenantParam: "tenantID",
+			Middlewares: middlewares, Handler: handler, BrowserNavigation: isBrowserNav(path)}
 	}
 	s.Routes(
 		tenantRoute(http.MethodGet, "/api/v1/federation/providers", r.list),
@@ -81,6 +89,17 @@ func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
 		tenantRoute(http.MethodPost, "/api/v1/federation/:key/unlink", r.unlink),
 		tenantRoute(http.MethodGet, "/saml/:key/metadata", r.metadata),
 		tenantRoute(http.MethodPost, "/saml/:key/acs", r.samlACS),
+		// 路径租户变体：浏览器跳转与外部 IdP 回调/SAML POST 无法携带 X-Tenant-ID，
+		// 必须走 /t/:tenantID/...（与 OIDC 路由一致）。
+		pathTenantRoute(http.MethodGet, "/api/v1/federation/providers", r.list),
+		pathTenantRoute(http.MethodGet, "/api/v1/federation/:key/login", r.begin),
+		pathTenantRoute(http.MethodPost, "/api/v1/federation/:key/login", r.passwordLogin, r.limit("login")),
+		pathTenantRoute(http.MethodGet, "/api/v1/federation/:key/callback", r.callback),
+		pathTenantRoute(http.MethodPost, "/api/v1/federation/:key/link/begin", r.linkBegin),
+		pathTenantRoute(http.MethodGet, "/api/v1/federation/:key/link/callback", r.linkCallback),
+		pathTenantRoute(http.MethodPost, "/api/v1/federation/:key/unlink", r.unlink),
+		pathTenantRoute(http.MethodGet, "/saml/:key/metadata", r.metadata),
+		pathTenantRoute(http.MethodPost, "/saml/:key/acs", r.samlACS),
 	)
 }
 
@@ -130,7 +149,7 @@ func (r *FederationRouter) begin(c *gin.Context) {
 		httpsurface.Fail(c, federationError(err))
 		return
 	}
-	if result.RedirectURL != "" {
+	if result.RedirectURL != "" && strings.TrimSpace(c.Query("format")) != "json" {
 		http.Redirect(c.Writer, c.Request, result.RedirectURL, http.StatusFound)
 		return
 	}
@@ -142,7 +161,30 @@ func (r *FederationRouter) callback(c *gin.Context) {
 }
 
 func (r *FederationRouter) samlACS(c *gin.Context) {
-	r.finish(c, c.Param("key"), c.PostForm("RelayState"))
+	tenantID := r.surface.TenantID(c.Request)
+	user, issued, returnURL, purpose, err := r.service.SAMLCallback(c.Request.Context(), tenantID, c.Param("key"),
+		c.PostForm("RelayState"), c.Request, r.surface.CookieSecure(c.Request))
+	if err != nil {
+		httpsurface.Fail(c, federationError(err))
+		return
+	}
+	if purpose == federation.PurposeLink {
+		// 自助绑定不是登录：不写会话 Cookie，支持浏览器跳回 return_to 或 JSON 响应。
+		if strings.TrimSpace(c.Query("format")) == "json" || !httpsurface.WantsHTML(c.Request) {
+			response.OK(c.Writer, map[string]any{"user_id": user.ID, "return_to": returnURL})
+			return
+		}
+		http.Redirect(c.Writer, c.Request, returnURL, http.StatusSeeOther)
+		return
+	}
+	if issued != nil {
+		issued.Write(c.Writer)
+	}
+	if strings.TrimSpace(c.Query("format")) == "json" {
+		response.OK(c.Writer, map[string]any{"user_id": user.ID, "return_to": returnURL})
+		return
+	}
+	http.Redirect(c.Writer, c.Request, returnURL, http.StatusSeeOther)
 }
 
 func (r *FederationRouter) finish(c *gin.Context, key, state string) {
@@ -180,7 +222,16 @@ func (r *FederationRouter) linkPrincipal(c *gin.Context) (federation.LinkPrincip
 		return federation.LinkPrincipal{}, response.NewAPIError(response.CodeStateUnavailable,
 			"subject resolver is not configured", nil)
 	}
-	subject, apiErr := r.subjects.Resolve(c.Request, SubjectSessionOnly)
+	req := c.Request
+	// 路径租户路由（/t/:tenantID/...）不携带 X-Tenant-ID 请求头，补齐到请求副本供 SubjectResolver 按该租户验会话。
+	if strings.TrimSpace(req.Header.Get("X-Tenant-ID")) == "" {
+		if tid := r.surface.TenantID(req); tid != "" {
+			clone := req.Clone(req.Context())
+			clone.Header.Set("X-Tenant-ID", tid)
+			req = clone
+		}
+	}
+	subject, apiErr := r.subjects.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		return federation.LinkPrincipal{}, apiErr
 	}
@@ -193,6 +244,7 @@ func (r *FederationRouter) linkPrincipal(c *gin.Context) (federation.LinkPrincip
 		UserID: subject.UserID, SessionID: subject.SessionHandle,
 		CredentialVersion: subject.Session.CredentialVersion,
 		AuthTime:          ctx.AuthTime, Methods: ctx.Methods,
+		UserVerified: ctx.UserVerified,
 	}, nil
 }
 
@@ -208,7 +260,7 @@ func (r *FederationRouter) linkBegin(c *gin.Context) {
 		httpsurface.Fail(c, federationError(err))
 		return
 	}
-	if result.RedirectURL != "" {
+	if result.RedirectURL != "" && strings.TrimSpace(c.Query("format")) != "json" {
 		http.Redirect(c.Writer, c.Request, result.RedirectURL, http.StatusFound)
 		return
 	}

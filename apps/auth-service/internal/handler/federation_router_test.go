@@ -272,3 +272,30 @@ func TestFederationRouterPreservesAPIError(t *testing.T) {
 		t.Fatalf("api error not passed through: %+v", env.Error)
 	}
 }
+
+// 回归：浏览器与外部 IdP 可通过 /t/:tenantID/... 路径租户路由完成联邦发现、发起与回调，
+// 无需 X-Tenant-ID 请求头；且 ?format=json 返回 {redirect_url} 而非无条件 302。
+func TestFederationPathTenantRoutesWorkWithoutHeader(t *testing.T) {
+	router := newFederationTestRouter(t)
+
+	// 1) 列表接口返回路径租户化的 login_url。
+	wList := httptest.NewRecorder()
+	router.ServeHTTP(wList, httptest.NewRequest(http.MethodGet, "/t/t_test/api/v1/federation/providers", nil))
+	if wList.Code != http.StatusOK || !strings.Contains(wList.Body.String(), "/t/t_test/api/v1/federation/cas/login") {
+		t.Fatalf("path-tenant list: status=%d body=%s", wList.Code, wList.Body.String())
+	}
+
+	// 2) ?format=json 返回 JSON redirect_url（前端 fetch 不被 302/CORS 锁死）。
+	wJSON := httptest.NewRecorder()
+	router.ServeHTTP(wJSON, httptest.NewRequest(http.MethodGet, "/t/t_test/api/v1/federation/cas/login?return_to=%2Fapp&format=json", nil))
+	if wJSON.Code != http.StatusOK || !strings.Contains(wJSON.Body.String(), `"redirect_url"`) {
+		t.Fatalf("json login begin: status=%d body=%s", wJSON.Code, wJSON.Body.String())
+	}
+
+	// 3) 路径租户回调（无 X-Tenant-ID）正常进入状态校验（400 state invalid），不再 400 TENANT_MISSING。
+	wCB := httptest.NewRecorder()
+	router.ServeHTTP(wCB, httptest.NewRequest(http.MethodGet, "/t/t_test/api/v1/federation/cas/callback?state=bad", nil))
+	if wCB.Code != http.StatusBadRequest || strings.Contains(wCB.Body.String(), "TENANT_MISSING") {
+		t.Fatalf("path-tenant callback: status=%d body=%s", wCB.Code, wCB.Body.String())
+	}
+}

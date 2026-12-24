@@ -5,6 +5,7 @@ import (
 	"net/mail"
 	"strings"
 
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -32,6 +33,9 @@ type UserReplaceInput struct {
 	// a full replacement and PATCH with only extension attributes still has
 	// to move the ETag.
 	Force bool
+	// ExpectedVersion enforces optimistic locking inside the write transaction
+	// (SCIM If-Match). 0 means unconditional write.
+	ExpectedVersion int64
 	// WithinTx writes dependent rows (the SCIM extension row) in the same
 	// transaction as the account row.
 	WithinTx func(context.Context) error
@@ -64,6 +68,9 @@ func (s *UserService) Replace(ctx context.Context, id string, in UserReplaceInpu
 			return s.passwordHistory.Record(txctx, tenantID, userID, previousHash, historyCount)
 		},
 		Prepare: func(c context.Context, u *domain.User) (bool, error) {
+			if in.ExpectedVersion > 0 && u.Version != in.ExpectedVersion {
+				return false, repository.ErrVersionConflict
+			}
 			changed := false
 			if in.Username != nil {
 				name := strings.TrimSpace(*in.Username)

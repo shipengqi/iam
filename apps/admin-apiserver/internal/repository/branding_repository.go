@@ -64,8 +64,9 @@ func (r *GormBrandingRepository) SaveDraft(ctx context.Context, tenantID, config
 	return scoped.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "tenant_id"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"draft_json":    clause.Column{Table: "excluded", Name: "draft_json"},
-			// 必须限定表名：PG 的 ON CONFLICT DO UPDATE 里裸列名会与 excluded 侧歧义。
+			"draft_json": config,
+			// 必须限定表名：PG 的 ON CONFLICT DO UPDATE 里裸列名会与 excluded 侧歧义；
+			// MySQL 与 PG 均支持 table.col + 1，且绑定参数不依赖 PG 专有 excluded 别名。
 			"draft_version": gorm.Expr("? + 1", clause.Column{Table: "tenant_brandings", Name: "draft_version"}),
 		}),
 	}).Create(&row).Error

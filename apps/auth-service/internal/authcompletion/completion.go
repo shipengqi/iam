@@ -193,10 +193,21 @@ func (m *Module) RequireEnrollment(ctx context.Context, subject authn.Context, b
 	return err
 }
 
+type termsChecker interface {
+	RequireTermsAccepted(ctx context.Context, tenantID, userID string) error
+}
+
 func (m *Module) finish(ctx context.Context, subject authn.Context, binding *authtxn.Binding, confirmed, unavailableFactor bool) (Result, error) {
 	user, state, err := m.account(ctx, subject, true)
 	if err != nil {
 		return Result{}, err
+	}
+	// 所有认证入口（账密、MFA、Passkey、联邦）统一受生效条款约束，
+	// 不能靠改走 Passkey 或外部 IdP 绕过租户强制条款。
+	if tc, ok := m.authority.(termsChecker); ok {
+		if err := tc.RequireTermsAccepted(ctx, user.TenantID, user.ID); err != nil {
+			return Result{}, err
+		}
 	}
 	subject, err = (authn.Completion{}).Completed(subject, state, confirmed)
 	if err != nil {
@@ -225,7 +236,14 @@ func (m *Module) finish(ctx context.Context, subject authn.Context, binding *aut
 			}
 			return Result{}, response.NewAPIError(code, message, map[string]any{"reauthentication_required": true, "available_factors": available})
 		}
-		return Result{}, beginPending(ctx, m.challenges, subject, binding, decision)
+		var allowed []string
+		if decision.State == authn.StateNeedsEnrollment || decision.State == authn.StateNeedsRecovery {
+			allowed, err = m.authority.AllowedFactors(ctx, user.TenantID, user.ID)
+			if err != nil {
+				return Result{}, err
+			}
+		}
+		return Result{}, beginPending(ctx, m.challenges, subject, binding, decision, allowed...)
 	}
 	// 认证已判定完成：记录最近登录。auth_time 是本次证据的权威时刻，
 	// 补充因子不改写它；写失败仅告警，不能撤销一次已成立的认证。

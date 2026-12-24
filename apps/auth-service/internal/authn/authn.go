@@ -240,6 +240,11 @@ func Evaluate(c Context, req Requirement, f Factors) Decision {
 	return Decision{State: StateNeedsFactor, Available: available}
 }
 
+// SatisfiesMultiFactor 判断当前认证上下文是否已满足多因子要求（与 Evaluate 同源）。
+func SatisfiesMultiFactor(c Context, allowed ...string) bool {
+	return satisfiesMultiFactor(c, allowed)
+}
+
 // satisfiesMultiFactor 判断本次证据是否已构成多因子。
 // 被策略禁止的因子不能构成完成：否则管理员关闭 TOTP 后用户仍可用旧 TOTP 登录。
 func satisfiesMultiFactor(c Context, allowed []string) bool {

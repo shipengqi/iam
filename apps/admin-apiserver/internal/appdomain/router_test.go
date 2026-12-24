@@ -345,3 +345,88 @@ func TestDomainVerifyShutdownCancelsAndStopsBackgroundWork(t *testing.T) {
 		t.Fatalf("fetch calls after shutdown = %d, want %d", got, before)
 	}
 }
+
+type publishableFetcher struct {
+	mu        sync.Mutex
+	challenge string
+}
+
+func (p *publishableFetcher) Publish(challenge string) {
+	p.mu.Lock()
+	p.challenge = challenge
+	p.mu.Unlock()
+}
+
+func (p *publishableFetcher) Fetch(_ context.Context, host string) (domainverify.Document, error) {
+	p.mu.Lock()
+	ch := p.challenge
+	p.mu.Unlock()
+	if ch == "" {
+		return domainverify.Document{}, errors.New("challenge not published yet")
+	}
+	return domainverify.Document{Resource: "https://" + host, IAMChallenge: ch}, nil
+}
+
+// 回归：两步 HTTP 域名验证闭环——首次 POST /verify 拿 challenge → 发布元数据 →
+// 再次 POST /verify（幂等复用未过期 pending challenge）或 POST /verify/confirm 均能转为 verified。
+func TestDomainVerifyTwoStepHTTPFlow(t *testing.T) {
+	t.Run("confirm endpoint completes after publish", func(t *testing.T) {
+		fetcher := &publishableFetcher{}
+		f := newFixtureWithFetcher(fetcher)
+		base := "/api/v1/apps/app1/domains/orders.example.com"
+
+		// 1) 首次申请 challenge（元数据尚未发布，后台拉取失败，状态保持 pending）
+		w1 := f.request(http.MethodPost, base+"/verify", "token")
+		if w1.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d body = %s", w1.Code, w1.Body.String())
+		}
+		var startResp service.DomainVerificationResult
+		if err := json.Unmarshal(w1.Body.Bytes(), &startResp); err != nil || startResp.Challenge == "" {
+			t.Fatalf("start resp = %s / %v", w1.Body.String(), err)
+		}
+
+		// 2) 调用方在域名上发布 challenge，随后调 /verify/confirm 同步完成验证
+		fetcher.Publish(startResp.Challenge)
+		w2 := f.request(http.MethodPost, base+"/verify/confirm", "token")
+		if w2.Code != http.StatusOK {
+			t.Fatalf("confirm status = %d body = %s", w2.Code, w2.Body.String())
+		}
+		var confirmResp service.DomainVerificationResult
+		if err := json.Unmarshal(w2.Body.Bytes(), &confirmResp); err != nil || confirmResp.Status != service.DomainVerified {
+			t.Fatalf("confirm resp = %+v / %v", confirmResp, err)
+		}
+	})
+
+	t.Run("re-posting verify reuses unexpired pending challenge", func(t *testing.T) {
+		fetcher := &publishableFetcher{}
+		f := newFixtureWithFetcher(fetcher)
+		base := "/api/v1/apps/app1/domains/billing.example.com"
+
+		w1 := f.request(http.MethodPost, base+"/verify", "token")
+		var first service.DomainVerificationResult
+		_ = json.Unmarshal(w1.Body.Bytes(), &first)
+		if first.Challenge == "" {
+			t.Fatalf("missing first challenge: %s", w1.Body.String())
+		}
+
+		fetcher.Publish(first.Challenge)
+		w2 := f.request(http.MethodPost, base+"/verify", "token")
+		var second service.DomainVerificationResult
+		_ = json.Unmarshal(w2.Body.Bytes(), &second)
+		if second.Challenge != first.Challenge {
+			t.Fatalf("re-post overwrote pending challenge: %q vs %q", second.Challenge, first.Challenge)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := f.router.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wStatus := f.request(http.MethodGet, base+"/verify-status", "token")
+		var statusResp service.DomainVerificationResult
+		_ = json.Unmarshal(wStatus.Body.Bytes(), &statusResp)
+		if statusResp.Status != service.DomainVerified {
+			t.Fatalf("status after re-post = %+v, want verified", statusResp)
+		}
+	})
+}

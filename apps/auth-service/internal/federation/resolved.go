@@ -60,16 +60,19 @@ func (s *Service) resolve(ctx context.Context, tenantID, key string) (sessioniss
 	}, nil
 }
 
-// callbackBase 按 purpose 选择回调路径。登录与绑定是两个独立的 HTTP 入口
-// （/callback 与 /link/callback），外部 IdP 的回跳地址必须与 state 信封的
-// purpose 一致；否则回调会落在登录路由上，被 Authenticate 以
-// ErrStateInvalid 拒绝（AUTH-08）。
+// callbackBase 按租户与 purpose 选择回调路径。登录与绑定是两个独立的 HTTP 入口
+// （/callback 与 /link/callback），路径包含 /t/:tenantID 让外部 IdP 浏览器回跳
+// 无需 X-Tenant-ID 请求头即可路由到正确租户。
 func (p *ResolvedProvider) callbackBase(purpose Purpose) string {
 	path := "/callback"
 	if purpose == PurposeLink {
 		path = "/link/callback"
 	}
-	return p.service.issuer + "/api/v1/federation/" + url.PathEscape(p.key) + path
+	prefix := p.service.issuer
+	if tenantID := p.ticket.TenantID(); tenantID != "" {
+		prefix += "/t/" + url.PathEscape(tenantID)
+	}
+	return prefix + "/api/v1/federation/" + url.PathEscape(p.key) + path
 }
 
 // CallbackURL 委托给适配器：CAS 的 ?state= quirk 只存在于适配器中。
@@ -115,6 +118,29 @@ func (p *ResolvedProvider) Authenticate(ctx context.Context, tenantID, state str
 		return StateData{}, nil, err
 	}
 	if stateData.ProviderKey != p.key || stateData.Purpose != string(purpose) {
+		return StateData{}, nil, ErrStateInvalid
+	}
+	if purpose == PurposeLink {
+		if err := validateLinkPrincipal(stateData.LinkPrincipal); err != nil {
+			return StateData{}, nil, err
+		}
+	}
+	identity, err := p.adapter.Authenticate(ctx, p.provider, p.cfg, p.CallbackURL(purpose, state), req, stateData)
+	if err != nil {
+		return StateData{}, nil, err
+	}
+	return stateData, identity, nil
+}
+
+// AuthenticateAnyPurpose 供单一回跳端点（如 SAML ACS）按 state 内的 purpose 分派
+// login 或 link：仍原子消费一次性 state，并校验 ProviderKey 与非空合法 purpose。
+func (p *ResolvedProvider) AuthenticateAnyPurpose(ctx context.Context, tenantID, state string, req *http.Request) (StateData, *domain.FederatedIdentity, error) {
+	stateData, err := p.service.states.Take(ctx, tenantID, state)
+	if err != nil {
+		return StateData{}, nil, err
+	}
+	purpose := Purpose(stateData.Purpose)
+	if stateData.ProviderKey != p.key || (purpose != PurposeLogin && purpose != PurposeLink) {
 		return StateData{}, nil, ErrStateInvalid
 	}
 	if purpose == PurposeLink {

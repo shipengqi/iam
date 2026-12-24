@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -174,7 +175,7 @@ func recordLoginAudit(ctx context.Context, auditor *notify.Auditor, actorID, ide
 	event := notify.AuditEvent{
 		ID: eventID, TenantID: tenantID, ActorID: actorID, Action: "login",
 		Resource: actorID, Outcome: outcome,
-		IP: clientIP(req), UserAgent: req.UserAgent(), Details: details,
+		IP: clientIPFromContext(ctx, req), UserAgent: req.UserAgent(), Details: details,
 	}
 	if err := auditor.Record(ctx, event); err != nil {
 		slog.Warn("login audit persistence failed", "tenant", tenantID, "outcome", outcome, "error", err)
@@ -189,6 +190,13 @@ func apiErrorCode(err error) string {
 		return api.Code
 	}
 	return "internal"
+}
+
+func clientIPFromContext(ctx context.Context, req *http.Request) string {
+	if ip := sso.DeviceFromContext(ctx).IP; ip != "" {
+		return ip
+	}
+	return clientIP(req)
 }
 
 func clientIP(req *http.Request) string {

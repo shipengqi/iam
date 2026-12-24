@@ -326,7 +326,7 @@ func (s *Service) ResendVerification(ctx context.Context, req ResendRequest) err
 
 // issueVerification 是验证邮件的唯一签发路径，不做耗时兜底以保证调用方只兜一次。
 func (s *Service) issueVerification(ctx context.Context, tenantID string, user *domain.User) error {
-	token, err := s.issueToken(ctx, tenantID, PurposeEmailVerify, user.ID, s.verifyTTL)
+	token, err := s.issueToken(ctx, tenantID, PurposeEmailVerify, encodeEmailVerifySubject(user.ID, user.Email), s.verifyTTL)
 	if err != nil {
 		return err
 	}
@@ -353,15 +353,20 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 	if _, err := s.admission.Admit(ctx, tenantID); err != nil {
 		return err
 	}
-	userID, err := s.store.Take(ctx, tenantID, PurposeEmailVerify, HashToken(token))
+	rawSubject, err := s.store.Take(ctx, tenantID, PurposeEmailVerify, HashToken(token))
 	if err != nil {
 		return recoveryError(err)
 	}
+	userID, boundEmail := decodeEmailVerifySubject(rawSubject)
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return recoveryError(resetAccountError(err))
 	}
 	if !eligible(user, emailIgnored) {
+		return recoveryError(ErrInvalidToken)
+	}
+	// 令牌必须绑定签发时的目标邮箱：用户改绑邮箱后，发给旧邮箱的链接不得验证新邮箱。
+	if boundEmail != "" && !strings.EqualFold(strings.TrimSpace(user.Email), boundEmail) {
 		return recoveryError(ErrInvalidToken)
 	}
 	if err := s.writer.UpdateEmailVerified(ctx, tenantID, user.ID, user.Email); err != nil {

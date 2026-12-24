@@ -124,6 +124,47 @@ func TestBackoffDuration(t *testing.T) {
 	}
 }
 
+// 回归：生产登录路径在锁到期后会调用 Check 归零 failures；第二轮再次打满 MaxFailures 时，
+// BackoffFactor 必须按轮次真正生效，Clear 后才重置轮次。
+func TestBackoffFactorEscalatesAcrossExpiredLockRounds(t *testing.T) {
+	now := time.Now().UTC()
+	mem := lockout.NewMemoryBackendWithClock(func() time.Time { return now })
+	svc := newService(mem)
+	ctx := context.Background()
+	p := lockout.Policy{MaxFailures: 2, LockDuration: 10 * time.Minute, BackoffFactor: 2, MaxLock: time.Hour}
+
+	// 第 1 轮锁定：10m
+	_, _, _ = svc.RecordFailure(ctx, "u_round", p)
+	_, round1, err := svc.RecordFailure(ctx, "u_round", p)
+	if err != nil || round1 == nil || round1.Sub(now) != 10*time.Minute {
+		t.Fatalf("round 1 lock = %v / %v, want 10m", round1, err)
+	}
+
+	// 锁到期并经 Check 归零 Failures
+	now = now.Add(11 * time.Minute)
+	st, err := svc.Check(ctx, "u_round")
+	if err != nil || st.Locked || st.Failures != 0 {
+		t.Fatalf("post-expiry Check = %+v / %v", st, err)
+	}
+
+	// 第 2 轮锁定：应按 BackoffFactor=2 升级为 20m
+	_, _, _ = svc.RecordFailure(ctx, "u_round", p)
+	_, round2, err := svc.RecordFailure(ctx, "u_round", p)
+	if err != nil || round2 == nil || round2.Sub(now) != 20*time.Minute {
+		t.Fatalf("round 2 lock = %v (dur=%v) / %v, want 20m", round2, round2.Sub(now), err)
+	}
+
+	// Clear 后重新从第 1 轮（10m）起算
+	if err := svc.Clear(ctx, "u_round"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = svc.RecordFailure(ctx, "u_round", p)
+	_, resetRound, err := svc.RecordFailure(ctx, "u_round", p)
+	if err != nil || resetRound == nil || resetRound.Sub(now) != 10*time.Minute {
+		t.Fatalf("post-clear lock = %v / %v, want 10m", resetRound, err)
+	}
+}
+
 // TestInvalidPolicyFailsClosed：策略是必需值，空策略不再静默回落默认值。
 func TestInvalidPolicyFailsClosed(t *testing.T) {
 	svc := newService(lockout.NewMemoryBackend())

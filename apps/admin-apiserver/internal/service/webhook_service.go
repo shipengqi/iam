@@ -95,8 +95,8 @@ type webhookTestDelivery struct {
 // allowedEventTypes 是订阅事件的白名单。未知事件不能订阅，避免拼出永远不触发的订阅。
 var allowedEventTypes = map[string]bool{
 	mq.EventPolicyChanged: true, mq.EventBrandingChanged: true, mq.EventJWKSRotated: true,
-	mq.EventUserChanged: true, mq.EventAuditLogged: true, mq.EventNotification: true,
-	mq.EventWebhook: true,
+	mq.EventUserChanged: true, mq.EventDomainChanged: true, mq.EventAuditLogged: true,
+	mq.EventNotification: true, mq.EventWebhook: true,
 }
 
 // validateWebhookURL 拒绝非 https、环回、私有/保留网段与无主机名地址（SSRF 防护）。
@@ -157,12 +157,20 @@ func (s *WebhookService) validateEvents(events []string) ([]string, error) {
 			}
 			continue
 		}
-		// 支持 audit.* 这类前缀订阅，但根必须在白名单里。
-		root := e
+		// 支持 audit.* / user.* / domain.* 这类前缀订阅，前缀必须匹配至少一个白名单事件。
 		if strings.HasSuffix(e, ".*") {
-			root = strings.TrimSuffix(e, "*")
-		}
-		if !allowedEventTypes[root] && !allowedEventTypes[e] {
+			prefix := strings.TrimSuffix(e, "*")
+			matched := false
+			for allowed := range allowedEventTypes {
+				if strings.HasPrefix(allowed, prefix) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return nil, response.NewAPIError(response.CodeValidation, "unsupported webhook event: "+e, nil)
+			}
+		} else if !allowedEventTypes[e] {
 			return nil, response.NewAPIError(response.CodeValidation, "unsupported webhook event: "+e, nil)
 		}
 		if !seen[e] {

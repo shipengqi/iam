@@ -106,7 +106,9 @@ export interface AuthState {
  *
  * 相对有效期 expires_in 由服务端权威执行，客户端 interface 不保留副本。
  */
-export type MfaVerifyResult = { ok: true } | { ok: false; challenge?: MfaChallenge };
+export type MfaVerifyResult =
+  | { ok: true; authorizationURL?: string }
+  | { ok: false; challenge?: MfaChallenge };
 
 /** passkey  ceremony 种类；adapter 据此择一调用 createPasskey / getPasskey。 */
 export type PasskeyCeremony = "create" | "get";
@@ -125,7 +127,7 @@ export interface AuthOperations {
   mfaConfirm(code: string, challengeToken: string): Promise<{ authorization_url?: string }>;
   authorizeURL(): Promise<string>;
   webAuthnLoginBegin(identifier: string): Promise<{ session_id: string; options: Record<string, unknown> }>;
-  webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<void>;
+  webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<{ authorization_url?: string } | void>;
   webAuthnRegisterBegin(): Promise<{ session_id: string; options: Record<string, unknown> }>;
   webAuthnRegisterFinish(sessionID: string, credential: unknown): Promise<void>;
   webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialView[] }>;

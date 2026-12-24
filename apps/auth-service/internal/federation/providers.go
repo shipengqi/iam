@@ -27,6 +27,7 @@ import (
 	caslib "github.com/go-cas/cas"
 	ldap "github.com/go-ldap/ldap/v3"
 	"github.com/iam-platform/iam/packages/go/domain"
+	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	sdk "github.com/iam-platform/iam/packages/go/sdk"
@@ -88,8 +89,12 @@ func claim(claims map[string]any, mapping string, fallbacks ...string) string {
 		if key == "" {
 			continue
 		}
-		if v, ok := claims[key]; ok {
-			return fmt.Sprint(v)
+		v, ok := claims[key]
+		if !ok || v == nil {
+			continue
+		}
+		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+			return s
 		}
 	}
 	return ""
@@ -214,6 +219,9 @@ func (p *OIDCProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvi
 func stringMap(claims map[string]any) map[string]string {
 	out := make(map[string]string, len(claims))
 	for key, value := range claims {
+		if value == nil {
+			continue
+		}
 		out[key] = fmt.Sprint(value)
 	}
 	return out
@@ -284,7 +292,10 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 			return nil, fmt.Errorf("federation: github api status %d", resp.StatusCode)
 		}
 		var data map[string]any
-		if err := json.NewDecoder(io.LimitReader(resp.Body, maxProviderBodyBytes)).Decode(&data); err != nil {
+		dec := json.NewDecoder(io.LimitReader(resp.Body, maxProviderBodyBytes))
+		// 保留 JSON 整数原始字面量，防止 GitHub 用户 ID >= 1,000,000 按 float64 格式化成科学计数法。
+		dec.UseNumber()
+		if err := dec.Decode(&data); err != nil {
 			return nil, err
 		}
 		return data, nil
@@ -293,12 +304,12 @@ func (p GitHubProvider) Authenticate(ctx context.Context, _ *domain.IdentityProv
 	if err != nil {
 		return nil, err
 	}
-	subject := fmt.Sprint(profile["id"])
-	if subject == "" || subject == "<nil>" {
-		subject = fmt.Sprint(profile["login"])
+	subject := claim(profile, "", "id", "login")
+	if subject == "" {
+		return nil, errors.New("federation: github profile missing id and login")
 	}
-	email := fmt.Sprint(profile["email"])
-	if email == "" || email == "<nil>" {
+	email := claim(profile, "", "email")
+	if email == "" {
 		email = p.primaryEmail(ctx, client, strings.TrimSuffix(base, "/")+"/user/emails")
 	}
 	claims := map[string]any{
@@ -645,24 +656,32 @@ func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg do
 	if err != nil {
 		return nil, err
 	}
+	if explicit := strings.TrimSpace(cfg.SAML.EntityID); explicit != "" &&
+		strings.TrimSpace(metadata.EntityID) != "" && explicit != strings.TrimSpace(metadata.EntityID) {
+		return nil, fedbinding.ErrSourceInvalid
+	}
 	base, err := p.samlBaseURL(cfg.SAML)
 	if err != nil {
 		return nil, err
 	}
-	metadataURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/metadata", base, provider.Key))
+	prefix := base
+	if provider != nil && strings.TrimSpace(provider.TenantID) != "" {
+		prefix = base + "/t/" + url.PathEscape(provider.TenantID)
+	}
+	metadataURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/metadata", prefix, url.PathEscape(provider.Key)))
 	if err != nil {
 		return nil, err
 	}
-	acsURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/acs", base, provider.Key))
+	acsURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/acs", prefix, url.PathEscape(provider.Key)))
 	if err != nil {
 		return nil, err
 	}
-	sloURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/slo", base, provider.Key))
+	sloURL, err := url.Parse(fmt.Sprintf("%s/saml/%s/slo", prefix, url.PathEscape(provider.Key)))
 	if err != nil {
 		return nil, err
 	}
 	return &saml.ServiceProvider{
-		EntityID: base + "/saml/" + provider.Key,
+		EntityID: prefix + "/saml/" + url.PathEscape(provider.Key),
 		Key:      p.key, Certificate: p.cert,
 		MetadataURL: *metadataURL, AcsURL: *acsURL, SloURL: *sloURL,
 		IDPMetadata:                metadata,

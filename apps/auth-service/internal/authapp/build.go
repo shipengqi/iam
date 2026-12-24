@@ -327,6 +327,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 			webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 				Surface: surface, Manager: manager, Sessions: sessionStore,
 				SessionIss: sessionIss, Keys: keys, Completion: authUC.Completion(),
+				Challenges: challengeStore, Terms: termsService,
 				Issuer: cfg.Issuer, Limiter: limiter,
 			})
 		}

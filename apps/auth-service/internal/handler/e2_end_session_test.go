@@ -245,3 +245,47 @@ func TestGEndSessionCookieFollowsTrustedProxyPolicy(t *testing.T) {
 		})
 	}
 }
+
+// 回归（OIDC RP-Initiated Logout §2）：超过 15 分钟固定寿命的过期 id_token_hint
+// 仍应完成登出撤销与回跳；篡改或非 ID Token 仍必须 401 拒绝。
+func TestE2EndSessionAcceptsExpiredIDTokenHint(t *testing.T) {
+	r, _, km, rev, notifier := e2Router(t)
+	expiredHint, err := km.Sign(oidc.TokenClaims{
+		Purpose: "id", Subject: "u1", Audience: "app1",
+		ClientID: "app1", TenantID: "t_1", SessionID: "sid-expired", JTI: "id-exp-jti",
+	}, -time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{
+		"id_token_hint":            {expiredHint},
+		"client_id":                {"app1"},
+		"post_logout_redirect_uri": {"https://app.example.com/logout"},
+		"state":                    {"s-exp"},
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/oauth2/end_session?"+q.Encode(), nil))
+	if w.Code != http.StatusFound {
+		t.Fatalf("expired id_token_hint status=%d body=%s", w.Code, w.Body.String())
+	}
+	if len(rev.scopes) != 1 || rev.scopes[0].SessionID != "sid-expired" {
+		t.Fatalf("revocation scopes = %+v", rev.scopes)
+	}
+	if notifier.calls != 1 || notifier.sid != "sid-expired" {
+		t.Fatalf("backchannel notification = %+v", notifier)
+	}
+
+	// Access Token 不得冒充 id_token_hint。
+	accessTok, err := km.Sign(oidc.TokenClaims{
+		Purpose: "access", Subject: "u1", Audience: "app1",
+		ClientID: "app1", TenantID: "t_1", SessionID: "sid-expired", JTI: "at-jti",
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wBad := httptest.NewRecorder()
+	r.ServeHTTP(wBad, httptest.NewRequest(http.MethodGet, "/oauth2/end_session?id_token_hint="+url.QueryEscape(accessTok)+"&client_id=app1", nil))
+	if wBad.Code != http.StatusUnauthorized {
+		t.Fatalf("access token as id_token_hint status=%d, want 401", wBad.Code)
+	}
+}

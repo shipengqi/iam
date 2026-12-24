@@ -107,6 +107,8 @@ export interface Provider {
   clientId: string;
   issuer: string;
   claims: string;
+  /** 后端 domain.IdPConfig 原始结构，供详情编辑与保存复用。 */
+  rawConfig?: Record<string, unknown>;
 }
 
 export interface ScimToken {

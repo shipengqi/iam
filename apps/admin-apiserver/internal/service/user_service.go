@@ -222,7 +222,7 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	username := strings.TrimSpace(in.Username)
 
-	if phone == "" && email == "" {
+	if phone == "" && email == "" && !(in.AllowUsernameOnly && username != "") {
 		return nil, response.NewAPIError(response.CodeValidation, "phone or email is required", nil)
 	}
 	if phone != "" && !phoneRe.MatchString(phone) {
@@ -302,6 +302,10 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 	if err != nil {
 		return nil, err
 	}
+	status := domain.AccountActive
+	if in.Status == domain.AccountSuspended {
+		status = domain.AccountSuspended
+	}
 	u := &domain.User{
 		ID:                newID("u"),
 		TenantID:          tenantID,
@@ -316,7 +320,7 @@ func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*domain.U
 		PreferredLanguage: strings.TrimSpace(in.PreferredLanguage),
 		Locale:            strings.TrimSpace(in.Locale),
 		Timezone:          strings.TrimSpace(in.Timezone),
-		Status:            "active",
+		Status:            status,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
@@ -808,6 +812,9 @@ type UserCreateInput struct {
 	Locale            string   `json:"locale,omitempty"`
 	Timezone          string   `json:"timezone,omitempty"`
 	OrgIDs            []string `json:"org_ids,omitempty"`
+	// Status 与 AllowUsernameOnly 仅供内部受信任通道（SCIM 2.0 RFC 7643）使用，不从管理面 JSON 解码。
+	Status            string `json:"-"`
+	AllowUsernameOnly bool   `json:"-"`
 }
 
 type UserUpdateInput struct {

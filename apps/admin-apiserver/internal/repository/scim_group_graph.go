@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // validateNoCycle 在写入 Group 成员前检查嵌套组图，拒绝形成环的写入。
@@ -39,11 +40,11 @@ func validateGraphNoCycle(ctx context.Context, groups SCIMGroupRepository, group
 
 	// 存量脏数据若已包含经过本组的环，也不能继续叠加写入。
 	if groupReaches(edges, groupID, groupID) {
-		return fmt.Errorf("scim: group membership cycle at %s", groupID)
+		return response.NewAPIError(response.CodeValidation, fmt.Sprintf("scim: group membership cycle at %s", groupID), nil)
 	}
 	for _, member := range added {
 		if member.MemberType == "Group" && groupReaches(edges, member.MemberID, groupID) {
-			return fmt.Errorf("scim: group membership cycle %s -> %s", groupID, member.MemberID)
+			return response.NewAPIError(response.CodeValidation, fmt.Sprintf("scim: group membership cycle %s -> %s", groupID, member.MemberID), nil)
 		}
 	}
 	return nil

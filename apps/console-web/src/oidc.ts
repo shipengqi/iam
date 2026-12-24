@@ -10,7 +10,7 @@ import { t } from "./i18n/index.ts";
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
 import {
-  IAMClient, IAMError, createPKCESession, hostedLoginURL, pkceKeys, readIAMError,
+  IAMClient, IAMError, TokenSession, createPKCESession, hostedLoginURL, pkceKeys, readIAMError,
   authorizationCallbackFailure, readAuthorizationCallback,
   type PKCEStorage, type TokenSet, type TokenSnapshot, type TokenStore,
 } from "@iam/sdk-js";
@@ -290,29 +290,50 @@ export function isAuthenticated(): boolean {
  * 只有明确的 401/403 才判定会话失效并清本地；网络故障或 5xx 不冒充用户已退出。
  */
 export async function validateSession(config: OIDCConfig = oidcConfig()): Promise<boolean> {
-  const token = accessToken();
+  const snapshot = tokenStore().read();
+  let token = accessToken();
   if (!token) return false;
-  let response: Response;
-  try {
-    const base = config.authBase || window.location.origin;
-    response = await fetch(`${base}/oauth2/userinfo`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "X-Tenant-ID": config.tenant,
-      },
-      credentials: "include",
-    });
-  } catch {
-    return true;
-  }
-  // 必须读完响应体：未消费的 body 会让 Chromium 保持该请求未完成，
-  // networkidle 永不收敛（浏览器自动化会超时），连接也一直被占用。
-  // body 读取失败不改变基于状态码的会话判定。
-  if (response.body) {
+  const base = config.authBase || window.location.origin;
+  const check = async (bearer: string): Promise<Response | null> => {
     try {
-      await response.arrayBuffer();
+      const response = await fetch(`${base}/oauth2/userinfo`, {
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "X-Tenant-ID": config.tenant,
+        },
+        credentials: "include",
+      });
+      // 必须读完响应体：未消费的 body 会让 Chromium 保持该请求未完成。
+      if (response.body) {
+        try {
+          await response.arrayBuffer();
+        } catch {
+          // 忽略：状态码仍是唯一的会话判定依据。
+        }
+      }
+      return response;
     } catch {
-      // 忽略：状态码仍是唯一的会话判定依据。
+      return null;
+    }
+  };
+
+  let response = await check(token);
+  if (response === null) return true;
+  // access_token 已过期但本地持有 refresh_token 时，先通过 TokenSession 轮换一次，
+  // 避免 15 分钟后刷新页面销毁仍然有效的 7 天会话。
+  if (response.status === 401 && snapshot?.refreshToken) {
+    try {
+      const session = new TokenSession(sdk(config), tokenStore());
+      const refreshed = await session.refresh();
+      token = refreshed.accessToken;
+      response = await check(token);
+      if (response === null) return true;
+    } catch (err) {
+      if (err instanceof IAMError && (err.code === "STATE_UNAVAILABLE" || err.code === "NETWORK_ERROR")) {
+        return true;
+      }
+      clearLocalSession();
+      return false;
     }
   }
   if (response.status === 401 || response.status === 403) {
@@ -334,13 +355,16 @@ export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
   clearLocalSession();
   const target = config.redirectURI || `${window.location.origin}/`;
   const query = new URLSearchParams({
-    id_token_hint: idToken,
     client_id: config.clientID,
     post_logout_redirect_uri: target,
   });
+  if (idToken) query.set("id_token_hint", idToken);
   const base = config.authBase || window.location.origin;
+  const endpoint = !idToken && config.tenant
+    ? `${base}/t/${encodeURIComponent(config.tenant)}/oauth2/end_session`
+    : `${base}/oauth2/end_session`;
   try {
-    await fetch(`${base}/oauth2/end_session?${query.toString()}`, {
+    await fetch(`${endpoint}?${query.toString()}`, {
       credentials: "include",
       redirect: "manual",
     });

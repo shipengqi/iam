@@ -10,6 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
 )
 
@@ -89,7 +93,7 @@ func TestResolvedProviderPurposeStateMachine(t *testing.T) {
 				if begin.FormFields["state"] == "" || adapter.beginCalls != 1 {
 					t.Fatalf("begin result = %+v, calls = %d", begin, adapter.beginCalls)
 				}
-				wantURL := "http://localhost:18080/api/v1/federation/idp" + callbackPath(purpose)
+				wantURL := "http://localhost:18080/t/t_test/api/v1/federation/idp" + callbackPath(purpose)
 				if tc.stateful {
 					wantURL += "?state=" + url.QueryEscape(adapter.beginStateString)
 				}
@@ -116,7 +120,7 @@ func TestResolvedProviderPurposeStateMachine(t *testing.T) {
 				if stateData.Purpose != string(purpose) || adapter.authCalls != 1 {
 					t.Fatalf("wrong state consumed: %+v, calls = %d", stateData, adapter.authCalls)
 				}
-				wantAuthURL := "http://localhost:18080/api/v1/federation/idp" + callbackPath(purpose)
+				wantAuthURL := "http://localhost:18080/t/t_test/api/v1/federation/idp" + callbackPath(purpose)
 				if tc.stateful {
 					wantAuthURL += "?state=" + url.QueryEscape(adapter.beginStateString)
 				}
@@ -134,7 +138,7 @@ func TestResolvedProviderPurposeStateMachine(t *testing.T) {
 // purpose 不匹配返回 ErrStateInvalid，绑定永远无法完成。
 func TestAUTH08LinkPurposeUsesLinkCallbackPath(t *testing.T) {
 	ctx := context.Background()
-	principal := LinkPrincipal{UserID: "u_local", CredentialVersion: 3, AuthTime: time.Now().UTC(), Methods: []string{"pwd"}}
+	principal := LinkPrincipal{UserID: "u_test", CredentialVersion: 1, AuthTime: time.Now().UTC(), Methods: []string{"pwd"}}
 	for _, stateful := range []bool{false, true} {
 		adapter := &recordingAdapter{stateful: stateful}
 		svc := newTestService(t, map[string]*domain.IdentityProvider{
@@ -146,7 +150,7 @@ func TestAUTH08LinkPurposeUsesLinkCallbackPath(t *testing.T) {
 		if _, err := svc.Begin(ctx, "t_test", "idp", "/"); err != nil {
 			t.Fatalf("Begin: %v", err)
 		}
-		loginBase := "http://localhost:18080/api/v1/federation/idp/callback"
+		loginBase := "http://localhost:18080/t/t_test/api/v1/federation/idp/callback"
 		if !strings.HasPrefix(adapter.beginURL, loginBase) {
 			t.Fatalf("login callback URL = %q, want prefix %q", adapter.beginURL, loginBase)
 		}
@@ -155,7 +159,7 @@ func TestAUTH08LinkPurposeUsesLinkCallbackPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginLink: %v", err)
 		}
-		linkBase := "http://localhost:18080/api/v1/federation/idp/link/callback"
+		linkBase := "http://localhost:18080/t/t_test/api/v1/federation/idp/link/callback"
 		if !strings.HasPrefix(adapter.beginURL, linkBase) {
 			t.Fatalf("link callback URL = %q, want prefix %q", adapter.beginURL, linkBase)
 		}
@@ -169,6 +173,161 @@ func TestAUTH08LinkPurposeUsesLinkCallbackPath(t *testing.T) {
 		if !strings.HasPrefix(adapter.authURL, linkBase) {
 			t.Fatalf("auth callback URL = %q, want prefix %q", adapter.authURL, linkBase)
 		}
+	}
+}
+
+func TestClaimSkipsNilAndEmptyValues(t *testing.T) {
+	claims := map[string]any{
+		"email": nil,
+		"name":  nil,
+		"login": "octocat",
+		"blank": "   ",
+	}
+	if got := claim(claims, "", "email"); got != "" {
+		t.Fatalf("nil email claim = %q, want empty", got)
+	}
+	if got := claim(claims, "", "name", "login"); got != "octocat" {
+		t.Fatalf("nil name fallback = %q, want octocat", got)
+	}
+	if got := claim(claims, "", "blank", "login"); got != "octocat" {
+		t.Fatalf("blank claim fallback = %q, want octocat", got)
+	}
+	m := stringMap(claims)
+	if _, exists := m["email"]; exists {
+		t.Fatalf("stringMap must omit nil entries, got %+v", m)
+	}
+}
+
+func TestGitHubLargeNumericIDDoesNotUseScientificNotation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/oauth/access_token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"gh-tok","token_type":"bearer"}`))
+		case "/user":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":195432109,"login":"octocat","name":null,"email":"octo@example.com"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := GitHubProvider{}
+	cfg := domain.IdPConfig{GitHub: &domain.GitHubIdPConfig{
+		ClientID: "cid", ClientSecret: "csec", AuthURL: srv.URL + "/login/oauth/authorize",
+		TokenURL: srv.URL + "/login/oauth/access_token", APIURL: srv.URL,
+	}}
+	req := httptest.NewRequest(http.MethodGet, "/callback?code=c1", nil)
+	ident, err := p.Authenticate(context.Background(), &domain.IdentityProvider{Key: "gh"}, cfg, "https://auth.example.com/cb", req, StateData{})
+	if err != nil {
+		t.Fatalf("github authenticate: %v", err)
+	}
+	if ident.Subject != "195432109" {
+		t.Fatalf("github subject = %q, want 195432109", ident.Subject)
+	}
+	if ident.DisplayName != "octocat" {
+		t.Fatalf("github display_name = %q, want fallback octocat", ident.DisplayName)
+	}
+}
+
+type stubSourceResolver struct {
+	bound []string
+}
+
+func (s *stubSourceResolver) Resolve(context.Context, string, string, *domain.FederatedIdentity, domain.IdPConfig) (*domain.User, error) {
+	return &domain.User{ID: "u_test", TenantID: "t_test", Status: "active", CredentialVersion: 1}, nil
+}
+func (s *stubSourceResolver) ResolveSource(context.Context, string, string, string, *domain.FederatedIdentity, domain.IdPConfig, StateData) (*domain.User, error) {
+	return &domain.User{ID: "u_test", TenantID: "t_test", Status: "active", CredentialVersion: 1}, nil
+}
+func (s *stubSourceResolver) BindSource(_ context.Context, _, userID, providerKey, _ string, ident *domain.FederatedIdentity, _ domain.IdPConfig, _ StateData, _ LinkPrincipal) error {
+	s.bound = append(s.bound, userID+"/"+providerKey+"/"+ident.Subject)
+	return nil
+}
+func (s *stubSourceResolver) UnbindSource(context.Context, string, string, string, string, LinkPrincipal) error {
+	return nil
+}
+func (s *stubSourceResolver) PrebindSource(context.Context, string, string, string, string, string, *domain.FederatedIdentity, domain.IdPConfig) error {
+	return nil
+}
+
+var _ SourceResolver = (*stubSourceResolver)(nil)
+
+// 回归：自助绑定/解绑必须复核当前 MFA 策略；回调时原 SSO 会话若已登出必须拒绝；
+// 且 SAMLCallback 按 RelayState 的 Purpose 正确分派 PurposeLink（只写绑定，不签发 Cookie）。
+func TestFederationLinkEnforcesMFAPolicySessionAndSAMLDispatch(t *testing.T) {
+	ctx := context.Background()
+	sessions := sso.NewMemoryStore()
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.RequireMFA = true
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &domain.User{ID: "u_test", TenantID: "t_test", Status: "active", CredentialVersion: 1, MFARequired: true}
+	sources := &stubSourceResolver{}
+	adapter := &recordingAdapter{}
+	svc := NewService(
+		&fakeProviderStore{providers: map[string]*domain.IdentityProvider{
+			"saml-corp": {Key: "saml-corp", TenantID: "t_test", Type: "fake", Config: `{}`, Status: "active"},
+		}},
+		NewMemoryStateStore(), sources, issuer, "http://localhost:18080", nil,
+		completiontest.ForUser(user, adm),
+	)
+	svc.adapters["fake"] = adapter
+
+	// 1) 单因子密码会话在强制 MFA 下不得发起 BeginLink 或 Unlink。
+	weak := LinkPrincipal{UserID: "u_test", CredentialVersion: 1, AuthTime: time.Now().UTC(), Methods: []string{"pwd"}}
+	if _, err := svc.BeginLink(ctx, "t_test", "saml-corp", "/me", weak); !errors.Is(err, ErrReauthentication) {
+		t.Fatalf("single-factor BeginLink err = %v, want ErrReauthentication", err)
+	}
+	if err := svc.Unlink(ctx, "t_test", "saml-corp", weak); !errors.Is(err, ErrReauthentication) {
+		t.Fatalf("single-factor Unlink err = %v, want ErrReauthentication", err)
+	}
+
+	// 2) 建立完整 MFA 会话并开始绑定，随后登出该会话 → 回调必须拒绝。
+	sess, err := sessions.Create(domain.WithCredentialVersion(ctx, 1), "t_test", "u_test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strong := LinkPrincipal{
+		UserID: "u_test", SessionID: sess.Handle, CredentialVersion: 1,
+		AuthTime: time.Now().UTC(), Methods: []string{"pwd", "otp"},
+	}
+	begin, err := svc.BeginLink(ctx, "t_test", "saml-corp", "/me", strong)
+	if err != nil {
+		t.Fatalf("strong BeginLink: %v", err)
+	}
+	if err := sessions.DeleteByHandle(ctx, "t_test", sess.Handle); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/t/t_test/saml/saml-corp/acs", nil)
+	if _, _, _, _, err := svc.SAMLCallback(ctx, "t_test", "saml-corp", begin.FormFields["state"], req, false); !errors.Is(err, ErrReauthentication) {
+		t.Fatalf("logged-out session SAML link callback err = %v, want ErrReauthentication", err)
+	}
+
+	// 3) 有效 MFA 会话下的 SAMLCallback（PurposeLink）写绑定且不签发 Cookie。
+	sess2, err := sessions.Create(domain.WithCredentialVersion(ctx, 1), "t_test", "u_test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strong.SessionID = sess2.Handle
+	begin2, err := svc.BeginLink(ctx, "t_test", "saml-corp", "/me", strong)
+	if err != nil {
+		t.Fatalf("strong BeginLink 2: %v", err)
+	}
+	linkedUser, issued, returnURL, purpose, err := svc.SAMLCallback(ctx, "t_test", "saml-corp", begin2.FormFields["state"], req, false)
+	if err != nil {
+		t.Fatalf("SAMLCallback link: %v", err)
+	}
+	if purpose != PurposeLink || issued != nil || linkedUser.ID != "u_test" || returnURL != "/me" {
+		t.Fatalf("SAMLCallback link result = user:%+v issued:%v url:%q purpose:%q", linkedUser, issued, returnURL, purpose)
+	}
+	if len(sources.bound) != 1 || sources.bound[0] != "u_test/saml-corp/external-1" {
+		t.Fatalf("bound = %+v", sources.bound)
 	}
 }
 

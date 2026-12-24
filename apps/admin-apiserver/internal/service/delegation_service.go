@@ -245,43 +245,119 @@ func (s *RBACAdminService) authorizeRoleRoute(ctx context.Context, routeID strin
 // validateParent loads the proposed chain and lets RoleHierarchy apply the
 // one ADR-0003 rule to every edge, including cycles. Organization roles can
 // never inherit tenant capabilities, on write or at enforcement time.
-func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, role *domain.Role) error {
-	if strings.TrimSpace(role.ParentID) == "" {
-		return nil
+//
+// Setting parent_id also attaches the ancestor chain's allow permissions to the
+// child role, and detaching an existing parent can lift ancestor deny rules;
+// both must satisfy the same operator permission-superset rule as explicit
+// GrantPermission / RevokePermission.
+func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, role *domain.Role, previousParentID string) error {
+	newAncestors := map[string]bool{}
+	if strings.TrimSpace(role.ParentID) != "" {
+		nodes := []rbac.RoleNode{{
+			ID: role.ID, Code: role.Code, ParentID: role.ParentID,
+			ScopeType: role.ScopeType, OrgID: role.OrgID,
+		}}
+		seen := map[string]bool{role.ID: true}
+		for current := role.ParentID; current != "" && !seen[current]; {
+			parent, err := s.repo.GetRole(ctx, current)
+			if err != nil {
+				return mapNotFound(err, "parent role not found")
+			}
+			if parent.TenantID != tenantID {
+				return repository.ErrTenantMismatch
+			}
+			nodes = append(nodes, rbac.RoleNode{
+				ID: parent.ID, Code: parent.Code, ParentID: parent.ParentID,
+				ScopeType: parent.ScopeType, OrgID: parent.OrgID,
+			})
+			seen[parent.ID] = true
+			newAncestors[parent.ID] = true
+			current = parent.ParentID
+		}
+		hierarchy := rbac.NewRoleHierarchy(nodes)
+		if cycle := hierarchy.DetectCycle(); cycle != "" {
+			return errValidation("role inheritance cycle: " + cycle)
+		}
+		for i := 0; i+1 < len(nodes); i++ {
+			child, parent := nodes[i], nodes[i+1]
+			if rbac.Compatible(child, parent) {
+				continue
+			}
+			if child.ScopeType != parent.ScopeType {
+				return errValidation("role inheritance must keep the same scope type")
+			}
+			return errValidation("role inheritance must keep the same organization scope")
+		}
+		if err := s.authorizeInheritedPermissions(ctx, role.ScopeType, nodes[1:], "allow"); err != nil {
+			return err
+		}
 	}
-	nodes := []rbac.RoleNode{{
-		ID: role.ID, Code: role.Code, ParentID: role.ParentID,
-		ScopeType: role.ScopeType, OrgID: role.OrgID,
-	}}
-	seen := map[string]bool{role.ID: true}
-	for current := role.ParentID; current != "" && !seen[current]; {
-		parent, err := s.repo.GetRole(ctx, current)
+
+	if prev := strings.TrimSpace(previousParentID); prev != "" && prev != strings.TrimSpace(role.ParentID) {
+		var detached []rbac.RoleNode
+		seen := map[string]bool{role.ID: true}
+		for current := prev; current != "" && !seen[current]; {
+			parent, err := s.repo.GetRole(ctx, current)
+			if err != nil {
+				// 历史父角色可能已被软删，无法再提供 deny 约束。
+				break
+			}
+			if parent.TenantID != tenantID {
+				break
+			}
+			seen[parent.ID] = true
+			if !newAncestors[parent.ID] {
+				detached = append(detached, rbac.RoleNode{ID: parent.ID, ScopeType: parent.ScopeType})
+			}
+			current = parent.ParentID
+		}
+		if err := s.authorizeInheritedPermissions(ctx, role.ScopeType, detached, "deny"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *RBACAdminService) authorizeInheritedPermissions(ctx context.Context, roleScope string, ancestors []rbac.RoleNode, effect string) error {
+	checked := map[string]bool{}
+	for _, anc := range ancestors {
+		links, err := s.repo.ListRolePermissions(ctx, anc.ID)
 		if err != nil {
-			return mapNotFound(err, "parent role not found")
+			return err
 		}
-		if parent.TenantID != tenantID {
-			return repository.ErrTenantMismatch
+		for _, link := range links {
+			if checked[link.PermissionID] {
+				continue
+			}
+			checked[link.PermissionID] = true
+			p, err := s.repo.GetPermission(ctx, link.PermissionID)
+			if err != nil {
+				return mapNotFound(err, "permission not found")
+			}
+			if rbac.NormalizeEffect(p.Effect) != effect {
+				continue
+			}
+			if err := s.authorizePermissionAuthority(ctx, roleScope, p); err != nil {
+				return err
+			}
 		}
-		nodes = append(nodes, rbac.RoleNode{
-			ID: parent.ID, Code: parent.Code, ParentID: parent.ParentID,
-			ScopeType: parent.ScopeType, OrgID: parent.OrgID,
-		})
-		seen[parent.ID] = true
-		current = parent.ParentID
 	}
-	hierarchy := rbac.NewRoleHierarchy(nodes)
-	if cycle := hierarchy.DetectCycle(); cycle != "" {
-		return errValidation("role inheritance cycle: " + cycle)
+	return nil
+}
+
+// authorizePermissionAuthority is the single permission-superset gate shared by
+// GrantPermission, RevokePermission (for deny rows), DeletePermission (for deny
+// rows), and role inheritance changes.
+func (s *RBACAdminService) authorizePermissionAuthority(ctx context.Context, roleScope string, p *domain.Permission) error {
+	scope, err := s.resolveScope(ctx, p.Code, rbac.ActionForPermissionCode(p.Code, p.Action))
+	if err != nil {
+		return err
 	}
-	for i := 0; i+1 < len(nodes); i++ {
-		child, parent := nodes[i], nodes[i+1]
-		if rbac.Compatible(child, parent) {
-			continue
-		}
-		if child.ScopeType != parent.ScopeType {
-			return errValidation("role inheritance must keep the same scope type")
-		}
-		return errValidation("role inheritance must keep the same organization scope")
+	if scope.Empty() {
+		return forbidden("cannot grant a permission the operator does not hold")
+	}
+	if roleScope == domain.ScopeTenant && !scope.TenantWide {
+		return forbidden("granting a permission on a tenant-scope role requires tenant-wide authority")
 	}
 	return nil
 }
@@ -304,17 +380,7 @@ func (s *RBACAdminService) authorizePermissionGrant(ctx context.Context, roleID,
 	if err != nil {
 		return mapNotFound(err, "permission not found")
 	}
-	scope, err := s.resolveScope(ctx, p.Code, rbac.ActionForPermissionCode(p.Code, p.Action))
-	if err != nil {
-		return err
-	}
-	if scope.Empty() {
-		return forbidden("cannot grant a permission the operator does not hold")
-	}
-	if role.ScopeType == domain.ScopeTenant && !scope.TenantWide {
-		return forbidden("granting a permission on a tenant-scope role requires tenant-wide authority")
-	}
-	return nil
+	return s.authorizePermissionAuthority(ctx, role.ScopeType, p)
 }
 
 // authorizePermissionRevoke only gates deny rows. Removing an allow row takes

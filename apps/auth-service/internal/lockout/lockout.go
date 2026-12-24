@@ -39,9 +39,11 @@ type Status struct {
 }
 
 // State 是一次原子状态迁移的完整载荷。Token 为空当且仅当状态不存在；
-// LockedUntil 为零值表示未锁定。
+// LockedUntil 为零值表示未锁定；Rounds 记录自上次 Clear 以来连续触发锁定的轮次，
+// 锁到期归零 Failures 时仍保留 Rounds，使 BackoffFactor 退避在下一轮真正生效。
 type State struct {
 	Failures    int
+	Rounds      int
 	LockedUntil time.Time
 	Token       string
 }
@@ -98,13 +100,12 @@ func validatePolicy(policy Policy) error {
 	return nil
 }
 
-// lockUntil 是退避规则的唯一实现：第 n 轮锁定 =
-// LockDuration * BackoffFactor^(n-1)，封顶 MaxLock。
-func lockUntil(policy Policy, failures int, now time.Time) *time.Time {
-	if failures < policy.MaxFailures {
+// lockUntilForRound 是退避规则的唯一实现：第 round 轮锁定 =
+// LockDuration * BackoffFactor^(round-1)，封顶 MaxLock。
+func lockUntilForRound(policy Policy, round int, now time.Time) *time.Time {
+	if round <= 0 {
 		return nil
 	}
-	round := (failures-policy.MaxFailures)/policy.MaxFailures + 1
 	duration := policy.LockDuration
 	for i := 1; i < round && policy.BackoffFactor > 1; i++ {
 		if duration > policy.MaxLock/time.Duration(policy.BackoffFactor) {
@@ -177,7 +178,9 @@ func (s *Service) Check(ctx context.Context, key string) (Status, error) {
 		if st.LockedUntil.IsZero() || now.Before(st.LockedUntil) {
 			return statusOf(st, now), nil
 		}
-		next := State{Token: newToken()}
+		// 锁到期时归零 Failures（避免 captcha_after 死锁），但保留 Rounds，
+		// 让用户在 retention 内再次连续触发锁定时按 BackoffFactor 递增时长。
+		next := State{Rounds: st.Rounds, Token: newToken()}
 		if next.Token == "" {
 			return Status{}, unavailable(errors.New("cannot allocate lockout token"))
 		}
@@ -234,16 +237,30 @@ func (s *Service) RecordFailure(ctx context.Context, key string, policy Policy) 
 			return 0, nil, unavailable(err)
 		}
 		failures := st.Failures
+		rounds := st.Rounds
+		wasLocked := !st.LockedUntil.IsZero() && now.Before(st.LockedUntil)
 		if !st.LockedUntil.IsZero() && !now.Before(st.LockedUntil) {
 			failures = 0
 		}
 		failures++
-		until := lockUntil(policy, failures, now)
+		var until *time.Time
+		if failures >= policy.MaxFailures {
+			round := rounds
+			if !wasLocked {
+				round = rounds + 1
+			}
+			// 兼容直接对已锁定状态连续 RecordFailure 的场景（按失败倍数推进轮次）。
+			if byFailures := (failures-policy.MaxFailures)/policy.MaxFailures + 1; byFailures > round {
+				round = byFailures
+			}
+			rounds = round
+			until = lockUntilForRound(policy, round, now)
+		}
 		token := newToken()
 		if token == "" {
 			return 0, nil, unavailable(errors.New("cannot allocate lockout token"))
 		}
-		next := State{Failures: failures, LockedUntil: timeOrZero(until), Token: token}
+		next := State{Failures: failures, Rounds: rounds, LockedUntil: timeOrZero(until), Token: token}
 		ok, err := s.backend.CompareAndSwap(ctx, key, st.Token, next, now.Add(s.ttlFor(policy)))
 		if err != nil {
 			return 0, nil, unavailable(err)

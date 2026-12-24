@@ -164,8 +164,9 @@ test("FE-22: translated IdP options retain canonical wire values", async (ctx) =
   const view = await mount(h(IdentityPage), ctx);
   await act(async () => view.root.findAllByType("button").find(b => b.children.includes(translate("identity.add")))!.props.onClick());
   const options = view.root.findAllByType("option");
-  assert.ok(options.some(o => o.props.value === "wechat" && o.children.includes(translate("identity.wechat"))));
-  assert.ok(options.some(o => o.props.value === "alipay" && o.children.includes(translate("identity.alipay"))));
+  assert.ok(options.some(o => o.props.value === "wechat_mp" && o.children.join("").includes(translate("identity.wechat"))));
+  assert.ok(options.some(o => o.props.value === "wechat_web" && o.children.join("").includes(translate("identity.wechat"))));
+  assert.ok(options.some(o => o.props.value === "alipay" && o.children.join("").includes(translate("identity.alipay"))));
 });
 
 test("FE-27: nested Escape closes only the deepest modal, independent of effect order", () => {

@@ -75,8 +75,9 @@ export async function normalizeVerification(
   challenge: MfaChallenge,
 ): Promise<MfaVerifyResult> {
   try {
-    await call();
-    return { ok: true };
+    const resolved = await call();
+    const authorizationURL = authorizationURLOf(resolved);
+    return { ok: true, ...(authorizationURL ? { authorizationURL } : {}) };
   } catch (error) {
     const code = readErrorCode(error, "");
     const details = readErrorDetails(error) ?? {};

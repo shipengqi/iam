@@ -256,15 +256,6 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 		}
 		return err
 	}
-	if len(due) == 0 {
-		pending, err := d.Deliveries.Pending(ctx, event.TenantID, eventID)
-		if err != nil {
-			return err
-		}
-		if pending > 0 {
-			return fmt.Errorf("consumer: %d delivery targets awaiting retry", pending)
-		}
-	}
 	var errs []string
 	for _, record := range due {
 		target, ok := byKey[record.TargetKey]
@@ -295,8 +286,18 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 			return markErr
 		}
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("consumer: delivery failed: %s", strings.Join(errs, "; "))
+	// 始终在写完本轮结果后统一复核剩余未终结目标：
+	//  - 仍有待重试兄弟目标（含尚未到 next_attempt_at 的目标）→ 绝不提前 ACK；
+	//  - 全部目标已达终态（含超过 MaxAttempts 转为 abandoned）→ 返回 nil 干净 ACK。
+	pending, err := d.Deliveries.Pending(ctx, event.TenantID, eventID)
+	if err != nil {
+		return err
+	}
+	if pending > 0 {
+		if len(errs) > 0 {
+			return fmt.Errorf("consumer: delivery failed (%d pending): %s", pending, strings.Join(errs, "; "))
+		}
+		return fmt.Errorf("consumer: %d delivery targets awaiting retry", pending)
 	}
 	return nil
 }

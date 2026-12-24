@@ -436,3 +436,34 @@ func TestVerificationLifecycle(t *testing.T) {
 		t.Fatal("verification token must be single-use")
 	}
 }
+
+// 回归：邮箱验证令牌必须绑定签发时的目标邮箱，换绑新邮箱后旧链接不得验证新邮箱。
+func TestVerificationTokenBoundToOriginalEmail(t *testing.T) {
+	users := newTestUsers()
+	u := activeUser("u1", "old@example.com", "Old!Pass123")
+	u.EmailVerifiedAt = nil
+	users.add(u)
+	svc, mailer, _, _ := newTestService(users)
+	ctx := domain.WithTenant(context.Background(), "t1")
+
+	if err := svc.RequestVerification(ctx, "t1", "u1", "old@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	body := mailer.Messages[0].Body
+	const marker = "token="
+	token := body[strings.Index(body, marker)+len(marker):]
+	if end := strings.IndexAny(token, "\"&< "); end >= 0 {
+		token = token[:end]
+	}
+
+	// 用户改绑为新邮箱（清空验证态）
+	u.Email = "new@example.com"
+	u.EmailVerifiedAt = nil
+
+	if err := svc.VerifyEmail(ctx, token); err == nil {
+		t.Fatal("old email verification token must not verify changed email")
+	}
+	if users.byID["u1"].EmailVerifiedAt != nil {
+		t.Fatal("changed email was erroneously marked verified")
+	}
+}

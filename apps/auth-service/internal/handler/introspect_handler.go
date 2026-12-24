@@ -23,15 +23,25 @@ type Introspector interface {
 	Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error)
 }
 
+// audienceIntrospector 允许判定器使用调用方已校验的 OAuth audience 验签，
+// 避免把第三方资源服务器的自定义 audience token 误用 AUTH_RESOURCE_AUDIENCE 验签。
+type audienceIntrospector interface {
+	AuthorizeForAudience(ctx context.Context, req *authpb.AuthorizeRequest, audience string) (*authpb.AuthorizeResponse, error)
+}
+
 // IntrospectInput 是集中式策略判定的请求体。身份不传 userID——由 token 解析，不可伪造。
 // TenantID 是调用方（资源服务器）自身的租户，配合 Basic 凭证定位调用方 client。
+// Audience 是 OAuth 受众（须在调用方已登记 resource_audiences 内）；缺省时回退到 Resource。
 type IntrospectInput struct {
-	TenantID string            `json:"tenant_id"`
-	Token    string            `json:"token"`
-	Resource string            `json:"resource"`
-	Action   string            `json:"action"`
-	OrgID    string            `json:"org_id"`
-	Attrs    map[string]string `json:"attrs"`
+	TenantID           string            `json:"tenant_id"`
+	Token              string            `json:"token"`
+	Audience           string            `json:"audience,omitempty"`
+	Resource           string            `json:"resource"`
+	Action             string            `json:"action"`
+	OrgID              string            `json:"org_id"`
+	Attrs              map[string]string `json:"attrs"`
+	PermissionResource string            `json:"permission_resource,omitempty"`
+	PermissionAction   string            `json:"permission_action,omitempty"`
 	// DPoP / DPoPMethod / DPoPURL 是资源端为 DPoP-bound token 出示的持有证明。
 	// 普通 bearer token 不需要；DPoP-bound token 缺失或校验失败一律 401。
 	DPoP       string `json:"dpop,omitempty"`
@@ -208,15 +218,20 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 		return
 	}
-	// 调用方只能判定自己登记 resource_audiences 内的 resource；没有登记就是没有
-	// 判定范围，与 rfcIntrospect 同一条规则。不能把「未登记」读成「全都能查」。
-	if len(caller.ResourceAudiences) == 0 || !slices.Contains(caller.ResourceAudiences, in.Resource) {
+	// 调用方只能判定自己登记 resource_audiences 内的 audience；没有登记就是没有
+	// 判定范围，与 rfcIntrospect 同一条规则。audience 与 RBAC resource 分离后，
+	// 第三方资源端可以用已验证域名作为 audience，同时传路由模板或权限码作为 resource。
+	audience := strings.TrimSpace(in.Audience)
+	if audience == "" {
+		audience = strings.TrimSpace(in.Resource)
+	}
+	if len(caller.ResourceAudiences) == 0 || !slices.Contains(caller.ResourceAudiences, audience) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
 			"resource not in caller's introspection scope", nil))
 		return
 	}
 	// DPoP 持有证明复用统一的 verifyDPoPBinding，保留本端点 401 invalid_dpop_proof 语义。
-	claims, claimsErr := r.keys.VerifyAccessToken(ctx, in.Token, in.Resource)
+	claims, claimsErr := r.keys.VerifyAccessToken(ctx, in.Token, audience)
 	if claimsErr == nil {
 		if dpopErr := verifyDPoPBinding(ctx, r.dpopVerify, claims.CNFJKT, in.DPoP, in.DPoPMethod, in.DPoPURL, in.Token); dpopErr != nil {
 			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", dpopErr.Error())
@@ -234,10 +249,22 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 			"token does not belong to caller's tenant", nil))
 		return
 	}
-	resp, err := r.introspector.Authorize(ctx, &authpb.AuthorizeRequest{
-		Token: in.Token, TenantId: tenantID, Resource: in.Resource, Action: strings.ToLower(in.Action),
-		OrgId: in.OrgID, Attrs: in.Attrs,
-	})
+	authReq := &authpb.AuthorizeRequest{
+		Token:              in.Token,
+		TenantId:           tenantID,
+		Resource:           in.Resource,
+		Action:             strings.ToLower(in.Action),
+		OrgId:              in.OrgID,
+		Attrs:              in.Attrs,
+		PermissionResource: strings.TrimSpace(in.PermissionResource),
+		PermissionAction:   strings.TrimSpace(in.PermissionAction),
+	}
+	var resp *authpb.AuthorizeResponse
+	if scoped, ok := r.introspector.(audienceIntrospector); ok {
+		resp, err = scoped.AuthorizeForAudience(ctx, authReq, audience)
+	} else {
+		resp, err = r.introspector.Authorize(ctx, authReq)
+	}
 	if err != nil || resp == nil {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
 			"authorization check failed", nil))

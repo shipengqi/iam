@@ -105,7 +105,7 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 	if err := s.authorizeRoleRoute(ctx, "createRole"); err != nil {
 		return nil, err
 	}
-	if err := s.validateParent(ctx, tenantID, role); err != nil {
+	if err := s.validateParent(ctx, tenantID, role, ""); err != nil {
 		return nil, err
 	}
 	if err := s.repo.CreateRole(ctx, role); err != nil {
@@ -117,6 +117,9 @@ func (s *RBACAdminService) CreateRole(ctx context.Context, in RoleInput) (*domai
 func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInput) (*domain.Role, error) {
 	tenantID, err := db.ResolveTenant(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeRoleRoute(ctx, "updateRole"); err != nil {
 		return nil, err
 	}
 	role, err := s.repo.GetRole(ctx, id)
@@ -135,15 +138,13 @@ func (s *RBACAdminService) UpdateRole(ctx context.Context, id string, in RoleInp
 	if in.ScopeType != "" && in.ScopeType != role.ScopeType {
 		return nil, errValidation("role scope is immutable; create and explicitly regrant a new role")
 	}
+	previousParentID := role.ParentID
 	role.Code, role.Name = in.Code, in.Name
 	role.Description, role.ParentID = in.Description, in.ParentID
 	if role.Name == "" {
 		role.Name = role.Code
 	}
-	if err := s.authorizeRoleRoute(ctx, "updateRole"); err != nil {
-		return nil, err
-	}
-	if err := s.validateParent(ctx, tenantID, role); err != nil {
+	if err := s.validateParent(ctx, tenantID, role, previousParentID); err != nil {
 		return nil, err
 	}
 	if err := s.repo.UpdateRole(ctx, role); err != nil {
@@ -195,9 +196,20 @@ func (s *RBACAdminService) CreatePermission(ctx context.Context, in PermissionIn
 }
 
 func (s *RBACAdminService) DeletePermission(ctx context.Context, id string) error {
-	// 删除权限点会静默削弱所有引用它的角色的能力，同样要求租户级维护范围。
+	// 删除权限点会静默削弱或放开所有引用它的角色的能力，要求租户级维护范围；
+	// 若目标为 deny 权限点，删除它等同于从所有引用角色撤销拒绝规则、放开对应能力，
+	// 必须同时校验操作者持有该能力坐标的租户级权限。
 	if err := s.authorizeRoleRoute(ctx, "deletePermission"); err != nil {
 		return err
+	}
+	p, err := s.repo.GetPermission(ctx, id)
+	if err != nil {
+		return mapNotFound(err, "permission not found")
+	}
+	if iamrbac.NormalizeEffect(p.Effect) == "deny" {
+		if err := s.authorizePermissionAuthority(ctx, domain.ScopeTenant, p); err != nil {
+			return err
+		}
 	}
 	if err := s.repo.DeletePermission(ctx, id); err != nil {
 		return err

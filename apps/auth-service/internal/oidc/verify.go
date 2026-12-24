@@ -17,6 +17,10 @@ import (
 // VerifyToken 用 JWKS 公钥验证 JWT 签名与 exp claims，并检查即时撤销状态。
 // 业务系统 SDK 使用相同逻辑本地验签；需要即时撤销时必须回调 auth-service。
 func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience string) (TokenClaims, error) {
+	return m.verifyWithOptions(ctx, token, purpose, audience, false, false)
+}
+
+func (m *KeyManager) verifyWithOptions(ctx context.Context, token string, purpose, audience string, allowExpired, skipGate bool) (TokenClaims, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -148,11 +152,14 @@ func (m *KeyManager) verify(ctx context.Context, token string, purpose, audience
 	}
 	// Purpose and audience were checked above against the verifier's controlled policy.
 
-	if claims.Expires <= time.Now().Unix() || claims.IssuedAt <= 0 || claims.IssuedAt > time.Now().Unix()+30 {
+	if claims.IssuedAt <= 0 || claims.IssuedAt > time.Now().Unix()+30 || (!allowExpired && claims.Expires <= time.Now().Unix()) {
 		return TokenClaims{}, ErrTokenExpired
 	}
 	if claims.Subject == "" || len(claims.Audiences) == 0 {
 		return TokenClaims{}, errors.New("oidc: missing required claims")
+	}
+	if skipGate {
+		return claims, nil
 	}
 	// 机器主体的 subject 是 service account，不是 users 表中的账号：必须把
 	// actor_type 与 grant 一起带给门禁，否则门禁会按用户代际去查 users 并判
@@ -203,6 +210,16 @@ func (m *KeyManager) VerifyIDToken(ctx context.Context, token, clientID string) 
 		return TokenClaims{}, errors.New("oidc: expected RP required")
 	}
 	return m.verify(ctx, token, "id", clientID)
+}
+
+// VerifyIDTokenHint 按 OIDC RP-Initiated Logout 1.0 §2 校验登出提示：
+// 必须验证 RS256 签名、typ、purpose=id、issuer 与 client audience，但允许
+// 超过 15 分钟固定寿命的过期 id_token_hint（以及幂等重试时已撤销的会话）。
+func (m *KeyManager) VerifyIDTokenHint(ctx context.Context, token, clientID string) (TokenClaims, error) {
+	if clientID == "" {
+		return TokenClaims{}, errors.New("oidc: expected RP required")
+	}
+	return m.verifyWithOptions(ctx, token, "id", clientID, true, true)
 }
 
 // UnverifiedTenantID 只从未验签 payload 读取 tid，用作「去哪个租户的密钥环验签」

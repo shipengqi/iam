@@ -52,7 +52,7 @@ export function RolesPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const [confirmBinding, setConfirmBinding] = useState<string | null>(null);
-  const [member, setMember] = useState({ userId: "", orgId: "", inherit: true });
+  const [member, setMember] = useState({ userId: "", orgId: "", inherit: false });
   const [userSearch, setUserSearch] = useState("");
   const [userOptions, setUserOptions] = useState<{ id: string; name: string }[]>([]);
   const [userSearching, setUserSearching] = useState(false);
@@ -230,7 +230,7 @@ export function RolesPage() {
           </Panel>
 
           <Panel className="role-members" title={t("roles.membersTitle", { name: selected.name })} subtitle={t("roles.memberScopeHint")}
-            actions={<button className="btn primary" onClick={() => { setUserSearch(""); setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(true); }}>{t("roles.addMember")}</button>}>
+            actions={<button className="btn primary" onClick={() => { setUserSearch(""); setMember({ userId: "", orgId: "", inherit: false }); setAddingMember(true); }}>{t("roles.addMember")}</button>}>
             <ListToolbar query={memberSearch} onQuery={setMemberSearch} placeholder={t("list.search")}>
               <button className="btn" onClick={() => { setMemberQuery(memberSearch.trim()); setMemberOffset(0); }}>{t("audit.filter")}</button>
             </ListToolbar>
@@ -309,10 +309,10 @@ export function RolesPage() {
             const result = await addRoleBinding(selected.id, {
               userId: user.id, userName: user.name,
               org: directory.ref(member.orgId),
-              inherit: member.inherit,
+              inherit: member.orgId ? member.inherit : false,
             });
             if (!result.ok) return;
-            setMember({ userId: "", orgId: "", inherit: true }); setAddingMember(false);
+            setMember({ userId: "", orgId: "", inherit: false }); setAddingMember(false);
             await memberPage.reload();
           }}>
             <label className="full"><span>{t("nav.users")}</span><input type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder={t("list.search")} aria-label={t("nav.users")} /></label>

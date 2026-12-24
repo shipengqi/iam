@@ -62,8 +62,8 @@ export interface WriteParams {
   ROLE_DATA_SCOPE: { roleId: string; scope: string };
   PERMISSION_CREATE: { input: Omit<Permission, "id" | "roleCount"> };
   PERMISSION_DELETE: { id: string };
-  IDP_CREATE: Pick<Provider, "key" | "name" | "type" | "callback">;
-  IDP_SAVE: { key: string; patch: Partial<Provider> };
+  IDP_CREATE: Pick<Provider, "key" | "name" | "type" | "callback"> & { config?: Record<string, unknown> };
+  IDP_SAVE: { key: string; patch: Partial<Provider> & { config?: Record<string, unknown> } };
   IDP_DELETE: { key: string };
   IDP_TEST: { key: string };
   IDENTITY_MAPPING_PREBIND: { userId: string; providerKey: string; subject: string; email?: string; emailVerified?: boolean };

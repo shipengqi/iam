@@ -50,10 +50,17 @@ func Require(decider Decider, action string, resource ResourceFunc, attrs AttrsF
 				http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			token, ok := bearerToken(r)
+			scheme, token, ok := extractAccessToken(r)
 			if !ok {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				http.Error(w, "missing bearer token", http.StatusUnauthorized)
+				return
+			}
+			proof := strings.TrimSpace(r.Header.Get("DPoP"))
+			// RFC 9449 §7.1：Authorization: DPoP 方案必须同时附带 DPoP 证明头。
+			if scheme == "DPoP" && proof == "" {
+				w.Header().Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof"`)
+				http.Error(w, "missing DPoP proof", http.StatusUnauthorized)
 				return
 			}
 			res := ""
@@ -77,7 +84,7 @@ func Require(decider Decider, action string, resource ResourceFunc, attrs AttrsF
 			input := IntrospectInput{
 				Token: token, Resource: res, Action: act, Attrs: extra,
 			}
-			if proof := r.Header.Get("DPoP"); proof != "" {
+			if proof != "" {
 				// DPoP-bound token 的持有证明与被保护请求的目标一起交给决策器，
 				// 由 auth-service 按 htm/htu 校验；中间件不自行验签。
 				input.DPoP = proof
@@ -163,12 +170,19 @@ func DefaultAttrs(r *http.Request) map[string]string {
 	return map[string]string{"request.path": r.URL.Path, "env.remote_ip": remote}
 }
 
-// bearerToken 只接受 Authorization: Bearer <token>，忽略其他 scheme。
-func bearerToken(r *http.Request) (string, bool) {
+// extractAccessToken 接受 Authorization: Bearer <token> 与 Authorization: DPoP <token>（RFC 9449 §7.1）。
+func extractAccessToken(r *http.Request) (scheme, token string, ok bool) {
 	header := r.Header.Get("Authorization")
 	parts := strings.Fields(header)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
-		return "", false
+	if len(parts) != 2 || parts[1] == "" {
+		return "", "", false
 	}
-	return parts[1], true
+	switch {
+	case strings.EqualFold(parts[0], "Bearer"):
+		return "Bearer", parts[1], true
+	case strings.EqualFold(parts[0], "DPoP"):
+		return "DPoP", parts[1], true
+	default:
+		return "", "", false
+	}
 }

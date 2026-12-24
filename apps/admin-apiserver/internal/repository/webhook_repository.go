@@ -30,9 +30,10 @@ type DeliveryRecord struct {
 	Status      string    `json:"status" gorm:"size:20"`
 	Attempts    int       `json:"attempts"`
 	NextAttempt time.Time `json:"next_attempt_at" gorm:"column:next_attempt_at"`
-	LastError   string    `json:"last_error"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// LastError 在投递成功时由 worker 写入 SQL NULL，必须用指针接收避免扫描 500。
+	LastError *string   `json:"last_error,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (DeliveryRecord) TableName() string { return "delivery_records" }
@@ -134,8 +135,9 @@ func (r *GormWebhookRepository) Delete(ctx context.Context, id string) error {
 	})
 }
 
-// DeliveryRecords 返回指定 webhook（target_key）的投递记录，按时间倒序。
-// kind 固定为 webhook，避免读到其他投递类型。
+// DeliveryRecords 返回指定 webhook（target = hookID）的投递记录，按时间倒序。
+// worker 写入 delivery_records 时 target 存订阅 ID（wh_*），target_key 存
+// sha256("webhook|id|url")；管理端必须按 target 匹配才能查到真实投递记录。
 func (r *GormWebhookRepository) DeliveryRecords(ctx context.Context, hookID string, limit int) ([]DeliveryRecord, error) {
 	s, err := r.scoped(ctx)
 	if err != nil {
@@ -146,7 +148,7 @@ func (r *GormWebhookRepository) DeliveryRecords(ctx context.Context, hookID stri
 	}
 	var rows []DeliveryRecord
 	if err := s.Model(&DeliveryRecord{}).
-		Where("kind = ? AND target_key = ?", "webhook", hookID).
+		Where("kind = ? AND target = ?", "webhook", hookID).
 		Order("created_at DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}

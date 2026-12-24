@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -412,5 +414,132 @@ func assertSessionGeneration(t *testing.T, store sso.Store, cookie string, want 
 	}
 	if !slices.Contains(sess.Methods, authn.MethodPassword) {
 		t.Fatalf("original authentication facts were lost: methods=%v", sess.Methods)
+	}
+}
+
+type restrictedWAAuthority struct {
+	users   *versionedWebAuthnUsers
+	allowed []string
+}
+
+func (a restrictedWAAuthority) UserByID(ctx context.Context, userID string) (*domain.User, error) {
+	return a.users.GetByID(ctx, "t1", userID)
+}
+func (a restrictedWAAuthority) Decide(_ context.Context, subject authn.Context, _ bool) (authn.Decision, error) {
+	return authn.Evaluate(subject, authn.Requirement{RequireMFA: true, AllowedFactors: a.allowed}, authn.Factors{Password: true, WebAuthn: true}), nil
+}
+func (a restrictedWAAuthority) AllowedFactors(context.Context, string, string) ([]string, error) {
+	return a.allowed, nil
+}
+func (a restrictedWAAuthority) RecordLoginOnComplete(context.Context, string, time.Time) error {
+	return nil
+}
+
+// 回归：策略仅允许 WebAuthn 时，无 SSO 会话的用户可通过受限 mfa_token（PurposeEnroll）
+// 完成 Passkey 首次绑定并拿到完整 SSO 会话；之后凭密码+仅 UP 安全密钥也能通过 PurposeLogin 完成 MFA。
+func TestWebAuthnRestrictedEnrollAndPasswordPlusUPVerify(t *testing.T) {
+	users := &versionedWebAuthnUsers{user: domain.User{
+		ID: "u1", TenantID: "t1", Username: "alice", Email: "alice@example.com",
+		DisplayName: "Alice", Status: domain.AccountActive, CredentialVersion: 1, MFARequired: true,
+	}}
+	creds := &bumpingCredStore{MemoryCredentialStore: &webauthn.MemoryCredentialStore{}, users: users}
+	sessions := sso.NewVersionedStore(sso.NewMemoryStore(), webauthnVersionChecker{users: users})
+	challenges := mfachallenge.NewMemoryStore()
+
+	cfg := domain.DefaultTenantConfig()
+	cfg.Auth.RequireMFA = true
+	cfg.Auth.AllowedMFAMethods = []string{domain.OrgMFAFactorWebAuthn}
+	adm := tenantadmission.NewStubAdmission()
+	adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 1))
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := webauthn.NewManager(webauthn.Config{
+		RPID: "localhost", RPDisplayName: "IAM", RPOrigins: []string{"http://localhost:5173"},
+	}, users, creds, webauthn.NewMemorySessionStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authKeys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
+	router := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
+		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Manager: manager,
+		Sessions: sessions, SessionIss: issuer, Keys: authKeys,
+		Completion: authcompletion.New(restrictedWAAuthority{users: users, allowed: []string{domain.OrgMFAFactorWebAuthn}}, challenges),
+		Challenges: challenges, Issuer: "https://auth.example.com", Limiter: ratelimit.NewNoop(),
+	})
+
+	// 1) 签发受限 PurposeEnroll 事务（模拟账密登录在仅允许 WebAuthn 策略下被拦截）。
+	enrollIssued, err := challenges.IssueTransaction(context.Background(), mfachallenge.Challenge{
+		TenantID: "t1", UserID: "u1", CredentialVersion: 1,
+		Purpose: mfachallenge.PurposeEnroll, Methods: []string{authn.MethodPassword},
+		AuthTime: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2) register/begin 使用 mfa_token（无任何 SSO Cookie）
+	va := newSharedPolicyAuthenticator(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/register/begin",
+		strings.NewReader(`{"mfa_token":"`+enrollIssued.Token+`"}`))
+	req.Header.Set("X-Tenant-ID", "t1")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("restricted register begin: status=%d body=%s", w.Code, w.Body.String())
+	}
+	data := decodeEnvelope(t, w.Body.Bytes())
+	var ceremonyID string
+	_ = json.Unmarshal(data["session_id"], &ceremonyID)
+	var creation struct {
+		Challenge string `json:"challenge"`
+	}
+	_ = json.Unmarshal(data["options"], &creation)
+
+	// 3) register/finish 使用 mfa_token → 确认绑键并直接交付完整 SSO Cookie！
+	finishBody, _ := json.Marshal(map[string]any{
+		"mfa_token":  enrollIssued.Token,
+		"session_id": ceremonyID,
+		"credential": json.RawMessage(va.registrationResponse(creation.Challenge)),
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/register/finish", bytes.NewReader(finishBody))
+	req.Header.Set("X-Tenant-ID", "t1")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("restricted register finish: status=%d body=%s", w.Code, w.Body.String())
+	}
+	cookie := sessionCookie(t, w, "")
+	assertSessionGeneration(t, sessions, cookie, 2)
+
+	// 4) 密码 + 仅 UP 安全密钥组合：通过 PurposeLogin mfa_token 发起 login/begin + login/finish。
+	loginIssued, err := challenges.IssueTransaction(context.Background(), mfachallenge.Challenge{
+		TenantID: "t1", UserID: "u1", CredentialVersion: 2,
+		Purpose: mfachallenge.PurposeLogin, Methods: []string{authn.MethodPassword},
+		AuthTime: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/login/begin",
+		strings.NewReader(`{"mfa_token":"`+loginIssued.Token+`"}`))
+	req.Header.Set("X-Tenant-ID", "t1")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("mfa webauthn login begin: status=%d body=%s", w.Code, w.Body.String())
+	}
+	data = decodeEnvelope(t, w.Body.Bytes())
+	var loginCeremony string
+	_ = json.Unmarshal(data["session_id"], &loginCeremony)
+
+	// 畸形 WebAuthn 响应必须返回 400 VALIDATION_ERROR 而非 503。
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/login/finish",
+		strings.NewReader(`{"session_id":"`+loginCeremony+`","credential":{"bad":true}}`))
+	reqBad.Header.Set("X-Tenant-ID", "t1")
+	wBad := httptest.NewRecorder()
+	router.ServeHTTP(wBad, reqBad)
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("malformed webauthn credential status=%d, want 400; body=%s", wBad.Code, wBad.Body.String())
 	}
 }

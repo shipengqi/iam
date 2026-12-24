@@ -244,3 +244,60 @@ func TestIntrospectRejectsDPoPBoundTokenWithoutProof(t *testing.T) {
 		t.Fatal("policy decision must not run for an unproven DPoP token")
 	}
 }
+
+// 回归：自定义已验证受众（如 https://orders.example.com）配合路由模板与语义权限码，
+// 经真实 KeyManager（ResourceAudience="iam-admin"）+ 真实 grpcserver.Server.AuthorizeForAudience 必须正常通过，
+// 且拒绝受众不匹配的 token 与越界 audience。
+func TestAuthorizeCheckWithRealKeyManagerAndCustomAudience(t *testing.T) {
+	const customAud = "https://orders.example.com"
+	keys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""), oidc.AdminAudience)
+	if _, err := keys.GenerateKey("t1"); err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	orderToken, err := keys.SignWithContext(context.Background(), oidc.TokenClaims{
+		Subject: "u_orders", TenantID: "t1", Audience: customAud,
+		Audiences: []string{customAud, oidc.UserinfoAudience}, Scope: "openid orders:read", Purpose: "access",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("sign order token: %v", err)
+	}
+	otherToken, err := keys.SignWithContext(context.Background(), oidc.TokenClaims{
+		Subject: "u_other", TenantID: "t1", Audience: "https://billing.example.com",
+		Audiences: []string{"https://billing.example.com"}, Scope: "openid", Purpose: "access",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("sign other token: %v", err)
+	}
+
+	server := grpcserver.NewServer(grpcserver.ServerDeps{
+		Verifier: keys, States: &introspectStates{}, Sessions: sso.NewMemoryStore(),
+		Admission:  tenantadmission.NewStubAdmission(),
+		Revocation: platformcred.New(platformcred.NewMemorySink(), nil, 0),
+		Policies:   &introspectPolicy{allow: true, roles: []string{"orders-viewer"}},
+		Platform:   introspectPlatform{}, Lockouts: introspectLockouts{},
+		LockoutUsers: newMemStore(), Recovery: introspectSender{},
+	})
+	gin.SetMode(gin.TestMode)
+	r := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
+		Keys: keys, Issuer: "https://auth.example.com", Introspector: server,
+		IntrospectAuth: handler.StaticIntrospectAuthenticator{ResourceAudiences: []string{customAud}},
+	})
+
+	// 1) 正向：audience 为已登记自定义受众，resource 为业务路由模板，permission_resource 命中 token scope。
+	w := introspectReq(r, `{"tenant_id":"t1","token":"`+orderToken+`","audience":"`+customAud+`","resource":"/api/v1/orders/:id","action":"GET","permission_resource":"orders:read","permission_action":"read"}`)
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"allowed":true`)) || !bytes.Contains(w.Body.Bytes(), []byte(`"u_orders"`)) {
+		t.Fatalf("custom audience authorize-check failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 2) token 受众不匹配调用方 audience → 401。
+	wWrongAud := introspectReq(r, `{"tenant_id":"t1","token":"`+otherToken+`","audience":"`+customAud+`","resource":"/api/v1/orders/:id","action":"GET"}`)
+	if wWrongAud.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token audience status = %d, want 401: %s", wWrongAud.Code, wWrongAud.Body.String())
+	}
+
+	// 3) 请求声明未登记的 audience → 403。
+	wOutside := introspectReq(r, `{"tenant_id":"t1","token":"`+orderToken+`","audience":"https://billing.example.com","resource":"/api/v1/orders/:id","action":"GET"}`)
+	if wOutside.Code != http.StatusForbidden {
+		t.Fatalf("unregistered audience status = %d, want 403: %s", wOutside.Code, wOutside.Body.String())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -129,9 +130,11 @@ func (s *GormStore) Export(ctx context.Context, tenantID, userID string) (Export
 		return out, err
 	}
 	for _, row := range grants {
-		view := ConsentView{ClientID: row.ClientID, GrantedAt: row.GrantedAt, RevokedAt: row.RevokedAt}
-		if err := json.Unmarshal([]byte(row.Scopes), &view.Scopes); err != nil {
-			return out, err
+		view := ConsentView{
+			ClientID:  row.ClientID,
+			Scopes:    parseGrantScopes(row.Scopes),
+			GrantedAt: row.GrantedAt,
+			RevokedAt: row.RevokedAt,
 		}
 		out.OAuthGrants = append(out.OAuthGrants, view)
 	}
@@ -227,27 +230,7 @@ func (s *GormStore) Purge(ctx context.Context, request domain.DeletionRequest) e
 		if current.Status != "pending" {
 			return ErrAlreadyPurged
 		}
-		statements := [][2]any{
-			{"DELETE FROM role_delegations WHERE tenant_id = ? AND delegate_binding_id IN (SELECT id FROM role_bindings WHERE tenant_id = ? AND user_id = ?)",
-				[]any{request.TenantID, request.TenantID, request.UserID}},
-			{"DELETE FROM platform_grants WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM platform_accounts WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM role_bindings WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM user_orgs WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM recovery_codes WHERE tenant_id = ? AND batch_id IN (SELECT id FROM recovery_batches WHERE tenant_id = ? AND user_id = ?)",
-				[]any{request.TenantID, request.TenantID, request.UserID}},
-			{"DELETE FROM recovery_batches WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM webauthn_credentials WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM authenticators WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM oauth_grants WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM user_terms_acceptances WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM password_history WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM identities WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-			{"DELETE FROM scim_group_members WHERE tenant_id = ? AND member_id = ? AND member_type = ?",
-				[]any{request.TenantID, request.UserID, "User"}},
-			{"DELETE FROM scim_user_ext WHERE tenant_id = ? AND user_id = ?", []any{request.TenantID, request.UserID}},
-		}
-		for _, statement := range statements {
+		for _, statement := range purgeStatements(request.TenantID, request.UserID) {
 			if err := tx.Exec(statement[0].(string), statement[1].([]any)...).Error; err != nil {
 				return err
 			}
@@ -281,6 +264,42 @@ func lockDeletionRequest(tx *gorm.DB, tenantID, requestID string) (domain.Deleti
 		return current, ErrAlreadyPurged
 	}
 	return current, err
+}
+
+// purgeStatements 按外键依赖顺序返回用户硬删前必须清理的全部子表语句。
+func purgeStatements(tenantID, userID string) [][2]any {
+	return [][2]any{
+		{"DELETE FROM role_delegations WHERE tenant_id = ? AND delegate_binding_id IN (SELECT id FROM role_bindings WHERE tenant_id = ? AND user_id = ?)",
+			[]any{tenantID, tenantID, userID}},
+		{"DELETE FROM platform_grants WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM platform_accounts WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM role_bindings WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM user_orgs WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM recovery_codes WHERE tenant_id = ? AND batch_id IN (SELECT id FROM recovery_batches WHERE tenant_id = ? AND user_id = ?)",
+			[]any{tenantID, tenantID, userID}},
+		{"DELETE FROM recovery_batches WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM webauthn_credentials WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM authenticators WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM oauth_grants WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM user_terms_acceptances WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM password_history WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM identities WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		{"DELETE FROM scim_group_members WHERE tenant_id = ? AND member_id = ? AND member_type = ?",
+			[]any{tenantID, userID, "User"}},
+		{"DELETE FROM scim_user_ext WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+		// scim_tokens.user_id 外键为 ON DELETE SET NULL；若不在硬删 users 前删除，
+		// 已删用户的 Token 会被置为 user_id=NULL 并在 SCIM 鉴权中被复活为全租户无主 Token。
+		{"DELETE FROM scim_tokens WHERE tenant_id = ? AND user_id = ?", []any{tenantID, userID}},
+	}
+}
+
+// parseGrantScopes 解析 oauth_grants.scopes（consent.GormStore 存为空格分隔字符串）。
+func parseGrantScopes(raw string) []string {
+	scopes := strings.Fields(raw)
+	if len(scopes) == 0 {
+		return []string{}
+	}
+	return scopes
 }
 
 // auditOutcome 只取元数据里的结果标签，不导出可能含业务细节的完整 metadata。

@@ -50,7 +50,7 @@ func (s *Service) SendVerification(ctx context.Context, userID, actorID string) 
 	}); err != nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "verification audit is unavailable", nil)
 	}
-	token, err := s.issueToken(ctx, tenantID, PurposeEmailVerify, user.ID, s.verifyTTL)
+	token, err := s.issueToken(ctx, tenantID, PurposeEmailVerify, encodeEmailVerifySubject(user.ID, user.Email), s.verifyTTL)
 	if err != nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "verification delivery is unavailable", nil)
 	}

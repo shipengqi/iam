@@ -73,3 +73,18 @@ test("本地回环 http 回调作为显式开发值被接受", () => {
     "http://localhost:5173/cb", "http://127.0.0.1:8080/cb",
   ]);
 });
+
+test("支持 client_credentials 应用与内置 console 应用保留 iam-admin 受众", () => {
+  const m2m = {
+    ...draftOf(app),
+    grantTypes: "client_credentials",
+    redirectURIs: "",
+    scopes: "orders:read",
+    resourceAudiences: "https://orders.example.com",
+  };
+  assert.equal(validateDraft(m2m), null);
+
+  const builtinConsole = { ...draftOf(app), resourceAudiences: "iam-admin" };
+  assert.notEqual(validateDraft(builtinConsole), null);
+  assert.equal(validateDraft(builtinConsole, { allowAdminAudience: true }), null);
+});

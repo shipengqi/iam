@@ -127,6 +127,14 @@ func New(deps Deps) *AuthUsecase {
 // Completion is the shared authenticated-evidence completion module.
 func (u *AuthUsecase) Completion() *authcompletion.Module { return u.completion }
 
+// RequireTermsAccepted 供统一认证完成模块在所有入口（Passkey、联邦、MFA 等）复核生效条款。
+func (u *AuthUsecase) RequireTermsAccepted(ctx context.Context, tenantID, userID string) error {
+	if u.terms == nil {
+		return nil
+	}
+	return u.terms.RequireAccepted(ctx, tenantID, userID)
+}
+
 // admitFor 是本 module 唯一的租户准入 seam。返回的 *Admission 同时承载
 // 配置与「已准入」事实：验证码校验必须拿到它（而不是裸 mode），
 // 才能确保校验方式只来自权威配置。任何错误原样上抛，禁止降级。
@@ -150,6 +158,9 @@ type LoginInput struct {
 	// Authorization 是原授权请求条件（SSO 关闭时完成本次授权必需）。
 	// 它由服务端在 /authorize 已校验过的参数构成，不接受浏览器自造的客户端绑定。
 	Authorization *authtxn.Binding
+	// TermsVersionIDs 是本次登录显式勾选同意的条款版本 ID（用于条款更新后的未登录重签，
+	// 避免用户因未同意条款既拿不到 SSO 会话、又无法调 /api/v1/terms/accept 而死锁）。
+	TermsVersionIDs []string
 }
 
 // loginCaptchaInput 把登录请求里的答案字段收成 Gate 的 Input。
@@ -273,8 +284,15 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, invalidCredentials()
 	}
 
-	// 条款更新后未重新同意的用户：密码正确也不交付任何会话/Token。
+	// 条款更新后未重新同意的用户：允许本次登录显式携带 terms_version_ids 在密码
+	// 校验通过后完成同意；未覆盖全部生效版本仍拒发任何会话/Token。
 	// 存储故障原样上抛（503），不能当作「已同意」。
+	if len(in.TermsVersionIDs) > 0 {
+		dev := sso.DeviceFromContext(ctx)
+		if err := u.terms.Accept(ctx, user.TenantID, user.ID, in.TermsVersionIDs, dev.IP, dev.UserAgent); err != nil {
+			return nil, err
+		}
+	}
 	if err := u.terms.RequireAccepted(ctx, user.TenantID, user.ID); err != nil {
 		return nil, err
 	}
@@ -296,8 +314,11 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	subject := authn.NewContext(tenantID(ctx), user.ID, user.CredentialVersion, time.Now().UTC(), authn.MethodPassword)
 
 	// 邮箱验证是租户级的认证前置条件：策略开启且用户邮箱未验证时，
-	// 密码虽正确仍不得签发任何凭据。判据与账号恢复共用 users.email_verified_at。
-	needsVerify := cfg.Auth.RequireVerifiedEmail && user.Email != "" && user.EmailVerifiedAt == nil
+	// 密码虽正确仍不得签发任何凭据（包括 MFA 挑战），也不得提前写入 last_login_at、
+	// 记入已知设备或清零锁定计数。判据与账号恢复共用 users.email_verified_at。
+	if cfg.Auth.RequireVerifiedEmail && user.Email != "" && user.EmailVerifiedAt == nil {
+		return &LoginResult{User: user, NeedsEmailVerification: true, Context: subject}, nil
+	}
 
 	result, err := u.completion.Finish(ctx, subject, in.Authorization)
 	if err != nil {
@@ -314,7 +335,7 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 		return nil, err
 	}
 	return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
-		NeedsEmailVerification: needsVerify, Context: subject}, nil
+		NeedsEmailVerification: false, Context: subject}, nil
 }
 
 // Decide 按当前租户策略与用户因子判定一次认证是否完成。

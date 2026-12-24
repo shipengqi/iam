@@ -460,8 +460,9 @@ type TokenClaims struct {
 	FamilyID          string            `json:"fid,omitempty"`
 	Nonce             string            `json:"nonce,omitempty"`
 	Custom            map[string]string `json:"custom,omitempty"`
-	AMR               []string          `json:"amr,omitempty"`
-	ACR               string            `json:"acr,omitempty"`
+	AMR          []string `json:"amr,omitempty"`
+	UserVerified bool     `json:"-"`
+	ACR          string   `json:"acr,omitempty"`
 	AuthTime          int64             `json:"auth_time,omitempty"`
 }
 
@@ -571,12 +572,10 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 	}
 	if len(claims.AMR) > 0 {
 		values["amr"] = claims.AMR
-		// acr 只由本次真实方法推导，不接受 RP 在请求中声明的等级。
-		for _, m := range claims.AMR {
-			if m == "otp" || m == "webauthn" {
-				claims.ACR = "urn:iam:acr:mfa"
-				break
-			}
+		// acr 只由本次真实方法与 UV 事实推导，与 authn.Evaluate 同源，不接受 RP 声明：
+		// 仅 UP 的独立 WebAuthn 断言是单因子，不得签发 urn:iam:acr:mfa。
+		if isMultiFactorAMR(claims.AMR, claims.UserVerified) {
+			claims.ACR = "urn:iam:acr:mfa"
 		}
 	}
 	if claims.ACR != "" {
@@ -606,6 +605,16 @@ func (m *KeyManager) SignWithContext(ctx context.Context, claims TokenClaims, tt
 		return "", err
 	}
 	return string(signed), nil
+}
+
+func isMultiFactorAMR(amr []string, userVerified bool) bool {
+	hasPwd := contains(amr, "pwd")
+	hasOTP := contains(amr, "otp")
+	hasWebAuthn := contains(amr, "webauthn")
+	if hasPwd && (hasOTP || hasWebAuthn) {
+		return true
+	}
+	return hasWebAuthn && userVerified
 }
 
 // publicSetForTenant 构造只含指定租户指定 kid 的公钥集合。

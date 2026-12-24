@@ -59,10 +59,13 @@ type AuthRequest struct {
 	SessionID           string // 签发授权码时关联的 SSO Session（用于 token 撤销）
 	FamilyID            string // 签发/刷新时关联的 Refresh family（用于链级撤销）
 	CredentialVersion   int64
-	// Methods 与 AuthTime 是原认证的真实事实，随授权码传到 Token 的 amr/auth_time。
+	// Methods、UserVerified 与 AuthTime 是原认证的真实事实，随授权码传到 Token 的 amr/acr/auth_time。
 	// 它们不参与「是否已完成」的判定——那个判定在 /authorize 之前按当前策略做过。
-	Methods  []string  `json:"methods,omitempty"`
-	AuthTime time.Time `json:"auth_time,omitempty"`
+	Methods      []string  `json:"methods,omitempty"`
+	UserVerified bool      `json:"user_verified,omitempty"`
+	AuthTime     time.Time `json:"auth_time,omitempty"`
+	// CNFJKT 记录 DPoP 绑定公钥缩略图（RFC 9449 §5）；刷新路径据此校验同钥。
+	CNFJKT string `json:"cnf_jkt,omitempty"`
 }
 
 // Validate 校验授权请求参数。
@@ -276,6 +279,14 @@ func (f *Flow) Refresh(ctx context.Context, token string) (*TokenResponse, error
 	if !client.AllowsRedirect(req.RedirectURI) {
 		return nil, ProtocolError("invalid_grant", "original redirect is no longer registered")
 	}
+	// RFC 9449 §5：DPoP 绑定的 refresh token 刷新时必须出示匹配原公钥的 DPoP 证明，
+	// 不得降级为 Bearer 或换绑其他密钥。
+	if req.CNFJKT != "" {
+		dpopJKT := DPoPJKTFromContext(ctx)
+		if dpopJKT == "" || subtle.ConstantTimeCompare([]byte(req.CNFJKT), []byte(dpopJKT)) != 1 {
+			return nil, ProtocolError("invalid_dpop_proof", "DPoP proof does not match bound refresh token key")
+		}
+	}
 	ctx = withAuthorization(ctx, req)
 	requestID, fingerprint := refreshRequestFromContext(ctx)
 	clientID := ClientIDFromContext(ctx)
@@ -397,7 +408,7 @@ func (f *Flow) signTokens(ctx context.Context, adm *tenantadmission.Admission, u
 	access, err := f.keys.SignWithContext(ctx, TokenClaims{
 		Subject: userID, Audience: resource, Audiences: audiences, ClientID: clientID, Scope: authorization.Scope, Purpose: "access", TenantID: tenantID, PolicyVersion: pv,
 		SessionID: sessionID, FamilyID: authorization.FamilyID, Custom: adm.CustomClaims(), CredentialVersion: cv,
-		AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
+		AMR: authorization.Methods, UserVerified: authorization.UserVerified, AuthTime: unixOrZero(authorization.AuthTime),
 		CNFJKT: jkt,
 	}, accessTTL)
 	if err != nil {
@@ -408,7 +419,7 @@ func (f *Flow) signTokens(ctx context.Context, adm *tenantadmission.Admission, u
 		idToken, err = f.keys.SignWithContext(ctx, TokenClaims{
 			Subject: userID, Audience: clientID, TenantID: tenantID, PolicyVersion: pv,
 			SessionID: sessionID, FamilyID: authorization.FamilyID, Nonce: nonce, Purpose: "id", Custom: adm.CustomClaims(), CredentialVersion: cv,
-			AMR: authorization.Methods, AuthTime: unixOrZero(authorization.AuthTime),
+			AMR: authorization.Methods, UserVerified: authorization.UserVerified, AuthTime: unixOrZero(authorization.AuthTime),
 		}, f.idTTL)
 		if err != nil {
 			return nil, time.Time{}, err

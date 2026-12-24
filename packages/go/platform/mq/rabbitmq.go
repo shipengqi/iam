@@ -62,6 +62,18 @@ type confirmChannel interface {
 // needs its own delivery stream.
 type consumerChannelOpener func() (RabbitChannel, error)
 
+// rabbitConn is the narrow connection seam needed to open fresh channels and
+// redial after a broker restart or TCP drop.
+type rabbitConn interface {
+	Channel() (RabbitChannel, error)
+	IsClosed() bool
+	Close() error
+}
+
+type amqpConnAdapter struct{ *amqp.Connection }
+
+func (a amqpConnAdapter) Channel() (RabbitChannel, error) { return a.Connection.Channel() }
+
 // The production channel must satisfy the confirm surface. Without this
 // assertion a signature drift compiles fine and silently disables publisher
 // confirms at runtime, which is exactly how CORE-01 went unnoticed.
@@ -139,16 +151,26 @@ type RabbitMQQueue struct {
 	// a later one, so it is skipped instead. Guarded by publishMu.
 	staleConfirms int
 
-	// openConsumer opens a fresh channel from the same connection. It is nil
-	// when the queue was built around an injected channel (tests, embedding),
-	// in which case consumers share ch.
+	// openConsumer opens a fresh channel from the current connection (redialing
+	// when dial is configured and the connection dropped). It is nil when the
+	// queue was built around an injected channel (tests, embedding), in which
+	// case consumers share ch.
 	openConsumer consumerChannelOpener
+	dial         func() (rabbitConn, error)
+	activeConn   rabbitConn
 	consumers    []RabbitChannel
 	wg           sync.WaitGroup
 }
 
 func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
-	conn, err := amqp.Dial(url)
+	dialFn := func() (rabbitConn, error) {
+		c, err := amqp.Dial(url)
+		if err != nil {
+			return nil, err
+		}
+		return amqpConnAdapter{c}, nil
+	}
+	conn, err := dialFn()
 	if err != nil {
 		return nil, fmt.Errorf("mq: dial rabbitmq: %w", err)
 	}
@@ -158,9 +180,12 @@ func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
 		return nil, fmt.Errorf("mq: open rabbitmq channel: %w", err)
 	}
 	q := NewRabbitMQQueueWithChannel(ch, conn)
-	// Consumers get their own channels; the publisher channel stays in confirm
-	// mode and carries no Consume stream.
-	q.openConsumer = func() (RabbitChannel, error) { return conn.Channel() }
+	q.dial = dialFn
+	q.activeConn = conn
+	// Consumers get their own channels; when the underlying connection drops
+	// (TCP reset, broker restart), openConsumerWithRedial dials a fresh
+	// connection and rebuilds both publisher and consumer channels.
+	q.openConsumer = q.openConsumerWithRedial
 	if raw := os.Getenv("MQ_PUBLISH_CONFIRM_TIMEOUT"); raw != "" {
 		if timeout, err := time.ParseDuration(raw); err == nil {
 			q.SetConfirmTimeout(timeout)
@@ -176,6 +201,103 @@ func NewRabbitMQQueue(url string) (*RabbitMQQueue, error) {
 		return nil, err
 	}
 	return q, nil
+}
+
+// openConsumerWithRedial opens a consumer channel on the active connection,
+// redialing the broker if the connection was closed.
+func (q *RabbitMQQueue) openConsumerWithRedial() (RabbitChannel, error) {
+	q.mu.Lock()
+	conn := q.activeConn
+	closing := q.closing
+	q.mu.Unlock()
+	if closing {
+		return nil, fmt.Errorf("mq: rabbitmq queue closed")
+	}
+	if conn != nil && !conn.IsClosed() {
+		if ch, err := conn.Channel(); err == nil {
+			return ch, nil
+		}
+	}
+	if err := q.redial(); err != nil {
+		return nil, err
+	}
+	q.mu.Lock()
+	conn = q.activeConn
+	q.mu.Unlock()
+	if conn == nil {
+		return nil, fmt.Errorf("mq: rabbitmq connection unavailable")
+	}
+	return conn.Channel()
+}
+
+// redial replaces a closed AMQP connection and publisher channel using q.dial.
+// Serialized by publishMu so in-flight publishes never race with channel swap.
+func (q *RabbitMQQueue) redial() error {
+	q.publishMu.Lock()
+	defer q.publishMu.Unlock()
+
+	q.mu.Lock()
+	if q.closing {
+		q.mu.Unlock()
+		return fmt.Errorf("mq: rabbitmq queue closed")
+	}
+	if q.activeConn != nil && !q.activeConn.IsClosed() {
+		// Another goroutine already redialed and installed a live connection.
+		q.mu.Unlock()
+		return nil
+	}
+	dial := q.dial
+	oldCh := q.ch
+	oldConn := q.conn
+	q.mu.Unlock()
+
+	if dial == nil {
+		return fmt.Errorf("mq: rabbitmq dialer not configured")
+	}
+	newConn, err := dial()
+	if err != nil {
+		return fmt.Errorf("mq: redial rabbitmq: %w", err)
+	}
+	newCh, err := newConn.Channel()
+	if err != nil {
+		_ = newConn.Close()
+		return fmt.Errorf("mq: open rabbitmq channel after redial: %w", err)
+	}
+	var nextConfirm confirmChannel
+	nextConfirms := make(chan amqp.Confirmation, 256)
+	nextReturns := make(chan amqp.Return, 64)
+	if cc, ok := newCh.(confirmChannel); ok {
+		if err := cc.Confirm(false); err == nil {
+			nextConfirm = cc
+			nextConfirms = cc.NotifyPublish(nextConfirms)
+			nextReturns = cc.NotifyReturn(nextReturns)
+		}
+	}
+
+	q.mu.Lock()
+	if q.closing {
+		q.mu.Unlock()
+		_ = newCh.Close()
+		_ = newConn.Close()
+		return fmt.Errorf("mq: rabbitmq queue closed")
+	}
+	q.ch = newCh
+	q.conn = newConn
+	q.activeConn = newConn
+	q.confirm = nextConfirm
+	q.confirms = nextConfirms
+	q.returns = nextReturns
+	q.staleConfirms = 0
+	q.exchangeReady = false
+	q.mu.Unlock()
+
+	if oldCh != nil {
+		_ = oldCh.Close()
+	}
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
+	return q.ensureExchange()
 }
 
 func NewRabbitMQQueueWithChannel(ch RabbitChannel, conn io.Closer) *RabbitMQQueue {
@@ -292,11 +414,6 @@ func (q *RabbitMQQueue) Publish(ctx context.Context, topic string, event Event) 
 	if topic == "" {
 		return fmt.Errorf("mq: publish topic required")
 	}
-	if err := q.ensureExchange(); err != nil {
-		return err
-	}
-	// Identity and time belong to the envelope produced by NewEvent; the
-	// transport only maps them onto AMQP fields.
 	body, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -308,9 +425,32 @@ func (q *RabbitMQQueue) Publish(ctx context.Context, topic string, event Event) 
 		Timestamp:    event.OccurredAt,
 		Body:         body,
 	}
+	err = q.publishOnce(ctx, topic, msg)
+	if err != nil && q.canRedial() {
+		if redialErr := q.redial(); redialErr == nil {
+			return q.publishOnce(ctx, topic, msg)
+		}
+	}
+	return err
+}
+
+func (q *RabbitMQQueue) canRedial() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.closing && q.dial != nil && (q.activeConn == nil || q.activeConn.IsClosed())
+}
+
+func (q *RabbitMQQueue) publishOnce(ctx context.Context, topic string, msg amqp.Publishing) error {
+	if err := q.ensureExchange(); err != nil {
+		return err
+	}
+	q.mu.Lock()
+	ch := q.ch
+	hasConfirm := q.confirm != nil
+	q.mu.Unlock()
 	// mandatory=true makes an unroutable event observable via NotifyReturn.
-	if q.confirm == nil {
-		return q.ch.PublishWithContext(ctx, rabbitExchange, topic, false, false, msg)
+	if !hasConfirm {
+		return ch.PublishWithContext(ctx, rabbitExchange, topic, false, false, msg)
 	}
 	return q.publishConfirmed(ctx, topic, msg)
 }

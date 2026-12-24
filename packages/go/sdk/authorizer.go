@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	authpb "github.com/iam-platform/iam/packages/go/proto"
@@ -183,13 +184,24 @@ func (a *Authorizer) ValidateToken(ctx context.Context, token string) (Decision,
 
 // Decide 让 gRPC Authorizer 也能作为资源端中间件的 Decider：
 // 同一份 Decision 语义，不新增第二条鉴权路径。
+// gRPC AuthorizeRequest 不承载 DPoP 证明，因此携带 DPoP 时必须 fail-closed，
+// 不能静默丢弃证明并放行请求。
 func (a *Authorizer) Decide(ctx context.Context, in IntrospectInput) (Decision, error) {
+	if strings.TrimSpace(in.DPoP) != "" || strings.TrimSpace(in.DPoPMethod) != "" || strings.TrimSpace(in.DPoPURL) != "" {
+		return Decision{}, fmt.Errorf("sdk: gRPC authorizer does not support DPoP verification; use HTTPIntrospector")
+	}
 	opts := make([]AuthorizeOption, 0, 2)
 	if in.OrgID != "" {
 		opts = append(opts, WithOrgID(in.OrgID))
 	}
 	if len(in.Attrs) > 0 {
 		opts = append(opts, WithAttrs(in.Attrs))
+	}
+	if in.PermissionResource != "" || in.PermissionAction != "" {
+		opts = append(opts, func(req *authpb.AuthorizeRequest) {
+			req.PermissionResource = strings.TrimSpace(in.PermissionResource)
+			req.PermissionAction = strings.TrimSpace(in.PermissionAction)
+		})
 	}
 	return a.Authorize(ctx, in.Token, in.Resource, in.Action, opts...)
 }

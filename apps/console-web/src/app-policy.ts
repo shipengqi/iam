@@ -5,8 +5,8 @@ import { t } from "./i18n/index.ts";
 import type { AppItem, AppPolicyPatch } from "./data.ts";
 
 export const SCOPE_OPTIONS = ["openid", "profile", "email", "phone"] as const;
-export const GRANT_OPTIONS = ["authorization_code", "refresh_token"] as const;
-export const AUDIENCE_OPTIONS = ["iam-userinfo"] as const;
+export const GRANT_OPTIONS = ["authorization_code", "refresh_token", "client_credentials"] as const;
+export const AUDIENCE_OPTIONS = ["iam-userinfo", "iam-admin"] as const;
 
 export interface AppPolicyDraft {
   name: string;
@@ -40,8 +40,9 @@ function parseList(raw: string): string[] {
   return raw.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean);
 }
 
-function validAudience(value: string): boolean {
+function validAudience(value: string, allowAdminAudience = false): boolean {
   if (value === "iam-userinfo") return true;
+  if (allowAdminAudience && value === "iam-admin") return true;
   if (value.toLowerCase().includes("admin")) return false;
   try {
     const parsed = new URL(value);
@@ -67,10 +68,23 @@ function validRedirect(value: string): boolean {
   }
 }
 
-export function validateDraft(draft: AppPolicyDraft): string | null {
+export function validateDraft(draft: AppPolicyDraft, options?: { allowAdminAudience?: boolean }): string | null {
   if (!draft.name.trim()) return t("apps.error.nameRequired");
+  const grants = parseList(draft.grantTypes);
+  const isM2M = grants.includes("client_credentials");
+  if (!grants.length || grants.some((value) => !GRANT_OPTIONS.includes(value as typeof GRANT_OPTIONS[number]))) {
+    return t("apps.error.grantInvalid");
+  }
+  // 与后端 ValidateAppPolicy 对齐：client_credentials 与 authorization_code/refresh_token 互斥；
+  // 交互式应用必须包含 authorization_code 与至少一个合法 redirect_uri，M2M 应用 redirect_uris 可空。
+  if (isM2M && grants.length > 1) {
+    return t("apps.error.grantInvalid");
+  }
+  if (!isM2M && !grants.includes("authorization_code")) {
+    return t("apps.error.grantInvalid");
+  }
   const redirects = parseList(draft.redirectURIs);
-  if (!redirects.length || redirects.some((value) => !validRedirect(value))) {
+  if ((!isM2M && !redirects.length) || redirects.some((value) => !validRedirect(value))) {
     return t("apps.error.redirectInvalid");
   }
   const postLogout = parseList(draft.postLogoutRedirectURIs);
@@ -81,16 +95,12 @@ export function validateDraft(draft: AppPolicyDraft): string | null {
   if (backChannel.length > 1 || backChannel.some((value) => !validRedirect(value))) {
     return t("apps.error.backChannelInvalid");
   }
-  const grants = parseList(draft.grantTypes);
-  if (!grants.includes("authorization_code") || grants.some((value) => !GRANT_OPTIONS.includes(value as typeof GRANT_OPTIONS[number]))) {
-    return t("apps.error.grantInvalid");
-  }
   const scopes = parseList(draft.scopes);
-  if (scopes.some((value) => !SCOPE_OPTIONS.includes(value as typeof SCOPE_OPTIONS[number]))) {
+  if (!isM2M && scopes.some((value) => !SCOPE_OPTIONS.includes(value as typeof SCOPE_OPTIONS[number]))) {
     return t("apps.error.scopeInvalid");
   }
   const audiences = parseList(draft.resourceAudiences);
-	if (audiences.some((value) => !validAudience(value))) {
+  if (audiences.some((value) => !validAudience(value, options?.allowAdminAudience))) {
     return t("apps.error.audienceInvalid");
   }
   return null;

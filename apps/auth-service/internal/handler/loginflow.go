@@ -91,15 +91,16 @@ func (b *authzBinding) toBinding() *authtxn.Binding {
 // passwordLoginInput 是两个账密入口共用的请求体形状。字段增删只发生在这里，
 // handler 只负责解码与写响应。
 type passwordLoginInput struct {
-	Identifier    string              `json:"identifier"`
-	Password      string              `json:"password"`
-	CaptchaID     string              `json:"captcha_id,omitempty"`
-	CaptchaAns    string              `json:"captcha_answer,omitempty"`
-	CaptchaX      int                 `json:"captcha_x,omitempty"`
-	CaptchaY      int                 `json:"captcha_y,omitempty"`
-	CaptchaPoints []captchaPointInput `json:"captcha_points,omitempty"`
-	CaptchaAngle  int                 `json:"captcha_angle,omitempty"`
-	Authorization *authzBinding       `json:"authorization,omitempty"`
+	Identifier      string              `json:"identifier"`
+	Password        string              `json:"password"`
+	CaptchaID       string              `json:"captcha_id,omitempty"`
+	CaptchaAns      string              `json:"captcha_answer,omitempty"`
+	CaptchaX        int                 `json:"captcha_x,omitempty"`
+	CaptchaY        int                 `json:"captcha_y,omitempty"`
+	CaptchaPoints   []captchaPointInput `json:"captcha_points,omitempty"`
+	CaptchaAngle    int                 `json:"captcha_angle,omitempty"`
+	Authorization   *authzBinding       `json:"authorization,omitempty"`
+	TermsVersionIDs []string            `json:"terms_version_ids,omitempty"`
 }
 
 // passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
@@ -116,15 +117,19 @@ type passwordLogin struct {
 // Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。
 // 所有 seam 由构造期注入，不存在「只认证不交付」的降级路径。
 func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Request, in passwordLoginInput) (*usecase.LoginResult, loginDelivery, error) {
-	// 设备事实只从请求读取，不信任请求体；风险评估与成功登录记录共用它。
-	ctx = withRequestDevice(ctx, req)
+	// 设备事实优先复用 DeviceMiddleware 注入的可信 IP/UA（遵守 TRUSTED_PROXIES）；
+	// 仅在孤立单测未经过中间件时才回落到 req.RemoteAddr。
+	if sso.DeviceFromContext(ctx).IP == "" {
+		ctx = withRequestDevice(ctx, req)
+	}
 	result, err := l.auth.Login(ctx, usecase.LoginInput{
 		Identifier: in.Identifier, Password: in.Password,
 		CaptchaID:  in.CaptchaID,
 		CaptchaAns: in.CaptchaAns, CaptchaX: in.CaptchaX, CaptchaY: in.CaptchaY,
-		CaptchaPoints: toCaptchaPoints(in.CaptchaPoints),
-		CaptchaAngle:  in.CaptchaAngle,
-		Authorization: in.Authorization.toBinding(),
+		CaptchaPoints:   toCaptchaPoints(in.CaptchaPoints),
+		CaptchaAngle:    in.CaptchaAngle,
+		Authorization:   in.Authorization.toBinding(),
+		TermsVersionIDs: in.TermsVersionIDs,
 	})
 	if err != nil {
 		// 审计失败时不能返回「未知是否留下关键事实」的成功。
@@ -138,6 +143,10 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 	// 返回专用 401，前端据此导航到验证页；凭据交付在此短路。
 	if result.NeedsEmailVerification {
 		_ = l.recovery.RequestVerification(ctx, tenantID, result.User.ID, result.User.Email)
+		if auditErr := recordLoginAudit(ctx, l.auditor, result.User.ID, in.Identifier, "failure", req,
+			map[string]any{"reason": response.CodeEmailVerificationRequired}); auditErr != nil {
+			return nil, loginDelivery{}, auditErr
+		}
 		return nil, loginDelivery{}, response.NewAPIError(
 			response.CodeEmailVerificationRequired,
 			"email verification required before sign-in",
@@ -169,10 +178,11 @@ type loginDelivery struct {
 // 前面执行，让 handler、usecase 与 authcompletion 在一次请求内读到同一份
 // IP/UA——尤其是 RecordLoginOnComplete 必须在 completion 内部就拿到设备，
 // 而不是等到交付会话时才注入。
-// IP 用与限流/审计相同的 clientIP，不信任任何请求体字段或代理头。
+// IP 统一取 Gin 的 c.ClientIP()，遵守 surface 配置的 TRUSTED_PROXIES：
+// 可信反代下解析真实来源 IP，非可信来源伪造的 X-Forwarded-For 自动忽略。
 func DeviceMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		ctx := withRequestDevice(c.Request.Context(), c.Request)
+		ctx := sso.WithDevice(c.Request.Context(), sso.Device{IP: c.ClientIP(), UserAgent: c.Request.UserAgent()})
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}

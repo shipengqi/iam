@@ -72,3 +72,33 @@ test("TestMfaSuccessClearsChallengeAndAuthorizes", async () => {
   assert.equal(tx.state.challenge, null);
   assert.equal(effects.assigns.length, 1);
 });
+
+test("TestMfaConfirmReplacesChallengeTokenOnRetryAndSucceeds", async () => {
+  const seenTokens: string[] = [];
+  const ops = createMemoryOperations({
+    login: async () => ({
+      challenge: { token: "enroll-1", origin: "login", purpose: "enroll", availableFactors: ["totp"] },
+    }),
+    mfaConfirm: async (code, token) => {
+      seenTokens.push(token);
+      if (code !== "654321") {
+        throw { code: "MFA_INVALID_CODE", details: { mfa_token: "enroll-2" } };
+      }
+      return { authorization_url: "https://auth.example.com/t/t1/oauth2/authorize?txn=ok" };
+    },
+  });
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(ops, effects);
+  await tx.submit({ kind: "login", identifier: "alice", password: "pw", sso: false });
+
+  // 首次输错：challenge.token 必须更新为服务端重签的 enroll-2
+  const first = await tx.submit({ kind: "mfaConfirm", code: "000000" });
+  assert.equal(first.status, "failed");
+  assert.equal(tx.state.challenge?.token, "enroll-2");
+
+  // 二次输对：使用新 token 成功并沿用服务端返回的 authorization_url
+  const second = await tx.submit({ kind: "mfaConfirm", code: "654321" });
+  assert.equal(second.status, "success");
+  assert.deepEqual(seenTokens, ["enroll-1", "enroll-2"]);
+  assert.deepEqual(effects.assigns, ["https://auth.example.com/t/t1/oauth2/authorize?txn=ok"]);
+});

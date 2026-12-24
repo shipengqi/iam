@@ -69,6 +69,11 @@ type ProviderInfo struct {
 }
 
 func (s *Service) List(ctx context.Context, tenantID string) ([]ProviderInfo, error) {
+	ticket, err := s.sessionIss.Admit(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	tenantID = ticket.TenantID()
 	rows, err := s.providers.List(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -80,7 +85,8 @@ func (s *Service) List(ctx context.Context, tenantID string) ([]ProviderInfo, er
 		}
 		info := ProviderInfo{Key: row.Key, Type: row.Type, Name: row.Name}
 		if row.Type != "ldap" {
-			info.LoginURL = fmt.Sprintf("/api/v1/federation/%s/login?return_to=%%2F", url.PathEscape(row.Key))
+			info.LoginURL = fmt.Sprintf("/t/%s/api/v1/federation/%s/login?return_to=%%2F",
+				url.PathEscape(tenantID), url.PathEscape(row.Key))
 		}
 		out = append(out, info)
 	}
@@ -174,6 +180,33 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
+	return s.completeLogin(ctx, ticket, resolved, tenantID, key, stateData, identity, secure)
+}
+
+// SAMLCallback 处理单一 ACS 端点的 SAML 回调，按 RelayState 信封的 Purpose 分派
+// 登录（签发 SSO Cookie）或自助绑定（只写绑定、不签发会话）。
+func (s *Service) SAMLCallback(ctx context.Context, tenantID, key, state string, req *http.Request, secure bool) (*domain.User, *sessionissue.Issued, string, Purpose, error) {
+	ticket, resolved, err := s.resolve(ctx, tenantID, key)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	stateData, identity, err := resolved.AuthenticateAnyPurpose(ctx, tenantID, state, req)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	if Purpose(stateData.Purpose) == PurposeLink {
+		user, returnURL, err := s.completeLink(ctx, resolved, tenantID, key, stateData, identity)
+		return user, nil, returnURL, PurposeLink, err
+	}
+	user, issued, returnURL, err := s.completeLogin(ctx, ticket, resolved, tenantID, key, stateData, identity, secure)
+	if err != nil {
+		return nil, nil, "", PurposeLogin, err
+	}
+	return user, &issued, returnURL, PurposeLogin, nil
+}
+
+func (s *Service) completeLogin(ctx context.Context, ticket sessionissue.Ticket, resolved *ResolvedProvider,
+	tenantID, key string, stateData StateData, identity *domain.FederatedIdentity, secure bool) (*domain.User, sessionissue.Issued, string, error) {
 	user, err := s.resolveUser(ctx, tenantID, key, resolved.provider.Type, identity, resolved.cfg, stateData)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
@@ -245,14 +278,53 @@ func validateLinkPrincipal(p LinkPrincipal) error {
 	})
 }
 
+// validateLinkPolicy 按 C4 §3 复核自助绑定/解绑的主体证据：
+//  1. 近期真实认证（5 分钟窗口与非空方法）；
+//  2. 当前策略要求（如启用 MFA 后旧单因子会话不得继续绑定/解绑）；
+//  3. 回调阶段若携带 SessionID，确认发起该绑定的 SSO 会话仍然存活。
+func (s *Service) validateLinkPolicy(ctx context.Context, tenantID string, p LinkPrincipal, checkSession bool) error {
+	if err := validateLinkPrincipal(p); err != nil {
+		return err
+	}
+	subject := authn.Context{
+		TenantID:          tenantID,
+		UserID:            p.UserID,
+		AuthTime:          p.AuthTime,
+		Methods:           append([]string(nil), p.Methods...),
+		UserVerified:      p.UserVerified,
+		CredentialVersion: p.CredentialVersion,
+	}
+	res, err := s.completion.Reuse(domain.WithTenant(ctx, tenantID), subject)
+	if err != nil {
+		var apiErr *response.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == response.CodeStateUnavailable {
+			return err
+		}
+		return fedbinding.ErrReauthenticationRequired
+	}
+	if !res.Decision.Complete() {
+		return fedbinding.ErrReauthenticationRequired
+	}
+	if checkSession && p.SessionID != "" {
+		active, err := s.sessionIss.HasActiveSession(ctx, tenantID, p.UserID, p.SessionID)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return fedbinding.ErrReauthenticationRequired
+		}
+	}
+	return nil
+}
+
 // BeginLink 启动自助绑定：先由服务端解析已验证的本地会话，再把该主体快照
 // 写进一次性 state。调用方不能通过请求参数指定要绑定的账号。
 func (s *Service) BeginLink(ctx context.Context, tenantID, key, returnTo string, principal LinkPrincipal) (BeginResult, error) {
-	if err := validateLinkPrincipal(principal); err != nil {
-		return BeginResult{}, err
-	}
 	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
+		return BeginResult{}, err
+	}
+	if err := s.validateLinkPolicy(ctx, tenantID, principal, false); err != nil {
 		return BeginResult{}, err
 	}
 	return resolved.Begin(ctx, tenantID, PurposeLink, returnTo, principal)
@@ -269,10 +341,18 @@ func (s *Service) LinkCallback(ctx context.Context, tenantID, key, state string,
 	if err != nil {
 		return nil, "", err
 	}
+	return s.completeLink(ctx, resolved, tenantID, key, stateData, identity)
+}
+
+func (s *Service) completeLink(ctx context.Context, resolved *ResolvedProvider,
+	tenantID, key string, stateData StateData, identity *domain.FederatedIdentity) (*domain.User, string, error) {
 	if s.sources == nil {
 		return nil, "", response.NewAPIError(response.CodeStateUnavailable, "identity binding store is not configured", nil)
 	}
 	principal := stateData.LinkPrincipal
+	if err := s.validateLinkPolicy(ctx, tenantID, principal, true); err != nil {
+		return nil, "", err
+	}
 	if err := s.sources.BindSource(ctx, tenantID, principal.UserID, key, resolved.provider.Type, identity, resolved.cfg, stateData, principal); err != nil {
 		return nil, "", err
 	}
@@ -281,7 +361,10 @@ func (s *Service) LinkCallback(ctx context.Context, tenantID, key, state string,
 
 // Unlink 撤销当前账号在该来源上的绑定；仓储保留最后一种登录方式。
 func (s *Service) Unlink(ctx context.Context, tenantID, key string, principal LinkPrincipal) error {
-	if err := validateLinkPrincipal(principal); err != nil {
+	if _, err := s.sessionIss.Admit(ctx, tenantID); err != nil {
+		return err
+	}
+	if err := s.validateLinkPolicy(ctx, tenantID, principal, false); err != nil {
 		return err
 	}
 	if s.sources == nil {
@@ -321,6 +404,9 @@ func federatedContext(tenantID string, user *domain.User) authn.Context {
 
 // Metadata 返回指定 SAML Provider 的 SP 元数据。
 func (s *Service) Metadata(ctx context.Context, tenantID, key string) ([]byte, error) {
+	if _, err := s.sessionIss.Admit(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	provider, err := s.providers.Get(ctx, tenantID, key)
 	if err != nil {
 		return nil, err
