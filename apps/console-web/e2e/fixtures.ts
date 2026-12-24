@@ -23,6 +23,8 @@ export interface ConsoleMockState {
   branding: Row;
   /** 已发布品牌快照：草稿写入不得改动它，只有 publish 才推进。 */
   publishedBranding: Row;
+  /** 应用级品牌草稿与已发布覆盖，按 app.id 索引。 */
+  appBrandings: Record<string, { overlay: Row; publishedOverlay: Row; draftVersion: number; publishedAt: string | null }>;
   /** 组织级 MFA 策略按组织各存一份：切换组织必须读到各自的值。 */
   orgMfaPolicies: Record<string, Row>;
 }
@@ -184,6 +186,7 @@ export function seedState(): ConsoleMockState {
       copyright: "© 2026 Acme", primaryColor: "#FFE3D6", logoUrl: "/acme.svg",
       locale: ["zh-CN"], login: { showRegister: true, showForgotPassword: true },
     },
+    appBrandings: {},
     orgMfaPolicies: {},
   };
 }
@@ -219,6 +222,19 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
       return state.orgMfaPolicies[orgID];
     }
   }
+  if ((match = pathname.match(/^\/api\/v1\/orgs\/([^/]+)\/users$/)) && method === "GET") {
+    const orgId = match[1];
+    const q = searchTerm(params);
+    const status = str(params?.get("status"));
+    let users = state.users
+      .filter((user) => arr(user.orgs).some((item) => str(obj(item).id) === orgId))
+      .filter((user) => matchesQuery(user, q, ["username", "display_name", "email"]));
+    if (status === "active") users = users.filter((user) => str(user.status) === "active");
+    if (status === "suspended" || status === "disabled") {
+      users = users.filter((user) => str(user.status) === "suspended");
+    }
+    return page(users, params);
+  }
   if ((match = pathname.match(/^\/api\/v1\/orgs\/([^/]+)$/)) && method === "DELETE") {
     state.orgs = state.orgs.filter((org) => org.id !== match![1]);
     return {};
@@ -239,7 +255,11 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
   if (method === "GET" && pathname === "/api/v1/users") {
     const q = searchTerm(params);
     const status = str(params?.get("status"));
+    const orgId = str(params?.get("org_id"));
     let users = state.users.filter((user) => matchesQuery(user, q, ["username", "display_name", "email"]));
+    if (orgId) {
+      users = users.filter((user) => arr(user.orgs).some((item) => str(obj(item).id) === orgId));
+    }
     if (status === "active") users = users.filter((user) => str(user.status) === "active");
     if (status === "suspended" || status === "disabled") {
       users = users.filter((user) => str(user.status) === "suspended");
@@ -301,10 +321,16 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
   if (method === "POST" && pathname === "/api/v1/permissions") {
     const permission: Row = {
       id: `p-${state.permissions.length + 1}`, code: str(payload.code),
-      resource: str(payload.resource), action: str(payload.action), description: str(payload.description),
+      resource: str(payload.resource), action: str(payload.action),
+      effect: str(payload.effect) || "allow",
+      description: str(payload.description),
     };
     state.permissions.push(permission);
     return permission;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/permissions\/([^/]+)$/)) && method === "DELETE") {
+    state.permissions = state.permissions.filter((item) => item.id !== match![1]);
+    return {};
   }
 
   if (method === "GET" && pathname === "/api/v1/roles") {
@@ -377,6 +403,22 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
       .filter((binding) => matchesQuery(binding, q, ["user_name", "user_id", "role_name", "role_code", "role_id"]));
     return page(bindings, params);
   }
+  if (method === "POST" && pathname === "/api/v1/role-bindings") {
+    const binding: Row = {
+      id: `b-${state.bindings.length + 1}`,
+      role_id: str(payload.role_id),
+      user_id: str(payload.user_id),
+      org_id: str(payload.org_id) || null,
+      inherit: Boolean(payload.inherit),
+      created_at: new Date().toISOString(),
+    };
+    state.bindings.push(binding);
+    return binding;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/role-bindings\/([^/]+)$/)) && method === "DELETE") {
+    state.bindings = state.bindings.filter((item) => item.id !== match![1]);
+    return {};
+  }
 
   if (method === "GET" && pathname === "/api/v1/identity-providers") return { providers: state.providers };
   if (method === "POST" && pathname === "/api/v1/identity-providers") return {};
@@ -431,6 +473,56 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     };
     state.apps.push(app);
     return { app, ...(app.client_type === "confidential" ? { client_secret: "plain-app-secret" } : {}) };
+  }
+  if ((match = pathname.match(/^\/api\/v1\/apps\/([^/]+)\/secret$/)) && method === "POST") {
+    return { client_secret: `rotated-${match[1]}-secret` };
+  }
+  if ((match = pathname.match(/^\/api\/v1\/apps\/([^/]+)\/branding$/))) {
+    const appId = match[1];
+    const current = state.appBrandings[appId] ?? { overlay: {}, publishedOverlay: {}, draftVersion: 0, publishedAt: null };
+    const mergeOverlay = (base: Row, overlay: Row): Row => ({
+      ...stripBrandingMeta(base),
+      ...(str(overlay.productName) ? { productName: overlay.productName } : {}),
+      ...(str(overlay.primaryColor) ? { primaryColor: overlay.primaryColor } : {}),
+      ...(str(overlay.logoUrl) ? { logoUrl: overlay.logoUrl } : {}),
+      ...(str(overlay.faviconUrl) ? { faviconUrl: overlay.faviconUrl } : {}),
+    });
+    if (method === "GET") {
+      return {
+        appId, overlay: current.overlay,
+        resolved: mergeOverlay(state.branding, current.overlay),
+        draftVersion: current.draftVersion, publishedAt: current.publishedAt,
+        verifiedDomains: ["cdn.example.com"],
+      };
+    }
+    if (method === "PUT") {
+      const next = { ...current, overlay: obj(payload), draftVersion: current.draftVersion + 1 };
+      state.appBrandings[appId] = next;
+      return {
+        appId, overlay: next.overlay,
+        resolved: mergeOverlay(state.branding, next.overlay),
+        draftVersion: next.draftVersion, publishedAt: next.publishedAt,
+        verifiedDomains: ["cdn.example.com"],
+      };
+    }
+  }
+  if ((match = pathname.match(/^\/api\/v1\/apps\/([^/]+)\/branding\/publish$/)) && method === "POST") {
+    const appId = match[1];
+    const current = state.appBrandings[appId] ?? { overlay: {}, publishedOverlay: {}, draftVersion: 0, publishedAt: null };
+    const next = { ...current, publishedOverlay: { ...current.overlay }, publishedAt: new Date().toISOString() };
+    state.appBrandings[appId] = next;
+    return {
+      appId, overlay: next.overlay,
+      resolved: {
+        ...stripBrandingMeta(state.branding),
+        ...(str(next.overlay.productName) ? { productName: next.overlay.productName } : {}),
+        ...(str(next.overlay.primaryColor) ? { primaryColor: next.overlay.primaryColor } : {}),
+        ...(str(next.overlay.logoUrl) ? { logoUrl: next.overlay.logoUrl } : {}),
+        ...(str(next.overlay.faviconUrl) ? { faviconUrl: next.overlay.faviconUrl } : {}),
+      },
+      draftVersion: next.draftVersion, publishedAt: next.publishedAt,
+      verifiedDomains: ["cdn.example.com"],
+    };
   }
   if ((match = pathname.match(/^\/api\/v1\/apps\/([^/]+)$/))) {
     if (method === "PATCH") {

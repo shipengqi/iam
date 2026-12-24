@@ -248,11 +248,13 @@ function webhookView(raw: Json): Webhook {
 }
 
 function permissionView(raw: Json): Permission {
+  const effect = text(raw.effect).toLowerCase();
   return {
     id: text(raw.id),
     code: text(raw.code),
     resource: text(raw.resource),
     action: text(raw.action),
+    effect: effect === "deny" ? "deny" : "allow",
     description: text(raw.description),
     roleCount: 0, // 后端 listPermissions 不返回引用计数；展示字段，保持 0 不伪造。
   };

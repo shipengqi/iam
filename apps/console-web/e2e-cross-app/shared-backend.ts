@@ -25,7 +25,8 @@ export function publicConfig(state: ConsoleMockState): Row {
     auth: {
       sso_enabled: auth.sso_enabled ?? true,
       allow_register: auth.allow_register ?? true,
-      captcha_mode: auth.captcha_mode ?? "image",
+      captcha_image_enabled: auth.captcha_image_enabled ?? true,
+      captcha_behavior_enabled: auth.captcha_behavior_enabled ?? true,
       require_mfa: auth.require_mfa ?? false,
       require_verified_email: auth.require_verified_email ?? true,
       features: auth.features ?? {},
@@ -39,15 +40,28 @@ export function publicConfig(state: ConsoleMockState): Row {
       require_symbol: password.require_symbol ?? true,
     },
     login: {
-      captcha_after: login.captcha_after ?? 3,
+      behavior_captcha_after: login.behavior_captcha_after ?? 3,
       max_failures: login.max_failures ?? 5,
     },
   };
 }
 
-/** 与 tenantbranding.Config wire 一致；公开端点只输出已发布列。 */
-export function publicBranding(state: ConsoleMockState): Row {
-  return stripBrandingMeta(state.publishedBranding);
+/** 与 tenantbranding.Config wire 一致；公开端点只输出已发布列，并叠加已发布的应用级覆盖。 */
+export function publicBranding(state: ConsoleMockState, clientID?: string | null): Row {
+  const base = stripBrandingMeta(state.publishedBranding);
+  if (!clientID) return base;
+  const app = state.apps.find((item) => item.client_id === clientID);
+  if (!app) return base;
+  const record = state.appBrandings[String(app.id)];
+  if (!record || !record.publishedAt) return base;
+  const overlay = record.publishedOverlay;
+  return {
+    ...base,
+    ...(typeof overlay.productName === "string" && overlay.productName ? { productName: overlay.productName } : {}),
+    ...(typeof overlay.primaryColor === "string" && overlay.primaryColor ? { primaryColor: overlay.primaryColor } : {}),
+    ...(typeof overlay.logoUrl === "string" && overlay.logoUrl ? { logoUrl: overlay.logoUrl } : {}),
+    ...(typeof overlay.faviconUrl === "string" && overlay.faviconUrl ? { faviconUrl: overlay.faviconUrl } : {}),
+  };
 }
 
 export interface SharedBackend {
@@ -71,17 +85,23 @@ export function createSharedBackend(): SharedBackend {
           redirectURI: `${origin}/`,
         },
       }));
-      await page.route("**/api/v1/public/tenants/**/branding", (route) =>
-        route.fulfill({ json: { success: true, data: publicBranding(state) } }));
-      await page.route("**/api/v1/public/tenants/**/config", (route) =>
+      await page.route("**/api/v1/public/tenants/**/branding*", (route) => {
+        const clientID = new URL(route.request().url()).searchParams.get("client_id");
+        return route.fulfill({ json: { success: true, data: publicBranding(state, clientID) } });
+      });
+      await page.route("**/api/v1/public/tenants/**/config*", (route) =>
         route.fulfill({ json: { success: true, data: publicConfig(state) } }));
+      await page.route("**/api/v1/terms/active*", (route) =>
+        route.fulfill({ json: { success: true, data: [] } }));
+      await page.route("**/api/v1/federation/providers*", (route) =>
+        route.fulfill({ json: { success: true, data: [] } }));
       await page.route("**/api/v1/captcha/verify", (route) =>
         route.fulfill({ json: { success: true, data: true } }));
       await page.route("**/api/v1/captcha**", (route) => {
-        const mode = String(obj(state.tenantConfig.auth).captcha_mode ?? "image");
-        const challenge = mode === "behavior"
-          ? { id: "cap-b", mode, image: PIXEL_PNG, prompt: "点击圆形", expires_in: 120 }
-          : { id: "cap-i", mode, data: PIXEL_PNG, expires_in: 120 };
+        const kind = new URL(route.request().url()).searchParams.get("kind") ?? "image";
+        const challenge = kind === "behavior"
+          ? { id: "cap-b", kind: "behavior", behavior: "click", image: PIXEL_PNG, thumb: PIXEL_PNG, prompt: "点击圆形", expires_in: 120 }
+          : { id: "cap-i", kind: "image", data: PIXEL_PNG, expires_in: 120 };
         return route.fulfill({ json: { success: true, data: challenge } });
       });
       await page.route("**/api/v1/auth/**", (route) =>

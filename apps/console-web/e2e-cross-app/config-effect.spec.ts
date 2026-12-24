@@ -12,7 +12,7 @@ async function openPages(page: Page, state: ReturnType<typeof createSharedBacken
   await page.locator(".iam-brand-top span").waitFor();
 }
 
-test("策略页切换验证码模式后，托管登录页渲染对应形态", async ({ context }) => {
+test("策略页开关图像验证码后，托管登录页同步显隐常驻图像验证码", async ({ context }) => {
   const backend = createSharedBackend();
   const admin = await context.newPage();
   await backend.mountConsole(admin);
@@ -20,15 +20,14 @@ test("策略页切换验证码模式后，托管登录页渲染对应形态", as
 
   const guest = await context.newPage();
   await openPages(guest, backend);
-  await expect(guest.getByLabel("目标 x 坐标")).toHaveCount(0);
+  await expect(guest.getByPlaceholder("输入图中字符")).toBeVisible();
 
-  await admin.getByRole("combobox", { name: "验证码模式" }).selectOption("behavior");
+  await admin.getByRole("checkbox", { name: "启用图像验证码" }).uncheck();
   await admin.getByRole("button", { name: "保存策略" }).click();
   await expect(admin.locator(".notice", { hasText: "保存策略成功" })).toBeVisible();
 
   await guest.reload();
-  await expect(guest.getByText("点击圆形")).toBeVisible();
-  await expect(guest.getByText("已选 0 个图标")).toBeVisible();
+  await expect(guest.getByPlaceholder("输入图中字符")).toHaveCount(0);
 });
 
 test("策略页关闭自助注册后，托管登录页注册入口消失", async ({ context }) => {

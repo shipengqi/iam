@@ -72,6 +72,9 @@ function ThemeIcon({ mode }: { mode: ThemeMode }) {
 
 const Page = memo(function Page() {
   const { page } = useConsole();
+  // Subscribe to locale changes so React.memo never skips re-rendering pages
+  // that call the module-level t() adapter after a language toggle.
+  useI18n();
   switch (page) {
     case "overview": return <OverviewPage />;
     case "orgs": return <OrgsPage />;

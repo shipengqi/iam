@@ -32,7 +32,7 @@ test("策略页加载密码策略，保存时全量回传且只改 editable 字�
   expect(bodyOf(put).password).toEqual({
     min_length: 12, max_length: 128,
     require_upper: true, require_lower: true, require_digit: true,
-    require_symbol: false, check_leaked: true, reset_token_ttl_minutes: 15,
+    require_symbol: false, check_leaked: true, history_count: 5, reset_token_ttl_minutes: 15,
   });
   await expect(min).toHaveValue("12");
   await expect(symbol).not.toBeChecked();

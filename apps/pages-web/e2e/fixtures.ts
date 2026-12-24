@@ -103,14 +103,22 @@ export async function mockBackend(page: Page, options: MockOptions = {}) {
   };
   const fail = options.fail ?? [];
 
-  await page.route("**/api/v1/public/tenants/**/branding", async (route) => {
+  await page.route("**/api/v1/public/tenants/**/branding*", async (route) => {
     if (fail.includes("branding")) return route.fulfill({ status: 500, json: { success: false, error: { code: "E", message: "boom" } } });
     await route.fulfill({ json: envelope(branding) });
   });
 
-  await page.route("**/api/v1/public/tenants/**/config", async (route) => {
+  await page.route("**/api/v1/public/tenants/**/config*", async (route) => {
     if (fail.includes("config")) return route.fulfill({ status: 500, json: { success: false, error: { code: "E", message: "boom" } } });
     await route.fulfill({ json: envelope(config) });
+  });
+
+  await page.route("**/api/v1/terms/active*", async (route) => {
+    await route.fulfill({ json: envelope([]) });
+  });
+
+  await page.route("**/api/v1/federation/providers*", async (route) => {
+    await route.fulfill({ json: envelope([]) });
   });
 
   await page.route("**/api/v1/captcha**", async (route) => {
