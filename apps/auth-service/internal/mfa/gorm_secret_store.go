@@ -317,4 +317,70 @@ func (s *GormSecretStore) Delete(ctx context.Context, tid, uid string) error {
 	})
 }
 
-var _ LifecycleStore = (*GormSecretStore)(nil)
+// Status 返回用户的 TOTP 激活/待确认状态与当前可用恢复码数量。
+func (s *GormSecretStore) Status(ctx context.Context, tid, uid string) (Status, error) {
+	bound, err := db.BindTenant(ctx, tid)
+	if err != nil {
+		return Status{}, err
+	}
+	q, err := db.QueryTenant(bound, s.store)
+	if err != nil {
+		return Status{}, stateError(err)
+	}
+	var auths []domain.Authenticator
+	if err := q.Where("user_id = ? AND kind = 'totp' AND revoked_at IS NULL", uid).Find(&auths).Error; err != nil {
+		return Status{}, stateError(err)
+	}
+	var out Status
+	var activeID string
+	for _, a := range auths {
+		switch a.Status {
+		case domain.AuthenticatorActive:
+			out.Enabled = true
+			activeID = a.ID
+		case domain.AuthenticatorPending:
+			out.Pending = true
+		}
+	}
+	if activeID != "" {
+		var remaining int64
+		err := q.Model(&domain.RecoveryCode{}).
+			Joins("JOIN recovery_batches ON recovery_batches.id = recovery_codes.batch_id AND recovery_batches.tenant_id = recovery_codes.tenant_id").
+			Where("recovery_batches.user_id = ? AND recovery_batches.authenticator_id = ? AND recovery_batches.revoked_at IS NULL AND recovery_codes.used_at IS NULL",
+				uid, activeID).
+			Count(&remaining).Error
+		if err != nil {
+			return Status{}, stateError(err)
+		}
+		out.RecoveryCodesRemaining = int(remaining)
+	}
+	return out, nil
+}
+
+// ReplaceRecoveryCodes 在事务内撤销当前 active TOTP 认证器的旧恢复码批次并写入新批次。
+func (s *GormSecretStore) ReplaceRecoveryCodes(ctx context.Context, tid, uid string, codes []string) error {
+	return s.transaction(ctx, tid, uid, func(tx *gorm.DB, user *domain.User) error {
+		var active domain.Authenticator
+		if err := securityQuery(tx, ctx, tid).
+			Where("user_id = ? AND kind = 'totp' AND status = ? AND revoked_at IS NULL", uid, domain.AuthenticatorActive).
+			First(&active).Error; err != nil {
+			return err
+		}
+		now := s.now().UTC()
+		if err := securityQuery(tx, ctx, tid).Model(&domain.RecoveryBatch{}).
+			Where("user_id = ? AND authenticator_id = ? AND revoked_at IS NULL", uid, active.ID).
+			Update("revoked_at", now).Error; err != nil {
+			return err
+		}
+		if err := s.createBatch(tx, ctx, tid, uid, active.ID, codes, now); err != nil {
+			return err
+		}
+		return securityQuery(tx, ctx, tid).Model(&domain.User{}).Where("id = ?", uid).
+			Update("version", gorm.Expr("version + 1")).Error
+	})
+}
+
+var (
+	_ LifecycleStore  = (*GormSecretStore)(nil)
+	_ ManagementStore = (*GormSecretStore)(nil)
+)

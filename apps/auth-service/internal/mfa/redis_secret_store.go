@@ -40,13 +40,19 @@ type RedisSecretStore struct {
 	secrets   map[string]string // 仅内存模式（rdb==nil）使用
 	confirmed map[string]bool
 	steps     map[string]int64
+	rcGen     map[string]string
+	rcCount   map[string]int
 	rdb       *redis.Client
 	cred      onetime.Credential
 }
 
 // NewSecretStore 是规范构造函数，可注入任意 Credential。
 func NewSecretStore(rdb *redis.Client, cred onetime.Credential) *RedisSecretStore {
-	return &RedisSecretStore{secrets: map[string]string{}, confirmed: map[string]bool{}, steps: map[string]int64{}, rdb: rdb, cred: cred}
+	return &RedisSecretStore{
+		secrets: map[string]string{}, confirmed: map[string]bool{}, steps: map[string]int64{},
+		rcGen: map[string]string{}, rcCount: map[string]int{},
+		rdb: rdb, cred: cred,
+	}
 }
 
 // NewRedisSecretStore 是生产便捷构造。
@@ -108,6 +114,17 @@ func (s *RedisSecretStore) Save(ctx context.Context, tenantID, userID, secret st
 		return err
 	}
 	gen := onetime.Digest(secret)
+	key := secretKey(tenantID, userID)
+	s.mu.Lock()
+	if s.rcGen == nil {
+		s.rcGen = map[string]string{}
+	}
+	if s.rcCount == nil {
+		s.rcCount = map[string]int{}
+	}
+	s.rcGen[key] = gen
+	s.rcCount[key] = len(recoveryCodes)
+	s.mu.Unlock()
 	for _, code := range recoveryCodes {
 		if err := s.cred.Issue(ctx, recoveryKey(tenantID, userID, gen, onetime.Digest(code)),
 			struct{}{}, RecoveryCodeTTL); err != nil {
@@ -138,11 +155,24 @@ func (s *RedisSecretStore) ConsumeRecoveryCode(ctx context.Context, tenantID, us
 	if secret == "" {
 		return false, nil // 未绑定，恢复码自然不存在
 	}
-	gen := onetime.Digest(secret)
+	key := secretKey(tenantID, userID)
+	s.mu.Lock()
+	gen := s.rcGen[key]
+	s.mu.Unlock()
+	if gen == "" {
+		gen = onetime.Digest(secret)
+	}
 	var marker struct{}
 	r := s.cred.Take(ctx, recoveryKey(tenantID, userID, gen, onetime.Digest(code)), &marker)
 	if err := r.Resolve(recoveryPolicy); err != nil {
 		return false, err
+	}
+	if r.OK() {
+		s.mu.Lock()
+		if s.rcCount[key] > 0 {
+			s.rcCount[key]--
+		}
+		s.mu.Unlock()
 	}
 	return r.OK(), nil
 }
@@ -185,3 +215,52 @@ func (s *RedisSecretStore) VerifyTOTP(ctx context.Context, tid, uid, code string
 	}
 	return true, nil
 }
+
+func (s *RedisSecretStore) Status(_ context.Context, tid, uid string) (Status, error) {
+	if s.rdb != nil {
+		return Status{}, response.NewAPIError(response.CodeStateUnavailable, "legacy Redis authenticator store refused", nil)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := secretKey(tid, uid)
+	if s.secrets[key] == "" {
+		return Status{}, nil
+	}
+	enabled := s.confirmed[key]
+	return Status{
+		Enabled:                enabled,
+		Pending:                !enabled,
+		RecoveryCodesRemaining: s.rcCount[key],
+	}, nil
+}
+
+func (s *RedisSecretStore) ReplaceRecoveryCodes(ctx context.Context, tid, uid string, codes []string) error {
+	if s.rdb != nil {
+		return response.NewAPIError(response.CodeStateUnavailable, "legacy Redis authenticator store refused", nil)
+	}
+	s.mu.Lock()
+	key := secretKey(tid, uid)
+	if s.secrets[key] == "" || !s.confirmed[key] {
+		s.mu.Unlock()
+		return ErrNotEnrolled
+	}
+	gen := onetime.Digest(fmt.Sprintf("%s:%d", s.secrets[key], time.Now().UnixNano()))
+	if s.rcGen == nil {
+		s.rcGen = map[string]string{}
+	}
+	if s.rcCount == nil {
+		s.rcCount = map[string]int{}
+	}
+	s.rcGen[key] = gen
+	s.rcCount[key] = len(codes)
+	s.mu.Unlock()
+	for _, code := range codes {
+		if err := s.cred.Issue(ctx, recoveryKey(tid, uid, gen, onetime.Digest(code)),
+			struct{}{}, RecoveryCodeTTL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var _ ManagementStore = (*RedisSecretStore)(nil)

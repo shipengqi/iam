@@ -143,6 +143,15 @@ func (r *Router) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/enroll", Handler: r.enrollMfa},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/confirm",
 			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.confirmMfa},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/auth/mfa/status", Handler: r.mfaStatus},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/disable",
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.disableMfa},
+		httpsurface.Route{Method: http.MethodDelete, Path: "/api/v1/auth/mfa/totp",
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.disableMfa},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/mfa/recovery-codes/regenerate",
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.regenerateRecoveryCodes},
+		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/auth/password/change",
+			Middlewares: []gin.HandlerFunc{r.limit("login")}, Handler: r.changePassword},
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/terms/active",
 			Tenant: httpsurface.TenantHeader, Handler: r.termsActive},
 	)
@@ -351,6 +360,54 @@ func (r *Router) forgotPassword(c *gin.Context) {
 }
 
 // resetPassword 消费一次性令牌并按租户密码策略改密，成功后撤销该用户全部 token 与会话。
+type passwordChanger interface {
+	ChangePassword(ctx context.Context, tenantID, userID, currentPassword, newPassword string) (*domain.User, error)
+}
+
+// changePassword 是用户自助改密端点：要求当前有效 SSO 会话与旧密码确认，
+// 改密递增 credential_version 作废其它设备会话，并用新代际重签当前浏览器会话。
+func (r *Router) changePassword(c *gin.Context) {
+	w, req := c.Writer, c.Request
+	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(w, apiErr)
+		return
+	}
+	if subject.Session == nil {
+		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
+		return
+	}
+	var in struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := r.surface.DecodeJSON(req, &in); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	changer, ok := r.recovery.(passwordChanger)
+	if !ok {
+		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "password change is unavailable", nil))
+		return
+	}
+	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
+	if _, err := changer.ChangePassword(ctx, subject.TenantID, subject.UserID, in.CurrentPassword, in.NewPassword); err != nil {
+		response.Fail(w, err)
+		return
+	}
+	// 用递增后的凭据代际重签当前会话，避免当前浏览器立刻 401，同时其它旧会话继续失效。
+	reissued, err := r.completionModule.ReissueSession(ctx, subject.TenantID, subject.UserID,
+		subject.Session.AuthContext(), true, r.surface.CookieSecure(req))
+	if r.failComplete(w, err) {
+		return
+	}
+	writeReissuedSession(w, reissued, map[string]any{"changed": true})
+}
+
 func (r *Router) resetPassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	ctx := req.Context()

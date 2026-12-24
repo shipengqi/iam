@@ -188,8 +188,10 @@ type KeyRecord struct {
 	TenantID   string
 	PrivatePEM string
 	PublicPEM  string
-	Status     string // active / retired
+	Status     string // active / retired / revoked
 	Version    int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // ImportKeys 从持久化记录恢复各租户的密钥环，并把每租户 status=active 的 key
@@ -435,6 +437,121 @@ func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error
 	m.publish(tenantID, mat)
 	m.mu.Unlock()
 	return m.store.RetireOthers(ctx, tenantID, mat.kid)
+}
+
+// RotateKey 主动轮换租户的签名密钥：先持久化新 active 并把旧 active 标为 retired
+// （保留旧公钥在 JWKS 中供宽限期内历史 token 验签），再发布到本进程内存环。
+func (m *KeyManager) RotateKey(ctx context.Context, tenantID string) (string, error) {
+	m.ensureMu.Lock()
+	defer m.ensureMu.Unlock()
+	mat, err := newKeyMaterial()
+	if err != nil {
+		return "", err
+	}
+	if m.store != nil {
+		version := int64(1)
+		if existing, loadErr := m.store.LoadTenant(ctx, tenantID); loadErr == nil {
+			for _, rec := range existing {
+				if rec.Version >= version {
+					version = rec.Version + 1
+				}
+			}
+		}
+		rec, err := keyRecordFromRaw(tenantID, mat.kid, mat.raw, "active", version)
+		if err != nil {
+			return "", err
+		}
+		enc, err := encryptPrivate(rec.PrivatePEM)
+		if err != nil {
+			return "", fmt.Errorf("oidc: encrypt rotated private key: %w", err)
+		}
+		if lc, ok := m.store.(KeyLifecycleStore); ok {
+			if err := lc.Rotate(ctx, tenantID, rec, enc); err != nil {
+				return "", err
+			}
+		} else {
+			if err := m.store.RetireOthers(ctx, tenantID, mat.kid); err != nil {
+				return "", err
+			}
+			if err := m.store.Save(ctx, rec, enc); err != nil {
+				return "", err
+			}
+		}
+	}
+	m.mu.Lock()
+	m.publish(tenantID, mat)
+	m.mu.Unlock()
+	return mat.kid, nil
+}
+
+// RevokeKey 应急吊销指定 kid（密钥泄漏等场景）：立即从内存环与持久化层剔除，
+// 不再用于签发也不再出现在 JWKS 中；若被吊销的是当前签名密钥，自动轮换出新 active key。
+func (m *KeyManager) RevokeKey(ctx context.Context, tenantID, kid string) error {
+	if kid == "" {
+		return fmt.Errorf("oidc: kid is required")
+	}
+	if m.store != nil {
+		if lc, ok := m.store.(KeyLifecycleStore); ok {
+			if err := lc.Revoke(ctx, tenantID, kid); err != nil {
+				return err
+			}
+		}
+	}
+	wasCurrent := false
+	m.mu.Lock()
+	if r, ok := m.rings[tenantID]; ok {
+		delete(r.private, kid)
+		delete(r.rawPriv, kid)
+		delete(r.rawPub, kid)
+		if pub, found := r.public.LookupKeyID(kid); found {
+			_ = r.public.RemoveKey(pub)
+		}
+		if r.current == kid {
+			r.current = ""
+			wasCurrent = true
+		}
+	}
+	m.mu.Unlock()
+	if wasCurrent {
+		_, err := m.RotateKey(ctx, tenantID)
+		return err
+	}
+	return nil
+}
+
+// PruneExpiredKeys 清理宽限期已过的 retired 旧钥，并同步刷新内存环公钥集。
+func (m *KeyManager) PruneExpiredKeys(ctx context.Context, tenantID string, grace time.Duration) (int, error) {
+	if grace < 0 {
+		grace = 0
+	}
+	cutoff := time.Now().UTC().Add(-grace)
+	if m.store == nil {
+		return 0, nil
+	}
+	lc, ok := m.store.(KeyLifecycleStore)
+	if !ok {
+		return 0, nil
+	}
+	deleted, err := lc.DeleteRetiredBefore(ctx, tenantID, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		// 重建内存环公钥集合，使被清理的 retired 公钥立即从 JWKS 消失。
+		records, loadErr := m.store.LoadTenant(ctx, tenantID)
+		if loadErr != nil {
+			return int(deleted), loadErr
+		}
+		m.mu.Lock()
+		delete(m.rings, tenantID)
+		m.mu.Unlock()
+		if len(records) > 0 {
+			if impErr := m.importRecords(records, false); impErr != nil {
+				return int(deleted), impErr
+			}
+		}
+	}
+	return int(deleted), nil
 }
 
 // TokenClaims 是签发的 ID/Access Token 中的标准 claims。

@@ -38,6 +38,11 @@ type UserReader interface {
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
 }
 
+// passwordHashUpgrader 是登录路径透明升级旧密码哈希的可选写接口（不递增 credential_version）。
+type passwordHashUpgrader interface {
+	UpgradePasswordHash(ctx context.Context, tenantID, userID, previousHash, newHash string) error
+}
+
 // UserWriter 注册时创建用户，并在认证完成时记录最近登录时间。
 type UserWriter interface {
 	Create(ctx context.Context, u *domain.User) error
@@ -334,7 +339,20 @@ func (u *AuthUsecase) Login(ctx context.Context, in LoginInput) (*LoginResult, e
 	if err := u.lockout.Clear(ctx, riskKey); err != nil {
 		return nil, err
 	}
-	return &LoginResult{User: user, NeedsRehash: needsRehash(user.PasswordHash),
+	rehashNeeded := needsRehash(user.PasswordHash)
+	if rehashNeeded {
+		if upgrader, ok := u.writer.(passwordHashUpgrader); ok {
+			if upgraded, hashErr := passwordhash.Default().Hash(in.Password); hashErr == nil {
+				if upErr := upgrader.UpgradePasswordHash(ctx, user.TenantID, user.ID, user.PasswordHash, upgraded); upErr != nil {
+					slog.Warn("transparent password rehash failed", "tenant", user.TenantID, "user", user.ID, "error", upErr)
+				} else {
+					user.PasswordHash = upgraded
+					rehashNeeded = false
+				}
+			}
+		}
+	}
+	return &LoginResult{User: user, NeedsRehash: rehashNeeded,
 		NeedsEmailVerification: false, Context: subject}, nil
 }
 

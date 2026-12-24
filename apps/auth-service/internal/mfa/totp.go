@@ -25,6 +25,19 @@ type Enrollment struct {
 	RecoveryCodes []string `json:"recovery_codes"`
 }
 
+// Status 是用户 TOTP 认证器的只读状态视图（不含任何密钥或恢复码明文）。
+type Status struct {
+	Enabled                bool `json:"totp_enabled"`
+	Pending                bool `json:"totp_pending"`
+	RecoveryCodesRemaining int  `json:"recovery_codes_remaining"`
+}
+
+// ManagementStore 扩展 LifecycleStore，提供自助状态查询与恢复码批次替换能力。
+type ManagementStore interface {
+	Status(ctx context.Context, tenantID, userID string) (Status, error)
+	ReplaceRecoveryCodes(ctx context.Context, tenantID, userID string, recoveryCodes []string) error
+}
+
 // Manager 管理 MFA 注册、校验与解绑。
 type Manager struct {
 	issuer string
@@ -113,6 +126,46 @@ func (m *Manager) Disable(ctx context.Context, tenantID, userID string) error {
 		return errors.New("mfa: secret store not configured")
 	}
 	return m.store.Delete(ctx, tenantID, userID)
+}
+
+// VerifyTOTPOnly 仅校验动态 TOTP 码（不接受恢复码），用于自助关闭 MFA 或重生成恢复码等高敏确认。
+func (m *Manager) VerifyTOTPOnly(ctx context.Context, tenantID, userID, code string) error {
+	valid, err := m.store.VerifyTOTP(ctx, tenantID, userID, strings.TrimSpace(code), false)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return ErrInvalidCode
+	}
+	return nil
+}
+
+// Status 返回当前用户的 TOTP 启用状态与剩余恢复码数。
+func (m *Manager) Status(ctx context.Context, tenantID, userID string) (Status, error) {
+	if ms, ok := m.store.(ManagementStore); ok {
+		return ms.Status(ctx, tenantID, userID)
+	}
+	secret, err := m.store.Get(ctx, tenantID, userID)
+	if err != nil {
+		return Status{}, err
+	}
+	return Status{Enabled: secret != ""}, nil
+}
+
+// RegenerateRecoveryCodes 为已启用 TOTP 的用户原子撤销旧恢复码批次并签发一组新的 10 个恢复码。
+func (m *Manager) RegenerateRecoveryCodes(ctx context.Context, tenantID, userID string) ([]string, error) {
+	ms, ok := m.store.(ManagementStore)
+	if !ok {
+		return nil, errors.New("mfa: recovery code regeneration not supported by store")
+	}
+	codes, err := generateRecoveryCodes(10)
+	if err != nil {
+		return nil, err
+	}
+	if err := ms.ReplaceRecoveryCodes(ctx, tenantID, userID, codes); err != nil {
+		return nil, err
+	}
+	return codes, nil
 }
 
 func (m *Manager) Confirm(ctx context.Context, tenantID, userID, code string) error {

@@ -22,6 +22,13 @@ type KeyStore interface {
 	RetireOthers(ctx context.Context, tenantID, keepKid string) error
 }
 
+// KeyLifecycleStore 是签名密钥轮换、应急吊销与过期旧钥清理的可选持久化扩展。
+type KeyLifecycleStore interface {
+	Rotate(ctx context.Context, tenantID string, rec KeyRecord, privatePEM string) error
+	Revoke(ctx context.Context, tenantID, kid string) error
+	DeleteRetiredBefore(ctx context.Context, tenantID string, cutoff time.Time) (int64, error)
+}
+
 // GormKeyStore 用同一 DB 持久化 JWKS（跨实例共享）。
 type GormKeyStore struct {
 	store *db.Store
@@ -29,7 +36,10 @@ type GormKeyStore struct {
 
 func NewGormKeyStore(store *db.Store) *GormKeyStore { return &GormKeyStore{store: store} }
 
-var _ KeyStore = (*GormKeyStore)(nil)
+var (
+	_ KeyStore          = (*GormKeyStore)(nil)
+	_ KeyLifecycleStore = (*GormKeyStore)(nil)
+)
 
 type keyRow struct {
 	Kid        string    `gorm:"column:kid;primaryKey;size:64"`
@@ -59,6 +69,7 @@ func (g *GormKeyStore) rowsToRecords(rows []keyRow) ([]KeyRecord, error) {
 		out = append(out, KeyRecord{
 			Kid: row.Kid, TenantID: row.TenantID, PrivatePEM: plain, PublicPEM: row.PublicKey,
 			Status: row.Status, Version: row.Version,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		})
 	}
 	return out, nil
@@ -75,13 +86,13 @@ func (g *GormKeyStore) LoadAll(ctx context.Context) ([]KeyRecord, error) {
 		return nil, err
 	}
 	var rows []keyRow
-	if err := q.Order("created_at ASC").Find(&rows).Error; err != nil {
+	if err := q.Where("status <> ?", "revoked").Order("created_at ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("jwks: load keys: %w", err)
 	}
 	return g.rowsToRecords(rows)
 }
 
-// LoadTenant 只读指定租户的密钥。
+// LoadTenant 只读指定租户的未吊销密钥。
 func (g *GormKeyStore) LoadTenant(ctx context.Context, tenantID string) ([]KeyRecord, error) {
 	spec, err := db.System("jwks-load-tenant")
 	if err != nil {
@@ -92,7 +103,7 @@ func (g *GormKeyStore) LoadTenant(ctx context.Context, tenantID string) ([]KeyRe
 		return nil, err
 	}
 	var rows []keyRow
-	if err := q.Where("tenant_id = ?", tenantID).Order("created_at ASC").Find(&rows).Error; err != nil {
+	if err := q.Where("tenant_id = ? AND status <> ?", tenantID, "revoked").Order("created_at ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("jwks: load keys for tenant %s: %w", tenantID, err)
 	}
 	return g.rowsToRecords(rows)
@@ -136,10 +147,68 @@ func (g *GormKeyStore) RetireOthers(ctx context.Context, tenantID, keepKid strin
 	}
 	if err := q.Model(&keyRow{}).
 		Where("tenant_id = ? AND status = ? AND kid <> ?", tenantID, "active", keepKid).
-		Update("status", "retired").Error; err != nil {
+		Updates(map[string]any{"status": "retired", "updated_at": time.Now().UTC()}).Error; err != nil {
 		return fmt.Errorf("jwks: retire old keys for tenant %s: %w", tenantID, err)
 	}
 	return nil
+}
+
+// Rotate 在单事务内把旧 active 标为 retired 并写入新 active，避免部分唯一索引冲突与空窗。
+func (g *GormKeyStore) Rotate(ctx context.Context, tenantID string, rec KeyRecord, privatePEM string) error {
+	now := time.Now().UTC()
+	return g.store.Within(g.systemCtx(ctx), nil, func(txCtx context.Context) error {
+		spec, err := db.System("jwks-rotate")
+		if err != nil {
+			return err
+		}
+		q, err := g.store.Query(txCtx, spec)
+		if err != nil {
+			return err
+		}
+		if err := q.Model(&keyRow{}).
+			Where("tenant_id = ? AND status = ?", tenantID, "active").
+			Updates(map[string]any{"status": "retired", "updated_at": now}).Error; err != nil {
+			return fmt.Errorf("jwks: retire active key for tenant %s: %w", tenantID, err)
+		}
+		row := keyRow{
+			Kid: rec.Kid, TenantID: tenantID, PrivateKey: privatePEM, PublicKey: rec.PublicPEM,
+			Algorithm: "RS256", Status: "active", Version: rec.Version,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if err := q.Create(&row).Error; err != nil {
+			return fmt.Errorf("jwks: save rotated key %s: %w", rec.Kid, err)
+		}
+		return nil
+	})
+}
+
+// Revoke 应急吊销指定 kid，立即从验签与 JWKS 中排除。
+func (g *GormKeyStore) Revoke(ctx context.Context, tenantID, kid string) error {
+	spec, err := db.System("jwks-revoke")
+	if err != nil {
+		return err
+	}
+	q, err := g.store.Query(g.systemCtx(ctx), spec)
+	if err != nil {
+		return err
+	}
+	return q.Model(&keyRow{}).
+		Where("tenant_id = ? AND kid = ?", tenantID, kid).
+		Updates(map[string]any{"status": "revoked", "updated_at": time.Now().UTC()}).Error
+}
+
+// DeleteRetiredBefore 清理宽限期已过的 retired 旧钥，防止 JWKS 与密钥表无限膨胀。
+func (g *GormKeyStore) DeleteRetiredBefore(ctx context.Context, tenantID string, cutoff time.Time) (int64, error) {
+	spec, err := db.System("jwks-prune")
+	if err != nil {
+		return 0, err
+	}
+	q, err := g.store.Query(g.systemCtx(ctx), spec)
+	if err != nil {
+		return 0, err
+	}
+	res := q.Where("tenant_id = ? AND status = ? AND updated_at < ?", tenantID, "retired", cutoff).Delete(&keyRow{})
+	return res.RowsAffected, res.Error
 }
 
 // encryptPrivate 加密私钥；生产必须配置 IDP_ENCRYPTION_KEY，否则明文落库仅用于本地开发。

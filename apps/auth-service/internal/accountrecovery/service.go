@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -70,6 +71,11 @@ type CaptchaGate interface {
 	Require(ctx context.Context, adm *tenantadmission.Admission, kinds []captcha.Kind, in captcha.Input) error
 }
 
+// LockoutClearer 清除密码重置/改密后的账号与标识符锁定状态（最佳努力，不回滚已提交改密）。
+type LockoutClearer interface {
+	Clear(ctx context.Context, key string) error
+}
+
 // Service 编排账号恢复：发信、验证、重置、撤销。
 // 恢复完成提交密码、历史、代际和审计；会话清理与通知是提交后的独立效果。
 type Service struct {
@@ -82,6 +88,7 @@ type Service struct {
 	admission       tenantadmission.TenantAdmission
 	completion      Completion
 	sessions        sso.Store
+	lockouts        LockoutClearer
 	publisher       Publisher
 	auditor         *notify.Auditor
 	renderer        mail.Renderer
@@ -108,6 +115,7 @@ type Deps struct {
 	Admission       tenantadmission.TenantAdmission
 	Completion      Completion
 	Sessions        sso.Store
+	Lockouts        LockoutClearer
 	PagesURL        string
 	Publisher       Publisher
 	Auditor         *notify.Auditor
@@ -154,7 +162,7 @@ func NewService(deps Deps) *Service {
 		users: deps.Users, writer: deps.Writer, store: deps.Store, throttle: deps.Throttle,
 		captchas: deps.Captchas, mailer: mailer,
 		admission: tenantadmission.MustAdmission(deps.Admission), completion: deps.Completion, sessions: deps.Sessions,
-		publisher: publisher, auditor: deps.Auditor,
+		lockouts: deps.Lockouts, publisher: publisher, auditor: deps.Auditor,
 		renderer: deps.Renderer, brands: deps.Brands, leakChecker: leakChecker,
 		passwordHistory: passwordHistory,
 		pagesURL:        strings.TrimRight(deps.PagesURL, "/"), resetPath: "/reset-password", verifyPath: "/verify-email",
@@ -429,6 +437,8 @@ func (s *Service) Reset(ctx context.Context, token, newPassword string) error {
 	// Repeating cleanup is safe: it only deletes immutable sessions from older
 	// generations. It must not mark the user or delete a fresh login after reset.
 	s.cleanupResetSessions(ctx, tenantID, outcome.User)
+	// 重置密码成功后清除账号与各登录标识符的暴力破解锁定，避免用户重置后仍被锁住无法登录。
+	s.clearLockout(ctx, tenantID, outcome.User)
 	if !outcome.Replayed {
 		deliveryErr := outcome.NotificationError
 		if outcome.Notification != nil {
@@ -456,6 +466,84 @@ func recoveryError(err error) error {
 		return err
 	}
 	return response.NewAPIError(response.CodeStateUnavailable, "recovery completion temporarily unavailable", nil)
+}
+
+// ChangePassword 用户自助改密：校验当前口令、新口令策略/泄露/历史，同事务写入新哈希并递增
+// credential_version，清理旧代际会话与账号锁定，记录审计并发送改密通知。
+func (s *Service) ChangePassword(ctx context.Context, tenantID, userID, currentPassword, newPassword string) (*domain.User, error) {
+	if tenantID == "" || userID == "" {
+		return nil, response.NewAPIError(response.CodeUnauthorized, "authentication required", nil)
+	}
+	if currentPassword == "" || newPassword == "" {
+		return nil, response.NewAPIError(response.CodeValidation, "current_password and new_password are required", nil)
+	}
+	adm, err := s.admission.Admit(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	tenantCtx := domain.WithTenant(ctx, tenantID)
+	user, err := s.users.GetByID(tenantCtx, userID)
+	if err != nil {
+		if errors.Is(err, usecase.ErrUserNotFound) {
+			return nil, response.NewAPIError(response.CodeUnauthorized, "invalid credentials", nil)
+		}
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
+	}
+	if !eligible(user, emailIgnored) || strings.TrimSpace(user.PasswordHash) == "" {
+		return nil, response.NewAPIError(response.CodeUnauthorized, "current password is not set or account is inactive", nil)
+	}
+	if !passwordhash.Default().Verify(user.PasswordHash, currentPassword) {
+		return nil, response.NewAPIError(response.CodeUnauthorized, "current password is incorrect", nil)
+	}
+	policy := adm.Config().Password
+	if err := usecase.ValidatePasswordWithChecker(tenantCtx, newPassword, policy, s.leakChecker); err != nil {
+		return nil, err
+	}
+	if err := s.passwordHistory.RejectReuse(tenantCtx, tenantID, user.ID, user.PasswordHash, newPassword, policy.MaxHistory()); err != nil {
+		return nil, err
+	}
+	newHash, err := passwordhash.Default().Hash(newPassword)
+	if err != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "hash password failed", nil)
+	}
+	if err := s.writer.UpdatePasswordWithHistory(tenantCtx, tenantID, user.ID, user.PasswordHash, newHash, policy.MaxHistory()); err != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "update password failed", nil)
+	}
+	updated, reloadErr := s.users.GetByID(tenantCtx, userID)
+	if reloadErr == nil && updated != nil {
+		user = updated
+	} else {
+		user.PasswordHash = newHash
+		user.CredentialVersion++
+	}
+	s.cleanupResetSessions(tenantCtx, tenantID, user)
+	s.clearLockout(tenantCtx, tenantID, user)
+	s.record(tenantCtx, tenantID, user.ID, "account.password_changed", "success", map[string]any{"source": "self_service"})
+	if user.Email != "" {
+		if ev, evErr := s.notificationEvent(tenantCtx, tenantID, user, mail.KindPasswordChanged, nil); evErr == nil {
+			if pubErr := s.publisher.Publish(tenantCtx, "notification", ev); pubErr != nil {
+				slog.Warn("self-service password change notification failed", "tenant", tenantID, "user", user.ID, "error", pubErr)
+			}
+		}
+	}
+	return user, nil
+}
+
+func (s *Service) clearLockout(ctx context.Context, tenantID string, user *domain.User) {
+	if s.lockouts == nil || user == nil || tenantID == "" {
+		return
+	}
+	keys := []string{lockout.UserKey(tenantID, user.ID)}
+	for _, id := range []string{user.Email, user.Phone, user.Username} {
+		if id = strings.TrimSpace(id); id != "" {
+			keys = append(keys, lockout.IdentifierKey(tenantID, id))
+		}
+	}
+	for _, key := range keys {
+		if err := s.lockouts.Clear(ctx, key); err != nil {
+			slog.Warn("recovery lockout clear failed", "tenant", tenantID, "user", user.ID, "error", err)
+		}
+	}
 }
 
 func (s *Service) cleanupResetSessions(ctx context.Context, tenantID string, user *domain.User) {

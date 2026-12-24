@@ -100,6 +100,23 @@ func (s *GormUserStore) Create(ctx context.Context, u *domain.User) error {
 	return scoped.Create(u).Error
 }
 
+// UpgradePasswordHash 在密码登录验证通过后透明升级旧算法/低强度哈希。
+// 使用 previousHash 做 CAS，且**不递增 credential_version**（密码本身未变化，
+// 升级哈希不应导致该用户其它设备的有效会话失效）。
+func (s *GormUserStore) UpgradePasswordHash(ctx context.Context, tenantID, userID, previousHash, newHash string) error {
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	scoped, err := db.QueryTenant(bound, s.store)
+	if err != nil {
+		return err
+	}
+	return scoped.Model(&domain.User{}).
+		Where("id = ? AND password_hash = ? AND deleted_at IS NULL", userID, previousHash).
+		Update("password_hash", newHash).Error
+}
+
 // UpdatePasswordHash 更新登录口令哈希（找回密码流程使用）。
 // 经 Store.Scoped 注入租户条件，句柄的 Statement 隔离由 Store 保证。
 // 同步递增 version：这条路径不经过 admin 的 UserService，若不递增，管理端
