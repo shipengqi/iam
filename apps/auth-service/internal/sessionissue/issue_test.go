@@ -301,7 +301,9 @@ func TestRenewKeepsFactsAndRotatesToken(t *testing.T) {
 		t.Fatalf("Issue: %v", err)
 	}
 
-	done, err := issuer.Renew(ctx, mustAdmit(t, issuer), issued.Session, 7, true)
+	next := issued.Session.AuthContext()
+	next.CredentialVersion = 7
+	done, err := issuer.Renew(ctx, mustAdmit(t, issuer), issued.Session, next, true)
 	if err != nil {
 		t.Fatalf("Renew: %v", err)
 	}
@@ -329,27 +331,57 @@ func TestRenewKeepsFactsAndRotatesToken(t *testing.T) {
 	}
 }
 
+func TestRenewAllowsMethodDowngradeAndRejectsEscalation(t *testing.T) {
+	issuer, _, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ctx := context.Background()
+	base := testSubject("t_1", "u1").Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	issued, err := issuer.Issue(ctx, mustAdmit(t, issuer), base, true)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+
+	// 降级：去掉已禁用的 TOTP 证据并递增代际允许。
+	downgraded := issued.Session.AuthContext().Without(authn.MethodTOTP)
+	downgraded.CredentialVersion = 3
+	done, err := issuer.Renew(ctx, mustAdmit(t, issuer), issued.Session, downgraded, true)
+	if err != nil {
+		t.Fatalf("Renew downgrade: %v", err)
+	}
+	if done.Session.Session.AuthContext().Has(authn.MethodTOTP) {
+		t.Fatal("disabled TOTP method remained in renewed session")
+	}
+
+	// 升级：新增原会话不存在的方法或把 UV 改为 true 必须拒绝。
+	escalated := done.Session.Session.AuthContext().Verified(authn.MethodTOTP, time.Now().UTC(), true)
+	escalated.CredentialVersion = 4
+	if _, err := issuer.Renew(ctx, mustAdmit(t, issuer), done.Session.Session, escalated, true); apiCode(t, err) != response.CodeForbidden {
+		t.Fatalf("escalated renew = %v, want FORBIDDEN", err)
+	}
+}
+
 // TestRenewRejectsUntrustedInputs 守护 fail-closed：没有原会话、跨身份域、
 // 或代际不可用时都不得签发，并且不会留下新会话。
 func TestRenewRejectsUntrustedInputs(t *testing.T) {
 	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
 	ctx := context.Background()
 	ticket := mustAdmit(t, issuer)
+	authTime := time.Now().UTC()
 
 	cases := []struct {
 		name    string
 		base    *sso.Session
-		version int64
+		subject authn.Context
 		want    string
 	}{
-		{"missing session", nil, 2, response.CodeUnauthorized},
-		{"token-less session", &sso.Session{TenantID: "t_1", UserID: "u1"}, 2, response.CodeUnauthorized},
-		{"other identity domain", &sso.Session{ID: "x", TenantID: "t_2", UserID: "u1"}, 2, response.CodeForbidden},
-		{"unknown generation", &sso.Session{ID: "x", TenantID: "t_1", UserID: "u1"}, 0, response.CodeUnauthorized},
+		{"missing session", nil, authn.NewContext("t_1", "u1", 2, authTime, authn.MethodPassword), response.CodeUnauthorized},
+		{"token-less session", &sso.Session{TenantID: "t_1", UserID: "u1", AuthTime: authTime, Methods: []string{authn.MethodPassword}}, authn.NewContext("t_1", "u1", 2, authTime, authn.MethodPassword), response.CodeUnauthorized},
+		{"other identity domain", &sso.Session{ID: "x", TenantID: "t_2", UserID: "u1", AuthTime: authTime, Methods: []string{authn.MethodPassword}}, authn.NewContext("t_2", "u1", 2, authTime, authn.MethodPassword), response.CodeForbidden},
+		{"unknown generation", &sso.Session{ID: "x", TenantID: "t_1", UserID: "u1", AuthTime: authTime, Methods: []string{authn.MethodPassword}}, authn.NewContext("t_1", "u1", 0, authTime, authn.MethodPassword), response.CodeUnauthorized},
+		{"subject mismatch", &sso.Session{ID: "x", TenantID: "t_1", UserID: "u1", AuthTime: authTime, Methods: []string{authn.MethodPassword}}, authn.NewContext("t_1", "u2", 2, authTime, authn.MethodPassword), response.CodeForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := issuer.Renew(ctx, ticket, tc.base, tc.version, true); apiCode(t, err) != tc.want {
+			if _, err := issuer.Renew(ctx, ticket, tc.base, tc.subject, true); apiCode(t, err) != tc.want {
 				t.Fatalf("code = %v, want %s", err, tc.want)
 			}
 			if store.creates != 0 {

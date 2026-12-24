@@ -106,11 +106,11 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	manager := mfa.NewManager("IAM", mfa.NewMemoryStore())
 
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA: manager,
-		MFASubject: handler.NewMFASubject(sessions),
+		Subject: handler.NewSubjectResolver(sessions, nil),
 		Challenges: challenges,
 		SessionIss: issuer,
 	})
@@ -154,7 +154,7 @@ func newNeedsMFAFixtureWith(t *testing.T, mfaEnabled, enroll bool, opts ...mfach
 func (f *needsMFAFixture) rebuildRouter(challenges mfachallenge.Store) {
 	f.router = testsupport.AuthRouter(f.uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        f.manager,
-		MFASubject: handler.NewMFASubject(f.sessions),
+		Subject: handler.NewSubjectResolver(f.sessions, nil),
 		Challenges: challenges,
 		SessionIss: f.issuer,
 	})

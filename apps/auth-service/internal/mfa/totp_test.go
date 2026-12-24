@@ -11,7 +11,7 @@ import (
 )
 
 func TestEnrollAndVerifyTOTP(t *testing.T) {
-	store := mfa.NewMemorySecretStore()
+	store := mfa.NewMemoryStore()
 	mgr := mfa.NewManager("IAM Test", store)
 	ctx := context.Background()
 
@@ -43,7 +43,7 @@ func TestEnrollAndVerifyTOTP(t *testing.T) {
 }
 
 func TestRecoveryCodeSingleUse(t *testing.T) {
-	store := mfa.NewMemorySecretStore()
+	store := mfa.NewMemoryStore()
 	mgr := mfa.NewManager("IAM Test", store)
 	ctx := context.Background()
 
@@ -63,14 +63,14 @@ func TestRecoveryCodeSingleUse(t *testing.T) {
 }
 
 func TestNotEnrolled(t *testing.T) {
-	mgr := mfa.NewManager("IAM Test", mfa.NewMemorySecretStore())
+	mgr := mfa.NewManager("IAM Test", mfa.NewMemoryStore())
 	if err := mgr.Verify(context.Background(), "t_1", "u1", "123456"); err != mfa.ErrNotEnrolled {
 		t.Fatalf("expected ErrNotEnrolled, got %v", err)
 	}
 }
 
 func TestTenantIsolation(t *testing.T) {
-	store := mfa.NewMemorySecretStore()
+	store := mfa.NewMemoryStore()
 	mgr := mfa.NewManager("IAM Test", store)
 	ctx := context.Background()
 	enroll, _ := mgr.Enroll(ctx, "t_1", "u1", "user@example.com")

@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -26,6 +27,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
@@ -48,6 +50,9 @@ func (emptyUserStore) ExistsByPhone(context.Context, string) (bool, error)      
 func (emptyUserStore) ExistsByEmail(context.Context, string) (bool, error)          { return false, nil }
 func (emptyUserStore) Create(context.Context, *domain.User) error                   { return ErrNoUser }
 func (emptyUserStore) RecordLogin(context.Context, string, string, time.Time) error { return ErrNoUser }
+func (emptyUserStore) UpdatePasswordWithHistory(context.Context, string, string, string, string, int) error {
+	return ErrNoUser
+}
 
 // PasswordTOTPFactors is the baseline factor adapter for tests that do not
 // exercise authenticator binding. Tests with a specific factor set assemble
@@ -94,13 +99,14 @@ func (NoopRecovery) Reset(context.Context, string, string) error      { return n
 // AuthRouterOptions overrides the baseline in-memory adapters for a focused
 // test. Every field that is left zero keeps the baseline value.
 type AuthRouterOptions struct {
-	Issuer     string
-	Auditor    *notify.Auditor
-	Recovery   handler.RecoveryService
-	MFA        handler.MFAVerifier
-	MFASubject handler.MFASubjectResolver
-	Challenges mfachallenge.Store
-	SessionIss *sessionissue.Issuer
+	Issuer      string
+	Auditor     *notify.Auditor
+	Recovery    handler.RecoveryService
+	MFA         handler.MFAVerifier
+	Subject     *handler.SubjectResolver
+	SelfService *selfservice.Module
+	Challenges  mfachallenge.Store
+	SessionIss  *sessionissue.Issuer
 }
 
 // AuthRouter builds the same complete router shape as production. Tests and
@@ -113,16 +119,19 @@ func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
 			tenantadmission.NewStubAdmission())
 	}
 	sessions := sso.NewMemoryStore()
+	mfaMgr := mfa.NewManager("IAM", mfa.NewMemoryStore())
+	sessionIss := sessionissue.NewStub(sessions)
+	auditor := notify.NewAuditor(&notify.NoopQueue{})
 	deps := handler.RouterDeps{
 		Surface:    httpsurface.New(httpsurface.Deps{}),
 		Auth:       auth,
 		Limiter:    limiter,
-		Auditor:    notify.NewAuditor(&notify.NoopQueue{}),
+		Auditor:    auditor,
 		Recovery:   NoopRecovery{},
-		MFA:        mfa.NewManager("IAM", mfa.NewMemorySecretStore()),
-		MFASubject: handler.NewMFASubject(sessions),
+		MFA:        mfaMgr,
+		Subject:    handler.NewSubjectResolver(sessions, nil),
 		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: sessionissue.NewStub(sessions),
+		SessionIss: sessionIss,
 	}
 	if len(opts) > 0 {
 		o := opts[0]
@@ -138,8 +147,11 @@ func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
 		if o.MFA != nil {
 			deps.MFA = o.MFA
 		}
-		if o.MFASubject != nil {
-			deps.MFASubject = o.MFASubject
+		if o.Subject != nil {
+			deps.Subject = o.Subject
+		}
+		if o.SelfService != nil {
+			deps.SelfService = o.SelfService
 		}
 		if o.Challenges != nil {
 			deps.Challenges = o.Challenges
@@ -148,7 +160,48 @@ func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
 			deps.SessionIss = o.SessionIss
 		}
 	}
+	if deps.SelfService == nil {
+		ssMFA := selfservice.MFAManager(mfaMgr)
+		if custom, ok := deps.MFA.(selfservice.MFAManager); ok {
+			ssMFA = custom
+		}
+		deps.SelfService = selfservice.New(selfservice.Deps{
+			Admission:       tenantadmission.NewStubAdmission(),
+			Policy:          deps.Auth,
+			Users:           emptyUserStore{},
+			PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+			MFA:             ssMFA,
+			Transactions:    selfservice.NewMemoryTransactions(deps.Auditor, nil),
+			Sessions:        sessions,
+			SessionIss:      deps.SessionIss,
+			StepUpBudget:    selfservice.NewLimiterBudget(deps.Limiter),
+		})
+	}
 	return handler.NewRouter(deps)
+}
+
+// StubSelfService builds an in-memory self-service credential module for HTTP
+// router tests that focus on other routes (or pass a specific PasskeyManager).
+func StubSelfService(sessions sso.Store, sessionIss *sessionissue.Issuer, passkeys ...selfservice.PasskeyManager) *selfservice.Module {
+	adm := tenantadmission.NewStubAdmission()
+	auth := AuthUsecase(emptyUserStore{}, emptyUserStore{}, captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
+	var pk selfservice.PasskeyManager
+	if len(passkeys) > 0 {
+		pk = passkeys[0]
+	}
+	return selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          auth,
+		Users:           emptyUserStore{},
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             mfa.NewManager("IAM", mfa.NewMemoryStore()),
+		Passkeys:        pk,
+		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Sessions:        sessions,
+		SessionIss:      sessionIss,
+		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+	})
 }
 
 // NewRecovery builds a complete account recovery module with in-memory seams.

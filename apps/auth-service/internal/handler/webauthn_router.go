@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
@@ -25,11 +26,12 @@ import (
 
 // WebAuthnRouter 提供 Passkey 注册、认证与凭据管理端点。
 type WebAuthnRouter struct {
-	surface    *httpsurface.Surface
-	manager    *waweb.Manager
-	sessions   sso.Store
-	subject    *SubjectResolver
-	sessionIss *sessionissue.Issuer // 会话签发唯一入口；Passkey 登录不再自建策略
+	surface     *httpsurface.Surface
+	manager     *waweb.Manager
+	sessions    sso.Store
+	subject     *SubjectResolver
+	sessionIss  *sessionissue.Issuer // 会话签发唯一入口；Passkey 登录不再自建策略
+	selfService *selfservice.Module
 	// Passkey 只提交可信证据；完成流程由共同 module 拥有。
 	completion *authcompletion.Module
 	challenges mfachallenge.Store
@@ -44,29 +46,31 @@ type WebAuthnRouter struct {
 // required for the same reason: 断言入口必须与密码登录同一条限流策略，
 // 装配期缺它就等于对外提供一个不限速的凭据校验接口。
 type WebAuthnRouterDeps struct {
-	Surface    *httpsurface.Surface
-	Manager    *waweb.Manager
-	Sessions   sso.Store
-	SessionIss *sessionissue.Issuer
-	Keys       tokenVerifier
-	Completion *authcompletion.Module
-	Challenges mfachallenge.Store
-	Terms      *terms.Service
-	Issuer     string
-	Limiter    *ratelimit.Limiter
+	Surface     *httpsurface.Surface
+	Manager     *waweb.Manager
+	Sessions    sso.Store
+	SessionIss  *sessionissue.Issuer
+	SelfService *selfservice.Module
+	Keys        tokenVerifier
+	Completion  *authcompletion.Module
+	Challenges  mfachallenge.Store
+	Terms       *terms.Service
+	Issuer      string
+	Limiter     *ratelimit.Limiter
 }
 
 // NewWebAuthnRouter constructs the whole Passkey module in one call.
 func NewWebAuthnRouter(deps WebAuthnRouterDeps) *WebAuthnRouter {
 	if deps.Surface == nil || deps.Manager == nil || deps.Sessions == nil ||
-		deps.SessionIss == nil || deps.Keys == nil || deps.Completion == nil ||
-		deps.Limiter == nil {
+		deps.SessionIss == nil || deps.SelfService == nil || deps.Keys == nil ||
+		deps.Completion == nil || deps.Limiter == nil {
 		panic("handler: incomplete WebAuthn router dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &WebAuthnRouter{
 		surface: deps.Surface, manager: deps.Manager, sessions: deps.Sessions,
-		sessionIss: deps.SessionIss, subject: NewSubjectResolver(deps.Sessions, deps.Keys),
+		sessionIss: deps.SessionIss, selfService: deps.SelfService,
+		subject:    NewSubjectResolver(deps.Sessions, deps.Keys),
 		completion: deps.Completion, challenges: deps.Challenges, terms: deps.Terms,
 		issuer: deps.Issuer, limiter: deps.Limiter,
 	}
@@ -138,7 +142,9 @@ func (r *WebAuthnRouter) renewSession(req *http.Request, subject *Subject, crede
 	if err != nil {
 		return sessionissue.Completion{}, err
 	}
-	return r.sessionIss.Renew(ctx, ticket, subject.Session, credentialVersion, r.surface.CookieSecure(req))
+	next := subject.Session.AuthContext()
+	next.CredentialVersion = credentialVersion
+	return r.sessionIss.Renew(ctx, ticket, subject.Session, next, r.surface.CookieSecure(req))
 }
 
 // writeRenewal 下发轮换后的 Cookie 与响应体。message 保留调用方原有语义字段。
@@ -536,13 +542,11 @@ func (r *WebAuthnRouter) deleteCredential(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "invalid credential id", nil))
 		return
 	}
-	version, err := r.manager.DeleteCredential(req.Context(), subject.TenantID, subject.UserID, id)
-	if err != nil {
-		response.Fail(c.Writer, waError(err))
-		return
+	ctx := req.Context()
+	if sso.DeviceFromContext(ctx).IP == "" {
+		ctx = withRequestDevice(ctx, req)
 	}
-	// 撤销同样递增代际：调用方必须继续以新代际持有会话。
-	done, err := r.renewSession(req, subject, version)
+	done, err := r.selfService.DeletePasskey(ctx, subject.Session, id, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

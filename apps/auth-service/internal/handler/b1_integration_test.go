@@ -58,7 +58,7 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	}
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        mfa.NewManager("IAM", store),
-		MFASubject: handler.NewMFASubject(sessions),
+		Subject: handler.NewSubjectResolver(sessions, nil),
 		Challenges: mfachallenge.NewMemoryStore(),
 		SessionIss: issuer,
 	})

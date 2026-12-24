@@ -55,10 +55,12 @@ func newWebAuthnRouterWithCreds(t *testing.T, creds webauthn.CredentialStore) (*
 	if err != nil {
 		t.Fatal(err)
 	}
+	sessionIss := sessionissue.NewStub(sessions)
 	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
-		SessionIss: sessionissue.NewStub(sessions),
-		Keys:       oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
+		SessionIss:  sessionIss,
+		SelfService: testsupport.StubSelfService(sessions, sessionIss, manager),
+		Keys:        oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission()).Completion(),

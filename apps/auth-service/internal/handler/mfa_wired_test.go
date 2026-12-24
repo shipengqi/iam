@@ -59,12 +59,12 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	manager := mfa.NewManager("IAM", mfa.NewMemoryStore())
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		Challenges: mfachallenge.NewMemoryStore(),
 		SessionIss: issuer,
 		MFA:        manager,
-		MFASubject: handler.NewMFASubject(sessions),
+		Subject: handler.NewSubjectResolver(sessions, nil),
 	})
 
 	sess, err := sessions.Create(domain.WithCredentialVersion(
@@ -139,8 +139,8 @@ func TestMfaRequiresSession(t *testing.T) {
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 	uc := testsupport.AuthUsecase(users, users, caps, lock, tenantadmission.NewStubAdmission())
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		MFA:        mfa.NewManager("IAM", mfa.NewMemorySecretStore()),
-		MFASubject: handler.NewMFASubject(sso.NewMemoryStore()),
+		MFA:        mfa.NewManager("IAM", mfa.NewMemoryStore()),
+		Subject:    handler.NewSubjectResolver(sso.NewMemoryStore(), nil),
 	})
 
 	w := doJSON(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"123456"}`, "t_1")
@@ -167,10 +167,10 @@ func TestMfaEnrollRespectsAllowedFactors(t *testing.T) {
 		Factors: testsupport.PasswordTOTPFactors{}, OrgPolicies: orgPolicies,
 	})
 	sessions := sso.NewMemoryStore()
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	manager := mfa.NewManager("IAM", mfa.NewMemoryStore())
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        manager,
-		MFASubject: handler.NewMFASubject(sessions),
+		Subject: handler.NewSubjectResolver(sessions, nil),
 	})
 
 	sess, err := sessions.Create(domain.WithCredentialVersion(

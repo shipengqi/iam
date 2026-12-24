@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -75,11 +76,12 @@ func TestWebAuthnRegistrationEnforcesAllowedFactors(t *testing.T) {
 				},
 			}, mfachallenge.NewMemoryStore())
 			r := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
-				Surface:    httpsurface.New(httpsurface.Deps{}),
-				Manager:    manager,
-				Sessions:   sessions,
-				SessionIss: issuer,
-				Keys:       oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
+				Surface:     httpsurface.New(httpsurface.Deps{}),
+				Manager:     manager,
+				Sessions:    sessions,
+				SessionIss:  issuer,
+				SelfService: testsupport.StubSelfService(sessions, issuer, manager),
+				Keys:        oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
 				Completion: comp,
 				Issuer:     "https://auth.example.com",
 				Limiter:    ratelimit.NewNoop(),

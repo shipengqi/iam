@@ -1,0 +1,494 @@
+package selfservice_test
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
+	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
+	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
+	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/iam-platform/iam/packages/go/platform/mail"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
+	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
+	"github.com/pquerna/otp/totp"
+)
+
+type stubUserStore struct {
+	users map[string]*domain.User
+	err   error
+}
+
+func (s *stubUserStore) GetByID(_ context.Context, id string) (*domain.User, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	u, ok := s.users[id]
+	if !ok {
+		return nil, usecase.ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (s *stubUserStore) UpdatePasswordWithHistory(_ context.Context, _, userID, _, newHash string, _ int) error {
+	if s.err != nil {
+		return s.err
+	}
+	u, ok := s.users[userID]
+	if !ok {
+		return usecase.ErrUserNotFound
+	}
+	u.PasswordHash = newHash
+	u.CredentialVersion++
+	return nil
+}
+
+type stubPolicy struct {
+	tenantRequireMFA bool
+	factors          authn.Factors
+	err              error
+}
+
+func (p *stubPolicy) Decide(_ context.Context, subject authn.Context, userMFARequired bool) (authn.Decision, error) {
+	if p.err != nil {
+		return authn.Decision{}, p.err
+	}
+	return authn.Evaluate(subject, authn.Requirement{
+		RequireMFA: userMFARequired || p.tenantRequireMFA,
+	}, p.factors), nil
+}
+
+type stubPasskeys struct {
+	creds map[string]waweb.CredentialInfo
+	users *stubUserStore
+}
+
+func (p *stubPasskeys) ListCredentials(_ context.Context, _, _ string) ([]waweb.CredentialInfo, error) {
+	out := make([]waweb.CredentialInfo, 0, len(p.creds))
+	for _, c := range p.creds {
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (p *stubPasskeys) DeleteCredential(_ context.Context, _, userID string, credentialID []byte) (int64, error) {
+	k := base64.RawURLEncoding.EncodeToString(credentialID)
+	if _, ok := p.creds[k]; !ok {
+		return 0, waweb.ErrNotFound
+	}
+	delete(p.creds, k)
+	u := p.users.users[userID]
+	u.CredentialVersion++
+	return u.CredentialVersion, nil
+}
+
+type stubIdentities struct {
+	has bool
+	err error
+}
+
+func (s *stubIdentities) HasActiveIdentity(context.Context, string, string) (bool, error) {
+	return s.has, s.err
+}
+
+type stubBudget struct{ err error }
+
+func (b *stubBudget) Check(context.Context, string, string) error { return b.err }
+
+type fixture struct {
+	mod        *selfservice.Module
+	users      *stubUserStore
+	policy     *stubPolicy
+	mfaStore   *mfa.MemoryStore
+	mfaMgr     *mfa.Manager
+	passkeys   *stubPasskeys
+	identities *stubIdentities
+	tx         *selfservice.MemoryTransactions
+	sessions   *sso.MemoryStore
+	issuer     *sessionissue.Issuer
+	budget     *stubBudget
+	lockouts   *lockout.Service
+	now        time.Time
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	hash, err := passwordhash.Default().Hash("Str0ng!Pass1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &stubUserStore{users: map[string]*domain.User{
+		"u1": {
+			ID:                "u1",
+			TenantID:          "t1",
+			Username:          "alice",
+			Email:             "alice@example.com",
+			PasswordHash:      hash,
+			Status:            domain.AccountActive,
+			CredentialVersion: 1,
+		},
+	}}
+	policy := &stubPolicy{factors: authn.Factors{Password: true, TOTP: true}}
+	mfaStore := mfa.NewMemoryStore()
+	mfaMgr := mfa.NewManager("IAM", mfaStore)
+	passkeys := &stubPasskeys{creds: map[string]waweb.CredentialInfo{}, users: users}
+	identities := &stubIdentities{}
+	tx := selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil)
+	sessions := sso.NewMemoryStore()
+	adm := tenantadmission.NewStubAdmission()
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := &stubBudget{}
+	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
+
+	f := &fixture{
+		users: users, policy: policy, mfaStore: mfaStore, mfaMgr: mfaMgr,
+		passkeys: passkeys, identities: identities, tx: tx, sessions: sessions,
+		issuer: issuer, budget: budget, lockouts: lock, now: now,
+	}
+	f.mod = selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          policy,
+		Users:           users,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             mfaMgr,
+		Passkeys:        passkeys,
+		Identities:      identities,
+		Transactions:    tx,
+		Sessions:        sessions,
+		SessionIss:      issuer,
+		StepUpBudget:    budget,
+		Lockouts:        lock,
+		Brands:          tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
+		Renderer:        mail.NewTemplateRenderer(),
+		Now:             func() time.Time { return f.now },
+	})
+	return f
+}
+
+func (f *fixture) createSession(t *testing.T, authTime time.Time, methods ...string) *sso.Session {
+	t.Helper()
+	u := f.users.users["u1"]
+	ac := authn.NewContext("t1", "u1", u.CredentialVersion, authTime, methods[0])
+	for _, m := range methods[1:] {
+		ac = ac.Verified(m, authTime, false)
+	}
+	ctx := domain.WithCredentialVersion(authn.WithContext(context.Background(), ac), u.CredentialVersion)
+	sess, err := f.sessions.Create(ctx, "t1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+func apiCode(t *testing.T, err error) string {
+	t.Helper()
+	var api *response.APIError
+	if !errors.As(err, &api) {
+		t.Fatalf("expected APIError, got %T: %v", err, err)
+	}
+	return api.Code
+}
+
+func TestMFAStatusReflectsAuthoritativeUserMFARequiredAndFailsClosed(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	enr, err := f.mfaMgr.Enroll(ctx, "t1", "u1", "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _ := totp.GenerateCode(enr.Secret, time.Now())
+	if err := f.mfaMgr.Confirm(ctx, "t1", "u1", code); err != nil {
+		t.Fatal(err)
+	}
+	f.users.users["u1"].MFARequired = true
+	f.users.users["u1"].CredentialVersion = 2
+
+	// 即使当前会话本身已包含 MethodTOTP，MFAStatus 也必须反映 User.MFARequired=true。
+	sess := f.createSession(t, f.now, authn.MethodPassword, authn.MethodTOTP)
+	st, err := f.mod.MFAStatus(ctx, sess)
+	if err != nil {
+		t.Fatalf("MFAStatus: %v", err)
+	}
+	if !st.TOTPEnabled || !st.MFARequired || st.RecoveryCodesRemaining != 10 {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	// 策略读取故障必须 fail-closed 503，绝不静默返回 mfa_required=false。
+	f.policy.err = response.NewAPIError(response.CodeStateUnavailable, "policy store down", nil)
+	if _, err := f.mod.MFAStatus(ctx, sess); apiCode(t, err) != response.CodeStateUnavailable {
+		t.Fatalf("expected 503 on policy failure, got %v", err)
+	}
+}
+
+func TestDisableTOTPChecksPolicyBeforeConsumeAuditsAndRetiresOldSession(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	enr, err := f.mfaMgr.Enroll(ctx, "t1", "u1", "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c0, _ := totp.GenerateCode(enr.Secret, time.Now().Add(-30*time.Second))
+	if err := f.mfaMgr.Confirm(ctx, "t1", "u1", c0); err != nil {
+		t.Fatal(err)
+	}
+	f.users.users["u1"].MFARequired = true
+	f.users.users["u1"].CredentialVersion = 2
+	sess := f.createSession(t, f.now, authn.MethodPassword, authn.MethodTOTP)
+
+	// 1) 租户强制 MFA 且无其它因子：返回 409 且不得消费当前 TOTP 时间步。
+	f.policy.tenantRequireMFA = true
+	c1, _ := totp.GenerateCode(enr.Secret, time.Now())
+	if _, err := f.mod.DisableTOTP(ctx, sess, c1, true); apiCode(t, err) != response.CodeConflict {
+		t.Fatalf("mandatory MFA disable: got %v, want CONFLICT", err)
+	}
+	if len(f.tx.Events) != 0 {
+		t.Fatalf("rejected disable emitted audit: %+v", f.tx.Events)
+	}
+
+	// 2) 租户政策变为可选后，同一时间步 c1 仍可验证通过（证明刚才没有被提前消费），
+	// 且清除自选 mfa_required、记录持久审计、轮换并作废旧会话、不改写 last_login_at。
+	f.policy.tenantRequireMFA = false
+	done, err := f.mod.DisableTOTP(ctx, sess, c1, true)
+	if err != nil {
+		t.Fatalf("optional MFA disable with unconsumed code: %v", err)
+	}
+	if done.Session == nil {
+		t.Fatal("expected renewed session")
+	}
+	if f.mfaStore.MFARequired("t1", "u1") {
+		t.Fatal("self-opted mfa_required should be cleared when disabling last factor under optional policy")
+	}
+	if done.Session.Session.AuthContext().Has(authn.MethodTOTP) {
+		t.Fatal("renewed session must strip disabled TOTP method")
+	}
+	if done.Session.Session.ID == sess.ID {
+		t.Fatal("session token must rotate")
+	}
+	if _, err := f.sessions.Get(ctx, "t1", sess.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("old session must be retired, got %v", err)
+	}
+	if f.users.users["u1"].LastLoginAt != nil {
+		t.Fatal("disable TOTP must not mutate last_login_at")
+	}
+	if len(f.tx.Events) != 1 || f.tx.Events[0].Action != "account.mfa_disabled" {
+		t.Fatalf("audit events = %+v, want account.mfa_disabled", f.tx.Events)
+	}
+}
+
+func TestRegenerateRecoveryCodesAuditsAndRespectsStepUpBudget(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	enr, _ := f.mfaMgr.Enroll(ctx, "t1", "u1", "alice@example.com")
+	c0, _ := totp.GenerateCode(enr.Secret, time.Now().Add(-30*time.Second))
+	if err := f.mfaMgr.Confirm(ctx, "t1", "u1", c0); err != nil {
+		t.Fatal(err)
+	}
+	sess := f.createSession(t, f.now, authn.MethodPassword, authn.MethodTOTP)
+
+	// 限流命中直接返回 429
+	f.budget.err = response.NewAPIError(response.CodeTooManyRequests, "rate limited", nil)
+	c1, _ := totp.GenerateCode(enr.Secret, time.Now())
+	if _, err := f.mod.RegenerateRecoveryCodes(ctx, sess, c1); apiCode(t, err) != response.CodeTooManyRequests {
+		t.Fatalf("expected 429, got %v", err)
+	}
+	f.budget.err = nil
+
+	codes, err := f.mod.RegenerateRecoveryCodes(ctx, sess, c1)
+	if err != nil || len(codes) != 10 {
+		t.Fatalf("regenerate = %d, err=%v", len(codes), err)
+	}
+	if len(f.tx.Events) != 1 || f.tx.Events[0].Action != "account.mfa_recovery_codes_regenerated" {
+		t.Fatalf("audit events = %+v", f.tx.Events)
+	}
+}
+
+func TestChangePasswordCommitsAuditNotificationPrunesOtherDevicesAndClearsLockout(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	callerSess := f.createSession(t, f.now, authn.MethodPassword)
+	otherDevice := f.createSession(t, f.now, authn.MethodPassword)
+
+	// 先锁死该账号，验证改密后自动清除锁定。
+	acctKey := lockout.UserKey("t1", "u1")
+	lp := lockout.DefaultPolicy()
+	for i := 0; i < lp.MaxFailures+1; i++ {
+		_, _, _ = f.lockouts.RecordFailure(ctx, acctKey, lp)
+	}
+
+	done, err := f.mod.ChangePassword(ctx, callerSess, "Str0ng!Pass1", "N3w!Str0ngPass2", true)
+	if err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if done.Session == nil || done.Session.Session.CredentialVersion != 2 {
+		t.Fatalf("unexpected renewed session: %+v", done.Session)
+	}
+	// 旧调用方会话与其他设备会话都已失效，新会话可用。
+	if _, err := f.sessions.Get(ctx, "t1", callerSess.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("caller old session still present: %v", err)
+	}
+	if _, err := f.sessions.Get(ctx, "t1", otherDevice.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("other device session still present: %v", err)
+	}
+	if _, err := f.sessions.Get(ctx, "t1", done.Session.Session.ID); err != nil {
+		t.Fatalf("renewed session missing: %v", err)
+	}
+	if st, err := f.lockouts.Check(ctx, acctKey); err != nil || st.Locked {
+		t.Fatalf("lockout was not cleared after password change: %+v, err=%v", st, err)
+	}
+	if f.users.users["u1"].LastLoginAt != nil {
+		t.Fatal("password change must not mutate last_login_at")
+	}
+	if len(f.tx.Events) != 1 || f.tx.Events[0].Action != "account.password_changed" {
+		t.Fatalf("audit events = %+v", f.tx.Events)
+	}
+	if len(f.tx.Notes) != 1 {
+		t.Fatalf("expected 1 queued password_changed notification, got %d", len(f.tx.Notes))
+	}
+}
+
+func TestDeletePasskeyEnforcesRecentAuthMandatoryMFAAndLastLoginMethod(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	credID := []byte("passkey-id-1")
+	credKey := base64.RawURLEncoding.EncodeToString(credID)
+	f.passkeys.creds[credKey] = waweb.CredentialInfo{CredentialID: credKey}
+	f.policy.factors = authn.Factors{Password: true, WebAuthn: true}
+
+	// 1) 会话认证超过 15 分钟必须返回 401 reauthentication_required。
+	staleSess := f.createSession(t, f.now.Add(-20*time.Minute), authn.MethodPassword, authn.MethodWebAuthn)
+	if _, err := f.mod.DeletePasskey(ctx, staleSess, credID, true); apiCode(t, err) != response.CodeUnauthorized {
+		t.Fatalf("stale session delete: got %v, want UNAUTHORIZED", err)
+	}
+
+	// 2) User.MFARequired=true 且无其它因子：删除最后一把 Passkey 返回 409（不自动关闭 mfa_required）。
+	f.users.users["u1"].MFARequired = true
+	freshSess := f.createSession(t, f.now, authn.MethodPassword, authn.MethodWebAuthn)
+	if _, err := f.mod.DeletePasskey(ctx, freshSess, credID, true); apiCode(t, err) != response.CodeConflict {
+		t.Fatalf("mandatory MFA last passkey delete: got %v, want CONFLICT", err)
+	}
+	if len(f.passkeys.creds) != 1 {
+		t.Fatal("blocked passkey delete mutated credential store")
+	}
+
+	// 3) 无密码且无联邦绑定：不能移除最后一种可用登录方式（ADR-0009）。
+	f.users.users["u1"].MFARequired = false
+	savedHash := f.users.users["u1"].PasswordHash
+	f.users.users["u1"].PasswordHash = ""
+	f.identities.has = false
+	if _, err := f.mod.DeletePasskey(ctx, freshSess, credID, true); apiCode(t, err) != response.CodeConflict {
+		t.Fatalf("last login method delete: got %v, want CONFLICT", err)
+	}
+
+	// 4) 联邦查询不可用必须 fail-closed 503。
+	f.identities.err = errors.New("db unreachable")
+	if _, err := f.mod.DeletePasskey(ctx, freshSess, credID, true); apiCode(t, err) != response.CodeStateUnavailable {
+		t.Fatalf("identity store error: got %v, want 503", err)
+	}
+	f.identities.err = nil
+
+	// 5) 恢复密码后允许删除，提交持久审计并轮换会话（剥离已删 WebAuthn 方法）。
+	f.users.users["u1"].PasswordHash = savedHash
+	done, err := f.mod.DeletePasskey(ctx, freshSess, credID, true)
+	if err != nil {
+		t.Fatalf("DeletePasskey: %v", err)
+	}
+	if done.Session == nil || done.Session.Session.CredentialVersion != 2 {
+		t.Fatalf("unexpected renewed session: %+v", done.Session)
+	}
+	if done.Session.Session.AuthContext().Has(authn.MethodWebAuthn) {
+		t.Fatal("renewed session retained removed WebAuthn method")
+	}
+	if _, err := f.sessions.Get(ctx, "t1", freshSess.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("old session not retired: %v", err)
+	}
+	if len(f.tx.Events) != 1 || f.tx.Events[0].Action != "webauthn.credential_deleted" {
+		t.Fatalf("audit events = %+v", f.tx.Events)
+	}
+}
+
+func TestGormSelfServiceAtomicAudit(t *testing.T) {
+	gdb, ctx, tid, uid := dbtest.New(t)
+	store := db.New(gdb)
+	userStore := usecase.NewGormUserStore(store)
+	mfaStore, err := mfa.NewGormSecretStore(store, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfaMgr := mfa.NewManager("IAM", mfaStore)
+	sessions := sso.NewMemoryStore()
+	adm := tenantadmission.NewStubAdmission()
+	issuer, err := sessionissue.New(adm, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod := selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          &stubPolicy{factors: authn.Factors{Password: true, TOTP: true}},
+		Users:           userStore,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),
+		MFA:             mfaMgr,
+		Identities:      selfservice.NewGormIdentityPresence(store),
+		Transactions:    selfservice.NewGormTransactions(store),
+		Sessions:        sessions,
+		SessionIss:      issuer,
+		StepUpBudget:    &stubBudget{},
+	})
+
+	enr, err := mfaMgr.Enroll(ctx, tid, uid, "alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c0, _ := totp.GenerateCode(enr.Secret, time.Now().Add(-30*time.Second))
+	if err := mfaMgr.Confirm(ctx, tid, uid, c0); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	ac := authn.NewContext(tid, uid, 2, now, authn.MethodPassword).Verified(authn.MethodTOTP, now, false)
+	sess, err := sessions.Create(domain.WithCredentialVersion(authn.WithContext(ctx, ac), 2), tid, uid, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c1, _ := totp.GenerateCode(enr.Secret, time.Now())
+	if _, err := mod.DisableTOTP(ctx, sess, c1, true); err != nil {
+		t.Fatalf("DisableTOTP: %v", err)
+	}
+	var outboxCount int64
+	if err := gdb.Model(&uow.Outbox{}).Where("tenant_id = ? AND topic = ?", tid, "audit").Count(&outboxCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if outboxCount == 0 {
+		t.Fatal("expected durable audit outbox event from DisableTOTP")
+	}
+	var user domain.User
+	if err := gdb.First(&user, "id = ?", uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if user.MFARequired {
+		t.Fatal("expected self-opted mfa_required cleared in DB after optional-policy DisableTOTP")
+	}
+}

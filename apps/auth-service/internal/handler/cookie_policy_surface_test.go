@@ -235,7 +235,8 @@ func TestSingleCookiePolicyAcrossAllEndpoints(t *testing.T) {
 	waAuthUsers.add(&domain.User{ID: "u1", TenantID: "t1", Username: "alice", Status: "active", CredentialVersion: 1})
 	waRouter := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: surface, Manager: manager, Sessions: sessions, SessionIss: issuer,
-		Keys: oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
+		SelfService: testsupport.StubSelfService(sessions, issuer, manager),
+		Keys:        oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion: testsupport.AuthUsecase(waAuthUsers, waAuthUsers, captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission()).Completion(),

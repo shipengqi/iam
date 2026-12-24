@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -35,11 +36,12 @@ type RecoveryService interface {
 
 // Router 注册认证端点（基于 Gin）。
 type Router struct {
-	surface    *httpsurface.Surface
-	auth       *usecase.AuthUsecase
-	recovery   RecoveryService
-	mfa        MFAVerifier
-	mfaSubject MFASubjectResolver
+	surface     *httpsurface.Surface
+	auth        *usecase.AuthUsecase
+	recovery    RecoveryService
+	mfa         MFAVerifier
+	subject     *SubjectResolver
+	selfService *selfservice.Module
 	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
 	challenges mfachallenge.Store
 	sessionIss *sessionissue.Issuer
@@ -66,17 +68,18 @@ func (r *Router) limit(scope string) gin.HandlerFunc {
 type RouterDeps struct {
 	// Surface 是装配层构造的唯一 HTTP surface；登录模块只把端点声明挂到它上面，
 	// 不再自建 surface 或持有请求级策略。
-	Surface    *httpsurface.Surface
-	Auth       *usecase.AuthUsecase
-	Limiter    *ratelimit.Limiter
-	Issuer     string
-	Auditor    *notify.Auditor
-	Recovery   RecoveryService
-	MFA        MFAVerifier
-	MFASubject MFASubjectResolver
-	Challenges mfachallenge.Store
-	SessionIss *sessionissue.Issuer
-	Terms      *terms.Service
+	Surface     *httpsurface.Surface
+	Auth        *usecase.AuthUsecase
+	Limiter     *ratelimit.Limiter
+	Issuer      string
+	Auditor     *notify.Auditor
+	Recovery    RecoveryService
+	MFA         MFAVerifier
+	Subject     *SubjectResolver
+	SelfService *selfservice.Module
+	Challenges  mfachallenge.Store
+	SessionIss  *sessionissue.Issuer
+	Terms       *terms.Service
 }
 
 // NewRouter constructs the whole login module in one call. A missing adapter
@@ -84,7 +87,8 @@ type RouterDeps struct {
 func NewRouter(deps RouterDeps) *Router {
 	if deps.Surface == nil || deps.Auth == nil || deps.Limiter == nil ||
 		deps.Auditor == nil || deps.Recovery == nil || deps.MFA == nil ||
-		deps.MFASubject == nil || deps.Challenges == nil || deps.SessionIss == nil {
+		deps.Subject == nil || deps.SelfService == nil ||
+		deps.Challenges == nil || deps.SessionIss == nil {
 		panic("handler: incomplete login module dependencies")
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -97,7 +101,8 @@ func NewRouter(deps RouterDeps) *Router {
 		terms:   termsService,
 		auth:    deps.Auth, limiter: deps.Limiter,
 		issuer: deps.Issuer, auditor: deps.Auditor,
-		recovery: deps.Recovery, mfa: deps.MFA, mfaSubject: deps.MFASubject,
+		recovery: deps.Recovery, mfa: deps.MFA,
+		subject: deps.Subject, selfService: deps.SelfService,
 		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
 	// 复用 AuthUsecase 持有的唯一 authcompletion.Module 并注入持久审计，
@@ -359,22 +364,13 @@ func (r *Router) forgotPassword(c *gin.Context) {
 	response.OK(w, map[string]string{"message": "如果账号存在，重置链接已发送"})
 }
 
-// resetPassword 消费一次性令牌并按租户密码策略改密，成功后撤销该用户全部 token 与会话。
-type passwordChanger interface {
-	ChangePassword(ctx context.Context, tenantID, userID, currentPassword, newPassword string) (*domain.User, error)
-}
-
-// changePassword 是用户自助改密端点：要求当前有效 SSO 会话与旧密码确认，
-// 改密递增 credential_version 作废其它设备会话，并用新代际重签当前浏览器会话。
+// changePassword 是用户自助改密端点：委托给 selfservice.Module 完成校验、
+// 同事务落库审计与当前浏览器会话轮换。
 func (r *Router) changePassword(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
-		return
-	}
-	if subject.Session == nil {
-		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
 	var in struct {
@@ -385,27 +381,18 @@ func (r *Router) changePassword(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
+	ctx := withRequestDevice(req.Context(), req)
+	done, err := r.selfService.ChangePassword(ctx, subject.Session, in.CurrentPassword, in.NewPassword, r.surface.CookieSecure(req))
+	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	changer, ok := r.recovery.(passwordChanger)
-	if !ok {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "password change is unavailable", nil))
-		return
+	done.Write(w)
+	data := map[string]any{"changed": true}
+	if done.Session != nil {
+		data["expires_at"] = done.Session.Session.ExpiresAt
 	}
-	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
-	if _, err := changer.ChangePassword(ctx, subject.TenantID, subject.UserID, in.CurrentPassword, in.NewPassword); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	// 用递增后的凭据代际重签当前会话，避免当前浏览器立刻 401，同时其它旧会话继续失效。
-	reissued, err := r.completionModule.ReissueSession(ctx, subject.TenantID, subject.UserID,
-		subject.Session.AuthContext(), true, r.surface.CookieSecure(req))
-	if r.failComplete(w, err) {
-		return
-	}
-	writeReissuedSession(w, reissued, map[string]any{"changed": true})
+	response.OK(w, data)
 }
 
 func (r *Router) resetPassword(c *gin.Context) {

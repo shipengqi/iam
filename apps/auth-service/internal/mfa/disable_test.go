@@ -10,15 +10,15 @@ import (
 )
 
 type failingDelete struct {
-	*mfa.RedisSecretStore
+	*mfa.MemoryStore
 	err error
 }
 
-func (s *failingDelete) Delete(context.Context, string, string) error { return s.err }
+func (s *failingDelete) Delete(context.Context, string, string, bool) (int64, error) { return 0, s.err }
 
 func TestDisableRevokesSecretAndRecoveryBatch(t *testing.T) {
 	ctx := context.Background()
-	store := mfa.NewMemorySecretStore()
+	store := mfa.NewMemoryStore()
 	manager := mfa.NewManager("IAM", store)
 	enrollment, err := manager.Enroll(ctx, "t", "u", "alice")
 	if err != nil {
@@ -39,7 +39,7 @@ func TestDisableRevokesSecretAndRecoveryBatch(t *testing.T) {
 func TestDisableFailurePreservesAuthenticator(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("write failed")
-	store := &failingDelete{RedisSecretStore: mfa.NewMemorySecretStore(), err: boom}
+	store := &failingDelete{MemoryStore: mfa.NewMemoryStore(), err: boom}
 	manager := mfa.NewManager("IAM", store)
 	enrollment, err := manager.Enroll(ctx, "t", "u", "alice")
 	if err != nil {

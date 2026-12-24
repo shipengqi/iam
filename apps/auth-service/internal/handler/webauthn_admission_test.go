@@ -38,8 +38,9 @@ func TestWebAuthnLoginBeginAdmissionDenied(t *testing.T) {
 	}
 	r := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
-		SessionIss: issuer,
-		Keys:       oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
+		SessionIss:  issuer,
+		SelfService: testsupport.StubSelfService(sessions, issuer, manager),
+		Keys:        oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm).Completion(),
 		Issuer:  "https://auth.example.com",

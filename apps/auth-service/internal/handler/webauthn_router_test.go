@@ -9,9 +9,11 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"net/http"
@@ -29,7 +31,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 )
 
 type fakeWebAuthnUsers struct{}
@@ -69,9 +73,11 @@ func newWebAuthnTestRouter(t *testing.T) (*handler.WebAuthnRouter, *sso.MemorySt
 	uc := testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 		tenantadmission.NewStubAdmission())
+	sessionIss := sessionissue.NewStub(sessions)
 	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
-		SessionIss: sessionissue.NewStub(sessions), Keys: oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		SessionIss: sessionIss, SelfService: testsupport.StubSelfService(sessions, sessionIss, manager),
+		Keys:       oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion: uc.Completion(), Limiter: ratelimit.NewNoop()}), sessions, sess
 }
 
@@ -266,11 +272,22 @@ type waRotationEnv struct {
 	session *sso.Session
 }
 
+type waSelfServiceUsers struct{ *versionedWebAuthnUsers }
+
+func (w waSelfServiceUsers) GetByID(ctx context.Context, id string) (*domain.User, error) {
+	return w.versionedWebAuthnUsers.GetByID(ctx, "t1", id)
+}
+
+func (waSelfServiceUsers) UpdatePasswordWithHistory(context.Context, string, string, string, string, int) error {
+	return nil
+}
+
 func newWaRotationEnv(t *testing.T) *waRotationEnv {
 	t.Helper()
 	users := &versionedWebAuthnUsers{user: domain.User{
 		ID: "u1", TenantID: "t1", Username: "alice", DisplayName: "Alice",
-		Status: domain.AccountActive, CredentialVersion: 1,
+		PasswordHash: "$2a$04$stubpasswordhashforloginmethodcheck",
+		Status:       domain.AccountActive, CredentialVersion: 1,
 	}}
 	creds := &bumpingCredStore{MemoryCredentialStore: &webauthn.MemoryCredentialStore{}, users: users}
 	manager, err := webauthn.NewManager(
@@ -288,15 +305,29 @@ func newWaRotationEnv(t *testing.T) *waRotationEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adm := tenantadmission.NewStubAdmission()
 	uc := testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
-		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
-		tenantadmission.NewStubAdmission())
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
+	sessionIss := sessionissue.NewStub(store)
+	ss := selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          uc,
+		Users:           waSelfServiceUsers{users},
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             mfa.NewManager("IAM", mfa.NewMemoryStore()),
+		Passkeys:        manager,
+		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Sessions:        store,
+		SessionIss:      sessionIss,
+		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+	})
 	return &waRotationEnv{
 		router: handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 			Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: store,
-			SessionIss: sessionissue.NewStub(store),
-			Keys:       oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
-			Completion: uc.Completion(), Limiter: ratelimit.NewNoop(),
+			SessionIss:  sessionIss,
+			SelfService: ss,
+			Keys:        oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+			Completion:  uc.Completion(), Limiter: ratelimit.NewNoop(),
 		}),
 		store: store, users: users, session: sess,
 	}
@@ -464,7 +495,8 @@ func TestWebAuthnRestrictedEnrollAndPasswordPlusUPVerify(t *testing.T) {
 	authKeys := oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 	router := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Manager: manager,
-		Sessions: sessions, SessionIss: issuer, Keys: authKeys,
+		Sessions: sessions, SessionIss: issuer, SelfService: testsupport.StubSelfService(sessions, issuer, manager),
+		Keys: authKeys,
 		Completion: authcompletion.New(restrictedWAAuthority{users: users, allowed: []string{domain.OrgMFAFactorWebAuthn}}, challenges),
 		Challenges: challenges, Issuer: "https://auth.example.com", Limiter: ratelimit.NewNoop(),
 	})

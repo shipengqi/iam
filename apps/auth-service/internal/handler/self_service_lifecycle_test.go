@@ -15,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -24,6 +25,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
@@ -98,12 +100,28 @@ func TestSelfServicePasswordChangeAndResetLockoutClear(t *testing.T) {
 		Brands:     tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
 		MinWait:    time.Millisecond,
 	})
+	mfaMgr := mfa.NewManager("IAM", mfa.NewMemoryStore())
+	ss := selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          uc,
+		Users:           users,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             mfaMgr,
+		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Sessions:        sessions,
+		SessionIss:      issuer,
+		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		Lockouts:        lock,
+		Brands:          tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
+		Renderer:        mail.NewTemplateRenderer(),
+	})
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		Recovery:   recovery,
-		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: issuer,
-		MFA:        mfa.NewManager("IAM", mfa.NewMemorySecretStore()),
-		MFASubject: handler.NewMFASubject(sessions),
+		Recovery:    recovery,
+		Challenges:  mfachallenge.NewMemoryStore(),
+		SessionIss:  issuer,
+		MFA:         mfaMgr,
+		Subject:     handler.NewSubjectResolver(sessions, nil),
+		SelfService: ss,
 	})
 
 	sess, err := sessions.Create(domain.WithCredentialVersion(
@@ -216,12 +234,24 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	manager := mfa.NewManager("IAM", mfa.NewMemoryStore())
+	ss := selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          uc,
+		Users:           users,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             manager,
+		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Sessions:        sessions,
+		SessionIss:      issuer,
+		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+	})
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: issuer,
-		MFA:        manager,
-		MFASubject: handler.NewMFASubject(sessions),
+		Challenges:  mfachallenge.NewMemoryStore(),
+		SessionIss:  issuer,
+		MFA:         manager,
+		Subject:     handler.NewSubjectResolver(sessions, nil),
+		SelfService: ss,
 	})
 
 	sess, err := sessions.Create(domain.WithCredentialVersion(
@@ -292,8 +322,8 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 		t.Fatalf("expected 10 fresh recovery codes, got %+v", regenEnv.Data.RecoveryCodes)
 	}
 
-	// 4. 自助关闭 TOTP（当策略强制 MFA 时拒绝 409；可选时成功关闭）。
-	store2 := mfa.NewMemorySecretStore()
+	// 4. 自助关闭 TOTP（当策略强制 MFA 时拒绝 409 且不消费动态码；可选时成功关闭）。
+	store2 := mfa.NewMemoryStore()
 	mgr2 := mfa.NewManager("IAM", store2)
 	enr2, err := mgr2.Enroll(context.Background(), "t_1", "u1", "u1")
 	if err != nil {
@@ -309,11 +339,23 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 	admReq.SetAdmitted(tenantadmission.NewAdmission(reqCfg, "t_1", 1))
 	ucReq := testsupport.AuthUsecase(users, users, caps, lock, admReq)
 	issuerReq, _ := sessionissue.New(admReq, sessions)
+	ssReq := selfservice.New(selfservice.Deps{
+		Admission:       admReq,
+		Policy:          ucReq,
+		Users:           users,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             mgr2,
+		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Sessions:        sessions,
+		SessionIss:      issuerReq,
+		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+	})
 	routerReq := testsupport.AuthRouter(ucReq, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: issuerReq,
-		MFA:        mgr2,
-		MFASubject: handler.NewMFASubject(sessions),
+		Challenges:  mfachallenge.NewMemoryStore(),
+		SessionIss:  issuerReq,
+		MFA:         mgr2,
+		Subject:     handler.NewSubjectResolver(sessions, nil),
+		SelfService: ssReq,
 	})
 	c1, _ := totp.GenerateCode(enr2.Secret, time.Now())
 	blocked := doJSONCookie(t, routerReq, http.MethodPost, "/api/v1/auth/mfa/disable",
@@ -322,15 +364,27 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 		t.Fatalf("disable under mandatory MFA: status = %d, body = %s, want 409", blocked.Code, blocked.Body.String())
 	}
 
-	routerOpt := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
-		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: issuer,
-		MFA:        mgr2,
-		MFASubject: handler.NewMFASubject(sessions),
+	ssOpt := selfservice.New(selfservice.Deps{
+		Admission:       adm,
+		Policy:          uc,
+		Users:           users,
+		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+		MFA:             mgr2,
+		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Sessions:        sessions,
+		SessionIss:      issuer,
+		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
 	})
-	c2, _ := totp.GenerateCode(enr2.Secret, time.Now().Add(30*time.Second))
+	routerOpt := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
+		Challenges:  mfachallenge.NewMemoryStore(),
+		SessionIss:  issuer,
+		MFA:         mgr2,
+		Subject:     handler.NewSubjectResolver(sessions, nil),
+		SelfService: ssOpt,
+	})
+	// 被 409 拒绝时未消费 c1，因此同一时间步的 c1 在可选策略下仍可直接生效！
 	disabled := doJSONCookie(t, routerOpt, http.MethodPost, "/api/v1/auth/mfa/disable",
-		`{"code":"`+c2+`"}`, "t_1", activeCookie)
+		`{"code":"`+c1+`"}`, "t_1", activeCookie)
 	if disabled.Code != http.StatusOK {
 		t.Fatalf("disable under optional MFA: status = %d, body = %s", disabled.Code, disabled.Body.String())
 	}

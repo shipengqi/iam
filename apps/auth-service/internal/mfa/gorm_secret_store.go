@@ -22,12 +22,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// LifecycleStore confirms possession and atomically records OTP consumption.
-type LifecycleStore interface {
-	SecretStore
-	VerifyTOTP(ctx context.Context, tenantID, userID, code string, confirm bool) (bool, error)
-}
-
 type GormSecretStore struct {
 	store *db.Store
 	aead  cipher.AEAD
@@ -273,13 +267,17 @@ func (s *GormSecretStore) ConsumeRecoveryCode(ctx context.Context, tid, uid, cod
 	return ok, err
 }
 
-// revokeTOTP 撤销指定状态的 TOTP 及其恢复批次；keepID 非空时保留该认证器。
-// 重绑流程用它分别处理 pending 替换和确认后的旧 active 撤销。
+// revokeTOTP 撤销指定状态的 TOTP 及其恢复批次；status 为空时撤销全部未撤销状态，
+// keepID 非空时保留该认证器。重绑与解绑共用同一份撤销路径。
 func (s *GormSecretStore) revokeTOTP(tx *gorm.DB, ctx context.Context, tid, uid string, now time.Time, status, keepID string) error {
 	batches := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Select("id").
-		Where("user_id = ? AND kind = 'totp' AND status = ? AND revoked_at IS NULL", uid, status)
+		Where("user_id = ? AND kind = 'totp' AND revoked_at IS NULL", uid)
 	auths := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).
-		Where("user_id = ? AND kind = 'totp' AND status = ? AND revoked_at IS NULL", uid, status)
+		Where("user_id = ? AND kind = 'totp' AND revoked_at IS NULL", uid)
+	if status != "" {
+		batches = batches.Where("status = ?", status)
+		auths = auths.Where("status = ?", status)
+	}
 	if keepID != "" {
 		batches = batches.Where("id <> ?", keepID)
 		auths = auths.Where("id <> ?", keepID)
@@ -292,29 +290,38 @@ func (s *GormSecretStore) revokeTOTP(tx *gorm.DB, ctx context.Context, tid, uid 
 	return auths.Updates(map[string]any{"status": domain.AuthenticatorRevoked, "revoked_at": now, "secret_ciphertext": ""}).Error
 }
 
-func (s *GormSecretStore) revoke(tx *gorm.DB, ctx context.Context, tid, uid string, now time.Time) error {
-	if err := securityQuery(tx, ctx, tid).Model(&domain.RecoveryBatch{}).Where("user_id = ? AND revoked_at IS NULL AND authenticator_id IN (SELECT id FROM authenticators WHERE tenant_id = ? AND user_id = ? AND kind = 'totp')", uid, tid, uid).Update("revoked_at", now).Error; err != nil {
-		return err
-	}
-	return securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Where("user_id = ? AND kind = 'totp' AND revoked_at IS NULL", uid).Updates(map[string]any{"status": domain.AuthenticatorRevoked, "revoked_at": now, "secret_ciphertext": ""}).Error
-}
-func (s *GormSecretStore) Delete(ctx context.Context, tid, uid string) error {
-	return s.transaction(ctx, tid, uid, func(tx *gorm.DB, user *domain.User) error {
+func (s *GormSecretStore) Delete(ctx context.Context, tid, uid string, clearRequirement bool) (int64, error) {
+	var version int64
+	err := s.transaction(ctx, tid, uid, func(tx *gorm.DB, user *domain.User) error {
 		var count int64
 		if err := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Where("user_id = ? AND kind = 'totp' AND revoked_at IS NULL", uid).Count(&count).Error; err != nil {
 			return err
 		}
 		if count == 0 {
+			version = user.CredentialVersion
 			return nil
 		}
-		if err := s.revoke(tx, ctx, tid, uid, s.now().UTC()); err != nil {
+		if err := s.revokeTOTP(tx, ctx, tid, uid, s.now().UTC(), "", ""); err != nil {
 			return err
 		}
 		if err := securityQuery(tx, ctx, tid).Model(&domain.Authenticator{}).Where("user_id = ? AND status = 'active' AND revoked_at IS NULL", uid).Count(&count).Error; err != nil {
 			return err
 		}
-		return securityQuery(tx, ctx, tid).Model(&domain.User{}).Where("id = ?", uid).Updates(map[string]any{"mfa_enabled": count > 0, "credential_version": gorm.Expr("credential_version + 1"), "version": gorm.Expr("version + 1")}).Error
+		updates := map[string]any{
+			"mfa_enabled":        count > 0,
+			"credential_version": gorm.Expr("credential_version + 1"),
+			"version":            gorm.Expr("version + 1"),
+		}
+		if clearRequirement && count == 0 {
+			updates["mfa_required"] = false
+		}
+		if err := securityQuery(tx, ctx, tid).Model(&domain.User{}).Where("id = ?", uid).Updates(updates).Error; err != nil {
+			return err
+		}
+		version = user.CredentialVersion + 1
+		return nil
 	})
+	return version, err
 }
 
 // Status 返回用户的 TOTP 激活/待确认状态与当前可用恢复码数量。
@@ -380,7 +387,4 @@ func (s *GormSecretStore) ReplaceRecoveryCodes(ctx context.Context, tid, uid str
 	})
 }
 
-var (
-	_ LifecycleStore  = (*GormSecretStore)(nil)
-	_ ManagementStore = (*GormSecretStore)(nil)
-)
+var _ Store = (*GormSecretStore)(nil)

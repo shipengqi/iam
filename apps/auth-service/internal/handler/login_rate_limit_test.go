@@ -217,7 +217,7 @@ func TestMFAStepUpBudgetIsPerUser(t *testing.T) {
 	adm := tenantadmission.NewStubAdmission()
 	uc := testsupport.AuthUsecase(users, users, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	manager := mfa.NewManager("IAM", mfa.NewMemoryStore())
 	// u1 绑定并确认 TOTP：额度耗尽后必须拒绝「本来正确的」动态码。
 	enrollment, err := manager.Enroll(context.Background(), "t_1", u1.ID, u1.ID)
 	if err != nil {
@@ -233,7 +233,7 @@ func TestMFAStepUpBudgetIsPerUser(t *testing.T) {
 
 	sessions := sso.NewMemoryStore()
 	router := testsupport.AuthRouter(uc, limiter, testsupport.AuthRouterOptions{
-		MFA: manager, MFASubject: handler.NewMFASubject(sessions),
+		MFA: manager, Subject: handler.NewSubjectResolver(sessions, nil),
 		Challenges: mfachallenge.NewMemoryStore(), SessionIss: sessionissue.NewStub(sessions),
 	})
 
@@ -333,9 +333,11 @@ func newWebAuthnRouterWithLimiter(t *testing.T, limiter *ratelimit.Limiter,
 		t.Fatal(err)
 	}
 	sessions := sso.NewMemoryStore()
+	sessionIss := sessionissue.NewStub(sessions)
 	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
-		SessionIss: sessionissue.NewStub(sessions),
+		SessionIss:  sessionIss,
+		SelfService: testsupport.StubSelfService(sessions, sessionIss, manager),
 		Keys:       oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),

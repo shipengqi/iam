@@ -80,11 +80,11 @@ func newC2Fixture(t *testing.T, mutate func(*domain.TenantConfig)) *c2Fixture {
 		t.Fatal(err)
 	}
 
-	manager := mfa.NewManager("IAM", mfa.NewMemorySecretStore())
+	manager := mfa.NewManager("IAM", mfa.NewMemoryStore())
 
 	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        manager,
-		MFASubject: handler.NewMFASubject(sessions),
+		Subject: handler.NewSubjectResolver(sessions, nil),
 		Challenges: challenges,
 		SessionIss: issuer,
 		Issuer:     c2Issuer,
@@ -501,7 +501,7 @@ func TestC45CompletedVerificationIsRecoverable(t *testing.T) {
 	// 签发 seam 是构造期依赖：重建完整 Router，而不是事后替换 issuer。
 	f.auth = testsupport.AuthRouter(f.uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        f.manager,
-		MFASubject: handler.NewMFASubject(flaky),
+		Subject: handler.NewSubjectResolver(flaky, nil),
 		Challenges: f.challenges,
 		SessionIss: issuer,
 		Issuer:     c2Issuer,

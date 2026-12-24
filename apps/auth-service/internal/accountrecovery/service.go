@@ -468,67 +468,6 @@ func recoveryError(err error) error {
 	return response.NewAPIError(response.CodeStateUnavailable, "recovery completion temporarily unavailable", nil)
 }
 
-// ChangePassword 用户自助改密：校验当前口令、新口令策略/泄露/历史，同事务写入新哈希并递增
-// credential_version，清理旧代际会话与账号锁定，记录审计并发送改密通知。
-func (s *Service) ChangePassword(ctx context.Context, tenantID, userID, currentPassword, newPassword string) (*domain.User, error) {
-	if tenantID == "" || userID == "" {
-		return nil, response.NewAPIError(response.CodeUnauthorized, "authentication required", nil)
-	}
-	if currentPassword == "" || newPassword == "" {
-		return nil, response.NewAPIError(response.CodeValidation, "current_password and new_password are required", nil)
-	}
-	adm, err := s.admission.Admit(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	tenantCtx := domain.WithTenant(ctx, tenantID)
-	user, err := s.users.GetByID(tenantCtx, userID)
-	if err != nil {
-		if errors.Is(err, usecase.ErrUserNotFound) {
-			return nil, response.NewAPIError(response.CodeUnauthorized, "invalid credentials", nil)
-		}
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "account store unavailable", nil)
-	}
-	if !eligible(user, emailIgnored) || strings.TrimSpace(user.PasswordHash) == "" {
-		return nil, response.NewAPIError(response.CodeUnauthorized, "current password is not set or account is inactive", nil)
-	}
-	if !passwordhash.Default().Verify(user.PasswordHash, currentPassword) {
-		return nil, response.NewAPIError(response.CodeUnauthorized, "current password is incorrect", nil)
-	}
-	policy := adm.Config().Password
-	if err := usecase.ValidatePasswordWithChecker(tenantCtx, newPassword, policy, s.leakChecker); err != nil {
-		return nil, err
-	}
-	if err := s.passwordHistory.RejectReuse(tenantCtx, tenantID, user.ID, user.PasswordHash, newPassword, policy.MaxHistory()); err != nil {
-		return nil, err
-	}
-	newHash, err := passwordhash.Default().Hash(newPassword)
-	if err != nil {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "hash password failed", nil)
-	}
-	if err := s.writer.UpdatePasswordWithHistory(tenantCtx, tenantID, user.ID, user.PasswordHash, newHash, policy.MaxHistory()); err != nil {
-		return nil, response.NewAPIError(response.CodeStateUnavailable, "update password failed", nil)
-	}
-	updated, reloadErr := s.users.GetByID(tenantCtx, userID)
-	if reloadErr == nil && updated != nil {
-		user = updated
-	} else {
-		user.PasswordHash = newHash
-		user.CredentialVersion++
-	}
-	s.cleanupResetSessions(tenantCtx, tenantID, user)
-	s.clearLockout(tenantCtx, tenantID, user)
-	s.record(tenantCtx, tenantID, user.ID, "account.password_changed", "success", map[string]any{"source": "self_service"})
-	if user.Email != "" {
-		if ev, evErr := s.notificationEvent(tenantCtx, tenantID, user, mail.KindPasswordChanged, nil); evErr == nil {
-			if pubErr := s.publisher.Publish(tenantCtx, "notification", ev); pubErr != nil {
-				slog.Warn("self-service password change notification failed", "tenant", tenantID, "user", user.ID, "error", pubErr)
-			}
-		}
-	}
-	return user, nil
-}
-
 func (s *Service) clearLockout(ctx context.Context, tenantID string, user *domain.User) {
 	if s.lockouts == nil || user == nil || tenantID == "" {
 		return

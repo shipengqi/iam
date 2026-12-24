@@ -110,7 +110,7 @@ func TestC2RealDependencies(t *testing.T) {
 
 	authRouter := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        manager,
-		MFASubject: handler.NewMFASubject(sessions),
+		Subject: handler.NewSubjectResolver(sessions, nil),
 		Challenges: challenges,
 		SessionIss: issuer,
 	})

@@ -39,6 +39,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
@@ -191,14 +192,16 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 	// 邮件与公开端点共用同一个已发布品牌读取点；草稿由管理端另行发布。
 	brandReader := tenantbranding.NewGormReader(store)
+	pwdHistory := passwordhistory.New(passwordhistory.NewGormStore(store))
+	mailRenderer := mail.NewTemplateRenderer()
 	// 异步投递复用 outbox：发信失败由 relay 重试，审计与通知都不阻塞主链路。
 	resetSvc := accountrecovery.NewService(accountrecovery.Deps{
 		Users: userStore, Writer: userStore, Store: accountrecovery.NewRedisStore(rdb),
 		Throttle: limiter, Captchas: captchaGate, Mailer: mailer,
 		Admission: admission, Completion: accountrecovery.NewGormCompletion(store), Sessions: sessionStore, Lockouts: lockouts, PagesURL: cfg.PagesBaseURL,
 		Publisher: outbox.NewWriter(store), Auditor: auditor,
-		Renderer: mail.NewTemplateRenderer(), Brands: brandReader, LeakChecker: cfg.LeakChecker,
-		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),
+		Renderer: mailRenderer, Brands: brandReader, LeakChecker: cfg.LeakChecker,
+		PasswordHistory: pwdHistory,
 	})
 
 	mfaStore, err := mfa.NewGormSecretStore(store, cfg.MFASecretKey)
@@ -206,6 +209,35 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		return nil, fmt.Errorf("init MFA store: %w", err)
 	}
 	mfaManager := mfa.NewManager(cfg.Issuer, mfaStore)
+
+	var waManager *webauthn.Manager
+	if waCfg, waErr := webauthn.ConfigFromIssuer(cfg.Issuer); waErr == nil {
+		waManager, waErr = webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
+			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
+		if waErr != nil {
+			logger.Error("init webauthn failed", "error", waErr)
+		}
+	} else {
+		logger.Warn("webauthn disabled", "error", waErr)
+	}
+
+	selfService := selfservice.New(selfservice.Deps{
+		Admission:       admission,
+		Policy:          authUC,
+		Users:           userStore,
+		PasswordHistory: pwdHistory,
+		LeakChecker:     cfg.LeakChecker,
+		MFA:             mfaManager,
+		Passkeys:        waManager,
+		Identities:      selfservice.NewGormIdentityPresence(store),
+		Transactions:    selfservice.NewGormTransactions(store),
+		Sessions:        sessionStore,
+		SessionIss:      sessionIss,
+		StepUpBudget:    selfservice.NewLimiterBudget(limiter),
+		Lockouts:        lockouts,
+		Brands:          brandReader,
+		Renderer:        mailRenderer,
+	})
 
 	// 角色快照从 DB 预热；每次授权校验主库版本，MQ 失效与对账只加速重载。
 	policySnapshots := policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), cfg.PolicyTTL)
@@ -274,8 +306,10 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	authRouter := handler.NewRouter(handler.RouterDeps{
 		Surface: surface, Auth: authUC, Limiter: limiter,
 		Issuer: cfg.Issuer, Auditor: auditor,
-		Recovery: resetSvc, MFA: mfaManager, MFASubject: handler.NewMFASubject(sessionStore),
-		Challenges: challengeStore, SessionIss: sessionIss, Terms: termsService,
+		Recovery: resetSvc, MFA: mfaManager,
+		Subject:     handler.NewSubjectResolver(sessionStore, nil),
+		SelfService: selfService,
+		Challenges:  challengeStore, SessionIss: sessionIss, Terms: termsService,
 	})
 	bcNotifier := backchannel.New(rdb, keys)
 	bcNotifier.BaseDelay = cfg.Backchannel
@@ -318,21 +352,14 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		tenantresolver.New(tenantresolver.NewGormStore(store)))
 
 	var webAuthnRouter *handler.WebAuthnRouter
-	if waCfg, err := webauthn.ConfigFromIssuer(cfg.Issuer); err == nil {
-		manager, err := webauthn.NewManager(waCfg, webauthn.NewGormUserStore(store),
-			webauthn.NewGormCredentialStore(store), webauthn.NewRedisSessionStore(rdb))
-		if err != nil {
-			logger.Error("init webauthn failed", "error", err)
-		} else {
-			webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
-				Surface: surface, Manager: manager, Sessions: sessionStore,
-				SessionIss: sessionIss, Keys: keys, Completion: authUC.Completion(),
-				Challenges: challengeStore, Terms: termsService,
-				Issuer: cfg.Issuer, Limiter: limiter,
-			})
-		}
-	} else {
-		logger.Warn("webauthn disabled", "error", err)
+	if waManager != nil {
+		webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
+			Surface: surface, Manager: waManager, Sessions: sessionStore,
+			SessionIss: sessionIss, SelfService: selfService,
+			Keys: keys, Completion: authUC.Completion(),
+			Challenges: challengeStore, Terms: termsService,
+			Issuer: cfg.Issuer, Limiter: limiter,
+		})
 	}
 
 	var fedRouter *handler.FederationRouter

@@ -292,14 +292,11 @@ func (i *Issuer) issue(ctx context.Context, ticket Ticket, subject authn.Context
 // Renew 在账号凭据代际变化后重签调用方自己的会话。
 //
 // 它与 Issue 的区别只有一点，但必须显式保留：这里不验证「本次认证证据」，
-// 因为调用方没有做一次新的认证。注册/删除 Passkey 只改变了账号的凭据集与代际，
-// 原会话的方法、认证时间与 UV 仍然成立——沿用它们、只把代际换成变更后的权威值，
-// 与「已确认认证器绑定」那条显式代际转换同类：都是把本次变更计入当前证据，
-// 而不是把旧认证读成一次新认证（ADR-0005）。
-//
-// 代际取值由调用方从权威账号读出（变更事务提交后的值），本模块不做第二次推断。
-// 旧会话在新会话签发成功后立即作废：同一次认证不应留下两个可用的口令。
-func (i *Issuer) Renew(ctx context.Context, ticket Ticket, base *sso.Session, credentialVersion int64, secure bool) (Completion, error) {
+// 因为调用方没有做一次新的认证。改密、关闭 TOTP 或注册/删除 Passkey 只改变了
+// 账号的凭据集与代际：调用方传入更新后的 subject（沿用原方法或去掉已失效因子、
+// 替换为变更事务提交后的权威代际），Renew 强制校验其不提升认证保证、不改写
+// AuthTime，并在新会话签发成功后立即作废旧会话口令（ADR-0005 / ADR-0008）。
+func (i *Issuer) Renew(ctx context.Context, ticket Ticket, base *sso.Session, subject authn.Context, secure bool) (Completion, error) {
 	if !ticket.admitted {
 		return Completion{}, response.NewAPIError(response.CodeInternal,
 			"sessionissue: ticket was not admitted", nil)
@@ -317,12 +314,26 @@ func (i *Issuer) Renew(ctx context.Context, ticket Ticket, base *sso.Session, cr
 		return Completion{}, response.NewAPIError(response.CodeForbidden,
 			"authentication context belongs to another identity domain", nil)
 	}
-	if credentialVersion <= 0 {
+	if subject.TenantID != base.TenantID || subject.UserID != base.UserID {
+		return Completion{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context does not match current session", nil)
+	}
+	if subject.CredentialVersion <= 0 {
 		return Completion{}, response.NewAPIError(response.CodeUnauthorized,
 			"reauthentication required", nil)
 	}
-	subject := base.AuthContext()
-	subject.CredentialVersion = credentialVersion
+	orig := base.AuthContext()
+	// 续签绝不能凭空提升保证等级、新增认证方法或篡改原始认证时刻（ADR-0008）。
+	if !subject.AuthTime.Equal(orig.AuthTime) || (subject.UserVerified && !orig.UserVerified) {
+		return Completion{}, response.NewAPIError(response.CodeForbidden,
+			"session renewal cannot escalate authentication assurance", nil)
+	}
+	for _, m := range subject.Methods {
+		if !orig.Has(m) {
+			return Completion{}, response.NewAPIError(response.CodeForbidden,
+				"session renewal cannot add unverified authentication methods", nil)
+		}
+	}
 	issued, err := i.issue(ctx, ticket, subject, secure)
 	if err != nil {
 		return Completion{}, err

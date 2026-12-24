@@ -3,38 +3,27 @@ package handler
 import (
 	"context"
 	"errors"
-	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
-	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// MFAVerifier 封装真实 MFA 校验：按租户与用户校验 TOTP/恢复码，并管理绑定。
-// 用接口而非直接依赖 *mfa.Manager，便于测试与渐进接入。
+// MFAVerifier 封装登录期 MFA 校验与绑定：按租户与用户校验 TOTP/恢复码、注册并确认。
 type MFAVerifier interface {
 	Verify(ctx context.Context, tenantID, userID, code string) error
 	// VerifyFactor 返回本次真实使用的认证方法（otp / recovery）。
 	// 恢复码只允许进入受限恢复，因此调用方必须能区分两者。
 	VerifyFactor(ctx context.Context, tenantID, userID, code string) (string, error)
 	Enroll(ctx context.Context, tenantID, userID, accountName string) (*mfa.Enrollment, error)
-}
-
-// MFASubjectResolver 由统一的 SubjectResolver 满足：MFA step-up 只接受 SSO 会话信任级别。
-type MFASubjectResolver interface {
-	Resolve(req *http.Request, policy SubjectPolicy) (*Subject, *response.APIError)
-}
-
-// NewMFASubject 构造 MFA 主体解析器，委托给认证域统一的 SubjectResolver。
-// 保留此构造函数以兼容现有装配与测试；信任规则集中在其 implementation 中。
-func NewMFASubject(sessions sso.Store) MFASubjectResolver {
-	return NewSubjectResolver(sessions, nil)
+	// Confirm 确认待确认认证器并原子激活（递增凭据代际）。
+	Confirm(ctx context.Context, tenantID, userID, code string) error
 }
 
 // mfaError 把因子校验错误映射为精确响应。
@@ -102,7 +91,7 @@ func (r *Router) verifyMfa(c *gin.Context) {
 // 后续 authorize/资源访问看到的还是旧保证。因此成功即重签会话（代际与证据同源）。
 func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code string) {
 	// 先解析主体：未登录/会话无效应当是 401，而不是「签发器未装配」的 500。
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
 		return
@@ -299,7 +288,7 @@ func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, 
 		}
 		return challenge.TenantID, challenge.UserID, nil
 	}
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		return "", "", apiErr
 	}
@@ -360,7 +349,7 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		return
 	}
 
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
 		return
@@ -384,55 +373,28 @@ func (r *Router) confirmMfa(c *gin.Context) {
 	writeReissuedSession(w, reissued, map[string]any{"confirmed": true})
 }
 
-type mfaManagerSelfService interface {
-	Status(ctx context.Context, tenantID, userID string) (mfa.Status, error)
-	Disable(ctx context.Context, tenantID, userID string) error
-	VerifyTOTPOnly(ctx context.Context, tenantID, userID, code string) error
-	RegenerateRecoveryCodes(ctx context.Context, tenantID, userID string) ([]string, error)
-}
-
-// mfaStatus 返回当前登录用户的 TOTP 状态与剩余恢复码数量（不含密钥或恢复码明文）。
+// mfaStatus 返回当前登录用户的权威 TOTP 状态与剩余恢复码数量（不含密钥或恢复码明文）。
 func (r *Router) mfaStatus(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
 		return
 	}
-	mgr, ok := r.mfa.(mfaManagerSelfService)
-	if !ok {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA status is unavailable", nil))
-		return
-	}
-	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	status, err := mgr.Status(ctx, subject.TenantID, subject.UserID)
+	status, err := r.selfService.MFAStatus(req.Context(), subject.Session)
 	if err != nil {
-		response.Fail(w, mfaError(err))
+		response.Fail(w, err)
 		return
 	}
-	mfaRequired := false
-	if decision, decErr := r.auth.Decide(ctx, subject.Session.AuthContext(), false); decErr == nil {
-		mfaRequired = decision.State == authn.StateNeedsFactor || decision.State == authn.StateNeedsEnrollment
-	}
-	response.OK(w, map[string]any{
-		"totp_enabled":             status.Enabled,
-		"totp_pending":             status.Pending,
-		"recovery_codes_remaining": status.RecoveryCodesRemaining,
-		"mfa_required":             mfaRequired,
-	})
+	response.OK(w, status)
 }
 
 // disableMfa 允许已登录用户在提供当前 TOTP 动态码确认后自助关闭 TOTP。
-// 若租户/组织策略强制 MFA 且关闭后会失去唯一可用因子，则返回 409 拒绝关闭。
 func (r *Router) disableMfa(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
-		return
-	}
-	if subject.Session == nil {
-		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
 	var in struct {
@@ -442,69 +404,26 @@ func (r *Router) disableMfa(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	code := strings.TrimSpace(in.Code)
-	if code == "" {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
-		return
-	}
-	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
+	ctx := withRequestDevice(req.Context(), req)
+	done, err := r.selfService.DisableTOTP(ctx, subject.Session, in.Code, r.surface.CookieSecure(req))
+	if err != nil {
 		response.Fail(w, err)
 		return
 	}
-	mgr, ok := r.mfa.(mfaManagerSelfService)
-	if !ok {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA disable is unavailable", nil))
-		return
+	done.Write(w)
+	data := map[string]any{"disabled": true}
+	if done.Session != nil {
+		data["expires_at"] = done.Session.Session.ExpiresAt
 	}
-	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
-	// 先校验动态 TOTP 码（不接受恢复码）。
-	if err := mgr.VerifyTOTPOnly(ctx, subject.TenantID, subject.UserID, code); err != nil {
-		response.Fail(w, mfaError(err))
-		return
-	}
-	// 检查租户/组织策略是否允许无 TOTP 运行：模拟仅密码上下文判定策略要求。
-	pwdOnly := subject.Session.AuthContext().Without(authn.MethodTOTP).Without(authn.MethodRecoveryCode)
-	if decision, decErr := r.auth.Decide(ctx, pwdOnly, false); decErr != nil {
-		response.Fail(w, decErr)
-		return
-	} else if (decision.State == authn.StateNeedsFactor || decision.State == authn.StateNeedsEnrollment) &&
-		!hasOtherFactor(decision.Available, authn.FactorTOTP) {
-		response.Fail(w, response.NewAPIError(response.CodeConflict,
-			"MFA is required by policy; enroll another factor before disabling TOTP", nil))
-		return
-	}
-	if err := mgr.Disable(ctx, subject.TenantID, subject.UserID); err != nil {
-		response.Fail(w, mfaError(err))
-		return
-	}
-	// Disable 递增了 credential_version：用最新代际重签当前会话（去掉 TOTP 证据）。
-	reissued, err := r.completionModule.ReissueSession(ctx, subject.TenantID, subject.UserID,
-		pwdOnly, true, r.surface.CookieSecure(req))
-	if r.failComplete(w, err) {
-		return
-	}
-	writeReissuedSession(w, reissued, map[string]any{"disabled": true})
-}
-
-func hasOtherFactor(factors []string, excluding string) bool {
-	for _, f := range factors {
-		if !strings.EqualFold(strings.TrimSpace(f), excluding) && strings.TrimSpace(f) != "" {
-			return true
-		}
-	}
-	return false
+	response.OK(w, data)
 }
 
 // regenerateRecoveryCodes 在验证当前 TOTP 动态码后撤销旧恢复码并生成新批次。
 func (r *Router) regenerateRecoveryCodes(c *gin.Context) {
 	w, req := c.Writer, c.Request
-	subject, apiErr := r.mfaSubject.Resolve(req, SubjectSessionOnly)
+	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
 		response.Fail(w, apiErr)
-		return
-	}
-	if subject.Session == nil {
-		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
 	var in struct {
@@ -514,28 +433,9 @@ func (r *Router) regenerateRecoveryCodes(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	code := strings.TrimSpace(in.Code)
-	if code == "" {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
-		return
-	}
-	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	mgr, ok := r.mfa.(mfaManagerSelfService)
-	if !ok {
-		response.Fail(w, response.NewAPIError(response.CodeStateUnavailable, "MFA recovery regeneration is unavailable", nil))
-		return
-	}
-	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	if err := mgr.VerifyTOTPOnly(ctx, subject.TenantID, subject.UserID, code); err != nil {
-		response.Fail(w, mfaError(err))
-		return
-	}
-	codes, err := mgr.RegenerateRecoveryCodes(ctx, subject.TenantID, subject.UserID)
+	codes, err := r.selfService.RegenerateRecoveryCodes(req.Context(), subject.Session, in.Code)
 	if err != nil {
-		response.Fail(w, mfaError(err))
+		response.Fail(w, err)
 		return
 	}
 	response.OK(w, map[string]any{"recovery_codes": codes})

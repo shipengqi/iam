@@ -14,12 +14,14 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 )
 
 // 登录模块装配测试只关心「构造期把什么装进去了」，因此用户读写与策略读取
@@ -49,6 +51,10 @@ func (routerTestUsers) ExistsByEmail(context.Context, string) (bool, error) { re
 func (routerTestUsers) Create(context.Context, *domain.User) error { return nil }
 
 func (routerTestUsers) RecordLogin(context.Context, string, string, time.Time) error { return nil }
+
+func (routerTestUsers) UpdatePasswordWithHistory(context.Context, string, string, string, string, int) error {
+	return nil
+}
 
 type routerTestFactors struct{}
 
@@ -90,16 +96,30 @@ func routerTestDeps(surface *httpsurface.Surface) RouterDeps {
 		Factors:    routerTestFactors{}, OrgPolicies: routerTestOrgPolicies{},
 	})
 	sessions := sso.NewMemoryStore()
+	mfaMgr := mfa.NewManager("IAM", mfa.NewMemoryStore())
+	sessionIss := sessionissue.NewStub(sessions)
+	auditor := notify.NewAuditor(&notify.NoopQueue{})
 	return RouterDeps{
-		Surface:    surface,
-		Auth:       auth,
-		Limiter:    ratelimit.NewNoop(),
-		Auditor:    notify.NewAuditor(&notify.NoopQueue{}),
-		Recovery:   routerTestRecovery{},
-		MFA:        mfa.NewManager("IAM", mfa.NewMemorySecretStore()),
-		MFASubject: NewMFASubject(sessions),
+		Surface:  surface,
+		Auth:     auth,
+		Limiter:  ratelimit.NewNoop(),
+		Auditor:  auditor,
+		Recovery: routerTestRecovery{},
+		MFA:      mfaMgr,
+		Subject:  NewSubjectResolver(sessions, nil),
+		SelfService: selfservice.New(selfservice.Deps{
+			Admission:       tenantadmission.NewStubAdmission(),
+			Policy:          auth,
+			Users:           routerTestUsers{},
+			PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
+			MFA:             mfaMgr,
+			Transactions:    selfservice.NewMemoryTransactions(auditor, nil),
+			Sessions:        sessions,
+			SessionIss:      sessionIss,
+			StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		}),
 		Challenges: mfachallenge.NewMemoryStore(),
-		SessionIss: sessionissue.NewStub(sessions),
+		SessionIss: sessionIss,
 		Issuer:     "https://auth.example.com",
 	}
 }

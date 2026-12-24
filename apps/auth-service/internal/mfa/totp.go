@@ -32,34 +32,36 @@ type Status struct {
 	RecoveryCodesRemaining int  `json:"recovery_codes_remaining"`
 }
 
-// ManagementStore 扩展 LifecycleStore，提供自助状态查询与恢复码批次替换能力。
-type ManagementStore interface {
+// Store 是 TOTP 认证器与恢复批次的唯一持久化 seam。
+// 生产使用加密数据库（GormSecretStore），测试使用同契约的纯内存实现（MemoryStore）。
+type Store interface {
+	// Save 写入新的 pending 认证器；已有 active TOTP 与恢复码保持不变，
+	// 直到 Confirm 成功后才在同一事务内撤销旧凭据并递增凭据代际。
+	Save(ctx context.Context, tenantID, userID, secret string, recoveryCodes []string) error
+	Get(ctx context.Context, tenantID, userID string) (secret string, err error)
+	// VerifyTOTP 原子校验并消费当前 TOTP 时间步；confirm=true 时确认 pending 并激活。
+	VerifyTOTP(ctx context.Context, tenantID, userID, code string, confirm bool) (bool, error)
+	// ConsumeRecoveryCode 消费一个恢复码（一次性），返回是否成功。
+	// 存储不可用由 error 表达，绝不返回 (false, nil) 伪装成「码不存在」。
+	ConsumeRecoveryCode(ctx context.Context, tenantID, userID, code string) (bool, error)
+	// Delete 原子撤销 TOTP 及其恢复批次、递增凭据代际并返回提交后的权威代际。
+	// clearRequirement 为 true 且撤销后无其它活跃认证器时，同事务清除用户自选的 mfa_required。
+	Delete(ctx context.Context, tenantID, userID string, clearRequirement bool) (int64, error)
+	// Status 返回用户的 TOTP 激活/待确认状态与当前可用恢复码数量。
 	Status(ctx context.Context, tenantID, userID string) (Status, error)
+	// ReplaceRecoveryCodes 为当前 active TOTP 原子撤销旧恢复码批次并写入新批次。
 	ReplaceRecoveryCodes(ctx context.Context, tenantID, userID string, recoveryCodes []string) error
 }
 
 // Manager 管理 MFA 注册、校验与解绑。
 type Manager struct {
 	issuer string
-	store  LifecycleStore
+	store  Store
 }
 
-// SecretStore 保存长期认证器和恢复批次。生产使用加密数据库，内存仅供测试。
-type SecretStore interface {
-	// Save 写入新的 pending 认证器；已有 active TOTP 与恢复码保持不变，
-	// 直到 Confirm 成功后才在同一事务内撤销旧凭据并递增凭据代际。
-	Save(ctx context.Context, tenantID, userID, secret string, recoveryCodes []string) error
-	Get(ctx context.Context, tenantID, userID string) (secret string, err error)
-	// ConsumeRecoveryCode 消费一个恢复码（一次性），返回是否成功。
-	// 冲突耗尽/存储不可用由 error 表达，绝不返回 (false, nil) 伪装成「码不存在」。
-	ConsumeRecoveryCode(ctx context.Context, tenantID, userID, code string) (bool, error)
-	// Delete 原子撤销 TOTP 及其恢复批次，保留用户 MFA 要求和历史。
-	Delete(ctx context.Context, tenantID, userID string) error
-}
-
-func NewManager(issuer string, store LifecycleStore) *Manager {
+func NewManager(issuer string, store Store) *Manager {
 	if store == nil {
-		panic("mfa: lifecycle store is required")
+		panic("mfa: store is required")
 	}
 	return &Manager{issuer: issuer, store: store}
 }
@@ -122,10 +124,15 @@ func (m *Manager) VerifyFactor(ctx context.Context, tenantID, userID, code strin
 
 // Disable revokes the authenticator and batch atomically; MFA requirements remain.
 func (m *Manager) Disable(ctx context.Context, tenantID, userID string) error {
-	if m.store == nil {
-		return errors.New("mfa: secret store not configured")
-	}
-	return m.store.Delete(ctx, tenantID, userID)
+	_, err := m.store.Delete(ctx, tenantID, userID, false)
+	return err
+}
+
+// DisableSelfService 撤销 TOTP 及其恢复批次并返回递增后的权威凭据代际；
+// 当租户/组织策略不强制 MFA 且用户显式关闭最后一个认证器时，clearRequirement=true
+// 会在同一事务内清除用户自选的 mfa_required（ADR-0009）。
+func (m *Manager) DisableSelfService(ctx context.Context, tenantID, userID string, clearRequirement bool) (int64, error) {
+	return m.store.Delete(ctx, tenantID, userID, clearRequirement)
 }
 
 // VerifyTOTPOnly 仅校验动态 TOTP 码（不接受恢复码），用于自助关闭 MFA 或重生成恢复码等高敏确认。
@@ -142,27 +149,16 @@ func (m *Manager) VerifyTOTPOnly(ctx context.Context, tenantID, userID, code str
 
 // Status 返回当前用户的 TOTP 启用状态与剩余恢复码数。
 func (m *Manager) Status(ctx context.Context, tenantID, userID string) (Status, error) {
-	if ms, ok := m.store.(ManagementStore); ok {
-		return ms.Status(ctx, tenantID, userID)
-	}
-	secret, err := m.store.Get(ctx, tenantID, userID)
-	if err != nil {
-		return Status{}, err
-	}
-	return Status{Enabled: secret != ""}, nil
+	return m.store.Status(ctx, tenantID, userID)
 }
 
 // RegenerateRecoveryCodes 为已启用 TOTP 的用户原子撤销旧恢复码批次并签发一组新的 10 个恢复码。
 func (m *Manager) RegenerateRecoveryCodes(ctx context.Context, tenantID, userID string) ([]string, error) {
-	ms, ok := m.store.(ManagementStore)
-	if !ok {
-		return nil, errors.New("mfa: recovery code regeneration not supported by store")
-	}
 	codes, err := generateRecoveryCodes(10)
 	if err != nil {
 		return nil, err
 	}
-	if err := ms.ReplaceRecoveryCodes(ctx, tenantID, userID, codes); err != nil {
+	if err := m.store.ReplaceRecoveryCodes(ctx, tenantID, userID, codes); err != nil {
 		return nil, err
 	}
 	return codes, nil
@@ -192,17 +188,3 @@ func generateRecoveryCodes(n int) ([]string, error) {
 	}
 	return codes, nil
 }
-
-func constantTimeEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	var diff byte
-	for i := 0; i < len(a); i++ {
-		diff |= a[i] ^ b[i]
-	}
-	return diff == 0
-}
-
-// MemorySecretStore 的构造与实现见 redis_secret_store.go：
-// 它现在是基于 onetime.MemoryBackend 的同一套每码一 key 实现。

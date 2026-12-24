@@ -14,11 +14,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-// mfaConfirmer 确认待确认认证器；确认会递增凭据代际。
-type mfaConfirmer interface {
-	Confirm(ctx context.Context, tenantID, userID, code string) error
-}
-
 // reissuedSession is the domain result of upgrading or confirming an existing
 // Login Session; HTTP handlers serialize the cookie and JSON response.
 type reissuedSession struct {
@@ -152,11 +147,7 @@ func (c *mfaComplete) ConfirmEnrollment(ctx context.Context, ticket sessionTicke
 	if err := c.completion.CheckFactorAllowed(ctx, challenge.TenantID, challenge.UserID, domain.OrgMFAFactorTOTP); err != nil {
 		return loginDelivery{}, err
 	}
-	confirmer, ok := c.factors.(mfaConfirmer)
-	if !ok {
-		return loginDelivery{}, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
-	}
-	if err := confirmer.Confirm(ctx, challenge.TenantID, challenge.UserID, code); err != nil {
+	if err := c.factors.Confirm(ctx, challenge.TenantID, challenge.UserID, code); err != nil {
 		if errors.Is(err, mfa.ErrInvalidCode) {
 			return loginDelivery{}, c.Retry(ctx, challenge, err)
 		}
@@ -216,11 +207,7 @@ func (c *mfaComplete) ConfirmSession(ctx context.Context, tenantID, userID strin
 	if err := c.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err != nil {
 		return reissuedSession{}, err
 	}
-	confirmer, ok := c.factors.(mfaConfirmer)
-	if !ok {
-		return reissuedSession{}, response.NewAPIError(response.CodeStateUnavailable, "MFA confirmation is unavailable", nil)
-	}
-	if err := confirmer.Confirm(ctx, tenantID, userID, code); err != nil {
+	if err := c.factors.Confirm(ctx, tenantID, userID, code); err != nil {
 		return reissuedSession{}, mfaError(err)
 	}
 	return c.ReissueSession(ctx, tenantID, userID, base.Verified(authn.MethodTOTP, c.now(), false), true, secure)
