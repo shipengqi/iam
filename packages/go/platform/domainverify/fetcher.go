@@ -1,7 +1,7 @@
-// Package domainverify 实现 RFC 9728 protected resource metadata 的安全拉取。
+// Package domainverify 实现 RFC 9728 protected resource metadata 的安全拉取与跨租户复验调度。
 //
 // 拨号期公网 IP 校验、禁用代理、端口限制与重定向控制均委托给 platform/netguard；
-// 本包只拥有 RFC 9728 文档解析、大小/类型校验与挑战值核对。
+// 本包由 admin-apiserver（交互式验证）与 worker（跨租户周期复验）共同消费。
 package domainverify
 
 import (
@@ -21,7 +21,11 @@ import (
 const (
 	// ProtectedResourcePath 是 RFC 9728 §1.2 的 well-known 路径。
 	ProtectedResourcePath = "/.well-known/oauth-protected-resource"
-	maxBodyBytes          = 64 * 1024
+	// ValidityPeriod 是验证通过后的默认有效时长（ADR-0013：30 天）。
+	ValidityPeriod = 30 * 24 * time.Hour
+	// GracePeriod 是到期后的宽限期（ADR-0013：7 天），过期后转为 suspended。
+	GracePeriod  = 7 * 24 * time.Hour
+	maxBodyBytes = 64 * 1024
 )
 
 var (
@@ -38,7 +42,7 @@ type Document struct {
 	IAMChallenge           string   `json:"iam_challenge"`
 }
 
-// Fetcher 是服务层唯一依赖；测试可注入确定性实现，生产只有 HTTPFetcher。
+// Fetcher 是服务层与调度器唯一依赖；测试可注入确定性实现，生产只有 HTTPFetcher。
 type Fetcher interface {
 	Fetch(ctx context.Context, domain string) (Document, error)
 }

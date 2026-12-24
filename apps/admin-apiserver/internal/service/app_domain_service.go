@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/domainverify"
 	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -204,27 +204,6 @@ func (s *AppDomainService) HasUsableHost(ctx context.Context, appID, host string
 		}
 	}
 	return false, nil
-}
-
-// ApplyLifecycle 推进到期状态并触发一次复验；复验失败时保留 expired 记录，
-// 宽限期结束后不再允许新 audience 签发。
-func (s *AppDomainService) ApplyLifecycle(ctx context.Context, limit int) error {
-	now := s.now()
-	due, err := s.repo.Due(ctx, now, limit)
-	if err != nil {
-		return err
-	}
-	if err := s.repo.Advance(ctx, now); err != nil {
-		return err
-	}
-	for _, row := range due {
-		// 到期后先落 expired；复验成功会直接回到 verified 并续期。
-		rowCtx := domain.WithTenant(ctx, row.TenantID)
-		if _, err := s.Complete(rowCtx, row.AppID, row.Domain); err != nil {
-			slog.Warn("domain reverification failed", "app_id", row.AppID, "domain", row.Domain, "error", err)
-		}
-	}
-	return nil
 }
 
 func resultOf(row *domain.AppVerifiedDomain) DomainVerificationResult {

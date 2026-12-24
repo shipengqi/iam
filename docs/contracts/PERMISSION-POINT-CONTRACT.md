@@ -1,6 +1,6 @@
 # 应用权限点与资源受众接入契约
 
-本契约定义第三方应用如何声明能力、让 scope 参与授权判定，以及如何为自定义 audience 完成域名验证。规则由代码中的 `scopecheck`、`apppermission`、`appdomain` 和 `domainverify` 模块持有；本文只描述调用方必须遵守的 wire 契约。
+本契约定义第三方应用如何声明能力、让 scope 参与授权判定，以及如何为自定义 audience 完成域名验证。规则由代码中的 `scopecheck`、`appselfservice` 和 `platform/domainverify` 模块持有；本文只描述调用方必须遵守的 wire 契约。
 
 ## 1. 注册权限点
 

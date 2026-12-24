@@ -41,12 +41,12 @@ func TestCombinedRouterDispatchesSelfServiceExactly(t *testing.T) {
 
 func TestCombinedRouterDispatchesDomainVerificationExactly(t *testing.T) {
 	router := handler.NewCombinedRouter(namedHandler("admin"), namedHandler("scim")).
-		WithAppSelfService(namedHandler("app-self")).
-		WithAppDomainSelfService(namedHandler("app-domain"))
+		WithAppSelfService(namedHandler("app-self"))
 
 	for _, tc := range []struct{ path, want string }{
-		{"/api/v1/apps/app1/domains/api.example.com/verify", "app-domain"},
-		{"/api/v1/apps/app1/domains/api.example.com/verify-status", "app-domain"},
+		{"/api/v1/apps/app1/domains/api.example.com/verify", "app-self"},
+		{"/api/v1/apps/app1/domains/api.example.com/verify/confirm", "app-self"},
+		{"/api/v1/apps/app1/domains/api.example.com/verify-status", "app-self"},
 		{"/api/v1/apps/app1/domains/api.example.com", "admin"},
 		{"/api/v1/apps/app1/domains/api.example.com/verify/extra", "admin"},
 		{"/api/v1/apps/app1/permission-points", "app-self"},
@@ -84,8 +84,7 @@ func TestCombinedRouterEnforcesGlobalBodyLimit(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	router := handler.NewCombinedRouter(readAll, readAll).
-		WithAppSelfService(readAll).
-		WithAppDomainSelfService(readAll)
+		WithAppSelfService(readAll)
 
 	oversized := strings.Repeat("x", httpmiddleware.MaxJSONBodyBytes+1)
 	withinLimit := strings.Repeat("x", httpmiddleware.MaxJSONBodyBytes)

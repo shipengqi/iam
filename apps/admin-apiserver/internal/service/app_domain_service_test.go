@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/domainverify"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -48,30 +48,6 @@ func (m *memoryDomainRepo) UsableHosts(_ context.Context, appID string, now time
 		}
 	}
 	return out, nil
-}
-
-func (m *memoryDomainRepo) Due(_ context.Context, now time.Time, _ int) ([]domain.AppVerifiedDomain, error) {
-	out := []domain.AppVerifiedDomain{}
-	for _, row := range m.rows {
-		if (row.Status == DomainVerified || row.Status == DomainExpired) && row.ExpiresAt != nil && !row.ExpiresAt.After(now) {
-			out = append(out, row)
-		}
-	}
-	return out, nil
-}
-
-func (m *memoryDomainRepo) Advance(_ context.Context, now time.Time) error {
-	grace := now.Add(-7 * 24 * time.Hour)
-	for key, row := range m.rows {
-		if row.Status == DomainVerified && row.ExpiresAt != nil && !row.ExpiresAt.After(now) {
-			row.Status = DomainExpired
-		}
-		if row.Status == DomainExpired && row.ExpiresAt != nil && row.ExpiresAt.Before(grace) {
-			row.Status = DomainSuspended
-		}
-		m.rows[key] = row
-	}
-	return nil
 }
 
 type fakeFetcher struct {
@@ -168,8 +144,8 @@ func TestAppDomainLifecycleAndReverification(t *testing.T) {
 		t.Fatalf("grace period host = %v / %v", ok, err)
 	}
 
-	// 复验成功后重新回到 verified 并续期。
-	if err := svc.ApplyLifecycle(domainContext(), 10); err != nil {
+	// 主动确认复验成功后重新回到 verified 并续期（跨租户周期复验归 worker domainverify.Sweeper）。
+	if _, err := svc.Complete(domainContext(), "app1", "api.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	status, err = svc.Status(domainContext(), "app1", "api.example.com")

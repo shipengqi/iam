@@ -9,33 +9,25 @@ import (
 
 // CombinedRouter 把三个鉴权语义不同的面挂在同一端口：
 //   - /scim/v2/*：SCIM 供应端点，用 SCIM Token 鉴权；
-//   - PUT /api/v1/apps/{id}/permission-points：应用自助面，用应用自身的
-//     client_credentials token 鉴权（或租户管理员代注册）；
+//   - /api/v1/apps/{id}/permission-points 与 /api/v1/apps/{id}/domains/{domain}/verify*：
+//     应用自助面，用应用自身的 client_credentials token 或具备 app:update 的管理员鉴权；
 //   - 其余：管理 API，走 gRPC 鉴权中间件与路由声明的 RBAC 判定。
 //
 // 三者不能共用一套中间件：SCIM Token 与应用 token 都不是租户用户会话，
 // 混进管理面中间件会让「路由未声明即拒绝」这条 fail-closed 规则失效。
 type CombinedRouter struct {
-	admin     http.Handler
-	scim      http.Handler
-	appSelf   http.Handler
-	appDomain http.Handler
-	ready     func() bool
+	admin   http.Handler
+	scim    http.Handler
+	appSelf http.Handler
+	ready   func() bool
 }
 
 func NewCombinedRouter(admin, scim http.Handler) *CombinedRouter {
 	return &CombinedRouter{admin: admin, scim: scim}
 }
 
-// WithAppDomainSelfService 挂载域名验证自助面。未挂载时返回 404，
-// 不回落到管理面，避免用用户会话语义解释应用 token。
-func (c *CombinedRouter) WithAppDomainSelfService(appDomain http.Handler) *CombinedRouter {
-	c.appDomain = appDomain
-	return c
-}
-
-// WithAppSelfService 挂载应用自助面。未挂载时该路径返回 404，
-// 不会回落到管理面（否则会用管理面鉴权去解释应用 token）。
+// WithAppSelfService 挂载统一的应用自助面（权限点注册与域名验证）。未挂载时对应路径
+// 返回 404，不会回落到管理面（否则会用管理面鉴权去解释应用 token）。
 func (c *CombinedRouter) WithAppSelfService(appSelf http.Handler) *CombinedRouter {
 	c.appSelf = appSelf
 	return c
@@ -67,17 +59,9 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
-	if isAppPermissionPointsPath(req.URL.Path) {
+	if isAppSelfServicePath(req.URL.Path) {
 		if c.appSelf != nil {
 			c.appSelf.ServeHTTP(w, req)
-			return
-		}
-		http.NotFound(w, req)
-		return
-	}
-	if isAppDomainPath(req.URL.Path) {
-		if c.appDomain != nil {
-			c.appDomain.ServeHTTP(w, req)
 			return
 		}
 		http.NotFound(w, req)
@@ -86,10 +70,11 @@ func (c *CombinedRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	c.admin.ServeHTTP(w, req)
 }
 
-// isAppPermissionPointsPath 精确匹配 /api/v1/apps/{appID}/permission-points。
-// 只按前缀判断会把 /api/v1/apps 的其它子路径也导流到自助面，
-// 那会让管理面路由悄悄失去鉴权。
-// isAppDomainPath 精确匹配域名验证的两个端点，避免把管理面的应用子路径误导流。
+// isAppSelfServicePath 精确匹配应用自助面路径（权限点清单与域名验证），
+// 避免按前缀把 /api/v1/apps 的其它管理面子路径误导流而绕过管理面鉴权。
+func isAppSelfServicePath(path string) bool {
+	return isAppPermissionPointsPath(path) || isAppDomainPath(path)
+}
 func isAppDomainPath(path string) bool {
 	const prefix = "/api/v1/apps/"
 	for _, suffix := range []string{"/verify", "/verify/confirm", "/verify-status"} {

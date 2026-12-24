@@ -11,18 +11,15 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// VerifiedDomainRepository 是域名验证状态的唯一持久化 seam。
-// 所有查询都必须经 db.QueryTenant 绑定租户；跨租户读写不可能从这里发生。
+// VerifiedDomainRepository 是域名验证状态的唯一租户级持久化 seam。
+// 所有查询都必须经 db.QueryTenant 绑定租户；跨租户周期复验由 worker 的
+// platform/domainverify.Sweeper 通过显式 db.System 持有。
 type VerifiedDomainRepository interface {
 	Get(ctx context.Context, appID, domain string) (*domain.AppVerifiedDomain, error)
 	Save(ctx context.Context, row domain.AppVerifiedDomain) error
 	// UsableHosts 返回可用于 audience 注册的主机名。verified 在有效期内可用，
 	// expired 只在 7 天宽限期内可用；suspended 与新 pending 都不返回。
 	UsableHosts(ctx context.Context, appID string, now time.Time) ([]string, error)
-	// Due 返回到期需要复验的 verified 记录；复验失败由服务层推进到 expired。
-	Due(ctx context.Context, now time.Time, limit int) ([]domain.AppVerifiedDomain, error)
-	// Advance 推进时间状态机：verified 到期转 expired，expired 过 7 天宽限期转 suspended。
-	Advance(ctx context.Context, now time.Time) error
 }
 
 type GormVerifiedDomainRepository struct{ store *db.Store }
@@ -86,36 +83,6 @@ func (r *GormVerifiedDomainRepository) UsableHosts(ctx context.Context, appID st
 		hosts = append(hosts, row.Domain)
 	}
 	return hosts, nil
-}
-
-func (r *GormVerifiedDomainRepository) Due(ctx context.Context, now time.Time, limit int) ([]domain.AppVerifiedDomain, error) {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if limit <= 0 {
-		limit = 64
-	}
-	var rows []domain.AppVerifiedDomain
-	err = s.Where("status IN ? AND expires_at IS NOT NULL AND expires_at <= ?", []string{"verified", "expired"}, now).
-		Order("expires_at ASC").Limit(limit).Find(&rows).Error
-	return rows, err
-}
-
-func (r *GormVerifiedDomainRepository) Advance(ctx context.Context, now time.Time) error {
-	s, err := r.scoped(ctx)
-	if err != nil {
-		return err
-	}
-	if err := s.Model(&domain.AppVerifiedDomain{}).
-		Where("status = ? AND expires_at IS NOT NULL AND expires_at <= ?", "verified", now).
-		Updates(map[string]any{"status": "expired", "updated_at": now}).Error; err != nil {
-		return err
-	}
-	grace := now.Add(-7 * 24 * time.Hour)
-	return s.Model(&domain.AppVerifiedDomain{}).
-		Where("status = ? AND expires_at IS NOT NULL AND expires_at <= ?", "expired", grace).
-		Updates(map[string]any{"status": "suspended", "updated_at": now}).Error
 }
 
 var _ VerifiedDomainRepository = (*GormVerifiedDomainRepository)(nil)

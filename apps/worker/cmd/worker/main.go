@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/domainverify"
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -130,6 +131,13 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("create GDPR purger: %w", err)
 	}
+	// ADR-0013：跨租户应用域名生命周期推进与周期复验由 worker 通过显式 db.System 执行。
+	domainSweeper, err := domainverify.NewSweeper(
+		domainverify.NewGormSweepStore(store), domainverify.NewHTTPFetcher(), time.Hour, 50,
+	)
+	if err != nil {
+		return fmt.Errorf("create domain lifecycle sweeper: %w", err)
+	}
 
 	deliveries := consumer.NewDeliveryStore(store)
 	deliveries.MaxAttempts = cfg.WebhookAttempts
@@ -215,6 +223,17 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 				}
 				if count > 0 {
 					logger.Info("gdpr purge completed", "users", count)
+				}
+			})
+		})
+		run.Go("domain lifecycle sweeper", func(ctx context.Context) error {
+			return domainSweeper.Run(ctx, func(count int, err error) {
+				if err != nil {
+					logger.Error("domain lifecycle sweep failed", "error", err)
+					return
+				}
+				if count > 0 {
+					logger.Info("domain lifecycle sweep completed", "reverified", count)
 				}
 			})
 		})

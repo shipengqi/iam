@@ -7,19 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/appdomain"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/apppermission"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/appselfservice"
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/emailverification"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
@@ -28,6 +24,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/domainverify"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
@@ -180,44 +177,19 @@ func Build(infra Infra) (*App, error) {
 		Scopes:           scopeResolver,
 		Auth:             infra.AuthClient,
 	})
-	// 应用自助面：调用方是应用自身的 client_credentials token，与管理面
-	// 会话鉴权是两套语义，因此单独挂载而不是塞进管理面中间件。
+	// 统一应用自助面（权限点注册 + 域名验证）：调用方是应用自身的 client_credentials
+	// token 或具备 app:update 的租户管理员，与管理面中间件隔离挂载。
+	// 跨租户域名周期复验已迁至 worker 的 platform/domainverify.Sweeper（显式 db.System）。
 	appPermissionSvc := service.NewAppPermissionService(
 		repository.NewGormAppPermissionRepository(store), appRepo)
-	appDomainRouter := appdomain.NewRouter(infra.AuthClient, appRepo, domainSvc)
-	// 跨租户域名生命周期定时复验：自动推进到期状态并对待复验域名执行一次复验。
-	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
-	lifecycleDone := make(chan struct{})
-	go func() {
-		defer close(lifecycleDone)
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-lifecycleCtx.Done():
-				return
-			case <-ticker.C:
-				if err := domainSvc.ApplyLifecycle(lifecycleCtx, 50); err != nil && !errors.Is(err, context.Canceled) {
-					slog.Warn("app domain lifecycle sweep failed", "error", err)
-				}
-			}
-		}
-	}()
-	app := &App{shutdown: func(ctx context.Context) error {
-		lifecycleCancel()
-		select {
-		case <-lifecycleDone:
-		case <-ctx.Done():
-		}
-		return appDomainRouter.Shutdown(ctx)
-	}}
+	appSelfRouter := appselfservice.NewRouter(infra.AuthClient, appRepo, appPermissionSvc, domainSvc)
+	app := &App{shutdown: appSelfRouter.Shutdown}
 	scimProvisioner := userSvc.SCIMProvisioner(
 		repository.NewGormSCIMGroupRepository(store),
 		repository.NewGormSCIMUserExtRepository(store),
 	)
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(scimProvisioner, tokenRepo)).
-		WithAppSelfService(apppermission.NewRouter(infra.AuthClient, appRepo, appPermissionSvc)).
-		WithAppDomainSelfService(appDomainRouter).
+		WithAppSelfService(appSelfRouter).
 		WithHealth(app.Ready)
 	app.Handler = httpmiddleware.CORS(httpmiddleware.CORSFromEnv())(router)
 	app.ready.Store(true)
