@@ -7,48 +7,9 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 )
-
-func TestValidDomainRejectsIPPortAndUnicode(t *testing.T) {
-	for _, tc := range []struct {
-		domain string
-		want   bool
-	}{
-		{"api.example.com", true},
-		{"a-b.example.co.uk", true},
-		{"", false},
-		{"API.example.com", false},
-		{"127.0.0.1", false},
-		{"api.example.com:443", false},
-		{"https://api.example.com", false},
-		{"api.example.com/path", false},
-		{"api。example.com", false},
-		{"-bad.example.com", false},
-	} {
-		if got := ValidDomain(tc.domain); got != tc.want {
-			t.Fatalf("ValidDomain(%q) = %v, want %v", tc.domain, got, tc.want)
-		}
-	}
-}
-
-func TestPublicIPRejectsPrivateAndMetadata(t *testing.T) {
-	for _, address := range []string{
-		"10.1.2.3", "172.16.0.1", "192.168.1.1", "127.0.0.1",
-		"169.254.169.254", "::1", "fe80::1", "fd00:ec2::254", "224.0.0.1",
-		// ADMIN-17：补齐 CGNAT、0/8、协议分配、基准测试、保留段与 NAT64/4-in-6。
-		"0.0.0.0", "100.64.0.1", "192.0.0.8", "198.18.0.1", "240.0.0.1",
-		"64:ff9b::10.0.0.5", "::ffff:10.0.0.5",
-	} {
-		if publicIP(net.ParseIP(address)) {
-			t.Fatalf("publicIP(%s) = true, want false", address)
-		}
-	}
-	for _, address := range []string{"1.1.1.1", "2606:4700:4700::1111"} {
-		if !publicIP(net.ParseIP(address)) {
-			t.Fatalf("publicIP(%s) = false, want true", address)
-		}
-	}
-}
 
 func TestValidateChallengeUsesExactResourceAndChallenge(t *testing.T) {
 	doc := Document{Resource: "https://api.example.com", IAMChallenge: "abc123"}
@@ -65,11 +26,14 @@ func TestValidateChallengeUsesExactResourceAndChallenge(t *testing.T) {
 	}
 }
 
-func TestHTTPFetcherDisablesIdleConnectionReuse(t *testing.T) {
+func TestHTTPFetcherDisablesIdleConnectionReuseAndProxy(t *testing.T) {
 	fetcher := NewHTTPFetcher()
 	transport, ok := fetcher.client.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("transport type = %T, want *http.Transport", fetcher.client.Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("domain verify transport must explicitly disable Proxy")
 	}
 	if !transport.DisableKeepAlives {
 		t.Fatal("domain verify transport must not keep idle connections")
@@ -88,7 +52,7 @@ func TestHTTPFetcherDisablesIdleConnectionReuse(t *testing.T) {
 	}
 }
 
-// TestFetcherBlocksPrivateDNSAndDialsResolvedIP 证明解析结果先经过公网校验，
+// TestFetcherBlocksPrivateDNSAndDialsResolvedIP 证明解析结果先经过 netguard 公网校验，
 // 且连接使用解析出的 IP 而不是再次解析 hostname（DNS rebinding 防护）。
 func TestFetcherBlocksPrivateDNSAndDialsResolvedIP(t *testing.T) {
 	dialed := ""
@@ -101,8 +65,8 @@ func TestFetcherBlocksPrivateDNSAndDialsResolvedIP(t *testing.T) {
 			return nil, errors.New("unexpected dial")
 		},
 	)
-	if _, err := fetcher.Fetch(context.Background(), "api.example.com"); !errors.Is(err, ErrBlockedTarget) {
-		t.Fatalf("private DNS error = %v, want ErrBlockedTarget", err)
+	if _, err := fetcher.Fetch(context.Background(), "api.example.com"); !errors.Is(err, netguard.ErrTargetBlocked) {
+		t.Fatalf("private DNS error = %v, want netguard.ErrTargetBlocked", err)
 	}
 	if dialed != "" {
 		t.Fatalf("private address was dialed: %s", dialed)
@@ -120,8 +84,8 @@ func TestFetcherBlocksPrivateDNSAndDialsResolvedIP(t *testing.T) {
 				return nil, errors.New("unexpected dial")
 			},
 		)
-		if _, err := fetcher.Fetch(context.Background(), "api.example.com"); !errors.Is(err, ErrBlockedTarget) {
-			t.Fatalf("%s: error = %v, want ErrBlockedTarget", blocked, err)
+		if _, err := fetcher.Fetch(context.Background(), "api.example.com"); !errors.Is(err, netguard.ErrTargetBlocked) {
+			t.Fatalf("%s: error = %v, want netguard.ErrTargetBlocked", blocked, err)
 		}
 		if dialed != "" {
 			t.Fatalf("%s: blocked address was dialed: %s", blocked, dialed)

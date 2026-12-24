@@ -1,7 +1,7 @@
 // Package domainverify 实现 RFC 9728 protected resource metadata 的安全拉取。
 //
-// IAM 会主动访问应用控制的域名，因此这里是 SSRF 边界：只允许 HTTPS 公网域名，
-// 解析后逐 IP 校验，并用同一个 IP 完成连接以阻断 DNS rebinding。
+// 拨号期公网 IP 校验、禁用代理、端口限制与重定向控制均委托给 platform/netguard；
+// 本包只拥有 RFC 9728 文档解析、大小/类型校验与挑战值核对。
 package domainverify
 
 import (
@@ -12,9 +12,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/platform/netguard"
@@ -28,7 +26,6 @@ const (
 
 var (
 	ErrInvalidDomain = errors.New("domainverify: invalid domain")
-	ErrBlockedTarget = errors.New("domainverify: target address is not public")
 	ErrInvalidDoc    = errors.New("domainverify: invalid protected resource metadata")
 )
 
@@ -46,41 +43,8 @@ type Fetcher interface {
 	Fetch(ctx context.Context, domain string) (Document, error)
 }
 
-// ValidDomain 只接受 ASCII 小写公网主机名：无 scheme、无端口、无路径、
-// 无 userinfo、无 IP 直连。挑战值验证依赖逐码点相等，因此不做 IDN 归一化。
-func ValidDomain(domain string) bool {
-	if domain == "" || len(domain) > 253 || domain != strings.ToLower(domain) || strings.HasSuffix(domain, ".") {
-		return false
-	}
-	if net.ParseIP(domain) != nil || strings.ContainsAny(domain, ":@/?#") {
-		return false
-	}
-	labels := strings.Split(domain, ".")
-	if len(labels) < 2 {
-		return false
-	}
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return false
-		}
-		for _, r := range label {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// publicIP 复用统一的出网地址规则（netguard）：只允许公网单播地址。
-func publicIP(ip net.IP) bool {
-	return netguard.IsPublicIP(ip)
-}
-
-type lookupFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
-type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
-
-// HTTPFetcher 是唯一的出网实现：解析与连接绑定同一个 IP。
+// HTTPFetcher 是唯一的出网实现：通过 netguard.NewHTTPClient 强制 Proxy: nil、仅 443 端口、
+// 禁 IP 直连、解析与连接绑定同一公网 IP 及同域 HTTPS 重定向限制。
 type HTTPFetcher struct {
 	client *http.Client
 }
@@ -88,57 +52,28 @@ type HTTPFetcher struct {
 var _ Fetcher = (*HTTPFetcher)(nil)
 
 func NewHTTPFetcher() *HTTPFetcher {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return newHTTPFetcher(net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+	return newHTTPFetcher(nil, nil)
 }
 
-func newHTTPFetcher(lookup lookupFunc, dial dialFunc) *HTTPFetcher {
-	transport := &http.Transport{
-		// 目标由租户配置的任意域名决定，不复用空闲连接以免长期占用 TLS 连接。
-		DisableKeepAlives:     true,
-		MaxIdleConns:          1,
-		MaxIdleConnsPerHost:   1,
-		IdleConnTimeout:       5 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Second,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil || port != "443" || net.ParseIP(host) != nil {
-				return nil, ErrBlockedTarget
-			}
-			addresses, err := lookup(ctx, host)
-			if err != nil || len(addresses) == 0 {
-				return nil, ErrBlockedTarget
-			}
-			// 任一返回地址不可信就整体拒绝：只挑安全 IP 会留下 DNS 轮换窗口。
-			for _, address := range addresses {
-				if !publicIP(address.IP) {
-					return nil, ErrBlockedTarget
-				}
-			}
-			chosen := net.JoinHostPort(addresses[0].IP.String(), port)
-			return dial(ctx, network, chosen)
-		},
-	}
-	client := &http.Client{
-		Timeout:   5 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 2 {
-				return errors.New("domainverify: too many redirects")
-			}
-			previous := via[len(via)-1]
-			if req.URL.Scheme != "https" || req.URL.Host != previous.URL.Host {
-				return errors.New("domainverify: cross-domain redirect")
-			}
-			return nil
-		},
-	}
+func newHTTPFetcher(lookup netguard.LookupFunc, dial netguard.DialFunc) *HTTPFetcher {
+	client := netguard.NewHTTPClient(netguard.ClientOptions{
+		Timeout:                5 * time.Second,
+		DialTimeout:            5 * time.Second,
+		DisableKeepAlives:      true,
+		MaxIdleConns:           1,
+		MaxIdleConnsPerHost:    1,
+		IdleConnTimeout:        5 * time.Second,
+		AllowedPort:            "443",
+		DenyIPLiteral:          true,
+		SameHostHTTPSRedirects: 2,
+		Lookup:                 lookup,
+		Dial:                   dial,
+	})
 	return &HTTPFetcher{client: client}
 }
 
 func (f *HTTPFetcher) Fetch(ctx context.Context, domain string) (Document, error) {
-	if !ValidDomain(domain) {
+	if !netguard.IsPublicDomain(domain) {
 		return Document{}, ErrInvalidDomain
 	}
 	if f == nil || f.client == nil {

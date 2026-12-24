@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/packages/go/platform/mq"
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 )
 
 func TestIsPublicWebhookAddr(t *testing.T) {
@@ -28,7 +29,7 @@ func TestIsPublicWebhookAddr(t *testing.T) {
 	}
 	for _, raw := range blocked {
 		addr := netip.MustParseAddr(raw)
-		if isPublicWebhookAddr(addr) {
+		if netguard.IsPublicAddr(addr) {
 			t.Errorf("%s must be blocked", raw)
 		}
 	}
@@ -36,7 +37,7 @@ func TestIsPublicWebhookAddr(t *testing.T) {
 	allowed := []string{"93.184.216.34", "1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "2001:4860:4860::8888"}
 	for _, raw := range allowed {
 		addr := netip.MustParseAddr(raw)
-		if !isPublicWebhookAddr(addr) {
+		if !netguard.IsPublicAddr(addr) {
 			t.Errorf("%s must be allowed", raw)
 		}
 	}
@@ -129,8 +130,8 @@ func TestWebhookDialRejectsNonPublicResolution(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = client.Do(req)
-			if !errors.Is(err, ErrWebhookTargetBlocked) {
-				t.Fatalf("err = %v, want ErrWebhookTargetBlocked", err)
+			if !errors.Is(err, netguard.ErrTargetBlocked) {
+				t.Fatalf("err = %v, want netguard.ErrTargetBlocked", err)
 			}
 			if got := dial.recorded(); len(got) != 0 {
 				t.Fatalf("must not dial a rejected target, dialed = %v", got)
@@ -152,8 +153,8 @@ func TestWebhookDialRejectsPrivateLiteral(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.Do(req); !errors.Is(err, ErrWebhookTargetBlocked) {
-			t.Fatalf("%s: err = %v, want ErrWebhookTargetBlocked", target, err)
+		if _, err := client.Do(req); !errors.Is(err, netguard.ErrTargetBlocked) {
+			t.Fatalf("%s: err = %v, want netguard.ErrTargetBlocked", target, err)
 		}
 		if got := dial.recorded(); len(got) != 0 {
 			t.Fatalf("%s: must not dial, dialed = %v", target, got)
@@ -169,8 +170,8 @@ func TestWebhookDialRejectsResolutionFailure(t *testing.T) {
 	dial := &recordingDial{}
 	client := newWebhookClient(resolver.lookup, dial.dial)
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://hooks.example.com/iam", strings.NewReader("{}"))
-	if _, err := client.Do(req); !errors.Is(err, ErrWebhookTargetBlocked) {
-		t.Fatalf("err = %v, want ErrWebhookTargetBlocked", err)
+	if _, err := client.Do(req); !errors.Is(err, netguard.ErrTargetBlocked) {
+		t.Fatalf("err = %v, want netguard.ErrTargetBlocked", err)
 	}
 	if got := dial.recorded(); len(got) != 0 {
 		t.Fatalf("must not dial after a failed lookup, dialed = %v", got)
@@ -265,8 +266,8 @@ func TestDelivererDefaultsToGuardedClient(t *testing.T) {
 	d := NewDeliverer(nil, 1, 0)
 	sub := WebhookSubscription{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"}}
 	err := d.Deliver(context.Background(), sub, testEvent())
-	if !errors.Is(err, ErrWebhookTargetBlocked) {
-		t.Fatalf("err = %v, want ErrWebhookTargetBlocked", err)
+	if !errors.Is(err, netguard.ErrTargetBlocked) {
+		t.Fatalf("err = %v, want netguard.ErrTargetBlocked", err)
 	}
 	if hits != 0 {
 		t.Fatalf("loopback receiver must never be reached, hits = %d", hits)

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/netip"
-	"net/url"
 	"strings"
 	"time"
 
@@ -99,44 +97,30 @@ var allowedEventTypes = map[string]bool{
 	mq.EventNotification: true, mq.EventWebhook: true,
 }
 
-// validateWebhookURL 拒绝非 https、环回、私有/保留网段与无主机名地址（SSRF 防护）。
-// 主机名会在写入期解析并校验全部地址，避免把明显指向内网的域名存进配置；
-// 真正出网时 worker 的拨号期校验仍是权威边界（DNS rebinding）。
-// 测试投递走同一校验，不能成为绕过入口。
+// validateWebhookURL 经 platform/netguard.ValidateURL 拒绝非 https、userinfo、保留后缀、
+// 环回/私有/保留网段与不可解析主机名（写入期预检；真正出网仍由 worker 的拨号期 netguard 守卫）。
 func (s *WebhookService) validateWebhookURL(ctx context.Context, raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", response.NewAPIError(response.CodeValidation, "webhook url must be https with a host", nil)
-	}
-	if u.User != nil {
-		return "", response.NewAPIError(response.CodeValidation, "webhook url must not contain credentials", nil)
-	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "" {
-		return "", response.NewAPIError(response.CodeValidation, "webhook url must be https with a host", nil)
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
-	}
-	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
-		if !netguard.IsPublicAddr(addr) {
-			return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
-		}
-		return u.String(), nil
-	}
-	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	lookup := net.DefaultResolver.LookupIPAddr
+	var lookup netguard.LookupFunc
 	if s != nil && s.lookup != nil {
 		lookup = s.lookup
 	}
-	addresses, err := lookup(lookupCtx, host)
-	if err != nil || len(addresses) == 0 {
-		return "", response.NewAPIError(response.CodeValidation, "webhook url host cannot be resolved", nil)
-	}
-	for _, address := range addresses {
-		if !netguard.IsPublicIP(address.IP) {
+	u, err := netguard.ValidateURL(ctx, raw, netguard.URLPolicy{
+		Schemes:    []string{"https"},
+		AllowIP:    true,
+		AllowPort:  true,
+		ResolveDNS: true,
+		Lookup:     lookup,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, netguard.ErrCredentialsNotAllowed):
+			return "", response.NewAPIError(response.CodeValidation, "webhook url must not contain credentials", nil)
+		case errors.Is(err, netguard.ErrResolveFailed):
+			return "", response.NewAPIError(response.CodeValidation, "webhook url host cannot be resolved", nil)
+		case errors.Is(err, netguard.ErrHostNotPublic), errors.Is(err, netguard.ErrTargetBlocked):
 			return "", response.NewAPIError(response.CodeValidation, "webhook url targets a private network", nil)
+		default:
+			return "", response.NewAPIError(response.CodeValidation, "webhook url must be https with a host", nil)
 		}
 	}
 	return u.String(), nil

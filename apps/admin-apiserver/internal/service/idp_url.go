@@ -1,45 +1,22 @@
 package service
 
 import (
-	"net"
-	"net/url"
+	"context"
+	"errors"
 	"strings"
 
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
 // IdP 配置里的 URL 是租户可控的出网目标：auth-service 会按这些地址做 OIDC 发现、
-// CAS 票据校验、LDAP 绑定、微信/支付宝取用户信息。写入时就在这里收紧，避免把 IAM
-// 变成访问内网、环回或云元数据的跳板（ADMIN-10）。
-//
-// 规则只有一套，不按 provider 各写一份：
-//   - 必须是带主机的绝对 URL，且不带 userinfo；
-//   - scheme 只接受调用方显式给出的集合（HTTP 类用 https，目录用 ldaps）；
-//   - 主机必须是公网 DNS 名：不接受 IP 字面量（含 IPv6）、保留后缀与云元数据主机名。
-//
-// 主机名合法性复用 domainverify.ValidDomain，与品牌资产 URL 保持同一套判定，
-// 不另立一套“看起来差不多”的正则。
-//
-// 这里只做写入期的静态校验；域名解析后仍可能指向内网，因此连接期的目标校验
-// 属于 auth-service 的职责（见 docs/TODO.md 的联邦出网加固条目）。
+// CAS 票据校验、LDAP 绑定、微信/支付宝取用户信息。写入期规则委托给共享深模块
+// platform/netguard.ValidateURL，不另立一套主机名或黑名单。
 const (
 	idpURLSchemeHTTPS = "https"
 	idpURLSchemeLDAPS = "ldaps"
 )
-
-// blockedIdPHosts 是形式上是主机名、但永远不该被当作公网 IdP 的名称。
-var blockedIdPHosts = map[string]struct{}{
-	"localhost":                {},
-	"metadata":                 {},
-	"metadata.google.internal": {},
-}
-
-// blockedIdPHostSuffixes 是保留给本地/内网的域名后缀。
-var blockedIdPHostSuffixes = []string{
-	".localhost", ".local", ".internal", ".localdomain", ".home.arpa", ".metadata",
-}
 
 // idpURLField 是一个待校验的 URL 字段：字段路径用于错误定位，schemes 是允许的 scheme 集合。
 type idpURLField struct {
@@ -59,45 +36,23 @@ func validateIdPURL(field, raw string, schemes ...string) *response.APIError {
 	if raw == "" {
 		return nil
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	_, err := netguard.ValidateURL(context.Background(), raw, netguard.URLPolicy{
+		Schemes:   schemes,
+		AllowPort: true,
+	})
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, netguard.ErrCredentialsNotAllowed):
+		return response.Invalid(field, "must not embed credentials")
+	case errors.Is(err, netguard.ErrSchemeNotAllowed):
+		return response.Invalid(field, "scheme must be "+strings.Join(schemes, " or "))
+	case errors.Is(err, netguard.ErrHostNotPublic), errors.Is(err, netguard.ErrTargetBlocked):
+		return response.Invalid(field, "must target a public hostname")
+	default:
 		return response.Invalid(field, "must be an absolute URL with a host")
 	}
-	if u.User != nil {
-		return response.Invalid(field, "must not embed credentials")
-	}
-	if !hasIdPScheme(u.Scheme, schemes) {
-		return response.Invalid(field, "scheme must be "+strings.Join(schemes, " or "))
-	}
-	host := strings.ToLower(u.Hostname())
-	if net.ParseIP(host) != nil {
-		return response.Invalid(field, "must use a hostname, not an IP address")
-	}
-	if !domainverify.ValidDomain(host) || isBlockedIdPHost(host) {
-		return response.Invalid(field, "must target a public hostname")
-	}
-	return nil
-}
-
-func hasIdPScheme(scheme string, allowed []string) bool {
-	for _, candidate := range allowed {
-		if strings.EqualFold(scheme, candidate) {
-			return true
-		}
-	}
-	return false
-}
-
-func isBlockedIdPHost(host string) bool {
-	if _, blocked := blockedIdPHosts[host]; blocked {
-		return true
-	}
-	for _, suffix := range blockedIdPHostSuffixes {
-		if strings.HasSuffix(host, suffix) {
-			return true
-		}
-	}
-	return false
 }
 
 // idpURLFields 列出该 provider 类型配置里全部 URL 字段。

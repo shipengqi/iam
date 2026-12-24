@@ -13,6 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -72,7 +73,7 @@ func domainError(message string) error {
 
 func (s *AppDomainService) Start(ctx context.Context, appID, name string) (DomainVerificationResult, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if !domainverify.ValidDomain(name) {
+	if !netguard.IsPublicDomain(name) {
 		return DomainVerificationResult{}, domainError("domain must be a public lowercase HTTPS hostname")
 	}
 	now := s.now()
@@ -119,7 +120,7 @@ func tenantFromContext(ctx context.Context) string {
 // 地址不可信都只让验证失败，绝不写入 verified。
 func (s *AppDomainService) Complete(ctx context.Context, appID, name string) (DomainVerificationResult, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if !domainverify.ValidDomain(name) {
+	if !netguard.IsPublicDomain(name) {
 		return DomainVerificationResult{}, domainError("domain must be a public lowercase HTTPS hostname")
 	}
 	row, err := s.repo.Get(ctx, appID, name)
@@ -161,7 +162,7 @@ func (s *AppDomainService) Complete(ctx context.Context, appID, name string) (Do
 // Status 读取当前状态，并在读取时推进到期/宽限期状态。
 func (s *AppDomainService) Status(ctx context.Context, appID, name string) (DomainVerificationResult, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if !domainverify.ValidDomain(name) {
+	if !netguard.IsPublicDomain(name) {
 		return DomainVerificationResult{}, domainError("domain must be a public lowercase HTTPS hostname")
 	}
 	row, err := s.repo.Get(ctx, appID, name)
@@ -190,7 +191,7 @@ func (s *AppDomainService) Status(ctx context.Context, appID, name string) (Doma
 // HasUsableHost 是 AppService 注册 audience 时的 host 校验入口。
 func (s *AppDomainService) HasUsableHost(ctx context.Context, appID, host string) (bool, error) {
 	host = strings.ToLower(strings.TrimSpace(host))
-	if !domainverify.ValidDomain(host) {
+	if !netguard.IsPublicDomain(host) {
 		return false, nil
 	}
 	hosts, err := s.repo.UsableHosts(ctx, appID, s.now())

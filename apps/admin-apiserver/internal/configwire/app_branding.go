@@ -1,13 +1,13 @@
 package configwire
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strings"
 
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/domainverify"
 	"github.com/iam-platform/iam/packages/go/platform/appbranding"
+	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -48,8 +48,8 @@ func DecodeAppBrandingDraft(raw []byte) (appbranding.Overlay, string, error) {
 }
 
 // appBrandURL 收紧应用 Logo/Favicon：同源路径或 https 公网主机名，
-// 禁 IP 直连、端口、userinfo、本机/云元数据主机与 data:。
-// 主机名判定复用 domainverify.ValidDomain，不另立一套规则。
+// 禁 IP 直连、端口、userinfo、本机/内网/云元数据主机与 data:。
+// 主机名与保留后缀判定统一委托给 platform/netguard.ValidateURL。
 func appBrandURL(path string, raw json.RawMessage) error {
 	if err := text(2048)(path, raw); err != nil {
 		return err
@@ -62,16 +62,15 @@ func appBrandURL(path string, raw json.RawMessage) error {
 	if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") {
 		return nil
 	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "https" || parsed.User != nil ||
-		parsed.Port() != "" || !domainverify.ValidDomain(parsed.Host) {
+	if _, err := netguard.ValidateURL(context.Background(), value, netguard.URLPolicy{
+		Schemes:   []string{"https"},
+		AllowIP:   false,
+		AllowPort: false,
+	}); err != nil {
+		if errors.Is(err, netguard.ErrHostNotPublic) || errors.Is(err, netguard.ErrTargetBlocked) {
+			return response.Invalid(path, "host is not a public address")
+		}
 		return response.Invalid(path, "must be an https public host or a same-origin path")
-	}
-	host := parsed.Host
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		host == "metadata.google.internal" || host == "metadata" ||
-		strings.HasSuffix(host, ".metadata") {
-		return response.Invalid(path, "host is not a public address")
 	}
 	return nil
 }
