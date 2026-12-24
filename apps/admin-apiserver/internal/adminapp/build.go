@@ -143,9 +143,10 @@ func Build(infra Infra) (*App, error) {
 	abacRepo := repository.NewGormABACPolicyStore(store)
 	abacSvc := service.NewABACService(abacRepo, nil)
 	rbacRepo := repository.NewGormRBACRepository(store)
+	roleAuthority := service.NewRoleAuthority(rbacRepo, rbacRepo, rbacRepo, scopeResolver)
 	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopeResolver, repository.NewGormRoleDelegationRepository(store))
 	groupGrantSvc := service.NewGroupGrantService(
-		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store), scopeResolver)
+		repository.NewGormGroupGrantRepository(store), groupgrant.NewReader(store), scopeResolver, roleAuthority)
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store), scopeResolver)
 	appRepo := repository.NewGormAppRepository(store)
 	rbacSvc.WithServiceAccounts(appRepo)

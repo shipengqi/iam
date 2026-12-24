@@ -98,7 +98,7 @@ func grantFixture(t *testing.T, scopes service.ScopeResolver) (*service.GroupGra
 	})
 	svc := service.NewGroupGrantService(repo, fakeEffective{bindings: []iamrbac.RoleBinding{
 		{TenantID: "t1", Subject: "u1", Role: "reader"},
-	}}, scopes)
+	}}, scopes, service.NewRoleAuthority(repo, repo, repo, scopes))
 	return svc, repo
 }
 
@@ -153,7 +153,8 @@ func TestGroupGrantServiceValidationAndLifecycle(t *testing.T) {
 
 func TestGroupGrantServiceTenantAndReaderFailClosed(t *testing.T) {
 	repo := repository.NewMemoryGroupGrantRepository()
-	svc := service.NewGroupGrantService(repo, nil, testsupport.TenantWideScope{})
+	svc := service.NewGroupGrantService(repo, nil, testsupport.TenantWideScope{},
+		service.NewRoleAuthority(repo, repo, repo, testsupport.TenantWideScope{}))
 	if _, err := svc.Create(context.Background(), service.GroupBindingInput{GroupID: "g1", RoleID: "r1"}); !errors.Is(err, db.ErrTenantContextMissing) {
 		t.Fatalf("create without tenant = %v", err)
 	}
@@ -248,7 +249,8 @@ func TestGroupGrantSkipsDenyPermissionsInSupersetCheck(t *testing.T) {
 	repo.SeedRolePermissions("r1", domain.Permission{
 		ID: "p1", TenantID: "t1", Code: "audit:read", Resource: "audit", Action: "read", Effect: "deny",
 	})
-	svc := service.NewGroupGrantService(repo, nil, tenantWideGroupManager())
+	scopes := tenantWideGroupManager()
+	svc := service.NewGroupGrantService(repo, nil, scopes, service.NewRoleAuthority(repo, repo, repo, scopes))
 	if _, err := svc.Create(grantCtx(), service.GroupBindingInput{GroupID: "g1", RoleID: "r1"}); err != nil {
 		t.Fatalf("deny-only role must be bindable: %v", err)
 	}
@@ -269,12 +271,14 @@ func TestGroupGrantSupersetFollowsRoleInheritance(t *testing.T) {
 	})
 
 	// 只持有直接权限 user:read：继承来的 user:delete 仍应拦住这次绑定。
-	svc := service.NewGroupGrantService(repo, nil, tenantWideGroupManager("user:read"))
+	scopesRead := tenantWideGroupManager("user:read")
+	svc := service.NewGroupGrantService(repo, nil, scopesRead, service.NewRoleAuthority(repo, repo, repo, scopesRead))
 	_, err := svc.Create(grantCtx(), service.GroupBindingInput{GroupID: "g1", RoleID: "r_child"})
 	assertForbidden(t, err)
 
 	// 两级的权限都持有才放行。
-	svc = service.NewGroupGrantService(repo, nil, tenantWideGroupManager("user:read", "user:delete"))
+	scopesFull := tenantWideGroupManager("user:read", "user:delete")
+	svc = service.NewGroupGrantService(repo, nil, scopesFull, service.NewRoleAuthority(repo, repo, repo, scopesFull))
 	if _, err := svc.Create(grantCtx(), service.GroupBindingInput{GroupID: "g1", RoleID: "r_child"}); err != nil {
 		t.Fatalf("full superset must be accepted: %v", err)
 	}

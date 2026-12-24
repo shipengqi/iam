@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
@@ -117,7 +118,7 @@ func (s *RBACAdminService) PublishDelegation(ctx context.Context, in DelegationI
 		RoleID: in.RoleID, ScopeType: in.ScopeType, OrgID: in.OrgID, Inherit: in.Inherit,
 	}
 	if err := s.catalog.Create(ctx, e); err != nil {
-		if err == repository.ErrDelegationScope || strings.Contains(err.Error(), "delegation:") {
+		if errors.Is(err, repository.ErrDelegationScope) {
 			return nil, errValidation("delegation source does not contain the complete target scope")
 		}
 		return nil, mapNotFound(err, "delegation reference not found")
@@ -342,47 +343,19 @@ func (s *RBACAdminService) validateParent(ctx context.Context, tenantID string, 
 }
 
 func (s *RBACAdminService) authorizeInheritedPermissions(ctx context.Context, roleScope string, ancestors []rbac.RoleNode, effect string) error {
-	checked := map[string]bool{}
-	for _, anc := range ancestors {
-		links, err := s.repo.ListRolePermissions(ctx, anc.ID)
-		if err != nil {
-			return err
-		}
-		for _, link := range links {
-			if checked[link.PermissionID] {
-				continue
-			}
-			checked[link.PermissionID] = true
-			p, err := s.repo.GetPermission(ctx, link.PermissionID)
-			if err != nil {
-				return mapNotFound(err, "permission not found")
-			}
-			if rbac.NormalizeEffect(p.Effect) != effect {
-				continue
-			}
-			if err := s.authorizePermissionAuthority(ctx, roleScope, p); err != nil {
-				return err
-			}
-		}
+	if len(ancestors) == 0 {
+		return nil
 	}
-	return nil
+	ids := make([]string, 0, len(ancestors))
+	for _, anc := range ancestors {
+		ids = append(ids, anc.ID)
+	}
+	return s.authority.AuthorizeRolesPermissions(ctx, roleScope, ids, effect)
 }
 
-// authorizePermissionAuthority is the single permission-superset gate shared by
-// GrantPermission, RevokePermission (for deny rows), DeletePermission (for deny
-// rows), and role inheritance changes.
+// authorizePermissionAuthority delegates to the shared RoleAuthority permission-superset gate.
 func (s *RBACAdminService) authorizePermissionAuthority(ctx context.Context, roleScope string, p *domain.Permission) error {
-	scope, err := s.resolveScope(ctx, p.Code, rbac.ActionForPermissionCode(p.Code, p.Action))
-	if err != nil {
-		return err
-	}
-	if scope.Empty() {
-		return forbidden("cannot grant a permission the operator does not hold")
-	}
-	if roleScope == domain.ScopeTenant && !scope.TenantWide {
-		return forbidden("granting a permission on a tenant-scope role requires tenant-wide authority")
-	}
-	return nil
+	return s.authority.AuthorizePermission(ctx, roleScope, p)
 }
 
 // authorizePermissionGrant caps the permission set a role maintainer may add:

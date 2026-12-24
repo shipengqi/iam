@@ -283,8 +283,11 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 		MemberSvc:    service.NewMemberService(members, TenantWideScope{}),
 		ABACSvc:      service.NewABACService(nil, nil),
 		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository(), TenantWideScope{}, NoopDelegationCatalog{}),
-		GroupGrantSvc: service.NewGroupGrantService(
-			repository.NewMemoryGroupGrantRepository(), nil, TenantWideScope{}),
+		GroupGrantSvc: func() *service.GroupGrantService {
+			repo := repository.NewMemoryGroupGrantRepository()
+			return service.NewGroupGrantService(repo, nil, TenantWideScope{},
+				service.NewRoleAuthority(repo, repo, repo, TenantWideScope{}))
+		}(),
 		AppSvc:           service.NewAppService(nil),
 		AnalyticsSvc:     service.NewAnalyticsService(nil),
 		PendingSvc:       service.NewPendingService(nil),

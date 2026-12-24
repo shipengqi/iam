@@ -70,7 +70,8 @@ func TestGroupBindingCreateRequiresTenantWideAuthority(t *testing.T) {
 
 	build := func(scopes service.ScopeResolver) http.Handler {
 		deps := fullRouterDeps(nil, nil, nil, nil, nil)
-		deps.GroupGrantSvc = service.NewGroupGrantService(repo, groupGrantEffectiveStub{}, scopes)
+		deps.GroupGrantSvc = service.NewGroupGrantService(repo, groupGrantEffectiveStub{}, scopes,
+			service.NewRoleAuthority(repo, repo, repo, scopes))
 		return handler.NewRouter(deps)
 	}
 

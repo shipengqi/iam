@@ -22,12 +22,13 @@ type ServiceAccountLookup interface {
 }
 
 type RBACAdminService struct {
-	repo    repository.RBACRepository
-	users   repository.UserRepository // 用于校验绑定引用实体属于当前租户
-	orgs    repository.OrgRepository
-	apps    ServiceAccountLookup
-	scopes  ScopeResolver     // D2: authoritative data scope for management actions
-	catalog DelegationCatalog // D2: paired role/scope delegation catalog
+	repo      repository.RBACRepository
+	authority *RoleAuthority
+	users     repository.UserRepository // 用于校验绑定引用实体属于当前租户
+	orgs      repository.OrgRepository
+	apps      ServiceAccountLookup
+	scopes    ScopeResolver     // D2: authoritative data scope for management actions
+	catalog   DelegationCatalog // D2: paired role/scope delegation catalog
 }
 
 // NewRBACAdminService requires the complete authority graph at construction.
@@ -39,7 +40,11 @@ func NewRBACAdminService(repo repository.RBACRepository, users repository.UserRe
 	if users == nil || orgs == nil || scopes == nil || catalog == nil {
 		panic("service: RBAC entity lookup and delegation authority are required")
 	}
-	return &RBACAdminService{repo: repo, users: users, orgs: orgs, scopes: scopes, catalog: catalog}
+	var authority *RoleAuthority
+	if repo != nil {
+		authority = NewRoleAuthority(repo, repo, repo, scopes)
+	}
+	return &RBACAdminService{repo: repo, authority: authority, users: users, orgs: orgs, scopes: scopes, catalog: catalog}
 }
 
 // WithServiceAccounts 注入机器主体查询 seam；未注入时 svc_ subject 绑定被拒绝（fail-closed）。

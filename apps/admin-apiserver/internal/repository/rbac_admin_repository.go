@@ -17,36 +17,57 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RBACRepository 提供角色 / 权限点 / 绑定 / 角色-权限关联的租户级 CRUD。
-// 所有写操作经 tenantForDeclared 守卫，防止跨租户篡改。
-// 集合读把调用方的组织数据范围下推到 SQL，而不是先取全租户再在内存里筛。
-type RBACRepository interface {
-	// Roles
+// RoleStore 是角色定义的租户级持久化 seam。
+type RoleStore interface {
 	CreateRole(ctx context.Context, role *domain.Role) error
 	GetRole(ctx context.Context, id string) (*domain.Role, error)
 	ListRoles(ctx context.Context, q string, scope datascope.Scope, offset, limit int, orgID string) ([]domain.Role, int64, error)
 	UpdateRole(ctx context.Context, role *domain.Role) error
 	DeleteRole(ctx context.Context, id string) error
-	// Permissions
+}
+
+// PermissionStore 是权限点定义的租户级持久化 seam。
+type PermissionStore interface {
 	CreatePermission(ctx context.Context, p *domain.Permission) error
 	GetPermission(ctx context.Context, id string) (*domain.Permission, error)
+	ListPermissionsByIDs(ctx context.Context, ids []string) ([]domain.Permission, error)
 	ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error)
 	DeletePermission(ctx context.Context, id string) error
-	// Bindings
+}
+
+// RoleBindingStore 是用户-角色绑定的租户级持久化 seam。
+type RoleBindingStore interface {
 	CreateBinding(ctx context.Context, b *domain.RoleBinding) error
 	GetBinding(ctx context.Context, id string) (*domain.RoleBinding, error)
 	ListBindings(ctx context.Context, userID string, scope datascope.Scope) ([]domain.RoleBinding, error)
 	ListBindingsPage(ctx context.Context, userID, roleID, q string, scope datascope.Scope, offset, limit int) ([]domain.RoleBinding, int64, error)
 	DeleteBinding(ctx context.Context, id string) error
-	// Role-Permission
+}
+
+// RolePermissionStore 是角色-权限关联的租户级持久化 seam。
+type RolePermissionStore interface {
 	GrantPermission(ctx context.Context, tenantID, roleID, permissionID string) error
 	RevokePermission(ctx context.Context, tenantID, roleID, permissionID string) error
 	ListRolePermissions(ctx context.Context, roleID string) ([]domain.RolePermission, error)
+	ListRolePermissionIDsByRoles(ctx context.Context, roleIDs []string) (map[string][]string, error)
 	SetRolePermissions(ctx context.Context, tenantID, roleID string, current, target []string, authorize func(context.Context, []string, []string) error) ([]string, int64, error)
-	// Role exclusions (SoD)
+}
+
+// RoleExclusionStore 是 SoD 互斥角色规则的租户级持久化 seam。
+type RoleExclusionStore interface {
 	CreateRoleExclusion(ctx context.Context, e *domain.RoleExclusion) error
 	ListRoleExclusions(ctx context.Context, tenantID string) ([]domain.RoleExclusion, error)
 	DeleteRoleExclusion(ctx context.Context, id string) error
+}
+
+// RBACRepository 组合五个窄能力 seam，供 RBACAdminService 与装配层使用。
+// 所有写操作经 tenantForDeclared 守卫，集合读把调用方组织数据范围下推到 SQL。
+type RBACRepository interface {
+	RoleStore
+	PermissionStore
+	RoleBindingStore
+	RolePermissionStore
+	RoleExclusionStore
 }
 
 // GormRBACRepository 是 RBACRepository 的 GORM 实现。
@@ -280,6 +301,22 @@ func (r *GormRBACRepository) GetPermission(ctx context.Context, id string) (*dom
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ListPermissionsByIDs 批量读取权限点定义，避免继承链与角色超集校验逐条回查。
+func (r *GormRBACRepository) ListPermissionsByIDs(ctx context.Context, ids []string) ([]domain.Permission, error) {
+	if len(ids) == 0 {
+		return []domain.Permission{}, nil
+	}
+	s, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Permission
+	if err := s.Where("id IN ?", ids).Find(&out).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *GormRBACRepository) ListPermissions(ctx context.Context, q string, offset, limit int) ([]domain.Permission, int64, error) {

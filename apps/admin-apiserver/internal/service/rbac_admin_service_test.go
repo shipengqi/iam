@@ -81,6 +81,9 @@ func (r *stubRBACRepo) CreatePermission(context.Context, *domain.Permission) err
 func (r *stubRBACRepo) GetPermission(context.Context, string) (*domain.Permission, error) {
 	panic("unexpected")
 }
+func (r *stubRBACRepo) ListPermissionsByIDs(context.Context, []string) ([]domain.Permission, error) {
+	panic("unexpected")
+}
 func (r *stubRBACRepo) ListPermissions(_ context.Context, _ string, offset, limit int) ([]domain.Permission, int64, error) {
 	rows := append([]domain.Permission(nil), r.permissionsPage...)
 	total := int64(len(rows))

@@ -45,17 +45,23 @@ type GroupGrantService struct {
 	repo      repository.GroupGrantRepository
 	effective GroupEffectiveReader
 	scopes    ScopeResolver
+	authority RoleGrantAuthorizer
 }
 
-func NewGroupGrantService(repo repository.GroupGrantRepository, effective GroupEffectiveReader, scopes ScopeResolver) *GroupGrantService {
+func NewGroupGrantService(
+	repo repository.GroupGrantRepository,
+	effective GroupEffectiveReader,
+	scopes ScopeResolver,
+	authority RoleGrantAuthorizer,
+) *GroupGrantService {
 	if repo == nil {
 		panic("service: group grant repository is required")
 	}
-	// 缺少权威范围时不能降级成「放行」：组绑定是提权原语，必须 fail-closed。
-	if scopes == nil {
-		panic("service: group grant scope resolver is required")
+	// 缺少权威范围或角色权限超集判定器时不能降级成「放行」：组绑定是提权原语，必须 fail-closed。
+	if scopes == nil || authority == nil {
+		panic("service: group grant scope resolver and role authority are required")
 	}
-	return &GroupGrantService{repo: repo, effective: effective, scopes: scopes}
+	return &GroupGrantService{repo: repo, effective: effective, scopes: scopes, authority: authority}
 }
 
 type GroupBindingInput struct {
@@ -77,30 +83,10 @@ func (s *GroupGrantService) tenantAuthority(ctx context.Context, routeID string)
 		"group role bindings are tenant-level objects and require tenant-level authority")
 }
 
-// authorizeRoleGrant 是权限超集校验：调用方必须自己持有角色携带的每条
-// 权限（含继承链上的），且是租户级持有。否则一个只拿到 group-binding:create
-// 的运维账号就能把任意高权角色挂到组上，再由组成员身份间接获得这些权限。
-//
-// deny 权限不产生能力，只削减能力，因此不需要持有即可挂载。
+// authorizeRoleGrant 委托给统一的 RoleAuthority 校验调用方是否租户级持有角色
+// （含继承链）携带的每条 allow 权限。
 func (s *GroupGrantService) authorizeRoleGrant(ctx context.Context, roleID string) error {
-	permissions, err := s.repo.EffectiveRolePermissions(ctx, roleID)
-	if err != nil {
-		return err
-	}
-	gate := datascope.NewGate(s.scopes)
-	for _, permission := range permissions {
-		if iamrbac.NormalizeEffect(permission.Effect) == "deny" {
-			continue
-		}
-		scope, err := gate.ResolvePermission(ctx, permission.Code, iamrbac.ActionForPermissionCode(permission.Code, permission.Action))
-		if err != nil {
-			return err
-		}
-		if !scope.TenantWide {
-			return forbidden("cannot grant a role carrying permissions the operator does not hold tenant-wide")
-		}
-	}
-	return nil
+	return s.authority.AuthorizeTenantWideRoleGrant(ctx, roleID)
 }
 
 func (s *GroupGrantService) Create(ctx context.Context, in GroupBindingInput) (*domain.GroupRoleBinding, error) {

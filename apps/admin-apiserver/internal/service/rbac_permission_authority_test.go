@@ -49,6 +49,16 @@ func (r *permissionAuthorityRepo) ListRolePermissions(_ context.Context, roleID 
 	return append([]domain.RolePermission(nil), r.rolePerms[roleID]...), nil
 }
 
+func (r *permissionAuthorityRepo) ListRolePermissionIDsByRoles(_ context.Context, roleIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(roleIDs))
+	for _, roleID := range roleIDs {
+		for _, link := range r.rolePerms[roleID] {
+			out[roleID] = append(out[roleID], link.PermissionID)
+		}
+	}
+	return out, nil
+}
+
 func (r *permissionAuthorityRepo) CreatePermission(_ context.Context, p *domain.Permission) error {
 	r.created = append(r.created, p)
 	return nil
@@ -61,6 +71,16 @@ func (r *permissionAuthorityRepo) GetPermission(_ context.Context, id string) (*
 	}
 	clone := *p
 	return &clone, nil
+}
+
+func (r *permissionAuthorityRepo) ListPermissionsByIDs(_ context.Context, ids []string) ([]domain.Permission, error) {
+	out := make([]domain.Permission, 0, len(ids))
+	for _, id := range ids {
+		if p, ok := r.permissions[id]; ok {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
 }
 
 func (r *permissionAuthorityRepo) DeletePermission(_ context.Context, id string) error {

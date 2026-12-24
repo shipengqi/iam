@@ -25,7 +25,8 @@ func TestGroupGrantRoutesCreateListEffectiveRevoke(t *testing.T) {
 	repo.Seed(domain.SCIMGroup{ID: "g1", TenantID: "t1", DisplayName: "Readers"},
 		domain.Role{ID: "r1", TenantID: "t1", Code: "reader", ScopeType: domain.ScopeTenant})
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
-	deps.GroupGrantSvc = service.NewGroupGrantService(repo, groupGrantEffectiveStub{}, testsupport.TenantWideScope{})
+	deps.GroupGrantSvc = service.NewGroupGrantService(repo, groupGrantEffectiveStub{}, testsupport.TenantWideScope{},
+		service.NewRoleAuthority(repo, repo, repo, testsupport.TenantWideScope{}))
 	router := handler.NewRouter(deps)
 
 	created := doJSON(t, router, http.MethodPost, "/api/v1/group-bindings",
