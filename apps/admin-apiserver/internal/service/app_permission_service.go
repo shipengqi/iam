@@ -144,6 +144,19 @@ func (s *AppPermissionService) applyOnce(ctx context.Context, appID string, in A
 	if err != nil {
 		return nil, err
 	}
+	// 上限覆盖 active + deprecated 历史总和：新清单提交的 active 与保留的 deprecated
+	// 合并去重后不得超过 MaxAppPermissionPoints，防止反复换名造成表膨胀。
+	distinctCodes := make(map[string]struct{}, len(points)+len(previous))
+	for _, point := range points {
+		distinctCodes[point.Code] = struct{}{}
+	}
+	for _, prev := range previous {
+		distinctCodes[prev.Code] = struct{}{}
+	}
+	if len(distinctCodes) > MaxAppPermissionPoints {
+		return nil, response.NewAPIError(response.CodeValidation,
+			fmt.Sprintf("total permission points (active + deprecated) exceed limit %d", MaxAppPermissionPoints), nil)
+	}
 	audit := repository.AuditFact{
 		Action:   "app.permission_points.apply",
 		Resource: "app_permission_point",

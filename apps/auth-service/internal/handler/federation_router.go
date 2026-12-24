@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/federation"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -67,7 +68,7 @@ func (r *FederationRouter) routes() { r.routesOn(r.surface) }
 
 func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
 	isBrowserNav := func(path string) bool {
-		return strings.HasSuffix(path, "/callback") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/acs")
+		return strings.HasSuffix(path, "/callback") || strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/acs") || strings.HasSuffix(path, "/slo")
 	}
 	tenantRoute := func(method, path string, handler gin.HandlerFunc) httpsurface.Route {
 		return httpsurface.Route{Method: method, Path: path,
@@ -91,6 +92,8 @@ func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
 		tenantRoute(http.MethodPost, "/api/v1/federation/:key/unlink", r.unlink),
 		tenantRoute(http.MethodGet, "/saml/:key/metadata", r.metadata),
 		tenantRoute(http.MethodPost, "/saml/:key/acs", r.samlACS),
+		tenantRoute(http.MethodGet, "/saml/:key/slo", r.samlSLO),
+		tenantRoute(http.MethodPost, "/saml/:key/slo", r.samlSLO),
 		// 路径租户变体：浏览器跳转与外部 IdP 回调/SAML POST 无法携带 X-Tenant-ID，
 		// 必须走 /t/:tenantID/...（与 OIDC 路由一致）。
 		pathTenantRoute(http.MethodGet, "/api/v1/federation/providers", r.list),
@@ -102,6 +105,8 @@ func (r *FederationRouter) routesOn(s *httpsurface.Surface) {
 		pathTenantRoute(http.MethodPost, "/api/v1/federation/:key/unlink", r.unlink),
 		pathTenantRoute(http.MethodGet, "/saml/:key/metadata", r.metadata),
 		pathTenantRoute(http.MethodPost, "/saml/:key/acs", r.samlACS),
+		pathTenantRoute(http.MethodGet, "/saml/:key/slo", r.samlSLO),
+		pathTenantRoute(http.MethodPost, "/saml/:key/slo", r.samlSLO),
 	)
 }
 
@@ -192,6 +197,23 @@ func writeFederationPostForm(w http.ResponseWriter, result federation.BeginResul
 
 func (r *FederationRouter) callback(c *gin.Context) {
 	r.finish(c, c.Param("key"), c.Query("state"))
+}
+
+func (r *FederationRouter) samlSLO(c *gin.Context) {
+	tenantID := r.surface.TenantID(c.Request)
+	res, err := r.service.SAMLSLO(c.Request.Context(), tenantID, c.Param("key"), c.Request)
+	if err != nil {
+		httpsurface.Fail(c, federationError(err))
+		return
+	}
+	if res.IsRequest {
+		sessionissue.Clear(c.Writer, r.surface.CookieSecure(c.Request))
+	}
+	if res.RedirectURL != "" && strings.TrimSpace(c.Query("format")) != "json" {
+		http.Redirect(c.Writer, c.Request, res.RedirectURL, http.StatusFound)
+		return
+	}
+	response.OK(c.Writer, map[string]any{"logged_out": true, "redirect_url": res.RedirectURL})
 }
 
 func (r *FederationRouter) samlACS(c *gin.Context) {

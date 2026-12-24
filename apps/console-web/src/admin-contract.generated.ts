@@ -49,6 +49,8 @@ export const ROUTES = {
   "updateIdP": { method: "PUT", path: "/api/v1/identity-providers/{key}", scope: "tenant" },
   "deleteIdP": { method: "DELETE", path: "/api/v1/identity-providers/{key}", scope: "tenant" },
   "createIdentityMapping": { method: "POST", path: "/api/v1/identity-mappings", scope: "tenant" },
+  "listIdentityMappings": { method: "GET", path: "/api/v1/users/{id}/identities", scope: "tenant" },
+  "deleteIdentityMapping": { method: "DELETE", path: "/api/v1/users/{id}/identities/{identity_id}", scope: "tenant" },
   "createSCIMToken": { method: "POST", path: "/api/v1/scim-tokens", scope: "tenant" },
   "listSCIMTokens": { method: "GET", path: "/api/v1/scim-tokens", scope: "tenant" },
   "revokeSCIMToken": { method: "DELETE", path: "/api/v1/scim-tokens/{id}", scope: "tenant" },

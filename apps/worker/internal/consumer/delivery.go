@@ -2,13 +2,16 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -211,4 +214,81 @@ func (s *DeliveryStore) Records(ctx context.Context, tenantID, eventID string) (
 		return q.Where("tenant_id = ? AND event_id = ?", tenantID, eventID).Order("id").Find(&rows).Error
 	})
 	return rows, err
+}
+
+// DueEvents 查找已到期且仍可重试的 delivery_records 对应的原始 outbox 事件。
+// 当 MQ 消息已被丢弃或 broker 重启导致退避中的目标失去重投时，后台扫描器借此补投，
+// 并由 Plan 保证只重试到期未完成的目标、绝不重发已成功目标。
+func (s *DeliveryStore) DueEvents(ctx context.Context, now time.Time, limit int) ([]mq.Event, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var events []mq.Event
+	err := withSystemDB(ctx, s.store, "due delivery retry scan", func(q *gorm.DB) error {
+		var keys []struct {
+			TenantID string
+			EventID  string
+		}
+		if err := q.Model(&DeliveryRecord{}).
+			Select("DISTINCT tenant_id, event_id").
+			Where("status IN ? AND next_attempt_at <= ?", retryableDeliveryStatuses, now.UTC()).
+			Limit(limit).
+			Scan(&keys).Error; err != nil {
+			return err
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(keys))
+		for _, k := range keys {
+			ids = append(ids, k.EventID)
+		}
+		var outboxes []uow.Outbox
+		if err := q.Where("id IN ?", ids).Find(&outboxes).Error; err != nil {
+			return err
+		}
+		for _, row := range outboxes {
+			var ev mq.Event
+			if err := json.Unmarshal([]byte(row.EventJSON), &ev); err != nil {
+				continue
+			}
+			events = append(events, ev)
+		}
+		return nil
+	})
+	return events, err
+}
+
+// RunRetryScanner 周期扫描到期未完成的 delivery_records 并经 Dispatcher 重试。
+func (s *DeliveryStore) RunRetryScanner(ctx context.Context, dispatcher *Dispatcher, interval time.Duration, logger *slog.Logger) error {
+	if s == nil || dispatcher == nil {
+		return nil
+	}
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			events, err := s.DueEvents(ctx, time.Now().UTC(), 50)
+			if err != nil {
+				if logger != nil && !errors.Is(err, context.Canceled) {
+					logger.Warn("delivery retry scan failed", "error", err)
+				}
+				continue
+			}
+			for _, ev := range events {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err := dispatcher.Handle(ctx, ev); err != nil && logger != nil {
+					logger.Warn("delivery retry attempt deferred", "event_id", ev.ID, "type", ev.Type, "error", err)
+				}
+			}
+		}
+	}
 }

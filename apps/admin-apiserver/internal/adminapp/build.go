@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -183,7 +185,32 @@ func Build(infra Infra) (*App, error) {
 	appPermissionSvc := service.NewAppPermissionService(
 		repository.NewGormAppPermissionRepository(store), appRepo)
 	appDomainRouter := appdomain.NewRouter(infra.AuthClient, appRepo, domainSvc)
-	app := &App{shutdown: appDomainRouter.Shutdown}
+	// 跨租户域名生命周期定时复验：自动推进到期状态并对待复验域名执行一次复验。
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	lifecycleDone := make(chan struct{})
+	go func() {
+		defer close(lifecycleDone)
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-lifecycleCtx.Done():
+				return
+			case <-ticker.C:
+				if err := domainSvc.ApplyLifecycle(lifecycleCtx, 50); err != nil && !errors.Is(err, context.Canceled) {
+					slog.Warn("app domain lifecycle sweep failed", "error", err)
+				}
+			}
+		}
+	}()
+	app := &App{shutdown: func(ctx context.Context) error {
+		lifecycleCancel()
+		select {
+		case <-lifecycleDone:
+		case <-ctx.Done():
+		}
+		return appDomainRouter.Shutdown(ctx)
+	}}
 	router := handler.NewCombinedRouter(adminRouter, scim.NewRouter(
 		userSvc, userRepo, tokenRepo,
 		repository.NewGormSCIMGroupRepository(store),

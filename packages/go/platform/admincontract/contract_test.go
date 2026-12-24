@@ -7,8 +7,8 @@ import (
 )
 
 func TestRoutesWellFormed(t *testing.T) {
-	if len(Routes) != 99 {
-		t.Fatalf("route count = %d, want 99", len(Routes))
+	if len(Routes) != 101 {
+		t.Fatalf("route count = %d, want 101", len(Routes))
 	}
 	ids := map[string]bool{}
 	endpoints := map[string]bool{}
@@ -255,8 +255,8 @@ func TestRouteForAndDataScopeCounts(t *testing.T) {
 			t.Fatalf("RouteFor(%s, %s) = %+v ok=%v, want %+v", route.Method, route.Path, got, ok, route)
 		}
 	}
-	if counts[DataScopePlatform] != 7 || counts[DataScopeOrgScoped] != 19 || counts[DataScopeTenantOnly] != 73 {
-		t.Fatalf("data scope counts = %+v, want platform=7 org_scoped=19 tenant_only=73", counts)
+	if counts[DataScopePlatform] != 7 || counts[DataScopeOrgScoped] != 19 || counts[DataScopeTenantOnly] != 75 {
+		t.Fatalf("data scope counts = %+v, want platform=7 org_scoped=19 tenant_only=75", counts)
 	}
 	if _, ok := RouteFor(string(MethodGet), "/api/v1/not-declared"); ok {
 		t.Fatal("undeclared route must fail closed")

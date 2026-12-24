@@ -120,7 +120,9 @@ func (r *Router) routes() {
 	base := "/scim/v2"
 	r.engine.GET(base+"/ServiceProviderConfig", r.serviceProviderConfig)
 	r.engine.GET(base+"/ResourceTypes", r.resourceTypes)
+	r.engine.GET(base+"/ResourceTypes/:id", r.getResourceType)
 	r.engine.GET(base+"/Schemas", r.schemas)
+	r.engine.GET(base+"/Schemas/:id", r.getSchema)
 	r.engine.GET(base+"/Users", r.listUsers)
 	r.engine.POST(base+"/Users", r.createUser)
 	r.engine.GET(base+"/Users/:id", r.getUser)

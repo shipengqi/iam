@@ -71,8 +71,8 @@ func TestEveryTenantOnlyRouteRejectsOrgScopedCaller(t *testing.T) {
 			}
 		})
 	}
-	if checked != 73 {
-		t.Fatalf("checked %d TenantOnly routes, want 73", checked)
+	if checked != 75 {
+		t.Fatalf("checked %d TenantOnly routes, want 75", checked)
 	}
 }
 

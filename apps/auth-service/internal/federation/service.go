@@ -402,6 +402,29 @@ func federatedContext(tenantID string, user *domain.User) authn.Context {
 	return authn.NewContext(tenantID, user.ID, user.CredentialVersion, time.Now().UTC(), authn.MethodFederated)
 }
 
+// SAMLSLO 处理 IdP 发起的 SAML LogoutRequest 或回调的 LogoutResponse。
+func (s *Service) SAMLSLO(ctx context.Context, tenantID, key string, req *http.Request) (SLOResult, error) {
+	if _, err := s.sessionIss.Admit(ctx, tenantID); err != nil {
+		return SLOResult{}, err
+	}
+	provider, err := s.providers.Get(ctx, tenantID, key)
+	if err != nil {
+		return SLOResult{}, err
+	}
+	if provider.Type != "saml" {
+		return SLOResult{}, ErrProviderNotFound
+	}
+	cfg, err := domain.ParseIdPConfig(provider.Config)
+	if err != nil {
+		return SLOResult{}, err
+	}
+	samlProvider, ok := s.adapters["saml"].(*SAMLProvider)
+	if !ok {
+		return SLOResult{}, ErrProviderNotFound
+	}
+	return samlProvider.HandleSLO(provider, cfg, req)
+}
+
 // Metadata 返回指定 SAML Provider 的 SP 元数据。
 func (s *Service) Metadata(ctx context.Context, tenantID, key string) ([]byte, error) {
 	if _, err := s.sessionIss.Admit(ctx, tenantID); err != nil {

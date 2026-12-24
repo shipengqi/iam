@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -120,6 +121,13 @@ func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
 		if err != nil {
 			return err
 		}
+		var prev domain.App
+		if err := s.First(&prev, "id = ?", app.ID).Error; err != nil {
+			if isNotFound(err) {
+				return ErrNotFound
+			}
+			return err
+		}
 		res := s.Model(&domain.App{}).Where("id = ?", app.ID).Updates(map[string]any{
 			"name":                                 app.Name,
 			"service_account_id":                   serviceAccountID,
@@ -143,6 +151,14 @@ func (r *GormAppRepository) Update(ctx context.Context, app *domain.App) error {
 		if res.RowsAffected == 0 {
 			return ErrNotFound
 		}
+		// 应用从 client_credentials 转换或更换机器主体时，同事务撤销旧服务账号的孤儿角色绑定。
+		if prev.ServiceAccountID != "" && prev.ServiceAccountID != app.ServiceAccountID {
+			if err := s.Model(&domain.RoleBinding{}).
+				Where("user_id = ? AND revoked_at IS NULL", prev.ServiceAccountID).
+				Update("revoked_at", time.Now().UTC()).Error; err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -153,12 +169,27 @@ func (r *GormAppRepository) Delete(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		var prev domain.App
+		if err := s.First(&prev, "id = ?", id).Error; err != nil {
+			if isNotFound(err) {
+				return ErrNotFound
+			}
+			return err
+		}
 		res := s.Where("id = ?", id).Delete(&domain.App{})
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return ErrNotFound
+		}
+		// 删除服务账号应用时同事务撤销其孤儿 role_bindings，避免残留无效主体授权。
+		if prev.ServiceAccountID != "" {
+			if err := s.Model(&domain.RoleBinding{}).
+				Where("user_id = ? AND revoked_at IS NULL", prev.ServiceAccountID).
+				Update("revoked_at", time.Now().UTC()).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})

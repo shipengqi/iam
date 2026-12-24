@@ -238,7 +238,20 @@ func (r *Router) getUser(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	writeResource(c, http.StatusOK, resource, u.Version)
+	writeResource(c, http.StatusOK, projectSingleResource(c, resource), u.Version)
+}
+
+func projectSingleResource(c *gin.Context, resource any) any {
+	attrs := queryList(c, "attributes")
+	excluded := queryList(c, "excludedAttributes")
+	if len(attrs) == 0 && len(excluded) == 0 {
+		return resource
+	}
+	projected, err := projectResource(resource, attrs, excluded)
+	if err != nil {
+		return resource
+	}
+	return projected
 }
 
 // getMe 返回 SCIM Token 绑定的用户；未绑定时保持 404 noTarget。
@@ -267,7 +280,7 @@ func (r *Router) getMe(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	writeResource(c, http.StatusOK, resource, u.Version)
+	writeResource(c, http.StatusOK, projectSingleResource(c, resource), u.Version)
 }
 
 type patchOperation struct {

@@ -152,6 +152,58 @@ func (r *Router) createIdentityMapping(c *gin.Context) {
 	})
 }
 
+type identityMappingReader interface {
+	ListByUser(ctx context.Context, tenantID, userID string) ([]domain.Identity, error)
+}
+
+type identityMappingUnbinder interface {
+	AdminUnbind(ctx context.Context, tenantID, actorID, userID, identityID string) error
+}
+
+func (r *Router) listIdentityMappings(c *gin.Context) {
+	reader, ok := r.identityMappings.(identityMappingReader)
+	if !ok {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+			"identity mapping read service is not configured", nil))
+		return
+	}
+	ctx, apiErr := r.tenantContext(c.Request)
+	if apiErr != nil {
+		response.Fail(c.Writer, apiErr)
+		return
+	}
+	items, err := reader.ListByUser(ctx, tenantIDFromContext(ctx), c.Param("id"))
+	if err != nil {
+		response.Fail(c.Writer, identityMappingError(err))
+		return
+	}
+	response.OK(c.Writer, map[string]any{"identities": items})
+}
+
+func (r *Router) deleteIdentityMapping(c *gin.Context) {
+	unbinder, ok := r.identityMappings.(identityMappingUnbinder)
+	if !ok {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+			"identity mapping unbind service is not configured", nil))
+		return
+	}
+	ctx, apiErr := r.tenantContext(c.Request)
+	if apiErr != nil {
+		response.Fail(c.Writer, apiErr)
+		return
+	}
+	actorID := c.GetString(adminauth.CtxUserID)
+	if strings.TrimSpace(actorID) == "" {
+		response.Fail(c.Writer, identityMappingError(fedbinding.ErrMappingDenied))
+		return
+	}
+	if err := unbinder.AdminUnbind(ctx, tenantIDFromContext(ctx), actorID, c.Param("id"), c.Param("identity_id")); err != nil {
+		response.Fail(c.Writer, identityMappingError(err))
+		return
+	}
+	response.OK(c.Writer, map[string]any{"unbound": true})
+}
+
 // tenantIDFromContext 只用于响应投影；授权判定仍由路由中间件和仓储的租户句柄完成。
 func tenantIDFromContext(ctx context.Context) string {
 	tid, _ := domain.TenantIDFromContext(ctx)

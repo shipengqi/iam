@@ -208,13 +208,25 @@ func (p *OIDCProvider) Authenticate(ctx context.Context, _ *domain.IdentityProvi
 	if err != nil {
 		return nil, err
 	}
-	claims, err := client.Userinfo(ctx, tokens.AccessToken, tokens.IDTokenSubject)
-	if err != nil {
-		return nil, err
+	claims := map[string]any{}
+	for k, v := range tokens.IDTokenClaims {
+		claims[k] = v
+	}
+	userinfoClaims, uiErr := client.Userinfo(ctx, tokens.AccessToken, tokens.IDTokenSubject)
+	if uiErr != nil {
+		// 仅当上游 Discovery 确实未声明 userinfo_endpoint（OIDC 仅 ID Token 模式）且
+		// 已验签 ID Token 携带 sub 时才回落到 ID Token claims；userinfo 报错或 subject 不一致必须 fail-closed。
+		if !errors.Is(uiErr, sdk.ErrNoUserinfoEndpoint) || tokens.IDTokenSubject == "" || len(claims) == 0 {
+			return nil, uiErr
+		}
+	} else {
+		for k, v := range userinfoClaims {
+			claims[k] = v
+		}
 	}
 	subject := claim(claims, cfg.Mapping.Subject, "sub")
 	if subject == "" {
-		return nil, errors.New("federation: userinfo has no subject")
+		return nil, errors.New("federation: oidc identity has no subject")
 	}
 	return &domain.FederatedIdentity{
 		Subject: subject, Email: claim(claims, cfg.Mapping.Email, "email"),
@@ -869,4 +881,50 @@ func (p *SAMLProvider) MetadataXML(provider *domain.IdentityProvider, cfg domain
 		return nil, err
 	}
 	return xml.MarshalIndent(sp.Metadata(), "", "  ")
+}
+
+// SLOResult 描述处理 SAML Single Logout 后的响应动作。
+type SLOResult struct {
+	RedirectURL string
+	Subject     string
+	IsRequest   bool
+}
+
+// HandleSLO 处理 IdP 发起的 SAML LogoutRequest 或回调的 LogoutResponse。
+func (p *SAMLProvider) HandleSLO(provider *domain.IdentityProvider, cfg domain.IdPConfig, req *http.Request) (SLOResult, error) {
+	sp, err := p.serviceProvider(provider, cfg)
+	if err != nil {
+		return SLOResult{}, err
+	}
+	if req.URL.Query().Get("SAMLResponse") != "" || req.PostFormValue("SAMLResponse") != "" {
+		if req.Method == http.MethodPost {
+			if err := sp.ValidateLogoutResponseForm(req.PostFormValue("SAMLResponse")); err != nil {
+				return SLOResult{}, err
+			}
+		} else {
+			if err := sp.ValidateLogoutResponseRedirect(req.URL.Query().Get("SAMLResponse")); err != nil {
+				return SLOResult{}, err
+			}
+		}
+		return SLOResult{IsRequest: false}, nil
+	}
+	logoutReq, err := sp.ValidateLogoutRequest(req)
+	if err != nil {
+		return SLOResult{}, err
+	}
+	subject := ""
+	if logoutReq.NameID != nil {
+		subject = logoutReq.NameID.Value
+	}
+	relayState := req.URL.Query().Get("RelayState")
+	if relayState == "" {
+		relayState = req.PostFormValue("RelayState")
+	}
+	res := SLOResult{Subject: subject, IsRequest: true}
+	if sloLoc := sp.GetSLOBindingLocation(saml.HTTPRedirectBinding); sloLoc != "" {
+		if u, err := sp.MakeRedirectLogoutResponse(logoutReq.ID, relayState); err == nil {
+			res.RedirectURL = u.String()
+		}
+	}
+	return res, nil
 }

@@ -211,6 +211,8 @@ func (r *Router) handlers() map[string]gin.HandlerFunc {
 		"updateIdP":                   r.updateIdP,
 		"deleteIdP":                   r.deleteIdP,
 		"createIdentityMapping":       r.createIdentityMapping,
+		"listIdentityMappings":        r.listIdentityMappings,
+		"deleteIdentityMapping":       r.deleteIdentityMapping,
 		"createSCIMToken":             r.createSCIMToken,
 		"listSCIMTokens":              r.listSCIMTokens,
 		"revokeSCIMToken":             r.revokeSCIMToken,

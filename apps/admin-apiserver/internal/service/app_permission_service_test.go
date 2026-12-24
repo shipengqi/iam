@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -307,5 +308,27 @@ func TestAppPermissionApplySurfacesUnresolvedConflict(t *testing.T) {
 		if row.Version > 1 || row.Code == "orders:read" {
 			t.Fatalf("unresolved conflict wrote our manifest: %+v", repo.rows["app1"])
 		}
+	}
+}
+
+func TestAppPermissionApplyEnforcesTotalActivePlusDeprecatedLimit(t *testing.T) {
+	repo := newMemoryPointRepo()
+	svc := service.NewAppPermissionService(repo, nil)
+	first := make([]string, 0, 600)
+	for i := 0; i < 600; i++ {
+		first = append(first, fmt.Sprintf("a:p%04d", i))
+	}
+	if _, err := svc.Apply(context.Background(), "app1", manifest(first...)); err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	// 第二次提交 500 个全新权限码：原 600 个会转 deprecated，总计 1100 > MaxAppPermissionPoints(1024)，必须拒绝。
+	second := make([]string, 0, 500)
+	for i := 0; i < 500; i++ {
+		second = append(second, fmt.Sprintf("b:p%04d", i))
+	}
+	_, err := svc.Apply(context.Background(), "app1", manifest(second...))
+	apiErr, ok := err.(*response.APIError)
+	if !ok || apiErr.Code != response.CodeValidation {
+		t.Fatalf("expected 400 validation error for active+deprecated > limit, got %v", err)
 	}
 }

@@ -226,7 +226,8 @@ func (r *Router) getGroup(c *gin.Context) {
 		notModified(c, group.Version)
 		return
 	}
-	writeResource(c, http.StatusOK, r.groupResource(c.Request.Context(), group, members, r.memberDisplays(c.Request.Context(), members)), group.Version)
+	resource := r.groupResource(c.Request.Context(), group, members, r.memberDisplays(c.Request.Context(), members))
+	writeResource(c, http.StatusOK, projectSingleResource(c, resource), group.Version)
 }
 
 func (r *Router) putGroup(c *gin.Context) {

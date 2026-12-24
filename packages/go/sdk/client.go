@@ -190,8 +190,9 @@ func (c *Client) authorizeParams(state, codeChallenge string, nonce ...string) u
 
 // TokenResponse 是 /token 响应。
 type TokenResponse struct {
-	IDTokenSubject   string `json:"-"`
-	AccessToken      string `json:"access_token"`
+	IDTokenSubject   string         `json:"-"`
+	IDTokenClaims    map[string]any `json:"-"`
+	AccessToken      string         `json:"access_token"`
 	TokenType        string `json:"token_type"`
 	ExpiresIn        int    `json:"expires_in"`
 	RefreshToken     string `json:"refresh_token,omitempty"`
@@ -221,16 +222,41 @@ func (c *Client) Exchange(ctx context.Context, code, codeVerifier string, nonce 
 			return nil, err
 		}
 		tokens.IDTokenSubject = claims.GetSubject()
+		tokens.IDTokenClaims = idTokenClaimsMap(claims)
 	} else if len(nonce) > 0 {
 		return nil, errors.New("sdk: missing ID Token")
 	}
 	return tokens, nil
 }
 
+func idTokenClaimsMap(claims *standardo.IDTokenClaims) map[string]any {
+	if claims == nil {
+		return nil
+	}
+	raw, err := json.Marshal(claims)
+	if err != nil {
+		return map[string]any{"sub": claims.GetSubject()}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{"sub": claims.GetSubject()}
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	if _, ok := out["sub"]; !ok && claims.GetSubject() != "" {
+		out["sub"] = claims.GetSubject()
+	}
+	return out
+}
+
+// ErrNoUserinfoEndpoint 表示 OIDC Discovery 文档未声明 userinfo_endpoint（仅 ID Token 模式）。
+var ErrNoUserinfoEndpoint = errors.New("sdk: userinfo endpoint not advertised")
+
 // Userinfo 用 Access Token 读取标准 userinfo 端点。
 func (c *Client) Userinfo(ctx context.Context, accessToken string, subject ...string) (map[string]any, error) {
 	if c.discovery.UserinfoEndpoint == "" {
-		return nil, errors.New("sdk: userinfo endpoint not advertised")
+		return nil, ErrNoUserinfoEndpoint
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.discovery.UserinfoEndpoint, nil)
 	if err != nil {

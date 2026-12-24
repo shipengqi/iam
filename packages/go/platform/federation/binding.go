@@ -700,3 +700,72 @@ func (b *BindingStore) Unbind(ctx context.Context, tenantID, userID, providerKey
 			Update("status", IdentityRevoked).Error
 	})
 }
+
+// ListByUser 返回用户在当前租户下的全部有效外部身份映射（按创建时间倒序）。
+func (b *BindingStore) ListByUser(ctx context.Context, tenantID, userID string) ([]domain.Identity, error) {
+	if b == nil {
+		return nil, errors.New("federation: binding store not configured")
+	}
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	scoped, err := b.scoped(bound, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var rows []domain.Identity
+	if err := scoped.Where("user_id = ? AND status = ?", userID, IdentityActive).
+		Order("created_at DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// AdminUnbind 由管理域已授权主体按 identityID 解除用户的外部身份映射；
+// 与自助 Unbind 一致，保留最后一种可用登录方式的账号不得解绑。
+func (b *BindingStore) AdminUnbind(ctx context.Context, tenantID, actorID, userID, identityID string) error {
+	if b == nil {
+		return errors.New("federation: binding store not configured")
+	}
+	if strings.TrimSpace(actorID) == "" {
+		return ErrMappingDenied
+	}
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(identityID) == "" {
+		return ErrIdentityNotFound
+	}
+	txCtx, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return b.store.Within(txCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(txCtx context.Context) error {
+		tx, err := b.scoped(txCtx, tenantID)
+		if err != nil {
+			return err
+		}
+		user, err := b.activeUser(txCtx, tx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		var link domain.Identity
+		if err := tx.Where("id = ? AND user_id = ? AND status = ?", identityID, userID, IdentityActive).
+			First(&link).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrIdentityNotFound
+			}
+			return err
+		}
+		if strings.TrimSpace(user.PasswordHash) == "" {
+			var others int64
+			if err := tx.Model(&domain.Identity{}).Where("user_id = ? AND status = ? AND id <> ?",
+				userID, IdentityActive, link.ID).Count(&others).Error; err != nil {
+				return err
+			}
+			if others == 0 {
+				return ErrLastLoginMethod
+			}
+		}
+		return tx.Model(&domain.Identity{}).Where("id = ? AND status = ?", link.ID, IdentityActive).
+			Update("status", IdentityRevoked).Error
+	})
+}

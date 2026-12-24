@@ -31,15 +31,27 @@ func (r *GormTenantRepository) handle(ctx context.Context) (*gorm.DB, error) {
 }
 
 func (r *GormTenantRepository) Create(ctx context.Context, t *domain.Tenant) error {
-	handle, err := r.handle(ctx)
-	if err != nil {
-		return err
-	}
 	if t.Kind == domain.TenantPlatform {
 		return errors.New("platform domain requires operator bootstrap")
 	}
 	t.Kind = domain.TenantBusiness
-	return handle.Create(t).Error
+	// 创建租户与写入 UoW 审计/outbox 在同一事务内原子提交。
+	return r.store.Within(ctx, nil, func(txCtx context.Context) error {
+		handle, err := r.handle(txCtx)
+		if err != nil {
+			return err
+		}
+		if err := duplicateError(handle.Create(t).Error); err != nil {
+			return err
+		}
+		bound, err := db.BindTenant(txCtx, t.ID)
+		if err != nil {
+			return err
+		}
+		return uow.New(r.store).Record(bound, "tenant.create", []string{t.ID}, func(context.Context) error {
+			return nil
+		})
+	})
 }
 
 func (r *GormTenantRepository) GetByID(ctx context.Context, id string) (*domain.Tenant, error) {

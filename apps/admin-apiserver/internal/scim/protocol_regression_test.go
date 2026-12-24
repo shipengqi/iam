@@ -173,4 +173,32 @@ func TestSCIMCreateInactiveAndUsernameOnlyAndPatchRemoveAndGroupClear(t *testing
 	if g1Updated.DisplayName != "Engineering" || len(g1Updated.Members) != 0 {
 		t.Fatalf("updated group = %+v", g1Updated)
 	}
+
+	// 8. 发现端点返回 ListResponse、支持单项路由，且单资源 GET 支持 attributes/excludedAttributes。
+	wRT := doReq(http.MethodGet, "/scim/v2/ResourceTypes", "", "")
+	if wRT.Code != http.StatusOK {
+		t.Fatalf("ResourceTypes: %d %s", wRT.Code, wRT.Body.String())
+	}
+	var rtList struct {
+		Schemas []string `json:"schemas"`
+	}
+	_ = json.Unmarshal(wRT.Body.Bytes(), &rtList)
+	if len(rtList.Schemas) != 1 || rtList.Schemas[0] != "urn:ietf:params:scim:api:messages:2.0:ListResponse" {
+		t.Fatalf("ResourceTypes schemas = %v, want ListResponse", rtList.Schemas)
+	}
+	if wRT1 := doReq(http.MethodGet, "/scim/v2/ResourceTypes/User", "", ""); wRT1.Code != http.StatusOK {
+		t.Fatalf("ResourceTypes/User: %d %s", wRT1.Code, wRT1.Body.String())
+	}
+	if wS1 := doReq(http.MethodGet, "/scim/v2/Schemas/"+userSchema, "", ""); wS1.Code != http.StatusOK {
+		t.Fatalf("Schemas/User: %d %s", wS1.Code, wS1.Body.String())
+	}
+	wSingle := doReq(http.MethodGet, "/scim/v2/Users/"+created.ID+"?attributes=userName", "", "")
+	if wSingle.Code != http.StatusOK {
+		t.Fatalf("single user projection: %d %s", wSingle.Code, wSingle.Body.String())
+	}
+	var singleMap map[string]any
+	_ = json.Unmarshal(wSingle.Body.Bytes(), &singleMap)
+	if singleMap["userName"] == nil || singleMap["displayName"] != nil {
+		t.Fatalf("single user attributes projection failed: %+v", singleMap)
+	}
 }

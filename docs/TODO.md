@@ -61,7 +61,7 @@
 #### 待补功能缺口（2026-12-23 审查）
 
 - **托管页与 SDK**：`pages-web` `/consent` 授权同意页与 `/api/v1/me/grants` 管理、服务条款展示与同意交互、外部 IdP / LDAP 登录入口、GDPR 自助导出/注销 UI、`@iam/sdk-js` 登出/撤销/自定义 `scope`/Node 兼容、`packages/go/sdk` 自定义 `scope`/`request_id`/`Revoke`/`ClientCredentials`/DPoP 客户端。
-- **管理台与后台治理**：`console-web` 补齐已有后端契约 UI（应用 Secret 轮换、角色删除、组织移动、SoD 互斥角色、SCIM 组→角色绑定、受控角色委派 D2、权限 `allow`/`deny` 效果、组织成员状态暂停/恢复、用户 CSV 导出、审计链校验、Webhook 投递记录与完整编辑、6 项缺失租户策略字段）；接线 `AppDomainService.ApplyLifecycle` 跨租户定时复验、Worker 定时导出审计签名检查点、`delivery_records` 后台重试扫描器、服务账号应用删除/转换时清理孤儿 `role_bindings`、SCIM 发现端点 `ListResponse` 与单项路由及单资源 `attributes`/`excludedAttributes`、`AppPermissionService.Apply` 按 `active+deprecated` 限流、`GormTenantRepository.Create` 纳入 UoW 审计、SAML `/slo` 路由与 OIDC 仅 ID Token 支持、联邦映射查询/管理端解绑接口。
+- **管理台 UI**：`console-web` 补齐已有后端契约 UI（应用 Secret 轮换、角色删除、组织移动、SoD 互斥角色、SCIM 组→角色绑定、受控角色委派 D2、权限 `allow`/`deny` 效果、组织成员状态暂停/恢复、用户 CSV 导出、审计链校验、Webhook 投递记录与完整编辑、6 项缺失租户策略字段）。
 
 ### 测试
 

@@ -188,6 +188,25 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	handedOff = true
 	return runWorkerLifecycle(ctx, queue, sqlDB, logger, func(run *workerRun) error {
 		run.Go("outbox relay", relay.Run)
+		run.Go("delivery retry scanner", func(ctx context.Context) error {
+			return deliveries.RunRetryScanner(ctx, dispatcher, 15*time.Second, logger)
+		})
+		if exportFn := checkpointExporter(chain, cfg.AuditCheckpointFile, logger); exportFn != nil {
+			run.Go("audit checkpoint exporter", func(ctx context.Context) error {
+				ticker := time.NewTicker(time.Hour)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-ticker.C:
+						if err := exportFn(ctx); err != nil && !errors.Is(err, context.Canceled) {
+							logger.Error("periodic audit checkpoint export failed", "error", err)
+						}
+					}
+				}
+			})
+		}
 		run.Go("gdpr purger", func(ctx context.Context) error {
 			return purger.Run(ctx, func(count int, err error) {
 				if err != nil {
@@ -234,8 +253,13 @@ func checkpointExporter(chain *auditchain.Chain, file string, logger *slog.Logge
 		if err != nil {
 			return fmt.Errorf("encode audit checkpoint: %w", err)
 		}
-		if err := os.WriteFile(file, append(body, '\n'), 0600); err != nil {
+		tmp := file + ".tmp"
+		if err := os.WriteFile(tmp, append(body, '\n'), 0600); err != nil {
 			return fmt.Errorf("write audit checkpoint: %w", err)
+		}
+		if err := os.Rename(tmp, file); err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("rename audit checkpoint: %w", err)
 		}
 		logger.Info("audit checkpoints exported", "file", file, "tenants", len(checkpoints))
 		return nil
