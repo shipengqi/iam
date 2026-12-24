@@ -10,6 +10,11 @@ export interface ConsoleMockState {
   permissions: Row[];
   roles: Row[];
   bindings: Row[];
+  roleExclusions: Row[];
+  groups: Row[];
+  groupBindings: Row[];
+  delegations: Row[];
+  identityMappings: Row[];
   providers: Row[];
   tokens: Row[];
   webhooks: Row[];
@@ -108,6 +113,11 @@ export function seedState(): ConsoleMockState {
     ],
     roles: [{ id: "r-1", name: "管理员", code: "admin", description: "管理角色与成员", parent_id: "", scope_type: "tenant" }],
     bindings: [{ id: "b-1", role_id: "r-1", user_id: "u-alice", org_id: null, inherit: true, created_at: "2026-12-01T10:00:00Z" }],
+    roleExclusions: [],
+    groups: [{ id: "g-eng", display_name: "研发组" }],
+    groupBindings: [],
+    delegations: [],
+    identityMappings: [],
     providers: [{
       key: "corp", name: "企业 IdP", type: "OIDC", status: "active",
       config: { client_id: "cid", issuer: "https://issuer.example", callback_url: "https://example.com/cb" },
@@ -360,6 +370,13 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     });
     return role;
   }
+  if ((match = pathname.match(/^\/api\/v1\/roles\/([^/]+)$/)) && method === "DELETE") {
+    const roleID = match[1];
+    state.roles = state.roles.filter((item) => item.id !== roleID);
+    state.bindings = state.bindings.filter((item) => item.role_id !== roleID);
+    state.roleExclusions = state.roleExclusions.filter((item) => item.role_a_id !== roleID && item.role_b_id !== roleID);
+    return {};
+  }
   if ((match = pathname.match(/^\/api\/v1\/roles\/([^/]+)\/permissions\/([^/]+)$/)) && method === "DELETE") {
     const roleID = match[1];
     state.grants[roleID] = (state.grants[roleID] ?? []).filter((id) => id !== match![2]);
@@ -420,8 +437,101 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     return {};
   }
 
+  if (pathname === "/api/v1/role-exclusions") {
+    if (method === "GET") return { items: state.roleExclusions };
+    if (method === "POST") {
+      const row: Row = {
+        id: `ex-${state.roleExclusions.length + 1}`,
+        role_a_id: str(payload.role_a_id),
+        role_b_id: str(payload.role_b_id),
+      };
+      state.roleExclusions.push(row);
+      return row;
+    }
+  }
+  if ((match = pathname.match(/^\/api\/v1\/role-exclusions\/([^/]+)$/)) && method === "DELETE") {
+    state.roleExclusions = state.roleExclusions.filter((item) => item.id !== match![1]);
+    return {};
+  }
+
+  if (method === "GET" && pathname === "/api/v1/groups") {
+    return { items: state.groups };
+  }
+  if (pathname === "/api/v1/group-bindings") {
+    if (method === "GET") return { items: state.groupBindings };
+    if (method === "POST") {
+      const row: Row = {
+        id: `gb-${state.groupBindings.length + 1}`,
+        group_id: str(payload.group_id),
+        role_id: str(payload.role_id),
+      };
+      state.groupBindings.push(row);
+      return row;
+    }
+  }
+  if ((match = pathname.match(/^\/api\/v1\/group-bindings\/([^/]+)$/)) && method === "DELETE") {
+    state.groupBindings = state.groupBindings.filter((item) => item.id !== match![1]);
+    return {};
+  }
+
+  if (pathname === "/api/v1/role-delegations") {
+    if (method === "GET") return { items: state.delegations };
+    if (method === "POST") {
+      const row: Row = {
+        id: `del-${state.delegations.length + 1}`,
+        delegate_binding_id: str(payload.delegate_binding_id),
+        role_id: str(payload.role_id),
+        org_id: str(payload.org_id),
+        inherit: Boolean(payload.inherit),
+      };
+      state.delegations.push(row);
+      return row;
+    }
+  }
+  if ((match = pathname.match(/^\/api\/v1\/role-delegations\/([^/]+)$/)) && method === "DELETE") {
+    state.delegations = state.delegations.filter((item) => item.id !== match![1]);
+    return {};
+  }
+
   if (method === "GET" && pathname === "/api/v1/identity-providers") return { providers: state.providers };
-  if (method === "POST" && pathname === "/api/v1/identity-providers") return {};
+  if (method === "POST" && pathname === "/api/v1/identity-providers") {
+    const provider: Row = {
+      key: str(payload.key),
+      name: str(payload.name),
+      type: str(payload.type) || "oidc",
+      status: str(payload.status) || "active",
+      config: obj(payload.config),
+    };
+    state.providers.push(provider);
+    return provider;
+  }
+  if ((match = pathname.match(/^\/api\/v1\/identity-providers\/([^/]+)$/))) {
+    const key = decodeURIComponent(match[1]);
+    if (method === "PUT") {
+      const provider = state.providers.find((item) => item.key === key);
+      if (provider) {
+        if (str(payload.name)) provider.name = str(payload.name);
+        if (str(payload.status)) provider.status = str(payload.status);
+        if (payload.config && typeof payload.config === "object") provider.config = obj(payload.config);
+      }
+      return provider ?? {};
+    }
+    if (method === "DELETE") {
+      state.providers = state.providers.filter((item) => item.key !== key);
+      return {};
+    }
+  }
+  if (method === "POST" && pathname === "/api/v1/identity-mappings") {
+    const row: Row = {
+      id: `im-${state.identityMappings.length + 1}`,
+      user_id: str(payload.user_id),
+      provider_key: str(payload.provider_key),
+      external_subject: str(payload.external_subject),
+      external_email: str(payload.external_email),
+    };
+    state.identityMappings.push(row);
+    return row;
+  }
 
   if (method === "GET" && pathname === "/api/v1/scim-tokens") return { tokens: state.tokens };
   if (method === "POST" && pathname === "/api/v1/scim-tokens") {
