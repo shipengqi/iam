@@ -1,4 +1,4 @@
-// 未认证失败投影：7 个入口共用同一份安全文案规则。
+// 未认证失败投影：所有入口（含 LDAP）共用同一份安全文案规则，服务端原文永不进入 UI。
 // 运行：pnpm --filter @iam/sdk-react test
 
 import assert from "node:assert/strict";
@@ -7,12 +7,12 @@ import { failureKeyOf } from "./auth-failure.ts";
 import { createAuthTransaction } from "./auth-transaction.ts";
 import { AUTH_MESSAGE_KEYS, MESSAGE_KEYS } from "./messages.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
-import { createMemoryOperations } from "./memory-operations.ts";
+import { createFetchClient, jsonError } from "./test-fetch-client.ts";
 import type { AuthIntent } from "./ports.ts";
 
-/** 覆盖 7 个未认证页面用到的全部意图。 */
 const INTENTS: readonly AuthIntent[] = [
   { kind: "login", identifier: "alice", password: "pw", sso: false },
+  { kind: "ldapLogin", providerKey: "corp-ldap", username: "alice", password: "pw" },
   { kind: "forgotPassword", identifier: "alice" },
   { kind: "resetPassword", token: "tk", password: "pw", confirm: "pw" },
   { kind: "verifyEmail", token: "tk" },
@@ -26,18 +26,11 @@ const INTENTS: readonly AuthIntent[] = [
   { kind: "passkeyRemove", credentialID: "cred-1" },
 ];
 
-/** 账号存在 / 不存在 / 停用 / 无恢复渠道在服务端可能落到的不同 code。 */
 const ACCOUNT_STATE_CODES = [
   "UNAUTHORIZED", "INVALID_GRANT", "USER_DISABLED", "TENANT_DISABLED",
   "TENANT_DELETED", "TOKEN_INVALID", "FORBIDDEN", "NOT_FOUND",
   "CONFLICT", "VALIDATION_ERROR", "UNKNOWN", "unregistered_code",
 ];
-
-function serverError(code: string, message: string): Error & { code: string } {
-  const error = new Error(message) as Error & { code: string };
-  error.code = code;
-  return error;
-}
 
 test("每个入口在不同账号状态下公开文案完全一致", () => {
   for (const intent of INTENTS) {
@@ -64,32 +57,46 @@ test("投影结果只落在 module 声明的文案 key 集合内", () => {
   }
 });
 
-test("失败对象只有机器码与安全 key，不含服务端原文", async () => {
-  const serverText = "alice exists but is DISABLED and has no recovery channel";
-  const ops = createMemoryOperations({
-    forgotPassword: serverError("VALIDATION_ERROR", serverText),
+test("失败对象只有机器码与安全 key，不含服务端原文（含 LDAP 登录）", async (t) => {
+  const serverText = "alice exists in cn=users,dc=corp but is DISABLED";
+  const env = createFetchClient({
+    "/api/v1/auth/forgot-password": () => jsonError("VALIDATION_ERROR", serverText, undefined, 400),
+    "/api/v1/federation/corp-ldap/login": () => jsonError("UNAUTHORIZED", serverText, undefined, 401),
   });
-  const tx = createAuthTransaction(ops, createMemoryEffects());
-  const result = await tx.submit({ kind: "forgotPassword", identifier: "alice" });
-  assert.equal(result.status, "failed");
-  if (result.status === "failed") {
-    assert.deepEqual(Object.keys(result.error).sort(), ["code", "key"]);
-    assert.ok(!JSON.stringify(result.error).includes(serverText));
-    // 账号无关的验证码错误仍可反馈（走意图通用文案），不暴露账号状态。
-    assert.equal(result.error.key, MESSAGE_KEYS.forgotFailed);
+  t.after(() => env.restore());
+
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
+  const forgot = await tx.submit({ kind: "forgotPassword", identifier: "alice" });
+  assert.equal(forgot.status, "failed");
+  if (forgot.status === "failed") {
+    assert.deepEqual(Object.keys(forgot.error).sort(), ["code", "key"]);
+    assert.ok(!JSON.stringify(forgot.error).includes(serverText));
+    assert.equal(forgot.error.key, MESSAGE_KEYS.forgotFailed);
+  }
+
+  const ldap = await tx.submit({ kind: "ldapLogin", providerKey: "corp-ldap", username: "alice", password: "pw" });
+  assert.equal(ldap.status, "failed");
+  if (ldap.status === "failed") {
+    assert.deepEqual(Object.keys(ldap.error).sort(), ["code", "key"]);
+    assert.ok(!JSON.stringify(ldap.error).includes(serverText));
+    assert.equal(ldap.error.key, MESSAGE_KEYS.loginFailed);
   }
 });
 
 test("同一 code 下不同账号状态的错误响应逐字相同", async () => {
   const seen: string[] = [];
   for (const message of ["account not found", "account disabled", "no recovery channel"]) {
-    const ops = createMemoryOperations({
-      resendEmailVerification: serverError("VALIDATION_ERROR", message),
+    const env = createFetchClient({
+      "/api/v1/auth/email-verification/resend": () => jsonError("VALIDATION_ERROR", message, undefined, 400),
     });
-    const tx = createAuthTransaction(ops, createMemoryEffects());
-    const result = await tx.submit({ kind: "resendVerification", identifier: "alice" });
-    assert.equal(result.status, "failed");
-    if (result.status === "failed") seen.push(JSON.stringify(result.error));
+    try {
+      const tx = createAuthTransaction(env.client, createMemoryEffects());
+      const result = await tx.submit({ kind: "resendVerification", identifier: "alice" });
+      assert.equal(result.status, "failed");
+      if (result.status === "failed") seen.push(JSON.stringify(result.error));
+    } finally {
+      env.restore();
+    }
   }
   assert.equal(new Set(seen).size, 1, `公开响应随账号状态变化：${seen.join(" / ")}`);
 });

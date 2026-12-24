@@ -3,10 +3,10 @@
 // webauthn=浏览器认证器适配，types=共享 wire 契约。
 
 export type {
-  ActiveTermView, Branding, CaptchaAnswer, CaptchaBehaviorType, CaptchaChallenge, CaptchaKind,
-  ConsentChallengeView, ConsentScopeView, DeletionRequestView, FederationProviderView,
+  AccountDeletionResult, ActiveTermView, Branding, CaptchaAnswer, CaptchaBehaviorType, CaptchaChallenge, CaptchaKind,
+  ConsentChallengeView, ConsentScopeView, FederationProviderView,
   ForgotPasswordInput, IAMClientOptions, LoginDelivery, MfaEnrollment, MfaStatusView,
-  OAuthGrantView, PublicTenantConfig, RegisterInput, ResendVerificationInput,
+  OAuthGrantView, PersonalDataExport, PublicTenantConfig, RegisterInput, ResendVerificationInput,
   WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
 

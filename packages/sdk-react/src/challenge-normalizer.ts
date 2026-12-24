@@ -3,8 +3,17 @@
 // purpose 决定后续动作（验证已有因子 / 受限绑定或恢复重绑），由服务端权威给出。
 // 相对有效期 expires_in 只由服务端执行，客户端 interface 不保留副本。
 
-import { readErrorCode, readErrorDetails } from "./error-normalize.ts";
+import { readIAMError } from "@iam/sdk-js";
 import type { LoginOutcome, MfaChallenge, MfaVerifyResult } from "./ports.ts";
+
+function readErrorCode(error: unknown, fallback = "AUTH_FAILED"): string {
+  return readIAMError(error, fallback, fallback).code;
+}
+
+function readErrorDetails(error: unknown): Record<string, unknown> | null {
+  const details = readIAMError(error, "AUTH_FAILED", "").details;
+  return details && typeof details === "object" ? details as Record<string, unknown> : null;
+}
 
 type Origin = MfaChallenge["origin"];
 

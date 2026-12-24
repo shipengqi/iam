@@ -15,6 +15,7 @@ import type { PageProps } from "../types";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
 import { useCaptchaFlow } from "../components/use-captcha-flow";
+import { useActiveTerms } from "../controllers/use-active-terms";
 import { useI18n } from "../i18n";
 import { zhCN, type MessageKey } from "../i18n/messages";
 
@@ -26,14 +27,11 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [providers, setProviders] = useState<FederationProviderView[]>([]);
-  const [activeTerms, setActiveTerms] = useState<ActiveTermView[]>([]);
-  const [acceptedTerms, setAcceptedTerms] = useState<string[]>([]);
+  const terms = useActiveTerms(client);
   const [viewingTerm, setViewingTerm] = useState<ActiveTermView | null>(null);
   const [ldapProvider, setLdapProvider] = useState<FederationProviderView | null>(null);
   const [ldapUser, setLdapUser] = useState("");
   const [ldapPass, setLdapPass] = useState("");
-  const [ldapBusy, setLdapBusy] = useState(false);
-  const [ldapError, setLdapError] = useState<string | undefined>(undefined);
 
   // 租户发现结果供重提复用：行为挑战确认后 hook 会用最新闭包重建 intent，
   // 但不能重复发现租户，故把解析结果留在 ref 里。
@@ -50,7 +48,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
       captcha,
       sso: !!(tenantConfigRef.current ?? config)?.auth.sso_enabled,
       ...(tenantIDRef.current ? { tenantID: tenantIDRef.current } : {}),
-      ...(acceptedTerms.length > 0 ? { termsVersionIDs: acceptedTerms } : {}),
+      ...(terms.accepted.length > 0 ? { termsVersionIDs: terms.accepted } : {}),
     }),
   });
   const [discovering, setDiscovering] = useState(false);
@@ -60,14 +58,9 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
 
   useEffect(() => {
     let active = true;
-    void Promise.allSettled([
-      client.listFederationProviders(),
-      client.getActiveTerms(),
-    ]).then(([fedRes, termsRes]) => {
-      if (!active) return;
-      if (fedRes.status === "fulfilled") setProviders(fedRes.value.providers ?? []);
-      if (termsRes.status === "fulfilled") setActiveTerms(termsRes.value.terms ?? []);
-    });
+    void client.listFederationProviders()
+      .then((res) => { if (active) setProviders(res.providers ?? []); })
+      .catch(() => { /* 无外部身份源时静默跳过 */ });
     return () => { active = false; };
   }, [client]);
 
@@ -110,27 +103,19 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
     flow.confirm(answer);
   }
 
-  function toggleTerm(id: string) {
-    setAcceptedTerms((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
-  }
-
-  async function handleLdapSubmit(event: FormEvent) {
+  function handleLdapSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!ldapProvider || ldapBusy || !ldapUser.trim() || !ldapPass) return;
-    setLdapBusy(true);
-    setLdapError(undefined);
-    try {
-      await client.ldapLogin(ldapProvider.key, ldapUser.trim(), ldapPass);
-      const url = await client.authorizeURL();
-      window.location.assign(url);
-    } catch (err) {
-      setLdapError(readIAMError(err, "LDAP_LOGIN_FAILED", t("login.failed")).message);
-    } finally {
-      setLdapBusy(false);
-    }
+    if (!ldapProvider) return;
+    void submit({
+      kind: "ldapLogin",
+      providerKey: ldapProvider.key,
+      username: ldapUser,
+      password: ldapPass,
+      ...(tenantIDRef.current ? { tenantID: tenantIDRef.current } : {}),
+    });
   }
 
-  const needsTermsPrompt = state.error?.code === "TERMS_ACCEPTANCE_REQUIRED" && activeTerms.length > 0;
+  const needsTermsPrompt = state.error?.code === "TERMS_ACCEPTANCE_REQUIRED" && terms.terms.length > 0;
 
   return (
     <>
@@ -147,7 +132,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
           onSubmit: handleSubmit,
           busy: state.busy || discovering,
           notice: flow.notice ?? (sessionExpired ? t("login.sessionExpired") : undefined),
-          error: discoveryError ?? ldapError ?? (state.error ? t(state.error.key) : undefined),
+          error: discoveryError ?? (state.error ? t(state.error.key) : undefined),
         }}
         captcha={flow.showImage ? (
           <Captcha client={client} kind="image" refreshKey={flow.refreshKey} onChange={flow.setAnswer} />
@@ -156,14 +141,14 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
       />
 
       {/* 条款展示与同意交互：租户存在生效条款或服务端返回 TERMS_ACCEPTANCE_REQUIRED 时展示 */}
-      {(activeTerms.length > 0 && (needsTermsPrompt || acceptedTerms.length > 0)) || activeTerms.some((item) => item.required) ? (
+      {(terms.terms.length > 0 && (needsTermsPrompt || terms.accepted.length > 0)) || terms.terms.some((item) => item.required) ? (
         <div style={{ marginTop: 12, padding: "10px 12px", borderRadius: 8, border: "1px solid var(--iam-line, #e2e8f0)" }}>
-          {activeTerms.map((term) => (
+          {terms.terms.map((term) => (
             <label key={term.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, marginBottom: 6 }}>
               <input
                 type="checkbox"
-                checked={acceptedTerms.includes(term.id)}
-                onChange={() => toggleTerm(term.id)}
+                checked={terms.accepted.includes(term.id)}
+                onChange={() => terms.toggle(term.id)}
               />
               <span>
                 同意《
@@ -181,7 +166,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
           {needsTermsPrompt ? (
             <Card.Button
               type="button"
-              disabled={state.busy || activeTerms.filter((tItem) => tItem.required).some((tItem) => !acceptedTerms.includes(tItem.id))}
+              disabled={state.busy || terms.missingRequired}
               onClick={() => flow.submit()}
             >
               同意条款并继续登录
@@ -212,7 +197,6 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
                 onClick={() => {
                   if (provider.type === "ldap") {
                     setLdapProvider(provider);
-                    setLdapError(undefined);
                   } else {
                     const returnTo = window.location.pathname + window.location.search;
                     window.location.assign(client.federationLoginURL(provider.key, returnTo));
@@ -224,7 +208,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
             ))}
           </div>
           {ldapProvider ? (
-            <form onSubmit={(e) => void handleLdapSubmit(e)} style={{ marginTop: 12 }}>
+            <form onSubmit={handleLdapSubmit} style={{ marginTop: 12 }}>
               <Card.Stack>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>企业目录登录 · {ldapProvider.name}</div>
                 <Card.Field>目录账号
@@ -234,8 +218,8 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
                   <Card.Input type="password" value={ldapPass} onChange={(e) => setLdapPass(e.target.value)} autoComplete="current-password" />
                 </Card.Field>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <Card.Button type="submit" disabled={ldapBusy || !ldapUser.trim() || !ldapPass}>
-                    {ldapBusy ? "登录中…" : "使用目录账号登录"}
+                  <Card.Button type="submit" disabled={state.busy || !ldapUser.trim() || !ldapPass}>
+                    {state.busy ? "登录中…" : "使用目录账号登录"}
                   </Card.Button>
                   <Card.Button type="button" onClick={() => setLdapProvider(null)}>取消</Card.Button>
                 </div>

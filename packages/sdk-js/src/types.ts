@@ -129,22 +129,19 @@ export interface ConsentScopeView {
 }
 
 export interface ConsentChallengeView {
-  txn: string;
+  token: string;
   client_id: string;
   client_name?: string;
   resource?: string;
   scopes: ConsentScopeView[];
-  approved?: string[];
 }
 
 export interface OAuthGrantView {
   id: string;
   client_id: string;
   client_name?: string;
-  resource?: string;
   scopes: string[];
-  created_at?: string;
-  updated_at?: string;
+  granted_at?: string;
 }
 
 export interface ActiveTermView {
@@ -169,9 +166,12 @@ export interface MfaStatusView {
   mfa_required: boolean;
 }
 
-export interface DeletionRequestView {
-  id?: string;
-  status: string;
-  requested_at?: string;
-  purge_after?: string;
+export interface PersonalDataExport {
+  filename: string;
+  contentType: string;
+  blob: Blob;
+}
+
+export interface AccountDeletionResult {
+  retain_until: string;
 }

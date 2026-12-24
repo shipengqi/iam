@@ -14,6 +14,7 @@ export type CaptchaRef = CaptchaAnswer;
  */
 export type AuthIntent =
   | { kind: "login"; identifier: string; password: string; captcha?: CaptchaRef; sso: boolean; tenantID?: string; termsVersionIDs?: string[] }
+  | { kind: "ldapLogin"; providerKey: string; username: string; password: string; tenantID?: string }
   | { kind: "forgotPassword"; identifier: string; captcha?: CaptchaRef }
   | { kind: "resetPassword"; token: string; password: string; confirm: string }
   | { kind: "verifyEmail"; token: string }
@@ -110,39 +111,14 @@ export type MfaVerifyResult =
   | { ok: true; authorizationURL?: string }
   | { ok: false; challenge?: MfaChallenge };
 
-/** passkey  ceremony 种类；adapter 据此择一调用 createPasskey / getPasskey。 */
+/** passkey ceremony 种类；浏览器 adapter 据此择一调用 createPasskey / getPasskey。 */
 export type PasskeyCeremony = "create" | "get";
 
-/** 内部 port：领域操作。生产 adapter = SdkAuthOperations；测试 adapter = MemoryAuthOperations。 */
-export interface AuthOperations {
-  login(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string; termsVersionIDs?: string[] }): Promise<LoginOutcome>;
-  ssoLogin(i: { identifier: string; password: string; captcha?: CaptchaRef; tenantID?: string; termsVersionIDs?: string[] }): Promise<LoginOutcome>;
-  forgotPassword(identifier: string, captcha?: CaptchaRef): Promise<void>;
-  resetPassword(token: string, password: string): Promise<void>;
-  verifyEmail(token: string): Promise<void>;
-  resendEmailVerification(identifier: string, captcha?: CaptchaRef): Promise<void>;
-  register(i: { phone?: string; email?: string; displayName?: string; password: string; termsVersionIDs?: string[]; captcha?: CaptchaRef }): Promise<void>;
-  verifyMfa(code: string, challenge: MfaChallenge): Promise<MfaVerifyResult>;
-  mfaEnroll(challengeToken: string): Promise<MfaEnrollmentView>;
-  mfaConfirm(code: string, challengeToken: string): Promise<{ authorization_url?: string }>;
-  authorizeURL(): Promise<string>;
-  webAuthnLoginBegin(identifier: string): Promise<{ session_id: string; options: Record<string, unknown> }>;
-  webAuthnLoginFinish(sessionID: string, credential: unknown): Promise<{ authorization_url?: string } | void>;
-  webAuthnRegisterBegin(): Promise<{ session_id: string; options: Record<string, unknown> }>;
-  webAuthnRegisterFinish(sessionID: string, credential: unknown): Promise<void>;
-  webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialView[] }>;
-  webAuthnDeleteCredential(id: string): Promise<void>;
-  /**
-   * createPasskey / getPasskey 由 adapter 依 kind 择一；kind 必填，adapter 不再嗅探 options 形状，
-   * 也不提供默认值。状态机在 passkeyLogin / passkeyRegister 分支显式传入。
-   */
-  passkey(options: Record<string, unknown>, kind: PasskeyCeremony): Promise<Record<string, unknown>>;
-}
-
-/** 内部 port：副作用。生产 adapter = BrowserAuthEffects；测试 adapter = MemoryAuthEffects。 */
+/** 最小浏览器副作用 seam：生产 adapter = BrowserAuthEffects；测试 adapter = MemoryAuthEffects。 */
 export interface AuthEffects {
   assign(url: string): void;
   navigate(screen: "mfa" | "login" | "verify-email"): void;
+  passkey(options: Record<string, unknown>, kind: PasskeyCeremony): Promise<Record<string, unknown>>;
 }
 
 /** 唯一外部 seam。 */

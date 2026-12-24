@@ -6,7 +6,7 @@ import type { Branding } from "@iam/ui";
 import {
   authorizationCallbackFailure, readAuthorizationCallback,
 } from "./callback.ts";
-import { IAMError, requestEnvelope } from "./envelope.ts";
+import { IAMError, requestEnvelope, requestRawResponse } from "./envelope.ts";
 import { hostedLoginURL as buildHostedLoginURL, type HostedLoginConfig } from "./hosted-login.ts";
 import { requestOAuth, verifyIDToken, type TokenSet } from "./oauth.ts";
 import {
@@ -14,9 +14,9 @@ import {
   type PKCESession, type PKCEStorage,
 } from "./pkce.ts";
 import type {
-  ActiveTermView, CaptchaAnswer, CaptchaChallenge, CaptchaKind, ConsentChallengeView,
-  DeletionRequestView, FederationProviderView, ForgotPasswordInput, IAMClientOptions,
-  LoginDelivery, MfaEnrollment, MfaStatusView, OAuthGrantView, PublicTenantConfig,
+  AccountDeletionResult, ActiveTermView, CaptchaAnswer, CaptchaChallenge, CaptchaKind, ConsentChallengeView,
+  FederationProviderView, ForgotPasswordInput, IAMClientOptions,
+  LoginDelivery, MfaEnrollment, MfaStatusView, OAuthGrantView, PersonalDataExport, PublicTenantConfig,
   RegisterInput, ResendVerificationInput, WebAuthnCeremony, WebAuthnCredentialInfo,
 } from "./types.ts";
 
@@ -343,18 +343,23 @@ export class IAMClient {
     });
   }
 
-  getConsentChallenge(txn: string): Promise<ConsentChallengeView> {
-    return this.request<ConsentChallengeView>(`/api/v1/consent/challenge?txn=${encodeURIComponent(txn)}`);
+  getConsentChallenge(token: string): Promise<ConsentChallengeView> {
+    return this.request<ConsentChallengeView>(`/api/v1/consent/challenge?token=${encodeURIComponent(token)}`);
   }
 
   submitConsent(input: {
-    txn: string;
-    decision: "approve" | "deny";
-    approved_scopes?: string[];
+    token: string;
+    approved: boolean;
+    scopes?: string[];
   }): Promise<{ redirect_url: string }> {
     return this.request("/api/v1/consent/decision", {
       method: "POST",
-      body: JSON.stringify(input),
+      headers: { Accept: "application/json" },
+      body: JSON.stringify({
+        token: input.token,
+        approved: input.approved,
+        scopes: (input.scopes ?? []).join(" "),
+      }),
     });
   }
 
@@ -362,9 +367,10 @@ export class IAMClient {
     return this.request<{ grants: OAuthGrantView[] }>("/api/v1/me/grants");
   }
 
-  revokeGrant(grantID: string): Promise<{ revoked: boolean }> {
-    return this.request(`/api/v1/me/grants/${encodeURIComponent(grantID)}`, {
-      method: "DELETE",
+  revokeGrant(clientID: string): Promise<{ revoked: boolean }> {
+    return this.request("/api/v1/me/grants/revoke", {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientID }),
     });
   }
 
@@ -388,30 +394,35 @@ export class IAMClient {
     return `${this.issuer}/api/v1/federation/${encodeURIComponent(key)}/login${query}`;
   }
 
-  ldapLogin(key: string, username: string, password: string): Promise<{ user_id: string; expires_at?: string }> {
-    return this.request(`/api/v1/federation/${encodeURIComponent(key)}/login`, {
+  ldapLogin(key: string, username: string, password: string): Promise<LoginDelivery> {
+    return this.request<LoginDelivery>(`/api/v1/federation/${encodeURIComponent(key)}/login`, {
       method: "POST",
       body: JSON.stringify({ username, password }),
     });
   }
 
-  exportMyData(): Promise<Record<string, unknown>> {
-    return this.request<Record<string, unknown>>("/api/v1/me/export");
-  }
-
-  getDeletionStatus(): Promise<DeletionRequestView> {
-    return this.request<DeletionRequestView>("/api/v1/me/deletion-request");
-  }
-
-  requestAccountDeletion(reason?: string): Promise<DeletionRequestView> {
-    return this.request<DeletionRequestView>("/api/v1/me/deletion-request", {
-      method: "POST",
-      body: JSON.stringify(reason ? { reason } : {}),
+  async exportMyData(format: "json" | "csv" = "json"): Promise<PersonalDataExport> {
+    const headers = new Headers();
+    headers.set("X-Tenant-ID", this.tenantID);
+    const response = await requestRawResponse({
+      url: `${this.baseURL}/api/v1/me/data-export?format=${encodeURIComponent(format)}`,
+      headers,
+      credentials: "include",
     });
+    const disposition = response.headers.get("content-disposition") || "";
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    return {
+      filename: match?.[1] || `iam-personal-data.${format}`,
+      contentType: response.headers.get("content-type") || (format === "csv" ? "text/csv" : "application/json"),
+      blob: await response.blob(),
+    };
   }
 
-  cancelAccountDeletion(): Promise<{ cancelled: boolean }> {
-    return this.request("/api/v1/me/deletion-request", { method: "DELETE" });
+  requestAccountDeletion(): Promise<AccountDeletionResult> {
+    return this.request<AccountDeletionResult>("/api/v1/me/deletion-request", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
   }
 
   webAuthnCredentials(): Promise<{ credentials: WebAuthnCredentialInfo[] }> {

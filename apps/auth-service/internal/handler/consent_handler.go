@@ -28,6 +28,71 @@ type consentDecisionInput struct {
 	Scopes   string `json:"scopes"`
 }
 
+// consentChallenge 只读返回一次性授权事务对应的应用信息与权限范围，供托管同意页展示。
+// 它不消费事务，但校验租户准入与（若存在）当前浏览器 SSO 会话归属。
+func (r *OIDCRouter) consentChallenge(c *gin.Context) {
+	token := strings.TrimSpace(c.Query("token"))
+	if token == "" {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "token is required", nil))
+		return
+	}
+	if r.sessionIss == nil || r.sessionIss.Transactions() == nil {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+			"authorization transaction store is not configured", nil))
+		return
+	}
+	txn, err := r.sessionIss.Transactions().Inspect(c.Request.Context(), token)
+	if err != nil {
+		if errors.Is(err, authtxn.ErrInvalidTransaction) {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized,
+				"authorization transaction is invalid or expired", nil))
+			return
+		}
+		response.Fail(c.Writer, err)
+		return
+	}
+	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(
+		domain.WithTenant(c.Request.Context(), txn.Subject.TenantID)))
+	if _, err := r.surface.Admit(ctx, txn.Subject.TenantID); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	if _, apiErr := r.sessionHandleForCookie(ctx, c.Request, txn.Subject); apiErr != nil {
+		response.Fail(c.Writer, apiErr)
+		return
+	}
+	clientName := txn.Binding.ClientID
+	if r.clients != nil {
+		client, err := r.clients.GetByClientID(ctx, txn.Subject.TenantID, txn.Binding.ClientID)
+		if err != nil && !errors.Is(err, oidc.ErrClientNotFound) {
+			response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
+				"client metadata temporarily unavailable", nil))
+			return
+		}
+		if client != nil && strings.TrimSpace(client.Name) != "" {
+			clientName = client.Name
+		}
+	}
+	scopes := make([]map[string]string, 0)
+	for _, s := range strings.Fields(txn.Binding.Scope) {
+		scopes = append(scopes, map[string]string{"code": s})
+	}
+	response.OK(c.Writer, map[string]any{
+		"token":       token,
+		"client_id":   txn.Binding.ClientID,
+		"client_name": clientName,
+		"resource":    txn.Binding.Resource,
+		"scopes":      scopes,
+	})
+}
+
+func consentWantsJSON(req *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(req.URL.Query().Get("format")), "json") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(req.Header.Get("Accept")), "application/json")
+}
+
 // consentDecision 消费一次性事务、写入授权记录，再完成与 /authorize 相同的签码。
 func (r *OIDCRouter) consentDecision(c *gin.Context) {
 	var in consentDecisionInput
@@ -70,13 +135,21 @@ func (r *OIDCRouter) consentDecision(c *gin.Context) {
 		CodeChallenge: txn.Binding.CodeChallenge, CodeChallengeMethod: txn.Binding.CodeChallengeMethod,
 		Resource: txn.Binding.Resource, TenantID: txn.Subject.TenantID,
 	}
+	wantsJSON := consentWantsJSON(c.Request)
+	deliver := func(target string) {
+		if wantsJSON {
+			response.OK(c.Writer, map[string]any{"redirect_url": target})
+			return
+		}
+		http.Redirect(c.Writer, c.Request, target, http.StatusFound)
+	}
 	redirectError := func(err error) {
 		var oauth *oidc.OAuthError
 		if errors.As(err, &oauth) && oauth.Status < 500 {
 			target, _ := oidc.CallbackURL(authReq.RedirectURI, url.Values{
 				"error": {oauth.Code}, "error_description": {oauth.Description}, "state": {authReq.State},
 			})
-			http.Redirect(c.Writer, c.Request, target, http.StatusFound)
+			deliver(target)
 			return
 		}
 		response.Fail(c.Writer, err)
@@ -85,7 +158,7 @@ func (r *OIDCRouter) consentDecision(c *gin.Context) {
 		target, _ := oidc.CallbackURL(authReq.RedirectURI, url.Values{
 			"error": {"access_denied"}, "state": {authReq.State},
 		})
-		http.Redirect(c.Writer, c.Request, target, http.StatusFound)
+		deliver(target)
 		return
 	}
 	// 用户勾选的 scope 必须覆盖原请求；不能借同意页扩大授权范围。
@@ -111,7 +184,7 @@ func (r *OIDCRouter) consentDecision(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	r.completeAuthorization(ctx, c.Writer, c.Request, authReq, txn.Subject, sessionHandle, redirectError)
+	r.completeAuthorization(ctx, c.Writer, c.Request, authReq, txn.Subject, sessionHandle, redirectError, deliver)
 }
 
 // sessionHandleForCookie 把请求携带的 iam_sso Cookie 解析成公开会话句柄。
@@ -142,42 +215,64 @@ func (r *OIDCRouter) sessionHandleForCookie(ctx context.Context, req *http.Reque
 	return sess.Handle, nil
 }
 
-// resolveSelf 从 Bearer token 解析当前用户，供「已授权应用」自助端点使用。
-func (r *OIDCRouter) resolveSelf(c *gin.Context) (identity.Resolved, bool) {
+// resolveSelf 支持 Bearer token 与 SSO Cookie 两种可信身份来源，
+// 使托管页 /account（SSO Cookie）与外部 RP（Bearer）共用同一组自助授权端点。
+func (r *OIDCRouter) resolveSelf(c *gin.Context) (tenantID, userID string, ok bool) {
 	header := c.Request.Header.Get("Authorization")
-	if !strings.HasPrefix(header, "Bearer ") {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "bearer token required", nil))
-		return identity.Resolved{}, false
-	}
-	resolved, reason, _ := r.identity.Resolve(c.Request.Context(), strings.TrimPrefix(header, "Bearer "), c.Param("tenantID"))
-	if reason != "" {
-		code := response.CodeUnauthorized
-		if reason == identity.ReasonStateUnavailable {
-			code = response.CodeStateUnavailable
+	if strings.HasPrefix(header, "Bearer ") {
+		resolved, reason, _ := r.identity.Resolve(c.Request.Context(), strings.TrimPrefix(header, "Bearer "), c.Param("tenantID"))
+		if reason != "" {
+			code := response.CodeUnauthorized
+			if reason == identity.ReasonStateUnavailable {
+				code = response.CodeStateUnavailable
+			}
+			response.Fail(c.Writer, response.NewAPIError(code, "identity unavailable", nil))
+			return "", "", false
 		}
-		response.Fail(c.Writer, response.NewAPIError(code, "identity unavailable", nil))
-		return identity.Resolved{}, false
+		return resolved.Claims.TenantID, resolved.Claims.Subject, true
 	}
-	return resolved, true
+	subject, apiErr := r.subject.Resolve(c.Request, SubjectSessionOnly)
+	if apiErr != nil {
+		response.Fail(c.Writer, apiErr)
+		return "", "", false
+	}
+	return subject.TenantID, subject.UserID, true
 }
 
 // listGrants 返回当前用户已授权且未撤销的应用列表。
 func (r *OIDCRouter) listGrants(c *gin.Context) {
-	resolved, ok := r.resolveSelf(c)
+	tenantID, userID, ok := r.resolveSelf(c)
 	if !ok {
 		return
 	}
-	grants, err := r.consents.List(c.Request.Context(), resolved.Claims.TenantID, resolved.Claims.Subject)
+	ctx := domain.WithTenant(c.Request.Context(), tenantID)
+	grants, err := r.consents.List(ctx, tenantID, userID)
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	response.OK(c.Writer, map[string]any{"grants": grants})
+	out := make([]map[string]any, 0, len(grants))
+	for _, g := range grants {
+		clientName := g.ClientID
+		if r.clients != nil {
+			if cl, err := r.clients.GetByClientID(ctx, tenantID, g.ClientID); err == nil && cl != nil && strings.TrimSpace(cl.Name) != "" {
+				clientName = cl.Name
+			}
+		}
+		out = append(out, map[string]any{
+			"id":          g.ID,
+			"client_id":   g.ClientID,
+			"client_name": clientName,
+			"scopes":      strings.Fields(g.Scopes),
+			"granted_at":  g.GrantedAt,
+		})
+	}
+	response.OK(c.Writer, map[string]any{"grants": out})
 }
 
 // revokeGrant 撤销一个已授权应用；凭据门禁在下一次校验时即拒绝该 client 的 token。
 func (r *OIDCRouter) revokeGrant(c *gin.Context) {
-	resolved, ok := r.resolveSelf(c)
+	tenantID, userID, ok := r.resolveSelf(c)
 	if !ok {
 		return
 	}
@@ -192,7 +287,8 @@ func (r *OIDCRouter) revokeGrant(c *gin.Context) {
 		response.Fail(c.Writer, response.NewAPIError(response.CodeValidation, "client_id is required", nil))
 		return
 	}
-	if err := r.consents.Revoke(c.Request.Context(), resolved.Claims.TenantID, resolved.Claims.Subject, in.ClientID); err != nil {
+	ctx := domain.WithTenant(c.Request.Context(), tenantID)
+	if err := r.consents.Revoke(ctx, tenantID, userID, in.ClientID); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}

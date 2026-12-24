@@ -273,6 +273,7 @@ func (r *OIDCRouter) routesOn(s *httpsurface.Surface) {
 		httpsurface.Route{Method: http.MethodPost, Path: "/oauth2/authorize-check",
 			Middlewares: []gin.HandlerFunc{introspectLimit}, Handler: r.authorizeCheck},
 		httpsurface.Route{Method: http.MethodGet, Path: "/oauth2/userinfo", Handler: r.userinfo},
+		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/consent/challenge", Handler: r.consentChallenge},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/consent/decision", Handler: r.consentDecision},
 		httpsurface.Route{Method: http.MethodGet, Path: "/api/v1/me/grants", Handler: r.listGrants},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/me/grants/revoke", Handler: r.revokeGrant},
@@ -802,14 +803,16 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			return
 		}
 	}
-	r.completeAuthorization(ctx, w, req, authReq, subject, sessionHandle, redirectError)
+	r.completeAuthorization(ctx, w, req, authReq, subject, sessionHandle, redirectError, func(target string) {
+		http.Redirect(w, req, target, http.StatusFound)
+	})
 }
 
 // completeAuthorization 是 authorize 与同意决策端点共用的最后一步：
-// 把真实认证事实固化进授权码，再重定向回 RP。
+// 把真实认证事实固化进授权码，再经 deliver 交付重定向（HTTP 302 或 JSON redirect_url）。
 // sessionHandle 是公开会话句柄：它进 token 的 sid 与 RP 绑定索引，绝不能是 Cookie 口令。
 func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseWriter, req *http.Request,
-	authReq oidc.AuthRequest, subject authn.Context, sessionHandle string, redirectError func(error)) {
+	authReq oidc.AuthRequest, subject authn.Context, sessionHandle string, redirectError func(error), deliver func(target string)) {
 	authReq.SessionID = sessionHandle // 让 token 继承会话句柄，登出时可按 sid 撤销
 	authReq.Methods = subject.Methods
 	authReq.UserVerified = subject.UserVerified
@@ -826,7 +829,7 @@ func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseW
 	authReq.Scope = scopecheck.Narrow(authReq.Scope, func(code string) bool {
 		return sliceContains(granted, code)
 	})
-	url, err := r.flow.Authorize(ctx, authReq, subject.UserID)
+	target, err := r.flow.Authorize(ctx, authReq, subject.UserID)
 	if err != nil {
 		redirectError(err)
 		return
@@ -836,7 +839,7 @@ func (r *OIDCRouter) completeAuthorization(ctx context.Context, w http.ResponseW
 			slog.Warn("back-channel: bind session client failed", "error", err, "tenant", authReq.TenantID)
 		}
 	}
-	http.Redirect(w, req, url, http.StatusFound)
+	deliver(target)
 }
 
 // takeTransaction 消费一次性授权事务，并校验它与本次授权请求逐项一致。

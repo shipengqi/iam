@@ -71,6 +71,8 @@ type Transaction struct {
 type Store interface {
 	// Issue 写入事务并返回不透明 token；参数非法返回 400，存储故障返回 503。
 	Issue(ctx context.Context, txn Transaction) (string, error)
+	// Inspect 只读查看未消费事务（供同意页展示应用与权限清单，不消费事务）。
+	Inspect(ctx context.Context, token string) (Transaction, error)
 	// Take 原子消费；缺失/过期 → ErrInvalidTransaction，存储故障 → 503。
 	Take(ctx context.Context, token string) (Transaction, error)
 }
@@ -113,6 +115,22 @@ func (s *service) Issue(ctx context.Context, txn Transaction) (string, error) {
 		return "", response.NewAPIError(response.CodeStateUnavailable, "authorization transaction store temporarily unavailable", nil)
 	}
 	return token, nil
+}
+
+func (s *service) Inspect(ctx context.Context, token string) (Transaction, error) {
+	if token == "" {
+		return Transaction{}, ErrInvalidTransaction
+	}
+	inspector, ok := s.cred.(onetime.Inspector)
+	if !ok {
+		return Transaction{}, response.NewAPIError(response.CodeStateUnavailable,
+			"authorization transaction inspection unavailable", nil)
+	}
+	var txn Transaction
+	if err := inspector.Inspect(ctx, txnKey(token), &txn).Resolve(txnPolicy); err != nil {
+		return Transaction{}, err
+	}
+	return txn, nil
 }
 
 func (s *service) Take(ctx context.Context, token string) (Transaction, error) {

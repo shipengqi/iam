@@ -9,6 +9,7 @@ import type { AuthIntent } from "./ports.ts";
 /** 每种意图的通用失败文案：未登记 code、认证/校验类错误的统一出口。 */
 const INTENT_FAILURE_KEY: Record<AuthIntent["kind"], MessageKey> = {
   login: MESSAGE_KEYS.loginFailed,
+  ldapLogin: MESSAGE_KEYS.loginFailed,
   forgotPassword: MESSAGE_KEYS.forgotFailed,
   resetPassword: MESSAGE_KEYS.resetFailed,
   verifyEmail: MESSAGE_KEYS.verifyFailed,

@@ -328,3 +328,105 @@ func TestAuthorizePromptLoginSucceedsWithFreshTxnUnderSSO(t *testing.T) {
 		t.Fatalf("prompt=login with fresh txn location = %q, want code callback", wFresh.Header().Get("Location"))
 	}
 }
+
+func TestConsentChallengeAndJSONDecision(t *testing.T) {
+	f := newConsentFixture(t)
+	sess := f.createSession(t, "t_1", "u1")
+	otherSess := f.createSession(t, "t_1", "u2")
+	token := f.issueTransaction(t, "t_1", "u1")
+
+	// 1) Cookie 属于其他用户时拒绝查看挑战，且不消费事务。
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/consent/challenge?token="+url.QueryEscape(token), nil)
+	badReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: otherSess.ID})
+	badW := httptest.NewRecorder()
+	f.router.ServeHTTP(badW, badReq)
+	if badW.Code != http.StatusUnauthorized {
+		t.Fatalf("mismatched cookie challenge status = %d, want 401", badW.Code)
+	}
+
+	// 2) 本人会话查看挑战返回应用与权限列表，且不消费事务（后续 decision 仍可提交）。
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/consent/challenge?token="+url.QueryEscape(token), nil)
+	req.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("challenge status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var env struct {
+		Data struct {
+			Token      string `json:"token"`
+			ClientID   string `json:"client_id"`
+			ClientName string `json:"client_name"`
+			Scopes     []struct {
+				Code string `json:"code"`
+			} `json:"scopes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Data.Token != token || env.Data.ClientID != "app1" || len(env.Data.Scopes) != 2 {
+		t.Fatalf("unexpected challenge payload: %+v", env.Data)
+	}
+
+	// 3) Accept: application/json 时 decision 返回 JSON { redirect_url } 而不是 302。
+	decReq := httptest.NewRequest(http.MethodPost, "/api/v1/consent/decision",
+		strings.NewReader(`{"token":"`+token+`","approved":true,"scopes":"openid profile"}`))
+	decReq.Header.Set("Content-Type", "application/json")
+	decReq.Header.Set("Accept", "application/json")
+	decReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	decW := httptest.NewRecorder()
+	f.router.ServeHTTP(decW, decReq)
+	if decW.Code != http.StatusOK {
+		t.Fatalf("json decision status = %d, body = %s", decW.Code, decW.Body.String())
+	}
+	var decEnv struct {
+		Data struct {
+			RedirectURL string `json:"redirect_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(decW.Body.Bytes(), &decEnv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(decEnv.Data.RedirectURL, "https://app.example.com/cb?") || !strings.Contains(decEnv.Data.RedirectURL, "code=") {
+		t.Fatalf("unexpected redirect_url: %q", decEnv.Data.RedirectURL)
+	}
+
+	// 4) SSO Cookie 可在 /account 列出并按 client_id 撤销授权。
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/me/grants", nil)
+	listReq.Header.Set("X-Tenant-ID", "t_1")
+	listReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	listW := httptest.NewRecorder()
+	f.router.ServeHTTP(listW, listReq)
+	if listW.Code != http.StatusOK {
+		t.Fatalf("listGrants status = %d, body = %s", listW.Code, listW.Body.String())
+	}
+	var listEnv struct {
+		Data struct {
+			Grants []struct {
+				ClientID string   `json:"client_id"`
+				Scopes   []string `json:"scopes"`
+			} `json:"grants"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(listW.Body.Bytes(), &listEnv); err != nil {
+		t.Fatal(err)
+	}
+	if len(listEnv.Data.Grants) != 1 || listEnv.Data.Grants[0].ClientID != "app1" || len(listEnv.Data.Grants[0].Scopes) != 2 {
+		t.Fatalf("unexpected grants: %+v", listEnv.Data.Grants)
+	}
+
+	revReq := httptest.NewRequest(http.MethodPost, "/api/v1/me/grants/revoke", strings.NewReader(`{"client_id":"app1"}`))
+	revReq.Header.Set("Content-Type", "application/json")
+	revReq.Header.Set("X-Tenant-ID", "t_1")
+	revReq.AddCookie(&http.Cookie{Name: sessionissue.CookieName, Value: sess.ID})
+	revW := httptest.NewRecorder()
+	f.router.ServeHTTP(revW, revReq)
+	if revW.Code != http.StatusOK {
+		t.Fatalf("revokeGrant status = %d, body = %s", revW.Code, revW.Body.String())
+	}
+	after, _ := f.consents.List(context.Background(), "t_1", "u1")
+	if len(after) != 0 {
+		t.Fatalf("expected 0 active grants after revoke, got %d", len(after))
+	}
+}

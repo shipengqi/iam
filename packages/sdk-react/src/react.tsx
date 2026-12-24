@@ -6,7 +6,6 @@ import { createContext, useContext, useMemo, useRef, useSyncExternalStore, type 
 import type { IAMClient } from "@iam/sdk-js";
 import { createAuthTransaction } from "./auth-transaction.ts";
 import { createBrowserEffects } from "./browser-effects.ts";
-import { createSdkOperations } from "./sdk-operations.ts";
 import type { AuthTransaction } from "./ports.ts";
 
 interface IamContextValue {
@@ -37,7 +36,7 @@ export function IamProvider({ client, navigate, children }: IamProviderProps): R
   let tx = txRef.current;
   if (tx === null) {
     tx = createAuthTransaction(
-      createSdkOperations(() => clientRef.current),
+      () => clientRef.current,
       createBrowserEffects((screen) => latest.current.navigate(screen)),
     );
     txRef.current = tx;

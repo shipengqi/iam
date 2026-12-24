@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAuthTransaction } from "./auth-transaction.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
-import { createMemoryOperations } from "./memory-operations.ts";
-import type { AuthIntent, AuthState, AuthTransaction, LoginOutcome } from "./ports.ts";
+import { createFetchClient, jsonError, jsonOK } from "./test-fetch-client.ts";
+import type { AuthIntent, AuthState, AuthTransaction } from "./ports.ts";
 
 const loginIntent = (overrides: Partial<Extract<AuthIntent, { kind: "login" }>> = {}): AuthIntent => ({
   kind: "login",
@@ -16,13 +16,6 @@ const loginIntent = (overrides: Partial<Extract<AuthIntent, { kind: "login" }>> 
   ...overrides,
 });
 
-function codeError(code: string, message: string): Error & { code: string } {
-  const error = new Error(message) as Error & { code: string };
-  error.code = code;
-  return error;
-}
-
-/** 手动闸门：让一次 IO 悬停在 in-flight 状态，用于观察 busy 是否已经可见。 */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -31,10 +24,11 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
-test("TestBusyPublishedBeforeIOCompletes: busy 在发起 IO 前同步发布", async () => {
-  const gate = deferred<LoginOutcome>();
-  const ops = createMemoryOperations({ login: () => gate.promise });
-  const tx = createAuthTransaction(ops, createMemoryEffects());
+test("TestBusyPublishedBeforeIOCompletes: busy 在发起 IO 前同步发布", async (t) => {
+  const gate = deferred<Response>();
+  const env = createFetchClient({ "/api/v1/auth/login": () => gate.promise });
+  t.after(() => env.restore());
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
   const published: boolean[] = [];
   tx.subscribe(() => published.push(tx.state.busy));
 
@@ -42,17 +36,18 @@ test("TestBusyPublishedBeforeIOCompletes: busy 在发起 IO 前同步发布", as
   assert.equal(tx.state.busy, true, "请求尚未返回时页面必须已看到 busy");
   assert.deepEqual(published, [true], "busy 变化必须同步通知订阅者，而不是等 promise 落地");
 
-  gate.resolve({ challenge: null });
+  gate.resolve(jsonOK({ user_id: "u1" }));
   const result = await pending;
   assert.equal(result.status, "success");
   assert.equal(tx.state.busy, false);
   assert.deepEqual(published, [true, false], "收尾必须再通知一次 busy=false");
 });
 
-test("TestReentrantSubmitIgnoredWhileBusy: 在途期间的重入被丢弃且不改写状态", async () => {
-  const gate = deferred<LoginOutcome>();
-  const ops = createMemoryOperations({ login: () => gate.promise });
-  const tx = createAuthTransaction(ops, createMemoryEffects());
+test("TestReentrantSubmitIgnoredWhileBusy: 在途期间的重入被丢弃且不改写状态", async (t) => {
+  const gate = deferred<Response>();
+  const env = createFetchClient({ "/api/v1/auth/login": () => gate.promise });
+  t.after(() => env.restore());
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
   const first = tx.submit(loginIntent());
   const snapshotWhileBusy = tx.state;
 
@@ -62,31 +57,34 @@ test("TestReentrantSubmitIgnoredWhileBusy: 在途期间的重入被丢弃且不�
   assert.equal(tx.state.busy, true, "重入不得提前清 busy");
   assert.equal(tx.state.error, null, "重入不得写入错误态");
   assert.equal(
-    ops.calls.filter((call) => call.startsWith("login|")).length,
+    env.calls.filter((call) => call.path === "/api/v1/auth/login").length,
     1,
     "重入不得产生第二次 IO",
   );
 
-  gate.resolve({ challenge: null });
+  gate.resolve(jsonOK({ user_id: "u1" }));
   const result = await first;
   assert.equal(result.status, "success");
   assert.equal(tx.state.busy, false);
 });
 
-test("TestValidationFailureNeverPublishesBusy: 校验失败不闪现 busy，仍零 IO", async () => {
-  const ops = createMemoryOperations();
-  const tx = createAuthTransaction(ops, createMemoryEffects());
+test("TestValidationFailureNeverPublishesBusy: 校验失败不闪现 busy，仍零 IO", async (t) => {
+  const env = createFetchClient();
+  t.after(() => env.restore());
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
   const busyStates: boolean[] = [];
   tx.subscribe(() => busyStates.push(tx.state.busy));
 
   const result = await tx.submit(loginIntent({ password: "" }));
   assert.equal(result.status, "failed");
   assert.deepEqual(busyStates, [false], "只应有一个「写入错误态」通知，busy 从未变成 true");
-  assert.equal(ops.calls.length, 0);
+  assert.equal(env.calls.length, 0);
 });
 
-test("TestResetWithoutChangesDoesNotNotify: reset 幂等，避免挂载时渲染循环", () => {
-  const tx = createAuthTransaction(createMemoryOperations(), createMemoryEffects());
+test("TestResetWithoutChangesDoesNotNotify: reset 幂等，避免挂载时渲染循环", (t) => {
+  const env = createFetchClient();
+  t.after(() => env.restore());
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
   let notifications = 0;
   tx.subscribe(() => {
     notifications += 1;
@@ -100,9 +98,12 @@ test("TestResetWithoutChangesDoesNotNotify: reset 幂等，避免挂载时渲染
   assert.equal(tx.state, snapshot, "无变化不换快照");
 });
 
-test("TestFailurePublishesNewSnapshot: 失败也换快照并通知，快照携带错误与收尾后的 busy", async () => {
-  const ops = createMemoryOperations({ login: codeError("LOGIN_LOCKED", "账号已锁定") });
-  const tx = createAuthTransaction(ops, createMemoryEffects());
+test("TestFailurePublishesNewSnapshot: 失败也换快照并通知，快照携带错误与收尾后的 busy", async (t) => {
+  const env = createFetchClient({
+    "/api/v1/auth/login": () => jsonError("LOGIN_LOCKED", "账号已锁定", undefined, 423),
+  });
+  t.after(() => env.restore());
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
   const before = tx.state;
   const snapshots: AuthState[] = [];
   tx.subscribe(() => snapshots.push(tx.state));
@@ -116,7 +117,11 @@ test("TestFailurePublishesNewSnapshot: 失败也换快照并通知，快照携�
   assert.equal(last.busy, false);
 });
 
-test("TestChallengePublishedBeforeNavigate: 导航到 mfa 前挑战已进入快照", async () => {
+test("TestChallengePublishedBeforeNavigate: 导航到 mfa 前挑战已进入快照", async (t) => {
+  const env = createFetchClient({
+    "/api/v1/auth/login": () => jsonError("NEEDS_MFA", "mfa required", { mfa_token: "challenge_1" }, 401),
+  });
+  t.after(() => env.restore());
   const effects = createMemoryEffects();
   const navigate = effects.navigate.bind(effects);
   let tx!: AuthTransaction;
@@ -125,20 +130,17 @@ test("TestChallengePublishedBeforeNavigate: 导航到 mfa 前挑战已进入快�
     seen.push(`${screen}:${tx.state.challenge?.token ?? "none"}`);
     navigate(screen);
   };
-  tx = createAuthTransaction(
-    createMemoryOperations({
-      login: { challenge: { token: "challenge_1", origin: "login", purpose: "login", availableFactors: [] } },
-    }),
-    effects,
-  );
+  tx = createAuthTransaction(env.client, effects);
 
   const result = await tx.submit(loginIntent());
   assert.equal(result.status, "mfa-required");
   assert.deepEqual(seen, ["mfa:challenge_1"], "mfa 页挂载时必须能直接读到挑战");
 });
 
-test("TestUnsubscribeStopsNotifications: 退订后不再收到通知", async () => {
-  const tx = createAuthTransaction(createMemoryOperations(), createMemoryEffects());
+test("TestUnsubscribeStopsNotifications: 退订后不再收到通知", async (t) => {
+  const env = createFetchClient();
+  t.after(() => env.restore());
+  const tx = createAuthTransaction(env.client, createMemoryEffects());
   let notifications = 0;
   const off = tx.subscribe(() => {
     notifications += 1;

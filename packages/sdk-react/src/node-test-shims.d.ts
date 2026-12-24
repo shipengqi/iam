@@ -2,7 +2,10 @@
 // 只声明本包测试用到的 API，避免与未来真实 @types/node 冲突。
 
 declare module "node:test" {
-  export function test(name: string, fn: () => void | Promise<void>): void;
+  export interface TestContext {
+    after(fn: () => void | Promise<void>): void;
+  }
+  export function test(name: string, fn: (t: TestContext) => void | Promise<void>): void;
 }
 
 declare module "node:assert/strict" {

@@ -61,3 +61,86 @@ test("Node 环境无 window/sessionStorage 时可构造 IAMClient 并支持自�
     if (prevSession !== undefined) (globalThis as Record<string, unknown>).sessionStorage = prevSession;
   }
 });
+
+test("Consent、Grants 与 GDPR 端点与 auth-service wire 契约逐项一致", async () => {
+  const prevFetch = globalThis.fetch;
+  const calls: Array<{ method: string; url: string; accept: string | null; body: unknown }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    calls.push({ method: init?.method ?? "GET", url, accept: headers.get("accept"), body });
+    if (url.includes("/api/v1/consent/challenge")) {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { token: "tok-1", client_id: "app1", client_name: "App One", scopes: [{ code: "openid" }, { code: "profile" }] },
+      }), { status: 200 });
+    }
+    if (url.endsWith("/api/v1/consent/decision")) {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { redirect_url: "https://app.example.com/cb?code=abc" },
+      }), { status: 200 });
+    }
+    if (url.endsWith("/api/v1/me/grants")) {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { grants: [{ id: "g1", client_id: "app1", client_name: "App One", scopes: ["openid", "profile"] }] },
+      }), { status: 200 });
+    }
+    if (url.endsWith("/api/v1/me/grants/revoke")) {
+      return new Response(JSON.stringify({ success: true, data: { revoked: true } }), { status: 200 });
+    }
+    if (url.includes("/api/v1/me/data-export")) {
+      return new Response(`{"user":"alice"}`, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Disposition": 'attachment; filename="iam-personal-data.json"',
+        },
+      });
+    }
+    if (url.endsWith("/api/v1/me/deletion-request")) {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { retain_until: "2027-06-22T00:00:00Z" },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: false, error: { code: "NOT_FOUND", message: "missing" } }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const client = new IAMClient({ baseURL: "https://auth.example.com", tenantID: "t_1" });
+
+    const challenge = await client.getConsentChallenge("tok-1");
+    assert.equal(challenge.token, "tok-1");
+    assert.equal(challenge.client_id, "app1");
+
+    const decision = await client.submitConsent({ token: "tok-1", approved: true, scopes: ["openid", "profile"] });
+    assert.equal(decision.redirect_url, "https://app.example.com/cb?code=abc");
+
+    const grants = await client.listGrants();
+    assert.equal(grants.grants[0].client_id, "app1");
+
+    const revoked = await client.revokeGrant("app1");
+    assert.equal(revoked.revoked, true);
+
+    const exported = await client.exportMyData("json");
+    assert.equal(exported.filename, "iam-personal-data.json");
+    assert.equal(await exported.blob.text(), `{"user":"alice"}`);
+
+    const deleted = await client.requestAccountDeletion();
+    assert.equal(deleted.retain_until, "2027-06-22T00:00:00Z");
+
+    assert.deepEqual(calls, [
+      { method: "GET", url: "https://auth.example.com/api/v1/consent/challenge?token=tok-1", accept: null, body: undefined },
+      { method: "POST", url: "https://auth.example.com/api/v1/consent/decision", accept: "application/json", body: { token: "tok-1", approved: true, scopes: "openid profile" } },
+      { method: "GET", url: "https://auth.example.com/api/v1/me/grants", accept: null, body: undefined },
+      { method: "POST", url: "https://auth.example.com/api/v1/me/grants/revoke", accept: null, body: { client_id: "app1" } },
+      { method: "GET", url: "https://auth.example.com/api/v1/me/data-export?format=json", accept: null, body: undefined },
+      { method: "POST", url: "https://auth.example.com/api/v1/me/deletion-request", accept: null, body: {} },
+    ]);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
