@@ -70,6 +70,25 @@ function ThemeIcon({ mode }: { mode: ThemeMode }) {
   return <svg {...glyph}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" /></svg>;
 }
 
+/** 本地线性 SVG 图标，不加载外部资源，也不使用 Apple 专属 SF Symbols。 */
+function NavigationIcon({ page }: { page: PageKey }) {
+  const paths: Record<PageKey, string> = {
+    overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    orgs: "M8 3h8v5H8zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+    users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+    roles: "M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7zM8 12l3 3 5-5",
+    permissions: "M14 8a5 5 0 1 1-4-5 5 5 0 0 1 4 5zM10 13v8M10 17h4M10 20h3",
+    identity: "M4 5h16v14H4zM8 9h2M8 13h2M14 9h3M14 13h3",
+    integrations: "M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
+    apps: "M3 4h18v16H3zM3 9h18M7 6.5h.01M10 6.5h.01",
+    branding: "M12 3a9 9 0 1 0 0 18h2a2 2 0 0 0 0-4h-1a2 2 0 0 1 0-4h3a5 5 0 0 0 5-5c0-3-4-5-9-5zM7 10h.01M10 7h.01M15 7h.01",
+    policies: "M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6",
+    abac: "M12 3v5M12 16v5M3 12h5M16 12h5M8 8h8v8H8z",
+    audit: "M6 3h12v18H6zM9 7h6M9 11h6M9 15h4",
+  };
+  return <svg className="console-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[page]} /></svg>;
+}
+
 const Page = memo(function Page() {
   const { page } = useConsole();
   // Subscribe to locale changes so React.memo never skips re-rendering pages
@@ -157,6 +176,7 @@ function ConsoleShell() {
 
   return (
     <div className="console-shell">
+      <a className="console-skip-link" href="#console-content">{t("nav.skipToContent")}</a>
       <header className="console-header">
         <div className="console-brand-group">
           <img className="console-mark" src={DEFAULT_MARK_URL} alt="" />
@@ -207,11 +227,11 @@ function ConsoleShell() {
             <a key={item.key} href={`#${item.key}`} className={page === item.key ? "active" : ""}
               aria-current={page === item.key ? "page" : undefined}
               onClick={(event) => { event.preventDefault(); selectPage(item.key); }}>
-              {t(item.labelKey)}
+              <NavigationIcon page={item.key} /><span>{t(item.labelKey)}</span>
             </a>
           ))}
         </nav>
-        <main className="console-main" aria-live="polite"><Page /></main>
+        <main id="console-content" className="console-main" tabIndex={-1} aria-live="polite"><Page /></main>
       </div>
       <Notice />
       <OneTimeCredentialModal />

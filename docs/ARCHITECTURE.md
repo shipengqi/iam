@@ -164,6 +164,7 @@ internal/
 - 页面类型：`login` `register` `forgot-password` `reset-password` `mfa` `consent` `logout` `error`。
 - 浏览器授权、联邦登录/回调、SAML ACS 与登出导航的本地错误，由公共 HTTP surface 安全跳转至部署配置 `PAGES_BASE_URL` 下的 `/error`，主错误页在 `pages-web` 复用品牌、主题与多语言；只传受控错误分类和租户，不传原始描述、凭据或请求回跳 URL。错误页不以安全策略加载成功为渲染前提，也不自动刷新/重放一次性回调，提示返回应用重新发起。未配置合法托管地址时 Go 仅提供最小自包含 HTML 兜底。已校验的 RP 回调保留协议错误与原 state；JSON 调用方及显式 `format=json` 保留原格式/状态，Token/PAR 等普通 API 不参与 HTML 协商。
 - `copyright` 固定渲染在页面底部，文案由租户配置，支持多语言；布局位置不可定制。
+- 前端采用系统字体与语义化浅/深色 token：管理台为侧栏、工具栏与实色内容面板；窄屏导航可横向滚动，列表状态与操作不因宽度隐藏。托管页保留品牌渐变背景、装饰圆环与表单侧柔光，品牌介绍与认证表单双栏在窄容器转单栏；表单使用实色卡片，自定义深色品牌背景按需增加可读性蒙层，默认浅色渐变不改变。托管页与管理台品牌预览共用 `@iam/ui` 样式；键盘焦点、减少动态效果、增强对比度与安全区均由视图层支持。
 - 新增字段（如企业统一社会信用代码）走**平台版本升级**，不由租户配置——避免把简单定制变成配置系统负担。
 
 ### 4.3 管理台自举
@@ -500,7 +501,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 浏览器认证导航通用错误页（授权/联邦/SAML/登出） | 已实现，外部验收待 | §4.2；公共 HTTP 层及 pages-web 错误态回归 |
-| 托管页与管理台前端 | 已实现，浏览器 e2e 仍有既存失败 | [TODO P1-A](TODO.md) |
+| 托管页与管理台前端 | 已实现，外部验收待 | §4.2；本地单测与 mock 浏览器回归通过，真实依赖全链路见 [TODO P1-B](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
 | Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
 

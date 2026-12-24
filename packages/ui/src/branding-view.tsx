@@ -8,6 +8,7 @@ import { brandingLocale, DEFAULT_BRAND, DEFAULT_MARK_URL, loginCopy, themeVars, 
 import { Card } from "./card-view.tsx";
 import { sharedMessage } from "./messages.ts";
 import { VIEW_CLASS } from "./view-classes.ts";
+import { brandLightOverlay } from "./brand-contrast.ts";
 
 export type LoginLink = "passkey" | "register" | "forgot-password";
 
@@ -115,7 +116,7 @@ export function BrandingView({
   onToggleTheme, onToggleLocale, preview = false, children,
 }: BrandingViewProps) {
   const tr = (key: string) => sharedMessage(locale, key, t);
-  const style = themeVars(brand) as CSSProperties;
+  const style = { ...themeVars(brand), "--iam-overlay-light": brandLightOverlay(brand.primaryColor) } as CSSProperties;
   const tools = onToggleTheme || onToggleLocale;
   // 租户标语逐字段回落：留空的字段仍用内置文案，允许只覆盖其中一段。
   const copy = loginCopy(brand, locale);
@@ -130,8 +131,8 @@ export function BrandingView({
     >
       <div className={VIEW_CLASS.shell}>
         <aside className={VIEW_CLASS.brand}>
-          <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringA}`} />
-          <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringB}`} />
+          <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringA}`} aria-hidden="true" />
+          <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringB}`} aria-hidden="true" />
           <div className={VIEW_CLASS.brandTop}>
             {brand.logoUrl ? (
               <img className={VIEW_CLASS.brandLogo} src={brand.logoUrl} alt="" data-branding-field="logoUrl" />
@@ -148,10 +149,10 @@ export function BrandingView({
             <p className={VIEW_CLASS.brandDesc} data-branding-field="desc">{desc}</p>
             <p className={VIEW_CLASS.brandOrg} data-branding-field="organizationName">{brand.organizationName}</p>
           </div>
-          <div className={VIEW_CLASS.brandFoot}>
+          <footer className={VIEW_CLASS.brandFoot}>
             <span data-branding-field="tenantId">{brand.tenantId || tr("brand.defaultTenant")}</span>
             <span data-branding-field="copyright">{brand.copyright}</span>
-          </div>
+          </footer>
         </aside>
         <main className={VIEW_CLASS.stage}>
           {tools ? (

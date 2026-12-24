@@ -1,6 +1,6 @@
 # 待实现与待验收清单
 
-> 维护日期：2026-12-23
+> 维护日期：2026-12-24
 > 原则：只列未完成、待验收、候选与明确不做；已完成项从本文件移除，事实写回 [ARCHITECTURE.md](ARCHITECTURE.md) §15、契约或 ADR。候选能力不代表开发承诺。
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】的条目、[contracts](contracts/README.md) 未覆盖的外部验收范围，以及当前评审中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
@@ -56,7 +56,6 @@
 
 ### 测试
 
-- **浏览器 e2e 14 条失败**：需修复 `branding`、`flows`、`mfa-enroll`、`i18n` 等既有失败并取得全绿记录；不是单纯换环境补跑。
 - **授权面全链路 e2e**：`demo-rp` 的授权码全链路需在真实依赖下跑通并留存记录（全局验收清单）。
 - **SSO 会话单点登出 e2e**：`sso.Store` 契约 S01～S16（含句柄/口令不可互换、跨租户按句柄删除、MaxSessions 淘汰）已在 MemoryStore、miniredis 与真实 Redis 7（`TEST_REDIS_ADDR`）下通过，键布局 `iam:sso:*`、`iam:sso-handle:*`、`iam:sso-user:*`（用户索引为 ZSET，score=到期毫秒）随之在真实 Redis 上确认；登录→单点登出→其他设备会话失效的全链路 e2e 仍未重跑。
 
@@ -74,7 +73,7 @@
 - **Helm 可靠性与 ECS 脚本加固验收**：Chart 已补默认资源、HPA 省略 `replicas`、PDB/反亲和/`preStop`、`/healthz`+`/readyz`、worker 健康端口与 `auditCheckpoint` 卷、`values.schema.json` 校验；ECS 脚本已移除全局 prune、改由 Compose `migrate` 服务迁移、参数化 SQL/JSON/shell、检查证书 30 天有效期并补服务健康检查与 discovery 冒烟。需在真实 ECS/K8s 环境重建并升级验证：HPA 不被固定副本数覆盖、PDB/反亲和生效、探针不误杀、只读根下 checkpoint 卷可写、`--wait` 与冒烟按预期通过。
 - **Helm 安全默认与 gRPC mTLS 集群验收**：Chart 已将 `RABBITMQ_URL` / `REDIS_URL` 移入 Secret、DB DSN 默认 `sslmode=require`、prod 强制启用 gRPC mTLS（证书挂载 `/etc/iam/grpc-tls`）并在 `appEnv=prod` 时拒绝空 Ingress TLS；管理端 Ingress 默认关闭且开启时必须配置来源白名单。需在真实集群渲染并部署验证：gRPC 证书 Secret 挂载后 auth/admin 互认成功、Ingress TLS 与 admin 白名单按预期生效、DB 使用 TLS 连接。
 - **入口安全头与 CSP 验收**：三份 nginx 已统一输出 HSTS/CSP/XFO/nosniff/Referrer-Policy/Permissions-Policy，并限制请求体、代理超时与 `Host` 转发；ECS 额外启用 TLS 套件/会话硬化与未知 Host `444` 默认 server。需在真实 ECS/Helm 入口用浏览器与 `curl -I` 确认：安全头实际到达、未知 Host 被断开、托管登录/控制台/品牌外链 Logo 不被 CSP 拦截、既有 e2e 不因 CSP 或 2 MiB 体积上限失败。
-- **浏览器与身份源**：真实外部 IdP/LDAP/SAML 对接、完整浏览器全链路 e2e 的真实依赖复跑。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`；14 条 e2e 失败修复与自助联邦绑定 UI 见 P1-A。
+- **浏览器与身份源**：真实外部 IdP/LDAP/SAML 对接、完整浏览器全链路 e2e 的真实依赖复跑。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`；自助联邦绑定 UI 见 P1-A。
 - **授权面真库/全链路**：000036/000037 在 PG/MySQL 双库实跑、demo-rp 全链路 e2e 仍未见完成记录（全局验收清单）。
 - **数据范围与组织树权限边界真库验收**：在真实 PostgreSQL / MySQL（设置 `B1_DB_DSN` / `B1_DB_DRIVER`）下实跑 `TestDataScopeEnforcementRealDB` 与 `TestD1RealDependencies`，验证组织列表/子树 SQL 分页前过滤、已结束成员关系（`ended_at IS NULL`）隔离以及事务内撤权绕过请求级策略快照（[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)）。
 
