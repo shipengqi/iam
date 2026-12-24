@@ -41,3 +41,31 @@ test("保留原默认渐变背景、装饰圆环与右侧柔光", async ({ page 
   await expect(page.locator(".iam-ring")).toHaveCount(2);
   await page.screenshot({ path: test.info().outputPath("hosted-original-background.png"), fullPage: true });
 });
+
+test("默认动效可感知、切换页面重播，减少动态效果时全部关闭", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await gotoPage(page, "/login");
+
+  await expect.poll(() => page.locator(".iam-card").evaluate((el) => getComputedStyle(el).animationName)).toBe("iam-card-in");
+  await page.locator(".iam-card").evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished));
+  });
+  expect(await page.locator(".iam-card").evaluate((el) => getComputedStyle(el).transform)).toBe("none");
+  // 圆环保持静态，品牌区动效集中在 Logo/产品名与主标题。
+  expect(await page.locator(".iam-ring-a").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  expect(await page.locator(".iam-ring-b").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+
+  // 切换托管子页面时卡片重新挂载并播放入场，品牌外壳保持稳定。
+  await page.locator(".iam-card").evaluate((el) => { (el as HTMLElement & { __motionProbe?: boolean }).__motionProbe = true; });
+  await page.getByRole("button", { name: "注册账号", exact: true }).click();
+  await expect(page).toHaveURL(/\/register/);
+  await expect(page.locator("form.iam-card")).toBeVisible();
+  expect(await page.locator(".iam-card").evaluate((el) => (el as HTMLElement & { __motionProbe?: boolean }).__motionProbe)).toBeUndefined();
+  expect(await page.locator(".iam-card").evaluate((el) => getComputedStyle(el).animationName)).toBe("iam-card-in");
+
+  // 减少动态效果是运行期偏好，无需刷新即可停掉入场动画与过渡。
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await page.locator(".iam-card").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  const durations = await page.locator(".iam-button").first().evaluate((el) => getComputedStyle(el).transitionDuration);
+  expect(durations.split(",").every((value) => value.trim() === "0s")).toBe(true);
+});

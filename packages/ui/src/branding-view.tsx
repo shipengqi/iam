@@ -3,12 +3,29 @@
 // 不注入 form 时自动成为只读预览，宿主应用无需（也不应）再拼一份登录页 DOM。
 // 卡片内部只使用 card-view 语义原语；外壳类名来自 view-classes 声明，不散成裸字符串。
 
-import type { CSSProperties, FormEvent, ReactNode } from "react";
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { brandingLocale, DEFAULT_BRAND, DEFAULT_MARK_URL, loginCopy, themeVars, type Branding, type ResolvedTheme } from "./brand.ts";
 import { Card } from "./card-view.tsx";
 import { sharedMessage } from "./messages.ts";
 import { VIEW_CLASS } from "./view-classes.ts";
 import { brandLightOverlay } from "./brand-contrast.ts";
+import {
+  LOCKUP_DROP_MS,
+  copyEntranceDurationMs,
+  copyTransitionDurationMs,
+  graphemesOf,
+  motionAllowed,
+  playCharWave,
+  playCopyTransition,
+  playLineEntrance,
+  playLogoEntrance,
+  playLogoHover,
+  playNameEntrance,
+  playSupportEntrance,
+  playTitleHover,
+  splitHeadlineLines,
+  type MotionAnimation,
+} from "./brand-motion.ts";
 
 export type LoginLink = "passkey" | "register" | "forgot-password";
 
@@ -110,11 +127,69 @@ export interface BrandingViewProps extends LoginFormViewProps {
   children?: ReactNode;
 }
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function readComputedTransform(element: HTMLElement): string {
+  const value = typeof getComputedStyle === "function" ? getComputedStyle(element).transform : "none";
+  return !value || value === "none" ? "translate3d(0px, 0px, 0px)" : value;
+}
+
+function cancelRefAnimations(ref: { current: MotionAnimation[] }) {
+  for (const animation of ref.current) animation.cancel();
+  ref.current = [];
+}
+
+function clearTimerRef(ref: { current: number | null }) {
+  if (ref.current !== null && typeof window !== "undefined") window.clearTimeout(ref.current);
+  ref.current = null;
+}
+
 /** 品牌外壳 + 登录卡片。brand 是唯一必需输入，其余都是宿主适配。 */
 export function BrandingView({
   brand = DEFAULT_BRAND, theme = "light", locale = brandingLocale(brand), t, runtime, form, captcha, onNavigate,
   onToggleTheme, onToggleLocale, preview = false, children,
 }: BrandingViewProps) {
+  const logoRef = useRef<HTMLImageElement>(null);
+  const nameInnerRef = useRef<HTMLElement>(null);
+  const lineInnerRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const descRef = useRef<HTMLParagraphElement>(null);
+  const orgRef = useRef<HTMLParagraphElement>(null);
+
+  const logoIntroAnimations = useRef<MotionAnimation[]>([]);
+  const copyAnimations = useRef<MotionAnimation[]>([]);
+  const lockupHoverAnimations = useRef<MotionAnimation[]>([]);
+  const titleHoverAnimations = useRef<MotionAnimation[]>([]);
+  const logoTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const logoBusyRef = useRef(false);
+  const copyBusyRef = useRef(false);
+  const logoIntroDoneRef = useRef(false);
+  const copyIntroDoneRef = useRef(false);
+  const lastCopyRef = useRef({ locale, headline: "", productName: brand.productName });
+
+  const stopLogoIntro = useCallback(() => {
+    cancelRefAnimations(logoIntroAnimations);
+    clearTimerRef(logoTimerRef);
+    logoBusyRef.current = false;
+  }, []);
+  const stopCopyAnimations = useCallback(() => {
+    cancelRefAnimations(copyAnimations);
+    clearTimerRef(copyTimerRef);
+    copyBusyRef.current = false;
+  }, []);
+  const stopHoverAnimations = useCallback(() => {
+    cancelRefAnimations(lockupHoverAnimations);
+    cancelRefAnimations(titleHoverAnimations);
+  }, []);
+  const stopAllAnimations = useCallback(() => {
+    stopLogoIntro();
+    stopCopyAnimations();
+    stopHoverAnimations();
+  }, [stopCopyAnimations, stopHoverAnimations, stopLogoIntro]);
+
   const tr = (key: string) => sharedMessage(locale, key, t);
   const style = { ...themeVars(brand), "--iam-overlay-light": brandLightOverlay(brand.primaryColor) } as CSSProperties;
   const tools = onToggleTheme || onToggleLocale;
@@ -122,6 +197,107 @@ export function BrandingView({
   const copy = loginCopy(brand, locale);
   const headline = copy?.headline?.trim() || tr("brand.headline");
   const desc = copy?.desc?.trim() || tr("brand.desc");
+  const headlineLines = useMemo(() => splitHeadlineLines(headline), [headline]);
+  const productChars = useMemo(() => graphemesOf(brand.productName), [brand.productName]);
+
+  // Logo 与文案入场分开管理：品牌接口晚到时只更新文案过渡，不重弹 Logo。
+  // 动画只走 WAAPI，不受 CSS reduced-motion 规则控制，所以监听媒体查询显式取消。
+  useLayoutEffect(() => {
+    if (preview || prefersReducedMotion()) {
+      logoIntroDoneRef.current = true;
+      return;
+    }
+    const logo = logoRef.current;
+    if (!logo) return;
+    logoIntroAnimations.current = [playLogoEntrance(logo)];
+    logoBusyRef.current = true;
+    logoTimerRef.current = window.setTimeout(() => {
+      logoBusyRef.current = false;
+      logoIntroDoneRef.current = true;
+      logoTimerRef.current = null;
+    }, LOCKUP_DROP_MS + 20);
+    return stopLogoIntro;
+  }, [preview, stopLogoIntro]);
+
+  useLayoutEffect(() => {
+    const previous = lastCopyRef.current;
+    lastCopyRef.current = { locale, headline, productName: brand.productName };
+    if (preview || prefersReducedMotion()) {
+      copyIntroDoneRef.current = true;
+      return;
+    }
+    const lines = lineInnerRefs.current.filter((line): line is HTMLSpanElement => line !== null);
+    const nameInner = nameInnerRef.current;
+
+    if (!copyIntroDoneRef.current) {
+      const animations: MotionAnimation[] = [];
+      if (nameInner) animations.push(playNameEntrance(nameInner));
+      lines.forEach((line, index) => animations.push(playLineEntrance(line, index)));
+      if (descRef.current) animations.push(playSupportEntrance(descRef.current, 0, lines.length));
+      if (orgRef.current) animations.push(playSupportEntrance(orgRef.current, 1, lines.length));
+      copyAnimations.current = animations;
+      copyBusyRef.current = true;
+      copyTimerRef.current = window.setTimeout(() => {
+        copyBusyRef.current = false;
+        copyIntroDoneRef.current = true;
+        copyTimerRef.current = null;
+      }, copyEntranceDurationMs(lines.length) + 20);
+      return stopCopyAnimations;
+    }
+
+    const nameChangedOnly = previous.locale === locale && previous.headline === headline &&
+      previous.productName !== brand.productName;
+    const targets = (nameChangedOnly ? [nameInner] : [nameInner, ...lines, descRef.current])
+      .filter((target): target is HTMLElement => target !== null);
+    if (!targets.length) return;
+    copyAnimations.current = targets.map((target, index) => playCopyTransition(target, index, targets.length));
+    copyBusyRef.current = true;
+    copyTimerRef.current = window.setTimeout(() => {
+      copyBusyRef.current = false;
+      copyTimerRef.current = null;
+    }, copyTransitionDurationMs(targets.length) + 20);
+    return stopCopyAnimations;
+  }, [brand.productName, headline, locale, preview, stopCopyAnimations]);
+
+  useLayoutEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => {
+      if (!query.matches) return;
+      logoIntroDoneRef.current = true;
+      copyIntroDoneRef.current = true;
+      stopAllAnimations();
+    };
+    query.addEventListener?.("change", onChange);
+    return () => {
+      query.removeEventListener?.("change", onChange);
+      stopHoverAnimations();
+    };
+  }, [stopAllAnimations, stopHoverAnimations]);
+
+  function onLockupHover(event: { pointerType: string }) {
+    if (!motionAllowed(preview, prefersReducedMotion(), event.pointerType) || logoBusyRef.current || copyBusyRef.current) return;
+    const logo = logoRef.current;
+    const nameInner = nameInnerRef.current;
+    const chars = nameInner ? Array.from(nameInner.querySelectorAll<HTMLElement>(`.${VIEW_CLASS.brandChar}`)) : [];
+    const targets = logo ? [logo, ...chars] : chars;
+    if (!targets.length) return;
+    const starts = targets.map(readComputedTransform);
+    cancelRefAnimations(lockupHoverAnimations);
+    const animations: MotionAnimation[] = [];
+    if (logo) animations.push(playLogoHover(logo, starts[0]));
+    animations.push(...playCharWave(chars, logo ? starts.slice(1) : starts));
+    lockupHoverAnimations.current = animations;
+  }
+
+  function onTitleHover(event: { pointerType: string }) {
+    if (!motionAllowed(preview, prefersReducedMotion(), event.pointerType) || copyBusyRef.current) return;
+    const lines = lineInnerRefs.current.filter((line): line is HTMLSpanElement => line !== null);
+    if (!lines.length) return;
+    const starts = lines.map(readComputedTransform);
+    cancelRefAnimations(titleHoverAnimations);
+    titleHoverAnimations.current = playTitleHover(lines, starts);
+  }
 
   return (
     <div
@@ -133,21 +309,42 @@ export function BrandingView({
         <aside className={VIEW_CLASS.brand}>
           <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringA}`} aria-hidden="true" />
           <div className={`${VIEW_CLASS.ring} ${VIEW_CLASS.ringB}`} aria-hidden="true" />
-          <div className={VIEW_CLASS.brandTop}>
+          <div className={VIEW_CLASS.brandTop} onPointerEnter={onLockupHover}>
             {brand.logoUrl ? (
-              <img className={VIEW_CLASS.brandLogo} src={brand.logoUrl} alt="" data-branding-field="logoUrl" />
+              <img ref={logoRef} className={VIEW_CLASS.brandLogo} src={brand.logoUrl} alt="" data-branding-field="logoUrl" />
             ) : (
-              <img className={VIEW_CLASS.brandMark} src={DEFAULT_MARK_URL} alt="" />
+              <img ref={logoRef} className={VIEW_CLASS.brandMark} src={DEFAULT_MARK_URL} alt="" />
             )}
-            <span data-branding-field="productName">{brand.productName}</span>
+            <span data-branding-field="productName" className={VIEW_CLASS.brandSrOnly}>{brand.productName}</span>
+            <div className={VIEW_CLASS.brandName}>
+              <b ref={nameInnerRef} className={VIEW_CLASS.brandNameInner} aria-hidden="true">
+                {productChars.map((char, index) => char.trim() === ""
+                  ? char
+                  : <i key={`${index}:${char}`} className={VIEW_CLASS.brandChar}>{char}</i>)}
+              </b>
+            </div>
             {preview && brand.faviconUrl ? (
               <img className={VIEW_CLASS.brandFavicon} src={brand.faviconUrl} alt="" data-branding-field="faviconUrl" title="favicon" />
             ) : null}
           </div>
           <div className={VIEW_CLASS.brandMain}>
-            <h1 className={VIEW_CLASS.brandTitle} data-branding-field="headline">{headline}</h1>
-            <p className={VIEW_CLASS.brandDesc} data-branding-field="desc">{desc}</p>
-            <p className={VIEW_CLASS.brandOrg} data-branding-field="organizationName">{brand.organizationName}</p>
+            <h1 className={VIEW_CLASS.brandTitle} data-branding-field="headline" aria-label={headline} onPointerEnter={onTitleHover}>
+              {headlineLines.map((line, index) => (
+                <Fragment key={index}>
+                  <span className={VIEW_CLASS.brandLine} aria-hidden="true">
+                    <span
+                      ref={(element) => { lineInnerRefs.current[index] = element; }}
+                      className={VIEW_CLASS.brandLineInner}
+                    >
+                      {line}
+                    </span>
+                  </span>
+                  {index < headlineLines.length - 1 ? "\n" : null}
+                </Fragment>
+              ))}
+            </h1>
+            <p ref={descRef} className={VIEW_CLASS.brandDesc} data-branding-field="desc">{desc}</p>
+            <p ref={orgRef} className={VIEW_CLASS.brandOrg} data-branding-field="organizationName">{brand.organizationName}</p>
           </div>
           <footer className={VIEW_CLASS.brandFoot}>
             <span data-branding-field="tenantId">{brand.tenantId || tr("brand.defaultTenant")}</span>

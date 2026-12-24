@@ -29,3 +29,17 @@ test("TestViewTokensStayScoped", () => {
   assert.ok(!/(^|\n)\s*:root\s*\{/.test(css), "视图 token 不得挂 :root 污染管理台");
   assert.match(css, /@container\s+iam-view/, "响应式必须用 @container 而不是视口 @media");
 });
+
+test("TestMotionRespectsPreviewAndReducedMotion", () => {
+  assert.match(css, /\.iam-card\s*\{[^}]*animation:\s*iam-card-in/);
+  // 产品名从顶部落下，不能套 overflow:hidden 遮罩；主标题仍用逐行遮罩。
+  assert.match(css, /\.iam-brand-name\s*\{[^}]*overflow:\s*visible/);
+  assert.match(css, /\.iam-brand-line\s*\{[^}]*overflow:\s*hidden/);
+  // 品牌区不保留持续圆环漂浮或轨道动画；圆环回到静态装饰。
+  assert.ok(!/iam-ring-[ab]-float/.test(css), "圆环不应保留持续漂浮动画");
+  assert.match(css, /\.branding-preview[^{}]*\.iam-card[^{}]*\{[^}]*animation:\s*none/);
+  assert.match(css, /\.branding-preview[^{}]*\.iam-tools[^{}]*\{[^}]*animation:\s*none/);
+  const reduced = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(reduced, /animation:\s*none\s*!important/);
+  assert.match(reduced, /transition:\s*none\s*!important/);
+});
