@@ -38,9 +38,9 @@ export interface OrgMfaView {
 }
 
 export function useOrgMfaPolicy(orgID: string | null): OrgMfaView {
-  const { saveOrgMfaPolicy } = useConsole();
-  const saveRef = useRef(saveOrgMfaPolicy);
-  saveRef.current = saveOrgMfaPolicy;
+  const { write } = useConsole();
+  const writeRef = useRef(write);
+  writeRef.current = write;
 
   const view = useDraftCollection<OrgMFAPolicy, OrgMFAPolicy>({
     collection: "orgMfa",
@@ -58,7 +58,7 @@ export function useOrgMfaPolicy(orgID: string | null): OrgMfaView {
     validate: (draft) => draft.allowed_factors.length ? null : t("policies.error.mfaMethodsEmpty"),
     write: async (draft) => {
       if (!orgID) throw new Error("no org selected");
-      const result: WriteResult = await saveRef.current(orgID, draft);
+      const result: WriteResult = await writeRef.current("ORG_MFA_SAVE", { id: orgID, policy: draft });
       if (result.ok) return result;
       throw result;
     },

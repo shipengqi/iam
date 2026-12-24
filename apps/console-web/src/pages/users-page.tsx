@@ -16,7 +16,7 @@ import {
   type UserProfileDraft,
 } from "../user-profile.ts";
 import { useWritePending } from "../write-pending.ts";
-import { statusLabel } from "../status.ts";
+import { nextStatus, statusLabel } from "../status.ts";
 import { formatInstant } from "../audit-time.ts";
 
 type EditSection = "profile" | "phone" | "email" | "orgs";
@@ -26,7 +26,7 @@ const emptyEditErrors = (): Record<EditSection, string | null> => ({
 });
 
 export function UsersPage() {
-  const { origins, scope, setScope, connected, notify, addUser, saveUserProfile, updateUserPhone, updateUserEmail, toggleUserStatus, removeUser, resetPassword, forceLogout, unlockUser, resendUserEmailVerification, markUserEmailVerified, assignUserOrgs } = useConsole();
+  const { origins, scope, setScope, connected, notify, write } = useConsole();
   const { loading, errors, retry } = useCollections(["users", "orgs"]);
   const creatingPending = useWritePending("USER_CREATE");
   const profilePending = useWritePending("USER_UPDATE");
@@ -35,7 +35,6 @@ export function UsersPage() {
   const orgsPending = useWritePending("USER_ORGS_UPDATE");
   const [exportingUsers, setExportingUsers] = useState(false);
   const [memberships, setMemberships] = useState<Array<{ id: string; org_id: string; status: string }>>([]);
-  const [membershipBusy, setMembershipBusy] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -83,17 +82,11 @@ export function UsersPage() {
   }
 
   async function toggleMembership(m: { id: string; org_id: string; status: string }) {
-    if (!selected || membershipBusy) return;
-    const nextStatus = m.status === "suspended" ? "active" : "suspended";
-    setMembershipBusy(m.id);
-    try {
-      await api.setMembershipStatus(m.org_id, m.id, nextStatus);
-      setMemberships((prev) => prev.map((item) => (item.id === m.id ? { ...item, status: nextStatus } : item)));
-      notify(nextStatus === "suspended" ? "已暂停该组织成员关系" : "已恢复该组织成员关系", "info");
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "更新成员状态失败", "error");
-    } finally {
-      setMembershipBusy(null);
+    if (!selected) return;
+    const next = m.status === "suspended" ? "active" : "suspended";
+    const result = await write("ORG_MEMBERSHIP_STATUS", { orgId: m.org_id, membershipId: m.id, status: next });
+    if (result.ok) {
+      setMemberships((prev) => prev.map((item) => (item.id === m.id ? { ...item, status: next } : item)));
     }
   }
   // 详情/确认引用的用户只能来自当前页；全局 users 只保留前若干条，越界条目查不到。
@@ -131,7 +124,7 @@ export function UsersPage() {
     if (invalid) return sectionError("profile", invalid);
     const patch = profilePatch(baseline, draft);
     if (!Object.keys(patch).length) return sectionError("profile", t("users.noChanges"));
-    const result = await saveUserProfile(editing, patch);
+    const result = await write("USER_UPDATE", { id: editing, patch });
     if (!result.ok) return sectionError("profile", result.message);
     markSaved({ name: draft.name.trim(), avatarUrl: draft.avatarUrl.trim() });
   }
@@ -141,7 +134,7 @@ export function UsersPage() {
     const invalid = validatePhone(draft.phone);
     if (invalid) return sectionError("phone", invalid);
     if (!hasPhoneChanges(baseline, draft)) return sectionError("phone", t("users.noChanges"));
-    const result = await updateUserPhone(editing, draft.phone.trim());
+    const result = await write("USER_PHONE_UPDATE", { id: editing, phone: draft.phone.trim() });
     if (!result.ok) return sectionError("phone", result.message);
     markSaved({ phone: draft.phone.trim() });
   }
@@ -151,7 +144,7 @@ export function UsersPage() {
     const invalid = validateEmail(draft.email);
     if (invalid) return sectionError("email", invalid);
     if (!hasEmailChanges(baseline, draft)) return sectionError("email", t("users.noChanges"));
-    const result = await updateUserEmail(editing, draft.email.trim());
+    const result = await write("USER_EMAIL_UPDATE", { id: editing, email: draft.email.trim() });
     if (!result.ok) return sectionError("email", result.message);
     markSaved({ email: draft.email.trim() });
   }
@@ -159,7 +152,7 @@ export function UsersPage() {
   async function saveOrgs() {
     if (!editing || !draft || !baseline) return;
     if (!hasOrgChanges(baseline, draft)) return sectionError("orgs", t("users.noChanges"));
-    const result = await assignUserOrgs(editing, draft.orgIds);
+    const result = await write("USER_ORGS_UPDATE", { id: editing, orgIds: draft.orgIds });
     if (!result.ok) return sectionError("orgs", result.message);
     markSaved({ orgIds: [...draft.orgIds] });
   }
@@ -247,24 +240,25 @@ export function UsersPage() {
               {memberships.map((m) => (
                 <div className="field-row" key={m.id}>
                   <span>{orgName(m.org_id)} <span className="pill">{m.status}</span></span>
-                  <button
-                    className="btn ghost small"
-                    disabled={membershipBusy === m.id}
-                    onClick={() => void toggleMembership(m)}
-                  >
-                    {m.status === "suspended" ? "恢复成员" : "暂停成员"}
-                  </button>
+                  <PendingRegion target={m.id}>
+                    <button
+                      className="btn ghost small"
+                      onClick={() => void toggleMembership(m)}
+                    >
+                      {m.status === "suspended" ? "恢复成员" : "暂停成员"}
+                    </button>
+                  </PendingRegion>
                 </div>
               ))}
             </div>
           ) : null}
           <PendingRegion target={selected.id} className="panel-body" style={{ borderTop: "1px solid var(--iam-line)", display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="btn" disabled={!selected.lockedUntil} onClick={() => void unlockUser(selected.id)}>{t("users.unlock")}</button>
+            <button className="btn" disabled={!selected.lockedUntil} onClick={() => void write("USER_UNLOCK", { id: selected.id })}>{t("users.unlock")}</button>
             <button className="btn" onClick={() => setConfirm("resetPassword")}>{t("users.resetPassword")}</button>
             <button className="btn" onClick={() => setConfirm("forceLogout")}>{t("users.forceLogout")}</button>
-            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => void resendUserEmailVerification(selected.id)}>{t("users.resendVerification")}</button>
+            <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => void write("USER_EMAIL_RESEND", { id: selected.id })}>{t("users.resendVerification")}</button>
             <button className="btn" disabled={selected.status !== "active" || !selected.email || selected.emailVerifiedAt !== null} onClick={() => setConfirm("verify")}>{t("users.markVerified")}</button>
-            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else void toggleUserStatus(selected.id, selected.status); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
+            <button className="btn" onClick={() => { if (selected.status === "active") setConfirm("disable"); else void write("USER_STATUS", { id: selected.id, status: nextStatus(selected.status) }); }}>{selected.status === "active" ? t("users.disableAccount") : t("users.enableAccount")}</button>
             <button className="btn danger" onClick={() => setConfirm("delete")}>{t("users.delete")}</button>
           </PendingRegion>
         </Panel>
@@ -329,11 +323,11 @@ export function UsersPage() {
           requireText={confirm === "delete" ? selected.name : undefined}
           onClose={() => setConfirm(null)}
           onConfirm={() => {
-            if (confirm === "delete") return removeUser(selected.id).then((result) => { if (result.ok) setSelectedId(null); });
-            if (confirm === "forceLogout") return forceLogout(selected.id);
-            if (confirm === "disable") return toggleUserStatus(selected.id, selected.status);
-            if (confirm === "resetPassword") return resetPassword(selected.id);
-            if (confirm === "verify" && selected.email) return markUserEmailVerified(selected.id, selected.email);
+            if (confirm === "delete") return write("USER_DELETE", { id: selected.id }).then((result) => { if (result.ok) setSelectedId(null); });
+            if (confirm === "forceLogout") return write("USER_FORCE_LOGOUT", { id: selected.id });
+            if (confirm === "disable") return write("USER_STATUS", { id: selected.id, status: nextStatus(selected.status) });
+            if (confirm === "resetPassword") return write("USER_PASSWORD_RESET", { id: selected.id });
+            if (confirm === "verify" && selected.email) return write("USER_EMAIL_VERIFY", { id: selected.id, email: selected.email });
             return undefined;
           }}
         />
@@ -349,7 +343,7 @@ export function UsersPage() {
           <form id="user-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!form.name.trim() || !form.username.trim() || !form.password) return;
-            const result = await addUser({
+            const result = await write("USER_CREATE", {
               name: form.name.trim(), username: form.username.trim(), password: form.password,
               email: form.email.trim(), orgIds: form.orgId ? [form.orgId] : [],
             });

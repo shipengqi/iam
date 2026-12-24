@@ -28,12 +28,10 @@ export interface BrandingEditorView {
 }
 
 export function useBranding(): BrandingEditorView {
-  const { updateBranding, publishBranding } = useConsole();
+  const { write } = useConsole();
+  const writeRef = useRef(write);
+  writeRef.current = write;
   const editor = useMemo(() => createBrandingEditor(), []);
-  const saveRef = useRef(updateBranding);
-  saveRef.current = updateBranding;
-  const publishRef = useRef(publishBranding);
-  publishRef.current = publishBranding;
 
   const view = useDraftCollection<Branding, Branding>({
     collection: "branding",
@@ -43,12 +41,12 @@ export function useBranding(): BrandingEditorView {
     patch: (draft, change) => editor.update(draft, change as Partial<BrandingFields>),
     validate: (draft) => editor.validate(draft),
     write: async (draft) => {
-      const result = await saveRef.current(draft);
+      const result = await writeRef.current("BRANDING_SAVE", { config: draft });
       if (result.ok) return accepted(result.value);
       throw result;
     },
     publish: async () => {
-      const result = await publishRef.current();
+      const result = await writeRef.current("BRANDING_PUBLISH", {});
       if (result.ok) return accepted(result.value);
       throw result;
     },

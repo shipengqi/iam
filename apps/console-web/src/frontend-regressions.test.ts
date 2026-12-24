@@ -11,7 +11,7 @@ import { RolesPage } from "./pages/roles-page.tsx";
 import { useABACPolicies, type ABACView } from "./use-abac-policies.ts";
 import { createDraftCollection } from "./draft-collection.ts";
 import { createModalStack } from "./modal-stack.ts";
-import { generateResetPassword } from "./write-actions.ts";
+import { generateResetPassword } from "./write-registry.ts";
 import { I18nProvider, t as translate, useI18n } from "./i18n/index.ts";
 import { OneTimeCredentialModal } from "./components.tsx";
 import { detectLocale } from "@iam/ui/i18n";
@@ -103,11 +103,11 @@ test("FE-18: notice and theme updates do not rerender data/action subscribers", 
   function Actions() { actions = useConsoleActions(); actionRenders++; return null; }
   function UI() { ui = useConsoleUI(); return null; }
   await mount(h("div", null, h(Data), h(Actions), h(UI)), ctx);
-  const counts = [dataRenders, actionRenders], original = actions.addUser;
+  const counts = [dataRenders, actionRenders], original = actions.write;
   await act(async () => actions.notify("notice"));
   await act(async () => ui.setThemeMode("dark"));
   assert.deepEqual([dataRenders, actionRenders], counts);
-  assert.equal(actions.addUser, original);
+  assert.equal(actions.write, original);
 });
 
 test("FE-20/28: first render translations agree and denied locale storage does not break switching", async (ctx) => {
@@ -194,7 +194,7 @@ test("FE-27: clipboard rejection never reports copied", async (ctx) => {
   let actions!: ReturnType<typeof useConsoleActions>;
   function Probe() { actions = useConsoleActions(); return h(OneTimeCredentialModal); }
   const view = await mount(h(Probe), ctx);
-  await act(async () => { await actions.addScimToken("test"); });
+  await act(async () => { await actions.write("SCIM_TOKEN_CREATE", { name: "test" }); });
   const copy = view.root.findAllByType("button").find(b => b.children.includes(translate("common.copy")));
   assert.ok(copy);
   await act(async () => { await copy.props.onClick(); });

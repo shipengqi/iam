@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { INTENTS, ROUTES } from "./admin-contract.generated.ts";
-import { createHttpWritePort, type HttpTransport } from "./http-write-port.ts";
+import { createHttpWritePort, type HttpTransport } from "./write-registry.ts";
 import { organizationScope, tenantScope } from "./scope.ts";
 import type { LiveWriteSpec, WriteSpec } from "./write-ports.ts";
 
@@ -64,7 +64,7 @@ test("Webhook 写意图把事件数组直传，并把 disabled 翻译为 inactiv
     secret: "s3cret",
     status: "active",
   }));
-  await port.perform(ws("WEBHOOK_TOGGLE", { id: "wh-1", status: "disabled" }));
+  await port.perform(ws("WEBHOOK_UPDATE", { id: "wh-1", status: "disabled" }));
 
   assert.deepEqual(calls, [
     {

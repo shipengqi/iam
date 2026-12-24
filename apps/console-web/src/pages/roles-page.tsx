@@ -16,11 +16,12 @@ function samePermissions(a: readonly string[], b: readonly string[]): boolean {
 }
 
 export function RolesPage() {
-  const { data, origins, roleBindings, scope, setScope, notify, addRole, updateRole, setRolePermissions, addRoleBinding, removeRoleBinding, addRoleExclusion, removeRoleExclusion, addGroupBinding, removeGroupBinding } = useConsole();
+  const { data, origins, roleBindings, scope, setScope, notify, write } = useConsole();
   const { loading, errors, retry } = useCollections(["roles", "permissions"]);
   const creatingPending = useWritePending("ROLE_CREATE");
   const editPending = useWritePending("ROLE_UPDATE");
   const bindingPending = useWritePending("ROLE_BINDING_ADD");
+  const delegationPublishPending = useWritePending("ROLE_DELEGATION_PUBLISH");
   const [confirmDeleteRole, setConfirmDeleteRole] = useState(false);
   const [exclusions, setExclusions] = useState<Array<{ id: string; role_a_id: string; role_b_id: string }>>([]);
   const [exclRoleA, setExclRoleA] = useState("");
@@ -131,7 +132,7 @@ export function RolesPage() {
     if (!selected || !canEditRole || editPending) return;
     const name = roleDraft.name.trim();
     if (!name) { setEditError(t("roles.error.nameRequired")); return; }
-    const result = await updateRole({
+    const result = await write("ROLE_UPDATE", {
       id: selected.id, code: selected.code, name,
       description: roleDraft.description, parentId: selected.parentId, scope: selected.scope,
     });
@@ -141,7 +142,7 @@ export function RolesPage() {
   const confirmingBinding = memberPage.items.find((binding) => binding.id === confirmBinding) ?? null;
   const [serverPermissionIds, setServerPermissionIds] = useState<string[]>([]);
   const [draftPermissions, setDraftPermissions] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
+  const saving = useWritePending("ROLE_PERMISSIONS_SET", selected?.id);
   const [saveError, setSaveError] = useState<string | null>(null);
   const draftRef = useRef(draftPermissions);
   draftRef.current = draftPermissions;
@@ -177,17 +178,15 @@ export function RolesPage() {
     heldRoleRef.current = selected.id;
     acknowledgedRef.current = null;
     setSaveError(null);
-    setSaving(true);
-    try {
-      const result = await setRolePermissions(selected.id, serverPermissionIds, target);
-      if (result.ok) {
-        acknowledgedRef.current = { roleId: selected.id, permissions: target };
-        setServerPermissionIds(target);
-        await rolePage.reload();
-      }
-      if (!result.ok) setSaveError(result.message);
-    } finally {
-      setSaving(false);
+    const result = await write("ROLE_PERMISSIONS_SET", {
+      id: selected.id, current: serverPermissionIds, permissions: target,
+    });
+    if (result.ok) {
+      acknowledgedRef.current = { roleId: selected.id, permissions: target };
+      setServerPermissionIds(target);
+      await rolePage.reload();
+    } else {
+      setSaveError(result.message);
     }
   };
 
@@ -292,7 +291,7 @@ export function RolesPage() {
                   {groups.map((g) => <option key={g.id} value={g.id}>{g.display_name || g.id}</option>)}
                 </select>
                 <button className="btn primary small" disabled={!selectedGroupId} onClick={async () => {
-                  const res = await addGroupBinding(selectedGroupId, selected.id);
+                  const res = await write("GROUP_BINDING_ADD", { groupId: selectedGroupId, roleId: selected.id });
                   if (res.ok) { setSelectedGroupId(""); setGovReloadKey((k) => k + 1); }
                 }}>绑定组</button>
               </div>
@@ -301,10 +300,12 @@ export function RolesPage() {
                 return (
                   <div className="field-row" key={gb.id}>
                     <span>{grp?.display_name || gb.group_id}</span>
-                    <button className="btn ghost small" onClick={async () => {
-                      const res = await removeGroupBinding(gb.id);
-                      if (res.ok) setGovReloadKey((k) => k + 1);
-                    }}>{t("common.remove")}</button>
+                    <PendingRegion target={gb.id}>
+                      <button className="btn ghost small" onClick={async () => {
+                        const res = await write("GROUP_BINDING_REMOVE", { id: gb.id });
+                        if (res.ok) setGovReloadKey((k) => k + 1);
+                      }}>{t("common.remove")}</button>
+                    </PendingRegion>
                   </div>
                 );
               })}
@@ -327,7 +328,7 @@ export function RolesPage() {
               {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
             </select>
             <button className="btn primary small" disabled={!exclRoleA || !exclRoleB || exclRoleA === exclRoleB} onClick={async () => {
-              const res = await addRoleExclusion(exclRoleA, exclRoleB);
+              const res = await write("ROLE_EXCLUSION_CREATE", { roleAId: exclRoleA, roleBId: exclRoleB });
               if (res.ok) { setExclRoleA(""); setExclRoleB(""); setGovReloadKey((k) => k + 1); }
             }}>添加互斥</button>
           </div>
@@ -336,10 +337,12 @@ export function RolesPage() {
             return (
               <div className="field-row" key={ex.id}>
                 <span>{nameOf(ex.role_a_id)} ⇄ {nameOf(ex.role_b_id)}</span>
-                <button className="btn ghost small" onClick={async () => {
-                  const res = await removeRoleExclusion(ex.id);
-                  if (res.ok) setGovReloadKey((k) => k + 1);
-                }}>{t("common.delete")}</button>
+                <PendingRegion target={ex.id}>
+                  <button className="btn ghost small" onClick={async () => {
+                    const res = await write("ROLE_EXCLUSION_DELETE", { id: ex.id });
+                    if (res.ok) setGovReloadKey((k) => k + 1);
+                  }}>{t("common.delete")}</button>
+                </PendingRegion>
               </div>
             );
           })}
@@ -359,34 +362,28 @@ export function RolesPage() {
             <label><span>委派组织范围</span><OrgPicker value={delegationDraft.orgId} onChange={(orgId) => setDelegationDraft({ ...delegationDraft, orgId })} nullLabel="全租户" /></label>
             <label style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="checkbox" checked={delegationDraft.inherit} onChange={(e) => setDelegationDraft({ ...delegationDraft, inherit: e.target.checked })} /><span>包含子组织</span></label>
           </div>
-          <button className="btn primary small" disabled={!delegationDraft.delegateBindingId.trim() || !delegationDraft.roleId} onClick={async () => {
-            try {
-              await api.publishDelegation({
-                delegate_binding_id: delegationDraft.delegateBindingId.trim(),
-                role_id: delegationDraft.roleId,
-                ...(delegationDraft.orgId ? { org_id: delegationDraft.orgId } : {}),
-                inherit: delegationDraft.inherit,
-              });
-              notify("已发布受控角色委派", "info");
+          <PendingButton className="btn primary small" pending={delegationPublishPending} disabled={!delegationDraft.delegateBindingId.trim() || !delegationDraft.roleId} onClick={async () => {
+            const res = await write("ROLE_DELEGATION_PUBLISH", {
+              delegateBindingId: delegationDraft.delegateBindingId.trim(),
+              roleId: delegationDraft.roleId,
+              ...(delegationDraft.orgId ? { orgId: delegationDraft.orgId } : {}),
+              inherit: delegationDraft.inherit,
+            });
+            if (res.ok) {
               setDelegationDraft({ delegateBindingId: "", roleId: "", orgId: "", inherit: false });
               setGovReloadKey((k) => k + 1);
-            } catch (err) {
-              notify(err instanceof Error ? err.message : "发布委派失败", "error");
             }
-          }}>发布委派</button>
+          }}>发布委派</PendingButton>
           <div style={{ marginTop: 10 }}>
             {delegations.map((d) => (
               <div className="field-row" key={d.id}>
                 <span className="small">{roles.find((r) => r.id === d.role_id)?.name || d.role_id} · {d.org_id ? directory.name(d.org_id) : "全租户"}{d.inherit ? " (含子组织)" : ""}</span>
-                <button className="btn ghost small" onClick={async () => {
-                  try {
-                    await api.revokeDelegation(d.id);
-                    notify("已撤销委派", "info");
-                    setGovReloadKey((k) => k + 1);
-                  } catch (err) {
-                    notify(err instanceof Error ? err.message : "撤销委派失败", "error");
-                  }
-                }}>{t("common.remove")}</button>
+                <PendingRegion target={d.id}>
+                  <button className="btn ghost small" onClick={async () => {
+                    const res = await write("ROLE_DELEGATION_REVOKE", { id: d.id });
+                    if (res.ok) setGovReloadKey((k) => k + 1);
+                  }}>{t("common.remove")}</button>
+                </PendingRegion>
               </div>
             ))}
             {delegations.length === 0 ? <p className="subtle small">暂无受控委派条目。</p> : null}
@@ -401,18 +398,12 @@ export function RolesPage() {
           requireText={selected.name}
           onClose={() => setConfirmDeleteRole(false)}
           onConfirm={async () => {
-            try {
-              await api.deleteRole(selected.id);
-              notify("角色已删除", "info");
+            const result = await write("ROLE_DELETE", { id: selected.id });
+            if (result.ok) {
               setSelectedId("");
               await rolePage.reload();
-              retry();
-              return { ok: true };
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : "删除角色失败";
-              notify(msg, "error");
-              return { ok: false, message: msg };
             }
+            return result;
           }}
         />
       ) : null}
@@ -423,7 +414,7 @@ export function RolesPage() {
           description={t("roles.confirmRemoveBinding", { name: confirmingBinding.userName, role: selected.name })}
           onClose={() => setConfirmBinding(null)}
           onConfirm={async () => {
-            const result = await removeRoleBinding(selected.id, confirmingBinding.id);
+            const result = await write("ROLE_BINDING_REMOVE", { roleId: selected.id, bindingId: confirmingBinding.id });
             await memberPage.reload();
             return result;
           }}
@@ -435,7 +426,7 @@ export function RolesPage() {
           <form id="role-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!newRole.name.trim()) return;
-            const result = await addRole(newRole.name.trim(), newRole.scope);
+            const result = await write("ROLE_CREATE", { name: newRole.name.trim(), scope: newRole.scope });
             if (!result.ok) return;
             setNewRole({ name: "", scope: tenantScope }); setCreating(false);
           }}>
@@ -470,10 +461,13 @@ export function RolesPage() {
             event.preventDefault();
             const user = userOptions.find((item) => item.id === member.userId);
             if (!user) return;
-            const result = await addRoleBinding(selected.id, {
-              userId: user.id, userName: user.name,
-              org: directory.ref(member.orgId),
-              inherit: member.orgId ? member.inherit : false,
+            const result = await write("ROLE_BINDING_ADD", {
+              roleId: selected.id,
+              binding: {
+                userId: user.id, userName: user.name,
+                org: directory.ref(member.orgId),
+                inherit: member.orgId ? member.inherit : false,
+              },
             });
             if (!result.ok) return;
             setMember({ userId: "", orgId: "", inherit: false }); setAddingMember(false);

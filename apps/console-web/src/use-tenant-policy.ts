@@ -33,13 +33,13 @@ export interface TenantPolicyView {
 }
 
 export function useTenantPolicy(): TenantPolicyView {
-  const { savePolicies } = useConsole();
-  const saveRef = useRef(savePolicies);
-  saveRef.current = savePolicies;
+  const { write } = useConsole();
+  const writeRef = useRef(write);
+  writeRef.current = write;
   const editor = useMemo(() => createTenantPolicyModule({
     load: () => api.loadOwnTenantConfig(),
     save: async (config) => {
-      const result = await saveRef.current(config);
+      const result = await writeRef.current("POLICY_SAVE", { config });
       if (result.ok) return result.value as TenantConfig;
       throw result;
     },

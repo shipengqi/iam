@@ -577,22 +577,6 @@ export const api = {
     return request(path("verifyAuditChain"));
   },
 
-  rotateAppSecret(id: string): Promise<{ client_id: string; client_secret: string }> {
-    return request(path("rotateAppSecret", { id }), { method: "POST" });
-  },
-
-  deleteRole(id: string): Promise<void> {
-    return request(path("deleteRole", { id }), { method: "DELETE" });
-  },
-
-  moveOrg(id: string, parentId: string | null): Promise<void> {
-    return request(path("moveOrg", { id }), {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ parent_id: parentId ?? "" }),
-    });
-  },
-
   listGroups(): Promise<{ items?: Array<{ id: string; display_name: string; external_id?: string }> }> {
     return request(path("listGroups"));
   },
@@ -605,28 +589,8 @@ export const api = {
     return request(path("listDelegations"));
   },
 
-  publishDelegation(body: { delegate_binding_id: string; role_id: string; org_id?: string; inherit?: boolean }): Promise<unknown> {
-    return request(path("publishDelegation"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  },
-
-  revokeDelegation(id: string): Promise<void> {
-    return request(path("revokeDelegation", { id }), { method: "DELETE" });
-  },
-
   getUserMemberships(id: string): Promise<{ items?: Array<{ id: string; org_id: string; status: string }> } | Array<{ id: string; org_id: string; status: string }>> {
     return request(path("getUserOrgs", { id }));
-  },
-
-  setMembershipStatus(orgId: string, membershipId: string, status: "active" | "suspended"): Promise<unknown> {
-    return request(path("setMembershipStatus", { id: orgId, membership_id: membershipId }), {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
   },
 
   async exportUsers(query: { q?: string; status?: string; orgId?: string } = {}): Promise<AuditExportFile> {
@@ -642,14 +606,6 @@ export const api = {
 
   listWebhookDeliveries(id: string, limit = 50): Promise<{ items?: Array<{ id: string; event_id: string; status: string; attempts: number; last_error?: string; created_at: string; next_attempt_at?: string }> }> {
     return request(path("listWebhookDeliveries", { id }, { limit }));
-  },
-
-  updateWebhookFull(id: string, patch: { url?: string; events?: string[]; secret?: string; status?: "active" | "inactive" }): Promise<unknown> {
-    return request(path("updateWebhook", { id }), {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
   },
 
   // 概览待办：只读聚合，后端只给 kind / 条数 / 最早时刻；

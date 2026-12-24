@@ -1,6 +1,6 @@
 import { t } from "./i18n/index.ts";
 // 控制台全局状态：仅消费真实 admin API 数据。
-// 写 action 收进 write-actions.ts 的声明层；执行由 HttpWritePort 完成。
+// 所有写意图收进单一 write-registry.ts；执行由 AdminWriteModule 经单一 HttpTransport seam 完成。
 // 本文件只做装配，并如实记录每个集合的数据来源（live / unavailable）。
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -13,10 +13,9 @@ import { api, isConnected, readConnection, request } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import type { ConsoleData, DataOrigins, PageKey, RoleBinding } from "./data.ts";
-import { createHttpWritePort } from "./http-write-port.ts";
+import { createHttpWritePort } from "./write-registry.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
-import type { Notice, OneTimeCredential } from "./write-ports.ts";
-import { createAdminActions, type AdminWriteActions } from "./write-actions.ts";
+import type { AdminWriteModule, Notice, OneTimeCredential } from "./write-ports.ts";
 import type { LoadedCollection, LoadErrors } from "./origins.ts";
 import { createConsoleReadModule, type ConsolePageHandle, type ConsolePageSnapshot } from "./console-read.ts";
 import type { CollectionPage, CollectionQuery } from "./api.ts";
@@ -33,7 +32,7 @@ import {
 const themeStore = createThemeStorage("iam_console_theme");
 
 
-export interface ConsoleContextValue extends AdminWriteActions {
+export interface ConsoleContextValue {
   data: ConsoleData;
   /** 每个集合的数据来源：页面按此渲染「暂无数据」标识，而不是用 connected 冒充真实。 */
   origins: DataOrigins;
@@ -52,6 +51,8 @@ export interface ConsoleContextValue extends AdminWriteActions {
   retryCollections: (collections: readonly LoadedCollection[]) => void;
   /** 分页读取与全局快照共用同一个生命周期与失效规则。 */
   readPage: <T,>(load: (query: CollectionQuery) => Promise<CollectionPage<T>>, query: CollectionQuery, collection?: LoadedCollection) => ConsolePageHandle<T>;
+  /** 唯一写 seam：所有控制台写操作都按声明的 WriteIntent 经过此入口。 */
+  write: AdminWriteModule["write"];
   /** 角色投影使用的权威绑定，来自读取模块的已加载角色快照。 */
   roleBindings: RoleBinding[];
   notify: (text: string, tone?: Notice["tone"]) => void;
@@ -155,7 +156,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     connect, disconnect, notify,
     retryCollections: (collections) => { void consoleRead.retry(collections); },
     readPage: consoleRead.page,
-    ...createAdminActions({ write }),
+    write: write.write,
   }), [connect, disconnect, notify, consoleRead, write]);
   const value = useMemo<ConsoleDataValue>(() => ({
     data, origins, page, setPage, scope, setScope,

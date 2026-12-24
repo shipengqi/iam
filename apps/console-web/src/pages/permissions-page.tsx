@@ -9,7 +9,7 @@ import { useCollections, useConsole, useConsolePage } from "../store";
 import { useWritePending } from "../write-pending.ts";
 
 export function PermissionsPage() {
-  const { origins, addPermission, removePermission, notify } = useConsole();
+  const { origins, write, notify } = useConsole();
   const { loading, errors, retry } = useCollections(["permissions"]);
   const creatingPending = useWritePending("PERMISSION_CREATE");
   const [search, setSearch] = useState("");
@@ -57,7 +57,7 @@ export function PermissionsPage() {
           title={t("permissions.deleteLabel", { code: confirming.code })}
           description={t("permissions.confirmDelete", { code: confirming.code, roles: confirming.roleCount })}
           onClose={() => setConfirm(null)}
-          onConfirm={() => removePermission(confirming.id)}
+          onConfirm={() => write("PERMISSION_DELETE", { id: confirming.id })}
         />
       ) : null}
       {creating ? (
@@ -65,11 +65,13 @@ export function PermissionsPage() {
           <form id="permission-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!form.resource.trim() || !form.action.trim()) return;
-            const result = await addPermission({
-              code: `${form.resource.trim()}:${form.action.trim()}`,
-              resource: form.resource.trim(), action: form.action.trim(),
-              effect: form.effect,
-              description: form.description.trim() || "—",
+            const result = await write("PERMISSION_CREATE", {
+              input: {
+                code: `${form.resource.trim()}:${form.action.trim()}`,
+                resource: form.resource.trim(), action: form.action.trim(),
+                effect: form.effect,
+                description: form.description.trim() || "—",
+              },
             });
             if (!result.ok) return;
             setForm({ resource: "", action: "", effect: "allow", description: "" }); setCreating(false);

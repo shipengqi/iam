@@ -50,7 +50,7 @@ function buildIdPConfig(form: NewProviderForm): Record<string, unknown> {
 }
 
 export function IdentityPage() {
-  const { data, origins, addProvider, saveProvider, removeProvider, prebindIdentity } = useConsole();
+  const { data, origins, write } = useConsole();
   const { loading, errors, retry } = useCollections(["providers", "scimTokens"]);
   const creatingPending = useWritePending("IDP_CREATE");
   const [selectedKey, setSelectedKey] = useState("corp");
@@ -133,9 +133,12 @@ export function IdentityPage() {
                   return;
                 }
               }
-              void saveProvider(selected.key, {
-                name: activeDraft.name.trim() || selected.name,
-                ...(parsedConfig ? { config: parsedConfig } : {}),
+              void write("IDP_SAVE", {
+                key: selected.key,
+                patch: {
+                  name: activeDraft.name.trim() || selected.name,
+                  ...(parsedConfig ? { config: parsedConfig } : {}),
+                },
               });
             }}>{t("integrations.saveConfig")}</button>
           </PendingRegion>}>
@@ -145,7 +148,7 @@ export function IdentityPage() {
             <div className="field-row"><span>Client Secret</span><span className="mono">••••••••••••</span></div>
             <div className="field-row"><span>Issuer / Endpoint</span><span className="small">{selected.issuer || "—"}</span></div>
             <div className="field-row"><span>{t("identity.claimMapping")}</span><span className="subtle">{selected.claims || "—"}</span></div>
-            <div className="field-row"><span>{t("common.status")}</span><button className="btn small" onClick={() => { if (selected.status === "active") setConfirm("disable"); else saveProvider(selected.key, { status: "active" }); }}>{selected.status === "active" ? t("common.disable") : t("common.enable")}</button></div>
+            <div className="field-row"><span>{t("common.status")}</span><button className="btn small" onClick={() => { if (selected.status === "active") setConfirm("disable"); else void write("IDP_SAVE", { key: selected.key, patch: { status: "active" } }); }}>{selected.status === "active" ? t("common.disable") : t("common.enable")}</button></div>
             <div className="field-row"><span>{t("apps.callbackUrl")}</span><span className="small">{selected.callback || "—"}</span></div>
             <label className="full" style={{ display: "grid", gap: 6, marginTop: 10 }}>
               <span className="small subtle">Config JSON</span>
@@ -172,11 +175,11 @@ export function IdentityPage() {
           onClose={() => setConfirm(null)}
           onConfirm={() => {
             if (confirm === "delete" && selected) {
-              return removeProvider(selected.key).then((result) => { if (result.ok) setSelectedKey(""); });
+              return write("IDP_DELETE", { key: selected.key }).then((result) => { if (result.ok) setSelectedKey(""); });
             }
-            if (confirm === "disable" && selected) return saveProvider(selected.key, { status: "disabled" });
+            if (confirm === "disable" && selected) return write("IDP_SAVE", { key: selected.key, patch: { status: "disabled" } });
             if (confirm === "prebind") {
-              return prebindIdentity({
+              return write("IDENTITY_MAPPING_PREBIND", {
                 userId: mappingForm.userId.trim(),
                 providerKey: mappingForm.providerKey.trim(),
                 subject: mappingForm.subject.trim(),
@@ -193,7 +196,7 @@ export function IdentityPage() {
           <form id="provider-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!form.key.trim() || !form.name.trim()) return;
-            const result = await addProvider({
+            const result = await write("IDP_CREATE", {
               key: form.key.trim(), name: form.name.trim(), type: form.type,
               callback: form.callback.trim(), config: buildIdPConfig(form),
             });

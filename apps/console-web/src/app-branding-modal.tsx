@@ -25,7 +25,7 @@ function hasOwnAppearance(overlay: AppBrandingOverlay): boolean {
 }
 
 export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () => void }) {
-  const { saveAppBranding, publishAppBranding } = useConsole();
+  const { write } = useConsole();
   const [view, setView] = useState<AppBrandingView | null>(null);
   const [draft, setDraft] = useState<AppBrandingOverlay>({});
   const [baseline, setBaseline] = useState<AppBrandingOverlay>({});
@@ -61,7 +61,7 @@ export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () =
     const invalid = editor.validate(draft);
     if (invalid) { setError(invalid); return false; }
     setError(null);
-    const result = await saveAppBranding(app.id, editor.overlayOf(draft));
+    const result = await write("APP_BRANDING_SAVE", { id: app.id, overlay: editor.overlayOf(draft) });
     if (!result.ok) { setError(result.message); return false; }
     const loaded = result.value as AppBrandingView;
     setView(loaded);
@@ -74,7 +74,7 @@ export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () =
   async function publish(): Promise<void> {
     setConfirming(false);
     setError(null);
-    const result = await publishAppBranding(app.id);
+    const result = await write("APP_BRANDING_PUBLISH", { id: app.id });
     if (!result.ok) { setError(result.message); return; }
     const loaded = result.value as AppBrandingView;
     setView(loaded);

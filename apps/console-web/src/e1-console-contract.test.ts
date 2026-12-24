@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHttpWritePort, type HttpTransport } from "./http-write-port.ts";
+import { createHttpWritePort, type HttpTransport } from "./write-registry.ts";
 import type { WriteSpec } from "./write-ports.ts";
 
 interface HttpCall {
@@ -54,7 +54,7 @@ test("TestE1AppActionsUseHttpPort: 应用写意图调用真实 CRUD", async () =
   await port.perform(ws("APP_CREATE", {
     name: "new rp", protocol: "OIDC", clientId: "rp-e1", callback: "http://localhost:9000/cb", status: "active",
   }));
-  await port.perform(ws("APP_TOGGLE", { id: "app1", status: "disabled" }));
+  await port.perform(ws("APP_UPDATE", { id: "app1", status: "disabled" }));
   await port.perform(ws("APP_DELETE", { id: "app1" }));
   assert.deepEqual(calls, [
     {

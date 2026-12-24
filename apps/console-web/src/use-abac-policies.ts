@@ -26,9 +26,9 @@ export interface ABACView {
 }
 
 export function useABACPolicies(query: CollectionQuery = {}): ABACView {
-  const { createABAC, saveABAC, removeABAC } = useConsoleActions();
-  const actions = useRef({ createABAC, saveABAC, removeABAC });
-  actions.current = { createABAC, saveABAC, removeABAC };
+  const { write } = useConsoleActions();
+  const writeRef = useRef(write);
+  writeRef.current = write;
   const queryKey = pageQueryKey(query);
 
   const view = useDraftCollection<Awaited<ReturnType<typeof api.loadABACPoliciesPage>>, Awaited<ReturnType<typeof api.loadABACPoliciesPage>>>({
@@ -41,11 +41,10 @@ export function useABACPolicies(query: CollectionQuery = {}): ABACView {
     patch: (policies) => policies,
     write: async (_policies, _server, operation) => {
       const change = operation as Change;
-      const { createABAC: create, saveABAC: save, removeABAC: remove } = actions.current;
       let result: WriteResult;
-      if (change.op === "create") result = await create(change.input);
-      else if (change.op === "save") result = await save(change.id, change.input);
-      else result = await remove(change.id);
+      if (change.op === "create") result = await writeRef.current("ABAC_CREATE", { input: change.input });
+      else if (change.op === "save") result = await writeRef.current("ABAC_SAVE", { id: change.id, input: change.input });
+      else result = await writeRef.current("ABAC_DELETE", { id: change.id });
       if (result.ok) return result;
       throw result;
     },

@@ -1,8 +1,8 @@
 // C5 内部 port 与共享类型。写意图清单来自生成的跨语言契约，不在此重复声明。
 //
-// 一个写意图 = 一份纯数据 spec + HttpWritePort adapter：
-//   - HttpWritePort：调用 admin API，服务端拥有领域规则
-// module 只持有 spec（intent、参数、refresh、localOnly），不感知任一 adapter 的实现细节。
+// 一个写意图 = 一份声明式注册表条目（write-registry.ts）+ 单一 HttpTransport seam：
+//   - HttpWritePort：按生成契约的方法与路径发送请求，服务端拥有领域规则
+//   - AdminWriteModule：统一门禁（登录态 / localOnly）、pending 注册、失效、通知与一次性密钥揭示
 
 import { INTENTS } from "./admin-contract.generated.ts";
 import type {
@@ -30,18 +30,24 @@ export interface OneTimeCredential {
   hint: string;
 }
 
-/** 每个写意图的参数形状。是 WriteSpec 判别式窄化的依据。 */
+/** 单一 HTTP 传输 seam：生产注入 api.ts 的 request，测试注入内存记录器。 */
+export type HttpTransport = <T = unknown>(endpoint: string, init?: RequestInit) => Promise<T>;
+
+/** 每个写意图的参数形状。是 WriteSpec 判别式窄化与 write(intent, params) 的唯一依据。 */
 export interface WriteParams {
   ORG_CREATE: { name: string; code: string; parentId?: string };
+  ORG_MOVE: { id: string; parentId: string | null };
   ORG_MFA_SAVE: { id: string; policy: OrgMFAPolicy };
   ORG_DELETE: { id: string };
+  ORG_MEMBERSHIP_STATUS: { orgId: string; membershipId: string; status: "active" | "suspended" };
   USER_CREATE: { name: string; username: string; password: string; email: string; orgIds: string[] };
   USER_UPDATE: { id: string; patch: UserProfilePatch };
   USER_PHONE_UPDATE: { id: string; phone: string };
   USER_EMAIL_UPDATE: { id: string; email: string };
   USER_STATUS: { id: string; status: AccountStatus };
   USER_DELETE: { id: string };
-  USER_PASSWORD_RESET: { id: string; newPassword: string };
+  /** newPassword 可省略：写注册表自动用 Web Crypto 生成并通过 revealCredential 展示一次。 */
+  USER_PASSWORD_RESET: { id: string; newPassword?: string };
   USER_FORCE_LOGOUT: { id: string };
   USER_UNLOCK: { id: string };
   USER_EMAIL_RESEND: { id: string };
@@ -50,6 +56,7 @@ export interface WriteParams {
   ROLE_CREATE: { name: string; scope: RoleScope };
   /** code/parentId 必须原样回传：后端 UpdateRole 覆盖这两个字段且禁止变更作用域。 */
   ROLE_UPDATE: { id: string; code: string; name: string; description: string; parentId: string; scope: RoleScope };
+  ROLE_DELETE: { id: string };
   /** 目标集合：current 是写入前权威基准，permissions 是期望集合。 */
   ROLE_PERMISSIONS_SET: { id: string; current: string[]; permissions: string[] };
   // 绑定的组织身份只有 binding.org 一处；租户级为 null。
@@ -57,6 +64,8 @@ export interface WriteParams {
   ROLE_BINDING_REMOVE: { roleId: string; bindingId: string };
   ROLE_EXCLUSION_CREATE: { roleAId: string; roleBId: string };
   ROLE_EXCLUSION_DELETE: { id: string };
+  ROLE_DELEGATION_PUBLISH: { delegateBindingId: string; roleId: string; orgId?: string; inherit?: boolean };
+  ROLE_DELEGATION_REVOKE: { id: string };
   GROUP_BINDING_ADD: { groupId: string; roleId: string };
   GROUP_BINDING_REMOVE: { id: string };
   ROLE_DATA_SCOPE: { roleId: string; scope: string };
@@ -70,12 +79,13 @@ export interface WriteParams {
   SCIM_TOKEN_CREATE: { name: string };
   SCIM_TOKEN_REVOKE: { id: string };
   WEBHOOK_CREATE: Omit<Webhook, "id">;
-  WEBHOOK_TOGGLE: { id: string; status?: WebhookStatus };
+  WEBHOOK_UPDATE: { id: string; status?: WebhookStatus; url?: string; events?: string[]; secret?: string };
   WEBHOOK_DELETE: { id: string };
   WEBHOOK_TEST: { id: string };
   APP_CREATE: Omit<AppItem, "id">;
-  APP_TOGGLE: { id: string; status?: ClientStatus; patch?: AppPolicyPatch };
+  APP_UPDATE: { id: string; status?: ClientStatus; patch?: AppPolicyPatch };
   APP_DELETE: { id: string };
+  APP_SECRET_ROTATE: { id: string };
   BRANDING_SAVE: { config: Branding };
   APP_BRANDING_SAVE: { id: string; overlay: AppBrandingOverlay };
   APP_BRANDING_PUBLISH: { id: string };
@@ -132,7 +142,8 @@ export interface HttpWritePort {
   perform(spec: WriteSpec): Promise<unknown>;
 }
 
-/** 唯一外部 seam。页面与 store 只依赖 execute(spec)。 */
+/** 控制台写模块的外部 seam：页面调用 write(intent, params)；底层测试可直接调用 execute(spec)。 */
 export interface AdminWriteModule {
-  execute(spec: WriteSpec): Promise<WriteResult>;
+  write: <K extends WriteIntent>(intent: K, params: WriteParams[K]) => Promise<WriteResult>;
+  execute: (spec: WriteSpec) => Promise<WriteResult>;
 }

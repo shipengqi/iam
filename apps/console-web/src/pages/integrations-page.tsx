@@ -7,6 +7,7 @@ import { api } from "../api.ts";
 import type { Webhook } from "../data.ts";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
+import { nextStatus } from "../status.ts";
 
 /** 订阅事件目录；值与后端 mq 事件常量一一对应。 */
 const WEBHOOK_EVENTS = [
@@ -46,7 +47,7 @@ function validateWebhookForm(url: string, events: string[], secret: string): str
 }
 
 export function IntegrationsPage() {
-  const { data, origins, notify, addScimToken, removeScimToken, addWebhook, toggleWebhook, removeWebhook, testWebhook } = useConsole();
+  const { data, origins, notify, write } = useConsole();
   const { loading, errors, retry } = useCollections(["scimTokens", "webhooks"]);
   const addingPending = useWritePending("SCIM_TOKEN_CREATE");
   const creatingWebhookPending = useWritePending("WEBHOOK_CREATE");
@@ -56,7 +57,7 @@ export function IntegrationsPage() {
   const [creatingWebhook, setCreatingWebhook] = useState(false);
   const [editingWebhook, setEditingWebhook] = useState<Webhook | null>(null);
   const [editWebhookForm, setEditWebhookForm] = useState({ url: "", secret: "", events: [] as string[] });
-  const [editWebhookBusy, setEditWebhookBusy] = useState(false);
+  const editWebhookPending = useWritePending("WEBHOOK_UPDATE", editingWebhook?.id);
   const [deliveriesHook, setDeliveriesHook] = useState<Webhook | null>(null);
   const [deliveries, setDeliveries] = useState<Array<{ id: string; event_id: string; status: string; attempts: number; last_error?: string; created_at: string }>>([]);
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
@@ -104,7 +105,7 @@ export function IntegrationsPage() {
       setWebhookFormError(invalid);
       return;
     }
-    const result = await addWebhook({
+    const result = await write("WEBHOOK_CREATE", {
       url: webhookForm.url.trim(),
       secret: webhookForm.secret.trim(),
       events: webhookForm.events,
@@ -185,9 +186,9 @@ export function IntegrationsPage() {
                         className="btn ghost small"
                         disabled={!canTestWebhook(item)}
                         title={canTestWebhook(item) ? t("integrations.webhookTestHint") : t("integrations.webhookTestNeedsSubscription")}
-                        onClick={() => void testWebhook(item.id)}
+                        onClick={() => void write("WEBHOOK_TEST", { id: item.id })}
                       >{t("integrations.webhookTest")}</button>
-                      <button className="btn ghost small" onClick={() => void toggleWebhook(item.id, item.status)}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
+                      <button className="btn ghost small" onClick={() => void write("WEBHOOK_UPDATE", { id: item.id, status: nextStatus(item.status) })}>{item.status === "active" ? t("common.disable") : t("common.enable")}</button>
                       <button className="btn ghost small" onClick={() => setConfirmWebhook(item)}>{t("common.delete")}</button>
                     </PendingRegion>
                   </span>
@@ -211,7 +212,7 @@ export function IntegrationsPage() {
           description={t("integrations.confirmRevoke", { name: confirmingToken.name })}
           requireText={confirmingToken.name}
           onClose={() => setConfirmToken(null)}
-          onConfirm={() => removeScimToken(confirmingToken.id)}
+          onConfirm={() => write("SCIM_TOKEN_REVOKE", { id: confirmingToken.id })}
         />
       ) : null}
 
@@ -233,24 +234,16 @@ export function IntegrationsPage() {
       ) : null}
 
       {editingWebhook ? (
-        <Modal title={`编辑 Webhook · ${editingWebhook.url}`} onClose={() => setEditingWebhook(null)} footer={<PendingButton className="btn primary" form="webhook-edit-form" pending={editWebhookBusy}>{t("common.save")}</PendingButton>}>
+        <Modal title={`编辑 Webhook · ${editingWebhook.url}`} onClose={() => setEditingWebhook(null)} footer={<PendingButton className="btn primary" form="webhook-edit-form" pending={editWebhookPending}>{t("common.save")}</PendingButton>}>
           <form id="webhook-edit-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
-            setEditWebhookBusy(true);
-            try {
-              await api.updateWebhookFull(editingWebhook.id, {
-                url: editWebhookForm.url.trim(),
-                events: editWebhookForm.events,
-                ...(editWebhookForm.secret.trim() ? { secret: editWebhookForm.secret.trim() } : {}),
-              });
-              notify("Webhook 配置已更新", "info");
-              setEditingWebhook(null);
-              retry();
-            } catch (err) {
-              notify(err instanceof Error ? err.message : "更新 Webhook 失败", "error");
-            } finally {
-              setEditWebhookBusy(false);
-            }
+            const result = await write("WEBHOOK_UPDATE", {
+              id: editingWebhook.id,
+              url: editWebhookForm.url.trim(),
+              events: editWebhookForm.events,
+              ...(editWebhookForm.secret.trim() ? { secret: editWebhookForm.secret.trim() } : {}),
+            });
+            if (result.ok) setEditingWebhook(null);
           }}>
             <label className="full"><span>{t("integrations.webhookUrl")}</span><input value={editWebhookForm.url} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, url: e.target.value })} /></label>
             <label className="full"><span>新签名密钥（留空则保持原密钥）</span><input type="password" value={editWebhookForm.secret} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, secret: e.target.value })} /></label>
@@ -265,7 +258,7 @@ export function IntegrationsPage() {
           description={t("integrations.confirmDeleteWebhook", { url: confirmWebhook.url })}
           requireText={confirmWebhook.url}
           onClose={() => setConfirmWebhook(null)}
-          onConfirm={() => removeWebhook(confirmWebhook.id)}
+          onConfirm={() => write("WEBHOOK_DELETE", { id: confirmWebhook.id })}
         />
       ) : null}
 
@@ -274,7 +267,7 @@ export function IntegrationsPage() {
           <form id="token-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!tokenName.trim()) return;
-            const result = await addScimToken(tokenName.trim());
+            const result = await write("SCIM_TOKEN_CREATE", { name: tokenName.trim() });
             if (!result.ok) return;
             setTokenName(""); setAddingToken(false);
           }}>

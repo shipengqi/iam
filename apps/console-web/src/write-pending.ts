@@ -24,7 +24,7 @@ function change(key: string, delta: number): void {
 /** 写目标优先取业务 id；创建类操作没有 id 时退回到 name。 */
 export function writeTarget(spec: WriteSpec): string | null {
   const params = spec.params as Record<string, unknown>;
-  for (const field of ["id", "key", "roleId", "bindingId", "userId", "name"] as const) {
+  for (const field of ["id", "membershipId", "key", "roleId", "bindingId", "delegateBindingId", "userId", "name"] as const) {
     const value = params[field];
     if (typeof value === "string" && value) return value;
   }

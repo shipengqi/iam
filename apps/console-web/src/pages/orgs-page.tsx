@@ -57,13 +57,13 @@ function OrgMfaPanel({ orgID }: { orgID: string }) {
 }
 
 export function OrgsPage() {
-  const { origins, scope, setScope, addOrg, removeOrg, notify } = useConsole();
+  const { origins, scope, setScope, write } = useConsole();
   const { loading, errors, retry } = useCollections(["orgs"]);
   const creatingPending = useWritePending("ORG_CREATE");
+  const movePending = useWritePending("ORG_MOVE");
   const [creating, setCreating] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveParentId, setMoveParentId] = useState("");
-  const [moveBusy, setMoveBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -164,21 +164,12 @@ export function OrgsPage() {
         <Modal
           title={`移动组织 · ${selected.name}`}
           onClose={() => setMoving(false)}
-          footer={<PendingButton className="btn primary" form="org-move-form" pending={moveBusy}>{t("common.save")}</PendingButton>}
+          footer={<PendingButton className="btn primary" form="org-move-form" pending={movePending}>{t("common.save")}</PendingButton>}
         >
           <form id="org-move-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
-            setMoveBusy(true);
-            try {
-              await api.moveOrg(selected.id, moveParentId || null);
-              notify("组织已移动", "info");
-              setMoving(false);
-              retry();
-            } catch (err) {
-              notify(err instanceof Error ? err.message : "移动组织失败", "error");
-            } finally {
-              setMoveBusy(false);
-            }
+            const result = await write("ORG_MOVE", { id: selected.id, parentId: moveParentId || null });
+            if (result.ok) setMoving(false);
           }}>
             <label className="full"><span>目标上级组织</span><OrgPicker value={moveParentId} onChange={setMoveParentId} nullLabel={t("orgs.noParent")} /></label>
           </form>
@@ -190,7 +181,7 @@ export function OrgsPage() {
           description={t("orgs.confirmDelete", { name: selected.name, members: selected.memberCount ?? "—", bindings: selected.bindingCount ?? "—" })}
           requireText={selected.name}
           onClose={() => setConfirming(false)}
-          onConfirm={() => removeOrg(selected.id).then((result) => { if (result.ok) setScope(null); })}
+          onConfirm={() => write("ORG_DELETE", { id: selected.id }).then((result) => { if (result.ok) setScope(null); })}
         />
       ) : null}
       {creating ? (
@@ -202,7 +193,7 @@ export function OrgsPage() {
           <form id="org-form" className="form-grid" onSubmit={async (event) => {
             event.preventDefault();
             if (!canCreate) return;
-            const result = await addOrg({ name: trimmedName, code: trimmedCode, ...(parentId ? { parentId } : {}) });
+            const result = await write("ORG_CREATE", { name: trimmedName, code: trimmedCode, ...(parentId ? { parentId } : {}) });
             if (!result.ok) return;
             setName(""); setCode(""); setCodeEdited(false); setParentId(""); setCreating(false);
           }}>

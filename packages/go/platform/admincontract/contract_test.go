@@ -58,8 +58,8 @@ func TestRoutesWellFormed(t *testing.T) {
 }
 
 func TestIntentsAndRoutesAgree(t *testing.T) {
-	if len(Intents) != 49 {
-		t.Fatalf("intent count = %d, want 49", len(Intents))
+	if len(Intents) != 55 {
+		t.Fatalf("intent count = %d, want 55", len(Intents))
 	}
 	ids := map[string]bool{}
 	localCount := 0

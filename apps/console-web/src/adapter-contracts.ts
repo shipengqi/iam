@@ -3,7 +3,7 @@
 
 import type { HttpWritePort, WriteEffects } from "./write-ports.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
-import { createHttpWritePort } from "./http-write-port.ts";
+import { createHttpWritePort } from "./write-registry.ts";
 import { createRecordingHttpPort } from "./memory-write-ports.ts";
 
 type Assert<T extends true> = T;

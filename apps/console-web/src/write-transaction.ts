@@ -9,12 +9,14 @@ import type {
   AdminWriteModule,
   HttpWritePort,
   WriteEffects,
+  WriteIntent,
+  WriteParams,
   WriteResult,
   WriteSpec,
 } from "./write-ports.ts";
 import { beginWrite, endWrite } from "./write-pending.ts";
 import { describeConsoleError, toConsoleError } from "./console-error.ts";
-import { invalidatedCollections } from "./write-invalidation.ts";
+import { buildWriteSpec, invalidatedCollections } from "./write-registry.ts";
 
 export type {
   AdminWriteModule,
@@ -70,5 +72,9 @@ export function createAdminWriteModule({ isConnected: connected, effects, http }
     }
   }
 
-  return { execute };
+  function write<K extends WriteIntent>(intent: K, params: WriteParams[K]): Promise<WriteResult> {
+    return execute(buildWriteSpec(intent, params));
+  }
+
+  return { write, execute };
 }
