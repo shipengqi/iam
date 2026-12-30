@@ -28,8 +28,9 @@ var idSeq atomic.Uint64
 //   - Create/Get/Touch/Delete/DeleteUserSessions 的可见语义必须一致；
 //   - Touch 只续期已存在且未过期的登录会话，否则返回 sso.ErrNoSession；
 //   - Delete/DeleteUserSessions 幂等，且只作用于 tenant+user 范围；
-//   - Redis 维护独立的用户索引（TTL = 会话 TTL + 1h，Touch 同步延长）；
-//     MemoryStore 无独立索引 TTL，过期由 Get/Touch 按 ExpiresAt 判定。
+//   - Redis 维护独立的用户索引（TTL 覆盖该用户所有存活会话，只延长不缩短，
+//     Touch 原子续期并核对句柄映射）；MemoryStore 无独立索引 TTL，
+//     过期由 Get/Touch 按 ExpiresAt 判定。
 //     两者都必须保证：会话存活期内（含 Touch 后）批量撤销能枚举到它。
 func RunStoreContract(t *testing.T, factory func(t *testing.T) sso.Store) {
 	t.Helper()

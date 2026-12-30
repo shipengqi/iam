@@ -191,8 +191,9 @@ func (s *Session) AuthContext() authn.Context {
 //
 // 能力边界（不进入跨 adapter 断言）：
 //   - Redis 维护独立的用户索引（ZSET，member=句柄、score=到期时刻毫秒），其 TTL
-//     为会话 TTL + 1h，Touch 同步刷新；读写路径用 ZREMRANGEBYSCORE 裁掉过期成员，
-//     索引规模与「仍存活的会话」同尺度，保证会话存续期间批量撤销能枚举到它；
+//     覆盖该用户全部存活会话（至少为最长存活会话到期后 1h），Create/Touch 只延长
+//     不缩短；读写路径用 ZREMRANGEBYSCORE 裁掉过期成员，索引规模与「仍存活的会话」
+//     同尺度，保证会话存续期间批量撤销能枚举到它；
 //   - MemoryStore 无独立索引 TTL，过期由 Get/Touch 按 ExpiresAt 判定，
 //     byUser 索引在 Delete/DeleteUserSessions 时清理。
 //     两者都保证：会话存活期内（含 Touch 后）批量撤销覆盖全部会话。
@@ -340,7 +341,12 @@ end
 redis.call('SET', sessionKey, payload, 'PX', sessionTtlMs)
 redis.call('SET', handleKey, digest, 'PX', indexTtlMs)
 redis.call('ZADD', indexKey, expiryMs, handle)
-redis.call('PEXPIRE', indexKey, indexTtlMs)
+-- 用户索引被同用户所有会话共享：只延长到能覆盖新会话，不能因短会话把
+-- 仍在存活的长会话索引 TTL 缩短，否则列表/批量撤销/并发上限会漏计。
+local indexPttl = redis.call('PTTL', indexKey)
+if indexPttl < 0 or indexPttl < tonumber(indexTtlMs) then
+  redis.call('PEXPIRE', indexKey, indexTtlMs)
+end
 return 1
 `)
 
@@ -520,44 +526,102 @@ func (s *RedisStore) ListByUser(ctx context.Context, tenantID, userID string) ([
 	return out, nil
 }
 
+// touchScript 原子完成「核对会话未被并发删除/改写 → 核对句柄映射仍指向该会话
+// → 续期会话、句柄与用户索引」。拆成 GET 后再 SET 时，若删除发生在两者之间，
+// SET 会把已删除的会话重新写回而句柄映射已不存在（R07）；脚本内比较旧载荷做
+// CAS，删除后既不续期也不复活记录。用户索引 TTL 只延长不缩短，避免同用户
+// 短 TTL 会话把长 TTL 会话的索引提前过期。
+//
+// KEYS：1 会话键，2 句柄映射键，3 用户索引键。
+// ARGV：1 读取到的旧载荷（CAS 期望值），2 续期后的新载荷，3 口令摘要，
+// 4 公开句柄，5 会话 TTL(ms)，6 索引/句柄 TTL(ms)，7 到期毫秒。
+// 返回：1 成功；0 载荷已被并发改写（调用方重读重试）；-1 句柄映射缺失/错配；
+// -2 会话已不存在。
+var touchScript = redis.NewScript(`
+local sessionKey, handleKey, indexKey = KEYS[1], KEYS[2], KEYS[3]
+local expected, payload, digest, handle = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+local sessionTtlMs, indexTtlMs, expiryMs = ARGV[5], ARGV[6], ARGV[7]
+
+local current = redis.call('GET', sessionKey)
+if not current then
+  return -2
+end
+if current ~= expected then
+  return 0
+end
+local mapped = redis.call('GET', handleKey)
+if not mapped or mapped ~= digest then
+  redis.call('DEL', sessionKey)
+  return -1
+end
+
+redis.call('SET', sessionKey, payload, 'PX', sessionTtlMs)
+redis.call('PEXPIRE', handleKey, indexTtlMs)
+redis.call('ZADD', indexKey, expiryMs, handle)
+local indexPttl = redis.call('PTTL', indexKey)
+if indexPttl < 0 or indexPttl < tonumber(indexTtlMs) then
+  redis.call('PEXPIRE', indexKey, indexTtlMs)
+end
+return 1
+`)
+
+const touchMaxAttempts = 8
+
 func (s *RedisStore) Touch(ctx context.Context, tenantID, sessionToken string, ttl time.Duration) error {
 	// 滑动续期必须同步延长用户索引与句柄映射，否则会话仍在而枚举索引已消失，
 	// 批量撤销会因查不到索引而漏掉它（N05）。
 	digest := onetime.Digest(sessionToken)
-	raw, err := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Bytes()
-	if err == redis.Nil {
-		return ErrNoSession
+	sessionTTL := ttl.Milliseconds()
+	if sessionTTL <= 0 {
+		sessionTTL = 1
 	}
-	if err != nil {
-		return err
-	}
-	var session Session
-	if json.Unmarshal(raw, &session) != nil || session.UserID == "" || session.TokenDigest != digest {
-		return ErrNoSession
-	}
-	now := time.Now().UTC()
-	if session.expiredByPolicy(now) {
-		_ = s.Delete(ctx, tenantID, sessionToken)
-		return ErrNoSession
-	}
-	// 把活跃时点固化回会话，并按新的到期时间写入；TTL 与 JSON 的 ExpiresAt 必须一致。
-	session.LastActiveAt = now
-	session.ExpiresAt = now.Add(ttl)
-	refreshed, err := json.Marshal(&session)
-	if err != nil {
-		return err
-	}
-	// 索引分数随到期时刻一起前移，否则 ZREMRANGEBYSCORE 会把续期后的会话当过期裁掉。
 	indexTTL := ttl + time.Hour
-	pipe := s.rdb.TxPipeline()
-	pipe.Set(ctx, sessionKey(tenantID, digest), refreshed, ttl)
-	pipe.Expire(ctx, handleKey(tenantID, session.Handle), indexTTL)
-	pipe.ZAdd(ctx, userIndexKey(tenantID, session.UserID), redis.Z{
-		Score: expiryScore(session.ExpiresAt), Member: session.Handle,
-	})
-	pipe.Expire(ctx, userIndexKey(tenantID, session.UserID), indexTTL)
-	_, err = pipe.Exec(ctx)
-	return err
+	for attempt := 0; attempt < touchMaxAttempts; attempt++ {
+		raw, err := s.rdb.Get(ctx, sessionKey(tenantID, digest)).Bytes()
+		if err == redis.Nil {
+			return ErrNoSession
+		}
+		if err != nil {
+			return err
+		}
+		var session Session
+		if json.Unmarshal(raw, &session) != nil || session.TenantID != tenantID ||
+			session.UserID == "" || session.Handle == "" || session.TokenDigest != digest {
+			return ErrNoSession
+		}
+		now := time.Now().UTC()
+		if session.expiredByPolicy(now) {
+			_ = s.Delete(ctx, tenantID, sessionToken)
+			return ErrNoSession
+		}
+		// 把活跃时点固化回会话，并按新的到期时间写入；TTL 与 JSON 的 ExpiresAt 必须一致。
+		session.LastActiveAt = now
+		session.ExpiresAt = now.Add(ttl)
+		refreshed, err := json.Marshal(&session)
+		if err != nil {
+			return err
+		}
+		// 索引分数随到期时刻一起前移，否则 ZREMRANGEBYSCORE 会把续期后的会话当过期裁掉。
+		res, err := touchScript.Run(ctx, s.rdb,
+			[]string{sessionKey(tenantID, digest), handleKey(tenantID, session.Handle), userIndexKey(tenantID, session.UserID)},
+			string(raw), string(refreshed), digest, session.Handle,
+			sessionTTL, indexTTL.Milliseconds(), session.ExpiresAt.UnixMilli(),
+		).Int()
+		if err != nil {
+			return err
+		}
+		switch res {
+		case 1:
+			return nil
+		case 0:
+			// 载荷在读取与脚本之间被并发 Touch 改写：重读后再做一次 CAS。
+			continue
+		default:
+			// 会话已删除（-2）或句柄映射已消失/错配（-1）：绝不复活。
+			return ErrNoSession
+		}
+	}
+	return fmt.Errorf("sso: session touch conflicted after %d attempts", touchMaxAttempts)
 }
 
 func (s *RedisStore) Delete(ctx context.Context, tenantID, sessionToken string) error {

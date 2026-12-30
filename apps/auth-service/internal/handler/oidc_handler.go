@@ -698,16 +698,26 @@ func (r *OIDCRouter) authorize(c *gin.Context) {
 			sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
 			switch {
 			case err == nil && sess != nil:
-				if subject.UserID == "" {
-					// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
-					// 传给 token 的是公开句柄：sid 会出现在签发给 RP 的 token 里。
-					subject = sess.AuthContext()
-					sessionHandle = sess.Handle
-					// 滑动续期：只延长有效期，不改变原认证时间（C36）。
-					_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
-				} else if sess.UserID == subject.UserID {
-					sessionHandle = sess.Handle
-					_ = r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
+				if subject.UserID == "" || sess.UserID == subject.UserID {
+					// 滑动续期：只延长有效期，不改变原认证时间（C36）。Touch 失败必须
+					// 当场处理：基础设施故障 503；会话已被并发撤销/过期（ErrNoSession）
+					// 时不能再用旧快照签发凭据，也不能把已删除会话重新写回。
+					touchErr := r.sessions.Touch(ctx, tenantID, cookie.Value, time.Duration(policy.SSOSessionTTL)*time.Second)
+					if touchErr != nil && !errors.Is(touchErr, sso.ErrNoSession) {
+						protocolFail(w, response.NewAPIError(response.CodeStateUnavailable,
+							"SSO session store is temporarily unavailable", nil))
+						return
+					}
+					if touchErr == nil {
+						if subject.UserID == "" {
+							// 会话只提供「原认证的真实事实」，是否满足当前要求由下面统一判定。
+							// 传给 token 的是公开句柄：sid 会出现在签发给 RP 的 token 里。
+							subject = sess.AuthContext()
+							sessionHandle = sess.Handle
+						} else {
+							sessionHandle = sess.Handle
+						}
+					}
 				}
 			case err == nil || errors.Is(err, sso.ErrNoSession):
 				// 确实没有会话：正常走「无会话」分支，未登录统一 login_required 回跳。
