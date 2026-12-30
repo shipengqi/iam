@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -183,8 +184,8 @@ func TestResetReplayChecksCurrentAccountState(t *testing.T) {
 
 type unavailableResetSessions struct{ sso.Store }
 
-func (s unavailableResetSessions) ListByUser(context.Context, string, string) ([]sso.Session, error) {
-	return nil, errors.New("redis unavailable")
+func (s unavailableResetSessions) PruneStaleSessions(context.Context, string, string, int64) (int, error) {
+	return 0, errors.New("redis unavailable")
 }
 
 func TestResetCleanupFailureDoesNotUndoCompletion(t *testing.T) {
@@ -212,6 +213,57 @@ func TestResetCleanupPreservesNewGenerationSessions(t *testing.T) {
 	}
 	if _, err := svc.sessions.Get(ctx, "t1", fresh.ID); err != nil {
 		t.Fatalf("retry removed fresh login: %v", err)
+	}
+}
+
+type recoveryVersionChecker struct{ users *testUsers }
+
+func (c recoveryVersionChecker) Check(_ context.Context, _, userID string, version int64) error {
+	u, ok := c.users.byID[userID]
+	if !ok || u.CredentialVersion != version {
+		return credentialstate.ErrInvalid
+	}
+	return nil
+}
+
+// R06 回归：生产装配注入的是 versionedStore，展示列表会过滤旧代际会话。
+// 清理若复用 ListByUser 就永远看不到待删除记录，Redis 会话与索引会滞留。
+func TestResetCleanupDeletesStaleGenerationThroughVersionedStore(t *testing.T) {
+	users := newTestUsers()
+	user := activeUser("u1", "alice@example.com", "Old!Pass123")
+	users.add(user)
+	svc, _, _, _ := newTestService(users)
+	base := sso.NewMemoryStore()
+	svc.sessions = sso.NewVersionedStore(base, recoveryVersionChecker{users: users})
+	ctx := domain.WithTenant(context.Background(), "t1")
+
+	oldSess, err := base.Create(domain.WithCredentialVersion(ctx, user.CredentialVersion), "t1", user.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := extractToken(t, svc, ctx)
+	if err := svc.Reset(ctx, token, "New!Pass456"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Get(ctx, "t1", oldSess.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("stale session survived reset cleanup: %v", err)
+	}
+	if _, err := base.GetByHandle(ctx, "t1", oldSess.Handle); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("stale session handle survived reset cleanup: %v", err)
+	}
+	if list, err := base.ListByUser(ctx, "t1", user.ID); err != nil || len(list) != 0 {
+		t.Fatalf("stale sessions remain: %+v / %v", list, err)
+	}
+
+	fresh, err := svc.sessions.Create(domain.WithCredentialVersion(ctx, user.CredentialVersion), "t1", user.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Reset(ctx, token, "New!Pass456"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Get(ctx, "t1", fresh.ID); err != nil {
+		t.Fatalf("retry removed fresh generation session: %v", err)
 	}
 }
 

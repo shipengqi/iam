@@ -212,6 +212,12 @@ type Store interface {
 	// 只用于展示与选择撤销对象；返回的会话不能代替 Get 做授权判定，
 	// 且 ID 恒为空——展示列表不得成为口令泄漏面。
 	ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error)
+	// PruneStaleSessions 删除用户在租户下凭据代际低于 currentVersion 的会话，
+	// 返回删除的会话数。这是改密/重置后的专用清理能力：直接按会话存储的
+	// CredentialVersion 判定，不依赖展示列表的版本过滤（否则代际递增后
+	// 旧会话被过滤掉就永远无法枚举删除），也不删除 >= currentVersion 的新代际
+	// 会话；幂等，重复调用返回 0。
+	PruneStaleSessions(ctx context.Context, tenantID, userID string, currentVersion int64) (int, error)
 }
 
 // RedisStore 用 Redis 存储 SSO Session。
@@ -627,6 +633,28 @@ func (s *RedisStore) DeleteUserSessions(ctx context.Context, tenantID, userID st
 	).Err()
 }
 
+// PruneStaleSessions 按存储的凭据代际清理旧会话：先取原始列表（含全部代际），
+// 再逐个按公开句柄删除低于 currentVersion 的会话，保留同代际与更新代际的登录。
+func (s *RedisStore) PruneStaleSessions(ctx context.Context, tenantID, userID string, currentVersion int64) (int, error) {
+	sessions, err := s.ListByUser(ctx, tenantID, userID)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	var errs []error
+	for _, session := range sessions {
+		if session.CredentialVersion >= currentVersion {
+			continue
+		}
+		if err := s.DeleteByHandle(ctx, tenantID, session.Handle); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		deleted++
+	}
+	return deleted, errors.Join(errs...)
+}
+
 // MemoryStore 进程内实现，仅供测试。
 type MemoryStore struct {
 	mu       sync.Mutex
@@ -782,6 +810,29 @@ func (s *MemoryStore) DeleteUserSessions(ctx context.Context, tenantID, userID s
 	}
 	delete(s.byUser, key)
 	return nil
+}
+
+// PruneStaleSessions 与 RedisStore 同一语义：按存储的凭据代际清理旧会话，
+// 保留同代际与更新代际的登录。
+func (s *MemoryStore) PruneStaleSessions(ctx context.Context, tenantID, userID string, currentVersion int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	key := tenantID + ":" + userID
+	var stale []string
+	for handle := range s.byUser[key] {
+		sess := s.lookupLocked(tenantID, handle)
+		if sess == nil || sess.UserID != userID || sess.expiredByPolicy(now) {
+			continue
+		}
+		if sess.CredentialVersion < currentVersion {
+			stale = append(stale, handle)
+		}
+	}
+	for _, handle := range stale {
+		s.removeLocked(tenantID, handle)
+	}
+	return len(stale), nil
 }
 
 func (s *MemoryStore) ListByUser(ctx context.Context, tenantID, userID string) ([]Session, error) {

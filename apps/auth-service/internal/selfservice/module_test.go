@@ -19,6 +19,7 @@ import (
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
@@ -156,6 +157,11 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureWith(t, nil)
+}
+
+func newFixtureWith(t *testing.T, wrap func(*sso.MemoryStore, *stubUserStore) sso.Store) *fixture {
+	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	hash, err := passwordhash.Default().Hash("Str0ng!Pass1")
 	if err != nil {
@@ -180,7 +186,11 @@ func newFixture(t *testing.T) *fixture {
 	tx := selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil)
 	sessions := sso.NewMemoryStore()
 	adm := tenantadmission.NewStubAdmission()
-	issuer, err := sessionissue.New(adm, sessions)
+	var sessionStore sso.Store = sessions
+	if wrap != nil {
+		sessionStore = wrap(sessions, users)
+	}
+	issuer, err := sessionissue.New(adm, sessionStore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +211,7 @@ func newFixture(t *testing.T) *fixture {
 		Passkeys:        passkeys,
 		Identities:      identities,
 		Transactions:    tx,
-		Sessions:        sessions,
+		Sessions:        sessionStore,
 		SessionIss:      issuer,
 		StepUpBudget:    budget,
 		Lockouts:        lock,
@@ -394,6 +404,58 @@ func TestChangePasswordCommitsAuditNotificationPrunesOtherDevicesAndClearsLockou
 	}
 	if len(f.tx.Notes) != 1 {
 		t.Fatalf("expected 1 queued password_changed notification, got %d", len(f.tx.Notes))
+	}
+}
+
+type userVersionChecker struct{ users *stubUserStore }
+
+func (c userVersionChecker) Check(_ context.Context, _, uid string, version int64) error {
+	u, ok := c.users.users[uid]
+	if !ok || u.CredentialVersion != version {
+		return credentialstate.ErrInvalid
+	}
+	return nil
+}
+
+// R06 回归：生产装配注入 versionedStore，展示列表会过滤旧代际会话；
+// 改密后的清理必须走专用旧代际清理能力，真正删除旧会话记录。
+func TestChangePasswordDeletesStaleGenerationThroughVersionedStore(t *testing.T) {
+	f := newFixtureWith(t, func(base *sso.MemoryStore, users *stubUserStore) sso.Store {
+		return sso.NewVersionedStore(base, userVersionChecker{users: users})
+	})
+	ctx := context.Background()
+
+	callerSess := f.createSession(t, f.now, authn.MethodPassword)
+	otherDevice := f.createSession(t, f.now, authn.MethodPassword)
+	// 模拟改密提交后、清理前并发建立的新代际登录：必须保留。
+	ac := authn.NewContext("t1", "u1", 2, f.now, authn.MethodPassword)
+	fresh, err := f.sessions.Create(domain.WithCredentialVersion(authn.WithContext(ctx, ac), 2), "t1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := f.mod.ChangePassword(ctx, callerSess, "Str0ng!Pass1", "N3w!Str0ngPass2", true)
+	if err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if _, err := f.sessions.Get(ctx, "t1", otherDevice.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("stale other-device session survived cleanup: %v", err)
+	}
+	if _, err := f.sessions.GetByHandle(ctx, "t1", otherDevice.Handle); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("stale session handle survived cleanup: %v", err)
+	}
+	if _, err := f.sessions.Get(ctx, "t1", fresh.ID); err != nil {
+		t.Fatalf("fresh same-generation session was removed: %v", err)
+	}
+	if _, err := f.sessions.Get(ctx, "t1", done.Session.Session.ID); err != nil {
+		t.Fatalf("renewed session missing: %v", err)
+	}
+	list, err := f.sessions.ListByUser(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("remaining raw sessions = %d, want renewed + fresh", len(list))
 	}
 }
 

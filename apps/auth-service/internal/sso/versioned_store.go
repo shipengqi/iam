@@ -76,6 +76,13 @@ func (s *versionedStore) ListByUser(ctx context.Context, tid, uid string) ([]Ses
 	return out, nil
 }
 
+// PruneStaleSessions 委托底层存储的原始代际清理，不经过 ListByUser 的凭据代际过滤：
+// 清理必须能枚举到代际已失效的旧会话，否则这些记录永远无法被删除，还会占用
+// MaxSessions 配额并影响淘汰选择。
+func (s *versionedStore) PruneStaleSessions(ctx context.Context, tid, uid string, currentVersion int64) (int, error) {
+	return s.Store.PruneStaleSessions(ctx, tid, uid, currentVersion)
+}
+
 func (s *versionedStore) check(ctx context.Context, tid string, session *Session) error {
 	if err := s.checker.Check(ctx, tid, session.UserID, session.CredentialVersion); err != nil {
 		if errors.Is(err, credentialstate.ErrInvalid) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
+	"github.com/iam-platform/iam/packages/go/domain"
 )
 
 var idSeq atomic.Uint64
@@ -456,6 +457,54 @@ func RunStoreContract(t *testing.T, factory func(t *testing.T) sso.Store) {
 		// 幂等：重复删除不报错。
 		if err := store.DeleteByHandle(ctx, tenant, sess.Handle); err != nil {
 			t.Fatalf("second DeleteByHandle: %v", err)
+		}
+	})
+
+	t.Run("S17_PruneStaleSessionsDeletesOnlyOldGenerations", func(t *testing.T) {
+		store := factory(t)
+		tenant, user := ids(t)
+		_, otherUser := ids(t)
+		ctx := context.Background()
+		t.Cleanup(func() {
+			_ = store.DeleteUserSessions(ctx, tenant, user)
+			_ = store.DeleteUserSessions(ctx, tenant, otherUser)
+		})
+
+		old, err := store.Create(domain.WithCredentialVersion(ctx, 1), tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create old: %v", err)
+		}
+		current, err := store.Create(domain.WithCredentialVersion(ctx, 2), tenant, user, time.Hour)
+		if err != nil {
+			t.Fatalf("Create current: %v", err)
+		}
+		other, err := store.Create(domain.WithCredentialVersion(ctx, 1), tenant, otherUser, time.Hour)
+		if err != nil {
+			t.Fatalf("Create other user: %v", err)
+		}
+
+		deleted, err := store.PruneStaleSessions(ctx, tenant, user, 2)
+		if err != nil || deleted != 1 {
+			t.Fatalf("PruneStaleSessions = (%d, %v), want (1, nil)", deleted, err)
+		}
+		if _, err := store.Get(ctx, tenant, old.ID); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("stale session still readable by token: %v", err)
+		}
+		if _, err := store.GetByHandle(ctx, tenant, old.Handle); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("stale session still readable by handle: %v", err)
+		}
+		if _, err := store.Get(ctx, tenant, current.ID); err != nil {
+			t.Fatalf("current generation session removed: %v", err)
+		}
+		if _, err := store.Get(ctx, tenant, other.ID); err != nil {
+			t.Fatalf("other user's session removed: %v", err)
+		}
+		list, err := store.ListByUser(ctx, tenant, user)
+		if err != nil || len(list) != 1 || list[0].Handle != current.Handle {
+			t.Fatalf("remaining sessions = %+v / %v, want only current generation", list, err)
+		}
+		if deleted, err := store.PruneStaleSessions(ctx, tenant, user, 2); err != nil || deleted != 0 {
+			t.Fatalf("second PruneStaleSessions = (%d, %v), want (0, nil)", deleted, err)
 		}
 	})
 }

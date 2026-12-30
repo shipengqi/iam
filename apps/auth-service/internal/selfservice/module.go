@@ -592,18 +592,10 @@ func hasOtherFactor(factors []string, excluding string) bool {
 }
 
 func (m *Module) pruneStaleSessions(ctx context.Context, tenantID, userID string, currentVersion int64) {
-	list, err := m.sessions.ListByUser(ctx, tenantID, userID)
-	if err != nil {
-		slog.Warn("selfservice: list sessions for cleanup failed", "tenant", tenantID, "user", userID, "error", err)
-		return
-	}
-	for _, s := range list {
-		if s.CredentialVersion >= currentVersion {
-			continue
-		}
-		if err := m.sessions.DeleteByHandle(ctx, tenantID, s.Handle); err != nil {
-			slog.Warn("selfservice: delete stale session failed", "tenant", tenantID, "user", userID, "error", err)
-		}
+	// 专用旧代际清理能力：不能用 ListByUser，版本化存储的展示列表会过滤掉
+	// 旧代际会话，导致这些会话无法被枚举删除并继续占用并发会话配额。
+	if _, err := m.sessions.PruneStaleSessions(ctx, tenantID, userID, currentVersion); err != nil {
+		slog.Warn("selfservice: prune stale sessions failed", "tenant", tenantID, "user", userID, "error", err)
 	}
 }
 

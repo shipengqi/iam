@@ -486,19 +486,13 @@ func (s *Service) clearLockout(ctx context.Context, tenantID string, user *domai
 }
 
 func (s *Service) cleanupResetSessions(ctx context.Context, tenantID string, user *domain.User) {
-	sessions, err := s.sessions.ListByUser(ctx, tenantID, user.ID)
-	if err != nil {
-		slog.Warn("recovery session cleanup failed", "tenant", tenantID, "user", user.ID, "error", err)
+	if user == nil {
 		return
 	}
-	for _, session := range sessions {
-		if session.CredentialVersion >= user.CredentialVersion {
-			continue
-		}
-		// 列表只给出公开句柄：清理按句柄删除，永远不需要（也拿不到）会话口令。
-		if err := s.sessions.DeleteByHandle(ctx, tenantID, session.Handle); err != nil {
-			slog.Warn("recovery session cleanup failed", "tenant", tenantID, "user", user.ID, "error", err)
-		}
+	// 专用旧代际清理能力：版本化存储的 ListByUser 会过滤旧代际会话，
+	// 用它做清理会漏掉所有待删除记录，让 Redis 会话与索引继续占用配额。
+	if _, err := s.sessions.PruneStaleSessions(ctx, tenantID, user.ID, user.CredentialVersion); err != nil {
+		slog.Warn("recovery session cleanup failed", "tenant", tenantID, "user", user.ID, "error", err)
 	}
 }
 
