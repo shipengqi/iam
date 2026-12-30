@@ -484,7 +484,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 能力 | 状态 | 现行依据 |
 |---|---|---|
 | 租户、组织、用户与成员生命周期 | 已验收 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[E1](contracts/E1-ADMIN-CLIENT-CONTRACT.md) |
-| OIDC/OAuth2 核心（授权码 + PKCE、Refresh 轮换、Userinfo、JWKS） | 已验收 | [C1](contracts/OIDC-C1-CONTRACT.md)、[C2](contracts/C2-AUTH-CONTRACT.md) |
+| OIDC/OAuth2 核心（授权码 + PKCE、Refresh 轮换、Userinfo、JWKS） | 已验收 | [C1](contracts/OIDC-C1-CONTRACT.md)、[C2](contracts/C2-AUTH-CONTRACT.md)、§16.8（签名密钥生命周期跨副本权威版本复核） |
 | 机器身份（`client_credentials` service account）的签发与验签 | 已实现，真实 PG/Redis 验收待 | §6、[C1](contracts/OIDC-C1-CONTRACT.md) |
 | SSO、静默认证、单点登出与 Back-Channel | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md) |
 | 持久凭据代际与撤销范围（account/session/family/token） | 已验收 | [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md) |
@@ -608,6 +608,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 - **【已确定】** 外部协议仅声明实际实现且验收的入口；JIT 默认关闭，开启也不自动建立组织/角色授权。外部 Claim 及保证映射只能由受控配置维护。
 - **【已确定】** 多 IdP 通过稳定来源主体和明确双向身份确认绑定同一账号，不按邮箱隐式合并，不以存在登录态替代近期真实认证。见 ADR-0010。
 - **【重要·推荐默认】** **签名密钥轮换**：JWKS 多 key 并存（`kid` 区分），90 天轮换，旧公钥保留至所有 Token 过期；SDK 缓存 JWKS 并支持失败重试与应急吊销。
+- **【已实施 2026-12-30】** **密钥生命周期跨副本一致性**：生产轮换/吊销/清理入口为 `KeyManager.RotateKey` / `RevokeKey` / `PruneExpiredKeys`（当前未暴露 HTTP 管理端点，由内部运维调用），持久化层 `jwks_keys` 是权威事实。每次签发、验签（含 logout token 与 ID Token hint）和 JWKS 输出前按租户复核权威密钥环版本（`KeyVersionStore.LoadTenantVersion` 读取含 revoked 的元数据摘要，不依赖 MQ 消息送达）；版本变化时整体替换租户环而不是追加，使轮换后的新 active、吊销/清理掉的旧 key 在下一次操作前收敛。版本或密钥读取失败时 fail-closed 返回错误，不用旧内存密钥继续签发/验签。
 - **【已确认 2026-11-30】** 权限收回成功后的新授权使用当前主库权威状态，Token 中版本或 SDK 刷新不能单独保证即时生效；MQ/TTL 仅传播与清理。见 ADR-0004、ADR-0011。
 
 ### 16.9 租户运营与配额

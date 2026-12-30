@@ -29,6 +29,14 @@ type KeyLifecycleStore interface {
 	DeleteRetiredBefore(ctx context.Context, tenantID string, cutoff time.Time) (int64, error)
 }
 
+// KeyVersionStore 是 KeyStore 的可选权威版本扩展：返回租户密钥环的轻量版本标识，
+// 必须随密钥新增、retire、revoke 与删除而变化，且不得解密私钥。
+// KeyManager 在每次签发、验签与 JWKS 输出前核对它；版本变化时整体替换租户环，
+// 因此多副本轮换/吊销不依赖 MQ 消息送达，版本读取失败则 fail-closed。
+type KeyVersionStore interface {
+	LoadTenantVersion(ctx context.Context, tenantID string) (string, error)
+}
+
 // GormKeyStore 用同一 DB 持久化 JWKS（跨实例共享）。
 type GormKeyStore struct {
 	store *db.Store
@@ -39,6 +47,7 @@ func NewGormKeyStore(store *db.Store) *GormKeyStore { return &GormKeyStore{store
 var (
 	_ KeyStore          = (*GormKeyStore)(nil)
 	_ KeyLifecycleStore = (*GormKeyStore)(nil)
+	_ KeyVersionStore   = (*GormKeyStore)(nil)
 )
 
 type keyRow struct {
@@ -107,6 +116,34 @@ func (g *GormKeyStore) LoadTenant(ctx context.Context, tenantID string) ([]KeyRe
 		return nil, fmt.Errorf("jwks: load keys for tenant %s: %w", tenantID, err)
 	}
 	return g.rowsToRecords(rows)
+}
+
+// LoadTenantVersion 只读该租户全部密钥行（含 retired/revoked）的元数据并计算
+// 确定性摘要，用于多副本核对内存环是否仍与主库一致；不读取私钥密文。
+func (g *GormKeyStore) LoadTenantVersion(ctx context.Context, tenantID string) (string, error) {
+	spec, err := db.System("jwks-version")
+	if err != nil {
+		return "", err
+	}
+	q, err := g.store.Query(g.systemCtx(ctx), spec)
+	if err != nil {
+		return "", err
+	}
+	var rows []keyRow
+	if err := q.Select("kid", "status", "version").
+		Where("tenant_id = ?", tenantID).
+		Order("kid ASC").
+		Find(&rows).Error; err != nil {
+		return "", fmt.Errorf("jwks: load key version for tenant %s: %w", tenantID, err)
+	}
+	if len(rows) == 0 {
+		return "", nil
+	}
+	records := make([]KeyRecord, 0, len(rows))
+	for _, row := range rows {
+		records = append(records, KeyRecord{Kid: row.Kid, TenantID: tenantID, Status: row.Status, Version: row.Version})
+	}
+	return keyRingFingerprint(records), nil
 }
 
 // Save 按 kid upsert。privatePEM 必须是已加密文本。

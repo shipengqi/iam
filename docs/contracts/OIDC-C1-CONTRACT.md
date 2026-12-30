@@ -20,6 +20,8 @@ AUTH_ISSUER 配置受控的外部根地址；RP 配置完整身份域 issuer，�
 
 根 /oauth2 路径继续作为带身份域参数的入口；新 SDK 使用 /t/{tenantID}。Discovery/AS Metadata 的 revoke、end_session、introspection、PAR 端点都按当前 issuer 拼接，并有对应的 per-tenant 路由；完整撤销和登出语义分别属于 C3/E2。
 
+JWKS 与签名密钥按身份域租户隔离。密钥生命周期运维入口为 `KeyManager.RotateKey`、`RevokeKey`、`PruneExpiredKeys`，`jwks_keys` 是跨副本权威事实：每次签发、验签与 JWKS 输出前复核该租户权威密钥环版本，版本变化时整体替换内存环（轮换后使用新 active，吊销/清理的 key 不再参与验签或输出 JWKS）；版本或密钥读取失败时 fail-closed，不退回旧内存密钥。该一致性不依赖 MQ 消息送达。
+
 Access Token 有 at+jwt 类型、access 用途、client_id、scope 和资源 audience；ID Token 有 id 用途且 audience 为 RP。当前管理 RPC 的期望 audience 来自 AUTH_RESOURCE_AUDIENCE，默认 iam-admin；Userinfo 的期望目标固定为 iam-userinfo。前端参数不能修改验证器的期望目标。
 
 authorize 的单个 resource 参数必须与客户端登记值逐码点精确相等，且 host 落在应用已验证域名下；默认 iam-userinfo，申请 iam-admin 必须由平台授权（不走域名验证）。不匹配返回 `invalid_target`。业务 audience 不再走静态白名单，且单次授权只签一个 audience。

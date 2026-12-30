@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +38,14 @@ type tenantRing struct {
 	rawPub  map[string]*rsa.PublicKey  // kid → 公钥（验签用）
 	public  jwk.Set                    // 该租户的公钥集合（JWKS 输出）
 	current string
+	// version 是最近一次与持久化层对齐的租户密钥环权威版本。
+	// store 非空时，签发/验签/JWKS 前都要与权威版本比较；不一致即整体重载。
+	version string
 }
+
+// staleKeyRingVersion 是不可能是合法版本摘要的哨兵值：本实例写入持久化层后
+// 把环标为 stale，下一次读取路径强制回库重载，避免依赖消息或 TTL 才收敛。
+const staleKeyRingVersion = "\x00stale"
 
 func newTenantRing() *tenantRing {
 	return &tenantRing{
@@ -57,6 +66,7 @@ type KeyManager struct {
 	gate             credentialgate.Gate
 	store            KeyStore
 	ensureMu         sync.Mutex // 串行化懒创建，避免同租户并发生成多把 key
+	reloadMu         sync.Mutex // 串行化租户环重载，避免旧快照覆盖新快照
 	// reloadedAt 记录「因未知 kid 回库重载」的时间，避免未认证 token 用随机
 	// kid 把每次验签都变成一次 DB 查询。键由请求内容决定，所以有容量上限。
 	reloadedAt map[string]time.Time
@@ -196,67 +206,243 @@ type KeyRecord struct {
 
 // ImportKeys 从持久化记录恢复各租户的密钥环，并把每租户 status=active 的 key
 // 设为当前签名密钥。多实例启动时都调用它，即可共享 DB 中的 active keys。
+//
+// 导入按租户整体替换内存环而不是追加：持久化记录是权威快照，已撤销/清理的
+// 密钥不能因为曾经加载过而留在环里继续参与验签或 JWKS 输出。
 func (m *KeyManager) ImportKeys(records []KeyRecord) error {
-	return m.importRecords(records, true)
-}
-
-// importRecords 把持久化记录装入内存环。requireActive 为 true 时（启动/签发路径）
-// 要求至少有一条 active，否则无法签名；为 false 时（验签/JWKS 重载）只要求能验签
-// 历史 token，允许该租户的 key 已全部 retired。
-func (m *KeyManager) importRecords(records []KeyRecord, requireActive bool) error {
 	if len(records) == 0 {
 		return fmt.Errorf("oidc: no key records to import")
 	}
+	rings := map[string]*tenantRing{}
 	active := map[string]string{}
 	for _, rec := range records {
-		block, _ := pem.Decode([]byte(rec.PrivatePEM))
-		if block == nil {
-			return fmt.Errorf("oidc: invalid private PEM for kid %s", rec.Kid)
-		}
-		raw, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err != nil {
-			return fmt.Errorf("oidc: parse private key %s: %w", rec.Kid, err)
-		}
-		privRaw, ok := raw.(*rsa.PrivateKey)
+		r, ok := rings[rec.TenantID]
 		if !ok {
-			return fmt.Errorf("oidc: key %s is not RSA", rec.Kid)
+			r = newTenantRing()
+			rings[rec.TenantID] = r
 		}
-		priv, err := jwk.Import(privRaw)
-		if err != nil {
-			return fmt.Errorf("oidc: import private key %s: %w", rec.Kid, err)
+		if err := addRecordToRing(r, rec); err != nil {
+			return err
 		}
-		_ = priv.Set(jwk.KeyIDKey, rec.Kid)
-		_ = priv.Set(jwk.AlgorithmKey, jwa.RS256().String())
-		pub, err := jwk.PublicKeyOf(priv)
-		if err != nil {
-			return fmt.Errorf("oidc: derive public key %s: %w", rec.Kid, err)
-		}
-		_ = pub.Set(jwk.KeyIDKey, rec.Kid)
-		_ = pub.Set(jwk.AlgorithmKey, jwa.RS256().String())
-		_ = pub.Set(jwk.KeyUsageKey, "sig")
-
-		m.mu.Lock()
-		r := m.ring(rec.TenantID)
-		r.private[rec.Kid] = priv
-		r.rawPriv[rec.Kid] = privRaw
-		r.rawPub[rec.Kid] = &privRaw.PublicKey
-		if _, exists := r.public.LookupKeyID(rec.Kid); !exists {
-			_ = r.public.AddKey(pub)
-		}
-		m.mu.Unlock()
 		if rec.Status == "active" {
 			active[rec.TenantID] = rec.Kid
 		}
 	}
-	if requireActive && len(active) == 0 {
+	if len(active) == 0 {
 		return fmt.Errorf("oidc: no active key in imported records")
 	}
-	m.mu.Lock()
 	for tenantID, kid := range active {
-		m.ring(tenantID).current = kid
+		rings[tenantID].current = kid
+	}
+	m.mu.Lock()
+	for tenantID, r := range rings {
+		m.rings[tenantID] = r
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// addRecordToRing 把一条持久化记录解析进租户环；revoked 记录不进入验签环。
+func addRecordToRing(r *tenantRing, rec KeyRecord) error {
+	if rec.Status == "revoked" {
+		return nil
+	}
+	block, _ := pem.Decode([]byte(rec.PrivatePEM))
+	if block == nil {
+		return fmt.Errorf("oidc: invalid private PEM for kid %s", rec.Kid)
+	}
+	raw, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("oidc: parse private key %s: %w", rec.Kid, err)
+	}
+	privRaw, ok := raw.(*rsa.PrivateKey)
+	if !ok {
+		return fmt.Errorf("oidc: key %s is not RSA", rec.Kid)
+	}
+	priv, err := jwk.Import(privRaw)
+	if err != nil {
+		return fmt.Errorf("oidc: import private key %s: %w", rec.Kid, err)
+	}
+	_ = priv.Set(jwk.KeyIDKey, rec.Kid)
+	_ = priv.Set(jwk.AlgorithmKey, jwa.RS256().String())
+	pub, err := jwk.PublicKeyOf(priv)
+	if err != nil {
+		return fmt.Errorf("oidc: derive public key %s: %w", rec.Kid, err)
+	}
+	_ = pub.Set(jwk.KeyIDKey, rec.Kid)
+	_ = pub.Set(jwk.AlgorithmKey, jwa.RS256().String())
+	_ = pub.Set(jwk.KeyUsageKey, "sig")
+
+	r.private[rec.Kid] = priv
+	r.rawPriv[rec.Kid] = privRaw
+	r.rawPub[rec.Kid] = &privRaw.PublicKey
+	if _, exists := r.public.LookupKeyID(rec.Kid); !exists {
+		_ = r.public.AddKey(pub)
+	}
+	return nil
+}
+
+// buildTenantRing 从持久化记录构建全新的租户环（不修改现有环）。
+func buildTenantRing(records []KeyRecord) (*tenantRing, error) {
+	r := newTenantRing()
+	active := ""
+	for _, rec := range records {
+		if err := addRecordToRing(r, rec); err != nil {
+			return nil, err
+		}
+		if rec.Status == "active" {
+			active = rec.Kid
+		}
+	}
+	r.current = active
+	return r, nil
+}
+
+// keyRingFingerprint 为不支持 KeyVersionStore 的存储计算确定性版本摘要。
+// 摘要包含 revoked 记录与状态变化，因此吊销/清理也会改变版本。
+func keyRingFingerprint(records []KeyRecord) string {
+	if len(records) == 0 {
+		return ""
+	}
+	sorted := make([]KeyRecord, len(records))
+	copy(sorted, records)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Kid == sorted[j].Kid {
+			return sorted[i].TenantID < sorted[j].TenantID
+		}
+		return sorted[i].Kid < sorted[j].Kid
+	})
+	h := sha256.New()
+	for _, rec := range sorted {
+		fmt.Fprintf(h, "%s\x00%s\x00%d\n", rec.Kid, rec.Status, rec.Version)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (m *KeyManager) localRingVersion(tenantID string) (string, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.rings[tenantID]
+	if !ok {
+		return "", false
+	}
+	return r.version, true
+}
+
+func (m *KeyManager) replaceTenantRing(tenantID string, r *tenantRing, version string) {
+	r.version = version
+	m.mu.Lock()
+	m.rings[tenantID] = r
+	m.mu.Unlock()
+}
+
+// markTenantStale 使本实例刚写入持久化层的变更在下一次读取路径强制回库对齐。
+func (m *KeyManager) markTenantStale(tenantID string) {
+	m.mu.Lock()
+	if r, ok := m.rings[tenantID]; ok {
+		r.version = staleKeyRingVersion
+	}
+	m.mu.Unlock()
+}
+
+// tenantFresh 核对内存环是否与持久化层的权威版本一致。
+// 读取版本失败必须返回错误：不能以无法确认的旧密钥继续签发/验签。
+func (m *KeyManager) tenantFresh(ctx context.Context, tenantID string) (bool, error) {
+	if m.store == nil {
+		return true, nil
+	}
+	if vs, ok := m.store.(KeyVersionStore); ok {
+		ver, err := vs.LoadTenantVersion(ctx, tenantID)
+		if err != nil {
+			return false, fmt.Errorf("oidc: load keyring version for tenant %q: %w", tenantID, err)
+		}
+		local, exists := m.localRingVersion(tenantID)
+		if !exists {
+			return ver == "", nil
+		}
+		return local == ver, nil
+	}
+	records, err := m.store.LoadTenant(ctx, tenantID)
+	if err != nil {
+		return false, fmt.Errorf("oidc: load tenant keys for %q: %w", tenantID, err)
+	}
+	ver := keyRingFingerprint(records)
+	local, exists := m.localRingVersion(tenantID)
+	if !exists {
+		return ver == "", nil
+	}
+	return local == ver, nil
+}
+
+// ensureFresh 是签发/验签/JWKS 前的权威复核点：版本变化时整体替换租户环，
+// 版本或加载失败时返回错误（fail-closed），不依赖 MQ 消息是否送达。
+func (m *KeyManager) ensureFresh(ctx context.Context, tenantID string) error {
+	if m.store == nil {
+		return nil
+	}
+	fresh, err := m.tenantFresh(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		return nil
+	}
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	fresh, err = m.tenantFresh(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		return nil
+	}
+	_, err = m.reloadTenantLocked(ctx, tenantID)
+	return err
+}
+
+// reloadTenantLocked 从持久化层读取一致的租户密钥快照并整体替换内存环。
+// 调用方必须持有 m.reloadMu。
+func (m *KeyManager) reloadTenantLocked(ctx context.Context, tenantID string) (bool, error) {
+	if m.store == nil {
+		return false, nil
+	}
+	if vs, ok := m.store.(KeyVersionStore); ok {
+		const maxAttempts = 3
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			before, err := vs.LoadTenantVersion(ctx, tenantID)
+			if err != nil {
+				return false, fmt.Errorf("oidc: load keyring version for tenant %q: %w", tenantID, err)
+			}
+			records, err := m.store.LoadTenant(ctx, tenantID)
+			if err != nil {
+				return false, err
+			}
+			after, err := vs.LoadTenantVersion(ctx, tenantID)
+			if err != nil {
+				return false, fmt.Errorf("oidc: load keyring version for tenant %q: %w", tenantID, err)
+			}
+			if before != after {
+				continue
+			}
+			ring, err := buildTenantRing(records)
+			if err != nil {
+				return false, err
+			}
+			m.replaceTenantRing(tenantID, ring, before)
+			return len(records) > 0, nil
+		}
+		return false, fmt.Errorf("oidc: keyring for tenant %q changed while reloading", tenantID)
+	}
+	records, err := m.store.LoadTenant(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	ring, err := buildTenantRing(records)
+	if err != nil {
+		return false, err
+	}
+	m.replaceTenantRing(tenantID, ring, keyRingFingerprint(records))
+	return len(records) > 0, nil
 }
 
 // loadTenant 从持久化层把某租户的全部密钥装入内存环，报告是否载入了记录。
@@ -266,20 +452,9 @@ func (m *KeyManager) loadTenant(ctx context.Context, tenantID string) (bool, err
 	if m.store == nil {
 		return false, nil
 	}
-	records, err := m.store.LoadTenant(ctx, tenantID)
-	if err != nil {
-		return false, err
-	}
-	if len(records) == 0 {
-		return false, nil
-	}
-	for i := range records {
-		records[i].TenantID = tenantID
-	}
-	if err := m.importRecords(records, false); err != nil {
-		return false, err
-	}
-	return true, nil
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	return m.reloadTenantLocked(ctx, tenantID)
 }
 
 // ExportKey 导出指定租户 key 的 PEM（供持久化）。返回明文私钥，调用方负责加密存储。
@@ -363,10 +538,9 @@ func (m *KeyManager) JWKSWithContext(ctx context.Context, tenantID string) ([]by
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if data, err := m.jwks(tenantID); err == nil {
-		return data, nil
-	}
-	if _, err := m.loadTenant(ctx, tenantID); err != nil {
+	// 每次输出前复核权威版本：其他副本的轮换、吊销与清理必须在 JWKS 中收敛；
+	// 无法确认权威状态时 fail-closed，不能继续输出可能已吊销的公钥。
+	if err := m.ensureFresh(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	return m.jwks(tenantID)
@@ -390,8 +564,15 @@ func (m *KeyManager) jwks(tenantID string) ([]byte, error) {
 // 其他副本既验不过也取不到它，形成签名密钥裂脑；现在失败的材料从未进环，
 // 竞争失败的一方回库重载胜出者的 key 继续工作。
 func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error {
+	// 本地已有 active key 时先与权威版本对齐：其他副本可能已轮换/吊销它。
+	// 本地没有 active key 时下面的 loadTenant 本身就会读取权威快照。
 	if m.HasActiveKey(tenantID) {
-		return nil
+		if err := m.ensureFresh(ctx, tenantID); err != nil {
+			return err
+		}
+		if m.HasActiveKey(tenantID) {
+			return nil
+		}
 	}
 	m.ensureMu.Lock()
 	defer m.ensureMu.Unlock()
@@ -436,12 +617,16 @@ func (m *KeyManager) EnsureTenantKey(ctx context.Context, tenantID string) error
 	m.mu.Lock()
 	m.publish(tenantID, mat)
 	m.mu.Unlock()
+	m.markTenantStale(tenantID)
 	return m.store.RetireOthers(ctx, tenantID, mat.kid)
 }
 
 // RotateKey 主动轮换租户的签名密钥：先持久化新 active 并把旧 active 标为 retired
 // （保留旧公钥在 JWKS 中供宽限期内历史 token 验签），再发布到本进程内存环。
 func (m *KeyManager) RotateKey(ctx context.Context, tenantID string) (string, error) {
+	if err := m.ensureFresh(ctx, tenantID); err != nil {
+		return "", err
+	}
 	m.ensureMu.Lock()
 	defer m.ensureMu.Unlock()
 	mat, err := newKeyMaterial()
@@ -481,6 +666,9 @@ func (m *KeyManager) RotateKey(ctx context.Context, tenantID string) (string, er
 	m.mu.Lock()
 	m.publish(tenantID, mat)
 	m.mu.Unlock()
+	if m.store != nil {
+		m.markTenantStale(tenantID)
+	}
 	return mat.kid, nil
 }
 
@@ -491,9 +679,31 @@ func (m *KeyManager) RevokeKey(ctx context.Context, tenantID, kid string) error 
 		return fmt.Errorf("oidc: kid is required")
 	}
 	if m.store != nil {
+		if err := m.ensureFresh(ctx, tenantID); err != nil {
+			return err
+		}
 		if lc, ok := m.store.(KeyLifecycleStore); ok {
 			if err := lc.Revoke(ctx, tenantID, kid); err != nil {
 				return err
+			}
+		} else {
+			records, err := m.store.LoadTenant(ctx, tenantID)
+			if err != nil {
+				return err
+			}
+			for _, rec := range records {
+				if rec.Kid != kid {
+					continue
+				}
+				rec.Status = "revoked"
+				enc, encErr := encryptPrivate(rec.PrivatePEM)
+				if encErr != nil {
+					return encErr
+				}
+				if err := m.store.Save(ctx, rec, enc); err != nil {
+					return err
+				}
+				break
 			}
 		}
 	}
@@ -512,6 +722,9 @@ func (m *KeyManager) RevokeKey(ctx context.Context, tenantID, kid string) error 
 		}
 	}
 	m.mu.Unlock()
+	if m.store != nil {
+		m.markTenantStale(tenantID)
+	}
 	if wasCurrent {
 		_, err := m.RotateKey(ctx, tenantID)
 		return err
@@ -537,18 +750,10 @@ func (m *KeyManager) PruneExpiredKeys(ctx context.Context, tenantID string, grac
 		return 0, err
 	}
 	if deleted > 0 {
-		// 重建内存环公钥集合，使被清理的 retired 公钥立即从 JWKS 消失。
-		records, loadErr := m.store.LoadTenant(ctx, tenantID)
-		if loadErr != nil {
+		// 整体重载并替换内存环，使被清理的 retired 公钥立即从 JWKS 与验签中消失。
+		if _, loadErr := m.loadTenant(ctx, tenantID); loadErr != nil {
+			m.markTenantStale(tenantID)
 			return int(deleted), loadErr
-		}
-		m.mu.Lock()
-		delete(m.rings, tenantID)
-		m.mu.Unlock()
-		if len(records) > 0 {
-			if impErr := m.importRecords(records, false); impErr != nil {
-				return int(deleted), impErr
-			}
 		}
 	}
 	return int(deleted), nil
@@ -577,9 +782,9 @@ type TokenClaims struct {
 	FamilyID          string            `json:"fid,omitempty"`
 	Nonce             string            `json:"nonce,omitempty"`
 	Custom            map[string]string `json:"custom,omitempty"`
-	AMR          []string `json:"amr,omitempty"`
-	UserVerified bool     `json:"-"`
-	ACR          string   `json:"acr,omitempty"`
+	AMR               []string          `json:"amr,omitempty"`
+	UserVerified      bool              `json:"-"`
+	ACR               string            `json:"acr,omitempty"`
 	AuthTime          int64             `json:"auth_time,omitempty"`
 }
 
@@ -759,6 +964,15 @@ func (m *KeyManager) HasTenantKey(tenantID, kid string) bool {
 	}
 	_, found := r.rawPub[kid]
 	return found
+}
+
+// refreshKeyForVerify 在验签前确认公钥可用：本地已知 kid 先复核权威版本
+// （吊销/清理会被整体重载剔除），未知 kid 走带冷却的回库重载。
+func (m *KeyManager) refreshKeyForVerify(ctx context.Context, tenantID, kid string) error {
+	if m.HasTenantKey(tenantID, kid) {
+		return m.ensureFresh(ctx, tenantID)
+	}
+	return m.reloadForUnknownKid(ctx, tenantID, kid)
 }
 
 // reloadForUnknownKid 在验签遇到内存里没有的 kid 时回库重载该租户。

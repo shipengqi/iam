@@ -104,6 +104,9 @@ func (m *KeyManager) VerifyLogoutToken(ctx context.Context, token, expectedClien
 	if err := json.Unmarshal(pb, &hint); err != nil {
 		return out, err
 	}
+	if err := m.refreshKeyForVerify(ctx, hint.TenantID, header.Kid); err != nil {
+		return out, err
+	}
 	set := m.publicSetForTenant(hint.TenantID, header.Kid)
 	if set.Len() == 0 {
 		return out, errors.New("oidc: unknown logout token kid for tenant")

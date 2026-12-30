@@ -67,12 +67,11 @@ func (m *KeyManager) verifyWithOptions(ctx context.Context, token string, purpos
 	if err := json.Unmarshal(pb, &hint); err != nil {
 		return TokenClaims{}, err
 	}
-	// 内存环里没有该 kid 时回库重载一次：多副本部署下新租户的 key 由另一台
-	// 实例生成，不重载就会把合法的 token 判成未知 kid。重载仍缺失才拒绝。
-	if !m.HasTenantKey(hint.TenantID, header.Kid) {
-		if err := m.reloadForUnknownKid(ctx, hint.TenantID, header.Kid); err != nil {
-			return TokenClaims{}, err
-		}
+	// 本地已知 kid 先复核权威版本（吊销/清理后整体重载剔除）；内存环里没有
+	// 该 kid 时带冷却回库重载一次：多副本部署下新租户的 key 由另一台实例生成，
+	// 不重载就会把合法的 token 判成未知 kid。版本读取失败或重载后仍缺失则拒绝。
+	if err := m.refreshKeyForVerify(ctx, hint.TenantID, header.Kid); err != nil {
+		return TokenClaims{}, err
 	}
 	if !m.HasTenantKey(hint.TenantID, header.Kid) {
 		return TokenClaims{}, errors.New("oidc: unknown kid for tenant")
