@@ -305,3 +305,110 @@ func TestCreateRoleExclusionNormalizesAndGuardsTenant(t *testing.T) {
 		t.Fatalf("cross-tenant exclusion must be rejected, got %v", err)
 	}
 }
+
+func addBindingOrg(t *testing.T, orgs *repository.MemoryOrgRepository, id, path string) {
+	t.Helper()
+	if err := orgs.Create(context.Background(), &domain.Org{
+		ID: id, TenantID: "t_1", Code: id, Path: path,
+	}); err != nil {
+		t.Fatalf("create org %s: %v", id, err)
+	}
+}
+
+// TestCreateBindingAllowsSoDInDisjointOrganizations 固定写侧组织作用域规则：
+// 互斥角色绑定在互不相交的组织时，没有任何单一作用域同时持有两者，允许写入。
+func TestCreateBindingAllowsSoDInDisjointOrganizations(t *testing.T) {
+	svc, rbac, _, orgs := bindingFixture(t)
+	addBindingOrg(t, orgs, "o3", "/o3")
+	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "admin", ScopeType: domain.ScopeOrganization}
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor", ScopeType: domain.ScopeOrganization}
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1"}}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r3"); err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+
+	if _, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r3", OrgID: "o3"}); err != nil {
+		t.Fatalf("disjoint organization binding should succeed: %v", err)
+	}
+	if len(rbac.created) != 1 {
+		t.Fatalf("expected one created binding, got %d", len(rbac.created))
+	}
+}
+
+// TestCreateBindingRejectsSameOrganizationSoD 证明同一组织内的互斥仍然拒绝。
+func TestCreateBindingRejectsSameOrganizationSoD(t *testing.T) {
+	svc, rbac, _, _ := bindingFixture(t)
+	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "admin", ScopeType: domain.ScopeOrganization}
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor", ScopeType: domain.ScopeOrganization}
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1"}}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r3"); err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+
+	if _, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r3", OrgID: "o1"}); err == nil {
+		t.Fatal("same-organization mutually exclusive binding must be rejected")
+	}
+	if len(rbac.created) != 0 {
+		t.Fatalf("no binding should be created, got %d", len(rbac.created))
+	}
+}
+
+// TestCreateBindingRejectsSoDThroughInheritedRole 证明写侧展开兼容继承祖先：
+// junior 继承 auditor，绑定 junior 与既有 admin 在同一作用域命中互斥。
+func TestCreateBindingRejectsSoDThroughInheritedRole(t *testing.T) {
+	svc, rbac, _, _ := bindingFixture(t)
+	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "admin", ScopeType: domain.ScopeOrganization}
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor", ScopeType: domain.ScopeOrganization}
+	rbac.roles["r4"] = &domain.Role{ID: "r4", TenantID: "t_1", Code: "junior", ParentID: "r3", ScopeType: domain.ScopeOrganization}
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1"}}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r3"); err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+
+	if _, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r4", OrgID: "o1"}); err == nil {
+		t.Fatal("binding a role that inherits an excluded role must be rejected")
+	}
+	if len(rbac.created) != 0 {
+		t.Fatalf("no binding should be created, got %d", len(rbac.created))
+	}
+}
+
+// TestCreateBindingRejectsSoDWhenInheritedScopeOverlaps 证明组织继承造成的
+// 作用域重叠按运行时口径拒绝；不继承的父子组织则互不重叠。
+func TestCreateBindingRejectsSoDWhenInheritedScopeOverlaps(t *testing.T) {
+	svc, rbac, _, orgs := bindingFixture(t)
+	addBindingOrg(t, orgs, "o3", "/o1/o3")
+	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "admin", ScopeType: domain.ScopeOrganization}
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor", ScopeType: domain.ScopeOrganization}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r3"); err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+
+	// 既有 admin 绑在父组织且继承：子组织 o3 同时生效 admin 与新 auditor。
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1", Inherit: true}}
+	if _, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r3", OrgID: "o3"}); err == nil {
+		t.Fatal("inheriting parent binding overlaps child organization and must conflict")
+	}
+
+	// 既有 admin 只绑在父组织本身：与子组织 o3 没有共同作用域。
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1", OrgID: "o1"}}
+	if _, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r3", OrgID: "o3"}); err != nil {
+		t.Fatalf("non-inheriting parent binding must not conflict with child organization: %v", err)
+	}
+}
+
+// TestCreateBindingRejectsTenantSoDConflictWithOrgBinding 证明租户级绑定作用于
+// 所有组织作用域，因此与任何组织上的互斥角色都冲突。
+func TestCreateBindingRejectsTenantSoDConflictWithOrgBinding(t *testing.T) {
+	svc, rbac, _, _ := bindingFixture(t)
+	rbac.roles["r1"] = &domain.Role{ID: "r1", TenantID: "t_1", Code: "admin", ScopeType: domain.ScopeTenant}
+	rbac.roles["r3"] = &domain.Role{ID: "r3", TenantID: "t_1", Code: "auditor", ScopeType: domain.ScopeOrganization}
+	rbac.bindings = []domain.RoleBinding{{ID: "b1", TenantID: "t_1", UserID: "u1", RoleID: "r1"}}
+	if _, err := svc.CreateRoleExclusion(bindingCtx(), "r1", "r3"); err != nil {
+		t.Fatalf("create exclusion: %v", err)
+	}
+
+	if _, err := svc.CreateBinding(bindingCtx(), service.BindingInput{UserID: "u1", RoleID: "r3", OrgID: "o1"}); err == nil {
+		t.Fatal("tenant-level role conflicts with organization role in that scope")
+	}
+}

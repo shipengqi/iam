@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -299,7 +298,7 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 	if err := s.authorizeBinding(ctx, "post", in.RoleID, in.OrgID, in.Inherit); err != nil {
 		return nil, err
 	}
-	if err := s.enforceSOD(ctx, tenantID, in.UserID, in.RoleID); err != nil {
+	if err := s.enforceSOD(ctx, tenantID, in.UserID, in.RoleID, in.OrgID, in.Inherit); err != nil {
 		return nil, err
 	}
 	b := &domain.RoleBinding{TenantID: tenantID, UserID: in.UserID, RoleID: in.RoleID,
@@ -308,39 +307,6 @@ func (s *RBACAdminService) CreateBinding(ctx context.Context, in BindingInput) (
 		return nil, mapConflict(err, "role binding already exists")
 	}
 	return b, nil
-}
-
-// enforceSOD 在写侧阻止用户持有互斥角色；运行时 rbac 快照会再次独立判定，
-// 避免历史数据或并发写入绕过这一层。
-func (s *RBACAdminService) enforceSOD(ctx context.Context, tenantID, userID, roleID string) error {
-	rows, err := s.repo.ListRoleExclusions(ctx, tenantID)
-	if err != nil || len(rows) == 0 {
-		return err
-	}
-	rules := make([]sod.Rule, 0, len(rows))
-	for _, row := range rows {
-		rule, err := sod.Normalize(row.RoleAID, row.RoleBID)
-		if err != nil {
-			return errValidation("stored role exclusion is invalid")
-		}
-		rules = append(rules, rule)
-	}
-	bindings, err := s.repo.ListBindings(ctx, userID, datascope.Scope{TenantWide: true})
-	if err != nil {
-		return err
-	}
-	held := make([]string, 0, len(bindings))
-	for _, binding := range bindings {
-		if binding.TenantID == tenantID {
-			held = append(held, binding.RoleID)
-		}
-	}
-	if rule, ok := sod.FindConflict(roleID, held, rules); ok {
-		return response.NewAPIError(response.CodeConflict, "mutually exclusive roles", map[string]any{
-			"role_a": rule.RoleA, "role_b": rule.RoleB,
-		})
-	}
-	return nil
 }
 
 // validateBindingRefs 校验绑定引用的实体存在且属于当前租户。

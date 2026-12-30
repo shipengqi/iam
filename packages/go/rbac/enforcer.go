@@ -694,22 +694,24 @@ func rolesFromSnapshot(snap *tenantSnapshot, tenantID, subject string) []string 
 	return out
 }
 
-// PermissionsForSubject 返回 subject 在租户内经直接角色与角色继承获得的
-// 权限码全集，不经过组织作用域过滤。
+// PermissionsForSubject 返回 subject 在租户内实际可用的权限码全集，供 OAuth
+// 授权面（scope 交集签发）使用。
 //
-// 用途是 OAuth 授权面：token 的 scope 必须能被主体实际拥有的权限码覆盖。
+// 签发 scope 不是最终资源授权：资源端仍按作用域调用 CheckInOrg。因此这里
+// 与判定面同源的方式是「逐作用域求可签集合，再取并集」，而不是把主体在所有
+// 组织的角色和 deny 混成一个租户级集合：
+//   - 每个候选作用域（租户级与绑定涉及的组织及其继承子树）按 bindingApplies
+//     与角色继承展开生效角色；
+//   - 该作用域命中互斥角色（SoD）时整域不产生任何权限码，但不牵连其它作用域；
+//   - 生效角色上的 deny 只在该作用域内按与 Check 相同的坐标匹配扣除权限码，
+//     组织 B 的 deny 不会抹掉组织 A 上已成立的授权；
+//   - 任一作用域允许的权限码进入结果，并集有序去重。
+//
+// 唯一例外是租户作用域本身命中 SoD：契约明确此时不签发任何业务权限码，
+// 即使主体在组织作用域还有可用权限。
+//
 // 它与 Check/CheckInOrg 共用同一份策略快照与主库版本校验，因此撤销角色后
 // 下一次签发立即使用新权限，不会在 TTL 窗口内继续签出旧 scope。
-//
-// 结果必须与判定面同源，否则「判定拒绝、scope 仍签出」就是一条绕过路径：
-//   - 租户作用域命中互斥角色（SoD）时没有任何权限可签发；
-//   - 生效角色上的 deny 策略按与 Check 相同的坐标匹配从结果中扣除，
-//     即 keyMatch2 resource 匹配加动作通配；通配 deny（如 console:admin）
-//     会扣除全部权限码。
-//
-// SoD 按租户作用域判定，与 Check(tenant, subject, ...) 一致：ARCHITECTURE
-// 规定互斥命中只拒绝「该作用域」的全部权限，组织作用域内的冲突仍由
-// CheckInOrg 在该作用域内拒绝，不会被提升为全局拒绝。
 func (e *Enforcer) PermissionsForSubject(ctx context.Context, tenantID, subject string) ([]string, error) {
 	snap, err := e.getSnapshot(ctx, tenantID)
 	if err != nil {
@@ -718,42 +720,65 @@ func (e *Enforcer) PermissionsForSubject(ctx context.Context, tenantID, subject 
 	if sodDenied(snap, tenantID, subject, "") {
 		return []string{}, nil
 	}
-	roles := map[string]bool{}
-	for _, role := range rolesFromSnapshot(snap, tenantID, subject) {
-		roles[role] = true
-		for _, ancestor := range snap.roleHierarchy.Ancestors(role) {
-			roles[ancestor] = true
+	hierarchy := snap.roleHierarchy
+	if hierarchy == nil {
+		hierarchy = NewRoleHierarchy(nil)
+	}
+	bindings := make([]RoleBinding, 0, len(snap.bindings))
+	for _, b := range snap.bindings {
+		if !inTenant(b.TenantID, tenantID) || b.Subject != subject {
+			continue
+		}
+		bindings = append(bindings, b)
+	}
+	if len(bindings) == 0 {
+		return []string{}, nil
+	}
+	allowed := map[string]bool{}
+	for _, scopeOrg := range candidateScopes(bindings, snap.orgPaths) {
+		roles := map[string]bool{}
+		for _, b := range bindings {
+			if !bindingApplies(b, scopeOrg, snap.orgPaths) {
+				continue
+			}
+			for role := range effectiveRolesForBinding(b, hierarchy) {
+				roles[role] = true
+			}
+		}
+		if len(roles) == 0 || exclusionHit(snap.exclusions, tenantID, roles) {
+			continue
+		}
+		// allow 与 deny 的生效范围完全相同（只来自该作用域实际生效的角色），
+		// 差别只在效果；分开收集才能在同一坐标系里做减法。
+		allows := make([]Policy, 0, len(snap.policies))
+		denies := make([]Policy, 0, len(snap.policies))
+		for _, policy := range snap.policies {
+			if !inTenant(policy.TenantID, tenantID) || !roles[policy.Role] {
+				continue
+			}
+			// deny 只按坐标生效，不要求声明权限码：缺 Code 的 deny 行在判定面
+			// 仍然会拒绝，这里不能因为它没有 scope 取值就跳过扣除。
+			if NormalizeEffect(policy.Effect) == "deny" {
+				denies = append(denies, policy)
+				continue
+			}
+			if strings.TrimSpace(policy.Code) == "" {
+				continue
+			}
+			allows = append(allows, policy)
+		}
+		for _, policy := range allows {
+			code := strings.TrimSpace(policy.Code)
+			// 同一权限码可由多条 allow 行授予；只要有一条坐标没被 deny 覆盖，
+			// 该权限码就仍然真实存在，与 Check 对该坐标的结论一致。
+			if allowed[code] || deniedByAnyPolicy(denies, policy) {
+				continue
+			}
+			allowed[code] = true
 		}
 	}
-	// allow 与 deny 的生效范围完全相同（只来自 subject 实际持有的角色），
-	// 差别只在效果；分开收集才能在同一坐标系里做减法。
-	allows := make([]Policy, 0, len(snap.policies))
-	denies := make([]Policy, 0, len(snap.policies))
-	for _, policy := range snap.policies {
-		if !inTenant(policy.TenantID, tenantID) || !roles[policy.Role] {
-			continue
-		}
-		// deny 只按坐标生效，不要求声明权限码：缺 Code 的 deny 行在判定面
-		// 仍然会拒绝，这里不能因为它没有 scope 取值就跳过扣除。
-		if NormalizeEffect(policy.Effect) == "deny" {
-			denies = append(denies, policy)
-			continue
-		}
-		if strings.TrimSpace(policy.Code) == "" {
-			continue
-		}
-		allows = append(allows, policy)
-	}
-	seen := map[string]bool{}
-	out := make([]string, 0, len(allows))
-	for _, policy := range allows {
-		code := strings.TrimSpace(policy.Code)
-		// 同一权限码可由多条 allow 行授予；只要有一条坐标没被 deny 覆盖，
-		// 该权限码就仍然真实存在，与 Check 对该坐标的结论一致。
-		if seen[code] || deniedByAnyPolicy(denies, policy) {
-			continue
-		}
-		seen[code] = true
+	out := make([]string, 0, len(allowed))
+	for code := range allowed {
 		out = append(out, code)
 	}
 	sort.Strings(out)
