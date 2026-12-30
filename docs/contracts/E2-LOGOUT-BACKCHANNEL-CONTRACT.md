@@ -37,7 +37,7 @@
 
 ## 3. 通知生成、签名与重试
 
-- 只在本地权威撤销成功后通知；通知失败不会让已撤销凭据重新有效。
+- 只在本地权威撤销成功后通知；通知失败不会让已撤销凭据重新有效。SAML IdP 发起的单点登出在按 [C4 §8](C4-FEDERATED-BINDING-CONTRACT.md) 完成权威会话撤销后，对每个被撤销会话复用同一通知机制。
 - 目标不是租户内全部应用，而是 `sso.ClientIndex` 记录的**本次会话实际使用过**且仍 active 的已登记 RP；`id_token_hint` 所指客户端作为兜底。
 - 每个 `(tenant, client, session, subject)` 派生稳定 `jti`；同一会话重复登出或投递重试不会生成分支事件，RP 必须按 `jti` 幂等删除本地会话。
 - logout token 使用 auth 当前 RS256 密钥签名，JWKS 可验；claims：`iss`（含 `tid` 的租户 issuer）、`aud=[client_id]`、`sub`、`sid`、`jti`、`iat`/`exp`、`events` 含
@@ -52,5 +52,5 @@
 ## 4. 未纳入本批
 
 - 真实浏览器中的登出按钮与多标签页状态共享、自助联邦绑定 UI 属 G。
-- 外部真实 IdP 的单点登出、Kafka 投递、消息审计链与完整通知 DLQ 运维界面属 F/G。
+- 外部真实 IdP 的 SAML SLO 对接验收、Kafka 投递、消息审计链与完整通知 DLQ 运维界面属 F/G；协议与本地撤销事实见 [C4 §8](C4-FEDERATED-BINDING-CONTRACT.md)。
 - 本批没有把本地登出成功等同于 RP 已处理通知；RP 本地会话关闭由登记并接入通知的测试 RP 验证。

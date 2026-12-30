@@ -662,6 +662,17 @@ type SAMLProvider struct {
 	// 必须落在真实部署地址上：旧实现在配置缺 base_url 时回落到
 	// http://localhost:18080，会把元数据与 ACS 地址发布成只在开发机可达。
 	issuer string
+	// replayCache 可选：配置后由 crewjam 在验签通过后记录 Assertion / LogoutRequest /
+	// Artifact ID，拒绝重放。未配置时保持库的既有行为（不检查重放）。
+	replayCache saml.AssertionReplayCache
+}
+
+// SetReplayCache 注入跨副本共享的重放缓存（生产使用 Redis 实现）。
+// 构造后、开始服务前调用；nil 表示不启用重放检查。
+func (p *SAMLProvider) SetReplayCache(cache saml.AssertionReplayCache) {
+	if p != nil {
+		p.replayCache = cache
+	}
 }
 
 // LoadSAMLKeyPair 从 PEM 文件加载 SP 签名密钥；生产应配置以避免重启后元数据变化。
@@ -777,6 +788,7 @@ func (p *SAMLProvider) serviceProvider(provider *domain.IdentityProvider, cfg do
 		MetadataURL: *metadataURL, AcsURL: *acsURL, SloURL: *sloURL,
 		IDPMetadata:                metadata,
 		AllowInsecureSOAPEndpoints: cfg.SAML.AllowInsecureSOAPEndpoints,
+		ReplayCache:                p.replayCache,
 	}
 	if format := strings.TrimSpace(cfg.SAML.NameIDFormat); format != "" {
 		sp.AuthnNameIDFormat = saml.NameIDFormat(format)
@@ -865,12 +877,17 @@ func (p *SAMLProvider) Authenticate(ctx context.Context, provider *domain.Identi
 	if subject == "" {
 		return nil, errors.New("federation: saml assertion has no NameID")
 	}
+	sessionIndex := ""
+	if len(assertion.AuthnStatements) > 0 {
+		sessionIndex = strings.TrimSpace(assertion.AuthnStatements[0].SessionIndex)
+	}
 	return &domain.FederatedIdentity{
-		Subject:     subject,
-		Email:       claim(claims, cfg.Mapping.Email, "email", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress"),
-		Phone:       claim(claims, cfg.Mapping.Phone, "phone"),
-		DisplayName: claim(claims, cfg.Mapping.DisplayName, "displayName", "cn"),
-		Groups:      groupsClaim(claims, cfg.Mapping.Groups), Claims: stringMap(claims),
+		Subject:      subject,
+		SessionIndex: sessionIndex,
+		Email:        claim(claims, cfg.Mapping.Email, "email", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress"),
+		Phone:        claim(claims, cfg.Mapping.Phone, "phone"),
+		DisplayName:  claim(claims, cfg.Mapping.DisplayName, "displayName", "cn"),
+		Groups:       groupsClaim(claims, cfg.Mapping.Groups), Claims: stringMap(claims),
 	}, nil
 }
 
@@ -885,9 +902,12 @@ func (p *SAMLProvider) MetadataXML(provider *domain.IdentityProvider, cfg domain
 
 // SLOResult 描述处理 SAML Single Logout 后的响应动作。
 type SLOResult struct {
-	RedirectURL string
-	Subject     string
-	IsRequest   bool
+	RedirectURL     string
+	Subject         string
+	SessionIndexes  []string
+	UserID          string
+	RevokedSessions []string
+	IsRequest       bool
 }
 
 // HandleSLO 处理 IdP 发起的 SAML LogoutRequest 或回调的 LogoutResponse。
@@ -914,13 +934,22 @@ func (p *SAMLProvider) HandleSLO(provider *domain.IdentityProvider, cfg domain.I
 	}
 	subject := ""
 	if logoutReq.NameID != nil {
-		subject = logoutReq.NameID.Value
+		subject = strings.TrimSpace(logoutReq.NameID.Value)
+	}
+	if subject == "" {
+		return SLOResult{}, errors.New("federation: saml logout request has no NameID")
+	}
+	sessionIndexes := make([]string, 0, len(logoutReq.AllSessionIndexes()))
+	for _, index := range logoutReq.AllSessionIndexes() {
+		if value := strings.TrimSpace(index.Value); value != "" {
+			sessionIndexes = append(sessionIndexes, value)
+		}
 	}
 	relayState := req.URL.Query().Get("RelayState")
 	if relayState == "" {
 		relayState = req.PostFormValue("RelayState")
 	}
-	res := SLOResult{Subject: subject, IsRequest: true}
+	res := SLOResult{Subject: subject, SessionIndexes: sessionIndexes, IsRequest: true}
 	if sloLoc := sp.GetSLOBindingLocation(saml.HTTPRedirectBinding); sloLoc != "" {
 		if u, err := sp.MakeRedirectLogoutResponse(logoutReq.ID, relayState); err == nil {
 			res.RedirectURL = u.String()

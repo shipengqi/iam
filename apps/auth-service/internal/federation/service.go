@@ -12,7 +12,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
+	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -20,17 +22,32 @@ import (
 const DefaultStateTTL = 5 * time.Minute
 
 type Service struct {
-	completion *authcompletion.Module
-	providers  ProviderStore
-	states     StateStore
-	resolver   UserResolver
-	sources    SourceResolver
-	sessionIss *sessionissue.Issuer
-	issuer     string
-	adapters   map[string]Provider
+	completion    *authcompletion.Module
+	providers     ProviderStore
+	states        StateStore
+	resolver      UserResolver
+	sources       SourceResolver
+	sloSubjects   SLOSubjectResolver
+	sloRevocation platformcred.SubjectRevocation
+	sessionIss    *sessionissue.Issuer
+	issuer        string
+	adapters      map[string]Provider
 }
 
-func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider, completion *authcompletion.Module) *Service {
+// Option 注入可选能力；缺失时相关入口 fail-closed，不会静默跳过安全步骤。
+type Option func(*Service)
+
+// WithSLORevocation 注入 IdP 发起 SAML 单点登出的权威撤销 seam。
+// 未注入时 LogoutRequest 返回 503，不允许只清 Cookie 就当作已登出。
+func WithSLORevocation(revocation platformcred.SubjectRevocation) Option {
+	return func(s *Service) {
+		if s != nil {
+			s.sloRevocation = revocation
+		}
+	}
+}
+
+func NewService(providers ProviderStore, states StateStore, resolver UserResolver, sessionIss *sessionissue.Issuer, issuer string, samlProvider *SAMLProvider, completion *authcompletion.Module, opts ...Option) *Service {
 	if sessionIss == nil || completion == nil {
 		// 装配错误必须在启动期炸掉：旧实现只在请求期返回一条裸 error，被路由折成 500。
 		panic("federation: session issuer is required")
@@ -57,6 +74,14 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	}
 	if sourceAware, ok := resolver.(SourceResolver); ok {
 		service.sources = sourceAware
+	}
+	if lookup, ok := resolver.(SLOSubjectResolver); ok {
+		service.sloSubjects = lookup
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(service)
+		}
 	}
 	return service
 }
@@ -219,7 +244,8 @@ func (s *Service) completeLogin(ctx context.Context, ticket sessionissue.Ticket,
 	if err := s.completion.AuditLogin(domain.WithTenant(ctx, tenantID), completed.Context); err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, completed.Context, secure)
+	issueCtx := withFederationBinding(ctx, key, resolved.provider.Type, resolved.cfg, identity)
+	issued, err := s.sessionIss.Issue(issueCtx, ticket, completed.Context, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -249,11 +275,29 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err := s.completion.AuditLogin(domain.WithTenant(ctx, tenantID), completed.Context); err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	issued, err := s.sessionIss.Issue(ctx, ticket, completed.Context, secure)
+	issueCtx := withFederationBinding(ctx, key, resolved.provider.Type, resolved.cfg, identity)
+	issued, err := s.sessionIss.Issue(issueCtx, ticket, completed.Context, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
 	return user, issued, nil
+}
+
+// withFederationBinding 把本次外部认证的来源事实放进签发上下文，供会话记录
+// 与后续 IdP 发起的单点登出精确匹配。来源命名空间推导失败时不附加绑定，
+// 不影响既有登录（生产解析链路已先行校验同一来源）。
+func withFederationBinding(ctx context.Context, providerKey, providerType string, cfg domain.IdPConfig, identity *domain.FederatedIdentity) context.Context {
+	if identity == nil || strings.TrimSpace(identity.Subject) == "" {
+		return ctx
+	}
+	namespace, err := fedbinding.Namespace(providerType, cfg)
+	if err != nil {
+		return ctx
+	}
+	return sso.WithFederationBinding(ctx, sso.FederationBinding{
+		ProviderKey: providerKey, ProviderType: providerType, SourceNamespace: namespace,
+		Subject: identity.Subject, SessionIndex: identity.SessionIndex,
+	})
 }
 
 // resolveUser 把来源类型交给权威绑定仓储；旧 resolver 供单元测试 seam 保留。
@@ -422,7 +466,77 @@ func (s *Service) SAMLSLO(ctx context.Context, tenantID, key string, req *http.R
 	if !ok {
 		return SLOResult{}, ErrProviderNotFound
 	}
-	return samlProvider.HandleSLO(provider, cfg, req)
+	res, err := samlProvider.HandleSLO(provider, cfg, req)
+	if err != nil || !res.IsRequest {
+		return res, err
+	}
+	return s.revokeSAMLSessions(ctx, tenantID, key, provider, cfg, res)
+}
+
+// revokeSAMLSessions 把已验证 LogoutRequest 的 NameID/SessionIndex 映射到
+// 本地会话并执行权威撤销：
+//   - 绑定键仍是 (tenant, provider, source_namespace, subject)，不跨租户、不按邮箱；
+//   - 只撤销由该 SAML 身份建立的会话；带 SessionIndex 时只匹配对应索引，
+//     不带时撤销该身份在本租户的全部会话（多设备）；
+//   - 撤销失败（含存储/Redis 故障）立即上抛 503，绝不先响应成功或只清 Cookie；
+//   - 未知 subject 或已无匹配会话按幂等成功处理（没有需要撤销的权威状态）。
+func (s *Service) revokeSAMLSessions(ctx context.Context, tenantID, key string,
+	provider *domain.IdentityProvider, cfg domain.IdPConfig, res SLOResult) (SLOResult, error) {
+	if s.sloRevocation == nil || s.sloSubjects == nil {
+		return SLOResult{}, response.NewAPIError(response.CodeStateUnavailable,
+			"SAML single logout revocation is not configured", nil)
+	}
+	user, err := s.sloSubjects.LookupSubject(ctx, tenantID, key, provider.Type, res.Subject, cfg)
+	if err != nil {
+		if errors.Is(err, fedbinding.ErrIdentityNotFound) || errors.Is(err, fedbinding.ErrAccountNotActive) {
+			return res, nil
+		}
+		return SLOResult{}, err
+	}
+	namespace, err := fedbinding.Namespace(provider.Type, cfg)
+	if err != nil {
+		return SLOResult{}, err
+	}
+	sessions, err := s.sessionIss.ListUserSessions(ctx, tenantID, user.ID)
+	if err != nil {
+		return SLOResult{}, err
+	}
+	indexes := make(map[string]bool, len(res.SessionIndexes))
+	for _, index := range res.SessionIndexes {
+		indexes[index] = true
+	}
+	revoked := make([]string, 0, len(sessions))
+	for _, sess := range sessions {
+		if !sloSessionMatches(sess.Federation, key, namespace, res.Subject, indexes) {
+			continue
+		}
+		if err := s.sloRevocation.Revoke(ctx, platformcred.Scope{
+			TenantID: tenantID, UserID: user.ID, SessionID: sess.Handle,
+			Target: platformcred.TargetSession, Reason: platformcred.ReasonLogout,
+		}); err != nil {
+			return SLOResult{}, err
+		}
+		revoked = append(revoked, sess.Handle)
+	}
+	res.UserID = user.ID
+	res.RevokedSessions = revoked
+	return res, nil
+}
+
+// sloSessionMatches 只匹配同一租户内由该 SAML 身份建立的会话。
+// SessionIndex 为空表示 IdP 请求注销该主体在本 IdP 的全部会话；
+// 指定了 SessionIndex 时只匹配携带该索引的会话。
+func sloSessionMatches(binding *sso.FederationBinding, providerKey, namespace, subject string, indexes map[string]bool) bool {
+	if binding == nil {
+		return false
+	}
+	if binding.ProviderKey != providerKey || binding.SourceNamespace != namespace || binding.Subject != subject {
+		return false
+	}
+	if len(indexes) > 0 {
+		return indexes[binding.SessionIndex]
+	}
+	return true
 }
 
 // Metadata 返回指定 SAML Provider 的 SP 元数据。

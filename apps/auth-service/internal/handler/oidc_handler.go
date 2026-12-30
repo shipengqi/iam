@@ -193,6 +193,12 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 // logout 返回构造期完成的登出模块；撤销 seam 与 HTTP 副作用由本路由提供。
 func (r *OIDCRouter) logout() *logout { return r.logoutModule }
 
+// NotifySessionRevoked 供其他入口（如 SAML IdP 发起的单点登出）在本地权威撤销
+// 成功后补发 Back-Channel Logout 通知；只通知已登记且本会话实际使用过的 RP。
+func (r *OIDCRouter) NotifySessionRevoked(ctx context.Context, tenantID, userID, sessionID string) {
+	r.notifySessionLogout(ctx, tenantID, userID, sessionID, nil)
+}
+
 // notifySessionLogout 只会通知已登记且本次会话确实使用过的 RP。
 // 签名/排队失败被记录为可观察故障，不回滚已完成的本地撤销，也不返回 200 冒充成功。
 func (r *OIDCRouter) notifySessionLogout(ctx context.Context, tenantID, userID, sessionID string, fallback *oidc.Client) {

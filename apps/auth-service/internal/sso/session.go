@@ -68,6 +68,35 @@ type Session struct {
 	MaxSessions     int           `json:"max_sessions,omitempty"`
 	IdleTimeout     time.Duration `json:"idle_timeout,omitempty"`
 	AbsoluteTimeout time.Duration `json:"absolute_timeout,omitempty"`
+
+	// Federation 记录建立该会话的外部身份来源，用于 IdP 发起单点登出时按
+	// 已验证的 NameID / SessionIndex 精确匹配本地会话；本地密码会话为空。
+	Federation *FederationBinding `json:"federation,omitempty"`
+}
+
+// FederationBinding 是会话与外部身份来源的绑定事实（不含凭据）。
+// ProviderKey 是租户内 IdP 配置键，SourceNamespace 由配置推导，Subject 是
+// IdP 已验证的稳定 NameID，SessionIndex 是该次 SAML 认证的会话索引（可选）。
+type FederationBinding struct {
+	ProviderKey     string `json:"provider_key"`
+	ProviderType    string `json:"provider_type,omitempty"`
+	SourceNamespace string `json:"source_namespace"`
+	Subject         string `json:"subject"`
+	SessionIndex    string `json:"session_index,omitempty"`
+}
+
+type federationBindingContextKey struct{}
+
+// WithFederationBinding 把外部身份来源放进签发上下文，供 Store.Create 固化进会话。
+func WithFederationBinding(ctx context.Context, binding FederationBinding) context.Context {
+	return context.WithValue(ctx, federationBindingContextKey{}, binding)
+}
+
+func federationBindingFromContext(ctx context.Context) *FederationBinding {
+	if b, ok := ctx.Value(federationBindingContextKey{}).(FederationBinding); ok {
+		return &b
+	}
+	return nil
 }
 
 // Policy 是签发时固化的会话策略。零值表示「沿用旧行为」，
@@ -333,6 +362,7 @@ func (s *RedisStore) Create(ctx context.Context, tenantID, userID string, ttl ti
 	sess.MaxSessions = policy.MaxSessions
 	sess.IdleTimeout = policy.IdleTimeout
 	sess.AbsoluteTimeout = policy.AbsoluteTimeout
+	sess.Federation = federationBindingFromContext(ctx)
 	raw, err := json.Marshal(sess)
 	if err != nil {
 		return nil, err
@@ -638,6 +668,7 @@ func (s *MemoryStore) Create(ctx context.Context, tenantID, userID string, ttl t
 	sess.MaxSessions = policy.MaxSessions
 	sess.IdleTimeout = policy.IdleTimeout
 	sess.AbsoluteTimeout = policy.AbsoluteTimeout
+	sess.Federation = federationBindingFromContext(ctx)
 	key := tenantID + ":" + userID
 	if s.byUser[key] == nil {
 		s.byUser[key] = map[string]bool{}

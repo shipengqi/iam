@@ -4,12 +4,15 @@ import "encoding/json"
 
 // FederatedIdentity 是外部 IdP 归一化后的身份断言，由各协议适配器输出。
 type FederatedIdentity struct {
-	Subject     string            `json:"subject"`
-	Email       string            `json:"email,omitempty"`
-	Phone       string            `json:"phone,omitempty"`
-	DisplayName string            `json:"display_name,omitempty"`
-	Groups      []string          `json:"groups,omitempty"`
-	Claims      map[string]string `json:"claims,omitempty"`
+	Subject string `json:"subject"`
+	// SessionIndex 是 SAML AuthnStatement 携带的 IdP 会话索引；仅用于把 IdP 发起的
+	// 单点登出精确映射到本次本地会话，不参与身份绑定键。
+	SessionIndex string            `json:"session_index,omitempty"`
+	Email        string            `json:"email,omitempty"`
+	Phone        string            `json:"phone,omitempty"`
+	DisplayName  string            `json:"display_name,omitempty"`
+	Groups       []string          `json:"groups,omitempty"`
+	Claims       map[string]string `json:"claims,omitempty"`
 }
 
 // ClaimMapping 把外部 claim 名映射到本地字段；为空时按协议默认值读取。

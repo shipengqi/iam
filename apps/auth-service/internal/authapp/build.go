@@ -377,12 +377,18 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	if samlProvider, err := federation.NewSAMLProvider(samlKey, samlCert); err != nil {
 		logger.Error("init saml provider failed", "error", err)
 	} else {
+		// 生产 SAML SP 启用跨副本重放保护：Assertion / LogoutRequest ID 在有效窗口内
+		// 只能被接受一次；Redis 不可用时库按验签失败拒绝消息（fail-closed）。
+		samlProvider.SetReplayCache(federation.NewRedisReplayCache(rdb))
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
-			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion())
+			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion(),
+			federation.WithSLORevocation(credRevocation))
 		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{
 			Surface: surface, Service: fedService,
 			Subjects: handler.NewSubjectResolver(sessionStore, keys), Limiter: limiter,
+			Sessions:         sessionStore,
+			OnSessionRevoked: oidcRouter.NotifySessionRevoked,
 		})
 	}
 

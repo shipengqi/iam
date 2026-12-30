@@ -84,3 +84,14 @@ handler 还要求请求上下文中已验证的 `actor_id`；缺失时直接 `40
 ## 7. 联邦认证完成
 
 身份解析成功后仍经统一 `authcompletion` 检查当前账号、凭据代际与 MFA 策略，再交付会话。外部认证本身只记录 `fed`；强制 MFA 的重新认证响应、原继续地址和无本地方法处理见 [C2 §6](C2-AUTH-CONTRACT.md#6-统一认证完成模块)。新 JIT 账号没有本地密码；既有账号的凭据保持原值。
+
+## 8. SAML IdP 发起单点登出（SLO）
+
+覆盖范围：模拟 IdP 签名与本地存储/撤销 seam 回归；真实外部 IdP 对接与真实 Redis/多副本验收属 G。
+
+- **会话来源绑定**：联邦登录签发 SSO 会话时，把 `provider_key`、配置推导的 `source_namespace`、IdP 已验证的 `NameID` 与 SAML `AuthnStatement.SessionIndex`（若有）固化进会话的 `federation` 字段；这些事实只用于 SLO 精确匹配，不参与 `identities` 绑定键，也不出现在 Cookie 或列表响应。本地密码会话不带该字段。
+- **请求验签与重放**：`GET|POST /saml/:key/slo` 的 LogoutRequest 必须通过 IdP 元数据验签（HTTP-Redirect 查询签名或 POST 信封签名）；未签名、被篡改或缺少 `NameID` 的请求被拒绝。生产 SP 注入跨副本 Redis 重放缓存，按 Assertion / LogoutRequest ID 原子记录；同一请求重放被拒绝且不撤销期间新建的会话。
+- **主体映射**：按已验证 `NameID` 查 `(tenant, provider, source_namespace, external_id, status=active)` 的活动绑定，再读取同租户未删除账号；不按邮箱回退、不触发 JIT。未找到绑定或账号不可用时按无目标幂等成功返回 LogoutResponse，不创建账号、不撤销会话。
+- **撤销范围**：只撤销该租户内该用户、且会话来源与本次 `provider_key` + `source_namespace` + `NameID` 一致的会话。LogoutRequest 带 `SessionIndex` 时只匹配携带相同索引的会话；不带时撤销该身份在本租户的全部会话（多设备）。本地密码会话、其他 IdP/其他 subject 的会话与其他租户的会话不受影响。每个会话经 `SubjectRevocation` 以 `TargetSession` + `ReasonLogout` 权威撤销（不递增账号代际）。
+- **失败语义**：会话索引读取失败或任一权威撤销关键步骤失败返回 `503 STATE_UNAVAILABLE`，不返回成功 LogoutResponse、不清理 Cookie、不触发通知；只有权威撤销成功后才响应 IdP。
+- **Cookie 与通知**：浏览器没有 `iam_sso` Cookie 时仍完成服务端撤销；只有 Cookie 确实指向本次被撤销会话，或 Cookie 已对应不到存活会话（残留）时才清除；同一浏览器里其他有效会话的 Cookie 不清除。每个被撤销会话在本地撤销成功后触发 Back-Channel Logout 通知；通知失败不回滚已完成的撤销。

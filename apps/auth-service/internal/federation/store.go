@@ -181,6 +181,13 @@ type SourceResolver interface {
 	PrebindSource(ctx context.Context, tenantID, actorID, userID, providerKey, providerType string, ident *domain.FederatedIdentity, cfg domain.IdPConfig) error
 }
 
+// SLOSubjectResolver 把 SAML LogoutRequest 中已验证的 NameID 映射到本地账号。
+// 只读且不触发 JIT：登出永远不能创建账号；没有绑定或账号已不可用时返回
+// ErrIdentityNotFound / ErrAccountNotActive，由调用方按幂等无目标处理。
+type SLOSubjectResolver interface {
+	LookupSubject(ctx context.Context, tenantID, providerKey, providerType, subject string, cfg domain.IdPConfig) (*domain.User, error)
+}
+
 type GormUserResolver struct {
 	store    *db.Store
 	bindings *fedbinding.BindingStore
@@ -249,9 +256,20 @@ func (r *GormUserResolver) PrebindSource(ctx context.Context, tenantID, actorID,
 	return r.bindings.Prebind(ctx, tenantID, actorID, userID, src, ident)
 }
 
+// LookupSubject 按 IdP 已验证 subject 读取活动绑定对应的本地账号，不执行 JIT。
+func (r *GormUserResolver) LookupSubject(ctx context.Context, tenantID, providerKey, providerType, subject string, cfg domain.IdPConfig) (*domain.User, error) {
+	ident := &domain.FederatedIdentity{Subject: subject}
+	src, err := sourceFrom(providerKey, providerType, ident, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return r.bindings.LookupUser(ctx, tenantID, src)
+}
+
 var (
-	_ ProviderStore  = (*GormProviderStore)(nil)
-	_ StateStore     = (*MemoryStateStore)(nil)
-	_ UserResolver   = (*GormUserResolver)(nil)
-	_ SourceResolver = (*GormUserResolver)(nil)
+	_ ProviderStore      = (*GormProviderStore)(nil)
+	_ StateStore         = (*MemoryStateStore)(nil)
+	_ UserResolver       = (*GormUserResolver)(nil)
+	_ SourceResolver     = (*GormUserResolver)(nil)
+	_ SLOSubjectResolver = (*GormUserResolver)(nil)
 )

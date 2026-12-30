@@ -490,6 +490,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 持久凭据代际与撤销范围（account/session/family/token） | 已验收 | [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md) |
 | MFA（TOTP/Passkey/恢复码）与受限恢复 | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、§16.3.1 |
 | 外部身份绑定（OIDC/SAML/CAS/LDAP/社交），JIT 默认关闭 | 已实现，真实外部 IdP 待验收 | [C4](contracts/C4-FEDERATED-BINDING-CONTRACT.md) |
+| SAML IdP 发起单点登出（SLO）与重放保护 | 已实现，真实外部 IdP 待验收 | [C4 §8](contracts/C4-FEDERATED-BINDING-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md)；模拟 IdP 验签、多设备/SessionIndex、跨租户、重放、撤销故障回归 |
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |
 | 独立平台管理域与跨租户目标 | 已实现，外部部署待验收 | [ADR-0002](adr/0002-independent-platform-administration.md) |
 | 数据范围与成员视图 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)（新增全路由维度强制与组织过滤待真库复跑） |

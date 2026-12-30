@@ -487,6 +487,43 @@ func newIdentity(tenantID, userID string, src Source, metadata string) (*domain.
 	}, nil
 }
 
+// LookupUser 按活动绑定读取本地账号，不触发 JIT、不检查账号是否可登录：
+// 仅用于登出撤销目标定位，停用/删除中的账号仍应能清理其残留会话。
+func (b *BindingStore) LookupUser(ctx context.Context, tenantID string, src Source) (*domain.User, error) {
+	if b == nil {
+		return nil, errors.New("federation: binding store not configured")
+	}
+	if err := src.Validate(); err != nil {
+		return nil, err
+	}
+	bound, err := db.BindTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	scoped, err := b.scoped(bound, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var link domain.Identity
+	err = scoped.Where("provider = ? AND source_namespace = ? AND external_id = ? AND status = ?",
+		src.ProviderKey, src.Namespace, src.Subject, IdentityActive).First(&link).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrIdentityNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var user domain.User
+	err = scoped.Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", link.UserID, tenantID).First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrIdentityNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 func (b *BindingStore) activeLink(ctx context.Context, tenantID string, src Source) (*domain.Identity, error) {
 	scoped, err := b.scoped(ctx, tenantID)
 	if err != nil {

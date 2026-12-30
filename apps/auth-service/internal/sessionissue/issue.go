@@ -71,6 +71,23 @@ func NewWithTransactions(admission tenantadmission.TenantAdmission, sessions sso
 // 消费点仍只有授权端点一处：签发方只负责写入。
 func (i *Issuer) Transactions() authtxn.Store { return i.transactions }
 
+// ListUserSessions 返回用户在租户下仍存活的会话（公开视图，不含明文口令）。
+// 供 IdP 发起的单点登出按外部身份绑定精确筛选本地会话；存储读取失败返回 503，
+// 绝不把「读不到会话」当成「没有会话」而跳过撤销。
+func (i *Issuer) ListUserSessions(ctx context.Context, tenantID, userID string) ([]sso.Session, error) {
+	if i == nil || i.sessions == nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "SSO session store is not configured", nil)
+	}
+	if tenantID == "" || userID == "" {
+		return nil, nil
+	}
+	sessions, err := i.sessions.ListByUser(ctx, tenantID, userID)
+	if err != nil {
+		return nil, response.NewAPIError(response.CodeStateUnavailable, "SSO session store is temporarily unavailable", nil)
+	}
+	return sessions, nil
+}
+
 // HasActiveSession 检查指定公开句柄对应的 SSO 会话是否仍有效且属于 userID。
 // 存储读取故障返回 503，绝不伪装成「有效」或「不存在」。
 func (i *Issuer) HasActiveSession(ctx context.Context, tenantID, userID, handle string) (bool, error) {

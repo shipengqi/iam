@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"html"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -22,6 +24,10 @@ type FederationRouter struct {
 	service  *federation.Service
 	subjects *SubjectResolver
 	limiter  *ratelimit.Limiter
+	sessions sso.Store
+	// onSessionRevoked 在本地权威撤销成功后为每个被关闭的会话触发 Back-Channel 通知。
+	// 通知失败不回滚已完成的撤销，也不影响 SAML LogoutResponse 的语义。
+	onSessionRevoked func(ctx context.Context, tenantID, userID, sessionID string)
 }
 
 // FederationRouterDeps is the complete interface of the federation module.
@@ -29,10 +35,12 @@ type FederationRouter struct {
 // an unauthenticated identity. The limiter is required too: LDAP 密码登录是
 // 一个可被离线字典攻击的入口，装配期缺少限流器不能静默退化为「不限流」。
 type FederationRouterDeps struct {
-	Surface  *httpsurface.Surface
-	Service  *federation.Service
-	Subjects *SubjectResolver
-	Limiter  *ratelimit.Limiter
+	Surface          *httpsurface.Surface
+	Service          *federation.Service
+	Subjects         *SubjectResolver
+	Limiter          *ratelimit.Limiter
+	Sessions         sso.Store
+	OnSessionRevoked func(ctx context.Context, tenantID, userID, sessionID string)
 }
 
 // NewFederationRouter constructs the whole module in one call.
@@ -42,7 +50,8 @@ func NewFederationRouter(deps FederationRouterDeps) *FederationRouter {
 	}
 	gin.SetMode(gin.ReleaseMode)
 	r := &FederationRouter{surface: deps.Surface, service: deps.Service,
-		subjects: deps.Subjects, limiter: deps.Limiter}
+		subjects: deps.Subjects, limiter: deps.Limiter,
+		sessions: deps.Sessions, onSessionRevoked: deps.OnSessionRevoked}
 	r.routesOn(deps.Surface)
 	return r
 }
@@ -201,19 +210,69 @@ func (r *FederationRouter) callback(c *gin.Context) {
 
 func (r *FederationRouter) samlSLO(c *gin.Context) {
 	tenantID := r.surface.TenantID(c.Request)
-	res, err := r.service.SAMLSLO(c.Request.Context(), tenantID, c.Param("key"), c.Request)
+	ctx := c.Request.Context()
+	// 撤销前解析当前浏览器 Cookie 指向的会话句柄：撤销后会话已删除，
+	// 再查只能得到「不存在」，无法判断是否应清除本浏览器的 Cookie。
+	cookieHandle, cookieStale := r.sloCookieHandle(ctx, tenantID, c.Request)
+	res, err := r.service.SAMLSLO(ctx, tenantID, c.Param("key"), c.Request)
 	if err != nil {
 		httpsurface.Fail(c, federationError(err))
 		return
 	}
 	if res.IsRequest {
-		sessionissue.Clear(c.Writer, r.surface.CookieSecure(c.Request))
+		// 本地权威撤销已在 service 内完成并成功返回；随后才触发通知与清 Cookie。
+		for _, handle := range res.RevokedSessions {
+			if r.onSessionRevoked != nil {
+				r.onSessionRevoked(ctx, tenantID, res.UserID, handle)
+			}
+		}
+		if shouldClearSLOCookie(c.Request, cookieHandle, cookieStale, res.RevokedSessions) {
+			sessionissue.Clear(c.Writer, r.surface.CookieSecure(c.Request))
+		}
 	}
 	if res.RedirectURL != "" && strings.TrimSpace(c.Query("format")) != "json" {
 		http.Redirect(c.Writer, c.Request, res.RedirectURL, http.StatusFound)
 		return
 	}
 	response.OK(c.Writer, map[string]any{"logged_out": true, "redirect_url": res.RedirectURL})
+}
+
+// sloCookieHandle 解析当前浏览器 Cookie 对应的会话句柄。
+// stale 表示 Cookie 存在但对应会话已不存在（应在请求成功后清理）；
+// 存储读取失败时不清理 Cookie，也不影响后续权威撤销的 fail-closed 判定。
+func (r *FederationRouter) sloCookieHandle(ctx context.Context, tenantID string, req *http.Request) (handle string, stale bool) {
+	cookie, err := req.Cookie(sessionissue.CookieName)
+	if err != nil || cookie.Value == "" || r.sessions == nil {
+		return "", false
+	}
+	sess, err := r.sessions.Get(ctx, tenantID, cookie.Value)
+	if errors.Is(err, sso.ErrNoSession) || (err == nil && sess == nil) {
+		return "", true
+	}
+	if err != nil || sess == nil {
+		return "", false
+	}
+	return sess.Handle, false
+}
+
+// shouldClearSLOCookie 只清除确实指向本次被撤销会话的 Cookie（或已失效的残留
+// Cookie）；同一浏览器里其他用户的会话不能被 IdP 登出误清。
+func shouldClearSLOCookie(req *http.Request, cookieHandle string, cookieStale bool, revoked []string) bool {
+	if _, err := req.Cookie(sessionissue.CookieName); err != nil {
+		return false
+	}
+	if cookieStale {
+		return true
+	}
+	if cookieHandle == "" {
+		return false
+	}
+	for _, handle := range revoked {
+		if handle == cookieHandle {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *FederationRouter) samlACS(c *gin.Context) {
