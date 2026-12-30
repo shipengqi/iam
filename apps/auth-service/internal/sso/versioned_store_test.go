@@ -3,12 +3,14 @@ package sso_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
+	"github.com/iam-platform/iam/packages/go/platform/db"
 )
 
 // staleChecker 模拟「凭据代际已推进」：会话本身还在，但代际不再有效。
@@ -64,6 +66,117 @@ func TestVersionedStoreAppliesGenerationCheckToHandleLookup(t *testing.T) {
 	if _, err := down.GetByHandle(context.Background(), "t1", sess.Handle); err == nil || errors.Is(err, sso.ErrNoSession) {
 		t.Fatalf("store failure must not be reported as no session: %v", err)
 	}
+}
+
+// R21 回归：同一请求列出多条会话时只读取一次权威账号状态，不按会话重复查库；
+// 停用/不存在、存储故障与跨租户绑定错误保持原 fail-closed 语义。
+type snapshotCountingChecker struct {
+	current       int64
+	checkCalls    int
+	snapshotCalls int
+	snapshotErr   error
+}
+
+func (c *snapshotCountingChecker) Check(_ context.Context, _, _ string, version int64) error {
+	c.checkCalls++
+	if c.snapshotErr != nil {
+		return c.snapshotErr
+	}
+	if version != c.current {
+		return credentialstate.ErrInvalid
+	}
+	return nil
+}
+
+func (c *snapshotCountingChecker) Snapshot(context.Context, string, string) (credentialstate.AccountState, error) {
+	c.snapshotCalls++
+	if c.snapshotErr != nil {
+		return credentialstate.AccountState{}, c.snapshotErr
+	}
+	return credentialstate.AccountState{CredentialVersion: c.current}, nil
+}
+
+func TestVersionedStoreListByUserReadsAuthoritativeStateOnce(t *testing.T) {
+	base := sso.NewMemoryStore()
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if _, err := base.Create(domain.WithCredentialVersion(ctx, 1), "t1", "u1", time.Hour); err != nil {
+			t.Fatalf("Create stale: %v", err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := base.Create(domain.WithCredentialVersion(ctx, 2), "t1", "u1", time.Hour); err != nil {
+			t.Fatalf("Create current: %v", err)
+		}
+	}
+
+	checker := &snapshotCountingChecker{current: 2}
+	versioned := sso.NewVersionedStore(base, checker)
+	listed, err := versioned.ListByUser(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatalf("ListByUser: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("ListByUser returned %d sessions, want 2 current-generation sessions", len(listed))
+	}
+	for _, sess := range listed {
+		if sess.CredentialVersion != 2 {
+			t.Fatalf("ListByUser returned generation %d, want 2", sess.CredentialVersion)
+		}
+	}
+	if checker.snapshotCalls != 1 || checker.checkCalls != 0 {
+		t.Fatalf("authoritative reads = snapshot:%d check:%d, want snapshot:1 check:0", checker.snapshotCalls, checker.checkCalls)
+	}
+
+	// 没有会话时无需读取账号状态。
+	checker.snapshotCalls = 0
+	if empty, err := versioned.ListByUser(ctx, "t1", "nobody"); err != nil || len(empty) != 0 {
+		t.Fatalf("empty ListByUser = (%d, %v), want (0, nil)", len(empty), err)
+	}
+	if checker.snapshotCalls != 0 {
+		t.Fatalf("empty list issued %d authoritative reads, want 0", checker.snapshotCalls)
+	}
+}
+
+func TestVersionedStoreListByUserKeepsFailClosedSemantics(t *testing.T) {
+	base := sso.NewMemoryStore()
+	ctx := context.Background()
+	if _, err := base.Create(domain.WithCredentialVersion(ctx, 2), "t1", "u1", time.Hour); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	t.Run("account disabled hides all sessions", func(t *testing.T) {
+		checker := &snapshotCountingChecker{current: 2, snapshotErr: fmt.Errorf("%w: %w", credentialstate.ErrAccountDisabled, credentialstate.ErrInvalid)}
+		listed, err := sso.NewVersionedStore(base, checker).ListByUser(ctx, "t1", "u1")
+		if err != nil || len(listed) != 0 {
+			t.Fatalf("disabled ListByUser = (%d, %v), want (0, nil)", len(listed), err)
+		}
+		if checker.snapshotCalls != 1 || checker.checkCalls != 0 {
+			t.Fatalf("authoritative reads = snapshot:%d check:%d, want snapshot:1 check:0", checker.snapshotCalls, checker.checkCalls)
+		}
+	})
+
+	t.Run("storage failure is returned", func(t *testing.T) {
+		checker := &snapshotCountingChecker{current: 2, snapshotErr: errors.New("db down")}
+		listed, err := sso.NewVersionedStore(base, checker).ListByUser(ctx, "t1", "u1")
+		if err == nil || errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("storage failure ListByUser = (%d, %v), want raw error", len(listed), err)
+		}
+		if checker.snapshotCalls != 1 || checker.checkCalls != 0 {
+			t.Fatalf("authoritative reads = snapshot:%d check:%d, want snapshot:1 check:0", checker.snapshotCalls, checker.checkCalls)
+		}
+	})
+
+	t.Run("cross-tenant bind failure is returned", func(t *testing.T) {
+		checker := &snapshotCountingChecker{current: 2, snapshotErr: db.ErrTenantMismatch}
+		listed, err := sso.NewVersionedStore(base, checker).ListByUser(ctx, "t1", "u1")
+		if !errors.Is(err, db.ErrTenantMismatch) {
+			t.Fatalf("cross-tenant ListByUser = (%d, %v), want ErrTenantMismatch", len(listed), err)
+		}
+		if checker.snapshotCalls != 1 || checker.checkCalls != 0 {
+			t.Fatalf("authoritative reads = snapshot:%d check:%d, want snapshot:1 check:0", checker.snapshotCalls, checker.checkCalls)
+		}
+	})
 }
 
 // R06 回归：展示列表会过滤旧代际会话，清理必须走专用能力直接枚举并删除底层记录，

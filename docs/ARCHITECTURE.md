@@ -191,7 +191,7 @@ internal/
 
 授权码兑换、Refresh 轮换沿用原认证代际，不读取新版本为旧认证签发。密码等认证证据必须对应所验证的代际，凭据变更与代际同事务提交，并检查并发改密/签发。身份所属域决定权威账号版本，平台操作者不读取目标业务租户的版本。
 
-凭据代际与资料乐观锁、角色/组织授权版本分别管理；组织权限变化和姓名头像修改不全局作废登录。状态无法确认时返回 503。局部退出、刷新恢复、统一上下文及 MFA 规则见 §5.1.2～§5.1.5，决策见 [ADR-0005](adr/0005-persistent-credential-generation.md)，接口事实见 [C2](contracts/C2-AUTH-CONTRACT.md) 与 [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md)。
+凭据代际与资料乐观锁、角色/组织授权版本分别管理；组织权限变化和姓名头像修改不全局作废登录。状态无法确认时返回 503。会话列表过滤旧代际会话时，同一请求只读取一次权威账号状态再比较各会话代际；账号停用或不存在视为无有效会话，存储故障与跨租户绑定错误仍 fail-closed 返回错误。局部退出、刷新恢复、统一上下文及 MFA 规则见 §5.1.2～§5.1.5，决策见 [ADR-0005](adr/0005-persistent-credential-generation.md)，接口事实见 [C2](contracts/C2-AUTH-CONTRACT.md) 与 [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md)。
 
 ### 5.1.2 明确撤销范围（2026-11-30 已确认）
 
@@ -491,6 +491,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 机器身份（`client_credentials` service account）的签发与验签 | 已实现，真实 PG/Redis 验收待 | §6、[C1](contracts/OIDC-C1-CONTRACT.md) |
 | SSO、静默认证、单点登出与 Back-Channel | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md) |
 | 持久凭据代际与撤销范围（account/session/family/token） | 已验收 | [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md) |
+| 会话列表凭据代际过滤 | 已实现，真实数据库基准待 | §5.1.1（单次 `ListByUser` 只读取一次权威账号状态后比较各会话代际，停用/存储故障/跨租户 fail-closed；查询计数回归与 `R21_PERF_TEST` 真库基准入口） |
 | MFA（TOTP/Passkey/恢复码）与受限恢复 | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、§16.3.1 |
 | 外部身份绑定（OIDC/SAML/CAS/LDAP/社交），JIT 默认关闭 | 已实现，真实外部 IdP 待验收 | [C4](contracts/C4-FEDERATED-BINDING-CONTRACT.md) |
 | SAML IdP 发起单点登出（SLO）与重放保护 | 已实现，真实外部 IdP 待验收 | [C4 §8](contracts/C4-FEDERATED-BINDING-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md)；模拟 IdP 验签、多设备/SessionIndex、跨租户、重放、撤销故障回归 |

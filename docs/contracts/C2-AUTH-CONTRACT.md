@@ -130,7 +130,9 @@ Passkey 完成端点（`POST /api/v1/webauthn/login/finish`、`POST /api/v1/weba
 - 句柄不能换取会话，口令不能当句柄用；两者不可互换。会话口令不进 Token claims、
   不进设备列表响应、不进 Redis（Redis 只保存口令的 SHA-256 摘要与句柄映射）。
 - `GET /api/v1/sso/sessions`：身份只来自可信 SSO 会话，`id` 是句柄，`current`
-  标记本次请求所用会话。响应中不出现任何会话口令。
+  标记本次请求所用会话。响应中不出现任何会话口令。列表过滤旧凭据代际会话；
+  同一请求只读取一次权威账号状态后比较各会话代际，账号停用/不存在不展示，
+  权威状态或租户绑定不可确认时返回 503。
 - `DELETE /api/v1/sso/sessions/:sessionID`：路径参数是句柄；不属于当前主体的会话
   返回 404，把口令当句柄提交同样 404。
 - `POST /api/v1/sso/sessions/revoke-others`：保留本次请求所用会话，其余按句柄撤销。

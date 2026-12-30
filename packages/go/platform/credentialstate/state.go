@@ -26,6 +26,19 @@ type Checker interface {
 	Check(context.Context, string, string, int64) error
 }
 
+// AccountState 是某一时刻从权威账号记录读取到的凭据状态。
+type AccountState struct {
+	CredentialVersion int64
+}
+
+// Snapshotter 一次读取账号权威状态，供同一请求内多个代际比较复用，避免按
+// 会话逐条重复查询。错误语义与 Check 一致：账号不存在、不可认证或输入缺失
+// 属于业务结果（ErrInvalid，停用同时可被 ErrAccountDisabled 识别）；存储故障
+// 与跨租户绑定错误必须原样返回，调用方 fail-closed。
+type Snapshotter interface {
+	Snapshot(context.Context, string, string) (AccountState, error)
+}
+
 // Bumper 在账号权威记录中递增凭据代际。全局下线/改密等动作必须先完成它，
 // 再写临时标记；仅写 Redis 不构成全局作废。
 type Bumper interface {
@@ -44,30 +57,43 @@ func (s *Store) Check(ctx context.Context, tid, uid string, version int64) error
 	if tid == "" || uid == "" || version <= 0 {
 		return ErrInvalid
 	}
-	ctx, err := db.BindTenant(ctx, tid)
+	state, err := s.Snapshot(ctx, tid, uid)
 	if err != nil {
 		return err
+	}
+	if state.CredentialVersion != version {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// Snapshot 读取一次账号权威状态。调用方在同一请求内比较多个会话代际时
+// 必须复用该结果，而不是对每条会话重复 Check。
+func (s *Store) Snapshot(ctx context.Context, tid, uid string) (AccountState, error) {
+	if tid == "" || uid == "" {
+		return AccountState{}, ErrInvalid
+	}
+	ctx, err := db.BindTenant(ctx, tid)
+	if err != nil {
+		return AccountState{}, err
 	}
 	scope := authoritative.Scope{Domain: "credential_state", TenantID: tid, UserID: uid}
 	q, err := db.QueryTenant(ctx, s.store)
 	if err != nil {
-		return authoritative.Unavailable(scope, "query_tenant", err)
+		return AccountState{}, authoritative.Unavailable(scope, "query_tenant", err)
 	}
 	var user domain.User
 	err = q.Select("id,status,credential_version").First(&user, "id = ?", uid).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrInvalid
+		return AccountState{}, ErrInvalid
 	}
 	if err != nil {
-		return authoritative.Unavailable(scope, "load_user", err)
+		return AccountState{}, authoritative.Unavailable(scope, "load_user", err)
 	}
 	if !user.CanAuthenticate() {
-		return fmt.Errorf("%w: %w", ErrAccountDisabled, ErrInvalid)
+		return AccountState{}, fmt.Errorf("%w: %w", ErrAccountDisabled, ErrInvalid)
 	}
-	if user.CredentialVersion != version {
-		return ErrInvalid
-	}
-	return nil
+	return AccountState{CredentialVersion: user.CredentialVersion}, nil
 }
 
 // Bump 递增身份所属域账号的 credential_version；查询与更新同处租户隔离的
@@ -99,3 +125,4 @@ func (s *Store) Bump(ctx context.Context, tid, uid string) error {
 }
 
 var _ Bumper = (*Store)(nil)
+var _ Snapshotter = (*Store)(nil)

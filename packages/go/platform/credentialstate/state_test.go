@@ -82,6 +82,29 @@ func TestCheckBusinessResultsAreNotUnavailable(t *testing.T) {
 	}
 }
 
+// Snapshot 与 Check 共享同一组业务结果/跨租户语义：调用方复用它比较多个会话代际时
+// 不能把缺失账号误报为 503，也不能忽略租户绑定冲突。
+func TestSnapshotValidationAndBusinessResults(t *testing.T) {
+	store := newDryStore(t)
+	ctx := domain.WithTenant(context.Background(), "t1")
+	if _, err := store.Snapshot(ctx, "", "u1"); !errors.Is(err, credentialstate.ErrInvalid) {
+		t.Fatalf("Snapshot empty tenant = %v, want ErrInvalid", err)
+	}
+	if _, err := store.Snapshot(ctx, "t1", ""); !errors.Is(err, credentialstate.ErrInvalid) {
+		t.Fatalf("Snapshot empty user = %v, want ErrInvalid", err)
+	}
+	if _, err := store.Snapshot(ctx, "t1", "u1"); !errors.Is(err, credentialstate.ErrInvalid) {
+		t.Fatalf("Snapshot missing user = %v, want ErrInvalid", err)
+	} else if isUnavailable503(err) {
+		t.Fatalf("business result must not be 503: %v", err)
+	}
+	if _, err := store.Snapshot(ctx, "t2", "u1"); !errors.Is(err, db.ErrTenantMismatch) {
+		t.Fatalf("Snapshot cross-tenant = %v, want db.ErrTenantMismatch", err)
+	} else if isUnavailable503(err) {
+		t.Fatalf("bind error must not be 503: %v", err)
+	}
+}
+
 // Bump 的 RowsAffected==0（dry-run 即 0 行）是账号不存在，不是基础设施故障。
 func TestBumpRowsAffectedZeroIsBusinessResult(t *testing.T) {
 	store := newDryStore(t)
