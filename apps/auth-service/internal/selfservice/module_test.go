@@ -3,6 +3,7 @@ package selfservice_test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -75,8 +76,12 @@ func (p *stubPolicy) Decide(_ context.Context, subject authn.Context, userMFAReq
 }
 
 type stubPasskeys struct {
-	creds map[string]waweb.CredentialInfo
-	users *stubUserStore
+	creds       map[string]waweb.CredentialInfo
+	users       *stubUserStore
+	beginCalls  int
+	finishCalls int
+	beginErr    error
+	finishErr   error
 }
 
 func (p *stubPasskeys) ListCredentials(_ context.Context, _, _ string) ([]waweb.CredentialInfo, error) {
@@ -93,6 +98,28 @@ func (p *stubPasskeys) DeleteCredential(_ context.Context, _, userID string, cre
 		return 0, waweb.ErrNotFound
 	}
 	delete(p.creds, k)
+	u := p.users.users[userID]
+	u.CredentialVersion++
+	return u.CredentialVersion, nil
+}
+
+func (p *stubPasskeys) BeginRegistration(_ context.Context, _, _ string) (any, string, error) {
+	p.beginCalls++
+	if p.beginErr != nil {
+		return nil, "", p.beginErr
+	}
+	return map[string]any{"challenge": "stub-challenge"}, "stub-ceremony", nil
+}
+
+func (p *stubPasskeys) FinishRegistration(_ context.Context, _, userID, sessionID string, response json.RawMessage) (int64, error) {
+	p.finishCalls++
+	if p.finishErr != nil {
+		return 0, p.finishErr
+	}
+	if sessionID != "stub-ceremony" || len(response) == 0 {
+		return 0, waweb.ErrSessionInvalid
+	}
+	p.creds["registered-credential"] = waweb.CredentialInfo{CredentialID: "registered-credential"}
 	u := p.users.users[userID]
 	u.CredentialVersion++
 	return u.CredentialVersion, nil
@@ -427,6 +454,66 @@ func TestDeletePasskeyEnforcesRecentAuthMandatoryMFAAndLastLoginMethod(t *testin
 	}
 	if len(f.tx.Events) != 1 || f.tx.Events[0].Action != "webauthn.credential_deleted" {
 		t.Fatalf("audit events = %+v", f.tx.Events)
+	}
+}
+
+func TestRegisterPasskeyEnforcesRecentAuthBudgetAndAtomicAudit(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	// 1) 超过近期认证窗口：begin 与 finish 都必须拒绝，且不能创建仪式或写凭据。
+	stale := f.createSession(t, f.now.Add(-20*time.Minute), authn.MethodPassword)
+	if _, _, err := f.mod.BeginPasskeyRegistration(ctx, stale); apiCode(t, err) != response.CodeUnauthorized {
+		t.Fatalf("stale begin: got %v, want UNAUTHORIZED", err)
+	}
+	if _, err := f.mod.FinishPasskeyRegistration(ctx, stale, "stub-ceremony", json.RawMessage(`{"id":"x"}`), true); apiCode(t, err) != response.CodeUnauthorized {
+		t.Fatalf("stale finish: got %v, want UNAUTHORIZED", err)
+	}
+	if f.passkeys.beginCalls != 0 || f.passkeys.finishCalls != 0 {
+		t.Fatalf("stale auth reached passkey manager: begin=%d finish=%d", f.passkeys.beginCalls, f.passkeys.finishCalls)
+	}
+
+	// 2) 用户级步进预算耗尽时两阶段都返回 429。
+	fresh := f.createSession(t, f.now, authn.MethodPassword)
+	f.budget.err = response.NewAPIError(response.CodeTooManyRequests, "rate limited", nil)
+	if _, _, err := f.mod.BeginPasskeyRegistration(ctx, fresh); apiCode(t, err) != response.CodeTooManyRequests {
+		t.Fatalf("budget begin: got %v, want 429", err)
+	}
+	if _, err := f.mod.FinishPasskeyRegistration(ctx, fresh, "stub-ceremony", json.RawMessage(`{"id":"x"}`), true); apiCode(t, err) != response.CodeTooManyRequests {
+		t.Fatalf("budget finish: got %v, want 429", err)
+	}
+	f.budget.err = nil
+
+	// 3) 审计写入失败：凭据不得落库，不能留下无审计的认证器变更。
+	options, ceremony, err := f.mod.BeginPasskeyRegistration(ctx, fresh)
+	if err != nil || options == nil || ceremony == "" {
+		t.Fatalf("begin: options=%v ceremony=%q err=%v", options, ceremony, err)
+	}
+	f.tx.FailAudit = response.NewAPIError(response.CodeStateUnavailable, "audit write failed", nil)
+	if _, err := f.mod.FinishPasskeyRegistration(ctx, fresh, ceremony, json.RawMessage(`{"id":"x"}`), true); apiCode(t, err) != response.CodeStateUnavailable {
+		t.Fatalf("audit failure finish: got %v, want 503", err)
+	}
+	if len(f.passkeys.creds) != 0 || len(f.tx.Events) != 0 {
+		t.Fatalf("audit failure leaked credential or audit: creds=%v events=%v", f.passkeys.creds, f.tx.Events)
+	}
+	f.tx.FailAudit = nil
+
+	// 4) 正常注册：凭据写入与注册审计同事务，随后轮换会话到新代际并作废旧口令。
+	done, err := f.mod.FinishPasskeyRegistration(ctx, fresh, ceremony, json.RawMessage(`{"id":"x"}`), true)
+	if err != nil {
+		t.Fatalf("FinishPasskeyRegistration: %v", err)
+	}
+	if done.Session == nil || done.Session.Session.CredentialVersion != 2 {
+		t.Fatalf("unexpected renewed session: %+v", done.Session)
+	}
+	if len(f.passkeys.creds) != 1 {
+		t.Fatalf("credential not saved: %v", f.passkeys.creds)
+	}
+	if len(f.tx.Events) != 1 || f.tx.Events[0].Action != "webauthn.credential_registered" {
+		t.Fatalf("audit events = %+v, want webauthn.credential_registered", f.tx.Events)
+	}
+	if _, err := f.sessions.Get(ctx, "t1", fresh.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("old session not retired: %v", err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	lib "github.com/go-webauthn/webauthn/webauthn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
@@ -51,7 +52,10 @@ func newWebAuthnRouterWithCreds(t *testing.T, creds webauthn.CredentialStore) (*
 		t.Fatal(err)
 	}
 	sessions := sso.NewMemoryStore()
-	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(
+		authn.WithContext(context.Background(),
+			authn.NewContext("t1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1),
+		"t1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

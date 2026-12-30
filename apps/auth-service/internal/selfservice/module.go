@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
@@ -57,10 +58,12 @@ type MFAManager interface {
 	RegenerateRecoveryCodes(ctx context.Context, tenantID, userID string) ([]string, error)
 }
 
-// PasskeyManager 是 Passkey 列表与删除的编译期依赖。
+// PasskeyManager 是 Passkey 注册、列表与删除的编译期依赖。
 type PasskeyManager interface {
 	ListCredentials(ctx context.Context, tenantID, userID string) ([]waweb.CredentialInfo, error)
 	DeleteCredential(ctx context.Context, tenantID, userID string, credentialID []byte) (int64, error)
+	BeginRegistration(ctx context.Context, tenantID, userID string) (any, string, error)
+	FinishRegistration(ctx context.Context, tenantID, userID, sessionID string, response json.RawMessage) (int64, error)
 }
 
 // IdentityPresence 查询账号是否持有至少一个有效的外部联邦绑定（用于「不移除最后一种登录方式」门禁）。
@@ -376,6 +379,75 @@ func (m *Module) ChangePassword(ctx context.Context, session *sso.Session, curre
 	return done, nil
 }
 
+// BeginPasskeyRegistration 在用户级步进预算与近期认证校验通过后生成注册仪式。
+// 仪式会话由 manager 绑定到当前可信主体（tenantID/userID）；后续 finish 必须由
+// 同一主体的会话完成，避免跨账号 ceremony 被借用。
+func (m *Module) BeginPasskeyRegistration(ctx context.Context, session *sso.Session) (any, string, error) {
+	if err := requireSession(session); err != nil {
+		return nil, "", err
+	}
+	if m.passkeys == nil {
+		return nil, "", response.NewAPIError(response.CodeStateUnavailable, "webauthn is unavailable", nil)
+	}
+	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+		return nil, "", err
+	}
+	if err := m.RequireRecentAuth(session.AuthContext()); err != nil {
+		return nil, "", err
+	}
+	tenantCtx := domain.WithTenant(ctx, session.TenantID)
+	options, ceremonyID, err := m.passkeys.BeginRegistration(tenantCtx, session.TenantID, session.UserID)
+	if err != nil {
+		return nil, "", passkeyError(err)
+	}
+	return options, ceremonyID, nil
+}
+
+// FinishPasskeyRegistration 在步进预算与近期认证复核通过后，同事务提交凭据写入、
+// 代际递增与持久审计，随后轮换当前会话。审计失败会回滚凭据写入，不能留下无审计
+// 的认证器变更。
+func (m *Module) FinishPasskeyRegistration(ctx context.Context, session *sso.Session, sessionID string, credential json.RawMessage, secure bool) (sessionissue.Completion, error) {
+	if err := requireSession(session); err != nil {
+		return sessionissue.Completion{}, err
+	}
+	if strings.TrimSpace(sessionID) == "" || len(credential) == 0 {
+		return sessionissue.Completion{}, response.NewAPIError(response.CodeValidation,
+			"session_id and credential are required", nil)
+	}
+	if m.passkeys == nil {
+		return sessionissue.Completion{}, response.NewAPIError(response.CodeStateUnavailable, "webauthn is unavailable", nil)
+	}
+	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+		return sessionissue.Completion{}, err
+	}
+	if err := m.RequireRecentAuth(session.AuthContext()); err != nil {
+		return sessionissue.Completion{}, err
+	}
+	tenantCtx := domain.WithTenant(ctx, session.TenantID)
+	ticket, err := m.sessionIss.Admit(tenantCtx, session.TenantID)
+	if err != nil {
+		return sessionissue.Completion{}, err
+	}
+	var newVersion int64
+	err = m.tx.Run(tenantCtx, Mutation{
+		TenantID: session.TenantID,
+		UserID:   session.UserID,
+		Action:   "webauthn.credential_registered",
+		Resource: "authenticator",
+		Details:  map[string]any{"kind": "webauthn", "source": "self_service"},
+	}, func(txctx context.Context) error {
+		var regErr error
+		newVersion, regErr = m.passkeys.FinishRegistration(txctx, session.TenantID, session.UserID, sessionID, credential)
+		return passkeyError(regErr)
+	})
+	if err != nil {
+		return sessionissue.Completion{}, err
+	}
+	next := session.AuthContext()
+	next.CredentialVersion = newVersion
+	return m.sessionIss.Renew(tenantCtx, ticket, session, next, secure)
+}
+
 // DeletePasskey 在步进限流、近期认证、强制 MFA（含 User.MFARequired）与最后可用登录方式校验通过后，
 // 同事务删除 Passkey、递增凭据代际并写入持久审计，随后轮换当前会话。
 func (m *Module) DeletePasskey(ctx context.Context, session *sso.Session, credentialID []byte, secure bool) (sessionissue.Completion, error) {
@@ -632,7 +704,15 @@ func passkeyError(err error) error {
 		return response.NewAPIError(response.CodeNotFound, "credential not found", nil)
 	case errors.Is(err, waweb.ErrUserDisabled):
 		return response.NewAPIError(response.CodeForbidden, "account is disabled", nil)
+	case errors.Is(err, waweb.ErrSessionInvalid):
+		return response.NewAPIError(response.CodeValidation, "WebAuthn ceremony session invalid or expired", nil)
+	case errors.Is(err, waweb.ErrCredentialExists):
+		return response.NewAPIError(response.CodeConflict, "credential already registered", nil)
 	default:
+		var protoErr *protocol.Error
+		if errors.As(err, &protoErr) {
+			return response.NewAPIError(response.CodeValidation, "WebAuthn assertion or attestation failed", nil)
+		}
 		return response.NewAPIError(response.CodeStateUnavailable, "webauthn temporarily unavailable", nil)
 	}
 }

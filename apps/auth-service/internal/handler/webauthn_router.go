@@ -99,10 +99,15 @@ func (r *WebAuthnRouter) routes() { r.routesOn(r.surface) }
 
 func (r *WebAuthnRouter) routesOn(s *httpsurface.Surface) {
 	s.Routes(
+		// 自助注册与断言登录一样是凭据变更面：begin 会读取用户/凭据并写仪式状态，
+		// finish 会做 attestation 校验并落库；两阶段共用独立 IP 窗口，同时模块内
+		// 对已登录会话施加用户级步进预算、近期认证与原子审计。
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/register/begin",
-			Tenant: httpsurface.TenantHeader, Handler: r.registerBegin},
+			Tenant:      httpsurface.TenantHeader,
+			Middlewares: []gin.HandlerFunc{r.limit(ratelimit.ScopeWebAuthnRegister)}, Handler: r.registerBegin},
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/register/finish",
-			Tenant: httpsurface.TenantHeader, Handler: r.registerFinish},
+			Tenant:      httpsurface.TenantHeader,
+			Middlewares: []gin.HandlerFunc{r.limit(ratelimit.ScopeWebAuthnRegister)}, Handler: r.registerFinish},
 		// Passkey 登录的两个阶段都限流：begin 会触达用户存储，finish 会做签名校验，
 		// 两者都是可被批量调用的凭据校验面。
 		httpsurface.Route{Method: http.MethodPost, Path: "/api/v1/webauthn/login/begin",
@@ -125,26 +130,6 @@ func (r *WebAuthnRouter) routesOn(s *httpsurface.Surface) {
 // 重签需要原会话的认证事实与口令，只拿 ID 是拼不回来的。
 func (r *WebAuthnRouter) currentSubject(req *http.Request) (*Subject, *response.APIError) {
 	return r.subject.Resolve(req, SubjectSessionOnly)
-}
-
-// renewSession 把凭据变更后的会话重新交付给调用方。
-//
-// 注册/删除 Passkey 会递增账号凭据代际，而会话记录的是签发时的代际：
-// 不重签的话，调用方下一次请求就会被代际校验判成失效——等于用一次
-// 安全设置操作把自己踢下线（AUTH-25）。这里沿用原会话的认证事实，
-// 只把代际换成变更后的权威值，并轮换会话口令。
-func (r *WebAuthnRouter) renewSession(req *http.Request, subject *Subject, credentialVersion int64) (sessionissue.Completion, error) {
-	ctx := req.Context()
-	if sso.DeviceFromContext(ctx).IP == "" {
-		ctx = withRequestDevice(ctx, req)
-	}
-	ticket, err := r.sessionIss.Admit(ctx, subject.TenantID)
-	if err != nil {
-		return sessionissue.Completion{}, err
-	}
-	next := subject.Session.AuthContext()
-	next.CredentialVersion = credentialVersion
-	return r.sessionIss.Renew(ctx, ticket, subject.Session, next, r.surface.CookieSecure(req))
 }
 
 // writeRenewal 下发轮换后的 Cookie 与响应体。message 保留调用方原有语义字段。
@@ -255,6 +240,7 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 		_ = r.surface.DecodeJSON(req, &in)
 	}
 	var tenantID, userID string
+	var session *sso.Session
 	if token := strings.TrimSpace(in.MFAToken); token != "" {
 		ch, err := r.inspectChallenge(req, token, mfachallenge.PurposeEnroll)
 		if err != nil {
@@ -273,19 +259,34 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 			response.Fail(c.Writer, apiErr)
 			return
 		}
-		tenantID, userID = subject.TenantID, subject.UserID
+		tenantID, userID, session = subject.TenantID, subject.UserID, subject.Session
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	if err := r.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorWebAuthn); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	options, sessionID, err := r.manager.BeginRegistration(ctx, tenantID, userID)
-	if err != nil {
-		response.Fail(c.Writer, waError(err))
-		return
+	var (
+		options  any
+		ceremony string
+		err      error
+	)
+	if session != nil {
+		// 普通已登录会话路径：由 selfservice 统一执行用户预算、近期认证与主体绑定，
+		// 受限首登/恢复（mfa_token）不受此规则影响。
+		options, ceremony, err = r.selfService.BeginPasskeyRegistration(ctx, session)
+		if err != nil {
+			response.Fail(c.Writer, err)
+			return
+		}
+	} else {
+		options, ceremony, err = r.manager.BeginRegistration(ctx, tenantID, userID)
+		if err != nil {
+			response.Fail(c.Writer, waError(err))
+			return
+		}
 	}
-	response.OK(c.Writer, map[string]any{"session_id": sessionID, "options": options})
+	response.OK(c.Writer, map[string]any{"session_id": ceremony, "options": options})
 }
 
 func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
@@ -357,14 +358,10 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
-	version, err := r.manager.FinishRegistration(ctx, subject.TenantID, subject.UserID, in.SessionID, in.Credential)
-	if err != nil {
-		response.Fail(c.Writer, waError(err))
-		return
-	}
-	// 凭据已落库、代际已递增：必须把调用方会话换到新代际，否则它下一次
-	// 请求就会被判为旧代际。
-	done, err := r.renewSession(req, subject, version)
+	// 普通已登录会话路径：凭据写入、代际递增与注册审计在同一事务提交，
+	// 随后轮换当前会话到新代际；受限首登/恢复（mfa_token）仍走上方独立分支。
+	done, err := r.selfService.FinishPasskeyRegistration(
+		ctx, subject.Session, in.SessionID, in.Credential, r.surface.CookieSecure(req))
 	if err != nil {
 		response.Fail(c.Writer, err)
 		return

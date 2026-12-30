@@ -338,7 +338,7 @@ func newWebAuthnRouterWithLimiter(t *testing.T, limiter *ratelimit.Limiter,
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
 		SessionIss:  sessionIss,
 		SelfService: testsupport.StubSelfService(sessions, sessionIss, manager),
-		Keys:       oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
+		Keys:        oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
 			tenantadmission.NewStubAdmission()).Completion(),
@@ -381,6 +381,42 @@ func TestWebAuthnLoginIsRateLimited(t *testing.T) {
 		`{"session_id":"s","credential":{"id":"x"}}`)
 	if finish.Code != http.StatusTooManyRequests {
 		t.Fatalf("finish after exhausted window status=%d body=%s", finish.Code, finish.Body.String())
+	}
+}
+
+// TestWebAuthnRegisterIsRateLimited 守护 Passkey 自助注册入口：begin 与 finish
+// 共用独立的 webauthn_register IP 窗口，不占用也不受登录窗口影响。
+func TestWebAuthnRegisterIsRateLimited(t *testing.T) {
+	limiter := newRedisLimiter(t, map[string]ratelimit.Policy{
+		"login":                         {Limit: 2, Window: time.Minute},
+		ratelimit.ScopeWebAuthnRegister: {Limit: 2, Window: time.Minute},
+	})
+	router := newWebAuthnRouterWithLimiter(t, limiter, fakeWebAuthnUsers{})
+
+	// 耗尽 login 窗口不影响注册窗口。
+	for i := 0; i < 2; i++ {
+		w := postWebAuthnLogin(t, router, "/api/v1/webauthn/login/begin", `{"identifier":"nobody"}`)
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatalf("login request %d was limited too early: %s", i+1, w.Body.String())
+		}
+	}
+	for i := 0; i < 2; i++ {
+		w := postWebAuthnLogin(t, router, "/api/v1/webauthn/register/begin", `{}`)
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatalf("register request %d was limited too early: %s", i+1, w.Body.String())
+		}
+	}
+	w := postWebAuthnLogin(t, router, "/api/v1/webauthn/register/begin", `{}`)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("third register begin should be 429, got %d: %s", w.Code, w.Body.String())
+	}
+	assertErrorCode(t, w, response.CodeTooManyRequests)
+
+	// finish 与 begin 共用同一注册窗口。
+	finish := postWebAuthnLogin(t, router, "/api/v1/webauthn/register/finish",
+		`{"session_id":"s","credential":{"id":"x"}}`)
+	if finish.Code != http.StatusTooManyRequests {
+		t.Fatalf("finish after exhausted register window status=%d body=%s", finish.Code, finish.Body.String())
 	}
 }
 

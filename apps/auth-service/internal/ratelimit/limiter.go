@@ -27,6 +27,11 @@ type Policy struct {
 // 「尝试次数」而不是「失败次数」——耗尽后正确码也会被拒绝，直到窗口自然翻篇。
 const ScopeMFAStepUp = "mfa_stepup"
 
+// ScopeWebAuthnRegister 是 Passkey 自助注册 begin/finish 的路由级 IP 预算 scope。
+// 它与 login 窗口相互独立：注册是已登录态的高敏凭据变更，不能被登录预算耗尽连带拒绝，
+// 也不能借登录入口的额度绕过。
+const ScopeWebAuthnRegister = "webauthn_register"
+
 // DefaultPolicies 是敏感端点的默认策略（可被环境变量覆盖）。
 var DefaultPolicies = map[string]Policy{
 	"login":               {Limit: 10, Window: time.Minute},
@@ -39,6 +44,7 @@ var DefaultPolicies = map[string]Policy{
 	"recovery_tenant":     {Limit: 60, Window: 15 * time.Minute},
 	"email_verify":        {Limit: 10, Window: 15 * time.Minute},
 	ScopeMFAStepUp:        {Limit: 10, Window: 15 * time.Minute},
+	ScopeWebAuthnRegister: {Limit: 10, Window: 15 * time.Minute},
 }
 
 // incrWindow 原子完成「INCR + 首次 PEXPIRE」。Lua 保证计数与 TTL 不会被并发请求交叉改写，

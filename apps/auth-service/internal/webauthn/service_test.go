@@ -262,6 +262,27 @@ func TestWebAuthnSessionSingleUseAndTenantIsolation(t *testing.T) {
 	}
 }
 
+// 注册仪式绑定到发起者的主体：另一个用户即使拿到 session_id 也不能完成该仪式。
+func TestWebAuthnRegistrationRejectsCrossAccountCeremony(t *testing.T) {
+	m, creds, _, users := newTestManager(t)
+	users.users["u2"] = &domain.User{ID: "u2", TenantID: "t1", Username: "bob", DisplayName: "Bob", Status: "active"}
+	ctx := context.Background()
+	va := newVirtualAuthenticator(t)
+
+	options, sessionID, err := m.BeginRegistration(ctx, "t1", "u1")
+	if err != nil {
+		t.Fatalf("BeginRegistration: %v", err)
+	}
+	creation := options.(protocol.PublicKeyCredentialCreationOptions)
+	if _, err := m.FinishRegistration(ctx, "t1", "u2", sessionID,
+		va.registrationResponse(creation.Challenge.String())); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("cross-account finish error = %v, want ErrSessionInvalid", err)
+	}
+	if stored, err := creds.List(ctx, "t1", "u2"); err != nil || len(stored) != 0 {
+		t.Fatalf("cross-account ceremony wrote credential: %d %v", len(stored), err)
+	}
+}
+
 func TestWebAuthnDisabledUserCannotAuthenticate(t *testing.T) {
 	m, _, _, users := newTestManager(t)
 	users.users["u1"].Status = "disabled"

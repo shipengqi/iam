@@ -66,7 +66,10 @@ func newWebAuthnTestRouter(t *testing.T) (*handler.WebAuthnRouter, *sso.MemorySt
 		t.Fatal(err)
 	}
 	sessions := sso.NewMemoryStore()
-	sess, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t1", "u1", time.Hour)
+	sess, err := sessions.Create(domain.WithCredentialVersion(
+		authn.WithContext(context.Background(),
+			authn.NewContext("t1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1),
+		"t1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,6 +273,8 @@ type waRotationEnv struct {
 	store   sso.Store
 	users   *versionedWebAuthnUsers
 	session *sso.Session
+	tx      *selfservice.MemoryTransactions
+	creds   *bumpingCredStore
 }
 
 type waSelfServiceUsers struct{ *versionedWebAuthnUsers }
@@ -309,6 +314,7 @@ func newWaRotationEnv(t *testing.T) *waRotationEnv {
 	uc := testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 	sessionIss := sessionissue.NewStub(store)
+	tx := selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil)
 	ss := selfservice.New(selfservice.Deps{
 		Admission:       adm,
 		Policy:          uc,
@@ -316,7 +322,7 @@ func newWaRotationEnv(t *testing.T) *waRotationEnv {
 		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 		MFA:             mfa.NewManager("IAM", mfa.NewMemoryStore()),
 		Passkeys:        manager,
-		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
+		Transactions:    tx,
 		Sessions:        store,
 		SessionIss:      sessionIss,
 		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
@@ -329,7 +335,7 @@ func newWaRotationEnv(t *testing.T) *waRotationEnv {
 			Keys:        oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
 			Completion:  uc.Completion(), Limiter: ratelimit.NewNoop(),
 		}),
-		store: store, users: users, session: sess,
+		store: store, users: users, session: sess, tx: tx, creds: creds,
 	}
 }
 
@@ -496,7 +502,7 @@ func TestWebAuthnRestrictedEnrollAndPasswordPlusUPVerify(t *testing.T) {
 	router := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Manager: manager,
 		Sessions: sessions, SessionIss: issuer, SelfService: testsupport.StubSelfService(sessions, issuer, manager),
-		Keys: authKeys,
+		Keys:       authKeys,
 		Completion: authcompletion.New(restrictedWAAuthority{users: users, allowed: []string{domain.OrgMFAFactorWebAuthn}}, challenges),
 		Challenges: challenges, Issuer: "https://auth.example.com", Limiter: ratelimit.NewNoop(),
 	})
