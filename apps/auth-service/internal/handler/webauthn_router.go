@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -190,44 +191,119 @@ func loginBeginError(err error) *response.APIError {
 	return waError(err)
 }
 
-func (r *WebAuthnRouter) inspectChallenge(req *http.Request, token, purpose string) (mfachallenge.Challenge, error) {
-	if r.challenges == nil {
-		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeStateUnavailable, "MFA challenge store is not configured", nil)
-	}
-	ch, err := r.challenges.Inspect(req.Context(), token)
-	if err != nil {
-		if errors.Is(err, mfachallenge.ErrInvalidChallenge) {
-			return mfachallenge.Challenge{}, response.NewAPIError(response.CodeUnauthorized, "invalid or expired MFA challenge", nil)
-		}
-		return mfachallenge.Challenge{}, err
-	}
+// checkChallengeBinding 核对事务的目的与租户归属。归属不符说明请求不属于
+// 该事务：不消费、不重签，合法持有人的事务保持可用。
+func checkChallengeBinding(ch mfachallenge.Challenge, purpose, tenantID string) (mfachallenge.Challenge, error) {
 	if ch.Purpose != purpose {
 		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeUnauthorized, "MFA challenge purpose mismatch", nil)
 	}
-	if reqTenant := r.surface.TenantID(req); reqTenant != "" && ch.TenantID != reqTenant {
+	if tenantID != "" && ch.TenantID != tenantID {
 		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeForbidden, "MFA challenge belongs to another tenant", nil)
 	}
 	return ch, nil
 }
 
-func (r *WebAuthnRouter) consumeChallenge(req *http.Request, token, purpose string) (mfachallenge.Challenge, error) {
+// peekChallenge 校验事务存在、目的与租户归属，但不消费。
+func (r *WebAuthnRouter) peekChallenge(ctx context.Context, token, purpose, tenantID string) (mfachallenge.Challenge, error) {
 	if r.challenges == nil {
 		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeStateUnavailable, "MFA challenge store is not configured", nil)
 	}
-	ch, err := r.challenges.Consume(req.Context(), token)
+	ch, err := r.challenges.Inspect(ctx, token)
 	if err != nil {
 		if errors.Is(err, mfachallenge.ErrInvalidChallenge) {
 			return mfachallenge.Challenge{}, response.NewAPIError(response.CodeUnauthorized, "invalid or expired MFA challenge", nil)
 		}
 		return mfachallenge.Challenge{}, err
 	}
-	if ch.Purpose != purpose {
-		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeUnauthorized, "MFA challenge purpose mismatch", nil)
+	return checkChallengeBinding(ch, purpose, tenantID)
+}
+
+// consumeValidatedChallenge 先预检再原子消费：目的或租户归属不符的请求在
+// 消费前被拒绝，不能销毁合法持有人仍需使用的待完成事务；消费后再核对一次
+// 归属，防止预检与消费之间事务被替换。
+func (r *WebAuthnRouter) consumeValidatedChallenge(ctx context.Context, token, purpose, tenantID string) (mfachallenge.Challenge, error) {
+	if _, err := r.peekChallenge(ctx, token, purpose, tenantID); err != nil {
+		return mfachallenge.Challenge{}, err
 	}
-	if reqTenant := r.surface.TenantID(req); reqTenant != "" && ch.TenantID != reqTenant {
-		return mfachallenge.Challenge{}, response.NewAPIError(response.CodeForbidden, "MFA challenge belongs to another tenant", nil)
+	ch, err := r.challenges.Consume(ctx, token)
+	if err != nil {
+		if errors.Is(err, mfachallenge.ErrInvalidChallenge) {
+			return mfachallenge.Challenge{}, response.NewAPIError(response.CodeUnauthorized, "invalid or expired MFA challenge", nil)
+		}
+		return mfachallenge.Challenge{}, err
 	}
-	return ch, nil
+	return checkChallengeBinding(ch, purpose, tenantID)
+}
+
+func (r *WebAuthnRouter) inspectChallenge(req *http.Request, token, purpose string) (mfachallenge.Challenge, error) {
+	return r.peekChallenge(req.Context(), token, purpose, r.surface.TenantID(req))
+}
+
+// challengeFailure 区分一次已消费事务上的失败能否重签续试。
+type challengeFailure int
+
+const (
+	// challengeTerminal：原认证失效、策略拒绝或账号不可用，重试同一事务没有意义。
+	challengeTerminal challengeFailure = iota
+	// challengeRetryable：断言/attestation 校验失败或临时故障；重签新 token 并消耗一次尝试。
+	challengeRetryable
+)
+
+// waFailureClass 按 WebAuthn 校验错误判定重试价值：协议/凭据/仪式失败与
+// 基础设施故障可重试；账号停用、用户不存在与克隆告警属于终止状态，
+// 重试不会成功，不发放新 token。
+func waFailureClass(err error) challengeFailure {
+	switch {
+	case errors.Is(err, waweb.ErrUserDisabled), errors.Is(err, waweb.ErrNotFound), errors.Is(err, waweb.ErrCloneWarning):
+		return challengeTerminal
+	default:
+		return challengeRetryable
+	}
+}
+
+// retryChallenge 为已消费的事务重签一个新 token 并附回错误 details，
+// 客户端替换 mfa_token 后重新调用对应 begin 端点即可重试 finish，
+// 无需重新输入密码或重新走恢复流程。验证失败与临时故障同样消耗一次尝试，
+// 上限沿用事务载荷中的策略快照；达到上限返回 INVALID_MFA_CHALLENGE 且不再
+// 发放 token（必须重新认证）。旧 token 已被消费，不能重放。
+// 重签本身失败时返回原始错误，不掩盖根因。
+func (r *WebAuthnRouter) retryChallenge(ctx context.Context, ch mfachallenge.Challenge, cause error, class challengeFailure) error {
+	if class == challengeTerminal || r.challenges == nil {
+		return cause
+	}
+	if ch.Attempts+1 >= ch.AttemptsLimit() {
+		return invalidMFAChallenge()
+	}
+	retry := ch
+	retry.Attempts = ch.Attempts + 1
+	retry.Verified = false
+	issued, err := r.challenges.Reissue(ctx, retry)
+	if err != nil {
+		return cause
+	}
+	var apiErr *response.APIError
+	if errors.As(cause, &apiErr) {
+		// 复制后再写 details：原错误可能来自共享实例，不能就地改写。
+		withRetry := *apiErr
+		withRetry.Details = map[string]any{
+			"mfa_token":     issued.Token,
+			"attempts_left": issued.AttemptsLeft,
+		}
+		return &withRetry
+	}
+	return cause
+}
+
+// markWebAuthnVerified 把判定完成的认证事实写回事务：审计或签发失败时，
+// 同一 token 的重试只做交付，不要求重新完成 WebAuthn 断言或绑定。
+// 交付成功后由 Clear 作废，验证事实不能重放。
+func (r *WebAuthnRouter) markWebAuthnVerified(ctx context.Context, token string, ch mfachallenge.Challenge, subject authn.Context) error {
+	verified := ch
+	verified.Methods = subject.Methods
+	verified.AuthTime = subject.AuthTime
+	verified.UserVerified = subject.UserVerified
+	verified.CredentialVersion = subject.CredentialVersion
+	return r.challenges.MarkVerified(ctx, token, verified)
 }
 
 func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
@@ -306,12 +382,18 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 	}
 	// 受限 MFA 首次绑定/恢复路径：消费 PurposeEnroll 事务，确认 WebAuthn 后交付完整登录凭据。
 	if token := strings.TrimSpace(in.MFAToken); token != "" {
-		ch, err := r.consumeChallenge(req, token, mfachallenge.PurposeEnroll)
+		ch, err := r.consumeValidatedChallenge(req.Context(), token, mfachallenge.PurposeEnroll, r.surface.TenantID(req))
 		if err != nil {
 			response.Fail(c.Writer, err)
 			return
 		}
 		ctx := domain.WithTenant(req.Context(), ch.TenantID)
+		// 同次事务恢复：凭据已在上一轮确认绑定，重试只补判定与交付，
+		// 不重新要求 attestation（ceremony 已一次性消费）。
+		if ch.Verified {
+			r.finishRestrictedWebAuthnEnroll(c, req, ctx, ch, token, ch.AuthContext())
+			return
+		}
 		if err := r.completion.AuthorizeOriginal(ctx, ch.AuthContext()); err != nil {
 			response.Fail(c.Writer, err)
 			return
@@ -320,31 +402,19 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 			response.Fail(c.Writer, err)
 			return
 		}
-		if _, err := r.manager.FinishRegistration(ctx, ch.TenantID, ch.UserID, in.SessionID, in.Credential); err != nil {
-			response.Fail(c.Writer, waError(err))
+		version, err := r.manager.FinishRegistration(ctx, ch.TenantID, ch.UserID, in.SessionID, in.Credential)
+		if err != nil {
+			// 断言/attestation 校验失败或临时故障：重签事务供客户端续试，
+			// 避免已通过密码（或恢复码）的认证因一次校验失败被迫重来。
+			response.Fail(c.Writer, r.retryChallenge(ctx, ch, waError(err), waFailureClass(err)))
 			return
 		}
 		// 绑定确认完成：去除受限恢复标记并追加 WebAuthn 因子证据，交由 AfterConfirmation 完成代际对齐与判定。
 		confirmed := ch.AuthContext().Without(authn.MethodRecoveryCode).Verified(authn.MethodWebAuthn, time.Now().UTC(), false)
-		completed, err := r.completion.AfterConfirmation(ctx, confirmed, ch.Binding)
-		if err != nil {
-			response.Fail(c.Writer, err)
-			return
+		if version > 0 {
+			confirmed.CredentialVersion = version
 		}
-		deliveryCtx := ctx
-		if sso.DeviceFromContext(deliveryCtx).IP == "" {
-			deliveryCtx = withRequestDevice(deliveryCtx, req)
-		}
-		if err := r.completion.AuditLogin(deliveryCtx, completed.Context); err != nil {
-			response.Fail(c.Writer, err)
-			return
-		}
-		delivery, err := deliverLogin(deliveryCtx, r.sessionIss, ch.TenantID, completed.Context, ch.Binding, r.issuer, r.surface.CookieSecure(req))
-		if err != nil {
-			response.Fail(c.Writer, err)
-			return
-		}
-		writeLoginDelivery(c.Writer, delivery, nil)
+		r.finishRestrictedWebAuthnEnroll(c, req, ctx, ch, token, confirmed)
 		return
 	}
 
@@ -367,6 +437,37 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 		return
 	}
 	writeRenewal(c.Writer, done, "credential registered")
+}
+
+// finishRestrictedWebAuthnEnroll 在凭据已确认绑定后完成判定、固化验证事实、
+// 审计并交付完整登录凭据。同次事务恢复（ch.Verified）也走这里，只补交付。
+func (r *WebAuthnRouter) finishRestrictedWebAuthnEnroll(c *gin.Context, req *http.Request, ctx context.Context,
+	ch mfachallenge.Challenge, token string, confirmed authn.Context) {
+	completed, err := r.completion.AfterConfirmation(ctx, confirmed, ch.Binding)
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	deliveryCtx := ctx
+	if sso.DeviceFromContext(deliveryCtx).IP == "" {
+		deliveryCtx = withRequestDevice(deliveryCtx, req)
+	}
+	if err := r.markWebAuthnVerified(deliveryCtx, token, ch, completed.Context); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	if err := r.completion.AuditLogin(deliveryCtx, completed.Context); err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	delivery, err := deliverLogin(deliveryCtx, r.sessionIss, ch.TenantID, completed.Context, ch.Binding, r.issuer, r.surface.CookieSecure(req))
+	if err != nil {
+		response.Fail(c.Writer, err)
+		return
+	}
+	// 凭据已交付：作废事务，使验证事实不能继续重放。
+	_ = r.challenges.Clear(deliveryCtx, token)
+	writeLoginDelivery(c.Writer, delivery, nil)
 }
 
 func (r *WebAuthnRouter) loginBegin(c *gin.Context) {
@@ -445,49 +546,68 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 	ctx := domain.WithTenant(req.Context(), tenantID)
 
 	var pending *mfachallenge.Challenge
-	if token := strings.TrimSpace(in.MFAToken); token != "" {
-		ch, err := r.consumeChallenge(req, token, mfachallenge.PurposeLogin)
+	token := strings.TrimSpace(in.MFAToken)
+	if token != "" {
+		ch, err := r.consumeValidatedChallenge(req.Context(), token, mfachallenge.PurposeLogin, tenantID)
 		if err != nil {
-			response.Fail(c.Writer, err)
-			return
-		}
-		if err := r.completion.AuthorizeOriginal(ctx, ch.AuthContext()); err != nil {
 			response.Fail(c.Writer, err)
 			return
 		}
 		pending = &ch
 	}
 
-	u, userVerified, err := r.manager.FinishLoginWithEvidence(ctx, tenantID, in.SessionID, in.Credential)
-	if err != nil {
-		response.Fail(c.Writer, waError(err))
-		return
-	}
-	if pending != nil && (u.ID != pending.UserID || u.TenantID != pending.TenantID) {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "WebAuthn credential does not match MFA challenge subject", nil))
-		return
-	}
-	if r.terms != nil && len(in.TermsVersionIDs) > 0 {
-		dev := sso.DeviceFromContext(ctx)
-		if dev.IP == "" {
-			dev = sso.Device{IP: c.ClientIP(), UserAgent: req.UserAgent()}
-		}
-		if err := r.terms.Accept(ctx, tenantID, u.ID, in.TermsVersionIDs, dev.IP, dev.UserAgent); err != nil {
-			response.Fail(c.Writer, err)
-			return
-		}
-	}
 	// 断言成功只证明「持有凭据」；是否达到当前要求仍由统一判定决定。
 	// 若携带 mfa_token（密码+安全密钥组合），在原密码上下文上追加 WebAuthn 证据；
 	// 否则构建独立 Passkey 上下文（强制 MFA 下需本次 UV 才成立，C40）。
 	binding := in.Authorization.toBinding()
 	var subject authn.Context
-	if pending != nil {
+	switch {
+	case pending != nil && pending.Verified:
+		// 同次事务恢复：断言已在上一轮验证成功（判定后审计/签发失败），
+		// 重试只补条款记录与交付，不重新消费 WebAuthn 断言。
+		if err := r.acceptLoginTerms(c, req, ctx, tenantID, pending.UserID, in.TermsVersionIDs); err != nil {
+			response.Fail(c.Writer, err)
+			return
+		}
+		subject = pending.AuthContext()
+		if binding == nil {
+			binding = pending.Binding
+		}
+	case pending != nil:
+		if err := r.completion.AuthorizeOriginal(ctx, pending.AuthContext()); err != nil {
+			response.Fail(c.Writer, err)
+			return
+		}
+		u, userVerified, err := r.manager.FinishLoginWithEvidence(ctx, tenantID, in.SessionID, in.Credential)
+		if err != nil {
+			// 断言校验失败或临时故障：重签事务供客户端重新 begin + finish 续试，
+			// 不销毁已通过密码的认证事务；尝试上限与防重放保持不变。
+			response.Fail(c.Writer, r.retryChallenge(ctx, *pending, waError(err), waFailureClass(err)))
+			return
+		}
+		if u.ID != pending.UserID || u.TenantID != pending.TenantID {
+			fail := response.NewAPIError(response.CodeUnauthorized, "WebAuthn credential does not match MFA challenge subject", nil)
+			response.Fail(c.Writer, r.retryChallenge(ctx, *pending, fail, challengeRetryable))
+			return
+		}
+		if err := r.acceptLoginTerms(c, req, ctx, tenantID, u.ID, in.TermsVersionIDs); err != nil {
+			response.Fail(c.Writer, r.retryChallenge(ctx, *pending, err, challengeRetryable))
+			return
+		}
 		subject = pending.AuthContext().Verified(authn.MethodWebAuthn, time.Now().UTC(), userVerified)
 		if binding == nil {
 			binding = pending.Binding
 		}
-	} else {
+	default:
+		u, userVerified, err := r.manager.FinishLoginWithEvidence(ctx, tenantID, in.SessionID, in.Credential)
+		if err != nil {
+			response.Fail(c.Writer, waError(err))
+			return
+		}
+		if err := r.acceptLoginTerms(c, req, ctx, tenantID, u.ID, in.TermsVersionIDs); err != nil {
+			response.Fail(c.Writer, err)
+			return
+		}
 		subject = authn.NewContext(tenantID, u.ID, u.CredentialVersion, time.Now().UTC(), authn.MethodWebAuthn)
 		subject.UserVerified = userVerified
 	}
@@ -501,6 +621,13 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 	if sso.DeviceFromContext(deliveryCtx).IP == "" {
 		deliveryCtx = withRequestDevice(deliveryCtx, req)
 	}
+	if pending != nil {
+		// 判定完成先固化验证事实：审计或签发失败时同一 token 重试只做交付。
+		if err := r.markWebAuthnVerified(deliveryCtx, token, *pending, subject); err != nil {
+			response.Fail(c.Writer, err)
+			return
+		}
+	}
 	if err := r.completion.AuditLogin(deliveryCtx, subject); err != nil {
 		response.Fail(c.Writer, err)
 		return
@@ -510,7 +637,24 @@ func (r *WebAuthnRouter) loginFinish(c *gin.Context) {
 		response.Fail(c.Writer, err)
 		return
 	}
+	if pending != nil {
+		// 凭据已交付：作废事务，使验证事实不能继续重放。
+		_ = r.challenges.Clear(deliveryCtx, token)
+	}
 	writeLoginDelivery(c.Writer, delivery, nil)
+}
+
+// acceptLoginTerms 幂等记录本次登录提交的条款同意；失败时由调用方决定是否重签事务。
+func (r *WebAuthnRouter) acceptLoginTerms(c *gin.Context, req *http.Request, ctx context.Context,
+	tenantID, userID string, versionIDs []string) error {
+	if r.terms == nil || len(versionIDs) == 0 {
+		return nil
+	}
+	dev := sso.DeviceFromContext(ctx)
+	if dev.IP == "" {
+		dev = sso.Device{IP: c.ClientIP(), UserAgent: req.UserAgent()}
+	}
+	return r.terms.Accept(ctx, tenantID, userID, versionIDs, dev.IP, dev.UserAgent)
 }
 
 func (r *WebAuthnRouter) listCredentials(c *gin.Context) {

@@ -84,6 +84,13 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 
  `mfa_token` 是单一字段名：受限绑定、恢复、验证续试共用它，`purpose` 决定允许动作。
 验证码错误时 400 的 `details.mfa_token` 是重签后的新 token，必须替换旧值。
+Passkey 完成端点（`POST /api/v1/webauthn/login/finish`、`POST /api/v1/webauthn/register/finish`）
+携带 `mfa_token` 时沿用同一重试语义：目的或租户归属不符在消费前拒绝（不销毁事务）；
+断言/attestation 校验失败或基础设施临时故障返回原错误，并在 `details` 附带重签后的
+`mfa_token` 与 `attempts_left`（尝试上限与一次性防重放不变，耗尽返回 401
+`INVALID_MFA_CHALLENGE` 且不再发放 token）。客户端替换 token 后重新调用对应 begin
+端点获取新的 ceremony 再重试 finish；受限首登/恢复事务重签时保留 `purpose=enroll`
+与已确认方法（含 `recovery`），重试成功仍按原规则去除恢复码标记。
 
 ## 4. 授权端点
 
@@ -108,7 +115,7 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 - Passkey 凭据集变更（`POST /api/v1/webauthn/register/finish`、`DELETE /api/v1/webauthn/credentials/:id`）会递增账号凭据代际，响应同时下发轮换后的 `iam_sso` Cookie：调用方沿用原会话的 `methods` / `auth_time` / `uv`，只把代际换成变更后的权威值，旧口令随即作废。断言签名计数器未前进（`cloneWarning`）时返回 403 `FORBIDDEN`，不写回计数器，该 Passkey 需本人用其它方式登录后删除。
 - Passkey 自助注册的已登录会话路径在 begin 与 finish 两阶段都要求近期认证（15 分钟窗口；过期返回 401 `UNAUTHORIZED`，details 含 `reauthentication_required=true`）、按用户计数的步进预算与独立 IP 限流（`webauthn_register` 窗口，begin/finish 共用，耗尽返回 429）。ceremony 绑定发起用户，跨账号 finish 返回 400 `VALIDATION_ERROR`；finish 将凭据写入、代际递增与 `webauthn.credential_registered` 持久审计放在同一事务提交，审计失败返回 503 且不留下凭据。受限首登/恢复（`mfa_token`）路径不受已登录会话规则限制。
 - 本地密码未达到要求时仍使用既有 `NEEDS_MFA` / `MFA_ENROLLMENT_REQUIRED` / `MFA_RECOVERY_REQUIRED` 信封，并保留原授权绑定。验证器发现因子已不可用时，在复核账号/策略后进入受限绑定。
-- MFA 完成严格保持“判定 → MarkVerified → 交付 → Clear”；交付失败后的已验证重试不重新消费 TOTP/恢复码。会话 step-up 也必须判定完成才签发，且不清理登录事务。
+- MFA 完成严格保持“判定 → MarkVerified → 交付 → Clear”；交付失败后的已验证重试不重新消费 TOTP/恢复码。会话 step-up 也必须判定完成才签发，且不清理登录事务。携带 `mfa_token` 的 Passkey 完成流程（`login/finish`、`register/finish`）遵循同一顺序：判定完成后先固化已验证事实再审计/交付，审计或签发失败时同一 token 重试只补交付，不重新消费断言/attestation；交付成功后事务作废不可重放。
 - ADR-0009 保持本地密码 + TOTP/安全密钥，或本次 UV Passkey。单独联邦身份、仅 UP Passkey 及联邦身份 + TOTP 不满足 MFA；需要改用本地密码认证或 UV Passkey时返回 401 `UNAUTHORIZED`，details 含 `reauthentication_required=true` 与实际可用的 `password` / `webauthn`，不发出无法完成的 OTP token。没有可用本地方法时返回 403 `FORBIDDEN`，要求身份管理员处理。
 - 联邦回调的重新认证 details 保留经 state 校验的 `return_to`；未完成时不写 Cookie、不跳转到业务地址。LDAP 直接认证遵循相同完成规则；SSO 关闭的联邦入口仍在外部认证前拒绝。
 
