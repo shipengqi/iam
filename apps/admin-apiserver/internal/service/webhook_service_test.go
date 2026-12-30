@@ -38,7 +38,14 @@ func TestWebhookEventsWhitelist(t *testing.T) {
 	// 公网 IP 字面量不触发 DNS，事件白名单校验保持确定性。
 	base := service.WebhookInput{URL: "https://93.184.216.34/iam", Secret: "s"}
 
-	for _, events := range [][]string{nil, {}, {"unknown.event"}, {"audit.*", "bogus"}, {"bogus.*"}} {
+	// R10：只有 worker 实际可投递的事件（audit.logged/domain.changed/webhook.deliver）
+	// 及匹配它们的前缀/通配可订阅；不可投递事件和通知事件必须被拒绝。
+	invalid := [][]string{
+		nil, {}, {"unknown.event"}, {"audit.*", "bogus"}, {"bogus.*"},
+		{"user.changed"}, {"user.*"}, {"policy.changed"}, {"policy.*"},
+		{"branding.changed"}, {"jwks.rotated"}, {"notification.send"}, {"notification.*"},
+	}
+	for _, events := range invalid {
 		in := base
 		in.Events = events
 		_, err := svc.Create(ctx, in)
@@ -47,9 +54,13 @@ func TestWebhookEventsWhitelist(t *testing.T) {
 		}
 	}
 
-	// 前缀通配（audit.* / user.* / domain.*）与 domain.changed 必须通过事件白名单校验
+	// 可投递事件、匹配它们的前缀通配与 * 必须通过事件白名单校验
 	// （未注入 repo 时推进到 STATE_UNAVAILABLE，而非 VALIDATION_ERROR）。
-	for _, validEvents := range [][]string{{"audit.*"}, {"user.*"}, {"domain.*"}, {"domain.changed"}} {
+	valid := [][]string{
+		{"*"}, {"audit.*"}, {"domain.*"}, {"webhook.*"},
+		{"audit.logged"}, {"domain.changed"}, {"webhook.deliver"},
+	}
+	for _, validEvents := range valid {
 		in := base
 		in.Events = validEvents
 		_, err := svc.Create(ctx, in)

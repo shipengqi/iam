@@ -81,7 +81,7 @@ export function fixtureData(): ConsoleData {
     ],
     webhooks: [
       { id: "w1", url: "https://archive.example.com/iam", events: ["audit.logged"], status: "active", hasSecret: true },
-      { id: "w2", url: "https://notify.example.com/role", events: ["policy.changed"], status: "active", hasSecret: true },
+      { id: "w2", url: "https://notify.example.com/role", events: ["domain.changed"], status: "active", hasSecret: true },
     ],
     apps: [
       { id: "a1", name: "控制台", protocol: "OIDC", clientId: "cli_console", callback: "https://console.acme.com/callback", status: "active" },

@@ -60,7 +60,7 @@ test("Webhook 写意图把事件数组直传，并把 disabled 翻译为 inactiv
 
   await port.perform(ws("WEBHOOK_CREATE", {
     url: "https://hooks.example.com/iam",
-    events: ["user.changed", "webhook.deliver"],
+    events: ["audit.logged", "webhook.deliver"],
     secret: "s3cret",
     status: "active",
   }));
@@ -72,7 +72,7 @@ test("Webhook 写意图把事件数组直传，并把 disabled 翻译为 inactiv
       endpoint: "/api/v1/webhooks",
       body: {
         url: "https://hooks.example.com/iam",
-        events: ["user.changed", "webhook.deliver"],
+        events: ["audit.logged", "webhook.deliver"],
         secret: "s3cret",
         status: "active",
       },

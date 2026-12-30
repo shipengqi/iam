@@ -27,6 +27,22 @@
 - Webhook 继续以 HMAC-SHA256 签名，并新增 `X-IAM-Event-ID`；`X-IAM-Delivery` 为 `<subscription-id>:<event-id>`。接收方必须按该键显式去重，因为外部投递仍是至少一次语义。
 - 投递走 worker 专用出网客户端，边界对外可见：单次投递（建连、TLS、发送、读完响应）上限 10s；不跟随重定向，3xx 视为本次投递失败，接收方必须直接返回 2xx；响应体最多读取 64 KiB 后丢弃。目标在拨号期必须解析为公网地址，环回、私有、链路本地、CGNAT、保留段与云元数据地址一律拒绝且不建立连接——写入期校验只看得到字面量，解析结果只有这里能拦。
 
+### 3.1 Webhook 事件订阅矩阵
+
+Webhook 订阅只接受下表“支持”的事件；`*` 表示全部可投递事件，`audit.*` / `domain.*` / `webhook.*` 前缀只匹配表内事件。管理台选项与后端白名单一致，未知或不可投递事件在创建/更新时返回校验错误。
+
+| 事件类型 | 生产者与 topic | 订阅者与投递语义 | Webhook 订阅 |
+|---|---|---|---|
+| `audit.logged` | UoW 审计事实、`notify.AuditPublisher` 登录审计，topic `audit` | worker 落审计行后按订阅 fanout；至少一次，按 `event_id` 收据去重，失败按投递台账重试 | 支持 |
+| `domain.changed` | UoW 业务事实（未提供显式审计载荷时），topic `audit` | worker 投影审计行后按订阅 fanout；去重与重试同上 | 支持 |
+| `webhook.deliver` | 管理端 `WebhookService.Test`，topic `webhook` | worker 按载荷 `webhook_id` 解析订阅后单播；仅用于测试投递 | 支持（显式测试） |
+| `policy.changed` | UoW 策略提示、管理端 `PolicyEventPublisher`，topic `policy` | auth-service 策略快照失效提示；worker 不订阅 | 不支持 |
+| `user.changed` | 管理端 `UserEventPublisher`，topic `user` | 当前无消费者；worker 不订阅 | 不支持 |
+| `notification.send` | `notify.Notifier` / 账号恢复流程，topic `notification` | worker 只发送邮件/短信；载荷含收件人与正文，不进入 Webhook fanout | 不支持 |
+| `branding.changed` / `jwks.rotated` | 无生产者与消费者 | 仅保留事件常量，不提供订阅 | 不支持 |
+
+历史订阅即使包含 `*` 或已下线事件，通知事件也不会被 fanout 到 Webhook；`notification.send` 等不可投递类型在 worker 中不会被当作成功消费或投递。
+
 ## 4. 配置
 
 | 变量 | 默认 | 含义 |

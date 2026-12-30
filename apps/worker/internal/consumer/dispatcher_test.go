@@ -449,6 +449,100 @@ func TestDispatchNotification(t *testing.T) {
 	}
 }
 
+// TestDispatchNotificationNeverFansOutToWebhooks 守护 R10：通知事件含收件人、
+// 正文/验证码等敏感内容，即使订阅包含 * 也只能走通知渠道，绝不能进入 Webhook fanout。
+func TestDispatchNotificationNeverFansOutToWebhooks(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
+	defer srv.Close()
+
+	mailer := &mail.NoopMailer{}
+	d := &consumer.Dispatcher{
+		Mailer: mailer,
+		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
+			ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"},
+		}}},
+		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
+	}
+	note := notify.Notification{
+		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Reset code",
+		Template: "reset", Data: map[string]string{"code": "123456"},
+	}
+	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventNotification, Payload: payload(t, note)}); err != nil {
+		t.Fatal(err)
+	}
+	if mailer.Count() != 1 {
+		t.Fatalf("mails = %d, want 1", mailer.Count())
+	}
+	if hits != 0 {
+		t.Fatalf("notification leaked to webhook: hits = %d", hits)
+	}
+}
+
+// TestDispatchRejectsNonWebhookEventTypes 守护 R10：未纳入 Webhook fanout 的事件
+// 类型不会被投递到任何订阅，也不会被静默当作成功。
+func TestDispatchRejectsNonWebhookEventTypes(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
+	defer srv.Close()
+
+	d := &consumer.Dispatcher{
+		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
+			ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"},
+		}}},
+		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
+	}
+	for _, eventType := range []string{mq.EventPolicyChanged, mq.EventUserChanged, mq.EventBrandingChanged, mq.EventJWKSRotated} {
+		err := d.Handle(context.Background(), mq.Event{Type: eventType, TenantID: "t_1", Payload: json.RawMessage(`{}`)})
+		if err == nil {
+			t.Errorf("event %s: expected unsupported error", eventType)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("unsupported events reached webhook: hits = %d", hits)
+	}
+}
+
+// TestDispatchDomainChangeFansOutWebhook 覆盖 domain.changed 的通用 fanout：
+// 审计投影后按订阅事件过滤并投递，未订阅的订阅不触达。
+func TestDispatchDomainChangeFansOutWebhook(t *testing.T) {
+	var hits int
+	var gotEvent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		gotEvent = r.Header.Get("X-IAM-Event")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	audit := &fakeAuditSink{}
+	d := &consumer.Dispatcher{
+		Audit: audit,
+		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{
+			{ID: "wh_domain", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{mq.EventDomainChanged}},
+			{ID: "wh_audit", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{mq.EventAuditLogged}},
+		}},
+		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
+	}
+	encoded, err := mq.EncodeDomainChange(mq.DomainChange{
+		Action: "rbac.grant", ActorID: "u_admin", IdentityTenantID: "t_1",
+		Affected: []string{"role_1"}, Version: 3, Reload: true, TenantID: "t_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := mq.Event{ID: "evt_domain_1", Type: mq.EventDomainChanged, TenantID: "t_1", Payload: encoded, OccurredAt: time.Now().UTC()}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if audit.Count() != 1 {
+		t.Fatalf("audit count = %d, want 1", audit.Count())
+	}
+	if hits != 1 || gotEvent != mq.EventDomainChanged {
+		t.Fatalf("hits=%d event=%q, want one domain.changed delivery", hits, gotEvent)
+	}
+}
+
 func TestDispatchSMSNotification(t *testing.T) {
 	sender := &sms.NoopSender{}
 	d := &consumer.Dispatcher{SMS: sender}

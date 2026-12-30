@@ -125,7 +125,7 @@ export function seedState(): ConsoleMockState {
     tokens: [],
     webhooks: [{
       id: "wh-1", url: "https://hooks.example.com/iam",
-      events: ["user.changed", "webhook.deliver"], status: "active", has_secret: true,
+      events: ["audit.logged", "webhook.deliver"], status: "active", has_secret: true,
     }],
     apps: [{
       id: "app-1", name: "Demo", client_id: "demo", client_type: "public",

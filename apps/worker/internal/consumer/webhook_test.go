@@ -87,13 +87,13 @@ func TestWebhookEventFilter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer srv.Close()
 
-	sub := consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"user.*"}}
+	sub := consumer.WebhookSubscription{ID: "wh_1", URL: srv.URL, Secret: "s", Events: []string{"domain.*"}}
 	deliverer := consumer.NewDeliverer(srv.Client(), 1, 0)
 	ctx := context.Background()
 	if err := deliverer.Deliver(ctx, sub, mq.Event{Type: "audit.logged"}); err != nil || calls.Load() != 0 {
 		t.Fatalf("filtered event should not be delivered: %v %d", err, calls.Load())
 	}
-	if err := deliverer.Deliver(ctx, sub, mq.Event{Type: "user.changed"}); err != nil || calls.Load() != 1 {
+	if err := deliverer.Deliver(ctx, sub, mq.Event{Type: "domain.changed"}); err != nil || calls.Load() != 1 {
 		t.Fatalf("prefix match failed: %v %d", err, calls.Load())
 	}
 }

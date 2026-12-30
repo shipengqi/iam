@@ -129,7 +129,7 @@ test("Webhook 创建、启停与删除走真实 admin API", async ({ page }) => 
   const created = mock.requests.find((request) => request.method === "POST" && request.path === "/api/v1/webhooks");
   expect(bodyOf(created)).toMatchObject({
     url: "https://hooks.example.com/new",
-    events: ["user.changed", "webhook.deliver"],
+    events: ["audit.logged", "webhook.deliver"],
     status: "active",
   });
 

@@ -187,7 +187,7 @@ func TestWebhookTestRejectsInactiveSubscription(t *testing.T) {
 
 func TestWebhookTestRequiresSubscribedEvent(t *testing.T) {
 	repo := activeWebhookRepo("enc:v1:x")
-	repo.hooks["wh_1"].Events = `["user.changed"]`
+	repo.hooks["wh_1"].Events = `["audit.logged"]`
 	pub := &recordingWebhookPublisher{}
 	svc := newWebhookService(repo, pub)
 
@@ -243,7 +243,7 @@ func TestWebhookUpdateWritesConfigAndSecretInOneStatement(t *testing.T) {
 	ctx := domain.WithTenant(context.Background(), "t_1")
 
 	view, err := svc.Update(ctx, "wh_1", WebhookInput{
-		URL: "https://hooks.example.com/v2", Events: []string{"user.changed"}, Secret: "rotated-secret",
+		URL: "https://hooks.example.com/v2", Events: []string{"audit.logged"}, Secret: "rotated-secret",
 	})
 	if err != nil {
 		t.Fatal(err)

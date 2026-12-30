@@ -8,19 +8,7 @@ import type { Webhook } from "../data.ts";
 import { useCollections, useConsole } from "../store";
 import { useWritePending } from "../write-pending.ts";
 import { nextStatus } from "../status.ts";
-
-/** 订阅事件目录；值与后端 mq 事件常量一一对应。 */
-const WEBHOOK_EVENTS = [
-  { value: "*", label: "integrations.webhookEventAll" },
-  { value: "user.changed", label: "integrations.webhookEventUser" },
-  { value: "policy.changed", label: "integrations.webhookEventPolicy" },
-  { value: "branding.changed", label: "integrations.webhookEventBranding" },
-  { value: "domain.changed", label: "integrations.webhookEventPolicy" },
-  { value: "jwks.rotated", label: "integrations.webhookEventJwks" },
-  { value: "audit.logged", label: "integrations.webhookEventAudit" },
-  { value: "notification.send", label: "integrations.webhookEventNotification" },
-  { value: "webhook.deliver", label: "integrations.webhookEventTest" },
-] as const;
+import { DEFAULT_WEBHOOK_EVENTS, WEBHOOK_EVENTS } from "../webhook-events.ts";
 
 /** 测试投递只对包含 webhook.deliver（或 *）的订阅有意义。 */
 function canTestWebhook(hook: Webhook): boolean {
@@ -63,7 +51,7 @@ export function IntegrationsPage() {
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [confirmWebhook, setConfirmWebhook] = useState<Webhook | null>(null);
   const [webhookFormError, setWebhookFormError] = useState<string | null>(null);
-  const [webhookForm, setWebhookForm] = useState({ url: "", secret: "", events: ["user.changed"] as string[] });
+  const [webhookForm, setWebhookForm] = useState({ url: "", secret: "", events: [...DEFAULT_WEBHOOK_EVENTS] as string[] });
   const [tokenSearch, setTokenSearch] = useState("");
   const [webhookSearch, setWebhookSearch] = useState("");
   const tokenQuery = tokenSearch.trim().toLocaleLowerCase();
@@ -81,7 +69,7 @@ export function IntegrationsPage() {
   const confirmingToken = data.scimTokens.find((token) => token.id === confirmToken) ?? null;
 
   function openWebhookForm() {
-    setWebhookForm({ url: "", secret: newWebhookSecret(), events: ["user.changed"] });
+    setWebhookForm({ url: "", secret: newWebhookSecret(), events: [...DEFAULT_WEBHOOK_EVENTS] });
     setWebhookFormError(null);
     setCreatingWebhook(true);
   }
@@ -247,7 +235,7 @@ export function IntegrationsPage() {
           }}>
             <label className="full"><span>{t("integrations.webhookUrl")}</span><input value={editWebhookForm.url} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, url: e.target.value })} /></label>
             <label className="full"><span>新签名密钥（留空则保持原密钥）</span><input type="password" value={editWebhookForm.secret} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, secret: e.target.value })} /></label>
-            <label className="full"><span>事件（逗号分隔，如 user.changed, audit.*）</span><input value={editWebhookForm.events.join(", ")} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, events: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} /></label>
+            <label className="full"><span>事件（逗号分隔，如 audit.logged, domain.*）</span><input value={editWebhookForm.events.join(", ")} onChange={(e) => setEditWebhookForm({ ...editWebhookForm, events: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} /></label>
           </form>
         </Modal>
       ) : null}

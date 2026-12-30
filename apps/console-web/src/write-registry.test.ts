@@ -80,7 +80,7 @@ test("全部 7 个曾绕过 api.ts 的写操作经统一 seam 发送精确契约
   const whFull = await mod.write("WEBHOOK_UPDATE", {
     id: "wh-1",
     url: "https://hooks.example.com/v2",
-    events: ["user.changed", "audit.*"],
+    events: ["domain.changed", "audit.*"],
     secret: "new-hmac-secret",
   });
   assert.equal(whFull.ok, true);
@@ -104,7 +104,7 @@ test("全部 7 个曾绕过 api.ts 的写操作经统一 seam 发送精确契约
     {
       method: ROUTES.updateWebhook.method,
       endpoint: "/api/v1/webhooks/wh-1",
-      body: { url: "https://hooks.example.com/v2", events: ["user.changed", "audit.*"], secret: "new-hmac-secret" },
+      body: { url: "https://hooks.example.com/v2", events: ["domain.changed", "audit.*"], secret: "new-hmac-secret" },
     },
     { method: ROUTES.rotateAppSecret.method, endpoint: "/api/v1/apps/app-1/secret", body: undefined },
     { method: ROUTES.moveOrg.method, endpoint: "/api/v1/orgs/org-2/move", body: { parent_id: "org-1" } },

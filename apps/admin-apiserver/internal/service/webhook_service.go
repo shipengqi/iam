@@ -90,11 +90,15 @@ type webhookTestDelivery struct {
 	Event     mq.Event `json:"event"`
 }
 
-// allowedEventTypes 是订阅事件的白名单。未知事件不能订阅，避免拼出永远不触发的订阅。
+// allowedEventTypes 是订阅事件的白名单：只包含 worker 通用 fanout 实际投递的
+// 审计/业务事件与显式测试投递。policy.changed 只供 auth-service 策略提示，
+// user.changed 没有消费者，branding.changed/jwks.rotated 没有生产者，
+// notification.send 只发送邮件/短信且含敏感正文，均不向 Webhook 开放。
+// 事件矩阵见 docs/contracts/F2-DELIVERY-RECEIPT-CONTRACT.md §3。
 var allowedEventTypes = map[string]bool{
-	mq.EventPolicyChanged: true, mq.EventBrandingChanged: true, mq.EventJWKSRotated: true,
-	mq.EventUserChanged: true, mq.EventDomainChanged: true, mq.EventAuditLogged: true,
-	mq.EventNotification: true, mq.EventWebhook: true,
+	mq.EventAuditLogged:   true,
+	mq.EventDomainChanged: true,
+	mq.EventWebhook:       true,
 }
 
 // validateWebhookURL 经 platform/netguard.ValidateURL 拒绝非 https、userinfo、保留后缀、
