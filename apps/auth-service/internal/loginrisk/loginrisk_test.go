@@ -3,6 +3,7 @@ package loginrisk
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis"
 	"github.com/redis/go-redis/v9"
@@ -98,5 +99,133 @@ func TestRecordSuccessSkipsMissingDevice(t *testing.T) {
 	}
 	if len(known) != 1 {
 		t.Fatalf("device fact not recorded, got %v", known)
+	}
+}
+
+func newRiskTestService(t *testing.T, start time.Time) (*Service, *time.Time) {
+	t.Helper()
+	srv, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	now := start
+	svc := New(rdb)
+	svc.now = func() time.Time { return now }
+	return svc, &now
+}
+
+func hasReason(v Verdict, reason string) bool {
+	for _, r := range v.Reasons {
+		if r == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// 持续的新失败不能顺延旧失败的窗口：窗口内旧记录按记录时间滑出。
+func TestRecordFailureRollingWindowDoesNotExtendOldFailures(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc, now := newRiskTestService(t, t0)
+	sig := Signal{TenantID: "t1", IP: "203.0.113.10", Identifier: "alice", Threshold: 3}
+
+	for i := 0; i < IPFailureThreshold; i++ {
+		if err := svc.RecordFailure(ctx, "t1", sig.IP, sig.Identifier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := svc.Assess(ctx, sig); !hasReason(v, "ip_failure_rate") {
+		t.Fatalf("threshold failures must trigger ip_failure_rate, got %+v", v)
+	}
+
+	// 10 分钟后新增一次失败：旧失败仍在 15 分钟窗口内，仍应触发。
+	*now = t0.Add(10 * time.Minute)
+	if err := svc.RecordFailure(ctx, "t1", sig.IP, sig.Identifier); err != nil {
+		t.Fatal(err)
+	}
+	if v := svc.Assess(ctx, sig); !hasReason(v, "ip_failure_rate") {
+		t.Fatalf("old failures still inside window, got %+v", v)
+	}
+
+	// 再过一个窗口：t0 的失败已滑出，只剩 t0+10m 的 1 次，不应再触发。
+	*now = t0.Add(16 * time.Minute)
+	v := svc.Assess(ctx, sig)
+	if hasReason(v, "ip_failure_rate") || hasReason(v, "identifier_spray") {
+		t.Fatalf("old failures must slide out even after later activity, got %+v", v)
+	}
+}
+
+// 共享 NAT 下持续低频失败：每个窗口内计数始终很小，不能长期累计触发验证码。
+func TestSharedNATSustainedLowFrequencyFailuresDoNotAccumulate(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc, now := newRiskTestService(t, t0)
+	sig := Signal{TenantID: "t1", IP: "198.51.100.20", Identifier: "shared-nat-user", Threshold: 3}
+
+	for i := 0; i < 12; i++ {
+		*now = t0.Add(time.Duration(i) * 10 * time.Minute)
+		if err := svc.RecordFailure(ctx, "t1", sig.IP, sig.Identifier); err != nil {
+			t.Fatal(err)
+		}
+		if v := svc.Assess(ctx, sig); v.Challenge {
+			t.Fatalf("low-frequency failures must not accumulate at step %d (%s): %+v", i, now.Format(time.RFC3339), v)
+		}
+	}
+}
+
+// 无后续活动时，窗口自然过期后自动恢复。
+func TestRiskWindowRecoversNaturally(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc, now := newRiskTestService(t, t0)
+	sig := Signal{TenantID: "t1", IP: "203.0.113.30", Identifier: "alice", Threshold: 3}
+
+	for i := 0; i < IPFailureThreshold; i++ {
+		if err := svc.RecordFailure(ctx, "t1", sig.IP, sig.Identifier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := svc.Assess(ctx, sig); !hasReason(v, "ip_failure_rate") {
+		t.Fatalf("expected challenge before window expiry, got %+v", v)
+	}
+
+	*now = t0.Add(window + time.Second)
+	if v := svc.Assess(ctx, sig); v.Challenge {
+		t.Fatalf("expected natural recovery after window, got %+v", v)
+	}
+}
+
+// spray 集合也按滚动窗口滑出，不能被新标识符的失败永久续期。
+func TestSprayWindowRollsOffIdentifiers(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc, now := newRiskTestService(t, t0)
+	ip := "203.0.113.40"
+
+	for i := 0; i < SprayThreshold; i++ {
+		if err := svc.RecordFailure(ctx, "t1", ip, "user-"+string(rune('a'+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sig := Signal{TenantID: "t1", IP: ip, Identifier: "user-f", Threshold: 3}
+	if v := svc.Assess(ctx, sig); !hasReason(v, "identifier_spray") {
+		t.Fatalf("expected identifier_spray, got %+v", v)
+	}
+
+	*now = t0.Add(10 * time.Minute)
+	if err := svc.RecordFailure(ctx, "t1", ip, "user-f"); err != nil {
+		t.Fatal(err)
+	}
+	if v := svc.Assess(ctx, sig); !hasReason(v, "identifier_spray") {
+		t.Fatalf("old identifiers still inside window, got %+v", v)
+	}
+
+	*now = t0.Add(16 * time.Minute)
+	if v := svc.Assess(ctx, sig); hasReason(v, "identifier_spray") {
+		t.Fatalf("old identifiers must slide out after window, got %+v", v)
 	}
 }

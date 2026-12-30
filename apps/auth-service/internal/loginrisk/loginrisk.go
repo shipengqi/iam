@@ -6,6 +6,8 @@ package loginrisk
 
 import (
 	"context"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
@@ -47,9 +49,22 @@ type Assessor interface {
 	RecordSuccess(ctx context.Context, tenantID, userID, ip, userAgent string) error
 }
 
-type Service struct{ rdb *redis.Client }
+type Service struct {
+	rdb *redis.Client
+	now func() time.Time
+}
 
-func New(rdb *redis.Client) *Service { return &Service{rdb: rdb} }
+func New(rdb *redis.Client) *Service { return &Service{rdb: rdb, now: time.Now} }
+
+func (s *Service) nowTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// failureSeq 只用于保证同一进程同一毫秒内的失败记录在 ZSET 中 member 唯一。
+var failureSeq atomic.Uint64
 
 // Assess 依次评估各规则。辅助信号读取失败时记 signal_unavailable:<name>
 // 并继续——它们只是「少了一条证据」，不是「没有风险」。
@@ -72,14 +87,20 @@ func (s *Service) Assess(ctx context.Context, sig Signal) Verdict {
 		return v
 	}
 
-	ipFailures, err := s.rdb.Get(ctx, ipFailureKey(sig.TenantID, sig.IP)).Int()
+	// 风险窗口是真正的滚动时间窗口：每次只统计最近 window 内的记录，
+	// 持续的新失败不会延长旧记录的寿命。成员按时间戳打分，key TTL 只做清理。
+	now := s.nowTime()
+	cutoff := strconv.FormatInt(now.Add(-window).UnixMilli(), 10)
+	minScore := "(" + cutoff
+
+	ipFailures, err := s.rdb.ZCount(ctx, ipFailureKey(sig.TenantID, sig.IP), minScore, "+inf").Result()
 	if err != nil && err != redis.Nil {
 		v.Reasons = append(v.Reasons, "signal_unavailable:ip_failure_rate")
-	} else if err == nil && ipFailures >= IPFailureThreshold {
+	} else if err == nil && int(ipFailures) >= IPFailureThreshold {
 		add("ip_failure_rate")
 	}
 
-	spray, err := s.rdb.SCard(ctx, sprayKey(sig.TenantID, sig.IP)).Result()
+	spray, err := s.rdb.ZCount(ctx, sprayKey(sig.TenantID, sig.IP), minScore, "+inf").Result()
 	if err != nil && err != redis.Nil {
 		v.Reasons = append(v.Reasons, "signal_unavailable:identifier_spray")
 	} else if err == nil && int(spray) >= SprayThreshold {
@@ -108,18 +129,26 @@ func (s *Service) Assess(ctx context.Context, sig Signal) Verdict {
 	return v
 }
 
-// RecordFailure 累加失败信号。成功登录不清零：窗口自然过期，攻击者无法
-// 用一次成功登录洗白计数。
+// RecordFailure 累加失败信号。成功登录不清零：窗口自然滑出，攻击者无法
+// 用一次成功登录洗白计数。窗口按记录时间滚动，新的失败不会顺延旧失败的过期。
 func (s *Service) RecordFailure(ctx context.Context, tenantID, ip, identifier string) error {
 	if s == nil || s.rdb == nil || ip == "" {
 		return nil
 	}
+	now := s.nowTime()
+	score := float64(now.UnixMilli())
+	cutoff := strconv.FormatInt(now.Add(-window).UnixMilli(), 10)
+
 	pipe := s.rdb.Pipeline()
 	key := ipFailureKey(tenantID, ip)
-	pipe.Incr(ctx, key)
+	member := strconv.FormatInt(now.UnixMilli(), 10) + "-" + strconv.FormatUint(failureSeq.Add(1), 10)
+	pipe.ZRemRangeByScore(ctx, key, "-inf", cutoff)
+	pipe.ZAdd(ctx, key, redis.Z{Score: score, Member: member})
 	pipe.Expire(ctx, key, window)
+
 	spray := sprayKey(tenantID, ip)
-	pipe.SAdd(ctx, spray, identifier)
+	pipe.ZRemRangeByScore(ctx, spray, "-inf", cutoff)
+	pipe.ZAdd(ctx, spray, redis.Z{Score: score, Member: identifier})
 	pipe.Expire(ctx, spray, window)
 	_, err := pipe.Exec(ctx)
 	return err
@@ -145,12 +174,13 @@ func (s *Service) knownDevices(ctx context.Context, tenantID, userID string) ([]
 	return s.rdb.ZRevRange(ctx, factsKey(tenantID, userID), 0, maxFacts-1).Result()
 }
 
+// 键名带 rolling 版本，避免升级时与旧实现的 string/set 键发生 WRONGTYPE。
 func ipFailureKey(tenantID, ip string) string {
-	return "iam:risk:ipfail:" + tenantID + ":" + ip
+	return "iam:risk:ipfail:rolling:" + tenantID + ":" + ip
 }
 
 func sprayKey(tenantID, ip string) string {
-	return "iam:risk:ipspray:" + tenantID + ":" + ip
+	return "iam:risk:ipspray:rolling:" + tenantID + ":" + ip
 }
 
 func factsKey(tenantID, userID string) string {
