@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -299,7 +300,7 @@ func (r *FederationRouter) samlACS(c *gin.Context) {
 		response.OK(c.Writer, map[string]any{"user_id": user.ID, "return_to": returnURL})
 		return
 	}
-	http.Redirect(c.Writer, c.Request, returnURL, http.StatusSeeOther)
+	http.Redirect(c.Writer, c.Request, withFederationContinuation(returnURL), http.StatusSeeOther)
 }
 
 func (r *FederationRouter) finish(c *gin.Context, key, state string) {
@@ -315,7 +316,24 @@ func (r *FederationRouter) finish(c *gin.Context, key, state string) {
 		response.OK(c.Writer, map[string]any{"user_id": user.ID, "return_to": returnURL})
 		return
 	}
-	http.Redirect(c.Writer, c.Request, returnURL, http.StatusSeeOther)
+	http.Redirect(c.Writer, c.Request, withFederationContinuation(returnURL), http.StatusSeeOther)
+}
+
+// federationCallbackParam 是浏览器登录回调后交给 pages-web 的一次性继续授权标记。
+// 它只由服务端在成功签发会话后的 303 跳转上追加；pages 登录页消费后立即从历史
+// URL 移除，并按原握手参数继续 /oauth2/authorize。JSON 调用方拿到的 return_to
+// 不追加该标记，保持编程式契约不变。
+const federationCallbackParam = "federation_callback"
+
+func withFederationContinuation(returnURL string) string {
+	u, err := url.Parse(returnURL)
+	if err != nil {
+		return returnURL
+	}
+	query := u.Query()
+	query.Set(federationCallbackParam, "1")
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 func (r *FederationRouter) passwordLogin(c *gin.Context) {

@@ -31,11 +31,48 @@ type Service struct {
 	sloRevocation platformcred.SubjectRevocation
 	sessionIss    *sessionissue.Issuer
 	issuer        string
-	adapters      map[string]Provider
+	// pagesBase 是托管登录页（pages-web）的可信部署基址。前后端分域部署时，
+	// 浏览器回调后必须回到 pages 域继续授权，而不是落在 auth 域的相对路径上。
+	pagesBase *url.URL
+	adapters  map[string]Provider
 }
 
 // Option 注入可选能力；缺失时相关入口 fail-closed，不会静默跳过安全步骤。
 type Option func(*Service)
+
+// WithPagesBaseURL 声明托管登录页的可信基址，使绝对 return_to 只允许回到
+// 部署配置的 pages 源（以及原有的 AUTH_ISSUER 源）。非法或空值不生效，
+// 对应回跳会按开放重定向被拒绝。
+func WithPagesBaseURL(raw string) Option {
+	return func(s *Service) {
+		if s == nil {
+			return
+		}
+		if base, ok := parsePagesBase(raw); ok {
+			s.pagesBase = base
+		}
+	}
+}
+
+func parsePagesBase(raw string) (*url.URL, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" {
+		return nil, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, false
+	}
+	return &url.URL{
+		Scheme: scheme,
+		Host:   strings.ToLower(u.Host),
+		Path:   strings.TrimRight(u.Path, "/"),
+	}, true
+}
 
 // WithSLORevocation 注入 IdP 发起 SAML 单点登出的权威撤销 seam。
 // 未注入时 LogoutRequest 返回 503，不允许只清 Cookie 就当作已登出。
@@ -118,7 +155,10 @@ func (s *Service) List(ctx context.Context, tenantID string) ([]ProviderInfo, er
 	return out, nil
 }
 
-// safeReturnURL 防止开放重定向：只接受站内相对路径或与 AUTH_ISSUER 同源的绝对 URL。
+// safeReturnURL 防止开放重定向：只接受站内相对路径、与 AUTH_ISSUER 同源的
+// 绝对 URL，或与部署配置 PAGES_BASE_URL 同源（且位于其路径前缀下）的绝对 URL。
+// 相对路径仍按 auth-service 源解析；pages-web 等分域托管页必须传绝对地址，
+// 回跳时才不会落到 auth 域。
 //
 // 前缀判断不足以防住形如 "/\evil.com" 的输入：浏览器把反斜杠当作路径分隔符，
 // 在 http.Redirect 之后会被解析成 "//evil.com"，最终跳到 https://evil.com。
@@ -146,11 +186,27 @@ func (s *Service) safeReturnURL(raw string) (string, error) {
 		}
 		return u.RequestURI(), nil
 	}
+	if u.User != nil {
+		return "", ErrReturnURLInvalid
+	}
+	if s.pagesBase != nil && sameOrigin(u, s.pagesBase) {
+		if u.Path == "" {
+			u.Path = "/"
+		}
+		// 同源绝对 URL 的 Path 也要过同一道判定："/%5Cevil" 这类编码在中间层
+		// 被解码后同样会变成逃出当前源的 "//evil"。
+		if !isSameOriginPath(u) || !underBasePath(u, s.pagesBase) {
+			return "", ErrReturnURLInvalid
+		}
+		// 用部署配置的规范 scheme/host 重建，丢弃 fragment，避免透传输入里的
+		// 主机大小写或 userinfo 等变体。
+		return s.pagesBase.Scheme + "://" + s.pagesBase.Host + u.RequestURI(), nil
+	}
 	base, err := url.Parse(s.issuer)
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != base.Scheme || u.Host != base.Host {
+	if !sameOrigin(u, base) {
 		return "", ErrReturnURLInvalid
 	}
 	if u.Path == "" {
@@ -162,6 +218,19 @@ func (s *Service) safeReturnURL(raw string) (string, error) {
 		return "", ErrReturnURLInvalid
 	}
 	return u.RequestURI(), nil
+}
+
+func sameOrigin(u, base *url.URL) bool {
+	return strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host)
+}
+
+// underBasePath 要求 pages 回跳落在 PAGES_BASE_URL 的路径前缀内（反代子路径部署）。
+func underBasePath(u, base *url.URL) bool {
+	basePath := strings.TrimRight(base.Path, "/")
+	if basePath == "" {
+		return true
+	}
+	return u.Path == basePath || strings.HasPrefix(u.Path, basePath+"/")
 }
 
 // hasUnsafeURLChars 拒绝反斜杠与控制字符：前者会被浏览器归一成路径分隔符，

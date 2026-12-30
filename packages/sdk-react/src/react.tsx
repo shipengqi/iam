@@ -64,6 +64,7 @@ export function useAuth(): AuthTransaction {
   return useMemo<AuthTransaction>(
     () => ({
       submit: tx.submit,
+      continueAuthorization: tx.continueAuthorization,
       state,
       subscribe: tx.subscribe,
       refreshCredentials: tx.refreshCredentials,

@@ -155,3 +155,71 @@ test("FE-29: mounting Passkey clears the previous page's success/error state", a
   await act(async () => view.update(tree(value, h(Probe, { passkey: true }))));
   assert.equal(auth.state.screen, null); assert.equal(auth.state.error, null);
 });
+
+function stubLocationAssign(location: URL): string[] {
+  const assigned: string[] = [];
+  (location as unknown as { assign: (url: string) => void }).assign = (url: string) => { assigned.push(url); };
+  return assigned;
+}
+
+test("R08: federation callback marker resumes authorization once and leaves URL clean", async ctx => {
+  const href = "https://pages.example/login?tenant_id=t1&client_id=console&redirect_uri=https%3A%2F%2Frp.example%2Fcb" +
+    "&state=rp-state&nonce=rp-nonce&code_challenge=ch-1&code_challenge_method=S256&federation_callback=1";
+  browser(ctx, href);
+  const value = client();
+  let calls = 0;
+  ctx.mock.method(value, "authorizeURL", async () => {
+    calls += 1;
+    return "https://auth.example/t/old/oauth2/authorize?client_id=console&request_uri=urn%3Atest";
+  });
+  const assigned = stubLocationAssign(g.window.location);
+  const view = await mount(h(StrictMode, null, tree(value, h(LoginPage, props(value)))));
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.equal(calls, 1);
+  assert.deepEqual(assigned, ["https://auth.example/t/old/oauth2/authorize?client_id=console&request_uri=urn%3Atest"]);
+  const after = new URL(g.window.location.href);
+  assert.equal(after.searchParams.get("federation_callback"), null);
+  assert.equal(after.searchParams.get("state"), "rp-state");
+  assert.equal(after.searchParams.get("nonce"), "rp-nonce");
+  assert.equal(after.searchParams.get("code_challenge"), "ch-1");
+  await act(async () => view.unmount()); mounted = [];
+});
+
+test("R08: login page without callback marker does not auto-authorize", async ctx => {
+  browser(ctx, "https://pages.example/login?tenant_id=t1&state=rp-state&nonce=rp-nonce&code_challenge=ch-1");
+  const value = client();
+  let calls = 0;
+  ctx.mock.method(value, "authorizeURL", async () => {
+    calls += 1;
+    return "https://auth.example/oauth2/authorize";
+  });
+  const assigned = stubLocationAssign(g.window.location);
+  const view = await mount(tree(value, h(LoginPage, props(value))));
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.equal(calls, 0);
+  assert.deepEqual(assigned, []);
+  await act(async () => view.unmount()); mounted = [];
+});
+
+test("R08: provider click passes absolute pages return_to", async ctx => {
+  browser(ctx, "https://pages.example/login?tenant_id=t1&client_id=console&state=rp-state#section");
+  const value = client();
+  ctx.mock.method(value, "listFederationProviders", async () => ({
+    providers: [{ key: "corp", name: "Corp", type: "oidc" }],
+  }));
+  const assigned = stubLocationAssign(g.window.location);
+  const view = await mount(tree(value, h(LoginPage, props(value))));
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const button = view.root.findAllByType("button").find((item) => item.props.children === "Corp");
+  assert.ok(button, "provider button should render");
+  await act(async () => { button!.props.onClick(); });
+  assert.equal(assigned.length, 1);
+  const target = new URL(assigned[0]);
+  assert.equal(target.origin, "https://auth.example");
+  assert.equal(target.pathname, "/t/old/api/v1/federation/corp/login");
+  assert.equal(
+    target.searchParams.get("return_to"),
+    "https://pages.example/login?tenant_id=t1&client_id=console&state=rp-state",
+  );
+  await act(async () => view.unmount()); mounted = [];
+});

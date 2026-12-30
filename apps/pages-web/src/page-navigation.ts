@@ -10,6 +10,6 @@ export function stripOneTimeToken(): void {
 export function pageNavigationURL(href: string, next: PageKey): URL {
   const url = new URL(href);
   url.pathname = "/" + next;
-  for (const key of ["token", "page", "session_expired", "error", "error_description", "txn"]) url.searchParams.delete(key);
+  for (const key of ["token", "page", "session_expired", "error", "error_description", "txn", "federation_callback"]) url.searchParams.delete(key);
   return url;
 }

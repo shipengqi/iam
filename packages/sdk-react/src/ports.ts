@@ -124,6 +124,11 @@ export interface AuthEffects {
 /** 唯一外部 seam。 */
 export interface AuthTransaction {
   submit(intent: AuthIntent): Promise<AuthResult>;
+  /**
+   * 外部 IdP 回调回到托管登录页后，按当前 URL 的握手参数继续 OIDC 授权。
+   * 与登录成功后的授权跳转共用同一 PAR/PKCE 路径；已有提交在途时返回 ignored。
+   */
+  continueAuthorization(): Promise<AuthResult>;
   readonly state: AuthState;
   /**
    * 订阅状态变更：module 在每次快照替换后同步通知（无实际变化不通知），

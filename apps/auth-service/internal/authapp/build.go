@@ -383,7 +383,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
 			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion(),
-			federation.WithSLORevocation(credRevocation))
+			federation.WithSLORevocation(credRevocation),
+			federation.WithPagesBaseURL(cfg.PagesBaseURL))
 		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{
 			Surface: surface, Service: fedService,
 			Subjects: handler.NewSubjectResolver(sessionStore, keys), Limiter: limiter,

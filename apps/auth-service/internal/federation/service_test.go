@@ -49,7 +49,7 @@ func (f *fakeResolver) Resolve(ctx context.Context, tenantID, providerKey string
 	return f.user, nil
 }
 
-func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider) *Service {
+func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider, opts ...Option) *Service {
 	t.Helper()
 	samlProvider, err := NewSAMLProvider(nil, nil)
 	if err != nil {
@@ -59,6 +59,7 @@ func newTestService(t *testing.T, providers map[string]*domain.IdentityProvider)
 		&fakeProviderStore{providers: providers}, NewMemoryStateStore(),
 		&fakeResolver{user: &domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}},
 		sessionissue.NewStub(sso.NewMemoryStore()), "http://localhost:18080", samlProvider, completiontest.ForUser(&domain.User{ID: "u_test", Status: "active", CredentialVersion: 1}, tenantadmission.NewStubAdmission()),
+		opts...,
 	)
 }
 
@@ -204,6 +205,60 @@ func TestSafeReturnURL(t *testing.T) {
 	for _, raw := range rejected {
 		if _, err := svc.safeReturnURL(raw); !errors.Is(err, ErrReturnURLInvalid) {
 			t.Fatalf("%q: err=%v, want ErrReturnURLInvalid", raw, err)
+		}
+	}
+}
+
+// TestSafeReturnURLPagesBase 覆盖 R08：分域部署时 pages-web 传绝对回跳地址，
+// 只允许部署配置的 pages 源（及路径前缀），并保留绝对地址回到 pages 域；
+// 其他源、协议、userinfo 与路径逃逸一律拒绝。
+func TestSafeReturnURLPagesBase(t *testing.T) {
+	svc := newTestService(t, nil, WithPagesBaseURL("https://pages.company.com/iam"))
+	allowed := []struct{ raw, want string }{
+		{"https://pages.company.com/iam/login?client_id=console&state=s1", "https://pages.company.com/iam/login?client_id=console&state=s1"},
+		{"https://pages.company.com/iam/login?state=s1#frag", "https://pages.company.com/iam/login?state=s1"},
+		{"  https://PAGES.company.com/iam/login?state=s1  ", "https://pages.company.com/iam/login?state=s1"},
+		// 相对路径保持既有语义：相对 auth-service 源。
+		{"/dashboard", "/dashboard"},
+		// auth issuer 同源绝对 URL 仍归一化为相对路径。
+		{"http://localhost:18080/app?x=1", "/app?x=1"},
+	}
+	for _, tc := range allowed {
+		got, err := svc.safeReturnURL(tc.raw)
+		if err != nil {
+			t.Fatalf("%q should be allowed: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%q normalized to %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	rejected := []string{
+		"https://evil.example.com/login",
+		"https://pages.company.com.evil.example.com/login",
+		"https://pages.company.com@evil.example.com/login",
+		"http://pages.company.com/iam/login",
+		"https://pages.company.com/other/login",
+		"https://pages.company.com/iam-evil/login",
+		"https://pages.company.com/iam/%5Cevil.example.com",
+		`https://pages.company.com/iam/\evil.example.com`,
+		"https://pages.company.com/iam/login\r\nSet-Cookie: x=1",
+	}
+	for _, raw := range rejected {
+		if _, err := svc.safeReturnURL(raw); !errors.Is(err, ErrReturnURLInvalid) {
+			t.Fatalf("%q: err=%v, want ErrReturnURLInvalid", raw, err)
+		}
+	}
+}
+
+func TestWithPagesBaseURLRejectsInvalidConfig(t *testing.T) {
+	for _, raw := range []string{"", "not-a-url", "javascript:alert(1)", "ftp://pages.company.com", "https://user@pages.company.com"} {
+		svc := newTestService(t, nil, WithPagesBaseURL(raw))
+		if svc.pagesBase != nil {
+			t.Fatalf("%q: invalid pages base must not be trusted", raw)
+		}
+		if _, err := svc.safeReturnURL("https://pages.company.com/login"); !errors.Is(err, ErrReturnURLInvalid) {
+			t.Fatalf("%q: pages URL must be rejected without valid base, got %v", raw, err)
 		}
 	}
 }

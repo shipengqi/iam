@@ -16,13 +16,14 @@ import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
 import { useCaptchaFlow } from "../components/use-captcha-flow";
 import { useActiveTerms } from "../controllers/use-active-terms";
+import { consumeFederationCallback, federationReturnURL } from "../federation-continuation.ts";
 import { useI18n } from "../i18n";
 import { zhCN, type MessageKey } from "../i18n/messages";
 
 export function LoginPage({ client, brand, config, navigate, onTenantResolved }: PageProps) {
   const imageEnabled = config?.auth.captcha_image_enabled === true;
   const { t, locale } = useI18n();
-  const { submit, state, reset } = useAuth();
+  const { submit, state, reset, continueAuthorization } = useAuth();
   const sessionExpired = new URLSearchParams(window.location.search).get("session_expired") === "1";
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -55,6 +56,20 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
   const [discoveryError, setDiscoveryError] = useState<string | undefined>(undefined);
 
   useEffect(() => { reset(); }, [reset]);
+
+  // 外部 IdP 回调完成后由 auth-service 303 回 pages 登录页并带一次性标记；
+  // 消费标记（同时从历史 URL 移除，避免刷新/后退重复触发）后按原握手参数
+  // 继续 OIDC 授权。ref 防 StrictMode 双执行与并发重入。
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (resumedRef.current) return;
+    const consumed = consumeFederationCallback(window.location.href, (url) => {
+      window.history.replaceState(window.history.state, "", url);
+    });
+    if (!consumed) return;
+    resumedRef.current = true;
+    void continueAuthorization();
+  }, [continueAuthorization]);
 
   useEffect(() => {
     let active = true;
@@ -198,7 +213,7 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
                   if (provider.type === "ldap") {
                     setLdapProvider(provider);
                   } else {
-                    const returnTo = window.location.pathname + window.location.search;
+                    const returnTo = federationReturnURL(window.location.href);
                     window.location.assign(client.federationLoginURL(provider.key, returnTo));
                   }
                 }}

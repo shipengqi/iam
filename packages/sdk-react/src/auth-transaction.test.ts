@@ -308,3 +308,33 @@ test("TestSubmitClearsPreviousErrorOnSuccess", async (t) => {
   successful(result);
   assert.equal(tx.state.error, null);
 });
+
+test("TestContinueAuthorizationResumesOidcAfterFederationCallback", async (t) => {
+  const env = createFetchClient();
+  t.after(() => env.restore());
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(env.client, effects);
+  const result = await tx.continueAuthorization();
+  successful(result);
+  assert.equal(effects.assigns.length, 1);
+  assert.ok(effects.assigns[0].includes("/t/t1/oauth2/authorize?"));
+  assert.ok(env.calls.some((call) => call.path.endsWith("/oauth2/par")));
+  assert.equal(tx.state.busy, false);
+  assert.equal(tx.state.error, null);
+});
+
+test("TestContinueAuthorizationFailureDoesNotRedirect", async (t) => {
+  const env = createFetchClient();
+  t.after(() => env.restore());
+  env.on("/t/t1/oauth2/par", () => new Response(JSON.stringify({ error: "invalid_request" }), {
+    status: 400,
+    headers: { "Content-Type": "application/json" },
+  }));
+  const effects = createMemoryEffects();
+  const tx = createAuthTransaction(env.client, effects);
+  const result = await tx.continueAuthorization();
+  assert.equal(result.status, "failed");
+  assert.deepEqual(effects.assigns, []);
+  assert.equal(tx.state.busy, false);
+  assert.ok(tx.state.error !== null);
+});

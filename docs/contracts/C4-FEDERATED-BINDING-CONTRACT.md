@@ -95,3 +95,11 @@ handler 还要求请求上下文中已验证的 `actor_id`；缺失时直接 `40
 - **撤销范围**：只撤销该租户内该用户、且会话来源与本次 `provider_key` + `source_namespace` + `NameID` 一致的会话。LogoutRequest 带 `SessionIndex` 时只匹配携带相同索引的会话；不带时撤销该身份在本租户的全部会话（多设备）。本地密码会话、其他 IdP/其他 subject 的会话与其他租户的会话不受影响。每个会话经 `SubjectRevocation` 以 `TargetSession` + `ReasonLogout` 权威撤销（不递增账号代际）。
 - **失败语义**：会话索引读取失败或任一权威撤销关键步骤失败返回 `503 STATE_UNAVAILABLE`，不返回成功 LogoutResponse、不清理 Cookie、不触发通知；只有权威撤销成功后才响应 IdP。
 - **Cookie 与通知**：浏览器没有 `iam_sso` Cookie 时仍完成服务端撤销；只有 Cookie 确实指向本次被撤销会话，或 Cookie 已对应不到存活会话（残留）时才清除；同一浏览器里其他有效会话的 Cookie 不清除。每个被撤销会话在本地撤销成功后触发 Back-Channel Logout 通知；通知失败不回滚已完成的撤销。
+
+## 9. 联邦登录浏览器回跳与继续授权（R08）
+
+覆盖范围：服务端回跳白名单、回调继续授权标记与 pages-web 登录页消费回归；真实 pages/auth 分域及外部 RP 的 OIDC/SAML/社交 IdP 浏览器闭环属 G 部署验收。
+
+- **可信回跳地址**：`return_to` 只接受 auth-service 同源相对路径、与 `AUTH_ISSUER` 同源的绝对 URL，或与部署配置 `PAGES_BASE_URL` 同源且位于其路径前缀内的绝对 URL。相对路径保持既有语义（相对 auth-service 源）；pages-web 等分域托管页必须传当前页绝对地址，命中 `PAGES_BASE_URL` 时按规范 scheme/host 返回绝对地址并丢弃 fragment。其他源、userinfo、反斜杠/控制字符与路径逃逸一律返回 `400`（`ErrReturnURLInvalid`），不产生开放重定向；未配置合法 `PAGES_BASE_URL` 时 pages 域绝对地址同样拒绝。
+- **一次性继续授权标记**：`GET /api/v1/federation/:key/callback` 与 `POST /saml/:key/acs`（登录用途）在成功签发 SSO 会话后的浏览器 `303` 跳转上，向 `return_to` 追加 `federation_callback=1`，并保留原有握手 query（`state`、`nonce`、`code_challenge` 等）。`format=json` 调用方返回的 `return_to` 保持原值、不追加标记；自助绑定回调与 `purpose=link` 不追加标记。回跳失败仍按 §6/通用错误页语义处理，不写 Cookie、不跳转。
+- **pages-web 登录页**：点击外部 IdP 时把当前页绝对地址（去 hash 与已有标记）作为 `return_to` 交给联邦流程；回到登录页后消费 `federation_callback=1` 一次并从历史 URL 移除（刷新/后退/StrictMode 不重复触发），再按原握手参数继续 `authorizeURL()` 的 PAR/PKCE 授权跳转；PAR 失败显示登录错误且不跳转。`state`/`nonce`/`code_challenge` 由原握手 URL 原样保留，不在前端重新生成或丢失。

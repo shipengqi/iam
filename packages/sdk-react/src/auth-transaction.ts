@@ -196,6 +196,19 @@ export function createAuthTransaction(
     return await authorize();
   }
 
+  async function continueAuthorization(): Promise<AuthResult> {
+    if (state.busy) return { status: "ignored" };
+    patch({ busy: true, error: null });
+    try {
+      return await authorize();
+    } catch (error) {
+      const code = readErrorCode(error, "AUTH_FAILED");
+      return failed({ code, key: failureKeyOf(code, "login") });
+    } finally {
+      patch({ busy: false });
+    }
+  }
+
   async function loadCredentials(): Promise<void> {
     const result = await resolveClient().webAuthnCredentials();
     patch({ credentials: (result.credentials ?? []) as WebAuthnCredentialView[] });
@@ -431,6 +444,7 @@ export function createAuthTransaction(
 
   return {
     submit,
+    continueAuthorization,
     get state(): AuthState {
       return state;
     },

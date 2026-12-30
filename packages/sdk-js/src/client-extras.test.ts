@@ -144,3 +144,16 @@ test("Consent、Grants 与 GDPR 端点与 auth-service wire 契约逐项一致",
     globalThis.fetch = prevFetch;
   }
 });
+
+test("federationLoginURL 编码绝对 return_to，支持 pages/auth 分域回跳", () => {
+  const client = new IAMClient({
+    baseURL: "https://auth.example.com",
+    tenantID: "t1",
+    clientID: "pages-web",
+    redirectURI: "https://pages.example.com/",
+  });
+  const target = new URL(client.federationLoginURL("corp", "https://pages.example.com/login?state=s&nonce=n"));
+  assert.equal(target.origin, "https://auth.example.com");
+  assert.equal(target.pathname, "/t/t1/api/v1/federation/corp/login");
+  assert.equal(target.searchParams.get("return_to"), "https://pages.example.com/login?state=s&nonce=n");
+});
