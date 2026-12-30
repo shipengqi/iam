@@ -16,8 +16,11 @@
 - 每个租户有独立 `audit_chain_heads`：`sequence` 单调，`head_hash` 是最后一条规范链节点。锁定链头、分配 `sequence`、写审计行、更新链头、写收据在同一事务中完成。
 - `audit_logs(tenant_id, sequence)` 唯一；同一租户并发不同事件产生 1..N 的线性序列，并发重复事件不产生第二行或第二个序号。
 - `AuditHash` 的输入为前序 hash、事件 ID/租户/操作者/动作/目标/结果/IP/UserAgent/时间/规范化详情。新行使用带版本域分隔与长度前缀的结构化哈希；历史行兼容旧拼接规则（含空详情 JSON `null` 与 F2 起统一为 `{}` 两种），验证器按 v2 → v1 `{}` → v1 `null` 依次尝试。
-- `AuditChain.Verify`、`ExportCheckpoint` 与 `VerifyCheckpoint` 在可重复读事务内读取一致快照；`ExportCheckpoint` 只签名校验实际核对过的链头。`Verify` 从序列 1 重算并核对链头；分叉、缺号、改写内容或链头漂移都会失败。
+- `AuditChain.Verify`、`VerifyWithCheckpoint`、`VerifyIncremental`、`ExportCheckpoint` 与 `VerifyCheckpoint` 在可重复读事务内读取一致快照。`Verify` 与 `VerifyCheckpoint` 始终从序列 1 重算；分叉、缺号、改写内容或链头漂移都会失败。
+- 管理端 `Verify` 使用 `VerifyWithCheckpoint` 在一个快照内只扫描整链一次，并在扫描中捕获检查点序列处的规范哈希，再核对最新检查点签名；不再先整链再重复扫描检查点前缀。响应语义固定：`sequence`/`head_hash` 始终是当前已核对的链头；`checkpoint_verified` 表示检查点签名与对应前缀哈希均通过；`checkpoint_sequence`/`checkpoint_hash` 单独返回检查点，不用检查点覆盖链头。无检查点仍返回链有效且 `checkpoint_verified=false`；检查点签名或前缀哈希不匹配返回 `valid=false` 与原因。
+- `VerifyIncremental` 与已有检查点时的 `ExportCheckpoint` 以最新已签名检查点为可信锚点：先核对锚点前缀结构（`sequence` 1..N 行数完整、锚点行存储哈希等于检查点哈希），再从检查点哈希重算 N+1..链头后缀并核对链头。签名缺失或不匹配时 fail-closed，不退回全量或忽略签名；无检查点时退回从序列 1 的完整校验。增量路径信任已签名检查点对前缀内容的背书，前缀内容改写仍由完整 `Verify` / `VerifyWithCheckpoint` / `VerifyCheckpoint` 检出。
 - `AuditChain.ExportCheckpoint` 在验证链后签名当前链头，写入 `audit_checkpoints` 并可由 worker 在关闭时导出为独立 JSON 文件。签名内容是租户、序号、链头和微秒精度时间；同一链头重复导出只生成新的有效签名，不视为冲突。
+- `AuditChain.ExportAllWithTimeout` 为每个租户单独设置超时预算，不共享整批截止时间；单个租户失败（篡改、超时等）不会阻止其他租户继续导出，已成功的检查点仍返回，错误聚合返回。worker 周期/关闭导出使用 `AUDIT_CHECKPOINT_TIMEOUT_MS` 作为每租户预算。
 - 签名默认使用 `AUDIT_CHECKPOINT_KEY`（标准 Base64，至少 16 字节，生产建议 32 字节）的 HMAC-SHA256。**密钥必须存放在数据库之外的受限配置中**。哈希链只证明给定链头下的一致性；只有密钥未被数据库写入者取得时，检查点才能发现历史重写。
 
 ## 3. 通知与 Webhook 的独立投递
@@ -50,6 +53,7 @@ Webhook 订阅只接受下表“支持”的事件；`*` 表示全部可投递�
 |---|---|---|
 | `AUDIT_CHECKPOINT_KEY` | 空（关闭签名检查点） | Base64 编码的 HMAC 密钥，只从受限配置读取 |
 | `AUDIT_CHECKPOINT_FILE` | 空 | worker 关闭时导出 signed checkpoints 的 0600 文件路径 |
+| `AUDIT_CHECKPOINT_TIMEOUT_MS` | 30000 | 每个租户导出检查点的独立超时预算（毫秒） |
 | `WEBHOOK_ATTEMPTS` | 3 | 单次消费内 Webhook HTTP 重试次数 |
 | `WEBHOOK_BACKOFF_MS` | 200 | Webhook 单次重试的退避基数 |
 

@@ -35,7 +35,7 @@ export function AuditPage() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<ConsoleError | null>(null);
   const [verifying, setVerifying] = useState(false);
-  const [verifyResult, setVerifyResult] = useState<{ valid: boolean; sequence: number; head_hash: string; checkpoint?: boolean; reason?: string } | null>(null);
+  const [verifyResult, setVerifyResult] = useState<{ valid: boolean; sequence: number; head_hash: string; checkpoint_verified?: boolean; checkpoint_sequence?: number; checkpoint_hash?: string; reason?: string } | null>(null);
   const [verifyError, setVerifyError] = useState<ConsoleError | null>(null);
   const generationRef = useRef(0);
   const morePending = useRef(false);
@@ -136,7 +136,13 @@ export function AuditPage() {
             <div className="field-row"><span>状态</span><span>{verifyResult.valid ? "有效 (Valid)" : `无效：${verifyResult.reason || "链校验失败"}`}</span></div>
             <div className="field-row"><span>链尾序列号</span><span className="mono">{verifyResult.sequence}</span></div>
             <div className="field-row"><span>链尾哈希</span><span className="mono small">{verifyResult.head_hash || "—"}</span></div>
-            <div className="field-row"><span>检查点签名</span><span>{verifyResult.checkpoint ? "已验证" : "尚无检查点"}</span></div>
+            <div className="field-row"><span>检查点签名</span><span>{verifyResult.checkpoint_verified ? "已验证" : "尚无检查点"}</span></div>
+            {verifyResult.checkpoint_verified ? (
+              <>
+                <div className="field-row"><span>检查点序列号</span><span className="mono">{verifyResult.checkpoint_sequence ?? "—"}</span></div>
+                <div className="field-row"><span>检查点哈希</span><span className="mono small">{verifyResult.checkpoint_hash || "—"}</span></div>
+              </>
+            ) : null}
           </div>
         </Panel>
       ) : null}

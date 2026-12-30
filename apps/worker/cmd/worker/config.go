@@ -33,8 +33,9 @@ type Config struct {
 	SMSSignName        string
 	SMSTemplateCode    string
 
-	AuditCheckpointKey  []byte
-	AuditCheckpointFile string
+	AuditCheckpointKey     []byte
+	AuditCheckpointFile    string
+	AuditCheckpointTimeout time.Duration
 
 	WebhookAttempts int
 	WebhookBackoff  time.Duration
@@ -90,6 +91,10 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	cfg.AuditCheckpointFile = os.Getenv("AUDIT_CHECKPOINT_FILE")
+	cfg.AuditCheckpointTimeout, err = configenv.Duration("AUDIT_CHECKPOINT_TIMEOUT_MS", 30*time.Second, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
 
 	cfg.WebhookAttempts, err = configenv.PositiveInt("WEBHOOK_ATTEMPTS", 3)
 	if err != nil {

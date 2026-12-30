@@ -30,8 +30,6 @@ import (
 
 var version = "dev"
 
-const checkpointExportTimeout = 5 * time.Second
-
 func main() {
 	if err := mainRun(); err != nil {
 		os.Exit(1)
@@ -199,7 +197,7 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		run.Go("delivery retry scanner", func(ctx context.Context) error {
 			return deliveries.RunRetryScanner(ctx, dispatcher, 15*time.Second, logger)
 		})
-		if exportFn := checkpointExporter(chain, cfg.AuditCheckpointFile, logger); exportFn != nil {
+		if exportFn := checkpointExporter(chain, cfg.AuditCheckpointFile, cfg.AuditCheckpointTimeout, logger); exportFn != nil {
 			run.Go("audit checkpoint exporter", func(ctx context.Context) error {
 				ticker := time.NewTicker(time.Hour)
 				defer ticker.Stop()
@@ -252,19 +250,19 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		ready.Store(true)
 		logger.Info("iam worker started", "version", version, "db_driver", cfg.DBDriver, "mq_driver", cfg.MQDriver, "topics", consumer.Topics, "health_addr", cfg.HealthAddr)
 		return nil
-	}, checkpointExporter(chain, cfg.AuditCheckpointFile, logger))
+	}, checkpointExporter(chain, cfg.AuditCheckpointFile, cfg.AuditCheckpointTimeout, logger))
 }
 
 // checkpointExporter exports signed audit checkpoints after the worker has
-// drained. The signing key is never written to this file.
-func checkpointExporter(chain *auditchain.Chain, file string, logger *slog.Logger) func(context.Context) error {
+// drained. The signing key is never written to this file. Each tenant gets its
+// own timeout budget inside ExportAllWithTimeout instead of sharing one batch
+// deadline across all tenants.
+func checkpointExporter(chain *auditchain.Chain, file string, perTenantTimeout time.Duration, logger *slog.Logger) func(context.Context) error {
 	if chain == nil || file == "" {
 		return nil
 	}
 	return func(ctx context.Context) error {
-		exportCtx, cancel := context.WithTimeout(ctx, checkpointExportTimeout)
-		defer cancel()
-		checkpoints, err := chain.ExportAll(exportCtx)
+		checkpoints, err := chain.ExportAllWithTimeout(ctx, perTenantTimeout)
 		if err != nil {
 			return fmt.Errorf("export audit checkpoints: %w", err)
 		}

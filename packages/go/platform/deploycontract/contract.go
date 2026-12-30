@@ -235,6 +235,7 @@ var EnvKeys = []EnvKey{
 	{Name: "MYSQL_PASSWORD", Kind: KindBackend, Consumers: []string{"deployment"}, Secret: true, Targets: []Target{TargetHelmSecret}, Default: "", HelmValue: "mysqlPassword"},
 	{Name: "AUDIT_CHECKPOINT_KEY", Kind: KindBackend, Consumers: []string{"worker"}, Secret: true, Default: "", Note: "test/local checkpoint key; not injected by standard deployment artifacts"},
 	{Name: "AUDIT_CHECKPOINT_FILE", Kind: KindBackend, Consumers: []string{"worker"}, Default: "", Note: "test/local checkpoint file"},
+	{Name: "AUDIT_CHECKPOINT_TIMEOUT_MS", Kind: KindInternal, Consumers: []string{"worker"}, Default: "30000", Note: "per-tenant audit checkpoint export timeout"},
 
 	// ECS-only wiring. Runtime services never mount the seed; only the one-shot
 	// `admin-apiserver --initialize-only` container receives IAM_SEED_FILE via -e.

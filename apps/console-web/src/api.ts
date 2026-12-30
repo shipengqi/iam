@@ -575,7 +575,7 @@ export const api = {
     };
   },
 
-  verifyAuditChain(): Promise<{ valid: boolean; sequence: number; head_hash: string; checkpoint?: boolean; reason?: string }> {
+  verifyAuditChain(): Promise<{ valid: boolean; sequence: number; head_hash: string; checkpoint_verified?: boolean; checkpoint_sequence?: number; checkpoint_hash?: string; reason?: string }> {
     return request(path("verifyAuditChain"));
   },
 

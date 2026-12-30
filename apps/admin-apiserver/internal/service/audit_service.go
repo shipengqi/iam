@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
@@ -14,12 +13,16 @@ import (
 
 // AuditVerifyResult 是链校验结果。Valid=false 只会在底层明确失败时出现，
 // 失败原因在 Reason 中给出，不把错误吞成「通过」。
+// sequence/head_hash 始终是当前已核对链头；检查点单独用 checkpoint_* 表达，
+// 不能用检查点序号覆盖链头。
 type AuditVerifyResult struct {
-	Valid      bool   `json:"valid"`
-	Sequence   int64  `json:"sequence"`
-	HeadHash   string `json:"head_hash"`
-	Checkpoint bool   `json:"checkpoint_verified"`
-	Reason     string `json:"reason,omitempty"`
+	Valid              bool   `json:"valid"`
+	Sequence           int64  `json:"sequence"`
+	HeadHash           string `json:"head_hash"`
+	CheckpointVerified bool   `json:"checkpoint_verified"`
+	CheckpointSequence int64  `json:"checkpoint_sequence,omitempty"`
+	CheckpointHash     string `json:"checkpoint_hash,omitempty"`
+	Reason             string `json:"reason,omitempty"`
 }
 
 // AuditService 提供只读审计查询、导出与完整性校验。
@@ -83,7 +86,7 @@ func (s *AuditService) ExportCSV(ctx context.Context, f repository.AuditFilter) 
 	return repository.AuditCSV(rows), nil
 }
 
-// Verify 重算整条链并校验最新检查点签名。
+// Verify 在同一个一致快照内做一次完整链校验并核对最新检查点签名。
 // 没有校验器时返回 503（fail-closed），不返回「valid=true」。
 func (s *AuditService) Verify(ctx context.Context) (AuditVerifyResult, error) {
 	tenantID, err := s.requireTenant(ctx)
@@ -94,22 +97,24 @@ func (s *AuditService) Verify(ctx context.Context) (AuditVerifyResult, error) {
 		return AuditVerifyResult{}, response.NewAPIError(response.CodeStateUnavailable,
 			"audit checkpoint verifier is not configured", nil)
 	}
-	head, err := s.chain.Verify(ctx, tenantID)
-	if err != nil {
-		return AuditVerifyResult{Valid: false, Reason: err.Error()}, nil
+	verification, err := s.chain.VerifyWithCheckpoint(ctx, tenantID)
+	return auditVerifyResultFrom(verification, err), nil
+}
+
+func auditVerifyResultFrom(verification auditchain.Verification, err error) AuditVerifyResult {
+	result := AuditVerifyResult{
+		Valid:    err == nil,
+		Sequence: verification.Head.Sequence,
+		HeadHash: verification.Head.HeadHash,
 	}
-	result := AuditVerifyResult{Valid: true, Sequence: head.Sequence, HeadHash: head.HeadHash}
-	cp, err := s.chain.VerifyCheckpoint(ctx, tenantID)
-	if err != nil {
-		if errors.Is(err, auditchain.ErrCheckpointSignerMissing) || strings.Contains(err.Error(), "record not found") {
-			// 没有检查点不算篡改：链本身已校验通过，只是还没有带外签名。
-			return result, nil
-		}
-		return AuditVerifyResult{Valid: false, Sequence: head.Sequence, HeadHash: head.HeadHash,
-			Reason: err.Error()}, nil
+	if verification.Checkpoint != nil {
+		result.CheckpointSequence = verification.Checkpoint.Sequence
+		result.CheckpointHash = verification.Checkpoint.HeadHash
 	}
-	result.Checkpoint = true
-	result.Sequence = cp.Sequence
-	result.HeadHash = cp.HeadHash
-	return result, nil
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	result.CheckpointVerified = verification.Checkpoint != nil
+	return result
 }

@@ -26,6 +26,9 @@ func TestWorkerLoadConfigUsesSharedDefaults(t *testing.T) {
 	if cfg.SMTPFromName != "IAM" || cfg.HealthAddr != ":8082" {
 		t.Fatalf("worker defaults drifted: from_name=%q health=%q", cfg.SMTPFromName, cfg.HealthAddr)
 	}
+	if cfg.AuditCheckpointTimeout != 30*time.Second {
+		t.Fatalf("audit checkpoint per-tenant timeout default = %v, want 30s", cfg.AuditCheckpointTimeout)
+	}
 	t.Setenv("SMTP_FROM_NAME", "Custom Mail")
 	cfg, err = LoadConfig()
 	if err != nil {
@@ -51,6 +54,11 @@ func TestWorkerLoadConfigRejectsSilentlySwallowedValues(t *testing.T) {
 	t.Setenv("AUDIT_CHECKPOINT_KEY", "not-base64")
 	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_KEY") {
 		t.Fatalf("bad checkpoint key must fail at startup, got %v", err)
+	}
+	t.Setenv("AUDIT_CHECKPOINT_KEY", "")
+	t.Setenv("AUDIT_CHECKPOINT_TIMEOUT_MS", "0")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_TIMEOUT_MS") {
+		t.Fatalf("non-positive checkpoint timeout must fail at startup, got %v", err)
 	}
 }
 
