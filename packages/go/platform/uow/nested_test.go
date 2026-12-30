@@ -31,6 +31,7 @@ type fakeUowDB struct {
 	mu            sync.Mutex
 	policyVersion int64
 	versionBumps  int
+	tenantLocks   int
 	outbox        []recordedOutbox
 	savepoints    int
 	rollbacks     int
@@ -113,6 +114,9 @@ func (c *fakeConn) ExecContext(_ context.Context, query string, args []driver.Na
 func (c *fakeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	q := strings.ToLower(query)
 	c.state.mu.Lock()
+	if strings.Contains(q, `from "tenants"`) && strings.Contains(q, "for update") {
+		c.state.tenantLocks++
+	}
 	ver := c.state.policyVersion
 	c.state.mu.Unlock()
 	if strings.Contains(q, `from "tenants"`) {

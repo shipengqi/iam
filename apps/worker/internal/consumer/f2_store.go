@@ -6,11 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -115,21 +113,6 @@ func withSystemDB(ctx context.Context, store *db.Store, reason string, fn func(*
 	return store.WithinSystem(ctx, reason, func(_ context.Context, q *gorm.DB) error {
 		return fn(q)
 	})
-}
-
-// lockTenant serializes delivery-plan mutations for one tenant inside the
-// same transaction as the receipt. Audit writes must not use it: their mutex
-// is the audit_chain_heads row lock taken by ensureChainHead, and locking the
-// tenants row would make every audit write contend with tenant management.
-func lockTenant(q *gorm.DB, tenantID string) error {
-	var tenant domain.Tenant
-	err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ?", tenantID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		// Late events may arrive after a development tenant was removed. The
-		// chain-head row locked by the caller is still the authoritative mutex.
-		return nil
-	}
-	return err
 }
 
 func ensureChainHead(q *gorm.DB, tenantID string) (auditchain.Head, error) {

@@ -30,6 +30,10 @@ type activeUow struct {
 	store    *db.Store
 	tenantID string
 	policy   *bool
+	// locked records whether the tenant authority row is already locked by
+	// this transaction. Non-policy writes do not take it up front, but a
+	// nested policy-changing call still acquires it before mutating state.
+	locked bool
 }
 
 // AuditFact selects the existing audit.logged schema for a mutation. It may
@@ -55,6 +59,14 @@ type Request struct {
 	OperationID string
 	Input       json.RawMessage
 	Policy      bool
+	// Serialize keeps the tenant authority row lock even when Policy is false.
+	// Use it only when the operation's concurrency guard depends on persisted
+	// state read inside fn (for example optimistic version checks); ordinary
+	// audit-only writes leave it false so they do not serialize on that row.
+	Serialize bool
+	// requiresLock marks conditional-policy transactions (ExecuteWhen) whose
+	// changed decision is made from locked persisted state.
+	requiresLock bool
 }
 type Result struct {
 	Value    json.RawMessage
@@ -126,9 +138,16 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		if req.OperationID != "" || req.Audit != nil {
 			return result, ErrNestedOperationUnsupported
 		}
+		needsLock := req.Policy || req.Serialize || req.requiresLock
 		var value json.RawMessage
 		policy := req.Policy
 		err := s.db.Within(ctx, nil, func(txctx context.Context) error {
+			if needsLock && !outer.locked {
+				if err := lockTenantRow(txctx, s.db, tid); err != nil {
+					return err
+				}
+				outer.locked = true
+			}
 			txctx = context.WithValue(txctx, policyKey{}, &policy)
 			var fnErr error
 			value, fnErr = fn(txctx)
@@ -167,13 +186,23 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 	if err != nil {
 		return result, err
 	}
+	// The tenant authority row is the serialization point for policy version
+	// bumps, conditional changes and operation receipts. Plain audit-only
+	// writes (Record, non-policy Execute without OperationID/Serialize) only
+	// read the tenant row without locking, so they neither serialize against
+	// each other nor contend with worker delivery planning.
+	lockTenant := req.Policy || req.Serialize || req.requiresLock || req.OperationID != ""
 	err = s.db.Within(ctx, nil, func(txctx context.Context) error {
 		q, err := s.db.Query(txctx, systemSpec)
 		if err != nil {
 			return err
 		}
 		var tenant domain.Tenant
-		if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ? AND deleted_at IS NULL", tid).Error; err != nil {
+		tenantQuery := q
+		if lockTenant {
+			tenantQuery = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := tenantQuery.First(&tenant, "id = ? AND deleted_at IS NULL", tid).Error; err != nil {
 			return err
 		}
 		var key, hash string
@@ -209,6 +238,7 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 			store:    s.db,
 			tenantID: tid,
 			policy:   &policy,
+			locked:   lockTenant,
 		})
 		value, err := fn(txctx)
 		if err != nil {
@@ -222,8 +252,13 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		}
 		version := tenant.PolicyVersion
 		if policy {
-			if err := q.Unscoped().Model(&domain.Tenant{}).Where("id = ?", tid).UpdateColumn("policy_version", gorm.Expr("policy_version + 1")).Error; err != nil {
-				return err
+			res := q.Unscoped().Model(&domain.Tenant{}).Where("id = ? AND deleted_at IS NULL", tid).
+				UpdateColumn("policy_version", gorm.Expr("policy_version + 1"))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return gorm.ErrRecordNotFound
 			}
 		}
 		if err := q.Unscoped().Model(&domain.Tenant{}).Where("id = ?", tid).Select("policy_version").Scan(&version).Error; err != nil {
@@ -296,6 +331,22 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 	return result, nil
 }
 
+// lockTenantRow acquires the tenant authority row lock inside an existing
+// transaction. Nested policy-changing calls use it when their enclosing
+// non-policy transaction did not take the lock up front.
+func lockTenantRow(ctx context.Context, store *db.Store, tid string) error {
+	spec, err := db.System("unit of work tenant authority lock")
+	if err != nil {
+		return err
+	}
+	q, err := store.Query(ctx, spec)
+	if err != nil {
+		return err
+	}
+	var tenant domain.Tenant
+	return q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&tenant, "id = ? AND deleted_at IS NULL", tid).Error
+}
+
 // appendFact builds one durable envelope and appends its outbox row inside the
 // caller's transaction. Topic and event type are supplied by the caller so a
 // policy change can commit both its policy hint and its audit fact atomically.
@@ -342,6 +393,7 @@ func (s *Store) ChangeWhen(ctx context.Context, action string, affected []string
 // from locked persisted state. A replay skips mutation and version advancement.
 func (s *Store) ExecuteWhen(ctx context.Context, req Request, fn func(context.Context) (bool, json.RawMessage, error)) (Result, error) {
 	req.Policy = false
+	req.requiresLock = true
 	return s.Execute(ctx, req, func(txctx context.Context) (json.RawMessage, error) {
 		changed, value, err := fn(txctx)
 		policy := txctx.Value(policyKey{}).(*bool)

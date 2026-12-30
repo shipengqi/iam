@@ -334,6 +334,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 - auth-service 的 `internal/policysnapshot` 与 `rbac.Enforcer` 集中处理策略，快照按租户版本对账并在失效时重载；判定路径每次确认权威 `policy_version`。
 - admin-apiserver 经 gRPC 委托 auth-service 判定，自身不保存策略真相；数据范围、目标租户与成员投影按 D1/D2 契约执行。
 - 角色、目录、成员与组织写路径在同一 `uow.Change` 中递增 `policy_version` 并写 outbox（ADR-0011）；MQ 只传播失效提示，消息丢失由版本对账兜底。
+- 租户权威行锁按需获取：`uow` 仅在策略变更（含 `ExecuteWhen`）、`OperationID` 幂等回执或显式 `Serialize` 事务中锁 `tenants` 行，普通审计写只读租户行，不串行化同租户写入；Worker 投递计划改为按事件锁定 `consumer_receipts` 收据行（同事件串行、不同事件并发），空目标且已有匹配收据、无待重试记录时只读跳过，遗留 pending/failed/unknown 记录仍进入计划取消。
 - 多副本消费竞争、消息丢失演练与 HA 仍属 [TODO P1-B](TODO.md) 外部验收，不以本地单测替代。
 
 ### 6.4 Session 存储决策（已确认：Redis）
@@ -496,7 +497,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |
 | 独立平台管理域与跨租户目标 | 已实现，外部部署待验收 | [ADR-0002](adr/0002-independent-platform-administration.md) |
 | 数据范围与成员视图 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)（新增全路由维度强制与组织过滤待真库复跑） |
-| 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（Webhook 仅开放可投递事件矩阵） |
+| 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（Webhook 仅开放可投递事件矩阵；租户锁按需获取与投递收据行锁见 §6.3） |
 | PAR（RFC 9126）、AS Metadata、RFC 7662 introspect | 已实现，外部验收待 | §18、[ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) |
 | 权限点归属、audience 域名验证与授权面 | 已实现，双库/HA 待验收 | [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md)、[权限点契约](contracts/PERMISSION-POINT-CONTRACT.md)、§18 |
 | 验证码双轴与登录风控 | 已实现，真实 Redis 限流待验收 | §19 |

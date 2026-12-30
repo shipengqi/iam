@@ -56,15 +56,26 @@ func (s *DeliveryStore) Plan(ctx context.Context, event mq.Event, targets []Deli
 	if event.TenantID == "" || event.Type == "" {
 		return nil, errors.New("consumer: delivery event tenant/type required")
 	}
+	if len(targets) == 0 {
+		// No current target means the only possible mutations are cancelling
+		// legacy retryable records and claiming/conflict-marking the receipt.
+		// The common case (audit receipt already committed, no legacy pending
+		// records) is settled with read-only checks and no transaction/lock.
+		done, err := s.emptyPlanSatisfied(ctx, event)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			return nil, nil
+		}
+	}
 	var conflict bool
 	err := withSystemDB(ctx, s.store, "delivery receipt and independent targets", func(q *gorm.DB) error {
-		if err := lockTenant(q, event.TenantID); err != nil {
-			return err
-		}
-		// The same claim module as the audit consumer decides replay vs
-		// conflict and writes the conflict receipt; delivery keeps only its
-		// independent-target hook below.
-		claim, err := ClaimEvent(ctx, gormClaimStore{q}, Claim{
+		// Same-event plan mutations serialize on the receipt row itself
+		// (ClaimEventLocked) instead of the tenant authority row, so delivery
+		// planning never contends with tenant management or UoW writes and
+		// different events of one tenant plan concurrently.
+		claim, err := ClaimEventLocked(ctx, gormClaimStore{q}, Claim{
 			Envelope: event, Topic: event.Type, Status: ReceiptDelivering,
 		})
 		if err != nil {
@@ -133,6 +144,53 @@ func (s *DeliveryStore) Plan(ctx context.Context, event mq.Event, targets []Deli
 		return nil, ErrReceiptConflict
 	}
 	return due, nil
+}
+
+// emptyPlanSatisfied reports whether a targetless plan has no work left: the
+// event already has a matching receipt (for example written by the audit
+// sink) and no retryable delivery records that an empty target set would have
+// to cancel. It only reads, so the common no-subscription case avoids a
+// transaction and any row lock. A missing or conflicting receipt, or any
+// legacy pending/failed/unknown record, still takes the full locked plan.
+func (s *DeliveryStore) emptyPlanSatisfied(ctx context.Context, event mq.Event) (bool, error) {
+	eventID, err := ClaimID(event)
+	if err != nil {
+		return false, err
+	}
+	fingerprint, err := EventFingerprint(event)
+	if err != nil {
+		return false, err
+	}
+	spec, err := db.System("delivery empty-plan fast path")
+	if err != nil {
+		return false, err
+	}
+	q, err := s.store.Query(ctx, spec)
+	if err != nil {
+		return false, err
+	}
+	var receipt ConsumerReceipt
+	err = q.Where("event_id = ?", eventID).First(&receipt).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if receipt.Status == ReceiptConflict || receipt.PayloadHash != fingerprint {
+		return false, nil
+	}
+	var pending DeliveryRecord
+	err = q.Select("id").
+		Where("tenant_id = ? AND event_id = ? AND status IN ?", event.TenantID, eventID, retryableDeliveryStatuses).
+		First(&pending).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // finalDeliveryStatus upgrades a retryable result to abandoned when the

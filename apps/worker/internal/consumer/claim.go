@@ -7,6 +7,7 @@ import (
 
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrReceiptConflict is the single conflict signal every consumer returns to
@@ -49,6 +50,14 @@ type ClaimStore interface {
 	MarkConflict(ctx context.Context, eventID, reason string) error
 }
 
+// ReceiptLocker is an optional ClaimStore capability used when concurrent
+// claims for the same event must serialize without a tenant-wide lock: it
+// inserts the receipt if absent, then locks and returns the authoritative row.
+// created reports whether this call inserted it.
+type ReceiptLocker interface {
+	LockReceipt(ctx context.Context, entry ConsumerReceipt) (receipt ConsumerReceipt, created bool, err error)
+}
+
 // ClaimID is the single deterministic ID fallback for every consumer. An
 // explicit envelope ID always wins; an absent ID is derived from the envelope
 // content, so a redelivery carries the same identity without a counter.
@@ -75,24 +84,9 @@ func ClaimEvent(ctx context.Context, store ClaimStore, claim Claim) (ClaimResult
 	receipt, err := store.FindReceipt(ctx, eventID)
 	switch {
 	case err == nil:
-		if receipt.Status == ReceiptConflict || receipt.PayloadHash != fingerprint {
-			if err := store.MarkConflict(ctx, eventID, "same event ID with different content"); err != nil {
-				return ClaimResult{}, err
-			}
-			return ClaimResult{State: ClaimConflict, EventID: eventID}, nil
-		}
-		return ClaimResult{State: ClaimDuplicate, EventID: eventID}, nil
+		return resolveExistingReceipt(ctx, store, receipt, fingerprint, eventID)
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		now := time.Now().UTC()
-		entry := ConsumerReceipt{
-			EventID: eventID, TenantID: claim.Envelope.TenantID, Topic: claim.Topic,
-			EventType: claim.Envelope.Type, PayloadHash: fingerprint,
-			Status: claim.Status, CreatedAt: now,
-		}
-		if claim.Status == ReceiptAudited {
-			completed := now
-			entry.CompletedAt = &completed
-		}
+		entry := newReceipt(eventID, fingerprint, claim)
 		if err := store.CreateReceipt(ctx, entry); err != nil {
 			return ClaimResult{}, err
 		}
@@ -100,6 +94,57 @@ func ClaimEvent(ctx context.Context, store ClaimStore, claim Claim) (ClaimResult
 	default:
 		return ClaimResult{}, err
 	}
+}
+
+// ClaimEventLocked is ClaimEvent for adapters that serialize same-event plan
+// mutations by locking the receipt row (event-scoped) instead of the tenant
+// row. The insert-if-absent and row lock happen atomically in the store, so
+// concurrent first deliveries of the same event cannot both claim New.
+func ClaimEventLocked(ctx context.Context, store ClaimStore, claim Claim) (ClaimResult, error) {
+	locker, ok := store.(ReceiptLocker)
+	if !ok {
+		return ClaimResult{}, errors.New("consumer: claim store does not support receipt locking")
+	}
+	fingerprint, err := EventFingerprint(claim.Envelope)
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	eventID, err := ClaimID(claim.Envelope)
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	receipt, created, err := locker.LockReceipt(ctx, newReceipt(eventID, fingerprint, claim))
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	if created {
+		return ClaimResult{State: ClaimNew, EventID: eventID}, nil
+	}
+	return resolveExistingReceipt(ctx, store, receipt, fingerprint, eventID)
+}
+
+func newReceipt(eventID, fingerprint string, claim Claim) ConsumerReceipt {
+	now := time.Now().UTC()
+	entry := ConsumerReceipt{
+		EventID: eventID, TenantID: claim.Envelope.TenantID, Topic: claim.Topic,
+		EventType: claim.Envelope.Type, PayloadHash: fingerprint,
+		Status: claim.Status, CreatedAt: now,
+	}
+	if claim.Status == ReceiptAudited {
+		completed := now
+		entry.CompletedAt = &completed
+	}
+	return entry
+}
+
+func resolveExistingReceipt(ctx context.Context, store ClaimStore, receipt ConsumerReceipt, fingerprint, eventID string) (ClaimResult, error) {
+	if receipt.Status == ReceiptConflict || receipt.PayloadHash != fingerprint {
+		if err := store.MarkConflict(ctx, eventID, "same event ID with different content"); err != nil {
+			return ClaimResult{}, err
+		}
+		return ClaimResult{State: ClaimConflict, EventID: eventID}, nil
+	}
+	return ClaimResult{State: ClaimDuplicate, EventID: eventID}, nil
 }
 
 // gormClaimStore adapts the caller's transaction handle to ClaimStore.
@@ -113,6 +158,24 @@ func (s gormClaimStore) FindReceipt(ctx context.Context, eventID string) (Consum
 
 func (s gormClaimStore) CreateReceipt(ctx context.Context, receipt ConsumerReceipt) error {
 	return s.q.WithContext(ctx).Create(&receipt).Error
+}
+
+// LockReceipt inserts the receipt if absent and locks the row for the rest of
+// the caller's transaction. The insert uses ON CONFLICT DO NOTHING so a
+// concurrent first claim waits for the winner and then observes its row
+// instead of failing with a duplicate-key error.
+func (s gormClaimStore) LockReceipt(ctx context.Context, entry ConsumerReceipt) (ConsumerReceipt, bool, error) {
+	res := s.q.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&entry)
+	if res.Error != nil {
+		return ConsumerReceipt{}, false, res.Error
+	}
+	created := res.RowsAffected > 0
+	var receipt ConsumerReceipt
+	if err := s.q.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		First(&receipt, "event_id = ?", entry.EventID).Error; err != nil {
+		return ConsumerReceipt{}, false, err
+	}
+	return receipt, created, nil
 }
 
 func (s gormClaimStore) MarkConflict(ctx context.Context, eventID, reason string) error {

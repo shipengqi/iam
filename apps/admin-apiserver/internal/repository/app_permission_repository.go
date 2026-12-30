@@ -83,13 +83,14 @@ func (r *GormAppPermissionRepository) Current(ctx context.Context, appID string)
 //
 // 权限点目录不是授权策略本身（授权仍只由角色绑定决定），因此不递增
 // policy_version，只写一条原生审计事实：审计是这里唯一需要对外留痕的副作用。
-// 读取当前代次也在这里：uow 已锁住租户权威行，事务内读到的版本在提交前不会
-// 被其他写入改变，因此「按哪一代算出的清单」与「落到哪一代」始终一致。
+// 读取当前代次也在这里：Request.Serialize 保留租户权威行锁，事务内读到的版本
+// 在提交前不会被其他写入改变，因此「按哪一代算出的清单」与「落到哪一代」始终一致。
 func (r *GormAppPermissionRepository) Apply(ctx context.Context, in AppPermissionApply) error {
 	now := time.Now().UTC()
 	_, err := uow.New(r.store).Execute(ctx, uow.Request{
-		Action:   in.Audit.Action,
-		Affected: []string{in.AppID},
+		Action:    in.Audit.Action,
+		Affected:  []string{in.AppID},
+		Serialize: true,
 		Audit: &uow.AuditFact{
 			Resource: in.Audit.Resource, Outcome: "success", Details: in.Audit.Details,
 		},
