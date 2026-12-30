@@ -391,7 +391,7 @@ func (m *Module) DeletePasskey(ctx context.Context, session *sso.Session, creden
 	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
 		return sessionissue.Completion{}, err
 	}
-	if err := m.requireRecentAuth(session.AuthContext()); err != nil {
+	if err := m.RequireRecentAuth(session.AuthContext()); err != nil {
 		return sessionissue.Completion{}, err
 	}
 	tenantCtx := domain.WithTenant(ctx, session.TenantID)
@@ -485,7 +485,9 @@ func (m *Module) loadActiveUser(ctx context.Context, userID string) (*domain.Use
 	return user, nil
 }
 
-func (m *Module) requireRecentAuth(c authn.Context) error {
+// RequireRecentAuth 是会话类高敏操作的统一近期真实认证门禁：
+// 凭据代际、已验证方法、认证时间窗口与时钟偏移都在这一处。
+func (m *Module) RequireRecentAuth(c authn.Context) error {
 	now := m.now().UTC()
 	if c.CredentialVersion <= 0 || len(c.Methods) == 0 || c.AuthTime.IsZero() ||
 		c.AuthTime.After(now.Add(time.Minute)) || now.Sub(c.AuthTime) > RecentAuthWindow {

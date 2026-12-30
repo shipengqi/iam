@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -24,6 +25,11 @@ type MFAVerifier interface {
 	Enroll(ctx context.Context, tenantID, userID, accountName string) (*mfa.Enrollment, error)
 	// Confirm 确认待确认认证器并原子激活（递增凭据代际）。
 	Confirm(ctx context.Context, tenantID, userID, code string) error
+	// Status 返回当前权威 TOTP 状态（是否已有 active/pending 认证器）。
+	Status(ctx context.Context, tenantID, userID string) (mfa.Status, error)
+	// VerifyTOTPOnly 校验当前 active TOTP 动态码（不接受恢复码），
+	// 用于替换已有认证器前的当前因子确认。
+	VerifyTOTPOnly(ctx context.Context, tenantID, userID, code string) error
 }
 
 // mfaError 把因子校验错误映射为精确响应。
@@ -243,10 +249,18 @@ func (r *Router) enrollMfa(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	tenantID, userID, err := r.enrollmentSubject(req, in.MFAToken)
+	tenantID, userID, session, err := r.enrollmentSubject(req, in.MFAToken)
 	if err != nil {
 		response.Fail(w, err)
 		return
+	}
+	// 会话自助绑定必须来自近期真实认证；受限事务的身份来自登录阶段已校验的证据，
+	// 由 ValidateOriginal 保证代际仍有效，不受会话窗口限制。
+	if session != nil {
+		if err := r.selfService.RequireRecentAuth(session.AuthContext()); err != nil {
+			response.Fail(w, err)
+			return
+		}
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
 	// 自助绑定由统一 authcompletion 校验因子策略（与 WebAuthn 注册共用同一 seam）。
@@ -267,32 +281,35 @@ func (r *Router) enrollMfa(c *gin.Context) {
 // 受限事务与 verify/confirm 走同一套前置校验：租户准入 → 事务归属比对 →
 // 原认证代际仍然有效。绑定虽然不交付任何凭据，但它会改写账号的认证器状态，
 // 因此旧事务不能借新的账号状态继续绑定，header 伪造也不能越权定位他人用户。
-func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, string, error) {
+func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, string, *sso.Session, error) {
 	if mfaToken != "" {
 		ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
 		if err != nil {
-			return "", "", err // 400/403/503 原样上抛，fail-closed。
+			return "", "", nil, err // 400/403/503 原样上抛，fail-closed。
 		}
 		challenge, err := r.restrictedChallenge(req.Context(), mfaToken)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		// 挑战绑定的是服务端写入的租户；header 伪造不得越权定位他人用户。
 		if challenge.TenantID != ticket.TenantID() {
-			return "", "", invalidMFAChallenge()
+			return "", "", nil, invalidMFAChallenge()
 		}
 		// 绑定会改写账号状态：因子绑定之前先确认原认证代际仍有效。
 		ctx := domain.WithTenant(req.Context(), ticket.TenantID())
 		if err := r.completionModule.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
-		return challenge.TenantID, challenge.UserID, nil
+		return challenge.TenantID, challenge.UserID, nil, nil
 	}
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
-		return "", "", apiErr
+		return "", "", nil, apiErr
 	}
-	return subject.TenantID, subject.UserID, nil
+	if subject.Session == nil {
+		return "", "", nil, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
+	}
+	return subject.TenantID, subject.UserID, subject.Session, nil
 }
 
 // restrictedChallenge 读取受限事务（不消费）：绑定是非终结动作，
@@ -312,8 +329,9 @@ func (r *Router) restrictedChallenge(ctx context.Context, token string) (mfachal
 func (r *Router) confirmMfa(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	var in struct {
-		Code     string `json:"code"`
-		MFAToken string `json:"mfa_token,omitempty"`
+		Code        string `json:"code"`
+		CurrentCode string `json:"current_code,omitempty"`
+		MFAToken    string `json:"mfa_token,omitempty"`
 	}
 	if err := r.surface.DecodeJSON(req, &in); err != nil {
 		response.Fail(w, err)
@@ -359,6 +377,11 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
 		return
 	}
+	// 会话自助确认必须来自近期真实认证；旧会话不能借新的待确认认证器替换现有因子。
+	if err := r.selfService.RequireRecentAuth(sess.AuthContext()); err != nil {
+		response.Fail(w, err)
+		return
+	}
 	// 会话路径确认首码同样按账号扣减限流额度，防止换 IP 暴力猜码。
 	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
 		response.Fail(w, err)
@@ -366,7 +389,7 @@ func (r *Router) confirmMfa(c *gin.Context) {
 	}
 	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
 	reissued, err := r.completionModule.ConfirmSession(ctx, subject.TenantID, subject.UserID,
-		sess.AuthContext(), code, r.surface.CookieSecure(req))
+		sess.AuthContext(), strings.TrimSpace(in.CurrentCode), code, r.surface.CookieSecure(req))
 	if r.failComplete(w, err) {
 		return
 	}

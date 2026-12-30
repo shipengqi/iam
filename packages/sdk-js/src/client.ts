@@ -219,10 +219,14 @@ export class IAMClient {
     });
   }
 
-  confirmMfa(code: string, mfaToken?: string): Promise<LoginDelivery> {
+  confirmMfa(code: string, mfaToken?: string, currentCode?: string): Promise<LoginDelivery> {
     return this.request("/api/v1/auth/mfa/confirm", {
       method: "POST",
-      body: JSON.stringify({ code, ...(mfaToken ? { mfa_token: mfaToken } : {}) }),
+      body: JSON.stringify({
+        code,
+        ...(mfaToken ? { mfa_token: mfaToken } : {}),
+        ...(currentCode ? { current_code: currentCode } : {}),
+      }),
     });
   }
 

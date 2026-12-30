@@ -58,7 +58,7 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	}
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		MFA:        mfa.NewManager("IAM", store),
-		Subject: handler.NewSubjectResolver(sessions, nil),
+		Subject:    handler.NewSubjectResolver(sessions, nil),
 		Challenges: mfachallenge.NewMemoryStore(),
 		SessionIss: issuer,
 	})
@@ -72,7 +72,8 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	if err := json.Unmarshal(result.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	code, _ := totp.GenerateCode(body.Data.Secret, time.Now())
+	oldSecret := body.Data.Secret
+	code, _ := totp.GenerateCode(oldSecret, time.Now())
 	payload, _ := json.Marshal(map[string]string{"code": code})
 	result = doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/confirm", string(payload), tid, session.ID)
 	if result.Code != http.StatusOK {
@@ -108,8 +109,11 @@ func TestB1MFAConfirmationWithPersistentSession(t *testing.T) {
 	if err := json.Unmarshal(result.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	code, _ = totp.GenerateCode(body.Data.Secret, time.Now())
-	payload, _ = json.Marshal(map[string]string{"code": code})
+	// 已有 active TOTP：重绑确认必须提供当前 active 认证器的动态码。
+	at := time.Now().Add(30 * time.Second)
+	newCode, _ := totp.GenerateCode(body.Data.Secret, at)
+	oldCode, _ := totp.GenerateCode(oldSecret, at)
+	payload, _ = json.Marshal(map[string]string{"code": newCode, "current_code": oldCode})
 	result = doJSONCookie(t, router, http.MethodPost, "/api/v1/auth/mfa/confirm", string(payload), tid, upgraded.Value)
 	if result.Code != http.StatusOK {
 		t.Fatalf("re-enroll confirmation with the same session status=%d body=%s", result.Code, result.Body.String())

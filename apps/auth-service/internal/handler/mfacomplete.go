@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
@@ -199,18 +200,47 @@ func (c *mfaComplete) ReissueStepUp(ctx context.Context, tenantID, userID string
 }
 
 // ConfirmSession 确认会话路径的待确认认证器，再用新代际重签会话。
+//
+// 已有 active TOTP 时，替换认证器必须在确认前校验当前 active TOTP 动态码
+// （currentCode），不能仅凭一个普通 SSO 会话撤销旧认证器与恢复码。
+// 首次绑定没有 active TOTP，不需要 currentCode；受限首登/恢复走
+// ConfirmEnrollment，不经过这里。
 func (c *mfaComplete) ConfirmSession(ctx context.Context, tenantID, userID string,
-	base authn.Context, code string, secure bool) (reissuedSession, error) {
+	base authn.Context, currentCode, code string, secure bool) (reissuedSession, error) {
 	if err := c.ValidateOriginal(ctx, base); err != nil {
 		return reissuedSession{}, err
 	}
 	if err := c.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err != nil {
 		return reissuedSession{}, err
 	}
+	if err := c.verifyCurrentFactorForRebind(ctx, tenantID, userID, currentCode); err != nil {
+		return reissuedSession{}, err
+	}
 	if err := c.factors.Confirm(ctx, tenantID, userID, code); err != nil {
 		return reissuedSession{}, mfaError(err)
 	}
 	return c.ReissueSession(ctx, tenantID, userID, base.Verified(authn.MethodTOTP, c.now(), false), true, secure)
+}
+
+// verifyCurrentFactorForRebind 在替换已有 active TOTP 之前校验当前因子。
+// 没有 active TOTP 时是首次绑定，无需旧因子；状态不可读时 fail-closed。
+func (c *mfaComplete) verifyCurrentFactorForRebind(ctx context.Context, tenantID, userID, currentCode string) error {
+	status, err := c.factors.Status(ctx, tenantID, userID)
+	if err != nil {
+		return mfaError(err)
+	}
+	if !status.Enabled {
+		return nil
+	}
+	currentCode = strings.TrimSpace(currentCode)
+	if currentCode == "" {
+		return response.NewAPIError(response.CodeValidation,
+			"current_code is required to replace an existing authenticator", nil)
+	}
+	if err := c.factors.VerifyTOTPOnly(ctx, tenantID, userID, currentCode); err != nil {
+		return mfaError(err)
+	}
+	return nil
 }
 
 // ReissueSession 用新的认证事实重签既有会话。

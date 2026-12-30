@@ -78,6 +78,12 @@ func (f *completionFactors) Confirm(context.Context, string, string, string) err
 	}
 	return f.confirmErr
 }
+func (f *completionFactors) Status(context.Context, string, string) (mfa.Status, error) {
+	return mfa.Status{}, nil
+}
+func (f *completionFactors) VerifyTOTPOnly(context.Context, string, string, string) error {
+	return nil
+}
 
 // recordingStore 只记录终结步骤的顺序，其余语义仍由真实内存 store 提供。
 type recordingStore struct {
