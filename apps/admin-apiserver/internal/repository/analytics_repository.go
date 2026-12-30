@@ -2,9 +2,7 @@ package repository
 
 import (
 	"context"
-	"encoding/json"
-	"sort"
-	"strings"
+	"fmt"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -106,67 +104,111 @@ func (r *GormAnalyticsRepository) Overview(ctx context.Context, days int) (*doma
 		overview.Identity.ByProvider[row.Provider] = row.Count
 	}
 
-	s, err = r.scoped(ctx)
+	auditSQL, err := analyticsAuditSQLFor(s.Dialector.Name())
 	if err != nil {
 		return nil, err
 	}
 	since := time.Now().UTC().AddDate(0, 0, -days)
-	var logs []domain.AuditLog
-	if err := s.Model(&domain.AuditLog{}).
-		Where("created_at >= ?", since).Order("created_at ASC").Limit(10000).Find(&logs).Error; err != nil {
+	if err := aggregateAuditOverview(s, auditSQL, since, overview); err != nil {
 		return nil, err
 	}
-	trends := map[string]*domain.AnalyticsDailyPoint{}
-	actions := map[string]int64{}
-	for i := range logs {
-		log := &logs[i]
-		overview.Audit.Total++
-		date := log.CreatedAt.UTC().Format("2006-01-02")
-		point, ok := trends[date]
-		if !ok {
-			point = &domain.AnalyticsDailyPoint{Date: date}
-			trends[date] = point
-		}
-		point.Events++
-		actions[log.Action]++
-
-		outcome := auditOutcome(log.Metadata)
-		if outcome == "success" {
-			overview.Audit.Success++
-		} else if outcome == "failure" {
-			overview.Audit.Failure++
-			point.Failures++
-		}
-		if strings.HasPrefix(log.Action, "login") || strings.Contains(log.Action, ".login") {
-			if outcome == "success" {
-				overview.Audit.LoginSuccess++
-				point.Logins++
-			} else if outcome == "failure" {
-				overview.Audit.LoginFailure++
-			}
-		}
-	}
-	dates := make([]string, 0, len(trends))
-	for date := range trends {
-		dates = append(dates, date)
-	}
-	sort.Strings(dates)
-	for _, date := range dates {
-		overview.Trends = append(overview.Trends, *trends[date])
-	}
-	for action, count := range actions {
-		overview.TopActions = append(overview.TopActions, domain.AnalyticsActionCount{Action: action, Count: count})
-	}
-	sort.Slice(overview.TopActions, func(i, j int) bool {
-		if overview.TopActions[i].Count != overview.TopActions[j].Count {
-			return overview.TopActions[i].Count > overview.TopActions[j].Count
-		}
-		return overview.TopActions[i].Action < overview.TopActions[j].Action
-	})
-	if len(overview.TopActions) > 10 {
-		overview.TopActions = overview.TopActions[:10]
-	}
 	return overview, nil
+}
+
+// analyticsAuditSQL 封装审计聚合中随数据库方言变化的表达式。
+// 统计在 SQL 侧按时间桶与动作完成，不再把窗口内的审计行全量读入 Go 内存，
+// 也不设置行数上限，避免窗口超过 10,000 条时只统计最旧的一段。
+type analyticsAuditSQL struct {
+	dateBucket  string
+	outcomeExpr string
+	loginExpr   string
+}
+
+func analyticsAuditSQLFor(driver string) (analyticsAuditSQL, error) {
+	switch driver {
+	case "postgres":
+		return analyticsAuditSQL{
+			dateBucket:  "TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
+			outcomeExpr: "LOWER(CASE WHEN jsonb_typeof(metadata->'outcome') = 'string' THEN metadata->>'outcome' ELSE '' END)",
+			loginExpr:   "(action LIKE 'login%' OR action LIKE '%.login%')",
+		}, nil
+	case "mysql":
+		// DATETIME 无时区，连接按 UTC 写入/读取；直接按存储值分桶即 UTC 日期。
+		// CAST(... AS BINARY) 保持与 Go 字符串匹配一致的区分大小写语义。
+		return analyticsAuditSQL{
+			dateBucket:  "DATE_FORMAT(created_at, '%Y-%m-%d')",
+			outcomeExpr: "LOWER(CASE WHEN JSON_TYPE(JSON_EXTRACT(metadata, '$.outcome')) = 'STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.outcome')) ELSE '' END)",
+			loginExpr:   "(CAST(action AS BINARY) LIKE 'login%' OR CAST(action AS BINARY) LIKE '%.login%')",
+		}, nil
+	default:
+		return analyticsAuditSQL{}, fmt.Errorf("analytics: unsupported database dialect %q", driver)
+	}
+}
+
+type analyticsDailyRow struct {
+	Date              string
+	Events            int64
+	SuccessCount      int64
+	FailureCount      int64
+	LoginSuccessCount int64
+	LoginFailureCount int64
+}
+
+type analyticsActionRow struct {
+	Action     string
+	EventCount int64
+}
+
+func aggregateAuditOverview(s *gorm.DB, sql analyticsAuditSQL, since time.Time, overview *domain.AnalyticsOverview) error {
+	successCond := sql.outcomeExpr + " = 'success'"
+	failureCond := sql.outcomeExpr + " = 'failure'"
+	loginSuccessCond := sql.loginExpr + " AND " + successCond
+	loginFailureCond := sql.loginExpr + " AND " + failureCond
+	selectDaily := sql.dateBucket + " AS date, COUNT(*) AS events, " +
+		"COUNT(CASE WHEN " + successCond + " THEN 1 END) AS success_count, " +
+		"COUNT(CASE WHEN " + failureCond + " THEN 1 END) AS failure_count, " +
+		"COUNT(CASE WHEN " + loginSuccessCond + " THEN 1 END) AS login_success_count, " +
+		"COUNT(CASE WHEN " + loginFailureCond + " THEN 1 END) AS login_failure_count"
+	var daily []analyticsDailyRow
+	if err := s.Model(&domain.AuditLog{}).
+		Select(selectDaily).
+		Where("created_at >= ?", since).
+		Group(sql.dateBucket).
+		Order(sql.dateBucket + " ASC").
+		Find(&daily).Error; err != nil {
+		return err
+	}
+	for _, row := range daily {
+		overview.Audit.Total += row.Events
+		overview.Audit.Success += row.SuccessCount
+		overview.Audit.Failure += row.FailureCount
+		overview.Audit.LoginSuccess += row.LoginSuccessCount
+		overview.Audit.LoginFailure += row.LoginFailureCount
+		overview.Trends = append(overview.Trends, domain.AnalyticsDailyPoint{
+			Date:     row.Date,
+			Events:   row.Events,
+			Logins:   row.LoginSuccessCount,
+			Failures: row.FailureCount,
+		})
+	}
+
+	var actions []analyticsActionRow
+	if err := s.Model(&domain.AuditLog{}).
+		Select("action, COUNT(*) AS event_count").
+		Where("created_at >= ?", since).
+		Group("action").
+		Order("event_count DESC, action ASC").
+		Limit(10).
+		Find(&actions).Error; err != nil {
+		return err
+	}
+	for _, row := range actions {
+		overview.TopActions = append(overview.TopActions, domain.AnalyticsActionCount{
+			Action: row.Action,
+			Count:  row.EventCount,
+		})
+	}
+	return nil
 }
 
 // passkeyUserCount 在 SQL 里完成去重计数。Pluck 会把每个 passkey 的 user_id
@@ -181,16 +223,4 @@ func (r *GormAnalyticsRepository) passkeyUserCount(ctx context.Context) (int64, 
 		return 0, err
 	}
 	return users, nil
-}
-
-func auditOutcome(metadata string) string {
-	if metadata == "" {
-		return ""
-	}
-	var details map[string]any
-	if err := json.Unmarshal([]byte(metadata), &details); err != nil {
-		return ""
-	}
-	value, _ := details["outcome"].(string)
-	return strings.ToLower(value)
 }
